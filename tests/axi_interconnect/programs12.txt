@@ -1,0 +1,12 @@
+~/work/tututugege-trace/build/tests/dcache-mshr-pressure/dcache-mshr-pressure.bin
+~/work/tututugege-trace/build/tests/dcache-conflict-writeback/dcache-conflict-writeback.bin
+~/work/tututugege-trace/build/tests/crc32/crc32.bin
+~/work/tututugege-trace/build/tests/matrix-mul/matrix-mul.bin
+~/work/tututugege-trace/build/tests/quick-sort/quick-sort.bin
+~/work/tututugege-trace/build/tests/bubble-sort/bubble-sort.bin
+~/work/tututugege-trace/build/tests/shuixianhua/shuixianhua.bin
+~/work/tututugege-trace/build/vm/vm-pagefault-test/vm_pagefault_test.bin
+~/work/tututugege-trace/build/tests/memory-stress-small/memory-stress-small.bin
+~/work/tututugege-trace/build/tests/memory-stress/memory-stress.bin
+/tmp/big/coremark.bin
+/tmp/big/dhrystone.bin
