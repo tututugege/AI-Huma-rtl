@@ -3,7 +3,7 @@
 #   usage: bash tests/lsu/run_rand.sh [cycles]
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); cd "$ROOT"
-REF=${REFSIM:-~/work/tututugege-rtl/refsim}
+REF=${REFSIM:-~/work/AI-Huma/rtl/refsim}
 CYC=${1:-20000}
 INC=()
 for d in include libs/include back-end/include back-end/Exu/include back-end/Lsu/include back-end/tools/include \

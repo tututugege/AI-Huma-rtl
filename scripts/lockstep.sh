@@ -7,7 +7,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MOD=$1; PROG=${2:-}; CYC=${3:-}
-REF=${REFSIM:-~/work/tututugege-rtl/refsim}
+REF=${REFSIM:-~/work/AI-Huma/rtl/refsim}
 SPEC=$ROOT/spec/$MOD.io; [ -f "$SPEC" ] || { echo "missing $SPEC"; exit 2; }
 OUT=$ROOT/build/lock_$MOD; mkdir -p "$OUT"
 if [ -z "${NOBUILD:-}" ]; then
