@@ -24,6 +24,15 @@ if [ -n "$chk" ] && [ -z "$bad" ]; then echo "PASS function-model check: $chk"; 
 pmu=$(python3 "$ROOT/scripts/align_check.py" "$OUT/tm.err" "$OUT/p_series.csv" "$OUT/rtl.out" "$OUT/rtl.err" "$DEF" | grep -a "^PMU series")
 case "$pmu" in *"tier-1 events equal"*) echo "PASS $pmu";; *) echo "FAIL $pmu"; fail=1;; esac
 if [ "${NEED_LOGIN:-1}" = 1 ]; then
-  if grep -aq "login:" "$OUT/rtl.out"; then echo "PASS console reached login:"; else echo "FAIL console never reached login:"; fail=1; fi
+  # PMU records share stdout with the byte-at-a-time UART and can split the prompt.
+  if python3 - "$OUT/rtl.out" <<'PYLOGIN'
+import re
+import sys
+from pathlib import Path
+
+uart = re.sub(rb"PMU_IV(?: [0-9]+)+\r?\n", b"", Path(sys.argv[1]).read_bytes())
+sys.exit(0 if b"login:" in uart else 1)
+PYLOGIN
+  then echo "PASS console reached login:"; else echo "FAIL console never reached login:"; fail=1; fi
 fi
 echo "logs: $OUT"; [ $fail = 0 ] && echo "LINUX GATE PASS" || echo "LINUX GATE FAIL"; exit $fail
