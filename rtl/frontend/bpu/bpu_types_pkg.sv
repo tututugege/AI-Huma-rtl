@@ -101,12 +101,12 @@ package bpu_types_pkg;
     logic [FTB_VA_BITS-1:0] target;
   } itt_meta_t;
 
-  typedef struct packed { ex_tage_meta_t ex_tage; itt_meta_t itt; } ah_pred_meta_t;
+  typedef struct packed { logic path_bit; ex_tage_meta_t ex_tage; itt_meta_t itt; } ah_pred_meta_t;
   typedef struct packed { ah_slot_tage_t st; ex_tage_slot_meta_t meta; } ah_tage_slot_sel_t;
 
   typedef struct packed {
     logic valid; logic [FTB_BLK_ID_W-1:0] id; logic [XLEN_BITS-1:0] base; ex_fh_t ex_fh;
-    logic ah_v, ah_self0; logic [XLEN_BITS-1:0] ah_key_base, prev_base; ex_fh0_t ah_key_ex_fh;
+    logic ah_v, ah_self0; logic [XLEN_BITS-1:0] ah_key_base, prev_base; logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx;
     ftb1_lookup_meta_t ftb1_meta; ah_pred_meta_t ah_meta;
   } ftb_rec_t;
 
@@ -117,7 +117,7 @@ package bpu_types_pkg;
 
   typedef struct packed { ex_tage_raw_t ex_tage_raw; ftb_itt_raw_t itt_raw; } ftb_ah_raw_t;
   typedef struct packed {
-    logic valid; logic [XLEN_BITS-1:0] key_base; ex_fh0_t key_ex_fh; ftb_ah_raw_t raw;
+    logic valid; logic [XLEN_BITS-1:0] key_base; ex_fh0_t key_ex_fh; logic path_bit; ftb_ah_raw_t raw;
   } ftb_ah_pipe_t;
   typedef struct packed {
     ftb_ent_t ent; logic slot_found; logic [FTB_SLOT_W-1:0] slot_idx; logic [1:0] slot_ctr;

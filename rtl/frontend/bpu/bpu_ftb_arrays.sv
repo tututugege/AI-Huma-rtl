@@ -7,6 +7,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // S0 uFTB + A0 2-Ahead 1RW SRAM read launch
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  logic                    ah_rd_en,
+  input logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
   input  ex_tage_ix_t             ah_rd_ex_ix,
   input  itt_ix_t                 ah_rd_itt_ix,
   output logic                    ftb0_hit,
@@ -32,7 +33,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  logic                    upd_ah_self0,
   input  logic [XLEN_BITS-1:0]    upd_ah_key_base,
   input  logic [XLEN_BITS-1:0]    upd_prev_base,
-  input  ex_fh0_t                 upd_ah_key_ex_fh,
+  input logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx,
   input  ftb1_lookup_meta_t       upd_ftb1_meta,
   input  ah_pred_meta_t           upd_ah_meta,
   input  ftb_br_upd_t             upd_br,
@@ -67,10 +68,15 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     has_ah          = upd_ah_v || upd_ah_self0;
     is_s0_train     = !upd_ah_v && upd_ah_self0;
     ah_kbase        = is_s0_train ? upd_start : upd_ah_key_base;
-    ah_kfh          = is_s0_train ? upd_ex_fh[0] : upd_ah_key_ex_fh;
+    ah_kfh          = '0;
     ah_pbase        = is_s0_train ? '0 : upd_prev_base;
     upd_ah_ex_ix    = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh, ah_pbase, is_s0_train);
     upd_ah_itt_ix   = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh, ah_pbase, is_s0_train);
+    upd_ah_ex_ix.idx = train_idx;
+    for (int k = 0; k < NITT; k++) begin
+      upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(train_idx[ITT_EX_MAP[k]]) ^
+                             FTB_ITT_IDX_W'((ah_blk_w(ah_kbase) >> 10) ^ (ah_blk_w(ah_kbase) >> 11));
+    end
     ah_tage_upd_en  = upd_en && has_ah && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw;
     ah_itt_upd_en   = upd_en && has_ah && ftb_br_ind(upd_br.br_type) && upd_br.actual_dir;
     s2_slot_meta_ok = upd_ftb1_meta.hit &&
@@ -96,8 +102,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ah_itt_sup  = '0;
     if (ah_rd_en) begin
       for (int k = 0; k < EX_TN; k++) begin
-        if (ah_tage_busy[k][ah_rd_ex_ix.idx[k][1:0]]) ah_tage_sup[k] = 1'b1;
-        else                                          ah_tage_busy[k][ah_rd_ex_ix.idx[k][1:0]] = 1'b1;
+        ah_tage_sup[k] = |(ah_tage_busy[k] & ah_bank_req[k]);
+        ah_tage_busy[k] |= ah_bank_req[k];
       end
       for (int k = 0; k < NITT; k++) begin
         if (ah_itt_busy[k][ah_rd_itt_ix.idx[k][0]]) ah_itt_sup[k] = 1'b1;
@@ -141,9 +147,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // ---- 3. 2-Way 6-table 2-Ahead ExBlockTage (4-Bank 512x128b 1RW -> 48 x 512x72 macros) ----
   bpu_ftb_ex_tage u_ah_ex_tage (
     .clk, .rst_n,
-    .rd_en(ah_rd_en), .rd_sup(ah_tage_sup), .rd_ix(ah_rd_ex_ix),
+    .ah_bank_req, .rd_en(ah_rd_en), .rd_sup(ah_tage_sup), .rd_ix(ah_rd_ex_ix),
     .rd_raw(ah_sram_raw.ex_tage_raw), .use_alt_o(ah_use_alt),
-    .upd_en(ah_tage_upd_en), .upd_ix(upd_ah_ex_ix), .upd_sl(ftb1_sl_idx),
+    .upd_en(ah_tage_upd_en), .upd_ix(upd_ah_ex_ix),
+    .upd_sl(ftb1_sl_idx ^ FTB_SLOT_W'(upd_ah_v && upd_ah_meta.path_bit)),
     .upd_real_dir(upd_br.actual_dir), .upd_base_ctr(ftb1_sl_ctr),
     .upd_meta_valid(s2_slot_meta_ok), .upd_meta(upd_ah_meta.ex_tage[ftb1_sl_idx]),
     .tbl_wr_mask_o(ah_tage_wr_mask),

@@ -28,6 +28,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   // Control + S0 single-block issue push + refetch-only restore command
   input  logic                refetch,
   input  logic                issue,
+  input  logic [RASQ_N-1:0]   ck_write_slot_q,
   input  logic                g0_h_en,
   input  logic [HSYM_W-1:0]   g0_h_bits,
   input  logic [1:0]          g0_r_op,
@@ -307,7 +308,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     return s;
   endfunction
 
-  rst_t s_old, s_d1, s_q1, s_d;
+  rst_t s_old, s_d1, s_q1;
+  rptr_t next_rp;
   always_comb begin
     rst_t s_n1;
     s_n1  = '0;
@@ -316,7 +318,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
   always_comb s_d1 = do_op(start(rr_mode, rr_ck), rr_op, rr_val);
   always_comb s_q1 = do_op(start(2'd0, '0), g0_r_op, g0_r_val);
-  always_comb s_d = refetch ? s_d1 : (issue ? s_q1 : s_old);
+  assign next_rp = refetch ? s_d1.p : (issue ? s_q1.p : s_old.p);
 
   always_comb begin
     spec_ck.h.head    = spec_q.head;
@@ -339,17 +341,26 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       spec_q       <= spec_d;
       arch_sr_q    <= arch_sr_d;
       arch_ex_fh_q <= arch_ex_fh_d;
-      rp_q         <= s_d.p;
+      rp_q         <= next_rp;
       aras_q       <= aras_d;
       for (int j = 0; j < RASQ_N; j++) begin
-        st_q[j]  <= rd_st(s_d.o, RASQ_W'(j));
-        nos_q[j] <= rd_nos(s_d.o, RASQ_W'(j));
+        if (refetch) begin
+          st_q[j] <= rd_st(s_d1.o, RASQ_W'(j));
+          nos_q[j] <= rd_nos(s_d1.o, RASQ_W'(j));
+        end else if (issue && g0_r_op == 2'd1 && rp_q.tosw == RASQ_W'(j)) begin
+          st_q[j] <= g0_r_val;
+          nos_q[j] <= rp_q.tosr;
+        end else if (!issue && r_op == 2'd1 &&
+                     ((r_mode == M_CK) ? ck_write_slot_q[j] : rp_q.tosw == RASQ_W'(j))) begin
+          st_q[j] <= r_val;
+          nos_q[j] <= (r_mode == M_CK) ? r_ck.tosr : rp_q.tosr;
+        end
       end
     end
   end
 
   logic unused_ok;
-  assign unused_ok = ^{r_ck.top, rr_ck.top};
+  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_q1.o};
 
   // bpu_hist_vec precondition (docs/06-equivalence-policy.md 4) sym_n <= MAX_SYM holds by construction:
   // all three instances are MAX_SYM = 1 and take a 1-bit count ({3'd0, en}).

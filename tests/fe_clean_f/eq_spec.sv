@@ -38,7 +38,11 @@ module eq_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val, .spec_ck(o_ck), .spec_ras_nonempty(o_ne),
     .spec_ras_top(o_top), .spec_ex_fh(o_fh), .refetch, .issue, .g0_h_en, .g0_h_bits, .g0_r_op, .g0_r_val, .hr_mode,
     .hr_ck, .hr_push_n, .hr_push_bits, .rr_mode, .rr_ck, .rr_op, .rr_val);
-  bpu_spec     u_n (.clk, .rst_n, .upd_valid, .base_pc, .br_type, .actual_dir, .upd_is_rvc, .target, .h_mode, .h_ck,
+  logic [RASQ_N-1:0] ck_write_slot;
+  for (genvar j = 0; j < RASQ_N; j++) begin : g_ck_slot
+    assign ck_write_slot[j] = r_ck.tosw == RASQ_W'(j);
+  end
+  bpu_spec     u_n (.ck_write_slot_q(ck_write_slot), .clk, .rst_n, .upd_valid, .base_pc, .br_type, .actual_dir, .upd_is_rvc, .target, .h_mode, .h_ck,
     .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val, .spec_ck(n_ck), .spec_ras_nonempty(n_ne),
     .spec_ras_top(n_top), .spec_ex_fh(n_fh), .refetch, .issue, .g0_h_en, .g0_h_bits, .g0_r_op, .g0_r_val, .hr_mode,
     .hr_ck, .hr_push_n, .hr_push_bits, .rr_mode, .rr_ck, .rr_op, .rr_val);
