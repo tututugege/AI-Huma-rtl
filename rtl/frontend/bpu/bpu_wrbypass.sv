@@ -4,6 +4,7 @@
 
 module bpu_wrbypass #(
   parameter int N      = 8,
+  parameter bit PARALLEL_READ = 0,
   parameter int KEY_W  = 16,
   parameter int DATA_W = 8
 ) (
@@ -26,6 +27,17 @@ module bpu_wrbypass #(
   logic [DATA_W-1:0] data_q  [N];
   logic [PTR_W-1:0]  ptr_q;
 
+  if (PARALLEL_READ) begin : g_parallel_read
+    logic [N-1:0] matches_key;
+    for (genvar i=0; i<N; i++) begin : g_key_match
+      assign matches_key[i] = valid_q[i] && key_q[i] == rd_key;
+    end
+    assign rd_hit = |matches_key;
+    always_comb begin
+      rd_data = '0;
+      for (int i=0; i<N; i++) rd_data |= data_q[i] & {DATA_W{matches_key[i]}};
+    end
+  end else begin : g_priority_read
   always_comb begin
     rd_hit  = 1'b0;
     rd_data = '0;
@@ -37,6 +49,7 @@ module bpu_wrbypass #(
     end
   end
 
+  end
   logic              wr_hit;
   logic [PTR_W-1:0]  wr_hit_idx;
 

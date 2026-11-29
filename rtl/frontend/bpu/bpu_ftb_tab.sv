@@ -85,7 +85,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   );
 
   assign wrb_rd_key = {upd_s, upd_tg[TAG_W-1:0]};
-  bpu_wrbypass #(.N(BPU_WRB_N), .KEY_W(WRB_KEY_W), .DATA_W(WRB_DATA_W)) u_wrb (
+  bpu_wrbypass #(.PARALLEL_READ(TAG == "BPU_FTB1"), .N(BPU_WRB_N), .KEY_W(WRB_KEY_W), .DATA_W(WRB_DATA_W)) u_wrb (
     .clk, .rst_n,
     .rd_key(wrb_rd_key), .rd_hit(wrb_hit), .rd_data(wrb_rd_data),
     .wr_en(wrb_wr_en), .wr_key(wrb_wr_key), .wr_data(wrb_wr_data)
@@ -95,6 +95,24 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   ftb_ent_t         wrb_ent, old_ent, cur_ent, new_ent;
   ftb_upsert_res_t  up_res;
   logic             had_hit, any_slot_v;
+
+  logic ftb1_change;
+  always_comb begin
+    logic [FTB_SLOTS-1:0] hits, changed, empty_slot;
+    hits = '0; changed = '0; empty_slot = '0;
+    for (int k=0; k<FTB_SLOTS; k++) begin
+      ftb_slot_t s;
+      s = cur_ent.s[k];
+      hits[k] = s.valid && s.offset == upd_br.offset;
+      empty_slot[k] = !s.valid;
+      changed[k] = s.br_type != upd_br.br_type || s.carried != upd_br.carried ||
+                   s.is_rvc != upd_br.is_rvc ||
+                   (upd_br.actual_dir && s.target != sv39_pack(upd_br.target)) ||
+                   ((upd_br.br_type != BR_DIRECT || upd_br.actual_dir) ? s.ctr != 3 : s.ctr != 0);
+    end
+    ftb1_change = !had_hit || ((|hits) ? (|(changed & (hits & (~hits + 1'b1)))) :
+                    ((|empty_slot) || upd_br.actual_dir || upd_br.br_type != BR_DIRECT));
+  end
 
   assign {wrb_way, wrb_ent} = wrb_rd_data;
   assign upd_new_ent_o      = new_ent;
@@ -116,7 +134,8 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     any_slot_v = 1'b0;
     for (int k = 0; k < FTB_SLOTS; k++) if (new_ent.s[k].valid) any_slot_v = 1'b1;
     if (!any_slot_v) new_ent.valid = 1'b0;
-    new_ftb_wr     = upd_en && any_slot_v && (!had_hit || !ftb_ent_payload_eq(new_ent, old_ent));
+    new_ftb_wr     = (TAG == "BPU_FTB1") ? upd_en && ftb1_change :
+                     upd_en && any_slot_v && (!had_hit || !ftb_ent_payload_eq(new_ent, old_ent));
     upd_slot_valid = upd_en && any_slot_v && up_res.slot_found;
     upd_slot_idx   = up_res.slot_idx;
     upd_slot_ctr   = up_res.slot_ctr;
@@ -247,6 +266,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     .W(SET_BITS), .DEPTH(SETS), .NB(NB), .MASK_W(WAYS),
     .HAS_RST(1'b0), .HAS_CLR_RD(1'b1), .HOLD_RD0(1'b0), .TAG(TAG)
   ) u_mem (
+    .bank_ce('0), .bank_read('0),
     .clk(clk), .rst_n(rst_n),
     .rd0_en(rd_en), .rd0_addr(rd_set0), .rd0_data(raw_rd0),
     .clr_rd_en(clr_rd_fire), .clr_rd_addr(clr_rd_set), .clr_rd_data(raw_clr_rd),
