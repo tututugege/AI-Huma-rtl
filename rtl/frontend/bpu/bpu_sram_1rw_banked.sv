@@ -3,6 +3,7 @@
 `default_nettype none
 
 module bpu_sram_1rw_banked #(
+  parameter bit DIRECT_CE=0, PREDECODE=0,
   parameter int    W           = 64,
   parameter int    DEPTH       = 4096,
   parameter int    NB          = 8,
@@ -16,6 +17,7 @@ module bpu_sram_1rw_banked #(
   input  logic                     clk,
   input  logic                     rst_n,   // array sweep to INIT while low (ttg_sram_1rw INIT_SWEEP)
   // Predict read port 0
+  input logic [NB-1:0] bank_ce, bank_read,
   input  logic                     rd0_en,
   input  logic [$clog2(DEPTH)-1:0] rd0_addr,
   output logic [W-1:0]             rd0_data,
@@ -76,12 +78,12 @@ module bpu_sram_1rw_banked #(
   always_comb begin
     for (int b = 0; b < NB; b++) begin
       logic h_rd0, h_clr, h_wr, h_rst;
-      h_rd0 = rd0_en && (rd0_bk == BK_W'(b));
+      h_rd0 = rd0_en && (PREDECODE ? bank_read[b] : rd0_bk == BK_W'(b));
       h_clr = HAS_CLR_RD && clr_rd_en && (clr_bk == BK_W'(b));
       h_wr  = wr_en && (wr_bk == BK_W'(b));
       h_rst = HAS_RST && rst_wr_en && (rst_bk == BK_W'(b));
 
-      bk_en[b]    = h_rd0 || h_clr || h_wr || h_rst;
+      bk_en[b]    = DIRECT_CE ? bank_ce[b] : (h_rd0 || h_clr || h_wr || h_rst);
       bk_we[b]    = 1'b0;
       bk_addr[b]  = rd0_row;
       bk_wdata[b] = wr_data;

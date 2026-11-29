@@ -119,7 +119,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic                 upd_en, upd_ah_v, upd_ah_self0;
   logic [XLEN_BITS-1:0] upd_start, upd_ah_key_base, upd_prev_base, upd_pc;
   ex_fh_t               upd_ex_fh;
-  ex_fh0_t              upd_ah_key_ex_fh;
+  logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx;
   ftb1_lookup_meta_t    s2_ftb1_meta, upd_ftb1_meta;
   ah_pred_meta_t        s0_ah_meta, s2_ah_meta, upd_ah_meta;
   ftb_br_upd_t          upd_br;
@@ -135,7 +135,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     ah_self0:     s2_ah_self0,
     ah_key_base:  r1_q.ah_key_base,
     prev_base:    r1_q.prev_base,
-    ah_key_ex_fh: r1_q.ah_key_ex_fh,
+    train_idx: r1_q.ah_v ? ah_ex_tage_idx(r1_q.ah_key_base, r1_q.ah_key_ex_fh) :
+                            ah_ex_tage_idx(r1_q.base, r1_q.ck.h.ex_fh[0]),
     ftb1_meta:    s2_ftb1_meta,
     ah_meta:      s2_ah_meta
   };
@@ -145,27 +146,35 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .rec_wr_en(d_valid), .rec_wr_addr(blk_seq_q[FTB_REC_W-1:0]), .rec_wr_data,
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
-    .upd_ah_key_ex_fh, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pc,
+    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pc,
     .commit_upd_free, .commit_tq_free
   );
 
   // ---- A0 2-Ahead SRAM read launch mux ----
-  logic                 ah_rd_en_eff;
-  logic [XLEN_BITS-1:0] ah_rd_base_eff;
-  ex_fh0_t              ah_rd_key_fh;
-  ex_tage_ix_t          ah_rd_ex_ix;
-  itt_ix_t              ah_rd_itt_ix;
+  logic replay_pending_q, replay_read;
+  logic ah_rd_en_eff;
+  ex_tage_ix_t ah_rd_ex_ix;
+  itt_ix_t ah_rd_itt_ix;
+  logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req;
 
+  always_ff @(posedge clk) replay_pending_q <= rst_n && ovr;
+  assign replay_read = replay_pending_q && !icache_read_ready;
+  assign ah_rd_en_eff = !refetch && (replay_read || icache_read_ready);
   always_comb begin
-    // an S2 override relaunches the read for its own block (fast override, no registered ovr_pend bubble)
-    ah_rd_en_eff     = !refetch && (ovr || icache_read_ready);
-    ah_rd_base_eff   = ovr ? r1_q.base          : s0_base;
-    ah_rd_key_fh     = ovr ? r1_q.ck.h.ex_fh[0] : spec_ex_fh[0];
-    // the read launch needs only the index: w / tag of the read index are not consumed
-    ah_rd_ex_ix      = '0;
-    ah_rd_itt_ix     = '0;
-    ah_rd_ex_ix.idx  = ah_ex_tage_idx(ah_rd_base_eff, ah_rd_key_fh);
-    ah_rd_itt_ix.idx = ah_itt_idx(ah_rd_base_eff, ah_rd_key_fh);
+    ah_rd_ex_ix = '0;
+    ah_rd_itt_ix = '0;
+    if (replay_read) begin
+      ah_rd_ex_ix.idx = ah_ex_tage_idx(ah_key_q.key_base, ah_key_q.key_ex_fh);
+      ah_rd_itt_ix.idx = ah_itt_idx(ah_key_q.key_base, ah_key_q.key_ex_fh);
+    end else begin
+      ah_rd_ex_ix.idx = ah_ex_tage_idx(s0_base, spec_ex_fh[0]);
+      ah_rd_itt_ix.idx = ah_itt_idx(s0_base, spec_ex_fh[0]);
+    end
+  end
+  for (genvar t=0; t<EX_TN; t++) begin : g_ahead_table
+    for (genvar b=0; b<BPU_AH_TAGE_BANKS; b++) begin : g_read_bank
+      assign ah_bank_req[t][b] = ah_rd_en_eff && ah_rd_ex_ix.idx[t][1:0] == 2'(b);
+    end
   end
 
   // ---- Single-Set Predictor Arrays ----
@@ -180,13 +189,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   bpu_ftb_arrays u_arrays (
     .clk, .rst_n,
-    .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_rd_ex_ix, .ah_rd_itt_ix,
+    .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_bank_req, .ah_rd_ex_ix, .ah_rd_itt_ix,
     .ftb0_hit, .ftb0_ent, .ah_sram_raw, .ah_use_alt,
     .s1_valid(r0_q.valid), .s1_base(r0_q.base), .s2_base(r1_q.base),
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
     .ff_en, .ff_base(r1_q.base), .ff_ent(s2_ftb_ent),
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
-    .upd_ah_key_ex_fh, .upd_ftb1_meta, .upd_ah_meta, .upd_br,
+    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br,
     .clr_en(pd_valid && pd_nb_valid && pdq_have), .clr_base(pd_base), .clr_pc(pd_nb_pc)
   );
 
@@ -216,7 +225,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   bpu_ctl u_ctl (
     .refetch, .refetch_pd, .rep_ok_in,
-    .pd_valid, .pd_flush, .pdq_have, .icache_read_ready,
+    .pd_valid, .pd_flush, .pdq_have, .icache_read_ready(icache_read_ready && !replay_read),
     .r0(r0_q), .r1(r1_q), .fin_diff,
     .d_valid, .ovr, .squash_n, .hold_n(ctl_hold_n), .issue, .s0_go, .pd_restore, .rep_ok
   );
@@ -230,7 +239,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .hr_mode, .hr_ck, .hr_push_n, .hr_push_bits, .rr_mode, .rr_ck, .rr_op, .rr_val
   );
 
+  logic [RASQ_N-1:0] ck_write_slot_q;
+  for (genvar j=0; j<RASQ_N; j++) begin : g_ck_write_slot
+    always_ff @(posedge clk) ck_write_slot_q[j] <= r0_q.ck.r.tosw == RASQ_W'(j);
+  end
+
   bpu_spec u_spec (
+    .ck_write_slot_q,
     .clk, .rst_n, .upd_valid, .base_pc, .br_type, .actual_dir, .upd_is_rvc, .target,
     .h_mode, .h_ck, .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val,
     .spec_ck, .spec_ras_nonempty, .spec_ras_top, .spec_ex_fh,
@@ -275,12 +290,15 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       prev_base_d       = '0;
     end else if (ovr) begin
       ah_a1_raw_d.valid = 1'b0;
-      ah_key_d          = '{valid: 1'b1, key_base: r1_q.base, key_ex_fh: r1_q.ck.h.ex_fh[0]};
+      ah_key_d          = '{valid: 1'b0, key_base: r1_q.base, key_ex_fh: r1_q.ck.h.ex_fh[0]};
       prev_base_d       = r1_q.base;
+    end else if (replay_read) begin
+      ah_key_d.valid = 1'b1;
     end else if (icache_read_ready) begin
       ah_key_d    = '{valid: 1'b1, key_base: s0_base, key_ex_fh: spec_ex_fh[0]};
       ah_a1_raw_d = '{valid: ah_key_q.valid, key_base: ah_key_q.key_base,
-                      key_ex_fh: ah_key_q.key_ex_fh, raw: ah_sram_raw};
+                      key_ex_fh: ah_key_q.key_ex_fh, path_bit: s0_base != block_bnd(ah_key_q.key_base),
+                      raw: ah_sram_raw};
       prev_base_d = s0_base;
     end
   end

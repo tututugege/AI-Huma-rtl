@@ -6,6 +6,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   input  logic                  rst_n,
   // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
   input  logic                  rd_en,
+  input logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
   input  logic [EX_TN-1:0]      rd_sup,
   /* verilator lint_off UNUSEDSIGNAL */
   input  ex_tage_ix_t           rd_ix,
@@ -207,6 +208,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
 
   for (genvar t = 0; t < EX_TN; t++) begin : g_tbl
     bpu_sram_1rw_banked #(
+      .DIRECT_CE(1'b0), .PREDECODE(1'b1),
       .W       (TBL_W),
       .DEPTH   (EX_TAGE_SETS),
       .NB      (BPU_AH_TAGE_BANKS),
@@ -216,6 +218,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       .INIT    ({TBL_W{1'b0}}),
       .TAG     ("BPU_AH_EX_TAGE")
     ) u_tbl (
+      .bank_ce('0), .bank_read(ah_bank_req[t]),
       .clk         (clk),
       .rst_n       (rst_n),
       .rd0_en      (rd_en && !rd_sup[t]),
