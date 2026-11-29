@@ -132,6 +132,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   // ---- PMU event bus, tier 1 (EXP-013): read by the testbench; the pmu counters are not on a CSR yet ----
   logic rob_bcast_interrupt;
   logic [COMMIT_WIDTH-1:0] dis2rob_dis_fire, pmu_slot_valid_vec;  // dispatch slots = DECODE_WIDTH = COMMIT_WIDTH
+  logic pmu_dispatch_flush, pmu_branch_mispred;
   logic pmu_slot_valid [COMMIT_WIDTH];
   always_comb begin
     for (int i = 0; i < COMMIT_WIDTH; i++) pmu_slot_valid_vec[i] = pmu_slot_valid[i];
@@ -170,7 +171,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   pmu_ev_core #(.COMMIT_W(COMMIT_WIDTH)) u_pmu_ev (
     .commit_valid(rob_commit_valid), .commit_type(rob_commit_uop_type),
     .interrupt(rob_bcast_interrupt), .flush(rob_bcast_flush), .exception(rob_bcast_exception),
-    .redirect(out_mispred), .slot_valid(pmu_slot_valid_vec), .slot_fire(dis2rob_dis_fire),
+    .branch_mispred(pmu_branch_mispred), .dispatch_flush(pmu_dispatch_flush), .slot_valid(pmu_slot_valid_vec), .slot_fire(dis2rob_dis_fire),
     .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc));
 
   // ---- back end (outputs nobody in the core needs are not connected) ----
@@ -266,7 +267,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_interrupt(rob_bcast_interrupt),
     .dis2rob_dis_fire(dis2rob_dis_fire),
-    .pmu_slot_valid(pmu_slot_valid),
+    .pmu_slot_valid(pmu_slot_valid), .pmu_branch_mispred, .pmu_dispatch_flush,
     .rob_bcast_mret(rob_bcast_mret),
     .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_sret(rob_bcast_sret),

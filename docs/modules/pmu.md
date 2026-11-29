@@ -47,7 +47,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 | 方向 | 信号 | 含义 |
 | --- | --- | --- |
 | 入 | `commit_valid[COMMIT_W]`、`commit_type[COMMIT_W]`、`interrupt` | 退休流；`interrupt` 为真的周期里提交槽不算退休 |
-| 入 | `flush`、`exception`、`redirect` | `rob_bcast_flush`、`rob_bcast_exception`、`out_mispred`（冲刷也会让它为真） |
+| 入 | `flush`、`exception`、`branch_mispred`、`dispatch_flush` | ROB 当拍冲刷与异常、分支解析广播、dispatch 收到的延迟一拍的 ROB 冲刷 |
 | 入 | `slot_valid`、`slot_fire` | 分派级每个槽有无指令、有无分派（来自 `back_top` 的 `pmu_slot_valid`、`dis2rob_dis_fire`） |
 | 出 | `ev_inc` | 事件总线 |
 
@@ -78,8 +78,8 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 ### 5.1 `pmu_ev_core`
 
 - **退休类**：`retire[i] = commit_valid[i] & !interrupt`；`load` = 类型为 LOAD 或 AMO，`store` = STORE 或 AMO（AMO 同时算 load 和 store）；`branch` = BR；`jump` = JAL 或 JALR；各用 `ttg_popcount` 数槽；`CYC_COMMIT_ZERO` = 本拍退休 0 条，`CYC_COMMIT_FULL` = 退休 `COMMIT_W` 条。类型编码是 `pmu_ev_core` 里的常量（JAL 1、JALR 2、BR 4、LOAD 5、STORE 6、AMO 18），与 `dis_pkg.sv` 的指令类型枚举 `inst_type_e` 的编号一致（NOP 0、JAL 1、JALR 2、BR 4、LOAD 5、STORE 6、AMO 18）。
-- **流类**：`BR_MISPRED = redirect & !flush`；`FLUSH_EXCEPTION = flush & exception`；`FLUSH_OTHER = flush & !exception`。
-- **分派槽**（每槽恰好落入一类）：`kill = redirect`；`blocked[i]` = 非 kill 且（前一槽已 blocked，或本槽有效但没分派）——从第一个有效但没分派的槽起往后都算后端停顿；`killed` = 有效、未分派、且本拍是 kill；`empty` = 其余未分派的槽；`FIRE` = 分派的槽数。`recovering_q`：kill 后置位，直到再有槽有效（`|slot_valid`）才清；`recov_flush_q` 记是冲刷还是误预测。重填期间的空槽数记到 `SLOT_FE_RECOV_FLUSH` 或 `SLOT_FE_RECOV_MISPRED`（`recov_now = recovering_q | kill`）；`CYC_RECOVERING = recovering_q`。恒等式 `slots = FIRE + FE_EMPTY + BE + KILLED` 每拍成立（`pmu_events.def` 文件头说由模型 `PMU=1` 检查）。
+- **流类**：`BR_MISPRED = branch_mispred`；`FLUSH_EXCEPTION = flush & exception`；`FLUSH_OTHER = flush & !exception`。
+- **分派槽**（每槽恰好落入一类）：`kill = dispatch_flush | branch_mispred`；`blocked[i]` = 非 kill 且（前一槽已 blocked，或本槽有效但没分派）——从第一个有效但没分派的槽起往后都算后端停顿；`killed` = 有效、未分派、且本拍是 kill；`empty` = 其余未分派的槽；`FIRE` = 分派的槽数。`recovering_q`：ROB 发出 flush 或分支解析广播误预测后置位，直到再有槽有效（`|slot_valid`）才清；`recov_flush_q` 记是冲刷还是误预测。重填期间的空槽数记到 `SLOT_FE_RECOV_FLUSH` 或 `SLOT_FE_RECOV_MISPRED`（`recov_now = recovering_q | kill`）；`CYC_RECOVERING = recovering_q`。恒等式 `slots = FIRE + FE_EMPTY + BE + KILLED` 每拍成立（`pmu_events.def` 文件头说由模型 `PMU=1` 检查）。
 
 ### 5.2 `pmu`
 
