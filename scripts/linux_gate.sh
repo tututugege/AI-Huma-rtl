@@ -21,7 +21,7 @@ fail=0
 chk=$(grep -a -o '\[FM\] [0-9]* instructions checked.*' "$OUT/rtl.err" | tail -1)
 bad=$(grep -aE "^\[FM\].*(rtl=|rejects|device load #|store address|MISMATCH)" "$OUT/rtl.err" | head -3)
 if [ -n "$chk" ] && [ -z "$bad" ]; then echo "PASS function-model check: $chk"; else echo "FAIL function-model check: ${bad:-no [FM] summary}"; fail=1; fi
-pmu=$(python3 "$ROOT/scripts/align_check.py" "$OUT/tm.err" "$OUT/p_series.csv" "$OUT/rtl.out" "$OUT/rtl.err" "$DEF" | grep -a "^PMU series")
+pmu=$(python3 "$ROOT/scripts/align_check.py" "$OUT/tm.err" "$OUT/p_series.csv" "$OUT/rtl.out" "$OUT/rtl.err" "$DEF" --full-intervals "$CYC" "$IV" 2>&1 | grep -a "^PMU series")
 case "$pmu" in *"tier-1 events equal"*) echo "PASS $pmu";; *) echo "FAIL $pmu"; fail=1;; esac
 if [ "${NEED_LOGIN:-1}" = 1 ]; then
   # PMU records share stdout with the byte-at-a-time UART and can split the prompt.

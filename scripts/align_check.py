@@ -2,6 +2,7 @@
 """Find the first point where the RTL and the trace-model disagree.
 
 usage: align_check.py <model_stderr> <model_series.csv> <rtl_stdout> <rtl_stderr> <pmu_events.def> [--bin N] [--skip K]
+  --full-intervals CYCLES PERIOD: require and compare every complete boot PMU interval, including the last.
   --skip K: do not compare the first K PMU intervals (a run restored from a checkpoint: interval 0 holds the restore program's statistics)
 
 Two independent kinds of evidence, both written by the simulators themselves (scripts/align_check.sh runs them):
@@ -24,7 +25,16 @@ def read_fpr(path):
     return d
 
 def main():
-    a = [x for x in sys.argv[1:] if not x.startswith("--")]
+    args = sys.argv[1:]
+    expected = None
+    if "--full-intervals" in args:
+        pos = args.index("--full-intervals")
+        cycles, period = map(int, args[pos + 1:pos + 3])
+        if period <= 0 or cycles < period:
+            sys.exit("PMU series: boot run has no complete interval")
+        expected = list(range(period, cycles + 1, period))
+        args = args[:pos] + args[pos + 3:]
+    a = [x for x in args if not x.startswith("--")]
     binw = int(sys.argv[sys.argv.index("--bin") + 1]) if "--bin" in sys.argv else 256
     if "--bin" in sys.argv: a.remove(sys.argv[sys.argv.index("--bin") + 1])
     skip = int(sys.argv[sys.argv.index("--skip") + 1]) if "--skip" in sys.argv else 0
@@ -42,6 +52,16 @@ def main():
     t1 = ["CYCLES", "INSTRET", "COMMIT_LOAD", "COMMIT_STORE", "COMMIT_BRANCH", "COMMIT_JUMP", "CYC_COMMIT_ZERO", "CYC_COMMIT_FULL", "BR_MISPRED",
           "FLUSH_EXCEPTION", "FLUSH_OTHER", "SLOT_FIRE", "SLOT_KILLED", "SLOT_FE_EMPTY", "SLOT_FE_RECOV_MISPRED", "SLOT_FE_RECOV_FLUSH", "SLOT_BE", "CYC_RECOVERING"]
     n = min(len(tm), len(rtl)) - 1   # the last interval may be incomplete
+    if expected is not None:
+        if ([int(row["cycle"]) for row in tm[:len(expected)]] != expected or
+                [cycle for cycle, _ in rtl[:len(expected)]] != expected):
+            sys.exit("PMU series: missing or misaligned complete interval")
+        if any(event not in names or event not in tm[0] for event in t1):
+            sys.exit("PMU series: missing tier-1 event definition")
+        last_index = max(names.index(event) for event in t1)
+        if any(len(values) <= last_index for _, values in rtl[:len(expected)]):
+            sys.exit("PMU series: incomplete RTL event record")
+        n = len(expected)
     first = None
     for i in range(skip, max(n, 0)):
         diffs = []

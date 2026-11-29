@@ -69,9 +69,11 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
 
     if (ah_src_v) begin
+      s0_ah_meta.path_bit = ah_a1_raw_q.path_bit;
       s0_ah_dir_itt.valid = 1'b1;
       for (int k = 0; k < FTB_SLOTS; k++) begin
-        sl_sel                 = ah_ex_tage_select_slot(s0_ex_ix, ah_a1_raw_q.raw.ex_tage_raw[k], ah_use_alt);
+        sl_sel                 = ah_ex_tage_select_slot(s0_ex_ix,
+                           ah_a1_raw_q.raw.ex_tage_raw[k ^ int'(ah_a1_raw_q.path_bit)], ah_use_alt);
         s0_ah_dir_itt.s[k]     = sl_sel.st;
         s0_ah_meta.ex_tage[k]  = sl_sel.meta;
       end

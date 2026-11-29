@@ -27,7 +27,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic                    upd_ah_self0,
   output logic [XLEN_BITS-1:0]    upd_ah_key_base,
   output logic [XLEN_BITS-1:0]    upd_prev_base,
-  output ex_fh0_t                 upd_ah_key_ex_fh,
+  output logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx,
   output ftb1_lookup_meta_t       upd_ftb1_meta,
   output ah_pred_meta_t           upd_ah_meta,
   output ftb_br_upd_t             upd_br,
@@ -61,7 +61,21 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   logic [FTB_REC_W-1:0] next_rec_id;
   logic [REC_BITS-1:0]  rec_rd_raw;
 
-  assign next_rec_id = brq_d[head_d].blk_id[FTB_REC_W-1:0];
+  logic [NCOMMIT-1:0] enq_req;
+  logic rec_re;
+  for (genvar lane = 0; lane < NCOMMIT; lane++) begin : g_enq_req
+    assign enq_req[lane] = upd_valid[lane] && br_type[lane] != BR_NONCTL;
+  end
+
+  // Pop leaves the old second entry at the head, or the first arriving lane.
+  always_comb begin
+    next_rec_id = '0;
+    for (int i = NCOMMIT-1; i >= 0; i--)
+      if (enq_req[i]) next_rec_id = blk_id[i][FTB_REC_W-1:0];
+    if (cnt_q > CNT_W'(1))
+      next_rec_id = brq_q[head_q + PTR_W'(1)].blk_id[FTB_REC_W-1:0];
+  end
+  assign rec_re = (cnt_q > CNT_W'(1)) || (|enq_req);
 
   ttg_sram_1r1w #(
     .DEPTH      (FTB_REC_N),
@@ -70,7 +84,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     .TAG        ("BPU_FTB_REC")
   ) u_rec (
     .clk  (clk), .rst_n(rst_n),
-    .re   (cnt_d != '0),
+    .re   (rec_re),
     .raddr(next_rec_id),
     .rdata(rec_rd_raw),
     .we   (rec_wr_en),
@@ -118,7 +132,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign upd_ah_self0     = train_t1_rc_q.ah_self0;
   assign upd_ah_key_base  = train_t1_rc_q.ah_key_base;
   assign upd_prev_base    = train_t1_rc_q.prev_base;
-  assign upd_ah_key_ex_fh = train_t1_rc_q.ah_key_ex_fh;
+  assign train_idx = train_t1_rc_q.train_idx;
   assign upd_ftb1_meta    = train_t1_rc_q.ftb1_meta;
   assign upd_ah_meta      = train_t1_rc_q.ah_meta;
   assign upd_br           = train_t1_br_q;

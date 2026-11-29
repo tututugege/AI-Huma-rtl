@@ -228,8 +228,8 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     dup_tmp = 1'b0; idx_tmp = '0;
     if (b_miss_en) begin
       for (int k = 0; k < FDIP_Q; k++) begin
-        idx_tmp = qh_tmp + FDIP_QP_W'(k);
-        if ((FDIP_QN_W'(k) < qn_tmp) && (q_tmp[idx_tmp] == lva_bm)) dup_tmp = 1'b1;
+        idx_tmp = FDIP_QP_W'(k) - qh_tmp;
+        if ((FDIP_QN_W'(idx_tmp) < qn_tmp) && (q_tmp[k] == lva_bm)) dup_tmp = 1'b1;
       end
       if (!dup_tmp) begin
         if (qn_tmp >= FDIP_QN_W'(FDIP_Q)) begin qh_tmp = qh_tmp + FDIP_QP_W'(1); qn_tmp = qn_tmp - FDIP_QN_W'(1); end
@@ -241,8 +241,8 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     if (s2_en) begin
       dup_tmp = 1'b0;
       for (int k = 0; k < FDIP_Q; k++) begin
-        idx_tmp = qh_tmp + FDIP_QP_W'(k);
-        if ((FDIP_QN_W'(k) < qn_tmp) && (q_tmp[idx_tmp] == lva_s2)) dup_tmp = 1'b1;
+        idx_tmp = FDIP_QP_W'(k) - qh_tmp;
+        if ((FDIP_QN_W'(idx_tmp) < qn_tmp) && (q_tmp[k] == lva_s2)) dup_tmp = 1'b1;
       end
       if (!dup_tmp) begin
         if (qn_tmp >= FDIP_QN_W'(FDIP_Q)) begin qh_tmp = qh_tmp + FDIP_QP_W'(1); qn_tmp = qn_tmp - FDIP_QN_W'(1); end

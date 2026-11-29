@@ -143,7 +143,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     f0_b_need    = f0_straddle || f0_tail;
     f0_a_len     = f0_straddle ? 4'((7'd64 - {1'b0, f0_pc[5:0]}) >> 1) : 4'd0;
     f0_b_nwords  = f0_straddle ? (4'd0 - f0_a_len) : (f0_tail ? 4'd1 : 4'd0);
-    f0_b_addr    = {f0_pc[XLEN_BITS-1:6] + (XLEN_BITS-6)'(1), 6'd0};
+    f0_b_addr    = {arr_rd_pc[XLEN_BITS-1:12], arr_rd_pc[11:6] + 6'd1, 6'd0};
     f0_b_pa_ok   = f0_ppn[IC_TAG_W-1];
     f0_b_en      = f0_from_sram && f0_b_need && f0_b_pa_ok;
     b_miss_en = f0_b_en && !arr_b_hit;

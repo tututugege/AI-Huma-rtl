@@ -119,6 +119,7 @@ module bpu_ftb_itt import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       .HOLD_RD0(HOLD_RD0),
       .TAG     (TAG)
     ) u_mem (
+    .bank_ce('0), .bank_read('0),
       .clk         (clk),
       .rst_n       (rst_n),
       .rd0_en      (rd_en && !rd_sup[k]),
