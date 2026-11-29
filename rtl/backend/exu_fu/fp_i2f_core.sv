@@ -1,3 +1,4 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::I2F (operation class); arithmetic checked against SoftFloat.
 // Synthesizable RV64FD I2F core: fcvt.{s,d}.{w,wu,l,lu} and fmv.{w,d}.x.
 // Combinational; bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none

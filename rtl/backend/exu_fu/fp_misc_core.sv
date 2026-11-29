@@ -1,3 +1,4 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::FMISC (operation class); arithmetic checked against SoftFloat.
 // Synthesizable RV64FD FMISC core: fsgnj*, fmin/fmax, feq/flt/fle, fclass, fmv.x.w/d.
 // Combinational; bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none

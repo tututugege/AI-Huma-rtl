@@ -12,7 +12,8 @@ module ren_elim_sel
 ) (
   input  logic [N-1:0] inst_valid,
   input  logic [N-1:0] move_shape,          // addi rd, rs, 0 with real rd and rs (pre-decoded in S1)
-  input  logic [N-1:0] raw_hit_src1 [N],    // pre-decoded in S1: dest_en[j] & ~dest_fp[j] & (dest_areg[j]==src1_areg[i])
+  // pre-decoded in S1: dest_en[j] & ~dest_fp[j] & (dest_areg[j]==src1_areg[i])
+  input  logic [N-1:0] raw_hit_src1 [N],
   output logic [N-1:0] elim
 );
 

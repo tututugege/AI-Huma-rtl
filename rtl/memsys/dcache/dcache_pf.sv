@@ -57,7 +57,8 @@ module dcache_pf
   assign head_line  = q_line_q[q_head_q];
   assign head_llc   = q_llc_q[q_head_q];
 
-  // ---------------- Berti submodules (pipelined hist -> srch_r_q -> tab, no same-cycle srch->trig bypass) ----------------
+  // ---------------- Berti submodules (pipelined hist -> srch_r_q -> tab, no same-cycle srch->trig bypass)
+  // ----------------
   logic               srch_v, srch_r_v_q, trig_go, push_en, push_llc;
   logic [31:0]        srch_pc, srch_r_pc_q;
   logic [15:0]        srch_uniq, srch_r_uniq_q, trig_mask;

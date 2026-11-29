@@ -121,9 +121,11 @@ module axi_llc
     .mrd_v(mem_rd_req_valid), .mrd_addr(mem_rd_req_addr), .mrd_size(mem_rd_req_size), .mrd_id(mem_rd_req_id),
     .mwr_v(mem_wr_req_valid), .mwr_addr(mem_wr_req_addr), .mwr_data(mem_wr_req_data), .mwr_strb(mem_wr_req_strb),
     .mwr_size(mem_wr_req_size), .mwr_id(mem_wr_req_id),
-    .hz_lk_valid(hz_lookup_valid), .hz_lk_is_write(hz_lookup_is_write), .hz_lk_is_pf(hz_lookup_is_pf), .hz_lk_addr(hz_lookup_addr),
+    .hz_lk_valid(hz_lookup_valid), .hz_lk_is_write(hz_lookup_is_write), .hz_lk_is_pf(hz_lookup_is_pf),
+        .hz_lk_addr(hz_lookup_addr),
     .hz_lk_master(hz_lookup_master), .hz_lk_id(hz_lookup_id), .hz_rr_fresh(hz_rr_fresh),
-    .hz_ms_valid(hz_ms_valid), .hz_ms_is_write(hz_ms_is_write), .hz_ms_is_pf(hz_ms_is_pf), .hz_ms_master(hz_ms_master), .hz_ms_id(hz_ms_id),
+    .hz_ms_valid(hz_ms_valid), .hz_ms_is_write(hz_ms_is_write), .hz_ms_is_pf(hz_ms_is_pf), .hz_ms_master(hz_ms_master),
+        .hz_ms_id(hz_ms_id),
       .hz_ms_line(hz_ms_line),
     .hz_wc_valid(hz_wc_valid), .hz_wc_line(hz_wc_line), .hz_wr_line(hz_wr_line)
   );

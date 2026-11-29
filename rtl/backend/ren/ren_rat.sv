@@ -100,7 +100,8 @@ module ren_rat
     assign rd_preg[r] = (|sel) ? to_global(rd_tag) : '0;
   end
 
-  // ---- 1-cycle pipelined checkpoint snapshot (branch cannot mispredict at T+1, so T+1 write is 0-cycle transparent) ----
+  // ---- 1-cycle pipelined checkpoint snapshot (branch cannot mispredict at T+1, so T+1 write is 0-cycle transparent)
+  // ----
   ent_t         ck_spec_q;
   logic [N-1:0] ck_lane_oh_q, ck_alloc_cand_q;
   areg_t        ck_alloc_areg_q [N];

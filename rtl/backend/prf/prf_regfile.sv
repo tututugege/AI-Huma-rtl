@@ -1,7 +1,8 @@
 // Ref: back-end/Prf.cpp  class Prf  reg_file[] / seq
 `default_nettype none
 
-// Physical register storage: NREG x XLEN_BITS, NRD asynchronous read ports, per-register write enable from prf_write_arb.
+// Physical register storage: NREG x XLEN_BITS, NRD asynchronous read ports, per-register write enable from
+// prf_write_arb.
 module prf_regfile import ttg_cfg_pkg::*; #(
   parameter int NREG = PRF_NUM,
   parameter int NRD  = 2 * ISSUE_WIDTH

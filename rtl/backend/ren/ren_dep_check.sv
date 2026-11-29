@@ -12,7 +12,8 @@ module ren_dep_check
   parameter int N = DECODE_WIDTH
 ) (
   input  logic [N-2:0] inst_valid,   // the youngest slot never produces for an older one
-  input  logic [N-1:0] raw_hit_dest [N],    // pre-decoded in S1: dest_en[j] & ~dest_fp[j] & (dest_areg[i]==dest_areg[j])
+  // pre-decoded in S1: dest_en[j] & ~dest_fp[j] & (dest_areg[i]==dest_areg[j])
+  input  logic [N-1:0] raw_hit_dest [N],
   input  logic [N-1:0] raw_hit_src1 [N],
   input  logic [N-1:0] raw_hit_src2 [N],
   input  preg_t        alloc_reg [N],       // preg newly allocated to slot j (0 if none)
@@ -59,15 +60,20 @@ module ren_dep_check
     end
 
     // Shared priority select for src1 (highest-index older hit wins)
-    ttg_first_set  #(.N(N))                    u_src1_pick  (.req(hit_src1_rev),  .onehot(pick_src1_rev), .any(any_src1));
+    ttg_first_set  #(.N(N))                    u_src1_pick  (.req(hit_src1_rev),  .onehot(pick_src1_rev),
+        .any(any_src1));
     // Level 1: 1-hop destination preg (zero cross-lane dependency)
-    ttg_onehot_mux #(.N(N), .W(PRF_IDX_WIDTH)) u_src1_alloc (.sel(pick_src1_rev), .data(alloc_rev),       .out(val_src1_alloc));
+    ttg_onehot_mux #(.N(N), .W(PRF_IDX_WIDTH)) u_src1_alloc (.sel(pick_src1_rev), .data(alloc_rev),
+        .out(val_src1_alloc));
     assign dest_of[i]       = elim[i] ? (any_src1 ? val_src1_alloc : src1_normal[i]) : alloc_reg[i];
 
     // Level 2: final source and old-dest bypass from dest_of[0..i-1]
-    ttg_onehot_mux #(.N(N), .W(PRF_IDX_WIDTH)) u_src1_mux   (.sel(pick_src1_rev), .data(dest_of_rev),     .out(val_src1));
-    ren_last_write #(.N(N), .W(PRF_IDX_WIDTH)) u_dest       (.hit(hit_dest),      .data(dest_of),         .any(any_dest), .value(val_dest));
-    ren_last_write #(.N(N), .W(PRF_IDX_WIDTH)) u_src2       (.hit(hit_src2),      .data(dest_of),         .any(any_src2), .value(val_src2));
+    ttg_onehot_mux #(.N(N), .W(PRF_IDX_WIDTH)) u_src1_mux   (.sel(pick_src1_rev), .data(dest_of_rev),
+        .out(val_src1));
+    ren_last_write #(.N(N), .W(PRF_IDX_WIDTH)) u_dest       (.hit(hit_dest),      .data(dest_of),
+        .any(any_dest), .value(val_dest));
+    ren_last_write #(.N(N), .W(PRF_IDX_WIDTH)) u_src2       (.hit(hit_src2),      .data(dest_of),
+        .any(any_src2), .value(val_src2));
 
     assign old_dest_preg[i] = any_dest ? val_dest : dest_normal[i];
     assign src1_preg[i]     = any_src1 ? val_src1 : src1_normal[i];

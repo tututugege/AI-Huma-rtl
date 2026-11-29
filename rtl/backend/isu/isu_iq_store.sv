@@ -122,7 +122,8 @@ module isu_iq_store
       rob_flag:  enq_uop[w].rob_flag,
       op:        enq_uop[w].op
     };
-    assign enq_killed[w] = flush_br && ttg_rob_younger(enq_uop[w].rob_idx, enq_uop[w].rob_flag, flush_rob_idx, flush_rob_flag);
+    assign enq_killed[w] = flush_br && ttg_rob_younger(enq_uop[w].rob_idx, enq_uop[w].rob_flag, flush_rob_idx,
+        flush_rob_flag);
   end
 
   for (genvar i = 0; i < SIZE; i++) begin : g_slot
@@ -159,16 +160,16 @@ module isu_iq_store
 
     if (HAS_DEST) begin : g_dest
       localparam int W = PRF_IDX_WIDTH + 1;
-      logic [W-1:0] e [DW], sel, q;
+      logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].dest_preg, enq_uop[w].dest_en};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_dest_preg, f_dest_en} = q;
+      assign {f_dest_preg, f_dest_en} = field_q;
     end else begin : g_no_dest
       assign f_dest_preg = '0;
       assign f_dest_en   = 1'b0;
@@ -176,16 +177,16 @@ module isu_iq_store
 
     if (HAS_SRC2) begin : g_src2_f
       localparam int W = PRF_IDX_WIDTH + 1;
-      logic [W-1:0] e [DW], sel, q;
+      logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src2_preg, enq_uop[w].src2_en};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_src2_preg, f_src2_en} = q;
+      assign {f_src2_preg, f_src2_en} = field_q;
     end else begin : g_no_src2_f
       assign f_src2_preg = '0;
       assign f_src2_en   = 1'b0;
@@ -193,16 +194,16 @@ module isu_iq_store
 
     if (HAS_SRC3) begin : g_src3_f
       localparam int W = PRF_IDX_WIDTH + 1;
-      logic [W-1:0] e [DW], sel, q;
+      logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src3_preg, enq_uop[w].src3_en};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_src3_preg, f_src3_en} = q;
+      assign {f_src3_preg, f_src3_en} = field_q;
     end else begin : g_no_src3_f
       assign f_src3_preg = '0;
       assign f_src3_en   = 1'b0;
@@ -210,16 +211,16 @@ module isu_iq_store
 
     if (HAS_FTQ) begin : g_ftq_f
       localparam int W = FTQ_IDX_WIDTH + FTQ_OFFSET_WIDTH;
-      logic [W-1:0] e [DW], sel, q;
+      logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].ftq_idx, enq_uop[w].ftq_offset};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_ftq_idx, f_ftq_offset} = q;
+      assign {f_ftq_idx, f_ftq_offset} = field_q;
     end else begin : g_no_ftq_f
       assign f_ftq_idx    = '0;
       assign f_ftq_offset = '0;
@@ -227,128 +228,128 @@ module isu_iq_store
 
     if (HAS_STQ) begin : g_stq_f
       localparam int W = STQ_IDX_WIDTH + 1;
-      logic [W-1:0] e [DW], sel, q;
+      logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].stq_idx, enq_uop[w].stq_flag};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_stq_idx, f_stq_flag} = q;
+      assign {f_stq_idx, f_stq_flag} = field_q;
     end else begin : g_no_stq_f
       assign f_stq_idx  = '0;
       assign f_stq_flag = 1'b0;
     end
 
     if (HAS_LDQ) begin : g_ldq_f
-      logic [LDQ_IDX_WIDTH-1:0] e [DW], sel, q;
+      logic [LDQ_IDX_WIDTH-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].ldq_idx;
       end
       ttg_onehot_mux #(.N(DW), .W(LDQ_IDX_WIDTH)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign f_ldq_idx = q;
+      assign f_ldq_idx = field_q;
     end else begin : g_no_ldq_f
       assign f_ldq_idx = '0;
     end
 
     if (HAS_CSR) begin : g_csr_f
-      logic [CSR_IDX_WIDTH-1:0] e [DW], sel, q;
+      logic [CSR_IDX_WIDTH-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].csr_idx;
       end
       ttg_onehot_mux #(.N(DW), .W(CSR_IDX_WIDTH)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign f_csr_idx = q;
+      assign f_csr_idx = field_q;
     end else begin : g_no_csr_f
       assign f_csr_idx = '0;
     end
 
     if (HAS_ATOMIC) begin : g_atom_f
       logic [DW-1:0] e;
-      logic q;
+      logic field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].is_atomic;
       end
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= 1'b0;
-        else if (write) q <= |(hit & e);
+        if (!rst_n)     field_q <= 1'b0;
+        else if (write) field_q <= |(hit & e);
       end
-      assign f_is_atomic = q;
+      assign f_is_atomic = field_q;
     end else begin : g_no_atom_f
       assign f_is_atomic = 1'b0;
     end
 
     if (HAS_FUNC7) begin : g_f7_f
-      logic [6:0] e [DW], sel, q;
+      logic [6:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].func7;
       end
       ttg_onehot_mux #(.N(DW), .W(7)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign f_func7 = q;
+      assign f_func7 = field_q;
     end else begin : g_no_f7_f
       assign f_func7 = '0;
     end
 
     if (HAS_ALU_FL) begin : g_alu_fl
-      logic [2:0] e [DW], sel, q;
+      logic [2:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src1_is_pc, enq_uop[w].src2_is_imm, enq_uop[w].is_word};
       end
       ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_src1_is_pc, f_src2_is_imm, f_is_word} = q;
+      assign {f_src1_is_pc, f_src2_is_imm, f_is_word} = field_q;
     end else begin : g_no_alu_fl
       assign {f_src1_is_pc, f_src2_is_imm, f_is_word} = 3'b0;
     end
 
     if (HAS_FP_FL) begin : g_fp_fl
-      logic [2:0] e [DW], sel, q;
+      logic [2:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp};
       end
       ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
-      assign {f_dest_fp, f_src1_fp, f_src2_fp} = q;
+      assign {f_dest_fp, f_src1_fp, f_src2_fp} = field_q;
     end else begin : g_no_fp_fl
       assign {f_dest_fp, f_src1_fp, f_src2_fp} = 3'b0;
     end
 
     if (IMM_W > 0) begin : g_imm_f
       localparam int IW = (IMM_W > 0) ? IMM_W : 1;
-      logic [IW-1:0] e [DW], sel, q;
+      logic [IW-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].imm[IW-1:0];
       end
       ttg_onehot_mux #(.N(DW), .W(IW)) u_m (.sel(hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
-        if (!rst_n)     q <= '0;
-        else if (write) q <= sel;
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
       end
       if (IW == 32) begin : g_i32
-        assign f_imm = q;
+        assign f_imm = field_q;
       end else if (IMM_SEXT) begin : g_isext
-        assign f_imm = {{(32 - IW){q[IW-1]}}, q};
+        assign f_imm = {{(32 - IW){field_q[IW-1]}}, field_q};
       end else begin : g_izext
-        assign f_imm = {{(32 - IW){1'b0}}, q};
+        assign f_imm = {{(32 - IW){1'b0}}, field_q};
       end
     end else begin : g_no_imm_f
       assign f_imm = 32'd0;
@@ -423,7 +424,8 @@ module isu_iq_store
       end
       assign fast_only_byp1 = byp1_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp1_q[1], 1'b0, mul_byp1_q[0]};
       assign s1_fast_cancel = |(fast_only_byp1 & fast_cancel_raw);
-      assign s1_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src1_preg) || s1_fast_cancel) : 1'b0;
+      assign s1_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src1_preg) || s1_fast_cancel) :
+          1'b0;
       assign slot_byp1[i]   = byp1_q;
     end
     assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
@@ -473,7 +475,8 @@ module isu_iq_store
         end
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
-        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel) : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel)
+            : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end else begin : g_s2_int
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
@@ -507,7 +510,8 @@ module isu_iq_store
         end
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
-        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel) : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel)
+            : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
@@ -524,7 +528,8 @@ module isu_iq_store
         s2_fast_cam_chk = 1'b0;
         if (HAS_CANCEL && (SRC2_DOM != 1)) begin
           for (int a = 0; a < ALU_NUM; a++)
-            s2_fast_cam_chk = s2_fast_cam_chk || (fast_cancel_valid_chk[a] && (fast_cancel_preg_chk[a] == uop.src2_preg));
+            s2_fast_cam_chk = s2_fast_cam_chk || (fast_cancel_valid_chk[a] && (fast_cancel_preg_chk[a] ==
+                uop.src2_preg));
         end
       end
       assert property (@(posedge clk) disable iff (!rst_n)

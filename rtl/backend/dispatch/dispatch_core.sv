@@ -125,7 +125,8 @@ module dispatch_core
   logic [IQ_NUM-1:0]       has_iq [NUM_SLOTS];          // the lane has a uop for queue q
   dis_iss_uop_t            uop_iq [NUM_SLOTS][IQ_NUM];  // its (first) uop for queue q
   dis_iss_uop_t            uop_mem2 [NUM_SLOTS];        // its second memory-queue uop (the STA of an AMO's LD + STA)
-  logic [1:0]              cnt_mem [NUM_SLOTS];         // memory-queue uops of the lane: the load and / or the store address
+  // memory-queue uops of the lane: the load and / or the store address
+  logic [1:0]              cnt_mem [NUM_SLOTS];
   logic [CPLT_MASK_W-1:0]  expect_mask [NUM_SLOTS];
   logic [IQ_POS_W-1:0]     used_pos [NUM_SLOTS][IQ_NUM];
   logic [NUM_SLOTS-1:0] fit;
@@ -156,7 +157,8 @@ module dispatch_core
       .me_elim(alloc_inst[i].me_elim), .is_rvc(alloc_inst[i].is_rvc),
       .has_k(lane_has), .uop_k(lane_uop), .expect_mask(expect_mask[i]));
     // The uops of the lane go to the queues: an integer uop goes to the queue of its position: CSR to IQ_INT,
-    // I2F to IQ_INT1, the others by the parity of the ROB index (Ref: route_iq in back-end/include/util.h); the load and the
+    // I2F to IQ_INT1, the others by the parity of the ROB index (Ref: route_iq in back-end/include/util.h); the load
+    // and the
     // store address both go to the memory queue (an AMO sends two uops there); STD, BR and FP to their own queues.
     logic to_int1;
     always_comb begin
@@ -211,7 +213,8 @@ module dispatch_core
     for (int i = 0; i < NUM_SLOTS; i++) begin inst_mdp[i] = inst_q[i].mdp; inst_pc[i] = inst_q[i].pc; end
   end
   dispatch_lsu_req u_lsu_req (
-    .fire(dis_fire), .st_port_sel(st_port_sel), .ld_port_sel(ld_port_sel), .inst(alloc_inst), .res(res), .mdp(inst_mdp), .pc(inst_pc),
+    .fire(dis_fire), .st_port_sel(st_port_sel), .ld_port_sel(ld_port_sel), .inst(alloc_inst), .res(res), .mdp(inst_mdp),
+        .pc(inst_pc),
     .st_req(st_req), .st_func3(st_func3), .st_rob_idx(st_rob_idx),
     .st_rob_flag(st_rob_flag), .st_stq_flag(st_stq_flag), .ld_req(ld_req), .ld_idx(ld_idx),
     .ld_rob_idx(ld_rob_idx), .ld_rob_flag(ld_rob_flag), .ld_mdp(ld_mdp), .ld_pc(ld_pc));

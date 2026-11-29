@@ -11,10 +11,12 @@
 #include <random>
 #include <vector>
 
-constexpr int NUM_EV = 52, INC_W = 8, NUM_HPM = 8, NCNT = 2 + NUM_HPM;
-static const int EV_W[NUM_EV] = {
+constexpr int INC_W = 8, NUM_HPM = 8, NCNT = 2 + NUM_HPM;
+static const int EV_W[] = {
 #include "pmu_ev_widths.inc"
 };
+
+constexpr int NUM_EV = sizeof(EV_W) / sizeof(EV_W[0]);
 
 struct Model {
   uint64_t cnt[NCNT] = {};

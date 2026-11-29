@@ -1,3 +1,4 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::FDIV (operation class); arithmetic checked against SoftFloat.
 // Synthesizable iterative RV64FD FDIV & FSQRT core:
 //   fdiv.s (11 cyc), fsqrt.s (13 cyc), fdiv.d (19 cyc), fsqrt.d (23 cyc).
 // Advances 3 quotient/root bits per run cycle (8 run cycles for S = 24 bits, 18 run cycles for D = 54 bits),

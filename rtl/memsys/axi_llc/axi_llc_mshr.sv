@@ -26,7 +26,7 @@ module axi_llc_mshr
   input  addr_t a_vaddr,
   input  line_t a_vdata,
   output logic free_any_cur,
-  output logic pf_alloc_ok_q,
+  output logic pf_alloc_ok_cur,
   output logic pf_alloc_ok_d,
   // lookup line (write-hit victim update, way reservation)
   input  logic [SB-1:0] lk_set,
@@ -108,9 +108,10 @@ module axi_llc_mshr
   logic [WAYS-1:0] ent_rsv [NMSHR];
   addr_t vaddr_q [NMSHR];
 
-  logic [NMSHR-1:0] free_oh, alloc_oh, resp_oh, iss_dem, iss_pf, iss_dem_oh, iss_pf_oh, iss_oh_q, iss_oh, cs_cand, cs_oh;
+  logic [NMSHR-1:0] free_oh, alloc_oh, resp_oh, iss_dem, iss_pf, iss_dem_oh, iss_pf_oh, iss_oh_cur, iss_oh, cs_cand,
+      cs_oh;
   logic [NMSHR-1:0] resp_store, free_a, issue_set, rcomm_set, free_c, free_any_vec;
-  logic iss_dem_any, iss_pf_any, iss_any_q, direct;
+  logic iss_dem_any, iss_pf_any, iss_any_cur, direct;
   /* verilator lint_off UNUSEDSIGNAL */
   logic own_first_any;                         // not needed: the owner slot may also come from the slot id
   logic free_oh_any;                           // the free-slot search result is used through free_any_cur
@@ -127,12 +128,12 @@ module axi_llc_mshr
       iss_pf[i] = valid_q[i] && !issued_q[i] && is_pf_q[i];
       cs_cand[i] = valid_q[i] && rvalid_q[i];
     end
-    iss_any_q = iss_dem_any || iss_pf_any;
-    iss_oh_q = iss_dem_any ? iss_dem_oh : iss_pf_oh;
+    iss_any_cur = iss_dem_any || iss_pf_any;
+    iss_oh_cur = iss_dem_any ? iss_dem_oh : iss_pf_oh;
     bad_resp = mrr_v && !(|resp_oh);
-    direct = alloc_go && a_bypass && !iss_any_q;
-    iss_oh = iss_any_q ? iss_oh_q : (direct ? free_oh : '0);
-    mrd_v = iss_any_q || direct;
+    direct = alloc_go && a_bypass && !iss_any_cur;
+    iss_oh = iss_any_cur ? iss_oh_cur : (direct ? free_oh : '0);
+    mrd_v = iss_any_cur || direct;
     alloc_oh = alloc_go ? free_oh : '0;
     for (int i = 0; i < NMSHR; i++) begin
       free_a[i] = resp_oh[i] && bypass_q[i] && resp_acc;
@@ -163,7 +164,8 @@ module axi_llc_mshr
   for (genvar i = 0; i < NMSHR; i++) begin : g_ent
     axi_llc_mshr_ent u_ent (
       .clk(clk), .rst_n(rst_n),
-      .alloc(alloc_oh[i]), .a_bypass(a_bypass), .a_is_write(a_is_write), .a_is_pf(a_is_pf), .a_addr(a_addr), .a_way(a_way),
+      .alloc(alloc_oh[i]), .a_bypass(a_bypass), .a_is_write(a_is_write), .a_is_pf(a_is_pf), .a_addr(a_addr),
+          .a_way(a_way),
         .a_size(a_size),
       .a_master(a_master), .a_id(a_id), .a_vdirty(a_vdirty), .a_vaddr(a_vaddr), .a_vdata(a_vdata),
       .lk_set(lk_set), .lk_line(lk_line), .vu_go(vu_go), .vu_way(vu_way), .vu_data(vu_data),
@@ -231,11 +233,11 @@ module axi_llc_mshr
     mrd_id = 4'(iss_idx);
     mrd_addr = a_addr;
     mrd_size = a_size;
-    if (iss_any_q) begin
+    if (iss_any_cur) begin
       mrd_addr = '0;
       mrd_size = '0;
       for (int i = 0; i < NMSHR; i++) begin
-        if (iss_oh_q[i]) begin
+        if (iss_oh_cur[i]) begin
           mrd_addr = bypass_q[i] ? addr_q[i] : line_of(addr_q[i]);
           mrd_size = bypass_q[i] ? size_q[i] : 8'd63;
         end
@@ -244,20 +246,20 @@ module axi_llc_mshr
   end
 
   // hazard lists, prefetch MSHR budget, and interconnect view
-  logic [4:0] free_cnt_q, pf_cnt_q, free_cnt_d, pf_cnt_d;
+  logic [4:0] free_cnt_cur, pf_cnt_cur, free_cnt_d, pf_cnt_d;
   always_comb begin
     free_any_d = !(&valid_d);
-    free_cnt_q = 5'd0;
-    pf_cnt_q = 5'd0;
+    free_cnt_cur = 5'd0;
+    pf_cnt_cur = 5'd0;
     free_cnt_d = 5'd0;
     pf_cnt_d = 5'd0;
     for (int i = 0; i < NMSHR; i++) begin
-      free_cnt_q += {4'b0, !valid_q[i]};
-      pf_cnt_q += {4'b0, valid_q[i] && is_pf_q[i]};
+      free_cnt_cur += {4'b0, !valid_q[i]};
+      pf_cnt_cur += {4'b0, valid_q[i] && is_pf_q[i]};
       free_cnt_d += {4'b0, !valid_d[i]};
       pf_cnt_d += {4'b0, valid_d[i] && is_pf_d[i]};
     end
-    pf_alloc_ok_q = (free_cnt_q > 5'(BOP_RES)) && (pf_cnt_q < 5'(BOP_INF));
+    pf_alloc_ok_cur = (free_cnt_cur > 5'(BOP_RES)) && (pf_cnt_cur < 5'(BOP_INF));
     pf_alloc_ok_d = (free_cnt_d > 5'(BOP_RES)) && (pf_cnt_d < 5'(BOP_INF));
     for (int m = 0; m < NR; m++) begin
       has_master_d[m] = 1'b0;

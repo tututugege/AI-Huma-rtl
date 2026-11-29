@@ -16,7 +16,8 @@ module lsu
   input  logic [ROB_IDX_WIDTH-1:0] rob_commit_uop_rob_idx [COMMIT_WIDTH],
   input  logic [COMMIT_WIDTH-1:0] rob_commit_uop_rob_flag,
   input  logic rob_bcast_flush,
-  input  logic rob_flush_now,   // the flush decided in this cycle (rob_bcast_flush is delayed by FLUSH_REG): it qualifies this cycle's store commits
+  // the flush decided in this cycle (rob_bcast_flush is delayed by FLUSH_REG): it qualifies this cycle's store commits
+  input  logic rob_flush_now,
   input  logic rob_bcast_head_valid,
   input  logic [ROB_IDX_WIDTH-1:0] rob_bcast_head_rob_idx,
   input  logic rob_bcast_head_incomplete_valid,

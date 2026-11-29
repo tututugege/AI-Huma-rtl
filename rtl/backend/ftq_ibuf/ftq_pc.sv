@@ -1,4 +1,5 @@
-// Ref: back-end/PreIduQueue.cpp  Unified FTQ-64 ftq_lookup_entries[] (S0/S2/PD/Mispred 4-writer ring + FE/EXU/ROB/CM/DIS reads)
+// Ref: back-end/PreIduQueue.cpp  Unified FTQ-64 ftq_lookup_entries[] (S0/S2/PD/Mispred 4-writer ring +
+// FE/EXU/ROB/CM/DIS reads)
 `default_nettype none
 
 // Compact 8-bank Unified FTQ-64 PC storage:
