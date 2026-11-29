@@ -121,6 +121,7 @@ module back_top
   output logic [2:0] peripheral_req_mmio_func3,
   output logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata,
   output logic peripheral_req_wen,
+  output logic pmu_dispatch_flush, pmu_branch_mispred,
   output logic pmu_slot_valid [8],
   // ---- out: DTLB -> MemSubsystem PTW walk port
   output logic ptw_walk_flush,
@@ -399,6 +400,8 @@ module back_top
     .br_pc(br_redirect_br_pc), .br_is_rvc(br_redirect_is_rvc)
   );
   assign br_redirect_mispred = dec_bcast_mispred;
+  assign pmu_branch_mispred = dec_bcast_mispred;
+  assign pmu_dispatch_flush = rob_flush_q;
 
   idu u_idu (
     .ibuf2idu_valid(ibuf2idu_valid), .ibuf2idu_entry(ibuf2idu_entry),

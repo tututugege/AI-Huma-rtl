@@ -2,7 +2,7 @@
 // Builds the lanes of the event bus from the commit slots and the redirect/flush signals of the
 // back end. Lanes of events that are not wired yet stay zero (see trace-model include/pmu_events.def, "RTL tier 1").
 // Same definitions as the trace-model: an interrupt slot does not count as a retired instruction, every AMO counts as
-// a load and a store, a mispredict is a branch redirect that is not a flush.
+// a load and a store, branch mispredicts are counted directly from the branch-resolution broadcast.
 `default_nettype none
 
 module pmu_ev_core
@@ -20,7 +20,8 @@ module pmu_ev_core
   input  logic                                 interrupt,       // this cycle's commit is an interrupt response
   input  logic                                 flush,
   input  logic                                 exception,
-  input  logic                                 redirect,        // back-end redirect output (a flush also raises it)
+  input  logic                                 branch_mispred,  // branch-resolution broadcast
+  input  logic                                 dispatch_flush,  // ROB flush as received by dispatch, one cycle later
   output logic [PMU_NUM_EV-1:0][PMU_INC_W-1:0] ev_inc
 );
 
@@ -58,17 +59,18 @@ module pmu_ev_core
   logic kill, recovering_q, recovering_d, recov_flush_q, recov_flush_d, recov_now, recov_by_flush;
   logic [COMMIT_W-1:0] blocked, killed, empty;
   always_comb begin
-    kill = redirect;                     // a flush also raises the redirect
+    kill = dispatch_flush || branch_mispred;
     blocked = '0;
     for (int i = 0; i < COMMIT_W; i++)
       blocked[i] = !kill && ((i > 0 && blocked[(i > 0) ? i - 1 : 0]) || (slot_valid[i] && !slot_fire[i]));
     killed = slot_valid & ~slot_fire & {COMMIT_W{kill}};
     empty  = ~slot_fire & ~killed & ~blocked;
     recov_now      = recovering_q || kill;
-    recov_by_flush = kill ? flush : recov_flush_q;
+    recov_by_flush = kill ? dispatch_flush : recov_flush_q;
     recovering_d   = recovering_q;
     recov_flush_d  = recov_flush_q;
-    if (kill) begin
+    // Recovery starts at resolution. Dispatch slot kills above use the dispatch-stage broadcast.
+    if (flush || branch_mispred) begin
       recovering_d  = 1'b1;
       recov_flush_d = flush;
     end else if (|slot_valid) begin
@@ -111,7 +113,7 @@ module pmu_ev_core
     ev_inc[PMU_EV_COMMIT_JUMP]     = PMU_INC_W'(n_jump);
     ev_inc[PMU_EV_CYC_COMMIT_ZERO] = PMU_INC_W'(n_retire == CW'(0));
     ev_inc[PMU_EV_CYC_COMMIT_FULL] = PMU_INC_W'(n_retire == CW'(COMMIT_W));
-    ev_inc[PMU_EV_BR_MISPRED]      = PMU_INC_W'(redirect && !flush);
+    ev_inc[PMU_EV_BR_MISPRED]      = PMU_INC_W'(branch_mispred);
     ev_inc[PMU_EV_FLUSH_EXCEPTION] = PMU_INC_W'(flush && exception);
     ev_inc[PMU_EV_FLUSH_OTHER]     = PMU_INC_W'(flush && !exception);
   end
