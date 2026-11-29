@@ -155,7 +155,8 @@ module lp_wake
     end
   end
 
-  // Per-bucket parallel predictor update across ports 0..NLD-1 (preserves model sequential port order without 256:1 muxes)
+  // Per-bucket parallel predictor update across ports 0..NLD-1 (preserves model sequential port order without 256:1
+  // muxes)
   for (genvar b = 0; b < 256; b++) begin : g_pred_upd
     always_comb begin
       logic [1:0] cur_c;

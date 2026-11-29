@@ -56,7 +56,8 @@ module dispatch_lsu_alloc
 
     // Ref: Dispatch::comb_alloc (load_alloc_count / store_alloc_count conditions)
     always_comb begin
-      // (the LSU's free-slot picker has a valid output for the m-th free entry, which is `m < free count`: the count alone decides the grant, the
+      // (the LSU's free-slot picker has a valid output for the m-th free entry, which is `m < free count`: the count
+      // alone decides the grant, the
       // picker's serial chain only produces the index, a data path)
       ld_granted = want_ld[i] && (LDQ_FREE_W'(ld_rank[i]) < ldq_free);
       st_granted = want_st[i] && (STQ_FREE_W'(st_rank[i]) < stq_free);

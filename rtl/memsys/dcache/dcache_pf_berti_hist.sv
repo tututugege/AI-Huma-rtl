@@ -117,7 +117,8 @@ module dcache_pf_berti_hist
     end
   end
 
-  // ---------------- 2. pf_issue + pf_lat + infl CAM lookups (decoupled: no physically impossible same-cycle issue->fill->hit bypass) ----------------
+  // ---------------- 2. pf_issue + pf_lat + infl CAM lookups (decoupled: no physically impossible same-cycle
+  // issue->fill->hit bypass) ----------------
   logic [PFI_N-1:0]  pfi_hit_iss, pfi_hit_iss_oh, pfi_hit_fill, pfi_hit_fill_oh;
   logic              pfi_iss_any, pfi_fill_any;
   logic [3:0]        pfi_iss_idx, pfi_fill_idx;

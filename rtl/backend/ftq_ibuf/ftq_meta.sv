@@ -1,8 +1,10 @@
-// Ref: back-end/PreIduQueue.cpp  ftq_train_meta_fifo[] (8-bank strict 1-cycle sync 1R1W SRAM, pre-launched on next_comm_ptr)
+// Ref: back-end/PreIduQueue.cpp  ftq_train_meta_fifo[] (8-bank strict 1-cycle sync 1R1W SRAM, pre-launched on
+// next_comm_ptr)
 `default_nettype none
 
 // FTQ training-metadata storage: 8 x (8 x 74b) strict 1-cycle synchronous 1R1W SRAM (`ttg_sram_1r1w`, write-first).
-// Written once at BPU S2 (s2_ptr); pre-launched every cycle for the 8-bank commit window [next_comm_ptr .. next_comm_ptr+7].
+// Written once at BPU S2 (s2_ptr); pre-launched every cycle for the 8-bank commit window [next_comm_ptr ..
+// next_comm_ptr+7].
 module ftq_meta import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                        clk,
   input  logic                        rst_n,   // SRAM sweep (ttg_sram_1r1w INIT_SWEEP)

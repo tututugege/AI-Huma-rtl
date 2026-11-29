@@ -1,3 +1,5 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::FMA / FDIV / FMISC / I2F (operation class); arithmetic checked against
+// SoftFloat.
 // Shared IEEE-754 F/D helper functions and rounding primitives for synthesizable FPU units.
 `default_nettype none
 package fp_arith_pkg;

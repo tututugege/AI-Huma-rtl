@@ -342,7 +342,8 @@ module back_top
   logic                          csr_status_mstatus_mprv, csr_status_mstatus_mxr, csr_status_mstatus_sum;
   logic [4:0]                    rob_commit_uop_amo_op [COMMIT_WIDTH];
 
-  /* verilator lint_off UNUSEDSIGNAL */   // tb only: core_tb prints it in its LSU trace; dispatch takes LDQ entries by ldq_free
+  // tb only: core_tb prints it in its LSU trace; dispatch takes LDQ entries by ldq_free
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [DECODE_WIDTH-1:0]       nc_lsu2dis_ldq_alloc_valid;
   /* verilator lint_on UNUSEDSIGNAL */
 

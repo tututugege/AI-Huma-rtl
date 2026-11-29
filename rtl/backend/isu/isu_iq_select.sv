@@ -10,7 +10,8 @@ module isu_iq_select
   parameter int SIZE      = 64,
   parameter int NP        = 4,
   parameter int QID       = 0,                  // issue queue number (its ports: isu_pkg iq_port)
-  // AGE_EN: the first port of each capability (no earlier port shares a capability bit with it) takes the oldest ready uop it can
+  // AGE_EN: the first port of each capability (no earlier port shares a capability bit with it) takes the oldest ready
+  // uop it can
   // serve (isu_oldest_pick), the other ports the lowest slot (the memory queue; docs/MEM_IQ.md in trace-model)
   parameter bit AGE_EN    = 1'b0
 ) (
@@ -81,7 +82,8 @@ module isu_iq_select
       end
     end
 
-    // Map onto NP physical AGUs: 0..NL-1 dedicated LD, NL..NLD-1 shared LD>STA (top-down sta[4,3,2]), NLD..NP-1 dedicated STA
+    // Map onto NP physical AGUs: 0..NL-1 dedicated LD, NL..NLD-1 shared LD>STA (top-down sta[4,3,2]), NLD..NP-1
+    // dedicated STA
     for (genvar p = 0; p < NL; p++) begin : g_map_ld
       assign sel_onehot[p] = ld_oh[p];
       assign sel_valid[p]  = ld_v[p];
@@ -103,8 +105,10 @@ module isu_iq_select
       for (int p = 0; p < NP; p++) unused_pok ^= ^port_ok[p];
     end
   end else begin : g_serial
-    // Port p takes the lowest ready slot it can serve that no earlier port took. A slot taken by a port whose capabilities do not
-    // overlap port p's could not be p's candidate anyway, so the chain only runs over ports with overlapping capabilities.
+    // Port p takes the lowest ready slot it can serve that no earlier port took. A slot taken by a port whose
+    // capabilities do not
+    // overlap port p's could not be p's candidate anyway, so the chain only runs over ports with overlapping
+    // capabilities.
     // Each port has its own taken / oh signals (g_port[p]) and reads only earlier ports' oh: no signal-level loop
     // (a [NP] array taken / sel_onehot would be one signal read and written across ports, a false UNOPTFLAT loop).
     for (genvar p = 0; p < NP; p++) begin : g_port

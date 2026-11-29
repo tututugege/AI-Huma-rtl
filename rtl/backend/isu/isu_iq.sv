@@ -38,8 +38,10 @@ module isu_iq
   input  logic [ALU_NUM-1:0]       fast_cancel_valid_chk, // simulation SVA oracle only
   input  logic [PRF_IDX_WIDTH-1:0] fast_cancel_preg_chk [ALU_NUM],
   input  logic [NP-1:0]            gate_ok,         // FP write-port gate (isu_fp_gate); 1 for ports without one
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: a queue whose ports have no blockable class (memory, STD, BR) does not read it
-  input  logic [WB_NCLS-1:0]       cls_free [NP],   // per port and completion class: the completion cycle is free (EXP-046)
+  // waiver: a queue whose ports have no blockable class (memory, STD, BR) does not read it
+  /* verilator lint_off UNUSEDSIGNAL */
+  // per port and completion class: the completion cycle is free (EXP-046)
+  input  logic [WB_NCLS-1:0]       cls_free [NP],
   input  logic [6:0]               fp_free1_cls,    // registered per-class (4..10) busy_q[lat-1] < 2 from isu_fp_gate
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic                     issue_block,     // rob flush or misprediction this cycle
@@ -55,7 +57,8 @@ module isu_iq
   output logic [ALU_NUM-1:0]       grant_src2_byp [NP],
   output logic [LSU_LDU_COUNT-1:0] grant_spec_mask [NP],
   output logic [NP-1:0]            grant_fpw,       // pre-decoded FP register-file write flag (parallel with u_read)
-  output logic [WB_NCLS-1:0]       grant_fp_cls1h [NP], // pre-decoded one-hot FP completion class (parallel with u_read)
+  // pre-decoded one-hot FP completion class (parallel with u_read)
+  output logic [WB_NCLS-1:0]       grant_fp_cls1h [NP],
   output logic [WB_NCLS-1:0]       grant_wb_cls1h [NP], // pre-decoded one-hot WB gate completion class (MUL + FP)
   output logic [NP-1:0]            grant_fp_f1      // pre-evaluated free1 for the picked slot
 );
@@ -90,10 +93,13 @@ module isu_iq
       assign older[i] = '0;
     end
   end
-  // EXP-046: the slots each port may take this cycle: the slot's completion cycle on the port is free. Only the classes that
-  // can be blocked on the port (isu_pkg cls_blockable) are looked at; the class of a slot comes from its one-hot op (plus is_word / func7
+  // EXP-046: the slots each port may take this cycle: the slot's completion cycle on the port is free. Only the
+  // classes that
+  // can be blocked on the port (isu_pkg cls_blockable) are looked at; the class of a slot comes from its one-hot op
+  // (plus is_word / func7
   // for the divides). Both inputs are registered (the stored uop, the reservation table).
-  // the classes that can be blocked on some port of this queue; each slot keeps those class bits in a register written at enqueue,
+  // the classes that can be blocked on some port of this queue; each slot keeps those class bits in a register written
+  // at enqueue,
   // so the select reads a flop instead of decoding the stored op (cls_hit) every cycle
   function automatic logic [WB_NCLS-1:0] q_blockable();
     logic [WB_NCLS-1:0] m = '0;
@@ -101,21 +107,25 @@ module isu_iq
     return m;
   endfunction
   localparam logic [WB_NCLS-1:0] QBLK = q_blockable();
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: all zero (not read) in a queue without blockable classes (memory, STD, BR)
-  logic [WB_NCLS-1:0] slot_cls_q [SIZE];       // slot's completion class, one-hot, only the QBLK bits (read only while the slot is valid)
+  // waiver: all zero (not read) in a queue without blockable classes (memory, STD, BR)
+  /* verilator lint_off UNUSEDSIGNAL */
+  // slot's completion class, one-hot, only the QBLK bits (read only while the slot is valid)
+  logic [WB_NCLS-1:0] slot_cls [SIZE];
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < SIZE; i++) begin : g_cls
     for (genvar c = 0; c < WB_NCLS; c++) begin : g_c
       if (QBLK[c]) begin : g_k
         logic nxt;
         always_comb begin
-          nxt = slot_cls_q[i][c];
+          nxt = slot_cls[i][c];
           for (int w = 0; w < DW; w++)
             if (enq_slot[w][i]) nxt = cls_hit(op_onehot(enq_uop[w].op), enq_uop[w].is_word, enq_uop[w].func7, c);
         end
-        always_ff @(posedge clk) slot_cls_q[i][c] <= nxt;
+        logic slot_cls_q;
+        always_ff @(posedge clk) slot_cls_q <= nxt;
+        assign slot_cls[i][c] = slot_cls_q;
       end else begin : g_z
-        assign slot_cls_q[i][c] = 1'b0;
+        assign slot_cls[i][c] = 1'b0;
       end
     end
   end
@@ -135,8 +145,8 @@ module isu_iq
 
   // Pre-decode per-slot FP write flag and one-hot FP completion class (c = 4..10) at enqueue for FP-capable queues
   localparam bit HAS_FPD_Q = ((QCAP & MASK_FPD) != '0);
-  logic [SIZE-1:0]     slot_fpw_q;
-  logic [WB_NCLS-1:0]  slot_fp_cls_q [SIZE];
+  logic [SIZE-1:0]     slot_fpw;
+  logic [WB_NCLS-1:0]  slot_fp_cls [SIZE];
   if (HAS_FPD_Q) begin : g_fpcls
     logic [DW-1:0]      enq_fpw;
     logic [WB_NCLS-1:0] enq_fp_cls [DW];
@@ -151,31 +161,36 @@ module isu_iq
     for (genvar i = 0; i < SIZE; i++) begin : g_si
       logic nxt_fpw;
       always_comb begin
-        nxt_fpw = slot_fpw_q[i];
+        nxt_fpw = slot_fpw[i];
         for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_fpw = enq_fpw[w];
       end
-      always_ff @(posedge clk) slot_fpw_q[i] <= nxt_fpw;
+      logic slot_fpw_q;
+      always_ff @(posedge clk) slot_fpw_q <= nxt_fpw;
+      assign slot_fpw[i] = slot_fpw_q;
       for (genvar c = 0; c < WB_NCLS; c++) begin : g_sc
         if (fp_cls_lat(c) > 0) begin : g_k
           logic nxt_c;
           always_comb begin
-            nxt_c = slot_fp_cls_q[i][c];
+            nxt_c = slot_fp_cls[i][c];
             for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_c = enq_fp_cls[w][c];
           end
-          always_ff @(posedge clk) slot_fp_cls_q[i][c] <= nxt_c;
+          logic slot_fp_cls_q;
+          always_ff @(posedge clk) slot_fp_cls_q <= nxt_c;
+          assign slot_fp_cls[i][c] = slot_fp_cls_q;
         end else begin : g_z
-          assign slot_fp_cls_q[i][c] = 1'b0;
+          assign slot_fp_cls[i][c] = 1'b0;
         end
       end
     end
   end else begin : g_nofpcls
-    assign slot_fpw_q = '0;
+    assign slot_fpw = '0;
     for (genvar i = 0; i < SIZE; i++) begin : g_zi
-      assign slot_fp_cls_q[i] = '0;
+      assign slot_fp_cls[i] = '0;
     end
   end
 
-  // Pre-decode per-port capability match at enqueue and register per slot (removes op_onehot + CAP mask from select path)
+  // Pre-decode per-port capability match at enqueue and register per slot (removes op_onehot + CAP mask from select
+  // path)
   logic [SIZE-1:0] port_ok [NP];
   for (genvar p = 0; p < NP; p++) begin : g_pok
     localparam int PP = iq_port(QID, p);
@@ -196,11 +211,12 @@ module isu_iq
       end
       always_ff @(posedge clk) slot_cap_q[i] <= nxt;
     end
-    logic [SIZE-1:0] blocked [WB_NCLS];       // per class: slots of that class whose completion cycle on the port is taken
+    // per class: slots of that class whose completion cycle on the port is taken
+    logic [SIZE-1:0] blocked [WB_NCLS];
     for (genvar c = 0; c < WB_NCLS; c++) begin : g_c
       if (cls_blockable(PP, c)) begin : g_b
         for (genvar i = 0; i < SIZE; i++) begin : g_s
-          assign blocked[c][i] = !cls_free[p][c] && slot_cls_q[i][c];
+          assign blocked[c][i] = !cls_free[p][c] && slot_cls[i][c];
         end
       end else begin : g_n
         assign blocked[c] = '0;
@@ -223,10 +239,10 @@ module isu_iq
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < SIZE; i++) begin : g_bits
     logic sf1;
-    assign sf1              = |(slot_fp_cls_q[i][10:4] & fp_free1_cls);
+    assign sf1              = |(slot_fp_cls[i][10:4] & fp_free1_cls);
     assign slot_bits[i]     = slot_uop[i];
     assign slot_byp_bits[i] = {slot_spec_t1[i], slot_byp2[i], slot_byp1[i]};
-    assign slot_fpc_bits[i] = {sf1, slot_fpw_q[i], slot_fp_cls_q[i]};
+    assign slot_fpc_bits[i] = {sf1, slot_fpw[i], slot_fp_cls[i]};
   end
 
   logic [SIZE-1:0] granted_by_port [NP];
@@ -290,7 +306,8 @@ module isu_iq
   function automatic logic enq_fp_slow(input logic [PRF_IDX_WIDTH-1:0] preg);
     logic [PRF_IDX_WIDTH-1:0] idx;
     idx = preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
-    return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)) ? woken_slow_fp[idx[FP_W-1:0]] : 1'b0;
+    return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)) ? woken_slow_fp[idx[FP_W-1:0]] :
+        1'b0;
   endfunction
 
   for (genvar w = 0; w < DW; w++) begin : g_enq
@@ -383,7 +400,8 @@ module isu_iq
   // a slot freed by an issue this cycle can be reused by an enqueue in the same cycle
   isu_alloc_chain #(.NREQ(DW), .NSLOT(SIZE)) u_alloc (
     .clk(clk), .req(enq_valid),
-    .free(~slot_valid),   // the allocation starts from the registered valid bits: it does not wait for this cycle's issue
+    // the allocation starts from the registered valid bits: it does not wait for this cycle's issue
+    .free(~slot_valid),
     .slot_onehot(enq_slot));
 
   always_comb begin
@@ -429,7 +447,8 @@ module isu_iq
     .fast_cancel_valid_chk(fast_cancel_valid_chk), .fast_cancel_preg_chk(fast_cancel_preg_chk),
     .issue_clear(granted_slot), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
-    .slot_valid(slot_valid), .slot_rr_ret(slot_rr_ret), .slot_surv_br(slot_surv_br), .slot_ready(slot_ready), .slot_uop(slot_uop),
+    .slot_valid(slot_valid), .slot_rr_ret(slot_rr_ret), .slot_surv_br(slot_surv_br), .slot_ready(slot_ready),
+        .slot_uop(slot_uop),
     .slot_byp1(slot_byp1), .slot_byp2(slot_byp2), .slot_spec_t1(slot_spec_t1));
 
   // ---- registered occupancy & capped ready_num (bypasses isu_alloc_chain & 64b slot_valid_d popcount) ----

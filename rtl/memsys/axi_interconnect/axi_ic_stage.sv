@@ -134,7 +134,8 @@ module axi_ic_stage
     stg_pre = stg_pop;
     rr_pre  = rr_q;
     if (pre_en) begin
-      pre_rd[stg_pop.master] = '{v: 1'b1, addr: stg_pop.addr, size: stg_pop.size, id: stg_pop.id, byp: stg_pop.byp, pch: stg_pop.pch};
+      pre_rd[stg_pop.master] = '{v: 1'b1, addr: stg_pop.addr, size: stg_pop.size, id: stg_pop.id, byp: stg_pop.byp, pch:
+          stg_pop.pch};
       stg_pre = '{v: 1'b1, is_wr: 1'b1, master: {1'b0, pre_pick}, addr: up_wr_q[pre_pick].addr,
                   size: up_wr_q[pre_pick].size, id: up_wr_q[pre_pick].id, byp: up_wr_q[pre_pick].byp, pch: 12'd0,
                   data: up_wr_q[pre_pick].data, strb: up_wr_q[pre_pick].strb};

@@ -289,7 +289,7 @@ module prf
   end
   always_ff @(posedge clk)
     if (rst_n && fpu_writes > isu_pkg::FP_WB_PORTS)
-      $display("[FPWB] %0d FP-unit register writes in one cycle (t=%0t)", fpu_writes, $time);
+      $warning("[FPWB] %0d FP-unit register writes in one cycle (t=%0t)", fpu_writes, $time);
 `endif
   localparam int NLD = LSU_LOAD_WB_WIDTH;
   localparam int NU  = isu_pkg::port_count(isu_pkg::MASK_FPD);

@@ -1,7 +1,8 @@
 // Ref: back-end/Idu.cpp  class Idu  (comb_branch / comb_decode / comb_fire / seq)
 `default_nettype none
 
-// Idu top: pure combinational 8-wide decoder (with 8-bank FTQ dispatch window guard; back_br_redirect lives in back_top).
+// Idu top: pure combinational 8-wide decoder (with 8-bank FTQ dispatch window guard; back_br_redirect lives in
+// back_top).
 module idu
   import ttg_cfg_pkg::*;
   import ftq_ibuf_pkg::ib_entry_t, ftq_ibuf_pkg::ftq_in_window;

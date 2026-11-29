@@ -23,12 +23,14 @@ module isu_wb_gate
   input  logic [ISSUE_WIDTH-1:0] reserve,          // the port's pick is granted (after every gate)
   input  logic [LSU_LDU_COUNT-1:0] reserve_spec_mask [ISSUE_WIDTH],
   /* verilator lint_on UNUSEDSIGNAL */
-  output logic [WB_NCLS-1:0]     cls_free [ISSUE_WIDTH]   // per port and class: that class's completion cycle is free (registered only)
+  // per port and class: that class's completion cycle is free (registered only)
+  output logic [WB_NCLS-1:0]     cls_free [ISSUE_WIDTH]
 );
 
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_port
     localparam int M = port_max_off(p);       // the table holds offsets 1 .. M - 1
-    /* verilator lint_off UNUSEDSIGNAL */   // waiver: bit 0 (and the whole vector on a port without blockable classes) is not read
+    // waiver: bit 0 (and the whole vector on a port without blockable classes) is not read
+    /* verilator lint_off UNUSEDSIGNAL */
     logic [M:0] busy;                         // busy[k]: the cycle now + k is taken (bits 0 and M are always 0)
     /* verilator lint_on UNUSEDSIGNAL */
     for (genvar c = 0; c < WB_NCLS; c++) begin : g_cls
@@ -41,13 +43,13 @@ module isu_wb_gate
     assign busy[0] = 1'b0;
     assign busy[M] = 1'b0;
     if (M >= 2) begin : g_q
-      logic [M-1:1]             busy_q, eff_busy_q, set_d;
+      logic [M-1:1]             busy_q, eff_busy_cur, set_d;
       logic                     spec_v_q, spec_cancel, has_multi_cls;
       logic [LSU_LDU_COUNT-1:0] spec_mask_q;
       logic [M-1:1]             spec_bit_q;
       always_comb begin
         spec_cancel   = spec_v_q && (|(spec_mask_q & cancel_valid));
-        eff_busy_q    = spec_cancel ? (busy_q & ~spec_bit_q) : busy_q;
+        eff_busy_cur    = spec_cancel ? (busy_q & ~spec_bit_q) : busy_q;
         has_multi_cls = 1'b0;
         for (int c = 1; c < WB_NCLS; c++) begin
           if (port_serves_cls(p, c) && (wb_cls_off(c) >= 2))
@@ -76,7 +78,7 @@ module isu_wb_gate
           spec_bit_q  <= set_d;
         end
       end
-      assign busy[M-1:1] = eff_busy_q;
+      assign busy[M-1:1] = eff_busy_cur;
     end
   end
 

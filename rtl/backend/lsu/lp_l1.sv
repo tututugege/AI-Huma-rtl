@@ -26,7 +26,8 @@ module lp_l1
   input  logic [SQW-1:0]      srp_stq,
   input  logic                srp_ok,           // the srp store is alive, has an address, no translation and no fault
   input  logic [XLEN_BITS-1:0]         srp_vaddr,
-  // DTLB: one port per physical AGU (LSU_AGU_COUNT); a request is on the port of its AGU, a replay on the free port it took
+  // DTLB: one port per physical AGU (LSU_AGU_COUNT); a request is on the port of its AGU, a replay on the free port it
+  // took
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
   input  logic [31:0]              mmu_paddr [LSU_AGU_COUNT],
   input  logic [28:0]              mmu_paddr_p1 [LSU_AGU_COUNT],
@@ -71,7 +72,8 @@ module lp_l1
   output logic [26:0]         dtlb_pf_page_vpn
 );
 
-  // Slot-level view of the DTLB responses: slot k reads the response of its DTLB port (its tag).  The requests are built per
+  // Slot-level view of the DTLB responses: slot k reads the response of its DTLB port (its tag).  The requests are
+  // built per
   // port, not per slot: no slot-to-port selection sits between the AGU and the DTLB.
   logic [2:0]          mmu_l_req_port [NLD];
   logic [2:0]          mmu_s_req_port [NST];
@@ -89,9 +91,12 @@ module lp_l1
   logic [SQW-1:0]      mmu_s_entry [NST];
 
   // ---- shared AGUs / DTLB ports (LSU_AGU_SHARED, docs/TLB_PORTS.md in trace-model) ----
-  // NPH physical ports: 0 .. NLD-1 serve the loads (the last NM of them are shared), NL .. NPH-1 serve the STAs (the first NM of
-  // them are shared). A new load of AGU i holds port i, a new STA of AGU k holds port st_phys(k). A replay that needs the DTLB
-  // takes a free port it may use (the load replays first, in register order, then the STA replay); with none it stays in its
+  // NPH physical ports: 0 .. NLD-1 serve the loads (the last NM of them are shared), NL .. NPH-1 serve the STAs (the
+  // first NM of
+  // them are shared). A new load of AGU i holds port i, a new STA of AGU k holds port st_phys(k). A replay that needs
+  // the DTLB
+  // takes a free port it may use (the load replays first, in register order, then the STA replay); with none it stays
+  // in its
   // register. NM = 0: every pipe has its own port, nothing is ever refused.
   localparam int NM  = LSU_AGU_SHARED;
   localparam int NL  = NLD - NM;
@@ -102,7 +107,8 @@ module lp_l1
   endfunction
 
   // ---- DTLB port allocation of the replays (a short chain over the replay registers, on thermometer counters) ----
-  // used_new: the ports held by the new requests. The load replays take the free load-capable ports lowest first, so the j-th
+  // used_new: the ports held by the new requests. The load replays take the free load-capable ports lowest first, so
+  // the j-th
   // replay that needs the DTLB gets the j-th free port (port_of[j]). The chain over the replay registers carries three
   // thermometer-coded counters (a consumed replay shifts them by one): the load slots left, the DTLB ports left and the
   // DTLB ports taken (its position selects the port).
@@ -124,8 +130,10 @@ module lp_l1
   logic [2:0]     rp_phys [NRP];          // its port
   logic [NPH-1:0] picked;                 // ports taken by the load replays
   always_comb begin
-    // Slot k of L1 is AGU k, the DTLB port of an AGU is its own: a request holds them when the AGU holds a uop (a register of the EXU slot, before
-    // the flush / mispredict kill), whether the request is accepted (alive) or not, so the replay allocation does not wait for the kill or the
+    // Slot k of L1 is AGU k, the DTLB port of an AGU is its own: a request holds them when the AGU holds a uop (a
+    // register of the EXU slot, before
+    // the flush / mispredict kill), whether the request is accepted (alive) or not, so the replay allocation does not
+    // wait for the kill or the
     // acceptance check (they contain the flush)
     used_new = '0;
     for (int i = 0; i < NLD; i++) used_new[i] = ag[i].occ;
@@ -277,7 +285,8 @@ module lp_l1
     for (int i = NST - 1; i >= 0; i--) if (!sa[i].occ) begin s_free = 1'b1; s_slot = 3'(i); end
     srp_free = 1'b0;
     srp_phys = '0;
-    for (int q = NPH - 1; q >= NL; q--) if (!used_new[q] && !picked[q]) begin srp_free = 1'b1; srp_phys = 3'(q); end   // lowest free port a STA may use
+    // lowest free port a STA may use
+    for (int q = NPH - 1; q >= NL; q--) if (!used_new[q] && !picked[q]) begin srp_free = 1'b1; srp_phys = 3'(q); end
     srp_cons = srp_v && s_free && srp_free;
     srp_req = srp_cons && srp_ok;
     for (int k = 0; k < NST; k++) begin
@@ -325,17 +334,17 @@ module lp_l1
         lsu_mmu_idx[q] = 6'(ag[q].ldq);
         lsu_mmu_st[q]  = 1'b0;
       end else begin
-        logic sa_occ_q;
-        sa_occ_q = 1'b0;
+        logic sa_occ_cur;
+        sa_occ_cur = 1'b0;
         for (int k = 0; k < NST; k++) begin
           if (sa[k].occ && st_phys(k) == q) begin
-            sa_occ_q       = 1'b1;
+            sa_occ_cur       = 1'b1;
             lsu_mmu_va[q]  = sa[k].vaddr;
             lsu_mmu_idx[q] = 6'(sa[k].stq);
             lsu_mmu_st[q]  = 1'b1;
           end
         end
-        if (!sa_occ_q) begin
+        if (!sa_occ_cur) begin
           for (int r = 0; r < NRP; r++) begin
             if (rp_ok[r] && rp_need[r] && rp_phys[r] == 3'(q)) begin
               lsu_mmu_va[q]  = rp_f[r].vaddr;

@@ -1,3 +1,4 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::FMA (operation class); arithmetic checked against SoftFloat.
 // Synthesizable 4-stage pipelined RV64FD FMA core:
 //   fmadd / fmsub / fnmsub / fnmadd / fadd / fsub / fmul (single & double precision).
 // Latency = 4 cycles (accept at t, result valid at t+3, matching FP_FMA_LAT = 4).

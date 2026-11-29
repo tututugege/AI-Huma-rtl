@@ -10,7 +10,8 @@ module mul_pipe
   import exu_fu_pkg::*, ttg_util_pkg::ttg_rob_younger;
 #(
   parameter int DEPTH = MUL_MAX_LATENCY,
-  parameter type UOP_T = fu_uop_t          // payload of an entry (rob_idx / rob_flag + result fields); the FP units use fp_uop_t
+  // payload of an entry (rob_idx / rob_flag + result fields); the FP units use fp_uop_t
+  parameter type UOP_T = fu_uop_t
 ) (
   input  logic                     clk,
   input  logic                     rst_n,

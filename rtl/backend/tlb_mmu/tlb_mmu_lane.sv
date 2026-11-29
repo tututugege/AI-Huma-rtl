@@ -120,8 +120,10 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; (
     // retiring port: it missed (view 0), so the PTW response (carried in refill1.xlat) decides
     result_ret   = (ptw_resp_fault || !resp_perm_ok) ? RES_FAULT : RES_HIT;
     paddr_ret    = compose_paddr(vaddr[VLOW_W-1:0], refill1.xlat.level, refill1.xlat.ppn);
-    paddr_ret_p1 = compose_paddr_adj(va_p1[26:0], refill1.xlat.level, refill1.xlat.ppn, refill1.xlat.ppn_p1, va_c0, va_c1, va_c2);
-    paddr_ret_m1 = compose_paddr_adj(va_m1[26:0], refill1.xlat.level, refill1.xlat.ppn, refill1.xlat.ppn_m1, va_b0, va_b1, va_b2);
+    paddr_ret_p1 = compose_paddr_adj(va_p1[26:0], refill1.xlat.level, refill1.xlat.ppn, refill1.xlat.ppn_p1, va_c0,
+        va_c1, va_c2);
+    paddr_ret_m1 = compose_paddr_adj(va_m1[26:0], refill1.xlat.level, refill1.xlat.ppn, refill1.xlat.ppn_m1, va_b0,
+        va_b1, va_b2);
     // the picks only steer the last mux
     if (use_refill1) begin
       result   = result1;

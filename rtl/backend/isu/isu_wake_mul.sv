@@ -62,7 +62,8 @@ module isu_wake_mul
         logic [CN_W-1:0] prev_spec;
         assign prev_spec   = stage_bits[s - 1][j][RPW + PRF_IDX_WIDTH +: CN_W];
         assign enter_valid = stage_valid[s - 1][j] && !(|(prev_spec & cn_port_mask));
-        assign enter_bits  = {stage_bits[s - 1][j][DW - 1], {CN_W{1'b0}}, stage_bits[s - 1][j][RPW + PRF_IDX_WIDTH - 1 : 0]};
+        assign enter_bits  = {stage_bits[s - 1][j][DW - 1], {CN_W{1'b0}}, stage_bits[s - 1][j][RPW + PRF_IDX_WIDTH - 1 :
+            0]};
       end
 
       always_comb begin
