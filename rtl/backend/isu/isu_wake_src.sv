@@ -18,7 +18,8 @@ module isu_wake_src
   input  logic [PRF_IDX_WIDTH-1:0]     exe_div_wake_preg,
   input  logic [LSU_LDU_COUNT-1:0]     cn_port_mask,
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: ports that cannot start a delayed-wake op are not read
-  input  logic [ISSUE_WIDTH-1:0]       cand_valid,    // pre-fp-gate grants (equal to grant_valid for single-cycle ALU ops)
+  // pre-fp-gate grants (equal to grant_valid for single-cycle ALU ops)
+  input  logic [ISSUE_WIDTH-1:0]       cand_valid,
   input  logic [ISSUE_WIDTH-1:0]       grant_valid,   // grants of every issue port
   input  isu_uop_t [ISSUE_WIDTH-1:0]   grant_uop,
   input  logic [LSU_LDU_COUNT-1:0]     grant_spec_mask [ISSUE_WIDTH],

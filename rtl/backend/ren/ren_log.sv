@@ -132,7 +132,8 @@ module ren_log
   logic unused_msb;
   always_comb begin
     unused_msb = 1'b0;
-    for (int i = 0; i < N; i++) unused_msb ^= wr_entry[i].dest_preg[PRF_IDX_WIDTH-1] ^ wr_entry[i].old_dest_preg[PRF_IDX_WIDTH-1];
+    for (int i = 0; i < N; i++) unused_msb ^= wr_entry[i].dest_preg[PRF_IDX_WIDTH-1] ^
+        wr_entry[i].old_dest_preg[PRF_IDX_WIDTH-1];
   end
 
 endmodule

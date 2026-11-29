@@ -13,7 +13,8 @@ module dispatch_iq_req
   input  logic [1:0]           cnt_iq   [NUM_SLOTS][IQ_NUM],
   input  logic [IQ_POS_W-1:0]  used_pos [NUM_SLOTS][IQ_NUM],
   input  dis_iss_uop_t         uop_iq   [NUM_SLOTS][IQ_NUM],
-  input  dis_iss_uop_t         uop_mem2 [NUM_SLOTS],            // the second memory-queue uop (the STA of an AMO's LD + STA)
+  // the second memory-queue uop (the STA of an AMO's LD + STA)
+  input  dis_iss_uop_t         uop_mem2 [NUM_SLOTS],
   output logic                 req_valid [IQ_NUM][IQ_PORTS],
   output dis_iss_uop_t         req_uop   [IQ_NUM][IQ_PORTS]
 );

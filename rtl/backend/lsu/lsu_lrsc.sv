@@ -2,7 +2,8 @@
 `default_nettype none
 
 // LR/SC reservation register.  Rule chain of a cycle: P1 (commit clears spec_q) -> F (SC consumes / LR arms)
-// -> I (page fault of a load or store clears) -> L (mispredict clears if speculative and younger than redirect ROB ptr).
+// -> I (page fault of a load or store clears) -> L (mispredict clears if speculative and younger than redirect ROB
+// ptr).
 module lsu_lrsc
   import lp_pkg::*;
   import ttg_util_pkg::ttg_rob_younger;

@@ -198,7 +198,8 @@ module lp_ldq_ent
   assign sp_we_eff = l2_ok && sp_we;
   assign spec_p3   = sp_we_eff ? sp_val : f_q.spec;
   // memory speculation: P5 SPD handling, P6 violation check
-  lp_ent_ms u_ms (.st4(st4), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .spec_cur(spec_p3), .head_tag(head_tag), .count_q(count_q),
+  lp_ent_ms u_ms (.st4(st4), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .spec_cur(spec_p3), .head_tag(head_tag),
+      .count_q(count_q),
                   .unk_any(unk_any), .unk_rank(unk_rank), .sa_v(sa_v), .sa_rank(sa_rank), .sa_voff(sa_voff),
                   .sa_f3(sa_f3), .st4v(st4v), .dfr(dfr), .sec4v(sec4v), .vio_n(vio_n), .vio_new(vio_new));
   always_comb begin
@@ -247,7 +248,8 @@ module lp_ldq_ent
   logic [XLEN_BITS-1:0]   res9;
   logic          fill_hit, wake_dc;
   lp_wk_t        wk_e, ew;
-  // Event causes of a load parked in this cycle come from the port-level unit; registered causes use registered park info
+  // Event causes of a load parked in this cycle come from the port-level unit; registered causes use registered park
+  // info
   logic          w_port;
   assign w_port = park_a;
   lp_wk u_wk (.cause(f_q.rcause), .blk(f_q.blk), .wt(f_q.rwait[OW-1:0]),

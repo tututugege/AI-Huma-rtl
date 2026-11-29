@@ -4,7 +4,8 @@
 // FP register file with its write ports, write-back staging and operand read ports with bypass. The tag space is shared
 // with the integer registers (the tag says which file); an FP write-back is a lane whose destination tag lies in the FP
 // range. Read ports: NRD ports given by the caller (the FP issue ports' three sources and the store-data ports' data).
-// Write lanes (EXP-046): only the lanes that can write the FP file, already in the write-back stage: the load lanes and the
+// Write lanes (EXP-046): only the lanes that can write the FP file, already in the write-back stage: the load lanes
+// and the
 // FP_WB_PORTS lanes the caller compacts the FP-unit / I2F writes into (prf.sv).
 module prf_fp
   import ttg_cfg_pkg::*;

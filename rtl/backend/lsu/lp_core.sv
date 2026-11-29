@@ -324,7 +324,8 @@ module lp_core
     assign dcl_req_va[k]     = l1[k].vaddr[38:0]; end
 
   // ------------------------------------------------------------------ STA events broadcast to the wake-up (P13)
-  // vw carries pre-DTLB STQ fields in parallel with DTLB; tl_s[k] / tl_s_p1 / tl_s_m1 overlay directly (no 64:1 mux or 29b adder after DTLB)
+  // vw carries pre-DTLB STQ fields in parallel with DTLB; tl_s[k] / tl_s_p1 / tl_s_m1 overlay directly (no 64:1 mux or
+  // 29b adder after DTLB)
   lp_sta_info_t sta_info [NST];
   logic [SQ-1:0] ev_sta, ev_sc;
   always_comb begin
@@ -342,8 +343,10 @@ module lp_core
   end
   assign ev_sc = sc_go;
 
-  // STAEV_REG (model CFG_LSU_STAEV_REG): the STA / STD events and the broadcast views (the STQ entry after this cycle's DTLB result / STD write)
-  // are registered: a parked load is woken one cycle later, from the registered view, so the DTLB result -> STQ update -> wake-up confirm chain
+  // STAEV_REG (model CFG_LSU_STAEV_REG): the STA / STD events and the broadcast views (the STQ entry after this
+  // cycle's DTLB result / STD write)
+  // are registered: a parked load is woken one cycle later, from the registered view, so the DTLB result -> STQ update
+  // -> wake-up confirm chain
   // is cut here. The retire and SC events and the alive check are not delayed.
   logic [SQ-1:0] ev_sta_w, ev_data_w;
   lp_sta_info_t  sta_info_w [NST];
@@ -508,7 +511,8 @@ module lp_core
   lp_rp u_rp (.clk(clk), .rst_n(rst_n), .rdy9(rdy9),
               .empty8(kill_cur), .rp_cons(rp_cons), .srp_cons(srp_cons),
               .trp_v(trp_v), .alive_post(alive_post), .alive_fl(alive_fl), .ldq_q(ldq_q), .rp_v_q(rp_v_q),
-              .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick), .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q), .srp_take(srp_take));
+              .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick), .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q),
+                  .srp_take(srp_take));
 
   // outputs to dispatch / ROB
   lp_out u_out (.empty_w(empty_w), .head_q(head_q), .head_flag_q(head_flag_q), .count_q(count_q), .ccount_q(ccount_q),

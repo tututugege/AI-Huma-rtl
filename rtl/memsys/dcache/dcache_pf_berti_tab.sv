@@ -113,7 +113,8 @@ module dcache_pf_berti_tab (
   ttg_onehot_to_idx #(.N(16), .IDXW(4)) u_u0_i (.onehot(unm0_oh), .idx(unm0_idx));
   ttg_onehot_to_idx #(.N(16), .IDXW(4)) u_u1_i (.onehot(unm1_oh), .idx(unm1_idx));
 
-  // ---------------- Stage T1 -> T2 pipeline register (breaks PC CAM + 16x16 match from Top-2 tree + write) ----------------
+  // ---------------- Stage T1 -> T2 pipeline register (breaks PC CAM + 16x16 match from Top-2 tree + write)
+  // ----------------
   logic              t1_v_q;
   logic [31:0]       t1_pc_q;
   logic [3:0]        t1_upd_idx_q, t1_old_lru_q;

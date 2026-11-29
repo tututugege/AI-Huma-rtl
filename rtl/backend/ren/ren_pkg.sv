@@ -11,7 +11,8 @@ package ren_pkg;
 
   typedef logic [PRF_IDX_WIDTH-1:0] preg_t;
   typedef logic [AREG_IDX_WIDTH-1:0] areg_t;
-  // move elimination: arch_cnt[p] = number of arch_RAT entries naming p (at most RAT_NUM = 33 -> 6 bits, never overflows)
+  // move elimination: arch_cnt[p] = number of arch_RAT entries naming p (at most RAT_NUM = 33 -> 6 bits, never
+  // overflows)
   localparam int CNT_W = $clog2(RAT_NUM + 1);
   typedef logic [CNT_W-1:0] cnt_t;
   typedef preg_t [RAT_NUM-1:0] rat_t;

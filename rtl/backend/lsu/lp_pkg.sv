@@ -5,7 +5,8 @@ package lp_pkg;
 
   localparam int NLD  = LSU_LDU_COUNT;      // load pipelines (L1/L2) = DCache load ports = load write-back ports
   localparam int NWBP = 2;                  // V2 WBP load write-back wake/pick bandwidth (64 -> 2)
-  localparam int NWK  = 3 * NLD + NWBP;     // wakeup channels: [0..NLD-1] L1 spec, [NLD..2*NLD-1] L3, [2*NLD..3*NLD-1] L2b/L2a, [3*NLD..NWK-1] WBP
+  // wakeup channels: [0..NLD-1] L1 spec, [NLD..2*NLD-1] L3, [2*NLD..3*NLD-1] L2b/L2a, [3*NLD..NWK-1] WBP
+  localparam int NWK  = 3 * NLD + NWBP;
   localparam int NST  = LSU_STA_COUNT;      // STA ports (AGU + DTLB)
   localparam int NSD  = LSU_SDU_COUNT;      // STD ports
   localparam int MDPW = LSU_MDP_BITS;       // wait-table index width (PC hash)
@@ -133,7 +134,8 @@ package lp_pkg;
     logic [7:0]      pc8;
   } lp_l1in_t;
 
-  // pre-registered immutable LDQ payload stored in each replay register (removes 64:1 LDQ mux from L1/CAM critical path)
+  // pre-registered immutable LDQ payload stored in each replay register (removes 64:1 LDQ mux from L1/CAM critical
+  // path)
   typedef struct packed {
     logic [XLEN_BITS-1:0] vaddr;
     logic [2:0]      func3;
@@ -162,7 +164,8 @@ package lp_pkg;
 
   typedef struct packed {   // load AGU arrival (port i)
     logic            v;
-    logic            occ;           // the AGU holds a uop (killed by a flush / mispredict or not): the replay allocation looks at this
+    // the AGU holds a uop (killed by a flush / mispredict or not): the replay allocation looks at this
+    logic            occ;
     logic [LQW-1:0]  ldq;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
@@ -221,7 +224,8 @@ package lp_pkg;
     logic [2:0]      func3;
     logic            pa_v;
     logic [31:0]     paddr;
-    logic [28:0]     paddr_p1;     // precomputed paddr[31:3] + 1 before sta_info_q FF (eliminates 192x 29b adders in lp_wk)
+    // precomputed paddr[31:3] + 1 before sta_info_q FF (eliminates 192x 29b adders in lp_wk)
+    logic [28:0]     paddr_p1;
     logic [28:0]     paddr_m1;     // precomputed paddr[31:3] - 1 before sta_info_q FF
     logic            data_v;
     logic            hold_sc;      // lrsc && !sc_pass
@@ -287,7 +291,8 @@ package lp_pkg;
     logic            wait_b;       // predictor: does not pass unknown-address stores
     logic [MDPW-1:0] mdp;          // wait-table index
     logic [31:0]     pc;
-    logic            no_l1_spec;   // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
+    // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
+    logic            no_l1_spec;
   } lp_ldq_t;
 
   // ---- helpers ----
@@ -392,9 +397,11 @@ package lp_pkg;
     return rel_tail(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
   endfunction
 
-  function automatic lp_conf_t stlf_confirm_pre_s(input logic [11:0] lvoff, input logic [31:0] lpaddr, input logic [2:0] lf,
+  function automatic lp_conf_t stlf_confirm_pre_s(input logic [11:0] lvoff, input logic [31:0] lpaddr, input logic [2:0]
+      lf,
                                                   input logic alive, input logic s_suppress, input logic s_va_v,
-                                                  input logic [11:0] s_voff, input logic s_pa_v, input logic [31:0] s_paddr,
+                                                  input logic [11:0] s_voff, input logic s_pa_v, input logic [31:0]
+                                                      s_paddr,
                                                   input logic [28:0] s_paddr_p1, input logic [28:0] s_paddr_m1,
                                                   input logic [2:0] sf, input logic s_data_v, input logic s_hold_sc);
     logic [1:0] r;

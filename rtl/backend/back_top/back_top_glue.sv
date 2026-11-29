@@ -59,8 +59,10 @@ module back_top_glue
     else flush_redirect_pc = rob_bcast_pc + (rob_bcast_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
   end
 
-  // FLUSH_REG: the front end is redirected by a flush one cycle after the decision (with the back end's clear), from a registered pc; in the cycle of the
-  // decision the redirect is held back (a branch mispredict of that cycle is dropped as well: the flush wins). Ref: Rob::redirect with pend_.
+  // FLUSH_REG: the front end is redirected by a flush one cycle after the decision (with the back end's clear), from a
+  // registered pc; in the cycle of the
+  // decision the redirect is held back (a branch mispredict of that cycle is dropped as well: the flush wins). Ref:
+  // Rob::redirect with pend_.
   logic [XLEN_BITS-1:0] redirect_pc_q;
   always_ff @(posedge clk) begin
     if (!rst_n) redirect_pc_q <= '0;
@@ -83,7 +85,8 @@ module back_top_glue
                           ((rob_commit_uop_type[i] == INST_BR) && rob_commit_uop_br_taken[i]);
     assign out_commit_entry_uop_diag_val[i] = is_taken_ctl
                                               ? ftq_commit_next_pc[i]
-                                              : (ftq_commit_pc[i] + (ftq_commit_is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4)));
+                                              : (ftq_commit_pc[i] + (ftq_commit_is_rvc[i] ? XLEN_BITS'(2) :
+                                                  XLEN_BITS'(4)));
   end
   logic commit_valid_unused;  // lint: kept as a port so the glue's interface documents the qualification
   assign commit_valid_unused = |rob_commit_valid;

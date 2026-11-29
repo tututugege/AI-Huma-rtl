@@ -1,5 +1,6 @@
 `default_nettype none
-// Ref: MemSubSystem/MemSubsystem.cpp  AxiLlcTableRuntime (data/meta/valid/repl tables, lookup_latency = 3); repl = SRRIP state
+// Ref: MemSubSystem/MemSubsystem.cpp  AxiLlcTableRuntime (data/meta/valid/repl tables, lookup_latency = 3); repl =
+// SRRIP state
 // Hardware memories: synchronous 1R1W SRAMs (ttg_sram_1r1w, write-first). Read index advances through
 // p1_q -> p2_q, launching the synchronous SRAM read at tick t+2 so outputs arrive at tick t+3 (lookup_latency = 3),
 // matching the original semantics where writes of tick t+2 are visible to a read requested in tick t.

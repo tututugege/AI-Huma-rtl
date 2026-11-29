@@ -161,7 +161,8 @@ module lp_stq_ent
     end
   end
 
-  // Pre-DTLB view: lp_core overlays tl_s[k].hit / paddr / paddr_p1 / paddr_m1 directly (cuts u_dtlb -> u_stq/vw 64:1 mux)
+  // Pre-DTLB view: lp_core overlays tl_s[k].hit / paddr / paddr_p1 / paddr_m1 directly (cuts u_dtlb -> u_stq/vw 64:1
+  // mux)
   always_comb begin
     vw = '0;
     vw.va_v = va6;
