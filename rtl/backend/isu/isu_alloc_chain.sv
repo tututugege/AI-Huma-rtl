@@ -3,8 +3,10 @@
 
 // In-order slot allocation: the k-th asserted request takes the k-th lowest free slot (an idle request takes nothing).
 // More requests than free slots cannot happen (the producer is flow-controlled); excess requests get no slot.
-// Parallel form: every slot computes its rank among the free slots (a log-depth saturating prefix count) and every request
-// its rank among the asserted requests; slot s goes to the request whose rank equals the slot's. (The former chain took the
+// Parallel form: every slot computes its rank among the free slots (a log-depth saturating prefix count) and every
+// request
+// its rank among the asserted requests; slot s goes to the request whose rank equals the slot's. (The former chain
+// took the
 // lowest remaining free slot request by request: NREQ find-firsts one after the other.)
 module isu_alloc_chain #(
   parameter int NREQ  = 8,
@@ -21,7 +23,8 @@ module isu_alloc_chain #(
   // Match the m-th asserted request to the m-th lowest free slot via two parallel ttg_pick_k trees.
   logic [NSLOT-1:0] free_oh [NREQ];
   logic [NREQ-1:0]  req_oh  [NREQ];
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: total free/req counts are checked by the producer and assertion below
+  // waiver: total free/req counts are checked by the producer and assertion below
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [NREQ-1:0]  free_valid, req_valid;
   /* verilator lint_on UNUSEDSIGNAL */
 

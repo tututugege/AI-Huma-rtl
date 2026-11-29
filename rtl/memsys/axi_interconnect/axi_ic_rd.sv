@@ -50,7 +50,8 @@ module axi_ic_rd
   for (genvar m = 0; m < NR; m++) begin : g_m
     logic [NM-1:0] ms_conf;
     for (genvar s = 0; s < NM; s++) begin : g_ms
-      assign ms_conf[s] = hz_mshr_valid[s] && !hz_mshr_is_pf[s] && (hz_mshr_master[s] == 2'(m)) && (hz_mshr_id[s] == m_id[m]);
+      assign ms_conf[s] = hz_mshr_valid[s] && !hz_mshr_is_pf[s] && (hz_mshr_master[s] == 2'(m)) && (hz_mshr_id[s] ==
+          m_id[m]);
     end
     // r_pending orig_id is the LLC mem id (< NM) and its master_id is always 0: only master 0 can collide (C++ quirk).
     logic rp_conf, conflict, cand, take_now;

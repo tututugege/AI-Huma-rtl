@@ -88,7 +88,8 @@ module axi_llc_core
   logic [1:0] lk_master;
   logic [3:0] lk_id;
   // lookup resolution
-  logic rs_done, rs_retry, rs_enq_v, rs_vu_go, rs_cdone, rs_cpend, rs_vwait, rs_forw, rs_alloc, rs_alloc_w, rs_alloc_pf, rs_vdirty;
+  logic rs_done, rs_retry, rs_enq_v, rs_vu_go, rs_cdone, rs_cpend, rs_vwait, rs_forw, rs_alloc, rs_alloc_w, rs_alloc_pf,
+      rs_vdirty;
   line_t rs_enq_data, rs_vu_data, rs_vict_data;
   addr_t rs_vict_addr;
   logic [WB-1:0] rs_vu_way, rs_way;
@@ -124,7 +125,8 @@ module axi_llc_core
   logic [VQD:0] v_vld_q, v_vld_d, v_pr_vld;
   logic [VQD:0][31:0] v_addr_q, v_addr_d, v_pr_addr;
   // MSHR table
-  logic ms_free_q, ms_free_d, ms_pf_ok_q, ms_pf_ok_d, ms_resp_want, ms_resp_acc, ms_bad_resp, cs_v, e_bypass, e_rcomm, e_is_write, e_is_pf, e_vdirty, e_vdone;
+  logic ms_free_q, ms_free_d, ms_pf_ok_q, ms_pf_ok_d, ms_resp_want, ms_resp_acc, ms_bad_resp, cs_v, e_bypass, e_rcomm,
+      e_is_write, e_is_pf, e_vdirty, e_vdone;
   line_t e_merged;
   logic [NMSHR-1:0] ms_hz_is_write;
   logic bop_trig, bop_trig_pf, bop_fill, bop_fill_pf, bop_launch;
@@ -206,7 +208,8 @@ module axi_llc_core
     .w_id(wp_l_id[launch_idx]), .w_master(2'(launch_idx)), .w_bypass(wp_l_bypass[launch_idx]),
     .r_launch(acc_r_any), .r_addr(acc_r_addr), .r_size(acc_r_size), .r_id(acc_r_id), .r_master(acc_r_master),
     .r_bypass(acc_r_byp), .r_pch(rd_dcache_pch), .p_launch(bop_launch), .p_addr(bop_addr),
-    .valid_q(lk_valid), .issued_q(lk_issued), .is_write_q(lk_is_write), .is_pf_q(lk_is_pf), .bypass_q(lk_bypass), .addr_q(lk_addr),
+    .valid_q(lk_valid), .issued_q(lk_issued), .is_write_q(lk_is_write), .is_pf_q(lk_is_pf), .bypass_q(lk_bypass),
+        .addr_q(lk_addr),
     .size_q(lk_size), .master_q(lk_master), .id_q(lk_id), .pch_q(lk_pch), .free_s3(lk_free)
   );
 
@@ -315,10 +318,11 @@ module axi_llc_core
   // ---------------- stage 4: memory read path ----------------
   axi_llc_mshr u_mshr (
     .clk(clk), .rst_n(rst_n),
-    .alloc_go(rs_alloc), .a_bypass(lk_bypass), .a_is_write(rs_alloc_w), .a_is_pf(rs_alloc_pf), .a_addr(lk_addr), .a_way(rs_way),
+    .alloc_go(rs_alloc), .a_bypass(lk_bypass), .a_is_write(rs_alloc_w), .a_is_pf(rs_alloc_pf), .a_addr(lk_addr),
+        .a_way(rs_way),
       .a_size(lk_size),
     .a_master(lk_master), .a_id(lk_id), .a_vdirty(rs_vdirty), .a_vaddr(rs_vict_addr), .a_vdata(rs_vict_data),
-    .free_any_cur(ms_free_q), .pf_alloc_ok_q(ms_pf_ok_q), .pf_alloc_ok_d(ms_pf_ok_d),
+    .free_any_cur(ms_free_q), .pf_alloc_ok_cur(ms_pf_ok_q), .pf_alloc_ok_d(ms_pf_ok_d),
     .lk_set(set_of(lk_addr)), .lk_line(line_of(lk_addr)), .vu_go(rs_vu_go), .vu_way(rs_vu_way),
     .vu_data(rs_vu_data), .rsv_mask(ms_rsv),
     .own_resp(v_own_resp), .own_idx(v_own_idx), .own_addr(v_own_addr),
@@ -332,7 +336,8 @@ module axi_llc_core
     .vh_cur(ms_vh_cur), .vh_addr_cur(ms_vh_addr_q), .vh_s2(ms_vh_s2), .vh_d(ms_vh_d), .vh_addr_d(ms_vh_addr_d),
     .ml_vld_cur(ml_vld_cur), .ml_line_cur(ml_line_cur), .ml_vld_d(ml_vld_d), .ml_line_d(ml_line_d),
     .free_any_d(ms_free_d), .has_master_d(ms_has_d),
-    .hz_valid(hz_ms_valid), .hz_is_write(ms_hz_is_write), .hz_is_pf(hz_ms_is_pf), .hz_master(hz_ms_master), .hz_id(hz_ms_id),
+    .hz_valid(hz_ms_valid), .hz_is_write(ms_hz_is_write), .hz_is_pf(hz_ms_is_pf), .hz_master(hz_ms_master),
+        .hz_id(hz_ms_id),
       .hz_line(hz_ms_line)
   );
 
@@ -344,7 +349,8 @@ module axi_llc_core
     .lk_active_w(lk_valid && lk_is_write && lk_issued && !lk_bypass), .lk_line(line_of(lk_addr)),
     .wc_cpend(wp_cpend_q), .wc_line(wp_ctx_line), .acc_c(rf_acc),
     .park_go(rf_park), .rcomm_go(rf_rcomm), .free_go(rf_free), .own_clr(rf_own_clr), .wr_done(rf_wr_done),
-      .tw(tw_refill), .enq_v(rf_enq_v), .enq_data(rf_enq_data), .bop_fill(bop_fill), .bop_fill_pf(bop_fill_pf), .bop_fill_line(bop_fill_line)
+      .tw(tw_refill), .enq_v(rf_enq_v), .enq_data(rf_enq_data), .bop_fill(bop_fill), .bop_fill_pf(bop_fill_pf),
+          .bop_fill_line(bop_fill_line)
   );
 
   // ---------------- stage 5: read accept and table read issue ----------------

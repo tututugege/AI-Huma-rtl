@@ -1,4 +1,5 @@
-// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (stq_cam: full/partial-address CAM over the registered STQ, one per load port at L2)
+// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (stq_cam: full/partial-address CAM over the registered STQ, one per load
+// port at L2)
 `default_nettype none
 
 // L2 STLF CAM of one load slot: 64 parallel comparators over purely registered STQ state; result = the youngest older

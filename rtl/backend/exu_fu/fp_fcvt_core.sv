@@ -1,3 +1,4 @@
+// Ref: back-end/Exu/include/Fu.h  FuKind::FMISC (operation class); arithmetic checked against SoftFloat.
 // Synthesizable RV64FD FCVT core: fcvt.s.d, fcvt.d.s, fcvt.{w,wu,l,lu}.{s,d}.
 // Combinational; bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none

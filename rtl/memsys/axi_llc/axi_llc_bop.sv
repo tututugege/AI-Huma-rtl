@@ -1,5 +1,6 @@
 `default_nettype none
-// Ref: MemSubSystem/include/Bop.h + axi-interconnect-kit/axi_interconnect/AXI_LLC.cpp (bop_seq, try_launch_prefetch_lookup)
+// Ref: MemSubSystem/include/Bop.h + axi-interconnect-kit/axi_interconnect/AXI_LLC.cpp (bop_seq,
+// try_launch_prefetch_lookup)
 // LLC Best-Offset Prefetcher (Michaud, HPCA 2016; EXP-048 LLC_BOP=1):
 //   * Recent-requests (RR) table: 256-entry direct-mapped table indexed by line[7:0] ^ line[15:8], written on
 //     non-write refills (prefetch inserts line - best, demand inserts line while prefetching is off).
@@ -89,7 +90,8 @@ module axi_llc_bop
     else                                 rr_hit = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val);
   end
 
-  // ---------------- learn + phase end (speculative parallel: max(score_q) & 3 cand paths in parallel with rr_tag_q!) ----------------
+  // ---------------- learn + phase end (speculative parallel: max(score_q) & 3 cand paths in parallel with rr_tag_q!)
+  // ----------------
   typedef struct packed {
     logic       v;
     logic [4:0] sc;

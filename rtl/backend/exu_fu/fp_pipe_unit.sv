@@ -63,7 +63,8 @@ module fp_pipe_unit
       .result(res), .fflags(flags), .illegal(bad)
     );
     always_comb begin
-      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg, dest_en: dest_en};
+      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
+          dest_en: dest_en};
       fresult = done_uop.fresult;
       fflags  = done_uop.fflags;
       illegal = done_uop.illegal;
@@ -75,7 +76,8 @@ module fp_pipe_unit
       .result(res), .fflags(flags), .illegal(bad)
     );
     always_comb begin
-      en_uop  = '{fresult: '0, fflags: '0, illegal: 1'b0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg, dest_en: dest_en};
+      en_uop  = '{fresult: '0, fflags: '0, illegal: 1'b0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
+          dest_en: dest_en};
       fresult = res;
       fflags  = flags;
       illegal = bad;
@@ -97,7 +99,8 @@ module fp_pipe_unit
       res     = is_fcvt ? c_res : m_res;
       flags   = is_fcvt ? c_flg : m_flg;
       bad     = is_fcvt ? c_bad : m_bad;
-      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg, dest_en: dest_en};
+      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
+          dest_en: dest_en};
       fresult = done_uop.fresult;
       fflags  = done_uop.fflags;
       illegal = done_uop.illegal;
@@ -108,7 +111,8 @@ module fp_pipe_unit
       .result(res), .fflags(flags), .illegal(bad)
     );
     always_comb begin
-      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg, dest_en: dest_en};
+      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
+          dest_en: dest_en};
       fresult = done_uop.fresult;
       fflags  = done_uop.fflags;
       illegal = done_uop.illegal;

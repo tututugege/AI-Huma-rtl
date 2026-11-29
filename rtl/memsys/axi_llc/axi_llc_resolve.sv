@@ -167,7 +167,8 @@ module axi_llc_resolve
     bop_trig = bop_trig_pf ||
                (act && !hit_any && !is_write && !is_pf && !bypass && (lk_master == 2'd1));
     bop_trig_line = laddr[31:6];
-    bingo_evict = ((miss_r_ok && !bypass) || miss_pf_ok || miss_w_direct || miss_w_fwd || miss_w_part) && lk_v[pick_way];
+    bingo_evict = ((miss_r_ok && !bypass) || miss_pf_ok || miss_w_direct || miss_w_fwd || miss_w_part) &&
+        lk_v[pick_way];
     bingo_evict_reg = vict_addr[31:12];
   end
 endmodule

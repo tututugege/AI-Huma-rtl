@@ -120,7 +120,8 @@ package isu_pkg;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // ---- completion classes: the write-back and FP write-port gates look the state up per class (the offset is a constant of the
+  // ---- completion classes: the write-back and FP write-port gates look the state up per class (the offset is a
+  // constant of the
   // class) before the pick is known, instead of decoding the picked uop first ----
   localparam int WB_NCLS  = 11;
   localparam int WB_CLS_W = $clog2(WB_NCLS);

@@ -171,7 +171,8 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   pmu_ev_core #(.COMMIT_W(COMMIT_WIDTH)) u_pmu_ev (
     .commit_valid(rob_commit_valid), .commit_type(rob_commit_uop_type),
     .interrupt(rob_bcast_interrupt), .flush(rob_bcast_flush), .exception(rob_bcast_exception),
-    .branch_mispred(pmu_branch_mispred), .dispatch_flush(pmu_dispatch_flush), .slot_valid(pmu_slot_valid_vec), .slot_fire(dis2rob_dis_fire),
+    .branch_mispred(pmu_branch_mispred), .dispatch_flush(pmu_dispatch_flush), .slot_valid(pmu_slot_valid_vec),
+        .slot_fire(dis2rob_dis_fire),
     .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc));
 
   // ---- back end (outputs nobody in the core needs are not connected) ----

@@ -171,12 +171,14 @@ module axi_llc_bingo_pht
     end
     cmt_l_hit = |cmt_l_eq;
     if (cmt_l_hit)            cmt_l_way = cmt_l_eq[0] ? 2'd0 : cmt_l_eq[1] ? 2'd1 : cmt_l_eq[2] ? 2'd2 : 2'd3;
-    else if (~(&rd_phtl_v_q)) cmt_l_way = !rd_phtl_v_q[0] ? 2'd0 : !rd_phtl_v_q[1] ? 2'd1 : !rd_phtl_v_q[2] ? 2'd2 : 2'd3;
+    else if (~(&rd_phtl_v_q)) cmt_l_way = !rd_phtl_v_q[0] ? 2'd0 : !rd_phtl_v_q[1] ? 2'd1 : !rd_phtl_v_q[2] ? 2'd2 :
+        2'd3;
     else                      cmt_l_way = ttg_plru4_victim(phtl_plru_q[cmt_idx_l]);
 
     cmt_s_hit = |cmt_s_eq;
     if (cmt_s_hit)            cmt_s_way = cmt_s_eq[0] ? 2'd0 : cmt_s_eq[1] ? 2'd1 : cmt_s_eq[2] ? 2'd2 : 2'd3;
-    else if (~(&rd_phts_v_q)) cmt_s_way = !rd_phts_v_q[0] ? 2'd0 : !rd_phts_v_q[1] ? 2'd1 : !rd_phts_v_q[2] ? 2'd2 : 2'd3;
+    else if (~(&rd_phts_v_q)) cmt_s_way = !rd_phts_v_q[0] ? 2'd0 : !rd_phts_v_q[1] ? 2'd1 : !rd_phts_v_q[2] ? 2'd2 :
+        2'd3;
     else                      cmt_s_way = ttg_plru4_victim(phts_plru_q[cmt_idx_s]);
 
     cmt_rel_mask = (cmt_cur_off_q == 6'd0) ? cmt_cur_mask_q
