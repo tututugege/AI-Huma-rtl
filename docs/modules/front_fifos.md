@@ -44,9 +44,9 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `inst_fifo.sv` | 76 | 指令队列：读写指针、计数、溢出断言（仿真） |
+| `inst_fifo.sv` | 99 | 指令队列：读写指针、计数、队首预取输出寄存器（消除 16:1 宽读直连预译码）、溢出断言（仿真） |
 
-状态：读指针、写指针、计数（复位清零）；`INST_FIFO_DEPTH × $bits(inst_fifo_entry_t)` 的存储（不复位，只有读写指针之间的项会被当作有效数据读）。
+状态：读指针、写指针、计数、队首预取输出寄存器（复位清零）；`INST_FIFO_DEPTH × $bits(inst_fifo_entry_t)` 的存储（不复位，只有读写指针之间的项会被当作有效数据读）。
 
 ## 5. 一拍内的数据流
 
@@ -60,7 +60,7 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 ## 6. 关键路径与深度
 
-单模块综合深度 **13 层**（2026-11-18 测的是已删除的 `fetch_addr_fifo`；`inst_fifo` 更浅，没有单独重测；`scripts/synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`，生成门代理，不是时序）。队列本身是存储读 + 指针加法；值得看的是读口后面接的 `front_head_fix` 和检查器（`rdata = mem_q[rd_ptr_q]`，16 项 × 371 位的选择），见 [predecode.md](predecode.md)。
+单模块综合深度 **13 层**（2026-11-18 测的是已删除的 `fetch_addr_fifo`；`inst_fifo` 更浅，没有单独重测；`scripts/synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`，生成门代理，不是时序）。EXP-075（2026-11-30）起 `inst_fifo` 新增队首预取输出寄存器，`rd_entry` 由纯 FF 直接输出至 `front_head_fix` 与预译码检查器，消除了原 16 项 × 371 位 16:1 宽读与预译码之间的串联路径，见 [predecode.md](predecode.md)。
 
 ## 7. 与模型的差异和取舍
 
@@ -83,6 +83,7 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`inst_fifo.sv` 新增队首预取寄存器，消除从 16 项阵列做 16:1 宽读（371 位/项）后再进入预译码的组合串链（0 周期变化）。
 - 2026-11-29 清理 F：A/B 跨行合并移到队列前（`front_fetch_buf`），条目从 `raw_a` + `raw_b` 两组半字（+`a_len`、`b_actual_n`、`up16_a`、`up16_b`、`b_ok`）改为一个合并好的窗口 `half[16]` + `up16` + `tail_ok`，`base_a / valid_a / pf_a / single_word_a` 改名 `base / valid / pf / single_word`，条目 652 → 371 位（16 项共省 4,496 个触发器）（周期不变）。
 - 2026-11-29 清理 E：改名 `inst_fifo_entry_t.is_pair` → `is_straddle`（同页跨行 B 块，不是旧的 2-taken 双块）（只改名字，周期不变）。
 - 2026-11-29 清理 C：删 EXP-051 2-taken 双块残留（EXP-070 起不再产生）：`inst_fifo_entry_t.base_b`（64 位）删除，唯一读者 `front_head_fix` 的 `pair_discontinuity` 恒为 0（跨行 B 块恒为 A 的下一行），条目 716 → 652 位（周期不变）。

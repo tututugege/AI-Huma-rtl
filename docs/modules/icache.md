@@ -107,7 +107,7 @@ depth: Tier 1 TSMC 28nm (Yosys+PrimeTime STA, clk=0.65ns, eda-07): icache 77 层
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
 | `icache_ctl.sv` | 238 | 例化下面各块，选择、寄存器、冲刷合并、存储侧输出 |
 | `icache_arr.sv` | 211 | 阵列：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×2）、奇偶两组触发器标签 / 有效位、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
-| `icache_itlb.sv` | 100 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=1)` 加结果映射；peek 口给 FDIP 翻译 |
+| `icache_itlb.sv` | 124 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=1)` + 1 项 L0 ITLB（同页快命中免走 64 项 CAM）+ PTW 响应打一拍寄存；peek 口给 FDIP 翻译 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
 | `icache_idle.sv` | 58 | 空闲态一步 |
 | `icache_swap.sv` | 125 | 缺失服务一步 |
@@ -123,7 +123,7 @@ depth: Tier 1 TSMC 28nm (Yosys+PrimeTime STA, clk=0.65ns, eda-07): icache 77 层
 
 ### 一次冲刷拍里的双步
 
-预译码冲刷那一拍（`invalidate = 1`）模型先做取指步 N，再做取消步 K。RTL 一次组合求值：`R1 = kill1 ? K(R0) : N(R0)`（`kill1 = refetch | fence_i`），`R2 = invalidate ? K(R1) : R1`，`R2` 是时钟沿装载的值。取指组和阵列写口只看第一步（`resp_valid = !kill1 & ...`，不含 `invalidate`），存储侧输出（AXI 请求、`mem_resp_ready`、DCache 探针请求）取最后一步：`invalidate ? K(R1) : (kill1 ? K(R0) : N(R0))`。冲刷拍里 K 在 SWAP_IN 会先走一次探针，因此可能新发一条 DCache 探针请求（保留了模型行为）。
+预译码冲刷那一拍（`invalidate = 1`）模型先做取指步 N，再做取消步 K。RTL 一次组合求值：`R1 = kill1 ? K(R0) : N(R0)`（`kill1 = refetch | fence_i`），`R2 = invalidate ? K(R1) : R1`，`R2` 是时钟沿装载的值。取指组和阵列写口只看第一步（`resp_valid = !kill1 & ...`，不含 `invalidate`），存储侧输出（AXI 请求、`mem_resp_ready`、DCache 探针请求）取最后一步：`invalidate ? K(R1) : (kill1 ? K(R0) : N(R0))`。冲刷拍里 K 在 SWAP_IN 会先走一次探针；若本拍起始处于 `IC_IDLE`（`invalidate && is_idle`），`icache_ctl` 与模型 `ICacheTop::invalidate_step` 均抑制无效的 demand DCache probe。
 
 ## 5. 一拍内的数据流
 
@@ -226,6 +226,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：① `icache_itlb.sv` 增加单顶项 L0 ITLB（上次翻译页快表）并对 PTW 响应打一拍寄存，缩短 F0 翻译路径；② `icache_fdip.sv` / `icache.sv` 拆平 FDIP 队列更新与回填控制；③ `icache_ctl.sv` 在 `invalidate && is_idle` 时抑制无效 demand DCache probe（同步 `trace-model` `icache_top.cpp` / `icache_top.h`）。验证：`lint_chip` 0、`fm_gate` 77/77（0 周期差）、Linux 26/26 窗 PT/UP 全等。
 - 2026-11-29 清理 F：`icache_resp` 改出半字：`fetch_group[16]`（32 位，前端只用低半和末槽高半）→ `fetch_half[16]` + `fetch_up16`，删 `upper_ok`（两个实例都没读）和 `RVC_ENABLE = 0` 的按字分支；B 块的 `u_resp_b` 删除（`fetch_pc / inst_valid / page_fault_inst / upper_ok` 没人读，基址恒为行首），`b_fetch_group` → `b_half`（`lo_rdata` 的半字）；`ic_f1_t.b_addr`（64 位，唯一读者 `u_resp_b`）删除；`b_actual_n` 5 → 4 位（周期不变）。
 - 2026-11-29 清理 E：改名，“pair”只剩同页跨行 B 块一种含义，统一叫 straddle / B：`b_is_pair` → `b_is_straddle`（`icache`、`icache_pkg` 的 F1 寄存器字段）、`icache_fdip` 入口 `pair_miss_en / pair_miss_va` → `b_miss_en / b_miss_va`（内部 `lva_pm` → `lva_bm`）；IFU 请求连线 `fa_rd_valid / fa_rd_address` → `ifu_rd_valid / ifu_rd_address`；`icache_resp.sv` 头注释断行修正（只改名字，周期不变）。
 - 2026-11-29 清理 C：删 EXP-051 2-taken 双块残留（EXP-070 起不再产生）：删 `b_addr` 输出（唯一读者 `inst_fifo_entry_t.base_b` 只供恒 0 的 `pair_disc`）；`f1_q.b_addr` 仍驱动 B 口响应 `u_resp_b`；跨行 B 块读取本身（`b_is_pair` / `b_a_len` 等）是现行功能，不动（周期不变）。

@@ -44,11 +44,19 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign s1_v         = inst_e.valid;
   assign s1_pf        = inst_e.pf;
 
+  // Shared high-word +1 incrementer: replaces 32x 64-bit adders with 2x 58-bit incrementers + 32x 6-bit adds.
+  logic [XLEN_BITS-7:0] base_hi_p1, pd_base_hi_p1;
+  assign base_hi_p1    = inst_e.base[XLEN_BITS-1:6] + (XLEN_BITS - 6)'(1);
+  assign pd_base_hi_p1 = pd_base_pc[XLEN_BITS-1:6]  + (XLEN_BITS - 6)'(1);
+
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
+      logic [6:0] s1_lo7, pd_lo7;
       s1_lo[i] = inst_e.half[i];
-      s1_pc[i] = inst_e.base + XLEN_BITS'(SLOT_BYTES * i);
-      pd_pc[i] = pd_base_pc + XLEN_BITS'(SLOT_BYTES * i);
+      s1_lo7   = {1'b0, inst_e.base[5:0]} + 7'(SLOT_BYTES * i);
+      pd_lo7   = {1'b0, pd_base_pc[5:0]}  + 7'(SLOT_BYTES * i);
+      s1_pc[i] = {s1_lo7[6] ? base_hi_p1    : inst_e.base[XLEN_BITS-1:6], s1_lo7[5:0]};
+      pd_pc[i] = {pd_lo7[6] ? pd_base_hi_p1 : pd_base_pc[XLEN_BITS-1:6],  pd_lo7[5:0]};
     end
   end
 

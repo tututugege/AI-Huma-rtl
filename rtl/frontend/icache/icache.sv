@@ -162,9 +162,19 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     f1_d.b_nwords    = f0_b_nwords;
   end
 
+  logic                 b_miss_en_q;
+  logic [XLEN_BITS-1:0] b_miss_va_q;
+
   always_ff @(posedge clk) begin
-    if (!rst_n || refetch) f1_q <= '0;
-    else                   f1_q <= f1_d;
+    if (!rst_n || refetch) begin
+      f1_q        <= '0;
+      b_miss_en_q <= 1'b0;
+      b_miss_va_q <= '0;
+    end else begin
+      f1_q        <= f1_d;
+      b_miss_en_q <= !invalidate && b_miss_en;
+      if (b_miss_en) b_miss_va_q <= f0_b_addr;
+    end
     if (!rst_n)                             f1_byp_line_q <= '0;
     else if (f1_d.valid && !f1_d.from_sram) f1_byp_line_q <= f0_byp_line;
   end
@@ -178,7 +188,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .fdip_probe_busy, .fdip_fb_busy, .fdip_dc_req_valid, .fdip_dc_req_addr,
     .peek_vaddr(peek_fdip_vaddr), .peek_ok(peek_fdip_ok), .peek_paddr(peek_fdip_paddr),
     .arr_peek_index(fdip_peek_index), .arr_peek_tag(fdip_peek_tag), .arr_peek_hit(arr_fdip_peek_hit),
-    .b_miss_en, .b_miss_va(f0_b_addr),
+    .b_miss_en(b_miss_en_q), .b_miss_va(b_miss_va_q),
     .s2_en(fdip_s2_en), .s2_va(fdip_s2_va), .s2_clear(fdip_s2_clear),
     .fdip_acc, .fdip_rsp, .fdip_rsp_raw, .fdip_busy_req,
     .fdip_req_valid, .fdip_req_addr, .fdip_req_id,
