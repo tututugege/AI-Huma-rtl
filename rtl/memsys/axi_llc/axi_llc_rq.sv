@@ -18,8 +18,7 @@ module axi_llc_rq
   output logic valid_cur,                        // up_rd_resp_valid
   output logic fresh_q,
   output logic [3:0] id_cur,
-  output line_t data_cur,
-  output logic valid_d                         // response register occupied at the end of this tick
+  output line_t data_cur
 );
   localparam int CW = $clog2(RQC + 1);
 
@@ -85,7 +84,6 @@ module axi_llc_rq
   end
 
   assign valid_cur = cnt_q != CW'(0);
-  assign valid_d = cnt_d != CW'(0);
   assign id_cur = ent_id_q[0];
   assign data_cur = ent_data_q[0];
 

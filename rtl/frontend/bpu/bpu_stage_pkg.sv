@@ -127,9 +127,9 @@ package bpu_stage_pkg;
   } hist_t;
 
   typedef struct packed {
-    logic [RAS_DEPTH-1:0][XLEN_BITS-1:0] st;
-    logic [RAS_PTR_W-1:0]                ptr;
-    logic [RAS_CNT_W-1:0]                cnt;
+    logic [RAS_DEPTH-1:0][FTB_VA_BITS-1:0] st;
+    logic [RAS_PTR_W-1:0]                  ptr;
+    logic [RAS_CNT_W-1:0]                  cnt;
   } rasc_t;
 
   typedef struct packed {
@@ -138,10 +138,10 @@ package bpu_stage_pkg;
   } hist_ck_t;
 
   typedef struct packed {
-    logic [RASQ_W-1:0]    tosr;
-    logic [RASQ_W-1:0]    tosw;
-    logic [RAS_CNT_W-1:0] cnt;
-    logic [XLEN_BITS-1:0] top;
+    logic [RASQ_W-1:0]      tosr;
+    logic [RASQ_W-1:0]      tosw;
+    logic [RAS_CNT_W-1:0]   cnt;
+    logic [FTB_VA_BITS-1:0] top;
   } ras_ck_t;
 
   typedef struct packed {
@@ -237,11 +237,11 @@ package bpu_stage_pkg;
 
   // RAS write overlay of one cycle: every path of bpu_spec applies at most one RAS op, so at most one push
   typedef struct packed {
-    logic                  arch;   // read the architectural RAS below the queue
-    logic                  w;      // one push: entry idx <- (val, nos)
-    logic [RASQ_W-1:0]     idx;
-    logic [XLEN_BITS-1:0]  val;
-    logic [RASQ_W-1:0]     nos;
+    logic                    arch;   // read the architectural RAS below the queue
+    logic                    w;      // one push: entry idx <- (val, nos)
+    logic [RASQ_W-1:0]       idx;
+    logic [FTB_VA_BITS-1:0]  val;
+    logic [RASQ_W-1:0]       nos;
   } rov_t;
 
   typedef struct packed { rptr_t p; rov_t o; } rst_t;

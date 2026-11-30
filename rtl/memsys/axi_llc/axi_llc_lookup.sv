@@ -36,13 +36,11 @@ module axi_llc_lookup
   output logic [7:0] size_q,
   output logic [1:0] master_q,
   output logic [3:0] id_q,
-  output logic [11:0] pch_q,
-  output logic free_s3                         // no lookup in flight after stage 3 (a new one may start)
+  output logic [11:0] pch_q
 );
   logic valid_d, issued_d, is_write_d, is_pf_d, bypass_d, new_lookup;
 
   always_comb begin
-    free_s3 = !valid_q || done;
     new_lookup = w_launch || r_launch || p_launch;
     valid_d = (valid_q && !done) || new_lookup;
     issued_d = (issued_q && !retry && !done) || issue;

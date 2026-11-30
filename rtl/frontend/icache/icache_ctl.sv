@@ -220,8 +220,10 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     mem_req_id         = r_q.miss_txid;
     if (invalidate) begin
       mem_resp_ready = k1_mrr;
-      dc_req_valid   = k1_dc_v;
-      dc_req_addr    = k1_dc_a;
+      // When is_idle, any new miss entering SWAP_REQ is killed in the same cycle by invalidate;
+      // suppressing its dead-on-arrival probe cuts ITLB/icache_arr -> u_k1 -> dc_req_addr completely.
+      dc_req_valid   = !is_idle && k1_dc_v;
+      dc_req_addr    = is_idle ? 32'd0 : k1_dc_a;
     end else if (kill1) begin
       mem_resp_ready = k0_mrr;
       dc_req_valid   = k0_dc_v;

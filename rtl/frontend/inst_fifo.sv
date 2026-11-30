@@ -24,6 +24,7 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; (
   localparam int CNT_W = $clog2(DEPTH + 1);
 
   inst_fifo_entry_t mem_q [DEPTH];
+  inst_fifo_entry_t head_q;
   logic [PTR_W-1:0] rd_ptr_q;
   logic [PTR_W-1:0] rd_ptr_d;
   logic [PTR_W-1:0] wr_ptr_q;
@@ -35,15 +36,36 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; (
   assign empty    = (count_q == '0);
   assign size     = count_q;
   assign full     = (count_q >= CNT_W'(DEPTH));
-  assign rd_entry = mem_q[rd_ptr_q];
+  // Registered head prefetch: removes the 371-bit 16:1 mux from the u_inst_fifo -> front_head_fix critical path.
+  assign rd_entry = head_q;
 
   // Ref: *_FIFO_comb (do_read) and *_FIFO model seq_write (clear -> push -> pop)
+  logic             head_we;
+  inst_fifo_entry_t head_d;
   always_comb begin
     pop      = rd_en && !refetch && !empty;
     count_d  = (refetch ? '0 : count_q) + CNT_W'(wr_en) - CNT_W'(pop);
     wr_ptr_d = wr_ptr_q + PTR_W'(wr_en);
     // after a clear the queue is empty, so the read pointer meets the write pointer (a push lands on the head)
     rd_ptr_d = refetch ? wr_ptr_q : rd_ptr_q + PTR_W'(pop);
+    head_we  = 1'b0;
+    head_d   = head_q;
+    if (refetch || empty) begin
+      if (wr_en) begin
+        head_we = 1'b1;
+        head_d  = wr_entry;
+      end
+    end else if (pop) begin
+      if (count_q == CNT_W'(1)) begin
+        if (wr_en) begin
+          head_we = 1'b1;
+          head_d  = wr_entry;
+        end
+      end else begin
+        head_we = 1'b1;
+        head_d  = mem_q[rd_ptr_q + PTR_W'(1)];
+      end
+    end
   end
 
   always_ff @(posedge clk) begin
@@ -60,7 +82,8 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; (
 
   // Storage: written like a memory (no reset: only entries between rd_ptr and wr_ptr are ever read as valid data)
   always_ff @(posedge clk) begin
-    if (wr_en) mem_q[wr_ptr_q] <= wr_entry;
+    if (wr_en)   mem_q[wr_ptr_q] <= wr_entry;
+    if (head_we) head_q          <= head_d;
   end
 
 `ifndef SYNTHESIS

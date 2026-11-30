@@ -79,10 +79,10 @@ module axi_llc_core
   logic [WAYS-1:0][TAGW-1:0] t_t;
   logic [WAYS-1:0][511:0] t_line;
   logic [RB-1:0] t_repl;
-  tw_t tw, tw_commit, tw_lookup, tw_refill;
-  logic busy2, busy3;                          // a table write happened in stage 2 / up to stage 3
+  tw_t tw, tw_s24, tw_commit, tw_lookup, tw_refill;
+  logic busy2;                                 // a table write happened in stage 2
   // lookup engine
-  logic lk_valid, lk_issued, lk_is_write, lk_is_pf, lk_bypass, lk_free, lk_ms_hit, issue, act;
+  logic lk_valid, lk_issued, lk_is_write, lk_is_pf, lk_bypass, lk_ms_hit, issue, act;
   addr_t lk_addr;
   logic [7:0] lk_size;
   logic [1:0] lk_master;
@@ -97,9 +97,9 @@ module axi_llc_core
   logic [NR-1:0][2:0] rq_v, rq_acc;
   logic [NR-1:0][2:0][3:0] rq_id;
   logic [NR-1:0][2:0][511:0] rq_data;
-  logic [NR-1:0] rq_valid_d, rq_valid_cur;
+  logic [NR-1:0] rq_valid_cur;
   // write ports
-  logic [NW-1:0] wp_free, wp_cand, wp_cpend_q, wp_vwait_q, wp_vwait_s2, wp_vwait_d, wp_ctx_valid;
+  logic [NW-1:0] wp_free, wp_cand, wp_cpend_q, wp_vwait_q, wp_ctx_valid;
   logic [NW-1:0] acc_w, fill_blocked, launch_w;
   logic launch_any;
   logic [NW-1:0] bp_cand, bp_owner, bp_grant, bp_resp_w;
@@ -108,24 +108,24 @@ module axi_llc_core
   logic [NW-1:0][3:0] wp_ctx_id;
   logic [NW-1:0] wp_l_bypass;
   logic [$clog2(NW)-1:0] launch_idx;
-  logic [NW-1:0][31:0] wp_head, wp_commit_addr, wp_vaddr, wp_vaddr_d, wp_ctx_line, wp_resp_line, wp_l_addr;
+  logic [NW-1:0][31:0] wp_head, wp_commit_addr, wp_vaddr, wp_ctx_line, wp_resp_line, wp_l_addr;
   logic [NW-1:0][WB-1:0] wp_commit_way;
   logic [NW-1:0][511:0] wp_commit_line, wp_ctx_data;
   logic [NW-1:0][63:0] wp_ctx_strb;
   logic [NW-1:0][7:0] wp_ctx_size, wp_l_size;
   logic [NW-1:0][3:0] wp_l_id;
   logic [NW-1:0][WAYS-1:0] wp_rsv;
-  logic [NW-1:0][WQD:0] wp_wl_vld;
-  logic [NW-1:0][WQD:0][31:0] wp_wl_line;
+  logic [NW-1:0][WQD:0] wp_wl_vld_cur;
+  logic [NW-1:0][WQD:0][31:0] wp_wl_line_cur;
   // victim unit
-  logic v_resp_forw, v_resp_wm, v_busy2, v_busy3, v_full2, v_bp_resp, v_own_resp, v_mwr_v;
+  logic v_resp_forw, v_resp_wm, v_busy2, v_full2, v_bp_resp, v_own_resp, v_mwr_v;
   logic [MIDW-1:0] v_own_idx;
   addr_t v_own_addr, v_mwr_addr;
   line_t v_mwr_data;
-  logic [VQD:0] v_vld_q, v_vld_d, v_pr_vld;
-  logic [VQD:0][31:0] v_addr_q, v_addr_d, v_pr_addr;
+  logic [VQD:0] v_vld_q, v_pr_vld;
+  logic [VQD:0][31:0] v_addr_q, v_pr_addr;
   // MSHR table
-  logic ms_free_q, ms_free_d, ms_pf_ok_q, ms_pf_ok_d, ms_resp_want, ms_resp_acc, ms_bad_resp, cs_v, e_bypass, e_rcomm,
+  logic ms_free_cur, ms_pf_ok_cur, ms_resp_want, ms_resp_acc, ms_bad_resp, cs_v, e_bypass, e_rcomm,
       e_is_write, e_is_pf, e_vdirty, e_vdone;
   line_t e_merged;
   logic [NMSHR-1:0] ms_hz_is_write;
@@ -142,9 +142,9 @@ module axi_llc_core
   logic [WB-1:0] e_way;
   line_t e_rdata, e_vdata;
   logic [WAYS-1:0] ms_rsv;
-  logic [NMSHR-1:0] ms_vh_cur, ms_vh_s2, ms_vh_d, ml_vld_cur, ml_vld_d;
-  logic [NMSHR-1:0][31:0] ms_vh_addr_q, ms_vh_addr_d, ml_line_cur, ml_line_d;
-  logic [NR-1:0] ms_has_d;
+  logic [NMSHR-1:0] ms_vh_cur, ml_vld_cur;
+  logic [NMSHR-1:0][31:0] ms_vh_addr_cur, ml_line_cur;
+  logic [NR-1:0] ms_has_cur;
   // refill engine
   logic rf_park, rf_rcomm, rf_free, rf_own_clr, rf_wr_done, rf_enq_v, rf_acc;
   line_t rf_enq_data;
@@ -154,32 +154,30 @@ module axi_llc_core
   addr_t acc_r_addr;
   logic [7:0] acc_r_size;
   logic [3:0] acc_r_id;
-  // hazard lists
-  logic [NVL-1:0] vl_vld_cur, vl_vld_d;
-  logic [NVL-1:0][31:0] vl_addr_cur, vl_addr_d;
+  // hazard lists (start-of-tick registered state)
+  logic [NVL-1:0] vl_vld_cur;
+  logic [NVL-1:0][31:0] vl_addr_cur;
   logic [NW+NMSHR-1:0] fl_vld;
   logic [NW+NMSHR-1:0][31:0] fl_addr;
-  logic [NW*(WQD+1)-1:0] wl_vld_d;
-  logic [NW*(WQD+1)-1:0][31:0] wl_line_d;
+  logic [NW*(WQD+1)-1:0] wl_vld_cur;
+  logic [NW*(WQD+1)-1:0][31:0] wl_line_cur;
   logic bad_any;
 
   // victim-holder lists: index 0 = write-back slot, then queue, write contexts, MSHR snapshots
   always_comb begin
     vl_vld_cur = {ms_vh_cur, wp_vwait_q, v_vld_q};
-    vl_addr_cur = {ms_vh_addr_q, wp_vaddr, v_addr_q};
-    vl_vld_d = {ms_vh_d, wp_vwait_d, v_vld_d};
-    vl_addr_d = {ms_vh_addr_d, wp_vaddr_d, v_addr_d};
-    fl_vld = {ms_vh_s2, wp_vwait_s2};
-    fl_addr = {ms_vh_addr_q, wp_vaddr};
+    vl_addr_cur = {ms_vh_addr_cur, wp_vaddr, v_addr_q};
+    fl_vld = {ms_vh_cur, wp_vwait_q};
+    fl_addr = {ms_vh_addr_cur, wp_vaddr};
     for (int w = 0; w < NW; w++) begin
       for (int e = 0; e <= WQD; e++) begin
-        wl_vld_d[w * (WQD + 1) + e] = wp_wl_vld[w][e];
-        wl_line_d[w * (WQD + 1) + e] = wp_wl_line[w][e];
+        wl_vld_cur[w * (WQD + 1) + e] = wp_wl_vld_cur[w][e];
+        wl_line_cur[w * (WQD + 1) + e] = wp_wl_line_cur[w][e];
       end
     end
   end
 
-  // ---------------- table write: stage 2 commit > stage 3 > stage 4 (mutually exclusive by the busy checks) -----
+  // ---------------- table write: stage 2 commit > stage 3 (act) / stage 4 (!act) (mutually exclusive) ---------
   always_comb begin
     tw_commit = '0;
     tw_commit.line_en = v_resp_forw;
@@ -190,14 +188,14 @@ module axi_llc_core
     tw_commit.tag = tag_of(wp_commit_addr[v_resp_wm]);
     tw_commit.dirty = 1'b1;
     busy2 = tw_commit.line_en;
-    busy3 = busy2 || tw_lookup.line_en || tw_lookup.repl_en;
+    tw_s24 = busy2 ? tw_commit : tw_refill;
     if (busy2) tw = tw_commit;
-    else if (busy3) tw = tw_lookup;
+    else if (act) tw = tw_lookup;
     else tw = tw_refill;
   end
 
   axi_llc_tables u_tables (
-    .clk(clk), .rst_n(rst_n), .rd_req(issue), .rd_set(set_of(lk_addr)), .tw(tw),
+    .clk(clk), .rst_n(rst_n), .rd_req(issue), .rd_set(set_of(lk_addr)), .tw(tw), .tw_s24(tw_s24),
     .lk_ok(t_ok), .lk_v(t_v), .lk_d(t_d), .lk_pf(t_pf), .lk_t(t_t), .lk_line(t_line), .lk_repl(t_repl)
   );
 
@@ -210,7 +208,7 @@ module axi_llc_core
     .r_bypass(acc_r_byp), .r_pch(rd_dcache_pch), .p_launch(bop_launch), .p_addr(bop_addr),
     .valid_q(lk_valid), .issued_q(lk_issued), .is_write_q(lk_is_write), .is_pf_q(lk_is_pf), .bypass_q(lk_bypass),
         .addr_q(lk_addr),
-    .size_q(lk_size), .master_q(lk_master), .id_q(lk_id), .pch_q(lk_pch), .free_s3(lk_free)
+    .size_q(lk_size), .master_q(lk_master), .id_q(lk_id), .pch_q(lk_pch)
   );
 
   assign act = lk_valid && lk_issued && t_ok;
@@ -226,7 +224,7 @@ module axi_llc_core
     .act(act), .is_write(lk_is_write), .is_pf(lk_is_pf), .bypass(lk_bypass), .lk_master(lk_master), .laddr(lk_addr),
     .lk_v(t_v), .lk_d(t_d), .lk_pf(t_pf), .lk_t(t_t), .lk_line(t_line), .lk_repl(t_repl),
     .wdata(wp_ctx_data[lk_master[0]]), .wstrb(wp_ctx_strb[lk_master[0]]), .wsize(wp_ctx_size[lk_master[0]]),
-    .tbl_busy2(busy2), .vwb_busy2(v_busy2), .acc_a(acc_a), .mshr_free(ms_free_q), .pf_alloc_ok_q(ms_pf_ok_q),
+    .tbl_busy2(busy2), .vwb_busy2(v_busy2), .acc_a(acc_a), .mshr_free(ms_free_cur), .pf_alloc_ok_q(ms_pf_ok_cur),
     .mshr_line_hit(lk_ms_hit), .reserved(reserved),
     .done(rs_done), .retry(rs_retry), .tw(tw_lookup), .enq_v(rs_enq_v), .enq_data(rs_enq_data),
     .vu_go(rs_vu_go), .vu_way(rs_vu_way), .vu_data(rs_vu_data), .cdone_set(rs_cdone), .cpend_set(rs_cpend),
@@ -251,8 +249,7 @@ module axi_llc_core
   for (genvar m = 0; m < NR; m++) begin : g_rq
     axi_llc_rq u_rq (
       .clk(clk), .rst_n(rst_n), .ready(rd_ready[m]), .enq_v(rq_v[m]), .enq_id(rq_id[m]), .enq_data(rq_data[m]),
-      .enq_acc(rq_acc[m]), .valid_cur(rr_valid[m]), .fresh_q(hz_rr_fresh[m]), .id_cur(rr_id[m]), .data_cur(rr_data[m]),
-      .valid_d(rq_valid_d[m])
+      .enq_acc(rq_acc[m]), .valid_cur(rr_valid[m]), .fresh_q(hz_rr_fresh[m]), .id_cur(rr_id[m]), .data_cur(rr_data[m])
     );
   end
   assign rq_valid_cur = rr_valid;
@@ -275,8 +272,8 @@ module axi_llc_core
     .park_go(rf_park), .park_own(cs_idx), .park_addr(e_vaddr), .park_data(e_vdata),
     .own_clr(rf_own_clr), .own_clr_id(cs_idx), .bp_owner_any(|bp_owner),
     .mwr_v(v_mwr_v), .mwr_addr(v_mwr_addr), .mwr_data(v_mwr_data), .resp_forw(v_resp_forw), .resp_wm(v_resp_wm),
-    .busy_s2(v_busy2), .busy_s3(v_busy3), .rvq_full_s2(v_full2),
-    .vl_vld_cur(v_vld_q), .vl_addr_cur(v_addr_q), .vl_vld_d(v_vld_d), .vl_addr_d(v_addr_d),
+    .busy_s2(v_busy2), .rvq_full_s2(v_full2),
+    .vl_vld_cur(v_vld_q), .vl_addr_cur(v_addr_q),
     .pr_vld_s2(v_pr_vld), .pr_addr_s2(v_pr_addr), .bp_resp(v_bp_resp), .own_resp(v_own_resp),
     .own_idx(v_own_idx), .own_addr(v_own_addr)
   );
@@ -298,9 +295,9 @@ module axi_llc_core
       .s3_vaddr(rs_vict_addr), .s3_way(rs_way),
       .s3_line(wp_ctx_data[w]), .ctx_data(wp_ctx_data[w]), .ctx_strb(wp_ctx_strb[w]), .ctx_size(wp_ctx_size[w]),
       .rsv_set(set_of(lk_addr)), .rsv_line(line_of(lk_addr)), .rsv_mask(wp_rsv[w]),
-      .cpend_q(wp_cpend_q[w]), .vwait_q(wp_vwait_q[w]), .vwait_s2(wp_vwait_s2[w]), .vwait_d(wp_vwait_d[w]),
-      .vaddr_cur(wp_vaddr[w]), .vaddr_d(wp_vaddr_d[w]),
-      .ctx_line(wp_ctx_line[w]), .wl_vld_d(wp_wl_vld[w]), .wl_line_d(wp_wl_line[w]),
+      .cpend_q(wp_cpend_q[w]), .vwait_q(wp_vwait_q[w]),
+      .vaddr_cur(wp_vaddr[w]),
+      .ctx_line(wp_ctx_line[w]), .wl_vld_cur(wp_wl_vld_cur[w]), .wl_line_cur(wp_wl_line_cur[w]),
       .ctx_valid_q(wp_ctx_valid[w]), .resp_valid_q(wr_resp_valid[w]), .resp_id_q(wr_resp_id[w]),
       .resp_line_q(wp_resp_line[w])
     );
@@ -309,20 +306,20 @@ module axi_llc_core
   axi_llc_wsched u_wsched (
     .clk(clk), .rst_n(rst_n), .wr_v(wr_v), .wr_addr(wr_addr), .wq_free(wp_free),
     .path_en(!v_busy2), .vl_vld_cur(vl_vld_cur), .vl_addr_cur(vl_addr_cur), .head_addr(wp_head), .fl_vld(fl_vld),
-    .fl_addr(fl_addr), .launch_cand(wp_cand), .bp_cand(bp_cand), .lookup_free(lk_free), .acc_grant(acc_w),
+    .fl_addr(fl_addr), .launch_cand(wp_cand), .bp_cand(bp_cand), .lookup_free(!lk_valid), .acc_grant(acc_w),
     .fill_blocked(fill_blocked), .bp_grant(bp_grant), .launch_grant(launch_w), .launch_any(launch_any),
     .launch_idx(launch_idx)
   );
   assign wr_rdy = acc_w;
 
-  // ---------------- stage 4: memory read path ----------------
+  // ---------------- stage 4: memory read path (refill paused on the 1 tick that stage 3 is active) -------------
   axi_llc_mshr u_mshr (
     .clk(clk), .rst_n(rst_n),
     .alloc_go(rs_alloc), .a_bypass(lk_bypass), .a_is_write(rs_alloc_w), .a_is_pf(rs_alloc_pf), .a_addr(lk_addr),
         .a_way(rs_way),
       .a_size(lk_size),
     .a_master(lk_master), .a_id(lk_id), .a_vdirty(rs_vdirty), .a_vaddr(rs_vict_addr), .a_vdata(rs_vict_data),
-    .free_any_cur(ms_free_q), .pf_alloc_ok_cur(ms_pf_ok_q), .pf_alloc_ok_d(ms_pf_ok_d),
+    .free_any_cur(ms_free_cur), .pf_alloc_ok_cur(ms_pf_ok_cur),
     .lk_set(set_of(lk_addr)), .lk_line(line_of(lk_addr)), .vu_go(rs_vu_go), .vu_way(rs_vu_way),
     .vu_data(rs_vu_data), .rsv_mask(ms_rsv),
     .own_resp(v_own_resp), .own_idx(v_own_idx), .own_addr(v_own_addr),
@@ -333,18 +330,18 @@ module axi_llc_core
     .e_is_write(e_is_write), .e_is_pf(e_is_pf), .e_vdone(e_vdone),
     .e_addr(e_addr), .e_way(e_way), .e_master(e_master), .e_id(e_id), .e_rdata(e_rdata), .e_vdirty(e_vdirty),
     .e_vaddr(e_vaddr), .e_vdata(e_vdata),
-    .vh_cur(ms_vh_cur), .vh_addr_cur(ms_vh_addr_q), .vh_s2(ms_vh_s2), .vh_d(ms_vh_d), .vh_addr_d(ms_vh_addr_d),
-    .ml_vld_cur(ml_vld_cur), .ml_line_cur(ml_line_cur), .ml_vld_d(ml_vld_d), .ml_line_d(ml_line_d),
-    .free_any_d(ms_free_d), .has_master_d(ms_has_d),
+    .vh_cur(ms_vh_cur), .vh_addr_cur(ms_vh_addr_cur),
+    .ml_vld_cur(ml_vld_cur), .ml_line_cur(ml_line_cur), .has_master_cur(ms_has_cur),
     .hz_valid(hz_ms_valid), .hz_is_write(ms_hz_is_write), .hz_is_pf(hz_ms_is_pf), .hz_master(hz_ms_master),
         .hz_id(hz_ms_id),
       .hz_line(hz_ms_line)
   );
 
   axi_llc_refill u_refill (
-    .cs_v(cs_v), .e_bypass(e_bypass), .e_rcomm(e_rcomm), .e_is_write(e_is_write), .e_is_pf(e_is_pf), .e_vdone(e_vdone),
+    .cs_v(cs_v && !act), .e_bypass(e_bypass), .e_rcomm(e_rcomm), .e_is_write(e_is_write), .e_is_pf(e_is_pf),
+    .e_vdone(e_vdone),
     .e_merged(e_merged), .e_addr(e_addr), .e_way(e_way), .e_rdata(e_rdata),
-    .e_vdirty(e_vdirty), .e_vaddr(e_vaddr), .tbl_busy3(busy3), .vwb_busy3(v_busy3), .rvq_full_s2(v_full2),
+    .e_vdirty(e_vdirty), .e_vaddr(e_vaddr), .tbl_busy3(busy2), .vwb_busy3(v_busy2), .rvq_full_s2(v_full2),
     .pr_vld(v_pr_vld), .pr_addr(v_pr_addr),
     .lk_active_w(lk_valid && lk_is_write && lk_issued && !lk_bypass), .lk_line(line_of(lk_addr)),
     .wc_cpend(wp_cpend_q), .wc_line(wp_ctx_line), .acc_c(rf_acc),
@@ -353,20 +350,21 @@ module axi_llc_core
           .bop_fill_line(bop_fill_line)
   );
 
-  // ---------------- stage 5: read accept and table read issue ----------------
+  // ---------------- stage 5: read accept and table read issue (decoupled: start-of-tick hazard lists) ----------
   axi_llc_rdacc u_rdacc (
     .clk(clk), .rst_n(rst_n), .rd_v(rd_v), .rd_byp(rd_byp), .rd_addr(rd_addr), .rd_size(rd_size), .rd_id(rd_id),
-    .wr_v(wr_v), .wr_byp(wr_byp), .wr_addr(wr_addr), .slot_q(rq_valid_cur), .slot_d(rq_valid_d),
-    .lookup_free(lk_free && !launch_any), .vl_vld_d(vl_vld_d), .vl_addr_d(vl_addr_d), .wl_vld_d(wl_vld_d),
-    .wl_line_d(wl_line_d), .ml_vld_d(ml_vld_d), .ml_line_d(ml_line_d), .has_master_d(ms_has_d),
-    .free_any_d(ms_free_d), .lk_valid_q(lk_valid), .lk_issued_q(lk_issued), .lk_is_pf_q(lk_is_pf), .lk_addr_q(lk_addr),
-    .tbl_busy(busy3 || tw_refill.line_en), .issue(issue), .acc_grant(rd_rdy), .acc_master(acc_r_master),
+    .wr_v(wr_v), .wr_byp(wr_byp), .wr_addr(wr_addr), .slot_q(rq_valid_cur),
+    .lookup_free(!lk_valid && !launch_any), .vl_vld_cur(vl_vld_cur), .vl_addr_cur(vl_addr_cur),
+    .wl_vld_cur(wl_vld_cur), .wl_line_cur(wl_line_cur), .ml_vld_cur(ml_vld_cur), .ml_line_cur(ml_line_cur),
+    .has_master_cur(ms_has_cur), .free_any_cur(ms_free_cur),
+    .lk_valid_q(lk_valid), .lk_issued_q(lk_issued), .lk_is_pf_q(lk_is_pf), .lk_addr_q(lk_addr),
+    .tbl_busy(busy2 || tw_refill.line_en), .issue(issue), .acc_grant(rd_rdy), .acc_master(acc_r_master),
     .acc_any(acc_r_any), .acc_addr(acc_r_addr), .acc_size(acc_r_size), .acc_id(acc_r_id), .acc_bypass(acc_r_byp)
   );
 
   axi_llc_bop u_bop (
-    .clk, .rst_n, .pf_allow, .lk_free_pf(lk_free && !launch_any && !acc_r_any), .pf_alloc_ok_d(ms_pf_ok_d),
-    .ml_vld_d, .ml_line_d, .fill_v(bop_fill), .fill_pf(bop_fill_pf), .fill_line(bop_fill_line),
+    .clk, .rst_n, .pf_allow, .lk_free_pf(!lk_valid && !launch_any && !acc_r_any), .pf_alloc_ok_d(ms_pf_ok_cur),
+    .ml_vld_d(ml_vld_cur), .ml_line_d(ml_line_cur), .fill_v(bop_fill), .fill_pf(bop_fill_pf), .fill_line(bop_fill_line),
     .trig_v(bop_trig), .trig_line(bop_trig_line),
     .bingo_q_empty(bingo_q_empty), .bingo_q_head(bingo_q_head), .bingo_pop(bingo_pop),
     .p_launch(bop_launch), .p_addr(bop_addr)

@@ -150,29 +150,21 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   logic [NB-1:0]    busy_after_wr;
 
   always_comb begin
-    logic [BK_W-1:0] obk, nbk;
+    logic [BK_W-1:0] obk;
     obk = (NB > 1) ? wb_s_q[BK_W-1:0] : BK_W'(0);
-    nbk = (NB > 1) ? upd_s[BK_W-1:0]  : BK_W'(0);
-    do_ftb_wr = 1'b0; wr_set = upd_s; wr_way = sel_way; wr_ent = new_ent;
-    wb_v_d = 1'b0; wb_s_d = wb_s_q; wb_w_d = wb_w_q; wb_e_d = wb_e_q;
+    do_ftb_wr = wb_v_q && !rd_bank_mask[obk];
+    wr_set = wb_s_q;
+    wr_way = wb_w_q;
+    wr_ent = wb_e_q;
     busy_after_wr = rd_bank_mask;
-    if (wb_v_q) begin
-      if (!rd_bank_mask[obk]) begin
-        do_ftb_wr = 1'b1; wr_set = wb_s_q; wr_way = wb_w_q; wr_ent = wb_e_q;
-        busy_after_wr[obk] = 1'b1;
-        if (new_ftb_wr) begin wb_v_d = 1'b1; wb_s_d = upd_s; wb_w_d = sel_way; wb_e_d = new_ent; end
-      end else begin
-        wb_v_d = 1'b1;
-        if (new_ftb_wr) begin wb_s_d = upd_s; wb_w_d = sel_way; wb_e_d = new_ent; end
-      end
-    end else if (new_ftb_wr) begin
-      if (!rd_bank_mask[nbk]) begin
-        do_ftb_wr = 1'b1; wr_set = upd_s; wr_way = sel_way; wr_ent = new_ent;
-        busy_after_wr[nbk] = 1'b1;
-      end else begin
-        wb_v_d = 1'b1; wb_s_d = upd_s; wb_w_d = sel_way; wb_e_d = new_ent;
-      end
-    end
+    if (do_ftb_wr) busy_after_wr[obk] = 1'b1;
+
+    // Train the bypass immediately and let only the registered write
+    // request arbitrate for the SRAM. A new write replaces a blocked one.
+    wb_v_d = (wb_v_q && !do_ftb_wr) || new_ftb_wr;
+    wb_s_d = new_ftb_wr ? upd_s : wb_s_q;
+    wb_w_d = new_ftb_wr ? sel_way : wb_w_q;
+    wb_e_d = new_ftb_wr ? new_ent : wb_e_q;
   end
 
   // 2-cycle predecode false-branch slot clear FSM (split into two small comb stages)

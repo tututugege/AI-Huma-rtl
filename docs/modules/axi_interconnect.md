@@ -169,6 +169,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`axi_ic_stage.sv` 重写多端口轮询选择与上下游握手组合链，拆分 `elig` 判定与端口选择逻辑（0 周期变化）。
 - 2026-11-28 清理：删 `axi_ic_aw.sv` 包住 `unused_bid` 的多余 waiver（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`，文档核对）：`hz_mshr_*` 位宽改为 `[NM]`；第 6 节补 2026-11-20 的 53 层；测试平台目录说明更新；门禁改为 77/77 对 `scripts/ref_cycles.txt`。
 - 2026-11-26：`axi_ic_aw.sv` 解除 `o_bready` 对 `d_bid` 的组合依赖（改为仿真断言检查 `d_bid == w_q.id`），消除接入真实 AXI4 Crossbar 时的潜在 `BVALID→BREADY` 组合环，对 `soc_top`/`core_tb` 0 周期变化（`fm_gate` 77/77 PASS）。

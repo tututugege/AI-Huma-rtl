@@ -36,13 +36,10 @@ module axi_llc_victim
   output logic resp_forw,
   output logic resp_wm,
   output logic busy_s2,                        // write-back slot occupied after response / queue load
-  output logic busy_s3,                        // ... and after a stage-3 load
   output logic rvq_full_s2,
   // victim-holder lists: slot 0 = write-back slot, 1..VQD = queue entries
   output logic [VQD:0] vl_vld_cur,
   output logic [VQD:0][31:0] vl_addr_cur,
-  output logic [VQD:0] vl_vld_d,
-  output logic [VQD:0][31:0] vl_addr_d,
   output logic [VQD:0] pr_vld_s2,              // snapshots (non-forw) present after stage 2
   output logic [VQD:0][31:0] pr_addr_s2,
   output logic bp_resp,                        // memory write response that is not the write-back's (bypass write)
@@ -87,14 +84,10 @@ module axi_llc_victim
     busy_s2 = valid_r || load;
   end
 
+  // a refill parks its victim snapshot: idle slot, else the queue (forw_go and park_go are mutually exclusive)
   always_comb begin
-    busy_s3 = busy_s2 || forw_go;
-  end
-
-  // a refill parks its victim snapshot: idle slot, else the queue
-  always_comb begin
-    park_vwb = park_go && !busy_s3;
-    push = park_go && busy_s3;
+    park_vwb = park_go && !busy_s2;
+    push = park_go && busy_s2;
     load_or_new = load || forw_go || park_vwb;
   end
 
@@ -108,7 +101,7 @@ module axi_llc_victim
   // next state of the write-back slot
   always_comb begin
     own_clr_here = own_clr && valid_r && vw_ownv_q && vw_own_q == own_clr_id;
-    vw_valid_d = busy_s3 || park_vwb;
+    vw_valid_d = busy_s2 || forw_go || park_vwb;
     vw_issued_d = !(forw_go || park_vwb) && ((valid_r && vw_issued_q) || (mwr_v && mwr_ready));
     vw_forw_d = forw_go || (vw_forw_q && !load && !park_vwb);
     vw_ownv_d = park_vwb || (vw_ownv_q && !own_clr_here && !load && !forw_go);
@@ -168,15 +161,11 @@ module axi_llc_victim
   always_comb begin
     vl_vld_cur[0] = vw_valid_q;
     vl_addr_cur[0] = vw_addr_q;
-    vl_vld_d[0] = vw_valid_d;
-    vl_addr_d[0] = vw_addr_d;
     pr_vld_s2[0] = busy_s2 && !(valid_r && vw_forw_q);
     pr_addr_s2[0] = load ? head_addr : vw_addr_q;
     for (int i = 0; i < VQD; i++) begin
       vl_vld_cur[1 + i] = rv_vld_q[i];
       vl_addr_cur[1 + i] = rv_addr_q[i];
-      vl_vld_d[1 + i] = rv_vld_d[i];
-      vl_addr_d[1 + i] = (push && rv_tail_q == VQW'(i)) ? park_addr : rv_addr_q[i];
       pr_vld_s2[1 + i] = rv_vld_s2[i];
       pr_addr_s2[1 + i] = rv_addr_q[i];
     end

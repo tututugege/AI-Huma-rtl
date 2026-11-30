@@ -112,6 +112,7 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`dcache_pf_berti_hist.sv` 精简历史表查询与替换更新的组合深度（0 周期变化）。
 - 2026-11-28 清理：删参数 `PF_EN`（`soc_top` / `chip_top` / `mem_top` / `dcache`，默认 1、没有脚本覆盖）及 `dcache` 的 `g_nopf` 分支，预取器固定实例化（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：第 2–7 节按现行 Berti RTL（`dcache_pf` + `dcache_pf_berti_hist / tab / gen`）重写，删掉旧 h1 步长预取器的描述（见 git 历史）；文件表补上三个 Berti 子模块；门禁参考改为 `scripts/ref_cycles.txt`。
 - 更早：EXP-062 四级流水化硬件 Berti；EXP-048 M3 硬件 Berti 替换 h1；预取器引入于 EXP-009。见 git 历史。

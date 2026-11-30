@@ -85,7 +85,12 @@ module dcache_pf_berti_hist
   endfunction
 
   // ---------------- 1. Combinational 16-way history search on srchq_q[0] ----------------
+  // Zero-cycle-diff algebra: share a_hi +/- 1 and t_cut = t_dem - lat across all 16 ways, replacing 16x 32-bit subs
+  // + 20-bit sub->cmp chains with 16x 6-bit subs, 26-bit eqs, and parallel 20-bit sign checks.
   logic [2:0]        sset;
+  logic [25:0]       q_hi, q_hi_p1, q_hi_m1;
+  logic [5:0]        q_lo;
+  logic [19:0]       q_t_cut;
   logic [HWAYS-1:0]  w_ok;
   logic signed [6:0] w_d [HWAYS];
 
@@ -93,16 +98,36 @@ module dcache_pf_berti_hist
     srch_v  = !srch_stall && (srchq_n_q != 3'd0);
     srch_pc = srchq_q[0].pc;
     sset    = hset(srchq_q[0].pc[9:1]);
+    q_hi    = srchq_q[0].line[31:6];
+    q_lo    = srchq_q[0].line[5:0];
+    q_hi_p1 = q_hi + 26'd1;
+    q_hi_m1 = q_hi - 26'd1;
+    q_t_cut = srchq_q[0].t_dem - {8'b0, srchq_q[0].lat};
     for (int w = 0; w < HWAYS; w++) begin
-      logic [19:0] age;
-      logic signed [31:0] d32;
-      age = srchq_q[0].t_dem - hist_q[sset][w].t;
-      d32 = $signed(srchq_q[0].line - hist_q[sset][w].line);
-      w_ok[w] = srch_v && hist_v_q[sset][w] && (hist_q[sset][w].pc == srchq_q[0].pc) &&
-                !age[19] && (age >= {8'b0, srchq_q[0].lat}) &&
-                (d32 != 32'sd0) && (d32 > -32'sd64) && (d32 < 32'sd64);
-      w_d[w]  = d32[6:0];
-      srch_d[w] = d32[6:0];
+      /* verilator lint_off UNUSEDSIGNAL */
+      logic [19:0] age, age2;
+      /* verilator lint_on UNUSEDSIGNAL */
+      logic [25:0] h_hi;
+      logic [5:0]  h_lo;
+      logic [6:0]  dlo;
+      logic        hi_eq, hi_m1, hi_p1, lo_lt, lo_gt, in_rng;
+      logic [6:0]  d7;
+      age   = srchq_q[0].t_dem - hist_q[sset][w].t;
+      age2  = q_t_cut - hist_q[sset][w].t;
+      h_hi  = hist_q[sset][w].line[31:6];
+      h_lo  = hist_q[sset][w].line[5:0];
+      dlo   = {1'b0, q_lo} - {1'b0, h_lo};
+      hi_eq = (h_hi == q_hi);
+      hi_m1 = (h_hi == q_hi_m1);
+      hi_p1 = (h_hi == q_hi_p1);
+      lo_lt = dlo[6];
+      lo_gt = !dlo[6] && (dlo[5:0] != 6'd0);
+      in_rng = (hi_eq && (dlo[5:0] != 6'd0)) || (hi_m1 && lo_lt) || (hi_p1 && lo_gt);
+      d7     = hi_eq ? dlo : {hi_p1, dlo[5:0]};
+      w_ok[w]   = srch_v && hist_v_q[sset][w] && (hist_q[sset][w].pc == srchq_q[0].pc) &&
+                  !age[19] && !age2[19] && in_rng;
+      w_d[w]    = $signed(d7);
+      srch_d[w] = $signed(d7);
     end
   end
 
