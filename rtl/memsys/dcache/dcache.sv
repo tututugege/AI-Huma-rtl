@@ -158,7 +158,8 @@ module dcache
   logic [NLD-1:0]       ld_mreq, ld_lu, s2ld_valid, s2ld_retry;
   logic [DW-1:0]          s2ld_data [NLD];
   logic [1:0]           s2ld_replay [NLD], ld_lu_way [NLD];
-  logic [CNT_W-1:0]     ld_alloc_cnt, st_alloc_cnt, pf_free;
+  logic [NLD-1:0]       ld_cand_alloc;
+  logic [NST-1:0]       st_cand_alloc;
   logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;   // training events of dcache_pf
   logic [LINE_W-1:0]    acc_line [NLD];
   logic [NLD-1:0]       ld_byp_and_hit;
@@ -231,17 +232,17 @@ module dcache
     .rd_valid(ld_rd_valid), .rd_tag(ld_rd_tag), .rd_data(ld_rd_data),
     .byp_valid(byp_hit), .byp_data(byp_data), .find_hit(mshr_find_hit[NLD-1:0]), .free_in(mshr_free),
     .resp_valid(s2ld_valid), .resp_data(s2ld_data), .resp_retry(s2ld_retry), .resp_replay(s2ld_replay),
-    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .alloc_cnt(ld_alloc_cnt), .byp_and_hit(ld_byp_and_hit)
+    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
   );
 
   dcache_s2_st u_st (
     .slot_valid(slot_valid[NSLOT-1:NLD]), .slot_replayed(slot_replayed[NSLOT-1:NLD]), .slot_addr(st_addr),
     .retry_issue(retry_issue[NSLOT-1:NLD]),
     .rd_valid(st_rd_valid), .rd_tag(st_rd_tag), .wb_mrg_ok(wb_mrg_ok), .wb_mrg_busy(wb_mrg_busy),
-    .find_hit(mshr_find_hit[NSLOT-1:NLD]), .free_rem(mshr_free - ld_alloc_cnt),
+    .find_hit(mshr_find_hit[NSLOT-1:NLD]), .free_in(mshr_free), .ld_cand(ld_cand_alloc),
     .fr_valid(fr_valid), .fr_line(fr_line),
     .resp_valid(s2st_valid), .resp_replay(s2st_replay), .mreq_en(st_mreq), .pw_en(st_pw), .pw_way(st_pw_way),
-    .lu_en(st_lu), .mrg_en(st_mrg), .alloc_cnt(st_alloc_cnt)
+    .lu_en(st_lu), .mrg_en(st_mrg), .cand_out(st_cand_alloc)
   );
 
   dcache_s2_fill u_fill (
@@ -254,9 +255,10 @@ module dcache
   );
 
   // ------------------------------------------------------------ prefetcher
-  // probe allocation: lowest priority, MSHR entries left after the demand loads and stores (reserve 0)
-  assign pf_free = mshr_free - ld_alloc_cnt - st_alloc_cnt;
-  assign pf_ok   = pf_cand & {NLD{pf_free != '0}};
+  // probe allocation: lowest priority, MSHR entries left after demand loads and stores (parallel 6-bit popcount)
+  logic [$clog2(NSLOT + 1)-1:0] dem_cand_cnt;
+  ttg_popcount #(.N(NSLOT)) u_dem_cnt (.bits({st_cand_alloc, ld_cand_alloc}), .count(dem_cand_cnt));
+  assign pf_ok = pf_cand & {NLD{(CNT_W'(dem_cand_cnt) < mshr_free)}};
   dcache_pf u_pf (
     .clk(clk), .rst_n(rst_n),
     .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc), .head_taken(pf_taken),

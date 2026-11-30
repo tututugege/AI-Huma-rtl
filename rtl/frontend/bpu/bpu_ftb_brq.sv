@@ -43,14 +43,14 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 
   typedef struct packed {
     logic [FTB_BLK_ID_W-1:0] blk_id;
-    logic [XLEN_BITS-1:0]    pc;
+    logic [FTB_VA_BITS-1:0]  pc;
     logic                    is_rvc;
     logic [2:0]              br_type;
     logic                    actual_dir;
     logic                    pred_dir;
     logic                    alt_pred;
     logic [PCPN_W-1:0]       pcpn;
-    logic [XLEN_BITS-1:0]    target;
+    logic [FTB_VA_BITS-1:0]  target;
   } brq_ent_t;
 
   brq_ent_t         brq_q [FTB_BRQ_N];
@@ -99,22 +99,25 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   ftb_rec_t             rc;
   ftb_br_upd_t          t1_br_d;
 
-  logic                 train_t1_v_q;
+  logic                   train_t1_v_q;
   /* verilator lint_off UNUSEDSIGNAL */
-  ftb_rec_t             train_t1_rc_q;
+  ftb_rec_t               train_t1_rc_q;
   /* verilator lint_on UNUSEDSIGNAL */
-  ftb_br_upd_t          train_t1_br_q;
-  logic [XLEN_BITS-1:0] train_t1_pc_q;
+  ftb_br_upd_t            train_t1_br_q;
+  logic [FTB_VA_BITS-1:0] train_t1_pc_q;
 
   always_comb begin
-    do_pop  = (cnt_q != '0);
-    q_head  = brq_q[head_q];
-    rc      = ftb_rec_t'(rec_rd_raw);
-    carried = (q_head.pc + XLEN_BITS'(SLOT_BYTES) == rc.base);
-    in_blk  = carried || ((q_head.pc >= rc.base) && (q_head.pc < block_bnd(rc.base)));
-    t1_v_d  = do_pop && rc.valid && (rc.id == q_head.blk_id) && in_blk;
+    logic [XLEN_BITS-1:0] q_pc_u, rc_base_u;
+    do_pop    = (cnt_q != '0);
+    q_head    = brq_q[head_q];
+    rc        = ftb_rec_t'(rec_rd_raw);
+    q_pc_u    = sv39_unpack(q_head.pc);
+    rc_base_u = sv39_unpack(rc.base);
+    carried   = (q_pc_u + XLEN_BITS'(SLOT_BYTES) == rc_base_u);
+    in_blk    = carried || ((q_pc_u >= rc_base_u) && (q_pc_u < block_bnd(rc_base_u)));
+    t1_v_d    = do_pop && rc.valid && (rc.id == q_head.blk_id) && in_blk;
 
-    t1_br_d.offset     = carried ? 4'd0 : 4'((q_head.pc - rc.base) >> SLOT_SHIFT);
+    t1_br_d.offset     = carried ? 4'd0 : 4'((q_pc_u - rc_base_u) >> SLOT_SHIFT);
     t1_br_d.carried    = carried;
     t1_br_d.is_rvc     = q_head.is_rvc;
     t1_br_d.br_type    = q_head.br_type;
@@ -122,21 +125,21 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     t1_br_d.pred_dir   = q_head.pred_dir;
     t1_br_d.alt_pred   = q_head.alt_pred;
     t1_br_d.pcpn       = q_head.pcpn;
-    t1_br_d.target     = q_head.target;
+    t1_br_d.target     = sv39_unpack(q_head.target);
   end
 
   assign upd_en           = train_t1_v_q;
-  assign upd_start        = train_t1_rc_q.base;
+  assign upd_start        = sv39_unpack(train_t1_rc_q.base);
   assign upd_ex_fh        = train_t1_rc_q.ex_fh;
   assign upd_ah_v         = train_t1_rc_q.ah_v;
   assign upd_ah_self0     = train_t1_rc_q.ah_self0;
-  assign upd_ah_key_base  = train_t1_rc_q.ah_key_base;
-  assign upd_prev_base    = train_t1_rc_q.prev_base;
+  assign upd_ah_key_base  = sv39_unpack(train_t1_rc_q.ah_key_base);
+  assign upd_prev_base    = sv39_unpack(train_t1_rc_q.prev_base);
   assign train_idx = train_t1_rc_q.train_idx;
   assign upd_ftb1_meta    = train_t1_rc_q.ftb1_meta;
   assign upd_ah_meta      = train_t1_rc_q.ah_meta;
   assign upd_br           = train_t1_br_q;
-  assign upd_pc           = train_t1_pc_q;
+  assign upd_pc           = sv39_unpack(train_t1_pc_q);
 
   // ---- 8-lane enqueue (after pop frees 1 slot) ----
   logic [PTR_W-1:0] wr_idx;
@@ -153,14 +156,14 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       if (upd_valid[i] && (br_type[i] != BR_NONCTL) && (cur_cnt < CNT_W'(FTB_BRQ_N))) begin
         wr_idx           = head_d + PTR_W'(cur_cnt);
         enq_e.blk_id     = blk_id[i];
-        enq_e.pc         = base_pc[i];
+        enq_e.pc         = sv39_pack(base_pc[i]);
         enq_e.is_rvc     = upd_is_rvc[i];
         enq_e.br_type    = br_type[i];
         enq_e.actual_dir = actual_dir[i];
         enq_e.pred_dir   = pred_dir[i];
         enq_e.alt_pred   = alt_pred[i];
         enq_e.pcpn       = pcpn[i];
-        enq_e.target     = target[i];
+        enq_e.target     = sv39_pack(target[i]);
         brq_d[wr_idx]    = enq_e;
         cur_cnt          = cur_cnt + CNT_W'(1);
       end

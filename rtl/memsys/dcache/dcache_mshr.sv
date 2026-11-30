@@ -88,15 +88,17 @@ module dcache_mshr
   ttg_popcount #(.N(MSHR_N)) u_cnt (.bits(valid_a), .count(n_valid));
   assign free = CNT_W'(MSHR_N) - CNT_W'(n_valid);
 
+  logic [MSHR_N-1:0] find_oh [NSLOT];
   always_comb begin
     promo_a = '0;
     for (int k = 0; k < NSLOT; k++) begin
-      find_hit[k] = 1'b0;
+      find_oh[k] = '0;
       for (int e = 0; e < MSHR_N; e++) if (find_en[k] && valid_a[e] && line_q[e] == find_line[k]) begin
-        find_hit[k] = 1'b1;
+        find_oh[k][e] = 1'b1;
         // a demand request that finds an in-flight prefetch makes it a normal miss (it must fill the L1D)
         if (!find_pf[k]) promo_a[e] = 1'b1;
       end
+      find_hit[k] = |find_oh[k];
     end
     pf_a     = pf_q & ~promo_a;
     nofill_a = nofill_q & ~promo_a;
@@ -112,6 +114,7 @@ module dcache_mshr
 
   // ---------------------------------------------------------------- B: release, allocate / merge
   logic [MSHR_N-1:0] rel, valid_af, alloc_en;
+  logic [MSHR_N-1:0] exist_oh [NSLOT];
   logic [MSHR_N-1:0] tgt [NSLOT];
   logic [LINE_W-1:0] alloc_line [MSHR_N];
   logic              done_ok;
@@ -119,9 +122,10 @@ module dcache_mshr
     done_ok = fill_done && hold_valid_a && hold_id_a == fill_id && valid_q[fill_id] && issued_a[fill_id];
     for (int e = 0; e < MSHR_N; e++) rel[e] = done_ok && fill_id == MSHR_IDW'(e);
     valid_af = valid_a & ~rel;
+    for (int k = 0; k < NSLOT; k++) exist_oh[k] = find_oh[k] & ~rel;
   end
   dcache_mshr_alloc u_alloc (
-    .ent_valid(valid_af), .ent_line(line_q), .req_valid(req_valid), .req_line(req_line),
+    .ent_valid(valid_af), .exist_oh(exist_oh), .req_valid(req_valid), .req_line(req_line),
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
@@ -197,29 +201,27 @@ module dcache_mshr
     end
   end
 
-  // ---------------------------------------------------------------- AXI outputs from the final state
+  // ---------------------------------------------------------------- AXI outputs (decoupled from stage-2 alloc/fill)
   logic [MSHR_N-1:0] valid_d, issued_d, send_in, send_dem_oh, send_any_oh, send_oh;
   logic              send_dem_any, send_any, hold_valid_b;
-  logic [LINE_W-1:0] line_d [MSHR_N];
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
       valid_d[e]  = valid_af[e] || alloc_en[e];
       issued_d[e] = (issued_a[e] && !rel[e] && !rel_nf[e]) && !alloc_en[e];
-      line_d[e]   = alloc_en[e] ? alloc_line[e] : line_q[e];
     end
-    send_in      = valid_d & ~issued_d;
+    send_in      = valid_a & ~issued_a;
     hold_valid_b = hold_valid_a && !done_ok;
   end
   // Run demand-only and all-entry first_set in parallel (demand misses go out before prefetches)
-  ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_d), .onehot(send_dem_oh), .any(send_dem_any));
+  ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_a), .onehot(send_dem_oh), .any(send_dem_any));
   ttg_first_set #(.N(MSHR_N)) u_send_any (.req(send_in),         .onehot(send_any_oh), .any(send_any));
   assign send_oh = send_dem_any ? send_dem_oh : send_any_oh;
-  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line (.sel(send_oh), .data(line_d),    .out(ax_req_line));
-  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_d), .out(ax_req_pc_hash));
+  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line (.sel(send_oh), .data(line_q),    .out(ax_req_line));
+  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_q), .out(ax_req_pc_hash));
   ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
   always_comb begin
     ax_req_valid  = send_any;
-    ax_resp_ready = ax_resp_valid ? (take_h || take_nf) : !hold_valid_b;
+    ax_resp_ready = ax_resp_valid ? (take_h || take_nf) : !hold_valid_a;
   end
 
   // ---------------------------------------------------------------- registers

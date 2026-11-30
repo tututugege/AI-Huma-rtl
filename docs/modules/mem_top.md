@@ -132,6 +132,7 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 `mem_top` v2 时序优化）：合并 `axi_llc`（`tw_q` 写流水 + `lk_*_q` 读寄存 + `wport`/`mshr`/`victim` 解耦）、`dcache`（并行 `ttg_popcount` + CAM 去重 + MSHR/WB AXI 解耦）、`dcache_pf_berti_hist` 与 `axi_ic_stage` 时序切链；Tier 1（0.50 ns / 真 SRAM）`axi_subsys` TNS `−66.5%`、`dcache` WNS `−1.46 → −1.19 ns`（−7 级）；详见总仓 `docs/exp/EXP-075-fe-mem-timing.md`。
 - 2026-11-29 清理 E：改名 `peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重（周期不变）。`memcpu_pkg` 成为 ReplayType 编码的唯一定义：`dcache_pkg::RP_*` 与 `lp_pkg::RT_*`（同值）删除，使用者按名导入 `memcpu_pkg::REPLAY_*`；`lp_pkg::replay_wait`（含 `RWAIT`）移入 `memcpu_pkg`，位宽改用 `LSU_REPLAY_WAIT_CYCLES_WIDTH`。
 - 2026-11-28 清理：删参数 `PF_EN`（默认 1、没人覆盖，L1D 预取器固定开）；`mem_top.sv` 外设注释 AXI4-Lite 改为 AXI4；`memcpu_pkg.sv` `NST` 注释改正（STA 数，3）；删 `mem_mmio_axi.sv`、`mem_periph_wrap.sv` 包住 `unused_*` 的多余 waiver（周期不变）。

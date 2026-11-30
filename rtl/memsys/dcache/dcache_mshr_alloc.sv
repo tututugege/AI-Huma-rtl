@@ -9,16 +9,15 @@ module dcache_mshr_alloc
   import dcache_pkg::*;
 (
   input  logic [MSHR_N-1:0]   ent_valid,               // valid after this tick's release
-  input  logic [LINE_W-1:0]   ent_line  [MSHR_N],
+  input  logic [MSHR_N-1:0]   exist_oh   [NSLOT],      // precomputed line-match one-hot (reuses find CAM)
   input  logic [NSLOT-1:0]    req_valid,
-  input  logic [LINE_W-1:0]   req_line  [NSLOT],
-  output logic [MSHR_N-1:0]   tgt       [NSLOT],       // entry the request ends up in (one-hot, or 0)
+  input  logic [LINE_W-1:0]   req_line   [NSLOT],
+  output logic [MSHR_N-1:0]   tgt        [NSLOT],      // entry the request ends up in (one-hot, or 0)
   output logic [MSHR_N-1:0]   alloc_en,                // entries newly allocated this tick
   output logic [LINE_W-1:0]   alloc_line [MSHR_N]      // line of the new entry
 );
 
   // Parallel free-slot picking via ttg_pick_k (replaces NSLOT-deep serial ttg_first_set chain, bit-exact)
-  logic [MSHR_N-1:0] exist_oh [NSLOT];
   logic [NSLOT-1:0]  has_exist, need_alloc;
   logic [MSHR_N-1:0] free_pk  [NSLOT];
   /* verilator lint_off UNUSEDSIGNAL */
@@ -28,7 +27,6 @@ module dcache_mshr_alloc
 
   for (genvar j = 0; j < NSLOT; j++) begin : g_exist
     always_comb begin
-      for (int e = 0; e < MSHR_N; e++) exist_oh[j][e] = ent_valid[e] && (ent_line[e] == req_line[j]);
       has_exist[j]  = |exist_oh[j];
       need_alloc[j] = req_valid[j] && !has_exist[j];
     end

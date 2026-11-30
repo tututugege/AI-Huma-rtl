@@ -87,9 +87,9 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [XLEN_BITS-1:0] rf_diff;
 
   always_comb begin
-    rf_wd      = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: r1_q.base, ck: r1_q.ck};
+    rf_wd      = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: sv39_pack(r1_q.base), ck: r1_q.ck};
     rf_rc      = bpu_rf_rec_t'(rf_rd_raw);
-    rf_diff    = rf_pc - rf_rc.base;
+    rf_diff    = rf_pc - sv39_unpack(rf_rc.base);
     rf_carried = rf_rc.valid && (rf_diff == -XLEN_BITS'(SLOT_BYTES));
     rep_ok_in  = rf_valid && rf_rc.valid && (rf_rc.id == rf_blk) && (rf_rc.epoch == epoch_q) &&
                  (rf_carried || ((rf_diff[XLEN_BITS-1:SLOT_SHIFT+4] == '0) && (rf_diff[SLOT_SHIFT-1:0] == '0)));
@@ -129,12 +129,12 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign rec_wr_data = '{
     valid:        1'b1,
     id:           blk_seq_q,
-    base:         r1_q.base,
+    base:         sv39_pack(r1_q.base),
     ex_fh:        r1_q.ck.h.ex_fh,
     ah_v:         r1_q.ah_v,
     ah_self0:     s2_ah_self0,
-    ah_key_base:  r1_q.ah_key_base,
-    prev_base:    r1_q.prev_base,
+    ah_key_base:  sv39_pack(r1_q.ah_key_base),
+    prev_base:    sv39_pack(r1_q.prev_base),
     train_idx: r1_q.ah_v ? ah_ex_tage_idx(r1_q.ah_key_base, r1_q.ah_key_ex_fh) :
                             ah_ex_tage_idx(r1_q.base, r1_q.ck.h.ex_fh[0]),
     ftb1_meta:    s2_ftb1_meta,
@@ -160,6 +160,10 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_ff @(posedge clk) replay_pending_q <= rst_n && ovr;
   assign replay_read = replay_pending_q && !icache_read_ready;
   assign ah_rd_en_eff = !refetch && (replay_read || icache_read_ready);
+  // Launch before S2 override resolves. The existing S0 valid discards
+  // the response for a block squashed by override.
+  logic ftb1_spec_read;
+  assign ftb1_spec_read = !refetch && icache_read_ready;
   always_comb begin
     ah_rd_ex_ix = '0;
     ah_rd_itt_ix = '0;
@@ -191,7 +195,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .clk, .rst_n,
     .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_bank_req, .ah_rd_ex_ix, .ah_rd_itt_ix,
     .ftb0_hit, .ftb0_ent, .ah_sram_raw, .ah_use_alt,
-    .s1_valid(r0_q.valid), .s1_base(r0_q.base), .s2_base(r1_q.base),
+    .s0_ftb_read(ftb1_spec_read), .s1_valid(r0_q.valid), .s1_base(r0_q.base),
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
     .ff_en, .ff_base(r1_q.base), .ff_ent(s2_ftb_ent),
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
@@ -268,7 +272,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     r0_d.sq           = r1_d.valid;
     r0_d.ah_v         = ah_src_v;
     r0_d.ah_hit       = ah_hit;
-    r0_d.ah_key_base  = ah_a1_raw_q.key_base;
+    r0_d.ah_key_base  = sv39_unpack(ah_a1_raw_q.key_base);
     r0_d.prev_base    = prev_base_q;
     r0_d.ah_key_ex_fh = ah_a1_raw_q.key_ex_fh;
     r0_d.base         = s0_base;
@@ -296,7 +300,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       ah_key_d.valid = 1'b1;
     end else if (icache_read_ready) begin
       ah_key_d    = '{valid: 1'b1, key_base: s0_base, key_ex_fh: spec_ex_fh[0]};
-      ah_a1_raw_d = '{valid: ah_key_q.valid, key_base: ah_key_q.key_base,
+      ah_a1_raw_d = '{valid: ah_key_q.valid, key_base: sv39_pack(ah_key_q.key_base),
                       key_ex_fh: ah_key_q.key_ex_fh, path_bit: s0_base != block_bnd(ah_key_q.key_base),
                       raw: ah_sram_raw};
       prev_base_d = s0_base;

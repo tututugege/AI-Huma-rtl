@@ -86,8 +86,7 @@ module dcache_wb
   logic [CNT_W-1:0] count_b;
   assign count_b = count_a + CNT_W'(push_ok);
 
-  // head entry as seen by the AXI request: merges of this tick that hit the head, or the freshly appended line
-  // (empty buffer)
+  // head entry as seen by the AXI request: registered head (with same-tick store merges), decoupled from s2_fill push
   logic [LINE_BITS-1:0] head_data;
   logic [NST-1:0]       en_h;
   logic [NST-1:0][WORD_W-1:0] qw1, qw2;
@@ -105,12 +104,8 @@ module dcache_wb
     head_line = line_q[head_a];
     for (int p = 0; p < NST; p++) en_h[p] = mrg_ok[p] && mrg_idx[p] == head_a;
     head_data = line_merge_n(head_data, en_h, qw1, qd1, qs1, qw2, qd2, qs2);
-    if (push_ok && tail == head_a) begin
-      head_data = push_data;
-      head_line = push_line;
-    end
   end
-  assign ax_req_valid = !send_a && count_b != '0;
+  assign ax_req_valid = !send_a && count_a != '0;
   assign ax_req_line  = head_line;
   assign ax_req_data  = head_data;
 
