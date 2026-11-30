@@ -21,7 +21,8 @@ module dcache_s2_st
   input  logic [NST-1:0]       wb_mrg_ok,
   input  logic [NST-1:0]       wb_mrg_busy,
   input  logic [NST-1:0]       find_hit,
-  input  logic [CNT_W-1:0]     free_rem,                // free MSHR entries left after the loads
+  input  logic [CNT_W-1:0]     free_in,                 // total free MSHR entries at start of stage 2
+  input  logic [NLD-1:0]       ld_cand,                 // load MSHR allocation candidates (parallel prefix)
   // fill request of this tick (before forwarding; only valid/line are used)
   input  logic                 fr_valid,
   input  logic [LINE_W-1:0]    fr_line,
@@ -32,14 +33,12 @@ module dcache_s2_st
   output logic [1:0]           pw_way      [NST],
   output logic [NST-1:0]       lu_en,
   output logic [NST-1:0]       mrg_en,                  // merge into the next fill snapshot
-  output logic [CNT_W-1:0]     alloc_cnt                // entries claimed by the stores
+  output logic [NST-1:0]       cand_out                 // store MSHR allocation candidates
 );
 
   logic [NST-1:0]   cand_alloc, alloc_ok;
-  logic [CNT_W-1:0] used [NST+1];
-  assign used[0] = '0;
 
-  assign alloc_cnt = used[NST];
+  assign cand_out = cand_alloc;
 
   for (genvar i = 0; i < NST; i++) begin : g_st
     logic [WAYS-1:0] hit_in, hit_oh;
@@ -58,10 +57,17 @@ module dcache_s2_st
 
     assign normal       = slot_valid[i] && !slot_replayed[i];
     assign to_fill      = normal && fr_valid && slot_addr[i][31:OFF_W] == fr_line;
-    // miss path: first of WB merge / existing entry / allocation
+    // miss path: first of WB merge / existing entry / parallel prefix allocation check
     assign cand_alloc[i] = normal && !to_fill && !hit_any && !wb_mrg_ok[i] && !wb_mrg_busy[i] && !find_hit[i];
-    assign alloc_ok[i]   = cand_alloc[i] && (free_rem > used[i]);
-    assign used[i+1]     = used[i] + CNT_W'(alloc_ok[i]);
+    if (i == 0) begin : g_rk0
+      logic [$clog2(NLD + 1)-1:0] rank_i;
+      ttg_popcount #(.N(NLD)) u_rk (.bits(ld_cand), .count(rank_i));
+      assign alloc_ok[0] = cand_alloc[0] && (CNT_W'(rank_i) < free_in);
+    end else begin : g_rkn
+      logic [$clog2(NLD + i + 1)-1:0] rank_i;
+      ttg_popcount #(.N(NLD + i)) u_rk (.bits({cand_alloc[i-1:0], ld_cand}), .count(rank_i));
+      assign alloc_ok[i] = cand_alloc[i] && (CNT_W'(rank_i) < free_in);
+    end
 
     assign mrg_en[i] = to_fill;
     assign pw_en[i]  = normal && !to_fill && hit_any;

@@ -145,8 +145,8 @@ MSHR 的暂存槽里有一行（`fr_valid`）→ 与项里已合并的 store 字
 depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*`/`wb`/`resp` 为 13–49 层，整块超 64G RSS，2026-11-20，`SYNTH_ABC="strash;balance;map" SYNTH_NO_MEMPRIO=1`，见 09-synthesis-report 第 12.2.1 节）。从代码读出的，未综合验证，最长的组合链大致有：
 
 - **第二级 load**：第一级寄存器的地址 → bank 号 → 16 选 1（4 路 tag 和数据）→ tag 比较 → `ttg_first_set` 选命中路 → 命中数据 → `dcache_resp` 转发 → `mem_route` 的响应分流 → LSU；
-- **MSHR 记账链**：8 项行地址与 7 个口的比较（`find_hit`）→ 各口 `alloc_ok`（沿 load 口、再沿 store 口、再到预取的 `used` 链）→ `mreq_en` → `dcache_mshr_alloc`（第 k 个请求拿第 k 个空闲项）→ 本拍 AXI 读请求（新项当拍就能发出，`dcache_mshr` 注释里写明）；
-- **填充 / 驱逐**：快照 → 牺牲路 → `victim_dirty` 与 `wb_free` → `fill_valid`、`evict_valid` → WB 追加 → 队头数据 → AXI 写请求，同时 `fill_done` → MSHR 释放 → 空闲项数 → 同拍后面的 `alloc_ok`；
+- **MSHR 记账链（EXP-075 已重构）**：`dcache_s2_ld/st` 与 `dcache.sv` 用并行 6-bit 前缀 `ttg_popcount` 替代原 6 级串行 MSHR 余量行波链；`dcache_mshr_alloc` 直接复用 `dcache_mshr` 的 `exist_oh = find_oh & ~rel` 删除重复 48×26b CAM；`dcache_mshr` 的 `ax_req_*` / `ax_resp_ready` 与 `dcache_wb` 的 AXI 写发射改由寄存态驱动，与 Stage 2 分配/追加解耦（同步 `MSHR.cpp` / `WriteBuffer.cpp`）。
+- **TSMC 28nm 真实 SRAM Tier 1（`0.50 ns`，2026-11-30 EXP-075）**：`dcache` WNS **`−1.46 → −1.19 ns (+0.27 ns)`**、关键路径 **`55 → 48` 级**、TNS **`−145,084 → −121,750 (−16.1%)`**，新顶路径下沉至 `acc_line → u_data_sram` 物理 bank 访问。
 - **第一级 bank 授权**：7 个槽两两比较 bank 号和优先级键；
 - **响应转发**：AXI 响应 → 暂存槽 → `fr_data`（叠加项内 store 字节）→ `dcache_resp` 叠加等待中的 store → 快照；这条在 TICKS = 1 时与第二级的 load 响应都落在同一拍里。
 
@@ -156,7 +156,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 - **bank 冲突检查**：模型有 `check_data_bank_access`（调试用，同拍同 bank 两个访问会中止）；RTL 在 `dcache_arr` 里用仿真断言做同样的事。
 - **`dcache_cover`**：RTL 独有的仿真覆盖点，无硬件。
 - **响应暂存与节拍**：`dcache_resp` 从 16 倍频的旧结构（一个 CPU 周期 16 个存储域节拍，每口攒一个响应，在节拍 0 发布）保留下来。现在 `AXI_SUBSYSTEM_FREQ_DIV = 1`，`phase0` 恒真，这一层退化为组合直通；模型对应的是 `RealDcache::drive_response`（用同一拍到达的填充把等待中的响应改成 HIT，用上一拍记录的元数据 `resp_meta_cur_` 匹配）。
-- **MSHR / WB 的相位合并**：模型在每个调度单元里分 `comb_axi_to_dcache`、`comb_dcache_to_axi` 两段，用原地更新的 `nxt` 状态；RTL 在 `dcache_mshr` / `dcache_wb` 里把它们合并成"A 段（AXI 侧）→ B 段（分配 / 追加）→ AXI 输出"的单个组合块，次态相同（见两个文件开头的注释）。
+- **MSHR / WB 的相位解耦（EXP-075）**：模型与 RTL 均将 AXI 侧请求输出（`ax_req_*` / `ax_resp_ready`）前置至 Stage 2 分配/追加之前、仅依赖拍初/A 段寄存态驱动，切断 Stage 2 组合链直穿 AXI 通道。
 - **`mshr_count`**：模型有这个计数器，RTL 不存，用 `valid` 位的 popcount 代替（文件头注释）。
 - **脏牺牲行 WB 满的处理**：模型和 RTL 一致：本拍不填充、不确认，快照保持；模型代码注释里写"当作干净行覆盖"，但 `dirty_info.valid = false` 并且 `fill_write_.valid = false`，实际行为是不填充，没有数据丢失。
 - **ICache 探测的数据**：模型的探测返回走 `MemRouteBlock` 从功能内存取；RTL 返回的是缓存阵列里的 64 位字（由 `mem_route_resp` 选出 32 位），行为在命中时等价。
@@ -185,6 +185,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 `mem_top` v2 时序优化）：① `dcache_s2_ld.sv` / `dcache_s2_st.sv` / `dcache.sv` 用并行 6-bit 前缀 `ttg_popcount` 替代 6 级串行 MSHR 余量行波链与双减法器（0 周期变化）；② `dcache_mshr.sv` / `dcache_mshr_alloc.sv` 复用 `exist_oh = find_oh & ~rel` 删除重复 48×26b CAM（0 周期变化）；③ `dcache_mshr.sv`（同步 `trace-model` `MSHR.cpp`）与 `dcache_wb.sv`（同步 `WriteBuffer.cpp`）解耦 AXI 读/写请求发射与 Stage 2 分配/完成组合链（`ax_req_*`/`ax_resp_ready` 直接由寄存态驱动）。Tier 1 `dcache`（0.50 ns / 真 SRAM）：WNS `−1.46 → −1.19 ns (+0.27 ns)`、关键路径 `55 → 48` 级、TNS `−145,084 → −121,750 (−16.1%)`。
 - 2026-11-29 清理 D：去重（周期不变）。`dcache_pkg` 删除 `RP_HIT / RP_CONFLICT / RP_MSHR_HIT / RP_MSHR_FULL`（与 `memcpu_pkg::REPLAY_*` 同值，`dcache_s2_ld`、`dcache_s2_st`、`dcache_resp`、`dcache_cover` 改为按名导入 `memcpu_pkg::REPLAY_*`）和 `plru_touch / plru_victim`（与 `ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim` 同一函数，`if / else` 分支顺序相反，逐输入穷举对比 0 差异；`dcache_arr`、`dcache_s2_fill` 改用后者）。
 - 2026-11-28 清理：删参数 `PF_EN`（`soc_top` / `chip_top` / `mem_top` / `dcache`，默认 1、没有脚本覆盖）及 `dcache` 的 `g_nopf` 分支，预取器固定实例化；删 `dcache_pkg` 的死函数 `line_merge`、`line_strb_n`、`apply_strobe`，改正 `CNT_W`（0..16）与地址域（word = addr[5:3]）注释，UNUSEDPARAM waiver 收窄到常量段；删 `dcache.sv`、`dcache_pf_berti_tab.sv` 无效 waiver（周期不变）。
 - 2026-11-28（rtl 73761fa，SRAM 复位清扫）：`dcache_bank` 的 `DCACHE_TAG` / `DCACHE_DATA` `ttg_sram_1r1w` 实例接上 `rst_n`；复位期间 SRAM 外壳逐地址写 `INIT_VAL`，`ttg_rst_sweep` 把复位拉长 `SRAM_SWEEP_CYCLES = 4100` 拍，不再依赖上电值（common.md 4.1）；0 周期变化，`fm_gate` 77/77。同日文档核对：第 5 节阵列描述改为 SRAM、文件行数、门禁参考改为 `scripts/ref_cycles.txt`。

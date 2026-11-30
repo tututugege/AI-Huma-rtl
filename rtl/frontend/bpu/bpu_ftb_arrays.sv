@@ -14,10 +14,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output ftb_ent_t                ftb0_ent,
   output ftb_ah_raw_t             ah_sram_raw,
   output logic [15:0][3:0]        ah_use_alt,
-  // S1 -> S2 Main FTB1 1RW SRAM read
+  // S0 launches the main FTB1 read. S1 matches and registers the entry.
+  input  logic                    s0_ftb_read,
   input  logic                    s1_valid,
   input  logic [XLEN_BITS-1:0]    s1_base,
-  input  logic [XLEN_BITS-1:0]    s2_base,
   output logic                    s2_ftb_hit,
   output logic [1:0]              s2_ftb_way,
   output ftb_ent_t                s2_ftb_ent,
@@ -47,7 +47,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   logic [BPU_FTB1_BANKS-1:0] ftb1_rd_mask;
   always_comb begin
     ftb1_rd_mask = '0;
-    if (s1_valid) ftb1_rd_mask[s2_bank_of_pc(s1_base)] = 1'b1;
+    if (s0_ftb_read) ftb1_rd_mask[s2_bank_of_pc(s0_base)] = 1'b1;
   end
 
   // ---- Inter-module commit plan & self0/2-Ahead index reconstruction ----
@@ -84,6 +84,46 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
                       (upd_ftb1_meta.ent.s[ftb1_sl_idx].offset == upd_br.offset);
   end
 
+  // Register the committed ExTAGE update after resolving its FTB1 slot.
+  typedef struct packed {
+    ex_tage_ix_t        ix;
+    logic [FTB_SLOT_W-1:0] slot;
+    logic               dir;
+    logic [1:0]         ctr;
+    logic               meta_valid;
+    ex_tage_slot_meta_t meta;
+  } tage_update_t;
+  tage_update_t tage_update_q;
+  logic tage_update_v_q;
+  always_ff @(posedge clk) begin
+    tage_update_v_q <= rst_n && ah_tage_upd_en;
+    if (ah_tage_upd_en) begin
+      tage_update_q.ix         <= upd_ah_ex_ix;
+      tage_update_q.slot       <= ftb1_sl_idx ^ FTB_SLOT_W'(upd_ah_v && upd_ah_meta.path_bit);
+      tage_update_q.dir        <= upd_br.actual_dir;
+      tage_update_q.ctr        <= ftb1_sl_ctr;
+      tage_update_q.meta_valid <= s2_slot_meta_ok;
+      tage_update_q.meta       <= upd_ah_meta.ex_tage[ftb1_sl_idx];
+    end
+  end
+
+  // Register the committed ITT update 1 cycle to decouple u_aitt write port from commit decode.
+  typedef struct packed {
+    itt_ix_t                ix;
+    logic [FTB_VA_BITS-1:0] target;
+    itt_meta_t              meta;
+  } itt_update_t;
+  itt_update_t itt_update_q;
+  logic itt_update_v_q;
+  always_ff @(posedge clk) begin
+    itt_update_v_q <= rst_n && ah_itt_upd_en;
+    if (ah_itt_upd_en) begin
+      itt_update_q.ix     <= upd_ah_itt_ix;
+      itt_update_q.target <= sv39_pack(upd_br.target);
+      itt_update_q.meta   <= upd_ah_meta.itt;
+    end
+  end
+
   // ---- Write-wins not-hit 1RW bank arbitration for 2-Ahead ExBlockTage (4B) & ITT (2B) ----
   logic [EX_TN-1:0]                            ah_tage_wr_mask, ah_tage_sup;
   logic [NITT-1:0]                             ah_itt_wr_mask, ah_itt_sup;
@@ -94,9 +134,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ah_tage_busy = '0;
     ah_itt_busy  = '0;
     for (int k = 0; k < EX_TN; k++)
-      if (ah_tage_wr_mask[k]) ah_tage_busy[k][upd_ah_ex_ix.idx[k][1:0]] = 1'b1;
+      if (ah_tage_wr_mask[k]) ah_tage_busy[k][tage_update_q.ix.idx[k][1:0]] = 1'b1;
     for (int k = 0; k < NITT; k++)
-      if (ah_itt_wr_mask[k]) ah_itt_busy[k][upd_ah_itt_ix.idx[k][0]] = 1'b1;
+      if (ah_itt_wr_mask[k]) ah_itt_busy[k][itt_update_q.ix.idx[k][0]] = 1'b1;
 
     ah_tage_sup = '0;
     ah_itt_sup  = '0;
@@ -130,12 +170,27 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   );
 
   // ---- 2. Main FTB1 (1024x4 = 2-Bank 512x4w 1RW -> 24 x 512x72 macros) ----
+  logic       s1_ftb_hit, s2_ftb_hit_q;
+  logic [1:0] s1_ftb_way, s2_ftb_way_q;
+  ftb_ent_t   s1_ftb_ent, s2_ftb_ent_q;
+
+  always_ff @(posedge clk) begin
+    s2_ftb_hit_q <= rst_n && s1_valid && s1_ftb_hit;
+    if (s1_valid) begin
+      s2_ftb_way_q <= s1_ftb_way;
+      s2_ftb_ent_q <= s1_ftb_ent;
+    end
+  end
+  assign s2_ftb_hit = s2_ftb_hit_q;
+  assign s2_ftb_way = s2_ftb_way_q;
+  assign s2_ftb_ent = s2_ftb_ent_q;
+
   bpu_ftb_tab #(
     .SETS(FTB_S1_SETS), .WAYS(FTB_S1_WAYS), .NB(BPU_FTB1_BANKS), .TAG_W(FTB_S1_TAG_W), .TAG("BPU_FTB1")
   ) u_ftb1 (
     .clk, .rst_n,
-    .rd_en(s1_valid), .rd_base(s1_base), .rd_cmp_base(s2_base),
-    .rd_hit(s2_ftb_hit), .rd_way(s2_ftb_way), .rd_ent(s2_ftb_ent),
+    .rd_en(s0_ftb_read), .rd_base(s0_base), .rd_cmp_base(s1_base),
+    .rd_hit(s1_ftb_hit), .rd_way(s1_ftb_way), .rd_ent(s1_ftb_ent),
     .upd_en(upd_en), .upd_base(upd_start), .upd_br(upd_br),
     .upd_meta_hit(upd_ftb1_meta.hit), .upd_meta_way(upd_ftb1_meta.way), .upd_meta_ent(upd_ftb1_meta.ent),
     .rd_bank_mask(ftb1_rd_mask),
@@ -149,10 +204,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .clk, .rst_n,
     .ah_bank_req, .rd_en(ah_rd_en), .rd_sup(ah_tage_sup), .rd_ix(ah_rd_ex_ix),
     .rd_raw(ah_sram_raw.ex_tage_raw), .use_alt_o(ah_use_alt),
-    .upd_en(ah_tage_upd_en), .upd_ix(upd_ah_ex_ix),
-    .upd_sl(ftb1_sl_idx ^ FTB_SLOT_W'(upd_ah_v && upd_ah_meta.path_bit)),
-    .upd_real_dir(upd_br.actual_dir), .upd_base_ctr(ftb1_sl_ctr),
-    .upd_meta_valid(s2_slot_meta_ok), .upd_meta(upd_ah_meta.ex_tage[ftb1_sl_idx]),
+    .upd_en(tage_update_v_q), .upd_ix(tage_update_q.ix), .upd_sl(tage_update_q.slot),
+    .upd_real_dir(tage_update_q.dir), .upd_base_ctr(tage_update_q.ctr),
+    .upd_meta_valid(tage_update_q.meta_valid), .upd_meta(tage_update_q.meta),
     .tbl_wr_mask_o(ah_tage_wr_mask),
     .tbl_busy_mask(ah_tage_busy)
   );
@@ -161,7 +215,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   bpu_ftb_itt #(.N_ENT(FTB_ITT_N), .NB(BPU_ITT_BANKS), .HOLD_RD0(1'b1), .TAG("BPU_AITT")) u_aitt (
     .clk, .rst_n,
     .rd_en(ah_rd_en), .rd_sup(ah_itt_sup), .rd_ix(ah_rd_itt_ix), .rd_raw(ah_sram_raw.itt_raw),
-    .upd_en(ah_itt_upd_en), .upd_ix(upd_ah_itt_ix), .upd_target(upd_br.target), .upd_meta(upd_ah_meta.itt),
+    .upd_en(itt_update_v_q), .upd_ix(itt_update_q.ix),
+    .upd_target(sv39_unpack(itt_update_q.target)), .upd_meta(itt_update_q.meta),
     .wr_mask_o(ah_itt_wr_mask)
   );
 

@@ -54,13 +54,10 @@ module axi_llc_wport
   output logic [WAYS-1:0] rsv_mask,
   output logic cpend_q,                        // waiting for a victim write-back or a refill
   output logic vwait_q,                        // ... for a victim write-back (victim line is pending)
-  output logic vwait_s2,                       // after this tick's victim write-back response
-  output logic vwait_d,
   output addr_t vaddr_cur,
-  output addr_t vaddr_d,                       // victim line of the pending write at the end of the tick
   output addr_t ctx_line,
-  output logic [WQD:0] wl_vld_d,               // write-pending lines (queue entries + context), end of tick
-  output logic [WQD:0][31:0] wl_line_d,
+  output logic [WQD:0] wl_vld_cur,             // write-pending lines (queue entries + context), start of tick
+  output logic [WQD:0][31:0] wl_line_cur,
   // registers read by the interconnect / the response outputs
   // bypass write: memory write channel
   input  logic bp_issue,                       // the memory write request of this context is accepted
@@ -214,13 +211,13 @@ module axi_llc_wport
     commit_addr = ctx_addr_q;
     commit_way = way_q;
     commit_line = line_r_q;
-    // the context as stage 3 and 4 see it: already cleared by this tick's response, or refilled by this tick's fill
-    ctx_data = fill_do ? head_ent.data : ctx_data_q;
-    ctx_strb = resp_do ? 64'd0 : (fill_do ? head_ent.strb : ctx_strb_q);
-    ctx_size = resp_do ? 8'd0 : (fill_do ? head_ent.size : ctx_size_q);
+    // Pure FF context outputs: every consumer (u_resolve, u_refill_merge, u_memwr, s3_line) only reads while
+    // ctx_valid_q == 1 && !fill_do && !resp_do, cutting u_victim -> u_mshr -> u_wsched -> fill_do -> data mux!
+    ctx_data = ctx_data_q;
+    ctx_strb = ctx_strb_q;
+    ctx_size = ctx_size_q;
     ctx_addr = ctx_addr_q;
     ctx_id = ctx_id_q;
-    vwait_s2 = vwait_q && !commit;
     vaddr_cur = vaddr_r_q;
     ctx_line = line_of(ctx_addr_q);
     bp_cand = ctx_valid_q && bypass_q && !mem_done_q && !mem_issued_q;
@@ -236,16 +233,14 @@ module axi_llc_wport
     launch_bypass = fill_do ? head_ent.bypass : bypass_q;
   end
 
-  // end-of-tick view for the hazard checks (depends on the stage-3 results)
+  // start-of-tick view for the read-accept hazard checks (pure FFs, decoupled from stage 3)
   always_comb begin
-    vwait_d = vwait_n;
-    vaddr_d = s3_cpend ? s3_vaddr : vaddr_r_q;
     for (int i = 0; i < WQD; i++) begin
-      wl_vld_d[i] = vld_d[i];
-      wl_line_d[i] = line_of((push_en && tail_q == QW'(i)) ? enq_addr : ent_q[i].addr);
+      wl_vld_cur[i]  = vld_q[i];
+      wl_line_cur[i] = line_of(ent_q[i].addr);
     end
-    wl_vld_d[WQD] = ctx_valid_d && !(byp_n ? (mem_done_d && !fill_do) : cdone_d);
-    wl_line_d[WQD] = line_of(fill_do ? head_ent.addr : ctx_addr_q);
+    wl_vld_cur[WQD]  = ctx_valid_q && !(bypass_q ? mem_done_q : cdone_q);
+    wl_line_cur[WQD] = line_of(ctx_addr_q);
   end
 endmodule
 

@@ -18,8 +18,8 @@ module bpu_pdq import ttg_cfg_pkg::*; import bpu_stage_pkg::*; (
   localparam int CNT_W = $clog2(PQ_DEPTH + 1);
 
   typedef struct packed {
-    ck_t                  ck;
-    logic [XLEN_BITS-1:0] base;
+    ck_t                    ck;
+    logic [FTB_VA_BITS-1:0] base;
   } pdq_ent_t;
 
   pdq_ent_t         mem_q [PQ_DEPTH];
@@ -31,7 +31,7 @@ module bpu_pdq import ttg_cfg_pkg::*; import bpu_stage_pkg::*; (
   always_comb begin
     head_valid = (cnt_q != '0);
     head_ck    = mem_q[rd_q].ck;
-    head_base  = mem_q[rd_q].base;
+    head_base  = sv39_unpack(mem_q[rd_q].base);
     do_pop     = pop && head_valid;
     do_push    = push && (cnt_q - CNT_W'(do_pop) < CNT_W'(PQ_DEPTH));
     rd_d       = rd_q + PTR_W'(do_pop);
@@ -57,7 +57,7 @@ module bpu_pdq import ttg_cfg_pkg::*; import bpu_stage_pkg::*; (
   end
 
   always_ff @(posedge clk) begin
-    if (do_push) mem_q[wr_q] <= '{ck: push_ck, base: push_base};
+    if (do_push) mem_q[wr_q] <= '{ck: push_ck, base: sv39_pack(push_base)};
   end
 
 endmodule

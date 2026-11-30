@@ -112,88 +112,81 @@ module axi_ic_stage
   assign li_wdata = stg_q.data;
   assign li_wstrb = stg_q.strb;
 
-  // ---------------- pop / preempt / dispatch ----------------
-  stage_t stg_pop, stg_pre;
-  rd_slot_t pre_rd [NR];
-  wr_slot_t pre_wr [NW];
-  logic [2:0] rr_pre;
-  logic       pop;
-
-  logic [NW-1:0] elig_w;
-  logic          pre_en, pre_pick;
-  always_comb begin
-    pop = stg_q.v && (stg_q.is_wr ? lo_wr_ready[stg_q.master[0]] : lo_rd_ready[stg_q.master]);
-    stg_pop = pop ? '0 : stg_q;
-    // preempt: the stage read was not taken, its master slot is free and a write to ANOTHER line is waiting
-    for (int w = 0; w < NW; w++) elig_w[w] = up_wr_q[w].v && (line64(up_wr_q[w].addr) != line64(stg_pop.addr));
-    pre_en = stg_pop.v && !stg_pop.is_wr && !lo_rd_ready[stg_pop.master] && !up_rd_q[stg_pop.master].v && (|elig_w);
-    // write master tried first = rr % 2
-    pre_pick = rr_q[0] ? (elig_w[1] ? 1'b1 : 1'b0) : (elig_w[0] ? 1'b0 : 1'b1);
-    for (int m = 0; m < NR; m++) pre_rd[m] = up_rd_q[m];
-    for (int w = 0; w < NW; w++) pre_wr[w] = up_wr_q[w];
-    stg_pre = stg_pop;
-    rr_pre  = rr_q;
-    if (pre_en) begin
-      pre_rd[stg_pop.master] = '{v: 1'b1, addr: stg_pop.addr, size: stg_pop.size, id: stg_pop.id, byp: stg_pop.byp, pch:
-          stg_pop.pch};
-      stg_pre = '{v: 1'b1, is_wr: 1'b1, master: {1'b0, pre_pick}, addr: up_wr_q[pre_pick].addr,
-                  size: up_wr_q[pre_pick].size, id: up_wr_q[pre_pick].id, byp: up_wr_q[pre_pick].byp, pch: 12'd0,
-                  data: up_wr_q[pre_pick].data, strb: up_wr_q[pre_pick].strb};
-      pre_wr[pre_pick] = '0;
-      rr_pre = 3'((NR + int'(pre_pick) + 1) % (NR + NW));
-    end
-  end
-
-  // dispatch: first valid port in round-robin order starting at rr
-  stage_t stg_dis;
+  // ---------------- pop / preempt / dispatch (preempt & dispatch candidates precomputed from FFs) ----------------
+  stage_t stg_pre_cand, stg_dis_cand;
   rd_slot_t dis_rd [NR];
   wr_slot_t dis_wr [NW];
-  logic [2:0] rr_dis;
+  logic [2:0] rr_pre_cand, rr_dis_cand;
+  logic       pop, pre_cond, pre_en, pre_pick, dis_any, dis_go;
+  logic [NW-1:0] elig_w;
+
+  // Register-only preempt candidate & condition (independent of lo_rd_ready / lo_wr_ready)
+  always_comb begin
+    for (int w = 0; w < NW; w++) elig_w[w] = up_wr_q[w].v && (line64(up_wr_q[w].addr) != line64(stg_q.addr));
+    pre_cond = stg_q.v && !stg_q.is_wr && !up_rd_q[stg_q.master].v && (|elig_w);
+    // write master tried first = rr % 2
+    pre_pick = rr_q[0] ? (elig_w[1] ? 1'b1 : 1'b0) : (elig_w[0] ? 1'b0 : 1'b1);
+    stg_pre_cand = '{v: 1'b1, is_wr: 1'b1, master: {1'b0, pre_pick}, addr: up_wr_q[pre_pick].addr,
+                     size: up_wr_q[pre_pick].size, id: up_wr_q[pre_pick].id, byp: up_wr_q[pre_pick].byp, pch: 12'd0,
+                     data: up_wr_q[pre_pick].data, strb: up_wr_q[pre_pick].strb};
+    rr_pre_cand  = 3'((NR + int'(pre_pick) + 1) % (NR + NW));
+  end
+
+  // Register-only dispatch candidate (dispatch only runs when !stg_q.v || pop, where pre_en == 0)
   logic [NR+NW-1:0] port_v, port_hi, port_sel;
   logic [NR+NW-1:0] hi_sel, lo_sel;
   logic hi_any, lo_any;
 
   always_comb begin
-    for (int m = 0; m < NR; m++) port_v[m] = pre_rd[m].v;
-    for (int w = 0; w < NW; w++) port_v[NR + w] = pre_wr[w].v;
-    for (int p = 0; p < NR + NW; p++) port_hi[p] = (3'(p) >= rr_pre);
+    for (int m = 0; m < NR; m++) port_v[m] = up_rd_q[m].v;
+    for (int w = 0; w < NW; w++) port_v[NR + w] = up_wr_q[w].v;
+    for (int p = 0; p < NR + NW; p++) port_hi[p] = (3'(p) >= rr_q);
   end
   ttg_first_set #(.N(NR+NW)) u_hi (.req(port_v & port_hi), .onehot(hi_sel), .any(hi_any));
   ttg_first_set #(.N(NR+NW)) u_lo (.req(port_v), .onehot(lo_sel), .any(lo_any));
   assign port_sel = hi_any ? hi_sel : lo_sel;
+  assign dis_any  = hi_any || lo_any;
 
   always_comb begin
-    stg_dis = stg_pre;
-    rr_dis  = rr_pre;
-    for (int m = 0; m < NR; m++) dis_rd[m] = pre_rd[m];
-    for (int w = 0; w < NW; w++) dis_wr[w] = pre_wr[w];
-    if (!stg_pre.v && (hi_any || lo_any)) begin
-      for (int m = 0; m < NR; m++) if (port_sel[m]) begin
-        stg_dis = '{v: 1'b1, is_wr: 1'b0, master: 2'(m), addr: pre_rd[m].addr, size: pre_rd[m].size, id: pre_rd[m].id,
-                    byp: pre_rd[m].byp, pch: pre_rd[m].pch, data: '0, strb: '0};
-        dis_rd[m] = '0;
-        rr_dis = 3'((m + 1) % (NR + NW));
-      end
-      for (int w = 0; w < NW; w++) if (port_sel[NR + w]) begin
-        stg_dis = '{v: 1'b1, is_wr: 1'b1, master: 2'(w), addr: pre_wr[w].addr, size: pre_wr[w].size, id: pre_wr[w].id,
-                    byp: pre_wr[w].byp, pch: 12'd0, data: pre_wr[w].data, strb: pre_wr[w].strb};
-        dis_wr[w] = '0;
-        rr_dis = 3'((NR + w + 1) % (NR + NW));
-      end
+    stg_dis_cand = '0;
+    rr_dis_cand  = rr_q;
+    for (int m = 0; m < NR; m++) if (port_sel[m]) begin
+      stg_dis_cand = '{v: 1'b1, is_wr: 1'b0, master: 2'(m), addr: up_rd_q[m].addr, size: up_rd_q[m].size,
+                       id: up_rd_q[m].id, byp: up_rd_q[m].byp, pch: up_rd_q[m].pch, data: '0, strb: '0};
+      rr_dis_cand  = 3'((m + 1) % (NR + NW));
+    end
+    for (int w = 0; w < NW; w++) if (port_sel[NR + w]) begin
+      stg_dis_cand = '{v: 1'b1, is_wr: 1'b1, master: 2'(w), addr: up_wr_q[w].addr, size: up_wr_q[w].size,
+                       id: up_wr_q[w].id, byp: up_wr_q[w].byp, pch: 12'd0,
+                       data: up_wr_q[w].data, strb: up_wr_q[w].strb};
+      rr_dis_cand  = 3'((NR + w + 1) % (NR + NW));
     end
   end
 
-  // capture accepted requests into free slots (slot state after dispatch)
+  // Late select on lo_rd_ready / lo_wr_ready (2-gate mux after LLC ready)
   always_comb begin
-    stg_d = stg_dis;
-    rr_d  = rr_dis;
+    pop    = stg_q.v && (stg_q.is_wr ? lo_wr_ready[stg_q.master[0]] : lo_rd_ready[stg_q.master]);
+    pre_en = pre_cond && !lo_rd_ready[stg_q.master];
+    dis_go = (!stg_q.v || pop) && dis_any;
+    stg_d  = dis_go ? stg_dis_cand : (pop ? '0 : (pre_en ? stg_pre_cand : stg_q));
+    rr_d   = dis_go ? rr_dis_cand  : (pre_en ? rr_pre_cand : rr_q);
     for (int m = 0; m < NR; m++) begin
+      if (pre_en && (stg_q.master == 2'(m)))
+        dis_rd[m] = '{v: 1'b1, addr: stg_q.addr, size: stg_q.size, id: stg_q.id, byp: stg_q.byp, pch: stg_q.pch};
+      else if (dis_go && port_sel[m])
+        dis_rd[m] = '0;
+      else
+        dis_rd[m] = up_rd_q[m];
       up_rd_d[m] = dis_rd[m];
-      if (!dis_rd[m].v && rd_acc[m])
+      if (rd_acc[m])
         up_rd_d[m] = '{v: 1'b1, addr: rd_addr[m], size: rd_size[m], id: rd_id[m], byp: rd_byp[m],
                        pch: (m == MASTER_DCACHE_R) ? rd_dcache_pch : 12'd0};
     end
     for (int w = 0; w < NW; w++) begin
+      if ((pre_en && (pre_pick == 1'(w))) || (dis_go && port_sel[NR + w]))
+        dis_wr[w] = '0;
+      else
+        dis_wr[w] = up_wr_q[w];
       up_wr_d[w] = dis_wr[w];
       if (!dis_wr[w].v && wr_acc[w])
         up_wr_d[w] = '{v: 1'b1, addr: wr_addr[w], size: wr_size[w], id: wr_id[w], byp: wr_byp[w],
@@ -202,17 +195,15 @@ module axi_ic_stage
   end
 
   // ---------------- accepted flags ----------------
-  // read_req_accepted[m] = capture happened this tick (slot free after dispatch); write: accepted whenever accept_c.
-  // The CPU-boundary restore (restore_axi_cpu_boundary_state) replaces the flags of the NON-DCache masters at the
-  //   end of the
-  // 16th tick by the OR of the whole CPU cycle (id = last accepted), so on tick 0 their O1 value is the sticky one.
+  // axi_ic_rd guarantees !up_v[m] && !stage_rd_v[m] whenever rd_acc[m] == 1, so dis_rd[m].v is always 0 when rd_acc[m];
+  // using rd_acc[m] directly breaks the false path from LLC lo_rd_ready through dis_rd into u_adapt.
   logic          rd_new [NR];
   logic          nat_rd_q [NR], stk_rd_q [NR], stk_rd_d [NR];
   logic [3:0]    nat_id_q [NR], stk_id_q [NR], stk_id_d [NR];
   logic          nat_wr_q [NW], stk_wr_q [NW], stk_wr_d [NW];
   always_comb begin
     for (int m = 0; m < NR; m++) begin
-      rd_new[m]   = !dis_rd[m].v && rd_acc[m];
+      rd_new[m]   = rd_acc[m];
       stk_rd_d[m] = (phase0 ? 1'b0 : stk_rd_q[m]) || rd_new[m];
       stk_id_d[m] = rd_new[m] ? rd_id[m] : (phase0 ? 4'd0 : stk_id_q[m]);
     end
@@ -256,6 +247,11 @@ module axi_ic_stage
   end
 
 `ifndef SYNTHESIS
+  // axi_ic_rd guarantees !up_v[m] && !stage_rd_v[m] whenever rd_acc[m] == 1, so dis_rd[m].v is always 0.
+  for (genvar m = 0; m < NR; m++) begin : g_asr
+    assert property (@(posedge clk) disable iff (!rst_n) !(rd_acc[m] && dis_rd[m].v))
+      else $error("axi_ic_stage: read accepted into an occupied capture slot of master %0d", m);
+  end
   // C++ pushes a second write into llc_upstream_write_q (never executed on the live path): not implemented.
   for (genvar w = 0; w < NW; w++) begin : g_as
     assert property (@(posedge clk) disable iff (!rst_n) !(wr_acc[w] && dis_wr[w].v))

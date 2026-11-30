@@ -49,13 +49,13 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   // Architectural history never rolls back: 200-bit linear shift register (covers EX_GHR_LEN[5] = 178)
   localparam int ARCH_SR_W = 200;
 
-  hist_t                spec_q, spec_d;
-  logic [ARCH_SR_W-1:0] arch_sr_q, arch_sr_d;
-  ex_fh_t               arch_ex_fh_q, arch_ex_fh_d;
-  rasc_t                aras_q, aras_d;
-  logic [XLEN_BITS-1:0] st_q  [RASQ_N];
-  logic [RASQ_W-1:0]    nos_q [RASQ_N];
-  rptr_t                rp_q;
+  hist_t                  spec_q, spec_d;
+  logic [ARCH_SR_W-1:0]   arch_sr_q, arch_sr_d;
+  ex_fh_t                 arch_ex_fh_q, arch_ex_fh_d;
+  rasc_t                  aras_q, aras_d;
+  logic [FTB_VA_BITS-1:0] st_q  [RASQ_N];
+  logic [RASQ_W-1:0]      nos_q [RASQ_N];
+  rptr_t                  rp_q;
 
   // ---- Commit stream -> architectural history (0..8 symbols) ----
   logic [23:0] arch_d_bits;
@@ -171,9 +171,9 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     return c;
   endfunction
 
-  logic [NCOMMIT-1:0]   c_push;
-  logic [XLEN_BITS-1:0] c_val [NCOMMIT];
-  logic [RAS_PTR_W-1:0] ptr_after [NCOMMIT];
+  logic [NCOMMIT-1:0]     c_push;
+  logic [FTB_VA_BITS-1:0] c_val [NCOMMIT];
+  logic [RAS_PTR_W-1:0]   ptr_after [NCOMMIT];
 
   always_comb begin
     logic [NCOMMIT-1:0]   c_pop, c_eff_pop;
@@ -183,7 +183,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     for (int i = 0; i < NCOMMIT; i++) begin
       c_push[i] = upd_valid[i] && (br_type[i] == BR_CALL || br_type[i] == BR_ICALL);
       c_pop[i]  = upd_valid[i] && (br_type[i] == BR_RET);
-      c_val[i]  = base_pc[i] + (upd_is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4));
+      c_val[i]  = sv39_pack(base_pc[i] + (upd_is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4)));
       if (c_push[i])      p0[i] = '{d:  5'sd1, lo: RAS_CNT_W'(1), hi: RAS_CNT_W'(RAS_DEPTH)};
       else if (c_pop[i])  p0[i] = '{d: -5'sd1, lo: RAS_CNT_W'(0), hi: RAS_CNT_W'(RAS_DEPTH - 1)};
       else                p0[i] = '{d:  5'sd0, lo: RAS_CNT_W'(0), hi: RAS_CNT_W'(RAS_DEPTH)};
@@ -253,13 +253,13 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
                           : (issue ? spec_q1 : spec_n1);
 
   // ---- Speculative RAS: 64-entry queue + 1-push write overlay ----
-  function automatic logic [XLEN_BITS-1:0] arch_st(input logic [RAS_PTR_W-1:0] j);
+  function automatic logic [FTB_VA_BITS-1:0] arch_st(input logic [RAS_PTR_W-1:0] j);
     return aras_q.st[aras_q.ptr - aras_q.cnt[RAS_PTR_W-1:0] + RAS_PTR_W'(1) + j];
   endfunction
 
   /* verilator lint_off UNUSEDSIGNAL */
-  function automatic logic [XLEN_BITS-1:0] rd_st(input rov_t o, input logic [RASQ_W-1:0] i);
-    logic [XLEN_BITS-1:0] v;
+  function automatic logic [FTB_VA_BITS-1:0] rd_st(input rov_t o, input logic [RASQ_W-1:0] i);
+    logic [FTB_VA_BITS-1:0] v;
     v = st_q[i];
     if (o.arch && !i[RASQ_W-1]) v = arch_st(i[RAS_PTR_W-1:0]);
     if (o.w && o.idx == i) v = o.val;
@@ -290,7 +290,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  function automatic rst_t do_op(input rst_t s0, input logic [1:0] op, input logic [XLEN_BITS-1:0] v);
+  function automatic rst_t do_op(input rst_t s0, input logic [1:0] op, input logic [FTB_VA_BITS-1:0] v);
     rst_t s;
     s = s0;
     if (op == 2'd1) begin
@@ -314,10 +314,10 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     rst_t s_n1;
     s_n1  = '0;
     s_n1.p = (r_mode == M_CK) ? '{tosr: r_ck.tosr, tosw: r_ck.tosw, cnt: r_ck.cnt} : rp_q;
-    s_old = do_op(s_n1, r_op, r_val);
+    s_old = do_op(s_n1, r_op, sv39_pack(r_val));
   end
-  always_comb s_d1 = do_op(start(rr_mode, rr_ck), rr_op, rr_val);
-  always_comb s_q1 = do_op(start(2'd0, '0), g0_r_op, g0_r_val);
+  always_comb s_d1 = do_op(start(rr_mode, rr_ck), rr_op, sv39_pack(rr_val));
+  always_comb s_q1 = do_op(start(2'd0, '0), g0_r_op, sv39_pack(g0_r_val));
   assign next_rp = refetch ? s_d1.p : (issue ? s_q1.p : s_old.p);
 
   always_comb begin
@@ -325,7 +325,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     spec_ck.h.ex_fh   = spec_q.ex_fh;
     spec_ck.r         = '{tosr: rp_q.tosr, tosw: rp_q.tosw, cnt: rp_q.cnt, top: st_q[rp_q.tosr]};
     spec_ras_nonempty = (rp_q.cnt != '0);
-    spec_ras_top      = st_q[rp_q.tosr];
+    spec_ras_top      = sv39_unpack(st_q[rp_q.tosr]);
     spec_ex_fh        = spec_q.ex_fh;
   end
 
@@ -348,11 +348,11 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
           st_q[j] <= rd_st(s_d1.o, RASQ_W'(j));
           nos_q[j] <= rd_nos(s_d1.o, RASQ_W'(j));
         end else if (issue && g0_r_op == 2'd1 && rp_q.tosw == RASQ_W'(j)) begin
-          st_q[j] <= g0_r_val;
+          st_q[j] <= sv39_pack(g0_r_val);
           nos_q[j] <= rp_q.tosr;
         end else if (!issue && r_op == 2'd1 &&
                      ((r_mode == M_CK) ? ck_write_slot_q[j] : rp_q.tosw == RASQ_W'(j))) begin
-          st_q[j] <= r_val;
+          st_q[j] <= sv39_pack(r_val);
           nos_q[j] <= (r_mode == M_CK) ? r_ck.tosr : rp_q.tosr;
         end
       end
@@ -360,7 +360,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
 
   logic unused_ok;
-  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_q1.o};
+  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_q1.o, r_val, rr_val, g0_r_val};
 
   // bpu_hist_vec precondition (docs/06-equivalence-policy.md 4) sym_n <= MAX_SYM holds by construction:
   // all three instances are MAX_SYM = 1 and take a 1-bit count ({3'd0, en}).

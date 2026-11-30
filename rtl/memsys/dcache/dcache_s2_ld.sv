@@ -35,7 +35,7 @@ module dcache_s2_ld
   output logic [NLD-1:0]       mreq_en,                 // allocate / request an MSHR entry
   output logic [NLD-1:0]       lu_en,                   // PLRU touch (cache hit)
   output logic [1:0]           lu_way      [NLD],
-  output logic [CNT_W-1:0]     alloc_cnt,               // entries claimed by the loads (free-count chain)
+  output logic [NLD-1:0]       cand_out,                // demand load MSHR allocation candidates (parallel prefix)
   output logic [NLD-1:0]       byp_and_hit,             // coverage only: WB bypass and cache hit at once
   // prefetch probe candidate (a miss nobody else has; MSHR space decided by the parent) and training events
   output logic [NLD-1:0]       pf_cand,
@@ -47,9 +47,7 @@ module dcache_s2_ld
 );
 
   logic [NLD-1:0] cand_alloc, alloc_ok;
-  logic [CNT_W-1:0] used [NLD+1];
 
-  assign used[0] = '0;
   for (genvar i = 0; i < NLD; i++) begin : g_ld
     logic [WAYS-1:0] hit_in, hit_oh;
     logic            hit_any;
@@ -86,10 +84,15 @@ module dcache_s2_ld
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
     assign acc_line[i]   = slot_addr[i][31:OFF_W];
     assign probe  = icache_req_s2 == 3'(i);
-    // miss without an MSHR entry yet (neither WB bypass, hit, probe nor existing entry)
+    // miss without an MSHR entry yet (parallel prefix popcount vs free_in replaces 4-deep serial chain)
     assign cand_alloc[i] = normal && !byp_valid[i] && !hit_any && !probe && !find_hit[i];
-    assign alloc_ok[i]   = cand_alloc[i] && (free_in > used[i]);
-    assign used[i+1]     = used[i] + CNT_W'(alloc_ok[i]);
+    if (i == 0) begin : g_rk0
+      assign alloc_ok[0] = cand_alloc[0] && (free_in != '0);
+    end else begin : g_rkn
+      logic [$clog2(i + 1)-1:0] rank_i;
+      ttg_popcount #(.N(i)) u_rk (.bits(cand_alloc[i-1:0]), .count(rank_i));
+      assign alloc_ok[i] = cand_alloc[i] && (CNT_W'(rank_i) < free_in);
+    end
     assign mreq_en[i]    = alloc_ok[i];
     assign lu_en[i]      = normal && !byp_valid[i] && hit_any;
     assign byp_and_hit[i] = normal && byp_valid[i] && hit_any;
@@ -118,9 +121,6 @@ module dcache_s2_ld
       end
     end
   end
-  assign alloc_cnt = used[NLD];
-
-
-
+  assign cand_out = cand_alloc;
 endmodule
 `default_nettype wire

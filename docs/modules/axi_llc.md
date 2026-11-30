@@ -82,7 +82,7 @@ LLC 的"上游"端口（`up_*`）连互连的 `li_*` / `lo_*`，"内存"端口�
 | `axi_llc_pkg.sv` | 118 | 几何常量、类型 `tw_t`（行表写请求）、地址函数、`is_full_write`、替换状态函数 `rrip_hit` / `rrip_alloc` |
 | `axi_llc.sv` | 162 | 顶层：端口（数组）与压缩向量互转，`hz_*` 导出 |
 | `axi_llc_core.sv` | 414 | 实例化各单元，连窄接口，行表写源选择，仿真断言 |
-| `axi_llc_tables.sv` | 146 | 行表：数据 / 标签 / 脏 / 有效 / 替换状态；每个数组 1 个同步写口，3 级读索引流水后异步读 |
+| `axi_llc_tables.sv` | 225 | 行表：数据 / 标签 / 脏 / 有效 / pf / 替换状态 6 组同步 1R1W SRAM；`p1_q` 提前发起读、`p2_q` 经 `tw_q`（t+1）与 `tw_s24`（t+2）旁路后寄存成纯 FF `lk_*_q` 供 Stage 3 使用；全部写口经 1 拍写流水 `tw_q` 由纯 FF 驱动（0 周期差） |
 | `axi_llc_lookup.sv` | 93 | 查表引擎：launch → 下一拍发行表读 → 3 拍后行到达，解析完成（done）或重试（retry） |
 | `axi_llc_resolve.sv` | 175 | 解析：命中 / 缺失 × 读 / 写的各种情况 |
 | `axi_llc_rdacc.sv` | 101 | 读接收（轮询）、行表读的发射条件 |
@@ -142,7 +142,7 @@ MSHR 分配给第一个空闲项。内存读按"第一个还没发过的项"发�
 
 ## 6. 关键路径与深度
 
-单模块综合深度 **238 层**（axi_llc；2026-11-18，2026-11-19 换 SRRIP 后复测不变；`scripts/synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`，生成门代理，不是时序）。综合报告给出的最长路径：从 `\mem_wr_resp_valid` 到 `\u_core.u_resolve.u_line.data [8191]`。从代码读出的、未综合验证的长组合链：
+单模块综合深度 **238 层**（axi_llc；2026-11-18，2026-11-19 换 SRRIP 后复测不变；`scripts/synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`，生成门代理）。**2026-11-30（EXP-075，TSMC 28nm 真实 SRAM `0.50 ns` Tier 1 `axi_subsys`）**：经 `axi_llc_tables` 读写全寄存化（`p1_q → lk_*_q` 与 `tw_q`）以及 `wport`（纯 FF `ctx_*_q`）/ `mshr` / `victim` Stage 2 解耦后，`axi_subsys` WNS `−2.76 → −2.54 ns`、**TNS `−374,581 → −125,479 (−66.5%)`**、逻辑+FF 面积 `1,176.9k → 1,138.6k (−3.3%)`。主要组合链：
 
 - **解析**：16 路 `valid & 标签相等` → `ttg_first_set` → 命中路号 → 16 选 1 的 512 位行选择（`ttg_onehot_mux`）→ 按字节合并（`axi_llc_merge`，512 位，字节偏移移位）→ 行表写数据；同时 `done` 依赖响应队列接收（`acc_a`）、`retry` 依赖 `done`；`axi_llc_waypick` 在缺失路径上多一级旋转优先级。
 - **读接收**：对每个读主口做 3 组行 CAM（受害行持有者 27 项、写列表 6 项、MSHR 16 项），与响应槽、查表引擎、空闲 MSHR 等合成 `ok`，再旋转优先级选择；它的输出（`up_rd_req_ready`）又回到互连的台（见 axi_interconnect.md 第 6 节）。
@@ -157,7 +157,7 @@ MSHR 分配给第一个空闲项。内存读按"第一个还没发过的项"发�
 - **预取、`invalidate_line` / `invalidate_all` 维护、`nine` / `unified` / `pipt` 开关**：`AXI_LLCConfig` 里有（`prefetch_enable = false` 默认），RTL 固定为现行配置，不实现。
 - **队列深度**：读响应队列、写请求队列、受害行写回队列在模型里是 32 项，RTL 是 16 / 2 / 8，溢出用断言守着（`axi_llc_rq` 的 `cnt_d <= RQD`、`axi_llc_victim` 的 `!(&rv_vld_d)`）；是否在所有程序下都不会超过，只在 fm_gate 的程序和 Linux 启动里被检验过，没有证明。
 - **不可达路径**：RTL 的 `axi_llc_core.sv` 在"内存写响应没有对应的写回或 bypass 写"和"读响应指向未使用的槽"两处置 `bad_any` 断言；行表写的三个来源互斥另有断言（`ifndef SYNTHESIS`）。
-- 行表读的写穿旁路：RTL 没有（读地址在 t 请求，t+3 异步读，天然看到 t+2 及之前的写）。
+- 行表读的写穿旁路：EXP-075 将同步 1R1W SRAM 读提前至 `p1_q`（t+1）并新增写流水寄存器 `tw_q`，在 `p2_q`（t+2）对同组 `tw_q` 与 `tw_s24`（stage 2/4 写）显式旁路后寄存进 `lk_*_q` 供 t+3 解析使用，严格保持原有 `lookup_latency = 3` 语义且彻底消除 SRAM Q 到解析/Bingo 以及解析到 SRAM 写口的跨宏组合链。
 
 RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
@@ -186,6 +186,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-11-30（EXP-075 `mem_top` v2 时序优化）：① `axi_llc_tables.sv` 将全部 6 组 SRAM 读口提前 1 拍到 `p1_q`、输出在 `p2_q` 经 `tw_q`（t+1 写）与 `tw_s24`（t+2 写）两级旁路后寄存为纯 FF `lk_*_q` 供 Stage 3 使用，并增设 1 拍写流水寄存器 `tw_q`（`way_we_q`/`way_mask_q`/`pf_we_q`）令全部 SRAM 写口直接由纯 FF 驱动（彻底切除原 DC `−1.16 ns` `valid SRAM → Bingo` 与写路径串链，0 周期变化）；② `axi_llc_wport.sv` 将 `ctx_data/strb/size` 改为纯 FF 输出 `ctx_*_q` 并删除 `vwait_s2`；③ `axi_llc_mshr_ent.sv` / `axi_llc_mshr.sv` / `axi_llc_core.sv` 将 `fl_vld` 改为 `{ms_vh_cur, wp_vwait_q}`、`e_vdone` 改为 `vdone_q`（删 `vh_s2`/`vdone_s2_o`），解耦 `u_victim` Stage 2 响应对 `u_wsched`/`u_refill` 的组合串联（同步 `trace-model` `AXI_LLC.cpp`）；④ `axi_llc_rdacc.sv` / `axi_llc_lookup.sv` / `axi_llc_rq.sv` / `axi_llc_victim.sv` 精简控制扇出。Tier 1 `axi_subsys`（0.50 ns / 真 SRAM）：WNS `−2.76 → −2.54 ns`、**TNS `−374,581 → −125,479 (−66.5%)`**、逻辑+FF 面积 `1,176.9k → 1,138.6k (−3.3%)`。
 - 2026-11-29 清理 D：去重（周期不变）。`axi_llc_bop`（`BOP_Q = 8`，3 个候选）与 `axi_llc_bingo`（`BINGO_Q = 16`，1 个候选）各自的去重丢最老 FIFO 抽成 `axi_llc_pfq`：Bingo 原来出队时多判一次 `cnt != 0`，但它的 `pop_head` 就是 `axi_llc_bop` 的 `bingo_pop`，后者要求 `has_bingo = !bingo_q_empty`，所以从不对空队列出队，去掉该判断等价；BOP 的行寄存器照旧复位、Bingo 的照旧不复位（`RST_LINES`）。新旧两组（BOP + Bingo 按 `axi_llc_core` 连接）随机输入 100 万拍逐拍对比输出和队列内部状态 0 差异。`axi_llc_bingo_pht` 删除本地 `plru4_update / plru4_victim`，改用同一函数 `ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim`。
 - 2026-11-28 清理：`axi_llc.sv` 注释里的 "spec ports" 改为 "flat ports"（周期不变）。
 - 2026-11-28（rtl 73761fa，SRAM 复位清扫）：`axi_llc_tables` 的数据 / 标签 / valid / dirty / pf / 替换状态 SRAM 与 `axi_llc_bingo_pht` 的 PHT SRAM 接上 `rst_n`；复位期间 SRAM 外壳逐地址写 `INIT_VAL`，`ttg_rst_sweep` 把复位拉长 `SRAM_SWEEP_CYCLES = 4100` 拍。原来 valid / dirty / pf / 替换表依赖上电值（硅片上是随机值，会假命中、写回垃圾）；0 周期变化，`fm_gate` 77/77（common.md 4.1）。同日文档核对：第 4 节状态改按 SRAM 描述，MSHR 16 项、受害行队列 32 项。
