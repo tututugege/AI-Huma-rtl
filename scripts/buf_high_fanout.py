@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Insert balanced TSMC28 BUFFD8 buffer trees on post-ABC high-fanout 1-bit nets.
+"""Insert balanced SMIC12 BUFV8 buffer trees on post-ABC high-fanout 1-bit nets.
 
 Targets nets (such as shared SRAM BWEB/CEB/WEB/addr bits or unbuffered FF Qs)
 that exceed MAX_FANOUT across standard cells, SRAM macros, or assign RHS.
 Skips clock and reset nets. Python 3.6+ compatible.
 
-Usage: buf_high_fanout.py <in.v> <out.v> [max_fanout=16]
+Usage: buf_high_fanout.py <in.v> <out.v> [max_fanout=16] [buf_cell=BUFV8_90S9T20L]
 """
 import re
 import sys
 
-BUF_CELL = "BUFFD8BWP12T40P140LVT"
+BUF_CELL = "BUFV8_90S9T20L"
 SKIP_SIGNALS = {"clk", "rst_n", "rst", "reset", "reset_n"}
 SKIP_PORTS = {"CLK", "CP", "CPN"}
 OUTPUT_PORTS = {"Q", "QN", "Z", "ZN", "S", "CO", "Y", "O"}
@@ -162,17 +162,20 @@ def insert_buffers(txt, max_fanout=16):
 
 
 def main():
+    global BUF_CELL
     if len(sys.argv) < 3:
-        sys.stderr.write("Usage: buf_high_fanout.py <in.v> <out.v> [max_fanout=16]\n")
+        sys.stderr.write("Usage: buf_high_fanout.py <in.v> <out.v> [max_fanout=16] [buf_cell=BUFV8_90S9T20L]\n")
         sys.exit(1)
     in_v, out_v = sys.argv[1], sys.argv[2]
     max_fo = int(sys.argv[3]) if len(sys.argv) > 3 else 16
+    if len(sys.argv) > 4 and sys.argv[4]:
+        BUF_CELL = sys.argv[4]
     with open(in_v, "r") as fh:
         txt = fh.read()
     out_txt, nets, bufs = insert_buffers(txt, max_fo)
     with open(out_v, "w") as fh:
         fh.write(out_txt)
-    print("buf_high_fanout: buffered_nets=%d inserted_buffers=%d max_fo=%d" % (nets, bufs, max_fo))
+    print("buf_high_fanout: cell=%s buffered_nets=%d inserted_buffers=%d max_fo=%d" % (BUF_CELL, nets, bufs, max_fo))
 
 
 if __name__ == "__main__":

@@ -61,11 +61,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Auto-defaults per module
+# Auto-defaults per module (SMIC 12nm default PDK)
 if [ -z "$SRAM_MODE" ]; then
   case "$MOD" in
-    isu|lsu) SRAM_MODE="none" ;;
-    *)       SRAM_MODE="real" ;;
+    isu|lsu|dispatch|ren|rob|idu|ftq|ibuf|alu|bru|fpu|exu|lp_*) SRAM_MODE="none" ;;
+    *)       SRAM_MODE="bb" ;;
   esac
 fi
 
@@ -95,9 +95,10 @@ if [ -n "$HOST" ] && [ "$CUR_HOST" != "$HOST" ]; then
   exec ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" "bash $NFS_EVAL_ROOT/scripts/fast_ppa.sh $QARGS"
 fi
 
-# Local execution guardrails (refuse hosts without PDK such as iprc-jump, and refuse login-inband)
-if [[ "$CUR_HOST" == "login-inband"* ]] || [ ! -d "/eda-tools/pdk/TSMC28" ]; then
-  echo "ERROR: Cannot run Tier $TIER directly on $CUR_HOST (missing /eda-tools/pdk/TSMC28 or login-inband forbidden). Pass --host eda-05..eda-10." >&2
+# Local execution guardrails (refuse hosts without SMIC12 PDK such as iprc-jump, and refuse login-inband)
+SMIC12_PDK_DIR="${SMIC12_DB_DIR:-/share/personal/S/sunfengye/smic12/SMIC12_PDK/2026_Q2/9T_std_cell}"
+if [[ "$CUR_HOST" == "login-inband"* ]] || [ ! -d "$SMIC12_PDK_DIR" ]; then
+  echo "ERROR: Cannot run Tier $TIER directly on $CUR_HOST (missing $SMIC12_PDK_DIR or login-inband forbidden). Pass --host eda-05..eda-10." >&2
   exit 1
 fi
 

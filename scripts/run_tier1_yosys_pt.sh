@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Tier 1: Yosys (TSMC28 LVT + optional real TSMC28 SRAM macros) -> Synopsys PrimeTime real STA
+# Tier 1: Yosys (SMIC12 9T LVT + optional SMIC12 SRAM macros) -> Synopsys PrimeTime real CCS STA
 # Usage: run_tier1_yosys_pt.sh <module> <sram_mode: real|bb|none> <clk_ns> <unc_ns> <io_ns> <out_dir> [rtl_root]
 set -uo pipefail
 
 M=$1
-SRAM_MODE=${2:-real}
-CLK_NS=${3:-0.65}
-UNC_NS=${4:-0.05}
-IO_NS=${5:-0.12}
+SRAM_MODE=${2:-none}
+CLK_NS=${3:-0.50}
+UNC_NS=${4:-0.03}
+IO_NS=${5:-0.05}
 OUT=$6
 RTL_ROOT=${7:-/nfs_global/S/houruyao/fast_ppa_eval}
 
@@ -16,25 +16,15 @@ SLANG="/nfs_global/S/houruyao/tools/oss-cad-suite/share/yosys/plugins/slang.so"
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
 export PATH="/eda-tools/synopsys/prime/W-2024.09-SP2/bin:$PATH"
 
-STD_LIB_LVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a/tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.lib"
-STD_DB_SVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a/tcbn28hpcplusbwp12t40p140ssg0p81v125c.db"
-STD_DB_LVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a/tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db"
-SRAM_LIB_BASE="/eda-tools/pdk/TSMC28/sram/Front_End/timing_power_noise/NLDM/temn28hpcphssrammacros_110a"
-SRAM_DB_DIR="/nfs_global/S/houruyao/tsmc28_sram_db"
-
-SRAM_MACROS=(
-  tem5n28hpcplvta128x64m4swso_110a
-  tem5n28hpcplvta256x32m4swso_110a
-  tem5n28hpcplvta256x64m4swso_110a
-  tem5n28hpcplvta256x72m4swso_110a
-  tem5n28hpcplvta512x72m4swso_110a
-  tem5n28hpcplvta512x8m4swso_110a
-  tem5n28hpcplvta64x32m4swso_110a
-  tem5n28hpcplvta64x58m4swso_110a
-  tem5n28hpcplvta64x64m4swso_110a
-  tem5n28hpcplvta64x72m4swso_110a
-  tem5n28hpcplvta1024x32m4swso_110a
-)
+# SMIC 12nm 9T standard cell library (2026 Q2 PDK, SSG 0.72V -40C CCS)
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-/share/personal/S/sunfengye/smic12/SMIC12_PDK/2026_Q2/9T_std_cell}"
+STD_DB_RVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db"
+STD_DB_LVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
+STD_DB_ULVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
+STD_LIB_LVT="${SMIC12_NLDM_LIB_LVT:-/nfs_global/S/houruyao/fast_ppa_eval/smic12_lib/scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_nldm.lib}"
+SRAM_LIB_DIR="${SMIC12_SRAM_LIB_DIR:-/nfs_global/S/houruyao/smic12_sram_db}"
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-/nfs_global/S/houruyao/smic12_sram_db}"
+SMIC12_ULVT="${SMIC12_ULVT:-0}"
 
 mkdir -p "$OUT"
 WORK="/tmp/tier1_${M}_$$"
@@ -54,18 +44,22 @@ SRAM_STAT=""
 SRAM_DBS=""
 SLANG_DEFS="-DSYNTHESIS"
 if [ "$SRAM_MODE" = "real" ]; then
-  SLANG_DEFS="-DSYNTHESIS -DSYNTH_TSMC28_SRAM"
-  for sm in "${SRAM_MACROS[@]}"; do
-    lf="$SRAM_LIB_BASE/$sm/${sm}_ssg0p81v125c.lib"
-    df="$SRAM_DB_DIR/${sm}_ssg0p81v125c.db"
-    if [ ! -f "$lf" ] || [ ! -f "$df" ]; then
-      echo "ERROR: missing SRAM lib/db for $sm" >&2
-      exit 1
-    fi
-    SRAM_READ+="read_liberty -lib $lf"$'\n'
-    SRAM_STAT+=" -liberty $lf"
-    SRAM_DBS+=" $df"
-  done
+  SLANG_DEFS="-DSYNTHESIS -DSYNTH_SMIC12_SRAM"
+  if [ -d "$SRAM_DB_DIR" ]; then
+    for lf in "$SRAM_LIB_DIR"/*.lib; do
+      [ -f "$lf" ] || continue
+      SRAM_READ+="read_liberty -lib $lf"$'\n'
+      SRAM_STAT+=" -liberty $lf"
+    done
+    for df in "$SRAM_DB_DIR"/*.db; do
+      [ -f "$df" ] || continue
+      SRAM_DBS+=" $df"
+    done
+  fi
+  if [ -z "$SRAM_DBS" ]; then
+    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (use --mode bb or generate via VMC: /share/personal/S/sunfengye/smic12/memory-compiler-guide)" >&2
+    exit 1
+  fi
 elif [ "$SRAM_MODE" = "bb" ]; then
   SLANG_DEFS="-DSYNTHESIS -DSRAM_BLACKBOX"
 fi
@@ -74,7 +68,7 @@ fi
 ABC_SCRIPT=${TIER1_ABC_SCRIPT:-"+strash;balance;map,-D,${CLK_PS};topo;buffer,-p,-N,16,-S,80;upsize,-D,${CLK_PS};dnsize,-D,${CLK_PS}"}
 
 cat > "$WORK/abc.constr" <<CONSTR
-set_driving_cell BUFFD1BWP12T40P140LVT
+set_driving_cell BUFV1_90S9T20L
 set_load 2.0
 CONSTR
 
@@ -146,16 +140,18 @@ if [ "$mem_v2_cnt" -ne 0 ] || [ "$fb_bb_cnt" -ne 0 ] || [ "${unmapped_cnt:-0}" -
 fi
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-python3 "$SCRIPT_DIR/buf_high_fanout.py" "$WORK/$M.mapped.v" "$WORK/$M.buf.v" "${TIER1_MAX_FANOUT:-16}" > "$OUT/${M}_buf.log" 2>&1 || exit $?
+python3 "$SCRIPT_DIR/buf_high_fanout.py" "$WORK/$M.mapped.v" "$WORK/$M.buf.v" "${TIER1_MAX_FANOUT:-16}" "BUFV8_90S9T20L" > "$OUT/${M}_buf.log" 2>&1 || exit $?
 cat "$OUT/${M}_buf.log"
 
-# PrimeTime STA
+PT_STD_DBS="$STD_DB_RVT $STD_DB_LVT"
+[ "$SMIC12_ULVT" = "1" ] && PT_STD_DBS+=" $STD_DB_ULVT"
+
+# PrimeTime STA (SMIC12 9T CCS .db)
 cat > "$WORK/pt.tcl" <<TCL
 set search_path [list \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a \
+  $SMIC12_DB_DIR \
   $SRAM_DB_DIR]
-set link_path [list * $STD_DB_SVT $STD_DB_LVT $SRAM_DBS]
+set link_path [list * $PT_STD_DBS $SRAM_DBS]
 read_verilog $WORK/$M.buf.v
 current_design $M
 set link_ok [link_design]
@@ -194,7 +190,7 @@ foreach_in_collection c \$cells {
   set is_bb [get_attribute -quiet \$c is_black_box]
   set is_seq [get_attribute -quiet \$c is_sequential]
   set ref [get_attribute -quiet \$c ref_name]
-  if {\$is_bb eq "true" || [string match "TEM5N*" \$ref]} {
+  if {\$is_bb eq "true" || [string match "*SADCL*" \$ref] || [string match "*sadcl*" \$ref] || [string match "TEM5N*" \$ref]} {
     set macro_a [expr {\$macro_a + \$a}]
     incr macro_c
   } elseif {\$is_seq eq "true"} {
