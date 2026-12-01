@@ -8,7 +8,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 REF=${REFSRC:-$ROOT/tb/core/platform}
 DDR_DATA_W=${DDR_DATA_W:-64}
 DDR_BEAT_BYTES=$((DDR_DATA_W / 8))
-OUT=${SOC_OUT:-${CHIP_OUT:-$ROOT/build/soc}}; mkdir -p "$OUT"
+OUT=${SOC_OUT:-${CHIP_OUT:-$ROOT/build/soc}}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 VOPT=${SOC_VOPT:-${CHIP_VOPT:-}}
 COPT=${SOC_COPT:-${CHIP_COPT:--O2}}
 
