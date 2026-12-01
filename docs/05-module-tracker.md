@@ -43,7 +43,7 @@
 | [l2_cache](modules/l2_cache.md) | 8/3119 | Tier 1 28nm 真 1RW 2.727 mm²/bank / WNS −2.97 ns |
 | [l3_cache](modules/l3_cache.md) | 4/2005 | Tier 1 28nm 真 1RW 17.583 mm²/slice / WNS −2.97 ns |
 | [mem_route](modules/mem_route.md) | 4/471 | 9 层 |
-| [mem_top](modules/mem_top.md) | 5/1144 | 待测 |
+| [mem_top](modules/mem_top.md) | 5/1156 | 待测 |
 | [peripheral_axi](modules/peripheral_axi.md) | 3/239 | 10 层 |
 | [ptw_walk](modules/ptw_walk.md) | 5/772 | 44 层 |
 
@@ -64,4 +64,4 @@
 | [soc_axi](modules/soc_axi.md) | 12/2879 | 75 层 |
 | [soc_periph](modules/soc_periph.md) | 8/1367 | bootrom 27 / sram 23 / clint 26 / plic 72 / uart 20 / sysctrl 11 层 |
 
-合计（各文档的目录有重叠时会重复计数）：304 个文件，50799 行。
+合计（各文档的目录有重叠时会重复计数）：304 个文件，50811 行。
