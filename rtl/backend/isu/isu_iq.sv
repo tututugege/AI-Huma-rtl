@@ -195,13 +195,18 @@ module isu_iq
   for (genvar p = 0; p < NP; p++) begin : g_pok
     localparam int PP = iq_port(QID, p);
     localparam op_set_t PCAP = port_cap(PP);
-    // Only Port 0 (IQ_INT) and Port 2 (IQ_INT1) have FTQ PC read ports for src1_is_pc ALU uops
+    // Only Port 0/2 take src1_is_pc; only STD0 takes AMOs; only the last FP port writes INT PRF.
     localparam bit PORT_NO_PC = (PP >= IQ_ALU_PORT_BASE) && (PP < IQ_ALU_PORT_BASE + ALU_NUM) &&
                                 (PP != IQ_ALU_PORT_BASE) && (PP != IQ_ALU_PORT_BASE + 2);
+    localparam bit PORT_NO_AMO = (PP > IQ_STD_PORT_BASE) && (PP < IQ_STD_PORT_BASE + LSU_SDU_COUNT);
+    localparam bit PORT_NO_F2I = (PP >= IQ_FP_PORT_BASE) && (PP < ISSUE_WIDTH - 1);
     logic [DW-1:0]   enq_cap;
     logic [SIZE-1:0] slot_cap_q;
     for (genvar w = 0; w < DW; w++) begin : g_ecap
-      assign enq_cap[w] = |(enq_op_oh[w] & PCAP) && !(PORT_NO_PC && enq_uop[w].src1_is_pc);
+      assign enq_cap[w] = |(enq_op_oh[w] & PCAP) &&
+                          !(PORT_NO_PC && enq_uop[w].src1_is_pc) &&
+                          !(PORT_NO_AMO && enq_uop[w].is_atomic) &&
+                          !(PORT_NO_F2I && enq_uop[w].dest_en && !enq_uop[w].dest_fp);
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_scap
       logic nxt;

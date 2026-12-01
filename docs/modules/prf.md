@@ -3,8 +3,8 @@ module: prf
 area: backend
 rtl: rtl/backend/prf
 model: 当前 trace-model 里没有对应的调度单元：模型没有寄存器堆（操作数值是 trace 的事实），`Prf.cpp` 已不存在。唯一有对应的时序行为是 back-end/Exu/Exu.cpp 的 `Exu::load_wake` 和 `LoadWake` 写回寄存器（RTL 的 `prf_awake`）；FTQ pc 读口对应 `Exu::seq` 里的 `needs_ftq_pc`
-status: 整核周期与模型逐个相等（EXP-060，`fm_gate` 69/69 PASS、0 周期偏差，Linux 26 窗 100% 全等）
-depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_byp` 旁路，深度 0 增长、面积 +4.1%）（prf，单模块综合，2026-11-23，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 10 节）
+status: 整核周期与模型逐个相等（`EXP-079 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 11/11 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
+depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `PT_LINK_STATUS=1`）：总面积 **261,266.55**（较 `3b54312` 基线 `291,646.71` 降 **−10.42%**），WNS `−0.24 ns` / TNS `−4,310.91`（基线 `−0.25 ns` / `−4,776.04`）；另保留 2026-11-23 EXP-060 深度代理 25 层 / 639,644 cells 记录
 ---
 
 # prf 设计文档
@@ -15,11 +15,11 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 
 物理寄存器堆，是 ISU 和执行单元之间的一环。每拍做五件事：
 
-1. 为 ISU 这拍发射的每条指令读出操作数：整数读口按口需要生成（共 27 个，见第 2 节），浮点口和浮点 store-data 口另有浮点读口；读口带**旁路**：如果想读的寄存器正好被某个执行单元这拍出结果、或者被写回级这拍要写，就直接取那个值，不等写进寄存器堆；
-2. 接收 `exu_ctrl` 的写回总线（`exe2prf`，`WB_LANES = 13` 条通道，EXP-046 之前按发射口编号是 21 条）：先在**写回级**（每条通道一组寄存器）停一拍，下一拍写进寄存器堆，同一拍被旁路给读口；
+1. 为 ISU 这拍发射的每条指令读出操作数：整数读口按口需要生成（共 24 个，见第 2 节），浮点口和浮点 store-data 口另有浮点读口；读口带**旁路**：如果想读的寄存器正好被某个执行单元这拍出结果、或者被写回级这拍要写，就直接取那个值，不等写进寄存器堆；
+2. 接收 `exu_ctrl` 的写回总线（`exe2prf`，`WB_LANES = 13` 条通道，EXP-046 之前按发射口编号是 21 条）：先在**写回级**（每条通道一组寄存器）停一拍，下一拍写进寄存器堆（仅整数相关通道 `INT_WL = 11` 路写回整数寄存器堆与整数旁路，FP0/FP1 只写浮点寄存器堆），同一拍被旁路给读口；
 3. 为需要 pc 的指令（用 pc 做源的 ALU 指令、分支）向 FTQ 要 pc、预测方向、下一 pc，并把回答按口送回（`ftq_prf_pc_req / resp`）；
 4. 把写回级里的 load 广播成唤醒（`prf_awake`，最多 `LSU_LOAD_WB_WIDTH = 4` 个），去 ISU 和分派；
-5. 读口的旁路：EXU 级 6 路 ALU 通道按 ISU 送来的独热 `src*_byp` 直选，写回级和 LSU 写回按编号比较。
+5. 读口的旁路：EXU 级 6 路 ALU 通道按 ISU 送来的独热 `src*_byp` 直选，写回级（整数 11 路 `INT_WL = WB_FP_BASE + 1`）和 LSU 写回按编号比较。
 
 模型里没有寄存器堆，所以没有"PRF 的周期行为"可对：写回晚一拍、读口旁路这些在 RTL 里是为了数据正确，模型靠 trace 事实绕过。模型里和 PRF 有关的时序只有 load 的晚唤醒（`Exu::load_wake`：load 写回时若 LSU 没有提前唤醒其消费者，写回寄存器之后一拍才唤醒）。术语：**写回级**是 `prf_wb_pipe` 里每口的那组寄存器；**旁路**是不经寄存器堆直接取值。
 
@@ -29,15 +29,15 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 | --- | --- |
 | 整数物理寄存器 | `PRF_NUM = 256`，每个 `XLEN_BITS = 64` 位 |
 | 浮点物理寄存器 | `FPRF_NUM = 96`，每个 `FW = FLEN = 64` 位；浮点寄存器的编号从 `FP_TAG_BASE = 256` 起，和整数寄存器共用一个编号空间 `TAG_NUM = 352`，编号宽 `PRF_IDX_WIDTH = 9` |
-| 写回通道数 | `WB_LANES = 13`（`ttg_cfg_pkg`，由模型 `config.h` 的 `WB_*` 生成）：通道 `WB_ALU_BASE = 0`..5 是 ALU 口 0..5，`WB_LD_BASE = 6`..9 是 4 路 load 写回（含 SC），`WB_FP_BASE = 10`..12 是浮点口 16..18。STA / STD / BR 口不写寄存器，没有通道。整数寄存器堆 13 个写口；浮点寄存器堆 6 个（见 5.1） |
-| 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 19`：与 19 个物理发射口一一对应 |
-| 整数读口 | 仅按发射口实际需要生成 **27 个**（ALU 6×2 + 物理 AGU 5×1 + STD 3×2 + BR 2×2；5 个 AGU 口直接各有 1 个 `src1` 读口，无需 STA 借用逻辑；FP 口 16..18 不读整数） |
-| 浮点读口 | `NRD = 3 * FP_LANES + LSU_SDU_COUNT = 12`：3 个浮点口（`ISSUE_WIDTH - IQ_FP_PORT_BASE`）各 3 个源，3 个 store-data 口各 1 个数据源（fsw / fsd） |
-| 旁路源 | **唤醒驱动二维 Mask + 写回级混合架构**：整数 EXU 级直接复用 `exe2prf[WB_ALU_BASE + 0..5]`（6 条 ALU/MUL/CSR/WB 通道），由 ISU 随发射送来的 6 位独热码 `src{1,2}_byp`（经 `iss_rr_reg` 锁存一拍）直驱 6:1 MUX（**0 个 EXU 级 tag 比较器**）；浮点 EXU 级仅需 1 路迭代 FDIV（`exe2prf[WB_FP_BASE + 2]`，流水化 FMA/FMISC/I2F 唤醒时已完成、消费者发射时已在 `wb_fres_q`）；WB 级保留寄存 tag 比较；`lsu_byp` 4 路常开并入 |
-| FTQ pc 口 | `FTQ_PRF_PC_PORT_NUM = 4`：前 `FTQ_PRF_PC_PORT_NUM - BRU_NUM = 2` 个给有 `src1_is_pc` 能力的 ALU 口 0、2（`PC_ALU_NUM = 2`），后 2 个给分支口 14、15（`prf.sv` 的 `NPC_ALU`） |
+| 写回通道数 | `WB_LANES = 13`（`ttg_cfg_pkg`，由模型 `config.h` 的 `WB_*` 生成）：通道 `WB_ALU_BASE = 0`..5 是 ALU 口 0..5，`WB_LD_BASE = 6`..9 是 4 路 load 写回（含 SC），`WB_FP_BASE = 10`..12 是浮点口 15..17。STA / STD / BR 口不写寄存器，没有通道。由于仅末浮点口 17 允许 FP→INT 写回（通道 `12 = WB_LANES - 1`），整数寄存器堆写口 `INT_WL = WB_FP_BASE + 1 = 11`（通道 0..9 + 通道 12）；浮点寄存器堆 6 个写口（见 5.1） |
+| 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 18`：与 18 个物理发射口一一对应 |
+| 整数读口 | 仅按发射口实际需要生成 **24 个**（ALU 6×2 + 物理 AGU 5×1 + STD0 1×2 + STD1 1×1（AMO 绑定 STD0，STD1 无 `src1` 读口） + BR 2×2；5 个 AGU 口直接各有 1 个 `src1` 读口；FP 口 15..17 不读整数） |
+| 浮点读口 | `NRD = 3 * FP_LANES + LSU_SDU_COUNT = 11`：3 个浮点口（`ISSUE_WIDTH - IQ_FP_PORT_BASE`）各 3 个源，2 个 store-data 口各 1 个数据源（fsw / fsd） |
+| 旁路源 | **唤醒驱动二维 Mask + 写回级混合架构**：整数 EXU 级直接复用 `exe2prf[WB_ALU_BASE + 0..5]`（6 条 ALU/MUL/CSR/WB 通道），由 ISU 随发射送来的 6 位独热码 `src{1,2}_byp`（经 `iss_rr_reg` 锁存一拍）直驱 6:1 MUX（**0 个 EXU 级 tag 比较器**）；浮点 EXU 级仅需 1 路迭代 FDIV（`exe2prf[WB_FP_BASE + 2]`，流水化 FMA/FMISC/I2F 唤醒时已完成、消费者发射时已在 `wb_fres_q`）；WB 级整数侧仅比 `INT_WL = 11` 路 `int_wb_*`（去掉 FP0/FP1）；`lsu_byp` 4 路常开并入 |
+| FTQ pc 口 | `FTQ_PRF_PC_PORT_NUM = 4`：前 `FTQ_PRF_PC_PORT_NUM - BRU_NUM = 2` 个给有 `src1_is_pc` 能力的 ALU 口 0、2（`PC_ALU_NUM = 2`），后 2 个给分支口 13、14（`prf.sv` 的 `NPC_ALU`） |
 | 唤醒槽 | `LSU_LOAD_WB_WIDTH = 4` |
 | 物理 AGU 口 | `IQ_AGU_PORT_BASE = 6` 起共 `LSU_AGU_COUNT = 5` 个物理口（口 6..10）；无独立 load/STA 共享借用表 |
-| 口号 | 与 isu.md 一致（0..5 整数、6..10 AGU、11..13 STD、14..15 BR、16..18 FP） |
+| 口号 | 与 isu.md 一致（0..5 整数、6..10 AGU、11..12 STD、13..14 BR、15..17 FP） |
 
 `ttg_cfg_pkg.sv` 已由 `make cfg` 同步生成。
 
@@ -50,7 +50,7 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 | 入 | `lsu_byp_valid / dest_preg / result / is_w [LSU_LOAD_WB_WIDTH]` | LSU 的 load 写回请求作旁路源（`back_top.sv` 里由 `lsu2exe_wb_req_*` 生成），总是开（无开关） |
 | 入 | `ftq_prf_pc_resp_{pc, pred_taken, is_rvc, next_pc} [FTQ_PRF_PC_PORT_NUM]` | FTQ 的回答 |
 | 入 | `dec_bcast_{mispred, redirect_rob_idx, redirect_rob_flag}`、`rob_bcast_flush` | 误预测（按 ROB 号杀掉更年轻的写回）、全局 flush（经 `rob_flush_q` 晚一拍，docs/FLUSH_REG.md） |
-| 出 | `prf2exe_valid`、`prf2exe_uop`（`xc_inst_t`）`[ISSUE_WIDTH]` | 发射结果透传，加上读出的 `src1_rdata`、`src2_rdata`、`fsrc1..3`，以及口 0、2、14、15 的 `pc`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc`（其他口为 0） |
+| 出 | `prf2exe_valid`、`prf2exe_uop`（`xc_inst_t`）`[ISSUE_WIDTH]` | 发射结果透传，加上读出的 `src1_rdata`、`src2_rdata`、`fsrc1..3`，以及口 0、2、13、14 的 `pc`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc`（其他口为 0） |
 | 出 | `prf2exe_csr_idx` | 口 0 的 `csr_idx` |
 | 出 | `ftq_prf_pc_req_{ftq_idx, ftq_offset} [FTQ_PRF_PC_PORT_NUM]` | 向 FTQ 要 pc（没有 valid：FTQ 每拍都读，口只在需要 pc 时用回答） |
 | 出 | `prf_awake_wake_valid / _preg [LSU_LOAD_WB_WIDTH]` | load 晚唤醒 |
@@ -58,22 +58,22 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 ## 4. 结构
 
 ```
- exe2prf ─► prf_wb_pipe（13 通道写回级）┬─► prf_write_arb ─► prf_regfile（256 × 64，整数）
- dec_bcast / flush ─┘                         ├─► prf_fp（浮点：写回暂存、96 × 64、12 个读口含旁路）
-                                              ├─► 各读口的旁路比较
-                                              └─► prf_awake ─► prf_awake_wake_*
- iss2prf 的 src_preg ─► prf_regfile 读口（27 个）─► prf_bypass × 27 ─► src1_rdata / src2_rdata
+ exe2prf ─► prf_wb_pipe（13 通道写回级）─► int_wb_*（INT_WL = 11 路）─► prf_write_arb ─► prf_regfile（256 × 64，整数）
+ dec_bcast / flush ─┘                 ├─► prf_fp（浮点：写回暂存、96 × 64、11 个读口含旁路）
+                                      ├─► 各整数读口的写回级旁路比较（11 路）
+                                      └─► prf_awake ─► prf_awake_wake_*
+ iss2prf 的 src_preg ─► prf_regfile 读口（24 个）─► prf_bypass × 24 ─► src1_rdata / src2_rdata
  exe2prf ALU 通道（src*_byp 独热）、lsu_byp ──────────► （旁路源）
  iss2prf ─► ftq_prf_pc_req（ftq_idx / ftq_offset）；ftq_prf_pc_resp 按口直连回发射口
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `prf.sv` | 379 | 顶层：端口适配、按口需求生成 27 个整数读口及其旁路实例、浮点读口编号、浮点写回暂存与压缩（EXP-046）、pc 口接线 |
+| `prf.sv` | 400 | 顶层：端口适配、按口需求生成 24 个整数读口及其旁路实例、筛选 `INT_WL = 11` 路写回整数侧、浮点读口编号、浮点写回暂存与压缩（EXP-046）、pc 口接线 |
 | `prf_wb_pipe.sv` | 61 | `WB_LANES = 13` 通道写回级寄存器 |
-| `prf_write_arb.sv` | 29 | 每个整数寄存器的写使能和写数据 |
-| `prf_regfile.sv` | 38 | 整数寄存器堆存储和异步读口 |
-| `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 13 路和 LSU 4 路按编号比较 |
+| `prf_write_arb.sv` | 29 | 每个整数寄存器的写使能和写数据（按 `LANES = INT_WL = 11` 例化） |
+| `prf_regfile.sv` | 38 | 整数寄存器堆存储和异步读口（`NRD = 24`） |
+| `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较 |
 | `prf_fp.sv` | 75 | 浮点寄存器堆：写口（调用方给的写回级通道）、读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
 | `prf_awake.sv` | 44 | load 唤醒 |
 
@@ -83,7 +83,7 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 
 ### 5.1 写回级和寄存器堆
 
-`prf_wb_pipe`：`wb_wen_d = !flush && 写回有效 && 有目的寄存器 && !被本拍误预测杀（dec_bcast_mispred 且本条比 redirect_rob_idx/flag 更年轻）`；载荷（`dest_preg`、`result`、`is_load`、`rob_idx/flag`）每拍无条件采样 `exe2prf`。`prf_write_arb` 对每个整数寄存器：命中它的写口（`wb_wen_q && wb_dest_preg_q == p`）做 AND-OR，`写使能 = |命中`，不排优先级，因为一个物理寄存器同时只有一个生产者在飞；浮点编号（≥ `FP_TAG_BASE = 256`）不命中任何整数寄存器，写 `p0` 无害（读 `p0` 恒为 0）。`prf_fp` 对浮点寄存器做同样的事，但只有 `FPL = LSU_LOAD_WB_WIDTH + FP_WB_PORTS = 6` 条写通道（EXP-046）：4 条 load 写回通道，加上把浮点单元 / I2F 的写回（`isu_pkg::MASK_FPD` 的 5 个口：2、3、16、17、18）压缩成的 `FP_WB_PORTS = 2` 条。发射级的 `isu_fp_gate` 保证这 5 个口每拍最多 2 个写浮点寄存器，所以写回级按口序取前两个（`ttg_first_set` 两级）就是全部；仿真里有检查（`[FPWB]`，超过就打印）。浮点结果只为这 9 条通道（load 4 条、ALU 通道 2、3、浮点通道 10..12）在 `prf.sv` 里暂存一拍（EXP-046 前所有口都暂存在 `prf_fp` 里）。写回级的 load 唤醒（`prf_awake`）按通道序取 load，与原来按口序同序。
+`prf_wb_pipe`：`wb_wen_d = !flush && 写回有效 && 有目的寄存器 && !被本拍误预测杀（dec_bcast_mispred 且本条比 redirect_rob_idx/flag 更年轻）`；载荷（`dest_preg`、`result`、`is_load`、`rob_idx/flag`）每拍无条件采样 `exe2prf`。`prf_write_arb` 对每个整数寄存器：命中它的写口（`wb_wen_q && wb_dest_preg_q == p`）做 AND-OR，`写使能 = |命中`，不排优先级，因为一个物理寄存器同时只有一个生产者在飞；浮点编号（≥ `FP_TAG_BASE = 256`）不命中任何整数寄存器，写 `p0` 无害（读 `p0` 恒为 0）。`prf_fp` 对浮点寄存器做同样的事，但只有 `FPL = LSU_LOAD_WB_WIDTH + FP_WB_PORTS = 6` 条写通道（EXP-046）：4 条 load 写回通道，加上把浮点单元 / I2F 的写回（`isu_pkg::MASK_FPD` 的 5 个口：2、3、15、16、17）压缩成的 `FP_WB_PORTS = 2` 条。发射级的 `isu_fp_gate` 保证这 5 个口每拍最多 2 个写浮点寄存器，所以写回级按口序取前两个（`ttg_first_set` 两级）就是全部；仿真里有检查（`[FPWB]`，超过就打印）。浮点结果只为这 9 条通道（load 4 条、ALU 通道 2、3、浮点通道 10..12）在 `prf.sv` 里暂存一拍（EXP-046 前所有口都暂存在 `prf_fp` 里）。写回级的 load 唤醒（`prf_awake`）按通道序取 load，与原来按口序同序。
 
 ### 5.2 读操作数
 
@@ -91,7 +91,7 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 2. `prf_bypass`：`!src_en` 或 `src_preg == 0` 读 0；否则如果写回级某条通道（`wb_wen_q && wb_dest_preg_q == src_preg`）或 LSU 写回请求的目的寄存器等于 `src_preg`，取它的值；`src*_byp` 独热位为 1 时直接取对应 ALU 通道（`exe2prf[WB_ALU_BASE + k]`）的结果，不做编号比较。优先顺序：EXU 独热 > LSU > 写回级 > 寄存器堆（`prf_bypass.sv` 末段）。一个寄存器只有一个生产者在飞，所以最多一个命中，不排优先级。
 3. 5 个物理 AGU 口（6..10）各有自己的 `src1` 读口，没有借用（EXP-072 删除了原来共用口的读口借用）。
 4. 浮点：浮点口的三个源和 store-data 口的数据源读 `prf_fp`（旁路规则同上，旁路源多了 `lsu_byp` 的 `fp_load_data`，即 `flw` 的 NaN-boxing）；store-data 口的 `src2_rdata` 在 `src2_fp` 为 1 时换成浮点读出值的低 `XLEN` 位。
-5. FTQ pc：口 0、2 和分支口 14、15 每拍把自己的 `ftq_idx / ftq_offset` 送 FTQ（不带 valid）；FTQ 的回答按口号直连回对应发射口，其他口的 pc 字段接 0。
+5. FTQ pc：口 0、2 和分支口 13、14 每拍把自己的 `ftq_idx / ftq_offset` 送 FTQ（不带 valid）；FTQ 的回答按口号直连回对应发射口，其他口的 pc 字段接 0。
 
 ### 5.3 唤醒
 
@@ -103,8 +103,8 @@ depth: 25 层 / 639,644 单元（EXP-060 开启 `HAS_LSU_BYP` 4 路整数 `lsu_b
 
 | 路径 | 内容 |
 | --- | --- |
-| ISU 发射 → 读 → 槽 | ISU 授予 → 被选中 uop 的 `src_preg`（`iss2prf`）→ 整数寄存器堆按编号读（256 选 1）并行 `prf_bypass` 里的 17 个编号比较（写回级 `WB_LANES = 13` 路 + LSU 4 路）和 6 路 EXU 级独热直选 → 独热选择 → `prf2exe_*_rdata` → `exu_ctrl` 槽的寄存器；这条路径把 ISU 的"选择 → 授予"接在后面，是整核最长环路的一部分 |
-| 写回级 → 写回 / 唤醒 | 每个整数寄存器（256 个）对 13 个写口、每个浮点寄存器（96 个）对 6 个写口（EXP-046 前都是 21 个）比较 `wb_dest_preg_q` 生成写使能；唤醒槽的前缀计数 |
+| ISU 发射 → 读 → 槽 | ISU 授予 → 被选中 uop 的 `src_preg`（`iss2prf`）→ 整数寄存器堆按编号读（256 选 1）并行 `prf_bypass` 里的 15 个编号比较（写回级 `INT_WL = 11` 路 + LSU 4 路）和 6 路 EXU 级独热直选 → 独热选择 → `prf2exe_*_rdata` → `exu_ctrl` 槽的寄存器 |
+| 写回级 → 写回 / 唤醒 | 每个整数寄存器（256 个）对 `INT_WL = 11` 个写口、每个浮点寄存器（96 个）对 6 个写口（EXP-046 前都是 21 个）比较 `wb_dest_preg_q` 生成写使能；唤醒槽的前缀计数 |
 | FTQ pc | `iss2prf` 的 `ftq_idx / ftq_offset` → FTQ（模块外）→ 回答 → 发射口 pc；FTQ 的回答直接穿过 PRF |
 
 本分支和深度有关的改动：`41e5893` 让共用 AGU 的 STA 口借用 load 口的 `src1` 读口（读口个数减少，读口输入多一个二选一）；全局 flush 晚一拍（`803692f`）使 `rob_bcast_flush` 来自寄存器。
@@ -132,7 +132,8 @@ RTL 与模型保持一致的细节：
 
 ## 8. 验证
 
-- **最新整核门禁（2026-11-28，`rtl/exu-clean`，EXP-072）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗对齐。
+- **最新整核门禁（2026-12-02，`EXP-079 main`，`3b54312`+`c5f9d48` 底座）**：全仓 `lint`（41 目录）+ `lint_chip` + `lint_soc` 0 告警/错误；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` **78/78 PASS**（相对 `trace-model 2197f4f` 0 周期偏差）；`soc_gate`（w64+w128）**11/11 PASS**；`eda` Linux 26 窗对齐 **26/26 PASS**（共 `132,600,077` 条指令，0 FM 不一致，PT/UP 指纹全等）；SMIC 12nm Tier 1（`eda-07`，`0.50ns`，`PT_LINK_STATUS=1`）：`prf` 面积 `291,646.71 → 261,266.55`（**−10.42%**）、`Leaf 1,227,216 → 1,095,310`、`Seq 24,196 → 24,068`、20 层、WNS `−0.25 → −0.24 ns`、TNS `−4,776.04 → −4,310.91`；`back_top (bb)` 总面积 `1,170,077.84 → 1,138,019.41`（**−2.74%**）。
+- **EXP-072 整核门禁（2026-11-28，`rtl/exu-clean`）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗对齐。
 - **EXP-046（`exp/wb-presel`，浮点写通道压缩）**：`fm_gate` 67/67 逐条对函数模型无不一致，周期对模型 `CFG_WB_PRESEL=1` 67/67 相等（参考周期要用 `LSU_PIPE_NOWD=1` 生成：模型的 LDQ / STQ 看门狗 RTL 没有，不关它 crc32、memory-stress-small 会差几十拍；早先记录的"crc32 是 main 原有的差异"就是没关看门狗造成的误判）；`prf.sv` 里的仿真检查 `[FPWB]`（写回级浮点单元 / I2F 写浮点寄存器超过 `FP_WB_PORTS`）在 67 个程序里一次都没出现。综合（单模块，`synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`）：main 1,077,848 单元、36 层 → 867,357 单元、36 层（触发器 3570 → 2546）；其中暂存只留 9 个口的部分在整芯片展平时本来也会被常量传播去掉，真正的节省是浮点单元 5 条写通道压成 2 条（96 个浮点寄存器各少 3 个写口比较和数据选择，12 个浮点读口的写回级旁路各少 3 路）。
 
 - **门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`。寄存器值（含旁路和写回级）靠这个逐条提交检查：错值会在下一个提交里被发现。浮点寄存器堆由 `fd-*` 程序和 `tests/fp_chain` 覆盖。
@@ -145,6 +146,7 @@ RTL 与模型保持一致的细节：
 
 ## 10. 变更记录
 
+- 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2`（`ISSUE_WIDTH 19→18`、`WB_LANES 14→13`），`AMO` 绑至 `STD0` 使 `STD1` 取消整数 `src1` 读口，FP→INT 仅限末口 17 使整数寄存器堆写口及 WB 级整数旁路裁至 `INT_WL = WB_FP_BASE + 1 = 11`（`13W→11W`）；整数读口 `27R→24R`、浮点读口 `12R→11R`。SMIC 12nm Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`prf` 总面积 `291,646.71 → 261,266.55`（**−10.42%**），WNS `−0.25 → −0.24 ns`，TNS `−4,776.04 → −4,310.91`，`20` 层；`back_top (bb)` 总面积 **−2.74%**。
 - 2026-11-29 清理 E：改名 `ftq_prf_pc_req_req_*` / `_resp_resp_*` → `ftq_prf_pc_req_*` / `_resp_*`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`prf.sv` 删参数 `UOP_TYPE_WIDTH` 与本地 `UOP_LOAD`，改用 `dis_pkg::UOP_LOAD`（数值 3 不变；`back_top` 从未覆盖该参数）；`prf_awake` / `prf_wb_pipe` 删本地 `rob_younger`，改用同体的 `ttg_util_pkg::ttg_rob_younger`（周期不变）。
 - 2026-11-28 清理：删 `FP_EN`（`prf.sv` 的 `g_fp` 生成块展开、`g_no_fp` 删除；`FW = FLEN`）、`HAS_LSU_BYP`（`prf_bypass` 参数及 `g_no_lsu_byp`，旁路写死开）、`FP_WB_PORTS == 0` 分支；删输出 `ftq_prf_pc_req_req_valid`（FTQ 不读，其响应 valid 也已删）及 `prf_pc_port` 实例，`prf_pc_port.sv` 成死文件；删不抑制任何告警的 lint 豁免（`prf.sv` 3 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。
