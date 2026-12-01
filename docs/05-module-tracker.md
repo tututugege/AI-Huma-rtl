@@ -11,12 +11,12 @@
 | [csr](modules/csr.md) | 10/736 | 29 层 |
 | [dispatch](modules/dispatch.md) | 12/1274 | SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF |
 | [exu_ctrl](modules/exu_ctrl.md) | 12/1314 | 17 层 |
-| [exu_fu](modules/exu_fu.md) | 25/3277 | 98 层 |
+| [exu_fu](modules/exu_fu.md) | 25/3285 | 72 层 |
 | [ftq_ibuf](modules/ftq_ibuf.md) | 8/1048 | TSMC 28nm DC |
 | [idu](modules/idu.md) | 4/518 | **19 层 / 6,595 cells** |
-| [isu](modules/isu.md) | 14/2803 | **61 层 / 1,033,276 cells** |
+| [isu](modules/isu.md) | 14/2808 | 32 层 |
 | [lsu](modules/lsu.md) | 29/5199 | SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`lsu` WNS `−1.36 ns` |
-| [prf](modules/prf.md) | 7/683 | 25 层 |
+| [prf](modules/prf.md) | 7/704 | 20 层 |
 | [ren](modules/ren.md) | 19/2150 | 91 层 |
 | [rob](modules/rob.md) | 6/1003 | 65 层 |
 | [tlb_mmu](modules/tlb_mmu.md) | 7/842 | TSMC 28nm HPC+ DC `tlb_mmu_bb` WNS `−0.03 ns` |
@@ -64,4 +64,4 @@
 | [soc_axi](modules/soc_axi.md) | 12/2879 | 75 层 |
 | [soc_periph](modules/soc_periph.md) | 8/1367 | bootrom 27 / sram 23 / clint 26 / plic 72 / uart 20 / sysctrl 11 层 |
 
-合计（各文档的目录有重叠时会重复计数）：304 个文件，50811 行。
+合计（各文档的目录有重叠时会重复计数）：304 个文件，50845 行。

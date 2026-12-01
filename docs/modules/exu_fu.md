@@ -3,8 +3,8 @@ module: exu_fu
 area: backend
 rtl: rtl/backend/exu_fu
 model: trace-model back-end/Exu/include/Fu.h（`FuUnit`、`FuMode`、`fu_pipe_latency`、`fu::iter_latency`、`fu::compute`）和 back-end/Exu/Exu.cpp（`Exu::exec` 里按模式处理 FU 的部分）；没有独立的调度单元，属于 `back.exu`
-status: 整核周期与模型逐个相等（fm_gate 77/77，参考 scripts/ref_cycles.txt；沿用 isu.md 记录的验收结果，本文作者没有重跑）
-depth: 98 层（exu（含 exu_ctrl、优化后乘除法与全部自研可综合 RV64FD FPU），单模块综合，2026-11-23，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 6 节）
+status: 整核周期与模型逐个相等（`EXP-079 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 11/11 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
+depth: 72 层 / 335,167 cells / Seq 7,421（SMIC 12nm Tier 1 `exu`, `mode=none`, `clk=0.50ns`, `PT_LINK_STATUS=1`）：总面积 **81,721.51**（较 `3b54312` 基线 `82,959.76` 降 **−1.49%**），WNS `−1.57 ns` / TNS `−4,434.97`（基线 `−1.70 ns` / `−4,558.98`）；另保留早先 Yosys 深度代理 98 层（含自研可综合 RV64FD FPU）记录
 ---
 
 # exu_fu 设计文档
@@ -31,18 +31,18 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 
 ## 2. 配置（`ttg_cfg_pkg` / `exu_fu_pkg` / `exu_ctrl_pkg`，现行默认）
 
-`back_top/exu.sv` 实例化的 FU 共 27 个（加上没有硬件的 CSR 单元，对应 `exu_ctrl` 的 28 个 FU 实例）：
+`back_top/exu.sv` 实例化的 FU 共 26 个（加上没有硬件的 CSR 单元，对应 `exu_ctrl` 的 27 个 FU 实例，`TOTAL_FU_COUNT = 27`）：
 
 | FU | 实例数（常量） | `exu.sv` 里的实例 → 叶子 | 模式和延迟 | 所在口 |
 | --- | --- | --- | --- | --- |
 | ALU | 6（`ALU_NUM`） | `g_alu[i].u_alu` → `alu` | 单周期 | 0..5 |
-| BRU | 2（`BRU_NUM`） | `g_bru[i].u_bru` → `bru` | 单周期 | 14、15 |
+| BRU | 2（`BRU_NUM`） | `g_bru[i].u_bru` → `bru` | 单周期 | 13、14 |
 | AGU | 5（`LSU_AGU_COUNT`；2 仅 load、2 共享、1 仅 STA） | `g_agu[i].u_agu` → `agu` | 单周期 | 6..10 |
-| SDU | 3（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu` | 单周期 | 11..13 |
+| SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu #(.HAS_AMO(i==0))` | 单周期 | 11（`HAS_AMO=1`）、12（`HAS_AMO=0` 纯直通） |
 | MUL | 2（`exu_fu_pkg::MUL_NUM`） | `g_mul[i].u_mul` → `mul_unit`（`mul_core` + `mul_pipe`） | 流水线，3 拍 | 0、2 |
 | DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 2..17 拍（Radix-16 Early-out） | 1 |
-| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，3、2、2 拍 | 16、17；16、17、18；2、3 |
-| FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 18 |
+| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，4、2、2 拍 | 15、16；15、16、17；2、3 |
+| FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 17 |
 
 5 个 AGU 即 5 个物理 AGU（统一覆盖 load 6..7、共享 8..9、STA 10）；`MUL_NUM = 2`、`DIV_NUM = 1` 是 `exu_fu_pkg` 常量，`exu_ctrl_pkg::N_MC = 3`、`N_FPU = 8`；`ttg_cfg_pkg.sv` 由 `make cfg` 同步生成。
 
@@ -80,7 +80,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | `alu_shift.sv`、`alu_clmul.sv`、`alu_bitcnt.sv` | — | 漏斗移位器、无进位乘法、clz / ctz / cpop / sext / rev8 / orc.b |
 | `bru.sv` | — | 分支：条件、目标、误预测判定 |
 | `agu.sv` | — | 地址加法（5 个实例） |
-| `sdu.sv` | — | 存储数据 / AMO |
+| `sdu.sv` | — | 存储数据 / AMO（参数 `HAS_AMO`：`STD0` 含 AMO ALU，`STD1` 纯直通） |
 | `mul_unit.sv` | — | 乘法 FU：乘法器 + 移位寄存器 |
 | `mul_core.sv` | — | 乘法器，跨 3 拍 |
 | `mul_pipe.sv` | — | 固定延迟无反压的 `STAGES = DEPTH - 1` 拍移位寄存器（MUL 和浮点流水 FU 共用） |
@@ -159,7 +159,8 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 8. 验证
 
-- **最新整核门禁（2026-11-28，`rtl/exu-clean`，EXP-072）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗对齐。
+- **最新整核门禁（2026-12-02，`EXP-079 main`，`3b54312`+`c5f9d48` 底座）**：全仓 `lint`（41 目录）+ `lint_chip` + `lint_soc` 0 告警/错误；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` **78/78 PASS**（相对 `trace-model 2197f4f` 0 周期偏差）；`soc_gate`（w64+w128）**11/11 PASS**；`eda` Linux 26 窗对齐 **26/26 PASS**（共 `132,600,077` 条指令，0 FM 不一致，PT/UP 指纹全等）；SMIC 12nm Tier 1（`eda-07`，`exu`，`0.50ns`，`PT_LINK_STATUS=1`）：总面积 `82,959.76 → 81,721.51`（**−1.49%**）、`Leaf 341,003 → 335,167`、`Seq 7,652 → 7,421`、72 层、WNS `−1.70 → −1.57 ns`、TNS `−4,558.98 → −4,434.97`；`back_top (bb)` 总面积 `1,170,077.84 → 1,138,019.41`（**−2.74%**）。
+- **EXP-072 整核门禁（2026-11-28，`rtl/exu-clean`）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗对齐。
 - **门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`。名字对得上 FU 的程序：`bitmanip-boundary`、`bit`、`shift`（ALU 位操作）、`mul-longlong`、`div`、`atomic-boundary`（SDU 的 AMO）、`csr-alias-boundary`、`fd-basic`、`fd-fcvt`、`fd-fdiv`、`fd-fsqrt`、`fd-matmul`（浮点 FU）；没有逐个核对每个程序实际覆盖了哪些操作。
 - **乘法器**：`scripts/mul_check.sh`（`tb/mul/mul_check_top.sv`、`tb/mul/mul_check.cpp`）：随机和角点操作数，对比 `STRUCT = 1`（Wallace 树）、`STRUCT = 0`（`a * b`）和 C++ 参考，逐拍比较（t 拍操作数对应 t+2 拍结果）；提交 `48d547e` 记录 400 万个乘积相等。
 - **浮点**：`tests/fp_dpi`（DPI 运算对函数模型的差分测试）、`tests/fp_chain`（`rv64imafd` 小程序在 RTL 上逐提交检查）。
@@ -171,6 +172,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `ALU_NUM`、`BRU_NUM`、`LSU_AGU_COUNT`、`LSU_SDU_COUNT`、`MUL_MAX_LATENCY`、`DIV_MAX_LATENCY`、`FP_FMA_LAT`、`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_S_LAT`、`FP_FSQRT_S_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`、`FPRF_NUM`（`ttg_cfg_pkg`）；`MUL_NUM`、`DIV_NUM`（`exu_fu_pkg`）；`mul_core` 的 `STRUCT`（由 `SYNTHESIS` 决定，`mul_pipe` 的 `DEPTH`、`UOP_T`、`div_core` 的 `LAT` 是实例化参数）；`SYNTHESIS`（`fp_core` 和 `mul_core` 的两套实现）。
 
 ## 10. 变更记录
+- 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 减为 2 口且 `AMO` 绑定至 `STD0`；`sdu.sv` 新增参数 `HAS_AMO`（默认 1），`exu.sv` 按 `sdu #(.HAS_AMO(i == 0))` 例化使 `STD1`（口 12）变为纯 `src2` 直通。SMIC 12nm Tier 1（`exu`，`0.50ns`，`PT_LINK_STATUS=1`）：总面积 `82,959.76 → 81,721.51`（**−1.49%**），WNS `−1.70 → −1.57 ns`，TNS `−4,558.98 → −4,434.97`。
 - 2026-11-29 清理：5 个 FP 核（`fp_div_core`、`fp_fcvt_core`、`fp_fma_core`、`fp_i2f_core`、`fp_misc_core`）原有的 Verilator 告警清零：块内临时变量只在赋值的分支里读，Verilator 按整个 `always_comb` 报 LATCH（不会综合出锁存器），这几个块加窄范围 `lint_off LATCH` 并注明原因；规格化 / 移位结果有意丢掉的位加窄范围 UNUSEDSIGNAL 豁免；删 `fp_misc_core` 算了没人读的 `b_sub`、`b_inf`（周期不变）。
 
 - 2026-11-29 清理 D：去重——FU bank 包装层（`alu_bank` / `bru_bank` / `agu_bank` / `sdu_bank` / `mul_bank` / `div_bank`，各只有一个 generate 循环）不再使用，`exu.sv` 直接在 `g_alu` / `g_bru` / `g_agu` / `g_sdu` / `g_mul` / `g_div` 循环里实例化叶子（纯连线，同一组信号，层次名从 `u_exu.u_alu.g_alu[i].u_alu` 变为 `u_exu.g_alu[i].u_alu`，tb / sva / 脚本无引用）；`exu_fu_pkg` 删 uop 类型副本 `OP_W` / `UOP_JUMP/ADD/BR/WFI`（`alu` / `alu_decode` / `bru` 改用 `dis_pkg::UOP_TYPE_W` / `dis_pkg::UOP_*`，数值相同）与 `fu_rob_younger`（`exu_iter_ctl` / `mul_pipe` 改用同体的 `ttg_util_pkg::ttg_rob_younger`）（周期不变）。
