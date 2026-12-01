@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# soc_gate.sh [--linux] [--skip-w128] [--reuse-build] [outdir]
+# soc_gate.sh [--linux] [--skip-w128] [--skip-lint] [--reuse-build] [outdir]
 # One-command regression gate for the real tapeout-oriented SoC (chip_top + Real Full-AXI4 + Peripherals):
 #   1. Whole-SoC Verilator -Wall lint (scripts/lint_soc.sh)
 #   2. Standalone AXI4 fabric unit & random stress test with --assert (tb/axi_unit/build.sh)
@@ -19,17 +19,20 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 RUN_LINUX=0
 SKIP_W128=0
+SKIP_LINT=0
 REUSE_BUILD=0
 OUT=""
 for a in "$@"; do
   case "$a" in
     --linux)       RUN_LINUX=1 ;;
     --skip-w128)   SKIP_W128=1 ;;
+    --skip-lint)   SKIP_LINT=1 ;;
     --reuse-build) REUSE_BUILD=1 ;;
     *)             OUT="$a" ;;
   esac
 done
 OUT=${OUT:-$ROOT/build/soc_gate}
+mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 
 # Delete stale outputs before running; decide pass/fail strictly by exit code.
 rm -rf "$OUT/logs" "$OUT/summary.txt"
@@ -50,10 +53,14 @@ record() {
   fi
 }
 
-echo "=== [1/6] Whole-SoC Verilator -Wall lint (lint_soc.sh) ==="
-bash "$ROOT/scripts/lint_soc.sh" "$OUT/logs/lint_soc.log" > "$OUT/logs/lint_soc_step.log" 2>&1
-rc=$?; cat "$OUT/logs/lint_soc_step.log"
-record "lint_soc" "$rc" "$OUT/logs/lint_soc_step.log"
+if [ "$SKIP_LINT" = 1 ]; then
+  echo "=== [1/6] Skipping lint_soc (--skip-lint) ==="
+else
+  echo "=== [1/6] Whole-SoC Verilator -Wall lint (lint_soc.sh) ==="
+  bash "$ROOT/scripts/lint_soc.sh" "$OUT/logs/lint_soc.log" > "$OUT/logs/lint_soc_step.log" 2>&1
+  rc=$?; cat "$OUT/logs/lint_soc_step.log"
+  record "lint_soc" "$rc" "$OUT/logs/lint_soc_step.log"
+fi
 
 echo "=== [2/6] Standalone AXI4 unit + random stress test (tb/axi_unit) ==="
 AXI_OUT="$OUT/axi_unit" bash "$ROOT/tb/axi_unit/build.sh" > "$OUT/logs/axi_unit.log" 2>&1

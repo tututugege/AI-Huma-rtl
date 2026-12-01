@@ -2,7 +2,7 @@
 # Lint RTL: project style rules (svlint) + Verilator -Wall (all warnings fatal).
 #   usage: lint.sh [rtl-dir...]     default: every module directory under rtl/ (e.g. rtl/backend/prf) and rtl/common,
 #                                   plus scripts/lint_chip.sh (top soc_top) and scripts/lint_soc.sh (top chip_top)
-#   env  LINT_ROOT  lint another checkout (coordinator review);  LINT_JOBS  parallel directories (default 4)
+#   env  LINT_ROOT  lint another checkout (coordinator review);  LINT_JOBS  parallel directories (default: min(nproc/2, 16), min 4)
 # Directories run in parallel (one job per directory, output printed in directory order). A module directory is compiled
 # once with its own files, the common primitives and only the packages those files need (scripts/list_sv_files.py --pkgs).
 # Assembly directories (back_top, core_top, soc_top, mem_top, chip_top, axi_subsys) only get svlint here: their Verilator
@@ -39,7 +39,9 @@ vlint() {   # vlint <top> <files...>   (NOPRIMS=1: without the rtl/common primit
 
 if [ -z "${ONE:-}" ]; then
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/lint.XXXXXX")
-  JOBS=${LINT_JOBS:-4}
+  NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+  DJOBS=$(( NCPU / 2 )); [ "$DJOBS" -lt 4 ] && DJOBS=4; [ "$DJOBS" -gt 16 ] && DJOBS=16
+  JOBS=${LINT_JOBS:-$DJOBS}
   # whole-design lints (only for a full run) start first: they are the longest jobs
   WHOLE=(); [ $# -gt 0 ] || WHOLE=(lint_chip lint_soc)
   { for w in ${WHOLE[@]+"${WHOLE[@]}"}; do echo "@$w"; done; printf '%s\n' "${DIRS[@]}"; } | awk '{print NR" "$0}' |
