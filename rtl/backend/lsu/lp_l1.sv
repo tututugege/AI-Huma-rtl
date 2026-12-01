@@ -13,7 +13,8 @@ module lp_l1
   input  lp_agu_ld_t          ag [NLD],
   input  logic [NLD-1:0]      ag_acc,
   input  logic [EPW-1:0]      ag_epoch [NLD],
-  input  logic [NLD-1:0]      ag_wait_b,
+  input  logic [NLD-1:0]      ag_ss_v,
+  input  logic [SSIDW-1:0]    ag_ssid [NLD],
   input  logic [7:0]          ag_pc8 [NLD],
   input  lp_agu_st_t          sa [NST],
   input  logic [NST-1:0]      sa_acc,
@@ -201,7 +202,8 @@ module lp_l1
           l1[k].lrsc = ag[i].lr;
           l1[k].epoch = ag_epoch[i];
           l1[k].second = 1'b0;
-          l1[k].wait_b = ag_wait_b[i];
+          l1[k].ss_v = ag_ss_v[i];
+          l1[k].ssid = ag_ssid[i];
           l1[k].dest = ag[i].dest;
           l1[k].rob_idx = ag[i].rob_idx;
           l1[k].rob_flag = ag[i].rob_flag;
@@ -226,7 +228,8 @@ module lp_l1
           l1[k].lrsc = rp_f[r].lrsc;
           l1[k].epoch = rp_f[r].epoch;
           l1[k].second = rp_f[r].second;
-          l1[k].wait_b = rp_f[r].wait_b;
+          l1[k].ss_v = rp_f[r].ss_v;
+          l1[k].ssid = rp_f[r].ssid;
           l1[k].dest = rp_f[r].dest_preg;
           l1[k].rob_idx = rp_f[r].rob_idx;
           l1[k].rob_flag = rp_f[r].rob_flag;

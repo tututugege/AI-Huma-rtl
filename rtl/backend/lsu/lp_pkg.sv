@@ -9,7 +9,9 @@ package lp_pkg;
   localparam int NWK  = 3 * NLD + NWBP;
   localparam int NST  = LSU_STA_COUNT;      // STA ports (AGU + DTLB)
   localparam int NSD  = LSU_SDU_COUNT;      // STD ports
-  localparam int MDPW = LSU_MDP_BITS;       // wait-table index width (PC hash)
+  localparam int MDPW = LSU_MDP_BITS;       // Store Set index width (PC hash)
+  localparam int SSIDW = LSU_MDP_SSID_BITS; // Store Set ID width
+  localparam int CONFW = LSU_MDP_CONF_BITS; // Store Set load confidence counter width
   localparam int NRP  = 4;                  // load replay registers (model CFG_LSU_PIPE_RP)
   localparam int NDR  = (NST < 2) ? NST : 2;  // committed-store drain ports (model CFG_LSU_PIPE_DRAIN)
   localparam int NRET = 4;                  // STQ head entries freed per cycle
@@ -91,6 +93,8 @@ package lp_pkg;
     logic [SQW-1:0]  snap_idx;     // carried for L2a STQ CAM
     logic            snap_flag;
     logic            spec_ok;
+    logic            ss_v;         // Store Set valid & confident (blocks matching unknown-address stores)
+    logic [SSIDW-1:0] ssid;
     logic            replay;
     logic            spec_w;
     logic [PRFW-1:0] spec_preg;
@@ -126,7 +130,8 @@ package lp_pkg;
     logic            lrsc;         // LR (new load: from the AGU, replay: from the entry)
     logic [EPW-1:0]  epoch;        // pre-launch LDQ epoch (avoids 64:1 mux on epoch_nx)
     logic            second;       // memory speculation second pass (replay: from rp_f_q)
-    logic            wait_b;       // memory speculation wait-table bit
+    logic            ss_v;         // Store Set valid & confident
+    logic [SSIDW-1:0] ssid;
     logic [PRFW-1:0] dest;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
@@ -147,7 +152,8 @@ package lp_pkg;
     logic            lrsc;
     logic [EPW-1:0]  epoch;
     logic            second;
-    logic            wait_b;
+    logic            ss_v;
+    logic [SSIDW-1:0] ssid;
     logic [PRFW-1:0] dest_preg;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
@@ -203,9 +209,10 @@ package lp_pkg;
     logic [LQW-1:0]  ldq;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [MDPW-1:0] mdp;          // wait-table index of the load PC (memory speculation)
+    logic [MDPW-1:0] mdp;          // Store Set index of the load PC
     logic [31:0]     pc;
-    logic            wait_b;       // wait-table bit read at dispatch: this load does not pass unknown-address stores
+    logic            ss_v;         // Store Set active (v && conf >= 8) read at dispatch
+    logic [SSIDW-1:0] ssid;
   } lp_dis_ld_t;
 
   typedef struct packed {
@@ -213,7 +220,23 @@ package lp_pkg;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic [2:0]      func3;
+    logic [MDPW-1:0] mdp;          // Store Set index of the store PC
+    logic            ss_v;         // Store Set valid read at dispatch
+    logic [SSIDW-1:0] ssid;
   } lp_dis_st_t;
+
+  // 1-cycle registered post-DTLB 32-bit PA violation check entry (one per STA port, EXP-077)
+  typedef struct packed {
+    logic            v;
+    logic [SQW-1:0]  stq;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic [31:0]     paddr;
+    logic [28:0]     paddr_p1;     // precomputed paddr[31:3] + 1 from DTLB (zero 29b adders in lp_ent_ms)
+    logic [28:0]     paddr_m1;     // precomputed paddr[31:3] - 1 from DTLB
+    logic [2:0]      func3;
+    logic [MDPW-1:0] mdp;          // store PC hash index (for Store Set training on violation)
+  } lp_sta_chk_t;
 
   // STQ entry view broadcast with an STA event (values after this cycle's arrival / DTLB result / STD / SC verdict)
   typedef struct packed {
@@ -234,7 +257,11 @@ package lp_pkg;
   } lp_sta_info_t;
 
   // STQ entry registers (read ports: CAM, L2 confirm, write-back, drain)
+  // NOTE: core_tb.cpp unpacks va_v..rwait from LSB; keep new fields at the MSB (above va_v).
   typedef struct packed {
+    logic            ss_v;         // Store Set valid read at dispatch
+    logic [SSIDW-1:0] ssid;
+    logic [MDPW-1:0] mdp;          // Store Set index of the store PC
     logic            va_v, pa_v, data_v, pf, mmio, lrsc, sc_pass, suppress;
     logic            trp, wbp, wbd, cmt, iss, mmw, done;
     logic [XLEN_BITS-1:0] vaddr;
@@ -285,11 +312,15 @@ package lp_pkg;
     logic [RWW-1:0]  rwait;
     logic [1:0]      rtype;
     logic [EPW-1:0]  epoch;
-    logic            spec;         // passed an older store whose address was unknown at L1
-    logic            vio;          // an overlapping older store address arrived later
+    logic            spec;         // passed an older store whose address was unknown at L2a
+    logic            vio;          // an overlapping older store PA arrived later
     logic            second;       // second pass: completion write-back / re-execution after a violation
-    logic            wait_b;       // predictor: does not pass unknown-address stores
-    logic [MDPW-1:0] mdp;          // wait-table index
+    logic            ss_v;         // Store Set valid & confident read at dispatch
+    logic [SSIDW-1:0] ssid;
+    logic            mdp_blk;      // blocked on an unknown-address store by Store Set (awaiting confirm feedback)
+    logic [SQW:0]    spec_lo_tag;  // STQ tag lower bound for post-DTLB violation check (excludes cand & older)
+    logic [MDPW-1:0] mdp;          // Store Set index of the load PC
+    logic [MDPW-1:0] vio_smdp;     // Store Set index of the violating store PC
     logic [31:0]     pc;
     // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
     logic            no_l1_spec;

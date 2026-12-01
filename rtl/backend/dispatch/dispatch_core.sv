@@ -41,6 +41,7 @@ module dispatch_core
   output logic [ROB_IDX_WIDTH-1:0]      st_rob_idx  [STQ_PORTS],
   output logic [STQ_PORTS-1:0] st_rob_flag,
   output logic [STQ_PORTS-1:0] st_stq_flag,
+  output logic [LSU_MDP_BITS-1:0]       st_mdp      [STQ_PORTS],
   output logic [LDQ_PORTS-1:0] ld_req,
   output logic [LDQ_IDX_WIDTH-1:0]      ld_idx      [LDQ_PORTS],
   output logic [ROB_IDX_WIDTH-1:0]      ld_rob_idx  [LDQ_PORTS],
@@ -216,7 +217,7 @@ module dispatch_core
     .fire(dis_fire), .st_port_sel(st_port_sel), .ld_port_sel(ld_port_sel), .inst(alloc_inst), .res(res), .mdp(inst_mdp),
         .pc(inst_pc),
     .st_req(st_req), .st_func3(st_func3), .st_rob_idx(st_rob_idx),
-    .st_rob_flag(st_rob_flag), .st_stq_flag(st_stq_flag), .ld_req(ld_req), .ld_idx(ld_idx),
+    .st_rob_flag(st_rob_flag), .st_stq_flag(st_stq_flag), .st_mdp(st_mdp), .ld_req(ld_req), .ld_idx(ld_idx),
     .ld_rob_idx(ld_rob_idx), .ld_rob_flag(ld_rob_flag), .ld_mdp(ld_mdp), .ld_pc(ld_pc));
 
   logic [NUM_SLOTS-1:0] busy_set_valid;

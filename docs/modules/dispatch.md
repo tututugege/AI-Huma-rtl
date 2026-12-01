@@ -3,8 +3,8 @@ module: dispatch
 area: backend
 rtl: rtl/backend/dispatch
 model: trace-model back-end/Dispatch.cpp、back-end/include/Dispatch.h（调度单元 `back.dis`，类 `Dispatch`，阶段 `comb_alloc`、`comb_dispatch`）
-status: 整核周期与模型逐个相等（EXP-060，`fm_gate` 69/69 PASS、0 周期偏差，Linux 26 窗 100% 全等）
-depth: 57 层（`rtl/ld-wake`，212,064 单元，开启 `LP_L2[3]` 取消向量与 30 路唤醒，深度 0 增长、面积 +5.9%）（dispatch，单模块综合，2026-11-23，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 10 节）
+status: 整核周期与模型逐个相等（EXP-077：向 LSU 透传 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]`；`fm_gate` 78/78 + `XINIT_UNIQUE` 78/78 + `soc_gate` 11/11 + Linux 26/26 窗 100% 全等）
+depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）
 ---
 
 # dispatch 设计文档
@@ -66,10 +66,10 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | 出 | `dis2ren_ready` | 重命名可以送下一组 |
 | 出 | `dis2rob_dis_fire[8]`、`dis2rob_uop_*[8]` | 本拍分派的 lane 和写进 ROB 的字段（含 `rob_idx`、`expect_mask`、`fs_need`） |
 | 出 | `dis2iss_req_valid / _uop_* [IQ_NUM][8]` | 每个队列的 8 个请求口 |
-| 出 | `dis2lsu_*`、`dis2lsu_ldq_*` | LSU 的 STQ / LDQ 分配请求（`alloc_req`、`rob_idx / rob_flag`，load 另带 `ldq_idx`、`mdp`、`pc`） |
+| 出 | `dis2lsu_*`、`dis2lsu_ldq_*` | LSU 的 STQ / LDQ 分配请求（store 带 `alloc_req`、`rob_idx / rob_flag`、`stq_mdp`；load 带 `ldq_alloc_req`、`ldq_idx`、`rob_idx / rob_flag`、`mdp`、`pc`） |
 | 出 | `pmu_slot_valid[8]` | PMU：这一级每个 lane 是否有指令 |
 
-`is_rvc` 和 `mdp`：RTL 的 `back_top` 把重命名送出的 `ftq_idx / ftq_offset` 接到 `ftq_ibuf` 的 `ftq_dis_req_*` 读口，读回 `is_rvc`、`mdp` 和 `pc`（load 的 pc 哈希，`LSU_MDP_BITS = 6`），再接进 `ren2dis_uop_is_rvc / _mdp / _pc`。模型里这两项随指令一路带过来。
+`is_rvc` 和 `mdp`：RTL 的 `back_top` 把重命名送出的 `ftq_idx / ftq_offset` 接到 `ftq_ibuf` 的 `ftq_dis_req_*` 读口，读回 `is_rvc`、`mdp` 和 `pc`（load/store 的 PC 哈希，`LSU_MDP_BITS = 9`），再接进 `ren2dis_uop_is_rvc / _mdp / _pc`。模型里这两项随指令一路带过来。
 
 ## 4. 结构
 
@@ -89,17 +89,17 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `dis_pkg.sv` | 233 | 队列号、uop 种类；`InstType` / `UopType` 编码与位宽（`inst_type_e` / `uop_op_e`、`INST_TYPE_W` / `UOP_TYPE_W` / `UOP_TYPE_NUM`、`uop_set_t`，后端各包的唯一定义）、口能力表 `issue_port_cap`（ISU 与 EXU 共用）、`FPC_*`；指令 / uop 结构体、指令分类函数 `dis_classify` |
-| `dispatch.sv` | 177 | 顶层：端口适配；合并 `NUM_WAKE = 35` 路唤醒；由 4 路 L1 推测取消与 6 路 ALU 孙代取消生成取消向量 `cancel_v`；`fs_need`（F/D） |
-| `dispatch_core.sv` | 253 | 把下面的子块连起来；`rob_idx` 编号；uop 到队列的映射（`has_iq`） |
+| `dis_pkg.sv` | 232 | 队列号、uop 种类；`InstType` / `UopType` 编码与位宽（`inst_type_e` / `uop_op_e`、`INST_TYPE_W` / `UOP_TYPE_W` / `UOP_TYPE_NUM`、`uop_set_t`，后端各包的唯一定义）、口能力表 `issue_port_cap`（ISU 与 EXU 共用）、`FPC_*`；指令 / uop 结构体、指令分类函数 `dis_classify` |
+| `dispatch.sv` | 178 | 顶层：端口适配（含 `dis2lsu_stq_mdp`）；合并 `NUM_WAKE = 35` 路唤醒；由 4 路 L1 推测取消与 6 路 ALU 孙代取消生成取消向量 `cancel_v`；`fs_need`（F/D） |
+| `dispatch_core.sv` | 256 | 把下面的子块连起来；`rob_idx` 编号；uop 到队列的映射（`has_iq`） |
 | `dispatch_inst_stage.sv` | 60 | 输入寄存器，见下 |
 | `dispatch_decompose.sv` | 131 | 一条指令拆成 uop；`expect_mask` |
-| `dispatch_lsu_alloc.sv` | 76 | LDQ / STQ 分配 |
+| `dispatch_lsu_alloc.sv` | 77 | LDQ / STQ 分配 |
 | `dispatch_src_busy.sv` | 53 | busy 位计算（`busy_table | cancel_v` + 组内 RAW） |
 | `dispatch_busy_table.sv` | 47 | 忙表 |
-| `dispatch_iq_alloc.sv`、`dispatch_iq_req.sv` | 49、52 | 队列请求口号与 fit；请求口的数据选择 |
+| `dispatch_iq_alloc.sv`、`dispatch_iq_req.sv` | 49、53 | 队列请求口号与 fit；请求口的数据选择 |
 | `dispatch_fire_ctl.sv` | 71 | 哪些 lane 分派，`dis2ren.ready` |
-| `dispatch_lsu_req.sv` | 65 | 发给 LSU 的分配请求 |
+| `dispatch_lsu_req.sv` | 67 | 发给 LSU 的分配请求（load 带 `mdp`，store 带 `stq_mdp`） |
 
 状态：`dispatch_inst_stage` 的 `valid_q[8]`、`inst_q[8]`（`dis_inst_t`）；忙表 `busy_q[TAG_NUM]`（352 位）。其余都是组合逻辑。
 
@@ -174,7 +174,8 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）：77/77 通过（最近一次 rtl 73761fa，2026-11-28），周期逐个相等。
+- **门禁**：`scripts/fm_gate.sh` 78 个程序（含 `directed/memspec_storeset`，`SOC_FM=1 SOC_SVA=1` 与随机上电 `SOC_XINIT_UNIQUE=1 RAND_INIT=42` 均 78/78 PASS，0 周期差）、`soc_gate.sh` 11/11 PASS、Linux 26/26 窗（132.60M 指令）PT/UP 100% 全等（2026-12-01，`rtl/store-set`）。
+- **SMIC 12nm Tier 1 PPA**：`dispatch` WNS `−0.72 ns` / 35 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）。
 - **PMU**：`scripts/pmu_parity.sh`（一级事件含 `SLOT_FIRE`、`SLOT_KILL`）；本模块只输出 `pmu_slot_valid`。
 - **Lint**：`scripts/lint_chip.sh` 0 告警。
 - **没有模块级的独立测试**：旧体系（`spec/` 的 trace 回放和变异检查）已退役。**待补**：给 `dispatch_decompose`（对照模型 `decompose_inst`）和 `dispatch_iq_alloc` / `dispatch_fire_ctl`（对照模型的串行 `comb_dispatch`）各补一个新旧并排的随机测试；目前正确性靠整核周期逐拍相等和 Linux 启动。
@@ -185,6 +186,7 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 
 ## 10. 变更记录
 
+- 2026-12-01（`rtl/store-set`，EXP-077）：`dispatch_lsu_req` / `dispatch_core` / `dispatch` 新增 store 侧 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]` 透传至 LSU（`LSU_MDP_BITS=9`），零 `isu` 改动；通过 `lint` 0、`fm_gate` 78/78、随机上电 78/78、`soc_gate` 11/11、Linux 26/26 窗；SMIC 12nm Tier 1 `26,165 µm²` / 35 级 / WNS `−0.72 ns`。文档已核对：`dispatch.md`。
 - 2026-11-29 清理 D：去重——`dis_pkg` 成为 `InstType` / `UopType` 编码与位宽的唯一定义（加 `UOP_TYPE_NUM = 21`、`uop_set_t`，改正注释里的 UopType 个数 18 → 21），`rob_pkg` / `ren_pkg` / `isu_pkg` / `exu_ctrl_pkg` / `exu_fu_pkg` / `prf` / `idu` 的数值副本改为引用它；口能力表从 `isu_pkg` / `exu_ctrl_pkg` 两份合为 `dis_pkg::issue_port_cap`（逐口掩码相同）；`FPC_NONE` / `FPC_FMA` 从 `idu_ctrl_decode` 移入（周期不变）。
 - 2026-11-28 清理：删 `FP_EN`（F/D 总是有：`dispatch_decompose` 的 `g_has_fp` / `g_fp` 生成块、`dispatch_core` / `dispatch.sv` 的 `FP_EN` 条件）、输入链 `lsu2dis_ldq_alloc_valid` → `dispatch_core` → `dispatch_lsu_alloc.ldq_alloc_valid`（未读）、`dis_pkg` 未用的 `SLOT_IDX_W`、`IQ_PORT_W`、`FPC_FMA`；死文件 `dispatch_wake_match.sv`（0 个实例）的文件表行；删不抑制任何告警的 lint 豁免（`dispatch.sv` 2 处、`dispatch_decompose.sv` 1 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：忙表 `TAG_NUM = 352` / `FP_TAG_BASE = 256`；`NUM_WAKE = 35`，与模型 `WAKE_CH_ALL` 一致；去掉分支掩码相关描述；`is_rvc / mdp / pc` 来自 `ftq_ibuf`；文件表行数并补 `dispatch_wake_match.sv`（未实例化）；`ttg_cfg_pkg` 为生成文件；门禁参考改为 `scripts/ref_cycles.txt`（77 个程序）。

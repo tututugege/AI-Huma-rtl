@@ -214,6 +214,7 @@ module back_top
   logic [ROB_IDX_WIDTH-1:0]      dis2lsu_ldq_rob_idx [DECODE_WIDTH];
   logic [DECODE_WIDTH-1:0]       dis2lsu_rob_flag;
   logic [ROB_IDX_WIDTH-1:0]      dis2lsu_rob_idx [DECODE_WIDTH];
+  logic [LSU_MDP_BITS-1:0]       dis2lsu_stq_mdp [DECODE_WIDTH];
 
   // ---- isu -> prf / dispatch ----
   logic [IQ_READY_NUM_WIDTH-1:0] iss2dis_ready_num [dis_pkg::IQ_NUM];
@@ -449,6 +450,7 @@ module back_top
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .dis2iss_req_valid(dis2iss_req_valid), .dis2iss_req_uop(dis2iss_req_uop),
     .dis2lsu_alloc_req(dis2lsu_alloc_req), .dis2lsu_rob_idx(dis2lsu_rob_idx), .dis2lsu_rob_flag(dis2lsu_rob_flag),
+    .dis2lsu_stq_mdp(dis2lsu_stq_mdp),
     .dis2lsu_ldq_alloc_req(dis2lsu_ldq_alloc_req), .dis2lsu_ldq_idx(dis2lsu_ldq_idx),
     .dis2lsu_ldq_rob_idx(dis2lsu_ldq_rob_idx), .dis2lsu_ldq_rob_flag(dis2lsu_ldq_rob_flag),
     .dis2lsu_ldq_mdp(dis2lsu_ldq_mdp), .dis2lsu_ldq_pc(dis2lsu_ldq_pc)
@@ -681,6 +683,7 @@ module back_top
     .dis2lsu_ldq_idx(dis2lsu_ldq_idx), .dis2lsu_ldq_rob_flag(dis2lsu_ldq_rob_flag),
     .dis2lsu_ldq_mdp(dis2lsu_ldq_mdp), .dis2lsu_ldq_pc(dis2lsu_ldq_pc),
     .dis2lsu_ldq_rob_idx(dis2lsu_ldq_rob_idx), .dis2lsu_rob_flag(dis2lsu_rob_flag), .dis2lsu_rob_idx(dis2lsu_rob_idx),
+    .dis2lsu_stq_mdp(dis2lsu_stq_mdp),
     .mmu2lsu_resp_entry_idx(mmu2lsu_resp_entry_idx), .mmu2lsu_resp_paddr(mmu2lsu_resp_paddr),
     .mmu2lsu_resp_paddr_p1(mmu2lsu_resp_paddr_p1), .mmu2lsu_resp_paddr_m1(mmu2lsu_resp_paddr_m1),
     .mmu2lsu_resp_result(mmu2lsu_resp_result), .mmu2lsu_resp_valid(mmu2lsu_resp_valid),

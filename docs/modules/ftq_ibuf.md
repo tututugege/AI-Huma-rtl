@@ -40,7 +40,7 @@ depth: TSMC 28nm DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 | 块号 / `pcpn` | 10 / 3 位 | `ftq_ibuf_pkg::BLK_ID_W`、`PCPN_W` |
 | 训练元数据 | 每项 74 位：块号 10 + 16 槽 ×（`alt_pred` 1 + `pcpn` 3） | `ftq_meta_entry_t` |
 | pc 存储项 `ftq_pc_ent_t` | 按字段 161 位：`pc0` 64、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_pc` 64 | `ftq_pc.sv` |
-| 等待表下标 `mdp` | `pc[SLOT_SHIFT +: 6] ^ pc[SLOT_SHIFT + 6 +: 6]` | `LSU_MDP_BITS = 6`、`SLOT_SHIFT = 1` |
+| Store Set 下标 `mdp` | `pc[SLOT_SHIFT +: 9] ^ pc[SLOT_SHIFT + 9 +: 9]` | `LSU_MDP_BITS = 9`、`SLOT_SHIFT = 1` |
 
 ## 3. 接口
 
