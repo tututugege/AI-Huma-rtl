@@ -235,6 +235,9 @@ module lp_stq_ent
       ent_q.rob_flag <= al_d.rob_flag;
       ent_q.rtype <= '0;
       ent_q.rwait <= '0;
+      ent_q.ss_v  <= al_d.ss_v;
+      ent_q.ssid  <= al_d.ssid;
+      ent_q.mdp   <= al_d.mdp;
     end else begin
       ent_q.va_v <= va6;
       ent_q.pa_v <= pa8;

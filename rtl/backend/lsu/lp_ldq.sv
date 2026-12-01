@@ -40,13 +40,16 @@ module lp_ldq
   input  logic [CNTW-1:0]     count_q,
   input  logic                unk_any,
   input  logic [SQW-1:0]      unk_rank,
-  input  logic [NST-1:0]      sa_v,
-  input  logic [SQW-1:0]      sa_rank [NST],
-  input  logic [11:0]         sa_voff [NST],
-  input  logic [2:0]          sa_f3 [NST],
+  input  logic [NST-1:0]      sc_v,
+  input  logic [SQW-1:0]      sc_rank [NST],
+  input  lp_sta_chk_t         sta_chk_q [NST],
   input  logic [NLD-1:0]      cam_en,
   input  logic [NLD-1:0]      cam_unk,
+  input  logic [NLD-1:0]      cam_mdp_blk,
+  input  logic [SQW:0]        cam_lo_tag [NLD],
   output logic [LQ-1:0]       vio_new,
+  output logic [LQ-1:0]       fb_new_v,
+  output logic [LQ-1:0]       fb_new_hit,
   // P6 / P8 / P12 L1
   input  lp_agu_ld_t          agl [NLD],
   input  lp_l1in_t            l1 [NLD],
@@ -127,18 +130,20 @@ module lp_ldq
   end
 
   for (genvar e = 0; e < LQ; e++) begin : g_e
-    logic            l2_v, rs_v, rs_hit_e, rs_busy_e;
+    logic            l2_v, l2_is_b, rs_v, rs_hit_e, rs_busy_e;
     logic [EPW-1:0]  l2_ep, rs_ep;
     lp_l2dec_t       l2_dec_e;
     logic [1:0]      rs_rep_e;
     logic [XLEN_BITS-1:0]     rs_raw_e;
     logic [NLD-1:0]  tl_tgt, l1_tgt;
     lp_wk_t          l2w_e;
-    logic            sp_we, sp_val;
+    logic            sp_we, sp_val, sp_mdp_blk;
+    logic [SQW:0]    sp_lo_tag;
     logic [XLEN_BITS-1:0]     wb_d_data;
 
     always_comb begin
       l2_v = 1'b0;
+      l2_is_b = 1'b0;
       l2_ep = '0;
       l2_dec_e = '0;
       rs_v = 1'b0;
@@ -150,6 +155,8 @@ module lp_ldq
       l2w_e = '0;
       sp_we = 1'b0;
       sp_val = 1'b0;
+      sp_mdp_blk = 1'b0;
+      sp_lo_tag = '0;
       wb_d_data = '0;
       for (int p = 0; p < NLD; p++) begin
         tl_tgt[p] = l1[p].v && l1[p].need_tlb && l1[p].ldq == LQW'(e);
@@ -157,15 +164,19 @@ module lp_ldq
         if (wbd_v[p] && wbd_idx[p] == LQW'(e)) wb_d_data = wbd_data[p];
         if (pl12[p].v && pl12[p].ldq == LQW'(e) && pl12[p].epoch == q_o[e].epoch) begin
           l2_v = 1'b1;
+          l2_is_b = 1'b0;
           l2_ep = pl12[p].epoch;
           l2_dec_e = l2a_dec[p];
           if (cam_en[p]) begin
             sp_we = 1'b1;
             sp_val = cam_unk[p];
+            sp_mdp_blk = cam_mdp_blk[p];
+            sp_lo_tag = cam_lo_tag[p];
           end
         end
         if (pl2b[p].v && pl2b[p].ldq == LQW'(e) && pl2b[p].epoch == q_o[e].epoch) begin
           l2_v = 1'b1;
+          l2_is_b = 1'b1;
           l2_ep = pl2b[p].epoch;
           l2_dec_e = l2b_dec[p];
           l2w_e = l2w[p];
@@ -189,14 +200,16 @@ module lp_ldq
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred), .dec_rob_idx(dec_rob_idx),
           .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && mm_idx == LQW'(e)), .mm_data(mm_data),
-      .l2_v(l2_v), .l2_ep(l2_ep), .l2_dec(l2_dec_e), .l2_ok(l2_ok[e]),
+      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e), .l2_ok(l2_ok[e]),
       .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e), .rs_raw(rs_raw_e), .rs_busy(rs_busy_e),
       .rs_ok(rs_ok[e]),
       .wb_go(wb_go[e]), .wb_go_d(wb_go_d[e]), .wb_d_data(wb_d_data), .pipe_st(pipe_st[e]),
       .wb3_st(wb3_st[e]), .wbp_st(wbp_st[e]),
       .wbp_m(wbp_m[e]), .res_v(res_v[e]),
-      .head_tag(head_tag), .count_q(count_q), .unk_any(unk_any), .unk_rank(unk_rank), .sa_v(sa_v),
-      .sa_rank(sa_rank), .sa_voff(sa_voff), .sa_f3(sa_f3), .sp_we(sp_we), .sp_val(sp_val), .vio_new(vio_new[e]),
+      .head_tag(head_tag), .count_q(count_q), .unk_any(unk_any), .unk_rank(unk_rank),
+      .sc_v(sc_v), .sc_rank(sc_rank), .sta_chk_q(sta_chk_q),
+      .sp_we(sp_we), .sp_val(sp_val), .sp_mdp_blk(sp_mdp_blk), .sp_lo_tag(sp_lo_tag),
+      .vio_new(vio_new[e]), .fb_new_v(fb_new_v[e]), .fb_new_hit(fb_new_hit[e]),
       .ag(agl), .ag_acc(ag_acc_e[e]),
       .tl_tgt(tl_tgt), .tl(tl_l),
       .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),

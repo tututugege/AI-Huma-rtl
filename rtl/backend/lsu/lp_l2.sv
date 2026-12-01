@@ -23,6 +23,8 @@ module lp_l2
   output lp_pl2b_t            pl2b_q [NLD],
   output logic [NLD-1:0]      cam_en,
   output logic [NLD-1:0]      cam_unk,
+  output logic [NLD-1:0]      cam_mdp_blk,
+  output logic [SQW:0]        cam_lo_tag [NLD],
   output lp_l2dec_t           dec_a [NLD],
   output lp_l2dec_t           dec_b [NLD],
   output logic [NLD-1:0]      wbd_l2b,
@@ -86,8 +88,9 @@ module lp_l2
     assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && l2_ok[pl2b_q[p].ldq];
 
     // ---- L2a: STQ CAM + fast-path decision (non-STLF = 0 extra cycles; STLF latches into pl2b_q) ----
-    logic           en, cv, cu, cand_v;
+    logic           en, cv, cu, cmb, cand_v;
     logic [SQW-1:0] ci;
+    logic [SQW:0]   clt;
 
     assign en = pl12[p].v && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
     lp_cam u_cam (
@@ -95,11 +98,14 @@ module lp_l2
       .paddr_p1(pl12[p].paddr_p1), .paddr_m1(pl12[p].paddr_m1),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
       .head(head_q), .head_flag(head_flag_q), .count(count_q), .sq(sq),
-      .spec_ok(pl12[p].spec_ok), .cand_v(cv), .cand(ci), .unk(cu)
+      .spec_ok(pl12[p].spec_ok), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
+      .cand_v(cv), .cand(ci), .unk(cu), .mdp_blk(cmb), .lo_tag(clt)
     );
-    assign cam_en[p]  = en;
-    assign cam_unk[p] = cu;
-    assign cand_v     = en && cv;
+    assign cam_en[p]      = en;
+    assign cam_unk[p]     = cu;
+    assign cam_mdp_blk[p] = cmb;
+    assign cam_lo_tag[p]  = clt;
+    assign cand_v         = en && cv;
 
     always_comb begin
       dec_a[p]     = '0;

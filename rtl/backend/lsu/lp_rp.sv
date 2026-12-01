@@ -76,7 +76,8 @@ module lp_rp
       ldq_rp_v[e].lrsc      = ldq_q[e].lrsc;
       ldq_rp_v[e].epoch     = ldq_q[e].epoch;
       ldq_rp_v[e].second    = ldq_q[e].second;
-      ldq_rp_v[e].wait_b    = ldq_q[e].wait_b;
+      ldq_rp_v[e].ss_v      = ldq_q[e].ss_v;
+      ldq_rp_v[e].ssid      = ldq_q[e].ssid;
       ldq_rp_v[e].dest_preg  = ldq_q[e].dest_preg;
       ldq_rp_v[e].rob_idx    = ldq_q[e].rob_idx;
       ldq_rp_v[e].rob_flag   = ldq_q[e].rob_flag;

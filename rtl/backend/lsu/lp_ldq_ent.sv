@@ -24,6 +24,7 @@ module lp_ldq_ent
   input  logic [XLEN_BITS-1:0]         mm_data,
   // P3a L2 decision of the port that targets this entry
   input  logic                l2_v,
+  input  logic                l2_is_b,             // decision comes from L2b (STLF confirm), not L2a
   input  logic [EPW-1:0]      l2_ep,
   input  lp_l2dec_t           l2_dec,
   output logic                l2_ok,
@@ -40,18 +41,21 @@ module lp_ldq_ent
   input  logic                wb_go_d,             // the write-back comes from the direct / L3 path (not a WBP pick)
   input  logic [XLEN_BITS-1:0]         wb_d_data,           // ... and its data (kept when the completion is deferred)
   output logic [XLEN_BITS-1:0]         res_v,               // result as seen by the write-back (after P2 / P3)
-  // memory speculation: store-queue view (registers) for the SPD release and the violation check
+  // memory speculation: store-queue view (registers) for SPD release and post-DTLB 32-bit PA violation check
   input  logic [SQW:0]        head_tag,
   input  logic [CNTW-1:0]     count_q,
-  input  logic                unk_any,             // some store of the STQ ring has no address yet
+  input  logic                unk_any,             // some store of the STQ ring lacks a translated PA
   input  logic [SQW-1:0]      unk_rank,            // rank (from the head) of the oldest such store
-  input  logic [NST-1:0]      sa_v,                // accepted STA arrivals of this cycle
-  input  logic [SQW-1:0]      sa_rank [NST],       // their rank from the head
-  input  logic [11:0]         sa_voff [NST],
-  input  logic [2:0]          sa_f3 [NST],
-  input  logic                sp_we,               // L1 CAM result for this entry: spec flag update
+  input  logic [NST-1:0]      sc_v,                // qualified post-DTLB STA check entries
+  input  logic [SQW-1:0]      sc_rank [NST],       // their rank from the head
+  input  lp_sta_chk_t         sta_chk_q [NST],
+  input  logic                sp_we,               // L2a CAM result for this entry: spec / lo_tag / mdp_blk update
   input  logic                sp_val,
+  input  logic                sp_mdp_blk,
+  input  logic [SQW:0]        sp_lo_tag,
   output logic                vio_new,             // the entry became a violator in this cycle
+  output logic                fb_new_v,            // Store Set confidence feedback valid
+  output logic                fb_new_hit,          // 1 = true overlap (+3), 0 = false wait (-1)
   // P6 AGU arrivals
   input  lp_agu_ld_t          ag [NLD],
   output logic [NLD-1:0]      ag_acc,
@@ -186,22 +190,23 @@ module lp_ldq_ent
     res_v = (mm_go && st_q == LS_MMR) ? mm_data : f_q.result;
   end
 
-  // ---- P5 .. P9: write-back frees, AGU arrival, DTLB result, MMIO issue ----
-  lp_ld_st_t st4, st4v, st5, st6;
+  // ---- P5 .. P9: post-DTLB PA violation check, write-back frees, AGU arrival, DTLB result, MMIO issue ----
+  lp_ld_st_t st4v, st5, st6;
   logic      dfr, sec4v, vio_n;
+  logic [MDPW-1:0] vio_smdp_e;
   logic      tl_hit, tl_pf;
   logic [31:0] tl_pa;
   logic [XLEN_BITS-1:0] vaddr6;
   lp_tl_t    tl_s;
-  assign st4 = wb_go ? LS_EMPTY : st3;
-  logic sp_we_eff, spec_p3;
+  logic sp_we_eff;
   assign sp_we_eff = l2_ok && sp_we;
-  assign spec_p3   = sp_we_eff ? sp_val : f_q.spec;
-  // memory speculation: P5 SPD handling, P6 violation check
-  lp_ent_ms u_ms (.st4(st4), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .spec_cur(spec_p3), .head_tag(head_tag),
-      .count_q(count_q),
-                  .unk_any(unk_any), .unk_rank(unk_rank), .sa_v(sa_v), .sa_rank(sa_rank), .sa_voff(sa_voff),
-                  .sa_f3(sa_f3), .st4v(st4v), .dfr(dfr), .sec4v(sec4v), .vio_n(vio_n), .vio_new(vio_new));
+  // memory speculation: post-DTLB 32-bit PA violation check -> P5 SPD handling
+  lp_ent_ms u_ms (
+    .st3(st3), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .sta_chk_q(sta_chk_q),
+    .sp_we_eff(sp_we_eff), .head_tag(head_tag), .count_q(count_q),
+    .unk_any(unk_any), .unk_rank(unk_rank), .sc_v(sc_v), .sc_rank(sc_rank),
+    .st4v(st4v), .dfr(dfr), .sec4v(sec4v), .vio_n(vio_n), .vio_new(vio_new), .vio_smdp(vio_smdp_e)
+  );
   always_comb begin
     tl_s = '0;
     for (int k = 0; k < NLD; k++) if (tl_tgt[k]) tl_s = tl[k];
@@ -239,6 +244,7 @@ module lp_ldq_ent
   end
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(al && !kill_cur && (|(l1_tgt & l1_launch))));
+  assert property (@(posedge clk) disable iff (!rst_n) !(st_q != LS_EMPTY && f_q.spec && !f_q.pa_v));
 `endif
 
   // ---- P13 wake-up ----
@@ -294,6 +300,15 @@ module lp_ldq_ent
     rdy9 = (st_q == LS_RDY) && !kill_cur;
   end
 
+  // Store Set confidence feedback: triggered when an MDP-blocked load resolves in L2b or RC_ADDR wake.
+  logic l2b_resolved, rc_resolved;
+  always_comb begin
+    l2b_resolved = l2_ok && l2_is_b && f_q.mdp_blk && !(l2_dec.act == L2_PARK && l2_dec.cause == RC_ADDR);
+    rc_resolved  = rpw_a && (rc3 == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
+    fb_new_v     = l2b_resolved || (rc_resolved && ev_sta[blk3]);
+    fb_new_hit   = l2b_resolved ? (l2_dec.act != L2_RDY) : !ew.rdy;
+  end
+
   // ---- registers ----
   lp_ld_st_t st_d;
   assign st_d = rp_pick ? LS_PIPE : st9;
@@ -313,14 +328,25 @@ module lp_ldq_ent
     f_q.vio    <= vio_n;
     f_q.second <= sec4v;
     if (dfr && wb_go_d) f_q.result <= wb_d_data;
-    if (sp_we_eff) f_q.spec <= sp_val;
+    if (sp_we_eff) begin
+      f_q.spec        <= sp_val;
+      f_q.spec_lo_tag <= sp_lo_tag;
+      f_q.mdp_blk     <= sp_mdp_blk;
+    end else if (l2b_resolved || rc_resolved) begin
+      f_q.mdp_blk     <= 1'b0;
+    end
+    if (vio_new) f_q.vio_smdp <= vio_smdp_e;
     if (al) begin
-      f_q.vio      <= 1'b0;
-      f_q.second   <= 1'b0;
-      f_q.spec     <= 1'b0;
-      f_q.wait_b   <= al_d.wait_b;
-      f_q.mdp      <= al_d.mdp;
-      f_q.pc       <= al_d.pc;
+      f_q.vio         <= 1'b0;
+      f_q.second      <= 1'b0;
+      f_q.spec        <= 1'b0;
+      f_q.mdp_blk     <= 1'b0;
+      f_q.spec_lo_tag <= '0;
+      f_q.vio_smdp    <= '0;
+      f_q.ss_v        <= al_d.ss_v;
+      f_q.ssid        <= al_d.ssid;
+      f_q.mdp         <= al_d.mdp;
+      f_q.pc          <= al_d.pc;
       f_q.rob_idx  <= al_d.rob_idx;
       f_q.rob_flag <= al_d.rob_flag;
       f_q.dest_preg <= '0;

@@ -60,6 +60,8 @@ module lp_l1b
       pl12_d[k].snap_idx  = l1[k].snap_idx;
       pl12_d[k].snap_flag = l1[k].snap_flag;
       pl12_d[k].spec_ok   = spec_ok[k];
+      pl12_d[k].ss_v      = l1[k].ss_v;
+      pl12_d[k].ssid      = l1[k].ssid;
       pl12_d[k].replay    = l1[k].replay;
       pl12_d[k].spec_w    = ok8[k] && l1_spec_w[k];
       pl12_d[k].spec_preg = l1[k].dest;
