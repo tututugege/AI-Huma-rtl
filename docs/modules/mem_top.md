@@ -3,7 +3,7 @@ module: mem_top
 area: memsys
 rtl: rtl/memsys/mem_top（mem_top.sv、mem_axi.sv）、rtl/memsys/memcpu_pkg/memcpu_pkg.sv
 model: trace-model MemSubSystem/MemSubsystem.cpp、include/MemSubsystem.h（容器类 `MemSubsystem`，不是调度单元：它的成员 `dcache_`、`mshr_`、`wb_`、`mem_route_block`、`ptw_block`、`peripheral_axi_` 各自是调度单元，由 `SimCpu::cycle` 的生成序列调度）；AXI 一侧对应 `AxiSubsystem.cpp`（调度单元 `axi`）和 `SimCpu.cpp` 里的 I-cache 端口寄存器 `icache_port_regs_seq`
-status: 整核周期与模型逐个相等（fm_gate 77/77，参考 scripts/ref_cycles.txt）
+status: 整核周期与模型逐个相等（`rtl/prf-p1`，`lint_chip` / `lint_soc` 0/0，`fm_gate` 78/78 PASS 0 周期偏差，`SOC_XINIT_UNIQUE=1` 3/3 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
 depth: 待测（由协调者补）
 ---
 
@@ -70,12 +70,12 @@ depth: 待测（由协调者补）
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `mem_top.sv` | 404 | 顶层：端口、节拍、各模块连线、两个核侧寄存器 |
-| `mem_axi.sv` | 248 | AXI 一侧：四个主口的输入整形、实例化 `axi_subsys` 和 `axi_cpu_port_adapter`、把响应拆回各主口 |
+| `mem_axi.sv` | 260 | AXI 一侧：四个主口的输入整形、实例化 `axi_subsys` 和 `axi_cpu_port_adapter`、ICache 读响应数据寄存 `ic_resp_data_q`、把响应拆回各主口 |
 | `mem_periph_wrap.sv` | 180 | 外设路径二选一：`EXT_MMIO_EN = 0` 走仿真 `peripheral_axi`，1 走 `mem_mmio_axi`，保持寄存的响应边界 |
 | `mem_mmio_axi.sv` | 235 | 64-bit 完整 AXI4 MMIO 主口：LSU 的非缓存请求直接变成单拍 AXI4 读写（Device-nGnRnE，精确 `ARSIZE/AWSIZE` 与字节地址），绕开 LLC |
 | `../memcpu_pkg/memcpu_pkg.sv`（`rtl/memsys/memcpu_pkg/`） | 78 | 共用常量：端口数（`NLD`、`NST`、`P3`）、id 宽度（`LD_ID_W`、`ST_ID_W`、`RT_ID_W`、`FILL_LINE_W`）、路由主人枚举、ReplayType `REPLAY_*`（唯一定义，DCache / 路由块 / LSU 都从这里导入）与 LSU 重放等待 `replay_wait`、Sv39 页表常量、遍历器状态枚举、外设和 AXI 适配器常量 |
 
-状态：`phase_q`（4 位）；ICache 探测响应寄存器（valid / retry / miss / 32 位数据）；外设响应保持寄存器（ready / is_mmio / 64 位数据）。其余状态都在各子模块里。
+状态：`phase_q`（4 位）；`mem_axi` 的 ICache 读响应数据寄存器 `ic_resp_data_q`（512 位，与 `u_adapt` 通道 0 同在 `phase_last` 寄存）；ICache 探测响应寄存器（valid / retry / miss / 32 位数据）；外设响应保持寄存器（ready / is_mmio / 64 位数据）。其余状态都在各子模块里。
 
 ## 5. 一拍内的数据流
 
@@ -88,7 +88,7 @@ LSU 请求 → `mem_route`（P3 上可能被 ICache 探测或遍历器请求替�
 - 数据缓存的两个主口每个节拍都工作：读主口（MSHR）每次读整行（`total_size = 63`），id 取 MSHR 项号；写主口（写回缓冲）写整行，`wstrb` 全 1，写响应 ready 恒为 1；
 - CPU 侧的主口（ICache、外设）只在节拍 0 有效（`phase0 &` 门控），RTL 注释说对应模型的 `mask_axi_cpu_boundary_for_internal_tick`，但这个函数在当前模型代码里已经找不到（16 倍频结构的遗留），现行 TICKS = 1 时这个门控恒为 1；
 - 外设读写主口带 `bypass`（旁路 LLC）；
-- 互连的响应按主口号拆回：数据缓存两个口的响应 / 接受信号直接回 `dcache`，ICache 与外设的接受 / 响应先过 `axi_cpu_port_adapter` 得到 CPU 侧视图，ICache 读响应的数据（16 个 32 位字）直接取自互连主口 0 的响应数据。
+- 互连的响应按主口号拆回：数据缓存两个口的响应 / 接受信号直接回 `dcache`，ICache 与外设的接受 / 响应先过 `axi_cpu_port_adapter` 得到 CPU 侧视图；ICache 读响应的数据（16 个 32 位字）由 `mem_axi` 的 `ic_resp_data_q` 在 `phase_last` 与 `u_adapt` 通道 0 同步寄存（对齐模型 `SimCpu::icache_port_regs_seq`），防止 `l2_cache` `ic_switch_hold_q` 抑制期间 `ax_rd_resp_data[0]` 清零导致已寄存的 `mem_resp_valid` 读入全零行。
 
 ### 5.3 核侧寄存器
 
@@ -121,9 +121,9 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 ## 8. 验证
 
-- **整核门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比功能模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）。`mem_top` 作为整体就是被这个门禁覆盖的（测试台 `tb/soc` 里是 Verilated 的 `core_top` + `mem_top`，`scripts/soc_smoke.sh`）；
-- **Linux 整核门禁**：`scripts/linux_gate.sh`；
-- **Lint**：`scripts/lint_chip.sh`（0 告警；rtl 5e5d40f 起任何地方都不加 `-Wno-UNOPTFLAT`）；
+- **整核门禁**：`scripts/fm_gate.sh`（最新 `rtl/prf-p1` **78/78 PASS**，0 周期偏差；`SOC_XINIT_UNIQUE=1` 3/3 PASS），每条提交对比功能模型；`mem_top` 作为整体就是被这个门禁覆盖的（测试台 `tb/soc` 里是 Verilated 的 `core_top` + `mem_top`，`scripts/soc_smoke.sh`）；
+- **Linux 整核门禁**：`scripts/linux_gate.sh`；`eda` 集群 Linux 26 窗对齐（2026-12-02，`rtl/prf-p1` + `mem_axi` `ic_resp_data_q` 修复后）**26/26 PASS**（`132,600,077` 条指令，0 FM 不一致，PT/UP 指纹 100% 全等，解决 `s15_inst75000000` 原 `main` `suppress_ic` 清零 ICache 响应数据缺陷）；
+- **Lint**：`scripts/lint.sh rtl/memsys/mem_top`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh`（均 0 告警/错误；rtl 5e5d40f 起任何地方都不加 `-Wno-UNOPTFLAT`）；
 - **没有 mem_top 的模块级测试**（它没有自己的逻辑，各子模块的验证见各自文档）。
 
 ## 9. 参数与开关速查
@@ -132,6 +132,7 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 ## 10. 变更记录
 
+- 2026-12-02（`rtl/prf-p1` 上暴露并修复的 `main` 既有缺陷）：`mem_axi.sv` 为 ICache 读响应新增 512-bit 寄存器 `ic_resp_data_q`（在 `phase_last && raw_resp_valid[0] && !raw_resp_ready[0]` 时采样 `ax_rd_resp_data[0]`），与 `u_adapt` 通道 0（`CLEAR_ON_POP=1`）严格同步对齐 `SimCpu::icache_port_regs_seq`。修复 `l2_cache` 因 FDIP 队头阻塞 16 拍触发 `ic_switch_hold_q=1`（`suppress_ic=1` 置零组合输出 `ax_rd_resp_data[0]`）而同拍 `ad_resp_valid[0]` 仍为 1 时 `icache_fdip` 读入全零缓存行的缺陷；验证 `lint.sh rtl/memsys/mem_top` / `lint_chip` / `lint_soc` 0/0、`fm_gate` 78/78（0 周期差）、`SOC_XINIT_UNIQUE=1` 3/3 与 Linux 26/26 窗（`132.6M` 指令）全等通过。
 - 2026-12-01（EXP-076 Phase 2）：`mem_top.sv` 与 `mem_axi.sv` 接通 `mem_route` → `m_rd[2]`（`MASTER_PTW_R`）直连私有 L2 通路，`axi_subsys` 切换至 1 MiB 4-bank 真 6T 1RW 私有 L2（`l2_cache`，见 `l2_cache.md`）。
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：合并 `axi_llc`（`tw_q` 写流水 + `lk_*_q` 读寄存 + `wport`/`mshr`/`victim` 解耦）、`dcache`（并行 `ttg_popcount` + CAM 去重 + MSHR/WB AXI 解耦）、`dcache_pf_berti_hist` 与 `axi_ic_stage` 时序切链；Tier 1（0.50 ns / 真 SRAM）`axi_subsys` TNS `−66.5%`、`dcache` WNS `−1.46 → −1.19 ns`（−7 级）；详见总仓 `docs/exp/EXP-075-fe-mem-timing.md`。
 - 2026-11-29 清理 E：改名 `peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
