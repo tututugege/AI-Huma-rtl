@@ -66,7 +66,7 @@ def main():
     search_root = os.path.join(root, "rtl")
     if not os.path.isdir(search_root):
         search_root = root
-    pkgs = scan_pkgs(search_root, only)
+    pkgs = scan_pkgs(search_root, True)
 
     if only:
         need = set()
