@@ -40,6 +40,14 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic [31:0] mshr_resp_data [DCACHE_WORD_NUM],
   output logic wb_req_accepted,
   output logic wb_resp_valid,
+  // PTW direct read master (MASTER_PTW_R = 2)
+  input  logic ptw_axi_req_valid,
+  input  logic [31:0] ptw_axi_req_addr,
+  input  logic [3:0] ptw_axi_req_id,
+  input  logic ptw_axi_resp_ready,
+  output logic ptw_axi_req_accepted,
+  output logic ptw_axi_resp_valid,
+  output logic [511:0] ptw_axi_resp_data,
   // peripheral read / write masters
   input  logic pa_rd_valid,
   input  logic [31:0] pa_rd_addr,
@@ -126,13 +134,13 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   assign m_rd_id[1]         = mshr_req_id;
   assign m_rd_bypass[1]     = 1'b0;
   assign m_rd_resp_ready[1] = mshr_resp_ready;
-  // read master 2: unused (UNCORE_LSU_R)
-  assign m_rd_valid[2]      = 1'b0;
-  assign m_rd_addr[2]       = 32'd0;
-  assign m_rd_size[2]       = 8'd0;
-  assign m_rd_id[2]         = 4'd0;
+  // read master 2: PTW direct read master (MASTER_PTW_R, 64B cache line)
+  assign m_rd_valid[2]      = phase0 & ptw_axi_req_valid;
+  assign m_rd_addr[2]       = phase0 ? ptw_axi_req_addr : 32'd0;
+  assign m_rd_size[2]       = phase0 ? 8'd63 : 8'd0;
+  assign m_rd_id[2]         = phase0 ? ptw_axi_req_id : 4'd0;
   assign m_rd_bypass[2]     = 1'b0;
-  assign m_rd_resp_ready[2] = 1'b0;
+  assign m_rd_resp_ready[2] = phase0 & ptw_axi_resp_ready;
   // read master 3: peripheral
   assign m_rd_valid[3]      = phase0 & pa_rd_valid;
   assign m_rd_addr[3]       = phase0 ? pa_rd_addr : 32'd0;
@@ -218,8 +226,8 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   wire unused = &{1'b0, ax_wr_resp_resp[0], ax_wr_resp_resp[1],
                   ad_resp_ready[0], ad_resp_ready[1], ad_resp_ready[2], ad_ready[1], ad_ready[2],
-                  ad_accepted_id[1], ad_accepted_id[2], ad_resp_id[1], ad_resp_id[2], ax_rd_resp_valid[2],
-                  m_rd_valid[2], ax_rd_accepted[2]};
+                  ad_accepted_id[1], ad_accepted_id[2], ad_resp_id[1], ad_resp_id[2],
+                  ax_rd_accepted_id[2], ax_rd_resp_id[2], ax_rd_acc_new[2], ax_rd_acc_new_id[2]};
 
 
   assign mshr_req_accepted    = ax_rd_accepted[1];
@@ -228,6 +236,9 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   assign mshr_resp_id         = ax_rd_resp_id[1];
   assign wb_req_accepted      = ax_wr_accepted[0];
   assign wb_resp_valid        = ax_wr_resp_valid[0];
+  assign ptw_axi_req_accepted = ax_rd_accepted[2];
+  assign ptw_axi_resp_valid   = ax_rd_resp_valid[2];
+  assign ptw_axi_resp_data    = ax_rd_resp_data[2];
   assign pa_rd_accepted       = ad_accepted[1];
   assign pa_rd_resp_valid     = ad_resp_valid[1];
   assign pa_rd_resp_data      = ax_rd_resp_data[3][31:0];

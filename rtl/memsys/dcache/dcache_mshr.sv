@@ -185,14 +185,13 @@ module dcache_mshr
       nofill_d[e]  = nofill_a[e];
       pc_hash_d[e] = alloc_en[e] ? 12'd0 : pc_hash_q[e];
       promo_b[e]   = 1'b0;
-      for (int j = 0; j < NSLOT; j++) if (tgt[j][e] && req_valid[j]) begin
+      for (int j = NSLOT - 1; j >= 0; j--) if (tgt[j][e] && req_valid[j]) begin
         if (alloc_en[e]) begin
           pf_d[e]      = req_pf[j];
           nofill_d[e]  = req_nofill[j];
           pc_hash_d[e] = req_pc_hash[j];
-        end else if (!req_pf[j]) begin
-          promo_b[e]  = 1'b1;
         end
+        if (!req_pf[j]) promo_b[e] = 1'b1;
       end
       if (promo_b[e]) begin
         pf_d[e]     = 1'b0;
