@@ -31,7 +31,7 @@ depth: 待测（由协调者补）
 | 数据字 | `XLEN_BITS = 64`；store strb `DST_STRB_W = XLEN/8 + 1`；第二字 `DST_L2_W` | `ttg_cfg_pkg` |
 | ICache 行 | `ICACHE_WORD_NUM = 16` 个 32 位字（64 字节） | `ttg_cfg_pkg` |
 | 数据缓存行 | 16 个 32 位字（64 字节） | `DCACHE_WORD_NUM` |
-| AXI 主口 | 读 4 个（0 ICache、1 数据缓存 MSHR、2 未使用 `UNCORE_LSU_R`、3 外设）；写 2 个（0 写回缓冲、1 外设） | `mem_axi.sv` |
+| AXI 主口 | 读 4 个（0 ICache、1 数据缓存 MSHR、2 PTW 直连 `MASTER_PTW_R`、3 外设）；写 2 个（0 写回缓冲、1 外设） | `mem_axi.sv` |
 | DDR 从口 | 数据 256 位、地址 32 位、id 6 位 | `mem_top` 端口 |
 | AXI id | CPU 侧主口 4 位（`AX_ID_W`），3 个适配通道（`AX_NCH`：ICache 读、外设读、外设写） | `memcpu_pkg` |
 | 外部 MMIO 开关 | 参数 `EXT_MMIO_EN`（默认 0 走仿真 `peripheral_axi`；1 走独立 64-bit 完整 AXI4（单拍传输、真实 `ARSIZE/AWSIZE`）`mmio_*` 绕开 LLC，`chip_top` 开启） | `mem_top.sv` / `mem_periph_wrap.sv` / `mem_mmio_axi.sv` |
@@ -63,14 +63,14 @@ depth: 待测（由协调者补）
   ├ peripheral_axi (u_periph) + 外设响应保持寄存器
   ├ ICache 探测响应寄存器（dc_resp_*_q）
   └ mem_axi    (u_axi)     : 四个主口的粘合、axi_subsys、axi_cpu_port_adapter
-        ├ axi_subsys           (u_axi)   : AXI 互连 + LLC（axi_subsys.md、axi_interconnect.md、axi_llc.md）
+        ├ axi_subsys           (u_axi)   : 1 MiB 4-bank 真 1RW 私有 L2 + 16 MiB 4-slice 真 1RW 共享 L3（axi_subsys.md、l2_cache.md、l3_cache.md）
         └ axi_cpu_port_adapter (u_adapt) : 非数据缓存主口的 CPU 侧握手视图（axi_cpu_port_adapter.md）
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `mem_top.sv` | 396 | 顶层：端口、节拍、各模块连线、两个核侧寄存器 |
-| `mem_axi.sv` | 237 | AXI 一侧：四个主口的输入整形、实例化 `axi_subsys` 和 `axi_cpu_port_adapter`、把响应拆回各主口 |
+| `mem_top.sv` | 404 | 顶层：端口、节拍、各模块连线、两个核侧寄存器 |
+| `mem_axi.sv` | 248 | AXI 一侧：四个主口的输入整形、实例化 `axi_subsys` 和 `axi_cpu_port_adapter`、把响应拆回各主口 |
 | `mem_periph_wrap.sv` | 180 | 外设路径二选一：`EXT_MMIO_EN = 0` 走仿真 `peripheral_axi`，1 走 `mem_mmio_axi`，保持寄存的响应边界 |
 | `mem_mmio_axi.sv` | 235 | 64-bit 完整 AXI4 MMIO 主口：LSU 的非缓存请求直接变成单拍 AXI4 读写（Device-nGnRnE，精确 `ARSIZE/AWSIZE` 与字节地址），绕开 LLC |
 | `../memcpu_pkg/memcpu_pkg.sv`（`rtl/memsys/memcpu_pkg/`） | 78 | 共用常量：端口数（`NLD`、`NST`、`P3`）、id 宽度（`LD_ID_W`、`ST_ID_W`、`RT_ID_W`、`FILL_LINE_W`）、路由主人枚举、ReplayType `REPLAY_*`（唯一定义，DCache / 路由块 / LSU 都从这里导入）与 LSU 重放等待 `replay_wait`、Sv39 页表常量、遍历器状态枚举、外设和 AXI 适配器常量 |
@@ -107,7 +107,7 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 - **节拍**：`mem_top` 里的节拍计数器是 16 倍频旧结构的遗留（`TICKS = 16` 时存储域一个 CPU 周期跑 16 拍，测试台只在第 0 拍给核时钟）。现在 `AXI_SUBSYSTEM_FREQ_DIV = 1`，`phase0` 和 `phase_last` 是常数（`g_ph_const`），门控和寄存器的使能全部消去，`phase_q` 只保留作测试台的探针（`tb/core/core_public.vlt`）；
 - **模型没有顶层模块**：`MemSubsystem` 只是容器和端口绑定（`MemSubsystem::init`），各子模块的先后顺序由 `SimCpu::cycle` 里自动生成的序列给出（`wb_` → `mshr_` → `dcache_.comb_stage2` → `mem_route_block.comb_response` → …… → `ptw_block.comb_request` → `mem_route_block.comb_request` → `dcache_.comb_stage1` → `wb_` / `mshr_` 的 `comb_dcache_to_axi` → `ptw_block.comb_feedback` → `peripheral_axi_`）。RTL 是一个纯组合网表加寄存器；
-- **LLC 的表**：模型里 LLC 的元数据、有效位、替换位表在 `MemSubsystem.cpp` 里的 `AxiLlcTableRuntime` 实现（并且没有数据存储，数据来自功能内存）；RTL 的 LLC 在 `axi_llc`（见 axi_llc.md）；
+- **L2 / L3 存储层次**：模型里 L2 / L3 分别由 `AXI_L2` / `AXI_L3` 实现（数据来自功能内存）；RTL 对应 `axi_subsys` 内的 `l2_cache`（见 `l2_cache.md`）与 `l3_cache`（见 `l3_cache.md`），旧单引擎 `axi_interconnect` / `axi_llc` 已于 EXP-076 归档删除；
 - **DDR**：RTL 的 DDR 一侧是 256 位 AXI 从口，由测试台的 `SimDDR` 回答；模型里是 `AxiSubsystem` 内部的内存模型；
 - **设备**：不在 RTL 内，见 peripheral_axi.md。
 
@@ -132,6 +132,7 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 ## 10. 变更记录
 
+- 2026-12-01（EXP-076 Phase 2）：`mem_top.sv` 与 `mem_axi.sv` 接通 `mem_route` → `m_rd[2]`（`MASTER_PTW_R`）直连私有 L2 通路，`axi_subsys` 切换至 1 MiB 4-bank 真 6T 1RW 私有 L2（`l2_cache`，见 `l2_cache.md`）。
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：合并 `axi_llc`（`tw_q` 写流水 + `lk_*_q` 读寄存 + `wport`/`mshr`/`victim` 解耦）、`dcache`（并行 `ttg_popcount` + CAM 去重 + MSHR/WB AXI 解耦）、`dcache_pf_berti_hist` 与 `axi_ic_stage` 时序切链；Tier 1（0.50 ns / 真 SRAM）`axi_subsys` TNS `−66.5%`、`dcache` WNS `−1.46 → −1.19 ns`（−7 级）；详见总仓 `docs/exp/EXP-075-fe-mem-timing.md`。
 - 2026-11-29 清理 E：改名 `peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重（周期不变）。`memcpu_pkg` 成为 ReplayType 编码的唯一定义：`dcache_pkg::RP_*` 与 `lp_pkg::RT_*`（同值）删除，使用者按名导入 `memcpu_pkg::REPLAY_*`；`lp_pkg::replay_wait`（含 `RWAIT`）移入 `memcpu_pkg`，位宽改用 `LSU_REPLAY_WAIT_CYCLES_WIDTH`。

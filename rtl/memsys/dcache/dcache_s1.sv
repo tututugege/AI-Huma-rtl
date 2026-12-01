@@ -39,6 +39,9 @@ module dcache_s1
   input  logic [LINE_BITS-1:0] fr_data,
   // stage-2 results of this tick
   input  logic                 s2_fill_valid,             // out.fill_write.valid
+  // SWB preemption & store backpressure (purely from registered SWB state)
+  input  logic [WBANKS-1:0]    swb_preempt_mask,
+  input  logic                 st_swb_full,
   // stores merged into the incoming fill (applied to the snapshot)
   input  logic [NST-1:0]       mrg_en,
   input  logic [DW-1:0]          mrg_data     [NST],
@@ -71,10 +74,14 @@ module dcache_s1
   output logic [LINE_BITS-1:0] s2f_data,
   output logic                 same_fill,                 // fill request is the line already in stage 2
   // ---- next-cycle synchronous SRAM read launch (S1 -> S2 edge) ----
-  output logic [NSLOT-1:0]     s1_rd_en,
+  output logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
   output logic [SET_W-1:0]     s1_rd_set    [NSLOT],
+  output logic [NLD-1:0]       s1_ld_data_re,             // Data SRAM read launch (demand/retry loads only)
+  output logic [WBANK_W-1:0]   s1_rd_wbank  [NLD],
   output logic                 s1_fs_en,
-  output logic [SET_W-1:0]     s1_fs_set
+  output logic [SET_W-1:0]     s1_fs_set,
+  output logic                 fill_occupies_bank_o,
+  output logic [WBANKS-1:0]    s1_rd_bank_busy
 );
 
   // ------------------------------------------------------------------ state
@@ -169,47 +176,47 @@ module dcache_s1
     assign req_l2[i]   = st_req_valid[i] ? st_req_l2[i]   : (use_pend[NLD+i] ? rty_l2_q[i]   : slot_l2_q[i]);
   end
 
-  // ------------------------------------------------------------------ fill snapshot control
+  // ------------------------------------------------------------------ fill snapshot control (TRUE 1RW exclusion)
   logic fill_hold, fill_occupies_bank, fill_snap;
-  logic [BANK_W-1:0] fill_bank;
-  assign same_fill          = s2f_valid_q && fr_valid && s2f_line_q == fr_line;
-  assign fill_hold          = same_fill && !s2_fill_valid;          // fill stalled in stage 2 (WB full): keep it
-  assign fill_occupies_bank = fr_valid && !(same_fill && s2_fill_valid);
-  assign fill_snap          = fr_valid && !same_fill;               // new line enters stage 2
-  assign fill_bank          = fr_line[BANK_W-1:0];
+  assign same_fill            = s2f_valid_q && fr_valid && s2f_line_q == fr_line;
+  assign fill_hold            = same_fill && !s2_fill_valid;          // fill stalled in stage 2 (WB full): keep it
+  assign fill_occupies_bank   = fr_valid || s2_fill_valid;            // victim read (T-1) + fill write (T)
+  assign fill_snap            = fr_valid && !same_fill && !s2_fill_valid; // defer new snapshot while writing SRAM
+  assign fill_occupies_bank_o = fill_occupies_bank;
 
-  // ------------------------------------------------------------------ bank grant
-  // Order: fill snapshot, loads, stores; port order inside a class.  The ports that issue a hidden retry
-  // this cycle (use_pend | use_new) are granted first inside their class (a retry cannot be starved by a lower port).
-  logic [NSLOT-1:0] grant, retry_first;
-  logic [BANK_W-1:0] req_bank [NSLOT];
-  logic [1:0] key [NSLOT];
+  // ------------------------------------------------------------------ word-bank grant (addr[5:3], 8 banks)
+  // Order: fill (all 8 banks), SWB preempt, loads, stores (gated by !st_swb_full); retries first inside class.
+  logic [NSLOT-1:0]    grant, retry_first;
+  logic [WBANK_W-1:0]  req_bank [NSLOT];
+  logic [1:0]          key [NSLOT];
   for (genvar i = 0; i < NSLOT; i++) begin : g_bank
-    assign req_bank[i] = req_addr[i][OFF_W +: BANK_W];
+    assign req_bank[i]    = req_addr[i][SB_OFF +: WBANK_W];
     assign retry_first[i] = use_pend[i] || use_new[i];
-    assign key[i] = {i >= NLD, !retry_first[i]};
+    assign key[i]         = {i >= NLD, !retry_first[i]};
   end
   for (genvar i = 0; i < NSLOT; i++) begin : g_grant
     logic no_earlier_same_bank;
+    logic st_blocked;
+    assign st_blocked = (i >= NLD) && st_swb_full;
     always_comb begin
       no_earlier_same_bank = 1'b1;
       for (int j = 0; j < NSLOT; j++) begin
-        if (j != i && req_v[j] && req_bank[j] == req_bank[i] && (key[j] < key[i] || (key[j] == key[i] && j < i)))
+        if (j != i && req_v[j] && !((j >= NLD) && st_swb_full) &&
+            req_bank[j] == req_bank[i] && (key[j] < key[i] || (key[j] == key[i] && j < i)))
           no_earlier_same_bank = 1'b0;
       end
-      grant[i] = req_v[i] && !(fill_occupies_bank && fill_bank == req_bank[i]) && no_earlier_same_bank;
+      grant[i] = req_v[i] && !fill_occupies_bank && !st_blocked &&
+                 !swb_preempt_mask[req_bank[i]] && no_earlier_same_bank;
     end
   end
 
-  // ------------------------------------------------------------------ prefetch tag probe (lowest priority)
-  // The first load port without a request (real or hidden retry) carries the FIFO head if the bank of its line is free.
-  logic [BANK_W-1:0] pf_bank;
+  // ------------------------------------------------------------------ prefetch tag probe (lowest priority, bank 0)
+  // The first load port without a request (real or hidden retry) carries the FIFO head if word-bank 0 is free.
   logic              pf_bank_busy, pf_go;
   logic [NLD-1:0]    idle_first;
-  assign pf_bank = pf_head_line[BANK_W-1:0];
   always_comb begin
-    pf_bank_busy = fill_occupies_bank && fill_bank == pf_bank;
-    for (int j = 0; j < NSLOT; j++) if (grant[j] && req_bank[j] == pf_bank) pf_bank_busy = 1'b1;
+    pf_bank_busy = fill_occupies_bank || swb_preempt_mask[0];
+    for (int j = 0; j < NSLOT; j++) if (grant[j] && req_bank[j] == '0) pf_bank_busy = 1'b1;
     idle_first = '0;
     for (int i = NLD - 1; i >= 0; i--) if (!req_v[i]) begin
       idle_first = '0;
@@ -219,6 +226,16 @@ module dcache_s1
     pf_sel = pf_go ? idle_first : '0;
   end
   assign pf_taken = pf_go;
+
+  // Banks occupied by fill or S1 load/store/pf (SWB drains all other banks that have pending writes)
+  always_comb begin
+    for (int b = 0; b < WBANKS; b++) begin
+      s1_rd_bank_busy[b] = fill_occupies_bank || (pf_go && (b == 0));
+      for (int j = 0; j < NSLOT; j++) begin
+        if (grant[j] && (req_bank[j] == WBANK_W'(b))) s1_rd_bank_busy[b] = 1'b1;
+      end
+    end
+  end
   for (genvar i = 0; i < NLD; i++) begin : g_prep
     // hidden retries count as replays; real requests carry the LSU's replay flag
     assign perf_rep_d[i] = ld_req_valid[i] ? ld_req_replay[i] : 1'b1;
@@ -266,9 +283,13 @@ module dcache_s1
   end
 
   // Synchronous SRAM read launch (addresses for next cycle's S2 lookup, aligned with S1->S2 posedge)
-  assign s1_rd_en  = (req_v & grant) | {{NST{1'b0}}, pf_sel};
-  assign s1_fs_en  = s2f_valid_d;
-  assign s1_fs_set = s2f_line_d[SET_W-1:0];
+  assign s1_rd_en      = (req_v & grant) | {{NST{1'b0}}, pf_sel};
+  assign s1_ld_data_re = req_v[NLD-1:0] & grant[NLD-1:0];
+  assign s1_fs_en      = s2f_valid_d;
+  assign s1_fs_set     = s2f_line_d[SET_W-1:0];
+  for (genvar i = 0; i < NLD; i++) begin : g_s1_wbank
+    assign s1_rd_wbank[i] = req_addr[i][SB_OFF +: WBANK_W];
+  end
   for (genvar i = 0; i < NSLOT; i++) begin : g_s1_rset
     if (i < NLD) begin : g_ld_rset
       assign s1_rd_set[i] = pf_sel[i] ? pf_head_line[SET_W-1:0] : req_addr[i][OFF_W +: SET_W];

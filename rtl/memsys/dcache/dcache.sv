@@ -100,13 +100,14 @@ module dcache
 
   // per-slot views
   logic [LINE_W-1:0]    slot_line [NSLOT];
-  logic [SET_W-1:0]     st_set    [NST];
+  logic [SET_W-1:0]     ld_set    [NLD], st_set [NST];
   logic [WORD_W-1:0]    st_word   [NST], ld_word [NLD];
   logic [LINE_W-1:0]    ld_line   [NLD], st_line [NST];
   logic [31:0]          ld_addr   [NLD], st_addr [NST];
   for (genvar i = 0; i < NLD; i++) begin : g_ldv
     assign slot_line[i] = slot_addr[i][31:OFF_W];
     assign ld_line[i]   = slot_addr[i][31:OFF_W];
+    assign ld_set[i]    = slot_addr[i][OFF_W +: SET_W];
     assign ld_word[i]   = slot_addr[i][SB_OFF +: WORD_W];
     assign ld_addr[i]   = slot_addr[i];
   end
@@ -134,20 +135,18 @@ module dcache
   logic [WAYS-1:0]      rd_pf    [NSLOT];
   logic [WAYS-1:0]      ld_rd_pf [NLD];
   logic [TAG_W-1:0]     rd_tag   [NSLOT][WAYS];
-  logic [DW-1:0]          rd_data  [NSLOT][WAYS];
+  logic [DW-1:0]        ld_rd_data [NLD][WAYS];
   logic [WAYS-1:0]      fs_valid, fs_dirty;
   logic [2:0]           fs_plru;
   logic [TAG_W-1:0]     fs_tag   [WAYS];
   logic [LINE_BITS-1:0] fs_line  [WAYS];
   logic [WAYS-1:0]      ld_rd_valid [NLD], st_rd_valid [NST];
   logic [TAG_W-1:0]     ld_rd_tag   [NLD][WAYS], st_rd_tag [NST][WAYS];
-  logic [DW-1:0]          ld_rd_data  [NLD][WAYS];
   for (genvar i = 0; i < NLD; i++) begin : g_rdl
     assign ld_rd_valid[i] = rd_valid[i];
     assign ld_rd_pf[i]    = rd_pf[i];
     assign slot_lsu[i]    = !slot_id[i][31];
     assign ld_rd_tag[i]   = rd_tag[i];
-    assign ld_rd_data[i]  = rd_data[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_rds
     assign st_rd_valid[i] = rd_valid[NLD+i];
@@ -166,8 +165,8 @@ module dcache
   logic [NST-1:0]       st_mreq, st_pw, st_lu, st_mrg, s2st_valid;
   logic [1:0]           s2st_replay [NST], st_pw_way [NST];
   logic                 fill_valid, fill_dirty, fill_done, evict_valid;
-  logic [1:0]           fill_way_tgt;
-  logic [LINE_BITS-1:0] fill_data, evict_data;
+  logic [1:0]           fill_victim, fill_way_tgt;
+  logic [LINE_BITS-1:0] fill_data, evict_data, evict_data_swb;
   logic [MSHR_IDW-1:0]  fill_done_id;
   logic [LINE_W-1:0]    evict_line;
   logic [1:0]           lu_way_w [NSLOT];
@@ -180,8 +179,22 @@ module dcache
 
   logic [NSLOT-1:0]     s1_rd_en;
   logic [SET_W-1:0]     s1_rd_set [NSLOT];
+  logic [NLD-1:0]       s1_ld_data_re;
+  logic [WBANK_W-1:0]   s1_rd_wbank [NLD];
   logic                 s1_fs_en;
   logic [SET_W-1:0]     s1_fs_set;
+  logic                 fill_occupies_bank;
+  logic [WBANKS-1:0]    s1_rd_bank_busy;
+  // SWB wires
+  logic [WBANKS-1:0]    swb_preempt_mask;
+  logic                 st_swb_full;
+  logic [DW-1:0]        swb_ld_data [NLD];
+  logic [SBW-1:0]       swb_ld_strb [NLD];
+  logic [WBANKS-1:0]    swb_wr_en;
+  logic [SET_W-1:0]     swb_wr_set  [WBANKS];
+  logic [1:0]           swb_wr_way  [WBANKS];
+  logic [DW-1:0]        swb_wr_data [WBANKS];
+  logic [SBW-1:0]       swb_wr_strb [WBANKS];
 
   dcache_s1 u_s1 (
     .clk(clk), .rst_n(rst_n),
@@ -197,6 +210,7 @@ module dcache
     .blocked(pend_valid),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_id(fr_id), .fr_dirty(frf_dirty), .fr_data(frf_data),
     .s2_fill_valid(fill_valid),
+    .swb_preempt_mask(swb_preempt_mask), .st_swb_full(st_swb_full),
     .mrg_en(st_mrg), .mrg_data(slot_data), .mrg_strb(slot_strb), .mrg_word(st_word),
     .mrg_l2(slot_l2),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .slot_id(slot_id),
@@ -205,21 +219,47 @@ module dcache
     .retry_busy(retry_busy),
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .same_fill(same_fill),
-    .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set)
+    .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
+    .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
+    .fill_occupies_bank_o(fill_occupies_bank), .s1_rd_bank_busy(s1_rd_bank_busy)
+  );
+
+  dcache_swb u_swb (
+    .clk(clk), .rst_n(rst_n),
+    .fill_occupies_bank(fill_occupies_bank),
+    .s1_rd_bank_busy(s1_rd_bank_busy),
+    .s2_st_granted(slot_granted[NSLOT-1:NLD]),
+    .preempt_mask(swb_preempt_mask),
+    .st_swb_full(st_swb_full),
+    .fill_valid(fill_valid),
+    .fw_set(s2f_line[SET_W-1:0]),
+    .fill_victim(fill_victim),
+    .fill_way_tgt(fill_way_tgt),
+    .st_pw(st_pw), .st_set(st_set), .st_way(st_pw_way), .st_word(st_word),
+    .st_data(slot_data), .st_strb(slot_strb), .st_l2(slot_l2),
+    .ld_set(ld_set), .ld_way(ld_lu_way), .ld_word(ld_word),
+    .ld_byp_data(swb_ld_data), .ld_byp_strb(swb_ld_strb),
+    .fs_set(s2f_line[SET_W-1:0]), .fs_victim(fill_victim),
+    .fs_evict_in(evict_data), .fs_evict_out(evict_data_swb),
+    .wr_en(swb_wr_en), .wr_set(swb_wr_set), .wr_way(swb_wr_way),
+    .wr_data(swb_wr_data), .wr_strb(swb_wr_strb)
   );
 
   dcache_arr u_arr (
     .clk(clk), .rst_n(rst_n),
-    .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
-    .rd_en(slot_granted), .rd_addr(slot_addr), .rd_valid(rd_valid), .rd_pf(rd_pf),
-    .pfc_en(pfc_en), .pfc_way(ld_lu_way), .fw_pf(s2f_pf), .rd_tag(rd_tag), .rd_data(rd_data),
-    .fs_en(s2f_valid), .fs_set(s2f_line[SET_W-1:0]), .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_plru(fs_plru),
+    .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
+    .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
+    .rd_addr(slot_addr), .rd_valid(rd_valid), .rd_pf(rd_pf),
+    .rd_tag(rd_tag), .rd_data(ld_rd_data),
+    .fs_set(s2f_line[SET_W-1:0]), .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_plru(fs_plru),
     .fs_tag(fs_tag), .fs_line(fs_line),
-    .sw_en(st_pw), .sw_set(st_set), .sw_way(st_pw_way), .sw_word(st_word), .sw_data(slot_data), .sw_strb(slot_strb),
-    .sw_l2(slot_l2),
+    .pfc_en(pfc_en), .pfc_way(ld_lu_way),
+    .st_dirty_en(st_pw), .st_dirty_set(st_set), .st_dirty_way(st_pw_way),
     .lu_en({st_lu, ld_lu}), .lu_way(lu_way_w),
+    .swb_wr_en(swb_wr_en), .swb_wr_set(swb_wr_set), .swb_wr_way(swb_wr_way),
+    .swb_wr_data(swb_wr_data), .swb_wr_strb(swb_wr_strb),
     .fw_en(fill_valid), .fw_set(s2f_line[SET_W-1:0]), .fw_way(fill_way_tgt), .fw_tag(s2f_line[LINE_W-1:SET_W]),
-    .fw_dirty(fill_dirty), .fw_data(fill_data)
+    .fw_dirty(fill_dirty), .fw_pf(s2f_pf), .fw_data(fill_data)
   );
 
   dcache_s2_ld u_ld (
@@ -230,6 +270,7 @@ module dcache
     .slot_valid(slot_valid[NLD-1:0]), .slot_replayed(slot_replayed[NLD-1:0]), .slot_addr(ld_addr),
     .retry_issue(retry_issue[NLD-1:0]), .icache_req_s2(icache_req_s2),
     .rd_valid(ld_rd_valid), .rd_tag(ld_rd_tag), .rd_data(ld_rd_data),
+    .swb_byp_data(swb_ld_data), .swb_byp_strb(swb_ld_strb),
     .byp_valid(byp_hit), .byp_data(byp_data), .find_hit(mshr_find_hit[NLD-1:0]), .free_in(mshr_free),
     .resp_valid(s2ld_valid), .resp_data(s2ld_data), .resp_retry(s2ld_retry), .resp_replay(s2ld_replay),
     .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
@@ -249,7 +290,7 @@ module dcache
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_tag(fs_tag), .fs_line(fs_line), .fs_plru(fs_plru),
     .wb_has_room(wb_free != '0),
-    .fill_valid(fill_valid), .fill_way_tgt(fill_way_tgt), .fill_dirty(fill_dirty),
+    .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt), .fill_dirty(fill_dirty),
     .fill_data(fill_data), .fill_done(fill_done), .fill_done_id(fill_done_id),
     .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data)
   );
@@ -310,7 +351,7 @@ module dcache
     .byp_en(slot_granted[NLD-1:0]), .byp_line(ld_line), .byp_word(ld_word),
     .mrg_en(slot_granted[NSLOT-1:NLD]), .mrg_line(st_line), .mrg_word(st_word), .mrg_data(slot_data),
     .mrg_strb(slot_strb), .mrg_l2(slot_l2),
-    .push_valid(evict_valid), .push_line(evict_line), .push_data(evict_data),
+    .push_valid(evict_valid), .push_line(evict_line), .push_data(evict_data_swb),
     .free(wb_free), .byp_hit(byp_hit), .byp_data(byp_data), .mrg_ok(wb_mrg_ok), .mrg_busy(wb_mrg_busy),
     .ax_req_valid(wb_req_valid), .ax_req_line(wb_ax_line), .ax_req_data(wb_ax_data)
   );

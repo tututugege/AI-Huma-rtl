@@ -52,7 +52,7 @@ module dcache_cover
     for (int j = 1; j < NSLOT; j++)
       for (int i = 0; i < j; i++)
         if (slot_valid[j] && slot_replayed[j] && slot_valid[i] && !slot_replayed[i] &&
-            slot_addr[i][OFF_W +: BANK_W] == slot_addr[j][OFF_W +: BANK_W]) req_bank_conflict = 1'b1;
+            slot_addr[i][SB_OFF +: WBANK_W] == slot_addr[j][SB_OFF +: WBANK_W]) req_bank_conflict = 1'b1;
     for (int i = 0; i < NLD; i++) begin
       if (s2ld_valid[i] && s2ld_replay[i] == REPLAY_MSHR_FULL) ld_full = 1'b1;
       if (s2ld_valid[i] && s2ld_replay[i] == REPLAY_MSHR_HIT && !ld_mreq[i]) ld_mhit = 1'b1;

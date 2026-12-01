@@ -1,10 +1,9 @@
 `default_nettype none
 // Ref: MemSubSystem/MSHR.cpp  MSHR::comb_inputs_dcache (allocation / merge loop over the request ports)
-// C++ walks the NSLOT request ports in order: a request joins the entry that already holds its line, else takes the
-// lowest free entry (free entries counted after this tick's fill release).  The granted requests of one tick are in
-// distinct banks, hence on distinct lines, so a request can only match an entry that existed before this tick (the
-// C++ "line allocated earlier in the same loop" case is unreachable); the k-th allocating request takes the k-th lowest
-// free entry (chain over the free vector).  A request that finds no free entry gets no target (dropped, as in C++).
+// C++ walks the NSLOT request ports in order: a request joins the entry that already holds its line (including one
+// allocated by an earlier port in this same tick under word-interleaved banking), else takes the lowest free entry
+// (counted after this tick's fill release).  The k-th unique allocating request takes the k-th lowest free entry via
+// ttg_pick_k; duplicate same-line requests on later ports join their leader's allocated entry.
 module dcache_mshr_alloc
   import dcache_pkg::*;
 (
@@ -17,18 +16,27 @@ module dcache_mshr_alloc
   output logic [LINE_W-1:0]   alloc_line [MSHR_N]      // line of the new entry
 );
 
-  // Parallel free-slot picking via ttg_pick_k (replaces NSLOT-deep serial ttg_first_set chain, bit-exact)
-  logic [NSLOT-1:0]  has_exist, need_alloc;
+  logic [NSLOT-1:0]  has_exist, dup_earlier, need_alloc;
   logic [MSHR_N-1:0] free_pk  [NSLOT];
   /* verilator lint_off UNUSEDSIGNAL */
   logic [NSLOT-1:0]  free_pk_v;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [MSHR_N-1:0] alloc_oh [NSLOT];
+  logic [$clog2(NSLOT)-1:0] dup_leader [NSLOT];
 
+  // Detect same-cycle same-line duplicates among new misses (lowest port index j is the allocating leader)
   for (genvar j = 0; j < NSLOT; j++) begin : g_exist
     always_comb begin
-      has_exist[j]  = |exist_oh[j];
-      need_alloc[j] = req_valid[j] && !has_exist[j];
+      has_exist[j]   = |exist_oh[j];
+      dup_earlier[j] = 1'b0;
+      dup_leader[j]  = '0;
+      for (int i = j - 1; i >= 0; i--) begin
+        if (req_valid[i] && !(|exist_oh[i]) && (req_line[i] == req_line[j])) begin
+          dup_earlier[j] = 1'b1;
+          dup_leader[j]  = $clog2(NSLOT)'(i);
+        end
+      end
+      need_alloc[j] = req_valid[j] && !has_exist[j] && !dup_earlier[j];
     end
   end
 
@@ -47,11 +55,16 @@ module dcache_mshr_alloc
     always_comb begin
       alloc_oh[j] = '0;
       if (need_alloc[j]) alloc_oh[j] = free_pk[rank_j[$clog2(NSLOT)-1:0]];
-      tgt[j] = !req_valid[j] ? '0 : (has_exist[j] ? exist_oh[j] : alloc_oh[j]);
     end
   end
 
   always_comb begin
+    for (int j = 0; j < NSLOT; j++) begin
+      if (!req_valid[j])         tgt[j] = '0;
+      else if (has_exist[j])     tgt[j] = exist_oh[j];
+      else if (dup_earlier[j])   tgt[j] = alloc_oh[dup_leader[j]];
+      else                       tgt[j] = alloc_oh[j];
+    end
     alloc_en = '0;
     for (int j = 0; j < NSLOT; j++) alloc_en = alloc_en | alloc_oh[j];
     for (int e = 0; e < MSHR_N; e++) begin

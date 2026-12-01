@@ -11,13 +11,18 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 ## 1. 职责
 
-数据缓存只有 4 个 load 口，而要访问它的有三方：LSU、ICache（取指缺失时"探测"一下数据缓存里有没有这行，见 icache.md）、页表遍历器。`mem_route` 把后两者的请求塞进数据缓存的**最后一个 load 口**（`P3 = NLD - 1`），并把响应分回各自的主人。
+数据缓存只有 4 个 load 口，而要访问它的有三方：LSU、ICache（取指缺失时"探测"一下数据缓存里有没有这行，见 icache.md）、页表遍历器（PTW）。`mem_route` 把后两者的 L1D 一致性探测请求塞进数据缓存的**最后一个 load 口**（`P3 = NLD - 1`），并把 PTW 的 L1D 缺失请求直接路由至私有 L2 的专用读主口（`MASTER_PTW_R = 2`）：
 
-1. **请求侧**（`comb_request`）：本拍如果 ICache 或页表遍历器有请求，就占用 P3，把 LSU 在 P3 上的请求挤掉；ICache 优先于遍历器；同一个主人不能连续两拍赢得 P3（防止饿死 LSU）。被挤掉的 LSU 请求记下来，等响应回来时给 LSU 一个 CONFLICT 重发。路由请求的 id 第 31 位置 1，用来在响应里认出自己；
-2. **响应侧**（`comb_response`）：数据缓存的响应里，第 31 位为 1 的是路由块自己的，对 LSU 隐藏；P3 上属于路由请求的响应按主人分发（ICache：命中给数据、冲突给重试或缺失、等填充给缺失；遍历器：命中给 PTE，冲突或等填充则唤醒遍历器重发）；被挤掉的 LSU 请求，在这里补一个 CONFLICT 响应；
+1. **请求侧**（`comb_request`）：本拍如果 ICache 或页表遍历器有请求（且 PTW 没有在途的 L2 读请求），就占用 P3，把 LSU 在 P3 上的请求挤掉；ICache 优先于遍历器；同一个主人不能连续两拍赢得 P3（防止饿死 LSU）。两者均置 `dcache_req_icache_probe = 1`（**仅查找探测，零 L1D MSHR 分配、零 L1D 填充污染**）。被挤掉的 LSU 请求记下来，等响应回来时给 LSU 一个 CONFLICT 重发。路由请求的 id 第 31 位置 1，用来在响应里认出自己；
+2. **响应侧**（`comb_response`）：数据缓存的响应里，第 31 位为 1 的是路由块自己的，对 LSU 隐藏；P3 上属于路由请求的响应按主人分发：
+   - **ICache**：命中给 32 位指令字、冲突且 retry 给重试、冲突无 retry 或 MSHR 等待给缺失；
+   - **PTW**（EXP-076 硅片一致 PTW→L2）：
+     - L1D/SWB/WB **命中**：直接返回 64 位最新 PTE（`ptw_event_valid = 1`，2 拍延迟，保证脏 PTE 100% 一致）；
+     - L1D **冲突 / MSHR 或 fill 在途**（`CONFLICT && retry`）：发 `ptw_wakeup_walk = 1` 重试，确保与在途 store 合并一致；
+     - L1D **缺失**（`CONFLICT && !retry`）：不分配 L1D MSHR、不污染 L1D，**当拍零气泡**经 `ptw_axi`（`MASTER_PTW_R = 2`）直发私有 L2（最高读优先级 + 专用保留 MSHR），待 L2 返回整行后按 `ptw_l2_addr_q[5:3]` 选出 64 位 PTE 上报 `ptw_event_*`；
 3. store 请求、store 响应、`mshr_fill` 通知原样直通。
 
-一次只有一个路由请求在途（响应下一拍回来）。
+一次最多只有一个 P3 路由探测在途（响应下一拍回来），且最多只有一个 PTW→L2 在途读请求（`ptw_l2_busy_q`）。
 
 ## 2. 配置
 
@@ -43,8 +48,9 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 | 出 | `lsu_resp_load_*`、`lsu_resp_store_*`、`lsu_resp_mshr_fill(_line)` | 回 LSU 的响应 |
 | 出 | `icache_resp_valid/retry/miss/data` | 回 ICache 的探测结果（32 位数据） |
 | 出 | `ptw_event_valid/data/req_id`、`ptw_wakeup_walk` | 回遍历器：PTE 到了（带 id）、或"请重发读" |
-| 出 | `dcache_req_load_*`、`dcache_req_store_*`、`dcache_req_icache_probe` | 给数据缓存的请求；`icache_probe` 告诉数据缓存 P3 上是 ICache 探测 |
+| 出 | `dcache_req_load_*`、`dcache_req_store_*`、`dcache_req_icache_probe` | 给数据缓存的请求；`icache_probe` 表示 P3 上为仅查找探测（ICache 或 PTW，不分配 L1D MSHR） |
 | 出 | `ptw_grant_valid/req_id` | 遍历器的读请求被接受（占到了 P3），id 是分配给它的路由 id |
+| 入 / 出 | `ptw_axi_req_*`、`ptw_axi_resp_*` | PTW L1D 探测缺失后直连私有 L2 的 `MASTER_PTW_R = 2` 64B 读主口（64B 行对齐，按 `addr[5:3]` 取 64 位 PTE） |
 
 ## 4. 结构
 
@@ -57,34 +63,33 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `mem_route.sv` | 147 | 顶层与直通路径 |
-| `mem_route_req.sv` | 76 | 请求侧 |
-| `mem_route_resp.sv` | 97 | 响应侧 |
-| `mem_route_state.sv` | 62 | 状态寄存器 |
+| `mem_route.sv` | 158 | 顶层与直通路径 |
+| `mem_route_req.sv` | 118 | 请求侧（P3 探测仲裁 + PTW→L2 `ptw_axi_req` 发射） |
+| `mem_route_resp.sv` | 109 | 响应侧（LSU / ICache / PTW 分流与 PTW 缺失当拍零气泡发 L2） |
+| `mem_route_state.sv` | 86 | 状态寄存器（含 `ptw_l2_*` 在途状态） |
 
-状态（`mem_route_state`）：上一拍路由请求的主人 `issued_owner_q`（2 位）、它的 id `issued_id_q`（4 位）、它的地址第 2 位 `issued_hi_q`（ICache 要 64 位字里的哪个 32 位半）、下一个路由 id `next_id_q`、遍历器在等填充 `ptw_wait_q`、被挤掉的 LSU 请求的有效位和 id `lsu_replay_valid_q`/`lsu_replay_id_q`（31 位）。
+状态（`mem_route_state`）：上一拍路由请求的主人 `issued_owner_q`（2 位）、它的 id `issued_id_q`（4 位）、它的地址 `issued_addr_q`（供 ICache 选 32 位半及 PTW 缺失直发 L2）、下一个路由 id `next_id_q`、被挤掉的 LSU 请求的有效位和 id `lsu_replay_valid_q`/`lsu_replay_id_q`（31 位），以及 PTW→L2 在途状态 `ptw_l2_busy_q` / `ptw_l2_sent_q` / `ptw_l2_addr_q` / `ptw_l2_req_id_q` / `ptw_l2_axi_id_q`（旧 L1D `ptw_wait_q` 已于 EXP-076 删除）。
 
 ## 5. 一拍内的数据流
 
 ### 5.1 请求侧
 
-1. `icache_cand = icache_req_valid && issued_owner_q != OWN_ICACHE`，`walk_cand = walk_req_valid && issued_owner_q != OWN_WALK`；有 `icache_cand` 则本拍主人是 ICACHE，否则有 `walk_cand` 则是 WALK，否则无；
+1. `icache_cand = icache_req_valid && issued_owner_q != OWN_ICACHE`，`walk_cand = walk_req_valid && !ptw_l2_busy_q && issued_owner_q != OWN_WALK`；有 `icache_cand` 则本拍主人是 ICACHE，否则有 `walk_cand` 则是 WALK，否则无；
 2. 有主人时 P3 的请求换成路由请求：valid = 1、地址 = 主人的地址、id = `{1, 0…, next_id_q}`、replay = 0；否则 P3 照常是 LSU 的请求；
-3. `dcache_req_icache_probe` = 主人是 ICACHE；`ptw_grant_valid` = 主人是 WALK，`ptw_grant_req_id` = `next_id_q`；
-4. 记录 `lsu_replay_valid_d/id_d` = LSU 在 P3 上的请求（不论有没有被挤掉，只有授权时才写入状态寄存器）。
+3. `dcache_req_icache_probe` = 主人是 ICACHE 或 WALK（两者均仅查找 L1D/SWB/WB，不分配 L1D MSHR）；`ptw_grant_valid` = 主人是 WALK，`ptw_grant_req_id` = `next_id_q`；
+4. 记录 `lsu_replay_valid_d/id_d` = LSU 在 P3 上的请求（不论有没有被挤掉，只有授权时才写入状态寄存器）；
+5. 若上拍 PTW L1D 探测缺失（当拍零气泡）或 `ptw_l2_busy_q && !ptw_l2_sent_q`，经 `ptw_axi_req_*` 向私有 L2（`MASTER_PTW_R = 2`）发 64B 行读请求。
 
 ### 5.2 响应侧
 
 1. `own_resp` = 上拍有路由主人 && P3 响应有效 && 响应 id 第 31 位为 1 && id 低 4 位等于 `issued_id_q`；
 2. LSU 视角：所有第 31 位为 1 的响应对 LSU 隐藏；`own_resp` 时 P3 对 LSU 的响应换成"被挤掉的请求 + CONFLICT"（`lsu_replay_valid_q` 有效才出）；
-3. ICache：主人是 ICACHE 时，HIT → `icache_resp_valid`，数据取响应数据的 32 位半（`issued_hi_q` 选高 / 低）；CONFLICT 且数据缓存给了 retry → `retry`；CONFLICT 且没有 retry、或 MSHR_HIT / MSHR_FULL → `miss`；
-4. 遍历器：主人是 WALK 且 HIT → `ptw_event_valid`，数据 = 响应的 64 位字，id = `issued_id_q`；
-5. 唤醒遍历器：`ptw_wakeup_walk = (主人是 WALK && (CONFLICT || (等填充 && 同拍 mshr_fill))) || (mshr_fill && ptw_wait_q)`；
-6. `ptw_wait_d`：有 `mshr_fill` 则清 0；否则收到等填充响应则 = 该响应是否属于遍历器；否则保持。
+3. ICache：主人是 ICACHE 时，HIT → `icache_resp_valid`，数据取响应数据的 32 位半（`issued_addr_q[2]` 选高 / 低）；CONFLICT 且数据缓存给了 retry → `retry`；CONFLICT 且没有 retry、或 MSHR_HIT / MSHR_FULL → `miss`；
+4. 遍历器：主人是 WALK 且 HIT → `ptw_event_valid`，数据 = 响应的 64 位字，id = `issued_id_q`；CONFLICT 且 `load3_retry` → `ptw_wakeup_walk` 重试；CONFLICT 且 `!load3_retry`（L1D 缺失）→ 置起 PTW→L2 请求，待 `ptw_axi_resp_valid` 返回整行后按 `ptw_l2_addr_q[5:3]` 取 64 位 PTE 上报 `ptw_event_valid/data/req_id`。
 
 ### 5.3 状态更新
 
-`cpu_en` 时：`issued_owner_q <= owner_d`；有授权才更新 `issued_id_q`（取 `next_id_q`）、`next_id_q`（加一，4 位回绕）、`issued_hi_q`、`lsu_replay_*`；`ptw_wait_q <= ptw_wait_d`。
+`cpu_en` 时更新 `issued_owner_q`、`issued_id_q`、`next_id_q`、`issued_addr_q`、`lsu_replay_*` 及 `ptw_l2_*` 在途状态寄存器。
 
 ## 6. 关键路径与深度
 
@@ -123,6 +128,7 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 ## 10. 变更记录
 
+- 2026-12-01（EXP-076 Phase 2，PTW→L2）：PTW 改为「L1D 仅查找一致性探测（共享 P3 `icache_probe`、零 L1D 污染）+ 缺失直连私有 L2 `MASTER_PTW_R = 2`」；新增 `ptw_axi_*` 端口及 `ptw_l2_busy_q` / `ptw_l2_sent_q` / `ptw_l2_addr_q` / `ptw_l2_req_id_q` / `ptw_l2_axi_id_q` 状态，移除旧的 `ptw_wait_q` L1D 填充等待路径。
 - 2026-11-28 清理：`mem_route.sv` 文件头去掉已删除的 `spec/mem_route.io` 引用；`memcpu_pkg.sv` 的 `NST` 注释已改正（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：文件表行数；门禁参考改为 `scripts/ref_cycles.txt`（77 个程序）。
 本分支未改动（`git log 261bd67..HEAD -- rtl/memsys/mem_route` 为空），更早：`8abb7ab` RTL 清理；`fb05807` rv64 step 2（数据字 XLEN 位）；`b1e0335` EXP-024（第二个 store 字通路）；`17ffdf7` 预取器引入（探测口、LSU 的 load replay 位）；`2d78026` 初次引入。

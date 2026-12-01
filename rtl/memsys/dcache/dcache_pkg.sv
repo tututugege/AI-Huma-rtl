@@ -17,13 +17,14 @@ package dcache_pkg;
   localparam int DWORDS    = LINE_BITS / DW;               // data words per line
   localparam int WORD_W    = $clog2(DWORDS);               // index of a data word inside a line
   localparam int SET_W     = DCACHE_SET_BITS;
+  localparam int SETS      = DCACHE_SETS_NUM;
   localparam int TAG_W     = DCACHE_TAG_BITS;
   localparam int LINE_W    = SET_W + TAG_W;                // line address = addr[31:6]
   localparam int OFF_W     = DCACHE_OFFSET_BITS;
-  localparam int BANKS     = DCACHE_BANK_NUM;
-  localparam int BANK_W    = DCACHE_BANK_BITS;
-  localparam int ROW_W     = SET_W - BANK_W;               // set = {row, bank}
-  localparam int ROWS      = 1 << ROW_W;
+  localparam int WBANKS    = DWORDS;                       // 8 doubleword (64-bit) 1RW banks: addr[5:3]
+  localparam int WBANK_W   = WORD_W;                       // 3-bit word-bank index
+  localparam int SWB_N     = 8;                            // 8-entry line-coalescing Load-priority SWB
+  localparam int SWB_CNT_W = $clog2(SWB_N + 1);
   localparam int MSHR_N    = DCACHE_MSHR_ENTRIES;
   localparam int MSHR_IDW  = DCACHE_MSHR_BITS;
   localparam int WB_N      = DCACHE_WB_ENTRIES;
@@ -38,7 +39,7 @@ package dcache_pkg;
     logic [DW-1:0]     data;
   } st2_t;
 
-  // address fields (C++ decode()): line = addr[31:6], set = addr[13:6], bank = addr[9:6], word = addr[5:3]
+  // address fields (C++ decode()): line = addr[31:6], set = addr[13:6], word/wbank = addr[5:3]
 
   function automatic logic [DW-1:0] line_word(input logic [LINE_BITS-1:0] l, input logic [WORD_W-1:0] w);
     return l[(32'(w) * DW) +: DW];

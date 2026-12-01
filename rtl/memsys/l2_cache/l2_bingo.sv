@@ -1,11 +1,8 @@
 `default_nettype none
-// Ref: MemSubSystem/include/BingoHw.h + axi-interconnect-kit/axi_interconnect/AXI_LLC.cpp (EXP-058)
-// Hardware-faithful LLC Bingo 4KB Spatial Prefetcher top:
-//   * axi_llc_bingo_agt: FT (32 FIFO) + AGT (32 31b tree-PLRU) + 4-entry commit FIFO
-//   * axi_llc_bingo_pht: PHT_L (256x4 1RW SRAM) + PHT_S (128x4 1RW SRAM) + dense filter
-//   * Accuracy throttler (win=256, min=26 => 10.16%, 1/8 probe deg=2) + 1-cand/cycle emitter -> 16-entry bingo_q.
-module axi_llc_bingo
-  import axi_llc_pkg::*;
+// Ref: MemSubSystem/include/BingoHw.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (EXP-076)
+// Hardware-faithful Private L2 Bingo 4KB Spatial Prefetcher top.
+module l2_bingo
+  import l2_pkg::*;
 (
   input  logic        clk,
   input  logic        rst_n,
@@ -20,11 +17,11 @@ module axi_llc_bingo
   output logic        q_empty,
   output logic [25:0] q_head_line
 );
-  localparam int BQ_N      = BINGO_Q;
-  localparam int B_DEG     = BINGO_DEG;
-  localparam int B_THR_DEG = BINGO_THR_DEG;
-  localparam int B_TWIN    = BINGO_TWIN;
-  localparam int B_TMIN    = BINGO_TMIN;
+  localparam int BQ_N      = L2_BG_Q;
+  localparam int B_DEG     = L2_BG_DEG;
+  localparam int B_THR_DEG = L2_BG_THR_DEG;
+  localparam int B_TWIN    = L2_BG_TWIN;
+  localparam int B_TMIN    = L2_BG_TMIN;
 
   logic        pred_pend_v, pred_consume, cmt_empty, cmt_pop, pred_out_v;
   logic [19:0] pred_pend_reg, pred_out_reg;
@@ -33,7 +30,7 @@ module axi_llc_bingo
   logic [5:0]  pred_pend_off, cmt_head_off, pred_out_off;
   logic [63:0] cmt_head_mask, pred_out_mask;
 
-  axi_llc_bingo_agt u_agt (
+  l2_bingo_agt u_agt (
     .clk, .rst_n, .trig_v, .trig_line, .trig_pch, .evict_v, .evict_reg,
     .pred_consume, .cmt_pop,
     .pred_pend_v_q(pred_pend_v), .pred_pend_reg_q(pred_pend_reg), .pred_pend_key_q(pred_pend_key),
@@ -41,7 +38,7 @@ module axi_llc_bingo
     .cmt_empty, .cmt_head_key, .cmt_head_off, .cmt_head_mask
   );
 
-  axi_llc_bingo_pht u_pht (
+  l2_bingo_pht u_pht (
     .clk, .rst_n,
     .pred_pend_v, .pred_pend_reg, .pred_pend_key, .pred_pend_pch, .pred_pend_off,
     .cmt_empty, .cmt_head_key, .cmt_head_off, .cmt_head_mask,
@@ -49,7 +46,6 @@ module axi_llc_bingo
     .pred_out_v, .pred_out_reg, .pred_out_off, .pred_out_mask
   );
 
-  // Accuracy throttler
   logic [8:0] win_sent_q, win_sent_d, win_useful_q, win_useful_d, ns_tmp, nu_tmp;
   logic       throttled_q, throttled_d;
   logic [2:0] probe_cnt_q, probe_cnt_d;
@@ -68,7 +64,6 @@ module axi_llc_bingo
     end
   end
 
-  // 1-candidate/cycle burst emitter -> BQ_N-entry deduplicated FIFO (axi_llc_pfq)
   logic        emit_v_q, emit_v_d;
   logic [19:0] emit_reg_q, emit_reg_d;
   logic [5:0]  emit_off_q, emit_off_d;
@@ -107,7 +102,7 @@ module axi_llc_bingo
       if ((emit_left_d == 5'd0) || (emit_mask_d == 64'd0)) emit_v_d = 1'b0;
     end
     if (pred_out_v) begin
-      if (!throttled_q) begin
+      if (!throttled_d) begin
         emit_v_d    = 1'b1;
         emit_reg_d  = pred_out_reg;
         emit_off_d  = pred_out_off;
@@ -126,10 +121,9 @@ module axi_llc_bingo
     end
   end
 
-  // bingo_q: pop_head comes from axi_llc_bop (bingo_pop), which requires !q_empty, so the queue is never popped empty
   logic [25:0] cand_lines [1];
   assign cand_lines[0] = cand_line;
-  axi_llc_pfq #(.N(BQ_N), .NCAND(1), .W(26), .RST_LINES(1'b0)) u_q (
+  l2_pfq #(.N(BQ_N), .NCAND(1), .W(26), .RST_LINES(1'b0)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(push_cand), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );

@@ -1,18 +1,12 @@
 `default_nettype none
-// Ref: axi-interconnect-kit/axi_interconnect/AXI_LLC.cpp  bop_q / bingo_q (deduplicated push_back, pop_front when full)
-// LLC prefetch candidate queue (BOP_Q = 8 in axi_llc_bop, BINGO_Q = 16 in axi_llc_bingo): an N-entry FIFO of line
-// addresses, oldest at index 0, deduplicated (a candidate already in the queue is not pushed), drops the oldest entry
-// when a new candidate arrives into a full queue.
-//   * pop removes the head this cycle; the caller issues it only when the queue is not empty (!empty).
-//   * up to NCAND candidate lines are presented; their duplicate checks against the post-pop queue run in parallel
-//     (they do not wait for the selection), cand_sel picks the one that is pushed when push_v.
-//   * RST_LINES = 1 also resets the line registers (BOP); 0 leaves them without reset (Bingo: read only below cnt).
-module axi_llc_pfq #(
+// Ref: axi-interconnect-kit/axi_interconnect/AXI_L2.cpp  bop_q / bingo_q (deduplicated FIFO, drops oldest on full)
+// Parameterized deduplicated prefetch candidate FIFO for L2 BOP and Bingo.
+module l2_pfq #(
   parameter int N         = 8,
   parameter int NCAND     = 1,
   parameter int W         = 26,
   parameter bit RST_LINES = 1'b1,
-  parameter int SELW      = (NCAND > 1) ? $clog2(NCAND) : 1   // derived: leave at the default
+  parameter int SELW      = (NCAND > 1) ? $clog2(NCAND) : 1
 ) (
   input  logic            clk,
   input  logic            rst_n,
@@ -23,13 +17,13 @@ module axi_llc_pfq #(
   output logic            empty,
   output logic [W-1:0]    head
 );
-  localparam int CW = $clog2(N + 1);   // count 0..N
+  localparam int CW = $clog2(N + 1);
   localparam int IW = $clog2(N);
 
-  logic [W-1:0]  q_line_q [N], q_p [N], q_d [N];
-  logic [CW-1:0] q_cnt_q, cnt_p, cnt_d;
+  logic [W-1:0]     q_line_q [N], q_p [N], q_d [N];
+  logic [CW-1:0]    q_cnt_q, cnt_p, cnt_d;
   logic [NCAND-1:0] dup_v;
-  logic          q_push;
+  logic             q_push;
 
   assign empty = (q_cnt_q == '0);
   assign head  = q_line_q[0];
