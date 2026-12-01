@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Tier 2a: Synopsys DC Fast Mode (dc-ultra-relax | dc-ultra-fast | dc-low | dc-med | dc-low-relax)
+# Tier 2a: Synopsys DC Fast Mode on SMIC 12nm 9T (SSG 0.72V -40C CCS, RVT+LVT; optional SMIC12_ULVT=1)
+# Modes: dc-ultra | dc-ultra-relax | dc-ultra-fast | dc-low | dc-med | dc-low-relax
 # Usage: run_tier2_dc_fast.sh <module> <sram_mode: real|bb|none> <effort_mode> <clk_ns> <unc_ns> <io_ns> <out_dir> [cores] [rtl_root]
 set -uo pipefail
 
 M=$1
-SRAM_MODE=${2:-real}
-EFFORT=${3:-dc-low}
-CLK_NS=${4:-0.65}
-UNC_NS=${5:-0.05}
-IO_NS=${6:-0.12}
+SRAM_MODE=${2:-none}
+EFFORT=${3:-dc-ultra-relax}
+CLK_NS=${4:-0.50}
+UNC_NS=${5:-0.03}
+IO_NS=${6:-0.05}
 OUT=$7
 CORES=${8:-16}
 RTL_ROOT=${9:-/nfs_global/S/houruyao/fast_ppa_eval}
@@ -16,18 +17,32 @@ RTL_ROOT=${9:-/nfs_global/S/houruyao/fast_ppa_eval}
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
 export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
 
-STD_DB_SVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a/tcbn28hpcplusbwp12t40p140ssg0p81v125c.db"
-STD_DB_LVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a/tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db"
-SRAM_DB_DIR="/nfs_global/S/houruyao/tsmc28_sram_db"
+# SMIC 12nm 9T standard cell library (2026 Q2 PDK, SSG 0.72V -40C CCS)
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-/share/personal/S/sunfengye/smic12/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_ULVT="${SMIC12_ULVT:-0}"
+TARGET_LIBS_TCL="scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
+if [ "$SMIC12_ULVT" = "1" ]; then
+  TARGET_LIBS_TCL+=" scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
+fi
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-/nfs_global/S/houruyao/smic12_sram_db}"
 
 SRAM_LIBS_TCL=""
 if [ "$SRAM_MODE" = "real" ]; then
-  SRAM_LIBS_TCL="tem5n28hpcplvta128x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x32m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta512x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta512x8m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x32m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x58m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta1024x32m4swso_110a_ssg0p81v125c.db"
+  if [ -d "$SRAM_DB_DIR" ]; then
+    for df in "$SRAM_DB_DIR"/*.db; do
+      [ -f "$df" ] || continue
+      SRAM_LIBS_TCL+=" $(basename "$df")"
+    done
+  fi
+  if [ -z "$SRAM_LIBS_TCL" ]; then
+    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (use --mode bb or generate via VMC)" >&2
+    exit 1
+  fi
 fi
 
 DEFS="{SYNTHESIS}"
 if [ "$SRAM_MODE" = "real" ]; then
-  DEFS="{SYNTHESIS SYNTH_TSMC28_SRAM}"
+  DEFS="{SYNTHESIS SYNTH_SMIC12_SRAM}"
 elif [ "$SRAM_MODE" = "bb" ]; then
   DEFS="{SYNTHESIS SRAM_BLACKBOX}"
 fi
@@ -45,7 +60,10 @@ fi
 
 PRE_COMPILE_TCL=""
 RETIME_AFTER=0
-if [ "$EFFORT" = "dc-ultra-relax" ]; then
+if [ "$EFFORT" = "dc-ultra" ]; then
+  COMPILE_CLK="$CLK_NS"
+  COMPILE_CMD="compile_ultra"
+elif [ "$EFFORT" = "dc-ultra-relax" ]; then
   COMPILE_CLK="5.00"
   COMPILE_CMD="compile_ultra -no_autoungroup -no_boundary_optimization -no_design_rule"
   RETIME_AFTER=1
@@ -76,13 +94,12 @@ fi
 cat > "$WORK/run.tcl" <<TCL
 set_host_options -max_cores $CORES
 define_design_lib WORK -path $WORK/WORK
-set search_path [list \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a \
-  $SRAM_DB_DIR]
-set target_library [list tcbn28hpcplusbwp12t40p140ssg0p81v125c.db tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db]
+set search_path [concat \$search_path [list \
+  $SMIC12_DB_DIR \
+  $SRAM_DB_DIR]]
+set target_library [list $TARGET_LIBS_TCL]
 set sram_libs [list $SRAM_LIBS_TCL]
-set link_library [concat * \$target_library \$sram_libs]
+set link_library [concat * \$target_library [list dw_foundation.sldb] \$sram_libs]
 
 set fp [open "$WORK/files.f" r]
 set flist [split [string trim [read \$fp]] "\n"]
@@ -135,17 +152,22 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-ALIB_SEED="/nfs_global/S/houruyao/dc28_v11/out/front_top_v11_opt_065ns/alib-52"
+ALIB_SEED="/nfs_global/S/houruyao/fast_ppa_eval/smic12_alib/alib-52"
 [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
-echo "[$(date +%T)] $(hostname -s) Tier2a START $M ($EFFORT mode=$SRAM_MODE clk=${CLK_NS}ns cores=$CORES)"
+echo "[$(date +%T)] $(hostname -s) Tier2a(SMIC12) START $M ($EFFORT mode=$SRAM_MODE clk=${CLK_NS}ns ulvt=$SMIC12_ULVT cores=$CORES)"
 t0=$(date +%s)
 (cd "$WORK" && dc_shell -f "$WORK/run.tcl") > "$OUT/dc.log" 2>&1
 rc=$?
 t1=$(date +%s)
+if [ $rc -eq 0 ] && [ ! -d "$ALIB_SEED" ] && [ -d "$WORK/alib-52" ]; then
+  mkdir -p "$(dirname "$ALIB_SEED")" && cp -r "$WORK/alib-52" "$ALIB_SEED" 2>/dev/null || true
+fi
 
-if [ $rc -ne 0 ] || [ ! -s "$OUT/qor.rpt" ]; then
-  echo "ERROR: dc_shell failed (rc=$rc) for $M ($EFFORT)"
-  tail -n 30 "$OUT/dc.log"
+dc_link=$(grep -m1 "^DC_LINK_STATUS=" "$OUT/dc.log" | awk -F= '{print $2}' | tr -d ' ')
+if [ $rc -ne 0 ] || [ ! -s "$OUT/qor.rpt" ] || [ "${dc_link:-0}" != "1" ]; then
+  echo "ERROR: dc_shell failed (rc=$rc DC_LINK_STATUS=${dc_link:-missing}) for $M ($EFFORT)"
+  grep -iE "Error:" "$OUT/dc.log" | head -n 20
+  tail -n 20 "$OUT/dc.log"
   exit 1
 fi
 

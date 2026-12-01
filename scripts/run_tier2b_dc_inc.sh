@@ -17,11 +17,24 @@ RTL_ROOT=${8:-/nfs_global/S/houruyao/fast_ppa_eval}
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
 export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
 
-STD_DB_SVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a/tcbn28hpcplusbwp12t40p140ssg0p81v125c.db"
-STD_DB_LVT="/eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a/tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db"
-SRAM_DB_DIR="/nfs_global/S/houruyao/tsmc28_sram_db"
+# SMIC 12nm 9T standard cell library (2026 Q2 PDK, SSG 0.72V -40C CCS)
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-/share/personal/S/sunfengye/smic12/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_ULVT="${SMIC12_ULVT:-0}"
+TARGET_LIBS_TCL="scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
+if [ "$SMIC12_ULVT" = "1" ]; then
+  TARGET_LIBS_TCL+=" scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
+fi
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-/nfs_global/S/houruyao/smic12_sram_db}"
 
-SRAM_LIBS_TCL="tem5n28hpcplvta128x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x32m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta256x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta512x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta512x8m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x32m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x58m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x64m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta64x72m4swso_110a_ssg0p81v125c.db tem5n28hpcplvta1024x32m4swso_110a_ssg0p81v125c.db"
+SRAM_LIBS_TCL=""
+if [ -d "$SRAM_DB_DIR" ]; then
+  for df in "$SRAM_DB_DIR"/*.db; do
+    [ -f "$df" ] || continue
+    SRAM_LIBS_TCL+=" $(basename "$df")"
+  done
+fi
+DEFS_TCL="{SYNTHESIS SRAM_BLACKBOX}"
+[ -n "$SRAM_LIBS_TCL" ] && DEFS_TCL="{SYNTHESIS SYNTH_SMIC12_SRAM}"
 
 if [ ! -f "$BPU_DDC" ] || [ ! -f "$ICACHE_DDC" ]; then
   echo "ERROR: missing input ddc: $BPU_DDC or $ICACHE_DDC" >&2
@@ -49,13 +62,12 @@ for line in open('$RTL_ROOT/files.f'):
 cat > "$WORK/run.tcl" <<TCL
 set_host_options -max_cores $CORES
 define_design_lib WORK -path $WORK/WORK
-set search_path [list \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140_180a \
-  /eda-tools/pdk/TSMC28/digital/Front_End/timing_power_noise/NLDM/tcbn28hpcplusbwp12t40p140lvt_180a \
-  $SRAM_DB_DIR]
-set target_library [list tcbn28hpcplusbwp12t40p140ssg0p81v125c.db tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db]
+set search_path [concat \$search_path [list \
+  $SMIC12_DB_DIR \
+  $SRAM_DB_DIR]]
+set target_library [list $TARGET_LIBS_TCL]
 set sram_libs [list $SRAM_LIBS_TCL]
-set link_library [concat * \$target_library \$sram_libs]
+set link_library [concat * \$target_library [list dw_foundation.sldb] \$sram_libs]
 
 set t_start [clock seconds]
 read_ddc $BPU_DDC
@@ -68,7 +80,7 @@ set fp [open "$WORK/glue_files.f" r]
 set flist [split [string trim [read \$fp]] "\n"]
 close \$fp
 
-analyze -format sverilog -define {SYNTHESIS SYNTH_TSMC28_SRAM} \$flist
+analyze -format sverilog -define $DEFS_TCL \$flist
 elaborate front_top
 current_design front_top
 set ls [link]
@@ -101,17 +113,19 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-ALIB_SEED="/nfs_global/S/houruyao/dc28_v11/out/front_top_v11_opt_065ns/alib-52"
+ALIB_SEED="/nfs_global/S/houruyao/fast_ppa_eval/smic12_alib/alib-52"
 [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
-echo "[$(date +%T)] $(hostname -s) Tier2b START front_top incremental (clk=${CLK_NS}ns cores=$CORES)"
+echo "[$(date +%T)] $(hostname -s) Tier2b(SMIC12) START front_top incremental (clk=${CLK_NS}ns cores=$CORES)"
 t0=$(date +%s)
 (cd "$WORK" && dc_shell -f "$WORK/run.tcl") > "$OUT/dc.log" 2>&1
 rc=$?
 t1=$(date +%s)
 
-if [ $rc -ne 0 ] || [ ! -s "$OUT/qor.rpt" ]; then
-  echo "ERROR: dc_shell incremental failed (rc=$rc)"
-  tail -n 30 "$OUT/dc.log"
+dc_link=$(grep -m1 "^DC_LINK_STATUS=" "$OUT/dc.log" | awk -F= '{print $2}' | tr -d ' ')
+if [ $rc -ne 0 ] || [ ! -s "$OUT/qor.rpt" ] || [ "${dc_link:-0}" != "1" ]; then
+  echo "ERROR: dc_shell incremental failed (rc=$rc DC_LINK_STATUS=${dc_link:-missing})"
+  grep -iE "Error:" "$OUT/dc.log" | head -n 20
+  tail -n 20 "$OUT/dc.log"
   exit 1
 fi
 
