@@ -1,9 +1,8 @@
 `default_nettype none
-// Ref: MemSubSystem/include/BingoHw.h (EXP-058)
-// Filter Table (32-entry FIFO) + Accumulation Table (32-entry 31b tree-PLRU) + 4-entry commit FIFO
-// + 1-entry pending prediction latch for axi_llc_bingo.
-module axi_llc_bingo_agt
-  import axi_llc_pkg::*;
+// Ref: MemSubSystem/include/BingoHw.h (EXP-058 / EXP-076 L2 Bingo)
+// Filter Table (32 FIFO) + Accumulation Table (32 31b tree-PLRU) + 4-entry commit FIFO + pending latch.
+module l2_bingo_agt
+  import l2_pkg::*;
 (
   input  logic        clk,
   input  logic        rst_n,
@@ -24,9 +23,9 @@ module axi_llc_bingo_agt
   output logic [5:0]  cmt_head_off,
   output logic [63:0] cmt_head_mask
 );
-  localparam int FT_N   = BINGO_FT_N;
-  localparam int AGT_N  = BINGO_AGT_N;
-  localparam int CMTQ_N = BINGO_CMTQ_N;
+  localparam int FT_N   = L2_BG_FT_N;
+  localparam int AGT_N  = L2_BG_AGT_N;
+  localparam int CMTQ_N = L2_BG_CMTQ_N;
 
   function automatic logic [30:0] plru32_update(input logic [30:0] p, input logic [4:0] s);
     logic [30:0] n;
@@ -86,7 +85,6 @@ module axi_llc_bingo_agt
   assign cmt_head_off  = cmt_q_off_q[0];
   assign cmt_head_mask = cmt_q_mask_q[0];
 
-  // Stage A: LLC eviction check on AGT
   logic        ev_cmt_v;
   logic [17:0] ev_cmt_key;
   logic [5:0]  ev_cmt_off;
@@ -109,7 +107,6 @@ module axi_llc_bingo_agt
     ev_cmt_v    = ev_any && ((ev_cmt_mask & ~(64'd1 << ev_cmt_off)) != 64'd0);
   end
 
-  // Stage B: trigger lookup in AGT (post-evict) and FT + victim selection
   logic [19:0] treg;
   logic [5:0]  toff;
   logic [17:0] tkey;
@@ -134,7 +131,6 @@ module axi_llc_bingo_agt
   ttg_onehot_to_idx #(.N(AGT_N), .IDXW(5)) u_ainv_idx (.onehot(a_inv_oh), .idx(a_inv_idx));
   assign a_vict = a_inv_any ? a_inv_idx : plru32_victim(agt_plru_q);
 
-  // Stage C: FT / AGT / pred_pend next state
   logic        pr_cmt_v, do_promote, do_trigger;
   logic [17:0] pr_cmt_key;
   logic [5:0]  pr_cmt_off;
@@ -196,7 +192,6 @@ module axi_llc_bingo_agt
     end
   end
 
-  // Stage D: commit FIFO pop + push (evict then promote)
   always_comb begin
     for (int i = 0; i < CMTQ_N; i++) begin
       cmt_p_key[i]  = (cmt_pop && (i + 1 < CMTQ_N)) ? cmt_q_key_q[i + 1]  : cmt_q_key_q[i];

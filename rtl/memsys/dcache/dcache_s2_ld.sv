@@ -24,6 +24,8 @@ module dcache_s2_ld
   input  logic [WAYS-1:0]      rd_valid    [NLD],
   input  logic [TAG_W-1:0]     rd_tag      [NLD][WAYS],
   input  logic [DW-1:0]          rd_data     [NLD][WAYS],
+  input  logic [DW-1:0]          swb_byp_data [NLD],
+  input  logic [SBW-1:0]         swb_byp_strb [NLD],
   input  logic [NLD-1:0]       byp_valid,
   input  logic [DW-1:0]          byp_data    [NLD],
   input  logic [NLD-1:0]       find_hit,
@@ -46,7 +48,7 @@ module dcache_s2_ld
   output logic [NLD-1:0]       pfc_en                   // first use of a prefetched line: clear its pf bit
 );
 
-  logic [NLD-1:0] cand_alloc, alloc_ok;
+  logic [NLD-1:0] cand_alloc, alloc_ok, pfc_raw;
 
   for (genvar i = 0; i < NLD; i++) begin : g_ld
     logic [WAYS-1:0] hit_in, hit_oh;
@@ -66,6 +68,9 @@ module dcache_s2_ld
         hit_data  = rd_data[i][w];
         lu_way[i] = 2'(w);
       end
+      for (int b = 0; b < SBW; b++) begin
+        if (swb_byp_strb[i][b]) hit_data[8 * b +: 8] = swb_byp_data[i][8 * b +: 8];
+      end
     end
 
     logic dem, pfb, fill_same;
@@ -78,8 +83,7 @@ module dcache_s2_ld
     assign fill_same = (s2f_valid && s2f_line == slot_addr[i][31:OFF_W]) ||
                        (fr_valid && fr_line == slot_addr[i][31:OFF_W]);
     assign pf_cand[i] = slot_valid[i] && slot_pf[i] && !byp_valid[i] && !hit_any && !fill_same && !find_hit[i];
-    assign pfc_en[i]  = dem && !byp_valid[i] && hit_any && pfb;
-    assign acc_pf_hit[i] = pfc_en[i];
+    assign pfc_raw[i] = dem && !byp_valid[i] && hit_any && pfb;
     assign acc_miss[i]   = dem && !byp_valid[i] && !hit_any && !probe;
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
     assign acc_line[i]   = slot_addr[i][31:OFF_W];
@@ -119,6 +123,19 @@ module dcache_s2_ld
           resp_replay[i] = REPLAY_MSHR_FULL;
         end
       end
+    end
+  end
+  // Under word-interleaved banking two loads can hit the same prefetched line in one cycle; only the lowest port
+  // clears pf_q and reports first-use (acc_pf_hit), matching RealDcache::stage2 in-place pf_array clear.
+  always_comb begin
+    for (int i = 0; i < NLD; i++) begin
+      logic dup_pfc;
+      dup_pfc = 1'b0;
+      for (int k = 0; k < i; k++) begin
+        if (pfc_raw[k] && (slot_addr[k][31:OFF_W] == slot_addr[i][31:OFF_W])) dup_pfc = 1'b1;
+      end
+      pfc_en[i]     = pfc_raw[i] && !dup_pfc;
+      acc_pf_hit[i] = pfc_en[i];
     end
   end
   assign cand_out = cand_alloc;

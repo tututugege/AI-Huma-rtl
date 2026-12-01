@@ -1,0 +1,58 @@
+---
+module: l3_cache
+area: memsys
+rtl: rtl/memsys/l3_cache
+model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L3.cpp、include/AXI_L3.h（类 `AXI_L3`）
+status: Phase 3 已验证（lint 0/0，fm_gate 77/77 0 周期差 0 SVA，soc_gate 11/11，rv64gc Linux 26/26 窗 104M 拍 PT/UP 逐拍全等、0 FM 错误）
+depth: Tier 1 28nm 真 1RW 17.583 mm²/slice / WNS −2.97 ns（l3_slice 4 MiB 单片 1,056 颗真 1RW 宏：32 Tag + 1024 Data 512×72，Macro 16.033 mm²，Logic+FF 1.549 mm²，33,972 FFs；l3_stream_pf 0.064 mm² / WNS −2.03 ns；2026-12-01 eda-07/10，clk=0.50ns，PT_LINK_STATUS=1）
+---
+
+# l3_cache 设计文档
+
+## 1. 职责
+
+16 MiB 16 路组相联 4-slice 共享 L3（LLC）缓存（EXP-076），串接在私有 L2（`l2_cache`）与片外 DDR（`SimDDR` / SoC AXI4 主口）之间：
+
+1. **上游 256-bit AXI4 从口（面向 `l2_cache`）**：严格 Moore 输出（`up_ar_q[8]`、`up_aw_q[8]`、`up_w_q[16]`、`up_r_q[16]`、`up_b_q[16]`），全行可缓存写回进 slice `wr_q` 时立即发 posted B 响应，同线读写按序防 RAW 冒险。
+2. **4-slice 可逆 XOR 哈希交织**：`slice = addr[7:6] ^ set[7:6]`（使用 `set` 内部位，零额外 Tag 位，可逆重建受害者写回物理地址），消除大步长跨页访问的热点冲突。
+3. **每 slice 4 MiB 真 6T 1RW 串行 Tag→Data 流水线**：4096 set × 16 way × 64B，Tag/Meta 与 Data 全部使用真 6T 1RW SRAM（`ttg_sram_1rw`，零伪 1R1W），`tag_lat = 3`（S0→S1→S2→S3 可停顿三级 Tag 流水）、`data_lat = 5`、`resp_extra_lat = 10`（15 级返回流水线模拟 slice 互连往返与 ECC）、SRRIP 替换、NINE 包容关系、8 MSHR + 8 VQD / slice（全局 32 MSHR / 32 VQD）。
+4. **内置 32 项双向 Stream 预取器（`l3_stream_pf`）**：5-bit 树形 PLRU（31-bit 状态）、双向检测（`dir ∈ {-1, 0, +1}`）、三级置信度（目标提前量 4/8/16 行，`degree = 4`，`max_dist = 16`）、每拍最多 1 次训练（按 slice 0..3 Step 3 > Step 4 优先级折叠）+ 每拍最多派发 1 条预取候选至目标 slice `pf_q`。
+5. **下游 256-bit AXI4 主口（面向 DDR）**：AR 优先级 Demand/Bypass > Prefetch（跨 slice 轮询），AW+W 跨 slice 轮询各 slice VQD，单拍 bypass 自动 32B 对齐。
+
+## 2. 配置
+
+| 项 | 值 | 来源 / 说明 |
+| --- | --- | --- |
+| 容量 / 相联度 / 行宽 | 16 MiB / 16 way / 64 B | `SLICES=4`, `SETS=4096`, `WAYS=16`（`l3_pkg.sv`） |
+| 地址划分 | `set = addr[19:8]`（12b）、`slice = addr[7:6] ^ set[7:6]`（2b）、`tag = addr[31:20]`（12b） | 零额外 Tag 位，可逆重构物理地址 |
+| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，共 272b；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
+| Data SRAM（每 slice） | 16 路 × `ttg_sram_1rw(4096, 512, MASK_W=1, INIT_SWEEP=0)` | 串行 Tag→Data 仅选通命中/目标 1 路 |
+| MSHR / VQD（每 slice） | 8 MSHR（`pf_res=2`, `pf_max_inflight=4`, `max_waiters=4`）/ 8 VQD | 全局 32 MSHR / 32 VQD |
+| 队列深度（每 slice） | `rd_q=8`, `wr_q=8`, `pf_q=8`, `r_out_q=16` | 固定硬件循环队列 |
+| 延迟参数 | `tag_lat = 3`（S0→S1→S2→S3），`ret_lat = data_lat(5) + resp_extra_lat(10) = 15` | 对齐 `AXI_L3Config` |
+| 下游 AXI4 ID 编码 | `ARID/RID = {slice[1:0], 1'b0, mshr_slot[2:0]}`；`AWID/BID = {slice[1:0], 1'b0, vqd_slot[2:0]}` | 6-bit 宽（与 `(s << 4) | slot` 一一对应） |
+
+## 3. 1RW SRAM 互斥与两拍脏驱逐
+
+- **Tag/Meta 1RW 互斥**：S0 仅在 `!s3_stalled && !tag_we` 时发起 Tag 读；S3 写 Tag/Meta 时若 `s2_set == tag_wset` 或 `s1_set == tag_wset` 则旁路写入对应级捕获寄存器。仿真 SVA 断言 `!(tag_re && tag_we)`。
+- **Data 1RW 互斥与脏驱逐两拍化**：
+  - 读命中：S3 发起 1 路 `data_re`，下拍读出 512b 行并进入 15 级 `data_pipe` 剩余 14 拍；
+  - 写命中 / 干净受害者替换：S3 单拍 `data_we`（`BYPASS_WR` 命中时合并对应字节并写回）；
+  - 脏受害者替换（`CACHE_WR` / `REFILL` 缺失）：第 1 拍（S3）发起 `data_re` 读出脏受害者行并置 `ev_pend_q`；第 2 拍从 Data SRAM Q 锁存 512b 受害者数据进 VQD，同时由 `ev_pend_q` 发起 `data_we` 写入新行并置 `data_port_used = 1` 阻塞 S3 访存 1 拍（同步冻结 S1/S2/S3）。仿真 SVA 对每路 Data SRAM 断言 `!(data_re && data_we)`。
+
+## 4. 结构
+
+```
+l3_cache (顶层：256b AXI4 从口/主口、up/dn 队列与仲裁、l3_stream_pf 折叠调度)
+  ├ l3_slice [0..3] (独立 4 MiB 真 1RW slice：rd_q/wr_q/pf_q/r_out_q、S0 信用仲裁、S1/S2/S3、15 级 data_pipe、8 MSHR、8 VQD、SRRIP、1RW SRAMs)
+  └ l3_stream_pf    (32 项 5-bit 树形 PLRU 双向 Stream 预取器，每拍至多 1 训练 + 1 派发)
+```
+
+## 5. 验证结果（2026-12-01）
+
+- `scripts/lint.sh rtl/memsys/l3_cache rtl/memsys/axi_subsys`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh`：**0 告警 / 0 错误 / 0 UNOPTFLAT**；
+- 核查 `dcache` / `l2_cache` / `l3_cache` 全部采用真 6T 1RW SRAM（**0 个 `ttg_sram_1r1w`**）；
+- `SOC_FM=1 SOC_ASSERT=1` `fm_gate.sh`：**77/77 PASS**，0 FM 错误，0 SVA 断言失败，77/77 与 `trace-model-l2l3`（`CACHE_HIER=1 L3_REPL=srrip L3_PF=1 DCACHE_WORD_BANK=1 DCACHE_1RW=1 DCACHE_SWB=8`）逐程序 **0 周期偏差**；
+- `soc_gate.sh`（`chip_top` 真实 AXI4 + 外设，DDR64 + DDR128，`--assert`）：**11/11 PASS**；
+- `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
+- TSMC 28nm + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。

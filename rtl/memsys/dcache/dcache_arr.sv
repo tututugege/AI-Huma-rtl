@@ -1,10 +1,10 @@
 `default_nettype none
-// Ref: MemSubSystem/DcacheConfig.cpp  Dcache_Read/Dcache_Write; RealDcache.cpp stage1 bank grant
-// DCache arrays as 16 banks (dcache_bank).  Requesters of the read ports: the NSLOT LSU slots (granted ones only)
-// and the fill snapshot (victim-selection read of the line being filled).  The bank grant of dcache_s1 guarantees
-// one requester per bank per tick, so each bank sees a single read address (the OR of the requesters mapped to
-// it).  The writes of one tick (store words, PLRU touches, line fill) belong to the same grant round and are in
-// distinct banks too, so no write ordering exists.
+// Ref: MemSubSystem/DcacheConfig.cpp  Dcache_Read/Dcache_Write/write_dcache_line
+// L1D Cache Arrays (EXP-076): TRUE 6T 1RW 8-bank word-interleaved Data + 8 replicated TRUE 1RW Tag + control FFs.
+// - Data: 8 word-banks (addr[5:3]) x 4 ways = 32 x ttg_sram_1rw(256, 64, MASK_W=8) -> TEM5N28HPCPLVTA256X64M4SWSO.
+// - Tag : 8 replicated copies (NSLOT slots + 1 fill snapshot) x ttg_sram_1rw(256, 72, MASK_W=4) -> 256X72M4SWSO.
+// - Control: 256 x 4 valid/dirty/pf FFs + 256 x 3 PLRU FFs (supports multi-slot same-set updates in slot order).
+// - Strict TRUE 1RW invariant !(re && we) on all 40 SRAM macros, checked by simulation SVAs.
 module dcache_arr
   import dcache_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch;
@@ -12,164 +12,260 @@ module dcache_arr
   input  logic                 clk,
   input  logic                 rst_n,
   // S1 synchronous SRAM read launch (for next cycle's S2 lookup)
-  input  logic [NSLOT-1:0]     s1_rd_en,
-  input  logic [SET_W-1:0]     s1_rd_set [NSLOT],
+  input  logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
+  input  logic [SET_W-1:0]     s1_rd_set     [NSLOT],
+  input  logic [NLD-1:0]       s1_ld_data_re,             // Data SRAM read launch (demand/retry loads only)
+  input  logic [WBANK_W-1:0]   s1_rd_wbank   [NLD],
   input  logic                 s1_fs_en,
   input  logic [SET_W-1:0]     s1_fs_set,
-  // slot reads: tag/valid + one word per way + PLRU of the slot's set
-  input  logic [NSLOT-1:0]     rd_en,
-  input  logic [31:0]          rd_addr   [NSLOT],
-  output logic [WAYS-1:0]      rd_valid  [NSLOT],
-  output logic [WAYS-1:0]      rd_pf     [NSLOT],
-  output logic [TAG_W-1:0]     rd_tag    [NSLOT][WAYS],
-  output logic [DW-1:0]          rd_data   [NSLOT][WAYS],
-  // fill snapshot: whole set (4 ways) of the line being filled
-  input  logic                 fs_en,
+  // S2 slot read outputs (control FFs + Tag SRAM + Data SRAM)
+  input  logic [31:0]          rd_addr       [NSLOT],
+  output logic [WAYS-1:0]      rd_valid      [NSLOT],
+  output logic [WAYS-1:0]      rd_pf         [NSLOT],
+  output logic [TAG_W-1:0]     rd_tag        [NSLOT][WAYS],
+  output logic [DW-1:0]        rd_data       [NLD][WAYS],
+  // S2 fill snapshot outputs (whole set, 4 ways x 512b)
   input  logic [SET_W-1:0]     fs_set,
   output logic [WAYS-1:0]      fs_valid,
   output logic [WAYS-1:0]      fs_dirty,
   output logic [2:0]           fs_plru,
-  output logic [TAG_W-1:0]     fs_tag    [WAYS],
-  output logic [LINE_BITS-1:0] fs_line   [WAYS],
-  // writes (all take effect at the end of the tick)
-  input  logic [NLD-1:0]       pfc_en,                // clear the pf bit of the hit way (load slots)
-  input  logic [1:0]           pfc_way   [NLD],
-  input  logic [NST-1:0]       sw_en,
-  input  logic [SET_W-1:0]     sw_set    [NST],
-  input  logic [1:0]           sw_way    [NST],
-  input  logic [WORD_W-1:0]    sw_word   [NST],
-  input  logic [DW-1:0]          sw_data   [NST],
-  input  logic [SBW-1:0]           sw_strb   [NST],
-  input  st2_t                 sw_l2     [NST],
-  input  logic [NSLOT-1:0]     lu_en,                 // PLRU touch of a slot's set (hit way)
-  input  logic [1:0]           lu_way    [NSLOT],
+  output logic [TAG_W-1:0]     fs_tag        [WAYS],
+  output logic [LINE_BITS-1:0] fs_line       [WAYS],
+  // Control-bit writes (take effect at posedge clk)
+  input  logic [NLD-1:0]       pfc_en,                    // clear pf bit of hit way (load slots)
+  input  logic [1:0]           pfc_way       [NLD],
+  input  logic [NST-1:0]       st_dirty_en,               // S2 store hit sets dirty immediately
+  input  logic [SET_W-1:0]     st_dirty_set  [NST],
+  input  logic [1:0]           st_dirty_way  [NST],
+  input  logic [NSLOT-1:0]     lu_en,                     // PLRU touch (slot order 0..NSLOT-1)
+  input  logic [1:0]           lu_way        [NSLOT],
+  // SWB 1RW Data SRAM drain writes (one per word bank b=0..7)
+  input  logic [WBANKS-1:0]    swb_wr_en,
+  input  logic [SET_W-1:0]     swb_wr_set    [WBANKS],
+  input  logic [1:0]           swb_wr_way    [WBANKS],
+  input  logic [DW-1:0]        swb_wr_data   [WBANKS],
+  input  logic [SBW-1:0]       swb_wr_strb   [WBANKS],
+  // Line fill write (broadcast to all 8 Tag SRAMs + all 8 word-banks of fw_way)
   input  logic                 fw_en,
   input  logic [SET_W-1:0]     fw_set,
-  input  logic [1:0]           fw_way,                // resolved target way (existing tag match or victim)
+  input  logic [1:0]           fw_way,
   input  logic [TAG_W-1:0]     fw_tag,
   input  logic                 fw_dirty,
   input  logic                 fw_pf,
   input  logic [LINE_BITS-1:0] fw_data
 );
 
-  // ---- requester -> bank mapping ----
-  logic [NSLOT:0]    req_en, s1_req_en;
-  logic [SET_W-1:0]  req_set [NSLOT+1], s1_req_set [NSLOT+1];
+  // ------------------------------------------------------------------ control FFs (256 sets x 4 ways)
+  logic [WAYS-1:0] valid_q [SETS];
+  logic [WAYS-1:0] dirty_q [SETS];
+  logic [WAYS-1:0] pf_q    [SETS];
+  logic [2:0]      plru_q  [SETS];
+  logic [2:0]      plru_d  [SETS];
+
+  for (genvar k = 0; k < NSLOT; k++) begin : g_ctrl_rd
+    logic [SET_W-1:0] rset;
+    assign rset        = rd_addr[k][OFF_W +: SET_W];
+    assign rd_valid[k] = valid_q[rset];
+    assign rd_pf[k]    = pf_q[rset];
+  end
+  assign fs_valid = valid_q[fs_set];
+  assign fs_dirty = dirty_q[fs_set];
+  assign fs_plru  = plru_q[fs_set];
+
+  // Multi-slot same-set PLRU update chain (slot order 0..NSLOT-1 then fw_en, matching Dcache_Write)
   always_comb begin
-    for (int k = 0; k < NSLOT; k++) begin
-      req_en[k]     = rd_en[k];
-      req_set[k]    = rd_addr[k][OFF_W +: SET_W];
-      s1_req_en[k]  = s1_rd_en[k];
-      s1_req_set[k] = s1_rd_set[k];
-    end
-    req_en[NSLOT]     = fs_en;
-    req_set[NSLOT]    = fs_set;
-    s1_req_en[NSLOT]  = s1_fs_en;
-    s1_req_set[NSLOT] = s1_fs_set;
-  end
-
-  // ---- per-bank wires ----
-  logic [WAYS-1:0]       b_valid [BANKS];
-  logic [WAYS-1:0]       b_dirty [BANKS];
-  logic [WAYS-1:0]       b_pf    [BANKS];
-  logic [TAG_W-1:0]      b_tag   [BANKS][WAYS];
-  logic [2:0]            b_plru  [BANKS];
-  logic [LINE_BITS-1:0]  b_line  [BANKS][WAYS];
-
-  for (genvar b = 0; b < BANKS; b++) begin : g_bank
-    logic              sram_re;
-    logic [ROW_W-1:0]  sram_rrow, rd_row;
-    logic              fw_en_b;
-    logic [NLD-1:0]    pfc_en_b;
-    logic [ROW_W-1:0]  pfc_row_b [NLD];
-    logic [NST-1:0]    sw_en_b;
-    logic [ROW_W-1:0]  sw_row_b [NST];
-    logic [NSLOT:0]    pl_en_b;
-    logic [ROW_W-1:0]  pl_row_b [NSLOT+1];
-    logic [2:0]        pl_bits_b [NSLOT+1];
-
-    always_comb begin
-      sram_re   = 1'b0;
-      sram_rrow = '0;
-      rd_row    = '0;
-      for (int k = 0; k <= NSLOT; k++) begin
-        if (s1_req_en[k] && s1_req_set[k][BANK_W-1:0] == BANK_W'(b)) begin
-          sram_re   = 1'b1;
-          sram_rrow = sram_rrow | s1_req_set[k][SET_W-1:BANK_W];
-        end
-        if (req_en[k] && req_set[k][BANK_W-1:0] == BANK_W'(b)) rd_row = rd_row | req_set[k][SET_W-1:BANK_W];
-      end
-      for (int k = 0; k < NLD; k++) begin
-        pfc_en_b[k]  = pfc_en[k] && req_set[k][BANK_W-1:0] == BANK_W'(b);
-        pfc_row_b[k] = req_set[k][SET_W-1:BANK_W];
-      end
-      fw_en_b = fw_en && fw_set[BANK_W-1:0] == BANK_W'(b);
-      for (int p = 0; p < NST; p++) begin
-        sw_en_b[p]  = sw_en[p] && sw_set[p][BANK_W-1:0] == BANK_W'(b);
-        sw_row_b[p] = sw_set[p][SET_W-1:BANK_W];
-      end
-      // PLRU: slot touch (new bits from the slot's own read) ports 0..NSLOT-1, fill touch port NSLOT
+    for (int s = 0; s < SETS; s++) begin
+      logic [2:0] p;
+      p = plru_q[s];
       for (int k = 0; k < NSLOT; k++) begin
-        pl_en_b[k]   = lu_en[k] && req_set[k][BANK_W-1:0] == BANK_W'(b);
-        pl_row_b[k]  = req_set[k][SET_W-1:BANK_W];
-        pl_bits_b[k] = ttg_plru4_touch(b_plru[b], lu_way[k]);
+        if (lu_en[k] && (rd_addr[k][OFF_W +: SET_W] == SET_W'(s))) begin
+          p = ttg_plru4_touch(p, lu_way[k]);
+        end
       end
-      pl_en_b[NSLOT]   = fw_en_b;
-      pl_row_b[NSLOT]  = fw_set[SET_W-1:BANK_W];
-      pl_bits_b[NSLOT] = ttg_plru4_touch(b_plru[b], fw_way);
+      if (fw_en && (fw_set == SET_W'(s))) begin
+        p = ttg_plru4_touch(p, fw_way);
+      end
+      plru_d[s] = p;
     end
+  end
 
-    dcache_bank u_bank (
-      .clk(clk), .rst_n(rst_n),
-      .sram_re(sram_re), .sram_rrow(sram_rrow),
-      .rd_row(rd_row), .rd_valid(b_valid[b]), .rd_dirty(b_dirty[b]), .rd_pf(b_pf[b]), .rd_tag(b_tag[b]),
-      .rd_plru(b_plru[b]), .rd_line(b_line[b]),
-      .fw_en(fw_en_b), .fw_row(fw_set[SET_W-1:BANK_W]), .fw_way(fw_way), .fw_tag(fw_tag),
-      .fw_dirty(fw_dirty), .fw_pf(fw_pf), .fw_data(fw_data),
-      .pfc_en(pfc_en_b), .pfc_row(pfc_row_b), .pfc_way(pfc_way),
-      .sw_en(sw_en_b), .sw_row(sw_row_b), .sw_way(sw_way), .sw_word(sw_word), .sw_data(sw_data),
-      .sw_strb(sw_strb), .sw_l2(sw_l2),
-      .pl_en(pl_en_b), .pl_row(pl_row_b), .pl_bits(pl_bits_b)
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      for (int s = 0; s < SETS; s++) begin
+        valid_q[s] <= '0;
+        dirty_q[s] <= '0;
+        pf_q[s]    <= '0;
+        plru_q[s]  <= '0;
+      end
+    end else begin
+      for (int k = 0; k < NLD; k++) begin
+        if (pfc_en[k]) pf_q[rd_addr[k][OFF_W +: SET_W]][pfc_way[k]] <= 1'b0;
+      end
+      for (int p = 0; p < NST; p++) begin
+        if (st_dirty_en[p]) dirty_q[st_dirty_set[p]][st_dirty_way[p]] <= 1'b1;
+      end
+      if (fw_en) begin
+        valid_q[fw_set][fw_way] <= 1'b1;
+        dirty_q[fw_set][fw_way] <= fw_dirty;
+        pf_q[fw_set][fw_way]    <= fw_pf;
+      end
+      for (int s = 0; s < SETS; s++) plru_q[s] <= plru_d[s];
+    end
+  end
+
+  // ------------------------------------------------------------------ 8 replicated TRUE 1RW Tag SRAMs (256 x 72)
+  logic [WAYS-1:0]            tag_wmask;
+  logic [WAYS*TAG_W-1:0]      tag_wdata;
+  assign tag_wmask = WAYS'(1) << fw_way;
+  assign tag_wdata = {WAYS{fw_tag}};
+
+  for (genvar k = 0; k < NSLOT; k++) begin : g_tag_slot
+    logic                  t_en, t_we;
+    logic [SET_W-1:0]      t_addr;
+    logic [WAYS*TAG_W-1:0] t_rdata;
+    assign t_en   = s1_rd_en[k] || fw_en;
+    assign t_we   = fw_en;
+    assign t_addr = fw_en ? fw_set : s1_rd_set[k];
+
+    ttg_sram_1rw #(
+      .DEPTH (SETS),
+      .WIDTH (WAYS * TAG_W),
+      .MASK_W(WAYS),
+      .TAG   ("DCACHE_TAG")
+    ) u_tag_sram (
+      .clk  (clk),
+      .rst_n(rst_n),
+      .en   (t_en),
+      .we   (t_we),
+      .addr (t_addr),
+      .wdata(tag_wdata),
+      .wmask(tag_wmask),
+      .rdata(t_rdata)
     );
-  end
 
-  // ---- bank outputs -> requesters ----
-  for (genvar k = 0; k < NSLOT; k++) begin : g_slot
-    logic [BANK_W-1:0] bk;
-    assign bk = rd_addr[k][OFF_W +: BANK_W];
-    assign rd_valid[k] = b_valid[bk];
-    assign rd_pf[k]    = b_pf[bk];
-    for (genvar w = 0; w < WAYS; w++) begin : g_way
-      assign rd_tag[k][w]  = b_tag[bk][w];
-      assign rd_data[k][w] = line_word(b_line[bk][w], rd_addr[k][SB_OFF +: WORD_W]);
+    for (genvar w = 0; w < WAYS; w++) begin : g_tw
+      assign rd_tag[k][w] = t_rdata[w * TAG_W +: TAG_W];
     end
-  end
-
-  logic [BANK_W-1:0] fbk;
-  assign fbk      = fs_set[BANK_W-1:0];
-  assign fs_valid = b_valid[fbk];
-  assign fs_dirty = b_dirty[fbk];
-  assign fs_plru  = b_plru[fbk];
-  for (genvar w = 0; w < WAYS; w++) begin : g_fway
-    assign fs_tag[w]  = b_tag[fbk][w];
-    assign fs_line[w] = b_line[fbk][w];
-  end
 
 `ifndef SYNTHESIS
-  // one requester per bank per tick (guaranteed by the bank grant); the read row would otherwise be an OR of two rows
-  logic [BANKS-1:0] bank_busy_dbg [NSLOT+1];
-  always_comb begin
-    for (int k = 0; k <= NSLOT; k++) begin
-      bank_busy_dbg[k] = '0;
-      if (req_en[k]) bank_busy_dbg[k][req_set[k][BANK_W-1:0]] = 1'b1;
-    end
-  end
-  for (genvar i = 0; i <= NSLOT; i++) begin : g_chk_i
-    for (genvar j = i + 1; j <= NSLOT; j++) begin : g_chk_j
-      assert property (@(posedge clk) disable iff (!rst_n) ((bank_busy_dbg[i] & bank_busy_dbg[j]) == '0));
-    end
-  end
+    assert property (@(posedge clk) disable iff (!rst_n) !(s1_rd_en[k] && fw_en));
 `endif
+  end
+
+  logic                  fs_t_en, fs_t_we;
+  logic [SET_W-1:0]      fs_t_addr;
+  logic [WAYS*TAG_W-1:0] fs_t_rdata;
+  assign fs_t_en   = s1_fs_en || fw_en;
+  assign fs_t_we   = fw_en;
+  assign fs_t_addr = fw_en ? fw_set : s1_fs_set;
+
+  ttg_sram_1rw #(
+    .DEPTH (SETS),
+    .WIDTH (WAYS * TAG_W),
+    .MASK_W(WAYS),
+    .TAG   ("DCACHE_TAG")
+  ) u_tag_fs_sram (
+    .clk  (clk),
+    .rst_n(rst_n),
+    .en   (fs_t_en),
+    .we   (fs_t_we),
+    .addr (fs_t_addr),
+    .wdata(tag_wdata),
+    .wmask(tag_wmask),
+    .rdata(fs_t_rdata)
+  );
+  for (genvar w = 0; w < WAYS; w++) begin : g_fs_tw
+    assign fs_tag[w] = fs_t_rdata[w * TAG_W +: TAG_W];
+  end
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(s1_fs_en && fw_en));
+`endif
+
+  // ------------------------------------------------------------------ 8 word-banks x 4 ways 1RW Data SRAMs (256 x 64)
+  logic [DW-1:0] dbank_rdata [WBANKS][WAYS];
+
+  for (genvar b = 0; b < WBANKS; b++) begin : g_dbank
+    logic             ld_re_b;
+    logic [SET_W-1:0] ld_rset_b;
+    logic             data_re_b;
+    logic [SET_W-1:0] data_rset_b;
+`ifndef SYNTHESIS
+    logic [NLD-1:0]   ld_hit_b_dbg;
+`endif
+
+    always_comb begin
+      ld_re_b   = 1'b0;
+      ld_rset_b = '0;
+`ifndef SYNTHESIS
+      ld_hit_b_dbg = '0;
+`endif
+      for (int i = 0; i < NLD; i++) begin
+        if (s1_ld_data_re[i] && (s1_rd_wbank[i] == WBANK_W'(b))) begin
+          ld_re_b   = 1'b1;
+          ld_rset_b = ld_rset_b | s1_rd_set[i];
+`ifndef SYNTHESIS
+          ld_hit_b_dbg[i] = 1'b1;
+`endif
+        end
+      end
+      data_re_b   = s1_fs_en || ld_re_b;
+      data_rset_b = s1_fs_en ? s1_fs_set : ld_rset_b;
+    end
+
+`ifndef SYNTHESIS
+    // At most one load may read word-bank b per cycle; fill read and load read never overlap
+    assert property (@(posedge clk) disable iff (!rst_n) ((ld_hit_b_dbg & (ld_hit_b_dbg - NLD'(1))) == '0));
+    assert property (@(posedge clk) disable iff (!rst_n) !(s1_fs_en && ld_re_b));
+`endif
+
+    for (genvar w = 0; w < WAYS; w++) begin : g_dway
+      logic             fw_we_bw, swb_we_bw, d_we, d_en;
+      logic [SET_W-1:0] d_addr;
+      logic [DW-1:0]    d_wdata;
+      logic [SBW-1:0]   d_wmask;
+
+      assign fw_we_bw  = fw_en && (fw_way == 2'(w));
+      assign swb_we_bw = swb_wr_en[b] && (swb_wr_way[b] == 2'(w));
+      assign d_we      = fw_we_bw || swb_we_bw;
+      assign d_en      = data_re_b || d_we;
+      assign d_addr    = d_we ? (fw_we_bw ? fw_set : swb_wr_set[b]) : data_rset_b;
+      assign d_wdata   = fw_we_bw ? fw_data[b * DW +: DW] : swb_wr_data[b];
+      assign d_wmask   = fw_we_bw ? {SBW{1'b1}} : swb_wr_strb[b];
+
+      ttg_sram_1rw #(
+        .DEPTH (SETS),
+        .WIDTH (DW),
+        .MASK_W(SBW),
+        .TAG   ("DCACHE_DATA")
+      ) u_data_sram (
+        .clk  (clk),
+        .rst_n(rst_n),
+        .en   (d_en),
+        .we   (d_we),
+        .addr (d_addr),
+        .wdata(d_wdata),
+        .wmask(d_wmask),
+        .rdata(dbank_rdata[b][w])
+      );
+
+      assign fs_line[w][b * DW +: DW] = dbank_rdata[b][w];
+
+`ifndef SYNTHESIS
+      // Strict TRUE 1RW mutual exclusion on every Data SRAM macro
+      assert property (@(posedge clk) disable iff (!rst_n) !(data_re_b && d_we));
+      assert property (@(posedge clk) disable iff (!rst_n) !(fw_we_bw && swb_we_bw));
+`endif
+    end
+  end
+
+  // ---- word-bank outputs -> S2 load slots (8:1 64-bit mux per way) ----
+  for (genvar i = 0; i < NLD; i++) begin : g_ld_out
+    logic [WBANK_W-1:0] wb;
+    assign wb = rd_addr[i][SB_OFF +: WBANK_W];
+    for (genvar w = 0; w < WAYS; w++) begin : g_ld_w
+      assign rd_data[i][w] = dbank_rdata[wb][w];
+    end
+  end
 
 endmodule
 `default_nettype wire

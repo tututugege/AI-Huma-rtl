@@ -1,8 +1,7 @@
 // Ref: MemSubSystem/MemRouteBlock.cpp  MemRouteBlock (comb_response / comb_request / seq)
 `default_nettype none
 
-// LSU / ICache / PTW <-> DCache request and response routing.
-// Top level only adapts the flat ports.
+// LSU / ICache / PTW <-> DCache probe routing + direct PTW -> L2 (MASTER_PTW_R) channel.
 module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic clk,
   input  logic rst_n,
@@ -10,7 +9,7 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   // DCache response (published at tick 0)
   input  logic        dcache_resp_load_valid    [NLD],
   input  logic [31:0] dcache_resp_load_req_id   [NLD],
-  input  logic [XLEN_BITS-1:0] dcache_resp_load_data     [NLD],
+  input  logic [XLEN_BITS-1:0] dcache_resp_load_data [NLD],
   input  logic [1:0]  dcache_resp_load_replay   [NLD],
   input  logic        dcache_resp_load3_retry,
   input  logic        dcache_resp_store_valid   [NST],
@@ -27,19 +26,27 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic [38:0]        lsu_req_load_va     [NLD],
   input  logic        lsu_req_store_valid       [NST],
   input  logic [31:0] lsu_req_store_addr        [NST],
-  input  logic [XLEN_BITS-1:0] lsu_req_store_data        [NST],
+  input  logic [XLEN_BITS-1:0] lsu_req_store_data [NST],
   input  logic [ST_STRB_W-1:0] lsu_req_store_strb [NST],
-  input  logic [DST_L2_W-1:0]          lsu_req_store_l2   [NST],
+  input  logic [DST_L2_W-1:0]  lsu_req_store_l2   [NST],
   input  logic [ST_ID_W-1:0]   lsu_req_store_req_id [NST],
   // ICache and PTW walk requests
   input  logic        icache_req_valid,
   input  logic [31:0] icache_req_addr,
   input  logic        ptw_walk_req_valid,
   input  logic [31:0] ptw_walk_req_addr,
+  // Direct PTW -> L2 AXI master port (MASTER_PTW_R)
+  input  logic        ptw_axi_req_accepted,
+  input  logic        ptw_axi_resp_valid,
+  input  logic [511:0] ptw_axi_resp_data,
+  output logic        ptw_axi_req_valid,
+  output logic [31:0] ptw_axi_req_addr,
+  output logic [3:0]  ptw_axi_req_id,
+  output logic        ptw_axi_resp_ready,
   // outputs: response side
   output logic        lsu_resp_load_valid       [NLD],
   output logic [31:0] lsu_resp_load_req_id      [NLD],
-  output logic [XLEN_BITS-1:0] lsu_resp_load_data        [NLD],
+  output logic [XLEN_BITS-1:0] lsu_resp_load_data [NLD],
   output logic [1:0]  lsu_resp_load_replay      [NLD],
   output logic        lsu_resp_store_valid      [NST],
   output logic [31:0] lsu_resp_store_req_id     [NST],
@@ -63,9 +70,9 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic [38:0] dcache_req_load_va        [NLD],
   output logic        dcache_req_store_valid    [NST],
   output logic [31:0] dcache_req_store_addr     [NST],
-  output logic [XLEN_BITS-1:0] dcache_req_store_data     [NST],
+  output logic [XLEN_BITS-1:0] dcache_req_store_data [NST],
   output logic [ST_STRB_W-1:0] dcache_req_store_strb [NST],
-  output logic [DST_L2_W-1:0]          dcache_req_store_l2   [NST],
+  output logic [DST_L2_W-1:0]  dcache_req_store_l2   [NST],
   output logic [ST_ID_W-1:0]   dcache_req_store_req_id [NST],
   output logic        dcache_req_icache_probe,
   output logic        ptw_grant_valid,
@@ -74,16 +81,21 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   route_owner_e              issued_owner_q;
   logic [RT_ID_W-1:0]        issued_id_q;
-  logic                      issued_hi_q;
-  logic                      route_hi_d;
+  logic [31:0]               issued_addr_q;
+  logic [31:0]               route_addr_d;
   logic [RT_ID_W-1:0]        next_id_q;
-  logic                      ptw_wait_q;
   logic                      lsu_replay_valid_q;
   logic [LD_ID_W-1:0]        lsu_replay_id_q;
   route_owner_e              owner_d;
-  logic                      ptw_wait_d;
   logic                      lsu_replay_valid_d;
   logic [LD_ID_W-1:0]        lsu_replay_id_d;
+  logic                      ptw_l2_busy_q, ptw_l2_sent_q;
+  logic [31:0]               ptw_l2_addr_q;
+  logic [RT_ID_W-1:0]        ptw_l2_req_id_q;
+  logic [3:0]                ptw_l2_axi_id_q;
+  logic                      ptw_l2_acc, ptw_l2_done, ptw_l2_start;
+  logic [31:0]               ptw_l2_start_addr;
+  logic [RT_ID_W-1:0]        ptw_l2_start_id;
 
   mem_route_state u_state (.*);
 
@@ -93,7 +105,6 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     .resp_data   (dcache_resp_load_data),
     .resp_replay (dcache_resp_load_replay),
     .resp3_retry (dcache_resp_load3_retry),
-    .mshr_fill   (dcache_resp_mshr_fill),
     .lsu_valid   (lsu_resp_load_valid),
     .lsu_req_id  (lsu_resp_load_req_id),
     .lsu_data    (lsu_resp_load_data),
@@ -127,7 +138,7 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     .*
   );
 
-  // pass-through paths (the C++ memcpy's them): store responses, MSHR fill notification, store requests
+  // pass-through paths: store responses, MSHR fill notification, store requests
   for (genvar s = 0; s < NST; s++) begin : g_store
     assign lsu_resp_store_valid[s]   = dcache_resp_store_valid[s];
     assign lsu_resp_store_req_id[s]  = dcache_resp_store_req_id[s];
