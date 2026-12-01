@@ -23,7 +23,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 设计意图（文件头和 `Makefile`）：C++ 的 `config.h` 是所有尺寸的唯一来源，`make cfg`（= `scripts/gen_cfg.sh`）调用 `harness/tools/gen_cfg_pkg.py`，它生成一个临时 C++ 程序，包含 `config.h` 后把每个整型 `constexpr` 常量算出来打印，再写成 `ttg_cfg_pkg.sv`；这样 `clog2()`、表达式和宏都由编译器解决。`gen_cfg.sh` 默认用 `-DXLEN=64 -DRVC=1 -DFP=1`，模型目录取 `$SIM_SRC`（默认 `$AI_HUMA_ROOT/trace-model`），额外的 `-D` 会追加并覆盖。生成器还会加三类东西：
 
-- 固定在 RTL 里的设计常量 `FIXED`：`LSU_MDP_BITS = 6`、`LSU_MDP_CLR = 2000`（模型 `config.h` 里即使有同名常量也不导出）；
+- 固定在 RTL 里的设计常量 `FIXED`：已清空（原 `LSU_MDP_BITS` / `LSU_MDP_CLR` 随 EXP-077 Store Sets 迁移至模型 `config.h` 直接导出 `LSU_MDP_BITS = 9`、`LSU_MDP_SSID_BITS = 5`、`LSU_MDP_CONF_BITS = 4`）；
 - 前端 FIFO 深度（`frontend_feature_config.h` 里的 `#define`）：现在只有 `INSTRUCTION_FIFO_SIZE`（原来的取指地址队列、PTAB、front2back 队列已并入统一 FTQ，模型不再定义它们的深度；生成器的匹配式里还留着这几个名字，匹配不到就不输出）；
 - 扫描看不到的几个：`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`，以及 `FP_IQ_SIZE`、`FP_IQ_ENQ_WIDTH`（取自 `CFG_FP_IQ_*`）。
 

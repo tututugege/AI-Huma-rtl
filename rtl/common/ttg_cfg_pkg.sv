@@ -49,6 +49,9 @@ package ttg_cfg_pkg;
   localparam int MAX_BR_PER_CYCLE = 8;
   localparam int REN_CKPT_NUM = 4;
   localparam int REN_CKPT_INTERVAL = 32;
+  localparam int LSU_MDP_BITS = 9;
+  localparam int LSU_MDP_SSID_BITS = 5;
+  localparam int LSU_MDP_CONF_BITS = 4;
   localparam int CSR_NUM = 22;
   localparam int ROB_BANK_NUM = 8;
   localparam int ROB_NUM = 256;
@@ -172,8 +175,6 @@ package ttg_cfg_pkg;
   localparam int FP_IQ_SIZE = 32;
   localparam int FP_IQ_ENQ_WIDTH = 4;
   // fixed design constants (harness/tools/gen_cfg_pkg.py FIXED), not exported from the model
-  localparam int LSU_MDP_BITS = 6;
-  localparam int LSU_MDP_CLR = 2000;
   // core <-> dcache data word: XLEN bits; a store request carries a strobe of XLEN/8 + 1 bits (the extra one: the
   // next data word, conflict checks only) and a second data word {strb, word index, data}
   localparam int DST_STRB_W = XLEN_BITS / 8 + 1;

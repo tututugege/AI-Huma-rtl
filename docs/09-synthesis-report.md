@@ -267,3 +267,16 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 - **宏规范化结论**：EXP-076 彻底消除 `dcache` 与 `axi_llc` 全部伪 1R1W 宏（`dcache` 576→40 颗宏、`−77.9%` 总面积、`−61.0%` TNS），且 1 MiB L2 + 16 MiB L3 全部采用 `512×72` 真 6T 1RW 零 padding 宏。`dcache` WNS 增加的 `0.30 ns`（`−1.19→−1.49 ns`）来自新增 8 项 SWB 全相联转发与 8-bank 字交错仲裁，后续可与 `l2_bank`/`l3_slice` 一起在 28nm DC 轮次做流水重平衡。
 
+## 26. EXP-077 LSU Store Sets + Post-DTLB 32 位 PA 检查与 SMIC 12nm 9T 默认工艺切换（2026-12-01）
+
+> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 TSMC 28nm 切换为 **SMIC 12nm 9T（2026 Q2 PDK，`ssg_v0p72_-40c_ccs`，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `/share/personal/S/sunfengye/smic12/SMIC12_PDK/2026_Q2/9T_std_cell/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`/nfs_global/S/houruyao/fast_ppa_eval/smic12_{main_base,storeset}/`。
+
+### 26.1 SMIC 12nm Tier 1（`Yosys SMIC12 LVT + PrimeTime CCS STA`）同工艺新旧对照
+
+| 模块 | 版本 | 逻辑级数 | Critical Path (`ns`) | WNS (`ns`) | TNS (`ns`) | FFs | 总面积 (`µm²`) | 变化与说明 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **`lsu`** | `main` 基线 (`0504e5d`) | 60 | 1.81 | `−1.38` | `−29,888` | 34,773 | **339,132** | SMIC 12nm 9T 同工艺基线 |
+| **`lsu`** | **EXP-077 (`rtl/store-set`)** | **59 (−1)** | **1.80** | **`−1.36` (+0.02)** | `−42,822` | 45,978 | **403,523 (+64.4k / +19.0%)** | **WNS 无退化反优 `+0.02 ns`**；1 拍寄存 Post-DTLB 32b PA 检查（`sta_chk_q`）取代旧 12b 组合检查，净增 `+0.064 mm²` 换 SPEC06 386 点 **`+3.22%`**；较 TSMC 28nm 同设计（`1,250.8k µm²`）缩小 **3.10×** |
+| **`lp_mdp`** | EXP-077（独立） | 34 | 1.09 | `−0.65` | `−5,133` | 8,389 | **41,133** | 512 项 `ssit_ld` + `ssit_st` + 4-bit 饱和置信度，完全不在 `lsu` 顶路径 |
+| **`dispatch`** | `main` 基线 (`0504e5d`) | 33 | 1.16 | `−0.73` | `−6,056` | 2,272 | **25,718** | SMIC 12nm 9T 同工艺基线 |
+| **`dispatch`** | **EXP-077 (`rtl/store-set`)** | 35 | **1.14** | **`−0.72` (+0.01)** | `−6,173` | 2,296 | **26,165 (+448 / +1.7%)** | 仅增 store 侧 9-bit `dis2lsu_stq_mdp` 透传（+24 FF），零时序退化 |

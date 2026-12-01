@@ -17,6 +17,7 @@ module dispatch_lsu_req
   output logic [ROB_IDX_WIDTH-1:0]  st_rob_idx  [STQ_PORTS],
   output logic [STQ_PORTS-1:0] st_rob_flag,
   output logic [STQ_PORTS-1:0] st_stq_flag,
+  output logic [LSU_MDP_BITS-1:0]   st_mdp      [STQ_PORTS],
   output logic [LDQ_PORTS-1:0] ld_req,
   output logic [LDQ_IDX_WIDTH-1:0]  ld_idx      [LDQ_PORTS],
   output logic [ROB_IDX_WIDTH-1:0]  ld_rob_idx  [LDQ_PORTS],
@@ -27,18 +28,19 @@ module dispatch_lsu_req
 
   for (genvar k = 0; k < STQ_PORTS; k++) begin : g_stq_port
     logic [NUM_SLOTS-1:0] owner;
-    logic [ROB_IDX_WIDTH + 3 + 2 - 1:0] sel_meta [NUM_SLOTS];   // {rob_idx, func3, rob_flag, stq_flag}
-    logic [ROB_IDX_WIDTH + 3 + 2 - 1:0] meta;
+    logic [ROB_IDX_WIDTH + 3 + 2 + LSU_MDP_BITS - 1:0] sel_meta [NUM_SLOTS];  // {rob_idx, f3, rob_f, stq_f, mdp}
+    logic [ROB_IDX_WIDTH + 3 + 2 + LSU_MDP_BITS - 1:0] meta;
     always_comb begin
       for (int i = 0; i < NUM_SLOTS; i++) begin
         owner[i]    = fire[i] && st_port_sel[i][k];
-        sel_meta[i] = {res[i].rob_idx, inst[i].func3, res[i].rob_flag, res[i].stq_flag};
+        sel_meta[i] = {res[i].rob_idx, inst[i].func3, res[i].rob_flag, res[i].stq_flag, mdp[i]};
       end
       st_req[k] = |owner;
     end
-    ttg_onehot_mux #(.N(NUM_SLOTS), .W(ROB_IDX_WIDTH + 5)) u_meta (.sel(owner), .data(sel_meta), .out(meta));
+    ttg_onehot_mux #(.N(NUM_SLOTS), .W(ROB_IDX_WIDTH + 5 + LSU_MDP_BITS)) u_meta (
+      .sel(owner), .data(sel_meta), .out(meta));
     always_comb begin
-      {st_rob_idx[k], st_func3[k], st_rob_flag[k], st_stq_flag[k]} = meta;
+      {st_rob_idx[k], st_func3[k], st_rob_flag[k], st_stq_flag[k], st_mdp[k]} = meta;
     end
   end
 
