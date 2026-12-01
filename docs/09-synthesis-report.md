@@ -238,10 +238,18 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 | **`axi_subsys`** (`real`) | v1 | `−2.62` | `3.04` | `159` | `−346,825.59` | `1,153,722.69` | `19,284,847.23` | `lk_*_q` 读寄存先行，写口仍组合驱动 |
 | **`axi_subsys`** (`real`) | **EXP-075 (`v2`)** | **`−2.54`** | **`3.00`** | **`155`** | **`−125,479.14`** | **`1,138,588.08`** | **`19,269,712.62`** | **`tw_q` 写流水 + `wport`/`mshr`/`victim` 解耦**：**TNS `−66.5%`**、违例路径 `−39.2%`、逻辑+FF **`−3.3%`（−91.8k 单元）** |
 
-### 24.2 Tier 2a Synopsys DC 2 GHz（`dc-ultra-fast`, 32 核, 真实 SRAM）
+### 24.2 Tier 2a Synopsys DC 2 GHz（`dc-ultra-fast`, 32 核, 真实 SRAM, `0.50 ns / unc 0.03 ns / io 0.05 ns`）
 
-- **`front_top`（`eda-05`，`/nfs_global/S/houruyao/fe_opt_1130/dc_fe_mega_2g/`）**：最终 HSVT 阶段达到 **WNS `−0.67 ns`**（对照 EXP-074 全量 `compile_ultra` 基线 `−0.70 ns`）、面积 **`2.391 mm²`**（较基线 `2.435 mm²` 净省 **`−44k um²`**）。
-- **`mem_top`（`eda-04`，`/nfs_global/S/houruyao/mem_opt_1130/dc_mem_v2_2g/`）**：32 核 `dc-ultra-fast` 正在集群运行中（对照基线 `t3_mem_top` `−1.16 ns / TNS −230,530 / 22.783 mm²`），落盘后补齐最终 `qor.rpt` 数据。
+全部实测均达成 `DC_LINK_STATUS=1`、零错误；对照组为 EXP-074 基线全量 `compile_ultra`（`/nfs_global/S/houruyao/nightly_fe2ah/out/t3_<mod>/`）。
+
+| 模块 | 版本 | WNS (`ns`) | CPL (`ns`) | 逻辑级数 | TNS (`ns`) | 违例路径 | Leaf Cells | 总面积 (`µm²`) | 新顶路径（reg→reg） |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`front_top`** | 基线 `t3_front_top` | `−0.70` | `1.15` | — | `−55,486.66` | `114,089` | `741,226` | `2,434,821.00` | BPU 恢复记录 SRAM → `spec_q.ex_fh` |
+| **`front_top`** | **EXP-075 (`fe_mega`)** | **`−0.68` (+0.02)** | **`1.08`** | `75` | **`−54,930.02`** | `115,320` | **`725,859` (−15.4k)** | **`2,390,843.80` (−1.81%)** | `inst_fifo/head_q → u_pd/pd_ras_val_q`（BPU/ICache 全退前十） |
+| **`mem_top`** | 基线 `t3_mem_top` | `−1.16` | `1.61` | — | `−230,529.59` | `349,242` | `1,612,397` | `22,783,158.69` | LLC valid SRAM → Bingo 队列计数 |
+| **`mem_top`** | **EXP-075 (`v2`)** | **`−0.68` (+0.48)** | **`1.13`** | **`35`** | **`−147,979.64` (−35.8%)** | **`292,064` (−16.4%)** | `1,792,770` | `23,007,471.27` (+0.98%) | `dcache/u_pf/u_hist → srch_r_uniq_q` & `u_llc/u_lookup → u_bingo/u_agt`（LLC SRAM 与 DCache MSHR/S2 全退前十） |
+
+- 原始报告目录：`/nfs_global/S/houruyao/fe_opt_1130/dc_fe_mega_2g/`（`wall=14817s`）与 `/nfs_global/S/houruyao/mem_opt_1130/dc_mem_v2_2g/`（`wall=49112s`）。`mem_top` 折算频率由 `~602 MHz` 提升至 **`~847 MHz`（+40.7%）**，前/后/存三大子系统全面齐平于 `−0.68 ~ −0.70 ns`。
 
 ## 25. EXP-076 三级全真 6T 1RW Cache 层次 + L1D 8-bank 字交错 1RW + 8 项 SWB（2026-12-01）
 
