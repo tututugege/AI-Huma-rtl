@@ -35,11 +35,12 @@
 # 2026-12-01 regen_refs.sh: trace-model 954c652 default; EXP-076: 1RW L1D 8-bank+SWB + PTW->L2 + 1MiB 4-bank L2 + 16MiB 4-slice L3
 # 2026-12-01 regen_refs.sh: trace-model 435c249 default; EXP-077 LSU Store Sets + post-DTLB 32b PA check
 # 2026-12-01 regen_refs.sh: trace-model 6abd789 default; EXP-077 LSU Store Sets + post-DTLB 32b PA check (+memspec_storeset)
+# 2026-12-02 regen_refs.sh: trace-model 2197f4f default; EXP-079 PRF Phase 1 (STD 3->2, IQ_STD 16->24, AMO->STD0, F2I->Port17)
 1457 add/add.bin
 1441 add-longlong/add-longlong.bin
 1988 atomic-boundary/atomic-boundary.bin
-255042 big/coremark.bin
-83920 big/dhrystone.bin
+258004 big/coremark.bin
+83042 big/dhrystone.bin
 1691 bit/bit.bin
 2060 bitmanip-boundary/bitmanip-boundary.bin
 4563 bubble-sort/bubble-sort.bin
@@ -49,7 +50,7 @@
 1496 dcache-mshr-pressure/dcache-mshr-pressure.bin
 1817 directed/fe_2taken_fdip.bin
 3380 directed/fe_ret_icache.bin
-1417 directed/fp_wb_conflict.bin
+1519 directed/fp_wb_conflict.bin
 6083 directed/irq_flush_race.bin
 10819 directed/l2tlb_pwc.bin
 11494 directed/llc_ddr_wb.bin
@@ -68,11 +69,11 @@
 1215 fd-basic/fd-basic.bin
 1391 fd-cold/fd-cold.bin
 1669 fd-fcvt/fd-fcvt.bin
-1717 fd-fdiv/fd-fdiv.bin
-1618 fd-fsqrt/fd-fsqrt.bin
-29379 fd-matmul/fd-matmul.bin
+1724 fd-fdiv/fd-fdiv.bin
+1621 fd-fsqrt/fd-fsqrt.bin
+29687 fd-matmul/fd-matmul.bin
 1580 fence-i-self-modify/fence-i-self-modify.bin
-1429 fib/fib.bin
+1427 fib/fib.bin
 2306 goldbach/goldbach.bin
 1391 if-else/if-else.bin
 1440 illegal-instruction-trap/illegal-instruction-trap.bin
@@ -83,17 +84,17 @@
 2814 matrix-mul/matrix-mul.bin
 1932 max/max.bin
 1604 memory-boundary/memory-boundary.bin
-218164 memory-stress-small/memory-stress-small.bin
+219629 memory-stress-small/memory-stress-small.bin
 1677 mersenne/mersenne.bin
 2260 min3/min3.bin
 1298 mov-c/mov-c.bin
 1381 movsx/movsx.bin
 1678 mul-longlong/mul-longlong.bin
 2245 pascal/pascal.bin
-399487 pf-stress/pf-stress.bin
+399387 pf-stress/pf-stress.bin
 5959 prime/prime.bin
 4345 quick-sort/quick-sort.bin
-3187 recursion/recursion.bin
+3149 recursion/recursion.bin
 4695 select-sort/select-sort.bin
 1710 shift/shift.bin
 4249 shuixianhua/shuixianhua.bin
@@ -106,7 +107,7 @@
 1921 supervisor-trap-delegation/supervisor-trap-delegation.bin
 1252 switch/switch.bin
 4469 timer-interrupt-mask/timer-interrupt-mask.bin
-241964 timer-mmio/timer-mmio.bin
+241951 timer-mmio/timer-mmio.bin
 1470 to-lower-case/to-lower-case.bin
 1966 trap-boundary/trap-boundary.bin
 1454 trap-precise-store/trap-precise-store.bin

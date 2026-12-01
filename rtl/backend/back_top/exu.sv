@@ -291,7 +291,7 @@ module exu
   end
 
   for (genvar i = 0; i < LSU_SDU_COUNT; i++) begin : g_sdu
-    sdu u_sdu (
+    sdu #(.HAS_AMO(i == 0)) u_sdu (
       .is_atomic(exu2fu_sdu_is_atomic[i]),
       .amo_op(exu2fu_sdu_func7[i][6:2]),   // Fu.h SduUnit reads func7 >> 2
       .amo_w(exu2fu_sdu_amo_w[i]),

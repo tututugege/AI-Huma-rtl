@@ -64,7 +64,7 @@ module prf
   endfunction
   function automatic bit int_rd_need(int s, int i);
     if (lane_is_fp(i)) return 1'b0;
-    if (s == 0) return 1'b1;
+    if (s == 0) return !(lane_is_std(i) && i != IQ_STD_PORT_BASE);
     return !lane_is_agu(i);
   endfunction
   function automatic int int_rd_count();
@@ -191,11 +191,24 @@ module prf
     .wb_wen_q, .wb_is_load_q, .wb_dest_preg_q, .wb_result_q, .wb_rob_idx_q, .wb_rob_flag_q
   );
 
-  // ---- register file + write ports ----
-  prf_write_arb #(.LANES(WL), .NREG(PRF_NUM)) u_write_arb (
-    .wb_wen       (wb_wen_q),
-    .wb_dest_preg (wb_dest_preg_q),
-    .wb_result    (wb_result_q),
+  // ---- register file + write ports (only INT-writing lanes: ALU + LD + last FP port) ----
+  localparam int INT_WL = WB_FP_BASE + 1;
+  logic [INT_WL-1:0]        int_wb_wen;
+  logic [PRF_IDX_WIDTH-1:0] int_wb_dest_preg [INT_WL];
+  logic [XLEN_BITS-1:0]     int_wb_result    [INT_WL];
+  for (genvar l = 0; l < WB_FP_BASE; l++) begin : g_int_wb_lo
+    assign int_wb_wen[l]       = wb_wen_q[l];
+    assign int_wb_dest_preg[l] = wb_dest_preg_q[l];
+    assign int_wb_result[l]    = wb_result_q[l];
+  end
+  assign int_wb_wen[WB_FP_BASE]       = wb_wen_q[WL - 1];
+  assign int_wb_dest_preg[WB_FP_BASE] = wb_dest_preg_q[WL - 1];
+  assign int_wb_result[WB_FP_BASE]    = wb_result_q[WL - 1];
+
+  prf_write_arb #(.LANES(INT_WL), .NREG(PRF_NUM)) u_write_arb (
+    .wb_wen       (int_wb_wen),
+    .wb_dest_preg (int_wb_dest_preg),
+    .wb_result    (int_wb_result),
     .reg_wr_en, .reg_wr_data
   );
 
@@ -206,13 +219,13 @@ module prf
   );
 
   for (genvar r = 0; r < N_INT_RD; r++) begin : g_rd
-    prf_bypass #(.WBL(WL), .EXU_N(ALU_NUM)) u_bypass (
+    prf_bypass #(.WBL(INT_WL), .EXU_N(ALU_NUM)) u_bypass (
       .src_en         (int_rd_en[r]),
       .src_preg       (int_rd_preg[r]),
       .rf_data        (int_rf_data[r]),
-      .wb_wen         (wb_wen_q),
-      .wb_dest_preg   (wb_dest_preg_q),
-      .wb_result      (wb_result_q),
+      .wb_wen         (int_wb_wen),
+      .wb_dest_preg   (int_wb_dest_preg),
+      .wb_result      (int_wb_result),
       .fu_sel         (int_rd_byp[r]),
       .fu_result      (int_exu_res),
       .lsu_byp_valid  (lsu_byp_valid),
@@ -290,6 +303,14 @@ module prf
   always_ff @(posedge clk)
     if (rst_n && fpu_writes > isu_pkg::FP_WB_PORTS)
       $warning("[FPWB] %0d FP-unit register writes in one cycle (t=%0t)", fpu_writes, $time);
+  always_ff @(posedge clk) if (rst_n) begin
+    for (int i = IQ_STD_PORT_BASE + 1; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++)
+      if (iss2prf_valid[i] && (iss2prf_uop[i].is_atomic || iss2prf_uop[i].src1_en))
+        $error("prf: non-STD0 port %0d issued AMO or src1_en uop", i);
+    for (int l = WB_FP_BASE; l < WL - 1; l++)
+      if (wb_wen_q[l] && wb_dest_preg_q[l] < PRF_IDX_WIDTH'(FP_TAG_BASE))
+        $error("prf: FP lane %0d wrote INT preg %0d", l, wb_dest_preg_q[l]);
+  end
 `endif
   localparam int NLD = LSU_LOAD_WB_WIDTH;
   localparam int NU  = isu_pkg::port_count(isu_pkg::MASK_FPD);
