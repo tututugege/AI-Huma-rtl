@@ -23,7 +23,8 @@ module dcache_s2_fill
   input  logic                 wb_has_room,
   // fill write (array write + mshr_fill wakeup)
   output logic                 fill_valid,
-  // way actually written: the way already holding the tag, else the victim
+  // victim way (evicted line) and way actually written (existing tag match, else victim)
+  output logic [1:0]           fill_victim,
   output logic [1:0]           fill_way_tgt,
   output logic                 fill_dirty,
   output logic [LINE_BITS-1:0] fill_data,
@@ -79,8 +80,9 @@ module dcache_s2_fill
   assign evict_line   = {fs_tag[victim], fill_set};
   assign evict_data   = fs_line[victim];
 
-  assign fill_data  = s2f_data;
-  assign fill_dirty = s2f_dirty;
+  assign fill_victim = victim;
+  assign fill_data   = s2f_data;
+  assign fill_dirty  = s2f_dirty;
 
 endmodule
 `default_nettype wire

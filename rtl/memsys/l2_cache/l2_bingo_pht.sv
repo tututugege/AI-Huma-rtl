@@ -1,8 +1,8 @@
 `default_nettype none
-// Ref: MemSubSystem/include/BingoHw.h (EXP-058)
-// 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 3-state FSM (ST_IDLE/ST_PRED/ST_CMT).
-module axi_llc_bingo_pht
-  import axi_llc_pkg::*;
+// Ref: MemSubSystem/include/BingoHw.h (EXP-058 / EXP-076 L2 Bingo)
+// 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 3-state FSM.
+module l2_bingo_pht
+  import l2_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim;
 (
   input  logic        clk,
@@ -23,10 +23,10 @@ module axi_llc_bingo_pht
   output logic [5:0]  pred_out_off,
   output logic [63:0] pred_out_mask
 );
-  localparam int PHTL_SETS  = BINGO_PHTL_SETS;
-  localparam int PHTS_SETS  = BINGO_PHTS_SETS;
-  localparam int PHT_WAYS   = BINGO_PHT_WAYS;
-  localparam int B_MAXDENSE = BINGO_MAXDENSE;
+  localparam int PHTL_SETS  = L2_BG_PHTL_SETS;
+  localparam int PHTS_SETS  = L2_BG_PHTS_SETS;
+  localparam int PHT_WAYS   = L2_BG_PHT_WAYS;
+  localparam int B_MAXDENSE = L2_BG_MAXDENSE;
   localparam int PHTL_W     = 10 + 128;
   localparam int PHTS_W     = 5  + 128;
 
@@ -71,13 +71,12 @@ module axi_llc_bingo_pht
   logic [6:0]          phts_plru_idx;
   logic [2:0]          phtl_plru_wval, phts_plru_wval;
 
-  // 4 independent 1D 1RW SRAM banks per table (standalone ttg_sram_1rw primitive)
   for (genvar w = 0; w < PHT_WAYS; w++) begin : g_phtl_bank
     ttg_sram_1rw #(
       .DEPTH (PHTL_SETS),
       .WIDTH (PHTL_W),
       .MASK_W(1),
-      .TAG   ("LLC_BINGO_PHTL")
+      .TAG   ("L2_BINGO_PHTL")
     ) u_sram (
       .clk  (clk), .rst_n(rst_n),
       .en   (phtl_wr_en[w] || phtl_rd_en),
@@ -93,7 +92,7 @@ module axi_llc_bingo_pht
       .DEPTH (PHTS_SETS),
       .WIDTH (PHTS_W),
       .MASK_W(1),
-      .TAG   ("LLC_BINGO_PHTS")
+      .TAG   ("L2_BINGO_PHTS")
     ) u_sram (
       .clk  (clk), .rst_n(rst_n),
       .en   (phts_wr_en[w] || phts_rd_en),
@@ -105,7 +104,6 @@ module axi_llc_bingo_pht
     );
   end
 
-  // Prediction decode & dense popcount
   logic [9:0]  pred_tag_l;
   logic [4:0]  pred_tag_s;
   logic [7:0]  pred_idx_l;
@@ -146,7 +144,6 @@ module axi_llc_bingo_pht
   assign pred_out_off  = pred_cur_off_q;
   assign pred_out_mask = pred_hit_mask;
 
-  // Commit way-pick & counter RMW
   logic [9:0]  cmt_tag_l;
   logic [4:0]  cmt_tag_s;
   logic [7:0]  cmt_idx_l;
@@ -201,7 +198,6 @@ module axi_llc_bingo_pht
     end
   end
 
-  // FSM control
   always_comb begin
     fsm_d          = fsm_q;
     pred_consume   = 1'b0;

@@ -242,3 +242,20 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 - **`front_top`（`eda-05`，`/nfs_global/S/houruyao/fe_opt_1130/dc_fe_mega_2g/`）**：最终 HSVT 阶段达到 **WNS `−0.67 ns`**（对照 EXP-074 全量 `compile_ultra` 基线 `−0.70 ns`）、面积 **`2.391 mm²`**（较基线 `2.435 mm²` 净省 **`−44k um²`**）。
 - **`mem_top`（`eda-04`，`/nfs_global/S/houruyao/mem_opt_1130/dc_mem_v2_2g/`）**：32 核 `dc-ultra-fast` 正在集群运行中（对照基线 `t3_mem_top` `−1.16 ns / TNS −230,530 / 22.783 mm²`），落盘后补齐最终 `qor.rpt` 数据。
+
+## 25. EXP-076 三级全真 6T 1RW Cache 层次 + L1D 8-bank 字交错 1RW + 8 项 SWB（2026-12-01）
+
+> **综合条件**：TSMC 28nm HPC+ 真实 1RW SRAM 宏（`SYNTH_TSMC28_SRAM`，`ssg0p81v125c`，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），全片零 `ttg_sram_1r1w` 残留，全部达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。原始报告位于集群 `/nfs_global/S/houruyao/fast_ppa_eval/`（`eda-07`/`eda-09`/`eda-10`）。
+
+### 25.1 Tier 1（`Yosys LVT + 真实 1RW SRAM + PrimeTime STA`）结果与对照
+
+| 模块 / 配置 | 宏数量（类型） | Macro 面积 (`µm²`) | Logic+FF 面积 (`µm²`) | 总面积 (`µm²`) | Sequential FFs | WNS (`ns`) | TNS (`ns`) | 变化与说明 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **`dcache`**（EXP-075 旧 16b 伪 1R1W） | 576（伪 1R1W） | 2,952,716.5 | 1,441,413.3 | **4,394,129.8 (`4.394 mm²`)** | — | `−1.19` | `−121,750` | 对照基线 |
+| **`dcache`**（**EXP-076 8b 字交错真 1RW + 8 项 SWB**） | **40**（32×`256×64` + 8×`256×72`） | **343,484.7** | **629,124.4** | **972,609.1 (`0.973 mm²`)** | **51,815** | **`−1.49`** | **`−47,525`** | 宏数 **−93.1%**、Macro **−88.4%**、Logic+FF **−56.4%**、总面积 **−77.9%**、TNS **−61.0%**；WNS `−1.19→−1.49 ns`（+0.30 ns）源于 8 项 SWB CAM/旁路与 8-bank 字交错读选择链 |
+| **`l2_bank`**（256 KiB 单 bank，1 MiB L2 = 4×） | **67**（3 Tag + 64 Data `512×72`） | 1,017,261.5 | 1,709,940.3 | **2,727,201.8 (`2.727 mm²`)** | 21,280 | `−2.97` | `−43,404` | 取代伪 1R1W `axi_llc`（`19.27 mm²`）；Yosys 未拆流水线扁平映射，后续 DC 28nm 收敛 |
+| **`l3_slice`**（4 MiB 单片，16 MiB L3 = 4×） | **1,056**（32 Tag + 1024 Data `512×72`） | 16,033,256.0 | 1,549,333.0 | **17,582,590.0 (`17.583 mm²`)** | 33,972 | `−2.97` | `−252,020` | 4096 set × 16 way 真 1RW 阵列占面积 91.2%，1RW 串行 Tag→Data 单路数据读 |
+| **`l3_stream_pf`**（32 项双向 Stream 预取器，重构后） | 0 | 0.0 | 63,525.0 | **63,525.0 (`0.064 mm²`)** | 2,020 | `−2.03` | `−3,417` | 静态并行 CAM + 循环优先编码重构，面积由 `282.8k` 降至 `63.5k`（**−77.5%**） |
+
+- **宏规范化结论**：EXP-076 彻底消除 `dcache` 与 `axi_llc` 全部伪 1R1W 宏（`dcache` 576→40 颗宏、`−77.9%` 总面积、`−61.0%` TNS），且 1 MiB L2 + 16 MiB L3 全部采用 `512×72` 真 6T 1RW 零 padding 宏。`dcache` WNS 增加的 `0.30 ns`（`−1.19→−1.49 ns`）来自新增 8 项 SWB 全相联转发与 8-bank 字交错仲裁，后续可与 `l2_bank`/`l3_slice` 一起在 28nm DC 轮次做流水重平衡。
+

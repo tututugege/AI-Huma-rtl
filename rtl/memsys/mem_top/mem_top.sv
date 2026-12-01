@@ -192,9 +192,13 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   logic        dc_mshr_fill;
   logic [31:0] dc_mshr_fill_addr;
 
-  // ptw_walk -> route
+  // ptw_walk -> route, route <-> axi (MASTER_PTW_R)
   logic        pw_issue_walk_read;
   logic [31:0] pw_walk_read_addr;
+  logic        ptw_axi_req_valid, ptw_axi_resp_ready, ptw_axi_req_accepted, ptw_axi_resp_valid;
+  logic [31:0] ptw_axi_req_addr;
+  logic [3:0]  ptw_axi_req_id;
+  logic [511:0] ptw_axi_resp_data;
 
   mem_route u_route (
     .clk, .rst_n, .cpu_en(phase0),
@@ -212,6 +216,8 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .lsu_req_store_l2(lsu2dcache_store_ports_l2), .lsu_req_store_req_id(lsu2dcache_store_ports_req_id),
     .icache_req_valid(dc_req_valid), .icache_req_addr(dc_req_addr),
     .ptw_walk_req_valid(pw_issue_walk_read), .ptw_walk_req_addr(pw_walk_read_addr),
+    .ptw_axi_req_accepted, .ptw_axi_resp_valid, .ptw_axi_resp_data,
+    .ptw_axi_req_valid, .ptw_axi_req_addr, .ptw_axi_req_id, .ptw_axi_resp_ready,
     .lsu_resp_load_valid(dcache2lsu_load_resps_valid), .lsu_resp_load_req_id(dcache2lsu_load_resps_req_id),
     .lsu_resp_load_data(dcache2lsu_load_resps_data), .lsu_resp_load_replay(dcache2lsu_load_resps_replay),
     .lsu_resp_store_valid(dcache2lsu_store_resps_valid), .lsu_resp_store_req_id(dcache2lsu_store_resps_req_id),
@@ -383,6 +389,8 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .mshr_req_accepted(ax_mshr_acc), .mshr_req_accepted_id(ax_mshr_acc_id), .mshr_resp_valid(ax_mshr_rv),
     .mshr_resp_id(ax_mshr_rid), .mshr_resp_data,
     .wb_req_accepted(ax_wb_acc), .wb_resp_valid(ax_wb_rv),
+    .ptw_axi_req_valid, .ptw_axi_req_addr, .ptw_axi_req_id, .ptw_axi_resp_ready,
+    .ptw_axi_req_accepted, .ptw_axi_resp_valid, .ptw_axi_resp_data,
     .pa_rd_valid, .pa_rd_addr, .pa_rd_size, .pa_rd_resp_ready, .pa_wr_valid, .pa_wr_addr, .pa_wr_size,
     .pa_wr_wstrb, .pa_wr_wdata, .pa_wr_resp_ready,
     .pa_rd_accepted(ax_pa_rd_acc), .pa_rd_resp_valid(ax_pa_rd_rv), .pa_rd_resp_data(ax_pa_rd_data),
