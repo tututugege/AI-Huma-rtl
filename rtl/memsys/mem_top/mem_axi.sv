@@ -215,13 +215,25 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     .cpu_resp_valid(ad_resp_valid), .cpu_resp_id(ad_resp_id), .cpu_resp_ready(ad_resp_ready)
   );
 
+  // Register ICache read response data at the same phase_last edge as u_adapt channel 0
+  // (matches SimCpu::icache_port_regs_seq copying the full ReadMasterPort_t; prevents
+  // l2_cache ic_switch_hold_q suppression from zeroing data while ad_resp_valid[0] is still 1).
+  logic [511:0] ic_resp_data_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      ic_resp_data_q <= 512'd0;
+    end else if (phase_last && raw_resp_valid[0] && !raw_resp_ready[0]) begin
+      ic_resp_data_q <= ax_rd_resp_data[0];
+    end
+  end
+
   assign mem_req_ready       = ad_ready[0];
   assign mem_req_accepted    = ad_accepted[0];
   assign mem_req_accepted_id = ad_accepted_id[0];
   assign mem_resp_valid      = ad_resp_valid[0];
   assign mem_resp_id         = ad_resp_id[0];
   for (genvar w = 0; w < ICACHE_WORD_NUM; w++) begin : g_icdata
-    assign mem_resp_data[w] = ax_rd_resp_data[0][32*w +: 32];
+    assign mem_resp_data[w] = ic_resp_data_q[32*w +: 32];
   end
 
   wire unused = &{1'b0, ax_wr_resp_resp[0], ax_wr_resp_resp[1],
