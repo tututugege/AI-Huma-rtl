@@ -1,9 +1,9 @@
-// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (stq_cam: full/partial-address CAM over the registered STQ, one per load
-// port at L2)
+// Ref: back-end/Lsu/LsuPipeInternal.h  stq_cam (L2 STQ CAM with Store Sets selective blocking, EXP-077)
 `default_nettype none
 
 // L2 STLF CAM of one load slot: 64 parallel comparators over purely registered STQ state; result = the youngest older
-// store that may conflict (full 32-bit physical address compare whenever sq[j].pa_v, else 12-bit page offset).
+// store that may conflict (full 32-bit physical address compare whenever sq[j].pa_v, else 12-bit page offset; unknown-
+// address store blocks iff !spec_ok or both load and store match the same Store Set ID).
 module lp_cam
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
@@ -18,14 +18,20 @@ module lp_cam
   input  logic [SQW-1:0]      head,
   input  logic                head_flag,
   input  logic [CNTW-1:0]     count,
+  /* verilator lint_off UNUSEDSIGNAL */  // only address / Store Set fields of sq are read
   input  lp_stq_t             sq [SQ],
-  input  logic                spec_ok,   // memory speculation: the load passes unknown-address stores
+  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic                spec_ok,   // memory speculation: !second && !lrsc
+  input  logic                ld_ss_v,   // load Store Set active
+  input  logic [SSIDW-1:0]    ld_ssid,   // load Store Set ID
   output logic                cand_v,
   output logic [SQW-1:0]      cand,
-  output logic                unk        // an older store younger than the candidate was passed with an unknown address
+  output logic                unk,       // an older store younger than the candidate was passed with an unknown address
+  output logic                mdp_blk,   // candidate is an unknown-address store blocked by Store Set
+  output logic [SQW:0]        lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
 );
 
-  logic [SQW:0]    dst_t;
+  logic [SQW:0]    dst_t, cand_tag;
   logic [CNTW-1:0] older, end_sum;
   logic [SQ-1:0]   mask_hi, mask_lo, raw_hit, raw_unk;
   logic [SQ-1:0]   hit_hi, hit_lo, hit_hi_rev, hit_lo_rev;
@@ -34,6 +40,7 @@ module lp_cam
   logic            any_hi, any_lo, unk_lo_young, unk_hi_young;
 
   // Unrotated split around head: hi = [head..SQ-1], lo = [0..head-1] (every entry in lo is younger than hi).
+  // Ref: lsu_pipe_detail::stq_cam
   always_comb begin
     dst_t   = {snap_flag, snap_idx} - {head_flag, head};
     older   = (CNTW'(dst_t) > count) ? count : CNTW'(dst_t);
@@ -45,11 +52,13 @@ module lp_cam
   end
 
   for (genvar j = 0; j < SQ; j++) begin : g_cmp
-    logic ov_full, ov_part;
-    assign ov_full = (rel32_pre_l(paddr, paddr_p1, paddr_m1, func3, sq[j].paddr, sq[j].func3) != 2'd0);
+    logic ov_full, ov_part, ss_match, blk_unk;
+    assign ov_full  = (rel32_pre_l(paddr, paddr_p1, paddr_m1, func3, sq[j].paddr, sq[j].func3) != 2'd0);
     lp_ovl #(.W(12)) u_part (.lo(voff), .lf(func3), .so(sq[j].vaddr[11:0]), .sf(sq[j].func3), .ovl(ov_part));
+    assign ss_match   = ld_ss_v && sq[j].ss_v && (ld_ssid == sq[j].ssid);
+    assign blk_unk    = !spec_ok || ss_match;
     assign raw_hit[j] = !sq[j].suppress &&
-                        (!sq[j].va_v ? !spec_ok : (sq[j].pa_v ? ov_full : ov_part));
+                        (!sq[j].va_v ? blk_unk : (sq[j].pa_v ? ov_full : ov_part));
     assign raw_unk[j] = !sq[j].suppress && !sq[j].va_v;
   end
 
@@ -69,13 +78,16 @@ module lp_cam
 
   lp_ffs_p #(.N(SQ)) u_hi (.req(hit_hi_rev), .onehot(last_hi_rev), .any(any_hi), .pre(hi_ge));
   lp_ffs_p #(.N(SQ)) u_lo (.req(hit_lo_rev), .onehot(last_lo_rev), .any(any_lo), .pre(lo_ge));
-  assign cand_v  = any_lo || any_hi;
-  assign last_oh = any_lo ? last_lo_oh : last_hi_oh;
+  assign cand_v   = any_lo || any_hi;
+  assign last_oh  = any_lo ? last_lo_oh : last_hi_oh;
   ttg_onehot_to_idx #(.N(SQ)) u_idx (.onehot(last_oh), .idx(cand));
 
   assign unk_lo_young = |(unk_lo_rev & ~lo_ge);
   assign unk_hi_young = |(unk_hi_rev & ~hi_ge);
-  assign unk = any_lo ? unk_lo_young : ((|unk_lo) || unk_hi_young);
+  assign unk      = any_lo ? unk_lo_young : ((|unk_lo) || unk_hi_young);
+  assign mdp_blk  = (|(last_oh & raw_unk)) && spec_ok;
+  assign cand_tag = {any_lo ? !head_flag : head_flag, cand};
+  assign lo_tag   = cand_v ? (cand_tag + (SQW+1)'(1)) : {head_flag, head};
 
 endmodule
 

@@ -28,6 +28,7 @@ module lsu
   input  logic [DECODE_WIDTH-1:0] dis2lsu_alloc_req,
   input  logic [ROB_IDX_WIDTH-1:0] dis2lsu_rob_idx [DECODE_WIDTH],
   input  logic [DECODE_WIDTH-1:0] dis2lsu_rob_flag,
+  input  logic [LSU_MDP_BITS-1:0] dis2lsu_stq_mdp [DECODE_WIDTH],
   input  logic [DECODE_WIDTH-1:0] dis2lsu_ldq_alloc_req,
   input  logic [5:0] dis2lsu_ldq_idx [DECODE_WIDTH],
   input  logic [ROB_IDX_WIDTH-1:0] dis2lsu_ldq_rob_idx [DECODE_WIDTH],
@@ -143,11 +144,15 @@ module lsu
       dis_ld[i].rob_flag = dis2lsu_ldq_rob_flag[i];
       dis_ld[i].mdp = dis2lsu_ldq_mdp[i];
       dis_ld[i].pc  = dis2lsu_ldq_pc[i];
-      dis_ld[i].wait_b = 1'b0;
+      dis_ld[i].ss_v = 1'b0;
+      dis_ld[i].ssid = '0;
       dis_st[i].v = dis2lsu_alloc_req[i];
       dis_st[i].rob_idx = dis2lsu_rob_idx[i];
       dis_st[i].rob_flag = dis2lsu_rob_flag[i];
       dis_st[i].func3 = '0;
+      dis_st[i].mdp = dis2lsu_stq_mdp[i];
+      dis_st[i].ss_v = 1'b0;
+      dis_st[i].ssid = '0;
     end
     for (int i = 0; i < NSD; i++) begin
       std_w[i].v = exe2lsu_sdu_req_valid[i];

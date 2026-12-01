@@ -25,10 +25,9 @@ INC_DIRS = ['include', 'libs/include', 'back-end/include', 'back-end/Exu/include
             'axi-interconnect-kit/mmio/include']
 
 
-# Design constants fixed in the RTL (never exported from the model's config.h even if the model has a constexpr of that name):
-#   LSU_MDP_BITS  wait table of the memory-dependence speculation: 2^LSU_MDP_BITS x 1 bit, indexed by a PC hash
-#   LSU_MDP_CLR   the table is cleared lazily every LSU_MDP_CLR cycles (training: one flagged entry per cycle, lp_mdp)
-FIXED = {'LSU_MDP_BITS': 6, 'LSU_MDP_CLR': 2000}
+# Design constants fixed in the RTL (never exported from the model's config.h even if the model has a constexpr of that name).
+# LSU_MDP_BITS / LSU_MDP_SSID_BITS / LSU_MDP_CONF_BITS are exported directly from trace-model/include/config.h (EXP-077).
+FIXED = {}
 
 
 def main():

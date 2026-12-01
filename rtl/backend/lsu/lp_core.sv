@@ -157,12 +157,14 @@ module lp_core
   lp_pl2b_t        pl2b_q [NLD];
   lp_l2dec_t       l2a_dec [NLD], l2b_dec [NLD];
   logic [XLEN_BITS-1:0]     fwd_data [NLD];
-  logic [NLD-1:0]  wbd_l2a, wbd_l2b, wbd_l2b_ep, wbd_l2, rs_dir, wbd_v, wbd_hasdata, cam_en, cam_unk;
+  logic [NLD-1:0]  wbd_l2a, wbd_l2b, wbd_l2b_ep, wbd_l2, rs_dir, wbd_v, wbd_hasdata, cam_en, cam_unk, cam_mdp_blk;
+  logic [SQW:0]    cam_lo_tag [NLD];
   logic [LQW-1:0]  rs_idx [NLD], wbd_idx [NLD];
   logic [XLEN_BITS-1:0]     wbd_data [NLD];
   lp_l2 u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q), .l2_ok(l2_ok), .sq(sq),
               .head_q(head_q), .head_flag_q(head_flag_q), .count_q(count_q), .alive_w(alive_w),
               .pl2b_q(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
+              .cam_mdp_blk(cam_mdp_blk), .cam_lo_tag(cam_lo_tag),
               .dec_a(l2a_dec), .dec_b(l2b_dec), .wbd_l2b(wbd_l2b), .fwd_data(fwd_data));
 
   always_comb begin
@@ -247,16 +249,18 @@ module lp_core
   logic [NRP-1:0]  rp_cons, rp_pipe;
   lp_rp_ent_t      rp_f_q [NRP];
   logic [EPW-1:0]  ag_epoch [NLD];
-  logic [NLD-1:0]  ag_wait_b;
+  logic [NLD-1:0]  ag_ss_v;
+  logic [SSIDW-1:0] ag_ssid [NLD];
   logic [7:0]      ag_pc8 [NLD];
   logic [NST-1:0]  s1_v, s1_replay, tl_s_miss;
   logic [SQW-1:0]  s1_stq [NST];
   logic            srp_cons, srp_ok, pf_any;
   always_comb begin
     for (int i = 0; i < NLD; i++) begin
-      ag_epoch[i]  = ldq_q[agl[i].ldq].epoch;
-      ag_wait_b[i] = ldq_q[agl[i].ldq].wait_b;
-      ag_pc8[i]    = ldq_q[agl[i].ldq].pc[8:1];
+      ag_epoch[i] = ldq_q[agl[i].ldq].epoch;
+      ag_ss_v[i]  = ldq_q[agl[i].ldq].ss_v;
+      ag_ssid[i]  = ldq_q[agl[i].ldq].ssid;
+      ag_pc8[i]   = ldq_q[agl[i].ldq].pc[8:1];
     end
     for (int r = 0; r < NRP; r++) begin
       rp_pipe[r] = pipe_st[rp_ldq_q[r]];
@@ -265,7 +269,8 @@ module lp_core
   end
 
   lp_l1 u_l1 (
-    .ag(agl), .ag_acc(ag_acc), .ag_epoch(ag_epoch), .ag_wait_b(ag_wait_b), .ag_pc8(ag_pc8), .sa(ags), .sa_acc(sa_acc),
+    .ag(agl), .ag_acc(ag_acc), .ag_epoch(ag_epoch), .ag_ss_v(ag_ss_v), .ag_ssid(ag_ssid), .ag_pc8(ag_pc8),
+    .sa(ags), .sa_acc(sa_acc),
     .rp_v(rp_v_q), .rp_ldq(rp_ldq_q), .rp_pipe(rp_pipe), .rp_f(rp_f_q),
     .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(sq[srp_stq_q].vaddr),
     .mmu_valid(mmu_valid), .mmu_paddr(mmu_paddr), .mmu_paddr_p1(mmu_paddr_p1), .mmu_paddr_m1(mmu_paddr_m1),
@@ -278,17 +283,46 @@ module lp_core
     .srp_cons(srp_cons), .pf_any(pf_any), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
     .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
 
-  // memory speculation: store-queue views, wait table, per-slot permission to pass unknown stores
+  // memory speculation (EXP-077): 1-cycle registered post-DTLB 32-bit PA check + LSU Store Sets predictor
   logic [NLD-1:0]  l1_launch, spec_ok;
   logic            unk_any;
-  logic [SQW-1:0]  unk_rank, sa_rank [NST];
-  logic [11:0]     sa_voff [NST];
-  logic [2:0]      sa_f3 [NST];
-  logic [LQ-1:0]   vio_new;
+  logic [SQW-1:0]  unk_rank, sc_rank [NST];
+  logic [NST-1:0]  sc_v;
+  logic [LQ-1:0]   vio_new, fb_new_v, fb_new_hit;
   lp_dis_ld_t      dis_ldw [NDIS];
-  lp_ms u_ms (.clk(clk), .rst_n(rst_n), .sq(sq), .head_q(head_q), .ags(ags), .dis_ld(dis_ld), .vio_new(vio_new),
-              .empty_w(empty_w), .ldq_q(ldq_q), .l1(l1), .unk_any(unk_any), .unk_rank(unk_rank),
-              .sa_rank(sa_rank), .sa_voff(sa_voff), .sa_f3(sa_f3), .dis_ldw(dis_ldw), .spec_ok(spec_ok));
+  lp_dis_st_t      dis_stw [NDIS];
+  lp_sta_chk_t     sta_chk_q [NST], sta_chk_d [NST];
+
+  always_comb begin
+    for (int k = 0; k < NST; k++) begin
+      logic [SQW-1:0] ix;
+      ix                    = s1_stq[k];
+      sta_chk_d[k]          = '0;
+      sta_chk_d[k].v        = s1_v[k] && tl_s[k].hit && !rb_flush && !(dec_mispred && !alive_fl[ix]);
+      sta_chk_d[k].stq      = ix;
+      sta_chk_d[k].rob_idx  = s1_replay[k] ? sq[srp_stq_q].rob_idx  : ags[k].rob_idx;
+      sta_chk_d[k].rob_flag = s1_replay[k] ? sq[srp_stq_q].rob_flag : ags[k].rob_flag;
+      sta_chk_d[k].paddr    = tl_s[k].paddr;
+      sta_chk_d[k].paddr_p1 = tl_s_p1[k];
+      sta_chk_d[k].paddr_m1 = tl_s_m1[k];
+      sta_chk_d[k].func3    = s1_replay[k] ? sq[srp_stq_q].func3    : ags[k].func3;
+      sta_chk_d[k].mdp      = sq[ix].mdp;
+    end
+  end
+  always_ff @(posedge clk) begin
+    for (int k = 0; k < NST; k++) begin
+      if (!rst_n) sta_chk_q[k] <= '0;
+      else        sta_chk_q[k] <= sta_chk_d[k];
+    end
+  end
+
+  lp_ms u_ms (
+    .clk(clk), .rst_n(rst_n), .sq(sq), .alive_w(alive_w), .head_q(head_q), .sta_chk_q(sta_chk_q),
+    .dis_ld(dis_ld), .dis_st(dis_st), .vio_new(vio_new), .fb_new_v(fb_new_v), .fb_new_hit(fb_new_hit),
+    .empty_w(empty_w), .ldq_q(ldq_q), .l1(l1),
+    .spec_ok(spec_ok), .unk_any(unk_any), .unk_rank(unk_rank),
+    .sc_v(sc_v), .sc_rank(sc_rank), .dis_ldw(dis_ldw), .dis_stw(dis_stw)
+  );
   // 256-bit registered STQ word-address bloom filter (vaddr[10:3]) for L1 speculative DCache launch gating
   // Explicit bit-parallel OR-reduction (eliminates 64-step serial mux chain in Yosys, 0-cycle change).
   logic [255:0] stq_bloom_q, stq_bloom_d;
@@ -424,7 +458,7 @@ module lp_core
     .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay), .fill_v(fill_en), .fill_line(fill_line),
     .wb_go_s(wb_go_s), .sc_go(sc_go), .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q),
     .sdw(sdw), .ags(ags), .s1_v(s1_v), .s1_stq(s1_stq), .tl_s_miss(tl_s_miss), .tl_s(tl_s),
-    .al_v(al_v), .al_slot(al_slot), .dis_st(dis_st),
+    .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw),
     .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio), .srp_take(srp_take),
     .wb_mark(wb_mark), .wbi_v(wbi_v),
     .sq(sq), .vw(vw), .trp_v(trp_v),
@@ -439,8 +473,10 @@ module lp_core
     .dcl_replay(dcl_replay), .rs_busy(wbd_l2),
     .wb_go(wb_go), .wb_go_d(wb_go_d), .wbd_v(wbw_v), .wbd_idx(wbw_idx), .wbd_data(wbw_data), .agl(agl), .l1(l1),
     .tl_l(tl_l), .l1_launch(l1_launch),
-    .head_tag({head_flag_q, head_q}), .count_q(count_q), .unk_any(unk_any), .unk_rank(unk_rank), .sa_v(sa_acc),
-    .sa_rank(sa_rank), .sa_voff(sa_voff), .sa_f3(sa_f3), .cam_en(cam_en), .cam_unk(cam_unk), .vio_new(vio_new),
+    .head_tag({head_flag_q, head_q}), .count_q(count_q), .unk_any(unk_any), .unk_rank(unk_rank),
+    .sc_v(sc_v), .sc_rank(sc_rank), .sta_chk_q(sta_chk_q),
+    .cam_en(cam_en), .cam_unk(cam_unk), .cam_mdp_blk(cam_mdp_blk), .cam_lo_tag(cam_lo_tag),
+    .vio_new(vio_new), .fb_new_v(fb_new_v), .fb_new_hit(fb_new_hit),
     .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
     .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag({head_flag_q, head_q}), .unc_busy(unc_valid_post_resp),
     .dis(dis_ldw),
