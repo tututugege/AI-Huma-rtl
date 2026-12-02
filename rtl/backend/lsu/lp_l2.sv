@@ -17,8 +17,8 @@ module lp_l2
   input  logic [LQ-1:0]       l2_ok,
   input  lp_stq_t             sq [SQ],
   input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,
   input  logic                head_flag_q,
-  input  logic [CNTW-1:0]     count_q,
   input  logic [SQ-1:0]       alive_w,
   output lp_pl2b_t            pl2b_q [NLD],
   output logic [NLD-1:0]      cam_en,
@@ -97,7 +97,7 @@ module lp_l2
       .voff(pl12[p].voff), .func3(pl12[p].func3), .paddr(pl12[p].paddr),
       .paddr_p1(pl12[p].paddr_p1), .paddr_m1(pl12[p].paddr_m1),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
-      .head(head_q), .head_flag(head_flag_q), .count(count_q), .sq(sq),
+      .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w), .sq(sq),
       .spec_ok(pl12[p].spec_ok), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
       .cand_v(cv), .cand(ci), .unk(cu), .mdp_blk(cmb), .lo_tag(clt)
     );
@@ -115,7 +115,7 @@ module lp_l2
         if (pl12[p].tlb == PL12_TLB_PF) begin
           dec_a[p].act = wbd_l2b[p] ? L2_WBP : L2_WBD;
         end else if (pl12[p].tlb == PL12_TLB_MISS) begin
-          dec_a[p].act   = L2_PARK;
+          dec_a[p].act   = L2_RDY;
           dec_a[p].cause = RC_TLB;
         end else if (pl12[p].mmio) begin
           dec_a[p].act = L2_MMW;
@@ -125,7 +125,8 @@ module lp_l2
             dec_a[p].cause  = RC_DC;
             dec_a[p].wait_c = replay_wait(REPLAY_CONFLICT);
           end else if (pl12[p].bloom) begin
-            dec_a[p].act = L2_RDY;
+            dec_a[p].act   = L2_RDY;
+            dec_a[p].cause = RC_DC;  // distinguish from PL12_TLB_MISS (which sets no_l1_spec)
           end else begin
             dec_a[p].act = L2_DCW;
           end

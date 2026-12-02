@@ -37,8 +37,8 @@ module isu_wake_src
   output logic [ALU_NUM-1:0]           slow_exu_valid,
   output logic [$clog2(PRF_NUM)-1:0]   slow_exu_preg [ALU_NUM],
   // Uncompacted FP wake-up slots (bypass u_compact when building isu's internal slow wake-up bitmaps)
-  output logic [FP_REQ_UNITS*5-1:0] fp_raw_valid,
-  output logic [PRF_IDX_WIDTH-1:0]  fp_raw_preg [FP_REQ_UNITS*5]
+  output logic [FP_REQ_UNITS*FP_PORT_SLOTS-1:0] fp_raw_valid,
+  output logic [PRF_IDX_WIDTH-1:0]              fp_raw_preg [FP_REQ_UNITS*FP_PORT_SLOTS]
 );
 
   // ---- load channels: straight from the PRF ----
@@ -146,8 +146,7 @@ module isu_wake_src
   end
 
   // Per-port private countdown slots (one request per cycle each): no cross-port 5-way allocation on the FP grant path.
-  // Max in-flight per port: I2F=3, FMA/FMISC=4, FDIV(1)+FMISC(2)=3 -> 5 private slots/port cannot overflow.
-  localparam int FP_PORT_SLOTS = 5;
+  // Max in-flight per port: I2F=3, FMA/FMISC=FP_FMA_LAT, FDIV(1)+FMISC(2)=3 -> FP_PORT_SLOTS private slots/port.
   localparam int FP_TOT_SLOTS  = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [FP_TOT_SLOTS-1:0]      fp_slot_valid;
   logic [PRF_IDX_WIDTH-1:0]     fp_slot_preg [FP_TOT_SLOTS];

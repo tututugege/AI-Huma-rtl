@@ -33,6 +33,7 @@ module lp_wake
   input  logic [NWBP-1:0]     wp_acc,                // V2 WBP accepted picks (from lp_wb)
   input  logic [LQ-1:0]       wp_oh [NWBP],
   output logic [NLD-1:0]      l1_spec_w,
+  output logic [NLD-1:0]      l2_spec_w,
   output logic [NWK-1:0]      wk_valid,
   output logic [PRFW-1:0]     wk_preg [NWK],
   output logic [NLD-1:0]      cn_valid,
@@ -194,7 +195,8 @@ module lp_wake
     end
   end
 
-  assign cn_valid = cn_q;
+  assign l2_spec_w = l2_sw_w;
+  assign cn_valid  = cn_q;
   always_comb begin
     for (int p = 0; p < NLD; p++) cn_preg[p] = cn_preg_q[p];
   end
