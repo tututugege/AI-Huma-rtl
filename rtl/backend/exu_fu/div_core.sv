@@ -2,11 +2,12 @@
 `default_nettype none
 
 // Variable-latency Radix-16 (dual Radix-4, 4 quotient bits/cycle) early-out divider for RV64 div/divu/rem/remu/*W.
-//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff -> lat_m1 (1..16),
+//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff -> lat_m1 (2..16),
 //                  4-bit-step barrel left-shift of |a| by (60 - (diff & ~3)), and precompute 3*|b|.
-//   run cycles   : 1..16 cycles of 2 cascaded Radix-4 steps (4 bits/cycle); held unchanged when early-out.
+//   run cycles   : 1..16 cycles of 2 cascaded Radix-4 steps (4 bits/cycle);
+//                  held unchanged when early-out or 1-iter done.
 //   complete     : sign fix-up of quotient or remainder (single shared Kogge-Stone negator).
-// Total latency = lat_m1 + 1 = 2..17 cycles (2 for early-out or 1..4 quotient bits, up to 17 for 61..64 bits).
+// Total latency = lat_m1 + 1 = 3..17 cycles (3 for early-out or 1..4 quotient bits, up to 17 for 61..64 bits).
 //   STRUCT = 0 (default in simulation): behavioural 4-step restoring loop, fast to simulate.
 //   STRUCT = 1 (default in synthesis) : dual parallel Radix-4 with 66-bit Kogge-Stone subtractors.
 module div_core
@@ -27,7 +28,7 @@ module div_core
   input  logic                 is_word,
   input  logic [XLEN_BITS-1:0] src1_rdata,
   input  logic [XLEN_BITS-1:0] src2_rdata,
-  output logic [4:0]           lat_m1,       // cycles to wait after accept (1..16 -> total latency 2..17)
+  output logic [4:0]           lat_m1,       // cycles to wait after accept (2..16 -> total latency 3..17)
   output logic [XLEN_BITS-1:0] result        // valid when complete
 );
 
@@ -37,7 +38,8 @@ module div_core
 
   // ---- state ----
   logic [W-1:0] rem_q, rem_d, qd_q, qd_d, dvs_q, dvs_d;
-  logic         eo_q, eo_d, is_rem_q, is_rem_d, neg_q_q, neg_q_d, neg_r_q, neg_r_d, word_q, word_d;
+  logic         eo_q, eo_d, one_iter_q, one_iter_d;
+  logic         is_rem_q, is_rem_d, neg_q_q, neg_q_d, neg_r_q, neg_r_d, word_q, word_d;
 
   if (!STRUCT) begin : g_beh
     // ---- accept side: magnitudes, early-out, clz64 alignment ----
@@ -71,7 +73,7 @@ module div_core
       sh_amt    = 6'd60 - {diff[5:2], 2'b00};            // 0..60 in steps of 4
       a_shifted = a_mag << sh_amt;
       a_rem0    = (iters == 5'd16) ? '0 : (a_mag >> {iters[3:0], 2'b00});
-      lat_m1    = early_out ? 5'd1 : iters;
+      lat_m1    = (early_out || (iters == 5'd1)) ? 5'd2 : iters;
     end
 
     // ---- run side: 4 restoring steps per cycle ----
@@ -89,32 +91,35 @@ module div_core
 
     always_comb begin
       if (accept) begin
-        rem_d    = early_out ? a_mag : a_rem0;
-        qd_d     = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
-        dvs_d    = b_mag;
-        eo_d     = early_out;
-        is_rem_d = func3[1];
-        neg_q_d  = (a_neg != b_neg) && b_nz;
-        neg_r_d  = a_neg;
-        word_d   = is_word;
+        rem_d      = early_out ? a_mag : a_rem0;
+        qd_d       = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
+        dvs_d      = b_mag;
+        eo_d       = early_out;
+        one_iter_d = !early_out && (iters == 5'd1);
+        is_rem_d   = func3[1];
+        neg_q_d    = (a_neg != b_neg) && b_nz;
+        neg_r_d    = a_neg;
+        word_d     = is_word;
       end else if (run && !eo_q) begin
-        rem_d    = rem_s[4];
-        qd_d     = qd_s[4];
-        dvs_d    = dvs_q;
-        eo_d     = eo_q;
-        is_rem_d = is_rem_q;
-        neg_q_d  = neg_q_q;
-        neg_r_d  = neg_r_q;
-        word_d   = word_q;
+        rem_d      = rem_s[4];
+        qd_d       = qd_s[4];
+        dvs_d      = dvs_q;
+        eo_d       = one_iter_q;
+        one_iter_d = 1'b0;
+        is_rem_d   = is_rem_q;
+        neg_q_d    = neg_q_q;
+        neg_r_d    = neg_r_q;
+        word_d     = word_q;
       end else begin
-        rem_d    = rem_q;
-        qd_d     = qd_q;
-        dvs_d    = dvs_q;
-        eo_d     = eo_q;
-        is_rem_d = is_rem_q;
-        neg_q_d  = neg_q_q;
-        neg_r_d  = neg_r_q;
-        word_d   = word_q;
+        rem_d      = rem_q;
+        qd_d       = qd_q;
+        dvs_d      = dvs_q;
+        eo_d       = eo_q;
+        one_iter_d = one_iter_q;
+        is_rem_d   = is_rem_q;
+        neg_q_d    = neg_q_q;
+        neg_r_d    = neg_r_q;
+        word_d     = word_q;
       end
     end
 
@@ -215,7 +220,7 @@ module div_core
       sh4       = 4'd15 - diff[5:2];                     // 0..15 nibbles (0..60 bits)
       a_shifted = a_mag << {sh4, 2'b00};
       a_rem0    = (iters == 5'd16) ? '0 : (a_mag >> {iters[3:0], 2'b00});
-      lat_m1    = early_out ? 5'd1 : iters;
+      lat_m1    = (early_out || (iters == 5'd1)) ? 5'd2 : iters;
 
       begin
         logic [SW:0] b3_tmp;
@@ -259,35 +264,38 @@ module div_core
 
     always_comb begin
       if (accept) begin
-        rem_d    = early_out ? a_mag : a_rem0;
-        qd_d     = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
-        dvs_d    = b_mag;
-        dvs3_d   = b3_calc;
-        eo_d     = early_out;
-        is_rem_d = func3[1];
-        neg_q_d  = (a_neg != b_neg) && b_nz;
-        neg_r_d  = a_neg;
-        word_d   = is_word;
+        rem_d      = early_out ? a_mag : a_rem0;
+        qd_d       = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
+        dvs_d      = b_mag;
+        dvs3_d     = b3_calc;
+        eo_d       = early_out;
+        one_iter_d = !early_out && (iters == 5'd1);
+        is_rem_d   = func3[1];
+        neg_q_d    = (a_neg != b_neg) && b_nz;
+        neg_r_d    = a_neg;
+        word_d     = is_word;
       end else if (run && !eo_q) begin
-        rem_d    = run_rem;
-        qd_d     = run_qd;
-        dvs_d    = dvs_q;
-        dvs3_d   = dvs3_q;
-        eo_d     = eo_q;
-        is_rem_d = is_rem_q;
-        neg_q_d  = neg_q_q;
-        neg_r_d  = neg_r_q;
-        word_d   = word_q;
+        rem_d      = run_rem;
+        qd_d       = run_qd;
+        dvs_d      = dvs_q;
+        dvs3_d     = dvs3_q;
+        eo_d       = one_iter_q;
+        one_iter_d = 1'b0;
+        is_rem_d   = is_rem_q;
+        neg_q_d    = neg_q_q;
+        neg_r_d    = neg_r_q;
+        word_d     = word_q;
       end else begin
-        rem_d    = rem_q;
-        qd_d     = qd_q;
-        dvs_d    = dvs_q;
-        dvs3_d   = dvs3_q;
-        eo_d     = eo_q;
-        is_rem_d = is_rem_q;
-        neg_q_d  = neg_q_q;
-        neg_r_d  = neg_r_q;
-        word_d   = word_q;
+        rem_d      = rem_q;
+        qd_d       = qd_q;
+        dvs_d      = dvs_q;
+        dvs3_d     = dvs3_q;
+        eo_d       = eo_q;
+        one_iter_d = one_iter_q;
+        is_rem_d   = is_rem_q;
+        neg_q_d    = neg_q_q;
+        neg_r_d    = neg_r_q;
+        word_d     = word_q;
       end
     end
 
@@ -310,23 +318,25 @@ module div_core
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rem_q    <= '0;
-      qd_q     <= '0;
-      dvs_q    <= '0;
-      eo_q     <= 1'b0;
-      is_rem_q <= 1'b0;
-      neg_q_q  <= 1'b0;
-      neg_r_q  <= 1'b0;
-      word_q   <= 1'b0;
+      rem_q      <= '0;
+      qd_q       <= '0;
+      dvs_q      <= '0;
+      eo_q       <= 1'b0;
+      is_rem_q   <= 1'b0;
+      neg_q_q    <= 1'b0;
+      neg_r_q    <= 1'b0;
+      word_q     <= 1'b0;
+      one_iter_q <= 1'b0;
     end else begin
-      rem_q    <= rem_d;
-      qd_q     <= qd_d;
-      dvs_q    <= dvs_d;
-      eo_q     <= eo_d;
-      is_rem_q <= is_rem_d;
-      neg_q_q  <= neg_q_d;
-      neg_r_q  <= neg_r_d;
-      word_q   <= word_d;
+      rem_q      <= rem_d;
+      qd_q       <= qd_d;
+      dvs_q      <= dvs_d;
+      eo_q       <= eo_d;
+      is_rem_q   <= is_rem_d;
+      neg_q_q    <= neg_q_d;
+      neg_r_q    <= neg_r_d;
+      word_q     <= word_d;
+      one_iter_q <= one_iter_d;
     end
   end
 

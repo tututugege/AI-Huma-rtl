@@ -19,9 +19,8 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic [COMMIT_WIDTH-1:0]      commit_valid,
   input  logic [COMMIT_WIDTH-1:0]      commit_is_last,
   input  logic [FTQ_IDX_WIDTH-1:0]     commit_ftq_idx [COMMIT_WIDTH],
-  // Registered pointers & next_comm_ptr (for ftq_meta strict sync SRAM pre-launch)
+  // Registered pointers
   output logic [FTQ_IDX_WIDTH-1:0]     comm_ptr,
-  output logic [FTQ_IDX_WIDTH-1:0]     next_comm_ptr,
   output logic [FTQ_IDX_WIDTH-1:0]     pd_ptr,
   output logic [FTQ_IDX_WIDTH-1:0]     s2_ptr,
   output logic [FTQ_IDX_WIDTH-1:0]     ifu_ptr,
@@ -51,9 +50,8 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign ifu_cnt_sat = (ifu_cnt >= W'(3)) ? 2'd3 : ifu_cnt[1:0];
   assign s2_empty   = (pd_ptr_q == s2_ptr_q);
 
-  assign comm_ptr      = comm_ptr_q;
-  assign next_comm_ptr = comm_ptr_d;
-  assign pd_ptr        = pd_ptr_q;
+  assign comm_ptr = comm_ptr_q;
+  assign pd_ptr   = pd_ptr_q;
   assign s2_ptr        = s2_ptr_q;
   assign ifu_ptr       = ifu_ptr_q;
   assign bpu_ptr       = bpu_ptr_q;

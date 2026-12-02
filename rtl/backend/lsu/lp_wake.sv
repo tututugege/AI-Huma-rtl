@@ -47,12 +47,14 @@ module lp_wake
   logic [PRFW-1:0] spec_preg_trk [NLD];
   logic [NLD-1:0] l3_sw_q, cn_q;
   logic [PRFW-1:0] cn_preg_q [NLD];
-  logic [255:0]   pc8_oh [NLD];
+  logic [NLD-1:0]  train_en_q, train_hit_q;
+  logic [7:0]      train_pc8_q [NLD];
+  logic [255:0]    pc8_oh [NLD];
 
   for (genvar p = 0; p < NLD; p++) begin : g_pc8_dec
     always_comb begin
-      pc8_oh[p]             = '0;
-      pc8_oh[p][pl12[p].pc8] = 1'b1;
+      pc8_oh[p]                 = '0;
+      pc8_oh[p][train_pc8_q[p]] = 1'b1;
     end
   end
 
@@ -155,16 +157,16 @@ module lp_wake
     end
   end
 
-  // Per-bucket parallel predictor update across ports 0..NLD-1 (preserves model sequential port order without 256:1
-  // muxes)
+  // Per-bucket parallel predictor update across ports 0..NLD-1 from 1-cycle registered training payload
+  // (decouples l1_hit_pred_q from u_ptr/lp_cam -> wbd_v while preserving model sequential port order)
   for (genvar b = 0; b < 256; b++) begin : g_pred_upd
     always_comb begin
       logic [1:0] cur_c;
       cur_c = l1_hit_pred_q[b];
       for (int p = 0; p < NLD; p++) begin
-        if (train_en[p] && pc8_oh[p][b]) begin
-          if (hit_direct[p]) cur_c = (cur_c < 2'd3) ? (cur_c + 2'd1) : 2'd3;
-          else               cur_c = (cur_c > 2'd0) ? (cur_c - 2'd1) : 2'd0;
+        if (train_en_q[p] && pc8_oh[p][b]) begin
+          if (train_hit_q[p]) cur_c = (cur_c < 2'd3) ? (cur_c + 2'd1) : 2'd3;
+          else                cur_c = (cur_c > 2'd0) ? (cur_c - 2'd1) : 2'd0;
         end
       end
       l1_hit_pred_d[b] = cur_c;
@@ -176,8 +178,14 @@ module lp_wake
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       for (int b = 0; b < 256; b++) l1_hit_pred_q[b] <= 2'd2;
+      train_en_q  <= '0;
+      train_hit_q <= '0;
+      for (int p = 0; p < NLD; p++) train_pc8_q[p] <= '0;
     end else begin
       for (int b = 0; b < 256; b++) l1_hit_pred_q[b] <= l1_hit_pred_d[b];
+      train_en_q  <= train_en;
+      train_hit_q <= hit_direct;
+      for (int p = 0; p < NLD; p++) train_pc8_q[p] <= pl12[p].pc8;
     end
     for (int p = 0; p < NLD; p++) begin
       cn_q[p]      <= rst_n && spec_trk[p] && !hit_direct[p];

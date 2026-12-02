@@ -144,6 +144,8 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 
 ## 10. 变更记录
 
+- 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`ftq_meta` 删除 `ttg_sram_1r1w`（及对组合 `next_comm_ptr` 的预读路径 `u_rob/head_oh_q → commit_valid → ftq_ptr/comm_ptr_d → u_meta`），改为与 `ftq_pc` 一致的 8-bank FF 阵列 `bank_q[8][8]`，提交读窗由寄存态 `comm_ptr` 驱动（`ftq_ptr` 删除 `next_comm_ptr` 出口，`ftq_meta` 删除 `rst_n` 与 `next_comm_ptr` 入口；0 周期变化）。
+
 - 2026-11-29 清理 E（前端视图）：`ftq_fe_view_t` / `ftq_ptr` / `ftq_pc` 改名 `fa_empty` → `ifu_empty`、`fa_cnt_sat` → `ifu_cnt_sat`、`fa_cnt` → `ifu_cnt`、`ifu_next_fa_idx` → `ifu_next_set_idx`（只改名字，周期不变）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`ftq_{rob,prf}_pc_req_req_*` / `_resp_resp_*` → `ftq_{rob,prf}_pc_req_*` / `_resp_*`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`ftq_ibuf_pkg` 新增 `FTQ_PC_BANKS = 8`（`ftq_pc` 的 `NB` 改为引用它）和 `ftq_in_window(idx, base)`（`idu` 与 `rob_core` 各写了一份的 8 项窗口检查，原为字面量位切片 `[FTQ_IDX_WIDTH-1:3]`）（周期不变）。

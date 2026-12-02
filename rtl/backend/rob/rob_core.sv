@@ -93,9 +93,10 @@ module rob_core
   logic [NB-1:0] use_next_q;   // bank b reads the line after the head line (b < head bank)
   logic [NB-1:0] hb_oh_q;      // one-hot head bank
   // unified oldest-trap tval register (pf_load / pf_store vaddr or illegal instruction word)
-  logic                trap_v_q, trap_v_d;
-  logic [IW-1:0]       trap_idx_q, trap_idx_d;
+  logic          trap_v_q, trap_v_d;
+  logic [IW-1:0] trap_idx_q, trap_idx_d;
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
+  logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_q has settled
   // next state
   logic [IW-1:0] head_d;
   logic          hflag_d;
@@ -190,7 +191,8 @@ module rob_core
     interrupt_fire = !mispred_any && !ren_walking && nonempty && interrupt_req;
     single_commit  = interrupt_fire ||
                      (!mispred_any && !ren_walking && nonempty && !interrupt_req && h_alone && w_complete[0] &&
-                      !(w_fence[0] && committed_store_pending));
+                      !(w_fence[0] && committed_store_pending) &&
+                      !(w_uop[0].illegal_inst && !head_inst_valid_q));
     group_go = !mispred_any && !ren_walking && nonempty && !interrupt_req && !h_alone;
     for (int k = 0; k < NB; k++) begin
       ok[k] = w_in[k] && w_complete[k] && !w_flush[k] && !w_fence[k] && !w_wfi[k] && !(front_stall && k > 0);
@@ -262,8 +264,8 @@ module rob_core
       .TAG        ("ROB_INST_WORD")
     ) u_inst_sram (
       .clk  (clk), .rst_n(rst_n),
-      .re   (head_d[BW-1:0] == BW'(b)),
-      .raddr(head_d[IW-1:BW]),
+      .re   (hb_oh_q[b]),
+      .raddr(head_q[IW-1:BW]),
       .rdata(bank_inst_rd[b]),
       .we   (bank_we[b]),
       .waddr(bank_line[b]),
@@ -298,68 +300,87 @@ module rob_core
     end
   end
 
-  // ---- oldest pf_load / pf_store faulting-vaddr tracker (3-level binary tournament over cur + 7 LSU ports) ----
+  // ---- oldest pf_load / pf_store faulting-vaddr tracker (3-level 12b key tournament + 8:1 payload mux) ----
   typedef struct packed {
-    logic                v;
-    logic [IW-1:0]       off;
-    logic [IW-1:0]       idx;
-    logic [ROB_XLEN-1:0] val;
-  } trap_cand_t;
+    logic          v;
+    logic [IW-1:0] off;
+    logic [2:0]    src;
+  } trap_key_t;
 
-  function automatic trap_cand_t pick_older_trap(input trap_cand_t a, input trap_cand_t b);
+  function automatic trap_key_t pick_older_trap(input trap_key_t a, input trap_key_t b);
     if (!a.v)                return b;
     else if (!b.v)           return a;
     else if (b.off <= a.off) return b; // higher port (STA > LD > cur) wins ties (e.g. AMO pf_store over pf_load)
     else                     return a;
   endfunction
 
+  logic [7:0]          trap_win_oh;
+  logic [IW-1:0]       trap_cand_idx [8], trap_win_idx;
+  logic [ROB_XLEN-1:0] trap_cand_val [8], trap_win_val;
+  logic                trap_win_v;
+
   always_comb begin
-    trap_cand_t c0 [8];
-    trap_cand_t c1 [4];
-    trap_cand_t c2 [2];
+    trap_key_t k0 [8];
+    trap_key_t k1 [4];
+    trap_key_t k2 [2];
     /* verilator lint_off UNUSEDSIGNAL */
-    trap_cand_t win;
+    trap_key_t win;
     /* verilator lint_on UNUSEDSIGNAL */
 
-    for (int k = 0; k < 8; k++) c0[k] = '0;
-    c0[0].v   = trap_v_q && !(recover && ((trap_idx_q - head_q) > br_off));
-    c0[0].off = trap_idx_q - head_q;
-    c0[0].idx = trap_idx_q;
-    c0[0].val = trap_val_q;
+    for (int k = 0; k < 8; k++) begin
+      k0[k]            = '0;
+      trap_cand_idx[k] = '0;
+      trap_cand_val[k] = '0;
+    end
+    k0[0].v          = trap_v_q && !(recover && ((trap_idx_q - head_q) > br_off));
+    k0[0].off        = trap_idx_q - head_q;
+    k0[0].src        = 3'd0;
+    trap_cand_idx[0] = trap_idx_q;
+    trap_cand_val[0] = trap_val_q;
 
     for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
       logic [IW-1:0] off_p;
       off_p = wb_ev[ROB_WB_LD_BASE + k].rob_idx - head_q;
-      c0[1 + k].v   = wb_ev[ROB_WB_LD_BASE + k].valid &&
-                      (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store) &&
-                      (!recover || (off_p <= br_off));
-      c0[1 + k].off = off_p;
-      c0[1 + k].idx = wb_ev[ROB_WB_LD_BASE + k].rob_idx;
-      c0[1 + k].val = wb[ROB_WB_LD_BASE + k].result;
+      k0[1 + k].v          = wb_ev[ROB_WB_LD_BASE + k].valid &&
+                             (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store) &&
+                             (!recover || (off_p <= br_off));
+      k0[1 + k].off        = off_p;
+      k0[1 + k].src        = 3'(1 + k);
+      trap_cand_idx[1 + k] = wb_ev[ROB_WB_LD_BASE + k].rob_idx;
+      trap_cand_val[1 + k] = wb[ROB_WB_LD_BASE + k].result;
     end
     for (int k = 0; k < LSU_STA_COUNT; k++) begin
       logic [IW-1:0] off_p;
       off_p = wb_ev[ROB_WB_STA_BASE + k].rob_idx - head_q;
-      c0[1 + LSU_LOAD_WB_WIDTH + k].v   = wb_ev[ROB_WB_STA_BASE + k].valid &&
-                                          (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store) &&
-                                          (!recover || (off_p <= br_off));
-      c0[1 + LSU_LOAD_WB_WIDTH + k].off = off_p;
-      c0[1 + LSU_LOAD_WB_WIDTH + k].idx = wb_ev[ROB_WB_STA_BASE + k].rob_idx;
-      c0[1 + LSU_LOAD_WB_WIDTH + k].val = wb[ROB_WB_STA_BASE + k].result;
+      k0[1 + LSU_LOAD_WB_WIDTH + k].v          =
+        wb_ev[ROB_WB_STA_BASE + k].valid &&
+        (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store) &&
+        (!recover || (off_p <= br_off));
+      k0[1 + LSU_LOAD_WB_WIDTH + k].off        = off_p;
+      k0[1 + LSU_LOAD_WB_WIDTH + k].src        = 3'(1 + LSU_LOAD_WB_WIDTH + k);
+      trap_cand_idx[1 + LSU_LOAD_WB_WIDTH + k] = wb_ev[ROB_WB_STA_BASE + k].rob_idx;
+      trap_cand_val[1 + LSU_LOAD_WB_WIDTH + k] = wb[ROB_WB_STA_BASE + k].result;
     end
 
-    for (int k = 0; k < 4; k++) c1[k] = pick_older_trap(c0[2*k], c0[2*k + 1]);
-    for (int k = 0; k < 2; k++) c2[k] = pick_older_trap(c1[2*k], c1[2*k + 1]);
-    win = pick_older_trap(c2[0], c2[1]);
+    for (int k = 0; k < 4; k++) k1[k] = pick_older_trap(k0[2*k], k0[2*k + 1]);
+    for (int k = 0; k < 2; k++) k2[k] = pick_older_trap(k1[2*k], k1[2*k + 1]);
+    win        = pick_older_trap(k2[0], k2[1]);
+    trap_win_v = win.v;
+    for (int k = 0; k < 8; k++) trap_win_oh[k] = (win.src == 3'(k));
+  end
 
-    if (flush_w) begin
+  ttg_onehot_mux #(.N(8), .W(IW))       u_trap_idx_mux (.sel(trap_win_oh), .data(trap_cand_idx), .out(trap_win_idx));
+  ttg_onehot_mux #(.N(8), .W(ROB_XLEN)) u_trap_val_mux (.sel(trap_win_oh), .data(trap_cand_val), .out(trap_win_val));
+
+  always_comb begin
+    if (flush_w || !trap_win_v) begin
       trap_v_d   = 1'b0;
       trap_idx_d = '0;
       trap_val_d = '0;
     end else begin
-      trap_v_d   = win.v;
-      trap_idx_d = win.idx;
-      trap_val_d = win.val;
+      trap_v_d   = 1'b1;
+      trap_idx_d = trap_win_idx;
+      trap_val_d = trap_win_val;
     end
   end
 
@@ -423,21 +444,23 @@ module rob_core
       head_oh_q  <= NL'(1);
       use_next_q <= '0;
       hb_oh_q    <= NB'(1);
-      trap_v_q   <= 1'b0;
-      trap_idx_q <= '0;
-      trap_val_q <= '0;
+      trap_v_q          <= 1'b0;
+      trap_idx_q        <= '0;
+      trap_val_q        <= '0;
+      head_inst_valid_q <= 1'b0;
     end else begin
-      prev_ctl_q <= ctl_c;
-      prev_blk_q <= blk_c;
-      head_q     <= head_d;
-      hflag_q    <= hflag_d;
-      count_q    <= count_d;
+      prev_ctl_q        <= ctl_c;
+      prev_blk_q        <= blk_c;
+      head_q            <= head_d;
+      hflag_q           <= hflag_d;
+      count_q           <= count_d;
       for (int l = 0; l < NL; l++) head_oh_q[l] <= head_d[IW-1:BW] == LW'(l);
       for (int b = 0; b < NB; b++) hb_oh_q[b] <= head_d[BW-1:0] == BW'(b);
-      use_next_q <= use_next_d;
-      trap_v_q   <= trap_v_d;
-      trap_idx_q <= trap_idx_d;
-      trap_val_q <= trap_val_d;
+      use_next_q        <= use_next_d;
+      trap_v_q          <= trap_v_d;
+      trap_idx_q        <= trap_idx_d;
+      trap_val_q        <= trap_val_d;
+      head_inst_valid_q <= nonempty && !flush_w && !(|commit_valid);
     end
   end
 
