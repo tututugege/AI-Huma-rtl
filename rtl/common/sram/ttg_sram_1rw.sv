@@ -5,7 +5,8 @@
 //   (docs/modules/common.md 4.1); the reset must last DEPTH + 1 cycles (ttg_rst_sweep). No `initial` values:
 //   simulation, synthesis and silicon start the same.
 // - Default (Verilator sim / Yosys SYNTH_MEM=1): clean 1D array inferred as $mem_v2.
-// - `ifdef SYNTH_TSMC28_SRAM: direct instantiation of real TSMC 28nm HPC+ HS LVT 1RW macros (TEM5N28HPCPLVTA*M4SWSO).
+// - `ifdef SYNTH_SMIC12_SRAM: direct instantiation of real SMIC 12nm SFe LVT-periphery 1RW macros
+//   (HS RF 1p11sasrl128s, HS SRAM 1p11sassl01ms, HD&P SRAM 1p11sadcl02ms, Extreme HD SRAM 1p11sadel02ms).
 module ttg_sram_1rw import ttg_sram_pkg::*; #(
   parameter int    DEPTH  = 256,
   parameter int    WIDTH  = 64,
@@ -56,8 +57,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     always_ff @(posedge clk) sw_q <= '0;
   end
 
-`ifdef SYNTH_TSMC28_SRAM
-  // Expand segment write mask to per-bit active-low BWEB for TSMC 28nm HS LVT 1RW macros
+`ifdef SYNTH_SMIC12_SRAM
+  // Expand segment write mask to per-bit active-high WEM for SMIC 12nm SFe 1RW macros
   logic [WIDTH-1:0] bit_wmask;
   always_comb begin
     for (int m = 0; m < MASK_W; m++) begin
@@ -66,7 +67,6 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
   end
 
   if (DEPTH <= 16) begin : g_small_ff
-    // Tiny register-file arrays (e.g. 8x96b SC bias bank): synthesize directly to standard-cell FFs
     logic [WIDTH-1:0] mem_q [DEPTH];
     logic [WIDTH-1:0] rdata_q;
     always_ff @(posedge clk) begin
@@ -81,174 +81,236 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
     end
     assign rdata = rdata_q;
-  end else if ((DEPTH == 1024) && (WIDTH <= 8)) begin : g_1024x8
-    // 1024x8b tiled as 2x 512x8 real TSMC 28nm HS LVT 1RW macros (MSB selects bank)
-    logic [7:0] d_p, bweb_p, q_lo, q_hi;
-    logic       sel_hi_q;
-    always_comb begin
-      d_p    = '0;
-      bweb_p = '1;
-      d_p[WIDTH-1:0]    = wdata_i;
-      bweb_p[WIDTH-1:0] = ~bit_wmask;
-    end
-    TEM5N28HPCPLVTA512X8M4SWSO u_lo (
-      .CLK (clk), .CEB (~(en_i && !addr_i[9])), .WEB (~we_i),
-      .A   (addr_i[8:0]), .D (d_p), .BWEB (bweb_p), .Q (q_lo),
-      .SLP (1'b0), .SD (1'b0)
+
+  end else if ((DEPTH == 4096) && (WIDTH == 272) && (MASK_W == 1)) begin : g_4096x272
+    // L3 Tag+Meta: single SMIC12 HD&P 1RW SRAM (1p11sadcl02ms, LVT periphery)
+    sm12_hdsram_4096x272 u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
-    TEM5N28HPCPLVTA512X8M4SWSO u_hi (
-      .CLK (clk), .CEB (~(en_i &&  addr_i[9])), .WEB (~we_i),
-      .A   (addr_i[8:0]), .D (d_p), .BWEB (bweb_p), .Q (q_hi),
-      .SLP (1'b0), .SD (1'b0)
-    );
-    always_ff @(posedge clk) begin
-      if (en_i && !we_i) sel_hi_q <= addr_i[9];
-    end
-    assign rdata = sel_hi_q ? q_hi[WIDTH-1:0] : q_lo[WIDTH-1:0];
-  end else if (DEPTH == 1024) begin : g_1024x32
-    localparam int NT = (WIDTH + 31) / 32;
+
+  end else if (DEPTH == 4096) begin : g_4096x256_wm
+    // L3 Data (4096x512, MASK_W=64): 2x SMIC12 Extreme-HD 1RW SRAM (1p11sadel02ms, LVT periphery)
+    localparam int NT = (WIDTH + 255) / 256;
     for (genvar t = 0; t < NT; t++) begin : g_t
-      localparam int LO = t * 32;
-      localparam int SW = ((LO + 32) <= WIDTH) ? 32 : (WIDTH - LO);
-      logic [31:0] d_p, bweb_p, q_p;
+      localparam int LO = t * 256;
+      localparam int SW = ((LO + 256) <= WIDTH) ? 256 : (WIDTH - LO);
+      logic [255:0] d_p, wem_p, q_p;
       always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
       end
-      TEM5N28HPCPLVTA1024X32M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
+      sm12_ehdsram_4096x256_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0),
+        .WA(3'd0), .WPULSE(3'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
-  end else if ((DEPTH == 512) && (WIDTH <= 8)) begin : g_512x8
-    logic [7:0] d_p, bweb_p, q_p;
+
+  end else if ((DEPTH == 1024) && (WIDTH == 256) && (MASK_W == 1)) begin : g_1024x256
+    // L1I Data (1024x256): single SMIC12 HS 1RW SRAM (1p11sassl01ms, LVT periphery)
+    sm12_hssram_1024x256 u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+
+  end else if ((DEPTH == 1024) && (WIDTH <= 32)) begin : g_1024x32_wm
+    logic [31:0] d_p, wem_p, q_p;
     always_comb begin
-      d_p    = '0;
-      bweb_p = '1;
-      d_p[WIDTH-1:0]    = wdata_i;
-      bweb_p[WIDTH-1:0] = ~bit_wmask;
+      d_p   = '0;
+      wem_p = '0;
+      d_p[WIDTH-1:0]   = wdata_i;
+      wem_p[WIDTH-1:0] = bit_wmask;
     end
-    TEM5N28HPCPLVTA512X8M4SWSO u_macro (
-      .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-      .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-      .SLP (1'b0), .SD (1'b0)
+    sm12_hssram_1024x32_wm u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
-  end else if (DEPTH == 512) begin : g_512x72
-    localparam int NT = (WIDTH + 71) / 72;
-    for (genvar t = 0; t < NT; t++) begin : g_t
-      localparam int LO = t * 72;
-      localparam int SW = ((LO + 72) <= WIDTH) ? 72 : (WIDTH - LO);
-      logic [71:0] d_p, bweb_p, q_p;
-      always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
-      end
-      TEM5N28HPCPLVTA512X72M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
-      );
-      assign rdata[LO +: SW] = q_p[SW-1:0];
-    end
-  end else if ((DEPTH == 256) && (WIDTH > 64)) begin : g_256x72
-    localparam int NT = (WIDTH + 71) / 72;
-    for (genvar t = 0; t < NT; t++) begin : g_t
-      localparam int LO = t * 72;
-      localparam int SW = ((LO + 72) <= WIDTH) ? 72 : (WIDTH - LO);
-      logic [71:0] d_p, bweb_p, q_p;
-      always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
-      end
-      TEM5N28HPCPLVTA256X72M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
-      );
-      assign rdata[LO +: SW] = q_p[SW-1:0];
-    end
-  end else if (DEPTH == 256) begin : g_256x64
+
+  end else if (DEPTH == 1024) begin : g_1024x64_wm
     localparam int NT = (WIDTH + 63) / 64;
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 64;
       localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
-      logic [63:0] d_p, bweb_p, q_p;
+      logic [63:0] d_p, wem_p, q_p;
       always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
       end
-      TEM5N28HPCPLVTA256X64M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
+      sm12_hssram_1024x64_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
-  end else if (DEPTH == 128) begin : g_128x64
+
+  end else if ((DEPTH == 512) && (WIDTH <= 8)) begin : g_512x8_wm
+    logic [7:0] d_p, wem_p, q_p;
+    always_comb begin
+      d_p   = '0;
+      wem_p = '0;
+      d_p[WIDTH-1:0]   = wdata_i;
+      wem_p[WIDTH-1:0] = bit_wmask;
+    end
+    sm12_hsrf_512x8_wm u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    assign rdata = q_p[WIDTH-1:0];
+
+  end else if ((DEPTH == 512) && (WIDTH == 168) && (MASK_W == 1)) begin : g_512x168
+    // L2 Tag+Meta: single SMIC12 HS 1RW RF (1p11sasrl128s, LVT periphery)
+    sm12_hsrf_512x168 u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+
+  end else if ((DEPTH == 512) && (WIDTH >= 256) && (MASK_W == 1)) begin : g_512x256
+    // L2 Data (512x512): 2x SMIC12 HS 1RW SRAM (1p11sassl01ms, LVT periphery)
+    localparam int NT = (WIDTH + 255) / 256;
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 256;
+      localparam int SW = ((LO + 256) <= WIDTH) ? 256 : (WIDTH - LO);
+      logic [255:0] d_p, q_p;
+      always_comb begin
+        d_p = '0;
+        d_p[SW-1:0] = wdata_i[LO +: SW];
+      end
+      sm12_hssram_512x256 u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
+  end else if (DEPTH == 512) begin : g_512x72_wm
+    localparam int NT = (WIDTH + 71) / 72;
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 72;
+      localparam int SW = ((LO + 72) <= WIDTH) ? 72 : (WIDTH - LO);
+      logic [71:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_hsrf_512x72_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
+  end else if ((DEPTH == 256) && (WIDTH > 72) && (WIDTH <= 140) && (MASK_W == 1)) begin : g_256x140
+    // L2 Bingo PHT-L (256x138): single SMIC12 HS 1RW RF
+    logic [139:0] d_p, q_p;
+    always_comb begin
+      d_p = '0;
+      d_p[WIDTH-1:0] = wdata_i;
+    end
+    sm12_hsrf_256x140 u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    assign rdata = q_p[WIDTH-1:0];
+
+  end else if ((DEPTH == 256) && (WIDTH > 64)) begin : g_256x72_wm
+    // L1D Tag (256x72, MASK_W=4): SMIC12 HS 1RW RF
+    localparam int NT = (WIDTH + 71) / 72;
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 72;
+      localparam int SW = ((LO + 72) <= WIDTH) ? 72 : (WIDTH - LO);
+      logic [71:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_hsrf_256x72_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
+  end else if (DEPTH == 256) begin : g_256x64_wm
+    // L1D Data (256x64, MASK_W=8): SMIC12 HS 1RW RF
     localparam int NT = (WIDTH + 63) / 64;
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 64;
       localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
-      logic [63:0] d_p, bweb_p, q_p;
+      logic [63:0] d_p, wem_p, q_p;
       always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
       end
-      TEM5N28HPCPLVTA128X64M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
+      sm12_hsrf_256x64_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
-  end else if ((DEPTH <= 64) && (WIDTH <= 32)) begin : g_64x32
-    logic [5:0]  a_p;
-    logic [31:0] d_p, bweb_p, q_p;
+
+  end else if ((DEPTH == 128) && (WIDTH > 64) && (WIDTH <= 136) && (MASK_W == 1)) begin : g_128x136
+    // L2 Bingo PHT-S (128x133): single SMIC12 HS 1RW RF
+    logic [135:0] d_p, q_p;
     always_comb begin
-      a_p    = '0;
-      a_p[$clog2(DEPTH)-1:0] = addr_i;
-      d_p    = '0;
-      bweb_p = '1;
-      d_p[WIDTH-1:0]    = wdata_i;
-      bweb_p[WIDTH-1:0] = ~bit_wmask;
+      d_p = '0;
+      d_p[WIDTH-1:0] = wdata_i;
     end
-    TEM5N28HPCPLVTA64X32M4SWSO u_macro (
-      .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-      .A   (a_p), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-      .SLP (1'b0), .SD (1'b0)
+    sm12_hsrf_128x136 u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
-  end else if ((DEPTH <= 64) && (WIDTH <= 58)) begin : g_64x58
-    logic [5:0]  a_p;
-    logic [57:0] d_p, bweb_p, q_p;
-    always_comb begin
-      a_p    = '0;
-      a_p[$clog2(DEPTH)-1:0] = addr_i;
-      d_p    = '0;
-      bweb_p = '1;
-      d_p[WIDTH-1:0]    = wdata_i;
-      bweb_p[WIDTH-1:0] = ~bit_wmask;
+
+  end else if (DEPTH == 128) begin : g_128x64_wm
+    localparam int NT = (WIDTH + 63) / 64;
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 64;
+      localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
+      logic [63:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_hsrf_128x64_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
     end
-    TEM5N28HPCPLVTA64X58M4SWSO u_macro (
-      .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-      .A   (a_p), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-      .SLP (1'b0), .SD (1'b0)
+
+  end else if ((DEPTH <= 64) && (WIDTH <= 32)) begin : g_64x32_wm
+    logic [5:0]  a_p;
+    logic [31:0] d_p, wem_p, q_p;
+    always_comb begin
+      a_p   = '0;
+      a_p[$clog2(DEPTH)-1:0] = addr_i;
+      d_p   = '0;
+      wem_p = '0;
+      d_p[WIDTH-1:0]   = wdata_i;
+      wem_p[WIDTH-1:0] = bit_wmask;
+    end
+    sm12_hsrf_64x32_wm u_macro (
+      .CLK(clk), .ME(en_i), .WE(we_i), .ADR(a_p), .D(d_p), .WEM(wem_p), .Q(q_p),
+      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
-  end else if (DEPTH <= 64) begin : g_64x64
+
+  end else if (DEPTH <= 64) begin : g_64x64_wm
     localparam int NT = (WIDTH + 63) / 64;
     logic [5:0] a_p;
     always_comb begin
@@ -258,62 +320,48 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 64;
       localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
-      logic [63:0] d_p, bweb_p, q_p;
+      logic [63:0] d_p, wem_p, q_p;
       always_comb begin
-        d_p    = '0;
-        bweb_p = '1;
-        d_p[SW-1:0]    = wdata_i[LO +: SW];
-        bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
       end
-      TEM5N28HPCPLVTA64X64M4SWSO u_macro (
-        .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-        .A   (a_p), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-        .SLP (1'b0), .SD (1'b0)
+      sm12_hsrf_64x64_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(a_p), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
-  end else if ((DEPTH == 1024) && (WIDTH <= 32)) begin : g_1024x32
-    logic [31:0] d_p, bweb_p, q_p;
-    always_comb begin
-      d_p    = '0;
-      bweb_p = '1;
-      d_p[WIDTH-1:0]    = wdata_i;
-      bweb_p[WIDTH-1:0] = ~bit_wmask;
-    end
-    TEM5N28HPCPLVTA1024X32M4SWSO u_macro (
-      .CLK (clk), .CEB (~en_i), .WEB (~we_i),
-      .A   (addr_i), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-      .SLP (1'b0), .SD (1'b0)
-    );
-    assign rdata = q_p[WIDTH-1:0];
-  end else begin : g_tiled_512x72
-    localparam int NB  = (DEPTH + 511) / 512;
-    localparam int NT  = (WIDTH + 71) / 72;
+
+  end else begin : g_tiled_1024x64_wm
+    // Deep fallback (e.g., SOC_SRAM_64KB 8192x64): bank-tiled SMIC12 HS 1RW 1024x64 macros
+    localparam int NB  = (DEPTH + 1023) / 1024;
+    localparam int NT  = (WIDTH + 63) / 64;
     localparam int BKW = (NB > 1) ? $clog2(NB) : 1;
-    logic [8:0]       sub_a;
+    logic [9:0]       sub_a;
     logic [BKW-1:0]   bk_sel, bk_q;
     logic [WIDTH-1:0] q_bk [NB];
     always_comb begin
-      sub_a  = 9'(addr_i);
-      bk_sel = (NB > 1) ? BKW'(addr_i >> 9) : BKW'(0);
+      sub_a  = 10'(addr_i);
+      bk_sel = (NB > 1) ? BKW'(addr_i >> 10) : BKW'(0);
     end
     for (genvar b = 0; b < NB; b++) begin : g_b
       logic bank_en;
       assign bank_en = en_i && (bk_sel == BKW'(b));
       for (genvar t = 0; t < NT; t++) begin : g_t
-        localparam int LO = t * 72;
-        localparam int SW = ((LO + 72) <= WIDTH) ? 72 : (WIDTH - LO);
-        logic [71:0] d_p, bweb_p, q_p;
+        localparam int LO = t * 64;
+        localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
+        logic [63:0] d_p, wem_p, q_p;
         always_comb begin
-          d_p    = '0;
-          bweb_p = '1;
-          d_p[SW-1:0]    = wdata_i[LO +: SW];
-          bweb_p[SW-1:0] = ~bit_wmask[LO +: SW];
+          d_p   = '0;
+          wem_p = '0;
+          d_p[SW-1:0]   = wdata_i[LO +: SW];
+          wem_p[SW-1:0] = bit_wmask[LO +: SW];
         end
-        TEM5N28HPCPLVTA512X72M4SWSO u_macro (
-          .CLK (clk), .CEB (~bank_en), .WEB (~we_i),
-          .A   (sub_a), .D (d_p), .BWEB (bweb_p), .Q (q_p),
-          .SLP (1'b0), .SD (1'b0)
+        sm12_hssram_1024x64_wm u_macro (
+          .CLK(clk), .ME(bank_en), .WE(we_i), .ADR(sub_a), .D(d_p), .WEM(wem_p), .Q(q_p),
+          .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
         );
         assign q_bk[b][LO +: SW] = q_p[SW-1:0];
       end

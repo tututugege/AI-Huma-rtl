@@ -190,6 +190,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `isu_wake_iter` 新增 1-bit 预寄存 `wake_v_q`（由 `counting && !old_killed && !spec_cancelled && !flush_all && (count_q == 1)` 置位，配合最小 FP 延迟 ≥ 2 保证 `count_q == 0` 时 `spec_mask_q == 0`，加仿真断言 `!(req_valid && req_countdown == 0)`）；② `isu.sv` 构造整数慢速唤醒表 `u_wake_int` 时结合 `EXP-079` 的 `PORT_NO_F2I`（仅末 FP 口 `ISSUE_WIDTH - 1` 可写整数寄存器，加上端口 2、3 仅作 `I2F`），只接入末 FP 口对应的 5 个 `FP_RAW` 槽位、裁剪其余 20 路死槽（使 `SLOW_INT_N` 由 46 降至 **26**），并加仿真断言验证被裁剪槽永不携带整数寄存器号（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2` 且 `IQ_STD` 扩容 `16→24`；`isu_iq.sv` 在 `slot_cap_q` 入队预译码阶段新增 `PORT_NO_AMO`（`STD1` 口 12 屏蔽 `is_atomic`）与 `PORT_NO_F2I`（`FP0/FP1` 口 15、16 屏蔽 `dest_en && !dest_fp`），精确对齐 `trace-model` `port_uop_allowed()`。SMIC 12nm Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`isu` 面积 `184,043.98 → 188,887.02`（**+2.63%**），WNS `−0.94 → −0.96 ns`，TNS `−16,411.92 → −16,887.54`，`32` 层。
 - 2026-11-29 清理 E：改名 `isu_iq_store` 的组合线 `uop_q`（由寄存字段拼成）→ `uop`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`isu_pkg` 删 `isu_rob_younger`（`isu` / `isu_iq_store` / `isu_wake_iter` / `isu_wake_mul` / `isu_wake_src` 改用同体的 `ttg_util_pkg::ttg_rob_younger`）；口能力表移到 `dis_pkg::issue_port_cap`（与 `exu_ctrl_pkg` 共用，掩码逐口相同），`port_cap` 只转调它；删 uop 编码副本 `OP_W`、`OP_NUM`、`UOP_MUL..I2F`（`op_t` / `op_set_t` 由 `dis_pkg::UOP_TYPE_W` / `uop_set_t` 定义，比较改用 `dis_pkg::UOP_*`，数值相同）；`isu_fp_gate` 的取消计数 `cn_d` 改用 `ttg_popcount #(.N(NC), .CW(CNT_W))`（同为模 2^`CNT_W` 的置位计数，`SYNTHESIS` 路径已穷举核对）（周期不变）。

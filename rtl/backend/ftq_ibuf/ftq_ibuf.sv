@@ -97,7 +97,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [IB_COUNT_W-1:0]          ib_count;
 
   // Unified FTQ-64 pointers & frontend feedback
-  logic [FTQ_IDX_WIDTH-1:0]       comm_ptr, next_comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
+  logic [FTQ_IDX_WIDTH-1:0]       comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
   logic                           ftq_full, ifu_empty, s2_empty;
   logic [1:0]                     ifu_cnt_sat;
   logic [XLEN_BITS-1:0]           ifu_addr, pd_base_pc, pd_out_next_pc;
@@ -173,7 +173,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .pd_empty_blk   (fe2ftq_pd.empty_blk),
     .commit_valid, .commit_is_last,
     .commit_ftq_idx (rob_commit_uop_ftq_idx),
-    .comm_ptr, .next_comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
+    .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
     .bpu_ptr        (bpu_ptr_unused),
     .s0_wr_idx,
     .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty
@@ -212,12 +212,12 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   );
 
   ftq_meta u_meta (
-    .clk, .rst_n,
+    .clk,
     .wr_en         (s2_wr_eff),
     .wr_idx        (s2_ptr),
     .wr_blk_id     (fe2ftq_s2.blk_id),
     .wr_meta       (s2_meta),
-    .next_comm_ptr (next_comm_ptr),
+    .comm_ptr      (comm_ptr),
     .rd_idx        (rob_commit_uop_ftq_idx),
     .rd_offset     (rob_commit_uop_ftq_offset),
     .rd_meta, .rd_blk_id

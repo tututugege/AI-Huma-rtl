@@ -37,13 +37,19 @@ depth: Tier 1 28nm 真 1RW 2.727 mm²/bank / WNS −2.97 ns（l2_bank 256 KiB �
 | 延迟参数 | `tag_lat = 2`（S0→S1→S2），`data_lat = 3`（3 级返回流水） | 对齐 `AXI_L2Config` |
 | 下游 AXI4 ID 编码 | `ARID/RID = {bank[2:0], mshr_slot[2:0]}`；`AWID/BID = {bank[2:0], vqd_slot[2:0]}` | 6-bit 宽，零映射表 |
 
-## 3. 1RW SRAM 互斥与两拍脏驱逐
+## 3. 1RW SRAM 互斥、两拍多周期读与解耦控制流水（Wave 1c）
 
-- **Tag/Meta 1RW 互斥**：S0 仅在 `!s2_stalled && !tag_we` 时发起 Tag 读；S2 写 Tag/Meta 时若 `s1_set == s2_set` 则旁路写入 S1 捕获寄存器。仿真 SVA 断言 `!(tag_re && tag_we)`。
-- **Data 1RW 互斥与脏驱逐两拍化**：
-  - 读命中：S2 发起 1 路 `data_re`，下拍读出 512b 行并进入 `data_pipe` 剩余 2 拍；
-  - 写命中 / 干净受害者替换：S2 单拍 `data_we`；
-  - 脏受害者替换（`CACHE_WR` / `REFILL` 缺失）：第 1 拍（S2）发起 `data_re` 读出脏受害者行并置 `ev_pend_q`；第 2 拍从 Data SRAM Q 锁存 512b 受害者数据进 VQD，同时由 `ev_pend_q` 发起 `data_we` 写入新行并置 `data_port_used = 1` 阻塞 S2 访存 1 拍。仿真 SVA 对每路 Data SRAM 断言 `!(data_re && data_we)`。
+- **Tag/Meta 1RW 互斥与 `tag_wr_q` 写缓冲**：
+  - S2 产生的 Tag/Meta 写先打入 1 项寄存器 `tag_wr_q`（`tag_wr_v_q` / `tag_wr_set_q` / `tag_wr_data_q`），次拍由纯 FF 驱动 `u_tag_sram` 写口；S0 仅在 `!s2_stalled && !tag_wr_v_q`（纯 FF）时发起 Tag 读，彻底切断 `S2 Tag 比较 → tag_we → S0` 组合链。
+  - 同组前递：`s1_ways_eff` 与 `s2_ways_eff` 直接对 `tag_wr_q` 做同组旁路，并在 `s2_stalled` 时锁存回 `s2_ways_q` / `s1_cap_ways_q` 防止停顿丢失。仿真 SVA 断言 `!(tag_re && tag_we)`。
+- **Data 1RW 2 拍多周期读与三拍脏驱逐**：
+  - **读命中（`data_lat = 3`，零额外读延迟）**：第 1 拍（S2）发起 1 路 `data_re` 并置 `data_rd_hold_q = 1`；第 2 拍 `u_data_sram` 全部 `en = 0` 保持输出稳定（同时 `dp0_q → dp1_q` 传递 `way`），`data_rdata` 与 8:1 512b 路选通共有 **2 个完整时钟周期** 稳定，在 `dp1_q → dp2_q` 锁存 512b 数据，次拍入 `r_out_q`。
+  - **写命中 / 干净受害者替换**：S2 单拍 `data_we`。
+  - **脏受害者替换**：第 1 拍（S2）分配 `VQ_WAIT_DATA` 状态 VQD 槽、发起 `data_re[vic]` 并置 `ev_st_q = EV_WAIT_RD`；第 2 拍（`EV_WAIT_RD`）保持 `u_data_sram` 空闲（`en = 0`）满足 2 周期读保持；第 3 拍（`EV_DO_WR`）锁存 512b 受害者行进 VQD 并置 `VQ_WAIT_AW`，同拍 `data_we[vic]` 写入新行。
+  - **纯 FF 停顿**：`s2_stalled = (s2_q.kind != OP_NONE) && (data_rd_hold_q || (ev_st_q != EV_IDLE))`，与 S2 Tag 比较零耦合。仿真 SVA 对每路 Data SRAM 断言 `!(data_re && data_we)` 且 `prev_data_re_q |-> !(data_re || data_we)`。
+- **S0 寄存态并行仲裁与跨模块解耦**：
+  - S0 仅读寄存态（`mshr_q` / `vqd_q` / `rout_cnt_q` / `s1_q` / `s2_q` / `dp*_q` / 队列），含 `evict_set_haz_q` 封闭同组跨 tag 脏驱逐 VQD 冒险，5 路候选（Refill > Wr > PTW > Rd > PF）并行评估 + 扁平 5:1 优先级选通；`BYPASS_RD` `MS_WAIT_REFILL` 走 S0→S1→S2（`tag_re = 0`）使 Step 4 零写 `r_out_q`；`stale_drop && MS_WAIT_REFILL` 由独立 FF 规则释放；`r_out_q` 改为 16 项环形缓冲 + 单级并行 waiter 写入。
+  - `l2_bank` 向 `l2_cache` 导出寄存队列计数（`*_cnt_q`）与寄存态下游 AR/AW 请求（`mshr_q` / `vqd_q` 剔除当前在途槽），彻底切断 `l2_bank ↔ l2_cache` 跨模块组合环。
 
 ## 4. 结构
 
