@@ -130,26 +130,37 @@ int main() {
     i2f_prev = {f3, f7rs2, frm, xi, i < 300000};
   }
 
-  // 3. FCVT: fcvt.s.d / fcvt.d.s (0x08), fcvt.{w,wu,l,lu}.{s,d} (0x18)
-  for (int i = 0; i < 500000; i++) {
-    uint32_t f5  = (nxt() & 1) ? 0x08 : 0x18;
-    uint32_t fmt = nxt() & 1;
-    uint32_t rs2 = (f5 == 0x08) ? ((nxt() & 7) == 0 ? (nxt() & 31) : (fmt == 1 ? 0 : 1))
-                                : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
-    uint32_t f3  = nxt() & 7;
-    uint32_t frm = nxt() & 7;
-    uint32_t f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
-    bool src_is_d = (f5 == 0x08) ? (fmt == 0) : (fmt == 1);
-    uint64_t a = gen_fp64(src_is_d);
+  // 3. FCVT (2-stage pipelined): fcvt.s.d / fcvt.d.s (0x08), fcvt.{w,wu,l,lu}.{s,d} (0x18)
+  struct FcvtExp { uint32_t f3, f7rs2, frm; uint64_t a; bool v; };
+  FcvtExp fcvt_prev = {};
+  for (int i = 0; i <= 500000; i++) {
+    uint32_t f5 = 0, fmt = 0, rs2 = 0, f3 = 0, frm = 0, f7rs2 = 0;
+    uint64_t a = 0;
+    if (i < 500000) {
+      f5  = (nxt() & 1) ? 0x08 : 0x18;
+      fmt = nxt() & 1;
+      rs2 = (f5 == 0x08) ? ((nxt() & 7) == 0 ? (nxt() & 31) : (fmt == 1 ? 0 : 1))
+                         : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
+      f3  = nxt() & 7;
+      frm = nxt() & 7;
+      f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
+      bool src_is_d = (f5 == 0x08) ? (fmt == 0) : (fmt == 1);
+      a = gen_fp64(src_is_d);
+    }
     top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.fsrc1 = a; top.fsrc2 = 0; top.int_src = 0; top.frm = frm;
-    top.eval();
-    check("FCVT", 0x14, f3, f7rs2, a, 0, 0, frm, top.fcvt_res, top.fcvt_flg, top.fcvt_bad);
-    n_fcvt++;
+    top.clk = 0; top.eval();
+    if (fcvt_prev.v) {
+      check("FCVT", 0x14, fcvt_prev.f3, fcvt_prev.f7rs2, fcvt_prev.a, 0, 0, fcvt_prev.frm,
+            top.fcvt_res, top.fcvt_flg, top.fcvt_bad);
+      n_fcvt++;
+    }
+    top.clk = 1; top.eval();
+    fcvt_prev = {f3, f7rs2, frm, a, i < 500000};
   }
 
-  // 4. FMA (4-stage pipelined): fmadd/fmsub/fnmsub/fnmadd (op5=0x10..0x13) + fadd/fsub/fmul (op5=0x14, f5=0..2)
+  // 4. FMA (6-stage pipelined): fmadd/fmsub/fnmsub/fnmadd (op5=0x10..0x13) + fadd/fsub/fmul (op5=0x14, f5=0..2)
   struct FmaExp { uint32_t op5, f3, f7rs2, frm; uint64_t a, b, c, r; uint32_t f, bad; bool v; };
-  FmaExp pipe[3] = {};
+  FmaExp pipe[5] = {};
   uint64_t n_fma = 0;
   for (int i = 0; i < 1000000; i++) {
     uint32_t kind = nxt() % 7;
@@ -174,8 +185,8 @@ int main() {
     }
     top.func3 = f3; top.imm = (op5 << 12) | f7rs2; top.fsrc1 = a; top.fsrc2 = b; top.fsrc3 = c; top.frm = frm;
     top.clk = 0; top.eval();
-    if (pipe[2].v) {
-      const auto &e = pipe[2];
+    if (pipe[4].v) {
+      const auto &e = pipe[4];
       if (top.fma_bad != e.bad || (!e.bad && (top.fma_res != e.r || top.fma_flg != e.f))) {
         std::fprintf(stderr, "FAIL FMA op5=%02x f3=%u f7rs2=%03x frm=%u a=%016llx b=%016llx c=%016llx | "
                              "exp=(r=%016llx f=%02x bad=%u) got=(r=%016llx f=%02x bad=%u)\n",
@@ -192,6 +203,8 @@ int main() {
     cur.r   = cur.bad ? 0 : fp_dpi_res(op5, f3, f7rs2, a, b, c, 0, frm, 64);
     cur.f   = cur.bad ? 0 : fp_dpi_flags(op5, f3, f7rs2, a, b, c, 0, frm, 64);
     top.clk = 1; top.eval();
+    pipe[4] = pipe[3];
+    pipe[3] = pipe[2];
     pipe[2] = pipe[1];
     pipe[1] = pipe[0];
     pipe[0] = cur;

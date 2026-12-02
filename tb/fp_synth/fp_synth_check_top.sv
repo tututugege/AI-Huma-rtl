@@ -36,7 +36,7 @@ module fp_synth_check_top import ttg_cfg_pkg::*; (
     .result(i2f_res), .fflags(i2f_flg), .illegal(i2f_bad)
   );
   fp_fcvt_core u_fcvt (
-    .func3(func3), .imm(imm), .fsrc1(fsrc1), .frm(frm),
+    .clk(clk), .func3(func3), .imm(imm), .fsrc1(fsrc1), .frm(frm),
     .result(fcvt_res), .fflags(fcvt_flg), .illegal(fcvt_bad)
   );
   fp_fma_core u_fma (

@@ -3,8 +3,8 @@ module: exu_fu
 area: backend
 rtl: rtl/backend/exu_fu
 model: trace-model back-end/Exu/include/Fu.h（`FuUnit`、`FuMode`、`fu_pipe_latency`、`fu::iter_latency`、`fu::compute`）和 back-end/Exu/Exu.cpp（`Exu::exec` 里按模式处理 FU 的部分）；没有独立的调度单元，属于 `back.exu`
-status: 整核周期与模型逐个相等（`EXP-079 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 11/11 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
-depth: 72 层 / 335,167 cells / Seq 7,421（SMIC 12nm Tier 1 `exu`, `mode=none`, `clk=0.50ns`, `PT_LINK_STATUS=1`）：总面积 **81,721.51**（较 `3b54312` 基线 `82,959.76` 降 **−1.49%**），WNS `−1.57 ns` / TNS `−4,434.97`（基线 `−1.70 ns` / `−4,558.98`）；另保留早先 Yosys 深度代理 98 层（含自研可综合 RV64FD FPU）记录
+status: 整核周期与模型逐个相等（`EXP-081 main`，`lint`/`lint_chip`/`lint_soc` 0，`fp_synth_check` 2,349,995 全 0 差，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
+depth: 18 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`exu` 关键路径 **`0.91 → 0.78 ns`**（WNS **`−0.49 → −0.36 ns`**，reg2reg `−0.35 ns`，~**1.28–1.30 GHz / +16.7% Fmax**），48 → **18 层**，TNS `−1,438.07`，总面积 **`76.86k µm²`**（`fp_fma_core` 6 拍 + `fp_fcvt_core` 2 拍流水化双双退出顶路径）
 ---
 
 # exu_fu 设计文档
@@ -20,7 +20,7 @@ depth: 72 层 / 335,167 cells / Seq 7,421（SMIC 12nm Tier 1 `exu`, `mode=none`,
 功能单元：真正做运算的部分，以及多周期单元自己的在飞状态。分三类（和模型 `FuMode` 一致）：
 
 - **单周期**（SINGLE）：ALU、BRU、AGU、SDU，输入槽里的指令这一拍就出结果，没有状态；CSR 单元没有硬件（见下）；
-- **流水线**（PIPE）：定延迟、每拍可收一条：MUL（延迟 `MUL_MAX_LATENCY = 3`），浮点的 FMA（`FP_FMA_LAT = 4`）、FMISC（`FP_MISC_LAT = 2`）、I2F（`FP_I2F_LAT = 2`）；
+- **流水线**（PIPE）：定延迟、每拍可收一条：MUL（延迟 `MUL_MAX_LATENCY = 3`），浮点的 FMA（`FP_FMA_LAT = 6`，EXP-081 由 4 拍拆为 6 拍）、FMISC（`FP_MISC_LAT = 2`，含 2 拍流水化 `fp_fcvt_core`）、I2F（`FP_I2F_LAT = 2`）；
 - **迭代**（ITER）：一次只做一条、延迟按操作而变：DIV（**1 个 Radix-16 双 Radix-4 + Early-out 变延迟除法器**，`DIV_MAX_LATENCY = 17`，实际延迟 `2..17` 拍，完成前 2 拍经 `wb_in2` 通知 ISU 预留写回口，完成前 1 拍在 EXU 侧唤醒消费者）、浮点的 FDIV（除法 / 开方，单精度 `FP_FDIV_S_LAT = 11`、`FP_FSQRT_S_LAT = 13`，双精度 `FP_FDIV_D_LAT = 19`、`FP_FSQRT_D_LAT = 23`）。
 
 槽、口内仲裁、写回、flush / 分支号清除的分发都在 `exu_ctrl`；本模块只在一处自己处理 flush：MUL / DIV / 浮点这些会把指令留在单元里若干拍的 FU，要自己杀掉被全局 flush 或误预测杀死（比被预测错的分支更年轻）的在飞指令。
@@ -41,7 +41,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu #(.HAS_AMO(i==0))` | 单周期 | 11（`HAS_AMO=1`）、12（`HAS_AMO=0` 纯直通） |
 | MUL | 2（`exu_fu_pkg::MUL_NUM`） | `g_mul[i].u_mul` → `mul_unit`（`mul_core` + `mul_pipe`） | 流水线，3 拍 | 0、2 |
 | DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 2..17 拍（Radix-16 Early-out） | 1 |
-| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，4、2、2 拍 | 15、16；15、16、17；2、3 |
+| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，6、2、2 拍 | 15、16；15、16、17；2、3 |
 | FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 17 |
 
 5 个 AGU 即 5 个物理 AGU（统一覆盖 load 6..7、共享 8..9、STA 10）；`MUL_NUM = 2`、`DIV_NUM = 1` 是 `exu_fu_pkg` 常量，`exu_ctrl_pkg::N_MC = 3`、`N_FPU = 8`；`ttg_cfg_pkg.sv` 由 `make cfg` 同步生成。
@@ -172,6 +172,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `ALU_NUM`、`BRU_NUM`、`LSU_AGU_COUNT`、`LSU_SDU_COUNT`、`MUL_MAX_LATENCY`、`DIV_MAX_LATENCY`、`FP_FMA_LAT`、`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_S_LAT`、`FP_FSQRT_S_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`、`FPRF_NUM`（`ttg_cfg_pkg`）；`MUL_NUM`、`DIV_NUM`（`exu_fu_pkg`）；`mul_core` 的 `STRUCT`（由 `SYNTHESIS` 决定，`mul_pipe` 的 `DEPTH`、`UOP_T`、`div_core` 的 `LAT` 是实例化参数）；`SYNTHESIS`（`fp_core` 和 `mul_core` 的两套实现）。
 
 ## 10. 变更记录
+- 2026-12-02（`EXP-081`，核心时序 Wave 2）：① `fp_fma_core` 由 4 拍拆为 **6 拍**（S0 译码 + 4 路 27×27 部分积 → S1 106b 求和 + C 对齐 → S2 163b 加减 → S3 163b CLZ/规格化 → S4 次正规/舍入/打包；`trace-model` `CFG_FP_FMA_LAT 5→7`，`ttg_cfg_pkg` `FP_FMA_LAT = 6`）；② `fp_fcvt_core` 在既有 2 拍延迟（`FP_MISC_LAT = 2`，0 延迟/0 IPC 变化）内拆分为 2 级流水（`fp_pipe_unit` `g_misc` 同步直出，`fp_synth_check` 2,349,995 向量全 0 差）。SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `0.50ns`）：`exu` 关键路径 **`0.91 → 0.78 ns`**（WNS `−0.49 → −0.36 ns`，reg2reg `−0.35 ns`，~**1.28–1.30 GHz / +16.7% Fmax**），逻辑级数 48 → **18 层**，面积 **`76.86k µm²`**，`fp_fma_core` 与 `fp_fcvt_core` 双双退出顶路径。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `div_core`（`g_beh` 与 `g_struct`）与 `exu_iter_ctl` 将 DIV 最小延迟由 `2` 拍提至 **`3` 拍**（`lat_m1` 下限由 `1` 改为 `2`，即 `2..16` / 总延迟 `3..17` 拍，模型 `Fu.h::div_radix16_latency` 同步），`exu_iter_ctl.wb_in2` 简化为纯寄存逻辑 `live && (cnt_q == 2)`（切断 `slot_q[src2] → div_core/clz64 → wb_in2 → isu` 关键路径），`div_core` 新增 1-bit `one_iter_q` 确保 `iters == 1` 只执行 1 步 Radix-16 后保持 1 拍（`div_check` 同步更新）；② `mul_core`（`STRUCT=1`）平衡 3 拍流水线：将 Modified Radix-4 Booth（34 行）与前一半 `NL1 = NL/2 = 4` 级 Wallace 树压缩（34→8 行）前移至 Stage 1 并寄存 `mid_q[8]`（替代 Stage 1 `a_q/b_q`），Stage 2 完成剩余 4 级 Wallace 压缩，Stage 3 保持 128-bit Kogge-Stone CPA（0 周期变化，`mul_check` 验收）；③ `fp_i2f_core`（新增 `clk` 端口）跨既有 2 拍流水线拆分两级（Stage 0：译码 / 绝对值 / `clz64` → 79b 无复位流水寄存器；Stage 1：左移规格化 / 舍入 / 打包 → 组合输出），`fp_pipe_unit` 的 `g_i2f` 改为直出 `res/flags/bad`（与 `g_fma` 同构，`fp_synth_check` 同步加 1 拍检查；0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 减为 2 口且 `AMO` 绑定至 `STD0`；`sdu.sv` 新增参数 `HAS_AMO`（默认 1），`exu.sv` 按 `sdu #(.HAS_AMO(i == 0))` 例化使 `STD1`（口 12）变为纯 `src2` 直通。SMIC 12nm Tier 1（`exu`，`0.50ns`，`PT_LINK_STATUS=1`）：总面积 `82,959.76 → 81,721.51`（**−1.49%**），WNS `−1.70 → −1.57 ns`，TNS `−4,558.98 → −4,434.97`。
 - 2026-11-29 清理：5 个 FP 核（`fp_div_core`、`fp_fcvt_core`、`fp_fma_core`、`fp_i2f_core`、`fp_misc_core`）原有的 Verilator 告警清零：块内临时变量只在赋值的分支里读，Verilator 按整个 `always_comb` 报 LATCH（不会综合出锁存器），这几个块加窄范围 `lint_off LATCH` 并注明原因；规格化 / 移位结果有意丢掉的位加窄范围 UNUSEDSIGNAL 豁免；删 `fp_misc_core` 算了没人读的 `b_sub`、`b_inf`（周期不变）。

@@ -72,6 +72,7 @@ module lsu
   // wake-ups of the load consumers driven by the LSU: L1 spec + L3 + L2b/L2a + WBP
   output logic [NWK-1:0] lsu2iss_wake_valid,
   output logic [PRF_IDX_WIDTH-1:0] lsu2iss_wake_preg [NWK],
+  output logic [LSU_LDU_COUNT-1:0] lsu2iss_l2spec_mask,
   output logic [LSU_LDU_COUNT-1:0] lsu2iss_cancel_valid,
   output logic [PRF_IDX_WIDTH-1:0] lsu2iss_cancel_preg [LSU_LDU_COUNT],
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_valid,
@@ -224,7 +225,8 @@ module lsu
     .o_stq_tail(lsu2dis_stq_tail), .o_stq_tail_flag(lsu2dis_stq_tail_flag), .o_stq_free(lsu2dis_stq_free),
     .o_ldq_free(lsu2dis_ldq_free), .o_ldq_alloc_valid(lsu2dis_ldq_alloc_valid), .o_ldq_alloc_idx(lsu2dis_ldq_alloc_idx),
     .o_committed_store_pending(lsu2rob_committed_store_pending),
-    .o_wk_valid(lsu2iss_wake_valid), .o_wk_preg(lsu2iss_wake_preg), .o_cn_valid(lsu2iss_cancel_valid),
+    .o_wk_valid(lsu2iss_wake_valid), .o_wk_preg(lsu2iss_wake_preg), .o_l2_spec_w(lsu2iss_l2spec_mask),
+    .o_cn_valid(lsu2iss_cancel_valid),
     .o_cn_preg(lsu2iss_cancel_preg),
     .wb_valid(lsu2exe_wb_valid), .wb_diag(lsu2exe_wb_uop_diag_val), .wb_result(lsu2exe_wb_uop_result),
     .wb_dest(lsu2exe_wb_uop_dest_preg), .wb_rob(lsu2exe_wb_uop_rob_idx),

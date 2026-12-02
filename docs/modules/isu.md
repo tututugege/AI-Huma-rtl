@@ -3,8 +3,8 @@ module: isu
 area: backend
 rtl: rtl/backend/isu
 model: trace-model back-end/Isu.cpp、back-end/include/Isu.h、back-end/include/IssueQueue.h（调度单元 `back.isu`，类 `Isu`，阶段 `comb_issue`）
-status: 整核周期与模型逐个相等（`EXP-079 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 11/11 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
-depth: 32 层 / 752,080 cells / Seq 32,065（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `PT_LINK_STATUS=1`）：总面积 **188,887.02**（较 `3b54312` 基线 `184,043.98` 增 **+2.63%**，源于 `IQ_STD 16→24` 扩容），WNS `−0.96 ns` / TNS `−16,887.54`（基线 `−0.94 ns` / `−16,411.92`）；另保留 **61 层 / 1,033,276 cells**（Yosys）与 **TSMC 28nm HPC+ DC (`ssg0p81v125c`, `0.50ns`)：WNS `−0.23 ns`（`1.37 GHz`，纯组合 `0.64 ns`），面积 `598,408 µm²`** 历史记录
+status: 整核周期与模型逐个相等（`EXP-081 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`isu` 关键路径 **`1.01 → 0.88 ns`**（WNS **`−0.57 → −0.43 ns`**，~**1.14–1.15 GHz / +16.1% Fmax**），总面积 **`175.43k µm²`**（4 路 9b `match_cancel` CAM 与 `flush_br` 64b `u_br_cnt` 双双消除）；另保留历史 TSMC 28nm DC（`−0.23 ns` / `1.37 GHz` / `598.4k µm²`）与 Yosys 61 层记录
 ---
 
 # isu 设计文档
@@ -190,6 +190,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-02（`EXP-081`，核心时序 Wave 2）：① `isu_iq_store` + `isu` + `back_top` + `lsu`/`lp_core`/`lp_wake` 将 4 路 9-bit `match_cancel` CAM 替换为每槽 2 级 4-bit 槽位掩码 `spec*_t1_q`/`spec*_t2_q`（与 4 路 `lsu2iss_cancel_valid` 按位与即可判定取消，0 周期变化）；② `isu_iq` 将 `grant_free` 扣减延后 1 拍寄存为 `grant_free_q`（对齐 `trace-model` `IssueQueue::grant_free_prev_`），并将 `flush_br` 时的 `popcount(slot_surv_br)` 延后至下拍 `flush_br_q` 对寄存态 `slot_valid` 计数（附 SVA 断言，消除 `flush_br` 64b `u_br_cnt` 组合链）；③ `isu_pkg` 参数化 `FP_PORT_SLOTS = FP_FMA_LAT + 1`（适配 `FP_FMA_LAT = 6`，`isu_wake_src`/`isu` 同步）。SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `0.50ns`）：`isu` 关键路径 **`1.01 → 0.88 ns`**（WNS `−0.57 → −0.43 ns`，~**1.14–1.15 GHz / +16.1% Fmax**），面积 **`175.43k µm²`**。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `isu_wake_iter` 新增 1-bit 预寄存 `wake_v_q`（由 `counting && !old_killed && !spec_cancelled && !flush_all && (count_q == 1)` 置位，配合最小 FP 延迟 ≥ 2 保证 `count_q == 0` 时 `spec_mask_q == 0`，加仿真断言 `!(req_valid && req_countdown == 0)`）；② `isu.sv` 构造整数慢速唤醒表 `u_wake_int` 时结合 `EXP-079` 的 `PORT_NO_F2I`（仅末 FP 口 `ISSUE_WIDTH - 1` 可写整数寄存器，加上端口 2、3 仅作 `I2F`），只接入末 FP 口对应的 5 个 `FP_RAW` 槽位、裁剪其余 20 路死槽（使 `SLOW_INT_N` 由 46 降至 **26**），并加仿真断言验证被裁剪槽永不携带整数寄存器号（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2` 且 `IQ_STD` 扩容 `16→24`；`isu_iq.sv` 在 `slot_cap_q` 入队预译码阶段新增 `PORT_NO_AMO`（`STD1` 口 12 屏蔽 `is_atomic`）与 `PORT_NO_F2I`（`FP0/FP1` 口 15、16 屏蔽 `dest_en && !dest_fp`），精确对齐 `trace-model` `port_uop_allowed()`。SMIC 12nm Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`isu` 面积 `184,043.98 → 188,887.02`（**+2.63%**），WNS `−0.94 → −0.96 ns`，TNS `−16,411.92 → −16,887.54`，`32` 层。
 - 2026-11-29 清理 E：改名 `isu_iq_store` 的组合线 `uop_q`（由寄存字段拼成）→ `uop`（只改名字，周期不变）。

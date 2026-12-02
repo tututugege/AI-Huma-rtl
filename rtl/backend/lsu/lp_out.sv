@@ -25,9 +25,10 @@ module lp_out
   /* verilator lint_on UNUSEDSIGNAL */
   logic [LQW-1:0] ld_free_ix [NDIS];
   logic [NDIS-1:0] ld_free_v;
-  logic [LQW:0] ld_free_cnt;
+  logic [$clog2(NDIS+1)-1:0] ld_free_cnt;
   lp_pickn #(.N(LQ), .K(NDIS)) u_alloc (.vec(empty_w), .onehot(ld_free_oh), .idx(ld_free_ix), .v(ld_free_v));
-  ttg_popcount #(.N(LQ), .CW(LQW+1)) u_cnt (.bits(empty_w), .count(ld_free_cnt));
+  // Dispatch only checks ld_rank[0..NDIS-1] < o_ldq_free: NDIS-bit popcount of ld_free_v replaces 64-bit popcount
+  ttg_popcount #(.N(NDIS), .CW($clog2(NDIS+1))) u_cnt (.bits(ld_free_v), .count(ld_free_cnt));
   assign o_ldq_alloc_valid = ld_free_v;
   assign o_ldq_free = CNTW'(ld_free_cnt);
   always_comb begin

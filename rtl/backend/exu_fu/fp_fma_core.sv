@@ -1,7 +1,7 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::FMA (operation class); arithmetic checked against SoftFloat.
-// Synthesizable 4-stage pipelined RV64FD FMA core:
+// Synthesizable 6-stage pipelined RV64FD FMA core:
 //   fmadd / fmsub / fnmsub / fnmadd / fadd / fsub / fmul (single & double precision).
-// Latency = 4 cycles (accept at t, result valid at t+3, matching FP_FMA_LAT = 4).
+// Latency = 6 cycles (accept at t, result valid at t+5, matching FP_FMA_LAT = 6).
 // Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none
 module fp_fma_core
@@ -198,7 +198,7 @@ module fp_fma_core
   end
 
   // =========================================================================
-  // Stage 1a (cycle t+1): 53x53 multiply & 163-bit addend C alignment
+  // Stage 1a (cycle t+1): 4-way 27x27 partial multiplies & 163-bit addend C alignment
   // =========================================================================
   // Fixed-point accumulator width AW = 163 bits:
   //   prod (106 bits, bit 104 = 2^ep, bit 105 = 2^(ep+1)) is placed at bits [107:2]
@@ -221,25 +221,36 @@ module fp_fma_core
   //       - If rsh_c >= 163: c collapses into c_sticky (unless cz); e_top = ep + 56.
   localparam int AW = 163;
 
-  logic [105:0]       s1a_prod106;
+  logic [53:0]        s1a_p_ll;
+  logic [52:0]        s1a_p_lh, s1a_p_hl;
+  logic [51:0]        s1a_p_hh;
+  logic               s1a_use_prod;
   logic [AW-1:0]      s1a_c_aligned;
   logic               s1a_p_stk, s1a_c_stk, s1a_eff_sub;
   logic signed [12:0] s1a_e_top;
 
   /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
   always_comb begin
-    logic [105:0]       prod106;
+    logic [26:0]        ma_lo, mb_lo;
+    logic [25:0]        ma_hi, mb_hi;
     logic signed [12:0] ep, rsh_c;
-    logic               use_prod;
 
-    prod106     = s1_pzero_q ? 106'd0 : (106'(s1_ma_q) * 106'(s1_mb_q));
+    ma_lo       = s1_ma_q[26:0];
+    ma_hi       = s1_ma_q[52:27];
+    mb_lo       = s1_mb_q[26:0];
+    mb_hi       = s1_mb_q[52:27];
+    s1a_p_ll    = 54'(ma_lo) * 54'(mb_lo);
+    s1a_p_lh    = 53'(ma_lo) * 53'(mb_hi);
+    s1a_p_hl    = 53'(ma_hi) * 53'(mb_lo);
+    s1a_p_hh    = 52'(ma_hi) * 52'(mb_hi);
+
     ep          = s1_ea_q + s1_eb_q;
     rsh_c       = (ep + 13'sd56) - s1_ec_q;
     s1a_eff_sub = s1_sp_q ^ s1_sc_q;
 
-    s1a_p_stk   = 1'b0;
-    s1a_c_stk   = 1'b0;
-    use_prod    = s1_cz_q || (!s1_pzero_q && (rsh_c > 13'sd0));
+    s1a_p_stk    = 1'b0;
+    s1a_c_stk    = 1'b0;
+    s1a_use_prod = !s1_pzero_q && (s1_cz_q || (rsh_c > 13'sd0));
 
     if (s1_cz_q) begin
       // c == 0: result is just prod
@@ -267,8 +278,6 @@ module fp_fma_core
       c_mask        = (AW'(1) << rsh_c[7:0]) - AW'(1);
       s1a_c_stk     = (c_full & c_mask) != '0;
     end
-
-    s1a_prod106 = use_prod ? prod106 : 106'd0;
   end
   /* verilator lint_on LATCH */
 
@@ -278,35 +287,85 @@ module fp_fma_core
   logic [63:0]        s1b_spec_res_q;
   logic [4:0]         s1b_spec_flg_q;
   logic               s1b_sp_q, s1b_sc_q, s1b_pzero_q, s1b_cz_q;
-  logic               s1b_eff_sub_q, s1b_p_stk_q, s1b_c_stk_q;
+  logic               s1b_eff_sub_q, s1b_p_stk_q, s1b_c_stk_q, s1b_use_prod_q;
   logic signed [12:0] s1b_e_top_q;
-  logic [105:0]       s1b_prod106_q;
+  logic [53:0]        s1b_p_ll_q;
+  logic [52:0]        s1b_p_lh_q, s1b_p_hl_q;
+  logic [51:0]        s1b_p_hh_q;
   logic [AW-1:0]      s1b_c_aligned_q;
 
   always_ff @(posedge clk) begin
-    s1b_is_d_q     <= s1_is_d_q;
-    s1b_ill_q      <= s1_ill_q;
-    s1b_spec_q     <= s1_spec_q;
-    s1b_rm_q       <= s1_rm_q;
-    s1b_spec_res_q <= s1_spec_res_q;
-    s1b_spec_flg_q <= s1_spec_flg_q;
-    s1b_sp_q       <= s1_sp_q;
-    s1b_sc_q       <= s1_sc_q;
-    s1b_pzero_q    <= s1_pzero_q;
-    s1b_cz_q       <= s1_cz_q;
-    s1b_eff_sub_q  <= s1a_eff_sub;
-    s1b_p_stk_q    <= s1a_p_stk;
-    s1b_c_stk_q    <= s1a_c_stk;
-    s1b_e_top_q    <= s1a_e_top;
-    s1b_prod106_q  <= s1a_prod106;
+    s1b_is_d_q      <= s1_is_d_q;
+    s1b_ill_q       <= s1_ill_q;
+    s1b_spec_q      <= s1_spec_q;
+    s1b_rm_q        <= s1_rm_q;
+    s1b_spec_res_q  <= s1_spec_res_q;
+    s1b_spec_flg_q  <= s1_spec_flg_q;
+    s1b_sp_q        <= s1_sp_q;
+    s1b_sc_q        <= s1_sc_q;
+    s1b_pzero_q     <= s1_pzero_q;
+    s1b_cz_q        <= s1_cz_q;
+    s1b_eff_sub_q   <= s1a_eff_sub;
+    s1b_p_stk_q     <= s1a_p_stk;
+    s1b_c_stk_q     <= s1a_c_stk;
+    s1b_use_prod_q  <= s1a_use_prod;
+    s1b_e_top_q     <= s1a_e_top;
+    s1b_p_ll_q      <= s1a_p_ll;
+    s1b_p_lh_q      <= s1a_p_lh;
+    s1b_p_hl_q      <= s1a_p_hl;
+    s1b_p_hh_q      <= s1a_p_hh;
     s1b_c_aligned_q <= s1a_c_aligned;
   end
 
   // =========================================================================
-  // Stage 1b (cycle t+2): 163-bit add / dual-sub & sign / exact_zero
+  // Stage 1b (cycle t+2): 106-bit partial-product recombination
   // =========================================================================
-  logic [AW-1:0] s1b_abs_sum;
-  logic          s1b_res_sgn, s1b_sticky, s1b_exact_zero;
+  logic [105:0] s1b_prod106;
+  always_comb begin
+    logic [105:0] t0, t1, t2, t3, prod_sum;
+    t0       = {52'd0, s1b_p_ll_q};
+    t1       = {26'd0, s1b_p_lh_q, 27'd0};
+    t2       = {26'd0, s1b_p_hl_q, 27'd0};
+    t3       = {s1b_p_hh_q, 54'd0};
+    prod_sum = (t0 + t1) + (t2 + t3);
+    s1b_prod106 = s1b_use_prod_q ? prod_sum : 106'd0;
+  end
+
+  // ---- Stage 1b -> Stage 1c registers ----
+  logic               s1c_is_d_q, s1c_ill_q, s1c_spec_q;
+  logic [2:0]         s1c_rm_q;
+  logic [63:0]        s1c_spec_res_q;
+  logic [4:0]         s1c_spec_flg_q;
+  logic               s1c_sp_q, s1c_sc_q, s1c_pzero_q, s1c_cz_q;
+  logic               s1c_eff_sub_q, s1c_p_stk_q, s1c_c_stk_q;
+  logic signed [12:0] s1c_e_top_q;
+  logic [105:0]       s1c_prod106_q;
+  logic [AW-1:0]      s1c_c_aligned_q;
+
+  always_ff @(posedge clk) begin
+    s1c_is_d_q      <= s1b_is_d_q;
+    s1c_ill_q       <= s1b_ill_q;
+    s1c_spec_q      <= s1b_spec_q;
+    s1c_rm_q        <= s1b_rm_q;
+    s1c_spec_res_q  <= s1b_spec_res_q;
+    s1c_spec_flg_q  <= s1b_spec_flg_q;
+    s1c_sp_q        <= s1b_sp_q;
+    s1c_sc_q        <= s1b_sc_q;
+    s1c_pzero_q     <= s1b_pzero_q;
+    s1c_cz_q        <= s1b_cz_q;
+    s1c_eff_sub_q   <= s1b_eff_sub_q;
+    s1c_p_stk_q     <= s1b_p_stk_q;
+    s1c_c_stk_q     <= s1b_c_stk_q;
+    s1c_e_top_q     <= s1b_e_top_q;
+    s1c_prod106_q   <= s1b_prod106;
+    s1c_c_aligned_q <= s1b_c_aligned_q;
+  end
+
+  // =========================================================================
+  // Stage 1c (cycle t+3): 163-bit add / dual-sub & sign / exact_zero
+  // =========================================================================
+  logic [AW-1:0] s1c_abs_sum;
+  logic          s1c_res_sgn, s1c_sticky, s1c_exact_zero;
 
   always_comb begin
     logic [AW-1:0] p_aligned;
@@ -315,71 +374,108 @@ module fp_fma_core
     /* verilator lint_on UNUSEDSIGNAL */
     logic          c_gt_p;
 
-    p_aligned = {55'd0, s1b_prod106_q, 2'd0};
-    sum_add   = {1'b0, p_aligned} + {1'b0, s1b_c_aligned_q};
-    sub_cp    = {1'b0, s1b_c_aligned_q} - {1'b0, p_aligned} - {{AW{1'b0}}, s1b_p_stk_q};
-    sub_pc    = {1'b0, p_aligned} - {1'b0, s1b_c_aligned_q} - {{AW{1'b0}}, s1b_c_stk_q};
+    p_aligned = {55'd0, s1c_prod106_q, 2'd0};
+    sum_add   = {1'b0, p_aligned} + {1'b0, s1c_c_aligned_q};
+    sub_cp    = {1'b0, s1c_c_aligned_q} - {1'b0, p_aligned} - {{AW{1'b0}}, s1c_p_stk_q};
+    sub_pc    = {1'b0, p_aligned} - {1'b0, s1c_c_aligned_q} - {{AW{1'b0}}, s1c_c_stk_q};
     c_gt_p    = sub_pc[AW];
 
-    s1b_sticky = s1b_p_stk_q | s1b_c_stk_q;
-    if (!s1b_eff_sub_q) begin
-      s1b_abs_sum    = sum_add[AW-1:0];
-      s1b_res_sgn    = s1b_cz_q ? s1b_sp_q : (s1b_pzero_q ? s1b_sc_q : s1b_sp_q);
-      s1b_exact_zero = (s1b_abs_sum == '0) && !s1b_sticky;
+    s1c_sticky = s1c_p_stk_q | s1c_c_stk_q;
+    if (!s1c_eff_sub_q) begin
+      s1c_abs_sum    = sum_add[AW-1:0];
+      s1c_res_sgn    = s1c_cz_q ? s1c_sp_q : (s1c_pzero_q ? s1c_sc_q : s1c_sp_q);
+      s1c_exact_zero = (s1c_abs_sum == '0) && !s1c_sticky;
     end else begin
-      s1b_abs_sum    = c_gt_p ? sub_cp[AW-1:0] : sub_pc[AW-1:0];
-      s1b_exact_zero = (s1b_abs_sum == '0) && !s1b_sticky;
-      s1b_res_sgn    = s1b_exact_zero ? (s1b_rm_q == 3'd2) : (c_gt_p ? s1b_sc_q : s1b_sp_q);
+      s1c_abs_sum    = c_gt_p ? sub_cp[AW-1:0] : sub_pc[AW-1:0];
+      s1c_exact_zero = (s1c_abs_sum == '0) && !s1c_sticky;
+      s1c_res_sgn    = s1c_exact_zero ? (s1c_rm_q == 3'd2) : (c_gt_p ? s1c_sc_q : s1c_sp_q);
     end
   end
 
-  // ---- Stage 1b -> Stage 2 registers ----
-  logic               s2_is_d_q, s2_ill_q, s2_spec_q;
-  logic [2:0]         s2_rm_q;
-  logic [63:0]        s2_spec_res_q;
-  logic [4:0]         s2_spec_flg_q;
-  logic [AW-1:0]      s2_abs_sum_q;
-  logic               s2_res_sgn_q, s2_sticky_q, s2_exact_zero_q;
-  logic signed [12:0] s2_e_top_q;
+  // ---- Stage 1c -> Stage 2a registers ----
+  logic               s2a_is_d_q, s2a_ill_q, s2a_spec_q;
+  logic [2:0]         s2a_rm_q;
+  logic [63:0]        s2a_spec_res_q;
+  logic [4:0]         s2a_spec_flg_q;
+  logic [AW-1:0]      s2a_abs_sum_q;
+  logic               s2a_res_sgn_q, s2a_sticky_q, s2a_exact_zero_q;
+  logic signed [12:0] s2a_e_top_q;
 
   always_ff @(posedge clk) begin
-    s2_is_d_q       <= s1b_is_d_q;
-    s2_ill_q        <= s1b_ill_q;
-    s2_spec_q       <= s1b_spec_q;
-    s2_rm_q         <= s1b_rm_q;
-    s2_spec_res_q   <= s1b_spec_res_q;
-    s2_spec_flg_q   <= s1b_spec_flg_q;
-    s2_abs_sum_q    <= s1b_abs_sum;
-    s2_res_sgn_q    <= s1b_res_sgn;
-    s2_sticky_q     <= s1b_sticky;
-    s2_exact_zero_q <= s1b_exact_zero;
-    s2_e_top_q      <= s1b_e_top_q;
+    s2a_is_d_q       <= s1c_is_d_q;
+    s2a_ill_q        <= s1c_ill_q;
+    s2a_spec_q       <= s1c_spec_q;
+    s2a_rm_q         <= s1c_rm_q;
+    s2a_spec_res_q   <= s1c_spec_res_q;
+    s2a_spec_flg_q   <= s1c_spec_flg_q;
+    s2a_abs_sum_q    <= s1c_abs_sum;
+    s2a_res_sgn_q    <= s1c_res_sgn;
+    s2a_sticky_q     <= s1c_sticky;
+    s2a_exact_zero_q <= s1c_exact_zero;
+    s2a_e_top_q      <= s1c_e_top_q;
   end
 
   // =========================================================================
-  // Stage 2 (cycle t+3): CLZ normalize, subnormal shift, IEEE-754 round & pack
+  // Stage 2a (cycle t+4): 163-bit CLZ, normalize left-shift & sticky reduction
   // =========================================================================
-  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  logic [53:0]        s2a_norm_top;   // norm[162:109]
+  logic               s2a_stk_d, s2a_stk_s;
+  logic signed [12:0] s2a_e_unb;
+
   always_comb begin
-    logic [6:0]         lz_hi, lz_mid, lz_lo;
-    logic [7:0]         lz;
-    logic [AW-1:0]      norm;
-    logic signed [12:0] e_unb, e_biased;
+    logic [6:0]    lz_hi, lz_mid, lz_lo;
+    logic [7:0]    lz;
+    logic [AW-1:0] norm;
 
-    result  = 64'd0;
-    fflags  = 5'd0;
-    illegal = s2_ill_q;
-
-    // 163-bit CLZ via 3 parallel 64-bit CLZ trees
-    lz_hi  = clz64(s2_abs_sum_q[162:99]);
-    lz_mid = clz64(s2_abs_sum_q[98:35]);
-    lz_lo  = clz64({s2_abs_sum_q[34:0], 29'd0});
+    lz_hi  = clz64(s2a_abs_sum_q[162:99]);
+    lz_mid = clz64(s2a_abs_sum_q[98:35]);
+    lz_lo  = clz64({s2a_abs_sum_q[34:0], 29'd0});
     if (lz_hi != 7'd64)       lz = {1'b0, lz_hi};
     else if (lz_mid != 7'd64) lz = 8'd64  + {1'b0, lz_mid};
     else                      lz = 8'd128 + {1'b0, lz_lo};
 
-    norm  = s2_abs_sum_q << lz;   // norm[162] == 1 when s2_abs_sum_q != 0
-    e_unb = s2_e_top_q - $signed({5'd0, lz});
+    norm         = s2a_abs_sum_q << lz;   // norm[162] == 1 when s2a_abs_sum_q != 0
+    s2a_e_unb    = s2a_e_top_q - $signed({5'd0, lz});
+    s2a_norm_top = norm[162:109];
+    s2a_stk_d    = (|norm[108:0]) | s2a_sticky_q;
+    s2a_stk_s    = (|norm[137:0]) | s2a_sticky_q;
+  end
+
+  // ---- Stage 2a -> Stage 2b registers ----
+  logic               s2_is_d_q, s2_ill_q, s2_spec_q;
+  logic [2:0]         s2_rm_q;
+  logic [63:0]        s2_spec_res_q;
+  logic [4:0]         s2_spec_flg_q;
+  logic               s2_res_sgn_q, s2_exact_zero_q;
+  logic [53:0]        s2_norm_top_q;
+  logic               s2_stk_d_q, s2_stk_s_q;
+  logic signed [12:0] s2_e_unb_q;
+
+  always_ff @(posedge clk) begin
+    s2_is_d_q       <= s2a_is_d_q;
+    s2_ill_q        <= s2a_ill_q;
+    s2_spec_q       <= s2a_spec_q;
+    s2_rm_q         <= s2a_rm_q;
+    s2_spec_res_q   <= s2a_spec_res_q;
+    s2_spec_flg_q   <= s2a_spec_flg_q;
+    s2_res_sgn_q    <= s2a_res_sgn_q;
+    s2_exact_zero_q <= s2a_exact_zero_q;
+    s2_norm_top_q   <= s2a_norm_top;
+    s2_stk_d_q      <= s2a_stk_d;
+    s2_stk_s_q      <= s2a_stk_s;
+    s2_e_unb_q      <= s2a_e_unb;
+  end
+
+  // =========================================================================
+  // Stage 2b (cycle t+5): subnormal shift, IEEE-754 round & pack
+  // =========================================================================
+  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  always_comb begin
+    logic signed [12:0] e_biased;
+
+    result  = 64'd0;
+    fflags  = 5'd0;
+    illegal = s2_ill_q;
 
     if (s2_ill_q) begin
       result = 64'd0;
@@ -392,16 +488,16 @@ module fp_fma_core
       fflags = 5'd0;
     end else if (s2_is_d_q) begin
       // ---- Double precision rounding & packing ----
-      e_biased = e_unb + 13'sd1023;
+      // s2_norm_top_q[53]=norm[162]=1, [52:1]=norm[161:110] (52b mantissa), [0]=norm[109]=g
+      e_biased = s2_e_unb_q + 13'sd1023;
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
         logic [52:0] mant_inc;
         logic signed [12:0] e_out;
-        // norm[162]=1, norm[161:110]=52-bit mantissa, norm[109]=g, |norm[108:0]|s2_sticky=s
-        g        = norm[109];
-        s        = (|norm[108:0]) | s2_sticky_q;
-        rinc     = fp_round_inc(s2_rm_q, s2_res_sgn_q, norm[110], g, s);
-        mant_inc = {1'b0, norm[161:110]} + {52'd0, rinc};
+        g        = s2_norm_top_q[0];
+        s        = s2_stk_d_q;
+        rinc     = fp_round_inc(s2_rm_q, s2_res_sgn_q, s2_norm_top_q[1], g, s);
+        mant_inc = {1'b0, s2_norm_top_q[52:1]} + {52'd0, rinc};
         e_out    = e_biased + {12'd0, mant_inc[52]};
         if (e_out >= 13'sd2047) begin
           logic max_fin;
@@ -423,7 +519,7 @@ module fp_fma_core
         logic [52:0] mant_inc;
         rsh   = 13'd1 - e_biased;
         // Pack 53-bit significand + 2 low bits (guard + sticky) into 55 bits before right shift
-        sig55 = {norm[162:110], norm[109], (|norm[108:0]) | s2_sticky_q};
+        sig55 = {s2_norm_top_q[53:1], s2_norm_top_q[0], s2_stk_d_q};
         if (rsh >= 13'd55) begin
           shifted = 55'd0;
           g       = 1'b0;
@@ -437,24 +533,24 @@ module fp_fma_core
         end
         rinc       = fp_round_inc(s2_rm_q, s2_res_sgn_q, shifted[2], g, s);
         mant_inc   = {1'b0, shifted[53:2]} + {52'd0, rinc};
-        tiny_after = !((e_biased == 13'sd0) && (&norm[161:110]) &&
-                       fp_round_inc(s2_rm_q, s2_res_sgn_q, norm[110], norm[109], (|norm[108:0]) | s2_sticky_q));
+        tiny_after = !((e_biased == 13'sd0) && (&s2_norm_top_q[52:1]) &&
+                       fp_round_inc(s2_rm_q, s2_res_sgn_q, s2_norm_top_q[1], s2_norm_top_q[0], s2_stk_d_q));
         fflags[FLG_NX] = g | s;
         fflags[FLG_UF] = (g | s) && tiny_after;
         result         = {s2_res_sgn_q, 10'd0, mant_inc[52], mant_inc[51:0]};
       end
     end else begin
       // ---- Single precision rounding & packing ----
-      e_biased = e_unb + 13'sd127;
+      // s2_norm_top_q[53]=norm[162]=1, [52:30]=norm[161:139] (23b mantissa), [29]=norm[138]=g
+      e_biased = s2_e_unb_q + 13'sd127;
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
         logic [23:0] mant_inc;
         logic signed [12:0] e_out;
-        // norm[162]=1, norm[161:139]=23-bit mantissa, norm[138]=g, |norm[137:0]|s2_sticky=s
-        g        = norm[138];
-        s        = (|norm[137:0]) | s2_sticky_q;
-        rinc     = fp_round_inc(s2_rm_q, s2_res_sgn_q, norm[139], g, s);
-        mant_inc = {1'b0, norm[161:139]} + {23'd0, rinc};
+        g        = s2_norm_top_q[29];
+        s        = s2_stk_s_q;
+        rinc     = fp_round_inc(s2_rm_q, s2_res_sgn_q, s2_norm_top_q[30], g, s);
+        mant_inc = {1'b0, s2_norm_top_q[52:30]} + {23'd0, rinc};
         e_out    = e_biased + {12'd0, mant_inc[23]};
         if (e_out >= 13'sd255) begin
           logic max_fin;
@@ -475,7 +571,7 @@ module fp_fma_core
         logic        lost, g, s, rinc, tiny_after;
         logic [23:0] mant_inc;
         rsh   = 13'd1 - e_biased;
-        sig26 = {norm[162:139], norm[138], (|norm[137:0]) | s2_sticky_q};
+        sig26 = {s2_norm_top_q[53:30], s2_norm_top_q[29], s2_stk_s_q};
         if (rsh >= 13'd26) begin
           shifted = 26'd0;
           g       = 1'b0;
@@ -489,8 +585,8 @@ module fp_fma_core
         end
         rinc       = fp_round_inc(s2_rm_q, s2_res_sgn_q, shifted[2], g, s);
         mant_inc   = {1'b0, shifted[24:2]} + {23'd0, rinc};
-        tiny_after = !((e_biased == 13'sd0) && (&norm[161:139]) &&
-                       fp_round_inc(s2_rm_q, s2_res_sgn_q, norm[139], norm[138], (|norm[137:0]) | s2_sticky_q));
+        tiny_after = !((e_biased == 13'sd0) && (&s2_norm_top_q[52:30]) &&
+                       fp_round_inc(s2_rm_q, s2_res_sgn_q, s2_norm_top_q[30], s2_norm_top_q[29], s2_stk_s_q));
         fflags[FLG_NX] = g | s;
         fflags[FLG_UF] = (g | s) && tiny_after;
         result         = fp_nanbox32({s2_res_sgn_q, 7'd0, mant_inc[23], mant_inc[22:0]});
