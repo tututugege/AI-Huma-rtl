@@ -75,7 +75,28 @@ module lp_mdp
   ttg_first_set #(.N(LQ)) u_fb (.req(fb_live), .onehot(fb_oh), .any(fb_v));
   ttg_onehot_to_idx #(.N(LQ)) u_fbx (.onehot(fb_oh), .idx(fb_ix));
 
-  // Single-port registered update (priority: violation train > confidence feedback).
+  // Stage 1: pick 1 pending update from LDQ flags and register {v, is_trn, lx, sx, hit} (cuts 64->1 + 512-entry RMW)
+  logic            upd_v_q, upd_is_trn_q, upd_hit_q;
+  logic [MDPW-1:0] upd_lx_q, upd_sx_q;
+  logic            upd_v_d, upd_is_trn_d, upd_hit_d;
+  logic [MDPW-1:0] upd_lx_d, upd_sx_d;
+
+  always_comb begin
+    upd_v_d      = tr_v || fb_v;
+    upd_is_trn_d = tr_v;
+    upd_lx_d     = tr_v ? ldq_q[tr_ix].mdp : ldq_q[fb_ix].mdp;
+    upd_sx_d     = ldq_q[tr_ix].vio_smdp;
+    upd_hit_d    = fb_hit_q[fb_ix];
+
+    trn_d  = (trn_live & ~tr_oh) | vio_new;
+    fb_clr = (!tr_v && fb_v) ? fb_oh : '0;
+    fb_v_d = (fb_live & ~fb_clr) | fb_new_v;
+    for (int e = 0; e < LQ; e++) begin
+      fb_hit_d[e] = fb_new_v[e] ? fb_new_hit[e] : fb_hit_q[e];
+    end
+  end
+
+  // Stage 2: single-port registered update to 512-entry SSIT tables purely from upd_*_q
   // Ref: RealLsu::cal / MemDepPred::apply_pending
   logic            ld_we, st_we;
   logic [MDPW-1:0] ld_waddr, st_waddr;
@@ -83,8 +104,7 @@ module lp_mdp
   logic [CONFW-1:0] ld_wconf;
 
   always_comb begin
-    logic [MDPW-1:0]  tr_lx, tr_sx, fb_lx;
-    logic             lv, sv, hit;
+    logic             lv, sv;
     logic [SSIDW-1:0] lid, sid, new_id;
     logic [CONFW-1:0] old_c;
     logic [CONFW:0]   sum_c;
@@ -105,17 +125,12 @@ module lp_mdp
     old_c       = '0;
     sum_c       = '0;
 
-    tr_lx = ldq_q[tr_ix].mdp;
-    tr_sx = ldq_q[tr_ix].vio_smdp;
-    fb_lx = ldq_q[fb_ix].mdp;
-    hit   = fb_hit_q[fb_ix];
-
-    if (tr_v) begin
-      lv    = ssit_ld_v_q[tr_lx];
-      sv    = ssit_st_v_q[tr_sx];
-      lid   = lv ? ssit_ld_id_q[tr_lx] : '0;
-      sid   = sv ? ssit_st_id_q[tr_sx] : '0;
-      old_c = lv ? ssit_ld_conf_q[tr_lx] : '0;
+    if (upd_v_q && upd_is_trn_q) begin
+      lv    = ssit_ld_v_q[upd_lx_q];
+      sv    = ssit_st_v_q[upd_sx_q];
+      lid   = lv ? ssit_ld_id_q[upd_lx_q] : '0;
+      sid   = sv ? ssit_st_id_q[upd_sx_q] : '0;
+      old_c = lv ? ssit_ld_conf_q[upd_lx_q] : '0;
       if (!lv && !sv) begin
         new_id      = next_ssid_q;
         next_ssid_d = next_ssid_q + SSIDW'(1);
@@ -126,43 +141,46 @@ module lp_mdp
       end
       sum_c    = {1'b0, old_c} + {1'b0, CONF_INC};
       ld_we    = 1'b1;
-      ld_waddr = tr_lx;
+      ld_waddr = upd_lx_q;
       ld_wid   = new_id;
       ld_wconf = sum_c[CONFW] ? CONF_MAX : sum_c[CONFW-1:0];
       st_we    = 1'b1;
-      st_waddr = tr_sx;
+      st_waddr = upd_sx_q;
       st_wid   = new_id;
-    end else if (fb_v && ssit_ld_v_q[fb_lx]) begin
-      old_c = ssit_ld_conf_q[fb_lx];
+    end else if (upd_v_q && ssit_ld_v_q[upd_lx_q]) begin
+      old_c = ssit_ld_conf_q[upd_lx_q];
       sum_c = {1'b0, old_c} + {1'b0, CONF_HIT};
       ld_we    = 1'b1;
-      ld_waddr = fb_lx;
-      ld_wid   = ssit_ld_id_q[fb_lx];
-      if (hit) ld_wconf = sum_c[CONFW] ? CONF_MAX : sum_c[CONFW-1:0];
-      else     ld_wconf = (old_c > CONF_DEC) ? (old_c - CONF_DEC) : '0;
-    end
-
-    trn_d  = (trn_live & ~tr_oh) | vio_new;
-    fb_clr = (!tr_v && fb_v) ? fb_oh : '0;
-    fb_v_d = (fb_live & ~fb_clr) | fb_new_v;
-    for (int e = 0; e < LQ; e++) begin
-      fb_hit_d[e] = fb_new_v[e] ? fb_new_hit[e] : fb_hit_q[e];
+      ld_waddr = upd_lx_q;
+      ld_wid   = ssit_ld_id_q[upd_lx_q];
+      if (upd_hit_q) ld_wconf = sum_c[CONFW] ? CONF_MAX : sum_c[CONFW-1:0];
+      else           ld_wconf = (old_c > CONF_DEC) ? (old_c - CONF_DEC) : '0;
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      ssit_ld_v_q <= '0;
-      ssit_st_v_q <= '0;
-      next_ssid_q <= '0;
-      trn_q       <= '0;
-      fb_v_q      <= '0;
-      fb_hit_q    <= '0;
+      ssit_ld_v_q  <= '0;
+      ssit_st_v_q  <= '0;
+      next_ssid_q  <= '0;
+      trn_q        <= '0;
+      fb_v_q       <= '0;
+      fb_hit_q     <= '0;
+      upd_v_q      <= 1'b0;
+      upd_is_trn_q <= 1'b0;
+      upd_hit_q    <= 1'b0;
+      upd_lx_q     <= '0;
+      upd_sx_q     <= '0;
     end else begin
-      next_ssid_q <= next_ssid_d;
-      trn_q       <= trn_d;
-      fb_v_q      <= fb_v_d;
-      fb_hit_q    <= fb_hit_d;
+      next_ssid_q  <= next_ssid_d;
+      trn_q        <= trn_d;
+      fb_v_q       <= fb_v_d;
+      fb_hit_q     <= fb_hit_d;
+      upd_v_q      <= upd_v_d;
+      upd_is_trn_q <= upd_is_trn_d;
+      upd_hit_q    <= upd_hit_d;
+      upd_lx_q     <= upd_lx_d;
+      upd_sx_q     <= upd_sx_d;
       if (ld_we) begin
         ssit_ld_v_q[ld_waddr]    <= 1'b1;
         ssit_ld_id_q[ld_waddr]   <= ld_wid;

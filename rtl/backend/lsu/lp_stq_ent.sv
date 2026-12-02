@@ -66,7 +66,6 @@ module lp_stq_ent
   logic cmt1, sup1, done1, mmw2, done2, rsp_ok, iss4, done4, done4n;
   logic [1:0] rt4;
   logic [RWW-1:0] rw4, rw5;
-  logic [RWW-1:1] rw5g;
   logic fl_cand, hit_wake, wbp5, wbd5, pass5, sc_pass5, sup5;
   always_comb begin
     cmt1 = ent_q.cmt | cm_go;
@@ -85,7 +84,6 @@ module lp_stq_ent
     full_cand = fl_cand && rt4 == REPLAY_MSHR_FULL;
     hit_wake = fl_cand && rt4 == REPLAY_MSHR_HIT && fill_line == ent_q.paddr[31 -: LINEW];
     rw5 = (hit_wake || (full_cand && full_ok)) ? RWW'(0) : rw4;
-    rw5g = hit_wake ? '0 : rw4[RWW-1:1];   // drain does not see the MSHR-full wake of this cycle
     wbp5 = ent_q.wbp & !wb_go;
     wbd5 = ent_q.wbd | wb_go;
     pass5 = rsv_valid && rsv_addr == ent_q.paddr;
@@ -181,7 +179,8 @@ module lp_stq_ent
   logic [RWW-1:0] rw13;
   always_comb begin
     d_elig = win13 && ent_q.cmt && !done4n && !ent_q.iss && !mmw2;
-    d_rdy = d_elig && (rw5g == '0);
+    // Purely registered drain readiness (decouples dcache2lsu_store_resps / fill_v from lp_wbuf)
+    d_rdy  = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw && (ent_q.rwait[RWW-1:1] == '0);
     rw_dec = d_elig && rw5 != '0;
     rw13 = rw_dec ? rw5 - RWW'(1) : rw5;
     trp_v = ent_q.trp && !al_v && !sa_any;

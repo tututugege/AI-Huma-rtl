@@ -132,15 +132,25 @@ module l3_slice
   logic [L3_SET_W-1:0]      tag_wr_set_q;
   logic [L3_SET_META_W-1:0] tag_wr_data_q;
 
-  // 15-stage Data return pipeline (2-cycle read capture: dp0_q -> dp1_q -> dp_q[2..14])
-  dp_meta_t                 dp0_q, dp1_q;
-  dp_data_t                 dp_q [2:L3_RET_LAT-1]; // dp_q[2]..dp_q[14]
+  // 15-stage Data return pipeline (1-cycle dreq_q + 2-cycle read capture: dreq_q -> dp1_q -> dp2_q -> dp_q[3..14])
+  dp_meta_t                 dp0_q, dp1_q, dp2_q;
+  dp_data_t                 dp_q [3:L3_RET_LAT-1]; // dp_q[3]..dp_q[14]
   logic                     data_rd_hold_q;
   l3_ev_st_e                ev_st_q;
   logic [L3_SET_W-1:0]      ev_set_q;
   logic [L3_WAY_W-1:0]      ev_way_q;
   logic [L3_VQD_W-1:0]      ev_vqd_slot_q;
   logic [511:0]             ev_wdata_q;
+  logic                     ev_cap_v_q;
+  logic [L3_WAY_W-1:0]      ev_cap_way_q;
+  logic [L3_VQD_W-1:0]      ev_cap_vqd_slot_q;
+
+  // Registered Data SRAM request (decouples S3 tag compare from 32-macro Data SRAM ADR/EN/WE/D/WEM)
+  logic                     dreq_re_q, dreq_we_q;
+  logic [L3_WAY_W-1:0]      dreq_way_q;
+  logic [L3_SET_W-1:0]      dreq_addr_q;
+  logic [511:0]             dreq_wdata_q;
+  logic [63:0]              dreq_wmask_q;
 
   // MSHR & VQD state
   mshr_ctrl_t   mshr_q      [L3_MSHR_N];
@@ -202,8 +212,8 @@ module l3_slice
 
   for (genvar w = 0; w < L3_WAYS; w++) begin : g_data_way
     logic re_w, we_w;
-    assign re_w = data_re && (data_way == L3_WAY_W'(w));
-    assign we_w = data_we && (data_way == L3_WAY_W'(w));
+    assign re_w = dreq_re_q && (dreq_way_q == L3_WAY_W'(w));
+    assign we_w = dreq_we_q && (dreq_way_q == L3_WAY_W'(w));
 
     ttg_sram_1rw #(
       .DEPTH      (L3_SETS),
@@ -217,9 +227,9 @@ module l3_slice
       .rst_n (rst_n),
       .en    (re_w || we_w),
       .we    (we_w),
-      .addr  (data_addr),
-      .wdata (data_wdata),
-      .wmask (data_wmask),
+      .addr  (dreq_addr_q),
+      .wdata (dreq_wdata_q),
+      .wmask (dreq_wmask_q),
       .rdata (data_rdata[w])
     );
 
@@ -368,14 +378,17 @@ module l3_slice
   logic                     s3_tag_wr_en;
   logic [L3_SET_W-1:0]      s3_tag_wr_set;
   logic [L3_SET_META_W-1:0] s3_tag_wr_data;
-  dp_meta_t                 dp0_d, dp1_d;
-  dp_data_t                 dp_d [2:L3_RET_LAT-1];
+  dp_meta_t                 dp0_d, dp1_d, dp2_d;
+  dp_data_t                 dp_d [3:L3_RET_LAT-1];
   logic                     data_rd_hold_d;
   l3_ev_st_e                ev_st_d;
   logic [L3_SET_W-1:0]      ev_set_d;
   logic [L3_WAY_W-1:0]      ev_way_d;
   logic [L3_VQD_W-1:0]      ev_vqd_slot_d;
   logic [511:0]             ev_wdata_d;
+  logic                     ev_cap_v_d;
+  logic [L3_WAY_W-1:0]      ev_cap_way_d;
+  logic [L3_VQD_W-1:0]      ev_cap_vqd_slot_d;
 
   logic                     s3_mshr_alloc_v, s3_mshr_free_v;
   logic [L3_MSHR_W-1:0]     s3_mshr_alloc_idx, s3_mshr_free_idx;
@@ -402,16 +415,17 @@ module l3_slice
     pure_pf = 1'b0;
     ms_d    = '0;
 
-    // 2-cycle Data SRAM read capture: dp0 -> dp1 -> dp_q[2] (captures data_rdata[dp1_q.way]) -> dp_q[3..14]
+    // 1-cycle dreq_q + 2-cycle Data SRAM read: dp0 -> dp1 -> dp2 -> dp_q[3] (captures data_rdata) -> dp_q[4..14]
     dp1_d = dp0_q;
-    for (int k = 3; k < L3_RET_LAT; k++) dp_d[k] = dp_q[k - 1];
-    dp_d[2] = '0;
-    if (dp1_q.v) begin
-      dp_d[2].v     = 1'b1;
-      dp_d[2].up_id = dp1_q.up_id;
-      dp_d[2].len   = dp1_q.len;
-      dp_d[2].data  = dp1_q.is_byp_hi ? {256'd0, data_rdata[dp1_q.way][511:256]}
-                                      : data_rdata[dp1_q.way];
+    dp2_d = dp1_q;
+    for (int k = 4; k < L3_RET_LAT; k++) dp_d[k] = dp_q[k - 1];
+    dp_d[3] = '0;
+    if (dp2_q.v) begin
+      dp_d[3].v     = 1'b1;
+      dp_d[3].up_id = dp2_q.up_id;
+      dp_d[3].len   = dp2_q.len;
+      dp_d[3].data  = dp2_q.is_byp_hi ? {256'd0, data_rdata[dp2_q.way][511:256]}
+                                      : data_rdata[dp2_q.way];
     end
     dp0_d = '0;
 
@@ -428,11 +442,14 @@ module l3_slice
     data_wmask     = 64'hFFFF_FFFF_FFFF_FFFF;
     data_rd_hold_d = 1'b0;
 
-    ev_st_d        = (ev_st_q == L3_EV_WAIT_RD) ? L3_EV_DO_WR : L3_EV_IDLE;
-    ev_set_d       = ev_set_q;
-    ev_way_d       = ev_way_q;
-    ev_vqd_slot_d  = ev_vqd_slot_q;
-    ev_wdata_d     = ev_wdata_q;
+    ev_st_d           = (ev_st_q == L3_EV_WAIT_RD) ? L3_EV_DO_WR : L3_EV_IDLE;
+    ev_set_d          = ev_set_q;
+    ev_way_d          = ev_way_q;
+    ev_vqd_slot_d     = ev_vqd_slot_q;
+    ev_wdata_d        = ev_wdata_q;
+    ev_cap_v_d        = (ev_st_q == L3_EV_DO_WR);
+    ev_cap_way_d      = ev_way_q;
+    ev_cap_vqd_slot_d = ev_vqd_slot_q;
 
     s3_mshr_alloc_v    = 1'b0;
     s3_mshr_alloc_idx  = free_mshr_q_idx;
@@ -774,8 +791,8 @@ module l3_slice
     for (int i = 0; i < L3_VQD_N; i++) begin
       if (vqd_q[i].state == L3_VQ_FREE) free_vqd_c = free_vqd_c + 4'd1;
     end
-    dp_rout_c = {4'd0, dp0_q.v} + {4'd0, dp1_q.v};
-    for (int k = 2; k < L3_RET_LAT; k++) dp_rout_c = dp_rout_c + {4'd0, dp_q[k].v};
+    dp_rout_c = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v};
+    for (int k = 3; k < L3_RET_LAT; k++) dp_rout_c = dp_rout_c + {4'd0, dp_q[k].v};
     avail_mshr  = (free_mshr_c > tp_mshr_c) ? (free_mshr_c - tp_mshr_c) : 4'd0;
     avail_vqd   = (free_vqd_c  > tp_vqd_c)  ? (free_vqd_c  - tp_vqd_c)  : 4'd0;
     used_rout_c = rout_cnt_q + dp_rout_c + tp_rout_c;
@@ -1004,10 +1021,10 @@ module l3_slice
         vqd_d[v] = '0;
       end
 
-      // Step 3: Eviction DO_WR victim data capture (2 cycles settled) & S3 alloc
-      if ((ev_st_q == L3_EV_DO_WR) && (ev_vqd_slot_q == L3_VQD_W'(v))) begin
+      // Step 3: Eviction victim data capture (1-cycle dreq_q + 2-cycle SRAM read settled) & S3 alloc
+      if (ev_cap_v_q && (ev_cap_vqd_slot_q == L3_VQD_W'(v))) begin
         vqd_d[v].state = L3_VQ_WAIT_AW;
-        vqd_wdata_d[v] = data_rdata[ev_way_q];
+        vqd_wdata_d[v] = data_rdata[ev_cap_way_q];
       end
       if (s3_vqd_alloc_v && (s3_vqd_alloc_idx == L3_VQD_W'(v))) begin
         vqd_d[v]       = s3_vqd_alloc_val;
@@ -1086,9 +1103,13 @@ module l3_slice
       tag_rd_hold_q  <= 1'b0;
       dp0_q          <= '0;
       dp1_q          <= '0;
-      for (int k = 2; k < L3_RET_LAT; k++) dp_q[k] <= '0;
+      dp2_q          <= '0;
+      for (int k = 3; k < L3_RET_LAT; k++) dp_q[k] <= '0;
       data_rd_hold_q <= 1'b0;
       ev_st_q        <= L3_EV_IDLE;
+      ev_cap_v_q     <= 1'b0;
+      dreq_re_q      <= 1'b0;
+      dreq_we_q      <= 1'b0;
       for (int i = 0; i < L3_MSHR_N; i++) mshr_q[i] <= '0;
       for (int i = 0; i < L3_VQD_N;  i++) vqd_q[i]  <= '0;
     end else begin
@@ -1107,24 +1128,34 @@ module l3_slice
       tag_rd_hold_q  <= tag_re;
       dp0_q          <= dp0_d;
       dp1_q          <= dp1_d;
-      for (int k = 2; k < L3_RET_LAT; k++) dp_q[k] <= dp_d[k];
+      dp2_q          <= dp2_d;
+      for (int k = 3; k < L3_RET_LAT; k++) dp_q[k] <= dp_d[k];
       data_rd_hold_q <= data_rd_hold_d;
       ev_st_q        <= ev_st_d;
+      ev_cap_v_q     <= ev_cap_v_d;
+      dreq_re_q      <= data_re;
+      dreq_we_q      <= data_we;
       for (int i = 0; i < L3_MSHR_N; i++) mshr_q[i] <= mshr_d[i];
       for (int i = 0; i < L3_VQD_N;  i++) vqd_q[i]  <= vqd_d[i];
     end
   end
 
   always_ff @(posedge clk) begin
-    s1_cap_meta_q <= s1_cap_meta_d;
-    s2_cap_meta_q <= s2_cap_meta_d;
-    s3_meta_q     <= s3_meta_d;
-    tag_wr_set_q  <= tag_wr_set_d;
-    tag_wr_data_q <= tag_wr_data_d;
-    ev_set_q      <= ev_set_d;
-    ev_way_q      <= ev_way_d;
-    ev_vqd_slot_q <= ev_vqd_slot_d;
-    ev_wdata_q    <= ev_wdata_d;
+    s1_cap_meta_q     <= s1_cap_meta_d;
+    s2_cap_meta_q     <= s2_cap_meta_d;
+    s3_meta_q         <= s3_meta_d;
+    tag_wr_set_q      <= tag_wr_set_d;
+    tag_wr_data_q     <= tag_wr_data_d;
+    ev_set_q          <= ev_set_d;
+    ev_way_q          <= ev_way_d;
+    ev_vqd_slot_q     <= ev_vqd_slot_d;
+    ev_wdata_q        <= ev_wdata_d;
+    ev_cap_way_q      <= ev_cap_way_d;
+    ev_cap_vqd_slot_q <= ev_cap_vqd_slot_d;
+    dreq_way_q        <= data_way;
+    dreq_addr_q       <= data_addr;
+    dreq_wdata_q      <= data_wdata;
+    dreq_wmask_q      <= data_wmask;
     for (int i = 0; i < L3_RDQ_N;  i++) rd_q_q[i]      <= rd_d[i];
     for (int i = 0; i < L3_WRQ_N;  i++) wr_q_q[i]      <= wr_d[i];
     for (int i = 0; i < L3_PFQ_N;  i++) pf_q_q[i]      <= pf_d[i];
