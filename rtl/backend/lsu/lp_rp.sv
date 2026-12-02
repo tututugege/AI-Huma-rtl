@@ -12,12 +12,14 @@ module lp_rp
 (
   input  logic                clk,
   input  logic                rst_n,
+  input  logic                flush,
+  input  logic                mispred,
   input  logic [LQ-1:0]       rdy9,
   input  logic [LQ-1:0]       empty8,
   input  logic [NRP-1:0]      rp_cons,
   input  logic                srp_cons,
   input  logic [SQ-1:0]       trp_v,
-  input  logic [SQ-1:0]       alive_post,
+  input  logic [SQ-1:0]       alive_w,
   input  logic [SQ-1:0]       alive_fl,
   input  lp_ldq_t             ldq_q [LQ],
   output logic [NRP-1:0]      rp_v_q,
@@ -29,14 +31,27 @@ module lp_rp
   output logic [SQ-1:0]       srp_take
 );
 
-  logic [LQW-1:0]  rp_ptr_q;
-  logic [LQ-1:0]   rp_ge_q;
+  // 6-level Kogge-Stone inclusive prefix-OR on bits [0..62] shifted left by 1 -> exact (>= picked+1) mask
+  // (wraps to all-1 when bit 63 is picked, eliminating ttg_onehot_to_idx + add1 + 64-bit barrel shifter).
+  function automatic logic [63:0] prefix_or_ge(input logic [62:0] vec_lo, input logic top_bit);
+    logic [62:0] p;
+    p = vec_lo;
+    p = p | (p << 1);
+    p = p | (p << 2);
+    p = p | (p << 4);
+    p = p | (p << 8);
+    p = p | (p << 16);
+    p = p | (p << 32);
+    return top_bit ? 64'hFFFF_FFFF_FFFF_FFFF : {p, 1'b0};
+  endfunction
+
+  logic [LQ-1:0]   rp_ge_q, rp_ge_d, rp_last_oh;
   logic [NRP-1:0]  rp_v_c, rp_take;
+  logic            rp_any_take;
   logic [LQ-1:0]   rdy_hi, rdy_lo, hi_oh [NRP], lo_oh [NRP], rp_oh_unrot [NRP], rp_selo [NRP];
   logic [LQW-1:0]  hi_ix [NRP], lo_ix [NRP], rp_ix [NRP], rp_new [NRP];
   logic [NRP-1:0]  hi_v, lo_v, rp_pv;
   logic [2:0]      hi_cnt;
-  logic [LQW-1:0]  rp_ptr_d;
   lp_rp_ent_t      ldq_rp_v [LQ], rp_cand_f [NRP], rp_new_f [NRP];
 
   // Parallel hi/lo split on registered rp_ge_q (eliminates both 64-bit rotr64 and rotl64 barrel shifters)
@@ -93,8 +108,8 @@ module lp_rp
   // the j-th free register takes the j-th RDY entry (in rotated order); busy registers keep theirs
   logic [2:0] nfb [NRP];  // free registers before r
   always_comb begin
-    rp_pick = '0;
-    rp_ptr_d = rp_ptr_q;
+    rp_pick     = '0;
+    rp_last_oh  = '0;
     for (int r = 0; r < NRP; r++) begin
       rp_v_c[r] = rp_v_q[r] && !rp_cons[r] && !empty8[rp_ldq_q[r]];
       nfb[r] = '0;
@@ -113,20 +128,22 @@ module lp_rp
       end
     end
     for (int r = 0; r < NRP; r++) begin
-      if (rp_take[r]) rp_pick = rp_pick | rp_selo[r];
-      if (rp_take[r]) rp_ptr_d = rp_new[r] + LQW'(1);
+      if (rp_take[r]) begin
+        rp_pick    = rp_pick | rp_selo[r];
+        rp_last_oh = rp_selo[r];
+      end
     end
+    rp_any_take = |rp_take;
+    rp_ge_d     = rp_any_take ? LQ'(prefix_or_ge(63'(rp_last_oh[LQ-2:0]), rp_last_oh[LQ-1])) : rp_ge_q;
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rp_v_q   <= '0;
-      rp_ptr_q <= '0;
       rp_ge_q  <= '1;
     end else begin
       rp_v_q   <= rp_v_c | rp_take;
-      rp_ptr_q <= rp_ptr_d;
-      rp_ge_q  <= LQ'(64'(-1) << rp_ptr_d);
+      rp_ge_q  <= rp_ge_d;
     end
     for (int r = 0; r < NRP; r++) begin
       if (rp_take[r]) begin
@@ -136,22 +153,22 @@ module lp_rp
     end
   end
 
-  // STA replay register: store with a pending DTLB retry (after retire), taken when the register is free.  The pick
-  // rotates over the STQ index (srp_ptr, like rp_ptr for the loads): the DTLB walk is shared between pages, and always
-  // taking the oldest store starves a younger walk owner (Linux boot, ROB deadlock).
-  // first set bit at or after srp_ptr, else the first set bit overall (no rotation of the late request vector)
-  logic [SQ-1:0] trp_vec, trp_hi, trp_oh_hi, trp_oh_lo, trp_oh, trp_ge_q;
-  logic [SQW-1:0] trp_ix, srp_new, srp_ptr_q, srp_ptr_d;
-  logic trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
+  // STA replay register: store with a pending DTLB retry, taken when free (outside flush/mispred cycles so trp_vec
+  // uses registered alive_w instead of alive_post). Rotates via prefix_or_ge (no 64-bit barrel shifter).
+  logic [SQ-1:0]  trp_vec, trp_hi, trp_oh_hi, trp_oh_lo, trp_oh, trp_ge_q, trp_ge_d, trp_hi_ge, trp_lo_ge;
+  logic [SQW-1:0] trp_ix, srp_new;
+  logic           trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
   always_comb begin
-    srp_v_c = srp_v_q && !srp_cons && alive_fl[srp_stq_q];
-    trp_vec = trp_v & alive_post;
-    trp_hi  = trp_vec & trp_ge_q;
-    trp_any = trp_any_hi || trp_any_lo;
-    trp_oh  = trp_any_hi ? trp_oh_hi : trp_oh_lo;
-    srp_new = trp_ix;
-    srp_take_any = !srp_v_c && trp_any;
-    srp_ptr_d = srp_take_any ? (srp_new + SQW'(1)) : srp_ptr_q;
+    srp_v_c      = srp_v_q && !srp_cons && alive_fl[srp_stq_q];
+    trp_vec      = trp_v & alive_w;
+    trp_hi       = trp_vec & trp_ge_q;
+    trp_any      = trp_any_hi || trp_any_lo;
+    trp_oh       = trp_any_hi ? trp_oh_hi : trp_oh_lo;
+    srp_new      = trp_ix;
+    srp_take_any = !flush && !mispred && !srp_v_c && trp_any;
+    trp_hi_ge    = SQ'(prefix_or_ge(63'(trp_hi[SQ-2:0]), trp_oh_hi[SQ-1]));
+    trp_lo_ge    = SQ'(prefix_or_ge(63'(trp_vec[SQ-2:0]), trp_oh_lo[SQ-1]));
+    trp_ge_d     = srp_take_any ? (trp_any_hi ? trp_hi_ge : trp_lo_ge) : trp_ge_q;
   end
   ttg_first_set #(.N(SQ)) u_trp_hi (.req(trp_hi),  .onehot(trp_oh_hi), .any(trp_any_hi));
   ttg_first_set #(.N(SQ)) u_trp_lo (.req(trp_vec), .onehot(trp_oh_lo), .any(trp_any_lo));
@@ -161,12 +178,10 @@ module lp_rp
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       srp_v_q   <= 1'b0;
-      srp_ptr_q <= '0;
       trp_ge_q  <= '1;
     end else begin
-      srp_v_q   <= srp_v_c || trp_any;
-      srp_ptr_q <= srp_ptr_d;
-      trp_ge_q  <= SQ'(64'(-1) << srp_ptr_d);
+      srp_v_q   <= srp_v_c || srp_take_any;
+      trp_ge_q  <= trp_ge_d;
     end
     if (srp_take_any) srp_stq_q <= srp_new;
   end

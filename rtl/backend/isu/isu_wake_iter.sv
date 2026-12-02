@@ -44,6 +44,7 @@ module isu_wake_iter
 
   for (genvar j = 0; j < SLOTS; j++) begin : g_slot
     logic                     valid_q, valid_d;
+    logic                     wake_v_q, wake_v_d;
     logic [CW-1:0]            count_q, count_d;
     logic [PRF_IDX_WIDTH-1:0] preg_q, preg_d;
     logic [RPW-1:0]           rptr_q, rptr_d;
@@ -60,6 +61,7 @@ module isu_wake_iter
     always_comb begin
       valid_d     = (req_valid && !req_killed && !flush_all && alloc_slot[j]) ||
                     (counting && !old_killed && !spec_cancelled && !flush_all);
+      wake_v_d    = counting && (count_q == CW'(1)) && !old_killed && !spec_cancelled && !flush_all;
       count_d     = slot_free[j] ? req_countdown : (count_q - CW'(1));
       preg_d      = slot_free[j] ? req_preg : preg_q;
       rptr_d      = slot_free[j] ? {req_rob_flag, req_rob_idx} : rptr_q;
@@ -69,12 +71,14 @@ module isu_wake_iter
     always_ff @(posedge clk) begin
       if (!rst_n) begin
         valid_q     <= 1'b0;
+        wake_v_q    <= 1'b0;
         count_q     <= '0;
         preg_q      <= '0;
         rptr_q      <= '0;
         spec_mask_q <= '0;
       end else begin
         valid_q     <= valid_d;
+        wake_v_q    <= wake_v_d;
         count_q     <= count_d;
         preg_q      <= preg_d;
         rptr_q      <= rptr_d;
@@ -82,9 +86,16 @@ module isu_wake_iter
       end
     end
 
-    assign wake_valid[j] = valid_q && (count_q == '0) && !spec_cancelled;
+    assign wake_valid[j] = wake_v_q;
     assign wake_preg[j]  = preg_q;
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n && req_valid && (req_countdown == '0))
+      $error("[isu_wake_iter] req_countdown == 0 unsupported with registered wake_v_q");
+  end
+`endif
 
 endmodule
 

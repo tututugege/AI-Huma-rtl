@@ -32,7 +32,7 @@ module fp_synth_check_top import ttg_cfg_pkg::*; (
     .result(misc_res), .fflags(misc_flg), .illegal(misc_bad)
   );
   fp_i2f_core u_i2f (
-    .func3(func3), .imm(imm), .int_src(int_src), .frm(frm),
+    .clk(clk), .func3(func3), .imm(imm), .int_src(int_src), .frm(frm),
     .result(i2f_res), .fflags(i2f_flg), .illegal(i2f_bad)
   );
   fp_fcvt_core u_fcvt (

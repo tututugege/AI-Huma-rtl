@@ -208,6 +208,7 @@ module exu_ctrl
     .win_valid, .win, .win_is_csr, .csr_re(csr_re), .csr_rdata(csr2exe_rdata), .ld_wb, .wb(exe2prf)
   );
   exu_ctrl_wb_rob u_wb_rob (
+    .clk, .rst_n,
     .flush(rob_bcast_flush), .mispred(dec_bcast_mispred),
     .kill_rob_idx(dec_bcast_redirect_rob_idx), .kill_rob_flag(dec_bcast_redirect_rob_flag),
     .win_valid, .win, .ld_wb, .sta_wb, .wb(exu2rob)

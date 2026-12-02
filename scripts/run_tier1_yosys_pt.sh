@@ -190,7 +190,7 @@ foreach_in_collection c \$cells {
   set is_bb [get_attribute -quiet \$c is_black_box]
   set is_seq [get_attribute -quiet \$c is_sequential]
   set ref [get_attribute -quiet \$c ref_name]
-  if {\$is_bb eq "true" || [string match "*SADCL*" \$ref] || [string match "*sadcl*" \$ref] || [string match "TEM5N*" \$ref]} {
+  if {\$is_bb eq "true" || [string match "sm12_*" \$ref] || [string match "*SADCL*" \$ref] || [string match "*sadcl*" \$ref] || [string match "TEM5N*" \$ref]} {
     set macro_a [expr {\$macro_a + \$a}]
     incr macro_c
   } elseif {\$is_seq eq "true"} {

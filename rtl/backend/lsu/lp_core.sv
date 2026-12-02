@@ -134,6 +134,7 @@ module lp_core
   logic [31:0]     mi_addr;
   logic [2:0]      mi_func3;
   logic [SQW-1:0]  head_q;
+  logic [SQ-1:0]   head_ge_q;
   logic            head_flag_q;
   logic [CNTW-1:0] count_q, ccount_q, count_flushed;
   logic [SQ-1:0]   alive_w, win4, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
@@ -228,7 +229,7 @@ module lp_core
   lp_wb u_wb (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .wbd_v(wbw_v), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
-    .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .count_q(count_q), .head_q(head_q),
+    .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
     .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .wb_go(wb_go), .wb_go_d(wb_go_d), .wb_go_s(wb_go_s),
     .sc_go(sc_go), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
@@ -442,7 +443,8 @@ module lp_core
     .cm_go(cm_go), .al_req(st_al_req), .al_v(al_v), .al_slot(al_slot),
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
     .done_q_vec(done_q_v),
-    .ev_ret(ev_ret), .head_q(head_q), .head_flag_q(head_flag_q), .count_q(count_q), .ccount_q(ccount_q),
+    .ev_ret(ev_ret), .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q),
+    .count_q(count_q), .ccount_q(ccount_q),
     .alive_w(alive_w), .win4(win4), .win13(win13), .alive_post(alive_post),
     .count_flushed(count_flushed), .alive_fl(alive_fl));
 
@@ -544,11 +546,17 @@ module lp_core
                  .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
                  .rsv_valid_q(rsv_valid_q), .rsv_addr_q(rsv_addr_q));
 
-  lp_rp u_rp (.clk(clk), .rst_n(rst_n), .rdy9(rdy9),
+  lp_rp u_rp (.clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred), .rdy9(rdy9),
               .empty8(kill_cur), .rp_cons(rp_cons), .srp_cons(srp_cons),
-              .trp_v(trp_v), .alive_post(alive_post), .alive_fl(alive_fl), .ldq_q(ldq_q), .rp_v_q(rp_v_q),
+              .trp_v(trp_v), .alive_w(alive_w), .alive_fl(alive_fl), .ldq_q(ldq_q), .rp_v_q(rp_v_q),
               .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick), .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q),
-                  .srp_take(srp_take));
+              .srp_take(srp_take));
+
+  logic unused_alive_post;
+  assign unused_alive_post = ^alive_post;
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
+`endif
 
   // outputs to dispatch / ROB
   lp_out u_out (.empty_w(empty_w), .head_q(head_q), .head_flag_q(head_flag_q), .count_q(count_q), .ccount_q(ccount_q),

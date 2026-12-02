@@ -67,7 +67,7 @@ int main() {
   auto run_one = [&](uint64_t a, uint64_t b, int f3, bool word) {
     top.accept = 1; top.run = 0; top.func3 = f3; top.is_word = word; top.a = a; top.b = b;
     top.clk = 0; top.eval();
-    if (top.lat_beh != top.lat_str || top.lat_beh < 1 || top.lat_beh > 16) {
+    if (top.lat_beh != top.lat_str || top.lat_beh < 2 || top.lat_beh > 16) {
       std::fprintf(stderr, "FAIL LAT a=%016llx b=%016llx f3=%d w=%d lat_beh=%u lat_str=%u\n",
                    (unsigned long long)a, (unsigned long long)b, f3, (int)word, top.lat_beh, top.lat_str);
       std::exit(1);

@@ -23,8 +23,7 @@ module lp_wb
   input  logic [LQ-1:0]       wbp_vec,
   input  lp_stq_t             sq [SQ],
   input  logic [SQ-1:0]       alive_w,
-  input  logic [CNTW-1:0]     count_q,
-  input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,
   input  logic                rsv_valid,
   input  logic [31:0]         rsv_addr,
   output logic [LQ-1:0]       wb_go,               // LDQ entries written back this cycle (freed)
@@ -64,20 +63,21 @@ module lp_wb
   output logic                lr2_rob_flag
 );
 
-  localparam int KSC  = 1;
   localparam int NF_W = $clog2(NLD + 1);
   localparam int WC_W = $clog2(NWBP + 1);
 
-  // ---- picks: SC / STA in age order from head, free ports (~wbd_v), WBP loads (64->NWBP) ----
-  logic [SQ-1:0]  sc_vec, st_vec, sc_rot, st_rot, alive_unrot;
+  // ---- picks: SC / STA in age order via head_ge_q hi/lo split, free ports (~wbd_v), WBP loads (64->NWBP) ----
+  logic [SQ-1:0]  sc_vec, st_vec, sc_live, st_live, sc_hi, sc_lo, st_hi, st_lo;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [SQ-1:0]  sc_oh [KSC], st_oh [NST], st_oh_unrot [NST];
-  logic [SQW-1:0] st_ix [NST];
+  logic [SQW-1:0] st_hi_ix [NST], st_lo_ix [NST];
   logic [1:0]     fr_ix [NLD];
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [SQW-1:0] sc_ix [KSC];
-  logic [KSC-1:0] sc_pv;
-  logic [NST-1:0] st_pv;
+  logic [SQ-1:0]  sc_hi_oh, sc_lo_oh, sc_oh_unrot;
+  logic           sc_hi_v, sc_lo_v, sc_any_v;
+  logic [SQW-1:0] sc_idx_unrot;
+  logic [SQ-1:0]  st_hi_oh [NST], st_lo_oh [NST], st_oh_unrot [NST];
+  logic [NST-1:0] st_hi_v, st_lo_v, st_pv;
+  logic [1:0]     st_hi_cnt;
   logic [LQ-1:0]  wp_oh_w [NWBP];
   logic [LQW-1:0] wp_ix [NWBP];
   logic [NWBP-1:0] wp_pv, wp_acc_w;
@@ -87,24 +87,32 @@ module lp_wb
   logic [NLD-1:0] fr_pv;
   logic [WC_W-1:0] wp_cnt;
 
-  // Algebraic identity: rotr64(vec & rotl64(alive_unrot, head_q), head_q) == alive_unrot & rotr64(vec, head_q).
+  // Parallel hi/lo split on registered head_ge_q (eliminates both 64-bit rotr64 and rotl64 barrel shifters)
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
-      alive_unrot[j] = (CNTW'(j) < count_q);
       sc_vec[j] = sq[j].wbp && sq[j].lrsc;
       st_vec[j] = sq[j].wbp && !sq[j].lrsc;
     end
-    free1  = ~wbd_v;
-    sc_rot = alive_unrot & SQ'(rotr64(64'(sc_vec), head_q));
-    st_rot = alive_unrot & SQ'(rotr64(64'(st_vec), head_q));
+    free1   = ~wbd_v;
+    sc_live = sc_vec & alive_w;
+    st_live = st_vec & alive_w;
+    sc_hi   = sc_live & head_ge_q;
+    sc_lo   = sc_live & ~head_ge_q;
+    st_hi   = st_live & head_ge_q;
+    st_lo   = st_live & ~head_ge_q;
   end
-  lp_pickn #(.N(SQ),  .K(KSC))  u_sc (.vec(sc_rot),  .onehot(sc_oh),   .idx(sc_ix), .v(sc_pv));
-  lp_pickn #(.N(SQ),  .K(NST))  u_st (.vec(st_rot),  .onehot(st_oh),   .idx(st_ix), .v(st_pv));
-  lp_pickn #(.N(NLD), .K(NLD))  u_fr (.vec(free1),   .onehot(fr_oh),   .idx(fr_ix), .v(fr_pv));
+  ttg_first_set #(.N(SQ))       u_sc_hi (.req(sc_hi),  .onehot(sc_hi_oh), .any(sc_hi_v));
+  ttg_first_set #(.N(SQ))       u_sc_lo (.req(sc_lo),  .onehot(sc_lo_oh), .any(sc_lo_v));
+  assign sc_any_v    = sc_hi_v || sc_lo_v;
+  assign sc_oh_unrot = sc_hi_v ? sc_hi_oh : sc_lo_oh;
+  ttg_onehot_to_idx #(.N(SQ))   u_sc_ix (.onehot(sc_oh_unrot), .idx(sc_idx_unrot));
+  lp_pickn #(.N(SQ),  .K(NST))  u_st_hi (.vec(st_hi),  .onehot(st_hi_oh), .idx(st_hi_ix), .v(st_hi_v));
+  lp_pickn #(.N(SQ),  .K(NST))  u_st_lo (.vec(st_lo),  .onehot(st_lo_oh), .idx(st_lo_ix), .v(st_lo_v));
+  lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
-  lp_pickn #(.N(LQ),  .K(NWBP)) u_wp (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
+  lp_pickn #(.N(LQ),  .K(NWBP)) u_wp    (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
 
-  // 1-cycle pre-registered SC request (decouples rotr64(sq) -> u_sc from WBP and wake-up)
+  // 1-cycle pre-registered SC request (decouples sq -> u_sc from WBP and wake-up)
   logic           sc_req_v_q;
   logic [SQW-1:0] sc_req_idx_q;
   logic           sc_req_live, sc_fire;
@@ -117,13 +125,25 @@ module lp_wb
     end else if (sc_req_live) begin
       sc_req_v_q   <= !sc_fire;
     end else begin
-      sc_req_v_q   <= sc_pv[0];
-      sc_req_idx_q <= sc_ix[0] + head_q;
+      sc_req_v_q   <= sc_any_v;
+      sc_req_idx_q <= sc_idx_unrot;
     end
   end
 
   always_comb begin
-    for (int m = 0; m < NST; m++) st_oh_unrot[m] = SQ'(rotl64(64'(st_oh[m]), head_q));
+    st_hi_cnt = 2'd0;
+    for (int m = 0; m < NST; m++) st_hi_cnt = st_hi_cnt + 2'(st_hi_v[m]);
+    for (int m = 0; m < NST; m++) begin
+      logic [1:0] lo_k;
+      lo_k = (2'(m) >= st_hi_cnt) ? (2'(m) - st_hi_cnt) : 2'd0;
+      if (st_hi_v[m]) begin
+        st_pv[m]       = 1'b1;
+        st_oh_unrot[m] = st_hi_oh[m];
+      end else begin
+        st_pv[m]       = st_lo_v[lo_k];
+        st_oh_unrot[m] = st_lo_oh[lo_k];
+      end
+    end
     for (int m = 0; m < NWBP; m++) wp_acc_w[m] = wp_pv[m] && (nfree_l3 > NF_W'(m));
   end
   assign wp_acc = wp_acc_w;
