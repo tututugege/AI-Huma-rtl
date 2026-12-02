@@ -79,7 +79,6 @@ module lp_ldq_ent
   output logic                pipe_st,             // registered state == PIPE
   output logic                wb3_st,              // registered state == WB3 (L3 register of the port holds it)
   output logic                wbp_st,              // registered state == WBP
-  output logic                wbp_m,               // MMIO response of this cycle: MMR -> WBP
   output logic                kill_cur,            // killed by this cycle's flush / mispredict (registered fields only)
   // P13 wake-up
   input  logic [SQ-1:0]       ev_sta,
@@ -160,7 +159,6 @@ module lp_ldq_ent
     if (rs_ok && rs_hit && rs_busy) st3 = LS_WBP;
     else if (rs_ok && rs_hit)       st3 = LS_WB3;
     if (park_b) st3 = LS_RPW;
-    wbp_m = mm_go && st_q == LS_MMR;
   end
 
   // ---- fields after P3 (park information, rtype) ----
@@ -197,8 +195,8 @@ module lp_ldq_ent
       blk3 = '0;
       wt3 = replay_wait(rs_rep);
     end
-    // lp_wb never picks a newly-WBP rs_ok entry in the same cycle; cut false path rs_busy -> res_v -> wb_result
-    res_v = (mm_go && st_q == LS_MMR) ? mm_data : f_q.result;
+    // Purely registered result (MMIO response writes back next cycle; cuts lp_unc -> lp_wb)
+    res_v = f_q.result;
   end
 
   // ---- P5 .. P9: post-DTLB PA violation check, write-back frees, AGU arrival, DTLB result, MMIO issue ----

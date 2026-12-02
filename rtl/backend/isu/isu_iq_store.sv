@@ -77,6 +77,7 @@ module isu_iq_store
   output logic [SIZE-1:0]          slot_rr_ret,
   output logic [SIZE-1:0]          slot_surv_br,
   output logic [SIZE-1:0]          slot_ready,
+  output logic [SIZE-1:0]          slot_cn,
   output isu_uop_t                 slot_uop  [SIZE],
   output logic [ALU_NUM-1:0]       slot_byp1 [SIZE],
   output logic [ALU_NUM-1:0]       slot_byp2 [SIZE],
@@ -142,6 +143,7 @@ module isu_iq_store
     isu_uop_t          uop;              // slot uop, assembled from the registered fields
     logic              wait1_q, wait1_d, wait1_c;
     logic              wait2_c, wait3_c;
+    logic              wait2_raw, wait3_raw, s2_cn, s3_cn;
     logic              old_killed;
 
     for (genvar w = 0; w < DW; w++) begin : g_hit
@@ -533,6 +535,8 @@ module isu_iq_store
         assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_q & cn_port_mask)) || s2_fast_cancel) : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end
+      assign wait2_raw     = wait2_q;
+      assign s2_cn         = s2_cancel;
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
       assign s2_after_slow = wait2_c & ~s2_slow;
       assign wait2_d       = write ? |(hit & enq_wait2) : (s2_after_slow & ~s2_fast);
@@ -556,6 +560,8 @@ module isu_iq_store
           (wait2_c == (wait2_q || (uop.src2_en && (s2_lsu_cn_chk || s2_fast_cam_chk)))));
 `endif
     end else begin : g_no_s2
+      assign wait2_raw    = 1'b0;
+      assign s2_cn        = 1'b0;
       assign wait2_c      = 1'b0;
       assign slot_byp2[i] = '0;
     end
@@ -566,6 +572,8 @@ module isu_iq_store
       logic s3_cancel, s3_slow;
       assign s3_cancel = HAS_CANCEL ? (|(spec3_t2_q & cn_port_mask)) : 1'b0;
       assign s3_slow   = lookup_fp_map(woken_slow_fp, uop.src3_preg);
+      assign wait3_raw = wait3_q;
+      assign s3_cn     = s3_cancel;
       assign wait3_c   = HAS_CANCEL ? (wait3_q || (uop.src3_en && s3_cancel)) : wait3_q;
       assign wait3_d   = write ? |(hit & enq_wait3) : (wait3_c & ~s3_slow);
       always_ff @(posedge clk) begin
@@ -573,7 +581,9 @@ module isu_iq_store
         else        wait3_q <= wait3_d;
       end
     end else begin : g_no_s3
-      assign wait3_c = 1'b0;
+      assign wait3_raw = 1'b0;
+      assign s3_cn     = 1'b0;
+      assign wait3_c   = 1'b0;
     end
 
     logic enq_killed_hit;
@@ -656,7 +666,12 @@ module isu_iq_store
     assign slot_valid[i]   = valid_q;
     assign slot_rr_ret[i]  = valid_q && rr_retired;
     assign slot_surv_br[i] = valid_q && !old_killed && !rr_retired;
-    assign slot_ready[i]   = valid_q && !rr_active && !wait1_c && !wait2_c && !wait3_c;
+    assign slot_ready[i]   = valid_q && !rr_active && !wait1_q && !wait2_raw && !wait3_raw;
+    assign slot_cn[i]      = HAS_CANCEL
+                             ? ((uop.src1_en && s1_cancel) ||
+                                (HAS_SRC2 && uop.src2_en && s2_cn) ||
+                                (HAS_SRC3 && uop.src3_en && s3_cn))
+                             : 1'b0;
     assign slot_uop[i]     = uop;
     assign slot_spec_t1[i] = spec_t1_w;
 

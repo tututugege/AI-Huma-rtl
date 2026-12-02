@@ -79,16 +79,20 @@ module lp_cam
 
   lp_ffs_p #(.N(SQ)) u_hi (.req(hit_hi_rev), .onehot(last_hi_rev), .any(any_hi), .pre(hi_ge));
   lp_ffs_p #(.N(SQ)) u_lo (.req(hit_lo_rev), .onehot(last_lo_rev), .any(any_lo), .pre(lo_ge));
-  assign cand_v   = any_lo || any_hi;
-  assign last_oh  = any_lo ? last_lo_oh : last_hi_oh;
-  ttg_onehot_to_idx #(.N(SQ)) u_idx (.onehot(last_oh), .idx(cand));
+  logic [SQ-1:0]   last_oh_p1;
+  logic [SQW-1:0]  cand_p1;
+  assign cand_v     = any_lo || any_hi;
+  assign last_oh    = any_lo ? last_lo_oh : last_hi_oh;
+  assign last_oh_p1 = {last_oh[SQ-2:0], last_oh[SQ-1]};
+  ttg_onehot_to_idx #(.N(SQ)) u_idx   (.onehot(last_oh),    .idx(cand));
+  ttg_onehot_to_idx #(.N(SQ)) u_idxp1 (.onehot(last_oh_p1), .idx(cand_p1));
 
   assign unk_lo_young = |(unk_lo_rev & ~lo_ge);
   assign unk_hi_young = |(unk_hi_rev & ~hi_ge);
   assign unk      = any_lo ? unk_lo_young : ((|unk_lo) || unk_hi_young);
   assign mdp_blk  = (|(last_oh & raw_unk)) && spec_ok;
-  assign cand_tag = {any_lo ? !head_flag : head_flag, cand};
-  assign lo_tag   = cand_v ? (cand_tag + (SQW+1)'(1)) : {head_flag, head};
+  assign cand_tag = {(any_lo ? !head_flag : head_flag) ^ last_oh[SQ-1], cand_p1};
+  assign lo_tag   = cand_v ? cand_tag : {head_flag, head};
 
 endmodule
 

@@ -127,7 +127,7 @@ module lp_core
   // ------------------------------------------------------------------ queue state / views
   lp_ldq_t         ldq_q [LQ];
   lp_stq_t         sq [SQ];
-  logic [LQ-1:0]   empty_w, l2_ok, rs_ok, wbp_m, pipe_st, wb3_st, wbp_st, kill_cur, rdy9;
+  logic [LQ-1:0]   empty_w, l2_ok, rs_ok, pipe_st, wb3_st, wbp_st, kill_cur, rdy9;
   logic [XLEN_BITS-1:0]     res_v [LQ];
   logic [NLD-1:0]  ag_acc;
   logic            mi_v;
@@ -226,7 +226,8 @@ module lp_core
 
   logic [LQ-1:0]   wbp_sel, pipe8_sel;
   assign pipe8_sel = ~kill_cur;
-  assign wbp_sel   = wbp_st | wbp_m;
+  // Purely registered WBP bits (MMIO response writes back next cycle; decouples lp_unc -> lp_wb)
+  assign wbp_sel   = wbp_st;
   lp_wb u_wb (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .wbd_v(wbw_v), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
@@ -498,7 +499,7 @@ module lp_core
     .sta_info(sta_info_w), .sdw(sdw_w), .fill_v(fill_en), .fill_line(fill_line),
     .rp_pick(rp_pick),
     .q_o(ldq_q), .empty_w(empty_w), .l2_ok(l2_ok), .rs_ok(rs_ok), .res_v(res_v),
-    .pipe_st(pipe_st), .wb3_st(wb3_st), .wbp_st(wbp_st), .wbp_m(wbp_m),
+    .pipe_st(pipe_st), .wb3_st(wb3_st), .wbp_st(wbp_st),
     .ag_acc(ag_acc), .kill_cur(kill_cur), .rdy9(rdy9),
     .mi_v(mi_v), .mi_idx(mi_idx), .mi_addr(mi_addr), .mi_func3(mi_func3));
 

@@ -22,6 +22,8 @@ module isu_wake_src
   input  logic [ISSUE_WIDTH-1:0]       cand_valid,
   input  logic [ISSUE_WIDTH-1:0]       grant_valid,   // grants of every issue port
   input  isu_uop_t [ISSUE_WIDTH-1:0]   grant_uop,
+  input  logic [ISSUE_WIDTH-1:0]       grant_fw_ok,   // pre-decoded single-cycle fast-wake enable
+  input  logic [$clog2(PRF_NUM)-1:0]   grant_fw_preg [ISSUE_WIDTH], // dedicated INT dest_preg for fast wakeup
   input  logic [LSU_LDU_COUNT-1:0]     grant_spec_mask [ISSUE_WIDTH],
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic                         flush_all,
@@ -81,19 +83,14 @@ module isu_wake_src
       assign mul_req_rob_flag[R]  = grant_uop[p].rob_flag;
       assign mul_req_spec_mask[R] = grant_spec_mask[p];
     end
-    // fast wake-up: single-cycle uop with a destination (ports that can issue ALU ops own a fast channel)
+    // fast wake-up: single-cycle uop with a destination (dedicated 9b mux, decoupled from 138b grant_uop)
     if (port_has(MASK_ALU, p)) begin : g_fast
       localparam int R = port_rank(MASK_ALU, p);
-      logic delayed_op;
-      assign delayed_op = ((MUL_DELAYED != 0) && grant_uop[p].op == op_t'(dis_pkg::UOP_MUL)) ||
-                          (DIV_MAX_LATENCY > 1 && grant_uop[p].op == op_t'(dis_pkg::UOP_DIV)) ||
-                          (grant_uop[p].op == op_t'(dis_pkg::UOP_I2F));   // integer -> FP: multi-cycle
-      assign wake_valid[FAST_WAKE_BASE + R] = cand_valid[p] && grant_uop[p].dest_en && !delayed_op;
-      assign wake_preg[FAST_WAKE_BASE + R]  = grant_uop[p].dest_preg;
-      assign fast_spec_v_d[R]     = !flush_all && grant_valid[p] && grant_uop[p].dest_en &&
-                                    !delayed_op && (|grant_spec_mask[p]);
+      assign wake_valid[FAST_WAKE_BASE + R] = cand_valid[p] && grant_fw_ok[p];
+      assign wake_preg[FAST_WAKE_BASE + R]  = PRF_IDX_WIDTH'(grant_fw_preg[p]);
+      assign fast_spec_v_d[R]     = !flush_all && grant_valid[p] && grant_fw_ok[p] && (|grant_spec_mask[p]);
       assign fast_spec_mask_d[R]  = grant_spec_mask[p];
-      assign fast_spec_preg_d[R]  = grant_uop[p].dest_preg;
+      assign fast_spec_preg_d[R]  = PRF_IDX_WIDTH'(grant_fw_preg[p]);
       assign fast_spec_ridx_d[R]  = grant_uop[p].rob_idx;
       assign fast_spec_rflag_d[R] = grant_uop[p].rob_flag;
     end
