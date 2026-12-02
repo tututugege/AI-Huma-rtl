@@ -110,7 +110,11 @@ module lp_ptr
   for (genvar s = 0; s < SQ; s++) begin : g_hit
     assign hit_slot[s] = ttg_rob_younger(sq_rob_idx[s], sq_rob_flag[s], dec_rob_idx, dec_rob_flag);
   end
-  assign uncmt_hit_slot = hit_slot & ~cmt_mask;
+  // Committing stores are strictly older than any unresolved mispredicted branch: hit_slot & cm_go == 0.
+  assign uncmt_hit_slot = hit_slot & ~cmt_q;
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(mispred && (|(hit_slot & cm_go))));
+`endif
   // Parallel hi/lo split on registered head_ge_q (eliminates 64-bit rotr64 barrel shifter)
   assign hi_hit = uncmt_hit_slot & head_ge_q;
   assign lo_hit = uncmt_hit_slot & ~head_ge_q;

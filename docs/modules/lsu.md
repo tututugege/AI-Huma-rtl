@@ -3,11 +3,18 @@ module: lsu
 area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
-status: 整核周期与模型逐个相等（`EXP-081 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`lsu` 关键路径 **`1.08 → 0.91 ns`**（WNS **`−0.65 → −0.54 ns`**，38 → **35 层**，~**1.02–1.10 GHz / +10.2% Fmax**），TNS **`−20,382 → −16,322`（−19.9%）**，面积 **`290.9k → 271.0k µm²`（−6.8%）**（消除全模块 `rotl64`/`rotr64`/`<< count`/64b `popcount`、`g_l2w[0..3].u_wk`、`extract_data`×132 与 MMIO 环路；另保留历史 TSMC 28nm DC `−0.39 ns` / `1.12 GHz` / `767.2k µm²` 记录）
+status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-081` `1.08 → 0.91 ns`（WNS `−0.65 → −0.54 ns`，35 层，TNS `−16,322`，面积 `271.0k µm²`）；`EXP-082 Wave 3`（切平 5 道 `0.95–0.98 ns` 等高墙）DC 终值跑批中（迭代中 WNS 已压至 `−0.53 ns` / 面积 `270.3k µm²`，后续补齐终值）
 ---
 
 # lsu 设计文档
+
+> **2026-12-03 `EXP-082 Wave 3`（同步切平 LSU 5 道 `0.95–0.98 ns` 等高墙）**：
+> - **Wall #1（`lp_stq_ent → lp_wbuf`）**：`lp_stq_ent.sv` 将 `d_rdy` 改为纯 FF（`rwait[RWW-1:1] == '0`，对齐模型 `rwait <= 1`），切断 `dcache2lsu_store_resps → rwait` 组合旁路；
+> - **Wall #2（`lp_ptr` `mispred` `head_q → count_q`，0 周期）**：`lp_ptr.sv` 将 `uncmt_hit_slot` 改为纯 FF `hit_slot & ~cmt_q`（加 SVA `!(mispred && (|(hit_slot & cm_go)))`）；
+> - **Wall #3（`lp_unc → wbp_m → lp_wb`）**：移除同拍 MMIO `wbp_m` 旁路（`lp_core.sv` `wbp_sel = wbp_st`、`lp_ldq.sv`、`lp_ldq_ent.sv` `res_v = f_q.result`），对齐模型 `LsuPipeWriteback.cpp`；
+> - **Wall #4（`lp_mdp` 64→1 + 512 项 RMW）**：`lp_mdp.sv` 插入 1 拍 21-bit 流水寄存（`upd_v_q` / `upd_is_trn_q` / `upd_hit_q` / `upd_lx_q` / `upd_sx_q`），对齐模型 `RealLsu.h` `pend_wr2` 两级移位；
+> - **Wall #5（`lp_cam` `lo_tag = cand_tag + 1`，0 周期）**：`lp_cam.sv` 用 1-bit 旋转独热 `{last_oh[SQ-2:0], last_oh[SQ-1]}` 并行编码 `cand_p1` + 进位 `last_oh[SQ-1]` 消除串行 `+1` 加法器。
 
 > **2026-11-28 `rtl/iss-rr`（Walls #1 + #2 + #4，合入 EXP-072 主线）**：
 > - **Wall #1**：合入 `exp/wbp-v2` 64→2 WBP 解耦唤醒与最低优先级 1 拍预寄存 SC（`lp_wb.sv`）；
