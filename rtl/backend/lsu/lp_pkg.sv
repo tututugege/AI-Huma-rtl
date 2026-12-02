@@ -324,6 +324,8 @@ package lp_pkg;
     logic [31:0]     pc;
     // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
     logic            no_l1_spec;
+    // 1 = result holds unextracted raw 64b data (offset in rwait[OW-1:0], extracted in lp_wb)
+    logic            res_raw;
   } lp_ldq_t;
 
   // ---- helpers ----

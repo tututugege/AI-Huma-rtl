@@ -69,6 +69,9 @@ module lp_ldq
   input  logic [SQ-1:0]       ev_data,
   input  logic [SQ-1:0]       ev_ret,
   input  logic [SQ-1:0]       ev_sc,
+  input  logic [SQ-1:0]       stq_va_v,
+  input  logic [SQ-1:0]       stq_data_v,
+  input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
   input  lp_sta_info_t        sta_info [NST],
   input  lp_std_t             sdw [NSD],
@@ -120,15 +123,6 @@ module lp_ldq
     for (int e = 0; e < LQ; e++) ag_acc = ag_acc | ag_acc_e[e];
   end
 
-  // Wake-up of the STLF load that parks at L2b in this cycle (purely registered pl2b -> zero CAM on lp_wk)
-  lp_wk_t l2w [NLD];
-  for (genvar p = 0; p < NLD; p++) begin : g_l2w
-    lp_wk u_wk (.cause(3'(l2b_dec[p].cause)), .blk(pl2b[p].cand), .wt(l2b_dec[p].wait_c[OW-1:0]),
-                .l_voff(pl2b[p].voff), .l_paddr(pl2b[p].paddr), .l_func3(pl2b[p].func3), .ev_sta(ev_sta),
-                .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc), .alive_post(alive_post),
-                .sta_info(sta_info), .sdw(sdw), .o(l2w[p]));
-  end
-
   for (genvar e = 0; e < LQ; e++) begin : g_e
     logic            l2_v, l2_is_b, rs_v, rs_hit_e, rs_busy_e;
     logic [EPW-1:0]  l2_ep, rs_ep;
@@ -136,7 +130,6 @@ module lp_ldq
     logic [1:0]      rs_rep_e;
     logic [XLEN_BITS-1:0]     rs_raw_e;
     logic [NLD-1:0]  tl_tgt, l1_tgt;
-    lp_wk_t          l2w_e;
     logic            sp_we, sp_val, sp_mdp_blk;
     logic [SQW:0]    sp_lo_tag;
     logic [XLEN_BITS-1:0]     wb_d_data;
@@ -152,7 +145,6 @@ module lp_ldq
       rs_busy_e = 1'b0;
       rs_rep_e = '0;
       rs_raw_e = '0;
-      l2w_e = '0;
       sp_we = 1'b0;
       sp_val = 1'b0;
       sp_mdp_blk = 1'b0;
@@ -179,7 +171,6 @@ module lp_ldq
           l2_is_b = 1'b1;
           l2_ep = pl2b[p].epoch;
           l2_dec_e = l2b_dec[p];
-          l2w_e = l2w[p];
         end
         // (the epoch is part of the match: a stale response of an earlier request of this entry on another port must
         // not
@@ -217,8 +208,10 @@ module lp_ldq
       .mmw_ok(mmw_ok[e]), .mi_pick(mi_oh[e]),
       .dis(dis),
       .l1_tgt(l1_tgt), .l1_launch(l1_launch), .kill_cur(kill_cur[e]),
-      .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc), .alive_post(alive_post),
-      .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line), .l2w(l2w_e), .full_ok(full_ok[e]),
+      .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
+      .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
+      .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),
+      .full_ok(full_ok[e]),
       .full_cand(full_cand[e]), .rdy9(rdy9[e]), .rp_pick(rp_pick[e]),
       .q_o(q_o[e]), .empty_w(empty_w[e]));
   end

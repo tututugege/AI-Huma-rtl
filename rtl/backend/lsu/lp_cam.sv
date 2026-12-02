@@ -16,8 +16,9 @@ module lp_cam
   input  logic [SQW-1:0]      snap_idx,
   input  logic                snap_flag,
   input  logic [SQW-1:0]      head,
+  input  logic [SQ-1:0]       head_ge_q,
   input  logic                head_flag,
-  input  logic [CNTW-1:0]     count,
+  input  logic [SQ-1:0]       alive_w,
   /* verilator lint_off UNUSEDSIGNAL */  // only address / Store Set fields of sq are read
   input  lp_stq_t             sq [SQ],
   /* verilator lint_on UNUSEDSIGNAL */
@@ -31,24 +32,24 @@ module lp_cam
   output logic [SQW:0]        lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
 );
 
-  logic [SQW:0]    dst_t, cand_tag;
-  logic [CNTW-1:0] older, end_sum;
+  logic [SQW:0]    cand_tag;
+  logic            wrap, ge_snap, full_win;
+  logic [SQ-1:0]   lt_snap;
   logic [SQ-1:0]   mask_hi, mask_lo, raw_hit, raw_unk;
   logic [SQ-1:0]   hit_hi, hit_lo, hit_hi_rev, hit_lo_rev;
   logic [SQ-1:0]   last_hi_rev, last_lo_rev, last_hi_oh, last_lo_oh, last_oh;
   logic [SQ-1:0]   hi_ge, lo_ge, unk_hi, unk_lo, unk_hi_rev, unk_lo_rev;
   logic            any_hi, any_lo, unk_lo_young, unk_hi_young;
 
-  // Unrotated split around head: hi = [head..SQ-1], lo = [0..head-1] (every entry in lo is younger than hi).
+  // Unrotated split around registered head_ge_q & alive_w (eliminates serial dst_t -> older -> end_sum chain).
   // Ref: lsu_pipe_detail::stq_cam
   always_comb begin
-    dst_t   = {snap_flag, snap_idx} - {head_flag, head};
-    older   = (CNTW'(dst_t) > count) ? count : CNTW'(dst_t);
-    end_sum = {1'b0, head} + older;
-    for (int j = 0; j < SQ; j++) begin
-      mask_hi[j] = (SQW'(j) >= head) && (CNTW'(j) < end_sum);
-      mask_lo[j] = (SQW'(j) <  head) && end_sum[SQW] && (SQW'(j) < end_sum[SQW-1:0]);
-    end
+    wrap     = (snap_flag != head_flag);
+    ge_snap  = (snap_idx >= head);
+    full_win = (wrap && ge_snap) || (!wrap && !ge_snap);
+    for (int j = 0; j < SQ; j++) lt_snap[j] = (SQW'(j) < snap_idx);
+    mask_hi = alive_w & head_ge_q  & ((wrap || full_win) ? '1 : lt_snap);
+    mask_lo = alive_w & ~head_ge_q & (full_win ? '1 : (wrap ? lt_snap : '0));
   end
 
   for (genvar j = 0; j < SQ; j++) begin : g_cmp

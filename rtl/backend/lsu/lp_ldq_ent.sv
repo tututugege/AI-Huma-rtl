@@ -86,12 +86,14 @@ module lp_ldq_ent
   input  logic [SQ-1:0]       ev_data,
   input  logic [SQ-1:0]       ev_ret,
   input  logic [SQ-1:0]       ev_sc,
+  input  logic [SQ-1:0]       stq_va_v,
+  input  logic [SQ-1:0]       stq_data_v,
+  input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
   input  lp_sta_info_t        sta_info [NST],
   input  lp_std_t             sdw [NSD],
   input  logic                fill_v,
   input  logic [LINEW-1:0]    fill_line,
-  input  lp_wk_t              l2w,                 // wake-up outcome of the load parked now
   input  logic                full_ok,
   output logic                full_cand,
   // P14 replay register pick
@@ -167,20 +169,29 @@ module lp_ldq_ent
   logic [RWW-1:0] wt3;
   logic [1:0]     rt3;
   logic [XLEN_BITS-1:0]    res3;
+  logic           raw3;
   always_comb begin
     rc3 = f_q.rcause;
     blk3 = f_q.blk;
     wt3 = f_q.rwait;
     rt3 = f_q.rtype;
     res3 = f_q.result;
-    if (mm_go && st_q == LS_MMR) res3 = mm_data;
+    raw3 = f_q.res_raw;
+    if (mm_go && st_q == LS_MMR) begin
+      res3 = mm_data;
+      raw3 = 1'b0;
+    end
     if (park_a) begin
       rc3 = l2_dec.cause;
       blk3 = l2_dec.blk;
       wt3 = l2_dec.wait_c;
     end
     if (rs_ok) rt3 = rs_rep;
-    if (rs_ok && rs_hit && rs_busy) res3 = extract_data(rs_raw, f_q.paddr[OW-1:0], f_q.func3);
+    if (rs_ok && rs_hit && rs_busy) begin
+      res3 = rs_raw;
+      wt3  = RWW'(f_q.paddr[OW-1:0]);
+      raw3 = 1'b1;
+    end
     if (park_b) begin
       rc3 = 3'(RC_DC);
       blk3 = '0;
@@ -252,27 +263,26 @@ module lp_ldq_ent
   logic [2:0]    rc9;
   logic [RWW-1:0] wt9;
   logic [XLEN_BITS-1:0]   res9;
+  logic          raw9;
   logic          fill_hit, wake_dc;
-  lp_wk_t        wk_e, ew;
-  // Event causes of a load parked in this cycle come from the port-level unit; registered causes use registered park
-  // info
-  logic          w_port;
-  assign w_port = park_a;
-  lp_wk u_wk (.cause(f_q.rcause), .blk(f_q.blk), .wt(f_q.rwait[OW-1:0]),
+  lp_wk_t        ew;
+  // Wake-up runs only on entries already registered as LS_RPW (decouples P3 L2b from P13 lp_wk)
+  lp_wk u_wk (.cause(f_q.rcause), .blk(f_q.blk),
               .l_voff(f_q.vaddr[11:0]), .l_paddr(f_q.paddr),
               .l_func3(f_q.func3), .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
-              .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .o(wk_e));
+              .l_stq_tag({f_q.snap_flag, f_q.snap_idx}), .head_tag(head_tag),
+              .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
+              .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .o(ew));
   logic rpw_a;
   logic no_l1_spec_p3, no_l1_spec_p13;
   always_comb begin
-    rpw_a = (st3 == LS_RPW) && !kill_cur;
-    ew = w_port ? l2w : wk_e;
-    fill_hit = fill_v && rt3 == REPLAY_MSHR_HIT && fill_line == f_q.paddr[31 -: LINEW];
-    wake_dc = fill_hit || (fill_v && rt3 == REPLAY_MSHR_FULL && full_ok);
+    rpw_a = (st_q == LS_RPW) && !kill_cur;
+    fill_hit = fill_v && (f_q.rtype == REPLAY_MSHR_HIT) && fill_line == f_q.paddr[31 -: LINEW];
+    wake_dc = fill_hit || (fill_v && (f_q.rtype == REPLAY_MSHR_FULL) && full_ok);
     full_cand = (st_q == LS_RPW) && !kill_cur && (f_q.rcause == 3'(RC_DC)) && fill_v && (f_q.rtype == REPLAY_MSHR_FULL);
-    no_l1_spec_p3 = (l2_ok && (l2_dec.act == L2_PARK) && (l2_dec.cause == RC_TLB)) ? 1'b1 :
+    no_l1_spec_p3 = (l2_ok && !l2_is_b && (l2_dec.act == L2_RDY) && (l2_dec.cause == RC_TLB)) ? 1'b1 :
                     ((rs_ok && !rs_hit && (rs_rep != REPLAY_CONFLICT)) ? 1'b1 : f_q.no_l1_spec);
-    no_l1_spec_p13 = (rpw_a && (rc3 == 3'(RC_DC)) && fill_hit) ? 1'b0 : no_l1_spec_p3;
+    no_l1_spec_p13 = (rpw_a && (f_q.rcause == 3'(RC_DC)) && fill_hit) ? 1'b0 : no_l1_spec_p3;
   end
 
   always_comb begin
@@ -280,11 +290,12 @@ module lp_ldq_ent
     rc9 = rc3;
     wt9 = wt3;
     res9 = res3;
+    raw9 = raw3;
     if (rpw_a) begin
-      case (rc3)
+      case (f_q.rcause)
         3'(RC_TLB), 3'(RC_DC): begin
-          if (rc3 == 3'(RC_DC) && wake_dc) wt9 = '0;
-          else if (wt3 != '0) wt9 = wt3 - RWW'(1);
+          if (f_q.rcause == 3'(RC_DC) && wake_dc) wt9 = '0;
+          else if (f_q.rwait != '0) wt9 = f_q.rwait - RWW'(1);
           if (wt9 == '0) st9 = LS_RDY;
         end
         3'(RC_ADDR), 3'(RC_HOLD), 3'(RC_DATA): begin
@@ -292,7 +303,10 @@ module lp_ldq_ent
           if (ew.wbp) st9 = LS_WBP;
           if (ew.rc_set) rc9 = ew.rc;
           if (ew.wt_set) wt9 = ew.wt;
-          if (ew.res_set) res9 = ew.res;
+          if (ew.res_set) begin
+            res9 = ew.res;
+            raw9 = 1'b1;
+          end
         end
         default: st9 = st8;
       endcase
@@ -304,8 +318,8 @@ module lp_ldq_ent
   logic l2b_resolved, rc_resolved;
   always_comb begin
     l2b_resolved = l2_ok && l2_is_b && f_q.mdp_blk && !(l2_dec.act == L2_PARK && l2_dec.cause == RC_ADDR);
-    rc_resolved  = rpw_a && (rc3 == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
-    fb_new_v     = l2b_resolved || (rc_resolved && ev_sta[blk3]);
+    rc_resolved  = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
+    fb_new_v     = l2b_resolved || (rc_resolved && ev_sta[f_q.blk]);
     fb_new_hit   = l2b_resolved ? (l2_dec.act != L2_RDY) : !ew.rdy;
   end
 
@@ -323,11 +337,15 @@ module lp_ldq_ent
     f_q.rcause <= rc9;
     f_q.blk    <= blk3;
     f_q.rwait  <= wt9;
-    f_q.rtype  <= rt3;
-    f_q.result <= res9;
-    f_q.vio    <= vio_n;
-    f_q.second <= sec4v;
-    if (dfr && wb_go_d) f_q.result <= wb_d_data;
+    f_q.rtype   <= rt3;
+    f_q.result  <= res9;
+    f_q.res_raw <= raw9;
+    f_q.vio     <= vio_n;
+    f_q.second  <= sec4v;
+    if (dfr && wb_go_d) begin
+      f_q.result  <= wb_d_data;
+      f_q.res_raw <= 1'b0;
+    end
     if (sp_we_eff) begin
       f_q.spec        <= sp_val;
       f_q.spec_lo_tag <= sp_lo_tag;
@@ -365,6 +383,7 @@ module lp_ldq_ent
       f_q.rwait    <= '0;
       f_q.rtype    <= '0;
       f_q.no_l1_spec <= 1'b0;
+      f_q.res_raw    <= 1'b0;
     end else begin
       f_q.no_l1_spec <= no_l1_spec_p13;
       if (|ag_acc) begin
@@ -383,8 +402,9 @@ module lp_ldq_ent
         f_q.mmio  <= tl_s.mmio;
       end
       if (tl_pf) begin
-        f_q.pf     <= 1'b1;
-        f_q.result <= vaddr6;
+        f_q.pf      <= 1'b1;
+        f_q.result  <= vaddr6;
+        f_q.res_raw <= 1'b0;
       end
     end
   end

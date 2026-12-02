@@ -16,6 +16,7 @@ module isu
   // wake-ups driven by the LSU ([0..LDU-1] L1 spec, [LDU..2*LDU-1] L3, [2*LDU..3*LDU-1] L2b/L2a, [3*LDU..] WBP)
   input  logic [3*LSU_LDU_COUNT+1:0] lsu2iss_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]   lsu2iss_wake_preg [3*LSU_LDU_COUNT+2],
+  input  logic [LSU_LDU_COUNT-1:0]   lsu2iss_l2spec_mask,
   input  logic [LSU_LDU_COUNT-1:0]   lsu2iss_cancel_valid,
   input  logic [PRF_IDX_WIDTH-1:0]   lsu2iss_cancel_preg [LSU_LDU_COUNT],
   // load write-back wake-ups, DIV write-back notice, broadcasts
@@ -64,7 +65,11 @@ module isu
   logic [PRF_IDX_WIDTH-1:0]   fast_cancel_preg [ALU_NUM];
   logic [LSU_LDU_COUNT-1:0]   lsu_l1_wake_valid;
   logic [PRF_IDX_WIDTH-1:0]   lsu_l1_wake_preg [LSU_LDU_COUNT];
-  localparam int FP_RAW_N = FP_REQ_UNITS * 5;
+  logic [LSU_LDU_COUNT-1:0]   lsu_l2_wake_valid;
+  logic [PRF_IDX_WIDTH-1:0]   lsu_l2_wake_preg [LSU_LDU_COUNT];
+  logic [LSU_LDU_COUNT-1:0]   lsu_l1_prev_valid_q;
+  logic [PRF_IDX_WIDTH-1:0]   lsu_l1_prev_preg_q [LSU_LDU_COUNT];
+  localparam int FP_RAW_N = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [ALU_NUM-1:0]         slow_exu_valid;
   logic [$clog2(PRF_NUM)-1:0] slow_exu_preg [ALU_NUM];
   logic [FP_RAW_N-1:0]        fp_raw_valid;
@@ -73,8 +78,19 @@ module isu
   assign flush_br    = dec_bcast_mispred && !rob_bcast_flush;
   assign issue_block = rob_bcast_flush || dec_bcast_mispred;
   assign lsu_l1_wake_valid = lsu2iss_wake_valid[LSU_LDU_COUNT-1:0];
+  assign lsu_l2_wake_valid = lsu2iss_l2spec_mask;
   for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_l1wk
     assign lsu_l1_wake_preg[k] = lsu2iss_wake_preg[k];
+    assign lsu_l2_wake_preg[k] = lsu2iss_wake_preg[2*LSU_LDU_COUNT + k];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n || rob_bcast_flush) begin
+      lsu_l1_prev_valid_q <= '0;
+      for (int k = 0; k < LSU_LDU_COUNT; k++) lsu_l1_prev_preg_q[k] <= '0;
+    end else begin
+      lsu_l1_prev_valid_q <= lsu_l1_wake_valid;
+      for (int k = 0; k < LSU_LDU_COUNT; k++) lsu_l1_prev_preg_q[k] <= lsu_l1_wake_preg[k];
+    end
   end
 
   isu_wake_src u_wake_src (
@@ -96,7 +112,7 @@ module isu
   localparam int LSU_W_N       = 3 * LSU_LDU_COUNT + 2;
   localparam int FP_TAGS       = FPRF_NUM;
   localparam int INT_W         = $clog2(PRF_NUM);
-  localparam int FP_INT_RAW_N  = 5;
+  localparam int FP_INT_RAW_N  = FP_PORT_SLOTS;
   localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_W_N;
   localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_W_N;
 
@@ -146,19 +162,19 @@ module isu
       localparam int R = port_rank(MASK_FPD, p);
       if (p == (ISSUE_WIDTH - 1)) begin : g_fp_last
         localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS;
-        for (genvar s = 0; s < 5; s++) begin : g_s
-          assign slow_int_valid[B + s] = fp_raw_valid[R * 5 + s];
-          assign slow_int_preg[B + s]  = fp_raw_preg[R * 5 + s];
+        for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
+          assign slow_int_valid[B + s] = fp_raw_valid[R * FP_PORT_SLOTS + s];
+          assign slow_int_preg[B + s]  = fp_raw_preg[R * FP_PORT_SLOTS + s];
         end
       end else begin : g_no_int_wb
 `ifndef SYNTHESIS
         always_ff @(posedge clk) begin
           if (rst_n) begin
-            for (int s = 0; s < 5; s++) begin
-              if (fp_raw_valid[R * 5 + s])
-                assert (fp_raw_preg[R * 5 + s] >= PRF_IDX_WIDTH'(FP_TAG_BASE))
+            for (int s = 0; s < FP_PORT_SLOTS; s++) begin
+              if (fp_raw_valid[R * FP_PORT_SLOTS + s])
+                assert (fp_raw_preg[R * FP_PORT_SLOTS + s] >= PRF_IDX_WIDTH'(FP_TAG_BASE))
                   else $error("[isu] non-last FP_RAW slot %0d (port %0d) woke int preg %0d",
-                              R * 5 + s, p, fp_raw_preg[R * 5 + s]);
+                              R * FP_PORT_SLOTS + s, p, fp_raw_preg[R * FP_PORT_SLOTS + s]);
             end
           end
         end
@@ -408,6 +424,8 @@ module isu
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
       .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
       .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
+      .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
+      .lsu_l1_prev_valid(lsu_l1_prev_valid_q), .lsu_l1_prev_preg(lsu_l1_prev_preg_q),
       .slow_exu_valid(slow_exu_v4), .slow_exu_preg(slow_exu_p4),
       .fast_valid(fast_wake_valid), .fast_preg(fast_wake_preg),
       .gate_ok(g_gate_ok), .cls_free(g_cls_free),

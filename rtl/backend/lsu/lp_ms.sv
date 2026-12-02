@@ -16,6 +16,7 @@ module lp_ms
   input  lp_stq_t             sq [SQ],
   input  logic [SQ-1:0]       alive_w,
   input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,
   input  lp_sta_chk_t         sta_chk_q [NST],
   input  lp_dis_ld_t          dis_ld [NDIS],
   input  lp_dis_st_t          dis_st [NDIS],
@@ -35,14 +36,17 @@ module lp_ms
   output lp_dis_st_t          dis_stw [NDIS]
 );
 
-  logic [SQ-1:0]    unk_vec, unk_rot, unk_oh;
+  logic [SQ-1:0]    unk_vec, unk_hi, unk_lo, unk_hi_oh, unk_lo_oh, unk_oh;
+  logic             unk_hi_v, unk_lo_v;
+  logic [SQW-1:0]   unk_idx;
   logic [NDIS-1:0]  ld_ss_v, st_ss_v;
   logic [SSIDW-1:0] ld_ssid [NDIS], st_ssid [NDIS];
 
   // Ref: RealLsu::lsu2exe (SPD release scan & sta_chk qualification) / RealLsu::l2_decide (spec_ok)
   always_comb begin
     for (int j = 0; j < SQ; j++) unk_vec[j] = !sq[j].pa_v && !sq[j].pf && !sq[j].suppress;
-    unk_rot = SQ'(rotr64(64'(unk_vec), head_q));
+    unk_hi = unk_vec & head_ge_q;
+    unk_lo = unk_vec & ~head_ge_q;
     for (int k = 0; k < NST; k++) begin
       logic [SQW-1:0] stq_ix;
       stq_ix     = sta_chk_q[k].stq;
@@ -63,8 +67,12 @@ module lp_ms
       dis_stw[i].ssid = st_ssid[i];
     end
   end
-  ttg_first_set #(.N(SQ)) u_unk (.req(unk_rot), .onehot(unk_oh), .any(unk_any));
-  ttg_onehot_to_idx #(.N(SQ)) u_unkx (.onehot(unk_oh), .idx(unk_rank));
+  ttg_first_set #(.N(SQ)) u_unk_hi (.req(unk_hi), .onehot(unk_hi_oh), .any(unk_hi_v));
+  ttg_first_set #(.N(SQ)) u_unk_lo (.req(unk_lo), .onehot(unk_lo_oh), .any(unk_lo_v));
+  assign unk_any = unk_hi_v || unk_lo_v;
+  assign unk_oh  = unk_hi_v ? unk_hi_oh : unk_lo_oh;
+  ttg_onehot_to_idx #(.N(SQ)) u_unkx (.onehot(unk_oh), .idx(unk_idx));
+  assign unk_rank = unk_idx - head_q;
 
   lp_mdp u_mdp (
     .clk(clk), .rst_n(rst_n), .dis_ld(dis_ld), .dis_st(dis_st),

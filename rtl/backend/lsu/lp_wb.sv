@@ -183,7 +183,13 @@ module lp_wb
   logic [XLEN_BITS-1:0] ld_res [NLD];
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      ld_res[p] = (wbd_v[p] && wbd_hasdata[p]) ? wbd_data[p] : ldq_res[ld_i[p]];
+      logic [XLEN_BITS-1:0] ld_raw;
+      ld_raw    = ldq_res[ld_i[p]];
+      ld_res[p] = (wbd_v[p] && wbd_hasdata[p])
+                  ? wbd_data[p]
+                  : (ldq_q[ld_i[p]].res_raw
+                     ? extract_data(ld_raw, ldq_q[ld_i[p]].rwait[OW-1:0], ldq_q[ld_i[p]].func3)
+                     : ld_raw);
     end
   end
 

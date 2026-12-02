@@ -32,11 +32,10 @@ module lp_unc
   input  logic [31:0]         st_addr,
   input  logic [XLEN_BITS-1:0]         st_wdata,
   input  logic [2:0]          st_func3,
-  input  logic [SQW-1:0]      st_idx,
-  output logic                valid_pre_st       // value seen by the MMIO store issue
+  input  logic [SQW-1:0]      st_idx
 );
 
-  logic        v2, is_load2, v_flush, v_kill;
+  logic        v2, is_load2, v_flush, v_kill, valid_pre_st;
   logic [31:0] addr2;
   logic [2:0]  func32;
   logic [SQW-1:0] idx2;
