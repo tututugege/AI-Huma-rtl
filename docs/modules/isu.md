@@ -3,11 +3,15 @@ module: isu
 area: backend
 rtl: rtl/backend/isu
 model: trace-model back-end/Isu.cpp、back-end/include/Isu.h、back-end/include/IssueQueue.h（调度单元 `back.isu`，类 `Isu`，阶段 `comb_issue`）
-status: 整核周期与模型逐个相等（`EXP-081 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`isu` 关键路径 **`1.01 → 0.88 ns`**（WNS **`−0.57 → −0.43 ns`**，~**1.14–1.15 GHz / +16.1% Fmax**），总面积 **`175.43k µm²`**（4 路 9b `match_cancel` CAM 与 `flush_br` 64b `u_br_cnt` 双双消除）；另保留历史 TSMC 28nm DC（`−0.23 ns` / `1.37 GHz` / `598.4k µm²`）与 Yosys 61 层记录
+status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-081` `1.01 → 0.88 ns`（WNS `−0.57 → −0.43 ns`，~1.14–1.15 GHz，面积 `175.43k µm²`）；`EXP-082 Wave 3`（香山昆明湖并行 `select`/`cancel` + 轻量 9b `u_read_fw` fast-wake mux）DC 终值跑批中（迭代中 WNS 已压至 `−0.42 ns`，后续补齐终值）
 ---
 
 # isu 设计文档
+
+> **2026-12-03 `EXP-082 Wave 3`（香山昆明湖并行 `select`/`cancel` + 轻量 9b `u_read_fw`）**：
+> - `isu_iq_store.sv` 将 `slot_ready[i]` 改为纯 FF（`valid_q && !rr_active && !wait1_q && !wait2_raw && !wait3_raw`），不再在 `u_select` 前串联 `cancel`；改为与 `u_select` 并行导出 `slot_cn[i]`；
+> - `isu_iq.sv` 在 `u_select` 后由 `port_cn = |(sel_onehot[p] & slot_cn)` 门控 `cand_valid[p] = sel_valid[p] && !issue_block && !port_cn`（对齐模型 `IssueQueue::comb_issue()`）；并新增预译码 1-bit `slot_fw_ok_q` 与轻量 `32:1 × 9b` 专用 `u_read_fw`（`grant_fw_ok` / `grant_fw_preg`），将快速唤醒从 138-bit `u_read` 主载荷多路器彻底解耦（`isu_wake_src.sv` / `isu.sv` 同步接入）。
 
 > **2026-11-28 `rtl/iss-rr`（Wall #2 + Wall #5，合入 EXP-072 主线）**：
 > - 适配 **ISS → RR → EX/LSU** 两拍及 L1 推测唤醒（`lf=7`）：`isu_iq_store` 新增每槽 `spec_t1_q` / `spec_rr_q`（1 拍 RR 停泊与取消恢复）、4 路 LSU L1 推测取消与基于既有 `byp*_q` + 2-bit `mul_byp*_q` 的 1 级 ALU 孙代 `fast_cancel_raw` 取消；`isu_wake_src` 新增 `fast_spec_q[ALU_NUM]` 并导出 `fast_cancel_valid/preg`；`isu_wake_mul` / `isu_wake_iter` / `isu_wb_gate` / `isu_fp_gate` 与 `isu.sv` 中的 `div_busy_eff` / `fdiv_cnt_eff`（及提前 2 拍 `exe2iss_div_wb_in2`）均支持基于 `spec_mask` 与 `lsu2iss_cancel_valid` 的取消/预留回滚；`isu_iq` 并行输出预译码独热 `grant_wb_cls1h` 直驱静态 `genvar` `isu_wb_gate`（取代 `wb_class` 重译码）；`lsu2iss_wake` 扩至 14 路（`3*LSU_LDU_COUNT + 2`）；

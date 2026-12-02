@@ -93,12 +93,18 @@ module isu
     end
   end
 
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: only ALU-capable ports of grant_fw_* are read
+  logic [ISSUE_WIDTH-1:0]       grant_fw_ok_all;
+  logic [$clog2(PRF_NUM)-1:0]   grant_fw_preg_all [ISSUE_WIDTH];
+  /* verilator lint_on UNUSEDSIGNAL */
+
   isu_wake_src u_wake_src (
     .clk(clk), .rst_n(rst_n),
     .prf_wake_valid(prf_awake_wake_valid), .prf_wake_preg(prf_awake_wake_preg),
     .exe_div_wake_valid(exe2iss_div_wake_valid), .exe_div_wake_preg(exe2iss_div_wake_preg),
     .cn_port_mask(lsu2iss_cancel_valid),
     .cand_valid(cand_valid_all), .grant_valid(grant_valid), .grant_uop(grant_uop),
+    .grant_fw_ok(grant_fw_ok_all), .grant_fw_preg(grant_fw_preg_all),
     .grant_spec_mask(grant_spec_mask_all),
     .flush_all(rob_bcast_flush), .flush_br(flush_br),
     .flush_rob_idx(dec_bcast_redirect_rob_idx), .flush_rob_flag(dec_bcast_redirect_rob_flag),
@@ -354,7 +360,8 @@ module isu
     logic [ALU_NUM-1:0]       g_byp1 [NP];
     logic [ALU_NUM-1:0]       g_byp2 [NP];
     logic [LSU_LDU_COUNT-1:0] g_spec_mask [NP];
-    logic [NP-1:0]            g_fpw, g_fp_f1;
+    logic [NP-1:0]            g_fpw, g_fp_f1, g_fw_ok;
+    logic [INT_W-1:0]         g_fw_preg [NP];
     logic [WB_NCLS-1:0]       g_fp_cls1h [NP], g_wb_cls1h [NP];
 
     for (genvar w = 0; w < EW; w++) begin : g_enq
@@ -409,6 +416,8 @@ module isu
       assign grant_fp_f1_all[PP]    = g_fp_f1[p];
       assign grant_fp_cls1h_all[PP] = g_fp_cls1h[p];
       assign grant_wb_cls1h_all[PP] = g_wb_cls1h[p];
+      assign grant_fw_ok_all[PP]    = g_fw_ok[p];
+      assign grant_fw_preg_all[PP]  = g_fw_preg[p];
     end
 
     assign iss2dis_ready_num[q] = iq_ready_num;
@@ -437,7 +446,8 @@ module isu
       .fast_cancel_valid_chk(fast_cancel_valid), .fast_cancel_preg_chk(fast_cancel_preg),
       .ready_num(iq_ready_num), .cand_valid(g_cand), .grant_valid(g_valid),
       .grant_uop(g_uop), .grant_src1_byp(g_byp1), .grant_src2_byp(g_byp2), .grant_spec_mask(g_spec_mask),
-      .grant_fpw(g_fpw), .grant_fp_cls1h(g_fp_cls1h), .grant_wb_cls1h(g_wb_cls1h), .grant_fp_f1(g_fp_f1));
+      .grant_fpw(g_fpw), .grant_fp_cls1h(g_fp_cls1h), .grant_wb_cls1h(g_wb_cls1h), .grant_fp_f1(g_fp_f1),
+      .grant_fw_ok(g_fw_ok), .grant_fw_preg(g_fw_preg));
   end
 
   assign iss2prf_valid          = grant_valid;

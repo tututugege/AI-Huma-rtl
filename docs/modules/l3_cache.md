@@ -3,8 +3,8 @@ module: l3_cache
 area: memsys
 rtl: rtl/memsys/l3_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L3.cpp、include/AXI_L3.h（类 `AXI_L3`）
-status: Phase 3 已验证（lint 0/0，fm_gate 77/77 0 周期差 0 SVA，soc_gate 11/11，rv64gc Linux 26/26 窗 104M 拍 PT/UP 逐拍全等、0 FM 错误）
-depth: Tier 1 28nm 真 1RW 17.583 mm²/slice / WNS −2.97 ns（l3_slice 4 MiB 单片 1,056 颗真 1RW 宏：32 Tag + 1024 Data 512×72，Macro 16.033 mm²，Logic+FF 1.549 mm²，33,972 FFs；l3_stream_pf 0.064 mm² / WNS −2.03 ns；2026-12-01 eda-07/10，clk=0.50ns，PT_LINK_STATUS=1）
+status: Phase 3 已验证（`EXP-082 main`，lint 0/0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 全通，rv64gc Linux 26/26 窗 PT/UP 逐拍全等、0 FM 错误）
+depth: SMIC 12nm 真实 DC（`real` 33 宏，`dc-ultra-fast`, `0.50ns`）：`l3_slice` 总面积 `3,405.7k µm²`（`dreq_q` 彻底消除 `s3_q→32-macro Data SRAM` 瓶颈；宏 2-cycle MCP `1.31/2 = 0.655 ns / 1.53 GHz`；暴露次级单周期控制链 S0 credit `s2_q.mshr_slot→avail_rout→u_tag_ram/ADR` `1.11 ns`）
 ---
 
 # l3_cache 设计文档
@@ -37,10 +37,11 @@ depth: Tier 1 28nm 真 1RW 17.583 mm²/slice / WNS −2.97 ns（l3_slice 4 MiB �
 - **Tag/Meta 1RW `tag_wr_q` + 2 拍多周期读（`tag_lat = 3`，零额外延迟）**：
   - S0 发起 `tag_re` 时置 `tag_rd_hold_q = 1`，次拍 `u_tag_sram` 保持 `en = 0`（阻塞 S0 与 `tag_wr_q` 下刷 1 拍），令 32 颗 `512×72` 宏输出与 8:1 内部 bank mux 享有 **2 个完整周期** 稳定；`s1_q → s2_q` 不采样 `tag_rdata`，在 `s2_q → s3_q` 边沿捕获并合入 `tag_wr_q` 同组前递。
   - S3 写 Tag/Meta 打入 1 项 `tag_wr_q`，在 `tag_wr_v_q && !tag_rd_hold_q` 时由纯 FF 写入 `u_tag_sram`。仿真 SVA 断言 `!(tag_re && tag_we)` 与 `prev_tag_re_q |-> !(tag_re || tag_we)`。
-- **Data 1RW 2 拍多周期读（`ret_lat = 15`，零额外延迟）与三拍脏驱逐**：
-  - 读命中：S3 发起 1 路 `data_re` 并置 `data_rd_hold_q = 1`；次拍 `u_data_sram` 全路 `en = 0` 保持输出稳定（`dp_q[0] → dp_q[1]`），在 `dp_q[1] → dp_q[2]` 锁存 512b（16:1 路选通 + 8:1 宏 bank 选通共享 2 周期），再经 `dp_q[2..14]` 入 `r_out_q`。
-  - 脏受害者替换：S3 分配 `L3_VQ_WAIT_DATA` 状态 VQD 槽并置 `ev_st_q = EV_WAIT_RD`；次拍 `u_data_sram` 空闲；第 3 拍（`EV_DO_WR`）锁存 512b 受害者行进 VQD 置 `L3_VQ_WAIT_AW`，同拍 `data_we[vic]` 写入新行。
-  - 纯 FF 停顿：`s3_stalled = (s3_q.kind != L3_OP_NONE) && (data_rd_hold_q || (ev_st_q != EV_IDLE) || (tag_wr_v_q && tag_rd_hold_q))`。仿真 SVA 断言 `!(data_re && data_we)` 与 `prev_data_re_q |-> !(data_re || data_we)`。
+- **Data 1RW 1 拍请求寄存 `dreq_q` + 2 拍多周期读（`EXP-082 Wave 3`，`ret_lat = 15`，零额外读延迟）与非停顿脏驱逐捕获**：
+  - `l3_slice` 在 S3 与 16 路 `g_data_way[*].u_data_ram`（32 颗实宏）之间插入 1 拍纯 FF 请求寄存器（`dreq_re_q` / `dreq_we_q` / `dreq_way_q` / `dreq_addr_q` / `dreq_wdata_q` / `dreq_wmask_q`），彻底切断 `s3_q → 32-macro Data SRAM ADR/EN/WE/D/WEM` 组合扇出。
+  - 读命中：从既有 15 级 `dp_q[2..14]` 吸收 1 拍为 `dp0_q → dp1_q → dp2_q → dp_q[3..14]`（**0 额外读延迟，仍为 15 拍**），保持 2 拍多周期读 SVA（`prev_dreq_re_q |-> !(dreq_re_q || dreq_we_q)`）。
+  - 脏受害者替换：仍为 2 拍 S3 停顿（`EV_WAIT_RD → EV_DO_WR`），新增非停顿 `ev_cap_v_q` / `ev_cap_way_q` / `ev_cap_vqd_slot_q` 晚 1 拍锁存受害者 512b 数据进 VQD 并置 `L3_VQ_WAIT_AW`（对齐 `AXI_L3.cpp`）。
+  - 纯 FF 停顿：`s3_stalled = (s3_q.kind != L3_OP_NONE) && (data_rd_hold_q || (ev_st_q != EV_IDLE) || (tag_wr_v_q && tag_rd_hold_q))`。仿真 SVA 断言 `!(dreq_re_q && dreq_we_q)` 与 `prev_dreq_re_q |-> !(dreq_re_q || dreq_we_q)`。
 - **S0 寄存态并行仲裁、`l3_stream_pf` 并行化与跨模块解耦**：
   - `l3_slice`：S0 仅读寄存态（含 `evict_set_haz_q` 查 `s1_q/s2_q/s3_q`），4 路候选（Refill > Wr > Rd > PF）并行评估 + 扁平 4:1 选通；`BYPASS_RD` `L3_MS_WAIT_REFILL` 走 S0→S1→S2→S3（`tag_re = 0`）；`r_out_q` 改为 16 项环形缓冲 + 并行 waiter 写入；导出寄存队列计数与寄存态下游 AR/AW 请求至 `l3_cache`。
   - `l3_stream_pf`：训练输入打 1 拍寄存（`trn_*_q`），Step A（`pop_candidate`）与 Step B（`train`）并行只读 `ent_q`（消除 `ent_p` 串联）；每项预存 `next_line_q`/`ahead_q`/`next_ok_q` 消除 Step A 32×28b 减法器，Step B 采用共享 `hi ± 1` + 6-bit 低位减法替代 32×28b 减法器，双 `ttg_first_set(32)` 替代 `<< emit_rr_q` 移位器。

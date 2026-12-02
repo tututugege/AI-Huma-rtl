@@ -64,13 +64,15 @@ module isu_iq
   // pre-decoded one-hot FP completion class (parallel with u_read)
   output logic [WB_NCLS-1:0]       grant_fp_cls1h [NP],
   output logic [WB_NCLS-1:0]       grant_wb_cls1h [NP], // pre-decoded one-hot WB gate completion class (MUL + FP)
-  output logic [NP-1:0]            grant_fp_f1      // pre-evaluated free1 for the picked slot
+  output logic [NP-1:0]            grant_fp_f1,     // pre-evaluated free1 for the picked slot
+  output logic [NP-1:0]            grant_fw_ok,     // pre-decoded single-cycle fast-wake enable (parallel 9b mux)
+  output logic [INT_W-1:0]         grant_fw_preg [NP] // dedicated INT dest_preg for fast wakeup
 );
 
   localparam int UW = $bits(isu_uop_t);
   localparam int CW = $clog2(SIZE + 1);
 
-  logic [SIZE-1:0] slot_valid, slot_rr_ret, slot_surv_br, slot_ready;
+  logic [SIZE-1:0] slot_valid, slot_rr_ret, slot_surv_br, slot_ready, slot_cn;
   isu_uop_t        slot_uop  [SIZE];
   logic [ALU_NUM-1:0] slot_byp1 [SIZE];
   logic [ALU_NUM-1:0] slot_byp2 [SIZE];
@@ -244,12 +246,40 @@ module isu_iq
   isu_iq_select #(.SIZE(SIZE), .NP(NP), .QID(QID), .AGE_EN(AGE_EN)) u_select (
     .ready(slot_ready), .older(older), .port_ok(port_ok), .sel_onehot(sel_onehot), .sel_valid(sel_valid));
 
+  // Pre-decode per-slot single-cycle ALU fast-wake enable at enqueue (dedicated 9b mux, decoupled from 138b u_read)
+  localparam bit HAS_FAST_Q = ((QCAP & MASK_ALU) != '0);
+  logic [SIZE-1:0] slot_fw_ok;
+  if (HAS_FAST_Q) begin : g_fwok
+    logic [DW-1:0]   enq_fw_ok;
+    logic [SIZE-1:0] slot_fw_ok_q;
+    for (genvar w = 0; w < DW; w++) begin : g_ew
+      logic del_op;
+      assign del_op = ((MUL_DELAYED != 0) && (enq_uop[w].op == op_t'(dis_pkg::UOP_MUL))) ||
+                      ((DIV_MAX_LATENCY > 1) && (enq_uop[w].op == op_t'(dis_pkg::UOP_DIV))) ||
+                      (enq_uop[w].op == op_t'(dis_pkg::UOP_I2F));
+      assign enq_fw_ok[w] = enq_uop[w].dest_en && !del_op;
+    end
+    for (genvar i = 0; i < SIZE; i++) begin : g_si
+      logic nxt_fw;
+      always_comb begin
+        nxt_fw = slot_fw_ok_q[i];
+        for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_fw = enq_fw_ok[w];
+      end
+      always_ff @(posedge clk) slot_fw_ok_q[i] <= nxt_fw;
+    end
+    assign slot_fw_ok = slot_fw_ok_q;
+  end else begin : g_nofwok
+    assign slot_fw_ok = '0;
+  end
+
   localparam int BYPW = 2 * ALU_NUM + LSU_LDU_COUNT;
   localparam int FPCW = 2 + WB_NCLS;
+  localparam int FWW  = 1 + INT_W;
   logic [UW-1:0]   slot_bits [SIZE];
   logic [BYPW-1:0] slot_byp_bits [SIZE];
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only when HAS_FPD_Q == 1
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only when HAS_FPD_Q / HAS_FAST_Q == 1
   logic [FPCW-1:0] slot_fpc_bits [SIZE];
+  logic [FWW-1:0]  slot_fw_bits [SIZE];
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < SIZE; i++) begin : g_bits
     logic sf1;
@@ -257,6 +287,7 @@ module isu_iq
     assign slot_bits[i]     = slot_uop[i];
     assign slot_byp_bits[i] = {slot_spec_t1[i], slot_byp2[i], slot_byp1[i]};
     assign slot_fpc_bits[i] = {sf1, slot_fpw[i], slot_fp_cls[i]};
+    assign slot_fw_bits[i]  = {slot_fw_ok[i], slot_uop[i].dest_preg[INT_W-1:0]};
   end
 
   logic [SIZE-1:0] granted_by_port [NP];
@@ -265,8 +296,18 @@ module isu_iq
     logic [UW-1:0]   sel_bits;
     logic [BYPW-1:0] sel_byp;
     isu_uop_t        sel_uop;
+    logic            port_cn;
     ttg_onehot_mux #(.N(SIZE), .W(UW))   u_read     (.sel(sel_onehot[p]), .data(slot_bits),     .out(sel_bits));
     ttg_onehot_mux #(.N(SIZE), .W(BYPW)) u_read_byp (.sel(sel_onehot[p]), .data(slot_byp_bits), .out(sel_byp));
+    if (HAS_FAST_Q) begin : g_rdfw
+      logic [FWW-1:0] sel_fw;
+      ttg_onehot_mux #(.N(SIZE), .W(FWW)) u_read_fw (.sel(sel_onehot[p]), .data(slot_fw_bits), .out(sel_fw));
+      assign grant_fw_ok[p]   = sel_fw[INT_W];
+      assign grant_fw_preg[p] = sel_fw[INT_W-1:0];
+    end else begin : g_nordfw
+      assign grant_fw_ok[p]   = 1'b0;
+      assign grant_fw_preg[p] = '0;
+    end
     if (HAS_FPD_Q) begin : g_rdfp
       logic [FPCW-1:0] sel_fpc;
       ttg_onehot_mux #(.N(SIZE), .W(FPCW)) u_read_fpc (.sel(sel_onehot[p]), .data(slot_fpc_bits), .out(sel_fpc));
@@ -301,8 +342,9 @@ module isu_iq
     assign grant_src1_byp[p]  = sel_byp[ALU_NUM-1:0];
     assign grant_src2_byp[p]  = sel_byp[2*ALU_NUM-1:ALU_NUM];
     assign grant_spec_mask[p] = sel_byp[BYPW-1:2*ALU_NUM];
-    assign cand_valid[p]     = sel_valid[p] && !issue_block;
-    assign grant_valid[p]    = cand_valid[p] && gate_ok[p];
+    assign port_cn            = HAS_CANCEL ? (|(sel_onehot[p] & slot_cn)) : 1'b0;
+    assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn;
+    assign grant_valid[p]     = cand_valid[p] && gate_ok[p];
     assign granted_by_port[p] = sel_onehot[p] & {SIZE{grant_valid[p]}};
   end
 
@@ -476,6 +518,7 @@ module isu_iq
     .issue_clear(granted_slot), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
     .slot_valid(slot_valid), .slot_rr_ret(slot_rr_ret), .slot_surv_br(slot_surv_br), .slot_ready(slot_ready),
+    .slot_cn(slot_cn),
         .slot_uop(slot_uop),
     .slot_byp1(slot_byp1), .slot_byp2(slot_byp2), .slot_spec_t1(slot_spec_t1));
 
