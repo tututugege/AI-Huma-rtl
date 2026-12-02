@@ -73,10 +73,17 @@ package l3_pkg;
   } l3_mshr_st_e;
 
   typedef enum logic [1:0] {
-    L3_VQ_FREE    = 2'd0,
-    L3_VQ_WAIT_AW = 2'd1,
-    L3_VQ_WAIT_B  = 2'd2
+    L3_VQ_FREE      = 2'd0,
+    L3_VQ_WAIT_AW   = 2'd1,
+    L3_VQ_WAIT_B    = 2'd2,
+    L3_VQ_WAIT_DATA = 2'd3
   } l3_vqd_st_e;
+
+  typedef enum logic [1:0] {
+    L3_EV_IDLE    = 2'd0,
+    L3_EV_WAIT_RD = 2'd1,
+    L3_EV_DO_WR   = 2'd2
+  } l3_ev_st_e;
 
   typedef struct packed {
     logic [31:0] addr;

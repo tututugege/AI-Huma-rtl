@@ -6,8 +6,7 @@
 // - Write-first: a same-cycle R/W to the same address forwards the newly written segments to rdata (every
 //   instance needs this; the read-first variant was removed on 2026-11-28).
 // - Default (Verilator sim / Yosys SYNTH_MEM=1): clean 1D array inferred as $mem_v2.
-// - `ifdef SYNTH_TSMC28_SRAM: real TSMC 28nm HS LVT SRAM macro mapping
-//   (small <=1024b arrays -> FFs; larger -> ttg_sram_1rw real macros).
+// - `ifdef SYNTH_SMIC12_SRAM: real SMIC 12nm SFe 2-port 1R1W RF macro (2p11sacul128s, LVT periphery).
 module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   parameter int    DEPTH       = 256,
   parameter int    WIDTH       = 64,
@@ -32,7 +31,6 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   /* verilator lint_off UNUSEDPARAM */
   localparam int SEG_W = WIDTH / MASK_W;
   /* verilator lint_on UNUSEDPARAM */
-
 
   // ---- reset sweep: INIT_VAL -> mem[sw_q] via the write port every reset cycle; sw_q wraps, no reset ----
   localparam int AW = $clog2(DEPTH);
@@ -61,10 +59,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
     always_ff @(posedge clk) sw_q <= '0;
   end
 
-`ifdef SYNTH_TSMC28_SRAM
-  // Real TSMC 28nm HS LVT SRAM macro mapping (ZERO blackbox: real CLK->Q, setup, and macro area).
-  // Note: the eda cluster provides prebuilt TSMC28 1RW .lib/.db macros (TEM5N28HPCPLVTA*) without an MC2 license
-  // for the 2PRF compiler tarball; functional simulation never defines SYNTH_TSMC28_SRAM.
+`ifdef SYNTH_SMIC12_SRAM
+  // Real SMIC 12nm SFe 2-port 1R1W RF macro mapping (2p11sacul128s, LVT periphery, ZERO blackbox).
   if ((DEPTH * WIDTH) <= 1024) begin : g_small_ff
     logic [WIDTH-1:0] mem_q [DEPTH];
     logic [WIDTH-1:0] rdata_q;
@@ -86,18 +82,61 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
       end
     end
     assign rdata = rdata_q;
-  end else begin : g_macro
-    localparam int EFF_DEPTH = (DEPTH < 64) ? 64 : DEPTH;
-    localparam int EFF_AW    = $clog2(EFF_DEPTH);
-    logic [EFF_AW-1:0] raddr_p, waddr_p, m_addr;
-    logic [WIDTH-1:0]  m_rdata;
+  end else if (DEPTH <= 64) begin : g_2prf_64x64_wm
+    localparam int NT = (WIDTH + 63) / 64;
+    logic [WIDTH-1:0] bit_wmask, m_rdata;
+    logic [5:0]       ra_p, wa_p;
     always_comb begin
-      raddr_p = '0;
-      waddr_p = '0;
-      raddr_p[$clog2(DEPTH)-1:0] = raddr_i;
-      waddr_p[$clog2(DEPTH)-1:0] = waddr_i;
-      m_addr = we_i ? waddr_p : raddr_p;
+      for (int m = 0; m < MASK_W; m++) begin
+        bit_wmask[m * SEG_W +: SEG_W] = {SEG_W{wmask_i[m]}};
+      end
+      ra_p = '0;
+      wa_p = '0;
+      ra_p[AW-1:0] = raddr_i;
+      wa_p[AW-1:0] = waddr_i;
     end
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 64;
+      localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
+      logic [63:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_2prf_64x64_wm u_macro (
+        .CLK(clk), .MEA(we_i), .WEA(we_i), .ADRA(wa_p), .DA(d_p), .WEMA(wem_p),
+        .MEB(re_i), .ADRB(ra_p), .QB(q_p),
+        .RME(1'b0), .RM(4'd0), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
+        .TEST1(1'b0), .TESTRWM(1'b0)
+      );
+      assign m_rdata[LO +: SW] = q_p[SW-1:0];
+    end
+    logic              same_q;
+    logic [MASK_W-1:0] wmask_q;
+    logic [WIDTH-1:0]  wdata_q;
+    always_ff @(posedge clk) begin
+      same_q <= re_i && we_i && (raddr_i == waddr_i);
+      if (re_i && we_i && (raddr_i == waddr_i)) begin
+        wmask_q <= wmask_i;
+        wdata_q <= wdata_i;
+      end
+    end
+    always_comb begin
+      rdata = m_rdata;
+      if (same_q) begin
+        for (int m = 0; m < MASK_W; m++) begin
+          if (wmask_q[m]) rdata[m * SEG_W +: SEG_W] = wdata_q[m * SEG_W +: SEG_W];
+        end
+      end
+    end
+  end else begin : g_macro
+    localparam int EFF_DEPTH = DEPTH;
+    localparam int EFF_AW    = $clog2(EFF_DEPTH);
+    logic [EFF_AW-1:0] m_addr;
+    logic [WIDTH-1:0]  m_rdata;
+    assign m_addr = we_i ? waddr_i : raddr_i;
     ttg_sram_1rw #(
       .DEPTH   (EFF_DEPTH),
       .WIDTH   (WIDTH),

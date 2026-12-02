@@ -2,10 +2,13 @@
 `default_nettype none
 
 // Completion reports to the Rob (packed xc_rob_wb_t per ROB_WB channel).
+// The 7 LSU channels (LD + STA) are registered 1 cycle here to cut u_lsu/lp_wb -> rob_core/trap_val_q.
 module exu_ctrl_wb_rob
   import ttg_cfg_pkg::*;
   import exu_ctrl_pkg::*;
 (
+  input  logic                     clk,
+  input  logic                     rst_n,
   input  logic                     flush,
   input  logic                     mispred,
   input  logic [ROB_IDX_WIDTH-1:0] kill_rob_idx,
@@ -29,19 +32,61 @@ module exu_ctrl_wb_rob
                               : (IQ_FP_PORT_BASE  + (c - ROB_WB_FP_BASE));
     if (IS_LD || IS_STA) begin : g_lsu
       localparam int I = IS_LD ? (c - ROB_WB_LD_BASE) : (c - ROB_WB_STA_BASE);
-      logic dropped;
-      assign dropped = flush || xc_killed(mispred, IS_LD ? ld_wb[I].rob_idx : sta_wb[I].rob_idx,
-                                          IS_LD ? ld_wb[I].rob_flag : sta_wb[I].rob_flag, kill_rob_idx, kill_rob_flag);
+      logic                     in_v, in_dropped, out_dropped;
+      logic [ROB_IDX_WIDTH-1:0] in_rob_idx, rob_idx_q;
+      logic                     in_rob_flag, rob_flag_q;
+      logic [XLEN_BITS-1:0]     in_result, result_q;
+      logic                     in_pf_load, pf_load_q;
+      logic                     in_pf_store, pf_store_q;
+      logic                     in_rob_defer, rob_defer_q;
+      logic                     in_flush_pipe, flush_pipe_q;
+      logic                     v_q;
+
+      assign in_rob_idx    = IS_LD ? ld_wb[I].rob_idx          : sta_wb[I].rob_idx;
+      assign in_rob_flag   = IS_LD ? ld_wb[I].rob_flag         : sta_wb[I].rob_flag;
+      assign in_result     = IS_LD ? ld_wb[I].result           : sta_wb[I].result;
+      assign in_pf_load    = IS_LD && ld_wb[I].page_fault_load;
+      assign in_pf_store   = IS_LD ? ld_wb[I].page_fault_store : sta_wb[I].page_fault_store;
+      assign in_rob_defer  = IS_LD && ld_wb[I].rob_defer;
+      assign in_flush_pipe = IS_LD && ld_wb[I].flush_pipe;
+      assign in_dropped    = flush || xc_killed(mispred, in_rob_idx, in_rob_flag, kill_rob_idx, kill_rob_flag);
+      assign in_v          = (IS_LD ? ld_wb[I].valid : sta_wb[I].valid) && !in_dropped;
+
+      always_ff @(posedge clk) begin
+        if (!rst_n) begin
+          v_q          <= 1'b0;
+          rob_idx_q    <= '0;
+          rob_flag_q   <= 1'b0;
+          result_q     <= '0;
+          pf_load_q    <= 1'b0;
+          pf_store_q   <= 1'b0;
+          rob_defer_q  <= 1'b0;
+          flush_pipe_q <= 1'b0;
+        end else begin
+          v_q <= in_v;
+          if (in_v) begin
+            rob_idx_q    <= in_rob_idx;
+            rob_flag_q   <= in_rob_flag;
+            result_q     <= in_result;
+            pf_load_q    <= in_pf_load;
+            pf_store_q   <= in_pf_store;
+            rob_defer_q  <= in_rob_defer;
+            flush_pipe_q <= in_flush_pipe;
+          end
+        end
+      end
+
+      assign out_dropped = flush || xc_killed(mispred, rob_idx_q, rob_flag_q, kill_rob_idx, kill_rob_flag);
       assign wb[c] = '{
-        valid:            (IS_LD ? ld_wb[I].valid : sta_wb[I].valid) && !dropped,
-        rob_idx:          IS_LD ? ld_wb[I].rob_idx : sta_wb[I].rob_idx,
+        valid:            v_q && !out_dropped,
+        rob_idx:          rob_idx_q,
         op:               IS_LD ? dis_pkg::UOP_LOAD : dis_pkg::UOP_STA,
-        result:           IS_LD ? ld_wb[I].result : sta_wb[I].result,
+        result:           result_q,
         br_taken:         1'b0,
-        page_fault_load:  IS_LD && ld_wb[I].page_fault_load,
-        page_fault_store: IS_LD ? ld_wb[I].page_fault_store : sta_wb[I].page_fault_store,
-        rob_defer:        IS_LD && ld_wb[I].rob_defer,
-        flush_pipe:       IS_LD && ld_wb[I].flush_pipe,
+        page_fault_load:  pf_load_q,
+        page_fault_store: pf_store_q,
+        rob_defer:        rob_defer_q,
+        flush_pipe:       flush_pipe_q,
         fflags:           '0,
         illegal:          1'b0
       };

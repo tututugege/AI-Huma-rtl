@@ -45,7 +45,10 @@ module prf
   logic [PRF_IDX_WIDTH-1:0]  exe_dest_preg [WL];
   logic [XLEN_BITS-1:0]      exe_result    [WL];
   logic [ROB_IDX_WIDTH-1:0]  exe_rob_idx   [WL];
-  logic [WL-1:0]             wb_wen_q, wb_is_load_q;
+  logic [WL-1:0]             wb_wen_q;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: only [WB_LD_BASE +: LSU_LOAD_WB_WIDTH] can be loads
+  logic [WL-1:0]             wb_is_load_q;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [PRF_IDX_WIDTH-1:0]  wb_dest_preg_q [WL];
   logic [XLEN_BITS-1:0]      wb_result_q    [WL];
   logic [ROB_IDX_WIDTH-1:0]  wb_rob_idx_q   [WL];
@@ -381,19 +384,41 @@ module prf
     end
   end
 
-  // ---- load wake-up ----
-  prf_awake #(.LANES(WL), .WAKE_NUM(LSU_LOAD_WB_WIDTH)) u_awake (
-    .wb_wen         (wb_wen_q),
-    .wb_is_load     (wb_is_load_q),
-    .wb_dest_preg   (wb_dest_preg_q),
-    .wb_rob_idx     (wb_rob_idx_q),
-    .wb_rob_flag    (wb_rob_flag_q),
+  // ---- load wake-up (fixed LSU_LOAD_WB_WIDTH load lanes at WB_LD_BASE) ----
+  logic [LSU_LOAD_WB_WIDTH-1:0] ld_wb_wen, ld_wb_is_load, ld_wb_rob_flag;
+  logic [PRF_IDX_WIDTH-1:0]     ld_wb_dest_preg [LSU_LOAD_WB_WIDTH];
+  logic [ROB_IDX_WIDTH-1:0]     ld_wb_rob_idx   [LSU_LOAD_WB_WIDTH];
+  for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_ld_awake
+    assign ld_wb_wen[k]       = wb_wen_q[WB_LD_BASE + k];
+    assign ld_wb_is_load[k]   = wb_is_load_q[WB_LD_BASE + k];
+    assign ld_wb_dest_preg[k] = wb_dest_preg_q[WB_LD_BASE + k];
+    assign ld_wb_rob_idx[k]   = wb_rob_idx_q[WB_LD_BASE + k];
+    assign ld_wb_rob_flag[k]  = wb_rob_flag_q[WB_LD_BASE + k];
+  end
+  prf_awake #(.WAKE_NUM(LSU_LOAD_WB_WIDTH)) u_awake (
+    .wb_wen         (ld_wb_wen),
+    .wb_is_load     (ld_wb_is_load),
+    .wb_dest_preg   (ld_wb_dest_preg),
+    .wb_rob_idx     (ld_wb_rob_idx),
+    .wb_rob_flag    (ld_wb_rob_flag),
     .bcast_mispred  (dec_bcast_mispred),
     .bcast_rob_idx  (dec_bcast_redirect_rob_idx),
     .bcast_rob_flag (dec_bcast_redirect_rob_flag),
     .wake_valid     (prf_awake_wake_valid),
     .wake_preg      (prf_awake_wake_preg)
   );
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int l = 0; l < WL; l++) begin
+        if ((l < WB_LD_BASE) || (l >= WB_LD_BASE + LSU_LOAD_WB_WIDTH)) begin
+          assert (!(wb_wen_q[l] && wb_is_load_q[l]))
+            else $error("[prf] non-LD lane %0d asserted wb_is_load_q", l);
+        end
+      end
+    end
+  end
+`endif
 
 endmodule
 

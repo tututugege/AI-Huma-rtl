@@ -106,16 +106,17 @@ module fp_pipe_unit
       illegal = done_uop.illegal;
     end
   end else begin : g_i2f
+    // 2-stage pipelined I2F: result arrives at t+1 matching mul_pipe completion
     fp_i2f_core u_i2f (
-      .func3(func3), .imm(imm), .int_src(src1_rdata), .frm(frm),
+      .clk(clk), .func3(func3), .imm(imm), .int_src(src1_rdata), .frm(frm),
       .result(res), .fflags(flags), .illegal(bad)
     );
     always_comb begin
-      en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
+      en_uop  = '{fresult: '0, fflags: '0, illegal: 1'b0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
           dest_en: dest_en};
-      fresult = done_uop.fresult;
-      fflags  = done_uop.fflags;
-      illegal = done_uop.illegal;
+      fresult = res;
+      fflags  = flags;
+      illegal = bad;
     end
   end
 

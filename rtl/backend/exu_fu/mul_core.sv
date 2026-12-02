@@ -2,8 +2,8 @@
 `default_nettype none
 
 // XLENxXLEN multiplier spread over MUL_MAX_LATENCY = 3 cycles from the accept cycle to the result:
-//   accept cycle t : operands (sign / zero extended by func3) -> registers a_q, b_q
-//   t + 1          : 2*XLEN-bit product of registered operands as carry-save (sum_q + car_q)
+//   accept cycle t : (!STRUCT) operand ext -> a_q, b_q; (STRUCT) operand ext + Booth + first half Wallace -> mid_q
+//   t + 1          : (!STRUCT) a_q * b_q / (STRUCT) second half Wallace -> carry-save (sum_q + car_q)
 //   t + 2 (result) : carry-propagate add and half select (mul / mulh* / mulw), comb to output
 // The result is valid in cycle t + 2 only: mul_pipe completes the entry exactly then, and the
 // write-back reservation of ISU guarantees consumption in that cycle (checked in sim by mul_unit).
@@ -45,6 +45,11 @@ module mul_core
     for (int i = 0; i < NC; i++) if (n > 2) begin n = rows_next(n); l++; end
     return l;
   endfunction
+  function automatic int rows_at(input int level);
+    int n = NC;
+    for (int i = 0; i < level; i++) n = rows_next(n);
+    return n;
+  endfunction
   localparam int NL = num_levels();
 
   function automatic logic [PW-1:0] booth_const_fix();
@@ -67,19 +72,21 @@ module mul_core
     b_ext    = {b_signed && src2_rdata[W-1], src2_rdata};
   end
 
-  logic [AW-1:0] a_q, b_q;
   logic [1:0]    f3_q, f3_s2_q;
   logic          wd_q, wd_s2_q;
   always_ff @(posedge clk) begin
-    a_q  <= a_ext;
-    b_q  <= b_ext;
     f3_q <= func3;
     wd_q <= is_word;
   end
 
-  // ---- t + 1: the product as sum + carry ----
+  // ---- t -> t+1 -> t+2: balanced carry-save multiplier ----
   logic [PW-1:0] sum_d, car_d, sum_q, car_q;
   if (!STRUCT) begin : g_beh
+    logic [AW-1:0] a_q, b_q;
+    always_ff @(posedge clk) begin
+      a_q <= a_ext;
+      b_q <= b_ext;
+    end
     logic signed [PW-1:0] prod;
     always_comb begin
       prod  = $signed(a_q) * $signed(b_q);           // signed x signed, extended to 2*XLEN bits by context
@@ -87,12 +94,20 @@ module mul_core
       car_d = '0;
     end
   end else begin : g_tree
-    // Modified Radix-4 Booth encoding over AW-bit signed multiplier b_q (sign-extended + 0 at LSB).
-    // Each of the NB groups selects d_j in {-2,-1,0,+1,+2} * a_q as an MW-bit signed partial product pp
+    // Modified Radix-4 Booth encoding over AW-bit signed multiplier b_ext (sign-extended + 0 at LSB).
+    // Each of the NB groups selects d_j in {-2,-1,0,+1,+2} * a_ext as an MW-bit signed partial product pp
     // (inverted when neg=1, with +1 collected into s_vec at bit 2*j). Sign extension mod 2^PW uses:
     //   sext(pp) === {~pp[MW-1], pp} - 2^MW  (mod 2^PW)
     // All -2^(MW+2*j) terms fold into CONST_FIX (bits MW..PW-1), disjoint from s_vec (bits 0..2*(NB-1)).
-    logic [PW-1:0] rows [NL+1][NC];
+    // Stage 0 (t): Booth + first NL1 Wallace levels -> mid_q; Stage 1 (t+1): remaining NL2 levels -> sum_d, car_d.
+    localparam int NL1  = NL / 2;
+    localparam int NL2  = NL - NL1;
+    localparam int NMID = rows_at(NL1);
+
+    logic [PW-1:0] rows1 [NL1+1][NC];
+    logic [PW-1:0] mid_d [NMID], mid_q [NMID];
+    logic [PW-1:0] rows2 [NL2+1][NMID];
+
     always_comb begin
       logic [AW+1:0] b_pad;
       logic [MW-1:0] a1, a2, mag, pp;
@@ -100,10 +115,10 @@ module mul_core
       logic [2:0]    win;
       logic          neg;
       int n;
-      for (int l = 0; l <= NL; l++) for (int r = 0; r < NC; r++) rows[l][r] = '0;
-      b_pad = {b_q[AW-1], b_q, 1'b0};
-      a1    = {{(MW - AW){a_q[AW-1]}}, a_q};
-      a2    = {{(MW - AW - 1){a_q[AW-1]}}, a_q, 1'b0};
+      for (int l = 0; l <= NL1; l++) for (int r = 0; r < NC; r++) rows1[l][r] = '0;
+      b_pad = {b_ext[AW-1], b_ext, 1'b0};
+      a1    = {{(MW - AW){a_ext[AW-1]}}, a_ext};
+      a2    = {{(MW - AW - 1){a_ext[AW-1]}}, a_ext, 1'b0};
       s_vec = '0;
       for (int j = 0; j < NB; j++) begin
         win = b_pad[2*j +: 3];
@@ -115,24 +130,46 @@ module mul_core
           3'b101, 3'b110: begin neg = 1'b1; mag = a1; end
         endcase
         pp = neg ? ~mag : mag;
-        rows[0][j] = PW'({~pp[MW-1], pp}) << (2 * j);
-        s_vec[2*j] = neg;
+        rows1[0][j] = PW'({~pp[MW-1], pp}) << (2 * j);
+        s_vec[2*j]  = neg;
       end
-      rows[0][NB] = CONST_FIX | s_vec;
+      rows1[0][NB] = CONST_FIX | s_vec;
       n = NC;
-      for (int l = 0; l < NL; l++) begin             // one level of 3:2 compressors over the groups of three rows
+      for (int l = 0; l < NL1; l++) begin            // first half of 3:2 compressors in stage t
         for (int g = 0; g < n / 3; g++) begin
-          rows[l+1][2*g]   = rows[l][3*g] ^ rows[l][3*g+1] ^ rows[l][3*g+2];
-          rows[l+1][2*g+1] = ((rows[l][3*g] & rows[l][3*g+1]) |
-                              (rows[l][3*g] & rows[l][3*g+2]) |
-                              (rows[l][3*g+1] & rows[l][3*g+2])) << 1;
+          rows1[l+1][2*g]   = rows1[l][3*g] ^ rows1[l][3*g+1] ^ rows1[l][3*g+2];
+          rows1[l+1][2*g+1] = ((rows1[l][3*g] & rows1[l][3*g+1]) |
+                               (rows1[l][3*g] & rows1[l][3*g+2]) |
+                               (rows1[l][3*g+1] & rows1[l][3*g+2])) << 1;
         end
-        for (int k = 0; k < n % 3; k++) rows[l+1][2 * (n / 3) + k] = rows[l][3 * (n / 3) + k];
+        for (int k = 0; k < n % 3; k++) rows1[l+1][2 * (n / 3) + k] = rows1[l][3 * (n / 3) + k];
+        n = rows_next(n);
+      end
+      for (int r = 0; r < NMID; r++) mid_d[r] = rows1[NL1][r];
+    end
+
+    always_ff @(posedge clk) begin
+      for (int r = 0; r < NMID; r++) mid_q[r] <= mid_d[r];
+    end
+
+    always_comb begin
+      int n;
+      for (int l = 0; l <= NL2; l++) for (int r = 0; r < NMID; r++) rows2[l][r] = '0;
+      for (int r = 0; r < NMID; r++) rows2[0][r] = mid_q[r];
+      n = NMID;
+      for (int l = 0; l < NL2; l++) begin            // second half of 3:2 compressors in stage t + 1
+        for (int g = 0; g < n / 3; g++) begin
+          rows2[l+1][2*g]   = rows2[l][3*g] ^ rows2[l][3*g+1] ^ rows2[l][3*g+2];
+          rows2[l+1][2*g+1] = ((rows2[l][3*g] & rows2[l][3*g+1]) |
+                               (rows2[l][3*g] & rows2[l][3*g+2]) |
+                               (rows2[l][3*g+1] & rows2[l][3*g+2])) << 1;
+        end
+        for (int k = 0; k < n % 3; k++) rows2[l+1][2 * (n / 3) + k] = rows2[l][3 * (n / 3) + k];
         n = rows_next(n);
       end
     end
-    assign sum_d = rows[NL][0];
-    assign car_d = rows[NL][1];
+    assign sum_d = rows2[NL2][0];
+    assign car_d = rows2[NL2][1];
   end
 
   always_ff @(posedge clk) begin

@@ -99,24 +99,35 @@ int main() {
     n_misc++;
   }
 
-  // 2. I2F: fcvt.{s,d}.{w,wu,l,lu}(0x1a), fmv.{w,d}.x(0x1e)
-  for (int i = 0; i < 300000; i++) {
-    uint32_t f5  = (nxt() & 3) ? 0x1a : 0x1e;
-    uint32_t fmt = nxt() & 1;
-    uint32_t rs2 = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 31) : 0) : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
-    uint32_t f3  = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 7) : 0) : (nxt() & 7);
-    uint32_t frm = nxt() & 7;
-    uint32_t f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
-    uint64_t xi = nxt();
-    if ((i & 7) == 0) xi = 0;
-    else if ((i & 7) == 1) xi = (1ULL << 63);
-    else if ((i & 7) == 2) xi = ~0ULL;
-    else if ((i & 7) == 3) xi = (1ULL << 31);
-    else if ((i & 7) == 4) xi = 0x7fffffffULL;
+  // 2. I2F (2-stage pipelined): fcvt.{s,d}.{w,wu,l,lu}(0x1a), fmv.{w,d}.x(0x1e)
+  struct I2fExp { uint32_t f3, f7rs2, frm; uint64_t xi; bool v; };
+  I2fExp i2f_prev = {};
+  for (int i = 0; i <= 300000; i++) {
+    uint32_t f5 = 0, fmt = 0, rs2 = 0, f3 = 0, frm = 0, f7rs2 = 0;
+    uint64_t xi = 0;
+    if (i < 300000) {
+      f5  = (nxt() & 3) ? 0x1a : 0x1e;
+      fmt = nxt() & 1;
+      rs2 = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 31) : 0) : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
+      f3  = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 7) : 0) : (nxt() & 7);
+      frm = nxt() & 7;
+      f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
+      xi = nxt();
+      if ((i & 7) == 0) xi = 0;
+      else if ((i & 7) == 1) xi = (1ULL << 63);
+      else if ((i & 7) == 2) xi = ~0ULL;
+      else if ((i & 7) == 3) xi = (1ULL << 31);
+      else if ((i & 7) == 4) xi = 0x7fffffffULL;
+    }
     top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.int_src = xi; top.frm = frm; top.fsrc1 = 0; top.fsrc2 = 0;
-    top.eval();
-    check("I2F", 0x14, f3, f7rs2, 0, 0, xi, frm, top.i2f_res, top.i2f_flg, top.i2f_bad);
-    n_i2f++;
+    top.clk = 0; top.eval();
+    if (i2f_prev.v) {
+      check("I2F", 0x14, i2f_prev.f3, i2f_prev.f7rs2, 0, 0, i2f_prev.xi, i2f_prev.frm,
+            top.i2f_res, top.i2f_flg, top.i2f_bad);
+      n_i2f++;
+    }
+    top.clk = 1; top.eval();
+    i2f_prev = {f3, f7rs2, frm, xi, i < 300000};
   }
 
   // 3. FCVT: fcvt.s.d / fcvt.d.s (0x08), fcvt.{w,wu,l,lu}.{s,d} (0x18)

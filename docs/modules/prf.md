@@ -146,6 +146,7 @@ RTL 与模型保持一致的细节：
 
 ## 10. 变更记录
 
+- 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`prf_awake` 删除 `WB_LANES = 13` 路 `ttg_popcount` + `ttg_onehot_mux` 压缩网络，直接按 `WB_LD_BASE +: LSU_LOAD_WB_WIDTH`（仅通道 6..9 可为 load）直连输出 4 路唤醒信号，并在 `prf.sv` 加非 LOAD 通道永不为 `wb_wen_q && wb_is_load_q` 的仿真断言（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2`（`ISSUE_WIDTH 19→18`、`WB_LANES 14→13`），`AMO` 绑至 `STD0` 使 `STD1` 取消整数 `src1` 读口，FP→INT 仅限末口 17 使整数寄存器堆写口及 WB 级整数旁路裁至 `INT_WL = WB_FP_BASE + 1 = 11`（`13W→11W`）；整数读口 `27R→24R`、浮点读口 `12R→11R`。SMIC 12nm Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`prf` 总面积 `291,646.71 → 261,266.55`（**−10.42%**），WNS `−0.25 → −0.24 ns`，TNS `−4,776.04 → −4,310.91`，`20` 层；`back_top (bb)` 总面积 **−2.74%**。
 - 2026-11-29 清理 E：改名 `ftq_prf_pc_req_req_*` / `_resp_resp_*` → `ftq_prf_pc_req_*` / `_resp_*`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`prf.sv` 删参数 `UOP_TYPE_WIDTH` 与本地 `UOP_LOAD`，改用 `dis_pkg::UOP_LOAD`（数值 3 不变；`back_top` 从未覆盖该参数）；`prf_awake` / `prf_wb_pipe` 删本地 `rob_younger`，改用同体的 `ttg_util_pkg::ttg_rob_younger`（周期不变）。

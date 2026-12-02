@@ -37,6 +37,7 @@ module lp_ptr
   output logic [SQ-1:0]       ev_ret,
   // state / views
   output logic [SQW-1:0]      head_q,
+  output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_q (for hi/lo pick split in lp_wb)
   output logic                head_flag_q,
   output logic [CNTW-1:0]     count_q,
   output logic [CNTW-1:0]     ccount_q,
@@ -169,11 +170,13 @@ module lp_ptr
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       head_q <= '0;
+      head_ge_q <= '1;
       head_flag_q <= 1'b0;
       count_q <= '0;
       ccount_q <= '0;
     end else begin
       head_q <= head_d;
+      head_ge_q <= SQ'(64'(-1) << head_d);
       head_flag_q <= head_sum[SQW] ? !head_flag_q : head_flag_q;
       count_q <= count_d;
       ccount_q <= ccount_d;

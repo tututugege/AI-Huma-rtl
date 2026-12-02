@@ -18,7 +18,7 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 3. 每个发射口内由写回预约保证每拍至多一个 FU 完成（仿真 `$onehot0` 断言检查），直接用一热选择器选出赢家（无 `consume` 反压）；
 4. 把结果送出去：写回 PRF 并兼作 EXU 级旁路（`exe2prf [WB_LANES]`，`WB_LANES = 13`；其中 ALU 通道 0..5 由 PRF 按独热直选旁路）、完成报告给 ROB（`exu2rob`，21 通道 `ROB_WB_WIDTH`）、AGU 结果变成 5 路统一 LSU 请求（`exe2lsu_agu`）、CSR 指令的读写请求（`exe2csr`）；
 5. 汇总 BRU 的结果：最老的一条误预测分支触发重定向（`exu2id_*`）；
-6. 仅从 `exu.sv` 顶层口 1 迭代除法器输出 1-bit `exe2iss_div_wb_in2`（提前 2 拍即 DIV accept 且 `lat_m1 == 1` 或 `live && cnt_q == 2` 时屏蔽 Port 1 ALU 发射，适配 **ISS → RR → EX** 两拍；DIV 的晚唤醒走 `exe2iss_div_wake_*`；`exu_iter_ctl` 仍输出 `div_wb_next`，但 `exu.sv` 只接线、没有使用；这些都在 `exu.sv`，不经过 `exu_ctrl`；EXP-072 已删除 `exu_ctrl_ready` 与 `exe2iss_fu_ready_mask`）。
+6. 仅从 `exu.sv` 顶层口 1 迭代除法器输出 1-bit `exe2iss_div_wb_in2`（提前 2 拍即 `live && cnt_q == 2` 纯寄存输出时屏蔽 Port 1 ALU 发射，适配 **ISS → RR → EX** 两拍；DIV 的晚唤醒走 `exe2iss_div_wake_*`；`exu_iter_ctl` 仍输出 `div_wb_next`，但 `exu.sv` 只接线、没有使用；这些都在 `exu.sv`，不经过 `exu_ctrl`；EXP-072 已删除 `exu_ctrl_ready` 与 `exe2iss_fu_ready_mask`）。
 
 模型里对应一个调度单元 `back.exu`（类 `Exu`）。RTL 把它拆成三块：控制和仲裁在本模块；FU 的时序状态和运算在 `exu_fu`（模型的 FU 没有运算，结果直接取自 trace 的事实，只有"何时完成"的时序）；模型 `Exu::load_wake`（load 写回寄存器后的晚唤醒，输出 `prf_awake`）在 RTL 里落在 `prf` 的 `prf_awake`，不在本模块。
 
@@ -89,7 +89,7 @@ FU 分组数组（按 `fu_idx` 序排）：多周期 FU（MUL、DIV）`N_MC = 3`
 | `exu_ctrl_fu_view.sv` | 66 | 把槽和 FU 结果合成统一的完成记录 `fu_done` |
 | `exu_ctrl_port_arb.sv` | 47 | 口内一热仲裁：`ttg_onehot_mux` 直接选出赢家，OR 归约生成 `win_valid`（无 `consume`） |
 | `exu_ctrl_wb_prf.sv` | 51 | 寄存器写回与 EXU 级旁路总线（`WB_LANES = 13`） |
-| `exu_ctrl_wb_rob.sv` | 67 | 21 通道 ROB 完成报告（按 `ROB_WB_*_BASE` 分流） |
+| `exu_ctrl_wb_rob.sv` | ~110 | 21 通道 ROB 完成报告（按 `ROB_WB_*_BASE` 分流；7 路 LSU 写回通道在模块内打 1 拍寄存并在进出两端做 flush/mispred 杀死） |
 | `exu_ctrl_br_arb.sv` | 62 | 最老误预测分支选择 |
 | `exu_ctrl_csr_req.sv` | 41 | CSR 槽 → `exe2csr` |
 | `exu_ctrl_lsu_req.sv` | 49 | 5 路 AGU / 3 路 SDU → `exe2lsu_agu` / `exe2lsu_sdu_*` |
@@ -156,6 +156,7 @@ RTL 与模型保持一致的细节：
 `ISSUE_WIDTH`、`TOTAL_FU_COUNT`、`ALU_NUM`、`BRU_NUM`、`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`LSU_SDU_COUNT`、`LSU_AGU_COUNT`、`LSU_LOAD_WB_WIDTH`、`IQ_*_PORT_BASE`、`FPRF_NUM`（F/D 总是有，`ttg_cfg_pkg`）；`N_MC`、`N_FPU`、`CSR_FU`、`CSR_PORT`（`exu_ctrl_pkg`）；口能力表 `issue_port_cap()`（`dis_pkg`，手写）。没有运行时开关。
 
 ## 10. 变更记录
+- 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`exu_ctrl_wb_rob` 新增 `clk` / `rst_n`（`exu_ctrl.sv` 接入），对 7 路 LSU→ROB 完成报告（`ROB_WB_LD_BASE` 4 路 load/SC + `ROB_WB_STA_BASE` 3 路 STA）统一增加 1 拍流水级寄存器（在进/出两端均用 `flush` 与 `xc_killed` 过滤误预测年轻指令），同步对齐 `trace-model` `Exu::seq()` / `Exu::exec()`，彻底切断 `u_lsu → lp_wb → exu_ctrl_wb_rob → rob_core/trap_val_q` 关键路径（旁路 `lsu2exe → exu_ctrl_wb_prf → prf` 与唤醒 `lsu2iss` 保持 0 额外延迟）。
 - 2026-11-29：`exu_ctrl_fu_in` 每个 FU 按种类取结果的写法从运行时 `case (KIND)` 改成 generate 分支：原来不属于本种类的那几个分支也会被展开，它们用本种类的序号去索引别的种类的数组，常量下标越界（不可达，但综合 / lint 工具会报）；现在只展开本种类那一支（周期不变）。
 
 - 2026-11-29 清理 E：改名 `lsu2exe_{,sta_}wb_req_valid` / `_wb_req_uop_*` → `lsu2exe_{,sta_}wb_valid` / `_wb_uop_*`（只改名字，周期不变）。

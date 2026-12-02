@@ -98,10 +98,17 @@ package l2_pkg;
   } l2_mshr_st_e;
 
   typedef enum logic [1:0] {
-    VQ_FREE    = 2'd0,
-    VQ_WAIT_AW = 2'd1,
-    VQ_WAIT_B  = 2'd2
+    VQ_FREE      = 2'd0,
+    VQ_WAIT_AW   = 2'd1,
+    VQ_WAIT_B    = 2'd2,
+    VQ_WAIT_DATA = 2'd3
   } l2_vqd_st_e;
+
+  typedef enum logic [1:0] {
+    L2_EV_IDLE    = 2'd0,
+    L2_EV_WAIT_RD = 2'd1,
+    L2_EV_DO_WR   = 2'd2
+  } l2_ev_st_e;
 
   typedef struct packed {
     logic [1:0]  master;

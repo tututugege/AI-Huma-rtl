@@ -93,11 +93,12 @@ module isu
     .fp_raw_valid(fp_raw_valid), .fp_raw_preg(fp_raw_preg));
 
   // ---- Domain-split slow (registered) wake-up bitmaps + direct 7-bit fast ALU wake-ups ----
-  localparam int LSU_W_N    = 3 * LSU_LDU_COUNT + 2;
-  localparam int FP_TAGS    = FPRF_NUM;
-  localparam int INT_W      = $clog2(PRF_NUM);
-  localparam int SLOW_INT_N = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_RAW_N + LSU_W_N;
-  localparam int SLOW_FP_N  = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_W_N;
+  localparam int LSU_W_N       = 3 * LSU_LDU_COUNT + 2;
+  localparam int FP_TAGS       = FPRF_NUM;
+  localparam int INT_W         = $clog2(PRF_NUM);
+  localparam int FP_INT_RAW_N  = 5;
+  localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_W_N;
+  localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_W_N;
 
   logic [FAST_UNITS-1:0]    fast_wake_valid;
   logic [INT_W-1:0]         fast_wake_preg [FAST_UNITS];
@@ -138,13 +139,35 @@ module isu
     assign slow_int_valid[B + k] = wake_valid[DIV_WAKE_BASE + k];
     assign slow_int_preg[B + k]  = wake_preg[DIV_WAKE_BASE + k];
   end
-  for (genvar k = 0; k < FP_RAW_N; k++) begin : g_si_fp
-    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS;
-    assign slow_int_valid[B + k] = fp_raw_valid[k];
-    assign slow_int_preg[B + k]  = fp_raw_preg[k];
+  // Only the last FP port (ISSUE_WIDTH - 1) can write an integer preg via FP countdown slots
+  // (EXP-079 PORT_NO_F2I + I2F-only int ports); the other 20 FP_RAW slots are omitted from u_wake_int.
+  for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_si_fp_p
+    if (port_has(MASK_FPD, p)) begin : g_fpd
+      localparam int R = port_rank(MASK_FPD, p);
+      if (p == (ISSUE_WIDTH - 1)) begin : g_fp_last
+        localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS;
+        for (genvar s = 0; s < 5; s++) begin : g_s
+          assign slow_int_valid[B + s] = fp_raw_valid[R * 5 + s];
+          assign slow_int_preg[B + s]  = fp_raw_preg[R * 5 + s];
+        end
+      end else begin : g_no_int_wb
+`ifndef SYNTHESIS
+        always_ff @(posedge clk) begin
+          if (rst_n) begin
+            for (int s = 0; s < 5; s++) begin
+              if (fp_raw_valid[R * 5 + s])
+                assert (fp_raw_preg[R * 5 + s] >= PRF_IDX_WIDTH'(FP_TAG_BASE))
+                  else $error("[isu] non-last FP_RAW slot %0d (port %0d) woke int preg %0d",
+                              R * 5 + s, p, fp_raw_preg[R * 5 + s]);
+            end
+          end
+        end
+`endif
+      end
+    end
   end
   for (genvar k = 0; k < LSU_W_N; k++) begin : g_si_lsu
-    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_RAW_N;
+    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N;
     assign slow_int_valid[B + k] = lsu2iss_wake_valid[k];
     assign slow_int_preg[B + k]  = lsu2iss_wake_preg[k];
   end

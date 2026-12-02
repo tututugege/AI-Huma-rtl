@@ -40,7 +40,7 @@ module exu_iter_ctl
     complete      = live && finished;
     wb_next       = live && (cnt_q == CW'(1));
     accept        = en && !live;
-    wb_in2        = (accept && (lat_m1 == CW'(1))) || (live && (cnt_q == CW'(2)));
+    wb_in2        = live && (cnt_q == CW'(2));
     run           = live && !finished;
     done_rob_flag = rob_flag_q;
 
@@ -51,7 +51,10 @@ module exu_iter_ctl
   end
 
 `ifndef SYNTHESIS
-  always_ff @(posedge clk) if (rst_n && en && live) $error("exu_iter_ctl: re-entered while busy");
+  always_ff @(posedge clk) begin
+    if (rst_n && en && live) $error("exu_iter_ctl: re-entered while busy");
+    if (rst_n && accept && (lat_m1 < CW'(2))) $error("exu_iter_ctl: lat_m1 < 2 breaks pure-FF wb_in2");
+  end
 `endif
 
   always_ff @(posedge clk) begin
