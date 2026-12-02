@@ -28,6 +28,10 @@ module isu_iq
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0] lsu_l1_wake_preg [LSU_LDU_COUNT],
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_wake_valid,
+  input  logic [PRF_IDX_WIDTH-1:0] lsu_l2_wake_preg [LSU_LDU_COUNT],
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l1_prev_valid,
+  input  logic [PRF_IDX_WIDTH-1:0] lsu_l1_prev_preg [LSU_LDU_COUNT],
   input  logic [3:0]               slow_exu_valid,
   input  logic [INT_W-1:0]         slow_exu_preg [4],
   input  logic [FAST_UNITS-1:0]    fast_valid,
@@ -82,7 +86,12 @@ module isu_iq
   logic [ALU_NUM-1:0] enq_byp2 [DW];
   logic [1:0]         enq_mul1 [DW];
   logic [1:0]         enq_mul2 [DW];
-  logic [LSU_LDU_COUNT-1:0] enq_spec_t1 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec1_t1 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec2_t1 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec3_t1 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec1_t2 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec2_t2 [DW];
+  logic [LSU_LDU_COUNT-1:0] enq_spec3_t2 [DW];
 
   // ---- select and grant (reads registered state only) ----
   logic [SIZE-1:0] older [SIZE];
@@ -393,11 +402,22 @@ module isu_iq
     end
     always_comb begin
       for (int k = 0; k < LSU_LDU_COUNT; k++) begin
-        logic hit1, hit2, hit3;
-        hit1 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l1_wake_preg[k]);
-        hit2 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l1_wake_preg[k]);
-        hit3 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l1_wake_preg[k]);
-        enq_spec_t1[w][k] = lsu_l1_wake_valid[k] && (hit1 || hit2 || hit3);
+        logic h1_l1, h2_l1, h3_l1, h1_l2, h2_l2, h3_l2, h1_p1, h2_p1, h3_p1;
+        h1_l1 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l1_wake_preg[k]);
+        h2_l1 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l1_wake_preg[k]);
+        h3_l1 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l1_wake_preg[k]);
+        h1_l2 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l2_wake_preg[k]);
+        h2_l2 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l2_wake_preg[k]);
+        h3_l2 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l2_wake_preg[k]);
+        h1_p1 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l1_prev_preg[k]);
+        h2_p1 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l1_prev_preg[k]);
+        h3_p1 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l1_prev_preg[k]);
+        enq_spec1_t1[w][k] = lsu_l1_wake_valid[k] && h1_l1;
+        enq_spec2_t1[w][k] = lsu_l1_wake_valid[k] && h2_l1;
+        enq_spec3_t1[w][k] = lsu_l1_wake_valid[k] && h3_l1;
+        enq_spec1_t2[w][k] = (lsu_l2_wake_valid[k] && h1_l2) || (lsu_l1_prev_valid[k] && h1_p1);
+        enq_spec2_t2[w][k] = (lsu_l2_wake_valid[k] && h2_l2) || (lsu_l1_prev_valid[k] && h2_p1);
+        enq_spec3_t2[w][k] = (lsu_l2_wake_valid[k] && h3_l2) || (lsu_l1_prev_valid[k] && h3_p1);
       end
     end
   end
@@ -442,9 +462,12 @@ module isu_iq
   ) u_store (
     .clk(clk), .rst_n(rst_n),
     .enq_slot(enq_slot), .enq_uop(enq_uop), .enq_wait1(enq_wait1), .enq_wait2(enq_wait2), .enq_wait3(enq_wait3),
-    .enq_byp1(enq_byp1), .enq_byp2(enq_byp2), .enq_mul1(enq_mul1), .enq_mul2(enq_mul2), .enq_spec_t1(enq_spec_t1),
+    .enq_byp1(enq_byp1), .enq_byp2(enq_byp2), .enq_mul1(enq_mul1), .enq_mul2(enq_mul2),
+    .enq_spec1_t1(enq_spec1_t1), .enq_spec2_t1(enq_spec2_t1), .enq_spec3_t1(enq_spec3_t1),
+    .enq_spec1_t2(enq_spec1_t2), .enq_spec2_t2(enq_spec2_t2), .enq_spec3_t2(enq_spec3_t2),
     .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
     .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
+    .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
     .slow_exu_valid(slow_exu_valid), .slow_exu_preg(slow_exu_preg),
     .fast_valid(fast_valid), .fast_preg(fast_preg),
     .cancel_valid(cancel_valid), .cancel_preg(cancel_preg),
@@ -456,31 +479,39 @@ module isu_iq
         .slot_uop(slot_uop),
     .slot_byp1(slot_byp1), .slot_byp2(slot_byp2), .slot_spec_t1(slot_spec_t1));
 
-  // ---- registered occupancy & capped ready_num (bypasses isu_alloc_chain & 64b slot_valid_d popcount) ----
+  // ---- registered occupancy & capped ready_num (1-cycle grant_free_q & 1-cycle flush_br_q popcount) ----
   localparam int DW_CW = $clog2(DW + 1);
   localparam int NP_CW = $clog2(NP + 1);
   logic [DW_CW-1:0]       enq_cnt;
-  logic [NP-1:0]          grant_free;
-  logic [NP_CW-1:0]       grant_free_cnt;
-  logic [CW-1:0]          rr_ret_cnt, used_br, used_base, used_norm, used_d, used_q;
-  logic [CW-1:0]          free_base, free_norm, free_br, free_next;
+  logic [NP-1:0]          grant_free, grant_free_q;
+  logic [NP_CW-1:0]       grant_free_cnt_q;
+  logic                   flush_br_q;
+  logic [CW-1:0]          rr_ret_cnt, used_br, used_norm, used_d, used_q;
+  logic [CW-1:0]          free_norm, free_br, free_next;
   logic [READY_NUM_W-1:0] ready_num_d, ready_num_q;
+  logic                   unused_surv_br;
+  assign unused_surv_br = ^slot_surv_br;
 
   always_comb begin
     for (int p = 0; p < NP; p++) grant_free[p] = grant_valid[p] && !(|grant_spec_mask[p]);
   end
+  always_ff @(posedge clk) begin
+    if (!rst_n || flush_all || flush_br) grant_free_q <= '0;
+    else                                 grant_free_q <= grant_free;
+    if (!rst_n || flush_all)             flush_br_q   <= 1'b0;
+    else                                 flush_br_q   <= flush_br;
+  end
   ttg_popcount #(.N(DW),   .CW(DW_CW)) u_enq_cnt   (.bits(enq_valid),    .count(enq_cnt));
-  ttg_popcount #(.N(NP),   .CW(NP_CW)) u_gfree_cnt (.bits(grant_free),   .count(grant_free_cnt));
+  ttg_popcount #(.N(NP),   .CW(NP_CW)) u_gfree_cnt (.bits(grant_free_q), .count(grant_free_cnt_q));
   ttg_popcount #(.N(SIZE), .CW(CW))    u_rr_cnt    (.bits(slot_rr_ret),  .count(rr_ret_cnt));
-  ttg_popcount #(.N(SIZE), .CW(CW))    u_br_cnt    (.bits(slot_surv_br), .count(used_br));
+  // Count registered slot_valid on the cycle after flush_br (cuts slot_surv_br -> 64b popcount -> ready_num_q)
+  ttg_popcount #(.N(SIZE), .CW(CW))    u_br_cnt    (.bits(slot_valid),   .count(used_br));
   always_comb begin
-    used_base   = used_q + CW'(enq_cnt) - rr_ret_cnt;
-    used_norm   = used_base - CW'(grant_free_cnt);
-    used_d      = flush_all ? '0 : (flush_br ? used_br : used_norm);
-    free_base   = CW'(SIZE) - used_base;
-    free_norm   = free_base + CW'(grant_free_cnt);
+    used_norm   = used_q + CW'(enq_cnt) - rr_ret_cnt - CW'(grant_free_cnt_q);
+    used_d      = flush_all ? '0 : (flush_br_q ? used_br : used_norm);
+    free_norm   = CW'(SIZE) - used_norm;
     free_br     = CW'(SIZE) - used_br;
-    free_next   = flush_all ? CW'(SIZE) : (flush_br ? free_br : free_norm);
+    free_next   = flush_all ? CW'(SIZE) : (flush_br ? '0 : (flush_br_q ? free_br : free_norm));
     ready_num_d = (free_next > CW'(DW)) ? READY_NUM_W'(DW) : READY_NUM_W'(free_next);
   end
   always_ff @(posedge clk) begin
@@ -497,7 +528,10 @@ module isu_iq
 `ifndef SYNTHESIS
   logic [CW-1:0] used_chk;
   ttg_popcount #(.N(SIZE), .CW(CW)) u_chk (.bits(slot_valid), .count(used_chk));
-  assert property (@(posedge clk) disable iff (!rst_n) used_q == used_chk);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    flush_br_q || (used_q == (used_chk + CW'(grant_free_cnt_q))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    flush_br_q |-> (enq_valid == '0 && slot_rr_ret == '0 && grant_free_q == '0));
 `endif
 
 endmodule

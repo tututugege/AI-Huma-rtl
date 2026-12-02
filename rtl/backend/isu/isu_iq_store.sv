@@ -45,11 +45,18 @@ module isu_iq_store
   input  logic [ALU_NUM-1:0]       enq_byp2 [DW],
   input  logic [1:0]               enq_mul1 [DW],
   input  logic [1:0]               enq_mul2 [DW],
-  input  logic [LSU_LDU_COUNT-1:0] enq_spec_t1 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec1_t1 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec2_t1 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec3_t1 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec1_t2 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec2_t2 [DW],
+  input  logic [LSU_LDU_COUNT-1:0] enq_spec3_t2 [DW],
   input  logic [PRF_NUM-1:0]       woken_slow_int,
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0] lsu_l1_wake_preg [LSU_LDU_COUNT],
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_wake_valid,
+  input  logic [PRF_IDX_WIDTH-1:0] lsu_l2_wake_preg [LSU_LDU_COUNT],
   input  logic [3:0]               slow_exu_valid,
   input  logic [INT_W-1:0]         slow_exu_preg [4],
   input  logic [FAST_UNITS-1:0]    fast_valid,
@@ -385,10 +392,25 @@ module isu_iq_store
       op:          core_q.op
     };
 
+    // 2-stage per-source 4-bit L1/L2a-spec masks replace 4-way 9-bit cancel_preg CAMs on ready/select critical path
+    /* verilator lint_off UNUSEDSIGNAL */  // spec2/spec3 unused when HAS_SRC2/HAS_SRC3 == 0
+    logic [LSU_LDU_COUNT-1:0] spec1_t1_q, spec1_t1_d, spec1_t2_q, spec1_t2_d;
+    logic [LSU_LDU_COUNT-1:0] spec2_t1_q, spec2_t1_d, spec2_t2_q, spec2_t2_d;
+    logic [LSU_LDU_COUNT-1:0] spec3_t1_q, spec3_t1_d, spec3_t2_q, spec3_t2_d;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [LSU_LDU_COUNT-1:0] spec_t1_w, spec_rr_q, spec_rr_d;
+    logic [LSU_LDU_COUNT-1:0] cn_port_mask;
+    logic [LSU_LDU_COUNT-1:0] enq_spec1_t1_sel, enq_spec2_t1_sel, enq_spec3_t1_sel;
+    logic [LSU_LDU_COUNT-1:0] enq_spec1_t2_sel, enq_spec2_t2_sel, enq_spec3_t2_sel;
+    logic [LSU_LDU_COUNT-1:0] wake_spec1_m, wake_spec2_m, wake_spec3_m;
+    logic [LSU_LDU_COUNT-1:0] wake_l2_1_m, wake_l2_2_m, wake_l2_3_m;
+    assign cn_port_mask = cancel_valid[LSU_LDU_COUNT-1:0];
+    assign spec_t1_w    = spec1_t1_q | spec2_t1_q | spec3_t1_q;
+
     // ---- src1 wait, wake, and EXU bypass mask ----
     logic s1_cancel, s1_slow, s1_fast, s1_after_slow;
     if (SRC1_DOM == 1) begin : g_s1_fp
-      assign s1_cancel    = HAS_CANCEL ? match_cancel(cancel_valid, cancel_preg, uop.src1_preg) : 1'b0;
+      assign s1_cancel    = HAS_CANCEL ? (|(spec1_t2_q & cn_port_mask)) : 1'b0;
       assign s1_slow      = lookup_fp_map(woken_slow_fp, uop.src1_preg);
       assign s1_fast      = 1'b0;
       assign slot_byp1[i] = '0;
@@ -424,8 +446,7 @@ module isu_iq_store
       end
       assign fast_only_byp1 = byp1_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp1_q[1], 1'b0, mul_byp1_q[0]};
       assign s1_fast_cancel = |(fast_only_byp1 & fast_cancel_raw);
-      assign s1_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src1_preg) || s1_fast_cancel) :
-          1'b0;
+      assign s1_cancel      = HAS_CANCEL ? ((|(spec1_t2_q & cn_port_mask)) || s1_fast_cancel) : 1'b0;
       assign slot_byp1[i]   = byp1_q;
     end
     assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
@@ -437,7 +458,7 @@ module isu_iq_store
       logic wait2_q, wait2_d;
       logic s2_cancel, s2_slow, s2_fast, s2_after_slow;
       if (SRC2_DOM == 1) begin : g_s2_fp
-        assign s2_cancel    = HAS_CANCEL ? match_cancel(cancel_valid, cancel_preg, uop.src2_preg) : 1'b0;
+        assign s2_cancel    = HAS_CANCEL ? (|(spec2_t2_q & cn_port_mask)) : 1'b0;
         assign s2_slow      = lookup_fp_map(woken_slow_fp, uop.src2_preg);
         assign s2_fast      = 1'b0;
         assign slot_byp2[i] = '0;
@@ -475,8 +496,7 @@ module isu_iq_store
         end
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
-        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel)
-            : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_q & cn_port_mask)) || s2_fast_cancel) : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end else begin : g_s2_int
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
@@ -510,8 +530,7 @@ module isu_iq_store
         end
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
-        assign s2_cancel      = HAS_CANCEL ? (match_cancel(cancel_valid, cancel_preg, uop.src2_preg) || s2_fast_cancel)
-            : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_q & cn_port_mask)) || s2_fast_cancel) : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
@@ -545,7 +564,7 @@ module isu_iq_store
     if (HAS_SRC3) begin : g_s3
       logic wait3_q, wait3_d;
       logic s3_cancel, s3_slow;
-      assign s3_cancel = HAS_CANCEL ? match_cancel(cancel_valid, cancel_preg, uop.src3_preg) : 1'b0;
+      assign s3_cancel = HAS_CANCEL ? (|(spec3_t2_q & cn_port_mask)) : 1'b0;
       assign s3_slow   = lookup_fp_map(woken_slow_fp, uop.src3_preg);
       assign wait3_c   = HAS_CANCEL ? (wait3_q || (uop.src3_en && s3_cancel)) : wait3_q;
       assign wait3_d   = write ? |(hit & enq_wait3) : (wait3_c & ~s3_slow);
@@ -557,13 +576,15 @@ module isu_iq_store
       assign wait3_c = 1'b0;
     end
 
-    logic [LSU_LDU_COUNT-1:0] spec_t1_q, spec_t1_d, spec_rr_q, spec_rr_d;
-    logic [LSU_LDU_COUNT-1:0] cn_port_mask, enq_spec_t1_sel, wake_spec_m;
-    logic                     enq_killed_hit;
-    logic                     rr_active, rr_cancelled, rr_retired, park_spec;
+    logic enq_killed_hit;
+    logic rr_active, rr_cancelled, rr_retired, park_spec;
 
-    assign cn_port_mask = cancel_valid[LSU_LDU_COUNT-1:0];
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1 (.sel(hit), .data(enq_spec_t1), .out(enq_spec_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_1 (.sel(hit), .data(enq_spec1_t1), .out(enq_spec1_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_2 (.sel(hit), .data(enq_spec2_t1), .out(enq_spec2_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_3 (.sel(hit), .data(enq_spec3_t1), .out(enq_spec3_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_1 (.sel(hit), .data(enq_spec1_t2), .out(enq_spec1_t2_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_2 (.sel(hit), .data(enq_spec2_t2), .out(enq_spec2_t2_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_3 (.sel(hit), .data(enq_spec3_t2), .out(enq_spec3_t2_sel));
 
     // RR-stage speculative state: registers and cancels only. Kept out of the always_comb below, which also reads
     // issue_clear (this cycle's grant): slot_ready (from rr_active) feeds the select that produces the grant.
@@ -576,35 +597,59 @@ module isu_iq_store
     always_comb begin
       enq_killed_hit = |(hit & enq_killed);
       old_killed     = flush_br && ttg_rob_younger(core_q.rob_idx, core_q.rob_flag, flush_rob_idx, flush_rob_flag);
-      park_spec      = issue_clear[i] && (|spec_t1_q);
+      park_spec      = issue_clear[i] && (|spec_t1_w);
       valid_d        = ((|(hit & ~enq_killed)) ||
-                        (valid_q && !old_killed && !(issue_clear[i] && !(|spec_t1_q)) && !rr_retired)) && !flush_all;
+                        (valid_q && !old_killed && !(issue_clear[i] && !(|spec_t1_w)) && !rr_retired)) && !flush_all;
       spec_rr_d      = (flush_all || old_killed || write || rr_active) ? '0
-                                                                        : (park_spec ? spec_t1_q : '0);
+                                                                        : (park_spec ? spec_t1_w : '0);
       for (int k = 0; k < LSU_LDU_COUNT; k++) begin
-        logic m1, m2, m3;
-        m1 = wait1_c && uop.src1_en && (uop.src1_preg == lsu_l1_wake_preg[k]);
-        m2 = HAS_SRC2 && wait2_c && uop.src2_en && (uop.src2_preg == lsu_l1_wake_preg[k]);
-        m3 = HAS_SRC3 && wait3_c && uop.src3_en && (uop.src3_preg == lsu_l1_wake_preg[k]);
-        wake_spec_m[k] = lsu_l1_wake_valid[k] && (m1 || m2 || m3);
+        wake_spec1_m[k] = lsu_l1_wake_valid[k] && wait1_c && uop.src1_en && (uop.src1_preg == lsu_l1_wake_preg[k]);
+        wake_spec2_m[k] = HAS_SRC2 && lsu_l1_wake_valid[k] && wait2_c && uop.src2_en &&
+                          (uop.src2_preg == lsu_l1_wake_preg[k]);
+        wake_spec3_m[k] = HAS_SRC3 && lsu_l1_wake_valid[k] && wait3_c && uop.src3_en &&
+                          (uop.src3_preg == lsu_l1_wake_preg[k]);
+        wake_l2_1_m[k]  = lsu_l2_wake_valid[k] && wait1_c && uop.src1_en && (uop.src1_preg == lsu_l2_wake_preg[k]);
+        wake_l2_2_m[k]  = HAS_SRC2 && lsu_l2_wake_valid[k] && wait2_c && uop.src2_en &&
+                          (uop.src2_preg == lsu_l2_wake_preg[k]);
+        wake_l2_3_m[k]  = HAS_SRC3 && lsu_l2_wake_valid[k] && wait3_c && uop.src3_en &&
+                          (uop.src3_preg == lsu_l2_wake_preg[k]);
       end
-      spec_t1_d = (!valid_d || park_spec) ? '0
-                                            : (write ? (enq_killed_hit ? '0 : enq_spec_t1_sel) : wake_spec_m);
+      spec1_t1_d = (!valid_d || park_spec) ? '0
+                   : (write ? (enq_killed_hit ? '0 : enq_spec1_t1_sel) : wake_spec1_m);
+      spec2_t1_d = (!valid_d || park_spec || !HAS_SRC2) ? '0
+                   : (write ? (enq_killed_hit ? '0 : enq_spec2_t1_sel) : wake_spec2_m);
+      spec3_t1_d = (!valid_d || park_spec || !HAS_SRC3) ? '0
+                   : (write ? (enq_killed_hit ? '0 : enq_spec3_t1_sel) : wake_spec3_m);
+      spec1_t2_d = !valid_d ? '0 : (write ? (enq_killed_hit ? '0 : enq_spec1_t2_sel) : (spec1_t1_q | wake_l2_1_m));
+      spec2_t2_d = (!valid_d || !HAS_SRC2) ? '0
+                   : (write ? (enq_killed_hit ? '0 : enq_spec2_t2_sel) : (spec2_t1_q | wake_l2_2_m));
+      spec3_t2_d = (!valid_d || !HAS_SRC3) ? '0
+                   : (write ? (enq_killed_hit ? '0 : enq_spec3_t2_sel) : (spec3_t1_q | wake_l2_3_m));
     end
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
-        valid_q   <= 1'b0;
-        core_q    <= '0;
-        wait1_q   <= 1'b0;
-        spec_t1_q <= '0;
-        spec_rr_q <= '0;
+        valid_q    <= 1'b0;
+        core_q     <= '0;
+        wait1_q    <= 1'b0;
+        spec1_t1_q <= '0;
+        spec2_t1_q <= '0;
+        spec3_t1_q <= '0;
+        spec1_t2_q <= '0;
+        spec2_t2_q <= '0;
+        spec3_t2_q <= '0;
+        spec_rr_q  <= '0;
       end else begin
-        valid_q   <= valid_d;
+        valid_q    <= valid_d;
         if (write) core_q <= iq_core_t'(new_core);
-        wait1_q   <= wait1_d;
-        spec_t1_q <= spec_t1_d;
-        spec_rr_q <= spec_rr_d;
+        wait1_q    <= wait1_d;
+        spec1_t1_q <= spec1_t1_d;
+        spec2_t1_q <= spec2_t1_d;
+        spec3_t1_q <= spec3_t1_d;
+        spec1_t2_q <= spec1_t2_d;
+        spec2_t2_q <= spec2_t2_d;
+        spec3_t2_q <= spec3_t2_d;
+        spec_rr_q  <= spec_rr_d;
       end
     end
 
@@ -613,7 +658,7 @@ module isu_iq_store
     assign slot_surv_br[i] = valid_q && !old_killed && !rr_retired;
     assign slot_ready[i]   = valid_q && !rr_active && !wait1_c && !wait2_c && !wait3_c;
     assign slot_uop[i]     = uop;
-    assign slot_spec_t1[i] = spec_t1_q;
+    assign slot_spec_t1[i] = spec_t1_w;
 
 `ifndef SYNTHESIS
     logic s1_lsu_cn_chk, s1_fast_cam_chk;

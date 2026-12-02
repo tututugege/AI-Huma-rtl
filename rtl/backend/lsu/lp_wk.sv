@@ -11,7 +11,6 @@ module lp_wk
 (
   input  logic [2:0]          cause,
   input  logic [SQW-1:0]      blk,
-  input  logic [OW-1:0] wt,         // RC_DATA: byte offset of the load inside the store data
   input  logic [11:0]         l_voff,
   input  logic [31:0]         l_paddr,
   input  logic [2:0]          l_func3,
@@ -19,13 +18,20 @@ module lp_wk
   input  logic [SQ-1:0]       ev_data,
   input  logic [SQ-1:0]       ev_ret,
   input  logic [SQ-1:0]       ev_sc,
+  input  logic [SQW:0]        l_stq_tag,
+  input  logic [SQW:0]        head_tag,
+  input  logic [SQ-1:0]       stq_va_v,
+  input  logic [SQ-1:0]       stq_data_v,
+  input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
   input  lp_sta_info_t        sta_info [NST],
   input  lp_std_t             sdw [NSD],
   output lp_wk_t              o
 );
 
-  logic          b_sta, b_ret, b_sc, b_data, alive_b;
+  logic          b_sta, b_ret, b_sc, b_data, alive_b, blk_older;
+  logic [SQW:0]  older_n;
+  logic [SQW-1:0] blk_rank;
   /* verilator lint_off UNUSEDSIGNAL */  // v / stq already consumed by the match select
   lp_sta_info_t  sel_sta;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -37,6 +43,9 @@ module lp_wk
     b_ret = ev_ret[blk];
     b_sc = ev_sc[blk];
     b_data = ev_data[blk];
+    older_n   = l_stq_tag - head_tag;
+    blk_rank  = blk - head_tag[SQW-1:0];
+    blk_older = ({1'b0, blk_rank} < older_n);
     alive_b = alive_post[blk] && !b_ret;
     // Mux the single matching STA broadcast view first (1 copy of stlf_confirm_pre_s per LDQ entry, zero 29b adders!)
     sel_sta = '0;
@@ -71,20 +80,25 @@ module lp_wk
             end
             CF_FWD: begin
               o.wbp = 1'b1;
+              o.wt_set = 1'b1;
+              o.wt = RWW'(off_a);
               o.res_set = 1'b1;
-              o.res = extract_data(inf_data, off_a, l_func3);
+              o.res = inf_data;
             end
             default: ;
           endcase
+        end else if (!blk_older || stq_va_v[blk]) begin
+          // Level fallback for a load that parked on the exact cycle its store's STA/retire pulse fired
+          o.rdy = 1'b1;
         end
       end
-      3'(RC_HOLD): if (b_ret || b_sc) o.rdy = 1'b1;
+      3'(RC_HOLD): if (b_ret || b_sc || !blk_older || stq_sc_ok[blk]) o.rdy = 1'b1;
       3'(RC_DATA): begin
         if (b_data) begin
           o.wbp = 1'b1;
           o.res_set = 1'b1;
-          o.res = extract_data(std_d, wt, l_func3);
-        end else if (b_ret) begin
+          o.res = std_d;
+        end else if (b_ret || !blk_older || stq_data_v[blk]) begin
           o.rdy = 1'b1;
         end
       end

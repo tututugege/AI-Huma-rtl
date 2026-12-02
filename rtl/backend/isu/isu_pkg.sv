@@ -8,6 +8,7 @@ package isu_pkg;
   localparam int FP_WB_PORTS = 2;
   localparam int FP_COUNT_MAX = FP_FSQRT_D_LAT;              // longest FP latency (the countdown starts at latency - 1)
   localparam int FP_COUNT_W = $clog2(FP_COUNT_MAX);
+  localparam int FP_PORT_SLOTS = FP_FMA_LAT + 1;             // private countdown slots per FP/I2F port
   typedef dis_pkg::uop_set_t op_set_t;                      // one bit per UopType (capability / ready masks)
   typedef logic [dis_pkg::UOP_TYPE_W-1:0] op_t;
 

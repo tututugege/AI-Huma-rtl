@@ -10,7 +10,7 @@ module lp_stq
   input  logic                clk,
   input  logic                rst_n,
   input  logic                rb_flush,
-  input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,
   input  logic [SQ-1:0]       win4,
   input  logic [SQ-1:0]       win13,
   input  logic [SQ-1:0]       cm_go,
@@ -58,20 +58,25 @@ module lp_stq
 );
 
   logic [SQ-1:0] full_cand, full_ok;
-  logic [SQ-1:0] full_oh [NST];
+  logic [SQ-1:0] hi_oh [NST], lo_oh [NST];
   /* verilator lint_off UNUSEDSIGNAL */  // primitive outputs not needed here
-  logic [SQW-1:0] full_ix [NST];
-  logic [NST-1:0] full_pv;
+  logic [SQW-1:0] hi_ix [NST], lo_ix [NST];
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [SQ-1:0] fc_rot, fok_rot;
+  logic [NST-1:0] hi_v, lo_v;
   logic [NST-1:0] sa_acc_e [SQ];
 
-  assign fc_rot = SQ'(rotr64(64'(full_cand), head_q));
-  lp_pickn #(.N(SQ), .K(NST)) u_full (.vec(fc_rot), .onehot(full_oh), .idx(full_ix), .v(full_pv));
+  // Parallel hi/lo split on registered head_ge_q (eliminates both 64-bit rotr64 and rotl64 barrel shifters)
+  lp_pickn #(.N(SQ), .K(NST)) u_fhi (.vec(full_cand &  head_ge_q), .onehot(hi_oh), .idx(hi_ix), .v(hi_v));
+  lp_pickn #(.N(SQ), .K(NST)) u_flo (.vec(full_cand & ~head_ge_q), .onehot(lo_oh), .idx(lo_ix), .v(lo_v));
   always_comb begin
-    fok_rot = '0;
-    for (int m = 0; m < NST; m++) fok_rot = fok_rot | full_oh[m];
-    full_ok = SQ'(rotl64(64'(fok_rot), head_q));
+    int hi_n;
+    hi_n = 0;
+    for (int k = 0; k < NST; k++) if (hi_v[k]) hi_n = hi_n + 1;
+    full_ok = '0;
+    for (int m = 0; m < NST; m++) begin
+      if (hi_v[m]) full_ok = full_ok | hi_oh[m];
+      else if ((m - hi_n) >= 0 && (m - hi_n) < NST && lo_v[m - hi_n]) full_ok = full_ok | lo_oh[m - hi_n];
+    end
     sa_acc = '0;
     for (int j = 0; j < SQ; j++) sa_acc = sa_acc | sa_acc_e[j];
   end

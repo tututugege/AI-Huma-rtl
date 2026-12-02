@@ -336,6 +336,7 @@ module back_top
   end
   logic [3*LSU_LDU_COUNT+1:0]    lsu2iss_wake_valid;
   logic [PRF_IDX_WIDTH-1:0]      lsu2iss_wake_preg [3*LSU_LDU_COUNT+2];
+  logic [LSU_LDU_COUNT-1:0]      lsu2iss_l2spec_mask;
   logic [LSU_LDU_COUNT-1:0]      lsu2iss_cancel_valid;
   logic [PRF_IDX_WIDTH-1:0]      lsu2iss_cancel_preg [LSU_LDU_COUNT];
 
@@ -460,6 +461,7 @@ module back_top
   isu u_isu (
     .clk(clk), .rst_n(rst_n),
     .lsu2iss_wake_valid(lsu2iss_wake_valid), .lsu2iss_wake_preg(lsu2iss_wake_preg),
+    .lsu2iss_l2spec_mask(lsu2iss_l2spec_mask),
     .lsu2iss_cancel_valid(lsu2iss_cancel_valid), .lsu2iss_cancel_preg(lsu2iss_cancel_preg),
     .dis2iss_req_valid(dis2iss_req_valid), .dis2iss_req_uop(dis2iss_req_uop),
     .exe2iss_div_wb_in2(exe2iss_div_wb_in2),
@@ -724,6 +726,7 @@ module back_top
     .lsu2dis_ldq_alloc_valid(nc_lsu2dis_ldq_alloc_valid), .lsu2dis_ldq_alloc_idx(lsu2dis_ldq_alloc_idx),
     .lsu2rob_committed_store_pending(lsu2rob_committed_store_pending),
     .lsu2iss_wake_valid(lsu2iss_wake_valid), .lsu2iss_wake_preg(lsu2iss_wake_preg),
+    .lsu2iss_l2spec_mask(lsu2iss_l2spec_mask),
     .lsu2iss_cancel_valid(lsu2iss_cancel_valid), .lsu2iss_cancel_preg(lsu2iss_cancel_preg),
     .lsu2exe_wb_valid(lsu2exe_wb_valid), .lsu2exe_wb_uop_diag_val(lsu2exe_wb_uop_diag_val),
     .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),

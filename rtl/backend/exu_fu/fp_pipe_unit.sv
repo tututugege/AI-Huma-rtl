@@ -85,25 +85,27 @@ module fp_pipe_unit
   end else if (MODE == 1) begin : g_misc
     logic [63:0] m_res, c_res;
     logic [4:0]  m_flg, c_flg;
-    logic        m_bad, c_bad, is_fcvt;
+    logic        m_bad, c_bad, is_fcvt, is_fcvt_q;
     fp_misc_core u_misc (
       .func3(func3), .imm(imm), .fsrc1(fsrc1), .fsrc2(fsrc2),
       .result(m_res), .fflags(m_flg), .illegal(m_bad)
     );
+    // 2-stage pipelined FCVT: result arrives at t+1 matching mul_pipe (LAT=2) completion
     fp_fcvt_core u_fcvt (
-      .func3(func3), .imm(imm), .fsrc1(fsrc1), .frm(frm),
+      .clk(clk), .func3(func3), .imm(imm), .fsrc1(fsrc1), .frm(frm),
       .result(c_res), .fflags(c_flg), .illegal(c_bad)
     );
+    assign is_fcvt = (imm[11:7] == 5'h08) || (imm[11:7] == 5'h18);
+    always_ff @(posedge clk) is_fcvt_q <= is_fcvt;
     always_comb begin
-      is_fcvt = (imm[11:7] == 5'h08) || (imm[11:7] == 5'h18);
-      res     = is_fcvt ? c_res : m_res;
-      flags   = is_fcvt ? c_flg : m_flg;
-      bad     = is_fcvt ? c_bad : m_bad;
+      res     = m_res;
+      flags   = m_flg;
+      bad     = m_bad;
       en_uop  = '{fresult: res, fflags: flags, illegal: bad, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
           dest_en: dest_en};
-      fresult = done_uop.fresult;
-      fflags  = done_uop.fflags;
-      illegal = done_uop.illegal;
+      fresult = is_fcvt_q ? c_res : done_uop.fresult;
+      fflags  = is_fcvt_q ? c_flg : done_uop.fflags;
+      illegal = is_fcvt_q ? c_bad : done_uop.illegal;
     end
   end else begin : g_i2f
     // 2-stage pipelined I2F: result arrives at t+1 matching mul_pipe completion
