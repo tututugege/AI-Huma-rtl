@@ -181,6 +181,7 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 
 ## 10. 变更记录
 
+- 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`rob_core` ① 删除组合 `head_oh_q`/`use_next_q` 扇出链，改为每 bank 预寄存 32-bit one-hot 读行 `rd_onehot_q[0..7]`（`sva_binds.sv` 同步改绑 `rd_onehot_q[ROB_BANK_NUM-1]`，带 SVA）；② 预先计算 `cnt_base = count_q + m_fire` 与 `cnt_cand[j] = cnt_base - j`（`j=0..8`），`n_oh` 经单级 `ttg_onehot_mux` 直接选出 `count_d` 与 `head_d`，彻底消除 `commit_valid` 后的 9-bit `+ m_fire` 加法器。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`）DC：`rob(real)` WNS **`−0.19 → −0.13 ns`**（CPL `0.79 → 0.74 ns`, `36 → 31` 级, TNS **`−456.9 → −110.0` (−76%)**, `56.5k µm²`）。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `rob_core` 的 `g_inst_sram`（`ROB_INST_WORD`）改为直接由寄存态 `hb_oh_q[b]` 与 `head_q[IW-1:BW]` 发起读（切断 `head_oh_q → commit → head_d → SRAM` 路径），新增 1-bit `head_inst_valid_q`（队头保持未退/未冲刷 1 拍后置 1），当 `w_uop[0].illegal_inst && !head_inst_valid_q` 时暂停 `single_commit` 一拍待 SRAM 读出就绪（不门控中断提交，模型 `Rob.cpp` 同步）；② `rob_core` 3 级 `pf_load`/`pf_store` `trap_val` 锦标赛树压缩为仅比较 12-bit `{v, off, src}`，胜出通道再驱动单级 8:1 `ttg_onehot_mux` 选出 64-bit `val` 与 8-bit `idx`（0 周期变化）。
 
 - 2026-11-29 清理 E：改名 `rob_core_cpt` → `rob_core`（模块与文件 `rob_core.sv`，实例名 `u_core` 不变；`sva_binds` 同步）；`rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`ftq_rob_pc_req_req_*` / `_resp_resp_*` → `ftq_rob_pc_req_*` / `_resp_*`（只改名字，周期不变）。

@@ -67,3 +67,7 @@ l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AX
 - `soc_gate.sh`（`chip_top` 真实 AXI4 + 外设，DDR64 + DDR128，`--assert`）：**11/11 PASS**；
 - `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
 - TSMC 28nm + PrimeTime Tier 1 PPA（`l2_bank`，`mode=real`，`clk=0.50ns`）：67 颗真 1RW 宏，`2.727 mm²`，`PT_LINK_STATUS=1`。
+
+## 6. 变更记录
+
+- 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`l2_bank` 复用 Wave 4 `l3_slice` 方案——`tag_pipe_t` 随路携带 `ref_wcnt`/`ref_need_vqd`（切断 `s1_q/s2_q → mshr_q[psl]` 查表）、新增寄存态 `dp_rout_cnt_q`（带 SVA）、并将 `wr_q`/`ptw_q`/`rd_q`/`pf_q` 4 条队列全部改为零移位环形缓冲（`head_q`/`tail_q`/`valid_q` 位图）。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 17 宏 + 2-cycle MCP）DC：`l2_bank` WNS **`−0.16 → −0.14 ns`**（CPL `0.76 → 0.75 ns`, TNS **`−1,405 → −944` (−33%)**, `423.5k µm²`）。

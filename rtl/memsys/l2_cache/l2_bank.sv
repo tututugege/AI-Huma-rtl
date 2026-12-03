@@ -93,6 +93,8 @@ module l2_bank
     logic [3:0]           id;
     logic [11:0]          pc_hash;
     logic [L2_MSHR_W-1:0] mshr_slot;
+    logic [3:0]           ref_wcnt;
+    logic                 ref_need_vqd;
     logic                 from_bingo;
     logic [511:0]         wdata;
     logic [63:0]          strb;
@@ -138,15 +140,21 @@ module l2_bank
     logic        is_bypass;
   } vqd_ctrl_t;
 
-  // Queues (oldest at index 0 for small queues; ring buffer for 16x518b rout_q)
-  l2_rd_req_t ptw_q_q  [L2_RDQ_N];
-  logic [3:0] ptw_cnt_q;
-  l2_rd_req_t rd_q_q   [L2_RDQ_N];
-  logic [3:0] rd_cnt_q;
-  l2_wr_req_t wr_q_q   [L2_WRQ_N];
-  logic [2:0] wr_cnt_q;
-  l2_pf_req_t pf_q_q   [L2_PFQ_N];
-  logic [3:0] pf_cnt_q;
+  // Zero-shift ring-buffer queues (head_q / tail_q / cnt_q; valid_q bitmap for wr_q hazard & pf_q dup)
+  l2_rd_req_t            ptw_q_q  [L2_RDQ_N];
+  logic [2:0]            ptw_head_q, ptw_tail_q;
+  logic [3:0]            ptw_cnt_q;
+  l2_rd_req_t            rd_q_q   [L2_RDQ_N];
+  logic [2:0]            rd_head_q, rd_tail_q;
+  logic [3:0]            rd_cnt_q;
+  l2_wr_req_t            wr_q_q   [L2_WRQ_N];
+  logic [1:0]            wr_head_q, wr_tail_q;
+  logic [2:0]            wr_cnt_q;
+  logic [L2_WRQ_N-1:0]   wr_valid_q;
+  l2_pf_req_t            pf_q_q   [L2_PFQ_N];
+  logic [2:0]            pf_head_q, pf_tail_q;
+  logic [3:0]            pf_cnt_q;
+  logic [L2_PFQ_N-1:0]   pf_valid_q;
 
   l2_rout_t   rout_q_q [L2_ROUT_N];
   logic [3:0] rout_head_q, rout_tail_q;
@@ -164,6 +172,7 @@ module l2_bank
 
   dp_meta_t                   dp0_q, dp1_q;
   dp_data_t                   dp2_q;
+  logic [1:0]                 dp_rout_cnt_q;
   logic                       data_rd_hold_q;
   l2_ev_st_e                  ev_st_q;
   logic [L2_SET_W-1:0]        ev_set_q;
@@ -761,7 +770,7 @@ module l2_bank
            (p1_v && ((p1_k == OP_REFILL) || (p1_k == OP_CACHE_WR)) && (p1_st == st));
   endfunction
 
-  // Conservative credits from registered *_q only
+  // Conservative credits from registered *_q only (carry ref_wcnt/ref_need_vqd in s1_q/s2_q, no mshr_q index)
   logic [3:0] tp_mshr_c, tp_pf_c, tp_vqd_c, free_mshr_c, free_vqd_c, inf_pf_c;
   logic [3:0] avail_mshr, avail_vqd;
   logic [4:0] tp_rout_c, dp_rout_c, used_rout_c, avail_rout;
@@ -769,12 +778,13 @@ module l2_bank
   always_comb begin
     tp_mshr_c = 4'd0; tp_pf_c = 4'd0; tp_vqd_c = 4'd0; tp_rout_c = 5'd0;
     for (int k = 0; k < 2; k++) begin
-      logic                 pv;
-      l2_op_e               pk;
-      logic [L2_MSHR_W-1:0] psl;
-      pv  = (k == 0) ? s2_q.v         : s1_q.v;
-      pk  = (k == 0) ? s2_q.kind      : s1_q.kind;
-      psl = (k == 0) ? s2_q.mshr_slot : s1_q.mshr_slot;
+      logic       pv, p_need_vqd;
+      l2_op_e     pk;
+      logic [3:0] p_wcnt;
+      pv         = (k == 0) ? s2_q.v            : s1_q.v;
+      pk         = (k == 0) ? s2_q.kind         : s1_q.kind;
+      p_wcnt     = (k == 0) ? s2_q.ref_wcnt     : s1_q.ref_wcnt;
+      p_need_vqd = (k == 0) ? s2_q.ref_need_vqd : s1_q.ref_need_vqd;
       if (pv) begin
         if ((pk == OP_DEMAND_RD) || (pk == OP_PTW_RD) || (pk == OP_BYPASS_RD)) begin
           tp_mshr_c = tp_mshr_c + 4'd1;
@@ -785,8 +795,8 @@ module l2_bank
         end else if ((pk == OP_CACHE_WR) || (pk == OP_BYPASS_WR)) begin
           tp_vqd_c  = tp_vqd_c + 4'd1;
         end else if (pk == OP_REFILL) begin
-          if (!mshr_q[psl].stale_drop && !mshr_q[psl].is_bypass) tp_vqd_c = tp_vqd_c + 4'd1;
-          tp_rout_c = tp_rout_c + {1'b0, mshr_q[psl].waiter_cnt};
+          if (p_need_vqd) tp_vqd_c = tp_vqd_c + 4'd1;
+          tp_rout_c = tp_rout_c + {1'b0, p_wcnt};
         end
       end
     end
@@ -800,12 +810,21 @@ module l2_bank
     for (int i = 0; i < L2_VQD_N; i++) begin
       if (vqd_q[i].state == VQ_FREE) free_vqd_c = free_vqd_c + 4'd1;
     end
-    dp_rout_c   = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v};
+    dp_rout_c   = {3'd0, dp_rout_cnt_q};
     avail_mshr  = (free_mshr_c > tp_mshr_c) ? (free_mshr_c - tp_mshr_c) : 4'd0;
     avail_vqd   = (free_vqd_c  > tp_vqd_c)  ? (free_vqd_c  - tp_vqd_c)  : 4'd0;
     used_rout_c = rout_cnt_q + dp_rout_c + tp_rout_c;
     avail_rout  = (5'(L2_ROUT_N) > used_rout_c) ? (5'(L2_ROUT_N) - used_rout_c) : 5'd0;
   end
+
+  // Ring-buffer head entries
+  l2_wr_req_t wr_head_e;
+  l2_rd_req_t ptw_head_e, rd_head_e;
+  l2_pf_req_t pf_head_e;
+  assign wr_head_e  = wr_q_q[wr_head_q];
+  assign ptw_head_e = ptw_q_q[ptw_head_q];
+  assign rd_head_e  = rd_q_q[rd_head_q];
+  assign pf_head_e  = pf_q_q[pf_head_q];
 
   // Parallel 5-way candidate evaluation (all reading *_q only!)
   logic                 c_ref_v, c_wr_v, c_ptw_v, c_rd_v, c_pf_v;
@@ -840,9 +859,9 @@ module l2_bank
       end
     end
 
-    // Candidate 2: Write (wr_q[0])
-    wln         = wr_q_q[0].addr[31:6];
-    wset        = l2_set_of(wr_q_q[0].addr);
+    // Candidate 2: Write (wr_head_e)
+    wln         = wr_head_e.addr[31:6];
+    wset        = l2_set_of(wr_head_e.addr);
     in_vqd      = 1'b0;
     for (int v = 0; v < L2_VQD_N; v++) begin
       if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == wln)) in_vqd = 1'b1;
@@ -855,21 +874,21 @@ module l2_bank
       end
     end
     c_wr_ms_idx = ms_idx;
-    c_wr_stale  = ms_hit && !wr_q_q[0].is_bypass && mshr_q[ms_idx].is_pf && (mshr_q[ms_idx].waiter_cnt == 4'd0);
+    c_wr_stale  = ms_hit && !wr_head_e.is_bypass && mshr_q[ms_idx].is_pf && (mshr_q[ms_idx].waiter_cnt == 4'd0);
     c_wr_v      = tag_avail && (wr_cnt_q != 3'd0) &&
                   !in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], wln) &&
-                  (wr_q_q[0].is_bypass ||
+                  (wr_head_e.is_bypass ||
                    !evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, wset)) &&
                   !in_vqd && (avail_vqd >= 4'd1) &&
                   (!ms_hit || c_wr_stale);
 
-    // Candidate 3: PTW Read (ptw_q[0])
-    pln  = ptw_q_q[0].addr[31:6];
-    pset = l2_set_of(ptw_q_q[0].addr);
+    // Candidate 3: PTW Read (ptw_head_e)
+    pln  = ptw_head_e.addr[31:6];
+    pset = l2_set_of(ptw_head_e.addr);
     haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], pln) ||
            evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, pset);
     for (int w = 0; w < L2_WRQ_N; w++) begin
-      if ((3'(w) < wr_cnt_q) && (wr_q_q[w].addr[31:6] == pln)) haz = 1'b1;
+      if (wr_valid_q[w] && (wr_q_q[w].addr[31:6] == pln)) haz = 1'b1;
     end
     for (int v = 0; v < L2_VQD_N; v++) begin
       if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == pln)) haz = 1'b1;
@@ -882,19 +901,19 @@ module l2_bank
       end
     end
     c_ptw_ms_idx = ms_idx;
-    c_ptw_merge  = ms_hit && !ptw_q_q[0].is_bypass && !mshr_q[ms_idx].is_bypass &&
+    c_ptw_merge  = ms_hit && !ptw_head_e.is_bypass && !mshr_q[ms_idx].is_bypass &&
                    (mshr_q[ms_idx].waiter_cnt < 4'(L2_WAIT_N)) &&
                    !refill_in_pipe_q_fn(s2_q.v, s2_q.kind, s2_q.mshr_slot, s1_q.v, s1_q.kind, s1_q.mshr_slot, ms_idx);
     c_ptw_v      = tag_avail && (ptw_cnt_q != 4'd0) && !haz &&
                    (c_ptw_merge || (!ms_hit && (avail_mshr >= 4'd1) && (avail_rout >= 5'd1)));
 
-    // Candidate 4: Demand / Bypass Read (rd_q[0])
-    rln  = rd_q_q[0].addr[31:6];
-    rset = l2_set_of(rd_q_q[0].addr);
+    // Candidate 4: Demand / Bypass Read (rd_head_e)
+    rln  = rd_head_e.addr[31:6];
+    rset = l2_set_of(rd_head_e.addr);
     haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], rln) ||
            evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, rset);
     for (int w = 0; w < L2_WRQ_N; w++) begin
-      if ((3'(w) < wr_cnt_q) && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
+      if (wr_valid_q[w] && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
     end
     for (int v = 0; v < L2_VQD_N; v++) begin
       if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == rln)) haz = 1'b1;
@@ -907,14 +926,14 @@ module l2_bank
       end
     end
     c_rd_ms_idx = ms_idx;
-    c_rd_merge  = ms_hit && !rd_q_q[0].is_bypass && !mshr_q[ms_idx].is_bypass &&
+    c_rd_merge  = ms_hit && !rd_head_e.is_bypass && !mshr_q[ms_idx].is_bypass &&
                   (mshr_q[ms_idx].waiter_cnt < 4'(L2_WAIT_N)) &&
                   !refill_in_pipe_q_fn(s2_q.v, s2_q.kind, s2_q.mshr_slot, s1_q.v, s1_q.kind, s1_q.mshr_slot, ms_idx);
     c_rd_v      = tag_avail && (rd_cnt_q != 4'd0) && !haz &&
                   (c_rd_merge || (!ms_hit && (avail_mshr >= 4'(1 + L2_PTW_RES)) && (avail_rout >= 5'd1)));
 
-    // Candidate 5: Prefetch (pf_q[0], only when demand queues are empty)
-    fln       = pf_q_q[0].line;
+    // Candidate 5: Prefetch (pf_head_e, only when demand queues are empty)
+    fln       = pf_head_e.line;
     fset      = l2_set_of({fln, 6'd0});
     c_pf_drop = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], fln);
     for (int v = 0; v < L2_VQD_N; v++) begin
@@ -960,53 +979,55 @@ module l2_bank
     s4_trig_pch    = 12'd0;
 
     if (win_ref) begin
-      s1_d           = '0;
-      s1_d.v         = 1'b1;
-      s1_d.kind      = OP_REFILL;
-      s1_d.addr      = mshr_q[c_ref_slot].addr;
-      s1_d.mshr_slot = c_ref_slot;
-      tag_re         = !mshr_q[c_ref_slot].is_bypass;
-      tag_rset       = l2_set_of(mshr_q[c_ref_slot].addr);
+      s1_d              = '0;
+      s1_d.v            = 1'b1;
+      s1_d.kind         = OP_REFILL;
+      s1_d.addr         = mshr_q[c_ref_slot].addr;
+      s1_d.mshr_slot    = c_ref_slot;
+      s1_d.ref_wcnt     = mshr_q[c_ref_slot].waiter_cnt;
+      s1_d.ref_need_vqd = !mshr_q[c_ref_slot].stale_drop && !mshr_q[c_ref_slot].is_bypass;
+      tag_re            = !mshr_q[c_ref_slot].is_bypass;
+      tag_rset          = l2_set_of(mshr_q[c_ref_slot].addr);
     end else if (win_wr) begin
-      s1_d     = '{v: 1'b1, kind: (wr_q_q[0].is_bypass ? OP_BYPASS_WR : OP_CACHE_WR),
-                   master: wr_q_q[0].master, addr: wr_q_q[0].addr, total_size: wr_q_q[0].total_size,
-                   id: wr_q_q[0].id, pc_hash: 12'd0, mshr_slot: '0, from_bingo: 1'b0,
-                   wdata: wr_q_q[0].wdata, strb: wr_q_q[0].strb};
+      s1_d     = '{v: 1'b1, kind: (wr_head_e.is_bypass ? OP_BYPASS_WR : OP_CACHE_WR),
+                   master: wr_head_e.master, addr: wr_head_e.addr, total_size: wr_head_e.total_size,
+                   id: wr_head_e.id, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
+                   from_bingo: 1'b0, wdata: wr_head_e.wdata, strb: wr_head_e.strb};
       tag_re   = 1'b1;
-      tag_rset = l2_set_of(wr_q_q[0].addr);
+      tag_rset = l2_set_of(wr_head_e.addr);
     end else if (win_ptw) begin
       if (!c_ptw_merge) begin
-        s1_d     = '{v: 1'b1, kind: (ptw_q_q[0].is_bypass ? OP_BYPASS_RD : OP_PTW_RD),
-                     master: ptw_q_q[0].master, addr: ptw_q_q[0].addr, total_size: ptw_q_q[0].total_size,
-                     id: ptw_q_q[0].id, pc_hash: ptw_q_q[0].pc_hash, mshr_slot: '0,
+        s1_d     = '{v: 1'b1, kind: (ptw_head_e.is_bypass ? OP_BYPASS_RD : OP_PTW_RD),
+                     master: ptw_head_e.master, addr: ptw_head_e.addr, total_size: ptw_head_e.total_size,
+                     id: ptw_head_e.id, pc_hash: ptw_head_e.pc_hash, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                      from_bingo: 1'b0, wdata: '0, strb: '0};
         tag_re   = 1'b1;
-        tag_rset = l2_set_of(ptw_q_q[0].addr);
+        tag_rset = l2_set_of(ptw_head_e.addr);
       end
     end else if (win_rd) begin
       if (c_rd_merge) begin
         if (mshr_q[c_rd_ms_idx].is_pf && (mshr_q[c_rd_ms_idx].waiter_cnt == 4'd0) &&
-            (rd_q_q[0].master == 2'(L2_M_DCACHE_R))) begin
+            (rd_head_e.master == 2'(L2_M_DCACHE_R))) begin
           s4_trig_v      = 1'b1;
           s4_trig_pf     = mshr_q[c_rd_ms_idx].pf_from_bingo;
           s4_trig_bop_pf = !mshr_q[c_rd_ms_idx].pf_from_bingo;
-          s4_trig_line   = rd_q_q[0].addr[31:6];
-          s4_trig_pch    = rd_q_q[0].pc_hash;
+          s4_trig_line   = rd_head_e.addr[31:6];
+          s4_trig_pch    = rd_head_e.pc_hash;
         end
       end else begin
-        s1_d     = '{v: 1'b1, kind: (rd_q_q[0].is_bypass ? OP_BYPASS_RD : OP_DEMAND_RD),
-                     master: rd_q_q[0].master, addr: rd_q_q[0].addr, total_size: rd_q_q[0].total_size,
-                     id: rd_q_q[0].id, pc_hash: rd_q_q[0].pc_hash, mshr_slot: '0,
+        s1_d     = '{v: 1'b1, kind: (rd_head_e.is_bypass ? OP_BYPASS_RD : OP_DEMAND_RD),
+                     master: rd_head_e.master, addr: rd_head_e.addr, total_size: rd_head_e.total_size,
+                     id: rd_head_e.id, pc_hash: rd_head_e.pc_hash, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                      from_bingo: 1'b0, wdata: '0, strb: '0};
         tag_re   = 1'b1;
-        tag_rset = l2_set_of(rd_q_q[0].addr);
+        tag_rset = l2_set_of(rd_head_e.addr);
       end
     end else if (win_pf && !c_pf_drop) begin
-      s1_d     = '{v: 1'b1, kind: OP_PREFETCH, master: 2'd0, addr: {pf_q_q[0].line, 6'd0},
-                   total_size: 8'd63, id: 4'd0, pc_hash: 12'd0, mshr_slot: '0,
-                   from_bingo: pf_q_q[0].from_bingo, wdata: '0, strb: '0};
+      s1_d     = '{v: 1'b1, kind: OP_PREFETCH, master: 2'd0, addr: {pf_head_e.line, 6'd0},
+                   total_size: 8'd63, id: 4'd0, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
+                   from_bingo: pf_head_e.from_bingo, wdata: '0, strb: '0};
       tag_re   = 1'b1;
-      tag_rset = l2_set_of({pf_q_q[0].line, 6'd0});
+      tag_rset = l2_set_of({pf_head_e.line, 6'd0});
     end
   end
 
@@ -1065,13 +1086,13 @@ module l2_bank
       end else if (win_ptw && c_ptw_merge && (c_ptw_ms_idx == L2_MSHR_W'(i))) begin
         if (mshr_q[i].is_pf && (mshr_q[i].waiter_cnt == 4'd0)) mshr_d[i].is_pf = 1'b0;
         mshr_d[i].is_ptw                             = 1'b1;
-        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = ptw_q_q[0].master;
-        mshr_d[i].w_id[mshr_q[i].waiter_cnt[2:0]]     = ptw_q_q[0].id;
+        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = ptw_head_e.master;
+        mshr_d[i].w_id[mshr_q[i].waiter_cnt[2:0]]     = ptw_head_e.id;
         mshr_d[i].waiter_cnt                         = mshr_q[i].waiter_cnt + 4'd1;
       end else if (win_rd && c_rd_merge && (c_rd_ms_idx == L2_MSHR_W'(i))) begin
         if (mshr_q[i].is_pf && (mshr_q[i].waiter_cnt == 4'd0)) mshr_d[i].is_pf = 1'b0;
-        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = rd_q_q[0].master;
-        mshr_d[i].w_id[mshr_q[i].waiter_cnt[2:0]]     = rd_q_q[0].id;
+        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = rd_head_e.master;
+        mshr_d[i].w_id[mshr_q[i].waiter_cnt[2:0]]     = rd_head_e.id;
         mshr_d[i].waiter_cnt                         = mshr_q[i].waiter_cnt + 4'd1;
       end
     end
@@ -1114,67 +1135,85 @@ module l2_bank
   assign pf_s4_trig_pch    = s4_trig_pch;
 
   // =========================================================================
-  // Step 5 & Step 6: Queue Pop + Push (pf_dup checks registered pf_q_q)
+  // Step 5 & Step 6: Zero-Shift Ring-Buffer Queue Pop + Push
   // =========================================================================
-  l2_rd_req_t ptw_p [L2_RDQ_N], ptw_d [L2_RDQ_N];
-  logic [3:0] ptw_cnt_p, ptw_cnt_d;
-  l2_rd_req_t rd_p  [L2_RDQ_N], rd_d  [L2_RDQ_N];
-  logic [3:0] rd_cnt_p, rd_cnt_d;
-  l2_wr_req_t wr_p  [L2_WRQ_N], wr_d  [L2_WRQ_N];
-  logic [2:0] wr_cnt_p, wr_cnt_d;
-  l2_pf_req_t pf_p  [L2_PFQ_N], pf_d  [L2_PFQ_N];
-  logic [3:0] pf_cnt_p, pf_cnt_d;
+  l2_rd_req_t          ptw_d [L2_RDQ_N];
+  logic [2:0]          ptw_head_d, ptw_tail_d;
+  logic [3:0]          ptw_cnt_d;
+  l2_rd_req_t          rd_d  [L2_RDQ_N];
+  logic [2:0]          rd_head_d, rd_tail_d;
+  logic [3:0]          rd_cnt_d;
+  l2_wr_req_t          wr_d  [L2_WRQ_N];
+  logic [1:0]          wr_head_d, wr_tail_d;
+  logic [2:0]          wr_cnt_d;
+  logic [L2_WRQ_N-1:0] wr_valid_d;
+  l2_pf_req_t          pf_d  [L2_PFQ_N];
+  logic [2:0]          pf_head_d, pf_tail_d;
+  logic [3:0]          pf_cnt_d;
+  logic [L2_PFQ_N-1:0] pf_valid_d;
 
-  always_comb begin
-    for (int i = 0; i < L2_WRQ_N; i++) wr_p[i] = (pop_wr && (i + 1 < L2_WRQ_N)) ? wr_q_q[i + 1] : wr_q_q[i];
-    wr_cnt_p = pop_wr ? (wr_cnt_q - 3'd1) : wr_cnt_q;
-
-    for (int i = 0; i < L2_RDQ_N; i++) ptw_p[i] = (pop_ptw && (i + 1 < L2_RDQ_N)) ? ptw_q_q[i + 1] : ptw_q_q[i];
-    ptw_cnt_p = pop_ptw ? (ptw_cnt_q - 4'd1) : ptw_cnt_q;
-
-    for (int i = 0; i < L2_RDQ_N; i++) rd_p[i] = (pop_rd && (i + 1 < L2_RDQ_N)) ? rd_q_q[i + 1] : rd_q_q[i];
-    rd_cnt_p = pop_rd ? (rd_cnt_q - 4'd1) : rd_cnt_q;
-
-    for (int i = 0; i < L2_PFQ_N; i++) pf_p[i] = (pop_pf && (i + 1 < L2_PFQ_N)) ? pf_q_q[i + 1] : pf_q_q[i];
-    pf_cnt_p = pop_pf ? (pf_cnt_q - 4'd1) : pf_cnt_q;
-  end
+  logic [1:0]          dp_rout_cnt_d;
+  assign dp_rout_cnt_d = dp_rout_cnt_q + {1'b0, dp0_d.v} - {1'b0, dp2_q.v};
 
   always_comb begin
     logic pf_dup;
-    for (int i = 0; i < L2_WRQ_N; i++) wr_d[i] = wr_p[i];
-    wr_cnt_d = wr_cnt_p;
+
+    // wr_q ring buffer
+    for (int i = 0; i < L2_WRQ_N; i++) wr_d[i] = wr_q_q[i];
+    wr_head_d  = wr_head_q + {1'b0, pop_wr};
+    wr_tail_d  = wr_tail_q;
+    wr_cnt_d   = pop_wr ? (wr_cnt_q - 3'd1) : wr_cnt_q;
+    wr_valid_d = wr_valid_q;
+    if (pop_wr) wr_valid_d[wr_head_q] = 1'b0;
     for (int w = 0; w < L2_NW; w++) begin
       if (wr_push_v[w] && (wr_cnt_d < 3'(L2_WRQ_N))) begin
-        wr_d[wr_cnt_d[1:0]] = wr_push_req[w];
-        wr_cnt_d = wr_cnt_d + 3'd1;
+        wr_d[wr_tail_d]       = wr_push_req[w];
+        wr_valid_d[wr_tail_d] = 1'b1;
+        wr_tail_d             = wr_tail_d + 2'd1;
+        wr_cnt_d              = wr_cnt_d + 3'd1;
       end
     end
 
-    for (int i = 0; i < L2_RDQ_N; i++) ptw_d[i] = ptw_p[i];
-    ptw_cnt_d = ptw_cnt_p;
+    // ptw_q ring buffer
+    for (int i = 0; i < L2_RDQ_N; i++) ptw_d[i] = ptw_q_q[i];
+    ptw_head_d = ptw_head_q + {2'd0, pop_ptw};
+    ptw_tail_d = ptw_tail_q;
+    ptw_cnt_d  = pop_ptw ? (ptw_cnt_q - 4'd1) : ptw_cnt_q;
     if (ptw_push_v && (ptw_cnt_d < 4'(L2_RDQ_N))) begin
-      ptw_d[ptw_cnt_d[2:0]] = ptw_push_req;
-      ptw_cnt_d = ptw_cnt_d + 4'd1;
+      ptw_d[ptw_tail_d] = ptw_push_req;
+      ptw_tail_d        = ptw_tail_d + 3'd1;
+      ptw_cnt_d         = ptw_cnt_d + 4'd1;
     end
 
-    for (int i = 0; i < L2_RDQ_N; i++) rd_d[i] = rd_p[i];
-    rd_cnt_d = rd_cnt_p;
+    // rd_q ring buffer
+    for (int i = 0; i < L2_RDQ_N; i++) rd_d[i] = rd_q_q[i];
+    rd_head_d = rd_head_q + {2'd0, pop_rd};
+    rd_tail_d = rd_tail_q;
+    rd_cnt_d  = pop_rd ? (rd_cnt_q - 4'd1) : rd_cnt_q;
     for (int k = 0; k < L2_NR; k++) begin
       if (rd_push_v[k] && (rd_cnt_d < 4'(L2_RDQ_N))) begin
-        rd_d[rd_cnt_d[2:0]] = rd_push_req[k];
-        rd_cnt_d = rd_cnt_d + 4'd1;
+        rd_d[rd_tail_d] = rd_push_req[k];
+        rd_tail_d       = rd_tail_d + 3'd1;
+        rd_cnt_d        = rd_cnt_d + 4'd1;
       end
     end
 
+    // pf_q ring buffer (pf_dup checks registered pf_valid_q / pf_q_q)
     pf_dup = 1'b0;
     for (int i = 0; i < L2_PFQ_N; i++) begin
-      if ((4'(i) < pf_cnt_q) && (pf_q_q[i].line == pf_push_req.line)) pf_dup = 1'b1;
+      if (pf_valid_q[i] && (pf_q_q[i].line == pf_push_req.line)) pf_dup = 1'b1;
     end
-    for (int i = 0; i < L2_PFQ_N; i++) pf_d[i] = pf_p[i];
-    pf_cnt_d = pf_cnt_p;
+    for (int i = 0; i < L2_PFQ_N; i++) pf_d[i] = pf_q_q[i];
+    pf_head_d  = pf_head_q + {2'd0, pop_pf};
+    pf_tail_d  = pf_tail_q;
+    pf_cnt_d   = pop_pf ? (pf_cnt_q - 4'd1) : pf_cnt_q;
+    pf_valid_d = pf_valid_q;
+    if (pop_pf) pf_valid_d[pf_head_q] = 1'b0;
     if (pf_push_v && pf_q_has_room && !pf_dup) begin
-      pf_d[pf_cnt_p[2:0]] = pf_push_req;
-      pf_cnt_d = pf_cnt_p + 4'd1;
+      pf_d[pf_tail_d]       = pf_push_req;
+      pf_valid_d[pf_tail_d] = 1'b1;
+      pf_tail_d             = pf_tail_d + 3'd1;
+      pf_cnt_d              = pf_cnt_d + 4'd1;
     end
   end
 
@@ -1183,10 +1222,20 @@ module l2_bank
   // =========================================================================
   always_ff @(posedge clk) begin
     if (!rst_n) begin
+      ptw_head_q     <= 3'd0;
+      ptw_tail_q     <= 3'd0;
       ptw_cnt_q      <= 4'd0;
+      rd_head_q      <= 3'd0;
+      rd_tail_q      <= 3'd0;
       rd_cnt_q       <= 4'd0;
+      wr_head_q      <= 2'd0;
+      wr_tail_q      <= 2'd0;
       wr_cnt_q       <= 3'd0;
+      wr_valid_q     <= '0;
+      pf_head_q      <= 3'd0;
+      pf_tail_q      <= 3'd0;
       pf_cnt_q       <= 4'd0;
+      pf_valid_q     <= '0;
       rout_head_q    <= 4'd0;
       rout_tail_q    <= 4'd0;
       rout_cnt_q     <= 5'd0;
@@ -1197,15 +1246,26 @@ module l2_bank
       dp0_q          <= '0;
       dp1_q          <= '0;
       dp2_q          <= '0;
+      dp_rout_cnt_q  <= 2'd0;
       data_rd_hold_q <= 1'b0;
       ev_st_q        <= L2_EV_IDLE;
       for (int i = 0; i < L2_MSHR_N; i++) mshr_q[i] <= '0;
       for (int i = 0; i < L2_VQD_N;  i++) vqd_q[i]  <= '0;
     end else begin
+      ptw_head_q     <= ptw_head_d;
+      ptw_tail_q     <= ptw_tail_d;
       ptw_cnt_q      <= ptw_cnt_d;
+      rd_head_q      <= rd_head_d;
+      rd_tail_q      <= rd_tail_d;
       rd_cnt_q       <= rd_cnt_d;
+      wr_head_q      <= wr_head_d;
+      wr_tail_q      <= wr_tail_d;
       wr_cnt_q       <= wr_cnt_d;
+      wr_valid_q     <= wr_valid_d;
+      pf_head_q      <= pf_head_d;
+      pf_tail_q      <= pf_tail_d;
       pf_cnt_q       <= pf_cnt_d;
+      pf_valid_q     <= pf_valid_d;
       rout_head_q    <= rout_head_d;
       rout_tail_q    <= rout_tail_d;
       rout_cnt_q     <= rout_cnt_d;
@@ -1216,12 +1276,28 @@ module l2_bank
       dp0_q          <= dp0_d;
       dp1_q          <= dp1_d;
       dp2_q          <= dp2_d;
+      dp_rout_cnt_q  <= dp_rout_cnt_d;
       data_rd_hold_q <= data_rd_hold_d;
       ev_st_q        <= ev_st_d;
       for (int i = 0; i < L2_MSHR_N; i++) mshr_q[i] <= mshr_d[i];
       for (int i = 0; i < L2_VQD_N;  i++) vqd_q[i]  <= vqd_d[i];
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    dp_rout_cnt_q == ({1'b0, dp0_q.v} + {1'b0, dp1_q.v} + {1'b0, dp2_q.v}));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (s1_q.v && (s1_q.kind == OP_REFILL)) |->
+      ((s1_q.ref_wcnt == mshr_q[s1_q.mshr_slot].waiter_cnt) &&
+       (s1_q.ref_need_vqd == (!mshr_q[s1_q.mshr_slot].stale_drop && !mshr_q[s1_q.mshr_slot].is_bypass))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (s2_q.v && (s2_q.kind == OP_REFILL)) |->
+      ((s2_q.ref_wcnt == mshr_q[s2_q.mshr_slot].waiter_cnt) &&
+       (s2_q.ref_need_vqd == (!mshr_q[s2_q.mshr_slot].stale_drop && !mshr_q[s2_q.mshr_slot].is_bypass))));
+  assert property (@(posedge clk) disable iff (!rst_n) 3'($countones(wr_valid_q)) == wr_cnt_q);
+  assert property (@(posedge clk) disable iff (!rst_n) 4'($countones(pf_valid_q)) == pf_cnt_q);
+`endif
 
   always_ff @(posedge clk) begin
     s2_meta_q      <= s2_meta_d;
