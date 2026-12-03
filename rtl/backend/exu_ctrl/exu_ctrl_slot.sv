@@ -4,6 +4,7 @@
 module exu_ctrl_slot
   import ttg_cfg_pkg::*;
   import exu_ctrl_pkg::*;
+  import exu_fu_pkg::*;
 (
   input  logic                     clk,
   input  logic                     rst_n,
@@ -17,23 +18,36 @@ module exu_ctrl_slot
   output logic [N_FU-1:0]          fu_en,
   output logic [N_FU-1:0]          fu_occ,
   output xc_inst_t                 fu_inst [N_FU],
+  output alu_ctl_t                 alu_ctl [ALU_NUM],
   output logic [CSR_IDX_WIDTH-1:0] csr_idx
 );
+
+  localparam logic [31:0] ALU_OPS = 32'(xc_kind_mask(XC_K_ALU));
 
   logic [ISSUE_WIDTH-1:0]   valid_q, valid_d, port_load, port_live;
   xc_inst_t                 slot_q [ISSUE_WIDTH];
   xc_inst_t                 slot_d [ISSUE_WIDTH];
+  alu_ctl_t                 alu_ctl_q [ALU_NUM];
+  alu_ctl_t                 alu_ctl_d [ALU_NUM];
   logic [CSR_IDX_WIDTH-1:0] csr_idx_q, csr_idx_d;
 
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_port
-    logic slot_killed;
+    logic     slot_killed;
+    xc_inst_t inst_in;
     always_comb begin
       slot_killed  = xc_killed(mispred, slot_q[p].rob_idx, slot_q[p].rob_flag, kill_rob_idx, kill_rob_flag);
       port_live[p] = valid_q[p] && !flush && !slot_killed;
       port_load[p] = !flush && iss_valid[p] &&
                      !xc_killed(mispred, iss_inst[p].rob_idx, iss_inst[p].rob_flag, kill_rob_idx, kill_rob_flag);
       valid_d[p]   = port_load[p];
-      slot_d[p]    = port_load[p] ? iss_inst[p] : slot_q[p];
+      // RR-stage operand pre-selection for ALU ops: resolve src1_is_pc / src2_is_imm before slot_q
+      // so EX-stage alu.sv starts directly from registered opa/opb FFs (0 cycle change).
+      inst_in      = iss_inst[p];
+      if ((p < ALU_NUM) && ALU_OPS[iss_inst[p].op]) begin
+        inst_in.src1_rdata = iss_inst[p].src1_is_pc  ? iss_inst[p].pc : iss_inst[p].src1_rdata;
+        inst_in.src2_rdata = iss_inst[p].src2_is_imm ? XLEN_BITS'($signed(iss_inst[p].imm)) : iss_inst[p].src2_rdata;
+      end
+      slot_d[p]    = port_load[p] ? inst_in : slot_q[p];
     end
 
     always_ff @(posedge clk) begin
@@ -44,6 +58,22 @@ module exu_ctrl_slot
         valid_q[p] <= valid_d[p];
         slot_q[p]  <= slot_d[p];
       end
+    end
+  end
+
+  // RR-stage ALU control pre-decode registered alongside slot_q
+  for (genvar i = 0; i < ALU_NUM; i++) begin : g_alu_ctl
+    localparam int PORT = xc_fu_port(xc_kind_fu(XC_K_ALU, i));
+    always_comb begin
+      alu_ctl_d[i] = port_load[PORT]
+                   ? alu_decode_fn(iss_inst[PORT].op, iss_inst[PORT].func3, iss_inst[PORT].func7,
+                                   iss_inst[PORT].src2_is_imm, iss_inst[PORT].is_word, iss_inst[PORT].imm[4:0])
+                   : alu_ctl_q[i];
+      alu_ctl[i]   = alu_ctl_q[i];
+    end
+    always_ff @(posedge clk) begin
+      if (!rst_n) alu_ctl_q[i] <= '0;
+      else        alu_ctl_q[i] <= alu_ctl_d[i];
     end
   end
 

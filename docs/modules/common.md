@@ -3,7 +3,7 @@ module: common
 area: core
 rtl: rtl/common（ttg_cfg_pkg.sv、fp_pkg.sv、ttg_first_set.sv、ttg_onehot_mux.sv、ttg_onehot_to_idx.sv、ttg_popcount.sv、ttg_pick_k.sv；sram/ttg_sram_pkg.sv、ttg_sram_1rw.sv、ttg_sram_1r1w.sv、ttg_rst_sweep.sv）
 model: 配置包对应 trace-model include/config.h（经 harness/tools/gen_cfg_pkg.py 取值）；fp_pkg 的 FP 延迟取自同一份 config.h；五个组合原语和 SRAM 包装是 RTL 独有，模型里没有对应
-status: 原语有穷举测试（make prims）和综合 / 仿真两种写法的等价测试（tests/common_prims/run.sh）；配置包与 config.h 不是机器同步的（见第 2 节）；整核 fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt
+status: 原语有穷举测试（make prims）和综合 / 仿真两种写法的等价测试（tests/common_prims/run.sh 100k PASS；`EXP-083` 将 `ttg_popcount` 综合路径压平为无递归子模块边界的 3:2 CSA Wallace 树）；整核 `fm_gate.sh` 78/78，周期对 scripts/ref_cycles.txt
 depth: 待测（第 6 节只有从代码读出的估计）
 ---
 

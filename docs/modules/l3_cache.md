@@ -3,8 +3,8 @@ module: l3_cache
 area: memsys
 rtl: rtl/memsys/l3_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L3.cpp、include/AXI_L3.h（类 `AXI_L3`）
-status: Phase 3 已验证（`EXP-082 main`，lint 0/0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 全通，rv64gc Linux 26/26 窗 PT/UP 逐拍全等、0 FM 错误）
-depth: SMIC 12nm 真实 DC（`real` 33 宏，`dc-ultra-fast`, `0.50ns`）：`l3_slice` 总面积 `3,405.7k µm²`（`dreq_q` 彻底消除 `s3_q→32-macro Data SRAM` 瓶颈；宏 2-cycle MCP `1.31/2 = 0.655 ns / 1.53 GHz`；暴露次级单周期控制链 S0 credit `s2_q.mshr_slot→avail_rout→u_tag_ram/ADR` `1.11 ns`）
+status: Phase 3 已验证（`EXP-083 main`，lint 0/0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 8/8）
+depth: SMIC 12nm 真实 DC（`real` 33 宏 + `set_multicycle_path 2`，`dc-ultra-fast`, `0.50ns`）：`l3_slice` 总面积 `3,408.9k µm²`，**逻辑级数 5 级，WNS `−0.37 ns`（2-cycle MCP `1.37/2 = 0.685 ns` → ~1.46–1.53 GHz，较 EXP-081 ~860 MHz +70%）**；`dreq_q` + `dp_rout_cnt_q` + `ref_wcnt` + `wr_q` 环形缓冲彻底消除全部单周期控制瓶颈，前十全回归物理 SRAM 宏输出
 ---
 
 # l3_cache 设计文档

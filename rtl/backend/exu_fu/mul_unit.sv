@@ -14,6 +14,7 @@ module mul_unit
   input  logic                     flush_rob_flag,
   input  logic [1:0]               func3,
   input  logic                     is_word,
+  input  logic                     is_clmul,
   input  logic [XLEN_BITS-1:0]     src1_rdata,
   input  logic [XLEN_BITS-1:0]     src2_rdata,
   input  logic [ROB_IDX_WIDTH-1:0] rob_idx,
@@ -35,7 +36,8 @@ module mul_unit
   /* verilator lint_on UNUSEDSIGNAL */
 
   mul_core u_core (
-    .clk(clk), .func3(func3), .is_word(is_word), .src1_rdata(src1_rdata), .src2_rdata(src2_rdata), .result(product)
+    .clk(clk), .func3(func3), .is_word(is_word), .is_clmul(is_clmul),
+    .src1_rdata(src1_rdata), .src2_rdata(src2_rdata), .result(product)
   );
 
   always_comb begin

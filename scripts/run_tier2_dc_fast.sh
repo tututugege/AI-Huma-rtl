@@ -58,7 +58,7 @@ else
   cp "$RTL_ROOT/files.f" "$WORK/files.f"
 fi
 
-PRE_COMPILE_TCL=""
+PRE_COMPILE_TCL="${PRE_COMPILE_TCL:-}"
 RETIME_AFTER=0
 if [ "$EFFORT" = "dc-ultra" ]; then
   COMPILE_CLK="$CLK_NS"

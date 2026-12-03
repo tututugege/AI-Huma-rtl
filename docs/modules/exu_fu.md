@@ -3,8 +3,8 @@ module: exu_fu
 area: backend
 rtl: rtl/backend/exu_fu
 model: trace-model back-end/Exu/include/Fu.h（`FuUnit`、`FuMode`、`fu_pipe_latency`、`fu::iter_latency`、`fu::compute`）和 back-end/Exu/Exu.cpp（`Exu::exec` 里按模式处理 FU 的部分）；没有独立的调度单元，属于 `back.exu`
-status: 整核周期与模型逐个相等（`EXP-081 main`，`lint`/`lint_chip`/`lint_soc` 0，`fp_synth_check` 2,349,995 全 0 差，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: 18 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`exu` 关键路径 **`0.91 → 0.78 ns`**（WNS **`−0.49 → −0.36 ns`**，reg2reg `−0.35 ns`，~**1.28–1.30 GHz / +16.7% Fmax**），48 → **18 层**，TNS `−1,438.07`，总面积 **`76.86k µm²`**（`fp_fma_core` 6 拍 + `fp_fcvt_core` 2 拍流水化双双退出顶路径）
+status: 整核周期与模型逐个相等（`EXP-083 main`，`lint`/`lint_chip`/`lint_soc` 0，`mul_check` 400 万 0 差，`common_prims` 10 万 0 差，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 8/8）
+depth: 17 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-083 Wave 4` `exu` **WNS `−0.36 → −0.34 ns`（~1.30+ GHz）、面积 `76.86k → 61.03k µm²`（−20.6%）**；删除 6 份单拍 `alu_clmul.sv`（迁入 2 路 3 拍 `mul_core.sv`）+ RR 拍 `exu_ctrl_slot` 预选 `opa`/`opb` 与预译码 `alu_ctl_q` + `ttg_popcount` 扁平 3:2 CSA 树
 ---
 
 # exu_fu 设计文档

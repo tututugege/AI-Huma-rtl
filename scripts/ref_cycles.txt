@@ -39,6 +39,7 @@
 # 2026-12-02 regen_refs.sh: trace-model 773d3a6 default; EXP-080 Wave 1a+1c
 # 2026-12-02 regen_refs.sh: trace-model fd43a93 default; EXP-081 core timing W2
 # 2026-12-03 regen_refs.sh: trace-model 85a01ca default; EXP-082 Core Timing Wave 3
+# 2026-12-03 regen_refs.sh: trace-model fa58ff0 default; EXP-083 Core Timing Wave 4
 1491 add/add.bin
 1497 add-longlong/add-longlong.bin
 2053 atomic-boundary/atomic-boundary.bin

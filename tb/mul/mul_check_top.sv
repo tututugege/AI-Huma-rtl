@@ -11,7 +11,7 @@ module mul_check_top
   output logic [XLEN_BITS-1:0] r_beh,
   output logic [XLEN_BITS-1:0] r_tree
 );
-  mul_core #(.STRUCT(1'b0)) u_beh  (.clk(clk), .func3(func3), .is_word(is_word), .src1_rdata(a), .src2_rdata(b), .result(r_beh));
-  mul_core #(.STRUCT(1'b1)) u_tree (.clk(clk), .func3(func3), .is_word(is_word), .src1_rdata(a), .src2_rdata(b), .result(r_tree));
+  mul_core #(.STRUCT(1'b0)) u_beh  (.clk(clk), .func3(func3), .is_word(is_word), .is_clmul(1'b0), .src1_rdata(a), .src2_rdata(b), .result(r_beh));
+  mul_core #(.STRUCT(1'b1)) u_tree (.clk(clk), .func3(func3), .is_word(is_word), .is_clmul(1'b0), .src1_rdata(a), .src2_rdata(b), .result(r_tree));
 endmodule
 `default_nettype wire
