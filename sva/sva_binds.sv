@@ -3,7 +3,7 @@ bind rob_core sva_rob u_sva_rob (
   .clk             (clk),
   .rst_n           (rst_n),
   .count_q         (count_q),
-  .head_oh_q       (head_oh_q),
+  .head_oh_q       (rd_onehot_q[ROB_BANK_NUM-1]),
   .hb_oh_q         (hb_oh_q),
   .rob2dis_empty   (rob2dis_empty),
   .rob2dis_free    (rob2dis_free),

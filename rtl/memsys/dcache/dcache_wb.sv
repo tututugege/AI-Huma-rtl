@@ -31,6 +31,7 @@ module dcache_wb
   input  logic [LINE_W-1:0]    push_line,
   input  logic [LINE_BITS-1:0] push_data,
   output logic [CNT_W-1:0]     free,
+  output logic                 has_room,
   output logic [NLD-1:0]       byp_hit,
   output logic [DW-1:0]          byp_data  [NLD],
   output logic [NST-1:0]       mrg_ok,
@@ -44,81 +45,110 @@ module dcache_wb
   logic [LINE_W-1:0]    line_q [WB_N];
   logic [LINE_BITS-1:0] data_q [WB_N];
   logic [CNT_W-1:0]     count_q;
-  logic [WB_IDW-1:0]    head_q;
+  logic [WB_IDW-1:0]    head_q, tail_q;
+  logic [WB_N-1:0]      head_oh_q, tail_oh_q, valid_q, lt_head_q;
   logic                 send_q;
 
   // ---- A: AXI ----
   logic              pop, send_a;
   logic [CNT_W-1:0]  count_a;
   logic [WB_IDW-1:0] head_a;
+  logic [WB_N-1:0]   head_a_oh, valid_a, lt_head_a;
   always_comb begin
-    pop     = ax_resp_valid && count_q != '0;
-    send_a  = ax_resp_valid ? 1'b0 : (ax_req_accepted ? 1'b1 : send_q);
-    count_a = count_q - CNT_W'(pop);
-    head_a  = head_q + WB_IDW'(pop);
+    pop       = ax_resp_valid && (|valid_q);
+    send_a    = ax_resp_valid ? 1'b0 : (ax_req_accepted ? 1'b1 : send_q);
+    count_a   = count_q - CNT_W'(pop);
+    head_a    = head_q + WB_IDW'(pop);
+    head_a_oh = pop ? {head_oh_q[WB_N-2:0], head_oh_q[WB_N-1]} : head_oh_q;
+    valid_a   = valid_q & ~({WB_N{pop}} & head_oh_q);
+    lt_head_a = pop ? (head_oh_q[WB_N-1] ? '0 : {lt_head_q[WB_N-2:0], 1'b1}) : lt_head_q;
   end
-  assign free = CNT_W'(WB_N) - count_a;
+  assign free     = CNT_W'(WB_N) - count_a;
+  assign has_room = ~(&valid_a);
 
   // ---- A: lookups ----
   logic [WB_IDW-1:0] byp_idx [NLD];
+  logic [WB_N-1:0]   byp_oh  [NLD];
   logic [NLD-1:0]    byp_found;
   logic [WB_IDW-1:0] mrg_idx [NST];
+  logic [WB_N-1:0]   mrg_oh  [NST];
   logic [NST-1:0]    mrg_found;
   for (genvar i = 0; i < NLD; i++) begin : g_byp
-    dcache_wb_find u_find (.ent_line(line_q), .head(head_a), .count(count_a), .line(byp_line[i]),
-                           .hit(byp_found[i]), .idx(byp_idx[i]));
-    assign byp_hit[i]  = byp_en[i] && byp_found[i];
-    assign byp_data[i] = line_word(data_q[byp_idx[i]], byp_word[i]);
+    logic [DW-1:0] ent_word [WB_N];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [WB_IDW-1:0] unused_byp_idx;
+    /* verilator lint_on UNUSEDSIGNAL */
+    dcache_wb_find u_find (.ent_line(line_q), .ent_valid(valid_a), .lt_head(lt_head_a), .line(byp_line[i]),
+                           .hit(byp_found[i]), .idx_oh(byp_oh[i]), .idx(byp_idx[i]));
+    assign unused_byp_idx = byp_idx[i];
+    assign byp_hit[i]     = byp_en[i] && byp_found[i];
+    for (genvar e = 0; e < WB_N; e++) begin : g_ew
+      assign ent_word[e] = line_word(data_q[e], byp_word[i]);
+    end
+    ttg_onehot_mux #(.N(WB_N), .W(DW)) u_byp_mux (.sel(byp_oh[i]), .data(ent_word), .out(byp_data[i]));
   end
   for (genvar i = 0; i < NST; i++) begin : g_mrg
-    dcache_wb_find u_find (.ent_line(line_q), .head(head_a), .count(count_a), .line(mrg_line[i]),
-                           .hit(mrg_found[i]), .idx(mrg_idx[i]));
-    assign mrg_busy[i] = mrg_en[i] && mrg_found[i] && mrg_idx[i] == head_a && send_a;
+    dcache_wb_find u_find (.ent_line(line_q), .ent_valid(valid_a), .lt_head(lt_head_a), .line(mrg_line[i]),
+                           .hit(mrg_found[i]), .idx_oh(mrg_oh[i]), .idx(mrg_idx[i]));
+    assign mrg_busy[i] = mrg_en[i] && |(mrg_oh[i] & head_a_oh) && send_a;
     assign mrg_ok[i]   = mrg_en[i] && mrg_found[i] && !mrg_busy[i];
   end
 
   // ---- B: append, AXI request ----
   logic              push_ok;
-  logic [WB_IDW-1:0] tail;
-  assign push_ok = push_valid && count_a < CNT_W'(WB_N);
-  assign tail    = head_a + WB_IDW'(count_a);
+  logic [WB_IDW-1:0] tail_d;
+  logic [WB_N-1:0]   tail_oh_d, valid_b;
+  assign push_ok   = push_valid && has_room;
+  assign valid_b   = valid_a | ({WB_N{push_ok}} & tail_oh_q);
+  assign tail_d    = push_ok ? (tail_q + WB_IDW'(1)) : tail_q;
+  assign tail_oh_d = push_ok ? {tail_oh_q[WB_N-2:0], tail_oh_q[WB_N-1]} : tail_oh_q;
 
   logic [CNT_W-1:0] count_b;
   assign count_b = count_a + CNT_W'(push_ok);
 
   // head entry as seen by the AXI request: registered head (with same-tick store merges), decoupled from s2_fill push
-  logic [LINE_BITS-1:0] head_data;
+  logic [LINE_BITS-1:0] head_data_raw, head_data;
+  logic [LINE_W-1:0]    head_line;
   logic [NST-1:0]       en_h;
   logic [NST-1:0][WORD_W-1:0] qw1, qw2;
   logic [NST-1:0][DW-1:0]       qd1, qd2;
   logic [NST-1:0][SBW-1:0]        qs1, qs2;
+  ttg_onehot_mux #(.N(WB_N), .W(LINE_W))    u_hline (.sel(head_a_oh), .data(line_q), .out(head_line));
+  ttg_onehot_mux #(.N(WB_N), .W(LINE_BITS)) u_hdata (.sel(head_a_oh), .data(data_q), .out(head_data_raw));
   always_comb begin
     for (int p = 0; p < NST; p++) begin
       qw1[p] = mrg_word[p];  qd1[p] = mrg_data[p];  qs1[p] = mrg_strb[p];
       qw2[p] = mrg_l2[p].word;  qd2[p] = mrg_l2[p].data;  qs2[p] = mrg_l2[p].strb;
     end
   end
-  logic [LINE_W-1:0]    head_line;
   always_comb begin
-    head_data = data_q[head_a];
-    head_line = line_q[head_a];
-    for (int p = 0; p < NST; p++) en_h[p] = mrg_ok[p] && mrg_idx[p] == head_a;
-    head_data = line_merge_n(head_data, en_h, qw1, qd1, qs1, qw2, qd2, qs2);
+    for (int p = 0; p < NST; p++) en_h[p] = mrg_ok[p] && |(mrg_oh[p] & head_a_oh);
+    head_data = line_merge_n(head_data_raw, en_h, qw1, qd1, qs1, qw2, qd2, qs2);
   end
-  assign ax_req_valid = !send_a && count_a != '0;
+  assign ax_req_valid = !send_a && (|valid_a);
   assign ax_req_line  = head_line;
   assign ax_req_data  = head_data;
 
   // ---- registers ----
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      count_q <= '0;
-      head_q  <= '0;
-      send_q  <= 1'b0;
+      count_q   <= '0;
+      head_q    <= '0;
+      tail_q    <= '0;
+      head_oh_q <= WB_N'(1);
+      tail_oh_q <= WB_N'(1);
+      valid_q   <= '0;
+      lt_head_q <= '0;
+      send_q    <= 1'b0;
     end else begin
-      count_q <= count_b;
-      head_q  <= head_a;
-      send_q  <= send_a;
+      count_q   <= count_b;
+      head_q    <= head_a;
+      tail_q    <= tail_d;
+      head_oh_q <= head_a_oh;
+      tail_oh_q <= tail_oh_d;
+      valid_q   <= valid_b;
+      lt_head_q <= lt_head_a;
+      send_q    <= send_a;
     end
   end
 
@@ -132,10 +162,17 @@ module dcache_wb
           data_q[mrg_idx[p]][(32'(mrg_l2[p].word) * DW) + 32'(8 * b) +: 8] <= mrg_l2[p].data[8*b +: 8];
       end
     if (push_ok) begin
-      line_q[tail] <= push_line;
-      data_q[tail] <= push_data;
+      line_q[tail_q] <= push_line;
+      data_q[tail_q] <= push_data;
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) head_oh_q == (WB_N'(1) << head_q));
+  assert property (@(posedge clk) disable iff (!rst_n) tail_q == WB_IDW'(head_q + WB_IDW'(count_q)));
+  assert property (@(posedge clk) disable iff (!rst_n) tail_oh_q == (WB_N'(1) << tail_q));
+  assert property (@(posedge clk) disable iff (!rst_n) CNT_W'($countones(valid_q)) == count_q);
+`endif
 
 endmodule
 `default_nettype wire
