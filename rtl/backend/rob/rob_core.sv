@@ -89,9 +89,8 @@ module rob_core
   logic [IW:0]   count_q;
   logic [CW-1:0] prev_ctl_q, prev_blk_q;   // control-flow instructions / fetch-block ends committed last cycle
   // registered views of the head (kept in step with head_q, so the read does not decode the pointer every cycle)
-  logic [NL-1:0] head_oh_q;    // one-hot head line
-  logic [NB-1:0] use_next_q;   // bank b reads the line after the head line (b < head bank)
-  logic [NB-1:0] hb_oh_q;      // one-hot head bank
+  logic [NL-1:0] rd_onehot_q [NB]; // one-hot line of bank b that holds a window slot
+  logic [NB-1:0] hb_oh_q;          // one-hot head bank
   // unified oldest-trap tval register (pf_load / pf_store vaddr or illegal instruction word)
   logic          trap_v_q, trap_v_d;
   logic [IW-1:0] trap_idx_q, trap_idx_d;
@@ -108,8 +107,6 @@ module rob_core
   logic [SLOTW-1:0] slot_bits [NB][NL];
 
   // ---- per-bank views ----
-  logic [NL-1:0]   next_oh;                 // one-hot line after the head line
-  logic [NL-1:0]   rd_onehot [NB];          // line of bank b that holds a window slot
   logic [NB-1:0]   slot_sel  [NB];          // slot_sel[k][b]: window slot k is in bank b ((head + k) mod 8)
   logic [NB-1:0]   bank_clr;                // the window slot held by bank b retires this cycle
   logic [SLOTW-1:0] bank_bits [NB];
@@ -139,10 +136,8 @@ module rob_core
   assign mispred_any = dec_mispred;
   assign recover     = dec_mispred && !flush_w;
   // ---- read: bank b holds window slot (b - head) mod 8, in the head line or the next one ----
-  assign next_oh = {head_oh_q[NL-2:0], head_oh_q[NL-1]};
   for (genvar b = 0; b < NB; b++) begin : g_rd
-    assign rd_onehot[b] = use_next_q[b] ? next_oh : head_oh_q;
-    ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot[b]), .data(slot_bits[b]), .out(bank_bits[b]));
+    ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot_q[b]), .data(slot_bits[b]), .out(bank_bits[b]));
   end
 
   // rotate banks to window slots: slot k is bank (head + k) mod 8, i.e. bank b when the head bank is (b - k) mod 8
@@ -287,7 +282,7 @@ module rob_core
       logic          clr_commit, clr_branch, mark;
       assign off        = IW'(E) - head_q;
       // committed: window slot (b - head) mod 8 of the line that bank b reads
-      assign clr_commit = bank_clr[b] && rd_onehot[b][l];
+      assign clr_commit = bank_clr[b] && rd_onehot_q[b][l];
       assign clr_branch = recover && off > br_off;
       assign mark       = recover && dec_redirect_rob_idx == IW'(E);
       rob_entry #(.ENTRY_IDX(E)) u_entry (
@@ -401,36 +396,48 @@ module rob_core
   assign rob2csr_interrupt_resp = interrupt_fire;
 
   // ---- next state (Rob::seq): flush > recovery > commit + enqueue.  commit_valid is a thermometer (a prefix), so the
-  // committed count is selected among head + j / count - j precomputed from the registers, not added up ----
+  // committed count selects among precomputed head+j / (count+m_fire)-j candidates (no adder after commit_valid!) ----
+  logic [NB:0] n_oh;
+  logic [IW:0] cnt_base, keep_plus_fire;
+  logic [IW:0] head_cand [NB+1], cnt_cand [NB+1];
+  logic [IW:0] head_sel, cnt_sel;
+
+  assign cnt_base       = count_q + (IW+1)'(m_fire);
+  assign keep_plus_fire = keep + (IW+1)'(m_fire);
+  for (genvar j = 0; j <= NB; j++) begin : g_next_cand
+    assign head_cand[j] = {hflag_q, head_q} + (IW+1)'(j);   // the flag flips when the head wraps
+    assign cnt_cand[j]  = cnt_base - (IW+1)'(j);
+  end
+
   always_comb begin
-    logic [NB:0]   n_oh;                     // one-hot number of committed entries (0 .. 8)
-    logic [IW:0]   head_sel, cnt_sel;
     n_oh[0] = !commit_valid[0];
     for (int j = 1; j < NB; j++) n_oh[j] = commit_valid[j-1] & !commit_valid[j];
     n_oh[NB] = commit_valid[NB-1];
-    head_sel = '0;
-    cnt_sel  = '0;
-    for (int j = 0; j <= NB; j++) begin
-      if (n_oh[j]) begin
-        head_sel = {hflag_q, head_q} + (IW+1)'(j);   // the flag flips when the head wraps
-        cnt_sel  = count_q - (IW+1)'(j);
-      end
-    end
+  end
+
+  ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_head_sel (.sel(n_oh), .data(head_cand), .out(head_sel));
+  ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_cnt_sel  (.sel(n_oh), .data(cnt_cand),  .out(cnt_sel));
+
+  always_comb begin
     if (flush_w) begin
       {hflag_d, head_d} = '0;
       count_d = '0;
     end else begin
       {hflag_d, head_d} = head_sel;
-      count_d = (recover ? keep : cnt_sel) + (IW+1)'(m_fire);
+      count_d = recover ? keep_plus_fire : cnt_sel;
     end
   end
 
-  // bank b reads the next line when the head bank is above b
-  logic [NB-1:0] use_next_d;
+  // precompute each bank's next one-hot line directly from head_d (eliminates use_next_q fanout on read path)
+  logic [NL-1:0] rd_onehot_d [NB];
   always_comb begin
+    logic [LW-1:0] hl_d, nl_d;
+    hl_d = head_d[IW-1:BW];
+    nl_d = hl_d + LW'(1);
     for (int b = 0; b < NB; b++) begin
-      use_next_d[b] = 1'b0;
-      for (int h = b + 1; h < NB; h++) use_next_d[b] = use_next_d[b] | (head_d[BW-1:0] == BW'(h));
+      logic [LW-1:0] bl_d;
+      bl_d = (head_d[BW-1:0] > BW'(b)) ? nl_d : hl_d;
+      for (int l = 0; l < NL; l++) rd_onehot_d[b][l] = (bl_d == LW'(l));
     end
   end
 
@@ -441,8 +448,7 @@ module rob_core
       count_q    <= '0;
       prev_ctl_q <= '0;
       prev_blk_q <= '0;
-      head_oh_q  <= NL'(1);
-      use_next_q <= '0;
+      for (int b = 0; b < NB; b++) rd_onehot_q[b] <= NL'(1);
       hb_oh_q    <= NB'(1);
       trap_v_q          <= 1'b0;
       trap_idx_q        <= '0;
@@ -454,15 +460,21 @@ module rob_core
       head_q            <= head_d;
       hflag_q           <= hflag_d;
       count_q           <= count_d;
-      for (int l = 0; l < NL; l++) head_oh_q[l] <= head_d[IW-1:BW] == LW'(l);
+      for (int b = 0; b < NB; b++) rd_onehot_q[b] <= rd_onehot_d[b];
       for (int b = 0; b < NB; b++) hb_oh_q[b] <= head_d[BW-1:0] == BW'(b);
-      use_next_q        <= use_next_d;
       trap_v_q          <= trap_v_d;
       trap_idx_q        <= trap_idx_d;
       trap_val_q        <= trap_val_d;
       head_inst_valid_q <= nonempty && !flush_w && !(|commit_valid);
     end
   end
+
+`ifndef SYNTHESIS
+  for (genvar b = 0; b < NB; b++) begin : g_sva_rd
+    assert property (@(posedge clk) disable iff (!rst_n)
+      rd_onehot_q[b] == (NL'(1) << (head_q[IW-1:BW] + LW'({1'b0, head_q[BW-1:0]} > (BW + 1)'(b)))));
+  end
+`endif
 
   // lint sink (Verilator ignores unused_* names): w_valid is the stored valid bit of the window slots; the window
   // position (w_in) is what the logic uses
