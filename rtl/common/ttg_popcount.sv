@@ -10,27 +10,74 @@ module ttg_popcount #(
 );
 
 `ifdef SYNTHESIS
-  // Width-tight recursive binary adder tree: internal nodes use exact min($clog2(sub_N+1), CW) bits.
+  // Flat 3:2 CSA (full-adder) Wallace compressor tree: zero recursive module boundaries,
+  // zero intermediate carry-propagate adders, followed by a single CW-bit final add.
   if (N <= 1) begin : g_n1
     assign count = CW'(bits[0]);
   end else if (N == 2) begin : g_n2
-    localparam int WO = (CW < 2) ? CW : 2;
-    logic [WO-1:0] sum2;
-    assign sum2  = WO'(bits[0]) + WO'(bits[1]);
-    assign count = CW'(sum2);
-  end else begin : g_rec
-    localparam int NL  = N / 2;
-    localparam int NR  = N - NL;
-    localparam int CWL = ($clog2(NL + 1) < CW) ? $clog2(NL + 1) : CW;
-    localparam int CWR = ($clog2(NR + 1) < CW) ? $clog2(NR + 1) : CW;
-    logic [CWL-1:0] cnt_l;
-    logic [CWR-1:0] cnt_r;
-    ttg_popcount #(.N(NL), .CW(CWL)) u_l (.bits(bits[NL-1:0]), .count(cnt_l));
-    ttg_popcount #(.N(NR), .CW(CWR)) u_r (.bits(bits[N-1:NL]), .count(cnt_r));
-    assign count = CW'(cnt_l) + CW'(cnt_r);
+    assign count = CW'(bits[0]) + CW'(bits[1]);
+  end else begin : g_csa
+    localparam int NPASS = (N <= 6) ? 2 : (N <= 16) ? 5 : (N <= 32) ? 7 : (N <= 64) ? 9 : 12;
+    logic [CW-1:0] row_a, row_b;
+
+    always_comb begin
+      logic [N-1:0] col [CW];
+      logic [N-1:0] nxt [CW];
+      int           cnt [CW];
+      int           ncnt [CW];
+      int           g, r, rem_idx;
+      logic         a, b, c;
+
+      for (int k = 0; k < CW; k++) begin
+        col[k] = '0;
+        cnt[k] = 0;
+      end
+      col[0] = bits;
+      cnt[0] = N;
+
+      for (int p = 0; p < NPASS; p++) begin
+        for (int k = 0; k < CW; k++) begin
+          nxt[k]  = '0;
+          ncnt[k] = 0;
+        end
+        for (int k = 0; k < CW; k++) begin
+          g = cnt[k] / 3;
+          r = cnt[k] % 3;
+          for (int i = 0; i < g; i++) begin
+            a = col[k][3 * i];
+            b = col[k][3 * i + 1];
+            c = col[k][3 * i + 2];
+            nxt[k][ncnt[k]] = a ^ b ^ c;
+            ncnt[k]         = ncnt[k] + 1;
+            if (k + 1 < CW) begin
+              nxt[k + 1][ncnt[k + 1]] = (a & b) | (a & c) | (b & c);
+              ncnt[k + 1]             = ncnt[k + 1] + 1;
+            end
+          end
+          for (int i = 0; i < r; i++) begin
+            rem_idx = 3 * g + i;
+            nxt[k][ncnt[k]] = col[k][rem_idx];
+            ncnt[k]         = ncnt[k] + 1;
+          end
+        end
+        for (int k = 0; k < CW; k++) begin
+          col[k] = nxt[k];
+          cnt[k] = ncnt[k];
+        end
+      end
+
+      row_a = '0;
+      row_b = '0;
+      for (int k = 0; k < CW; k++) begin
+        if (cnt[k] >= 1) row_a[k] = col[k][0];
+        if (cnt[k] >= 2) row_b[k] = col[k][1];
+      end
+    end
+
+    assign count = row_a + row_b;
   end
 `else
-  // Fast simulation path (bit-identical to balanced adder tree above, verified by tests/common_prims)
+  // Fast simulation path (bit-identical to flat CSA tree above, verified by tests/common_prims)
   always_comb begin
     count = '0;
     for (int i = 0; i < N; i++) count = count + CW'(bits[i]);

@@ -91,16 +91,9 @@ module exu
   logic exu2fu_flush_br;
   logic [ROB_IDX_WIDTH-1:0] exu2fu_flush_rob_idx;
   logic exu2fu_flush_rob_flag;
-  logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_alu_op [ALU_NUM];
-  logic [2:0] exu2fu_alu_func3 [ALU_NUM];
-  logic [6:0] exu2fu_alu_func7 [ALU_NUM];
-  logic exu2fu_alu_src1_is_pc [ALU_NUM];
-  logic exu2fu_alu_src2_is_imm [ALU_NUM];
-  logic exu2fu_alu_is_word [ALU_NUM];
-  logic [XLEN_BITS-1:0] exu2fu_alu_pc [ALU_NUM];
-  logic [31:0] exu2fu_alu_imm [ALU_NUM];
-  logic [XLEN_BITS-1:0] exu2fu_alu_src1_rdata [ALU_NUM];
-  logic [XLEN_BITS-1:0] exu2fu_alu_src2_rdata [ALU_NUM];
+  alu_ctl_t exu2fu_alu_ctl [ALU_NUM];
+  logic [XLEN_BITS-1:0] exu2fu_alu_opa [ALU_NUM];
+  logic [XLEN_BITS-1:0] exu2fu_alu_opb [ALU_NUM];
   logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_bru_op [BRU_NUM];
   logic [2:0] exu2fu_bru_func3 [BRU_NUM];
   logic exu2fu_bru_src1_en [BRU_NUM];
@@ -121,6 +114,9 @@ module exu
   logic [N_MC-1:0] exu2fu_mc_en;
   logic [2:0] exu2fu_mc_func3 [N_MC];
   logic exu2fu_mc_is_word [N_MC];
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic exu2fu_mc_is_clmul [N_MC];
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [XLEN_BITS-1:0] exu2fu_mc_src1_rdata [N_MC];
   logic [XLEN_BITS-1:0] exu2fu_mc_src2_rdata [N_MC];
   logic [PRF_IDX_WIDTH-1:0] exu2fu_mc_dest_preg [N_MC];
@@ -214,16 +210,9 @@ module exu
     .exu2fu_flush_br(exu2fu_flush_br),
     .exu2fu_flush_rob_idx(exu2fu_flush_rob_idx),
     .exu2fu_flush_rob_flag(exu2fu_flush_rob_flag),
-    .exu2fu_alu_op(exu2fu_alu_op),
-    .exu2fu_alu_func3(exu2fu_alu_func3),
-    .exu2fu_alu_func7(exu2fu_alu_func7),
-    .exu2fu_alu_src1_is_pc(exu2fu_alu_src1_is_pc),
-    .exu2fu_alu_src2_is_imm(exu2fu_alu_src2_is_imm),
-    .exu2fu_alu_is_word(exu2fu_alu_is_word),
-    .exu2fu_alu_pc(exu2fu_alu_pc),
-    .exu2fu_alu_imm(exu2fu_alu_imm),
-    .exu2fu_alu_src1_rdata(exu2fu_alu_src1_rdata),
-    .exu2fu_alu_src2_rdata(exu2fu_alu_src2_rdata),
+    .exu2fu_alu_ctl(exu2fu_alu_ctl),
+    .exu2fu_alu_opa(exu2fu_alu_opa),
+    .exu2fu_alu_opb(exu2fu_alu_opb),
     .exu2fu_bru_op(exu2fu_bru_op),
     .exu2fu_bru_func3(exu2fu_bru_func3),
     .exu2fu_bru_src1_en(exu2fu_bru_src1_en),
@@ -244,6 +233,7 @@ module exu
     .exu2fu_mc_en(exu2fu_mc_en),
     .exu2fu_mc_func3(exu2fu_mc_func3),
     .exu2fu_mc_is_word(exu2fu_mc_is_word),
+    .exu2fu_mc_is_clmul(exu2fu_mc_is_clmul),
     .exu2fu_mc_src1_rdata(exu2fu_mc_src1_rdata),
     .exu2fu_mc_src2_rdata(exu2fu_mc_src2_rdata),
     .exu2fu_mc_dest_preg(exu2fu_mc_dest_preg),
@@ -267,10 +257,8 @@ module exu
   // ---- single-cycle FUs (combinational, no ready/consume), one instance per unit ----
   for (genvar i = 0; i < ALU_NUM; i++) begin : g_alu
     alu u_alu (
-      .op(exu2fu_alu_op[i]), .func3(exu2fu_alu_func3[i]), .func7(exu2fu_alu_func7[i]),
-      .src1_is_pc(exu2fu_alu_src1_is_pc[i]), .src2_is_imm(exu2fu_alu_src2_is_imm[i]),
-      .is_word(exu2fu_alu_is_word[i]), .pc(exu2fu_alu_pc[i]), .imm(exu2fu_alu_imm[i]),
-      .src1_rdata(exu2fu_alu_src1_rdata[i]), .src2_rdata(exu2fu_alu_src2_rdata[i]),
+      .ctl(exu2fu_alu_ctl[i]),
+      .opa(exu2fu_alu_opa[i]), .opb(exu2fu_alu_opb[i]),
       .result(fu_alu_result[i])
     );
   end
@@ -315,6 +303,7 @@ module exu
       .flush_all(exu2fu_flush_all), .flush_br(exu2fu_flush_br),
       .flush_rob_idx(exu2fu_flush_rob_idx), .flush_rob_flag(exu2fu_flush_rob_flag),
       .func3(exu2fu_mc_func3[M][1:0]), .is_word(exu2fu_mc_is_word[M]),
+      .is_clmul(exu2fu_mc_is_clmul[M]),
       .src1_rdata(exu2fu_mc_src1_rdata[M]), .src2_rdata(exu2fu_mc_src2_rdata[M]),
       .rob_idx(exu2fu_mc_rob_idx[M]), .rob_flag(exu2fu_mc_rob_flag[M]),
       .dest_preg(exu2fu_mc_dest_preg[M]), .dest_en(exu2fu_mc_dest_en[M]),
