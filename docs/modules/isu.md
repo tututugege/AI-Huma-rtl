@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/isu
 model: trace-model back-end/Isu.cpp、back-end/include/Isu.h、back-end/include/IssueQueue.h（调度单元 `back.isu`，类 `Isu`，阶段 `comb_issue`）
 status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-081` `1.01 → 0.88 ns`（WNS `−0.57 → −0.43 ns`，~1.14–1.15 GHz，面积 `175.43k µm²`）；`EXP-082 Wave 3`（香山昆明湖并行 `select`/`cancel` + 轻量 9b `u_read_fw` fast-wake mux）DC 终值跑批中（迭代中 WNS 已压至 `−0.42 ns`，后续补齐终值）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 **`0.88 → 0.73 ns`**（reg2reg `0.82 ns`），WNS **`−0.43 → −0.40 ns`**（~**1.19–1.22 GHz**），TNS `−9,855`，面积 **`177.02k µm²`**（香山式并行 `select`/`cancel` + 9b `u_read_fw` 使 INT ALU IQ 链彻底退出前十，新顶路径移至 64 项 MEM/BR IQ）
 ---
 
 # isu 设计文档
