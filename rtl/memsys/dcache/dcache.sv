@@ -121,6 +121,7 @@ module dcache
 
   // ------------------------------------------------------------ MSHR / WB / fill request
   logic [CNT_W-1:0]     mshr_free, wb_free;
+  logic                 wb_has_room;
   logic [NSLOT-1:0]     mshr_find_hit;
   logic                 fr_valid, fr_dirty, frf_dirty;
   logic [MSHR_IDW-1:0]  fr_id;
@@ -289,7 +290,7 @@ module dcache
   dcache_s2_fill u_fill (
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_tag(fs_tag), .fs_line(fs_line), .fs_plru(fs_plru),
-    .wb_has_room(wb_free != '0),
+    .wb_has_room(wb_has_room),
     .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt), .fill_dirty(fill_dirty),
     .fill_data(fill_data), .fill_done(fill_done), .fill_done_id(fill_done_id),
     .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data)
@@ -352,7 +353,8 @@ module dcache
     .mrg_en(slot_granted[NSLOT-1:NLD]), .mrg_line(st_line), .mrg_word(st_word), .mrg_data(slot_data),
     .mrg_strb(slot_strb), .mrg_l2(slot_l2),
     .push_valid(evict_valid), .push_line(evict_line), .push_data(evict_data_swb),
-    .free(wb_free), .byp_hit(byp_hit), .byp_data(byp_data), .mrg_ok(wb_mrg_ok), .mrg_busy(wb_mrg_busy),
+    .free(wb_free), .has_room(wb_has_room), .byp_hit(byp_hit), .byp_data(byp_data),
+    .mrg_ok(wb_mrg_ok), .mrg_busy(wb_mrg_busy),
     .ax_req_valid(wb_req_valid), .ax_req_line(wb_ax_line), .ax_req_data(wb_ax_data)
   );
   assign wb_req_addr = {wb_ax_line, {OFF_W{1'b0}}};

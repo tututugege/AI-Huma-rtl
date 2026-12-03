@@ -22,10 +22,10 @@ module ren_inst_pipe
   output logic                s1_empty,
   output logic [N-1:0]        valid,
   output ren_inst_t           inst [N],
-  // Pre-decoded S2 metadata (latched on s2_take_new from S1)
+  // Pre-decoded S2 metadata (latched on s2_take_new from S1; elim_q updated on partial fire)
   output logic [RAT_NUM-1:0]  rd_oh_q [3*N],
   output logic [RAT_NUM-1:0]  wr_oh_q [N],
-  output logic [N-1:0]        move_shape_q,
+  output logic [N-1:0]        elim_q,
   output logic [N-1:0]        is_branch_q,
   output logic [N-1:0]        raw_hit_dest_q [N],
   output logic [N-1:0]        raw_hit_src1_q [N],
@@ -81,8 +81,18 @@ module ren_inst_pipe
   end
 
   // ---- Stage 2 registers ----
-  logic [N-1:0] valid_q, valid_d;
+  logic [N-1:0] valid_q, valid_d, move_shape_q;
+  logic [N-1:0] s1_elim, hold_elim, elim_d;
   ren_inst_t    inst_q [N], inst_d [N];
+
+  // Pre-compute move elimination in S1 (for s2_take_new) and for partial-fire hold (valid_q & ~fire),
+  // registering elim_q so S2's u_alloc -> u_hs -> u_dep -> u_rat starts directly from FF (0-cycle change).
+  ren_elim_sel #(.N(N)) u_elim_s1 (
+    .inst_valid(s1_valid_q), .move_shape(s1_move_shape), .raw_hit_src1(s1_hit_src1), .elim(s1_elim)
+  );
+  ren_elim_sel #(.N(N)) u_elim_hold (
+    .inst_valid(valid_q & ~fire), .move_shape(move_shape_q), .raw_hit_src1(raw_hit_src1_q), .elim(hold_elim)
+  );
 
   assign valid = valid_q;
 
@@ -91,9 +101,16 @@ module ren_inst_pipe
       inst[i]   = inst_q[i];
       inst_d[i] = s2_take_new ? s1_inst_q[i] : inst_q[i];
     end
-    if (kill)             valid_d = '0;
-    else if (s2_take_new) valid_d = s1_valid_q;
-    else                  valid_d = valid_q & ~fire;
+    if (kill) begin
+      valid_d = '0;
+      elim_d  = '0;
+    end else if (s2_take_new) begin
+      valid_d = s1_valid_q;
+      elim_d  = s1_elim;
+    end else begin
+      valid_d = valid_q & ~fire;
+      elim_d  = hold_elim;
+    end
   end
 
   always_ff @(posedge clk) begin
@@ -101,6 +118,7 @@ module ren_inst_pipe
       s1_valid_q   <= '0;
       s1_inst_q    <= '{default: '0};
       valid_q      <= '0;
+      elim_q       <= '0;
       inst_q       <= '{default: '0};
       move_shape_q <= '0;
       is_branch_q  <= '0;
@@ -115,6 +133,7 @@ module ren_inst_pipe
       s1_valid_q <= s1_valid_d;
       s1_inst_q  <= s1_inst_d;
       valid_q    <= valid_d;
+      elim_q     <= elim_d;
       inst_q     <= inst_d;
       if (s2_take_new) begin
         move_shape_q <= s1_move_shape;
@@ -129,6 +148,14 @@ module ren_inst_pipe
       end
     end
   end
+
+`ifndef SYNTHESIS
+  logic [N-1:0] ref_elim_sva;
+  ren_elim_sel #(.N(N)) u_elim_sva (
+    .inst_valid(valid_q), .move_shape(move_shape_q), .raw_hit_src1(raw_hit_src1_q), .elim(ref_elim_sva)
+  );
+  assert property (@(posedge clk) disable iff (!rst_n) elim_q == ref_elim_sva);
+`endif
 
 endmodule
 

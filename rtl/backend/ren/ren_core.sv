@@ -43,8 +43,7 @@ module ren_core
   logic [N-1:0] inst_valid, alloc_req, alloc_valid, fire, rat_cand, is_branch;
   logic [N-1:0] fp_alloc_req, fp_alloc_valid;   // F/D: slots that need / got an FP register (own free list)
   logic [N-1:0] req_all, valid_all;             // both domains, for the in-order stall chain
-  logic [N-1:0] elim;                           // move elimination: renamed away, takes no free register
-  logic [N-1:0] move_shape;
+  logic [N-1:0] elim;                           // move elimination: renamed away (registered in u_pipe)
   ren_inst_t    inst [N];
   preg_t        window [N], alloc_reg [N], free_count, head;
   // rename
@@ -94,7 +93,7 @@ module ren_core
   logic                s1_empty, s2_take_new;
   logic [RAT_NUM-1:0]  pipe_rd_oh_q [3*N];
   logic [RAT_NUM-1:0]  pipe_wr_oh_q [N];
-  logic [N-1:0]        pipe_move_shape_q, pipe_is_branch_q;
+  logic [N-1:0]        pipe_is_branch_q;
   logic [N-1:0]        pipe_hit_dest_q [N], pipe_hit_src1_q [N], pipe_hit_src2_q [N];
 
   ren_inst_pipe u_pipe (
@@ -103,7 +102,7 @@ module ren_core
     .kill(rob_flush | dec_mispred), .fire(fire),
     .s1_empty(s1_empty), .valid(inst_valid), .inst(inst),
     .rd_oh_q(pipe_rd_oh_q), .wr_oh_q(pipe_wr_oh_q),
-    .move_shape_q(pipe_move_shape_q), .is_branch_q(pipe_is_branch_q),
+    .elim_q(elim), .is_branch_q(pipe_is_branch_q),
     .raw_hit_dest_q(pipe_hit_dest_q), .raw_hit_src1_q(pipe_hit_src1_q), .raw_hit_src2_q(pipe_hit_src2_q)
   );
 
@@ -116,7 +115,6 @@ module ren_core
     assign dest_normal[i]   = rd_preg[i];
     assign src1_normal[i]   = rd_preg[N+i];
     assign src2_normal[i]   = rd_preg[2*N+i];
-    assign move_shape[i]    = pipe_move_shape_q[i];
     assign alloc_req[i]     = inst_valid[i] & inst[i].dest_en & ~inst[i].dest_fp & ~elim[i];
     assign rat_cand[i]      = inst_valid[i] & inst[i].dest_en & ~inst[i].dest_fp;
     assign is_branch[i]     = pipe_is_branch_q[i];
@@ -172,11 +170,6 @@ module ren_core
   );
 
   ttg_popcount #(.N(N)) u_walk_int_pc (.bits(walk_int_alloc), .count(walk_int_cnt));
-
-  // ---- move elimination: which moves are renamed away (Ren::elim_refs_ok) ----
-  ren_elim_sel u_elim (
-    .inst_valid(inst_valid), .move_shape(move_shape), .raw_hit_src1(pipe_hit_src1_q), .elim(elim)
-  );
 
   // ---- allocation (comb_alloc) ----
   ren_alloc_sel u_alloc (
