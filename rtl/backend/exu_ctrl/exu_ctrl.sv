@@ -5,6 +5,7 @@
 module exu_ctrl
   import ttg_cfg_pkg::*;
   import exu_ctrl_pkg::*;
+  import exu_fu_pkg::*;
   import fp_pkg::*;
 (
   input  logic clk,
@@ -79,16 +80,9 @@ module exu_ctrl
   output logic exu2fu_flush_br,
   output logic [ROB_IDX_WIDTH-1:0] exu2fu_flush_rob_idx,
   output logic exu2fu_flush_rob_flag,
-  output logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_alu_op [ALU_NUM],
-  output logic [2:0] exu2fu_alu_func3 [ALU_NUM],
-  output logic [6:0] exu2fu_alu_func7 [ALU_NUM],
-  output logic exu2fu_alu_src1_is_pc [ALU_NUM],
-  output logic exu2fu_alu_src2_is_imm [ALU_NUM],
-  output logic exu2fu_alu_is_word [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_pc [ALU_NUM],
-  output logic [31:0] exu2fu_alu_imm [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_src1_rdata [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_src2_rdata [ALU_NUM],
+  output alu_ctl_t exu2fu_alu_ctl [ALU_NUM],
+  output logic [XLEN_BITS-1:0] exu2fu_alu_opa [ALU_NUM],
+  output logic [XLEN_BITS-1:0] exu2fu_alu_opb [ALU_NUM],
   output logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_bru_op [BRU_NUM],
   output logic [2:0] exu2fu_bru_func3 [BRU_NUM],
   output logic exu2fu_bru_src1_en [BRU_NUM],
@@ -109,6 +103,7 @@ module exu_ctrl
   output logic [N_MC-1:0] exu2fu_mc_en,
   output logic [2:0] exu2fu_mc_func3 [N_MC],
   output logic exu2fu_mc_is_word [N_MC],
+  output logic exu2fu_mc_is_clmul [N_MC],
   output logic [XLEN_BITS-1:0] exu2fu_mc_src1_rdata [N_MC],
   output logic [XLEN_BITS-1:0] exu2fu_mc_src2_rdata [N_MC],
   output logic [PRF_IDX_WIDTH-1:0] exu2fu_mc_dest_preg [N_MC],
@@ -176,6 +171,7 @@ module exu_ctrl
 
   logic [N_FU-1:0]          fu_en, fu_occ;
   xc_inst_t                 fu_inst [N_FU];
+  alu_ctl_t                 alu_ctl [ALU_NUM];
   xc_done_t                 fu_done [N_FU];
   logic [CSR_IDX_WIDTH-1:0] csr_slot_idx;
   logic                     csr_re;       // the CSR instruction reads (its result goes to the PRF)
@@ -188,7 +184,7 @@ module exu_ctrl
     .flush(rob_bcast_flush), .mispred(dec_bcast_mispred),
     .kill_rob_idx(dec_bcast_redirect_rob_idx), .kill_rob_flag(dec_bcast_redirect_rob_flag),
     .iss_valid(prf2exe_valid), .iss_inst(prf2exe_uop), .iss_csr_idx(prf2exe_csr_idx),
-    .fu_en, .fu_occ, .fu_inst, .csr_idx(csr_slot_idx)
+    .fu_en, .fu_occ, .fu_inst, .alu_ctl, .csr_idx(csr_slot_idx)
   );
   exu_ctrl_fu_in u_fu_in (
     .fu_alu_result, .fu_agu_result, .fu_sdu_result, .fu_bru_diag_val, .fu_bru_mispred, .fu_bru_br_taken,
@@ -230,17 +226,15 @@ module exu_ctrl
   assign exu2fu_flush_rob_idx  = dec_bcast_redirect_rob_idx;
   assign exu2fu_flush_rob_flag = dec_bcast_redirect_rob_flag;
   exu_ctrl_fu_out u_fu_out (
-    .fu_en, .fu_inst,
-    .exu2fu_alu_op, .exu2fu_alu_func3, .exu2fu_alu_func7, .exu2fu_alu_src1_is_pc,
-    .exu2fu_alu_src2_is_imm, .exu2fu_alu_is_word, .exu2fu_alu_pc, .exu2fu_alu_imm, .exu2fu_alu_src1_rdata,
-    .exu2fu_alu_src2_rdata,
+    .fu_en, .fu_inst, .alu_ctl,
+    .exu2fu_alu_ctl, .exu2fu_alu_opa, .exu2fu_alu_opb,
     .exu2fu_bru_op, .exu2fu_bru_func3, .exu2fu_bru_src1_en, .exu2fu_bru_src1_rdata,
     .exu2fu_bru_src2_rdata, .exu2fu_bru_pc, .exu2fu_bru_imm, .exu2fu_bru_ftq_pred_taken, .exu2fu_bru_ftq_is_rvc,
     .exu2fu_bru_ftq_next_pc,
     .exu2fu_agu_src1_rdata, .exu2fu_agu_imm,
     .exu2fu_sdu_is_atomic, .exu2fu_sdu_func7, .exu2fu_sdu_amo_w,
     .exu2fu_sdu_src1_rdata, .exu2fu_sdu_src2_rdata,
-    .exu2fu_mc_en, .exu2fu_mc_func3, .exu2fu_mc_is_word,
+    .exu2fu_mc_en, .exu2fu_mc_func3, .exu2fu_mc_is_word, .exu2fu_mc_is_clmul,
     .exu2fu_mc_src1_rdata, .exu2fu_mc_src2_rdata, .exu2fu_mc_dest_preg, .exu2fu_mc_dest_en,
     .exu2fu_mc_rob_idx, .exu2fu_mc_rob_flag,
     .exu2fu_fp_en, .exu2fu_fp_func3, .exu2fu_fp_func7, .exu2fu_fp_imm, .exu2fu_fp_src1_rdata,

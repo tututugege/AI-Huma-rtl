@@ -7,13 +7,13 @@
 
 | 模块 | RTL（文件/行） | 深度 |
 | --- | --- | --- |
-| [back_top](modules/back_top.md) | 5/1442 | 142 层 |
+| [back_top](modules/back_top.md) | 5/1431 | 142 层 |
 | [csr](modules/csr.md) | 10/736 | 29 层 |
 | [dispatch](modules/dispatch.md) | 12/1274 | SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF |
-| [exu_ctrl](modules/exu_ctrl.md) | 12/1360 | 17 层 |
-| [exu_fu](modules/exu_fu.md) | 25/3552 | 18 层 |
+| [exu_ctrl](modules/exu_ctrl.md) | 12/1374 | 17 层 |
+| [exu_fu](modules/exu_fu.md) | 23/3507 | 17 层 |
 | [ftq_ibuf](modules/ftq_ibuf.md) | 8/1029 | TSMC 28nm DC |
-| [idu](modules/idu.md) | 4/518 | **19 层 / 6,595 cells** |
+| [idu](modules/idu.md) | 4/520 | **19 层 / 6,595 cells** |
 | [isu](modules/isu.md) | 14/3004 | SMIC 12nm 真实 DC |
 | [lsu](modules/lsu.md) | 29/5368 | SMIC 12nm 真实 DC |
 | [prf](modules/prf.md) | 7/716 | 20 层 |
@@ -41,7 +41,7 @@
 | [dcache](modules/dcache.md) | 18/3737 | Tier 1 28nm 真 1RW 0.973 mm² / WNS −1.49 ns |
 | [dcache_pf](modules/dcache_pf.md) | 1/186 | 75 层 |
 | [l2_cache](modules/l2_cache.md) | 8/3189 | Tier 1 28nm 真 1RW 2.727 mm²/bank / WNS −2.97 ns |
-| [l3_cache](modules/l3_cache.md) | 4/2248 | SMIC 12nm 真实 DC |
+| [l3_cache](modules/l3_cache.md) | 4/2293 | SMIC 12nm 真实 DC |
 | [mem_route](modules/mem_route.md) | 4/471 | 9 层 |
 | [mem_top](modules/mem_top.md) | 5/1156 | 待测 |
 | [peripheral_axi](modules/peripheral_axi.md) | 3/239 | 10 层 |
@@ -51,7 +51,7 @@
 
 | 模块 | RTL（文件/行） | 深度 |
 | --- | --- | --- |
-| [common](modules/common.md) | 12/1117 | 待测 |
+| [common](modules/common.md) | 12/1164 | 待测 |
 | [core_top](modules/core_top.md) | 4/859 | 待测 |
 | [pmu](modules/pmu.md) | 3/366 | 90 层 |
 | [soc_top](modules/soc_top.md) | 1/191 | 仅顶层连线 |
@@ -64,4 +64,4 @@
 | [soc_axi](modules/soc_axi.md) | 12/2879 | 75 层 |
 | [soc_periph](modules/soc_periph.md) | 8/1367 | bootrom 27 / sram 23 / clint 26 / plic 72 / uart 20 / sysctrl 11 层 |
 
-合计（各文档的目录有重叠时会重复计数）：304 个文件，52026 行。
+合计（各文档的目录有重叠时会重复计数）：302 个文件，52078 行。

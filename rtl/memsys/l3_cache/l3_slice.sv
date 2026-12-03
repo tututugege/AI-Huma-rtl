@@ -71,6 +71,8 @@ module l3_slice
     logic [5:0]           up_id;
     logic                 len;
     logic [L3_MSHR_W-1:0] mshr_slot;
+    logic [2:0]           ref_wcnt;
+    logic                 ref_need_vqd;
     logic [63:0]          strb;
     logic [511:0]         wdata;
   } tag_pipe_t;
@@ -111,10 +113,12 @@ module l3_slice
     logic        is_bypass;
   } vqd_ctrl_t;
 
-  // Queues (ring buffer for 16x520b rout_q)
+  // Queues (ring buffers for 8x620b wr_q and 16x520b rout_q)
   l3_rd_req_t           rd_q_q   [L3_RDQ_N];
   logic [3:0]           rd_cnt_q;
   l3_wr_req_t           wr_q_q   [L3_WRQ_N];
+  logic [2:0]           wr_head_q, wr_tail_q;
+  logic [L3_WRQ_N-1:0]  wr_v_q;
   logic [3:0]           wr_cnt_q;
   logic [L3_LINE_W-1:0] pf_q_q   [L3_PFQ_N];
   logic [3:0]           pf_cnt_q;
@@ -122,6 +126,7 @@ module l3_slice
   l3_up_r_t             rout_q_q [L3_ROUT_N];
   logic [3:0]           rout_head_q, rout_tail_q;
   logic [4:0]           rout_cnt_q;
+  logic [4:0]           dp_rout_cnt_q, dp_rout_cnt_d;
 
   // 3-stage Tag pipeline + 1-entry tag_wr_q + 2-cycle Tag read-hold
   tag_pipe_t                s1_q, s2_q, s3_q;
@@ -760,12 +765,13 @@ module l3_slice
   always_comb begin
     tp_mshr_c = 4'd0; tp_pf_c = 4'd0; tp_vqd_c = 4'd0; tp_rout_c = 5'd0;
     for (int k = 0; k < 3; k++) begin
-      logic                 pv;
-      l3_op_e               pk;
-      logic [L3_MSHR_W-1:0] psl;
-      pv  = (k == 0) ? s3_q.v         : (k == 1) ? s2_q.v         : s1_q.v;
-      pk  = (k == 0) ? s3_q.kind      : (k == 1) ? s2_q.kind      : s1_q.kind;
-      psl = (k == 0) ? s3_q.mshr_slot : (k == 1) ? s2_q.mshr_slot : s1_q.mshr_slot;
+      logic       pv, pnvqd;
+      l3_op_e     pk;
+      logic [2:0] pwcnt;
+      pv    = (k == 0) ? s3_q.v            : (k == 1) ? s2_q.v            : s1_q.v;
+      pk    = (k == 0) ? s3_q.kind         : (k == 1) ? s2_q.kind         : s1_q.kind;
+      pwcnt = (k == 0) ? s3_q.ref_wcnt     : (k == 1) ? s2_q.ref_wcnt     : s1_q.ref_wcnt;
+      pnvqd = (k == 0) ? s3_q.ref_need_vqd : (k == 1) ? s2_q.ref_need_vqd : s1_q.ref_need_vqd;
       if (pv) begin
         if ((pk == L3_OP_DEMAND_RD) || (pk == L3_OP_BYPASS_RD)) begin
           tp_mshr_c = tp_mshr_c + 4'd1;
@@ -776,8 +782,8 @@ module l3_slice
         end else if ((pk == L3_OP_CACHE_WR) || (pk == L3_OP_BYPASS_WR)) begin
           tp_vqd_c  = tp_vqd_c + 4'd1;
         end else if (pk == L3_OP_REFILL) begin
-          if (!mshr_q[psl].stale_drop && !mshr_q[psl].is_bypass) tp_vqd_c = tp_vqd_c + 4'd1;
-          tp_rout_c = tp_rout_c + {2'b0, mshr_q[psl].waiter_cnt};
+          if (pnvqd) tp_vqd_c = tp_vqd_c + 4'd1;
+          tp_rout_c = tp_rout_c + {2'b0, pwcnt};
         end
       end
     end
@@ -791,8 +797,8 @@ module l3_slice
     for (int i = 0; i < L3_VQD_N; i++) begin
       if (vqd_q[i].state == L3_VQ_FREE) free_vqd_c = free_vqd_c + 4'd1;
     end
-    dp_rout_c = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v};
-    for (int k = 3; k < L3_RET_LAT; k++) dp_rout_c = dp_rout_c + {4'd0, dp_q[k].v};
+    dp_rout_c     = dp_rout_cnt_q;
+    dp_rout_cnt_d = dp_rout_cnt_q + {4'd0, dp0_d.v} - {4'd0, dp_q[L3_RET_LAT-1].v};
     avail_mshr  = (free_mshr_c > tp_mshr_c) ? (free_mshr_c - tp_mshr_c) : 4'd0;
     avail_vqd   = (free_vqd_c  > tp_vqd_c)  ? (free_vqd_c  - tp_vqd_c)  : 4'd0;
     used_rout_c = rout_cnt_q + dp_rout_c + tp_rout_c;
@@ -833,9 +839,9 @@ module l3_slice
       end
     end
 
-    // Candidate 2: Write (wr_q[0])
-    wln    = wr_q_q[0].addr[31:6];
-    wset   = l3_set_of(wr_q_q[0].addr);
+    // Candidate 2: Write (wr_q ring head)
+    wln    = wr_q_q[wr_head_q].addr[31:6];
+    wset   = l3_set_of(wr_q_q[wr_head_q].addr);
     in_vqd = 1'b0;
     for (int v = 0; v < L3_VQD_N; v++) begin
       if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == wln)) in_vqd = 1'b1;
@@ -848,10 +854,10 @@ module l3_slice
       end
     end
     c_wr_ms_idx = ms_idx;
-    c_wr_stale  = ms_hit && !wr_q_q[0].is_bypass && mshr_q[ms_idx].is_pf && (mshr_q[ms_idx].waiter_cnt == 3'd0);
+    c_wr_stale  = ms_hit && !wr_q_q[wr_head_q].is_bypass && mshr_q[ms_idx].is_pf && (mshr_q[ms_idx].waiter_cnt == 3'd0);
     c_wr_v      = tag_avail && (wr_cnt_q != 4'd0) &&
                   !in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], wln) &&
-                  (wr_q_q[0].is_bypass ||
+                  (wr_q_q[wr_head_q].is_bypass ||
                    !evict_set_haz_q_fn(s3_q.v, s3_q.kind, s3_set, s2_q.v, s2_q.kind, s2_set,
                                        s1_q.v, s1_q.kind, s1_set, wset)) &&
                   !in_vqd && (avail_vqd >= 4'd1) &&
@@ -863,7 +869,7 @@ module l3_slice
     haz  = in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], rln) ||
            evict_set_haz_q_fn(s3_q.v, s3_q.kind, s3_set, s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, rset);
     for (int w = 0; w < L3_WRQ_N; w++) begin
-      if ((4'(w) < wr_cnt_q) && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
+      if (wr_v_q[w] && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
     end
     for (int v = 0; v < L3_VQD_N; v++) begin
       if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == rln)) haz = 1'b1;
@@ -921,19 +927,22 @@ module l3_slice
     pf_s4_trig_line = '0;
 
     if (win_ref) begin
-      s1_d           = '0;
-      s1_d.v         = 1'b1;
-      s1_d.kind      = L3_OP_REFILL;
-      s1_d.addr      = mshr_q[c_ref_slot].addr;
-      s1_d.mshr_slot = c_ref_slot;
-      tag_re         = !mshr_q[c_ref_slot].is_bypass;
-      tag_rset       = l3_set_of(mshr_q[c_ref_slot].addr);
+      s1_d              = '0;
+      s1_d.v            = 1'b1;
+      s1_d.kind         = L3_OP_REFILL;
+      s1_d.addr         = mshr_q[c_ref_slot].addr;
+      s1_d.mshr_slot    = c_ref_slot;
+      s1_d.ref_wcnt     = mshr_q[c_ref_slot].waiter_cnt;
+      s1_d.ref_need_vqd = !mshr_q[c_ref_slot].stale_drop && !mshr_q[c_ref_slot].is_bypass;
+      tag_re            = !mshr_q[c_ref_slot].is_bypass;
+      tag_rset          = l3_set_of(mshr_q[c_ref_slot].addr);
     end else if (win_wr) begin
-      s1_d     = '{v: 1'b1, kind: (wr_q_q[0].is_bypass ? L3_OP_BYPASS_WR : L3_OP_CACHE_WR),
-                   addr: wr_q_q[0].addr, up_id: wr_q_q[0].up_id, len: wr_q_q[0].len,
-                   mshr_slot: '0, strb: wr_q_q[0].strb, wdata: wr_q_q[0].data};
+      s1_d     = '{v: 1'b1, kind: (wr_q_q[wr_head_q].is_bypass ? L3_OP_BYPASS_WR : L3_OP_CACHE_WR),
+                   addr: wr_q_q[wr_head_q].addr, up_id: wr_q_q[wr_head_q].up_id, len: wr_q_q[wr_head_q].len,
+                   mshr_slot: '0, ref_wcnt: 3'd0, ref_need_vqd: 1'b0,
+                   strb: wr_q_q[wr_head_q].strb, wdata: wr_q_q[wr_head_q].data};
       tag_re   = 1'b1;
-      tag_rset = l3_set_of(wr_q_q[0].addr);
+      tag_rset = l3_set_of(wr_q_q[wr_head_q].addr);
     end else if (win_rd) begin
       if (c_rd_merge) begin
         pf_s4_trig_v    = 1'b1;
@@ -941,13 +950,14 @@ module l3_slice
       end else begin
         s1_d     = '{v: 1'b1, kind: (rd_q_q[0].is_bypass ? L3_OP_BYPASS_RD : L3_OP_DEMAND_RD),
                      addr: rd_q_q[0].addr, up_id: rd_q_q[0].up_id, len: rd_q_q[0].len,
-                     mshr_slot: '0, strb: '0, wdata: '0};
+                     mshr_slot: '0, ref_wcnt: 3'd0, ref_need_vqd: 1'b0, strb: '0, wdata: '0};
         tag_re   = 1'b1;
         tag_rset = l3_set_of(rd_q_q[0].addr);
       end
     end else if (win_pf && !c_pf_drop) begin
       s1_d     = '{v: 1'b1, kind: L3_OP_PREFETCH, addr: {pf_q_q[0], 6'd0},
-                   up_id: 6'd0, len: 1'b1, mshr_slot: '0, strb: '0, wdata: '0};
+                   up_id: 6'd0, len: 1'b1, mshr_slot: '0, ref_wcnt: 3'd0, ref_need_vqd: 1'b0,
+                   strb: '0, wdata: '0};
       tag_re   = 1'b1;
       tag_rset = l3_set_of({pf_q_q[0], 6'd0});
     end
@@ -1035,9 +1045,11 @@ module l3_slice
   end
 
   // =========================================================================
-  // Step 5: Queue Pop + Push (pf_dup checks registered pf_q_q)
+  // Step 5: Queue Pop + Push (wr_q ring buffer; pf_dup checks registered pf_q_q)
   // =========================================================================
-  l3_wr_req_t           wr_p [L3_WRQ_N], wr_d [L3_WRQ_N];
+  l3_wr_req_t           wr_d [L3_WRQ_N];
+  logic [2:0]           wr_head_d, wr_tail_d;
+  logic [L3_WRQ_N-1:0]  wr_v_d;
   logic [3:0]           wr_cnt_p, wr_cnt_d;
   l3_rd_req_t           rd_p [L3_RDQ_N], rd_d [L3_RDQ_N];
   logic [3:0]           rd_cnt_p, rd_cnt_d;
@@ -1045,7 +1057,6 @@ module l3_slice
   logic [3:0]           pf_cnt_p, pf_cnt_d;
 
   always_comb begin
-    for (int i = 0; i < L3_WRQ_N; i++) wr_p[i] = (pop_wr && (i + 1 < L3_WRQ_N)) ? wr_q_q[i + 1] : wr_q_q[i];
     wr_cnt_p = pop_wr ? (wr_cnt_q - 4'd1) : wr_cnt_q;
 
     for (int i = 0; i < L3_RDQ_N; i++) rd_p[i] = (pop_rd && (i + 1 < L3_RDQ_N)) ? rd_q_q[i + 1] : rd_q_q[i];
@@ -1056,12 +1067,17 @@ module l3_slice
   end
 
   always_comb begin
-    logic pf_dup;
-    for (int i = 0; i < L3_WRQ_N; i++) wr_d[i] = wr_p[i];
-    wr_cnt_d = wr_cnt_p;
-    if (wr_push_v && (wr_cnt_p < 4'(L3_WRQ_N))) begin
-      wr_d[wr_cnt_p[2:0]] = wr_push_req;
-      wr_cnt_d = wr_cnt_p + 4'd1;
+    logic pf_dup, wr_do_push;
+    for (int i = 0; i < L3_WRQ_N; i++) wr_d[i] = wr_q_q[i];
+    wr_head_d  = pop_wr ? (wr_head_q + 3'd1) : wr_head_q;
+    wr_do_push = wr_push_v && (wr_cnt_p < 4'(L3_WRQ_N));
+    wr_tail_d  = wr_do_push ? (wr_tail_q + 3'd1) : wr_tail_q;
+    wr_cnt_d   = wr_do_push ? (wr_cnt_p + 4'd1) : wr_cnt_p;
+    wr_v_d     = wr_v_q;
+    if (pop_wr) wr_v_d[wr_head_q] = 1'b0;
+    if (wr_do_push) begin
+      wr_d[wr_tail_q]   = wr_push_req;
+      wr_v_d[wr_tail_q] = 1'b1;
     end
 
     for (int i = 0; i < L3_RDQ_N; i++) rd_d[i] = rd_p[i];
@@ -1089,11 +1105,15 @@ module l3_slice
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rd_cnt_q       <= 4'd0;
+      wr_head_q      <= 3'd0;
+      wr_tail_q      <= 3'd0;
+      wr_v_q         <= '0;
       wr_cnt_q       <= 4'd0;
       pf_cnt_q       <= 4'd0;
       rout_head_q    <= 4'd0;
       rout_tail_q    <= 4'd0;
       rout_cnt_q     <= 5'd0;
+      dp_rout_cnt_q  <= 5'd0;
       s1_q           <= '0;
       s2_q           <= '0;
       s3_q           <= '0;
@@ -1114,11 +1134,15 @@ module l3_slice
       for (int i = 0; i < L3_VQD_N;  i++) vqd_q[i]  <= '0;
     end else begin
       rd_cnt_q       <= rd_cnt_d;
+      wr_head_q      <= wr_head_d;
+      wr_tail_q      <= wr_tail_d;
+      wr_v_q         <= wr_v_d;
       wr_cnt_q       <= wr_cnt_d;
       pf_cnt_q       <= pf_cnt_d;
       rout_head_q    <= rout_head_d;
       rout_tail_q    <= rout_tail_d;
       rout_cnt_q     <= rout_cnt_d;
+      dp_rout_cnt_q  <= dp_rout_cnt_d;
       s1_q           <= s1_d;
       s2_q           <= s2_d;
       s3_q           <= s3_d;
@@ -1166,5 +1190,26 @@ module l3_slice
       vqd_strb_q[i]  <= vqd_strb_d[i];
     end
   end
+
+`ifndef SYNTHESIS
+  logic [4:0] dp_rout_chk;
+  always_comb begin
+    dp_rout_chk = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v};
+    for (int k = 3; k < L3_RET_LAT; k++) dp_rout_chk = dp_rout_chk + {4'd0, dp_q[k].v};
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) dp_rout_cnt_q == dp_rout_chk);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(s1_q.v && s1_q.kind == L3_OP_REFILL) ||
+    ((s1_q.ref_wcnt == mshr_q[s1_q.mshr_slot].waiter_cnt) &&
+     (s1_q.ref_need_vqd == (!mshr_q[s1_q.mshr_slot].stale_drop && !mshr_q[s1_q.mshr_slot].is_bypass))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(s2_q.v && s2_q.kind == L3_OP_REFILL) ||
+    ((s2_q.ref_wcnt == mshr_q[s2_q.mshr_slot].waiter_cnt) &&
+     (s2_q.ref_need_vqd == (!mshr_q[s2_q.mshr_slot].stale_drop && !mshr_q[s2_q.mshr_slot].is_bypass))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(s3_q.v && s3_q.kind == L3_OP_REFILL) ||
+    ((s3_q.ref_wcnt == mshr_q[s3_q.mshr_slot].waiter_cnt) &&
+     (s3_q.ref_need_vqd == (!mshr_q[s3_q.mshr_slot].stale_drop && !mshr_q[s3_q.mshr_slot].is_bypass))));
+`endif
 endmodule
 `default_nettype wire

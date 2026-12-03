@@ -3,7 +3,7 @@ module: exu_ctrl
 area: backend
 rtl: rtl/backend/exu_ctrl
 model: trace-model back-end/Exu/Exu.cpp、back-end/Exu/include/Exu.h、back-end/Exu/include/Fu.h（调度单元 `back.exu`，类 `Exu`，阶段 `comb_exec`，内部 `load_wake → exec → ready`；本文只管其中的控制和仲裁）
-status: 整核周期与模型逐个相等（fm_gate 68/68，0 周期偏差）
+status: 整核周期与模型逐个相等（`EXP-083 main`，`fm_gate` 78/78 0 周期偏差，`exu_ctrl_slot` 在 RR 拍进 `slot_q` 前完成 ALU `src1_is_pc`/`src2_is_imm` 选数与 `alu_decode_fn` 预译码寄存 `alu_ctl_q`）
 depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_bypass` 总线；main 20,133 / 17 层）（exu_ctrl，单模块综合，2026-11-21，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 6 节）
 ---
 
