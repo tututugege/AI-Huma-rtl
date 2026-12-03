@@ -24,6 +24,7 @@ module mul_core
   input  logic        clk,
   input  logic [1:0]  func3,
   input  logic        is_word,
+  input  logic        is_clmul,
   input  logic [XLEN_BITS-1:0] src1_rdata,
   input  logic [XLEN_BITS-1:0] src2_rdata,
   output logic [XLEN_BITS-1:0] result          // the result of the operands given 2 cycles ago
@@ -74,9 +75,34 @@ module mul_core
 
   logic [1:0]    f3_q, f3_s2_q;
   logic          wd_q, wd_s2_q;
+  logic          clmul_q, clmul_s2_q;
   always_ff @(posedge clk) begin
-    f3_q <= func3;
-    wd_q <= is_word;
+    f3_q    <= func3;
+    wd_q    <= is_word;
+    clmul_q <= is_clmul;
+  end
+
+  // ---- 3-stage pipelined Zbc carry-less multiply (clmul / clmulr / clmulh) ----
+  // Stage 0 (t): 4 parallel 16x64 partial XOR sums -> clmul_p_q[0..3]
+  // Stage 1 (t+1): 4-way XOR reduction -> clmul_prod_q
+  // Stage 2 (t+2): slice select muxed with MUL result (~5 logic levels/stage)
+  localparam int CL_CHUNKS = 4;
+  localparam int CL_STEP   = W / CL_CHUNKS;
+  logic [PW-1:0] clmul_p_d [CL_CHUNKS], clmul_p_q [CL_CHUNKS];
+  logic [PW-1:0] clmul_prod_d, clmul_prod_q;
+  always_comb begin
+    for (int c = 0; c < CL_CHUNKS; c++) begin
+      clmul_p_d[c] = '0;
+      for (int j = 0; j < CL_STEP; j++) begin
+        if (src2_rdata[c * CL_STEP + j]) clmul_p_d[c] = clmul_p_d[c] ^ (PW'(src1_rdata) << (c * CL_STEP + j));
+      end
+    end
+    clmul_prod_d = clmul_p_q[0] ^ clmul_p_q[1] ^ clmul_p_q[2] ^ clmul_p_q[3];
+  end
+  always_ff @(posedge clk) begin
+    for (int c = 0; c < CL_CHUNKS; c++) clmul_p_q[c] <= clmul_p_d[c];
+    clmul_prod_q <= clmul_prod_d;
+    clmul_s2_q   <= clmul_q;
   end
 
   // ---- t -> t+1 -> t+2: balanced carry-save multiplier ----
@@ -207,9 +233,15 @@ module mul_core
   end
 
   always_comb begin
-    if (wd_s2_q)                result = {{(W - HW){prod_w[HW-1]}}, prod_w[HW-1:0]};
-    else if (f3_s2_q == 2'd0)   result = prod_w[W-1:0];
-    else                     result = prod_w[PW-1:W];
+    if (clmul_s2_q) begin
+      case (f3_s2_q)
+        2'd1:    result = clmul_prod_q[W-1:0];       // clmul
+        2'd2:    result = clmul_prod_q[PW-2:W-1];    // clmulr
+        default: result = clmul_prod_q[PW-1:W];      // clmulh (f3=3)
+      endcase
+    end else if (wd_s2_q)      result = {{(W - HW){prod_w[HW-1]}}, prod_w[HW-1:0]};
+    else if (f3_s2_q == 2'd0)  result = prod_w[W-1:0];
+    else                       result = prod_w[PW-1:W];
   end
 
 endmodule

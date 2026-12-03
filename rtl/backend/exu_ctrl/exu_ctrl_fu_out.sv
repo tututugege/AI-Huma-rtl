@@ -6,20 +6,15 @@
 module exu_ctrl_fu_out
   import ttg_cfg_pkg::*;
   import exu_ctrl_pkg::*;
+  import exu_fu_pkg::*;
   import fp_pkg::*;
 (
   input  logic [N_FU-1:0] fu_en,
   input  xc_inst_t        fu_inst [N_FU],
-  output logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_alu_op [ALU_NUM],
-  output logic [2:0] exu2fu_alu_func3 [ALU_NUM],
-  output logic [6:0] exu2fu_alu_func7 [ALU_NUM],
-  output logic exu2fu_alu_src1_is_pc [ALU_NUM],
-  output logic exu2fu_alu_src2_is_imm [ALU_NUM],
-  output logic exu2fu_alu_is_word [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_pc [ALU_NUM],
-  output logic [31:0] exu2fu_alu_imm [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_src1_rdata [ALU_NUM],
-  output logic [XLEN_BITS-1:0] exu2fu_alu_src2_rdata [ALU_NUM],
+  input  alu_ctl_t        alu_ctl [ALU_NUM],
+  output alu_ctl_t        exu2fu_alu_ctl [ALU_NUM],
+  output logic [XLEN_BITS-1:0] exu2fu_alu_opa [ALU_NUM],
+  output logic [XLEN_BITS-1:0] exu2fu_alu_opb [ALU_NUM],
   output logic [dis_pkg::UOP_TYPE_W-1:0] exu2fu_bru_op [BRU_NUM],
   output logic [2:0] exu2fu_bru_func3 [BRU_NUM],
   output logic exu2fu_bru_src1_en [BRU_NUM],
@@ -40,6 +35,7 @@ module exu_ctrl_fu_out
   output logic [N_MC-1:0] exu2fu_mc_en,
   output logic [2:0] exu2fu_mc_func3 [N_MC],
   output logic exu2fu_mc_is_word [N_MC],
+  output logic exu2fu_mc_is_clmul [N_MC],
   output logic [XLEN_BITS-1:0] exu2fu_mc_src1_rdata [N_MC],
   output logic [XLEN_BITS-1:0] exu2fu_mc_src2_rdata [N_MC],
   output logic [PRF_IDX_WIDTH-1:0] exu2fu_mc_dest_preg [N_MC],
@@ -63,16 +59,9 @@ module exu_ctrl_fu_out
 
   for (genvar i = 0; i < ALU_NUM; i++) begin : g_alu
     localparam int FU = xc_kind_fu(XC_K_ALU, i);
-    assign exu2fu_alu_op[i]          = fu_inst[FU].op;
-    assign exu2fu_alu_func3[i]       = fu_inst[FU].func3;
-    assign exu2fu_alu_func7[i]       = fu_inst[FU].func7;
-    assign exu2fu_alu_src1_is_pc[i]  = fu_inst[FU].src1_is_pc;
-    assign exu2fu_alu_src2_is_imm[i] = fu_inst[FU].src2_is_imm;
-    assign exu2fu_alu_is_word[i] = fu_inst[FU].is_word;
-    assign exu2fu_alu_pc[i]          = fu_inst[FU].pc;
-    assign exu2fu_alu_imm[i]         = fu_inst[FU].imm;
-    assign exu2fu_alu_src1_rdata[i]  = fu_inst[FU].src1_rdata;
-    assign exu2fu_alu_src2_rdata[i]  = fu_inst[FU].src2_rdata;
+    assign exu2fu_alu_ctl[i] = alu_ctl[i];
+    assign exu2fu_alu_opa[i] = fu_inst[FU].src1_rdata;
+    assign exu2fu_alu_opb[i] = fu_inst[FU].src2_rdata;
   end
 
   for (genvar i = 0; i < BRU_NUM; i++) begin : g_bru
@@ -109,6 +98,7 @@ module exu_ctrl_fu_out
     assign exu2fu_mc_en[i]         = fu_en[FU];
     assign exu2fu_mc_func3[i]      = fu_inst[FU].func3;
     assign exu2fu_mc_is_word[i]    = fu_inst[FU].is_word;
+    assign exu2fu_mc_is_clmul[i]   = fu_inst[FU].func7[2];
     assign exu2fu_mc_src1_rdata[i] = fu_inst[FU].src1_rdata;
     assign exu2fu_mc_src2_rdata[i] = fu_inst[FU].src2_rdata;
     assign exu2fu_mc_dest_preg[i]  = fu_inst[FU].dest_preg;
