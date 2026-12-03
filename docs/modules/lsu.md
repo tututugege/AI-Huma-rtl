@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
 status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-081` `1.08 → 0.91 ns`（WNS `−0.65 → −0.54 ns`，35 层，TNS `−16,322`，面积 `271.0k µm²`）；`EXP-082 Wave 3`（切平 5 道 `0.95–0.98 ns` 等高墙）DC 终值跑批中（迭代中 WNS 已压至 `−0.53 ns` / 面积 `270.3k µm²`，后续补齐终值）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 `0.95 ns`，WNS **`−0.54 → −0.53 ns`**，TNS **`−16,322 → −15,667`（−4.0%）**，面积 **`271.0k → 268.88k µm²`**（`lp_ptr mispred`/`lp_unc→wbp_m`/`lp_mdp`/`lp_cam +1` 全部退出前十，新顶路径移至 `u_ldq→u_rp`/`lp_ldq_ent`/`u_ptr→u_drain`/`pl2b→u_ldq`）
 ---
 
 # lsu 设计文档
