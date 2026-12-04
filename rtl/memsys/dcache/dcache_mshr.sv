@@ -61,6 +61,14 @@ module dcache_mshr
   logic                 hold_valid_q;
   logic [MSHR_IDW-1:0]  hold_id_q;
   logic [LINE_BITS-1:0] hold_data_q;
+  // S2->S3 miss-only pipeline register (cuts S2 Tag->u_hit->mreq_en from S3 u_alloc->mdata_q)
+  logic [NSLOT-1:0]     pipe_valid_q, pipe_pf_q, pipe_nofill_q;
+  logic [LINE_W-1:0]    pipe_line_q    [NSLOT];
+  logic [11:0]          pipe_pc_hash_q [NSLOT];
+  logic [WORD_W-1:0]    pipe_word_q    [NST];
+  logic [DW-1:0]        pipe_data_q    [NST];
+  logic [SBW-1:0]       pipe_strb_q    [NST];
+  st2_t                 pipe_l2_q      [NST];
 
   // ---------------------------------------------------------------- A: AXI accept / response
   logic [MSHR_N-1:0] issued_a, rsel, valid_a, rel_nf, pf_a, nofill_a, promo_a;
@@ -83,26 +91,47 @@ module dcache_mshr
     hold_data_a  = take_h ? ax_resp_data : hold_data_q;
   end
 
-  // free count, find, fill request
-  logic [MSHR_IDW:0] n_valid;
-  ttg_popcount #(.N(MSHR_N)) u_cnt (.bits(valid_a), .count(n_valid));
-  assign free = CNT_W'(MSHR_N) - CNT_W'(n_valid);
+  // free count (conservatively reserves 1 slot per valid S2->S3 pipe_req), find, fill request
+  logic [MSHR_IDW:0]           n_valid;
+  logic [$clog2(NSLOT+1)-1:0]  n_pipe;
+  logic [CNT_W-1:0]            used_tot;
+  ttg_popcount #(.N(MSHR_N)) u_cnt  (.bits(valid_a),      .count(n_valid));
+  ttg_popcount #(.N(NSLOT))  u_pcnt (.bits(pipe_valid_q), .count(n_pipe));
+  assign used_tot = CNT_W'(n_valid) + CNT_W'(n_pipe);
+  assign free     = (used_tot >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_tot);
 
   logic [MSHR_N-1:0] find_oh [NSLOT];
+  logic [NSLOT-1:0]  pipe_hit [NSLOT];
+  logic [NSLOT-1:0]  pipe_promo, pipe_pf_a, pipe_nofill_a;
+  logic              pipe_match_hold;
   always_comb begin
-    promo_a = '0;
+    promo_a    = '0;
+    pipe_promo = '0;
     for (int k = 0; k < NSLOT; k++) begin
-      find_oh[k] = '0;
+      find_oh[k]  = '0;
+      pipe_hit[k] = '0;
       for (int e = 0; e < MSHR_N; e++) if (find_en[k] && valid_a[e] && line_q[e] == find_line[k]) begin
         find_oh[k][e] = 1'b1;
         // a demand request that finds an in-flight prefetch makes it a normal miss (it must fill the L1D)
         if (!find_pf[k]) promo_a[e] = 1'b1;
       end
-      find_hit[k] = |find_oh[k];
+      for (int p = 0; p < NSLOT; p++) if (find_en[k] && pipe_valid_q[p] && pipe_line_q[p] == find_line[k]) begin
+        pipe_hit[k][p] = 1'b1;
+        if (!find_pf[k]) pipe_promo[p] = 1'b1;
+      end
+      find_hit[k] = (|find_oh[k]) || (|pipe_hit[k]);
     end
-    pf_a     = pf_q & ~promo_a;
-    nofill_a = nofill_q & ~promo_a;
-    fr_valid = hold_valid_a;
+    pf_a          = pf_q & ~promo_a;
+    nofill_a      = nofill_q & ~promo_a;
+    pipe_pf_a     = pipe_pf_q & ~pipe_promo;
+    pipe_nofill_a = pipe_nofill_q & ~pipe_promo;
+    // Defer fill release by 1 cycle if S2->S3 pipe holds a pending request for the filling line
+    // so any store bytes merge into the MSHR entry cleanly before filling L1D.
+    pipe_match_hold = 1'b0;
+    for (int p = 0; p < NSLOT; p++) begin
+      if (pipe_valid_q[p] && pipe_line_q[p] == line_q[hold_id_a]) pipe_match_hold = 1'b1;
+    end
+    fr_valid = hold_valid_a && !pipe_match_hold;
     fr_id    = hold_id_a;
     fr_pf    = pf_a[hold_id_a];
     fr_line  = line_q[hold_id_a];
@@ -112,66 +141,73 @@ module dcache_mshr
     for (int b = 0; b < LINE_BITS / 8; b++) if (mstrb_q[hold_id_a][b]) fr_data[8*b +: 8] = mdata_q[hold_id_a][8*b +: 8];
   end
 
-  // ---------------------------------------------------------------- B: release, allocate / merge
+  // ---------------------------------------------------------------- B: release, allocate / merge (from S3 pipe_q)
   logic [MSHR_N-1:0] rel, valid_af, alloc_en;
   logic [MSHR_N-1:0] exist_oh [NSLOT];
   logic [MSHR_N-1:0] tgt [NSLOT];
   logic [LINE_W-1:0] alloc_line [MSHR_N];
   logic              done_ok;
   always_comb begin
-    done_ok = fill_done && hold_valid_a && hold_id_a == fill_id && valid_q[fill_id] && issued_a[fill_id];
+    done_ok = fill_done && hold_valid_a && !pipe_match_hold &&
+              (hold_id_a == fill_id) && valid_q[fill_id] && issued_a[fill_id];
     for (int e = 0; e < MSHR_N; e++) rel[e] = done_ok && fill_id == MSHR_IDW'(e);
     valid_af = valid_a & ~rel;
-    for (int k = 0; k < NSLOT; k++) exist_oh[k] = find_oh[k] & ~rel;
+    for (int k = 0; k < NSLOT; k++) begin
+      exist_oh[k] = '0;
+      for (int e = 0; e < MSHR_N; e++) begin
+        if (pipe_valid_q[k] && valid_af[e] && line_q[e] == pipe_line_q[k]) exist_oh[k][e] = 1'b1;
+      end
+    end
   end
   dcache_mshr_alloc u_alloc (
-    .ent_valid(valid_af), .exist_oh(exist_oh), .req_valid(req_valid), .req_line(req_line),
+    .ent_valid(valid_af), .exist_oh(exist_oh), .req_valid(pipe_valid_q), .req_line(pipe_line_q),
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
-  // Pre-expand each store port's word(s) to a 512b line image & 64b byte mask ONCE (in parallel with u_alloc!)
+  // Pre-expand each S3 store port's word(s) to a 512b line image & 64b byte mask ONCE (in parallel with u_alloc!)
   logic [LINE_BITS-1:0]   st_line_data [NST];
   logic [LINE_BITS/8-1:0] st_line_strb [NST];
   always_comb begin
     for (int p = 0; p < NST; p++) begin
       st_line_data[p] = '0;
       st_line_strb[p] = '0;
-      for (int b = 0; b < SBW; b++) if (req_strb[p][b]) begin
-        st_line_data[p][(req_word[p] * SBW + b) * 8 +: 8] = req_data[p][8*b +: 8];
-        st_line_strb[p][req_word[p] * SBW + b]            = 1'b1;
+      for (int b = 0; b < SBW; b++) if (pipe_strb_q[p][b]) begin
+        st_line_data[p][(pipe_word_q[p] * SBW + b) * 8 +: 8] = pipe_data_q[p][8*b +: 8];
+        st_line_strb[p][pipe_word_q[p] * SBW + b]            = 1'b1;
       end
-      for (int b = 0; b < SBW; b++) if (req_l2[p].strb[b]) begin
-        st_line_data[p][(req_l2[p].word * SBW + b) * 8 +: 8] = req_l2[p].data[8*b +: 8];
-        st_line_strb[p][req_l2[p].word * SBW + b]            = 1'b1;
+      for (int b = 0; b < SBW; b++) if (pipe_l2_q[p].strb[b]) begin
+        st_line_data[p][(pipe_l2_q[p].word * SBW + b) * 8 +: 8] = pipe_l2_q[p].data[8*b +: 8];
+        st_line_strb[p][pipe_l2_q[p].word * SBW + b]            = 1'b1;
       end
     end
   end
 
-  // merged store data of every entry after this tick's store requests (store ports are request ports NLD..NSLOT-1)
+  // merged store data of every entry after this tick's store requests (flat per-byte priority mux, NST=3)
   logic [MSHR_N-1:0]    mdirty_d;
   logic [LINE_BITS-1:0] mdata_d [MSHR_N];
   logic [LINE_BITS/8-1:0] mstrb_d [MSHR_N];
   logic [MSHR_N-1:0]    mupd;
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
-      logic [NST-1:0] en_e;
-      mdirty_d[e] = alloc_en[e] ? 1'b0 : mdirty_q[e];
-      mdata_d[e]  = alloc_en[e] ? '0 : mdata_q[e];
-      mstrb_d[e]  = alloc_en[e] ? '0 : mstrb_q[e];
-      mupd[e]     = alloc_en[e];
-      for (int p = 0; p < NST; p++) en_e[p] = tgt[NLD+p][e];
+      logic [NST-1:0]         en_e;
+      logic [LINE_BITS/8-1:0] p_strb [NST];
+      logic [LINE_BITS/8-1:0] base_strb;
+      logic [LINE_BITS-1:0]   base_data;
+      base_strb = alloc_en[e] ? '0 : mstrb_q[e];
+      base_data = alloc_en[e] ? '0 : mdata_q[e];
       for (int p = 0; p < NST; p++) begin
-        if (en_e[p]) begin
-          mstrb_d[e] = mstrb_d[e] | st_line_strb[p];
-          for (int b = 0; b < LINE_BITS / 8; b++) begin
-            if (st_line_strb[p][b]) mdata_d[e][8*b +: 8] = st_line_data[p][8*b +: 8];
-          end
-        end
+        en_e[p]   = tgt[NLD+p][e];
+        p_strb[p] = {LINE_BITS/8{en_e[p]}} & st_line_strb[p];
       end
-      if (|en_e) begin
-        mdirty_d[e] = 1'b1;
-        mupd[e]     = 1'b1;
+      mstrb_d[e] = base_strb | p_strb[0] | p_strb[1] | p_strb[2];
+      for (int b = 0; b < LINE_BITS / 8; b++) begin
+        if (p_strb[2][b])      mdata_d[e][8*b +: 8] = st_line_data[2][8*b +: 8];
+        else if (p_strb[1][b]) mdata_d[e][8*b +: 8] = st_line_data[1][8*b +: 8];
+        else if (p_strb[0][b]) mdata_d[e][8*b +: 8] = st_line_data[0][8*b +: 8];
+        else                   mdata_d[e][8*b +: 8] = base_data[8*b +: 8];
       end
+      mdirty_d[e] = (|en_e) ? 1'b1 : (alloc_en[e] ? 1'b0 : mdirty_q[e]);
+      mupd[e]     = alloc_en[e] || (|en_e);
     end
   end
 
@@ -185,13 +221,13 @@ module dcache_mshr
       nofill_d[e]  = nofill_a[e];
       pc_hash_d[e] = alloc_en[e] ? 12'd0 : pc_hash_q[e];
       promo_b[e]   = 1'b0;
-      for (int j = NSLOT - 1; j >= 0; j--) if (tgt[j][e] && req_valid[j]) begin
+      for (int j = NSLOT - 1; j >= 0; j--) if (tgt[j][e] && pipe_valid_q[j]) begin
         if (alloc_en[e]) begin
-          pf_d[e]      = req_pf[j];
-          nofill_d[e]  = req_nofill[j];
-          pc_hash_d[e] = req_pc_hash[j];
+          pf_d[e]      = pipe_pf_a[j];
+          nofill_d[e]  = pipe_nofill_a[j];
+          pc_hash_d[e] = pipe_pc_hash_q[j];
         end
-        if (!req_pf[j]) promo_b[e] = 1'b1;
+        if (!pipe_pf_a[j]) promo_b[e] = 1'b1;
       end
       if (promo_b[e]) begin
         pf_d[e]     = 1'b0;
@@ -226,17 +262,25 @@ module dcache_mshr
   // ---------------------------------------------------------------- registers
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      valid_q      <= '0;
-      issued_q     <= '0;
-      pf_q         <= '0;
-      nofill_q     <= '0;
-      hold_valid_q <= 1'b0;
+      valid_q       <= '0;
+      issued_q      <= '0;
+      pf_q          <= '0;
+      nofill_q      <= '0;
+      hold_valid_q  <= 1'b0;
+      pipe_valid_q  <= '0;
+      pipe_pf_q     <= '0;
+      pipe_nofill_q <= '0;
     end else begin
-      valid_q      <= valid_d;
-      issued_q     <= issued_d;
-      pf_q         <= pf_d;
-      nofill_q     <= nofill_d;
-      hold_valid_q <= hold_valid_b;
+      valid_q       <= valid_d;
+      issued_q      <= issued_d;
+      pf_q          <= pf_d;
+      nofill_q      <= nofill_d;
+      hold_valid_q  <= hold_valid_b;
+      pipe_valid_q  <= req_valid;
+      for (int k = 0; k < NSLOT; k++) if (req_valid[k]) begin
+        pipe_pf_q[k]     <= req_pf[k];
+        pipe_nofill_q[k] <= req_nofill[k];
+      end
     end
   end
 
@@ -256,6 +300,16 @@ module dcache_mshr
     if (take_h) begin
       hold_id_q   <= hold_id_a;
       hold_data_q <= hold_data_a;
+    end
+    for (int k = 0; k < NSLOT; k++) if (req_valid[k]) begin
+      pipe_line_q[k]    <= req_line[k];
+      pipe_pc_hash_q[k] <= req_pc_hash[k];
+    end
+    for (int p = 0; p < NST; p++) if (req_valid[NLD+p]) begin
+      pipe_word_q[p] <= req_word[p];
+      pipe_data_q[p] <= req_data[p];
+      pipe_strb_q[p] <= req_strb[p];
+      pipe_l2_q[p]   <= req_l2[p];
     end
   end
 

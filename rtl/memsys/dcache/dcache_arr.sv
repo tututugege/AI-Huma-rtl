@@ -62,11 +62,21 @@ module dcache_arr
   logic [2:0]      plru_q  [SETS];
   logic [2:0]      plru_d  [SETS];
 
+  // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2)
+  logic [WAYS-1:0] rd_valid_q [NSLOT];
+  logic [WAYS-1:0] rd_pf_q    [NSLOT];
+  logic [WAYS-1:0] s1_pf_fwd  [NSLOT];
+  always_comb begin
+    for (int k = 0; k < NSLOT; k++) begin
+      s1_pf_fwd[k] = pf_q[s1_rd_set[k]];
+      for (int j = 0; j < NLD; j++) begin
+        if (pfc_en[j] && (rd_addr[j][OFF_W +: SET_W] == s1_rd_set[k])) s1_pf_fwd[k][pfc_way[j]] = 1'b0;
+      end
+    end
+  end
   for (genvar k = 0; k < NSLOT; k++) begin : g_ctrl_rd
-    logic [SET_W-1:0] rset;
-    assign rset        = rd_addr[k][OFF_W +: SET_W];
-    assign rd_valid[k] = valid_q[rset];
-    assign rd_pf[k]    = pf_q[rset];
+    assign rd_valid[k] = rd_valid_q[k];
+    assign rd_pf[k]    = rd_pf_q[k];
   end
   assign fs_valid = valid_q[fs_set];
   assign fs_dirty = dirty_q[fs_set];
@@ -97,6 +107,10 @@ module dcache_arr
         pf_q[s]    <= '0;
         plru_q[s]  <= '0;
       end
+      for (int k = 0; k < NSLOT; k++) begin
+        rd_valid_q[k] <= '0;
+        rd_pf_q[k]    <= '0;
+      end
     end else begin
       for (int k = 0; k < NLD; k++) begin
         if (pfc_en[k]) pf_q[rd_addr[k][OFF_W +: SET_W]][pfc_way[k]] <= 1'b0;
@@ -110,8 +124,24 @@ module dcache_arr
         pf_q[fw_set][fw_way]    <= fw_pf;
       end
       for (int s = 0; s < SETS; s++) plru_q[s] <= plru_d[s];
+      for (int k = 0; k < NSLOT; k++) begin
+        if (s1_rd_en[k]) begin
+          rd_valid_q[k] <= valid_q[s1_rd_set[k]];
+          rd_pf_q[k]    <= s1_pf_fwd[k];
+        end
+      end
     end
   end
+
+`ifndef SYNTHESIS
+  logic [NSLOT-1:0] s1_rd_en_q;
+  always_ff @(posedge clk) s1_rd_en_q <= rst_n ? s1_rd_en : '0;
+  for (genvar k = 0; k < NSLOT; k++) begin : g_sva_rv
+    assert property (@(posedge clk) disable iff (!rst_n)
+      s1_rd_en_q[k] |-> (rd_valid_q[k] == valid_q[rd_addr[k][OFF_W +: SET_W]] &&
+                         rd_pf_q[k]    == pf_q[rd_addr[k][OFF_W +: SET_W]]));
+  end
+`endif
 
   // ------------------------------------------------------------------ 8 replicated TRUE 1RW Tag SRAMs (256 x 72)
   logic [WAYS-1:0]            tag_wmask;
