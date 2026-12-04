@@ -9,7 +9,8 @@
 // (docs/modules/icache.md):
 // itlb_flush always comes together with refetch, as in BackTop (SFENCE.VMA also flushes the pipe).
 module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*; #(
-  parameter int ENTRIES = 64
+  parameter int ENTRIES    = 64,
+  parameter int L0_ENTRIES = 8
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -65,6 +66,55 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
     end
   end
 
+  // ---------------------------------------------------------------- 8-entry PLRU L0 ITLB (0-cyc hit, 1-cyc miss -> L1)
+  localparam int L0_IDXW = $clog2(L0_ENTRIES);
+  logic [L0_ENTRIES-1:0]     l0_v_q;
+  logic [VPN_W-1:0]          l0_vpn_q  [L0_ENTRIES];
+  logic [PPN_W-1:0]          l0_ppn_q  [L0_ENTRIES];
+  logic [L0_ENTRIES-2:0]     l0_plru_q;
+  logic [XLEN_BITS-1:0]      l0_satp_q;
+  logic [1:0]                l0_priv_q;
+  logic                      l0_fault_v_q;
+  logic [XLEN_BITS-13:0]     l0_fault_vtag_q;
+
+  logic                      sv_en, ctx_match, l0_clear, translate, va_canon;
+  logic [L0_ENTRIES-1:0]     l0_hit_oh;
+  logic [L0_IDXW-1:0]        l0_hit_idx;
+  logic [PPN_W-1:0]          l0_hit_ppn, bare_ppn;
+  logic                      l0_hit, l0_fault_hit, l1_req_valid;
+
+  always_comb begin
+    sv_en        = satp_on(csr_satp) && (csr_privilege != 2'd3);
+    ctx_match    = (csr_satp == l0_satp_q) && (csr_privilege == l0_priv_q);
+    l0_clear     = itlb_flush || !ctx_match;
+    translate    = !itlb_flush && !refetch && mmu_req_valid;
+    va_canon     = va_canonical({mmu_req_vtag, 12'b0});
+    bare_ppn     = (mmu_req_vtag[XLEN_BITS-13:PPN_W] != '0) ? 20'h7ffff : mmu_req_vtag[PPN_W-1:0];
+    for (int i = 0; i < L0_ENTRIES; i++) begin
+      l0_hit_oh[i] = !l0_clear && l0_v_q[i] && (l0_vpn_q[i] == mmu_req_vtag[VPN_W-1:0]);
+    end
+    l0_hit       = translate && sv_en && va_canon && (|l0_hit_oh);
+    l0_fault_hit = translate && sv_en && !l0_clear && l0_fault_v_q && (l0_fault_vtag_q == mmu_req_vtag);
+    l1_req_valid = translate && sv_en && !l0_hit && !l0_fault_hit;
+  end
+
+  ttg_onehot_mux    #(.N(L0_ENTRIES), .W(PPN_W))   u_l0_ppn (.sel(l0_hit_oh), .data(l0_ppn_q), .out(l0_hit_ppn));
+  ttg_onehot_to_idx #(.N(L0_ENTRIES), .IDXW(L0_IDXW)) u_l0_idx (.onehot(l0_hit_oh), .idx(l0_hit_idx));
+
+  // Output path completely decoupled from 64-entry L1 tlb_mmu_core!
+  always_comb begin
+    if (!sv_en) begin
+      ppn_valid  = translate;
+      page_fault = 1'b0;
+      ppn        = translate ? bare_ppn : '0;
+    end else begin
+      ppn_valid  = l0_hit || l0_fault_hit;
+      page_fault = l0_fault_hit;
+      ppn        = l0_hit ? l0_hit_ppn : '0;
+    end
+  end
+
+  // ---------------------------------------------------------------- 64-entry L1 ITLB (queried only on L0 miss)
   logic        lane_req_valid [1];
   logic [XLEN_BITS-1:0] lane_req_vaddr [1];
   logic        lane_resp_valid [1];
@@ -74,7 +124,7 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   logic        peek_ok    [1];
   logic [31:0] peek_paddr [1];
 
-  assign lane_req_valid[0] = mmu_req_valid;
+  assign lane_req_valid[0] = l1_req_valid;
   assign lane_req_vaddr[0] = {mmu_req_vtag, 12'b0};
   assign peek_vaddr[0]     = peek_fdip_vaddr;
   assign peek_fdip_ok      = peek_ok[0];
@@ -101,10 +151,77 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
     .walk_next_v(nc_walk_v), .walk_next_vpn(nc_walk_vpn)
   );
 
+  // L0 ITLB refill & 8-entry tree PLRU update (only driven by L1 response -> FF, off the lookup path)
+  function automatic logic [6:0] plru8_touch(input logic [6:0] st, input logic [2:0] s);
+    logic [6:0] nx;
+    nx = st;
+    nx[0] = ~s[2];
+    if (s[2]) nx[2] = ~s[1];
+    else      nx[1] = ~s[1];
+    nx[3 + {s[2], s[1]}] = ~s[0];
+    return nx;
+  endfunction
+
+  function automatic logic [2:0] plru8_victim(input logic [7:0] v, input logic [6:0] st);
+    logic v2, v1, v0;
+    for (int i = 0; i < 8; i++) begin
+      if (!v[i]) return 3'(i);
+    end
+    v2 = st[0];
+    v1 = v2 ? st[2] : st[1];
+    v0 = st[3 + {v2, v1}];
+    return {v2, v1, v0};
+  endfunction
+
+  logic                  l0_install_ok, l0_install_fault;
+  logic [L0_ENTRIES-1:0] l0_v_base, l0_v_d;
+  logic [L0_ENTRIES-2:0] l0_plru_base, l0_plru_d;
+  logic [L0_IDXW-1:0]    l0_inst_slot;
+  logic                  l0_fault_v_d;
   always_comb begin
-    ppn_valid  = lane_resp_valid[0] && (lane_resp_result[0] == RES_HIT || lane_resp_result[0] == RES_FAULT);
-    page_fault = lane_resp_valid[0] && lane_resp_result[0] == RES_FAULT;
-    ppn        = (ppn_valid && !page_fault) ? lane_resp_paddr[0][31:12] : '0;
+    l0_install_ok    = l1_req_valid && lane_resp_valid[0] && (lane_resp_result[0] == RES_HIT);
+    l0_install_fault = l1_req_valid && lane_resp_valid[0] && (lane_resp_result[0] == RES_FAULT);
+    l0_v_base        = l0_clear ? '0 : l0_v_q;
+    l0_plru_base     = l0_clear ? '0 : l0_plru_q;
+    l0_inst_slot     = plru8_victim(l0_v_base, l0_plru_base);
+    l0_v_d           = l0_v_base;
+    l0_plru_d        = l0_plru_base;
+    if (l0_hit) begin
+      l0_plru_d = plru8_touch(l0_plru_base, l0_hit_idx);
+    end else if (l0_install_ok) begin
+      l0_v_d[l0_inst_slot] = 1'b1;
+      l0_plru_d            = plru8_touch(l0_plru_base, l0_inst_slot);
+    end
+    if (itlb_flush || refetch || !ctx_match) l0_fault_v_d = l0_install_fault;
+    else if (l0_fault_hit)                   l0_fault_v_d = 1'b0;
+    else if (l0_install_fault)               l0_fault_v_d = 1'b1;
+    else                                     l0_fault_v_d = l0_fault_v_q;
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      l0_v_q       <= '0;
+      l0_plru_q    <= '0;
+      l0_satp_q    <= '0;
+      l0_priv_q    <= '0;
+      l0_fault_v_q <= 1'b0;
+    end else begin
+      l0_v_q       <= l0_v_d;
+      l0_plru_q    <= l0_plru_d;
+      l0_satp_q    <= csr_satp;
+      l0_priv_q    <= csr_privilege;
+      l0_fault_v_q <= l0_fault_v_d;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (l0_install_ok) begin
+      l0_vpn_q[l0_inst_slot] <= mmu_req_vtag[VPN_W-1:0];
+      l0_ppn_q[l0_inst_slot] <= lane_resp_paddr[0][31:12];
+    end
+    if (l0_install_fault) begin
+      l0_fault_vtag_q <= mmu_req_vtag;
+    end
   end
 
   // lane_resp_paddr[11:0] and the page-fault paddr are not consumed
