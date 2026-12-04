@@ -17,27 +17,32 @@ module dcache_mshr_alloc
 );
 
   logic [NSLOT-1:0]  has_exist, dup_earlier, need_alloc;
+  logic [NSLOT-1:0]  line_eq  [NSLOT];
   logic [MSHR_N-1:0] free_pk  [NSLOT];
   /* verilator lint_off UNUSEDSIGNAL */
   logic [NSLOT-1:0]  free_pk_v;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [MSHR_N-1:0] alloc_oh [NSLOT];
-  logic [$clog2(NSLOT)-1:0] dup_leader [NSLOT];
+  logic [NSLOT-1:0]  dup_ldr_oh [NSLOT];
 
-  // Detect same-cycle same-line duplicates among new misses (lowest port index j is the allocating leader)
-  for (genvar j = 0; j < NSLOT; j++) begin : g_exist
+  // Precompute pairwise line equality directly from registered slot_addr_q (runs at t=0, parallel with Tag/s2)
+  for (genvar j = 0; j < NSLOT; j++) begin : g_leq
     always_comb begin
-      has_exist[j]   = |exist_oh[j];
-      dup_earlier[j] = 1'b0;
-      dup_leader[j]  = '0;
-      for (int i = j - 1; i >= 0; i--) begin
-        if (req_valid[i] && !(|exist_oh[i]) && (req_line[i] == req_line[j])) begin
-          dup_earlier[j] = 1'b1;
-          dup_leader[j]  = $clog2(NSLOT)'(i);
-        end
-      end
-      need_alloc[j] = req_valid[j] && !has_exist[j] && !dup_earlier[j];
+      line_eq[j]   = '0;
+      has_exist[j] = |exist_oh[j];
+      for (int i = 0; i < j; i++) line_eq[j][i] = (req_line[i] == req_line[j]);
     end
+  end
+
+  // Detect same-cycle same-line duplicates among new misses (lowest port index i is the allocating leader)
+  for (genvar j = 0; j < NSLOT; j++) begin : g_exist
+    logic [NSLOT-1:0] dup_cand;
+    always_comb begin
+      dup_cand = '0;
+      for (int i = 0; i < j; i++) dup_cand[i] = req_valid[i] && !has_exist[i] && line_eq[j][i];
+    end
+    ttg_first_set #(.N(NSLOT)) u_ldr (.req(dup_cand), .onehot(dup_ldr_oh[j]), .any(dup_earlier[j]));
+    assign need_alloc[j] = req_valid[j] && !has_exist[j] && !dup_earlier[j];
   end
 
   ttg_pick_k #(.N(MSHR_N), .K(NSLOT)) u_free_pk (.req(~ent_valid), .pick_oh(free_pk), .valid(free_pk_v));
@@ -58,11 +63,16 @@ module dcache_mshr_alloc
     end
   end
 
+  logic [MSHR_N-1:0] dup_tgt [NSLOT];
+  for (genvar j = 0; j < NSLOT; j++) begin : g_dupt
+    ttg_onehot_mux #(.N(NSLOT), .W(MSHR_N)) u_dmux (.sel(dup_ldr_oh[j]), .data(alloc_oh), .out(dup_tgt[j]));
+  end
+
   always_comb begin
     for (int j = 0; j < NSLOT; j++) begin
       if (!req_valid[j])         tgt[j] = '0;
       else if (has_exist[j])     tgt[j] = exist_oh[j];
-      else if (dup_earlier[j])   tgt[j] = alloc_oh[dup_leader[j]];
+      else if (dup_earlier[j])   tgt[j] = dup_tgt[j];
       else                       tgt[j] = alloc_oh[j];
     end
     alloc_en = '0;
