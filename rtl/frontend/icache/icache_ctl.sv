@@ -134,16 +134,53 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     .req_valid_d(slot_rv_d), .req_pc_d(slot_pc_d), .ifu_ready_d(slot_ifu_d), .mmu_req_valid, .mmu_req_vtag
   );
 
-  ic_regs_t k0_r_n, k1_r_n, n_regs, r1;
-  logic k0_mrr, k0_dc_v, k1_mrr, k1_dc_v;
-  logic [31:0] k0_dc_a, k1_dc_a;
+  // Parallelize u_k1 (invalidate kill) off the ITLB -> icache_arr/u_hit -> u_idle critical path:
+  // When is_idle && !kill1, u_idle can only leave state=IC_IDLE or enter IC_SWAP_REQ with alloc_id
+  // (which depends solely on registered r_q.inflight). Run k1 on both registered-only candidates in
+  // parallel with ITLB/Tag lookup and mux at the end using the 1-bit idle_enter_swap flag.
+  logic [IC_TXID_N-1:0] idle_free_oh;
+  logic [IC_TXID_W-1:0] idle_free_id, idle_alloc_id;
+  logic                 unused_idle_free_any, idle_enter_swap;
+  ttg_first_set #(.N(IC_TXID_N)) u_idle_free (
+    .req(~r_q.inflight & 16'h00FF), .onehot(idle_free_oh), .any(unused_idle_free_any)
+  );
+  ttg_onehot_to_idx #(.N(IC_TXID_N)) u_idle_free_idx (.onehot(idle_free_oh), .idx(idle_free_id));
+  assign idle_alloc_id   = r_q.miss_txv ? r_q.miss_txid : idle_free_id;
+  assign idle_enter_swap = is_idle && (idle_r_n.state == IC_SWAP_REQ);
+
+  ic_regs_t k0_r_n, k1_a_in, k1_b_in, k1_a_r_n, k1_b_r_n, k1_r_n, n_regs, r1;
+  logic k0_mrr, k0_dc_v, k1_a_mrr, k1_b_mrr, k1_mrr, k1_dc_v, unused_k1_b_dc_v;
+  logic [31:0] k0_dc_a, k1_dc_a, unused_k1_b_dc_a;
   icache_kill u_k0 (
     .r(r_q), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
     .dc_probe_busy, .r_n(k0_r_n), .mem_resp_ready(k0_mrr), .dc_req_valid(k0_dc_v), .dc_req_addr(k0_dc_a)
   );
-  icache_kill u_k1 (
-    .r(r1), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
-    .dc_probe_busy, .r_n(k1_r_n), .mem_resp_ready(k1_mrr), .dc_req_valid(k1_dc_v), .dc_req_addr(k1_dc_a)
+  always_comb begin
+    ic_regs_t idle_base, swap_base;
+    idle_base          = r_q;
+    idle_base.inflight = r_q.inflight & ~drop_mask;
+    idle_base.canceled = r_q.canceled & ~drop_mask;
+    swap_base          = swap_r_n;
+    swap_base.req_valid = slot_rv_d;
+    swap_base.req_pc    = slot_pc_d;
+    swap_base.ifu_ready = slot_ifu_d;
+
+    k1_a_in            = kill1 ? k0_r_n : (is_idle ? idle_base : swap_base);
+    k1_b_in            = idle_base;
+    k1_b_in.state      = IC_SWAP_REQ;
+    k1_b_in.miss_txv   = 1'b1;
+    k1_b_in.miss_txid  = idle_alloc_id;
+    k1_b_in.ready_seen = 1'b0;
+    k1_b_in.probe_inflight = 1'b0; k1_b_in.probe_done = 1'b0; k1_b_in.probe_hit = 1'b0; k1_b_in.probe_word = '0;
+  end
+  icache_kill u_k1_a (
+    .r(k1_a_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
+    .dc_probe_busy, .r_n(k1_a_r_n), .mem_resp_ready(k1_a_mrr), .dc_req_valid(k1_dc_v), .dc_req_addr(k1_dc_a)
+  );
+  icache_kill u_k1_b (
+    .r(k1_b_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
+    .dc_probe_busy, .r_n(k1_b_r_n), .mem_resp_ready(k1_b_mrr), .dc_req_valid(unused_k1_b_dc_v),
+    .dc_req_addr(unused_k1_b_dc_a)
   );
 
   always_comb begin
@@ -155,9 +192,29 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     n_regs.req_valid = slot_rv_d;
     n_regs.req_pc    = slot_pc_d;
     n_regs.ifu_ready = slot_ifu_d;
-    r1  = kill1 ? k0_r_n : n_regs;
-    r_d = invalidate ? k1_r_n : r1;
+    r1     = kill1 ? k0_r_n : n_regs;
+    k1_r_n = (!kill1 && idle_enter_swap) ? k1_b_r_n : k1_a_r_n;
+    if (!kill1 && is_idle) begin
+      k1_r_n.req_pc = slot_pc_d;
+      k1_r_n.ppn    = r1.ppn;
+    end
+    k1_mrr = (!kill1 && idle_enter_swap) ? k1_b_mrr : k1_a_mrr;
+    r_d    = invalidate ? k1_r_n : r1;
   end
+
+`ifndef SYNTHESIS
+  ic_regs_t ref_k1_r_n;
+  logic     ref_k1_mrr, ref_k1_dc_v;
+  logic [31:0] ref_k1_dc_a;
+  icache_kill u_k1_ref (
+    .r(r1), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
+    .dc_probe_busy, .r_n(ref_k1_r_n), .mem_resp_ready(ref_k1_mrr), .dc_req_valid(ref_k1_dc_v), .dc_req_addr(ref_k1_dc_a)
+  );
+  assert property (@(posedge clk) disable iff (!rst_n)
+    invalidate |-> (k1_r_n == ref_k1_r_n && k1_mrr == ref_k1_mrr));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (invalidate && !is_idle) |-> (k1_dc_v == ref_k1_dc_v && k1_dc_a == ref_k1_dc_a));
+`endif
 
   always_ff @(posedge clk) begin
     if (!rst_n) r_q <= IC_REGS_RESET;
