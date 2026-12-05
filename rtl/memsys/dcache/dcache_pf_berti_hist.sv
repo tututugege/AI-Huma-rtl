@@ -84,9 +84,14 @@ module dcache_pf_berti_hist
     return (diff > 20'd4095) ? 12'd4095 : diff[11:0];
   endfunction
 
-  // ---------------- 1. Combinational 16-way history search on srchq_q[0] ----------------
-  // Zero-cycle-diff algebra: share a_hi +/- 1 and t_cut = t_dem - lat across all 16 ways, replacing 16x 32-bit subs
-  // + 20-bit sub->cmp chains with 16x 6-bit subs, 26-bit eqs, and parallel 20-bit sign checks.
+  // ---------------- 1. 2-stage pipelined 16-way history search on srchq_q[0] ----------------
+  // Stage H1: 16-way hist_q lookup -> (h1_v_q, h1_pc_q, h1_ok_q, h1_d_q).
+  // Stage H2: 16x16 pairwise delta dedup -> (srch_v, srch_pc, srch_uniq, srch_d).
+  logic               h1_v_q, h1_go;
+  logic [31:0]        h1_pc_q;
+  logic [HWAYS-1:0]   h1_ok_q;
+  logic signed [6:0]  h1_d_q [HWAYS];
+
   logic [2:0]        sset;
   logic [25:0]       q_hi, q_hi_p1, q_hi_m1;
   logic [5:0]        q_lo;
@@ -95,8 +100,7 @@ module dcache_pf_berti_hist
   logic signed [6:0] w_d [HWAYS];
 
   always_comb begin
-    srch_v  = !srch_stall && (srchq_n_q != 3'd0);
-    srch_pc = srchq_q[0].pc;
+    h1_go   = !srch_stall && !h1_v_q && (srchq_n_q != 3'd0);
     sset    = hset(srchq_q[0].pc[9:1]);
     q_hi    = srchq_q[0].line[31:6];
     q_lo    = srchq_q[0].line[5:0];
@@ -124,21 +128,23 @@ module dcache_pf_berti_hist
       lo_gt = !dlo[6] && (dlo[5:0] != 6'd0);
       in_rng = (hi_eq && (dlo[5:0] != 6'd0)) || (hi_m1 && lo_lt) || (hi_p1 && lo_gt);
       d7     = hi_eq ? dlo : {hi_p1, dlo[5:0]};
-      w_ok[w]   = srch_v && hist_v_q[sset][w] && (hist_q[sset][w].pc == srchq_q[0].pc) &&
+      w_ok[w]   = h1_go && hist_v_q[sset][w] && (hist_q[sset][w].pc == srchq_q[0].pc) &&
                   !age[19] && !age2[19] && in_rng;
       w_d[w]    = $signed(d7);
-      srch_d[w] = $signed(d7);
     end
   end
 
   always_comb begin
+    srch_v  = h1_v_q;
+    srch_pc = h1_pc_q;
     for (int w = 0; w < HWAYS; w++) begin
       logic dup;
       dup = 1'b0;
       for (int j = 0; j < w; j++) begin
-        if (w_ok[j] && (w_d[j] == w_d[w])) dup = 1'b1;
+        if (h1_ok_q[j] && (h1_d_q[j] == h1_d_q[w])) dup = 1'b1;
       end
-      srch_uniq[w] = w_ok[w] && !dup;
+      srch_uniq[w] = h1_v_q && h1_ok_q[w] && !dup;
+      srch_d[w]    = h1_d_q[w];
     end
   end
 
@@ -178,10 +184,7 @@ module dcache_pf_berti_hist
   ttg_onehot_to_idx #(.N(PFL_N), .IDXW(6)) u_pfl_wr_i (.onehot(pfl_hit_wr_oh), .idx(pfl_wr_idx));
   ttg_first_set #(.N(PFL_N)) u_pfl_rd (.req(pfl_hit_rd), .onehot(pfl_hit_rd_oh), .any(pfl_rd_any));
   ttg_onehot_to_idx #(.N(PFL_N), .IDXW(6)) u_pfl_rd_i (.onehot(pfl_hit_rd_oh), .idx(pfl_rd_idx));
-
-  always_comb begin
-    pfl_rd_lat = pfl_lat_q[pfl_rd_idx];
-  end
+  ttg_onehot_mux #(.N(PFL_N), .W(12)) u_pfl_rd_lat (.sel(pfl_hit_rd_oh), .data(pfl_lat_q), .out(pfl_rd_lat));
 
   // ---------------- 3. infl demand fill CAM + miss insert + history dedup ----------------
   logic [INFL_N-1:0] infl_hit_fl, infl_hit_fl_oh, infl_v_post_fl;
@@ -222,7 +225,7 @@ module dcache_pf_berti_hist
     logic [2:0] n;
     for (int i = 0; i < SRCHQ_N; i++) srchq_d[i] = srchq_q[i];
     n = srchq_n_q;
-    if (!srch_stall && (n != 3'd0)) begin
+    if (h1_go) begin
       for (int i = 0; i < SRCHQ_N - 1; i++) srchq_d[i] = srchq_q[i + 1];
       n = n - 3'd1;
     end
@@ -251,6 +254,10 @@ module dcache_pf_berti_hist
       pfl_v_q    <= '0;
       pfl_ptr_q  <= '0;
       srchq_n_q  <= '0;
+      h1_v_q     <= 1'b0;
+      h1_pc_q    <= '0;
+      h1_ok_q    <= '0;
+      for (int w = 0; w < HWAYS; w++) h1_d_q[w] <= '0;
     end else begin
       // pfi update
       if (pfi_en) begin
@@ -293,9 +300,13 @@ module dcache_pf_berti_hist
         hptr_q[tset]                 <= hptr_q[tset] + 4'd1;
       end
 
-      // srchq update
+      // srchq & H1 pipeline update
       srchq_n_q <= srchq_n_d;
       for (int i = 0; i < SRCHQ_N; i++) srchq_q[i] <= srchq_d[i];
+      h1_v_q  <= h1_go;
+      h1_pc_q <= srchq_q[0].pc;
+      h1_ok_q <= w_ok;
+      for (int w = 0; w < HWAYS; w++) h1_d_q[w] <= w_d[w];
     end
   end
 endmodule

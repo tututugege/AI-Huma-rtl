@@ -112,6 +112,7 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 
 ## 10. 变更记录
 
+- 2026-12-05（EXP-086 Wave 7 `dcache` 时序收敛，同步 `trace-model` `DataPrefetcher.h`）：① `dcache_pf_berti_hist.sv`：Berti 历史搜索拆为 H1（16 路查表 → `h1_*_q`）→ H2（16×16 去重）两级流水，且 `pfl_rd_lat` 改用 64 路 `ttg_onehot_mux`（0 周期）；② `dcache_pf_berti_tab.sv` + `dcache_pf.sv`：T1 拆为 T1a（16 项 PC CAM + `cur_dl` 读 → `t1a_*_q`，导出 `tab_busy = t1a_v_q` 反压 `srch_stall`）→ T1b（16×16 增量匹配 + `pick_k(16, 2)` → `t1_*_q`）；③ `dcache_pf.sv`：`u_gen` 与 `reqq` 16 项去重入队之间新增 1 拍流水寄存器（`push_r_v_q`/`push_r_line_q`/`push_r_llc_q`）。四刀合并额外 SPEC06 IPC 代价 **0.00%**，彻底将原 `u_pf` Top 10 长路径压平至 `dcache` `1.02 ns` 底板。
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`dcache_pf_berti_hist.sv` 精简历史表查询与替换更新的组合深度（0 周期变化）。
 - 2026-11-28 清理：删参数 `PF_EN`（`soc_top` / `chip_top` / `mem_top` / `dcache`，默认 1、没有脚本覆盖）及 `dcache` 的 `g_nopf` 分支，预取器固定实例化（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：第 2–7 节按现行 Berti RTL（`dcache_pf` + `dcache_pf_berti_hist / tab / gen`）重写，删掉旧 h1 步长预取器的描述（见 git 历史）；文件表补上三个 Berti 子模块；门禁参考改为 `scripts/ref_cycles.txt`。

@@ -13,6 +13,7 @@ module dcache_pf_berti_tab (
   // trigger read (1/cycle from trn_q[0], sees post-search table)
   input  logic               trig_v,
   input  logic [31:0]        trig_pc,
+  output logic               tab_busy,
   output logic               trig_go,
   output logic [15:0]        trig_mask,
   output logic signed [6:0]  trig_d   [16],
@@ -86,21 +87,48 @@ module dcache_pf_berti_tab (
     assign cur_dl[m] = dl_t'(dl_sel);
   end
 
+  // ---------------- Stage T1a -> T1b pipeline register (breaks PC CAM + cur_dl read from 16x16 match + pick_k)
+  // ----------------
+  logic              t1a_v_q;
+  logic [31:0]       t1a_pc_q;
+  logic [3:0]        t1a_upd_idx_q, t1a_old_lru_q;
+  logic [4:0]        t1a_cnt_q;
+  dl_t               t1a_cur_dl_q [DDELTAS];
+  logic [15:0]       t1a_uniq_q;
+  logic signed [6:0] t1a_srch_d_q [16];
+
+  assign tab_busy = t1a_v_q;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      t1a_v_q <= 1'b0;
+    end else begin
+      t1a_v_q       <= srch_do;
+      t1a_pc_q      <= srch_pc;
+      t1a_upd_idx_q <= upd_idx;
+      t1a_old_lru_q <= old_lru;
+      t1a_cnt_q     <= hit_any ? cnt_q[hit_idx] : 5'd0;
+      t1a_uniq_q    <= srch_uniq;
+      for (int m = 0; m < DDELTAS; m++) t1a_cur_dl_q[m] <= cur_dl[m];
+      for (int w = 0; w < 16; w++)      t1a_srch_d_q[w] <= srch_d[w];
+    end
+  end
+
   always_comb begin
     matched_w = '0;
     for (int m = 0; m < DDELTAS; m++) begin
       logic hit_m;
       hit_m = 1'b0;
       for (int w = 0; w < 16; w++) begin
-        if (cur_dl[m].v && srch_uniq[w] && (srch_d[w] == cur_dl[m].d)) begin
+        if (t1a_cur_dl_q[m].v && t1a_uniq_q[w] && (t1a_srch_d_q[w] == t1a_cur_dl_q[m].d)) begin
           hit_m = 1'b1;
           matched_w[w] = 1'b1;
         end
       end
-      hit_dl[m] = cur_dl[m];
-      if (hit_m) hit_dl[m].cov = cur_dl[m].cov + 5'd1;
+      hit_dl[m] = t1a_cur_dl_q[m];
+      if (hit_m) hit_dl[m].cov = t1a_cur_dl_q[m].cov + 5'd1;
     end
-    unm_w = srch_uniq & ~matched_w;
+    unm_w = t1a_uniq_q & ~matched_w;
   end
 
   logic [15:0] unm_oh [2];
@@ -113,7 +141,7 @@ module dcache_pf_berti_tab (
   ttg_onehot_to_idx #(.N(16), .IDXW(4)) u_u0_i (.onehot(unm0_oh), .idx(unm0_idx));
   ttg_onehot_to_idx #(.N(16), .IDXW(4)) u_u1_i (.onehot(unm1_oh), .idx(unm1_idx));
 
-  // ---------------- Stage T1 -> T2 pipeline register (breaks PC CAM + 16x16 match from Top-2 tree + write)
+  // ---------------- Stage T1b -> T2 pipeline register (breaks 16x16 match + pick_k from Top-2 tree + write)
   // ----------------
   logic              t1_v_q;
   logic [31:0]       t1_pc_q;
@@ -127,15 +155,15 @@ module dcache_pf_berti_tab (
     if (!rst_n) begin
       t1_v_q <= 1'b0;
     end else begin
-      t1_v_q        <= srch_do;
-      t1_pc_q       <= srch_pc;
-      t1_upd_idx_q  <= upd_idx;
-      t1_old_lru_q  <= old_lru;
-      t1_cnt_q      <= hit_any ? cnt_q[hit_idx] : 5'd0;
+      t1_v_q        <= t1a_v_q;
+      t1_pc_q       <= t1a_pc_q;
+      t1_upd_idx_q  <= t1a_upd_idx_q;
+      t1_old_lru_q  <= t1a_old_lru_q;
+      t1_cnt_q      <= t1a_cnt_q;
       t1_unm0_any_q <= unm0_any;
       t1_unm1_any_q <= unm1_any;
-      t1_unm0_d_q   <= srch_d[unm0_idx];
-      t1_unm1_d_q   <= srch_d[unm1_idx];
+      t1_unm0_d_q   <= t1a_srch_d_q[unm0_idx];
+      t1_unm1_d_q   <= t1a_srch_d_q[unm1_idx];
       for (int m = 0; m < DDELTAS; m++) t1_hit_dl_q[m] <= hit_dl[m];
     end
   end

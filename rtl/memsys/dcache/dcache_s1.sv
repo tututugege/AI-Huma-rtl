@@ -180,7 +180,7 @@ module dcache_s1
   logic fill_hold, fill_occupies_bank, fill_snap;
   assign same_fill            = s2f_valid_q && fr_valid && s2f_line_q == fr_line;
   assign fill_hold            = same_fill && !s2_fill_valid;          // fill stalled in stage 2 (WB full): keep it
-  assign fill_occupies_bank   = fr_valid || s2_fill_valid;            // victim read (T-1) + fill write (T)
+  assign fill_occupies_bank   = fr_valid || s2f_valid_q;            // victim read (T-1) + fill write (T), FF-only
   assign fill_snap            = fr_valid && !same_fill && !s2_fill_valid; // defer new snapshot while writing SRAM
   assign fill_occupies_bank_o = fill_occupies_bank;
 

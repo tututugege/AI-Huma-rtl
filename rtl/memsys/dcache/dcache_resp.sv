@@ -143,15 +143,21 @@ module dcache_resp
     end
     for (int i = 0; i < NST; i++) begin
       strp_f[i] = strp_a[i];
-      fen[i] = stv_a[i] && fr_valid && strp_a[i][1] && staddr_a[i][29:OFF_W-2] == fr_line;
-      fw1[i] = staddr_a[i][SB_OFF-2 +: WORD_W];  fd1[i] = stdata_a[i];  fs1[i] = ststrb_a[i];
-      fw2[i] = stl2_a[i].word;  fd2[i] = stl2_a[i].data;  fs2[i] = stl2_a[i].strb;
+      // A fresh S2 store (st_valid=1) on fr_line always gets REPLAY_HIT (to_fill) or REPLAY_CONFLICT (replayed),
+      // never strp[1]=1; thus only latched responses (!st_valid && stv_q) can forward into frf_data (0-cycle change).
+      fen[i] = !st_valid[i] && stv_q[i] && fr_valid && strp_q[i][1] && (staddr_q[i][29:OFF_W-2] == fr_line);
+      fw1[i] = staddr_q[i][SB_OFF-2 +: WORD_W];  fd1[i] = stdata_q[i];  fs1[i] = ststrb_q[i];
+      fw2[i] = stl2_q[i].word;  fd2[i] = stl2_q[i].data;  fs2[i] = stl2_q[i].strb;
       if (fen[i]) strp_f[i] = REPLAY_HIT;
     end
     frd_f = line_merge_n(frd_f, fen, fw1, fd1, fs1, fw2, fd2, fs2);
     if (|fen) frdirty_f = 1'b1;
   end
 `ifndef SYNTHESIS
+  for (genvar i = 0; i < NST; i++) begin : g_chk_st_fr
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(st_valid[i] && fr_valid && st_replay[i][1] && (slot_addr[NLD+i][31:OFF_W] == fr_line)));
+  end
   // coverage: forwarding paths
   logic fwd_ld, fwd_ld_full, fwd_st, fwd_st_full;
   always_comb begin
