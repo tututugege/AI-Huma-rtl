@@ -72,23 +72,18 @@ module dcache_mshr
 
   // ---------------------------------------------------------------- A: AXI accept / response
   logic [MSHR_N-1:0] issued_a, rsel, valid_a, rel_nf, pf_a, nofill_a, promo_a;
-  logic              take_h, take_nf, hold_valid_a;
-  logic [MSHR_IDW-1:0]  hold_id_a;
-  logic [LINE_BITS-1:0] hold_data_a;
+  logic              take_h, take_nf;
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
       issued_a[e] = issued_q[e] || (ax_req_accepted && ax_req_accepted_id == 8'(e) && valid_q[e]);
       rsel[e]     = ax_resp_id == 8'(e);
     end
     // an LLC-only prefetch response is consumed and dropped: its entry is released at once (no hold slot, no fill)
-    take_nf      = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & nofill_q);
-    take_h       = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & ~nofill_q);
-    rel_nf       = take_nf ? (rsel & valid_q & issued_a & nofill_q) : '0;
-    valid_a      = valid_q & ~rel_nf;
+    take_nf       = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & nofill_q);
+    take_h        = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & ~nofill_q);
+    rel_nf        = take_nf ? (rsel & valid_q & issued_a & nofill_q) : '0;
+    valid_a       = valid_q & ~rel_nf;
     release_event = take_nf;
-    hold_valid_a = hold_valid_q || take_h;
-    hold_id_a    = take_h ? ax_resp_id[MSHR_IDW-1:0] : hold_id_q;
-    hold_data_a  = take_h ? ax_resp_data : hold_data_q;
   end
 
   // free count (conservatively reserves 1 slot per valid S2->S3 pipe_req), find, fill request
@@ -127,40 +122,43 @@ module dcache_mshr
     pipe_nofill_a = pipe_nofill_q & ~pipe_promo;
     // Defer fill release by 1 cycle if S2->S3 pipe holds a pending request for the filling line
     // so any store bytes merge into the MSHR entry cleanly before filling L1D.
+    // fr_* is driven purely from registered hold_*_q (1-cycle register on AXI R response -> cuts take_h off S1/SWB).
     pipe_match_hold = 1'b0;
     for (int p = 0; p < NSLOT; p++) begin
-      if (pipe_valid_q[p] && pipe_line_q[p] == line_q[hold_id_a]) pipe_match_hold = 1'b1;
+      if (pipe_valid_q[p] && pipe_line_q[p] == line_q[hold_id_q]) pipe_match_hold = 1'b1;
     end
-    fr_valid = hold_valid_a && !pipe_match_hold;
-    fr_id    = hold_id_a;
-    fr_pf    = pf_a[hold_id_a];
-    fr_line  = line_q[hold_id_a];
-    fr_dirty = mdirty_q[hold_id_a];
-    fr_data  = hold_data_a;
+    fr_valid = hold_valid_q && !pipe_match_hold;
+    fr_id    = hold_id_q;
+    fr_pf    = pf_a[hold_id_q];
+    fr_line  = line_q[hold_id_q];
+    fr_dirty = mdirty_q[hold_id_q];
+    fr_data  = hold_data_q;
     // merged store bytes of the entry overwrite the returned line
-    for (int b = 0; b < LINE_BITS / 8; b++) if (mstrb_q[hold_id_a][b]) fr_data[8*b +: 8] = mdata_q[hold_id_a][8*b +: 8];
+    for (int b = 0; b < LINE_BITS / 8; b++) if (mstrb_q[hold_id_q][b]) fr_data[8*b +: 8] = mdata_q[hold_id_q][8*b +: 8];
   end
 
   // ---------------------------------------------------------------- B: release, allocate / merge (from S3 pipe_q)
+  // Decouple exist_oh and u_alloc from rel/done_ok: pipe_match_hold guarantees no pipe_req_q matches hold_id_q
+  // when done_ok=1, and free already excludes hold_id_q, so u_alloc allocates from valid_a (0-cycle change).
   logic [MSHR_N-1:0] rel, valid_af, alloc_en;
   logic [MSHR_N-1:0] exist_oh [NSLOT];
   logic [MSHR_N-1:0] tgt [NSLOT];
   logic [LINE_W-1:0] alloc_line [MSHR_N];
   logic              done_ok;
   always_comb begin
-    done_ok = fill_done && hold_valid_a && !pipe_match_hold &&
-              (hold_id_a == fill_id) && valid_q[fill_id] && issued_a[fill_id];
+    done_ok = fill_done && hold_valid_q && !pipe_match_hold &&
+              (hold_id_q == fill_id) && valid_q[fill_id] && issued_a[fill_id];
     for (int e = 0; e < MSHR_N; e++) rel[e] = done_ok && fill_id == MSHR_IDW'(e);
     valid_af = valid_a & ~rel;
     for (int k = 0; k < NSLOT; k++) begin
       exist_oh[k] = '0;
       for (int e = 0; e < MSHR_N; e++) begin
-        if (pipe_valid_q[k] && valid_af[e] && line_q[e] == pipe_line_q[k]) exist_oh[k][e] = 1'b1;
+        if (pipe_valid_q[k] && valid_a[e] && line_q[e] == pipe_line_q[k]) exist_oh[k][e] = 1'b1;
       end
     end
   end
   dcache_mshr_alloc u_alloc (
-    .ent_valid(valid_af), .exist_oh(exist_oh), .req_valid(pipe_valid_q), .req_line(pipe_line_q),
+    .ent_valid(valid_a), .exist_oh(exist_oh), .req_valid(pipe_valid_q), .req_line(pipe_line_q),
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
@@ -245,7 +243,7 @@ module dcache_mshr
       issued_d[e] = (issued_a[e] && !rel[e] && !rel_nf[e]) && !alloc_en[e];
     end
     send_in      = valid_a & ~issued_a;
-    hold_valid_b = hold_valid_a && !done_ok;
+    hold_valid_b = (hold_valid_q && !done_ok) || take_h;
   end
   // Run demand-only and all-entry first_set in parallel (demand misses go out before prefetches)
   ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_a), .onehot(send_dem_oh), .any(send_dem_any));
@@ -256,7 +254,7 @@ module dcache_mshr
   ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
   always_comb begin
     ax_req_valid  = send_any;
-    ax_resp_ready = ax_resp_valid ? (take_h || take_nf) : !hold_valid_a;
+    ax_resp_ready = ax_resp_valid ? (take_h || take_nf) : !hold_valid_q;
   end
 
   // ---------------------------------------------------------------- registers
@@ -298,8 +296,8 @@ module dcache_mshr
       end
     end
     if (take_h) begin
-      hold_id_q   <= hold_id_a;
-      hold_data_q <= hold_data_a;
+      hold_id_q   <= ax_resp_id[MSHR_IDW-1:0];
+      hold_data_q <= ax_resp_data;
     end
     for (int k = 0; k < NSLOT; k++) if (req_valid[k]) begin
       pipe_line_q[k]    <= req_line[k];

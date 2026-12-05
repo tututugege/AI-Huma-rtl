@@ -59,7 +59,7 @@ module dcache_pf
 
   // ---------------- Berti submodules (pipelined hist -> srch_r_q -> tab, no same-cycle srch->trig bypass)
   // ----------------
-  logic               srch_v, srch_r_v_q, trig_go, push_en, push_llc;
+  logic               srch_v, srch_r_v_q, tab_busy, trig_go, push_en, push_llc;
   logic [31:0]        srch_pc, srch_r_pc_q;
   logic [15:0]        srch_uniq, srch_r_uniq_q, trig_mask;
   logic signed [6:0]  srch_d [16], srch_r_d_q [16], trig_d [16];
@@ -76,7 +76,7 @@ module dcache_pf
     .fill_valid, .fill_pline(fill_line), .fill_is_pf,
     .trn_v(trn_pop), .trn_miss(trnq_q[0].miss), .trn_pc(trnq_q[0].pc),
     .trn_vline(trnq_q[0].vline), .trn_pline(trnq_q[0].pline),
-    .srch_stall(srch_r_v_q),
+    .srch_stall(srch_r_v_q || tab_busy),
     .srch_v, .srch_pc, .srch_uniq, .srch_d
   );
 
@@ -98,7 +98,7 @@ module dcache_pf
     .clk, .rst_n,
     .srch_v(srch_r_v_q), .srch_pc(srch_r_pc_q), .srch_uniq(srch_r_uniq_q), .srch_d(srch_r_d_q),
     .trig_v(trn_pop), .trig_pc(trnq_q[0].pc),
-    .trig_go, .trig_mask, .trig_d, .trig_st, .trig_cov
+    .tab_busy, .trig_go, .trig_mask, .trig_d, .trig_st, .trig_cov
   );
 
   dcache_pf_berti_gen u_gen (
@@ -109,6 +109,10 @@ module dcache_pf
     .xans_in_v(pf_xans_v), .xans_in_line(pf_xans_line), .xans_in_llc(pf_xans_llc),
     .push_en, .push_line, .push_llc
   );
+
+  // ---------------- 1-cycle register between u_gen and reqq dedup/push ----------------
+  logic              push_r_v_q, push_r_llc_q;
+  logic [LINE_W-1:0] push_r_line_q;
 
   // ---------------- reqq dedup + next state ----------------
   logic [QW:0]   cnt_a;
@@ -122,9 +126,9 @@ module dcache_pf
     for (int e = 0; e < QD; e++) begin
       logic [QW-1:0] pos;
       pos = QW'(e) - head_a;
-      if (((QW+1)'(pos) < cnt_a) && (q_line_q[e] == push_line)) dup = 1'b1;
+      if (((QW+1)'(pos) < cnt_a) && (q_line_q[e] == push_r_line_q)) dup = 1'b1;
     end
-    do_push = push_en && !dup && (cnt_a != (QW+1)'(QD));
+    do_push = push_r_v_q && !dup && (cnt_a != (QW+1)'(QD));
   end
 
   // ---------------- train FIFO next state: pop 1, push up to 2 load events ----------------
@@ -164,21 +168,27 @@ module dcache_pf
   // ---------------- registers ----------------
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      cyc_q    <= '0;
-      q_head_q <= '0;
-      q_cnt_q  <= '0;
-      q_llc_q  <= '0;
-      trnq_n_q <= '0;
+      cyc_q         <= '0;
+      q_head_q      <= '0;
+      q_cnt_q       <= '0;
+      q_llc_q       <= '0;
+      trnq_n_q      <= '0;
+      push_r_v_q    <= 1'b0;
+      push_r_line_q <= '0;
+      push_r_llc_q  <= 1'b0;
     end else begin
-      cyc_q    <= cyc_q + 20'd1;
-      q_head_q <= head_a;
-      q_cnt_q  <= cnt_a + (QW+1)'(do_push);
-      trnq_n_q <= trnq_n_d;
+      cyc_q         <= cyc_q + 20'd1;
+      q_head_q      <= head_a;
+      q_cnt_q       <= cnt_a + (QW+1)'(do_push);
+      trnq_n_q      <= trnq_n_d;
       for (int i = 0; i < TRNQ_N; i++) trnq_q[i] <= trnq_d[i];
+      push_r_v_q    <= push_en;
+      push_r_line_q <= push_line;
+      push_r_llc_q  <= push_llc;
     end
     if (do_push) begin
-      q_line_q[QW'(head_a + QW'(cnt_a))] <= push_line;
-      q_llc_q[QW'(head_a + QW'(cnt_a))]  <= push_llc;
+      q_line_q[QW'(head_a + QW'(cnt_a))] <= push_r_line_q;
+      q_llc_q[QW'(head_a + QW'(cnt_a))]  <= push_r_llc_q;
     end
   end
 endmodule
