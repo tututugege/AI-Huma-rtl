@@ -3,8 +3,8 @@ module: dcache
 area: memsys
 rtl: rtl/memsys/dcache（除 dcache_pf.sv，它有自己的文档 dcache_pf.md）
 model: trace-model MemSubSystem/RealDcache.cpp、WriteBuffer.cpp、MSHR.cpp、DcacheConfig.cpp 及对应头文件（三个调度单元 `mem_subsystem.dcache_`（类 `RealDcache`，阶段 `comb_stage2`、`comb_stage1`）、`mem_subsystem.wb_`（`WriteBuffer`）、`mem_subsystem.mshr_`（`MSHR`），后两者各有 `comb_axi_to_dcache`、`comb_dcache_to_axi`）
-status: EXP-076 全真 6T 1RW（8 word-bank + 8 项 SWB）已验证（lint 0/0，fm_gate 77/77 全通过 0 周期差 0 SVA，soc_gate 11/11，rv64gc Linux 26/26 窗 104M 拍 PT/UP 逐拍全等、0 FM 错误）
-depth: Tier 1 28nm 真 1RW 0.973 mm² / WNS −1.49 ns（40 颗真 1RW 宏：32×256×64 + 8×256×72，较旧 576 颗降 93%，Macro 343,485 um²，Logic+FF 629,124 um²，51,815 FFs，TNS −47,525；2026-12-01 eda-09，clk=0.50ns，PT_LINK_STATUS=1）
+status: EXP-086 Wave 7 时序收敛已验证（lint 0/0，fm_gate 78/78 全通过 0 周期差 0 SVA，soc_gate 8/8，rv64gc Linux 26/26 窗 132.6M 指令 PT/UP 逐拍全等、0 FM 错误，SPEC06 386 点 geomean_ipc 2.3274）
+depth: SMIC 12nm 1.5 GHz (`0.667 ns`, `dc-ultra-fast`, `real` 40 宏)：`dcache` WNS −0.41 ns / CPL 1.03 ns / TNS −17,453（−33.5% vs Wave 6）/ 面积 278.6k µm²（+0.6%，2026-12-05 eda-05，DC_LINK_STATUS=1）
 ---
 
 # dcache 设计文档
@@ -188,6 +188,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-05（EXP-086 Wave 7 `dcache` 全模块 10 刀时序收敛，同步 `trace-model` `MSHR.cpp` / `RealDcache.cpp` / `DataPrefetcher.h`）：① `dcache_swb.sv`（0 周期）：`wr_set/wr_way/wr_data/wr_strb` 改由 `pick_oh` 经 `ttg_onehot_mux` 直接驱动（与 `s1_rd_bank_busy` 解耦），`st_swb_full` 预计算 `preempt_want`/`st_swb_full_preempt` 仅留单级 2:1 mux；② `dcache_mshr.sv`（同步 `MSHR.cpp`）：`fr_valid`/`fr_*` 改由寄存态 `hold_valid_q`/`hold_id_q`/`hold_data_q` 驱动（AXI R 响应 1 拍寄存，切断 `nofill_q/take_h` 直穿 S1/SWB），`exist_oh`/`u_alloc` 改用 `valid_a`（消除 `hold_id_q → fill_done → rel` 环）；③ `dcache_resp.sv`（0 周期）：`fen[i]` 增加 `!st_valid[i] && stv_q[i]` 门控（加 SVA `g_chk_st_fr`），切掉 `u_tag_sram → u_st/u_rk` 后死 512b `line_merge_n`；④ `dcache_s1.sv`（同步 `RealDcache.cpp`）：`fill_occupies_bank` 改为纯 FF `fr_valid || s2f_valid_q`（切断 `s2f_line_q → u_arr → u_fill → u_s1 → u_swb` 0.49 ns 链）；⑤ `dcache_pf` 4 刀见 `dcache_pf.md`。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 40 宏）DC：`dcache` WNS **`−0.63 → −0.41 ns`**（CPL `1.13 → 1.03 ns`，TNS `−26,252 → −17,453` **−33.5%**，面积 `277.0k → 278.6k µm²` +0.6%），SPEC06 386 点 **`2.3388 → 2.3274 (−0.49%)`**，`fm_gate` 78/78（0 周期差）、`soc_gate` 8/8、Linux 26/26 PASS。
 - 2026-12-04（Wave 6，`rtl/timing-w6`，同步 `trace-model` `MSHR.cpp`）：① `dcache_mshr.sv` 新增 S2→S3 miss-only 流水寄存器（`pipe_*_q`），将 S2 缺失决策（`mreq_en`）与 S3 MSHR 分配/512b store 字节合并解耦；`free` 保守扣除 `popcount(pipe_valid_q)`，`find_hit` 并行查主表与 `pipe_*_q`（支持预取提升），`fr_valid` 在 `pipe_*_q` 含同行请求时暂缓 1 拍以确保 store 字节不丢；② `dcache_arr.sv` 预寄存 S1 `rd_valid_q`/`rd_pf_q`，`dcache_mshr_alloc.sv` 预译码 `line_eq` 并拍平每字节 `mdata_d` mux。SPEC06 386 点实测代价仅 `−0.04%` IPC。
 - 2026-12-02（Wave 1c，`rtl/mem-timing-w1c`，0 周期变化）：`dcache_swb.sv` Step C 由 3 级串行 CAM + 空槽搜索 + 512b 字节写重构为并行 3 口 CAM + 3 对口间比较 + `ttg_pick_k(8, 3)` 空槽分配 + 并行 3 口 512b 展开 + 单级 4 选 1 字节合并（零 `trace-model` 改动）。
 - 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`dcache_wb` 维护寄存态 `valid_q`/`head_oh_q`/`tail_q`/`tail_oh_q`/`lt_head_q`（带 SVA），导出 2 门 `has_room = ~(&valid_a)` 供 `dcache_s2_fill` 使用；`dcache_wb_find` 改为直接并行 8×26b 线地址比较 + 按 `lt_head` 拆分新/老两半并行双 `ttg_first_set`，彻底消除 `count_q → head_a → head+j → 8:1×26b mux` 串行链；load 旁路数据与 AXI head 读改用 `ttg_onehot_mux`。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 40 宏）DC：`dcache` WNS **`−0.66 → −0.59 ns`**（CPL `1.27 → 1.20 ns`, `47 → 43` 级, TNS `−27,091 → −25,283`, 面积 `278.1k → 273.2k µm²` **−1.8%**）。
