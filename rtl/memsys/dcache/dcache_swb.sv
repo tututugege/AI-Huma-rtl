@@ -75,23 +75,25 @@ module dcache_swb
   end
 
   // ------------------------------------------------------------------ preemption & store backpressure
+  // Precompute both fill_occupies_bank=0 (preempt_want) and fill_occupies_bank=1 (no preempt) branches
+  // purely from registered swb_q, leaving only a single 2:1 mux on fill_occupies_bank (0-cycle change).
   logic [SWB_CNT_W-1:0] used_q_cnt, used_after_cnt;
   logic [$clog2(NST + 1)-1:0] s2_st_cnt;
-  logic                 preempt_active;
+  logic                 preempt_want, preempt_active, st_swb_full_preempt;
   logic [SWB_N-1:0]     rem_valid;
 
   ttg_popcount #(.N(SWB_N)) u_used_q (.bits(valid_q), .count(used_q_cnt));
   ttg_popcount #(.N(NST))   u_s2_st  (.bits(s2_st_granted), .count(s2_st_cnt));
 
-  assign preempt_active = !fill_occupies_bank &&
-                          (({1'b0, used_q_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM));
+  assign preempt_want   = ({1'b0, used_q_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign preempt_active = !fill_occupies_bank && preempt_want;
   assign preempt_mask   = preempt_active ? pick_any : '0;
 
   always_comb begin
     for (int k = 0; k < SWB_N; k++) begin
       logic [WBANKS-1:0] rem_m;
       rem_m = bmask_q[k];
-      if (preempt_active) begin
+      if (preempt_want) begin
         for (int b = 0; b < WBANKS; b++) begin
           if (pick_oh[b][k]) rem_m[b] = 1'b0;
         end
@@ -101,27 +103,27 @@ module dcache_swb
   end
 
   ttg_popcount #(.N(SWB_N)) u_used_after (.bits(rem_valid), .count(used_after_cnt));
-  assign st_swb_full = ({1'b0, used_after_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign st_swb_full_preempt = ({1'b0, used_after_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign st_swb_full         = fill_occupies_bank ? preempt_want : st_swb_full_preempt;
 
   // ------------------------------------------------------------------ 1RW Data SRAM drain outputs
+  // Decouple wr_set/wr_way/wr_data/wr_strb from s1_rd_bank_busy (driven directly from FF pick_oh).
   logic [SWB_N-1:0] drain_oh [WBANKS];
-  always_comb begin
-    for (int b = 0; b < WBANKS; b++) begin
+  for (genvar b = 0; b < WBANKS; b++) begin : g_drain
+    logic [DW-1:0]  b_data [SWB_N];
+    logic [SBW-1:0] b_strb [SWB_N];
+    always_comb begin
       wr_en[b]    = !s1_rd_bank_busy[b] && pick_any[b];
       drain_oh[b] = wr_en[b] ? pick_oh[b] : '0;
-      wr_set[b]   = '0;
-      wr_way[b]   = '0;
-      wr_data[b]  = '0;
-      wr_strb[b]  = '0;
       for (int k = 0; k < SWB_N; k++) begin
-        if (drain_oh[b][k]) begin
-          wr_set[b]  = set_q[k];
-          wr_way[b]  = way_q[k];
-          wr_data[b] = data_q[k][b * DW +: DW];
-          wr_strb[b] = strb_q[k][b * SBW +: SBW];
-        end
+        b_data[k] = data_q[k][b * DW +: DW];
+        b_strb[k] = strb_q[k][b * SBW +: SBW];
       end
     end
+    ttg_onehot_mux #(.N(SWB_N), .W(SET_W)) u_wset  (.sel(pick_oh[b]), .data(set_q),  .out(wr_set[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(2))     u_wway  (.sel(pick_oh[b]), .data(way_q),  .out(wr_way[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(DW))    u_wdata (.sel(pick_oh[b]), .data(b_data), .out(wr_data[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(SBW))   u_wstrb (.sel(pick_oh[b]), .data(b_strb), .out(wr_strb[b]));
   end
 
   // ------------------------------------------------------------------ S2 Load hit byte forwarding
