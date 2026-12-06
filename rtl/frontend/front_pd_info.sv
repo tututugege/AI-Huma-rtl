@@ -49,7 +49,8 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
       logic [XLEN_BITS-1:0] tgt;
-      ctrl_tk[i] = flush && inst_valid[i] && (ptype[i] != PREDECODE_NON_BRANCH) && dir_corrected[i];
+      // Do not gate ctrl_tk with late flush; gate tk1_any after u_tk / u_sym1 / u_rop1 / u_rval1
+      ctrl_tk[i] = inst_valid[i] && (ptype[i] != PREDECODE_NON_BRANCH) && dir_corrected[i];
       tgt          = (ptype[i] == PREDECODE_JALR) ? pd_next_pc : pre_target[i];
       lane_sym[i]  = hsym_of(slot_pc[i], tgt);
       lane_rop[i]  = 2'd0;
@@ -74,10 +75,13 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(2))         u_rop1  (.sel(tk1_oh), .data(lane_rop),  .out(rop1));
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_rval1 (.sel(tk1_oh), .data(lane_rval), .out(rval1));
 
+  logic tk1_flush;
+  assign tk1_flush = flush && tk1_any;
+
   always_comb begin
     ras_op_d  = 2'd0;
     ras_val_d = '0;
-    if (tk1_any && (rop1 != 2'd0)) begin
+    if (tk1_flush && (rop1 != 2'd0)) begin
       ras_op_d  = rop1;
       ras_val_d = rval1;
     end
@@ -101,8 +105,8 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
     end else begin
       pd_valid_q    <= checked;
       pd_flush_q    <= flush;
-      pd_hn_q       <= tk1_any;
-      pd_hbits_q    <= tk1_any ? sym1 : '0;
+      pd_hn_q       <= tk1_flush;
+      pd_hbits_q    <= tk1_flush ? sym1 : '0;
       pd_ras_op_q   <= ras_op_d;
       pd_ras_val_q  <= ras_val_d;
       pd_nb_valid_q <= nb_any;

@@ -64,17 +64,23 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   logic [FETCH_WIDTH-1:0] s1_inv_oh, s1_last_oh;
   logic                   s1_any_inv, s1_has_v, s1_up_ok;
   logic [15:0]            s1_up16;
-  logic [XLEN_BITS-1:0]   s1_last_pc, s1_seq_raw, s1_seq;
+  logic [XLEN_BITS-1:0]   s1_pc_p2 [FETCH_WIDTH], s1_pc_p4 [FETCH_WIDTH];
+  logic [XLEN_BITS-1:0]   s1_last_pc_p2, s1_seq_raw, s1_seq;
+
+  // T=0 precomputed +2/+4 (hidden behind s2_last_oh; exact 64-bit even on wrong-path wraparound)
+  for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_s1_pcp
+    assign s1_pc_p2[i] = s1_pc[i] + XLEN_BITS'(2);
+    assign s1_pc_p4[i] = s1_pc[i] + XLEN_BITS'(4);
+  end
 
   ttg_first_set #(.N(FETCH_WIDTH)) u_s1_inv (.req(~s1_v), .onehot(s1_inv_oh), .any(s1_any_inv));
   assign s1_last_oh = s1_any_inv ? {1'b0, s1_inv_oh[FETCH_WIDTH-1:1]} : {1'b1, {(FETCH_WIDTH-1){1'b0}}};
   assign s1_has_v   = s1_v[0];
   assign s1_up16    = inst_e.up16;
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s1_lpc  (.sel(s1_last_oh), .data(s1_pc), .out(s1_last_pc));
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s1_lpc2 (.sel(s1_last_oh), .data(s1_pc_p2), .out(s1_last_pc_p2));
   assign s1_up_ok   = s1_has_v && (!inst_e.single_word) &&
-                      ((((s1_last_pc + XLEN_BITS'(SLOT_BYTES)) & XLEN_BITS'(ICACHE_LINE_SIZE - 1)) != '0) ||
-                       inst_e.tail_ok);
-  assign s1_seq_raw = s1_has_v ? (s1_last_pc + XLEN_BITS'(SLOT_BYTES)) : inst_e.base;
+                      ((s1_last_pc_p2[IC_OFF_W-1:0] != '0) || inst_e.tail_ok);
+  assign s1_seq_raw = s1_has_v ? s1_last_pc_p2 : inst_e.base;
   assign s1_seq     = (!use_straddle && (s1_seq_raw[XLEN_BITS-1:IC_OFF_W] != inst_e.base[XLEN_BITS-1:IC_OFF_W]))
                       ? {s1_seq_raw[XLEN_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}}
                       : s1_seq_raw;
@@ -198,10 +204,13 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_s1_hi
     assign s1_inst_hi[i] = s1_inst[i][31:16];
   end
+  logic [XLEN_BITS-1:0] s2_last_pc_p2, s2_last_pc_p4;
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16))        u_s2_up16 (.sel(s2_last_oh), .data(s1_inst_hi), .out(s2_cut_up16));
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc  (.sel(s2_last_oh), .data(s1_pc),      .out(s2_last_pc));
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc2 (.sel(s2_last_oh), .data(s1_pc_p2),   .out(s2_last_pc_p2));
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc4 (.sel(s2_last_oh), .data(s1_pc_p4),   .out(s2_last_pc_p4));
 
-  assign s2_seq   = (dropped && s2_has_v) ? (s2_last_pc + XLEN_BITS'(SLOT_BYTES)) : s1_seq;
+  assign s2_seq   = (dropped && s2_has_v) ? s2_last_pc_p2 : s1_seq;
   assign s2_up16  = (dropped && s2_has_v) ? s2_cut_up16 : s1_up16;
   assign s2_up_ok = (dropped && s2_has_v) ? 1'b1        : s1_up_ok;
   assign pf_o     = s1_pf;
@@ -279,7 +288,7 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   end
 
   assign straddle   = |straddle_oh;
-  assign seq_next_o = (|complete_oh) ? (comp_pc + XLEN_BITS'(4)) : s2_seq;
+  assign seq_next_o = (|complete_oh) ? s2_last_pc_p4 : s2_seq;
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh), .data(raw_low), .out(carry_low));
 
   logic unused_hf;

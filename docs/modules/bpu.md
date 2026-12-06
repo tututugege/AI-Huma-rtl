@@ -3,8 +3,8 @@ module: bpu
 area: frontend
 rtl: rtl/frontend/bpu
 model: trace-model-fe-2ahead front-end/BPU/BpuFtb.h、BpuSc.h、BPU_pipe.h、BPU.h、BPU_configs.h（调度单元 `front.core.bpu_pipe`，类 `BpuPipe`，Pure Single-Set Unified 3-block ahead BPU：`uFTB 256` + `1× Main FTB` + `1× 2-Way 3-block ahead ExBlockTage` + `1× 4-Table 3-block ahead ITT` + `RAS` + `self0` A0 复用 + `uFTB FastFill` + `tlat=1`）
-status: Pure Single-Set Unified 3-block ahead BPU RTL 实现、77/77 门禁零周期差对齐与 Tier 0-elab/Tier 1 实测完成（`rtl/fe-2ahead`）
-depth: Tier 1 TSMC28 LVT + PrimeTime STA：`bpu` `WNS -1.75 ns`（`55` 级，`0.417 GHz` vs `main -1.99 ns / 0.379 GHz`）；`front_top` 现值见 icache.md 6.1（64 KiB 2 级 ICache 后 `WNS -1.82 ns`，2026-11-28）
+status: EXP-087 Wave 8 时序收敛已验证（lint_chip 0，fm_gate 78/78 0 周期差 0 SVA，soc_gate 8/8，Linux 26/26 窗 132.60M 指令 PT/UP 逐拍全等，SPEC06 386 点 geomean_ipc 2.3263）
+depth: SMIC 12nm 1.5 GHz (`0.667 ns`, `dc-ultra-fast`, `real` SRAM)：`bpu` WNS −0.37 ns / CPL 0.98 ns / TNS −20,286（−42.2% vs EXP-086）/ 面积 737.3k µm²（+0.26%，2026-12-06 eda-05，DC_LINK_STATUS=1）
 ---
 
 # bpu 设计文档（Pure Single-Set Unified 3-block ahead BPU）
@@ -170,6 +170,7 @@ SRAM 复位：`bpu_sram_1rw_banked` 有 `rst_n` 端口，复位期间把阵列�
 - 尺寸常量见第 2 节。
 
 ## 10. 变更记录
+- 2026-12-06（EXP-087 Wave 8 `bpu` + 前端预译码 8 刀时序收敛，同步 `trace-model` `BpuFtb.h` / `BPU_pipe.h`）：① `bpu_eval.sv`（0 周期）：S0 复用 S2 `T=0` 预计算 `s0_pc_off` / `s0_hsym_pc_off` / `s0_ras_*` + 并行 4 槽评估（切断 `u_ftb0` 后 64b 加法与 `hsym_of` XOR 树）；② `bpu_uftb.sv`（0 周期）：S0 读口改 4 路并行 `rd_w_match` + `ttg_first_set` + `ttg_onehot_mux`；③ `bpu_spec.sv`（0 周期）：`u_n1_ck` 脱离 `h_mode`/`ovr` 直接基于 FF `hist_restore(spec_q, h_ck)` 并行计算，`s_d1_ck`/`s_d1_ar` 并行计算，末尾仅留 2:1 mux 接 `ovr`/`rep_ok`；④ `bpu_ftb_arrays.sv`（同步 `BPU_pipe.h` / `BpuFtb.h`）：`u_ftb0` 写口增 1 拍寄存 `uftb_wr_*_q`（与 `tage_update_v_q` 对齐，切断 `u_ftb1 → u_ftb0`）；⑤ `bpu.sv` + `bpu_cmd.sv`（0 周期）：`u_rf_rec` 后 64b 减法改为 `T=0` 38b Sv39 预计算相等比较，`bpu_cmd` 的 `hr_ck`/`rr_ck` 不再等 `rep_ok`；⑥ `bpu_ftb_brq.sv`（0 周期）：64b `block_bnd`/减法改 27b 同页 + 11b 页内差，`train_t1_*_q` 改由 `if (do_pop)` 使能消除 1000+ FF 扇出。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real`）DC：`bpu` WNS **`−0.62 → −0.37 ns`**（CPL `1.23 → 0.98 ns` +26% Fmax，TNS `−35,075 → −20,286` **−42.2%**，面积 `735.4k → 737.3k µm²` +0.26%），SPEC06 386 点 **`2.3274 → 2.3263 (−0.05%)`**，`fm_gate` 78/78、`soc_gate` 8/8、Linux 26/26 PASS。
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：① 主 FTB1/ExTAGE/ITT 训练写全流水化至 T2（`bpu_ftb_arrays.sv` / `bpu_ftb_tab.sv` / `bpu.sv`），T1 仅做 WRBypass 查询与合并写进写缓冲寄存器 `wb_*_q`，T2 由纯寄存器驱动 SRAM 写口与读-写银行仲裁（同步 `trace-model` `BpuFtb.h` / `BPU_pipe.h`）；② `bpu_eval.sv` 与 `bpu_spec.sv` 预计算恢复历史候选并切分 `bpu_ftb_brq.sv` / `bpu_pdq.sv`；③ `bpu_types_pkg.sv` / `bpu_stage_pkg.sv` 收窄前端 PC/target 位宽至 Sv39 有效位（39/40 位）。验证：`lint_chip` 0、`fm_gate` 77/77（0 周期差）、Linux 26/26 窗 PT/UP 全等。
 - 2026-11-29 清理 F：`bpu_spec` 的投机 RAS 写覆盖层 `rov_t` 由 3 槽收为 1 槽（`w` / `idx` / `val` / `nos` 不再是数组）：每条路径（`s_old`、`s_d1`、`s_q1`）只做一次 `do_op`、至多写一槽（原来 `s_q1` 写槽 2，其余写槽 0，槽 1 清理 C 起无人写），`do_op` 去掉 `slot` 参数；随机对拍 `tests/fe_clean_f/run.sh spec`（逐拍比较输出、`rp_q`、`aras_q`、`spec_q` 和 64 项 `st_q / nos_q`）（周期不变）。
 - 2026-11-29 清理 E：改名 `ptab_write_enable` → `s2_wr_req`、`ptab_base_pc` → `s2_base_pc`（S2 块写统一 FTQ；`front_pred_path` 里对应 `bpu_s2_wr_req` / `bpu_s2_base_pc`）（只改名字，周期不变）。

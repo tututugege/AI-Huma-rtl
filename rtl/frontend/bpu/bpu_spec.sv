@@ -225,16 +225,15 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     return en ? {21'd0, b[0], b[1], b[2]} : 24'd0;
   endfunction
 
-  logic n1_en;
-  assign n1_en = (h_mode != 2'd0) && h_push_en;
+  // Decouple late h_mode (ovr) & h_push_en from u_n1_ck: restore & fold from FF spec_q/h_ck in parallel
+  hist_t spec_n1_ck0, spec_n1_ck1, spec_n1, spec_q1, spec_r1_ck, spec_r1_ar;
+  hist_t base_rck;
+  always_comb spec_n1_ck0 = hist_restore(spec_q, h_ck);
+  always_comb base_rck    = hist_restore(spec_q, hr_ck);
 
-  hist_t spec_n1, spec_q1, spec_r1_ck, spec_r1_ar;
-  hist_t base_ck, base_rck;
-  always_comb base_ck  = (h_mode == M_CK) ? hist_restore(spec_q, h_ck) : spec_q;
-  always_comb base_rck = hist_restore(spec_q, hr_ck);
-
-  bpu_hist_vec #(.MAX_SYM(1)) u_n1_ck (.h(base_ck), .sym_n({3'd0, n1_en}),
-                     .d(pack_sym(n1_en, h_push_bits)), .h_next(spec_n1));
+  bpu_hist_vec #(.MAX_SYM(1)) u_n1_ck (.h(spec_n1_ck0), .sym_n(4'd1),
+                     .d(pack_sym(1'b1, h_push_bits)), .h_next(spec_n1_ck1));
+  assign spec_n1 = (h_mode == M_CK) ? (h_push_en ? spec_n1_ck1 : spec_n1_ck0) : spec_q;
 
   bpu_hist_vec #(.MAX_SYM(1)) u_q1 (.h(spec_q), .sym_n({3'd0, g0_h_en}),
                      .d(pack_sym(g0_h_en, g0_h_bits)), .h_next(spec_q1));
@@ -308,7 +307,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     return s;
   endfunction
 
-  rst_t s_old, s_d1, s_q1;
+  rst_t s_old, s_d1_ck, s_d1_ar, s_d1, s_q1;
   rptr_t next_rp;
   always_comb begin
     rst_t s_n1;
@@ -316,7 +315,10 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s_n1.p = (r_mode == M_CK) ? '{tosr: r_ck.tosr, tosw: r_ck.tosw, cnt: r_ck.cnt} : rp_q;
     s_old = do_op(s_n1, r_op, sv39_pack(r_val));
   end
-  always_comb s_d1 = do_op(start(rr_mode, rr_ck), rr_op, sv39_pack(rr_val));
+  // Compute M_CK and M_ARCH refetch RAS paths in parallel so late rr_mode (rep_ok) only drives final 2:1 mux
+  always_comb s_d1_ck = do_op(start(M_CK, rr_ck), rr_op, sv39_pack(rr_val));
+  always_comb s_d1_ar = do_op(start(M_ARCH, '0), 2'd0, '0);
+  assign s_d1    = (rr_mode == M_CK) ? s_d1_ck : s_d1_ar;
   always_comb s_q1 = do_op(start(2'd0, '0), g0_r_op, sv39_pack(g0_r_val));
   assign next_rp = refetch ? s_d1.p : (issue ? s_q1.p : s_old.p);
 
@@ -345,8 +347,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       aras_q       <= aras_d;
       for (int j = 0; j < RASQ_N; j++) begin
         if (refetch) begin
-          st_q[j] <= rd_st(s_d1.o, RASQ_W'(j));
-          nos_q[j] <= rd_nos(s_d1.o, RASQ_W'(j));
+          st_q[j]  <= (rr_mode == M_CK) ? rd_st(s_d1_ck.o, RASQ_W'(j))  : rd_st(s_d1_ar.o, RASQ_W'(j));
+          nos_q[j] <= (rr_mode == M_CK) ? rd_nos(s_d1_ck.o, RASQ_W'(j)) : rd_nos(s_d1_ar.o, RASQ_W'(j));
         end else if (issue && g0_r_op == 2'd1 && rp_q.tosw == RASQ_W'(j)) begin
           st_q[j] <= sv39_pack(g0_r_val);
           nos_q[j] <= rp_q.tosr;
@@ -360,7 +362,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
 
   logic unused_ok;
-  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_q1.o, r_val, rr_val, g0_r_val};
+  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_d1.o, s_q1.o, r_val, rr_val, g0_r_val};
 
   // bpu_hist_vec precondition (docs/06-equivalence-policy.md 4) sym_n <= MAX_SYM holds by construction:
   // all three instances are MAX_SYM = 1 and take a 1-bit count ({3'd0, en}).

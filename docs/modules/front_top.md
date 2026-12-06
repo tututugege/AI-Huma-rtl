@@ -120,6 +120,11 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，eda-07，2026-11-28）64 级 /
 
 更早的升级说明（原文保留，未按现行 RTL 逐条核对；与第 1–9 节冲突时以正文为准）：
 
+**EXP-087（Wave 8 `bpu` + `front_head_fix` / `front_pd_info` 8 刀时序收敛）升级**：
+1. **`front_head_fix.sv`（0 周期）**：在 `T=0` 预计算 16 路 `s1_pc_p2` / `s1_pc_p4` 并随 `s2_last_oh` 并行 mux（`u_s2_lpc2` / `u_s2_lpc4`），彻底消除 `u_s2_lpc` 之后串行的 64 位 `+2`/`+4` 加法器；
+2. **`front_pd_info.sv`（0 周期）**：`ctrl_tk` 去掉晚到的 `flush` 门控，`u_tk`/`u_sym1`/`u_rop1`/`u_rval1` 与 `predecode_checker` 全并行计算，仅在末尾用 `tk1_flush = flush && tk1_any` 门控；
+3. **综合收益**：SMIC 12nm 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS `−0.84 → −0.78 ns`（TNS `−66,334 → −62,346` −6.0%），原 `u_bpu`（`1.44 ns`）与 `u_head_fix → u_checker → u_pd`（`1.44 ns`）双双退出 Top 10（单测 `bpu` `−0.62 → −0.37 ns / 0.98 ns`）。
+
 **EXP-070（Unified FTQ-64 + Clean BPU v11 + 同页 2-Fetch + A1/A2/B1 时序切割）升级**：
 1. **Unified FTQ-64 统一前端队列**：删除前端独立的 `fetch_addr_fifo`、`ptab` 与 `front2back_fifo`（仅留 `inst_fifo`），由后端 `ftq_ibuf` 的 64 项统一 FTQ 承载全部预测块地址与元数据，彻底消除 `ptab_bypass` 跨模块长链；
 2. **1-Taken 同页 2-Fetch 与 `off6 == 32` `up16`**：在 1-Taken FTB 架构下，当块落在同 4KB 页下半部且无跳转冲突时，同拍读取连续相邻 32B 缓存行（`is_pair`），并在 `off6 == 32` 的 32-bit 分支跨 64B 边界处复用 `b_ok` 将 `raw_b[0]` 送入 `up16_a`（0 新增 `inst_fifo_entry_t` 位宽），消除跨行 32-bit Taken 分支的 Predecode Flush；

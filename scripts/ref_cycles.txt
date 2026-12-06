@@ -42,14 +42,15 @@
 # 2026-12-03 regen_refs.sh: trace-model fa58ff0 default; EXP-083 Core Timing Wave 4
 # 2026-12-04 regen_refs.sh: trace-model 1bd2e40 default; EXP-085: dcache S2->S3 MSHR pipe + icache 8-entry PLRU L0 ITLB
 # 2026-12-05 regen_refs.sh: trace-model d726097 default
+# 2026-12-06 regen_refs.sh: trace-model 5d956e1 default
 1488 add/add.bin
 1515 add-longlong/add-longlong.bin
 2055 atomic-boundary/atomic-boundary.bin
-253819 big/coremark.bin
+253888 big/coremark.bin
 84064 big/dhrystone.bin
 1744 bit/bit.bin
 2139 bitmanip-boundary/bitmanip-boundary.bin
-4556 bubble-sort/bubble-sort.bin
+4546 bubble-sort/bubble-sort.bin
 4351 crc32/crc32.bin
 2014 csr-alias-boundary/csr-alias-boundary.bin
 4660 dcache-conflict-writeback/dcache-conflict-writeback.bin
@@ -84,7 +85,7 @@
 1443 if-else/if-else.bin
 1493 illegal-instruction-trap/illegal-instruction-trap.bin
 3643 interrupt-vectored/interrupt-vectored.bin
-153004 itt-dispatch/itt-dispatch.bin
+150340 itt-dispatch/itt-dispatch.bin
 1849 leap-year/leap-year.bin
 1810 load-store-aligned/load-store-aligned.bin
 2901 matrix-mul/matrix-mul.bin
@@ -97,7 +98,7 @@
 1434 movsx/movsx.bin
 1731 mul-longlong/mul-longlong.bin
 2310 pascal/pascal.bin
-407409 pf-stress/pf-stress.bin
+407367 pf-stress/pf-stress.bin
 7139 prime/prime.bin
 4347 quick-sort/quick-sort.bin
 3223 recursion/recursion.bin
