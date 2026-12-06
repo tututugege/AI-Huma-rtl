@@ -114,37 +114,63 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
     end
   end
 
+  // FDIP read-only peek: 8-entry L0 ITLB under Sv39, bare/M-mode identity bypass.
+  // Eliminates the 64-entry L1 ITLB peek CAM/mux (u_core NPEEK=0).
+  logic [L0_ENTRIES-1:0] pk_l0_oh;
+  logic [PPN_W-1:0]      pk_l0_ppn;
+  logic                  pk_l0_hit, pk_va_canon;
+  logic [31:0]           pk_id_pa;
+  always_comb begin
+    pk_va_canon = va_canonical(peek_fdip_vaddr);
+    pk_id_pa    = (peek_fdip_vaddr[XLEN_BITS-1:32] != '0) ? 32'h7fff_ffff : peek_fdip_vaddr[31:0];
+    for (int i = 0; i < L0_ENTRIES; i++) begin
+      pk_l0_oh[i] = !l0_clear && l0_v_q[i] && (l0_vpn_q[i] == peek_fdip_vaddr[12 +: VPN_W]);
+    end
+    pk_l0_hit = pk_va_canon && (|pk_l0_oh);
+  end
+  ttg_onehot_mux #(.N(L0_ENTRIES), .W(PPN_W)) u_pk_l0_ppn (
+    .sel(pk_l0_oh), .data(l0_ppn_q), .out(pk_l0_ppn)
+  );
+  always_comb begin
+    if (!sv_en) begin
+      peek_fdip_ok    = 1'b1;
+      peek_fdip_paddr = pk_id_pa;
+    end else if (pk_l0_hit) begin
+      peek_fdip_ok    = 1'b1;
+      peek_fdip_paddr = {pk_l0_ppn, peek_fdip_vaddr[11:0]};
+    end else begin
+      peek_fdip_ok    = 1'b0;
+      peek_fdip_paddr = '0;
+    end
+  end
+
   // ---------------------------------------------------------------- 64-entry L1 ITLB (queried only on L0 miss)
   logic        lane_req_valid [1];
   logic [XLEN_BITS-1:0] lane_req_vaddr [1];
   logic        lane_resp_valid [1];
   logic [1:0]  lane_resp_result [1];
   logic [31:0] lane_resp_paddr [1];
-  logic [XLEN_BITS-1:0] peek_vaddr [1];
-  logic        peek_ok    [1];
-  logic [31:0] peek_paddr [1];
 
   assign lane_req_valid[0] = l1_req_valid;
   assign lane_req_vaddr[0] = {mmu_req_vtag, 12'b0};
-  assign peek_vaddr[0]     = peek_fdip_vaddr;
-  assign peek_fdip_ok      = peek_ok[0];
-  assign peek_fdip_paddr   = peek_paddr[0];
 
   /* verilator lint_off UNUSEDSIGNAL */
   logic             nc_walk_v;
   logic [VPN_W-1:0] nc_walk_vpn;
   logic [28:0]      nc_resp_paddr_p1 [1];
   logic [28:0]      nc_resp_paddr_m1 [1];
+  logic             nc_peek_ok    [1];
+  logic [31:0]      nc_peek_paddr [1];
   /* verilator lint_on UNUSEDSIGNAL */
 
-  tlb_mmu_core #(.LANES(1), .FETCH(1'b1), .ENTRIES(ENTRIES), .NPEEK(1)) u_core (
+  tlb_mmu_core #(.LANES(1), .FETCH(1'b1), .ENTRIES(ENTRIES), .NPEEK(0)) u_core (
     .req_is_store('{default: 1'b0}),
     .clk, .rst_n, .fence(itlb_flush), .cancel(refetch),
     .satp(csr_satp), .privilege(csr_privilege), .mxr(csr_mxr), .sum(csr_sum), .mprv(csr_mprv), .mpp(csr_mpp),
     .req_valid(lane_req_valid), .req_vaddr(lane_req_vaddr),
     .ptw_req_ready(core_ptw_req_ready), .ptw_resp_valid(ptw_r_v_q), .ptw_resp(ptw_r_q),
     .pf_page_set(1'b0), .pf_page_vpn('0),
-    .peek_vaddr, .peek_ok, .peek_paddr,
+    .peek_vaddr('{default: '0}), .peek_ok(nc_peek_ok), .peek_paddr(nc_peek_paddr),
     .resp_valid(lane_resp_valid), .resp_result(lane_resp_result), .resp_paddr(lane_resp_paddr),
     .resp_paddr_p1(nc_resp_paddr_p1), .resp_paddr_m1(nc_resp_paddr_m1),
     .ptw_req_valid, .ptw_req_vpn, .ptw_req_root_ppn, .ptw_resp_consumed(core_ptw_consumed), .ptw_flush,
