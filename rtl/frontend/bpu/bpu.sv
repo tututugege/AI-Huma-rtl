@@ -83,16 +83,27 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   localparam int RF_BITS = $bits(bpu_rf_rec_t);
   logic [RF_BITS-1:0]   rf_rd_raw;
   bpu_rf_rec_t          rf_wd, rf_rc;
-  logic                 rf_carried;
-  logic [XLEN_BITS-1:0] rf_diff;
+  logic                 rf_carried, rf_in_rng, rf_pc_canon;
+  logic [FTB_VA_BITS-1:0] rf_pc_hw, rf_pc_p1;
+  logic [FTB_VA_BITS-5:0] rf_pc_hi, rf_pc_hi_m1;
 
   always_comb begin
-    rf_wd      = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: sv39_pack(r1_q.base), ck: r1_q.ck};
-    rf_rc      = bpu_rf_rec_t'(rf_rd_raw);
-    rf_diff    = rf_pc - sv39_unpack(rf_rc.base);
-    rf_carried = rf_rc.valid && (rf_diff == -XLEN_BITS'(SLOT_BYTES));
-    rep_ok_in  = rf_valid && rf_rc.valid && (rf_rc.id == rf_blk) && (rf_rc.epoch == epoch_q) &&
-                 (rf_carried || ((rf_diff[XLEN_BITS-1:SLOT_SHIFT+4] == '0) && (rf_diff[SLOT_SHIFT-1:0] == '0)));
+    rf_wd       = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: sv39_pack(r1_q.base), ck: r1_q.ck};
+    rf_rc       = bpu_rf_rec_t'(rf_rd_raw);
+    // T=0 Sv39 38-bit halfword precomputation (replaces 64-bit subtractor after u_rf_rec SRAM)
+    rf_pc_canon = (rf_pc[XLEN_BITS-1:FTB_VA_BITS+1] == {(XLEN_BITS-FTB_VA_BITS-1){rf_pc[FTB_VA_BITS]}}) &&
+                  !rf_pc[0];
+    rf_pc_hw    = rf_pc[FTB_VA_BITS:SLOT_SHIFT];
+    rf_pc_p1    = rf_pc_hw + FTB_VA_BITS'(1);
+    rf_pc_hi    = rf_pc_hw[FTB_VA_BITS-1:4];
+    rf_pc_hi_m1 = rf_pc_hi - (FTB_VA_BITS-4)'(1);
+    rf_carried  = rf_rc.valid && (rf_rc.base == rf_pc_p1) &&
+                  (rf_rc.base[FTB_VA_BITS-1] == rf_pc_hw[FTB_VA_BITS-1]);
+    rf_in_rng   = (rf_rc.base[FTB_VA_BITS-1] == rf_pc_hw[FTB_VA_BITS-1]) &&
+                  ((rf_pc_hw[3:0] >= rf_rc.base[3:0]) ? (rf_rc.base[FTB_VA_BITS-1:4] == rf_pc_hi)
+                                                      : (rf_rc.base[FTB_VA_BITS-1:4] == rf_pc_hi_m1));
+    rep_ok_in   = rf_valid && rf_pc_canon && rf_rc.valid && (rf_rc.id == rf_blk) && (rf_rc.epoch == epoch_q) &&
+                  (rf_carried || rf_in_rng);
   end
 
   ttg_sram_1r1w #(

@@ -152,20 +152,32 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     end
   end
 
-  // ---- 1. S0 uFTB (64x4 = 256 compact FF; Priority: commit mirror > S2 FastFill) ----
-  logic                 uftb_wr_en, uftb_wr_has_taken;
-  logic [XLEN_BITS-1:0] uftb_wr_base;
-  ftb_ent_t             uftb_wr_ent;
+  // ---- 1. S0 uFTB (64x4 = 256 compact FF; 1-cycle registered write port, commit mirror > S2 FastFill) ----
+  logic                 uftb_wr_en_q, uftb_wr_has_taken_q;
+  logic [XLEN_BITS-1:0] uftb_wr_base_q;
+  ftb_ent_t             uftb_wr_ent_q;
 
-  assign uftb_wr_en        = upd_en || ff_en;
-  assign uftb_wr_base      = upd_en ? upd_start : ff_base;
-  assign uftb_wr_ent       = upd_en ? ftb1_new_ent : ff_ent;
-  assign uftb_wr_has_taken = upd_en ? upd_br.actual_dir : 1'b1;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      uftb_wr_en_q        <= 1'b0;
+      uftb_wr_has_taken_q <= 1'b0;
+      uftb_wr_base_q      <= '0;
+      uftb_wr_ent_q       <= '0;
+    end else begin
+      uftb_wr_en_q <= upd_en || ff_en;
+      if (upd_en || ff_en) begin
+        uftb_wr_base_q      <= upd_en ? upd_start : ff_base;
+        uftb_wr_ent_q       <= upd_en ? ftb1_new_ent : ff_ent;
+        uftb_wr_has_taken_q <= upd_en ? upd_br.actual_dir : 1'b1;
+      end
+    end
+  end
 
   bpu_uftb u_ftb0 (
     .clk, .rst_n,
     .rd_base(s0_base), .rd_hit(ftb0_hit), .rd_ent(ftb0_ent),
-    .wr_en(uftb_wr_en), .wr_base(uftb_wr_base), .wr_ent(uftb_wr_ent), .wr_has_taken(uftb_wr_has_taken),
+    .wr_en(uftb_wr_en_q), .wr_base(uftb_wr_base_q),
+    .wr_ent(uftb_wr_ent_q), .wr_has_taken(uftb_wr_has_taken_q),
     .clr_en(clr_en), .clr_base(clr_base), .clr_pc(clr_pc)
   );
 

@@ -141,35 +141,45 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
   end
 
-  // Combinational S0 lookup & 38b Sv39 packed target reconstruction
+  // Combinational S0 lookup & 38b Sv39 packed target reconstruction (parallel 4-way hit + onehot mux)
+  uset_t                   rd_s0_set;
+  logic [WAYS-1:0]         rd_w_match, rd_w_oh;
+  logic                    rd_w_any;
+  /* verilator lint_off UNUSEDSIGNAL */
+  uftb_ent_t               rd_m;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [$bits(uftb_ent_t)-1:0] rd_way_bits [WAYS];
+  logic [$bits(uftb_ent_t)-1:0] rd_m_bits;
+
+  assign rd_s0_set = ff_mem_q[rd_s];
+  for (genvar w = 0; w < WAYS; w++) begin : g_rd_way
+    assign rd_w_match[w]  = rd_s0_set[w].valid && (rd_s0_set[w].tag == rd_tg);
+    assign rd_way_bits[w] = rd_s0_set[w];
+  end
+  ttg_first_set #(.N(WAYS)) u_rd_hit_fs (
+    .req(rd_w_match), .any(rd_w_any), .onehot(rd_w_oh)
+  );
+  ttg_onehot_mux #(.N(WAYS), .W($bits(uftb_ent_t))) u_rd_way_mux (
+    .sel(rd_w_oh), .data(rd_way_bits), .out(rd_m_bits)
+  );
+  assign rd_m = uftb_ent_t'(rd_m_bits);
+
   always_comb begin
-    uset_t     s0;
-    /* verilator lint_off UNUSEDSIGNAL */
-    uftb_ent_t m;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic [FTB_VA_BITS-FTB_S0_TGT_B-1:0] base_hi;
-    s0      = ff_mem_q[rd_s];
-    base_hi = rd_base[FTB_VA_BITS : FTB_S0_TGT_B + SLOT_SHIFT];
-    rd_hit  = 1'b0;
-    m       = '0;
-    for (int w = 0; w < WAYS; w++) begin
-      if (!rd_hit && s0[w].valid && (s0[w].tag == rd_tg)) begin
-        rd_hit = 1'b1;
-        m      = s0[w];
-      end
-    end
+    base_hi      = rd_base[FTB_VA_BITS : FTB_S0_TGT_B + SLOT_SHIFT];
+    rd_hit       = rd_w_any;
     rd_ent       = '0;
     rd_ent.valid = rd_hit;
-    rd_ent.tag   = FTB_MAX_TAG_W'(m.tag);
+    rd_ent.tag   = FTB_MAX_TAG_W'(rd_m.tag);
     for (int k = 0; k < FTB_SLOTS; k++) begin
       rd_ent.s[k] = '{
-        valid:   m.s[k].valid,
-        offset:  m.s[k].offset,
-        carried: m.s[k].carried,
-        is_rvc:  m.s[k].is_rvc,
-        br_type: m.s[k].br_type,
-        ctr:     m.s[k].ctr,
-        target:  {base_hi, m.s[k].tgt20}
+        valid:   rd_m.s[k].valid,
+        offset:  rd_m.s[k].offset,
+        carried: rd_m.s[k].carried,
+        is_rvc:  rd_m.s[k].is_rvc,
+        br_type: rd_m.s[k].br_type,
+        ctr:     rd_m.s[k].ctr,
+        target:  {base_hi, rd_m.s[k].tgt20}
       };
     end
   end

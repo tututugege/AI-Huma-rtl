@@ -43,9 +43,22 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   output logic [FTB_BLK_ID_W-1:0] out_blk_id
 );
 
+  // ---- Shared hsym helpers (used by both S0 and S2 T=0 precomputation) ----
+  function automatic logic [HSYM_W-1:0] fold3_u32(input logic [31:0] v);
+    logic [HSYM_W-1:0] r;
+    r = '0;
+    for (int i = 0; i < 32; i += HSYM_W) r = r ^ HSYM_W'(v >> i);
+    return r;
+  endfunction
+
+  function automatic logic [HSYM_W-1:0] hsym_pc_part(input logic [XLEN_BITS-1:0] pc);
+    logic [XLEN_BITS-1:0] w;
+    w = pc >> SLOT_SHIFT;
+    return fold3_u32(32'(w ^ (w >> 7)));
+  endfunction
+
   // ---- S0: 2-Ahead FF select (with current H_t & MORSL prev_base) + uFTB ----
   logic [FTB_SLOTS-1:0] s0_dirs;
-  ftb_eval_res_t        u0_eval;
 
   always_comb begin
     ex_tage_ix_t       s0_ex_ix;
@@ -84,17 +97,102 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
   end
 
+  // ---- S0 Stage 2: T=0 precomputed PC/RAS/hsym + parallel 4-slot eval (decoupled from u_ftb0) ----
   logic [FTB_SLOTS-1:0][2:0] s0_r3;
+  logic [FTB_SLOTS-1:0]      s0_in_rng, s0_slot_tk, s0_win;
+  pred_t                     s0_ft_pred;
+  pred_t                     s0_slot_pred [FTB_SLOTS];
+
   always_comb begin
-    for (int k = 0; k < FTB_SLOTS; k++) begin
-      s0_r3[k]   = resolve_ah_dir(s0_ah_dir_itt.s[k], ftb0_ent.s[k].ctr);
-      s0_dirs[k] = ah_src_v ? s0_r3[k][0] : ftb0_ent.s[k].ctr[1];
+    logic [5:0]             s0_diff6;
+    logic [4:0]             s0_nslots;
+    logic [XLEN_BITS-1:0]   s0_itt_tgt;
+    logic                   s0_itt_hit;
+    logic [XLEN_BITS-1:0]   s0_pc_m2;
+    logic [XLEN_BITS-1:0]   s0_pc_off       [NLANE];
+    logic [HSYM_W-1:0]      s0_hsym_pc_m2;
+    logic [HSYM_W-1:0]      s0_hsym_pc_off  [NLANE];
+    logic [XLEN_BITS-1:0]   s0_ras_m2_rvc, s0_ras_m2_32;
+    logic [XLEN_BITS-1:0]   s0_ras_rvc      [NLANE];
+    logic [XLEN_BITS-1:0]   s0_ras_32       [NLANE];
+    logic [HSYM_W-1:0]      s0_hsym_tgt_ras, s0_hsym_tgt_itt;
+
+    s0_diff6        = s0_bnd[5:0] - s0_base[5:0];
+    s0_nslots       = (s0_bnd != '0) ? 5'((s0_diff6 + 6'd1) >> 1) : 5'd0;
+    s0_itt_hit      = ah_src_v && s0_ah_dir_itt.itt_hit;
+    s0_itt_tgt      = sv39_unpack(s0_ah_dir_itt.itt_tgt);
+    s0_pc_m2        = s0_base - XLEN_BITS'(SLOT_BYTES);
+    s0_hsym_pc_m2   = hsym_pc_part(s0_pc_m2);
+    s0_ras_m2_rvc   = s0_base;
+    s0_ras_m2_32    = s0_base + XLEN_BITS'(2);
+    for (int i = 0; i < NLANE; i++) begin
+      s0_pc_off[i]      = s0_base + XLEN_BITS'(i * SLOT_BYTES);
+      s0_hsym_pc_off[i] = hsym_pc_part(s0_pc_off[i]);
+      s0_ras_rvc[i]     = s0_base + XLEN_BITS'(i * SLOT_BYTES + 2);
+      s0_ras_32[i]      = s0_base + XLEN_BITS'(i * SLOT_BYTES + 4);
     end
-    u0_eval = ftb_eval_ent(s0_base, s0_bnd, ftb0_ent, ftb0_hit, 1'b1, s0_dirs,
-                           ah_src_v && s0_ah_dir_itt.itt_hit, sv39_unpack(s0_ah_dir_itt.itt_tgt),
-                           s0_ras_nonempty, s0_ras_top);
-    g0      = u0_eval.pred;
-    ah_hit  = g0.hit && ah_src_v;
+    s0_hsym_tgt_ras = fold3_u32(32'(s0_ras_top >> SLOT_SHIFT));
+    s0_hsym_tgt_itt = fold3_u32(s0_ah_dir_itt.itt_tgt[31:0]);
+
+    s0_ft_pred      = '0;
+    s0_ft_pred.hit  = ftb0_hit;
+    s0_ft_pred.next = s0_bnd;
+    s0_ft_pred.ty   = BR_NONCTL;
+
+    for (int k = 0; k < FTB_SLOTS; k++) begin
+      /* verilator lint_off UNUSEDSIGNAL */
+      ftb_slot_t            sk;
+      /* verilator lint_on UNUSEDSIGNAL */
+      logic [XLEN_BITS-1:0] tgt_k, ras_val_k;
+      logic                 is_car_k, use_ras_k, use_itt_k;
+      logic [1:0]           ras_op_k;
+      logic [HSYM_W-1:0]    hsym_pc_k, hsym_tgt_k, hbits_k;
+
+      sk        = ftb0_ent.s[k];
+      is_car_k  = (sk.offset == 4'd0) && sk.carried;
+      use_ras_k = (sk.br_type == BR_RET) && s0_ras_nonempty;
+      use_itt_k = !use_ras_k && ftb_br_ind(sk.br_type) && s0_itt_hit;
+
+      s0_in_rng[k] = sk.valid &&
+                     (is_car_k ? ((s0_bnd != '0) && (|s0_base[XLEN_BITS-1:1]))
+                               : ({1'b0, sk.offset} < s0_nslots));
+      tgt_k      = use_ras_k ? s0_ras_top : (use_itt_k ? s0_itt_tgt : sv39_unpack(sk.target));
+      hsym_pc_k  = is_car_k ? s0_hsym_pc_m2 : s0_hsym_pc_off[sk.offset];
+      hsym_tgt_k = use_ras_k ? s0_hsym_tgt_ras
+                             : (use_itt_k ? s0_hsym_tgt_itt : fold3_u32(sk.target[31:0]));
+      hbits_k    = hsym_pc_k ^ hsym_tgt_k;
+      ras_op_k   = ftb_br_call(sk.br_type) ? 2'd1 : ((sk.br_type == BR_RET) ? 2'd2 : 2'd0);
+      ras_val_k  = is_car_k ? (sk.is_rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
+                            : (sk.is_rvc ? s0_ras_rvc[sk.offset] : s0_ras_32[sk.offset]);
+
+      s0_slot_pred[k]         = '0;
+      s0_slot_pred[k].hit     = 1'b1;
+      s0_slot_pred[k].taken   = 1'b1;
+      s0_slot_pred[k].slot    = UB_SLOT_W'(sk.offset);
+      s0_slot_pred[k].ty      = sk.br_type;
+      s0_slot_pred[k].rvc     = sk.is_rvc;
+      s0_slot_pred[k].carried = sk.carried;
+      s0_slot_pred[k].next    = tgt_k;
+      s0_slot_pred[k].hbits   = hbits_k;
+      s0_slot_pred[k].ras_op  = ras_op_k;
+      if (ras_op_k == 2'd1) s0_slot_pred[k].ras_val = ras_val_k;
+
+      s0_r3[k]      = resolve_ah_dir(s0_ah_dir_itt.s[k], sk.ctr);
+      s0_dirs[k]    = ah_src_v ? s0_r3[k][0] : sk.ctr[1];
+      s0_slot_tk[k] = ftb0_hit && s0_in_rng[k] && ((sk.br_type == BR_DIRECT) ? s0_dirs[k] : 1'b1);
+    end
+    for (int k = 0; k < FTB_SLOTS; k++) begin
+      s0_win[k] = s0_slot_tk[k];
+      for (int j = 0; j < FTB_SLOTS; j++) begin
+        if (j < k)
+          s0_win[k] = s0_win[k] && (!s0_slot_tk[j] || (ftb0_ent.s[k].offset <  ftb0_ent.s[j].offset));
+        else if (j > k)
+          s0_win[k] = s0_win[k] && (!s0_slot_tk[j] || (ftb0_ent.s[k].offset <= ftb0_ent.s[j].offset));
+      end
+    end
+    g0 = s0_ft_pred;
+    for (int k = 0; k < FTB_SLOTS; k++) if (s0_win[k]) g0 = s0_slot_pred[k];
+    ah_hit = g0.hit && ah_src_v;
   end
 
   // ---- S2 Stage 1: self0 A0-reuse eval IN PARALLEL with u_ftb1 SRAM read ----
@@ -141,18 +239,6 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
 
   // ---- S2 Stage 2: T=0 precomputed PC/RAS/hsym + parallel slot evaluation ----
-  function automatic logic [HSYM_W-1:0] fold3_u32(input logic [31:0] v);
-    logic [HSYM_W-1:0] r;
-    r = '0;
-    for (int i = 0; i < 32; i += HSYM_W) r = r ^ HSYM_W'(v >> i);
-    return r;
-  endfunction
-
-  function automatic logic [HSYM_W-1:0] hsym_pc_part(input logic [XLEN_BITS-1:0] pc);
-    logic [XLEN_BITS-1:0] w;
-    w = pc >> SLOT_SHIFT;
-    return fold3_u32(32'(w ^ (w >> 7)));
-  endfunction
 
   logic [XLEN_BITS-1:0] s2_bnd;
   logic [4:0]           s2_nslots;
@@ -315,7 +401,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
 
   logic unused_ok;
-  assign unused_ok = ^{u0_eval.slot_tk, eff_di.valid, s0_r3, s2_r3};
+  assign unused_ok = ^{ftb0_ent.valid, ftb0_ent.tag, eff_di.valid, s0_r3, s2_r3};
 
 endmodule
 `default_nettype wire
