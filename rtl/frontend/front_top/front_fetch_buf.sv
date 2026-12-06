@@ -38,12 +38,13 @@ module front_fetch_buf import ttg_cfg_pkg::*; import front_pkg::*; (
 
   localparam logic [15:0] INST_NOP_LO = 16'h0013;
 
-  logic [$clog2(INST_FIFO_DEPTH + 1)-1:0] inst_size;
-  logic                                   inst_full;
+  localparam int CNT_W = $clog2(INST_FIFO_DEPTH + 1);
+  logic [CNT_W-1:0] inst_size;
+  logic             inst_full;
 
   assign ifu_rd_valid   = ifu_rd_en;
   assign ifu_rd_address = ftq_ifu_addr;
-  assign inst_fifo_room = (inst_size + {3'd0, ic_inflight}) < 5'(INST_FIFO_DEPTH);
+  assign inst_fifo_room = ({1'b0, inst_size} + (CNT_W + 1)'(ic_inflight)) < (CNT_W + 1)'(INST_FIFO_DEPTH);
 
   logic inst_wr_en, want_straddle, want_tail, b_ok;
   always_comb begin

@@ -25,19 +25,20 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   output logic [XLEN_BITS-1:0]    pd_nb_pc
 );
 
-  // ---- False-branch detection (parallel ttg_first_set) ----
+  // ---- False-branch detection (parallel ttg_first_set; gate late flush after u_nb / u_nb_pc) ----
   logic [FETCH_WIDTH-1:0] nb_req, nb_oh;
-  logic                   nb_any;
+  logic                   nb_any, nb_flush;
   logic [XLEN_BITS-1:0]   nb_pc_sel, nb_pc_d;
 
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++)
-      nb_req[i] = flush && inst_valid[i] && predict_dir[i] && (ptype[i] == PREDECODE_NON_BRANCH);
+      nb_req[i] = inst_valid[i] && predict_dir[i] && (ptype[i] == PREDECODE_NON_BRANCH);
   end
   ttg_first_set #(.N(FETCH_WIDTH)) u_nb (.req(nb_req), .onehot(nb_oh), .any(nb_any));
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_nb_pc (.sel(nb_oh), .data(slot_pc), .out(nb_pc_sel));
 
-  assign nb_pc_d = nb_any ? nb_pc_sel : '0;
+  assign nb_flush = flush && nb_any;
+  assign nb_pc_d  = nb_flush ? nb_pc_sel : '0;
 
   // ---- Parallel per-lane symbol & RAS op, then the first taken control lane (ttg_first_set) ----
   logic [FETCH_WIDTH-1:0] ctrl_tk, tk1_oh;
@@ -109,7 +110,7 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
       pd_hbits_q    <= tk1_flush ? sym1 : '0;
       pd_ras_op_q   <= ras_op_d;
       pd_ras_val_q  <= ras_val_d;
-      pd_nb_valid_q <= nb_any;
+      pd_nb_valid_q <= nb_flush;
       pd_nb_pc_q    <= nb_pc_d;
     end
   end

@@ -167,7 +167,7 @@ package ttg_cfg_pkg;
   localparam int LSU_LOAD_WINDOW_WIDTH = 20;
   localparam int LSU_STORE_WINDOW_WIDTH = 15;
   localparam int LSU_REPLAY_WAIT_CYCLES_WIDTH = 3;
-  localparam int INSTRUCTION_FIFO_SIZE = 16;
+  localparam int INSTRUCTION_FIFO_SIZE = 4;
   localparam int FP_MISC_LAT = 2;
   localparam int FP_I2F_LAT = 2;
   localparam int FP_FDIV_D_LAT = 19;

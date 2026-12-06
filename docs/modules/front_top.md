@@ -120,6 +120,12 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，eda-07，2026-11-28）64 级 /
 
 更早的升级说明（原文保留，未按现行 RTL 逐条核对；与第 1–9 节冲突时以正文为准）：
 
+**EXP-089（Wave 10 `INST_FIFO_DEPTH 16→4` + `front_head_fix` 代数消元 + `front_pd_info` `flush` 后置，`front_top` 破 `1.00 ns`）升级**：
+1. **`INST_FIFO_DEPTH` `16 → 4`**：`inst_fifo` 缩减 75%（省 ~4,500 FF），`front_fetch_buf.sv` 的 `inst_fifo_room` 改为参数化位宽；
+2. **`front_head_fix.sv`（0 周期）**：利用 `s1_pc[i] = base + 2*i` 恒等式将 16×64b PC 比较、4 级 `cut_mask`、`u_s2_inv`、`u_s2_up16`、`u_end_pc` 与 64b `+2` 加法器化简为单个 `base_eq = (inst_e.base == pd_base_pc)`；
+3. **`front_pd_info.sv`（0 周期）**：将来自 `u_checker` 的迟到 `flush` 移至 `u_nb` + `u_nb_pc` 之后；
+4. **综合收益**：SMIC 12nm 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS **`−0.77 → −0.37 ns`**（CPL **`1.34 → 0.98 ns`** +36.7% Fmax, TNS `−60,703 → −31,433` **−48.2%**, 面积 `925.4k → 920.0k µm²` −5,357 µm²），正式与独立 `bpu`（`−0.37 ns / 0.98 ns`）拉平。
+
 **EXP-087（Wave 8 `bpu` + `front_head_fix` / `front_pd_info` 8 刀时序收敛）升级**：
 1. **`front_head_fix.sv`（0 周期）**：在 `T=0` 预计算 16 路 `s1_pc_p2` / `s1_pc_p4` 并随 `s2_last_oh` 并行 mux（`u_s2_lpc2` / `u_s2_lpc4`），彻底消除 `u_s2_lpc` 之后串行的 64 位 `+2`/`+4` 加法器；
 2. **`front_pd_info.sv`（0 周期）**：`ctrl_tk` 去掉晚到的 `flush` 门控，`u_tk`/`u_sym1`/`u_rop1`/`u_rval1` 与 `predecode_checker` 全并行计算，仅在末尾用 `tk1_flush = flush && tk1_any` 门控；
