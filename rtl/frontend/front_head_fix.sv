@@ -172,48 +172,25 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign s1_sb = (RVC_ENABLE != 0) ? scan_starts(gb_gen, s1_v_pre) : '0;
 
   // ---- Step 3: Parallel FTQ PD PC agreement cut ----
-  logic [FETCH_WIDTH-1:0] mm_raw, cut_mask, s2_v;
-  logic                   dropped;
-  logic [FETCH_WIDTH-1:0] s2_inv_oh, s2_last_oh;
-  logic                   s2_any_inv, s2_has_v;
-  logic [3:0]             s2_inv_idx;
-  logic [4:0]             rvc_n;
-  logic [15:0]            s2_cut_up16, s2_up16;
-  logic                   s2_up_ok;
-  logic [XLEN_BITS-1:0]   s2_last_pc, s2_seq;
+  // Algebraic identity: s1_pc[i] = inst_e.base + 2*i and pd_pc[i] = pd_base_pc + 2*i (mod 2^64),
+  // so s1_pc[i] == pd_pc[i] for all i iff (inst_e.base == pd_base_pc).
+  // Eliminates 16x 64-bit comparators, 4-round cut_mask, u_s2_inv, and u_s2_up16!
+  logic                   base_eq, s2_has_v, s2_up_ok;
+  logic [FETCH_WIDTH-1:0] s2_v, s2_last_oh;
+  logic [15:0]            s2_up16;
+  logic [XLEN_BITS-1:0]   s2_last_pc, s2_last_pc_p4, s2_seq;
 
-  always_comb begin
-    for (int i = 0; i < FETCH_WIDTH; i++)
-      mm_raw[i] = s1_v[i] && (s1_pc[i] != pd_pc[i]);
-    cut_mask = mm_raw;
-    cut_mask = cut_mask | (cut_mask << 1);
-    cut_mask = cut_mask | (cut_mask << 2);
-    cut_mask = cut_mask | (cut_mask << 4);
-    cut_mask = cut_mask | (cut_mask << 8);
-    dropped  = |(s1_v & cut_mask);
-    s2_v     = s1_v & ~cut_mask;
-  end
+  assign base_eq    = (inst_e.base == pd_base_pc);
+  assign s2_v       = base_eq ? s1_v : '0;
+  assign s2_has_v   = base_eq && s1_has_v;
+  assign s2_last_oh = s1_last_oh;
+  assign s2_seq     = s1_seq;
+  assign s2_up16    = s1_up16;
+  assign s2_up_ok   = s1_up_ok;
+  assign pf_o       = s1_pf;
 
-  ttg_first_set #(.N(FETCH_WIDTH)) u_s2_inv (.req(~s2_v), .onehot(s2_inv_oh), .any(s2_any_inv));
-  ttg_onehot_to_idx #(.N(FETCH_WIDTH)) u_s2_inv_idx (.onehot(s2_inv_oh), .idx(s2_inv_idx));
-  assign rvc_n      = s2_any_inv ? {1'b0, s2_inv_idx} : 5'(FETCH_WIDTH);
-  assign s2_last_oh = s2_any_inv ? {1'b0, s2_inv_oh[FETCH_WIDTH-1:1]} : {1'b1, {(FETCH_WIDTH-1){1'b0}}};
-  assign s2_has_v   = s2_v[0];
-
-  logic [15:0] s1_inst_hi [FETCH_WIDTH];
-  for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_s1_hi
-    assign s1_inst_hi[i] = s1_inst[i][31:16];
-  end
-  logic [XLEN_BITS-1:0] s2_last_pc_p2, s2_last_pc_p4;
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16))        u_s2_up16 (.sel(s2_last_oh), .data(s1_inst_hi), .out(s2_cut_up16));
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc  (.sel(s2_last_oh), .data(s1_pc),      .out(s2_last_pc));
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc2 (.sel(s2_last_oh), .data(s1_pc_p2),   .out(s2_last_pc_p2));
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc4 (.sel(s2_last_oh), .data(s1_pc_p4),   .out(s2_last_pc_p4));
-
-  assign s2_seq   = (dropped && s2_has_v) ? s2_last_pc_p2 : s1_seq;
-  assign s2_up16  = (dropped && s2_has_v) ? s2_cut_up16 : s1_up16;
-  assign s2_up_ok = (dropped && s2_has_v) ? 1'b1        : s1_up_ok;
-  assign pf_o     = s1_pf;
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc  (.sel(s1_last_oh), .data(s1_pc),    .out(s2_last_pc));
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc4 (.sel(s1_last_oh), .data(s1_pc_p4), .out(s2_last_pc_p4));
 
   // ---- Step 4: RVC=1 carry assembly + instruction-start filter + straddler ----
   logic [XLEN_BITS-1:0]   asm_pc, comp_pc;
@@ -253,9 +230,6 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
 
   predecode_lane u_comp (.pc(comp_pc), .inst(comp_word), .kind(comp_kind), .target(comp_tgt));
 
-  logic [XLEN_BITS-1:0] last_slot_pc;
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_end_pc (.sel(s2_last_oh), .data(slot_pc_o), .out(last_slot_pc));
-
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
       logic [KIND_W-1:0]    k;
@@ -284,7 +258,7 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
       pf_hi_o[i] = s1_pf[i] && (i == 0) && carry;
       if (s1_pf[i]) insts_o[i] = 32'h00000013;
     end
-    group_end_pc = (rvc_n != 5'd0) ? (last_slot_pc + XLEN_BITS'(SLOT_BYTES)) : slot_pc_o[0];
+    group_end_pc = s2_has_v ? ((s1_last_oh[0] && carry) ? s1_pc[0] : s1_last_pc_p2) : slot_pc_o[0];
   end
 
   assign straddle   = |straddle_oh;
