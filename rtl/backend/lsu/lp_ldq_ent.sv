@@ -200,22 +200,24 @@ module lp_ldq_ent
   end
 
   // ---- P5 .. P9: post-DTLB PA violation check, write-back frees, AGU arrival, DTLB result, MMIO issue ----
-  lp_ld_st_t st4v, st5, st6;
+  lp_ld_st_t st4v_ms, st4v, st5, st6;
   logic      dfr, sec4v, vio_n;
   logic [MDPW-1:0] vio_smdp_e;
   logic      tl_hit, tl_pf;
   logic [31:0] tl_pa;
   logic [XLEN_BITS-1:0] vaddr6;
   lp_tl_t    tl_s;
-  logic sp_we_eff;
+  logic sp_we_eff, vio_block;
   assign sp_we_eff = l2_ok && sp_we;
-  // memory speculation: post-DTLB 32-bit PA violation check -> P5 SPD handling
+  assign vio_block = sp_we_eff || (l2_ok && (l2_dec.act == L2_RDY || l2_dec.act == L2_MMW));
+  // memory speculation: post-DTLB 32-bit PA violation check -> P5 SPD handling (runs in parallel with L2/RS)
   lp_ent_ms u_ms (
-    .st3(st3), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .sta_chk_q(sta_chk_q),
-    .sp_we_eff(sp_we_eff), .head_tag(head_tag), .count_q(count_q),
+    .st1(st1), .wb_go(wb_go), .wb_go_d(wb_go_d), .f_q(f_q), .sta_chk_q(sta_chk_q),
+    .vio_block(vio_block), .head_tag(head_tag), .count_q(count_q),
     .unk_any(unk_any), .unk_rank(unk_rank), .sc_v(sc_v), .sc_rank(sc_rank),
-    .st4v(st4v), .dfr(dfr), .sec4v(sec4v), .vio_n(vio_n), .vio_new(vio_new), .vio_smdp(vio_smdp_e)
+    .st4v(st4v_ms), .dfr(dfr), .sec4v(sec4v), .vio_n(vio_n), .vio_new(vio_new), .vio_smdp(vio_smdp_e)
   );
+  assign st4v = (l2_ok || rs_ok) ? st3 : st4v_ms;
   always_comb begin
     tl_s = '0;
     for (int k = 0; k < NLD; k++) if (tl_tgt[k]) tl_s = tl[k];
@@ -245,7 +247,7 @@ module lp_ldq_ent
     st7   = al ? LS_ALLOC : st6;
     ridx7 = al ? al_d.rob_idx : f_q.rob_idx;
     rflg7 = al ? al_d.rob_flag : f_q.rob_flag;
-    kill  = flush || (mispred && st7 != LS_EMPTY && ttg_rob_younger(ridx7, rflg7, dec_rob_idx, dec_rob_flag));
+    kill  = flush || (mispred && ttg_rob_younger(ridx7, rflg7, dec_rob_idx, dec_rob_flag));
     st8   = kill ? LS_EMPTY : st7;
     kill_cur = flush || (mispred && st_q != LS_EMPTY &&
                        ttg_rob_younger(f_q.rob_idx, f_q.rob_flag, dec_rob_idx, dec_rob_flag));

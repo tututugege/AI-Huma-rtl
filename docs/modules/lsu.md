@@ -152,7 +152,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `lp_wk.sv` | 97 | 一个停车 load 的唤醒判断（事件 + STLF 确认） |
 | `lp_ldq.sv` | 228 | LDQ 阵列：把各口事件译码成每项事件；MMIO load 挑选；MSHR_FULL 唤醒限额；各种向量视图；DCache 响应按（项号, epoch）匹配，同项旧请求的过期响应不会遮住当前请求的响应 |
 | `lp_ldq_ent.sv` | 394 | 一个 LDQ 项：状态链（按模型阶段顺序施加事件）、`RC_ADDR` Store Set 置信度反馈、SVA `spec => pa_v` 断言 |
-| `lp_ent_ms.sv` | 89 | 一个 LDQ 项的推测逻辑：1 拍寄存 post-DTLB 32 位 PA 违例检查（`sta_chk_q` + `rel32_pre_s` + `spec_lo` 下界）、SPD 推迟 / 释放 |
+| `lp_ent_ms.sv` | 93 | 一个 LDQ 项的推测逻辑：1 拍寄存 post-DTLB 32 位 PA 违例检查（`sta_chk_q` + `rel32_pre_s` + `spec_lo` 下界）、SPD 推迟 / 释放；Wave 9（EXP-088）改以 `st1` 与 L2/RS 并行计算，经 `(l2_ok \|\| rs_ok) ? st3 : st4v_ms` 0-cycle 旁路并将 `kill` 脱离 `st7 != LS_EMPTY` |
 | `lp_ms.sv` | 79 | 推测用的 STQ 视图：最老的未译码（`!pa_v && !pf && !suppress`）store、寄存 `sta_chk_q` 资格化、每个 L1 槽的 `spec_ok`、分派 Store Set 查询 |
 | `lp_mdp.sv` | 180 | LSU Store Sets 预测器（`ssit_ld` 512×10b + `ssit_st` 512×6b + 4-bit 置信度，单写口：违例训练优先于误等待/命中反馈，仅有效位复位） |
 | `lp_stq.sv` | 129 | STQ 阵列：事件译码、MSHR_FULL 唤醒限额、写缓冲的"已处理"位 |
