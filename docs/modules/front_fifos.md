@@ -21,8 +21,8 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 | 项 | 值 | 来源 |
 | --- | --- | --- |
-| 深度 | 16 | `INSTRUCTION_FIFO_SIZE`（`ttg_cfg_pkg`）→ `INST_FIFO_DEPTH`（`front_pkg`） |
-| "满"阈值 | 16 | 等于深度（`full = count >= INST_FIFO_DEPTH`） |
+| 深度 | 4 | `INSTRUCTION_FIFO_SIZE`（`ttg_cfg_pkg`）→ `INST_FIFO_DEPTH`（`front_pkg`，EXP-089 Wave 10 由 16 缩至 4） |
+| "满"阈值 | 4 | 等于深度（`full = count >= INST_FIFO_DEPTH`） |
 | 条目 `inst_fifo_entry_t` | 按字段相加 371 位（没有用 `$bits` 在综合里核对） | `front_pkg` |
 | 清空来源 | 全局 refetch（`global_refetch`，含预译码冲刷） | `front_fetch_buf.sv` |
 
