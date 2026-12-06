@@ -75,19 +75,19 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     else            pc_d = pc;
   end
 
+  // Decouple rep_ok from hr_ck/rr_ck/payload: u_r1_ck and s_d1_ck run in parallel with rep_ok;
+  // rep_ok only selects M_CK vs M_ARCH at the final mux inside bpu_spec.
   always_comb begin
-    hr_mode = M_ARCH; hr_ck = pd_ck.h; hr_push_n = 1'b0; hr_push_bits = '0;
-    rr_mode = M_ARCH; rr_ck = pd_ck.r; rr_op = 2'd0; rr_val = '0;
-    if (pd_restore) begin
-      hr_mode = M_CK; hr_ck = pd_ck.h; hr_push_n = pd_hn; hr_push_bits = pd_hbits;
-      rr_mode = M_CK; rr_ck = pd_ck.r; rr_op = pd_ras_op; rr_val = pd_ras_val;
-    end else if (rep_ok) begin
-      hr_mode = M_CK; hr_ck = rf_ck_rec.h; hr_push_n = rf_taken;
-      hr_push_bits = hsym_of(rf_pc, refetch_address);
-      rr_mode = M_CK; rr_ck = rf_ck_rec.r;
-      rr_op   = (rf_type == BR_CALL || rf_type == BR_ICALL) ? 2'd1 : (rf_type == BR_RET) ? 2'd2 : 2'd0;
-      rr_val  = rf_pc_next;
-    end
+    hr_mode      = (pd_restore || rep_ok) ? M_CK : M_ARCH;
+    rr_mode      = (pd_restore || rep_ok) ? M_CK : M_ARCH;
+    hr_ck        = pd_restore ? pd_ck.h : rf_ck_rec.h;
+    hr_push_n    = pd_restore ? pd_hn : rf_taken;
+    hr_push_bits = pd_restore ? pd_hbits : hsym_of(rf_pc, refetch_address);
+    rr_ck        = pd_restore ? pd_ck.r : rf_ck_rec.r;
+    rr_op        = pd_restore ? pd_ras_op
+                              : ((rf_type == BR_CALL || rf_type == BR_ICALL) ? 2'd1
+                                 : (rf_type == BR_RET) ? 2'd2 : 2'd0);
+    rr_val       = pd_restore ? pd_ras_val : rf_pc_next;
   end
 
 endmodule

@@ -107,17 +107,23 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   logic [FTB_VA_BITS-1:0] train_t1_pc_q;
 
   always_comb begin
-    logic [XLEN_BITS-1:0] q_pc_u, rc_base_u;
+    logic [FTB_VA_BITS-1:0] q_pc_p1;
+    logic [10:0]            diff11;
+    logic                   same_page, in_page_rng;
     do_pop    = (cnt_q != '0);
     q_head    = brq_q[head_q];
     rc        = ftb_rec_t'(rec_rd_raw);
-    q_pc_u    = sv39_unpack(q_head.pc);
-    rc_base_u = sv39_unpack(rc.base);
-    carried   = (q_pc_u + XLEN_BITS'(SLOT_BYTES) == rc_base_u);
-    in_blk    = carried || ((q_pc_u >= rc_base_u) && (q_pc_u < block_bnd(rc_base_u)));
-    t1_v_d    = do_pop && rc.valid && (rc.id == q_head.blk_id) && in_blk;
+    // T=0 38-bit Sv39 halfword arithmetic (replaces 64-bit block_bnd + 2x 64-bit cmp + 64-bit sub)
+    q_pc_p1     = q_head.pc + FTB_VA_BITS'(1);
+    carried     = (rc.base == q_pc_p1) &&
+                  ((rc.base[FTB_VA_BITS-1] == q_head.pc[FTB_VA_BITS-1]) || (q_head.pc == {FTB_VA_BITS{1'b1}}));
+    same_page   = (q_head.pc[FTB_VA_BITS-1:11] == rc.base[FTB_VA_BITS-1:11]);
+    diff11      = q_head.pc[10:0] - rc.base[10:0];
+    in_page_rng = same_page && (q_head.pc[10:0] >= rc.base[10:0]) && (diff11[10:4] == 7'd0);
+    in_blk      = carried || in_page_rng;
+    t1_v_d      = do_pop && rc.valid && (rc.id == q_head.blk_id) && in_blk;
 
-    t1_br_d.offset     = carried ? 4'd0 : 4'((q_pc_u - rc_base_u) >> SLOT_SHIFT);
+    t1_br_d.offset     = carried ? 4'd0 : diff11[3:0];
     t1_br_d.carried    = carried;
     t1_br_d.is_rvc     = q_head.is_rvc;
     t1_br_d.br_type    = q_head.br_type;
@@ -184,13 +190,13 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       cnt_q        <= cnt_d;
       train_t1_v_q <= t1_v_d;
       for (int k = 0; k < FTB_BRQ_N; k++) brq_q[k] <= brq_d[k];
-      if (t1_v_d) begin
+      if (do_pop) begin
         train_t1_br_q <= t1_br_d;
         train_t1_pc_q <= q_head.pc;
       end
     end
     if (!rst_n)      train_t1_rc_q <= '0;
-    else if (t1_v_d) train_t1_rc_q <= rc;
+    else if (do_pop) train_t1_rc_q <= rc;
   end
 
 `ifndef SYNTHESIS
