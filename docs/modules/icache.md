@@ -107,7 +107,7 @@ depth: Tier 1 TSMC 28nm (Yosys+PrimeTime STA, clk=0.65ns, eda-07): icache 77 层
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
 | `icache_ctl.sv` | 238 | 例化下面各块，选择、寄存器、冲刷合并、存储侧输出 |
 | `icache_arr.sv` | 211 | 阵列：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×2）、奇偶两组触发器标签 / 有效位、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
-| `icache_itlb.sv` | 124 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=1)` + 1 项 L0 ITLB（同页快命中免走 64 项 CAM）+ PTW 响应打一拍寄存；peek 口给 FDIP 翻译 |
+| `icache_itlb.sv` | 260 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
 | `icache_idle.sv` | 58 | 空闲态一步 |
 | `icache_swap.sv` | 125 | 缺失服务一步 |
@@ -226,6 +226,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-06（EXP-088 Wave 9，`exp/timing-w9`，同步 `trace-model` `icache_top.cpp`）：`icache_itlb.sv` 将 FDIP 只读 `peek_fdip_*` 改为直接查 8 项 L0 ITLB（裸机/M-mode 维持直通恒等映射），`u_core` 参数缩为 **`NPEEK=0`**，彻底删除 64-entry L1 ITLB peek CAM 与 64:1×70b mux。SMIC 12nm 1.5 GHz (`dc-ultra-fast`, `real`) `front_top` 原 Top 10 `u_fdip/qh_q → u_itlb/u_pk_lookup` 100% 清除，CPL `1.39 → 1.34 ns`（−50 ps）、TNS `−62.3k → −60.7k`、面积净省 `2,831 µm²`；SPEC06 386 点仅 `−0.01%` IPC。
 - 2026-12-04（Wave 6，`rtl/timing-w6`，同步 `trace-model` `icache_top.cpp`）：① `icache_itlb.sv` 新增 **8 项 PLRU L0 ITLB**（`L0_ENTRIES = 8`）：Sv39 启用时（`satp[63:60]==8 && priv!=3`）先查 8 项小表（命中 0 额外周期返回 `ppn_valid/ppn`），L0 缺失时当拍查 64 项 L1 `tlb_mmu_core` 并返回 `ppn_valid=0`（自然停顿 1 拍），L1 命中则在时钟沿按 PLRU 回填 L0（L1 故障则打入 1 项 `l0_fault_v_q` 下拍返回）；`itlb_flush` 或 `(satp, privilege)` 变化时清空 L0，裸机/M-mode 直接旁路；彻底切断 64 项 L1 ITLB CAM 到 `icache_arr` Tag 比较与 `icache_ctl` FSM 的组合长链；② `icache_ctl.sv` 拆分并行 `u_k1_a`/`u_k1_b`。SPEC06 386 点实测代价仅 `−0.06%` IPC（相比固定 3 级流水 `−1.02%` 收回 94%）。
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：① `icache_itlb.sv` 增加单顶项 L0 ITLB（上次翻译页快表）并对 PTW 响应打一拍寄存，缩短 F0 翻译路径；② `icache_fdip.sv` / `icache.sv` 拆平 FDIP 队列更新与回填控制；③ `icache_ctl.sv` 在 `invalidate && is_idle` 时抑制无效 demand DCache probe（同步 `trace-model` `icache_top.cpp` / `icache_top.h`）。验证：`lint_chip` 0、`fm_gate` 77/77（0 周期差）、Linux 26/26 窗 PT/UP 全等。
 - 2026-11-29 清理 F：`icache_resp` 改出半字：`fetch_group[16]`（32 位，前端只用低半和末槽高半）→ `fetch_half[16]` + `fetch_up16`，删 `upper_ok`（两个实例都没读）和 `RVC_ENABLE = 0` 的按字分支；B 块的 `u_resp_b` 删除（`fetch_pc / inst_valid / page_fault_inst / upper_ok` 没人读，基址恒为行首），`b_fetch_group` → `b_half`（`lo_rdata` 的半字）；`ic_f1_t.b_addr`（64 位，唯一读者 `u_resp_b`）删除；`b_actual_n` 5 → 4 位（周期不变）。

@@ -11,14 +11,14 @@ module lp_ent_ms
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 (
-  input  lp_ld_st_t           st3,       // state after P2/P3 (before write-back frees)
+  input  lp_ld_st_t           st1,       // state after P1 MMIO release only (zero L2/RS dependency)
   input  logic                wb_go,
   input  logic                wb_go_d,   // write-back comes from direct / L3 path (not a WBP pick)
   /* verilator lint_off UNUSEDSIGNAL */  // only speculation / address fields are read from f_q & sta_chk_q
   input  lp_ldq_t             f_q,
   input  lp_sta_chk_t         sta_chk_q [NST],
   /* verilator lint_on UNUSEDSIGNAL */
-  input  logic                sp_we_eff, // L2a CAM ran on this entry this cycle (already saw sta_chk_q's PA)
+  input  logic                vio_block, // L2a CAM ran or L2b moved entry to RDY/MMW (suppresses vio_new)
   input  logic [SQW:0]        head_tag,
   input  logic [CNTW-1:0]     count_q,
   input  logic                unk_any,   // some store of the STQ ring lacks a translated PA
@@ -47,41 +47,45 @@ module lp_ent_ms
   logic [SQW:0]    lo_diff;
   logic [SQW-1:0]  spec_lo;
   lp_ld_st_t       st3v, st4;
-  logic            v_elig, vio_pre, sec3v, sec4, rel;
+  logic            v_elig_base, vio_raw, vio_pre_ms, sec3v, sec4, rel;
 
   // Ref: RealLsu::lsu2exe
+  // Timing cut: st1 depends only on st_q/mm_go (zero L2/RS dependency). When l2_ok || rs_ok, st_q is
+  // LS_PIPE/LS_DCW so wb_go==0 and st3!=LS_SPD, hence the caller bypasses st4v with st3 directly.
   always_comb begin
     older_e = older_cnt(f_q.snap_flag, f_q.snap_idx, head_tag[SQW], head_tag[SQW-1:0], count_q);
     lo_diff = f_q.spec_lo_tag - head_tag;
     spec_lo = lo_diff[SQW] ? '0 : lo_diff[SQW-1:0];
 
-    v_elig = f_q.spec && !f_q.vio && !f_q.second && !sp_we_eff &&
-             (st3 == LS_PIPE || st3 == LS_DCW || st3 == LS_WBP || st3 == LS_WB3 || st3 == LS_SPD ||
-              st3 == LS_RPW);
+    v_elig_base = f_q.spec && !f_q.vio && !f_q.second &&
+                  (st1 == LS_PIPE || st1 == LS_DCW || st1 == LS_WBP || st1 == LS_WB3 || st1 == LS_SPD ||
+                   st1 == LS_RPW);
     for (int k = 0; k < NST; k++) begin
       ovl[k] = sc_v[k] && (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < older_e) && ov32[k];
     end
-    vio_new  = v_elig && (|ovl);
+    vio_raw  = v_elig_base && (|ovl);
+    vio_new  = vio_raw && !vio_block;
     vio_smdp = '0;
     for (int k = 0; k < NST; k++) begin
       if (ovl_oh[k]) vio_smdp = sta_chk_q[k].mdp;
     end
-    vio_pre = f_q.vio || vio_new;
+    // For SPD/WB3/WBP states, vio_block is guaranteed 0, so vio_pre_ms has zero L2/RS dependency.
+    vio_pre_ms = f_q.vio || vio_raw;
 
     // 1. Violation on an already-SPD load immediately forces re-execution
-    st3v  = (vio_new && st3 == LS_SPD) ? LS_RDY : st3;
-    sec3v = f_q.second || (vio_new && st3 == LS_SPD);
+    st3v  = (vio_raw && st1 == LS_SPD) ? LS_RDY : st1;
+    sec3v = f_q.second || (vio_raw && st1 == LS_SPD);
 
-    // 2. Write-back defer (sees vio_pre from step 1)
+    // 2. Write-back defer (sees vio_pre_ms from step 1)
     dfr  = wb_go && !f_q.second && f_q.spec && !f_q.pf && !f_q.mmio && !f_q.lrsc;
-    st4  = wb_go ? (dfr ? (vio_pre ? LS_RDY : LS_SPD) : LS_EMPTY) : st3v;
-    sec4 = sec3v || (dfr && vio_pre);
+    st4  = wb_go ? (dfr ? (vio_pre_ms ? LS_RDY : LS_SPD) : LS_EMPTY) : st3v;
+    sec4 = sec3v || (dfr && vio_pre_ms);
 
     // 3. SPD release (L3 direct write-backs may release in the same cycle; WBP picks wait one cycle)
     rel   = (st4 == LS_SPD) && !(wb_go && !wb_go_d) && (!unk_any || older_e <= CNTW'(unk_rank));
     st4v  = rel ? LS_WBP : st4;
     sec4v = sec4 || rel;
-    vio_n = vio_pre;
+    vio_n = f_q.vio || vio_new;
   end
 
 endmodule
