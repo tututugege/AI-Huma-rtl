@@ -133,7 +133,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     h.head  = '0;
     h.ex_fh = a.ex_fh;
     for (int k = 0; k < ARCH_SR_W; k++) begin
-      h.ring[HR_PTR_W'(0) - HR_PTR_W'(1) - HR_PTR_W'(k)] = a.sr[k];
+      h.ring[HR_BITS - 1 - k] = a.sr[k];
     end
     return h;
   endfunction
