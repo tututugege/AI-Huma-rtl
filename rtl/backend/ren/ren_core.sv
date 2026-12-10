@@ -239,10 +239,24 @@ module ren_core
   // the FP domain has its own free list / arch RAT (ren_fp); alloc_total above counts INT registers only
   assign reclaim = reclaim_all & ~c_fp;
 
+  // 1-cycle pipelined commit -> ren_arch_cnt (cuts u_rob/rd_onehot_q -> u_ren/u_cnt/cnt_q, -0.03% SPEC06 IPC)
+  logic [C-1:0] cnt_reclaim_q;
+  preg_t        cnt_dest_preg_q [C];
+  preg_t        cnt_old_preg_q [C];
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      cnt_reclaim_q <= '0;
+    end else begin
+      cnt_reclaim_q   <= reclaim;
+      cnt_dest_preg_q <= c_dest_preg;
+      cnt_old_preg_q  <= c_old_dest_preg;
+    end
+  end
+
   // free-list returns (move elimination): a retiring destination frees its old register only when no architectural
   // RAT entry names the register any more
   ren_arch_cnt u_cnt (
-    .clk(clk), .rst_n(rst_n), .reclaim(reclaim), .dest_preg(c_dest_preg), .old_preg(c_old_dest_preg),
+    .clk(clk), .rst_n(rst_n), .reclaim(cnt_reclaim_q), .dest_preg(cnt_dest_preg_q), .old_preg(cnt_old_preg_q),
     .free(free)
   );
   // 1-cycle pipelined INT free-list reclaim (decouples ren_arch_cnt from ren_free_list write)
@@ -253,7 +267,7 @@ module ren_core
       free_q <= '0;
     end else begin
       free_q         <= free;
-      reclaim_preg_q <= c_old_dest_preg;
+      reclaim_preg_q <= cnt_old_preg_q;
     end
   end
   ren_rank u_free_rank (.sel(free_q), .rank(free_rank), .total(free_total));

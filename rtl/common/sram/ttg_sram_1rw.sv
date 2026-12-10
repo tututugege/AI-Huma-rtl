@@ -208,6 +208,23 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
 
+  end else if ((DEPTH == 256) && (WIDTH == 256) && (MASK_W == 1)) begin : g_256x256_hsrf
+    // L1 I-Cache Data way-bank (256x256): 2x SMIC12 HS 1RW RF (256x140, ~0.28ns Taa vs 0.56ns 1024x256)
+    for (genvar t = 0; t < 2; t++) begin : g_t
+      localparam int LO = t * 140;
+      localparam int SW = ((LO + 140) <= WIDTH) ? 140 : (WIDTH - LO);
+      logic [139:0] d_p, q_p;
+      always_comb begin
+        d_p = '0;
+        d_p[SW-1:0] = wdata_i[LO +: SW];
+      end
+      sm12_hsrf_256x140 u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
   end else if ((DEPTH == 256) && (WIDTH > 72) && (WIDTH <= 140) && (MASK_W == 1)) begin : g_256x140
     // L2 Bingo PHT-L (256x138): single SMIC12 HS 1RW RF
     logic [139:0] d_p, q_p;

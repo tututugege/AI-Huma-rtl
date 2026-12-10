@@ -36,8 +36,6 @@ module icache_arr import icache_pkg::*; (
   localparam int HALF_W     = IC_LINE_W / 2;
   localparam int BSETS      = IC_SETS / 2;
   localparam int ROW_W      = IC_IDX_W - 1;
-  localparam int DATA_DEPTH = IC_WAYS * IC_SETS;
-  localparam int DATA_AW    = IC_WAY_W + IC_IDX_W;
 
   // Even/Odd 2-bank FF tag & valid arrays (A and A+1 guaranteed opposite banks, zero conflict)
   logic [IC_TAG_W-1:0] tag_q   [2][IC_WAYS][BSETS];
@@ -174,24 +172,42 @@ module icache_arr import icache_pkg::*; (
     end
   end
 
-  // Strict single-port 1RW Data SRAMs: Lo-32B and Hi-32B (1024x256b -> 16 x 1024x32 TSMC28 macros)
+  // Strict single-port 1RW Data SRAMs: 4 ways x (Lo-32B + Hi-32B), each 256x256b -> SMIC12 256x140 HSRF (~0.28ns Taa)
   logic                lo_en, hi_en;
-  logic [DATA_AW-1:0]  lo_addr, hi_addr;
+  logic [IC_WAY_W-1:0] lo_way, hi_way, lo_rway_q, hi_rway_q;
+  logic [IC_IDX_W-1:0] lo_set, hi_set;
+  logic [HALF_W-1:0]   lo_way_rdata [IC_WAYS], hi_way_rdata [IC_WAYS];
   always_comb begin
-    lo_en   = eff_we || (data_rd_en && (!rd_pc_hi || rd_b_need));
-    hi_en   = eff_we || data_rd_en;
-    lo_addr = eff_we ? {eff_w_way, eff_w_index} : (rd_pc_hi ? {b_hit_idx, b_idx} : {hit_idx, rd_index});
-    hi_addr = eff_we ? {eff_w_way, eff_w_index} : {hit_idx, rd_index};
+    lo_en  = eff_we || (data_rd_en && (!rd_pc_hi || rd_b_need));
+    hi_en  = eff_we || data_rd_en;
+    lo_way = eff_we ? eff_w_way   : (rd_pc_hi ? b_hit_idx : hit_idx);
+    lo_set = eff_we ? eff_w_index : (rd_pc_hi ? b_idx     : rd_index);
+    hi_way = eff_we ? eff_w_way   : hit_idx;
+    hi_set = eff_we ? eff_w_index : rd_index;
   end
 
-  ttg_sram_1rw #(.DEPTH(DATA_DEPTH), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_LO")) u_data_lo (
-    .clk(clk), .rst_n(rst_n), .en(lo_en), .we(eff_we), .addr(lo_addr),
-    .wdata(eff_w_line[HALF_W-1:0]), .wmask(1'b1), .rdata(lo_rdata)
-  );
-  ttg_sram_1rw #(.DEPTH(DATA_DEPTH), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_HI")) u_data_hi (
-    .clk(clk), .rst_n(rst_n), .en(hi_en), .we(eff_we), .addr(hi_addr),
-    .wdata(eff_w_line[IC_LINE_W-1:HALF_W]), .wmask(1'b1), .rdata(hi_rdata)
-  );
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      lo_rway_q <= '0;
+      hi_rway_q <= '0;
+    end else begin
+      if (lo_en && !eff_we) lo_rway_q <= lo_way;
+      if (hi_en && !eff_we) hi_rway_q <= hi_way;
+    end
+  end
+
+  for (genvar w = 0; w < IC_WAYS; w++) begin : g_data_way
+    ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_LO")) u_data_lo (
+      .clk(clk), .rst_n(rst_n), .en(lo_en && (lo_way == IC_WAY_W'(w))), .we(eff_we), .addr(lo_set),
+      .wdata(eff_w_line[HALF_W-1:0]), .wmask(1'b1), .rdata(lo_way_rdata[w])
+    );
+    ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_HI")) u_data_hi (
+      .clk(clk), .rst_n(rst_n), .en(hi_en && (hi_way == IC_WAY_W'(w))), .we(eff_we), .addr(hi_set),
+      .wdata(eff_w_line[IC_LINE_W-1:HALF_W]), .wmask(1'b1), .rdata(hi_way_rdata[w])
+    );
+  end
+  assign lo_rdata = lo_way_rdata[lo_rway_q];
+  assign hi_rdata = hi_way_rdata[hi_rway_q];
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(we && eff_fdip_we));

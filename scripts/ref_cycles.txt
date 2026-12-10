@@ -45,10 +45,11 @@
 # 2026-12-06 regen_refs.sh: trace-model 5d956e1 default
 # 2026-12-06 regen_refs.sh: trace-model eae5164 default
 # 2026-12-06 regen_refs.sh: trace-model 9fe9fdf default
+# 2026-12-10 regen_refs.sh: trace-model 222e494 default; EXP-090: Wave 12 (l2_bingo_pht + lsu l2_ok + 4x ptr + ren_cnt_d1 + icache 256x140 + f1_byp)
 1488 add/add.bin
 1515 add-longlong/add-longlong.bin
 2055 atomic-boundary/atomic-boundary.bin
-253349 big/coremark.bin
+253283 big/coremark.bin
 84064 big/dhrystone.bin
 1744 bit/bit.bin
 2139 bitmanip-boundary/bitmanip-boundary.bin
@@ -90,23 +91,23 @@
 150340 itt-dispatch/itt-dispatch.bin
 1849 leap-year/leap-year.bin
 1810 load-store-aligned/load-store-aligned.bin
-2870 matrix-mul/matrix-mul.bin
+2907 matrix-mul/matrix-mul.bin
 1991 max/max.bin
 1664 memory-boundary/memory-boundary.bin
-229594 memory-stress-small/memory-stress-small.bin
+229739 memory-stress-small/memory-stress-small.bin
 1751 mersenne/mersenne.bin
 2327 min3/min3.bin
 1330 mov-c/mov-c.bin
 1434 movsx/movsx.bin
 1731 mul-longlong/mul-longlong.bin
 2310 pascal/pascal.bin
-407122 pf-stress/pf-stress.bin
+407205 pf-stress/pf-stress.bin
 7139 prime/prime.bin
 4347 quick-sort/quick-sort.bin
 3223 recursion/recursion.bin
 4740 select-sort/select-sort.bin
 1779 shift/shift.bin
-4269 shuixianhua/shuixianhua.bin
+4317 shuixianhua/shuixianhua.bin
 2006 software-interrupt-vectored/software-interrupt-vectored.bin
 1362 stlf-overlap-boundary/stlf-overlap-boundary.bin
 1515 sub-longlong/sub-longlong.bin
@@ -121,5 +122,5 @@
 2024 trap-boundary/trap-boundary.bin
 1507 trap-precise-store/trap-precise-store.bin
 1372 unalign/unalign.bin
-3232 wanshu/wanshu.bin
+3214 wanshu/wanshu.bin
 1233 wfi-boundary/wfi-boundary.bin
