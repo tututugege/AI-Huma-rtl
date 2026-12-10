@@ -15,9 +15,11 @@ module exu_ctrl_wb_rob
   input  logic                     kill_rob_flag,
   input  logic [ISSUE_WIDTH-1:0]   win_valid,
   input  xc_done_t                 win    [ISSUE_WIDTH],
-  input  xc_lsu_wb_t               ld_wb  [LSU_LOAD_WB_WIDTH],
-  input  xc_lsu_wb_t               sta_wb [LSU_STA_COUNT],
-  output xc_rob_wb_t               wb     [ROB_WB_WIDTH]
+  input  xc_lsu_wb_t               ld_wb   [LSU_LOAD_WB_WIDTH],
+  input  xc_lsu_wb_t               sta_wb  [LSU_STA_COUNT],
+  input  xc_vio_req_t              vio_in  [LSU_STA_COUNT],
+  output xc_rob_wb_t               wb      [ROB_WB_WIDTH],
+  output xc_vio_req_t              vio_out [LSU_STA_COUNT]
 );
 
   for (genvar c = 0; c < ROB_WB_WIDTH; c++) begin : g_ch
@@ -38,8 +40,6 @@ module exu_ctrl_wb_rob
       logic [XLEN_BITS-1:0]     in_result, result_q;
       logic                     in_pf_load, pf_load_q;
       logic                     in_pf_store, pf_store_q;
-      logic                     in_rob_defer, rob_defer_q;
-      logic                     in_flush_pipe, flush_pipe_q;
       logic                     v_q;
 
       assign in_rob_idx    = IS_LD ? ld_wb[I].rob_idx          : sta_wb[I].rob_idx;
@@ -47,8 +47,6 @@ module exu_ctrl_wb_rob
       assign in_result     = IS_LD ? ld_wb[I].result           : sta_wb[I].result;
       assign in_pf_load    = IS_LD && ld_wb[I].page_fault_load;
       assign in_pf_store   = IS_LD ? ld_wb[I].page_fault_store : sta_wb[I].page_fault_store;
-      assign in_rob_defer  = IS_LD && ld_wb[I].rob_defer;
-      assign in_flush_pipe = IS_LD && ld_wb[I].flush_pipe;
       assign in_dropped    = flush || xc_killed(mispred, in_rob_idx, in_rob_flag, kill_rob_idx, kill_rob_flag);
       assign in_v          = (IS_LD ? ld_wb[I].valid : sta_wb[I].valid) && !in_dropped;
 
@@ -60,8 +58,6 @@ module exu_ctrl_wb_rob
           result_q     <= '0;
           pf_load_q    <= 1'b0;
           pf_store_q   <= 1'b0;
-          rob_defer_q  <= 1'b0;
-          flush_pipe_q <= 1'b0;
         end else begin
           v_q <= in_v;
           if (in_v) begin
@@ -70,8 +66,6 @@ module exu_ctrl_wb_rob
             result_q     <= in_result;
             pf_load_q    <= in_pf_load;
             pf_store_q   <= in_pf_store;
-            rob_defer_q  <= in_rob_defer;
-            flush_pipe_q <= in_flush_pipe;
           end
         end
       end
@@ -85,8 +79,6 @@ module exu_ctrl_wb_rob
         br_taken:         1'b0,
         page_fault_load:  pf_load_q,
         page_fault_store: pf_store_q,
-        rob_defer:        rob_defer_q,
-        flush_pipe:       flush_pipe_q,
         fflags:           '0,
         illegal:          1'b0
       };
@@ -99,12 +91,22 @@ module exu_ctrl_wb_rob
         br_taken:         IS_BR && win[P].br_taken,
         page_fault_load:  1'b0,
         page_fault_store: 1'b0,
-        rob_defer:        1'b0,
-        flush_pipe:       1'b0,
         fflags:           win[P].fflags,
         illegal:          win[P].illegal
       };
     end
+  end
+
+  // RawQueue violation requests (already 1-cycle registered inside lp_rawq across its 64->8 | FF | 8->1 age tree;
+  // apply Cycle T+1 flush/mispred kill filter here before forwarding to ROB)
+  for (genvar s = 0; s < LSU_STA_COUNT; s++) begin : g_vio
+    logic vout_drop;
+    assign vout_drop = flush || xc_killed(mispred, vio_in[s].rob_idx, vio_in[s].rob_flag, kill_rob_idx, kill_rob_flag);
+    assign vio_out[s] = '{
+      valid:    vio_in[s].valid && !vout_drop,
+      rob_idx:  vio_in[s].rob_idx,
+      rob_flag: vio_in[s].rob_flag
+    };
   end
 
 endmodule

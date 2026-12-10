@@ -9,6 +9,10 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 # exu_ctrl 设计文档
 
+> **2026-12-10 `rtl/lsu-split`（LSU 违例通道对接 + 移除 `rob_defer` / `flush_pipe`）**：
+> - `exu_ctrl_pkg.sv` 新增 `xc_vio_req_t`，删除 `xc_rob_wb_t` / `xc_lsu_wb_t` 中的 `rob_defer` 与 `flush_pipe`；
+> - `exu_ctrl_wb_rob` 将 `lsu2exe_vio_req[LSU_STA_COUNT]`（已在 `lp_rawq` 内部 `64→8 | FF s3_q | 8→1` 跨拍寄存）施加 Cycle `T+1` `flush/mispred` 组合杀死过滤后转交 `exu2rob_vio`（SMIC 12nm Tier 1 vs `w12`：WNS `−0.11 → −0.09 ns`，TNS `−137 → −110`，面积 `8.70k → 8.72k µm²`）。
+
 ## 1. 职责
 
 执行单元的控制侧：每个功能单元（FU）前面有一个一项的输入寄存器，叫**输入槽**；每个发射口上可能挂几个 FU，同拍只有一个能把结果交出去。exu_ctrl 管这些槽、管口内仲裁、管结果往哪里送，但不做任何运算（运算在 `exu_fu`）。每拍做六件事：
@@ -61,11 +65,11 @@ FU 分组数组（按 `fu_idx` 序排）：多周期 FU（MUL、DIV）`N_MC = 3`
 | 入 | `prf2exe_csr_idx` | 口 0 的 `csr_idx`（CSR 固定在口 0） |
 | 入 | `fu_alu_result[6]`、`fu_agu_result[5]`、`fu_sdu_result[3]`、`fu_bru_{diag_val,mispred,br_taken}[2]` | 单周期 FU 只回计算结果；`complete` 由 `fu_en` 直接推 |
 | 入 | `fu_mc_*[3]`、`fu_fp_*[8]` | 多周期 FU 回 `complete`、结果、`dest_preg`、`dest_en`、`rob_idx`、`rob_flag`（浮点还有 `fresult`、`fflags`、`illegal`），无 `ready`/`consume` |
-| 入 | `lsu2exe_wb_req_*[4]`、`lsu2exe_sta_wb_req_*[3]` | LSU 的 load（含 SC）和 STA 写回请求，映射至 `exu2rob` 的 `ROB_WB_LD_BASE` 与 `ROB_WB_STA_BASE` |
+| 入 | `lsu2exe_wb_req_*[4]`、`lsu2exe_sta_wb_req_*[3]`、`lsu2exe_vio_req[3]`（`xc_vio_req_t`） | LSU 的 load（含 SC）、STA 写回请求及 `lp_rawq` RAW 违例请求 |
 | 入 | `csr2exe_rdata` | CSR 读出的值 |
 | 出 | `exu2fu_*` | 交给 FU 的操作数与 `flush_all/br`（按 ALU / BRU / AGU / SDU / MC / FP 分组；MC 组没有 `func7 / op / imm`） |
 | 出 | `exe2prf [WB_LANES]` | 寄存器写回 + 旁路总线，13 条通道（ALU 6 + load 4 + FP 3） |
-| 出 | `exu2rob [ROB_WB_WIDTH]` | 21 通道 ROB 完成报告 |
+| 出 | `exu2rob [ROB_WB_WIDTH]`、`exu2rob_vio [LSU_STA_COUNT]`（`xc_vio_req_t`） | 21 通道 ROB 完成报告与 3 路 1 拍寄存 RAW 违例请求 |
 | 出 | `exe2lsu_agu [LSU_AGU_COUNT]`（`xc_agu_req_t`）、`exe2lsu_sdu_req_*[3]` | 5 个物理 AGU 的统一 LSU 请求（含 `raw` / `valid` / `op`）及 3 个 SDU 请求 |
 | 出 | `exe2csr_we / _idx / _wdata / _wcmd` | CSR 指令的请求（读使能 `csr_re` 只在 `exu_ctrl` 内部选写回数据） |
 | 出 | `exu2id_mispred`、`exu2id_redirect_{pc, rob_idx, rob_flag}`、`exu2id_ftq_{idx, offset}`、`exu2id_br_{pc, is_rvc}` | 最老误预测分支重定向信息（重定向 pc、分支 ROB 号、FTQ 位置、分支自身 pc 与是否 16 位），去 `back_br_redirect`（再由它广播 `dec_bcast_*`） |
@@ -82,14 +86,14 @@ FU 分组数组（按 `fu_idx` 序排）：多周期 FU（MUL、DIV）`N_MC = 3`
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `exu_ctrl_pkg.sv` | 370 | FU 种类掩码、FU 编号表（由 `dis_pkg::issue_port_cap` 推出）、`XC_K_AGU` 统一类型、`xc_agu_req_t`、`xc_inst_t`、`xc_fu_res_t`、`xc_done_t`、`xc_lsu_wb_t` |
-| `exu_ctrl.sv` | 265 | 顶层：端口与内部结构体互转，实例化各子模块并检查 `$onehot0(complete_vec)` |
+| `exu_ctrl_pkg.sv` | 368 | FU 种类掩码、FU 编号表、`XC_K_AGU` 统一类型、`xc_agu_req_t`、`xc_vio_req_t`、`xc_inst_t`、`xc_fu_res_t`、`xc_done_t`、`xc_lsu_wb_t` |
+| `exu_ctrl.sv` | 256 | 顶层：端口与内部结构体互转，实例化各子模块并检查 `$onehot0(complete_vec)` |
 | `exu_ctrl_slot.sv` | 75 | 每发射口 1 槽寄存器（无停顿/无重放）、comb 译码生成 `fu_en`、`agu_occ`、`agu_is_sta`；独立寄存口 0 `csr_idx_q` |
 | `exu_ctrl_fu_in.sv` | 76 | 把分组数组按 `fu_idx` 收成每个 FU 一条 `xc_fu_res_t` |
 | `exu_ctrl_fu_view.sv` | 66 | 把槽和 FU 结果合成统一的完成记录 `fu_done` |
 | `exu_ctrl_port_arb.sv` | 47 | 口内一热仲裁：`ttg_onehot_mux` 直接选出赢家，OR 归约生成 `win_valid`（无 `consume`） |
 | `exu_ctrl_wb_prf.sv` | 51 | 寄存器写回与 EXU 级旁路总线（`WB_LANES = 13`） |
-| `exu_ctrl_wb_rob.sv` | ~110 | 21 通道 ROB 完成报告（按 `ROB_WB_*_BASE` 分流；7 路 LSU 写回通道在模块内打 1 拍寄存并在进出两端做 flush/mispred 杀死） |
+| `exu_ctrl_wb_rob.sv` | 114 | 21 通道 ROB 完成报告（7 路 LSU 写回在模块内打 1 拍寄存；3 路 `lsu2exe_vio_req` 在 `lp_rawq` 寄存后于本模块做 Cycle `T+1` flush/mispred 杀死过滤） |
 | `exu_ctrl_br_arb.sv` | 62 | 最老误预测分支选择 |
 | `exu_ctrl_csr_req.sv` | 41 | CSR 槽 → `exe2csr` |
 | `exu_ctrl_lsu_req.sv` | 49 | 5 路 AGU / 3 路 SDU → `exe2lsu_agu` / `exe2lsu_sdu_*` |

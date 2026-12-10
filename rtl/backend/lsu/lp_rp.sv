@@ -31,8 +31,15 @@ module lp_rp
   output logic [SQ-1:0]       srp_take
 );
 
-  // 6-level Kogge-Stone inclusive prefix-OR on bits [0..62] shifted left by 1 -> exact (>= picked+1) mask
-  // (wraps to all-1 when bit 63 is picked, eliminating ttg_onehot_to_idx + add1 + 64-bit barrel shifter).
+  // Inclusive prefix-OR on bits [0..LQ-2] shifted left by 1 -> exact (>= picked+1) mask for ReplayQueue[LQ]
+  function automatic logic [LQ-1:0] prefix_or_ge_lq(input logic [LQ-2:0] vec_lo, input logic top_bit);
+    logic [LQ-2:0] p;
+    p = vec_lo;
+    for (int sh = 1; sh < LQ - 1; sh = sh * 2) p = p | (p << sh);
+    return top_bit ? {LQ{1'b1}} : {p, 1'b0};
+  endfunction
+
+  // 6-level Kogge-Stone inclusive prefix-OR on bits [0..62] shifted left by 1 -> exact (>= picked+1) mask for STQ[64]
   function automatic logic [63:0] prefix_or_ge(input logic [62:0] vec_lo, input logic top_bit);
     logic [62:0] p;
     p = vec_lo;
@@ -90,7 +97,6 @@ module lp_rp
       ldq_rp_v[e].mmio      = ldq_q[e].mmio;
       ldq_rp_v[e].lrsc      = ldq_q[e].lrsc;
       ldq_rp_v[e].epoch     = ldq_q[e].epoch;
-      ldq_rp_v[e].second    = ldq_q[e].second;
       ldq_rp_v[e].ss_v      = ldq_q[e].ss_v;
       ldq_rp_v[e].ssid      = ldq_q[e].ssid;
       ldq_rp_v[e].dest_preg  = ldq_q[e].dest_preg;
@@ -134,7 +140,7 @@ module lp_rp
       end
     end
     rp_any_take = |rp_take;
-    rp_ge_d     = rp_any_take ? LQ'(prefix_or_ge(63'(rp_last_oh[LQ-2:0]), rp_last_oh[LQ-1])) : rp_ge_q;
+    rp_ge_d     = rp_any_take ? prefix_or_ge_lq(rp_last_oh[LQ-2:0], rp_last_oh[LQ-1]) : rp_ge_q;
   end
 
   always_ff @(posedge clk) begin

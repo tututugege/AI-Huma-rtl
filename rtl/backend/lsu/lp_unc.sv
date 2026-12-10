@@ -53,7 +53,7 @@ module lp_unc
 
   // rob flush keeps only a store that is still in the committed window and waits for its MMIO response
   assign v_flush = flush ? (v2 && !is_load2 && alive_flushed[idx2] && st_mmw[idx2]) : v2;
-  assign v_kill  = mispred && v_flush && (is_load2 ? ld_empty[idx2] : !alive_final[idx2]);
+  assign v_kill  = mispred && v_flush && (is_load2 ? ld_empty[idx2[LQW-1:0]] : !alive_final[idx2]);
   assign valid_pre_st = v_flush && !v_kill;
 
   assign valid_d   = valid_pre_st || st_set;

@@ -9,6 +9,10 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 # rob 设计文档
 
+> **2026-12-10 `rtl/lsu-split`（`RawQueue` 违例通知与 `flush_self` 自重取机制）**：
+> - `rob_entry` 将 `flush_pipe` 替换为 `flush_self`，由新增输入 `exu2rob_vio_req[LSU_STA_COUNT]`（按 `valid && rob_flag == v.rob_flag` 校验）独立置位；删除 `rob_defer` 逻辑（load 首次写回即完成）；
+> - `rob_core` / `rob_trap_ctrl`：`h_alone` 含 `flush_self`，`single_commit` 对队头 `flush_self` 无须等待 `w_complete[0]`；输出 `rob_bcast_flush_self`（不提交队头、不更新 `arch_rat`/BPU/`fs_dirty`，前端重定向至队头自身 `head_pc` 而非 `head_pc + ilen`）。SMIC 12nm Tier 1 vs `w12`：面积 `54.21k → 55.33k µm²`（`+2.05%`），WNS `−0.57 → −0.58 ns`。
+
 > **2026-11-26 `rtl/area-opt` ROB 深度瘦身与时序/SRAM 优化**：
 > - 删除 256 槽 64-bit `diag_val`、`mispred` 与 `src1_areg`/`imm`（改由 `ftq_commit_next_pc` 重建提交分支目标，压缩为 1-bit `is_ret`）；
 > - 新增 8 组 `32×32b`（共 1 KiB）严格同步 1R1W SRAM（`ROB_INST_WORD`，随 `head_d` 预发起读，`WRITE_FIRST=1`），统一提供译码期 / `FS=Off` / 执行期非法指令（含浮点保留舍入模式）的 32-bit `mtval`；
@@ -59,11 +63,12 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 | 入 | `front_stall`、`bpu_upd_free[3:0]`、`bpu_tq_free[3:0]` | 退休信用：BPU 更新队列和 uBTB 训练队列的空闲项（寄存值），见 5.2 |
 | 入 | `ftq_rob_pc_resp_pc` | 队头指令的 pc（FTQ 读口，1 个） |
 | 入 | `dis2rob_dis_fire[8]`、`dis2rob_uop_*[8]` | 分派的指令（23 个字段，含 `rob_idx`、`expect_mask`） |
-| 入 | `exu2rob_entry_*[ROB_WB_WIDTH]` | 写回（21 通道）：`valid`、`rob_idx`、`diag_val`、`result`、`mispred`、`br_taken`、缺页标志、`rob_defer`、`flush_pipe`、`illegal`、`fflags`、`op` |
+| 入 | `exu2rob_entry_*[ROB_WB_WIDTH]` | 写回（21 通道）：`valid`、`rob_idx`、`diag_val`、`result`、`mispred`、`br_taken`、缺页标志、`illegal`、`fflags`、`op` |
+| 入 | `exu2rob_vio[LSU_STA_COUNT]`（`xc_vio_req_t`） | 来自 `lp_rawq` 经 `exu_ctrl_wb_rob` 1 拍寄存的 RAW 违例请求（`valid / rob_idx / rob_flag`），命中同 `rob_flag` 项置位 `flush_self` |
 | 出 | `rob2dis_{stall, empty, ready, enq_idx, free, rob_flag}` | 给分派：队头 8 个槽里有冲刷类指令（`stall`）、空、不满、尾部位置、空闲项数、尾部的环绕标志 |
 | 出 | `rob2csr_{commit, fflags, fs_dirty, interrupt_resp}` | CSR 指令退休、本拍正常退休指令的浮点异常标志累加、FS 变脏、中断被接受 |
 | 出 | `rob_commit_*[8]`、`commit_extra_{src1_areg, imm}[8]` | 本拍退休的指令（槽 k 是第 k 老的），`commit_extra` 给前端 BPU 训练 |
-| 出 | `rob_bcast_*` | 冲刷和原因（flush、mret、sret、ecall、breakpoint、exception、fence、fence_i、三种缺页、illegal、interrupt）、`trap_val`、`pc`、队头的 `rob_idx` 与最老未完成项的 `rob_idx` |
+| 出 | `rob_bcast_*` | 冲刷和原因（flush、flush_self、mret、sret、ecall、breakpoint、exception、fence、fence_i、三种缺页、illegal、interrupt）、`trap_val`、`pc`、队头的 `rob_idx` 与最老未完成项的 `rob_idx` |
 | 出 | `ftq_rob_pc_req_{ftq_idx, ftq_offset}` | 向 FTQ 要队头指令的 pc（没有 valid，FTQ 每拍都读） |
 
 `rob_bcast_flush` 是 ROB 这一拍自己的决定；其他模块拿到的是 `back_top` 里寄存一拍之后的 `rob_flush_q`（docs/FLUSH_REG.md）。限定"本拍提交"的信号（`rob_bcast_interrupt`）不晚一拍。
@@ -81,11 +86,11 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `rob.sv` | 201 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
-| `rob_core.sv` | 454 | 紧凑 ROB 的核心：窗口读出、退休判决、入队、误预测恢复、指针次态；8 个 bank 的指令字 SRAM（`ROB_INST_WORD`，给非法指令的 `mtval`） |
-| `rob_entry.sv` | 62 | 一个槽（valid + `rob_entry_t`）的次态：写回、标记最后一条、入队、清除 |
+| `rob.sv` | 211 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
+| `rob_core.sv` | 492 | 紧凑 ROB 的核心：窗口读出、退休判决、入队、误预测恢复、指针次态；8 个 bank 的指令字 SRAM（`ROB_INST_WORD`，给非法指令的 `mtval`） |
+| `rob_entry.sv` | 68 | 一个槽（valid + `rob_entry_t`）的次态：写回、RAW `vio_req` 置 `flush_self`、标记最后一条、入队、清除 |
 | `rob_wb_decode.sv` | 20 | 每个写回口翻成事件 `rob_event_t`（写哪个字段、置哪个完成位） |
-| `rob_trap_ctrl.sv` | 90 | 队头单独退休时的冲刷、异常原因（12 个候选里取最先的）、`trap_val`、`pc` |
+| `rob_trap_ctrl.sv` | 93 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、异常原因、`trap_val`、`pc` |
 | `pkg/rob_pkg.sv` | 177 | 槽结构 `rob_entry_t`、写回结构、指令分类函数、完成组、事件应用函数 |
 
 紧凑核的几点：
@@ -103,10 +108,10 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 每个槽拿 21 个写回口的事件逐个比较 `rob_idx == 本槽编号`，命中则按口序（0 到 20）依次应用，后面的口覆盖前面的（对应模型 `for i < ISSUE_WIDTH`）：
 
-- 完成位：`pend_mask &= ~cplt_bit`；`rob_defer` 的写回（LSU 推测 load 的第一次写回）不改任何内容，完成位由第二次写回置；
+- 完成位：`pend_mask &= ~cplt_bit`（load 首次写回即置完成位）；
 - 访存口（load 口和 STA 口）：`diag_val` 写成地址；有缺页则 `diag_val` 改成 `result`（缺页时 `result` 里放的是 tval），并累计 `pf_load` / `pf_store`；STA 口缺页而槽里已有 `pf_store` 时撤销 `pf_load`（AMO）；
 - 分支（`op` 是 JUMP 或 BR）：写 `mispred`、`br_taken`、`diag_val`；
-- 其他标志只累积：`flush_pipe`（访存顺序违例，退休时冲刷更年轻的）、`illegal_inst`（含 F/D：写回时 mstatus.FS 为 Off 而这条指令需要 FP）、`fflags`。
+- 其他标志只累积：`illegal_inst`（含 F/D：写回时 mstatus.FS 为 Off 而这条指令需要 FP）、`fflags`；RAW 违例标志 `flush_self` 由独立输入 `vio_req[LSU_STA_COUNT]`（按 `rob_idx` 与 `rob_flag` 精确匹配）置位，退休到队头时触发 `bcast_flush` + `bcast_flush_self` 从本指令 PC 重取（不提交该 load）。
 
 `valid` 的次态按"退休清除 → 分支清除 → 入队置位 → 冲刷清除"，后者覆盖前者（`rob_entry` 里的写法）。
 

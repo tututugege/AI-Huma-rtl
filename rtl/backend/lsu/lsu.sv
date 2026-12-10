@@ -5,7 +5,7 @@ module lsu
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import dis_pkg::AMO_LR, dis_pkg::AMO_SC;
-  import exu_ctrl_pkg::xc_agu_req_t, dis_pkg::UOP_LOAD, dis_pkg::UOP_STA;
+  import exu_ctrl_pkg::xc_agu_req_t, exu_ctrl_pkg::xc_vio_req_t, dis_pkg::UOP_LOAD, dis_pkg::UOP_STA;
 (
   input  logic clk,
   input  logic rst_n,
@@ -75,6 +75,7 @@ module lsu
   output logic [LSU_LDU_COUNT-1:0] lsu2iss_l2spec_mask,
   output logic [LSU_LDU_COUNT-1:0] lsu2iss_cancel_valid,
   output logic [PRF_IDX_WIDTH-1:0] lsu2iss_cancel_preg [LSU_LDU_COUNT],
+  output logic [LSU_RQ_IDX_WIDTH:0] lsu2iss_rq_active,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_valid,
   output logic [XLEN_BITS-1:0] lsu2exe_wb_uop_diag_val [LSU_LOAD_WB_WIDTH],
   output logic [XLEN_BITS-1:0] lsu2exe_wb_uop_result [LSU_LOAD_WB_WIDTH],
@@ -84,9 +85,8 @@ module lsu
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_dest_en,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_load,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_store,
-  output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_rob_defer,    // memory speculation: ROB completion deferred
-  output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_flush_pipe,   // memory speculation: write-back of a violator
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_w,         // word load: flw data is NaN-boxed
+  output xc_vio_req_t lsu2exe_vio_req [LSU_STA_COUNT],
   output logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_valid,
   output logic [XLEN_BITS-1:0] lsu2exe_sta_wb_uop_diag_val [LSU_STA_COUNT],
   output logic [XLEN_BITS-1:0] lsu2exe_sta_wb_uop_result [LSU_STA_COUNT],
@@ -202,6 +202,7 @@ module lsu
   logic [XLEN_BITS-1:0] sta_vaddr_w [NST];
   logic [NLD-1:0] dcl_req_valid_w, dcl_req_replay_w;
   logic [NST-1:0] dcs_req_valid_w;
+  lp_vio_req_t    vio_req_w [NST];
 
   lp_core u_core (
     .clk(clk), .rst_n(rst_n),
@@ -224,6 +225,7 @@ module lsu
     .mmu_result(mmu2lsu_resp_result), .mmu_entry(mmu2lsu_resp_entry_idx),
     .o_stq_tail(lsu2dis_stq_tail), .o_stq_tail_flag(lsu2dis_stq_tail_flag), .o_stq_free(lsu2dis_stq_free),
     .o_ldq_free(lsu2dis_ldq_free), .o_ldq_alloc_valid(lsu2dis_ldq_alloc_valid), .o_ldq_alloc_idx(lsu2dis_ldq_alloc_idx),
+    .o_rq_active(lsu2iss_rq_active),
     .o_committed_store_pending(lsu2rob_committed_store_pending),
     .o_wk_valid(lsu2iss_wake_valid), .o_wk_preg(lsu2iss_wake_preg), .o_l2_spec_w(lsu2iss_l2spec_mask),
     .o_cn_valid(lsu2iss_cancel_valid),
@@ -233,8 +235,8 @@ module lsu
     .wb_rob_flag(lsu2exe_wb_uop_rob_flag),
     .wb_dest_en(lsu2exe_wb_uop_dest_en), .wb_pf_load(lsu2exe_wb_uop_page_fault_load),
     .wb_pf_store(lsu2exe_wb_uop_page_fault_store),
-    .wb_defer(lsu2exe_wb_uop_rob_defer), .wb_flushp(lsu2exe_wb_uop_flush_pipe),
     .wb_isw(lsu2exe_wb_uop_is_w),
+    .o_vio_req(vio_req_w),
     .sta_valid(lsu2exe_sta_wb_valid), .sta_vaddr(sta_vaddr_w),
     .sta_rob(lsu2exe_sta_wb_uop_rob_idx), .sta_rob_flag(lsu2exe_sta_wb_uop_rob_flag),
     .sta_pf(lsu2exe_sta_wb_uop_page_fault_store),
@@ -259,6 +261,11 @@ module lsu
     assign lsu2dcache_store_ports_valid[i] = dcs_req_valid_w[i];
     assign lsu2exe_sta_wb_uop_diag_val[i] = sta_vaddr_w[i];
     assign lsu2exe_sta_wb_uop_result[i] = sta_vaddr_w[i];
+    assign lsu2exe_vio_req[i] = '{
+      valid:    vio_req_w[i].valid,
+      rob_idx:  vio_req_w[i].rob_idx,
+      rob_flag: vio_req_w[i].rob_flag
+    };
   end
 
 endmodule

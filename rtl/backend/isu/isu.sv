@@ -19,13 +19,17 @@ module isu
   input  logic [LSU_LDU_COUNT-1:0]   lsu2iss_l2spec_mask,
   input  logic [LSU_LDU_COUNT-1:0]   lsu2iss_cancel_valid,
   input  logic [PRF_IDX_WIDTH-1:0]   lsu2iss_cancel_preg [LSU_LDU_COUNT],
+  input  logic [LSU_RQ_IDX_WIDTH:0]  lsu2iss_rq_active,
   // load write-back wake-ups, DIV write-back notice, broadcasts
   input  logic [LSU_LOAD_WB_WIDTH-1:0] prf_awake_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]     prf_awake_wake_preg [LSU_LOAD_WB_WIDTH],
   input  logic                         exe2iss_div_wb_in2,
   input  logic                         exe2iss_div_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]     exe2iss_div_wake_preg,
+  input  logic [3:0]                   exe2iss_inflight_loads,
   input  logic                         rob_bcast_flush,
+  input  logic                         rob_bcast_head_incomplete_valid,
+  input  logic [ROB_IDX_WIDTH-1:0]     rob_bcast_head_incomplete_rob_idx,
   input  logic                         dec_bcast_mispred,
   input  logic [ROB_IDX_WIDTH-1:0]     dec_bcast_redirect_rob_idx,
   input  logic                         dec_bcast_redirect_rob_flag,
@@ -74,6 +78,23 @@ module isu
   logic [$clog2(PRF_NUM)-1:0] slow_exu_preg [ALU_NUM];
   logic [FP_RAW_N-1:0]        fp_raw_valid;
   logic [PRF_IDX_WIDTH-1:0]   fp_raw_preg [FP_RAW_N];
+
+  // IQ_MEM ReplayQueue[LSU_RQ_SIZE] admission credit flow (1 slot reserved for head_incomplete_rob_idx)
+  logic [LSU_RQ_IDX_WIDTH:0] rq_demand;
+  logic [2:0]                mem_ld_budget;
+  logic                      mem_ld_head_bypass;
+  always_comb begin
+    logic [LSU_RQ_IDX_WIDTH:0] rem;
+    rem = '0;
+    rq_demand = lsu2iss_rq_active + (LSU_RQ_IDX_WIDTH+1)'(exe2iss_inflight_loads);
+    if (rq_demand >= (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE - 1)) begin
+      mem_ld_budget = 3'd0;
+    end else begin
+      rem = (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE - 1) - rq_demand;
+      mem_ld_budget = (rem >= (LSU_RQ_IDX_WIDTH+1)'(LSU_LDU_COUNT)) ? 3'(LSU_LDU_COUNT) : rem[2:0];
+    end
+    mem_ld_head_bypass = (rq_demand < (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE)) && rob_bcast_head_incomplete_valid;
+  end
 
   assign flush_br    = dec_bcast_mispred && !rob_bcast_flush;
   assign issue_block = rob_bcast_flush || dec_bcast_mispred;
@@ -439,6 +460,9 @@ module isu
       .fast_valid(fast_wake_valid), .fast_preg(fast_wake_preg),
       .gate_ok(g_gate_ok), .cls_free(g_cls_free),
       .fp_free1_cls(fp_free1_cls),
+      .ld_budget((q == IQ_MEM) ? mem_ld_budget : 3'(LSU_LDU_COUNT)),
+      .ld_head_bypass((q == IQ_MEM) ? mem_ld_head_bypass : 1'b0),
+      .ld_head_rob_idx(rob_bcast_head_incomplete_rob_idx),
       .issue_block(issue_block), .flush_all(rob_bcast_flush), .flush_br(flush_br),
       .flush_rob_idx(dec_bcast_redirect_rob_idx), .flush_rob_flag(dec_bcast_redirect_rob_flag),
       .cancel_valid(lsu2iss_cancel_valid), .cancel_preg(lsu2iss_cancel_preg),

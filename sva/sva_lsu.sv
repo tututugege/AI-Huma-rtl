@@ -30,8 +30,8 @@ module sva_lsu
     else $error("[SVA_LSU] o_stq_free=%0d exceeds SQ=%0d", o_stq_free, SQ);
 
   a_lsu_ldq_free_bounds: assert property (@(posedge clk) disable iff (!rst_n)
-    int'(o_ldq_free) <= LQ)
-    else $error("[SVA_LSU] o_ldq_free=%0d exceeds LQ=%0d", o_ldq_free, LQ);
+    int'(o_ldq_free) <= LM)
+    else $error("[SVA_LSU] o_ldq_free=%0d exceeds LM=%0d", o_ldq_free, LM);
 
   a_lsu_cmt_pending_match: assert property (@(posedge clk) disable iff (!rst_n)
     o_committed_store_pending == (ccount_q != '0))

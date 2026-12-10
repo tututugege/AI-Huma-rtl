@@ -25,6 +25,7 @@ module rob_trap_ctrl
   output logic              page_fault_store,
   output logic              illegal_inst,
   output logic              breakpoint,         // ebreak as a breakpoint exception (cause 3, mtval = pc)
+  output logic              flush_self,         // memory-order violator: refetch from own pc without committing
   output logic              rob2csr_commit,
   output logic [ROB_XLEN-1:0]   trap_val,
   output logic [ROB_XLEN-1:0]   pc                  // meaningful only while flush
@@ -33,7 +34,7 @@ module rob_trap_ctrl
   // priority order of the C++ if / else-if chain (index 0 wins)
   localparam int SEL_INT = 0, SEL_ECALL = 1, SEL_MRET = 2, SEL_SRET = 3, SEL_PF_STORE = 4, SEL_PF_LOAD = 5;
   localparam int SEL_PF_INST = 6, SEL_ILLEGAL = 7, SEL_CSR = 8, SEL_SFENCE = 9, SEL_FENCE_I = 10;
-  localparam int SEL_BP = 11, SEL_NUM = 12;
+  localparam int SEL_BP = 11, SEL_FLUSH_SELF = 12, SEL_NUM = 13;
 
   logic [SEL_NUM-1:0] cand, sel;
   /* verilator lint_off UNUSEDSIGNAL */
@@ -58,7 +59,8 @@ module rob_trap_ctrl
     cand[SEL_CSR]      = single_uop.itype == INST_CSR;
     cand[SEL_SFENCE]   = single_uop.itype == INST_SFENCE_VMA;
     cand[SEL_FENCE_I]  = single_uop.itype == INST_FENCE_I;
-    cand[SEL_BP]       = sel_bp_cond;
+    cand[SEL_BP]         = sel_bp_cond;
+    cand[SEL_FLUSH_SELF] = single_uop.flush_self;
   end
 
   ttg_first_set #(.N(SEL_NUM)) u_cause (.req(cand & {SEL_NUM{flush_act}}), .onehot(sel), .any(sel_any));
@@ -74,6 +76,7 @@ module rob_trap_ctrl
     page_fault_inst  = sel[SEL_PF_INST];
     illegal_inst     = sel[SEL_ILLEGAL];
     breakpoint       = sel[SEL_BP];
+    flush_self       = sel[SEL_FLUSH_SELF];
     rob2csr_commit   = sel[SEL_CSR];
     fence            = sel[SEL_SFENCE];
     fence_i          = sel[SEL_FENCE_I];

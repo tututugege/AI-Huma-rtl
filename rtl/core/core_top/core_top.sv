@@ -130,7 +130,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
 );
 
   // ---- PMU event bus, tier 1 (EXP-013): read by the testbench; the pmu counters are not on a CSR yet ----
-  logic rob_bcast_interrupt;
+  logic rob_bcast_interrupt, rob_bcast_flush_self;
   logic [COMMIT_WIDTH-1:0] dis2rob_dis_fire, pmu_slot_valid_vec;  // dispatch slots = DECODE_WIDTH = COMMIT_WIDTH
   logic pmu_dispatch_flush, pmu_branch_mispred;
   logic pmu_slot_valid [COMMIT_WIDTH];
@@ -170,7 +170,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
 
   pmu_ev_core #(.COMMIT_W(COMMIT_WIDTH)) u_pmu_ev (
     .commit_valid(rob_commit_valid), .commit_type(rob_commit_uop_type),
-    .interrupt(rob_bcast_interrupt), .flush(rob_bcast_flush), .exception(rob_bcast_exception),
+    .interrupt(rob_bcast_interrupt || rob_bcast_flush_self), .flush(rob_bcast_flush), .exception(rob_bcast_exception),
     .branch_mispred(pmu_branch_mispred), .dispatch_flush(pmu_dispatch_flush), .slot_valid(pmu_slot_valid_vec),
         .slot_fire(dis2rob_dis_fire),
     .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc));
@@ -267,6 +267,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .rob_bcast_fence_i(rob_bcast_fence_i),
     .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_interrupt(rob_bcast_interrupt),
+    .rob_bcast_flush_self(rob_bcast_flush_self),
     .dis2rob_dis_fire(dis2rob_dis_fire),
     .pmu_slot_valid(pmu_slot_valid), .pmu_branch_mispred, .pmu_dispatch_flush,
     .rob_bcast_mret(rob_bcast_mret),
@@ -300,7 +301,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .ftq2fe,
     .rob_bcast_fence,
     .rob_bcast_fence_i,
-    .rob_bcast_interrupt,
+    .rob_bcast_interrupt(rob_bcast_interrupt || rob_bcast_flush_self),
     .rob_commit_valid,
     .rob_commit_uop_type,
     .rob_commit_uop_br_taken,

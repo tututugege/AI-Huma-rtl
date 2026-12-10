@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-10 `rtl/lsu-split`（`ReplayQueue[24] + RawQueue[64]` 与 `flush_self` 联调连线）**：
+> - `back_top.sv` 新增连线 `lsu2iss_rq_active`、`exe2iss_inflight_loads`（`iss_rr_reg` 原始未门控 `rr_raw_valid[AGU]` load 数 + `exe2lsu_agu.valid` load 数）、`lsu2exe_vio_req[NST]`、`exu2rob_vio[NST]`、`rob_bcast_flush_self`；向 `u_ren` 传入 `rob_bcast_interrupt || rob_bcast_flush_self` 屏蔽 `flush_self` 拍架构映射更新；
+> - `back_top_glue.sv` 在 `rob_bcast_flush_self` 拍将重定向目标设为 `rob_bcast_pc`（自身 PC）并同步屏蔽 `back_out` 提交与 `rob2csr_fs_dirty`；`core_top.sv` 同步屏蔽 `flush_self` 拍的 PMU 提交计数与前端提交。
+
 > **2026-11-28 `rtl/iss-rr` 后端五墙合一时序切分**：
 > - 在 `u_isu` 与 `u_prf` 之间插入 `iss_rr_reg`（`u_iss_rr`）打通 **ISS → RR → EX/LSU** 两拍，斩断 `u_lsu/u_wake → u_isu → u_prf(27R) → u_exu` 跨模块环；
 > - `lsu2iss_wake` 扩宽至 14 路（`3*LSU_LDU_COUNT + 2`：L1 推测 4 + L3 直发 4 + L2b STLF/L2a fallback 4 + V2 WBP 2）；`u_isu` 向 `u_dis` 传 `iss_awake_cancel[ALU_NUM]`（ALU 孙代取消）；`u_exu` 改传提前 2 拍 `exe2iss_div_wb_in2`。
@@ -74,11 +78,11 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `back_top.sv` | 787 | 装配 14 个实例；FLUSH_REG 寄存器块；`lsu_byp_valid`；7 条无人读的输出接到具名悬空线（`nc_*`） |
-| `back_top_glue.sv` | 108 | 见 5.3、5.4、5.5 |
+| `back_top.sv` | 817 | 装配 14 个实例；FLUSH_REG 寄存器块；`exe2iss_inflight_loads`；`lsu_byp_valid`；7 条无人读的输出接到具名悬空线（`nc_*`） |
+| `back_top_glue.sv` | 113 | 见 5.3、5.4、5.5（含 `rob_bcast_flush_self` 自重取重定向与提交屏蔽） |
 | `back_br_redirect.sv` | 69 | 分支重定向锁存：`dec_bcast_*` 与 `br_redirect_*`（重定向 pc、分支 pc、`is_rvc`），给 `ftq_ibuf` 与胶水 |
-| `iss_rr_reg.sv` | 74 | ISS→RR 一拍流水寄存器：`valid_q`、旁路选择 `src1/2_byp_q`、L1 推测掩码 `spec_mask_q`，按 `lsu2iss_cancel_valid` 取消 |
-| `exu.sv` | 392 | `exu_ctrl` + FU 的装配（见 5.6） |
+| `iss_rr_reg.sv` | 76 | ISS→RR 一拍流水寄存器：`valid_q`（另直出 `rr_raw_valid` 供 `exe2iss_inflight_loads` 计数）、旁路选择 `src1/2_byp_q`、L1 推测掩码 `spec_mask_q`，按 `lsu2iss_cancel_valid` 取消 |
+| `exu.sv` | 381 | `exu_ctrl` + FU 的装配（见 5.6，透传 `lsu2exe_vio_req` / `exu2rob_vio`） |
 
 重要的接线（"从谁到谁"，以 `back_top.sv` 为准）：
 
