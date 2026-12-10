@@ -6,8 +6,13 @@
 module lp_l1b
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
+  import ttg_util_pkg::ttg_rob_younger;
 (
   input  logic                clk,
+  input  logic                flush,
+  input  logic                mispred,
+  input  logic [ROBW-1:0]     dec_rob_idx,
+  input  logic                dec_rob_flag,
   input  lp_l1in_t            l1 [NLD],
   input  logic                l_hit [NLD],
   input  logic                l_mmio [NLD],
@@ -17,8 +22,6 @@ module lp_l1b
   input  logic [1:0]          l_tlb [NLD],
   input  logic [NLD-1:0]      ld_retry_busy,
   input  logic [255:0]        stq_bloom_q,     // 256-bit registered bloom filter of STQ vaddr[10:3]
-  input  logic [LQ-1:0]       pipe8,
-  input  logic [NLD-1:0]      spec_ok,         // memory speculation: the load of slot k may pass unknown-address stores
   input  logic [NLD-1:0]      l1_spec_w,       // L1 speculative wakeup fired (from lp_wake)
   output logic [NLD-1:0]      l1_launch,
   output logic [NLD-1:0]      dcl_req_valid,
@@ -31,13 +34,16 @@ module lp_l1b
 
   always_comb begin
     for (int k = 0; k < NLD; k++) begin
-      ok8[k]           = l1[k].v && pipe8[l1[k].ldq];
+      logic kill_k;
+      kill_k           = flush || (mispred && ttg_rob_younger(l1[k].rob_idx, l1[k].rob_flag,
+                                                              dec_rob_idx, dec_rob_flag));
+      ok8[k]           = l1[k].v && !kill_k;
       bloom_hit[k]     = !l1[k].replay && stq_bloom_q[l1[k].vaddr[10:3]];
       dcblk[k]         = l_hit[k] && !l_mmio[k] && ld_retry_busy[k];
       l1_launch[k]     = l1[k].v && l_hit[k] && !l_mmio[k] && !ld_retry_busy[k] && !bloom_hit[k];
       dcl_req_valid[k] = ok8[k] && l1_launch[k];
       dcl_req_addr[k]  = l_paddr[k];
-      dcl_req_id_o[k]  = 31'({l1[k].epoch + EPW'(1), l1[k].ldq});
+      dcl_req_id_o[k]  = 31'({l1[k].epoch + EPW'(1), LMW'(l1[k].ldq)});
     end
   end
 
@@ -59,7 +65,7 @@ module lp_l1b
       pl12_d[k].func3     = l1[k].func3;
       pl12_d[k].snap_idx  = l1[k].snap_idx;
       pl12_d[k].snap_flag = l1[k].snap_flag;
-      pl12_d[k].spec_ok   = spec_ok[k];
+      pl12_d[k].lrsc      = l1[k].lrsc;
       pl12_d[k].ss_v      = l1[k].ss_v;
       pl12_d[k].ssid      = l1[k].ssid;
       pl12_d[k].replay    = l1[k].replay;

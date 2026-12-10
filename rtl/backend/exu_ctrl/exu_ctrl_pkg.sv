@@ -312,10 +312,15 @@ package exu_ctrl_pkg;
     logic                     dest_en;
     logic                     page_fault_load;
     logic                     page_fault_store;
-    logic                     rob_defer;       // the ROB completion of the load is deferred
-    logic                     flush_pipe;      // final write-back of a violating load
     logic                     is_w;            // word load (flw data is NaN-boxed)
   } xc_lsu_wb_t;
+
+  // One RAW violation notification from LSU RawQueue to ROB (1-cycle registered in exu_ctrl_wb_rob)
+  typedef struct packed {
+    logic                     valid;
+    logic [ROB_IDX_WIDTH-1:0] rob_idx;
+    logic                     rob_flag;
+  } xc_vio_req_t;
 
   // One register write-back lane sent from EXU to PRF (WB_LANES total).
   typedef struct packed {
@@ -338,8 +343,6 @@ package exu_ctrl_pkg;
     logic                     br_taken;
     logic                     page_fault_load;
     logic                     page_fault_store;
-    logic                     rob_defer;
-    logic                     flush_pipe;
     logic [FFLAGS_W-1:0]      fflags;
     logic                     illegal;
   } xc_rob_wb_t;

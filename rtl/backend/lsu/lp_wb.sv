@@ -26,8 +26,7 @@ module lp_wb
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                rsv_valid,
   input  logic [31:0]         rsv_addr,
-  output logic [LQ-1:0]       wb_go,               // LDQ entries written back this cycle (freed)
-  output logic [LQ-1:0]       wb_go_d,             // ... of them, those of the direct / L3 write-back (not a WBP pick)
+  output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,
   output logic [NWBP-1:0]     wp_acc,              // accepted WBP picks (to lp_wake for direct one-hot wake-up)
@@ -42,8 +41,6 @@ module lp_wb
   output logic [NLD-1:0]      wb_dest_en,
   output logic [NLD-1:0]      wb_pf_load,
   output logic [NLD-1:0]      wb_pf_store,
-  output logic [NLD-1:0]      wb_defer,            // memory speculation: ROB completion deferred
-  output logic [NLD-1:0]      wb_flushp,           // memory speculation: final write-back of a violator
   output logic [NLD-1:0]      wb_isw,              // the load is a word load (lw / lwu / flw): flw data is NaN-boxed
   // STA write-back ports
   output logic [NST-1:0]      sta_valid,
@@ -204,13 +201,8 @@ module lp_wb
       wb_dest_en[p] = 1'b0;
       wb_pf_load[p] = 1'b0;
       wb_pf_store[p] = 1'b0;
-      wb_defer[p] = 1'b0;
-      wb_flushp[p] = 1'b0;
       wb_isw[p] = 1'b0;
       if (ld_v[p]) begin
-        wb_defer[p] = !ldq_q[ld_i[p]].second && ldq_q[ld_i[p]].spec && !ldq_q[ld_i[p]].pf &&
-                      !ldq_q[ld_i[p]].mmio && !ldq_q[ld_i[p]].lrsc;
-        wb_flushp[p] = ldq_q[ld_i[p]].second && ldq_q[ld_i[p]].vio;
         wb_diag[p] = ldq_q[ld_i[p]].vaddr;
         wb_isw[p] = (ldq_q[ld_i[p]].func3[1:0] == 2'd2);
         wb_result[p] = ldq_q[ld_i[p]].pf ? ldq_q[ld_i[p]].vaddr : ld_res[p];
@@ -236,9 +228,8 @@ module lp_wb
 
   // ---- bookkeeping: direct one-hot wb_go (zero wp_ix -> decoder loop) and STQ completions ----
   always_comb begin
-    wb_go_d = '0;
-    for (int p = 0; p < NLD; p++) if (wbd_v[p]) wb_go_d[wbd_idx[p]] = 1'b1;
-    wb_go = wb_go_d;
+    wb_go = '0;
+    for (int p = 0; p < NLD; p++) if (wbd_v[p]) wb_go[wbd_idx[p]] = 1'b1;
     for (int m = 0; m < NWBP; m++) if (wp_acc_w[m]) wb_go = wb_go | wp_oh_w[m];
     wb_go_s = '0;
     sc_go = '0;

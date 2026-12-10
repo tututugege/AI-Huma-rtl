@@ -21,6 +21,7 @@ module lp_l2
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                head_flag_q,
   input  logic [SQ-1:0]       alive_w,
+  input  logic [NLD-1:0]      can_spec,        // !lrsc && sidecar RawQueue slot available (from lp_rawq)
   output lp_pl2b_t            pl2b_q [NLD],
   output logic [NLD-1:0]      cam_en,
   output logic [NLD-1:0]      cam_unk,
@@ -100,7 +101,7 @@ module lp_l2
       .paddr_p1(pl12[p].paddr_p1), .paddr_m1(pl12[p].paddr_m1),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
       .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w), .sq(sq),
-      .spec_ok(pl12[p].spec_ok), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
+      .spec_ok(can_spec[p]), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
       .cand_v(cv), .cand(ci), .unk(cu), .mdp_blk(cmb), .lo_tag(clt)
     );
     assign cam_en[p]      = en;

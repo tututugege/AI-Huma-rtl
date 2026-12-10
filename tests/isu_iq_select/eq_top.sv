@@ -19,7 +19,11 @@ module eq_top import ttg_cfg_pkg::*; import isu_pkg::*; #(parameter int NVEC = 2
     logic [SIZE-1:0] ready, older [SIZE], port_ok [NP];
     logic [SIZE-1:0] oh_a [NP], oh_b [NP];
     logic [NP-1:0]   v_a, v_b;
-    isu_iq_select     #(.SIZE(SIZE), .NP(NP), .QID(q), .AGE_EN(AGE)) u_new (.ready, .older, .port_ok, .sel_onehot(oh_a), .sel_valid(v_a));
+    isu_iq_select     #(.SIZE(SIZE), .NP(NP), .QID(q), .AGE_EN(AGE)) u_new (
+      .ready, .older, .port_ok,
+      .ld_budget(3'(LSU_LDU_COUNT)), .ld_head_bypass(1'b0), .ld_head_hit('0),
+      .sel_onehot(oh_a), .sel_valid(v_a)
+    );
     isu_iq_select_ref #(.SIZE(SIZE), .NP(NP), .QID(q), .AGE_EN(AGE)) u_ref (.ready, .older, .port_ok, .sel_onehot(oh_b), .sel_valid(v_b));
     always @(posedge clk) begin
       longint unsigned dm;
