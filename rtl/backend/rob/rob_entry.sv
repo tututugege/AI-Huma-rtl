@@ -16,6 +16,7 @@ module rob_entry
   input  logic       branch_clr,       // Rob::comb_branch kills this slot (younger than the redirect point)
   input  logic       mark_last,        // Rob::comb_branch: this is the redirecting branch, set ftq_is_last
   input  rob_event_t wb_ev [ROB_WB_WIDTH],
+  input  rob_vio_t   vio_req [LSU_STA_COUNT],
   output logic       entry_valid,
   output rob_entry_t entry_uop
 );
@@ -29,6 +30,11 @@ module rob_entry
     // write-backs are applied in ascending port order, like the for (i < ROB_WB_WIDTH) loop; no valid check on purpose
     for (int p = 0; p < ROB_WB_WIDTH; p++) begin
       if (wb_ev[p].valid && wb_ev[p].rob_idx == ROB_IDX_WIDTH'(ENTRY_IDX)) uop_d = rob_apply_event(uop_d, wb_ev[p]);
+    end
+    for (int v = 0; v < LSU_STA_COUNT; v++) begin
+      if (vio_req[v].valid && valid_q && vio_req[v].rob_idx == ROB_IDX_WIDTH'(ENTRY_IDX) &&
+          vio_req[v].rob_flag == uop_q.rob_flag)
+        uop_d.flush_self = 1'b1;
     end
     if (mark_last) uop_d.ftq_is_last = 1'b1;
     if (fire_we) uop_d = fire_uop;

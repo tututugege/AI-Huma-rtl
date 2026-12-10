@@ -9,6 +9,10 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 # isu 设计文档
 
+> **2026-12-10 `rtl/lsu-split`（`IQ_MEM` `ReplayQueue[24]` 信用准入流控）**：
+> - 新增输入 `lsu2iss_rq_active[LSU_RQ_IDX_WIDTH:0]`、`exe2iss_inflight_loads[3:0]`、`rob_bcast_head_incomplete_valid`、`rob_bcast_head_incomplete_rob_idx[ROB_IDX_WIDTH-1:0]`；
+> - `IQ_MEM` 按 `demand = rq_active + inflight_loads` 限流普通 load 发射数 `ld_budget = (demand >= LSU_RQ_SIZE - 1) ? 0 : min(NLD, LSU_RQ_SIZE - 1 - demand)`；预留 1 项紧急名额给 `head_incomplete_rob_idx`（`ld_head_bypass = (demand < LSU_RQ_SIZE) && head_incomplete_valid`）防止 `RC_HOLD` 死锁；STA 永不受限流。SMIC 12nm Tier 1 vs `w12`：面积 `187.94k → 188.39k µm²`（`+0.24%`），WNS `−0.60 → −0.61 ns`。
+
 > **2026-12-03 `EXP-082 Wave 3`（并行 `select`/`cancel` + 轻量 9b `u_read_fw`）**：
 > - `isu_iq_store.sv` 将 `slot_ready[i]` 改为纯 FF（`valid_q && !rr_active && !wait1_q && !wait2_raw && !wait3_raw`），不再在 `u_select` 前串联 `cancel`；改为与 `u_select` 并行导出 `slot_cn[i]`；
 > - `isu_iq.sv` 在 `u_select` 后由 `port_cn = |(sel_onehot[p] & slot_cn)` 门控 `cand_valid[p] = sel_valid[p] && !issue_block && !port_cn`（对齐模型 `IssueQueue::comb_issue()`）；并新增预译码 1-bit `slot_fw_ok_q` 与轻量 `32:1 × 9b` 专用 `u_read_fw`（`grant_fw_ok` / `grant_fw_preg`），将快速唤醒从 138-bit `u_read` 主载荷多路器彻底解耦（`isu_wake_src.sv` / `isu.sv` 同步接入）。
@@ -65,10 +69,10 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
 | 入 | `dis2iss_req_valid / _uop_* [IQ_NUM][8]` | 分派的 uop，按队列、按 lane；`src{1,2,3}_busy` 是入队时"还在等这个源" |
-| 入 | `lsu2iss_wake_valid/preg [3*LDU + 2]`、`lsu2iss_cancel_valid/preg [LDU]` | LSU 的 load 唤醒（`[0..LDU-1]` L1 推测、`[LDU..2*LDU-1]` L3 直发、`[2*LDU..3*LDU-1]` L2b STLF/L2a fallback、`[3*LDU..3*LDU+1]` WBP `64→2` one-hot，`LSU_W_N = 14`）和 L1 推测唤醒取消 |
+| 入 | `lsu2iss_wake_valid/preg [3*LDU + 2]`、`lsu2iss_cancel_valid/preg [LDU]`、`lsu2iss_rq_active [LSU_RQ_IDX_WIDTH:0]` | LSU 的 14 路 load 唤醒、L1 推测唤醒取消与物理 `ReplayQueue[24]` 当前占用数 |
 | 入 | `prf_awake_wake_valid/preg` | PRF 写回口的 load 唤醒 |
-| 入 | `exe2iss_div_wb_in2` | 1-bit，EXU 口 1 的 DIV 提前 2 拍写回通告，本拍屏蔽口 1 ALU 发射 |
-| 入 | `rob_bcast_flush`、`dec_bcast_{mispred, redirect_rob_idx/flag}` | 全局 flush、误预测及重定指向标 |
+| 入 | `exe2iss_div_wb_in2`、`exe2iss_inflight_loads [3:0]` | EXU 口 1 DIV 提前 2 拍写回通告与 RR+EX 在途 load 总数（用于 `IQ_MEM` load 信用流控） |
+| 入 | `rob_bcast_flush`、`rob_bcast_head_incomplete_valid / _rob_idx`、`dec_bcast_{mispred, redirect_rob_idx/flag}` | 全局 flush、ROB 最老未完成项（用于 `IQ_MEM` 紧急放行）、误预测及重定指向标 |
 | 出 | `iss2dis_ready_num [IQ_NUM]` | 每个队列还能收几个：`min(空闲槽数, 入队 lane 数)`，寄存态 `ready_num_q` |
 | 出 | `iss2prf_valid / uop / src{1,2}_byp / spec_mask [ISSUE_WIDTH]` | 18 个发射口的发射结果与 L1 推测掩码（进 `iss_rr_reg`） |
 | 出 | `iss_awake_wake_valid/preg [WAKE_NUM]`、`iss_awake_cancel_valid/preg [ALU_NUM]` | 唤醒广播与 6 路 1 周期 ALU 孙代取消 |
@@ -90,10 +94,10 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `isu_pkg.sv` | 281 | 队列、口（`IQ_AGU_PORT_BASE` 等）、`port_cap`（读 `dis_pkg::issue_port_cap`）；uop 结构；完成类与偏移；`cls_blockable`（含 DIV/FDIV 可阻塞类）与 `cls_wb_blockable`（单 `wb_gate` 测验用） |
-| `isu.sv` | 416 | 顶层：端口适配、`div_busy_q` / `fdiv_cnt_q` 跟踪及误预测杀死、门控 `cls_free` 传入 `isu_iq` |
-| `isu_iq.sv` | 505 | 一个发射队列（含入队寄存的完成类位 `slot_cls_q`、Port 0/2 `src1_is_pc` / STD1 `PORT_NO_AMO` / FP0..1 `PORT_NO_F2I` 过滤、`port_ok`） |
-| `isu_iq_store.sv` | 631 | 按 IQ 类型参数化裁剪的槽存储与次态 |
-| `isu_iq_select.sv` | 140 | 每口的选择（MEM 5 口直接由 load/STA 候选归约与共享优先复用） |
+| `isu.sv` | 489 | 顶层：端口适配、`IQ_MEM` `ReplayQueue[24]` 信用流控计算（`mem_ld_budget` / `mem_ld_head_bypass`）、`div_busy_q` / `fdiv_cnt_q` 跟踪及误预测杀死、门控 `cls_free` 传入 `isu_iq` |
+| `isu_iq.sv` | 595 | 一个发射队列（含入队寄存的完成类位 `slot_cls_q`、Port 0/2 `src1_is_pc` / STD1 `PORT_NO_AMO` / FP0..1 `PORT_NO_F2I` 过滤、`port_ok`、`IQ_MEM` `ld_head_hit`） |
+| `isu_iq_store.sv` | 696 | 按 IQ 类型参数化裁剪的槽存储与次态 |
+| `isu_iq_select.sv` | 167 | 每口的选择（MEM 5 口直接由 load/STA 候选归约 + `ld_budget` / `ld_head_bypass` 门控与共享优先复用） |
 | `isu_alloc_chain.sv` | 45 | 入队分配 |
 | `isu_age_matrix.sv` | 35 | 内存队列年龄矩阵 |
 | `isu_wake_src.sv`、`isu_wake_mul.sv`、`isu_wake_iter.sv`、`isu_wake_compact.sv`、`isu_wake_bus.sv` | 220、98、91、36、30 | 唤醒网络 |

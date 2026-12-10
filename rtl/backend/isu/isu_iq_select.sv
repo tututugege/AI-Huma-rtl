@@ -20,6 +20,11 @@ module isu_iq_select
   input  logic [SIZE-1:0] older [SIZE],         // age matrix: older[i][j] = slot j is older than slot i
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [SIZE-1:0] port_ok [NP],         // slots port p may take this cycle (cap_match & completion cycle free)
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only by IQ_MEM
+  input  logic [2:0]      ld_budget,            // max normal loads IQ_MEM may issue this cycle (0..LSU_LDU_COUNT)
+  input  logic            ld_head_bypass,       // allow 1 emergency load matching head_incomplete_rob_idx
+  input  logic [SIZE-1:0] ld_head_hit,          // slot_uop[i].rob_idx == head_incomplete_rob_idx
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [SIZE-1:0] sel_onehot [NP],      // slot chosen by each port (all zero when none)
   output logic [NP-1:0]   sel_valid             // port found a slot
 );
@@ -82,17 +87,35 @@ module isu_iq_select
       end
     end
 
+    // Apply ReplayQueue[LSU_RQ_SIZE] load credit budget (with 1-slot head_incomplete emergency bypass)
+    logic [SIZE-1:0] ld_bp_oh;
+    logic            ld_bp_v;
+    ttg_first_set #(.N(SIZE)) u_ld_bp (.req(ld_cand & ld_head_hit), .onehot(ld_bp_oh), .any(ld_bp_v));
+
+    logic [SIZE-1:0] ld_oh_eff [NLD];
+    logic [NLD-1:0]  ld_v_eff;
+    for (genvar p = 0; p < NLD; p++) begin : g_ld_eff
+      if (p == 0) begin : g_p0
+        assign ld_v_eff[0]  = (ld_budget != 3'd0) ? ld_v[0] : (ld_head_bypass && ld_bp_v);
+        assign ld_oh_eff[0] = (ld_budget != 3'd0) ? (ld_v[0] ? ld_oh[0] : '0)
+                                                  : (ld_head_bypass ? ld_bp_oh : '0);
+      end else begin : g_pn
+        assign ld_v_eff[p]  = ld_v[p] && (3'(p) < ld_budget);
+        assign ld_oh_eff[p] = ld_v_eff[p] ? ld_oh[p] : '0;
+      end
+    end
+
     // Map onto NP physical AGUs: 0..NL-1 dedicated LD, NL..NLD-1 shared LD>STA (top-down sta[4,3,2]), NLD..NP-1
     // dedicated STA
     for (genvar p = 0; p < NL; p++) begin : g_map_ld
-      assign sel_onehot[p] = ld_oh[p];
-      assign sel_valid[p]  = ld_v[p];
+      assign sel_onehot[p] = ld_oh_eff[p];
+      assign sel_valid[p]  = ld_v_eff[p];
     end
     for (genvar i = 0; i < NM; i++) begin : g_map_sh
       localparam int P  = NL + i;
       localparam int SK = NS + (NM - 1 - i);
-      assign sel_onehot[P] = ld_v[P] ? ld_oh[P] : sta_oh[SK];
-      assign sel_valid[P]  = ld_v[P] || sta_v[SK];
+      assign sel_onehot[P] = ld_v_eff[P] ? ld_oh_eff[P] : sta_oh[SK];
+      assign sel_valid[P]  = ld_v_eff[P] || sta_v[SK];
     end
     for (genvar k = 0; k < NS; k++) begin : g_map_sta
       assign sel_onehot[NLD + k] = sta_oh[k];

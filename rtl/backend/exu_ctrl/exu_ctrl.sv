@@ -46,8 +46,6 @@ module exu_ctrl
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_rob_flag,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_dest_en,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_load,
-  input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_rob_defer,
-  input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_flush_pipe,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_w,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_store,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_valid,
@@ -57,12 +55,14 @@ module exu_ctrl
   input  logic [ROB_IDX_WIDTH-1:0] lsu2exe_sta_wb_uop_rob_idx [LSU_STA_COUNT],
   input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_uop_rob_flag,
   input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_uop_page_fault_store,
+  input  xc_vio_req_t lsu2exe_vio_req [LSU_STA_COUNT],
   output logic exe2csr_we,
   output logic [CSR_IDX_WIDTH-1:0] exe2csr_idx,
   output logic [XLEN_BITS-1:0] exe2csr_wdata,
   output logic [1:0] exe2csr_wcmd,
   output xc_prf_wb_t exe2prf [WB_LANES],
   output xc_rob_wb_t exu2rob [ROB_WB_WIDTH],
+  output xc_vio_req_t exu2rob_vio [LSU_STA_COUNT],
   output xc_agu_req_t exe2lsu_agu [LSU_AGU_COUNT],
   output logic [LSU_SDU_COUNT-1:0] exe2lsu_sdu_req_valid,
   output logic [XLEN_BITS-1:0] exe2lsu_sdu_req_uop_result [LSU_SDU_COUNT],
@@ -147,8 +147,6 @@ module exu_ctrl
       dest_en:          lsu2exe_wb_uop_dest_en[i],
       page_fault_load:  lsu2exe_wb_uop_page_fault_load[i],
       page_fault_store: lsu2exe_wb_uop_page_fault_store[i],
-      rob_defer:        lsu2exe_wb_uop_rob_defer[i],
-      flush_pipe:       lsu2exe_wb_uop_flush_pipe[i],
       is_w:             lsu2exe_wb_uop_is_w[i]
     };
   end
@@ -163,8 +161,6 @@ module exu_ctrl
       dest_en:          1'b0,
       page_fault_load:  1'b0,
       page_fault_store: lsu2exe_sta_wb_uop_page_fault_store[i],
-      rob_defer:        1'b0,
-      flush_pipe:       1'b0,
       is_w:             1'b0
     };
   end
@@ -207,7 +203,7 @@ module exu_ctrl
     .clk, .rst_n,
     .flush(rob_bcast_flush), .mispred(dec_bcast_mispred),
     .kill_rob_idx(dec_bcast_redirect_rob_idx), .kill_rob_flag(dec_bcast_redirect_rob_flag),
-    .win_valid, .win, .ld_wb, .sta_wb, .wb(exu2rob)
+    .win_valid, .win, .ld_wb, .sta_wb, .vio_in(lsu2exe_vio_req), .wb(exu2rob), .vio_out(exu2rob_vio)
   );
   exu_ctrl_br_arb u_br (
     .fu_done, .mispred(exu2id_mispred), .redirect_pc(exu2id_redirect_pc),

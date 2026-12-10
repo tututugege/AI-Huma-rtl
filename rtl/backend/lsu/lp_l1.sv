@@ -12,6 +12,7 @@ module lp_l1
   // new arrivals
   input  lp_agu_ld_t          ag [NLD],
   input  logic [NLD-1:0]      ag_acc,
+  input  logic [LQW-1:0]      ag_rq [NLD],
   input  logic [EPW-1:0]      ag_epoch [NLD],
   input  logic [NLD-1:0]      ag_ss_v,
   input  logic [SSIDW-1:0]    ag_ssid [NLD],
@@ -194,14 +195,13 @@ module lp_l1
           mmu_l_req_port[k] = 3'(i);   // a new load sits in the slot and holds the port of its AGU
           l1[k].v = 1'b1;
           l1[k].need_tlb = 1'b1;
-          l1[k].ldq = ag[i].ldq;
+          l1[k].ldq = ag_rq[i];
           l1[k].vaddr = ag[i].vaddr;
           l1[k].func3 = ag[i].func3;
           l1[k].snap_idx = ag[i].snap_idx;
           l1[k].snap_flag = ag[i].snap_flag;
           l1[k].lrsc = ag[i].lr;
           l1[k].epoch = ag_epoch[i];
-          l1[k].second = 1'b0;
           l1[k].ss_v = ag_ss_v[i];
           l1[k].ssid = ag_ssid[i];
           l1[k].dest = ag[i].dest;
@@ -227,7 +227,6 @@ module lp_l1
           l1[k].mmio_reg = rp_f[r].mmio;
           l1[k].lrsc = rp_f[r].lrsc;
           l1[k].epoch = rp_f[r].epoch;
-          l1[k].second = rp_f[r].second;
           l1[k].ss_v = rp_f[r].ss_v;
           l1[k].ssid = rp_f[r].ssid;
           l1[k].dest = rp_f[r].dest_preg;
@@ -334,7 +333,7 @@ module lp_l1
 
       if (q < NLD && ag[q].occ) begin
         lsu_mmu_va[q]  = ag[q].vaddr;
-        lsu_mmu_idx[q] = 6'(ag[q].ldq);
+        lsu_mmu_idx[q] = 6'(ag_rq[q]);
         lsu_mmu_st[q]  = 1'b0;
       end else begin
         logic sa_occ_cur;

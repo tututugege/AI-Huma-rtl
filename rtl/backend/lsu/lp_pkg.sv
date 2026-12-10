@@ -17,21 +17,25 @@ package lp_pkg;
   localparam int NRET = 4;                  // STQ head entries freed per cycle
   localparam int NDIS = MAX_LDQ_DISPATCH_WIDTH;
   localparam int NCM  = COMMIT_WIDTH;
-  localparam int LQ   = LDQ_SIZE;
+  localparam int LQ   = LSU_RQ_SIZE;        // ReplayQueue size (24): L1 AGU -> first WB
+  localparam int LM   = LDQ_SIZE;           // Dispatch-to-AGU metadata array size (64)
+  localparam int RAWQ = LSU_RAWQ_SIZE;      // Sidecar RAW violation check queue size (64)
   localparam int SQ   = STQ_SIZE;
-  localparam int LQW  = LDQ_IDX_WIDTH;
+  localparam int LQW  = LSU_RQ_IDX_WIDTH;   // 5 bits (0..23)
+  localparam int LMW  = LDQ_IDX_WIDTH;      // 6 bits (0..63, dispatch ldq_idx / dcl_req_id low bits)
+  localparam int RAWQW = LSU_RAWQ_IDX_WIDTH; // 6 bits (0..63)
   localparam int SQW  = STQ_IDX_WIDTH;
-  localparam int CNTW = SQW + 1;            // STQ counters
+  localparam int RQCW = LQW + 1;            // ReplayQueue active counter (0..24)
+  localparam int CNTW = SQW + 1;            // STQ / ldmeta counters (0..64)
   localparam int EPW  = 4;                  // per-LDQ-entry request epoch
   localparam int RWW  = LSU_REPLAY_WAIT_CYCLES_WIDTH;   // replay countdown (memcpu_pkg::replay_wait)
   localparam int ROBW = ROB_IDX_WIDTH;
   localparam int PRFW = PRF_IDX_WIDTH;
   localparam int LINEW = 32 - DCACHE_OFFSET_BITS;
 
-  // LDQ entry state
+  // ReplayQueue entry state (allocated at L1 AGU, freed on first write-back)
   typedef enum logic [3:0] {
     LS_EMPTY = 4'd0,
-    LS_ALLOC,     // allocated at dispatch, waiting for the AGU request
     LS_PIPE,      // inside L1 / L2 (or in a replay register)
     LS_DCW,       // DCache request sent, waiting for the response
     LS_RPW,       // parked: cause in rcause, wake condition in rwait / blk
@@ -39,8 +43,7 @@ package lp_pkg;
     LS_WBP,       // result ready, waiting for a load write-back port
     LS_MMW,       // MMIO load waiting to be the oldest instruction
     LS_MMR,       // MMIO load on the bus
-    LS_WB3,       // decided at L2, in the L3 register, written back next cycle
-    LS_SPD        // memory speculation: written back (consumers woken), ROB completion pending
+    LS_WB3        // decided at L2, in the L3 register, written back next cycle
   } lp_ld_st_t;
 
   typedef enum logic [2:0] {
@@ -92,7 +95,7 @@ package lp_pkg;
     logic [2:0]      func3;
     logic [SQW-1:0]  snap_idx;     // carried for L2a STQ CAM
     logic            snap_flag;
-    logic            spec_ok;
+    logic            lrsc;         // LR (disables memory speculation in L2a CAM)
     logic            ss_v;         // Store Set valid & confident (blocks matching unknown-address stores)
     logic [SSIDW-1:0] ssid;
     logic            replay;
@@ -128,8 +131,7 @@ package lp_pkg;
     logic [31:0]     paddr_reg;
     logic            mmio_reg;
     logic            lrsc;         // LR (new load: from the AGU, replay: from the entry)
-    logic [EPW-1:0]  epoch;        // pre-launch LDQ epoch (avoids 64:1 mux on epoch_nx)
-    logic            second;       // memory speculation second pass (replay: from rp_f_q)
+    logic [EPW-1:0]  epoch;        // pre-launch RQ epoch (avoids 24:1 mux on epoch_nx)
     logic            ss_v;         // Store Set valid & confident
     logic [SSIDW-1:0] ssid;
     logic [PRFW-1:0] dest;
@@ -139,8 +141,7 @@ package lp_pkg;
     logic [7:0]      pc8;
   } lp_l1in_t;
 
-  // pre-registered immutable LDQ payload stored in each replay register (removes 64:1 LDQ mux from L1/CAM critical
-  // path)
+  // pre-registered immutable RQ payload stored in each replay register
   typedef struct packed {
     logic [XLEN_BITS-1:0] vaddr;
     logic [2:0]      func3;
@@ -151,7 +152,6 @@ package lp_pkg;
     logic            mmio;
     logic            lrsc;
     logic [EPW-1:0]  epoch;
-    logic            second;
     logic            ss_v;
     logic [SSIDW-1:0] ssid;
     logic [PRFW-1:0] dest_preg;
@@ -168,11 +168,11 @@ package lp_pkg;
     logic            mmio;
   } lp_tl_t;
 
-  typedef struct packed {   // load AGU arrival (port i)
+  typedef struct packed {   // load AGU arrival (port i); ldq indexes lp_ldmeta[64]
     logic            v;
     // the AGU holds a uop (killed by a flush / mispredict or not): the replay allocation looks at this
     logic            occ;
-    logic [LQW-1:0]  ldq;
+    logic [LMW-1:0]  ldq;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic [XLEN_BITS-1:0] vaddr;
@@ -203,10 +203,10 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] data;
   } lp_std_t;
 
-  // dispatch allocation (one slot)
+  // dispatch allocation (one slot); ldq indexes lp_ldmeta[64]
   typedef struct packed {
     logic            v;
-    logic [LQW-1:0]  ldq;
+    logic [LMW-1:0]  ldq;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic [MDPW-1:0] mdp;          // Store Set index of the load PC
@@ -214,6 +214,39 @@ package lp_pkg;
     logic            ss_v;         // Store Set active (v && conf >= 8) read at dispatch
     logic [SSIDW-1:0] ssid;
   } lp_dis_ld_t;
+
+  // Dispatch-to-AGU load metadata entry (lp_ldmeta[64]: allocated at dispatch, freed at L1 AGU)
+  typedef struct packed {
+    logic            v;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic [31:0]     pc;
+    logic [MDPW-1:0] mdp;
+    logic            ss_v;
+    logic [SSIDW-1:0] ssid;
+  } lp_ldmeta_t;
+
+  // Sidecar RAW violation check entry (lp_rawq[64]: allocated at L2a on speculative load)
+  typedef struct packed {
+    logic            v;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic [31:0]     paddr;
+    logic [2:0]      func3;
+    logic [SQW-1:0]  snap_idx;
+    logic            snap_flag;
+    logic [SQW:0]    spec_lo_tag;
+    logic [MDPW-1:0] mdp;
+    logic            vio;
+    logic [MDPW-1:0] vio_smdp;
+  } lp_rawq_t;
+
+  // RAW violation flush_self request per STA port (to exu_ctrl -> ROB)
+  typedef struct packed {
+    logic            valid;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+  } lp_vio_req_t;
 
   typedef struct packed {
     logic            v;
@@ -294,7 +327,7 @@ package lp_pkg;
     logic [1:0]      f3;
   } wbi_t;
 
-  // LDQ entry registers visible to the glue (write-back, MMIO, wake)
+  // ReplayQueue[24] entry registers visible to the glue (write-back, MMIO, wake, L2a)
   typedef struct packed {
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
@@ -312,15 +345,12 @@ package lp_pkg;
     logic [RWW-1:0]  rwait;
     logic [1:0]      rtype;
     logic [EPW-1:0]  epoch;
-    logic            spec;         // passed an older store whose address was unknown at L2a
-    logic            vio;          // an overlapping older store PA arrived later
-    logic            second;       // second pass: completion write-back / re-execution after a violation
     logic            ss_v;         // Store Set valid & confident read at dispatch
     logic [SSIDW-1:0] ssid;
     logic            mdp_blk;      // blocked on an unknown-address store by Store Set (awaiting confirm feedback)
-    logic [SQW:0]    spec_lo_tag;  // STQ tag lower bound for post-DTLB violation check (excludes cand & older)
+    logic            rawq_v;       // owns a sidecar RawQueue entry from an earlier L2a pass
+    logic [RAWQW-1:0] rawq_idx;    // sidecar RawQueue index
     logic [MDPW-1:0] mdp;          // Store Set index of the load PC
-    logic [MDPW-1:0] vio_smdp;     // Store Set index of the violating store PC
     logic [31:0]     pc;
     // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
     logic            no_l1_spec;

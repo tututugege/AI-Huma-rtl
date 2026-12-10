@@ -47,6 +47,9 @@ module isu_iq
   // per port and completion class: the completion cycle is free (EXP-046)
   input  logic [WB_NCLS-1:0]       cls_free [NP],
   input  logic [6:0]               fp_free1_cls,    // registered per-class (4..10) busy_q[lat-1] < 2 from isu_fp_gate
+  input  logic [2:0]               ld_budget,       // IQ_MEM ReplayQueue load credit budget (0..LSU_LDU_COUNT)
+  input  logic                     ld_head_bypass,  // IQ_MEM emergency bypass for head_incomplete_rob_idx
+  input  logic [ROB_IDX_WIDTH-1:0] ld_head_rob_idx,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic                     issue_block,     // rob flush or misprediction this cycle
   input  logic                     flush_all,
@@ -243,8 +246,18 @@ module isu_iq
       for (int c = 0; c < WB_NCLS; c++) port_ok[p] = port_ok[p] & ~blocked[c];
     end
   end
+  logic [SIZE-1:0] ld_head_hit;
+  if (QID == IQ_MEM) begin : g_lhh
+    for (genvar i = 0; i < SIZE; i++) begin : g_s
+      assign ld_head_hit[i] = (slot_uop[i].rob_idx == ld_head_rob_idx);
+    end
+  end else begin : g_nolhh
+    assign ld_head_hit = '0;
+  end
   isu_iq_select #(.SIZE(SIZE), .NP(NP), .QID(QID), .AGE_EN(AGE_EN)) u_select (
-    .ready(slot_ready), .older(older), .port_ok(port_ok), .sel_onehot(sel_onehot), .sel_valid(sel_valid));
+    .ready(slot_ready), .older(older), .port_ok(port_ok),
+    .ld_budget(ld_budget), .ld_head_bypass(ld_head_bypass), .ld_head_hit(ld_head_hit),
+    .sel_onehot(sel_onehot), .sel_valid(sel_valid));
 
   // Pre-decode per-slot single-cycle ALU fast-wake enable at enqueue (dedicated 9b mux, decoupled from 138b u_read)
   localparam bit HAS_FAST_Q = ((QCAP & MASK_ALU) != '0);

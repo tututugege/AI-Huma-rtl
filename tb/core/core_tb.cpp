@@ -478,8 +478,9 @@ auto tick = [&](int phase) {
       }
       for (int i = 0; i < 8; ++i)
         if (ttg_getbit(top->rob_commit_valid, i)) {
-          if (!top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) {
-            ++committed;   // reference: commit_num skips interrupt slots
+          const bool is_flush_self = top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
+          if (!top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt && !is_flush_self) {
+            ++committed;   // reference: commit_num skips interrupt / flush_self slots
             if (roi_target && !done) {
               if (roi_front_door) {
                 if (top->rob_commit_uop_type[i] == kUopMret) {
@@ -498,7 +499,8 @@ auto tick = [&](int phase) {
             }
           }
 #ifdef SOC_TB_FM
-          if (fm_on && !done && top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) fm_pend.push_back({0, 0, 0, true});
+          if (is_flush_self) { /* RAW violator refetched from own pc without committing */ }
+          else if (fm_on && !done && top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) fm_pend.push_back({0, 0, 0, true});
           else if (fm_on && !done && (top->rob_commit_uop_type[i] != kUopEbreak ||
                                       (semihost && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) == 0x01f01013u && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) + 4) == 0x40705013u))) {   // the semihosting marker ebreak is a breakpoint exception: the function model executes it too
             const bool de = ttg_getbit(top->rob_commit_uop_dest_en, i);

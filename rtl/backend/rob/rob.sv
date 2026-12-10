@@ -5,7 +5,7 @@ module rob
   import ttg_cfg_pkg::*;
   import rob_pkg::*;
   import dis_pkg::dis_rob_uop_t;
-  import exu_ctrl_pkg::xc_rob_wb_t;
+  import exu_ctrl_pkg::xc_rob_wb_t, exu_ctrl_pkg::xc_vio_req_t;
 (
   input  logic                      clk,
   input  logic                      rst_n,
@@ -23,6 +23,7 @@ module rob
   input  logic [DECODE_WIDTH-1:0]   dis2rob_dis_fire,
   input  dis_rob_uop_t              dis2rob_uop [DECODE_WIDTH],
   input  xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH],
+  input  xc_vio_req_t               exu2rob_vio [LSU_STA_COUNT],
   input  logic                      csr2rob_fs_off,
   output logic                      rob2dis_stall,
   output logic                      rob2dis_empty,
@@ -66,6 +67,7 @@ module rob
   output logic                      rob_bcast_page_fault_store,
   output logic                      rob_bcast_illegal_inst,
   output logic                      rob_bcast_interrupt,
+  output logic                      rob_bcast_flush_self,
   output logic [XLEN_BITS-1:0]      rob_bcast_trap_val,
   output logic [XLEN_BITS-1:0]      rob_bcast_pc,
   output logic [ROB_IDX_WIDTH-1:0]  rob_bcast_head_rob_idx,
@@ -80,6 +82,7 @@ module rob
   logic [ROB_IDX_WIDTH-1:0] dis_rob_idx  [ROB_BANK_NUM];
   logic [XLEN_BITS-1:0]     dis_trap_val [ROB_BANK_NUM];
   rob_wb_t                  wb           [ROB_WB_WIDTH];
+  rob_vio_t                 vio_req      [LSU_STA_COUNT];
 
   for (genvar b = 0; b < ROB_BANK_NUM; b++) begin : g_dispatch
     assign dis_rob_idx[b]  = dis2rob_uop[b].rob_idx;
@@ -106,7 +109,7 @@ module rob
       illegal_inst: dis2rob_uop[b].illegal_inst,
       fs_need:      dis2rob_uop[b].fs_need,
       fflags:       '0,
-      flush_pipe:   1'b0,
+      flush_self:   1'b0,
       itype:        dis2rob_uop[b].itype
     };
   end
@@ -120,12 +123,18 @@ module rob
       pf_inst:    1'b0,
       pf_load:    exu2rob[p].page_fault_load,
       pf_store:   exu2rob[p].page_fault_store,
-      defer:      exu2rob[p].rob_defer,
-      flush_pipe: exu2rob[p].flush_pipe,
       illegal:    exu2rob[p].illegal,
       fflags:     exu2rob[p].fflags,
       fs_off:     csr2rob_fs_off,
       op:         exu2rob[p].op
+    };
+  end
+
+  for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vio
+    assign vio_req[v] = '{
+      valid:    exu2rob_vio[v].valid,
+      rob_idx:  exu2rob_vio[v].rob_idx,
+      rob_flag: exu2rob_vio[v].rob_flag
     };
   end
 
@@ -144,7 +153,7 @@ module rob
     .ftq_head(ftq_head),
     .ftq_resp_pc(ftq_rob_pc_resp_pc[0]),
     .dis_fire(dis2rob_dis_fire), .dis_rob_idx(dis_rob_idx), .dis_trap_val(dis_trap_val),
-    .dis_uop(dis_uop), .wb(wb),
+    .dis_uop(dis_uop), .wb(wb), .vio_req(vio_req),
     .rob2dis_stall(rob2dis_stall), .rob2dis_empty(rob2dis_empty), .rob2dis_ready(rob2dis_ready),
     .rob2dis_enq_idx(rob2dis_enq_idx), .rob2dis_rob_flag(rob2dis_rob_flag), .rob2dis_free(rob2dis_free),
     .rob2csr_commit(rob2csr_commit), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
@@ -155,6 +164,7 @@ module rob
     .bcast_fence_i(rob_bcast_fence_i), .bcast_page_fault_inst(rob_bcast_page_fault_inst),
     .bcast_page_fault_load(rob_bcast_page_fault_load), .bcast_page_fault_store(rob_bcast_page_fault_store),
     .bcast_illegal_inst(rob_bcast_illegal_inst), .bcast_interrupt(rob_bcast_interrupt),
+    .bcast_flush_self(rob_bcast_flush_self),
     .bcast_trap_val(rob_bcast_trap_val), .bcast_pc(rob_bcast_pc),
     .bcast_head_rob_idx(rob_bcast_head_rob_idx), .bcast_head_valid(rob_bcast_head_valid),
     .bcast_head_incomplete_rob_idx(rob_bcast_head_incomplete_rob_idx),
@@ -167,7 +177,7 @@ module rob
     rob2csr_fflags   = '0;
     rob2csr_fs_dirty = 1'b0;
     for (int b = 0; b < ROB_BANK_NUM; b++) begin
-      if (commit_valid[b] && !rob_is_exception(commit_uop[b]) && !rob_bcast_interrupt) begin
+      if (commit_valid[b] && !rob_is_exception(commit_uop[b]) && !rob_bcast_interrupt && !rob_bcast_flush_self) begin
         rob2csr_fflags   = rob2csr_fflags | commit_uop[b].fflags;
         rob2csr_fs_dirty = rob2csr_fs_dirty | commit_uop[b].dest_fp | (|commit_uop[b].fflags);
       end

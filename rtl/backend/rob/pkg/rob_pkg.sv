@@ -46,9 +46,15 @@ package rob_pkg;
     logic                      illegal_inst;
     logic                      fs_need;     // F/D: needs mstatus.FS != Off (FP instruction, FP load / store, FP CSR)
     logic [4:0]                fflags;      // F/D: exception flags, accrued into fcsr at commit
-    logic                      flush_pipe;  // memory-order violator, flushes the younger ones at commit
+    logic                      flush_self;  // memory-order violator: refetch from own pc without committing
     logic [INST_TYPE_W-1:0]    itype;
   } rob_entry_t;
+
+  typedef struct packed {
+    logic                     valid;
+    logic [ROB_IDX_WIDTH-1:0] rob_idx;
+    logic                     rob_flag;
+  } rob_vio_t;
 
   localparam int ROB_ENTRY_W = $bits(rob_entry_t);
 
@@ -61,8 +67,6 @@ package rob_pkg;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
-    logic                     defer;       // speculative load write-back, completes later
-    logic                     flush_pipe;
     logic                     illegal;     // F/D: found illegal at execute (reserved encoding / rounding mode)
     logic [4:0]               fflags;
     logic                     fs_off;      // mstatus.FS == Off now (committed state)
@@ -80,7 +84,6 @@ package rob_pkg;
     logic                     sta_clr_load;  // STA port with fault: drop pf_load if the slot has pf_store (AMO)
     logic                     br_we;
     logic                     br_taken;
-    logic                     flush_pipe;
     logic                     illegal;
     logic [4:0]               fflags;
     logic                     fs_off;
@@ -98,7 +101,7 @@ package rob_pkg;
   function automatic logic rob_is_flush_inst(input rob_entry_t e);
     return (e.itype == INST_CSR) | (e.itype == INST_ECALL) | (e.itype == INST_MRET) | (e.itype == INST_SRET) |
            (e.itype == INST_SFENCE_VMA) | (e.itype == INST_FENCE_I) | (e.itype == INST_EBREAK) |
-           rob_is_exception(e) | e.flush_pipe;
+           rob_is_exception(e) | e.flush_self;
   endfunction
 
   function automatic logic rob_is_fence_inst(input rob_entry_t e);
@@ -136,7 +139,7 @@ package rob_pkg;
     has_pf = wb.pf_inst | wb.pf_load | wb.pf_store;
     is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR);
     mem_port = is_ld | is_sta;
-    ev.valid = wb.valid & ~wb.defer;   // a deferred write-back changes nothing in the slot
+    ev.valid = wb.valid;
     ev.rob_idx = wb.rob_idx;
     ev.cplt_bit = cplt_bit;
     ev.pf_inst = mem_port & wb.pf_inst;
@@ -145,7 +148,6 @@ package rob_pkg;
     ev.sta_clr_load = is_sta & has_pf;
     ev.br_we = is_br;
     ev.br_taken = wb.br_taken;
-    ev.flush_pipe = wb.flush_pipe;
     ev.illegal = wb.illegal;
     ev.fflags = wb.fflags;
     ev.fs_off = wb.fs_off;
@@ -159,7 +161,6 @@ package rob_pkg;
     nxt.pf_inst = cur.pf_inst | ev.pf_inst;
     nxt.pf_load = cur.pf_load | ev.pf_load;
     nxt.pf_store = cur.pf_store | ev.pf_store;
-    nxt.flush_pipe = cur.flush_pipe | ev.flush_pipe;
     // F/D: the FS = Off check is made when the instruction completes, against the committed mstatus (CSR writes and
     // traps flush the younger instructions, so a stale FS can only be seen by instructions that are discarded)
     nxt.illegal_inst = cur.illegal_inst | ev.illegal | (cur.fs_need & ev.fs_off);

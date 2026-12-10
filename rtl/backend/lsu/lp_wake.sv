@@ -67,7 +67,7 @@ module lp_wake
 
   always_comb begin
     for (int e = 0; e < LQ; e++) begin
-      wbp_meta_v[e].elig = !ldq_q[e].second && !ldq_q[e].pf &&
+      wbp_meta_v[e].elig = !ldq_q[e].pf &&
                            (ldq_q[e].dest_preg != '0) && !flush &&
                            !(mispred && ttg_rob_younger(ldq_q[e].rob_idx, ldq_q[e].rob_flag,
                                                        dec_rob_idx, dec_rob_flag));
@@ -100,7 +100,7 @@ module lp_wake
       // [0..NLD-1]: f7st L1 speculative wakeup from registered AGU/RP slot
       l1_pred_ok = l1[p].replay || l1_hit_pred_q[l1[p].pc8][1];
       l1_sw_w[p] = l1[p].v && !l1[p].no_l1_spec && !ld_retry_busy[p] && l1_pred_ok &&
-                   !l1[p].second && (l1[p].dest != '0) && !flush &&
+                   (l1[p].dest != '0) && !flush &&
                    !(mispred && ttg_rob_younger(l1[p].rob_idx, l1[p].rob_flag, dec_rob_idx, dec_rob_flag));
       wk_valid[p] = l1_sw_w[p];
       wk_preg[p]  = l1[p].dest;
@@ -108,7 +108,7 @@ module lp_wake
       // [NLD..2*NLD-1]: L3 register direct write-back wakeup (unless already woken speculatively at L1/L2)
       l3_ldq = wbw_idx[p];
       wk_valid[NLD + p] = wbw_v[p] && !l3_sw_q[p] &&
-                          !ldq_q[l3_ldq].second && !ldq_q[l3_ldq].pf &&
+                          !ldq_q[l3_ldq].pf &&
                           (ldq_q[l3_ldq].dest_preg != '0) && !flush &&
                           !(mispred && ttg_rob_younger(ldq_q[l3_ldq].rob_idx, ldq_q[l3_ldq].rob_flag,
                                                       dec_rob_idx, dec_rob_flag));
@@ -123,14 +123,14 @@ module lp_wake
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
 
-      l2b_w[p]    = wbd_l2b_ep[p] && !ldq_q[l2b_ldq].second &&
+      l2b_w[p]    = wbd_l2b_ep[p] &&
                     (ldq_q[l2b_ldq].dest_preg != '0) && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2b_ldq].rob_idx, ldq_q[l2b_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
 
       l2_sw_w[p]  = !pl12[p].spec_w && !l2b_w[p] && l2a_alive_p &&
                     (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio && !pl12[p].dcblk && !pl12[p].bloom &&
-                    !ldq_q[l2a_ldq].second && (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
+                    (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
 
@@ -145,7 +145,7 @@ module lp_wake
       // Train L1D hit confidence predictor (+1 on direct hit, -1 on non-direct)
       train_en[p] = pl12[p].v && !pl12[p].replay && !pl12[p].dcblk &&
                     pipe_st[l2a_ldq] && (ldq_q[l2a_ldq].epoch == pl12[p].epoch) &&
-                    !ldq_q[l2a_ldq].second && (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
+                    (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
     end

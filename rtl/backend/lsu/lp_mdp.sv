@@ -19,13 +19,18 @@ module lp_mdp
   input  lp_dis_ld_t          dis_ld [NDIS],
   input  lp_dis_st_t          dis_st [NDIS],
   /* verilator lint_on UNUSEDSIGNAL */
-  input  logic [LQ-1:0]       vio_new,
+  input  logic [RAWQ-1:0]     vio_new,
+  input  logic [RAWQ-1:0]     rawq_v_q,
+  /* verilator lint_off UNUSEDSIGNAL */  // only mdp / vio_smdp are read from RawQueue entries
+  input  lp_rawq_t            rawq_q [RAWQ],
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [LQ-1:0]       fb_new_v,
   input  logic [LQ-1:0]       fb_new_hit,
   input  logic [LQ-1:0]       empty_w,
-  /* verilator lint_off UNUSEDSIGNAL */  // only mdp / vio_smdp are read from the LDQ entries
+  /* verilator lint_off UNUSEDSIGNAL */  // only mdp is read from ReplayQueue entries
   input  lp_ldq_t             ldq_q [LQ],
   /* verilator lint_on UNUSEDSIGNAL */
+  output logic [RAWQ-1:0]     trn_keep_o,
   output logic [NDIS-1:0]     dis_ld_ss_v,
   output logic [SSIDW-1:0]    dis_ld_ssid [NDIS],
   output logic [NDIS-1:0]     dis_st_ss_v,
@@ -62,20 +67,21 @@ module lp_mdp
     end
   end
 
-  // Pending violation training and confidence feedback flags (one bit per LDQ entry; dead entries are dropped).
-  logic [LQ-1:0]  trn_q, trn_d, trn_live, tr_oh;
-  logic [LQ-1:0]  fb_v_q, fb_v_d, fb_hit_q, fb_hit_d, fb_live, fb_oh, fb_clr;
-  logic [LQW-1:0] tr_ix, fb_ix;
-  logic           tr_v, fb_v;
+  // Pending violation training (RawQueue[64]) and confidence feedback (ReplayQueue[24]); dead entries dropped.
+  logic [RAWQ-1:0]  trn_q, trn_d, trn_live, tr_oh;
+  logic [LQ-1:0]    fb_v_q, fb_v_d, fb_hit_q, fb_hit_d, fb_live, fb_oh, fb_clr;
+  logic [RAWQW-1:0] tr_ix;
+  logic [LQW-1:0]   fb_ix;
+  logic             tr_v, fb_v;
 
-  assign trn_live = trn_q & ~empty_w;
+  assign trn_live = trn_q & rawq_v_q;
   assign fb_live  = fb_v_q & ~empty_w;
-  ttg_first_set #(.N(LQ)) u_tr (.req(trn_live), .onehot(tr_oh), .any(tr_v));
-  ttg_onehot_to_idx #(.N(LQ)) u_trx (.onehot(tr_oh), .idx(tr_ix));
+  ttg_first_set #(.N(RAWQ)) u_tr (.req(trn_live), .onehot(tr_oh), .any(tr_v));
+  ttg_onehot_to_idx #(.N(RAWQ)) u_trx (.onehot(tr_oh), .idx(tr_ix));
   ttg_first_set #(.N(LQ)) u_fb (.req(fb_live), .onehot(fb_oh), .any(fb_v));
   ttg_onehot_to_idx #(.N(LQ)) u_fbx (.onehot(fb_oh), .idx(fb_ix));
 
-  // Stage 1: pick 1 pending update from LDQ flags and register {v, is_trn, lx, sx, hit} (cuts 64->1 + 512-entry RMW)
+  // Stage 1: pick 1 pending update from RawQueue / ReplayQueue flags and register {v, is_trn, lx, sx, hit}
   logic            upd_v_q, upd_is_trn_q, upd_hit_q;
   logic [MDPW-1:0] upd_lx_q, upd_sx_q;
   logic            upd_v_d, upd_is_trn_d, upd_hit_d;
@@ -84,8 +90,8 @@ module lp_mdp
   always_comb begin
     upd_v_d      = tr_v || fb_v;
     upd_is_trn_d = tr_v;
-    upd_lx_d     = tr_v ? ldq_q[tr_ix].mdp : ldq_q[fb_ix].mdp;
-    upd_sx_d     = ldq_q[tr_ix].vio_smdp;
+    upd_lx_d     = tr_v ? rawq_q[tr_ix].mdp : ldq_q[fb_ix].mdp;
+    upd_sx_d     = rawq_q[tr_ix].vio_smdp;
     upd_hit_d    = fb_hit_q[fb_ix];
 
     trn_d  = (trn_live & ~tr_oh) | vio_new;
@@ -95,6 +101,7 @@ module lp_mdp
       fb_hit_d[e] = fb_new_v[e] ? fb_new_hit[e] : fb_hit_q[e];
     end
   end
+  assign trn_keep_o = trn_live & ~tr_oh;
 
   // Stage 2: single-port registered update to 512-entry SSIT tables purely from upd_*_q
   // Ref: RealLsu::cal / MemDepPred::apply_pending

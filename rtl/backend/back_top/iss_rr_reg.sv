@@ -18,6 +18,7 @@ module iss_rr_reg
   input  logic [ALU_NUM-1:0]          iss_src1_byp  [ISSUE_WIDTH],
   input  logic [ALU_NUM-1:0]          iss_src2_byp  [ISSUE_WIDTH],
   input  logic [LSU_LDU_COUNT-1:0]    iss_spec_mask [ISSUE_WIDTH],
+  output logic [ISSUE_WIDTH-1:0]      rr_raw_valid,
   output logic [ISSUE_WIDTH-1:0]      rr_valid,
   output isu_uop_t                    rr_uop        [ISSUE_WIDTH],
   output logic [ALU_NUM-1:0]          rr_src1_byp   [ISSUE_WIDTH],
@@ -38,7 +39,8 @@ module iss_rr_reg
       rr_live[p] = !flush && valid_q[p] &&
                    !(mispred && ttg_rob_younger(uop_q[p].rob_idx, uop_q[p].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
-      rr_valid[p]    = rr_live[p] && !(|(spec_mask_q[p] & cancel_valid));
+      rr_raw_valid[p] = valid_q[p];
+      rr_valid[p]     = rr_live[p] && !(|(spec_mask_q[p] & cancel_valid));
       rr_uop[p]      = uop_q[p];
       rr_src1_byp[p] = src1_byp_q[p];
       rr_src2_byp[p] = src2_byp_q[p];

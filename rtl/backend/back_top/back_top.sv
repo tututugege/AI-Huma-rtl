@@ -20,6 +20,7 @@ module back_top
   import exu_ctrl_pkg::xc_prf_wb_t;
   import exu_ctrl_pkg::xc_rob_wb_t;
   import exu_ctrl_pkg::xc_agu_req_t;
+  import exu_ctrl_pkg::xc_vio_req_t;
 (
   input  logic clk,
   input  logic rst_n,
@@ -135,6 +136,7 @@ module back_top
   output logic rob_bcast_fence_i,
   output logic rob_bcast_flush,
   output logic rob_bcast_interrupt,
+  output logic rob_bcast_flush_self,
   output logic rob_bcast_mret,
   output logic [XLEN_BITS-1:0] rob_bcast_pc,
   output logic rob_bcast_sret,
@@ -229,6 +231,7 @@ module back_top
   logic [PRF_IDX_WIDTH-1:0]      iss_awake_cancel_preg [ALU_NUM];
 
   // ---- iss_rr_reg -> prf ----
+  logic [ISSUE_WIDTH-1:0]        rr_raw_valid;
   logic [ISSUE_WIDTH-1:0]        rr_valid;
   isu_uop_t                      rr_uop       [ISSUE_WIDTH];
   logic [ALU_NUM-1:0]            rr_src1_byp  [ISSUE_WIDTH];
@@ -318,9 +321,11 @@ module back_top
   logic [XLEN_BITS-1:0]          lsu2exe_wb_uop_diag_val [LSU_LOAD_WB_WIDTH];
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_page_fault_load;
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_page_fault_store;
-  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_rob_defer;
-  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_flush_pipe;
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_is_w;
+  xc_vio_req_t                   lsu2exe_vio_req [LSU_STA_COUNT];
+  xc_vio_req_t                   exu2rob_vio [LSU_STA_COUNT];
+  logic [LSU_RQ_IDX_WIDTH:0]     lsu2iss_rq_active;
+  logic [3:0]                    exe2iss_inflight_loads;
   logic [XLEN_BITS-1:0]          lsu2exe_wb_uop_result [LSU_LOAD_WB_WIDTH];
   logic [ROB_IDX_WIDTH-1:0]      lsu2exe_wb_uop_rob_idx [LSU_LOAD_WB_WIDTH];
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_rob_flag;
@@ -418,7 +423,7 @@ module back_top
     .dis2ren_ready(dis2ren_ready),
     .dec2ren_valid(dec2ren_valid), .dec2ren_uop(dec2ren_uop),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx), .dec_bcast_mispred(dec_bcast_mispred),
-    .rob_bcast_flush(rob_flush_q), .rob_bcast_interrupt(rob_bcast_interrupt),
+    .rob_bcast_flush(rob_flush_q), .rob_bcast_interrupt(rob_bcast_interrupt || rob_bcast_flush_self),
     .rob_commit_uop_illegal_inst(rob_commit_uop_illegal_inst),
     .rob_commit_uop_page_fault_inst(rob_commit_uop_page_fault_inst),
     .rob_commit_uop_page_fault_load(rob_commit_uop_page_fault_load),
@@ -463,14 +468,18 @@ module back_top
     .lsu2iss_wake_valid(lsu2iss_wake_valid), .lsu2iss_wake_preg(lsu2iss_wake_preg),
     .lsu2iss_l2spec_mask(lsu2iss_l2spec_mask),
     .lsu2iss_cancel_valid(lsu2iss_cancel_valid), .lsu2iss_cancel_preg(lsu2iss_cancel_preg),
+    .lsu2iss_rq_active(lsu2iss_rq_active),
     .dis2iss_req_valid(dis2iss_req_valid), .dis2iss_req_uop(dis2iss_req_uop),
     .exe2iss_div_wb_in2(exe2iss_div_wb_in2),
     .exe2iss_div_wake_valid(exe2iss_div_wake_valid), .exe2iss_div_wake_preg(exe2iss_div_wake_preg),
+    .exe2iss_inflight_loads(exe2iss_inflight_loads),
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
     .prf_awake_wake_preg(prf_awake_wake_preg), .prf_awake_wake_valid(prf_awake_wake_valid),
     .rob_bcast_flush(rob_flush_q),
+    .rob_bcast_head_incomplete_valid(rob_bcast_head_incomplete_valid),
+    .rob_bcast_head_incomplete_rob_idx(rob_bcast_head_incomplete_rob_idx),
     .iss2dis_ready_num(iss2dis_ready_num),
     .iss2prf_valid(iss2prf_valid), .iss2prf_uop(iss2prf_uop),
     .iss2prf_src1_byp(iss2prf_src1_byp), .iss2prf_src2_byp(iss2prf_src2_byp),
@@ -488,7 +497,7 @@ module back_top
     .iss_valid(iss2prf_valid), .iss_uop(iss2prf_uop),
     .iss_src1_byp(iss2prf_src1_byp), .iss_src2_byp(iss2prf_src2_byp),
     .iss_spec_mask(iss2prf_spec_mask),
-    .rr_valid(rr_valid), .rr_uop(rr_uop),
+    .rr_raw_valid(rr_raw_valid), .rr_valid(rr_valid), .rr_uop(rr_uop),
     .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp)
   );
 
@@ -532,20 +541,19 @@ module back_top
     .lsu2exe_wb_uop_diag_val(lsu2exe_wb_uop_diag_val),
     .lsu2exe_wb_uop_page_fault_load(lsu2exe_wb_uop_page_fault_load),
     .lsu2exe_wb_uop_page_fault_store(lsu2exe_wb_uop_page_fault_store),
-    .lsu2exe_wb_uop_rob_defer(lsu2exe_wb_uop_rob_defer),
-    .lsu2exe_wb_uop_flush_pipe(lsu2exe_wb_uop_flush_pipe),
     .lsu2exe_wb_uop_is_w(lsu2exe_wb_uop_is_w),
     .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),
     .lsu2exe_wb_uop_rob_idx(lsu2exe_wb_uop_rob_idx),
     .lsu2exe_wb_uop_rob_flag(lsu2exe_wb_uop_rob_flag),
     .lsu2exe_wb_valid(lsu2exe_wb_valid),
+    .lsu2exe_vio_req(lsu2exe_vio_req),
     .prf2exe_valid(prf2exe_valid), .prf2exe_uop(prf2exe_uop), .prf2exe_csr_idx(prf2exe_csr_idx),
     .rob_bcast_flush(rob_flush_q),
     .exe2csr_we(exe2csr_we), .exe2csr_idx(exe2csr_idx),
     .exe2csr_wdata(exe2csr_wdata), .exe2csr_wcmd(exe2csr_wcmd),
     .exe2iss_div_wb_in2(exe2iss_div_wb_in2),
     .exe2iss_div_wake_valid(exe2iss_div_wake_valid), .exe2iss_div_wake_preg(exe2iss_div_wake_preg),
-    .exe2prf(exe2prf), .exu2rob(exu2rob),
+    .exe2prf(exe2prf), .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),
     .exe2lsu_agu(exe2lsu_agu),
     .exe2lsu_sdu_req_valid(exe2lsu_sdu_req_valid),
     .exe2lsu_sdu_req_uop_result(exe2lsu_sdu_req_uop_result),
@@ -601,12 +609,23 @@ module back_top
   assign rob_bcast_fence   = rob_fence_q;
   assign rob_bcast_fence_i = rob_fence_i_q;
 
+  // In-flight loads between IQ_MEM and L1 AGU (RR stage + EX AGU stage, pure FF-derived)
+  always_comb begin
+    exe2iss_inflight_loads = 4'd0;
+    for (int p = IQ_AGU_PORT_BASE; p < IQ_AGU_PORT_BASE + LSU_AGU_COUNT; p++)
+      if (rr_raw_valid[p] && rr_uop[p].op == dis_pkg::UOP_LOAD) exe2iss_inflight_loads = exe2iss_inflight_loads + 4'd1;
+    for (int a = 0; a < LSU_AGU_COUNT; a++) begin
+      if (exe2lsu_agu[a].valid && exe2lsu_agu[a].op == dis_pkg::UOP_LOAD)
+        exe2iss_inflight_loads = exe2iss_inflight_loads + 4'd1;
+    end
+  end
+
   // ================= rob
   rob u_rob (
     .clk(clk), .rst_n(rst_n),
     .csr2rob_interrupt_req(csr2rob_interrupt_req), .csr2rob_fs_off(csr2rob_fs_off),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
-    .exu2rob(exu2rob),
+    .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),
     .dec_bcast_mispred(dec_bcast_mispred), .ren2rob_walking(ren2rob_walking),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .lsu2rob_committed_store_pending(lsu2rob_committed_store_pending),
@@ -645,6 +664,7 @@ module back_top
     .rob_bcast_page_fault_load(rob_bcast_page_fault_load),
     .rob_bcast_page_fault_store(rob_bcast_page_fault_store),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst), .rob_bcast_interrupt(rob_bcast_interrupt),
+    .rob_bcast_flush_self(rob_bcast_flush_self),
     .rob_bcast_trap_val(rob_bcast_trap_val),
     .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_head_rob_idx(rob_bcast_head_rob_idx), .rob_bcast_head_valid(rob_bcast_head_valid),
@@ -728,6 +748,7 @@ module back_top
     .lsu2iss_wake_valid(lsu2iss_wake_valid), .lsu2iss_wake_preg(lsu2iss_wake_preg),
     .lsu2iss_l2spec_mask(lsu2iss_l2spec_mask),
     .lsu2iss_cancel_valid(lsu2iss_cancel_valid), .lsu2iss_cancel_preg(lsu2iss_cancel_preg),
+    .lsu2iss_rq_active(lsu2iss_rq_active),
     .lsu2exe_wb_valid(lsu2exe_wb_valid), .lsu2exe_wb_uop_diag_val(lsu2exe_wb_uop_diag_val),
     .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),
     .lsu2exe_wb_uop_dest_preg(lsu2exe_wb_uop_dest_preg),
@@ -736,9 +757,8 @@ module back_top
     .lsu2exe_wb_uop_dest_en(lsu2exe_wb_uop_dest_en),
     .lsu2exe_wb_uop_page_fault_load(lsu2exe_wb_uop_page_fault_load),
     .lsu2exe_wb_uop_page_fault_store(lsu2exe_wb_uop_page_fault_store),
-    .lsu2exe_wb_uop_rob_defer(lsu2exe_wb_uop_rob_defer),
-    .lsu2exe_wb_uop_flush_pipe(lsu2exe_wb_uop_flush_pipe),
     .lsu2exe_wb_uop_is_w(lsu2exe_wb_uop_is_w),
+    .lsu2exe_vio_req(lsu2exe_vio_req),
     .lsu2exe_sta_wb_valid(lsu2exe_sta_wb_valid),
     .lsu2exe_sta_wb_uop_diag_val(lsu2exe_sta_wb_uop_diag_val),
     .lsu2exe_sta_wb_uop_result(lsu2exe_sta_wb_uop_result),
@@ -773,7 +793,8 @@ module back_top
     .br_redirect_br_pc(br_redirect_br_pc), .br_redirect_is_rvc(br_redirect_is_rvc),
     .br_redirect_pc(br_redirect_pc), .dec_bcast_mispred(dec_bcast_mispred),
     .ftq2front_ready(ftq2front_ready),
-    .rob_bcast_exception(rob_bcast_exception), .rob_bcast_flush(rob_bcast_flush), .flush_q(rob_flush_q),
+    .rob_bcast_exception(rob_bcast_exception), .rob_bcast_flush_self(rob_bcast_flush_self),
+    .rob_bcast_flush(rob_bcast_flush), .flush_q(rob_flush_q),
     .rob_bcast_mret(rob_bcast_mret), .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_is_rvc(ftq_rob_pc_resp_is_rvc[0]), .rob_bcast_sret(rob_bcast_sret),
     .rob_commit_uop_type(rob_commit_uop_type),

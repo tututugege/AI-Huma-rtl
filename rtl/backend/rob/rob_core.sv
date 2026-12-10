@@ -36,6 +36,7 @@ module rob_core
   input  logic [ROB_XLEN-1:0]        dis_trap_val [ROB_BANK_NUM],
   input  rob_entry_t                 dis_uop [ROB_BANK_NUM],
   input  rob_wb_t                    wb [ROB_WB_WIDTH],
+  input  rob_vio_t                   vio_req [LSU_STA_COUNT],
   // rob2dis
   output logic                       rob2dis_stall,
   output logic                       rob2dis_empty,
@@ -64,6 +65,7 @@ module rob_core
   output logic                       bcast_page_fault_store,
   output logic                       bcast_illegal_inst,
   output logic                       bcast_interrupt,
+  output logic                       bcast_flush_self,
   output logic [ROB_XLEN-1:0]            bcast_trap_val,
   output logic [ROB_XLEN-1:0]            bcast_pc,
   output logic [ROB_IDX_WIDTH-1:0]   bcast_head_rob_idx,
@@ -188,7 +190,8 @@ module rob_core
     h_alone = w_flush[0] | w_fence[0] | w_wfi[0];
     interrupt_fire = !mispred_any && !ren_walking && nonempty && interrupt_req;
     single_commit  = interrupt_fire ||
-                     (!mispred_any && !ren_walking && nonempty && !interrupt_req && h_alone && w_complete[0] &&
+                     (!mispred_any && !ren_walking && nonempty && !interrupt_req && h_alone &&
+                      (w_complete[0] || w_uop[0].flush_self) &&
                       !(w_fence[0] && committed_store_pending) &&
                       !(w_uop[0].illegal_inst && !head_inst_valid_q));
     group_go = !mispred_any && !ren_walking && nonempty && !interrupt_req && !h_alone;
@@ -292,7 +295,7 @@ module rob_core
         .clk(clk), .rst_n(rst_n), .flush(flush_w),
         .fire_we(bank_we[b] && bank_line[b] == LW'(l)), .fire_uop(bank_uop[b]),
         .commit_clr(clr_commit), .branch_clr(clr_branch), .mark_last(mark),
-        .wb_ev(wb_ev), .entry_valid(slot_valid[b][l]), .entry_uop(slot_uop[b][l])
+        .wb_ev(wb_ev), .vio_req(vio_req), .entry_valid(slot_valid[b][l]), .entry_uop(slot_uop[b][l])
       );
       assign slot_bits[b][l] = {slot_valid[b][l], slot_uop[b][l]};
     end
@@ -392,6 +395,7 @@ module rob_core
     .fence(bcast_fence), .fence_i(bcast_fence_i),
     .page_fault_inst(bcast_page_fault_inst), .page_fault_load(bcast_page_fault_load),
     .page_fault_store(bcast_page_fault_store), .illegal_inst(bcast_illegal_inst), .breakpoint(bcast_breakpoint),
+    .flush_self(bcast_flush_self),
     .rob2csr_commit(rob2csr_commit), .trap_val(bcast_trap_val), .pc(bcast_pc)
   );
   assign bcast_flush            = flush_w;
