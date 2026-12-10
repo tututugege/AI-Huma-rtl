@@ -1,8 +1,9 @@
 // Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (stq_head / stq_count / stq_ccount: comb_stq_commit_p, comb_dis2lsu_p,
 `default_nettype none
 
-// STQ pointers of the staged LSU.  Registers: head, head_flag, count (allocated), ccount (committed, not retired),
-// plus registered 64-bit alive_q / cmt_q bitmasks (eliminates all count->shift->rotl64 / rotr64 barrel shifters).
+// STQ pointers of the staged LSU.  Independent wrap-bit tag registers: head_tag (retire), commit_tag (commit),
+// tail_tag (alloc/mispred/flush), plus registered 64-bit alive_q / cmt_q bitmasks.
+// count_w / ccount_w are derived from tag differences (zero 5-way serial count_w adder chain).
 module lp_ptr
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
@@ -33,11 +34,11 @@ module lp_ptr
   input  logic [SQ-1:0]       done_q_vec,    // done bits as registered
   output logic [SQ-1:0]       ev_ret,
   // state / views
-  output logic [SQW-1:0]      head_q,
-  output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_q (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
-  output logic                head_flag_q,
-  output logic [CNTW-1:0]     count_q,
-  output logic [CNTW-1:0]     ccount_q,
+  output logic [SQW-1:0]      head_w,
+  output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_w (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
+  output logic                head_flag_w,
+  output logic [CNTW-1:0]     count_w,
+  output logic [CNTW-1:0]     ccount_w,
   output logic [SQ-1:0]       alive_w,       // inside [head, head + count) at the start of the cycle (registered FF)
   output logic [SQ-1:0]       win4,          // rank < min(ccount, count) at start of cycle (registered FF AND)
   output logic [SQ-1:0]       win13,         // rank < min(ccount, count) at start of cycle (registered FF AND)
@@ -46,14 +47,20 @@ module lp_ptr
   output logic [SQ-1:0]       alive_fl       // rank < count after P11 (srp / unit views)
 );
 
-  logic [SQ-1:0] alive_q, cmt_q;
+  logic [CNTW-1:0] head_tag_q, commit_tag_q, tail_tag_q;
+  logic [SQ-1:0]   alive_q, cmt_q;
+
+  assign head_w      = head_tag_q[SQW-1:0];
+  assign head_flag_w = head_tag_q[SQW];
+  assign count_w     = tail_tag_q - head_tag_q;
+  assign ccount_w    = commit_tag_q - head_tag_q;
 
   // ---- P1: parallel store commit matching ----
   logic [NCM-1:0]  cm_store, cm_match, first_st;
   logic [SQW-1:0]  commit_ptr;
-  logic [CNTW-1:0] ccount_cm, n_m;
+  logic [CNTW-1:0] commit_tag_d, n_m;
   logic            first_ok, wb_pre;
-  assign commit_ptr = head_q + SQW'(ccount_q);
+  assign commit_ptr = commit_tag_q[SQW-1:0];
   always_comb begin
     first_ok = 1'b0;
     wb_pre   = 1'b1;
@@ -70,7 +77,7 @@ module lp_ptr
     n_m = '0;
     for (int i = 0; i < NCM; i++) n_m = n_m + CNTW'(cm_match[i]);
   end
-  assign ccount_cm = (ccount_q + n_m > CNTW'(SQ)) ? CNTW'(SQ) : ccount_q + n_m;
+  assign commit_tag_d = commit_tag_q + n_m;
   for (genvar s = 0; s < SQ; s++) begin : g_cm
     logic [NCM-1:0] by_port;
     for (genvar i = 0; i < NCM; i++) begin : g_p
@@ -81,32 +88,34 @@ module lp_ptr
 
   // ---- P10: dispatch slot i takes the entry tail + (number of requests before it) ----
   logic [CNTW-1:0] n_req [NDIS+1];
-  logic [CNTW-1:0] count_al;
+  logic [CNTW-1:0] tail_tag_al;
   for (genvar i = 0; i <= NDIS; i++) begin : g_nreq
     localparam logic [NDIS-1:0] BELOW = NDIS'((64'(1) << i) - 64'(1));
     ttg_popcount #(.N(NDIS), .CW(CNTW)) u_n (.bits(al_req & BELOW), .count(n_req[i]));
   end
-  assign count_al = count_q + n_req[NDIS];
+  assign tail_tag_al = tail_tag_q + n_req[NDIS];
   for (genvar s = 0; s < SQ; s++) begin : g_al
     logic [NDIS-1:0] hit;
     for (genvar i = 0; i < NDIS; i++) begin : g_p
-      assign hit[i] = al_req[i] && (head_q + SQW'(count_q) + SQW'(n_req[i])) == SQW'(s);
+      assign hit[i] = al_req[i] && (tail_tag_q[SQW-1:0] + SQW'(n_req[i])) == SQW'(s);
     end
     assign al_slot[s] = hit;
     assign al_v[s] = |hit;
   end
 
   // ---- P11: rob flush keeps committed stores, mispredict cuts STQ at first uncommitted entry younger than branch ----
-  logic [CNTW-1:0] keep_committed, count_flushed, count_m, count_fl, count_fm;
+  logic [CNTW-1:0] keep_tag, tail_tag_flushed, tail_tag_fm, tail_tag_m, tail_tag_d;
+  logic [CNTW-1:0] count_fm;
   logic [SQ-1:0]   hit_slot, cmt_mask, uncmt_hit_slot;
   logic [SQ-1:0]   hi_hit, lo_hit, hi_oh, lo_oh;
   logic [SQW-1:0]  hi_ix, lo_ix, first_ix;
   logic            any_hi, any_lo, any_hit;
 
-  assign keep_committed = ccount_cm > count_q ? count_q : ccount_cm;
-  assign count_flushed  = flush ? keep_committed : count_al;
-  assign count_fm       = flush ? keep_committed : count_q;
-  assign cmt_mask       = cmt_q | cm_go;
+  assign keep_tag         = ((commit_tag_d - head_tag_q) > count_w) ? tail_tag_q : commit_tag_d;
+  assign tail_tag_flushed = flush ? keep_tag : tail_tag_al;
+  assign tail_tag_fm      = flush ? keep_tag : tail_tag_q;
+  assign count_fm         = tail_tag_fm - head_tag_q;
+  assign cmt_mask         = cmt_q | cm_go;
   for (genvar s = 0; s < SQ; s++) begin : g_hit
     assign hit_slot[s] = ttg_rob_younger(sq_rob_idx[s], sq_rob_flag[s], dec_rob_idx, dec_rob_flag);
   end
@@ -123,51 +132,48 @@ module lp_ptr
   ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
   ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
   assign any_hit  = any_hi || any_lo;
-  assign first_ix = (any_hi ? hi_ix : lo_ix) - head_q;
+  assign first_ix = (any_hi ? hi_ix : lo_ix) - head_w;
   always_comb begin
-    count_m = count_fm;
-    if (any_hit && CNTW'(first_ix) < count_fm) count_m = CNTW'(first_ix);
+    tail_tag_m = tail_tag_fm;
+    if (any_hit && CNTW'(first_ix) < count_fm) tail_tag_m = head_tag_q + CNTW'(first_ix);
   end
-  assign count_fl = mispred ? count_m : count_flushed;
+  assign tail_tag_d = mispred ? tail_tag_m : tail_tag_flushed;
 
   // ---- P14: up to NRET Done stores at the head retire (4 tiny decoders, no rotl64) ----
   logic [NRET-1:0] ret_ok;
   logic [CNTW-1:0] n_ret;
-  logic [SQW:0]    head_sum;
+  logic [CNTW-1:0] head_tag_d;
   logic [SQ-1:0]   ev_ret_w;
   always_comb begin
     for (int k = 0; k < NRET; k++) begin
-      ret_ok[k] = ccount_q > CNTW'(k) && count_q > CNTW'(k) && done_q_vec[head_q + SQW'(k)];
+      ret_ok[k] = ccount_w > CNTW'(k) && count_w > CNTW'(k) && done_q_vec[head_w + SQW'(k)];
     end
     n_ret    = '0;
     ev_ret_w = '0;
     if (ret_ok[0]) begin
       n_ret = CNTW'(1);
-      ev_ret_w[head_q] = 1'b1;
+      ev_ret_w[head_w] = 1'b1;
     end
     if (ret_ok[0] && ret_ok[1]) begin
       n_ret = CNTW'(2);
-      ev_ret_w[head_q + SQW'(1)] = 1'b1;
+      ev_ret_w[head_w + SQW'(1)] = 1'b1;
     end
     if (ret_ok[0] && ret_ok[1] && ret_ok[2]) begin
       n_ret = CNTW'(3);
-      ev_ret_w[head_q + SQW'(2)] = 1'b1;
+      ev_ret_w[head_w + SQW'(2)] = 1'b1;
     end
     if (&ret_ok) begin
       n_ret = CNTW'(4);
-      ev_ret_w[head_q + SQW'(3)] = 1'b1;
+      ev_ret_w[head_w + SQW'(3)] = 1'b1;
     end
-    head_sum = {1'b0, head_q} + n_ret[SQW:0];
+    head_tag_d = head_tag_q + n_ret;
   end
   assign ev_ret = ev_ret_w;
 
   // ---- views (pure FF / 1-2 gate logic, zero rotl64 / barrel shifts) ----
   logic [SQW-1:0]  head_d;
-  logic [CNTW-1:0] count_d, ccount_d;
   logic [SQ-1:0]   cmt_reg_mask, alive_d, cmt_d;
-  assign head_d        = head_sum[SQW-1:0];
-  assign count_d       = count_fl - n_ret;
-  assign ccount_d      = ccount_cm - n_ret;
+  assign head_d        = head_tag_d[SQW-1:0];
   assign alive_w       = alive_q;
   assign cmt_reg_mask  = alive_q & cmt_q;
   assign win4          = cmt_reg_mask;
@@ -176,7 +182,7 @@ module lp_ptr
   assign alive_post    = alive_q & ~ev_ret & ~(mispred ? uncmt_hit_slot : '0) & (flush ? cmt_mask : '1);
   assign alive_fl      = alive_q & ~(mispred ? uncmt_hit_slot : '0) & (flush ? cmt_mask : '1);
 
-  // Next-cycle registered masks: match count_d / ccount_d bit-for-bit
+  // Next-cycle registered masks: match tag differences bit-for-bit
   logic [SQ-1:0] alive_pre_ret;
   assign alive_pre_ret = flush   ? (alive_q & cmt_mask) :
                          mispred ? (alive_q & ~uncmt_hit_slot) :
@@ -186,21 +192,19 @@ module lp_ptr
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_q      <= '0;
-      head_ge_q   <= '1;
-      head_flag_q <= 1'b0;
-      count_q     <= '0;
-      ccount_q    <= '0;
-      alive_q     <= '0;
-      cmt_q       <= '0;
+      head_tag_q   <= '0;
+      commit_tag_q <= '0;
+      tail_tag_q   <= '0;
+      head_ge_q    <= '1;
+      alive_q      <= '0;
+      cmt_q        <= '0;
     end else begin
-      head_q      <= head_d;
-      head_ge_q   <= SQ'(64'(-1) << head_d);
-      head_flag_q <= head_sum[SQW] ? !head_flag_q : head_flag_q;
-      count_q     <= count_d;
-      ccount_q    <= ccount_d;
-      alive_q     <= alive_d;
-      cmt_q       <= cmt_d;
+      head_tag_q   <= head_tag_d;
+      commit_tag_q <= commit_tag_d;
+      tail_tag_q   <= tail_tag_d;
+      head_ge_q    <= SQ'(64'(-1) << head_d);
+      alive_q      <= alive_d;
+      cmt_q        <= cmt_d;
     end
   end
 
@@ -211,14 +215,14 @@ module lp_ptr
     return SQ'(rotl64(64'(thermo), head));
   endfunction
   assert property (@(posedge clk) disable iff (!rst_n)
-    alive_q == ring_mask_ref(head_q, count_q))
+    alive_q == ring_mask_ref(head_w, count_w))
     else $error("[lp_ptr] alive_q mismatch: alive_q=%h ref=%h head=%0d count=%0d",
-                alive_q, ring_mask_ref(head_q, count_q), head_q, count_q);
+                alive_q, ring_mask_ref(head_w, count_w), head_w, count_w);
   assert property (@(posedge clk) disable iff (!rst_n)
-    (alive_q & cmt_q) == ring_mask_ref(head_q, ccount_q > count_q ? count_q : ccount_q))
+    (alive_q & cmt_q) == ring_mask_ref(head_w, ccount_w > count_w ? count_w : ccount_w))
     else $error("[lp_ptr] cmt_q mismatch: cmt=%h ref=%h head=%0d ccount=%0d count=%0d",
-                alive_q & cmt_q, ring_mask_ref(head_q, ccount_q > count_q ? count_q : ccount_q),
-                head_q, ccount_q, count_q);
+                alive_q & cmt_q, ring_mask_ref(head_w, ccount_w > count_w ? count_w : ccount_w),
+                head_w, ccount_w, count_w);
 `endif
 
 endmodule

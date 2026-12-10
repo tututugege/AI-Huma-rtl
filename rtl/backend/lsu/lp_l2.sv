@@ -14,7 +14,8 @@ module lp_l2
   input  logic                clk,
   input  logic                rst_n,
   input  lp_pl12_t            pl12 [NLD],
-  input  logic [LQ-1:0]       l2_ok,
+  input  logic [LQ-1:0]       pipe_st,
+  input  logic [EPW-1:0]      ldq_ep [LQ],
   input  lp_stq_t             sq [SQ],
   input  logic [SQW-1:0]      head_q,
   input  logic [SQ-1:0]       head_ge_q,
@@ -85,7 +86,8 @@ module lp_l2
         endcase
       end
     end
-    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && l2_ok[pl2b_q[p].ldq];
+    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_q[p].ldq] &&
+                        (pl2b_q[p].epoch == ldq_ep[pl2b_q[p].ldq]);
 
     // ---- L2a: STQ CAM + fast-path decision (non-STLF = 0 extra cycles; STLF latches into pl2b_q) ----
     logic           en, cv, cu, cmb, cand_v;
@@ -132,7 +134,7 @@ module lp_l2
           end
         end else begin
           // STLF candidate: latch into pl2b_q for next cycle's confirm
-          pl2b_d[p].v        = l2_ok[pl12[p].ldq];
+          pl2b_d[p].v        = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
           pl2b_d[p].ldq      = pl12[p].ldq;
           pl2b_d[p].epoch    = pl12[p].epoch;
           pl2b_d[p].cand     = ci;

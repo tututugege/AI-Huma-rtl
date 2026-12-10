@@ -22,7 +22,6 @@ module lp_wake
   input  logic [NLD-1:0]      ld_retry_busy,
   input  lp_pl12_t            pl12 [NLD],
   input  logic [LQW-1:0]      pl2b_idx [NLD],
-  input  logic [LQ-1:0]       l2_ok,
   input  logic [LQ-1:0]       pipe_st,
   input  lp_ldq_t             ldq_q [LQ],
   input  logic [NLD-1:0]      wbd_v,                 // direct completions decided at L2 (L2a PF or L2b STLF or DC HIT)
@@ -118,7 +117,7 @@ module lp_wake
       // [2*NLD..3*NLD-1]: L2b confirmed STLF wakeup or L2a fallback speculative wakeup
       l2a_ldq     = pl12[p].ldq;
       l2b_ldq     = pl2b_idx[p];
-      l2a_alive_p = pl12[p].v && l2_ok[l2a_ldq] && (pl12[p].epoch == ldq_q[l2a_ldq].epoch);
+      l2a_alive_p = pl12[p].v && pipe_st[l2a_ldq] && (pl12[p].epoch == ldq_q[l2a_ldq].epoch);
 
       l1_eff_w[p] = pl12[p].v && pl12[p].spec_w && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,

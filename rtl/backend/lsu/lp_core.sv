@@ -127,7 +127,7 @@ module lp_core
   // ------------------------------------------------------------------ queue state / views
   lp_ldq_t         ldq_q [LQ];
   lp_stq_t         sq [SQ];
-  logic [LQ-1:0]   empty_w, l2_ok, rs_ok, pipe_st, wb3_st, wbp_st, kill_cur, rdy9;
+  logic [LQ-1:0]   empty_w, pipe_st, dcw_st, wb3_st, wbp_st, kill_cur, rdy9;
   logic [XLEN_BITS-1:0]     res_v [LQ];
   logic [NLD-1:0]  ag_acc;
   logic            mi_v;
@@ -163,7 +163,11 @@ module lp_core
   logic [SQW:0]    cam_lo_tag [NLD];
   logic [LQW-1:0]  rs_idx [NLD], wbd_idx [NLD];
   logic [XLEN_BITS-1:0]     wbd_data [NLD];
-  lp_l2 u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q), .l2_ok(l2_ok), .sq(sq),
+  logic [EPW-1:0]  ldq_ep [LQ];
+  always_comb begin
+    for (int e = 0; e < LQ; e++) ldq_ep[e] = ldq_q[e].epoch;
+  end
+  lp_l2 u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q), .pipe_st(pipe_st), .ldq_ep(ldq_ep), .sq(sq),
               .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q), .alive_w(alive_w),
               .pl2b_q(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
               .cam_mdp_blk(cam_mdp_blk), .cam_lo_tag(cam_lo_tag),
@@ -171,14 +175,22 @@ module lp_core
 
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
+      logic rs_l2a_dcw;
       rs_idx[p] = dcl_req_id[p][LQW-1:0];
-      // Per-port epoch qualification: a stale response/L2 slot for the same ldq index on another port must not
-      // piggyback on the live entry's rs_ok/l2_ok bit.
-      wbd_l2a[p] = (l2a_dec[p].act == L2_WBD) && l2_ok[pl12_q[p].ldq] &&
+      // Direct registered pipe_st/dcw_st + epoch qualification (cuts 300+ ps lp_ldq l2_ok/rs_ok round-trip)
+      wbd_l2a[p] = (l2a_dec[p].act == L2_WBD) && pipe_st[pl12_q[p].ldq] &&
                    (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
-      wbd_l2b_ep[p] = wbd_l2b[p] && (pl2b_q[p].epoch == ldq_q[pl2b_q[p].ldq].epoch);
+      wbd_l2b_ep[p] = wbd_l2b[p];
       wbd_l2[p]  = wbd_l2b_ep[p] || wbd_l2a[p];
-      rs_dir[p]  = dcl_valid[p] && !dcl_req_id[p][31] && rs_ok[rs_idx[p]] &&
+      rs_l2a_dcw = 1'b0;
+      for (int q = 0; q < NLD; q++) begin
+        if (pl12_q[q].v && (pl12_q[q].ldq == rs_idx[p]) &&
+            (pl12_q[q].epoch == dcl_req_id[p][LQW +: EPW]) && (l2a_dec[q].act == L2_DCW)) begin
+          rs_l2a_dcw = 1'b1;
+        end
+      end
+      rs_dir[p]  = dcl_valid[p] && !dcl_req_id[p][31] &&
+                   (dcw_st[rs_idx[p]] || (pipe_st[rs_idx[p]] && rs_l2a_dcw)) &&
                    (dcl_req_id[p][LQW +: EPW] == ldq_q[rs_idx[p]].epoch) &&
                    dcl_replay[p] == REPLAY_HIT && !wbd_l2[p];
       wbd_v[p]   = wbd_l2[p] || rs_dir[p];
@@ -210,7 +222,7 @@ module lp_core
   lp_wake u_wake (.clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
                   .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
                   .l1(l1), .ld_retry_busy(ld_retry_busy),
-                  .pl12(pl12_q), .pl2b_idx(pl2b_idx), .l2_ok(l2_ok), .pipe_st(pipe_st), .ldq_q(ldq_q),
+                  .pl12(pl12_q), .pl2b_idx(pl2b_idx), .pipe_st(pipe_st), .ldq_q(ldq_q),
                   .wbd_v(wbd_v), .wbd_idx(wbd_idx), .wbd_l2b_ep(wbd_l2b_ep),
                   .wbw_v(wbw_v), .wbw_idx(wbw_idx), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
                   .l1_spec_w(l1_spec_w), .l2_spec_w(o_l2_spec_w), .wk_valid(o_wk_valid), .wk_preg(o_wk_preg),
@@ -446,8 +458,8 @@ module lp_core
     .cm_go(cm_go), .al_req(st_al_req), .al_v(al_v), .al_slot(al_slot),
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
     .done_q_vec(done_q_v),
-    .ev_ret(ev_ret), .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q),
-    .count_q(count_q), .ccount_q(ccount_q),
+    .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_flag_w(head_flag_q),
+    .count_w(count_q), .ccount_w(ccount_q),
     .alive_w(alive_w), .win4(win4), .win13(win13), .alive_post(alive_post),
     .alive_flushed(alive_flushed), .alive_fl(alive_fl));
 
@@ -498,8 +510,8 @@ module lp_core
     .alive_post(alive_w),
     .sta_info(sta_info_w), .sdw(sdw_w), .fill_v(fill_en), .fill_line(fill_line),
     .rp_pick(rp_pick),
-    .q_o(ldq_q), .empty_w(empty_w), .l2_ok(l2_ok), .rs_ok(rs_ok), .res_v(res_v),
-    .pipe_st(pipe_st), .wb3_st(wb3_st), .wbp_st(wbp_st),
+    .q_o(ldq_q), .empty_w(empty_w), .res_v(res_v),
+    .pipe_st(pipe_st), .dcw_st(dcw_st), .wb3_st(wb3_st), .wbp_st(wbp_st),
     .ag_acc(ag_acc), .kill_cur(kill_cur), .rdy9(rdy9),
     .mi_v(mi_v), .mi_idx(mi_idx), .mi_addr(mi_addr), .mi_func3(mi_func3));
 

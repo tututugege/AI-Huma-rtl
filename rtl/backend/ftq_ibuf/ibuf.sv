@@ -17,24 +17,27 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   output ib_entry_t                      issue_entry [DECODE_WIDTH]
 );
 
-  logic [IB_IDX_W-1:0]    head_q;
-  logic [IB_IDX_W-1:0]    head_d;
-  logic [IB_IDX_W-1:0]    tail_q;
-  logic [IB_IDX_W-1:0]    tail_d;
-  logic [IB_COUNT_W-1:0]  count_q;
-  logic [IB_COUNT_W-1:0]  count_d;
+  // Independent wrap-bit head/tail tags; count derived as tail - head (decouples pop_cnt from push_cnt)
+  logic [IB_COUNT_W-1:0]  head_tag_q, head_tag_d;
+  logic [IB_COUNT_W-1:0]  tail_tag_q, tail_tag_d;
+  logic [IB_IDX_W-1:0]    head_w, tail_w;
+  logic [IB_COUNT_W-1:0]  count_w;
   ib_entry_t              entry_q [IDU_INST_BUFFER_SIZE];
+
+  assign head_w  = head_tag_q[IB_IDX_W-1:0];
+  assign tail_w  = tail_tag_q[IB_IDX_W-1:0];
+  assign count_w = tail_tag_q - head_tag_q;
 
   logic [IB_IDX_W-1:0]    lane_slot [BACKEND_FETCH_WIDTH];  // slot each lane would write
   logic [BACKEND_FETCH_WIDTH-1:0] slot_hit [IDU_INST_BUFFER_SIZE];
   logic                   slot_wr_en [IDU_INST_BUFFER_SIZE];
   ib_entry_t              slot_wr_data [IDU_INST_BUFFER_SIZE];
 
-  assign count = count_q;
+  assign count = count_w;
 
   // Ref: InstructionBuffer::push_back (one write port per lane, compacted by rank)
   always_comb begin
-    for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) lane_slot[i] = tail_q + IB_IDX_W'(push_rank[i]);
+    for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) lane_slot[i] = tail_w + IB_IDX_W'(push_rank[i]);
   end
 
   for (genvar j = 0; j < IDU_INST_BUFFER_SIZE; j++) begin : g_slot
@@ -48,17 +51,12 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 
   // Ref: PreIduQueue::comb_fire (clear on flush/mispredict, else pop then push) + InstructionBuffer::pop_front
   always_comb begin
-    head_d  = head_q;
-    tail_d  = tail_q;
-    count_d = count_q;
     if (clear) begin
-      head_d  = '0;
-      tail_d  = '0;
-      count_d = '0;
+      head_tag_d = '0;
+      tail_tag_d = '0;
     end else begin
-      head_d  = head_q + IB_IDX_W'(pop_cnt);
-      tail_d  = tail_q + IB_IDX_W'(push_cnt);
-      count_d = count_q + IB_COUNT_W'(push_cnt) - IB_COUNT_W'(pop_cnt);
+      head_tag_d = head_tag_q + IB_COUNT_W'(pop_cnt);
+      tail_tag_d = tail_tag_q + IB_COUNT_W'(push_cnt);
     end
   end
 
@@ -67,8 +65,8 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   ib_entry_t buf_entry [DECODE_WIDTH];
   always_comb begin
     for (int i = 0; i < DECODE_WIDTH; i++) begin
-      buf_valid[i] = count_q > IB_COUNT_W'(i);
-      buf_entry[i] = entry_q[head_q + IB_IDX_W'(i)];
+      buf_valid[i] = count_w > IB_COUNT_W'(i);
+      buf_entry[i] = entry_q[head_w + IB_IDX_W'(i)];
     end
   end
 
@@ -81,19 +79,17 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
     ttg_onehot_mux #(.N(BACKEND_FETCH_WIDTH), .W($bits(ib_entry_t))) u_bp (
       .sel(bp_sel[i]), .data(push_entry), .out(bp_entry[i]));
-    assign issue_valid[i] = (count_q == '0) ? (|bp_sel[i]) : buf_valid[i];
-    assign issue_entry[i] = (count_q == '0) ? bp_entry[i] : buf_entry[i];
+    assign issue_valid[i] = (count_w == '0) ? (|bp_sel[i]) : buf_valid[i];
+    assign issue_entry[i] = (count_w == '0) ? bp_entry[i] : buf_entry[i];
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_q  <= '0;
-      tail_q  <= '0;
-      count_q <= '0;
+      head_tag_q <= '0;
+      tail_tag_q <= '0;
     end else begin
-      head_q  <= head_d;
-      tail_q  <= tail_d;
-      count_q <= count_d;
+      head_tag_q <= head_tag_d;
+      tail_tag_q <= tail_tag_d;
     end
   end
 

@@ -1,6 +1,6 @@
 `default_nettype none
 // Ref: MemSubSystem/include/BingoHw.h (EXP-058 / EXP-076 L2 Bingo)
-// 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 3-state FSM.
+// 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 5-state FSM (1-cycle SRAM capture).
 module l2_bingo_pht
   import l2_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim;
@@ -30,7 +30,13 @@ module l2_bingo_pht
   localparam int PHTL_W     = 10 + 128;
   localparam int PHTS_W     = 5  + 128;
 
-  typedef enum logic [1:0] { ST_IDLE = 2'd0, ST_PRED = 2'd1, ST_CMT = 2'd2 } fsm_t;
+  typedef enum logic [2:0] {
+    ST_IDLE    = 3'd0,
+    ST_PRED_RD = 3'd1,
+    ST_PRED    = 3'd2,
+    ST_CMT_RD  = 3'd3,
+    ST_CMT     = 3'd4
+  } fsm_t;
 
   function automatic logic [7:0] phtl_idx(input logic [15:0] k16);
     return k16[7:0] ^ k16[15:8];
@@ -62,8 +68,10 @@ module l2_bingo_pht
   logic [PHTL_W-1:0]   phtl_wr_data;
   logic [PHTS_W-1:0]   phts_wr_data;
   logic [PHTL_W-1:0]   rd_phtl_q [PHT_WAYS];
+  logic [PHTL_W-1:0]   cap_phtl_q [PHT_WAYS];
   logic [PHT_WAYS-1:0] rd_phtl_v_q;
   logic [PHTS_W-1:0]   rd_phts_q [PHT_WAYS];
+  logic [PHTS_W-1:0]   cap_phts_q [PHT_WAYS];
   logic [PHT_WAYS-1:0] rd_phts_v_q;
 
   logic                phtl_plru_we, phts_plru_we;
@@ -120,16 +128,16 @@ module l2_bingo_pht
     pred_idx_l = phtl_idx(pred_cur_key_q[15:0]);
     pred_idx_s = phts_idx({pred_cur_pch_q[11:8], pred_cur_pch_q[6:0]});
     for (int w = 0; w < PHT_WAYS; w++) begin
-      pred_l_eq[w] = rd_phtl_v_q[w] && (rd_phtl_q[w][137:128] == pred_tag_l);
-      pred_s_eq[w] = rd_phts_v_q[w] && (rd_phts_q[w][132:128] == pred_tag_s);
+      pred_l_eq[w] = rd_phtl_v_q[w] && (cap_phtl_q[w][137:128] == pred_tag_l);
+      pred_s_eq[w] = rd_phts_v_q[w] && (cap_phts_q[w][132:128] == pred_tag_s);
     end
     pred_l_hit = |pred_l_eq;
     pred_l_way = pred_l_eq[0] ? 2'd0 : pred_l_eq[1] ? 2'd1 : pred_l_eq[2] ? 2'd2 : 2'd3;
     pred_s_hit = !pred_l_hit && (|pred_s_eq);
     pred_s_way = pred_s_eq[0] ? 2'd0 : pred_s_eq[1] ? 2'd1 : pred_s_eq[2] ? 2'd2 : 2'd3;
     for (int b = 0; b < 64; b++) begin
-      pred_l_mask[b] = (rd_phtl_q[pred_l_way][2*b +: 2] != 2'd0);
-      pred_s_mask[b] = (rd_phts_q[pred_s_way][2*b +: 2] != 2'd0);
+      pred_l_mask[b] = (cap_phtl_q[pred_l_way][2*b +: 2] != 2'd0);
+      pred_s_mask[b] = (cap_phts_q[pred_s_way][2*b +: 2] != 2'd0);
     end
     pred_s_rot = (pred_cur_off_q == 6'd0) ? pred_s_mask
                : ((pred_s_mask << pred_cur_off_q) | (pred_s_mask >> (7'd64 - {1'b0, pred_cur_off_q})));
@@ -163,8 +171,8 @@ module l2_bingo_pht
     cmt_idx_s = phts_idx({cmt_pch[11:8], cmt_pch[6:0]});
     cmt_tag_s = cmt_pch[11:7];
     for (int w = 0; w < PHT_WAYS; w++) begin
-      cmt_l_eq[w] = rd_phtl_v_q[w] && (rd_phtl_q[w][137:128] == cmt_tag_l);
-      cmt_s_eq[w] = rd_phts_v_q[w] && (rd_phts_q[w][132:128] == cmt_tag_s);
+      cmt_l_eq[w] = rd_phtl_v_q[w] && (cap_phtl_q[w][137:128] == cmt_tag_l);
+      cmt_s_eq[w] = rd_phts_v_q[w] && (cap_phts_q[w][132:128] == cmt_tag_s);
     end
     cmt_l_hit = |cmt_l_eq;
     if (cmt_l_hit)            cmt_l_way = cmt_l_eq[0] ? 2'd0 : cmt_l_eq[1] ? 2'd1 : cmt_l_eq[2] ? 2'd2 : 2'd3;
@@ -187,8 +195,8 @@ module l2_bingo_pht
     cmt_s_wdata[132:128] = cmt_tag_s;
     for (int b = 0; b < 64; b++) begin
       logic [1:0] cl, cs;
-      cl = rd_phtl_q[cmt_l_way][2*b +: 2];
-      cs = rd_phts_q[cmt_s_way][2*b +: 2];
+      cl = cap_phtl_q[cmt_l_way][2*b +: 2];
+      cs = cap_phts_q[cmt_s_way][2*b +: 2];
       if (!cmt_l_hit)             cmt_l_wdata[2*b +: 2] = cmt_cur_mask_q[b] ? 2'd2 : 2'd0;
       else if (cmt_cur_mask_q[b]) cmt_l_wdata[2*b +: 2] = (cl == 2'd3) ? 2'd3 : (cl + 2'd1);
       else                        cmt_l_wdata[2*b +: 2] = (cl == 2'd0) ? 2'd0 : (cl - 2'd1);
@@ -218,7 +226,11 @@ module l2_bingo_pht
     phtl_plru_idx  = 8'd0; phts_plru_idx = 7'd0;
     phtl_plru_wval = 3'd0; phts_plru_wval = 3'd0;
 
-    if (fsm_q == ST_PRED) begin
+    if (fsm_q == ST_PRED_RD) begin
+      fsm_d = ST_PRED;
+    end else if (fsm_q == ST_CMT_RD) begin
+      fsm_d = ST_CMT;
+    end else if (fsm_q == ST_PRED) begin
       if (pred_l_hit) begin
         phtl_plru_we = 1'b1; phtl_plru_idx = pred_idx_l;
         phtl_plru_wval = ttg_plru4_touch(phtl_plru_q[pred_idx_l], pred_l_way);
@@ -242,14 +254,14 @@ module l2_bingo_pht
       pred_cur_reg_d = pred_pend_reg; pred_cur_key_d = pred_pend_key;
       pred_cur_pch_d = pred_pend_pch; pred_cur_off_d = pred_pend_off;
       pred_consume = 1'b1;
-      fsm_d = ST_PRED;
+      fsm_d = ST_PRED_RD;
     end else if (!cmt_empty) begin
       phtl_rd_en = 1'b1; phts_rd_en = 1'b1;
       phtl_rd_idx = phtl_idx(cmt_head_key[15:0]);
       phts_rd_idx = phts_idx({cmt_head_key[17:14], cmt_head_key[12:6]});
       cmt_cur_key_d = cmt_head_key; cmt_cur_off_d = cmt_head_off; cmt_cur_mask_d = cmt_head_mask;
       cmt_pop = 1'b1;
-      fsm_d = ST_CMT;
+      fsm_d = ST_CMT_RD;
     end
   end
 
@@ -279,6 +291,12 @@ module l2_bingo_pht
     cmt_cur_key_q  <= cmt_cur_key_d;
     cmt_cur_off_q  <= cmt_cur_off_d;
     cmt_cur_mask_q <= cmt_cur_mask_d;
+    if (fsm_q == ST_PRED_RD || fsm_q == ST_CMT_RD) begin
+      for (int w = 0; w < PHT_WAYS; w++) begin
+        cap_phtl_q[w] <= rd_phtl_q[w];
+        cap_phts_q[w] <= rd_phts_q[w];
+      end
+    end
   end
 
   logic unused_ok;

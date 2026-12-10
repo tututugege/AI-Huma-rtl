@@ -27,7 +27,6 @@ module lp_ldq_ent
   input  logic                l2_is_b,             // decision comes from L2b (STLF confirm), not L2a
   input  logic [EPW-1:0]      l2_ep,
   input  lp_l2dec_t           l2_dec,
-  output logic                l2_ok,
   // P3b DCache response that targets this entry
   input  logic                rs_v,
   input  logic [EPW-1:0]      rs_ep,
@@ -35,7 +34,6 @@ module lp_ldq_ent
   input  logic [1:0]          rs_rep,
   input  logic [XLEN_BITS-1:0]         rs_raw,
   input  logic                rs_busy,             // the response port already carries an L2 write-back
-  output logic                rs_ok,
   // P5 write-back
   input  logic                wb_go,
   input  logic                wb_go_d,             // the write-back comes from the direct / L3 path (not a WBP pick)
@@ -77,6 +75,7 @@ module lp_ldq_ent
   input  logic [NLD-1:0]      l1_tgt,
   input  logic [NLD-1:0]      l1_launch,
   output logic                pipe_st,             // registered state == PIPE
+  output logic                dcw_st,              // registered state == DCW
   output logic                wb3_st,              // registered state == WB3 (L3 register of the port holds it)
   output logic                wbp_st,              // registered state == WBP
   output logic                kill_cur,            // killed by this cycle's flush / mispredict (registered fields only)
@@ -135,7 +134,7 @@ module lp_ldq_ent
 
   // ---- state chain P2 .. P3 ----
   lp_ld_st_t st1, st2, st3;
-  logic      park_a, park_b;
+  logic      l2_ok, rs_ok, park_a, park_b;
   always_comb begin
     st1 = st_q;
     if (mm_go && st_q == LS_MMR) st1 = LS_WBP;
@@ -223,6 +222,7 @@ module lp_ldq_ent
     for (int k = 0; k < NLD; k++) if (tl_tgt[k]) tl_s = tl[k];
     st5 = (|ag_acc) ? LS_PIPE : st4v;
     pipe_st = st_q == LS_PIPE;
+    dcw_st  = st_q == LS_DCW;
     wb3_st  = st_q == LS_WB3;
     wbp_st  = st_q == LS_WBP;
     vaddr6 = (|ag_acc) ? ag_s.vaddr : f_q.vaddr;
