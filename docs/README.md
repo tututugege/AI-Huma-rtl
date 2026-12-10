@@ -13,7 +13,7 @@ rtl 是 AI-Huma 的 `rv64gc` + `Sv39` SystemVerilog 实现（含全套自研可�
 | [05-module-tracker.md](05-module-tracker.md) | 模块进度表（**自动生成**，`make tracker`，来源是各模块笔记头部） | 查某个模块的状态 |
 | [06-equivalence-policy.md](06-equivalence-policy.md) | 正确性原则：现行门禁是什么、不比较什么 | 所有人 |
 | [08-risk-register.md](08-risk-register.md) | 风险登记簿：验证缺口、架构限制、基础设施债（只记风险，待办在总仓库 `docs/TODO.md`） | 改动前后、评估可信度 |
-| [09-synthesis-report.md](09-synthesis-report.md) | 综合（Yosys 代理、快速 PPA 各层、TSMC 28nm DC）方法和逐模块数字 | 评估面积与逻辑深度 |
+| [09-synthesis-report.md](09-synthesis-report.md) | 综合（Yosys 代理、快速 PPA 各层、SMIC 12nm 9T + VMC 真实 SRAM / 历史 TSMC 28nm DC）方法和逐模块数字 | 评估面积与逻辑深度 |
 | [modules/](modules/) | 每个模块的设计笔记（[模板](modules/TEMPLATE.md)，改动 RTL 前必须先更新，见总仓库 `WORKFLOW.md` 第 7 节） | 写/改该模块 |
 | [deviations.md](deviations.md) | 旧体系下与旧参考模型的差异登记（不再新增；S 编号仍被引用） | 查某个 S 编号 |
 | [../scripts/README.md](../scripts/README.md) | 脚本索引（lint、门禁、单元检查、综合、Linux 对齐） | 跑东西之前 |
@@ -27,7 +27,7 @@ export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"   # iprc-jump 必须用 Ver
 make cfg                                               # 从 trace-model/include/config.h 生成 rtl/common/ttg_cfg_pkg.sv（不要手改）
 bash scripts/lint.sh && bash scripts/lint_chip.sh && bash scripts/lint_soc.sh
 SOC_FM=1 CORE_OUT=$PWD/build/core_fm bash tb/core/build.sh
-bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate  # 77 个程序门禁，并报告与 trace-model 周期不同的个数
+bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate  # 78 个程序门禁，并报告与 trace-model 周期不同的个数
 bash scripts/soc_gate.sh                               # 真实全片 SoC（chip_top）一键门禁（lint_soc + axi_unit + 6 项 soc_tb 测试）
 bash scripts/mul_check.sh && bash scripts/div_check.sh && bash scripts/fp_synth_check.sh
 make tracker                                           # 由 docs/modules/*.md 头部重新生成 05 进度表

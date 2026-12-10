@@ -4,12 +4,12 @@ area: backend
 rtl: rtl/backend/isu
 model: trace-model back-end/Isu.cpp、back-end/include/Isu.h、back-end/include/IssueQueue.h（调度单元 `back.isu`，类 `Isu`，阶段 `comb_issue`）
 status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 **`0.88 → 0.73 ns`**（reg2reg `0.82 ns`），WNS **`−0.43 → −0.40 ns`**（~**1.19–1.22 GHz**），TNS `−9,855`，面积 **`177.02k µm²`**（香山式并行 `select`/`cancel` + 9b `u_read_fw` 使 INT ALU IQ 链彻底退出前十，新顶路径移至 64 项 MEM/BR IQ）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 **`0.88 → 0.73 ns`**（reg2reg `0.82 ns`），WNS **`−0.43 → −0.40 ns`**（~**1.19–1.22 GHz**），TNS `−9,855`，面积 **`177.02k µm²`**（并行 `select`/`cancel` + 9b `u_read_fw` 使 INT ALU IQ 链彻底退出前十，新顶路径移至 64 项 MEM/BR IQ）
 ---
 
 # isu 设计文档
 
-> **2026-12-03 `EXP-082 Wave 3`（香山昆明湖并行 `select`/`cancel` + 轻量 9b `u_read_fw`）**：
+> **2026-12-03 `EXP-082 Wave 3`（并行 `select`/`cancel` + 轻量 9b `u_read_fw`）**：
 > - `isu_iq_store.sv` 将 `slot_ready[i]` 改为纯 FF（`valid_q && !rr_active && !wait1_q && !wait2_raw && !wait3_raw`），不再在 `u_select` 前串联 `cancel`；改为与 `u_select` 并行导出 `slot_cn[i]`；
 > - `isu_iq.sv` 在 `u_select` 后由 `port_cn = |(sel_onehot[p] & slot_cn)` 门控 `cand_valid[p] = sel_valid[p] && !issue_block && !port_cn`（对齐模型 `IssueQueue::comb_issue()`）；并新增预译码 1-bit `slot_fw_ok_q` 与轻量 `32:1 × 9b` 专用 `u_read_fw`（`grant_fw_ok` / `grant_fw_preg`），将快速唤醒从 138-bit `u_read` 主载荷多路器彻底解耦（`isu_wake_src.sv` / `isu.sv` 同步接入）。
 
