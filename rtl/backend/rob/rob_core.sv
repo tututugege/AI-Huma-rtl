@@ -83,23 +83,26 @@ module rob_core
   localparam int SLOTW = 1 + ROB_ENTRY_W;
   localparam int CW    = $clog2(NB + 1);   // 0 .. 8
 
-  // ---- state ----
-  logic [IW-1:0] head_q;
-  logic          hflag_q;
-  logic [IW:0]   count_q;
+  // ---- state (independent wrap-bit head/tail tags; count_w derived as tail - head) ----
+  logic [IW:0]   head_tag_q, tail_tag_q;
+  logic [IW-1:0] head_w;
+  logic          hflag_w;
+  logic [IW:0]   count_w;
+  assign {hflag_w, head_w} = head_tag_q;
+  assign count_w           = tail_tag_q - head_tag_q;
   logic [CW-1:0] prev_ctl_q, prev_blk_q;   // control-flow instructions / fetch-block ends committed last cycle
-  // registered views of the head (kept in step with head_q, so the read does not decode the pointer every cycle)
+  // registered views of the head (kept in step with head_w, so the read does not decode the pointer every cycle)
   logic [NL-1:0] rd_onehot_q [NB]; // one-hot line of bank b that holds a window slot
   logic [NB-1:0] hb_oh_q;          // one-hot head bank
   // unified oldest-trap tval register (pf_load / pf_store vaddr or illegal instruction word)
   logic          trap_v_q, trap_v_d;
   logic [IW-1:0] trap_idx_q, trap_idx_d;
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
-  logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_q has settled
+  logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_w has settled
   // next state
+  logic [IW:0]   head_tag_d, tail_tag_d;
   logic [IW-1:0] head_d;
-  logic          hflag_d;
-  logic [IW:0]   count_d;
+  assign head_d = head_tag_d[IW-1:0];
 
   // ---- storage ----
   logic       slot_valid [NB][NL];
@@ -132,7 +135,7 @@ module rob_core
 
   rob_wb_decode u_wb_decode (.wb(wb), .wb_ev(wb_ev));
 
-  assign nonempty    = count_q != '0;
+  assign nonempty    = count_w != '0;
   assign mispred_any = dec_mispred;
   assign recover     = dec_mispred && !flush_w;
   // ---- read: bank b holds window slot (b - head) mod 8, in the head line or the next one ----
@@ -157,7 +160,7 @@ module rob_core
   for (genvar k = 0; k < NB; k++) begin : g_win
     assign w_valid[k]    = w_bits[k][ROB_ENTRY_W];
     assign w_uop[k]      = w_bits[k][ROB_ENTRY_W-1:0];
-    assign w_in[k]       = count_q > (IW+1)'(k);        // the slot holds a valid entry
+    assign w_in[k]       = count_w > (IW+1)'(k);        // the slot holds a valid entry
     assign w_complete[k] = rob_is_complete(w_uop[k]);
     assign w_flush[k]    = rob_is_flush_inst(w_uop[k]);
     assign w_fence[k]    = rob_is_fence_inst(w_uop[k]);
@@ -165,7 +168,7 @@ module rob_core
     assign w_ctl[k]      = (w_uop[k].itype == INST_BR) | (w_uop[k].itype == INST_JAL) |
                            (w_uop[k].itype == INST_JALR);
     assign w_last[k]         = w_uop[k].ftq_is_last;
-    assign commit_rob_idx[k] = head_q + IW'(k);
+    assign commit_rob_idx[k] = head_w + IW'(k);
     assign commit_uop[k]     = w_uop[k];
   end
 
@@ -207,23 +210,23 @@ module rob_core
   logic [BW-1:0] incpl_k;
   ttg_first_set #(.N(NB)) u_incpl (.req(w_in & ~w_complete), .onehot(incpl_oh), .any(bcast_head_incomplete_valid));
   ttg_onehot_to_idx #(.N(NB), .IDXW(BW)) u_incpl_k (.onehot(incpl_oh), .idx(incpl_k));
-  assign bcast_head_incomplete_rob_idx = bcast_head_incomplete_valid ? head_q + IW'(incpl_k) : '0;
+  assign bcast_head_incomplete_rob_idx = bcast_head_incomplete_valid ? head_w + IW'(incpl_k) : '0;
   always_comb begin
     rob2dis_stall = |(w_in & w_flush);
     ftq_req_ftq_idx = w_uop[0].ftq_idx;
     ftq_req_ftq_offset = w_uop[0].ftq_offset;
     bcast_head_valid = nonempty;
-    bcast_head_rob_idx = nonempty ? head_q : '0;
+    bcast_head_rob_idx = nonempty ? head_w : '0;
   end
 
   // ---- dispatch side (Rob::comb_commit_compact tail, comb_ready) ----
   logic [IW:0] tail_sum;
-  assign tail_sum         = {1'b0, head_q} + count_q;
+  assign tail_sum         = {1'b0, head_w} + count_w;
   assign rob2dis_enq_idx  = tail_sum[IW-1:0];
-  assign rob2dis_rob_flag = hflag_q ^ tail_sum[IW];
-  assign rob2dis_free     = (IW+1)'(ROB_NUM) - count_q;
+  assign rob2dis_rob_flag = hflag_w ^ tail_sum[IW];
+  assign rob2dis_free     = (IW+1)'(ROB_NUM) - count_w;
   assign rob2dis_empty    = !nonempty;
-  assign rob2dis_ready    = count_q != (IW+1)'(ROB_NUM);
+  assign rob2dis_ready    = count_w != (IW+1)'(ROB_NUM);
 
   // ---- enqueue (Rob::comb_fire): Dispatch numbered the fired slots tail, tail+1, ...; bank b takes the slot
   // whose rob_idx falls in it (at most one: at most 8 consecutive entries) ----
@@ -260,7 +263,7 @@ module rob_core
     ) u_inst_sram (
       .clk  (clk), .rst_n(rst_n),
       .re   (hb_oh_q[b]),
-      .raddr(head_q[IW-1:BW]),
+      .raddr(head_w[IW-1:BW]),
       .rdata(bank_inst_rd[b]),
       .we   (bank_we[b]),
       .waddr(bank_line[b]),
@@ -268,10 +271,10 @@ module rob_core
       .wmask(1'b1)
     );
   end
-  assign head_inst_word = bank_inst_rd[head_q[BW-1:0]];
+  assign head_inst_word = bank_inst_rd[head_w[BW-1:0]];
 
   // ---- branch recovery (Rob::comb_branch): keep the entries up to the branch ----
-  assign br_off = dec_redirect_rob_idx - head_q;
+  assign br_off = dec_redirect_rob_idx - head_w;
   assign keep   = {1'b0, br_off} + (IW+1)'(1);
 
   // ---- storage ----
@@ -280,7 +283,7 @@ module rob_core
       localparam int E = l * NB + b;
       logic [IW-1:0] off;
       logic          clr_commit, clr_branch, mark;
-      assign off        = IW'(E) - head_q;
+      assign off        = IW'(E) - head_w;
       // committed: window slot (b - head) mod 8 of the line that bank b reads
       assign clr_commit = bank_clr[b] && rd_onehot_q[b][l];
       assign clr_branch = recover && off > br_off;
@@ -327,15 +330,15 @@ module rob_core
       trap_cand_idx[k] = '0;
       trap_cand_val[k] = '0;
     end
-    k0[0].v          = trap_v_q && !(recover && ((trap_idx_q - head_q) > br_off));
-    k0[0].off        = trap_idx_q - head_q;
+    k0[0].v          = trap_v_q && !(recover && ((trap_idx_q - head_w) > br_off));
+    k0[0].off        = trap_idx_q - head_w;
     k0[0].src        = 3'd0;
     trap_cand_idx[0] = trap_idx_q;
     trap_cand_val[0] = trap_val_q;
 
     for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
       logic [IW-1:0] off_p;
-      off_p = wb_ev[ROB_WB_LD_BASE + k].rob_idx - head_q;
+      off_p = wb_ev[ROB_WB_LD_BASE + k].rob_idx - head_w;
       k0[1 + k].v          = wb_ev[ROB_WB_LD_BASE + k].valid &&
                              (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store) &&
                              (!recover || (off_p <= br_off));
@@ -346,7 +349,7 @@ module rob_core
     end
     for (int k = 0; k < LSU_STA_COUNT; k++) begin
       logic [IW-1:0] off_p;
-      off_p = wb_ev[ROB_WB_STA_BASE + k].rob_idx - head_q;
+      off_p = wb_ev[ROB_WB_STA_BASE + k].rob_idx - head_w;
       k0[1 + LSU_LOAD_WB_WIDTH + k].v          =
         wb_ev[ROB_WB_STA_BASE + k].valid &&
         (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store) &&
@@ -383,7 +386,7 @@ module rob_core
   rob_trap_ctrl u_trap (
     .single_commit(single_commit), .interrupt_fire(interrupt_fire),
     .single_uop(w_uop[0]), .ftq_resp_pc(ftq_resp_pc),
-    .oldest_trap_val((trap_v_q && (trap_idx_q == head_q)) ? trap_val_q : '0),
+    .oldest_trap_val((trap_v_q && (trap_idx_q == head_w)) ? trap_val_q : '0),
     .head_inst_word(head_inst_word),
     .flush(flush_w), .exception(bcast_exception), .mret(bcast_mret), .sret(bcast_sret), .ecall(bcast_ecall),
     .fence(bcast_fence), .fence_i(bcast_fence_i),
@@ -398,15 +401,14 @@ module rob_core
   // ---- next state (Rob::seq): flush > recovery > commit + enqueue.  commit_valid is a thermometer (a prefix), so the
   // committed count selects among precomputed head+j / (count+m_fire)-j candidates (no adder after commit_valid!) ----
   logic [NB:0] n_oh;
-  logic [IW:0] cnt_base, keep_plus_fire;
-  logic [IW:0] head_cand [NB+1], cnt_cand [NB+1];
-  logic [IW:0] head_sel, cnt_sel;
+  logic [IW:0] tail_norm, tail_rec;
+  logic [IW:0] head_cand [NB+1];
+  logic [IW:0] head_sel;
 
-  assign cnt_base       = count_q + (IW+1)'(m_fire);
-  assign keep_plus_fire = keep + (IW+1)'(m_fire);
+  assign tail_norm = tail_tag_q + (IW+1)'(m_fire);
+  assign tail_rec  = head_tag_q + keep + (IW+1)'(m_fire);
   for (genvar j = 0; j <= NB; j++) begin : g_next_cand
-    assign head_cand[j] = {hflag_q, head_q} + (IW+1)'(j);   // the flag flips when the head wraps
-    assign cnt_cand[j]  = cnt_base - (IW+1)'(j);
+    assign head_cand[j] = head_tag_q + (IW+1)'(j);   // the flag flips when the head wraps
   end
 
   always_comb begin
@@ -416,15 +418,14 @@ module rob_core
   end
 
   ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_head_sel (.sel(n_oh), .data(head_cand), .out(head_sel));
-  ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_cnt_sel  (.sel(n_oh), .data(cnt_cand),  .out(cnt_sel));
 
   always_comb begin
     if (flush_w) begin
-      {hflag_d, head_d} = '0;
-      count_d = '0;
+      head_tag_d = '0;
+      tail_tag_d = '0;
     end else begin
-      {hflag_d, head_d} = head_sel;
-      count_d = recover ? keep_plus_fire : cnt_sel;
+      head_tag_d = head_sel;
+      tail_tag_d = recover ? tail_rec : tail_norm;
     end
   end
 
@@ -443,9 +444,8 @@ module rob_core
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_q     <= '0;
-      hflag_q    <= 1'b0;
-      count_q    <= '0;
+      head_tag_q <= '0;
+      tail_tag_q <= '0;
       prev_ctl_q <= '0;
       prev_blk_q <= '0;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= NL'(1);
@@ -457,9 +457,8 @@ module rob_core
     end else begin
       prev_ctl_q        <= ctl_c;
       prev_blk_q        <= blk_c;
-      head_q            <= head_d;
-      hflag_q           <= hflag_d;
-      count_q           <= count_d;
+      head_tag_q        <= head_tag_d;
+      tail_tag_q        <= tail_tag_d;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= rd_onehot_d[b];
       for (int b = 0; b < NB; b++) hb_oh_q[b] <= head_d[BW-1:0] == BW'(b);
       trap_v_q          <= trap_v_d;
@@ -472,7 +471,7 @@ module rob_core
 `ifndef SYNTHESIS
   for (genvar b = 0; b < NB; b++) begin : g_sva_rd
     assert property (@(posedge clk) disable iff (!rst_n)
-      rd_onehot_q[b] == (NL'(1) << (head_q[IW-1:BW] + LW'({1'b0, head_q[BW-1:0]} > (BW + 1)'(b)))));
+      rd_onehot_q[b] == (NL'(1) << (head_w[IW-1:BW] + LW'({1'b0, head_w[BW-1:0]} > (BW + 1)'(b)))));
   end
 `endif
 

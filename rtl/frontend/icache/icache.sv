@@ -175,8 +175,8 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
       b_miss_en_q <= !invalidate && b_miss_en;
       if (b_miss_en) b_miss_va_q <= f0_b_addr;
     end
-    if (!rst_n)                             f1_byp_line_q <= '0;
-    else if (f1_d.valid && !f1_d.from_sram) f1_byp_line_q <= f0_byp_line;
+    if (!rst_n)                              f1_byp_line_q <= '0;
+    else if (f0_resp_valid && !f0_from_sram) f1_byp_line_q <= f0_byp_line;
   end
 
   icache_fdip u_fdip (
