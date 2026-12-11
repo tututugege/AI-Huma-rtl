@@ -9,6 +9,9 @@ depth: 17 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra
 
 # exu_fu 设计文档
 
+> **2026-12-10 `rtl/prf-p2a`（BRU 并入 Port 4/5 + 输出 `JAL`/`JALR` 链路值 `result`）**：
+> - `bru.sv` 新增 `output logic [XLEN_BITS-1:0] result`（`is_jump ? pc_plus4 : '0`，零新增加法器，直接复用既有 `pc_plus4`），配合单 uop `JAL`/`JALR` 在 Port 4/5 一次完成目标判定与链路值写回/旁路。
+
 > **2026-11-28 `rtl/iss-rr`（Wall #2 + Wall #3）**：
 > - **Wall #3**：将 `fp_fma_core` 原 Stage 1（`53×53` 乘 + `163b` 对齐 + `163b` 比较/加减/判零）拆为 **S1a（乘法 + C 对齐 → `s1b_*_q`）** 与 **S1b（加减 + 符号 + exact_zero → `s2_*_q`）**，总延迟从 3 拍增至 **4 拍**（`FP_FMA_LAT = 4`，由 `trace-model` `CFG_FP_FMA_LAT = 5` 同步至 `ttg_cfg_pkg.sv`）；
 > - **Wall #2**：`exu_iter_ctl` 将 `wb_next = live && (cnt_q == 1)` 对齐到 `live`，并新增提前 2 拍组合信号 `wb_in2 = (accept && (lat_m1 == 1)) || (live && (cnt_q == 2))`（经 `div_unit` 输出 `div_wb_in2`，兼容 early-out `L=2`）。

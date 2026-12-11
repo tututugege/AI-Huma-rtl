@@ -20,7 +20,8 @@ module isu_iq_select
   input  logic [SIZE-1:0] older [SIZE],         // age matrix: older[i][j] = slot j is older than slot i
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [SIZE-1:0] port_ok [NP],         // slots port p may take this cycle (cap_match & completion cycle free)
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only by IQ_MEM
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: br_mask read only by INT0/INT1; ld_* read only by IQ_MEM
+  input  logic [SIZE-1:0] br_mask,              // per-slot OP_MASK_BR flag (registered in isu_iq)
   input  logic [2:0]      ld_budget,            // max normal loads IQ_MEM may issue this cycle (0..LSU_LDU_COUNT)
   input  logic            ld_head_bypass,       // allow 1 emergency load matching head_incomplete_rob_idx
   input  logic [SIZE-1:0] ld_head_hit,          // slot_uop[i].rob_idx == head_incomplete_rob_idx
@@ -28,12 +29,6 @@ module isu_iq_select
   output logic [SIZE-1:0] sel_onehot [NP],      // slot chosen by each port (all zero when none)
   output logic [NP-1:0]   sel_valid             // port found a slot
 );
-
-  function automatic bit first_of_cap(input int qid, input int p);
-    bit f = 1'b1;
-    for (int q = 0; q < p; q++) if ((port_cap(iq_port(qid, q)) & port_cap(iq_port(qid, p))) != '0) f = 1'b0;
-    return f;
-  endfunction
 
   if (QID == IQ_MEM && AGE_EN && NP == LSU_AGU_COUNT) begin : g_mem_par
     localparam int NLD  = LSU_LDU_COUNT;
@@ -148,14 +143,20 @@ module isu_iq_select
       end
       assign candidate = ready & port_ok[p] & ~taken_c[p];
       assign sel_onehot[p] = oh;
-      // first port of its capability: no earlier port could take any slot this port can
-      localparam bit FIRST = first_of_cap(QID, p);
-      if (AGE_EN && FIRST) begin : g_age
-        // the oldest candidate: a candidate with no older candidate
+      localparam bit HAS_BR = ((CAP & MASK_BR) != '0);
+      if (AGE_EN && HAS_BR) begin : g_br_age
+        // BR-capable INT port (Port 4/5): oldest ready BR/JUMP in parallel with ports 0..1, fallback to ALU.
+        // Earlier ports in IQ_INT0/1 cannot take OP_MASK_BR slots, so br_cand is independent of taken_c[p].
+        logic [SIZE-1:0] br_cand, br_oh, alu_oh;
+        logic            br_v, alu_v;
+        assign br_cand = ready & port_ok[p] & br_mask;
         for (genvar i = 0; i < SIZE; i++) begin : g_old
-          assign oh[i] = candidate[i] && !(|(older[i] & candidate));
+          assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
         end
-        assign sel_valid[p] = |candidate;
+        assign br_v = |br_cand;
+        ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(alu_oh), .any(alu_v));
+        assign oh           = br_v ? br_oh : alu_oh;
+        assign sel_valid[p] = br_v || alu_v;
       end else begin : g_slot_prio
         ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(oh), .any(sel_valid[p]));
       end

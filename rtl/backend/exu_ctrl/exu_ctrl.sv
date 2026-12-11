@@ -22,6 +22,7 @@ module exu_ctrl
   input  logic [XLEN_BITS-1:0] fu_agu_result [LSU_AGU_COUNT],
   input  logic [XLEN_BITS-1:0] fu_sdu_result [LSU_SDU_COUNT],
   input  logic [XLEN_BITS-1:0] fu_bru_diag_val [BRU_NUM],
+  input  logic [XLEN_BITS-1:0] fu_bru_result [BRU_NUM],
   input  logic fu_bru_mispred [BRU_NUM],
   input  logic fu_bru_br_taken [BRU_NUM],
   input  logic [N_MC-1:0] fu_mc_complete,
@@ -183,7 +184,7 @@ module exu_ctrl
     .fu_en, .fu_occ, .fu_inst, .alu_ctl, .csr_idx(csr_slot_idx)
   );
   exu_ctrl_fu_in u_fu_in (
-    .fu_alu_result, .fu_agu_result, .fu_sdu_result, .fu_bru_diag_val, .fu_bru_mispred, .fu_bru_br_taken,
+    .fu_alu_result, .fu_agu_result, .fu_sdu_result, .fu_bru_diag_val, .fu_bru_result, .fu_bru_mispred, .fu_bru_br_taken,
     .fu_mc_complete, .fu_mc_result, .fu_mc_dest_preg, .fu_mc_dest_en, .fu_mc_rob_idx, .fu_mc_rob_flag,
     .fu_fp_complete, .fu_fp_result, .fu_fp_fresult, .fu_fp_fflags, .fu_fp_illegal, .fu_fp_dest_preg,
     .fu_fp_dest_en, .fu_fp_rob_idx, .fu_fp_rob_flag, .fu_res

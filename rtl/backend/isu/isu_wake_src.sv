@@ -18,6 +18,7 @@ module isu_wake_src
   input  logic [PRF_IDX_WIDTH-1:0]     exe_div_wake_preg,
   input  logic [LSU_LDU_COUNT-1:0]     cn_port_mask,
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: ports that cannot start a delayed-wake op are not read
+  input  logic [ISSUE_WIDTH-1:0]       rf_cancel,
   // pre-fp-gate grants (equal to grant_valid for single-cycle ALU ops)
   input  logic [ISSUE_WIDTH-1:0]       cand_valid,
   input  logic [ISSUE_WIDTH-1:0]       grant_valid,   // grants of every issue port
@@ -25,6 +26,7 @@ module isu_wake_src
   input  logic [ISSUE_WIDTH-1:0]       grant_fw_ok,   // pre-decoded single-cycle fast-wake enable
   input  logic [$clog2(PRF_NUM)-1:0]   grant_fw_preg [ISSUE_WIDTH], // dedicated INT dest_preg for fast wakeup
   input  logic [LSU_LDU_COUNT-1:0]     grant_spec_mask [ISSUE_WIDTH],
+  input  logic [ISSUE_WIDTH-1:0]       grant_rf_park,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic                         flush_all,
   input  logic                         flush_br,
@@ -50,13 +52,17 @@ module isu_wake_src
   end
 
   // ---- delayed-wake requests: granted uops with a destination whose op class has latency > 1 ----
+  localparam int MUL_CN_W = LSU_LDU_COUNT + MUL_UNITS;
   logic [MUL_UNITS-1:0]     mul_req_valid;
   logic [PRF_IDX_WIDTH-1:0] mul_req_preg [MUL_UNITS];
   logic [ROB_IDX_WIDTH-1:0] mul_req_rob_idx [MUL_UNITS];
   logic [MUL_UNITS-1:0]     mul_req_rob_flag;
-  logic [LSU_LDU_COUNT-1:0] mul_req_spec_mask [MUL_UNITS];
+  logic [MUL_CN_W-1:0]      mul_req_spec_mask [MUL_UNITS];
+  logic [MUL_CN_W-1:0]      mul_cn_mask;
+  assign mul_cn_mask[LSU_LDU_COUNT-1:0] = cn_port_mask;
 
   logic [ALU_NUM-1:0]       fast_spec_v_q, fast_spec_v_d;
+  logic [ALU_NUM-1:0]       fast_rf_park_q, fast_rf_park_d;
   logic [LSU_LDU_COUNT-1:0] fast_spec_mask_q [ALU_NUM], fast_spec_mask_d [ALU_NUM];
   logic [PRF_IDX_WIDTH-1:0] fast_spec_preg_q [ALU_NUM], fast_spec_preg_d [ALU_NUM];
   logic [ROB_IDX_WIDTH-1:0] fast_spec_ridx_q [ALU_NUM], fast_spec_ridx_d [ALU_NUM];
@@ -64,7 +70,9 @@ module isu_wake_src
 
   always_comb begin
     for (int a = 0; a < ALU_NUM; a++) begin
-      fast_cancel_raw[a]   = fast_spec_v_q[a] && (|(fast_spec_mask_q[a] & cn_port_mask));
+      fast_cancel_raw[a]   = fast_spec_v_q[a] &&
+                             ((|(fast_spec_mask_q[a] & cn_port_mask)) ||
+                              (fast_rf_park_q[a] && rf_cancel[IQ_ALU_PORT_BASE + a]));
       fast_cancel_valid[a] = fast_cancel_raw[a] && !flush_all &&
                              !(flush_br && ttg_rob_younger(fast_spec_ridx_q[a], fast_spec_rflag_q[a],
                                                            flush_rob_idx, flush_rob_flag));
@@ -76,19 +84,24 @@ module isu_wake_src
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_port
     if (port_has(MASK_MUL, p)) begin : g_mul
       localparam int R = port_rank(MASK_MUL, p);
+      logic [MUL_UNITS-1:0] r_oh;
+      assign r_oh                 = MUL_UNITS'(1) << R;
+      assign mul_cn_mask[LSU_LDU_COUNT + R] = rf_cancel[p];
       assign mul_req_valid[R]     = (MUL_DELAYED != 0) && grant_valid[p] && grant_uop[p].dest_en &&
                                     (grant_uop[p].op == op_t'(dis_pkg::UOP_MUL));
       assign mul_req_preg[R]      = grant_uop[p].dest_preg;
       assign mul_req_rob_idx[R]   = grant_uop[p].rob_idx;
       assign mul_req_rob_flag[R]  = grant_uop[p].rob_flag;
-      assign mul_req_spec_mask[R] = grant_spec_mask[p];
+      assign mul_req_spec_mask[R] = {grant_rf_park[p] ? r_oh : '0, grant_spec_mask[p]};
     end
     // fast wake-up: single-cycle uop with a destination (dedicated 9b mux, decoupled from 138b grant_uop)
     if (port_has(MASK_ALU, p)) begin : g_fast
       localparam int R = port_rank(MASK_ALU, p);
       assign wake_valid[FAST_WAKE_BASE + R] = cand_valid[p] && grant_fw_ok[p];
       assign wake_preg[FAST_WAKE_BASE + R]  = PRF_IDX_WIDTH'(grant_fw_preg[p]);
-      assign fast_spec_v_d[R]     = !flush_all && grant_valid[p] && grant_fw_ok[p] && (|grant_spec_mask[p]);
+      assign fast_spec_v_d[R]     = !flush_all && grant_valid[p] && grant_fw_ok[p] &&
+                                    ((|grant_spec_mask[p]) || grant_rf_park[p]);
+      assign fast_rf_park_d[R]    = grant_rf_park[p];
       assign fast_spec_mask_d[R]  = grant_spec_mask[p];
       assign fast_spec_preg_d[R]  = PRF_IDX_WIDTH'(grant_fw_preg[p]);
       assign fast_spec_ridx_d[R]  = grant_uop[p].rob_idx;
@@ -99,6 +112,7 @@ module isu_wake_src
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       fast_spec_v_q     <= '0;
+      fast_rf_park_q    <= '0;
       fast_spec_rflag_q <= '0;
       for (int a = 0; a < ALU_NUM; a++) begin
         fast_spec_mask_q[a] <= '0;
@@ -107,6 +121,7 @@ module isu_wake_src
       end
     end else begin
       fast_spec_v_q     <= fast_spec_v_d;
+      fast_rf_park_q    <= fast_rf_park_d;
       fast_spec_rflag_q <= fast_spec_rflag_d;
       for (int a = 0; a < ALU_NUM; a++) begin
         fast_spec_mask_q[a] <= fast_spec_mask_d[a];
@@ -117,12 +132,14 @@ module isu_wake_src
   end
 
   // ---- F/D: delayed wake-ups of the FP units (and of I2F on the integer ports), countdown slots ----
+  localparam int FP_CN_W = LSU_LDU_COUNT + 1;
   logic [FP_REQ_UNITS-1:0]  fp_req_valid;
   logic [PRF_IDX_WIDTH-1:0] fp_req_preg [FP_REQ_UNITS];
   logic [ROB_IDX_WIDTH-1:0] fp_req_rob_idx [FP_REQ_UNITS];
   logic [FP_REQ_UNITS-1:0]  fp_req_rob_flag;
   logic [FP_COUNT_W-1:0]    fp_req_count [FP_REQ_UNITS];
-  logic [LSU_LDU_COUNT-1:0] fp_req_spec_mask [FP_REQ_UNITS];
+  logic [FP_CN_W-1:0]       fp_req_spec_mask [FP_REQ_UNITS];
+  logic [FP_CN_W-1:0]       fp_cn_mask       [FP_REQ_UNITS];
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_fp_port_req
     if (port_has(MASK_FPD, p)) begin : g_req
       localparam int R = port_rank(MASK_FPD, p);
@@ -138,7 +155,8 @@ module isu_wake_src
       assign fp_req_rob_idx[R]   = grant_uop[p].rob_idx;
       assign fp_req_rob_flag[R]  = grant_uop[p].rob_flag;
       assign fp_req_count[R]     = FP_COUNT_W'(lat - (FP_COUNT_W+1)'(1));
-      assign fp_req_spec_mask[R] = grant_spec_mask[p];
+      assign fp_req_spec_mask[R] = {grant_rf_park[p], grant_spec_mask[p]};
+      assign fp_cn_mask[R]       = {rf_cancel[p], cn_port_mask};
     end
   end
 
@@ -150,10 +168,10 @@ module isu_wake_src
   for (genvar r = 0; r < FP_REQ_UNITS; r++) begin : g_fp_port
     logic [FP_PORT_SLOTS-1:0] p_wv;
     logic [PRF_IDX_WIDTH-1:0] p_wp [FP_PORT_SLOTS];
-    isu_wake_iter #(.SLOTS(FP_PORT_SLOTS), .CW(FP_COUNT_W)) u_fp (
+    isu_wake_iter #(.SLOTS(FP_PORT_SLOTS), .CW(FP_COUNT_W), .CN_W(FP_CN_W)) u_fp (
       .clk(clk), .rst_n(rst_n), .req_valid(fp_req_valid[r]), .req_preg(fp_req_preg[r]),
       .req_rob_idx(fp_req_rob_idx[r]), .req_rob_flag(fp_req_rob_flag[r]),
-      .req_countdown(fp_req_count[r]), .req_spec_mask(fp_req_spec_mask[r]), .cn_port_mask(cn_port_mask),
+      .req_countdown(fp_req_count[r]), .req_spec_mask(fp_req_spec_mask[r]), .cn_port_mask(fp_cn_mask[r]),
       .flush_all(flush_all), .flush_br(flush_br), .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
       .wake_valid(p_wv), .wake_preg(p_wp));
     for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
@@ -182,10 +200,10 @@ module isu_wake_src
     assign mul_req_lane[r] = 1'(r);
   end
 
-  isu_wake_mul #(.SLOTS(MUL_UNITS), .NREQ(MUL_UNITS)) u_mul (
+  isu_wake_mul #(.SLOTS(MUL_UNITS), .NREQ(MUL_UNITS), .CN_W(MUL_CN_W)) u_mul (
     .clk(clk), .rst_n(rst_n), .req_valid(mul_req_valid), .req_preg(mul_req_preg),
     .req_rob_idx(mul_req_rob_idx), .req_rob_flag(mul_req_rob_flag),
-    .req_lane(mul_req_lane), .req_spec_mask(mul_req_spec_mask), .cn_port_mask(cn_port_mask),
+    .req_lane(mul_req_lane), .req_spec_mask(mul_req_spec_mask), .cn_port_mask(mul_cn_mask),
     .flush_all(flush_all), .flush_br(flush_br), .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
     .wake_valid(mul_wake_valid), .wake_preg(mul_wake_preg), .wake_lane(mul_wake_lane));
 

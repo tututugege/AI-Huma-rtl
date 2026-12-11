@@ -9,6 +9,9 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 # rob 设计文档
 
+> **2026-12-10 `rtl/prf-p2a`（删除独立 `ROB_WB_BR` 通道，`ROB_WB_WIDTH: 20 → 18`）**：
+> - `BRU0`/`BRU1` 并入 Port 4/5，分支/跳转随 ALU 写回通道 `exu2rob[4..5]` 完成（`CPLT_G0`）；`rob_pkg::rob_port_cplt_bit` 移除 `ROB_WB_BR_BASE` 分支，`rob_make_event` 既有 `is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR)` 直接覆盖。
+
 > **2026-12-10 `rtl/lsu-split`（`RawQueue` 违例通知与 `flush_self` 自重取机制）**：
 > - `rob_entry` 将 `flush_pipe` 替换为 `flush_self`，由新增输入 `exu2rob_vio_req[LSU_STA_COUNT]`（按 `valid && rob_flag == v.rob_flag` 校验）独立置位；删除 `rob_defer` 逻辑（load 首次写回即完成）；
 > - `rob_core` / `rob_trap_ctrl`：`h_alone` 含 `flush_self`，`single_commit` 对队头 `flush_self` 无须等待 `w_complete[0]`；输出 `rob_bcast_flush_self`（不提交队头、不更新 `arch_rat`/BPU/`fs_dirty`，前端重定向至队头自身 `head_pc` 而非 `head_pc + ilen`）。SMIC 12nm Tier 1 vs `w12`：面积 `54.21k → 55.33k µm²`（`+2.05%`），WNS `−0.57 → −0.58 ns`。

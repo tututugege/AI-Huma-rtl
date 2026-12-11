@@ -9,6 +9,11 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 
 # dispatch 设计文档
 
+> **2026-12-10 `rtl/prf-p2a`（删 `IQ_BR`、单 uop `JAL/JALR`、1-FF 零串行平衡派发）**：
+> - 删除 `IQ_BR`（`IQ_NUM: 6 → 5`，`IQ_INT=0, IQ_MEM=1, IQ_STD=2, IQ_FP=3, IQ_INT1=4`）；`issue_port_cap` 将 `OP_MASK_BR` 并入 Port 4/5（`ISSUE_WIDTH: 18 → 16`）；
+> - `JAL`/`JALR` 改为单 uop（`dis_classify` 对 `JAL`/`JALR` 置 `to_int=0, to_br=1`；`dispatch_decompose` 直接发 `K_BR` 的 `UOP_JUMP` 并保留 `dest_en`，删除 `K_INT` 侧的 `pc+4` 拆分 uop 与 `is_rvc` 立即数覆盖）；`K_BR` 完成组改为 `CPLT_G0`（随 Port 4/5 ALU 通道完成，不再有独立 `ROB_WB_BR`）；
+> - `dispatch_core` 新增 1-bit 翻转寄存器 `br_tog_q`：并行前缀 XOR 奇偶（零串行链）将 `K_BR` 轮流派往 `br_tog_q ^ br_par[i]`、可转向 `K_INT`（非 `CSR`/`DIV`/`I2F`）反相轮流派往 `(~br_tog_q) ^ int_par[i]`，保证任意 8 条混合指令单簇不超过 4 条（永不触碰 `IQ_INT_ENQ_WIDTH = 4` 瓶颈）；时钟沿仅按实际 `dis_fire` 的奇偶翻转 `br_tog_q <= br_tog_q ^ ((^(dis_fire & lane_is_br)) | (^(dis_fire & lane_is_int_steer)))`。
+
 > **2026-11-28 `rtl/iss-rr`（Wall #2 + Wall #5）**：
 > - `dis_pkg::NUM_LSU_WAKE` 扩至 `3 * LSU_LDU_COUNT + 2 = 14` 路，并新增 `iss_awake_cancel[ALU_NUM]`（6 路 1 周期 ALU 孙代取消）与 `lsu2iss_cancel[4]` 共同并入 `cancel_v` 恢复忙表；
 > - **Wall #5（0 周期变化）**：`dispatch_iq_alloc` 直接导出未截断前向占用位置 `used_pos[NUM_SLOTS][IQ_NUM]`（防止 `IQ_MEM` 多条 AMO 绕回冲突），`dispatch_iq_req` 据此仅用 `inst_valid` 与 `used_pos` 选择 `req_uop`，将 `dis_fire` 从 8:1 数据选择器树剥离，仅用于门控 `req_valid`；同时移除冗余 `dispatch_wake_match`，`dispatch_src_busy` 仅读取 `busy_table | cancel_v` 与组内 RAW（同拍唤醒由 `dispatch_busy_table` 为滞留/下拍指令清忙位、由 `isu_iq` 在入队口叠加至已分派 uop，消除 LSU/EXU 唤醒经 Dispatch 再绕回 IQ 入队的跨模块组合长链）。
@@ -30,23 +35,23 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 | 项 | 值 | 常量 |
 | --- | --- | --- |
 | lane 数 | 8 | `DECODE_WIDTH`（`dis_pkg::NUM_SLOTS`） |
-| 发射队列 | 6 个：INT0 = 0、内存 = 1、STD = 2、BR = 3、FP = 4、INT1 = 5 | `dis_pkg::IQ_NUM = 6`，`IQ_INT/IQ_MEM/IQ_STD/IQ_BR/IQ_FP/IQ_INT1` |
+| 发射队列 | 5 个：INT0 = 0、内存 = 1、STD = 2、FP = 3、INT1 = 4（分支并入 INT0/INT1） | `dis_pkg::IQ_NUM = 5`，`IQ_INT/IQ_MEM/IQ_STD/IQ_FP/IQ_INT1` |
 | 每队列请求口数 | 8 | `MAX_IQ_DISPATCH_WIDTH`（`IQ_PORTS`） |
 | uop 种类 | 6 | `dis_pkg::K_NUM`：`K_INT/K_LD/K_STA/K_STD/K_BR/K_FP` |
 | STQ / LDQ 分配口 | 各 8 | `MAX_STQ_DISPATCH_WIDTH`、`MAX_LDQ_DISPATCH_WIDTH` |
 | STQ / LDQ 项数 | 各 64 | `STQ_SIZE`、`LDQ_SIZE` |
 | 忙表 | 352 位（每个物理寄存器标号一位；整数 0..255，FP 从 256 起） | `TAG_NUM = 352`（`PRF_NUM + FPRF_NUM`）、`FP_TAG_BASE = 256` |
 | 唤醒通道数 | `3*LSU_LDU_COUNT + 2 = 14` 路 LSU 唤醒（L1 推测 4 + L3 直发 4 + L2b STLF/L2a fallback 4 + WBP `64→2` one-hot 2）；加上 `iss_awake`（`MAX_WAKEUP_PORTS`）与 6 路 `iss_awake_cancel` 共同组成唤醒/取消输入 | `dis_pkg::NUM_LSU_WAKE = 3 * LSU_LDU_COUNT + 2`，`NUM_WAKE = MAX_WAKEUP_PORTS + NUM_LSU_WAKE` |
-| 完成组 | G0 = INT / LD / FP，G1 = BR / STA，G2 = STD | `dis_pkg::CPLT_G0/1/2` |
+| 完成组 | G0 = INT / BR / LD / FP，G1 = STA，G2 = STD | `dis_pkg::CPLT_G0/1/2` |
 
 uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `route_iq`，`include/util.h`）：
 
 | uop 种类 | 去哪个队列 |
 | --- | --- |
-| `K_INT` | CSR 类（`UOP_CSR`）进 INT0；整数转浮点（`UOP_I2F`）进 INT1；其余按这条指令 `rob_idx` 的最低位：偶数进 INT0，奇数进 INT1 |
+| `K_INT` | `UOP_CSR` / `UOP_DIV` 固定进 INT0；`UOP_I2F` 固定进 INT1；其余可转向 INT 按 `(~br_tog_q) ^ int_par[i]` 交替平衡派往 INT0 / INT1 |
+| `K_BR` | `BR` / `JAL` / `JALR`（单 uop）按 `br_tog_q ^ br_par[i]` 交替平衡派往 INT0 / INT1 |
 | `K_LD`、`K_STA` | **都进内存队列**；AMO 读改写同时有 LD 和 STA，一条指令向内存队列送两个 uop |
 | `K_STD` | STD 队列 |
-| `K_BR` | BR 队列 |
 | `K_FP` | FP 队列（FMA、FDIV、FMISC） |
 
 被消除的 move（`me_elim`，见 ren.md）一个 uop 也没有，它不进任何队列，在 ROB 里的完成组要求为空（`expect_mask = 0`），分派时就算完成。

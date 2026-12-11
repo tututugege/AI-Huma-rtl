@@ -9,6 +9,13 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-11 `rtl/prf-p2b-opt`（`iss_rr_reg` 新增纯 FF `src{1,2}_wbbyp` 透传）**：
+> - `iss_rr_reg` 与 `back_top.sv` 新增 `iss_src{1,2}_wbbyp` → `rr_src{1,2}_wbbyp` 连线至 `u_prf`，使 `prf_bank_arb` 入口完全纯 FF 化（0 周期变化）。
+
+> **2026-12-10 `rtl/prf-p2b`（`iss_rr_reg` 锁存 `src{1,2}_lsubyp` 与 `prf2iss_rf_cancel` 互联）**：
+> - `iss_rr_reg` 新增 `iss_src{1,2}_lsubyp` → `rr_src{1,2}_lsubyp`（纯 FF 1-bit/源），告知 `u_prf` 哪些 RR 级操作数走 `lsu_byp` 而无需参与整数 bank 仲裁；
+> - `back_top.sv` 将 `u_iss_rr.rr_raw_valid` 与 `rr_src{1,2}_lsubyp` 接入 `u_prf`，并将 `u_prf.prf2iss_rf_cancel[ISSUE_WIDTH]` 反馈至 `u_isu` 完成 RR 级 bank 冲突 1 拍取消重放。
+
 > **2026-12-10 `rtl/lsu-split`（`ReplayQueue[24] + RawQueue[64]` 与 `flush_self` 联调连线）**：
 > - `back_top.sv` 新增连线 `lsu2iss_rq_active`、`exe2iss_inflight_loads`（`iss_rr_reg` 原始未门控 `rr_raw_valid[AGU]` load 数 + `exe2lsu_agu.valid` load 数）、`lsu2exe_vio_req[NST]`、`exu2rob_vio[NST]`、`rob_bcast_flush_self`；向 `u_ren` 传入 `rob_bcast_interrupt || rob_bcast_flush_self` 屏蔽 `flush_self` 拍架构映射更新；
 > - `back_top_glue.sv` 在 `rob_bcast_flush_self` 拍将重定向目标设为 `rob_bcast_pc`（自身 PC）并同步屏蔽 `back_out` 提交与 `rob2csr_fs_dirty`；`core_top.sv` 同步屏蔽 `flush_self` 拍的 PMU 提交计数与前端提交。
