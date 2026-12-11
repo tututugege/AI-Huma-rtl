@@ -23,6 +23,7 @@ module isu
   // load write-back wake-ups, DIV write-back notice, broadcasts
   input  logic [LSU_LOAD_WB_WIDTH-1:0] prf_awake_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]     prf_awake_wake_preg [LSU_LOAD_WB_WIDTH],
+  input  logic [ISSUE_WIDTH-1:0]       prf2iss_rf_cancel,
   input  logic                         exe2iss_div_wb_in2,
   input  logic                         exe2iss_div_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]     exe2iss_div_wake_preg,
@@ -37,9 +38,13 @@ module isu
   output logic [READY_NUM_W-1:0]       iss2dis_ready_num [IQ_NUM],
   output logic [ISSUE_WIDTH-1:0]       iss2prf_valid,
   output isu_uop_t                     iss2prf_uop       [ISSUE_WIDTH],
-  output logic [ALU_NUM-1:0]           iss2prf_src1_byp  [ISSUE_WIDTH],
-  output logic [ALU_NUM-1:0]           iss2prf_src2_byp  [ISSUE_WIDTH],
-  output logic [LSU_LDU_COUNT-1:0]     iss2prf_spec_mask [ISSUE_WIDTH],
+  output logic [ALU_NUM-1:0]           iss2prf_src1_byp    [ISSUE_WIDTH],
+  output logic [ALU_NUM-1:0]           iss2prf_src2_byp    [ISSUE_WIDTH],
+  output logic [ISSUE_WIDTH-1:0]       iss2prf_src1_lsubyp,
+  output logic [ISSUE_WIDTH-1:0]       iss2prf_src2_lsubyp,
+  output logic [ISSUE_WIDTH-1:0]       iss2prf_src1_wbbyp,
+  output logic [ISSUE_WIDTH-1:0]       iss2prf_src2_wbbyp,
+  output logic [LSU_LDU_COUNT-1:0]     iss2prf_spec_mask   [ISSUE_WIDTH],
   output logic [WAKE_NUM-1:0]          iss_awake_wake_valid,
   output logic [PRF_IDX_WIDTH-1:0]     iss_awake_wake_preg [WAKE_NUM],
   output logic [ALU_NUM-1:0]           iss_awake_cancel_valid,
@@ -60,8 +65,10 @@ module isu
   logic [ISSUE_WIDTH-1:0]     grant_valid;
   isu_uop_t [ISSUE_WIDTH-1:0] grant_uop;
   logic [ISSUE_WIDTH-1:0]     cand_valid_all;
-  logic [ALU_NUM-1:0]         grant_src1_byp [ISSUE_WIDTH];
-  logic [ALU_NUM-1:0]         grant_src2_byp [ISSUE_WIDTH];
+  logic [ALU_NUM-1:0]         grant_src1_byp      [ISSUE_WIDTH];
+  logic [ALU_NUM-1:0]         grant_src2_byp      [ISSUE_WIDTH];
+  logic [ISSUE_WIDTH-1:0]     grant_src1_lsubyp_all, grant_src2_lsubyp_all, grant_rf_park_all;
+  logic [ISSUE_WIDTH-1:0]     grant_src1_wbbyp_all, grant_src2_wbbyp_all;
   logic [LSU_LDU_COUNT-1:0]   grant_spec_mask_all [ISSUE_WIDTH];
   logic [WAKE_NUM-1:0]        wake_valid;
   logic [PRF_IDX_WIDTH-1:0]   wake_preg [WAKE_NUM];
@@ -73,6 +80,12 @@ module isu
   logic [PRF_IDX_WIDTH-1:0]   lsu_l2_wake_preg [LSU_LDU_COUNT];
   logic [LSU_LDU_COUNT-1:0]   lsu_l1_prev_valid_q;
   logic [PRF_IDX_WIDTH-1:0]   lsu_l1_prev_preg_q [LSU_LDU_COUNT];
+  logic [FAST_UNITS-1:0]      fast_wake_valid;
+  logic [$clog2(PRF_NUM)-1:0] fast_wake_preg     [FAST_UNITS];
+  logic [FAST_UNITS-1:0]      fast_prev_valid_q;
+  logic [$clog2(PRF_NUM)-1:0] fast_prev_preg_q   [FAST_UNITS];
+  logic [MUL_UNITS-1:0]       mul_prev_valid_q;
+  logic [PRF_IDX_WIDTH-1:0]   mul_prev_preg_q    [MUL_UNITS];
   localparam int FP_RAW_N = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [ALU_NUM-1:0]         slow_exu_valid;
   logic [$clog2(PRF_NUM)-1:0] slow_exu_preg [ALU_NUM];
@@ -107,10 +120,20 @@ module isu
   always_ff @(posedge clk) begin
     if (!rst_n || rob_bcast_flush) begin
       lsu_l1_prev_valid_q <= '0;
+      fast_prev_valid_q   <= '0;
+      mul_prev_valid_q    <= '0;
       for (int k = 0; k < LSU_LDU_COUNT; k++) lsu_l1_prev_preg_q[k] <= '0;
+      for (int k = 0; k < FAST_UNITS; k++)    fast_prev_preg_q[k]   <= '0;
+      for (int k = 0; k < MUL_UNITS; k++)     mul_prev_preg_q[k]    <= '0;
     end else begin
       lsu_l1_prev_valid_q <= lsu_l1_wake_valid;
+      fast_prev_valid_q   <= fast_wake_valid;
       for (int k = 0; k < LSU_LDU_COUNT; k++) lsu_l1_prev_preg_q[k] <= lsu_l1_wake_preg[k];
+      for (int k = 0; k < FAST_UNITS; k++)    fast_prev_preg_q[k]   <= fast_wake_preg[k];
+      for (int k = 0; k < MUL_UNITS; k++) begin
+        mul_prev_valid_q[k] <= wake_valid[MUL_WAKE_BASE + k];
+        mul_prev_preg_q[k]  <= wake_preg[MUL_WAKE_BASE + k];
+      end
     end
   end
 
@@ -124,9 +147,10 @@ module isu
     .prf_wake_valid(prf_awake_wake_valid), .prf_wake_preg(prf_awake_wake_preg),
     .exe_div_wake_valid(exe2iss_div_wake_valid), .exe_div_wake_preg(exe2iss_div_wake_preg),
     .cn_port_mask(lsu2iss_cancel_valid),
+    .rf_cancel(prf2iss_rf_cancel),
     .cand_valid(cand_valid_all), .grant_valid(grant_valid), .grant_uop(grant_uop),
     .grant_fw_ok(grant_fw_ok_all), .grant_fw_preg(grant_fw_preg_all),
-    .grant_spec_mask(grant_spec_mask_all),
+    .grant_spec_mask(grant_spec_mask_all), .grant_rf_park(grant_rf_park_all),
     .flush_all(rob_bcast_flush), .flush_br(flush_br),
     .flush_rob_idx(dec_bcast_redirect_rob_idx), .flush_rob_flag(dec_bcast_redirect_rob_flag),
     .wake_valid(wake_valid), .wake_preg(wake_preg),
@@ -143,8 +167,6 @@ module isu
   localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_W_N;
   localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_W_N;
 
-  logic [FAST_UNITS-1:0]    fast_wake_valid;
-  logic [INT_W-1:0]         fast_wake_preg [FAST_UNITS];
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fast_out
     assign fast_wake_valid[k] = wake_valid[FAST_WAKE_BASE + k];
     assign fast_wake_preg[k]  = wake_preg[FAST_WAKE_BASE + k][INT_W-1:0];
@@ -217,6 +239,49 @@ module isu
   isu_wake_bus #(.N(SLOW_INT_N), .BASE(0), .TAGS(PRF_NUM)) u_wake_int (
     .wake_valid(slow_int_valid), .wake_preg(slow_int_preg), .woken(woken_slow_int));
 
+  // Compact slow-only INT WB sources for pure-FF wbbyp tracking (zero 256-bit bitmap in IQ slots):
+  //   IQ slots reuse byp_q (fast_prev + mul_prev), spec_t1_q (lsu_l1_prev), and lsu_l2_wake_preg[3:0]
+  //   with lsu_l2_wb_valid[3:0]; only 2 slow 8-bit channels (div + compacted FP_LAST INT WB) are added.
+  logic [LSU_LDU_COUNT-1:0] lsu_l2_wb_valid;
+  logic [FAST_UNITS-1:0]    fast_prev_eff_valid;
+  logic [FP_PORT_SLOTS-1:0] fp_last_int_v, fp_last_int_oh;
+  logic [INT_W-1:0]         fp_last_int_p [FP_PORT_SLOTS];
+  logic                     fp_int_wb_valid;
+  logic [INT_W-1:0]         fp_int_wb_preg;
+  logic [1:0]               wb_slow_valid;
+  logic [INT_W-1:0]         wb_slow_preg [2];
+
+  assign lsu_l2_wb_valid = lsu2iss_wake_valid[2*LSU_LDU_COUNT +: LSU_LDU_COUNT];
+  for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fp_eff
+    assign fast_prev_eff_valid[k] = fast_prev_valid_q[k] && !fast_cancel_raw[k];
+  end
+  for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_wn_fp_p
+    if (port_has(MASK_FPD, p) && (p == (ISSUE_WIDTH - 1))) begin : g_wn_fp_last
+      localparam int R = port_rank(MASK_FPD, p);
+      for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
+        assign fp_last_int_v[s] = fp_raw_valid[R * FP_PORT_SLOTS + s] &&
+                                  (fp_raw_preg[R * FP_PORT_SLOTS + s] != '0) &&
+                                  (fp_raw_preg[R * FP_PORT_SLOTS + s] < PRF_IDX_WIDTH'(PRF_NUM));
+        assign fp_last_int_p[s] = fp_raw_preg[R * FP_PORT_SLOTS + s][INT_W-1:0];
+      end
+    end
+  end
+  ttg_first_set  #(.N(FP_PORT_SLOTS))            u_fpi_sel (.req(fp_last_int_v), .onehot(fp_last_int_oh),
+                                                            .any(fp_int_wb_valid));
+  ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(INT_W)) u_fpi_mux (.sel(fp_last_int_oh), .data(fp_last_int_p),
+                                                            .out(fp_int_wb_preg));
+  assign wb_slow_valid[0] = wake_valid[DIV_WAKE_BASE] && (wake_preg[DIV_WAKE_BASE] != '0) &&
+                            (wake_preg[DIV_WAKE_BASE] < PRF_IDX_WIDTH'(PRF_NUM));
+  assign wb_slow_preg[0]  = wake_preg[DIV_WAKE_BASE][INT_W-1:0];
+  assign wb_slow_valid[1] = fp_int_wb_valid;
+  assign wb_slow_preg[1]  = fp_int_wb_preg;
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) if (rst_n) begin
+    assert ($onehot0(fp_last_int_v))
+      else $error("[isu] FP_LAST had multiple simultaneous INT wakeups: %b", fp_last_int_v);
+  end
+`endif
+
   logic [SLOW_FP_N-1:0]     slow_fp_valid;
   logic [PRF_IDX_WIDTH-1:0] slow_fp_preg [SLOW_FP_N];
   for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_sf_ld
@@ -245,6 +310,7 @@ module isu
   isu_wb_gate u_wb_gate (
     .clk(clk), .rst_n(rst_n), .flush_all(rob_bcast_flush), .cancel_valid(lsu2iss_cancel_valid),
     .cls_1h(grant_wb_cls1h_all), .reserve(grant_valid), .reserve_spec_mask(grant_spec_mask_all),
+    .reserve_rf_park(grant_rf_park_all), .rf_cancel(prf2iss_rf_cancel),
     .cls_free(wb_cls_free));
   assign gate_ok_all = fp_ok_all;
 
@@ -253,7 +319,7 @@ module isu
   logic [WB_NCLS-1:0]     grant_fp_cls1h_all [ISSUE_WIDTH];
   /* verilator lint_on UNUSEDSIGNAL */
   logic [6:0]               fp_free1_cls;
-  logic [FP_REQ_UNITS-1:0]  c_valid, c_fpw, c_f1, c_ok;
+  logic [FP_REQ_UNITS-1:0]  c_valid, c_fpw, c_f1, c_ok, c_rf_park, c_rf_cancel;
   logic [LSU_LDU_COUNT-1:0] c_spec_mask [FP_REQ_UNITS];
   logic [WB_NCLS-1:0]       c_cls_1h [FP_REQ_UNITS];
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_fp_cand
@@ -262,6 +328,8 @@ module isu
       assign c_valid[R]     = cand_valid_all[p];
       assign c_fpw[R]       = grant_fpw_all[p];
       assign c_spec_mask[R] = grant_spec_mask_all[p];
+      assign c_rf_park[R]   = grant_rf_park_all[p];
+      assign c_rf_cancel[R] = prf2iss_rf_cancel[p];
       assign c_f1[R]        = grant_fp_f1_all[p];
       assign c_cls_1h[R]    = grant_fp_cls1h_all[p];
       assign fp_ok_all[p]   = c_ok[R];
@@ -271,23 +339,27 @@ module isu
   end
   isu_fp_gate #(.NC(FP_REQ_UNITS)) u_gate (
     .clk(clk), .rst_n(rst_n), .flush_all(rob_bcast_flush), .cancel_valid(lsu2iss_cancel_valid),
-    .cand_valid(c_valid), .cand_fpw(c_fpw), .cand_spec_mask(c_spec_mask),
+    .rf_cancel(c_rf_cancel),
+    .cand_valid(c_valid), .cand_fpw(c_fpw), .cand_spec_mask(c_spec_mask), .cand_rf_park(c_rf_park),
     .cand_cls_1h(c_cls_1h), .cand_f1(c_f1),
     .fp_free1_cls(fp_free1_cls), .gate_ok(c_ok));
 
   // ---- iterative FU occupancy (DIV on port 1, FDIV on port ISSUE_WIDTH - 1) ----
   logic                     div_busy_q, div_busy_d, div_busy_eff;
+  logic                     div_rf_park_q, div_rf_park_d;
   logic [LSU_LDU_COUNT-1:0] div_spec_mask_q, div_spec_mask_d;
   logic [ROB_IDX_WIDTH-1:0] div_rob_idx_q, div_rob_idx_d;
   logic                     div_rob_flag_q, div_rob_flag_d;
   logic                     div_iss, div_keep;
   always_comb begin
-    div_busy_eff    = div_busy_q && !(|(div_spec_mask_q & lsu2iss_cancel_valid));
+    div_busy_eff    = div_busy_q && !((|(div_spec_mask_q & lsu2iss_cancel_valid)) ||
+                                      (div_rf_park_q && prf2iss_rf_cancel[1]));
     div_iss         = grant_valid[1] && (grant_uop[1].op == op_t'(dis_pkg::UOP_DIV));
     div_keep        = div_busy_eff && !exe2iss_div_wb_in2 &&
                       !(flush_br && ttg_rob_younger(div_rob_idx_q, div_rob_flag_q,
                                                     dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag));
     div_busy_d      = rob_bcast_flush ? 1'b0 : (div_iss || div_keep);
+    div_rf_park_d   = rob_bcast_flush ? 1'b0 : (div_iss ? grant_rf_park_all[1] : 1'b0);
     div_spec_mask_d = rob_bcast_flush ? '0   : (div_iss ? grant_spec_mask_all[1] : '0);
     div_rob_idx_d   = rob_bcast_flush ? '0   : (div_iss ? grant_uop[1].rob_idx  : (div_keep ? div_rob_idx_q  : '0));
     div_rob_flag_d  = rob_bcast_flush ? 1'b0 : (div_iss ? grant_uop[1].rob_flag : (div_keep ? div_rob_flag_q : 1'b0));
@@ -295,11 +367,13 @@ module isu
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       div_busy_q      <= 1'b0;
+      div_rf_park_q   <= 1'b0;
       div_spec_mask_q <= '0;
       div_rob_idx_q   <= '0;
       div_rob_flag_q  <= 1'b0;
     end else begin
       div_busy_q      <= div_busy_d;
+      div_rf_park_q   <= div_rf_park_d;
       div_spec_mask_q <= div_spec_mask_d;
       div_rob_idx_q   <= div_rob_idx_d;
       div_rob_flag_q  <= div_rob_flag_d;
@@ -375,11 +449,12 @@ module isu
     logic [EW-1:0]            enq_valid;
     isu_enq_t                 enq [EW];
     logic [READY_NUM_W-1:0]   iq_ready_num;
-    logic [NP-1:0]            g_valid, g_cand, g_gate_ok;
+    logic [NP-1:0]            g_valid, g_cand, g_gate_ok, g_rf_cn;
     logic [WB_NCLS-1:0]       g_cls_free [NP];
     isu_uop_t                 g_uop [NP];
     logic [ALU_NUM-1:0]       g_byp1 [NP];
     logic [ALU_NUM-1:0]       g_byp2 [NP];
+    logic [NP-1:0]            g_lsubyp1, g_lsubyp2, g_wbbyp1, g_wbbyp2, g_rf_park;
     logic [LSU_LDU_COUNT-1:0] g_spec_mask [NP];
     logic [NP-1:0]            g_fpw, g_fp_f1, g_fw_ok;
     logic [INT_W-1:0]         g_fw_preg [NP];
@@ -425,13 +500,19 @@ module isu
 
     for (genvar p = 0; p < NP; p++) begin : g_port
       localparam int PP = iq_port(q, p);
-      assign g_gate_ok[p]           = gate_ok_all[PP];
-      assign g_cls_free[p]          = iss_cls_free[PP];
-      assign grant_valid[PP]        = g_valid[p];
-      assign cand_valid_all[PP]     = g_cand[p];
-      assign grant_uop[PP]          = g_uop[p];
-      assign grant_src1_byp[PP]     = g_byp1[p];
-      assign grant_src2_byp[PP]     = g_byp2[p];
+      assign g_gate_ok[p]            = gate_ok_all[PP];
+      assign g_cls_free[p]           = iss_cls_free[PP];
+      assign g_rf_cn[p]              = prf2iss_rf_cancel[PP];
+      assign grant_valid[PP]         = g_valid[p];
+      assign cand_valid_all[PP]      = g_cand[p];
+      assign grant_uop[PP]           = g_uop[p];
+      assign grant_src1_byp[PP]      = g_byp1[p];
+      assign grant_src2_byp[PP]      = g_byp2[p];
+      assign grant_src1_lsubyp_all[PP] = g_lsubyp1[p];
+      assign grant_src2_lsubyp_all[PP] = g_lsubyp2[p];
+      assign grant_src1_wbbyp_all[PP]  = g_wbbyp1[p];
+      assign grant_src2_wbbyp_all[PP]  = g_wbbyp2[p];
+      assign grant_rf_park_all[PP]     = g_rf_park[p];
       assign grant_spec_mask_all[PP] = g_spec_mask[p];
       assign grant_fpw_all[PP]      = g_fpw[p];
       assign grant_fp_f1_all[PP]    = g_fp_f1[p];
@@ -444,7 +525,7 @@ module isu
     assign iss2dis_ready_num[q] = iq_ready_num;
 
     isu_iq #(.SIZE(SIZE), .DW(EW), .NP(NP), .QID(q),
-             .AGE_EN(q == IQ_MEM),
+             .AGE_EN((q == IQ_MEM) || (q == IQ_INT0) || (q == IQ_INT1)),
              .HAS_SRC2(q != IQ_MEM),
              .HAS_SRC3(q == IQ_FP),
              .HAS_CANCEL(1'b1),
@@ -453,6 +534,10 @@ module isu
              .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N)) u_iq (
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
       .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
+      .lsu_l2_wb_valid(lsu_l2_wb_valid),
+      .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),
+      .fast_prev_valid(fast_prev_eff_valid), .fast_prev_preg(fast_prev_preg_q),
+      .mul_prev_valid(mul_prev_valid_q), .mul_prev_preg(mul_prev_preg_q),
       .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
       .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
       .lsu_l1_prev_valid(lsu_l1_prev_valid_q), .lsu_l1_prev_preg(lsu_l1_prev_preg_q),
@@ -468,8 +553,12 @@ module isu
       .cancel_valid(lsu2iss_cancel_valid), .cancel_preg(lsu2iss_cancel_preg),
       .fast_cancel_raw(fast_cancel_raw),
       .fast_cancel_valid_chk(fast_cancel_valid), .fast_cancel_preg_chk(fast_cancel_preg),
+      .rf_cn_mask(g_rf_cn),
       .ready_num(iq_ready_num), .cand_valid(g_cand), .grant_valid(g_valid),
-      .grant_uop(g_uop), .grant_src1_byp(g_byp1), .grant_src2_byp(g_byp2), .grant_spec_mask(g_spec_mask),
+      .grant_uop(g_uop), .grant_src1_byp(g_byp1), .grant_src2_byp(g_byp2),
+      .grant_src1_lsubyp(g_lsubyp1), .grant_src2_lsubyp(g_lsubyp2),
+      .grant_src1_wbbyp(g_wbbyp1), .grant_src2_wbbyp(g_wbbyp2), .grant_rf_park(g_rf_park),
+      .grant_spec_mask(g_spec_mask),
       .grant_fpw(g_fpw), .grant_fp_cls1h(g_fp_cls1h), .grant_wb_cls1h(g_wb_cls1h), .grant_fp_f1(g_fp_f1),
       .grant_fw_ok(g_fw_ok), .grant_fw_preg(g_fw_preg));
   end
@@ -477,6 +566,10 @@ module isu
   assign iss2prf_valid          = grant_valid;
   assign iss2prf_src1_byp       = grant_src1_byp;
   assign iss2prf_src2_byp       = grant_src2_byp;
+  assign iss2prf_src1_lsubyp    = grant_src1_lsubyp_all;
+  assign iss2prf_src2_lsubyp    = grant_src2_lsubyp_all;
+  assign iss2prf_src1_wbbyp     = grant_src1_wbbyp_all;
+  assign iss2prf_src2_wbbyp     = grant_src2_wbbyp_all;
   assign iss2prf_spec_mask      = grant_spec_mask_all;
   assign iss_awake_cancel_valid = fast_cancel_valid;
   assign iss_awake_cancel_preg  = fast_cancel_preg;

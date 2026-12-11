@@ -12,6 +12,7 @@ module exu_ctrl_fu_in
   input  logic [XLEN_BITS-1:0]               fu_agu_result [LSU_AGU_COUNT],
   input  logic [XLEN_BITS-1:0]               fu_sdu_result [LSU_SDU_COUNT],
   input  logic [XLEN_BITS-1:0]               fu_bru_diag_val [BRU_NUM],
+  input  logic [XLEN_BITS-1:0]               fu_bru_result   [BRU_NUM],
   input  logic                      fu_bru_mispred [BRU_NUM],
   input  logic                      fu_bru_br_taken [BRU_NUM],
   input  logic [N_MC-1:0] fu_mc_complete,
@@ -48,6 +49,7 @@ module exu_ctrl_fu_in
     end else if (KIND == XC_K_BR) begin : g_br
       always_comb begin
         res          = '0;
+        res.result   = fu_bru_result[RK];
         res.diag_val = fu_bru_diag_val[RK];
         res.mispred  = fu_bru_mispred[RK];
         res.br_taken = fu_bru_br_taken[RK];

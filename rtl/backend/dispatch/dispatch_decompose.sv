@@ -12,7 +12,6 @@ module dispatch_decompose
   input  dis_iss_uop_t               base,        // make_dis_iss_uop(): the instruction as one uop
   input  inst_type_e                 itype,
   input  dis_class_t                 cls,         // dis_classify(itype, amo op)
-  input  logic                       is_rvc,      // 16-bit instruction: JAL/JALR link value 2, else 4
   input  logic [2:0]                 fp_cls,      // FP unit class of an FPOP instruction (FPC_*)
   input  logic                       me_elim,     // eliminated move: no uop at all, completes in the ROB at dispatch
   output logic [K_NUM-1:0]          has_k,
@@ -50,12 +49,6 @@ module dispatch_decompose
       INST_EBREAK:     uop_k[K_INT].op = UOP_EBREAK;
       INST_WFI:        uop_k[K_INT].op = UOP_WFI;
       INST_FPOP:       uop_k[K_INT].op = UOP_I2F;   // the only FP class issued from an integer port
-      INST_JAL, INST_JALR: begin
-        uop_k[K_INT].op      = UOP_ADD;
-        uop_k[K_INT].imm     = is_rvc ? 32'd2 : 32'd4;
-        uop_k[K_INT].src1_en = 1'b0;
-        uop_k[K_INT].src2_en = 1'b0;
-      end
       default: uop_k[K_INT].op = UOP_ADD;   // ADD and NOP
     endcase
   end
@@ -96,14 +89,14 @@ module dispatch_decompose
     end
   end
 
-  // ---- K_BR: conditional branch, or the jump half of JAL/JALR ----
+  // ---- K_BR: conditional branch or single-uop JAL/JALR (keeps dest_en for link value pc + ilen) ----
   always_comb begin
     uop_k[K_BR] = base;
     uop_k[K_BR].op = UOP_BR;
     if (itype == INST_JAL || itype == INST_JALR) begin
       uop_k[K_BR].op      = UOP_JUMP;
-      uop_k[K_BR].dest_en = 1'b0;
-      if (itype == INST_JALR) uop_k[K_BR].src1_en = 1'b1;
+      uop_k[K_BR].src1_en = (itype == INST_JALR);
+      uop_k[K_BR].src2_en = 1'b0;
     end
   end
 
@@ -117,13 +110,13 @@ module dispatch_decompose
     endcase
   end
 
-  // ---- ROB completion groups: INT/LD -> G0, BR/STA -> G1, STD -> G2; SC completes G0 (result) + G2 ----
+  // ---- ROB completion groups: INT/BR/LD/FP -> G0, STA -> G1, STD -> G2; SC completes G0 (result) + G2 ----
   always_comb begin
     expect_mask = '0;
-    if (has_k[K_INT] || has_k[K_LD] || has_k[K_FP]) expect_mask = expect_mask | CPLT_G0;
-    if (has_k[K_BR] || has_k[K_STA]) expect_mask = expect_mask | CPLT_G1;
+    if (has_k[K_INT] || has_k[K_BR] || has_k[K_LD] || has_k[K_FP]) expect_mask = expect_mask | CPLT_G0;
+    if (has_k[K_STA])                  expect_mask = expect_mask | CPLT_G1;
     if (has_k[K_STD])                  expect_mask = expect_mask | CPLT_G2;
-    if (cls.is_amo_sc)                   expect_mask = CPLT_G0 | CPLT_G2;
+    if (cls.is_amo_sc)                 expect_mask = CPLT_G0 | CPLT_G2;
   end
 
 endmodule

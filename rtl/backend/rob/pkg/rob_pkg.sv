@@ -124,7 +124,6 @@ package rob_pkg;
     if (port >= ROB_WB_LD_BASE  && port < ROB_WB_LD_BASE  + LSU_LOAD_WB_WIDTH) bit_g = CPLT_G0;
     if (port >= ROB_WB_STA_BASE && port < ROB_WB_STA_BASE + LSU_STA_COUNT)     bit_g = CPLT_G1;
     if (port >= ROB_WB_STD_BASE && port < ROB_WB_STD_BASE + LSU_SDU_COUNT)     bit_g = CPLT_G2;
-    if (port >= ROB_WB_BR_BASE  && port < ROB_WB_BR_BASE  + BRU_NUM)           bit_g = CPLT_G1;
     if (port >= ROB_WB_FP_BASE)                                                 bit_g = CPLT_G0;   // F/D: like INT / LD
     return bit_g;
   endfunction

@@ -1,32 +1,53 @@
 // Ref: back-end/Prf.cpp  class Prf  reg_file[] / seq
 `default_nettype none
 
-// Physical register storage: NREG x XLEN_BITS, NRD asynchronous read ports, per-register write enable from
-// prf_write_arb.
+// Physical register storage: NREG x XLEN_BITS partitioned into NBANK independent banks of NREG/NBANK entries,
+// each with BANK_NRD asynchronous 2-stage one-hot read ports (8:1 -> 8:1 driven by pre-decoded bank_rd_lo/hi).
+// Keeps flat reg_file_q[NREG] name for core_public.vlt / core_tb architectural observation.
 module prf_regfile import ttg_cfg_pkg::*; #(
-  parameter int NREG = PRF_NUM,
-  parameter int NRD  = 2 * ISSUE_WIDTH
+  parameter int NREG     = PRF_NUM,
+  parameter int NBANK    = PRF_BANK_NUM,
+  parameter int BANK_NRD = PRF_BANK_RD_PORTS,
+  parameter int ROW_W    = $clog2(NREG / NBANK),
+  parameter int ROW_LO_W = ROW_W / 2,
+  parameter int ROW_HI_W = ROW_W - ROW_LO_W,
+  parameter int ROW_LO_N = 1 << ROW_LO_W,
+  parameter int ROW_HI_N = 1 << ROW_HI_W
 ) (
-  input  logic                     clk,
-  input  logic                     rst_n,
-  input  logic [NREG-1:0]          reg_wr_en,
-  input  logic [XLEN_BITS-1:0]     reg_wr_data [NREG],
-  input  logic [PRF_IDX_WIDTH-1:0] rd_addr [NRD],
-  output logic [XLEN_BITS-1:0]     rd_data [NRD]
+  input  logic                 clk,
+  input  logic                 rst_n,
+  input  logic [NREG-1:0]      reg_wr_en,
+  input  logic [XLEN_BITS-1:0] reg_wr_data  [NREG],
+  input  logic [ROW_LO_N-1:0]  bank_rd_lo   [NBANK][BANK_NRD],
+  input  logic [ROW_HI_N-1:0]  bank_rd_hi   [NBANK][BANK_NRD],
+  output logic [XLEN_BITS-1:0] bank_rd_data [NBANK][BANK_NRD]
 );
 
-  localparam int IW = $clog2(NREG);   // integer registers only: an FP tag (>= FP_TAG_BASE) selects none here
   logic [XLEN_BITS-1:0] reg_file_q [NREG];
 
-  // Ref: Prf::comb_read (register file part)
-  always_comb begin
-    for (int r = 0; r < NRD; r++) begin
-      rd_data[r] = reg_file_q[rd_addr[r][IW-1:0]];
+  for (genvar b = 0; b < NBANK; b++) begin : g_bank
+    for (genvar k = 0; k < BANK_NRD; k++) begin : g_rd
+      logic [XLEN_BITS-1:0] grp_data [ROW_HI_N];
+      for (genvar hi = 0; hi < ROW_HI_N; hi++) begin : g_hi
+        logic [XLEN_BITS-1:0] grp_in [ROW_LO_N];
+        for (genvar lo = 0; lo < ROW_LO_N; lo++) begin : g_lo
+          assign grp_in[lo] = reg_file_q[(hi * ROW_LO_N + lo) * NBANK + b];
+        end
+        ttg_onehot_mux #(.N(ROW_LO_N), .W(XLEN_BITS)) u_lo (
+          .sel  (bank_rd_lo[b][k]),
+          .data (grp_in),
+          .out  (grp_data[hi])
+        );
+      end
+      ttg_onehot_mux #(.N(ROW_HI_N), .W(XLEN_BITS)) u_hi (
+        .sel  (bank_rd_hi[b][k]),
+        .data (grp_data),
+        .out  (bank_rd_data[b][k])
+      );
     end
   end
 
-  // Ref: Prf::comb_begin + comb_write  (each register has its own write enable; reset value 0 kept: x0 and
-  // never-written registers are read by the reference model)
+  // Each register has its own write enable; reset value 0 kept (x0 and never-written registers read 0)
   for (genvar p = 0; p < NREG; p++) begin : g_reg
     always_ff @(posedge clk) begin
       if (!rst_n)            reg_file_q[p] <= '0;

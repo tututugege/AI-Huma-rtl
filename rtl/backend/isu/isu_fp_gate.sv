@@ -14,9 +14,11 @@ module isu_fp_gate
   input  logic          rst_n,
   input  logic          flush_all,      // the reference clears every reservation on a global flush
   input  logic [LSU_LDU_COUNT-1:0] cancel_valid,
+  input  logic [NC-1:0] rf_cancel,
   input  logic [NC-1:0] cand_valid,     // candidate is granted by its queue (before this gate)
   input  logic [NC-1:0] cand_fpw,       // ... and writes the FP register file (dest_en & dest_fp & an FP-unit op)
   input  logic [LSU_LDU_COUNT-1:0] cand_spec_mask [NC],
+  input  logic [NC-1:0] cand_rf_park,
   input  logic [WB_NCLS-1:0] cand_cls_1h [NC], // pre-decoded one-hot completion class of the candidate
   input  logic [NC-1:0] cand_f1,        // pre-evaluated per-slot free1 (eff_busy[lat-1] < 2), parallel with u_read
   output logic [6:0]    fp_free1_cls,   // registered per-class (4..10) eff_busy[lat-1] < 2 (ready at layer 1)
@@ -31,13 +33,14 @@ module isu_fp_gate
   logic [DEPTH-1:0][CNT_W-1:0] busy_q, eff_busy;
   logic [NC-1:0]               req;
   logic [DEPTH-1:0]            lat_1h [NC];
-  logic [NC-1:0]               spec_v_q, cancel_k;
+  logic [NC-1:0]               spec_v_q, spec_rf_q, cancel_k;
   logic [LSU_LDU_COUNT-1:0]    spec_mask_q [NC];
   logic [DEPTH-1:0]            spec_lat_q [NC];
   logic [10:8]                 fp_free2_cls;   // per shared class (8..10): eff_busy[lat-1] == 0
 
   always_comb begin
-    for (int k = 0; k < NC; k++) cancel_k[k] = spec_v_q[k] && (|(spec_mask_q[k] & cancel_valid));
+    for (int k = 0; k < NC; k++)
+      cancel_k[k] = spec_v_q[k] && ((|(spec_mask_q[k] & cancel_valid)) || (spec_rf_q[k] && rf_cancel[k]));
   end
   // eff_busy[d] = busy_q[d] minus the cancelled speculative reservations of cycle d (counted mod 2^CNT_W)
   for (genvar d = 0; d < DEPTH; d++) begin : g_eff
@@ -150,14 +153,16 @@ module isu_fp_gate
 
   always_ff @(posedge clk) begin
     if (!rst_n || flush_all) begin
-      spec_v_q <= '0;
+      spec_v_q  <= '0;
+      spec_rf_q <= '0;
       for (int k = 0; k < NC; k++) begin
         spec_mask_q[k] <= '0;
         spec_lat_q[k]  <= '0;
       end
     end else begin
       for (int k = 0; k < NC; k++) begin
-        spec_v_q[k]    <= req[k] && gate_ok[k] && (|cand_spec_mask[k]);
+        spec_v_q[k]    <= req[k] && gate_ok[k] && ((|cand_spec_mask[k]) || cand_rf_park[k]);
+        spec_rf_q[k]   <= cand_rf_park[k];
         spec_mask_q[k] <= cand_spec_mask[k];
         spec_lat_q[k]  <= {1'b0, lat_1h[k][DEPTH - 1 : 1]};
       end

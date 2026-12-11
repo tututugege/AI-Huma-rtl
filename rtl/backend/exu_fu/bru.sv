@@ -1,9 +1,8 @@
 // Ref: back-end/Exu/include/Fu.h  BruUnit
 `default_nettype none
 
-// Branch unit: condition, target, taken/mispredict verdict against the FTQ prediction.  The unit's `result` is never
-// written by the C++ (stays 0), so there is no result port.  The mispredict rule is the
-// real (non-oracle) comparison against the FTQ prediction.  The BRU port only sees UOP_BR / UOP_JUMP (OP_MASK_BR).
+// Branch unit: condition, target, taken/mispredict verdict against the FTQ prediction, and link value (pc + ilen)
+// for single-uop JAL/JALR. The BRU shares Ports 4 & 5 with ALU and only sees UOP_BR / UOP_JUMP (OP_MASK_BR).
 module bru
   import exu_fu_pkg::*;
   import ttg_cfg_pkg::*;
@@ -20,7 +19,8 @@ module bru
   input  logic [XLEN_BITS-1:0]     ftq_next_pc,
   output logic            br_taken,
   output logic            mispred,
-  output logic [XLEN_BITS-1:0]     diag_val
+  output logic [XLEN_BITS-1:0]     diag_val,
+  output logic [XLEN_BITS-1:0]     result
 );
 
   logic        is_br, is_jump, cond_eq, cond_lt_s, cond_lt_u, cond_taken;
@@ -53,6 +53,7 @@ module bru
     target   = (is_jump && src1_en) ? ((src1_rdata + imm_x) & ~XLEN_BITS'(1)) : (pc + imm_x);
     br_taken = is_jump || (is_br && cond_taken);
     diag_val = br_taken ? target : pc_plus4;
+    result   = is_jump ? pc_plus4 : '0;
     // correct prediction = predicted taken to the right target, or predicted not-taken and not taken
     mispred  = br_taken ? !(ftq_pred_taken && (ftq_next_pc == target)) : ftq_pred_taken;
   end

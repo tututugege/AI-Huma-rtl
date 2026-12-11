@@ -6,13 +6,12 @@ package dis_pkg;
   // ---- geometry (all derived from ttg_cfg_pkg / reference config.h) -----------------------------
   localparam int NUM_SLOTS = DECODE_WIDTH;                  // dispatch lanes == decode lanes
   // issue queues (the numbering of dis2iss / iss2dis): the memory queue holds the loads and the store addresses
-  localparam int IQ_NUM  = 6;
+  localparam int IQ_NUM  = 5;
   localparam int IQ_INT  = 0;
   localparam int IQ_MEM  = 1;
   localparam int IQ_STD  = 2;
-  localparam int IQ_BR   = 3;
-  localparam int IQ_FP   = 4;
-  localparam int IQ_INT1 = 5;                               // the second integer queue
+  localparam int IQ_FP   = 3;
+  localparam int IQ_INT1 = 4;                               // the second integer queue
   // kinds of uop an instruction is split into (dispatch_decompose): at most one uop of each kind per instruction; the
   // kinds LD and STA both go to the memory queue (an AMO sends both), INT goes to IQ_INT or IQ_INT1
   localparam int K_NUM = 6;
@@ -71,13 +70,12 @@ package dis_pkg;
       1: return uop_set_t'(OP_MASK_ALU | OP_MASK_DIV);
       2: return uop_set_t'(OP_MASK_ALU | OP_MASK_MUL | OP_MASK_I2F);
       3: return uop_set_t'(OP_MASK_ALU | OP_MASK_I2F);
-      4, 5: return uop_set_t'(OP_MASK_ALU);
+      4, 5: return uop_set_t'(OP_MASK_ALU | OP_MASK_BR);
       default: begin
         // F/D ports (last): two FMA + MISC pipes, then a divide / square-root unit that also takes MISC
         if (p >= IQ_FP_PORT_BASE)
           return (p == ISSUE_WIDTH - 1) ? uop_set_t'(OP_MASK_FDIV | OP_MASK_FMISC)
                                         : uop_set_t'(OP_MASK_FMA | OP_MASK_FMISC);
-        else if (p >= IQ_BR_PORT_BASE) return uop_set_t'(OP_MASK_BR);
         else if (p >= IQ_STD_PORT_BASE) return uop_set_t'(OP_MASK_STD);
         else if (p >= IQ_AGU_PORT_BASE + LSU_LDU_COUNT) return uop_set_t'(OP_MASK_STA);
         else if (p >= IQ_AGU_PORT_BASE + LSU_LDU_COUNT - LSU_AGU_SHARED) return uop_set_t'(OP_MASK_LD | OP_MASK_STA);
@@ -217,8 +215,9 @@ package dis_pkg;
     c.to_br     = (t == INST_BR) || (t == INST_JAL) || (t == INST_JALR);
     fpop        = (t == INST_FPOP);
     c.to_fp     = fpop && (fp_cls != FPC_I2F);
-    // integer -> FP moves / conversions are integer-queue uops (UOP_I2F); every other FP instruction goes to IQ_FP
-    c.to_int    = (t != INST_BR) && (t != INST_LOAD) && (t != INST_STORE) && !c.is_amo && !c.to_fp;
+    // integer -> FP moves / conversions are integer-queue uops (UOP_I2F); JAL/JALR are single-uop K_BR
+    c.to_int    = (t != INST_BR) && (t != INST_JAL) && (t != INST_JALR) &&
+                  (t != INST_LOAD) && (t != INST_STORE) && !c.is_amo && !c.to_fp;
     return c;
   endfunction
 
