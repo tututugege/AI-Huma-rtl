@@ -33,9 +33,6 @@ module back_top
   input  fe_ftq_s0_t                     fe2ftq_s0,
   input  fe_ftq_s2_t                     fe2ftq_s2,
   input  fe_ftq_pd_t                     fe2ftq_pd,
-  input  logic front_stall,
-  input  logic [3:0] bpu_upd_free,
-  input  logic [3:0] bpu_tq_free,
   output ftq_fe_view_t                   ftq2fe,
   // ---- in: MemSubsystem -> LSU
   input  logic [XLEN_BITS-1:0] dcache2lsu_load_resps_data [LSU_LDU_COUNT],
@@ -650,7 +647,6 @@ module back_top
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .lsu2rob_committed_store_pending(lsu2rob_committed_store_pending),
     .ftq_rob_pc_resp_pc(ftq_rob_pc_resp_pc),
-    .front_stall(front_stall), .bpu_upd_free(bpu_upd_free), .bpu_tq_free(bpu_tq_free),
     .ftq_head(ftq_head_out),
     .rob2dis_stall(rob2dis_stall), .rob2dis_empty(rob2dis_empty), .rob2dis_ready(rob2dis_ready),
     .rob2dis_enq_idx(rob2dis_enq_idx), .rob2dis_free(rob2dis_free), .rob2dis_rob_flag(rob2dis_rob_flag),

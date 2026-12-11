@@ -37,7 +37,11 @@ module lp_mdp
   output logic [SSIDW-1:0]    dis_st_ssid [NDIS]
 );
 
-  localparam int SSIT_N = 1 << MDPW;
+  localparam int SSIT_N    = 1 << MDPW;
+  // dispatch_lsu_req compacts loads to 0..IQ_MEM_ENQ_WIDTH-1 (6) and stores to 0..IQ_STD_ENQ_WIDTH-1 (4),
+  // so only 6 load + 4 store 512:1 read muxes are needed (saves 6x 512:1 muxes, 0-cycle change).
+  localparam int LD_RPORTS = (IQ_MEM_ENQ_WIDTH < NDIS) ? IQ_MEM_ENQ_WIDTH : NDIS;
+  localparam int ST_RPORTS = (IQ_STD_ENQ_WIDTH < NDIS) ? IQ_STD_ENQ_WIDTH : NDIS;
   localparam logic [CONFW-1:0] CONF_MAX = {CONFW{1'b1}};
   localparam logic [CONFW-1:0] CONF_INC = CONFW'(8);
   localparam logic [CONFW-1:0] CONF_HIT = CONFW'(3);
@@ -54,14 +58,24 @@ module lp_mdp
   // Ref: RealLsu::dis2lsu
   always_comb begin
     for (int i = 0; i < NDIS; i++) begin
-      logic [MDPW-1:0] lx, sx;
-      logic            l_act, s_act;
-      lx = dis_ld[i].mdp;
-      sx = dis_st[i].mdp;
-      l_act = ssit_ld_v_q[lx] && ssit_ld_conf_q[lx][CONFW-1];
-      s_act = ssit_st_v_q[sx];
+      dis_ld_ss_v[i] = 1'b0;
+      dis_ld_ssid[i] = '0;
+      dis_st_ss_v[i] = 1'b0;
+      dis_st_ssid[i] = '0;
+    end
+    for (int i = 0; i < LD_RPORTS; i++) begin
+      logic [MDPW-1:0] lx;
+      logic            l_act;
+      lx             = dis_ld[i].mdp;
+      l_act          = ssit_ld_v_q[lx] && ssit_ld_conf_q[lx][CONFW-1];
       dis_ld_ss_v[i] = l_act;
       dis_ld_ssid[i] = l_act ? ssit_ld_id_q[lx] : '0;
+    end
+    for (int i = 0; i < ST_RPORTS; i++) begin
+      logic [MDPW-1:0] sx;
+      logic            s_act;
+      sx             = dis_st[i].mdp;
+      s_act          = ssit_st_v_q[sx];
       dis_st_ss_v[i] = s_act;
       dis_st_ssid[i] = s_act ? ssit_st_id_q[sx] : '0;
     end
@@ -199,6 +213,19 @@ module lp_mdp
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int i = LD_RPORTS; i < NDIS; i++) begin
+        if (dis_ld[i].v) $error("lp_mdp: unexpected load dispatch on port %0d (>= LD_RPORTS=%0d)", i, LD_RPORTS);
+      end
+      for (int i = ST_RPORTS; i < NDIS; i++) begin
+        if (dis_st[i].v) $error("lp_mdp: unexpected store dispatch on port %0d (>= ST_RPORTS=%0d)", i, ST_RPORTS);
+      end
+    end
+  end
+`endif
 
 endmodule
 

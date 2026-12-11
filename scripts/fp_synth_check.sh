@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=build/fp_synth_check; rm -rf "$OUT"; mkdir -p "$OUT"
-SF_INC=/home/houruyao/AI-Huma/trace-model/build/fm-55affa0-x64c1/lib/softfloat/include
-SF_LIB=/home/houruyao/AI-Huma/trace-model/build/fm-55affa0-x64c1/lib/softfloat/softfloat.a
+FMDIR=$(bash scripts/fm_lib.sh)
+SF_INC="$FMDIR/lib/softfloat/include"
+SF_LIB="$FMDIR/lib/softfloat/softfloat.a"
 verilator --cc --exe --build -Wno-fatal -Wno-lint -Wno-style --top-module fp_synth_check_top -Mdir "$OUT" \
   -CFLAGS "-O2 -I$SF_INC" -LDFLAGS "$SF_LIB" \
   rtl/common/ttg_cfg_pkg.sv \

@@ -33,8 +33,11 @@ if [ -d "$SRAM_DB_DIR" ]; then
     SRAM_LIBS_TCL+=" $(basename "$df")"
   done
 fi
-DEFS_TCL="{SYNTHESIS SRAM_BLACKBOX}"
-[ -n "$SRAM_LIBS_TCL" ] && DEFS_TCL="{SYNTHESIS SYNTH_SMIC12_SRAM}"
+if [ -z "$SRAM_LIBS_TCL" ]; then
+  echo "ERROR: no SMIC12 SRAM .db found in $SRAM_DB_DIR (SRAM_BLACKBOX was removed; set SMIC12_SRAM_DB_DIR)" >&2
+  exit 1
+fi
+DEFS_TCL="{SYNTHESIS SYNTH_SMIC12_SRAM}"
 
 if [ ! -f "$BPU_DDC" ] || [ ! -f "$ICACHE_DDC" ]; then
   echo "ERROR: missing input ddc: $BPU_DDC or $ICACHE_DDC" >&2

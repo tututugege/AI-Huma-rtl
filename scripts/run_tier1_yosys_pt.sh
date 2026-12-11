@@ -57,11 +57,12 @@ if [ "$SRAM_MODE" = "real" ]; then
     done
   fi
   if [ -z "$SRAM_DBS" ]; then
-    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (use --mode bb or generate via VMC: /share/personal/S/sunfengye/smic12/memory-compiler-guide)" >&2
+    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (generate via VMC or set SMIC12_SRAM_DB_DIR)" >&2
     exit 1
   fi
 elif [ "$SRAM_MODE" = "bb" ]; then
-  SLANG_DEFS="-DSYNTHESIS -DSRAM_BLACKBOX"
+  echo "ERROR: SRAM_MODE=bb (SRAM_BLACKBOX) was removed in EXP-073; use --mode real or --mode none." >&2
+  exit 1
 fi
 
 # ABC script: balance + timing-driven map + PI/FF-Q & internal bounded-fanout buffering + sizing (NO buffer -c)

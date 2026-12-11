@@ -35,7 +35,7 @@ if [ "$SRAM_MODE" = "real" ]; then
     done
   fi
   if [ -z "$SRAM_LIBS_TCL" ]; then
-    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (use --mode bb or generate via VMC)" >&2
+    echo "ERROR: SRAM_MODE=real requested for SMIC12, but no SMIC12 SRAM .db found in $SRAM_DB_DIR (generate via VMC or set SMIC12_SRAM_DB_DIR)" >&2
     exit 1
   fi
 fi
@@ -44,7 +44,8 @@ DEFS="{SYNTHESIS}"
 if [ "$SRAM_MODE" = "real" ]; then
   DEFS="{SYNTHESIS SYNTH_SMIC12_SRAM}"
 elif [ "$SRAM_MODE" = "bb" ]; then
-  DEFS="{SYNTHESIS SRAM_BLACKBOX}"
+  echo "ERROR: SRAM_MODE=bb (SRAM_BLACKBOX) was removed in EXP-073; use --mode real or --mode none." >&2
+  exit 1
 fi
 
 OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"

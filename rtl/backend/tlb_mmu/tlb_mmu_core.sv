@@ -60,7 +60,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   logic               refill_valid_end;
   tlb_mmu_entry_t     refill_end;
 
-  tlb_mmu_store #(.ENTRIES(ENTRIES)) u_store (
+  tlb_mmu_store #(.ENTRIES(ENTRIES), .STORE_ADJ(!FETCH)) u_store (
     .clk, .rst_n, .fence, .refill_valid(refill_valid_end), .refill(refill_end), .entry_valid, .entry
   );
 
@@ -112,10 +112,10 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   for (genvar l = 0; l < LANES; l++) begin : g_lane
     logic            table_hit;
     tlb_mmu_xlat_t   table_xlat;
-    tlb_mmu_lookup #(.ENTRIES(ENTRIES)) u_lookup (
+    tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(!FETCH)) u_lookup (
       .entry_valid, .entry, .vpn(req_vaddr[l][12 +: VPN_W]), .asid(satp_asid(satp)), .hit(table_hit), .xlat(table_xlat)
     );
-    tlb_mmu_lane u_lane (
+    tlb_mmu_lane #(.HAS_ADJ(!FETCH)) u_lane (
       .valid(req_valid[l] && translate), .access_type(FETCH ? ACC_FETCH : (req_is_store[l] ? ACC_STORE : ACC_LOAD)),
       .vaddr(req_vaddr[l]), .satp, .privilege, .mxr, .sum, .mprv, .mpp,
       .table_hit, .table_xlat, .refill0_valid, .refill0(early_refill), .refill1, .walk_vpn(walk0.vpn),
@@ -207,7 +207,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       /* verilator lint_on UNUSEDSIGNAL */
       logic [31:0]   pk_id_pa;
 
-      tlb_mmu_lookup #(.ENTRIES(ENTRIES)) u_pk_lookup (
+      tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(1'b0)) u_pk_lookup (
         .entry_valid, .entry,
         .vpn(peek_vaddr[p][12 +: VPN_W]), .asid(pk_asid),
         .hit(pk_tbl_hit), .xlat(pk_tbl_xlat)

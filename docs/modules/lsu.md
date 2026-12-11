@@ -164,7 +164,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `lp_ldq.sv` | 226 | 24 项 ReplayQueue 阵列：L1 AGU `24→4` 分配、各口事件译码、MMIO load 挑选、MSHR_FULL 唤醒限额、`LMW=6` DCache 响应匹配 |
 | `lp_ldq_ent.sv` | 342 | 一个 ReplayQueue 项（24 实例）：AGU 分配、首次 WB 即释放、`rawq_v/rawq_idx` 追踪、`RC_ADDR` 置信度反馈 |
 | `lp_ms.sv` | 98 | 推测用 STQ 视图：6 级并行 Kogge-Stone 前缀或 `has_older_unk[63:0]`（替代 `u_unk_hi/lo` + 减法）、`sta_chk_q` 资格化、转接 `lp_mdp`（输出无 `vio_new` 组合依赖的 `mdp_trn_keep`）与分派 Store Set 查询 |
-| `lp_mdp.sv` | 205 | LSU Store Sets 预测器（`ssit_ld` 512×10b + `ssit_st` 512×6b + 4-bit 置信度；`trn_q[64]` 接 `lp_rawq`，`fb_v_q[24]` 接 `lp_ldq`） |
+| `lp_mdp.sv` | 232 | LSU Store Sets 预测器（`ssit_ld` 512×10b + `ssit_st` 512×6b + 4-bit 置信度；利用 `dispatch_lsu_req` 压缩上限缩为 `6R+4R` 查表，`trn_q[64]` 接 `lp_rawq`，`fb_v_q[24]` 接 `lp_ldq`） |
 | `lp_stq.sv` | 134 | STQ 阵列：事件译码、MSHR_FULL 唤醒限额、写缓冲的"已处理"位 |
 | `lp_stq_ent.sv` | 261 | 一个 STQ 项：提交、DCache 响应、STD / STA 到达、DTLB 结果、排空资格 |
 | `lp_ptr.sv` | 230 | STQ 指针（head、count、ccount）：提交接受、分配槽位、flush / 误预测截断、退休、窗口向量 |
@@ -178,7 +178,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `lp_ffs_p.sv`、`lp_pickn.sv` | 23、23 | 基元：带前缀或输出的 find-first、取最低 K 个置位 |
 | `lsu_lrsc.sv` | 46 | LR / SC 预约寄存器 |
 
-28 个 `lp_*` 共 5,444 行，`lsu.sv` 273 行，`lsu_lrsc.sv` 46 行，合计 5,763 行。
+28 个 `lp_*` 共 5,471 行，`lsu.sv` 273 行，`lsu_lrsc.sv` 46 行，合计 5,790 行。
 
 别处定义、LSU 引用的编码与函数（各只有一个定义）：ROB 新旧比较 `ttg_util_pkg::ttg_rob_younger`；DCache 重放类型 `memcpu_pkg::REPLAY_*` 与重放等待 `memcpu_pkg::replay_wait`；DTLB 响应码 `tlb_mmu_pkg::RES_MISS / RES_HIT / RES_FAULT`（`lp_l1` 收响应用）；AMO 的 funct7[6:2] `dis_pkg::AMO_LR / AMO_SC`。PL12 寄存器里存的 `PL12_TLB_*`（命中 = 0）是 LSU 自己的编码，由 `lp_l1` 从布尔量生成，与 DTLB 响应码（命中 = 1）不互相赋值。
 

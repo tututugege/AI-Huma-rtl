@@ -127,17 +127,22 @@ module dcache_swb
   end
 
   // ------------------------------------------------------------------ S2 Load hit byte forwarding
-  always_comb begin
-    for (int i = 0; i < NLD; i++) begin
-      ld_byp_data[i] = '0;
-      ld_byp_strb[i] = '0;
+  // Pre-select the 64-bit word and match set_q using early S1-registered ld_word/ld_set in parallel
+  // with Tag SRAM; entries are uniquely keyed by (set, way), so ld_hit_oh is strictly one-hot.
+  for (genvar i = 0; i < NLD; i++) begin : g_ld_byp
+    logic [SWB_N-1:0] ld_set_hit, ld_hit_oh;
+    logic [DW-1:0]    ld_wdata [SWB_N];
+    logic [SBW-1:0]   ld_wstrb [SWB_N];
+    always_comb begin
       for (int k = 0; k < SWB_N; k++) begin
-        if (valid_q[k] && (set_q[k] == ld_set[i]) && (way_q[k] == ld_way[i])) begin
-          ld_byp_data[i] = data_q[k][32'(ld_word[i]) * DW +: DW];
-          ld_byp_strb[i] = strb_q[k][32'(ld_word[i]) * SBW +: SBW];
-        end
+        ld_set_hit[k] = valid_q[k] && (set_q[k] == ld_set[i]);
+        ld_hit_oh[k]  = ld_set_hit[k] && (way_q[k] == ld_way[i]);
+        ld_wdata[k]   = data_q[k][32'(ld_word[i]) * DW +: DW];
+        ld_wstrb[k]   = strb_q[k][32'(ld_word[i]) * SBW +: SBW];
       end
     end
+    ttg_onehot_mux #(.N(SWB_N), .W(DW))  u_byp_d (.sel(ld_hit_oh), .data(ld_wdata), .out(ld_byp_data[i]));
+    ttg_onehot_mux #(.N(SWB_N), .W(SBW)) u_byp_s (.sel(ld_hit_oh), .data(ld_wstrb), .out(ld_byp_strb[i]));
   end
 
   // ------------------------------------------------------------------ S2 Victim eviction byte merge
@@ -196,18 +201,20 @@ module dcache_swb
     end
   end
 
-  // Parallel per-port CAM on valid_ab (entries are uniquely keyed by (set, way))
-  logic [SWB_N-1:0] hit_ab_req [NST];
+  // Parallel per-port CAM on valid_ab (entries are uniquely keyed by (set, way) -> strictly one-hot,
+  // no ttg_first_set needed; pre-match early set_ab == st_set in parallel with Tag SRAM)
   logic [SWB_N-1:0] hit_ab_oh  [NST];
   logic [NST-1:0]   hit_ab_any;
 
   for (genvar p = 0; p < NST; p++) begin : g_st_cam
+    logic [SWB_N-1:0] set_ab_hit;
     always_comb begin
       for (int k = 0; k < SWB_N; k++) begin
-        hit_ab_req[p][k] = st_pw[p] && valid_ab[k] && (set_ab[k] == st_set[p]) && (way_ab[k] == st_way[p]);
+        set_ab_hit[k]   = valid_ab[k] && (set_ab[k] == st_set[p]);
+        hit_ab_oh[p][k] = st_pw[p] && set_ab_hit[k] && (way_ab[k] == st_way[p]);
       end
+      hit_ab_any[p] = |hit_ab_oh[p];
     end
-    ttg_first_set #(.N(SWB_N)) u_hit (.req(hit_ab_req[p]), .onehot(hit_ab_oh[p]), .any(hit_ab_any[p]));
   end
 
   // Parallel free-slot picker for up to NST new lines
@@ -248,33 +255,31 @@ module dcache_swb
 
     tgt_oh[0] = hit_ab_any[0] ? hit_ab_oh[0] : (need_alloc[0] ? alloc_oh[0] : '0);
     tgt_oh[1] = hit_ab_any[1] ? hit_ab_oh[1]
-              : (same_01 ? tgt_oh[0] : (need_alloc[1] ? alloc_oh[1] : '0));
+              : (same_01 ? alloc_oh[0] : (need_alloc[1] ? alloc_oh[1] : '0));
     tgt_oh[2] = hit_ab_any[2] ? hit_ab_oh[2]
-              : (same_02 ? tgt_oh[0] : (same_12 ? tgt_oh[1] : (need_alloc[2] ? alloc_oh[2] : '0)));
+              : (same_02 ? alloc_oh[0] : (same_12 ? alloc_oh[1] : (need_alloc[2] ? alloc_oh[2] : '0)));
   end
 
-  // Parallel per-port 512b expansion (3 ports in parallel, primary dword then st_l2)
+  // Parallel per-port 512b expansion from S1-registered word/data/strb (no 512b barrel shift:
+  // p_data is only consumed where p_strb is 1, so each word replicates st_data with a 2:1 mux for st_l2)
   logic [WBANKS-1:0]     p_bmask [NST];
   logic [LINE_BITS-1:0]  p_data  [NST];
   logic [LINE_BYTES-1:0] p_strb  [NST];
 
   always_comb begin
     for (int p = 0; p < NST; p++) begin
-      logic l2_v;
+      logic              l2_v;
+      logic [WBANKS-1:0] w0_oh, w1_oh;
       l2_v       = |st_l2[p].strb;
-      p_bmask[p] = (WBANKS'(1) << st_word[p]) | (l2_v ? (WBANKS'(1) << st_l2[p].word) : '0);
-      p_data[p]  = '0;
-      p_strb[p]  = '0;
-      for (int b = 0; b < SBW; b++) begin
-        if (st_strb[p][b]) begin
-          p_data[p][(32'(st_word[p]) * SBW + b) * 8 +: 8] = st_data[p][8 * b +: 8];
-          p_strb[p][32'(st_word[p]) * SBW + b]            = 1'b1;
-        end
-      end
-      for (int b = 0; b < SBW; b++) begin
-        if (st_l2[p].strb[b]) begin
-          p_data[p][(32'(st_l2[p].word) * SBW + b) * 8 +: 8] = st_l2[p].data[8 * b +: 8];
-          p_strb[p][32'(st_l2[p].word) * SBW + b]            = 1'b1;
+      w0_oh      = WBANKS'(1) << st_word[p];
+      w1_oh      = l2_v ? (WBANKS'(1) << st_l2[p].word) : '0;
+      p_bmask[p] = w0_oh | w1_oh;
+      for (int w = 0; w < WBANKS; w++) begin
+        p_strb[p][w * SBW +: SBW] = (w0_oh[w] ? st_strb[p] : '0) | (w1_oh[w] ? st_l2[p].strb : '0);
+        for (int b = 0; b < SBW; b++) begin
+          p_data[p][(w * SBW + b) * 8 +: 8] = (w1_oh[w] && st_l2[p].strb[b])
+                                            ? st_l2[p].data[8 * b +: 8]
+                                            : st_data[p][8 * b +: 8];
         end
       end
     end
@@ -357,6 +362,16 @@ module dcache_swb
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) (ovf_dbg == '0));
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int i = 0; i < SWB_N; i++) begin
+        for (int j = i + 1; j < SWB_N; j++) begin
+          if (valid_q[i] && valid_q[j] && (set_q[i] == set_q[j]) && (way_q[i] == way_q[j]))
+            $error("dcache_swb: duplicate (set, way) key at slots %0d and %0d", i, j);
+        end
+      end
+    end
+  end
 `endif
 
 endmodule

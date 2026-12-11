@@ -26,9 +26,6 @@ module rob_core
   input  logic [ROB_IDX_WIDTH-1:0]   dec_redirect_rob_idx,
   input  logic                       interrupt_req,
   input  logic                       committed_store_pending,
-  input  logic                       front_stall,
-  input  logic [3:0]                 bpu_upd_free,     // BPU update queue: free entries at the start of the cycle
-  input  logic [3:0]                 bpu_tq_free,      // uBTB train queue: free entries at the start of the cycle
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]            ftq_resp_pc,
   input  logic [ROB_BANK_NUM-1:0]    dis_fire,
@@ -92,7 +89,6 @@ module rob_core
   logic [IW:0]   count_w;
   assign {hflag_w, head_w} = head_tag_q;
   assign count_w           = tail_tag_q - head_tag_q;
-  logic [CW-1:0] prev_ctl_q, prev_blk_q;   // control-flow instructions / fetch-block ends committed last cycle
   // registered views of the head (kept in step with head_w, so the read does not decode the pointer every cycle)
   logic [NL-1:0] rd_onehot_q [NB]; // one-hot line of bank b that holds a window slot
   logic [NB-1:0] hb_oh_q;          // one-hot head bank
@@ -116,15 +112,14 @@ module rob_core
   logic [NB-1:0]   bank_clr;                // the window slot held by bank b retires this cycle
   logic [SLOTW-1:0] bank_bits [NB];
   // ---- commit window (slot order) ----
-  logic [NB-1:0]   w_valid, w_in, w_complete, w_flush, w_fence, w_wfi, w_ctl, w_last;
+  logic [NB-1:0]   w_valid, w_in, w_complete, w_flush, w_fence, w_wfi;
   rob_entry_t      w_uop [NB];
   logic [SLOTW-1:0] w_bits [NB];
   // ---- decisions ----
   logic          nonempty, mispred_any, recover, flush_w;
   logic          h_alone, single_commit, interrupt_fire, group_go;
   logic [NB-1:0] ok, prefix;
-  logic [CW-1:0] m_fire, ctl_c, blk_c;
-  logic signed [5:0] upd_free, tq_free;
+  logic [CW-1:0] m_fire;
   // ---- enqueue ----
   logic [NB-1:0]   bank_we;
   rob_entry_t      bank_uop  [NB];
@@ -167,26 +162,12 @@ module rob_core
     assign w_flush[k]    = rob_is_flush_inst(w_uop[k]);
     assign w_fence[k]    = rob_is_fence_inst(w_uop[k]);
     assign w_wfi[k]      = rob_is_wfi(w_uop[k]);
-    assign w_ctl[k]      = (w_uop[k].itype == INST_BR) | (w_uop[k].itype == INST_JAL) |
-                           (w_uop[k].itype == INST_JALR);
-    assign w_last[k]         = w_uop[k].ftq_is_last;
     assign commit_rob_idx[k] = head_w + IW'(k);
     assign commit_uop[k]     = w_uop[k];
   end
 
   // ---- commit (Rob::comb_commit_compact) ----
-  // every slot counts the older control-flow instructions / block ends on its own (parallel, no running sum)
-  logic [CW-1:0] ctl_before [NB], blk_before [NB];
-  for (genvar k = 0; k < NB; k++) begin : g_before
-    ttg_popcount #(.N(NB), .CW(CW)) u_ctl (.bits(w_ctl & NB'((1 << k) - 1)), .count(ctl_before[k]));
-    ttg_popcount #(.N(NB), .CW(CW)) u_blk (.bits(w_last & NB'((1 << k) - 1)), .count(blk_before[k]));
-  end
-  ttg_popcount #(.N(NB), .CW(CW)) u_ctl_c (.bits(commit_valid & w_ctl), .count(ctl_c));
-  ttg_popcount #(.N(NB), .CW(CW)) u_blk_c (.bits(commit_valid & w_last), .count(blk_c));
-
   always_comb begin
-    upd_free = $signed({2'b0, bpu_upd_free}) - $signed({2'b0, prev_ctl_q});
-    tq_free  = $signed({2'b0, bpu_tq_free}) - $signed({2'b0, prev_blk_q});
     h_alone = w_flush[0] | w_fence[0] | w_wfi[0];
     interrupt_fire = !mispred_any && !ren_walking && nonempty && interrupt_req;
     single_commit  = interrupt_fire ||
@@ -196,11 +177,9 @@ module rob_core
                       !(w_uop[0].illegal_inst && !head_inst_valid_q));
     group_go = !mispred_any && !ren_walking && nonempty && !interrupt_req && !h_alone;
     for (int k = 0; k < NB; k++) begin
-      ok[k] = w_in[k] && w_complete[k] && !w_flush[k] && !w_fence[k] && !w_wfi[k] && !(front_stall && k > 0);
+      ok[k] = w_in[k] && w_complete[k] && !w_flush[k] && !w_fence[k] && !w_wfi[k];
       if (k > 0) begin
         if (!ftq_in_window(w_uop[k].ftq_idx, ftq_head)) ok[k] = 1'b0;
-        if (w_ctl[k] && $signed({2'b0, ctl_before[k]}) >= upd_free) ok[k] = 1'b0;
-        if (w_last[k] && $signed({2'b0, blk_before[k]}) >= tq_free) ok[k] = 1'b0;
       end
     end
     for (int k = 0; k < NB; k++) prefix[k] = &(ok | ~(NB'((1 << (k + 1)) - 1)));
@@ -450,8 +429,6 @@ module rob_core
     if (!rst_n) begin
       head_tag_q <= '0;
       tail_tag_q <= '0;
-      prev_ctl_q <= '0;
-      prev_blk_q <= '0;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= NL'(1);
       hb_oh_q    <= NB'(1);
       trap_v_q          <= 1'b0;
@@ -459,8 +436,6 @@ module rob_core
       trap_val_q        <= '0;
       head_inst_valid_q <= 1'b0;
     end else begin
-      prev_ctl_q        <= ctl_c;
-      prev_blk_q        <= blk_c;
       head_tag_q        <= head_tag_d;
       tail_tag_q        <= tail_tag_d;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= rd_onehot_d[b];

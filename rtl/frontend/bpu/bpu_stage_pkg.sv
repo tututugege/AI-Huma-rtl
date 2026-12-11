@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BPU_pipe.h & BpuSc.h  (Single-Set 2-Ahead BPU: S0->S1->S2, ex_fh[3][6], HR_BITS=256)
+// Ref: front-end/BPU/BPU_pipe.h & BpuExTage.h  (Single-Set 2-Ahead BPU: S0->S1->S2, ex_fh[3][6], HR_BITS=256)
 `default_nettype none
 package bpu_stage_pkg;
   import ttg_cfg_pkg::*;

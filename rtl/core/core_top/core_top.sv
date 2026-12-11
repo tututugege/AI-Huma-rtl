@@ -3,7 +3,7 @@
 
 // Core without the memory subsystem: front_top + back_top + the SimCpu glue between them (core_front).
 //   core_back2front : back2front register (redirect, fence flushes, stall, BPU training data), one cycle late
-//   core_front2back : front.out -> back.in (no-taken cut, 8->16 lane widening, stall hold register)
+//   core_front2back : front.out -> back.in (stall hold register; no_taken cut is in front_pred_path)
 // Boundary = everything outside the core: the icache AXI read master / DCache probe / ITLB walk client, the LSU's
 // DCache / MMIO / DTLB walk ports, interrupt injection; plus the retirement stream (rob_commit / rob_bcast).
 // Order of SimCpu::cycle(): registered back2front -> front comb -> back comb -> back2front / hold registers.
@@ -156,7 +156,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   fe_ftq_s0_t                     fe2ftq_s0;
   fe_ftq_s2_t                     fe2ftq_s2;
   fe_ftq_pd_t                     fe2ftq_pd;
-  logic [3:0] commit_upd_free, commit_tq_free;   // BPU queue free entries -> ROB commit credits (EXP-028)
   logic [COMMIT_WIDTH-1:0] commit_extra_is_ret;
   logic [XLEN_BITS-1:0] csr_status_mstatus;
   logic [1:0] csr_status_privilege;
@@ -175,8 +174,14 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
         .slot_fire(dis2rob_dis_fire),
     .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc));
 
-  // ---- back end (outputs nobody in the core needs are not connected) ----
-  /* verilator lint_off PINMISSING */
+  // ---- back end (explicitly sink diagnostic/debug outputs unused at core_top; no PINMISSING waiver) ----
+  logic [XLEN_BITS-1:0]           unused_csr_sstatus;
+  logic [COMMIT_WIDTH-1:0]        unused_ftq_commit_valid;
+  logic                           unused_out_no_mispred, unused_ftq2front_ready;
+  logic [BACKEND_FETCH_WIDTH-1:0] unused_ftq2front_fire;
+  logic                           unused_back_ok;
+  assign unused_back_ok = ^{unused_csr_sstatus, unused_ftq_commit_valid, unused_out_no_mispred,
+                            unused_ftq2front_ready, unused_ftq2front_fire};
   back_top u_back (
     .clk, .rst_n,
     .out_rf_valid(out_rf_valid),
@@ -193,9 +198,11 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .fe2ftq_s2(fe2ftq_s2),
     .fe2ftq_pd(fe2ftq_pd),
     .ftq2fe(ftq2fe),
-    .front_stall(1'b0),
-    .bpu_upd_free(commit_upd_free),
-    .bpu_tq_free(commit_tq_free),
+    .csr_status_sstatus(unused_csr_sstatus),
+    .ftq_commit_info_resp_valid(unused_ftq_commit_valid),
+    .out_no_mispred(unused_out_no_mispred),
+    .ftq2front_fire(unused_ftq2front_fire),
+    .ftq2front_ready(unused_ftq2front_ready),
     .dcache2lsu_load_resps_data(dcache2lsu_load_resps_data),
     .dcache2lsu_load_resps_replay(dcache2lsu_load_resps_replay),
     .dcache2lsu_load_resps_req_id(dcache2lsu_load_resps_req_id),
@@ -286,7 +293,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .rob_commit_uop_type(rob_commit_uop_type),
     .rob_commit_valid(rob_commit_valid)
   );
-  /* verilator lint_on PINMISSING */
 
   core_front u_front (
     .clk, .rst_n,
@@ -355,9 +361,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .front2ftq_ftq_idx,
     .fe2ftq_s0,
     .fe2ftq_s2,
-    .fe2ftq_pd,
-    .commit_upd_free,
-    .commit_tq_free
+    .fe2ftq_pd
   );
 
 endmodule

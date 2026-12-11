@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuSc.h & BPU_pipe.h
+// Ref: front-end/BPU/BpuExTage.h & BPU_pipe.h
 // Clean Multi-Bank single-port 1RW synchronous SRAM wrapper for BPU arrays (1-Taken: 1 rd0 + 1 wr + optional clr/rst).
 `default_nettype none
 

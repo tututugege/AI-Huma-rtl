@@ -45,7 +45,6 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，eda-07，2026-11-28）64 级 /
 | 出 | `out_lane_valid`、`out_instructions`、`out_page_fault_inst`、`out_pf_inst_hi`、`out_ftq_idx` | 送后端的取指组（已在第一个预测跳转之后截断），后端由 `out_ftq_idx` 向 FTQ 查 pc 与预测 |
 | 出 | `fe2ftq_s0`、`fe2ftq_s2`、`fe2ftq_pd` | 写统一 FTQ：S0 分配 / 丢尾 / IFU 弹出；S2 预测与训练元数据；预译码结果（修正后方向、`is_rvc`、`next_pc`、`slot_kind`、`carry`、`pc0`、`empty_blk`） |
 | 出 | `mem_req_*`、`mem_resp_ready`、`dc_req_*`、`ptw_walk_req_*`、`ptw_walk_resp_consumed`、`ptw_walk_flush` | I-Cache 的存储侧请求 |
-| 出 | `commit_upd_free`、`commit_tq_free` | BPU 训练队列的空闲项数，给 ROB 做提交信用 |
 
 ## 4. 结构
 

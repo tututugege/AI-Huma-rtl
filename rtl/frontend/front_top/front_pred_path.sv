@@ -21,6 +21,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   // repair information of a back-end branch mispredict (uses internal BPU rec_q[256])
   input  logic                rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] rf_blk,
+  input  logic                next_rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] next_rf_blk,
   input  logic [2:0]          rf_type,
   input  logic [XLEN_BITS-1:0] rf_pc,
@@ -57,9 +58,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   output logic [31:0]         out_instructions    [FETCH_WIDTH],
   output logic [FETCH_WIDTH-1:0] out_page_fault_inst,
   output logic [FETCH_WIDTH-1:0] out_pf_inst_hi,
-  output logic [FTQ_IDX_WIDTH-1:0] out_ftq_idx,
-  output logic [3:0]          commit_upd_free,
-  output logic [3:0]          commit_tq_free
+  output logic [FTQ_IDX_WIDTH-1:0] out_ftq_idx
 );
 
   // ---- BPU ----
@@ -98,7 +97,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .refetch_address,
     .refetch_pd,
     .icache_read_ready          (bpu_icache_read_ready),
-    .rf_valid, .rf_blk, .next_rf_blk, .rf_type, .rf_pc, .rf_is_rvc,
+    .rf_valid, .rf_blk, .next_rf_valid, .next_rf_blk, .rf_type, .rf_pc, .rf_is_rvc,
     .pd_valid, .pd_flush, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
     .pd_nb_valid, .pd_nb_pc,
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
@@ -113,8 +112,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .out_pred_dir               (bpu_pred_dir),
     .out_alt_pred               (bpu_alt_pred),
     .out_pcpn                   (bpu_pcpn),
-    .out_blk_id                 (bpu_blk_id),
-    .commit_upd_free, .commit_tq_free
+    .out_blk_id                 (bpu_blk_id)
   );
 
   // ---- S2 write request to Unified FTQ-64 (registered next cycle; no ptab_bypass!) ----

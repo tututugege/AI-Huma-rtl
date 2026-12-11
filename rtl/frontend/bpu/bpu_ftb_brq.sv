@@ -31,10 +31,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output ftb1_lookup_meta_t       upd_ftb1_meta,
   output ah_pred_meta_t           upd_ah_meta,
   output ftb_br_upd_t             upd_br,
-  output logic [XLEN_BITS-1:0]    upd_pc,
-  // Commit credits to compact ROB
-  output logic [3:0]              commit_upd_free,
-  output logic [3:0]              commit_tq_free
+  output logic [XLEN_BITS-1:0]    upd_pc
 );
 
   localparam int PTR_W    = $clog2(FTB_BRQ_N);
@@ -60,41 +57,65 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 
   logic [FTB_REC_W-1:0] next_rec_id;
   logic [REC_BITS-1:0]  rec_rd_raw;
+  logic [REC_BITS-1:0]  bk_rdata [2];
+  logic                 head_rd_v_q, head_rd_v_d;
+  logic                 head_rd_bk_q, head_rd_bk_d;
+  logic                 do_pop, need_rd, rd_bk, wr_bk, rd_conflict, rd_fire;
 
   logic [NCOMMIT-1:0] enq_req;
-  logic rec_re;
   for (genvar lane = 0; lane < NCOMMIT; lane++) begin : g_enq_req
     assign enq_req[lane] = upd_valid[lane] && br_type[lane] != BR_NONCTL;
   end
 
-  // Pop leaves the old second entry at the head, or the first arriving lane.
+  // Next cycle's head blk_id:
+  // - If !do_pop and queue non-empty (previous pre-read conflicted with S2 write), retry current head.
+  // - Else if do_pop and cnt_q > 1, advance to head_q + 1.
+  // - Else (queue becomes empty before enqueue), pick first arriving commit branch lane.
   always_comb begin
     next_rec_id = '0;
     for (int i = NCOMMIT-1; i >= 0; i--)
       if (enq_req[i]) next_rec_id = blk_id[i][FTB_REC_W-1:0];
-    if (cnt_q > CNT_W'(1))
+    if (!do_pop && (cnt_q != '0))
+      next_rec_id = brq_q[head_q].blk_id[FTB_REC_W-1:0];
+    else if (do_pop && (cnt_q > CNT_W'(1)))
       next_rec_id = brq_q[head_q + PTR_W'(1)].blk_id[FTB_REC_W-1:0];
   end
-  assign rec_re = (cnt_q > CNT_W'(1)) || (|enq_req);
+  assign need_rd     = (!do_pop && (cnt_q != '0)) || (do_pop && (cnt_q > CNT_W'(1))) || (|enq_req);
+  assign rd_bk       = next_rec_id[0];
+  assign wr_bk       = rec_wr_addr[0];
+  assign rd_conflict = rec_wr_en && (rd_bk == wr_bk);
+  assign rd_fire     = need_rd && !rd_conflict;
+  assign head_rd_v_d = rd_fire;
+  assign head_rd_bk_d = rd_bk;
 
-  ttg_sram_1r1w #(
-    .DEPTH      (FTB_REC_N),
-    .WIDTH      (REC_BITS),
-    .MASK_W     (1),
-    .TAG        ("BPU_FTB_REC")
-  ) u_rec (
-    .clk  (clk), .rst_n(rst_n),
-    .re   (rec_re),
-    .raddr(next_rec_id),
-    .rdata(rec_rd_raw),
-    .we   (rec_wr_en),
-    .waddr(rec_wr_addr),
-    .wdata(REC_BITS'(rec_wr_data)),
-    .wmask(1'b1)
-  );
+  // Even/odd 2-bank pure single-port 1RW SRAM (2 x 256 x REC_BITS), write-priority on S2 rec_wr_en.
+  // Since blk_seq_q increments +1 per write, a bank written this cycle is guaranteed free next cycle.
+  for (genvar b = 0; b < 2; b++) begin : g_rec_bk
+    logic                 bk_we, bk_re, bk_en;
+    logic [FTB_REC_W-2:0] bk_addr;
+    assign bk_we   = rec_wr_en && (wr_bk == 1'(b));
+    assign bk_re   = rd_fire && (rd_bk == 1'(b));
+    assign bk_en   = bk_we || bk_re;
+    assign bk_addr = bk_we ? rec_wr_addr[FTB_REC_W-1:1] : next_rec_id[FTB_REC_W-1:1];
+    ttg_sram_1rw #(
+      .DEPTH      (FTB_REC_N / 2),
+      .WIDTH      (REC_BITS),
+      .MASK_W     (1),
+      .TAG        ("BPU_FTB_REC")
+    ) u_rec_bk (
+      .clk  (clk), .rst_n(rst_n),
+      .en   (bk_en),
+      .we   (bk_we),
+      .addr (bk_addr),
+      .wdata(REC_BITS'(rec_wr_data)),
+      .wmask(1'b1),
+      .rdata(bk_rdata[b])
+    );
+  end
+  assign rec_rd_raw = head_rd_bk_q ? bk_rdata[1] : bk_rdata[0];
 
   // ---- Stage T0 decode -> Stage T1 pipeline registers ----
-  logic                 do_pop, carried, in_blk, t1_v_d;
+  logic                 carried, in_blk, t1_v_d;
   brq_ent_t             q_head;
   ftb_rec_t             rc;
   ftb_br_upd_t          t1_br_d;
@@ -110,7 +131,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [FTB_VA_BITS-1:0] q_pc_p1;
     logic [10:0]            diff11;
     logic                   same_page, in_page_rng;
-    do_pop    = (cnt_q != '0);
+    do_pop    = (cnt_q != '0) && head_rd_v_q;
     q_head    = brq_q[head_q];
     rc        = ftb_rec_t'(rec_rd_raw);
     // T=0 38-bit Sv39 halfword arithmetic (replaces 64-bit block_bnd + 2x 64-bit cmp + 64-bit sub)
@@ -181,6 +202,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     if (!rst_n) begin
       head_q        <= '0;
       cnt_q         <= '0;
+      head_rd_v_q   <= 1'b0;
+      head_rd_bk_q  <= 1'b0;
       train_t1_v_q  <= 1'b0;
       train_t1_br_q <= '0;
       train_t1_pc_q <= '0;
@@ -188,6 +211,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     end else begin
       head_q       <= head_d;
       cnt_q        <= cnt_d;
+      head_rd_v_q  <= head_rd_v_d;
+      head_rd_bk_q <= head_rd_bk_d;
       train_t1_v_q <= t1_v_d;
       for (int k = 0; k < FTB_BRQ_N; k++) brq_q[k] <= brq_d[k];
       if (do_pop) begin
@@ -202,8 +227,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 `ifndef SYNTHESIS
   logic [FTB_REC_W-1:0] dbg_rec_id_q;
   always_ff @(posedge clk) begin
-    if (!rst_n)           dbg_rec_id_q <= '0;
-    else if (cnt_d != '0) dbg_rec_id_q <= next_rec_id;
+    if (!rst_n)        dbg_rec_id_q <= '0;
+    else if (rd_fire)  dbg_rec_id_q <= next_rec_id;
   end
   always_ff @(posedge clk) begin
     if (rst_n && do_pop && (dbg_rec_id_q != q_head.blk_id[FTB_REC_W-1:0]))
@@ -211,9 +236,6 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
              dbg_rec_id_q, q_head.blk_id[FTB_REC_W-1:0]);
   end
 `endif
-
-  assign commit_upd_free = 4'd15;
-  assign commit_tq_free  = 4'd15;
 
 endmodule
 `default_nettype wire

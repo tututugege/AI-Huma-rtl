@@ -47,10 +47,16 @@ module fp_core
     illegal = (fp_dpi_bad(op5, rm, f7rs2, fsrc1, fsrc2, fsrc3, xi, fr, 32'(XLEN_BITS)) != 32'd0);
   end
 `else
-  // synthesis placeholder until the datapath exists (S7)
-  assign result = '0;
-  assign fflags = '0;
-  assign illegal = 1'b0;
+  // DPI-only behavioral model; synthesis must use the real FPU (SYNTH_FPU=1, default).
+  // Refuse elaboration under SYNTHESIS so a zero-output placeholder can never be taped out.
+  logic unused_synth;
+  assign unused_synth = ^{func3, imm[16:0], int_src, fsrc1, fsrc2, fsrc3, frm};
+  assign result       = {64{unused_synth & 1'b0}};
+  assign fflags       = 5'd0;
+  assign illegal      = 1'b0;
+  if (1) begin : g_no_synth
+    $error("fp_core is DPI-only; synthesis must use SYNTH_FPU=1 (real FPU RTL)");
+  end
 `endif
 
 endmodule

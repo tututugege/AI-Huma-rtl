@@ -46,7 +46,7 @@ depth: 待测
 | 出 | `lsu2dcache_load_ports_*`、`lsu2dcache_store_ports_*`、`peripheral_req_*` | LSU 的 load / store 口、MMIO 请求 |
 | 出 | `rob_commit_*`、`rob_bcast_*`、`out_mispred`、`out_redirect_pc`、`ftq_commit_info_resp_pc`、`out_commit_entry_uop_diag_val` | 退休流和重定向，给测试平台的逐条对比和 `soc_top` 的输出 |
 
-内部连线：`core_front` 的输入是后端本拍的输出（`out_mispred`、`out_rf_*`（块号、类别、pc）、`out_stall`、`out_redirect_pc`、`rob_bcast_fence / fence_i`、提交流、FTQ 提交信息（含 `blk_id`）、FTQ 寄存视图 `ftq2fe`、`csr_status_*`）；输出是给 `ftq_ibuf` 的 `front2ftq_*`（取指组：指令、缺页、`pf_inst_hi`、`ftq_idx`）和 `fe2ftq_s0 / s2 / pd`（对统一 FTQ 的写请求），以及 `commit_upd_free / commit_tq_free`。
+内部连线：`core_front` 的输入是后端本拍的输出（`out_mispred`、`out_rf_*`（块号、类别、pc）、`out_stall`、`out_redirect_pc`、`rob_bcast_fence / fence_i`、提交流、FTQ 提交信息（含 `blk_id`）、FTQ 寄存视图 `ftq2fe`、`csr_status_*`）；输出是给 `ftq_ibuf` 的 `front2ftq_*`（取指组：指令、缺页、`pf_inst_hi`、`ftq_idx`）和 `fe2ftq_s0 / s2 / pd`（对统一 FTQ 的写请求）。
 
 ## 4. 结构
 
@@ -101,7 +101,7 @@ depth 待测。从代码读出的、未综合验证的链：
 - **前端 → 后端的取指组**：模型 `Front2Back::comb` 里的截断在 RTL 里属于 `front_pred_path`（[front_top.md](front_top.md)）；同页跨行 2-Fetch 的 B 块在前端就拼进同一组，`core_front2back` 不区分；
 - **hold 寄存器不用 `fire` 清 lane**：模型在停顿时把后端已接收的 lane 的 valid 清掉（`Front2Back::seq`）；RTL 因为后端接收是全有或全无而不需要。这个"全有或全无"的前提写在 RTL 文件头注释里，由 `PreIduQueue::comb_accept_front` 的实现保证，本次没有逐行核对。
 - **无效训练 lane 清零**：模型对无效提交 lane 保持字段旧值，RTL 清零（所有消费者都用 `upd_valid` 屏蔽），这个差别不可观察。
-- **前端 → 后端的元数据**：模型传 `meta`（`fo.meta`）和 `front_stall` / `front_tq_free` / `front_upd_free`；RTL 的预测和元数据直接写统一 FTQ（`fe2ftq_s2 / pd`），取指组只带 `ftq_idx`；额度走 `commit_upd_free / commit_tq_free` 直接进后端（`core_top` 里 `back_top.front_stall` 接常量 0）；
+- **前端 → 后端的元数据**：模型传 `meta`（`fo.meta`）；RTL 的预测和元数据直接写统一 FTQ（`fe2ftq_s2 / pd`），取指组只带 `ftq_idx`；BPU 提交训练队列满时直接丢弃溢出训练项，不再向 ROB 施加提交背压；
 - **JAL / JALR 类别判定的细节**：模型对 JALR 先判 RET 再判 `dest_areg == 1`（不看 `dest_en`），RTL 的 `BR_ICALL` 多要求 `dest_en`。`rd = x1` 的 JALR 总是 `dest_en`，所以不可观察；未验证。
 - **没有 `restart_at` / `restart`**：模型里从快速模式切回时给 `b2f` 和 `f2b` 注入重取指、丢 hold 组（`SimCpu::restore_pc`）；RTL 没有这个入口（检查点恢复由测试平台完成）。
 - **PMU 事件总线**在 RTL 里挂在 `core_top`（`u_pmu_ev`，见 pmu.md）；模型里 PMU 在后端采样（`back.pmu_sample`）。

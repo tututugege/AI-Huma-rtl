@@ -75,9 +75,7 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   output logic [FTQ_IDX_WIDTH-1:0]       front2ftq_ftq_idx,
   output fe_ftq_s0_t                     fe2ftq_s0,
   output fe_ftq_s2_t                     fe2ftq_s2,
-  output fe_ftq_pd_t                     fe2ftq_pd,
-  output logic [3:0]  commit_upd_free,   // compact ROB commit credits (EXP-028)
-  output logic [3:0]  commit_tq_free
+  output fe_ftq_pd_t                     fe2ftq_pd
 );
 
   // ---- back end -> front end: registered back2front ----
@@ -159,6 +157,7 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     .be_refetch_address         (b2f_refetch_address),
     .be_rf_valid                (b2f_rf_valid),
     .be_rf_blk                  (b2f_rf_blk),
+    .be_next_rf_valid           (out_rf_valid),
     .be_next_rf_blk             (out_rf_blk),
     .be_rf_type                 (b2f_rf_type),
     .be_rf_pc                   (b2f_rf_pc),
@@ -204,8 +203,7 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     .ptw_walk_req_vpn           (itlb_walk_req_vpn),
     .ptw_walk_req_root_ppn      (itlb_walk_req_root_ppn),
     .ptw_walk_resp_consumed     (itlb_walk_resp_consumed),
-    .ptw_walk_flush             (itlb_walk_flush),
-    .commit_upd_free, .commit_tq_free
+    .ptw_walk_flush             (itlb_walk_flush)
   );
 
   // ---- front end -> back end (compact stall hold register) ----

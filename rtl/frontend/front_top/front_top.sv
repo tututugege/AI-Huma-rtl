@@ -10,6 +10,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   input  logic [XLEN_BITS-1:0] be_refetch_address,
   input  logic        be_rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] be_rf_blk,
+  input  logic        be_next_rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] be_next_rf_blk,
   input  logic [2:0]  be_rf_type,
   input  logic [XLEN_BITS-1:0] be_rf_pc,
@@ -74,9 +75,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
   output logic [21:0] ptw_walk_req_root_ppn,
   output logic        ptw_walk_resp_consumed,
-  output logic        ptw_walk_flush,
-  output logic [3:0]  commit_upd_free,
-  output logic [3:0]  commit_tq_free
+  output logic        ptw_walk_flush
 );
 
   // ---- control ----
@@ -169,7 +168,8 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   front_pred_path u_pred_path (
     .clk, .rst_n,
     .global_refetch, .refetch_address, .be_refetch,
-    .refetch_pd, .rf_valid(be_rf_valid), .rf_blk(be_rf_blk), .next_rf_blk(be_next_rf_blk), .rf_type(be_rf_type),
+    .refetch_pd, .rf_valid(be_rf_valid), .rf_blk(be_rf_blk),
+    .next_rf_valid(be_next_rf_valid), .next_rf_blk(be_next_rf_blk), .rf_type(be_rf_type),
     .rf_pc(be_rf_pc), .rf_is_rvc(be_rf_is_rvc),
     .bpu_icache_read_ready, .s2_wr_en, .predecode_can_run,
     .ftq_pd_idx      (ftq2fe.pd_idx),
@@ -182,8 +182,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     .bpu_override_squash_n, .bpu_hold_n, .fdip_s2_en, .fdip_s2_va, .fdip_s2_clear,
     .checker_flush_enable, .checker_flush_address,
     .fe2ftq_s2, .fe2ftq_pd,
-    .out_lane_valid, .out_instructions, .out_page_fault_inst, .out_pf_inst_hi, .out_ftq_idx,
-    .commit_upd_free, .commit_tq_free
+    .out_lane_valid, .out_instructions, .out_page_fault_inst, .out_pf_inst_hi, .out_ftq_idx
   );
 
   assign refetch_pd = global_refetch && !be_refetch;

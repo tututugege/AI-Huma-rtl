@@ -62,7 +62,7 @@ depth: TSMC 28nm HPC+ DC `tlb_mmu_bb` WNS `−0.03 ns`（`1.89 GHz`）/ `25` 级
 ## 4. 结构
 
 ```
- req[5] ─► tlb_mmu_lookup ×5（每口 64 项并行比较，最低下标优先，onehot 选翻译）─┐
+ req[5] ─► tlb_mmu_lookup ×5（每口 64 项并行比较，重填去重保独热，直接 onehot 选翻译）─┐
  tlb_mmu_store（64 项 + valid 位 + 替换指针 repl_q）──────────────────────────────┤
  ptw resp ─► tlb_mmu_early（walk 的响应已回时提前退休）─► 拍首状态（walk0 / refill0）│
  walk_q ──────────────────────────────────────────────────────────────────────────┤
@@ -79,10 +79,10 @@ depth: TSMC 28nm HPC+ DC `tlb_mmu_bb` WNS `−0.03 ns`（`1.89 GHz`）/ `25` 级
 | `tlb_mmu_pkg.sv` | 196 | 常量（响应码 `RES_MISS / RES_HIT / RES_FAULT` 是唯一定义，LSU 的 `lp_l1` 按名导入）、类型（`tlb_mmu_tag_t / _xlat_t / _entry_t / _walk_t / _ptw_resp_t`）、权限检查 `perm_ok`、标签匹配 `tag_match`、物理地址合成 `compose_paddr`、`satp_on / satp_asid`、规范地址检查 `va_canonical`、有效特权级 `effective_priv` |
 | `tlb_mmu.sv` | 101 | 顶层：端口适配，实例化 `tlb_mmu_core`（`FETCH = 0`、`ENTRIES = DTLB_ENTRIES`），`cancel = flush \|\| mispred` |
 | `tlb_mmu_core.sv` | 258 | N 口翻译核心（DTLB 和 ITLB 共用）：模式选择、提前退休、A / B 两次选择、walk 寄存器、回填和 PTW 端口输出 |
-| `tlb_mmu_lane.sv` | 146 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、权限、两种回填视图下的结果；最后按核心的选择出结果 |
-| `tlb_mmu_lookup.sv` | 38 | 一个口的查表：64 项并行比较，最低下标优先（`ttg_first_set`），`ttg_onehot_mux` 选翻译 |
+| `tlb_mmu_lane.sv` | 176 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、权限、两种回填视图下的结果；`HAS_ADJ = !FETCH` 剥离 ITLB 不用的 `paddr ± 1` 逻辑 |
+| `tlb_mmu_lookup.sv` | 61 | 一个口的查表：64 项并行比较，由 `tlb_mmu_store` 重填去重保独热，直接 `ttg_onehot_mux` 选翻译（`HAS_ADJ=0` 时仅选 30b `{level,ppn,perm}`） |
 | `tlb_mmu_early.sv` | 33 | walk 的响应已到时的提前退休：用 walk 寄存器里保存的上下文判权限，产生本拍回填 |
-| `tlb_mmu_store.sv` | 71 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；只由回填写，fence 清 valid 和指针 |
+| `tlb_mmu_store.sv` | 118 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；回填时用 `tags_overlap` 清除重叠旧项保独热，fence 清 valid 和指针；`STORE_ADJ = !FETCH` 使 ITLB 不例化 `ppn_p1/m1`（省 2,560 FF） |
 
 状态：`entry_valid_q [64]`、`entry_q [64]`（项内容不复位，只在 valid 置位时被读）、`repl_q`（6 位轮转指针，复位 0）、`walk_q`（99 位）。没有"挂起的回填"状态：模型里"本拍 comb 写、本拍 seq 提交"的影子在 RTL 里就是组合信号 `refill_end` 和 `walk_d`，回填当拍旁路给各口、时钟沿写阵列。
 
