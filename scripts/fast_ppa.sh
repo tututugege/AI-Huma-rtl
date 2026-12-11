@@ -15,26 +15,44 @@ CLK_NS=""
 UNC_NS=""
 IO_NS=""
 OUT_DIR=""
-CORES="16"
+CORES="8"
 BPU_DDC=""
 ICACHE_DDC=""
+BASE_DDC=""
+CHAR_TCL=""
+CELLS=""
+CLUSTER_NAME=""
+CRIT_RANGE=""
+PREFIX=""
+SINGLE_LVT="0"
+PT_ONLY="0"
+declare -a REPLACES=()
 RTL_ROOT=""
 HOST=""
 
 usage() {
   cat <<EOF
 Usage: $(basename "$0") [options]
-  --tier <0|0-elab|1|2a|2b>   Estimation tier (default: 1)
+  --tier <0|0-elab|1|2a|2b|2c> Estimation tier (default: 1)
   --mod <module|all>          Target module (default: front_top; 'all' supported in tier 0/0-elab)
   --mode <real|bb|none>       SRAM handling mode (default: auto per module)
-  --effort <mode>             Tier 2a effort: dc-ultra-relax|dc-ultra-fast|dc-low|dc-med|dc-low-relax
+  --effort <mode>             Tier 2a effort: dc-ultra-relax|dc-ultra-fast|dc-ultra|dc-low|dc-med|dc-low-relax
   --clk <ns>                  Clock period in ns (default: 0.65 frontend / 0.50 backend+mmu)
   --unc <ns>                  Clock uncertainty in ns (default: 0.05 frontend / 0.03 others)
   --io <ns>                   Input/output delay in ns (default: 0.12 frontend / 0.05 others)
   --out <dir>                 Output directory (default: <eval_root>/ad_hoc/<tier>_<mod>)
-  --cores <n>                 DC max_cores for Tier 2a/2b (default: 16)
-  --bpu-ddc <path>            Precompiled bpu.ddc for Tier 2b
-  --icache-ddc <path>         Precompiled icache.ddc for Tier 2b
+  --cores <n>                 DC max_cores for Tier 2a/2b/2c (default: 8)
+  --bpu-ddc <path>            Legacy Tier 2b: precompiled bpu.ddc
+  --icache-ddc <path>         Legacy Tier 2b: precompiled icache.ddc
+  --base-ddc <path>           Generic Tier 2b: baseline subsystem .ddc
+  --replace <des:ddc>         Generic Tier 2b: replace design with new .ddc (repeatable)
+  --pt-only                   Generic Tier 2b: run stitched PrimeTime CCS STA only (skip DC inc)
+  --char-tcl <path>           Tier 2c: characterized boundary constraint tcl (from extract_char.tcl)
+  --cells "<c1 [c2..]>"       Tier 2c: target cell instance(s) inside --mod
+  --cluster-name <name>       Tier 2c: cluster design/output label
+  --crit-range <ns>           Tier 2c: optional set_critical_range for large clusters
+  --prefix <str>              Tier 2c: unique sub-design prefix before writing .ddc
+  --single-lvt                Tier 2c: LVT-only screening for critical path
   --rtl-root <path>           RTL root containing rtl/ and optional files.f
   --host <eda-XX>             Dispatch command to remote eda compute node via ssh
   -h, --help                  Show this help message
@@ -54,6 +72,15 @@ while [ $# -gt 0 ]; do
     --cores)      CORES="$2"; shift 2 ;;
     --bpu-ddc)    BPU_DDC="$2"; shift 2 ;;
     --icache-ddc) ICACHE_DDC="$2"; shift 2 ;;
+    --base-ddc)   BASE_DDC="$2"; shift 2 ;;
+    --replace)    REPLACES+=("$2"); shift 2 ;;
+    --pt-only)    PT_ONLY="1"; shift ;;
+    --char-tcl)   CHAR_TCL="$2"; shift 2 ;;
+    --cells)      CELLS="$2"; shift 2 ;;
+    --cluster-name) CLUSTER_NAME="$2"; shift 2 ;;
+    --crit-range) CRIT_RANGE="$2"; shift 2 ;;
+    --prefix)     PREFIX="$2"; shift 2 ;;
+    --single-lvt) SINGLE_LVT="1"; shift ;;
     --rtl-root)   RTL_ROOT="$2"; shift 2 ;;
     --host)       HOST="$2"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
@@ -91,6 +118,15 @@ if [ -n "$HOST" ] && [ "$CUR_HOST" != "$HOST" ]; then
   CMD_ARGS=(--tier "$TIER" --mod "$MOD" --mode "$SRAM_MODE" --effort "$EFFORT" --clk "$CLK_NS" --unc "$UNC_NS" --io "$IO_NS" --out "$REMOTE_OUT" --cores "$CORES" --rtl-root "$REMOTE_RTL")
   [ -n "$BPU_DDC" ] && CMD_ARGS+=(--bpu-ddc "$BPU_DDC")
   [ -n "$ICACHE_DDC" ] && CMD_ARGS+=(--icache-ddc "$ICACHE_DDC")
+  [ -n "$BASE_DDC" ] && CMD_ARGS+=(--base-ddc "$BASE_DDC")
+  for r in "${REPLACES[@]}"; do CMD_ARGS+=(--replace "$r"); done
+  [ "$PT_ONLY" = "1" ] && CMD_ARGS+=(--pt-only)
+  [ -n "$CHAR_TCL" ] && CMD_ARGS+=(--char-tcl "$CHAR_TCL")
+  [ -n "$CELLS" ] && CMD_ARGS+=(--cells "$CELLS")
+  [ -n "$CLUSTER_NAME" ] && CMD_ARGS+=(--cluster-name "$CLUSTER_NAME")
+  [ -n "$CRIT_RANGE" ] && CMD_ARGS+=(--crit-range "$CRIT_RANGE")
+  [ -n "$PREFIX" ] && CMD_ARGS+=(--prefix "$PREFIX")
+  [ "$SINGLE_LVT" = "1" ] && CMD_ARGS+=(--single-lvt)
   QARGS=$(printf '%q ' "${CMD_ARGS[@]}")
   exec ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" "bash $NFS_EVAL_ROOT/scripts/fast_ppa.sh $QARGS"
 fi
@@ -158,20 +194,41 @@ case "$TIER" in
     exec bash "$T2A_SH" "$MOD" "$SRAM_MODE" "$EFFORT" "$CLK_NS" "$UNC_NS" "$IO_NS" "$OUT_DIR" "$CORES" "$RTL_ROOT"
     ;;
   2b)
+    T2B_SH="$(find_script run_tier2b_dc_inc.sh)"
+    if [ -n "$BASE_DDC" ]; then
+      T2B_ARGS=(--base-ddc "$BASE_DDC" --top "$MOD" --out "$OUT_DIR" --cores "$CORES" --rtl-root "$RTL_ROOT")
+      for r in "${REPLACES[@]}"; do T2B_ARGS+=(--replace "$r"); done
+      [ "$PT_ONLY" = "1" ] && T2B_ARGS+=(--pt-only)
+      exec bash "$T2B_SH" "${T2B_ARGS[@]}"
+    fi
     if [ "$MOD" != "front_top" ]; then
-      echo "ERROR: Tier 2b incremental assembly currently supports --mod front_top only (got $MOD)." >&2
+      echo "ERROR: Legacy Tier 2b supports --mod front_top only; pass --base-ddc + --replace for generic Tier 2b." >&2
       exit 1
     fi
     if [ -z "$BPU_DDC" ] || [ -z "$ICACHE_DDC" ]; then
-      echo "ERROR: Tier 2b requires --bpu-ddc and --icache-ddc." >&2
+      echo "ERROR: Legacy Tier 2b requires --bpu-ddc and --icache-ddc." >&2
       exit 1
     fi
     ensure_files_f
-    T2B_SH="$(find_script run_tier2b_dc_inc.sh)"
     exec bash "$T2B_SH" "$BPU_DDC" "$ICACHE_DDC" "$CLK_NS" "$UNC_NS" "$IO_NS" "$OUT_DIR" "$CORES" "$RTL_ROOT"
     ;;
+  2c)
+    ensure_files_f
+    T2C_SH="$(find_script run_tier2c_dc_local.sh)"
+    T2C_ARGS=(--char-tcl "$CHAR_TCL" --out "$OUT_DIR" --rtl-root "$RTL_ROOT" --mode "$SRAM_MODE" --cores "$CORES")
+    if [ -n "$CELLS" ]; then
+      T2C_ARGS+=(--parent-top "$MOD" --cells "$CELLS")
+    else
+      T2C_ARGS+=(--design "$MOD")
+    fi
+    [ -n "$CLUSTER_NAME" ] && T2C_ARGS+=(--cluster-name "$CLUSTER_NAME")
+    [ -n "$CRIT_RANGE" ] && T2C_ARGS+=(--crit-range "$CRIT_RANGE")
+    [ -n "$PREFIX" ] && T2C_ARGS+=(--prefix "$PREFIX")
+    [ "$SINGLE_LVT" = "1" ] && T2C_ARGS+=(--single-lvt)
+    exec bash "$T2C_SH" "${T2C_ARGS[@]}"
+    ;;
   *)
-    echo "ERROR: Unknown --tier $TIER (expected 0|0-elab|1|2a|2b)" >&2
+    echo "ERROR: Unknown --tier $TIER (expected 0|0-elab|1|2a|2b|2c)" >&2
     exit 1
     ;;
 esac
