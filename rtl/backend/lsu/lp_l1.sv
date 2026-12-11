@@ -17,6 +17,7 @@ module lp_l1
   input  logic [NLD-1:0]      ag_ss_v,
   input  logic [SSIDW-1:0]    ag_ssid [NLD],
   input  logic [7:0]          ag_pc8 [NLD],
+  input  logic [MDPW-1:0]     ag_mdp [NLD],
   input  lp_agu_st_t          sa [NST],
   input  logic [NST-1:0]      sa_acc,
   // replay registers
@@ -209,6 +210,9 @@ module lp_l1
           l1[k].rob_flag = ag[i].rob_flag;
           l1[k].no_l1_spec = 1'b0;
           l1[k].pc8 = ag_pc8[i];
+          l1[k].mdp = ag_mdp[i];
+          l1[k].rawq_v = 1'b0;
+          l1[k].rawq_idx = '0;
         end
       end
       for (int r = 0; r < NRP; r++) begin
@@ -234,6 +238,9 @@ module lp_l1
           l1[k].rob_flag = rp_f[r].rob_flag;
           l1[k].no_l1_spec = rp_f[r].no_l1_spec;
           l1[k].pc8 = '0;
+          l1[k].mdp = rp_f[r].mdp;
+          l1[k].rawq_v = rp_f[r].rawq_v;
+          l1[k].rawq_idx = rp_f[r].rawq_idx;
         end
       end
     end

@@ -102,6 +102,11 @@ package lp_pkg;
     logic            spec_w;
     logic [PRFW-1:0] spec_preg;
     logic [7:0]      pc8;
+    logic [ROBW-1:0] rob_idx;      // carried so lp_rawq avoids 24:1 ldq_q mux on can_spec / port_kill / port_din
+    logic            rob_flag;
+    logic [MDPW-1:0] mdp;
+    logic            rawq_v;
+    logic [RAWQW-1:0] rawq_idx;
   } lp_pl12_t;
 
   // L2a -> L2b pipeline register (STLF-only: decouples 64-entry STQ CAM from stlf_confirm + lp_wk)
@@ -139,6 +144,9 @@ package lp_pkg;
     logic            rob_flag;
     logic            no_l1_spec;
     logic [7:0]      pc8;
+    logic [MDPW-1:0] mdp;
+    logic            rawq_v;
+    logic [RAWQW-1:0] rawq_idx;
   } lp_l1in_t;
 
   // pre-registered immutable RQ payload stored in each replay register
@@ -158,6 +166,9 @@ package lp_pkg;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic            no_l1_spec;
+    logic [MDPW-1:0] mdp;
+    logic            rawq_v;
+    logic [RAWQW-1:0] rawq_idx;
   } lp_rp_ent_t;
 
   // DTLB result of one L1 slot

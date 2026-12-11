@@ -3,8 +3,8 @@ module: lsu
 area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
-status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 `0.95 ns`，WNS **`−0.54 → −0.53 ns`**，TNS **`−16,322 → −15,667`（−4.0%）**，面积 **`271.0k → 268.88k µm²`**（`lp_ptr mispred`/`lp_unc→wbp_m`/`lp_mdp`/`lp_cam +1` 全部退出前十，新顶路径移至 `u_ldq→u_rp`/`lp_ldq_ent`/`u_ptr→u_drain`/`pl2b→u_ldq`）
+status: 整核周期与模型逐个相等（`EXP-091 + v4 0-cycle`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
+depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.667ns`）：拆表前 `w11b` `266.89k µm²` / WNS `−0.35 ns` (CPL `0.96 ns`, TNS `−6,677`) → `split v2` `217.36k µm²`（−18.56%）/ WNS `−0.51 ns` → `split v3` `217.23k µm²`（−18.61%）/ WNS `−0.47 ns`（CPL `1.08 ns`, TNS `−10,187`）→ `split v4` 0-cycle 收敛中（DCS 阶段已达 WNS `−0.38 ns`, TNS `−7,345`, 面积 `222.0k µm²` `−16.8%`）
 ---
 
 # lsu 设计文档
@@ -13,9 +13,9 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 > - 将原统一 64 项 LDQ 按生命周期拆分为三张职责正交的结构，直接压平 SMIC 12nm Top-6 中的 `u_rp` / `u_wk→result` / `u_wk→mdp_fb` / `u_ldq→u_wb` 时序墙：
 >   1. **`lp_ldmeta`（64 项轻元数据）**：仅存 `{v, rob_idx, rob_flag, pc, mdp, ss_v, ssid}`；分派写入、L1 AGU 接纳时即刻释放并转入 `ReplayQueue[24]`，彻底不参与唤醒、回放、写回与违例检查；
 >   2. **`lp_ldq`（物理 24 项 `ReplayQueue`，`LQ = LSU_RQ_SIZE = 24`，`LQW = 5`）**：在 L1 AGU 到达时从 `rq_empty_q` 经 `lp_pickn(24→4)` 分配，首次写回即释放（删除 `LS_ALLOC` / `LS_SPD` / `lp_ent_ms` / `rob_defer` / `second` / `flush_pipe`）；`u_ldq` / `u_wk` / `u_rp(24→4)` / `u_wb(24→2)` / `u_wake` 规模全线缩小 **2.67×**；输出纯寄存占用数 `lsu2iss_rq_active[5:0]` 给 `isu` 做 `IQ_MEM` load 信用流控；
->   3. **`lp_rawq`（64 项纯侧挂 `RawQueue`，`RAWQ = LSU_RAWQ_SIZE = 64`）**：每项仅存 `{v, rob_idx, rob_flag, paddr[31:0], func3, snap_idx/flag, spec_lo_tag, mdp, vio, vio_smdp}`；L2a 用并行饱和空闲计数提前输出 `can_spec`、并经 `lp_pickn(64→4)` + 直接独热槽选择无跨口依赖分配；按 1 拍寄存 `sta_chk_q[NST]` 做纯 FF→FF 32-bit PA 违例检查，并将每 STA 口 64→1 8-bit 年龄锦标赛树均分在 1 拍寄存两端（`64→8 | FF s3_q | 8→1`，0 周期变化）输出 `lsu2exe_vio_req[NST]` 经 `exu_ctrl_wb_rob` 组合杀死过滤送 ROB 置 `flush_self`（违例 load 不提交、从自身 `pc` 重取），同时以零 `vio_new` 组合依赖的 `mdp_trn_keep` 驱动 `lp_mdp` Store Set 违例训练。
+>   3. **`lp_rawq`（64 项纯侧挂 `RawQueue`，`RAWQ = LSU_RAWQ_SIZE = 64`）**：每项仅存 `{v, rob_idx, rob_flag, paddr[31:0], func3, snap_idx/flag, spec_lo_tag, mdp, vio, vio_smdp}`；`pl12_q` 随路预寄存 `rawq_v/rawq_idx/rob_idx/rob_flag/mdp`，L2a 以纯 FF 直查 `owns_raw` + 并行饱和空闲计数提前输出 `can_spec`（零 `ldq_q` 24:1 mux 依赖）、4 口 `port_kill` 前置门控写使能并经 `lp_pickn(64→4)` + 直接独热槽选择无跨口依赖分配；按 1 拍寄存 `sta_chk_q[NST]` 做纯 FF→FF 32-bit PA 违例检查（`chk_en_r` 前置于 `u_first`，`kill_exist[r]` 并行门控叶节点），并将每 STA 口 64→1 8-bit 年龄锦标赛树均分在 1 拍寄存两端（`64→16 | FF s2_q | 16→1`，0 周期变化）输出 `lsu2exe_vio_req[NST]` 经 `exu_ctrl_wb_rob` 组合杀死过滤送 ROB 置 `flush_self`（违例 load 不提交、从自身 `pc` 重取）；释放判据直接查 `lp_ms` 的 6 级 Kogge-Stone 前缀或 `has_older_unk[snap_idx]`，同时以零 `vio_new` 组合依赖的 `mdp_trn_keep` 驱动 `lp_mdp` Store Set 违例训练；`lp_wbuf` 直接复用 `lp_ptr` 寄存态 `head_ge_q`。
 > - DTLB miss 保留在 `ReplayQueue[24]` 中（复用现有 `lp_l1`），避免 `IQ_MEM` 留驻的 `-0.78%` IPC 损失与 stale-base 孤儿 walk 隐患。
-> - SMIC 12nm Tier 1（Yosys+ABC+PrimeTime，`clk=0.667ns`）A/B vs `main (w12)`：`lsu` 面积 **`371.57k → 311.73k µm²`（−16.1%）**，Leaf Cells **`1.580M → 1.337M`（−15.4%）**，Seq Cells **`46,212 → 43,472`（−5.9%）**，WNS `−0.93 → −0.99 ns`（v1 `−1.28 ns` 经 v2 四项零周期优化追回 `+290 ps`）；权威 Tier 2a 真实 Synopsys DC Ultra（`dc-ultra-fast`, `0.667ns`）已在 `eda-06` 运行中（对照 `w11b` `266.89k µm²` / `WNS −0.35 ns`）。
+> - 权威 SMIC 12nm Tier 2a 真实 Synopsys DC Ultra（`dc-ultra-fast`, `0.667ns`, `RVT+LVT`, 对照拆表前 `w11b` `266.89k µm² / WNS −0.35 ns / CPL 0.96 ns / TNS −6,677`）：`split v2` **`217.36k µm²`（−18.56%）/ `WNS −0.51 ns`** → `split v3`（Kogge-Stone `has_older_unk` + `64→16|FF|16→1` + 叶级 `kill_exist`）**`217.23k µm²`（−18.61%）/ `WNS −0.47 ns`（CPL `1.08 ns`, TNS `−10,187`）** → `split v4`（`pl12_q` 随路预寄存 + 纯 FF `owns_raw` + 4 口 `port_kill` + `lp_wbuf` 复用 `head_ge_q`）在 `eda-07` DCS 尾段已压至 **`WNS −0.38 ns / TNS −7,345 / ~222.0k µm²`（−16.8%）**（距拆表前 `−0.35 ns` 仅差 30 ps 且仍省 ~45k µm²）。
 
 > **2026-12-03 `EXP-082 Wave 3`（同步切平 LSU 5 道 `0.95–0.98 ns` 等高墙）**：
 > - **Wall #1（`lp_stq_ent → lp_wbuf`）**：`lp_stq_ent.sv` 将 `d_rdy` 改为纯 FF（`rwait[RWW-1:1] == '0`，对齐模型 `rwait <= 1`），切断 `dcache2lsu_store_resps → rwait` 组合旁路；
@@ -149,12 +149,12 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `lsu.sv` | 273 | 顶层：平铺端口 ↔ `lp_*_t` 结构（含 `lsu2iss_rq_active` 与 `lsu2exe_vio_req[NST]`），实例化 `lp_core` |
-| `lp_pkg.sv` | 567 | 常量（`LQ=24`、`LM=64`、`RAWQ=64`、`LQW=5`、`LMW=6`、`RAWQW=6`、`RQCW=6`）、9 态 `lp_ld_st_t` 与各结构类型（含 `lp_ldmeta_t` / `lp_rawq_t` / `lp_vio_req_t`）、地址重叠与 STLF 函数 |
-| `lp_core.sv` | 618 | 顶层连线：接通 `lp_ldmeta` / `lp_ldq(24)` / `lp_rawq(64)` / `lp_stq(64)` / `lp_ms` / L1 / L2 / L3 / WB / RP / Drain / Out |
+| `lp_pkg.sv` | 578 | 常量（`LQ=24`、`LM=64`、`RAWQ=64`、`LQW=5`、`LMW=6`、`RAWQW=6`、`RQCW=6`）、9 态 `lp_ld_st_t` 与各结构类型（含 `lp_ldmeta_t` / `lp_rawq_t` / `lp_vio_req_t`、`pl12`/`l1in`/`rp_ent` 随路预寄存 `rawq_v/rawq_idx/rob_idx/rob_flag/mdp`）、地址重叠与 STLF 函数 |
+| `lp_core.sv` | 622 | 顶层连线：接通 `lp_ldmeta` / `lp_ldq(24)` / `lp_rawq(64)` / `lp_stq(64)` / `lp_ms` / L1 / L2 / L3 / WB / RP / Drain / Out |
 | `lp_ldmeta.sv` | 87 | 64 项 Dispatch→AGU 轻量元数据阵列（`v, rob_idx, rob_flag, pc, mdp, ss_v, ssid`），分派写入、L1 AGU 命中即读出释放 |
-| `lp_rawq.sv` | 317 | 64 项独立旁路 RAW 违例队列：并行饱和计数 `can_spec` + 64→4 直接独热分配/重用、纯 FF→FF 32b PA 检查、每 STA 口 `64→8 \| FF s3_q \| 8→1` 均分年龄锦标赛树输出 `vio_req[NST]`、PA 译码完结/MDP `trn_keep` 释放 |
-| `lp_l1.sv` | 442 | L1 槽形成：新 load 携带 `ag_rq[NLD]` 占本 AGU 槽与 DTLB 口，重放按空闲槽/口分配；DTLB 请求与响应 |
-| `lp_l1b.sv` | 84 | DCache 读请求（`l1_launch`，`req_id = {epoch+1, LMW'(rq)}`）、flush/mispred 4 路直接过滤、L1/L2 寄存器 `pl12_q`（含 `lrsc`） |
+| `lp_rawq.sv` | 310 | 64 项独立旁路 RAW 违例队列：并行饱和计数 `can_spec`（纯 FF `owns_raw` 驱动，无需 `ldq_q` 24:1 mux）+ 64→4 直接独热分配/重用（4 端口 `port_kill` 预门控写使能）+ `has_older_unk[snap_idx]` 直查、纯 FF→FF 32b PA 检查、每 STA 口 `64→16 \| FF s2_q \| 16→1` 均分年龄锦标赛树（叶级 `kill_exist` + 前置 `chk_en_r`）输出 `vio_req[NST]`、PA 译码完结/MDP `trn_keep` 释放 |
+| `lp_l1.sv` | 449 | L1 槽形成：新 load 携带 `ag_rq[NLD]` 占本 AGU 槽与 DTLB 口，重放按空闲槽/口分配并透传预寄存 `rawq_v/rawq_idx/rob/mdp`；DTLB 请求与响应 |
+| `lp_l1b.sv` | 89 | DCache 读请求（`l1_launch`，`req_id = {epoch+1, LMW'(rq)}`）、flush/mispred 4 路直接过滤、L1/L2 寄存器 `pl12_q`（含 `lrsc` 与随路 `rawq_v/rawq_idx/rob/mdp`） |
 | `lp_cam.sv` | 99 | 一个 load 槽的 L2a STQ CAM：64 个比较器 + Store Set 选择性未知 store 阻塞、`mdp_blk` 与 7-bit `lo_tag` |
 | `lp_ovl.sv` | 38 | 两个访问区间是否重叠（对数深度，W = 12 或 32） |
 | `lp_l2.sv` | 161 | 每个 load 口的 L2a CAM（接 `lp_rawq.can_spec`）与 L2b 寄存 STLF 确认、转发数据 |
@@ -163,22 +163,22 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `lp_wk.sv` | 111 | 一个停车 load 的唤醒判断（事件 + STLF 确认；仅 24 实例） |
 | `lp_ldq.sv` | 226 | 24 项 ReplayQueue 阵列：L1 AGU `24→4` 分配、各口事件译码、MMIO load 挑选、MSHR_FULL 唤醒限额、`LMW=6` DCache 响应匹配 |
 | `lp_ldq_ent.sv` | 342 | 一个 ReplayQueue 项（24 实例）：AGU 分配、首次 WB 即释放、`rawq_v/rawq_idx` 追踪、`RC_ADDR` 置信度反馈 |
-| `lp_ms.sv` | 88 | 推测用 STQ 视图：`unk_any/unk_rank`、`sta_chk_q` 资格化、转接 `lp_mdp`（输出无 `vio_new` 组合依赖的 `mdp_trn_keep`）与分派 Store Set 查询 |
+| `lp_ms.sv` | 98 | 推测用 STQ 视图：6 级并行 Kogge-Stone 前缀或 `has_older_unk[63:0]`（替代 `u_unk_hi/lo` + 减法）、`sta_chk_q` 资格化、转接 `lp_mdp`（输出无 `vio_new` 组合依赖的 `mdp_trn_keep`）与分派 Store Set 查询 |
 | `lp_mdp.sv` | 205 | LSU Store Sets 预测器（`ssit_ld` 512×10b + `ssit_st` 512×6b + 4-bit 置信度；`trn_q[64]` 接 `lp_rawq`，`fb_v_q[24]` 接 `lp_ldq`） |
 | `lp_stq.sv` | 134 | STQ 阵列：事件译码、MSHR_FULL 唤醒限额、写缓冲的"已处理"位 |
 | `lp_stq_ent.sv` | 261 | 一个 STQ 项：提交、DCache 响应、STD / STA 到达、DTLB 结果、排空资格 |
 | `lp_ptr.sv` | 230 | STQ 指针（head、count、ccount）：提交接受、分配槽位、flush / 误预测截断、退休、窗口向量 |
 | `lp_wb.sv` | 298 | 写回口分配：load L3 直发 > WBP (`24→2`) > 预寄存最低优先级 SC；STA 完成；LR/SC 预约 |
-| `lp_rp.sv` | 197 | 重放寄存器：4 个 load 重放寄存器（24 项轮转 `prefix_or_ge_lq`）、1 个 STA 重放寄存器（64 项轮转） |
+| `lp_rp.sv` | 200 | 重放寄存器：4 个 load 重放寄存器（24 项轮转 `prefix_or_ge_lq`，随路预寄存 `rawq_v/rawq_idx/rob/mdp`）、1 个 STA 重放寄存器（64 项轮转） |
 | `lp_out.sv` | 52 | 给分派（`ldmeta[64]` 空闲）、ISU（`o_rq_active = popcount(~rq_empty)`）、ROB 的视图 |
-| `lp_drain.sv` | 56 | 已提交 store 的排空：写缓冲实例 + MMIO store |
-| `lp_wbuf.sv` | 332 | 写缓冲：决定哪些项发、插入已提交 store、领头 store 的响应 |
+| `lp_drain.sv` | 63 | 已提交 store 的排空：写缓冲实例（透传 `lp_ptr` 寄存 `head_ge_q`）+ MMIO store |
+| `lp_wbuf.sv` | 331 | 写缓冲：复用 `lp_ptr` 寄存 `head_ge_q` 消除 64×6b `>=` 比较；决定哪些项发、插入已提交 store、领头 store 的响应 |
 | `lp_unc.sv` | 79 | 未缓存单元（同时只有一个 MMIO 请求；load 侧以 `LQW=5` 切片索引 `ld_empty`） |
 | `lp_rsv.sv` | 79 | LR / SC 预约更新次序，实例化 `lsu_lrsc` |
 | `lp_ffs_p.sv`、`lp_pickn.sv` | 23、23 | 基元：带前缀或输出的 find-first、取最低 K 个置位 |
 | `lsu_lrsc.sv` | 46 | LR / SC 预约寄存器 |
 
-28 个 `lp_*` 共 5,405 行，`lsu.sv` 273 行，`lsu_lrsc.sv` 46 行，合计 5,724 行。
+28 个 `lp_*` 共 5,444 行，`lsu.sv` 273 行，`lsu_lrsc.sv` 46 行，合计 5,763 行。
 
 别处定义、LSU 引用的编码与函数（各只有一个定义）：ROB 新旧比较 `ttg_util_pkg::ttg_rob_younger`；DCache 重放类型 `memcpu_pkg::REPLAY_*` 与重放等待 `memcpu_pkg::replay_wait`；DTLB 响应码 `tlb_mmu_pkg::RES_MISS / RES_HIT / RES_FAULT`（`lp_l1` 收响应用）；AMO 的 funct7[6:2] `dis_pkg::AMO_LR / AMO_SC`。PL12 寄存器里存的 `PL12_TLB_*`（命中 = 0）是 LSU 自己的编码，由 `lp_l1` 从布尔量生成，与 DTLB 响应码（命中 = 1）不互相赋值。
 

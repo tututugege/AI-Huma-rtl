@@ -15,6 +15,7 @@ module lp_drain
   input  logic [SQ-1:0]       d_elig,
   input  logic [SQ-1:0]       wbi_v,
   input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,
   input  logic [NST-1:0]      retry_busy,
   input  logic                unc_busy,
   input  logic [NST-1:0]      dcs_valid,
@@ -38,7 +39,13 @@ module lp_drain
   output logic [SQW-1:0]      st_idx
 );
 
-  lp_wbuf u_wb (.*);
+  lp_wbuf u_wb (
+    .clk(clk), .rst_n(rst_n), .sq(sq), .d_rdy(d_rdy), .wbi_v(wbi_v), .head_ge_q(head_ge_q),
+    .retry_busy(retry_busy), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay),
+    .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml),
+    .req_valid(req_valid), .req_addr(req_addr), .req_data(req_data), .req_strb(req_strb),
+    .req_l2(req_l2), .req_id(req_id)
+  );
 
   // ---- MMIO store: only the head, uncached unit free ----
   always_comb begin

@@ -19,7 +19,7 @@ module lp_wbuf
   input  lp_stq_t             sq [SQ],
   input  logic [SQ-1:0]       d_rdy,
   input  logic [SQ-1:0]       wbi_v,            // store already handled by the insertion
-  input  logic [SQW-1:0]      head_q,
+  input  logic [SQ-1:0]       head_ge_q,        // registered (j >= head_q) mask from lp_ptr
   input  logic [NST-1:0]      retry_busy,
   input  logic [NST-1:0]      dcs_valid,
   input  logic [31:0]         dcs_req_id [NST],
@@ -157,16 +157,15 @@ module lp_wbuf
 
   // ---- insertion: the first NINS committed stores that the buffer has not handled yet ----
   // Unrotated hi/lo split avoids 64b barrel rotate + (i_pos + head_q) adder + 5->32 decoder.
-  logic [SQ-1:0]   ins_vec, ge_head, hi_vec, lo_vec;
+  logic [SQ-1:0]   ins_vec, hi_vec, lo_vec;
   logic [SQ-1:0]   hi_oh [NINS], lo_oh [NINS], sel_oh [NINS];
   logic [NINS-1:0] hi_v, lo_v, i_v;
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
       ins_vec[j] = sq[j].cmt && !wbi_v[j];
-      ge_head[j] = (SQW'(j) >= head_q);
     end
-    hi_vec = ins_vec & ge_head;
-    lo_vec = ins_vec & ~ge_head;
+    hi_vec = ins_vec & head_ge_q;
+    lo_vec = ins_vec & ~head_ge_q;
   end
   ttg_pick_k #(.N(SQ), .K(NINS)) u_pk_hi (.req(hi_vec), .pick_oh(hi_oh), .valid(hi_v));
   ttg_pick_k #(.N(SQ), .K(NINS)) u_pk_lo (.req(lo_vec), .pick_oh(lo_oh), .valid(lo_v));

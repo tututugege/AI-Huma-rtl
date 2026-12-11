@@ -5,9 +5,10 @@
 //   - Allocates at L2a (64->4 lp_pickn on ~v_vec, or reuses owned slot on replay) when load passes an
 //     unknown-address older store (cam_unk). Exports fast saturated-popcount can_spec[NLD] to lp_l2 before CAM.
 //   - Runs pure FF->FF post-DTLB 32-bit PA overlap check against registered sta_chk_q[NST] (skipping L2a-reused
-//     slots). Splits the 64->1 8-bit age tournament tree evenly across the 1-cycle vio pipeline register
-//     (64->8 before FF s3_q, 8->1 after FF -> vio_req[NST] -> exu_ctrl -> ROB flush_self; 0-cycle change).
-//   - Releases non-violated entries when all older stores have translated PA (older <= unk_rank), violated entries
+//     slots). Splits the 64->1 8-bit age tournament tree across the 1-cycle vio pipeline register as
+//     (64->16 | FF s2_q | 16->1 -> vio_req[NST] -> exu_ctrl -> ROB flush_self; 0-cycle change), masking
+//     flush/mispred kills at the leaf s0 in parallel with PA overlap check.
+//   - Releases non-violated entries directly via lp_ms prefix-OR has_older_unk[snap_idx], violated entries
 //     once lp_mdp consumes their training bit (!mdp_trn_keep[r]), and kills on flush / younger mispredict.
 module lp_rawq
   import ttg_cfg_pkg::*;
@@ -23,9 +24,8 @@ module lp_rawq
   input  logic [ROBW-1:0]     rb_head_rob_idx,
   // Registered STQ views & post-DTLB STA check
   input  logic [SQW:0]        head_tag,
-  input  logic [CNTW-1:0]     count_q,
   input  logic                unk_any,
-  input  logic [SQW-1:0]      unk_rank,
+  input  logic [SQ-1:0]       has_older_unk,
   input  logic [NST-1:0]      sc_v,
   input  logic [SQW-1:0]      sc_rank [NST],
   /* verilator lint_off UNUSEDSIGNAL */  // only paddr / paddr_p1 / paddr_m1 / func3 / mdp read from sta_chk_q
@@ -87,8 +87,8 @@ module lp_rawq
   /* verilator lint_on UNUSEDSIGNAL */
   lp_pickn #(.N(RAWQ), .K(NLD)) u_free (.vec(free_vec), .onehot(free_oh), .idx(free_idx), .v(free_v));
 
-  // ---- Pure FF L2a ownership, slot one-hot, can_spec (to lp_l2), and l2a_reuse mask ----
-  logic [NLD-1:0]   l2a_cam_fire, owns_rawq, owns_vio;
+  // ---- Pure FF L2a ownership, slot one-hot, can_spec (to lp_l2), port_kill, and l2a_reuse mask ----
+  logic [NLD-1:0]   l2a_cam_fire, owns_rawq, owns_vio, port_kill;
   logic [RAWQ-1:0]  slot_oh [NLD];
   logic [RAWQ-1:0]  l2a_reuse;
   typedef struct packed {
@@ -108,20 +108,23 @@ module lp_rawq
     for (int p = 0; p < NLD; p++) begin
       logic [LQW-1:0]   l_ix;
       logic [RAWQW-1:0] r_ix;
-      logic             alive_p;
+      logic             alive_p, owns_raw;
       logic [RAWQ-1:0]  own_oh;
       l_ix             = pl12[p].ldq;
-      r_ix             = ldq_q[l_ix].rawq_idx;
+      r_ix             = pl12[p].rawq_idx;
       alive_p          = pl12[p].v && pipe_st[l_ix] && (pl12[p].epoch == ldq_q[l_ix].epoch);
       l2a_cam_fire[p]  = alive_p && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
-      owns_rawq[p]     = l2a_cam_fire[p] && ldq_q[l_ix].rawq_v && q_q[r_ix].v &&
-                         (q_q[r_ix].rob_idx == ldq_q[l_ix].rob_idx) &&
-                         (q_q[r_ix].rob_flag == ldq_q[l_ix].rob_flag);
+      owns_raw         = pl12[p].rawq_v && q_q[r_ix].v &&
+                         (q_q[r_ix].rob_idx  == pl12[p].rob_idx) &&
+                         (q_q[r_ix].rob_flag == pl12[p].rob_flag);
+      owns_rawq[p]     = l2a_cam_fire[p] && owns_raw;
       owns_vio[p]      = owns_rawq[p] && q_q[r_ix].vio;
+      port_kill[p]     = flush || (mispred && ttg_rob_younger(pl12[p].rob_idx, pl12[p].rob_flag,
+                                                              dec_rob_idx, dec_rob_flag));
       own_oh           = '0;
       own_oh[r_ix]     = 1'b1;
       slot_oh[p]       = owns_rawq[p] ? own_oh : free_oh[p];
-      can_spec[p]      = !pl12[p].lrsc && (owns_rawq[p] || fast_free_v[p]);
+      can_spec[p]      = !pl12[p].lrsc && (owns_raw || fast_free_v[p]);
       l2a_rawq_slot[p] = owns_rawq[p] ? r_ix : free_idx[p];
       if (owns_rawq[p]) l2a_reuse[r_ix] = 1'b1;
     end
@@ -130,30 +133,28 @@ module lp_rawq
   // Separate always_comb for port_din (reads cam_lo_tag from lp_l2, which depends on can_spec above)
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      logic [LQW-1:0] l_ix;
-      l_ix = pl12[p].ldq;
       port_din[p] = '{
-        rob_idx:     ldq_q[l_ix].rob_idx,
-        rob_flag:    ldq_q[l_ix].rob_flag,
+        rob_idx:     pl12[p].rob_idx,
+        rob_flag:    pl12[p].rob_flag,
         paddr:       pl12[p].paddr,
         func3:       pl12[p].func3,
         snap_idx:    pl12[p].snap_idx,
         snap_flag:   pl12[p].snap_flag,
         spec_lo_tag: cam_lo_tag[p],
-        mdp:         ldq_q[l_ix].mdp
+        mdp:         pl12[p].mdp
       };
     end
   end
 
-  // ---- Pure FF -> FF 64-entry post-DTLB 32-bit PA violation check ----
-  logic [CNTW-1:0]  older_r [RAWQ];
+  // ---- Pure FF -> FF 64-entry post-DTLB 32-bit PA violation check + existing-entry kill ----
+  logic [RAWQ-1:0]  d_raw_hi, kill_exist;
   logic [MDPW-1:0]  vio_smdp_e [RAWQ];
   logic [RAWQ-1:0]  vio_k_hit [NST];
   logic [NST-1:0]   vio_k_oh [RAWQ];
 
   for (genvar r = 0; r < RAWQ; r++) begin : g_chk
     logic [NST-1:0] ov32, ovl, ovl_oh;
-    logic           ovl_any;
+    logic           ovl_any, chk_en_r;
     logic [SQW:0]   d_raw, lo_diff;
     logic [SQW-1:0] spec_lo;
 
@@ -164,16 +165,20 @@ module lp_rawq
     ttg_first_set #(.N(NST)) u_first (.req(ovl), .onehot(ovl_oh), .any(ovl_any));
 
     always_comb begin
-      d_raw      = {q_q[r].snap_flag, q_q[r].snap_idx} - head_tag;
-      older_r[r] = (CNTW'(d_raw) > count_q) ? count_q : CNTW'(d_raw);
-      lo_diff    = q_q[r].spec_lo_tag - head_tag;
-      spec_lo    = lo_diff[SQW] ? '0 : lo_diff[SQW-1:0];
+      d_raw         = {q_q[r].snap_flag, q_q[r].snap_idx} - head_tag;
+      d_raw_hi[r]   = d_raw[SQW];
+      lo_diff       = q_q[r].spec_lo_tag - head_tag;
+      spec_lo       = lo_diff[SQW] ? '0 : lo_diff[SQW-1:0];
+      chk_en_r      = q_q[r].v && !q_q[r].vio && !l2a_reuse[r];
+      kill_exist[r] = flush || (mispred && ttg_rob_younger(q_q[r].rob_idx, q_q[r].rob_flag,
+                                                           dec_rob_idx, dec_rob_flag));
       // sc_v[k] guarantees sc_rank[k] < count_q, so sc_rank[k] < older_r[r] iff sc_rank[k] < d_raw
       for (int k = 0; k < NST; k++) begin
-        ovl[k] = sc_v[k] && (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < CNTW'(d_raw)) && ov32[k];
+        ovl[k] = chk_en_r && sc_v[k] &&
+                 (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < CNTW'(d_raw)) && ov32[k];
       end
-      vio_new[r]    = q_q[r].v && !q_q[r].vio && !l2a_reuse[r] && ovl_any;
-      vio_k_oh[r]   = vio_new[r] ? ovl_oh : '0;
+      vio_new[r]    = ovl_any;
+      vio_k_oh[r]   = ovl_oh;
       vio_smdp_e[r] = '0;
       for (int k = 0; k < NST; k++) begin
         if (ovl_oh[k]) vio_smdp_e[r] = sta_chk_q[k].mdp;
@@ -183,11 +188,11 @@ module lp_rawq
 
   always_comb begin
     for (int k = 0; k < NST; k++) begin
-      for (int r = 0; r < RAWQ; r++) vio_k_hit[k][r] = vio_k_oh[r][k];
+      for (int r = 0; r < RAWQ; r++) vio_k_hit[k][r] = vio_k_oh[r][k] && !kill_exist[r];
     end
   end
 
-  // ---- Split 64 -> 1 oldest-load age tournament tree across the 1-cycle vio register (64->8 | FF | 8->1) ----
+  // ---- Split 64 -> 1 oldest-load age tournament tree across the 1-cycle vio register (64->16 | FF | 16->1) ----
   typedef struct packed {
     logic            v;
     logic [ROBW-1:0] age;
@@ -202,7 +207,7 @@ module lp_rawq
   endfunction
 
   for (genvar k = 0; k < NST; k++) begin : g_tree
-    rq_age_t s0 [64], s1 [32], s2 [16], s3 [8], s3_d [8], s3_q [8], s4 [4], s5 [2];
+    rq_age_t s0 [64], s1 [32], s2 [16], s2_q [16], s3 [8], s4 [4], s5 [2];
     /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
     rq_age_t s6;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -218,33 +223,27 @@ module lp_rawq
       end
       for (int i = 0; i < 32; i++) s1[i] = pick_older(s0[2*i], s0[2*i+1]);
       for (int i = 0; i < 16; i++) s2[i] = pick_older(s1[2*i], s1[2*i+1]);
-      for (int i = 0; i < 8;  i++) begin
-        logic drop_i;
-        s3[i]  = pick_older(s2[2*i], s2[2*i+1]);
-        drop_i = flush || (mispred && ttg_rob_younger(s3[i].rob_idx, s3[i].rob_flag, dec_rob_idx, dec_rob_flag));
-        s3_d[i]   = s3[i];
-        s3_d[i].v = s3[i].v && !drop_i;
-      end
     end
 
     always_ff @(posedge clk) begin
-      for (int i = 0; i < 8; i++) begin
+      for (int i = 0; i < 16; i++) begin
         if (!rst_n) begin
-          s3_q[i].v <= 1'b0;
+          s2_q[i].v <= 1'b0;
         end else begin
-          s3_q[i].v <= s3_d[i].v;
-          if (s3_d[i].v) begin
-            s3_q[i].age      <= s3_d[i].age;
-            s3_q[i].rob_idx  <= s3_d[i].rob_idx;
-            s3_q[i].rob_flag <= s3_d[i].rob_flag;
+          s2_q[i].v <= s2[i].v;
+          if (s2[i].v) begin
+            s2_q[i].age      <= s2[i].age;
+            s2_q[i].rob_idx  <= s2[i].rob_idx;
+            s2_q[i].rob_flag <= s2[i].rob_flag;
           end
         end
       end
     end
 
     always_comb begin
-      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3_q[2*i], s3_q[2*i+1]);
-      for (int i = 0; i < 2; i++) s5[i] = pick_older(s4[2*i], s4[2*i+1]);
+      for (int i = 0; i < 8; i++) s3[i] = pick_older(s2_q[2*i], s2_q[2*i+1]);
+      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3[2*i],   s3[2*i+1]);
+      for (int i = 0; i < 2; i++) s5[i] = pick_older(s4[2*i],   s4[2*i+1]);
       s6 = pick_older(s5[0], s5[1]);
       vio_req[k] = '{valid: s6.v, rob_idx: s6.rob_idx, rob_flag: s6.rob_flag};
     end
@@ -254,16 +253,15 @@ module lp_rawq
   logic [NLD-1:0] wr_port_en, clr_port_en;
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      wr_port_en[p]  = l2a_cam_fire[p] &&  cam_unk[p] && !owns_vio[p];
+      wr_port_en[p]  = l2a_cam_fire[p] &&  cam_unk[p] && !owns_vio[p] && !port_kill[p];
       clr_port_en[p] = l2a_cam_fire[p] && !cam_unk[p] && owns_rawq[p] && !owns_vio[p];
     end
   end
 
   for (genvar r = 0; r < RAWQ; r++) begin : g_reg
-    logic [NLD-1:0]  wr_oh, clr_oh;
-    logic            l2a_wr_r, l2a_clr_r, v_pre_fl, kill_r, rflg_eff;
-    logic [ROBW-1:0] ridx_eff;
-    rawq_wr_t        din_r;
+    logic [NLD-1:0] wr_oh, clr_oh;
+    logic           l2a_wr_r, l2a_clr_r, keep_other, keep_unk, next_v_r;
+    rawq_wr_t       din_r;
 
     always_comb begin
       for (int p = 0; p < NLD; p++) begin
@@ -277,22 +275,17 @@ module lp_rawq
         if (wr_oh[p]) din_r = port_din[p];
       end
 
-      if (l2a_wr_r)       v_pre_fl = 1'b1;
-      else if (l2a_clr_r) v_pre_fl = 1'b0;
-      else if (q_q[r].v)  v_pre_fl = q_q[r].vio ? mdp_trn_keep[r]
-                                                : (vio_new[r] || (unk_any && (older_r[r] > CNTW'(unk_rank))));
-      else                v_pre_fl = 1'b0;
-
-      ridx_eff = l2a_wr_r ? din_r.rob_idx  : q_q[r].rob_idx;
-      rflg_eff = l2a_wr_r ? din_r.rob_flag : q_q[r].rob_flag;
-      kill_r   = flush || (mispred && v_pre_fl && ttg_rob_younger(ridx_eff, rflg_eff, dec_rob_idx, dec_rob_flag));
+      keep_other = q_q[r].v && !l2a_clr_r && (q_q[r].vio ? mdp_trn_keep[r] : vio_new[r]);
+      keep_unk   = q_q[r].v && !q_q[r].vio && !l2a_clr_r &&
+                   (d_raw_hi[r] ? unk_any : has_older_unk[q_q[r].snap_idx]);
+      next_v_r   = l2a_wr_r || (!kill_exist[r] && (keep_other || keep_unk));
     end
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
         q_q[r].v <= 1'b0;
       end else begin
-        q_q[r].v <= v_pre_fl && !kill_r;
+        q_q[r].v <= next_v_r;
         if (l2a_wr_r) begin
           q_q[r].rob_idx     <= din_r.rob_idx;
           q_q[r].rob_flag    <= din_r.rob_flag;
