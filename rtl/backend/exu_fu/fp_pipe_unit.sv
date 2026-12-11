@@ -2,11 +2,11 @@
 `default_nettype none
 
 // A pipelined F/D unit:
-//   SYNTH_FPU = 0 (default in simulation): DPI SoftFloat via fp_core at accept + mul_pipe delay queue (fast sim).
-//   SYNTH_FPU = 1 (default in synthesis, or -DFPU_REAL): synthesizable RV64FD datapath:
-//     MODE = 0 (FMA, LAT=4)   : 4-stage pipelined fp_fma_core (result valid at t+3, like mul_pipe DEPTH=4) + payload
+//   SYNTH_FPU = 1 (default): synthesizable RV64FD datapath:
+//     MODE = 0 (FMA, LAT=6)   : 6-stage pipelined fp_fma_core + payload
 //     MODE = 1 (FMISC, LAT=2) : fp_misc_core + fp_fcvt_core + mul_pipe
 //     MODE = 2 (I2F, LAT=2)   : fp_i2f_core + mul_pipe
+//   SYNTH_FPU = 0 (-DFAST_DPI_FPU, sim only): DPI SoftFloat via fp_core at accept + mul_pipe delay queue.
 module fp_pipe_unit
   import ttg_cfg_pkg::*;
   import exu_fu_pkg::*;
@@ -15,10 +15,10 @@ module fp_pipe_unit
   parameter int MODE = 0,
 `ifdef SYNTHESIS
   parameter bit SYNTH_FPU = 1'b1
-`elsif FPU_REAL
-  parameter bit SYNTH_FPU = 1'b1
-`else
+`elsif FAST_DPI_FPU
   parameter bit SYNTH_FPU = 1'b0
+`else
+  parameter bit SYNTH_FPU = 1'b1
 `endif
 ) (
   input  logic                       clk,
@@ -70,7 +70,9 @@ module fp_pipe_unit
       illegal = done_uop.illegal;
     end
   end else if (MODE == 0) begin : g_fma
-    // 4-stage pipelined FMA: result arrives at t+3 matching mul_pipe completion (guaranteed consumed by wb_gate)
+    logic unused_ok;
+    assign unused_ok = ^src1_rdata;
+    // 6-stage pipelined FMA: result arrives matching mul_pipe completion (guaranteed consumed by wb_gate)
     fp_fma_core u_fma (
       .clk(clk), .func3(func3), .imm(imm), .fsrc1(fsrc1), .fsrc2(fsrc2), .fsrc3(fsrc3), .frm(frm),
       .result(res), .fflags(flags), .illegal(bad)
@@ -83,6 +85,8 @@ module fp_pipe_unit
       illegal = bad;
     end
   end else if (MODE == 1) begin : g_misc
+    logic unused_ok;
+    assign unused_ok = ^{src1_rdata, fsrc3};
     logic [63:0] m_res, c_res;
     logic [4:0]  m_flg, c_flg;
     logic        m_bad, c_bad, is_fcvt, is_fcvt_q;
@@ -108,6 +112,8 @@ module fp_pipe_unit
       illegal = is_fcvt_q ? c_bad : done_uop.illegal;
     end
   end else begin : g_i2f
+    logic unused_ok;
+    assign unused_ok = ^{fsrc1, fsrc2, fsrc3};
     // 2-stage pipelined I2F: result arrives at t+1 matching mul_pipe completion
     fp_i2f_core u_i2f (
       .clk(clk), .func3(func3), .imm(imm), .int_src(src1_rdata), .frm(frm),

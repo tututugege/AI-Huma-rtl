@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuSc.h & BpuFtb.h (8-entry FF WRBypass CAM+Mem, matches XiangShan WRBypass)
+// Ref: front-end/BPU/BpuExTage.h & BpuFtb.h (8-entry FF WRBypass CAM+Mem, matches XiangShan WRBypass)
 // Eliminates commit-side T0 SRAM reads by forwarding recent updates to back-to-back commits of the same entry.
 `default_nettype none
 

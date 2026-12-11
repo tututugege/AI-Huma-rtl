@@ -31,8 +31,7 @@ package l3_pkg;
   localparam int L3_UP_RQ_N     = 16;
   localparam int L3_UP_BQ_N     = 16;
 
-  // Latency & Prefetcher parameters (tag_lat=3, data_lat=5, resp_extra_lat=10 -> ret_lat=15)
-  localparam int L3_RET_LAT     = 15;
+  // Latency & Prefetcher parameters (tag_lat=3, data_lat=4, resp_extra_lat=0 -> 4-stage dp0..dp3_q)
   localparam int L3_PF_RES      = 2;
   localparam int L3_PF_MAX_INF  = 4;
   localparam int L3_PF_ENTRIES  = 32;

@@ -63,7 +63,7 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 | 入 | `dec_bcast_mispred`、`dec_bcast_redirect_rob_idx`、`flush_pend` | 分支误预测和被预测错的分支的 `rob_idx`；`flush_pend` 是上一拍的全局冲刷（`FLUSH_REG`），它为 1 的那一拍屏蔽陈旧的误预测恢复（`dec_mispred_eff = mispred & !flush_pend`） |
 | 入 | `csr2rob_interrupt_req`、`csr2rob_fs_off` | 中断请求；mstatus.FS 是否为 Off（F/D） |
 | 入 | `lsu2rob_committed_store_pending` | 已提交但没写出去的 store 还有（fence 要等它清空） |
-| 入 | `front_stall`、`bpu_upd_free[3:0]`、`bpu_tq_free[3:0]` | 退休信用：BPU 更新队列和 uBTB 训练队列的空闲项（寄存值），见 5.2 |
+| 入 | `ftq_head` | 最老活跃 FTQ 索引（8 bank 提交窗口守卫，见 5.2） |
 | 入 | `ftq_rob_pc_resp_pc` | 队头指令的 pc（FTQ 读口，1 个） |
 | 入 | `dis2rob_dis_fire[8]`、`dis2rob_uop_*[8]` | 分派的指令（23 个字段，含 `rob_idx`、`expect_mask`） |
 | 入 | `exu2rob_entry_*[ROB_WB_WIDTH]` | 写回（21 通道）：`valid`、`rob_idx`、`diag_val`、`result`、`mispred`、`br_taken`、缺页标志、`illegal`、`fflags`、`op` |
@@ -82,9 +82,9 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
  dis2rob ─► bank_we / bank_line（按 rob_idx 低 3 位分到 bank）─► rob_entry[bank][line]（8 × 16 个槽）
  exu2rob ─► rob_wb_decode（每口一个事件 rob_event_t）─► 每个 rob_entry 比较 rob_idx，按口序应用
  rob_entry 读出：每个 bank 用一热的 head_oh_q / use_next_q 从 16 行里选一行 ─► 再按 hb_oh_q 旋转成"窗口槽 0..7"（第 k 老）
- 窗口 ─► ok[k]（完成、非冲刷类、信用够）─► prefix（热码）─► commit_valid
+ 窗口 ─► ok[k]（完成、非冲刷类、在 FTQ 8 项窗口内）─► prefix（热码）─► commit_valid
         └► rob_trap_ctrl（队头单独退休时：原因优先级、trap_val、flush）
- rob_core : head_q / hflag_q / count_q、prev_ctl_q / prev_blk_q；次态 = flush > 误预测恢复 > 退休 + 入队
+ rob_core : head_tag_q / tail_tag_q；次态 = flush > 误预测恢复 > 退休 + 入队
 ```
 
 | 文件 | 行数 | 职责 |
@@ -99,11 +99,11 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 紧凑核的几点：
 
 - **窗口**：最老的 8 条（`count_q` 条里的前 8 个）组成提交窗口。第 b 个 bank 存的是窗口槽 `(b - head) mod 8`，在队头所在行或下一行，所以先用 `head_oh_q`（队头所在行的一热）/ `use_next_q`（该 bank 读下一行）从 16 行里选，再用 `hb_oh_q`（队头所在 bank 的一热）旋转成"第 k 老"的顺序。这三个一热量是寄存的，随 `head_d` 同拍更新，下一拍直接用，不再对 `head_q` 译码。
-- **退休判决**（5.2）：队头是冲刷类（`rob_is_flush_inst`）、fence、WFI，或者有中断，就只退这一条；否则取窗口里"完成、不是上述三类、信用够"的最长前缀。
+- **退休判决**（5.2）：队头是冲刷类（`rob_is_flush_inst`）、fence、WFI，或者有中断，就只退这一条；否则取窗口里"完成、不是上述三类、在 FTQ 8 项窗口内"的最长前缀。
 - **入队**：分派已经把 `rob_idx` 编成 `尾 + 有效项的序号`；第 b 个 bank 接收 `rob_idx[2:0] == b` 的那条（8 个连续位置里每个 bank 至多一条）。
 - **误预测恢复**：`keep = 被预测错的分支相对队头的偏移 + 1`；偏移大于这个的槽 `valid` 清零，分支那一条的 `ftq_is_last` 置 1（同一取指块里它后面的指令都已作废）；`count` 变成 `keep`。
 
-状态：`head_q`（`ROB_IDX_WIDTH = 8` 位）、`hflag_q`（队头环绕标志）、`count_q`（9 位，0..`ROB_NUM` = 256）、`prev_ctl_q` / `prev_blk_q`（上一拍退休的控制流指令数 / 取指块尾数，各 4 位）、三个寄存的一热视图；槽存储 `ROB_NUM = 256` 个，每槽 `1 + ROB_ENTRY_W` 位（`rob_entry_t` 的各字段见 `rob_pkg.sv`）。槽的 `valid` 有复位，其余内容复位为 0。指令字 SRAM（`ttg_sram_1r1w`，8 个 bank × `ROB_LINE_NUM = 32` 行 × 32 位）在复位期间由 SRAM 外壳逐地址写 `INIT_VAL` 清零（见 common.md 4.1）。
+状态：`head_tag_q` / `tail_tag_q`（各 9 位，高 1 位为环绕标志，`count_w = tail_tag_q - head_tag_q`）、两个寄存的一热视图（`rd_onehot_q` / `hb_oh_q`）；槽存储 `ROB_NUM = 256` 个，每槽 `1 + ROB_ENTRY_W` 位（`rob_entry_t` 的各字段见 `rob_pkg.sv`）。槽的 `valid` 有复位，其余内容复位为 0。指令字 SRAM（`ttg_sram_1r1w`，8 个 bank × `ROB_LINE_NUM = 32` 行 × 32 位）在复位期间由 SRAM 外壳逐地址写 `INIT_VAL` 清零（见 common.md 4.1）。
 
 ## 5. 一拍内的数据流
 
@@ -122,7 +122,7 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 1. 窗口槽 k 的"在窗口内" `w_in[k] = count_q > k`；`w_complete`、`w_flush`、`w_fence`、`w_wfi` 由 `rob_pkg` 的分类函数得到。
 2. 单独退休：`h_alone = 队头是冲刷类 | fence | WFI`；`interrupt_fire = !误预测 & 非空 & 有中断请求`；`single_commit = 中断 | (!误预测 & 非空 & 无中断 & h_alone & 队头已完成 & !(fence 且还有已提交 store 未写出))`。
-3. 成组退休：`ok[k] = w_in & w_complete & 非冲刷类 & 非 fence & 非 WFI & !(front_stall 且 k > 0)`；对 k > 0，如果它是控制流指令（BR / JAL / JALR），且比它老的控制流条数 ≥ `upd_free`，则 `ok[k] = 0`；如果它是取指块的最后一条（`ftq_is_last`），且比它老的块尾条数 ≥ `tq_free`，也为 0。其中 `upd_free = bpu_upd_free - prev_ctl_q`、`tq_free = bpu_tq_free - prev_blk_q`（BPU 队列的寄存占用，减去上一拍退休、这拍才到队列的条数），每个槽自己并行数"比我老的有几条"，不串行累加。最老的一条不受信用限制（保证前进）。`prefix[k]` = `ok[0..k]` 全 1，`commit_valid = single_commit ? 只有槽 0 : (group_go ? prefix : 0)`。
+3. 成组退休：`ok[k] = w_in & w_complete & 非冲刷类 & 非 fence & 非 WFI`；对 k > 0，如果 `ftq_in_window(w_uop[k].ftq_idx, ftq_head)` 为假（超出 FTQ 8-bank 提交窗口），则 `ok[k] = 0`。BPU BRQ 满时直接丢弃溢出训练项，不向 ROB 施加提交背压。`prefix[k]` = `ok[0..k]` 全 1，`commit_valid = single_commit ? 只有槽 0 : (group_go ? prefix : 0)`。
 4. 冲刷：`rob_trap_ctrl` 在 `single_commit` 时判断队头是否冲刷类（含中断），在 12 个候选原因（中断、ecall、mret、sret、store 缺页、load 缺页、取指缺页、非法指令、CSR、sfence、fence.i、断点）里取优先级最高的一个，产生 `flush`、`exception`、各原因位、`trap_val`（取指缺页用 `ftq_resp_pc + (pf_inst_hi ? 2 : 0)` 以正确上报 RVC 跨 4KB 页 32 位指令第二半字的缺页 `stval`，断点用队头 pc，其余用 `diag_val`）、`rob2csr_commit`（CSR 指令）。
 5. 其他输出：`rob2dis_stall = 窗口里有冲刷类`；`bcast_head_incomplete_*` = 窗口里最老的未完成项；`ftq_req` 用槽 0 的 `ftq_idx / ftq_offset`。
 
@@ -140,8 +140,8 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 
 | 链 | 经过 |
 | --- | --- |
-| 退休判决 | 寄存的一热视图 → 每 bank 16 选 1 → 旋转 8 选 1 → 取出的槽译码（`itype` 比较、`pend_mask == 0`）→ `ok[k]`（含"比我老的控制流条数"与 `upd_free` 的比较）→ `prefix` 与链 → `commit_valid` |
-| 退休之后 | `commit_valid` → ① `bank_clr` → 各槽 `valid_d`；② 一热 n → `head_d` / `count_d` → 下一拍的三个一热视图；③ `ctl_c / blk_c` → `prev_ctl_q` |
+| 退休判决 | 寄存的一热视图 → 每 bank 32 选 1 → 旋转 8 选 1 → 取出的槽译码（`itype` 比较、`pend_mask == 0`、`ftq_in_window`）→ `ok[k]` → `prefix` 与链 → `commit_valid` |
+| 退休之后 | `commit_valid` → ① `bank_clr` → 各槽 `valid_d`；② 一热 n → `head_tag_d` / `tail_tag_d` → 下一拍的一热视图 |
 | 冲刷 | 窗口槽 0 的分类 → `single_commit` → `rob_trap_ctrl` 的优先级选择 → `flush_w` → 清所有槽的 `valid`、`head`、`count`，同时出 `rob_bcast_flush`（docs/FLUSH_REG.md 记录过这条是整核最长路径之一，约 29 层，该数是 FLUSH_REG 时的整核测量，不是本模块的） |
 | 写回 | 21 个口的 `rob_idx` 与槽号比较 → 按口序应用（`rob_apply_event` 逐口覆盖）→ `uop_d`；每个槽都有一份 |
 | 最老未完成项 | 窗口 8 槽 `ttg_first_set` → `ttg_onehot_to_idx` → `head_q + k` |

@@ -60,7 +60,7 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
-| 入 | `front2ftq_{inst, page_fault_inst, pf_inst_hi, valid, ftq_idx}`、`fe2ftq_s0 / s2 / pd`（结构体 `fe_ftq_s0_t / s2_t / pd_t`）、`front_stall`、`bpu_upd_free`、`bpu_tq_free` | 前端送来的取指包（`[BACKEND_FETCH_WIDTH]`）、写统一 FTQ 的三级请求（预测 S0 / S2 与预译码 PD）、停顿、BPU 提交信用 |
+| 入 | `front2ftq_{inst, page_fault_inst, pf_inst_hi, valid, ftq_idx}`、`fe2ftq_s0 / s2 / pd`（结构体 `fe_ftq_s0_t / s2_t / pd_t`） | 前端送来的取指包（`[BACKEND_FETCH_WIDTH]`）、写统一 FTQ 的三级请求（预测 S0 / S2 与预译码 PD） |
 | 出 | `ftq2fe`（`ftq_fe_view_t`）、`ftq2front_fire [BACKEND_FETCH_WIDTH]`、`ftq2front_ready` | FTQ 给前端的视图、本拍接收的取指槽、能否接收 |
 | 入 | `dcache2lsu_*`、`peripheral_resp_*`、`ptw_walk_resp_*`、`ptw_walk_req_ready` | 访存子系统、MMIO、页表遍历的响应 |
 | 入 | `interrupt_inject_*` | 外部中断线，直接进 `csr` |

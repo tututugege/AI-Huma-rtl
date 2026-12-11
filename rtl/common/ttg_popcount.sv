@@ -25,7 +25,7 @@ module ttg_popcount #(
       logic [N-1:0] nxt [CW];
       int           cnt [CW];
       int           ncnt [CW];
-      int           g, r, rem_idx;
+      int           g, r;
       logic         a, b, c;
 
       for (int k = 0; k < CW; k++) begin
@@ -55,8 +55,7 @@ module ttg_popcount #(
             end
           end
           for (int i = 0; i < r; i++) begin
-            rem_idx = 3 * g + i;
-            nxt[k][ncnt[k]] = col[k][rem_idx];
+            nxt[k][ncnt[k]] = col[k][3 * g + i];
             ncnt[k]         = ncnt[k] + 1;
           end
         end

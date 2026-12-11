@@ -61,11 +61,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Auto-defaults per module (SMIC 12nm default PDK)
+# Auto-defaults per module (SMIC 12nm default PDK; SRAM_BLACKBOX was removed in EXP-073)
 if [ -z "$SRAM_MODE" ]; then
   case "$MOD" in
     isu|lsu|dispatch|ren|rob|idu|ftq|ibuf|alu|bru|fpu|exu|lp_*) SRAM_MODE="none" ;;
-    *)       SRAM_MODE="bb" ;;
+    *)       SRAM_MODE="real" ;;
   esac
 fi
 

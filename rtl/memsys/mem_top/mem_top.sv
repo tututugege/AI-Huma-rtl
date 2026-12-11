@@ -148,21 +148,38 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   // TICKS = AXI_SUBSYSTEM_FREQ_DIV (trace-model config.h): 1 = the memory domain runs at the CPU clock (phase0 and
   // phase_last are both always true), 16 = the original divided arrangement.
   localparam int TICKS = AXI_SUBSYSTEM_FREQ_DIV;
+  // TICKS == 1: phase0/phase_last are constant 1'b1; keep phase_q in sim only (probed by core_tb.cpp).
+  logic phase_last;
+`ifndef SYNTHESIS
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [3:0] phase_q;
+  /* verilator lint_on UNUSEDSIGNAL */
   always_ff @(posedge clk) begin
     if (!rst_n)                       phase_q <= 4'd0;
     else if (phase_q == 4'(TICKS - 1)) phase_q <= 4'd0;
     else                              phase_q <= phase_q + 4'd1;
   end
-  // TICKS == 1: both are constant, so the 16-tick folding logic of the adapters and the DCache response latches
-  // is removed at elaboration (phase_q is kept only as a probe point of the test bench)
-  logic phase_last;
+`else
+  if (TICKS != 1) begin : g_ph_reg
+    logic [3:0] phase_q;
+    always_ff @(posedge clk) begin
+      if (!rst_n)                       phase_q <= 4'd0;
+      else if (phase_q == 4'(TICKS - 1)) phase_q <= 4'd0;
+      else                              phase_q <= phase_q + 4'd1;
+    end
+  end
+`endif
   if (TICKS == 1) begin : g_ph_const
     assign phase0     = 1'b1;
     assign phase_last = 1'b1;
   end else begin : g_ph_cnt
+`ifndef SYNTHESIS
     assign phase0     = (phase_q == 4'd0);
     assign phase_last = (phase_q == 4'(TICKS - 1));
+`else
+    assign phase0     = (g_ph_reg.phase_q == 4'd0);
+    assign phase_last = (g_ph_reg.phase_q == 4'(TICKS - 1));
+`endif
   end
 
   // ======================= mem_route =======================

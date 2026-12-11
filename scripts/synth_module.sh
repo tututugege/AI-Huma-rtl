@@ -19,7 +19,7 @@ watch() {   # watch <pid> : kill on RSS or time limit; returns the child's statu
   wait "$pid"
 }
 
-SLANG=${SLANG:-/Users/ruyaoh/personal/yosys-slang/build/slang.so}   # yosys-slang plugin (read_slang): full SystemVerilog front end
+SLANG=${SLANG:-slang.so}   # yosys-slang plugin (read_slang): set SLANG=/path/to/slang.so
 # SYNTH_MEM=1: keep memories as $mem cells (stat lists their bits) instead of mapping them to flops: for storage-dominated modules.
 # Both options skip the SAT-based `share` pass: on wide muxes (dcache_arr, lsu_dc_req_st: 1.9M SAT variables) it never finishes.
 # SYNTH_LTP=1: also print the longest topological path (gate levels, flip-flops excluded) of the flattened result to build/synth/<top>.ltp: a depth proxy, not timing.

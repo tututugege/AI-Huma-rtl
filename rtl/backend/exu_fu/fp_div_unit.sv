@@ -2,18 +2,18 @@
 `default_nettype none
 
 // The F/D divide / square-root unit:
-//   SYNTH_FPU = 0 (default in simulation): DPI SoftFloat via fp_core at accept + held result registers (fast sim).
-//   SYNTH_FPU = 1 (default in synthesis, or -DFPU_REAL): iterative synthesizable fp_div_core (3 bits/cycle).
+//   SYNTH_FPU = 1 (default): iterative synthesizable fp_div_core (3 bits/cycle).
+//   SYNTH_FPU = 0 (-DFAST_DPI_FPU, sim only): DPI SoftFloat via fp_core at accept + held result registers.
 module fp_div_unit
   import ttg_cfg_pkg::*;
   import fp_pkg::*;
 #(
 `ifdef SYNTHESIS
   parameter bit SYNTH_FPU = 1'b1
-`elsif FPU_REAL
-  parameter bit SYNTH_FPU = 1'b1
-`else
+`elsif FAST_DPI_FPU
   parameter bit SYNTH_FPU = 1'b0
+`else
+  parameter bit SYNTH_FPU = 1'b1
 `endif
 ) (
   input  logic                       clk,
@@ -84,6 +84,8 @@ module fp_div_unit
       end
     end
   end else begin : g_synth
+    logic unused_ok;
+    assign unused_ok = ^{src1_rdata, fsrc3};
     fp_div_core u_core (
       .clk(clk), .rst_n(rst_n), .accept(accept), .run(run),
       .func3(func3), .imm(imm), .fsrc1(fsrc1), .fsrc2(fsrc2), .frm(frm),

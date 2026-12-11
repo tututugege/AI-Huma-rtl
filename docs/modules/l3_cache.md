@@ -15,7 +15,7 @@ depth: SMIC 12nm 真实 DC（`real` 33 宏 + `set_multicycle_path 2`，`dc-ultra
 
 1. **上游 256-bit AXI4 从口（面向 `l2_cache`）**：严格 Moore 输出（`up_ar_q[8]`、`up_aw_q[8]`、`up_w_q[16]`、`up_r_q[16]`、`up_b_q[16]`），全行可缓存写回进 slice `wr_q` 时立即发 posted B 响应，同线读写按序防 RAW 冒险。
 2. **4-slice 可逆 XOR 哈希交织**：`slice = addr[7:6] ^ set[7:6]`（使用 `set` 内部位，零额外 Tag 位，可逆重建受害者写回物理地址），消除大步长跨页访问的热点冲突。
-3. **每 slice 4 MiB 真 6T 1RW 串行 Tag→Data 流水线**：4096 set × 16 way × 64B，Tag/Meta 与 Data 全部使用真 6T 1RW SRAM（`ttg_sram_1rw`，零伪 1R1W），`tag_lat = 3`（S0→S1→S2→S3 可停顿三级 Tag 流水）、`data_lat = 5`、`resp_extra_lat = 10`（15 级返回流水线模拟 slice 互连往返与 ECC）、SRRIP 替换、NINE 包容关系、8 MSHR + 8 VQD / slice（全局 32 MSHR / 32 VQD）。
+3. **每 slice 4 MiB 真 6T 1RW 串行 Tag→Data 流水线**：4096 set × 16 way × 64B，Tag/Meta 与 Data 全部使用真 6T 1RW SRAM（`ttg_sram_1rw`，零伪 1R1W），`tag_lat = 3`（S0→S1→S2→S3 可停顿三级 Tag 流水）、`data_lat = 4`、`resp_extra_lat = 0`（4 级返回流水线 `dp0_q → dp1_q → dp2_q → dp3_q`，移除原 11 级 `dp_q[4..14]` 520b 假移位链，4 slice 共省 22,880 FFs）、SRRIP 替换、NINE 包容关系、8 MSHR + 8 VQD / slice（全局 32 MSHR / 32 VQD）。
 4. **内置 32 项双向 Stream 预取器（`l3_stream_pf`）**：5-bit 树形 PLRU（31-bit 状态）、双向检测（`dir ∈ {-1, 0, +1}`）、三级置信度（目标提前量 4/8/16 行，`degree = 4`，`max_dist = 16`）、每拍最多 1 次训练（按 slice 0..3 Step 3 > Step 4 优先级折叠）+ 每拍最多派发 1 条预取候选至目标 slice `pf_q`。
 5. **下游 256-bit AXI4 主口（面向 DDR）**：AR 优先级 Demand/Bypass > Prefetch（跨 slice 轮询），AW+W 跨 slice 轮询各 slice VQD，单拍 bypass 自动 32B 对齐。
 
@@ -29,7 +29,7 @@ depth: SMIC 12nm 真实 DC（`real` 33 宏 + `set_multicycle_path 2`，`dc-ultra
 | Data SRAM（每 slice） | 16 路 × `ttg_sram_1rw(4096, 512, MASK_W=1, INIT_SWEEP=0)` | 串行 Tag→Data 仅选通命中/目标 1 路 |
 | MSHR / VQD（每 slice） | 8 MSHR（`pf_res=2`, `pf_max_inflight=4`, `max_waiters=4`）/ 8 VQD | 全局 32 MSHR / 32 VQD |
 | 队列深度（每 slice） | `rd_q=8`, `wr_q=8`, `pf_q=8`, `r_out_q=16` | 固定硬件循环队列 |
-| 延迟参数 | `tag_lat = 3`（S0→S1→S2→S3），`ret_lat = data_lat(5) + resp_extra_lat(10) = 15` | 对齐 `AXI_L3Config` |
+| 延迟参数 | `tag_lat = 3`（S0→S1→S2→S3），`ret_lat = data_lat(4) + resp_extra_lat(0) = 4` | 对齐 `AXI_L3Config` |
 | 下游 AXI4 ID 编码 | `ARID/RID = {slice[1:0], 1'b0, mshr_slot[2:0]}`；`AWID/BID = {slice[1:0], 1'b0, vqd_slot[2:0]}` | 6-bit 宽（与 `(s << 4) | slot` 一一对应） |
 
 ## 3. 1RW SRAM 互斥、Tag/Data 双两拍多周期读与解耦控制流水（Wave 1c）

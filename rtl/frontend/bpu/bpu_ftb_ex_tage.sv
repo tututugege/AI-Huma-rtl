@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuSc.h  struct ExBlockTage (2-Way 6-table 2-Ahead, 4-Bank 512x128b 1RW, no base SRAM)
+// Ref: front-end/BPU/BpuExTage.h  struct ExBlockTage (2-Way 6-table 2-Ahead, 4-Bank 512x128b 1RW, no base SRAM)
 `default_nettype none
 
 module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
@@ -56,45 +56,71 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   wrb_ent_t wrb_q [BPU_WRB_N];
   logic [2:0] wrb_ptr_q;
 
-  function automatic logic [5:0] wrb_lookup(input logic [2:0] tbl, input logic [1:0] sl,
-                                            input logic [IDX_W-1:0] row_i, input logic way);
-    logic [WRB_IDX_W-1:0] key_i;
-    key_i = {row_i, way};
-    for (int i = 0; i < BPU_WRB_N; i++) begin
-      if (wrb_q[i].valid && (wrb_q[i].tbl == tbl) && (wrb_q[i].sl == sl) && (wrb_q[i].idx == key_i))
-        return {1'b1, wrb_q[i].u, wrb_q[i].cnt};
+  // Parallel one-hot WRBypass lookup: wrb_q keeps unique valid (tbl, sl, idx) keys by construction.
+  // Share upd_sl match (8 cmp) and (tbl, row_idx) match (6x8 cmp) across both ways and provider.
+  logic [BPU_WRB_N-1:0]               wrb_sl_m;
+  logic [BPU_WRB_N-1:0]               wrb_oh     [EX_TN][EX_TAGE_WAYS];
+  logic [EX_TN-1:0][EX_TAGE_WAYS-1:0] wrb_hit_tw;
+  logic [2:0]                         wrb_cnt_tw [EX_TN][EX_TAGE_WAYS];
+  logic [1:0]                         wrb_u_tw   [EX_TN][EX_TAGE_WAYS];
+
+  always_comb begin
+    for (int i = 0; i < BPU_WRB_N; i++)
+      wrb_sl_m[i] = wrb_q[i].valid && (wrb_q[i].sl == upd_sl);
+    for (int t = 0; t < EX_TN; t++) begin
+      logic [BPU_WRB_N-1:0] row_m;
+      for (int i = 0; i < BPU_WRB_N; i++)
+        row_m[i] = wrb_sl_m[i] && (wrb_q[i].tbl == 3'(t)) && (wrb_q[i].idx[WRB_IDX_W-1:1] == upd_ix.idx[t]);
+      for (int w = 0; w < EX_TAGE_WAYS; w++) begin
+        logic [BPU_WRB_N-1:0] oh;
+        logic [2:0]           c_or;
+        logic [1:0]           u_or;
+        c_or = 3'd0; u_or = 2'd0;
+        for (int i = 0; i < BPU_WRB_N; i++) begin
+          oh[i] = row_m[i] && (wrb_q[i].idx[0] == 1'(w));
+          if (oh[i]) begin
+            c_or |= wrb_q[i].cnt;
+            u_or |= wrb_q[i].u;
+          end
+        end
+        wrb_oh[t][w]     = oh;
+        wrb_hit_tw[t][w] = |oh;
+        wrb_cnt_tw[t][w] = c_or;
+        wrb_u_tw[t][w]   = u_or;
+      end
     end
-    return 6'd0;
-  endfunction
+  end
 
   // ---- Stage 1 of commit plan: provider read + candidate useful evaluation ----
-  logic [3:0]       eff_pcpn, start_t, nf;
-  logic             eff_pw, eff_alt, eff_pred, pdir, is_weak, prov_wr_req;
+  logic [3:0]       eff_pcpn, start_t;
+  logic [2:0]       prov_t;
+  logic             eff_pw, eff_alt, eff_pred, pdir, is_weak, prov_wr_req, prov_in_rng;
   logic [1:0]       prov_u, prov_u_new;
-  logic [2:0]       prov_cnt, prov_cnt_new, free0, free1, chosen_t;
-  logic [EX_TN-1:0] free_w;
+  logic [2:0]       prov_cnt, prov_cnt_new, chosen_t;
+  logic [EX_TN-1:0] free_w, cand_free, chosen_oh;
+  logic [EX_TN-1:0] free_pick_oh [2];
+  logic [1:0]       free_pick_v;
   logic [1:0]       u_eff [EX_TN][EX_TAGE_WAYS];
 
   always_comb begin
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [5:0] lk_p, lk_t;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic [1:0] nz_w;
-    logic       c_w;
+    logic       prov_wrb_h;
 
-    eff_pcpn = upd_meta_valid ? upd_meta.pcpn : 4'(EX_TN);
-    eff_pw   = upd_meta_valid ? upd_meta.prov_way : 1'b0;
-    eff_alt  = upd_meta_valid ? upd_meta.alt : upd_base_ctr[1];
-    eff_pred = upd_meta_valid ? upd_meta.pred : upd_base_ctr[1];
+    eff_pcpn    = upd_meta_valid ? upd_meta.pcpn : 4'(EX_TN);
+    prov_in_rng = eff_pcpn < 4'(EX_TN);
+    prov_t      = prov_in_rng ? eff_pcpn[2:0] : 3'd0;
+    eff_pw      = upd_meta_valid ? upd_meta.prov_way : 1'b0;
+    eff_alt     = upd_meta_valid ? upd_meta.alt : upd_base_ctr[1];
+    eff_pred    = upd_meta_valid ? upd_meta.pred : upd_base_ctr[1];
 
-    lk_p     = (eff_pcpn < 4'(EX_TN))
-               ? wrb_lookup(eff_pcpn[2:0], upd_sl, upd_ix.idx[eff_pcpn[2:0]], eff_pw) : 6'd0;
-    prov_cnt = (eff_pcpn < 4'(EX_TN))
-               ? (lk_p[5] ? lk_p[2:0] : (upd_meta_valid ? upd_meta.prov_cnt : {1'b0, upd_base_ctr}))
-               : {1'b0, upd_base_ctr};
-    prov_u   = (eff_pcpn < 4'(EX_TN))
-               ? (lk_p[5] ? lk_p[4:3] : (upd_meta_valid ? upd_meta.prov_u : 2'd0))
-               : 2'd0;
+    prov_wrb_h = prov_in_rng && wrb_hit_tw[prov_t][eff_pw];
+    prov_cnt   = prov_in_rng
+                 ? (prov_wrb_h ? wrb_cnt_tw[prov_t][eff_pw]
+                               : (upd_meta_valid ? upd_meta.prov_cnt : {1'b0, upd_base_ctr}))
+                 : {1'b0, upd_base_ctr};
+    prov_u     = prov_in_rng
+                 ? (prov_wrb_h ? wrb_u_tw[prov_t][eff_pw] : (upd_meta_valid ? upd_meta.prov_u : 2'd0))
+                 : 2'd0;
 
     pdir         = prov_cnt[2];
     is_weak      = (prov_cnt == 3'd3) || (prov_cnt == 3'd4);
@@ -105,27 +131,27 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       if (pdir == upd_real_dir) prov_u_new = (prov_u < 2'd3) ? (prov_u + 2'd1) : 2'd3;
       else                      prov_u_new = (prov_u > 2'd0) ? (prov_u - 2'd1) : 2'd0;
     end
-    prov_wr_req = upd_en && (eff_pcpn < 4'(EX_TN)) && ((prov_cnt_new != prov_cnt) || (prov_u_new != prov_u));
+    prov_wr_req = upd_en && prov_in_rng && ((prov_cnt_new != prov_cnt) || (prov_u_new != prov_u));
 
     start_t = (eff_pcpn == 4'(EX_TN)) ? 4'd0 : (eff_pcpn + 4'd1);
-    nf = 4'd0; free0 = 3'd0; free1 = 3'd0; free_w = '0;
     for (int t = 0; t < EX_TN; t++) begin
       nz_w = 2'b00;
       for (int w = 0; w < EX_TAGE_WAYS; w++) begin
-        lk_t          = wrb_lookup(3'(t), upd_sl, upd_ix.idx[t], 1'(w));
-        u_eff[t][w]   = lk_t[5] ? lk_t[4:3] : (upd_meta_valid ? upd_meta.useful[t][w] : 2'd0);
-        nz_w[w]       = (u_eff[t][w] == 2'd0);
+        u_eff[t][w] = wrb_hit_tw[t][w] ? wrb_u_tw[t][w] : (upd_meta_valid ? upd_meta.useful[t][w] : 2'd0);
+        nz_w[w]     = (u_eff[t][w] == 2'd0);
       end
-      c_w       = (nz_w == 2'b11) ? lsfr_q[0] : (nz_w[0] ? 1'b0 : 1'b1);
-      free_w[t] = c_w;
-      if ((4'(t) >= start_t) && (|nz_w)) begin
-        if (nf == 4'd0) free0 = 3'(t);
-        if (nf == 4'd1) free1 = 3'(t);
-        nf = nf + 4'd1;
-      end
+      free_w[t]    = (nz_w == 2'b11) ? lsfr_q[0] : (nz_w[0] ? 1'b0 : 1'b1);
+      cand_free[t] = (4'(t) >= start_t) && (|nz_w);
     end
-    chosen_t = ((nf > 4'd1) && (lsfr_q[1:0] == 2'b00)) ? free1 : free0;
   end
+
+  ttg_pick_k #(.N(EX_TN), .K(2)) u_free_pick (
+    .req    (cand_free),
+    .pick_oh(free_pick_oh),
+    .valid  (free_pick_v)
+  );
+  assign chosen_oh = (free_pick_v[1] && (lsfr_q[1:0] == 2'b00)) ? free_pick_oh[1] : free_pick_oh[0];
+  ttg_onehot_to_idx #(.N(EX_TN), .IDXW(3)) u_chosen_idx (.onehot(chosen_oh), .idx(chosen_t));
 
   // ---- Stage 2 of commit plan: per-table write masks & new values ----
   logic             do_alloc, do_dec_u;
@@ -135,8 +161,8 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
 
   always_comb begin
     logic dw;
-    do_alloc = upd_en && (!upd_meta_valid || (eff_pred != upd_real_dir)) && (nf != 4'd0);
-    do_dec_u = upd_en && (!upd_meta_valid || (eff_pred != upd_real_dir)) && (nf == 4'd0);
+    do_alloc = upd_en && (!upd_meta_valid || (eff_pred != upd_real_dir)) && free_pick_v[0];
+    do_dec_u = upd_en && (!upd_meta_valid || (eff_pred != upd_real_dir)) && !free_pick_v[0];
 
     tbl_wr_mask  = '0;
     tbl_is_alloc = '0;
@@ -146,12 +172,12 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       tbl_u_new[t]   = 2'd0;
       dw             = (u_eff[t][1] < u_eff[t][0]) ? 1'b1 : 1'b0;
       if (u_eff[t][dw] == 2'd0) dw = ~dw;
-      if (prov_wr_req && (eff_pcpn[2:0] == 3'(t))) begin
+      if (prov_wr_req && (prov_t == 3'(t))) begin
         tbl_wr_mask[t] = 1'b1;
         tbl_way[t]     = eff_pw;
         tbl_cnt_new[t] = prov_cnt_new;
         tbl_u_new[t]   = prov_u_new;
-      end else if (do_alloc && (chosen_t == 3'(t))) begin
+      end else if (do_alloc && chosen_oh[t]) begin
         tbl_wr_mask[t]  = 1'b1;
         tbl_is_alloc[t] = 1'b1;
         tbl_way[t]      = free_w[t];
@@ -287,45 +313,54 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   logic [2:0] wrb_ptr_d;
 
   always_comb begin
-    logic                 hit1, hit2;
-    logic [2:0]           h1_i, h2_i, p;
+    logic                 hit1, hit2, p1_evict;
+    logic [BPU_WRB_N-1:0] hit1_oh, hit2_oh;
+    logic [2:0]           p1;
     logic [WRB_IDX_W-1:0] pk, ak;
-    hit1 = 1'b0; h1_i = 3'd0; hit2 = 1'b0; h2_i = 3'd0;
-    for (int i = 0; i < BPU_WRB_N; i++) wrb_d[i] = wrb_q[i];
-    p  = wrb_ptr_q;
-    pk = {upd_ix.idx[eff_pcpn[2:0]], eff_pw};
-    ak = {upd_ix.idx[chosen_t], free_w[chosen_t]};
-    if (prov_wr_req) begin
-      for (int i = 0; i < BPU_WRB_N; i++)
-        if (!hit1 && wrb_d[i].valid && (wrb_d[i].tbl == eff_pcpn[2:0]) &&
-            (wrb_d[i].sl == upd_sl) && (wrb_d[i].idx == pk)) begin
-          hit1 = 1'b1; h1_i = 3'(i);
-        end
-      if (hit1) begin
-        wrb_d[h1_i].cnt = prov_cnt_new;
-        wrb_d[h1_i].u   = prov_u_new;
-      end else begin
-        wrb_d[p] = '{valid: 1'b1, tbl: eff_pcpn[2:0], sl: upd_sl, idx: pk, cnt: prov_cnt_new, u: prov_u_new};
-        p = p + 3'd1;
+    hit1_oh  = wrb_oh[prov_t][eff_pw];
+    hit1     = |hit1_oh;
+    p1_evict = prov_wr_req && !hit1;
+    p1       = p1_evict ? (wrb_ptr_q + 3'd1) : wrb_ptr_q;
+    // chosen_t > prov_t whenever prov_wr_req, so newly written pk never matches ak;
+    // only mask out wrb_ptr_q if p1_evict overwrote an existing ak entry at wrb_ptr_q.
+    hit2_oh  = wrb_oh[chosen_t][free_w[chosen_t]]
+               & ~(p1_evict ? (BPU_WRB_N'(1) << wrb_ptr_q) : '0);
+    hit2     = |hit2_oh;
+    pk       = {upd_ix.idx[prov_t], eff_pw};
+    ak       = {upd_ix.idx[chosen_t], free_w[chosen_t]};
+    for (int i = 0; i < BPU_WRB_N; i++) begin
+      wrb_d[i] = wrb_q[i];
+      if (prov_wr_req && hit1_oh[i]) begin
+        wrb_d[i].cnt = prov_cnt_new;
+        wrb_d[i].u   = prov_u_new;
+      end else if (p1_evict && (3'(i) == wrb_ptr_q)) begin
+        wrb_d[i] = '{valid: 1'b1, tbl: prov_t, sl: upd_sl, idx: pk, cnt: prov_cnt_new, u: prov_u_new};
       end
-    end
-    if (do_alloc) begin
-      for (int i = 0; i < BPU_WRB_N; i++)
-        if (!hit2 && wrb_d[i].valid && (wrb_d[i].tbl == chosen_t) &&
-            (wrb_d[i].sl == upd_sl) && (wrb_d[i].idx == ak)) begin
-          hit2 = 1'b1; h2_i = 3'(i);
-        end
-      if (hit2) begin
-        wrb_d[h2_i].cnt = upd_real_dir ? 3'd4 : 3'd3;
-        wrb_d[h2_i].u   = 2'd0;
-      end else begin
-        wrb_d[p] = '{valid: 1'b1, tbl: chosen_t, sl: upd_sl, idx: ak,
+      if (do_alloc && hit2_oh[i]) begin
+        wrb_d[i].cnt = upd_real_dir ? 3'd4 : 3'd3;
+        wrb_d[i].u   = 2'd0;
+      end else if (do_alloc && !hit2 && (3'(i) == p1)) begin
+        wrb_d[i] = '{valid: 1'b1, tbl: chosen_t, sl: upd_sl, idx: ak,
                      cnt: upd_real_dir ? 3'd4 : 3'd3, u: 2'd0};
-        p = p + 3'd1;
       end
     end
-    wrb_ptr_d = p;
+    wrb_ptr_d = (do_alloc && !hit2) ? (p1 + 3'd1) : p1;
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int i = 0; i < BPU_WRB_N; i++) begin
+        for (int j = i + 1; j < BPU_WRB_N; j++) begin
+          if (wrb_q[i].valid && wrb_q[j].valid &&
+              (wrb_q[i].tbl == wrb_q[j].tbl) && (wrb_q[i].sl == wrb_q[j].sl) &&
+              (wrb_q[i].idx == wrb_q[j].idx))
+            $error("bpu_ftb_ex_tage: duplicate wrb_q key at slots %0d and %0d", i, j);
+        end
+      end
+    end
+  end
+`endif
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

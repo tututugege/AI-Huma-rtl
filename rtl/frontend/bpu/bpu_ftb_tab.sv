@@ -120,7 +120,8 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   always_comb begin
     had_hit = 1'b0; old_ent = '0; sel_way = plru_vic;
     if (wrb_hit) begin
-      had_hit = wrb_ent.valid && (wrb_ent.tag == upd_tg);
+      // u_wrb key is {upd_s, upd_tg[TAG_W-1:0]} and stored tags are zero-extended TAG_W bits -> tag already matches
+      had_hit = wrb_ent.valid;
       old_ent = wrb_ent;
       sel_way = wrb_way;
     end else if (upd_meta_hit) begin
