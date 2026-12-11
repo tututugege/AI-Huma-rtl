@@ -2,10 +2,10 @@
 `default_nettype none
 
 // Memory-dependence speculation helpers of the staged LSU:
-//   unk_any / unk_rank : the oldest store (rank from STQ head) without a translated PA (!pa_v && !pf && !suppress);
-//                        a RawQueue entry releases when no older store is untranslated (older <= unk_rank)
-//   sc_v / sc_rank     : qualified 1-cycle post-DTLB 32-bit PA check entries (purely from registered sta_chk_q & sq)
-//   dis_ldw / dis_stw  : dispatch allocation requests annotated with Store Set lookups
+//   unk_any / has_older_unk : 6-level Kogge-Stone prefix-OR over alive untranslated stores (!pa_v && !pf && !suppress);
+//                             has_older_unk[s] = 1 iff an alive unknown store is strictly older than STQ index s
+//   sc_v / sc_rank          : qualified 1-cycle post-DTLB 32-bit PA check entries (from registered sta_chk_q & sq)
+//   dis_ldw / dis_stw       : dispatch allocation requests annotated with Store Set lookups
 module lp_ms
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
@@ -29,7 +29,7 @@ module lp_ms
   input  lp_ldq_t             ldq_q [LQ],
   /* verilator lint_on UNUSEDSIGNAL */
   output logic                unk_any,
-  output logic [SQW-1:0]      unk_rank,
+  output logic [SQ-1:0]       has_older_unk,
   output logic [NST-1:0]      sc_v,
   output logic [SQW-1:0]      sc_rank [NST],
   output logic [RAWQ-1:0]     mdp_trn_keep,
@@ -37,17 +37,33 @@ module lp_ms
   output lp_dis_st_t          dis_stw [NDIS]
 );
 
-  logic [SQ-1:0]    unk_vec, unk_hi, unk_lo, unk_hi_oh, unk_lo_oh, unk_oh;
-  logic             unk_hi_v, unk_lo_v;
-  logic [SQW-1:0]   unk_idx;
+  logic [SQ-1:0]    unk_vec, unk_hi, unk_lo, hi_pre, lo_pre, hi_lt, lo_lt;
+  logic             unk_hi_any, unk_lo_any;
   logic [NDIS-1:0]  ld_ss_v, st_ss_v;
   logic [SSIDW-1:0] ld_ssid [NDIS], st_ssid [NDIS];
 
   // Ref: RealLsu::lsu2exe (RawQueue release scan & sta_chk qualification)
   always_comb begin
-    for (int j = 0; j < SQ; j++) unk_vec[j] = !sq[j].pa_v && !sq[j].pf && !sq[j].suppress;
+    for (int j = 0; j < SQ; j++) unk_vec[j] = alive_w[j] && !sq[j].pa_v && !sq[j].pf && !sq[j].suppress;
     unk_hi = unk_vec & head_ge_q;
     unk_lo = unk_vec & ~head_ge_q;
+
+    // 6-level Kogge-Stone prefix-OR: hi_pre[j] = |unk_hi[j:0], lo_pre[j] = |unk_lo[j:0]
+    hi_pre = unk_hi;
+    lo_pre = unk_lo;
+    for (int s = 1; s < SQ; s = s * 2) begin
+      hi_pre = hi_pre | (hi_pre << s);
+      lo_pre = lo_pre | (lo_pre << s);
+    end
+    unk_hi_any = hi_pre[SQ-1];
+    unk_lo_any = lo_pre[SQ-1];
+    unk_any    = unk_hi_any || unk_lo_any;
+    hi_lt      = {hi_pre[SQ-2:0], 1'b0};
+    lo_lt      = {lo_pre[SQ-2:0], 1'b0};
+    for (int s = 0; s < SQ; s++) begin
+      has_older_unk[s] = head_ge_q[s] ? hi_lt[s] : (unk_hi_any || lo_lt[s]);
+    end
+
     for (int k = 0; k < NST; k++) begin
       logic [SQW-1:0] stq_ix;
       stq_ix     = sta_chk_q[k].stq;
@@ -66,12 +82,6 @@ module lp_ms
       dis_stw[i].ssid = st_ssid[i];
     end
   end
-  ttg_first_set #(.N(SQ)) u_unk_hi (.req(unk_hi), .onehot(unk_hi_oh), .any(unk_hi_v));
-  ttg_first_set #(.N(SQ)) u_unk_lo (.req(unk_lo), .onehot(unk_lo_oh), .any(unk_lo_v));
-  assign unk_any = unk_hi_v || unk_lo_v;
-  assign unk_oh  = unk_hi_v ? unk_hi_oh : unk_lo_oh;
-  ttg_onehot_to_idx #(.N(SQ)) u_unkx (.onehot(unk_oh), .idx(unk_idx));
-  assign unk_rank = unk_idx - head_q;
 
   lp_mdp u_mdp (
     .clk(clk), .rst_n(rst_n), .dis_ld(dis_ld), .dis_st(dis_st),

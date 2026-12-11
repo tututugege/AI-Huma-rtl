@@ -72,6 +72,11 @@ module lp_l1b
       pl12_d[k].spec_w    = ok8[k] && l1_spec_w[k];
       pl12_d[k].spec_preg = l1[k].dest;
       pl12_d[k].pc8       = l1[k].pc8;
+      pl12_d[k].rob_idx   = l1[k].rob_idx;
+      pl12_d[k].rob_flag  = l1[k].rob_flag;
+      pl12_d[k].mdp       = l1[k].mdp;
+      pl12_d[k].rawq_v    = l1[k].rawq_v;
+      pl12_d[k].rawq_idx  = l1[k].rawq_idx;
     end
   end
 

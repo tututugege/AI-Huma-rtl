@@ -274,6 +274,7 @@ module lp_core
   logic [NLD-1:0]  ag_ss_v;
   logic [SSIDW-1:0] ag_ssid [NLD];
   logic [7:0]      ag_pc8 [NLD];
+  logic [MDPW-1:0] ag_mdp [NLD];
   logic [NST-1:0]  s1_v, s1_replay, tl_s_miss;
   logic [SQW-1:0]  s1_stq [NST];
   logic            srp_cons, srp_ok, pf_any;
@@ -283,6 +284,7 @@ module lp_core
       ag_ss_v[i]  = ag_meta[i].ss_v;
       ag_ssid[i]  = ag_meta[i].ssid;
       ag_pc8[i]   = ag_meta[i].pc[8:1];
+      ag_mdp[i]   = ag_meta[i].mdp;
     end
     for (int r = 0; r < NRP; r++) begin
       rp_pipe[r] = pipe_st[rp_ldq_q[r]];
@@ -292,7 +294,7 @@ module lp_core
 
   lp_l1 u_l1 (
     .ag(agl), .ag_acc(ag_acc), .ag_rq(ag_rq), .ag_epoch(ag_epoch),
-    .ag_ss_v(ag_ss_v), .ag_ssid(ag_ssid), .ag_pc8(ag_pc8),
+    .ag_ss_v(ag_ss_v), .ag_ssid(ag_ssid), .ag_pc8(ag_pc8), .ag_mdp(ag_mdp),
     .sa(ags), .sa_acc(sa_acc),
     .rp_v(rp_v_q), .rp_ldq(rp_ldq_q), .rp_pipe(rp_pipe), .rp_f(rp_f_q),
     .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(sq[srp_stq_q].vaddr),
@@ -309,7 +311,8 @@ module lp_core
   // memory speculation: 1-cycle registered post-DTLB 32-bit PA check + decoupled RawQueue[64] + LSU Store Sets
   logic [NLD-1:0]  l1_launch;
   logic            unk_any;
-  logic [SQW-1:0]  unk_rank, sc_rank [NST];
+  logic [SQ-1:0]   has_older_unk;
+  logic [SQW-1:0]  sc_rank [NST];
   logic [NST-1:0]  sc_v;
   logic [RAWQ-1:0] vio_new;
   logic [LQ-1:0]   fb_new_v, fb_new_hit;
@@ -346,7 +349,7 @@ module lp_core
     .vio_new(vio_new), .rawq_v_q(rawq_v_q), .rawq_q(rawq_q),
     .fb_new_v(fb_new_v), .fb_new_hit(fb_new_hit),
     .empty_w(empty_w), .ldq_q(ldq_q),
-    .unk_any(unk_any), .unk_rank(unk_rank),
+    .unk_any(unk_any), .has_older_unk(has_older_unk),
     .sc_v(sc_v), .sc_rank(sc_rank), .mdp_trn_keep(mdp_trn_keep),
     .dis_ldw(dis_ldw), .dis_stw(dis_stw)
   );
@@ -361,7 +364,7 @@ module lp_core
   lp_rawq u_rawq (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag), .rb_head_rob_idx(rb_head_rob_idx),
-    .head_tag({head_flag_q, head_q}), .count_q(count_q), .unk_any(unk_any), .unk_rank(unk_rank),
+    .head_tag({head_flag_q, head_q}), .unk_any(unk_any), .has_older_unk(has_older_unk),
     .sc_v(sc_v), .sc_rank(sc_rank), .sta_chk_q(sta_chk_q),
     .pl12(pl12_q), .pipe_st(pipe_st), .ldq_q(ldq_q),
     .cam_unk(cam_unk), .cam_lo_tag(cam_lo_tag),
@@ -562,6 +565,7 @@ module lp_core
 
   lp_drain u_drain (
     .clk(clk), .rst_n(rst_n), .sq(sq), .d_rdy(d_rdy), .d_elig(d_elig), .wbi_v(wbi_v), .head_q(head_q),
+    .head_ge_q(head_ge_q),
     .retry_busy(dcs_busy_in), .unc_busy(unc_valid_q), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id),
     .dcs_replay(dcs_replay), .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio),
     .req_valid(dcs_req_valid), .req_addr(dcs_req_addr), .req_data(dcs_req_data), .req_strb(dcs_req_strb),
