@@ -13,6 +13,7 @@ package isu_pkg;
   typedef logic [dis_pkg::UOP_TYPE_W-1:0] op_t;
 
   localparam op_set_t MASK_ALU = op_set_t'(OP_MASK_ALU);
+  localparam op_set_t MASK_BR  = op_set_t'(OP_MASK_BR);
   localparam op_set_t MASK_MUL = op_set_t'(OP_MASK_MUL);
   localparam op_set_t MASK_DIV = op_set_t'(OP_MASK_DIV);
   localparam op_set_t MASK_FMA = op_set_t'(OP_MASK_FMA);
@@ -22,13 +23,12 @@ package isu_pkg;
   // op classes with a multi-cycle FP latency (delayed wake-up, FP register write reservation)
   localparam op_set_t MASK_FPD = MASK_FMA | MASK_FMISC | MASK_FDIV | MASK_I2F;
   // ---- issue queues and issue ports (config.h GLOBAL_IQ_CONFIG / GLOBAL_ISSUE_PORT_CONFIG) ----------
-  localparam int IQ_NUM  = 6;                               // IQ_INT0, IQ_MEM, IQ_STD, IQ_BR, IQ_FP (F/D), IQ_INT1
-  localparam int IQ_INT0 = 0;                               // first integer queue (ports 0, 1, 4)
+  localparam int IQ_NUM  = 5;                               // IQ_INT0, IQ_MEM, IQ_STD, IQ_FP, IQ_INT1 (BR merged)
+  localparam int IQ_INT0 = 0;                               // first integer + branch queue (ports 0, 1, 4)
   localparam int IQ_MEM  = 1;                               // one queue for the loads and the store addresses
   localparam int IQ_STD  = 2;                               // store-data queue
-  localparam int IQ_BR   = 3;                               // branch/jump queue
-  localparam int IQ_FP   = 4;
-  localparam int IQ_INT1 = 5;                               // second integer queue (ports 2, 3, 5)
+  localparam int IQ_FP   = 3;
+  localparam int IQ_INT1 = 4;                               // second integer + branch queue (ports 2, 3, 5)
   localparam int IQ_DISPATCH_WIDTH = DECODE_WIDTH;          // enqueue lanes per IQ
 
   localparam int WAKE_NUM = MAX_WAKEUP_PORTS;               // iss_awake channels
@@ -40,8 +40,7 @@ package isu_pkg;
       IQ_MEM:  return IQ_MEM_SIZE;
       IQ_STD:  return IQ_STD_SIZE;
       IQ_FP:   return FP_IQ_SIZE;
-      IQ_INT1: return IQ_INT_SIZE;
-      default: return IQ_BR_SIZE;
+      default: return IQ_INT_SIZE;
     endcase
   endfunction
 
@@ -52,8 +51,7 @@ package isu_pkg;
       IQ_MEM:  return IQ_MEM_ENQ_WIDTH;
       IQ_STD:  return IQ_STD_ENQ_WIDTH;
       IQ_FP:   return FP_IQ_ENQ_WIDTH;
-      IQ_INT1: return IQ_INT_ENQ_WIDTH;
-      default: return IQ_BR_ENQ_WIDTH;
+      default: return IQ_INT_ENQ_WIDTH;
     endcase
   endfunction
 
@@ -63,18 +61,17 @@ package isu_pkg;
       IQ_MEM:  return IQ_AGU_PORT_BASE;
       IQ_STD:  return IQ_STD_PORT_BASE;
       IQ_FP:   return IQ_FP_PORT_BASE;
-      default: return IQ_BR_PORT_BASE;
+      default: return IQ_ALU_PORT_BASE;
     endcase
   endfunction
 
   function automatic int iq_port_num(int q);
     case (q)
       IQ_INT0: return 3;                                        // queue 0 has the ports 0, 1, 4 ...
-      IQ_INT1: return 3;                                        // ... and queue 5 (IQ_INT1) the ports 2, 3, 5
+      IQ_INT1: return 3;                                        // ... and queue 4 (IQ_INT1) the ports 2, 3, 5
       IQ_MEM:  return LSU_AGU_COUNT;                            // the memory queue serves the 5 physical AGU ports
       IQ_STD:  return LSU_SDU_COUNT;
-      IQ_FP:   return ISSUE_WIDTH - IQ_FP_PORT_BASE;   // the FP ports come last
-      default: return BRU_NUM;
+      default: return ISSUE_WIDTH - IQ_FP_PORT_BASE;            // the FP ports come last
     endcase
   endfunction
 

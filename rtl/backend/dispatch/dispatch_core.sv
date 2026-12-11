@@ -123,6 +123,13 @@ module dispatch_core
     .busy1(busy1), .busy2(busy2), .busy3(busy3));
 
   // ---- comb_dispatch: uop split and IQ port allocation ----
+  logic                    br_tog_q, br_tog_d;          // 1-FF alternating cluster toggle (BR vs steerable INT)
+  logic [NUM_SLOTS-1:0]    lane_is_br;
+  logic [NUM_SLOTS-1:0]    lane_is_int_steer;
+  logic [NUM_SLOTS-1:0]    br_par;
+  logic [NUM_SLOTS-1:0]    int_par;
+  logic [K_NUM-1:0]        lane_has_all [NUM_SLOTS];
+  dis_iss_uop_t            lane_uop_all [NUM_SLOTS][K_NUM];
   logic [IQ_NUM-1:0]       has_iq [NUM_SLOTS];          // the lane has a uop for queue q
   dis_iss_uop_t            uop_iq [NUM_SLOTS][IQ_NUM];  // its (first) uop for queue q
   dis_iss_uop_t            uop_mem2 [NUM_SLOTS];        // its second memory-queue uop (the STA of an AMO's LD + STA)
@@ -133,8 +140,6 @@ module dispatch_core
   logic [NUM_SLOTS-1:0] fit;
 
   for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_decompose
-    dis_iss_uop_t lane_uop [K_NUM];
-    logic [K_NUM-1:0] lane_has;
     dis_iss_uop_t base_uop;
     // Ref: Dispatch::make_dis_iss_uop
     always_comb begin
@@ -155,33 +160,54 @@ module dispatch_core
     end
     dispatch_decompose u_decompose (
       .base(base_uop), .itype(alloc_inst[i].itype), .cls(cls[i]), .fp_cls(alloc_inst[i].fp_cls),
-      .me_elim(alloc_inst[i].me_elim), .is_rvc(alloc_inst[i].is_rvc),
-      .has_k(lane_has), .uop_k(lane_uop), .expect_mask(expect_mask[i]));
-    // The uops of the lane go to the queues: an integer uop goes to the queue of its position: CSR to IQ_INT,
-    // I2F to IQ_INT1, the others by the parity of the ROB index (Ref: route_iq in back-end/include/util.h); the load
-    // and the
-    // store address both go to the memory queue (an AMO sends two uops there); STD, BR and FP to their own queues.
-    logic to_int1;
+      .me_elim(alloc_inst[i].me_elim),
+      .has_k(lane_has_all[i]), .uop_k(lane_uop_all[i]), .expect_mask(expect_mask[i]));
     always_comb begin
-      if (lane_uop[K_INT].op == UOP_CSR || lane_uop[K_INT].op == UOP_DIV) to_int1 = 1'b0;
-      else if (lane_uop[K_INT].op == UOP_I2F) to_int1 = 1'b1;
-      else                                    to_int1 = res[i].rob_idx[0];
-      has_iq[i] = '0;
-      has_iq[i][IQ_INT]  = lane_has[K_INT] && !to_int1;
-      has_iq[i][IQ_INT1] = lane_has[K_INT] && to_int1;
-      has_iq[i][IQ_MEM]  = lane_has[K_LD] || lane_has[K_STA];
-      has_iq[i][IQ_STD]  = lane_has[K_STD];
-      has_iq[i][IQ_BR]   = lane_has[K_BR];
-      has_iq[i][IQ_FP]   = lane_has[K_FP];
-      uop_iq[i][IQ_INT]  = lane_uop[K_INT];
-      uop_iq[i][IQ_INT1] = lane_uop[K_INT];
-      uop_iq[i][IQ_MEM]  = lane_has[K_LD] ? lane_uop[K_LD] : lane_uop[K_STA];   // a load, else a store address
-      uop_iq[i][IQ_STD]  = lane_uop[K_STD];
-      uop_iq[i][IQ_BR]   = lane_uop[K_BR];
-      uop_iq[i][IQ_FP]   = lane_uop[K_FP];
-      uop_mem2[i]        = lane_uop[K_STA];
-      cnt_mem[i]         = 2'(lane_has[K_LD]) + 2'(lane_has[K_STA]);
+      lane_is_br[i]        = inst_valid[i] && lane_has_all[i][K_BR];
+      lane_is_int_steer[i] = inst_valid[i] && lane_has_all[i][K_INT] &&
+                             (lane_uop_all[i][K_INT].op != UOP_CSR) &&
+                             (lane_uop_all[i][K_INT].op != UOP_DIV) &&
+                             (lane_uop_all[i][K_INT].op != UOP_I2F);
     end
+  end
+
+  // Parallel XOR prefix parities for balanced alternating steering of K_BR and steerable K_INT across IQ_INT / IQ_INT1.
+  assign br_par[0]  = 1'b0;
+  assign int_par[0] = 1'b0;
+  for (genvar i = 1; i < NUM_SLOTS; i++) begin : g_par
+    assign br_par[i]  = ^(lane_is_br[i-1:0]);
+    assign int_par[i] = ^(lane_is_int_steer[i-1:0]);
+  end
+  always_comb begin
+    for (int i = 0; i < NUM_SLOTS; i++) begin
+      logic br_to_int1, int_to_int1;
+      br_to_int1 = br_tog_q ^ br_par[i];
+      if (lane_uop_all[i][K_INT].op == UOP_CSR || lane_uop_all[i][K_INT].op == UOP_DIV)
+        int_to_int1 = 1'b0;
+      else if (lane_uop_all[i][K_INT].op == UOP_I2F)
+        int_to_int1 = 1'b1;
+      else
+        int_to_int1 = (~br_tog_q) ^ int_par[i];
+      has_iq[i] = '0;
+      has_iq[i][IQ_INT]  = (lane_has_all[i][K_INT] && !int_to_int1) || (lane_has_all[i][K_BR] && !br_to_int1);
+      has_iq[i][IQ_INT1] = (lane_has_all[i][K_INT] &&  int_to_int1) || (lane_has_all[i][K_BR] &&  br_to_int1);
+      has_iq[i][IQ_MEM]  = lane_has_all[i][K_LD] || lane_has_all[i][K_STA];
+      has_iq[i][IQ_STD]  = lane_has_all[i][K_STD];
+      has_iq[i][IQ_FP]   = lane_has_all[i][K_FP];
+      uop_iq[i][IQ_INT]  = lane_has_all[i][K_BR] ? lane_uop_all[i][K_BR] : lane_uop_all[i][K_INT];
+      uop_iq[i][IQ_INT1] = lane_has_all[i][K_BR] ? lane_uop_all[i][K_BR] : lane_uop_all[i][K_INT];
+      uop_iq[i][IQ_MEM]  = lane_has_all[i][K_LD] ? lane_uop_all[i][K_LD] : lane_uop_all[i][K_STA];
+      uop_iq[i][IQ_STD]  = lane_uop_all[i][K_STD];
+      uop_iq[i][IQ_FP]   = lane_uop_all[i][K_FP];
+      uop_mem2[i]        = lane_uop_all[i][K_STA];
+      cnt_mem[i]         = 2'(lane_has_all[i][K_LD]) + 2'(lane_has_all[i][K_STA]);
+    end
+  end
+
+  assign br_tog_d = br_tog_q ^ ((^(dis_fire & lane_is_br)) | (^(dis_fire & lane_is_int_steer)));
+  always_ff @(posedge clk) begin
+    if (!rst_n) br_tog_q <= 1'b0;
+    else        br_tog_q <= br_tog_d;
   end
 
   // uops a lane sends to each queue: the memory queue takes the load and the store address (an AMO sends two)

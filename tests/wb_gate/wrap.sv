@@ -26,6 +26,7 @@ module wb_gate_tw
   isu_wb_gate u_gate (
     .clk(clk), .rst_n(rst_n), .flush_all(flush_all), .cancel_valid('0),
     .cls_1h(cls_1h), .reserve(reserve), .reserve_spec_mask(zero_spec),
+    .reserve_rf_park('0), .rf_cancel('0),
     .cls_free(cls_free)
   );
   // the pick's completion cycle is free (computed in isu_iq from cls_free since 2026-11-28)

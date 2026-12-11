@@ -27,11 +27,10 @@ module exu_ctrl_wb_rob
     localparam bit IS_LD  = (c >= ROB_WB_LD_BASE)  && (c < ROB_WB_LD_BASE  + LSU_LOAD_WB_WIDTH);
     localparam bit IS_STA = (c >= ROB_WB_STA_BASE) && (c < ROB_WB_STA_BASE + LSU_STA_COUNT);
     localparam bit IS_STD = (c >= ROB_WB_STD_BASE) && (c < ROB_WB_STD_BASE + LSU_SDU_COUNT);
-    localparam bit IS_BR  = (c >= ROB_WB_BR_BASE)  && (c < ROB_WB_BR_BASE  + BRU_NUM);
     localparam int P = IS_ALU ? (IQ_ALU_PORT_BASE + (c - ROB_WB_ALU_BASE))
                      : IS_STD ? (IQ_STD_PORT_BASE + (c - ROB_WB_STD_BASE))
-                     : IS_BR  ? (IQ_BR_PORT_BASE  + (c - ROB_WB_BR_BASE))
                               : (IQ_FP_PORT_BASE  + (c - ROB_WB_FP_BASE));
+    localparam bit IS_BR_PORT = IS_ALU && (P >= IQ_BR_PORT_BASE) && (P < IQ_BR_PORT_BASE + BRU_NUM);
     if (IS_LD || IS_STA) begin : g_lsu
       localparam int I = IS_LD ? (c - ROB_WB_LD_BASE) : (c - ROB_WB_STA_BASE);
       logic                     in_v, in_dropped, out_dropped;
@@ -88,7 +87,7 @@ module exu_ctrl_wb_rob
         rob_idx:          win[P].rob_idx,
         op:               win[P].op,
         result:           '0,
-        br_taken:         IS_BR && win[P].br_taken,
+        br_taken:         IS_BR_PORT && win[P].br_taken,
         page_fault_load:  1'b0,
         page_fault_store: 1'b0,
         fflags:           win[P].fflags,

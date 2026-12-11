@@ -9,6 +9,10 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 # exu_ctrl 设计文档
 
+> **2026-12-10 `rtl/prf-p2a`（BRU 并入 Port 4/5、`ISSUE_WIDTH: 18 → 16`、`ROB_WB_WIDTH: 20 → 18`）**：
+> - `BRU0`/`BRU1` 并入 Port 4/5（与 `ALU4`/`ALU5` 共享发射口、`exe2prf[4..5]` 写回/旁路通道及 `exu2rob[4..5]` 完成通道）；新增 `fu_bru_result[BRU_NUM]` 输入，供单 uop `JAL`/`JALR` 直接写回链路值 `pc + ilen`；
+> - `exu_ctrl_wb_rob` 删除独立 `ROB_WB_BR_BASE` 分支，改为在 Port 4/5 对应 `exu2rob[4..5]` 透传 `br_taken`；`exu_ctrl_br_arb` 仍由 `xc_kind_fu(XC_K_BR, i)` 精确索引 BRU 完成记录，不受 Port 4/5 普通 ALU 干扰。
+
 > **2026-12-10 `rtl/lsu-split`（LSU 违例通道对接 + 移除 `rob_defer` / `flush_pipe`）**：
 > - `exu_ctrl_pkg.sv` 新增 `xc_vio_req_t`，删除 `xc_rob_wb_t` / `xc_lsu_wb_t` 中的 `rob_defer` 与 `flush_pipe`；
 > - `exu_ctrl_wb_rob` 将 `lsu2exe_vio_req[LSU_STA_COUNT]`（已在 `lp_rawq` 内部 `64→8 | FF s3_q | 8→1` 跨拍寄存）施加 Cycle `T+1` `flush/mispred` 组合杀死过滤后转交 `exu2rob_vio`（SMIC 12nm Tier 1 vs `w12`：WNS `−0.11 → −0.09 ns`，TNS `−137 → −110`，面积 `8.70k → 8.72k µm²`）。

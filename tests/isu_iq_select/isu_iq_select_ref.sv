@@ -19,15 +19,12 @@ module isu_iq_select_ref
   input  logic [SIZE-1:0] older [SIZE],         // age matrix: older[i][j] = slot j is older than slot i
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [SIZE-1:0] port_ok [NP],         // slots port p may take this cycle (cap_match & completion cycle free)
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [SIZE-1:0] br_mask,
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [SIZE-1:0] sel_onehot [NP],      // slot chosen by each port (all zero when none)
   output logic [NP-1:0]   sel_valid             // port found a slot
 );
-
-  function automatic bit first_of_cap(input int qid, input int p);
-    bit f = 1'b1;
-    for (int q = 0; q < p; q++) if ((port_cap(iq_port(qid, q)) & port_cap(iq_port(qid, p))) != '0) f = 1'b0;
-    return f;
-  endfunction
 
   if (QID == IQ_MEM && AGE_EN && NP == LSU_AGU_COUNT) begin : g_mem_par
     localparam int NLD  = LSU_LDU_COUNT;
@@ -118,14 +115,18 @@ module isu_iq_select_ref
           if ((port_cap(iq_port(QID, q)) & CAP) != '0) taken[p] = taken[p] | sel_onehot[q];
       end
       assign candidate = ready & port_ok[p] & ~taken[p];
-      // first port of its capability: no earlier port could take any slot this port can
-      localparam bit FIRST = first_of_cap(QID, p);
-      if (AGE_EN && FIRST) begin : g_age
-        // the oldest candidate: a candidate with no older candidate
+      localparam bit HAS_BR = ((CAP & MASK_BR) != '0);
+      if (AGE_EN && HAS_BR) begin : g_br_age
+        logic [SIZE-1:0] br_cand, br_oh, alu_oh;
+        logic            br_v, alu_v;
+        assign br_cand = candidate & br_mask;
         for (genvar i = 0; i < SIZE; i++) begin : g_old
-          assign sel_onehot[p][i] = candidate[i] && !(|(older[i] & candidate));
+          assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
         end
-        assign sel_valid[p] = |candidate;
+        assign br_v = |br_cand;
+        ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(alu_oh), .any(alu_v));
+        assign sel_onehot[p] = br_v ? br_oh : alu_oh;
+        assign sel_valid[p]  = br_v || alu_v;
       end else begin : g_slot_prio
         ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(sel_onehot[p]), .any(sel_valid[p]));
       end

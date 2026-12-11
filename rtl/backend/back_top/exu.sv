@@ -68,6 +68,7 @@ module exu
   logic [XLEN_BITS-1:0] fu_agu_result [LSU_AGU_COUNT];
   logic [XLEN_BITS-1:0] fu_sdu_result [LSU_SDU_COUNT];
   logic [XLEN_BITS-1:0] fu_bru_diag_val [BRU_NUM];
+  logic [XLEN_BITS-1:0] fu_bru_result [BRU_NUM];
   logic fu_bru_mispred [BRU_NUM];
   logic fu_bru_br_taken [BRU_NUM];
   logic div_wb_in2 [DIV_NUM];
@@ -189,6 +190,7 @@ module exu
     .fu_agu_result(fu_agu_result),
     .fu_sdu_result(fu_sdu_result),
     .fu_bru_diag_val(fu_bru_diag_val),
+    .fu_bru_result(fu_bru_result),
     .fu_bru_mispred(fu_bru_mispred),
     .fu_bru_br_taken(fu_bru_br_taken),
     .fu_mc_complete(fu_mc_complete),
@@ -269,7 +271,8 @@ module exu
       .src1_rdata(exu2fu_bru_src1_rdata[i]), .src2_rdata(exu2fu_bru_src2_rdata[i]),
       .pc(exu2fu_bru_pc[i]), .imm(exu2fu_bru_imm[i]), .ftq_pred_taken(exu2fu_bru_ftq_pred_taken[i]),
       .ftq_is_rvc(exu2fu_bru_ftq_is_rvc[i]), .ftq_next_pc(exu2fu_bru_ftq_next_pc[i]),
-      .br_taken(fu_bru_br_taken[i]), .mispred(fu_bru_mispred[i]), .diag_val(fu_bru_diag_val[i])
+      .br_taken(fu_bru_br_taken[i]), .mispred(fu_bru_mispred[i]),
+      .diag_val(fu_bru_diag_val[i]), .result(fu_bru_result[i])
     );
   end
 

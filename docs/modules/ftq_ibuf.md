@@ -35,7 +35,7 @@ depth: TSMC 28nm DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 | FTQ 项数 | 64（2 的幂，有展开期检查） | `FTQ_SIZE`，`FTQ_IDX_WIDTH = 6` |
 | FTQ 项内槽下标 | 4 位 | `FTQ_OFFSET_WIDTH` |
 | FTQ 满 | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1` 或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（15 是字面量） |
-| PRF / ROB pc 读口 | 4 / 1 | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
+| PRF / ROB pc 读口 | 2 / 1（`rtl/prf-p2a`：BRU 与 PC-ALU 共享 Port 4/5 的 2 个读口） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
 | 退休读口 | 8 | `COMMIT_WIDTH` |
 | 块号 / `pcpn` | 10 / 3 位 | `ftq_ibuf_pkg::BLK_ID_W`、`PCPN_W` |
 | 训练元数据 | 每项 74 位：块号 10 + 16 槽 ×（`alt_pred` 1 + `pcpn` 3） | `ftq_meta_entry_t` |

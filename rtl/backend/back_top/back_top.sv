@@ -224,6 +224,10 @@ module back_top
   isu_uop_t                      iss2prf_uop       [ISSUE_WIDTH];
   logic [ALU_NUM-1:0]            iss2prf_src1_byp  [ISSUE_WIDTH];
   logic [ALU_NUM-1:0]            iss2prf_src2_byp  [ISSUE_WIDTH];
+  logic [ISSUE_WIDTH-1:0]        iss2prf_src1_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        iss2prf_src2_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        iss2prf_src1_wbbyp;
+  logic [ISSUE_WIDTH-1:0]        iss2prf_src2_wbbyp;
   logic [LSU_LDU_COUNT-1:0]      iss2prf_spec_mask [ISSUE_WIDTH];
   logic [PRF_IDX_WIDTH-1:0]      iss_awake_wake_preg [MAX_WAKEUP_PORTS];
   logic [MAX_WAKEUP_PORTS-1:0]   iss_awake_wake_valid;
@@ -236,10 +240,15 @@ module back_top
   isu_uop_t                      rr_uop       [ISSUE_WIDTH];
   logic [ALU_NUM-1:0]            rr_src1_byp  [ISSUE_WIDTH];
   logic [ALU_NUM-1:0]            rr_src2_byp  [ISSUE_WIDTH];
+  logic [ISSUE_WIDTH-1:0]        rr_src1_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        rr_src2_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        rr_src1_wbbyp;
+  logic [ISSUE_WIDTH-1:0]        rr_src2_wbbyp;
 
   // ---- prf -> exu / ftq / isu ----
   logic [5:0]                    ftq_prf_pc_req_ftq_idx    [FTQ_PRF_PC_PORT_NUM];
   logic [FTQ_OFFSET_WIDTH-1:0]   ftq_prf_pc_req_ftq_offset [FTQ_PRF_PC_PORT_NUM];
+  logic [ISSUE_WIDTH-1:0]        prf2iss_rf_cancel;
   logic [ISSUE_WIDTH-1:0]        prf2exe_valid;
   xc_inst_t                      prf2exe_uop [ISSUE_WIDTH];
   logic [CSR_IDX_WIDTH-1:0]      prf2exe_csr_idx;
@@ -477,12 +486,15 @@ module back_top
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
     .prf_awake_wake_preg(prf_awake_wake_preg), .prf_awake_wake_valid(prf_awake_wake_valid),
+    .prf2iss_rf_cancel(prf2iss_rf_cancel),
     .rob_bcast_flush(rob_flush_q),
     .rob_bcast_head_incomplete_valid(rob_bcast_head_incomplete_valid),
     .rob_bcast_head_incomplete_rob_idx(rob_bcast_head_incomplete_rob_idx),
     .iss2dis_ready_num(iss2dis_ready_num),
     .iss2prf_valid(iss2prf_valid), .iss2prf_uop(iss2prf_uop),
     .iss2prf_src1_byp(iss2prf_src1_byp), .iss2prf_src2_byp(iss2prf_src2_byp),
+    .iss2prf_src1_lsubyp(iss2prf_src1_lsubyp), .iss2prf_src2_lsubyp(iss2prf_src2_lsubyp),
+    .iss2prf_src1_wbbyp(iss2prf_src1_wbbyp), .iss2prf_src2_wbbyp(iss2prf_src2_wbbyp),
     .iss2prf_spec_mask(iss2prf_spec_mask),
     .iss_awake_wake_valid(iss_awake_wake_valid), .iss_awake_wake_preg(iss_awake_wake_preg),
     .iss_awake_cancel_valid(iss_awake_cancel_valid), .iss_awake_cancel_preg(iss_awake_cancel_preg)
@@ -496,9 +508,13 @@ module back_top
     .cancel_valid(lsu2iss_cancel_valid),
     .iss_valid(iss2prf_valid), .iss_uop(iss2prf_uop),
     .iss_src1_byp(iss2prf_src1_byp), .iss_src2_byp(iss2prf_src2_byp),
+    .iss_src1_lsubyp(iss2prf_src1_lsubyp), .iss_src2_lsubyp(iss2prf_src2_lsubyp),
+    .iss_src1_wbbyp(iss2prf_src1_wbbyp), .iss_src2_wbbyp(iss2prf_src2_wbbyp),
     .iss_spec_mask(iss2prf_spec_mask),
     .rr_raw_valid(rr_raw_valid), .rr_valid(rr_valid), .rr_uop(rr_uop),
-    .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp)
+    .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp),
+    .rr_src1_lsubyp(rr_src1_lsubyp), .rr_src2_lsubyp(rr_src2_lsubyp),
+    .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp)
   );
 
   // ================= prf
@@ -510,8 +526,11 @@ module back_top
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
+    .iss2prf_raw_valid(rr_raw_valid),
     .iss2prf_valid(rr_valid), .iss2prf_uop(rr_uop),
     .iss2prf_src1_byp(rr_src1_byp), .iss2prf_src2_byp(rr_src2_byp),
+    .iss2prf_src1_lsubyp(rr_src1_lsubyp), .iss2prf_src2_lsubyp(rr_src2_lsubyp),
+    .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .ftq_prf_pc_resp_next_pc(ftq_prf_pc_resp_next_pc),
     .ftq_prf_pc_resp_pc(ftq_prf_pc_resp_pc),
     .ftq_prf_pc_resp_pred_taken(ftq_prf_pc_resp_pred_taken),
@@ -520,6 +539,7 @@ module back_top
     .ftq_prf_pc_req_ftq_idx(ftq_prf_pc_req_ftq_idx),
     .ftq_prf_pc_req_ftq_offset(ftq_prf_pc_req_ftq_offset),
     .prf_awake_wake_valid(prf_awake_wake_valid), .prf_awake_wake_preg(prf_awake_wake_preg),
+    .prf2iss_rf_cancel(prf2iss_rf_cancel),
     .prf2exe_valid(prf2exe_valid), .prf2exe_uop(prf2exe_uop), .prf2exe_csr_idx(prf2exe_csr_idx)
   );
 

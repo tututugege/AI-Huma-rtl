@@ -9,6 +9,21 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 # isu 设计文档
 
+> **2026-12-11 `rtl/prf-p2b-opt`（纯 FF `wb_byp` 1-bit 零位图跟踪，0 周期变化）**：
+> - `isu.sv` 不建 256-bit 位图：直接向 `isu_iq` 提供 `lsu_l2_wb_valid[3:0]`（复用 `lsu_l2_wake_preg[3:0]`）、2 路慢写回 `(wb_slow_valid/preg[1:0])`（`div` + 压缩后的单路 `FP_LAST` 整数写回），以及入队专用 `fast_prev_eff` / `mul_prev`；
+> - `isu_iq_store` 每槽仅在 `HAS_RF_PARK=1` 队列新增 1-bit `wbbyp1_q / wbbyp2_q`（完全在次态 `seq` 路径、不碰 `select → grant` 关键路径），直接复用槽内既有 `byp*_q`（`fast_prev + mul_prev`）、`spec*_t1_q`（`lsu_l1_prev`）与 `lsu_l2_wake_preg[3:0]` 比较器，仅新增 2 个 8-bit 慢写回比较器（无 `256:1` bitmap mux 面积开销），随 `u_read_byp` 导出 `iss2prf_src{1,2}_wbbyp` 给 `iss_rr_reg` → `prf`。
+
+> **2026-12-10 `rtl/prf-p2b`（RR 级 `4-Bank × 3R/bank` PRF 冲突 1 拍停泊与取消回滚）**：
+> - `isu_iq_store` 为所有非 FP 队列新增每槽 `slot_lsubyp1/2`（`|spec{1,2}_t1_q`）、`slot_rf_park`（任意有效整数源未被 `byp*_q` 或 `spec*_t1_q` 旁路覆盖时置 1）及 `NP` 位独热 `rf_rr_q`（与既有 `spec_rr_q` 共用 RR 停泊与 `rr_active`/`rr_cancelled`/`rr_retired` 机制：纯 `rf_cn` 仅取消退休并保留槽就绪重放，不恢复 `wait*_q`）；
+> - `isu_iq` 并行随 `u_read_byp` 读出 `grant_src{1,2}_lsubyp` 与 `grant_rf_park`，将 `grant_free[p]` 门控为 `grant_valid[p] && !(|grant_spec_mask[p]) && !grant_rf_park[p]`（与 Wall #5 `used_q` 计数无缝兼容）；
+> - `isu` 新增输入 `prf2iss_rf_cancel[ISSUE_WIDTH]` 与输出 `iss2prf_src{1,2}_lsubyp[ISSUE_WIDTH]`：`isu_wake_mul`（`CN_W = LSU_LDU_COUNT + 2`）、`isu_wake_iter`（`CN_W = LSU_LDU_COUNT + 1`）、`isu_wake_src`（`fast_rf_park_q[ALU_NUM]` 复用 `fast_cancel_raw/valid/preg` 孙代取消）、`isu_wb_gate`、`isu_fp_gate` 及 `div_busy_eff` 均接入 `prf2iss_rf_cancel` 完成同拍取消与预留释放。
+
+> **2026-12-10 `rtl/prf-p2a`（删 64 项 `IQ_BR`、BRU + PC-ALU 并入 Port 4/5、32 项年龄矩阵 BR 最老优先）**：
+> - 删除 `IQ_BR`（`IQ_NUM: 6 → 5`，`ISSUE_WIDTH: 18 → 16`），`IQ_INT0`（Port 0/1/4）与 `IQ_INT1`（Port 2/3/5）维持 32 项容量并吸收 `OP_MASK_BR`（载荷位宽 0 增加，因 INT 队列原有 `HAS_FTQ=1`、`HAS_DEST=1`、`IMM_W=32`）；
+> - `PORT_NO_PC` 改为仅允许带 `OP_MASK_BR` 的 Port 4/5 接收 `src1_is_pc` ALU uop（与 BRU 共享 2 个 FTQ PC 读口）；`slot_fw_ok_q` 自动支持 Port 4/5 单 uop `UOP_JUMP` 的 1 周期快速唤醒；
+> - `IQ_INT0` / `IQ_INT1` 启用 32 项 `isu_age_matrix`（`AGE_EN = (q == IQ_MEM) || (q == IQ_INT0) || (q == IQ_INT1)`）；`isu_iq_select` 在 Port 4/5（`p=2`）上与 Port 0/1（或 2/3）并行执行最老就绪 `OP_MASK_BR` 选择，无就绪分支时回退最低槽 ALU；
+> - `IQ_STD` 当 `STD0` 选中 `src1_en=1` 的 RMW AMO 时同拍屏蔽 `STD1` 发射（与 PRF `STD0 AMO src1` 复用 `STD1` 单整数读口互斥对齐，`19R`）。
+
 > **2026-12-10 `rtl/lsu-split`（`IQ_MEM` `ReplayQueue[24]` 信用准入流控）**：
 > - 新增输入 `lsu2iss_rq_active[LSU_RQ_IDX_WIDTH:0]`、`exe2iss_inflight_loads[3:0]`、`rob_bcast_head_incomplete_valid`、`rob_bcast_head_incomplete_rob_idx[ROB_IDX_WIDTH-1:0]`；
 > - `IQ_MEM` 按 `demand = rq_active + inflight_loads` 限流普通 load 发射数 `ld_budget = (demand >= LSU_RQ_SIZE - 1) ? 0 : min(NLD, LSU_RQ_SIZE - 1 - demand)`；预留 1 项紧急名额给 `head_incomplete_rob_idx`（`ld_head_bypass = (demand < LSU_RQ_SIZE) && head_incomplete_valid`）防止 `RC_HOLD` 死锁；STA 永不受限流。SMIC 12nm Tier 1 vs `w12`：面积 `187.94k → 188.39k µm²`（`+0.24%`），WNS `−0.60 → −0.61 ns`。
@@ -37,17 +52,16 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 ## 2. 配置（`ttg_cfg_pkg` / `isu_pkg`，现行默认）
 
-执行单元共 **18 个**，`ISSUE_WIDTH = 18`，所有发射口号与物理执行单元一一对应：
+执行单元共 **16 个**，`ISSUE_WIDTH = 16`，所有发射口号与物理执行单元一一对应：
 
 | 执行单元 | 个数 | 口号 | 能做什么 | 所属队列 |
 | --- | --- | --- | --- | --- |
-| ALU 类 | 6 | 0、1、4 / 2、3、5 | 都能做 ALU；0：+MUL +CSR；1：+DIV；2：+MUL +I2F；3：+I2F | 0、1、4 属 INT0，2、3、5 属 INT1 |
+| ALU + BRU 类 | 6 | 0、1、4 / 2、3、5 | 都能做 ALU；0：+MUL +CSR；1：+DIV；2：+MUL +I2F；3：+I2F；4、5：+BRU +PC-ALU（共享 FTQ PC 读口，分支最老优先） | 0、1、4 属 INT0，2、3、5 属 INT1 |
 | load 专用 AGU | 2 | 6、7 | LOAD | 内存队列 |
 | load 与 STA 共用 AGU | 2 | 8、9 | LOAD 或 STA，同一拍各做一条，**load 优先** | 内存队列 |
 | STA 专用 AGU | 1 | 10 | STA | 内存队列 |
 | STD | 2 | 11、12 | STD（11 支持全部 STD + AMO；12 `PORT_NO_AMO` 屏蔽 `is_atomic`） | STD |
-| BR | 2 | 13、14 | BR | BR |
-| FP | 3 | 15、16：FMA+FMISC（`PORT_NO_F2I` 屏蔽 FP→INT）；17：FDIV+FMISC（唯一支持 FP→INT `dest_en && !dest_fp`） | FP | FP |
+| FP | 3 | 13、14：FMA+FMISC（`PORT_NO_F2I` 屏蔽 FP→INT）；15：FDIV+FMISC（唯一支持 FP→INT `dest_en && !dest_fp`） | FP | FP |
 
 内存队列直接管理 `NP = LSU_AGU_COUNT = 5` 个物理 AGU 口（`IQ_AGU_PORT_BASE = 6`）：口 6、7 只服务 load，口 8、9 共享（优先填 load，空余再服务 STA），口 10 只服务 STA，同拍最多发 5 条。
 

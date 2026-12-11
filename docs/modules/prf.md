@@ -9,6 +9,19 @@ depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `
 
 # prf 设计文档
 
+> **2026-12-11 `rtl/prf-p2b-opt`（0 IPC 损失时序收敛：纯 FF `wb_byp` + 全局去重 + 2D 行预译码）**：
+> - 新增纯 FF 输入 `iss2prf_src{1,2}_wbbyp[ISSUE_WIDTH]`（来自 `isu` + `iss_rr_reg`），将 `rf_req_valid` 与 11 路 `int_wb_hits` 比较器彻底解耦（斩断 `0.24 ns` 首段瓶颈），并加 SVA 断言验证有效 RR 请求上 `int_rd_wbbyp == (|int_wb_hits)` 100% 恒等（0 周期变化）；
+> - `prf_bank_arb` 将跨口行号去重由 4 份 bank 内重复改为 1 份全局 `req_preg[j] == req_preg[r]` 比较（去重面积与扇出降 4×），并在 `t=0` 并行将 6-bit 行号预译为 `{hi_oh[7:0], lo_oh[7:0]}`（16-bit 2D 独热字线）直接驱动 `prf_regfile` 的 `8:1 → 8:1` 两级平衡读多路器，消除二进制地址重编码与 6→64 译码链路。
+
+> **2026-12-10 `rtl/prf-p2b`（RR 级 `4-Bank × 3R/bank` 整数寄存器堆、旁路跳过读口、并行去重仲裁与冲突取消重放）**：
+> - 新增 `PRF_BANK_NUM = 4`、`PRF_BANK_RD_PORTS = 3`（由 `make cfg` 从 `trace-model/include/config.h` 同步）：`prf_regfile` 将 `256 × 64` 整数寄存器堆按 `preg[1:0]` 分为 4 个独立 64 项 bank，每个 bank 仅设 **3 个** `64:1` 读口（共 `4 × 3 = 12` 个 `64:1` 读口，取代原 `19 × 256:1` 全局读口）；
+> - 新增纯组合仲裁器 `prf_bank_arb.sv`（配独立等价测试 `tests/prf_bank_arb/`）：以纯 FF 信号资格化 19 个整数读请求（`iss2prf_raw_valid && int_rd_en && preg != 0 && preg < PRF_NUM && !(|int_rd_byp) && !int_rd_lsubyp && !(|wb_hits)`，旁路命中的操作数跳过 RF 读口且不引入任何来自 LSU/EXU/ISU 的组合环）；按固定静态优先级（Port 4/5 优先，其次 Port 0..3、AGU 6..10、STD0 `src2`、STD1 `src2` / STD0 AMO `src1`）在 4 个 bank 内 100% 并行去重（6-bit 行号比较）并以 `ttg_pick_k #(.N(19), .K(3))` 选出前 3 个唯一行，同银行同行请求共享同一 bank 读口；
+> - `prf` 复用每读口 11 路 `wb_hits` 比较结果送入 `prf_bypass`（避免重复比较器），并用 `rd_sel` 将 `4 × 3 = 12` 个 bank 读出值路由至 19 路 `prf_bypass`；任意读请求未获授读口时拉高所属发射口的 `prf2iss_rf_cancel[p]`（`!rob_bcast_flush` 门控）并在同拍屏蔽 `prf2exe_valid[p]`，由 ISU 1 拍停泊槽重放；`std0_borrow_s1` 改用纯 FF `iss2prf_raw_valid[STD0]`，新增 3 条 SVA 断言保护 `lsubyp`、`rd_sel` 独热与 `std0_borrow_s1` 互斥。
+
+> **2026-12-10 `rtl/prf-p2a`（整数读口 `24R → 19R` + FTQ PC 口 `4 → 2`）**：
+> - 随 `IQ_BR` 删除与 BRU 并入 Port 4/5，取消独立 2×2 BR 整数读口（`24R → 20R`），并将 `FTQ_PRF_PC_PORT_NUM` 从 4 减至 **2**（直连 Port 4/5，共享给 BRU 与 `src1_is_pc` ALU）；
+> - `STD0` AMO RMW 的 `src1` 取消专用读口，复用 `STD1` 的单整数读口与 `prf_bypass`（`20R → 19R`；因 AMO 在 Dispatch 严格串行独占，发射时 `STD1` 必空闲，仿真态加 SVA 断言保护）。
+
 > **2026-11-28 `rtl/iss-rr`**：`u_prf` 现接在 `iss_rr_reg`（`u_iss_rr`）输出端读取寄存器并在 RR 拍送入 `exu_ctrl` 槽：1 周期 ALU / 3 周期 MUL 保持 0 气泡旁路（`exe2prf[0..5]`）、L1 推测 load 经 `lsu_byp` 在 L3 写回同拍旁路（4 路常开），DIV 改走 `wb_result_q` 写回级旁路。
 
 ## 1. 职责
@@ -30,14 +43,14 @@ depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `
 | 整数物理寄存器 | `PRF_NUM = 256`，每个 `XLEN_BITS = 64` 位 |
 | 浮点物理寄存器 | `FPRF_NUM = 96`，每个 `FW = FLEN = 64` 位；浮点寄存器的编号从 `FP_TAG_BASE = 256` 起，和整数寄存器共用一个编号空间 `TAG_NUM = 352`，编号宽 `PRF_IDX_WIDTH = 9` |
 | 写回通道数 | `WB_LANES = 13`（`ttg_cfg_pkg`，由模型 `config.h` 的 `WB_*` 生成）：通道 `WB_ALU_BASE = 0`..5 是 ALU 口 0..5，`WB_LD_BASE = 6`..9 是 4 路 load 写回（含 SC），`WB_FP_BASE = 10`..12 是浮点口 15..17。STA / STD / BR 口不写寄存器，没有通道。由于仅末浮点口 17 允许 FP→INT 写回（通道 `12 = WB_LANES - 1`），整数寄存器堆写口 `INT_WL = WB_FP_BASE + 1 = 11`（通道 0..9 + 通道 12）；浮点寄存器堆 6 个写口（见 5.1） |
-| 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 18`：与 18 个物理发射口一一对应 |
-| 整数读口 | 仅按发射口实际需要生成 **24 个**（ALU 6×2 + 物理 AGU 5×1 + STD0 1×2 + STD1 1×1（AMO 绑定 STD0，STD1 无 `src1` 读口） + BR 2×2；5 个 AGU 口直接各有 1 个 `src1` 读口；FP 口 15..17 不读整数） |
+| 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 16`：与 16 个物理发射口一一对应 |
+| 整数读口 | 仅按发射口实际需要生成 **19 个**（ALU+BRU 6×2 + 物理 AGU 5×1 + STD0 `src2` 1 + STD1 `src2` 1（兼供 `STD0` AMO RMW `src1` 借用）；FP 口 13..15 不读整数） |
 | 浮点读口 | `NRD = 3 * FP_LANES + LSU_SDU_COUNT = 11`：3 个浮点口（`ISSUE_WIDTH - IQ_FP_PORT_BASE`）各 3 个源，2 个 store-data 口各 1 个数据源（fsw / fsd） |
-| 旁路源 | **唤醒驱动二维 Mask + 写回级混合架构**：整数 EXU 级直接复用 `exe2prf[WB_ALU_BASE + 0..5]`（6 条 ALU/MUL/CSR/WB 通道），由 ISU 随发射送来的 6 位独热码 `src{1,2}_byp`（经 `iss_rr_reg` 锁存一拍）直驱 6:1 MUX（**0 个 EXU 级 tag 比较器**）；浮点 EXU 级仅需 1 路迭代 FDIV（`exe2prf[WB_FP_BASE + 2]`，流水化 FMA/FMISC/I2F 唤醒时已完成、消费者发射时已在 `wb_fres_q`）；WB 级整数侧仅比 `INT_WL = 11` 路 `int_wb_*`（去掉 FP0/FP1）；`lsu_byp` 4 路常开并入 |
-| FTQ pc 口 | `FTQ_PRF_PC_PORT_NUM = 4`：前 `FTQ_PRF_PC_PORT_NUM - BRU_NUM = 2` 个给有 `src1_is_pc` 能力的 ALU 口 0、2（`PC_ALU_NUM = 2`），后 2 个给分支口 13、14（`prf.sv` 的 `NPC_ALU`） |
+| 旁路源 | **唤醒驱动二维 Mask + 写回级混合架构**：整数 EXU 级直接复用 `exe2prf[WB_ALU_BASE + 0..5]`（6 条 ALU/MUL/CSR/BRU-JUMP 通道），由 ISU 随发射送来的 6 位独热码 `src{1,2}_byp`（经 `iss_rr_reg` 锁存一拍）直驱 6:1 MUX（**0 个 EXU 级 tag 比较器**）；浮点 EXU 级仅需 1 路迭代 FDIV（`exe2prf[WB_FP_BASE + 2]`，流水化 FMA/FMISC/I2F 唤醒时已完成、消费者发射时已在 `wb_fres_q`）；WB 级整数侧仅比 `INT_WL = 11` 路 `int_wb_*`（去掉 FP0/FP1）；`lsu_byp` 4 路常开并入 |
+| FTQ pc 口 | `FTQ_PRF_PC_PORT_NUM = 2`：直连 Port 4、Port 5（`IQ_BR_PORT_BASE + 0..1`），由 BRU 与 `src1_is_pc` ALU 共用 |
 | 唤醒槽 | `LSU_LOAD_WB_WIDTH = 4` |
 | 物理 AGU 口 | `IQ_AGU_PORT_BASE = 6` 起共 `LSU_AGU_COUNT = 5` 个物理口（口 6..10）；无独立 load/STA 共享借用表 |
-| 口号 | 与 isu.md 一致（0..5 整数、6..10 AGU、11..12 STD、13..14 BR、15..17 FP） |
+| 口号 | 与 isu.md 一致（0..5 整数/4..5 兼 BRU、6..10 AGU、11..12 STD、13..15 FP） |
 
 `ttg_cfg_pkg.sv` 已由 `make cfg` 同步生成。
 

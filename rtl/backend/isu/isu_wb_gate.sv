@@ -20,8 +20,10 @@ module isu_wb_gate
   input  logic [LSU_LDU_COUNT-1:0] cancel_valid,
   input  logic [WB_NCLS-1:0]     cls_1h [ISSUE_WIDTH], // one-hot completion class of each port's pick
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: a port whose classes all have offset 1 keeps no table
-  input  logic [ISSUE_WIDTH-1:0] reserve,          // the port's pick is granted (after every gate)
+  input  logic [ISSUE_WIDTH-1:0]   reserve,          // the port's pick is granted (after every gate)
   input  logic [LSU_LDU_COUNT-1:0] reserve_spec_mask [ISSUE_WIDTH],
+  input  logic [ISSUE_WIDTH-1:0]   reserve_rf_park,
+  input  logic [ISSUE_WIDTH-1:0]   rf_cancel,
   /* verilator lint_on UNUSEDSIGNAL */
   // per port and class: that class's completion cycle is free (registered only)
   output logic [WB_NCLS-1:0]     cls_free [ISSUE_WIDTH]
@@ -44,12 +46,12 @@ module isu_wb_gate
     assign busy[M] = 1'b0;
     if (M >= 2) begin : g_q
       logic [M-1:1]             busy_q, eff_busy_cur, set_d;
-      logic                     spec_v_q, spec_cancel, has_multi_cls;
+      logic                     spec_v_q, spec_rf_q, spec_cancel, has_multi_cls;
       logic [LSU_LDU_COUNT-1:0] spec_mask_q;
       logic [M-1:1]             spec_bit_q;
       always_comb begin
-        spec_cancel   = spec_v_q && (|(spec_mask_q & cancel_valid));
-        eff_busy_cur    = spec_cancel ? (busy_q & ~spec_bit_q) : busy_q;
+        spec_cancel   = spec_v_q && ((|(spec_mask_q & cancel_valid)) || (spec_rf_q && rf_cancel[p]));
+        eff_busy_cur  = spec_cancel ? (busy_q & ~spec_bit_q) : busy_q;
         has_multi_cls = 1'b0;
         for (int c = 1; c < WB_NCLS; c++) begin
           if (port_serves_cls(p, c) && (wb_cls_off(c) >= 2))
@@ -69,11 +71,13 @@ module isu_wb_gate
         if (!rst_n || flush_all) begin
           busy_q      <= '0;
           spec_v_q    <= 1'b0;
+          spec_rf_q   <= 1'b0;
           spec_mask_q <= '0;
           spec_bit_q  <= '0;
         end else begin
           busy_q      <= busy[M:2] | set_d;   // shift down by one, plus this cycle's grant
-          spec_v_q    <= reserve[p] && (|reserve_spec_mask[p]) && has_multi_cls;
+          spec_v_q    <= reserve[p] && ((|reserve_spec_mask[p]) || reserve_rf_park[p]) && has_multi_cls;
+          spec_rf_q   <= reserve_rf_park[p];
           spec_mask_q <= reserve_spec_mask[p];
           spec_bit_q  <= set_d;
         end
