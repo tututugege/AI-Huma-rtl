@@ -66,7 +66,12 @@ elif [ "$SRAM_MODE" = "bb" ]; then
 fi
 
 # ABC script: balance + timing-driven map + PI/FF-Q & internal bounded-fanout buffering + sizing (NO buffer -c)
-ABC_SCRIPT=${TIER1_ABC_SCRIPT:-"+strash;balance;map,-D,${CLK_PS};topo;buffer,-p,-N,16,-S,80;upsize,-D,${CLK_PS};dnsize,-D,${CLK_PS}"}
+# Set TIER1_ABC_DCH=1 to enable structural choices (&dch;&nf) for delay-driven restructuring.
+if [ "${TIER1_ABC_DCH:-0}" = "1" ]; then
+  ABC_SCRIPT=${TIER1_ABC_SCRIPT:-"+strash;&get,-n;&dch;&nf,-D,${CLK_PS};&put;topo;buffer,-p,-N,32,-S,80;upsize,-D,${CLK_PS};dnsize,-D,${CLK_PS}"}
+else
+  ABC_SCRIPT=${TIER1_ABC_SCRIPT:-"+strash;balance;map,-D,${CLK_PS};topo;buffer,-p,-N,32,-S,80;upsize,-D,${CLK_PS};dnsize,-D,${CLK_PS}"}
+fi
 
 cat > "$WORK/abc.constr" <<CONSTR
 set_driving_cell BUFV1_90S9T20L
@@ -141,7 +146,7 @@ if [ "$mem_v2_cnt" -ne 0 ] || [ "$fb_bb_cnt" -ne 0 ] || [ "${unmapped_cnt:-0}" -
 fi
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-python3 "$SCRIPT_DIR/buf_high_fanout.py" "$WORK/$M.mapped.v" "$WORK/$M.buf.v" "${TIER1_MAX_FANOUT:-16}" "BUFV8_90S9T20L" > "$OUT/${M}_buf.log" 2>&1 || exit $?
+python3 "$SCRIPT_DIR/buf_high_fanout.py" "$WORK/$M.mapped.v" "$WORK/$M.buf.v" "${TIER1_MAX_FANOUT:-32}" "BUFV8_90S9T20L" > "$OUT/${M}_buf.log" 2>&1 || exit $?
 cat "$OUT/${M}_buf.log"
 
 PT_STD_DBS="$STD_DB_RVT $STD_DB_LVT"
