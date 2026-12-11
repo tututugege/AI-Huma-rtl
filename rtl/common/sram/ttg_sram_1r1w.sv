@@ -131,33 +131,52 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
         end
       end
     end
-  end else begin : g_macro
-    localparam int EFF_DEPTH = DEPTH;
-    localparam int EFF_AW    = $clog2(EFF_DEPTH);
-    logic [EFF_AW-1:0] m_addr;
-    logic [WIDTH-1:0]  m_rdata;
-    assign m_addr = we_i ? waddr_i : raddr_i;
-    ttg_sram_1rw #(
-      .DEPTH   (EFF_DEPTH),
-      .WIDTH   (WIDTH),
-      .MASK_W  (MASK_W),
-      .INIT_VAL(INIT_VAL),
-      .INIT_SWEEP(1'b0),
-      .TAG     (TAG)
-    ) u_macro_1rw (
-      .clk  (clk),
-      .rst_n(rst_n),
-      .en   (re_i || we_i),
-      .we   (we_i),
-      .addr (m_addr),
-      .wdata(wdata_i),
-      .wmask(wmask_i),
-      .rdata(m_rdata)
-    );
+  end else begin : g_2prf_tiled
+    // Depth-tiled true 2-port 1R1W using sm12_2prf_64x64_wm (never degrade 1R1W to single-port 1RW).
+    if ((DEPTH % 64) != 0) begin : g_bad_depth
+      $error("ttg_sram_1r1w %0s: DEPTH %0d > 64 must be a multiple of 64 for 2PRF tiling", TAG, DEPTH);
+    end
+    localparam int NB = DEPTH / 64;
+    localparam int BW = $clog2(NB);
+    localparam int NT = (WIDTH + 63) / 64;
+    logic [WIDTH-1:0] bit_wmask;
+    logic [WIDTH-1:0] bk_rdata [NB];
+    logic [BW-1:0]    r_bk, w_bk, r_bk_q;
+    always_comb begin
+      for (int m = 0; m < MASK_W; m++) begin
+        bit_wmask[m * SEG_W +: SEG_W] = {SEG_W{wmask_i[m]}};
+      end
+      r_bk = raddr_i[AW-1:6];
+      w_bk = waddr_i[AW-1:6];
+    end
+    for (genvar b = 0; b < NB; b++) begin : g_b
+      logic b_we, b_re;
+      assign b_we = we_i && (w_bk == BW'(b));
+      assign b_re = re_i && (r_bk == BW'(b));
+      for (genvar t = 0; t < NT; t++) begin : g_t
+        localparam int LO = t * 64;
+        localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
+        logic [63:0] d_p, wem_p, q_p;
+        always_comb begin
+          d_p   = '0;
+          wem_p = '0;
+          d_p[SW-1:0]   = wdata_i[LO +: SW];
+          wem_p[SW-1:0] = bit_wmask[LO +: SW];
+        end
+        sm12_2prf_64x64_wm u_macro (
+          .CLK(clk), .MEA(b_we), .WEA(b_we), .ADRA(waddr_i[5:0]), .DA(d_p), .WEMA(wem_p),
+          .MEB(b_re), .ADRB(raddr_i[5:0]), .QB(q_p),
+          .RME(1'b0), .RM(4'd0), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
+          .TEST1(1'b0), .TESTRWM(1'b0)
+        );
+        assign bk_rdata[b][LO +: SW] = q_p[SW-1:0];
+      end
+    end
     logic              same_q;
     logic [MASK_W-1:0] wmask_q;
     logic [WIDTH-1:0]  wdata_q;
     always_ff @(posedge clk) begin
+      if (re_i) r_bk_q <= r_bk;
       same_q <= re_i && we_i && (raddr_i == waddr_i);
       if (re_i && we_i && (raddr_i == waddr_i)) begin
         wmask_q <= wmask_i;
@@ -165,7 +184,7 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
       end
     end
     always_comb begin
-      rdata = m_rdata;
+      rdata = bk_rdata[r_bk_q];
       if (same_q) begin
         for (int m = 0; m < MASK_W; m++) begin
           if (wmask_q[m]) rdata[m * SEG_W +: SEG_W] = wdata_q[m * SEG_W +: SEG_W];

@@ -387,7 +387,10 @@ module dcache
   );
   assign mshr_fill_addr = {pub_fill_line, {OFF_W{1'b0}}};
 
-`ifndef SYNTHESIS
+`ifdef SYNTHESIS
+  logic unused_cover_ok;
+  assign unused_cover_ok = ^{same_fill, wb_free, ld_byp_and_hit};
+`else
   dcache_cover u_cover (
     .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0), .mshr_free(mshr_free), .wb_free(wb_free),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .retry_issue(retry_issue),

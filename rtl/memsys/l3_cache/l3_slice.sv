@@ -137,9 +137,9 @@ module l3_slice
   logic [L3_SET_W-1:0]      tag_wr_set_q;
   logic [L3_SET_META_W-1:0] tag_wr_data_q;
 
-  // 15-stage Data return pipeline (1-cycle dreq_q + 2-cycle read capture: dreq_q -> dp1_q -> dp2_q -> dp_q[3..14])
+  // 4-stage Data return pipeline (1-cycle dreq_q + 2-cycle read capture: dreq_q -> dp1_q -> dp2_q -> dp3_q)
   dp_meta_t                 dp0_q, dp1_q, dp2_q;
-  dp_data_t                 dp_q [3:L3_RET_LAT-1]; // dp_q[3]..dp_q[14]
+  dp_data_t                 dp3_q;
   logic                     data_rd_hold_q;
   l3_ev_st_e                ev_st_q;
   logic [L3_SET_W-1:0]      ev_set_q;
@@ -384,7 +384,7 @@ module l3_slice
   logic [L3_SET_W-1:0]      s3_tag_wr_set;
   logic [L3_SET_META_W-1:0] s3_tag_wr_data;
   dp_meta_t                 dp0_d, dp1_d, dp2_d;
-  dp_data_t                 dp_d [3:L3_RET_LAT-1];
+  dp_data_t                 dp3_d;
   logic                     data_rd_hold_d;
   l3_ev_st_e                ev_st_d;
   logic [L3_SET_W-1:0]      ev_set_d;
@@ -420,17 +420,16 @@ module l3_slice
     pure_pf = 1'b0;
     ms_d    = '0;
 
-    // 1-cycle dreq_q + 2-cycle Data SRAM read: dp0 -> dp1 -> dp2 -> dp_q[3] (captures data_rdata) -> dp_q[4..14]
+    // 1-cycle dreq_q + 2-cycle Data SRAM read: dp0 -> dp1 -> dp2 -> dp3_q (captures data_rdata)
     dp1_d = dp0_q;
     dp2_d = dp1_q;
-    for (int k = 4; k < L3_RET_LAT; k++) dp_d[k] = dp_q[k - 1];
-    dp_d[3] = '0;
+    dp3_d = '0;
     if (dp2_q.v) begin
-      dp_d[3].v     = 1'b1;
-      dp_d[3].up_id = dp2_q.up_id;
-      dp_d[3].len   = dp2_q.len;
-      dp_d[3].data  = dp2_q.is_byp_hi ? {256'd0, data_rdata[dp2_q.way][511:256]}
-                                      : data_rdata[dp2_q.way];
+      dp3_d.v     = 1'b1;
+      dp3_d.up_id = dp2_q.up_id;
+      dp3_d.len   = dp2_q.len;
+      dp3_d.data  = dp2_q.is_byp_hi ? {256'd0, data_rdata[dp2_q.way][511:256]}
+                                    : data_rdata[dp2_q.way];
     end
     dp0_d = '0;
 
@@ -690,7 +689,7 @@ module l3_slice
   end
 
   // =========================================================================
-  // Ring-Buffer r_out_q Next State (Step 1 pop + dp_q[14] + Step 3 refill waiters)
+  // Ring-Buffer r_out_q Next State (Step 1 pop + dp3_q + Step 3 refill waiters)
   // =========================================================================
   l3_up_r_t   rout_d [L3_ROUT_N];
   logic [3:0] rout_head_d, rout_tail_d;
@@ -702,7 +701,7 @@ module l3_slice
     logic [4:0] push_cnt;
 
     do_pop    = egress_pop && (rout_cnt_q != 5'd0);
-    dp_last_v = dp_q[L3_RET_LAT-1].v;
+    dp_last_v = dp3_q.v;
     base_ref  = rout_tail_q + {3'd0, dp_last_v};
     push_cnt  = {4'd0, dp_last_v} + (s3_refill_push_v ? {2'b0, s3_refill_wcnt} : 5'd0);
 
@@ -715,8 +714,8 @@ module l3_slice
       rout_d[i] = rout_q_q[i];
       rel       = 4'(i) - base_ref;
       if (dp_last_v && (4'(i) == rout_tail_q)) begin
-        rout_d[i] = '{id: dp_q[L3_RET_LAT-1].up_id, len: dp_q[L3_RET_LAT-1].len,
-                      beat: 1'b0, data: dp_q[L3_RET_LAT-1].data};
+        rout_d[i] = '{id: dp3_q.up_id, len: dp3_q.len,
+                      beat: 1'b0, data: dp3_q.data};
       end else if (s3_refill_push_v && (rel < {1'b0, s3_refill_wcnt})) begin
         rout_d[i] = '{id: s3_refill_wid[rel[1:0]], len: s3_refill_wlen[rel[1:0]],
                       beat: 1'b0, data: s3_refill_data};
@@ -798,7 +797,7 @@ module l3_slice
       if (vqd_q[i].state == L3_VQ_FREE) free_vqd_c = free_vqd_c + 4'd1;
     end
     dp_rout_c     = dp_rout_cnt_q;
-    dp_rout_cnt_d = dp_rout_cnt_q + {4'd0, dp0_d.v} - {4'd0, dp_q[L3_RET_LAT-1].v};
+    dp_rout_cnt_d = dp_rout_cnt_q + {4'd0, dp0_d.v} - {4'd0, dp3_q.v};
     avail_mshr  = (free_mshr_c > tp_mshr_c) ? (free_mshr_c - tp_mshr_c) : 4'd0;
     avail_vqd   = (free_vqd_c  > tp_vqd_c)  ? (free_vqd_c  - tp_vqd_c)  : 4'd0;
     used_rout_c = rout_cnt_q + dp_rout_c + tp_rout_c;
@@ -1124,7 +1123,7 @@ module l3_slice
       dp0_q          <= '0;
       dp1_q          <= '0;
       dp2_q          <= '0;
-      for (int k = 3; k < L3_RET_LAT; k++) dp_q[k] <= '0;
+      dp3_q.v        <= 1'b0;
       data_rd_hold_q <= 1'b0;
       ev_st_q        <= L3_EV_IDLE;
       ev_cap_v_q     <= 1'b0;
@@ -1153,7 +1152,7 @@ module l3_slice
       dp0_q          <= dp0_d;
       dp1_q          <= dp1_d;
       dp2_q          <= dp2_d;
-      for (int k = 3; k < L3_RET_LAT; k++) dp_q[k] <= dp_d[k];
+      dp3_q.v        <= dp3_d.v;
       data_rd_hold_q <= data_rd_hold_d;
       ev_st_q        <= ev_st_d;
       ev_cap_v_q     <= ev_cap_v_d;
@@ -1177,6 +1176,11 @@ module l3_slice
     ev_cap_way_q      <= ev_cap_way_d;
     ev_cap_vqd_slot_q <= ev_cap_vqd_slot_d;
     dreq_way_q        <= data_way;
+    if (dp3_d.v) begin
+      dp3_q.up_id <= dp3_d.up_id;
+      dp3_q.len   <= dp3_d.len;
+      dp3_q.data  <= dp3_d.data;
+    end
     dreq_addr_q       <= data_addr;
     dreq_wdata_q      <= data_wdata;
     dreq_wmask_q      <= data_wmask;
@@ -1194,8 +1198,7 @@ module l3_slice
 `ifndef SYNTHESIS
   logic [4:0] dp_rout_chk;
   always_comb begin
-    dp_rout_chk = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v};
-    for (int k = 3; k < L3_RET_LAT; k++) dp_rout_chk = dp_rout_chk + {4'd0, dp_q[k].v};
+    dp_rout_chk = {4'd0, dp0_q.v} + {4'd0, dp1_q.v} + {4'd0, dp2_q.v} + {4'd0, dp3_q.v};
   end
   assert property (@(posedge clk) disable iff (!rst_n) dp_rout_cnt_q == dp_rout_chk);
   assert property (@(posedge clk) disable iff (!rst_n)

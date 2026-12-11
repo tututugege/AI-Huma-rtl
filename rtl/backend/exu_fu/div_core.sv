@@ -226,6 +226,9 @@ module div_core
         logic [SW:0] b3_tmp;
         b3_tmp  = ks_add_sw({2'b00, b_mag}, {1'b0, b_mag, 1'b0}, 1'b0);
         b3_calc = b3_tmp[SW-1:0];
+        /* verilator lint_off UNUSEDSIGNAL */
+        if (b3_tmp[SW]) b3_calc = b3_tmp[SW-1:0]; // carry bit is always 0 for 3*b_mag < 2^SW
+        /* verilator lint_on UNUSEDSIGNAL */
       end
     end
 

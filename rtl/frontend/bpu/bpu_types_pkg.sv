@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuFtb.h & BpuSc.h  (Single-Set 2-Ahead BPU: uFTB256 + FTB1 + 2-Way ExTAGE + 4-Tbl ITT)
+// Ref: front-end/BPU/BpuFtb.h & BpuExTage.h  (Single-Set 2-Ahead BPU: uFTB256 + FTB1 + 2-Way ExTAGE + 4-Tbl ITT)
 `default_nettype none
 package bpu_types_pkg;
   import ttg_cfg_pkg::*;

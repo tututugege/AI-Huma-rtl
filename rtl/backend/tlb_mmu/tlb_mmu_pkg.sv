@@ -133,6 +133,18 @@ package tlb_mmu_pkg;
     return m;
   endfunction
 
+  // True iff two TLB tags can match some common (vpn, asid) lookup (handles 4K/2M/1G superpage overlap
+  // and global vs non-global ASID overlap). Used on refill to keep lookup matches strictly one-hot.
+  function automatic logic tags_overlap(input tlb_mmu_tag_t a, input tlb_mmu_tag_t b);
+    logic m;
+    logic [LVL_W-1:0] max_lvl;
+    m = a.global_page || b.global_page || (a.asid == b.asid);
+    max_lvl = (a.level > b.level) ? a.level : b.level;
+    for (int k = 0; k < LEVELS; k++)
+      if (k >= int'(max_lvl) && a.vpn[k*VPN_PART_W +: VPN_PART_W] != b.vpn[k*VPN_PART_W +: VPN_PART_W]) m = 1'b0;
+    return m;
+  endfunction
+
   // 32-bit physical address: the offset below a leaf of level L is 12 + VPN_PART_W * L bits, from the virtual address
   function automatic logic [31:0] compose_paddr(input logic [VLOW_W-1:0] vaddr_low, input logic [LVL_W-1:0] level,
                                                 input logic [PPN_W-1:0] ppn);

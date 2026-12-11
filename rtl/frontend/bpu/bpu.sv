@@ -13,6 +13,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   input  logic                    icache_read_ready,
   input  logic                    rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] rf_blk,
+  input  logic                    next_rf_valid,
   input  logic [FTB_BLK_ID_W-1:0] next_rf_blk,
   input  logic [2:0]              rf_type,
   input  logic [XLEN_BITS-1:0]    rf_pc,
@@ -46,9 +47,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   output logic [NLANE-1:0]        out_pred_dir,
   output logic [NLANE-1:0]        out_alt_pred,
   output logic [PCPN_W-1:0]       out_pcpn      [NLANE],
-  output logic [FTB_BLK_ID_W-1:0] out_blk_id,
-  output logic [3:0]              commit_upd_free,
-  output logic [3:0]              commit_tq_free
+  output logic [FTB_BLK_ID_W-1:0] out_blk_id
 );
 
   typedef struct packed {
@@ -79,7 +78,9 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign s0_base = pc_q;
   assign s0_bnd  = block_bnd(s0_base);
 
-  // ---- Single-bank internal u_rf_rec[256] strict sync 1R1W SRAM ----
+  // ---- Single-bank internal u_rf_rec[256] pure single-port 1RW SRAM (0-cycle read-priority) ----
+  // When next_rf_valid (out_rf_valid before core_back2front) is 1, next cycle's b2f_refetch will flush the
+  // entire front-end, so suppressing this cycle's speculative d_valid write is 100% lossless (0 extra bubble).
   localparam int RF_BITS = $bits(bpu_rf_rec_t);
   logic [RF_BITS-1:0]   rf_rd_raw;
   bpu_rf_rec_t          rf_wd, rf_rc;
@@ -106,23 +107,34 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
                   (rf_carried || rf_in_rng);
   end
 
-  ttg_sram_1r1w #(
+  ttg_sram_1rw #(
     .DEPTH(FTB_RF_REC_N), .WIDTH(RF_BITS), .MASK_W(1), .TAG("BPU_RF_REC")
   ) u_rf_rec (
-    .clk, .rst_n(rst_n), .re(1'b1), .raddr(next_rf_blk[FTB_RF_REC_W-1:0]), .rdata(rf_rd_raw),
-    .we(d_valid), .waddr(blk_seq_q[FTB_RF_REC_W-1:0]), .wdata(RF_BITS'(rf_wd)), .wmask(1'b1)
+    .clk, .rst_n(rst_n),
+    .en   (next_rf_valid || d_valid),
+    .we   (d_valid && !next_rf_valid),
+    .addr (next_rf_valid ? next_rf_blk[FTB_RF_REC_W-1:0] : blk_seq_q[FTB_RF_REC_W-1:0]),
+    .wdata(RF_BITS'(rf_wd)),
+    .wmask(1'b1),
+    .rdata(rf_rd_raw)
   );
 
 `ifndef SYNTHESIS
+  logic                    dbg_rf_v_q;
   logic [FTB_RF_REC_W-1:0] dbg_rf_id_q;
   always_ff @(posedge clk) begin
-    if (!rst_n) dbg_rf_id_q <= '0;
-    else        dbg_rf_id_q <= next_rf_blk[FTB_RF_REC_W-1:0];
+    if (!rst_n) begin
+      dbg_rf_v_q  <= 1'b0;
+      dbg_rf_id_q <= '0;
+    end else begin
+      dbg_rf_v_q  <= next_rf_valid;
+      dbg_rf_id_q <= next_rf_blk[FTB_RF_REC_W-1:0];
+    end
   end
   always_ff @(posedge clk) begin
-    if (rst_n && rf_valid && (dbg_rf_id_q != rf_blk[FTB_RF_REC_W-1:0]))
-      $error("bpu: u_rf_rec pre-launch mismatch latched=%0h actual=%0h",
-             dbg_rf_id_q, rf_blk[FTB_RF_REC_W-1:0]);
+    if (rst_n && rf_valid && (!dbg_rf_v_q || (dbg_rf_id_q != rf_blk[FTB_RF_REC_W-1:0])))
+      $error("bpu: u_rf_rec 1RW pre-launch mismatch v=%0b latched=%0h actual=%0h",
+             dbg_rf_v_q, dbg_rf_id_q, rf_blk[FTB_RF_REC_W-1:0]);
   end
 `endif
 
@@ -157,8 +169,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .rec_wr_en(d_valid), .rec_wr_addr(blk_seq_q[FTB_REC_W-1:0]), .rec_wr_data,
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
-    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pc,
-    .commit_upd_free, .commit_tq_free
+    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pc
   );
 
   // ---- A0 2-Ahead SRAM read launch mux ----
@@ -309,7 +320,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       prev_base_d       = r1_q.base;
     end else if (replay_read) begin
       ah_key_d.valid = 1'b1;
-    end else if (icache_read_ready) begin
+    end else if (s0_go) begin
       ah_key_d    = '{valid: 1'b1, key_base: s0_base, key_ex_fh: spec_ex_fh[0]};
       ah_a1_raw_d = '{valid: ah_key_q.valid, key_base: sv39_pack(ah_key_q.key_base),
                       key_ex_fh: ah_key_q.key_ex_fh, path_bit: s0_base != block_bnd(ah_key_q.key_base),
