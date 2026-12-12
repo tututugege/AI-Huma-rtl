@@ -3,6 +3,8 @@
 
 // Local ROB-indexed rename log inside Ren (256 entries, 8 banks x 32 rows, 25 bits/entry stored).
 // Packs dest_preg / old_dest_preg as 8-bit low tags (MSB == dest_fp) to save 2 bits/entry (512 FFs).
+// Accepts pre-decoded one-hot line select (rd_base_oh) + per-bank use_next mask from ren_ckpt_ctl so
+// bank_rd_q bypasses the 5->32 line decode and +1 adder on the mispredict critical path.
 module ren_log
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
@@ -10,10 +12,13 @@ module ren_log
   parameter int N = DECODE_WIDTH
 ) (
   input  logic                     clk,
-  input  logic [N-1:0]             wr_valid,
+  input  logic [N-1:0]             wr_valid,        // candidate write lanes (out_valid; independent of dis_ready)
+  input  logic                     wr_en,           // late dis_ready gated only at bank_we
   input  logic [ROB_IDX_WIDTH-1:0] wr_rob_idx [N],
   input  ren_log_entry_t           wr_entry [N],
-  input  logic [ROB_IDX_WIDTH-1:0] rd_base_next,
+  input  logic [ROB_LINE_NUM-1:0]  rd_base_oh,
+  input  logic [ROB_BANK_NUM-1:0]  rd_use_next,
+  input  logic [$clog2(ROB_BANK_NUM)-1:0] rd_base_bank,
   output ren_log_entry_t           rd_slot [N]
 );
 
@@ -59,7 +64,7 @@ module ren_log
       assign lines[i] = wr_rob_idx[i][ROB_IDX_WIDTH-1:BW];
       assign datas[i] = pe;
     end
-    assign bank_we[b] = |hit;
+    assign bank_we[b] = wr_en & (|hit);
     ttg_onehot_mux #(.N(N), .W(LW)) u_wline (.sel(hit), .data(lines), .out(bank_wline[b]));
     ttg_onehot_mux #(.N(N), .W(EW)) u_wdata (.sel(hit), .data(datas), .out(bank_wdata[b]));
 
@@ -68,34 +73,26 @@ module ren_log
     end
   end
 
-  // ---- read side: pre-registered 8-bank read at rd_base_next, rotated AFTER flip-flops ----
-  // Latching bank_rd_q[0..7] + base_bank_q moves the 8:1 rotation mux off the rd_base_next critical path!
-  logic [LW-1:0] base_line, next_line;
-  logic [BW-1:0] base_bank, base_bank_q;
-  logic [NL-1:0] base_oh, next_oh;
+  // ---- read side: pre-registered 8-bank read using pre-decoded one-hot line select, rotated AFTER FFs ----
+  logic [NL-1:0] rd_next_oh;
+  logic [BW-1:0] base_bank_q;
   logic [NB-1:0] bb_oh;
   logic [EW-1:0] bank_rd [NB];
   logic [EW-1:0] bank_rd_q [NB];
   logic [EW-1:0] rd_slot_rot [NB];
 
-  assign base_line = rd_base_next[ROB_IDX_WIDTH-1:BW];
-  assign next_line = base_line + LW'(1);
-  assign base_bank = rd_base_next[BW-1:0];
-
-  for (genvar l = 0; l < NL; l++) begin : g_line_dec
-    assign base_oh[l] = (base_line == LW'(l));
-    assign next_oh[l] = (next_line == LW'(l));
+  for (genvar l = 0; l < NL; l++) begin : g_next_oh
+    // 0-gate cyclic shift: (base_line + 1 == l) <=> (base_line == (l - 1) mod NL)
+    assign rd_next_oh[l] = rd_base_oh[(l + NL - 1) % NL];
   end
 
   for (genvar b = 0; b < NB; b++) begin : g_rd_bank
-    logic          use_next;
     logic [NL-1:0] rd_oh;
     if (b == NB - 1) begin : g_last_bank
-      assign use_next = 1'b0;
+      assign rd_oh = rd_base_oh;
     end else begin : g_other_bank
-      assign use_next = (BW'(b) < base_bank);
+      assign rd_oh = rd_use_next[b] ? rd_next_oh : rd_base_oh;
     end
-    assign rd_oh = use_next ? next_oh : base_oh;
     ttg_onehot_mux #(.N(NL), .W(EW)) u_rd (.sel(rd_oh), .data(entry_q[b]), .out(bank_rd[b]));
     always_ff @(posedge clk) begin
       bank_rd_q[b] <= bank_rd[b];
@@ -103,7 +100,7 @@ module ren_log
   end
 
   always_ff @(posedge clk) begin
-    base_bank_q <= base_bank;
+    base_bank_q <= rd_base_bank;
   end
 
   for (genvar b = 0; b < NB; b++) begin : g_bank_dec
@@ -128,11 +125,12 @@ module ren_log
     };
   end
 
-  // lint sink (Verilator ignores unused_* names): MSB of wr_entry.dest_preg / old_dest_preg equals dest_fp
-  logic unused_msb;
+  // lint sink (Verilator ignores unused_* names): MSB of wr_entry.dest_preg / old_dest_preg equals dest_fp;
+  // rd_use_next[NB-1] is always 0
+  logic unused_bits;
   always_comb begin
-    unused_msb = 1'b0;
-    for (int i = 0; i < N; i++) unused_msb ^= wr_entry[i].dest_preg[PRF_IDX_WIDTH-1] ^
+    unused_bits = rd_use_next[NB-1];
+    for (int i = 0; i < N; i++) unused_bits ^= wr_entry[i].dest_preg[PRF_IDX_WIDTH-1] ^
         wr_entry[i].old_dest_preg[PRF_IDX_WIDTH-1];
   end
 

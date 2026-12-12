@@ -38,14 +38,16 @@ module ren_core
 
   localparam int NR = 3 * N;
   localparam int INT_TW = $clog2(PRF_NUM);
+  localparam int SW = $clog2(N + 1);
   typedef logic [RAT_NUM-1:0][INT_TW-1:0] int_rat_t;
 
   logic [N-1:0] inst_valid, alloc_req, alloc_valid, fire, rat_cand, is_branch;
-  logic [N-1:0] fp_alloc_req, fp_alloc_valid;   // F/D: slots that need / got an FP register (own free list)
-  logic [N-1:0] req_all, valid_all;             // both domains, for the in-order stall chain
+  logic [N-1:0] int_prefix_ok, fp_prefix_ok, log_prefix_ok, first_blocked;
   logic [N-1:0] elim;                           // move elimination: renamed away (registered in u_pipe)
   ren_inst_t    inst [N];
   preg_t        window [N], alloc_reg [N], free_count, head;
+  logic [N:0]   free_ge;
+  logic [SW-1:0] need_after [N], shift_last, shift_raw;
   // rename
   areg_t        rd_areg [NR];
   preg_t        rd_preg [NR];
@@ -56,23 +58,25 @@ module ren_core
   int_rat_t     ckpt_wr_rat, ckpt_rat;
   // sparse checkpoint & local ren_log & walk
   logic                     walk_active;
-  logic [N-1:0]             log_ok, walk_slot_en;
+  logic [N-1:0]             walk_slot_en;
   logic [ROB_IDX_WIDTH-1:0] lane_rob_idx [N];
-  logic [ROB_IDX_WIDTH-1:0] log_rd_base_next;
+  logic [ROB_LINE_NUM-1:0]  log_rd_base_oh;
+  logic [ROB_BANK_NUM-1:0]  log_rd_use_next;
+  logic [$clog2(ROB_BANK_NUM)-1:0] log_rd_base_bank;
   logic                     ckpt_wr_en, ckpt_rd_hit;
-  logic [KW-1:0]            ckpt_wr_slot, ckpt_rd_slot;
+  logic [KW-1:0]            ckpt_wr_slot;
+  logic [NK-1:0]            ckpt_rd_slot_oh;
   logic [N-1:0]             ckpt_wr_lane_oh;
   ren_log_entry_t           log_wr_entry [N];
   ren_log_entry_t           log_rd_slot [N];
-  preg_t        head_after [N], head_next, head_last;
   logic [INT_TW-1:0] head_after_lo [N], ckpt_wr_head, ckpt_head_lo;
-  logic         any_fire;
+  logic         any_out;
   preg_t        ckpt_head;
   // walk muxed INT RAT / free-list inputs
-  logic [N-1:0] rat_alloc_cand, rat_fire, walk_int_rat, walk_int_alloc;
+  logic [N-1:0] rat_alloc_cand, rat_lane_valid, walk_int_rat, walk_int_alloc;
   areg_t        rat_alloc_areg [N];
   preg_t        rat_alloc_preg [N];
-  logic [$clog2(N+1)-1:0] walk_int_cnt;
+  logic [SW-1:0] walk_int_cnt;
   // commit
   logic [C-1:0] reclaim_all;      // every retiring destination (either domain)
   logic [C-1:0] reclaim;          // ... INT domain
@@ -100,6 +104,7 @@ module ren_core
     .clk(clk), .rst_n(rst_n), .dec_valid(dec_valid), .dec_uop(dec_uop),
     .s1_take_new(ren2dec_ready), .s2_take_new(s2_take_new),
     .kill(rob_flush | dec_mispred), .fire(fire),
+    .first_blocked(first_blocked), .dis_ready(dis_ready), .walk_active(walk_active),
     .s1_empty(s1_empty), .valid(inst_valid), .inst(inst),
     .rd_oh_q(pipe_rd_oh_q), .wr_oh_q(pipe_wr_oh_q),
     .elim_q(elim), .is_branch_q(pipe_is_branch_q),
@@ -108,7 +113,7 @@ module ren_core
 
   // ---- field views of the pipeline register / commit entries ----
   for (genvar i = 0; i < N; i++) begin : g_view
-    assign dest_areg[i]  = inst[i].dest_areg;
+    assign dest_areg[i]     = inst[i].dest_areg;
     assign rd_areg[i]       = inst[i].dest_areg;
     assign rd_areg[N+i]     = inst[i].src1_areg;
     assign rd_areg[2*N+i]   = inst[i].src2_areg;
@@ -131,7 +136,7 @@ module ren_core
     assign walk_int_rat[i]   = walk_slot_en[i] & log_rd_slot[i].dest_en & ~log_rd_slot[i].dest_fp;
     assign walk_int_alloc[i] = walk_int_rat[i] & ~log_rd_slot[i].me_elim;
     assign rat_alloc_cand[i] = walk_active ? walk_int_rat[i]           : rat_cand[i];
-    assign rat_fire[i]       = walk_active ? walk_slot_en[i]           : fire[i];
+    assign rat_lane_valid[i] = walk_active ? walk_slot_en[i]           : ren2dis_valid[i];
     assign rat_alloc_areg[i] = walk_active ? log_rd_slot[i].dest_areg  : dest_areg[i];
     assign rat_alloc_preg[i] = walk_active ? log_rd_slot[i].dest_preg  : dest_preg[i];
   end
@@ -155,35 +160,36 @@ module ren_core
   // ---- sparse K-checkpoint & walk controller + local ROB-indexed RenLog ----
   ren_ckpt_ctl u_ckpt_ctl (
     .clk(clk), .rst_n(rst_n),
-    .inst_valid(inst_valid), .fire(fire), .is_branch(is_branch),
+    .inst_valid(inst_valid), .out_valid(ren2dis_valid), .dis_ready(dis_ready),
+    .is_branch(is_branch),
     .commit_valid(c_valid), .flush(rob_flush), .mispred(dec_mispred),
     .dec_redirect_rob_idx(dec_redirect_rob_idx),
-    .walk_active(walk_active), .log_ok(log_ok), .lane_rob_idx(lane_rob_idx),
-    .rd_base_next(log_rd_base_next), .walk_slot_en(walk_slot_en),
+    .walk_active(walk_active), .log_prefix_ok(log_prefix_ok), .lane_rob_idx(lane_rob_idx),
+    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next), .rd_base_bank(log_rd_base_bank),
+    .walk_slot_en(walk_slot_en),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_slot(ckpt_wr_slot), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
-    .ckpt_rd_hit(ckpt_rd_hit), .ckpt_rd_slot(ckpt_rd_slot)
+    .ckpt_rd_hit(ckpt_rd_hit), .ckpt_rd_slot_oh(ckpt_rd_slot_oh)
   );
 
   ren_log u_log (
-    .clk(clk), .wr_valid(fire), .wr_rob_idx(lane_rob_idx), .wr_entry(log_wr_entry),
-    .rd_base_next(log_rd_base_next), .rd_slot(log_rd_slot)
+    .clk(clk), .wr_valid(ren2dis_valid), .wr_en(dis_ready), .wr_rob_idx(lane_rob_idx), .wr_entry(log_wr_entry),
+    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next), .rd_base_bank(log_rd_base_bank),
+    .rd_slot(log_rd_slot)
   );
 
   ttg_popcount #(.N(N)) u_walk_int_pc (.bits(walk_int_alloc), .count(walk_int_cnt));
 
   // ---- allocation (comb_alloc) ----
   ren_alloc_sel u_alloc (
-    .req(alloc_req), .window(window), .free_count(free_count), .alloc_valid(alloc_valid), .alloc_reg(alloc_reg)
+    .req(alloc_req), .window(window), .free_ge(free_ge), .alloc_valid(alloc_valid),
+    .prefix_ok(int_prefix_ok), .need_after(need_after), .alloc_reg(alloc_reg)
   );
 
-  assign req_all   = alloc_req | fp_alloc_req;
-  assign valid_all = alloc_valid | fp_alloc_valid;
-
   ren_handshake u_hs (
-    .inst_valid(inst_valid), .alloc_req(req_all), .alloc_valid(valid_all),
-    .log_ok(log_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
+    .inst_valid(inst_valid), .int_prefix_ok(int_prefix_ok), .fp_prefix_ok(fp_prefix_ok),
+    .log_prefix_ok(log_prefix_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
     .flush(rob_flush), .mispred(dec_mispred), .out_valid(ren2dis_valid), .fire(fire),
-    .s2_take_new(s2_take_new), .ren2dec_ready(ren2dec_ready)
+    .first_blocked(first_blocked), .s2_take_new(s2_take_new), .ren2dec_ready(ren2dec_ready)
   );
 
   // ---- rename (comb_rename) ----
@@ -198,14 +204,15 @@ module ren_core
   logic [C-1:0] reclaim_fp;   // retiring FP destinations: ren_fp's arch RAT / free list
   assign reclaim_fp = reclaim_all & c_fp;
   ren_fp u_fp (
-    .clk(clk), .rst_n(rst_n), .inst_valid(inst_valid), .inst(inst), .fire(fire),
+    .clk(clk), .rst_n(rst_n), .inst_valid(inst_valid), .inst(inst),
+    .out_valid(ren2dis_valid), .dis_ready(dis_ready),
     .dec_mispred(dec_mispred), .rob_flush(rob_flush),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_slot(ckpt_wr_slot), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
-    .ckpt_rd_hit(ckpt_rd_hit), .ckpt_rd_slot(ckpt_rd_slot),
+    .ckpt_rd_hit(ckpt_rd_hit), .ckpt_rd_slot_oh(ckpt_rd_slot_oh),
     .walk_active(walk_active), .walk_slot_en(walk_slot_en), .walk_entry(log_rd_slot),
     .reclaim(reclaim_fp), .c_dest_areg(c_dest_areg),
-    .c_dest_preg(c_dest_preg), .c_old_dest_preg(c_old_dest_preg), .alloc_req(fp_alloc_req),
-    .alloc_valid(fp_alloc_valid), .dest_preg(fp_dest), .src1_preg(fp_src1), .src2_preg(fp_src2),
+    .c_dest_preg(c_dest_preg), .c_old_dest_preg(c_old_dest_preg), .prefix_ok(fp_prefix_ok),
+    .dest_preg(fp_dest), .src1_preg(fp_src1), .src2_preg(fp_src2),
     .src3_preg(fp_src3), .old_dest_preg(fp_old)
   );
 
@@ -274,33 +281,31 @@ module ren_core
 
   ren_rat #(.PRE_OH(1'b1)) u_rat (
     .clk(clk), .rst_n(rst_n), .rd_areg(rd_areg), .rd_oh_in(pipe_rd_oh_q), .rd_preg(rd_preg),
-    .alloc_cand(rat_alloc_cand), .fire(rat_fire), .alloc_areg(rat_alloc_areg),
-    .wr_oh_in(pipe_wr_oh_q), .use_wr_oh(~walk_active), .alloc_preg(rat_alloc_preg),
+    .alloc_cand(rat_alloc_cand), .lane_valid(rat_lane_valid), .fire_en(walk_active | dis_ready),
+    .alloc_areg(rat_alloc_areg), .wr_oh_in(pipe_wr_oh_q), .use_wr_oh(~walk_active), .alloc_preg(rat_alloc_preg),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
     .reclaim(reclaim), .commit_areg(c_dest_areg), .commit_preg(c_dest_preg),
     .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit), .ckpt_rat(ckpt_rat),
     .ckpt_wr_rat(ckpt_wr_rat)
   );
 
-  ren_last_write #(.N(N), .W(PRF_IDX_WIDTH)) u_head_next (
-    .hit(fire), .data(head_after), .any(any_fire), .value(head_last)
+  // Keep dis_ready off shift_raw; ren_free_list applies shift_en = walk_active | dis_ready at final 2:1 mux
+  ren_last_write #(.N(N), .W(SW)) u_shift_next (
+    .hit(ren2dis_valid), .data(need_after), .any(any_out), .value(shift_last)
   );
-  assign head_next = walk_active ? ((head + preg_t'(walk_int_cnt)) & preg_t'(PRF_NUM - 1))
-                                 : (any_fire ? head_last : head);
+  assign shift_raw = walk_active ? walk_int_cnt : (any_out ? shift_last : '0);
 
   ren_free_list u_fl (
-    .clk(clk), .rst_n(rst_n), .head_next(head_next), .reclaim(free_q), .reclaim_rank(free_rank),
+    .clk(clk), .rst_n(rst_n), .shift_raw(shift_raw), .shift_en(walk_active | dis_ready), .walk_active(walk_active),
+    .reclaim(free_q), .reclaim_rank(free_rank),
     .reclaim_total(free_total), .alloc_commit_total(alloc_commit_total), .reclaim_preg(reclaim_preg_q),
     .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit),
-    .ckpt_head(ckpt_head), .window(window), .free_count(free_count), .head(head)
+    .ckpt_head(ckpt_head), .window(window), .free_count(free_count), .free_ge(free_ge), .head(head)
   );
 
-  // ---- branch checkpoints: head after slot i = head + number of allocating requests in slots 0..i ----
+  // ---- branch checkpoints: reuse need_after from u_alloc (no duplicate popcounts) ----
   for (genvar i = 0; i < N; i++) begin : g_head_after
-    logic [$clog2(N+1)-1:0] taken;
-    ttg_popcount #(.N(N)) u_cnt (.bits(alloc_req & ({N{1'b1}} >> (N - 1 - i))), .count(taken));
-    assign head_after[i]    = (head + preg_t'(taken)) & preg_t'(PRF_NUM - 1);   // ring position: wraps at PRF_NUM
-    assign head_after_lo[i] = head_after[i][INT_TW-1:0];
+    assign head_after_lo[i] = head[INT_TW-1:0] + INT_TW'(need_after[i]);
   end
 
   ttg_onehot_mux #(.N(N), .W(INT_TW)) u_ckpt_head_sel (
@@ -327,9 +332,13 @@ module ren_core
     .clk(clk), .rst_n(rst_n),
     .wr_en(ckpt_wr_en_q), .wr_slot(ckpt_wr_slot_q),
     .wr_rat(ckpt_wr_rat), .wr_head(ckpt_wr_head_q),
-    .rd_slot(ckpt_rd_slot), .rd_rat(ckpt_rat), .rd_head(ckpt_head_lo)
+    .rd_slot_oh(ckpt_rd_slot_oh), .rd_rat(ckpt_rat), .rd_head(ckpt_head_lo)
   );
   assign ckpt_head = preg_t'(ckpt_head_lo);
+
+  // lint sink: alloc_valid and free_count are bound by sva_ren (SOC_SVA=1); head MSB is 0 in INT domain
+  logic unused_sva_sigs;
+  assign unused_sva_sigs = (^alloc_valid) ^ (^free_count) ^ head[PRF_IDX_WIDTH-1];
 
 endmodule
 
