@@ -3,8 +3,8 @@ module: l2_cache
 area: memsys
 rtl: rtl/memsys/l2_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L2.cpp、include/AXI_L2.h（类 `AXI_L2`）
-status: Phase 2/3 已验证（lint 0/0，fm_gate 77/77 全通过 0 周期差 0 SVA，soc_gate 11/11，rv64gc Linux 26/26 窗 104M 拍 PT/UP 逐拍全等、0 FM 错误）
-depth: Tier 1 28nm 真 1RW 2.727 mm²/bank / WNS −2.97 ns（l2_bank 256 KiB 单 bank 67 颗真 1RW 宏：3 Tag + 64 Data 512×72，Macro 1.017 mm²，Logic+FF 1.710 mm²，21,280 FFs，TNS −43,404；2026-12-01 eda-09，clk=0.50ns，PT_LINK_STATUS=1）
+status: Phase 2/3 已验证（lint 0/0，eq_test 50,334 拍×2 模式+故障注入双模式比较器捕获，fm_gate 78/78 0 周期差 0 SVA，rv64gc Linux 26/26 窗 PT/UP 逐拍全等）
+depth: SMIC 12nm RVT+LVT 0.667 ns Tier 2c（BANK_ID=0, CHAR_TCL_MISSES=0, 17 真 1RW 宏+2-cycle MCP）：l2_bank 14 级 / WNS −0.5774 ns（较 8bd7caf −0.6826 ns 改善 +105.2 ps，CPL 0.47→0.37 ns，内部 reg2reg −0.53→−0.33 ns）、TNS −1,715.33 ns（−25.9%）、Area 419,843.80 µm²（+9.43 µm² / +0.002%，Leaf Cells −1,076）；Tier 2b --pt-only（mem_top 4×g_bank BANK_ID=0..3 逐实例替换）：l2_bank 退出 Top-100（97→0），mem_top 全局 WNS −0.6855→−0.6827 ns（+2.8 ps）、TNS −12.5%
 ---
 
 # l2_cache 设计文档
@@ -47,8 +47,12 @@ depth: Tier 1 28nm 真 1RW 2.727 mm²/bank / WNS −2.97 ns（l2_bank 256 KiB �
   - **写命中 / 干净受害者替换**：S2 单拍 `data_we`。
   - **脏受害者替换**：第 1 拍（S2）分配 `VQ_WAIT_DATA` 状态 VQD 槽、发起 `data_re[vic]` 并置 `ev_st_q = EV_WAIT_RD`；第 2 拍（`EV_WAIT_RD`）保持 `u_data_sram` 空闲（`en = 0`）满足 2 周期读保持；第 3 拍（`EV_DO_WR`）锁存 512b 受害者行进 VQD 并置 `VQ_WAIT_AW`，同拍 `data_we[vic]` 写入新行。
   - **纯 FF 停顿**：`s2_stalled = (s2_q.kind != OP_NONE) && (data_rd_hold_q || (ev_st_q != EV_IDLE))`，与 S2 Tag 比较零耦合。仿真 SVA 对每路 Data SRAM 断言 `!(data_re && data_we)` 且 `prev_data_re_q |-> !(data_re || data_we)`。
-- **S0 寄存态并行仲裁与跨模块解耦**：
-  - S0 仅读寄存态（`mshr_q` / `vqd_q` / `rout_cnt_q` / `s1_q` / `s2_q` / `dp*_q` / 队列），含 `evict_set_haz_q` 封闭同组跨 tag 脏驱逐 VQD 冒险，5 路候选（Refill > Wr > PTW > Rd > PF）并行评估 + 扁平 5:1 优先级选通；`BYPASS_RD` `MS_WAIT_REFILL` 走 S0→S1→S2（`tag_re = 0`）使 Step 4 零写 `r_out_q`；`stale_drop && MS_WAIT_REFILL` 由独立 FF 规则释放；`r_out_q` 改为 16 项环形缓冲 + 单级并行 waiter 写入。
+- **S0 寄存态并行仲裁、队首预寄存与并行多入队重构（Wave 1c / Wave 5 / `rtl/l2bank-0cyc`）**：
+  - S0 仅读寄存态（`mshr_q` / `vqd_q` / `rout_cnt_q` / `s1_q` / `s2_q` / `dp*_q` / 队列），含 `evict_set_haz_q` 封闭同组跨 tag 脏驱逐 VQD 冒险，5 路候选（Refill > Wr > PTW > Rd > PF）并行评估 + 扁平 5:1 优先级选通；`BYPASS_RD` `MS_WAIT_REFILL` 走 S0→S1→S2（`tag_re = 0`）使 Step 4 零写 `r_out_q`；`stale_drop && MS_WAIT_REFILL` 由独立 FF 规则释放；`r_out_q` 为 16 项环形缓冲 + 单级并行 waiter 写入，出口 `rout_head` 由预寄存 one-hot 指针 `rout_head_oh_q` 经 `ttg_onehot_mux` 选通。
+  - **4 条入口队列队首预寄存 + one-hot 队首指针**：`rd_q`/`ptw_q`/`pf_q` 分别预寄存 `*_front_q` 与 `*_head_oh_q`（`wr_q` 仅预寄存 47-bit 控制头 `wr_front_ctrl_q` + 独立 4-bit `wr_head_oh_q` one-hot 指针，576-bit 写数据/掩码由 `wr_head_oh_q` 并行经 `ttg_onehot_mux` 选出，零大面积膨胀）；空队入队直通、1 项同拍出队+入队旁路、多项出队经旋转 `*_head_oh_p1` 预读 `head+1`（仅在 `pop_*` 末级 2:1 选通），彻底消除 `rd_head_q/ptw_head_q/wr_head_q/pf_head_q → N:1 读 mux` 串入 S0 仲裁。全部 one-hot 指针与 `*_front_q` 均带 `ifndef SYNTHESIS` SVA 不变量断言。
+  - **零加法器候选级联多入队（`rd_q`）与 `pop_*`/晚到端口 2/3 末级解耦**：`rd_q`（4 入口）由寄存态 `rd_cnt_q`/`rd_tail_q` + `pop_rd` 提前并算全部 5 档 `rd_cnt_c[0..4]`/`rd_tail_c[0..4]` 及逐槽空位 `has_room_i`，早到端口 0..1 先压紧选出 3 档相邻候选，晚到端口 2（`rd_push_v[2]`/`rd_push_req[2]`）与最晚端口 3（`rd_push_v[3]`/`rd_push_req[3]`）在 `rd_cnt_q`/`rd_tail_q`/`rd_q_q`/`rd_front_q` 寄存前仅走纯 2:1 mux 级联（零加法器/零比较器）；`wr_q`（2 入口）采用同构并行压紧与 `pop_wr` 末级解耦（满队同拍出队+入队时写优先于清除 `wr_valid_d`）。
+  - **S2 Tag 前递命中预寄存（`s2_tag_fwd_q`）**：利用 `s2_tag_wr_en == 1` 蕴含 `!s2_stalled`（次拍 `s2_set == 当拍 s1_set`），预寄存 1-bit `s2_tag_fwd_q <= s2_tag_wr_en && (s1_set == s2_set)`（带 SVA 全等断言），彻底将 9-bit `s2_set == tag_wr_set_q` 比较器移出 `s2_meta_eff → s2_hit_any → pf_s3_trig_v / pf_evict_v → u_bop / u_bingo` 跨模块关键路径。
+  - **S0 信用比较消元与 one-hot MSHR 命中 + S2 SRRIP 扁平化**：`avail_mshr`/`avail_vqd`/`avail_rout` 消除“减法→钳位 0→比较”链，改为平行阈值比较（`used_rout_c <= 16 - waiter_cnt`、`!used_rout_c[4]`、`free_mshr_c >= tp_mshr_c + K`、`free_vqd_c > tp_vqd_c`）；MSHR 匹配与 Refill 选槽采用 6-bit 最低位 one-hot（`first_set_oh6`）直接驱动 `c_wr_stale`/`c_ptw_merge`/`c_rd_merge`/`s4_trig`/`mshr_d`，消除 `ms_idx` 编码→6:1 mux 往返；S2 SRRIP 受害者选择与 `add_r` 改为 2-bit `rrpv == 3/2/1` 扁平并算（`s2_vic_oh`），Data SRAM 各路使能直接由 one-hot `data_way_oh` 驱动。
   - `l2_bank` 向 `l2_cache` 导出寄存队列计数（`*_cnt_q`）与寄存态下游 AR/AW 请求（`mshr_q` / `vqd_q` 剔除当前在途槽），彻底切断 `l2_bank ↔ l2_cache` 跨模块组合环。
 
 ## 4. 结构
@@ -60,14 +64,15 @@ l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AX
   └ l2_bingo       (Bingo 4KB 空间预取器：AGT/FT/PHT + 节流 + 16 项 bingo_q)
 ```
 
-## 5. 验证结果（2026-12-01）
+## 5. 验证结果
 
-- `scripts/lint.sh rtl/memsys/l2_cache`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh`：**0 告警 / 0 错误 / 0 UNOPTFLAT**；
-- `SOC_FM=1 SOC_ASSERT=1` `fm_gate.sh`：**77/77 PASS**，0 FM 错误，0 SVA 断言失败，77/77 与 `trace-model-l2l3` 逐程序 **0 周期偏差**；
-- `soc_gate.sh`（`chip_top` 真实 AXI4 + 外设，DDR64 + DDR128，`--assert`）：**11/11 PASS**；
-- `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
-- TSMC 28nm + PrimeTime Tier 1 PPA（`l2_bank`，`mode=real`，`clk=0.50ns`）：67 颗真 1RW 宏，`2.727 mm²`，`PT_LINK_STATUS=1`。
+- 2026-12-01（EXP-076 初版）：`scripts/lint.sh rtl/memsys/l2_cache`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh` 0 告警/0 错误；`SOC_FM=1 SOC_ASSERT=1` `fm_gate.sh` 77/77 PASS；`soc_gate.sh` 11/11 PASS；Linux 26 窗 26/26 PASS；TSMC 28nm Tier 1 `l2_bank` 67 宏 `2.727 mm²`。
+- 2026-12-12（`rtl/l2bank-0cyc` 0 周期关键路径压减与死代码清理）：
+  - `tests/l2bank_0cyc_eq/run.sh 50000`（新旧 `l2_bank` 逐拍等价对拍，含定向 `4'b1000` 端口 3 旁路与剔除 `s2_tag_fwd_q` 故障注入，在 `sim` 与 `-DSYNTHESIS` 双构建中均由 `eq_top.sv` 输出对拍比较器捕获）：`sim`（`--assert --x-initial unique`）与 `synth`（`-DSYNTHESIS --x-initial unique`）均 **50,334 拍 0 不一致**；新增 one-hot 指针、`*_front_q`、`ev_way_oh_q`、`s2_tag_fwd_q`（同步复位）SVA 断言 0 违例。
+  - 全套门禁：`doc_lint` 105 文件 0 错（rc=0）、`lint` 41 dirs + `lint_chip` + `lint_soc` 0 告警（rc=0）、`fm_gate`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）78/78 PASS 0 周期差（rc=0）、Linux 26/26 窗 PT/UP 逐拍全等（rc=0）。
+  - SMIC 12nm RVT+LVT（`SMIC12_ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra` + 全 DRC, 17 实宏 2-cycle MCP）：Tier 2c（`BANK_ID=0`, `CHAR_TCL_MISSES=0`）WNS `-0.6826 → -0.5774 ns`（**+105.2 ps**）、CPL `0.47 → 0.37 ns`（`-0.10 ns`）、18→14 级、内部 `reg2reg` `-0.53 → -0.33 ns`（+200 ps）、TNS `-25.9%`（`+599.51 ns`）、Area `419,834.37 → 419,843.80 µm²`（`+9.43 µm²` / `+0.002%`，Comb `-163.50 µm²` / Noncomb `+172.94 µm²`，Leaf Cells `-1,076`）；Tier 2b `--pt-only`（`mem_top` 4×`g_bank[0..3]` 各自保留独立 `BANK_ID=0,1,2,3` 专用网表逐实例替换，196 MCP）：`l2_bank` **退出 `mem_top` Top-100（`97 → 0`）**，原 `#1` `g_bank → u_bop` `-0.6855 → -0.58 ns`（+105 ps）、`mem_top` 全局 WNS `-0.6855 → -0.6827 ns`（`+2.8 ps`）、CPL `1.2921 → 1.2921 ns`、TNS `-12.5%`（`+15,145.47 ns`），`rd_push_v` 共享网负载/压摆率留作 Nightly 全量 DC/PT 观察项。
 
 ## 6. 变更记录
 
 - 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`l2_bank` 复用 Wave 4 `l3_slice` 方案——`tag_pipe_t` 随路携带 `ref_wcnt`/`ref_need_vqd`（切断 `s1_q/s2_q → mshr_q[psl]` 查表）、新增寄存态 `dp_rout_cnt_q`（带 SVA）、并将 `wr_q`/`ptw_q`/`rd_q`/`pf_q` 4 条队列全部改为零移位环形缓冲（`head_q`/`tail_q`/`valid_q` 位图）。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 17 宏 + 2-cycle MCP）DC：`l2_bank` WNS **`−0.16 → −0.14 ns`**（CPL `0.76 → 0.75 ns`, TNS **`−1,405 → −944` (−33%)**, `423.5k µm²`）。
+- 2026-12-12（`rtl/l2bank-0cyc`，纯 0 周期关键路径与逻辑级数压减）：针对 Wave 5 顶路径 `rd_head_q → rd_q_q`（38 级 / `0.75 ns`），实施 5 项纯 0 周期 RTL 重构——(1) 4 条入口队列预寄存 `*_front_q`（`wr_q` 仅预寄存 47-bit `wr_front_ctrl_q` + 独立 4-bit `wr_head_oh_q` + `ttg_onehot_mux` 选 576-bit 写载荷）与旋转 one-hot 队首指针 `*_head_oh_q`（含 `rout_head_oh_q`，带 SVA）；(2) `rd_q` 零加法器预计算候选级联，将晚到端口 `rd_push_v[2..3]` / `rd_push_req[2..3]` 下推至纯 2:1 mux 末级选通，并解耦 `wr_q`/`ptw_q`/`pf_q` 并行 `pop_*`；(3) 预寄存 1-bit `s2_tag_fwd_q`（带 SVA）消除 S2 9-bit 比较器跨模块瓶颈；(4) S0 信用阈值直比消元 + 6-bit 最低位 one-hot MSHR 匹配；(5) S2 SRRIP 2-bit `rrpv` 扁平受害者/增量并算与 one-hot `data_way_oh` 直驱 Data SRAM（并删除 `l2_pkg.sv` 死函数 `l2_srrip_victim`；严守 100% 纯同步 1RW SRAM 与 2-cycle MCP 红线）。SMIC 12nm Tier 2c（`BANK_ID=0`）WNS **+105.2 ps**（`-0.6826 → -0.5774 ns`，CPL `0.47 → 0.37 ns`）、总面积 `+9.43 µm²`（`+0.002%`，Comb `-163.50 µm²` / Noncomb `+172.94 µm²`）；Tier 2b `--pt-only`（4×`g_bank[0..3]` 各自保留 `BANK_ID=0..3` 专用网表）`l2_bank` 退出 `mem_top` Top-100（`97 → 0`），`mem_top` 全局 WNS `-0.6855 → -0.6827 ns`（`+2.8 ps`）、TNS `-12.5%`。
