@@ -70,7 +70,7 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | 入 | `rob_bcast_flush`、`dec_bcast_mispred` | 全局冲刷（`FLUSH_REG` 后晚一拍，docs/FLUSH_REG.md）、误预测 |
 | 出 | `dis2ren_ready` | 重命名可以送下一组 |
 | 出 | `dis2rob_dis_fire[8]`、`dis2rob_uop_*[8]` | 本拍分派的 lane 和写进 ROB 的字段（含 `rob_idx`、`expect_mask`、`fs_need`） |
-| 出 | `dis2iss_req_valid / _uop_* [IQ_NUM][8]` | 每个队列的 8 个请求口 |
+| 出 | `dis2iss_req_valid[IQ_NUM*8-1:0]` / `dis2iss_req_uop[IQ_NUM*8*DIS_ISS_UOP_W-1:0]` | 每个队列的 8 个请求口（1D packed 扁平向量） |
 | 出 | `dis2lsu_*`、`dis2lsu_ldq_*` | LSU 的 STQ / LDQ 分配请求（store 带 `alloc_req`、`rob_idx / rob_flag`、`stq_mdp`；load 带 `ldq_alloc_req`、`ldq_idx`、`rob_idx / rob_flag`、`mdp`、`pc`） |
 | 出 | `pmu_slot_valid[8]` | PMU：这一级每个 lane 是否有指令 |
 

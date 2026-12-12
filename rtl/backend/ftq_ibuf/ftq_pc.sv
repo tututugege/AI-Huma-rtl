@@ -81,7 +81,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     logic [XLEN_BITS-1:0]           next_pc;
   } ftq_pc_ent_t;
 
-  ftq_pc_ent_t bank_q [NB][NL];
+  ftq_pc_ent_t mem_q [FTQ_SIZE];
 
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [XLEN_BITS-1:0] ent_pc(
@@ -101,9 +101,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     /* verilator lint_on UNUSEDSIGNAL */
     logic [FTQ_IDX_WIDTH-1:0] ifu_p1;
     ifu_p1          = ifu_ptr + FTQ_IDX_WIDTH'(1);
-    ie0             = bank_q[ifu_ptr[BW-1:0]][ifu_ptr[FTQ_IDX_WIDTH-1:BW]];
-    ie1             = bank_q[ifu_p1[BW-1:0]][ifu_p1[FTQ_IDX_WIDTH-1:BW]];
-    pe              = bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]];
+    ie0             = mem_q[ifu_ptr];
+    ie1             = mem_q[ifu_p1];
+    pe              = mem_q[pd_idx];
     ifu_addr        = ie0.pc0;
     ifu_next_set_idx = ie1.pc0[11:6];
     pd_base_pc      = pe.pc0;
@@ -115,7 +115,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   always_comb begin
     for (int p = 0; p < FTQ_PRF_PC_PORT_NUM; p++) begin
       ftq_pc_ent_t e;
-      e                 = bank_q[prf_idx[p][BW-1:0]][prf_idx[p][FTQ_IDX_WIDTH-1:BW]];
+      e                 = mem_q[prf_idx[p]];
       prf_pc[p]         = ent_pc(e, prf_off[p]);
       prf_pred_taken[p] = e.pred_taken[prf_off[p]];
       prf_is_rvc[p]     = e.is_rvc[prf_off[p]];
@@ -133,7 +133,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     for (int b = 0; b < NB; b++) begin
       logic [LW-1:0] r;
       r         = (BW'(b) < hb) ? (hl + LW'(1)) : hl;
-      cm_win[b] = bank_q[b][r];
+      cm_win[b] = mem_q[{r, BW'(b)}];
     end
   end
 
@@ -162,7 +162,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     for (int b = 0; b < NB; b++) begin
       logic [LW-1:0] r;
       r          = (BW'(b) < db) ? (dl + LW'(1)) : dl;
-      dis_win[b] = bank_q[b][r];
+      dis_win[b] = mem_q[{r, BW'(b)}];
     end
   end
 
@@ -184,10 +184,10 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   // ---- 4. Mutually-exclusive per-entry writes (S0 / S2 / PD / Mispred) ----
   always_ff @(posedge clk) begin
     if (mispred_en) begin
-      bank_q[mispred_idx[BW-1:0]][mispred_idx[FTQ_IDX_WIDTH-1:BW]].next_pc <= mispred_target;
+      mem_q[mispred_idx].next_pc <= mispred_target;
     end else begin
       if (s0_wr_en) begin
-        bank_q[s0_idx[BW-1:0]][s0_idx[FTQ_IDX_WIDTH-1:BW]] <= '{
+        mem_q[s0_idx] <= '{
           pc0:        s0_addr,
           carry:      1'b0,
           pred_taken: '0,
@@ -196,15 +196,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         };
       end
       if (s2_wr_en) begin
-        bank_q[s2_idx[BW-1:0]][s2_idx[FTQ_IDX_WIDTH-1:BW]].pred_taken <= s2_pred_dir;
-        bank_q[s2_idx[BW-1:0]][s2_idx[FTQ_IDX_WIDTH-1:BW]].next_pc    <= s2_next_pc;
+        mem_q[s2_idx].pred_taken <= s2_pred_dir;
+        mem_q[s2_idx].next_pc    <= s2_next_pc;
       end
       if (pd_fire) begin
-        bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]].pc0        <= pd_pc0;
-        bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]].carry      <= pd_carry;
-        bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]].pred_taken <= pd_pred_dir;
-        bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]].is_rvc     <= pd_is_rvc;
-        bank_q[pd_idx[BW-1:0]][pd_idx[FTQ_IDX_WIDTH-1:BW]].next_pc    <= pd_next_pc;
+        mem_q[pd_idx].pc0        <= pd_pc0;
+        mem_q[pd_idx].carry      <= pd_carry;
+        mem_q[pd_idx].pred_taken <= pd_pred_dir;
+        mem_q[pd_idx].is_rvc     <= pd_is_rvc;
+        mem_q[pd_idx].next_pc    <= pd_next_pc;
       end
     end
   end

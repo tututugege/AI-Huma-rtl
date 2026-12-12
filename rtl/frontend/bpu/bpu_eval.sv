@@ -13,7 +13,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  ftb_ah_pipe_t            ah_a1_raw_q,
   input  logic                    ftb0_hit,
   input  ftb_ent_t                ftb0_ent,
-  input  logic [15:0][3:0]        ah_use_alt,
+  input  logic [63:0]             ah_use_alt,
   // S2 inputs (r1_q + Main FTB1 SRAM + self0 FF)
   /* verilator lint_off UNUSEDSIGNAL */
   input  blk_t                    r1_q,

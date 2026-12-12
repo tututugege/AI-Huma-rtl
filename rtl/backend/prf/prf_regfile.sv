@@ -16,17 +16,18 @@ module prf_regfile import ttg_cfg_pkg::*; #(
 ) (
   input  logic                 clk,
   input  logic                 rst_n,
-  input  logic [NREG-1:0]      reg_wr_en,
-  input  logic [XLEN_BITS-1:0] reg_wr_data  [NREG],
-  input  logic [ROW_LO_N-1:0]  bank_rd_lo   [NBANK][BANK_NRD],
-  input  logic [ROW_HI_N-1:0]  bank_rd_hi   [NBANK][BANK_NRD],
-  output logic [XLEN_BITS-1:0] bank_rd_data [NBANK][BANK_NRD]
+  input  logic [NREG-1:0]                     reg_wr_en,
+  input  logic [XLEN_BITS-1:0]                reg_wr_data  [NREG],
+  input  logic [NBANK*BANK_NRD*ROW_LO_N-1:0]  bank_rd_lo,
+  input  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi,
+  output logic [NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data
 );
 
   logic [XLEN_BITS-1:0] reg_file_q [NREG];
 
   for (genvar b = 0; b < NBANK; b++) begin : g_bank
     for (genvar k = 0; k < BANK_NRD; k++) begin : g_rd
+      localparam int BK = b * BANK_NRD + k;
       logic [XLEN_BITS-1:0] grp_data [ROW_HI_N];
       for (genvar hi = 0; hi < ROW_HI_N; hi++) begin : g_hi
         logic [XLEN_BITS-1:0] grp_in [ROW_LO_N];
@@ -34,15 +35,15 @@ module prf_regfile import ttg_cfg_pkg::*; #(
           assign grp_in[lo] = reg_file_q[(hi * ROW_LO_N + lo) * NBANK + b];
         end
         ttg_onehot_mux #(.N(ROW_LO_N), .W(XLEN_BITS)) u_lo (
-          .sel  (bank_rd_lo[b][k]),
+          .sel  (bank_rd_lo[BK * ROW_LO_N +: ROW_LO_N]),
           .data (grp_in),
           .out  (grp_data[hi])
         );
       end
       ttg_onehot_mux #(.N(ROW_HI_N), .W(XLEN_BITS)) u_hi (
-        .sel  (bank_rd_hi[b][k]),
+        .sel  (bank_rd_hi[BK * ROW_HI_N +: ROW_HI_N]),
         .data (grp_data),
-        .out  (bank_rd_data[b][k])
+        .out  (bank_rd_data[BK * XLEN_BITS +: XLEN_BITS])
       );
     end
   end

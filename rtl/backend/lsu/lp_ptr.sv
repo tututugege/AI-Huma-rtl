@@ -26,7 +26,7 @@ module lp_ptr
   // P10 allocation
   input  logic [NDIS-1:0]     al_req,
   output logic [SQ-1:0]       al_v,
-  output logic [SQ-1:0][NDIS-1:0] al_slot,
+  output logic [SQ*NDIS-1:0]  al_slot,
   // P11 mispredict cut (entry ROB pointer)
   input  logic [ROBW-1:0]     sq_rob_idx [SQ],
   input  logic [SQ-1:0]       sq_rob_flag,
@@ -99,7 +99,7 @@ module lp_ptr
     for (genvar i = 0; i < NDIS; i++) begin : g_p
       assign hit[i] = al_req[i] && (tail_tag_q[SQW-1:0] + SQW'(n_req[i])) == SQW'(s);
     end
-    assign al_slot[s] = hit;
+    assign al_slot[s * NDIS +: NDIS] = hit;
     assign al_v[s] = |hit;
   end
 

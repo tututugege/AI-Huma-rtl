@@ -27,24 +27,26 @@ module ftq_meta import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     for (int s = 0; s < BACKEND_FETCH_WIDTH; s++) wr_entry.slots[s] = wr_meta[s];
   end
 
-  ftq_meta_entry_t bank_q [NB][NL];
-  always_ff @(posedge clk) begin
-    if (wr_en) begin
-      bank_q[wr_idx[BW-1:0]][wr_idx[FTQ_IDX_WIDTH-1:BW]] <= wr_entry;
-    end
-  end
-
   // 8-bank commit window anchored at registered comm_ptr (decouples from ROB commit_valid -> comm_ptr_d)
+  logic [BW-1:0] hb;
+  logic [LW-1:0] hl;
+  assign hb = comm_ptr[BW-1:0];
+  assign hl = comm_ptr[FTQ_IDX_WIDTH-1:BW];
+
   ftq_meta_entry_t win [NB];
-  always_comb begin
-    logic [BW-1:0] hb;
-    logic [LW-1:0] hl;
-    hb = comm_ptr[BW-1:0];
-    hl = comm_ptr[FTQ_IDX_WIDTH-1:BW];
-    for (int b = 0; b < NB; b++) begin
-      logic [LW-1:0] r;
-      r      = (BW'(b) < hb) ? (hl + LW'(1)) : hl;
-      win[b] = bank_q[b][r];
+  for (genvar b = 0; b < NB; b++) begin : g_bank
+    ftq_meta_entry_t mem_q [NL];
+    logic [LW-1:0]   rd_row;
+    if (b == NB - 1) begin : g_last
+      assign rd_row = hl;
+    end else begin : g_other
+      assign rd_row = (BW'(b) < hb) ? (hl + LW'(1)) : hl;
+    end
+    assign win[b] = mem_q[rd_row];
+    always_ff @(posedge clk) begin
+      if (wr_en && (wr_idx[BW-1:0] == BW'(b))) begin
+        mem_q[wr_idx[FTQ_IDX_WIDTH-1:BW]] <= wr_entry;
+      end
     end
   end
 

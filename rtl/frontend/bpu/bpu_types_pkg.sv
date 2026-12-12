@@ -219,7 +219,7 @@ package bpu_types_pkg;
 
   function automatic ah_tage_slot_sel_t ah_ex_tage_select_slot(input ex_tage_ix_t ix,
                                                                input ex_tage_slot_raw_t r,
-                                                               input logic [15:0][3:0] use_alt_vec);
+                                                               input logic [63:0] use_alt_vec);
     ah_tage_slot_sel_t res;
     logic [EX_TN-1:0]  h0, h1, hit, p_oh, a_oh, t_way, t_ge4, t_ualt;
     logic [2:0]        t_cnt [EX_TN];
@@ -230,7 +230,7 @@ package bpu_types_pkg;
     logic              any_p, any_a, ua_le;
 
     res   = '0;
-    ua_le = (use_alt_vec[ix.w[5:2]] <= FTB_USE_ALT_THR);
+    ua_le = (use_alt_vec[{ix.w[5:2], 2'b00} +: 4] <= FTB_USE_ALT_THR);
     for (int t = 0; t < EX_TN; t++) begin
       h0[t]     = !r.sup_mask[t] && (r.tag[t][0] == ix.tag[t]);
       h1[t]     = !r.sup_mask[t] && (r.tag[t][1] == ix.tag[t]);

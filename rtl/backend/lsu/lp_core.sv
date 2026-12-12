@@ -146,7 +146,7 @@ module lp_core
   logic            head_flag_q;
   logic [CNTW-1:0] count_q, ccount_q;
   logic [SQ-1:0]   alive_w, win4, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
-  logic [SQ-1:0][NDIS-1:0] al_slot;
+  logic [SQ*NDIS-1:0] al_slot;
   logic [SQ-1:0]   trp_v, d_elig, d_rdy, sd_acc;
   lp_sta_info_t    vw [SQ];
   logic [NST-1:0]  sa_acc;

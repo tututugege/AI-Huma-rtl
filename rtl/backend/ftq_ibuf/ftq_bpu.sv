@@ -10,7 +10,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::KIND_W; import bpu_types
   // PD write port (at pd_idx)
   input  logic                        pd_fire,
   input  logic [FTQ_IDX_WIDTH-1:0]    pd_idx,
-  input  logic [FETCH_WIDTH-1:0][KIND_W-1:0] pd_kind,
+  input  logic [FETCH_WIDTH*KIND_W-1:0] pd_kind,
   // Mispredict lookup port
   input  logic [FTQ_IDX_WIDTH-1:0]    rd_idx,
   input  logic [FTQ_OFFSET_WIDTH-1:0] rd_offset,
@@ -18,15 +18,18 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::KIND_W; import bpu_types
   output logic [2:0]                  rd_type
 );
 
-  logic [FTB_BLK_ID_W-1:0]            id_q   [FTQ_SIZE];
-  logic [FETCH_WIDTH-1:0][KIND_W-1:0] kind_q [FTQ_SIZE];
+  logic [FTB_BLK_ID_W-1:0]          id_q   [FTQ_SIZE];
+  logic [FETCH_WIDTH*KIND_W-1:0]    kind_q [FTQ_SIZE];
 
-  logic [FETCH_WIDTH-1:0][KIND_W-1:0] kind_r;
+  logic [FETCH_WIDTH*KIND_W-1:0]    kind_r;
 
   always_comb begin
     kind_r  = kind_q[rd_idx];
     rd_blk  = id_q[rd_idx];
-    rd_type = kind_r[rd_offset];
+    rd_type = '0;
+    for (int s = 0; s < FETCH_WIDTH; s++) begin
+      if (rd_offset == FTQ_OFFSET_WIDTH'(s)) rd_type = kind_r[s * KIND_W +: KIND_W];
+    end
   end
 
   always_ff @(posedge clk) begin

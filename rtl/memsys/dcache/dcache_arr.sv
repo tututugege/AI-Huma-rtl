@@ -22,8 +22,8 @@ module dcache_arr
   input  logic [31:0]          rd_addr       [NSLOT],
   output logic [WAYS-1:0]      rd_valid      [NSLOT],
   output logic [WAYS-1:0]      rd_pf         [NSLOT],
-  output logic [TAG_W-1:0]     rd_tag        [NSLOT][WAYS],
-  output logic [DW-1:0]        rd_data       [NLD][WAYS],
+  output logic [NSLOT*WAYS*TAG_W-1:0] rd_tag,
+  output logic [NLD*WAYS*DW-1:0]      rd_data,
   // S2 fill snapshot outputs (whole set, 4 ways x 512b)
   input  logic [SET_W-1:0]     fs_set,
   output logic [WAYS-1:0]      fs_valid,
@@ -173,9 +173,7 @@ module dcache_arr
       .rdata(t_rdata)
     );
 
-    for (genvar w = 0; w < WAYS; w++) begin : g_tw
-      assign rd_tag[k][w] = t_rdata[w * TAG_W +: TAG_W];
-    end
+    assign rd_tag[k * WAYS * TAG_W +: WAYS * TAG_W] = t_rdata;
 
 `ifndef SYNTHESIS
     assert property (@(posedge clk) disable iff (!rst_n) !(s1_rd_en[k] && fw_en));
@@ -212,7 +210,7 @@ module dcache_arr
 `endif
 
   // ------------------------------------------------------------------ 8 word-banks x 4 ways 1RW Data SRAMs (256 x 64)
-  logic [DW-1:0] dbank_rdata [WBANKS][WAYS];
+  logic [DW-1:0] dbank_rdata [WBANKS * WAYS];
 
   for (genvar b = 0; b < WBANKS; b++) begin : g_dbank
     logic             ld_re_b;
@@ -275,10 +273,10 @@ module dcache_arr
         .addr (d_addr),
         .wdata(d_wdata),
         .wmask(d_wmask),
-        .rdata(dbank_rdata[b][w])
+        .rdata(dbank_rdata[b * WAYS + w])
       );
 
-      assign fs_line[w][b * DW +: DW] = dbank_rdata[b][w];
+      assign fs_line[w][b * DW +: DW] = dbank_rdata[b * WAYS + w];
 
 `ifndef SYNTHESIS
       // Strict TRUE 1RW mutual exclusion on every Data SRAM macro
@@ -293,7 +291,7 @@ module dcache_arr
     logic [WBANK_W-1:0] wb;
     assign wb = rd_addr[i][SB_OFF +: WBANK_W];
     for (genvar w = 0; w < WAYS; w++) begin : g_ld_w
-      assign rd_data[i][w] = dbank_rdata[wb][w];
+      assign rd_data[(i * WAYS + w) * DW +: DW] = dbank_rdata[{wb, 2'(w)}];
     end
   end
 

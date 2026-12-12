@@ -169,6 +169,8 @@ package dis_pkg;
     uop_op_e                   op;
   } dis_iss_uop_t;
 
+  localparam int DIS_ISS_UOP_W = $bits(dis_iss_uop_t);
+
   // One dispatched instruction as sent to the ROB (DisRobIO::DisRobUop, fields ROB actually consumes).
   typedef struct packed {
     logic [XLEN_BITS-1:0]        diag_val;

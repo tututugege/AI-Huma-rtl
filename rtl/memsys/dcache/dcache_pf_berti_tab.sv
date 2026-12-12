@@ -34,12 +34,14 @@ module dcache_pf_berti_tab (
     logic [1:0]        st;
   } dl_t;
 
+  localparam int DL_W = $bits(dl_t);
+
   // ---------------- state ----------------
-  logic [DPCS-1:0]  pc_v_q;
-  logic [31:0]      pc_q   [DPCS];
-  logic [4:0]       cnt_q  [DPCS];
-  logic [3:0]       lru_q  [DPCS];
-  dl_t              dl_q   [DPCS][DDELTAS];
+  logic [DPCS-1:0]           pc_v_q;
+  logic [31:0]               pc_q   [DPCS];
+  logic [4:0]                cnt_q  [DPCS];
+  logic [3:0]                lru_q  [DPCS];
+  logic [DDELTAS*DL_W-1:0]   dl_q   [DPCS];
 
   // ---------------- 1. Search PC lookup / victim selection ----------------
   logic [DPCS-1:0]  hit_vec, hit_oh, inv_oh, lru_vec, lru_oh;
@@ -77,14 +79,10 @@ module dcache_pf_berti_tab (
   logic             unm0_any, unm1_any;
   logic [3:0]       unm0_idx, unm1_idx;
 
+  logic [DDELTAS*DL_W-1:0] cur_dl_row;
+  ttg_onehot_mux #(.N(DPCS), .W(DDELTAS * DL_W)) u_dl_rd (.sel(hit_oh), .data(dl_q), .out(cur_dl_row));
   for (genvar m = 0; m < DDELTAS; m++) begin : g_cur_dl
-    logic [$bits(dl_t)-1:0] dl_col [DPCS];
-    logic [$bits(dl_t)-1:0] dl_sel;
-    for (genvar p = 0; p < DPCS; p++) begin : g_col
-      assign dl_col[p] = dl_q[p][m];
-    end
-    ttg_onehot_mux #(.N(DPCS), .W($bits(dl_t))) u_dl_rd (.sel(hit_oh), .data(dl_col), .out(dl_sel));
-    assign cur_dl[m] = dl_t'(dl_sel);
+    assign cur_dl[m] = dl_t'(cur_dl_row[m * DL_W +: DL_W]);
   end
 
   // ---------------- Stage T1a -> T1b pipeline register (breaks PC CAM + cur_dl read from 16x16 match + pick_k)
@@ -275,16 +273,18 @@ module dcache_pf_berti_tab (
   ttg_onehot_to_idx #(.N(DPCS), .IDXW(4)) u_thit_i (.onehot(t_hit_oh), .idx(t_hit_idx));
 
   always_comb begin
+    logic [DDELTAS*DL_W-1:0] t_row;
+    t_row     = dl_q[t_hit_idx];
     trig_mask = '0;
     for (int m = 0; m < DDELTAS; m++) begin
-      logic ev;
-      logic [1:0] est;
-      ev           = dl_q[t_hit_idx][m].v;
-      est          = dl_q[t_hit_idx][m].st;
-      trig_mask[m] = t_hit_any && ev && (est != 2'd0);
-      trig_d[m]    = dl_q[t_hit_idx][m].d;
-      trig_st[m]   = est;
-      trig_cov[m]  = dl_q[t_hit_idx][m].last_cov;
+      /* verilator lint_off UNUSEDSIGNAL */
+      dl_t de;
+      /* verilator lint_on UNUSEDSIGNAL */
+      de           = dl_t'(t_row[m * DL_W +: DL_W]);
+      trig_mask[m] = t_hit_any && de.v && (de.st != 2'd0);
+      trig_d[m]    = de.d;
+      trig_st[m]   = de.st;
+      trig_cov[m]  = de.last_cov;
     end
     trig_go = t_hit_any && (|trig_mask);
   end
@@ -301,7 +301,7 @@ module dcache_pf_berti_tab (
       pc_v_q[t1_upd_idx_q] <= 1'b1;
       pc_q[t1_upd_idx_q]   <= t1_pc_q;
       cnt_q[t1_upd_idx_q]  <= upd_cnt;
-      for (int m = 0; m < DDELTAS; m++) dl_q[t1_upd_idx_q][m] <= upd_dl[m];
+      for (int m = 0; m < DDELTAS; m++) dl_q[t1_upd_idx_q][m * DL_W +: DL_W] <= upd_dl[m];
       for (int i = 0; i < DPCS; i++) begin
         if (4'(i) == t1_upd_idx_q) lru_q[i] <= 4'd0;
         else if (pc_v_q[i] && (lru_q[i] < t1_old_lru_q)) lru_q[i] <= lru_q[i] + 4'd1;

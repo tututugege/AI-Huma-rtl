@@ -6,13 +6,13 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   input  logic                  rst_n,
   // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
   input  logic                  rd_en,
-  input logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
   input  logic [EX_TN-1:0]      rd_sup,
   /* verilator lint_off UNUSEDSIGNAL */
   input  ex_tage_ix_t           rd_ix,
   /* verilator lint_on UNUSEDSIGNAL */
   output ex_tage_raw_t          rd_raw,
-  output logic [15:0][3:0]      use_alt_o,
+  output logic [63:0]           use_alt_o,
   // Single-cycle pure commit write (Meta + WRBypass; base comes from u_ftb1 ctr)
   input  logic                  upd_en,
   input  ex_tage_ix_t           upd_ix,
@@ -26,7 +26,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   // Combinational write masks exported to bpu_ftb_arrays for write-wins arbitration
   output logic [EX_TN-1:0]      tbl_wr_mask_o,
   // Per-table 4-bit busy masks (wr | rd0) for deferred 1RW uhi periodic reset
-  input  logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] tbl_busy_mask
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] tbl_busy_mask
 );
 
   localparam int IDX_W     = EX_TAGE_IDX_W;             // 11 (2048 sets)
@@ -58,11 +58,13 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
 
   // Parallel one-hot WRBypass lookup: wrb_q keeps unique valid (tbl, sl, idx) keys by construction.
   // Share upd_sl match (8 cmp) and (tbl, row_idx) match (6x8 cmp) across both ways and provider.
+  localparam int TW_N = EX_TN * EX_TAGE_WAYS;
+
   logic [BPU_WRB_N-1:0]               wrb_sl_m;
-  logic [BPU_WRB_N-1:0]               wrb_oh     [EX_TN][EX_TAGE_WAYS];
-  logic [EX_TN-1:0][EX_TAGE_WAYS-1:0] wrb_hit_tw;
-  logic [2:0]                         wrb_cnt_tw [EX_TN][EX_TAGE_WAYS];
-  logic [1:0]                         wrb_u_tw   [EX_TN][EX_TAGE_WAYS];
+  logic [BPU_WRB_N-1:0]               wrb_oh     [TW_N];
+  logic [TW_N-1:0]                    wrb_hit_tw;
+  logic [2:0]                         wrb_cnt_tw [TW_N];
+  logic [1:0]                         wrb_u_tw   [TW_N];
 
   always_comb begin
     for (int i = 0; i < BPU_WRB_N; i++)
@@ -83,10 +85,10 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
             u_or |= wrb_q[i].u;
           end
         end
-        wrb_oh[t][w]     = oh;
-        wrb_hit_tw[t][w] = |oh;
-        wrb_cnt_tw[t][w] = c_or;
-        wrb_u_tw[t][w]   = u_or;
+        wrb_oh[t * EX_TAGE_WAYS + w]     = oh;
+        wrb_hit_tw[t * EX_TAGE_WAYS + w] = |oh;
+        wrb_cnt_tw[t * EX_TAGE_WAYS + w] = c_or;
+        wrb_u_tw[t * EX_TAGE_WAYS + w]   = u_or;
       end
     end
   end
@@ -100,11 +102,12 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   logic [EX_TN-1:0] free_w, cand_free, chosen_oh;
   logic [EX_TN-1:0] free_pick_oh [2];
   logic [1:0]       free_pick_v;
-  logic [1:0]       u_eff [EX_TN][EX_TAGE_WAYS];
+  logic [1:0]       u_eff [TW_N];
 
   always_comb begin
     logic [1:0] nz_w;
     logic       prov_wrb_h;
+    logic [3:0] prov_tw;
 
     eff_pcpn    = upd_meta_valid ? upd_meta.pcpn : 4'(EX_TN);
     prov_in_rng = eff_pcpn < 4'(EX_TN);
@@ -112,14 +115,15 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     eff_pw      = upd_meta_valid ? upd_meta.prov_way : 1'b0;
     eff_alt     = upd_meta_valid ? upd_meta.alt : upd_base_ctr[1];
     eff_pred    = upd_meta_valid ? upd_meta.pred : upd_base_ctr[1];
+    prov_tw     = {prov_t, eff_pw};
 
-    prov_wrb_h = prov_in_rng && wrb_hit_tw[prov_t][eff_pw];
+    prov_wrb_h = prov_in_rng && wrb_hit_tw[prov_tw];
     prov_cnt   = prov_in_rng
-                 ? (prov_wrb_h ? wrb_cnt_tw[prov_t][eff_pw]
+                 ? (prov_wrb_h ? wrb_cnt_tw[prov_tw]
                                : (upd_meta_valid ? upd_meta.prov_cnt : {1'b0, upd_base_ctr}))
                  : {1'b0, upd_base_ctr};
     prov_u     = prov_in_rng
-                 ? (prov_wrb_h ? wrb_u_tw[prov_t][eff_pw] : (upd_meta_valid ? upd_meta.prov_u : 2'd0))
+                 ? (prov_wrb_h ? wrb_u_tw[prov_tw] : (upd_meta_valid ? upd_meta.prov_u : 2'd0))
                  : 2'd0;
 
     pdir         = prov_cnt[2];
@@ -137,8 +141,10 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     for (int t = 0; t < EX_TN; t++) begin
       nz_w = 2'b00;
       for (int w = 0; w < EX_TAGE_WAYS; w++) begin
-        u_eff[t][w] = wrb_hit_tw[t][w] ? wrb_u_tw[t][w] : (upd_meta_valid ? upd_meta.useful[t][w] : 2'd0);
-        nz_w[w]     = (u_eff[t][w] == 2'd0);
+        u_eff[t * EX_TAGE_WAYS + w] = wrb_hit_tw[t * EX_TAGE_WAYS + w]
+                                      ? wrb_u_tw[t * EX_TAGE_WAYS + w]
+                                      : (upd_meta_valid ? upd_meta.useful[t][w] : 2'd0);
+        nz_w[w]                     = (u_eff[t * EX_TAGE_WAYS + w] == 2'd0);
       end
       free_w[t]    = (nz_w == 2'b11) ? lsfr_q[0] : (nz_w[0] ? 1'b0 : 1'b1);
       cand_free[t] = (4'(t) >= start_t) && (|nz_w);
@@ -170,8 +176,8 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     for (int t = 0; t < EX_TN; t++) begin
       tbl_cnt_new[t] = 3'd0;
       tbl_u_new[t]   = 2'd0;
-      dw             = (u_eff[t][1] < u_eff[t][0]) ? 1'b1 : 1'b0;
-      if (u_eff[t][dw] == 2'd0) dw = ~dw;
+      dw             = (u_eff[t * EX_TAGE_WAYS + 1] < u_eff[t * EX_TAGE_WAYS]) ? 1'b1 : 1'b0;
+      if (u_eff[{3'(t), dw}] == 2'd0) dw = ~dw;
       if (prov_wr_req && (prov_t == 3'(t))) begin
         tbl_wr_mask[t] = 1'b1;
         tbl_way[t]     = eff_pw;
@@ -183,10 +189,10 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
         tbl_way[t]      = free_w[t];
         tbl_cnt_new[t]  = upd_real_dir ? 3'd4 : 3'd3;
         tbl_u_new[t]    = 2'd0;
-      end else if (do_dec_u && (4'(t) >= start_t) && (u_eff[t][dw] != 2'd0)) begin
+      end else if (do_dec_u && (4'(t) >= start_t) && (u_eff[{3'(t), dw}] != 2'd0)) begin
         tbl_wr_mask[t] = 1'b1;
         tbl_way[t]     = dw;
-        tbl_u_new[t]   = u_eff[t][dw] - 2'd1;
+        tbl_u_new[t]   = u_eff[{3'(t), dw}] - 2'd1;
       end
     end
     tbl_wr_mask_o = tbl_wr_mask;
@@ -212,7 +218,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   always_comb begin
     for (int t = 0; t < EX_TN; t++) begin
       logic [15:0] lane_d, lane_m;
-      rst_fire[t] = rst_pend_eff[t] && !tbl_busy_mask[t][rst_row_eff[1:0]];
+      rst_fire[t] = rst_pend_eff[t] && !tbl_busy_mask[t * BPU_AH_TAGE_BANKS + int'(rst_row_eff[1:0])];
       lane_d      = 16'd0;
       lane_m      = 16'd0;
       if (tbl_wr_mask[t]) begin
@@ -244,7 +250,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       .INIT    ({TBL_W{1'b0}}),
       .TAG     ("BPU_AH_EX_TAGE")
     ) u_tbl (
-      .bank_ce('0), .bank_read(ah_bank_req[t]),
+      .bank_ce('0), .bank_read(ah_bank_req[t * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS]),
       .clk         (clk),
       .rst_n       (rst_n),
       .rd0_en      (rd_en && !rd_sup[t]),
@@ -317,13 +323,13 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     logic [BPU_WRB_N-1:0] hit1_oh, hit2_oh;
     logic [2:0]           p1;
     logic [WRB_IDX_W-1:0] pk, ak;
-    hit1_oh  = wrb_oh[prov_t][eff_pw];
+    hit1_oh  = wrb_oh[{prov_t, eff_pw}];
     hit1     = |hit1_oh;
     p1_evict = prov_wr_req && !hit1;
     p1       = p1_evict ? (wrb_ptr_q + 3'd1) : wrb_ptr_q;
     // chosen_t > prov_t whenever prov_wr_req, so newly written pk never matches ak;
     // only mask out wrb_ptr_q if p1_evict overwrote an existing ak entry at wrb_ptr_q.
-    hit2_oh  = wrb_oh[chosen_t][free_w[chosen_t]]
+    hit2_oh  = wrb_oh[{chosen_t, free_w[chosen_t]}]
                & ~(p1_evict ? (BPU_WRB_N'(1) << wrb_ptr_q) : '0);
     hit2     = |hit2_oh;
     pk       = {upd_ix.idx[prov_t], eff_pw};

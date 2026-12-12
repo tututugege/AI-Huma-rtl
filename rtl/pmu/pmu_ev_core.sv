@@ -22,7 +22,7 @@ module pmu_ev_core
   input  logic                                 exception,
   input  logic                                 branch_mispred,  // branch-resolution broadcast
   input  logic                                 dispatch_flush,  // ROB flush as received by dispatch, one cycle later
-  output logic [PMU_NUM_EV-1:0][PMU_INC_W-1:0] ev_inc
+  output logic [PMU_NUM_EV*PMU_INC_W-1:0]      ev_inc
 );
 
   // instruction types (ren_pkg / rob_pkg ITYPE_*)
@@ -96,26 +96,26 @@ module pmu_ev_core
 
   always_comb begin
     ev_inc = '0;
-    ev_inc[PMU_EV_SLOT_FIRE]          = PMU_INC_W'(n_fire);
-    ev_inc[PMU_EV_SLOT_KILLED]        = PMU_INC_W'(n_killed);
-    ev_inc[PMU_EV_SLOT_FE_EMPTY]      = PMU_INC_W'(n_empty);
+    ev_inc[PMU_EV_SLOT_FIRE * PMU_INC_W +: PMU_INC_W]          = PMU_INC_W'(n_fire);
+    ev_inc[PMU_EV_SLOT_KILLED * PMU_INC_W +: PMU_INC_W]        = PMU_INC_W'(n_killed);
+    ev_inc[PMU_EV_SLOT_FE_EMPTY * PMU_INC_W +: PMU_INC_W]      = PMU_INC_W'(n_empty);
     if (recov_now) begin
-      ev_inc[PMU_EV_SLOT_FE_RECOV_FLUSH]   = recov_by_flush ? PMU_INC_W'(n_empty) : '0;
-      ev_inc[PMU_EV_SLOT_FE_RECOV_MISPRED] = recov_by_flush ? '0 : PMU_INC_W'(n_empty);
+      ev_inc[PMU_EV_SLOT_FE_RECOV_FLUSH * PMU_INC_W +: PMU_INC_W]   = recov_by_flush ? PMU_INC_W'(n_empty) : '0;
+      ev_inc[PMU_EV_SLOT_FE_RECOV_MISPRED * PMU_INC_W +: PMU_INC_W] = recov_by_flush ? '0 : PMU_INC_W'(n_empty);
     end
-    ev_inc[PMU_EV_SLOT_BE]            = PMU_INC_W'(n_blocked);
-    ev_inc[PMU_EV_CYC_RECOVERING]     = PMU_INC_W'(recovering_q);
-    ev_inc[PMU_EV_CYCLES]          = PMU_INC_W'(1);
-    ev_inc[PMU_EV_INSTRET]         = PMU_INC_W'(n_retire);
-    ev_inc[PMU_EV_COMMIT_LOAD]     = PMU_INC_W'(n_load);
-    ev_inc[PMU_EV_COMMIT_STORE]    = PMU_INC_W'(n_store);
-    ev_inc[PMU_EV_COMMIT_BRANCH]   = PMU_INC_W'(n_branch);
-    ev_inc[PMU_EV_COMMIT_JUMP]     = PMU_INC_W'(n_jump);
-    ev_inc[PMU_EV_CYC_COMMIT_ZERO] = PMU_INC_W'(n_retire == CW'(0));
-    ev_inc[PMU_EV_CYC_COMMIT_FULL] = PMU_INC_W'(n_retire == CW'(COMMIT_W));
-    ev_inc[PMU_EV_BR_MISPRED]      = PMU_INC_W'(branch_mispred);
-    ev_inc[PMU_EV_FLUSH_EXCEPTION] = PMU_INC_W'(flush && exception);
-    ev_inc[PMU_EV_FLUSH_OTHER]     = PMU_INC_W'(flush && !exception);
+    ev_inc[PMU_EV_SLOT_BE * PMU_INC_W +: PMU_INC_W]            = PMU_INC_W'(n_blocked);
+    ev_inc[PMU_EV_CYC_RECOVERING * PMU_INC_W +: PMU_INC_W]     = PMU_INC_W'(recovering_q);
+    ev_inc[PMU_EV_CYCLES * PMU_INC_W +: PMU_INC_W]             = PMU_INC_W'(1);
+    ev_inc[PMU_EV_INSTRET * PMU_INC_W +: PMU_INC_W]            = PMU_INC_W'(n_retire);
+    ev_inc[PMU_EV_COMMIT_LOAD * PMU_INC_W +: PMU_INC_W]        = PMU_INC_W'(n_load);
+    ev_inc[PMU_EV_COMMIT_STORE * PMU_INC_W +: PMU_INC_W]       = PMU_INC_W'(n_store);
+    ev_inc[PMU_EV_COMMIT_BRANCH * PMU_INC_W +: PMU_INC_W]      = PMU_INC_W'(n_branch);
+    ev_inc[PMU_EV_COMMIT_JUMP * PMU_INC_W +: PMU_INC_W]        = PMU_INC_W'(n_jump);
+    ev_inc[PMU_EV_CYC_COMMIT_ZERO * PMU_INC_W +: PMU_INC_W]    = PMU_INC_W'(n_retire == CW'(0));
+    ev_inc[PMU_EV_CYC_COMMIT_FULL * PMU_INC_W +: PMU_INC_W]    = PMU_INC_W'(n_retire == CW'(COMMIT_W));
+    ev_inc[PMU_EV_BR_MISPRED * PMU_INC_W +: PMU_INC_W]         = PMU_INC_W'(branch_mispred);
+    ev_inc[PMU_EV_FLUSH_EXCEPTION * PMU_INC_W +: PMU_INC_W]    = PMU_INC_W'(flush && exception);
+    ev_inc[PMU_EV_FLUSH_OTHER * PMU_INC_W +: PMU_INC_W]        = PMU_INC_W'(flush && !exception);
   end
 
 endmodule

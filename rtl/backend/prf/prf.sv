@@ -114,10 +114,13 @@ module prf
   logic [N_INT_RD-1:0]       int_rd_lsubyp;
   logic [N_INT_RD-1:0]       int_rd_wbbyp;
   logic [XLEN_BITS-1:0]      int_rdata      [N_INT_RD];
-  logic [XLEN_BITS-1:0]      src_rdata      [2][NIP];
+  logic [XLEN_BITS-1:0]      src1_rdata     [NIP];
+  logic [XLEN_BITS-1:0]      src2_rdata     [NIP];
   logic [XLEN_BITS-1:0]      lane_src1   [NIP];
   logic [XLEN_BITS-1:0]      lane_src2   [NIP];
-  logic [FW-1:0]             fsrc        [3][NIP];
+  logic [FW-1:0]             fsrc1       [NIP];
+  logic [FW-1:0]             fsrc2       [NIP];
+  logic [FW-1:0]             fsrc3       [NIP];
   logic [XLEN_BITS-1:0]      lane_pc     [NIP];
   logic [NIP-1:0]            lane_pred_taken;
   logic [NIP-1:0]            lane_is_rvc;
@@ -150,13 +153,13 @@ module prf
       assign int_rd_byp[R0]    = iss2prf_src1_byp[i];
       assign int_rd_lsubyp[R0] = iss2prf_src1_lsubyp[i];
       assign int_rd_wbbyp[R0]  = iss2prf_src1_wbbyp[i];
-      assign src_rdata[0][i]   = int_rdata[R0];
-      assign lane_src1[i]      = src_rdata[0][i];
+      assign src1_rdata[i]     = int_rdata[R0];
+      assign lane_src1[i]      = src1_rdata[i];
     end else if (i == IQ_STD_PORT_BASE) begin : g_std0_s1
-      assign src_rdata[0][i] = std0_borrow_s1 ? int_rdata[R_STD1] : '0;
-      assign lane_src1[i]    = src_rdata[0][i];
+      assign src1_rdata[i]   = std0_borrow_s1 ? int_rdata[R_STD1] : '0;
+      assign lane_src1[i]    = src1_rdata[i];
     end else begin : g_no_s1
-      assign src_rdata[0][i] = '0;
+      assign src1_rdata[i]   = '0;
       assign lane_src1[i]    = '0;
     end
     if (int_rd_need(1, i)) begin : g_own_s2
@@ -168,7 +171,7 @@ module prf
         assign int_rd_byp[R1]    = std0_borrow_s1 ? iss2prf_src1_byp[IQ_STD_PORT_BASE]      : iss2prf_src2_byp[i];
         assign int_rd_lsubyp[R1] = std0_borrow_s1 ? iss2prf_src1_lsubyp[IQ_STD_PORT_BASE]   : iss2prf_src2_lsubyp[i];
         assign int_rd_wbbyp[R1]  = std0_borrow_s1 ? iss2prf_src1_wbbyp[IQ_STD_PORT_BASE]    : iss2prf_src2_wbbyp[i];
-        assign src_rdata[1][i]   = int_rdata[R1];
+        assign src2_rdata[i]     = int_rdata[R1];
       end else begin : g_std_other
         assign int_rd_raw_v[R1]  = iss2prf_raw_valid[i];
         assign int_rd_en[R1]     = iss2prf_uop[i].src2_en;
@@ -176,15 +179,15 @@ module prf
         assign int_rd_byp[R1]    = iss2prf_src2_byp[i];
         assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
         assign int_rd_wbbyp[R1]  = iss2prf_src2_wbbyp[i];
-        assign src_rdata[1][i]   = int_rdata[R1];
+        assign src2_rdata[i]     = int_rdata[R1];
       end
     end else begin : g_no_s2
-      assign src_rdata[1][i] = '0;
+      assign src2_rdata[i]   = '0;
     end
     if (lane_is_std(i)) begin : g_std_src2
-      assign lane_src2[i] = iss2prf_uop[i].src2_fp ? XLEN_BITS'(fsrc[1][i]) : src_rdata[1][i];
+      assign lane_src2[i] = iss2prf_uop[i].src2_fp ? XLEN_BITS'(fsrc2[i]) : src2_rdata[i];
     end else begin : g_int_src2
-      assign lane_src2[i] = src_rdata[1][i];
+      assign lane_src2[i] = src2_rdata[i];
     end
     assign prf2exe_uop[i] = '{
       pc:             lane_pc[i],
@@ -194,9 +197,9 @@ module prf
       dest_preg:      iss2prf_uop[i].dest_preg,
       src1_rdata:     lane_src1[i],
       src2_rdata:     lane_src2[i],
-      fsrc1:          fsrc[0][i],
-      fsrc2:          fsrc[1][i],
-      fsrc3:          fsrc[2][i],
+      fsrc1:          fsrc1[i],
+      fsrc2:          fsrc2[i],
+      fsrc3:          fsrc3[i],
       ftq_idx:        iss2prf_uop[i].ftq_idx,
       ftq_offset:     iss2prf_uop[i].ftq_offset,
       is_atomic:      iss2prf_uop[i].is_atomic,
@@ -263,10 +266,10 @@ module prf
   // ---- 4-Bank x 3R/bank INT PRF arbitration, banked read, and bypass ----
   logic [INT_WL-1:0]       int_wb_hits  [N_INT_RD];
   logic [N_INT_RD-1:0]     rf_req_valid, rf_req_ok;
-  logic [ROW_LO_N-1:0]     bank_rd_lo   [PRF_BANK_NUM][PRF_BANK_RD_PORTS];
-  logic [ROW_HI_N-1:0]     bank_rd_hi   [PRF_BANK_NUM][PRF_BANK_RD_PORTS];
-  logic [XLEN_BITS-1:0]    bank_rd_data [PRF_BANK_NUM][PRF_BANK_RD_PORTS];
-  logic [XLEN_BITS-1:0]    bank_rd_flat [BANK_TOT];
+  logic [BANK_TOT*ROW_LO_N-1:0]  bank_rd_lo;
+  logic [BANK_TOT*ROW_HI_N-1:0]  bank_rd_hi;
+  logic [BANK_TOT*XLEN_BITS-1:0] bank_rd_data;
+  logic [XLEN_BITS-1:0]          bank_rd_flat [BANK_TOT];
   logic [BANK_TOT-1:0]     rf_rd_sel    [N_INT_RD];
 
   for (genvar r = 0; r < N_INT_RD; r++) begin : g_rf_qual
@@ -305,10 +308,8 @@ module prf
     .bank_rd_data (bank_rd_data)
   );
 
-  for (genvar b = 0; b < PRF_BANK_NUM; b++) begin : g_bflat
-    for (genvar k = 0; k < PRF_BANK_RD_PORTS; k++) begin : g_k
-      assign bank_rd_flat[b * PRF_BANK_RD_PORTS + k] = bank_rd_data[b][k];
-    end
+  for (genvar bk = 0; bk < BANK_TOT; bk++) begin : g_bflat
+    assign bank_rd_flat[bk] = bank_rd_data[bk * XLEN_BITS +: XLEN_BITS];
   end
 
   for (genvar p = 0; p < NIP; p++) begin : g_rf_cn
@@ -375,20 +376,20 @@ module prf
       assign fp_rd_preg[B]   = iss2prf_uop[i].src1_preg;
       assign fp_rd_preg[B+1] = iss2prf_uop[i].src2_preg;
       assign fp_rd_preg[B+2] = iss2prf_uop[i].src3_preg;
-      assign fsrc[0][i]      = fp_rd_data[B];
-      assign fsrc[1][i]      = fp_rd_data[B+1];
-      assign fsrc[2][i]      = fp_rd_data[B+2];
+      assign fsrc1[i]      = fp_rd_data[B];
+      assign fsrc2[i]      = fp_rd_data[B+1];
+      assign fsrc3[i]      = fp_rd_data[B+2];
     end else if (lane_is_std(i)) begin : g_std_lane
       localparam int B = fp_rd_base(i);
       assign fp_rd_en[B]   = iss2prf_uop[i].src2_en && iss2prf_uop[i].src2_fp;
       assign fp_rd_preg[B] = iss2prf_uop[i].src2_preg;
-      assign fsrc[0][i]    = '0;
-      assign fsrc[1][i]    = fp_rd_data[B];
-      assign fsrc[2][i]    = '0;
+      assign fsrc1[i]      = '0;
+      assign fsrc2[i]      = fp_rd_data[B];
+      assign fsrc3[i]      = '0;
     end else begin : g_other
-      assign fsrc[0][i] = '0;
-      assign fsrc[1][i] = '0;
-      assign fsrc[2][i] = '0;
+      assign fsrc1[i] = '0;
+      assign fsrc2[i] = '0;
+      assign fsrc3[i] = '0;
     end
   end
   localparam int FDIV_LANE = WB_FP_BASE + FP_LANES - 1;

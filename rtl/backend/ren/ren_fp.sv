@@ -47,15 +47,17 @@ module ren_fp
   localparam int NR = 4 * N;
   localparam int TW = FP_PTR_W;
   localparam int RW = FP_ARF_NUM * TW;
-  localparam int SW = $clog2(N + 1);
-  typedef logic [FP_ARF_NUM-1:0][TW-1:0] ent_t;
+  localparam int SW     = $clog2(N + 1);
+  localparam int AREG_W = $bits(areg_t);
+  localparam int PREG_W = $bits(preg_t);
 
-  logic [N-1:0] alloc_req, alloc_valid;
-  logic [N-2:0] producer;
-  areg_t        dest_areg [N], look_areg [N][4];
-  areg_t        rd_areg [NR];
-  preg_t        rd_preg [NR];
-  preg_t        look_rat [N][4], look_preg [N][4];
+  logic [N-1:0]          alloc_req, alloc_valid;
+  logic [N-2:0]          producer;
+  areg_t                 dest_areg [N];
+  logic [N*4*AREG_W-1:0] look_areg;
+  areg_t                 rd_areg [NR];
+  preg_t                 rd_preg [NR];
+  logic [N*4*PREG_W-1:0] look_rat, look_preg;
   preg_t        window [N], alloc_reg [N];
   logic [N:0]   free_ge;
   logic [SW-1:0] need_after [N], shift_last, shift_raw;
@@ -64,7 +66,6 @@ module ren_fp
   fp_ptr_t      free_count_unused;
   /* verilator lint_on UNUSEDSIGNAL */
   logic         any_out;
-  ent_t         ckpt_wr_rat, ckpt_rat;
   logic [CW-1:0] free_rank [C];
   logic [CW-1:0] free_total;
   logic [RW-1:0] ckpt_wr_rat_flat, ckpt_rat_flat;
@@ -77,15 +78,15 @@ module ren_fp
 
   // an FP-destination slot (f0 included: the decoder keeps dest_en for it)
   for (genvar i = 0; i < N; i++) begin : g_view
-    assign dest_areg[i]        = inst[i].dest_areg;
-    assign alloc_req[i]        = inst_valid[i] & inst[i].dest_en & inst[i].dest_fp;
-    assign look_areg[i][0]     = inst[i].src1_areg;
-    assign look_areg[i][1]     = inst[i].src2_areg;
-    assign look_areg[i][2]     = inst[i].src3_areg;
-    assign look_areg[i][3]     = inst[i].dest_areg;
+    assign dest_areg[i]                          = inst[i].dest_areg;
+    assign alloc_req[i]                          = inst_valid[i] & inst[i].dest_en & inst[i].dest_fp;
+    assign look_areg[(i * 4 + 0) * AREG_W +: AREG_W] = inst[i].src1_areg;
+    assign look_areg[(i * 4 + 1) * AREG_W +: AREG_W] = inst[i].src2_areg;
+    assign look_areg[(i * 4 + 2) * AREG_W +: AREG_W] = inst[i].src3_areg;
+    assign look_areg[(i * 4 + 3) * AREG_W +: AREG_W] = inst[i].dest_areg;
     for (genvar q = 0; q < 4; q++) begin : g_q
-      assign rd_areg[q*N+i]    = look_areg[i][q];
-      assign look_rat[i][q]    = rd_preg[q*N+i];
+      assign rd_areg[q*N+i]                              = areg_t'(look_areg[(i * 4 + q) * AREG_W +: AREG_W]);
+      assign look_rat[(i * 4 + q) * PREG_W +: PREG_W]    = rd_preg[q*N+i];
     end
 
     assign walk_fp_alloc[i]    = walk_slot_en[i] & walk_entry[i].dest_en & walk_entry[i].dest_fp;
@@ -113,8 +114,8 @@ module ren_fp
     .alloc_areg(rat_alloc_areg), .wr_oh_in(fp_wr_oh_zero), .use_wr_oh(1'b0), .alloc_preg(rat_alloc_preg),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
     .reclaim(reclaim), .commit_areg(c_dest_areg), .commit_preg(c_dest_preg),
-    .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit), .ckpt_rat(ckpt_rat),
-    .ckpt_wr_rat(ckpt_wr_rat)
+    .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit), .ckpt_rat(ckpt_rat_flat),
+    .ckpt_wr_rat(ckpt_wr_rat_flat)
   );
 
   ren_alloc_sel u_alloc (
@@ -129,10 +130,10 @@ module ren_fp
 
   for (genvar i = 0; i < N; i++) begin : g_out
     assign dest_preg[i]     = alloc_reg[i];
-    assign src1_preg[i]     = look_preg[i][0];
-    assign src2_preg[i]     = look_preg[i][1];
-    assign src3_preg[i]     = look_preg[i][2];
-    assign old_dest_preg[i] = look_preg[i][3];
+    assign src1_preg[i]     = preg_t'(look_preg[(i * 4 + 0) * PREG_W +: PREG_W]);
+    assign src2_preg[i]     = preg_t'(look_preg[(i * 4 + 1) * PREG_W +: PREG_W]);
+    assign src3_preg[i]     = preg_t'(look_preg[(i * 4 + 2) * PREG_W +: PREG_W]);
+    assign old_dest_preg[i] = preg_t'(look_preg[(i * 4 + 3) * PREG_W +: PREG_W]);
   end
 
   // ---- commit side ----
@@ -163,7 +164,6 @@ module ren_fp
   ttg_onehot_mux #(.N(N), .W(FP_PTR_W)) u_ckpt_head_sel (
     .sel(ckpt_wr_lane_oh), .data(head_after), .out(ckpt_wr_head)
   );
-  assign ckpt_wr_rat_flat = ckpt_wr_rat;
 
   // 1-cycle pipelined checkpoint write (matches ren_rat's 1-cycle ckpt_wr_rat)
   logic          ckpt_wr_en_q;
@@ -187,8 +187,6 @@ module ren_fp
     .wr_rat(ckpt_wr_rat_flat), .wr_head(ckpt_wr_head_q),
     .rd_slot_oh(ckpt_rd_slot_oh), .rd_rat(ckpt_rat_flat), .rd_head(ckpt_head)
   );
-
-  assign ckpt_rat = ent_t'(ckpt_rat_flat);
 
   logic unused_av;
   assign unused_av = ^alloc_valid;

@@ -202,8 +202,8 @@ module back_top
   // ---- dispatch -> isu / rob / lsu ----
   logic                          dis2ren_ready;
   dis_rob_uop_t                  dis2rob_uop [DECODE_WIDTH];
-  logic                          dis2iss_req_valid [dis_pkg::IQ_NUM][DECODE_WIDTH];
-  dis_iss_uop_t                  dis2iss_req_uop   [dis_pkg::IQ_NUM][DECODE_WIDTH];
+  logic [dis_pkg::IQ_NUM*DECODE_WIDTH-1:0]                        dis2iss_req_valid;
+  logic [dis_pkg::IQ_NUM*DECODE_WIDTH*dis_pkg::DIS_ISS_UOP_W-1:0] dis2iss_req_uop;
   logic [DECODE_WIDTH-1:0]       dis2lsu_alloc_req;
   logic [DECODE_WIDTH-1:0]       dis2lsu_ldq_alloc_req;
   logic [5:0]                    dis2lsu_ldq_idx [DECODE_WIDTH];

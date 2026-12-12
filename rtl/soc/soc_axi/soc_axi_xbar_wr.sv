@@ -108,9 +108,9 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
   // ---- Per-master outstanding write tracker + W-target FIFO; Per-slave W-source FIFO ----
   logic [CNT_W-1:0]   wr_cnt_q [NM], wr_cnt_d [NM];
   logic [SLV_W-1:0]   wr_slv_q [NM], wr_slv_d [NM];
-  logic [SLV_W-1:0]   mw_fifo_q [NM][WDEPTH], mw_fifo_d [NM][WDEPTH];
+  logic [SLV_W-1:0]   mw_head [NM];
   logic [WCNT_W-1:0]  mw_cnt_q  [NM], mw_cnt_d  [NM];
-  logic [M_IDX_W-1:0] sw_fifo_q [NS_TOT][WDEPTH], sw_fifo_d [NS_TOT][WDEPTH];
+  logic [M_IDX_W-1:0] sw_head [NS_TOT];
   logic [WCNT_W-1:0]  sw_cnt_q  [NS_TOT], sw_cnt_d  [NS_TOT];
 
   // ---- Virtual slave array (0..NS-1 real + NS DECERR) ----
@@ -251,8 +251,8 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
     logic [M_IDX_W-1:0] s_wm;
     logic               m_targets_s;
     assign s_has_w     = (sw_cnt_q[s] != '0);
-    assign s_wm        = sw_fifo_q[s][0];
-    assign m_targets_s = s_has_w && (mw_cnt_q[s_wm] != '0) && (mw_fifo_q[s_wm][0] == SLV_W'(s));
+    assign s_wm        = sw_head[s];
+    assign m_targets_s = s_has_w && (mw_cnt_q[s_wm] != '0) && (mw_head[s_wm] == SLV_W'(s));
     assign vs_wvalid[s] = m_targets_s && mw_v[s_wm];
     assign vs_wdata[s]  = mw_data[s_wm];
     assign vs_wstrb[s]  = mw_strb[s_wm];
@@ -263,48 +263,66 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
     logic             m_has_w;
     logic [SLV_W-1:0] m_ws;
     assign m_has_w = (mw_cnt_q[m] != '0);
-    assign m_ws    = mw_fifo_q[m][0];
+    assign m_ws    = mw_head[m];
     assign mw_r[m] = m_has_w && (sw_cnt_q[m_ws] != '0) &&
-                     (sw_fifo_q[m_ws][0] == M_IDX_W'(m)) && vs_wready[m_ws];
+                     (sw_head[m_ws] == M_IDX_W'(m)) && vs_wready[m_ws];
   end
 
-  // ---- Update mw_fifo[m] and sw_fifo[s] ----
+  // ---- Update per-master W-target FIFO and per-slave W-source FIFO (standalone 1D arrays) ----
   for (genvar m = 0; m < NM; m++) begin : g_mw_fifo
+    logic [SLV_W-1:0] fifo_q [WDEPTH], fifo_d [WDEPTH];
+    assign mw_head[m] = fifo_q[0];
     always_comb begin
       logic              push_w, pop_w;
       logic [WCNT_W-1:0] mid_c;
       push_w = maw_v[m] && maw_r[m];
       pop_w  = mw_v[m]  && mw_r[m] && mw_last[m];
-      for (int i = 0; i < WDEPTH; i++) mw_fifo_d[m][i] = mw_fifo_q[m][i];
+      for (int i = 0; i < WDEPTH; i++) fifo_d[i] = fifo_q[i];
       mid_c = mw_cnt_q[m];
       if (pop_w) begin
-        for (int i = 0; i < WDEPTH - 1; i++) mw_fifo_d[m][i] = mw_fifo_q[m][i + 1];
+        for (int i = 0; i < WDEPTH - 1; i++) fifo_d[i] = fifo_q[i + 1];
         mid_c = mw_cnt_q[m] - WCNT_W'(1);
       end
       mw_cnt_d[m] = mid_c;
       if (push_w) begin
-        mw_fifo_d[m][mid_c[2:0]] = maw_slv[m];
+        fifo_d[mid_c[2:0]] = maw_slv[m];
         mw_cnt_d[m] = mid_c + WCNT_W'(1);
+      end
+    end
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        for (int i = 0; i < WDEPTH; i++) fifo_q[i] <= '0;
+      end else begin
+        for (int i = 0; i < WDEPTH; i++) fifo_q[i] <= fifo_d[i];
       end
     end
   end
 
   for (genvar s = 0; s < NS_TOT; s++) begin : g_sw_fifo
+    logic [M_IDX_W-1:0] fifo_q [WDEPTH], fifo_d [WDEPTH];
+    assign sw_head[s] = fifo_q[0];
     always_comb begin
       logic              push_w, pop_w;
       logic [WCNT_W-1:0] mid_c;
       push_w = sw_aw_fire[s];
       pop_w  = vs_wvalid[s] && vs_wready[s] && vs_wlast[s];
-      for (int i = 0; i < WDEPTH; i++) sw_fifo_d[s][i] = sw_fifo_q[s][i];
+      for (int i = 0; i < WDEPTH; i++) fifo_d[i] = fifo_q[i];
       mid_c = sw_cnt_q[s];
       if (pop_w) begin
-        for (int i = 0; i < WDEPTH - 1; i++) sw_fifo_d[s][i] = sw_fifo_q[s][i + 1];
+        for (int i = 0; i < WDEPTH - 1; i++) fifo_d[i] = fifo_q[i + 1];
         mid_c = sw_cnt_q[s] - WCNT_W'(1);
       end
       sw_cnt_d[s] = mid_c;
       if (push_w) begin
-        sw_fifo_d[s][mid_c[2:0]] = sw_aw_mst[s];
+        fifo_d[mid_c[2:0]] = sw_aw_mst[s];
         sw_cnt_d[s] = mid_c + WCNT_W'(1);
+      end
+    end
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        for (int i = 0; i < WDEPTH; i++) fifo_q[i] <= '0;
+      end else begin
+        for (int i = 0; i < WDEPTH; i++) fifo_q[i] <= fifo_d[i];
       end
     end
   end
@@ -365,11 +383,9 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
       for (int i = 0; i < WDEPTH; i++) begin err_aw_q[i] <= '0; err_b_q[i] <= '0; end
       for (int m = 0; m < NM; m++) begin
         wr_cnt_q[m] <= '0; wr_slv_q[m] <= '0; mw_cnt_q[m] <= '0; b_rr_q[m] <= '0; b_gr_q[m] <= '0;
-        for (int i = 0; i < WDEPTH; i++) mw_fifo_q[m][i] <= '0;
       end
       for (int s = 0; s < NS_TOT; s++) begin
         aw_rr_q[s] <= '0; aw_gr_q[s] <= '0; sw_cnt_q[s] <= '0;
-        for (int i = 0; i < WDEPTH; i++) sw_fifo_q[s][i] <= '0;
       end
     end else begin
       aw_lk_q <= aw_lk_d; b_lk_q <= b_lk_d; err_awc_q <= err_awc_d; err_bc_q <= err_bc_d;
@@ -377,11 +393,9 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
       for (int m = 0; m < NM; m++) begin
         wr_cnt_q[m] <= wr_cnt_d[m]; wr_slv_q[m] <= wr_slv_d[m]; mw_cnt_q[m] <= mw_cnt_d[m];
         b_rr_q[m] <= b_rr_d[m]; b_gr_q[m] <= b_gr_d[m];
-        for (int i = 0; i < WDEPTH; i++) mw_fifo_q[m][i] <= mw_fifo_d[m][i];
       end
       for (int s = 0; s < NS_TOT; s++) begin
         aw_rr_q[s] <= aw_rr_d[s]; aw_gr_q[s] <= aw_gr_d[s]; sw_cnt_q[s] <= sw_cnt_d[s];
-        for (int i = 0; i < WDEPTH; i++) sw_fifo_q[s][i] <= sw_fifo_d[s][i];
       end
     end
   end

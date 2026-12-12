@@ -39,17 +39,28 @@ module ren_log
 
   localparam int EW = $bits(packed_log_t);
 
-  logic [EW-1:0] entry_q [NB][NL];
-
-  // ---- write side: up to N consecutive ROB indices -> at most one hit per bank ----
+  // ---- write + read per bank: each bank is a standalone 1D [NL] FF storage array ----
   logic [NB-1:0] bank_we;
   logic [LW-1:0] bank_wline [NB];
   logic [EW-1:0] bank_wdata [NB];
+  logic [NL-1:0] rd_next_oh;
+  logic [BW-1:0] base_bank_q;
+  logic [NB-1:0] bb_oh;
+  logic [EW-1:0] bank_rd [NB];
+  logic [EW-1:0] bank_rd_q [NB];
+  logic [EW-1:0] rd_slot_rot [NB];
 
-  for (genvar b = 0; b < NB; b++) begin : g_wr_bank
+  for (genvar l = 0; l < NL; l++) begin : g_next_oh
+    // 0-gate cyclic shift: (base_line + 1 == l) <=> (base_line == (l - 1) mod NL)
+    assign rd_next_oh[l] = rd_base_oh[(l + NL - 1) % NL];
+  end
+
+  for (genvar b = 0; b < NB; b++) begin : g_bank
+    logic [EW-1:0] mem_q [NL];
     logic [N-1:0]  hit;
     logic [LW-1:0] lines [N];
     logic [EW-1:0] datas [N];
+    logic [NL-1:0] rd_oh;
     for (genvar i = 0; i < N; i++) begin : g_wr_lane
       packed_log_t pe;
       assign pe = '{
@@ -69,31 +80,15 @@ module ren_log
     ttg_onehot_mux #(.N(N), .W(EW)) u_wdata (.sel(hit), .data(datas), .out(bank_wdata[b]));
 
     always_ff @(posedge clk) begin
-      if (bank_we[b]) entry_q[b][bank_wline[b]] <= bank_wdata[b];
+      if (bank_we[b]) mem_q[bank_wline[b]] <= bank_wdata[b];
     end
-  end
 
-  // ---- read side: pre-registered 8-bank read using pre-decoded one-hot line select, rotated AFTER FFs ----
-  logic [NL-1:0] rd_next_oh;
-  logic [BW-1:0] base_bank_q;
-  logic [NB-1:0] bb_oh;
-  logic [EW-1:0] bank_rd [NB];
-  logic [EW-1:0] bank_rd_q [NB];
-  logic [EW-1:0] rd_slot_rot [NB];
-
-  for (genvar l = 0; l < NL; l++) begin : g_next_oh
-    // 0-gate cyclic shift: (base_line + 1 == l) <=> (base_line == (l - 1) mod NL)
-    assign rd_next_oh[l] = rd_base_oh[(l + NL - 1) % NL];
-  end
-
-  for (genvar b = 0; b < NB; b++) begin : g_rd_bank
-    logic [NL-1:0] rd_oh;
     if (b == NB - 1) begin : g_last_bank
       assign rd_oh = rd_base_oh;
     end else begin : g_other_bank
       assign rd_oh = rd_use_next[b] ? rd_next_oh : rd_base_oh;
     end
-    ttg_onehot_mux #(.N(NL), .W(EW)) u_rd (.sel(rd_oh), .data(entry_q[b]), .out(bank_rd[b]));
+    ttg_onehot_mux #(.N(NL), .W(EW)) u_rd (.sel(rd_oh), .data(mem_q), .out(bank_rd[b]));
     always_ff @(posedge clk) begin
       bank_rd_q[b] <= bank_rd[b];
     end
