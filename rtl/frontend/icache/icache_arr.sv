@@ -164,8 +164,9 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
     m23   = max2(row[5:4], row[7:6]);
     mx    = max2(m01, m23);
     delta = ~mx;
-    for (int w = 0; w < IC_WAYS; w++) nr[2 * w +: 2] = row[2 * w +: 2] + delta;
-    nr[2 * wy +: 2] = 2'd2;
+    for (int w = 0; w < IC_WAYS; w++) begin
+      nr[2 * w +: 2] = (wy == IC_WAY_W'(w)) ? 2'd2 : (row[2 * w +: 2] + delta);
+    end
     return nr;
   endfunction
 
@@ -175,7 +176,9 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
     wrow          = repl_q[w_index];
     nrow_we       = srrip_fill_row(wrow, w_way);
     nrow_hit      = rrow;
-    nrow_hit[2 * hit_idx +: 2] = 2'd0;
+    for (int w = 0; w < IC_WAYS; w++) begin
+      if (hit_idx == IC_WAY_W'(w)) nrow_hit[2 * w +: 2] = 2'd0;
+    end
 
     eff_fdip_we   = fdip_we && !we && !inv_all && !ff_hit_any;
     fdip_rrow     = repl_q[fdip_w_index];
