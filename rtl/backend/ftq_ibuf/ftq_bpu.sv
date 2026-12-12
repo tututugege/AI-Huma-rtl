@@ -26,10 +26,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::KIND_W; import bpu_types
   always_comb begin
     kind_r  = kind_q[rd_idx];
     rd_blk  = id_q[rd_idx];
-    rd_type = '0;
-    for (int s = 0; s < FETCH_WIDTH; s++) begin
-      if (rd_offset == FTQ_OFFSET_WIDTH'(s)) rd_type = kind_r[s * KIND_W +: KIND_W];
-    end
+    rd_type = kind_r[rd_offset * KIND_W +: KIND_W];
   end
 
   always_ff @(posedge clk) begin
