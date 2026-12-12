@@ -17,7 +17,7 @@ module dcache_s2_st
   input  logic [31:0]          slot_addr   [NST],
   input  logic [NST-1:0]       retry_issue,
   input  logic [WAYS-1:0]      rd_valid    [NST],
-  input  logic [TAG_W-1:0]     rd_tag      [NST][WAYS],
+  input  logic [NST*WAYS*TAG_W-1:0] rd_tag,
   input  logic [NST-1:0]       wb_mrg_ok,
   input  logic [NST-1:0]       wb_mrg_busy,
   input  logic [NST-1:0]       find_hit,
@@ -47,7 +47,9 @@ module dcache_s2_st
     logic [TAG_W-1:0] tag;
     assign tag = slot_addr[i][31 -: TAG_W];
     always_comb begin
-      for (int w = 0; w < WAYS; w++) hit_in[w] = rd_valid[i][w] && rd_tag[i][w] == tag;
+      for (int w = 0; w < WAYS; w++) begin
+        hit_in[w] = rd_valid[i][w] && (rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == tag);
+      end
     end
     ttg_first_set #(.N(WAYS)) u_hit (.req(hit_in), .onehot(hit_oh), .any(hit_any));
     always_comb begin

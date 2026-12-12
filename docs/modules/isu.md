@@ -82,7 +82,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
-| 入 | `dis2iss_req_valid / _uop_* [IQ_NUM][8]` | 分派的 uop，按队列、按 lane；`src{1,2,3}_busy` 是入队时"还在等这个源" |
+| 入 | `dis2iss_req_valid[IQ_NUM*8-1:0]` / `dis2iss_req_uop[IQ_NUM*8*DIS_ISS_UOP_W-1:0]` | 分派的 uop（1D packed 扁平向量，按队列×lane）；`src{1,2,3}_busy` 是入队时"还在等这个源" |
 | 入 | `lsu2iss_wake_valid/preg [3*LDU + 2]`、`lsu2iss_cancel_valid/preg [LDU]`、`lsu2iss_rq_active [LSU_RQ_IDX_WIDTH:0]` | LSU 的 14 路 load 唤醒、L1 推测唤醒取消与物理 `ReplayQueue[24]` 当前占用数 |
 | 入 | `prf_awake_wake_valid/preg` | PRF 写回口的 load 唤醒 |
 | 入 | `exe2iss_div_wb_in2`、`exe2iss_inflight_loads [3:0]` | EXU 口 1 DIV 提前 2 拍写回通告与 RR+EX 在途 load 总数（用于 `IQ_MEM` load 信用流控） |

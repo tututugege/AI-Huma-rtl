@@ -135,23 +135,24 @@ module dcache
   logic [WAYS-1:0]      rd_valid [NSLOT];
   logic [WAYS-1:0]      rd_pf    [NSLOT];
   logic [WAYS-1:0]      ld_rd_pf [NLD];
-  logic [TAG_W-1:0]     rd_tag   [NSLOT][WAYS];
-  logic [DW-1:0]        ld_rd_data [NLD][WAYS];
-  logic [WAYS-1:0]      fs_valid, fs_dirty;
-  logic [2:0]           fs_plru;
-  logic [TAG_W-1:0]     fs_tag   [WAYS];
-  logic [LINE_BITS-1:0] fs_line  [WAYS];
-  logic [WAYS-1:0]      ld_rd_valid [NLD], st_rd_valid [NST];
-  logic [TAG_W-1:0]     ld_rd_tag   [NLD][WAYS], st_rd_tag [NST][WAYS];
+  logic [NSLOT*WAYS*TAG_W-1:0] rd_tag;
+  logic [NLD*WAYS*DW-1:0]      ld_rd_data;
+  logic [WAYS-1:0]             fs_valid, fs_dirty;
+  logic [2:0]                  fs_plru;
+  logic [TAG_W-1:0]            fs_tag   [WAYS];
+  logic [LINE_BITS-1:0]        fs_line  [WAYS];
+  logic [WAYS-1:0]             ld_rd_valid [NLD], st_rd_valid [NST];
+  logic [NLD*WAYS*TAG_W-1:0]   ld_rd_tag;
+  logic [NST*WAYS*TAG_W-1:0]   st_rd_tag;
+  assign ld_rd_tag = rd_tag[NLD * WAYS * TAG_W - 1 : 0];
+  assign st_rd_tag = rd_tag[NLD * WAYS * TAG_W +: NST * WAYS * TAG_W];
   for (genvar i = 0; i < NLD; i++) begin : g_rdl
     assign ld_rd_valid[i] = rd_valid[i];
     assign ld_rd_pf[i]    = rd_pf[i];
     assign slot_lsu[i]    = !slot_id[i][31];
-    assign ld_rd_tag[i]   = rd_tag[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_rds
     assign st_rd_valid[i] = rd_valid[NLD+i];
-    assign st_rd_tag[i]   = rd_tag[NLD+i];
   end
 
   // ------------------------------------------------------------ stage 2

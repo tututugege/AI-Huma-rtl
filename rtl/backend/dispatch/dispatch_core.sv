@@ -27,9 +27,9 @@ module dispatch_core
   output dis_res_t                      rob_res   [NUM_SLOTS],
   output logic [CPLT_MASK_W-1:0]        rob_expect_mask [NUM_SLOTS],
   // issue queues
-  input  logic [IQ_READY_NUM_WIDTH-1:0] ready_num [IQ_NUM],
-  output logic                          req_valid [IQ_NUM][IQ_PORTS],
-  output dis_iss_uop_t                  req_uop   [IQ_NUM][IQ_PORTS],
+  input  logic [IQ_READY_NUM_WIDTH-1:0]            ready_num [IQ_NUM],
+  output logic [IQ_NUM*IQ_PORTS-1:0]               req_valid,
+  output logic [IQ_NUM*IQ_PORTS*DIS_ISS_UOP_W-1:0] req_uop,
   // lsu
   input  logic [STQ_IDX_WIDTH-1:0]      stq_tail,
   input  logic                          stq_tail_flag,
@@ -128,19 +128,20 @@ module dispatch_core
   logic [NUM_SLOTS-1:0]    lane_is_int_steer;
   logic [NUM_SLOTS-1:0]    br_par;
   logic [NUM_SLOTS-1:0]    int_par;
-  logic [K_NUM-1:0]        lane_has_all [NUM_SLOTS];
-  dis_iss_uop_t            lane_uop_all [NUM_SLOTS][K_NUM];
-  logic [IQ_NUM-1:0]       has_iq [NUM_SLOTS];          // the lane has a uop for queue q
-  dis_iss_uop_t            uop_iq [NUM_SLOTS][IQ_NUM];  // its (first) uop for queue q
-  dis_iss_uop_t            uop_mem2 [NUM_SLOTS];        // its second memory-queue uop (the STA of an AMO's LD + STA)
+  logic [K_NUM-1:0]                         lane_has_all [NUM_SLOTS];
+  dis_iss_uop_t                             lane_uop_all [NUM_SLOTS * K_NUM];
+  logic [IQ_NUM-1:0]                        has_iq [NUM_SLOTS];          // the lane has a uop for queue q
+  logic [NUM_SLOTS*IQ_NUM*DIS_ISS_UOP_W-1:0] uop_iq;                     // flattened [NUM_SLOTS][IQ_NUM]
+  dis_iss_uop_t                             uop_mem2 [NUM_SLOTS];        // second memory-queue uop (AMO STA)
   // memory-queue uops of the lane: the load and / or the store address
-  logic [1:0]              cnt_mem [NUM_SLOTS];
-  logic [CPLT_MASK_W-1:0]  expect_mask [NUM_SLOTS];
-  logic [IQ_POS_W-1:0]     used_pos [NUM_SLOTS][IQ_NUM];
-  logic [NUM_SLOTS-1:0] fit;
+  logic [1:0]                               cnt_mem [NUM_SLOTS];
+  logic [CPLT_MASK_W-1:0]                   expect_mask [NUM_SLOTS];
+  logic [NUM_SLOTS*IQ_NUM*IQ_POS_W-1:0]     used_pos;
+  logic [NUM_SLOTS-1:0]                     fit;
 
   for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_decompose
     dis_iss_uop_t base_uop;
+    dis_iss_uop_t uop_k_loc [K_NUM];
     // Ref: Dispatch::make_dis_iss_uop
     always_comb begin
       base_uop = '{dest_preg: alloc_inst[i].dest_preg, src1_preg: alloc_inst[i].src1_preg,
@@ -161,13 +162,16 @@ module dispatch_core
     dispatch_decompose u_decompose (
       .base(base_uop), .itype(alloc_inst[i].itype), .cls(cls[i]), .fp_cls(alloc_inst[i].fp_cls),
       .me_elim(alloc_inst[i].me_elim),
-      .has_k(lane_has_all[i]), .uop_k(lane_uop_all[i]), .expect_mask(expect_mask[i]));
+      .has_k(lane_has_all[i]), .uop_k(uop_k_loc), .expect_mask(expect_mask[i]));
+    for (genvar k = 0; k < K_NUM; k++) begin : g_uk
+      assign lane_uop_all[i * K_NUM + k] = uop_k_loc[k];
+    end
     always_comb begin
       lane_is_br[i]        = inst_valid[i] && lane_has_all[i][K_BR];
       lane_is_int_steer[i] = inst_valid[i] && lane_has_all[i][K_INT] &&
-                             (lane_uop_all[i][K_INT].op != UOP_CSR) &&
-                             (lane_uop_all[i][K_INT].op != UOP_DIV) &&
-                             (lane_uop_all[i][K_INT].op != UOP_I2F);
+                             (uop_k_loc[K_INT].op != UOP_CSR) &&
+                             (uop_k_loc[K_INT].op != UOP_DIV) &&
+                             (uop_k_loc[K_INT].op != UOP_I2F);
     end
   end
 
@@ -181,10 +185,17 @@ module dispatch_core
   always_comb begin
     for (int i = 0; i < NUM_SLOTS; i++) begin
       logic br_to_int1, int_to_int1;
+      dis_iss_uop_t u_int, u_br, u_ld, u_sta, u_std, u_fp;
+      u_int = lane_uop_all[i * K_NUM + K_INT];
+      u_br  = lane_uop_all[i * K_NUM + K_BR];
+      u_ld  = lane_uop_all[i * K_NUM + K_LD];
+      u_sta = lane_uop_all[i * K_NUM + K_STA];
+      u_std = lane_uop_all[i * K_NUM + K_STD];
+      u_fp  = lane_uop_all[i * K_NUM + K_FP];
       br_to_int1 = br_tog_q ^ br_par[i];
-      if (lane_uop_all[i][K_INT].op == UOP_CSR || lane_uop_all[i][K_INT].op == UOP_DIV)
+      if (u_int.op == UOP_CSR || u_int.op == UOP_DIV)
         int_to_int1 = 1'b0;
-      else if (lane_uop_all[i][K_INT].op == UOP_I2F)
+      else if (u_int.op == UOP_I2F)
         int_to_int1 = 1'b1;
       else
         int_to_int1 = (~br_tog_q) ^ int_par[i];
@@ -194,12 +205,12 @@ module dispatch_core
       has_iq[i][IQ_MEM]  = lane_has_all[i][K_LD] || lane_has_all[i][K_STA];
       has_iq[i][IQ_STD]  = lane_has_all[i][K_STD];
       has_iq[i][IQ_FP]   = lane_has_all[i][K_FP];
-      uop_iq[i][IQ_INT]  = lane_has_all[i][K_BR] ? lane_uop_all[i][K_BR] : lane_uop_all[i][K_INT];
-      uop_iq[i][IQ_INT1] = lane_has_all[i][K_BR] ? lane_uop_all[i][K_BR] : lane_uop_all[i][K_INT];
-      uop_iq[i][IQ_MEM]  = lane_has_all[i][K_LD] ? lane_uop_all[i][K_LD] : lane_uop_all[i][K_STA];
-      uop_iq[i][IQ_STD]  = lane_uop_all[i][K_STD];
-      uop_iq[i][IQ_FP]   = lane_uop_all[i][K_FP];
-      uop_mem2[i]        = lane_uop_all[i][K_STA];
+      uop_iq[(i * IQ_NUM + IQ_INT)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = lane_has_all[i][K_BR] ? u_br : u_int;
+      uop_iq[(i * IQ_NUM + IQ_INT1) * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = lane_has_all[i][K_BR] ? u_br : u_int;
+      uop_iq[(i * IQ_NUM + IQ_MEM)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = lane_has_all[i][K_LD] ? u_ld : u_sta;
+      uop_iq[(i * IQ_NUM + IQ_STD)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_std;
+      uop_iq[(i * IQ_NUM + IQ_FP)   * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_fp;
+      uop_mem2[i]        = u_sta;
       cnt_mem[i]         = 2'(lane_has_all[i][K_LD]) + 2'(lane_has_all[i][K_STA]);
     end
   end
@@ -211,11 +222,11 @@ module dispatch_core
   end
 
   // uops a lane sends to each queue: the memory queue takes the load and the store address (an AMO sends two)
-  logic [1:0] cnt_iq [NUM_SLOTS][IQ_NUM];
+  logic [NUM_SLOTS*IQ_NUM*2-1:0] cnt_iq;
   always_comb begin
     for (int i = 0; i < NUM_SLOTS; i++) begin
-      for (int q = 0; q < IQ_NUM; q++) cnt_iq[i][q] = 2'(has_iq[i][q]);
-      cnt_iq[i][IQ_MEM] = cnt_mem[i];
+      for (int q = 0; q < IQ_NUM; q++) cnt_iq[(i * IQ_NUM + q) * 2 +: 2] = 2'(has_iq[i][q]);
+      cnt_iq[(i * IQ_NUM + IQ_MEM) * 2 +: 2] = cnt_mem[i];
     end
   end
 

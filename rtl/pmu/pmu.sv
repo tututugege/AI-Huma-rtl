@@ -13,7 +13,7 @@ module pmu
   input  logic                                clk,
   input  logic                                rst_n,
   // event bus: lane i carries the increment of event i this cycle
-  input  logic [PMU_NUM_EV-1:0][PMU_INC_W-1:0] ev_inc,
+  input  logic [PMU_NUM_EV*PMU_INC_W-1:0]     ev_inc,
   // CSR port (driven by the CSR unit at commit of a CSR instruction)
   input  logic [11:0]                         csr_addr,
   input  logic                                csr_wen,       // write (one cycle, at commit)
@@ -61,12 +61,12 @@ module pmu
   // ---- increments ----
   logic [PMU_INC_W-1:0] inc [NCNT];
   always_comb begin
-    inc[0] = ev_inc[PMU_EV_CYCLES];
-    inc[1] = ev_inc[PMU_EV_INSTRET];
+    inc[0] = ev_inc[PMU_EV_CYCLES * PMU_INC_W +: PMU_INC_W];
+    inc[1] = ev_inc[PMU_EV_INSTRET * PMU_INC_W +: PMU_INC_W];
     for (int k = 0; k < NUM_HPM; k++) begin
       inc[2+k] = '0;
       for (int e = 0; e < PMU_NUM_EV; e++)
-        if (hpm_event_q[k] == 8'(e + 1)) inc[2+k] = ev_inc[e];
+        if (hpm_event_q[k] == 8'(e + 1)) inc[2+k] = ev_inc[e * PMU_INC_W +: PMU_INC_W];
     end
   end
 

@@ -39,7 +39,6 @@ module ren_core
   localparam int NR = 3 * N;
   localparam int INT_TW = $clog2(PRF_NUM);
   localparam int SW = $clog2(N + 1);
-  typedef logic [RAT_NUM-1:0][INT_TW-1:0] int_rat_t;
 
   logic [N-1:0] inst_valid, alloc_req, alloc_valid, fire, rat_cand, is_branch;
   logic [N-1:0] int_prefix_ok, fp_prefix_ok, log_prefix_ok, first_blocked;
@@ -55,7 +54,7 @@ module ren_core
   preg_t        old_dest_preg [N], src1_preg [N], src2_preg [N], dest_preg [N];
   areg_t        dest_areg [N];
   preg_t        fp_dest [N], fp_src1 [N], fp_src2 [N], fp_src3 [N], fp_old [N];
-  int_rat_t     ckpt_wr_rat, ckpt_rat;
+  logic [RAT_NUM*INT_TW-1:0] ckpt_wr_rat, ckpt_rat;
   // sparse checkpoint & local ren_log & walk
   logic                     walk_active;
   logic [N-1:0]             walk_slot_en;

@@ -87,7 +87,7 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 | `ren_last_write.sv` | 31 | "同一拍多个写者，编号大的赢"的优先选择，多处复用 |
 | `ren_fp.sv`、`ren_fp_dep.sv` | 198、42 | 浮点域 |
 
-状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 `bank_q[8][PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（256 项）。浮点域同样一套（RAT 32 项，环 `FPRF_NUM = 96` 个，指针显式回绕；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
+状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 8 份静态分 bank 1D `mem_q[PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（8 份静态分 bank 1D `mem_q[32]`，共 256 项）。浮点域同样一套（RAT 32 项，环 `FPRF_NUM = 96` 个，指针显式回绕；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
 
 ## 5. 一拍内的数据流
 

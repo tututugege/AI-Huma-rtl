@@ -44,9 +44,9 @@ module ren_rat
   input  logic              flush,
   input  logic              mispred,
   input  logic              ckpt_hit,         // 1: restore ckpt_rat; 0: restore arch_d (then walk)
-  input  logic [ENTRIES-1:0][TW-1:0] ckpt_rat,
+  input  logic [ENTRIES*TW-1:0] ckpt_rat,
   // single checkpoint snapshot (pipelined 1 cycle: valid on T+1 for u_ckpt write)
-  output logic [ENTRIES-1:0][TW-1:0] ckpt_wr_rat
+  output logic [ENTRIES*TW-1:0] ckpt_wr_rat
 );
 
   typedef logic [TW-1:0] tag_t;
@@ -135,8 +135,8 @@ module ren_rat
     end
     ren_last_write #(.N(N), .W(TW)) u_lw_norm (.hit(hit_norm), .data(alloc_tag),      .any(any_norm), .value(val_norm));
     ren_last_write #(.N(N), .W(TW)) u_lw_ck   (.hit(hit_ck),   .data(ck_alloc_tag_q), .any(any_ck),   .value(val_ck));
-    assign spec_norm[e]   = (fire_en & any_norm) ? val_norm : spec_q[e];
-    assign ckpt_wr_rat[e] = any_ck               ? val_ck   : ck_spec_q[e];
+    assign spec_norm[e]                = (fire_en & any_norm) ? val_norm : spec_q[e];
+    assign ckpt_wr_rat[e * TW +: TW]   = any_ck               ? val_ck   : ck_spec_q[e];
   end
 
   // ---- arch RAT: commit writes, later commit slot wins ----
@@ -154,7 +154,7 @@ module ren_rat
   // ---- spec RAT next state. Priority: flush > mispredict > normal rename/walk writes ----
   always_comb begin
     if (flush)         spec_d = arch_d;
-    else if (mispred)  spec_d = ckpt_hit ? ckpt_rat : arch_d;
+    else if (mispred)  spec_d = ckpt_hit ? ent_t'(ckpt_rat) : arch_d;
     else               spec_d = spec_norm;
   end
 

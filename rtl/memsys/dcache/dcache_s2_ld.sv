@@ -22,8 +22,8 @@ module dcache_s2_ld
   input  logic [NLD-1:0]       retry_issue,
   input  logic [2:0]           icache_req_s2,
   input  logic [WAYS-1:0]      rd_valid    [NLD],
-  input  logic [TAG_W-1:0]     rd_tag      [NLD][WAYS],
-  input  logic [DW-1:0]          rd_data     [NLD][WAYS],
+  input  logic [NLD*WAYS*TAG_W-1:0] rd_tag,
+  input  logic [NLD*WAYS*DW-1:0]    rd_data,
   input  logic [DW-1:0]          swb_byp_data [NLD],
   input  logic [SBW-1:0]         swb_byp_strb [NLD],
   input  logic [NLD-1:0]       byp_valid,
@@ -58,14 +58,16 @@ module dcache_s2_ld
     logic [TAG_W-1:0] tag;
     assign tag = slot_addr[i][31 -: TAG_W];
     always_comb begin
-      for (int w = 0; w < WAYS; w++) hit_in[w] = rd_valid[i][w] && rd_tag[i][w] == tag;
+      for (int w = 0; w < WAYS; w++) begin
+        hit_in[w] = rd_valid[i][w] && (rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == tag);
+      end
     end
     ttg_first_set #(.N(WAYS)) u_hit (.req(hit_in), .onehot(hit_oh), .any(hit_any));
     always_comb begin
       hit_data = '0;
       lu_way[i] = '0;
       for (int w = 0; w < WAYS; w++) if (hit_oh[w]) begin
-        hit_data  = rd_data[i][w];
+        hit_data  = rd_data[(i * WAYS + w) * DW +: DW];
         lu_way[i] = 2'(w);
       end
       for (int b = 0; b < SBW; b++) begin

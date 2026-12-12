@@ -84,7 +84,7 @@ depth: TSMC 28nm DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 | `ftq_meta.sv` | 78 | 训练元数据 SRAM（8 个 `ttg_sram_1r1w`，`WRITE_FIRST`） |
 | `ftq_bpu.sv` | 39 | 块号与槽类别 |
 
-状态：五个指针和 64 位空块标记；`bank_q[8][8]`（`ftq_pc_ent_t`）；`ftq_meta` 的 SRAM；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`；`ibuf` 的 `head_q`、`tail_q`、`count_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
+状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）；`ftq_meta` 的 8 份静态分 bank 1D `mem_q[8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_q`、`tail_q`、`count_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
 
 ## 5. 一拍内的数据流
 

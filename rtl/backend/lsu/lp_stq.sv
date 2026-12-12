@@ -37,7 +37,7 @@ module lp_stq
   input  lp_tl_t              tl_s [NST],
   // P10
   input  logic [SQ-1:0]       al_v,
-  input  logic [SQ-1:0][NDIS-1:0] al_slot,
+  input  logic [SQ*NDIS-1:0]  al_slot,
   input  lp_dis_st_t          dis_st [NDIS],
   // P13 / P14
   input  logic [SQ-1:0]       dr_pick,
@@ -100,7 +100,7 @@ module lp_stq
         end
       end
       al_d = '0;
-      for (int i = 0; i < NDIS; i++) if (al_slot[j][i]) al_d = dis_st[i];
+      for (int i = 0; i < NDIS; i++) if (al_slot[j * NDIS + i]) al_d = dis_st[i];
     end
 
     logic wbi_q;                       // handled by the write-buffer insertion

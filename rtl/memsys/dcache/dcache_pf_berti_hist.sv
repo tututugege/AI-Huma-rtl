@@ -54,10 +54,12 @@ module dcache_pf_berti_hist
     logic [11:0] lat;
   } srch_e_t;
 
+  localparam int HIST_W = $bits(hist_e_t);
+
   // ---------------- state ----------------
-  logic [HWAYS-1:0]  hist_v_q [HSETS];
-  hist_e_t           hist_q   [HSETS][HWAYS];
-  logic [3:0]        hptr_q   [HSETS];
+  logic [HWAYS-1:0]          hist_v_q [HSETS];
+  logic [HWAYS*HIST_W-1:0]   hist_q   [HSETS];
+  logic [3:0]                hptr_q   [HSETS];
 
   logic [INFL_N-1:0] infl_v_q;
   infl_e_t           infl_q   [INFL_N];
@@ -111,15 +113,17 @@ module dcache_pf_berti_hist
       /* verilator lint_off UNUSEDSIGNAL */
       logic [19:0] age, age2;
       /* verilator lint_on UNUSEDSIGNAL */
+      hist_e_t     he;
       logic [25:0] h_hi;
       logic [5:0]  h_lo;
       logic [6:0]  dlo;
       logic        hi_eq, hi_m1, hi_p1, lo_lt, lo_gt, in_rng;
       logic [6:0]  d7;
-      age   = srchq_q[0].t_dem - hist_q[sset][w].t;
-      age2  = q_t_cut - hist_q[sset][w].t;
-      h_hi  = hist_q[sset][w].line[31:6];
-      h_lo  = hist_q[sset][w].line[5:0];
+      he    = hist_e_t'(hist_q[sset][w * HIST_W +: HIST_W]);
+      age   = srchq_q[0].t_dem - he.t;
+      age2  = q_t_cut - he.t;
+      h_hi  = he.line[31:6];
+      h_lo  = he.line[5:0];
       dlo   = {1'b0, q_lo} - {1'b0, h_lo};
       hi_eq = (h_hi == q_hi);
       hi_m1 = (h_hi == q_hi_m1);
@@ -128,7 +132,7 @@ module dcache_pf_berti_hist
       lo_gt = !dlo[6] && (dlo[5:0] != 6'd0);
       in_rng = (hi_eq && (dlo[5:0] != 6'd0)) || (hi_m1 && lo_lt) || (hi_p1 && lo_gt);
       d7     = hi_eq ? dlo : {hi_p1, dlo[5:0]};
-      w_ok[w]   = h1_go && hist_v_q[sset][w] && (hist_q[sset][w].pc == srchq_q[0].pc) &&
+      w_ok[w]   = h1_go && hist_v_q[sset][w] && (he.pc == srchq_q[0].pc) &&
                   !age[19] && !age2[19] && in_rng;
       w_d[w]    = $signed(d7);
     end
@@ -210,7 +214,11 @@ module dcache_pf_berti_hist
     tset = hset(trn_pc[9:1]);
     hist_dup = 1'b0;
     for (int w = 0; w < HWAYS; w++) begin
-      if (hist_v_q[tset][w] && (hist_q[tset][w].pc == trn_pc) && (hist_q[tset][w].line == trn_vline)) hist_dup = 1'b1;
+      /* verilator lint_off UNUSEDSIGNAL */
+      hist_e_t he;
+      /* verilator lint_on UNUSEDSIGNAL */
+      he = hist_e_t'(hist_q[tset][w * HIST_W +: HIST_W]);
+      if (hist_v_q[tset][w] && (he.pc == trn_pc) && (he.line == trn_vline)) hist_dup = 1'b1;
     end
     srch_fl = '{pc: infl_q[infl_fl_idx].pc, line: infl_q[infl_fl_idx].vline,
                 t_dem: infl_q[infl_fl_idx].t, lat: clamp12(cyc_q - infl_q[infl_fl_idx].t)};
@@ -241,6 +249,9 @@ module dcache_pf_berti_hist
   end
 
   // ---------------- 5. Registers ----------------
+  hist_e_t new_he;
+  assign new_he = '{pc: trn_pc, line: trn_vline, t: cyc_q};
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       for (int s = 0; s < HSETS; s++) begin
@@ -296,7 +307,9 @@ module dcache_pf_berti_hist
       // hist record (set-wide dedup)
       if (trn_v && !hist_dup) begin
         hist_v_q[tset][hptr_q[tset]] <= 1'b1;
-        hist_q[tset][hptr_q[tset]]   <= '{pc: trn_pc, line: trn_vline, t: cyc_q};
+        for (int w = 0; w < HWAYS; w++) begin
+          if (hptr_q[tset] == 4'(w)) hist_q[tset][w * HIST_W +: HIST_W] <= new_he;
+        end
         hptr_q[tset]                 <= hptr_q[tset] + 4'd1;
       end
 

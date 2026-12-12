@@ -130,9 +130,9 @@ module mul_core
     localparam int NL2  = NL - NL1;
     localparam int NMID = rows_at(NL1);
 
-    logic [PW-1:0] rows1 [NL1+1][NC];
+    logic [PW-1:0] rows1 [(NL1+1)*NC];
     logic [PW-1:0] mid_d [NMID], mid_q [NMID];
-    logic [PW-1:0] rows2 [NL2+1][NMID];
+    logic [PW-1:0] rows2 [(NL2+1)*NMID];
 
     always_comb begin
       logic [AW+1:0] b_pad;
@@ -141,7 +141,7 @@ module mul_core
       logic [2:0]    win;
       logic          neg;
       int n;
-      for (int l = 0; l <= NL1; l++) for (int r = 0; r < NC; r++) rows1[l][r] = '0;
+      for (int idx = 0; idx < (NL1 + 1) * NC; idx++) rows1[idx] = '0;
       b_pad = {b_ext[AW-1], b_ext, 1'b0};
       a1    = {{(MW - AW){a_ext[AW-1]}}, a_ext};
       a2    = {{(MW - AW - 1){a_ext[AW-1]}}, a_ext, 1'b0};
@@ -156,22 +156,25 @@ module mul_core
           3'b101, 3'b110: begin neg = 1'b1; mag = a1; end
         endcase
         pp = neg ? ~mag : mag;
-        rows1[0][j] = PW'({~pp[MW-1], pp}) << (2 * j);
-        s_vec[2*j]  = neg;
+        rows1[j]   = PW'({~pp[MW-1], pp}) << (2 * j);
+        s_vec[2*j] = neg;
       end
-      rows1[0][NB] = CONST_FIX | s_vec;
+      rows1[NB] = CONST_FIX | s_vec;
       n = NC;
       for (int l = 0; l < NL1; l++) begin            // first half of 3:2 compressors in stage t
         for (int g = 0; g < n / 3; g++) begin
-          rows1[l+1][2*g]   = rows1[l][3*g] ^ rows1[l][3*g+1] ^ rows1[l][3*g+2];
-          rows1[l+1][2*g+1] = ((rows1[l][3*g] & rows1[l][3*g+1]) |
-                               (rows1[l][3*g] & rows1[l][3*g+2]) |
-                               (rows1[l][3*g+1] & rows1[l][3*g+2])) << 1;
+          rows1[(l + 1) * NC + 2 * g]     = rows1[l * NC + 3 * g] ^ rows1[l * NC + 3 * g + 1] ^
+                                            rows1[l * NC + 3 * g + 2];
+          rows1[(l + 1) * NC + 2 * g + 1] = ((rows1[l * NC + 3 * g] & rows1[l * NC + 3 * g + 1]) |
+                                             (rows1[l * NC + 3 * g] & rows1[l * NC + 3 * g + 2]) |
+                                             (rows1[l * NC + 3 * g + 1] & rows1[l * NC + 3 * g + 2])) << 1;
         end
-        for (int k = 0; k < n % 3; k++) rows1[l+1][2 * (n / 3) + k] = rows1[l][3 * (n / 3) + k];
+        for (int k = 0; k < n % 3; k++) begin
+          rows1[(l + 1) * NC + 2 * (n / 3) + k] = rows1[l * NC + 3 * (n / 3) + k];
+        end
         n = rows_next(n);
       end
-      for (int r = 0; r < NMID; r++) mid_d[r] = rows1[NL1][r];
+      for (int r = 0; r < NMID; r++) mid_d[r] = rows1[NL1 * NC + r];
     end
 
     always_ff @(posedge clk) begin
@@ -180,22 +183,25 @@ module mul_core
 
     always_comb begin
       int n;
-      for (int l = 0; l <= NL2; l++) for (int r = 0; r < NMID; r++) rows2[l][r] = '0;
-      for (int r = 0; r < NMID; r++) rows2[0][r] = mid_q[r];
+      for (int idx = 0; idx < (NL2 + 1) * NMID; idx++) rows2[idx] = '0;
+      for (int r = 0; r < NMID; r++) rows2[r] = mid_q[r];
       n = NMID;
       for (int l = 0; l < NL2; l++) begin            // second half of 3:2 compressors in stage t + 1
         for (int g = 0; g < n / 3; g++) begin
-          rows2[l+1][2*g]   = rows2[l][3*g] ^ rows2[l][3*g+1] ^ rows2[l][3*g+2];
-          rows2[l+1][2*g+1] = ((rows2[l][3*g] & rows2[l][3*g+1]) |
-                               (rows2[l][3*g] & rows2[l][3*g+2]) |
-                               (rows2[l][3*g+1] & rows2[l][3*g+2])) << 1;
+          rows2[(l + 1) * NMID + 2 * g]     = rows2[l * NMID + 3 * g] ^ rows2[l * NMID + 3 * g + 1] ^
+                                              rows2[l * NMID + 3 * g + 2];
+          rows2[(l + 1) * NMID + 2 * g + 1] = ((rows2[l * NMID + 3 * g] & rows2[l * NMID + 3 * g + 1]) |
+                                               (rows2[l * NMID + 3 * g] & rows2[l * NMID + 3 * g + 2]) |
+                                               (rows2[l * NMID + 3 * g + 1] & rows2[l * NMID + 3 * g + 2])) << 1;
         end
-        for (int k = 0; k < n % 3; k++) rows2[l+1][2 * (n / 3) + k] = rows2[l][3 * (n / 3) + k];
+        for (int k = 0; k < n % 3; k++) begin
+          rows2[(l + 1) * NMID + 2 * (n / 3) + k] = rows2[l * NMID + 3 * (n / 3) + k];
+        end
         n = rows_next(n);
       end
     end
-    assign sum_d = rows2[NL2][0];
-    assign car_d = rows2[NL2][1];
+    assign sum_d = rows2[NL2 * NMID];
+    assign car_d = rows2[NL2 * NMID + 1];
   end
 
   always_ff @(posedge clk) begin
