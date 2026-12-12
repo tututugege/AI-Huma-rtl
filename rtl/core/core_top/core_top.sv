@@ -138,7 +138,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     for (int i = 0; i < COMMIT_WIDTH; i++) pmu_slot_valid_vec[i] = pmu_slot_valid[i];
   end
   /* verilator lint_off UNUSEDSIGNAL */  // read by the testbench only
-  logic [pmu_ev_pkg::PMU_NUM_EV-1:0][pmu_ev_pkg::PMU_INC_W-1:0] pmu_ev_inc;
+  logic [pmu_ev_pkg::PMU_NUM_EV*pmu_ev_pkg::PMU_INC_W-1:0] pmu_ev_inc;
   /* verilator lint_on UNUSEDSIGNAL */
 
   // ---- nets between the glue blocks and the back end ----

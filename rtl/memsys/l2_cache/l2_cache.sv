@@ -127,9 +127,9 @@ module l2_cache
   logic [3:0]  rd_acc_id_q [L2_NR];
   logic        wr_acc_q    [L2_NW];
 
-  up_r_ent_t   up_r_q      [L2_NR][L2_UP_RQ_N];
+  up_r_ent_t   up_r_q      [L2_NR * L2_UP_RQ_N];
   logic [4:0]  up_r_cnt_q  [L2_NR];
-  up_b_ent_t   up_b_q      [L2_NW][L2_UP_BQ_N];
+  up_b_ent_t   up_b_q      [L2_NW * L2_UP_BQ_N];
   logic [4:0]  up_b_cnt_q  [L2_NW];
 
   logic [7:0]  ic_front_stall_q;
@@ -150,18 +150,18 @@ module l2_cache
   logic [L2_MSHR_N-1:0] bk_ar_ptw        [L2_BANKS];
   logic [L2_MSHR_N-1:0] bk_ar_dem        [L2_BANKS];
   logic [L2_MSHR_N-1:0] bk_ar_pf         [L2_BANKS];
-  logic [31:0]          bk_ar_addr       [L2_BANKS][L2_MSHR_N];
-  logic                 bk_ar_len        [L2_BANKS][L2_MSHR_N];
-  logic                 bk_ar_byp        [L2_BANKS][L2_MSHR_N];
+  logic [31:0]          bk_ar_addr       [L2_BANKS * L2_MSHR_N];
+  logic                 bk_ar_len        [L2_BANKS * L2_MSHR_N];
+  logic                 bk_ar_byp        [L2_BANKS * L2_MSHR_N];
   logic [L2_VQD_N-1:0]  bk_aw_cand       [L2_BANKS];
-  logic [31:0]          bk_aw_addr       [L2_BANKS][L2_VQD_N];
-  logic                 bk_aw_len        [L2_BANKS][L2_VQD_N];
-  logic                 bk_aw_byp        [L2_BANKS][L2_VQD_N];
-  logic                 bk_vqd_q_byp     [L2_BANKS][L2_VQD_N];
-  logic [1:0]           bk_vqd_byp_m     [L2_BANKS][L2_VQD_N];
-  logic [3:0]           bk_vqd_byp_id    [L2_BANKS][L2_VQD_N];
-  logic [511:0]         bk_vqd_wdata_q   [L2_BANKS][L2_VQD_N];
-  logic [63:0]          bk_vqd_strb_q    [L2_BANKS][L2_VQD_N];
+  logic [31:0]          bk_aw_addr       [L2_BANKS * L2_VQD_N];
+  logic                 bk_aw_len        [L2_BANKS * L2_VQD_N];
+  logic                 bk_aw_byp        [L2_BANKS * L2_VQD_N];
+  logic                 bk_vqd_q_byp     [L2_BANKS * L2_VQD_N];
+  logic [1:0]           bk_vqd_byp_m     [L2_BANKS * L2_VQD_N];
+  logic [3:0]           bk_vqd_byp_id    [L2_BANKS * L2_VQD_N];
+  logic [511:0]         bk_vqd_wdata     [L2_BANKS * L2_VQD_N];
+  logic [63:0]          bk_vqd_strb      [L2_BANKS * L2_VQD_N];
 
   logic                 bk_pf_s3_trig_v     [L2_BANKS];
   logic                 bk_pf_s3_trig_pf    [L2_BANKS];
@@ -188,11 +188,11 @@ module l2_cache
   logic [3:0]           bk_ptw_cnt_p     [L2_BANKS];
   logic [3:0]           bk_rd_cnt_p      [L2_BANKS];
   logic [L2_NW-1:0]     bk_wr_push_v     [L2_BANKS];
-  l2_wr_req_t           bk_wr_push_req   [L2_BANKS][L2_NW];
+  l2_wr_req_t           bk_wr_push_req   [L2_BANKS * L2_NW];
   logic                 bk_ptw_push_v    [L2_BANKS];
   l2_rd_req_t           bk_ptw_push_req  [L2_BANKS];
   logic [L2_NR-1:0]     bk_rd_push_v     [L2_BANKS];
-  l2_rd_req_t           bk_rd_push_req   [L2_BANKS][L2_NR];
+  l2_rd_req_t           bk_rd_push_req   [L2_BANKS * L2_NR];
 
   // =========================================================================
   // Strictly Moore Outputs (read *_q registers only)
@@ -205,8 +205,8 @@ module l2_cache
     assign m_rd_accepted[m]    = rd_acc_q[m];
     assign m_rd_accepted_id[m] = rd_acc_id_q[m];
     assign m_rd_resp_valid[m]  = (up_r_cnt_q[m] != 5'd0) && !suppress_ic;
-    assign m_rd_resp_id[m]     = m_rd_resp_valid[m] ? up_r_q[m][0].id   : 4'd0;
-    assign m_rd_resp_data[m]   = m_rd_resp_valid[m] ? up_r_q[m][0].data : 512'd0;
+    assign m_rd_resp_id[m]     = m_rd_resp_valid[m] ? up_r_q[m * L2_UP_RQ_N].id   : 4'd0;
+    assign m_rd_resp_data[m]   = m_rd_resp_valid[m] ? up_r_q[m * L2_UP_RQ_N].data : 512'd0;
   end
 
   for (genvar w = 0; w < L2_NW; w++) begin : g_moore_wr
@@ -214,8 +214,8 @@ module l2_cache
     assign m_wr_req_ready[w]  = !up_wr_q[w].v && (SAME_CYC || !wr_acc_q[w]);
     assign m_wr_accepted[w]   = wr_acc_q[w];
     assign m_wr_resp_valid[w] = (up_b_cnt_q[w] != 5'd0);
-    assign m_wr_resp_id[w]    = m_wr_resp_valid[w] ? up_b_q[w][0].id   : 4'd0;
-    assign m_wr_resp_resp[w]  = m_wr_resp_valid[w] ? up_b_q[w][0].resp : 2'd0;
+    assign m_wr_resp_id[w]    = m_wr_resp_valid[w] ? up_b_q[w * L2_UP_BQ_N].id   : 4'd0;
+    assign m_wr_resp_resp[w]  = m_wr_resp_valid[w] ? up_b_q[w * L2_UP_BQ_N].resp : 2'd0;
   end
 
   // Downstream DDR/L3 AXI4 master outputs (Moore)
@@ -236,8 +236,8 @@ module l2_cache
   always_comb begin
     logic [511:0] wd;
     logic [63:0]  ws;
-    wd = bk_vqd_wdata_q[dn_wr_q.bank][dn_wr_q.slot];
-    ws = bk_vqd_strb_q[dn_wr_q.bank][dn_wr_q.slot];
+    wd = bk_vqd_wdata[{dn_wr_q.bank, dn_wr_q.slot}];
+    ws = bk_vqd_strb[{dn_wr_q.bank, dn_wr_q.slot}];
     if (d_wvalid) begin
       if (dn_wr_q.is_bypass && !dn_wr_q.len) begin
         d_wdata = wd[255:0] << {dn_wr_q.addr[4:0], 3'b000};
@@ -258,9 +258,9 @@ module l2_cache
   // =========================================================================
   // Step 1: Upstream Egress (pop consumed R/B + drain bank r_out_q + ICache HoL)
   // =========================================================================
-  up_r_ent_t            up_r_d       [L2_NR][L2_UP_RQ_N];
+  up_r_ent_t            up_r_d       [L2_NR * L2_UP_RQ_N];
   logic [4:0]           up_r_cnt_d   [L2_NR];
-  up_b_ent_t            up_b_s1      [L2_NW][L2_UP_BQ_N];
+  up_b_ent_t            up_b_s1      [L2_NW * L2_UP_BQ_N];
   logic [4:0]           up_b_cnt_s1  [L2_NW];
   logic [L2_BANK_W-1:0] up_r_rr_d;
   logic [7:0]           ic_front_stall_d;
@@ -284,7 +284,8 @@ module l2_cache
       logic pop_m;
       pop_m = (up_r_cnt_q[m] != 5'd0) && m_rd_resp_ready[m];
       for (int i = 0; i < L2_UP_RQ_N; i++) begin
-        up_r_d[m][i] = (pop_m && (i + 1 < L2_UP_RQ_N)) ? up_r_q[m][i + 1] : up_r_q[m][i];
+        up_r_d[m * L2_UP_RQ_N + i] = (pop_m && (i + 1 < L2_UP_RQ_N))
+                                     ? up_r_q[m * L2_UP_RQ_N + i + 1] : up_r_q[m * L2_UP_RQ_N + i];
       end
       up_r_cnt_d[m] = pop_m ? (up_r_cnt_q[m] - 5'd1) : up_r_cnt_q[m];
     end
@@ -292,7 +293,8 @@ module l2_cache
       logic pop_w;
       pop_w = (up_b_cnt_q[w] != 5'd0) && m_wr_resp_ready[w];
       for (int i = 0; i < L2_UP_BQ_N; i++) begin
-        up_b_s1[w][i] = (pop_w && (i + 1 < L2_UP_BQ_N)) ? up_b_q[w][i + 1] : up_b_q[w][i];
+        up_b_s1[w * L2_UP_BQ_N + i] = (pop_w && (i + 1 < L2_UP_BQ_N))
+                                      ? up_b_q[w * L2_UP_BQ_N + i + 1] : up_b_q[w * L2_UP_BQ_N + i];
       end
       up_b_cnt_s1[w] = pop_w ? (up_b_cnt_q[w] - 5'd1) : up_b_cnt_q[w];
     end
@@ -304,9 +306,9 @@ module l2_cache
       if (bk_rout_v[b]) begin
         m_dst = bk_rout_head[b].master;
         if (up_r_cnt_d[m_dst] < 5'(L2_UP_RQ_N)) begin
-          up_r_d[m_dst][up_r_cnt_d[m_dst][3:0]] = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
-          up_r_cnt_d[m_dst]                     = up_r_cnt_d[m_dst] + 5'd1;
-          bk_egress_pop[b]                      = 1'b1;
+          up_r_d[{m_dst, up_r_cnt_d[m_dst][3:0]}] = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
+          up_r_cnt_d[m_dst]                       = up_r_cnt_d[m_dst] + 5'd1;
+          bk_egress_pop[b]                        = 1'b1;
         end
       end
     end
@@ -319,26 +321,26 @@ module l2_cache
       ic_switch_hold_d = 1'b0;
       ic_front_stall_d = 8'd0;
       if (!m_rd_resp_ready[L2_M_ICACHE] && (up_r_cnt_d[L2_M_ICACHE] > 5'd1) &&
-          (up_r_d[L2_M_ICACHE][0].id >= 4'd8)) begin
+          (up_r_d[L2_M_ICACHE * L2_UP_RQ_N].id >= 4'd8)) begin
         for (int i = L2_UP_RQ_N - 1; i >= 1; i--) begin
-          if ((5'(i) < up_r_cnt_d[L2_M_ICACHE]) && (up_r_d[L2_M_ICACHE][i].id < 4'd8)) begin
+          if ((5'(i) < up_r_cnt_d[L2_M_ICACHE]) && (up_r_d[L2_M_ICACHE * L2_UP_RQ_N + i].id < 4'd8)) begin
             found_dem = 1'b1;
             dem_idx   = 4'(i);
           end
         end
         if (found_dem) begin
-          dem_ent = up_r_d[L2_M_ICACHE][dem_idx];
+          dem_ent = up_r_d[{2'(L2_M_ICACHE), dem_idx}];
           for (int i = L2_UP_RQ_N - 1; i >= 1; i--) begin
-            if (4'(i) <= dem_idx) up_r_d[L2_M_ICACHE][i] = up_r_d[L2_M_ICACHE][i - 1];
+            if (4'(i) <= dem_idx) up_r_d[L2_M_ICACHE * L2_UP_RQ_N + i] = up_r_d[L2_M_ICACHE * L2_UP_RQ_N + i - 1];
           end
-          up_r_d[L2_M_ICACHE][0] = dem_ent;
+          up_r_d[L2_M_ICACHE * L2_UP_RQ_N] = dem_ent;
         end
       end
     end else if ((up_r_cnt_d[L2_M_ICACHE] != 5'd0) && !m_rd_resp_ready[L2_M_ICACHE] &&
-                 (up_r_d[L2_M_ICACHE][0].id >= 4'd8)) begin
+                 (up_r_d[L2_M_ICACHE * L2_UP_RQ_N].id >= 4'd8)) begin
       ic_front_stall_d = (ic_front_stall_q < 8'd255) ? (ic_front_stall_q + 8'd1) : 8'd255;
       for (int i = 1; i < L2_UP_RQ_N; i++) begin
-        if ((5'(i) < up_r_cnt_d[L2_M_ICACHE]) && (up_r_d[L2_M_ICACHE][i].id < 4'd8)) has_dem = 1'b1;
+        if ((5'(i) < up_r_cnt_d[L2_M_ICACHE]) && (up_r_d[L2_M_ICACHE * L2_UP_RQ_N + i].id < 4'd8)) has_dem = 1'b1;
       end
       if ((ic_front_stall_d >= 8'd16) && (up_r_cnt_d[L2_M_ICACHE] > 5'd1) && has_dem) begin
         ic_switch_hold_d = 1'b1;
@@ -368,27 +370,32 @@ module l2_cache
   dn_ar_t               dn_ar_d;
   dn_wr_t               dn_wr_d;
   logic [L2_BANK_W-1:0] dn_ar_rr_d, dn_aw_rr_d;
-  up_b_ent_t            up_b_s2     [L2_NW][L2_UP_BQ_N];
+  up_b_ent_t            up_b_s2     [L2_NW * L2_UP_BQ_N];
   logic [4:0]           up_b_cnt_s2 [L2_NW];
 
   always_comb begin
     logic                 ar_picked, aw_picked, cand;
     logic [1:0]           bm;
     logic [L2_BANK_W-1:0] b;
-    bm   = 2'd0;
-    b    = '0;
-    cand = 1'b0;
+    logic [4:0]           ar_flat;
+    logic [3:0]           aw_flat, b_flat;
+    bm      = 2'd0;
+    b       = '0;
+    cand    = 1'b0;
+    ar_flat = 5'd0;
+    aw_flat = 4'd0;
+    b_flat  = {b_bank_g, b_slot_g};
 
     // Bypass write B response push (Step 2.4)
     for (int w = 0; w < L2_NW; w++) begin
-      for (int i = 0; i < L2_UP_BQ_N; i++) up_b_s2[w][i] = up_b_s1[w][i];
+      for (int i = 0; i < L2_UP_BQ_N; i++) up_b_s2[w * L2_UP_BQ_N + i] = up_b_s1[w * L2_UP_BQ_N + i];
       up_b_cnt_s2[w] = up_b_cnt_s1[w];
     end
-    if (b_hs_g && bk_vqd_q_byp[b_bank_g][b_slot_g]) begin
-      bm = bk_vqd_byp_m[b_bank_g][b_slot_g];
+    if (b_hs_g && bk_vqd_q_byp[b_flat]) begin
+      bm = bk_vqd_byp_m[b_flat];
       if ((bm < 2'(L2_NW)) && (up_b_cnt_s2[bm[0]] < 5'(L2_UP_BQ_N))) begin
-        up_b_s2[bm[0]][up_b_cnt_s2[bm[0]][3:0]] = '{id: bk_vqd_byp_id[b_bank_g][b_slot_g], resp: d_bresp};
-        up_b_cnt_s2[bm[0]]                      = up_b_cnt_s2[bm[0]] + 5'd1;
+        up_b_s2[{bm[0], up_b_cnt_s2[bm[0]][3:0]}] = '{id: bk_vqd_byp_id[b_flat], resp: d_bresp};
+        up_b_cnt_s2[bm[0]]                        = up_b_cnt_s2[bm[0]] + 5'd1;
       end
     end
 
@@ -401,11 +408,12 @@ module l2_cache
       for (int k = 0; k < L2_BANKS; k++) begin
         b = dn_ar_rr_q + L2_BANK_W'(k);
         for (int s = 0; s < L2_MSHR_N; s++) begin
+          ar_flat = 5'(int'(b) * L2_MSHR_N + s);
           cand = (prio == 0) ? bk_ar_ptw[b][s] :
                  (prio == 1) ? bk_ar_dem[b][s] : bk_ar_pf[b][s];
           if (!ar_picked && cand) begin
             dn_ar_d    = '{v: 1'b1, bank: b, slot: L2_MSHR_W'(s),
-                           addr: bk_ar_addr[b][s], len: bk_ar_len[b][s], is_bypass: bk_ar_byp[b][s]};
+                           addr: bk_ar_addr[ar_flat], len: bk_ar_len[ar_flat], is_bypass: bk_ar_byp[ar_flat]};
             dn_ar_rr_d = b + L2_BANK_W'(1);
             ar_picked  = 1'b1;
           end
@@ -432,9 +440,10 @@ module l2_cache
     for (int k = 0; k < L2_BANKS; k++) begin
       b = dn_aw_rr_q + L2_BANK_W'(k);
       for (int s = 0; s < L2_VQD_N; s++) begin
+        aw_flat = {b, L2_VQD_W'(s)};
         if (!aw_picked && bk_aw_cand[b][s]) begin
           dn_wr_d    = '{act: 1'b1, aw_done: 1'b0, w_done: 1'b0, bank: b, slot: L2_VQD_W'(s),
-                         addr: bk_aw_addr[b][s], len: bk_aw_len[b][s], beat: 1'b0, is_bypass: bk_aw_byp[b][s]};
+                         addr: bk_aw_addr[aw_flat], len: bk_aw_len[aw_flat], beat: 1'b0, is_bypass: bk_aw_byp[aw_flat]};
           dn_aw_rr_d = b + L2_BANK_W'(1);
           aw_picked  = 1'b1;
         end
@@ -446,6 +455,42 @@ module l2_cache
   // 4 Independent 256 KiB TRUE 6T 1RW Banks
   // =========================================================================
   for (genvar b = 0; b < L2_BANKS; b++) begin : g_bank
+    logic [31:0]  b_ar_addr      [L2_MSHR_N];
+    logic         b_ar_len       [L2_MSHR_N];
+    logic         b_ar_byp       [L2_MSHR_N];
+    logic [31:0]  b_aw_addr      [L2_VQD_N];
+    logic         b_aw_len       [L2_VQD_N];
+    logic         b_aw_byp       [L2_VQD_N];
+    logic         b_vqd_q_byp    [L2_VQD_N];
+    logic [1:0]   b_vqd_byp_m    [L2_VQD_N];
+    logic [3:0]   b_vqd_byp_id   [L2_VQD_N];
+    logic [511:0] b_vqd_wdata    [L2_VQD_N];
+    logic [63:0]  b_vqd_strb     [L2_VQD_N];
+    l2_wr_req_t   b_wr_push_req  [L2_NW];
+    l2_rd_req_t   b_rd_push_req  [L2_NR];
+
+    for (genvar s = 0; s < L2_MSHR_N; s++) begin : g_mshr_flat
+      assign bk_ar_addr[b * L2_MSHR_N + s] = b_ar_addr[s];
+      assign bk_ar_len[b * L2_MSHR_N + s]  = b_ar_len[s];
+      assign bk_ar_byp[b * L2_MSHR_N + s]  = b_ar_byp[s];
+    end
+    for (genvar s = 0; s < L2_VQD_N; s++) begin : g_vqd_flat
+      assign bk_aw_addr[b * L2_VQD_N + s]    = b_aw_addr[s];
+      assign bk_aw_len[b * L2_VQD_N + s]     = b_aw_len[s];
+      assign bk_aw_byp[b * L2_VQD_N + s]     = b_aw_byp[s];
+      assign bk_vqd_q_byp[b * L2_VQD_N + s]  = b_vqd_q_byp[s];
+      assign bk_vqd_byp_m[b * L2_VQD_N + s]  = b_vqd_byp_m[s];
+      assign bk_vqd_byp_id[b * L2_VQD_N + s] = b_vqd_byp_id[s];
+      assign bk_vqd_wdata[b * L2_VQD_N + s]  = b_vqd_wdata[s];
+      assign bk_vqd_strb[b * L2_VQD_N + s]   = b_vqd_strb[s];
+    end
+    for (genvar w = 0; w < L2_NW; w++) begin : g_wr_flat
+      assign b_wr_push_req[w] = bk_wr_push_req[b * L2_NW + w];
+    end
+    for (genvar k = 0; k < L2_NR; k++) begin : g_rd_flat
+      assign b_rd_push_req[k] = bk_rd_push_req[b * L2_NR + k];
+    end
+
     l2_bank #(.BANK_ID(L2_BANK_W'(b))) u_bank (
       .clk               (clk),
       .rst_n             (rst_n),
@@ -466,18 +511,18 @@ module l2_cache
       .mshr_ar_cand_ptw  (bk_ar_ptw[b]),
       .mshr_ar_cand_dem  (bk_ar_dem[b]),
       .mshr_ar_cand_pf   (bk_ar_pf[b]),
-      .mshr_ar_addr      (bk_ar_addr[b]),
-      .mshr_ar_len       (bk_ar_len[b]),
-      .mshr_ar_byp       (bk_ar_byp[b]),
+      .mshr_ar_addr      (b_ar_addr),
+      .mshr_ar_len       (b_ar_len),
+      .mshr_ar_byp       (b_ar_byp),
       .vqd_aw_cand       (bk_aw_cand[b]),
-      .vqd_aw_addr       (bk_aw_addr[b]),
-      .vqd_aw_len        (bk_aw_len[b]),
-      .vqd_aw_byp        (bk_aw_byp[b]),
-      .vqd_q_byp         (bk_vqd_q_byp[b]),
-      .vqd_byp_master    (bk_vqd_byp_m[b]),
-      .vqd_byp_id        (bk_vqd_byp_id[b]),
-      .vqd_wdata_q       (bk_vqd_wdata_q[b]),
-      .vqd_strb_q        (bk_vqd_strb_q[b]),
+      .vqd_aw_addr       (b_aw_addr),
+      .vqd_aw_len        (b_aw_len),
+      .vqd_aw_byp        (b_aw_byp),
+      .vqd_q_byp         (b_vqd_q_byp),
+      .vqd_byp_master    (b_vqd_byp_m),
+      .vqd_byp_id        (b_vqd_byp_id),
+      .vqd_wdata_q       (b_vqd_wdata),
+      .vqd_strb_q        (b_vqd_strb),
       .pf_s3_trig_v      (bk_pf_s3_trig_v[b]),
       .pf_s3_trig_pf     (bk_pf_s3_trig_pf[b]),
       .pf_s3_trig_bop_pf (bk_pf_s3_trig_bop[b]),
@@ -501,11 +546,11 @@ module l2_cache
       .ptw_q_cnt_p       (bk_ptw_cnt_p[b]),
       .rd_q_cnt_p        (bk_rd_cnt_p[b]),
       .wr_push_v         (bk_wr_push_v[b]),
-      .wr_push_req       (bk_wr_push_req[b]),
+      .wr_push_req       (b_wr_push_req),
       .ptw_push_v        (bk_ptw_push_v[b]),
       .ptw_push_req      (bk_ptw_push_req[b]),
       .rd_push_v         (bk_rd_push_v[b]),
-      .rd_push_req       (bk_rd_push_req[b])
+      .rd_push_req       (b_rd_push_req)
     );
   end
 
@@ -615,7 +660,7 @@ module l2_cache
   logic        rd_acc_d   [L2_NR];
   logic [3:0]  rd_acc_id_d[L2_NR];
   logic        wr_acc_d   [L2_NW];
-  up_b_ent_t   up_b_d     [L2_NW][L2_UP_BQ_N];
+  up_b_ent_t   up_b_d     [L2_NW * L2_UP_BQ_N];
   logic [4:0]  up_b_cnt_d [L2_NW];
   logic [1:0]  up_rd_rr_d;
 
@@ -641,13 +686,13 @@ module l2_cache
       bk_ptw_push_v[b] = 1'b0;
       bk_ptw_push_req[b] = '0;
       bk_rd_push_v[b]  = '0;
-      for (int w = 0; w < L2_NW; w++) bk_wr_push_req[b][w] = '0;
-      for (int k = 0; k < L2_NR; k++) bk_rd_push_req[b][k] = '0;
+      for (int w = 0; w < L2_NW; w++) bk_wr_push_req[b * L2_NW + w] = '0;
+      for (int k = 0; k < L2_NR; k++) bk_rd_push_req[b * L2_NR + k] = '0;
     end
     for (int w = 0; w < L2_NW; w++) begin
       up_wr_d[w]     = up_wr_q[w];
       up_wr_v_mid[w] = up_wr_q[w].v;
-      for (int i = 0; i < L2_UP_BQ_N; i++) up_b_d[w][i] = up_b_s2[w][i];
+      for (int i = 0; i < L2_UP_BQ_N; i++) up_b_d[w * L2_UP_BQ_N + i] = up_b_s2[w * L2_UP_BQ_N + i];
       up_b_cnt_d[w]  = up_b_cnt_s2[w];
     end
     for (int m = 0; m < L2_NR; m++) up_rd_d[m] = up_rd_q[m];
@@ -662,14 +707,14 @@ module l2_cache
         can_push   = (wr_cnt_cur[wb] < 3'(L2_WRQ_N));
         can_post_b = !full_cacheable || (up_b_cnt_d[w] < 5'(L2_UP_BQ_N));
         if (can_push && can_post_b) begin
-          bk_wr_push_v[wb][w]   = 1'b1;
-          bk_wr_push_req[wb][w] = '{master: 2'(w), addr: up_wr_q[w].addr, total_size: up_wr_q[w].total_size,
-                                    id: up_wr_q[w].id, is_bypass: !full_cacheable,
-                                    wdata: up_wr_q[w].wdata, strb: up_wr_q[w].wstrb};
+          bk_wr_push_v[wb][w]       = 1'b1;
+          bk_wr_push_req[{wb, 1'(w)}] = '{master: 2'(w), addr: up_wr_q[w].addr, total_size: up_wr_q[w].total_size,
+                                          id: up_wr_q[w].id, is_bypass: !full_cacheable,
+                                          wdata: up_wr_q[w].wdata, strb: up_wr_q[w].wstrb};
           wr_cnt_cur[wb] = wr_cnt_cur[wb] + 3'd1;
           if (full_cacheable) begin
-            up_b_d[w][up_b_cnt_d[w][3:0]] = '{id: up_wr_q[w].id, resp: 2'd0};
-            up_b_cnt_d[w]                 = up_b_cnt_d[w] + 5'd1;
+            up_b_d[{1'(w), up_b_cnt_d[w][3:0]}] = '{id: up_wr_q[w].id, resp: 2'd0};
+            up_b_cnt_d[w]                       = up_b_cnt_d[w] + 5'd1;
           end
           up_wr_d[w].v   = 1'b0;
           up_wr_v_mid[w] = 1'b0;
@@ -698,9 +743,11 @@ module l2_cache
               up_rd_d[m_rr].v = 1'b0;
             end
           end else if (rd_cnt_cur[rb] < 4'(L2_RDQ_N)) begin
-            bk_rd_push_v[rb][k]   = 1'b1;
-            bk_rd_push_req[rb][k] = '{master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
-                                      id: up_rd_q[m_rr].id, is_bypass: !cacheable, pc_hash: up_rd_q[m_rr].pc_hash};
+            bk_rd_push_v[rb][k]         = 1'b1;
+            bk_rd_push_req[{rb, 2'(k)}] = '{
+              master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
+              id: up_rd_q[m_rr].id, is_bypass: !cacheable, pc_hash: up_rd_q[m_rr].pc_hash
+            };
             rd_cnt_cur[rb]  = rd_cnt_cur[rb] + 4'd1;
             up_rd_d[m_rr].v = 1'b0;
           end
@@ -789,12 +836,8 @@ module l2_cache
   end
 
   always_ff @(posedge clk) begin
-    for (int m = 0; m < L2_NR; m++) begin
-      for (int i = 0; i < L2_UP_RQ_N; i++) up_r_q[m][i] <= up_r_d[m][i];
-    end
-    for (int w = 0; w < L2_NW; w++) begin
-      for (int i = 0; i < L2_UP_BQ_N; i++) up_b_q[w][i] <= up_b_d[w][i];
-    end
+    for (int i = 0; i < L2_NR * L2_UP_RQ_N; i++) up_r_q[i] <= up_r_d[i];
+    for (int i = 0; i < L2_NW * L2_UP_BQ_N; i++) up_b_q[i] <= up_b_d[i];
   end
 
   logic unused_ok;

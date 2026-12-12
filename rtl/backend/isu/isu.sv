@@ -6,13 +6,15 @@
 module isu
   import ttg_cfg_pkg::*;
   import isu_pkg::*, ttg_util_pkg::ttg_rob_younger;
-  import dis_pkg::dis_iss_uop_t;
+  import dis_pkg::dis_iss_uop_t, dis_pkg::DIS_ISS_UOP_W;
 (
-  input  logic                      clk,
-  input  logic                      rst_n,
+  input  logic                                         clk,
+  input  logic                                         rst_n,
   // dispatch -> issue queues (Isu::comb_enq)
-  input  logic                      dis2iss_req_valid [IQ_NUM][IQ_DISPATCH_WIDTH],
-  input  dis_iss_uop_t              dis2iss_req_uop   [IQ_NUM][IQ_DISPATCH_WIDTH],
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: each IQ consumes only its EW <= IQ_DISPATCH_WIDTH enq lanes
+  input  logic [IQ_NUM*IQ_DISPATCH_WIDTH-1:0]               dis2iss_req_valid,
+  input  logic [IQ_NUM*IQ_DISPATCH_WIDTH*DIS_ISS_UOP_W-1:0] dis2iss_req_uop,
+  /* verilator lint_on UNUSEDSIGNAL */
   // wake-ups driven by the LSU ([0..LDU-1] L1 spec, [LDU..2*LDU-1] L3, [2*LDU..3*LDU-1] L2b/L2a, [3*LDU..] WBP)
   input  logic [3*LSU_LDU_COUNT+1:0] lsu2iss_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]   lsu2iss_wake_preg [3*LSU_LDU_COUNT+2],
@@ -461,40 +463,43 @@ module isu
     logic [WB_NCLS-1:0]       g_fp_cls1h [NP], g_wb_cls1h [NP];
 
     for (genvar w = 0; w < EW; w++) begin : g_enq
-      assign enq_valid[w] = dis2iss_req_valid[q][w];
+      localparam int DW_IDX = q * IQ_DISPATCH_WIDTH + w;
+      dis_iss_uop_t req_u;
+      assign req_u        = dis_iss_uop_t'(dis2iss_req_uop[DW_IDX * DIS_ISS_UOP_W +: DIS_ISS_UOP_W]);
+      assign enq_valid[w] = dis2iss_req_valid[DW_IDX];
       assign enq[w] = '{
         uop: '{
-          dest_preg:   dis2iss_req_uop[q][w].dest_preg,
-          src1_preg:   dis2iss_req_uop[q][w].src1_preg,
-          src2_preg:   dis2iss_req_uop[q][w].src2_preg,
-          src3_preg:   dis2iss_req_uop[q][w].src3_preg,
-          ftq_idx:     dis2iss_req_uop[q][w].ftq_idx,
-          ftq_offset:  dis2iss_req_uop[q][w].ftq_offset,
-          is_atomic:   dis2iss_req_uop[q][w].is_atomic,
-          dest_en:     dis2iss_req_uop[q][w].dest_en,
-          src1_en:     dis2iss_req_uop[q][w].src1_en,
-          src2_en:     dis2iss_req_uop[q][w].src2_en,
-          src3_en:     dis2iss_req_uop[q][w].src3_en,
-          dest_fp:     dis2iss_req_uop[q][w].dest_fp,
-          src1_fp:     dis2iss_req_uop[q][w].src1_fp,
-          src2_fp:     dis2iss_req_uop[q][w].src2_fp,
-          src1_is_pc:  dis2iss_req_uop[q][w].src1_is_pc,
-          src2_is_imm: dis2iss_req_uop[q][w].src2_is_imm,
-          is_word:     dis2iss_req_uop[q][w].is_word,
-          func3:       dis2iss_req_uop[q][w].func3,
-          func7:       dis2iss_req_uop[q][w].func7,
-          imm:         dis2iss_req_uop[q][w].imm,
-          csr_idx:     dis2iss_req_uop[q][w].csr_idx,
-          rob_idx:     dis2iss_req_uop[q][w].rob_idx,
-          stq_idx:     dis2iss_req_uop[q][w].stq_idx,
-          stq_flag:    dis2iss_req_uop[q][w].stq_flag,
-          ldq_idx:     dis2iss_req_uop[q][w].ldq_idx,
-          rob_flag:    dis2iss_req_uop[q][w].rob_flag,
-          op:          dis2iss_req_uop[q][w].op
+          dest_preg:   req_u.dest_preg,
+          src1_preg:   req_u.src1_preg,
+          src2_preg:   req_u.src2_preg,
+          src3_preg:   req_u.src3_preg,
+          ftq_idx:     req_u.ftq_idx,
+          ftq_offset:  req_u.ftq_offset,
+          is_atomic:   req_u.is_atomic,
+          dest_en:     req_u.dest_en,
+          src1_en:     req_u.src1_en,
+          src2_en:     req_u.src2_en,
+          src3_en:     req_u.src3_en,
+          dest_fp:     req_u.dest_fp,
+          src1_fp:     req_u.src1_fp,
+          src2_fp:     req_u.src2_fp,
+          src1_is_pc:  req_u.src1_is_pc,
+          src2_is_imm: req_u.src2_is_imm,
+          is_word:     req_u.is_word,
+          func3:       req_u.func3,
+          func7:       req_u.func7,
+          imm:         req_u.imm,
+          csr_idx:     req_u.csr_idx,
+          rob_idx:     req_u.rob_idx,
+          stq_idx:     req_u.stq_idx,
+          stq_flag:    req_u.stq_flag,
+          ldq_idx:     req_u.ldq_idx,
+          rob_flag:    req_u.rob_flag,
+          op:          req_u.op
         },
-        src1_busy: dis2iss_req_uop[q][w].src1_busy,
-        src2_busy: dis2iss_req_uop[q][w].src2_busy,
-        src3_busy: dis2iss_req_uop[q][w].src3_busy
+        src1_busy: req_u.src1_busy,
+        src2_busy: req_u.src2_busy,
+        src3_busy: req_u.src3_busy
       };
     end
 

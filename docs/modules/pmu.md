@@ -13,7 +13,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 性能监测单元（EXP-013）。分三块：
 
-1. **事件总线**：`ev_inc[PMU_NUM_EV-1:0][PMU_INC_W-1:0]`，第 i 条通道是事件 i 本周期的增量（一个小整数）。事件表由模型的 `include/pmu_events.def` 定义，RTL 的 `pmu_ev_pkg.sv` 由 `scripts/gen_pmu_pkg.py` 从它生成（事件 id = 在表里的位置），所以同一个事件在模型、RTL 和分析脚本里 id 相同；
+1. **事件总线**：`ev_inc[PMU_NUM_EV*PMU_INC_W-1:0]`（1D packed 扁平向量），第 `i` 条通道位于 `ev_inc[i*PMU_INC_W +: PMU_INC_W]`，携带事件 `i` 本周期的增量（一个小整数）。事件表由模型的 `include/pmu_events.def` 定义，RTL 的 `pmu_ev_pkg.sv` 由 `scripts/gen_pmu_pkg.py` 从它生成（事件 id = 在表里的位置），所以同一个事件在模型、RTL 和分析脚本里 id 相同；
 2. **事件产生**（`pmu_ev_core`）：从提交槽、冲刷 / 重定向信号和分派槽，在核里（`core_top`）算出"tier 1"事件的增量，其余通道恒为 0；
 3. **计数器块**（`pmu`）：2 个固定 64 位计数器（`mcycle`、`minstret`）加 `NUM_HPM`（默认 8）个可编程 64 位计数器（每个 = 一个事件选择寄存器 + 66 选 1 的增量选择 + 64 位加法器），`mcountinhibit`、`mcounteren`，通过标准的机器态计数器 CSR 读写。没有溢出中断（计数器 64 位）。
 
@@ -38,7 +38,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 | 方向 | 信号 | 含义 |
 | --- | --- | --- |
-| 入 | `ev_inc[PMU_NUM_EV][PMU_INC_W]` | 事件总线 |
+| 入 | `ev_inc[PMU_NUM_EV*PMU_INC_W-1:0]` | 事件总线（1D packed 扁平向量） |
 | 入 | `csr_addr[11:0]`、`csr_wen`、`csr_wdata[31:0]`、`csr_prv_m` | CSR 口：地址、写使能（提交 CSR 指令的那一拍）、写数据、当前是否机器态 |
 | 出 | `csr_hit`、`csr_rdata[31:0]`、`csr_illegal` | 地址是否属于本块、读数据、是否非法（→ 非法指令异常） |
 

@@ -33,7 +33,7 @@ module isu_wake_mul
 
   logic [SLOTS-1:0] alloc_slot [NREQ];
   logic [DW-1:0]    req_bits [NREQ];
-  logic [DW-1:0]    stage_bits  [DEPTH][SLOTS];
+  logic [DW-1:0]    stage_bits  [DEPTH * SLOTS];
   logic [SLOTS-1:0] stage_valid [DEPTH];
 
   for (genvar r = 0; r < NREQ; r++) begin : g_req
@@ -60,10 +60,10 @@ module isu_wake_mul
         assign enter_valid = |hit;
       end else begin : g_shift
         logic [CN_W-1:0] prev_spec;
-        assign prev_spec   = stage_bits[s - 1][j][RPW + PRF_IDX_WIDTH +: CN_W];
+        assign prev_spec   = stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
         assign enter_valid = stage_valid[s - 1][j] && !(|(prev_spec & cn_port_mask));
-        assign enter_bits  = {stage_bits[s - 1][j][DW - 1], {CN_W{1'b0}}, stage_bits[s - 1][j][RPW + PRF_IDX_WIDTH - 1 :
-            0]};
+        assign enter_bits  = {stage_bits[(s - 1) * SLOTS + j][DW - 1], {CN_W{1'b0}},
+                              stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH - 1 : 0]};
       end
 
       always_comb begin
@@ -81,17 +81,17 @@ module isu_wake_mul
           bits_q  <= enter_bits;
         end
       end
-      assign stage_valid[s][j] = valid_q;
-      assign stage_bits[s][j]  = bits_q;
+      assign stage_valid[s][j]          = valid_q;
+      assign stage_bits[s * SLOTS + j]  = bits_q;
     end
   end
 
   for (genvar j = 0; j < SLOTS; j++) begin : g_out
     logic [CN_W-1:0] last_spec;
-    assign last_spec     = stage_bits[DEPTH - 1][j][RPW + PRF_IDX_WIDTH +: CN_W];
+    assign last_spec     = stage_bits[(DEPTH - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
     assign wake_valid[j] = stage_valid[DEPTH - 1][j] && !(|(last_spec & cn_port_mask));
-    assign wake_lane[j]  = stage_bits[DEPTH - 1][j][DW-1];
-    assign wake_preg[j]  = stage_bits[DEPTH - 1][j][RPW +: PRF_IDX_WIDTH];
+    assign wake_lane[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][DW-1];
+    assign wake_preg[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][RPW +: PRF_IDX_WIDTH];
   end
 
 endmodule

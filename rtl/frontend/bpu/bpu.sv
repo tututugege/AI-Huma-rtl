@@ -142,7 +142,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic                 upd_en, upd_ah_v, upd_ah_self0;
   logic [XLEN_BITS-1:0] upd_start, upd_ah_key_base, upd_prev_base, upd_pc;
   ex_fh_t               upd_ex_fh;
-  logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx;
+  logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx;
   ftb1_lookup_meta_t    s2_ftb1_meta, upd_ftb1_meta;
   ah_pred_meta_t        s0_ah_meta, s2_ah_meta, upd_ah_meta;
   ftb_br_upd_t          upd_br;
@@ -177,7 +177,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic ah_rd_en_eff;
   ex_tage_ix_t ah_rd_ex_ix;
   itt_ix_t ah_rd_itt_ix;
-  logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req;
+  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req;
 
   always_ff @(posedge clk) replay_pending_q <= rst_n && ovr;
   assign replay_read = replay_pending_q && !icache_read_ready;
@@ -199,13 +199,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   end
   for (genvar t=0; t<EX_TN; t++) begin : g_ahead_table
     for (genvar b=0; b<BPU_AH_TAGE_BANKS; b++) begin : g_read_bank
-      assign ah_bank_req[t][b] = ah_rd_en_eff && ah_rd_ex_ix.idx[t][1:0] == 2'(b);
+      assign ah_bank_req[t * BPU_AH_TAGE_BANKS + b] = ah_rd_en_eff && ah_rd_ex_ix.idx[t][1:0] == 2'(b);
     end
   end
 
   // ---- Single-Set Predictor Arrays ----
   logic                 ftb0_hit, s2_ftb_hit, ff_en;
-  logic [15:0][3:0]     ah_use_alt;
+  logic [63:0]          ah_use_alt;
   ftb_ent_t             ftb0_ent, s2_ftb_ent;
   ftb_ah_raw_t          ah_sram_raw;
   logic [1:0]           s2_ftb_way;

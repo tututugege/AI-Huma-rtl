@@ -77,7 +77,6 @@ module ren_free_list
     return (t >= h) ? (t - h) : ptr_t'(t + ptr_t'(NUM) - h);
   endfunction
 
-  logic [PW-1:0] bank_q [NB][NL];
   ptr_t head_q, head_d, head_commit_q, head_commit_d, tail_q, tail_d;
   ptr_t free_count_q, free_count_d;
   logic [N:1] free_ge_q, free_ge_d;
@@ -117,33 +116,7 @@ module ren_free_list
     assign local_reclaim[k] = local_tag[PW-1:0];
   end
 
-  for (genvar b = 0; b < NB; b++) begin : g_wr_bank
-    logic [BW-1:0] r_of_b;
-    logic [C-1:0]  hit;
-    assign r_of_b = BW'(b) - tail_bank;
-    if (b == NB - 1) begin : g_wlast
-      assign bank_wline[b] = tail_line;
-    end else begin : g_wother
-      assign bank_wline[b] = (BW'(b) < tail_bank) ? tail_next_line : tail_line;
-    end
-    for (genvar k = 0; k < C; k++) begin : g_port
-      assign hit[k] = reclaim[k] & (reclaim_rank[k] == CW'(r_of_b));
-    end
-    assign bank_we[b] = |hit;
-    ttg_onehot_mux #(.N(C), .W(PW)) u_wdata (.sel(hit), .data(local_reclaim), .out(bank_wdata[b]));
-
-    always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        for (int l = 0; l < NL; l++) begin
-          bank_q[b][l] <= ((l * NB + b) < (NUM - RESV)) ? PW'(RESV + l * NB + b) : '0;
-        end
-      end else if (bank_we[b]) begin
-        bank_q[b][bank_wline[b]] <= bank_wdata[b];
-      end
-    end
-  end
-
-  // ---- read side (from head_q FF): reads head_q + 0..7 when win_dirty_q, else head_q + 8..15 ----
+  // ---- read line decode (from head_q FF): reads head_q + 0..7 when win_dirty_q, else head_q + 8..15 ----
   logic [LW-1:0] base_line, next_line, next2_line;
   logic [BW-1:0] base_bank;
   logic [NL-1:0] base_oh, next_oh, next2_oh;
@@ -173,18 +146,50 @@ module ren_free_list
     assign bb_oh[b] = (base_bank == BW'(b));
   end
 
-  for (genvar b = 0; b < NB; b++) begin : g_rd_bank
+`ifndef SYNTHESIS
+  logic [PW-1:0] sva_flat [NB * NL];
+`endif
+
+  for (genvar b = 0; b < NB; b++) begin : g_bank
+    logic [PW-1:0] mem_q [NL];
+`ifndef SYNTHESIS
+    for (genvar sl = 0; sl < NL; sl++) begin : g_sva_flat
+      assign sva_flat[sl * NB + b] = mem_q[sl];
+    end
+`endif
+    logic [BW-1:0] r_of_b;
+    logic [C-1:0]  hit;
     logic          use_next;
     logic [NL-1:0] cur_oh, nxt_oh, rd_oh;
-    if (b == NB - 1) begin : g_last_bank
-      assign use_next = 1'b0;
-    end else begin : g_other_bank
-      assign use_next = (BW'(b) < base_bank);
+
+    assign r_of_b = BW'(b) - tail_bank;
+    if (b == NB - 1) begin : g_wlast
+      assign bank_wline[b] = tail_line;
+      assign use_next      = 1'b0;
+    end else begin : g_wother
+      assign bank_wline[b] = (BW'(b) < tail_bank) ? tail_next_line : tail_line;
+      assign use_next      = (BW'(b) < base_bank);
     end
+    for (genvar k = 0; k < C; k++) begin : g_port
+      assign hit[k] = reclaim[k] & (reclaim_rank[k] == CW'(r_of_b));
+    end
+    assign bank_we[b] = |hit;
+    ttg_onehot_mux #(.N(C), .W(PW)) u_wdata (.sel(hit), .data(local_reclaim), .out(bank_wdata[b]));
+
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        for (int l = 0; l < NL; l++) begin
+          mem_q[l] <= ((l * NB + b) < (NUM - RESV)) ? PW'(RESV + l * NB + b) : '0;
+        end
+      end else if (bank_we[b]) begin
+        mem_q[bank_wline[b]] <= bank_wdata[b];
+      end
+    end
+
     assign cur_oh = use_next ? next_oh  : base_oh;
     assign nxt_oh = use_next ? next2_oh : next_oh;
     assign rd_oh  = win_dirty_q ? cur_oh : nxt_oh;
-    ttg_onehot_mux #(.N(NL), .W(PW)) u_rd (.sel(rd_oh), .data(bank_q[b]), .out(bank_rd[b]));
+    ttg_onehot_mux #(.N(NL), .W(PW)) u_rd (.sel(rd_oh), .data(mem_q), .out(bank_rd[b]));
   end
 
   for (genvar k = 0; k < NB; k++) begin : g_rot
@@ -318,7 +323,7 @@ module ren_free_list
     for (int k = 0; k < NB; k++) begin
       ptr_t p;
       p = ring_add(head_q, ptr_t'(k));
-      sva_win_ref[k] = bank_q[p[BW-1:0]][p[PW-1:BW]];
+      sva_win_ref[k] = sva_flat[p];
     end
   end
 

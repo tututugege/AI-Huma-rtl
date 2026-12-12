@@ -7,13 +7,13 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // S0 uFTB + A0 2-Ahead 1RW SRAM read launch
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  logic                    ah_rd_en,
-  input logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
   input  ex_tage_ix_t             ah_rd_ex_ix,
   input  itt_ix_t                 ah_rd_itt_ix,
   output logic                    ftb0_hit,
   output ftb_ent_t                ftb0_ent,
   output ftb_ah_raw_t             ah_sram_raw,
-  output logic [15:0][3:0]        ah_use_alt,
+  output logic [63:0]             ah_use_alt,
   // S0 launches the main FTB1 read. S1 matches and registers the entry.
   input  logic                    s0_ftb_read,
   input  logic                    s1_valid,
@@ -33,7 +33,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  logic                    upd_ah_self0,
   input  logic [XLEN_BITS-1:0]    upd_ah_key_base,
   input  logic [XLEN_BITS-1:0]    upd_prev_base,
-  input logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx,
+  input  logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx,
   input  ftb1_lookup_meta_t       upd_ftb1_meta,
   input  ah_pred_meta_t           upd_ah_meta,
   input  ftb_br_upd_t             upd_br,
@@ -74,7 +74,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     upd_ah_itt_ix   = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh, ah_pbase, is_s0_train);
     upd_ah_ex_ix.idx = train_idx;
     for (int k = 0; k < NITT; k++) begin
-      upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(train_idx[ITT_EX_MAP[k]]) ^
+      upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(train_idx[ITT_EX_MAP[k] * EX_TAGE_IDX_W +: EX_TAGE_IDX_W]) ^
                              FTB_ITT_IDX_W'((ah_blk_w(ah_kbase) >> 10) ^ (ah_blk_w(ah_kbase) >> 11));
     end
     ah_tage_upd_en  = upd_en && has_ah && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw;
@@ -125,16 +125,21 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   end
 
   // ---- Write-wins not-hit 1RW bank arbitration for 2-Ahead ExBlockTage (4B) & ITT (2B) ----
-  logic [EX_TN-1:0]                            ah_tage_wr_mask, ah_tage_sup;
-  logic [NITT-1:0]                             ah_itt_wr_mask, ah_itt_sup;
-  logic [EX_TN-1:0][BPU_AH_TAGE_BANKS-1:0]     ah_tage_busy;
+  logic [EX_TN-1:0]                          ah_tage_wr_mask, ah_tage_sup;
+  logic [NITT-1:0]                           ah_itt_wr_mask, ah_itt_sup;
+  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0]        ah_tage_busy;
 
   always_comb begin
     logic [NITT-1:0][BPU_ITT_BANKS-1:0] ah_itt_busy;
+    logic [BPU_AH_TAGE_BANKS-1:0]       req_k;
     ah_tage_busy = '0;
     ah_itt_busy  = '0;
-    for (int k = 0; k < EX_TN; k++)
-      if (ah_tage_wr_mask[k]) ah_tage_busy[k][tage_update_q.ix.idx[k][1:0]] = 1'b1;
+    req_k        = '0;
+    for (int k = 0; k < EX_TN; k++) begin
+      if (ah_tage_wr_mask[k]) begin
+        ah_tage_busy[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx[k][1:0])] = 1'b1;
+      end
+    end
     for (int k = 0; k < NITT; k++)
       if (ah_itt_wr_mask[k]) ah_itt_busy[k][itt_update_q.ix.idx[k][0]] = 1'b1;
 
@@ -142,8 +147,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ah_itt_sup  = '0;
     if (ah_rd_en) begin
       for (int k = 0; k < EX_TN; k++) begin
-        ah_tage_sup[k] = |(ah_tage_busy[k] & ah_bank_req[k]);
-        ah_tage_busy[k] |= ah_bank_req[k];
+        req_k = ah_bank_req[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS];
+        ah_tage_sup[k] = |(ah_tage_busy[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] & req_k);
+        ah_tage_busy[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] |= req_k;
       end
       for (int k = 0; k < NITT; k++) begin
         if (ah_itt_busy[k][ah_rd_itt_ix.idx[k][0]]) ah_itt_sup[k] = 1'b1;
