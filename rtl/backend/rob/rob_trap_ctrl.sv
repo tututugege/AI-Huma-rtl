@@ -7,7 +7,7 @@ module rob_trap_ctrl
   import dis_pkg::INST_CSR, dis_pkg::INST_EBREAK, dis_pkg::INST_ECALL, dis_pkg::INST_FENCE_I, dis_pkg::INST_MRET,
          dis_pkg::INST_SFENCE_VMA, dis_pkg::INST_SRET;
 (
-  input  logic              single_commit,
+  input  logic              flush_act,          // single_commit && (rob_is_flush_inst(head) || interrupt_fire)
   input  logic              interrupt_fire,
   input  rob_entry_t        single_uop,         // the head entry (slot 0 of the commit window)
   input  logic [ROB_XLEN-1:0]   ftq_resp_pc,        // ftq_rob_pc_resp.resp[0].pc, pc of the committing instruction
@@ -36,34 +36,53 @@ module rob_trap_ctrl
   localparam int SEL_PF_INST = 6, SEL_ILLEGAL = 7, SEL_CSR = 8, SEL_SFENCE = 9, SEL_FENCE_I = 10;
   localparam int SEL_BP = 11, SEL_FLUSH_SELF = 12, SEL_NUM = 13;
 
-  logic [SEL_NUM-1:0] cand, sel;
+  logic [SEL_NUM-1:0]  cand, raw_sel, sel;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic               sel_any;  // waiver: the flush is flush_act; whether a cause bit is set is not needed
+  logic                sel_any;  // waiver: the flush is flush_act; whether a cause bit is set is not needed
   /* verilator lint_on UNUSEDSIGNAL */
-  logic               u_flush, flush_act, sel_bp_cond;
+  logic                sel_bp_cond;
+  logic [ROB_XLEN-1:0] ftq_pc_p2;
+  logic [3:0]          tv_sel;
+  logic [ROB_XLEN-1:0] tv_cand [4];
 
   // Ref: Rob::comb_commit (single_is_flush gate, then the cause chain; ebreak raises a breakpoint (OpenSBI's
   // semihosting probe needs it), wfi only flushes or nothing)
   always_comb begin
-    u_flush   = rob_is_flush_inst(single_uop);
-    sel_bp_cond = single_uop.itype == INST_EBREAK;
-    flush_act = single_commit && (u_flush || interrupt_fire);
-    cand[SEL_INT]      = interrupt_fire;
-    cand[SEL_ECALL]    = single_uop.itype == INST_ECALL;
-    cand[SEL_MRET]     = single_uop.itype == INST_MRET;
-    cand[SEL_SRET]     = single_uop.itype == INST_SRET;
-    cand[SEL_PF_STORE] = single_uop.pf_store;
-    cand[SEL_PF_LOAD]  = single_uop.pf_load;
-    cand[SEL_PF_INST]  = single_uop.pf_inst;
-    cand[SEL_ILLEGAL]  = single_uop.illegal_inst;
-    cand[SEL_CSR]      = single_uop.itype == INST_CSR;
-    cand[SEL_SFENCE]   = single_uop.itype == INST_SFENCE_VMA;
-    cand[SEL_FENCE_I]  = single_uop.itype == INST_FENCE_I;
+    sel_bp_cond          = single_uop.itype == INST_EBREAK;
+    cand[SEL_INT]        = interrupt_fire;
+    cand[SEL_ECALL]      = single_uop.itype == INST_ECALL;
+    cand[SEL_MRET]       = single_uop.itype == INST_MRET;
+    cand[SEL_SRET]       = single_uop.itype == INST_SRET;
+    cand[SEL_PF_STORE]   = single_uop.pf_store;
+    cand[SEL_PF_LOAD]    = single_uop.pf_load;
+    cand[SEL_PF_INST]    = single_uop.pf_inst;
+    cand[SEL_ILLEGAL]    = single_uop.illegal_inst;
+    cand[SEL_CSR]        = single_uop.itype == INST_CSR;
+    cand[SEL_SFENCE]     = single_uop.itype == INST_SFENCE_VMA;
+    cand[SEL_FENCE_I]    = single_uop.itype == INST_FENCE_I;
     cand[SEL_BP]         = sel_bp_cond;
     cand[SEL_FLUSH_SELF] = single_uop.flush_self;
   end
 
-  ttg_first_set #(.N(SEL_NUM)) u_cause (.req(cand & {SEL_NUM{flush_act}}), .onehot(sel), .any(sel_any));
+  // Priority-encode candidates in parallel with flush_act, then gate the one-hot winner.
+  ttg_first_set #(.N(SEL_NUM)) u_cause (.req(cand), .onehot(raw_sel), .any(sel_any));
+  assign sel = raw_sel & {SEL_NUM{flush_act}};
+
+  // Precompute ftq_resp_pc + 2 in parallel and select trap_val via a flat 4:1 one-hot mux.
+  assign ftq_pc_p2  = ftq_resp_pc + ROB_XLEN'(2);
+  assign tv_cand[0] = ftq_pc_p2;
+  assign tv_cand[1] = ftq_resp_pc;
+  assign tv_cand[2] = {{(ROB_XLEN-32){1'b0}}, head_inst_word};
+  assign tv_cand[3] = oldest_trap_val;
+
+  always_comb begin
+    tv_sel[0] = sel[SEL_PF_INST] &&  single_uop.pf_inst_hi;
+    tv_sel[1] = (sel[SEL_PF_INST] && !single_uop.pf_inst_hi) || sel[SEL_BP];
+    tv_sel[2] = sel[SEL_ILLEGAL];
+    tv_sel[3] = !(sel[SEL_PF_INST] || sel[SEL_BP] || sel[SEL_ILLEGAL]);
+  end
+
+  ttg_onehot_mux #(.N(4), .W(ROB_XLEN)) u_trap_val_mux (.sel(tv_sel), .data(tv_cand), .out(trap_val));
 
   always_comb begin
     flush            = flush_act;
@@ -80,10 +99,6 @@ module rob_trap_ctrl
     rob2csr_commit   = sel[SEL_CSR];
     fence            = sel[SEL_SFENCE];
     fence_i          = sel[SEL_FENCE_I];
-    trap_val         = sel[SEL_PF_INST] ? (ftq_resp_pc + (single_uop.pf_inst_hi ? ROB_XLEN'(2) : ROB_XLEN'(0)))
-                     : sel[SEL_BP]      ? ftq_resp_pc
-                     : sel[SEL_ILLEGAL] ? {{(ROB_XLEN-32){1'b0}}, head_inst_word}
-                                        : oldest_trap_val;
     pc               = ftq_resp_pc;
   end
 

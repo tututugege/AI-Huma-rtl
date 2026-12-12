@@ -73,10 +73,8 @@ package rob_pkg;
     logic [UOP_TYPE_W-1:0]    op;
   } rob_wb_t;
 
-  // What one write-back port does to the slot it addresses (precomputed per port, no 64-bit payload).
+  // What one write-back port does to the slot it addresses (precomputed per port; valid/rob_idx decoded in rob_core).
   typedef struct packed {
-    logic                     valid;
-    logic [ROB_IDX_WIDTH-1:0] rob_idx;
     logic [CPLT_W-1:0]        cplt_bit;
     logic                     pf_inst;
     logic                     pf_load;
@@ -138,8 +136,6 @@ package rob_pkg;
     has_pf = wb.pf_inst | wb.pf_load | wb.pf_store;
     is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR);
     mem_port = is_ld | is_sta;
-    ev.valid = wb.valid;
-    ev.rob_idx = wb.rob_idx;
     ev.cplt_bit = cplt_bit;
     ev.pf_inst = mem_port & wb.pf_inst;
     ev.pf_load = mem_port & wb.pf_load;
