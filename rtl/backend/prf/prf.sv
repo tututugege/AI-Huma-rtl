@@ -61,8 +61,6 @@ module prf
   logic [XLEN_BITS-1:0]      wb_result_q    [WL];
   logic [ROB_IDX_WIDTH-1:0]  wb_rob_idx_q   [WL];
   logic [WL-1:0]             wb_rob_flag_q;
-  logic [PRF_NUM-1:0]        reg_wr_en;
-  logic [XLEN_BITS-1:0]      reg_wr_data  [PRF_NUM];
 
   function automatic bit lane_is_fp(int i);
     return i >= IQ_FP_PORT_BASE;
@@ -256,13 +254,6 @@ module prf
   assign int_wb_dest_preg[WB_FP_BASE] = wb_dest_preg_q[WL - 1];
   assign int_wb_result[WB_FP_BASE]    = wb_result_q[WL - 1];
 
-  prf_write_arb #(.LANES(INT_WL), .NREG(PRF_NUM)) u_write_arb (
-    .wb_wen       (int_wb_wen),
-    .wb_dest_preg (int_wb_dest_preg),
-    .wb_result    (int_wb_result),
-    .reg_wr_en, .reg_wr_data
-  );
-
   // ---- 4-Bank x 3R/bank INT PRF arbitration, banked read, and bypass ----
   logic [INT_WL-1:0]       int_wb_hits  [N_INT_RD];
   logic [N_INT_RD-1:0]     rf_req_valid, rf_req_ok;
@@ -298,11 +289,15 @@ module prf
   );
 
   prf_regfile #(
+    .LANES    (INT_WL),
     .NREG     (PRF_NUM),
     .NBANK    (PRF_BANK_NUM),
     .BANK_NRD (PRF_BANK_RD_PORTS)
   ) u_regfile (
-    .clk, .rst_n, .reg_wr_en, .reg_wr_data,
+    .clk, .rst_n,
+    .wb_wen       (int_wb_wen),
+    .wb_dest_preg (int_wb_dest_preg),
+    .wb_result    (int_wb_result),
     .bank_rd_lo   (bank_rd_lo),
     .bank_rd_hi   (bank_rd_hi),
     .bank_rd_data (bank_rd_data)

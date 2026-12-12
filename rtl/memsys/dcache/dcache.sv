@@ -5,9 +5,11 @@
 // on that tick).
 module dcache
   import dcache_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
 (
   input  logic                 clk,
   input  logic                 rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic                 cpu_phase0,
   // routed LSU request
   input  logic                 ld_req_valid  [NLD],
@@ -87,7 +89,10 @@ module dcache
   logic [SBW-1:0]           slot_strb [NST];
   st2_t                 slot_l2   [NST];
   logic [2:0]           icache_req_s2;
-  logic                 s2f_valid, s2f_dirty, s2f_pf, same_fill;
+  logic                 s2f_valid, s2f_dirty, s2f_pf;
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
+  logic                 same_fill;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NLD-1:0]       slot_pf, slot_pf_llc, slot_perf_replay, slot_lsu;
   logic [31:0]          slot_pc [NLD];
   logic [38:0]          slot_va [NLD];
@@ -120,7 +125,10 @@ module dcache
   end
 
   // ------------------------------------------------------------ MSHR / WB / fill request
-  logic [CNT_W-1:0]     mshr_free, wb_free;
+  logic [CNT_W-1:0]     mshr_free;
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
+  logic [CNT_W-1:0]     wb_free;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic                 wb_has_room;
   logic [NSLOT-1:0]     mshr_find_hit;
   logic                 fr_valid, fr_dirty, frf_dirty;
@@ -163,7 +171,9 @@ module dcache
   logic [NST-1:0]       st_cand_alloc;
   logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;   // training events of dcache_pf
   logic [LINE_W-1:0]    acc_line [NLD];
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic [NLD-1:0]       ld_byp_and_hit;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NST-1:0]       st_mreq, st_pw, st_lu, st_mrg, s2st_valid;
   logic [1:0]           s2st_replay [NST], st_pw_way [NST];
   logic                 fill_valid, fill_dirty, fill_done, evict_valid;
@@ -248,7 +258,7 @@ module dcache
   );
 
   dcache_arr u_arr (
-    .clk(clk), .rst_n(rst_n),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
     .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
     .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
     .rd_addr(slot_addr), .rd_valid(rd_valid), .rd_pf(rd_pf),
@@ -388,10 +398,7 @@ module dcache
   );
   assign mshr_fill_addr = {pub_fill_line, {OFF_W{1'b0}}};
 
-`ifdef SYNTHESIS
-  logic unused_cover_ok;
-  assign unused_cover_ok = ^{same_fill, wb_free, ld_byp_and_hit};
-`else
+`ifndef SYNTHESIS
   dcache_cover u_cover (
     .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0), .mshr_free(mshr_free), .wb_free(wb_free),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .retry_issue(retry_issue),

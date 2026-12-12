@@ -616,7 +616,7 @@ module rob_core_ref
       .MASK_W     (1),
       .TAG        ("ROB_INST_WORD")
     ) u_inst_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr('0),
       .re   (hb_oh_q[b]),
       .raddr(head_w[IW-1:BW]),
       .rdata(bank_inst_rd[b]),

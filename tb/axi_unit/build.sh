@@ -11,6 +11,8 @@ PKGS=(
   "$ROOT/rtl/soc/soc_pkg/soc_pkg.sv"
 )
 SRCS=(
+  "$ROOT/rtl/common/ttg_first_set.sv"
+  "$ROOT/rtl/common/ttg_onehot_to_idx.sv"
   "$ROOT/rtl/common/sram/ttg_sram_1rw.sv"
   "$ROOT/rtl/soc/soc_axi/soc_axi_skid.sv"
   "$ROOT/rtl/soc/soc_axi/soc_axi_reg_slice.sv"

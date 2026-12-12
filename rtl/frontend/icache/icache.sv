@@ -1,9 +1,11 @@
 // Ref: front-end/icache/icache_top.cpp  ICacheTop (64KiB 2-stage F0->F1 Lo/Hi 1RW VIPT + FDIP fill buffer)
 `default_nettype none
 
-module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*; (
-  input  logic clk,
-  input  logic rst_n,
+module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic refetch,
   input  logic itlb_flush,
   input  logic fence_i,
@@ -119,7 +121,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   assign arr_rd_b_need = arr_rd_pc[5] && (arr_rd_pc[11:6] != 6'h3f);
 
   icache_arr u_arr (
-    .clk, .rst_n, .rd_en(arr_rd_en), .data_rd_en(arr_data_rd_en), .rd_index(arr_rd_index),
+    .clk, .rst_n, .rst_sw_addr, .rd_en(arr_rd_en), .data_rd_en(arr_data_rd_en), .rd_index(arr_rd_index),
     .rd_pc_hi(arr_rd_pc[5]), .rd_b_need(arr_rd_b_need), .cmp_valid(arr_cmp_valid), .cmp_tag(ppn),
     .hit(arr_hit), .b_hit(arr_b_hit), .has_invalid(arr_has_invalid),
     .first_invalid(arr_first_invalid), .repl_way(arr_repl_way),

@@ -2,9 +2,11 @@
 `default_nettype none
 
 module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
-  import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*; (
-  input  logic        clk,
-  input  logic        rst_n,
+  import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // ---- back end -> front end (registered back2front + registered Unified FTQ-64 view) ----
   input  logic        be_refetch,
   input  logic [XLEN_BITS-1:0] be_refetch_address,
@@ -121,7 +123,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   inst_fifo_entry_t     inst_rd;
 
   icache u_icache (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .refetch         (global_refetch),
     .itlb_flush, .fence_i,
     .invalidate      (do_predecode_flush),
@@ -166,7 +168,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
 
   // ---- prediction side + Unified FTQ-64 S2/PD write requests ----
   front_pred_path u_pred_path (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .global_refetch, .refetch_address, .be_refetch,
     .refetch_pd, .rf_valid(be_rf_valid), .rf_blk(be_rf_blk),
     .next_rf_valid(be_next_rf_valid), .next_rf_blk(be_next_rf_blk), .rf_type(be_rf_type),

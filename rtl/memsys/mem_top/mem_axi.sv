@@ -6,9 +6,10 @@
 // DCache write buffer,
 // peripheral read/write), the interconnect + LLC (axi_subsys) and the CPU-side views of the non-DCache masters
 // (adapter).
-module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
+module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic phase0,
   input  logic phase_last,
   // ICache read master (core side)
@@ -170,7 +171,7 @@ module mem_axi import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   assign m_wr_resp_ready[1] = phase0 & pa_wr_resp_ready;
 
   axi_subsys u_axi (
-    .clk, .rst_n, .phase0,
+    .clk, .rst_n, .rst_sw_addr, .phase0,
     .m_rd_valid, .m_rd_addr, .m_rd_size, .m_rd_id, .m_rd_bypass, .m_rd_resp_ready,
     .m_rd_dcache_pc_hash(mshr_req_pc_hash),
     .m_wr_valid, .m_wr_addr, .m_wr_data, .m_wr_strb, .m_wr_size, .m_wr_id, .m_wr_bypass, .m_wr_resp_ready,

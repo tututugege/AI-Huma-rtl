@@ -9,7 +9,6 @@ module ttg_popcount #(
   output logic [CW-1:0] count
 );
 
-`ifdef SYNTHESIS
   // Flat 3:2 CSA (full-adder) Wallace compressor tree: zero recursive module boundaries,
   // zero intermediate carry-propagate adders, followed by a single CW-bit final add.
   if (N <= 1) begin : g_n1
@@ -75,13 +74,6 @@ module ttg_popcount #(
 
     assign count = row_a + row_b;
   end
-`else
-  // Fast simulation path (bit-identical to flat CSA tree above, verified by tests/common_prims)
-  always_comb begin
-    count = '0;
-    for (int i = 0; i < N; i++) count = count + CW'(bits[i]);
-  end
-`endif
 
 endmodule
 

@@ -3,9 +3,10 @@
 
 // Page-table walker shared by the DTLB and the ITLB walk ports.
 // Top level only adapts the flat ports.
-module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; (
+module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic cpu_en,
   input  logic [PT_NCLIENT-1:0] client_req_valid,
   input  logic [PT_VPN_W-1:0]     client_req_vpn       [PT_NCLIENT],
@@ -64,7 +65,7 @@ module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   end
 
   ptw_walk_engine u_engine (
-    .clk, .rst_n, .cpu_en,
+    .clk, .rst_n, .rst_sw_addr, .cpu_en,
     .client_pending_a  (pending_a),
     .client_vpn_a      (vpn_a),
     .client_root_ppn_a (root_a),

@@ -39,9 +39,8 @@ module lp_wake
   output logic [PRFW-1:0]     cn_preg [NLD]
 );
 
-  // 256 x 2-bit saturating PC-indexed L1D hit confidence predictor (reset 2'd2, wake iff >= 2)
-  logic [1:0] l1_hit_pred_q [256];
-  logic [1:0] l1_hit_pred_d [256];
+  // 256 x 2-bit saturating PC-indexed L1D hit confidence predictor (packed: 0 $mem_v2, reset 2'd2, wake iff >= 2)
+  logic [255:0][1:0] l1_hit_pred_q;
 
   logic [NLD-1:0] l1_sw_w, l2b_w, l2_sw_w, l1_eff_w, spec_trk, hit_direct, train_en;
   logic [PRFW-1:0] spec_preg_trk [NLD];
@@ -49,14 +48,6 @@ module lp_wake
   logic [PRFW-1:0] cn_preg_q [NLD];
   logic [NLD-1:0]  train_en_q, train_hit_q;
   logic [7:0]      train_pc8_q [NLD];
-  logic [255:0]    pc8_oh [NLD];
-
-  for (genvar p = 0; p < NLD; p++) begin : g_pc8_dec
-    always_comb begin
-      pc8_oh[p]                 = '0;
-      pc8_oh[p][train_pc8_q[p]] = 1'b1;
-    end
-  end
 
   // V2 WBP direct one-hot metadata mux (zero 64-entry scan)
   typedef struct packed {
@@ -157,19 +148,46 @@ module lp_wake
     end
   end
 
-  // Per-bucket parallel predictor update across ports 0..NLD-1 from 1-cycle registered training payload
-  // (decouples l1_hit_pred_q from u_ptr/lp_cam -> wbd_v while preserving model sequential port order)
-  for (genvar b = 0; b < 256; b++) begin : g_pred_upd
-    always_comb begin
+  // Targeted <= NLD-port same-pc8 merged predictor update (2x(4->16) pre-decode + one-hot write per touched bucket;
+  // eliminates 256 x 4 serial saturating counter grid while preserving exact ascending port order 0..NLD-1)
+  logic [NLD-1:0]       pred_wr_en;
+  logic [1:0]           pred_wr_val [NLD];
+  logic [NLD-1:0][15:0] pred_dec_lo, pred_dec_hi;
+  logic [255:0]         pred_we;
+  logic [255:0][1:0]    pred_wval;
+
+  always_comb begin
+    for (int p = 0; p < NLD; p++) begin
+      logic       has_later;
       logic [1:0] cur_c;
-      cur_c = l1_hit_pred_q[b];
-      for (int p = 0; p < NLD; p++) begin
-        if (train_en_q[p] && pc8_oh[p][b]) begin
-          if (train_hit_q[p]) cur_c = (cur_c < 2'd3) ? (cur_c + 2'd1) : 2'd3;
+      has_later = 1'b0;
+      for (int q = 0; q < NLD; q++) begin
+        if ((q > p) && train_en_q[q] && (train_pc8_q[q] == train_pc8_q[p])) has_later = 1'b1;
+      end
+      pred_wr_en[p] = train_en_q[p] && !has_later;
+      cur_c         = l1_hit_pred_q[train_pc8_q[p]];
+      for (int q = 0; q < NLD; q++) begin
+        if ((q <= p) && train_en_q[q] && (train_pc8_q[q] == train_pc8_q[p])) begin
+          if (train_hit_q[q]) cur_c = (cur_c < 2'd3) ? (cur_c + 2'd1) : 2'd3;
           else                cur_c = (cur_c > 2'd0) ? (cur_c - 2'd1) : 2'd0;
         end
       end
-      l1_hit_pred_d[b] = cur_c;
+      pred_wr_val[p] = cur_c;
+      for (int d = 0; d < 16; d++) begin
+        pred_dec_lo[p][d] = pred_wr_en[p] && (train_pc8_q[p][3:0] == 4'(d));
+        pred_dec_hi[p][d] = (train_pc8_q[p][7:4] == 4'(d));
+      end
+    end
+    for (int b = 0; b < 256; b++) begin
+      logic [NLD-1:0] hit_b;
+      logic [1:0]     val_b;
+      val_b = 2'd0;
+      for (int p = 0; p < NLD; p++) begin
+        hit_b[p] = pred_dec_lo[p][b & 15] & pred_dec_hi[p][b >> 4];
+        val_b    = val_b | ({2{hit_b[p]}} & pred_wr_val[p]);
+      end
+      pred_we[b]   = |hit_b;
+      pred_wval[b] = val_b;
     end
   end
 
@@ -177,12 +195,14 @@ module lp_wake
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int b = 0; b < 256; b++) l1_hit_pred_q[b] <= 2'd2;
-      train_en_q  <= '0;
-      train_hit_q <= '0;
+      l1_hit_pred_q <= {256{2'd2}};
+      train_en_q    <= '0;
+      train_hit_q   <= '0;
       for (int p = 0; p < NLD; p++) train_pc8_q[p] <= '0;
     end else begin
-      for (int b = 0; b < 256; b++) l1_hit_pred_q[b] <= l1_hit_pred_d[b];
+      for (int b = 0; b < 256; b++) begin
+        if (pred_we[b]) l1_hit_pred_q[b] <= pred_wval[b];
+      end
       train_en_q  <= train_en;
       train_hit_q <= hit_direct;
       for (int p = 0; p < NLD; p++) train_pc8_q[p] <= pl12[p].pc8;

@@ -1,9 +1,10 @@
 // Ref: front-end/icache/icache_top.cpp  ICacheTop (64KiB 256x4 Lo/Hi 1RW + Even/Odd FF Tag/Valid + SRRIP)
 `default_nettype none
 
-module icache_arr import icache_pkg::*; (
-  input  logic                    clk,
-  input  logic                    rst_n,
+module icache_arr import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic                    rd_en,
   input  logic                    data_rd_en,
   input  logic [IC_IDX_W-1:0]     rd_index,
@@ -38,8 +39,8 @@ module icache_arr import icache_pkg::*; (
   localparam int ROW_W      = IC_IDX_W - 1;
   localparam int WAY_TAG_W  = IC_WAYS * IC_TAG_W;
 
-  // SRRIP state (1D array; tag/valid live in 2x icache_tag_bank 1D leaves)
-  logic [IC_RB-1:0]    repl_q  [IC_SETS];
+  // SRRIP state (packed FF vector so single-cycle reset avoids multi-port $mem_v2)
+  logic [IC_SETS-1:0][IC_RB-1:0] repl_q;
 
   logic [IC_IDX_W-1:0] b_idx;
   logic                a_bk, fp_bk, fw_bk, eff_w_bk;
@@ -194,7 +195,7 @@ module icache_arr import icache_pkg::*; (
   // SRRIP sequential storage (tag/valid live in g_tag_bank)
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int i = 0; i < IC_SETS; i++) repl_q[i] <= '0;
+      repl_q <= '0;
     end else if (we) begin
       repl_q[w_index] <= nrow_we;
     end else if (hit_any) begin
@@ -230,11 +231,13 @@ module icache_arr import icache_pkg::*; (
 
   for (genvar w = 0; w < IC_WAYS; w++) begin : g_data_way
     ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_LO")) u_data_lo (
-      .clk(clk), .rst_n(rst_n), .en(lo_en && (lo_way == IC_WAY_W'(w))), .we(eff_we), .addr(lo_set),
+      .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+      .en(lo_en && (lo_way == IC_WAY_W'(w))), .we(eff_we), .addr(lo_set),
       .wdata(eff_w_line[HALF_W-1:0]), .wmask(1'b1), .rdata(lo_way_rdata[w])
     );
     ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_HI")) u_data_hi (
-      .clk(clk), .rst_n(rst_n), .en(hi_en && (hi_way == IC_WAY_W'(w))), .we(eff_we), .addr(hi_set),
+      .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+      .en(hi_en && (hi_way == IC_WAY_W'(w))), .we(eff_we), .addr(hi_set),
       .wdata(eff_w_line[IC_LINE_W-1:HALF_W]), .wmask(1'b1), .rdata(hi_way_rdata[w])
     );
   end

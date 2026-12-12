@@ -8,9 +8,11 @@
 // DCache / MMIO / DTLB walk ports, interrupt injection; plus the retirement stream (rob_commit / rob_bcast).
 // Order of SimCpu::cycle(): registered back2front -> front comb -> back comb -> back2front / hold registers.
 module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
-  import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*; (
+  import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // ---- icache memory side (AXI read master, DCache coherent probe) ----
   input  logic mem_req_ready,
   input  logic mem_req_accepted,
@@ -183,7 +185,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   assign unused_back_ok = ^{unused_csr_sstatus, unused_ftq_commit_valid, unused_out_no_mispred,
                             unused_ftq2front_ready, unused_ftq2front_fire};
   back_top u_back (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .out_rf_valid(out_rf_valid),
     .out_rf_blk(out_rf_blk),
     .out_rf_type(out_rf_type),
@@ -295,7 +297,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   );
 
   core_front u_front (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .out_mispred,
     .out_rf_valid,
     .out_rf_blk,

@@ -29,8 +29,9 @@ module icache_tag_bank #(
   input  logic [TAG_W-1:0]        w_tag
 );
 
-  logic [WAYS*TAG_W-1:0] tag_q   [DEPTH];
-  logic [WAYS-1:0]       valid_q [DEPTH];
+  logic [WAYS*TAG_W-1:0]      tag_q [DEPTH];
+  logic [DEPTH-1:0][WAYS-1:0] valid_q;
+  logic [WAYS*TAG_W-1:0]      tag_wr_mask, tag_wr_data;
 
   assign ab_tags  = tag_q[ab_row];
   assign ab_valid = valid_q[ab_row];
@@ -39,18 +40,30 @@ module icache_tag_bank #(
   assign fw_tags  = tag_q[fw_row];
   assign fw_valid = valid_q[fw_row];
 
-  always_ff @(posedge clk) begin
-    if (we) begin
-      for (int w = 0; w < WAYS; w++) begin
-        if (w_way == WAY_W'(w)) tag_q[w_row][w * TAG_W +: TAG_W] <= w_tag;
+  always_comb begin
+    tag_wr_mask = '0;
+    tag_wr_data = '0;
+    for (int w = 0; w < WAYS; w++) begin
+      if (w_way == WAY_W'(w)) begin
+        tag_wr_mask[w * TAG_W +: TAG_W] = {TAG_W{1'b1}};
+        tag_wr_data[w * TAG_W +: TAG_W] = w_tag;
       end
     end
+  end
+
+  // Tag array has no reset (every read is guarded by valid_q); single masked write port
+  always_ff @(posedge clk) begin
+    if (we) begin
+      tag_q[w_row] <= (tag_q[w_row] & ~tag_wr_mask) | (tag_wr_data & tag_wr_mask);
+    end
+  end
+
+  // Packed valid_q resets / invalidates all entries in 1 cycle without inferring a 128-write-port $mem_v2
+  always_ff @(posedge clk) begin
     if (!rst_n || inv_all) begin
-      for (int r = 0; r < DEPTH; r++) valid_q[r] <= '0;
+      valid_q <= '0;
     end else if (we) begin
-      for (int w = 0; w < WAYS; w++) begin
-        if (w_way == WAY_W'(w)) valid_q[w_row][w] <= 1'b1;
-      end
+      valid_q[w_row][w_way] <= 1'b1;
     end
   end
 
