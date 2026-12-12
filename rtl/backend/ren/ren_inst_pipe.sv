@@ -4,7 +4,9 @@
 // Two-stage rename pipeline (S1 -> S2):
 //   S1 holds the decoded group from IDU and pre-decodes RAT one-hot addresses, move_shape, is_branch, and
 //   intra-group areg dependency matrices before S2, cutting decoders & comparators off the S2 RAT critical path.
-//   S2 holds the group + pre-decoded metadata until every valid slot has fired.
+//   S2 holds the group + pre-decoded metadata until every valid slot has fired; hold-cycle move elimination
+//   precomputes all N-1 non-trivial suffixes in parallel from FFs and selects with one-hot first_blocked,
+//   eliminating the serial fire -> u_elim_hold -> elim_q critical path.
 module ren_inst_pipe
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
@@ -15,10 +17,13 @@ module ren_inst_pipe
   input  logic                rst_n,
   input  logic [N-1:0]        dec_valid,
   input  ren_inst_t           dec_uop [N],
-  input  logic                s1_take_new,  // ren2dec.ready: accept next group from decode into S1
-  input  logic                s2_take_new,  // advance S1 -> S2
-  input  logic                kill,         // flush or mispredict: drop both S1 and S2
+  input  logic                s1_take_new,   // ren2dec.ready: accept next group from decode into S1
+  input  logic                s2_take_new,   // advance S1 -> S2
+  input  logic                kill,          // flush or mispredict: drop both S1 and S2
   input  logic [N-1:0]        fire,
+  input  logic [N-1:0]        first_blocked, // one-hot first blocked lane from ren_handshake
+  input  logic                dis_ready,
+  input  logic                walk_active,
   output logic                s1_empty,
   output logic [N-1:0]        valid,
   output ren_inst_t           inst [N],
@@ -82,17 +87,28 @@ module ren_inst_pipe
 
   // ---- Stage 2 registers ----
   logic [N-1:0] valid_q, valid_d, move_shape_q;
-  logic [N-1:0] s1_elim, hold_elim, elim_d;
+  logic [N-1:0] s1_elim, hold_elim, suf_mux_elim, elim_d;
+  logic [N-1:0] suf_elim [N-1];
   ren_inst_t    inst_q [N], inst_d [N];
 
-  // Pre-compute move elimination in S1 (for s2_take_new) and for partial-fire hold (valid_q & ~fire),
-  // registering elim_q so S2's u_alloc -> u_hs -> u_dep -> u_rat starts directly from FF (0-cycle change).
+  // Pre-compute move elimination in S1 (for s2_take_new) and in parallel for every non-trivial partial-fire
+  // suffix k=1..N-1 (valid_q & ({N{1'b1}} << k)), selecting via one-hot first_blocked from ren_handshake.
   ren_elim_sel #(.N(N)) u_elim_s1 (
     .inst_valid(s1_valid_q), .move_shape(s1_move_shape), .raw_hit_src1(s1_hit_src1), .elim(s1_elim)
   );
-  ren_elim_sel #(.N(N)) u_elim_hold (
-    .inst_valid(valid_q & ~fire), .move_shape(move_shape_q), .raw_hit_src1(raw_hit_src1_q), .elim(hold_elim)
+  for (genvar k = 1; k < N; k++) begin : g_suf_elim
+    ren_elim_sel #(.N(N)) u_elim_suf (
+      .inst_valid(valid_q & ({N{1'b1}} << k)),
+      .move_shape(move_shape_q),
+      .raw_hit_src1(raw_hit_src1_q),
+      .elim(suf_elim[k-1])
+    );
+  end
+  ttg_onehot_mux #(.N(N - 1), .W(N)) u_suf_mux (
+    .sel(first_blocked[N-1:1]), .data(suf_elim), .out(suf_mux_elim)
   );
+  // If fire==0 (!dis_ready | walk_active | first_blocked[0]), remaining valid lanes equal valid_q -> keep elim_q.
+  assign hold_elim = (!dis_ready || walk_active || first_blocked[0]) ? elim_q : suf_mux_elim;
 
   assign valid = valid_q;
 

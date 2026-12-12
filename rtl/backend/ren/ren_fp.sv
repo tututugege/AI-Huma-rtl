@@ -3,7 +3,7 @@
 
 // FP rename domain: the second RAT / free list / sparse checkpoints of the rename stage. Instantiated by ren_core only
 // when the core has an FP register file (FPRF_NUM > 0). The slot handshake (stall on an empty list, in order) stays in
-// ren_core; this module only reports which FP-destination slots were served.
+// ren_core; this module exports monotonic fp_prefix_ok and allocated FP tags.
 module ren_fp
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
@@ -18,7 +18,8 @@ module ren_fp
   input  logic           rst_n,
   input  logic [N-1:0]   inst_valid,
   input  ren_inst_t      inst [N],
-  input  logic [N-1:0]   fire,
+  input  logic [N-1:0]   out_valid,                 // ren2dis_valid (independent of dis_ready)
+  input  logic           dis_ready,
   input  logic           dec_mispred,
   input  logic           rob_flush,
   // shared sparse checkpoint & walk control from ren_ckpt_ctl
@@ -26,7 +27,7 @@ module ren_fp
   input  logic [KW-1:0]  ckpt_wr_slot,
   input  logic [N-1:0]   ckpt_wr_lane_oh,
   input  logic           ckpt_rd_hit,
-  input  logic [KW-1:0]  ckpt_rd_slot,
+  input  logic [NK-1:0]  ckpt_rd_slot_oh,
   input  logic           walk_active,
   input  logic [N-1:0]   walk_slot_en,
   input  ren_log_entry_t walk_entry [N],
@@ -35,8 +36,7 @@ module ren_fp
   input  areg_t          c_dest_areg [C],
   input  preg_t          c_dest_preg [C],
   input  preg_t          c_old_dest_preg [C],
-  output logic [N-1:0]   alloc_req,                 // slot needs an FP register
-  output logic [N-1:0]   alloc_valid,               // ... and got one
+  output logic [N-1:0]   prefix_ok,                 // monotonic: lanes 0..i fit in FP free list
   output preg_t          dest_preg [N],
   output preg_t          src1_preg [N],
   output preg_t          src2_preg [N],
@@ -47,26 +47,33 @@ module ren_fp
   localparam int NR = 4 * N;
   localparam int TW = FP_PTR_W;
   localparam int RW = FP_ARF_NUM * TW;
+  localparam int SW = $clog2(N + 1);
   typedef logic [FP_ARF_NUM-1:0][TW-1:0] ent_t;
 
+  logic [N-1:0] alloc_req, alloc_valid;
   logic [N-2:0] producer;
   areg_t        dest_areg [N], look_areg [N][4];
   areg_t        rd_areg [NR];
   preg_t        rd_preg [NR];
   preg_t        look_rat [N][4], look_preg [N][4];
   preg_t        window [N], alloc_reg [N];
-  fp_ptr_t      free_count, head, head_after [N], head_next, head_last, ckpt_wr_head, ckpt_head;
-  logic         any_fire;
+  logic [N:0]   free_ge;
+  logic [SW-1:0] need_after [N], shift_last, shift_raw;
+  fp_ptr_t      head, head_after [N], ckpt_wr_head, ckpt_head;
+  /* verilator lint_off UNUSEDSIGNAL */
+  fp_ptr_t      free_count_unused;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic         any_out;
   ent_t         ckpt_wr_rat, ckpt_rat;
   logic [CW-1:0] free_rank [C];
   logic [CW-1:0] free_total;
   logic [RW-1:0] ckpt_wr_rat_flat, ckpt_rat_flat;
 
   // walk muxed RAT / free-list inputs
-  logic [N-1:0] rat_alloc_cand, rat_fire, walk_fp_alloc;
+  logic [N-1:0] rat_alloc_cand, rat_lane_valid, walk_fp_alloc;
   areg_t        rat_alloc_areg [N];
   preg_t        rat_alloc_preg [N];
-  logic [$clog2(N+1)-1:0] walk_fp_cnt;
+  logic [SW-1:0] walk_fp_cnt;
 
   // an FP-destination slot (f0 included: the decoder keeps dest_en for it)
   for (genvar i = 0; i < N; i++) begin : g_view
@@ -83,7 +90,7 @@ module ren_fp
 
     assign walk_fp_alloc[i]    = walk_slot_en[i] & walk_entry[i].dest_en & walk_entry[i].dest_fp;
     assign rat_alloc_cand[i]   = walk_active ? walk_fp_alloc[i] : alloc_req[i];
-    assign rat_fire[i]         = walk_active ? walk_slot_en[i]  : fire[i];
+    assign rat_lane_valid[i]   = walk_active ? walk_slot_en[i]  : out_valid[i];
     assign rat_alloc_areg[i]   = walk_active ? walk_entry[i].dest_areg : dest_areg[i];
     assign rat_alloc_preg[i]   = walk_active ? walk_entry[i].dest_preg : alloc_reg[i];
   end
@@ -102,8 +109,8 @@ module ren_fp
 
   ren_rat #(.NR(NR), .ENTRIES(FP_ARF_NUM), .FP(1'b1)) u_rat (
     .clk(clk), .rst_n(rst_n), .rd_areg(rd_areg), .rd_oh_in(fp_rd_oh_zero), .rd_preg(rd_preg),
-    .alloc_cand(rat_alloc_cand), .fire(rat_fire), .alloc_areg(rat_alloc_areg),
-    .wr_oh_in(fp_wr_oh_zero), .use_wr_oh(1'b0), .alloc_preg(rat_alloc_preg),
+    .alloc_cand(rat_alloc_cand), .lane_valid(rat_lane_valid), .fire_en(walk_active | dis_ready),
+    .alloc_areg(rat_alloc_areg), .wr_oh_in(fp_wr_oh_zero), .use_wr_oh(1'b0), .alloc_preg(rat_alloc_preg),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
     .reclaim(reclaim), .commit_areg(c_dest_areg), .commit_preg(c_dest_preg),
     .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit), .ckpt_rat(ckpt_rat),
@@ -111,8 +118,8 @@ module ren_fp
   );
 
   ren_alloc_sel u_alloc (
-    .req(alloc_req), .window(window), .free_count(preg_t'(free_count)), .alloc_valid(alloc_valid),
-    .alloc_reg(alloc_reg)
+    .req(alloc_req), .window(window), .free_ge(free_ge), .alloc_valid(alloc_valid),
+    .prefix_ok(prefix_ok), .need_after(need_after), .alloc_reg(alloc_reg)
   );
 
   ren_fp_dep u_dep (
@@ -131,25 +138,26 @@ module ren_fp
   // ---- commit side ----
   ren_rank u_free_rank (.sel(reclaim), .rank(free_rank), .total(free_total));
 
-  ren_last_write #(.N(N), .W(FP_PTR_W)) u_head_next (
-    .hit(fire), .data(head_after), .any(any_fire), .value(head_last)
+  // Keep dis_ready off shift_raw; ren_free_list applies shift_en = walk_active | dis_ready at final 2:1 mux
+  ren_last_write #(.N(N), .W(SW)) u_shift_next (
+    .hit(out_valid), .data(need_after), .any(any_out), .value(shift_last)
   );
-  assign head_next = walk_active ? fp_ptr_add(head, fp_ptr_t'(walk_fp_cnt)) : (any_fire ? head_last : head);
+  assign shift_raw = walk_active ? walk_fp_cnt : (any_out ? shift_last : '0);
 
   // FP domain of the free list: a ring of FPRF_NUM (96) slots holding local tags; head_commit advances by
   // reclaim_total (no move elimination in the FP domain)
   ren_free_list #(.NUM(FPN), .RESV(FP_ARF_NUM), .TAG_BASE(FP_TAG_BASE), .PORT_W(FP_PTR_W)) u_fl (
-    .clk(clk), .rst_n(rst_n), .head_next(head_next), .reclaim(reclaim), .reclaim_rank(free_rank),
+    .clk(clk), .rst_n(rst_n), .shift_raw(shift_raw), .shift_en(walk_active | dis_ready), .walk_active(walk_active),
+    .reclaim(reclaim), .reclaim_rank(free_rank),
     .reclaim_total(free_total), .alloc_commit_total(free_total), .reclaim_preg(c_old_dest_preg),
     .flush(rob_flush), .mispred(dec_mispred),
-    .ckpt_hit(ckpt_rd_hit), .ckpt_head(ckpt_head), .window(window), .free_count(free_count), .head(head)
+    .ckpt_hit(ckpt_rd_hit), .ckpt_head(ckpt_head), .window(window), .free_count(free_count_unused),
+    .free_ge(free_ge), .head(head)
   );
 
-  // ---- branch checkpoints: head after slot i = head + number of allocating requests in slots 0..i ----
+  // ---- branch checkpoints: reuse need_after from u_alloc (no duplicate popcounts) ----
   for (genvar i = 0; i < N; i++) begin : g_head_after
-    logic [$clog2(N+1)-1:0] taken;
-    ttg_popcount #(.N(N)) u_cnt (.bits(alloc_req & ({N{1'b1}} >> (N - 1 - i))), .count(taken));
-    assign head_after[i] = fp_ptr_add(head, fp_ptr_t'(taken));
+    assign head_after[i] = fp_ptr_add(head, fp_ptr_t'(need_after[i]));
   end
 
   ttg_onehot_mux #(.N(N), .W(FP_PTR_W)) u_ckpt_head_sel (
@@ -177,10 +185,13 @@ module ren_fp
     .clk(clk), .rst_n(rst_n),
     .wr_en(ckpt_wr_en_q), .wr_slot(ckpt_wr_slot_q),
     .wr_rat(ckpt_wr_rat_flat), .wr_head(ckpt_wr_head_q),
-    .rd_slot(ckpt_rd_slot), .rd_rat(ckpt_rat_flat), .rd_head(ckpt_head)
+    .rd_slot_oh(ckpt_rd_slot_oh), .rd_rat(ckpt_rat_flat), .rd_head(ckpt_head)
   );
 
   assign ckpt_rat = ent_t'(ckpt_rat_flat);
+
+  logic unused_av;
+  assign unused_av = ^alloc_valid;
 
 endmodule
 
