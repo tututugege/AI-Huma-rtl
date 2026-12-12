@@ -96,7 +96,11 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   logic [IC_LINE_W-1:0] probe_line_eff;
   always_comb begin
     probe_line_eff = probe_line_q;
-    if (p_word_we) probe_line_eff[IC_WORD_W * r_q.probe_word +: IC_WORD_W] = dc_resp_data;
+    for (int w = 0; w < IC_WORDS; w++) begin
+      if (p_word_we && (r_q.probe_word == IC_WORD_IDX_W'(w))) begin
+        probe_line_eff[IC_WORD_W * w +: IC_WORD_W] = dc_resp_data;
+      end
+    end
   end
 
   ic_regs_t idle_r_n;

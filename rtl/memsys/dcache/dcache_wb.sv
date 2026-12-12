@@ -152,24 +152,64 @@ module dcache_wb
     end
   end
 
-  // entry storage (no reset: entries are only read inside [head, head+count))
-  always_ff @(posedge clk) begin
+  // Pre-expand each store port into full-line data + bit mask, then merge same-entry ports (later port wins)
+  // so entry storage needs only <= NST+1 flat masked writes with zero nested loops or $shift/$shiftx.
+  logic [LINE_BITS-1:0] mrg_line_data [NST];
+  logic [LINE_BITS-1:0] mrg_line_mask [NST];
+  logic [NST-1:0]       mrg_fin_we;
+  logic [LINE_BITS-1:0] mrg_fin_data  [NST];
+  logic [LINE_BITS-1:0] mrg_fin_mask  [NST];
+
+  always_comb begin
     for (int p = 0; p < NST; p++) begin
-      if (mrg_ok[p]) begin
-        for (int w = 0; w < DWORDS; w++) begin
-          if (mrg_word[p] == WORD_W'(w)) begin
-            for (int b = 0; b < SBW; b++) begin
-              if (mrg_strb[p][b])
-                data_q[mrg_idx[p]][(w * SBW + b) * 8 +: 8] <= mrg_data[p][8 * b +: 8];
-            end
-          end
-          if (mrg_l2[p].word == WORD_W'(w)) begin
-            for (int b = 0; b < SBW; b++) begin
-              if (mrg_l2[p].strb[b])
-                data_q[mrg_idx[p]][(w * SBW + b) * 8 +: 8] <= mrg_l2[p].data[8 * b +: 8];
+      mrg_line_data[p] = '0;
+      mrg_line_mask[p] = '0;
+      for (int w = 0; w < DWORDS; w++) begin
+        if (mrg_word[p] == WORD_W'(w)) begin
+          for (int b = 0; b < SBW; b++) begin
+            if (mrg_strb[p][b]) begin
+              mrg_line_data[p][(w * SBW + b) * 8 +: 8] = mrg_data[p][8 * b +: 8];
+              mrg_line_mask[p][(w * SBW + b) * 8 +: 8] = 8'hff;
             end
           end
         end
+        if (mrg_l2[p].word == WORD_W'(w)) begin
+          for (int b = 0; b < SBW; b++) begin
+            if (mrg_l2[p].strb[b]) begin
+              mrg_line_data[p][(w * SBW + b) * 8 +: 8] = mrg_l2[p].data[8 * b +: 8];
+              mrg_line_mask[p][(w * SBW + b) * 8 +: 8] = 8'hff;
+            end
+          end
+        end
+      end
+    end
+    for (int p = 0; p < NST; p++) begin
+      logic                 later_same;
+      logic [LINE_BITS-1:0] acc_d, acc_m;
+      later_same = 1'b0;
+      acc_d      = '0;
+      acc_m      = '0;
+      for (int q = 0; q < NST; q++) begin
+        if ((q <= p) && mrg_ok[q] && (mrg_idx[q] == mrg_idx[p])) begin
+          acc_d = (acc_d & ~mrg_line_mask[q]) | (mrg_line_data[q] & mrg_line_mask[q]);
+          acc_m = acc_m | mrg_line_mask[q];
+        end
+        if ((q > p) && mrg_ok[q] && (mrg_idx[q] == mrg_idx[p])) begin
+          later_same = 1'b1;
+        end
+      end
+      mrg_fin_we[p]   = mrg_ok[p] && !later_same;
+      mrg_fin_data[p] = acc_d;
+      mrg_fin_mask[p] = acc_m;
+    end
+  end
+
+  // entry storage (no reset: entries are only read inside [head, head+count))
+  always_ff @(posedge clk) begin
+    for (int p = 0; p < NST; p++) begin
+      if (mrg_fin_we[p]) begin
+        data_q[mrg_idx[p]] <= (data_q[mrg_idx[p]] & ~mrg_fin_mask[p]) |
+                              (mrg_fin_data[p] & mrg_fin_mask[p]);
       end
     end
     if (push_ok) begin

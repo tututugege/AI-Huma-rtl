@@ -69,8 +69,15 @@ module icache_swap import icache_pkg::*; (
   // refill data: an uncached read returns one word, placed at its position in an otherwise empty line
   always_comb begin
     mem_line_w = '0;
-    if (unc) mem_line_w[IC_WORD_W * r.req_pc[IC_OFF_W-1:2] +: IC_WORD_W] = mem_resp_data[IC_WORD_W-1:0];
-    else     mem_line_w = mem_resp_data;
+    if (unc) begin
+      for (int w = 0; w < IC_WORDS; w++) begin
+        if (r.req_pc[IC_OFF_W-1:2] == IC_WORD_IDX_W'(w)) begin
+          mem_line_w[IC_WORD_W * w +: IC_WORD_W] = mem_resp_data[IC_WORD_W-1:0];
+        end
+      end
+    end else begin
+      mem_line_w = mem_resp_data;
+    end
     replace_next = unc ? r.replace_idx :
                    has_invalid ? first_invalid :
                    rd_valid ? repl_way : r.replace_idx + IC_WAY_W'(1);
