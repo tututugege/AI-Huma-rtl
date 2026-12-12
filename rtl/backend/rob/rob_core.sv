@@ -15,8 +15,7 @@
 module rob_core
   import ttg_cfg_pkg::*;
   import rob_pkg::*;
-  import dis_pkg::INST_BR, dis_pkg::INST_JAL, dis_pkg::INST_JALR;
-  import ftq_ibuf_pkg::ftq_in_window;
+  import ftq_ibuf_pkg::FTQ_PC_BANKS;
 (
   input  logic                       clk,
   input  logic                       rst_n,
@@ -29,7 +28,9 @@ module rob_core
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]            ftq_resp_pc,
   input  logic [ROB_BANK_NUM-1:0]    dis_fire,
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: enqueue derives bank/line from tail_tag_q + fire_en; checked by SVA
   input  logic [ROB_IDX_WIDTH-1:0]   dis_rob_idx [ROB_BANK_NUM],
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [ROB_XLEN-1:0]        dis_trap_val [ROB_BANK_NUM],
   input  rob_entry_t                 dis_uop [ROB_BANK_NUM],
   input  rob_wb_t                    wb [ROB_WB_WIDTH],
@@ -74,21 +75,28 @@ module rob_core
   output logic [FTQ_OFFSET_WIDTH-1:0] ftq_req_ftq_offset
 );
 
-  localparam int NB    = ROB_BANK_NUM;
-  localparam int NL    = ROB_LINE_NUM;
-  localparam int IW    = ROB_IDX_WIDTH;
-  localparam int BW    = ROB_BANK_IDX_W;
-  localparam int LW    = ROB_LINE_IDX_W;
-  localparam int SLOTW = 1 + ROB_ENTRY_W;
-  localparam int CW    = $clog2(NB + 1);   // 0 .. 8
+  localparam int NB         = ROB_BANK_NUM;
+  localparam int NL         = ROB_LINE_NUM;
+  localparam int IW         = ROB_IDX_WIDTH;
+  localparam int BW         = ROB_BANK_IDX_W;
+  localparam int LW         = ROB_LINE_IDX_W;
+  localparam int SLOTW      = ROB_ENTRY_W;
+  localparam int CW         = $clog2(NB + 1);   // 0 .. 8
+  localparam int FTQ_BANK_W   = $clog2(FTQ_PC_BANKS);
+  localparam int FTQ_HI_W     = FTQ_IDX_WIDTH - FTQ_BANK_W;
+  localparam int COUNT_PACK_W = (IW + 1) + (IW + 1) + 1 + 1 + NB;
 
-  // ---- state (independent wrap-bit head/tail tags; count_w derived as tail - head) ----
+  // ---- state (head/tail wrap tags + registered occupancy/window boundary mirrors for 0-level outputs) ----
   logic [IW:0]   head_tag_q, tail_tag_q;
-  logic [IW-1:0] head_w;
+  logic [IW:0]   count_q, free_q;
+  logic          nonempty_q, ready_q;
+  logic [NB-1:0] w_in_q;
+  logic [IW-1:0] head_w, tail_w;
   logic          hflag_w;
   logic [IW:0]   count_w;
   assign {hflag_w, head_w} = head_tag_q;
-  assign count_w           = tail_tag_q - head_tag_q;
+  assign tail_w            = tail_tag_q[IW-1:0];
+  assign count_w           = count_q;
   // registered views of the head (kept in step with head_w, so the read does not decode the pointer every cycle)
   logic [NL-1:0] rd_onehot_q [NB]; // one-hot line of bank b that holds a window slot
   logic [NB-1:0] hb_oh_q;          // one-hot head bank
@@ -98,26 +106,29 @@ module rob_core
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
   logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_w has settled
   // next state
-  logic [IW:0]   head_tag_d, tail_tag_d;
-  logic [IW-1:0] head_d;
-  assign head_d = head_tag_d[IW-1:0];
+  logic [IW:0]   head_tag_d, tail_tag_d, count_d, free_d;
+  logic          nonempty_d, ready_d;
+  logic [NB-1:0] w_in_d;
 
   // ---- storage ----
-  logic       slot_valid [NB][NL];
-  rob_entry_t slot_uop   [NB][NL];
-  logic [SLOTW-1:0] slot_bits [NB][NL];
+  rob_entry_t       slot_uop   [NB][NL];
+  logic [SLOTW-1:0] slot_bits  [NB][NL];
 
   // ---- per-bank views ----
-  logic [NB-1:0]   slot_sel  [NB];          // slot_sel[k][b]: window slot k is in bank b ((head + k) mod 8)
-  logic [NB-1:0]   bank_clr;                // the window slot held by bank b retires this cycle
-  logic [SLOTW-1:0] bank_bits [NB];
+  logic [NB-1:0]    slot_sel [NB];         // slot_sel[k][b]: window slot k is in bank b ((head + k) mod 8)
+  logic [NB-1:0]    bank_clr, bank_in;     // bank_clr: retiring this cycle; bank_in: bank holds a valid window slot
+  logic [SLOTW-1:0] bank_bits  [NB];
+  rob_entry_t       bank_uop_rd [NB];
+  logic [NB-1:0]    bank_complete, bank_flush, bank_fence, bank_alone;
+  logic [NB-1:0]    bank_ftq_ok, bank_norm_ok0, bank_norm_ok, bank_single_base, bank_single_fbase;
   // ---- commit window (slot order) ----
-  logic [NB-1:0]   w_valid, w_in, w_complete, w_flush, w_fence, w_wfi;
-  rob_entry_t      w_uop [NB];
+  logic [NB-1:0]    w_in, w_complete;
+  rob_entry_t       w_uop [NB];
   logic [SLOTW-1:0] w_bits [NB];
   // ---- decisions ----
   logic          nonempty, mispred_any, recover, flush_w;
-  logic          h_alone, single_commit, interrupt_fire, group_go;
+  logic          h_alone, h_fence, h_single_base, h_single_fbase, fence_block, can_norm_commit;
+  logic          single_commit, interrupt_fire, group_go;
   logic [NB-1:0] ok, prefix;
   logic [CW-1:0] m_fire;
   // ---- enqueue ----
@@ -126,18 +137,43 @@ module rob_core
   logic [LW-1:0]   bank_line [NB];
   // ---- branch recovery ----
   logic [IW-1:0]   br_off;
-  logic [IW:0]     keep;
-  // ---- write-back events ----
-  rob_event_t      wb_ev [ROB_WB_WIDTH];
+  logic            br_wrap;
+  logic [NL-1:0]   head_line_lt, head_line_eq, redir_line_gt, redir_line_eq;
+  logic [NB-1:0]   head_bank_lt, redir_bank_gt, redir_bank_eq;
+  // ---- write-back events & factored bank*line decode ----
+  rob_event_t      wb_ev       [ROB_WB_WIDTH];
+  logic [NB-1:0]   wb_bank_oh  [ROB_WB_WIDTH];
+  logic [NL-1:0]   wb_line_oh  [ROB_WB_WIDTH];
+  logic [NB-1:0]   vio_bank_oh [LSU_STA_COUNT];
+  logic [NL-1:0]   vio_line_oh [LSU_STA_COUNT];
+  logic [LSU_STA_COUNT-1:0] vio_valid, vio_flag;
 
   rob_wb_decode u_wb_decode (.wb(wb), .wb_ev(wb_ev));
 
-  assign nonempty    = count_w != '0;
+  always_comb begin
+    for (int p = 0; p < ROB_WB_WIDTH; p++) begin
+      for (int b = 0; b < NB; b++) wb_bank_oh[p][b] = wb[p].valid && (wb[p].rob_idx[BW-1:0] == BW'(b));
+      for (int l = 0; l < NL; l++) wb_line_oh[p][l] = (wb[p].rob_idx[IW-1:BW] == LW'(l));
+    end
+    for (int v = 0; v < LSU_STA_COUNT; v++) begin
+      vio_valid[v] = vio_req[v].valid;
+      vio_flag[v]  = vio_req[v].rob_flag;
+      for (int b = 0; b < NB; b++) vio_bank_oh[v][b] = (vio_req[v].rob_idx[BW-1:0] == BW'(b));
+      for (int l = 0; l < NL; l++) vio_line_oh[v][l] = (vio_req[v].rob_idx[IW-1:BW] == LW'(l));
+    end
+  end
+
+  assign nonempty    = nonempty_q;
   assign mispred_any = dec_mispred;
   assign recover     = dec_mispred && !flush_w;
-  // ---- read: bank b holds window slot (b - head) mod 8, in the head line or the next one ----
+  // ---- read: bank b holds window slot (b - head) mod 8; decode 4 flags 8x (per bank) after 32:1 mux ----
   for (genvar b = 0; b < NB; b++) begin : g_rd
     ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot_q[b]), .data(slot_bits[b]), .out(bank_bits[b]));
+    assign bank_uop_rd[b]   = bank_bits[b];
+    assign bank_complete[b] = rob_is_complete(bank_uop_rd[b]);
+    assign bank_flush[b]    = rob_is_flush_inst(bank_uop_rd[b]);
+    assign bank_fence[b]    = rob_is_fence_inst(bank_uop_rd[b]);
+    assign bank_alone[b]    = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
   end
 
   // rotate banks to window slots: slot k is bank (head + k) mod 8, i.e. bank b when the head bank is (b - k) mod 8
@@ -150,87 +186,171 @@ module rob_core
   always_comb begin
     for (int b = 0; b < NB; b++) begin
       bank_clr[b] = 1'b0;
-      for (int k = 0; k < NB; k++) bank_clr[b] = bank_clr[b] | (slot_sel[k][b] & commit_valid[k]);
+      bank_in[b]  = 1'b0;
+      for (int k = 0; k < NB; k++) begin
+        bank_clr[b] = bank_clr[b] | (slot_sel[k][b] & commit_valid[k]);
+        bank_in[b]  = bank_in[b]  | (slot_sel[k][b] & w_in[k]);
+      end
+    end
+  end
+
+  // Per-bank split high/low ftq_in_window & single-commit base (committed_store_pending gated post-rotation!)
+  logic [FTQ_BANK_W-1:0] ftq_head_lo;
+  logic [FTQ_HI_W-1:0]   ftq_head_hi, ftq_head_hi_p1;
+  assign ftq_head_lo    = ftq_head[FTQ_BANK_W-1:0];
+  assign ftq_head_hi    = ftq_head[FTQ_IDX_WIDTH-1:FTQ_BANK_W];
+  assign ftq_head_hi_p1 = ftq_head_hi + FTQ_HI_W'(1);
+
+  always_comb begin
+    for (int b = 0; b < NB; b++) begin
+      bank_ftq_ok[b]       = (bank_uop_rd[b].ftq_idx[FTQ_BANK_W-1:0] < ftq_head_lo)
+                           ? (bank_uop_rd[b].ftq_idx[FTQ_IDX_WIDTH-1:FTQ_BANK_W] == ftq_head_hi_p1)
+                           : (bank_uop_rd[b].ftq_idx[FTQ_IDX_WIDTH-1:FTQ_BANK_W] == ftq_head_hi);
+      bank_norm_ok0[b]     = bank_complete[b] && !bank_alone[b];
+      bank_norm_ok[b]      = bank_norm_ok0[b] && bank_ftq_ok[b];
+      bank_single_base[b]  = bank_alone[b] &&
+                             (bank_complete[b] || bank_uop_rd[b].flush_self) &&
+                             !(bank_uop_rd[b].illegal_inst && !head_inst_valid_q);
+      bank_single_fbase[b] = bank_single_base[b] && bank_flush[b];
     end
   end
 
   for (genvar k = 0; k < NB; k++) begin : g_win
-    assign w_valid[k]    = w_bits[k][ROB_ENTRY_W];
-    assign w_uop[k]      = w_bits[k][ROB_ENTRY_W-1:0];
-    assign w_in[k]       = count_w > (IW+1)'(k);        // the slot holds a valid entry
-    assign w_complete[k] = rob_is_complete(w_uop[k]);
-    assign w_flush[k]    = rob_is_flush_inst(w_uop[k]);
-    assign w_fence[k]    = rob_is_fence_inst(w_uop[k]);
-    assign w_wfi[k]      = rob_is_wfi(w_uop[k]);
+    assign w_uop[k]          = w_bits[k];
+    assign w_in[k]           = w_in_q[k];
     assign commit_rob_idx[k] = head_w + IW'(k);
     assign commit_uop[k]     = w_uop[k];
   end
 
-  // ---- commit (Rob::comb_commit_compact) ----
+  // ---- commit (Rob::comb_commit_compact): lightweight 1-bit flag rotation -> prefix / single / flush ----
   always_comb begin
-    h_alone = w_flush[0] | w_fence[0] | w_wfi[0];
-    interrupt_fire = !mispred_any && !ren_walking && nonempty && interrupt_req;
-    single_commit  = interrupt_fire ||
-                     (!mispred_any && !ren_walking && nonempty && !interrupt_req && h_alone &&
-                      (w_complete[0] || w_uop[0].flush_self) &&
-                      !(w_fence[0] && committed_store_pending) &&
-                      !(w_uop[0].illegal_inst && !head_inst_valid_q));
-    group_go = !mispred_any && !ren_walking && nonempty && !interrupt_req && !h_alone;
     for (int k = 0; k < NB; k++) begin
-      ok[k] = w_in[k] && w_complete[k] && !w_flush[k] && !w_fence[k] && !w_wfi[k];
-      if (k > 0) begin
-        if (!ftq_in_window(w_uop[k].ftq_idx, ftq_head)) ok[k] = 1'b0;
-      end
+      w_complete[k] = |(slot_sel[k] & bank_complete);
+      ok[k]         = w_in[k] && ((k == 0) ? |(hb_oh_q & bank_norm_ok0) : |(slot_sel[k] & bank_norm_ok));
     end
+    h_alone         = |(hb_oh_q & bank_alone);
+    h_fence         = |(hb_oh_q & bank_fence);
+    h_single_base   = |(hb_oh_q & bank_single_base);
+    h_single_fbase  = |(hb_oh_q & bank_single_fbase);
+    fence_block     = h_fence && committed_store_pending;
+    can_norm_commit = !mispred_any && !ren_walking && nonempty && !interrupt_req;
+    interrupt_fire  = !mispred_any && !ren_walking && nonempty && interrupt_req;
+    single_commit   = interrupt_fire || (can_norm_commit && h_single_base && !fence_block);
+    flush_w         = interrupt_fire || (can_norm_commit && h_single_fbase && !fence_block);
+    group_go        = can_norm_commit && !h_alone;
     for (int k = 0; k < NB; k++) prefix[k] = &(ok | ~(NB'((1 << (k + 1)) - 1)));
     commit_valid = single_commit ? NB'(1) : (group_go ? prefix : '0);
   end
 
   // ---- head information (Rob::comb_ready / comb_ftq_pc_req / comb_commit_compact) ----
-  // the first window slot that holds an incomplete entry
+  // the first window slot that holds an incomplete entry (direct 8:1 mux over precomputed commit_rob_idx)
   logic [NB-1:0] incpl_oh;
-  logic [BW-1:0] incpl_k;
   ttg_first_set #(.N(NB)) u_incpl (.req(w_in & ~w_complete), .onehot(incpl_oh), .any(bcast_head_incomplete_valid));
-  ttg_onehot_to_idx #(.N(NB), .IDXW(BW)) u_incpl_k (.onehot(incpl_oh), .idx(incpl_k));
-  assign bcast_head_incomplete_rob_idx = bcast_head_incomplete_valid ? head_w + IW'(incpl_k) : '0;
+  ttg_onehot_mux #(.N(NB), .W(IW)) u_incpl_idx (
+    .sel(incpl_oh), .data(commit_rob_idx), .out(bcast_head_incomplete_rob_idx)
+  );
   always_comb begin
-    rob2dis_stall = |(w_in & w_flush);
-    ftq_req_ftq_idx = w_uop[0].ftq_idx;
+    rob2dis_stall      = |(bank_in & bank_flush);
+    ftq_req_ftq_idx    = w_uop[0].ftq_idx;
     ftq_req_ftq_offset = w_uop[0].ftq_offset;
-    bcast_head_valid = nonempty;
-    bcast_head_rob_idx = nonempty ? head_w : '0;
+    bcast_head_valid   = nonempty_q;
+    bcast_head_rob_idx = nonempty_q ? head_w : '0;
   end
 
-  // ---- dispatch side (Rob::comb_commit_compact tail, comb_ready) ----
-  logic [IW:0] tail_sum;
-  assign tail_sum         = {1'b0, head_w} + count_w;
-  assign rob2dis_enq_idx  = tail_sum[IW-1:0];
-  assign rob2dis_rob_flag = hflag_w ^ tail_sum[IW];
-  assign rob2dis_free     = (IW+1)'(ROB_NUM) - count_w;
-  assign rob2dis_empty    = !nonempty;
-  assign rob2dis_ready    = count_w != (IW+1)'(ROB_NUM);
+  // ---- dispatch side (0-level direct FF outputs) ----
+  assign rob2dis_enq_idx  = tail_tag_q[IW-1:0];
+  assign rob2dis_rob_flag = tail_tag_q[IW];
+  assign rob2dis_free     = free_q;
+  assign rob2dis_empty    = !nonempty_q;
+  assign rob2dis_ready    = ready_q;
 
-  // ---- enqueue (Rob::comb_fire): Dispatch numbered the fired slots tail, tail+1, ...; bank b takes the slot
-  // whose rob_idx falls in it (at most one: at most 8 consecutive entries) ----
-  logic [31:0] bank_inst_word [NB];
-  logic [31:0] bank_inst_rd   [NB];
-  logic [31:0] head_inst_word;
+  // ---- enqueue (Rob::comb_fire): 3-stage butterfly left-compactor + 3-stage barrel rotator ----
+  // Dispatch fires an in-order subset of lanes, assigning consecutive ROB indices tail_w + rank(i).
+  // Deriving bank_line/bank_we from registered tail_tag_q + fire_en and compacting via a 3-stage butterfly
+  // cuts dis2rob_uop[*][rob_idx] load to 0 and caps every dis2rob_uop data bit to <=2 MUX2 loads inside rob.
+  localparam int ENQW = SLOTW + 32;
+  logic [31:0]      bank_inst_word [NB];
+  logic [31:0]      bank_inst_rd   [NB];
+  logic [31:0]      head_inst_word;
+  logic [NB-1:0]    fire_en;
+  logic [LW-1:0]    tail_line_w, tail_line_p1;
+  logic [NB-1:0]    pack_we, r0_we, r1_we;
+  logic [BW-1:0]    enq_gap [NB];
+  logic [ENQW-1:0]  dis_enq_d [NB], s0_d [NB], s1_d [NB], pack_d [NB], r0_d [NB], r1_d [NB], bank_enq_d [NB];
 
-  ttg_popcount #(.N(NB), .CW(CW)) u_m_fire (.bits(dis_fire & {NB{rob2dis_ready}}), .count(m_fire));
+  assign fire_en      = dis_fire & {NB{ready_q}};
+  assign tail_line_w  = tail_w[IW-1:BW];
+  assign tail_line_p1 = tail_line_w + LW'(1);
+
+  ttg_popcount #(.N(NB), .CW(CW)) u_m_fire (.bits(fire_en), .count(m_fire));
+
+  for (genvar i = 0; i < NB; i++) begin : g_enq_in
+    assign dis_enq_d[i] = {dis_uop[i], dis_trap_val[i][31:0]};
+  end
+  for (genvar b = 0; b < NB; b++) begin : g_enq_line
+    assign bank_line[b]      = (b == NB - 1) ? tail_line_w :
+                               ((BW'(b) < tail_w[BW-1:0]) ? tail_line_p1 : tail_line_w);
+    assign bank_uop[b]       = bank_enq_d[b][ENQW-1:32];
+    assign bank_inst_word[b] = bank_enq_d[b][31:0];
+  end
+
   always_comb begin
+    logic [NB-2:0] s0_mv;
+    logic [NB-1:2] s0_v;
+    logic [1:0]    s0_g [NB-1:2];
+    logic [NB-3:0] s1_mv;
+    logic [NB-1:4] s1_v, s1_g;
+    logic [NB-5:0] s2_mv;
+    // Prefix count of non-fired lanes before i (gap[i] = i - popcount(fire_en[i-1:0]))
+    enq_gap[0] = '0;
+    for (int i = 1; i < NB; i++) begin
+      enq_gap[i] = enq_gap[i-1] + BW'(!fire_en[i-1]);
+    end
+    // Stage 0: shift left by 0 or 1 (max 2 MUX2 loads per dis_enq_d[i] input bit)
+    for (int j = 0; j < NB - 1; j++) begin
+      s0_mv[j] = fire_en[j+1] && enq_gap[j+1][0];
+      s0_d[j]  = s0_mv[j] ? dis_enq_d[j+1] : dis_enq_d[j];
+    end
+    s0_d[NB-1] = dis_enq_d[NB-1];
+    for (int j = 2; j < NB - 1; j++) begin
+      s0_v[j] = s0_mv[j] || (fire_en[j] && !enq_gap[j][0]);
+      s0_g[j] = s0_mv[j] ? enq_gap[j+1][2:1] : enq_gap[j][2:1];
+    end
+    s0_v[NB-1] = fire_en[NB-1] && !enq_gap[NB-1][0];
+    s0_g[NB-1] = enq_gap[NB-1][2:1];
+    // Stage 1: shift left by 0 or 2
+    for (int j = 0; j < NB - 2; j++) begin
+      s1_mv[j] = s0_v[j+2] && s0_g[j+2][0];
+      s1_d[j]  = s1_mv[j] ? s0_d[j+2] : s0_d[j];
+    end
+    for (int j = NB - 2; j < NB; j++) s1_d[j] = s0_d[j];
+    for (int j = 4; j < NB - 2; j++) begin
+      s1_v[j] = s1_mv[j] || (s0_v[j] && !s0_g[j][0]);
+      s1_g[j] = s1_mv[j] ? s0_g[j+2][1] : s0_g[j][1];
+    end
+    for (int j = NB - 2; j < NB; j++) begin
+      s1_v[j] = s0_v[j] && !s0_g[j][0];
+      s1_g[j] = s0_g[j][1];
+    end
+    // Stage 2: shift left by 0 or 4
+    for (int j = 0; j < NB - 4; j++) begin
+      s2_mv[j]  = s1_v[j+4] && s1_g[j+4];
+      pack_d[j] = s2_mv[j] ? s1_d[j+4] : s1_d[j];
+    end
+    for (int j = NB - 4; j < NB; j++) pack_d[j] = s1_d[j];
+    // Stage 3: cyclic right-rotate packed payload & write-enables by tail_w[2:0]
+    for (int r = 0; r < NB; r++) pack_we[r] = (m_fire > CW'(r));
     for (int b = 0; b < NB; b++) begin
-      bank_we[b]        = 1'b0;
-      bank_uop[b]       = '0;
-      bank_line[b]      = '0;
-      bank_inst_word[b] = '0;
-      for (int i = 0; i < NB; i++) begin
-        if (dis_fire[i] && rob2dis_ready && dis_rob_idx[i][BW-1:0] == BW'(b)) begin
-          bank_we[b]        = 1'b1;
-          bank_uop[b]       = dis_uop[i];
-          bank_line[b]      = dis_rob_idx[i][IW-1:BW];
-          bank_inst_word[b] = dis_trap_val[i][31:0];
-        end
-      end
+      r0_we[b] = tail_w[0] ? pack_we[(b + 7) & 7] : pack_we[b];
+      r0_d[b]  = tail_w[0] ? pack_d[(b + 7) & 7]  : pack_d[b];
+    end
+    for (int b = 0; b < NB; b++) begin
+      r1_we[b] = tail_w[1] ? r0_we[(b + 6) & 7] : r0_we[b];
+      r1_d[b]  = tail_w[1] ? r0_d[(b + 6) & 7]  : r0_d[b];
+    end
+    for (int b = 0; b < NB; b++) begin
+      bank_we[b]    = tail_w[2] ? r1_we[(b + 4) & 7] : r1_we[b];
+      bank_enq_d[b] = tail_w[2] ? r1_d[(b + 4) & 7]  : r1_d[b];
     end
   end
 
@@ -253,112 +373,130 @@ module rob_core
       .wmask(1'b1)
     );
   end
-  assign head_inst_word = bank_inst_rd[head_w[BW-1:0]];
+  ttg_onehot_mux #(.N(NB), .W(32)) u_head_inst_mux (.sel(hb_oh_q), .data(bank_inst_rd), .out(head_inst_word));
 
-  // ---- branch recovery (Rob::comb_branch): keep the entries up to the branch ----
-  assign br_off = dec_redirect_rob_idx - head_w;
-  assign keep   = {1'b0, br_off} + (IW+1)'(1);
+  // ---- branch recovery (Rob::comb_branch): ring-geometry younger mask (no per-entry subtractors) ----
+  assign br_off  = dec_redirect_rob_idx - head_w;
+  assign br_wrap = head_w > dec_redirect_rob_idx;
+  always_comb begin
+    for (int l = 0; l < NL; l++) begin
+      head_line_lt[l]  = LW'(l) <  head_w[IW-1:BW];
+      head_line_eq[l]  = LW'(l) == head_w[IW-1:BW];
+      redir_line_gt[l] = LW'(l) >  dec_redirect_rob_idx[IW-1:BW];
+      redir_line_eq[l] = LW'(l) == dec_redirect_rob_idx[IW-1:BW];
+    end
+    for (int b = 0; b < NB; b++) begin
+      head_bank_lt[b]  = BW'(b) <  head_w[BW-1:0];
+      redir_bank_gt[b] = BW'(b) >  dec_redirect_rob_idx[BW-1:0];
+      redir_bank_eq[b] = BW'(b) == dec_redirect_rob_idx[BW-1:0];
+    end
+  end
 
   // ---- storage ----
   for (genvar b = 0; b < NB; b++) begin : g_bank
     for (genvar l = 0; l < NL; l++) begin : g_line
-      localparam int E = l * NB + b;
-      logic [IW-1:0] off;
-      logic          clr_commit, clr_branch, mark;
-      assign off        = IW'(E) - head_w;
+      logic                     lt_h, gt_r, is_younger;
+      logic                     clr_commit, clr_branch, mark;
+      logic [ROB_WB_WIDTH-1:0]  wb_hit;
+      logic [LSU_STA_COUNT-1:0] vio_hit;
       // committed: window slot (b - head) mod 8 of the line that bank b reads
       assign clr_commit = bank_clr[b] && rd_onehot_q[b][l];
-      assign clr_branch = recover && off > br_off;
-      assign mark       = recover && dec_redirect_rob_idx == IW'(E);
-      rob_entry #(.ENTRY_IDX(E)) u_entry (
+      assign lt_h       = head_line_lt[l] || (head_line_eq[l] && head_bank_lt[b]);
+      assign gt_r       = redir_line_gt[l] || (redir_line_eq[l] && redir_bank_gt[b]);
+      assign is_younger = br_wrap ? (lt_h && gt_r) : (lt_h || gt_r);
+      // flush overrides branch_clr inside rob_entry, so gating with dec_mispred alone is bit-exact
+      assign clr_branch = dec_mispred && is_younger;
+      assign mark       = recover && redir_bank_eq[b] && redir_line_eq[l];
+      for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
+        assign wb_hit[p] = wb_bank_oh[p][b] && wb_line_oh[p][l];
+      end
+      for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
+        assign vio_hit[v] = vio_bank_oh[v][b] && vio_line_oh[v][l];
+      end
+      rob_entry u_entry (
         .clk(clk), .rst_n(rst_n), .flush(flush_w),
         .fire_we(bank_we[b] && bank_line[b] == LW'(l)), .fire_uop(bank_uop[b]),
         .commit_clr(clr_commit), .branch_clr(clr_branch), .mark_last(mark),
-        .wb_ev(wb_ev), .vio_req(vio_req), .entry_valid(slot_valid[b][l]), .entry_uop(slot_uop[b][l])
+        .wb_hit(wb_hit), .wb_ev(wb_ev),
+        .vio_valid(vio_valid), .vio_idx_hit(vio_hit), .vio_flag(vio_flag),
+        .entry_uop(slot_uop[b][l])
       );
-      assign slot_bits[b][l] = {slot_valid[b][l], slot_uop[b][l]};
+      assign slot_bits[b][l] = slot_uop[b][l];
     end
   end
 
-  // ---- oldest pf_load / pf_store faulting-vaddr tracker (3-level 12b key tournament + 8:1 payload mux) ----
-  typedef struct packed {
-    logic          v;
-    logic [IW-1:0] off;
-    logic [2:0]    src;
-  } trap_key_t;
-
-  function automatic trap_key_t pick_older_trap(input trap_key_t a, input trap_key_t b);
-    if (!a.v)                return b;
-    else if (!b.v)           return a;
-    else if (b.off <= a.off) return b; // higher port (STA > LD > cur) wins ties (e.g. AMO pf_store over pf_load)
-    else                     return a;
-  endfunction
-
+  // ---- oldest pf_load / pf_store faulting-vaddr tracker (1-stage 8x8 age matrix + 8:1 one-hot mux) ----
+  // Uses dec_mispred directly (not recover = dec_mispred && !flush_w): when flush_w == 1, trap_*_d are cleared
+  // at the final gate anyway, decoupling the critical rd_onehot_q -> flush_w path from the tracker.
+  logic [7:0]          trap_cand_v;
+  logic [IW-1:0]       trap_cand_off [8];
   logic [7:0]          trap_win_oh;
   logic [IW-1:0]       trap_cand_idx [8], trap_win_idx;
   logic [ROB_XLEN-1:0] trap_cand_val [8], trap_win_val;
   logic                trap_win_v;
 
   always_comb begin
-    trap_key_t k0 [8];
-    trap_key_t k1 [4];
-    trap_key_t k2 [2];
-    /* verilator lint_off UNUSEDSIGNAL */
-    trap_key_t win;
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic [7:0] trap_beat [8];
 
+    trap_cand_v = '0;
     for (int k = 0; k < 8; k++) begin
-      k0[k]            = '0;
+      trap_cand_off[k] = '0;
       trap_cand_idx[k] = '0;
       trap_cand_val[k] = '0;
     end
-    k0[0].v          = trap_v_q && !(recover && ((trap_idx_q - head_w) > br_off));
-    k0[0].off        = trap_idx_q - head_w;
-    k0[0].src        = 3'd0;
+
+    trap_cand_off[0] = trap_idx_q - head_w;
+    trap_cand_v[0]   = trap_v_q && !(dec_mispred && (trap_cand_off[0] > br_off));
     trap_cand_idx[0] = trap_idx_q;
     trap_cand_val[0] = trap_val_q;
 
     for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
       logic [IW-1:0] off_p;
-      off_p = wb_ev[ROB_WB_LD_BASE + k].rob_idx - head_w;
-      k0[1 + k].v          = wb_ev[ROB_WB_LD_BASE + k].valid &&
+      off_p = wb[ROB_WB_LD_BASE + k].rob_idx - head_w;
+      trap_cand_v[1 + k]   = wb[ROB_WB_LD_BASE + k].valid &&
                              (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store) &&
-                             (!recover || (off_p <= br_off));
-      k0[1 + k].off        = off_p;
-      k0[1 + k].src        = 3'(1 + k);
-      trap_cand_idx[1 + k] = wb_ev[ROB_WB_LD_BASE + k].rob_idx;
+                             (!dec_mispred || (off_p <= br_off));
+      trap_cand_off[1 + k] = off_p;
+      trap_cand_idx[1 + k] = wb[ROB_WB_LD_BASE + k].rob_idx;
       trap_cand_val[1 + k] = wb[ROB_WB_LD_BASE + k].result;
     end
     for (int k = 0; k < LSU_STA_COUNT; k++) begin
       logic [IW-1:0] off_p;
-      off_p = wb_ev[ROB_WB_STA_BASE + k].rob_idx - head_w;
-      k0[1 + LSU_LOAD_WB_WIDTH + k].v          =
-        wb_ev[ROB_WB_STA_BASE + k].valid &&
+      off_p = wb[ROB_WB_STA_BASE + k].rob_idx - head_w;
+      trap_cand_v[1 + LSU_LOAD_WB_WIDTH + k] =
+        wb[ROB_WB_STA_BASE + k].valid &&
         (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store) &&
-        (!recover || (off_p <= br_off));
-      k0[1 + LSU_LOAD_WB_WIDTH + k].off        = off_p;
-      k0[1 + LSU_LOAD_WB_WIDTH + k].src        = 3'(1 + LSU_LOAD_WB_WIDTH + k);
-      trap_cand_idx[1 + LSU_LOAD_WB_WIDTH + k] = wb_ev[ROB_WB_STA_BASE + k].rob_idx;
+        (!dec_mispred || (off_p <= br_off));
+      trap_cand_off[1 + LSU_LOAD_WB_WIDTH + k] = off_p;
+      trap_cand_idx[1 + LSU_LOAD_WB_WIDTH + k] = wb[ROB_WB_STA_BASE + k].rob_idx;
       trap_cand_val[1 + LSU_LOAD_WB_WIDTH + k] = wb[ROB_WB_STA_BASE + k].result;
     end
 
-    for (int k = 0; k < 4; k++) k1[k] = pick_older_trap(k0[2*k], k0[2*k + 1]);
-    for (int k = 0; k < 2; k++) k2[k] = pick_older_trap(k1[2*k], k1[2*k + 1]);
-    win        = pick_older_trap(k2[0], k2[1]);
-    trap_win_v = win.v;
-    for (int k = 0; k < 8; k++) trap_win_oh[k] = (win.src == 3'(k));
+    // Strict total order on (off, -index): higher port index (STA > LD > cur) wins ties (AMO pf_store over pf_load)
+    for (int i = 0; i < 8; i++) trap_beat[i][i] = trap_cand_v[i];
+    for (int i = 0; i < 8; i++) begin
+      for (int j = i + 1; j < 8; j++) begin
+        logic lt_ij;
+        lt_ij           = trap_cand_off[i] < trap_cand_off[j];
+        trap_beat[i][j] = !trap_cand_v[j] ||  lt_ij;
+        trap_beat[j][i] = !trap_cand_v[i] || !lt_ij;
+      end
+    end
+    for (int i = 0; i < 8; i++) trap_win_oh[i] = &trap_beat[i];
+    trap_win_v = |trap_cand_v;
   end
 
   ttg_onehot_mux #(.N(8), .W(IW))       u_trap_idx_mux (.sel(trap_win_oh), .data(trap_cand_idx), .out(trap_win_idx));
   ttg_onehot_mux #(.N(8), .W(ROB_XLEN)) u_trap_val_mux (.sel(trap_win_oh), .data(trap_cand_val), .out(trap_win_val));
 
+  // When !trap_win_v, trap_win_oh == '0 so trap_win_idx/trap_win_val are already '0; flush_w is a single final gate.
   always_comb begin
-    if (flush_w || !trap_win_v) begin
+    if (flush_w) begin
       trap_v_d   = 1'b0;
       trap_idx_d = '0;
       trap_val_d = '0;
     end else begin
-      trap_v_d   = 1'b1;
+      trap_v_d   = trap_win_v;
       trap_idx_d = trap_win_idx;
       trap_val_d = trap_win_val;
     end
@@ -366,71 +504,109 @@ module rob_core
 
   // ---- trap / flush of the single-retired head ----
   rob_trap_ctrl u_trap (
-    .single_commit(single_commit), .interrupt_fire(interrupt_fire),
+    .flush_act(flush_w), .interrupt_fire(interrupt_fire),
     .single_uop(w_uop[0]), .ftq_resp_pc(ftq_resp_pc),
     .oldest_trap_val((trap_v_q && (trap_idx_q == head_w)) ? trap_val_q : '0),
     .head_inst_word(head_inst_word),
-    .flush(flush_w), .exception(bcast_exception), .mret(bcast_mret), .sret(bcast_sret), .ecall(bcast_ecall),
+    .flush(bcast_flush), .exception(bcast_exception), .mret(bcast_mret), .sret(bcast_sret), .ecall(bcast_ecall),
     .fence(bcast_fence), .fence_i(bcast_fence_i),
     .page_fault_inst(bcast_page_fault_inst), .page_fault_load(bcast_page_fault_load),
     .page_fault_store(bcast_page_fault_store), .illegal_inst(bcast_illegal_inst), .breakpoint(bcast_breakpoint),
     .flush_self(bcast_flush_self),
     .rob2csr_commit(rob2csr_commit), .trap_val(bcast_trap_val), .pc(bcast_pc)
   );
-  assign bcast_flush            = flush_w;
   assign bcast_interrupt        = interrupt_fire;
   assign rob2csr_interrupt_resp = interrupt_fire;
 
-  // ---- next state (Rob::seq): flush > recovery > commit + enqueue.  commit_valid is a thermometer (a prefix), so the
-  // committed count selects among precomputed head+j / (count+m_fire)-j candidates (no adder after commit_valid!) ----
-  logic [NB:0] n_oh;
-  logic [IW:0] tail_norm, tail_rec;
-  logic [IW:0] head_cand [NB+1];
-  logic [IW:0] head_sel;
+  // ---- next state (Rob::seq): flush > recovery > commit + enqueue ----
+  logic [NB:0]             n_oh;
+  logic [IW:0]             tail_norm, tail_rec, redir_sum;
+  logic [IW:0]             head_cand [NB+1];
+  logic [IW:0]             head_sel;
+  logic [IW:0]             count_base, free_base, count_rec, free_rec;
+  logic [COUNT_PACK_W-1:0] cnt_cand [NB+1];
+  logic [COUNT_PACK_W-1:0] cnt_norm, cnt_rec_pack, cnt_flush_pack, cnt_d_pack;
+  logic [NL-1:0]           rd_onehot_d [NB];
+  logic [NB-1:0]           hb_oh_d, n_rot_oh;
 
-  assign tail_norm = tail_tag_q + (IW+1)'(m_fire);
-  assign tail_rec  = head_tag_q + keep + (IW+1)'(m_fire);
+  assign tail_norm  = tail_tag_q + (IW+1)'(m_fire);
+  assign redir_sum  = {1'b0, dec_redirect_rob_idx} + (IW+1)'(m_fire) + (IW+1)'(1);
+  assign tail_rec   = {hflag_w ^ br_wrap ^ redir_sum[IW], redir_sum[IW-1:0]};
+  assign count_base = count_w + (IW+1)'(m_fire);
+  assign free_base  = free_q  - (IW+1)'(m_fire);
+  assign count_rec  = {1'b0, br_off} + (IW+1)'(1) + (IW+1)'(m_fire);
+  assign free_rec   = (IW+1)'(ROB_NUM) - count_rec;
+
   for (genvar j = 0; j <= NB; j++) begin : g_next_cand
+    logic [IW:0]   c_j, f_j;
+    logic [NB-1:0] wi_j;
     assign head_cand[j] = head_tag_q + (IW+1)'(j);   // the flag flips when the head wraps
+    assign c_j          = count_base - (IW+1)'(j);
+    assign f_j          = free_base  + (IW+1)'(j);
+    for (genvar k = 0; k < NB; k++) begin : g_wi
+      assign wi_j[k] = c_j > (IW+1)'(k);
+    end
+    assign cnt_cand[j]  = {c_j, f_j, (c_j != '0), (c_j != (IW+1)'(ROB_NUM)), wi_j};
   end
 
+  // Compute one-hot commit count directly in parallel with commit_valid (single_commit & group_go are disjoint).
   always_comb begin
-    n_oh[0] = !commit_valid[0];
-    for (int j = 1; j < NB; j++) n_oh[j] = commit_valid[j-1] & !commit_valid[j];
-    n_oh[NB] = commit_valid[NB-1];
+    n_oh[0] = !single_commit && (!group_go || !ok[0]);
+    n_oh[1] = single_commit || (group_go && ok[0] && !ok[1]);
+    for (int j = 2; j < NB; j++) n_oh[j] = group_go && prefix[j-1] && !ok[j];
+    n_oh[NB] = group_go && prefix[NB-1];
   end
 
-  ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_head_sel (.sel(n_oh), .data(head_cand), .out(head_sel));
+  ttg_onehot_mux #(.N(NB + 1), .W(IW + 1))       u_head_sel (.sel(n_oh), .data(head_cand), .out(head_sel));
+  ttg_onehot_mux #(.N(NB + 1), .W(COUNT_PACK_W)) u_cnt_sel  (.sel(n_oh), .data(cnt_cand),  .out(cnt_norm));
 
   always_comb begin
+    logic [NB-1:0] wi_rec;
+    for (int k = 0; k < NB; k++) wi_rec[k] = count_rec > (IW+1)'(k);
+    cnt_rec_pack   = {count_rec, free_rec, (count_rec != '0), (count_rec != (IW+1)'(ROB_NUM)), wi_rec};
+    cnt_flush_pack = {(IW+1)'(0), (IW+1)'(ROB_NUM), 1'b0, 1'b1, {NB{1'b0}}};
     if (flush_w) begin
       head_tag_d = '0;
       tail_tag_d = '0;
+      cnt_d_pack = cnt_flush_pack;
     end else begin
       head_tag_d = head_sel;
-      tail_tag_d = recover ? tail_rec : tail_norm;
+      tail_tag_d = dec_mispred ? tail_rec : tail_norm;
+      cnt_d_pack = dec_mispred ? cnt_rec_pack : cnt_norm;
     end
   end
+  assign {count_d, free_d, nonempty_d, ready_d, w_in_d} = cnt_d_pack;
 
-  // precompute each bank's next one-hot line directly from head_d (eliminates use_next_q fanout on read path)
-  logic [NL-1:0] rd_onehot_d [NB];
+  // Incremental 1-level one-hot pointer updates (at most 1 entry retires per bank each cycle).
   always_comb begin
-    logic [LW-1:0] hl_d, nl_d;
-    hl_d = head_d[IW-1:BW];
-    nl_d = hl_d + LW'(1);
     for (int b = 0; b < NB; b++) begin
-      logic [LW-1:0] bl_d;
-      bl_d = (head_d[BW-1:0] > BW'(b)) ? nl_d : hl_d;
-      for (int l = 0; l < NL; l++) rd_onehot_d[b][l] = (bl_d == LW'(l));
+      if (flush_w)          rd_onehot_d[b] = NL'(1);
+      else if (bank_clr[b]) rd_onehot_d[b] = {rd_onehot_q[b][NL-2:0], rd_onehot_q[b][NL-1]};
+      else                  rd_onehot_d[b] = rd_onehot_q[b];
+    end
+    n_rot_oh[0] = n_oh[0] | n_oh[NB];
+    for (int j = 1; j < NB; j++) n_rot_oh[j] = n_oh[j];
+    if (flush_w) begin
+      hb_oh_d = NB'(1);
+    end else begin
+      for (int b = 0; b < NB; b++) begin
+        hb_oh_d[b] = 1'b0;
+        for (int j = 0; j < NB; j++) hb_oh_d[b] = hb_oh_d[b] | (n_rot_oh[j] & hb_oh_q[(b - j + NB) % NB]);
+      end
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_tag_q <= '0;
-      tail_tag_q <= '0;
+      head_tag_q        <= '0;
+      tail_tag_q        <= '0;
+      count_q           <= '0;
+      free_q            <= (IW+1)'(ROB_NUM);
+      nonempty_q        <= 1'b0;
+      ready_q           <= 1'b1;
+      w_in_q            <= '0;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= NL'(1);
-      hb_oh_q    <= NB'(1);
+      hb_oh_q           <= NB'(1);
       trap_v_q          <= 1'b0;
       trap_idx_q        <= '0;
       trap_val_q        <= '0;
@@ -438,12 +614,17 @@ module rob_core
     end else begin
       head_tag_q        <= head_tag_d;
       tail_tag_q        <= tail_tag_d;
+      count_q           <= count_d;
+      free_q            <= free_d;
+      nonempty_q        <= nonempty_d;
+      ready_q           <= ready_d;
+      w_in_q            <= w_in_d;
       for (int b = 0; b < NB; b++) rd_onehot_q[b] <= rd_onehot_d[b];
-      for (int b = 0; b < NB; b++) hb_oh_q[b] <= head_d[BW-1:0] == BW'(b);
+      hb_oh_q           <= hb_oh_d;
       trap_v_q          <= trap_v_d;
       trap_idx_q        <= trap_idx_d;
       trap_val_q        <= trap_val_d;
-      head_inst_valid_q <= nonempty && !flush_w && !(|commit_valid);
+      head_inst_valid_q <= nonempty && !flush_w && !commit_valid[0];
     end
   end
 
@@ -452,13 +633,25 @@ module rob_core
     assert property (@(posedge clk) disable iff (!rst_n)
       rd_onehot_q[b] == (NL'(1) << (head_w[IW-1:BW] + LW'({1'b0, head_w[BW-1:0]} > (BW + 1)'(b)))));
   end
+  assert property (@(posedge clk) disable iff (!rst_n) hb_oh_q == (NB'(1) << head_w[BW-1:0]));
+  assert property (@(posedge clk) disable iff (!rst_n) count_q == (tail_tag_q - head_tag_q));
+  assert property (@(posedge clk) disable iff (!rst_n) free_q == ((IW+1)'(ROB_NUM) - count_q));
+  assert property (@(posedge clk) disable iff (!rst_n) nonempty_q == (count_q != '0));
+  assert property (@(posedge clk) disable iff (!rst_n) ready_q == (count_q != (IW+1)'(ROB_NUM)));
+  for (genvar k = 0; k < NB; k++) begin : g_sva_win
+    assert property (@(posedge clk) disable iff (!rst_n) w_in_q[k] == (count_q > (IW+1)'(k)));
+  end
+  for (genvar i = 0; i < NB; i++) begin : g_sva_enq
+    assert property (@(posedge clk) disable iff (!rst_n)
+      fire_en[i] |-> (dis_rob_idx[i] == (tail_w + IW'(BW'(i) - enq_gap[i]))));
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(trap_win_oh) && ((|trap_win_oh) == trap_win_v));
 `endif
 
-  // lint sink (Verilator ignores unused_* names): w_valid is the stored valid bit of the window slots; the window
-  // position (w_in) is what the logic uses
+  // lint sink (Verilator ignores unused_* names)
   logic unused_ok;
   always_comb begin
-    unused_ok = ^w_valid;
+    unused_ok = 1'b0;
     for (int i = 0; i < NB; i++) unused_ok = unused_ok ^ (^dis_trap_val[i][ROB_XLEN-1:32]);
   end
 

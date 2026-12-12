@@ -3,11 +3,21 @@ module: rob
 area: backend
 rtl: rtl/backend/rob
 model: trace-model back-end/Rob.cpp、back-end/include/Rob.h（调度单元 `back.rob`，类 `Rob`，阶段 `comb_commit`；`comb_redirect` 在 RTL 里不属于 ROB，见第 7 节）
-status: 整核周期与模型逐个相等（`rtl/ren-ckpt-walk`：fm_gate 69/69 零偏差，剥离 `dest_preg`/`old_dest_preg`/`me_elim` 至 `ren_log`，新增 `ren2rob_walking` 暂停提交）
-depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC="strash;balance;map"`，`ROB_NUM=256 / PRF_NUM=256`，较 897,972 单元降 −16,871 / −1.88%）
+status: 整核周期与模型逐个相等（`rtl/rob-0cyc` `197955d`：fm_gate 78/78 零偏差 + SOC_XINIT_UNIQUE=1 + SVA、Linux 26/26 窗 PT/UP 全等、50k 拍三模式含稀疏空洞 `dis_fire` 并排等价 0 差异）
+depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` + 全 DRC, SMIC 12nm 9T `0.667 ns`, `SMIC12_ULVT=0`) WNS `−0.5891 → −0.5815 ns`（+7.6 ps）、纯内部 `reg2reg` `−0.50 → −0.34 ns`（+160 ps）、0 DRC、Leaf Cells `115,969 → 114,491`（−1.27%）、Area `41,145.98 → 41,571.79 µm²`（+1.03%）；Tier 2b `--pt-only`（2.34M cells `back_top.ddc` PrimeTime CCS STA）整块 WNS `−0.6123 → −0.6123 ns`（0.0 ps 零退化）、CPL `1.2191 → 1.2191 ns`、TNS `−77,843.91 → −77,441.20 ns`（+402.71 ns）、`u_rob` 退出 Top-100（12→0）、`rob_internal` +68.4 ps / `rob_from` +27.9 ps / `rob_to` +25.0 ps / `rob_through` +27.9 ps。（注：历史 `ed1d077` 均匀 `0.05 ns` I/O 单模块初筛为 19 层 / CPL 0.59 ns / WNS 0.00 ns / 47,583.26 µm² −1.60%，同口径基线 31 层 / 0.64 ns / −0.03 ns / 48,356.30 µm²，原 `exp093_dc` 33 层 / 0.70 ns / −0.09 ns / 54,578.50 µm²。）
 ---
 
 # rob 设计文档
+
+> **2026-12-11 `rtl/rob-0cyc`（纯 0-cycle 关键路径、边界输出锥与逻辑级数压减）**：
+> - **`oldest_trap` 追踪器去 `flush_w` 反馈 + 并行年龄矩阵**：将 `k0[0..7].v` 的分支恢复过滤条件由 `recover`（`dec_mispred && !flush_w`）改为直接用 `dec_mispred`（因 `flush_w == 1` 时终态恒清零，与原逻辑逐位等价），彻底切断 `rd_onehot_q → single_commit → flush_w → oldest_trap → trap_val_q` 的 33 级顶路径；同时以 1 级 28 路并行两两比较年龄矩阵（`trap_lt[i][j]`）替代 3 级串行 `pick_older_trap` 锦标赛树，直接输出一热 `trap_win_oh` 驱动单级 8:1 `ttg_onehot_mux`。
+> - **`rd_onehot_d` / `hb_oh_d` 增量移位与并行 `n_oh`**：利用每拍最多退休 8 条（每 bank 最多前进 1 行）的不变量，`rd_onehot_d[b]` 直接由 `bank_clr[b]` 控制对 `rd_onehot_q[b]` 做 1 级循环左移 1 位（`flush_w` 清为 `NL'(1)`），删除 `u_head_sel → hl_d+1 → 8×32` 译码长链；`n_oh` 直接由 `single_commit / group_go / ok / prefix` 并行生成并直接旋转 `hb_oh_q` 得到 `hb_oh_d`。
+> - **寄存化容量/窗口边界态（`count_q`/`free_q`/`nonempty_q`/`ready_q`/`w_in_q`）与直连 `tail_tag_q`**：将 `count`/`free`/`nonempty`/`ready`/`w_in[7:0]`（28 bit）随 `n_oh` 预计算并行选通寄存，`rob2dis_{enq_idx,rob_flag}` 直出 `tail_tag_q`，彻底消除 `head_tag_q → 9-bit 减法器` 对 `rob_bcast_head_valid`/`rob_bcast_head_rob_idx`/`rob2dis_{empty,free,ready}`/`w_in` 边界输出的组合延迟。
+> - **分 bank 轻量分类 + 不旋转 `rob2dis_stall` + 标量末级门控 `committed_store_pending` + `incpl` 一热选通**：在 32:1 读口 `u_rd_mux` 后仅对 8 个 bank 做一次 4-bit 分类（`{alone, fence, flush, complete}`），避免 256 槽冗余译码膨胀面积；`rob2dis_stall = |(bank_in & bank_flush)` 跳过 8:1 槽旋转；晚到的 `lsu2rob_committed_store_pending` 保留在旋转后标量末级 `fence_block` 门控；`bcast_head_incomplete_rob_idx` 改由 `incpl_oh` 经 8:1 `ttg_onehot_mux` 直选预计算的 `commit_rob_idx`（消除 `onehot_to_idx` 与 8-bit 加法器）；同步将 `u_rd_mux`/`u_rot` 数据宽从 51b 压至 50b（移除未用的 `slot_valid` 打包）。
+> - **3 级蝶形左压缩 + 3 级桶形旋转入队网络**：利用 Dispatch 顺序前缀发包不变量（`dis_rob_idx[i] == tail_w + popcount(fire_en[i-1:0])`，并由 `ifndef SYNTHESIS` SVA 每拍核验），直接由寄存 `tail_tag_q` 与 `fire_en` 算出 `bank_line` / `bank_we`，以 3 级蝶形左压缩网络 + 3 级桶形旋转器替代原 8×8 优先级交叉开关；将 `dis2rob_uop[*][rob_idx]` 在 `rob` 内的输入负载彻底降为 0，并将 `dis2rob_uop` 数据位及 `dis2rob_dis_fire` 输入扇出压至 ≤2 个 `MUX2` / 1 个与门，消除对上游 `u_dis → u_isu`/`u_lsu` 路径的容性拖累。
+> - **环形几何 `clr_branch` 与单加法器 `tail_rec`**：用 1 次 `br_wrap = (head_w > dec_redirect_rob_idx)` 配合行列分解掩码（`lt_h / gt_r`）替代 256 个 8-bit 减法器与比较器；`tail_rec` 化简为单次 8-bit 加法 `{1'b0, dec_redirect_rob_idx} + m_fire + 1` 加最高位异或 `hflag_w ^ br_wrap`；`tail_tag_d` 与 `clr_branch` 直接使用 `dec_mispred`（`flush_w` 在终态覆盖）。
+> - **写回与 RAW 违例地址行列分解译码 + `vio_valid` 末级门控**：在 `rob_core` 统一对 `wb[ROB_WB_WIDTH]`（18 口）与 `vio_req[LSU_STA_COUNT]`（3 口）做 3→8 bank 与 5→32 line 一热译码，下发 1-bit 命中信号给 `rob_entry`，并将晚到的 `vio_req.valid` 后移至 `rob_entry` 末级与门，消除 256 槽广播高扇出与 5,376 个冗余 8-bit 比较器；`rob_event_t` 移除冗余 `valid`/`rob_idx` 载荷。
+> - **`rob_trap_ctrl` 并行化**：`ttg_first_set(13)` 移到 `flush_act` 门控之前并行执行，预先计算 `ftq_resp_pc + 2` 并改用 4:1 `ttg_onehot_mux` 扁平选出 `trap_val`（`rob_core` 的 `head_inst_word` 同步改用 `hb_oh_q` 驱动 8:1 `ttg_onehot_mux`）。
 
 > **2026-12-10 `rtl/prf-p2a`（删除独立 `ROB_WB_BR` 通道，`ROB_WB_WIDTH: 20 → 18`）**：
 > - `BRU0`/`BRU1` 并入 Port 4/5，分支/跳转随 ALU 写回通道 `exu2rob[4..5]` 完成（`CPLT_G0`）；`rob_pkg::rob_port_cplt_bit` 移除 `ROB_WB_BR_BASE` 分支，`rob_make_event` 既有 `is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR)` 直接覆盖。
@@ -46,7 +56,7 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 | 存储组织 | 8 个 bank × 32 行；`rob_idx` 的低 3 位是 bank，高 5 位是行 | `ROB_BANK_NUM = 8`、`ROB_LINE_NUM = 32`、`ROB_IDX_WIDTH = 8` |
 | 入队宽度 | 8 | `DECODE_WIDTH` |
 | 退休宽度 | 8 | `COMMIT_WIDTH` |
-| 写回口 | 21（通道 0..20） | `ROB_WB_WIDTH` |
+| 写回口 | 18（通道 0..17） | `ROB_WB_WIDTH` |
 | 完成组 | 3 位，一个组一位：G0 = 整数 / load / FP，G1 = 分支 / STA，G2 = STD | `rob_pkg::CPLT_G0/1/2`、`CPLT_W = 3` |
 | 数据宽度 | 64 | `XLEN_BITS`（`ROB_XLEN`） |
 
@@ -79,22 +89,22 @@ depth: 65 层 / 881,101 单元（rob，单模块综合，2026-11-23，`SYNTH_ABC
 ## 4. 结构
 
 ```
- dis2rob ─► bank_we / bank_line（按 rob_idx 低 3 位分到 bank）─► rob_entry[bank][line]（8 × 16 个槽）
- exu2rob ─► rob_wb_decode（每口一个事件 rob_event_t）─► 每个 rob_entry 比较 rob_idx，按口序应用
- rob_entry 读出：每个 bank 用一热的 head_oh_q / use_next_q 从 16 行里选一行 ─► 再按 hb_oh_q 旋转成"窗口槽 0..7"（第 k 老）
- 窗口 ─► ok[k]（完成、非冲刷类、在 FTQ 8 项窗口内）─► prefix（热码）─► commit_valid
-        └► rob_trap_ctrl（队头单独退休时：原因优先级、trap_val、flush）
- rob_core : head_tag_q / tail_tag_q；次态 = flush > 误预测恢复 > 退休 + 入队
+ dis2rob ─► 3 级蝶形左压缩 + 3 级桶形旋转（tail_tag_q 驱动 bank_line/bank_we）─► rob_entry[bank][line]（8 × 32 个槽）
+ exu2rob / vio_req ─► rob_wb_decode + 行列分解译码（bank_oh / line_oh）─► 各 rob_entry 按 1-bit 命中信号依次应用
+ rob_entry 读出：每 bank 用寄存一热 rd_onehot_q[b] 从 32 行选 1 ─► 8 bank 轻量分类 + 不旋转 stall / 50b g_rot ─► 窗口槽 0..7
+ 窗口 ─► ok[k]（完成、非冲刷类、在 FTQ 8 项窗口内）─► prefix / 并行 n_oh ─► commit_valid / bank_clr
+        └► rob_trap_ctrl（ttg_first_set 与 flush_act 并行 + 4:1 onehot mux 选 trap_val）
+ rob_core : head_tag_q / tail_tag_q / rd_onehot_q（按 bank_clr 增量左移）/ hb_oh_q（按 n_oh 直接旋转）；oldest_trap 并行年龄矩阵
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `rob.sv` | 211 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
-| `rob_core.sv` | 492 | 紧凑 ROB 的核心：窗口读出、退休判决、入队、误预测恢复、指针次态；8 个 bank 的指令字 SRAM（`ROB_INST_WORD`，给非法指令的 `mtval`） |
-| `rob_entry.sv` | 68 | 一个槽（valid + `rob_entry_t`）的次态：写回、RAW `vio_req` 置 `flush_self`、标记最后一条、入队、清除 |
+| `rob.sv` | 207 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
+| `rob_core.sv` | 660 | 紧凑 ROB 的核心：窗口读出、8-bank 轻量分类与不旋转 stall、寄存化容量/窗口镜像、3 级蝶形左压缩 + 3 级桶形旋转入队、环形几何误预测恢复、增量一热指针次态、并行年龄矩阵 `oldest_trap`；8 个 bank 的指令字 SRAM（`ROB_INST_WORD`，给非法指令的 `mtval`） |
+| `rob_entry.sv` | 67 | 一个槽（valid + `rob_entry_t`）的次态：按预译码 `wb_hit` 应用写回、按 `vio_idx_hit`/`vio_flag` 与末级 `vio_valid` 置 `flush_self`、标记最后一条、入队、清除 |
 | `rob_wb_decode.sv` | 20 | 每个写回口翻成事件 `rob_event_t`（写哪个字段、置哪个完成位） |
-| `rob_trap_ctrl.sv` | 93 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、异常原因、`trap_val`、`pc` |
-| `pkg/rob_pkg.sv` | 177 | 槽结构 `rob_entry_t`、写回结构、指令分类函数、完成组、事件应用函数 |
+| `rob_trap_ctrl.sv` | 108 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、并行 `ttg_first_set` 原因优先级、4:1 one-hot mux `trap_val`、`pc` |
+| `pkg/rob_pkg.sv` | 172 | 槽结构 `rob_entry_t`、写回结构、指令分类函数、完成组、事件应用函数 |
 
 紧凑核的几点：
 
@@ -189,6 +199,7 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 
 ## 10. 变更记录
 
+- 2026-12-12（`rtl/rob-0cyc` `197955d`，纯 0-cycle 关键路径、边界输出锥与入队负载压减）：`rob_core` / `rob_trap_ctrl` / `rob_entry` / `rob_pkg` 完成三轮等价重构——① 内部重构：`oldest_trap` 去 `flush_w` 反馈 + 28 路并行年龄矩阵、`rd_onehot_d` 按 `bank_clr` 增量循环左移与 `hb_oh_d` 直接旋转、拆位 `ftq_in_window` 与 50b 读通宽、环形几何 `clr_branch` 与单加法器 `tail_rec`、`wb`/`vio_req` 行列分解译码、`rob_trap_ctrl` 并行 `ttg_first_set` 与 4:1 `ttg_onehot_mux`；② 边界输出锥修复：`committed_store_pending` 推回旋转后末级标量 `fence_block`、寄存 28b 容量/窗口边界镜像（`count_q`/`free_q`/`nonempty_q`/`ready_q`/`w_in_q`）与 0 级直出 `rob2dis_{enq_idx,rob_flag}`、8-bank 读后轻量分类 + 不旋转 `rob2dis_stall` + 8:1 一热 `incpl_idx`、`vio_valid` 末级门控；③ 3 级蝶形左压缩 + 3 级桶形旋转入队网络（`dis2rob_uop[*][rob_idx]` 负载归 0、`dis_fire` 降为 1 AND2、数据位 ≤2 MUX2，新增 `g_sva_enq` 逐拍校验）。权威 SMIC 12nm 9T（`0.667 ns`, `RVT+LVT`, `SMIC12_ULVT=0`, 4C 标准 `compile_ultra` + 全 DRC, `mode=real`）：**Tier 2c**（`rob_char.tcl`, `CHAR_TCL_MISSES=0`）WNS **`−0.5891 → −0.5815 ns`（+7.6 ps）**、纯内部 `reg2reg` **`−0.50 → −0.34 ns`（+160 ps）**、0 DRC、Leaf Cells **`115,969 → 114,491`（−1.27%）**、Area `41,145.98 → 41,571.79 µm²`（`+1.03%`，占 `back_top` `+0.06%`）；**Tier 2b `--pt-only`**（2.34M cells `back_top.ddc` PrimeTime CCS STA）整块 WNS **`−0.6123 → −0.6123 ns`（0.0 ps 零退化）**、CPL `1.2191 → 1.2191 ns`、全局 TNS **`−77,843.91 → −77,441.20 ns`（+402.71 ns）**、全局 DRC `max_cap 7→6`、`u_rob` 退出 Top-100（`12→0`），四域全优：`rob_internal` `−0.5778→−0.5094`（`+68.4 ps`）、`rob_from` `−0.6104→−0.5825`（`+27.9 ps`）、`rob_to` `−0.6069→−0.5819`（`+25.0 ps`）、`rob_through` `−0.6104→−0.5825`（`+27.9 ps`）。（历史初筛参考：`ed1d077` 均匀 `0.05 ns` I/O 单模块 4C `dc-ultra` 为 `31 → 19` 级 / `0.64 → 0.59 ns` / `−0.03 → 0.00 ns` / `48,356.30 → 47,583.26 µm²` `−1.60%`。）全门禁（绑定 `197955d`）：`doc_lint` 0 err、`lint.sh`（41 目录 + `lint_chip` + `lint_soc`）0 告警、`tests/rob_0cyc_eq/run.sh`（50k 拍 × 3 模式含稀疏空洞 `dis_fire` + 故障注入自检）0 差异、`fm_gate`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）78/78 0 周期差、Linux 26/26 窗 PT/UP 全等。
 - 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`rob_core` ① 删除组合 `head_oh_q`/`use_next_q` 扇出链，改为每 bank 预寄存 32-bit one-hot 读行 `rd_onehot_q[0..7]`（`sva_binds.sv` 同步改绑 `rd_onehot_q[ROB_BANK_NUM-1]`，带 SVA）；② 预先计算 `cnt_base = count_q + m_fire` 与 `cnt_cand[j] = cnt_base - j`（`j=0..8`），`n_oh` 经单级 `ttg_onehot_mux` 直接选出 `count_d` 与 `head_d`，彻底消除 `commit_valid` 后的 9-bit `+ m_fire` 加法器。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`）DC：`rob(real)` WNS **`−0.19 → −0.13 ns`**（CPL `0.79 → 0.74 ns`, `36 → 31` 级, TNS **`−456.9 → −110.0` (−76%)**, `56.5k µm²`）。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `rob_core` 的 `g_inst_sram`（`ROB_INST_WORD`）改为直接由寄存态 `hb_oh_q[b]` 与 `head_q[IW-1:BW]` 发起读（切断 `head_oh_q → commit → head_d → SRAM` 路径），新增 1-bit `head_inst_valid_q`（队头保持未退/未冲刷 1 拍后置 1），当 `w_uop[0].illegal_inst && !head_inst_valid_q` 时暂停 `single_commit` 一拍待 SRAM 读出就绪（不门控中断提交，模型 `Rob.cpp` 同步）；② `rob_core` 3 级 `pf_load`/`pf_store` `trap_val` 锦标赛树压缩为仅比较 12-bit `{v, off, src}`，胜出通道再驱动单级 8:1 `ttg_onehot_mux` 选出 64-bit `val` 与 8-bit `idx`（0 周期变化）。
 
