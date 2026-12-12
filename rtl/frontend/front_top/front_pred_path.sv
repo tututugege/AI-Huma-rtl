@@ -2,9 +2,10 @@
 `default_nettype none
 
 module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
-  import bpu_types_pkg::FTB_BLK_ID_W; (
-  input  logic                clk,
-  input  logic                rst_n,
+  import bpu_types_pkg::FTB_BLK_ID_W; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // control (front_ctrl)
   input  logic                global_refetch,
   input  logic [XLEN_BITS-1:0] refetch_address,
@@ -92,7 +93,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   assign fdip_s2_clear = fdip_s2_clear_q;
 
   bpu u_bpu (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .refetch                    (global_refetch),
     .refetch_address,
     .refetch_pd,

@@ -4,9 +4,11 @@
 //   - T0 -> T1 training register in u_brq + uFTB FastFill + MORSL prev_base sec_tag; external port unchanged
 `default_nettype none
 
-module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
+module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic                    clk,
   input  logic                    rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic                    refetch,
   input  logic [XLEN_BITS-1:0]    refetch_address,
   input  logic                    refetch_pd,
@@ -110,7 +112,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   ttg_sram_1rw #(
     .DEPTH(FTB_RF_REC_N), .WIDTH(RF_BITS), .MASK_W(1), .TAG("BPU_RF_REC")
   ) u_rf_rec (
-    .clk, .rst_n(rst_n),
+    .clk, .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
     .en   (next_rf_valid || d_valid),
     .we   (d_valid && !next_rf_valid),
     .addr (next_rf_valid ? next_rf_blk[FTB_RF_REC_W-1:0] : blk_seq_q[FTB_RF_REC_W-1:0]),
@@ -165,7 +167,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   };
 
   bpu_ftb_brq u_brq (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .rec_wr_en(d_valid), .rec_wr_addr(blk_seq_q[FTB_REC_W-1:0]), .rec_wr_data,
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
@@ -214,7 +216,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign ff_en        = d_valid && s2_ftb_hit && !r1_q.g.hit && fin.taken;
 
   bpu_ftb_arrays u_arrays (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_bank_req, .ah_rd_ex_ix, .ah_rd_itt_ix,
     .ftb0_hit, .ftb0_ent, .ah_sram_raw, .ah_use_alt,
     .s0_ftb_read(ftb1_spec_read), .s1_valid(r0_q.valid), .s1_base(r0_q.base),

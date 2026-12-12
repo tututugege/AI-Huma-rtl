@@ -1,9 +1,11 @@
 // Ref: front-end/BPU/BPU_pipe.h  FTB_BRQ (16-entry BRQ + single-bank u_rec + T0->T1 training register)
 `default_nettype none
 
-module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
-  input  logic                    clk,
-  input  logic                    rst_n,
+module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // S2 ftb_rec single write port
   input  logic                    rec_wr_en,
   input  logic [FTB_REC_W-1:0]    rec_wr_addr,
@@ -50,8 +52,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [FTB_VA_BITS-1:0]  target;
   } brq_ent_t;
 
-  brq_ent_t         brq_q [FTB_BRQ_N];
-  brq_ent_t         brq_d [FTB_BRQ_N];
+  brq_ent_t [FTB_BRQ_N-1:0] brq_q;
+  brq_ent_t [FTB_BRQ_N-1:0] brq_d;
   logic [PTR_W-1:0] head_q, head_d;
   logic [CNT_W-1:0] cnt_q, cnt_d;
 
@@ -103,7 +105,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       .MASK_W     (1),
       .TAG        ("BPU_FTB_REC")
     ) u_rec_bk (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (bk_en),
       .we   (bk_we),
       .addr (bk_addr),
@@ -168,34 +170,76 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign upd_br           = train_t1_br_q;
   assign upd_pc           = sv39_unpack(train_t1_pc_q);
 
-  // ---- 8-lane enqueue (after pop frees 1 slot) ----
-  logic [PTR_W-1:0] wr_idx;
-  logic [CNT_W-1:0] cur_cnt;
-  brq_ent_t         enq_e;
+  // ---- Parallel prefix-sum 8-lane enqueue + parallel slot write (after pop frees 1 slot) ----
+  localparam int ENQ_STAGES = (NCOMMIT > 1) ? $clog2(NCOMMIT) : 0;
+  localparam int BRQ_ENT_W  = $bits(brq_ent_t);
 
-  always_comb begin
-    for (int k = 0; k < FTB_BRQ_N; k++) brq_d[k] = brq_q[k];
-    head_d  = head_q + PTR_W'(do_pop);
-    cur_cnt = cnt_q - CNT_W'(do_pop);
-    wr_idx  = '0;
-    enq_e   = '0;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      if (upd_valid[i] && (br_type[i] != BR_NONCTL) && (cur_cnt < CNT_W'(FTB_BRQ_N))) begin
-        wr_idx           = head_d + PTR_W'(cur_cnt);
-        enq_e.blk_id     = blk_id[i];
-        enq_e.pc         = sv39_pack(base_pc[i]);
-        enq_e.is_rvc     = upd_is_rvc[i];
-        enq_e.br_type    = br_type[i];
-        enq_e.actual_dir = actual_dir[i];
-        enq_e.pred_dir   = pred_dir[i];
-        enq_e.alt_pred   = alt_pred[i];
-        enq_e.pcpn       = pcpn[i];
-        enq_e.target     = sv39_pack(target[i]);
-        brq_d[wr_idx]    = enq_e;
-        cur_cnt          = cur_cnt + CNT_W'(1);
+  logic [CNT_W-1:0]     enq_pre [(ENQ_STAGES + 1) * NCOMMIT];
+  logic [CNT_W-1:0]     enq_pfx [NCOMMIT];
+  logic [CNT_W-1:0]     tot_enq, base_cnt, free_cnt;
+  logic [PTR_W-1:0]     base_tail;
+  logic [PTR_W-1:0]     enq_idx [NCOMMIT];
+  logic [NCOMMIT-1:0]   enq_accept;
+  logic [BRQ_ENT_W-1:0] enq_bits [NCOMMIT];
+  logic [FTB_BRQ_N-1:0] slot_we;
+
+  for (genvar i = 0; i < NCOMMIT; i++) begin : g_enq_init
+    assign enq_pre[i] = CNT_W'(enq_req[i]);
+  end
+
+  for (genvar s = 0; s < ENQ_STAGES; s++) begin : g_enq_stage
+    localparam int HALF = 1 << s;
+    for (genvar i = 0; i < NCOMMIT; i++) begin : g_enq_elem
+      if ((i & HALF) != 0) begin : g_enq_add
+        localparam int LEFT_IDX = (i & ~(HALF - 1)) - 1;
+        assign enq_pre[(s + 1) * NCOMMIT + i] = enq_pre[s * NCOMMIT + LEFT_IDX] + enq_pre[s * NCOMMIT + i];
+      end else begin : g_enq_pass
+        assign enq_pre[(s + 1) * NCOMMIT + i] = enq_pre[s * NCOMMIT + i];
       end
     end
-    cnt_d = cur_cnt;
+  end
+
+  always_comb begin
+    enq_pfx[0] = '0;
+    for (int i = 1; i < NCOMMIT; i++) enq_pfx[i] = enq_pre[ENQ_STAGES * NCOMMIT + i - 1];
+    tot_enq   = enq_pre[ENQ_STAGES * NCOMMIT + NCOMMIT - 1];
+    head_d    = head_q + PTR_W'(do_pop);
+    base_cnt  = cnt_q - CNT_W'(do_pop);
+    base_tail = head_d + PTR_W'(base_cnt);
+    free_cnt  = CNT_W'(FTB_BRQ_N) - base_cnt;
+    for (int i = 0; i < NCOMMIT; i++) begin
+      brq_ent_t e;
+      enq_accept[i] = enq_req[i] && (enq_pfx[i] < free_cnt);
+      enq_idx[i]    = base_tail + PTR_W'(enq_pfx[i]);
+      e = '{
+        blk_id:     blk_id[i],
+        pc:         sv39_pack(base_pc[i]),
+        is_rvc:     upd_is_rvc[i],
+        br_type:    br_type[i],
+        actual_dir: actual_dir[i],
+        pred_dir:   pred_dir[i],
+        alt_pred:   alt_pred[i],
+        pcpn:       pcpn[i],
+        target:     sv39_pack(target[i])
+      };
+      enq_bits[i] = BRQ_ENT_W'(e);
+    end
+    cnt_d = (tot_enq >= free_cnt) ? CNT_W'(FTB_BRQ_N) : (base_cnt + tot_enq);
+  end
+
+  for (genvar k = 0; k < FTB_BRQ_N; k++) begin : g_brq_slot
+    logic [NCOMMIT-1:0]   lane_oh;
+    logic [BRQ_ENT_W-1:0] slot_mux_bits;
+    for (genvar i = 0; i < NCOMMIT; i++) begin : g_lane
+      assign lane_oh[i] = enq_accept[i] && (enq_idx[i] == PTR_W'(k));
+    end
+    assign slot_we[k] = |lane_oh;
+    ttg_onehot_mux #(.N(NCOMMIT), .W(BRQ_ENT_W)) u_slot_mux (
+      .sel (lane_oh),
+      .data(enq_bits),
+      .out (slot_mux_bits)
+    );
+    assign brq_d[k] = brq_ent_t'(slot_mux_bits);
   end
 
   always_ff @(posedge clk) begin
@@ -207,14 +251,12 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       train_t1_v_q  <= 1'b0;
       train_t1_br_q <= '0;
       train_t1_pc_q <= '0;
-      for (int k = 0; k < FTB_BRQ_N; k++) brq_q[k] <= '0;
     end else begin
       head_q       <= head_d;
       cnt_q        <= cnt_d;
       head_rd_v_q  <= head_rd_v_d;
       head_rd_bk_q <= head_rd_bk_d;
       train_t1_v_q <= t1_v_d;
-      for (int k = 0; k < FTB_BRQ_N; k++) brq_q[k] <= brq_d[k];
       if (do_pop) begin
         train_t1_br_q <= t1_br_d;
         train_t1_pc_q <= q_head.pc;
@@ -222,6 +264,15 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     end
     if (!rst_n)      train_t1_rc_q <= '0;
     else if (do_pop) train_t1_rc_q <= rc;
+  end
+
+  // Payload brq_q is guarded by cnt_q/head_q: no reset needed (4-state safe)
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int k = 0; k < FTB_BRQ_N; k++) begin
+        if (slot_we[k]) brq_q[k] <= brq_d[k];
+      end
+    end
   end
 
 `ifndef SYNTHESIS

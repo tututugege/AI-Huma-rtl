@@ -80,7 +80,7 @@ module eq_top #(
   logic [FTQ_OFFSET_WIDTH-1:0] r_ftq_req_off [1];
 
   rob u_dut (
-    .clk(clk), .rst_n(rst_n),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr('0),
     .dec_bcast_mispred(dec_bcast_mispred), .ren2rob_walking(ren2rob_walking), .flush_pend(flush_pend),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx), .csr2rob_interrupt_req(csr2rob_interrupt_req),
     .lsu2rob_committed_store_pending(lsu2rob_committed_store_pending),

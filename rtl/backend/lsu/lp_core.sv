@@ -373,19 +373,34 @@ module lp_core
     .rawq_o(rawq_q), .rawq_v_o(rawq_v_q), .vio_new(vio_new), .vio_req(o_vio_req)
   );
   // 256-bit registered STQ word-address bloom filter (vaddr[10:3]) for L1 speculative DCache launch gating
-  // Explicit bit-parallel OR-reduction (eliminates 64-step serial mux chain in Yosys, 0-cycle change).
-  logic [255:0] stq_bloom_q, stq_bloom_d;
+  // 2x(4->16) factored pre-decode + parallel OR-reduction (eliminates 256x67 8-bit comparator grid, 0-cycle change).
+  localparam int BLOOM_N = SQ + NST;
+  logic [255:0]             stq_bloom_q, stq_bloom_d;
+  logic [BLOOM_N-1:0][15:0] bloom_lo, bloom_hi;
   always_comb begin
-    logic [SQ-1:0] sq_en;
-    logic [7:0]    sq_idx [SQ];
     for (int j = 0; j < SQ; j++) begin
-      sq_en[j]  = alive_w[j] && sq[j].va_v && !sq[j].suppress;
-      sq_idx[j] = sq[j].vaddr[10:3];
+      logic       en_j;
+      logic [7:0] idx_j;
+      en_j  = alive_w[j] && sq[j].va_v && !sq[j].suppress;
+      idx_j = sq[j].vaddr[10:3];
+      for (int d = 0; d < 16; d++) begin
+        bloom_lo[j][d] = en_j && (idx_j[3:0] == 4'(d));
+        bloom_hi[j][d] = (idx_j[7:4] == 4'(d));
+      end
+    end
+    for (int k = 0; k < NST; k++) begin
+      logic [7:0] idx_k;
+      idx_k = ags[k].vaddr[10:3];
+      for (int d = 0; d < 16; d++) begin
+        bloom_lo[SQ + k][d] = sa_acc[k] && (idx_k[3:0] == 4'(d));
+        bloom_hi[SQ + k][d] = (idx_k[7:4] == 4'(d));
+      end
     end
     for (int b = 0; b < 256; b++) begin
-      logic [SQ+NST-1:0] hit_b;
-      for (int j = 0; j < SQ; j++)  hit_b[j]      = sq_en[j]  && (sq_idx[j] == 8'(b));
-      for (int k = 0; k < NST; k++) hit_b[SQ + k] = sa_acc[k] && (ags[k].vaddr[10:3] == 8'(b));
+      logic [BLOOM_N-1:0] hit_b;
+      for (int s = 0; s < BLOOM_N; s++) begin
+        hit_b[s] = bloom_lo[s][b & 15] & bloom_hi[s][b >> 4];
+      end
       stq_bloom_d[b] = |hit_b;
     end
   end

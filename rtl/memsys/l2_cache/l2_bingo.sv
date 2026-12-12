@@ -3,9 +3,11 @@
 // Hardware-faithful Private L2 Bingo 4KB Spatial Prefetcher top.
 module l2_bingo
   import l2_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
 (
-  input  logic        clk,
-  input  logic        rst_n,
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic        pop_head,
   input  logic        pf_sent,
   input  logic        trig_v,
@@ -39,7 +41,7 @@ module l2_bingo
   );
 
   l2_bingo_pht u_pht (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .pred_pend_v, .pred_pend_reg, .pred_pend_key, .pred_pend_pch, .pred_pend_off,
     .cmt_empty, .cmt_head_key, .cmt_head_off, .cmt_head_mask,
     .pred_consume, .cmt_pop,
@@ -123,7 +125,7 @@ module l2_bingo
 
   logic [25:0] cand_lines [1];
   assign cand_lines[0] = cand_line;
-  l2_pfq #(.N(BQ_N), .NCAND(1), .W(26), .RST_LINES(1'b0)) u_q (
+  l2_pfq #(.N(BQ_N), .NCAND(1), .W(26)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(push_cand), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );

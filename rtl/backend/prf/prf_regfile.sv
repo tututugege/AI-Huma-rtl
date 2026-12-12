@@ -3,8 +3,10 @@
 
 // Physical register storage: NREG x XLEN_BITS partitioned into NBANK independent banks of NREG/NBANK entries,
 // each with BANK_NRD asynchronous 2-stage one-hot read ports (8:1 -> 8:1 driven by pre-decoded bank_rd_lo/hi).
-// Keeps flat reg_file_q[NREG] name for core_public.vlt / core_tb architectural observation.
+// Accepts narrow LANES write-back ports directly (eliminating 256 x 64b inter-module bus) with 2x(4->16)
+// factored write-address pre-decode. Keeps flat reg_file_q[NREG] name for core_public.vlt / core_tb observation.
 module prf_regfile import ttg_cfg_pkg::*; #(
+  parameter int LANES    = WB_LANES,
   parameter int NREG     = PRF_NUM,
   parameter int NBANK    = PRF_BANK_NUM,
   parameter int BANK_NRD = PRF_BANK_RD_PORTS,
@@ -14,16 +16,37 @@ module prf_regfile import ttg_cfg_pkg::*; #(
   parameter int ROW_LO_N = 1 << ROW_LO_W,
   parameter int ROW_HI_N = 1 << ROW_HI_W
 ) (
-  input  logic                 clk,
-  input  logic                 rst_n,
-  input  logic [NREG-1:0]                     reg_wr_en,
-  input  logic [XLEN_BITS-1:0]                reg_wr_data  [NREG],
+  input  logic                                clk,
+  input  logic                                rst_n,
+  input  logic [LANES-1:0]                    wb_wen,
+  input  logic [PRF_IDX_WIDTH-1:0]            wb_dest_preg [LANES],
+  input  logic [XLEN_BITS-1:0]                wb_result    [LANES],
   input  logic [NBANK*BANK_NRD*ROW_LO_N-1:0]  bank_rd_lo,
   input  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi,
   output logic [NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data
 );
 
+  localparam int INT_W   = $clog2(NREG);
+  localparam int WR_LO_W = INT_W / 2;
+  localparam int WR_HI_W = INT_W - WR_LO_W;
+  localparam int WR_LO_N = 1 << WR_LO_W;
+  localparam int WR_HI_N = (NREG + WR_LO_N - 1) / WR_LO_N;
+
   logic [XLEN_BITS-1:0] reg_file_q [NREG];
+
+  // Factored 2x(4->16) write-address pre-decode per lane (eliminates NREG x LANES 9-bit comparator grid)
+  logic [LANES-1:0][WR_LO_N-1:0] wb_dec_lo;
+  logic [LANES-1:0][WR_HI_N-1:0] wb_dec_hi;
+  for (genvar l = 0; l < LANES; l++) begin : g_wdec
+    logic wb_in_range;
+    assign wb_in_range = wb_wen[l] && (wb_dest_preg[l] < PRF_IDX_WIDTH'(NREG));
+    for (genvar d = 0; d < WR_LO_N; d++) begin : g_lo
+      assign wb_dec_lo[l][d] = wb_in_range && (wb_dest_preg[l][WR_LO_W-1:0] == WR_LO_W'(d));
+    end
+    for (genvar d = 0; d < WR_HI_N; d++) begin : g_hi
+      assign wb_dec_hi[l][d] = (wb_dest_preg[l][WR_LO_W +: WR_HI_W] == WR_HI_W'(d));
+    end
+  end
 
   for (genvar b = 0; b < NBANK; b++) begin : g_bank
     for (genvar k = 0; k < BANK_NRD; k++) begin : g_rd
@@ -48,11 +71,21 @@ module prf_regfile import ttg_cfg_pkg::*; #(
     end
   end
 
-  // Each register has its own write enable; reset value 0 kept (x0 and never-written registers read 0)
+  // Each register has its own write enable; at most one lane targets a physical register per cycle.
+  // Writes to p0 are harmless because every read of p0 returns 0; reset value 0 kept.
   for (genvar p = 0; p < NREG; p++) begin : g_reg
+    localparam logic [INT_W-1:0] P_IDX = INT_W'(p);
+    localparam int P_LO = int'(P_IDX[WR_LO_W-1:0]);
+    localparam int P_HI = int'(P_IDX[WR_LO_W +: WR_HI_W]);
+    logic [LANES-1:0]     lane_hits;
+    logic [XLEN_BITS-1:0] wdata;
+    for (genvar l = 0; l < LANES; l++) begin : g_hit
+      assign lane_hits[l] = wb_dec_lo[l][P_LO] & wb_dec_hi[l][P_HI];
+    end
+    ttg_onehot_mux #(.N(LANES), .W(XLEN_BITS)) u_wdata (.sel(lane_hits), .data(wb_result), .out(wdata));
     always_ff @(posedge clk) begin
-      if (!rst_n)            reg_file_q[p] <= '0;
-      else if (reg_wr_en[p]) reg_file_q[p] <= reg_wr_data[p];
+      if (!rst_n)          reg_file_q[p] <= '0;
+      else if (|lane_hits) reg_file_q[p] <= wdata;
     end
   end
 

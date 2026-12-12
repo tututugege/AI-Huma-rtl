@@ -4,9 +4,11 @@
 // 32-entry PLRU bidirectional Stream Prefetcher, and 256-bit AXI4 Slave / Master ports.
 module l3_cache
   import l3_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
 (
-  input  logic         clk,
-  input  logic         rst_n,
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // Upstream 256-bit AXI4 Slave port (facing l2_cache)
   input  logic         up_arvalid,
   input  logic [5:0]   up_arid,
@@ -105,15 +107,23 @@ module l3_cache
     logic                  is_bypass;
   } dn_wr_t;
 
+  // Zero-shift ring buffers (WR_PORTS=1 for AR, AW, W, R; 2-push for B)
   up_ar_t   up_ar_q [L3_UP_ARQ_N];
+  logic [2:0] up_ar_head_q, up_ar_tail_q;
   logic [3:0] up_ar_cnt_q;
   up_aw_t   up_aw_q [L3_UP_AWQ_N];
+  logic [L3_UP_AWQ_N-1:0] up_aw_v_q;
+  logic [2:0] up_aw_head_q, up_aw_tail_q;
   logic [3:0] up_aw_cnt_q;
   up_w_t    up_w_q  [L3_UP_WQ_N];
+  logic [3:0] up_w_head_q, up_w_tail_q;
   logic [4:0] up_w_cnt_q;
   l3_up_r_t up_r_q  [L3_UP_RQ_N];
+  logic [3:0] up_r_head_q, up_r_tail_q;
+  logic       up_r_beat_q;
   logic [4:0] up_r_cnt_q;
   up_b_t    up_b_q  [L3_UP_BQ_N];
+  logic [3:0] up_b_head_q, up_b_tail_q;
   logic [4:0] up_b_cnt_q;
 
   dn_ar_t                dn_ar_q;
@@ -164,14 +174,16 @@ module l3_cache
   assign up_awready = (up_aw_cnt_q < 4'(L3_UP_AWQ_N));
   assign up_wready  = (up_w_cnt_q  < 5'(L3_UP_WQ_N));
 
+  l3_up_r_t up_r_head;
+  assign up_r_head  = up_r_q[up_r_head_q];
   assign up_rvalid  = (up_r_cnt_q != 5'd0);
-  assign up_rid     = up_rvalid ? up_r_q[0].id : 6'd0;
-  assign up_rlast   = up_rvalid && (up_r_q[0].beat == up_r_q[0].len);
-  assign up_rdata   = up_rvalid ? (up_r_q[0].beat ? up_r_q[0].data[511:256] : up_r_q[0].data[255:0]) : 256'd0;
+  assign up_rid     = up_rvalid ? up_r_head.id : 6'd0;
+  assign up_rlast   = up_rvalid && (up_r_beat_q == up_r_head.len);
+  assign up_rdata   = up_rvalid ? (up_r_beat_q ? up_r_head.data[511:256] : up_r_head.data[255:0]) : 256'd0;
 
   assign up_bvalid  = (up_b_cnt_q != 5'd0);
-  assign up_bid     = up_bvalid ? up_b_q[0].id   : 6'd0;
-  assign up_bresp   = up_bvalid ? up_b_q[0].resp : 2'd0;
+  assign up_bid     = up_bvalid ? up_b_q[up_b_head_q].id   : 6'd0;
+  assign up_bresp   = up_bvalid ? up_b_q[up_b_head_q].resp : 2'd0;
 
   assign d_arvalid  = dn_ar_q.v;
   assign d_arid     = dn_ar_q.v ? {dn_ar_q.slice, 1'b0, dn_ar_q.slot} : 6'd0;
@@ -207,46 +219,47 @@ module l3_cache
   // =========================================================================
   // Step 1: Upstream Egress (pop R/B + RR drain 1 slice r_out_q -> up_r_q)
   // =========================================================================
-  l3_up_r_t              up_r_d       [L3_UP_RQ_N];
+  logic [3:0]            up_r_head_d, up_r_tail_d;
+  logic                  up_r_beat_d, up_r_push_v;
+  l3_up_r_t              up_r_push_ent;
   logic [4:0]            up_r_cnt_d;
-  up_b_t                 up_b_s1      [L3_UP_BQ_N];
+  logic [3:0]            up_b_head_d;
   logic [4:0]            up_b_cnt_s1;
   logic [L3_SLICE_W-1:0] up_r_rr_d;
 
   always_comb begin
-    logic                  pop_r, inc_r, pop_b, drained;
+    logic                  pop_r, inc_r, pop_b;
+    logic [4:0]            up_r_cnt_p;
     logic [L3_SLICE_W-1:0] s;
 
-    pop_r   = (up_r_cnt_q != 5'd0) && up_rready && (up_r_q[0].beat == up_r_q[0].len);
-    inc_r   = (up_r_cnt_q != 5'd0) && up_rready && (up_r_q[0].beat != up_r_q[0].len);
-    for (int i = 0; i < L3_UP_RQ_N; i++) begin
-      up_r_d[i] = (pop_r && (i + 1 < L3_UP_RQ_N)) ? up_r_q[i + 1] : up_r_q[i];
-    end
-    if (inc_r) up_r_d[0].beat = 1'b1;
-    up_r_cnt_d = pop_r ? (up_r_cnt_q - 5'd1) : up_r_cnt_q;
+    pop_r       = (up_r_cnt_q != 5'd0) && up_rready && (up_r_beat_q == up_r_head.len);
+    inc_r       = (up_r_cnt_q != 5'd0) && up_rready && (up_r_beat_q != up_r_head.len);
+    up_r_head_d = pop_r ? (up_r_head_q + 4'd1) : up_r_head_q;
+    up_r_beat_d = pop_r ? 1'b0 : (inc_r ? 1'b1 : up_r_beat_q);
+    up_r_cnt_p  = pop_r ? (up_r_cnt_q - 5'd1) : up_r_cnt_q;
 
-    pop_b = (up_b_cnt_q != 5'd0) && up_bready;
-    for (int i = 0; i < L3_UP_BQ_N; i++) begin
-      up_b_s1[i] = (pop_b && (i + 1 < L3_UP_BQ_N)) ? up_b_q[i + 1] : up_b_q[i];
-    end
+    pop_b       = (up_b_cnt_q != 5'd0) && up_bready;
+    up_b_head_d = pop_b ? (up_b_head_q + 4'd1) : up_b_head_q;
     up_b_cnt_s1 = pop_b ? (up_b_cnt_q - 5'd1) : up_b_cnt_q;
 
     for (int si = 0; si < L3_SLICES; si++) sl_egress_pop[si] = 1'b0;
-    up_r_rr_d = up_r_rr_q;
-    drained   = 1'b0;
-    s         = '0;
-    if (up_r_cnt_d < 5'(L3_UP_RQ_N)) begin
+    up_r_rr_d     = up_r_rr_q;
+    up_r_push_v   = 1'b0;
+    up_r_push_ent = '0;
+    s             = '0;
+    if (up_r_cnt_p < 5'(L3_UP_RQ_N)) begin
       for (int k = 0; k < L3_SLICES; k++) begin
         s = up_r_rr_q + L3_SLICE_W'(k);
-        if (!drained && sl_rout_v[s]) begin
-          up_r_d[up_r_cnt_d[3:0]] = sl_rout_head[s];
-          up_r_cnt_d              = up_r_cnt_d + 5'd1;
-          sl_egress_pop[s]        = 1'b1;
-          up_r_rr_d               = s + L3_SLICE_W'(1);
-          drained                 = 1'b1;
+        if (!up_r_push_v && sl_rout_v[s]) begin
+          up_r_push_v      = 1'b1;
+          up_r_push_ent    = sl_rout_head[s];
+          sl_egress_pop[s] = 1'b1;
+          up_r_rr_d        = s + L3_SLICE_W'(1);
         end
       end
     end
+    up_r_cnt_d  = up_r_cnt_p + {4'd0, up_r_push_v};
+    up_r_tail_d = up_r_tail_q + {3'd0, up_r_push_v};
   end
 
   // =========================================================================
@@ -269,7 +282,9 @@ module l3_cache
   dn_ar_t                dn_ar_d;
   dn_wr_t                dn_wr_d;
   logic [L3_SLICE_W-1:0] dn_ar_rr_d, dn_aw_rr_d;
-  up_b_t                 up_b_s2     [L3_UP_BQ_N];
+  logic                  b_push1_v;
+  up_b_t                 b_push1_ent;
+  logic [3:0]            up_b_tail_s2;
   logic [4:0]            up_b_cnt_s2;
 
   always_comb begin
@@ -283,12 +298,16 @@ module l3_cache
     aw_flat = '0;
     b_flat  = {b_slice_g, b_slot_g};
 
-    for (int i = 0; i < L3_UP_BQ_N; i++) up_b_s2[i] = up_b_s1[i];
-    up_b_cnt_s2 = up_b_cnt_s1;
+    b_push1_v    = 1'b0;
+    b_push1_ent  = '0;
+    up_b_tail_s2 = up_b_tail_q;
+    up_b_cnt_s2  = up_b_cnt_s1;
     if (b_hs_g && sl_vqd_q_byp[b_flat]) begin
-      if (up_b_cnt_s2 < 5'(L3_UP_BQ_N)) begin
-        up_b_s2[up_b_cnt_s2[3:0]] = '{id: sl_vqd_byp_id[b_flat], resp: d_bresp};
-        up_b_cnt_s2               = up_b_cnt_s2 + 5'd1;
+      if (up_b_cnt_s1 < 5'(L3_UP_BQ_N)) begin
+        b_push1_v    = 1'b1;
+        b_push1_ent  = '{id: sl_vqd_byp_id[b_flat], resp: d_bresp};
+        up_b_tail_s2 = up_b_tail_q + 4'd1;
+        up_b_cnt_s2  = up_b_cnt_s1 + 5'd1;
       end
     end
 
@@ -376,6 +395,7 @@ module l3_cache
     l3_slice #(.SLICE_ID(L3_SLICE_W'(s))) u_slice (
       .clk             (clk),
       .rst_n           (rst_n),
+      .rst_sw_addr     (rst_sw_addr),
       .egress_pop      (sl_egress_pop[s]),
       .rout_valid      (sl_rout_v[s]),
       .rout_head       (sl_rout_head[s]),
@@ -461,29 +481,38 @@ module l3_cache
   // =========================================================================
   // Step 5: Upstream Ingress (Capture AR/AW/W -> Dispatch AW+W & AR -> PF Push)
   // =========================================================================
-  up_ar_t     up_ar_d    [L3_UP_ARQ_N];
-  logic [3:0] up_ar_cnt_d;
-  up_aw_t     up_aw_d    [L3_UP_AWQ_N];
-  logic [3:0] up_aw_cnt_d;
-  up_w_t      up_w_d     [L3_UP_WQ_N];
-  logic [4:0] up_w_cnt_d;
-  up_b_t      up_b_d     [L3_UP_BQ_N];
-  logic [4:0] up_b_cnt_d;
+  logic                   ar_push_v, aw_push_v, w_push_v, b_push2_v;
+  up_ar_t                 ar_push_ent;
+  up_aw_t                 aw_push_ent;
+  up_w_t                  w_push_ent;
+  up_b_t                  b_push2_ent;
+  logic [2:0]             up_ar_head_d, up_ar_tail_d;
+  logic [3:0]             up_ar_cnt_d;
+  logic [L3_UP_AWQ_N-1:0] up_aw_v_d;
+  logic [2:0]             up_aw_head_d, up_aw_tail_d;
+  logic [3:0]             up_aw_cnt_d;
+  logic [3:0]             up_w_head_d, up_w_tail_d;
+  logic [4:0]             up_w_cnt_d;
+  logic [3:0]             up_b_tail_d;
+  logic [4:0]             up_b_cnt_d;
 
   always_comb begin
-    up_ar_t                ar_m [L3_UP_ARQ_N];
-    logic [3:0]            ar_cnt_m;
-    up_aw_t                aw_m [L3_UP_AWQ_N];
-    logic [3:0]            aw_cnt_m;
-    up_w_t                 w_m  [L3_UP_WQ_N];
-    logic [4:0]            w_cnt_m;
-    logic                  ar_cacheable, full_cacheable, can_push_wr, can_post_b, aw_haz;
-    logic [1:0]            need_beats;
-    logic [63:0]           strb64;
-    logic [511:0]          wline;
-    logic [L3_SLICE_W-1:0] ws, rs, ps;
+    up_ar_t                 ar_head;
+    logic [3:0]             ar_cnt_m;
+    up_aw_t                 aw_head;
+    logic [3:0]             aw_cnt_m;
+    up_w_t                  w_head0, w_head1;
+    logic [4:0]             w_cnt_m;
+    logic                   ar_cacheable, full_cacheable, can_push_wr, can_post_b, aw_haz;
+    logic                   aw_pop_v, aw_new_rem;
+    logic [L3_UP_AWQ_N-1:0] aw_v_rem;
+    logic [1:0]             need_beats;
+    logic [63:0]            strb64;
+    logic [511:0]           wline;
+    logic [L3_SLICE_W-1:0]  ws, rs, ps;
 
     ar_cacheable = 1'b0; full_cacheable = 1'b0; can_push_wr = 1'b0; can_post_b = 1'b0; aw_haz = 1'b0;
+    aw_pop_v = 1'b0;
     need_beats = 2'd0; strb64 = '0; wline = '0;
     ws = '0; rs = '0; ps = '0;
 
@@ -495,84 +524,87 @@ module l3_cache
       sl_pf_push_v[s]    = 1'b0;
       sl_pf_push_line[s] = '0;
     end
-    for (int i = 0; i < L3_UP_BQ_N; i++) up_b_d[i] = up_b_s2[i];
-    up_b_cnt_d = up_b_cnt_s2;
+    b_push2_v   = 1'b0;
+    b_push2_ent = '0;
+    up_b_tail_d = up_b_tail_s2;
+    up_b_cnt_d  = up_b_cnt_s2;
 
     // 5.1 Accept incoming AR / AW / W beats first (matching AXI_L3::step_upstream_ingress)
-    for (int i = 0; i < L3_UP_ARQ_N; i++) ar_m[i] = up_ar_q[i];
-    ar_cnt_m = up_ar_cnt_q;
-    if (up_arvalid && up_arready) begin
-      ar_cacheable = (up_arlen == 8'd1) && (up_araddr[5:0] == 6'd0) && l3_ram_line_ok(up_araddr[31:6]);
-      ar_m[up_ar_cnt_q[2:0]] = '{id: up_arid, addr: up_araddr, len: up_arlen[0], is_bypass: !ar_cacheable};
-      ar_cnt_m               = up_ar_cnt_q + 4'd1;
-    end
+    ar_push_v    = up_arvalid && up_arready;
+    ar_cacheable = (up_arlen == 8'd1) && (up_araddr[5:0] == 6'd0) && l3_ram_line_ok(up_araddr[31:6]);
+    ar_push_ent  = '{id: up_arid, addr: up_araddr, len: up_arlen[0], is_bypass: !ar_cacheable};
+    ar_head      = (up_ar_cnt_q == 4'd0) ? ar_push_ent : up_ar_q[up_ar_head_q];
+    ar_cnt_m     = ar_push_v ? (up_ar_cnt_q + 4'd1) : up_ar_cnt_q;
+    up_ar_tail_d = ar_push_v ? (up_ar_tail_q + 3'd1) : up_ar_tail_q;
 
-    for (int i = 0; i < L3_UP_AWQ_N; i++) aw_m[i] = up_aw_q[i];
-    aw_cnt_m = up_aw_cnt_q;
-    if (up_awvalid && up_awready) begin
-      aw_m[up_aw_cnt_q[2:0]] = '{id: up_awid, addr: up_awaddr, len: up_awlen[0]};
-      aw_cnt_m               = up_aw_cnt_q + 4'd1;
-    end
+    aw_push_v    = up_awvalid && up_awready;
+    aw_push_ent  = '{id: up_awid, addr: up_awaddr, len: up_awlen[0]};
+    aw_head      = (up_aw_cnt_q == 4'd0) ? aw_push_ent : up_aw_q[up_aw_head_q];
+    aw_cnt_m     = aw_push_v ? (up_aw_cnt_q + 4'd1) : up_aw_cnt_q;
+    up_aw_tail_d = aw_push_v ? (up_aw_tail_q + 3'd1) : up_aw_tail_q;
 
-    for (int i = 0; i < L3_UP_WQ_N; i++) w_m[i] = up_w_q[i];
-    w_cnt_m = up_w_cnt_q;
-    if (up_wvalid && up_wready) begin
-      w_m[up_w_cnt_q[3:0]] = '{data: up_wdata, strb: up_wstrb};
-      w_cnt_m              = up_w_cnt_q + 5'd1;
-    end
+    w_push_v     = up_wvalid && up_wready;
+    w_push_ent   = '{data: up_wdata, strb: up_wstrb};
+    w_head0      = (up_w_cnt_q == 5'd0) ? w_push_ent : up_w_q[up_w_head_q];
+    w_head1      = (up_w_cnt_q == 5'd1) ? w_push_ent : up_w_q[up_w_head_q + 4'd1];
+    w_cnt_m      = w_push_v ? (up_w_cnt_q + 5'd1) : up_w_cnt_q;
+    up_w_tail_d  = w_push_v ? (up_w_tail_q + 4'd1) : up_w_tail_q;
 
     // 5.2 Dispatch head of up_aw_q + matching W beats -> slice wr_q (+ posted B if full cacheable)
-    for (int i = 0; i < L3_UP_AWQ_N; i++) up_aw_d[i] = aw_m[i];
-    up_aw_cnt_d = aw_cnt_m;
-    for (int i = 0; i < L3_UP_WQ_N; i++) up_w_d[i] = w_m[i];
-    up_w_cnt_d = w_cnt_m;
+    up_aw_head_d = up_aw_head_q;
+    up_aw_cnt_d  = aw_cnt_m;
+    up_w_head_d  = up_w_head_q;
+    up_w_cnt_d   = w_cnt_m;
 
     if (aw_cnt_m != 4'd0) begin
-      need_beats = aw_m[0].len ? 2'd2 : 2'd1;
+      need_beats = aw_head.len ? 2'd2 : 2'd1;
       if (w_cnt_m >= {3'd0, need_beats}) begin
-        ws     = l3_slice_of(aw_m[0].addr);
-        strb64 = aw_m[0].len ? {w_m[1].strb, w_m[0].strb} : {32'd0, w_m[0].strb};
-        wline  = aw_m[0].len ? {w_m[1].data, w_m[0].data} : {256'd0, w_m[0].data};
-        full_cacheable = aw_m[0].len && (aw_m[0].addr[5:0] == 6'd0) && (&strb64) &&
-                         l3_ram_line_ok(aw_m[0].addr[31:6]);
+        ws     = l3_slice_of(aw_head.addr);
+        strb64 = aw_head.len ? {w_head1.strb, w_head0.strb} : {32'd0, w_head0.strb};
+        wline  = aw_head.len ? {w_head1.data, w_head0.data} : {256'd0, w_head0.data};
+        full_cacheable = aw_head.len && (aw_head.addr[5:0] == 6'd0) && (&strb64) &&
+                         l3_ram_line_ok(aw_head.addr[31:6]);
         can_push_wr = (sl_wr_cnt_p[ws] < 4'(L3_WRQ_N));
-        can_post_b  = !full_cacheable || (up_b_cnt_d < 5'(L3_UP_BQ_N));
+        can_post_b  = !full_cacheable || (up_b_cnt_s2 < 5'(L3_UP_BQ_N));
         if (can_push_wr && can_post_b) begin
+          aw_pop_v           = 1'b1;
           sl_wr_push_v[ws]   = 1'b1;
-          sl_wr_push_req[ws] = '{addr: aw_m[0].addr, up_id: aw_m[0].id, len: aw_m[0].len,
+          sl_wr_push_req[ws] = '{addr: aw_head.addr, up_id: aw_head.id, len: aw_head.len,
                                  is_bypass: !full_cacheable, strb: strb64, data: wline};
           if (full_cacheable) begin
-            up_b_d[up_b_cnt_d[3:0]] = '{id: aw_m[0].id, resp: 2'd0};
-            up_b_cnt_d              = up_b_cnt_d + 5'd1;
+            b_push2_v   = 1'b1;
+            b_push2_ent = '{id: aw_head.id, resp: 2'd0};
+            up_b_tail_d = up_b_tail_s2 + 4'd1;
+            up_b_cnt_d  = up_b_cnt_s2 + 5'd1;
           end
-          for (int i = 0; i < L3_UP_AWQ_N - 1; i++) up_aw_d[i] = aw_m[i + 1];
-          up_aw_cnt_d = aw_cnt_m - 4'd1;
-          if (aw_m[0].len) begin
-            for (int i = 0; i < L3_UP_WQ_N - 2; i++) up_w_d[i] = w_m[i + 2];
-            up_w_cnt_d = w_cnt_m - 5'd2;
-          end else begin
-            for (int i = 0; i < L3_UP_WQ_N - 1; i++) up_w_d[i] = w_m[i + 1];
-            up_w_cnt_d = w_cnt_m - 5'd1;
-          end
+          up_aw_head_d = up_aw_head_q + 3'd1;
+          up_aw_cnt_d  = aw_cnt_m - 4'd1;
+          up_w_head_d  = up_w_head_q + {2'd0, need_beats};
+          up_w_cnt_d   = w_cnt_m - {3'd0, need_beats};
         end
       end
     end
 
-    // 5.3 Dispatch head of up_ar_q -> slice rd_q (respect RAW vs remaining up_aw_d)
-    for (int i = 0; i < L3_UP_ARQ_N; i++) up_ar_d[i] = ar_m[i];
-    up_ar_cnt_d = ar_cnt_m;
+    // Remaining valid AW entries after 5.2 (for RAW check in 5.3 & next up_aw_v_q)
+    aw_v_rem   = up_aw_v_q & ~((aw_pop_v && (up_aw_cnt_q != 4'd0)) ? (L3_UP_AWQ_N'(1) << up_aw_head_q) : '0);
+    aw_new_rem = aw_push_v && !(aw_pop_v && (up_aw_cnt_q == 4'd0));
+    up_aw_v_d  = aw_v_rem | (aw_new_rem ? (L3_UP_AWQ_N'(1) << up_aw_tail_q) : '0);
+
+    // 5.3 Dispatch head of up_ar_q -> slice rd_q (respect RAW vs remaining up_aw)
+    up_ar_head_d = up_ar_head_q;
+    up_ar_cnt_d  = ar_cnt_m;
 
     if (ar_cnt_m != 4'd0) begin
-      aw_haz = 1'b0;
+      aw_haz = aw_new_rem && (aw_push_ent.addr[31:6] == ar_head.addr[31:6]);
       for (int i = 0; i < L3_UP_AWQ_N; i++) begin
-        if ((4'(i) < up_aw_cnt_d) && (up_aw_d[i].addr[31:6] == ar_m[0].addr[31:6])) aw_haz = 1'b1;
+        if (aw_v_rem[i] && (up_aw_q[i].addr[31:6] == ar_head.addr[31:6])) aw_haz = 1'b1;
       end
-      rs = l3_slice_of(ar_m[0].addr);
+      rs = l3_slice_of(ar_head.addr);
       if (!aw_haz && (sl_rd_cnt_p[rs] < 4'(L3_RDQ_N))) begin
         sl_rd_push_v[rs]   = 1'b1;
-        sl_rd_push_req[rs] = '{addr: ar_m[0].addr, up_id: ar_m[0].id, len: ar_m[0].len, is_bypass: ar_m[0].is_bypass};
-        for (int i = 0; i < L3_UP_ARQ_N - 1; i++) up_ar_d[i] = ar_m[i + 1];
-        up_ar_cnt_d = ar_cnt_m - 4'd1;
+        sl_rd_push_req[rs] = '{addr: ar_head.addr, up_id: ar_head.id, len: ar_head.len, is_bypass: ar_head.is_bypass};
+        up_ar_head_d       = up_ar_head_q + 3'd1;
+        up_ar_cnt_d        = ar_cnt_m - 4'd1;
       end
     end
 
@@ -591,40 +623,65 @@ module l3_cache
   // =========================================================================
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      up_ar_cnt_q <= 4'd0;
-      up_aw_cnt_q <= 4'd0;
-      up_w_cnt_q  <= 5'd0;
-      up_r_cnt_q  <= 5'd0;
-      up_b_cnt_q  <= 5'd0;
-      dn_ar_q     <= '0;
-      dn_wr_q     <= '0;
-      dn_ar_rr_q  <= '0;
-      dn_aw_rr_q  <= '0;
-      up_r_rr_q   <= '0;
+      up_ar_head_q <= 3'd0;
+      up_ar_tail_q <= 3'd0;
+      up_ar_cnt_q  <= 4'd0;
+      up_aw_v_q    <= '0;
+      up_aw_head_q <= 3'd0;
+      up_aw_tail_q <= 3'd0;
+      up_aw_cnt_q  <= 4'd0;
+      up_w_head_q  <= 4'd0;
+      up_w_tail_q  <= 4'd0;
+      up_w_cnt_q   <= 5'd0;
+      up_r_head_q  <= 4'd0;
+      up_r_tail_q  <= 4'd0;
+      up_r_beat_q  <= 1'b0;
+      up_r_cnt_q   <= 5'd0;
+      up_b_head_q  <= 4'd0;
+      up_b_tail_q  <= 4'd0;
+      up_b_cnt_q   <= 5'd0;
+      dn_ar_q      <= '0;
+      dn_wr_q      <= '0;
+      dn_ar_rr_q   <= '0;
+      dn_aw_rr_q   <= '0;
+      up_r_rr_q    <= '0;
     end else begin
-      up_ar_cnt_q <= up_ar_cnt_d;
-      up_aw_cnt_q <= up_aw_cnt_d;
-      up_w_cnt_q  <= up_w_cnt_d;
-      up_r_cnt_q  <= up_r_cnt_d;
-      up_b_cnt_q  <= up_b_cnt_d;
-      dn_ar_q     <= dn_ar_d;
-      dn_wr_q     <= dn_wr_d;
-      dn_ar_rr_q  <= dn_ar_rr_d;
-      dn_aw_rr_q  <= dn_aw_rr_d;
-      up_r_rr_q   <= up_r_rr_d;
+      up_ar_head_q <= up_ar_head_d;
+      up_ar_tail_q <= up_ar_tail_d;
+      up_ar_cnt_q  <= up_ar_cnt_d;
+      up_aw_v_q    <= up_aw_v_d;
+      up_aw_head_q <= up_aw_head_d;
+      up_aw_tail_q <= up_aw_tail_d;
+      up_aw_cnt_q  <= up_aw_cnt_d;
+      up_w_head_q  <= up_w_head_d;
+      up_w_tail_q  <= up_w_tail_d;
+      up_w_cnt_q   <= up_w_cnt_d;
+      up_r_head_q  <= up_r_head_d;
+      up_r_tail_q  <= up_r_tail_d;
+      up_r_beat_q  <= up_r_beat_d;
+      up_r_cnt_q   <= up_r_cnt_d;
+      up_b_head_q  <= up_b_head_d;
+      up_b_tail_q  <= up_b_tail_d;
+      up_b_cnt_q   <= up_b_cnt_d;
+      dn_ar_q      <= dn_ar_d;
+      dn_wr_q      <= dn_wr_d;
+      dn_ar_rr_q   <= dn_ar_rr_d;
+      dn_aw_rr_q   <= dn_aw_rr_d;
+      up_r_rr_q    <= up_r_rr_d;
     end
   end
 
   always_ff @(posedge clk) begin
-    for (int i = 0; i < L3_UP_ARQ_N; i++) up_ar_q[i] <= up_ar_d[i];
-    for (int i = 0; i < L3_UP_AWQ_N; i++) up_aw_q[i] <= up_aw_d[i];
-    for (int i = 0; i < L3_UP_WQ_N;  i++) up_w_q[i]  <= up_w_d[i];
-    for (int i = 0; i < L3_UP_RQ_N;  i++) up_r_q[i]  <= up_r_d[i];
-    for (int i = 0; i < L3_UP_BQ_N;  i++) up_b_q[i]  <= up_b_d[i];
+    if (ar_push_v)   up_ar_q[up_ar_tail_q] <= ar_push_ent;
+    if (aw_push_v)   up_aw_q[up_aw_tail_q] <= aw_push_ent;
+    if (w_push_v)    up_w_q[up_w_tail_q]   <= w_push_ent;
+    if (up_r_push_v) up_r_q[up_r_tail_q]   <= up_r_push_ent;
+    if (b_push1_v)   up_b_q[up_b_tail_q]   <= b_push1_ent;
+    if (b_push2_v)   up_b_q[up_b_tail_s2]  <= b_push2_ent;
   end
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, up_awlen[7:1], up_wlast, d_rid[3], d_bid[3]};
+  assign unused_ok = &{1'b0, up_awlen[7:1], up_wlast, d_rid[3], d_bid[3], up_r_head.beat};
 
 endmodule
 `default_nettype wire

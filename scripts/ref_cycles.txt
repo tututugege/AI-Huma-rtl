@@ -51,10 +51,11 @@
 # 2026-12-10 regen_refs.sh: trace-model d1657de default; prf-p2a cut IQ_BR 19R + std0 amo excl
 # 2026-12-11 regen_refs.sh: trace-model d1657de default; EXP-092: br-merge + 4B x 3R banked INT PRF
 # 2026-12-11 regen_refs.sh: trace-model d1657de default; EXP-093 audit-fix (1RW BPU + L3 4c + no upd_free + 3A)
+# 2026-12-12 regen_refs.sh: trace-model 71a162d default; rtl-style-norm
 1494 add/add.bin
 1496 add-longlong/add-longlong.bin
 2055 atomic-boundary/atomic-boundary.bin
-246946 big/coremark.bin
+247069 big/coremark.bin
 83025 big/dhrystone.bin
 1744 bit/bit.bin
 2117 bitmanip-boundary/bitmanip-boundary.bin
@@ -93,20 +94,20 @@
 1434 if-else/if-else.bin
 1479 illegal-instruction-trap/illegal-instruction-trap.bin
 3640 interrupt-vectored/interrupt-vectored.bin
-149558 itt-dispatch/itt-dispatch.bin
+149554 itt-dispatch/itt-dispatch.bin
 1864 leap-year/leap-year.bin
 1812 load-store-aligned/load-store-aligned.bin
 2866 matrix-mul/matrix-mul.bin
 1938 max/max.bin
 1654 memory-boundary/memory-boundary.bin
-229269 memory-stress-small/memory-stress-small.bin
+229524 memory-stress-small/memory-stress-small.bin
 1741 mersenne/mersenne.bin
 2323 min3/min3.bin
 1327 mov-c/mov-c.bin
 1431 movsx/movsx.bin
 1722 mul-longlong/mul-longlong.bin
 2262 pascal/pascal.bin
-407453 pf-stress/pf-stress.bin
+407533 pf-stress/pf-stress.bin
 6695 prime/prime.bin
 4330 quick-sort/quick-sort.bin
 3176 recursion/recursion.bin
