@@ -3,8 +3,8 @@ module: ren
 area: backend
 rtl: rtl/backend/ren
 model: trace-model back-end/Ren.cpp、back-end/include/Ren.h（调度单元 `back.rename`，类 `Ren`，阶段 `comb_rename`、`comb_fire`）
-status: 整核周期与模型逐个相等（EXP-062：`ren_log` T-1 拍预寄存读窗 `rd_slot_q[0..7]` 0 周期变化，rv64gc Linux 26/26 窗 PT/UP 逐拍全等）
-depth: 91 层（Yosys 156,986 cells）；**TSMC 28nm HPC+ DC `ssg0p81v125c` `0.50ns`（EXP-062）：`WNS -0.45→-0.36 ns`、`1.05→1.16 GHz`、`49→48 lvl`、面积 `144,365 um²`（见 09-synthesis-report 第 15 节）**
+status: 整核周期与模型逐个相等（`rtl/ren-0cyc`：纯 0 周期重构已验证，`doc_lint` 0 / `lint` 0 / `ren_0cyc_eq`+故障注入 PASS / `fm_gate` rv64gc 78/78 0 周期差 / Linux 26/26 窗 PT+UP 全等）
+depth: SMIC 12nm 1.5 GHz（`0.667 ns`, `SMIC12_ULVT=0`）Tier 2c 局部真 DC（`ren_char.tcl`, `CHAR_TCL_MISSES=0`, 0 DRC）：`WNS -0.65 → -0.57 ns`（+80 ps）/ `CPL 0.58 → 0.49 ns` / `22 → 11` 级 / `TNS -7,217.75 → -5,433.59 ns`（-24.7%）/ `46,251 → 47,572 µm²`（+2.85%）；Tier 2b `--pt-only` `back_top` 全局 PrimeTime CCS：`WNS -0.61 → -0.61 ns`（`-0.6123 → -0.6126 ns`，仅 `-0.3 ps` 外部接缝电容抖动，≤2 ps 门限）/ `CPL 1.22 → 1.22 ns` / `TNS -77,838.99 → -75,254.55 ns`（+2,584.44 ns，-3.3%）/ `u_ren` 内部 reg2reg `-0.5953 → -0.5162 ns`（+79.1 ps），`u_fp/u_fl/head_q → u_rat/spec_q` 彻底消除（`win_tag_q → spec_q = -0.0854 ns`）
 ---
 
 # ren 设计文档
@@ -68,26 +68,26 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ren_pkg.sv` | 143 | 结构体、move 形状判断 `ren_is_move_shape`、复位值函数 |
+| `ren_pkg.sv` | 138 | 结构体、move 形状判断 `ren_is_move_shape`、复位值函数 |
 | `ren.sv` | 52 | 顶层：端口适配 |
-| `ren_core.sv` | 329 | 连接各子块；整数域的握手与输出拼装 |
-| `ren_inst_pipe.sv` | 135 | 输入寄存器与 S1 预译码级（RAT 读写地址一热码、move 形状、同组 RAW/WAW 命中矩阵） |
-| `ren_alloc_sel.sv` | 45 | 分配：8 个"取最先请求者"串起来，第 k 个请求者拿窗口第 k 项（整数域和浮点域共用） |
-| `ren_handshake.sv` | 47 | 按序卡住与 fire |
-| `ren_rat.sv` | 180 | 推测 / 架构 RAT（读写都用 S1 预译码的一热地址） |
-| `ren_dep_check.sv` | 80 | 整数域的同组旁路 |
-| `ren_elim_sel.sv` | 88 | 移动消除的判定（3 级指针跳跃） |
+| `ren_core.sv` | 345 | 连接各子块；整数域的握手与输出拼装 |
+| `ren_inst_pipe.sv` | 178 | 输入寄存器、S1 预译码级与 `elim_q` 预寄存（含 7 路后缀 `u_elim_suf[1..7]` 并行预选，消除 `fire → u_elim_hold` 串行链） |
+| `ren_alloc_sel.sv` | 52 | 分配：直读预寄存 `free_ge`（`free_count >= k`），每路前缀 `ttg_popcount` 并发输出 `alloc_valid`、`prefix_ok`、`need_after` 与 `alloc_reg`（整数域与浮点域共用） |
+| `ren_handshake.sv` | 54 | 单调前缀 `int_prefix_ok & fp_prefix_ok & log_prefix_ok` 一步生成 `blocked`、`first_blocked`（one-hot）、`out_valid` 与 `fire`（`dis_ready` 提出 8 位归约至 `s2_take_new` 末级 2 门） |
+| `ren_rat.sv` | 181 | 推测 / 架构 RAT（读写用 S1 预译码一热地址；`dis_ready` 经 `fire_en` 提至 `spec_norm` 末级 2:1 mux，移出 `ren_last_write`） |
+| `ren_dep_check.sv` | 86 | 整数域的同组旁路 |
+| `ren_elim_sel.sv` | 89 | 移动消除的判定（3 级指针跳跃） |
 | `ren_arch_cnt.sv` | 73 | 每个整数物理寄存器的"被架构 RAT 引用次数" |
 | `ren_commit_filter.sv` | 38 | 哪些退休项算"退休一个目的寄存器" |
 | `ren_rank.sv` | 27 | 选中的退休槽的序号和总数（空闲表写偏移） |
-| `ren_free_list.sv` | 177 | 空闲表（8 bank 1R1W 环，3 个指针），按参数 `NUM / RESV / TAG_BASE / PORT_W` 一份给整数域（默认）、一份给浮点域（`ren_fp`） |
-| `ren_ckpt.sv` | 50 | 稀疏检查点存储（`REN_CKPT_NUM = 4` 项） |
-| `ren_ckpt_ctl.sv` | 282 | 检查点 FIFO 控制（分支间距 ≥ `REN_CKPT_INTERVAL = 32` 才分配）、误预测恢复与 8 宽前向 Walk 状态机 |
-| `ren_log.sv` | 140 | 本地按 ROB 号索引的重命名日志（`ROB_NUM = 256` 项，8 bank × `ROB_LINE_NUM = 32` 行，1R1W），存 `dest_preg` / `old_dest_preg` / 是否被消除，供 Walk 与退休回收 |
+| `ren_free_list.sv` | 350 | 空闲表（8 bank 1R1W 环，3 指针 + 预寄存 `win_tag_q[0..7]` / `win_dirty_q` / `free_count_q` / `free_ge_q[0..8]`；写侧由 `tail_q` FF 直接导出各 bank 偏移 `r_of_b` 与写行 `bank_wline[b]`，移去 `rob_commit_valid` 锥上 8× `ring_add` 与 8:1 行 mux；晚到 `shift_en = walk_active | dis_ready` 因子化至 `win_tag_q`/`head_q`/`free_count_q`/`free_ge_q` 末级 2:1 mux，`reclaim_total` 晚加，一份给整数域、一份给浮点域） |
+| `ren_ckpt.sv` | 49 | 稀疏检查点存储（`REN_CKPT_NUM = 4` 项，直接按 `rd_slot_oh` 一热读出） |
+| `ren_ckpt_ctl.sv` | 388 | 检查点 FIFO 控制、预寄存 `log_ge_q[0..8]`（`commit_cnt` 提离 9-bit 减法 + `dis_ready` 下推至末级 2:1 mux）与 `slot_ptr_q[0..3]`、无减法循环年龄比较、一热 `ckpt_rd_slot_oh` 与 `ren_log` 预译码读地址 `rd_base_oh` |
+| `ren_log.sv` | 139 | 本地按 ROB 号索引的重命名日志（`ROB_NUM = 256` 项，8 bank × `ROB_LINE_NUM = 32` 行，1R1W），直收 `rd_base_oh` / `rd_use_next` 省去 5→32 译码与 `+1` 链，写侧 `dis_ready`（`wr_en`）仅门控末级 `bank_we` |
 | `ren_last_write.sv` | 31 | "同一拍多个写者，编号大的赢"的优先选择，多处复用 |
-| `ren_fp.sv`、`ren_fp_dep.sv` | 187、42 | 浮点域 |
+| `ren_fp.sv`、`ren_fp_dep.sv` | 198、42 | 浮点域 |
 
-状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 `bank_q[8][PRF_NUM/8]` 和三个指针 `head`（推测分配）、`head_commit`（最老未提交的分配）、`tail`（还回来的旧寄存器追加处）；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项），每项一份 RAT 快照加一个空闲表头；重命名日志 `ren_log`（256 项）。浮点域同样一套（RAT 32 项，环 `FPRF_NUM` 个，不是 2 的幂，指针按 `fp_ptr_add` 显式回绕；没有移动消除，没有计数器）。
+状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 `bank_q[8][PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（256 项）。浮点域同样一套（RAT 32 项，环 `FPRF_NUM = 96` 个，指针显式回绕；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
 
 ## 5. 一拍内的数据流
 
@@ -97,8 +97,8 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
    - **组内 1-hop 生产链消除**：本组里比自己老的有效整数指令写了 `src1_areg` 时，取最近老写者 `j`；若 `j` 未被消除，则允许消除，目的物理寄存器直接取旁路后的 `src1_preg`；若 `j` 本身被消除则不消除（只允许 1 跳）；
    - **无更老写者**：本组里没有更老的整数写者时总是消除（引用数没有上限，`arch_cnt` 是 6 位，最多 33 个引用，不会溢出）。判定只用 S1 预译码的 `raw_hit_src1`，不读推测 RAT。
    RTL 复用公共原语库（`ttg_first_set`、`ttg_onehot_to_idx`、`ttg_onehot_mux`、`ttg_popcount`）将 7 级组内旁路链改写为 3 级 Kogge-Stone 并行指针跳跃网络（`st_const / st_cval / st_inv / st_ptr`），（EXP-065 起不再有 33 路 `spec_rat` 计数）。
-2. **分配**（`ren_alloc_sel`）：要整数寄存器的 lane（有效、有目的寄存器、不是浮点、没被消除）按序排队；第 k 个请求者拿窗口第 k 项，且要 `k < free_count` 才算拿到（复用 `ttg_pick_k` 与 `ttg_onehot_mux`）。浮点域同样（`ren_fp` 里再用一份 `ren_alloc_sel`）。
-3. **按序卡住**（`ren_handshake`）：整数域和浮点域的请求合在一起，第一个请求却没拿到的 lane 起（含它）全部 `ren2dis_valid = 0`；没有目的寄存器的指令只受这个卡住的影响。
+2. **分配与预寄存空闲表窗**（`ren_free_list` + `ren_alloc_sel`）：`ren_free_list` 预寄存队首 8 项 `win_tag_q[0..7]`、余量 `free_count_q` 与门槛位图 `free_ge_q[0..8]`（`free_count >= k`），S2 读窗与余量判定均直接从 FF 起步（0 拍前移）。常规分配拍并行预读 `head_q + 8..15` 并与 `win_tag_q[0..7]` 拼成 16 项滑窗按 `shift_amt`（0..8）移位，同时在移位后叠加同拍 `bank_we` 回收写旁路（保证空/近空队列同拍回收严格精确）；`flush`/`mispred`/`walk_active` 置位 `win_dirty_q`（该周期 `kill=1` 或 `walk_active=1` 使次拍 S2 `valid_q == 0` 且 `shift_amt == 0`），次拍无阻塞从已寄存 `head_q` 刷新 `win_tag_q[0..7]`。`ren_alloc_sel` 用每路前缀 `ttg_popcount` 并发算出 `alloc_reg`、`alloc_valid`、`prefix_ok`（`free_ge[need_i]`）与 `need_after`。
+3. **按序卡住**（`ren_handshake`）：`int_prefix_ok`、`fp_prefix_ok`、`log_prefix_ok` 均单调不增，三者逐位与即得 `unblocked` / `blocked`，`first_blocked[k] = blocked[k] & ~blocked[k-1]` 单门生成一热首个阻塞位（替代原 `ttg_first_set` + 二进制减 1 链）。`ren_rat` 将全局 `dis_ready`（`fire_en = walk_active | dis_ready`）提出 `ren_last_write` 至末级 2:1 mux，保护 `back_top` 跨边界 `dis2ren_ready` 路径。
 4. **查表和旁路**：每个 lane 查 3 个读口（目的、src1、src2）；`ren_dep_check` 采用两级无递推并行旁路（复用 `ttg_first_set`、`ttg_onehot_mux` 与 `ren_last_write`）：第一级利用 1-hop 消除不变式（被消除 move 的最近老写者必未被消除）直接从 `alloc_reg[0..i-1]` 与 `src1_normal[i]` 并行算出全部 `dest_of[0..7]`（打破 7 级假串行链），第二级再从 `dest_of` 并行旁路 `old_dest / src1 / src2`（`src1` 复用第一级 `ttg_first_set` 独热码）。浮点域有 4 个读口（src1、src2、src3、旧目的），旁路在 `ren_fp_dep`，f0 是真寄存器。
 5. 被消除的 move：`dest_preg = src1_preg`（旁路后的），不占空闲表。
 
@@ -123,17 +123,27 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 
 ## 6. 关键路径与深度
 
-单模块综合深度 **110 层**（ren；2026-11-18；`scripts/synth_depth.sh`，`SYNTH_ABC="strash;balance;map"`，生成门代理，不是时序）。综合报告给出的最长路径：从 `\u_core.u_pipe.inst_q [771]` 到 `\u_core.g_fp.u_fp.u_ckpt.entry_q [8182]`。
+EXP-084 Wave 5 SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`）基线 `ren` 为 **`WNS -0.15 ns` / `CPL 0.76 ns` / 38 级 / `TNS -1,698` / `52.6k µm²`**，存在四组并列 `0.76 ns` 顶路径墙：
 
-从代码读出的长组合链（未综合验证）：
+| 墙 | 原 `0.76 ns` 顶路径 | 本分支（`rtl/ren-0cyc`）0-cycle 切法 |
+| --- | --- | --- |
+| 墙 1（Paths #1/#2/#5/#8/#9/#10） | `u_fp/u_fl/head_q → free_count(mod-96) → u_alloc → u_hs(first_set+sub) → fire → u_rat/u_lw_norm → spec_q` | `ren_free_list` 预寄存 `free_count_q`/`free_ge_q[0..8]`、`ren_ckpt_ctl` 预寄存 `log_ge_q[0..8]`、`ren_handshake` 单调前缀与替代 `first_set+sub`、`ren_rat` 将 `dis_ready` 提出 `ren_last_write` |
+| 墙 2（Path #6） | `u_fl/head_q → 32:1 bank + 8:1 rot → window → u_alloc → u_dep → u_rat/spec_q` | `ren_free_list`（INT+FP）预寄存 `win_tag_q[0..7]`（16 项滑窗 + 同拍写旁路 + `win_dirty_q` 恢复拍零开销重填），`window` 直出 FF（省 32:1 + 8:1 链） |
+| 墙 3（Paths #3/#7） | `u_pipe/valid_q → u_alloc → u_hs/fire → u_pipe/u_elim_hold → elim_q` | `ren_inst_pipe` 并行预计算 7 路后缀 `u_elim_suf[1..7]`，由 `first_blocked` 一热单级选通，彻底断开 `fire → 3 级指针跳跃` |
+| 墙 4（Path #4） | `u_ckpt_ctl/ren_rob_head_q → br_age/slot_age sub+cmp → rd_base_next → u_log 5→32 dec + 32:1 → bank_rd_q` | `ren_ckpt_ctl` 无减法循环年龄比较 + 预寄存 `slot_ptr_q[0..3]` + 一热 `ckpt_rd_slot_oh` + 预译码 `rd_base_oh`/`rd_use_next` 直驱 `ren_log`（`next_oh` 零门线移位） |
+| 边界优化（v2/v4） | `dis2ren_ready`（`0.68 ns` 到达）与 `rob_commit_valid` 扇出负载 | `shift_en`（`dis_ready \| walk_active`）下推至 `win_tag_q`/`head_q`/`free_count_q`/`free_ge_q`/`log_ge_q` 末级 2:1 mux；写侧 `r_of_b` 与 `bank_wline[b]` 直接由 `tail_q` FF 导出，将 `rob_commit_valid[2]` 直接负载压至 1 门（`NAND4V2`） |
 
-| 链 | 经过 |
-| --- | --- |
-| 分配 | `ren_alloc_sel` 的 8 级"取最先请求者"串联（`remain[k+1] = remain[k] & ~grant[k]`）→ 窗口选择 → `alloc_reg` → `ren_dep_check` 的最近老写者选择 → `ren2dis_uop`（再进分派的 busy 和 fire） |
-| 握手 | `alloc_valid` → `ren_handshake` 的第一个失败者 → `ren2dis_valid` → `fire`（`& dis2ren_ready`）→ `ren2dec_ready`（再进 IDU 的 fire，见 idu.md）→ 推进的 RAT / 空闲表 / 快照 |
-| 移动消除 | 推测 RAT 读 → 33 项和 src1 比较 → popcount → 加法和比较 → `elim`（再进分配请求，所以是分配链的前缀） |
-| 退休 | 8 个退休槽两两比较物理寄存器号 → popcount 加减 → `arch_cnt` 查表 → `free` → `ren_rank` → 空闲表每项的"写位置比较" → `list_d` |
-| 快照 | 每个 lane、每个 RAT 项上，lane 0..i 的最后写者选择 → 恢复点表（8 个 lane 同拍写同一标签时编号大的赢） |
+SMIC 12nm（`0.667 ns`, `RVT+LVT`, `SMIC12_ULVT=0`）实测前后对比（基线 `main` `8bd7caf` vs `rtl/ren-0cyc` 最终版）：
+
+| 口径 | 指标 | 基线（`8bd7caf`） | 改后（`rtl/ren-0cyc`） | 变化 |
+| --- | --- | --- | --- | --- |
+| Tier 2c `ren`（`ren_char.tcl`, `CHAR_TCL_MISSES=0`, 0 DRC） | WNS / CPL / 级数 | `-0.65 ns` / `0.58 ns` / 22 级 | `-0.57 ns` / `0.49 ns` / 11 级 | **+80 ps** / -90 ps / **-11 级** |
+| Tier 2c `ren` | TNS / 面积 / DRC | `-7,217.75 ns` / `46,251 µm²` / 1 | `-5,433.59 ns` / `47,572 µm²` / 0 | **-24.7% TNS** / +2.85% / 0 DRC |
+| Tier 2b `--pt-only` `back_top`（PrimeTime CCS） | 全局 WNS / CPL / Hold | `-0.61 ns` (`-0.6123`) / `1.22 ns` / 0 | `-0.61 ns` (`-0.6126`) / `1.22 ns` / 0 | `0.00 ns`（-0.3 ps 外部网抖动，≤2 ps） |
+| Tier 2b `--pt-only` `back_top` | 全局 TNS / 级数 | `-77,838.99 ns` / 59 级 | `-75,254.55 ns` / 50 级 | **+2,584.44 ns (-3.3%)** / -9 级 |
+| Tier 2b `u_ren` 专项 | `u_ren` 内部 reg2reg / `through u_ren/*` | `-0.5953 ns` / `-0.6079 ns` | `-0.5162 ns` / `-0.5666 ns` | **+79.1 ps** / **+41.3 ps** |
+| Tier 2b `u_ren` 专项 | `u_fp/u_fl/head_q → u_rat/spec_q` | `-0.5774 ns` | `NO PATH`（`win_tag_q → spec_q = -0.0854 ns`） | **彻底消除（+492 ps）** |
+| Tier 2b `u_ren` 专项 | `dis2ren_ready` / `rob_commit_valid` | `-0.5958 ns` / `-0.6079 ns` | `-0.5666 ns` / `-0.5319 ns` | **+29.2 ps** / **+76.0 ps** |
 
 ## 7. 与模型的差异和取舍
 
@@ -156,11 +166,12 @@ RTL 与模型的实现差别（行为等价）：
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）：77/77 通过（最近一次 rtl 73761fa，2026-11-28），周期逐个相等。
+- **门禁**：`scripts/fm_gate.sh` 78 个 rv64gc 程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）：78/78 通过（`rtl/ren-0cyc`，0 周期差）；`scripts/linux_segments_cmp.sh` Linux 26 窗 PT/UP 26/26 逐拍全等。
 - **SVA 断言与覆盖（`SOC_SVA=1`）**：`sva/sva_ren.sv` 通过 `bind` 挂载至 `ren_core`（零综合污染），检查 `free_count <= PRF_NUM`、`walk_active` 期间禁止普通 rename `fire`、`alloc_valid -> alloc_req`，并带 5 个功能 cover（满 8 宽 fire、forward walk、移动消除、flush、mispred）。
-- **Lint**：`scripts/lint_chip.sh` 0 告警。
+- **Lint & 文档检查**：`scripts/lint.sh`（常规与 `-DSYNTHESIS`）/ `scripts/lint_chip.sh` 0 告警，`harness/tools/doc_lint.py` 0 错误。
 - **模块级测试 `tests/ren_elim_sel/`**：`run.sh [向量数]` 用 Verilator 编 `ren_elim_sel`，`tb_ren_elim_sel.cpp` 按定义写的 C++ 参考（`elim[i] = cand[i] && (没有更老写者 || !elim[最近老写者])`）逐向量对比，默认 200 万个向量，偏向长的组内 move 链；输出 PASS 或第一个不一致。fe-2ahead 去掉 UNOPTFLAT 的改写（每级指针跳跃各用一组信号）用它验证。
-- 其余子块没有模块级测试，靠整核周期逐拍相等和 Linux 启动。旧体系（`spec/` 的 trace 回放、随机 trace、变异检查）已退役。**待补**：给空闲表和 `arch_cnt` 的释放逻辑补新旧并排的随机测试，改深度时用；最好有一个覆盖"同拍退休、冲刷、误预测"的专门用例（模型里这是断言，RTL 里没有）。
+- **模块级对拍测试 `tests/ren_0cyc_eq/`**：将改后整模块 `ren` 与改前 `main`（`8bd7caf`）快照副本并排逐拍对比（覆盖 INT+FP 分配/回收/同拍空满回绕/flush+mispred+walk 恢复/x0/部分发射 move-elim 链/`sim --assert --x-initial unique` + `-DSYNTHESIS`，各 20 万拍 0 失配），含故障注入证明（破坏同拍写旁路或后缀选通均立即 `rc!=0` 捕获）。
+- **子模块测试**：`tests/ren_elim_sel/` 与 `tests/ren_free_list/`（INT+FP 20 万拍 0 失配，随新接口同步更新）。
 
 ## 9. 参数与开关速查
 
@@ -168,6 +179,9 @@ RTL 与模型的实现差别（行为等价）：
 
 ## 10. 变更记录
 
+- 2026-12-12（`rtl/ren-0cyc` v4，写侧 `tail_q` FF 预计算与 `rob_commit_valid` 端口负载压减，0 周期变化）：针对 Tier 2b `--pt-only` 下 `u_ren/rob_commit_valid[2]` 扇出增高对上游共享网 `commit_valid[2]` 造成的 `-5.9 ps` 负载扰动：① `ren_free_list` 写侧直接由 `tail_q` FF 导出各 bank 唯一回收序号偏移 `r_of_b = (b - tail_bank) mod NB` 与目标写行 `bank_wline[b] = (b < tail_bank) ? tail_next_line : tail_line`，从 `rob_commit_valid` 关键锥彻底移去 8× `ring_add` 模加法器与 8× 8:1 `u_wline` 行选 mux，并将 `reclaim_total` 晚加（`free_after_pop = free_count_q - shift_raw`，FP 下 `free_commit_rec` 常量折叠去 `rob_commit_valid`）；② `ren_ckpt_ctl` 复用 `head_norm_d` 并把 `commit_cnt` 提离 9-bit `tail - head` 减法链。`u_ren/rob_commit_valid[2]` 直接负载降至 1 门（`NAND4V2`），SMIC 12nm Tier 2c `ren` WNS `-0.65 → -0.57 ns`（+80 ps）、11 级、TNS `-5,433.59 ns`（-24.7%）、0 DRC；Tier 2b `--pt-only` `back_top` 全局 WNS `-0.61 → -0.61 ns`（`-0.6123 → -0.6126 ns`，仅 `-0.3 ps` 接缝抖动）、TNS `+2,584.44 ns`、`u_ren` 内部 reg2reg `-0.5953 → -0.5162 ns`（+79.1 ps）。
+- 2026-12-12（`rtl/ren-0cyc` v2，晚到边界 `dis2ren_ready` 下推至末级 2:1 mux，0 周期变化）：针对 Tier 2c/2b PrimeTime 暴露的 `u_lsu → u_dis → dis2ren_ready`（`0.68 ns` 到达）穿行 `ren_free_list` 移位+旁路树（`win_tag_q -0.7433 ns`、`free_ge_q -0.6794 ns`）的唯一边界毛刺，将 `shift_en = walk_active | dis_ready` 因子化下推至 `ren_free_list`（INT+FP）中 `win_tag_q`/`head_q`/`free_count_q`/`free_ge_q` 的末级 2:1 mux（并行预计算 `taken(shift_raw)` 与 `hold(shift=0/dirty refill)` 两路含同拍回收写旁路），并同步将 `dis_ready` 因子化至 `ren_ckpt_ctl` 的 `log_ge_q`/`ren_tail_tag_q` 末级 2:1 mux、`ren_log` 写口 `bank_we` 末级使能及 `ren_handshake` `s2_take_new` 末级 2 门。
+- 2026-12-12（`rtl/ren-0cyc`，纯 0 周期 5 刀时序重构，零模型改动）：① `ren_free_list`（INT+FP）预寄存队首 8 槽 `win_tag_q[0..7]`（16 项滑窗 + 移位后同拍回收旁路 + `win_dirty_q` 恢复拍零开销重填）、`free_count_q` 与 `free_ge_q[0..8]`（常规拍用 `free_count_q + reclaim_total - shift_amt` 免去 mod-96 减法，带 `ifndef SYNTHESIS` SVA）；② `ren_alloc_sel` + `ren_handshake` + `ren_ckpt_ctl`（预寄存 `log_ge_q[0..8]`）改用单调前缀与一步算出 `blocked`/`first_blocked`/`out_valid`/`fire`，消除 `ttg_first_set` + 减 1 链与 16 个重复 `ttg_popcount`；③ `ren_rat` 将 `dis_ready`（`fire_en`）提出 `ren_last_write` 至末级 2:1 mux；④ `ren_inst_pipe` 并行预算 7 路后缀 `u_elim_suf[1..7]` 由 `first_blocked` 单级选通，切断 `fire → u_elim_hold` 链；⑤ `ren_ckpt_ctl`/`ren_ckpt`/`ren_log` 改用无减法循环年龄比较 + 预寄存 `slot_ptr_q[0..3]` + 一热 `ckpt_rd_slot_oh` + 预译码 `rd_base_oh`/`rd_use_next` 直驱 `ren_log`。新增 `tests/ren_0cyc_eq/` 整模块新旧逐拍对拍与故障注入测试，同步更新 `tests/ren_free_list/`。
 - 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`ren_inst_pipe` 预寄存 `elim_q`（S1 实例化 `u_elim_s1` 算新组 `s1_elim`，S2 并行实例化 `u_elim_hold` 算部分发射后的 `valid_q & ~fire` 并随 `valid_d` 同步打拍，带 `ifndef SYNTHESIS` SVA 全等断言），`ren_core` 删除 S2 串行 `u_elim` 并直接读取 `elim_q`。SMIC 12nm 1.5 GHz（`0.667 ns`, `dc-ultra-fast`）DC：`ren` WNS **`−0.25 → −0.15 ns`**（CPL `0.86 → 0.76 ns`, `43 → 38` 级, TNS **`−3,439 → −1,698` (−51%)**, `52.6k µm²`）。
 - 2026-11-29 清理 E：改名 `ren_log` 的组合线 `bb_oh_q` → `bb_oh`；`rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`ren_free_list` 与 `ren_fp_free_list` 合并为一个参数化模块（`NUM`：环大小，2 的幂时自然回绕，否则模 `NUM`；`RESV`：复位时被架构 RAT 占用的个数；`TAG_BASE`：库里存本域局部号、读出加回；`PORT_W`：环位置端口宽度），`ren_fp` 以 `#(.NUM(FPN), .RESV(FP_ARF_NUM), .TAG_BASE(FP_TAG_BASE), .PORT_W(FP_PTR_W))` 实例化并把 `free_total` 同时接 `reclaim_total` / `alloc_commit_total`，`ren_fp_free_list.sv` 不再被引用；新增 `tests/ren_free_list/run.sh`：合并模块两种参数与改前两个模块的副本逐拍对拍（随机输入，100 万拍 PASS，删掉浮点域行回绕的变异第 22 拍即报错）；`ren_pkg` 删 `INST_TYPE_WIDTH`、`ITYPE_*` 副本，改用 `dis_pkg::INST_TYPE_W` / `INST_*`（数值相同；`ren` / `ren_core` / `ren_commit_filter` / `ren_inst_pipe` 同步）；`tests/ren_elim_sel/run.sh` 加 `dis_pkg.sv`（周期不变）。

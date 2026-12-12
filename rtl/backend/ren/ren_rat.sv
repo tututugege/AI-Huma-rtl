@@ -3,9 +3,8 @@
 
 // Speculative RAT (written at rename/walk, restored on mispredict/flush) and architectural RAT (written at commit).
 // Stores narrow domain-local tags (TW = 8b for INT, 7b for FP) and computes only 2 next-state views:
-//   1. spec_norm    (after all firing lanes)
+//   1. spec_norm    (after all firing lanes; global fire_en = walk_active | dis_ready factored past ren_last_write)
 //   2. ckpt_wr_rat  (after lanes 0..ckpt_lane, for the single checkpoint written this cycle)
-// Replaces the previous 8x full-RAT snapshot array (520 -> 130 ren_last_write instances).
 module ren_rat
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
@@ -28,7 +27,8 @@ module ren_rat
   output preg_t             rd_preg [NR],
   // spec RAT writes from rename or walk, slot order = program order
   input  logic [N-1:0]      alloc_cand,
-  input  logic [N-1:0]      fire,
+  input  logic [N-1:0]      lane_valid,       // out_valid (normal) or walk_slot_en (walk); independent of dis_ready
+  input  logic              fire_en,          // walk_active | dis_ready (applied at final 2:1 mux)
   input  areg_t             alloc_areg [N],
   input  logic [ENTRIES-1:0] wr_oh_in [N],
   input  logic              use_wr_oh,
@@ -130,13 +130,13 @@ module ren_rat
     for (genvar j = 0; j < N; j++) begin : g_hit
       logic match_e;
       assign match_e     = alloc_cand[j] & ((PRE_OH && use_wr_oh) ? wr_oh_in[j][e] : (alloc_areg[j] == areg_t'(e)));
-      assign hit_norm[j] = fire[j] & match_e;
+      assign hit_norm[j] = lane_valid[j] & match_e;
       assign hit_ck[j]   = ckpt_prefix[j] & ck_alloc_cand_q[j] & (ck_alloc_areg_q[j] == areg_t'(e));
     end
     ren_last_write #(.N(N), .W(TW)) u_lw_norm (.hit(hit_norm), .data(alloc_tag),      .any(any_norm), .value(val_norm));
     ren_last_write #(.N(N), .W(TW)) u_lw_ck   (.hit(hit_ck),   .data(ck_alloc_tag_q), .any(any_ck),   .value(val_ck));
-    assign spec_norm[e]   = any_norm ? val_norm : spec_q[e];
-    assign ckpt_wr_rat[e] = any_ck   ? val_ck   : ck_spec_q[e];
+    assign spec_norm[e]   = (fire_en & any_norm) ? val_norm : spec_q[e];
+    assign ckpt_wr_rat[e] = any_ck               ? val_ck   : ck_spec_q[e];
   end
 
   // ---- arch RAT: commit writes, later commit slot wins ----
