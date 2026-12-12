@@ -119,12 +119,35 @@ end
 3. 通用原语的输出端口未被某个实例使用时：接到一个**具名**哑信号，并在该信号声明处加局部 `/* verilator lint_off UNUSEDSIGNAL */`（写明原因）。空连接 `.any()` 会被 `-Wall` 的 PINCONNECTEMPTY 拒绝，不要用。
 每处豁免必须带注释，评审逐个核对。
 
-## 9. 评审清单
+## 9. 硬件可实现性与可验证性风格硬规范（PPA / 4-State / SMT）
+
+本节收录同时影响 ASIC/FPGA PPA、4-state/门级网表正确性与形式验证（Verimod/LEC/SMT）复杂度的强制编码规范：
+
+1. **P0-1 严禁索引/位切片中对运行期信号做 `* CONST`**：动态信号乘以非 2 的幂常量或经 `int'(sig)` 扩宽后相乘会误综合出 32×32 硬件乘法器（`$mul`）。索引计算、大页偏移拼接（如 `tlb_mmu_pkg::compose_paddr`、`ptw_walk_engine`、`l2_cache` `b*6+s`）须使用显式 `unique case` 或常数移位加法。
+2. **P0-2 真 SRAM 单写口掩码 & 禁止大表全表复位/串行更新链**：
+   - 真 SRAM（`ttg_sram_1rw`/`1r1w`）写掩码必须在 `always_comb` 中先展开为全宽 `bit_mask`，`always_ff` 中对 `mem_q[addr]` 仅做**单次**写赋值（`WR_PORTS=1`），禁止 `for (m=0; m<MASK_W; m++) mem_q[addr][m*SEG_W +: SEG_W] <= ...`。
+   - Tag/Data/Payload 大阵列不接复位（由独立 packed `valid_q` 保护）；需复位清零的小 valid/元数据表声明为 packed 向量（单拍 `<= '0` 且不推断 `$mem_v2`）；大替换表（如 `bpu_plru`、`l2_bingo_pht` PLRU）复位期复用顶层广播的 `rst_sw_addr` 逐拍清扫，禁止单拍千项 `for` 复位。
+   - 禁止“遍历全表 0..255 + 串行更新链”替代定点端口更新（如 `dcache_arr` PLRU、`lp_wake` 饱和计数器），必须先在活跃端口间合并同地址更新再仅写回命中地址。
+3. **P0-3 消除 `O(Buckets × Ports)` 暴力比较器网格与冗余宽展开接口**：
+   - 宽端口译码到大量桶位（如 `dispatch_busy_table`、`isu_wake_bus`、`lp_core` bloom filter）须采用两级/三级分解预译码（`2×(4→16)` / `3×(3→8)`）+ 并行位向量归约 `|`，禁止写 20+ 级串行 `||` 链。
+   - 模块边界保持窄端口（如 `WB_LANES` 路写口直接进 `prf_regfile`），禁止跨模块展开成全表独热数据总线（256×64b）。
+   - 稀疏更新表（如 `ren_arch_cnt`）按活跃提交端口合并净增量后再定点更新，禁止全表例化数百个 `ttg_popcount`。
+4. **P0-4 宽队列必须使用 Ring Buffer（禁止移位队列）**：数据宽度 ≥64b 或深度 ≥8 的 FIFO 必须用 `head_q/tail_q/cnt_q` 环形缓冲（`WR_PORTS=1`、零数据移位翻转）；需优先级插队时拆为独立 Ring Buffer + 优先级仲裁（如 `l2_cache` `ic_dem_q`/`ic_pf_q`）。
+5. **P1-1 4-State 安全复位**：禁止无复位计数器在 `!rst_n` 期间依赖自身值递增（4-state/GLS 下 X 态死锁）；SRAM 与大表复位清扫统一由顶层 `ttg_rst_sweep` 广播经过 POR 干净复位的 `rst_sw_addr`；所有控制/bank 选择/旁路使能寄存器必须有确定复位值。
+6. **P1-2 宽 Cache Line 固定 Lane 写入**：宽总线（≥128b）按 word/byte 写入/读取必须使用固定 word/byte 静态循环匹配（如 `dcache_mshr`/`dcache_wb`/`dcache_swb`），禁止动态乘法 `+:` 产生 512-bit 桶形移位器（`$shiftx`/`$shift`）。
+7. **P1-3 全并发 FF CAM/元数据表避免误推断多口 `$mem_v2`**：每拍全槽并发读写的纯 FF 表（如 `isu_age_matrix`、`lp_rawq`、`lp_ldmeta`、`bpu_spec`）在模块内部使用 packed 数组或先拼完整 `next_ent` 单次整结构体赋值（模块端口仍严格保持 1D packed）。
+8. **P1-4 收敛 `` `ifdef SYNTHESIS `` 功能分叉**：控制类与通用原语（`ttg_pick_k`、`ttg_onehot_mux`、`ttg_first_set`、`ttg_popcount`、`front_head_fix`、`bpu_hist_vec`）必须使用单一可综合树形实现（`ttg_pick_k` 采用 `O(NK log N)` 二进制分治计数树），仅在算术核保留显式开关；覆盖率统计仅使用 `` `ifndef SYNTHESIS ``。
+9. **P2 工程卫生**：多路入队采用并行 prefix-sum 偏移（`bpu_ftb_brq`）；禁止对非确定 2 的幂参数使用 `% N`（改条件回绕，如 `soc_axi_xbar_rd/wr`）；超大扇出胶水层按 bank 封装（`rob_core` → 8×`rob_bank`）；避免 >4K bit 的多读口组合 FF 历史表（`dcache_pf_berti_hist` 共享单读口）。
+
+## 10. 评审清单
 
 - [ ] 有设计笔记；顶层只做端口适配；按硬件功能拆分了子模块
-- [ ] 无 C++ 式循环/break/运行计数器；过长的文件 / always_comb 看过 S10 提示，有清楚功能边界的已拆
-- [ ] 文件头有 Ref 注释；每个 `always_comb` 有 Ref 函数名
-- [ ] 无手写位宽魔数；常量来自 `ttg_cfg_pkg`
-- [ ] 所有寄存器有复位，复位值与 C++ `init()` 一致
-- [ ] 无锁存器、无组合环、无 lint 豁免（如需豁免，注释写明理由并经评审）
+- [ ] 无幽灵乘法/除法：索引、位切片、指针回绕中无 `sig * CONST`（经 `int'` 或非 2 的幂）与 `% N`
+- [ ] 无动态乘法 `+:` 切片：宽总线（≥128b）按固定 word/byte lane 匹配，不产生 `$shiftx`/`$shift`
+- [ ] SRAM 写掩码单写口 `bit_mask`（`WR_PORTS=1`）；全并发 FF 表用内部 packed/整结构体赋值；端口严格 1D packed
+- [ ] 复位卫生且 4-state 安全：不给大表 payload/PLRU 做单拍 `for` 复位；扫零复用 `rst_sw_addr`；控制寄存器均有确定复位值
+- [ ] 宽队列（≥64b 或深度 ≥8）使用 Ring Buffer，不做全队列移位
+- [ ] 无 `O(N × M)` 暴力比较器网格与跨模块全表展开总线；使用分解预译码 + 归约 `|`
+- [ ] 控制原语无 `` `ifdef SYNTHESIS `` 功能分叉；无锁存器、无组合环、无未注释 lint 豁免
+- [ ] 文件头有 Ref 注释；无手写位宽魔数；常量来自 `ttg_cfg_pkg`
 - [ ] 与模型的差异和取舍写在模块文档第 7 节，行为改动记在总仓库的 EXP 记录里（`deviations.md` 已停止新增）

@@ -100,7 +100,8 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `rob.sv` | 207 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
-| `rob_core.sv` | 660 | 紧凑 ROB 的核心：窗口读出、8-bank 轻量分类与不旋转 stall、寄存化容量/窗口镜像、3 级蝶形左压缩 + 3 级桶形旋转入队、环形几何误预测恢复、增量一热指针次态、并行年龄矩阵 `oldest_trap`；8 个 bank 的指令字 SRAM（`ROB_INST_WORD`，给非法指令的 `mtval`） |
+| `rob_core.sv` | 620 | 紧凑 ROB 的核心：窗口读出、8-bank 轻量分类与不旋转 stall、寄存化容量/窗口镜像、3 级蝶形左压缩 + 3 级桶形旋转入队、环形几何误预测恢复、增量一热指针次态、并行年龄矩阵 `oldest_trap`；例化 8 个 `rob_bank` 与 8 bank 指令字 SRAM（`ROB_INST_WORD`，接入 `rst_sw_addr`） |
+| `rob_bank.sv` | 72 | 单个 ROB bank（32 个 `rob_entry` 槽 + 局部 32:1 `ttg_onehot_mux` 读出），将 `rob_core` 顶层胶水端口与扇出缩减 ~8× |
 | `rob_entry.sv` | 67 | 一个槽（valid + `rob_entry_t`）的次态：按预译码 `wb_hit` 应用写回、按 `vio_idx_hit`/`vio_flag` 与末级 `vio_valid` 置 `flush_self`、标记最后一条、入队、清除 |
 | `rob_wb_decode.sv` | 20 | 每个写回口翻成事件 `rob_event_t`（写哪个字段、置哪个完成位） |
 | `rob_trap_ctrl.sv` | 108 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、并行 `ttg_first_set` 原因优先级、4:1 one-hot mux `trap_val`、`pc` |
