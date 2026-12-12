@@ -71,7 +71,7 @@ depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `
 ## 4. 结构
 
 ```
- exe2prf ─► prf_wb_pipe（13 通道写回级）─► int_wb_*（INT_WL = 11 路）─► prf_write_arb ─► prf_regfile（256 × 64，整数）
+ exe2prf ─► prf_wb_pipe（13 通道写回级）─► int_wb_*（INT_WL = 11 路窄口直连）─► prf_regfile（256 × 64，整数，内部 2×(4→16) 预译码）
  dec_bcast / flush ─┘                 ├─► prf_fp（浮点：写回暂存、96 × 64、11 个读口含旁路）
                                       ├─► 各整数读口的写回级旁路比较（11 路）
                                       └─► prf_awake ─► prf_awake_wake_*
@@ -84,8 +84,7 @@ depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `
 | --- | --- | --- |
 | `prf.sv` | 400 | 顶层：端口适配、按口需求生成 24 个整数读口及其旁路实例、筛选 `INT_WL = 11` 路写回整数侧、浮点读口编号、浮点写回暂存与压缩（EXP-046）、pc 口接线 |
 | `prf_wb_pipe.sv` | 61 | `WB_LANES = 13` 通道写回级寄存器 |
-| `prf_write_arb.sv` | 29 | 每个整数寄存器的写使能和写数据（按 `LANES = INT_WL = 11` 例化） |
-| `prf_regfile.sv` | 38 | 整数寄存器堆存储和异步读口（`NRD = 24`） |
+| `prf_regfile.sv` | 72 | 整数寄存器堆：11 路窄写口内部 `2×(4→16)` 分解预译码写入 `reg_file_q[256]` + 异步读口（`NRD = 24`） |
 | `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较 |
 | `prf_fp.sv` | 75 | 浮点寄存器堆：写口（调用方给的写回级通道）、读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
 | `prf_awake.sv` | 44 | load 唤醒 |
@@ -96,7 +95,7 @@ depth: 20 层 / 1,095,310 cells（SMIC 12nm Tier 1, `mode=none`, `clk=0.50ns`, `
 
 ### 5.1 写回级和寄存器堆
 
-`prf_wb_pipe`：`wb_wen_d = !flush && 写回有效 && 有目的寄存器 && !被本拍误预测杀（dec_bcast_mispred 且本条比 redirect_rob_idx/flag 更年轻）`；载荷（`dest_preg`、`result`、`is_load`、`rob_idx/flag`）每拍无条件采样 `exe2prf`。`prf_write_arb` 对每个整数寄存器：命中它的写口（`wb_wen_q && wb_dest_preg_q == p`）做 AND-OR，`写使能 = |命中`，不排优先级，因为一个物理寄存器同时只有一个生产者在飞；浮点编号（≥ `FP_TAG_BASE = 256`）不命中任何整数寄存器，写 `p0` 无害（读 `p0` 恒为 0）。`prf_fp` 对浮点寄存器做同样的事，但只有 `FPL = LSU_LOAD_WB_WIDTH + FP_WB_PORTS = 6` 条写通道（EXP-046）：4 条 load 写回通道，加上把浮点单元 / I2F 的写回（`isu_pkg::MASK_FPD` 的 5 个口：2、3、15、16、17）压缩成的 `FP_WB_PORTS = 2` 条。发射级的 `isu_fp_gate` 保证这 5 个口每拍最多 2 个写浮点寄存器，所以写回级按口序取前两个（`ttg_first_set` 两级）就是全部；仿真里有检查（`[FPWB]`，超过就打印）。浮点结果只为这 9 条通道（load 4 条、ALU 通道 2、3、浮点通道 10..12）在 `prf.sv` 里暂存一拍（EXP-046 前所有口都暂存在 `prf_fp` 里）。写回级的 load 唤醒（`prf_awake`）按通道序取 load，与原来按口序同序。
+`prf_wb_pipe`：`wb_wen_d = !flush && 写回有效 && 有目的寄存器 && !被本拍误预测杀（dec_bcast_mispred 且本条比 redirect_rob_idx/flag 更年轻）`；载荷（`dest_preg`、`result`、`is_load`、`rob_idx/flag`）每拍无条件采样 `exe2prf`。`prf_regfile` 直接接收 `INT_WL = 11` 路窄写口（不再跨模块展开 256×64b 总线），在内部经 `2×(4→16)` 分解预译码命中各整数寄存器并做 AND-OR，`写使能 = |命中`，不排优先级，因为一个物理寄存器同时只有一个生产者在飞；浮点编号（≥ `FP_TAG_BASE = 256`）不命中任何整数寄存器，写 `p0` 无害（读 `p0` 恒为 0）。`prf_fp` 对浮点寄存器做同样的事，但只有 `FPL = LSU_LOAD_WB_WIDTH + FP_WB_PORTS = 6` 条写通道（EXP-046）：4 条 load 写回通道，加上把浮点单元 / I2F 的写回（`isu_pkg::MASK_FPD` 的 5 个口：2、3、15、16、17）压缩成的 `FP_WB_PORTS = 2` 条。发射级的 `isu_fp_gate` 保证这 5 个口每拍最多 2 个写浮点寄存器，所以写回级按口序取前两个（`ttg_first_set` 两级）就是全部；仿真里有检查（`[FPWB]`，超过就打印）。浮点结果只为这 9 条通道（load 4 条、ALU 通道 2、3、浮点通道 10..12）在 `prf.sv` 里暂存一拍（EXP-046 前所有口都暂存在 `prf_fp` 里）。写回级的 load 唤醒（`prf_awake`）按通道序取 load，与原来按口序同序。
 
 ### 5.2 读操作数
 
@@ -141,7 +140,7 @@ RTL 与模型保持一致的细节：
 
 - 旧文档的"放宽（`when valid`）与消费者核对"清单、变异检查（10/10）和 trace 回放结果：随 `spec/` 退役；旧文档提到的"rv64 的 PRF 位数翻倍，面积 / 综合数字是 rv32 的"：本文没有综合，不重复。
 
-代码里的小问题（没有改）：`prf.sv` 顶部注释"commit 2f31e8d"指一个已不存在的模型文件；`prf_write_arb.sv` 注释里的"see notes"指旧文档。
+代码里的小问题（没有改）：`prf.sv` 顶部注释"commit 2f31e8d"指一个已不存在的模型文件。
 
 ## 8. 验证
 
