@@ -157,33 +157,6 @@ package l2_pkg;
     return addr[31 -: L2_TAG_W];
   endfunction
 
-  // SRRIP victim pick: first invalid way, else first way with max RRPV (early exit at 3)
-  function automatic logic [L2_WAY_W-1:0] l2_srrip_victim(
-    input l2_way_meta_t ways [L2_WAYS]
-  );
-    logic                has_inv;
-    logic [L2_WAY_W-1:0] inv_w;
-    logic [1:0]          max_r;
-    logic [L2_WAY_W-1:0] vic;
-    has_inv = 1'b0;
-    inv_w   = '0;
-    for (int w = L2_WAYS - 1; w >= 0; w--) begin
-      if (!ways[w].v) begin
-        has_inv = 1'b1;
-        inv_w   = L2_WAY_W'(w);
-      end
-    end
-    max_r = 2'd0;
-    vic   = '0;
-    for (int w = 0; w < L2_WAYS; w++) begin
-      if (ways[w].rrpv > max_r) begin
-        max_r = ways[w].rrpv;
-        vic   = L2_WAY_W'(w);
-      end
-    end
-    return has_inv ? inv_w : vic;
-  endfunction
-
 endpackage
 /* verilator lint_on UNUSEDSIGNAL */
 `default_nettype wire
