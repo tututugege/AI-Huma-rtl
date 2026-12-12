@@ -63,30 +63,31 @@ depth: 待测（第 6 节只有从代码读出的估计）
 | `ttg_cfg_pkg.sv` | 194 | 配置常量包 |
 | `fp_pkg.sv` | 31 | F / D 共用常量与函数 |
 | `ttg_util_pkg.sv` | 28 | 共用小函数：ROB 年龄比较、4 路树形 PLRU |
-| `ttg_first_set.sv` | 35 | 找最低位的 1（综合走 Kogge-Stone 前缀 OR，仿真走快速写法） |
-| `ttg_onehot_mux.sv` | 43 | 独热 AND-OR 多路选择（综合 / 仿真两种写法） |
+| `ttg_first_set.sv` | 28 | 找最低位的 1（统一 Kogge-Stone 前缀 OR 树，无 `SYNTHESIS` 分叉） |
+| `ttg_onehot_mux.sv` | 36 | 独热 AND-OR 多路选择（统一平衡堆序二叉 OR 树，无 `SYNTHESIS` 分叉） |
 | `ttg_onehot_to_idx.sv` | 20 | 独热转下标 |
-| `ttg_popcount.sv` | 42 | 数 1 的个数（综合走逐层收窄的加法树，仿真走循环累加） |
-| `ttg_pick_k.sv` | 78 | 并行找最低的 K 个 1（温度计码前缀和，综合 / 仿真两种写法） |
-| `sram/ttg_sram_pkg.sv` | 15 | `SRAM_SWEEP_CYCLES = 4100` |
-| `sram/ttg_sram_1rw.sv` | 375 | 单口同步 SRAM 包装（复位清零、`SYNTH_SMIC12_SRAM` 17 宏真实 SMIC 12nm SFe LVT 映射） |
-| `sram/ttg_sram_1r1w.sv` | 185 | 伪双口同步 SRAM 包装（固定写优先、复位清零、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
-| `sram/ttg_rst_sweep.sv` | 29 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，输出 `init_done` |
+| `ttg_popcount.sv` | 38 | 数 1 的个数（统一 3:2 CSA Wallace 树，无 `SYNTHESIS` 分叉） |
+| `ttg_pick_k.sv` | 90 | 并行找最低的 K 个 1（统一 Sklansky 二进制分治计数树 `O(NK log N)`，无 `SYNTHESIS` 分叉） |
+| `sram/ttg_sram_pkg.sv` | 15 | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13` |
+| `sram/ttg_sram_1rw.sv` | 405 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 SMIC 12nm SFe LVT 映射） |
+| `sram/ttg_sram_1r1w.sv` | 225 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
+| `sram/ttg_rst_sweep.sv` | 30 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
 
 ### 4.1 SRAM 原语与复位清零（`rtl/common/sram`，2026-11-28）
 
 `ttg_sram_1rw`（单口）/ `ttg_sram_1r1w`（伪双口，固定写优先：同拍同地址读出新写入的段）是全芯片 SRAM 的唯一封装；阵列本身没有复位。以前阵列的初值来自 `` `ifndef SYNTHESIS `` 里的 `initial`：普通仿真是 `INIT_VAL`，`-DSYNTHESIS` 仿真由 Verilator 置 0（或 `--x-initial unique` 随机），真实芯片是随机上电值，三者不一致。设计依赖初值的地方（LLC 的 `valid / dirty / pf / repl`、BPU / ITT 表、DCache tag 等）在芯片上会出错，例如 LLC 随机上电产生假命中和把脏行乱写回 DDR。
 
-做法（端口加 `rst_n`，参数加 `INIT_SWEEP`，默认 1）：
+做法（端口加 `rst_n` 与 `rst_sw_addr`，参数加 `INIT_SWEEP`，默认 1）：
 
-- `rst_n` 为低时，包装把 `INIT_VAL` 写到 `mem[sw_q]`，`sw_q` 每拍加 1、到 `DEPTH-1` 后回 0。`sw_q` **故意不复位**：上电时是任意值，只要复位持续 `DEPTH + 1` 拍，每个地址都至少被写一次（起点超出范围时第一拍回 0）。清零期间写口被占用，1R1W 的读使能被压住；包装外的逻辑都在复位里，不访问 SRAM。
+- `ttg_rst_sweep` 内部计数器 `cnt_q` 由外部复位 `rst_n_i` 同步清零后逐拍递增 `0..SRAM_SWEEP_CYCLES-1`，并广播 `sw_addr_o`（`SRAM_SWEEP_AW = 13` 位）。`rst_n` 为低且 `rst_sw_addr < DEPTH` 时，每个 SRAM 包装将 `INIT_VAL` 写入 `mem[rst_sw_addr]`，消除本地未复位 `sw_q` 在 4-state / 门级网表下的 X 态死锁。清零期间写口被占用，1R1W 的读使能被压住；包装外的逻辑都在复位里，不访问 SRAM。
+- 写掩码路径在 `always_comb` 内先展开为全宽 `bit_mask`，`always_ff` 中对 `mem_q[addr]` 仅做单次写赋值，保证 Yosys 推断 `WR_PORTS = 1`。
 - 删除了 `initial`：仿真、综合和芯片从同一个状态开始。
 - `ttg_sram_pkg::SRAM_SWEEP_CYCLES = 4100`（最深的清零表是 LLC 的 4096 组）。每个 `INIT_SWEEP=1` 的包装在展开时检查 `DEPTH + 1 <= SRAM_SWEEP_CYCLES`，不满足就 `$error`。
-- `ttg_rst_sweep`：复位展宽，外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，输出 `rst_n_o` 和 `init_done`。`soc_top`（`core_tb` 的顶层）用它给 `core_top` / `mem_top` 产生复位，并导出 `init_done`；`chip_top` 的 `soc_crg` 用它展宽 `sys_rst_n`（DFT 测试模式下旁路）。
+- `ttg_rst_sweep`：复位展宽，外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，输出 `rst_n_o`、`sw_addr_o` 和 `init_done`。`soc_top`（`core_tb` 的顶层）用它给 `core_top` / `mem_top` 产生复位与扫零地址，并导出 `init_done`；`chip_top` 的 `soc_crg` 用它展宽 `sys_rst_n`（DFT 测试模式下旁路）。
 - `soc_sram`（软件可见的 64 KiB 片上 RAM，测试台会预装内容）设 `INIT_SWEEP = 0`。
 - 测试台 `tb/core/core_tb.cpp`：外部复位 3 拍后一直跑到 `init_done`，这些拍不计入周期，DDR / 外设模型和各种监视从 `init_done` 之后的第一拍开始，所以和模型比的周期不变。`SOC_TB_RAND_INIT=<seed>`（需要 `SOC_XINIT_UNIQUE=1` 编的测试台）给所有没有复位的寄存器和存储随机上电值。
 
-`ttg_first_set` 的写法：`pre[0] = req`，`pre[s+1] = pre[s] | (pre[s] << 2^s)`，共 `⌈log2 N⌉` 级，`onehot = req & ~(pre[最后一级] << 1)`。头注释说明理由：`req & -req` 功能相同，但是一条 N 位的进位链，N 层门深。`ttg_onehot_to_idx` 是单个 `always_comb` 的循环；`ttg_first_set`、`ttg_onehot_mux`、`ttg_popcount`、`ttg_pick_k` 各有 `` `ifdef SYNTHESIS `` 的树形写法和仿真用的快速写法，二者由 `tests/common_prims/run.sh` 做随机等价检查。
+`ttg_first_set`、`ttg_onehot_mux`、`ttg_popcount`、`ttg_pick_k` 均已收敛为单一可综合树形实现（无 `` `ifdef SYNTHESIS `` 分叉，消除 Sim vs Synth Mismatch）：`ttg_first_set` 为 Kogge-Stone 前缀 OR 树，`ttg_onehot_mux` 为平衡堆序二叉 OR 树，`ttg_popcount` 为 3:2 CSA Wallace 树，`ttg_pick_k` 为 `O(NK log N)` 二进制分治（Sklansky）计数树。
 
 ## 5. 一拍内的数据流
 
