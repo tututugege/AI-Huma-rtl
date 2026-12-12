@@ -3,12 +3,19 @@ module: tlb_mmu
 area: backend
 rtl: rtl/backend/tlb_mmu
 model: trace-model back-end/Lsu/TlbMmu.cpp、back-end/Lsu/include/TlbMmu.h（类 `TlbMmu`，`Kind::DTLB`；LSU 的子模块 `RealLsu::dtlb`，没有单独的调度单元，在 `back.lsu` 的 `comb_translate` 里被调用）
-status: 整核周期与模型逐个相等（EXP-070：新增 `paddr_p1`/`paddr_m1` 随页表回填预计算，零周期变化消除 LSU/DTLB 往返 29b 加法器；fm_gate 77/77 + riscv-tests 152/152 零偏差）
-depth: TSMC 28nm HPC+ DC `tlb_mmu_bb` WNS `−0.03 ns`（`1.89 GHz`）/ `25` 级 / `57,685 µm²`；Yosys `61` 层 / `46,624` 单元
+status: 整核周期与模型逐个相等（`rtl/tlb-0cyc`：0-cycle 关键路径与逻辑级数优化；`lint.sh` 41 目录 + `lint_chip`/`lint_soc` 0 告警，`tests/tlb_mmu_eq` 600k 拍全等，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 零偏差，Linux 26/26 窗 PT/UP 100% 全等）
+depth: SMIC 12nm RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC）：`back_top` `tlb_mmu` Tier 2c `reg2reg` −0.50→−0.40 ns（+100 ps）、WNS −0.6076→−0.6054 ns、TNS −13.2%、Area 26,639→24,220 µm²（−9.08%），`back_top` PT `u_dtlb` +110 ps、TNS +925.5 ns、Area −2,427 µm²；`front_top` `tlb_mmu_core_1_1_64_0` Tier 2c WNS −0.11→−0.10 ns、Area −8.15%，`front_top` 三方 PT WNS/CPL 逐位持平 −0.3034/0.9072 ns、`u_core` +220 ps、TNS +855.6 ns（另独立 0.05 ns I/O 初筛：19 级 / 0.54 ns / WNS 0.00 ns / −9.3% 面积，0.400 ns Fmax 1.69→2.00 GHz）
 ---
 
 # tlb_mmu 设计文档
 
+> **0-cycle 关键路径与级数优化（`rtl/tlb-0cyc`）**：
+> - 切断 `walk_q -> u_early -> early_consume -> walk0 -> walk_same -> u_first_a -> a_ok -> refill_end -> u_store/tags_overlap -> entry_valid_q` 36 级长链：
+>   1. `walk_satp_match = (walk_q.satp == satp)` 在 `tlb_mmu_core` 中单点直接由 `walk_q` 计算，`walk_vpn_match[l]` 由 `walk_q.vpn` 直接比较，不再经 `early_consume` 门控；
+>   2. 利用**在途遍历不在表不变量**（`walk_q.active` 为真时 `u_store` 中不存在匹配 `(walk_q.vpn, satp_asid(walk_q.satp))` 的有效项，且 `translate && !early_consume` 时 `refill0_valid == 0`），将 `a_req_raw[l]` 彻底与 64 项 CAM `u_lookup` 及 `u_early` 解耦（`a_req_raw[l] = walk_q.active && walk_satp_match && walk_vpn_match[l] && live[l]`），`u_first_a` 与 `a_perm_ok` 同 `u_early` 全并行；附 `ifndef SYNTHESIS` SVA 逐拍核验不变量；
+>   3. `a_ok` 为真必蕴含 `walk_q.satp == satp` 与 `!early_consume`，故 `refill1` 与 `early_refill` 逐位全等，`refill_end` 恒为 `early_refill`（消除 `a_ok ? refill1 : early_refill` 多路器），使 `u_store` 的 64 路 `tags_overlap` 与 `u_early`/`u_first_a`/`write_en` 完全并行；`tags_overlap` 与 `vpn_match` 采用 Sv39 显式级位掩码消除 `max_lvl` 比较器；
+>   4. 在 `tlb_mmu_core` 中单次计算 64 项共享 `entry_asid_ok[i]` 供所有翻译口（与 peek 口）复用（64 路代替 320 路 16-bit 比较器）；`tlb_mmu_lane` 共享 `rf_tag_match` 并将三路 `port_base`/`compose_paddr_adj`/`perm_ok` 折叠为查表/回填双路 + 末级 2:1 选择；`walk_b` 仅对 28b 逐口差异字段（`vpn` + `is_store`）做 5:1 选择。
+>
 > **EXP-070 后端子系统时序优化（0 周期变化）**：
 > - 在 `tlb_mmu_pkg` / `tlb_mmu_lane` / `tlb_mmu_core` / `tlb_mmu` 中随翻译结果并行输出 29-bit `resp_paddr_p1` / `resp_paddr_m1`（兼容 Sv39 4K/2M/1G 大页与直通模式），将原 LSU L1 侧 `paddr[31:3] ± 1` 29-bit 加法器移出 EXU/LSU ↔ DTLB 跨模块关键路径。
 >
@@ -76,13 +83,13 @@ depth: TSMC 28nm HPC+ DC `tlb_mmu_bb` WNS `−0.03 ns`（`1.89 GHz`）/ `25` 级
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `tlb_mmu_pkg.sv` | 196 | 常量（响应码 `RES_MISS / RES_HIT / RES_FAULT` 是唯一定义，LSU 的 `lp_l1` 按名导入）、类型（`tlb_mmu_tag_t / _xlat_t / _entry_t / _walk_t / _ptw_resp_t`）、权限检查 `perm_ok`、标签匹配 `tag_match`、物理地址合成 `compose_paddr`、`satp_on / satp_asid`、规范地址检查 `va_canonical`、有效特权级 `effective_priv` |
-| `tlb_mmu.sv` | 101 | 顶层：端口适配，实例化 `tlb_mmu_core`（`FETCH = 0`、`ENTRIES = DTLB_ENTRIES`），`cancel = flush \|\| mispred` |
-| `tlb_mmu_core.sv` | 258 | N 口翻译核心（DTLB 和 ITLB 共用）：模式选择、提前退休、A / B 两次选择、walk 寄存器、回填和 PTW 端口输出 |
-| `tlb_mmu_lane.sv` | 176 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、权限、两种回填视图下的结果；`HAS_ADJ = !FETCH` 剥离 ITLB 不用的 `paddr ± 1` 逻辑 |
-| `tlb_mmu_lookup.sv` | 61 | 一个口的查表：64 项并行比较，由 `tlb_mmu_store` 重填去重保独热，直接 `ttg_onehot_mux` 选翻译（`HAS_ADJ=0` 时仅选 30b `{level,ppn,perm}`） |
+| `tlb_mmu_pkg.sv` | 233 | 常量（响应码 `RES_MISS / RES_HIT / RES_FAULT` 是唯一定义，LSU 的 `lp_l1` 按名导入）、类型（`tlb_mmu_tag_t / _xlat_t / _entry_t / _walk_t / _ptw_resp_t`）、权限检查 `perm_ok`、VPN 级位匹配 `vpn_match`、标签匹配 `tag_match`、重叠判定 `tags_overlap`（显式级位掩码）、物理地址合成 `compose_paddr / compose_paddr_adj`、`satp_on / satp_asid`、规范地址检查 `va_canonical`、有效特权级 `effective_priv` |
+| `tlb_mmu.sv` | 99 | 顶层：端口适配，实例化 `tlb_mmu_core`（`FETCH = 0`、`ENTRIES = DTLB_ENTRIES`），`cancel = flush \|\| mispred` |
+| `tlb_mmu_core.sv` | 309 | N 口翻译核心（DTLB 和 ITLB 共用）：共享 64 项 `entry_asid_ok`、`walk_satp_match`、模式选择、提前退休、解耦的 A / B 两次选择（不变量 SVA）、walk 寄存器（28b 窄 `walk_b` 选择）、恒等 `refill_end = early_refill` 和 PTW 端口输出 |
+| `tlb_mmu_lane.sv` | 122 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、共享 `rf_tag_match`、查表与回填两路并行 `compose_paddr / compose_paddr_adj / perm_ok` + 末级 2:1 选择；`HAS_ADJ = !FETCH` 剥离 ITLB 不用的 `paddr ± 1` 逻辑 |
+| `tlb_mmu_lookup.sv` | 63 | 一个口的查表：接收核心共享的 `entry_asid_ok`，仅做 64 项 27-bit `vpn_match` 并行比较，由 `tlb_mmu_store` 重填去重保独热，直接 `ttg_onehot_mux` 选翻译（`HAS_ADJ=0` 时仅选 30b `{level,ppn,perm}`） |
 | `tlb_mmu_early.sv` | 33 | walk 的响应已到时的提前退休：用 walk 寄存器里保存的上下文判权限，产生本拍回填 |
-| `tlb_mmu_store.sv` | 118 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；回填时用 `tags_overlap` 清除重叠旧项保独热，fence 清 valid 和指针；`STORE_ADJ = !FETCH` 使 ITLB 不例化 `ppn_p1/m1`（省 2,560 FF） |
+| `tlb_mmu_store.sv` | 120 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；回填时用并行 `tags_overlap` 清除重叠旧项保独热（`(entry_valid_q & ~overlap) \| repl_oh`），fence 清 valid 和指针；`STORE_ADJ = !FETCH` 使 ITLB 不例化 `ppn_p1/m1`（省 2,560 FF） |
 
 状态：`entry_valid_q [64]`、`entry_q [64]`（项内容不复位，只在 valid 置位时被读）、`repl_q`（6 位轮转指针，复位 0）、`walk_q`（99 位）。没有"挂起的回填"状态：模型里"本拍 comb 写、本拍 seq 提交"的影子在 RTL 里就是组合信号 `refill_end` 和 `walk_d`，回填当拍旁路给各口、时钟沿写阵列。
 
@@ -104,9 +111,9 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 
 模型里 5 个口按口号顺序依次服务，每个口看到前面的口留下的 walk、回填和 PTW 状态（口 0 优先级最高）。真正会改变共享状态的口一拍最多两个，RTL 并行算出来：
 
-- **A**：拍首 walk 在途时，第一个"缺失且页和 satp 与 walk 相同"的口（`a_req = miss0 & walk_same`，`ttg_first_set`）。它要么发请求（`!req_sent && ptw_req_ready`），要么消费响应（`req_sent && resp0_valid`）；响应页与 walk 页相同则 walk 退休（`a_retire`）：响应出错或 A 口权限不过 → 该口缺页；否则该口命中，物理地址由响应合成，并产生回填 `refill1`（`a_ok`）。A 之后的口在 A 成功时看到 `refill1`（视图 1）。
-- **B**：walk 拍首空闲（任何缺失口，视图 0），或被 A 退休（A 之后的缺失口：A 成功时用视图 1，A 出错时用视图 0），第一个缺失的口启动新 walk，`req_sent = ptw_req_ready`（PTW 能接就同拍发出）。三种情况各有一个 `ttg_first_set`，最后按情况选。其余缺失的口只能返回未命中。
-- 回填只有两个来源：拍首的 `early_refill`（视图 0）或 A 的 `refill1`（内容 = PTW 响应 + walk 页 + 当前 satp 的 ASID，与是哪个口无关），所以每个口对两个视图都预先算好 `miss0 / miss1` 和完整结果，核心的选择只控制最后的三选一：`use_refill1`（视图 1）优先于 `retire`（A 口自己，按 PTW 响应）优先于视图 0。
+- **A**：拍首 walk 在途时，第一个"在 walk 页与 satp 上活跃（`live && walk_satp_match && walk_vpn_match`）"的口。由于在途遍历不变量保证了 `walk_q.active` 期间表中必无 `(walk_q.vpn, satp_asid(walk_q.satp))` 匹配项，且 `translate && !early_consume` 蕴含 `refill0_valid == 0`，因此 `a_req_raw` 无需等待 64 项 CAM `u_lookup` 或 `u_early`，直接送入 `ttg_first_set` 与 `a_perm_ok`，再以 `!early_consume` 与 `early_done` 汇合产生 `a_issue / a_consume / a_retire / a_ok`。
+- **B**：walk 拍首空闲（任何缺失口，视图 0），或被 A 退休（A 之后的缺失口：A 成功时用视图 1，A 出错时用视图 0），第一个缺失的口启动新 walk，`req_sent = ptw_req_ready`（PTW 能接就同拍发出）。三种情况各有一个 `ttg_first_set`，最后按情况选，仅对 28-bit 口差异字段（`vpn` + `is_store`）做 5:1 选择，其余共享上下文（`satp / eff_priv / mxr / sum`）直接拼装。
+- 回填载荷唯一：`a_ok` 成立时必有 `walk_q.satp == satp` 且 `!early_consume`，故 A 产生的回填与 `early_refill` 逐位全等（`refill_end = early_refill`）。每个口只需对 `table_xlat` 与 `early_refill.xlat` 两路并行计算 `compose_paddr / compose_paddr_adj / perm_ok`，末级由单一 `use_rf_xlat = retire || (rf_tag_match && (use_refill1 || refill0_valid))` 做 2:1 选择。
 
 ### 5.5 提交
 
@@ -114,12 +121,30 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 
 ## 6. 关键路径与深度
 
-单模块综合（通用门代理）：`tlb_mmu` **67 层**，这是 EXP-042 把 8 个口的串行链改成并行时的测量（163 → 67，其中 `tlb_mmu_lookup` 61 → 33：64 位 `ttg_first_set` 由加法器式的 `req & -req` 改成对数深度的前缀或），提交说明里是 rv64 配置；之后口数改为 5（16de223），没有重测。我没有重新综合。
+### 6.1 权威 SMIC 12nm Tier 2c + Tier 2b `--pt-only`（`main` `8bd7caf` 真实边界约束，`CHAR_TCL_MISSES=0`，0 DRC，4 核标准 `compile_ultra`）
 
-从代码读出的长链（**未综合验证**）：请求 `req_vaddr` → `tlb_mmu_lookup` 的 64 路标签比较 → `ttg_first_set`（对数深度）→ `ttg_onehot_mux` 选翻译 → `tlb_mmu_lane` 的 `perm_ok` 和 `compose_paddr` → 末级三选一 → `resp_result / resp_paddr`；另一条是 `miss0` → `a_req` → `ttg_first_set` → `a_ok / use_refill1 / after_a` → 各口的 `result`，以及 B 的三个 `ttg_first_set` → `walk_b` → `walk_d / ptw_req_*`。在整核里，DTLB 请求前面还有 EXU 的 AGU 加法和 `lp_l1` 的 vaddr 选择，后面还有 `lp_stq_ent` 更新 STQ 项等（docs/LSU_TIMING.md 第 1、5 节有整核路径的分段数字，是更早的版本）。
+| 作用域 / 口径 | Base (`8bd7caf`) | New (`1fd6023`) | 变化 |
+| --- | --- | --- | --- |
+| **`back_top` Tier 2c (`tlb_mmu`, `tlb_mmu_char.tcl`)** | WNS `−0.6076 ns` / 内部 `reg2reg` `−0.50 ns` / TNS `−3,861.74` / Area `26,638.87 µm²` | **WNS `−0.6054 ns` / 内部 `reg2reg` `−0.40 ns` / TNS `−3,352.47` / Area `24,220.48 µm²`** | **`+2.2 ps` / `reg2reg +100 ps` / TNS `−13.2%` / Area `−9.08%`** |
+| **`back_top` Tier 2b `--pt-only`（2.34M cells）** | 全局 WNS `−0.61 ns` / TNS `−77,839` / `u_dtlb` `−0.60 ns` / 直通 max `0.540 ns` | **全局 WNS `−0.61 ns` / TNS `−76,913` / `u_dtlb` `−0.49 ns` / 直通 max `0.400 ns`** | **全局零退化 / TNS `+925.5 ns` / `u_dtlb +110 ps` / 直通 `−25.9%` / Area `−2,427 µm²`** |
+| **`front_top` Tier 2c (`tlb_mmu_core_1_1_64_0`)** | WNS `−0.11 ns` / CPL `0.06 ns` / Area `11,037.62 µm²` / Cells `26,327` | **WNS `−0.10 ns` / CPL `0.05 ns` / Area `10,137.88 µm²` / Cells `21,093`** | **`+10 ps` / `−10 ps` / Area `−8.15%` / Cells `−19.9%`** |
+| **`front_top` Tier 2b `--pt-only`（694K cells, 111 VMC 宏，三方对照）** | Orig & T2C-Base WNS `−0.3034 ns` / CPL `0.9072 ns` / TNS `−24,176` / `u_core` `−0.30 ns` | **全局 WNS `−0.3034 ns` / CPL `0.9072 ns` / TNS `−23,320` / `u_core` `−0.08 ns`** | **三方全局 WNS/CPL 0.0000 ns 逐位持平 / `u_core +220 ps` / TNS `+855.6 ns` / Area `−515 µm²`** |
+
+### 6.2 独立模块（统一 `0.05 ns` I/O 初筛与 Fmax 探测，SMIC 12nm 9T `RVT+LVT`, `SMIC12_ULVT=0`）
+
+| 版本 / 口径 | 时钟 | 逻辑级数 | CPL | WNS | TNS | 单元面积 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 基线 `exp093_dc`（`dc-ultra-fast`） | `0.667 ns` | `36` | `0.73 ns` | `−0.12 ns` | `−650.94 ns` | `28,200 µm²` |
+| 基线 `dc_base_ultra`（标准 `compile_ultra`） | `0.667 ns` | `17` | `0.54 ns` | `0.00 ns` | `0.00 ns` | `26,165 µm²` |
+| **优化后 `dc_new`（标准 `compile_ultra`）** | `0.667 ns` | **`19`** | **`0.54 ns`** | **`0.00 ns`** | **`0.00 ns`** | **`23,744 µm²` (−9.3%)** |
+| 基线 `dc_base_fmax`（标准 `compile_ultra`） | `0.400 ns` | `18` | `0.51 ns` | `−0.19 ns` (`1.69 GHz`) | `−1388.86 ns` | `28,160 µm²` |
+| **优化后 `dc_new_fmax`（标准 `compile_ultra`）** | `0.400 ns` | **`17`** | **`0.42 ns`** | **`−0.10 ns` (`2.00 GHz`)** | **`−632.49 ns`** | **`25,949 µm²` (−7.9%)** |
+
+优化前 `exp093_dc` 顶路径为 `walk_q[vpn] → u_early → early_consume → walk0 → u_lane.walk_same → u_first_a → a_ok → refill_end → u_store/tags_overlap → entry_valid_q`（36 级 / `0.73 ns`）；`dc_base_fmax` 下 reg2reg 顶路径为 `tag_q → u_lookup → a_ok → write_en → u_store`（`0.52 ns`），reg2out 为 `tag_q → u_lookup → u_lane → resp_paddr`（`0.51 ns`）。优化后在途遍历不变量切断了 `u_lookup → a_ok → u_store`，`refill_end = early_refill` 切断了 `a_ok → tags_overlap`，`entry_valid_q` 彻底退出 reg2reg 前 10；`0.400 ns` 推满时 reg2reg 与 reg2out 均降至 `0.42 ns`（Fmax `1.69 → 2.00 GHz`）。
 
 | 改动 | 提交 | 作用 |
 | --- | --- | --- |
+| 不变量解耦 `a_req_raw`、`refill_end = early_refill`、共享 ASID、双路 `u_lane`、28b `walk_b`、`tags_overlap` 级位掩码 | `rtl/tlb-0cyc` | SMIC 12nm `0.667 ns` 零违例且面积 −9.3%（相对 `exp093_dc` 36→19 级、CPL 0.73→0.54 ns、面积 −15.8%）；`0.400 ns` Fmax `1.69 → 2.00 GHz` |
 | 各口并行，A / B 两次选择代替口与口之间的串行链；`ttg_first_set` 对数深度 | `1d8688e` | 深度代理 163 → 67（在 261bd67 之前合入） |
 
 ## 7. 与模型的差异和取舍
@@ -144,17 +169,17 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 - 文件头的 `Ref:` 注释仍引用旧模型函数名（`TlbMmu::top_comb / translate_lsu_ports / flush / cancel_pending_walk / core_comb / lookup_table_comb / consume_completed_walk_refill`、`BackTop::comb_lsu_mmu`、"reference model commit 2f31e8d"），现行 `TlbMmu.cpp` 里是 `comb / translate_one / take_completed_walk / make_refill / seq`，语义对应但名字已不存在；
 - `tlb_mmu_pkg.sv` 里 `RV64 = 0`（Sv32）的各分支现行配置不用；
-- 没有模块级测试（`tests/tlb_par` 已删除，第 8 节）。
+- 没有模块级测试的历史缺口已在 `rtl/tlb-0cyc` 补齐（见第 8 节 `tests/tlb_mmu_eq`）。
 
 未核对（继承自旧文档）：旧文档 `docs/modules/tlb_mmu.md` 的验证部分（73 个真实程序的 trace、34 个变异体及其被谁抓到的表）描述的是已退役的 trace 回放体系，没有采用；其中"PTW 只用 `req.vaddr[31:12]` 和 `req.satp[21:0]`"这类 PTW 侧的消费者核对没有在本次重新验证（RTL 里 `ptw_walk_req_vpn` 27 位、`ptw_walk_req_root_ppn` 22 位与此一致，但没有读 PTW 一侧）。
 
 ## 8. 验证
 
-- **最新整核门禁（2026-11-28，`rtl/exu-clean`，EXP-072）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗（含 Sv39 遍历）PT/UP 全等。
-- **整核门禁**：`scripts/fm_gate.sh`，77 个程序，逐条提交对功能模型、周期对参考表 `scripts/ref_cycles.txt`。涉及翻译的：`pf-stress`（缺页压力）、`trap-precise-store`、`directed/memspec_pf`（错误路径上缺页的 load），以及所有在 M 态直通下的访存。M 态以外的 Sv39 翻译主要靠 Linux 启动覆盖。最近一次改 DTLB 的提交（16de223）说明写 fm_gate 67/67、周期等于当时的参考表、lint_chip 0；本次没有重跑。
-- **Linux**：`scripts/linux_gate.sh`（从复位启动，RTL 对模型）和 `scripts/linux_segments_cmp.sh`（检查点窗口）：Sv39、ASID、fence、页表遍历在这里被真正用到。
-- **Lint**：`scripts/lint_chip.sh`；`scripts/lint.sh` 对 `rtl/frontend rtl/backend/tlb_mmu` 和 `rtl/frontend/icache rtl/backend/tlb_mmu` 另有按目录的编译组合（`icache` 用到了这里的核心）。
-- **没有模块级测试**：EXP-042 时用过的 `tests/tlb_par/`（并行核心对旧的串行参考核心逐拍比较）在 16de223 改成每请求带 `req_is_store` 之后已不能构建，已在 64d5dbb 删除。**待补**：按现行 5 口、每请求一个访问类型（共用口上 load 与 store 混合）重写一个并排随机测试。
+- **最新整核门禁（2026-12-11，`rtl/tlb-0cyc`）**：`lint.sh`（41 目录 + `lint_chip` + `lint_soc`）0 告警；`tests/tlb_mmu_eq`（DTLB 5 口 + ITLB 1 口 + 2 peek 口，`sim` / `-DSYNTHESIS` / `--x-initial unique` 三模式各 200,158 拍 = 600,474 拍 + 故障注入验证）0 错误；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 全通且 0 周期差（含 `tlb_mmu_core` 不变量 SVA 逐拍检查）；Linux 26/26 窗（每窗 5.1M 指令，含 Sv39 遍历/ASID/超页/fence）PT/UP 指纹 100% 全等。
+- **整核门禁**：`scripts/fm_gate.sh`，78 个程序，逐条提交对功能模型、周期对参考表 `scripts/ref_cycles.txt`。涉及翻译的：`pf-stress`（缺页压力）、`trap-precise-store`、`directed/memspec_pf`（错误路径上缺页的 load），以及所有在 M 态直通下的访存。M 态以外的 Sv39 翻译主要靠 Linux 检查点覆盖。
+- **Linux**：`scripts/linux_gate.sh`（从复位启动，RTL 对模型）和 `scripts/linux_segments_cmp.sh`（26 窗检查点）：Sv39、ASID、fence、页表遍历在这里被真正用到。
+- **Lint**：`scripts/lint.sh`（含 `lint_chip.sh` 与 `lint_soc.sh`，并对 `rtl/backend/tlb_mmu` 与 `rtl/frontend/icache` 独立检查）。
+- **模块级等价测试**：`tests/tlb_mmu_eq/`（`eq_top.sv` + `run.sh`），将 `tlb_mmu_core`（DTLB 5 口与 ITLB 1 口 + 2 peek 口）与独立串行黄金参考模型并排逐拍对比，覆盖 `a_ok` + view 1 + 同拍 `walk_b`、4K/2M/1G 超页与全局/ASID 去重、`paddr ± 1` 跨页进借位、同拍 `cancel`/`fence`/`pf_page_drop`、64 项绕回与 20 万拍随机压力。
 - 旧体系的 trace 回放 + 随机 trace + 变异检查已随 `spec/` 一起退役。
 
 ## 9. 参数与开关速查
@@ -163,6 +188,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-12（`rtl/tlb-0cyc`，代码 SHA `1fd6023`）：0-cycle 关键路径与逻辑级数优化（在途遍历不在表不变量解耦 `a_req_raw`、`refill_end = early_refill` 消除 `a_ok` 串行链、共享 64 项 `entry_asid_ok`、`u_lane` 双路折叠、`walk_b` 28b 窄选择、`tags_overlap` 显式级位掩码），新增 `tests/tlb_mmu_eq` 并排随机/定向等价测试；权威 SMIC 12nm Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC）：`back_top` `tlb_mmu` `reg2reg +100 ps` / `u_dtlb +110 ps` / 面积 −9.08% / 全局 TNS `+925.5 ns`，`front_top` `tlb_mmu_core_1_1_64_0` WNS `+10 ps` / 面积 −8.15% / 三方 PT 全局 WNS/CPL 逐位持平 `−0.3034/0.9072 ns` / `u_core +220 ps` / TNS `+855.6 ns`（另独立 0.05 ns I/O 初筛 `19` 级 / `0.54 ns` / WNS `0.00 ns` / −9.3% 面积，`0.400 ns` Fmax `1.69 → 2.00 GHz`）；通过全仓 `lint`、`tlb_mmu_eq` 600k 拍+故障注入、`fm_gate` 78/78 0 周期差（开 `SOC_XINIT_UNIQUE=1`）及 Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-11-29 清理 D：去重（周期不变，本目录 RTL 不变）。`lp_pkg::MMU_MISS / MMU_HIT / MMU_PF`（与 `RES_MISS / RES_HIT / RES_FAULT` 同值）删除，`lp_l1` 改为导入 `tlb_mmu_pkg::RES_*`。LSU 寄存器 PL12 里的 DTLB 结果另有编码（命中 = 0），改名 `lp_pkg::PL12_TLB_*` 以区分，二者不互相赋值。
 - 2026-11-28 清理：删 `tlb_mmu_lane` 只被异或吸收的输入 `ptw_resp_level / ptw_resp_ppn` 及 `tlb_mmu_core` 对它们的驱动、`tlb_mmu_core` 一处无效 waiver；`tlb_mmu_pkg` 的 UNUSEDPARAM waiver 收窄到常量段（周期不变）。另删没有消费者的输出 `resp_hit`。
 - 2026-11-28（文档核对，无 RTL 变化）：ITLB 现在 `NPEEK = 1`；`tests/tlb_par` 已在 64d5dbb 删除；接口补 `resp_paddr_p1/m1`、`pf_page_*`、`walk_next_*`；文件表行数；门禁参考改为 `scripts/ref_cycles.txt`（77 个程序）。

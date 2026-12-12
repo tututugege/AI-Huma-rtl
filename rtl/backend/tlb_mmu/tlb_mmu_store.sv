@@ -26,7 +26,7 @@ module tlb_mmu_store import tlb_mmu_pkg::*; #(
   end
 `endif
 
-  logic [ENTRIES-1:0]  entry_valid_q, entry_valid_d;
+  logic [ENTRIES-1:0]  entry_valid_q, entry_valid_d, overlap, repl_oh;
   tlb_mmu_tag_t        tag_q   [ENTRIES];
   logic [LVL_W-1:0]    level_q [ENTRIES];
   logic [PPN_W-1:0]    ppn_q   [ENTRIES];
@@ -37,20 +37,22 @@ module tlb_mmu_store import tlb_mmu_pkg::*; #(
   assign write_en = refill_valid && !fence;
 
   // Ref: TlbMmu::seq (flush_pending_ branch, then refill_comb_ commit)
+  // overlap[] depends only on tag_q[] and early_refill.tag (walk_q + ptw_resp), computing in parallel with write_en.
   always_comb begin
-    entry_valid_d = entry_valid_q;
-    repl_d = repl_q;
+    repl_oh = ENTRIES'(1) << repl_q;
+    for (int i = 0; i < ENTRIES; i++) begin
+      overlap[i] = tags_overlap(tag_q[i], refill.tag);
+    end
     if (fence) begin
       entry_valid_d = '0;
-      repl_d = '0;
+      repl_d        = '0;
     end else if (write_en) begin
       // Invalidate any stale entry overlapping refill (4K/2M/1G & global/ASID) so lookup matches stay one-hot.
-      for (int i = 0; i < ENTRIES; i++) begin
-        if (entry_valid_q[i] && tags_overlap(tag_q[i], refill.tag))
-          entry_valid_d[i] = 1'b0;
-      end
-      entry_valid_d[repl_q] = 1'b1;
-      repl_d = repl_q + SLOT_W'(1);
+      entry_valid_d = (entry_valid_q & ~overlap) | repl_oh;
+      repl_d        = repl_q + SLOT_W'(1);
+    end else begin
+      entry_valid_d = entry_valid_q;
+      repl_d        = repl_q;
     end
   end
 

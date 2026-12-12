@@ -122,27 +122,54 @@ package tlb_mmu_pkg;
     return !fail;
   endfunction
 
-  // Ref: TlbMmu::entry_matches (without the valid bit)
+  // Ref: TlbMmu::entry_matches (VPN part only; ASID/global checked once per cycle in tlb_mmu_core)
   // every VPN field at or above the leaf's level must match (a superpage ignores the lower ones)
+  function automatic logic vpn_match(input logic [LVL_W-1:0] level, input logic [VPN_W-1:0] tag_vpn,
+                                     input logic [VPN_W-1:0] vpn);
+    if (RV64) begin
+      logic eq0, eq1, eq2;
+      eq0 = (tag_vpn[8:0]   == vpn[8:0]);
+      eq1 = (tag_vpn[17:9]  == vpn[17:9]);
+      eq2 = (tag_vpn[26:18] == vpn[26:18]);
+      return (eq2 || (&level)) && (eq1 || level[1]) && (eq0 || (|level));
+    end else begin
+      logic m;
+      m = 1'b1;
+      for (int k = 0; k < LEVELS; k++)
+        if (k >= int'(level) && tag_vpn[k*VPN_PART_W +: VPN_PART_W] != vpn[k*VPN_PART_W +: VPN_PART_W]) m = 1'b0;
+      return m;
+    end
+  endfunction
+
+  // Ref: TlbMmu::entry_matches (without the valid bit)
   function automatic logic tag_match(input tlb_mmu_tag_t t, input logic [VPN_W-1:0] vpn,
                                      input logic [ASID_W-1:0] asid);
-    logic m;
-    m = t.global_page || t.asid == asid;
-    for (int k = 0; k < LEVELS; k++)
-      if (k >= int'(t.level) && t.vpn[k*VPN_PART_W +: VPN_PART_W] != vpn[k*VPN_PART_W +: VPN_PART_W]) m = 1'b0;
-    return m;
+    return (t.global_page || (t.asid == asid)) && vpn_match(t.level, t.vpn, vpn);
   endfunction
 
   // True iff two TLB tags can match some common (vpn, asid) lookup (handles 4K/2M/1G superpage overlap
   // and global vs non-global ASID overlap). Used on refill to keep lookup matches strictly one-hot.
   function automatic logic tags_overlap(input tlb_mmu_tag_t a, input tlb_mmu_tag_t b);
-    logic m;
-    logic [LVL_W-1:0] max_lvl;
-    m = a.global_page || b.global_page || (a.asid == b.asid);
-    max_lvl = (a.level > b.level) ? a.level : b.level;
-    for (int k = 0; k < LEVELS; k++)
-      if (k >= int'(max_lvl) && a.vpn[k*VPN_PART_W +: VPN_PART_W] != b.vpn[k*VPN_PART_W +: VPN_PART_W]) m = 1'b0;
-    return m;
+    logic ag;
+    ag = a.global_page || b.global_page || (a.asid == b.asid);
+    if (RV64) begin
+      logic eq0, eq1, eq2, ok0, ok1, ok2;
+      eq0 = (a.vpn[8:0]   == b.vpn[8:0]);
+      eq1 = (a.vpn[17:9]  == b.vpn[17:9]);
+      eq2 = (a.vpn[26:18] == b.vpn[26:18]);
+      ok0 = eq0 || (|a.level) || (|b.level);
+      ok1 = eq1 || a.level[1] || b.level[1];
+      ok2 = eq2 || (&a.level) || (&b.level);
+      return ag && ok2 && ok1 && ok0;
+    end else begin
+      logic m;
+      logic [LVL_W-1:0] max_lvl;
+      m = ag;
+      max_lvl = (a.level > b.level) ? a.level : b.level;
+      for (int k = 0; k < LEVELS; k++)
+        if (k >= int'(max_lvl) && a.vpn[k*VPN_PART_W +: VPN_PART_W] != b.vpn[k*VPN_PART_W +: VPN_PART_W]) m = 1'b0;
+      return m;
+    end
   endfunction
 
   // 32-bit physical address: the offset below a leaf of level L is 12 + VPN_PART_W * L bits, from the virtual address
