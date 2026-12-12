@@ -697,37 +697,24 @@ module l3_slice
 
   // =========================================================================
   // Ring-Buffer r_out_q Next State (Step 1 pop + dp3_q + Step 3 refill waiters)
+  // Targeted ring-buffer writes (zero full-table rout_d writeback).
   // =========================================================================
-  l3_up_r_t   rout_d [L3_ROUT_N];
-  logic [3:0] rout_head_d, rout_tail_d;
+  logic [3:0] rout_head_d, rout_tail_d, rout_base_ref;
   logic [4:0] rout_cnt_d;
+  logic       rout_dp_push;
 
   always_comb begin
-    logic       do_pop, dp_last_v;
-    logic [3:0] base_ref;
+    logic       do_pop;
     logic [4:0] push_cnt;
 
-    do_pop    = egress_pop && (rout_cnt_q != 5'd0);
-    dp_last_v = dp3_q.v;
-    base_ref  = rout_tail_q + {3'd0, dp_last_v};
-    push_cnt  = {4'd0, dp_last_v} + (s3_refill_push_v ? {2'b0, s3_refill_wcnt} : 5'd0);
+    do_pop        = egress_pop && (rout_cnt_q != 5'd0);
+    rout_dp_push  = dp3_q.v;
+    rout_base_ref = rout_tail_q + {3'd0, rout_dp_push};
+    push_cnt      = {4'd0, rout_dp_push} + (s3_refill_push_v ? {2'b0, s3_refill_wcnt} : 5'd0);
 
     rout_head_d = do_pop ? (rout_head_q + 4'd1) : rout_head_q;
     rout_tail_d = rout_tail_q + push_cnt[3:0];
     rout_cnt_d  = rout_cnt_q - {4'd0, do_pop} + push_cnt;
-
-    for (int i = 0; i < L3_ROUT_N; i++) begin
-      logic [3:0] rel;
-      rout_d[i] = rout_q_q[i];
-      rel       = 4'(i) - base_ref;
-      if (dp_last_v && (4'(i) == rout_tail_q)) begin
-        rout_d[i] = '{id: dp3_q.up_id, len: dp3_q.len,
-                      beat: 1'b0, data: dp3_q.data};
-      end else if (s3_refill_push_v && (rel < {1'b0, s3_refill_wcnt})) begin
-        rout_d[i] = '{id: s3_refill_wid[rel[1:0]], len: s3_refill_wlen[rel[1:0]],
-                      beat: 1'b0, data: s3_refill_data};
-      end
-    end
   end
 
   // =========================================================================
@@ -1193,7 +1180,15 @@ module l3_slice
     if (rd_do_push) rd_q_q[rd_tail_q] <= rd_push_req;
     if (wr_do_push) wr_q_q[wr_tail_q] <= wr_push_req;
     if (pf_do_push) pf_q_q[pf_tail_q] <= pf_push_line;
-    for (int i = 0; i < L3_ROUT_N; i++) rout_q_q[i]    <= rout_d[i];
+    if (rout_dp_push) begin
+      rout_q_q[rout_tail_q] <= '{id: dp3_q.up_id, len: dp3_q.len, beat: 1'b0, data: dp3_q.data};
+    end
+    for (int w = 0; w < L3_WAIT_N; w++) begin
+      if (s3_refill_push_v && (3'(w) < s3_refill_wcnt)) begin
+        rout_q_q[4'(rout_base_ref + 4'(w))] <= '{id: s3_refill_wid[w], len: s3_refill_wlen[w],
+                                                 beat: 1'b0, data: s3_refill_data};
+      end
+    end
     for (int i = 0; i < L3_MSHR_N; i++) mshr_data_q[i] <= mshr_data_d[i];
     for (int i = 0; i < L3_VQD_N;  i++) begin
       vqd_wdata_q[i] <= vqd_wdata_d[i];

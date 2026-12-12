@@ -29,16 +29,16 @@ module l2_bingo_agt
 
   function automatic logic [30:0] plru32_update(input logic [30:0] p, input logic [4:0] s);
     logic [30:0] n;
-    int node;
-    n = p;
-    node = 0;
+    logic [4:0]  node;
+    n    = p;
+    node = 5'd0;
     for (int lvl = 4; lvl >= 0; lvl--) begin
       if (s[lvl]) begin
         n[node] = 1'b0;
-        node = 2 * node + 2;
+        node    = {node[3:0], 1'b0} + 5'd2;
       end else begin
         n[node] = 1'b1;
-        node = 2 * node + 1;
+        node    = {node[3:0], 1'b1};
       end
     end
     return n;
@@ -46,12 +46,12 @@ module l2_bingo_agt
 
   function automatic logic [4:0] plru32_victim(input logic [30:0] p);
     logic [4:0] s;
-    int node;
-    s = 5'd0;
-    node = 0;
+    logic [4:0] node;
+    s    = 5'd0;
+    node = 5'd0;
     for (int lvl = 4; lvl >= 0; lvl--) begin
       s[lvl] = p[node];
-      node = p[node] ? (2 * node + 2) : (2 * node + 1);
+      node   = p[node] ? ({node[3:0], 1'b0} + 5'd2) : {node[3:0], 1'b1};
     end
     return s;
   endfunction
