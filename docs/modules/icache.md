@@ -62,7 +62,7 @@ depth: Tier 1 TSMC 28nm (Yosys+PrimeTime STA, clk=0.65ns, eda-07): icache 77 层
 | 缓存行请求 | 总长 63（= 行字节数 - 1） | `mem_req_total_size`（`icache_ctl`） |
 | 不缓存的取指 | 物理页号高两位为 0，即物理地址 < 0x40000000，总长 3，旁路 | `ic_is_uncache`（`icache_pkg`） |
 | 替换 | SRRIP（4 路每组 `IC_WAYS×2 = 8` 位 RRPV；先用无效路，否则 RRPV 最大路，无效时退回全局指针 +1） | `icache_arr`：`repl_q`；`icache_swap`：`replace_next` |
-| 存储容量 | 数据 `Lo/Hi` 各 `1024×256b` 1RW（`16 × 1024×32` 宏）；标签 `2×4×128×20b`、有效位 `1024b`、SRRIP `256×8b`（Even/Odd FF） | `icache_arr`：`DATA_DEPTH = IC_WAYS × IC_SETS`、`HALF_W = IC_LINE_W / 2`、`BSETS = IC_SETS / 2` |
+| 存储容量 | 数据 `Lo/Hi` 各 `1024×256b` 1RW（`16 × 1024×32` 宏）；标签 `2×(128×80b)` 与有效位 `2×(128×4b)` 封装在 2 份 `icache_tag_bank` 1D 存储叶子；SRRIP `256×8b` | `icache_arr` + `icache_tag_bank`：`DATA_DEPTH = IC_WAYS × IC_SETS`、`HALF_W = IC_LINE_W / 2`、`BSETS = IC_SETS / 2` |
 | FDIP | 8 项地址队列、2 个预取事务、1 项回填缓冲 | `icache_fdip`：`FDIP_Q`、`FDIP_N`、`FDIP_TX_BASE` |
 
 数据 SRAM（`ttg_sram_1rw`）在复位里清零，见 [common.md](common.md) 4.1 节。
@@ -106,7 +106,8 @@ depth: Tier 1 TSMC 28nm (Yosys+PrimeTime STA, clk=0.65ns, eda-07): icache 77 层
 | `icache.sv` | 255 | 顶层：F0 → F1 两级（`f1_q`）、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
 | `icache_ctl.sv` | 238 | 例化下面各块，选择、寄存器、冲刷合并、存储侧输出 |
-| `icache_arr.sv` | 211 | 阵列：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×2）、奇偶两组触发器标签 / 有效位、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
+| `icache_arr.sv` | 240 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份 `icache_tag_bank`（Even/Odd）、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
+| `icache_tag_bank.sv` | 57 | 单 bank 纯 1D 标签/有效位 FF 存储叶子（`tag_q[128]` 80b 宽 + `valid_q[128]` 4b 宽，全 1D packed 端口，便于等价性验证按 word-level memory 抽象） |
 | `icache_itlb.sv` | 260 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
 | `icache_idle.sv` | 58 | 空闲态一步 |

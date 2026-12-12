@@ -36,25 +36,74 @@ module icache_arr import icache_pkg::*; (
   localparam int HALF_W     = IC_LINE_W / 2;
   localparam int BSETS      = IC_SETS / 2;
   localparam int ROW_W      = IC_IDX_W - 1;
+  localparam int WAY_TAG_W  = IC_WAYS * IC_TAG_W;
 
-  // Even/Odd 2-bank FF tag & valid arrays (A and A+1 guaranteed opposite banks, zero conflict)
-  logic [IC_TAG_W-1:0] tag_q   [2][IC_WAYS][BSETS];
-  logic [BSETS-1:0]    valid_q [2][IC_WAYS];
+  // SRRIP state (1D array; tag/valid live in 2x icache_tag_bank 1D leaves)
   logic [IC_RB-1:0]    repl_q  [IC_SETS];
 
   logic [IC_IDX_W-1:0] b_idx;
-  logic                a_bk, b_bk, fp_bk, fw_bk, eff_w_bk;
+  logic                a_bk, fp_bk, fw_bk, eff_w_bk;
   logic [ROW_W-1:0]    a_row, b_row, fp_row, fw_row, eff_w_row;
 
   assign b_idx  = rd_index + IC_IDX_W'(1);
   assign a_bk   = rd_index[0];
   assign a_row  = rd_index[IC_IDX_W-1:1];
-  assign b_bk   = ~a_bk;
   assign b_row  = b_idx[IC_IDX_W-1:1];
   assign fp_bk  = fdip_peek_index[0];
   assign fp_row = fdip_peek_index[IC_IDX_W-1:1];
   assign fw_bk  = fdip_w_index[0];
   assign fw_row = fdip_w_index[IC_IDX_W-1:1];
+
+  // Even/Odd 2-bank 1D tag & valid storage leaves (A and A+1 guaranteed opposite banks, zero conflict)
+  logic [WAY_TAG_W-1:0] bk_ab_tags  [2];
+  logic [IC_WAYS-1:0]   bk_ab_valid [2];
+  logic [WAY_TAG_W-1:0] bk_fp_tags  [2];
+  logic [IC_WAYS-1:0]   bk_fp_valid [2];
+  logic [WAY_TAG_W-1:0] bk_fw_tags  [2];
+  logic [IC_WAYS-1:0]   bk_fw_valid [2];
+
+  logic                eff_fdip_we, eff_we;
+  logic [IC_IDX_W-1:0] eff_w_index;
+  logic [IC_WAY_W-1:0] eff_w_way, fdip_repl_way, fdip_w_way;
+  logic [IC_TAG_W-1:0] eff_w_tag;
+  logic [IC_LINE_W-1:0] eff_w_line;
+  logic [IC_RB-1:0]    rrow, wrow, nrow_we, nrow_hit, fdip_rrow, nrow_fdip;
+
+  for (genvar bk = 0; bk < 2; bk++) begin : g_tag_bank
+    icache_tag_bank #(
+      .DEPTH (BSETS),
+      .WAYS  (IC_WAYS),
+      .TAG_W (IC_TAG_W)
+    ) u_tag_bank (
+      .clk      (clk),
+      .rst_n    (rst_n),
+      .inv_all  (inv_all),
+      .ab_row   ((a_bk == 1'(bk)) ? a_row : b_row),
+      .ab_tags  (bk_ab_tags[bk]),
+      .ab_valid (bk_ab_valid[bk]),
+      .fp_row   (fp_row),
+      .fp_tags  (bk_fp_tags[bk]),
+      .fp_valid (bk_fp_valid[bk]),
+      .fw_row   (fw_row),
+      .fw_tags  (bk_fw_tags[bk]),
+      .fw_valid (bk_fw_valid[bk]),
+      .we       (eff_we && (eff_w_bk == 1'(bk))),
+      .w_row    (eff_w_row),
+      .w_way    (eff_w_way),
+      .w_tag    (eff_w_tag)
+    );
+  end
+
+  logic [WAY_TAG_W-1:0] a_tags, b_tags, fp_tags, fw_tags;
+  logic [IC_WAYS-1:0]   a_valid, b_valid, fp_valid, fw_valid;
+  assign a_tags   = a_bk  ? bk_ab_tags[1]  : bk_ab_tags[0];
+  assign a_valid  = a_bk  ? bk_ab_valid[1] : bk_ab_valid[0];
+  assign b_tags   = a_bk  ? bk_ab_tags[0]  : bk_ab_tags[1];
+  assign b_valid  = a_bk  ? bk_ab_valid[0] : bk_ab_valid[1];
+  assign fp_tags  = fp_bk ? bk_fp_tags[1]  : bk_fp_tags[0];
+  assign fp_valid = fp_bk ? bk_fp_valid[1] : bk_fp_valid[0];
+  assign fw_tags  = fw_bk ? bk_fw_tags[1]  : bk_fw_tags[0];
+  assign fw_valid = fw_bk ? bk_fw_valid[1] : bk_fw_valid[0];
 
   logic [IC_WAYS-1:0] way_valid, way_match, way_invalid, hit_oh, invalid_oh;
   logic [IC_WAYS-1:0] b_way_match, b_hit_oh, fp_match, ff_match, ff_inv, ff_inv_oh;
@@ -62,12 +111,12 @@ module icache_arr import icache_pkg::*; (
   logic [IC_WAY_W-1:0] hit_idx, b_hit_idx, first_inv_idx, ff_inv_idx;
 
   for (genvar w = 0; w < IC_WAYS; w++) begin : g_cmp
-    assign way_valid[w]   = valid_q[a_bk][w][a_row];
-    assign way_match[w]   = way_valid[w] && (tag_q[a_bk][w][a_row] == cmp_tag);
-    assign b_way_match[w] = valid_q[b_bk][w][b_row] && (tag_q[b_bk][w][b_row] == cmp_tag);
-    assign fp_match[w]    = valid_q[fp_bk][w][fp_row] && (tag_q[fp_bk][w][fp_row] == fdip_peek_tag);
-    assign ff_match[w]    = valid_q[fw_bk][w][fw_row] && (tag_q[fw_bk][w][fw_row] == fdip_w_tag);
-    assign ff_inv[w]      = !valid_q[fw_bk][w][fw_row];
+    assign way_valid[w]   = a_valid[w];
+    assign way_match[w]   = way_valid[w] && (a_tags[w * IC_TAG_W +: IC_TAG_W] == cmp_tag);
+    assign b_way_match[w] = b_valid[w] && (b_tags[w * IC_TAG_W +: IC_TAG_W] == cmp_tag);
+    assign fp_match[w]    = fp_valid[w] && (fp_tags[w * IC_TAG_W +: IC_TAG_W] == fdip_peek_tag);
+    assign ff_match[w]    = fw_valid[w] && (fw_tags[w * IC_TAG_W +: IC_TAG_W] == fdip_w_tag);
+    assign ff_inv[w]      = !fw_valid[w];
   end
 
   assign way_invalid = ~way_valid;
@@ -119,13 +168,6 @@ module icache_arr import icache_pkg::*; (
     return nr;
   endfunction
 
-  logic                eff_fdip_we, eff_we;
-  logic [IC_IDX_W-1:0] eff_w_index;
-  logic [IC_WAY_W-1:0] eff_w_way, fdip_repl_way, fdip_w_way;
-  logic [IC_TAG_W-1:0] eff_w_tag;
-  logic [IC_LINE_W-1:0] eff_w_line;
-  logic [IC_RB-1:0]    rrow, wrow, nrow_we, nrow_hit, fdip_rrow, nrow_fdip;
-
   always_comb begin
     rrow          = repl_q[rd_index];
     repl_way      = srrip_victim(rrow);
@@ -149,17 +191,7 @@ module icache_arr import icache_pkg::*; (
     eff_w_row   = eff_w_index[IC_IDX_W-1:1];
   end
 
-  // Tag, Valid, and SRRIP sequential storage
-  always_ff @(posedge clk) begin
-    if (eff_we) tag_q[eff_w_bk][eff_w_way][eff_w_row] <= eff_w_tag;
-    if (!rst_n || inv_all) begin
-      for (int bk = 0; bk < 2; bk++)
-        for (int w = 0; w < IC_WAYS; w++) valid_q[bk][w] <= '0;
-    end else if (eff_we) begin
-      valid_q[eff_w_bk][eff_w_way][eff_w_row] <= 1'b1;
-    end
-  end
-
+  // SRRIP sequential storage (tag/valid live in g_tag_bank)
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       for (int i = 0; i < IC_SETS; i++) repl_q[i] <= '0;
