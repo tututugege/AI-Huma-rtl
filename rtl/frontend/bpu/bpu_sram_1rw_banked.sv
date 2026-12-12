@@ -2,7 +2,7 @@
 // Clean Multi-Bank single-port 1RW synchronous SRAM wrapper for BPU arrays (1-Taken: 1 rd0 + 1 wr + optional clr/rst).
 `default_nettype none
 
-module bpu_sram_1rw_banked #(
+module bpu_sram_1rw_banked import ttg_sram_pkg::SRAM_SWEEP_AW; #(
   parameter bit DIRECT_CE=0, PREDECODE=0,
   parameter int    W           = 64,
   parameter int    DEPTH       = 4096,
@@ -16,6 +16,7 @@ module bpu_sram_1rw_banked #(
 ) (
   input  logic                     clk,
   input  logic                     rst_n,   // array sweep to INIT while low (ttg_sram_1rw INIT_SWEEP)
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // Predict read port 0
   input logic [NB-1:0] bank_ce, bank_read,
   input  logic                     rd0_en,
@@ -117,7 +118,7 @@ module bpu_sram_1rw_banked #(
       .INIT_VAL(INIT),
       .TAG     (TAG)
     ) u_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (bk_en[b]),
       .we   (bk_we[b]),
       .addr (bk_addr[b]),
@@ -128,16 +129,26 @@ module bpu_sram_1rw_banked #(
   end
 
   always_ff @(posedge clk) begin
-    if (rd0_en) rd0_bk_q <= rd0_bk;
-    if (HAS_CLR_RD && clr_rd_en) clr_bk_q <= clr_bk;
+    if (!rst_n) begin
+      rd0_bk_q <= '0;
+      clr_bk_q <= '0;
+    end else begin
+      if (rd0_en) rd0_bk_q <= rd0_bk;
+      if (HAS_CLR_RD && clr_rd_en) clr_bk_q <= clr_bk;
+    end
   end
 
   if (HOLD_RD0) begin : g_hold_rd0
     logic         rd0_en_q;
     logic [W-1:0] rd0_hold_q;
     always_ff @(posedge clk) begin
-      rd0_en_q <= rd0_en;
-      if (rd0_en_q) rd0_hold_q <= bk_rdata[rd0_bk_q];
+      if (!rst_n) begin
+        rd0_en_q   <= 1'b0;
+        rd0_hold_q <= INIT;
+      end else begin
+        rd0_en_q <= rd0_en;
+        if (rd0_en_q) rd0_hold_q <= bk_rdata[rd0_bk_q];
+      end
     end
     assign rd0_data = rd0_en_q ? bk_rdata[rd0_bk_q] : rd0_hold_q;
   end else begin : g_no_hold_rd0

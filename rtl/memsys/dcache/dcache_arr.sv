@@ -7,10 +7,12 @@
 // - Strict TRUE 1RW invariant !(re && we) on all 40 SRAM macros, checked by simulation SVAs.
 module dcache_arr
   import dcache_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
   import ttg_util_pkg::ttg_plru4_touch;
 (
   input  logic                 clk,
   input  logic                 rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // S1 synchronous SRAM read launch (for next cycle's S2 lookup)
   input  logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
   input  logic [SET_W-1:0]     s1_rd_set     [NSLOT],
@@ -55,12 +57,11 @@ module dcache_arr
   input  logic [LINE_BITS-1:0] fw_data
 );
 
-  // ------------------------------------------------------------------ control FFs (256 sets x 4 ways)
-  logic [WAYS-1:0] valid_q [SETS];
-  logic [WAYS-1:0] dirty_q [SETS];
-  logic [WAYS-1:0] pf_q    [SETS];
-  logic [2:0]      plru_q  [SETS];
-  logic [2:0]      plru_d  [SETS];
+  // ------------------------------------------------------------------ control FFs (256 sets x 4 ways, packed)
+  logic [SETS-1:0][WAYS-1:0] valid_q;
+  logic [SETS-1:0][WAYS-1:0] dirty_q;
+  logic [SETS-1:0][WAYS-1:0] pf_q;
+  logic [SETS-1:0][2:0]      plru_q;
 
   // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2)
   logic [WAYS-1:0] rd_valid_q [NSLOT];
@@ -82,31 +83,45 @@ module dcache_arr
   assign fs_dirty = dirty_q[fs_set];
   assign fs_plru  = plru_q[fs_set];
 
-  // Multi-slot same-set PLRU update chain (slot order 0..NSLOT-1 then fw_en, matching Dcache_Write)
+  // Targeted <=8-port same-set merged PLRU update (slot order 0..NSLOT-1 then fw_en, matching Dcache_Write)
+  localparam int NPLRU = NSLOT + 1;
+  logic [NPLRU-1:0] plru_en, plru_last;
+  logic [SET_W-1:0] plru_set [NPLRU];
+  logic [1:0]       plru_way [NPLRU];
+  logic [2:0]       plru_val [NPLRU];
   always_comb begin
-    for (int s = 0; s < SETS; s++) begin
-      logic [2:0] p;
-      p = plru_q[s];
-      for (int k = 0; k < NSLOT; k++) begin
-        if (lu_en[k] && (rd_addr[k][OFF_W +: SET_W] == SET_W'(s))) begin
-          p = ttg_plru4_touch(p, lu_way[k]);
-        end
+    for (int k = 0; k < NSLOT; k++) begin
+      plru_en[k]  = lu_en[k];
+      plru_set[k] = rd_addr[k][OFF_W +: SET_W];
+      plru_way[k] = lu_way[k];
+    end
+    plru_en[NSLOT]  = fw_en;
+    plru_set[NSLOT] = fw_set;
+    plru_way[NSLOT] = fw_way;
+
+    for (int p = 0; p < NPLRU; p++) plru_val[p] = '0;
+    for (int p = 0; p < NPLRU; p++) begin
+      logic [2:0] base;
+      logic       later;
+      base = plru_q[plru_set[p]];
+      for (int j = 0; j < p; j++) begin
+        if (plru_en[j] && (plru_set[j] == plru_set[p])) base = plru_val[j];
       end
-      if (fw_en && (fw_set == SET_W'(s))) begin
-        p = ttg_plru4_touch(p, fw_way);
+      plru_val[p] = ttg_plru4_touch(base, plru_way[p]);
+      later = 1'b0;
+      for (int j = p + 1; j < NPLRU; j++) begin
+        if (plru_en[j] && (plru_set[j] == plru_set[p])) later = 1'b1;
       end
-      plru_d[s] = p;
+      plru_last[p] = plru_en[p] && !later;
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int s = 0; s < SETS; s++) begin
-        valid_q[s] <= '0;
-        dirty_q[s] <= '0;
-        pf_q[s]    <= '0;
-        plru_q[s]  <= '0;
-      end
+      valid_q <= '0;
+      dirty_q <= '0;
+      pf_q    <= '0;
+      plru_q  <= '0;
       for (int k = 0; k < NSLOT; k++) begin
         rd_valid_q[k] <= '0;
         rd_pf_q[k]    <= '0;
@@ -123,7 +138,9 @@ module dcache_arr
         dirty_q[fw_set][fw_way] <= fw_dirty;
         pf_q[fw_set][fw_way]    <= fw_pf;
       end
-      for (int s = 0; s < SETS; s++) plru_q[s] <= plru_d[s];
+      for (int p = 0; p < NPLRU; p++) begin
+        if (plru_last[p]) plru_q[plru_set[p]] <= plru_val[p];
+      end
       for (int k = 0; k < NSLOT; k++) begin
         if (s1_rd_en[k]) begin
           rd_valid_q[k] <= valid_q[s1_rd_set[k]];
@@ -165,6 +182,7 @@ module dcache_arr
     ) u_tag_sram (
       .clk  (clk),
       .rst_n(rst_n),
+      .rst_sw_addr(rst_sw_addr),
       .en   (t_en),
       .we   (t_we),
       .addr (t_addr),
@@ -195,6 +213,7 @@ module dcache_arr
   ) u_tag_fs_sram (
     .clk  (clk),
     .rst_n(rst_n),
+    .rst_sw_addr(rst_sw_addr),
     .en   (fs_t_en),
     .we   (fs_t_we),
     .addr (fs_t_addr),
@@ -268,6 +287,7 @@ module dcache_arr
       ) u_data_sram (
         .clk  (clk),
         .rst_n(rst_n),
+        .rst_sw_addr(rst_sw_addr),
         .en   (d_en),
         .we   (d_we),
         .addr (d_addr),

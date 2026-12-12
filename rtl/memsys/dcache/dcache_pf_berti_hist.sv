@@ -57,9 +57,9 @@ module dcache_pf_berti_hist
   localparam int HIST_W = $bits(hist_e_t);
 
   // ---------------- state ----------------
-  logic [HWAYS-1:0]          hist_v_q [HSETS];
-  logic [HWAYS*HIST_W-1:0]   hist_q   [HSETS];
-  logic [3:0]                hptr_q   [HSETS];
+  logic [HSETS-1:0][HWAYS-1:0] hist_v_q;
+  logic [HWAYS*HIST_W-1:0]     hist_q   [HSETS];
+  logic [HSETS-1:0][3:0]       hptr_q;
 
   logic [INFL_N-1:0] infl_v_q;
   infl_e_t           infl_q   [INFL_N];
@@ -76,6 +76,7 @@ module dcache_pf_berti_hist
   logic [5:0]        pfl_ptr_q;
 
   srch_e_t           srchq_q [SRCHQ_N];
+  logic [1:0]        srchq_head_q, srchq_tail_q;
   logic [2:0]        srchq_n_q;
 
   function automatic logic [2:0] hset(input logic [8:0] pc9);
@@ -86,29 +87,37 @@ module dcache_pf_berti_hist
     return (diff > 20'd4095) ? 12'd4095 : diff[11:0];
   endfunction
 
-  // ---------------- 1. 2-stage pipelined 16-way history search on srchq_q[0] ----------------
-  // Stage H1: 16-way hist_q lookup -> (h1_v_q, h1_pc_q, h1_ok_q, h1_d_q).
+  // ---------------- 1. 2-stage pipelined 16-way history search on srchq_q[srchq_head_q] ----------------
+  // Stage H1: shared single 1344-bit hist_q read port (training dedup tset has priority over search sset).
   // Stage H2: 16x16 pairwise delta dedup -> (srch_v, srch_pc, srch_uniq, srch_d).
-  logic               h1_v_q, h1_go;
-  logic [31:0]        h1_pc_q;
-  logic [HWAYS-1:0]   h1_ok_q;
-  logic signed [6:0]  h1_d_q [HWAYS];
+  logic                    h1_v_q, h1_go;
+  logic [31:0]             h1_pc_q;
+  logic [HWAYS-1:0]        h1_ok_q;
+  logic signed [6:0]       h1_d_q [HWAYS];
 
-  logic [2:0]        sset;
-  logic [25:0]       q_hi, q_hi_p1, q_hi_m1;
-  logic [5:0]        q_lo;
-  logic [19:0]       q_t_cut;
-  logic [HWAYS-1:0]  w_ok;
-  logic signed [6:0] w_d [HWAYS];
+  srch_e_t                 srch_head;
+  logic [2:0]              tset, sset, hist_rset;
+  logic [HWAYS*HIST_W-1:0] hist_row;
+  logic [HWAYS-1:0]        hist_vrow;
+  logic [25:0]             q_hi, q_hi_p1, q_hi_m1;
+  logic [5:0]              q_lo;
+  logic [19:0]             q_t_cut;
+  logic [HWAYS-1:0]        w_ok;
+  logic signed [6:0]       w_d [HWAYS];
 
   always_comb begin
-    h1_go   = !srch_stall && !h1_v_q && (srchq_n_q != 3'd0);
-    sset    = hset(srchq_q[0].pc[9:1]);
-    q_hi    = srchq_q[0].line[31:6];
-    q_lo    = srchq_q[0].line[5:0];
-    q_hi_p1 = q_hi + 26'd1;
-    q_hi_m1 = q_hi - 26'd1;
-    q_t_cut = srchq_q[0].t_dem - {8'b0, srchq_q[0].lat};
+    srch_head = srchq_q[srchq_head_q];
+    tset      = hset(trn_pc[9:1]);
+    sset      = hset(srch_head.pc[9:1]);
+    hist_rset = trn_v ? tset : sset;
+    hist_row  = hist_q[hist_rset];
+    hist_vrow = hist_v_q[hist_rset];
+    h1_go     = !srch_stall && !h1_v_q && (srchq_n_q != 3'd0) && (!trn_v || (sset == tset));
+    q_hi      = srch_head.line[31:6];
+    q_lo      = srch_head.line[5:0];
+    q_hi_p1   = q_hi + 26'd1;
+    q_hi_m1   = q_hi - 26'd1;
+    q_t_cut   = srch_head.t_dem - {8'b0, srch_head.lat};
     for (int w = 0; w < HWAYS; w++) begin
       /* verilator lint_off UNUSEDSIGNAL */
       logic [19:0] age, age2;
@@ -119,8 +128,8 @@ module dcache_pf_berti_hist
       logic [6:0]  dlo;
       logic        hi_eq, hi_m1, hi_p1, lo_lt, lo_gt, in_rng;
       logic [6:0]  d7;
-      he    = hist_e_t'(hist_q[sset][w * HIST_W +: HIST_W]);
-      age   = srchq_q[0].t_dem - he.t;
+      he    = hist_e_t'(hist_row[w * HIST_W +: HIST_W]);
+      age   = srch_head.t_dem - he.t;
       age2  = q_t_cut - he.t;
       h_hi  = he.line[31:6];
       h_lo  = he.line[5:0];
@@ -132,7 +141,7 @@ module dcache_pf_berti_hist
       lo_gt = !dlo[6] && (dlo[5:0] != 6'd0);
       in_rng = (hi_eq && (dlo[5:0] != 6'd0)) || (hi_m1 && lo_lt) || (hi_p1 && lo_gt);
       d7     = hi_eq ? dlo : {hi_p1, dlo[5:0]};
-      w_ok[w]   = h1_go && hist_v_q[sset][w] && (he.pc == srchq_q[0].pc) &&
+      w_ok[w]   = h1_go && hist_vrow[w] && (he.pc == srch_head.pc) &&
                   !age[19] && !age2[19] && in_rng;
       w_d[w]    = $signed(d7);
     end
@@ -194,7 +203,6 @@ module dcache_pf_berti_hist
   logic [INFL_N-1:0] infl_hit_fl, infl_hit_fl_oh, infl_v_post_fl;
   logic              infl_fl_any, infl_have_trn, hist_dup;
   logic [3:0]        infl_fl_idx;
-  logic [2:0]        tset;
   srch_e_t           srch_fl, srch_ph;
 
   always_comb begin
@@ -211,41 +219,33 @@ module dcache_pf_berti_hist
     for (int i = 0; i < INFL_N; i++) begin
       if (infl_v_post_fl[i] && (infl_q[i].pline == trn_pline)) infl_have_trn = 1'b1;
     end
-    tset = hset(trn_pc[9:1]);
     hist_dup = 1'b0;
     for (int w = 0; w < HWAYS; w++) begin
       /* verilator lint_off UNUSEDSIGNAL */
       hist_e_t he;
       /* verilator lint_on UNUSEDSIGNAL */
-      he = hist_e_t'(hist_q[tset][w * HIST_W +: HIST_W]);
-      if (hist_v_q[tset][w] && (he.pc == trn_pc) && (he.line == trn_vline)) hist_dup = 1'b1;
+      he = hist_e_t'(hist_row[w * HIST_W +: HIST_W]);
+      if (hist_vrow[w] && (he.pc == trn_pc) && (he.line == trn_vline)) hist_dup = 1'b1;
     end
     srch_fl = '{pc: infl_q[infl_fl_idx].pc, line: infl_q[infl_fl_idx].vline,
                 t_dem: infl_q[infl_fl_idx].t, lat: clamp12(cyc_q - infl_q[infl_fl_idx].t)};
     srch_ph = '{pc: trn_pc, line: trn_vline, t_dem: cyc_q, lat: pfl_rd_lat};
   end
 
-  // ---------------- 4. srchq next state (pop 1, push fill search, push pf_hit search) ----------------
-  srch_e_t    srchq_d [SRCHQ_N];
-  logic [2:0] srchq_n_d;
+  // ---------------- 4. srchq ring buffer control (pop 1, push fill search, push pf_hit search) ----------------
+  logic [2:0] srchq_n_pop, srchq_n_fl, srchq_n_d;
+  logic       push_fl, push_ph;
+  logic [1:0] srchq_head_d, srchq_tail_fl, srchq_tail_d;
 
   always_comb begin
-    logic [2:0] n;
-    for (int i = 0; i < SRCHQ_N; i++) srchq_d[i] = srchq_q[i];
-    n = srchq_n_q;
-    if (h1_go) begin
-      for (int i = 0; i < SRCHQ_N - 1; i++) srchq_d[i] = srchq_q[i + 1];
-      n = n - 3'd1;
-    end
-    if (infl_fl_any && (n < 3'(SRCHQ_N))) begin
-      srchq_d[n[1:0]] = srch_fl;
-      n = n + 3'd1;
-    end
-    if (pfl_rd_any && (n < 3'(SRCHQ_N))) begin
-      srchq_d[n[1:0]] = srch_ph;
-      n = n + 3'd1;
-    end
-    srchq_n_d = n;
+    srchq_n_pop   = srchq_n_q - (h1_go ? 3'd1 : 3'd0);
+    srchq_head_d  = srchq_head_q + (h1_go ? 2'd1 : 2'd0);
+    push_fl       = infl_fl_any && (srchq_n_pop < 3'(SRCHQ_N));
+    srchq_n_fl    = srchq_n_pop + (push_fl ? 3'd1 : 3'd0);
+    srchq_tail_fl = srchq_tail_q + (push_fl ? 2'd1 : 2'd0);
+    push_ph       = pfl_rd_any && (srchq_n_fl < 3'(SRCHQ_N));
+    srchq_n_d     = srchq_n_fl + (push_ph ? 3'd1 : 3'd0);
+    srchq_tail_d  = srchq_tail_fl + (push_ph ? 2'd1 : 2'd0);
   end
 
   // ---------------- 5. Registers ----------------
@@ -254,20 +254,20 @@ module dcache_pf_berti_hist
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int s = 0; s < HSETS; s++) begin
-        hist_v_q[s] <= '0;
-        hptr_q[s]   <= '0;
-      end
-      infl_v_q   <= '0;
-      infl_ptr_q <= '0;
-      pfi_v_q    <= '0;
-      pfi_ptr_q  <= '0;
-      pfl_v_q    <= '0;
-      pfl_ptr_q  <= '0;
-      srchq_n_q  <= '0;
-      h1_v_q     <= 1'b0;
-      h1_pc_q    <= '0;
-      h1_ok_q    <= '0;
+      hist_v_q     <= '0;
+      hptr_q       <= '0;
+      infl_v_q     <= '0;
+      infl_ptr_q   <= '0;
+      pfi_v_q      <= '0;
+      pfi_ptr_q    <= '0;
+      pfl_v_q      <= '0;
+      pfl_ptr_q    <= '0;
+      srchq_head_q <= '0;
+      srchq_tail_q <= '0;
+      srchq_n_q    <= '0;
+      h1_v_q       <= 1'b0;
+      h1_pc_q      <= '0;
+      h1_ok_q      <= '0;
       for (int w = 0; w < HWAYS; w++) h1_d_q[w] <= '0;
     end else begin
       // pfi update
@@ -313,11 +313,14 @@ module dcache_pf_berti_hist
         hptr_q[tset]                 <= hptr_q[tset] + 4'd1;
       end
 
-      // srchq & H1 pipeline update
-      srchq_n_q <= srchq_n_d;
-      for (int i = 0; i < SRCHQ_N; i++) srchq_q[i] <= srchq_d[i];
+      // srchq ring buffer & H1 pipeline update
+      srchq_head_q <= srchq_head_d;
+      srchq_tail_q <= srchq_tail_d;
+      srchq_n_q    <= srchq_n_d;
+      if (push_fl) srchq_q[srchq_tail_q]  <= srch_fl;
+      if (push_ph) srchq_q[srchq_tail_fl] <= srch_ph;
       h1_v_q  <= h1_go;
-      h1_pc_q <= srchq_q[0].pc;
+      h1_pc_q <= srch_head.pc;
       h1_ok_q <= w_ok;
       for (int w = 0; w < HWAYS; w++) h1_d_q[w] <= w_d[w];
     end

@@ -21,10 +21,10 @@ module l2_bop
     6'd40, 6'd45, 6'd48, 6'd50, 6'd54, 6'd60
   };
 
-  logic [31:0]             rr_tag_q [L2_BOP_RR_SZ];
-  logic [L2_BOP_RR_SZ-1:0] rr_v_q;
-  logic [4:0]              score_q [L2_BOP_OFFS];
-  logic [4:0]              test_q;
+  logic [31:0]                   rr_tag_q [L2_BOP_RR_SZ];
+  logic [L2_BOP_RR_SZ-1:0]       rr_v_q;
+  logic [L2_BOP_OFFS-1:0][4:0]   score_q;
+  logic [4:0]                    test_q;
   logic [6:0]              round_q;
   logic [5:0]              best_q;
   logic                    on_q;
@@ -138,7 +138,7 @@ module l2_bop
     end
   end
 
-  l2_pfq #(.N(L2_BOP_Q), .NCAND(3), .W(26), .RST_LINES(1'b1)) u_q (
+  l2_pfq #(.N(L2_BOP_Q), .NCAND(3), .W(26)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(cand_ok), .cand_line(cand_ln), .cand_sel,
     .empty(q_empty), .head(q_head_line)
   );
@@ -149,8 +149,8 @@ module l2_bop
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rr_v_q <= '0;
-      for (int i = 0; i < L2_BOP_OFFS; i++) score_q[i] <= '0;
+      rr_v_q  <= '0;
+      score_q <= '0;
       test_q  <= '0;
       round_q <= '0;
       best_q  <= 6'd1;
@@ -158,7 +158,7 @@ module l2_bop
     end else begin
       if (rr_we) rr_v_q[rr_widx] <= 1'b1;
       if (do_end_phase) begin
-        for (int i = 0; i < L2_BOP_OFFS; i++) score_q[i] <= '0;
+        score_q <= '0;
       end else if (trig_v && rr_hit) begin
         score_q[test_q] <= score_inc;
       end

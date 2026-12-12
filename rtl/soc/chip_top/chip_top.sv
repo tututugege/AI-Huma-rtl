@@ -67,9 +67,10 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
 
   // ---- CRG ----
   logic sys_rst_n, rtc_tick, sw_rst_req;
+  logic [ttg_sram_pkg::SRAM_SWEEP_AW-1:0] rst_sw_addr;
   soc_crg u_crg (
     .clk_core, .clk_rtc, .por_rst_n, .ext_ndmreset(1'b0), .sw_rst_req,
-    .dft_test_mode, .dft_scan_en, .sys_rst_n, .rtc_tick
+    .dft_test_mode, .dft_scan_en, .sys_rst_n, .rst_sw_addr, .rtc_tick
   );
 
   // ---- Interrupts from CLINT / PLIC ----
@@ -169,7 +170,7 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   logic [63:0]  mmio_rdata, mmio_wdata;
 
   core_top u_core (
-    .clk(clk_core), .rst_n(sys_rst_n),
+    .clk(clk_core), .rst_n(sys_rst_n), .rst_sw_addr(rst_sw_addr),
     .interrupt_inject_software_irq_pending(clint_msip),
     .interrupt_inject_software_irq_pending_valid(1'b1),
     .interrupt_inject_external_irq_pending(plic_meip),
@@ -182,7 +183,7 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   );
 
   mem_top #(.EXT_MMIO_EN(1'b1)) u_mem (
-    .clk(clk_core), .rst_n(sys_rst_n),
+    .clk(clk_core), .rst_n(sys_rst_n), .rst_sw_addr(rst_sw_addr),
     .env_modeled(1'b0), .env_rdata(64'd0),
     .d_arvalid(c_arvalid), .d_arready(c_arready), .d_arid(c_arid), .d_araddr(c_araddr), .d_arlen(c_arlen),
     .d_rvalid(c_rvalid), .d_rready(c_rready), .d_rid(c_rid), .d_rdata(c_rdata),

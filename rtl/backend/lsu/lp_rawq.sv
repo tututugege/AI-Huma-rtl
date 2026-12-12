@@ -50,7 +50,7 @@ module lp_rawq
   output lp_vio_req_t         vio_req [NST]
 );
 
-  lp_rawq_t q_q [RAWQ];
+  lp_rawq_t [RAWQ-1:0] q_q, q_d;
   logic [RAWQ-1:0] v_vec, free_vec;
   for (genvar r = 0; r < RAWQ; r++) begin : g_out
     assign rawq_o[r]   = q_q[r];
@@ -207,7 +207,8 @@ module lp_rawq
   endfunction
 
   for (genvar k = 0; k < NST; k++) begin : g_tree
-    rq_age_t s0 [64], s1 [32], s2 [16], s2_q [16], s3 [8], s4 [4], s5 [2];
+    rq_age_t        s0 [64], s1 [32], s2 [16], s3 [8], s4 [4], s5 [2];
+    rq_age_t [15:0] s2_q;
     /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
     rq_age_t s6;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -262,6 +263,7 @@ module lp_rawq
     logic [NLD-1:0] wr_oh, clr_oh;
     logic           l2a_wr_r, l2a_clr_r, keep_other, keep_unk, next_v_r;
     rawq_wr_t       din_r;
+    lp_rawq_t       next_ent;
 
     always_comb begin
       for (int p = 0; p < NLD; p++) begin
@@ -279,29 +281,34 @@ module lp_rawq
       keep_unk   = q_q[r].v && !q_q[r].vio && !l2a_clr_r &&
                    (d_raw_hi[r] ? unk_any : has_older_unk[q_q[r].snap_idx]);
       next_v_r   = l2a_wr_r || (!kill_exist[r] && (keep_other || keep_unk));
+
+      next_ent   = q_q[r];
+      next_ent.v = next_v_r;
+      if (l2a_wr_r) begin
+        next_ent.rob_idx     = din_r.rob_idx;
+        next_ent.rob_flag    = din_r.rob_flag;
+        next_ent.paddr       = din_r.paddr;
+        next_ent.func3       = din_r.func3;
+        next_ent.snap_idx    = din_r.snap_idx;
+        next_ent.snap_flag   = din_r.snap_flag;
+        next_ent.spec_lo_tag = din_r.spec_lo_tag;
+        next_ent.mdp         = din_r.mdp;
+        next_ent.vio         = 1'b0;
+        next_ent.vio_smdp    = '0;
+      end else if (vio_new[r]) begin
+        next_ent.vio         = 1'b1;
+        next_ent.vio_smdp    = vio_smdp_e[r];
+      end
     end
 
-    always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        q_q[r].v <= 1'b0;
-      end else begin
-        q_q[r].v <= next_v_r;
-        if (l2a_wr_r) begin
-          q_q[r].rob_idx     <= din_r.rob_idx;
-          q_q[r].rob_flag    <= din_r.rob_flag;
-          q_q[r].paddr       <= din_r.paddr;
-          q_q[r].func3       <= din_r.func3;
-          q_q[r].snap_idx    <= din_r.snap_idx;
-          q_q[r].snap_flag   <= din_r.snap_flag;
-          q_q[r].spec_lo_tag <= din_r.spec_lo_tag;
-          q_q[r].mdp         <= din_r.mdp;
-          q_q[r].vio         <= 1'b0;
-          q_q[r].vio_smdp    <= '0;
-        end else if (vio_new[r]) begin
-          q_q[r].vio         <= 1'b1;
-          q_q[r].vio_smdp    <= vio_smdp_e[r];
-        end
-      end
+    assign q_d[r] = next_ent;
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      for (int r = 0; r < RAWQ; r++) q_q[r].v <= 1'b0;
+    end else begin
+      q_q <= q_d;
     end
   end
 

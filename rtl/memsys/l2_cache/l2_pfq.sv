@@ -5,7 +5,6 @@ module l2_pfq #(
   parameter int N         = 8,
   parameter int NCAND     = 1,
   parameter int W         = 26,
-  parameter bit RST_LINES = 1'b1,
   parameter int SELW      = (NCAND > 1) ? $clog2(NCAND) : 1
 ) (
   input  logic            clk,
@@ -20,51 +19,62 @@ module l2_pfq #(
   localparam int CW = $clog2(N + 1);
   localparam int IW = $clog2(N);
 
-  logic [W-1:0]     q_line_q [N], q_p [N], q_d [N];
+  logic [W-1:0]     q_line_q [N];
+  logic [N-1:0]     q_valid_q, valid_p, valid_d;
+  logic [IW-1:0]    head_q, head_p, head_d;
+  logic [IW-1:0]    tail_q, tail_d;
   logic [CW-1:0]    q_cnt_q, cnt_p, cnt_d;
   logic [NCAND-1:0] dup_v;
   logic             q_push;
 
   assign empty = (q_cnt_q == '0);
-  assign head  = q_line_q[0];
+  assign head  = q_line_q[head_q];
 
   always_comb begin
-    for (int i = 0; i < N; i++) q_p[i] = (pop && (i + 1 < N)) ? q_line_q[i + 1] : q_line_q[i];
-    cnt_p = pop ? (q_cnt_q - CW'(1)) : q_cnt_q;
+    valid_p = pop ? (q_valid_q & ~(N'(1) << head_q)) : q_valid_q;
+    head_p  = pop ? (head_q + IW'(1)) : head_q;
+    cnt_p   = pop ? (q_cnt_q - CW'(1)) : q_cnt_q;
 
     for (int c = 0; c < NCAND; c++) begin
       dup_v[c] = 1'b0;
-      for (int i = 0; i < N; i++) if ((CW'(i) < cnt_p) && (q_p[i] == cand_line[c])) dup_v[c] = 1'b1;
+      for (int i = 0; i < N; i++) begin
+        if (valid_p[i] && (q_line_q[i] == cand_line[c])) dup_v[c] = 1'b1;
+      end
     end
     q_push = push_v && !dup_v[cand_sel];
 
-    for (int i = 0; i < N; i++) q_d[i] = q_p[i];
-    cnt_d = cnt_p;
+    head_d  = head_p;
+    tail_d  = tail_q;
+    valid_d = valid_p;
+    cnt_d   = cnt_p;
     if (q_push) begin
+      tail_d = tail_q + IW'(1);
       if (cnt_p == CW'(N)) begin
-        for (int i = 0; i < N - 1; i++) q_d[i] = q_p[i + 1];
-        q_d[N - 1] = cand_line[cand_sel];
+        // Full: drop oldest (tail_q == head_p for power-of-2 ring buffer)
+        head_d = head_p + IW'(1);
       end else begin
-        q_d[cnt_p[IW-1:0]] = cand_line[cand_sel];
-        cnt_d = cnt_p + CW'(1);
+        valid_d = valid_p | (N'(1) << tail_q);
+        cnt_d   = cnt_p + CW'(1);
       end
     end
   end
 
   always_ff @(posedge clk) begin
-    if (!rst_n) q_cnt_q <= '0;
-    else        q_cnt_q <= cnt_d;
+    if (!rst_n) begin
+      q_valid_q <= '0;
+      head_q    <= '0;
+      tail_q    <= '0;
+      q_cnt_q   <= '0;
+    end else begin
+      q_valid_q <= valid_d;
+      head_q    <= head_d;
+      tail_q    <= tail_d;
+      q_cnt_q   <= cnt_d;
+    end
   end
 
-  if (RST_LINES) begin : g_rst
-    always_ff @(posedge clk) begin
-      if (!rst_n) for (int i = 0; i < N; i++) q_line_q[i] <= '0;
-      else        for (int i = 0; i < N; i++) q_line_q[i] <= q_d[i];
-    end
-  end else begin : g_nrst
-    always_ff @(posedge clk) begin
-      for (int i = 0; i < N; i++) q_line_q[i] <= q_d[i];
-    end
+  always_ff @(posedge clk) begin
+    if (q_push) q_line_q[tail_q] <= cand_line[cand_sel];
   end
 endmodule
 `default_nettype wire

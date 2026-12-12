@@ -69,14 +69,22 @@ module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
     logic [S_DATA_W-1:0] buf_data;
   } rd_ent_t;
 
-  rd_ent_t           rd_q [MAX_RD_OUT], rd_mid [MAX_RD_OUT], rd_d [MAX_RD_OUT];
-  logic [RCNT_W-1:0] rd_cnt_q, rd_cnt_mid, rd_cnt_d;
+  // Zero-shift slot table with strict total-order age matrix (older_q[i][j] = slot j is older than slot i)
+  rd_ent_t                            rd_q [MAX_RD_OUT];
+  logic [MAX_RD_OUT-1:0]              rd_v_q, rd_v_d;
+  logic [MAX_RD_OUT-1:0][MAX_RD_OUT-1:0] older_q, older_d;
 
   logic                out_rv_q, out_rv_d;
   logic [ID_W-1:0]     out_rid_q, out_rid_d;
   logic [S_DATA_W-1:0] out_rdata_q, out_rdata_d;
   logic [1:0]          out_rresp_q, out_rresp_d;
   logic                out_rlast_q, out_rlast_d;
+
+  logic [MAX_RD_OUT-1:0] alloc_oh;
+  logic                  alloc_any;
+  logic [RIDX_W-1:0]     alloc_idx;
+  ttg_first_set #(.N(MAX_RD_OUT)) u_alloc_fs (.req(~rd_v_q), .onehot(alloc_oh), .any(alloc_any));
+  ttg_onehot_to_idx #(.N(MAX_RD_OUT), .IDXW(RIDX_W)) u_alloc_idx (.onehot(alloc_oh), .idx(alloc_idx));
 
   logic              mar_v, mar_r, ar_can_push, ar_fire;
   logic [7:0]        ar_mlen;
@@ -85,7 +93,7 @@ module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
 
   assign ar_mlen     = axi4_ds_m_len(s_arlen, s_arsize, M_OFF_W);
   assign ar_msize    = axi4_ds_m_size(s_arsize, M_OFF_W);
-  assign ar_can_push = (rd_cnt_q < RCNT_W'(MAX_RD_OUT)) && mar_r;
+  assign ar_can_push = alloc_any && mar_r;
   assign s_arready   = ar_can_push;
   assign ar_fire     = s_arvalid && ar_can_push;
   assign mar_v       = ar_fire;
@@ -107,33 +115,40 @@ module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
   assign s_rlast  = out_rlast_q;
   assign m_rready = !out_rv_q || s_rready;
 
-  // Stage 1: match oldest outstanding entry for incoming m_rid
-  logic              r_hit_v;
-  logic [RIDX_W-1:0] r_hit_idx;
+  // Stage 1: match oldest outstanding entry for incoming m_rid via age matrix
+  logic [MAX_RD_OUT-1:0] r_match, r_oldest_oh;
+  logic                  r_hit_v;
+  logic [RIDX_W-1:0]     r_hit_idx;
   always_comb begin
-    r_hit_v   = 1'b0;
-    r_hit_idx = '0;
     for (int i = 0; i < MAX_RD_OUT; i++) begin
-      if (!r_hit_v && (RCNT_W'(i) < rd_cnt_q) && (rd_q[i].id == m_rid)) begin
-        r_hit_v   = 1'b1;
-        r_hit_idx = RIDX_W'(i);
-      end
+      r_match[i] = rd_v_q[i] && (rd_q[i].id == m_rid);
     end
+    for (int i = 0; i < MAX_RD_OUT; i++) begin
+      r_oldest_oh[i] = r_match[i] && ((r_match & older_q[i]) == '0);
+    end
+    r_hit_v = |r_oldest_oh;
   end
+  ttg_onehot_to_idx #(.N(MAX_RD_OUT), .IDXW(RIDX_W)) u_rhit_idx (.onehot(r_oldest_oh), .idx(r_hit_idx));
 
-  // Stage 2: process incoming R beat and produce registered wide R output
+  // Stage 2: process incoming R beat, produce registered wide R output, and prepare slot updates
+  logic    r_upd_en;
+  rd_ent_t r_upd_ent, ar_new_ent;
+
   always_comb begin
     logic                r_fire, beat_done, txn_done;
     logic [S_DATA_W-1:0] new_buf;
     logic [1:0]          new_resp;
     logic [SUB_W-1:0]    lane;
+    logic [MAX_RD_OUT-1:0] v_post_r;
     rd_ent_t             cur;
 
     r_fire      = m_rvalid && m_rready && r_hit_v;
     cur         = rd_q[r_hit_idx];
     lane        = cur.addr[S_OFF_W-1:M_OFF_W];
     new_buf     = cur.buf_data;
-    new_buf[M_DATA_W * int'(lane) +: M_DATA_W] = m_rdata;
+    for (int r = 0; r < RATIO; r++) begin
+      if (lane == SUB_W'(r)) new_buf[r * M_DATA_W +: M_DATA_W] = m_rdata;
+    end
     new_resp    = axi4_merge_resp(cur.resp, m_rresp);
     beat_done   = (cur.sub_cnt == cur.sub_max) || m_rlast;
     txn_done    = (beat_done && (cur.wide_rem == 8'd0)) || m_rlast;
@@ -143,60 +158,63 @@ module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
     out_rdata_d = out_rdata_q;
     out_rresp_d = out_rresp_q;
     out_rlast_d = out_rlast_q;
-    rd_cnt_mid  = rd_cnt_q;
-    for (int i = 0; i < MAX_RD_OUT; i++) rd_mid[i] = rd_q[i];
 
-    if (r_fire) begin
-      if (beat_done) begin
-        out_rv_d = 1'b1; out_rid_d = cur.id; out_rdata_d = new_buf;
-        out_rresp_d = new_resp; out_rlast_d = txn_done;
-      end
-      if (txn_done) begin
-        for (int i = 0; i < MAX_RD_OUT - 1; i++)
-          if (RIDX_W'(i) >= r_hit_idx) rd_mid[i] = rd_q[i + 1];
-        rd_mid[MAX_RD_OUT - 1] = '0;
-        rd_cnt_mid = rd_cnt_q - RCNT_W'(1);
-      end else begin
-        rd_mid[r_hit_idx].addr = axi4_next_addr(cur.addr, cur.msize, cur.burst, cur.mlen);
-        if (beat_done) begin
-          rd_mid[r_hit_idx].sub_cnt  = '0;
-          rd_mid[r_hit_idx].wide_rem = cur.wide_rem - 8'd1;
-          rd_mid[r_hit_idx].resp     = AXI4_RESP_OKAY;
-          rd_mid[r_hit_idx].buf_data = '0;
-        end else begin
-          rd_mid[r_hit_idx].sub_cnt  = cur.sub_cnt + SUB_W'(1);
-          rd_mid[r_hit_idx].resp     = new_resp;
-          rd_mid[r_hit_idx].buf_data = new_buf;
-        end
-      end
+    r_upd_en  = r_fire && !txn_done;
+    r_upd_ent = cur;
+    r_upd_ent.addr = axi4_next_addr(cur.addr, cur.msize, cur.burst, cur.mlen);
+    if (beat_done) begin
+      r_upd_ent.sub_cnt  = '0;
+      r_upd_ent.wide_rem = cur.wide_rem - 8'd1;
+      r_upd_ent.resp     = AXI4_RESP_OKAY;
+      r_upd_ent.buf_data = '0;
+    end else begin
+      r_upd_ent.sub_cnt  = cur.sub_cnt + SUB_W'(1);
+      r_upd_ent.resp     = new_resp;
+      r_upd_ent.buf_data = new_buf;
     end
-  end
 
-  // Stage 3: push new AR transaction at tail of FIFO
-  always_comb begin
-    for (int i = 0; i < MAX_RD_OUT; i++) rd_d[i] = rd_mid[i];
-    rd_cnt_d = rd_cnt_mid;
+    if (r_fire && beat_done) begin
+      out_rv_d = 1'b1; out_rid_d = cur.id; out_rdata_d = new_buf;
+      out_rresp_d = new_resp; out_rlast_d = txn_done;
+    end
+
+    ar_new_ent = '{
+      id: s_arid, sub_max: SUB_W'(axi4_ds_sub_max(s_arsize, M_OFF_W)), sub_cnt: '0,
+      addr: s_araddr, msize: ar_msize, burst: s_arburst, mlen: ar_mlen,
+      wide_rem: s_arlen, resp: AXI4_RESP_OKAY, buf_data: '0
+    };
+
+    v_post_r = (r_fire && txn_done) ? (rd_v_q & ~r_oldest_oh) : rd_v_q;
+    rd_v_d   = ar_fire ? (v_post_r | alloc_oh) : v_post_r;
+
+    older_d = older_q;
+    if (r_fire && txn_done) begin
+      for (int i = 0; i < MAX_RD_OUT; i++) older_d[i][r_hit_idx] = 1'b0;
+      older_d[r_hit_idx] = '0;
+    end
     if (ar_fire) begin
-      rd_d[rd_cnt_mid[RIDX_W-1:0]] = '{
-        id: s_arid, sub_max: SUB_W'(axi4_ds_sub_max(s_arsize, M_OFF_W)), sub_cnt: '0,
-        addr: s_araddr, msize: ar_msize, burst: s_arburst, mlen: ar_mlen,
-        wide_rem: s_arlen, resp: AXI4_RESP_OKAY, buf_data: '0
-      };
-      rd_cnt_d = rd_cnt_mid + RCNT_W'(1);
+      for (int i = 0; i < MAX_RD_OUT; i++) older_d[i][alloc_idx] = 1'b0;
+      older_d[alloc_idx] = v_post_r;
     end
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rd_cnt_q <= '0; out_rv_q <= 1'b0; out_rid_q <= '0;
+      rd_v_q <= '0; older_q <= '0; out_rv_q <= 1'b0; out_rid_q <= '0;
       out_rdata_q <= '0; out_rresp_q <= AXI4_RESP_OKAY; out_rlast_q <= 1'b0;
-      for (int i = 0; i < MAX_RD_OUT; i++) rd_q[i] <= '0;
     end else begin
-      rd_cnt_q <= rd_cnt_d; out_rv_q <= out_rv_d; out_rid_q <= out_rid_d;
+      rd_v_q <= rd_v_d; older_q <= older_d; out_rv_q <= out_rv_d; out_rid_q <= out_rid_d;
       out_rdata_q <= out_rdata_d; out_rresp_q <= out_rresp_d; out_rlast_q <= out_rlast_d;
-      for (int i = 0; i < MAX_RD_OUT; i++) rd_q[i] <= rd_d[i];
     end
   end
+
+  always_ff @(posedge clk) begin
+    if (r_upd_en) rd_q[r_hit_idx] <= r_upd_ent;
+    if (ar_fire)  rd_q[alloc_idx] <= ar_new_ent;
+  end
+
+  logic unused_rcnt_ok;
+  assign unused_rcnt_ok = (RCNT_W'(0) == '0);
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(m_rvalid && m_rready && !r_hit_v))

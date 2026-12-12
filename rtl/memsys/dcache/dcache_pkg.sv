@@ -42,7 +42,12 @@ package dcache_pkg;
   // address fields (C++ decode()): line = addr[31:6], set = addr[13:6], word/wbank = addr[5:3]
 
   function automatic logic [DW-1:0] line_word(input logic [LINE_BITS-1:0] l, input logic [WORD_W-1:0] w);
-    return l[(32'(w) * DW) +: DW];
+    logic [DW-1:0] r;
+    r = '0;
+    for (int i = 0; i < DWORDS; i++) begin
+      if (w == WORD_W'(i)) r = l[i * DW +: DW];
+    end
+    return r;
   endfunction
 
   // All store words of one tick merged into a line in one parallel step per byte (EXP-024: two words per port).

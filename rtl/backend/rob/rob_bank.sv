@@ -1,0 +1,85 @@
+// Ref: back-end/Rob.cpp  class Rob  (one bank of ROB_LINE_NUM entries + local 32:1 one-hot read mux)
+`default_nettype none
+
+module rob_bank
+  import ttg_cfg_pkg::*;
+  import rob_pkg::*;
+(
+  input  logic                       clk,
+  input  logic                       rst_n,
+  input  logic                       flush,
+  // enqueue
+  input  logic                       bank_we,
+  input  logic [ROB_LINE_IDX_W-1:0]  bank_line,
+  input  rob_entry_t                 bank_uop,
+  // commit / read
+  input  logic                       bank_clr,
+  input  logic [ROB_LINE_NUM-1:0]    rd_onehot,
+  // branch recovery
+  input  logic                       dec_mispred,
+  input  logic                       recover,
+  input  logic                       br_wrap,
+  input  logic                       head_bank_lt,
+  input  logic                       redir_bank_gt,
+  input  logic                       redir_bank_eq,
+  input  logic [ROB_LINE_NUM-1:0]    head_line_lt,
+  input  logic [ROB_LINE_NUM-1:0]    head_line_eq,
+  input  logic [ROB_LINE_NUM-1:0]    redir_line_gt,
+  input  logic [ROB_LINE_NUM-1:0]    redir_line_eq,
+  // write-back & RAW violation
+  input  logic [ROB_WB_WIDTH-1:0]    wb_bank_hit,
+  input  logic [ROB_LINE_NUM-1:0]    wb_line_oh [ROB_WB_WIDTH],
+  input  rob_event_t                 wb_ev [ROB_WB_WIDTH],
+  input  logic [LSU_STA_COUNT-1:0]   vio_valid,
+  input  logic [LSU_STA_COUNT-1:0]   vio_bank_hit,
+  input  logic [ROB_LINE_NUM-1:0]    vio_line_oh [LSU_STA_COUNT],
+  input  logic [LSU_STA_COUNT-1:0]   vio_flag,
+  // read output (selected window entry of this bank)
+  output logic [ROB_ENTRY_W-1:0]     bank_bits
+);
+
+  localparam int NL    = ROB_LINE_NUM;
+  localparam int LW    = ROB_LINE_IDX_W;
+  localparam int SLOTW = ROB_ENTRY_W;
+
+  logic [SLOTW-1:0] slot_bits [NL];
+
+  for (genvar l = 0; l < NL; l++) begin : g_line
+    logic                     lt_h, gt_r, is_younger;
+    logic                     clr_commit, clr_branch, mark;
+    logic [ROB_WB_WIDTH-1:0]  wb_hit;
+    logic [LSU_STA_COUNT-1:0] vio_hit;
+    rob_entry_t               slot_uop;
+
+    // committed: window slot (b - head) mod 8 of the line that this bank reads
+    assign clr_commit = bank_clr && rd_onehot[l];
+    assign lt_h       = head_line_lt[l] || (head_line_eq[l] && head_bank_lt);
+    assign gt_r       = redir_line_gt[l] || (redir_line_eq[l] && redir_bank_gt);
+    assign is_younger = br_wrap ? (lt_h && gt_r) : (lt_h || gt_r);
+    // flush overrides branch_clr inside rob_entry, so gating with dec_mispred alone is bit-exact
+    assign clr_branch = dec_mispred && is_younger;
+    assign mark       = recover && redir_bank_eq && redir_line_eq[l];
+
+    for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
+      assign wb_hit[p] = wb_bank_hit[p] && wb_line_oh[p][l];
+    end
+    for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
+      assign vio_hit[v] = vio_bank_hit[v] && vio_line_oh[v][l];
+    end
+
+    rob_entry u_entry (
+      .clk(clk), .rst_n(rst_n), .flush(flush),
+      .fire_we(bank_we && (bank_line == LW'(l))), .fire_uop(bank_uop),
+      .commit_clr(clr_commit), .branch_clr(clr_branch), .mark_last(mark),
+      .wb_hit(wb_hit), .wb_ev(wb_ev),
+      .vio_valid(vio_valid), .vio_idx_hit(vio_hit), .vio_flag(vio_flag),
+      .entry_uop(slot_uop)
+    );
+    assign slot_bits[l] = slot_uop;
+  end
+
+  ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot), .data(slot_bits), .out(bank_bits));
+
+endmodule
+
+`default_nettype wire

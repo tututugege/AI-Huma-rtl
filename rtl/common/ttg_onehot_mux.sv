@@ -10,7 +10,6 @@ module ttg_onehot_mux #(
   output logic [W-1:0] out
 );
 
-`ifdef SYNTHESIS
   // Balanced binary OR tree of depth ceil(log2(N)) in heap order:
   // leaves at [P-1 .. 2*P-2], internal nodes at [0 .. P-2], root at [0].
   localparam int P = (N <= 1) ? 1 : (1 << $clog2(N));
@@ -30,13 +29,6 @@ module ttg_onehot_mux #(
   end
 
   assign out = tree[0];
-`else
-  // Fast simulation path (bit-identical for both one-hot and multi-hot sel, verified by tests/common_prims)
-  always_comb begin
-    out = '0;
-    for (int i = 0; i < N; i++) if (sel[i]) out = out | data[i];
-  end
-`endif
 
 endmodule
 

@@ -9,11 +9,13 @@
 // CPU-domain registers update on `phase0`; the core is clocked once per cycle at the end of tick 0.
 // Port names are the core_top names with the direction flipped, so soc_top can connect the two with `.*`.
 module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
 #(
   parameter bit EXT_MMIO_EN = 1'b0
 ) (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   output logic phase0,
   // ---- core -> memory: ICache AXI read master / DCache probe / TLB walk clients / LSU ports / peripheral ----
   input  logic mem_req_valid,
@@ -291,7 +293,7 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   assign pw_c_flush[1]     = itlb_walk_flush;
 
   ptw_walk u_ptw (
-    .clk, .rst_n, .cpu_en(phase0),
+    .clk, .rst_n, .rst_sw_addr, .cpu_en(phase0),
     .client_req_valid(pw_c_req_valid), .client_req_vpn(pw_c_req_vpn), .client_req_root_ppn(pw_c_req_root),
     .client_resp_consumed(pw_c_consumed), .client_flush(pw_c_flush),
     .sfence_flush(rob_bcast_fence),
@@ -349,7 +351,7 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   logic [31:0] ax_pa_rd_data;
 
   dcache u_dcache (
-    .clk, .rst_n, .cpu_phase0(phase0),
+    .clk, .rst_n, .rst_sw_addr, .cpu_phase0(phase0),
     .ld_req_valid(dc_ld_valid_in), .ld_req_addr(rt_dc_ld_addr), .ld_req_id(rt_dc_ld_id),
     .ld_req_replay(rt_dc_ld_replay), .ld_req_pc(rt_dc_ld_pc), .ld_req_va(rt_dc_ld_va),
     .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc,
@@ -398,7 +400,7 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   );
   // ======================= AXI side =======================
   mem_axi u_axi (
-    .clk, .rst_n, .phase0, .phase_last,
+    .clk, .rst_n, .rst_sw_addr, .phase0, .phase_last,
     .mem_req_valid, .mem_req_addr, .mem_req_total_size, .mem_req_bypass, .mem_req_id, .mem_resp_ready,
     .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id, .mem_resp_data,
     .mshr_req_valid, .mshr_req_addr, .mshr_req_id(4'(mshr_req_id)), .mshr_req_pc_hash, .mshr_resp_ready,

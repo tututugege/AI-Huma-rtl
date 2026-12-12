@@ -14,11 +14,13 @@
 // A mispredict keeps the entries up to the branch (the tail moves to the entry after it).
 module rob_core
   import ttg_cfg_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
   import rob_pkg::*;
   import ftq_ibuf_pkg::FTQ_PC_BANKS;
 (
   input  logic                       clk,
   input  logic                       rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0]   rst_sw_addr,
   // inputs
   input  logic                       dec_mispred,
   input  logic                       ren_walking,      // Ren forward walk in progress (1R1W RenLog: pause commit)
@@ -358,7 +360,7 @@ module rob_core
       .MASK_W     (1),
       .TAG        ("ROB_INST_WORD")
     ) u_inst_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .re   (hb_oh_q[b]),
       .raddr(head_w[IW-1:BW]),
       .rdata(bank_inst_rd[b]),
@@ -387,40 +389,28 @@ module rob_core
     end
   end
 
-  // ---- storage (per-bank 1D [NL] arrays + 32:1 one-hot read mux) ----
+  // ---- storage (8 dedicated rob_bank modules, each holding 32 rob_entry + local 32:1 one-hot read mux) ----
   for (genvar b = 0; b < NB; b++) begin : g_bank
-    logic [SLOTW-1:0] slot_bits [NL];
-    for (genvar l = 0; l < NL; l++) begin : g_line
-      logic                     lt_h, gt_r, is_younger;
-      logic                     clr_commit, clr_branch, mark;
-      logic [ROB_WB_WIDTH-1:0]  wb_hit;
-      logic [LSU_STA_COUNT-1:0] vio_hit;
-      rob_entry_t               slot_uop;
-      // committed: window slot (b - head) mod 8 of the line that bank b reads
-      assign clr_commit = bank_clr[b] && rd_onehot_q[b][l];
-      assign lt_h       = head_line_lt[l] || (head_line_eq[l] && head_bank_lt[b]);
-      assign gt_r       = redir_line_gt[l] || (redir_line_eq[l] && redir_bank_gt[b]);
-      assign is_younger = br_wrap ? (lt_h && gt_r) : (lt_h || gt_r);
-      // flush overrides branch_clr inside rob_entry, so gating with dec_mispred alone is bit-exact
-      assign clr_branch = dec_mispred && is_younger;
-      assign mark       = recover && redir_bank_eq[b] && redir_line_eq[l];
-      for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
-        assign wb_hit[p] = wb_bank_oh[p][b] && wb_line_oh[p][l];
-      end
-      for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
-        assign vio_hit[v] = vio_bank_oh[v][b] && vio_line_oh[v][l];
-      end
-      rob_entry u_entry (
-        .clk(clk), .rst_n(rst_n), .flush(flush_w),
-        .fire_we(bank_we[b] && bank_line[b] == LW'(l)), .fire_uop(bank_uop[b]),
-        .commit_clr(clr_commit), .branch_clr(clr_branch), .mark_last(mark),
-        .wb_hit(wb_hit), .wb_ev(wb_ev),
-        .vio_valid(vio_valid), .vio_idx_hit(vio_hit), .vio_flag(vio_flag),
-        .entry_uop(slot_uop)
-      );
-      assign slot_bits[l] = slot_uop;
+    logic [ROB_WB_WIDTH-1:0]  wb_bhit;
+    logic [LSU_STA_COUNT-1:0] vio_bhit;
+    for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
+      assign wb_bhit[p] = wb_bank_oh[p][b];
     end
-    ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot_q[b]), .data(slot_bits), .out(bank_bits[b]));
+    for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
+      assign vio_bhit[v] = vio_bank_oh[v][b];
+    end
+    rob_bank u_bank (
+      .clk(clk), .rst_n(rst_n), .flush(flush_w),
+      .bank_we(bank_we[b]), .bank_line(bank_line[b]), .bank_uop(bank_uop[b]),
+      .bank_clr(bank_clr[b]), .rd_onehot(rd_onehot_q[b]),
+      .dec_mispred(dec_mispred), .recover(recover), .br_wrap(br_wrap),
+      .head_bank_lt(head_bank_lt[b]), .redir_bank_gt(redir_bank_gt[b]), .redir_bank_eq(redir_bank_eq[b]),
+      .head_line_lt(head_line_lt), .head_line_eq(head_line_eq),
+      .redir_line_gt(redir_line_gt), .redir_line_eq(redir_line_eq),
+      .wb_bank_hit(wb_bhit), .wb_line_oh(wb_line_oh), .wb_ev(wb_ev),
+      .vio_valid(vio_valid), .vio_bank_hit(vio_bhit), .vio_line_oh(vio_line_oh), .vio_flag(vio_flag),
+      .bank_bits(bank_bits[b])
+    );
   end
 
   // ---- oldest pf_load / pf_store faulting-vaddr tracker (1-stage 8x8 age matrix + 8:1 one-hot mux) ----

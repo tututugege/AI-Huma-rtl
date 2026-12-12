@@ -1,10 +1,9 @@
 // Ref: front-end/BPU/BPU_pipe.h  HistRing::push (Clean BPU v11: HR_BITS=256, unified ex_fh[3][6] only)
 `default_nettype none
 
-// Precondition: sym_n <= MAX_SYM. The SYNTHESIS path and the simulation path are formally equivalent
-// under it (yosys-slang + ABC, docs/06-equivalence-policy.md 4) and differ above it. All instances
-// (bpu_spec.sv u_n1_ck / u_q1 / u_r1_ck) are MAX_SYM = 1 and drive sym_n = {3'd0, en}, so it holds by
-// construction and needs no SVA.
+// Unified parallel barrel-shift / folded-history update (identical in simulation and synthesis).
+// Precondition: sym_n <= MAX_SYM (clamped safely to MAX_SYM if exceeded). All instances in
+// bpu_spec.sv (u_n1_ck / u_q1 / u_r1_ck) use MAX_SYM = 1 with sym_n = {3'd0, en}.
 module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
   parameter int MAX_SYM = 2,
   parameter int DW      = 24
@@ -17,14 +16,15 @@ module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
 
   localparam int NW = 3 * MAX_SYM;
 
-`ifdef SYNTHESIS
+  logic [3:0]          sym_eff;
   logic [5:0]          n_bits;
   logic [HR_PTR_W-1:0] head_new;
   logic [NW-1:0]       keep, din, din_of;
   logic [HR_BITS-1:0]  ring_new;
   logic [NW-1:0]       ex_outw [EX_TN];
 
-  assign n_bits   = {2'b0, sym_n} + {1'b0, sym_n, 1'b0}; // 3 * sym_n
+  assign sym_eff  = (sym_n > 4'(MAX_SYM)) ? 4'(MAX_SYM) : sym_n;
+  assign n_bits   = {2'b0, sym_eff} + {1'b0, sym_eff, 1'b0}; // 3 * sym_eff
   assign head_new = h.head + HR_PTR_W'(n_bits);
 
   always_comb begin
@@ -34,7 +34,7 @@ module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
     end
     din_of = '0;
     for (int c = 1; c <= MAX_SYM; c++) begin
-      if (sym_n == 4'(c)) begin
+      if (sym_eff == 4'(c)) begin
         for (int j = 0; j < 3 * c; j++) din_of[j] = d[3 * c - 1 - j];
       end
     end
@@ -64,7 +64,7 @@ module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
       end
       ex_outw[i] = '0;
       for (int c = 1; c <= MAX_SYM; c++) begin
-        if (sym_n == 4'(c)) begin
+        if (sym_eff == 4'(c)) begin
           for (int u = 0; u < 3 * c; u++) ex_outw[i][u] = raw_o[3 * c - 1 - u];
         end
       end
@@ -78,7 +78,7 @@ module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
     for (int k = 0; k < EX_FH_K; k++) begin
       for (int i = 0; i < EX_TN; i++) begin
         logic [EX_FH_W-1:0] acc;
-        acc = rotl_sym_ex(h.ex_fh[k][i], sym_n, ex_fh_len(k));
+        acc = rotl_sym_ex(h.ex_fh[k][i], sym_eff, ex_fh_len(k));
         for (int u = 0; u < NW; u++) begin
           acc = acc ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(ex_outw[i][u]) << (ex_ghr_len(i) % ex_fh_len(k))),
                                     u % ex_fh_len(k), ex_fh_len(k));
@@ -87,48 +87,6 @@ module bpu_hist_vec import bpu_pkg::*; import bpu_stage_pkg::*; #(
       end
     end
   end
-`else
-  // Fast simulation path (bit-identical to parallel synthesis path above)
-  always_comb begin
-    localparam int BIDXW = $clog2(DW);
-    logic [5:0]         nb;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [5:0]         bidx;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic               b, ob;
-    int unsigned        fl, gl;
-    logic [EX_FH_W-1:0] emsk, ev;
-    h_next = h;
-    nb     = {2'b0, sym_n} + {1'b0, sym_n, 1'b0};
-    bidx   = '0;
-    b      = 1'b0;
-    ob     = 1'b0;
-    fl     = 0;
-    gl     = 0;
-    emsk   = '0;
-    ev     = '0;
-    for (int j = 0; j < NW; j++) begin
-      if (6'(j) < nb) begin
-        bidx = nb - 6'd1 - 6'(j);
-        b    = d[bidx[BIDXW-1:0]];
-        h_next.ring[h_next.head] = b;
-        h_next.head = h_next.head + HR_PTR_W'(1);
-        for (int k = 0; k < EX_FH_K; k++) begin
-          fl   = ex_fh_len(k);
-          emsk = EX_FH_W'((32'd1 << fl) - 32'd1);
-          for (int i = 0; i < EX_TN; i++) begin
-            gl = ex_ghr_len(i);
-            ob = h_next.ring[h_next.head - HR_PTR_W'(gl + 1)];
-            ev = ((h_next.ex_fh[k][i] << 1) | (h_next.ex_fh[k][i] >> (fl - 1))) & emsk;
-            ev = ev ^ EX_FH_W'(b);
-            ev = ev ^ (EX_FH_W'(ob) << (gl % fl));
-            h_next.ex_fh[k][i] = ev & emsk;
-          end
-        end
-      end
-    end
-  end
-`endif
 
   logic unused_d;
   assign unused_d = ^d;

@@ -26,6 +26,7 @@ PRIMS=(
 DUT=(
   "$ROOT/rtl/backend/rob/rob_wb_decode.sv"
   "$ROOT/rtl/backend/rob/rob_entry.sv"
+  "$ROOT/rtl/backend/rob/rob_bank.sv"
   "$ROOT/rtl/backend/rob/rob_trap_ctrl.sv"
   "$ROOT/rtl/backend/rob/rob_core.sv"
   "$ROOT/rtl/backend/rob/rob.sv"

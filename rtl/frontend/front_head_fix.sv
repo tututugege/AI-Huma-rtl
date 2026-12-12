@@ -126,11 +126,10 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     end
   end
 
-  // Helper: nearest-left generator parity (Kogge-Stone parallel tree for synthesis, fast scan for simulation)
+  // Helper: nearest-left generator parity (4-round Kogge-Stone parallel prefix tree)
   function automatic logic [FETCH_WIDTH-1:0] scan_starts(input logic [FETCH_WIDTH-1:0] gen,
                                                          input logic [FETCH_WIDTH-1:0] vmask);
     logic [FETCH_WIDTH-1:0] out;
-`ifdef SYNTHESIS
     logic [FETCH_WIDTH-1:0] h0, p0, h1, p1, h2, p2, h3, p3, h4, p4;
     for (int i = 0; i < FETCH_WIDTH; i++) begin
       h0[i] = gen[i];
@@ -153,18 +152,6 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
       p4[i] = (i >= 8) ? (h3[i] ? p3[i] : p3[i - 8]) : p3[i];
       out[i] = vmask[i] && h4[i] && (p4[i] == 1'(i & 1));
     end
-`else
-    logic cur_has, cur_par;
-    cur_has = 1'b0;
-    cur_par = 1'b0;
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      if (gen[i]) begin
-        cur_has = 1'b1;
-        cur_par = 1'(i & 1);
-      end
-      out[i] = vmask[i] && cur_has && (cur_par == 1'(i & 1));
-    end
-`endif
     return out;
   endfunction
 

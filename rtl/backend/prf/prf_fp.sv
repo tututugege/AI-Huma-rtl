@@ -31,14 +31,40 @@ module prf_fp
   output logic [FW-1:0]            rd_data [NRD]
 );
 
+  localparam int FP_W    = $clog2(FPRF_NUM);
+  localparam int WR_LO_W = FP_W / 2;
+  localparam int WR_HI_W = FP_W - WR_LO_W;
+  localparam int WR_LO_N = 1 << WR_LO_W;
+  localparam int WR_HI_N = (FPRF_NUM + WR_LO_N - 1) / WR_LO_N;
+
   logic [FW-1:0] reg_file_q [FPRF_NUM];
+
+  // ---- factored write-address pre-decode per lane ----
+  logic [LANES-1:0][WR_LO_N-1:0] wb_dec_lo;
+  logic [LANES-1:0][WR_HI_N-1:0] wb_dec_hi;
+  for (genvar i = 0; i < LANES; i++) begin : g_wdec
+    logic [PRF_IDX_WIDTH-1:0] wb_off;
+    logic                     wb_in_range;
+    assign wb_off      = wb_dest_preg[i] - PRF_IDX_WIDTH'(FP_TAG_BASE);
+    assign wb_in_range = wb_wen[i] && (wb_dest_preg[i] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                         (wb_off < PRF_IDX_WIDTH'(FPRF_NUM));
+    for (genvar d = 0; d < WR_LO_N; d++) begin : g_lo
+      assign wb_dec_lo[i][d] = wb_in_range && (wb_off[WR_LO_W-1:0] == WR_LO_W'(d));
+    end
+    for (genvar d = 0; d < WR_HI_N; d++) begin : g_hi
+      assign wb_dec_hi[i][d] = (wb_off[WR_LO_W +: WR_HI_W] == WR_HI_W'(d));
+    end
+  end
 
   // ---- write ports: a register has a single producer in flight, so at most one lane targets it per cycle ----
   for (genvar p = 0; p < FPRF_NUM; p++) begin : g_reg
+    localparam logic [FP_W-1:0] P_IDX = FP_W'(p);
+    localparam int P_LO = int'(P_IDX[WR_LO_W-1:0]);
+    localparam int P_HI = int'(P_IDX[WR_LO_W +: WR_HI_W]);
     logic [LANES-1:0] lane_hits;
     logic [FW-1:0]    wdata;
-    always_comb begin
-      for (int i = 0; i < LANES; i++) lane_hits[i] = wb_wen[i] && (wb_dest_preg[i] == PRF_IDX_WIDTH'(FP_TAG_BASE + p));
+    for (genvar i = 0; i < LANES; i++) begin : g_hit
+      assign lane_hits[i] = wb_dec_lo[i][P_LO] & wb_dec_hi[i][P_HI];
     end
     ttg_onehot_mux #(.N(LANES), .W(FW)) u_data (.sel(lane_hits), .data(wb_fres_q), .out(wdata));
     always_ff @(posedge clk) begin

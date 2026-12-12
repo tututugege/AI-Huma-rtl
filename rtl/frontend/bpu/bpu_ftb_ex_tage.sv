@@ -1,9 +1,11 @@
 // Ref: front-end/BPU/BpuExTage.h  struct ExBlockTage (2-Way 6-table 2-Ahead, 4-Bank 512x128b 1RW, no base SRAM)
 `default_nettype none
 
-module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
-  input  logic                  clk,
-  input  logic                  rst_n,
+module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
   input  logic                  rd_en,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
@@ -253,6 +255,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       .bank_ce('0), .bank_read(ah_bank_req[t * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS]),
       .clk         (clk),
       .rst_n       (rst_n),
+      .rst_sw_addr (rst_sw_addr),
       .rd0_en      (rd_en && !rd_sup[t]),
       .rd0_addr    (rd_ix.idx[t]),
       .rd0_data    (tbl_rd0[t]),

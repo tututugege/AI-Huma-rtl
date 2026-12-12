@@ -6,9 +6,10 @@
 // (issue / addr, combinational from the post-select state) -> grant from the route block (REQ -> WAIT, id kept)
 // -> PTE event (id must match the granted request, otherwise it is a stale answer of a flushed walk and is ignored)
 // -> wakeup (the read has to be re-issued: WAIT -> REQ) -> flush of the owner client (-> IDLE).
-module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; (
+module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic cpu_en,
   // clients
   input  logic [PT_NCLIENT-1:0]   client_pending_a,
@@ -66,6 +67,14 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   // ---- read request (only in PW_FIRST_REQ / PW_NEXT_REQ; never in PW_IDLE/select_any) ----
   wire [PT_VPN_W-1:0] cur_vpn  = client_vpn_a[owner_q];
   wire [PT_PPN_W-1:0] cur_root = client_root_ppn_a[owner_q];
+  logic [PT_VPN_PART_W-1:0] next_vpn_part;
+  always_comb begin
+    case (level_q)
+      PT_LVL_W'(0): next_vpn_part = cur_vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W];
+      PT_LVL_W'(1): next_vpn_part = cur_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+      default:      next_vpn_part = cur_vpn[(PT_LEVELS - 1) * PT_VPN_PART_W +: PT_VPN_PART_W];
+    endcase
+  end
   always_comb begin
     issue_walk_read = 1'b0;
     walk_read_addr  = 32'd0;
@@ -75,7 +84,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; (
       walk_read_addr  = {cur_root, cur_vpn[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W], PT_PTE_SHIFT'(0)};
     end else if (state_q == PW_NEXT_REQ) begin
       issue_walk_read = 1'b1;
-      walk_read_addr  = {next_ppn_q, cur_vpn[PT_VPN_PART_W * int'(level_q) +: PT_VPN_PART_W], PT_PTE_SHIFT'(0)};
+      walk_read_addr  = {next_ppn_q, next_vpn_part, PT_PTE_SHIFT'(0)};
     end
   end
 
@@ -117,7 +126,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   logic [PT_PERM_W-1:0] l2_hit_perm;
   logic [PT_LVL_W-1:0]  l2_hit_level, l2_pwc_next_level;
   ptw_walk_l2tlb u_l2tlb (
-    .clk, .rst_n, .cpu_en, .sfence_flush,
+    .clk, .rst_n, .rst_sw_addr, .cpu_en, .sfence_flush,
     .lk_rd_en       (select_any),
     .lk_rd_idx      (lk_rd_idx),
     .lk_en          (in_stlb_lk),

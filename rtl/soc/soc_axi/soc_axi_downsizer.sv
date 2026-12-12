@@ -141,9 +141,12 @@ module soc_axi_downsizer import soc_axi_pkg::*; #(
       logic [7:0]        mlen;
     } wr_ent_t;
 
-    wr_ent_t           wr_q [MAX_WR_OUT], wr_d [MAX_WR_OUT];
+    wr_ent_t           wr_q [MAX_WR_OUT];
+    logic [WIDX_W-1:0] wr_head_q, wr_head_d, wr_tail_q, wr_tail_d;
     logic [WCNT_W-1:0] wr_cnt_q, wr_cnt_d;
     logic [SUB_W-1:0]  w_sub_q, w_sub_d;
+    logic              w_addr_upd_q, w_addr_upd_d;
+    logic [ADDR_W-1:0] w_head_addr_q, w_head_addr_d;
 
     logic              maw_v, maw_r, aw_can_push, aw_fire;
     logic [7:0]        aw_mlen;
@@ -167,17 +170,29 @@ module soc_axi_downsizer import soc_axi_pkg::*; #(
                m_awlock, m_awcache, m_awprot, m_awqos, m_awregion})
     );
 
+    wr_ent_t             wr_head;
+    logic [ADDR_W-1:0]   w_cur_addr;
     logic                wr_has_head, w_sub_last, mw_v, mw_r, mw_last;
     logic [SUB_W-1:0]    w_lane;
     logic [M_DATA_W-1:0] mw_data;
     logic [M_STRB_W-1:0] mw_strb;
 
+    assign wr_head     = wr_q[wr_head_q];
+    assign w_cur_addr  = w_addr_upd_q ? w_head_addr_q : wr_head.addr;
     assign wr_has_head = (wr_cnt_q != '0);
-    assign w_sub_last  = (w_sub_q == wr_q[0].sub_max);
-    assign w_lane      = wr_q[0].addr[S_OFF_W-1:M_OFF_W];
+    assign w_sub_last  = (w_sub_q == wr_head.sub_max);
+    assign w_lane      = w_cur_addr[S_OFF_W-1:M_OFF_W];
     assign mw_v        = wr_has_head && s_wvalid;
-    assign mw_data     = s_wdata[M_DATA_W * int'(w_lane) +: M_DATA_W];
-    assign mw_strb     = s_wstrb[M_STRB_W * int'(w_lane) +: M_STRB_W];
+    always_comb begin
+      mw_data = '0;
+      mw_strb = '0;
+      for (int r = 0; r < RATIO; r++) begin
+        if (w_lane == SUB_W'(r)) begin
+          mw_data = s_wdata[r * M_DATA_W +: M_DATA_W];
+          mw_strb = s_wstrb[r * M_STRB_W +: M_STRB_W];
+        end
+      end
+    end
     assign mw_last     = s_wlast && w_sub_last;
     assign s_wready    = wr_has_head && mw_r && w_sub_last;
 
@@ -187,33 +202,35 @@ module soc_axi_downsizer import soc_axi_pkg::*; #(
       .m_valid(m_wvalid), .m_ready(m_wready), .m_data({m_wdata, m_wstrb, m_wlast})
     );
 
+    wr_ent_t aw_new_ent;
     always_comb begin
       logic              w_beat_fire, w_txn_done;
       logic [WCNT_W-1:0] wcnt_mid;
-      w_beat_fire = mw_v && mw_r;
-      w_txn_done  = w_beat_fire && mw_last;
-      w_sub_d     = w_sub_q;
-      wcnt_mid    = wr_cnt_q;
-      for (int i = 0; i < MAX_WR_OUT; i++) wr_d[i] = wr_q[i];
+      w_beat_fire   = mw_v && mw_r;
+      w_txn_done    = w_beat_fire && mw_last;
+      w_sub_d       = w_sub_q;
+      w_addr_upd_d  = w_addr_upd_q;
+      w_head_addr_d = w_head_addr_q;
+      wr_head_d     = wr_head_q;
+      wcnt_mid      = wr_cnt_q;
 
       if (w_txn_done) begin
-        w_sub_d = '0;
-        for (int i = 0; i < MAX_WR_OUT - 1; i++) wr_d[i] = wr_q[i + 1];
-        wr_d[MAX_WR_OUT - 1] = '0;
-        wcnt_mid = wr_cnt_q - WCNT_W'(1);
+        w_sub_d      = '0;
+        w_addr_upd_d = 1'b0;
+        wr_head_d    = (wr_head_q == WIDX_W'(MAX_WR_OUT - 1)) ? '0 : (wr_head_q + WIDX_W'(1));
+        wcnt_mid     = wr_cnt_q - WCNT_W'(1);
       end else if (w_beat_fire) begin
-        w_sub_d      = w_sub_last ? '0 : (w_sub_q + SUB_W'(1));
-        wr_d[0].addr = axi4_next_addr(wr_q[0].addr, wr_q[0].msize, wr_q[0].burst, wr_q[0].mlen);
+        w_sub_d       = w_sub_last ? '0 : (w_sub_q + SUB_W'(1));
+        w_addr_upd_d  = 1'b1;
+        w_head_addr_d = axi4_next_addr(w_cur_addr, wr_head.msize, wr_head.burst, wr_head.mlen);
       end
 
-      wr_cnt_d = wcnt_mid;
-      if (aw_fire) begin
-        wr_d[wcnt_mid[WIDX_W-1:0]] = '{
-          sub_max: SUB_W'(axi4_ds_sub_max(s_awsize, M_OFF_W)), addr: s_awaddr,
-          msize: aw_msize, burst: s_awburst, mlen: aw_mlen
-        };
-        wr_cnt_d = wcnt_mid + WCNT_W'(1);
-      end
+      wr_tail_d = aw_fire ? ((wr_tail_q == WIDX_W'(MAX_WR_OUT - 1)) ? '0 : (wr_tail_q + WIDX_W'(1))) : wr_tail_q;
+      wr_cnt_d  = aw_fire ? (wcnt_mid + WCNT_W'(1)) : wcnt_mid;
+      aw_new_ent = '{
+        sub_max: SUB_W'(axi4_ds_sub_max(s_awsize, M_OFF_W)), addr: s_awaddr,
+        msize: aw_msize, burst: s_awburst, mlen: aw_mlen
+      };
     end
 
     soc_axi_skid #(.WIDTH(ID_W + 2)) u_b_skid (
@@ -224,14 +241,23 @@ module soc_axi_downsizer import soc_axi_pkg::*; #(
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
-        wr_cnt_q <= '0;
-        w_sub_q  <= '0;
-        for (int i = 0; i < MAX_WR_OUT; i++) wr_q[i] <= '0;
+        wr_head_q    <= '0;
+        wr_tail_q    <= '0;
+        wr_cnt_q     <= '0;
+        w_sub_q      <= '0;
+        w_addr_upd_q <= 1'b0;
       end else begin
-        wr_cnt_q <= wr_cnt_d;
-        w_sub_q  <= w_sub_d;
-        for (int i = 0; i < MAX_WR_OUT; i++) wr_q[i] <= wr_d[i];
+        wr_head_q    <= wr_head_d;
+        wr_tail_q    <= wr_tail_d;
+        wr_cnt_q     <= wr_cnt_d;
+        w_sub_q      <= w_sub_d;
+        w_addr_upd_q <= w_addr_upd_d;
       end
+    end
+
+    always_ff @(posedge clk) begin
+      w_head_addr_q <= w_head_addr_d;
+      if (aw_fire) wr_q[wr_tail_q] <= aw_new_ent;
     end
   end
 

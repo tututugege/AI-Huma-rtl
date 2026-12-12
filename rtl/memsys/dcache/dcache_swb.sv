@@ -137,8 +137,14 @@ module dcache_swb
       for (int k = 0; k < SWB_N; k++) begin
         ld_set_hit[k] = valid_q[k] && (set_q[k] == ld_set[i]);
         ld_hit_oh[k]  = ld_set_hit[k] && (way_q[k] == ld_way[i]);
-        ld_wdata[k]   = data_q[k][32'(ld_word[i]) * DW +: DW];
-        ld_wstrb[k]   = strb_q[k][32'(ld_word[i]) * SBW +: SBW];
+        ld_wdata[k]   = '0;
+        ld_wstrb[k]   = '0;
+        for (int w = 0; w < DWORDS; w++) begin
+          if (ld_word[i] == WORD_W'(w)) begin
+            ld_wdata[k] = data_q[k][w * DW +: DW];
+            ld_wstrb[k] = strb_q[k][w * SBW +: SBW];
+          end
+        end
       end
     end
     ttg_onehot_mux #(.N(SWB_N), .W(DW))  u_byp_d (.sel(ld_hit_oh), .data(ld_wdata), .out(ld_byp_data[i]));

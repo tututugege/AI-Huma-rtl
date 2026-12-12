@@ -1,11 +1,11 @@
-// Ref: (new common primitive) parallel K-way lowest-set-bit picker (thermometer Kogge-Stone prefix sum)
+// Ref: (new common primitive) parallel K-way lowest-set-bit picker (binary divide-and-conquer prefix tree)
 `default_nettype none
 
 // Given an N-bit vector `req`, picks the 1st, 2nd, ..., K-th lowest set bits in parallel:
 //   pick_oh[k][i] = 1 iff bit i is the (k+1)-th lowest set bit of req (one-hot per k, or 0 if < k+1 bits set)
 //   valid[k]      = 1 iff req has at least (k+1) set bits
-// Uses thermometer-coded saturating Kogge-Stone prefix sum (t[m] == 1 iff count >= m + 1) with balanced |terms
-// reduction (~3 gate levels per stage, O(log N) depth, zero carry chains).
+// Uses a binary divide-and-conquer (Sklansky) prefix counting tree with small CW-bit adders saturated at K
+// (CW = $clog2(K + 1), O(log N) depth, O(N * log N * log K) tree + O(N * K * log K) rank compare).
 module ttg_pick_k #(
   parameter int N = 8,
   parameter int K = 4
@@ -15,66 +15,50 @@ module ttg_pick_k #(
   output logic [K-1:0] valid
 );
 
-`ifdef SYNTHESIS
-  localparam int STAGES = (N > 1) ? $clog2(N) : 1;
+  localparam int STAGES = (N > 1) ? $clog2(N) : 0;
+  localparam int CW     = $clog2(K + 1);
 
-  function automatic logic [K-1:0] therm_add(input logic [K-1:0] a, input logic [K-1:0] b);
-    logic [K-1:0] c;
-    for (int m = 0; m < K; m++) begin
-      logic [K:0] terms;
-      terms    = '0;
-      terms[0] = a[m];
-      terms[1] = b[m];
-      for (int p = 1; p <= m; p++) terms[p + 1] = a[p - 1] & b[m - p];
-      c[m] = |terms;
-    end
-    return c;
+  function automatic logic [CW-1:0] sat_add(input logic [CW-1:0] a, input logic [CW-1:0] b);
+    logic [CW:0] s;
+    s = {1'b0, a} + {1'b0, b};
+    return (s > (CW + 1)'(K)) ? CW'(K) : s[CW-1:0];
   endfunction
 
-  logic [K-1:0] pre [(STAGES+1)*N];
-  logic [K-1:0] rank_oh [N];   // rank_oh[i][k] == 1 iff exactly k bits below i are set
+  // Inclusive prefix counts saturated at K: pre[s * N + i] holds count over sub-range [blk..i]
+  logic [CW-1:0] pre [(STAGES + 1) * N];
 
-  always_comb begin
-    for (int i = 0; i < N; i++) begin
-      pre[i]    = '0;
-      pre[i][0] = req[i];
-    end
-    for (int s = 0; s < STAGES; s++) begin
-      for (int i = 0; i < N; i++) begin
-        pre[(s + 1) * N + i] = (i >= (1 << s)) ? therm_add(pre[s * N + i], pre[s * N + i - (1 << s)])
-                                               : pre[s * N + i];
+  for (genvar i = 0; i < N; i++) begin : g_init
+    assign pre[i] = CW'(req[i]);
+  end
+
+  for (genvar s = 0; s < STAGES; s++) begin : g_stage
+    localparam int HALF = 1 << s;
+    for (genvar i = 0; i < N; i++) begin : g_elem
+      if ((i & HALF) != 0) begin : g_add
+        localparam int LEFT_IDX = (i & ~(HALF - 1)) - 1;
+        assign pre[(s + 1) * N + i] = sat_add(pre[s * N + LEFT_IDX], pre[s * N + i]);
+      end else begin : g_pass
+        assign pre[(s + 1) * N + i] = pre[s * N + i];
       end
-    end
-    for (int i = 0; i < N; i++) begin
-      logic [K-1:0] tf;
-      tf = (i == 0) ? '0 : pre[STAGES * N + i - 1];
-      rank_oh[i][0] = ~tf[0];
-      for (int m = 1; m < K; m++) rank_oh[i][m] = tf[m-1] & ~tf[m];
     end
   end
 
   for (genvar k = 0; k < K; k++) begin : g_k
     for (genvar i = 0; i < N; i++) begin : g_i
-      assign pick_oh[k][i] = req[i] & rank_oh[i][k];
-    end
-    assign valid[k] = pre[STAGES * N + N - 1][k];
-  end
-`else
-  // Fast simulation path (bit-identical to thermometer Kogge-Stone above, verified by tests/common_prims)
-  always_comb begin
-    int cnt;
-    cnt   = 0;
-    valid = '0;
-    for (int k = 0; k < K; k++) pick_oh[k] = '0;
-    for (int i = 0; i < N; i++) begin
-      if (req[i] && cnt < K) begin
-        pick_oh[cnt][i] = 1'b1;
-        valid[cnt]      = 1'b1;
-        cnt             = cnt + 1;
+      if (i < k) begin : g_zero
+        assign pick_oh[k][i] = 1'b0;
+      end else if (i == 0) begin : g_first
+        assign pick_oh[k][i] = req[0];
+      end else begin : g_cmp
+        assign pick_oh[k][i] = req[i] && (pre[STAGES * N + i - 1] == CW'(k));
       end
     end
+    if (k >= N) begin : g_vzero
+      assign valid[k] = 1'b0;
+    end else begin : g_vcmp
+      assign valid[k] = (pre[STAGES * N + N - 1] > CW'(k));
+    end
   end
-`endif
 
 endmodule
 

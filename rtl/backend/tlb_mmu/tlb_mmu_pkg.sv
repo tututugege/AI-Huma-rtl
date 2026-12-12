@@ -175,13 +175,16 @@ package tlb_mmu_pkg;
   // 32-bit physical address: the offset below a leaf of level L is 12 + VPN_PART_W * L bits, from the virtual address
   function automatic logic [31:0] compose_paddr(input logic [VLOW_W-1:0] vaddr_low, input logic [LVL_W-1:0] level,
                                                 input logic [PPN_W-1:0] ppn);
-    logic [31:0] r, pbase;
-    pbase = {ppn, 12'b0};
-    for (int i = 0; i < 32; i++) begin
-      if (i < VLOW_W && i < 12 + VPN_PART_W * int'(level)) r[i] = vaddr_low[i];
-      else                                                 r[i] = pbase[i];
+    if (RV64) begin
+      unique case (level)
+        LVL_W'(1): return {ppn[19:9],  vaddr_low[20:0]};
+        LVL_W'(2): return {ppn[19:18], vaddr_low[29:0]};
+        default:   return {ppn[19:0],  vaddr_low[11:0]};
+      endcase
+    end else begin
+      if (level == LVL_W'(1)) return {ppn[19:10], vaddr_low[21:0]};
+      else                    return {ppn[19:0],  vaddr_low[11:0]};
     end
-    return r;
   endfunction
 
   // Compose paddr[31:3] +/- 1 without any post-CAM adder using precomputed ppn_adj and parallel va_adj/carry flags

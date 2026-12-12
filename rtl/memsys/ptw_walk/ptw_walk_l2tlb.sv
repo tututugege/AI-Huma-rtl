@@ -7,9 +7,11 @@
 // On memory walk completion (wr_leaf / wr_pwc, mutually exclusive with lk_rd_en & lk_en): refills STLB/SP/PWC.
 // On sfence_flush: invalidates all valid bits and resets PLRU / RR state at posedge.
 module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim; (
   input  logic                      clk,
   input  logic                      rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0]  rst_sw_addr,
   input  logic                      cpu_en,
   input  logic                      sfence_flush,
   // Cycle T: 1RW SRAM read launch
@@ -45,29 +47,29 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   localparam int B_GLOB    = B_ROOT_LO + PT_PPN_W;
 
   // ---- STLB storage: 4 banks of 256 x 76b 1RW SRAM (declared per-way inside generate) + valid/PLRU FFs ----
-  logic [STLB_ENTRY_W-1:0] stlb_rd_q   [PT_STLB_WAYS];
-  logic [PT_STLB_WAYS-1:0] stlb_valid_q[PT_STLB_SETS];
-  logic [2:0]              stlb_plru_q [PT_STLB_SETS];
+  logic [STLB_ENTRY_W-1:0]              stlb_rd_q   [PT_STLB_WAYS];
+  logic [PT_STLB_SETS-1:0][PT_STLB_WAYS-1:0] stlb_valid_q;
+  logic [PT_STLB_SETS-1:0][2:0]         stlb_plru_q;
 
   // ---- Superpage CAM (8 entries, RR replacement) ----
-  logic                    sp_valid_q  [PT_SP_N];
-  logic                    sp_global_q [PT_SP_N];
-  logic [PT_LVL_W-1:0]     sp_lvl_q    [PT_SP_N];
-  logic [PT_PPN_W-1:0]     sp_root_q   [PT_SP_N];
-  logic [PT_VPN_PART_W-1:0] sp_vpn2_q  [PT_SP_N];
-  logic [PT_VPN_PART_W-1:0] sp_vpn1_q  [PT_SP_N];
-  logic [PT_PPN_W-1:0]     sp_ppn_q    [PT_SP_N];
-  logic [PT_PERM_W-1:0]    sp_perm_q   [PT_SP_N];
-  logic [PT_SP_IDX_W-1:0]  sp_rr_q;
+  logic [PT_SP_N-1:0]       sp_valid_q;
+  logic                     sp_global_q [PT_SP_N];
+  logic [PT_LVL_W-1:0]      sp_lvl_q    [PT_SP_N];
+  logic [PT_PPN_W-1:0]      sp_root_q   [PT_SP_N];
+  logic [PT_VPN_PART_W-1:0] sp_vpn2_q   [PT_SP_N];
+  logic [PT_VPN_PART_W-1:0] sp_vpn1_q   [PT_SP_N];
+  logic [PT_PPN_W-1:0]      sp_ppn_q    [PT_SP_N];
+  logic [PT_PERM_W-1:0]     sp_perm_q   [PT_SP_N];
+  logic [PT_SP_IDX_W-1:0]   sp_rr_q;
 
   // ---- Sv39 PWC (16 entries, RR replacement) ----
-  logic                    pwc_valid_q [PT_PWC_N];
-  logic                    pwc_isl1_q  [PT_PWC_N];   // 0 = L2 (top), 1 = L1 (mid)
-  logic [PT_PPN_W-1:0]     pwc_root_q  [PT_PWC_N];
-  logic [PT_VPN_PART_W-1:0] pwc_vpn2_q [PT_PWC_N];
-  logic [PT_VPN_PART_W-1:0] pwc_vpn1_q [PT_PWC_N];
-  logic [PT_PPN_W-1:0]     pwc_ppn_q   [PT_PWC_N];
-  logic [PT_PWC_IDX_W-1:0] pwc_rr_q;
+  logic [PT_PWC_N-1:0]      pwc_valid_q;
+  logic                     pwc_isl1_q  [PT_PWC_N];   // 0 = L2 (top), 1 = L1 (mid)
+  logic [PT_PPN_W-1:0]      pwc_root_q  [PT_PWC_N];
+  logic [PT_VPN_PART_W-1:0] pwc_vpn2_q  [PT_PWC_N];
+  logic [PT_VPN_PART_W-1:0] pwc_vpn1_q  [PT_PWC_N];
+  logic [PT_PPN_W-1:0]      pwc_ppn_q   [PT_PWC_N];
+  logic [PT_PWC_IDX_W-1:0]  pwc_rr_q;
 
   // ---- Lookup decode (Cycle T+1) ----
   wire [PT_STLB_IDX_W-1:0]  lk_idx  = lk_vpn[PT_STLB_IDX_W-1:0] ^ lk_vpn[PT_VPN_PART_W +: PT_STLB_IDX_W];
@@ -233,7 +235,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       .MASK_W(1),
       .TAG   ("L2TLB_STLB")
     ) u_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (bank_we || bank_re),
       .we   (bank_we),
       .addr (bank_we ? wr_stlb_idx : lk_rd_idx),
@@ -243,43 +245,23 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
     );
   end
 
-  // ---- Resettable FF state: STLB valid/PLRU, SP CAM, PWC ----
+  // ---- Resettable control/valid FF state: STLB valid/PLRU, SP valid/RR, PWC valid/RR ----
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int s = 0; s < PT_STLB_SETS; s++) begin
-        stlb_valid_q[s] <= '0;
-        stlb_plru_q[s]  <= 3'd0;
-      end
-      for (int i = 0; i < PT_SP_N; i++) begin
-        sp_valid_q[i]  <= 1'b0;
-        sp_global_q[i] <= 1'b0;
-        sp_lvl_q[i]    <= '0;
-        sp_root_q[i]   <= '0;
-        sp_vpn2_q[i]   <= '0;
-        sp_vpn1_q[i]   <= '0;
-        sp_ppn_q[i]    <= '0;
-        sp_perm_q[i]   <= '0;
-      end
-      sp_rr_q <= '0;
-      for (int i = 0; i < PT_PWC_N; i++) begin
-        pwc_valid_q[i] <= 1'b0;
-        pwc_isl1_q[i]  <= 1'b0;
-        pwc_root_q[i]  <= '0;
-        pwc_vpn2_q[i]  <= '0;
-        pwc_vpn1_q[i]  <= '0;
-        pwc_ppn_q[i]   <= '0;
-      end
-      pwc_rr_q <= '0;
+      stlb_valid_q <= '0;
+      stlb_plru_q  <= '0;
+      sp_valid_q   <= '0;
+      sp_rr_q      <= '0;
+      pwc_valid_q  <= '0;
+      pwc_rr_q     <= '0;
     end else if (cpu_en) begin
       if (sfence_flush) begin
-        for (int s = 0; s < PT_STLB_SETS; s++) begin
-          stlb_valid_q[s] <= '0;
-          stlb_plru_q[s]  <= 3'd0;
-        end
-        for (int i = 0; i < PT_SP_N; i++) sp_valid_q[i] <= 1'b0;
-        sp_rr_q <= '0;
-        for (int i = 0; i < PT_PWC_N; i++) pwc_valid_q[i] <= 1'b0;
-        pwc_rr_q <= '0;
+        stlb_valid_q <= '0;
+        stlb_plru_q  <= '0;
+        sp_valid_q   <= '0;
+        sp_rr_q      <= '0;
+        pwc_valid_q  <= '0;
+        pwc_rr_q     <= '0;
       end else begin
         if (stlb_hit) begin
           stlb_plru_q[lk_idx] <= ttg_plru4_touch(stlb_plru_q[lk_idx], stlb_hit_way);
@@ -289,25 +271,35 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
           stlb_plru_q[wr_stlb_idx]               <= ttg_plru4_touch(stlb_plru_q[wr_stlb_idx], wr_stlb_way);
         end
         if (wr_sp) begin
-          sp_valid_q[wr_sp_slot]  <= 1'b1;
-          sp_global_q[wr_sp_slot] <= wr_glob;
-          sp_lvl_q[wr_sp_slot]    <= wr_level;
-          sp_root_q[wr_sp_slot]   <= wr_root;
-          sp_vpn2_q[wr_sp_slot]   <= wr_vpn2;
-          sp_vpn1_q[wr_sp_slot]   <= wr_vpn1;
-          sp_ppn_q[wr_sp_slot]    <= wr_ppn;
-          sp_perm_q[wr_sp_slot]   <= wr_perm;
-          if (sp_evict) sp_rr_q   <= sp_rr_q + PT_SP_IDX_W'(1);
+          sp_valid_q[wr_sp_slot] <= 1'b1;
+          if (sp_evict) sp_rr_q  <= sp_rr_q + PT_SP_IDX_W'(1);
         end
         if (wr_pwc) begin
           pwc_valid_q[wr_pwc_slot] <= 1'b1;
-          pwc_isl1_q[wr_pwc_slot]  <= wr_pwc_isl1;
-          pwc_root_q[wr_pwc_slot]  <= wr_root;
-          pwc_vpn2_q[wr_pwc_slot]  <= wr_vpn2;
-          pwc_vpn1_q[wr_pwc_slot]  <= wr_pwc_isl1 ? wr_vpn1 : '0;
-          pwc_ppn_q[wr_pwc_slot]   <= wr_ppn;
           if (pwc_evict) pwc_rr_q  <= pwc_rr_q + PT_PWC_IDX_W'(1);
         end
+      end
+    end
+  end
+
+  // ---- Non-reset payload FFs: SP CAM & PWC ----
+  always_ff @(posedge clk) begin
+    if (cpu_en && !sfence_flush) begin
+      if (wr_sp) begin
+        sp_global_q[wr_sp_slot] <= wr_glob;
+        sp_lvl_q[wr_sp_slot]    <= wr_level;
+        sp_root_q[wr_sp_slot]   <= wr_root;
+        sp_vpn2_q[wr_sp_slot]   <= wr_vpn2;
+        sp_vpn1_q[wr_sp_slot]   <= wr_vpn1;
+        sp_ppn_q[wr_sp_slot]    <= wr_ppn;
+        sp_perm_q[wr_sp_slot]   <= wr_perm;
+      end
+      if (wr_pwc) begin
+        pwc_isl1_q[wr_pwc_slot] <= wr_pwc_isl1;
+        pwc_root_q[wr_pwc_slot] <= wr_root;
+        pwc_vpn2_q[wr_pwc_slot] <= wr_vpn2;
+        pwc_vpn1_q[wr_pwc_slot] <= wr_pwc_isl1 ? wr_vpn1 : '0;
+        pwc_ppn_q[wr_pwc_slot]  <= wr_ppn;
       end
     end
   end

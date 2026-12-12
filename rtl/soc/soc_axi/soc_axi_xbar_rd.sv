@@ -62,9 +62,11 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
   input  logic [NS-1:0]       s_rlast
 );
 
-  localparam int NS_TOT = NS + 1;   // 0..NS-1 real slaves, NS = built-in DECERR
-  localparam int CNT_W  = $clog2(MAX_OUT + 1);
-  localparam int AR_PW  = SLV_W + M_ID_W + ADDR_W + 8 + 3 + 2 + 1 + 4 + 3 + 4 + 4;
+  localparam int NS_TOT  = NS + 1;   // 0..NS-1 real slaves, NS = built-in DECERR
+  localparam int M_SUM_W = $clog2(2 * NM + 1);
+  localparam int S_SUM_W = $clog2(2 * NS_TOT + 1);
+  localparam int CNT_W   = $clog2(MAX_OUT + 1);
+  localparam int AR_PW   = SLV_W + M_ID_W + ADDR_W + 8 + 3 + 2 + 1 + 4 + 3 + 4 + 4;
 
   // ---- Per-master AR skid buffers ----
   logic [NM-1:0]     mar_v, mar_r;
@@ -166,7 +168,9 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
     logic [M_IDX_W-1:0] win_m;
     always_comb begin
       logic [M_IDX_W-1:0] idx;
+      logic [M_SUM_W-1:0] sum;
       idx   = '0;
+      sum   = '0;
       win_v = 1'b0;
       win_m = ar_gr_q[s];
       if (ar_lk_q[s]) begin
@@ -174,7 +178,8 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
         win_m = ar_gr_q[s];
       end else begin
         for (int k = 0; k < NM; k++) begin
-          idx = M_IDX_W'((int'(ar_rr_q[s]) + k) % NM);
+          sum = M_SUM_W'(ar_rr_q[s]) + M_SUM_W'(k);
+          idx = (sum >= M_SUM_W'(NM)) ? M_IDX_W'(sum - M_SUM_W'(NM)) : M_IDX_W'(sum);
           if (!win_v && m_ar_elig[idx] && (mar_slv[idx] == SLV_W'(s))) begin
             win_v = 1'b1;
             win_m = idx;
@@ -196,7 +201,9 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
 
       ar_lk_d[s] = win_v && !vs_arready[s];
       ar_gr_d[s] = win_m;
-      ar_rr_d[s] = (win_v && vs_arready[s]) ? M_IDX_W'((int'(win_m) + 1) % NM) : ar_rr_q[s];
+      ar_rr_d[s] = (win_v && vs_arready[s])
+                   ? ((win_m == M_IDX_W'(NM - 1)) ? '0 : (win_m + M_IDX_W'(1)))
+                   : ar_rr_q[s];
 
       for (int m = 0; m < NM; m++) begin
         ar_grant_mat[m][s] = win_v && (win_m == M_IDX_W'(m)) && vs_arready[s];
@@ -218,8 +225,10 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
     logic             rwin_v;
     logic [SLV_W-1:0] rwin_s;
     always_comb begin
-      logic [SLV_W-1:0] idx;
+      logic [SLV_W-1:0]   idx;
+      logic [S_SUM_W-1:0] sum;
       idx    = '0;
+      sum    = '0;
       rwin_v = 1'b0;
       rwin_s = r_gr_q[m];
       if (r_lk_q[m]) begin
@@ -227,7 +236,8 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
         rwin_s = r_gr_q[m];
       end else begin
         for (int k = 0; k < NS_TOT; k++) begin
-          idx = SLV_W'((int'(r_rr_q[m]) + k) % NS_TOT);
+          sum = S_SUM_W'(r_rr_q[m]) + S_SUM_W'(k);
+          idx = (sum >= S_SUM_W'(NS_TOT)) ? SLV_W'(sum - S_SUM_W'(NS_TOT)) : SLV_W'(sum);
           if (!rwin_v && vs_rvalid[idx] && (vs_rid[idx][S_ID_W-1 -: M_IDX_W] == M_IDX_W'(m))) begin
             rwin_v = 1'b1;
             rwin_s = idx;
@@ -243,7 +253,9 @@ module soc_axi_xbar_rd import soc_axi_pkg::*; #(
 
       r_lk_d[m] = rwin_v && !m_rready[m];
       r_gr_d[m] = rwin_s;
-      r_rr_d[m] = (rwin_v && m_rready[m]) ? SLV_W'((int'(rwin_s) + 1) % NS_TOT) : r_rr_q[m];
+      r_rr_d[m] = (rwin_v && m_rready[m])
+                  ? ((rwin_s == SLV_W'(NS_TOT - 1)) ? '0 : (rwin_s + SLV_W'(1)))
+                  : r_rr_q[m];
 
       for (int s = 0; s < NS_TOT; s++) begin
         r_rdy_mat[s][m] = rwin_v && (rwin_s == SLV_W'(s)) && m_rready[m];

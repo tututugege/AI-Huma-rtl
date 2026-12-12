@@ -169,13 +169,19 @@ module dcache_mshr
     for (int p = 0; p < NST; p++) begin
       st_line_data[p] = '0;
       st_line_strb[p] = '0;
-      for (int b = 0; b < SBW; b++) if (pipe_strb_q[p][b]) begin
-        st_line_data[p][(pipe_word_q[p] * SBW + b) * 8 +: 8] = pipe_data_q[p][8*b +: 8];
-        st_line_strb[p][pipe_word_q[p] * SBW + b]            = 1'b1;
-      end
-      for (int b = 0; b < SBW; b++) if (pipe_l2_q[p].strb[b]) begin
-        st_line_data[p][(pipe_l2_q[p].word * SBW + b) * 8 +: 8] = pipe_l2_q[p].data[8*b +: 8];
-        st_line_strb[p][pipe_l2_q[p].word * SBW + b]            = 1'b1;
+      for (int w = 0; w < DWORDS; w++) begin
+        if (pipe_word_q[p] == WORD_W'(w)) begin
+          for (int b = 0; b < SBW; b++) if (pipe_strb_q[p][b]) begin
+            st_line_data[p][(w * SBW + b) * 8 +: 8] = pipe_data_q[p][8 * b +: 8];
+            st_line_strb[p][w * SBW + b]            = 1'b1;
+          end
+        end
+        if (pipe_l2_q[p].word == WORD_W'(w)) begin
+          for (int b = 0; b < SBW; b++) if (pipe_l2_q[p].strb[b]) begin
+            st_line_data[p][(w * SBW + b) * 8 +: 8] = pipe_l2_q[p].data[8 * b +: 8];
+            st_line_strb[p][w * SBW + b]            = 1'b1;
+          end
+        end
       end
     end
   end

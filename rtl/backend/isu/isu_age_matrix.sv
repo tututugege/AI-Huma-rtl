@@ -18,23 +18,23 @@ module isu_age_matrix #(
   output logic [SIZE-1:0] older [SIZE]  // older[i][j]: j is older than i
 );
 
-  logic [SIZE-1:0] m_q [SIZE];
+  logic [SIZE-1:0][SIZE-1:0] m_q, m_d;
 
   for (genvar i = 0; i < SIZE; i++) begin : g_row
-    logic [SIZE-1:0] m_d;
     for (genvar j = 0; j < SIZE; j++) begin : g_col
       if (i == j) begin : g_diag
-        assign m_d[j] = 1'b0;
+        assign m_d[i][j] = 1'b0;
       end else begin : g_off
         // a new slot: valid slots and lower new slots are older
-        assign m_d[j] = write[i] ? ((slot_valid[j] && !write[j]) || (write[j] && (j < i)))
-                                 // a new j is younger than the rest
-                                 : (write[j] ? 1'b0 : m_q[i][j]);
+        assign m_d[i][j] = write[i] ? ((slot_valid[j] && !write[j]) || (write[j] && (j < i)))
+                                    // a new j is younger than the rest
+                                    : (write[j] ? 1'b0 : m_q[i][j]);
       end
     end
-    always_ff @(posedge clk) m_q[i] <= m_d;
     assign older[i] = m_q[i];
   end
+
+  always_ff @(posedge clk) m_q <= m_d;
 
 endmodule
 

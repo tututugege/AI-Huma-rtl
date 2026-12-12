@@ -3,9 +3,10 @@
 // AXI memory hierarchy wrapper: connects the 4R/2W core masters to the 1 MiB 4-bank TRUE 6T 1RW
 // Private L2 (l2_cache) and cascades its 256-bit AXI4 master into the 16 MiB 4-slice TRUE 6T 1RW
 // Shared L3 (l3_cache), whose 256-bit AXI4 master drives DDR.
-module axi_subsys (
+module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic phase0,
   input  logic m_rd_valid [4],
   input  logic [31:0] m_rd_addr [4],
@@ -80,7 +81,7 @@ module axi_subsys (
   logic [1:0]   l2_bresp;
 
   l2_cache u_l2 (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .m_rd_valid, .m_rd_addr, .m_rd_size, .m_rd_id, .m_rd_bypass, .m_rd_resp_ready,
     .m_rd_dcache_pc_hash,
     .m_rd_req_ready  (l2_rd_req_ready),
@@ -115,7 +116,7 @@ module axi_subsys (
   );
 
   l3_cache u_l3 (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .up_arvalid      (l2_arvalid),
     .up_arid         (l2_arid),
     .up_araddr       (l2_araddr),

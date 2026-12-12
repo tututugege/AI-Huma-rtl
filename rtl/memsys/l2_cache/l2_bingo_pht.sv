@@ -3,10 +3,12 @@
 // 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 5-state FSM (1-cycle SRAM capture).
 module l2_bingo_pht
   import l2_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim;
 (
-  input  logic        clk,
-  input  logic        rst_n,
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic        pred_pend_v,
   input  logic [19:0] pred_pend_reg,
   input  logic [17:0] pred_pend_key,
@@ -54,10 +56,10 @@ module l2_bingo_pht
   logic [5:0]  cmt_cur_off_q, cmt_cur_off_d;
   logic [63:0] cmt_cur_mask_q, cmt_cur_mask_d;
 
-  logic [PHT_WAYS-1:0] phtl_v_q [PHTL_SETS];
-  logic [2:0]          phtl_plru_q [PHTL_SETS];
-  logic [PHT_WAYS-1:0] phts_v_q [PHTS_SETS];
-  logic [2:0]          phts_plru_q [PHTS_SETS];
+  logic [PHTL_SETS-1:0][PHT_WAYS-1:0] phtl_v_q;
+  logic [2:0]                         phtl_plru_q [PHTL_SETS];
+  logic [PHTS_SETS-1:0][PHT_WAYS-1:0] phts_v_q;
+  logic [2:0]                         phts_plru_q [PHTS_SETS];
 
   logic                phtl_rd_en, phts_rd_en;
   logic [7:0]          phtl_rd_idx;
@@ -86,7 +88,7 @@ module l2_bingo_pht
       .MASK_W(1),
       .TAG   ("L2_BINGO_PHTL")
     ) u_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (phtl_wr_en[w] || phtl_rd_en),
       .we   (phtl_wr_en[w]),
       .addr (phtl_wr_en[w] ? phtl_wr_idx : phtl_rd_idx),
@@ -102,7 +104,7 @@ module l2_bingo_pht
       .MASK_W(1),
       .TAG   ("L2_BINGO_PHTS")
     ) u_sram (
-      .clk  (clk), .rst_n(rst_n),
+      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (phts_wr_en[w] || phts_rd_en),
       .we   (phts_wr_en[w]),
       .addr (phts_wr_en[w] ? phts_wr_idx : phts_rd_idx),
@@ -270,14 +272,23 @@ module l2_bingo_pht
       fsm_q       <= ST_IDLE;
       rd_phtl_v_q <= '0;
       rd_phts_v_q <= '0;
-      for (int s = 0; s < PHTL_SETS; s++) begin phtl_v_q[s] <= '0; phtl_plru_q[s] <= 3'd0; end
-      for (int s = 0; s < PHTS_SETS; s++) begin phts_v_q[s] <= '0; phts_plru_q[s] <= 3'd0; end
+      phtl_v_q    <= '0;
+      phts_v_q    <= '0;
     end else begin
       fsm_q <= fsm_d;
       if (phtl_rd_en) rd_phtl_v_q <= phtl_v_q[phtl_rd_idx];
       if (phts_rd_en) rd_phts_v_q <= phts_v_q[phts_rd_idx];
       if (|phtl_wr_en) phtl_v_q[phtl_wr_idx] <= phtl_v_q[phtl_wr_idx] | phtl_wr_en;
       if (|phts_wr_en) phts_v_q[phts_wr_idx] <= phts_v_q[phts_wr_idx] | phts_wr_en;
+    end
+  end
+
+  // Reset-sweep PLRU arrays during !rst_n (single write port per array; zero reset-fanout explosion)
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      if (rst_sw_addr < SRAM_SWEEP_AW'(PHTL_SETS)) phtl_plru_q[rst_sw_addr[7:0]] <= 3'd0;
+      if (rst_sw_addr < SRAM_SWEEP_AW'(PHTS_SETS)) phts_plru_q[rst_sw_addr[6:0]] <= 3'd0;
+    end else begin
       if (phtl_plru_we) phtl_plru_q[phtl_plru_idx] <= phtl_plru_wval;
       if (phts_plru_we) phts_plru_q[phts_plru_idx] <= phts_plru_wval;
     end

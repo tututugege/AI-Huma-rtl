@@ -26,7 +26,7 @@ module lp_ldmeta
   output logic [LM-1:0]       meta_empty
 );
 
-  lp_ldmeta_t meta_q [LM];
+  lp_ldmeta_t [LM-1:0] meta_q, meta_d;
 
   always_comb begin
     for (int m = 0; m < LM; m++) meta_empty[m] = !meta_q[m].v;
@@ -59,26 +59,31 @@ module lp_ldmeta
   for (genvar m = 0; m < LM; m++) begin : g_m
     logic            v_pre, kill_m, rflg_eff;
     logic [ROBW-1:0] ridx_eff;
+    lp_ldmeta_t      next_ent;
     always_comb begin
       v_pre    = dis_we[m] ? 1'b1 : (meta_q[m].v && !ag_clr[m]);
       ridx_eff = dis_we[m] ? dis_sel[m].rob_idx  : meta_q[m].rob_idx;
       rflg_eff = dis_we[m] ? dis_sel[m].rob_flag : meta_q[m].rob_flag;
       kill_m   = flush || (mispred && v_pre && ttg_rob_younger(ridx_eff, rflg_eff, dec_rob_idx, dec_rob_flag));
-    end
-    always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        meta_q[m].v <= 1'b0;
-      end else begin
-        meta_q[m].v <= v_pre && !kill_m;
-        if (dis_we[m]) begin
-          meta_q[m].rob_idx  <= dis_sel[m].rob_idx;
-          meta_q[m].rob_flag <= dis_sel[m].rob_flag;
-          meta_q[m].pc       <= dis_sel[m].pc;
-          meta_q[m].mdp      <= dis_sel[m].mdp;
-          meta_q[m].ss_v     <= dis_sel[m].ss_v;
-          meta_q[m].ssid     <= dis_sel[m].ssid;
-        end
+      next_ent   = meta_q[m];
+      next_ent.v = v_pre && !kill_m;
+      if (dis_we[m]) begin
+        next_ent.rob_idx  = dis_sel[m].rob_idx;
+        next_ent.rob_flag = dis_sel[m].rob_flag;
+        next_ent.pc       = dis_sel[m].pc;
+        next_ent.mdp      = dis_sel[m].mdp;
+        next_ent.ss_v     = dis_sel[m].ss_v;
+        next_ent.ssid     = dis_sel[m].ssid;
       end
+    end
+    assign meta_d[m] = next_ent;
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      for (int m = 0; m < LM; m++) meta_q[m].v <= 1'b0;
+    end else begin
+      meta_q <= meta_d;
     end
   end
 

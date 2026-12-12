@@ -4,12 +4,13 @@
 // mid-run reset recovery, both sim (--assert) and -DSYNTHESIS under --x-initial unique.
 `default_nettype none
 
-module eq_top import l2_pkg::*; #(
+module eq_top import l2_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; #(
   parameter int NCYC = 50000
 );
   localparam logic [L2_BANK_W-1:0] BK = 2'd1;
 
   logic clk, rst_n;
+  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr;
   initial clk = 1'b0;
   always #5 clk = ~clk;
 
@@ -82,7 +83,7 @@ module eq_top import l2_pkg::*; #(
   logic [3:0]           d_ptw_cnt, d_rd_cnt;
 
   l2_bank_ref #(.BANK_ID(BK)) u_ref (
-    .clk, .rst_n, .egress_pop,
+    .clk, .rst_n, .rst_sw_addr, .egress_pop,
     .rout_valid        (r_rout_valid),
     .rout_head         (r_rout_head),
     .dn_ar_hs, .dn_ar_hs_slot, .dn_ar_cur_v, .dn_ar_cur_slot,
@@ -130,7 +131,7 @@ module eq_top import l2_pkg::*; #(
   );
 
   l2_bank #(.BANK_ID(BK)) u_dut (
-    .clk, .rst_n, .egress_pop,
+    .clk, .rst_n, .rst_sw_addr, .egress_pop,
     .rout_valid        (d_rout_valid),
     .rout_head         (d_rout_head),
     .dn_ar_hs, .dn_ar_hs_slot, .dn_ar_cur_v, .dn_ar_cur_slot,
@@ -269,7 +270,10 @@ module eq_top import l2_pkg::*; #(
     clear_inputs();
     reset_downstream();
     rst_n = 1'b0;
-    for (int c = 0; c < hold_cyc; c++) @(posedge clk);
+    for (int c = 0; c < hold_cyc; c++) begin
+      rst_sw_addr = SRAM_SWEEP_AW'(c);
+      @(posedge clk);
+    end
     @(negedge clk);
     rst_n = 1'b1;
     cov_resets++;

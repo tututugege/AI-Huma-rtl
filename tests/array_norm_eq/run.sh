@@ -22,8 +22,12 @@ mkdir -p "$OUT/gen"
 git -C "$ROOT" show "$BASE_REF:rtl/backend/ftq_ibuf/ftq_bpu.sv" \
   | sed 's/\bmodule ftq_bpu\b/module ftq_bpu_ref/' > "$OUT/gen/ftq_bpu_ref.sv"
 
+git -C "$ROOT" show "$BASE_REF:rtl/common/sram/ttg_sram_1rw.sv" \
+  | sed 's/\bmodule ttg_sram_1rw\b/module ttg_sram_1rw_ref/' > "$OUT/gen/ttg_sram_1rw_ref.sv"
+
 git -C "$ROOT" show "$BASE_REF:rtl/frontend/icache/icache_arr.sv" \
-  | sed 's/\bmodule icache_arr\b/module icache_arr_ref/' > "$OUT/gen/icache_arr_ref.sv"
+  | sed -e 's/\bmodule icache_arr\b/module icache_arr_ref/' \
+        -e 's/\bttg_sram_1rw\b/ttg_sram_1rw_ref/g' > "$OUT/gen/icache_arr_ref.sv"
 
 # ---- 1. ftq_bpu 4-state equivalence test (iverilog -g2012, instantiating real main vs HEAD RTL) ----
 echo "=== [1/2] ftq_bpu 4-state equivalence (main vs HEAD) ==="
@@ -197,9 +201,10 @@ echo "=== [2/2] icache_arr side-by-side equivalence (main vs HEAD, 100k cycles) 
 
 cat > "$OUT/gen/icache_arr_eq_top.sv" <<'EOF'
 `default_nettype none
-module icache_arr_eq_top import icache_pkg::*; (
-  input  logic                    clk,
-  input  logic                    rst_n,
+module icache_arr_eq_top import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic                    rd_en,
   input  logic                    data_rd_en,
   input  logic [IC_IDX_W-1:0]     rd_index,
@@ -247,7 +252,7 @@ module icache_arr_eq_top import icache_pkg::*; (
 `endif
 
   icache_arr u_new (
-    .clk, .rst_n, .rd_en, .data_rd_en, .rd_index(new_rd_index), .rd_pc_hi, .rd_b_need, .cmp_valid, .cmp_tag,
+    .clk, .rst_n, .rst_sw_addr, .rd_en, .data_rd_en, .rd_index(new_rd_index), .rd_pc_hi, .rd_b_need, .cmp_valid, .cmp_tag,
     .hit(n_hit), .b_hit(n_b_hit), .has_invalid(n_has_inv), .first_invalid(n_first_inv),
     .repl_way(n_repl_way), .lo_rdata(n_lo), .hi_rdata(n_hi),
     .fdip_peek_index, .fdip_peek_tag, .fdip_peek_hit(n_fp_hit),
@@ -290,6 +295,7 @@ int main(int argc, char** argv) {
   // Hold reset >= 260 cycles so ttg_sram_1rw INIT_SWEEP clears all 256 sets identically
   top->clk = 0;
   top->rst_n = 0;
+  top->rst_sw_addr = 0;
   top->rd_en = 0; top->data_rd_en = 0; top->rd_index = 0; top->rd_pc_hi = 0; top->rd_b_need = 0;
   top->cmp_valid = 0; top->cmp_tag = 0; top->fdip_peek_index = 0; top->fdip_peek_tag = 0;
   top->we = 0; top->w_index = 0; top->w_way = 0; top->w_tag = 0;
@@ -301,7 +307,11 @@ int main(int argc, char** argv) {
     top->clk = 1; top->eval();
   };
 
-  for (int c = 0; c < 265; ++c) step();
+  for (int c = 0; c < 265; ++c) {
+    top->rst_sw_addr = c;
+    step();
+  }
+  top->rst_sw_addr = 0;
 
   // Small tag pool (8 tags) & hot set pool to force frequent hits, B-hits, bank switches, SRRIP evictions
   uint32_t tag_pool[8] = {0x12345, 0x12346, 0xABCDE, 0x00001, 0xFFFFF, 0x55555, 0x2468A, 0x77777};
@@ -314,7 +324,11 @@ int main(int argc, char** argv) {
     if (do_rst) {
       top->rst_n = 0;
       top->rd_en = 0; top->data_rd_en = 0; top->we = 0; top->fdip_we = 0; top->inv_all = 0;
-      for (int c = 0; c < 265; ++c) step();
+      for (int c = 0; c < 265; ++c) {
+        top->rst_sw_addr = c;
+        step();
+      }
+      top->rst_sw_addr = 0;
       continue;
     }
     top->rst_n = 1;
@@ -393,6 +407,7 @@ SV_SRCS=(
   "$ROOT/rtl/common/ttg_first_set.sv"
   "$ROOT/rtl/common/ttg_onehot_to_idx.sv"
   "$ROOT/rtl/common/sram/ttg_sram_1rw.sv"
+  "$OUT/gen/ttg_sram_1rw_ref.sv"
   "$ROOT/rtl/frontend/icache/icache_pkg.sv"
   "$ROOT/rtl/frontend/icache/icache_tag_bank.sv"
   "$ROOT/rtl/frontend/icache/icache_arr.sv"

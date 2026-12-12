@@ -1,15 +1,17 @@
 // Ref: front-end/BPU/BpuFtb.h  FtbTab (Pure 1RW SRAM Main FTB u_ftb1, compact 215b/way storage)
 `default_nettype none
 
-module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; #(
+module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
+  import ttg_sram_pkg::SRAM_SWEEP_AW; #(
   parameter int    SETS   = FTB_S1_SETS,
   parameter int    WAYS   = FTB_S1_WAYS,
   parameter int    NB     = BPU_FTB1_BANKS,
   parameter int    TAG_W  = FTB_S1_TAG_W,
   parameter [255:0] TAG   = "BPU_FTB1"
 ) (
-  input  logic                    clk,
-  input  logic                    rst_n,
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   // Predict read port 0 (1RW sync launch with rd_en/rd_base)
   input  logic                    rd_en,
   input  logic [XLEN_BITS-1:0]    rd_base,
@@ -79,7 +81,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign upd_tg  = FTB_MAX_TAG_W'(ftb_tag_hash(upd_base, SET_W, TAG_W));
 
   bpu_plru #(.SETS(SETS), .WAYS(WAYS)) u_plru (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr,
     .rd_set(upd_s), .victim_way(plru_vic),
     .touch_en(new_ftb_wr), .touch_set(upd_s), .touch_way(sel_way)
   );
@@ -260,7 +262,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     .HAS_RST(1'b0), .HAS_CLR_RD(1'b1), .HOLD_RD0(1'b0), .TAG(TAG)
   ) u_mem (
     .bank_ce('0), .bank_read('0),
-    .clk(clk), .rst_n(rst_n),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
     .rd0_en(rd_en), .rd0_addr(rd_set0), .rd0_data(raw_rd0),
     .clr_rd_en(clr_rd_fire), .clr_rd_addr(clr_rd_set), .clr_rd_data(raw_clr_rd),
     .wr_en(sram_wr_en), .wr_addr(sram_wr_addr), .wr_data(sram_wr_data), .wr_wmask(sram_wr_wmask),

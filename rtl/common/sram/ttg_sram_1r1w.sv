@@ -19,6 +19,9 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
 ) (
   input  logic                     clk,
   input  logic                     rst_n,
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: upper bits unused when DEPTH < 4096 or INIT_SWEEP=0
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic                     re,
   input  logic [$clog2(DEPTH)-1:0] raddr,
   output logic [WIDTH-1:0]         rdata,
@@ -32,31 +35,25 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   localparam int SEG_W = WIDTH / MASK_W;
   /* verilator lint_on UNUSEDPARAM */
 
-  // ---- reset sweep: INIT_VAL -> mem[sw_q] via the write port every reset cycle; sw_q wraps, no reset ----
+  // ---- reset sweep: INIT_VAL -> mem[rst_sw_addr] via write port while !rst_n (4-state safe) ----
   localparam int AW = $clog2(DEPTH);
   logic          sweep;
-  logic [AW-1:0] sw_q;
   logic          re_i, we_i;
   logic [AW-1:0] raddr_i, waddr_i;
   logic [WIDTH-1:0]  wdata_i;
   logic [MASK_W-1:0] wmask_i;
-  assign sweep   = INIT_SWEEP && !rst_n;
+  assign sweep   = INIT_SWEEP && !rst_n && (rst_sw_addr < SRAM_SWEEP_AW'(DEPTH));
   assign re_i    = sweep ? 1'b0 : re;
   assign raddr_i = raddr;
   assign we_i    = sweep ? 1'b1 : we;
-  assign waddr_i = sweep ? sw_q : waddr;
+  assign waddr_i = sweep ? rst_sw_addr[AW-1:0] : waddr;
   assign wdata_i = sweep ? INIT_VAL : wdata;
   assign wmask_i = sweep ? {MASK_W{1'b1}} : wmask;
-  if (INIT_SWEEP) begin : g_sweep
-    always_ff @(posedge clk) begin
-      if (!rst_n) sw_q <= (sw_q >= AW'(DEPTH - 1)) ? '0 : sw_q + AW'(1);
-    end
+  if (INIT_SWEEP) begin : g_sweep_chk
     if (DEPTH + 1 > SRAM_SWEEP_CYCLES) begin : g_too_deep
       $error("ttg_sram_1r1w %0s: DEPTH %0d needs DEPTH + 1 reset cycles > SRAM_SWEEP_CYCLES %0d",
              TAG, DEPTH, SRAM_SWEEP_CYCLES);
     end
-  end else begin : g_no_sweep
-    always_ff @(posedge clk) sw_q <= '0;
   end
 
 `ifdef SYNTH_SMIC12_SRAM
@@ -64,21 +61,23 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   if ((DEPTH * WIDTH) <= 1024) begin : g_small_ff
     logic [WIDTH-1:0] mem_q [DEPTH];
     logic [WIDTH-1:0] rdata_q;
+    logic [WIDTH-1:0] bit_mask;
     logic             same_addr;
     assign same_addr = re_i && we_i && (raddr_i == waddr_i);
+    always_comb begin
+      for (int m = 0; m < MASK_W; m++) begin
+        bit_mask[m * SEG_W +: SEG_W] = {SEG_W{wmask_i[m]}};
+      end
+    end
     always_ff @(posedge clk) begin
       if (we_i) begin
-        for (int m = 0; m < MASK_W; m++) begin
-          if (wmask_i[m]) mem_q[waddr_i][m * SEG_W +: SEG_W] <= wdata_i[m * SEG_W +: SEG_W];
-        end
+        mem_q[waddr_i] <= (mem_q[waddr_i] & ~bit_mask) | (wdata_i & bit_mask);
       end
       if (re_i) begin
-        for (int m = 0; m < MASK_W; m++) begin
-          if (same_addr && wmask_i[m])
-            rdata_q[m * SEG_W +: SEG_W] <= wdata_i[m * SEG_W +: SEG_W];
-          else
-            rdata_q[m * SEG_W +: SEG_W] <= mem_q[raddr_i][m * SEG_W +: SEG_W];
-        end
+        if (same_addr)
+          rdata_q <= (mem_q[raddr_i] & ~bit_mask) | (wdata_i & bit_mask);
+        else
+          rdata_q <= mem_q[raddr_i];
       end
     end
     assign rdata = rdata_q;
@@ -117,10 +116,16 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
     logic [MASK_W-1:0] wmask_q;
     logic [WIDTH-1:0]  wdata_q;
     always_ff @(posedge clk) begin
-      same_q <= re_i && we_i && (raddr_i == waddr_i);
-      if (re_i && we_i && (raddr_i == waddr_i)) begin
-        wmask_q <= wmask_i;
-        wdata_q <= wdata_i;
+      if (!rst_n) begin
+        same_q  <= 1'b0;
+        wmask_q <= '0;
+        wdata_q <= '0;
+      end else begin
+        same_q <= re_i && we_i && (raddr_i == waddr_i);
+        if (re_i && we_i && (raddr_i == waddr_i)) begin
+          wmask_q <= wmask_i;
+          wdata_q <= wdata_i;
+        end
       end
     end
     always_comb begin
@@ -176,11 +181,18 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
     logic [MASK_W-1:0] wmask_q;
     logic [WIDTH-1:0]  wdata_q;
     always_ff @(posedge clk) begin
-      if (re_i) r_bk_q <= r_bk;
-      same_q <= re_i && we_i && (raddr_i == waddr_i);
-      if (re_i && we_i && (raddr_i == waddr_i)) begin
-        wmask_q <= wmask_i;
-        wdata_q <= wdata_i;
+      if (!rst_n) begin
+        r_bk_q  <= '0;
+        same_q  <= 1'b0;
+        wmask_q <= '0;
+        wdata_q <= '0;
+      end else begin
+        if (re_i) r_bk_q <= r_bk;
+        same_q <= re_i && we_i && (raddr_i == waddr_i);
+        if (re_i && we_i && (raddr_i == waddr_i)) begin
+          wmask_q <= wmask_i;
+          wdata_q <= wdata_i;
+        end
       end
     end
     always_comb begin
@@ -207,19 +219,21 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
       end
     end
   end else begin : g_masked
+    logic [WIDTH-1:0] bit_mask;
+    always_comb begin
+      for (int m = 0; m < MASK_W; m++) begin
+        bit_mask[m * SEG_W +: SEG_W] = {SEG_W{wmask_i[m]}};
+      end
+    end
     always_ff @(posedge clk) begin
       if (we_i) begin
-        for (int m = 0; m < MASK_W; m++) begin
-          if (wmask_i[m]) mem_q[waddr_i][m * SEG_W +: SEG_W] <= wdata_i[m * SEG_W +: SEG_W];
-        end
+        mem_q[waddr_i] <= (mem_q[waddr_i] & ~bit_mask) | (wdata_i & bit_mask);
       end
       if (re_i) begin
-        for (int m = 0; m < MASK_W; m++) begin
-          if (same_addr && wmask_i[m])
-            rdata_q[m * SEG_W +: SEG_W] <= wdata_i[m * SEG_W +: SEG_W];
-          else
-            rdata_q[m * SEG_W +: SEG_W] <= mem_q[raddr_i][m * SEG_W +: SEG_W];
-        end
+        if (same_addr)
+          rdata_q <= (mem_q[raddr_i] & ~bit_mask) | (wdata_i & bit_mask);
+        else
+          rdata_q <= mem_q[raddr_i];
       end
     end
   end

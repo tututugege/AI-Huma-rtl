@@ -53,8 +53,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   logic [ARCH_SR_W-1:0]   arch_sr_q, arch_sr_d;
   ex_fh_t                 arch_ex_fh_q, arch_ex_fh_d;
   rasc_t                  aras_q, aras_d;
-  logic [FTB_VA_BITS-1:0] st_q  [RASQ_N];
-  logic [RASQ_W-1:0]      nos_q [RASQ_N];
+  logic [RASQ_N-1:0][FTB_VA_BITS-1:0] st_q, st_d;
+  logic [RASQ_N-1:0][RASQ_W-1:0]      nos_q, nos_d;
   rptr_t                  rp_q;
 
   // ---- Commit stream -> architectural history (0..8 symbols) ----
@@ -331,6 +331,24 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     spec_ex_fh        = spec_q.ex_fh;
   end
 
+  always_comb begin
+    st_d  = st_q;
+    nos_d = nos_q;
+    for (int j = 0; j < RASQ_N; j++) begin
+      if (refetch) begin
+        st_d[j]  = (rr_mode == M_CK) ? rd_st(s_d1_ck.o, RASQ_W'(j))  : rd_st(s_d1_ar.o, RASQ_W'(j));
+        nos_d[j] = (rr_mode == M_CK) ? rd_nos(s_d1_ck.o, RASQ_W'(j)) : rd_nos(s_d1_ar.o, RASQ_W'(j));
+      end else if (issue && (g0_r_op == 2'd1) && (rp_q.tosw == RASQ_W'(j))) begin
+        st_d[j]  = sv39_pack(g0_r_val);
+        nos_d[j] = rp_q.tosr;
+      end else if (!issue && (r_op == 2'd1) &&
+                   ((r_mode == M_CK) ? ck_write_slot_q[j] : (rp_q.tosw == RASQ_W'(j)))) begin
+        st_d[j]  = sv39_pack(r_val);
+        nos_d[j] = (r_mode == M_CK) ? r_ck.tosr : rp_q.tosr;
+      end
+    end
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       spec_q       <= '0;
@@ -338,26 +356,16 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       arch_ex_fh_q <= '0;
       rp_q         <= '0;
       aras_q       <= '0;
-      for (int j = 0; j < RASQ_N; j++) begin st_q[j] <= '0; nos_q[j] <= '0; end
+      st_q         <= '0;
+      nos_q        <= '0;
     end else begin
       spec_q       <= spec_d;
       arch_sr_q    <= arch_sr_d;
       arch_ex_fh_q <= arch_ex_fh_d;
       rp_q         <= next_rp;
       aras_q       <= aras_d;
-      for (int j = 0; j < RASQ_N; j++) begin
-        if (refetch) begin
-          st_q[j]  <= (rr_mode == M_CK) ? rd_st(s_d1_ck.o, RASQ_W'(j))  : rd_st(s_d1_ar.o, RASQ_W'(j));
-          nos_q[j] <= (rr_mode == M_CK) ? rd_nos(s_d1_ck.o, RASQ_W'(j)) : rd_nos(s_d1_ar.o, RASQ_W'(j));
-        end else if (issue && g0_r_op == 2'd1 && rp_q.tosw == RASQ_W'(j)) begin
-          st_q[j] <= sv39_pack(g0_r_val);
-          nos_q[j] <= rp_q.tosr;
-        end else if (!issue && r_op == 2'd1 &&
-                     ((r_mode == M_CK) ? ck_write_slot_q[j] : rp_q.tosw == RASQ_W'(j))) begin
-          st_q[j] <= sv39_pack(r_val);
-          nos_q[j] <= (r_mode == M_CK) ? r_ck.tosr : rp_q.tosr;
-        end
-      end
+      st_q         <= st_d;
+      nos_q        <= nos_d;
     end
   end
 
