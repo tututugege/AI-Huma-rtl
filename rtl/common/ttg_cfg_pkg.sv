@@ -45,6 +45,7 @@ package ttg_cfg_pkg;
   localparam int ROB_NUM = 256;
   localparam int ROB_LINE_NUM = 32;
   localparam int IDU_INST_BUFFER_SIZE = 64;
+  localparam int DISBUF_SIZE = 16;
   localparam int FTQ_SIZE = 64;
   localparam int OP_MASK_ALU = 81794;
   localparam int OP_MASK_CSR = 64;

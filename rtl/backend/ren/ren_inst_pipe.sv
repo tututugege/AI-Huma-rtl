@@ -69,7 +69,7 @@ module ren_inst_pipe
       end
       s1_move_shape[i] = ren_is_move_shape(s1_inst_q[i].inst_type, s1_inst_q[i].src2_is_imm,
                                            s1_inst_q[i].is_word, s1_inst_q[i].func3, s1_inst_q[i].imm,
-                                           s1_inst_q[i].src1_en, s1_inst_q[i].src1_is_pc, s1_inst_q[i].src1_areg,
+                                           s1_inst_q[i].src1_en, s1_inst_q[i].src1_is_pc,
                                            s1_inst_q[i].dest_en, s1_inst_q[i].dest_areg);
       s1_is_branch[i]  = (s1_inst_q[i].inst_type == dis_pkg::INST_BR) | (s1_inst_q[i].inst_type == dis_pkg::INST_JALR);
       s1_hit_dest[i]   = '0;
