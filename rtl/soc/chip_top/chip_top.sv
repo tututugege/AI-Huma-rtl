@@ -6,13 +6,17 @@
 //   + Native AXI4 BootROM & 64 KiB SRAM + AXI4-to-Lite Bridge + CLINT + PLIC + UART16550A + SysCtrl.
 // Exposes only realistic chip pins with complete ARM IHI 0022E AXI4 DDR master port (default DDR_DATA_W=64).
 module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*; #(
-  parameter int DDR_DATA_W = 64,    // 64 (8-beat 64B line), 128 (4-beat), or 256 (2-beat)
-  parameter int DDR_ID_W   = 7
+  parameter int DDR_DATA_W   = 64,    // 64 (8-beat 64B line), 128 (4-beat), or 256 (2-beat)
+  parameter int DDR_ID_W     = 7,
+  parameter bit L3_ASYNC_EN  = 1'b0,  // 0: single clk_core 0-cycle bypass; 1: async clk_uncore L3 partition
+  parameter int L3_CDC_DEPTH = 8
 ) (
   // Clocks, Reset, DFT, Boot straps
   input  logic                    clk_core,
+  input  logic                    clk_uncore,
   input  logic                    clk_rtc,
   input  logic                    por_rst_n,
+  input  logic                    rst_uncore_n,
   input  logic                    dft_test_mode,
   input  logic                    dft_scan_en,
   input  logic [1:0]              boot_mode,
@@ -66,10 +70,27 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   localparam int OC_ID_W = DDR_ID_W + 1;
 
   // ---- CRG ----
+  // Joint reset contract (L3_ASYNC_EN=1): combine por_rst_n & rst_uncore_n into a single common
+  // functional reset source feeding BOTH clk_core CRG (u_crg) and clk_uncore L3 reset sync
+  // (u_l3_subsys), preventing unilateral hot-reset of only one side of the async CDC bridge.
   logic sys_rst_n, rtc_tick, sw_rst_req;
+  logic joint_por_rst_n, raw_uncore_rst_n, l3_clk_int, l3_rst_n, l3_init_done;
   logic [ttg_sram_pkg::SRAM_SWEEP_AW-1:0] rst_sw_addr;
+
+  if (L3_ASYNC_EN) begin : g_uncore_async
+    assign l3_clk_int       = clk_uncore;
+    assign joint_por_rst_n  = dft_test_mode ? por_rst_n    : (por_rst_n & rst_uncore_n);
+    assign raw_uncore_rst_n = dft_test_mode ? rst_uncore_n : (joint_por_rst_n & ~sw_rst_req);
+  end else begin : g_uncore_sync
+    assign l3_clk_int       = clk_core;
+    assign joint_por_rst_n  = por_rst_n;
+    assign raw_uncore_rst_n = sys_rst_n;
+    logic unused_uncore_pins;
+    assign unused_uncore_pins = &{1'b0, clk_uncore, rst_uncore_n};
+  end
+
   soc_crg u_crg (
-    .clk_core, .clk_rtc, .por_rst_n, .ext_ndmreset(1'b0), .sw_rst_req,
+    .clk_core, .clk_rtc, .por_rst_n(joint_por_rst_n), .ext_ndmreset(1'b0), .sw_rst_req,
     .dft_test_mode, .dft_scan_en, .sys_rst_n, .rst_sw_addr, .rtc_tick
   );
 
@@ -150,7 +171,15 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   logic [63:0] sysctrl_core_ctl;
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // Core <-> Xbar buses
+  // Core/L3 <-> Xbar buses (m_* is L3 downstream in l3_clk domain; c_* is xbar upstream in clk_core domain)
+  logic         m_arvalid, m_arready, m_rvalid, m_rready, m_awvalid, m_awready, m_wvalid, m_wready, m_wlast;
+  logic         m_bvalid, m_bready, m_rlast;
+  logic [5:0]   m_arid, m_rid, m_awid, m_bid;
+  logic [31:0]  m_araddr, m_awaddr, m_wstrb;
+  logic [7:0]   m_arlen, m_awlen;
+  logic [255:0] m_rdata, m_wdata;
+  logic [1:0]   m_bresp;
+
   logic         c_arvalid, c_arready, c_rvalid, c_rready, c_awvalid, c_awready, c_wvalid, c_wready, c_wlast;
   logic         c_bvalid, c_bready;
   logic [5:0]   c_arid, c_rid, c_awid, c_bid;
@@ -158,6 +187,9 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   logic [7:0]   c_arlen, c_awlen;
   logic [255:0] c_rdata, c_wdata;
   logic [1:0]   c_bresp;
+
+  logic unused_l3_aux;
+  assign unused_l3_aux = &{1'b0, l3_init_done, m_rlast};
 
   logic         mmio_arvalid, mmio_arready, mmio_rvalid, mmio_rready, mmio_rlast, mmio_arlock, mmio_awlock;
   logic         mmio_awvalid, mmio_awready, mmio_wvalid, mmio_wready, mmio_wlast, mmio_bvalid, mmio_bready;
@@ -182,15 +214,84 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
     .*
   );
 
-  mem_top #(.EXT_MMIO_EN(1'b1)) u_mem (
+  mem_top #(
+    .EXT_MMIO_EN  (1'b1),
+    .L3_ASYNC_EN  (L3_ASYNC_EN),
+    .L3_CDC_DEPTH (L3_CDC_DEPTH)
+  ) u_mem (
     .clk(clk_core), .rst_n(sys_rst_n), .rst_sw_addr(rst_sw_addr),
+    .clk_uncore(l3_clk_int), .rst_uncore_n(raw_uncore_rst_n), .dft_test_mode(dft_test_mode),
+    .l3_rst_n_o(l3_rst_n), .l3_init_done(l3_init_done),
     .env_modeled(1'b0), .env_rdata(64'd0),
-    .d_arvalid(c_arvalid), .d_arready(c_arready), .d_arid(c_arid), .d_araddr(c_araddr), .d_arlen(c_arlen),
-    .d_rvalid(c_rvalid), .d_rready(c_rready), .d_rid(c_rid), .d_rdata(c_rdata),
-    .d_awvalid(c_awvalid), .d_awready(c_awready), .d_awid(c_awid), .d_awaddr(c_awaddr), .d_awlen(c_awlen),
-    .d_wvalid(c_wvalid), .d_wready(c_wready), .d_wdata(c_wdata), .d_wstrb(c_wstrb), .d_wlast(c_wlast),
-    .d_bvalid(c_bvalid), .d_bready(c_bready), .d_bid(c_bid), .d_bresp(c_bresp),
+    .d_arvalid(m_arvalid), .d_arready(m_arready), .d_arid(m_arid), .d_araddr(m_araddr), .d_arlen(m_arlen),
+    .d_rvalid(m_rvalid), .d_rready(m_rready), .d_rid(m_rid), .d_rdata(m_rdata),
+    .d_awvalid(m_awvalid), .d_awready(m_awready), .d_awid(m_awid), .d_awaddr(m_awaddr), .d_awlen(m_awlen),
+    .d_wvalid(m_wvalid), .d_wready(m_wready), .d_wdata(m_wdata), .d_wstrb(m_wstrb), .d_wlast(m_wlast),
+    .d_bvalid(m_bvalid), .d_bready(m_bready), .d_bid(m_bid), .d_bresp(m_bresp),
     .*
+  );
+
+  // Downstream L3 -> soc_xbar CDC bridge (0-cycle bypass when L3_ASYNC_EN=0)
+  axi4_async_bridge #(
+    .BYPASS      (!L3_ASYNC_EN),
+    .ID_W        (6),
+    .ADDR_W      (32),
+    .DATA_W      (256),
+    .FIFO_DEPTH  (L3_CDC_DEPTH),
+    .SYNC_STAGES (2)
+  ) u_l3_xbar_cdc (
+    .s_clk     (l3_clk_int),
+    .s_rst_n   (l3_rst_n),
+    .s_arvalid (m_arvalid),
+    .s_arready (m_arready),
+    .s_arid    (m_arid),
+    .s_araddr  (m_araddr),
+    .s_arlen   (m_arlen),
+    .s_rvalid  (m_rvalid),
+    .s_rready  (m_rready),
+    .s_rid     (m_rid),
+    .s_rdata   (m_rdata),
+    .s_rlast   (m_rlast),
+    .s_awvalid (m_awvalid),
+    .s_awready (m_awready),
+    .s_awid    (m_awid),
+    .s_awaddr  (m_awaddr),
+    .s_awlen   (m_awlen),
+    .s_wvalid  (m_wvalid),
+    .s_wready  (m_wready),
+    .s_wdata   (m_wdata),
+    .s_wstrb   (m_wstrb),
+    .s_wlast   (m_wlast),
+    .s_bvalid  (m_bvalid),
+    .s_bready  (m_bready),
+    .s_bid     (m_bid),
+    .s_bresp   (m_bresp),
+    .m_clk     (clk_core),
+    .m_rst_n   (sys_rst_n),
+    .m_arvalid (c_arvalid),
+    .m_arready (c_arready),
+    .m_arid    (c_arid),
+    .m_araddr  (c_araddr),
+    .m_arlen   (c_arlen),
+    .m_rvalid  (c_rvalid),
+    .m_rready  (c_rready),
+    .m_rid     (c_rid),
+    .m_rdata   (c_rdata),
+    .m_rlast   (1'b0),
+    .m_awvalid (c_awvalid),
+    .m_awready (c_awready),
+    .m_awid    (c_awid),
+    .m_awaddr  (c_awaddr),
+    .m_awlen   (c_awlen),
+    .m_wvalid  (c_wvalid),
+    .m_wready  (c_wready),
+    .m_wdata   (c_wdata),
+    .m_wstrb   (c_wstrb),
+    .m_wlast   (c_wlast),
+    .m_bvalid  (c_bvalid),
+    .m_bready  (c_bready),
+    .m_bid     (c_bid),
+    .m_bresp   (c_bresp)
   );
 
   // ---- On-chip Full-AXI4 memory slaves: 0=BootROM, 1=SRAM ----

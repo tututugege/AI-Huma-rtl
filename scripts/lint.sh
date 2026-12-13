@@ -84,6 +84,11 @@ for d in "${DIRS[@]}"; do
     # soc_xbar / soc_sram instantiate reusable AXI4 building blocks from rtl/soc/soc_axi
     AX=(); while IFS= read -r f; do AX+=("$f"); done < <(find "$d" rtl/soc/soc_axi -name '*.sv' ! -name '*_pkg.sv' | sort)
     vlint "$base" "${AX[@]}" || vok=0
+  elif [ "$base" = l3_subsys ]; then
+    # l3_subsys wraps l3_cache + axi4_async_bridge; lint both l3_subsys and standalone async bridge
+    L3S=(); while IFS= read -r f; do L3S+=("$f"); done < <(find rtl/memsys/l3_subsys rtl/memsys/l3_cache -name '*.sv' ! -name '*_pkg.sv' | sort)
+    vlint l3_subsys "${L3S[@]}" || vok=0
+    vlint axi4_async_bridge rtl/memsys/l3_subsys/axi4_async_bridge.sv || vok=0
   elif [ "$d" = rtl/common ]; then
     for f in "${files[@]}"; do NOPRIMS=1 vlint "$(basename "$f" .sv)" "$f" || vok=0; done
   elif [ "${d#rtl/common/}" != "$d" ]; then

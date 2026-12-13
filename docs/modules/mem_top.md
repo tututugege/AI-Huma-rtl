@@ -1,7 +1,7 @@
 ---
 module: mem_top
 area: memsys
-rtl: rtl/memsys/mem_top（mem_top.sv、mem_axi.sv）、rtl/memsys/memcpu_pkg/memcpu_pkg.sv
+rtl: rtl/memsys/mem_top（mem_top.sv、core_tile_mem.sv、mem_axi.sv）、rtl/memsys/l3_subsys（axi4_async_bridge.sv、l3_subsys.sv）、rtl/memsys/memcpu_pkg/memcpu_pkg.sv
 model: trace-model MemSubSystem/MemSubsystem.cpp、include/MemSubsystem.h（容器类 `MemSubsystem`，不是调度单元：它的成员 `dcache_`、`mshr_`、`wb_`、`mem_route_block`、`ptw_block`、`peripheral_axi_` 各自是调度单元，由 `SimCpu::cycle` 的生成序列调度）；AXI 一侧对应 `AxiSubsystem.cpp`（调度单元 `axi`）和 `SimCpu.cpp` 里的 I-cache 端口寄存器 `icache_port_regs_seq`
 status: 整核周期与模型逐个相等（`rtl/prf-p1`，`lint_chip` / `lint_soc` 0/0，`fm_gate` 78/78 PASS 0 周期偏差，`SOC_XINIT_UNIQUE=1` 3/3 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
 depth: 待测（由协调者补）
@@ -35,6 +35,7 @@ depth: 待测（由协调者补）
 | DDR 从口 | 数据 256 位、地址 32 位、id 6 位 | `mem_top` 端口 |
 | AXI id | CPU 侧主口 4 位（`AX_ID_W`），3 个适配通道（`AX_NCH`：ICache 读、外设读、外设写） | `memcpu_pkg` |
 | 外部 MMIO 开关 | 参数 `EXT_MMIO_EN`（默认 0 走仿真 `peripheral_axi`；1 走独立 64-bit 完整 AXI4（单拍传输、真实 `ARSIZE/AWSIZE`）`mmio_*` 绕开 LLC，`chip_top` 开启） | `mem_top.sv` / `mem_periph_wrap.sv` / `mem_mmio_axi.sv` |
+| L3 异步分区开关 | 参数 `L3_ASYNC_EN`（默认 `0`：单时钟 0-cycle 直通；`1`：L2↔L3 经 5 通道 Gray-code `axi4_async_bridge` 跨 `clk_uncore` 且 `l3_subsys` 启用独立 `ttg_rst_sweep`）；`L3_CDC_DEPTH`（默认 `8`） | `mem_top.sv` / `l3_async_cdc.md` |
 
 ## 3. 接口
 
@@ -50,30 +51,34 @@ depth: 待测（由协调者补）
 | 入 / 出 | `env_modeled`、`env_rdata`、`env_rd_en/addr/func3` | 测试台里的设备模型（见 peripheral_axi.md） |
 | 入 / 出 | `d_*` | DDR 的 AXI 从口（测试台里的 `SimDDR`） |
 | 入 / 出 | `mmio_ar*`/`r*`/`aw*`/`w*`/`b*` | 可选 64-bit 完整 AXI4 外部 MMIO 主口（单拍）（`EXT_MMIO_EN=1` 启用，保留精确字节地址） |
+| 入 / 出 | `clk_uncore`、`rst_uncore_n`、`dft_test_mode`、`l3_rst_n_o`、`l3_init_done` | L3 独立时钟/复位域端口（`L3_ASYNC_EN=1` 时有效，集成契约要求 `rst_n` 与 `rst_uncore_n` 源自同一共同功能复位源、禁止单边热复位；默认 `L3_ASYNC_EN=0` 时 L3 直接复用 `clk`/`rst_n`/`rst_sw_addr`） |
 | 出 | `phase0` | 给测试台：CPU 域寄存器（核没有使能）只在这一拍更新 |
 
 ## 4. 结构
 
 ```
- mem_top
+ mem_top (EXT_MMIO_EN, L3_ASYNC_EN, L3_CDC_DEPTH)
   ├ phase_q 节拍计数器 → phase0 / phase_last
-  ├ mem_route  (u_route)   : LSU / ICache 探测 / 遍历器 -> dcache 的请求与响应分流
-  ├ ptw_walk   (u_ptw)     : 页表遍历器，client 0 = DTLB，1 = ITLB
-  ├ dcache     (u_dcache)  : L1D + MSHR + WB + 预取
-  ├ peripheral_axi (u_periph) + 外设响应保持寄存器
+  ├ mem_route       (u_route)         : LSU / ICache 探测 / 遍历器 -> dcache 的请求与响应分流
+  ├ ptw_walk        (u_ptw)           : 页表遍历器，client 0 = DTLB，1 = ITLB
+  ├ dcache          (u_dcache)        : L1D + MSHR + WB + 预取
+  ├ mem_periph_wrap (u_periph_wrap)   : 外设路径（EXT_MMIO_EN=0 走 peripheral_axi；1 走 mem_mmio_axi）
   ├ ICache 探测响应寄存器（dc_resp_*_q）
-  └ mem_axi    (u_axi)     : 四个主口的粘合、axi_subsys、axi_cpu_port_adapter
-        ├ axi_subsys           (u_axi)   : 1 MiB 4-bank 真 1RW 私有 L2 + 16 MiB 4-slice 真 1RW 共享 L3（axi_subsys.md、l2_cache.md、l3_cache.md）
-        └ axi_cpu_port_adapter (u_adapt) : 非数据缓存主口的 CPU 侧握手视图（axi_cpu_port_adapter.md）
+  ├ core_tile_mem   (u_core_tile_mem) : clk_core 域 4R/2W 主口整形、l2_cache（1 MiB 4-bank 1RW）与 axi_cpu_port_adapter / ic_resp_data_q
+  ├ axi4_async_bridge (u_l2_l3_cdc)   : L2 ↔ L3 唯一 256-bit AXI4 边界（BYPASS=!L3_ASYNC_EN，默认 0-cycle 直通；详见 l3_async_cdc.md）
+  └ l3_subsys       (u_l3_subsys)     : l3_cache（16 MiB 4-slice 1RW）+ L3_ASYNC_EN=1 独立 clk_uncore 复位同步与 ttg_rst_sweep
 ```
 
-| 文件 | 行数 | 职责 |
-| --- | --- | --- |
-| `mem_top.sv` | 404 | 顶层：端口、节拍、各模块连线、两个核侧寄存器 |
-| `mem_axi.sv` | 260 | AXI 一侧：四个主口的输入整形、实例化 `axi_subsys` 和 `axi_cpu_port_adapter`、ICache 读响应数据寄存 `ic_resp_data_q`、把响应拆回各主口 |
-| `mem_periph_wrap.sv` | 180 | 外设路径二选一：`EXT_MMIO_EN = 0` 走仿真 `peripheral_axi`，1 走 `mem_mmio_axi`，保持寄存的响应边界 |
-| `mem_mmio_axi.sv` | 235 | 64-bit 完整 AXI4 MMIO 主口：LSU 的非缓存请求直接变成单拍 AXI4 读写（Device-nGnRnE，精确 `ARSIZE/AWSIZE` 与字节地址），绕开 LLC |
-| `../memcpu_pkg/memcpu_pkg.sv`（`rtl/memsys/memcpu_pkg/`） | 78 | 共用常量：端口数（`NLD`、`NST`、`P3`）、id 宽度（`LD_ID_W`、`ST_ID_W`、`RT_ID_W`、`FILL_LINE_W`）、路由主人枚举、ReplayType `REPLAY_*`（唯一定义，DCache / 路由块 / LSU 都从这里导入）与 LSU 重放等待 `replay_wait`、Sv39 页表常量、遍历器状态枚举、外设和 AXI 适配器常量 |
+| 文件 | 职责 |
+| --- | --- |
+| `mem_top.sv` | 顶层：端口、节拍、核侧寄存器，并串联 `core_tile_mem` → `axi4_async_bridge` → `l3_subsys` 物理边界 |
+| `core_tile_mem.sv` | `clk_core` 域 L2 + 4R/2W 主口整形 + `axi_cpu_port_adapter` + `ic_resp_data_q`，对外仅暴露单一 256-bit AXI4 主口 |
+| `mem_axi.sv` | 历史单时钟封装（保留以兼容独立 `axi_subsys` 综合与并行分支零冲突，主核路径已切换至 `core_tile_mem` + `l3_subsys`） |
+| `mem_periph_wrap.sv` | 外设路径二选一：`EXT_MMIO_EN = 0` 走仿真 `peripheral_axi`，1 走 `mem_mmio_axi`，保持寄存的响应边界 |
+| `mem_mmio_axi.sv` | 64-bit 完整 AXI4 MMIO 主口：LSU 的非缓存请求直接变成单拍 AXI4 读写（Device-nGnRnE，精确 `ARSIZE/AWSIZE` 与字节地址），绕开 LLC |
+| `../l3_subsys/axi4_async_bridge.sv` | 5 通道 256-bit AXI4 Gray-code 异步 CDC 桥（见 [l3_async_cdc.md](l3_async_cdc.md)） |
+| `../l3_subsys/l3_subsys.sv` | 共享 L3 物理子系统与独立 `clk_uncore` 复位扫表（见 [l3_async_cdc.md](l3_async_cdc.md)） |
+| `../memcpu_pkg/memcpu_pkg.sv`（`rtl/memsys/memcpu_pkg/`） | 共用常量：端口数（`NLD`、`NST`、`P3`）、id 宽度（`LD_ID_W`、`ST_ID_W`、`RT_ID_W`、`FILL_LINE_W`）、路由主人枚举、ReplayType `REPLAY_*`（唯一定义，DCache / 路由块 / LSU 都从这里导入）与 LSU 重放等待 `replay_wait`、Sv39 页表常量、遍历器状态枚举、外设和 AXI 适配器常量 |
 
 状态：`phase_q`（4 位）；`mem_axi` 的 ICache 读响应数据寄存器 `ic_resp_data_q`（512 位，与 `u_adapt` 通道 0 同在 `phase_last` 寄存）；ICache 探测响应寄存器（valid / retry / miss / 32 位数据）；外设响应保持寄存器（ready / is_mmio / 64 位数据）。其余状态都在各子模块里。
 
@@ -128,9 +133,11 @@ depth: 待测（由协调者补）。`mem_top` 自己没有逻辑，深度完全
 
 ## 9. 参数与开关速查
 
-`AXI_SUBSYSTEM_FREQ_DIV`（`ttg_cfg_pkg`，决定 `TICKS`）；`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`XLEN_BITS`、`DCACHE_WORD_NUM`、`ICACHE_WORD_NUM`；`memcpu_pkg` 的 `RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`FILL_LINE_W`、`PT_*`、`PA_SIZE_W`、`AX_ID_W`、`AX_NCH`。
+`AXI_SUBSYSTEM_FREQ_DIV`（`ttg_cfg_pkg`，决定 `TICKS`）；`EXT_MMIO_EN`、`L3_ASYNC_EN`、`L3_CDC_DEPTH`（`mem_top` 参数）；`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`XLEN_BITS`、`DCACHE_WORD_NUM`、`ICACHE_WORD_NUM`；`memcpu_pkg` 的 `RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`FILL_LINE_W`、`PT_*`、`PA_SIZE_W`、`AX_ID_W`、`AX_NCH`。
 
 ## 10. 变更记录
+
+- 2026-12-13（`rtl/l3-async-cdc`）：在 `mem_top` 层面完成 `core_tile_mem`（`clk_core` 域 L2 + 4R/2W 主口适配）与 `l3_subsys`（`clk_uncore` 域共享 L3 + 独立 `ttg_rst_sweep`）的物理边界解耦，并在 L2↔L3 唯一 256-bit AXI4 接口间例化 5 通道 Gray-code `axi4_async_bridge`（`BYPASS = !L3_ASYNC_EN`）；默认 `L3_ASYNC_EN=0` 保持 0-cycle 零逻辑直通（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 
 - 2026-12-02（`rtl/prf-p1` 上暴露并修复的 `main` 既有缺陷）：`mem_axi.sv` 为 ICache 读响应新增 512-bit 寄存器 `ic_resp_data_q`（在 `phase_last && raw_resp_valid[0] && !raw_resp_ready[0]` 时采样 `ax_rd_resp_data[0]`），与 `u_adapt` 通道 0（`CLEAR_ON_POP=1`）严格同步对齐 `SimCpu::icache_port_regs_seq`。修复 `l2_cache` 因 FDIP 队头阻塞 16 拍触发 `ic_switch_hold_q=1`（`suppress_ic=1` 置零组合输出 `ax_rd_resp_data[0]`）而同拍 `ad_resp_valid[0]` 仍为 1 时 `icache_fdip` 读入全零缓存行的缺陷；验证 `lint.sh rtl/memsys/mem_top` / `lint_chip` / `lint_soc` 0/0、`fm_gate` 78/78（0 周期差）、`SOC_XINIT_UNIQUE=1` 3/3 与 Linux 26/26 窗（`132.6M` 指令）全等通过。
 - 2026-12-01（EXP-076 Phase 2）：`mem_top.sv` 与 `mem_axi.sv` 接通 `mem_route` → `m_rd[2]`（`MASTER_PTW_R`）直连私有 L2 通路，`axi_subsys` 切换至 1 MiB 4-bank 真 6T 1RW 私有 L2（`l2_cache`，见 `l2_cache.md`）。
