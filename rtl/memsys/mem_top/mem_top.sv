@@ -11,11 +11,23 @@
 module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::*;
   import ttg_sram_pkg::SRAM_SWEEP_AW;
 #(
-  parameter bit EXT_MMIO_EN = 1'b0
+  parameter bit EXT_MMIO_EN  = 1'b0,
+  parameter bit L3_ASYNC_EN  = 1'b0,
+  parameter int L3_CDC_DEPTH = 8
 ) (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  // L3 async clock/reset integration contract (L3_ASYNC_EN=1):
+  //   rst_n (clk_core domain) and rst_uncore_n (raw async reset into l3_subsys clk_uncore domain)
+  //   MUST be driven from a single joint functional reset source (e.g. por_rst_n & rst_uncore_n &
+  //   ~sw_rst_req in chip_top) so both sides of u_l2_l3_cdc always enter reset together and never
+  //   perform a unilateral hot-reset of only one clock domain.
+  input  logic clk_uncore,
+  input  logic rst_uncore_n,
+  input  logic dft_test_mode,
+  output logic l3_rst_n_o,
+  output logic l3_init_done,
   output logic phase0,
   // ---- core -> memory: ICache AXI read master / DCache probe / TLB walk clients / LSU ports / peripheral ----
   input  logic mem_req_valid,
@@ -398,8 +410,50 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .mmio_wvalid, .mmio_wready, .mmio_wdata, .mmio_wstrb, .mmio_wlast,
     .mmio_bvalid, .mmio_bready, .mmio_bid, .mmio_bresp
   );
-  // ======================= AXI side =======================
-  mem_axi u_axi (
+  // ======================= CoreTile L2 <-> CDC Bridge <-> L3 Subsystem =======================
+  // Clean physical partition: CoreTile (clk_core) and L3Subsys (clk_uncore when L3_ASYNC_EN=1)
+  // communicate exclusively across a single 256-bit AXI4 boundary via axi4_async_bridge.
+  logic         l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
+  logic [5:0]   l2_arid, l2_rid;
+  logic [31:0]  l2_araddr;
+  logic [7:0]   l2_arlen;
+  logic [255:0] l2_rdata;
+  logic         l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
+  logic [5:0]   l2_awid, l2_bid;
+  logic [31:0]  l2_awaddr;
+  logic [7:0]   l2_awlen;
+  logic [255:0] l2_wdata;
+  logic [31:0]  l2_wstrb;
+  logic         l2_bvalid, l2_bready;
+  logic [1:0]   l2_bresp;
+
+  logic         l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
+  logic [5:0]   l3_up_arid, l3_up_rid;
+  logic [31:0]  l3_up_araddr;
+  logic [7:0]   l3_up_arlen;
+  logic [255:0] l3_up_rdata;
+  logic         l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
+  logic [5:0]   l3_up_awid, l3_up_bid;
+  logic [31:0]  l3_up_awaddr;
+  logic [7:0]   l3_up_awlen;
+  logic [255:0] l3_up_wdata;
+  logic [31:0]  l3_up_wstrb;
+  logic         l3_up_bvalid, l3_up_bready;
+  logic [1:0]   l3_up_bresp;
+
+  logic l3_clk, l3_rst_in_n, l3_rst_n_int;
+  if (L3_ASYNC_EN) begin : g_l3_clk_async
+    assign l3_clk      = clk_uncore;
+    assign l3_rst_in_n = rst_uncore_n;
+  end else begin : g_l3_clk_sync
+    assign l3_clk      = clk;
+    assign l3_rst_in_n = rst_n;
+    logic unused_uncore_crg;
+    assign unused_uncore_crg = &{1'b0, clk_uncore, rst_uncore_n};
+  end
+  assign l3_rst_n_o = l3_rst_n_int;
+
+  core_tile_mem u_core_tile_mem (
     .clk, .rst_n, .rst_sw_addr, .phase0, .phase_last,
     .mem_req_valid, .mem_req_addr, .mem_req_total_size, .mem_req_bypass, .mem_req_id, .mem_resp_ready,
     .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id, .mem_resp_data,
@@ -414,10 +468,114 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .pa_wr_wstrb, .pa_wr_wdata, .pa_wr_resp_ready,
     .pa_rd_accepted(ax_pa_rd_acc), .pa_rd_resp_valid(ax_pa_rd_rv), .pa_rd_resp_data(ax_pa_rd_data),
     .pa_wr_accepted(ax_pa_wr_acc), .pa_wr_resp_valid(ax_pa_wr_rv),
+    .l2_arready, .l2_rvalid, .l2_rid, .l2_rdata,
+    .l2_awready, .l2_wready, .l2_bvalid, .l2_bid, .l2_bresp,
+    .l2_arvalid, .l2_arid, .l2_araddr, .l2_arlen, .l2_rready,
+    .l2_awvalid, .l2_awid, .l2_awaddr, .l2_awlen,
+    .l2_wvalid, .l2_wdata, .l2_wstrb, .l2_wlast, .l2_bready
+  );
+
+  axi4_async_bridge #(
+    .BYPASS      (!L3_ASYNC_EN),
+    .ID_W        (6),
+    .ADDR_W      (32),
+    .DATA_W      (256),
+    .FIFO_DEPTH  (L3_CDC_DEPTH),
+    .SYNC_STAGES (2)
+  ) u_l2_l3_cdc (
+    .s_clk     (clk),
+    .s_rst_n   (rst_n),
+    .s_arvalid (l2_arvalid),
+    .s_arready (l2_arready),
+    .s_arid    (l2_arid),
+    .s_araddr  (l2_araddr),
+    .s_arlen   (l2_arlen),
+    .s_rvalid  (l2_rvalid),
+    .s_rready  (l2_rready),
+    .s_rid     (l2_rid),
+    .s_rdata   (l2_rdata),
+    .s_rlast   (l2_rlast),
+    .s_awvalid (l2_awvalid),
+    .s_awready (l2_awready),
+    .s_awid    (l2_awid),
+    .s_awaddr  (l2_awaddr),
+    .s_awlen   (l2_awlen),
+    .s_wvalid  (l2_wvalid),
+    .s_wready  (l2_wready),
+    .s_wdata   (l2_wdata),
+    .s_wstrb   (l2_wstrb),
+    .s_wlast   (l2_wlast),
+    .s_bvalid  (l2_bvalid),
+    .s_bready  (l2_bready),
+    .s_bid     (l2_bid),
+    .s_bresp   (l2_bresp),
+    .m_clk     (l3_clk),
+    .m_rst_n   (l3_rst_n_int),
+    .m_arvalid (l3_up_arvalid),
+    .m_arready (l3_up_arready),
+    .m_arid    (l3_up_arid),
+    .m_araddr  (l3_up_araddr),
+    .m_arlen   (l3_up_arlen),
+    .m_rvalid  (l3_up_rvalid),
+    .m_rready  (l3_up_rready),
+    .m_rid     (l3_up_rid),
+    .m_rdata   (l3_up_rdata),
+    .m_rlast   (l3_up_rlast),
+    .m_awvalid (l3_up_awvalid),
+    .m_awready (l3_up_awready),
+    .m_awid    (l3_up_awid),
+    .m_awaddr  (l3_up_awaddr),
+    .m_awlen   (l3_up_awlen),
+    .m_wvalid  (l3_up_wvalid),
+    .m_wready  (l3_up_wready),
+    .m_wdata   (l3_up_wdata),
+    .m_wstrb   (l3_up_wstrb),
+    .m_wlast   (l3_up_wlast),
+    .m_bvalid  (l3_up_bvalid),
+    .m_bready  (l3_up_bready),
+    .m_bid     (l3_up_bid),
+    .m_bresp   (l3_up_bresp)
+  );
+
+  l3_subsys #(
+    .L3_ASYNC_EN (L3_ASYNC_EN)
+  ) u_l3_subsys (
+    .clk            (l3_clk),
+    .rst_n          (l3_rst_in_n),
+    .dft_test_mode  (dft_test_mode),
+    .rst_sw_addr    (rst_sw_addr),
+    .l3_rst_n_o     (l3_rst_n_int),
+    .l3_init_done_o (l3_init_done),
+    .up_arvalid     (l3_up_arvalid),
+    .up_arid        (l3_up_arid),
+    .up_araddr      (l3_up_araddr),
+    .up_arlen       (l3_up_arlen),
+    .up_rready      (l3_up_rready),
+    .up_awvalid     (l3_up_awvalid),
+    .up_awid        (l3_up_awid),
+    .up_awaddr      (l3_up_awaddr),
+    .up_awlen       (l3_up_awlen),
+    .up_wvalid      (l3_up_wvalid),
+    .up_wdata       (l3_up_wdata),
+    .up_wstrb       (l3_up_wstrb),
+    .up_wlast       (l3_up_wlast),
+    .up_bready      (l3_up_bready),
+    .up_arready     (l3_up_arready),
+    .up_rvalid      (l3_up_rvalid),
+    .up_rid         (l3_up_rid),
+    .up_rdata       (l3_up_rdata),
+    .up_rlast       (l3_up_rlast),
+    .up_awready     (l3_up_awready),
+    .up_wready      (l3_up_wready),
+    .up_bvalid      (l3_up_bvalid),
+    .up_bid         (l3_up_bid),
+    .up_bresp       (l3_up_bresp),
     .d_arready, .d_rvalid, .d_rid, .d_rdata, .d_awready, .d_wready, .d_bvalid, .d_bid, .d_bresp,
     .d_rready, .d_bready, .d_arvalid, .d_arid, .d_araddr, .d_arlen, .d_awvalid, .d_awid, .d_awaddr, .d_awlen,
     .d_wvalid, .d_wdata, .d_wstrb, .d_wlast
   );
-  wire unused_fill = &{1'b0, dc_mshr_fill_addr[5:0]};
+
+  logic unused_fill;
+  assign unused_fill = &{1'b0, dc_mshr_fill_addr[5:0], l2_rlast};
 endmodule
 `default_nettype wire
