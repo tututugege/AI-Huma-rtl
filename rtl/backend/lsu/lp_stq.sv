@@ -35,10 +35,10 @@ module lp_stq
   input  logic [SQW-1:0]      s1_stq [NST],
   input  logic [NST-1:0]      tl_s_miss,
   input  lp_tl_t              tl_s [NST],
-  // P10
-  input  logic [SQ-1:0]       al_v,
-  input  logic [SQ*NDIS-1:0]  al_slot,
-  input  lp_dis_st_t          dis_st [NDIS],
+  // P10 (NDIS_ST=4 active store ports)
+  input  logic [SQ-1:0]         al_v,
+  input  logic [SQ*NDIS_ST-1:0] al_slot,
+  input  lp_dis_st_t            dis_st [NDIS_ST],
   // P13 / P14
   input  logic [SQ-1:0]       dr_pick,
   input  logic [SQ-1:0]       dr_fol,
@@ -100,7 +100,7 @@ module lp_stq
         end
       end
       al_d = '0;
-      for (int i = 0; i < NDIS; i++) if (al_slot[j * NDIS + i]) al_d = dis_st[i];
+      for (int i = 0; i < NDIS_ST; i++) if (al_slot[j * NDIS_ST + i]) al_d = dis_st[i];
     end
 
     logic wbi_q;                       // handled by the write-buffer insertion

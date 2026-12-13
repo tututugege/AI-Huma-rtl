@@ -128,6 +128,7 @@ module lp_core
   lp_ldq_t         ldq_q [LQ];
   lp_stq_t         sq [SQ];
   logic [LM-1:0]   meta_empty;
+  logic [CNTW-1:0] meta_free_cnt;
   lp_ldmeta_t      ag_meta [NLD];
   logic [LQW-1:0]  ag_rq [NLD];
   lp_rawq_t        rawq_q [RAWQ];
@@ -144,9 +145,12 @@ module lp_core
   logic [SQW-1:0]  head_q;
   logic [SQ-1:0]   head_ge_q;
   logic            head_flag_q;
-  logic [CNTW-1:0] count_q, ccount_q;
+  /* verilator lint_off UNUSEDSIGNAL */  // count_q is read by sva_lsu bind & ifndef SYNTHESIS SVA
+  logic [CNTW-1:0] count_q;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [CNTW-1:0] ccount_q, tail_tag_q, stq_free_q;
   logic [SQ-1:0]   alive_w, win4, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
-  logic [SQ*NDIS-1:0] al_slot;
+  logic [SQ*NDIS_ST-1:0] al_slot;
   logic [SQ-1:0]   trp_v, d_elig, d_rdy, sd_acc;
   lp_sta_info_t    vw [SQ];
   logic [NST-1:0]  sa_acc;
@@ -354,11 +358,16 @@ module lp_core
     .dis_ldw(dis_ldw), .dis_stw(dis_stw)
   );
 
+  lp_dis_ld_t dis_ldw_act [NDIS_LD];
+  always_comb begin
+    for (int i = 0; i < NDIS_LD; i++) dis_ldw_act[i] = dis_ldw[i];
+  end
+
   lp_ldmeta u_ldmeta (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
-    .dis(dis_ldw), .agl(agl),
-    .ag_acc(ag_acc), .ag_meta(ag_meta), .meta_empty(meta_empty)
+    .dis(dis_ldw_act), .agl(agl),
+    .ag_acc(ag_acc), .ag_meta(ag_meta), .meta_empty(meta_empty), .meta_free_cnt(meta_free_cnt)
   );
 
   lp_rawq u_rawq (
@@ -489,9 +498,13 @@ module lp_core
     end
   end
 
-  logic [NDIS-1:0] st_al_req;
+  logic [NDIS_ST-1:0] st_al_req;
+  lp_dis_st_t         dis_stw_act [NDIS_ST];
   always_comb begin
-    for (int i = 0; i < NDIS; i++) st_al_req[i] = dis_st[i].v;
+    for (int i = 0; i < NDIS_ST; i++) begin
+      st_al_req[i]   = dis_st[i].v;
+      dis_stw_act[i] = dis_stw[i];
+    end
   end
 
   logic [SQ-1:0] wbd_vec;
@@ -511,6 +524,7 @@ module lp_core
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
     .done_q_vec(done_q_v),
     .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_flag_w(head_flag_q),
+    .tail_tag_w(tail_tag_q), .stq_free_w(stq_free_q),
     .count_w(count_q), .ccount_w(ccount_q),
     .alive_w(alive_w), .win4(win4), .win13(win13), .alive_post(alive_post),
     .alive_flushed(alive_flushed), .alive_fl(alive_fl));
@@ -526,7 +540,7 @@ module lp_core
     .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay), .fill_v(fill_en), .fill_line(fill_line),
     .wb_go_s(wb_go_s), .sc_go(sc_go), .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q),
     .sdw(sdw), .ags(ags), .s1_v(s1_v), .s1_stq(s1_stq), .tl_s_miss(tl_s_miss), .tl_s(tl_s),
-    .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw),
+    .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw_act),
     .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio), .srp_take(srp_take),
     .wb_mark(wb_mark), .wbi_v(wbi_v),
     .sq(sq), .vw(vw), .trp_v(trp_v),
@@ -625,11 +639,27 @@ module lp_core
   assign unused_alive_post = ^alive_post;
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
+  // OPT-D1a invariant: newly allocated STQ entries are never already alive (justifies dropping !al_v in lp_stq_ent)
+  assert property (@(posedge clk) disable iff (!rst_n) (al_v & alive_w) == '0);
+  // OPT-D1c invariant: 0-level tail_tag_q / stq_free_q match head_q + count_q
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (o_stq_tail == (head_q + SQW'(count_q))) &&
+    (o_stq_tail_flag == ((((CNTW+1)'(head_q) + (CNTW+1)'(count_q)) >= (CNTW+1)'(SQ)) ? !head_flag_q : head_flag_q)));
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int i = NDIS_LD; i < NDIS; i++) begin
+        assert (!dis_ld[i].v) else $error("[lp_core] unexpected load dispatch on port %0d", i);
+      end
+      for (int i = NDIS_ST; i < NDIS; i++) begin
+        assert (!dis_st[i].v) else $error("[lp_core] unexpected store dispatch on port %0d", i);
+      end
+    end
+  end
 `endif
 
   // outputs to dispatch / ISU / ROB
-  lp_out u_out (.meta_empty(meta_empty), .rq_empty(empty_w),
-                .head_q(head_q), .head_flag_q(head_flag_q), .count_q(count_q), .ccount_q(ccount_q),
+  lp_out u_out (.meta_empty(meta_empty), .meta_free_cnt_q(meta_free_cnt), .rq_empty(empty_w),
+                .tail_tag_q(tail_tag_q), .stq_free_q(stq_free_q), .ccount_q(ccount_q),
                 .o_stq_tail(o_stq_tail), .o_stq_tail_flag(o_stq_tail_flag), .o_stq_free(o_stq_free),
                 .o_ldq_free(o_ldq_free), .o_ldq_alloc_valid(o_ldq_alloc_valid), .o_ldq_alloc_idx(o_ldq_alloc_idx),
                 .o_rq_active(o_rq_active), .o_committed_store_pending(o_committed_store_pending));

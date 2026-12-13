@@ -22,18 +22,30 @@ package dis_pkg;
   localparam int K_BR  = 4;
   localparam int K_FP  = 5;
   localparam int IQ_PORTS = MAX_IQ_DISPATCH_WIDTH;          // request ports per IQ
-  localparam int IQ_POS_W = $clog2(2 * NUM_SLOTS + 1);      // full pre-fire IQ queue position (no mod-8 alias for AMOs)
+  localparam int IQ_POS_W = $clog2(NUM_SLOTS);              // 1-bit per-IQ pre-fire rank (0..7)
   localparam int STQ_PORTS = MAX_STQ_DISPATCH_WIDTH;
   localparam int LDQ_PORTS = MAX_LDQ_DISPATCH_WIDTH;
-  localparam int STQ_PORT_W = $clog2(STQ_PORTS);
-  localparam int LDQ_PORT_W = $clog2(LDQ_PORTS);
+  localparam int STQ_ACTIVE = (IQ_STD_ENQ_WIDTH < STQ_PORTS) ? IQ_STD_ENQ_WIDTH : STQ_PORTS;
+  localparam int LDQ_ACTIVE = (IQ_MEM_ENQ_WIDTH < LDQ_PORTS) ? IQ_MEM_ENQ_WIDTH : LDQ_PORTS;
   localparam int STQ_FREE_W = $clog2(STQ_SIZE + 1);         // bit_width_for_count(STQ_SIZE + 1)
   localparam int LDQ_FREE_W = $clog2(LDQ_SIZE + 1);
   localparam int STQ_POS_W = STQ_IDX_WIDTH + 1;             // STQ ring position incl. wrap carry
+  localparam int INT_IDX_W = $clog2(PRF_NUM);               // 8-bit INT preg index (0..255)
+  localparam int FP_IDX_W  = $clog2(FPRF_NUM);              // 7-bit FP preg offset (0..95)
   // iss_awake already includes the LSU_LOAD_WB_WIDTH prf_awake channels at [0..LSU_LOAD_WB_WIDTH-1];
   // LSU drives 14 wake channels: [0..3] L1 spec, [4..7] L3, [8..11] L2b STLF / L2a fallback, [12..13] WBP.
   localparam int NUM_LSU_WAKE  = 3 * LSU_LDU_COUNT + 2;
   localparam int NUM_WAKE      = MAX_WAKEUP_PORTS + NUM_LSU_WAKE;
+  localparam int NUM_WAKE_FP   = LSU_LOAD_WB_WIDTH + FPW_CH + NUM_LSU_WAKE; // drops INT-only MUL/DIV/ALU wake channels
+  function automatic int dis_iq_enq_w(int q);
+    case (q)
+      IQ_INT:  return IQ_INT_ENQ_WIDTH;
+      IQ_MEM:  return IQ_MEM_ENQ_WIDTH;
+      IQ_STD:  return IQ_STD_ENQ_WIDTH;
+      IQ_FP:   return FP_IQ_ENQ_WIDTH;
+      default: return IQ_INT_ENQ_WIDTH;
+    endcase
+  endfunction
   // the one definition of the InstType / UopType encodings and widths (rob_pkg, ren_pkg, isu_pkg, exu_ctrl_pkg,
   // exu_fu_pkg and prf refer to these; values are those of types.h / base_types.h)
   localparam int INST_TYPE_W = 5;                           // bit_width_for_count(20 InstType values)
@@ -87,22 +99,56 @@ package dis_pkg;
   // FpCls (Ref: base_types.h): which unit class an OP-FP / fused instruction needs
   localparam logic [2:0] FPC_NONE = 3'd0, FPC_FMA = 3'd1, FPC_FDIV = 3'd2, FPC_MISC = 3'd3, FPC_I2F = 3'd4;
 
-  // One renamed instruction as held in the dispatch register stage (RenDisIO::RenDisInst minus
-  // perf/debug sidebands and the dead expect/cplt masks and src2_areg).
+  // Static instruction classification (is_load/is_store/is_CSR/decompose routing in the C++).
   typedef struct packed {
-    logic [XLEN_BITS-1:0]               diag_val;
+    logic is_load;     // LOAD or any AMO except SC: needs an LDQ entry
+    logic is_store;    // STORE or any AMO except LR: needs an STQ entry (and an STA + STD uop)
+    logic is_amo;
+    logic is_amo_sc;
+    logic to_int;      // has a uop for IQ_INT / IQ_INT1
+    logic to_fp;       // has a uop for IQ_FP (FMA / FDIV / MISC)
+    logic to_br;       // has a uop for K_BR (BR / JAL / JALR -> IQ_INT / IQ_INT1)
+  } dis_class_t;
+
+  // Pre-decoded static attributes registered in dispatch_inst_stage (computed from 0.05ns early ren2dis fields)
+  typedef struct packed {
+    dis_class_t             cls;
+    logic                   is_csr_like;
+    logic                   is_wfi;
+    logic                   is_amo_rmw;
+    logic                   is_amo_swap;
+    logic                   is_amo_lr;
+    logic                   is_plain_st;
+    logic                   std_clr_src1;
+    logic                   has_int;
+    logic                   is_int_steer;
+    logic                   int_fixed_q0;
+    logic                   int_fixed_q1;
+    logic                   br_src1_en;
+    logic                   br_src2_en;
+    logic                   dest_written;
+    logic                   busy_set_en;
+    logic                   fs_need;
+    uop_op_e                int_op;
+    uop_op_e                br_op;
+    uop_op_e                fp_op;
+    logic [CPLT_MASK_W-1:0] expect_mask;
+  } dis_dec_t;
+
+  // One renamed instruction as held in the dispatch register stage (RenDisIO::RenDisInst minus
+  // perf/debug sidebands, dead is_rvc, dead diag_val[63:32], and pre-decoded fp_cls/me_elim).
+  typedef struct packed {
+    logic [31:0]               diag_val;
     logic [AREG_IDX_WIDTH-1:0] dest_areg;
     logic [AREG_IDX_WIDTH-1:0] src1_areg;
     logic [PRF_IDX_WIDTH-1:0]  dest_preg;
     logic [PRF_IDX_WIDTH-1:0]  src1_preg;
     logic [PRF_IDX_WIDTH-1:0]  src2_preg;
     logic [PRF_IDX_WIDTH-1:0]  src3_preg;     // F/D: third source of a fused multiply-add (valid while src3_en)
-    logic                      me_elim;       // move elimination: dest_preg is src1_preg, no uop
     logic                      dest_fp;       // F/D: the registers above are FP tags (FP_TAG_BASE+)
     logic                      src1_fp;
     logic                      src2_fp;
     logic                      src3_en;
-    logic [2:0]                fp_cls;
     logic [FTQ_IDX_WIDTH-1:0]  ftq_idx;
     logic [FTQ_OFFSET_WIDTH-1:0] ftq_offset;
     logic                      ftq_is_last;
@@ -123,7 +169,7 @@ package dis_pkg;
     logic                      illegal_inst;
     logic [LSU_MDP_BITS-1:0]   mdp;
     logic [31:0]               pc;           // wait-table index of the PC (loads only use it)
-    logic                      is_rvc;        // 16-bit instruction (RVC=1): the link value of JAL/JALR is 2
+    dis_dec_t                  dec;          // pre-decoded static control/op attributes
   } dis_inst_t;
 
   // Resources assigned to a slot in the allocation stage (ROB line slot, STQ/LDQ entries).
@@ -195,17 +241,6 @@ package dis_pkg;
     logic                        illegal_inst;
   } dis_rob_uop_t;
 
-  // Static instruction classification (is_load/is_store/is_CSR/decompose routing in the C++).
-  typedef struct packed {
-    logic is_load;     // LOAD or any AMO except SC: needs an LDQ entry
-    logic is_store;    // STORE or any AMO except LR: needs an STQ entry (and an STA + STD uop)
-    logic is_amo;
-    logic is_amo_sc;
-    logic to_int;      // has a uop for IQ_INT
-    logic to_fp;       // has a uop for IQ_FP (FMA / FDIV / MISC)
-    logic to_br;       // has a uop for IQ_BR
-  } dis_class_t;
-
   function automatic dis_class_t dis_classify(input inst_type_e t, input logic [4:0] amo_op,
                                               input logic [2:0] fp_cls);
     dis_class_t c;
@@ -227,6 +262,83 @@ package dis_pkg;
   function automatic logic dis_is_csr_like(input inst_type_e t);
     return (t == INST_CSR) || (t == INST_MRET) || (t == INST_ECALL) || (t == INST_EBREAK);
   endfunction
+
+  // Pre-decode all static control/op bits from early ren2dis fields before dispatch_inst_stage FFs
+  function automatic dis_dec_t dis_predecode(
+    input inst_type_e               t,
+    input logic [4:0]               amo_op,
+    input logic [2:0]               fp_cls,
+    input logic                     me_elim,
+    input logic                     dest_en,
+    input logic [AREG_IDX_WIDTH-1:0] dest_areg,
+    input logic                     dest_fp,
+    input logic                     src1_en,
+    input logic                     src2_en,
+    input logic                     src2_fp,
+    input logic [CSR_IDX_WIDTH-1:0] csr_idx
+  );
+    dis_dec_t d;
+    logic     is_jump;
+    d.cls          = dis_classify(t, amo_op, fp_cls);
+    d.is_csr_like  = dis_is_csr_like(t);
+    d.is_wfi       = (t == INST_WFI);
+    d.is_amo_lr    = (amo_op == AMO_LR);
+    d.is_amo_swap  = (amo_op == AMO_SWAP);
+    d.is_amo_rmw   = d.cls.is_amo && !d.is_amo_lr && !d.cls.is_amo_sc;
+    d.is_plain_st  = (t == INST_STORE);
+    d.std_clr_src1 = d.is_plain_st || d.cls.is_amo_sc;
+    d.has_int      = d.cls.to_int && !me_elim;
+    case (t)
+      INST_MUL:        d.int_op = UOP_MUL;
+      INST_DIV:        d.int_op = UOP_DIV;
+      INST_CSR:        d.int_op = UOP_CSR;
+      INST_FENCE:      d.int_op = UOP_FENCE;
+      INST_ECALL:      d.int_op = UOP_ECALL;
+      INST_MRET:       d.int_op = UOP_MRET;
+      INST_SRET:       d.int_op = UOP_SRET;
+      INST_SFENCE_VMA: d.int_op = UOP_SFENCE_VMA;
+      INST_FENCE_I:    d.int_op = UOP_FENCE_I;
+      INST_EBREAK:     d.int_op = UOP_EBREAK;
+      INST_WFI:        d.int_op = UOP_WFI;
+      INST_FPOP:       d.int_op = UOP_I2F;
+      default:         d.int_op = UOP_ADD;
+    endcase
+    d.int_fixed_q0 = (d.int_op == UOP_CSR) || (d.int_op == UOP_DIV);
+    d.int_fixed_q1 = (d.int_op == UOP_I2F);
+    d.is_int_steer = d.has_int && !d.int_fixed_q0 && !d.int_fixed_q1;
+    is_jump        = (t == INST_JAL) || (t == INST_JALR);
+    d.br_op        = is_jump ? UOP_JUMP : UOP_BR;
+    d.br_src1_en   = is_jump ? (t == INST_JALR) : src1_en;
+    d.br_src2_en   = is_jump ? 1'b0 : src2_en;
+    case (fp_cls)
+      FPC_FDIV: d.fp_op = UOP_FDIV;
+      FPC_MISC: d.fp_op = UOP_FMISC;
+      default:  d.fp_op = UOP_FMA;
+    endcase
+    d.dest_written = dest_en && ((dest_areg != '0) || dest_fp) && !me_elim;
+    d.busy_set_en  = dest_en && !me_elim;
+    d.fs_need      = (t == INST_FPOP) ||
+                     (t == INST_LOAD && dest_fp) ||
+                     (t == INST_STORE && src2_fp) ||
+                     (t == INST_CSR && csr_idx >= CSR_IDX_WIDTH'(1) && csr_idx <= CSR_IDX_WIDTH'(3));
+    d.expect_mask  = '0;
+    if (d.has_int || d.cls.to_br || d.cls.is_load || d.cls.to_fp) d.expect_mask = d.expect_mask | CPLT_G0;
+    if (d.cls.is_store) d.expect_mask = d.expect_mask | CPLT_G1;
+    if (d.cls.is_store) d.expect_mask = d.expect_mask | CPLT_G2;
+    if (d.cls.is_amo_sc) d.expect_mask = CPLT_G0 | CPLT_G2;
+    return d;
+  endfunction
+
+  // Wake-up channel layout of iss_awake (matches isu_pkg): LD(4) | MUL(2) | DIV(1) | FAST_ALU(6) | FPW(8)
+  function automatic int dis_port_count(uop_set_t mask);
+    int n = 0;
+    for (int p = 0; p < ISSUE_WIDTH; p++) n += int'((issue_port_cap(p) & mask) != '0);
+    return n;
+  endfunction
+  localparam int WAKE_MUL_BASE  = LSU_LOAD_WB_WIDTH;
+  localparam int WAKE_DIV_BASE  = WAKE_MUL_BASE + dis_port_count(uop_set_t'(OP_MASK_MUL));
+  localparam int WAKE_FAST_BASE = WAKE_DIV_BASE + dis_port_count(uop_set_t'(OP_MASK_DIV));
+  localparam int WAKE_FP_BASE   = WAKE_FAST_BASE + dis_port_count(uop_set_t'(OP_MASK_ALU));
 
 endpackage
 

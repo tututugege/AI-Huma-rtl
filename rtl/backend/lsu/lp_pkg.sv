@@ -16,6 +16,8 @@ package lp_pkg;
   localparam int NDR  = (NST < 2) ? NST : 2;  // committed-store drain ports (model CFG_LSU_PIPE_DRAIN)
   localparam int NRET = 4;                  // STQ head entries freed per cycle
   localparam int NDIS = MAX_LDQ_DISPATCH_WIDTH;
+  localparam int NDIS_LD = (IQ_MEM_ENQ_WIDTH < NDIS) ? IQ_MEM_ENQ_WIDTH : NDIS; // max 6 loads dispatched/cycle
+  localparam int NDIS_ST = (IQ_STD_ENQ_WIDTH < NDIS) ? IQ_STD_ENQ_WIDTH : NDIS; // max 4 stores dispatched/cycle
   localparam int NCM  = COMMIT_WIDTH;
   localparam int LQ   = LSU_RQ_SIZE;        // ReplayQueue size (24): L1 AGU -> first WB
   localparam int LM   = LDQ_SIZE;           // Dispatch-to-AGU metadata array size (64)
