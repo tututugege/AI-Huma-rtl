@@ -10,17 +10,16 @@
 module l3_slice
   import l3_pkg::*;
   import ttg_sram_pkg::SRAM_SWEEP_AW;
-#(
-  parameter logic [L3_SLICE_W-1:0] SLICE_ID = '0
-) (
+(
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  logic [L3_SLICE_W-1:0]    slice_id_i,
   // Step 1: Egress drain to l3_cache up_r_q
   input  logic                  egress_pop,
   output logic                  rout_valid,
   output l3_up_r_t              rout_head,
-  // Step 2: Downstream DDR handshakes & registered active AR
+  // Step 2: Downstream DDR handshakes & registered active AR / W / B
   input  logic                  dn_ar_hs,
   input  logic [L3_MSHR_W-1:0]  dn_ar_hs_slot,
   input  logic                  dn_ar_cur_v,
@@ -30,21 +29,25 @@ module l3_slice
   input  logic [255:0]          dn_r_data,
   input  logic                  dn_w_last_hs,
   input  logic [L3_VQD_W-1:0]   dn_w_slot,
+  input  logic                  dn_w_beat,
   input  logic                  dn_b_hs,
   input  logic [L3_VQD_W-1:0]   dn_b_slot,
-  output logic [L3_MSHR_N-1:0]  mshr_ar_cand_dem,
-  output logic [L3_MSHR_N-1:0]  mshr_ar_cand_pf,
-  output logic [31:0]           mshr_ar_addr   [L3_MSHR_N],
-  output logic                  mshr_ar_len    [L3_MSHR_N],
-  output logic                  mshr_ar_byp    [L3_MSHR_N],
-  output logic [L3_VQD_N-1:0]   vqd_aw_cand,
-  output logic [31:0]           vqd_aw_addr    [L3_VQD_N],
-  output logic                  vqd_aw_len     [L3_VQD_N],
-  output logic                  vqd_aw_byp     [L3_VQD_N],
-  output logic                  vqd_q_byp      [L3_VQD_N],
-  output logic [5:0]            vqd_byp_id     [L3_VQD_N],
-  output logic [511:0]          vqd_wdata_q    [L3_VQD_N],
-  output logic [63:0]           vqd_strb_q     [L3_VQD_N],
+  // Pre-selected downstream AR / AW candidates & active W / B views (registered *_q state)
+  output logic                  ar_cand_v,
+  output logic                  ar_cand_is_dem,
+  output logic [L3_MSHR_W-1:0]  ar_cand_slot,
+  output logic [31:0]           ar_cand_addr,
+  output logic                  ar_cand_len,
+  output logic                  ar_cand_byp,
+  output logic                  aw_cand_v,
+  output logic [L3_VQD_W-1:0]   aw_cand_slot,
+  output logic [31:0]           aw_cand_addr,
+  output logic                  aw_cand_len,
+  output logic                  aw_cand_byp,
+  output logic                  dn_b_is_byp,
+  output logic [5:0]            dn_b_up_id,
+  output logic [255:0]          dn_w_data,
+  output logic [31:0]           dn_w_strb,
   // Stream Prefetcher train events (S3 and S4 kept separate so l3_cache prioritizes all S3 > S4)
   output logic                  pf_s3_trig_v,
   output logic [L3_LINE_W-1:0]  pf_s3_trig_line,
@@ -166,6 +169,8 @@ module l3_slice
   mshr_ctrl_t   mshr_q      [L3_MSHR_N];
   logic [511:0] mshr_data_q [L3_MSHR_N];
   vqd_ctrl_t    vqd_q       [L3_VQD_N];
+  logic [511:0] vqd_wdata_q [L3_VQD_N];
+  logic [63:0]  vqd_strb_q  [L3_VQD_N];
 
   assign rout_valid    = (rout_cnt_q != 5'd0);
   assign rout_head     = rout_q_q[rout_head_q];
@@ -257,9 +262,15 @@ module l3_slice
   end
 
   // =========================================================================
-  // Downstream AR / AW Candidates (Pure Registered *_q State — Decoupled!)
+  // Downstream AR / AW Candidate Pre-Selection & Active W / B Slice Muxes
+  // (Pure Registered *_q State — Decoupled & Bus-Minimized!)
   // =========================================================================
   always_comb begin
+    logic [L3_MSHR_N-1:0] mshr_ar_cand_dem, mshr_ar_cand_pf;
+    logic [L3_VQD_N-1:0]  vqd_aw_cand;
+    logic                 dem_v, pf_v;
+    logic [L3_MSHR_W-1:0] dem_slot, pf_slot, ar_slot;
+
     for (int i = 0; i < L3_MSHR_N; i++) begin
       logic in_vqd, is_pure_pf, elig, just_hs;
       in_vqd = 1'b0;
@@ -271,10 +282,29 @@ module l3_slice
       elig                = (mshr_q[i].state == L3_MS_WAIT_AR) && !mshr_q[i].stale_drop && !just_hs && !in_vqd;
       mshr_ar_cand_dem[i] = elig && !is_pure_pf;
       mshr_ar_cand_pf[i]  = elig && is_pure_pf;
-      mshr_ar_addr[i]     = mshr_q[i].addr;
-      mshr_ar_len[i]      = mshr_q[i].len;
-      mshr_ar_byp[i]      = mshr_q[i].is_bypass;
     end
+    dem_v    = 1'b0;
+    dem_slot = '0;
+    pf_v     = 1'b0;
+    pf_slot  = '0;
+    for (int i = L3_MSHR_N - 1; i >= 0; i--) begin
+      if (mshr_ar_cand_dem[i]) begin
+        dem_v    = 1'b1;
+        dem_slot = L3_MSHR_W'(i);
+      end
+      if (mshr_ar_cand_pf[i]) begin
+        pf_v    = 1'b1;
+        pf_slot = L3_MSHR_W'(i);
+      end
+    end
+    ar_slot        = dem_v ? dem_slot : pf_slot;
+    ar_cand_v      = dem_v || pf_v;
+    ar_cand_is_dem = dem_v;
+    ar_cand_slot   = ar_slot;
+    ar_cand_addr   = mshr_q[ar_slot].addr;
+    ar_cand_len    = mshr_q[ar_slot].len;
+    ar_cand_byp    = mshr_q[ar_slot].is_bypass;
+
     for (int v = 0; v < L3_VQD_N; v++) begin
       logic blk_mshr, just_wlast;
       blk_mshr = 1'b0;
@@ -284,13 +314,24 @@ module l3_slice
       end
       just_wlast     = dn_w_last_hs && (dn_w_slot == L3_VQD_W'(v));
       vqd_aw_cand[v] = (vqd_q[v].state == L3_VQ_WAIT_AW) && !just_wlast && !blk_mshr;
-      vqd_aw_addr[v] = vqd_q[v].addr;
-      vqd_aw_len[v]  = vqd_q[v].len;
-      vqd_aw_byp[v]  = vqd_q[v].is_bypass;
-      vqd_q_byp[v]   = vqd_q[v].is_bypass;
-      vqd_byp_id[v]  = vqd_q[v].up_id;
     end
+    aw_cand_v    = 1'b0;
+    aw_cand_slot = '0;
+    for (int v = L3_VQD_N - 1; v >= 0; v--) begin
+      if (vqd_aw_cand[v]) begin
+        aw_cand_v    = 1'b1;
+        aw_cand_slot = L3_VQD_W'(v);
+      end
+    end
+    aw_cand_addr = vqd_q[aw_cand_slot].addr;
+    aw_cand_len  = vqd_q[aw_cand_slot].len;
+    aw_cand_byp  = vqd_q[aw_cand_slot].is_bypass;
   end
+
+  assign dn_w_data   = dn_w_beat ? vqd_wdata_q[dn_w_slot][511:256] : vqd_wdata_q[dn_w_slot][255:0];
+  assign dn_w_strb   = dn_w_beat ? vqd_strb_q[dn_w_slot][63:32]    : vqd_strb_q[dn_w_slot][31:0];
+  assign dn_b_is_byp = vqd_q[dn_b_slot].is_bypass;
+  assign dn_b_up_id  = vqd_q[dn_b_slot].up_id;
 
   // =========================================================================
   // Pure-FF S3 Stall & 2-Cycle Tag Pipe Forwarding
@@ -485,7 +526,7 @@ module l3_slice
     for (int w = 0; w < L3_WAYS; w++) nw[w] = s3_ways[w];
     vic_v     = s3_ways[s3_vic_way].v;
     vic_dirty = s3_ways[s3_vic_way].d;
-    vic_line  = l3_line_of_sst(SLICE_ID, s3_set, s3_ways[s3_vic_way].tag);
+    vic_line  = l3_line_of_sst(slice_id_i, s3_set, s3_ways[s3_vic_way].tag);
 
     if (s3_exec) begin
       case (s3_q.kind)
@@ -1168,15 +1209,19 @@ module l3_slice
     ev_wdata_q        <= ev_wdata_d;
     ev_cap_way_q      <= ev_cap_way_d;
     ev_cap_vqd_slot_q <= ev_cap_vqd_slot_d;
-    dreq_way_q        <= data_way;
+    if (data_re || data_we) begin
+      dreq_way_q  <= data_way;
+      dreq_addr_q <= data_addr;
+    end
     if (dp3_d.v) begin
       dp3_q.up_id <= dp3_d.up_id;
       dp3_q.len   <= dp3_d.len;
       dp3_q.data  <= dp3_d.data;
     end
-    dreq_addr_q       <= data_addr;
-    dreq_wdata_q      <= data_wdata;
-    dreq_wmask_q      <= data_wmask;
+    if (data_we) begin
+      dreq_wdata_q <= data_wdata;
+      dreq_wmask_q <= data_wmask;
+    end
     if (rd_do_push) rd_q_q[rd_tail_q] <= rd_push_req;
     if (wr_do_push) wr_q_q[wr_tail_q] <= wr_push_req;
     if (pf_do_push) pf_q_q[pf_tail_q] <= pf_push_line;
