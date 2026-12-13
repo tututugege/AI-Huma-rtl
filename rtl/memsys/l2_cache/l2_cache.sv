@@ -126,10 +126,6 @@ module l2_cache
   localparam int L2_IC_RQ_N = 8;
   localparam int L2_NR_NIC  = L2_NR - 1;
 
-  if (L2_MSHR_N != 6) begin : g_mshr_chk
-    $error("l2_cache: shift-add ar_flat requires L2_MSHR_N == 6");
-  end
-
   up_rd_slot_t up_rd_q       [L2_NR];
   up_wr_slot_t up_wr_q       [L2_NW];
   logic        rd_acc_q      [L2_NR];
@@ -178,21 +174,22 @@ module l2_cache
   logic                 bk_rout_v        [L2_BANKS];
   l2_rout_t             bk_rout_head     [L2_BANKS];
 
-  logic [L2_MSHR_N-1:0] bk_ar_ptw        [L2_BANKS];
-  logic [L2_MSHR_N-1:0] bk_ar_dem        [L2_BANKS];
-  logic [L2_MSHR_N-1:0] bk_ar_pf         [L2_BANKS];
-  logic [31:0]          bk_ar_addr       [L2_BANKS * L2_MSHR_N];
-  logic                 bk_ar_len        [L2_BANKS * L2_MSHR_N];
-  logic                 bk_ar_byp        [L2_BANKS * L2_MSHR_N];
-  logic [L2_VQD_N-1:0]  bk_aw_cand       [L2_BANKS];
-  logic [31:0]          bk_aw_addr       [L2_BANKS * L2_VQD_N];
-  logic                 bk_aw_len        [L2_BANKS * L2_VQD_N];
-  logic                 bk_aw_byp        [L2_BANKS * L2_VQD_N];
-  logic                 bk_vqd_q_byp     [L2_BANKS * L2_VQD_N];
-  logic [1:0]           bk_vqd_byp_m     [L2_BANKS * L2_VQD_N];
-  logic [3:0]           bk_vqd_byp_id    [L2_BANKS * L2_VQD_N];
-  logic [511:0]         bk_vqd_wdata     [L2_BANKS * L2_VQD_N];
-  logic [63:0]          bk_vqd_strb      [L2_BANKS * L2_VQD_N];
+  logic                 bk_ar_cand_v     [L2_BANKS];
+  logic [1:0]           bk_ar_cand_prio  [L2_BANKS];
+  logic [L2_MSHR_W-1:0] bk_ar_cand_slot  [L2_BANKS];
+  logic [31:0]          bk_ar_cand_addr  [L2_BANKS];
+  logic                 bk_ar_cand_len   [L2_BANKS];
+  logic                 bk_ar_cand_byp   [L2_BANKS];
+  logic                 bk_aw_cand_v     [L2_BANKS];
+  logic [L2_VQD_W-1:0]  bk_aw_cand_slot  [L2_BANKS];
+  logic [31:0]          bk_aw_cand_addr  [L2_BANKS];
+  logic                 bk_aw_cand_len   [L2_BANKS];
+  logic                 bk_aw_cand_byp   [L2_BANKS];
+  logic                 bk_dn_b_is_byp   [L2_BANKS];
+  logic [1:0]           bk_dn_b_master   [L2_BANKS];
+  logic [3:0]           bk_dn_b_up_id    [L2_BANKS];
+  logic [255:0]         bk_dn_w_data     [L2_BANKS];
+  logic [31:0]          bk_dn_w_strb     [L2_BANKS];
 
   logic                 bk_pf_s3_trig_v     [L2_BANKS];
   logic                 bk_pf_s3_trig_pf    [L2_BANKS];
@@ -296,17 +293,13 @@ module l2_cache
 
   assign d_wvalid  = dn_wr_q.act && dn_wr_q.aw_done && !dn_wr_q.w_done;
   always_comb begin
-    logic [511:0] wd;
-    logic [63:0]  ws;
-    wd = bk_vqd_wdata[{dn_wr_q.bank, dn_wr_q.slot}];
-    ws = bk_vqd_strb[{dn_wr_q.bank, dn_wr_q.slot}];
     if (d_wvalid) begin
       if (dn_wr_q.is_bypass && !dn_wr_q.len) begin
-        d_wdata = wd[255:0] << {dn_wr_q.addr[4:0], 3'b000};
-        d_wstrb = ws[31:0]  << dn_wr_q.addr[4:0];
+        d_wdata = bk_dn_w_data[dn_wr_q.bank] << {dn_wr_q.addr[4:0], 3'b000};
+        d_wstrb = bk_dn_w_strb[dn_wr_q.bank] << dn_wr_q.addr[4:0];
       end else begin
-        d_wdata = dn_wr_q.beat ? wd[511:256] : wd[255:0];
-        d_wstrb = dn_wr_q.beat ? ws[63:32]   : ws[31:0];
+        d_wdata = bk_dn_w_data[dn_wr_q.bank];
+        d_wstrb = bk_dn_w_strb[dn_wr_q.bank];
       end
       d_wlast = (dn_wr_q.beat == dn_wr_q.len);
     end else begin
@@ -465,14 +458,9 @@ module l2_cache
     logic                 ar_picked, aw_picked, cand;
     logic [1:0]           bm;
     logic [L2_BANK_W-1:0] b;
-    logic [4:0]           ar_flat;
-    logic [3:0]           aw_flat, b_flat;
-    bm      = 2'd0;
-    b       = '0;
-    cand    = 1'b0;
-    ar_flat = 5'd0;
-    aw_flat = 4'd0;
-    b_flat  = {b_bank_g, b_slot_g};
+    bm   = 2'd0;
+    b    = '0;
+    cand = 1'b0;
 
     // Bypass write B response push (Step 2.4)
     for (int w = 0; w < L2_NW; w++) begin
@@ -482,12 +470,12 @@ module l2_cache
       up_b_tail_s2[w] = up_b_tail_q[w];
       up_b_cnt_s2[w]  = up_b_cnt_s1[w];
     end
-    if (b_hs_g && bk_vqd_q_byp[b_flat]) begin
-      bm = bk_vqd_byp_m[b_flat];
+    if (b_hs_g && bk_dn_b_is_byp[b_bank_g]) begin
+      bm = bk_dn_b_master[b_bank_g];
       if ((bm < 2'(L2_NW)) && (up_b_cnt_s1[bm[0]] < 5'(L2_UP_BQ_N))) begin
         b_push1_v[bm[0]]    = 1'b1;
         b_push1_idx[bm[0]]  = up_b_tail_q[bm[0]];
-        b_push1_ent[bm[0]]  = '{id: bk_vqd_byp_id[b_flat], resp: d_bresp};
+        b_push1_ent[bm[0]]  = '{id: bk_dn_b_up_id[b_bank_g], resp: d_bresp};
         up_b_tail_s2[bm[0]] = up_b_tail_q[bm[0]] + 4'd1;
         up_b_cnt_s2[bm[0]]  = up_b_cnt_s1[bm[0]] + 5'd1;
       end
@@ -500,17 +488,13 @@ module l2_cache
     ar_picked = dn_ar_d.v;
     for (int prio = 0; prio < 3; prio++) begin
       for (int k = 0; k < L2_BANKS; k++) begin
-        b = dn_ar_rr_q + L2_BANK_W'(k);
-        for (int s = 0; s < L2_MSHR_N; s++) begin
-          ar_flat = ({1'b0, b, 2'b0} + {2'b0, b, 1'b0}) + 5'(s);
-          cand = (prio == 0) ? bk_ar_ptw[b][s] :
-                 (prio == 1) ? bk_ar_dem[b][s] : bk_ar_pf[b][s];
-          if (!ar_picked && cand) begin
-            dn_ar_d    = '{v: 1'b1, bank: b, slot: L2_MSHR_W'(s),
-                           addr: bk_ar_addr[ar_flat], len: bk_ar_len[ar_flat], is_bypass: bk_ar_byp[ar_flat]};
-            dn_ar_rr_d = b + L2_BANK_W'(1);
-            ar_picked  = 1'b1;
-          end
+        b    = dn_ar_rr_q + L2_BANK_W'(k);
+        cand = bk_ar_cand_v[b] && (bk_ar_cand_prio[b] == 2'(prio));
+        if (!ar_picked && cand) begin
+          dn_ar_d    = '{v: 1'b1, bank: b, slot: bk_ar_cand_slot[b],
+                         addr: bk_ar_cand_addr[b], len: bk_ar_cand_len[b], is_bypass: bk_ar_cand_byp[b]};
+          dn_ar_rr_d = b + L2_BANK_W'(1);
+          ar_picked  = 1'b1;
         end
       end
     end
@@ -533,51 +517,22 @@ module l2_cache
     aw_picked = dn_wr_d.act;
     for (int k = 0; k < L2_BANKS; k++) begin
       b = dn_aw_rr_q + L2_BANK_W'(k);
-      for (int s = 0; s < L2_VQD_N; s++) begin
-        aw_flat = {b, L2_VQD_W'(s)};
-        if (!aw_picked && bk_aw_cand[b][s]) begin
-          dn_wr_d    = '{act: 1'b1, aw_done: 1'b0, w_done: 1'b0, bank: b, slot: L2_VQD_W'(s),
-                         addr: bk_aw_addr[aw_flat], len: bk_aw_len[aw_flat], beat: 1'b0, is_bypass: bk_aw_byp[aw_flat]};
-          dn_aw_rr_d = b + L2_BANK_W'(1);
-          aw_picked  = 1'b1;
-        end
+      if (!aw_picked && bk_aw_cand_v[b]) begin
+        dn_wr_d    = '{act: 1'b1, aw_done: 1'b0, w_done: 1'b0, bank: b, slot: bk_aw_cand_slot[b],
+                       addr: bk_aw_cand_addr[b], len: bk_aw_cand_len[b], beat: 1'b0, is_bypass: bk_aw_cand_byp[b]};
+        dn_aw_rr_d = b + L2_BANK_W'(1);
+        aw_picked  = 1'b1;
       end
     end
   end
 
   // =========================================================================
-  // 4 Independent 256 KiB TRUE 6T 1RW Banks
+  // 4 Independent Homogeneous 256 KiB TRUE 6T 1RW Banks (Step-and-Repeat)
   // =========================================================================
   for (genvar b = 0; b < L2_BANKS; b++) begin : g_bank
-    logic [31:0]  b_ar_addr      [L2_MSHR_N];
-    logic         b_ar_len       [L2_MSHR_N];
-    logic         b_ar_byp       [L2_MSHR_N];
-    logic [31:0]  b_aw_addr      [L2_VQD_N];
-    logic         b_aw_len       [L2_VQD_N];
-    logic         b_aw_byp       [L2_VQD_N];
-    logic         b_vqd_q_byp    [L2_VQD_N];
-    logic [1:0]   b_vqd_byp_m    [L2_VQD_N];
-    logic [3:0]   b_vqd_byp_id   [L2_VQD_N];
-    logic [511:0] b_vqd_wdata    [L2_VQD_N];
-    logic [63:0]  b_vqd_strb     [L2_VQD_N];
     l2_wr_req_t   b_wr_push_req  [L2_NW];
     l2_rd_req_t   b_rd_push_req  [L2_NR];
 
-    for (genvar s = 0; s < L2_MSHR_N; s++) begin : g_mshr_flat
-      assign bk_ar_addr[b * L2_MSHR_N + s] = b_ar_addr[s];
-      assign bk_ar_len[b * L2_MSHR_N + s]  = b_ar_len[s];
-      assign bk_ar_byp[b * L2_MSHR_N + s]  = b_ar_byp[s];
-    end
-    for (genvar s = 0; s < L2_VQD_N; s++) begin : g_vqd_flat
-      assign bk_aw_addr[b * L2_VQD_N + s]    = b_aw_addr[s];
-      assign bk_aw_len[b * L2_VQD_N + s]     = b_aw_len[s];
-      assign bk_aw_byp[b * L2_VQD_N + s]     = b_aw_byp[s];
-      assign bk_vqd_q_byp[b * L2_VQD_N + s]  = b_vqd_q_byp[s];
-      assign bk_vqd_byp_m[b * L2_VQD_N + s]  = b_vqd_byp_m[s];
-      assign bk_vqd_byp_id[b * L2_VQD_N + s] = b_vqd_byp_id[s];
-      assign bk_vqd_wdata[b * L2_VQD_N + s]  = b_vqd_wdata[s];
-      assign bk_vqd_strb[b * L2_VQD_N + s]   = b_vqd_strb[s];
-    end
     for (genvar w = 0; w < L2_NW; w++) begin : g_wr_flat
       assign b_wr_push_req[w] = bk_wr_push_req[b * L2_NW + w];
     end
@@ -585,10 +540,11 @@ module l2_cache
       assign b_rd_push_req[k] = bk_rd_push_req[b * L2_NR + k];
     end
 
-    l2_bank #(.BANK_ID(L2_BANK_W'(b))) u_bank (
+    l2_bank u_bank (
       .clk               (clk),
       .rst_n             (rst_n),
       .rst_sw_addr       (rst_sw_addr),
+      .bank_id_i         (L2_BANK_W'(b)),
       .egress_pop        (bk_egress_pop[b]),
       .rout_valid        (bk_rout_v[b]),
       .rout_head         (bk_rout_head[b]),
@@ -601,23 +557,25 @@ module l2_cache
       .dn_r_data         (d_rdata),
       .dn_w_last_hs      (w_last_hs_g && (dn_wr_q.bank == L2_BANK_W'(b))),
       .dn_w_slot         (dn_wr_q.slot),
+      .dn_w_beat         (dn_wr_q.beat && !(dn_wr_q.is_bypass && !dn_wr_q.len)),
       .dn_b_hs           (b_hs_g && (b_bank_g == L2_BANK_W'(b))),
       .dn_b_slot         (b_slot_g),
-      .mshr_ar_cand_ptw  (bk_ar_ptw[b]),
-      .mshr_ar_cand_dem  (bk_ar_dem[b]),
-      .mshr_ar_cand_pf   (bk_ar_pf[b]),
-      .mshr_ar_addr      (b_ar_addr),
-      .mshr_ar_len       (b_ar_len),
-      .mshr_ar_byp       (b_ar_byp),
-      .vqd_aw_cand       (bk_aw_cand[b]),
-      .vqd_aw_addr       (b_aw_addr),
-      .vqd_aw_len        (b_aw_len),
-      .vqd_aw_byp        (b_aw_byp),
-      .vqd_q_byp         (b_vqd_q_byp),
-      .vqd_byp_master    (b_vqd_byp_m),
-      .vqd_byp_id        (b_vqd_byp_id),
-      .vqd_wdata_q       (b_vqd_wdata),
-      .vqd_strb_q        (b_vqd_strb),
+      .ar_cand_v         (bk_ar_cand_v[b]),
+      .ar_cand_prio      (bk_ar_cand_prio[b]),
+      .ar_cand_slot      (bk_ar_cand_slot[b]),
+      .ar_cand_addr      (bk_ar_cand_addr[b]),
+      .ar_cand_len       (bk_ar_cand_len[b]),
+      .ar_cand_byp       (bk_ar_cand_byp[b]),
+      .aw_cand_v         (bk_aw_cand_v[b]),
+      .aw_cand_slot      (bk_aw_cand_slot[b]),
+      .aw_cand_addr      (bk_aw_cand_addr[b]),
+      .aw_cand_len       (bk_aw_cand_len[b]),
+      .aw_cand_byp       (bk_aw_cand_byp[b]),
+      .dn_b_is_byp       (bk_dn_b_is_byp[b]),
+      .dn_b_master       (bk_dn_b_master[b]),
+      .dn_b_up_id        (bk_dn_b_up_id[b]),
+      .dn_w_data         (bk_dn_w_data[b]),
+      .dn_w_strb         (bk_dn_w_strb[b]),
       .pf_s3_trig_v      (bk_pf_s3_trig_v[b]),
       .pf_s3_trig_pf     (bk_pf_s3_trig_pf[b]),
       .pf_s3_trig_bop_pf (bk_pf_s3_trig_bop[b]),
