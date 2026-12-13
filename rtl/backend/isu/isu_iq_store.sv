@@ -36,8 +36,9 @@ module isu_iq_store
 ) (
   input  logic                     clk,
   input  logic                     rst_n,
-  // enqueue: slot_onehot[w] is the slot written by lane w (zero when lane w is idle)
-  input  logic [SIZE-1:0]          enq_slot [DW],
+  // enqueue: enq_free_slot[w] is the w-th lowest free slot (registered state only); enq_valid is left-aligned prefix
+  input  logic [DW-1:0]            enq_valid,
+  input  logic [SIZE-1:0]          enq_free_slot [DW],
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: per-IQ disabled payload fields and unused domain/cancel inputs
   input  isu_uop_t                 enq_uop  [DW],
   input  logic [DW-1:0]            enq_wait1,
@@ -57,7 +58,10 @@ module isu_iq_store
   input  logic [LSU_LDU_COUNT-1:0] enq_spec3_t2 [DW],
   input  logic [PRF_NUM-1:0]       woken_slow_int,
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
-  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_wb_valid,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l1_int_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l1_fp_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_int_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_fp_v,
   input  logic [1:0]               wb_slow_valid,
   input  logic [INT_W-1:0]         wb_slow_preg [2],
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_wake_valid,
@@ -149,7 +153,7 @@ module isu_iq_store
   end
 
   for (genvar i = 0; i < SIZE; i++) begin : g_slot
-    logic [DW-1:0]     hit;              // enqueue lane that writes this slot
+    logic [DW-1:0]     free_hit;         // registered one-hot-0 free rank (independent of late enq_valid)
     logic              write;
     logic [CORE_W-1:0] new_core;
     logic              valid_q, valid_d;
@@ -161,10 +165,10 @@ module isu_iq_store
     logic              old_killed;
 
     for (genvar w = 0; w < DW; w++) begin : g_hit
-      assign hit[w] = enq_slot[w][i];
+      assign free_hit[w] = enq_free_slot[w][i];
     end
-    assign write = |hit;
-    ttg_onehot_mux #(.N(DW), .W(CORE_W)) u_new_core (.sel(hit), .data(enq_core), .out(new_core));
+    assign write = |(free_hit & enq_valid);
+    ttg_onehot_mux #(.N(DW), .W(CORE_W)) u_new_core (.sel(free_hit), .data(enq_core), .out(new_core));
 
     // ---- Per-IQ optional payload fields (compiled out when unused by this IQ) ----
     logic [PRF_IDX_WIDTH-1:0]    f_dest_preg, f_src2_preg, f_src3_preg;
@@ -187,7 +191,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].dest_preg, enq_uop[w].dest_en};
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -204,7 +208,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src2_preg, enq_uop[w].src2_en};
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -221,7 +225,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src3_preg, enq_uop[w].src3_en};
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -238,7 +242,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].ftq_idx, enq_uop[w].ftq_offset};
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -255,7 +259,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].stq_idx, enq_uop[w].stq_flag};
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -271,7 +275,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].ldq_idx;
       end
-      ttg_onehot_mux #(.N(DW), .W(LDQ_IDX_WIDTH)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(LDQ_IDX_WIDTH)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -286,7 +290,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].csr_idx;
       end
-      ttg_onehot_mux #(.N(DW), .W(CSR_IDX_WIDTH)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(CSR_IDX_WIDTH)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -304,7 +308,7 @@ module isu_iq_store
       end
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= 1'b0;
-        else if (write) field_q <= |(hit & e);
+        else if (write) field_q <= |(free_hit & e);
       end
       assign f_is_atomic = field_q;
     end else begin : g_no_atom_f
@@ -316,7 +320,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].func7;
       end
-      ttg_onehot_mux #(.N(DW), .W(7)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(7)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -331,7 +335,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].src1_is_pc, enq_uop[w].src2_is_imm, enq_uop[w].is_word};
       end
-      ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -346,7 +350,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = {enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp};
       end
-      ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -362,7 +366,7 @@ module isu_iq_store
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].imm[IW-1:0];
       end
-      ttg_onehot_mux #(.N(DW), .W(IW)) u_m (.sel(hit), .data(e), .out(sel));
+      ttg_onehot_mux #(.N(DW), .W(IW)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
@@ -427,19 +431,35 @@ module isu_iq_store
     assign cn_port_mask = cancel_valid[LSU_LDU_COUNT-1:0];
     assign spec_t1_w    = spec1_t1_q | spec2_t1_q | spec3_t1_q;
 
+    // Shared per-slot direct LSU L1/L2 tag comparators (used for both wait*_d wakeup and spec/wb_l2 tracking)
+    logic [LSU_LDU_COUNT-1:0] l1_eq1, l2_eq1;
+    /* verilator lint_off UNUSEDSIGNAL */ // waiver: src2/src3 comparators unused when HAS_SRC2/HAS_SRC3 == 0
+    logic [LSU_LDU_COUNT-1:0] l1_eq2, l2_eq2, l1_eq3, l2_eq3;
+    /* verilator lint_on UNUSEDSIGNAL */
+    for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_lsu_eq
+      assign l1_eq1[k] = (uop.src1_preg == lsu_l1_wake_preg[k]);
+      assign l2_eq1[k] = (uop.src1_preg == lsu_l2_wake_preg[k]);
+      assign l1_eq2[k] = HAS_SRC2 && (uop.src2_preg == lsu_l1_wake_preg[k]);
+      assign l2_eq2[k] = HAS_SRC2 && (uop.src2_preg == lsu_l2_wake_preg[k]);
+      assign l1_eq3[k] = HAS_SRC3 && (uop.src3_preg == lsu_l1_wake_preg[k]);
+      assign l2_eq3[k] = HAS_SRC3 && (uop.src3_preg == lsu_l2_wake_preg[k]);
+    end
+
     // ---- src1 wait, wake, and EXU bypass mask ----
-    logic s1_cancel, s1_slow, s1_fast, s1_after_slow;
+    logic s1_cancel, s1_slow, s1_lsu_wake, s1_fast, s1_after_slow;
     if (SRC1_DOM == 1) begin : g_s1_fp
       assign s1_cancel    = HAS_CANCEL ? (|(spec1_t2_q & cn_port_mask)) : 1'b0;
       assign s1_fast_cn   = 1'b0;
       assign s1_slow      = lookup_fp_map(woken_slow_fp, uop.src1_preg);
+      assign s1_lsu_wake  = (|(lsu_l1_fp_v & l1_eq1)) || (|(lsu_l2_fp_v & l2_eq1));
       assign s1_fast      = 1'b0;
       assign slot_byp1[i] = '0;
     end else begin : g_s1_int
       logic [ALU_NUM-1:0] s1_fast_match, s1_slow_exu_match, enq_byp1_sel, byp1_q, byp1_d, fast_only_byp1;
       logic [1:0]         enq_mul1_sel, mul_byp1_q, mul_byp1_d;
       logic               s1_fast_cancel;
-      assign s1_slow   = lookup_int_map(woken_slow_int, uop.src1_preg);
+      assign s1_slow     = lookup_int_map(woken_slow_int, uop.src1_preg);
+      assign s1_lsu_wake = (|(lsu_l1_int_v & l1_eq1)) || (|(lsu_l2_int_v & l2_eq1));
       always_comb begin
         s1_slow_exu_match = '0;
         for (int k = 0; k < ALU_NUM; k++)
@@ -448,8 +468,8 @@ module isu_iq_store
           s1_slow_exu_match[k] = slow_exu_valid[k] && (slow_exu_preg[k] == uop.src1_preg[INT_W-1:0]);
       end
       assign s1_fast = |s1_fast_match;
-      ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb1 (.sel(hit), .data(enq_byp1), .out(enq_byp1_sel));
-      ttg_onehot_mux #(.N(DW), .W(2))       u_em1 (.sel(hit), .data(enq_mul1), .out(enq_mul1_sel));
+      ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb1 (.sel(free_hit), .data(enq_byp1), .out(enq_byp1_sel));
+      ttg_onehot_mux #(.N(DW), .W(2))       u_em1 (.sel(free_hit), .data(enq_mul1), .out(enq_mul1_sel));
       assign byp1_d = write ? enq_byp1_sel
                             : ((wait1_c && uop.src1_en && (uop.src1_preg != '0))
                                ? (s1_slow_exu_match | s1_fast_match) : '0);
@@ -473,25 +493,28 @@ module isu_iq_store
     end
     assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
     assign s1_after_slow = wait1_c & ~s1_slow;
-    assign wait1_d       = write ? |(hit & enq_wait1) : (s1_after_slow & ~s1_fast);
+    assign wait1_d       = write ? |(free_hit & enq_wait1) : (s1_after_slow & ~s1_lsu_wake & ~s1_fast);
 
     // ---- src2 wait, wake, and EXU bypass mask (compiled out for IQ_MEM) ----
     if (HAS_SRC2) begin : g_s2
       logic wait2_q, wait2_d;
-      logic s2_cancel, s2_slow, s2_fast, s2_after_slow;
+      logic s2_cancel, s2_slow, s2_lsu_wake, s2_fast, s2_after_slow;
       if (SRC2_DOM == 1) begin : g_s2_fp
         assign s2_cancel    = HAS_CANCEL ? (|(spec2_t2_q & cn_port_mask)) : 1'b0;
         assign s2_fast_cn   = 1'b0;
         assign s2_slow      = lookup_fp_map(woken_slow_fp, uop.src2_preg);
+        assign s2_lsu_wake  = (|(lsu_l1_fp_v & l1_eq2)) || (|(lsu_l2_fp_v & l2_eq2));
         assign s2_fast      = 1'b0;
         assign slot_byp2[i] = '0;
       end else if (SRC2_DOM == 2) begin : g_s2_both
         logic s2_is_int, s2_fast_cancel;
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
         logic [1:0]         enq_mul2_sel, mul_byp2_q, mul_byp2_d;
-        assign s2_is_int = uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM);
-        assign s2_slow   = s2_is_int ? lookup_int_map(woken_slow_int, uop.src2_preg)
-                                     : lookup_fp_map(woken_slow_fp, uop.src2_preg);
+        assign s2_is_int   = uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM);
+        assign s2_slow     = s2_is_int ? lookup_int_map(woken_slow_int, uop.src2_preg)
+                                       : lookup_fp_map(woken_slow_fp, uop.src2_preg);
+        assign s2_lsu_wake = s2_is_int ? ((|(lsu_l1_int_v & l1_eq2)) || (|(lsu_l2_int_v & l2_eq2)))
+                                       : ((|(lsu_l1_fp_v  & l1_eq2)) || (|(lsu_l2_fp_v  & l2_eq2)));
         always_comb begin
           s2_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
@@ -500,8 +523,8 @@ module isu_iq_store
             s2_slow_exu_match[k] = s2_is_int && slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
         end
         assign s2_fast = |s2_fast_match;
-        ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb2 (.sel(hit), .data(enq_byp2), .out(enq_byp2_sel));
-        ttg_onehot_mux #(.N(DW), .W(2))       u_em2 (.sel(hit), .data(enq_mul2), .out(enq_mul2_sel));
+        ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb2 (.sel(free_hit), .data(enq_byp2), .out(enq_byp2_sel));
+        ttg_onehot_mux #(.N(DW), .W(2))       u_em2 (.sel(free_hit), .data(enq_mul2), .out(enq_mul2_sel));
         assign byp2_d = write ? enq_byp2_sel
                               : ((wait2_c && uop.src2_en && (uop.src2_preg != '0))
                                  ? (s2_slow_exu_match | s2_fast_match) : '0);
@@ -526,7 +549,8 @@ module isu_iq_store
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
         logic [1:0]         enq_mul2_sel, mul_byp2_q, mul_byp2_d;
         logic               s2_fast_cancel;
-        assign s2_slow   = lookup_int_map(woken_slow_int, uop.src2_preg);
+        assign s2_slow     = lookup_int_map(woken_slow_int, uop.src2_preg);
+        assign s2_lsu_wake = (|(lsu_l1_int_v & l1_eq2)) || (|(lsu_l2_int_v & l2_eq2));
         always_comb begin
           s2_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
@@ -535,8 +559,8 @@ module isu_iq_store
             s2_slow_exu_match[k] = slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
         end
         assign s2_fast = |s2_fast_match;
-        ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb2 (.sel(hit), .data(enq_byp2), .out(enq_byp2_sel));
-        ttg_onehot_mux #(.N(DW), .W(2))       u_em2 (.sel(hit), .data(enq_mul2), .out(enq_mul2_sel));
+        ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb2 (.sel(free_hit), .data(enq_byp2), .out(enq_byp2_sel));
+        ttg_onehot_mux #(.N(DW), .W(2))       u_em2 (.sel(free_hit), .data(enq_mul2), .out(enq_mul2_sel));
         assign byp2_d = write ? enq_byp2_sel
                               : ((wait2_c && uop.src2_en && (uop.src2_preg != '0))
                                  ? (s2_slow_exu_match | s2_fast_match) : '0);
@@ -562,7 +586,7 @@ module isu_iq_store
       assign s2_cn         = s2_cancel;
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
       assign s2_after_slow = wait2_c & ~s2_slow;
-      assign wait2_d       = write ? |(hit & enq_wait2) : (s2_after_slow & ~s2_fast);
+      assign wait2_d       = write ? |(free_hit & enq_wait2) : (s2_after_slow & ~s2_lsu_wake & ~s2_fast);
       always_ff @(posedge clk) begin
         if (!rst_n) wait2_q <= 1'b0;
         else        wait2_q <= wait2_d;
@@ -593,13 +617,14 @@ module isu_iq_store
     // ---- src3 wait & wake (FP queue only, FP domain only, no fast wake-up) ----
     if (HAS_SRC3) begin : g_s3
       logic wait3_q, wait3_d;
-      logic s3_cancel, s3_slow;
-      assign s3_cancel = HAS_CANCEL ? (|(spec3_t2_q & cn_port_mask)) : 1'b0;
-      assign s3_slow   = lookup_fp_map(woken_slow_fp, uop.src3_preg);
-      assign wait3_raw = wait3_q;
-      assign s3_cn     = s3_cancel;
-      assign wait3_c   = HAS_CANCEL ? (wait3_q || (uop.src3_en && s3_cancel)) : wait3_q;
-      assign wait3_d   = write ? |(hit & enq_wait3) : (wait3_c & ~s3_slow);
+      logic s3_cancel, s3_slow, s3_lsu_wake;
+      assign s3_cancel   = HAS_CANCEL ? (|(spec3_t2_q & cn_port_mask)) : 1'b0;
+      assign s3_slow     = lookup_fp_map(woken_slow_fp, uop.src3_preg);
+      assign s3_lsu_wake = (|(lsu_l1_fp_v & l1_eq3)) || (|(lsu_l2_fp_v & l2_eq3));
+      assign wait3_raw   = wait3_q;
+      assign s3_cn       = s3_cancel;
+      assign wait3_c     = HAS_CANCEL ? (wait3_q || (uop.src3_en && s3_cancel)) : wait3_q;
+      assign wait3_d     = write ? |(free_hit & enq_wait3) : ((wait3_c & ~s3_slow) & ~s3_lsu_wake);
       always_ff @(posedge clk) begin
         if (!rst_n) wait3_q <= 1'b0;
         else        wait3_q <= wait3_d;
@@ -637,11 +662,11 @@ module isu_iq_store
         end
       end
       // Zero-bitmap WB-stage bypass tracking: reuses byp*_q (fast+mul), spec*_t1_q (L1 load), and lsu_l2 comparators
-      assign wbbyp1_d = write ? |(hit & enq_wbbyp1)
+      assign wbbyp1_d = write ? |(free_hit & enq_wbbyp1)
                               : (s1_int_ok && (((|slot_byp1[i]) && !s1_fast_cn) ||
                                                (|spec1_t1_q) || (|wb_l2_1_m) || wb_s1_slow));
       assign wbbyp2_d = HAS_SRC2
-                        ? (write ? |(hit & enq_wbbyp2)
+                        ? (write ? |(free_hit & enq_wbbyp2)
                                  : (s2_int_ok && (((|slot_byp2[i]) && !s2_fast_cn) ||
                                                   (|spec2_t1_q) || (|wb_l2_2_m) || wb_s2_slow)))
                         : 1'b0;
@@ -662,12 +687,12 @@ module isu_iq_store
       assign slot_wbbyp2[i] = 1'b0;
     end
 
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_1 (.sel(hit), .data(enq_spec1_t1), .out(enq_spec1_t1_sel));
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_2 (.sel(hit), .data(enq_spec2_t1), .out(enq_spec2_t1_sel));
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_3 (.sel(hit), .data(enq_spec3_t1), .out(enq_spec3_t1_sel));
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_1 (.sel(hit), .data(enq_spec1_t2), .out(enq_spec1_t2_sel));
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_2 (.sel(hit), .data(enq_spec2_t2), .out(enq_spec2_t2_sel));
-    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_3 (.sel(hit), .data(enq_spec3_t2), .out(enq_spec3_t2_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_1 (.sel(free_hit), .data(enq_spec1_t1), .out(enq_spec1_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_2 (.sel(free_hit), .data(enq_spec2_t1), .out(enq_spec2_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et1_3 (.sel(free_hit), .data(enq_spec3_t1), .out(enq_spec3_t1_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_1 (.sel(free_hit), .data(enq_spec1_t2), .out(enq_spec1_t2_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_2 (.sel(free_hit), .data(enq_spec2_t2), .out(enq_spec2_t2_sel));
+    ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_3 (.sel(free_hit), .data(enq_spec3_t2), .out(enq_spec3_t2_sel));
 
     // RR-stage speculative/RF-park state: registers and cancels only. Kept out of the always_comb below, which also
     // reads issue_clear (this cycle's grant): slot_ready (from rr_active) feeds the select that produces the grant.
@@ -678,10 +703,10 @@ module isu_iq_store
     // Ref: IssueQueue::enqueue / comb_wakeup / commit_issue / flush_br / clear_br / flush_all
     // Evaluate branch kill in parallel with u_alloc / u_new (enq_killed per lane, old_killed from core_q)
     always_comb begin
-      enq_killed_hit = |(hit & enq_killed);
+      enq_killed_hit = |(free_hit & enq_killed);
       old_killed     = flush_br && ttg_rob_younger(core_q.rob_idx, core_q.rob_flag, flush_rob_idx, flush_rob_flag);
       park_rr        = issue_clear[i] && ((|spec_t1_w) || need_rf_park);
-      valid_d        = ((|(hit & ~enq_killed)) ||
+      valid_d        = ((write && !enq_killed_hit) ||
                         (valid_q && !old_killed && !(issue_clear[i] && !((|spec_t1_w) || need_rf_park)) &&
                          !rr_retired)) && !flush_all;
       spec_rr_d      = (flush_all || old_killed || write || rr_active)
@@ -690,19 +715,16 @@ module isu_iq_store
                        ? '0 : ((issue_clear[i] && need_rf_park) ? grant_port_oh : '0);
       for (int k = 0; k < LSU_LDU_COUNT; k++) begin
         logic l2_hit1, l2_hit2;
-        l2_hit1 = uop.src1_en && (uop.src1_preg == lsu_l2_wake_preg[k]);
-        l2_hit2 = HAS_SRC2 && uop.src2_en && (uop.src2_preg == lsu_l2_wake_preg[k]);
-        wake_spec1_m[k] = lsu_l1_wake_valid[k] && wait1_c && uop.src1_en && (uop.src1_preg == lsu_l1_wake_preg[k]);
-        wake_spec2_m[k] = HAS_SRC2 && lsu_l1_wake_valid[k] && wait2_c && uop.src2_en &&
-                          (uop.src2_preg == lsu_l1_wake_preg[k]);
-        wake_spec3_m[k] = HAS_SRC3 && lsu_l1_wake_valid[k] && wait3_c && uop.src3_en &&
-                          (uop.src3_preg == lsu_l1_wake_preg[k]);
+        l2_hit1 = uop.src1_en && l2_eq1[k];
+        l2_hit2 = HAS_SRC2 && uop.src2_en && l2_eq2[k];
+        wake_spec1_m[k] = lsu_l1_wake_valid[k] && wait1_c && uop.src1_en && l1_eq1[k];
+        wake_spec2_m[k] = HAS_SRC2 && lsu_l1_wake_valid[k] && wait2_c && uop.src2_en && l1_eq2[k];
+        wake_spec3_m[k] = HAS_SRC3 && lsu_l1_wake_valid[k] && wait3_c && uop.src3_en && l1_eq3[k];
         wake_l2_1_m[k]  = lsu_l2_wake_valid[k] && wait1_c && l2_hit1;
         wake_l2_2_m[k]  = lsu_l2_wake_valid[k] && wait2_c && l2_hit2;
-        wake_l2_3_m[k]  = HAS_SRC3 && lsu_l2_wake_valid[k] && wait3_c && uop.src3_en &&
-                          (uop.src3_preg == lsu_l2_wake_preg[k]);
-        wb_l2_1_m[k]    = lsu_l2_wb_valid[k] && l2_hit1;
-        wb_l2_2_m[k]    = lsu_l2_wb_valid[k] && l2_hit2;
+        wake_l2_3_m[k]  = HAS_SRC3 && lsu_l2_wake_valid[k] && wait3_c && uop.src3_en && l2_eq3[k];
+        wb_l2_1_m[k]    = lsu_l2_int_v[k] && l2_hit1;
+        wb_l2_2_m[k]    = lsu_l2_int_v[k] && l2_hit2;
       end
       spec1_t1_d = (!valid_d || park_rr) ? '0
                    : (write ? (enq_killed_hit ? '0 : enq_spec1_t1_sel) : wake_spec1_m);

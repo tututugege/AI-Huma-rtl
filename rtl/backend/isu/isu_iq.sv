@@ -16,9 +16,9 @@ module isu_iq
   parameter bit HAS_CANCEL = 1'b0,
   parameter int SRC1_DOM  = 0,      // 0 = INT, 1 = FP
   parameter int SRC2_DOM  = 0,      // 0 = INT, 1 = FP, 2 = BOTH
-  parameter int FP_TAGS   = FPRF_NUM,
-  parameter int INT_W     = $clog2(PRF_NUM),
-  parameter int CANCEL_N  = LSU_LDU_COUNT
+  parameter int FP_TAGS    = FPRF_NUM,
+  parameter int INT_W      = $clog2(PRF_NUM),
+  parameter int CANCEL_N   = LSU_LDU_COUNT
 ) (
   input  logic                     clk,
   input  logic                     rst_n,
@@ -26,8 +26,11 @@ module isu_iq
   input  isu_enq_t                 enq [DW],
   input  logic [PRF_NUM-1:0]       woken_slow_int,
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: unused in IQ_FP (HAS_RF_PARK == 0)
-  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_wb_valid,
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: domain/IQ-specific wake & RF-park inputs unused in some IQ types
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l1_int_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l1_fp_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_int_v,
+  input  logic [LSU_LDU_COUNT-1:0] lsu_l2_fp_v,
   input  logic [1:0]               wb_slow_valid,
   input  logic [INT_W-1:0]         wb_slow_preg    [2],
   input  logic [FAST_UNITS-1:0]    fast_prev_valid,
@@ -90,7 +93,10 @@ module isu_iq
   localparam int UW = $bits(isu_uop_t);
   localparam int CW = $clog2(SIZE + 1);
 
-  logic [SIZE-1:0] slot_valid, slot_rr_ret, slot_surv_br, slot_ready, slot_cn;
+  logic [SIZE-1:0] slot_valid, slot_surv_br, slot_ready, slot_cn;
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: slot_rr_ret used only by `ifndef SYNTHESIS RR-count SVA
+  logic [SIZE-1:0] slot_rr_ret;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [SIZE-1:0] slot_lsubyp1, slot_lsubyp2, slot_wbbyp1, slot_wbbyp2, slot_rf_park;
   isu_uop_t        slot_uop  [SIZE];
   logic [ALU_NUM-1:0] slot_byp1 [SIZE];
@@ -99,7 +105,11 @@ module isu_iq
   logic [SIZE-1:0] sel_onehot [NP];
   logic [NP-1:0]   sel_valid;
   logic [SIZE-1:0] granted_slot;
+  logic [SIZE-1:0] enq_free_slot [DW];
+  logic [DW-1:0]   slot_free_hit [SIZE]; // per-slot one-hot-0 free rank (registered state only)
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: enq_slot validated in u_alloc; IQ uses enq_free_slot + enq_valid
   logic [SIZE-1:0] enq_slot [DW];
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [SIZE-1:0] write_slot;           // slots written by an enqueue this cycle
   isu_uop_t        enq_uop  [DW];
   logic [DW-1:0]   enq_wait1, enq_wait2, enq_wait3;
@@ -146,12 +156,13 @@ module isu_iq
   for (genvar i = 0; i < SIZE; i++) begin : g_cls
     for (genvar c = 0; c < WB_NCLS; c++) begin : g_c
       if (QBLK[c]) begin : g_k
-        logic nxt;
-        always_comb begin
-          nxt = slot_cls[i][c];
-          for (int w = 0; w < DW; w++)
-            if (enq_slot[w][i]) nxt = cls_hit(op_onehot(enq_uop[w].op), enq_uop[w].is_word, enq_uop[w].func7, c);
+        logic [DW-1:0] enq_cls_v;
+        logic          nxt_val, nxt;
+        for (genvar w = 0; w < DW; w++) begin : g_ew
+          assign enq_cls_v[w] = cls_hit(op_onehot(enq_uop[w].op), enq_uop[w].is_word, enq_uop[w].func7, c);
         end
+        assign nxt_val = |(slot_free_hit[i] & enq_cls_v);
+        assign nxt     = write_slot[i] ? nxt_val : slot_cls[i][c];
         logic slot_cls_q;
         always_ff @(posedge clk) slot_cls_q <= nxt;
         assign slot_cls[i][c] = slot_cls_q;
@@ -190,21 +201,21 @@ module isu_iq
       end
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_si
-      logic nxt_fpw;
-      always_comb begin
-        nxt_fpw = slot_fpw[i];
-        for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_fpw = enq_fpw[w];
-      end
+      logic nxt_fpw_v, nxt_fpw;
+      assign nxt_fpw_v = |(slot_free_hit[i] & enq_fpw);
+      assign nxt_fpw   = write_slot[i] ? nxt_fpw_v : slot_fpw[i];
       logic slot_fpw_q;
       always_ff @(posedge clk) slot_fpw_q <= nxt_fpw;
       assign slot_fpw[i] = slot_fpw_q;
       for (genvar c = 0; c < WB_NCLS; c++) begin : g_sc
         if (fp_cls_lat(c) > 0) begin : g_k
-          logic nxt_c;
-          always_comb begin
-            nxt_c = slot_fp_cls[i][c];
-            for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_c = enq_fp_cls[w][c];
+          logic [DW-1:0] enq_fpc_v;
+          logic          nxt_c_v, nxt_c;
+          for (genvar w = 0; w < DW; w++) begin : g_ew
+            assign enq_fpc_v[w] = enq_fp_cls[w][c];
           end
+          assign nxt_c_v = |(slot_free_hit[i] & enq_fpc_v);
+          assign nxt_c   = write_slot[i] ? nxt_c_v : slot_fp_cls[i][c];
           logic slot_fp_cls_q;
           always_ff @(posedge clk) slot_fp_cls_q <= nxt_c;
           assign slot_fp_cls[i][c] = slot_fp_cls_q;
@@ -240,11 +251,9 @@ module isu_iq
                           !(PORT_NO_F2I && enq_uop[w].dest_en && !enq_uop[w].dest_fp);
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_scap
-      logic nxt;
-      always_comb begin
-        nxt = slot_cap_q[i];
-        for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt = enq_cap[w];
-      end
+      logic nxt_v, nxt;
+      assign nxt_v = |(slot_free_hit[i] & enq_cap);
+      assign nxt   = write_slot[i] ? nxt_v : slot_cap_q[i];
       always_ff @(posedge clk) slot_cap_q[i] <= nxt;
     end
     // per class: slots of that class whose completion cycle on the port is taken
@@ -272,11 +281,9 @@ module isu_iq
       assign enq_is_br[w] = |(enq_op_oh[w] & MASK_BR);
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_sbr
-      logic nxt_br;
-      always_comb begin
-        nxt_br = slot_is_br_q[i];
-        for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_br = enq_is_br[w];
-      end
+      logic nxt_br_v, nxt_br;
+      assign nxt_br_v = |(slot_free_hit[i] & enq_is_br);
+      assign nxt_br   = write_slot[i] ? nxt_br_v : slot_is_br_q[i];
       always_ff @(posedge clk) slot_is_br_q[i] <= nxt_br;
     end
     assign slot_is_br = slot_is_br_q;
@@ -311,11 +318,9 @@ module isu_iq
       assign enq_fw_ok[w] = enq_uop[w].dest_en && !del_op;
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_si
-      logic nxt_fw;
-      always_comb begin
-        nxt_fw = slot_fw_ok_q[i];
-        for (int w = 0; w < DW; w++) if (enq_slot[w][i]) nxt_fw = enq_fw_ok[w];
-      end
+      logic nxt_fw_v, nxt_fw;
+      assign nxt_fw_v = |(slot_free_hit[i] & enq_fw_ok);
+      assign nxt_fw   = write_slot[i] ? nxt_fw_v : slot_fw_ok_q[i];
       always_ff @(posedge clk) slot_fw_ok_q[i] <= nxt_fw;
     end
     assign slot_fw_ok = slot_fw_ok_q;
@@ -437,12 +442,25 @@ module isu_iq
   endfunction
 
   for (genvar w = 0; w < DW; w++) begin : g_enq
-    logic e1_woken;
+    logic [LSU_LDU_COUNT-1:0] h1_l1_eq, h2_l1_eq, h3_l1_eq;
+    logic [LSU_LDU_COUNT-1:0] h1_l2_eq, h2_l2_eq, h3_l2_eq;
+    logic e1_woken, e1_lsu_woken, e1_unwoken;
     assign enq_uop[w] = enq[w].uop;
+
+    for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_el_eq
+      assign h1_l1_eq[k] = (enq[w].uop.src1_preg == lsu_l1_wake_preg[k]);
+      assign h2_l1_eq[k] = HAS_SRC2 && (enq[w].uop.src2_preg == lsu_l1_wake_preg[k]);
+      assign h3_l1_eq[k] = HAS_SRC3 && (enq[w].uop.src3_preg == lsu_l1_wake_preg[k]);
+      assign h1_l2_eq[k] = (enq[w].uop.src1_preg == lsu_l2_wake_preg[k]);
+      assign h2_l2_eq[k] = HAS_SRC2 && (enq[w].uop.src2_preg == lsu_l2_wake_preg[k]);
+      assign h3_l2_eq[k] = HAS_SRC3 && (enq[w].uop.src3_preg == lsu_l2_wake_preg[k]);
+    end
+
     if (SRC1_DOM == 1) begin : g_e1_fp
-      assign e1_woken    = enq_fp_slow(enq[w].uop.src1_preg);
-      assign enq_byp1[w] = '0;
-      assign enq_mul1[w] = 2'b00;
+      assign e1_lsu_woken = (|(lsu_l1_fp_v & h1_l1_eq)) || (|(lsu_l2_fp_v & h1_l2_eq));
+      assign e1_woken     = enq_fp_slow(enq[w].uop.src1_preg) || e1_lsu_woken;
+      assign enq_byp1[w]  = '0;
+      assign enq_mul1[w]  = 2'b00;
     end else begin : g_e1_int
       logic [ALU_NUM-1:0] e1_fast_m, e1_slow_m;
       always_comb begin
@@ -452,20 +470,25 @@ module isu_iq
         for (int k = 0; k < 4; k++)
           e1_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src1_preg[INT_W-1:0]);
       end
-      assign e1_woken    = enq_int_slow(enq[w].uop.src1_preg) || (|e1_fast_m);
-      assign enq_byp1[w] = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
-                           ? (e1_slow_m | e1_fast_m) : '0;
-      assign enq_mul1[w] = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
-                           ? {e1_slow_m[2], e1_slow_m[0]} : 2'b00;
+      assign e1_lsu_woken = (|(lsu_l1_int_v & h1_l1_eq)) || (|(lsu_l2_int_v & h1_l2_eq));
+      assign e1_woken     = enq_int_slow(enq[w].uop.src1_preg) || (|e1_fast_m) || e1_lsu_woken;
+      assign enq_byp1[w]  = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
+                            ? (e1_slow_m | e1_fast_m) : '0;
+      assign enq_mul1[w]  = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
+                            ? {e1_slow_m[2], e1_slow_m[0]} : 2'b00;
     end
-    assign enq_wait1[w] = enq[w].uop.src1_en && enq[w].src1_busy && !e1_woken;
+    // Place late-arriving dis2iss src*_busy at the outermost AND so it stays 1 gate from enq_wait*
+    // while sharing enq_wait*'s feasible-path fanout buffer tree into u_store.
+    assign e1_unwoken   = enq[w].uop.src1_en && !e1_woken;
+    assign enq_wait1[w] = e1_unwoken && enq[w].src1_busy;
 
     if (HAS_SRC2) begin : g_e2
-      logic e2_woken;
+      logic e2_woken, e2_lsu_woken, e2_unwoken;
       if (SRC2_DOM == 1) begin : g_e2_fp
-        assign e2_woken    = enq_fp_slow(enq[w].uop.src2_preg);
-        assign enq_byp2[w] = '0;
-        assign enq_mul2[w] = 2'b00;
+        assign e2_lsu_woken = (|(lsu_l1_fp_v & h2_l1_eq)) || (|(lsu_l2_fp_v & h2_l2_eq));
+        assign e2_woken     = enq_fp_slow(enq[w].uop.src2_preg) || e2_lsu_woken;
+        assign enq_byp2[w]  = '0;
+        assign enq_mul2[w]  = 2'b00;
       end else if (SRC2_DOM == 2) begin : g_e2_both
         logic e2_is_int;
         logic [ALU_NUM-1:0] e2_fast_m, e2_slow_m;
@@ -477,12 +500,14 @@ module isu_iq
           for (int k = 0; k < 4; k++)
             e2_slow_m[k] = e2_is_int && slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
         end
-        assign e2_woken    = e2_is_int ? (enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m))
-                                       : enq_fp_slow(enq[w].uop.src2_preg);
-        assign enq_byp2[w] = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                             ? (e2_slow_m | e2_fast_m) : '0;
-        assign enq_mul2[w] = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                             ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
+        assign e2_lsu_woken = e2_is_int ? ((|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq)))
+                                        : ((|(lsu_l1_fp_v  & h2_l1_eq)) || (|(lsu_l2_fp_v  & h2_l2_eq)));
+        assign e2_woken     = (e2_is_int ? (enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m))
+                                         : enq_fp_slow(enq[w].uop.src2_preg)) || e2_lsu_woken;
+        assign enq_byp2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
+                              ? (e2_slow_m | e2_fast_m) : '0;
+        assign enq_mul2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
+                              ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
       end else begin : g_e2_int
         logic [ALU_NUM-1:0] e2_fast_m, e2_slow_m;
         always_comb begin
@@ -492,13 +517,15 @@ module isu_iq
           for (int k = 0; k < 4; k++)
             e2_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
         end
-        assign e2_woken    = enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m);
-        assign enq_byp2[w] = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                             ? (e2_slow_m | e2_fast_m) : '0;
-        assign enq_mul2[w] = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                             ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
+        assign e2_lsu_woken = (|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq));
+        assign e2_woken     = enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m) || e2_lsu_woken;
+        assign enq_byp2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
+                              ? (e2_slow_m | e2_fast_m) : '0;
+        assign enq_mul2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
+                              ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
       end
-      assign enq_wait2[w] = enq[w].uop.src2_en && enq[w].src2_busy && !e2_woken;
+      assign e2_unwoken   = enq[w].uop.src2_en && !e2_woken;
+      assign enq_wait2[w] = e2_unwoken && enq[w].src2_busy;
     end else begin : g_no_e2
       assign enq_wait2[w] = 1'b0;
       assign enq_byp2[w]  = '0;
@@ -506,9 +533,11 @@ module isu_iq
     end
 
     if (HAS_SRC3) begin : g_e3
-      logic e3_woken;
-      assign e3_woken     = enq_fp_slow(enq[w].uop.src3_preg);
-      assign enq_wait3[w] = enq[w].uop.src3_en && enq[w].src3_busy && !e3_woken;
+      logic e3_woken, e3_lsu_woken, e3_unwoken;
+      assign e3_lsu_woken = (|(lsu_l1_fp_v & h3_l1_eq)) || (|(lsu_l2_fp_v & h3_l2_eq));
+      assign e3_woken     = enq_fp_slow(enq[w].uop.src3_preg) || e3_lsu_woken;
+      assign e3_unwoken   = enq[w].uop.src3_en && !e3_woken;
+      assign enq_wait3[w] = e3_unwoken && enq[w].src3_busy;
     end else begin : g_no_e3
       assign enq_wait3[w] = 1'b0;
     end
@@ -522,12 +551,12 @@ module isu_iq
       wb2 = 1'b0;
       for (int k = 0; k < LSU_LDU_COUNT; k++) begin
         logic h1_l1, h2_l1, h3_l1, h1_l2, h2_l2, h3_l2, h1_p1, h2_p1, h3_p1;
-        h1_l1 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l1_wake_preg[k]);
-        h2_l1 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l1_wake_preg[k]);
-        h3_l1 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l1_wake_preg[k]);
-        h1_l2 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l2_wake_preg[k]);
-        h2_l2 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l2_wake_preg[k]);
-        h3_l2 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l2_wake_preg[k]);
+        h1_l1 = enq[w].uop.src1_en && h1_l1_eq[k];
+        h2_l1 = HAS_SRC2 && enq[w].uop.src2_en && h2_l1_eq[k];
+        h3_l1 = HAS_SRC3 && enq[w].uop.src3_en && h3_l1_eq[k];
+        h1_l2 = enq[w].uop.src1_en && h1_l2_eq[k];
+        h2_l2 = HAS_SRC2 && enq[w].uop.src2_en && h2_l2_eq[k];
+        h3_l2 = HAS_SRC3 && enq[w].uop.src3_en && h3_l2_eq[k];
         h1_p1 = enq[w].uop.src1_en && (enq[w].uop.src1_preg == lsu_l1_prev_preg[k]);
         h2_p1 = HAS_SRC2 && enq[w].uop.src2_en && (enq[w].uop.src2_preg == lsu_l1_prev_preg[k]);
         h3_p1 = HAS_SRC3 && enq[w].uop.src3_en && (enq[w].uop.src3_preg == lsu_l1_prev_preg[k]);
@@ -537,8 +566,8 @@ module isu_iq
         enq_spec1_t2[w][k] = (lsu_l2_wake_valid[k] && h1_l2) || (lsu_l1_prev_valid[k] && h1_p1);
         enq_spec2_t2[w][k] = (lsu_l2_wake_valid[k] && h2_l2) || (lsu_l1_prev_valid[k] && h2_p1);
         enq_spec3_t2[w][k] = (lsu_l2_wake_valid[k] && h3_l2) || (lsu_l1_prev_valid[k] && h3_p1);
-        wb1 = wb1 || (lsu_l1_prev_valid[k] && h1_p1) || (lsu_l2_wb_valid[k] && h1_l2);
-        wb2 = wb2 || (lsu_l1_prev_valid[k] && h2_p1) || (lsu_l2_wb_valid[k] && h2_l2);
+        wb1 = wb1 || (lsu_l1_prev_valid[k] && h1_p1) || (lsu_l2_int_v[k] && h1_l2);
+        wb2 = wb2 || (lsu_l1_prev_valid[k] && h2_p1) || (lsu_l2_int_v[k] && h2_l2);
       end
       for (int k = 0; k < FAST_UNITS; k++) begin
         wb1 = wb1 || (fast_prev_valid[k] && (enq[w].uop.src1_preg[INT_W-1:0] == fast_prev_preg[k]));
@@ -557,16 +586,19 @@ module isu_iq
     end
   end
 
-  // a slot freed by an issue this cycle can be reused by an enqueue in the same cycle
-  isu_alloc_chain #(.NREQ(DW), .NSLOT(SIZE)) u_alloc (
+  // Dispatch delivers left-aligned contiguous enq_valid (req[r] |-> req[r-1]): precompute free_onehot from registered
+  // ~slot_valid so write-data muxes pre-select before enq_valid arrives.
+  isu_alloc_chain #(.NREQ(DW), .NSLOT(SIZE), .CONTIGUOUS_REQ(1'b1)) u_alloc (
     .clk(clk), .req(enq_valid),
-    // the allocation starts from the registered valid bits: it does not wait for this cycle's issue
     .free(~slot_valid),
+    .free_onehot(enq_free_slot),
     .slot_onehot(enq_slot));
 
-  always_comb begin
-    write_slot = '0;
-    for (int w = 0; w < DW; w++) write_slot = write_slot | enq_slot[w];
+  for (genvar i = 0; i < SIZE; i++) begin : g_sfh
+    for (genvar w = 0; w < DW; w++) begin : g_w
+      assign slot_free_hit[i][w] = enq_free_slot[w][i];
+    end
+    assign write_slot[i] = |(slot_free_hit[i] & enq_valid);
   end
 
   // Per-IQ payload pruning parameters
@@ -595,13 +627,16 @@ module isu_iq
     .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N)
   ) u_store (
     .clk(clk), .rst_n(rst_n),
-    .enq_slot(enq_slot), .enq_uop(enq_uop), .enq_wait1(enq_wait1), .enq_wait2(enq_wait2), .enq_wait3(enq_wait3),
+    .enq_valid(enq_valid), .enq_free_slot(enq_free_slot), .enq_uop(enq_uop),
+    .enq_wait1(enq_wait1), .enq_wait2(enq_wait2), .enq_wait3(enq_wait3),
     .enq_wbbyp1(enq_wbbyp1), .enq_wbbyp2(enq_wbbyp2),
     .enq_byp1(enq_byp1), .enq_byp2(enq_byp2), .enq_mul1(enq_mul1), .enq_mul2(enq_mul2),
     .enq_spec1_t1(enq_spec1_t1), .enq_spec2_t1(enq_spec2_t1), .enq_spec3_t1(enq_spec3_t1),
     .enq_spec1_t2(enq_spec1_t2), .enq_spec2_t2(enq_spec2_t2), .enq_spec3_t2(enq_spec3_t2),
     .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
-    .lsu_l2_wb_valid(lsu_l2_wb_valid), .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),
+    .lsu_l1_int_v(lsu_l1_int_v), .lsu_l1_fp_v(lsu_l1_fp_v),
+    .lsu_l2_int_v(lsu_l2_int_v), .lsu_l2_fp_v(lsu_l2_fp_v),
+    .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),
     .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
     .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
     .slow_exu_valid(slow_exu_valid), .slow_exu_preg(slow_exu_preg),
@@ -620,37 +655,61 @@ module isu_iq
     .slot_wbbyp1(slot_wbbyp1), .slot_wbbyp2(slot_wbbyp2), .slot_rf_park(slot_rf_park),
     .slot_spec_t1(slot_spec_t1));
 
-  // ---- registered occupancy & capped ready_num (1-cycle grant_free_q & 1-cycle flush_br_q popcount) ----
+  // ---- registered occupancy & capped ready_num (1-cycle grant_free_q, NP-bit RR-park count, 1-cycle flush_br_q) ----
+  localparam bit HAS_RF_PARK_Q = (QID != IQ_FP);
   localparam int DW_CW = $clog2(DW + 1);
   localparam int NP_CW = $clog2(NP + 1);
-  logic [DW_CW-1:0]       enq_cnt;
-  logic [NP-1:0]          grant_free, grant_free_q;
-  logic [NP_CW-1:0]       grant_free_cnt_q;
-  logic                   flush_br_q;
-  logic [CW-1:0]          rr_ret_cnt, used_br, used_norm, used_d, used_q;
-  logic [CW-1:0]          free_norm, free_br, free_next;
-  logic [READY_NUM_W-1:0] ready_num_d, ready_num_q;
-  logic                   unused_surv_br;
+  logic [DW_CW-1:0]         enq_cnt;
+  logic [NP-1:0]            grant_free, grant_free_d, grant_free_q;
+  logic [NP-1:0]            rr_park_rf_d, rr_park_rf_q, rr_park_ret;
+  logic [LSU_LDU_COUNT-1:0] rr_park_spec_d [NP];
+  logic [LSU_LDU_COUNT-1:0] rr_park_spec_q [NP];
+  logic [NP_CW-1:0]         grant_free_cnt_q, rr_ret_cnt_np;
+  logic                     flush_br_d, flush_br_q;
+  logic [CW-1:0]            used_base, used_br, used_norm, used_d, used_q;
+  logic [CW-1:0]            free_base, free_norm, free_br, free_next;
+  logic [READY_NUM_W-1:0]   ready_num_d, ready_num_q;
+  logic                     unused_surv_br;
   assign unused_surv_br = ^slot_surv_br;
 
   always_comb begin
-    for (int p = 0; p < NP; p++) grant_free[p] = grant_valid[p] && !(|grant_spec_mask[p]) && !grant_rf_park[p];
+    for (int p = 0; p < NP; p++) begin
+      logic act, cn;
+      grant_free[p]     = grant_valid[p] && !(|grant_spec_mask[p]) && !grant_rf_park[p];
+      grant_free_d[p]   = (flush_all || flush_br) ? 1'b0 : grant_free[p];
+      rr_park_spec_d[p] = (flush_all || flush_br || !grant_valid[p]) ? '0 : grant_spec_mask[p];
+      rr_park_rf_d[p]   = (flush_all || flush_br || !HAS_RF_PARK_Q || !grant_valid[p]) ? 1'b0 : grant_rf_park[p];
+      act               = (|rr_park_spec_q[p]) || (HAS_RF_PARK_Q && rr_park_rf_q[p]);
+      cn                = (|(rr_park_spec_q[p] & cancel_valid[LSU_LDU_COUNT-1:0])) ||
+                          (HAS_RF_PARK_Q && rr_park_rf_q[p] && rf_cn_mask[p]);
+      rr_park_ret[p]    = act && !cn;
+    end
+    flush_br_d = flush_all ? 1'b0 : flush_br;
   end
   always_ff @(posedge clk) begin
-    if (!rst_n || flush_all || flush_br) grant_free_q <= '0;
-    else                                 grant_free_q <= grant_free;
-    if (!rst_n || flush_all)             flush_br_q   <= 1'b0;
-    else                                 flush_br_q   <= flush_br;
+    if (!rst_n) begin
+      grant_free_q <= '0;
+      rr_park_rf_q <= '0;
+      flush_br_q   <= 1'b0;
+      for (int p = 0; p < NP; p++) rr_park_spec_q[p] <= '0;
+    end else begin
+      grant_free_q <= grant_free_d;
+      rr_park_rf_q <= rr_park_rf_d;
+      flush_br_q   <= flush_br_d;
+      for (int p = 0; p < NP; p++) rr_park_spec_q[p] <= rr_park_spec_d[p];
+    end
   end
   ttg_popcount #(.N(DW),   .CW(DW_CW)) u_enq_cnt   (.bits(enq_valid),    .count(enq_cnt));
   ttg_popcount #(.N(NP),   .CW(NP_CW)) u_gfree_cnt (.bits(grant_free_q), .count(grant_free_cnt_q));
-  ttg_popcount #(.N(SIZE), .CW(CW))    u_rr_cnt    (.bits(slot_rr_ret),  .count(rr_ret_cnt));
+  ttg_popcount #(.N(NP),   .CW(NP_CW)) u_rr_cnt    (.bits(rr_park_ret),  .count(rr_ret_cnt_np));
   // Count registered slot_valid on the cycle after flush_br (cuts slot_surv_br -> 64b popcount -> ready_num_q)
   ttg_popcount #(.N(SIZE), .CW(CW))    u_br_cnt    (.bits(slot_valid),   .count(used_br));
   always_comb begin
-    used_norm   = used_q + CW'(enq_cnt) - rr_ret_cnt - CW'(grant_free_cnt_q);
+    used_base   = used_q - CW'(grant_free_cnt_q);
+    used_norm   = used_base + CW'(enq_cnt) - CW'(rr_ret_cnt_np);
     used_d      = flush_all ? '0 : (flush_br_q ? used_br : used_norm);
-    free_norm   = CW'(SIZE) - used_norm;
+    free_base   = CW'(SIZE) - used_q + CW'(grant_free_cnt_q);
+    free_norm   = free_base + CW'(rr_ret_cnt_np) - CW'(enq_cnt);
     free_br     = CW'(SIZE) - used_br;
     free_next   = flush_all ? CW'(SIZE) : (flush_br ? '0 : (flush_br_q ? free_br : free_norm));
     ready_num_d = (free_next > CW'(DW)) ? READY_NUM_W'(DW) : READY_NUM_W'(free_next);
@@ -667,12 +726,18 @@ module isu_iq
   assign ready_num = ready_num_q;
 
 `ifndef SYNTHESIS
-  logic [CW-1:0] used_chk;
-  ttg_popcount #(.N(SIZE), .CW(CW)) u_chk (.bits(slot_valid), .count(used_chk));
+  logic [CW-1:0] used_chk, rr_ret_chk;
+  ttg_popcount #(.N(SIZE), .CW(CW)) u_chk    (.bits(slot_valid),  .count(used_chk));
+  ttg_popcount #(.N(SIZE), .CW(CW)) u_rr_chk (.bits(slot_rr_ret), .count(rr_ret_chk));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    CW'(rr_ret_cnt_np) == rr_ret_chk);
   assert property (@(posedge clk) disable iff (!rst_n)
     flush_br_q || (used_q == (used_chk + CW'(grant_free_cnt_q))));
   assert property (@(posedge clk) disable iff (!rst_n)
     flush_br_q |-> (enq_valid == '0 && slot_rr_ret == '0 && grant_free_q == '0));
+  for (genvar r = 1; r < DW; r++) begin : g_enq_pfx_chk
+    assert property (@(posedge clk) disable iff (!rst_n) enq_valid[r] |-> enq_valid[r - 1]);
+  end
 `endif
 
 endmodule
