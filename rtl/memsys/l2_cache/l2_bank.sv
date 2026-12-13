@@ -12,17 +12,16 @@
 module l2_bank
   import l2_pkg::*;
   import ttg_sram_pkg::SRAM_SWEEP_AW;
-#(
-  parameter logic [L2_BANK_W-1:0] BANK_ID = '0
-) (
+(
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  logic [L2_BANK_W-1:0]     bank_id_i,
   // Egress pop (Step 1: bank r_out_q front -> up_r_q)
   input  logic                 egress_pop,
   output logic                 rout_valid,
   output l2_rout_t             rout_head,
-  // Downstream DDR/L3 handshake events (Step 2) & registered active AR
+  // Downstream DDR/L3 handshake events (Step 2) & registered active AR / W / B
   input  logic                 dn_ar_hs,
   input  logic [L2_MSHR_W-1:0] dn_ar_hs_slot,
   input  logic                 dn_ar_cur_v,
@@ -32,24 +31,26 @@ module l2_bank
   input  logic [255:0]         dn_r_data,
   input  logic                 dn_w_last_hs,
   input  logic [L2_VQD_W-1:0]  dn_w_slot,
+  input  logic                 dn_w_beat,
   input  logic                 dn_b_hs,
   input  logic [L2_VQD_W-1:0]  dn_b_slot,
-  // MSHR / VQD views for downstream AR/AW arbitration (registered *_q state)
-  output logic [L2_MSHR_N-1:0] mshr_ar_cand_ptw,
-  output logic [L2_MSHR_N-1:0] mshr_ar_cand_dem,
-  output logic [L2_MSHR_N-1:0] mshr_ar_cand_pf,
-  output logic [31:0]          mshr_ar_addr  [L2_MSHR_N],
-  output logic                 mshr_ar_len   [L2_MSHR_N],
-  output logic                 mshr_ar_byp   [L2_MSHR_N],
-  output logic [L2_VQD_N-1:0]  vqd_aw_cand,
-  output logic [31:0]          vqd_aw_addr   [L2_VQD_N],
-  output logic                 vqd_aw_len    [L2_VQD_N],
-  output logic                 vqd_aw_byp    [L2_VQD_N],
-  output logic                 vqd_q_byp     [L2_VQD_N],
-  output logic [1:0]           vqd_byp_master[L2_VQD_N],
-  output logic [3:0]           vqd_byp_id    [L2_VQD_N],
-  output logic [511:0]         vqd_wdata_q   [L2_VQD_N],
-  output logic [63:0]          vqd_strb_q    [L2_VQD_N],
+  // Pre-selected downstream AR / AW candidates & active W / B views (registered *_q state)
+  output logic                 ar_cand_v,
+  output logic [1:0]           ar_cand_prio,
+  output logic [L2_MSHR_W-1:0] ar_cand_slot,
+  output logic [31:0]          ar_cand_addr,
+  output logic                 ar_cand_len,
+  output logic                 ar_cand_byp,
+  output logic                 aw_cand_v,
+  output logic [L2_VQD_W-1:0]  aw_cand_slot,
+  output logic [31:0]          aw_cand_addr,
+  output logic                 aw_cand_len,
+  output logic                 aw_cand_byp,
+  output logic                 dn_b_is_byp,
+  output logic [1:0]           dn_b_master,
+  output logic [3:0]           dn_b_up_id,
+  output logic [255:0]         dn_w_data,
+  output logic [31:0]          dn_w_strb,
   // Prefetcher events emitted this cycle (Steps 3 & 4 kept separate so l2_cache prioritizes all S3 > S4)
   output logic                 pf_s3_trig_v,
   output logic                 pf_s3_trig_pf,
@@ -115,6 +116,8 @@ module l2_bank
     logic         v;
     logic [1:0]   master;
     logic [3:0]   id;
+    logic         is_bypass;
+    logic [5:0]   addr_off;
     logic [511:0] data;
   } dp_data_t;
 
@@ -241,6 +244,8 @@ module l2_bank
   mshr_ctrl_t   mshr_q      [L2_MSHR_N];
   logic [511:0] mshr_data_q [L2_MSHR_N];
   vqd_ctrl_t    vqd_q       [L2_VQD_N];
+  logic [511:0] vqd_wdata_q [L2_VQD_N];
+  logic [63:0]  vqd_strb_q  [L2_VQD_N];
 
   localparam int ROUT_BITS    = $bits(l2_rout_t);
   localparam int RD_REQ_BITS  = $bits(l2_rd_req_t);
@@ -340,9 +345,15 @@ module l2_bank
   end
 
   // =========================================================================
-  // Downstream AR / AW Candidates (Pure Registered *_q State — Decoupled!)
+  // Downstream AR / AW Candidate Pre-Selection & Active W / B Bank Muxes
+  // (Pure Registered *_q State — Decoupled & Bus-Minimized!)
   // =========================================================================
   always_comb begin
+    logic [L2_MSHR_N-1:0] mshr_ar_cand_ptw, mshr_ar_cand_dem, mshr_ar_cand_pf;
+    logic [L2_VQD_N-1:0]  vqd_aw_cand;
+    logic                 ptw_v, dem_v, pf_v;
+    logic [L2_MSHR_W-1:0] ptw_slot, dem_slot, pf_slot, ar_slot;
+
     for (int i = 0; i < L2_MSHR_N; i++) begin
       logic in_vqd, is_pure_pf, elig, just_hs;
       in_vqd = 1'b0;
@@ -355,10 +366,23 @@ module l2_bank
       mshr_ar_cand_ptw[i] = elig && mshr_q[i].is_ptw;
       mshr_ar_cand_dem[i] = elig && !mshr_q[i].is_ptw && !is_pure_pf;
       mshr_ar_cand_pf[i]  = elig && is_pure_pf;
-      mshr_ar_addr[i]     = mshr_q[i].addr;
-      mshr_ar_len[i]      = mshr_q[i].len;
-      mshr_ar_byp[i]      = mshr_q[i].is_bypass;
     end
+    ptw_v    = 1'b0; ptw_slot = '0;
+    dem_v    = 1'b0; dem_slot = '0;
+    pf_v     = 1'b0; pf_slot  = '0;
+    for (int i = L2_MSHR_N - 1; i >= 0; i--) begin
+      if (mshr_ar_cand_ptw[i]) begin ptw_v = 1'b1; ptw_slot = L2_MSHR_W'(i); end
+      if (mshr_ar_cand_dem[i]) begin dem_v = 1'b1; dem_slot = L2_MSHR_W'(i); end
+      if (mshr_ar_cand_pf[i])  begin pf_v  = 1'b1; pf_slot  = L2_MSHR_W'(i); end
+    end
+    ar_slot      = ptw_v ? ptw_slot : dem_v ? dem_slot : pf_slot;
+    ar_cand_v    = ptw_v || dem_v || pf_v;
+    ar_cand_prio = ptw_v ? 2'd0 : dem_v ? 2'd1 : 2'd2;
+    ar_cand_slot = ar_slot;
+    ar_cand_addr = mshr_q[ar_slot].addr;
+    ar_cand_len  = mshr_q[ar_slot].len;
+    ar_cand_byp  = mshr_q[ar_slot].is_bypass;
+
     for (int v = 0; v < L2_VQD_N; v++) begin
       logic blk_mshr, just_wlast;
       blk_mshr = 1'b0;
@@ -366,16 +390,27 @@ module l2_bank
         if ((mshr_q[i].state == MS_WAIT_R || mshr_q[i].state == MS_WAIT_REFILL) &&
             (mshr_q[i].addr[31:6] == vqd_q[v].addr[31:6])) blk_mshr = 1'b1;
       end
-      just_wlast        = dn_w_last_hs && (dn_w_slot == L2_VQD_W'(v));
-      vqd_aw_cand[v]    = (vqd_q[v].state == VQ_WAIT_AW) && !just_wlast && !blk_mshr;
-      vqd_aw_addr[v]    = vqd_q[v].addr;
-      vqd_aw_len[v]     = vqd_q[v].len;
-      vqd_aw_byp[v]     = vqd_q[v].is_bypass;
-      vqd_q_byp[v]      = vqd_q[v].is_bypass;
-      vqd_byp_master[v] = vqd_q[v].master;
-      vqd_byp_id[v]     = vqd_q[v].up_id;
+      just_wlast     = dn_w_last_hs && (dn_w_slot == L2_VQD_W'(v));
+      vqd_aw_cand[v] = (vqd_q[v].state == VQ_WAIT_AW) && !just_wlast && !blk_mshr;
     end
+    aw_cand_v    = 1'b0;
+    aw_cand_slot = '0;
+    for (int v = L2_VQD_N - 1; v >= 0; v--) begin
+      if (vqd_aw_cand[v]) begin
+        aw_cand_v    = 1'b1;
+        aw_cand_slot = L2_VQD_W'(v);
+      end
+    end
+    aw_cand_addr = vqd_q[aw_cand_slot].addr;
+    aw_cand_len  = vqd_q[aw_cand_slot].len;
+    aw_cand_byp  = vqd_q[aw_cand_slot].is_bypass;
   end
+
+  assign dn_w_data   = dn_w_beat ? vqd_wdata_q[dn_w_slot][511:256] : vqd_wdata_q[dn_w_slot][255:0];
+  assign dn_w_strb   = dn_w_beat ? vqd_strb_q[dn_w_slot][63:32]    : vqd_strb_q[dn_w_slot][31:0];
+  assign dn_b_is_byp = vqd_q[dn_b_slot].is_bypass;
+  assign dn_b_master = vqd_q[dn_b_slot].master;
+  assign dn_b_up_id  = vqd_q[dn_b_slot].up_id;
 
   // =========================================================================
   // Pure-FF S2 Stall & Tag Pipe Forwarding
@@ -526,15 +561,16 @@ module l2_bank
     pure_pf = 1'b0;
     ms_d    = '0;
 
-    // 2-cycle Data SRAM read capture: dp0 -> dp1 -> dp2 (captures data_rdata[dp1_q.way])
+    // 2-cycle Data SRAM read capture: dp0 -> dp1 -> dp2 (pure 8:1 mux; bypass shift moved post-dp2_q)
     dp1_d = dp0_q;
     dp2_d = '0;
     if (dp1_q.v) begin
-      dp2_d.v      = 1'b1;
-      dp2_d.master = dp1_q.master;
-      dp2_d.id     = dp1_q.id;
-      dp2_d.data   = dp1_q.is_bypass ? (data_rdata[dp1_q.way] >> {dp1_q.addr_off, 3'b000})
-                                     : data_rdata[dp1_q.way];
+      dp2_d.v         = 1'b1;
+      dp2_d.master    = dp1_q.master;
+      dp2_d.id        = dp1_q.id;
+      dp2_d.is_bypass = dp1_q.is_bypass;
+      dp2_d.addr_off  = dp1_q.addr_off;
+      dp2_d.data      = data_rdata[dp1_q.way];
     end
     dp0_d = '0;
 
@@ -598,7 +634,7 @@ module l2_bank
           vic_tag   = vic_tag   | s2_ways[w].tag;
         end
       end
-      vic_line = {vic_tag, s2_set, BANK_ID};
+      vic_line = {vic_tag, s2_set, bank_id_i};
     end
 
     if (s2_exec) begin
@@ -831,13 +867,15 @@ module l2_bank
   logic [4:0]           rout_cnt_d;
 
   always_comb begin
-    logic       do_pop;
-    logic [3:0] base_ref;
-    logic [4:0] push_cnt;
+    logic         do_pop;
+    logic [3:0]   base_ref;
+    logic [4:0]   push_cnt;
+    logic [511:0] dp2_data_eff;
 
-    do_pop   = egress_pop && (rout_cnt_q != 5'd0);
-    base_ref = rout_tail_q + {3'd0, dp2_q.v};
-    push_cnt = {4'd0, dp2_q.v} + (s3_refill_push_v ? {1'b0, s3_refill_wcnt} : 5'd0);
+    do_pop       = egress_pop && (rout_cnt_q != 5'd0);
+    base_ref     = rout_tail_q + {3'd0, dp2_q.v};
+    push_cnt     = {4'd0, dp2_q.v} + (s3_refill_push_v ? {1'b0, s3_refill_wcnt} : 5'd0);
+    dp2_data_eff = dp2_q.is_bypass ? (dp2_q.data >> {dp2_q.addr_off, 3'b000}) : dp2_q.data;
 
     rout_head_d    = do_pop ? (rout_head_q + 4'd1) : rout_head_q;
     rout_head_oh_d = do_pop ? {rout_head_oh_q[L2_ROUT_N-2:0], rout_head_oh_q[L2_ROUT_N-1]} : rout_head_oh_q;
@@ -849,7 +887,7 @@ module l2_bank
       rout_d[i] = rout_q_q[i];
       rel       = 4'(i) - base_ref;
       if (dp2_q.v && (4'(i) == rout_tail_q)) begin
-        rout_d[i] = '{master: dp2_q.master, id: dp2_q.id, data: dp2_q.data};
+        rout_d[i] = '{master: dp2_q.master, id: dp2_q.id, data: dp2_data_eff};
       end else if (s3_refill_push_v && (rel < s3_refill_wcnt)) begin
         rout_d[i] = '{master: s3_refill_wmaster[rel[2:0]],
                       id: s3_refill_wid[rel[2:0]],
@@ -1588,7 +1626,7 @@ module l2_bank
       s2_tag_fwd_q    <= 1'b0;
       dp0_q           <= '0;
       dp1_q           <= '0;
-      dp2_q           <= '0;
+      dp2_q.v         <= 1'b0;
       dp_rout_cnt_q   <= 2'd0;
       data_rd_hold_q  <= 1'b0;
       ev_st_q         <= L2_EV_IDLE;
@@ -1629,7 +1667,7 @@ module l2_bank
       s2_tag_fwd_q    <= s2_tag_wr_en && (s1_set == s2_set);
       dp0_q           <= dp0_d;
       dp1_q           <= dp1_d;
-      dp2_q           <= dp2_d;
+      dp2_q.v         <= dp2_d.v;
       dp_rout_cnt_q   <= dp_rout_cnt_d;
       data_rd_hold_q  <= data_rd_hold_d;
       ev_st_q         <= ev_st_d;
@@ -1681,6 +1719,13 @@ module l2_bank
 `endif
 
   always_ff @(posedge clk) begin
+    if (dp2_d.v) begin
+      dp2_q.master    <= dp2_d.master;
+      dp2_q.id        <= dp2_d.id;
+      dp2_q.is_bypass <= dp2_d.is_bypass;
+      dp2_q.addr_off  <= dp2_d.addr_off;
+      dp2_q.data      <= dp2_d.data;
+    end
     s2_meta_q      <= s2_meta_d;
     s1_hold_meta_q <= s1_hold_meta_d;
     tag_wr_set_q   <= s2_tag_wr_set;

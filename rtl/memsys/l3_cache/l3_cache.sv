@@ -137,19 +137,21 @@ module l3_cache
   logic                 sl_rout_v       [L3_SLICES];
   l3_up_r_t             sl_rout_head    [L3_SLICES];
 
-  logic [L3_MSHR_N-1:0] sl_ar_dem       [L3_SLICES];
-  logic [L3_MSHR_N-1:0] sl_ar_pf        [L3_SLICES];
-  logic [31:0]          sl_ar_addr      [L3_SLICES * L3_MSHR_N];
-  logic                 sl_ar_len       [L3_SLICES * L3_MSHR_N];
-  logic                 sl_ar_byp       [L3_SLICES * L3_MSHR_N];
-  logic [L3_VQD_N-1:0]  sl_aw_cand      [L3_SLICES];
-  logic [31:0]          sl_aw_addr      [L3_SLICES * L3_VQD_N];
-  logic                 sl_aw_len       [L3_SLICES * L3_VQD_N];
-  logic                 sl_aw_byp       [L3_SLICES * L3_VQD_N];
-  logic                 sl_vqd_q_byp    [L3_SLICES * L3_VQD_N];
-  logic [5:0]           sl_vqd_byp_id   [L3_SLICES * L3_VQD_N];
-  logic [511:0]         sl_vqd_wdata    [L3_SLICES * L3_VQD_N];
-  logic [63:0]          sl_vqd_strb     [L3_SLICES * L3_VQD_N];
+  logic                 sl_ar_cand_v      [L3_SLICES];
+  logic                 sl_ar_cand_is_dem [L3_SLICES];
+  logic [L3_MSHR_W-1:0] sl_ar_cand_slot   [L3_SLICES];
+  logic [31:0]          sl_ar_cand_addr   [L3_SLICES];
+  logic                 sl_ar_cand_len    [L3_SLICES];
+  logic                 sl_ar_cand_byp    [L3_SLICES];
+  logic                 sl_aw_cand_v      [L3_SLICES];
+  logic [L3_VQD_W-1:0]  sl_aw_cand_slot   [L3_SLICES];
+  logic [31:0]          sl_aw_cand_addr   [L3_SLICES];
+  logic                 sl_aw_cand_len    [L3_SLICES];
+  logic                 sl_aw_cand_byp    [L3_SLICES];
+  logic                 sl_dn_b_is_byp    [L3_SLICES];
+  logic [5:0]           sl_dn_b_up_id     [L3_SLICES];
+  logic [255:0]         sl_dn_w_data      [L3_SLICES];
+  logic [31:0]          sl_dn_w_strb      [L3_SLICES];
 
   logic                 sl_pf_s3_v      [L3_SLICES];
   logic [L3_LINE_W-1:0] sl_pf_s3_line   [L3_SLICES];
@@ -200,13 +202,9 @@ module l3_cache
 
   assign d_wvalid   = dn_wr_q.act && dn_wr_q.aw_done && !dn_wr_q.w_done;
   always_comb begin
-    logic [511:0] wd;
-    logic [63:0]  ws;
-    wd = sl_vqd_wdata[{dn_wr_q.slice, dn_wr_q.slot}];
-    ws = sl_vqd_strb[{dn_wr_q.slice, dn_wr_q.slot}];
     if (d_wvalid) begin
-      d_wdata = dn_wr_q.beat ? wd[511:256] : wd[255:0];
-      d_wstrb = dn_wr_q.beat ? ws[63:32]   : ws[31:0];
+      d_wdata = sl_dn_w_data[dn_wr_q.slice];
+      d_wstrb = sl_dn_w_strb[dn_wr_q.slice];
       d_wlast = (dn_wr_q.beat == dn_wr_q.len);
     end else begin
       d_wdata = 256'd0;
@@ -290,22 +288,17 @@ module l3_cache
   always_comb begin
     logic                  ar_picked, aw_picked, cand;
     logic [L3_SLICE_W-1:0] s;
-    logic [L3_SLICE_W+L3_MSHR_W-1:0] ar_flat;
-    logic [L3_SLICE_W+L3_VQD_W-1:0]  aw_flat, b_flat;
-    s       = '0;
-    cand    = 1'b0;
-    ar_flat = '0;
-    aw_flat = '0;
-    b_flat  = {b_slice_g, b_slot_g};
+    s    = '0;
+    cand = 1'b0;
 
     b_push1_v    = 1'b0;
     b_push1_ent  = '0;
     up_b_tail_s2 = up_b_tail_q;
     up_b_cnt_s2  = up_b_cnt_s1;
-    if (b_hs_g && sl_vqd_q_byp[b_flat]) begin
+    if (b_hs_g && sl_dn_b_is_byp[b_slice_g]) begin
       if (up_b_cnt_s1 < 5'(L3_UP_BQ_N)) begin
         b_push1_v    = 1'b1;
-        b_push1_ent  = '{id: sl_vqd_byp_id[b_flat], resp: d_bresp};
+        b_push1_ent  = '{id: sl_dn_b_up_id[b_slice_g], resp: d_bresp};
         up_b_tail_s2 = up_b_tail_q + 4'd1;
         up_b_cnt_s2  = up_b_cnt_s1 + 5'd1;
       end
@@ -318,16 +311,13 @@ module l3_cache
     ar_picked = dn_ar_d.v;
     for (int prio = 0; prio < 2; prio++) begin
       for (int k = 0; k < L3_SLICES; k++) begin
-        s = dn_ar_rr_q + L3_SLICE_W'(k);
-        for (int sl = 0; sl < L3_MSHR_N; sl++) begin
-          ar_flat = {s, L3_MSHR_W'(sl)};
-          cand = (prio == 0) ? sl_ar_dem[s][sl] : sl_ar_pf[s][sl];
-          if (!ar_picked && cand) begin
-            dn_ar_d    = '{v: 1'b1, slice: s, slot: L3_MSHR_W'(sl),
-                           addr: sl_ar_addr[ar_flat], len: sl_ar_len[ar_flat], is_bypass: sl_ar_byp[ar_flat]};
-            dn_ar_rr_d = s + L3_SLICE_W'(1);
-            ar_picked  = 1'b1;
-          end
+        s    = dn_ar_rr_q + L3_SLICE_W'(k);
+        cand = sl_ar_cand_v[s] && ((prio == 0) ? sl_ar_cand_is_dem[s] : !sl_ar_cand_is_dem[s]);
+        if (!ar_picked && cand) begin
+          dn_ar_d    = '{v: 1'b1, slice: s, slot: sl_ar_cand_slot[s],
+                         addr: sl_ar_cand_addr[s], len: sl_ar_cand_len[s], is_bypass: sl_ar_cand_byp[s]};
+          dn_ar_rr_d = s + L3_SLICE_W'(1);
+          ar_picked  = 1'b1;
         end
       end
     end
@@ -350,52 +340,24 @@ module l3_cache
     aw_picked = dn_wr_d.act;
     for (int k = 0; k < L3_SLICES; k++) begin
       s = dn_aw_rr_q + L3_SLICE_W'(k);
-      for (int sl = 0; sl < L3_VQD_N; sl++) begin
-        aw_flat = {s, L3_VQD_W'(sl)};
-        if (!aw_picked && sl_aw_cand[s][sl]) begin
-          dn_wr_d    = '{act: 1'b1, aw_done: 1'b0, w_done: 1'b0, slice: s, slot: L3_VQD_W'(sl),
-                         addr: sl_aw_addr[aw_flat], len: sl_aw_len[aw_flat], beat: 1'b0, is_bypass: sl_aw_byp[aw_flat]};
-          dn_aw_rr_d = s + L3_SLICE_W'(1);
-          aw_picked  = 1'b1;
-        end
+      if (!aw_picked && sl_aw_cand_v[s]) begin
+        dn_wr_d    = '{act: 1'b1, aw_done: 1'b0, w_done: 1'b0, slice: s, slot: sl_aw_cand_slot[s],
+                       addr: sl_aw_cand_addr[s], len: sl_aw_cand_len[s], beat: 1'b0, is_bypass: sl_aw_cand_byp[s]};
+        dn_aw_rr_d = s + L3_SLICE_W'(1);
+        aw_picked  = 1'b1;
       end
     end
   end
 
   // =========================================================================
-  // 4 Independent 4 MiB TRUE 6T 1RW Slices
+  // 4 Independent Homogeneous 4 MiB TRUE 6T 1RW Slices (Step-and-Repeat)
   // =========================================================================
   for (genvar s = 0; s < L3_SLICES; s++) begin : g_slice
-    logic [31:0]  s_ar_addr    [L3_MSHR_N];
-    logic         s_ar_len     [L3_MSHR_N];
-    logic         s_ar_byp     [L3_MSHR_N];
-    logic [31:0]  s_aw_addr    [L3_VQD_N];
-    logic         s_aw_len     [L3_VQD_N];
-    logic         s_aw_byp     [L3_VQD_N];
-    logic         s_vqd_q_byp  [L3_VQD_N];
-    logic [5:0]   s_vqd_byp_id [L3_VQD_N];
-    logic [511:0] s_vqd_wdata  [L3_VQD_N];
-    logic [63:0]  s_vqd_strb   [L3_VQD_N];
-
-    for (genvar sl = 0; sl < L3_MSHR_N; sl++) begin : g_mshr_flat
-      assign sl_ar_addr[s * L3_MSHR_N + sl] = s_ar_addr[sl];
-      assign sl_ar_len[s * L3_MSHR_N + sl]  = s_ar_len[sl];
-      assign sl_ar_byp[s * L3_MSHR_N + sl]  = s_ar_byp[sl];
-    end
-    for (genvar sl = 0; sl < L3_VQD_N; sl++) begin : g_vqd_flat
-      assign sl_aw_addr[s * L3_VQD_N + sl]    = s_aw_addr[sl];
-      assign sl_aw_len[s * L3_VQD_N + sl]     = s_aw_len[sl];
-      assign sl_aw_byp[s * L3_VQD_N + sl]     = s_aw_byp[sl];
-      assign sl_vqd_q_byp[s * L3_VQD_N + sl]  = s_vqd_q_byp[sl];
-      assign sl_vqd_byp_id[s * L3_VQD_N + sl] = s_vqd_byp_id[sl];
-      assign sl_vqd_wdata[s * L3_VQD_N + sl]  = s_vqd_wdata[sl];
-      assign sl_vqd_strb[s * L3_VQD_N + sl]   = s_vqd_strb[sl];
-    end
-
-    l3_slice #(.SLICE_ID(L3_SLICE_W'(s))) u_slice (
+    l3_slice u_slice (
       .clk             (clk),
       .rst_n           (rst_n),
       .rst_sw_addr     (rst_sw_addr),
+      .slice_id_i      (L3_SLICE_W'(s)),
       .egress_pop      (sl_egress_pop[s]),
       .rout_valid      (sl_rout_v[s]),
       .rout_head       (sl_rout_head[s]),
@@ -408,21 +370,24 @@ module l3_cache
       .dn_r_data       (d_rdata),
       .dn_w_last_hs    (w_last_hs_g && (dn_wr_q.slice == L3_SLICE_W'(s))),
       .dn_w_slot       (dn_wr_q.slot),
+      .dn_w_beat       (dn_wr_q.beat),
       .dn_b_hs         (b_hs_g && (b_slice_g == L3_SLICE_W'(s))),
       .dn_b_slot       (b_slot_g),
-      .mshr_ar_cand_dem(sl_ar_dem[s]),
-      .mshr_ar_cand_pf (sl_ar_pf[s]),
-      .mshr_ar_addr    (s_ar_addr),
-      .mshr_ar_len     (s_ar_len),
-      .mshr_ar_byp     (s_ar_byp),
-      .vqd_aw_cand     (sl_aw_cand[s]),
-      .vqd_aw_addr     (s_aw_addr),
-      .vqd_aw_len      (s_aw_len),
-      .vqd_aw_byp      (s_aw_byp),
-      .vqd_q_byp       (s_vqd_q_byp),
-      .vqd_byp_id      (s_vqd_byp_id),
-      .vqd_wdata_q     (s_vqd_wdata),
-      .vqd_strb_q      (s_vqd_strb),
+      .ar_cand_v       (sl_ar_cand_v[s]),
+      .ar_cand_is_dem  (sl_ar_cand_is_dem[s]),
+      .ar_cand_slot    (sl_ar_cand_slot[s]),
+      .ar_cand_addr    (sl_ar_cand_addr[s]),
+      .ar_cand_len     (sl_ar_cand_len[s]),
+      .ar_cand_byp     (sl_ar_cand_byp[s]),
+      .aw_cand_v       (sl_aw_cand_v[s]),
+      .aw_cand_slot    (sl_aw_cand_slot[s]),
+      .aw_cand_addr    (sl_aw_cand_addr[s]),
+      .aw_cand_len     (sl_aw_cand_len[s]),
+      .aw_cand_byp     (sl_aw_cand_byp[s]),
+      .dn_b_is_byp     (sl_dn_b_is_byp[s]),
+      .dn_b_up_id      (sl_dn_b_up_id[s]),
+      .dn_w_data       (sl_dn_w_data[s]),
+      .dn_w_strb       (sl_dn_w_strb[s]),
       .pf_s3_trig_v    (sl_pf_s3_v[s]),
       .pf_s3_trig_line (sl_pf_s3_line[s]),
       .pf_s3_trig_miss (sl_pf_s3_miss[s]),
