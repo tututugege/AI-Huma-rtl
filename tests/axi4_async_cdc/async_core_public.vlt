@@ -1,0 +1,12 @@
+`verilator_config
+public_flat_rd -module "soc_top_async_l3" -var "peripheral_req_mmio_addr"
+public_flat_rd -module "soc_top_async_l3" -var "peripheral_req_mmio_func3"
+public_flat_rd -module "back_top" -var "rob_bcast_interrupt"
+public_flat_rd -module "back_top" -var "rob_bcast_flush_self"
+public_flat_rd -module "lp_core" -var "sq"
+public_flat_rd -module "ren" -var "ren_commit_dest_preg"
+public_flat_rd -module "prf_regfile" -var "reg_file_q"
+public_flat_rd -module "prf_fp" -var "reg_file_q"
+public_flat_rd -module "rob" -var "rob_commit_uop_dest_fp"
+public_flat_rd -module "csr" -var "regs"
+public_flat_rd -module "csr" -var "privilege"

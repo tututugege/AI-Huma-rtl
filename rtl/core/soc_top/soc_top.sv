@@ -156,6 +156,7 @@ module soc_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
   logic [2:0]  unused_mmio_arsize, unused_mmio_awsize, unused_mmio_arprot, unused_mmio_awprot;
   logic [1:0]  unused_mmio_arburst, unused_mmio_awburst;
   logic [63:0] unused_mmio_wdata;
+  logic        unused_l3_rst_n, unused_l3_init_done;
   /* verilator lint_on UNUSEDSIGNAL */
 
   // Reset stretcher: every SRAM wrapper clears its array while reset is low (docs/modules/common.md 4.1)
@@ -171,10 +172,15 @@ module soc_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
     .interrupt_inject_software_irq_pending_valid(1'b0),
     .*
   );
-  mem_top #(.EXT_MMIO_EN(1'b0)) u_mem (
+  mem_top #(.EXT_MMIO_EN(1'b0), .L3_ASYNC_EN(1'b0)) u_mem (
     .clk,
     .rst_n(core_rst_n),
     .rst_sw_addr(rst_sw_addr),
+    .clk_uncore(clk),
+    .rst_uncore_n(core_rst_n),
+    .dft_test_mode(1'b0),
+    .l3_rst_n_o(unused_l3_rst_n),
+    .l3_init_done(unused_l3_init_done),
     .mmio_arready(1'b0), .mmio_rvalid(1'b0), .mmio_rid(4'd0), .mmio_rdata(64'd0), .mmio_rresp(2'd0), .mmio_rlast(1'b0),
     .mmio_awready(1'b0), .mmio_wready(1'b0), .mmio_bvalid(1'b0), .mmio_bid(4'd0), .mmio_bresp(2'd0),
     .mmio_arvalid(unused_mmio_arvalid), .mmio_rready(unused_mmio_rready),
