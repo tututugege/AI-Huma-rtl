@@ -73,6 +73,15 @@ module ren_arch_cnt
     // cnt_q[p] + n_inc - n_dec == 0  <=>  (n_dec >= n_inc) & (cnt_q[p] == n_dec - n_inc)
     assign net_dec = n_dec - n_inc;
     assign free[k] = reclaim[k] & (n_dec >= n_inc) & (cnt_q[old_preg[k][IW-1:0]] == cnt_t'(net_dec));
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n)
+      reclaim[k] |-> ((AW'(cnt_q[old_preg[k][IW-1:0]]) + AW'(n_inc)) >= AW'(n_dec)))
+      else $error("[ren_arch_cnt] underflow on slot %0d old_preg=%0d cnt=%0d inc=%0d dec=%0d",
+                  k, old_preg[k], cnt_q[old_preg[k][IW-1:0]], n_inc, n_dec);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      free[k] |-> (old_preg[k] != '0))
+      else $error("[ren_arch_cnt] p0 reclaimed on slot %0d", k);
+`endif
   end
 
   // ---- sparse port-based net delta computation (<= NP distinct pregs touched per cycle) ----
@@ -135,6 +144,11 @@ module ren_arch_cnt
       end
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) cnt_q[0] >= cnt_t'(1))
+    else $error("[ren_arch_cnt] cnt_q[0]=%0d < 1", cnt_q[0]);
+`endif
 
 endmodule
 

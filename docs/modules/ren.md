@@ -9,6 +9,10 @@ depth: 12nm PDK 1.5 GHz（`0.667 ns`, `SMIC12_ULVT=0`）Tier 2c 局部真 DC（`
 
 # ren 设计文档
 
+> **2026-12-13 `rtl/be-opt1`（Zero-Idiom 重命名零开销消除）**：
+> - `ren_pkg::ren_is_move_shape` 移除 `src1_areg != 0` 限制，使 `addi rd, x0, 0` / `c.li rd, 0` / `lui rd, 0`（`dest_en && dest_areg != 0`）直接映射至 `p0`（`me_elim = 1`，不占空闲表、不发 uop、分派即完成，1-hop 组内消除规则不变）；
+> - `ren_arch_cnt.sv` 补齐 `cnt_q[0] >= 1`、`p0` 永不回收及计数器不下溢 SVA 守护。
+
 ## 1. 职责
 
 重命名（rename）：把译码出来的指令里的架构寄存器号换成物理寄存器号，并维护恢复所需的全部状态。分两个寄存器域，整数（x0..x31 加一个 AMO 暂存寄存器）和浮点（f0..f31，F/D），每个域各有：推测 RAT（寄存器别名表，当前最新映射）、架构 RAT（已提交的映射）、空闲表、每个分支标签一份的恢复点。每拍：
@@ -93,7 +97,7 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 
 ### 5.1 重命名（只读寄存器）
 
-1. **移动消除**（`ren_elim_sel`，对应模型 `elim_refs_ok`）：move 形状（`addi rd, rs, 0`，含 IDU 规范化后的 `c.mv` / `add rd, x0, rs2`，rd、rs 都不是 x0）分两种情形：
+1. **移动消除与零习语消除**（`ren_elim_sel`，对应模型 `elim_refs_ok`）：move/zero-idiom 形状（`addi rd, rs, 0`，含 IDU 规范化后的 `c.mv` / `add rd, x0, rs2` / `c.li rd, 0` / `lui rd, 0`，`rd != x0`，`rs` 允许为 `x0` 映射至 `p0`）分两种情形：
    - **组内 1-hop 生产链消除**：本组里比自己老的有效整数指令写了 `src1_areg` 时，取最近老写者 `j`；若 `j` 未被消除，则允许消除，目的物理寄存器直接取旁路后的 `src1_preg`；若 `j` 本身被消除则不消除（只允许 1 跳）；
    - **无更老写者**：本组里没有更老的整数写者时总是消除（引用数没有上限，`arch_cnt` 是 6 位，最多 33 个引用，不会溢出）。判定只用 S1 预译码的 `raw_hit_src1`，不读推测 RAT。
    RTL 复用公共原语库（`ttg_first_set`、`ttg_onehot_to_idx`、`ttg_onehot_mux`、`ttg_popcount`）将 7 级组内旁路链改写为 3 级 Kogge-Stone 并行指针跳跃网络（`st_const / st_cval / st_inv / st_ptr`），（EXP-065 起不再有 33 路 `spec_rat` 计数）。
