@@ -9,6 +9,13 @@ depth: 12nm PDK 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−
 
 # dispatch 设计文档
 
+> **2026-12-13 `rtl/be-opt1`（后端方案 ① 收敛 `cfgA`：16 项分 bank 环形 `DisBuf` + `Zero-Idiom`，12nm PDK DC 消融剔除 `INT_STEER`）**：
+> - **16 项分 bank 环形 `DisBuf`（`dispatch_disbuf.sv` 替代 `dispatch_inst_stage.sv`，深度 `DISBUF_SIZE = 16` 来自 `ttg_cfg_pkg`）**：
+>   - `head_q[3:0]` / `tail_q[3:0]` / `cnt_q[4:0]` 环形缓冲，0 额外延迟，出口窗始终左对齐无空洞（`valid_q[i] = (i < cnt_q)`）；预寄存 `ready_q`（`dis2ren_ready = (cnt_q <= 8)`）、`valid_q[7:0]`、`head_oh_q[7:0]`、`bank_hi_q[7:0]`、`tail_hi_q[7:0]`、`tail_k_q[7:0]`，彻底切断 `lsu2dis/isu/rob -> dis_fire -> dis2ren_ready -> ren -> idu` 五模块跨边界反压组合链；
+>   - 8 bank × 2 项存储结构：入队按 `ren_valid` 前缀秩与纯 FF `tail_k_q[b]` 做 8 份共享 8:1 独热选择 + 半区 WE（规避 16×8:1 写 mux 与整体移位紧缩）；出队按纯 FF `bank_hi_q[b]`（8×2:1 半区选）+ `head_oh_q`（8×8:1 桶形旋转）输出 `head_inst[0..7]`（12nm PDK 实测读窗仅 70 ps）；
+>   - 利用左对齐无空洞不变式简化下游：`dispatch_core` 的 `rob_idx[i]` 改为常量偏移 `rob_enq_idx + i`（省去 7 份 `rob_rank` `ttg_popcount`），`dispatch_iq_req` 队头 `AMO.RMW` 恒为 lane 0（省去 `ttg_first_set` 与 8:1 `u_mux_amo2`），`dispatch_fire_ctl` 的 `serialize_block` 对 `i > 0` 简化为恒阻塞；`kill = rob_flush | dec_mispred` 同步清零 `DisBuf`；SVA 守护 `disbuf_cnt <= rob_free`（`RenLog` 容量守恒）与环形指针一致性；长滞留指令源忙位每拍直读动态更新的 `busy_table | cancel` + 组内 `0..i-1` RAW，无需在缓冲内回写刷新。
+> - **12nm PDK DC 消融结论（剔除 `INT_STEER` 退回 `cfgA`）**：实测 2×4 并行推测前缀 `dispatch_int_steer`（`--fast --cores 8`，`CHAR_TCL_MISSES=0`）仍消耗 `0.60 ns`（30 级逻辑，将 `dispatch` WNS 从 `−0.71 ns` 拖慢至 `−0.77 ns`），而其相对 `cfgA` 仅提供 `+0.02%` SPEC06 INT IPC（`2.3590` vs `2.3595`）。按 G2 评审与关键路径红线剔除 `INT_STEER`，保留 2 门零串行 XOR 奇偶平衡分流（`br_tog_q ^ br_par / int_par`），同时实现 `isu/` 零改动。
+
 > **2026-12-13 `rtl/dis-0cyc`（纯 0-cycle 提频与瘦身：`OPT-D1b` + `OPT-D2` + `OPT-D3b` + `OPT-D4`）**：
 > - **`OPT-D1b`（剥离 LSU 请求数据 `fire`/授权耦合 + 缩 `6 LD / 4 ST`）**：`dispatch_lsu_alloc` 用精确位宽 3-bit `ttg_popcount` 计算 `ld_rank`/`st_rank`，生成纯寄存前向独热选择 `ld_owner_raw[0..5]` / `st_owner_raw[0..3]` 与 6 路独热 `ldq_idx` mux；`dispatch_lsu_req` 仅用 `fire` 门控 `st_req[0..3]` / `ld_req[0..5]`（`st_req[4..7]`、`ld_req[6..7]` 恒 0，顶层端口签名不变），所有数据载荷（`mdp / pc / rob_idx / rob_flag`）纯由 `owner_raw` 选通，`ld_idx[0..5]` 直通 `ldq_alloc_idx[0..5]`（消除 8:1 mux 与 `fire`/`ldq_free` 对 `lp_mdp` 的延迟耦合）；删除未读死线 `st_func3` / `st_stq_flag`。
 > - **`OPT-D2`（静态译码前移寄存 + 1-bit `iq_alloc` + 22 口 `iq_req` 消 39 份 `u_mux2`）**：
@@ -88,14 +95,14 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 ## 4. 结构
 
 ```
- ren2dis ─► dispatch_inst_stage（8 lane 的寄存器：本级的输入）
+ ren2dis ─► dispatch_disbuf（16 项分 bank 环形缓冲，纯 FF dis2ren_ready = cnt_q<=8）
               │
               ├─► dispatch_lsu_alloc  : load / store 的 LDQ / STQ 项和请求口（按序秩）
-              ├─ rob_idx = 尾 + 有效 lane 的序号
+              ├─ rob_idx = 尾 + 常量 i（出口窗左对齐无空洞）
               ├─► dispatch_src_busy   : busy_table | cancel_v + 组内 RAW ─► busy1/2/3
               ├─► dispatch_decompose × 8 : 一条指令 ─► 每种 uop 一个 + expect_mask
               ├─► dispatch_iq_alloc   : 每队列的请求口号、整条指令是否放得下（fit）
-              ├─► dispatch_fire_ctl   : dis_fire、dis2ren_ready
+              ├─► dispatch_fire_ctl   : dis_fire（顺序发射与串行化）
               ├─► dispatch_iq_req     : 按口号把 uop 送到队列的请求口（只送已 fire 的）
               ├─► dispatch_lsu_req    : 已 fire 的 load / store 向 LSU 发请求
               └─► dispatch_busy_table : 忙表（置位：fire 的目的寄存器；清除：唤醒）
@@ -103,21 +110,21 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `dis_pkg.sv` | 232 | 队列号、uop 种类；`InstType` / `UopType` 编码与位宽（`inst_type_e` / `uop_op_e`、`INST_TYPE_W` / `UOP_TYPE_W` / `UOP_TYPE_NUM`、`uop_set_t`，后端各包的唯一定义）、口能力表 `issue_port_cap`（ISU 与 EXU 共用）、`FPC_*`；指令 / uop 结构体、指令分类函数 `dis_classify` |
-| `dispatch.sv` | 178 | 顶层：端口适配（含 `dis2lsu_stq_mdp`）；合并 `NUM_WAKE = 35` 路唤醒；由 4 路 L1 推测取消与 6 路 ALU 孙代取消生成取消向量 `cancel_v`；`fs_need`（F/D） |
-| `dispatch_core.sv` | 256 | 把下面的子块连起来；`rob_idx` 编号；uop 到队列的映射（`has_iq`） |
-| `dispatch_inst_stage.sv` | 60 | 输入寄存器，见下 |
-| `dispatch_decompose.sv` | 131 | 一条指令拆成 uop；`expect_mask` |
-| `dispatch_lsu_alloc.sv` | 77 | LDQ / STQ 分配 |
-| `dispatch_src_busy.sv` | 53 | busy 位计算（`busy_table | cancel_v` + 组内 RAW） |
-| `dispatch_busy_table.sv` | 47 | 忙表 |
-| `dispatch_iq_alloc.sv`、`dispatch_iq_req.sv` | 49、53 | 队列请求口号与 fit；请求口的数据选择 |
-| `dispatch_fire_ctl.sv` | 71 | 哪些 lane 分派，`dis2ren.ready` |
-| `dispatch_lsu_req.sv` | 67 | 发给 LSU 的分配请求（load 带 `mdp`，store 带 `stq_mdp`） |
+| `dis_pkg.sv` | 345 | 队列号、uop 种类；`InstType` / `UopType` 编码与位宽、`issue_port_cap`、`FPC_*`；预译码 `dis_dec_t` / `dis_predecode`、指令 / uop 结构体 |
+| `dispatch.sv` | 255 | 顶层：端口适配（含 `dis2lsu_stq_mdp`）、入队前 `dis_predecode`、INT/FP 分域唤醒与取消向量 |
+| `dispatch_core.sv` | 320 | 连接子块；常量偏移 `rob_idx`；`br_tog_q` 更新；`DisBuf`/容量/域不变式 SVA |
+| `dispatch_disbuf.sv` | 175 | 16 项 8-bank×2 环形分派缓冲（纯 FF `dis2ren_ready`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_k_q`，稀疏入队压紧 + 左对齐出队读窗） |
+| `dispatch_decompose.sv` | 75 | 复用 `dis_dec_t` 将一条指令拆成 uop |
+| `dispatch_lsu_alloc.sv` | 91 | LDQ / STQ 分配与前向独热口选择 |
+| `dispatch_src_busy.sv` | 67 | INT/FP 分域 busy 位计算（`busy_table | cancel` + 组内 RAW） |
+| `dispatch_busy_table.sv` | 163 | INT(256) / FP(96) 分域忙表（3 路因子化预译码） |
+| `dispatch_iq_alloc.sv`、`dispatch_iq_req.sv` | 62、75 | 5 队列 1-bit 并行请求口号与 `fit`；22 活跃口数据选择（队头 `AMO.RMW` 直取 lane 0） |
+| `dispatch_fire_ctl.sv` | 50 | 哪些 lane 分派（`dis_fire`） |
+| `dispatch_lsu_req.sv` | 85 | 发给 LSU 的 4 ST / 6 LD 分配请求 |
 
-状态：`dispatch_inst_stage` 的 `valid_q[8]`、`inst_q[8]`（`dis_inst_t`）；忙表 `busy_q[TAG_NUM]`（352 位）。其余都是组合逻辑。
+状态：`dispatch_disbuf` 的 `buf_q[16]`（`dis_inst_t`）、`head_q[3:0]`、`tail_q[3:0]`、`cnt_q[4:0]` 与预寄存 `ready_q`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_hi_q`/`tail_k_q`；忙表 `busy_int_q[256]` / `busy_fp_q[96]`；1-bit 平局翻转 `br_tog_q`。其余都是组合逻辑。
 
-输入寄存器 `dispatch_inst_stage`：分派 ready 时（`dis2ren_ready`）整组换成重命名送来的新组；没 ready 时保留没 fire 的 lane（下一拍直接重新查 `busy_table`）；冲刷或误预测（`kill = rob_flush | dec_mispred`）清所有 valid。
+输入环形缓冲 `dispatch_disbuf`：`ready_q = (cnt_q <= 8)` 为纯 FF 信号，允许每拍接纳至多 8 条稀疏 `ren2dis` 指令压紧写入 `tail_q..` 并同时从 `head_q` 连续弹走 `popcount(dis_fire)` 条；未 fire 指令留在环内且每拍动态查询 `busy_table | cancel` 刷新源忙位；`kill = rob_flush | dec_mispred` 清零指针与计数。
 
 ## 5. 一拍内的数据流
 
