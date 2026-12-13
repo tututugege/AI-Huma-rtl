@@ -108,15 +108,15 @@ package ren_pkg;
     logic [INST_TYPE_W-1:0] inst_type;
   } ren_commit_t;
 
-  // `addi rd, rs, 0` with rd and rs real registers (back-end/include/util.h is_move_shape)
+  // `addi rd, rs, 0` (including zero-idioms `addi rd, x0, 0` / `c.li rd, 0` / `lui rd, 0`) with real rd
+  // (back-end/include/util.h is_move_shape)
   function automatic logic ren_is_move_shape(input logic [INST_TYPE_W-1:0] t, input logic src2_is_imm,
                                              input logic is_word, input logic [2:0] func3,
                                              input logic [31:0] imm, input logic src1_en,
-                                             input logic src1_is_pc, input areg_t src1_areg, input logic dest_en,
+                                             input logic src1_is_pc, input logic dest_en,
                                              input areg_t dest_areg);
     return (t == INST_ADD) && src2_is_imm && !is_word && (func3 == 3'd0) && (imm == 32'd0) && src1_en &&
-           !src1_is_pc &&
-           (src1_areg != areg_t'(0)) && dest_en && (dest_areg != areg_t'(0));
+           !src1_is_pc && dest_en && (dest_areg != areg_t'(0));
   endfunction
 
   // ---- F/D rename state: 32 architectural FP registers (no x0), tags FP_TAG_BASE .. +FPRF_NUM-1,

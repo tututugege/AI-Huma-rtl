@@ -2,8 +2,9 @@
 `default_nettype none
 
 // Dispatch core, structured by hardware function (see docs/modules/dispatch.md):
-//   inst_stage (pre-decoded dis_dec_t) -> lsu_alloc -> src_busy (INT/FP split) -> decompose
-//   -> iq_alloc (1-bit parallel) -> fire_ctl -> iq_req (22 active ports) / lsu_req (4 ST / 6 LD)
+//   disbuf (16-entry ring, pure FF dis2ren_ready, pre-decoded dis_dec_t) -> lsu_alloc
+//   -> src_busy (INT/FP split) -> decompose -> iq_alloc (1-bit parallel)
+//   -> fire_ctl -> iq_req (22 active ports) / lsu_req (4 ST / 6 LD)
 //   busy_table (INT/FP split state) feeds src_busy and is updated by fire_ctl + wakeups.
 module dispatch_core
   import ttg_cfg_pkg::*;
@@ -60,9 +61,13 @@ module dispatch_core
   input  logic                          dec_mispred
 );
 
-  // ---- register stage and registered static classification ----
+  // ---- register stage (16-entry ring DisBuf) and registered static classification ----
+  localparam int DB_CNT_W = $clog2(DISBUF_SIZE + 1);
   logic [NUM_SLOTS-1:0] inst_valid;
   dis_inst_t            inst_q      [NUM_SLOTS];
+  /* verilator lint_off UNUSEDSIGNAL */  // used by SVA RenLog conservation check
+  logic [DB_CNT_W-1:0]  disbuf_cnt_q;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NUM_SLOTS-1:0] is_load;
   logic [NUM_SLOTS-1:0] is_store;
   logic [NUM_SLOTS-1:0] is_csr_like;
@@ -97,16 +102,12 @@ module dispatch_core
     .stq_idx(stq_idx), .stq_flag(stq_flag), .ldq_idx(ldq_idx),
     .st_owner_raw(st_owner_raw), .ld_owner_raw(ld_owner_raw));
 
-  // Ref: Dispatch::comb_alloc make_rob_idx(enq_idx, i): parallel ttg_popcount rank (OPT-D4)
-  logic [IQ_POS_W-1:0] rob_rank [NUM_SLOTS];
-  assign rob_rank[0] = '0;
-  for (genvar i = 1; i < NUM_SLOTS; i++) begin : g_rob_rank
-    ttg_popcount #(.N(i), .CW(IQ_POS_W)) u_rr (.bits(inst_valid[i-1:0]), .count(rob_rank[i]));
-  end
+  // Ref: Dispatch::comb_alloc make_rob_idx(enq_idx, i): DisBuf head window is hole-free left-aligned,
+  // so valid lane i always has rank == constant i (eliminates 7 rob_rank ttg_popcount instances).
   always_comb begin
     for (int i = 0; i < NUM_SLOTS; i++) begin
       logic [ROB_IDX_WIDTH:0] pos;
-      pos             = {rob_enq_flag, rob_enq_idx} + (ROB_IDX_WIDTH+1)'(rob_rank[i]);
+      pos             = {rob_enq_flag, rob_enq_idx} + (ROB_IDX_WIDTH+1)'(i);
       res[i].rob_idx  = pos[ROB_IDX_WIDTH-1:0];
       res[i].rob_flag = pos[ROB_IDX_WIDTH];
       res[i].stq_idx  = stq_idx[i];
@@ -136,7 +137,7 @@ module dispatch_core
   dis_iss_uop_t                             lane_uop_all [NUM_SLOTS * K_NUM];
   logic [IQ_NUM*NUM_SLOTS-1:0]              has_iq_flat;
   logic [NUM_SLOTS*IQ_NUM*DIS_ISS_UOP_W-1:0] uop_iq;
-  dis_iss_uop_t                             uop_mem2 [NUM_SLOTS];
+  dis_iss_uop_t                             uop_mem2_lane0;
   logic [IQ_NUM*NUM_SLOTS*IQ_POS_W-1:0]     used_pos;
   logic [NUM_SLOTS-1:0]                     fit;
 
@@ -176,6 +177,8 @@ module dispatch_core
     assign int_par[i] = ^(lane_is_int_steer[i-1:0]);
   end
 
+  assign uop_mem2_lane0 = lane_uop_all[0 * K_NUM + K_STA];
+
   always_comb begin
     has_iq_flat = '0;
     for (int i = 0; i < NUM_SLOTS; i++) begin
@@ -211,7 +214,6 @@ module dispatch_core
       uop_iq[(i * IQ_NUM + IQ_MEM)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = has_ld_i ? u_ld : u_sta;
       uop_iq[(i * IQ_NUM + IQ_STD)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_std;
       uop_iq[(i * IQ_NUM + IQ_FP)   * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_fp;
-      uop_mem2[i] = u_sta;
     end
   end
 
@@ -230,12 +232,12 @@ module dispatch_core
     .inst_valid(inst_valid), .lsu_ok(lsu_ok), .fit(fit), .is_csr_like(is_csr_like),
     .is_amo(is_amo), .is_wfi(is_wfi), .rob_ready(rob_ready), .rob_empty(rob_empty),
     .rob_stall(rob_stall), .rob_flush(rob_flush), .dec_mispred(dec_mispred),
-    .dis_fire(dis_fire), .dis2ren_ready(dis2ren_ready));
+    .dis_fire(dis_fire));
 
   dispatch_iq_req u_iq_req (
-    .inst_valid(inst_valid), .fire(dis_fire), .has_iq_flat(has_iq_flat), .is_amo_rmw(is_amo_rmw),
-    .used_pos(used_pos), .uop_iq(uop_iq), .uop_mem2(uop_mem2),
-    .req_valid(req_valid), .req_uop(req_uop));
+    .inst_valid(inst_valid), .fire(dis_fire), .has_iq_flat(has_iq_flat),
+    .head_is_amo_rmw(is_amo_rmw[0]), .used_pos(used_pos), .uop_iq(uop_iq),
+    .uop_mem2_lane0(uop_mem2_lane0), .req_valid(req_valid), .req_uop(req_uop));
 
   logic [LSU_MDP_BITS-1:0] inst_mdp [NUM_SLOTS];
   logic [31:0]             inst_pc  [NUM_SLOTS];
@@ -283,18 +285,21 @@ module dispatch_core
     end
   end
 
-  // ---- comb_pipeline / seq ----
+  // ---- comb_pipeline / seq (16-entry ring DisBuf) ----
   assign slot_valid = inst_valid;
 
-  dispatch_inst_stage u_inst_stage (
-    .clk(clk), .rst_n(rst_n), .kill(rob_flush || dec_mispred), .ready(dis2ren_ready),
+  dispatch_disbuf u_disbuf (
+    .clk(clk), .rst_n(rst_n), .kill(rob_flush || dec_mispred),
     .ren_valid(ren_valid), .ren_inst(ren_inst), .fire(dis_fire),
-    .valid_q(inst_valid), .inst_q(inst_q));
+    .dis2ren_ready(dis2ren_ready), .valid_q(inst_valid), .head_inst(inst_q),
+    .cnt_q(disbuf_cnt_q));
 
 `ifndef SYNTHESIS
   always_ff @(posedge clk) begin
     if (rst_n) begin
-      // OPT-D4 invariant: RenLog (depth ROB_NUM) reserves ROB slots ahead of dispatch
+      // RenLog (depth ROB_NUM) reserves ROB slots ahead of DisBuf: rob_used + disbuf_cnt <= ROB_NUM
+      assert ((ROB_IDX_WIDTH+1)'(disbuf_cnt_q) <= rob_free)
+        else $error("[dispatch_core] disbuf_cnt_q (%0d) > rob_free (%0d)", disbuf_cnt_q, rob_free);
       assert ((ROB_IDX_WIDTH+1)'($countones(inst_valid)) <= rob_free)
         else $error("[dispatch_core] inst_valid count (%0d) > rob_free (%0d)", $countones(inst_valid), rob_free);
       // OPT-D2 invariant: ISU caps ready_num[q] at dis_iq_enq_w(q)
@@ -302,11 +307,15 @@ module dispatch_core
         assert (ready_num[q] <= IQ_READY_NUM_WIDTH'(dis_iq_enq_w(q)))
           else $error("[dispatch_core] ready_num[%0d]=%0d > EW=%0d", q, ready_num[q], dis_iq_enq_w(q));
       end
-      // OPT-D2 invariant: any firing AMO.RMW is strictly head-of-group and alone
+      // Left-aligned head window and AMO.RMW lane-0 exclusivity
       for (int i = 0; i < NUM_SLOTS; i++) begin
+        if (i > 0) begin
+          assert (!inst_valid[i] || inst_valid[i-1])
+            else $error("[dispatch_core] non-left-aligned inst_valid=%b", inst_valid);
+        end
         if (dis_fire[i] && is_amo_rmw[i]) begin
-          assert (dis_fire == (NUM_SLOTS'(1) << i))
-            else $error("[dispatch_core] AMO.RMW lane %0d fired with other lanes %b", i, dis_fire);
+          assert (i == 0 && dis_fire == NUM_SLOTS'(1))
+            else $error("[dispatch_core] AMO.RMW lane %0d fired with dis_fire=%b", i, dis_fire);
         end
         // OPT-D3b domain invariants
         if (inst_valid[i] && inst_q[i].src3_en) begin

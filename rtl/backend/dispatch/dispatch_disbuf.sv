@@ -1,0 +1,196 @@
+// Ref: back-end/Dispatch.cpp  class Dispatch  (16-entry ring DisBuf: head_q/tail_q/cnt_q)
+`default_nettype none
+
+// 16-entry 8-bank x 2-entry ring dispatch buffer between Rename and Dispatch:
+//   - Zero extra latency: newly enqueued instructions become visible at head on the next cycle.
+//   - Pure FF backpressure: dis2ren_ready = (DISBUF_SIZE - cnt_q >= DECODE_WIDTH) = (cnt_q <= 8),
+//     pre-registered as ready_q to sever the 5-module dis_fire -> dis2ren_ready -> ren -> idu chain.
+//   - Hole-free left-aligned head window: valid_q[i] = (i < cnt_q), pre-registered as 0-level FFs.
+//   - Banked 8x2 storage avoids 16x200b shift/compact arrays and cuts write/read muxes in half:
+//       * Enqueue: 8 shared 8:1 one-hot muxes (1 per bank) selected by ren_valid prefix rank == tail_k_q[b],
+//         driving per-half write enables (we_lo / we_hi) via pure FF tail_hi_q[b].
+//       * Readout: 8 x 2:1 half-bank muxes (pure FF bank_hi_q[b]) + 8 x 8:1 one-hot barrel rotate
+//         (pure FF head_oh_q), keeping late dis_fire / pop_n off all data paths.
+//   - Flush/mispredict (kill = rob_flush | dec_mispred) clears head_q/tail_q/cnt_q and derived FFs.
+module dispatch_disbuf
+  import ttg_cfg_pkg::*;
+  import dis_pkg::*;
+(
+  input  logic                       clk,
+  input  logic                       rst_n,
+  input  logic                       kill,          // rob_bcast.flush | dec_bcast.mispred
+  input  logic [NUM_SLOTS-1:0]       ren_valid,
+  input  dis_inst_t                  ren_inst  [NUM_SLOTS],
+  input  logic [NUM_SLOTS-1:0]       fire,
+  output logic                       dis2ren_ready, // pure FF: cnt_q <= DISBUF_SIZE - NUM_SLOTS
+  output logic [NUM_SLOTS-1:0]       valid_q,       // pure FF: left-aligned prefix (i < cnt_q)
+  output dis_inst_t                  head_inst [NUM_SLOTS],
+  output logic [$clog2(DISBUF_SIZE+1)-1:0] cnt_q
+);
+
+  localparam int DEPTH  = DISBUF_SIZE;
+  localparam int PTR_W  = $clog2(DEPTH);            // 4 bits (0..15)
+  localparam int CNT_W  = $clog2(DEPTH + 1);        // 5 bits (0..16)
+  localparam int BNK_W  = $clog2(NUM_SLOTS);        // 3 bits (8 banks)
+  localparam int N_CW   = $clog2(NUM_SLOTS + 1);    // 4 bits (0..8)
+  localparam int INST_W = $bits(dis_inst_t);
+
+`ifndef SYNTHESIS
+  if (DEPTH != 2 * NUM_SLOTS) begin : g_depth_chk
+    $error("dispatch_disbuf: requires DISBUF_SIZE == 2 * NUM_SLOTS");
+  end
+`endif
+
+  // ---- state registers ----
+  dis_inst_t               buf_q [DEPTH];
+  logic [PTR_W-1:0]        head_q, head_d;
+  logic [PTR_W-1:0]        tail_q, tail_d;
+  logic [CNT_W-1:0]        cnt_d;
+  logic                    ready_q, ready_d;
+  logic [NUM_SLOTS-1:0]    valid_d;
+  logic [NUM_SLOTS-1:0]    head_oh_q, head_oh_d;
+  logic [NUM_SLOTS-1:0]    bank_hi_q, bank_hi_d;
+  logic [NUM_SLOTS-1:0]    tail_hi_q, tail_hi_d;
+  logic [BNK_W-1:0]        tail_k_q [NUM_SLOTS];
+  logic [BNK_W-1:0]        tail_k_d [NUM_SLOTS];
+
+  assign dis2ren_ready = ready_q;
+
+  // ---- banked readout: 8 x 2:1 half select (bank_hi_q) + 8 x 8:1 one-hot rotate (head_oh_q) ----
+  logic [INST_W-1:0] bank_rd [NUM_SLOTS];
+  always_comb begin
+    for (int b = 0; b < NUM_SLOTS; b++) begin
+      bank_rd[b] = bank_hi_q[b] ? buf_q[NUM_SLOTS + b] : buf_q[b];
+    end
+  end
+
+  for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_rd_lane
+    logic [INST_W-1:0] rot_in [NUM_SLOTS];
+    logic [INST_W-1:0] lane_bits;
+    for (genvar h = 0; h < NUM_SLOTS; h++) begin : g_rot
+      localparam int B_IDX = (h + i) & (NUM_SLOTS - 1);
+      assign rot_in[h] = bank_rd[B_IDX];
+    end
+    ttg_onehot_mux #(.N(NUM_SLOTS), .W(INST_W)) u_rd_rot (
+      .sel(head_oh_q), .data(rot_in), .out(lane_bits)
+    );
+    assign head_inst[i] = dis_inst_t'(lane_bits);
+  end
+
+  // ---- banked sparse enqueue compaction: 8 shared 8:1 one-hot muxes + per-half WE ----
+  logic [INST_W-1:0] ren_inst_bits [NUM_SLOTS];
+  always_comb begin
+    for (int j = 0; j < NUM_SLOTS; j++) ren_inst_bits[j] = ren_inst[j];
+  end
+
+  logic [BNK_W-1:0] enq_rank [NUM_SLOTS];
+  assign enq_rank[0] = '0;
+  for (genvar j = 1; j < NUM_SLOTS; j++) begin : g_enq_rank
+    ttg_popcount #(.N(j), .CW(BNK_W)) u_er (
+      .bits(ren_valid[j-1:0]), .count(enq_rank[j])
+    );
+  end
+
+  logic [NUM_SLOTS-1:0] we_lo, we_hi;
+  logic [INST_W-1:0]    bank_wdata [NUM_SLOTS];
+  for (genvar b = 0; b < NUM_SLOTS; b++) begin : g_wr_bank
+    logic [NUM_SLOTS-1:0] wr_lane_oh;
+    logic                 bank_we;
+    always_comb begin
+      for (int j = 0; j < NUM_SLOTS; j++) begin
+        wr_lane_oh[j] = ren_valid[j] && (enq_rank[j] == tail_k_q[b]);
+      end
+      bank_we  = ready_q && !kill && (|wr_lane_oh);
+      we_lo[b] = bank_we && !tail_hi_q[b];
+      we_hi[b] = bank_we &&  tail_hi_q[b];
+    end
+    ttg_onehot_mux #(.N(NUM_SLOTS), .W(INST_W)) u_wr_mux (
+      .sel(wr_lane_oh), .data(ren_inst_bits), .out(bank_wdata[b])
+    );
+  end
+
+  // ---- pointer, count, and pre-registered control next-state ----
+  logic [N_CW-1:0] pop_n, enq_n_raw, enq_n;
+  ttg_popcount #(.N(NUM_SLOTS), .CW(N_CW)) u_pop_cnt (.bits(fire),      .count(pop_n));
+  ttg_popcount #(.N(NUM_SLOTS), .CW(N_CW)) u_enq_cnt (.bits(ren_valid), .count(enq_n_raw));
+
+  always_comb begin
+    enq_n   = ready_q ? enq_n_raw : '0;
+    head_d  = kill ? '0 : (head_q + PTR_W'(pop_n));
+    tail_d  = kill ? '0 : (tail_q + PTR_W'(enq_n));
+    cnt_d   = kill ? '0 : (cnt_q + CNT_W'(enq_n) - CNT_W'(pop_n));
+    ready_d = (cnt_d <= CNT_W'(DEPTH - NUM_SLOTS));
+    for (int i = 0; i < NUM_SLOTS; i++) begin
+      valid_d[i] = (cnt_d > CNT_W'(i));
+    end
+    for (int b = 0; b < NUM_SLOTS; b++) begin
+      head_oh_d[b] = (head_d[BNK_W-1:0] == BNK_W'(b));
+      bank_hi_d[b] = head_d[PTR_W-1] ^ (BNK_W'(b) < head_d[BNK_W-1:0]);
+      tail_hi_d[b] = tail_d[PTR_W-1] ^ (BNK_W'(b) < tail_d[BNK_W-1:0]);
+      tail_k_d[b]  = BNK_W'(b) - tail_d[BNK_W-1:0];
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      head_q    <= '0;
+      tail_q    <= '0;
+      cnt_q     <= '0;
+      ready_q   <= 1'b1;
+      valid_q   <= '0;
+      head_oh_q <= {{(NUM_SLOTS-1){1'b0}}, 1'b1};
+      bank_hi_q <= '0;
+      tail_hi_q <= '0;
+      for (int b = 0; b < NUM_SLOTS; b++) tail_k_q[b] <= BNK_W'(b);
+      for (int e = 0; e < DEPTH; e++)     buf_q[e]    <= '0;
+    end else begin
+      head_q    <= head_d;
+      tail_q    <= tail_d;
+      cnt_q     <= cnt_d;
+      ready_q   <= ready_d;
+      valid_q   <= valid_d;
+      head_oh_q <= head_oh_d;
+      bank_hi_q <= bank_hi_d;
+      tail_hi_q <= tail_hi_d;
+      for (int b = 0; b < NUM_SLOTS; b++) begin
+        tail_k_q[b] <= tail_k_d[b];
+        if (we_lo[b]) buf_q[b]             <= dis_inst_t'(bank_wdata[b]);
+        if (we_hi[b]) buf_q[NUM_SLOTS + b] <= dis_inst_t'(bank_wdata[b]);
+      end
+    end
+  end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      assert (cnt_q <= CNT_W'(DEPTH))
+        else $error("[dispatch_disbuf] cnt_q=%0d > DEPTH=%0d", cnt_q, DEPTH);
+      assert ((head_q + PTR_W'(cnt_q)) == tail_q)
+        else $error("[dispatch_disbuf] ring ptr mismatch head=%0d cnt=%0d tail=%0d", head_q, cnt_q, tail_q);
+      assert (ready_q == (cnt_q <= CNT_W'(DEPTH - NUM_SLOTS)))
+        else $error("[dispatch_disbuf] ready_q=%b mismatch cnt_q=%0d", ready_q, cnt_q);
+      assert ($onehot(head_oh_q))
+        else $error("[dispatch_disbuf] head_oh_q=%b not onehot", head_oh_q);
+      assert (CNT_W'(pop_n) <= cnt_q)
+        else $error("[dispatch_disbuf] pop_n=%0d > cnt_q=%0d", pop_n, cnt_q);
+      if (!kill) begin
+        assert ((cnt_q + CNT_W'(enq_n) - CNT_W'(pop_n)) <= CNT_W'(DEPTH))
+          else $error("[dispatch_disbuf] overflow cnt=%0d enq=%0d pop=%0d", cnt_q, enq_n, pop_n);
+      end
+      for (int i = 0; i < NUM_SLOTS; i++) begin
+        assert (valid_q[i] == (cnt_q > CNT_W'(i)))
+          else $error("[dispatch_disbuf] valid_q[%0d]=%b mismatch cnt_q=%0d", i, valid_q[i], cnt_q);
+        assert (!fire[i] || valid_q[i])
+          else $error("[dispatch_disbuf] fire[%0d] without valid_q", i);
+        if (i > 0) begin
+          assert (!fire[i] || fire[i-1])
+            else $error("[dispatch_disbuf] non-contiguous fire=%b", fire);
+        end
+      end
+    end
+  end
+`endif
+
+endmodule
+
+`default_nettype wire
