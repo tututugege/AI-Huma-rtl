@@ -161,13 +161,17 @@ module isu
     .slow_exu_valid(slow_exu_valid), .slow_exu_preg(slow_exu_preg),
     .fp_raw_valid(fp_raw_valid), .fp_raw_preg(fp_raw_preg));
 
-  // ---- Domain-split slow (registered) wake-up bitmaps + direct 7-bit fast ALU wake-ups ----
-  localparam int LSU_W_N       = 3 * LSU_LDU_COUNT + 2;
+  // ---- Domain-split slow (early) wake-up bitmaps + direct 8-ch LSU L1/L2 CAM + 8-bit fast ALU wake-ups ----
+  // Late LSU L1 [0..LDU-1] and L2a/L2b [2*LDU..3*LDU-1] bypass u_wake_int/u_wake_fp and match directly inside IQ
+  // slots/enq (reusing existing slot L1/L2 comparators, zero added tag comparators); early L3 [LDU..2*LDU-1] and
+  // WBP [3*LDU..3*LDU+1] stay in the centralized slow bitmaps (preserving shared lsu->dis net port load).
+  localparam int LSU_L3_N      = LSU_LDU_COUNT;
+  localparam int LSU_WBP_N     = 2;
   localparam int FP_TAGS       = FPRF_NUM;
   localparam int INT_W         = $clog2(PRF_NUM);
   localparam int FP_INT_RAW_N  = FP_PORT_SLOTS;
-  localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_W_N;
-  localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_W_N;
+  localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_L3_N + LSU_WBP_N;
+  localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_L3_N + LSU_WBP_N;
 
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fast_out
     assign fast_wake_valid[k] = wake_valid[FAST_WAKE_BASE + k];
@@ -207,7 +211,7 @@ module isu
     assign slow_int_preg[B + k]  = wake_preg[DIV_WAKE_BASE + k];
   end
   // Only the last FP port (ISSUE_WIDTH - 1) can write an integer preg via FP countdown slots
-  // (EXP-079 PORT_NO_F2I + I2F-only int ports); the other 20 FP_RAW slots are omitted from u_wake_int.
+  // (EXP-079 PORT_NO_F2I + I2F-only int ports); the other 28 FP_RAW slots are omitted from u_wake_int.
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_si_fp_p
     if (port_has(MASK_FPD, p)) begin : g_fpd
       localparam int R = port_rank(MASK_FPD, p);
@@ -233,18 +237,38 @@ module isu
       end
     end
   end
-  for (genvar k = 0; k < LSU_W_N; k++) begin : g_si_lsu
+  for (genvar k = 0; k < LSU_L3_N; k++) begin : g_si_l3
     localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N;
-    assign slow_int_valid[B + k] = lsu2iss_wake_valid[k];
-    assign slow_int_preg[B + k]  = lsu2iss_wake_preg[k];
+    assign slow_int_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
+    assign slow_int_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
+  end
+  for (genvar k = 0; k < LSU_WBP_N; k++) begin : g_si_wbp
+    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_L3_N;
+    assign slow_int_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
+    assign slow_int_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
   end
   isu_wake_bus #(.N(SLOW_INT_N), .BASE(0), .TAGS(PRF_NUM)) u_wake_int (
     .wake_valid(slow_int_valid), .wake_preg(slow_int_preg), .woken(woken_slow_int));
 
+  // Domain-qualified direct LSU L1/L2 wake valid masks (exact match to u_wake_int / u_wake_fp tag ranges).
+  // Qualifying lsu_l2_wb_valid into lsu_l2_int_v / lsu_l2_fp_v at ISU top also isolates the shared lsu->dis
+  // lsu2iss_wake_valid[8..11] net from per-IQ fanout.
+  logic [LSU_LDU_COUNT-1:0] lsu_l2_wb_valid;
+  logic [LSU_LDU_COUNT-1:0] lsu_l1_int_v, lsu_l1_fp_v;
+  logic [LSU_LDU_COUNT-1:0] lsu_l2_int_v, lsu_l2_fp_v;
+  assign lsu_l2_wb_valid = lsu2iss_wake_valid[2*LSU_LDU_COUNT +: LSU_LDU_COUNT];
+  for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_lsu_dom
+    assign lsu_l1_int_v[k] = lsu_l1_wake_valid[k] && (lsu_l1_wake_preg[k] < PRF_IDX_WIDTH'(PRF_NUM));
+    assign lsu_l1_fp_v[k]  = lsu_l1_wake_valid[k] && (lsu_l1_wake_preg[k] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                             (lsu_l1_wake_preg[k] < PRF_IDX_WIDTH'(FP_TAG_BASE + FP_TAGS));
+    assign lsu_l2_int_v[k] = lsu_l2_wb_valid[k] && (lsu_l2_wake_preg[k] < PRF_IDX_WIDTH'(PRF_NUM));
+    assign lsu_l2_fp_v[k]  = lsu_l2_wb_valid[k] && (lsu_l2_wake_preg[k] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                             (lsu_l2_wake_preg[k] < PRF_IDX_WIDTH'(FP_TAG_BASE + FP_TAGS));
+  end
+
   // Compact slow-only INT WB sources for pure-FF wbbyp tracking (zero 256-bit bitmap in IQ slots):
   //   IQ slots reuse byp_q (fast_prev + mul_prev), spec_t1_q (lsu_l1_prev), and lsu_l2_wake_preg[3:0]
   //   with lsu_l2_wb_valid[3:0]; only 2 slow 8-bit channels (div + compacted FP_LAST INT WB) are added.
-  logic [LSU_LDU_COUNT-1:0] lsu_l2_wb_valid;
   logic [FAST_UNITS-1:0]    fast_prev_eff_valid;
   logic [FP_PORT_SLOTS-1:0] fp_last_int_v, fp_last_int_oh;
   logic [INT_W-1:0]         fp_last_int_p [FP_PORT_SLOTS];
@@ -253,7 +277,6 @@ module isu
   logic [1:0]               wb_slow_valid;
   logic [INT_W-1:0]         wb_slow_preg [2];
 
-  assign lsu_l2_wb_valid = lsu2iss_wake_valid[2*LSU_LDU_COUNT +: LSU_LDU_COUNT];
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fp_eff
     assign fast_prev_eff_valid[k] = fast_prev_valid_q[k] && !fast_cancel_raw[k];
   end
@@ -294,10 +317,15 @@ module isu
     assign slow_fp_valid[LSU_LOAD_WB_WIDTH + k] = fp_raw_valid[k];
     assign slow_fp_preg[LSU_LOAD_WB_WIDTH + k]  = fp_raw_preg[k];
   end
-  for (genvar k = 0; k < LSU_W_N; k++) begin : g_sf_lsu
+  for (genvar k = 0; k < LSU_L3_N; k++) begin : g_sf_l3
     localparam int B = LSU_LOAD_WB_WIDTH + FP_RAW_N;
-    assign slow_fp_valid[B + k] = lsu2iss_wake_valid[k];
-    assign slow_fp_preg[B + k]  = lsu2iss_wake_preg[k];
+    assign slow_fp_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
+    assign slow_fp_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
+  end
+  for (genvar k = 0; k < LSU_WBP_N; k++) begin : g_sf_wbp
+    localparam int B = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_L3_N;
+    assign slow_fp_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
+    assign slow_fp_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
   end
   isu_wake_bus #(.N(SLOW_FP_N), .BASE(FP_TAG_BASE), .TAGS(FP_TAGS)) u_wake_fp (
     .wake_valid(slow_fp_valid), .wake_preg(slow_fp_preg), .woken(woken_slow_fp));
@@ -539,7 +567,8 @@ module isu
              .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N)) u_iq (
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
       .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
-      .lsu_l2_wb_valid(lsu_l2_wb_valid),
+      .lsu_l1_int_v(lsu_l1_int_v), .lsu_l1_fp_v(lsu_l1_fp_v),
+      .lsu_l2_int_v(lsu_l2_int_v), .lsu_l2_fp_v(lsu_l2_fp_v),
       .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),
       .fast_prev_valid(fast_prev_eff_valid), .fast_prev_preg(fast_prev_preg_q),
       .mul_prev_valid(mul_prev_valid_q), .mul_prev_preg(mul_prev_preg_q),
