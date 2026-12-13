@@ -91,7 +91,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 10. 变更记录
 
-- 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`，并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容，`L3_ASYNC_EN=1` 时全隔离 `l3_subsys` 至 `clk_uncore` 域（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
+- 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`（`L3_ASYNC_EN=1` 时合并 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时驱动 `u_crg` 与 `u_l3_subsys`，杜绝单边热复位），并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-28 清理：删参数 `PF_EN`（默认 1、没人覆盖，L1D 预取器固定开），`mem_top` 实例不再传它（周期不变）。

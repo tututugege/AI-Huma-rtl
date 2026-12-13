@@ -73,10 +73,16 @@ if {[sizeof_collection $cdc_rptr_launch] > 0 && [sizeof_collection $cdc_rptr_cap
   set_max_delay $CDC_GRAY_MAX_NS -datapath_only -from $cdc_rptr_launch -to $cdc_rptr_cap
 }
 
-set cdc_act_launch   [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*rd_active_q_reg*/CK || full_name =~ *u_l3_xbar_cdc*rd_active_q_reg*/CK"]
-set cdc_act_cap      [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*wq_rd_active_sync_q_reg*0*/D || full_name =~ *u_l3_xbar_cdc*wq_rd_active_sync_q_reg*0*/D"]
-if {[sizeof_collection $cdc_act_launch] > 0 && [sizeof_collection $cdc_act_cap] > 0} {
-  set_max_delay $CDC_GRAY_MAX_NS -datapath_only -from $cdc_act_launch -to $cdc_act_cap
+set cdc_rd_act_launch [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*rd_active_q_reg*/CK || full_name =~ *u_l3_xbar_cdc*rd_active_q_reg*/CK"]
+set cdc_rd_act_cap    [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*wq_rd_active_sync_q_reg*0*/D || full_name =~ *u_l3_xbar_cdc*wq_rd_active_sync_q_reg*0*/D"]
+if {[sizeof_collection $cdc_rd_act_launch] > 0 && [sizeof_collection $cdc_rd_act_cap] > 0} {
+  set_max_delay $CDC_GRAY_MAX_NS -datapath_only -from $cdc_rd_act_launch -to $cdc_rd_act_cap
+}
+
+set cdc_wr_act_launch [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*wr_active_q_reg*/CK || full_name =~ *u_l3_xbar_cdc*wr_active_q_reg*/CK"]
+set cdc_wr_act_cap    [get_pins -quiet -hier -filter "full_name =~ *u_l2_l3_cdc*rq_wr_active_sync_q_reg*0*/D || full_name =~ *u_l3_xbar_cdc*rq_wr_active_sync_q_reg*0*/D"]
+if {[sizeof_collection $cdc_wr_act_launch] > 0 && [sizeof_collection $cdc_wr_act_cap] > 0} {
+  set_max_delay $CDC_GRAY_MAX_NS -datapath_only -from $cdc_wr_act_launch -to $cdc_wr_act_cap
 }
 
 # FIFO payload array (mem_q) -> read-domain capture is quasi-static by Gray pointer protocol;

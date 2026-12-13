@@ -44,6 +44,7 @@ module ttg_async_fifo #(
   logic [PTR_W-1:0] wptr_bin_q,  wptr_bin_d;
   logic [PTR_W-1:0] wptr_gray_q, wptr_gray_d;
   logic             full_q,      full_d;
+  logic             wr_active_q;
   (* async_reg = "true" *) logic [PTR_W-1:0]       wq_rptr_sync_q [SYNC_STAGES];
   (* async_reg = "true" *) logic [SYNC_STAGES-1:0] wq_rd_active_sync_q;
 
@@ -53,6 +54,7 @@ module ttg_async_fifo #(
   logic             empty_q,     empty_d;
   logic             rd_active_q;
   (* async_reg = "true" *) logic [PTR_W-1:0]       rq_wptr_sync_q [SYNC_STAGES];
+  (* async_reg = "true" *) logic [SYNC_STAGES-1:0] rq_wr_active_sync_q;
 
   // =========================================================================
   // Write Clock Domain (wr_clk / wr_rst_n)
@@ -79,6 +81,7 @@ module ttg_async_fifo #(
       wptr_bin_q          <= '0;
       wptr_gray_q         <= '0;
       full_q              <= 1'b1;
+      wr_active_q         <= 1'b0;
       wq_rd_active_sync_q <= '0;
       for (int s = 0; s < SYNC_STAGES; s++) begin
         wq_rptr_sync_q[s] <= '0;
@@ -87,6 +90,7 @@ module ttg_async_fifo #(
       wptr_bin_q          <= wptr_bin_d;
       wptr_gray_q         <= wptr_gray_d;
       full_q              <= full_d;
+      wr_active_q         <= 1'b1;
       wq_rd_active_sync_q <= {wq_rd_active_sync_q[SYNC_STAGES-2:0], rd_active_q};
       wq_rptr_sync_q[0]   <= rptr_gray_q;
       for (int s = 1; s < SYNC_STAGES; s++) begin
@@ -107,34 +111,38 @@ module ttg_async_fifo #(
   logic              rd_fire;
   logic [ADDR_W-1:0] raddr;
   logic [PTR_W-1:0]  rq_wptr_gray;
+  logic              rq_wr_rst_ok;
 
-  assign rd_valid     = !empty_q;
-  assign rd_fire      = rd_ready && !empty_q;
-  assign raddr        = rptr_bin_q[ADDR_W-1:0];
   assign rq_wptr_gray = rq_wptr_sync_q[SYNC_STAGES-1];
-  assign rd_data      = empty_q ? '0 : mem_q[raddr];
+  assign rq_wr_rst_ok = rq_wr_active_sync_q[SYNC_STAGES-1];
+  assign rd_valid     = (!empty_q) && rq_wr_rst_ok;
+  assign rd_fire      = rd_ready && rd_valid;
+  assign raddr        = rptr_bin_q[ADDR_W-1:0];
+  assign rd_data      = rd_valid ? mem_q[raddr] : '0;
 
   always_comb begin
     rptr_bin_d  = rptr_bin_q + {{(PTR_W-1){1'b0}}, rd_fire};
     rptr_gray_d = (rptr_bin_d >> 1) ^ rptr_bin_d;
-    empty_d     = (rptr_gray_d == rq_wptr_gray);
+    empty_d     = (!rq_wr_rst_ok) || (rptr_gray_d == rq_wptr_gray);
   end
 
   always_ff @(posedge rd_clk) begin
     if (!rd_rst_n) begin
-      rptr_bin_q  <= '0;
-      rptr_gray_q <= '0;
-      empty_q     <= 1'b1;
-      rd_active_q <= 1'b0;
+      rptr_bin_q          <= '0;
+      rptr_gray_q         <= '0;
+      empty_q             <= 1'b1;
+      rd_active_q         <= 1'b0;
+      rq_wr_active_sync_q <= '0;
       for (int s = 0; s < SYNC_STAGES; s++) begin
         rq_wptr_sync_q[s] <= '0;
       end
     end else begin
-      rptr_bin_q        <= rptr_bin_d;
-      rptr_gray_q       <= rptr_gray_d;
-      empty_q           <= empty_d;
-      rd_active_q       <= 1'b1;
-      rq_wptr_sync_q[0] <= wptr_gray_q;
+      rptr_bin_q          <= rptr_bin_d;
+      rptr_gray_q         <= rptr_gray_d;
+      empty_q             <= empty_d;
+      rd_active_q         <= 1'b1;
+      rq_wr_active_sync_q <= {rq_wr_active_sync_q[SYNC_STAGES-2:0], wr_active_q};
+      rq_wptr_sync_q[0]   <= wptr_gray_q;
       for (int s = 1; s < SYNC_STAGES; s++) begin
         rq_wptr_sync_q[s] <= rq_wptr_sync_q[s-1];
       end

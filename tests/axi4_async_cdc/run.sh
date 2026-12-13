@@ -85,6 +85,29 @@ if [ "$rc_fi_sync" -eq 0 ]; then
 fi
 echo "PASS fault_inject_broken_full_sync: rc=$rc_fi_sync (caught: $(head -n 1 "$OUT/fi_sync/run.log"))"
 
+# Fault C: Break symmetric write-active interlock on read side (rd_valid ignores wr_active_q -> stale replay on skewed reset)
+mkdir -p "$OUT/fi_wract"
+sed 's/assign rq_wr_rst_ok = rq_wr_active_sync_q\[SYNC_STAGES-1\];/assign rq_wr_rst_ok = 1'\''b1;/' \
+  "$ROOT/rtl/common/ttg_async_fifo.sv" > "$OUT/fi_wract/ttg_async_fifo.sv"
+verilator --cc --exe --build -j "$JOBS" -Wno-fatal -Wno-lint \
+  --top-module axi4_async_bridge \
+  -Mdir "$OUT/fi_wract/obj" \
+  -CFLAGS "-O2 -std=c++17" \
+  "$OUT/fi_wract/ttg_async_fifo.sv" \
+  "$ROOT/rtl/memsys/l3_subsys/axi4_async_bridge.sv" \
+  "$DIR/tb_axi4_async_cdc.cpp" \
+  -o "$OUT/fi_wract/tb" > "$OUT/fi_wract/build.log" 2>&1
+
+set +e
+"$OUT/fi_wract/tb" 2000 > "$OUT/fi_wract/run.log" 2>&1
+rc_fi_wract=$?
+set -e
+if [ "$rc_fi_wract" -eq 0 ]; then
+  echo "ERROR: Fault injection C (broken wr_active read interlock) unexpectedly PASSED!" >&2
+  exit 1
+fi
+echo "PASS fault_inject_broken_wr_active_interlock: rc=$rc_fi_wract (caught: $(grep -m1 FAIL "$OUT/fi_wract/run.log"))"
+
 if [ -n "$CORE_PROG" ]; then
   echo "=== [3/3] Full-core L3_ASYNC_EN=1 dual-clock FM test (clk_uncore = 1/2 clk_core, prog=$CORE_PROG) ==="
   . "$ROOT/scripts/env.sh"

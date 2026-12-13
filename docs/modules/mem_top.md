@@ -51,7 +51,7 @@ depth: 待测（由协调者补）
 | 入 / 出 | `env_modeled`、`env_rdata`、`env_rd_en/addr/func3` | 测试台里的设备模型（见 peripheral_axi.md） |
 | 入 / 出 | `d_*` | DDR 的 AXI 从口（测试台里的 `SimDDR`） |
 | 入 / 出 | `mmio_ar*`/`r*`/`aw*`/`w*`/`b*` | 可选 64-bit 完整 AXI4 外部 MMIO 主口（单拍）（`EXT_MMIO_EN=1` 启用，保留精确字节地址） |
-| 入 / 出 | `clk_uncore`、`rst_uncore_n`、`dft_test_mode`、`l3_rst_n_o`、`l3_init_done` | L3 独立时钟/复位域端口（`L3_ASYNC_EN=1` 时有效；默认 `L3_ASYNC_EN=0` 时 L3 直接复用 `clk`/`rst_n`/`rst_sw_addr`） |
+| 入 / 出 | `clk_uncore`、`rst_uncore_n`、`dft_test_mode`、`l3_rst_n_o`、`l3_init_done` | L3 独立时钟/复位域端口（`L3_ASYNC_EN=1` 时有效，集成契约要求 `rst_n` 与 `rst_uncore_n` 源自同一共同功能复位源、禁止单边热复位；默认 `L3_ASYNC_EN=0` 时 L3 直接复用 `clk`/`rst_n`/`rst_sw_addr`） |
 | 出 | `phase0` | 给测试台：CPU 域寄存器（核没有使能）只在这一拍更新 |
 
 ## 4. 结构

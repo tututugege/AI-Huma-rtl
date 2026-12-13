@@ -18,6 +18,11 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  // L3 async clock/reset integration contract (L3_ASYNC_EN=1):
+  //   rst_n (clk_core domain) and rst_uncore_n (raw async reset into l3_subsys clk_uncore domain)
+  //   MUST be driven from a single joint functional reset source (e.g. por_rst_n & rst_uncore_n &
+  //   ~sw_rst_req in chip_top) so both sides of u_l2_l3_cdc always enter reset together and never
+  //   perform a unilateral hot-reset of only one clock domain.
   input  logic clk_uncore,
   input  logic rst_uncore_n,
   input  logic dft_test_mode,
