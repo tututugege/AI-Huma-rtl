@@ -70,10 +70,27 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   localparam int OC_ID_W = DDR_ID_W + 1;
 
   // ---- CRG ----
+  // Joint reset contract (L3_ASYNC_EN=1): combine por_rst_n & rst_uncore_n into a single common
+  // functional reset source feeding BOTH clk_core CRG (u_crg) and clk_uncore L3 reset sync
+  // (u_l3_subsys), preventing unilateral hot-reset of only one side of the async CDC bridge.
   logic sys_rst_n, rtc_tick, sw_rst_req;
+  logic joint_por_rst_n, raw_uncore_rst_n, l3_clk_int, l3_rst_n, l3_init_done;
   logic [ttg_sram_pkg::SRAM_SWEEP_AW-1:0] rst_sw_addr;
+
+  if (L3_ASYNC_EN) begin : g_uncore_async
+    assign l3_clk_int       = clk_uncore;
+    assign joint_por_rst_n  = dft_test_mode ? por_rst_n    : (por_rst_n & rst_uncore_n);
+    assign raw_uncore_rst_n = dft_test_mode ? rst_uncore_n : (joint_por_rst_n & ~sw_rst_req);
+  end else begin : g_uncore_sync
+    assign l3_clk_int       = clk_core;
+    assign joint_por_rst_n  = por_rst_n;
+    assign raw_uncore_rst_n = sys_rst_n;
+    logic unused_uncore_pins;
+    assign unused_uncore_pins = &{1'b0, clk_uncore, rst_uncore_n};
+  end
+
   soc_crg u_crg (
-    .clk_core, .clk_rtc, .por_rst_n, .ext_ndmreset(1'b0), .sw_rst_req,
+    .clk_core, .clk_rtc, .por_rst_n(joint_por_rst_n), .ext_ndmreset(1'b0), .sw_rst_req,
     .dft_test_mode, .dft_scan_en, .sys_rst_n, .rst_sw_addr, .rtc_tick
   );
 
@@ -171,16 +188,6 @@ module chip_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; import soc_pkg::*;
   logic [255:0] c_rdata, c_wdata;
   logic [1:0]   c_bresp;
 
-  logic raw_uncore_rst_n, l3_clk_int, l3_rst_n, l3_init_done;
-  if (L3_ASYNC_EN) begin : g_uncore_async
-    assign l3_clk_int       = clk_uncore;
-    assign raw_uncore_rst_n = dft_test_mode ? rst_uncore_n : (rst_uncore_n & por_rst_n & ~sw_rst_req);
-  end else begin : g_uncore_sync
-    assign l3_clk_int       = clk_core;
-    assign raw_uncore_rst_n = sys_rst_n;
-    logic unused_uncore_pins;
-    assign unused_uncore_pins = &{1'b0, clk_uncore, rst_uncore_n};
-  end
   logic unused_l3_aux;
   assign unused_l3_aux = &{1'b0, l3_init_done, m_rlast};
 

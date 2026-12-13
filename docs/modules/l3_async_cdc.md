@@ -51,7 +51,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 | 入 | `wr_clk`, `wr_rst_n` | 写域 | 写时钟与写域同步复位（低有效，由对应域 CRG/`ttg_rst_sweep` 同步释放） |
 | 入/出 | `wr_valid`, `wr_ready`, `wr_data[WIDTH-1:0]` | 写域 | 标准 valid/ready 写入端口；`wr_ready = !full_q`（纯寄存 Moore 输出） |
 | 入 | `rd_clk`, `rd_rst_n` | 读域 | 读时钟与读域同步复位（低有效） |
-| 出/入 | `rd_valid`, `rd_ready`, `rd_data[WIDTH-1:0]` | 读域 | FWFT 读出端口；`rd_valid = !empty_q`（纯寄存 Moore 输出），`!rd_valid` 时 `rd_data` 恒 0 |
+| 出/入 | `rd_valid`, `rd_ready`, `rd_data[WIDTH-1:0]` | 读域 | FWFT 读出端口；`rd_valid = !empty_q && rq_wr_active_sync_q[SYNC_STAGES-1]`（含写域激活互锁），`!rd_valid` 时禁止 pop 且 `rd_data` 恒 0 |
 
 ### 3.2 `axi4_async_bridge`
 
@@ -94,17 +94,17 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 | `synth/sdc/chip_pr_template.sdc` | P&R 签核级 SDC 模板（异步时钟组、Gray-code max_delay、196 颗 2-cycle SRAM、rst_sw_addr 多周期） |
 
 状态（`axi4_async_bridge` `BYPASS=0, FIFO_DEPTH=8, SYNC_STAGES=2`）：
-- 5 个 `ttg_async_fifo` 各自保存 `mem_q [DEPTH]`（1D unpacked，无复位）、`wptr_bin_q` / `wptr_gray_q` / `rptr_bin_q` / `rptr_gray_q`（各 4-bit）、`wq_rptr_sync_q [2]` / `rq_wptr_sync_q [2]`（2-FF 同步器）、`rd_active_q` / `wq_rd_active_sync_q [2]`（对端就绪同步器）、`full_q` / `empty_q`。总数据存储 `8 × (46 + 46 + 289 + 263 + 8) = 5,216 bit` FF，外加约 135 bit 控制/同步 FF。
+- 5 个 `ttg_async_fifo` 各自保存 `mem_q [DEPTH]`（1D unpacked，无复位）、`wptr_bin_q` / `wptr_gray_q` / `rptr_bin_q` / `rptr_gray_q`（各 4-bit）、`wq_rptr_sync_q [2]` / `rq_wptr_sync_q [2]`（2-FF 同步器）、`wr_active_q` / `rq_wr_active_sync_q [2]` + `rd_active_q` / `wq_rd_active_sync_q [2]`（双向对端就绪同步器）、`full_q` / `empty_q`。总数据存储 `8 × (46 + 46 + 289 + 263 + 8) = 5,216 bit` FF，外加约 150 bit 控制/同步 FF。
 
 ## 5. 一拍内的数据流与复位安全
 
 ### 5.1 异步 FIFO 指针与数据安全
 - **写域（`wr_clk`）**：当 `wr_valid && !full_q` 时将 `wr_data` 写入 `mem_q[waddr]`，同时用格雷码增量更新 `wptr_bin_q`、`wptr_gray_q`；`full_d` 由下一拍 `wptr_gray_d == (wq_rptr_sync_q[SYNC_STAGES-1] ^ FULL_XOR_MASK)` 以及 `!wq_rd_active_sync_q[SYNC_STAGES-1]` 决定。
-- **读域（`rd_clk`）**：当 `rd_ready && !empty_q` 时推进 `rptr_bin_q`、`rptr_gray_q`；`empty_d` 由 `rptr_gray_d == rq_wptr_sync_q[SYNC_STAGES-1]` 决定；`rd_data = empty_q ? '0 : mem_q[raddr]`。因 `wptr_gray_q` 须经 `SYNC_STAGES >= 2` 拍同步后才会释放 `empty_q`，读取时对应槽位数据早已在写域稳定且在读指针回传前不会被覆盖，无亚稳态风险。
+- **读域（`rd_clk`）**：对称引入 `wr_active_q → rq_wr_active_sync_q` 2-FF 同步，`rd_valid = !empty_q && rq_wr_active_sync_q[SYNC_STAGES-1]`，`rd_fire = rd_ready && rd_valid`（写域未激活时禁止 pop 且 `rd_data` 恒 0）；`empty_d = (!rq_wr_active_sync_q[SYNC_STAGES-1]) || (rptr_gray_d == rq_wptr_sync_q[SYNC_STAGES-1])`。因 `wptr_gray_q` 须经 `SYNC_STAGES >= 2` 拍同步后才会释放 `empty_q`，读取时对应槽位数据早已在写域稳定且在读指针回传前不会被覆盖，无亚稳态风险。
 
-### 5.2 异步复位与跨频扫表互锁（关键流片细节）
-- 当 `L3_ASYNC_EN=1` 且 `clk_uncore` 慢于 `clk_core`（如 1:2）时，`core_tile` 的 4100 拍 `ttg_rst_sweep` 会比 `l3_subsys` 先释放 `core_rst_n`（约早 4100 拍）。
-- `ttg_async_fifo` 在读域寄存 `rd_active_q`（复位为 0，读域释放后置 1），并在写域经 2-FF 同步为 `wq_rd_active_sync_q`，读域未就绪期间强制 `full_q = 1`（`wr_ready = 0`）。因此 `core_tile` 发出的首个 L2 缺失请求在 `l2_arready=0` 处合规背压，直到 `l3_subsys` 完成自身 `clk_uncore` 域 4100 拍 SRAM 扫表并释放 `l3_rst_n_o` 后，两侧才以严格对齐的 0 指针启动传输，杜绝指针漂移、未扫表读脏 SRAM 以及 reset-to-data 跨域混用。
+### 5.2 共同复位契约与双向跨频扫表互锁（关键流片细节）
+- **顶层共同复位契约（禁止单边热复位）**：`L3_ASYNC_EN=1` 时，`mem_top` 的 `rst_n`（`clk_core` 域）与 `rst_uncore_n`（`clk_uncore` 域）**必须源自同一共同功能复位源**，严禁单边热复位清空指针。在 `chip_top.sv` 中 `joint_por_rst_n = dft_test_mode ? por_rst_n : (por_rst_n & rst_uncore_n)`，分别送入 `u_crg`（`clk_core` 2-FF 同步释放 + `ttg_rst_sweep`）和 `raw_uncore_rst_n = joint_por_rst_n & ~sw_rst_req` → `u_l3_subsys`（`clk_uncore` 2-FF 同步释放 + `u_l3_rst_sweep`），确保 `por_rst_n`、`rst_uncore_n` 或 `sw_rst_req` 任意一侧触发复位时，两域共同异步进复位、各自同步释放并重新扫表，彻底杜绝非零指针（如 `wptr=rptr=3`）单边归零重放旧槽位脏数据或在途事务丢失。
+- **双向释放偏斜互锁**：无论 `clk_uncore` 慢于 `clk_core`（`core_rst_n` 早释放 ~4100 拍）还是快于 `clk_core`（`l3_rst_n` 早释放），`ttg_async_fifo` 双向同步 `rd_active_q → wq_rd_active_sync_q`（封锁 `wr_ready`）与 `wr_active_q → rq_wr_active_sync_q`（封锁 `rd_valid` 与 pop），确保双侧均完成复位释放并以对齐的 0 指针启动传输，且无 reset-to-data 跨域混用。
 - 在 `chip_top` 启用 `L3_ASYNC_EN=1` 时，`u_mem` 下游 `d_*`（`clk_uncore` 域）与 `u_xbar`（`clk_core` 域）之间同样例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），保证 `l3_subsys` 进出口两端全隔离。
 
 ## 6. 关键路径与深度
@@ -131,9 +131,10 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 8. 验证
 
-1. **独立双时钟 Verilator CDC 压力测试 + 故障注入**（`tests/axi4_async_cdc/run.sh`，`--assert --x-assign unique --x-initial unique`，`compute-node`）：
+1. **独立双时钟 Verilator CDC 压力测试 + 定向共同复位测试 + 3 项故障注入**（`tests/axi4_async_cdc/run.sh`，`--assert --x-assign unique --x-initial unique`）：
    - `1:1_phase_shift`（30,000 txns）、`3:2_non_integer`（30,004 txns）、`2:1_fast_core`（30,004 txns）、`1:2_fast_uncore`（30,003 txns），合计 **120,011 事务**，含双向偏斜中途复位、背压与背靠背满速流，**0 错误**；
-   - 故障注入：`fault_inject_broken_gray`（破坏格雷码）报 `rc=1`；`fault_inject_broken_full_sync`（破坏满/对端同步保护）报 `rc=1`。
+   - 8 项定向非零指针共同复位测试：覆盖 `wptr=rptr=3` 非零指针空队列、非空在途队列与满队列背压状态下单边拉低 `rst_uncore_n` 或 `por_rst_n`（含双向断言与释放偏斜），实测 0 旧数据重放、0 误握手、0 挂起、复位后 5×16 新事务 100% 精确送达；
+   - 3 项故障注入：`fault_inject_broken_gray`（破坏格雷码）、`fault_inject_broken_full_sync`（破坏满/同步保护）、`fault_inject_broken_wr_active_interlock`（移除写域激活互锁，复现 `wptr=rptr=3` 旧数据重放 `spurious_valid=4`）均捕错报 `rc=1`。
 2. **`L3_ASYNC_EN=1` 真双时钟整核 `core_tb` 功能验证**（`tests/axi4_async_cdc/soc_top_async_l3.sv` + `tb_core_async_l3.cpp`，`clk_uncore = 1/2 clk_core`，`--assert --x-assign unique --x-initial unique`，`librefcpu` 逐条金标对拍，`compute-node`）：
    - 实测 `core_init_cyc = 4110`、`l3_init_cyc = 8213`（验证跨 4,103 拍扫表偏斜的对端复位互锁）；
    - `dcache-conflict-writeback`（1,906 提交）、`dcache-mshr-pressure`（93 提交）、`memory-stress`（**7,127,283 提交**）全部 `fm_fail=0, done=1`。
@@ -149,4 +150,5 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 10. 变更记录
 
+- 2026-12-13（`rtl/l3-async-cdc` R2 修复）：`ttg_async_fifo.sv` 新增对称写域激活互锁（`wr_active_q → rq_wr_active_sync_q` 2-FF 同步，`rd_valid = !empty_q && rq_wr_rst_ok` 且 `!rq_wr_rst_ok` 时禁 pop）；`chip_top.sv` 在 `L3_ASYNC_EN=1` 下合并共同复位源 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时喂给 `u_crg` 与 `u_l3_subsys` 杜绝单边热复位；`tests/axi4_async_cdc` 补非零指针空/非空/背压满队列单边触发共同复位定向测试与故障注入。
 - 2026-12-13（`rtl/l3-async-cdc`）：新建 `ttg_async_fifo.sv`、`axi4_async_bridge.sv`、`l3_subsys.sv`、`core_tile_mem.sv` 与 `synth/sdc/chip_pr_template.sdc`，完成 `core_tile` vs `l3_subsys` 物理边界解耦与 L2↔L3 256-bit 5 通道异步 CDC 桥（默认 `L3_ASYNC_EN=0` 严格 0-cycle 直通）。
