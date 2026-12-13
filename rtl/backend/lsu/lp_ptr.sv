@@ -23,10 +23,10 @@ module lp_ptr
   input  logic [SQW-1:0]      cm_stq_idx [NCM],
   input  logic [SQ-1:0]       wbd_vec,
   output logic [SQ-1:0]       cm_go,
-  // P10 allocation
-  input  logic [NDIS-1:0]     al_req,
+  // P10 allocation (NDIS_ST=4 active store ports, prefix-compact from port 0)
+  input  logic [NDIS_ST-1:0]  al_req,
   output logic [SQ-1:0]       al_v,
-  output logic [SQ*NDIS-1:0]  al_slot,
+  output logic [SQ*NDIS_ST-1:0] al_slot,
   // P11 mispredict cut (entry ROB pointer)
   input  logic [ROBW-1:0]     sq_rob_idx [SQ],
   input  logic [SQ-1:0]       sq_rob_flag,
@@ -37,6 +37,8 @@ module lp_ptr
   output logic [SQW-1:0]      head_w,
   output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_w (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
   output logic                head_flag_w,
+  output logic [CNTW-1:0]     tail_tag_w,    // pure FF {stq_tail_flag, stq_tail} for 0-level lp_out
+  output logic [CNTW-1:0]     stq_free_w,    // pure FF (SQ - count_w) for 0-level lp_out
   output logic [CNTW-1:0]     count_w,
   output logic [CNTW-1:0]     ccount_w,
   output logic [SQ-1:0]       alive_w,       // inside [head, head + count) at the start of the cycle (registered FF)
@@ -47,11 +49,13 @@ module lp_ptr
   output logic [SQ-1:0]       alive_fl       // rank < count after P11 (srp / unit views)
 );
 
-  logic [CNTW-1:0] head_tag_q, commit_tag_q, tail_tag_q;
+  logic [CNTW-1:0] head_tag_q, commit_tag_q, tail_tag_q, stq_free_q;
   logic [SQ-1:0]   alive_q, cmt_q;
 
   assign head_w      = head_tag_q[SQW-1:0];
   assign head_flag_w = head_tag_q[SQW];
+  assign tail_tag_w  = tail_tag_q;
+  assign stq_free_w  = stq_free_q;
   assign count_w     = tail_tag_q - head_tag_q;
   assign ccount_w    = commit_tag_q - head_tag_q;
 
@@ -86,20 +90,17 @@ module lp_ptr
     assign cm_go[s] = |by_port;
   end
 
-  // ---- P10: dispatch slot i takes the entry tail + (number of requests before it) ----
-  logic [CNTW-1:0] n_req [NDIS+1];
+  // ---- P10: prefix-compact NDIS_ST=4 store allocation (constant tail+0..3 offsets from FF tail_tag_q) ----
+  logic [CNTW-1:0] n_al_req;
   logic [CNTW-1:0] tail_tag_al;
-  for (genvar i = 0; i <= NDIS; i++) begin : g_nreq
-    localparam logic [NDIS-1:0] BELOW = NDIS'((64'(1) << i) - 64'(1));
-    ttg_popcount #(.N(NDIS), .CW(CNTW)) u_n (.bits(al_req & BELOW), .count(n_req[i]));
-  end
-  assign tail_tag_al = tail_tag_q + n_req[NDIS];
+  ttg_popcount #(.N(NDIS_ST), .CW(CNTW)) u_n_al (.bits(al_req), .count(n_al_req));
+  assign tail_tag_al = tail_tag_q + n_al_req;
   for (genvar s = 0; s < SQ; s++) begin : g_al
-    logic [NDIS-1:0] hit;
-    for (genvar i = 0; i < NDIS; i++) begin : g_p
-      assign hit[i] = al_req[i] && (tail_tag_q[SQW-1:0] + SQW'(n_req[i])) == SQW'(s);
+    logic [NDIS_ST-1:0] hit;
+    for (genvar i = 0; i < NDIS_ST; i++) begin : g_p
+      assign hit[i] = al_req[i] && ((tail_tag_q[SQW-1:0] + SQW'(i)) == SQW'(s));
     end
-    assign al_slot[s * NDIS +: NDIS] = hit;
+    assign al_slot[s * NDIS_ST +: NDIS_ST] = hit;
     assign al_v[s] = |hit;
   end
 
@@ -189,12 +190,15 @@ module lp_ptr
                                    (alive_q | al_v);
   assign alive_d = alive_pre_ret & ~ev_ret;
   assign cmt_d   = cmt_mask & ~ev_ret;
+  logic [CNTW-1:0] stq_free_d;
+  assign stq_free_d = CNTW'(SQ) - (tail_tag_d - head_tag_d);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       head_tag_q   <= '0;
       commit_tag_q <= '0;
       tail_tag_q   <= '0;
+      stq_free_q   <= CNTW'(SQ);
       head_ge_q    <= '1;
       alive_q      <= '0;
       cmt_q        <= '0;
@@ -202,6 +206,7 @@ module lp_ptr
       head_tag_q   <= head_tag_d;
       commit_tag_q <= commit_tag_d;
       tail_tag_q   <= tail_tag_d;
+      stq_free_q   <= stq_free_d;
       head_ge_q    <= SQ'(64'(-1) << head_d);
       alive_q      <= alive_d;
       cmt_q        <= cmt_d;
@@ -214,6 +219,13 @@ module lp_ptr
     thermo = (cnt >= CNTW'(SQ)) ? '1 : ~('1 << cnt[SQW-1:0]);
     return SQ'(rotl64(64'(thermo), head));
   endfunction
+  assert property (@(posedge clk) disable iff (!rst_n)
+    stq_free_q == (CNTW'(SQ) - count_w))
+    else $error("[lp_ptr] stq_free_q=%0d != SQ-count=%0d", stq_free_q, CNTW'(SQ) - count_w);
+  for (genvar i = 1; i < NDIS_ST; i++) begin : g_sva_al_compact
+    assert property (@(posedge clk) disable iff (!rst_n) !al_req[i] || al_req[i-1])
+      else $error("[lp_ptr] al_req not prefix-compact: %b", al_req);
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
     alive_q == ring_mask_ref(head_w, count_w))
     else $error("[lp_ptr] alive_q mismatch: alive_q=%h ref=%h head=%0d count=%0d",

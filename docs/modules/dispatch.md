@@ -9,6 +9,15 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 
 # dispatch 设计文档
 
+> **2026-12-13 `rtl/dis-0cyc`（纯 0-cycle 提频与瘦身：`OPT-D1b` + `OPT-D2` + `OPT-D3b` + `OPT-D4`）**：
+> - **`OPT-D1b`（剥离 LSU 请求数据 `fire`/授权耦合 + 缩 `6 LD / 4 ST`）**：`dispatch_lsu_alloc` 用精确位宽 3-bit `ttg_popcount` 计算 `ld_rank`/`st_rank`，生成纯寄存前向独热选择 `ld_owner_raw[0..5]` / `st_owner_raw[0..3]` 与 6 路独热 `ldq_idx` mux；`dispatch_lsu_req` 仅用 `fire` 门控 `st_req[0..3]` / `ld_req[0..5]`（`st_req[4..7]`、`ld_req[6..7]` 恒 0，顶层端口签名不变），所有数据载荷（`mdp / pc / rob_idx / rob_flag`）纯由 `owner_raw` 选通，`ld_idx[0..5]` 直通 `ldq_alloc_idx[0..5]`（消除 8:1 mux 与 `fire`/`ldq_free` 对 `lp_mdp` 的延迟耦合）；删除未读死线 `st_func3` / `st_stq_flag`。
+> - **`OPT-D2`（静态译码前移寄存 + 1-bit `iq_alloc` + 22 口 `iq_req` 消 39 份 `u_mux2`）**：
+>   - `dis_pkg::dis_dec_t` 在 `dispatch_inst_stage` 写入前利用 `ren2dis_uop` 的早到静态字段（`0.05–0.10 ns`：`itype / func7 / fp_cls / me_elim / dest_en / dest_areg / dest_fp / csr_idx`）一次性预译并寄存 `cls / is_csr_like / is_wfi / is_amo_rmw / is_amo_swap / is_amo_lr / has_int / is_int_steer / int_fixed_q0 / int_fixed_q1 / dest_written / busy_set_en / fs_need / int_op / br_op / fp_op / expect_mask`；
+>   - 利用 `AMO.RMW` 严格队头独占不变量（任何 `fire` 的 `AMO.RMW` 必为组内首条有效指令且阻塞所有后续 lane），将 `dispatch_iq_alloc` 由 2-bit 串行前缀和重构为 1-bit 并行 3-bit `ttg_popcount`（`AMO.RMW` 仅检 `ready_num[IQ_MEM] >= 2`）；
+>   - `dispatch_iq_req` 裁剪为 5 队列真实入队宽度 `EW = {4, 6, 4, 4, 4}`（40→22 活跃口，高口绑 0 保持顶层端口不变），彻底删除全部 40 份 `u_mux2` 与 39 份 2:1 mux，仅在 `IQ_MEM` Port 1 由 `ttg_first_set(inst_valid)` 检出队头 `AMO.RMW` 时复用单份 `u_mux_amo2` 输出其 `K_STA` uop。
+> - **`OPT-D3b`（`dispatch` 内部 `busy_table` / `src_busy` INT/FP 分域，零触碰 `isu/`）**：`dispatch_busy_table` 拆分为 `busy_int_q[256]`（8-bit `3+3+2` 预译码，35 路唤醒，其中 MUL/DIV/ALU 9 路省去域检查）与 `busy_fp_q[96]`（7-bit `3+2+2` 预译码，仅 26 路唤醒，剔除 9 路纯 INT 通道）；`cancel_v` 拆分为 `cancel_int[256]`（4 LSU + 6 ALU）与 `cancel_fp[96]`（仅 4 路早到 LSU cancel，彻底隔离 `0.64 ns` `iss_awake_cancel`）；`dispatch_src_busy` 按域分别查 `256:1` / `96:1`（`src3` 仅查 `96:1` 并仅比 FP 写目的）。
+> - **`OPT-D4`（删冗余 `rob_fit` + 并行 `rob_idx` + 清理死字段与过期注释）**：因 `RenLog` 深度 256 严格保证 `$countones(inst_valid) <= rob_free`，移除 `dispatch_fire_ctl` 中 8 级串行 `rob_fit`（加 SVA 守护）；`dispatch_core` 的 `rob_idx` 改用并行 `ttg_popcount`；`dis_inst_t` 删除未读 `is_rvc` 并将 `diag_val` 缩至 32-bit（出口零扩展至 64-bit 保持端口签名不变，加 SVA 校验高 32 位恒 0）；新增模块级 0-cycle 等价测试 `tests/dis_0cyc_eq/`（含故障注入）。
+
 > **2026-12-10 `rtl/prf-p2a`（删 `IQ_BR`、单 uop `JAL/JALR`、1-FF 零串行平衡派发）**：
 > - 删除 `IQ_BR`（`IQ_NUM: 6 → 5`，`IQ_INT=0, IQ_MEM=1, IQ_STD=2, IQ_FP=3, IQ_INT1=4`）；`issue_port_cap` 将 `OP_MASK_BR` 并入 Port 4/5（`ISSUE_WIDTH: 18 → 16`）；
 > - `JAL`/`JALR` 改为单 uop（`dis_classify` 对 `JAL`/`JALR` 置 `to_int=0, to_br=1`；`dispatch_decompose` 直接发 `K_BR` 的 `UOP_JUMP` 并保留 `dest_en`，删除 `K_INT` 侧的 `pc+4` 拆分 uop 与 `is_rvc` 立即数覆盖）；`K_BR` 完成组改为 `CPLT_G0`（随 Port 4/5 ALU 通道完成，不再有独立 `ROB_WB_BR`）；
@@ -23,8 +32,8 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 分派：重命名之后、进发射队列之前的一级寄存器。每拍对这一级里的 8 条指令（每条占一个 lane）做：
 
 1. 分配资源：每条指令的 ROB 位置（`rob_idx`、`rob_flag`）、load 的 LDQ 项、load / store 的 STQ 位置；
-2. 拆成微操作（uop）：一条指令拆成最多每种一个的 uop，种类 `K_INT / K_LD / K_STA / K_STD / K_BR / K_FP`（例：store 拆成 STA 和 STD，JAL / JALR 拆成 INT（算 pc + 4）和 BR（跳转），AMO 读改写拆成 LD、STA、STD）；
-3. 把 uop 映射到 6 个发射队列（INT0、内存（load 和 STA 合并）、STD、BR、FP、INT1），按队列的剩余空间和入队 lane 数决定这条指令能不能整条放下；
+2. 拆成微操作（uop）：一条指令拆成最多每种一个的 uop，种类 `K_INT / K_LD / K_STA / K_STD / K_BR / K_FP`（例：store 拆成 STA 和 STD，JAL / JALR 单 uop 走 `K_BR`，AMO 读改写拆成 LD、STA、STD）；
+3. 把 uop 映射到 5 个发射队列（INT0、内存（load 和 STA 合并）、STD、FP、INT1），按队列的剩余空间和入队 lane 数决定这条指令能不能整条放下；
 4. 算源寄存器的"还在等"位（`src*_busy`）：查忙表、叠加本拍的唤醒、本组里比自己老的指令写了同一个物理寄存器的也算在等；
 5. 决定哪些 lane 本拍分派（`dis_fire`），并把 ROB 入队、发射队列入队（`dis2iss`）、LSU 的 LDQ / STQ 分配（`dis2lsu`）、对重命名的反压（`dis2ren.ready`）同时发出。
 
@@ -125,14 +134,14 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 
 ### 5.3 拆分与入队
 
-- 每个 lane 用 `dispatch_decompose` 得到它每种 uop 和 `expect_mask`；STORE：STA 只用 src1，STD 只用 src2；AMO：LD 不用 src2，STA 的 `dest_en` 只在 SC 时为 1（SC 的 0 / 1 结果走 STA 的写回），STD 标 `is_atomic`、读改写的 STD 的数据源是 load 的目的寄存器（SWAP 不用等它）；JAL / JALR 的 INT uop 立即数是指令长度（压缩指令 2，否则 4），不读源寄存器；
-- `expect_mask`：有 INT / LD / FP uop 则含 G0，有 BR / STA 则含 G1，有 STD 则含 G2；SC 固定为 G0 | G2；
-- `dispatch_iq_alloc`：每个队列，这个 lane 前面所有有效 lane 已经占了 `used` 个口，本 lane 要放 `cnt`（0、1，内存队列最多 2）个，`used + cnt <= ready_num[q]` 才算该队列放得下；各队列都放得下才 `fit`。`ready_num` 已经取过入队 lane 数的上限（isu.md），所以不再单独比较入队宽度；
-- `dispatch_iq_req`：口号 = `used`；只有 fire 的 lane 才驱动请求口，所以不需要"撤回"。
+- 每个 lane 用 `dispatch_decompose`（复用 `dispatch_inst_stage` 预寄存的静态译码 `dis_dec_t`）得到它每种 uop 和 `expect_mask`；STORE：STA 只用 src1，STD 只用 src2；AMO：LD 不用 src2，STA 的 `dest_en` 只在 SC 时为 1（SC 的 0 / 1 结果走 STA 的写回），STD 标 `is_atomic`、读改写的 STD 的数据源是 load 的目的寄存器（SWAP 不用等它）；JAL / JALR 为单 uop `K_BR`（`UOP_JUMP`），保留 `dest_en` 写回链接值；
+- `expect_mask`：有 INT / BR / LD / FP uop 则含 G0，有 STA 则含 G1，有 STD 则含 G2；SC 固定为 G0 | G2；
+- `dispatch_iq_alloc`：基于 `AMO.RMW` 严格队头独占不变量，对每队列仅用 1-bit 并行 3-bit `ttg_popcount` 计算前序有效占用 `used_pos`（0..7），普通 uop 判 `used_pos < ready_num[q]`、`AMO.RMW` 判 `ready_num[IQ_MEM] >= 2`；各队列都放得下才 `fit`。`ready_num` 已经取过入队 lane 数的上限（`EW = {4, 6, 4, 4, 4}`，见 isu.md），所以不再单独比较入队宽度；
+- `dispatch_iq_req`：仅实例化 22 个活跃入队口（高口恒 0 保持端口宽度不变），`req_uop` 仅用 `inst_valid` 与 `used_pos` 选通、`fire` 仅门控 `req_valid`；全模块仅在 `IQ_MEM` Port 1 保留单份 `AMO.RMW` 第二 uop（`K_STA`）旁路 mux（由 `ttg_first_set(inst_valid)` 触发）。
 
 ### 5.4 fire
 
-lane i 可以分派的条件（`dispatch_fire_ctl`）：寄存器里有指令、LSU 项够（`lsu_ok`）、队列放得下（`fit`）、ROB 不满（`rob_ready`）、ROB 空闲项数大于它前面有效 lane 数、没有全局冲刷（`rob_flush | dec_mispred | rob2dis_stall`）、不被串行化挡住。**串行化**：CSR 类（CSR、MRET、ECALL、EBREAK）和 AMO 要求 ROB 为空且前面没有有效 lane（它们独占）。此外前面任何一个有效 lane 没能 fire 就挡住所有更年轻的 lane（顺序分派）；AMO 或 WFI 一旦 fire，它之后的 lane 本拍也不能 fire。`dis2ren_ready` = 没有任何 lane 构成"停止点"（没能 fire 的有效 lane，或 AMO / WFI）。
+lane i 可以分派的条件（`dispatch_fire_ctl`）：寄存器里有指令、LSU 项够（`lsu_ok`）、队列放得下（`fit`）、ROB 不满（`rob_ready`）、没有全局冲刷（`rob_flush | dec_mispred | rob2dis_stall`）、不被串行化挡住（因 `RenLog` 深度 256 严格保证 `$countones(inst_valid) <= rob_free`，冗余的 8 级串行 `rob_fit` 已移除并由 SVA 守护）。**串行化**：CSR 类（CSR、MRET、ECALL、EBREAK）和 AMO 要求 ROB 为空且前面没有有效 lane（它们独占）。此外前面任何一个有效 lane 没能 fire 就挡住所有更年轻的 lane（顺序分派）；AMO 或 WFI 一旦 fire，它之后的 lane 本拍也不能 fire。`dis2ren_ready` = 没有任何 lane 构成"停止点"（没能 fire 的有效 lane，或 AMO / WFI）。
 
 ### 5.5 忙表
 
@@ -173,7 +182,7 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 - 一个 lane 的 uop 放不下任何一个队列，整条指令都不分派，不会只放一半；
 - 只有 fire 的 lane 才占请求口，所以没有"撤回"；
 - 没有 fire 的 lane 保留在寄存器里，busy 位用本拍唤醒刷新；
-- INT 队列的选择看的是**这条指令**的 `rob_idx` 最低位，不是 lane 号（两者通常不同：`rob_idx` 是尾位置加有效 lane 数）。
+- INT0 / INT1 队列的选择由 1-bit `br_tog_q` 与组内并行前缀 XOR 奇偶 `br_par` / `int_par` 决定（`CSR` / `DIV` 固定 INT0，`I2F` 固定 INT1），非 `rob_idx` 奇偶。
 
 **未核对（继承自旧文档）**：无（旧文档的内容全部没有采用）。
 

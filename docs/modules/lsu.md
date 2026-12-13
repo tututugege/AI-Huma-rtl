@@ -9,6 +9,11 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 # lsu 设计文档
 
+> **2026-12-13 `rtl/dis-0cyc`（纯 0-cycle `OPT-D1`：斩断 `LSU ↔ Dispatch` 超级长链与 `6 LD / 4 ST` 分配口裁剪）**：
+> - **`lp_stq_ent.sv`**：`trp_v` 删除冗余 `&& !al_v`（改为 `ent_q.trp && !sa_any`，因 `lp_rp` 已与 `alive_w` 相与且新分配槽位恒满足 `(al_v & alive_w) == 0`，加 SVA 守护），彻底斩断 `ldmeta → dispatch → al_v → trp_v → lp_rp` 全核顶路径；
+> - **`lp_ldmeta.sv` / `lp_out.sv`**：`lp_ldmeta` 内部裁剪为 `NDIS_LD = 6`（`IQ_MEM_ENQ_WIDTH`）写口，新增 7-bit 寄存空闲计数 `meta_free_cnt_q`（复位 64；正常拍 `free_q + ag_cnt - dis_cnt`，`flush` 置 64，`mispred` 拍由 `~(meta_q_v & ~young_q)` 并行 64b popcount 加 `ag_acc_surv` 精确计算，全周期 SVA 断言等于 `popcount(meta_empty)`），直驱 0-level `o_ldq_free`；`lp_out` 的 `lp_pickn` 缩为 `64 → 6`（高 2 口绑 0 保持顶层端口不变）；
+> - **`lp_ptr.sv` / `lp_stq.sv` / `lp_out.sv`**：`lp_ptr` 分配口缩为 `NDIS_ST = 4`（`IQ_STD_ENQ_WIDTH`）并利用 `al_req[0..3]` 前缀紧凑性直接用恒定偏移 `tail_tag_q + 0..3` 生成 `al_slot`（SVA 断言前缀紧凑且高 4 口为 0）；新增寄存 `stq_free_q` 并直接导出纯 FF `tail_tag_q` 与 `stq_free_q` 供 `lp_out` 0-level 输出 `o_stq_tail / o_stq_tail_flag / o_stq_free`（消除 `head_q + count_q` 加法器与减法器）。
+
 > **2026-12-10 `rtl/lsu-split`（拆表：`ldmeta[64] + ReplayQueue[24] + 侧挂 RawQueue[64]` + ROB `flush_self`）**：
 > - 将原统一 64 项 LDQ 按生命周期拆分为三张职责正交的结构，直接压平 SMIC 12nm Top-6 中的 `u_rp` / `u_wk→result` / `u_wk→mdp_fb` / `u_ldq→u_wb` 时序墙：
 >   1. **`lp_ldmeta`（64 项轻元数据）**：仅存 `{v, rob_idx, rob_flag, pc, mdp, ss_v, ssid}`；分派写入、L1 AGU 接纳时即刻释放并转入 `ReplayQueue[24]`，彻底不参与唤醒、回放、写回与违例检查；

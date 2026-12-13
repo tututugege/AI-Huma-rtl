@@ -183,7 +183,8 @@ module lp_stq_ent
     d_rdy  = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw && (ent_q.rwait[RWW-1:1] == '0);
     rw_dec = d_elig && rw5 != '0;
     rw13 = rw_dec ? rw5 - RWW'(1) : rw5;
-    trp_v = ent_q.trp && !al_v && !sa_any;
+    // OPT-D1a: lp_rp masks trp_v with alive_w, and (al_v & alive_w)==0 (SVA in lp_core); drop redundant !al_v
+    trp_v = ent_q.trp && !sa_any;
   end
 
   // ---- registers ----
