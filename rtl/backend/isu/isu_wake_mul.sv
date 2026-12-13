@@ -32,6 +32,9 @@ module isu_wake_mul
   localparam int DW  = 1 + CN_W + PRF_IDX_WIDTH + RPW;
 
   logic [SLOTS-1:0] alloc_slot [NREQ];
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: isu_wake_mul uses CONTIGUOUS_REQ=0 and consumes only alloc_slot
+  logic [SLOTS-1:0] unused_alloc_free [NREQ];
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [DW-1:0]    req_bits [NREQ];
   logic [DW-1:0]    stage_bits  [DEPTH * SLOTS];
   logic [SLOTS-1:0] stage_valid [DEPTH];
@@ -40,8 +43,9 @@ module isu_wake_mul
     assign req_bits[r] = {req_lane[r], req_spec_mask[r], req_preg[r], req_rob_flag[r], req_rob_idx[r]};
   end
 
-  isu_alloc_chain #(.NREQ(NREQ), .NSLOT(SLOTS)) u_alloc (
-    .clk(clk), .req(req_valid), .free({SLOTS{1'b1}}), .slot_onehot(alloc_slot));
+  isu_alloc_chain #(.NREQ(NREQ), .NSLOT(SLOTS), .CONTIGUOUS_REQ(1'b0)) u_alloc (
+    .clk(clk), .req(req_valid), .free({SLOTS{1'b1}}),
+    .free_onehot(unused_alloc_free), .slot_onehot(alloc_slot));
 
   for (genvar s = 0; s < DEPTH; s++) begin : g_stage
     for (genvar j = 0; j < SLOTS; j++) begin : g_slot
