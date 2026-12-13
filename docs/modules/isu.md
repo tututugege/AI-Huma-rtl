@@ -4,10 +4,17 @@ area: backend
 rtl: rtl/backend/isu
 model: trace-model back-end/Isu.cpp、back-end/include/Isu.h、back-end/include/IssueQueue.h（调度单元 `back.isu`，类 `Isu`，阶段 `comb_issue`）
 status: 整核周期与模型逐个相等（`EXP-082 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.50ns`）：`EXP-082 Wave 3` 关键路径 **`0.88 → 0.73 ns`**（reg2reg `0.82 ns`），WNS **`−0.43 → −0.40 ns`**（~**1.19–1.22 GHz**），TNS `−9,855`，面积 **`177.02k µm²`**（并行 `select`/`cancel` + 9b `u_read_fw` 使 INT ALU IQ 链彻底退出前十，新顶路径移至 64 项 MEM/BR IQ）
+depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `SMIC12_ULVT=0`, Tier 2c 4C 标准 `compile_ultra` + DRC，`CHAR_TCL_MISSES=0`）：`rtl/isu-0cyc` 单块 `isu` WNS **`−0.65 → −0.60 ns`**（**+57 ps**，`−0.6528 → −0.5955 ns`，`reg2reg −0.58 → −0.57 ns`），TNS **`−16,661 → −13,363 ns`**（**−19.8%**），面积 **`138.12k → 128.91k µm²`**（**−9.21k µm² / −6.67%**，Comb −6.64k + Noncomb −2.56k）
 ---
 
 # isu 设计文档
+
+> **2026-12-13 `rtl/isu-0cyc`（四刀合一纯 0-cycle 时序/面积重构，0 周期变化；刀 3 并行 Pick-K 经 12nm PDK 真 DC 消融后剔除）**：
+> 1. **刀 1（8 路晚到 LSU L1/L2 唤醒绕开慢位图 + 域预门控）**：从 `u_wake_int`（`28 → 20`）与 `u_wake_fp`（`53 → 45`）移出晚到的 `lsu_l1_wake`（4 路 `[0..3]`）与 `lsu_l2_wb`（4 路 L2a/L2b `[8..11]`），在 `isu` 顶层按域预门控为 `lsu_l{1,2}_{int,fp}_v`（同时复用 `lsu_l2_int_v` 驱动 `enq_wbbyp`/`wb_l2_*_m`，隔离 `lsu2iss_wake_valid[8..11]` 共享网对各 IQ 的直连扇出）；`isu_iq_store` 槽内与 `isu_iq` 入队路径直接复用已有 8 路 L1/L2 比较器（**零新增 tag 比较器**）并行清零 `wait*_d`，并将晚到 `dis2iss src*_busy` 置于 `enq_wait* = e*_unwoken && src*_busy` 最外层；早到 L3（4 路 `[4..7]`）与 WBP（2 路 `[12..13]`）保留在瘦身后的集中位图，避免共享 `u_lsu → u_dis` 总线 `wk_preg[12..13]` 引脚电容膨胀；
+> 2. **刀 2（`u_rr_cnt` 由 `SIZE`-bit 降为 `NP`-bit 停泊跟踪）**：`isu_iq` 按物理发射口维护 `NP` 项寄存停泊跟踪（`rr_park_spec_q[NP]` / `rr_park_rf_q[NP]`），用 `NP`-bit（5b/3b）`ttg_popcount` 替代 64b/32b `ttg_popcount(slot_rr_ret)` 并预计算 `used_base`/`free_base`，消除 `prf2iss_rf_cancel → u_rr_cnt → used_q/ready_num_q` 关键路径（附逐拍全等 SVA 断言）；
+> 3. **刀 4（`isu_alloc_chain` 连续入队契约 + 预计算 `free_oh` 写数据 mux）**：`isu_alloc_chain` 新增 `CONTIGUOUS_REQ=1` 参数（`isu_iq` 开启、`isu_wake_mul` 关闭），去掉晚到 `enq_valid` 上的 `u_req` `ttg_pick_k` 与匹配矩阵并导出寄存态 `free_onehot`；`isu_iq` / `isu_iq_store` 所有 `DW:1` 入队数据 mux 改用 `free_hit[w] = free_onehot[w][i]` 预选，仅在末级单门用 `write = |(free_hit & enq_valid)` 门控写入（附左对齐前缀 SVA 断言）；
+> 4. **刀 5（`isu_age_matrix` 上三角反对称压缩）**：仅存 `SIZE*(SIZE-1)/2` 位 1D 打包上三角寄存器 `u_q`（`u_d = write[j] ? 0 : (write[i] ? 1 : u_q)`），下三角取反读出 `older[j][i] = ~u_q[idx(i,j)]`，总 FF 由 6,144 降至 3,008（净省 3,136 FF，附全方阵影子对照 SVA 断言）；
+> 5. **12nm PDK 真 DC 消融结论（刀 3 剔除）**：曾实测将 `isu_iq_select` 改为并行 `ttg_pick_k(32, 2/3)` / `ttg_pick_k(64, 4)` + 碰撞重选，但 12nm PDK `compile_ultra` 实测其 2-bit/3-bit 饱和加法器（含 XOR2 门）+ 32b/64b 碰撞归约反而比单 bit OR 树的 `ttg_first_set` / `ttg_pick_k(64, 3)` 退化 `150–210 ps`（`IQ_INT1` `-0.83 ns`、`IQ_FP` reg2reg `1.39 ns`、`IQ_MEM` reg2reg `1.34 vs 1.19 ns`），故按实测红线剔除刀 3，保留原 `isu_iq_select.sv`。
 
 > **2026-12-11 `rtl/prf-p2b-opt`（纯 FF `wb_byp` 1-bit 零位图跟踪，0 周期变化）**：
 > - `isu.sv` 不建 256-bit 位图：直接向 `isu_iq` 提供 `lsu_l2_wb_valid[3:0]`（复用 `lsu_l2_wake_preg[3:0]`）、2 路慢写回 `(wb_slow_valid/preg[1:0])`（`div` + 压缩后的单路 `FP_LAST` 整数写回），以及入队专用 `fast_prev_eff` / `mul_prev`；
@@ -41,7 +48,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 
 ## 1. 职责
 
-发射单元：6 个发射队列（INT0、INT1、内存（load 和 STA 合并）、STD、BR、FP）加一张唤醒网络。每拍做四件事：
+发射单元：5 个发射队列（INT0、INT1、内存（load 和 STA 合并）、STD、FP；`EXP-092` 已删独立 `IQ_BR` 并由 Port 4/5 吸收分支与 PC-ALU）加一张唤醒网络。每拍做四件事：
 
 1. 把分派来的 uop 放进队列（`dis2iss`），入队时叠加本拍已经发生的唤醒；
 2. 每个发射口按能力从就绪、且在这个口上完成周期还空着的槽里选一个（最老优先或最低槽优先，见 5.1；完成周期的检查在选择之前，EXP-046），经过 FP 写口闸（`isu_fp_gate`）后发出（`iss2prf`），并预留它的完成周期；
@@ -66,15 +73,14 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 内存队列直接管理 `NP = LSU_AGU_COUNT = 5` 个物理 AGU 口（`IQ_AGU_PORT_BASE = 6`）：口 6、7 只服务 load，口 8、9 共享（优先填 load，空余再服务 STA），口 10 只服务 STA，同拍最多发 5 条。
 
 | 队列 | 槽数 | 入队 lane | 口数 | 备注 |
-| --- | --- | --- | --- | --- |
-| INT0（q0） | 32（`IQ_INT_SIZE`） | 4（`IQ_INT_ENQ_WIDTH`） | 3 | 两个整数队列各管三个口；CSR 进 INT0，I2F 进 INT1（口 2、3 有 I2F 能力） |
-| INT1（q5） | 32 | 4 | 3 | |
-| 内存（q1，load + STA 合并） | 64（`IQ_MEM_SIZE`） | 6（`IQ_MEM_ENQ_WIDTH`） | 5（2 LD + 2 共享 + 1 STA） | load 挑最老 + 其余最低槽（至多 4 条）分配口 0..3；STA 挑最老 + 其余最低槽（至多 3 条）从高口往低（口 4、3、2）分配未被 load 占用的口 |
-| STD（q2） | 24（`IQ_STD_SIZE`） | 4 | 2 | STD0（口 11）处理 AMO 与普通 STD，STD1（口 12）`PORT_NO_AMO` 过滤 `is_atomic` |
-| BR（q3） | 64 | 5 | 2 | 方案 C（`rob_ptr` 冲刷）解除 31 在飞分支上限后扩容至 64 |
-| FP（q4） | 32 | 4 | 3 | F/D 总是有；口 15、16 `PORT_NO_F2I` 过滤 `dest_en && !dest_fp`，FP→INT 只走口 17 |
+| --- | ---: | ---: | ---: | --- |
+| INT0（`q0`） | 32（`IQ_INT_SIZE`） | 4（`IQ_INT_ENQ_WIDTH`） | 3 | 口 0/1/4；CSR 进 INT0，Port 4 承担 BRU+PC-ALU（32×32 年龄矩阵分支最老优先） |
+| 内存（`q1`，load + STA 合并） | 64（`IQ_MEM_SIZE`） | 6（`IQ_MEM_ENQ_WIDTH`） | 5（2 LD + 2 共享 + 1 STA） | 口 6..10；load 挑最老 + 其余最低槽（至多 4 条，受 `ReplayQueue[24]` 信用流控）；STA 挑最老 + 其余最低槽从高口往低（口 10、9、8）填入空余口 |
+| STD（`q2`） | 24（`IQ_STD_SIZE`） | 4 | 2 | 口 11/12；STD0（口 11）处理 AMO 与普通 STD，STD1（口 12）`PORT_NO_AMO` 过滤 `is_atomic`；STD0 发射 RMW AMO（`src1_en=1`）时同拍屏蔽 STD1 |
+| FP（`q3`） | 32（`FP_IQ_SIZE`） | 4 | 3 | 口 13/14/15；口 13、14 `PORT_NO_F2I` 过滤 `dest_en && !dest_fp`，FP→INT 只走口 15 |
+| INT1（`q4`） | 32（`IQ_INT_SIZE`） | 4（`IQ_INT_ENQ_WIDTH`） | 3 | 口 2/3/5；I2F 进 INT1（口 2、3 有 I2F 能力），Port 5 承担 BRU+PC-ALU（32×32 年龄矩阵分支最老优先） |
 
-其他：槽分配只看寄存的 valid 位；`MUL_MAX_LATENCY = 3`、`DIV_MAX_LATENCY = 17`；`WAKE_NUM = MAX_WAKEUP_PORTS = 21`；`TAG_NUM = 352`；`FPW_CH = 8`。
+其他：槽分配只看寄存的 valid 位；`IQ_NUM = 5`、`ISSUE_WIDTH = 16`、`MUL_MAX_LATENCY = 3`、`DIV_MAX_LATENCY = 17`、`FP_FMA_LAT = 6`（`FP_PORT_SLOTS = 7`、`FP_RAW_N = 35`）；`WAKE_NUM = MAX_WAKEUP_PORTS = 21`；`TAG_NUM = 352`；`FPW_CH = 8`。
 
 ## 3. 接口
 
@@ -88,43 +94,44 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 | 入 | `exe2iss_div_wb_in2`、`exe2iss_inflight_loads [3:0]` | EXU 口 1 DIV 提前 2 拍写回通告与 RR+EX 在途 load 总数（用于 `IQ_MEM` load 信用流控） |
 | 入 | `rob_bcast_flush`、`rob_bcast_head_incomplete_valid / _rob_idx`、`dec_bcast_{mispred, redirect_rob_idx/flag}` | 全局 flush、ROB 最老未完成项（用于 `IQ_MEM` 紧急放行）、误预测及重定指向标 |
 | 出 | `iss2dis_ready_num [IQ_NUM]` | 每个队列还能收几个：`min(空闲槽数, 入队 lane 数)`，寄存态 `ready_num_q` |
-| 出 | `iss2prf_valid / uop / src{1,2}_byp / spec_mask [ISSUE_WIDTH]` | 18 个发射口的发射结果与 L1 推测掩码（进 `iss_rr_reg`） |
+| 出 | `iss2prf_valid / uop / src{1,2}_byp / src{1,2}_lsubyp / src{1,2}_wbbyp / spec_mask [ISSUE_WIDTH]` | 16 个发射口的发射结果、EXU/LSU/WB 旁路标记与 L1 推测掩码（进 `iss_rr_reg`） |
 | 出 | `iss_awake_wake_valid/preg [WAKE_NUM]`、`iss_awake_cancel_valid/preg [ALU_NUM]` | 唤醒广播与 6 路 1 周期 ALU 孙代取消 |
 
 ## 4. 结构
 
 ```
  dis2iss[q][w] ─► isu_iq[q]（每个队列一个实例，参数：SIZE / DW / NP / QID / AGE_EN）
-                    ├ isu_alloc_chain : 第 k 个有效请求 -> 第 k 个空闲槽（并行秩匹配）
-                    ├ isu_iq_store    : 每槽 valid / uop / wait1..3 寄存器；入队、唤醒、取消、发射清除、flush
-                    ├ isu_age_matrix  : 年龄矩阵（只在 AGE_EN 的内存队列）
+                    ├ isu_alloc_chain : CONTIGUOUS_REQ=1 直接输出寄存态 free_onehot 与 enq_slot
+                    ├ isu_iq_store    : 每槽 valid / uop / wait1..3 / byp / spec / wbbyp / rf_rr 寄存器；8 路 L1/L2 直接 CAM
+                    ├ isu_age_matrix  : 上三角反对称年龄矩阵（SIZE*(SIZE-1)/2 FF，启用队列：IQ_MEM / IQ_INT0 / IQ_INT1）
                     └ isu_iq_select   : 每口按能力选一个槽（最老优先或最低槽优先，MEM 直接 5 口映射）
- isu_wake_src : 唤醒通道 = prf_awake | MUL 管线末级 | DIV 晚唤醒（exe2iss_div_wake_*） | ALU 快速唤醒 | FP 倒计时槽
+ isu_wake_src : 唤醒通道 = prf_awake | MUL 管线末级 | DIV 晚唤醒（exe2iss_div_wake_*） | ALU 快速唤醒 | FP 倒计时槽（35 槽）
+ isu_wake_bus : 早到慢速唤醒位图（u_wake_int: 20 路→256b；u_wake_fp: 45 路→96b；已剔除晚到 LSU L1/L2 8 路）
  isu_wb_gate  : 完成周期预留（EXP-035）：按口移位忙表，叠加 DIV busy 与 FDIV 倒计时阻塞信号生成 cls_free
  isu_fp_gate  : FP 写口限制（EXP-032，`FP_WB_PORTS = 2`，闸与忙表更新按 2 个写口写死）
- isu (top)    : 端口适配，本地维护 div_busy_q（口 1）与 fdiv_cnt_q（口 17）阻塞迭代单元重复发射，汇总三道闸并拼接 18 个物理口
+ isu (top)    : 端口适配，本地维护 div_busy_q（口 1）与 fdiv_cnt_q（口 15）阻塞迭代单元重复发射，汇总三道闸并拼接 16 个物理口
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `isu_pkg.sv` | 281 | 队列、口（`IQ_AGU_PORT_BASE` 等）、`port_cap`（读 `dis_pkg::issue_port_cap`）；uop 结构；完成类与偏移；`cls_blockable`（含 DIV/FDIV 可阻塞类）与 `cls_wb_blockable`（单 `wb_gate` 测验用） |
-| `isu.sv` | 489 | 顶层：端口适配、`IQ_MEM` `ReplayQueue[24]` 信用流控计算（`mem_ld_budget` / `mem_ld_head_bypass`）、`div_busy_q` / `fdiv_cnt_q` 跟踪及误预测杀死、门控 `cls_free` 传入 `isu_iq` |
-| `isu_iq.sv` | 595 | 一个发射队列（含入队寄存的完成类位 `slot_cls_q`、Port 0/2 `src1_is_pc` / STD1 `PORT_NO_AMO` / FP0..1 `PORT_NO_F2I` 过滤、`port_ok`、`IQ_MEM` `ld_head_hit`） |
-| `isu_iq_store.sv` | 696 | 按 IQ 类型参数化裁剪的槽存储与次态 |
-| `isu_iq_select.sv` | 167 | 每口的选择（MEM 5 口直接由 load/STA 候选归约 + `ld_budget` / `ld_head_bypass` 门控与共享优先复用） |
-| `isu_alloc_chain.sv` | 45 | 入队分配 |
-| `isu_age_matrix.sv` | 35 | 内存队列年龄矩阵 |
-| `isu_wake_src.sv`、`isu_wake_mul.sv`、`isu_wake_iter.sv`、`isu_wake_compact.sv`、`isu_wake_bus.sv` | 220、98、91、36、30 | 唤醒网络 |
-| `isu_wb_gate.sv`、`isu_fp_gate.sv` | 85、169 | 完成周期预留、FP 写口限制 |
+| `isu.sv` | 616 | 顶层：端口适配、`IQ_MEM` `ReplayQueue[24]` 信用流控计算（`mem_ld_budget` / `mem_ld_head_bypass`）、LSU L1/L2 域预门控、`div_busy_q` / `fdiv_cnt_q` 跟踪及误预测杀死、门控 `cls_free` 传入 `isu_iq` |
+| `isu_iq.sv` | 745 | 一个发射队列（含 `NP`-bit 停泊口计数、入队寄存完成类位 `slot_cls_q`、`PORT_NO_PC`/`PORT_NO_AMO`/`PORT_NO_F2I` 过滤、`port_ok`、`IQ_MEM` `ld_head_hit`） |
+| `isu_iq_store.sv` | 803 | 按 IQ 类型参数化裁剪的槽存储与次态（`free_hit` 预选写数据 mux + 8 路 L1/L2 直接 CAM 唤醒） |
+| `isu_iq_select.sv` | 168 | 每口的选择（MEM 5 口直接由 load/STA 候选归约 + `ld_budget` / `ld_head_bypass` 门控与共享优先复用） |
+| `isu_alloc_chain.sv` | 68 | 入队分配（支持 `CONTIGUOUS_REQ=1` 左对齐契约，输出寄存态 `free_onehot`） |
+| `isu_age_matrix.sv` | 81 | 上三角反对称年龄矩阵（`SIZE*(SIZE-1)/2` 位 1D 打包 FF，下三角取反读出） |
+| `isu_wake_src.sv`、`isu_wake_mul.sv`、`isu_wake_iter.sv`、`isu_wake_compact.sv`、`isu_wake_bus.sv` | 235、103、102、38、61 | 唤醒网络 |
+| `isu_wb_gate.sv`、`isu_fp_gate.sv` | 91、174 | 完成周期预留、FP 写口限制 |
 
-状态：各队列 `valid_q / core_q`、uop 各字段寄存器（拼成组合的 `uop`）、`wait*_q`；MUL 唤醒管线；DIV/FP 倒计时；内存队列年龄矩阵；`isu_wb_gate` 移位忙表；`isu_fp_gate` 计数环；以及 `isu.sv` 内的迭代单元占用寄存器：`div_busy_q`（+ `rob_idx/flag`，+ `spec_mask`，由口 1 授予 DIV 置 1，`exe2iss_div_wb_in2`、flush、误预测杀死或 L1 推测取消时清 0）与 `fdiv_cnt_q`（5 位，+ `rob_idx/flag`，由 `grant_valid[FP_LAST]`（口 17，`ISSUE_WIDTH - 1`）载入操作延迟、每拍减 1）。
+状态：各队列 `valid_q / core_q`、uop 各字段寄存器（拼成组合的 `uop`）、`wait*_q`；MUL 唤醒管线；DIV/FP 倒计时；年龄矩阵（`IQ_MEM` / `IQ_INT0` / `IQ_INT1`）；`isu_wb_gate` 移位忙表；`isu_fp_gate` 计数环；以及 `isu.sv` 内的迭代单元占用寄存器：`div_busy_q`（+ `rob_idx/flag`，+ `spec_mask`，由口 1 授予 DIV 置 1，`exe2iss_div_wb_in2`、flush、误预测杀死或 L1 推测取消时清 0）与 `fdiv_cnt_q`（5 位，+ `rob_idx/flag`，由 `grant_valid[FP_LAST]`（口 15，`ISSUE_WIDTH - 1`）载入操作延迟、每拍减 1）。
 
 ## 5. 一拍内的数据流
 
 ### 5.1 选择与发射（只读寄存器）
 
 1. `slot_ready = valid & !wait1 & !wait2 & !wait3`。
-2. `isu.sv` 把 `isu_wb_gate` 的 `cls_free` 同本地 `div_busy_q`（口 1 阻塞 DIV 类，即 `wb_class` 2、3）、`exe2iss_div_wb_in2`（DIV 提前 2 拍的写回预告，这拍口 1 的所有类都不放行，`isu.sv` 的 `iss_cls_free = wb_cls_free && !exe2iss_div_wb_in2`）与 `fdiv_cnt_q != 0`（口 17 阻塞 FDIV / FSQRT 类 4..7）组合成 `iss_cls_free`；`isu_iq` 内由 `port_ok[p][i]` 直接屏蔽会碰撞写回、忙碌或不满足口约束（`PORT_NO_PC` / `PORT_NO_AMO` / `PORT_NO_F2I`）的槽。
+2. `isu.sv` 把 `isu_wb_gate` 的 `cls_free` 同本地 `div_busy_q`（口 1 阻塞 DIV 类，即 `wb_class` 2、3）、`exe2iss_div_wb_in2`（DIV 提前 2 拍的写回预告，这拍口 1 的所有类都不放行，`isu.sv` 的 `iss_cls_free = wb_cls_free && !exe2iss_div_wb_in2`）与 `fdiv_cnt_q != 0`（口 15 阻塞 FDIV / FSQRT 类 4..7）组合成 `iss_cls_free`；`isu_iq` 内由 `port_ok[p][i]` 直接屏蔽会碰撞写回、忙碌或不满足口约束（`PORT_NO_PC` / `PORT_NO_AMO` / `PORT_NO_F2I`）的槽。
 3. 取法：普通口取候选最低槽；内存队列中 load 挑最老 + 其余最低槽占用口 0..3（物理 AGU 0..3），STA 挑最老 + 其余最低槽按 `4, 3, 2` 顺序填入未被 load 占用的口。
 4. `cand_valid[p] = 有选中 & !issue_block`、`grant_valid[p] = cand_valid & fp_ok[p]`（不再有 `fu_ready` 过滤，被闸拒绝时本拍不发射）。
 5. 授予后按完成类预留写回周期与 FP 写口，并于时钟沿更新 `div_busy_q` 与 `fdiv_cnt_q`。
@@ -133,13 +140,14 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 
 授予生成延迟唤醒请求（MUL 进管线、DIV / FP 进倒计时槽，下拍起可见）和快速唤醒（6 路单周期 ALU 授予直接在本拍广播，仅整数域）。为压缩 `select → grant → wakeup` 关键环路深度，唤醒网络按**数据域**与**快慢路径**拆分：
 
-1. **慢速唤醒**（全部来自寄存输出：PRF 写回 load 4 路（`LSU_LOAD_WB_WIDTH`）、MUL 2 路（`MUL_UNITS`）、DIV 1 路（`DIV_UNITS`）、FP 延迟唤醒 25 路（`FP_RAW_N = FP_REQ_UNITS × 5`，`FP_REQ_UNITS = 5` 个有 FP 能力的口：2、3、15、16、17）、LSU 14 路（L1 推测 4 + L3 4 + L2b/L2a 4 + WBP `64→2` 2），`SLOW_INT_N = 46` / `SLOW_FP_N = 43`，`isu.sv`）：在拍初即稳定，由 `isu_wake_bus` 分别生成整数域 `woken_slow_int[PRF_NUM]`（256 位）和浮点域 `woken_slow_fp[FPRF_NUM]`（96 位），与 `select → grant` 并行；
-2. **快速唤醒**（6 路 ALU 授予，`fast_valid[FAST_UNITS]` / `fast_preg[FAST_UNITS]` 低 `INT_W = 8` 位）：不经 `TAG_NUM` 位位图展开，直接广播至监听整数域的队列槽位，在槽内用 6 路 8 位并行比较（CAM）生成 `fast_hit`，与慢速唤醒结果单级相与更新 `wait_d`；
-3. **按队列裁剪源与域**：INT0/INT1/BR 仅整数域且无 `src3`；MEM 仅整数域且仅 `src1`（无 `src2`/`src3`）；STD 无 `src3`（`src1` 整数域、`src2` 双域）；FP 仅浮点域（3 源，完全不接 6 路快速唤醒）。本拍授予的槽的寄存器状态不受本拍唤醒影响（模型先 issue 后 awake）。
+1. **慢速唤醒（早到源，集中位图 `isu_wake_bus`）**：PRF 写回 load 4 路（`LSU_LOAD_WB_WIDTH`）、MUL 2 路（`MUL_UNITS`）、DIV 1 路（`DIV_UNITS`）、FP 延迟唤醒（`FP_RAW_N = 5 × 7 = 35` 路进 `u_wake_fp`，仅末 FP 口 15 的 7 路进 `u_wake_int`）、LSU L3 4 路与 WBP 2 路：`SLOW_INT_N = 20`（256b 位图）、`SLOW_FP_N = 45`（96b 位图）；
+2. **晚到 LSU 直接 CAM 唤醒（8 路）**：LSU L1 推测 4 路（`[0..3]`）与 L2a/L2b 4 路（`[8..11]`，`lsu_l2_wb_valid`）绕开 `u_wake_int`/`u_wake_fp` 慢位图，在 `isu` 顶层按域预门控为 `lsu_l{1,2}_{int,fp}_v` 后在槽内与入队路径直接复用既有 8 路 L1/L2 比较器并行清零 `wait*_d`（零新增比较器）；
+3. **快速唤醒（6 路 ALU 授予）**：`fast_valid[FAST_UNITS]` / `fast_preg[FAST_UNITS]` 低 `INT_W = 8` 位不经位图展开，直接广播至监听整数域的队列槽位做 6 路 8 位并行 CAM；
+4. **按队列裁剪源与域**：INT0/INT1 仅整数域且无 `src3`；MEM 仅整数域且仅 `src1`（无 `src2`/`src3`）；STD 无 `src3`（`src1` 整数域、`src2` 双域）；FP 仅浮点域（3 源，完全不接 6 路快速唤醒）。本拍授予的槽的寄存器状态不受本拍唤醒影响（模型先 issue 后 awake）。
 
 ### 5.3 入队
 
-`isu_alloc_chain`：每个槽数自己前面有几个空闲槽（log 深度的饱和前缀计数），每个请求数自己前面有几个有效请求，秩相等的配对。空闲只看寄存的 `valid`（不等本拍发射腾出的槽）。入队的 uop 先叠加本拍的 `woken`（`wait = en & busy & ~woken[preg]`）。
+`isu_alloc_chain`（`CONTIGUOUS_REQ = 1`）：利用 `dispatch_iq_req` 左对齐紧凑入队契约（`enq_valid[r] |-> enq_valid[r-1]`），用寄存态 `~slot_valid` 经 `ttg_pick_k` 预计算 `free_onehot[0..DW-1]`，直接作为槽内全部 `DW:1` 入队数据 mux 的选择端（`free_hit`），仅在末级由单门 `write = |(free_hit & enq_valid)` 门控写使能。入队的 uop 先叠加本拍的唤醒（`wait = en & busy & ~woken`）。
 
 ### 5.4 flush
 
@@ -147,7 +155,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 
 ### 5.5 ready_num
 
-由寄存计数器 `used_q`（与 `used_d` 同步计算并打一拍至 `ready_num_q`）给出 `min(SIZE - used_q, 入队 lane 数)`。正常拍 `used_d` 按 `used_q + popcount(enq_valid) - popcount(grant_free) - popcount(slot_rr_ret)` 更新，不经过 `isu_alloc_chain` 和 64 位 `slot_valid_d` 归约；`flush_br` 拍切到基于 `slot_q` 存活掩码 `slot_surv_br` 的 `popcount`。
+由寄存计数器 `used_q`（与 `used_d` 同步计算并打一拍至 `ready_num_q`）给出 `min(SIZE - used_q, 入队 lane 数)`。正常拍 `used_d` 先预计算 `used_base = used_q - grant_free_cnt_q`，再叠加 `popcount(enq_valid) - popcount(rr_park_ret)`（`NP`-bit 停泊口计数，取代 64b/32b `slot_rr_ret` 归约）；`flush_br` 拍切至下拍 `flush_br_q` 基于寄存态 `slot_valid` 的 `popcount`。
 
 ## 6. 关键路径与深度
 
@@ -196,6 +204,9 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 8. 验证
 
+- **`rtl/isu-0cyc` 全模块等价与 12nm PDK 实测（2026-12-13）**：
+  - 新增 `tests/isu_0cyc_eq/run.sh`（冻结 `main 2f1a3a2` 完整 `isu` 快照并排对拍）：普通仿真（`--assert --x-initial unique`）与 `-DSYNTHESIS`（`--x-initial unique`）均 **200,000 拍 0 失配**（覆盖 `2.08M` 次入队、`1.49M` 次发射、`76.6k` L1 / `51.4k` L2 / `25.4k` L3 / `25.7k` WBP 唤醒、`319.4k` RF 取消、`18.8k` LSU 取消、`727` 分支冲刷）；4 项刀口故障注入（`k1`/`k2`/`k4`/`k5`）全部在 1–22 拍内被运行时抓出（`exit code 1`）；`tests/isu_iq_select/run.sh 200000` 全通。
+  - 12nm PDK 真实 DC Tier 2c（4 核标准 `compile_ultra` + DRC，`CHAR_TCL_MISSES=0`，同约束对照 `2f1a3a2`）：`isu` WNS **`−0.6528 → −0.5955 ns`**（**+57.3 ps**，超过原整块 `Orig −0.6164 ns`），`reg2reg −0.58 → −0.57 ns`，TNS **`−16,661.02 → −13,362.88 ns`**（**−19.8%**），面积 **`138,119.91 → 128,912.76 µm²`**（**−9,207.2 µm² / −6.67%**，Comb `−6,642 µm²`、Noncomb `−2,565 µm²`），`lsu2iss_wake_*` 在 Top-100 中由 `43/100` 降至 **`0/100`**；`back_top` Tier 2b `--pt-only` 拼装中 `u_isu` 涉及路径由 `Orig 42/100` / `T2B-Base 100/100` 降至 **`0/100`**。
 - **最新整核门禁（2026-12-02，`EXP-079 main`，`3b54312`+`c5f9d48` 底座）**：全仓 `lint`（41 目录）+ `lint_chip` + `lint_soc` 0 告警/错误；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` **78/78 PASS**（相对 `trace-model 2197f4f` 0 周期偏差）；`soc_gate`（w64+w128）**11/11 PASS**；`eda` Linux 26 窗对齐 **26/26 PASS**（共 `132,600,077` 条指令，0 FM 不一致，PT/UP 指纹全等）；12nm PDK Tier 1（`compute-node`，`0.50ns`，`PT_LINK_STATUS=1`）：`isu` 面积 `184,043.98 → 188,887.02`（**+2.63%**，`Seq 31,377 → 32,065`，源于 `IQ_STD 16→24` 扩容），`Leaf 731,034 → 752,080`、32 层、WNS `−0.94 → −0.96 ns`、TNS `−16,411.92 → −16,887.54`。
 - **EXP-072 整核门禁（2026-11-28，`rtl/exu-clean`）**：`lint_chip` & `lint_soc` 0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1` `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 全通；Linux 26/26 窗对齐；SPEC06 INT 386/386 `geomean +0.144%`（`ISS_REF_AGU` 由 `130,716.5` 降至 `0`）。
 - **EXP-046（`exp/wb-presel`）**：`tests/wb_gate`（`run.sh <工作目录>`）：`wrap.sv` 把忙表和 `isu_pkg` 的类表（偏移、每口服务的类）一起导出，`check.py` 随机 3 万拍对照模型的 `WbBusy`，同时检查 `port_ok`（2026-11-28 起 `isu_wb_gate` 不再输出它，由 `wrap.sv` 从 `cls_1h` 与 `cls_free` 自己算）和每口每类的 `cls_free`：0 不一致；植入错误（类 0 的 `cls_free` 恒 1）后 24140 拍不一致。原来的测试驱动的是已删除的 `off` 输入，在 main 上编译不过，这次一并改写。整核：`fm_gate` 67/67 逐条对函数模型无不一致，周期对模型（trace-model `exp/wb-port` `60aa7e8` 的 `CFG_WB_PRESEL=1`，合入版里这是唯一行为，RVC=1 构建，程序用 `build_tests.sh` 的 rv64ima 版）67/67 相等（合入 `exp/llc-plru` 后的集成分支，参考周期 `scripts/ref_cycles.txt` 用 `LSU_PIPE_NOWD=1` 生成；早先记录的"crc32 RTL 2196 / 模型 2199"是生成参考时没关模型的 LDQ / STQ 看门狗造成的误判，`tm_cycles.sh` 现在默认关掉它）。
@@ -212,6 +223,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-13（`rtl/isu-0cyc`，纯 0-cycle 四刀合一时序与面积重构）：① 刀 1：8 路晚到 LSU L1/L2 绕开 `u_wake_int`（`28→20`）/ `u_wake_fp`（`53→45`），顶层域预门控 `lsu_l{1,2}_{int,fp}_v` 并在槽/入队复用既有 8 路比较器（零新增比较器，WBP 留集中位图以保护共享 `u_lsu→u_dis` 总线负载，晚到 `src*_busy` 置 `enq_wait*` 最外层）；② 刀 2：`u_rr_cnt` 降为 `NP`-bit 停泊口计数并预计算 `used_base`/`free_base`；③ 刀 4：`isu_alloc_chain` 新增 `CONTIGUOUS_REQ=1` 导出寄存 `free_onehot`，全入队数据 mux 改 `free_hit` 预选；④ 刀 5：`isu_age_matrix` 上三角反对称压缩（`6,144 → 3,008 FF`，净省 3,136 FF）；刀 3 并行 Pick-K 经 12nm PDK 真 DC 消融退化 `150–210 ps` 已剔除。12nm PDK Tier 2c：`isu` WNS `−0.6528 → −0.5955 ns`（+57.3 ps）、TNS `−16,661 → −13,363 ns`（−19.8%）、面积 `138.12k → 128.91k µm²`（−6.67%）。
 - 2026-12-02（`EXP-081`，核心时序 Wave 2）：① `isu_iq_store` + `isu` + `back_top` + `lsu`/`lp_core`/`lp_wake` 将 4 路 9-bit `match_cancel` CAM 替换为每槽 2 级 4-bit 槽位掩码 `spec*_t1_q`/`spec*_t2_q`（与 4 路 `lsu2iss_cancel_valid` 按位与即可判定取消，0 周期变化）；② `isu_iq` 将 `grant_free` 扣减延后 1 拍寄存为 `grant_free_q`（对齐 `trace-model` `IssueQueue::grant_free_prev_`），并将 `flush_br` 时的 `popcount(slot_surv_br)` 延后至下拍 `flush_br_q` 对寄存态 `slot_valid` 计数（附 SVA 断言，消除 `flush_br` 64b `u_br_cnt` 组合链）；③ `isu_pkg` 参数化 `FP_PORT_SLOTS = FP_FMA_LAT + 1`（适配 `FP_FMA_LAT = 6`，`isu_wake_src`/`isu` 同步）。12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `0.50ns`）：`isu` 关键路径 **`1.01 → 0.88 ns`**（WNS `−0.57 → −0.43 ns`，~**1.14–1.15 GHz / +16.1% Fmax**），面积 **`175.43k µm²`**。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `isu_wake_iter` 新增 1-bit 预寄存 `wake_v_q`（由 `counting && !old_killed && !spec_cancelled && !flush_all && (count_q == 1)` 置位，配合最小 FP 延迟 ≥ 2 保证 `count_q == 0` 时 `spec_mask_q == 0`，加仿真断言 `!(req_valid && req_countdown == 0)`）；② `isu.sv` 构造整数慢速唤醒表 `u_wake_int` 时结合 `EXP-079` 的 `PORT_NO_F2I`（仅末 FP 口 `ISSUE_WIDTH - 1` 可写整数寄存器，加上端口 2、3 仅作 `I2F`），只接入末 FP 口对应的 5 个 `FP_RAW` 槽位、裁剪其余 20 路死槽（使 `SLOW_INT_N` 由 46 降至 **26**），并加仿真断言验证被裁剪槽永不携带整数寄存器号（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2` 且 `IQ_STD` 扩容 `16→24`；`isu_iq.sv` 在 `slot_cap_q` 入队预译码阶段新增 `PORT_NO_AMO`（`STD1` 口 12 屏蔽 `is_atomic`）与 `PORT_NO_F2I`（`FP0/FP1` 口 15、16 屏蔽 `dest_en && !dest_fp`），精确对齐 `trace-model` `port_uop_allowed()`。12nm PDK Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`isu` 面积 `184,043.98 → 188,887.02`（**+2.63%**），WNS `−0.94 → −0.96 ns`，TNS `−16,411.92 → −16,887.54`，`32` 层。
