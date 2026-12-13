@@ -38,7 +38,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 | 方向 | 信号组 | 含义 |
 |---|---|---|
-| 入 | `clk_core`、`clk_rtc`、`por_rst_n`、`dft_test_mode`、`dft_scan_en` | 核主时钟、慢速 RTC 参考时钟、上电复位、DFT 旁路 |
+| 入 | `clk_core`、`clk_uncore`、`clk_rtc`、`por_rst_n`、`rst_uncore_n`、`dft_test_mode`、`dft_scan_en` | 核主时钟、L3 Uncore 时钟（`L3_ASYNC_EN=1` 启用）、慢速 RTC 参考时钟、上电复位、Uncore 复位、DFT 旁路 |
 | 入 | `boot_mode [1:0]` | 启动模式引脚：`00` DDR 直启、`01` 片上 SRAM 启动、`1x` 安全等待 |
 | 入/出 | `uart_rxd`、`uart_txd` | 真 8N1 异步串行口 |
 | 入 | `ext_irq [PLIC_NUM_SRC-2:0]` | 外部中断引脚（接入 PLIC IRQ 2..8；IRQ 1 为片上 UART） |
@@ -85,11 +85,13 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 9. 参数与开关速查
 
-- `chip_top` 参数：`DDR_DATA_W`（默认 `64`，可选 `64`/`128`/`256`）、`DDR_ID_W`（默认 `7`）。
+- `chip_top` 参数：`DDR_DATA_W`（默认 `64`，可选 `64`/`128`/`256`）、`DDR_ID_W`（默认 `7`）、`L3_ASYNC_EN`（默认 `1'b0`，`0` 单时钟 0-cycle 直通，`1` 启用 `clk_uncore` L3 物理分区与进出口双 `axi4_async_bridge`）、`L3_CDC_DEPTH`（默认 `8`）。
 - `tb/soc/build.sh` 参数：`DDR_DATA_W=64|128|256`、`SOC_VOPT="--threads 8"`、`SOC_OUT=<dir>`。
 - `soc_tb` 参数：`--boot-mode`、`--max-cycles`、`--rtc-div`、`--uart-div`、`--stop-str`、`--fail-str`、`--uart-rx`、`--uart-rx-on-str`、`--ext-irq-on-str`、`--boot-mode-on-str`、`--expect-silent`。
 
 ## 10. 变更记录
+
+- 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`，并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容，`L3_ASYNC_EN=1` 时全隔离 `l3_subsys` 至 `clk_uncore` 域（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-28 清理：删参数 `PF_EN`（默认 1、没人覆盖，L1D 预取器固定开），`mem_top` 实例不再传它（周期不变）。
