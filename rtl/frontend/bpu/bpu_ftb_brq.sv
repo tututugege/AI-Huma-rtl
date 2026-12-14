@@ -33,6 +33,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output ftb1_lookup_meta_t       upd_ftb1_meta,
   output ah_pred_meta_t           upd_ah_meta,
   output ftb_br_upd_t             upd_br,
+  output ftb_upd_pre_t            upd_pre,
   output logic [XLEN_BITS-1:0]    upd_pc
 );
 
@@ -121,12 +122,14 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   brq_ent_t             q_head;
   ftb_rec_t             rc;
   ftb_br_upd_t          t1_br_d;
+  ftb_upd_pre_t         t1_pre_d;
 
   logic                   train_t1_v_q;
   /* verilator lint_off UNUSEDSIGNAL */
   ftb_rec_t               train_t1_rc_q;
   /* verilator lint_on UNUSEDSIGNAL */
   ftb_br_upd_t            train_t1_br_q;
+  ftb_upd_pre_t           train_t1_pre_q;
   logic [FTB_VA_BITS-1:0] train_t1_pc_q;
 
   always_comb begin
@@ -155,6 +158,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     t1_br_d.alt_pred   = q_head.alt_pred;
     t1_br_d.pcpn       = q_head.pcpn;
     t1_br_d.target     = sv39_unpack(q_head.target);
+    // Precompute T1 hash (set_idx/tag), FF-only off12_val (bpc_va == q_head.pc whenever in_blk), and is_far_upd
+    t1_pre_d = ftb_make_upd_pre(rc.base, q_head.pc, q_head.target, q_head.br_type, q_head.actual_dir);
   end
 
   assign upd_en           = train_t1_v_q;
@@ -168,6 +173,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign upd_ftb1_meta    = train_t1_rc_q.ftb1_meta;
   assign upd_ah_meta      = train_t1_rc_q.ah_meta;
   assign upd_br           = train_t1_br_q;
+  assign upd_pre          = train_t1_pre_q;
   assign upd_pc           = sv39_unpack(train_t1_pc_q);
 
   // ---- Parallel prefix-sum 8-lane enqueue + parallel slot write (after pop frees 1 slot) ----
@@ -248,9 +254,10 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       cnt_q         <= '0;
       head_rd_v_q   <= 1'b0;
       head_rd_bk_q  <= 1'b0;
-      train_t1_v_q  <= 1'b0;
-      train_t1_br_q <= '0;
-      train_t1_pc_q <= '0;
+      train_t1_v_q   <= 1'b0;
+      train_t1_br_q  <= '0;
+      train_t1_pre_q <= '0;
+      train_t1_pc_q  <= '0;
     end else begin
       head_q       <= head_d;
       cnt_q        <= cnt_d;
@@ -258,8 +265,9 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       head_rd_bk_q <= head_rd_bk_d;
       train_t1_v_q <= t1_v_d;
       if (do_pop) begin
-        train_t1_br_q <= t1_br_d;
-        train_t1_pc_q <= q_head.pc;
+        train_t1_br_q  <= t1_br_d;
+        train_t1_pre_q <= t1_pre_d;
+        train_t1_pc_q  <= q_head.pc;
       end
     end
     if (!rst_n)      train_t1_rc_q <= '0;

@@ -19,18 +19,18 @@ package bpu_stage_pkg;
   localparam int EX_FH_W = 12;
 
   // ---- Deep-Macro Multi-Bank 1RW geometry & 38-bit Sv39 VA target compression ----
-  localparam int BPU_FTB1_BANKS    = 2;  // 2-Bank 1RW (512-deep x 860b -> 24 x 512x72 macros)
+  // BPU_FTB1_BANKS (4) is exported from trace-model/include/config.h via ttg_cfg_pkg
   localparam int BPU_AH_TAGE_BANKS = 4;  // 4-Bank 1RW (512-deep x 128b -> 48 x 512x72 macros across 6 tables)
   localparam int BPU_ITT_BANKS     = 2;  // 2-Bank 1RW (256-deep x 52b  ->  8 x 256x64 macros across 4 tables)
   localparam int BPU_WRB_N         = 8;  // 8-entry FF WRBypass CAM+Mem
   localparam int FTB_VA_BITS       = 38; // stores pc[38:1]; sign-extended bit 38 to [63:39], bit 0 = 0
 
   /* verilator lint_off UNUSEDSIGNAL */
-  function automatic logic s2_bank_of_w(input logic [31:0] w);
-    return 1'(w ^ (w >> 10));
+  function automatic logic [$clog2(BPU_FTB1_BANKS)-1:0] s2_bank_of_w(input logic [31:0] w);
+    return ($clog2(BPU_FTB1_BANKS))'(w ^ (w >> $clog2(BPU_FTB1_SETS)));
   endfunction
 
-  function automatic logic s2_bank_of_pc(input logic [XLEN_BITS-1:0] pc);
+  function automatic logic [$clog2(BPU_FTB1_BANKS)-1:0] s2_bank_of_pc(input logic [XLEN_BITS-1:0] pc);
     return s2_bank_of_w(32'(pc >> SLOT_SHIFT));
   endfunction
 
@@ -201,15 +201,38 @@ package bpu_stage_pkg;
     return (base[XLEN_BITS-1:12] != plus[XLEN_BITS-1:12]) ? {plus[XLEN_BITS-1:12], 12'd0} : plus;
   endfunction
 
-  function automatic logic [HSYM_W-1:0] hsym_of(input logic [XLEN_BITS-1:0] pc, input logic [XLEN_BITS-1:0] tgt);
-    logic [31:0]          v;
-    logic [XLEN_BITS-1:0] w;
-    logic [HSYM_W-1:0]    r;
-    w = pc >> SLOT_SHIFT;
-    v = 32'(w ^ (tgt >> SLOT_SHIFT) ^ (w >> 7));
+  function automatic logic [HSYM_W-1:0] fold3_u32(input logic [31:0] v);
+    logic [HSYM_W-1:0] r;
     r = '0;
     for (int i = 0; i < 32; i += HSYM_W) r = r ^ HSYM_W'(v >> i);
     return r;
+  endfunction
+
+  // Algebraic fold3 decomposition helpers (100% bit-exact to fold3_u32, zero extra uFTB array FFs)
+  function automatic logic [HSYM_W-1:0] fold3_hi20(input logic [19:0] hi);
+    return hi[2:0] ^ hi[5:3] ^ hi[8:6] ^ hi[11:9] ^ hi[14:12] ^ hi[17:15] ^ {1'b0, hi[19:18]};
+  endfunction
+
+  function automatic logic [HSYM_W-1:0] fold3_tgt20(input logic [19:0] t);
+    return t[2:0] ^ t[5:3] ^ t[8:6] ^ t[11:9] ^ t[14:12] ^ t[17:15] ^ {1'b0, t[19:18]};
+  endfunction
+
+  function automatic logic [HSYM_W-1:0] fold3_hi12(input logic [11:0] h);
+    return {h[0], 2'b00} ^ h[3:1] ^ h[6:4] ^ h[9:7] ^ {1'b0, h[11:10]};
+  endfunction
+
+  function automatic logic [HSYM_W-1:0] hsym_pc_part(input logic [XLEN_BITS-1:0] pc);
+    logic [XLEN_BITS-1:0] w;
+    w = pc >> SLOT_SHIFT;
+    return fold3_u32(32'(w ^ (w >> 7)));
+  endfunction
+
+  function automatic logic [HSYM_W-1:0] hsym_of(input logic [XLEN_BITS-1:0] pc, input logic [XLEN_BITS-1:0] tgt);
+    logic [31:0]          v;
+    logic [XLEN_BITS-1:0] w;
+    w = pc >> SLOT_SHIFT;
+    v = 32'(w ^ (tgt >> SLOT_SHIFT) ^ (w >> 7));
+    return fold3_u32(v);
   endfunction
 
   /* verilator lint_off UNUSEDSIGNAL */
