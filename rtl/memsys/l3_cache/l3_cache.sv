@@ -463,13 +463,10 @@ module l3_cache
 
   always_comb begin
     up_ar_t                 ar_head;
-    logic [3:0]             ar_cnt_m;
     up_aw_t                 aw_head;
-    logic [3:0]             aw_cnt_m;
     up_w_t                  w_head0, w_head1;
-    logic [4:0]             w_cnt_m;
     logic                   ar_cacheable, full_cacheable, can_push_wr, can_post_b, aw_haz;
-    logic                   aw_pop_v, aw_new_rem;
+    logic                   aw_pop_v, ar_pop_v;
     logic [L3_UP_AWQ_N-1:0] aw_v_rem;
     logic [1:0]             need_beats;
     logic [63:0]            strb64;
@@ -477,7 +474,7 @@ module l3_cache
     logic [L3_SLICE_W-1:0]  ws, rs, ps;
 
     ar_cacheable = 1'b0; full_cacheable = 1'b0; can_push_wr = 1'b0; can_post_b = 1'b0; aw_haz = 1'b0;
-    aw_pop_v = 1'b0;
+    aw_pop_v = 1'b0; ar_pop_v = 1'b0;
     need_beats = 2'd0; strb64 = '0; wline = '0;
     ws = '0; rs = '0; ps = '0;
 
@@ -494,36 +491,30 @@ module l3_cache
     up_b_tail_d = up_b_tail_s2;
     up_b_cnt_d  = up_b_cnt_s2;
 
-    // 5.1 Accept incoming AR / AW / W beats first (matching AXI_L3::step_upstream_ingress)
+    // 5.1 Sample incoming AR / AW / W beats (P0-3b: registered into *_q, NO same-cycle empty-queue bypass)
     ar_push_v    = up_arvalid && up_arready;
     ar_cacheable = (up_arlen == 8'd1) && (up_araddr[5:0] == 6'd0) && l3_ram_line_ok(up_araddr[31:6]);
     ar_push_ent  = '{id: up_arid, addr: up_araddr, len: up_arlen[0], is_bypass: !ar_cacheable};
-    ar_head      = (up_ar_cnt_q == 4'd0) ? ar_push_ent : up_ar_q[up_ar_head_q];
-    ar_cnt_m     = ar_push_v ? (up_ar_cnt_q + 4'd1) : up_ar_cnt_q;
     up_ar_tail_d = ar_push_v ? (up_ar_tail_q + 3'd1) : up_ar_tail_q;
 
     aw_push_v    = up_awvalid && up_awready;
     aw_push_ent  = '{id: up_awid, addr: up_awaddr, len: up_awlen[0]};
-    aw_head      = (up_aw_cnt_q == 4'd0) ? aw_push_ent : up_aw_q[up_aw_head_q];
-    aw_cnt_m     = aw_push_v ? (up_aw_cnt_q + 4'd1) : up_aw_cnt_q;
     up_aw_tail_d = aw_push_v ? (up_aw_tail_q + 3'd1) : up_aw_tail_q;
 
     w_push_v     = up_wvalid && up_wready;
     w_push_ent   = '{data: up_wdata, strb: up_wstrb};
-    w_head0      = (up_w_cnt_q == 5'd0) ? w_push_ent : up_w_q[up_w_head_q];
-    w_head1      = (up_w_cnt_q == 5'd1) ? w_push_ent : up_w_q[up_w_head_q + 4'd1];
-    w_cnt_m      = w_push_v ? (up_w_cnt_q + 5'd1) : up_w_cnt_q;
     up_w_tail_d  = w_push_v ? (up_w_tail_q + 4'd1) : up_w_tail_q;
 
-    // 5.2 Dispatch head of up_aw_q + matching W beats -> slice wr_q (+ posted B if full cacheable)
+    // 5.2 Dispatch previously queued head of up_aw_q + matching W beats -> slice wr_q (+ posted B if full cacheable)
+    aw_head      = up_aw_q[up_aw_head_q];
+    w_head0      = up_w_q[up_w_head_q];
+    w_head1      = up_w_q[up_w_head_q + 4'd1];
     up_aw_head_d = up_aw_head_q;
-    up_aw_cnt_d  = aw_cnt_m;
     up_w_head_d  = up_w_head_q;
-    up_w_cnt_d   = w_cnt_m;
 
-    if (aw_cnt_m != 4'd0) begin
+    if (up_aw_cnt_q != 4'd0) begin
       need_beats = aw_head.len ? 2'd2 : 2'd1;
-      if (w_cnt_m >= {3'd0, need_beats}) begin
+      if (up_w_cnt_q >= {3'd0, need_beats}) begin
         ws     = l3_slice_of(aw_head.addr);
         strb64 = aw_head.len ? {w_head1.strb, w_head0.strb} : {32'd0, w_head0.strb};
         wline  = aw_head.len ? {w_head1.data, w_head0.data} : {256'd0, w_head0.data};
@@ -543,35 +534,36 @@ module l3_cache
             up_b_cnt_d  = up_b_cnt_s2 + 5'd1;
           end
           up_aw_head_d = up_aw_head_q + 3'd1;
-          up_aw_cnt_d  = aw_cnt_m - 4'd1;
           up_w_head_d  = up_w_head_q + {2'd0, need_beats};
-          up_w_cnt_d   = w_cnt_m - {3'd0, need_beats};
         end
       end
     end
 
-    // Remaining valid AW entries after 5.2 (for RAW check in 5.3 & next up_aw_v_q)
-    aw_v_rem   = up_aw_v_q & ~((aw_pop_v && (up_aw_cnt_q != 4'd0)) ? (L3_UP_AWQ_N'(1) << up_aw_head_q) : '0);
-    aw_new_rem = aw_push_v && !(aw_pop_v && (up_aw_cnt_q == 4'd0));
-    up_aw_v_d  = aw_v_rem | (aw_new_rem ? (L3_UP_AWQ_N'(1) << up_aw_tail_q) : '0);
+    up_aw_cnt_d = up_aw_cnt_q - {3'd0, aw_pop_v} + {3'd0, aw_push_v};
+    up_w_cnt_d  = up_w_cnt_q - (aw_pop_v ? {3'd0, need_beats} : 5'd0) + {4'd0, w_push_v};
 
-    // 5.3 Dispatch head of up_ar_q -> slice rd_q (respect RAW vs remaining up_aw)
+    // Remaining valid previously-queued AW entries after 5.2 (for RAW check in 5.3 & next up_aw_v_q)
+    aw_v_rem  = up_aw_v_q & ~(aw_pop_v ? (L3_UP_AWQ_N'(1) << up_aw_head_q) : '0);
+    up_aw_v_d = aw_v_rem | (aw_push_v ? (L3_UP_AWQ_N'(1) << up_aw_tail_q) : '0);
+
+    // 5.3 Dispatch previously queued head of up_ar_q -> slice rd_q (respect RAW vs remaining queued up_aw)
+    ar_head      = up_ar_q[up_ar_head_q];
     up_ar_head_d = up_ar_head_q;
-    up_ar_cnt_d  = ar_cnt_m;
 
-    if (ar_cnt_m != 4'd0) begin
-      aw_haz = aw_new_rem && (aw_push_ent.addr[31:6] == ar_head.addr[31:6]);
+    if (up_ar_cnt_q != 4'd0) begin
+      aw_haz = 1'b0;
       for (int i = 0; i < L3_UP_AWQ_N; i++) begin
         if (aw_v_rem[i] && (up_aw_q[i].addr[31:6] == ar_head.addr[31:6])) aw_haz = 1'b1;
       end
       rs = l3_slice_of(ar_head.addr);
       if (!aw_haz && (sl_rd_cnt_p[rs] < 4'(L3_RDQ_N))) begin
+        ar_pop_v           = 1'b1;
         sl_rd_push_v[rs]   = 1'b1;
         sl_rd_push_req[rs] = '{addr: ar_head.addr, up_id: ar_head.id, len: ar_head.len, is_bypass: ar_head.is_bypass};
         up_ar_head_d       = up_ar_head_q + 3'd1;
-        up_ar_cnt_d        = ar_cnt_m - 4'd1;
       end
     end
+    up_ar_cnt_d = up_ar_cnt_q - {3'd0, ar_pop_v} + {3'd0, ar_push_v};
 
     // 5.4 Push popped Stream Prefetcher candidate -> target slice pf_q
     if (pf_cand_v) begin

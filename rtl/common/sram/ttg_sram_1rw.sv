@@ -85,7 +85,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     );
 
   end else if (DEPTH == 4096) begin : g_4096x256_wm
-    // L3 Data (4096x512, MASK_W=64): 2x SMIC12 Extreme-HD 1RW SRAM (1p11sadel02ms, LVT periphery)
+    // L3 Data (4096x512, MASK_W=1 or 64): 2x SMIC12 Extreme-HD 1RW SRAM (1p11sadel02ms, LVT periphery).
+    // When MASK_W==1, .WEM is tied high locally at macro pins (eliminating 8,192 slice WEM wires).
     localparam int NT = (WIDTH + 255) / 256;
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 256;
@@ -93,12 +94,17 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       logic [255:0] d_p, wem_p, q_p;
       always_comb begin
         d_p   = '0;
-        wem_p = '0;
-        d_p[SW-1:0]   = wdata_i[LO +: SW];
-        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+        d_p[SW-1:0] = wdata_i[LO +: SW];
+        if (MASK_W == 1) begin
+          wem_p = {256{1'b1}};
+        end else begin
+          wem_p = '0;
+          wem_p[SW-1:0] = bit_wmask[LO +: SW];
+        end
       end
       sm12_ehdsram_4096x256_wm u_macro (
-        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .CLK(clk), .ME(en_i), .WE((MASK_W == 1) ? (we_i && wmask_i[0]) : we_i),
+        .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
         .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0),
         .WA(3'd0), .WPULSE(3'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
