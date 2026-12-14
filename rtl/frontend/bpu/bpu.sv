@@ -208,7 +208,9 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   // ---- Single-Set Predictor Arrays ----
   logic                 ftb0_hit, s2_ftb_hit, ff_en;
   logic [63:0]          ah_use_alt;
-  ftb_ent_t             ftb0_ent, s2_ftb_ent;
+  btbx_pay_t            ftb0_pay;
+  far_hi_state_t        far_hi;
+  ftb_ent_t             s2_ftb_ent;
   ftb_ah_raw_t          ah_sram_raw;
   logic [1:0]           s2_ftb_way;
   pred_t                g0, fin;
@@ -218,7 +220,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   bpu_ftb_arrays u_arrays (
     .clk, .rst_n, .rst_sw_addr,
     .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_bank_req, .ah_rd_ex_ix, .ah_rd_itt_ix,
-    .ftb0_hit, .ftb0_ent, .ah_sram_raw, .ah_use_alt,
+    .ftb0_hit, .ftb0_pay, .far_hi, .ah_sram_raw, .ah_use_alt,
     .s0_ftb_read(ftb1_spec_read), .s1_valid(r0_q.valid), .s1_base(r0_q.base),
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
     .ff_en, .ff_base(r1_q.base), .ff_ent(s2_ftb_ent),
@@ -235,7 +237,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .refetch,
     .s0_base, .s0_bnd, .spec_ex_fh, .prev_base_q,
     .s0_ras_nonempty(spec_ras_nonempty), .s0_ras_top(spec_ras_top),
-    .ah_a1_raw_q, .ftb0_hit, .ftb0_ent, .ah_use_alt,
+    .ah_a1_raw_q, .ftb0_hit, .ftb0_pay, .far_hi, .ah_use_alt,
     .r1_q, .r1_ah_meta_q, .self0_v_q, .self0_raw_q,
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent, .blk_seq_q,
     .ah_src_v, .ah_hit, .s0_ah_dir_itt, .g0, .s0_ah_meta,

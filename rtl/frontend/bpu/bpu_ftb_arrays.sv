@@ -13,7 +13,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  ex_tage_ix_t             ah_rd_ex_ix,
   input  itt_ix_t                 ah_rd_itt_ix,
   output logic                    ftb0_hit,
-  output ftb_ent_t                ftb0_ent,
+  output btbx_pay_t               ftb0_pay,
+  output far_hi_state_t           far_hi,
   output ftb_ah_raw_t             ah_sram_raw,
   output logic [63:0]             ah_use_alt,
   // S0 launches the main FTB1 read. S1 matches and registers the entry.
@@ -82,8 +83,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ah_tage_upd_en  = upd_en && has_ah && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw;
     ah_itt_upd_en   = upd_en && has_ah && ftb_br_ind(upd_br.br_type) && upd_br.actual_dir;
     s2_slot_meta_ok = upd_ftb1_meta.hit &&
-                      upd_ftb1_meta.ent.s[ftb1_sl_idx].valid &&
-                      (upd_ftb1_meta.ent.s[ftb1_sl_idx].offset == upd_br.offset);
+                      btbx_slot_valid(upd_ftb1_meta.ent.pay, ftb1_sl_idx) &&
+                      (btbx_slot_off(upd_ftb1_meta.ent.pay, ftb1_sl_idx) == upd_br.offset);
   end
 
   // Register the committed ExTAGE update after resolving its FTB1 slot.
@@ -160,36 +161,51 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     end
   end
 
-  // ---- 1. S0 uFTB (64x4 = 256 compact FF; 1-cycle registered write port, commit mirror > S2 FastFill) ----
-  logic                 uftb_wr_en_q, uftb_wr_has_taken_q;
-  logic [XLEN_BITS-1:0] uftb_wr_base_q;
-  ftb_ent_t             uftb_wr_ent_q;
+  // ---- 1. S0 uFTB (btbx_u256_opt: 64x4=256 compact FF; Stage 0 wr/clr regs -> W0/C0 pre-decode -> W1/C1) ----
+  localparam int UFTB_W_BITS = FTB_S0_TAG_W + $clog2(FTB_S0_SETS); // 18b (base[18:1])
+  logic                   uftb_wr_en_q, uftb_wr_has_taken_q;
+  logic [UFTB_W_BITS-1:0] uftb_wr_w18_q;
+  btbx_pay_t              uftb_wr_pay_q;
+  logic                   uftb_clr_en_q;
+  logic [UFTB_W_BITS-1:0] uftb_clr_w18_q;
+  logic [3:0]             uftb_clr_off_q;
+
+  ftb_clr_pos_t uftb_clr_pos;
+  assign uftb_clr_pos = ftb_clr_pos(clr_pc, clr_base);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       uftb_wr_en_q        <= 1'b0;
       uftb_wr_has_taken_q <= 1'b0;
-      uftb_wr_base_q      <= '0;
-      uftb_wr_ent_q       <= '0;
+      uftb_wr_w18_q       <= '0;
+      uftb_wr_pay_q       <= '0;
+      uftb_clr_en_q       <= 1'b0;
+      uftb_clr_w18_q      <= '0;
+      uftb_clr_off_q      <= '0;
     end else begin
       uftb_wr_en_q <= upd_en || ff_en;
       if (upd_en || ff_en) begin
-        uftb_wr_base_q      <= upd_en ? upd_start : ff_base;
-        uftb_wr_ent_q       <= upd_en ? ftb1_new_ent : ff_ent;
+        uftb_wr_w18_q       <= upd_en ? upd_start[UFTB_W_BITS:1] : ff_base[UFTB_W_BITS:1];
+        uftb_wr_pay_q       <= upd_en ? ftb1_new_ent.pay : ff_ent.pay;
         uftb_wr_has_taken_q <= upd_en ? upd_br.actual_dir : 1'b1;
+      end
+      uftb_clr_en_q <= clr_en && uftb_clr_pos.vok;
+      if (clr_en && uftb_clr_pos.vok) begin
+        uftb_clr_w18_q <= clr_base[UFTB_W_BITS:1];
+        uftb_clr_off_q <= uftb_clr_pos.off;
       end
     end
   end
 
   bpu_uftb u_ftb0 (
-    .clk, .rst_n, .rst_sw_addr,
-    .rd_base(s0_base), .rd_hit(ftb0_hit), .rd_ent(ftb0_ent),
-    .wr_en(uftb_wr_en_q), .wr_base(uftb_wr_base_q),
-    .wr_ent(uftb_wr_ent_q), .wr_has_taken(uftb_wr_has_taken_q),
-    .clr_en(clr_en), .clr_base(clr_base), .clr_pc(clr_pc)
+    .clk, .rst_n,
+    .rd_w18(s0_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay),
+    .wr_en(uftb_wr_en_q), .wr_w18(uftb_wr_w18_q),
+    .wr_pay(uftb_wr_pay_q), .wr_has_taken(uftb_wr_has_taken_q),
+    .clr_en(uftb_clr_en_q), .clr_w18(uftb_clr_w18_q), .clr_off(uftb_clr_off_q)
   );
 
-  // ---- 2. Main FTB1 (1024x4 = 2-Bank 512x4w 1RW -> 24 x 512x72 macros) ----
+  // ---- 2. Main FTB1 (2048x4 = 4-Bank 512x4w 1RW, 108b/way -> 24 x 512x72 macros + FarHi-16 pool) ----
   logic       s1_ftb_hit, s2_ftb_hit_q;
   logic [1:0] s1_ftb_way, s2_ftb_way_q;
   ftb_ent_t   s1_ftb_ent, s2_ftb_ent_q;
@@ -211,6 +227,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .clk, .rst_n, .rst_sw_addr,
     .rd_en(s0_ftb_read), .rd_base(s0_base), .rd_cmp_base(s1_base),
     .rd_hit(s1_ftb_hit), .rd_way(s1_ftb_way), .rd_ent(s1_ftb_ent),
+    .far_hi_o(far_hi),
     .upd_en(upd_en), .upd_base(upd_start), .upd_br(upd_br),
     .upd_meta_hit(upd_ftb1_meta.hit), .upd_meta_way(upd_ftb1_meta.way), .upd_meta_ent(upd_ftb1_meta.ent),
     .rd_bank_mask(ftb1_rd_mask),
@@ -241,7 +258,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   );
 
   logic unused_arr;
-  assign unused_arr = ^{ftb1_sl_v, ah_rd_ex_ix.w};
+  assign unused_arr = ^{ftb1_sl_v, ah_rd_ex_ix.w,
+                        ff_base[XLEN_BITS-1:UFTB_W_BITS+1], ff_base[0], ff_ent.valid, ff_ent.tag,
+                        ftb1_new_ent.valid, ftb1_new_ent.tag, upd_ftb1_meta.ent.valid, upd_ftb1_meta.ent.tag};
 
 endmodule
 `default_nettype wire
