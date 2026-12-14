@@ -202,6 +202,9 @@ module dcache
   logic [NLD-1:0]       ld_mreq, ld_lu, s2ld_valid, s2ld_retry, s2ld_bconf;
   logic [DW-1:0]        s2ld_data [NLD];
   logic [1:0]           s2ld_replay [NLD], ld_lu_way [NLD];
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: SVA $onehot0 check only (ifndef SYNTHESIS)
+  logic [WAYS-1:0]      ld_lu_way_oh [NLD];
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NLD-1:0]       ld_cand_alloc;
   logic [NST-1:0]       st_cand_alloc;
   logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;
@@ -213,6 +216,7 @@ module dcache
   logic [1:0]           s2st_replay [NST], st_pw_way [NST];
   logic                 fill_valid, fill_dirty, fill_done, evict_valid;
   logic [1:0]           fill_victim, fill_way_tgt;
+  logic [WAYS-1:0]      fill_clear_oh;
   logic [LINE_BITS-1:0] fill_data, evict_data, evict_data_swb;
   logic [MSHR_IDW-1:0]  fill_done_id;
   logic [LINE_W-1:0]    evict_line;
@@ -241,8 +245,8 @@ module dcache
   // SWB wires
   logic [WBANKS-1:0]    swb_preempt_mask;
   logic                 st_swb_full;
-  logic [DW-1:0]        swb_ld_data [NLD];
-  logic [SBW-1:0]       swb_ld_strb [NLD];
+  logic [DW-1:0]        swb_ld_data [NLD][WAYS];
+  logic [SBW-1:0]       swb_ld_strb [NLD][WAYS];
   logic [WBANKS-1:0]    swb_wr_en;
   logic [SET_W-1:0]     swb_wr_set  [WBANKS];
   logic [1:0]           swb_wr_way  [WBANKS];
@@ -296,14 +300,13 @@ module dcache
     .st_swb_full(st_swb_full),
     .fill_valid(fill_valid),
     .fw_set(s2f_set),
-    .fill_victim(fill_victim),
-    .fill_way_tgt(fill_way_tgt),
+    .fill_clear_oh(fill_clear_oh),
     .syn_evict_swb_en(syn_evict_swb_en),
     .syn_evict_swb_set(syn_evict_swb_set),
     .syn_evict_swb_way(syn_evict_swb_way),
     .st_pw(st_pw), .st_set(st_set), .st_way(st_pw_way), .st_word(st_word),
     .st_data(slot_data), .st_strb(slot_strb), .st_l2(slot_l2),
-    .ld_set(ld_set), .ld_way(ld_lu_way), .ld_word(ld_word),
+    .ld_set(ld_set), .ld_word(ld_word),
     .ld_byp_data(swb_ld_data), .ld_byp_strb(swb_ld_strb),
     .fs_set(swb_evict_set), .fs_victim(swb_evict_way),
     .fs_evict_in(evict_data), .fs_evict_out(evict_data_swb),
@@ -348,7 +351,8 @@ module dcache
     .byp_valid(byp_hit), .byp_data(byp_data), .find_hit(mshr_find_hit[NLD-1:0]), .free_in(mshr_free),
     .resp_valid(s2ld_valid), .resp_data(s2ld_data), .resp_retry(s2ld_retry), .resp_bconf(s2ld_bconf),
     .resp_replay(s2ld_replay),
-    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
+    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .lu_way_oh(ld_lu_way_oh),
+    .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
   );
 
   dcache_s2_st u_st (
@@ -371,7 +375,8 @@ module dcache
     .probe_snap_way_valid(probe_snap_way_valid), .probe_snap_tag(probe_snap_tag),
     .mshr_valid_mask(mshr_valid_mask), .mshr_line_addr(mshr_line_addr),
     .wb_valid_mask(wb_valid_mask), .wb_line_addr(wb_line_addr),
-    .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt), .fill_dirty(fill_dirty),
+    .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt),
+    .fill_clear_oh(fill_clear_oh), .fill_dirty(fill_dirty),
     .fill_data(fill_data), .fill_done(fill_done), .fill_done_id(fill_done_id),
     .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data),
     .syn_inval_en(syn_inval_en), .syn_inval_set(syn_inval_set), .syn_inval_way(syn_inval_way),
@@ -486,6 +491,12 @@ module dcache
   assign mshr_fill_addr = {pub_fill_line, {OFF_W{1'b0}}};
 
 `ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(s2f_valid && (probe_syn.state == SYN_EVICT_S2)));
+  for (genvar i = 0; i < NLD; i++) begin : g_sva_ld_oh
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i]) || $onehot0(ld_lu_way_oh[i]));
+  end
   dcache_cover u_cover (
     .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0), .mshr_free(mshr_free), .wb_free(wb_free),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .retry_issue(retry_issue),

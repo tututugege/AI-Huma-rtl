@@ -25,8 +25,8 @@ module dcache_s2_ld
   input  logic [WAYS-1:0]      rd_valid    [NLD],
   input  logic [NLD*WAYS*TAG_W-1:0] rd_tag,
   input  logic [NLD*WAYS*DW-1:0]    rd_data,
-  input  logic [DW-1:0]          swb_byp_data [NLD],
-  input  logic [SBW-1:0]         swb_byp_strb [NLD],
+  input  logic [DW-1:0]          swb_byp_data [NLD][WAYS],
+  input  logic [SBW-1:0]         swb_byp_strb [NLD][WAYS],
   input  logic [NLD-1:0]       byp_valid,
   input  logic [DW-1:0]          byp_data    [NLD],
   input  logic [NLD-1:0]       find_hit,
@@ -39,6 +39,7 @@ module dcache_s2_ld
   output logic [NLD-1:0]       mreq_en,                 // allocate / request an MSHR entry
   output logic [NLD-1:0]       lu_en,                   // PLRU touch (cache hit)
   output logic [1:0]           lu_way      [NLD],
+  output logic [WAYS-1:0]      lu_way_oh   [NLD],       // one-hot tag hit vector (checked by SVA in dcache)
   output logic [NLD-1:0]       cand_out,                // demand load MSHR allocation candidates (parallel prefix)
   output logic [NLD-1:0]       byp_and_hit,             // coverage only: WB bypass and cache hit at once
   // prefetch probe candidate (a miss nobody else has; MSHR space decided by the parent) and training events
@@ -53,9 +54,10 @@ module dcache_s2_ld
   logic [NLD-1:0] cand_alloc, alloc_ok, pfc_raw;
 
   for (genvar i = 0; i < NLD; i++) begin : g_ld
-    logic [WAYS-1:0] hit_in, hit_oh;
+    logic [WAYS-1:0] hit_in;
     logic            hit_any;
-    logic [DW-1:0]     hit_data;
+    logic [DW-1:0]   merged_way_data [WAYS];
+    logic [DW-1:0]   hit_data;
     logic            probe, normal;
     logic [TAG_W-1:0] tag;
     assign tag = slot_addr[i][31 -: TAG_W];
@@ -64,28 +66,29 @@ module dcache_s2_ld
         hit_in[w] = rd_valid[i][w] && (rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == tag);
       end
     end
-    ttg_first_set #(.N(WAYS)) u_hit (.req(hit_in), .onehot(hit_oh), .any(hit_any));
+    assign hit_any      = |hit_in;
+    assign lu_way_oh[i] = hit_in;
+    // Non-critical 2-bit way index for PLRU / pfc_way (hit_in is strictly one-hot0 per set invariant)
+    assign lu_way[i]    = {hit_in[3] | hit_in[2], hit_in[3] | hit_in[1]};
+
+    // Pre-merge per-way Data SRAM output with pure-FF SWB bypass bytes IN PARALLEL with 20-bit Tag compare,
+    // leaving only a single 4:1 one-hot mux driven directly by hit_in[3:0] (skips ttg_first_set + SWB wait!).
     always_comb begin
-      hit_data = '0;
-      lu_way[i] = '0;
-      for (int w = 0; w < WAYS; w++) if (hit_oh[w]) begin
-        hit_data  = rd_data[(i * WAYS + w) * DW +: DW];
-        lu_way[i] = 2'(w);
-      end
-      for (int b = 0; b < SBW; b++) begin
-        if (swb_byp_strb[i][b]) hit_data[8 * b +: 8] = swb_byp_data[i][8 * b +: 8];
+      for (int w = 0; w < WAYS; w++) begin
+        merged_way_data[w] = rd_data[(i * WAYS + w) * DW +: DW];
+        for (int b = 0; b < SBW; b++) begin
+          if (swb_byp_strb[i][w][b]) merged_way_data[w][8 * b +: 8] = swb_byp_data[i][w][8 * b +: 8];
+        end
       end
     end
+    ttg_onehot_mux #(.N(WAYS), .W(DW)) u_hit_data (.sel(hit_in), .data(merged_way_data), .out(hit_data));
 
     logic dem, pfb, fill_same, wb_byp;
     assign normal = slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i] && !slot_pf[i];
     assign dem    = normal && !slot_perf_replay[i] && slot_lsu[i];
     // Suppress WB bypass when line is also active in MSHR (dirty synonym draining via WB while MSHR holds newer stores)
     assign wb_byp = byp_valid[i] && !find_hit[i];
-    always_comb begin
-      pfb = 1'b0;
-      for (int w = 0; w < WAYS; w++) if (hit_oh[w] && rd_pf[i][w]) pfb = 1'b1;
-    end
+    assign pfb    = |(hit_in & rd_pf[i]);
     assign fill_same = (s2f_valid && s2f_line == slot_addr[i][31:OFF_W]) ||
                        (fr_valid && fr_line == slot_addr[i][31:OFF_W]);
     assign pf_cand[i] = slot_valid[i] && slot_pf[i] && !byp_valid[i] && !hit_any && !fill_same && !find_hit[i];
