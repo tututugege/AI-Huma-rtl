@@ -31,7 +31,7 @@ package l3_pkg;
   localparam int L3_UP_RQ_N     = 16;
   localparam int L3_UP_BQ_N     = 16;
 
-  // Latency & Prefetcher parameters (tag_lat=3, data_lat=4, resp_extra_lat=0 -> 4-stage dp0..dp3_q)
+  // Latency & Prefetcher parameters (tag_lat=3, data_lat=5, resp_extra_lat=0 -> 5-stage dp0..dp4_q + Reg-Slice)
   localparam int L3_PF_RES      = 2;
   localparam int L3_PF_MAX_INF  = 4;
   localparam int L3_PF_ENTRIES  = 32;
@@ -78,10 +78,14 @@ package l3_pkg;
     L3_VQ_WAIT_DATA = 2'd3
   } l3_vqd_st_e;
 
-  typedef enum logic [1:0] {
-    L3_EV_IDLE    = 2'd0,
-    L3_EV_WAIT_RD = 2'd1,
-    L3_EV_DO_WR   = 2'd2
+  typedef enum logic [2:0] {
+    L3_EV_IDLE     = 3'd0,
+    L3_EV_WAIT_RD  = 3'd1,
+    L3_EV_DO_WR    = 3'd2,
+    L3_EV_RMW_RD   = 3'd3,
+    L3_EV_RMW_HOLD = 3'd4,
+    L3_EV_RMW_CAP  = 3'd5,
+    L3_EV_RMW_WR   = 3'd6
   } l3_ev_st_e;
 
   typedef struct packed {
