@@ -39,6 +39,7 @@ module dcache_s2_fill
   output logic                 fill_valid,
   output logic [1:0]           fill_victim,
   output logic [1:0]           fill_way_tgt,
+  output logic [WAYS-1:0]      fill_clear_oh,
   output logic                 fill_dirty,
   output logic [LINE_BITS-1:0] fill_data,
   // fill acknowledge to the MSHR
@@ -102,15 +103,20 @@ module dcache_s2_fill
   end
 
   // ---- normal fill decisions ----
-  logic              victim_dirty, fill_evict_valid;
-  logic [LINE_W-1:0] fill_evict_line;
+  logic              victim_dirty, fill_evict_valid, is_syn_s2;
+  logic [LINE_W-1:0] fill_evict_line, dp_line_fast;
+  assign is_syn_s2        = (probe_syn.state == SYN_EVICT_S2);
   assign victim_dirty     = fs_valid[victim] && fs_dirty[victim];
   assign fill_valid       = s2f_valid && (!victim_dirty || wb_has_room);
   assign fill_evict_valid = s2f_valid && victim_dirty && wb_has_room;
   assign fill_done        = fill_valid;
   assign fill_done_id     = s2f_id;
   assign fill_evict_line  = {fs_tag[victim], fill_pg_set};
+  // s2f_valid and SYN_EVICT_S2 are structurally mutually exclusive (syn_blocks_banks), so the eviction line
+  // address depends ONLY on pure-FF is_syn_s2 and fs_tag[victim] — never waiting on SYN_EVICT_S2 tag compare.
+  assign dp_line_fast     = is_syn_s2 ? probe_syn.pa_line : fill_evict_line;
   assign fill_victim      = victim;
+  assign fill_clear_oh    = (WAYS'(1) << victim) | tag_match_in;
   assign fill_data        = s2f_data;
   assign fill_dirty       = s2f_dirty;
 
@@ -129,13 +135,10 @@ module dcache_s2_fill
   endfunction
 
   // ---- Stage P2 (3x4x20b parallel tag compare) & SYN_EVICT_S2 ----
-  logic                 syn_evict_valid;
-  logic [LINE_W-1:0]    syn_evict_line;
-  logic [LINE_BITS-1:0] syn_evict_data;
+  logic syn_evict_valid;
 
   always_comb begin
     logic              dp_v;
-    logic [LINE_W-1:0] dp_line;
     logic              hit_any;
     logic [SET_W-1:0]  hit_set;
     logic [1:0]        hit_way;
@@ -154,15 +157,12 @@ module dcache_s2_fill
     syn_evict_swb_set    = '0;
     syn_evict_swb_way    = 2'd0;
     syn_evict_valid      = 1'b0;
-    syn_evict_line       = '0;
-    syn_evict_data       = '0;
     probe_resp_valid     = 1'b0;
     probe_resp_id        = '0;
     probe_resp_done      = 1'b0;
     probe_resp_syn_dirty = 1'b0;
 
     dp_v        = fill_evict_valid;
-    dp_line     = fill_evict_line;
     hit_any     = 1'b0;
     hit_set     = '0;
     hit_way     = 2'd0;
@@ -173,7 +173,7 @@ module dcache_s2_fill
     in_wb       = 1'b0;
 
     // 1. SYN_EVICT_S2
-    if (probe_syn.state == SYN_EVICT_S2) begin
+    if (is_syn_s2) begin
       if (!mshr_valid_mask[probe_syn.mshr_id]) begin
         p2_clear_inflight[probe_syn.mshr_id] = 1'b1;
         syn_after_s2 = '0;
@@ -182,7 +182,7 @@ module dcache_s2_fill
         syn_ptag    = probe_syn.pa_line[LINE_W-1 -: TAG_W];
         still_there = fs_valid[syn_w] && (fs_tag[syn_w] == syn_ptag);
         if (!still_there) begin
-          in_wb                = check_wb_has_line(dp_v, dp_line, probe_syn.pa_line);
+          in_wb                = check_wb_has_line(dp_v, dp_line_fast, probe_syn.pa_line);
           probe_resp_valid     = 1'b1;
           probe_resp_id        = probe_syn.mshr_id;
           probe_resp_done      = !in_wb;
@@ -203,10 +203,7 @@ module dcache_s2_fill
         end else if (wb_has_room) begin
           // Dirty synonym: merge SWB via fs_evict_out, push to WB, invalidate old slot & SWB
           syn_evict_valid      = 1'b1;
-          syn_evict_line       = probe_syn.pa_line;
-          syn_evict_data       = fs_line[syn_w];
           dp_v                 = 1'b1;
-          dp_line              = probe_syn.pa_line;
           syn_inval_en         = 1'b1;
           syn_inval_set        = probe_syn.syn_set;
           syn_inval_way        = syn_w;
@@ -247,7 +244,7 @@ module dcache_s2_fill
       end else if (!p2_owned_by_syn) begin
         if (probe_p2.skip_sram) begin
           if (!probe_resp_valid) begin
-            in_wb                = check_wb_has_line(dp_v, dp_line, probe_p2.pa_line);
+            in_wb                = check_wb_has_line(dp_v, dp_line_fast, probe_p2.pa_line);
             probe_resp_valid     = 1'b1;
             probe_resp_id        = probe_p2.mshr_id;
             probe_resp_done      = !in_wb;
@@ -263,7 +260,7 @@ module dcache_s2_fill
           end
         end else if (probe_p2.is_final) begin
           if (!probe_resp_valid) begin
-            in_wb                = check_wb_has_line(dp_v, dp_line, probe_p2.pa_line);
+            in_wb                = check_wb_has_line(dp_v, dp_line_fast, probe_p2.pa_line);
             probe_resp_valid     = 1'b1;
             probe_resp_id        = probe_p2.mshr_id;
             probe_resp_done      = !in_wb;
@@ -276,14 +273,14 @@ module dcache_s2_fill
 
     // 3. Export dirty eviction & per-MSHR WB presence mask
     evict_valid       = fill_evict_valid || syn_evict_valid;
-    evict_line        = syn_evict_valid ? syn_evict_line : fill_evict_line;
-    evict_data        = syn_evict_valid ? syn_evict_data : fs_line[victim];
+    evict_line        = dp_line_fast;
+    evict_data        = is_syn_s2 ? fs_line[probe_syn.syn_way] : fs_line[victim];
     dirty_evict_valid = dp_v;
-    dirty_evict_line  = dp_line;
+    dirty_evict_line  = dp_line_fast;
 
     wb_has_mask = '0;
     for (int j = 0; j < MSHR_N; j++) begin
-      if (mshr_valid_mask[j] && check_wb_has_line(dp_v, dp_line, mshr_line_addr[j])) begin
+      if (mshr_valid_mask[j] && check_wb_has_line(dp_v, dp_line_fast, mshr_line_addr[j])) begin
         wb_has_mask[j] = 1'b1;
       end
     end
