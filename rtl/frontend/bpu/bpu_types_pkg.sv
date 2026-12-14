@@ -5,18 +5,19 @@ package bpu_types_pkg;
   import bpu_pkg::*;
   import bpu_stage_pkg::*;
 
-  // ---- Geometry ----
+  // ---- Geometry (BTB-X btbx_8k_u256_opt; sourced from ttg_cfg_pkg) ----
   localparam int FTB_SLOTS     = 4;
   localparam int FTB_SLOT_W    = 2;
   localparam int FTB_TAG_W     = 10;
-  localparam int FTB_MAX_TAG_W = 22;
-  localparam int FTB_S0_SETS   = 64;   // 64 sets x 4 ways = 256 entries FF uFTB (20b compressed target)
-  localparam int FTB_S0_WAYS   = 4;
-  localparam int FTB_S0_TAG_W  = 12;
-  localparam int FTB_S0_TGT_B  = 20;
-  localparam int FTB_S1_SETS   = 1024; // 1024 sets x 4 ways = 2-Bank 512x4w (215b/way -> 24 x 512x72 macros)
-  localparam int FTB_S1_WAYS   = 4;
-  localparam int FTB_S1_TAG_W  = 14;
+  localparam int FTB_S0_SETS   = BPU_FTB0_SETS;  // 64 sets x 4 ways = 256 FF uFTB (106b + 1b valid)
+  localparam int FTB_S0_WAYS   = BPU_FTB0_WAYS;  // 4
+  localparam int FTB_S0_TAG_W  = BPU_FTB0_TAGB;  // 12
+  localparam int FTB_S0_TGT_B  = BPU_FTB0_TGTB;  // 20
+  localparam int FTB_S1_SETS   = BPU_FTB1_SETS;  // 2048 sets x 4 ways = 4-Bank 512x4w (108b/way -> 24 x 512x72 macros)
+  localparam int FTB_S1_WAYS   = BPU_FTB1_WAYS;  // 4
+  localparam int FTB_S1_TAG_W  = BPU_FTB1_TAGB;  // 13
+  localparam int FTB_FAR_N     = BPU_FAR_HI_N;   // 16 x 18b shared FarHi FF pool
+  localparam int FTB_FAR_W     = $clog2(FTB_FAR_N); // 4
   localparam int EX_TAGE_N     = 4096;
   localparam int EX_TAGE_WAYS  = 2;
   localparam int EX_TAGE_SETS  = EX_TAGE_N / EX_TAGE_WAYS;  // 2048 sets x 2 ways (4-Bank 512x128b)
@@ -34,24 +35,42 @@ package bpu_types_pkg;
   localparam logic [3:0] FTB_USE_ALT_INIT = 4'd7;
   localparam logic [3:0] FTB_USE_ALT_THR  = 4'd8;
 
-  // ---- Packed structures ----
+  // ---- Packed BTB-X structures (exact lossless storage: block carried + 3x19b off12 + 36b tgt20/FarHi-16) ----
   typedef struct packed {
-    logic valid; logic [3:0] offset; logic carried, is_rvc; logic [2:0] br_type;
-    logic [1:0] ctr; logic [FTB_VA_BITS-1:0] target;
-  } ftb_slot_t; // 50 bits
+    logic        valid;
+    logic [3:0]  offset;
+    logic [1:0]  ctr;
+    logic [11:0] off12;
+  } btbx_cond_slot_t; // 19 bits
 
   typedef struct packed {
-    logic valid; logic [FTB_MAX_TAG_W-1:0] tag; ftb_slot_t [FTB_SLOTS-1:0] s;
-  } ftb_ent_t; // 223 bits
+    logic                    valid;
+    logic [3:0]              offset;
+    logic                    is_rvc;
+    logic [2:0]              br_type;
+    logic [1:0]              ctr;
+    logic                    is_far;
+    logic [FTB_FAR_W-1:0]    far_idx;
+    logic [FTB_S0_TGT_B-1:0] tgt20;
+  } btbx_tail_slot_t; // 36 bits
 
   typedef struct packed {
-    logic valid; logic [3:0] offset; logic carried, is_rvc; logic [2:0] br_type;
-    logic [1:0] ctr; logic [FTB_S0_TGT_B-1:0] tgt20;
-  } uftb_slot_t; // 32 bits
+    logic                  carried; // 1b block-level (invariant: carried => offset == 0)
+    btbx_cond_slot_t [2:0] cs;      // 57b (slots 0..2: BR_DIRECT only)
+    btbx_tail_slot_t       ts;      // 36b (slot 3: tail slot)
+  } btbx_pay_t; // 94 bits
 
   typedef struct packed {
-    logic valid; logic [FTB_S0_TAG_W-1:0] tag; uftb_slot_t [FTB_SLOTS-1:0] s;
-  } uftb_ent_t; // 141 bits
+    logic                    valid;
+    logic [FTB_S1_TAG_W-1:0] tag;   // 13b
+    btbx_pay_t               pay;   // 94b
+  } ftb_ent_t; // 108 bits (4 ways = 432b = exact 6 x 72b -> 24 x sm12_hsrf_512x72_wm)
+
+  typedef struct packed {
+    logic [FTB_FAR_N-1:0]       valid;
+    logic [FTB_FAR_N-1:0][17:0] hi18;
+    logic [FTB_FAR_N-1:0][2:0]  fold;
+  } far_hi_state_t;
 
   typedef struct packed {
     logic [31:0] w;
@@ -121,9 +140,8 @@ package bpu_types_pkg;
     logic valid; logic [FTB_VA_BITS-1:0] key_base; ex_fh0_t key_ex_fh; logic path_bit; ftb_ah_raw_t raw;
   } ftb_ah_pipe_t;
   typedef struct packed {
-    ftb_ent_t ent; logic slot_found; logic [FTB_SLOT_W-1:0] slot_idx; logic [1:0] slot_ctr;
+    ftb_ent_t ent; logic slot_found; logic [FTB_SLOT_W-1:0] slot_idx; logic [1:0] slot_ctr; logic used_far_tail;
   } ftb_upsert_res_t;
-  typedef struct packed { pred_t pred; logic [FTB_SLOTS-1:0] slot_tk; } ftb_eval_res_t;
 
   // ---- Pure helper functions ----
   function automatic logic ftb_br_ind(input logic [2:0] ty);
@@ -132,13 +150,6 @@ package bpu_types_pkg;
 
   function automatic logic ftb_br_call(input logic [2:0] ty);
     return (ty == BR_CALL) || (ty == BR_ICALL);
-  endfunction
-
-  function automatic logic ftb_s0_tgt_fits(input logic [XLEN_BITS-1:0] base,
-                                           input logic [XLEN_BITS-1:0] target);
-    logic [XLEN_BITS-1:0] mask;
-    mask = ~((XLEN_BITS'(1) << (FTB_S0_TGT_B + SLOT_SHIFT)) - XLEN_BITS'(1));
-    return (base & mask) == (target & mask);
   endfunction
 
   function automatic logic ftb_ent_payload_eq(input ftb_ent_t a, input ftb_ent_t b);
@@ -185,6 +196,22 @@ package bpu_types_pkg;
   endfunction
 
   /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic btbx_slot_valid(input btbx_pay_t pay, input logic [FTB_SLOT_W-1:0] k);
+    return (k == 2'd3) ? pay.ts.valid : pay.cs[k].valid;
+  endfunction
+
+  function automatic logic [3:0] btbx_slot_off(input btbx_pay_t pay, input logic [FTB_SLOT_W-1:0] k);
+    return (k == 2'd3) ? pay.ts.offset : pay.cs[k].offset;
+  endfunction
+
+  function automatic logic [1:0] btbx_slot_ctr(input btbx_pay_t pay, input logic [FTB_SLOT_W-1:0] k);
+    return (k == 2'd3) ? pay.ts.ctr : pay.cs[k].ctr;
+  endfunction
+
+  function automatic logic btbx_slot_is_cond(input btbx_pay_t pay, input logic [FTB_SLOT_W-1:0] k);
+    return (k == 2'd3) ? (pay.ts.br_type == BR_DIRECT) : 1'b1;
+  endfunction
+
   function automatic ex_tage_ix_t make_ah_ex_tage_index(input logic [XLEN_BITS-1:0] key_base,
                                                         input logic [XLEN_BITS-1:0] cur_base,
                                                         input ex_fh0_t key_ex_fh, input ex_fh_t tag_ex_fh,
@@ -296,90 +323,200 @@ package bpu_types_pkg;
     return m;
   endfunction
 
-  function automatic ftb_eval_res_t ftb_eval_ent(input logic [XLEN_BITS-1:0] base,
-                                                 input logic [XLEN_BITS-1:0] bnd,
-                                                 input ftb_ent_t ent, input logic hit_in,
-                                                 input logic use_dir_ovr, input logic [FTB_SLOTS-1:0] dir_ovr,
-                                                 input logic itt_hit, input logic [XLEN_BITS-1:0] itt_tgt,
-                                                 input logic ras_nonempty, input logic [XLEN_BITS-1:0] ras_top);
-    ftb_eval_res_t res;
-    logic [5:0] diff6; logic [4:0] nslots; logic [FTB_SLOTS-1:0] tk, win;
-    logic found; ftb_slot_t sl; logic [XLEN_BITS-1:0] bpc, tgt;
-
-    res = '0; res.pred.hit = hit_in; res.pred.next = bnd; res.pred.ty = BR_NONCTL;
-    diff6 = bnd[5:0] - base[5:0]; nslots = (bnd != '0) ? 5'((diff6 + 6'd1) >> 1) : 5'd0;
-    tk = '0; win = '0; sl = '0;
-    if (hit_in) begin
-      for (int k = 0; k < FTB_SLOTS; k++) begin
-        if (ent.s[k].valid &&
-            (((ent.s[k].offset == 4'd0) && ent.s[k].carried) ? ((bnd != '0) && (|base[XLEN_BITS-1:1]))
-                                                              : ({1'b0, ent.s[k].offset} < nslots))) begin
-          tk[k] = (ent.s[k].br_type == BR_DIRECT) ? (use_dir_ovr ? dir_ovr[k] : (ent.s[k].ctr >= 2'd2)) : 1'b1;
-        end
-      end
-      res.slot_tk = tk;
-      for (int k = 0; k < FTB_SLOTS; k++) begin
-        win[k] = tk[k];
-        for (int j = 0; j < FTB_SLOTS; j++) begin
-          if (j < k)      win[k] = win[k] && (!tk[j] || (ent.s[k].offset <  ent.s[j].offset));
-          else if (j > k) win[k] = win[k] && (!tk[j] || (ent.s[k].offset <= ent.s[j].offset));
-        end
-      end
-      found = |win;
-      if (found) begin
-        for (int k = 0; k < FTB_SLOTS; k++) if (win[k]) sl = ent.s[k];
-        bpc = (sl.offset == 4'd0 && sl.carried) ?
-              (base - XLEN_BITS'(SLOT_BYTES)) : (base + (XLEN_BITS'(sl.offset) << SLOT_SHIFT));
-        tgt = sv39_unpack(sl.target);
-        if (sl.br_type == BR_RET && ras_nonempty)     tgt = ras_top;
-        else if (ftb_br_ind(sl.br_type) && itt_hit)   tgt = itt_tgt;
-        res.pred.taken = 1'b1; res.pred.slot = UB_SLOT_W'(sl.offset); res.pred.ty = sl.br_type;
-        res.pred.rvc = sl.is_rvc; res.pred.carried = sl.carried; res.pred.next = tgt;
-        res.pred.hbits = hsym_of(bpc, tgt);
-        if (ftb_br_call(sl.br_type)) begin
-          res.pred.ras_op = 2'd1; res.pred.ras_val = bpc + (sl.is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
-        end else if (sl.br_type == BR_RET) res.pred.ras_op = 2'd2;
-      end
-    end
-    return res;
-  endfunction
-
-  function automatic ftb_upsert_res_t ftb_upsert_branch(input ftb_ent_t ent, input ftb_br_upd_t b);
+  // BTB-X heterogeneous slot upsert (exact match to BpuFtb::upsert_branch)
+  //   - slots 0..2: BR_DIRECT only (12b signed halfword relative offset from bpc)
+  //   - slot 3: tail slot (BR_DIRECT or unconditional jump; 20b + FarHi-16)
+  function automatic ftb_upsert_res_t ftb_upsert_branch(input logic [XLEN_BITS-1:0] base,
+                                                        input ftb_ent_t ent,
+                                                        input ftb_br_upd_t b,
+                                                        input far_hi_state_t far_st,
+                                                        input logic [FTB_FAR_W-1:0] far_sel_idx);
     ftb_upsert_res_t res;
-    logic hit_found, free_found; logic [FTB_SLOT_W-1:0] hit_k, free_k, pos;
-    logic [2:0] min_c; ftb_slot_t ns;
+    logic [FTB_VA_BITS-1:0] base_va, tgt_va, bpc_va;
+    logic [FTB_VA_BITS:0]   diff39;
+    logic                   off12_ok, tgt20_ok, is_far_upd;
+    logic [11:0]            off12_val;
+    logic [19:0]            tgt20_val;
+    logic                   hit_found, free_found, has_off0;
+    logic [FTB_SLOT_W-1:0]  hit_k, free_k, pos;
+    logic [2:0]             min_c;
 
-    res.ent = ent; res.slot_found = 1'b0; res.slot_idx = '0; res.slot_ctr = '0;
-    hit_found = 1'b0; hit_k = '0; free_found = 1'b0; free_k = '0;
-    for (int k = 0; k < FTB_SLOTS; k++) begin
-      if (!hit_found && ent.s[k].valid && ent.s[k].offset == b.offset) begin
-        hit_found = 1'b1; hit_k = FTB_SLOT_W'(k);
+    res = '0;
+    res.ent = ent;
+
+    base_va    = sv39_pack(base);
+    tgt_va     = sv39_pack(b.target);
+    bpc_va     = (b.offset == 4'd0 && b.carried) ? (base_va - FTB_VA_BITS'(1))
+                                                 : (base_va + FTB_VA_BITS'(b.offset));
+    diff39     = {tgt_va[FTB_VA_BITS-1], tgt_va} - {bpc_va[FTB_VA_BITS-1], bpc_va};
+    off12_ok   = (diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){diff39[11]}});
+    off12_val  = off12_ok ? diff39[11:0] : 12'd0;
+    tgt20_ok   = (base_va[FTB_VA_BITS-1:20] == tgt_va[FTB_VA_BITS-1:20]);
+    tgt20_val  = tgt_va[19:0];
+    is_far_upd = b.actual_dir && (b.br_type != BR_RET) && !tgt20_ok;
+
+    if (b.br_type == BR_DIRECT) begin
+      hit_found = 1'b0; hit_k = '0;
+      free_found = 1'b0; free_k = '0;
+      for (int k = 0; k < 3; k++) begin
+        if (!hit_found && ent.pay.cs[k].valid && (ent.pay.cs[k].offset == b.offset)) begin
+          hit_found = 1'b1; hit_k = FTB_SLOT_W'(k);
+        end
+        if (!free_found && !ent.pay.cs[k].valid) begin
+          free_found = 1'b1; free_k = FTB_SLOT_W'(k);
+        end
       end
-      if (!free_found && !ent.s[k].valid) begin
-        free_found = 1'b1; free_k = FTB_SLOT_W'(k);
+      if (!hit_found && ent.pay.ts.valid && (ent.pay.ts.offset == b.offset)) begin
+        hit_found = 1'b1; hit_k = 2'd3;
       end
-    end
-    if (hit_found) begin
-      ns = ent.s[hit_k]; ns.br_type = b.br_type; ns.carried = b.carried; ns.is_rvc = b.is_rvc;
-      if (b.actual_dir) ns.target = sv39_pack(b.target);
-      if (b.br_type == BR_DIRECT) begin
-        if (b.actual_dir) ns.ctr = (ns.ctr < 2'd3) ? (ns.ctr + 2'd1) : 2'd3;
-        else              ns.ctr = (ns.ctr > 2'd0) ? (ns.ctr - 2'd1) : 2'd0;
-      end else ns.ctr = 2'd3;
-      res.ent.s[hit_k] = ns; res.slot_found = 1'b1; res.slot_idx = hit_k; res.slot_ctr = ns.ctr;
-    end else if (free_found || b.actual_dir || (b.br_type != BR_DIRECT)) begin
-      pos = free_found ? free_k : FTB_SLOT_W'(FTB_SLOTS - 1);
-      if (!free_found) begin
-        min_c = 3'd7;
-        for (int k = 0; k < FTB_SLOTS; k++) begin
-          if (ent.s[k].br_type == BR_DIRECT && ({1'b0, ent.s[k].ctr} < min_c)) begin
-            min_c = {1'b0, ent.s[k].ctr}; pos = FTB_SLOT_W'(k);
+      if (!free_found && !ent.pay.ts.valid) begin
+        free_found = 1'b1; free_k = 2'd3;
+      end
+
+      if (hit_found) begin
+        if (hit_k < 2'd3) begin
+          btbx_cond_slot_t nc;
+          nc = ent.pay.cs[hit_k];
+          if (b.actual_dir) nc.off12 = off12_val;
+          nc.ctr = b.actual_dir ? ((nc.ctr < 2'd3) ? (nc.ctr + 2'd1) : 2'd3)
+                                : ((nc.ctr > 2'd0) ? (nc.ctr - 2'd1) : 2'd0);
+          res.ent.pay.cs[hit_k] = nc;
+          res.slot_ctr          = nc.ctr;
+        end else begin
+          btbx_tail_slot_t nt;
+          nt         = ent.pay.ts;
+          nt.br_type = BR_DIRECT;
+          nt.is_rvc  = b.is_rvc;
+          if (b.actual_dir) begin
+            nt.is_far  = is_far_upd;
+            nt.far_idx = is_far_upd ? far_sel_idx : '0;
+            nt.tgt20   = tgt20_val;
+            res.used_far_tail = is_far_upd;
+          end
+          nt.ctr = b.actual_dir ? ((nt.ctr < 2'd3) ? (nt.ctr + 2'd1) : 2'd3)
+                                : ((nt.ctr > 2'd0) ? (nt.ctr - 2'd1) : 2'd0);
+          res.ent.pay.ts = nt;
+          res.slot_ctr   = nt.ctr;
+        end
+        res.slot_found = 1'b1;
+        res.slot_idx   = hit_k;
+      end else if (free_found || b.actual_dir) begin
+        pos = free_found ? free_k : 2'd0;
+        if (!free_found) begin
+          min_c = 3'd7;
+          for (int k = 0; k < 3; k++) begin
+            if ({1'b0, ent.pay.cs[k].ctr} < min_c) begin
+              min_c = {1'b0, ent.pay.cs[k].ctr}; pos = FTB_SLOT_W'(k);
+            end
+          end
+          if ((ent.pay.ts.br_type == BR_DIRECT) && ({1'b0, ent.pay.ts.ctr} < min_c)) begin
+            min_c = {1'b0, ent.pay.ts.ctr}; pos = 2'd3;
           end
         end
+        if (pos < 2'd3) begin
+          res.ent.pay.cs[pos] = '{
+            valid:  1'b1,
+            offset: b.offset,
+            ctr:    b.actual_dir ? 2'd2 : 2'd1,
+            off12:  off12_val
+          };
+          res.slot_ctr = b.actual_dir ? 2'd2 : 2'd1;
+        end else begin
+          res.ent.pay.ts = '{
+            valid:   1'b1,
+            offset:  b.offset,
+            is_rvc:  b.is_rvc,
+            br_type: BR_DIRECT,
+            ctr:     b.actual_dir ? 2'd2 : 2'd1,
+            is_far:  is_far_upd,
+            far_idx: is_far_upd ? far_sel_idx : '0,
+            tgt20:   tgt20_val
+          };
+          res.slot_ctr      = b.actual_dir ? 2'd2 : 2'd1;
+          res.used_far_tail = is_far_upd;
+        end
+        res.slot_found = 1'b1;
+        res.slot_idx   = pos;
       end
-      ns = '{valid: 1'b1, offset: b.offset, carried: b.carried, is_rvc: b.is_rvc, br_type: b.br_type,
-             ctr: (b.br_type == BR_DIRECT) ? (b.actual_dir ? 2'd2 : 2'd1) : 2'd3, target: sv39_pack(b.target)};
-      res.ent.s[pos] = ns; res.slot_found = 1'b1; res.slot_idx = pos; res.slot_ctr = ns.ctr;
+    end else begin
+      // Unconditional jump -> strictly tail slot 3
+      for (int k = 0; k < 3; k++) begin
+        if (res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == b.offset))
+          res.ent.pay.cs[k] = '0;
+      end
+      if (res.ent.pay.ts.valid && (res.ent.pay.ts.offset == b.offset)) begin
+        btbx_tail_slot_t nt;
+        nt         = res.ent.pay.ts;
+        nt.br_type = b.br_type;
+        nt.is_rvc  = b.is_rvc;
+        nt.ctr     = 2'd3;
+        if (b.actual_dir) begin
+          nt.is_far  = is_far_upd;
+          nt.far_idx = is_far_upd ? far_sel_idx : '0;
+          nt.tgt20   = tgt20_val;
+          res.used_far_tail = is_far_upd;
+        end
+        res.ent.pay.ts = nt;
+      end else begin
+        // Rescue existing BR_DIRECT in slot 3 into a free conditional slot 0..2 if off12 fits
+        if (res.ent.pay.ts.valid && (res.ent.pay.ts.br_type == BR_DIRECT)) begin
+          logic                   fc_found, use_far_old, r_ok;
+          logic [1:0]             fc_k;
+          logic [17:0]            old_hi18;
+          logic [FTB_VA_BITS-1:0] old_tgt_va, old_bpc_va;
+          logic [FTB_VA_BITS:0]   r_diff39;
+          fc_found = 1'b0; fc_k = 2'd0;
+          for (int k = 0; k < 3; k++) begin
+            if (!fc_found && !res.ent.pay.cs[k].valid) begin
+              fc_found = 1'b1; fc_k = 2'(k);
+            end
+          end
+          if (fc_found) begin
+            use_far_old = res.ent.pay.ts.is_far && far_st.valid[res.ent.pay.ts.far_idx];
+            old_hi18    = use_far_old ? far_st.hi18[res.ent.pay.ts.far_idx] : base_va[FTB_VA_BITS-1:20];
+            old_tgt_va  = {old_hi18, res.ent.pay.ts.tgt20};
+            old_bpc_va  = (res.ent.pay.ts.offset == 4'd0 && res.ent.pay.carried)
+                          ? (base_va - FTB_VA_BITS'(1))
+                          : (base_va + FTB_VA_BITS'(res.ent.pay.ts.offset));
+            r_diff39    = {old_tgt_va[FTB_VA_BITS-1], old_tgt_va} - {old_bpc_va[FTB_VA_BITS-1], old_bpc_va};
+            r_ok        = (r_diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){r_diff39[11]}});
+            if (r_ok) begin
+              res.ent.pay.cs[fc_k] = '{
+                valid:  1'b1,
+                offset: res.ent.pay.ts.offset,
+                ctr:    res.ent.pay.ts.ctr,
+                off12:  r_diff39[11:0]
+              };
+            end
+          end
+        end
+        res.ent.pay.ts = '{
+          valid:   1'b1,
+          offset:  b.offset,
+          is_rvc:  b.is_rvc,
+          br_type: b.br_type,
+          ctr:     2'd3,
+          is_far:  is_far_upd,
+          far_idx: is_far_upd ? far_sel_idx : '0,
+          tgt20:   tgt20_val
+        };
+        res.used_far_tail = is_far_upd;
+      end
+      res.slot_found = 1'b1;
+      res.slot_idx   = 2'd3;
+      res.slot_ctr   = 2'd3;
+    end
+
+    // Sync block-level ent.pay.carried (carried => offset == 0) whenever upsert succeeded
+    if (res.slot_found) begin
+      if (b.offset == 4'd0) begin
+        res.ent.pay.carried = b.carried;
+      end else begin
+        has_off0 = (res.ent.pay.ts.valid && (res.ent.pay.ts.offset == 4'd0));
+        for (int k = 0; k < 3; k++)
+          if (res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == 4'd0)) has_off0 = 1'b1;
+        if (!has_off0) res.ent.pay.carried = 1'b0;
+      end
     end
     return res;
   endfunction
