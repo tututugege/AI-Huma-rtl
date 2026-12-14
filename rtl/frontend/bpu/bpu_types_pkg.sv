@@ -140,7 +140,21 @@ package bpu_types_pkg;
     logic valid; logic [FTB_VA_BITS-1:0] key_base; ex_fh0_t key_ex_fh; logic path_bit; ftb_ah_raw_t raw;
   } ftb_ah_pipe_t;
   typedef struct packed {
-    ftb_ent_t ent; logic slot_found; logic [FTB_SLOT_W-1:0] slot_idx; logic [1:0] slot_ctr; logic used_far_tail;
+    logic [$clog2(FTB_S1_SETS)-1:0] set_idx;
+    logic [FTB_S1_TAG_W-1:0]        tag;
+    logic [11:0]                    off12_val;
+    logic                           is_far_upd;
+  } ftb_upd_pre_t;
+
+  typedef struct packed {
+    logic [FTB_FAR_N-1:0] eq_0;
+    logic [FTB_FAR_N-1:0] eq_p1;
+    logic [FTB_FAR_N-1:0] eq_m1;
+  } ftb_far_eq_t;
+
+  typedef struct packed {
+    ftb_ent_t ent; logic slot_found; logic [FTB_SLOT_W-1:0] slot_idx; logic [1:0] slot_ctr;
+    logic used_far_tail; logic ent_changed;
   } ftb_upsert_res_t;
 
   // ---- Pure helper functions ----
@@ -323,73 +337,143 @@ package bpu_types_pkg;
     return m;
   endfunction
 
+  // T0 precomputation helper (shared by bpu_ftb_brq T0 and unit testbenches):
+  //   - off12_val depends only on (bpc_va, tgt_va) -> zero SRAM latency in bpu_ftb_brq T0
+  //   - set_idx, tag, is_far_upd depend on base_va -> 1 XOR / 18-bit compare in parallel with T0 in_blk
+  function automatic ftb_upd_pre_t ftb_make_upd_pre(input logic [FTB_VA_BITS-1:0] base_va,
+                                                    input logic [FTB_VA_BITS-1:0] bpc_va,
+                                                    input logic [FTB_VA_BITS-1:0] tgt_va,
+                                                    input logic [2:0]             br_type,
+                                                    input logic                   actual_dir);
+    ftb_upd_pre_t         p;
+    logic [FTB_VA_BITS:0] diff39;
+    logic                 off12_ok, tgt20_ok;
+    logic [XLEN_BITS-1:0] base_full;
+    base_full    = sv39_unpack(base_va);
+    diff39       = {tgt_va[FTB_VA_BITS-1], tgt_va} - {bpc_va[FTB_VA_BITS-1], bpc_va};
+    off12_ok     = (diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){diff39[11]}});
+    tgt20_ok     = (base_va[FTB_VA_BITS-1:20] == tgt_va[FTB_VA_BITS-1:20]);
+    p.set_idx    = ($clog2(FTB_S1_SETS))'(ftb_set_hash(base_full, $clog2(FTB_S1_SETS)));
+    p.tag        = FTB_S1_TAG_W'(ftb_tag_hash(base_full, $clog2(FTB_S1_SETS), FTB_S1_TAG_W));
+    p.off12_val  = off12_ok ? diff39[11:0] : 12'd0;
+    p.is_far_upd = actual_dir && (br_type != BR_RET) && !tgt20_ok;
+    return p;
+  endfunction
+
+  // Parallel T1 FF pre-comparison of all 16 FarHi entries against base_hi18 / base_hi18 +/- 1
+  function automatic ftb_far_eq_t ftb_make_far_eq(input logic [FTB_VA_BITS-1:0] base_va,
+                                                  input far_hi_state_t          far_st);
+    ftb_far_eq_t fe;
+    logic [17:0] bhi, bhi_p1, bhi_m1;
+    bhi    = base_va[FTB_VA_BITS-1:20];
+    bhi_p1 = bhi + 18'd1;
+    bhi_m1 = bhi - 18'd1;
+    for (int i = 0; i < FTB_FAR_N; i++) begin
+      fe.eq_0[i]  = (far_st.hi18[i] == bhi);
+      fe.eq_p1[i] = (far_st.hi18[i] == bhi_p1);
+      fe.eq_m1[i] = (far_st.hi18[i] == bhi_m1);
+    end
+    return fe;
+  endfunction
+
   // BTB-X heterogeneous slot upsert (exact match to BpuFtb::upsert_branch)
   //   - slots 0..2: BR_DIRECT only (12b signed halfword relative offset from bpc)
   //   - slot 3: tail slot (BR_DIRECT or unconditional jump; 20b + FarHi-16)
+  //   - Uses T0-precomputed pre (off12_val, is_far_upd), parallel far_eq, 4b/12b rescue,
+  //     2-level min_c tree, and exact parallel ent_changed (zero 108-bit tail compare).
   function automatic ftb_upsert_res_t ftb_upsert_branch(input logic [XLEN_BITS-1:0] base,
-                                                        input ftb_ent_t ent,
-                                                        input ftb_br_upd_t b,
-                                                        input far_hi_state_t far_st,
+                                                        input ftb_ent_t             ent,
+                                                        input ftb_br_upd_t          b,
+                                                        input ftb_upd_pre_t         pre,
+                                                        input logic [FTB_FAR_N-1:0] far_valid,
+                                                        input ftb_far_eq_t          far_eq,
                                                         input logic [FTB_FAR_W-1:0] far_sel_idx);
-    ftb_upsert_res_t res;
-    logic [FTB_VA_BITS-1:0] base_va, tgt_va, bpc_va;
-    logic [FTB_VA_BITS:0]   diff39;
-    logic                   off12_ok, tgt20_ok, is_far_upd;
+    ftb_upsert_res_t        res;
+    logic [FTB_VA_BITS-1:0] base_va, tgt_va;
+    logic                   is_far_upd;
     logic [11:0]            off12_val;
     logic [19:0]            tgt20_val;
-    logic                   hit_found, free_found, has_off0;
+    logic                   hit_found, free_found, has_off0, old_has_off0, car_chg;
     logic [FTB_SLOT_W-1:0]  hit_k, free_k, pos;
-    logic [2:0]             min_c;
+    logic [FTB_FAR_W-1:0]   upd_far_idx;
+    // Base-only precomputations (run from FF at t=0 in parallel with u_wrb CAM)
+    logic [11:0]            base_lo12_m1;
+    logic [7:0]             base_mid_p1, base_mid8, base_mid8_p1, base_mid8_m1;
+    logic                   base_lo12_z, base_lo12_hi, base_mid8_ff, base_mid8_z;
+    logic                   not_min_neg, not_max_pos;
 
-    res = '0;
+    res     = '0;
     res.ent = ent;
 
-    base_va    = sv39_pack(base);
-    tgt_va     = sv39_pack(b.target);
-    bpc_va     = (b.offset == 4'd0 && b.carried) ? (base_va - FTB_VA_BITS'(1))
-                                                 : (base_va + FTB_VA_BITS'(b.offset));
-    diff39     = {tgt_va[FTB_VA_BITS-1], tgt_va} - {bpc_va[FTB_VA_BITS-1], bpc_va};
-    off12_ok   = (diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){diff39[11]}});
-    off12_val  = off12_ok ? diff39[11:0] : 12'd0;
-    tgt20_ok   = (base_va[FTB_VA_BITS-1:20] == tgt_va[FTB_VA_BITS-1:20]);
-    tgt20_val  = tgt_va[19:0];
-    is_far_upd = b.actual_dir && (b.br_type != BR_RET) && !tgt20_ok;
+    base_va      = sv39_pack(base);
+    tgt_va       = sv39_pack(b.target);
+    off12_val    = pre.off12_val;
+    tgt20_val    = tgt_va[19:0];
+    is_far_upd   = pre.is_far_upd;
+    upd_far_idx  = is_far_upd ? far_sel_idx : '0;
+
+    base_lo12_m1 = base_va[11:0] - 12'd1;
+    base_mid_p1  = base_va[11:4] + 8'd1;
+    base_lo12_z  = (base_va[11:0] == 12'd0);
+    base_lo12_hi = (base_va[11:4] == 8'hff);
+    base_mid8    = base_va[19:12];
+    base_mid8_p1 = base_mid8 + 8'd1;
+    base_mid8_m1 = base_mid8 - 8'd1;
+    base_mid8_ff = (base_mid8 == 8'hff);
+    base_mid8_z  = (base_mid8 == 8'h00);
+    not_min_neg  = (base_va[FTB_VA_BITS-1:12] != 26'h200_0000);
+    not_max_pos  = (base_va[FTB_VA_BITS-1:12] != 26'h1ff_ffff);
+
+    old_has_off0 = (ent.pay.ts.valid && (ent.pay.ts.offset == 4'd0)) ||
+                   (ent.pay.cs[0].valid && (ent.pay.cs[0].offset == 4'd0)) ||
+                   (ent.pay.cs[1].valid && (ent.pay.cs[1].offset == 4'd0)) ||
+                   (ent.pay.cs[2].valid && (ent.pay.cs[2].offset == 4'd0));
+    car_chg      = (b.offset == 4'd0) ? (ent.pay.carried != b.carried)
+                                      : (ent.pay.carried && !old_has_off0);
 
     if (b.br_type == BR_DIRECT) begin
-      hit_found = 1'b0; hit_k = '0;
-      free_found = 1'b0; free_k = '0;
-      for (int k = 0; k < 3; k++) begin
-        if (!hit_found && ent.pay.cs[k].valid && (ent.pay.cs[k].offset == b.offset)) begin
-          hit_found = 1'b1; hit_k = FTB_SLOT_W'(k);
-        end
-        if (!free_found && !ent.pay.cs[k].valid) begin
-          free_found = 1'b1; free_k = FTB_SLOT_W'(k);
-        end
-      end
-      if (!hit_found && ent.pay.ts.valid && (ent.pay.ts.offset == b.offset)) begin
-        hit_found = 1'b1; hit_k = 2'd3;
-      end
-      if (!free_found && !ent.pay.ts.valid) begin
-        free_found = 1'b1; free_k = 2'd3;
-      end
+      logic [3:0] hit_m, free_m;
+      hit_m[0]  = ent.pay.cs[0].valid && (ent.pay.cs[0].offset == b.offset);
+      hit_m[1]  = ent.pay.cs[1].valid && (ent.pay.cs[1].offset == b.offset);
+      hit_m[2]  = ent.pay.cs[2].valid && (ent.pay.cs[2].offset == b.offset);
+      hit_m[3]  = ent.pay.ts.valid    && (ent.pay.ts.offset    == b.offset);
+      free_m[0] = !ent.pay.cs[0].valid;
+      free_m[1] = !ent.pay.cs[1].valid;
+      free_m[2] = !ent.pay.cs[2].valid;
+      free_m[3] = !ent.pay.ts.valid;
+
+      hit_found  = |hit_m;
+      hit_k      = hit_m[0] ? 2'd0 : (hit_m[1] ? 2'd1 : (hit_m[2] ? 2'd2 : 2'd3));
+      free_found = |free_m;
+      free_k     = free_m[0] ? 2'd0 : (free_m[1] ? 2'd1 : (free_m[2] ? 2'd2 : 2'd3));
 
       if (hit_found) begin
         if (hit_k < 2'd3) begin
           btbx_cond_slot_t nc;
-          nc = ent.pay.cs[hit_k];
+          logic            ctr_chg, off_chg;
+          nc      = ent.pay.cs[hit_k];
+          ctr_chg = b.actual_dir ? (nc.ctr != 2'd3) : (nc.ctr != 2'd0);
+          off_chg = b.actual_dir && (nc.off12 != off12_val);
           if (b.actual_dir) nc.off12 = off12_val;
           nc.ctr = b.actual_dir ? ((nc.ctr < 2'd3) ? (nc.ctr + 2'd1) : 2'd3)
                                 : ((nc.ctr > 2'd0) ? (nc.ctr - 2'd1) : 2'd0);
           res.ent.pay.cs[hit_k] = nc;
           res.slot_ctr          = nc.ctr;
+          res.ent_changed       = ctr_chg || off_chg || car_chg;
         end else begin
           btbx_tail_slot_t nt;
-          nt         = ent.pay.ts;
+          logic            ctr_chg, tgt_chg;
+          nt      = ent.pay.ts;
+          ctr_chg = b.actual_dir ? (nt.ctr != 2'd3) : (nt.ctr != 2'd0);
+          tgt_chg = b.actual_dir && ((nt.is_far != is_far_upd) || (nt.far_idx != upd_far_idx) ||
+                                     (nt.tgt20 != tgt20_val));
+          res.ent_changed = (nt.br_type != BR_DIRECT) || (nt.is_rvc != b.is_rvc) ||
+                            ctr_chg || tgt_chg || car_chg;
           nt.br_type = BR_DIRECT;
           nt.is_rvc  = b.is_rvc;
           if (b.actual_dir) begin
             nt.is_far  = is_far_upd;
-            nt.far_idx = is_far_upd ? far_sel_idx : '0;
+            nt.far_idx = upd_far_idx;
             nt.tgt20   = tgt20_val;
             res.used_far_tail = is_far_upd;
           end
@@ -401,18 +485,20 @@ package bpu_types_pkg;
         res.slot_found = 1'b1;
         res.slot_idx   = hit_k;
       end else if (free_found || b.actual_dir) begin
-        pos = free_found ? free_k : 2'd0;
-        if (!free_found) begin
-          min_c = 3'd7;
-          for (int k = 0; k < 3; k++) begin
-            if ({1'b0, ent.pay.cs[k].ctr} < min_c) begin
-              min_c = {1'b0, ent.pay.cs[k].ctr}; pos = FTB_SLOT_W'(k);
-            end
-          end
-          if ((ent.pay.ts.br_type == BR_DIRECT) && ({1'b0, ent.pay.ts.ctr} < min_c)) begin
-            min_c = {1'b0, ent.pay.ts.ctr}; pos = 2'd3;
-          end
-        end
+        // 2-level balanced tournament tree for min_c (strict '<', lower index wins ties)
+        logic [2:0] c0, c1, c2, c3, c01, c23;
+        logic [1:0] p01, p23, ev_pos;
+        c0  = {1'b0, ent.pay.cs[0].ctr};
+        c1  = {1'b0, ent.pay.cs[1].ctr};
+        c2  = {1'b0, ent.pay.cs[2].ctr};
+        c3  = (ent.pay.ts.br_type == BR_DIRECT) ? {1'b0, ent.pay.ts.ctr} : 3'd7;
+        p01 = (c1 < c0) ? 2'd1 : 2'd0;
+        c01 = (c1 < c0) ? c1   : c0;
+        p23 = (c3 < c2) ? 2'd3 : 2'd2;
+        c23 = (c3 < c2) ? c3   : c2;
+        ev_pos = (c23 < c01) ? p23 : p01;
+        pos    = free_found ? free_k : ev_pos;
+
         if (pos < 2'd3) begin
           res.ent.pay.cs[pos] = '{
             valid:  1'b1,
@@ -429,63 +515,103 @@ package bpu_types_pkg;
             br_type: BR_DIRECT,
             ctr:     b.actual_dir ? 2'd2 : 2'd1,
             is_far:  is_far_upd,
-            far_idx: is_far_upd ? far_sel_idx : '0,
+            far_idx: upd_far_idx,
             tgt20:   tgt20_val
           };
           res.slot_ctr      = b.actual_dir ? 2'd2 : 2'd1;
           res.used_far_tail = is_far_upd;
         end
-        res.slot_found = 1'b1;
-        res.slot_idx   = pos;
+        res.slot_found  = 1'b1;
+        res.slot_idx    = pos;
+        res.ent_changed = 1'b1; // !hit_found guarantees slot was invalid or had different offset
+      end else begin
+        res.ent_changed = 1'b0;
       end
     end else begin
       // Unconditional jump -> strictly tail slot 3
+      logic [2:0] cs_clr_m;
+      logic       cs_clr_any;
       for (int k = 0; k < 3; k++) begin
-        if (res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == b.offset))
-          res.ent.pay.cs[k] = '0;
+        cs_clr_m[k] = res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == b.offset);
+        if (cs_clr_m[k]) res.ent.pay.cs[k] = '0;
       end
+      cs_clr_any = |cs_clr_m;
+
       if (res.ent.pay.ts.valid && (res.ent.pay.ts.offset == b.offset)) begin
         btbx_tail_slot_t nt;
-        nt         = res.ent.pay.ts;
+        logic            tgt_chg;
+        nt      = res.ent.pay.ts;
+        tgt_chg = b.actual_dir && ((nt.is_far != is_far_upd) || (nt.far_idx != upd_far_idx) ||
+                                   (nt.tgt20 != tgt20_val));
+        res.ent_changed = cs_clr_any || (nt.br_type != b.br_type) || (nt.is_rvc != b.is_rvc) ||
+                          (nt.ctr != 2'd3) || tgt_chg || car_chg;
         nt.br_type = b.br_type;
         nt.is_rvc  = b.is_rvc;
         nt.ctr     = 2'd3;
         if (b.actual_dir) begin
           nt.is_far  = is_far_upd;
-          nt.far_idx = is_far_upd ? far_sel_idx : '0;
+          nt.far_idx = upd_far_idx;
           nt.tgt20   = tgt20_val;
           res.used_far_tail = is_far_upd;
         end
         res.ent.pay.ts = nt;
       end else begin
         // Rescue existing BR_DIRECT in slot 3 into a free conditional slot 0..2 if off12 fits
+        // Exact algebraic split: 4b add + 12b sub + parallel far_eq & 8b mid compare (zero 39b sub!)
         if (res.ent.pay.ts.valid && (res.ent.pay.ts.br_type == BR_DIRECT)) begin
-          logic                   fc_found, use_far_old, r_ok;
-          logic [1:0]             fc_k;
-          logic [17:0]            old_hi18;
-          logic [FTB_VA_BITS-1:0] old_tgt_va, old_bpc_va;
-          logic [FTB_VA_BITS:0]   r_diff39;
-          fc_found = 1'b0; fc_k = 2'd0;
-          for (int k = 0; k < 3; k++) begin
-            if (!fc_found && !res.ent.pay.cs[k].valid) begin
-              fc_found = 1'b1; fc_k = 2'(k);
-            end
-          end
+          logic       fc_found, use_far_old, r_ok;
+          logic [1:0] fc_k;
+          logic [2:0] fc_m;
+          fc_m[0]  = !res.ent.pay.cs[0].valid;
+          fc_m[1]  = !res.ent.pay.cs[1].valid;
+          fc_m[2]  = !res.ent.pay.cs[2].valid;
+          fc_found = |fc_m;
+          fc_k     = fc_m[0] ? 2'd0 : (fc_m[1] ? 2'd1 : 2'd2);
           if (fc_found) begin
-            use_far_old = res.ent.pay.ts.is_far && far_st.valid[res.ent.pay.ts.far_idx];
-            old_hi18    = use_far_old ? far_st.hi18[res.ent.pay.ts.far_idx] : base_va[FTB_VA_BITS-1:20];
-            old_tgt_va  = {old_hi18, res.ent.pay.ts.tgt20};
-            old_bpc_va  = (res.ent.pay.ts.offset == 4'd0 && res.ent.pay.carried)
-                          ? (base_va - FTB_VA_BITS'(1))
-                          : (base_va + FTB_VA_BITS'(res.ent.pay.ts.offset));
-            r_diff39    = {old_tgt_va[FTB_VA_BITS-1], old_tgt_va} - {old_bpc_va[FTB_VA_BITS-1], old_bpc_va};
-            r_ok        = (r_diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){r_diff39[11]}});
+            logic                 ts_is_car, bpc_bor, bpc_cry, nib_cry;
+            logic [4:0]           nib_sum5;
+            logic [11:0]          bpc_lo12;
+            logic [12:0]          d13;
+            logic                 b12, need_0, need_p1, need_m1;
+            logic                 hi18_eq_0, hi18_eq_p1, hi18_eq_m1;
+            logic                 t_eq_0, t_eq_p1, t_eq_m1;
+            logic [7:0]           t_mid8;
+            logic [FTB_FAR_W-1:0] fidx;
+
+            fidx        = res.ent.pay.ts.far_idx;
+            use_far_old = res.ent.pay.ts.is_far && far_valid[fidx];
+            ts_is_car   = (res.ent.pay.ts.offset == 4'd0) && res.ent.pay.carried;
+            nib_sum5    = {1'b0, base_va[3:0]} + {1'b0, res.ent.pay.ts.offset};
+            nib_cry     = nib_sum5[4];
+            bpc_bor     = ts_is_car && base_lo12_z;
+            bpc_cry     = !ts_is_car && base_lo12_hi && nib_cry;
+            bpc_lo12    = ts_is_car ? base_lo12_m1
+                                    : {nib_cry ? base_mid_p1 : base_va[11:4], nib_sum5[3:0]};
+            d13         = {1'b0, res.ent.pay.ts.tgt20[11:0]} - {1'b0, bpc_lo12};
+            b12         = d13[12];
+            need_0      = (b12 == d13[11]);
+            need_p1     =  b12 && !d13[11];
+            need_m1     = !b12 &&  d13[11];
+
+            hi18_eq_0   = use_far_old ? far_eq.eq_0[fidx]  : 1'b1;
+            hi18_eq_p1  = use_far_old ? far_eq.eq_p1[fidx] : 1'b0;
+            hi18_eq_m1  = use_far_old ? far_eq.eq_m1[fidx] : 1'b0;
+
+            t_mid8      = res.ent.pay.ts.tgt20[19:12];
+            t_eq_0      = hi18_eq_0 && (t_mid8 == base_mid8);
+            t_eq_p1     = (base_mid8_ff ? hi18_eq_p1 : hi18_eq_0) && (t_mid8 == base_mid8_p1);
+            t_eq_m1     = (base_mid8_z  ? hi18_eq_m1 : hi18_eq_0) && (t_mid8 == base_mid8_m1);
+
+            if (bpc_bor)      r_ok = (need_0 && t_eq_m1) || (need_p1 && not_min_neg && t_eq_0);
+            else if (bpc_cry) r_ok = (need_0 && t_eq_p1) || (need_m1 && not_max_pos && t_eq_0);
+            else              r_ok = (need_0 && t_eq_0)  || (need_p1 && not_max_pos && t_eq_p1) ||
+                                     (need_m1 && not_min_neg && t_eq_m1);
             if (r_ok) begin
               res.ent.pay.cs[fc_k] = '{
                 valid:  1'b1,
                 offset: res.ent.pay.ts.offset,
                 ctr:    res.ent.pay.ts.ctr,
-                off12:  r_diff39[11:0]
+                off12:  d13[11:0]
               };
             end
           end
@@ -497,10 +623,11 @@ package bpu_types_pkg;
           br_type: b.br_type,
           ctr:     2'd3,
           is_far:  is_far_upd,
-          far_idx: is_far_upd ? far_sel_idx : '0,
+          far_idx: upd_far_idx,
           tgt20:   tgt20_val
         };
         res.used_far_tail = is_far_upd;
+        res.ent_changed   = 1'b1; // ts was invalid or had different offset; independent of rescue!
       end
       res.slot_found = 1'b1;
       res.slot_idx   = 2'd3;

@@ -26,6 +26,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   ftb_ent_t                t_rd_ent, t_upd_meta_ent, t_upd_new_ent;
   far_hi_state_t           t_far_hi;
   ftb_br_upd_t             t_upd_br;
+  ftb_upd_pre_t            t_upd_pre;
   logic [BPU_FTB1_BANKS-1:0] t_rd_bank_mask;
   logic                    t_upd_sl_v, t_upd_any_v;
   logic [FTB_SLOT_W-1:0]   t_upd_sl_idx;
@@ -33,12 +34,21 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   logic                    t_clr_en;
   logic [XLEN_BITS-1:0]    t_clr_base, t_clr_pc;
 
+  always_comb begin
+    logic [FTB_VA_BITS-1:0] tb_base_va, tb_bpc_va, tb_tgt_va;
+    tb_base_va = sv39_pack(t_upd_base);
+    tb_tgt_va  = sv39_pack(t_upd_br.target);
+    tb_bpc_va  = (t_upd_br.offset == 4'd0 && t_upd_br.carried) ? (tb_base_va - FTB_VA_BITS'(1))
+                                                               : (tb_base_va + FTB_VA_BITS'(t_upd_br.offset));
+    t_upd_pre  = ftb_make_upd_pre(tb_base_va, tb_bpc_va, tb_tgt_va, t_upd_br.br_type, t_upd_br.actual_dir);
+  end
+
   bpu_ftb_tab u_tab (
     .clk, .rst_n, .rst_sw_addr,
     .rd_en(t_rd_en), .rd_base(t_rd_base), .rd_cmp_base(t_rd_cmp_base),
     .rd_hit(t_rd_hit), .rd_way(t_rd_way), .rd_ent(t_rd_ent),
     .far_hi_o(t_far_hi),
-    .upd_en(t_upd_en), .upd_base(t_upd_base), .upd_br(t_upd_br),
+    .upd_en(t_upd_en), .upd_base(t_upd_base), .upd_br(t_upd_br), .upd_pre(t_upd_pre),
     .upd_meta_hit(t_upd_meta_hit), .upd_meta_way(t_upd_meta_way), .upd_meta_ent(t_upd_meta_ent),
     .rd_bank_mask(t_rd_bank_mask),
     .upd_slot_valid(t_upd_sl_v), .upd_slot_idx(t_upd_sl_idx), .upd_slot_ctr(t_upd_sl_ctr),
@@ -100,6 +110,138 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   logic [FTB_S0_SETS-1:0][2:0]                               g_plru;
   logic        gw_fire; logic [5:0] gw_set; logic [3:0] gw_woh; logic [11:0] gw_tg; btbx_pay_t gw_pay; logic [2:0] gw_plru;
   logic        gc_fire; logic [5:0] gc_set; logic [3:0] gc_woh; logic [3:0] gc_smask; logic gc_kway, gc_kcar;
+
+  // Golden direct 39-bit / 108-bit reference for ftb_upsert_branch (used by TEST 5)
+  function automatic ftb_upsert_res_t golden_upsert_branch(input logic [XLEN_BITS-1:0] base,
+                                                           input ftb_ent_t             ent,
+                                                           input ftb_br_upd_t          b,
+                                                           input far_hi_state_t        far_st,
+                                                           input logic [FTB_FAR_W-1:0] far_sel_idx);
+    ftb_upsert_res_t res;
+    logic [FTB_VA_BITS-1:0] base_va, tgt_va, bpc_va;
+    logic [FTB_VA_BITS:0]   diff39;
+    logic                   off12_ok, tgt20_ok, is_far_upd;
+    logic [11:0]            off12_val;
+    logic [19:0]            tgt20_val;
+    logic                   hit_found, free_found, has_off0;
+    logic [FTB_SLOT_W-1:0]  hit_k, free_k, pos;
+    logic [2:0]             min_c;
+
+    res = '0; res.ent = ent;
+    base_va    = sv39_pack(base);
+    tgt_va     = sv39_pack(b.target);
+    bpc_va     = (b.offset == 4'd0 && b.carried) ? (base_va - FTB_VA_BITS'(1))
+                                                 : (base_va + FTB_VA_BITS'(b.offset));
+    diff39     = {tgt_va[FTB_VA_BITS-1], tgt_va} - {bpc_va[FTB_VA_BITS-1], bpc_va};
+    off12_ok   = (diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){diff39[11]}});
+    off12_val  = off12_ok ? diff39[11:0] : 12'd0;
+    tgt20_ok   = (base_va[FTB_VA_BITS-1:20] == tgt_va[FTB_VA_BITS-1:20]);
+    tgt20_val  = tgt_va[19:0];
+    is_far_upd = b.actual_dir && (b.br_type != BR_RET) && !tgt20_ok;
+
+    if (b.br_type == BR_DIRECT) begin
+      hit_found = 1'b0; hit_k = '0; free_found = 1'b0; free_k = '0;
+      for (int k = 0; k < 3; k++) begin
+        if (!hit_found && ent.pay.cs[k].valid && (ent.pay.cs[k].offset == b.offset)) begin
+          hit_found = 1'b1; hit_k = FTB_SLOT_W'(k);
+        end
+        if (!free_found && !ent.pay.cs[k].valid) begin
+          free_found = 1'b1; free_k = FTB_SLOT_W'(k);
+        end
+      end
+      if (!hit_found && ent.pay.ts.valid && (ent.pay.ts.offset == b.offset)) begin
+        hit_found = 1'b1; hit_k = 2'd3;
+      end
+      if (!free_found && !ent.pay.ts.valid) begin
+        free_found = 1'b1; free_k = 2'd3;
+      end
+      if (hit_found) begin
+        if (hit_k < 2'd3) begin
+          btbx_cond_slot_t nc;
+          nc = ent.pay.cs[hit_k];
+          if (b.actual_dir) nc.off12 = off12_val;
+          nc.ctr = b.actual_dir ? ((nc.ctr < 2'd3) ? (nc.ctr + 2'd1) : 2'd3)
+                                : ((nc.ctr > 2'd0) ? (nc.ctr - 2'd1) : 2'd0);
+          res.ent.pay.cs[hit_k] = nc;
+          res.slot_ctr          = nc.ctr;
+        end else begin
+          btbx_tail_slot_t nt;
+          nt = ent.pay.ts; nt.br_type = BR_DIRECT; nt.is_rvc = b.is_rvc;
+          if (b.actual_dir) begin
+            nt.is_far = is_far_upd; nt.far_idx = is_far_upd ? far_sel_idx : '0; nt.tgt20 = tgt20_val;
+            res.used_far_tail = is_far_upd;
+          end
+          nt.ctr = b.actual_dir ? ((nt.ctr < 2'd3) ? (nt.ctr + 2'd1) : 2'd3)
+                                : ((nt.ctr > 2'd0) ? (nt.ctr - 2'd1) : 2'd0);
+          res.ent.pay.ts = nt; res.slot_ctr = nt.ctr;
+        end
+        res.slot_found = 1'b1; res.slot_idx = hit_k;
+      end else if (free_found || b.actual_dir) begin
+        pos = free_found ? free_k : 2'd0;
+        if (!free_found) begin
+          min_c = 3'd7;
+          for (int k = 0; k < 3; k++)
+            if ({1'b0, ent.pay.cs[k].ctr} < min_c) begin min_c = {1'b0, ent.pay.cs[k].ctr}; pos = FTB_SLOT_W'(k); end
+          if ((ent.pay.ts.br_type == BR_DIRECT) && ({1'b0, ent.pay.ts.ctr} < min_c)) begin
+            min_c = {1'b0, ent.pay.ts.ctr}; pos = 2'd3;
+          end
+        end
+        if (pos < 2'd3) begin
+          res.ent.pay.cs[pos] = '{valid: 1'b1, offset: b.offset, ctr: b.actual_dir ? 2'd2 : 2'd1, off12: off12_val};
+          res.slot_ctr = b.actual_dir ? 2'd2 : 2'd1;
+        end else begin
+          res.ent.pay.ts = '{valid: 1'b1, offset: b.offset, is_rvc: b.is_rvc, br_type: BR_DIRECT,
+                             ctr: b.actual_dir ? 2'd2 : 2'd1, is_far: is_far_upd,
+                             far_idx: is_far_upd ? far_sel_idx : '0, tgt20: tgt20_val};
+          res.slot_ctr = b.actual_dir ? 2'd2 : 2'd1; res.used_far_tail = is_far_upd;
+        end
+        res.slot_found = 1'b1; res.slot_idx = pos;
+      end
+    end else begin
+      for (int k = 0; k < 3; k++)
+        if (res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == b.offset)) res.ent.pay.cs[k] = '0;
+      if (res.ent.pay.ts.valid && (res.ent.pay.ts.offset == b.offset)) begin
+        btbx_tail_slot_t nt;
+        nt = res.ent.pay.ts; nt.br_type = b.br_type; nt.is_rvc = b.is_rvc; nt.ctr = 2'd3;
+        if (b.actual_dir) begin
+          nt.is_far = is_far_upd; nt.far_idx = is_far_upd ? far_sel_idx : '0; nt.tgt20 = tgt20_val;
+          res.used_far_tail = is_far_upd;
+        end
+        res.ent.pay.ts = nt;
+      end else begin
+        if (res.ent.pay.ts.valid && (res.ent.pay.ts.br_type == BR_DIRECT)) begin
+          logic fc_found, use_far_old, r_ok; logic [1:0] fc_k;
+          logic [17:0] old_hi18; logic [FTB_VA_BITS-1:0] old_tgt_va, old_bpc_va; logic [FTB_VA_BITS:0] r_diff39;
+          fc_found = 1'b0; fc_k = 2'd0;
+          for (int k = 0; k < 3; k++) if (!fc_found && !res.ent.pay.cs[k].valid) begin fc_found = 1'b1; fc_k = 2'(k); end
+          if (fc_found) begin
+            use_far_old = res.ent.pay.ts.is_far && far_st.valid[res.ent.pay.ts.far_idx];
+            old_hi18    = use_far_old ? far_st.hi18[res.ent.pay.ts.far_idx] : base_va[FTB_VA_BITS-1:20];
+            old_tgt_va  = {old_hi18, res.ent.pay.ts.tgt20};
+            old_bpc_va  = (res.ent.pay.ts.offset == 4'd0 && res.ent.pay.carried)
+                          ? (base_va - FTB_VA_BITS'(1)) : (base_va + FTB_VA_BITS'(res.ent.pay.ts.offset));
+            r_diff39    = {old_tgt_va[FTB_VA_BITS-1], old_tgt_va} - {old_bpc_va[FTB_VA_BITS-1], old_bpc_va};
+            r_ok        = (r_diff39[FTB_VA_BITS:11] == {(FTB_VA_BITS - 10){r_diff39[11]}});
+            if (r_ok) res.ent.pay.cs[fc_k] = '{valid: 1'b1, offset: res.ent.pay.ts.offset, ctr: res.ent.pay.ts.ctr, off12: r_diff39[11:0]};
+          end
+        end
+        res.ent.pay.ts = '{valid: 1'b1, offset: b.offset, is_rvc: b.is_rvc, br_type: b.br_type, ctr: 2'd3,
+                           is_far: is_far_upd, far_idx: is_far_upd ? far_sel_idx : '0, tgt20: tgt20_val};
+        res.used_far_tail = is_far_upd;
+      end
+      res.slot_found = 1'b1; res.slot_idx = 2'd3; res.slot_ctr = 2'd3;
+    end
+    if (res.slot_found) begin
+      if (b.offset == 4'd0) res.ent.pay.carried = b.carried;
+      else begin
+        has_off0 = (res.ent.pay.ts.valid && (res.ent.pay.ts.offset == 4'd0));
+        for (int k = 0; k < 3; k++) if (res.ent.pay.cs[k].valid && (res.ent.pay.cs[k].offset == 4'd0)) has_off0 = 1'b1;
+        if (!has_off0) res.ent.pay.carried = 1'b0;
+      end
+    end
+    res.ent_changed = !ftb_ent_payload_eq(res.ent, ent);
+    return res;
+  endfunction
 
   function automatic logic [63:0] sv39_canon(input logic [63:0] a);
     return sv39_unpack(sv39_pack(a));
@@ -259,7 +401,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       exp_t       = hsym_of(bpc64, tgt64_tail);
       if (got_t !== exp_t) fail_msg($sformatf("fold3 tail mismatch t=%0d got=%0b exp=%0b", t, got_t, exp_t));
     end
-    $display("PASS [1/4] algebraic fold3: %0d/%0d bit-exact", N_FOLD, N_FOLD);
+    $display("PASS [1/5] algebraic fold3: %0d/%0d bit-exact", N_FOLD, N_FOLD);
 
     // =========================================================================
     // TEST 2: bpu_ftb_tab FarHi-16 full-pool RR eviction + rst_n + off12 + carried + slot3 rescue
@@ -370,7 +512,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     t_rd_en = 1'b0; t_rd_cmp_base = 64'h0000_0000_8001_0000; #1;
     if (!t_rd_hit || t_rd_ent.pay.carried || t_rd_ent.pay.cs[0].valid)
       fail_msg($sformatf("clr off=0 failed: hit=%0b car=%0b cs0_v=%0b", t_rd_hit, t_rd_ent.pay.carried, t_rd_ent.pay.cs[0].valid));
-    $display("PASS [2/4] bpu_ftb_tab FarHi-16 + off12 + carried + slot-3 rescue + clr FSM");
+    $display("PASS [2/5] bpu_ftb_tab FarHi-16 + off12 + carried + slot-3 rescue + clr FSM");
 
     // =========================================================================
     // TEST 3: bpu_uftb 10,000-cycle lockstep randomized W0/C0/W1/C1 equivalence
@@ -433,7 +575,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       step_uftb_golden(we, w_w, wp, wtk, ce, c_w, coff);
       @(posedge clk); #1;
     end
-    $display("PASS [3/4] bpu_uftb W0/C0/W1/C1 lockstep: %0d/%0d cycles matched", N_UFTB, N_UFTB);
+    $display("PASS [3/5] bpu_uftb W0/C0/W1/C1 lockstep: %0d/%0d cycles matched", N_UFTB, N_UFTB);
 
     // =========================================================================
     // TEST 4: bpu_eval S0/S2 off12 carried + FarHi-16 tail BR_CALL + direct slot-3 RAS + Cut A2 fin_diff
@@ -487,7 +629,98 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     if (e_fin_diff || !e_g0.taken || (e_g0.ras_op !== 2'd1) || (e_g0.ras_val !== 64'h0000_0000_8002_000c) ||
         (e_g0.next !== sv39_unpack({18'h3f_ffe, 20'h12345})))
       fail_msg("S0/S2 FarHi BR_CALL match failed");
-    $display("PASS [4/4] bpu_eval S0/S2 off12 + FarHi-16 + carried + direct slot-3 RAS + Cut A2");
+    $display("PASS [4/5] bpu_eval S0/S2 off12 + FarHi-16 + carried + direct slot-3 RAS + Cut A2");
+
+    // =========================================================================
+    // TEST 5: 100,000-case randomized + Sv39 boundary equivalence of ftb_upsert_branch
+    //         (fast 4b/12b rescue + parallel far_eq + balanced min_c + parallel ent_changed)
+    // =========================================================================
+    for (int t = 0; t < N_FOLD; t++) begin
+      logic [FTB_VA_BITS-1:0] b_va, bpc_va, tgt_va, old_t_va;
+      logic [63:0]            base64;
+      ftb_ent_t               cur_e;
+      ftb_br_upd_t            bu;
+      far_hi_state_t          fst;
+      ftb_upd_pre_t           pre_v;
+      ftb_far_eq_t            feq_v;
+      logic [FTB_FAR_W-1:0]   fsel;
+      ftb_upsert_res_t        got_r, exp_r;
+      logic signed [15:0]     rel;
+
+      // Stress Sv39 sign-wrap, 4KB/2MB page wrap, and random addresses
+      case (t % 16)
+        0:  b_va = 38'h00_0000_0000;
+        1:  b_va = 38'h00_0000_0ff8;
+        2:  b_va = 38'h1f_ffff_f000;
+        3:  b_va = 38'h1f_ffff_fff8;
+        4:  b_va = 38'h20_0000_0000;
+        5:  b_va = 38'h20_0000_0ff8;
+        6:  b_va = 38'h3f_ffff_f000;
+        7:  b_va = 38'h3f_ffff_fff8;
+        8:  b_va = {18'($urandom), 8'hff, 8'hff, 4'($urandom)};
+        9:  b_va = {18'($urandom), 8'h00, 12'h000};
+        10: b_va = {18'($urandom), 8'hff, 12'h000};
+        11: b_va = {18'($urandom), 8'h00, 8'hff, 4'($urandom)};
+        default: b_va = 38'({$urandom, $urandom});
+      endcase
+      base64 = sv39_unpack(b_va);
+
+      fst = '0;
+      fst.valid = 16'($urandom);
+      for (int i = 0; i < 16; i++) begin
+        case ((t + i) % 5)
+          0: fst.hi18[i] = b_va[37:20];
+          1: fst.hi18[i] = b_va[37:20] + 18'd1;
+          2: fst.hi18[i] = b_va[37:20] - 18'd1;
+          default: fst.hi18[i] = 18'($urandom);
+        endcase
+      end
+
+      cur_e = '0;
+      cur_e.valid       = 1'b1;
+      cur_e.tag         = 13'($urandom);
+      cur_e.pay.carried = 1'($urandom);
+      for (int k = 0; k < 3; k++) begin
+        cur_e.pay.cs[k] = '{valid: 1'($urandom), offset: 4'($urandom), ctr: 2'($urandom), off12: 12'($urandom)};
+      end
+      // Frequently place a near-boundary BR_DIRECT in slot 3 to stress rescue
+      rel = 16'($signed(13'($urandom % 4160)) - 13'sd2080);
+      old_t_va = b_va + FTB_VA_BITS'($signed(rel));
+      cur_e.pay.ts = '{
+        valid:   1'($urandom | (t[0])),
+        offset:  (t[2:1] == 2'd0) ? 4'd0 : 4'($urandom),
+        is_rvc:  1'($urandom),
+        br_type: (t[1]) ? BR_DIRECT : 3'($urandom % 6),
+        ctr:     2'($urandom),
+        is_far:  1'($urandom),
+        far_idx: 4'($urandom),
+        tgt20:   (t[2]) ? old_t_va[19:0] : 20'($urandom)
+      };
+      if (t[2] && cur_e.pay.ts.is_far) begin
+        fst.valid[cur_e.pay.ts.far_idx] = 1'b1;
+        fst.hi18[cur_e.pay.ts.far_idx]  = old_t_va[37:20];
+      end
+
+      bu = '0;
+      bu.offset     = (t[3:2] == 2'd0) ? 4'd0 : 4'($urandom);
+      bu.carried    = (bu.offset == 4'd0) ? 1'($urandom) : 1'b0;
+      bu.is_rvc     = 1'($urandom);
+      bu.br_type    = (t[0]) ? BR_DIRECT : ((t[1]) ? BR_JAL : ((t[2]) ? BR_CALL : BR_RET));
+      bu.actual_dir = 1'($urandom);
+      bpc_va        = (bu.offset == 4'd0 && bu.carried) ? (b_va - 38'd1) : (b_va + 38'(bu.offset));
+      tgt_va        = (t[3]) ? (bpc_va + FTB_VA_BITS'($signed(rel))) : 38'({$urandom, $urandom});
+      bu.target     = sv39_unpack(tgt_va);
+      fsel          = 4'($urandom);
+
+      pre_v = ftb_make_upd_pre(b_va, bpc_va, tgt_va, bu.br_type, bu.actual_dir);
+      feq_v = ftb_make_far_eq(b_va, fst);
+      got_r = ftb_upsert_branch(base64, cur_e, bu, pre_v, fst.valid, feq_v, fsel);
+      exp_r = golden_upsert_branch(base64, cur_e, bu, fst, fsel);
+      if (got_r !== exp_r)
+        fail_msg($sformatf("ftb_upsert_branch mismatch t=%0d got_chg=%0b exp_chg=%0b got_ent=%0h exp_ent=%0h",
+                           t, got_r.ent_changed, exp_r.ent_changed, got_r.ent, exp_r.ent));
+    end
+    $display("PASS [5/5] ftb_upsert_branch: %0d/%0d bit-exact (rescue + far_eq + min_c + ent_changed)", N_FOLD, N_FOLD);
 
     $display("ALL tb_btbx CHECKS PASSED");
     $finish;
