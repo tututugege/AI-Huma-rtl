@@ -24,6 +24,7 @@ module dcache_s2_st
   input  logic [CNT_W-1:0]     free_in,                 // total free MSHR entries at start of stage 2
   input  logic [NLD-1:0]       ld_cand,                 // load MSHR allocation candidates (parallel prefix)
   // fill request of this tick (before forwarding; only valid/line are used)
+  input  logic                 syn_blocks_banks,
   input  logic                 fr_valid,
   input  logic [LINE_W-1:0]    fr_line,
   output logic [NST-1:0]       resp_valid,
@@ -57,10 +58,15 @@ module dcache_s2_st
       for (int w = 0; w < WAYS; w++) if (hit_oh[w]) hit_way = 2'(w);
     end
 
+    logic st_wb_mrg, st_wb_busy;
     assign normal       = slot_valid[i] && !slot_replayed[i];
-    assign to_fill      = normal && fr_valid && slot_addr[i][31:OFF_W] == fr_line;
+    // Only take direct fill-snapshot merge when S1 is not blocked by SYN_EVICT (else fall through to MSHR merge)
+    assign to_fill      = normal && !syn_blocks_banks && fr_valid && (slot_addr[i][31:OFF_W] == fr_line);
+    // If line is in BOTH WB (dirty old synonym draining) and MSHR, merge into MSHR so younger bytes overlay WB!
+    assign st_wb_mrg    = !find_hit[i] && wb_mrg_ok[i];
+    assign st_wb_busy   = !find_hit[i] && wb_mrg_busy[i];
     // miss path: first of WB merge / existing entry / parallel prefix allocation check
-    assign cand_alloc[i] = normal && !to_fill && !hit_any && !wb_mrg_ok[i] && !wb_mrg_busy[i] && !find_hit[i];
+    assign cand_alloc[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy && !find_hit[i];
     if (i == 0) begin : g_rk0
       logic [$clog2(NLD + 1)-1:0] rank_i;
       ttg_popcount #(.N(NLD)) u_rk (.bits(ld_cand), .count(rank_i));
@@ -75,7 +81,7 @@ module dcache_s2_st
     assign pw_en[i]  = normal && !to_fill && hit_any;
     assign pw_way[i] = hit_way;
     assign lu_en[i]  = pw_en[i];
-    assign mreq_en[i] = normal && !to_fill && !hit_any && !wb_mrg_ok[i] && !wb_mrg_busy[i] &&
+    assign mreq_en[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy &&
                         (find_hit[i] || alloc_ok[i]);
 
     always_comb begin
@@ -86,9 +92,9 @@ module dcache_s2_st
           resp_replay[i] = REPLAY_HIT;
         end else if (hit_any) begin
           resp_replay[i] = REPLAY_HIT;
-        end else if (wb_mrg_ok[i]) begin
+        end else if (st_wb_mrg) begin
           resp_replay[i] = REPLAY_HIT;
-        end else if (wb_mrg_busy[i]) begin
+        end else if (st_wb_busy) begin
           resp_replay[i] = REPLAY_CONFLICT;
         end else if (find_hit[i] || alloc_ok[i]) begin
           resp_replay[i] = REPLAY_HIT;

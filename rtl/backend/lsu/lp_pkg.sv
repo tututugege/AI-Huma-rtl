@@ -326,6 +326,7 @@ package lp_pkg;
   typedef struct packed {
     logic            v, st, mg, two;     // valid, sent to the DCache, mergeable, holds two stores
     logic [25:0]     line;
+    logic [1:0]      vcolor;             // VIPT virtual color VA[13:12]
     logic [SQW-1:0]  m0, m1;             // STQ indices of the stores (first = leader)
     logic [31:0]     a0, a1;             // their physical address
     logic [XLEN_BITS-1:0] d0, d1;        // their data
@@ -336,6 +337,7 @@ package lp_pkg;
   typedef struct packed {
     logic            mmio, done, lrsc;
     logic [31:0]     paddr;
+    logic [1:0]      vcolor;
     logic [XLEN_BITS-1:0] data;
     logic [1:0]      f3;
   } wbi_t;

@@ -20,8 +20,17 @@ module dcache_arr
   input  logic [WBANK_W-1:0]   s1_rd_wbank   [NLD],
   input  logic                 s1_fs_en,
   input  logic [SET_W-1:0]     s1_fs_set,
+  // VIPT Scheme B 3-Color Burst Tag Probe (reuses idle u_tag_fs_sram & u_tag_st_sram[0..1]; 0 touch on Load Tag SRAMs)
+  input  logic [PROBE_PORTS-1:0] probe_rd_en,
+  input  logic [SET_W-1:0]       probe_rd_set   [PROBE_PORTS],
+  output logic [SETS-1:0]        set_any_valid,           // pure FF per-set OR(valid_q) for P0 empty-set pre-skip
+  output logic [PROBE_PORTS-1:0] probe_snap_valid,
+  output logic [SET_W-1:0]       probe_snap_set [PROBE_PORTS],
+  output logic [WAYS-1:0]        probe_snap_way_valid [PROBE_PORTS],
+  output logic [WAYS*TAG_W-1:0]  probe_snap_tag [PROBE_PORTS],
   // S2 slot read outputs (control FFs + Tag SRAM + Data SRAM)
-  input  logic [31:0]          rd_addr       [NSLOT],
+  input  logic [SET_W-1:0]     rd_set        [NSLOT],
+  input  logic [WBANK_W-1:0]   ld_rd_wbank   [NLD],
   output logic [WAYS-1:0]      rd_valid      [NSLOT],
   output logic [WAYS-1:0]      rd_pf         [NSLOT],
   output logic [NSLOT*WAYS*TAG_W-1:0] rd_tag,
@@ -47,6 +56,10 @@ module dcache_arr
   input  logic [1:0]           swb_wr_way    [WBANKS],
   input  logic [DW-1:0]        swb_wr_data   [WBANKS],
   input  logic [SBW-1:0]       swb_wr_strb   [WBANKS],
+  // Synonym invalidation (SYN_EVICT_S2 clean or dirty synonym eviction)
+  input  logic                 syn_inval_en,
+  input  logic [SET_W-1:0]     syn_inval_set,
+  input  logic [1:0]           syn_inval_way,
   // Line fill write (broadcast to all 8 Tag SRAMs + all 8 word-banks of fw_way)
   input  logic                 fw_en,
   input  logic [SET_W-1:0]     fw_set,
@@ -63,6 +76,11 @@ module dcache_arr
   logic [SETS-1:0][WAYS-1:0] pf_q;
   logic [SETS-1:0][2:0]      plru_q;
 
+  // Per-set any-valid summary from pure valid_q FFs (for Stage P0 empty-set pre-skip)
+  always_comb begin
+    for (int s = 0; s < SETS; s++) set_any_valid[s] = |valid_q[s];
+  end
+
   // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2)
   logic [WAYS-1:0] rd_valid_q [NSLOT];
   logic [WAYS-1:0] rd_pf_q    [NSLOT];
@@ -71,7 +89,7 @@ module dcache_arr
     for (int k = 0; k < NSLOT; k++) begin
       s1_pf_fwd[k] = pf_q[s1_rd_set[k]];
       for (int j = 0; j < NLD; j++) begin
-        if (pfc_en[j] && (rd_addr[j][OFF_W +: SET_W] == s1_rd_set[k])) s1_pf_fwd[k][pfc_way[j]] = 1'b0;
+        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) s1_pf_fwd[k][pfc_way[j]] = 1'b0;
       end
     end
   end
@@ -92,7 +110,7 @@ module dcache_arr
   always_comb begin
     for (int k = 0; k < NSLOT; k++) begin
       plru_en[k]  = lu_en[k];
-      plru_set[k] = rd_addr[k][OFF_W +: SET_W];
+      plru_set[k] = rd_set[k];
       plru_way[k] = lu_way[k];
     end
     plru_en[NSLOT]  = fw_en;
@@ -116,19 +134,31 @@ module dcache_arr
     end
   end
 
+  logic [PROBE_PORTS-1:0] probe_snap_v_q;
+  logic [SET_W-1:0]       probe_snap_set_q [PROBE_PORTS];
+  logic [WAYS-1:0]        probe_snap_wv_q  [PROBE_PORTS];
+  assign probe_snap_valid     = probe_snap_v_q;
+  assign probe_snap_set       = probe_snap_set_q;
+  assign probe_snap_way_valid = probe_snap_wv_q;
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      valid_q <= '0;
-      dirty_q <= '0;
-      pf_q    <= '0;
-      plru_q  <= '0;
+      valid_q        <= '0;
+      dirty_q        <= '0;
+      pf_q           <= '0;
+      plru_q         <= '0;
+      probe_snap_v_q <= '0;
       for (int k = 0; k < NSLOT; k++) begin
         rd_valid_q[k] <= '0;
         rd_pf_q[k]    <= '0;
       end
+      for (int p = 0; p < PROBE_PORTS; p++) begin
+        probe_snap_set_q[p] <= '0;
+        probe_snap_wv_q[p]  <= '0;
+      end
     end else begin
       for (int k = 0; k < NLD; k++) begin
-        if (pfc_en[k]) pf_q[rd_addr[k][OFF_W +: SET_W]][pfc_way[k]] <= 1'b0;
+        if (pfc_en[k]) pf_q[rd_set[k]][pfc_way[k]] <= 1'b0;
       end
       for (int p = 0; p < NST; p++) begin
         if (st_dirty_en[p]) dirty_q[st_dirty_set[p]][st_dirty_way[p]] <= 1'b1;
@@ -137,6 +167,11 @@ module dcache_arr
         valid_q[fw_set][fw_way] <= 1'b1;
         dirty_q[fw_set][fw_way] <= fw_dirty;
         pf_q[fw_set][fw_way]    <= fw_pf;
+      end
+      if (syn_inval_en) begin
+        valid_q[syn_inval_set][syn_inval_way] <= 1'b0;
+        dirty_q[syn_inval_set][syn_inval_way] <= 1'b0;
+        pf_q[syn_inval_set][syn_inval_way]    <= 1'b0;
       end
       for (int p = 0; p < NPLRU; p++) begin
         if (plru_last[p]) plru_q[plru_set[p]] <= plru_val[p];
@@ -147,6 +182,13 @@ module dcache_arr
           rd_pf_q[k]    <= s1_pf_fwd[k];
         end
       end
+      probe_snap_v_q <= probe_rd_en;
+      for (int p = 0; p < PROBE_PORTS; p++) begin
+        if (probe_rd_en[p]) begin
+          probe_snap_set_q[p] <= probe_rd_set[p];
+          probe_snap_wv_q[p]  <= valid_q[probe_rd_set[p]];
+        end
+      end
     end
   end
 
@@ -155,12 +197,13 @@ module dcache_arr
   always_ff @(posedge clk) s1_rd_en_q <= rst_n ? s1_rd_en : '0;
   for (genvar k = 0; k < NSLOT; k++) begin : g_sva_rv
     assert property (@(posedge clk) disable iff (!rst_n)
-      s1_rd_en_q[k] |-> (rd_valid_q[k] == valid_q[rd_addr[k][OFF_W +: SET_W]] &&
-                         rd_pf_q[k]    == pf_q[rd_addr[k][OFF_W +: SET_W]]));
+      s1_rd_en_q[k] |-> (rd_valid_q[k] == valid_q[rd_set[k]] &&
+                         rd_pf_q[k]    == pf_q[rd_set[k]]));
   end
+  assert property (@(posedge clk) disable iff (!rst_n) !(fw_en && syn_inval_en));
 `endif
 
-  // ------------------------------------------------------------------ 8 replicated TRUE 1RW Tag SRAMs (256 x 72)
+  // ------------------------------------------------------------------ 8 replicated TRUE 1RW Tag SRAMs (256 x 80)
   logic [WAYS-1:0]            tag_wmask;
   logic [WAYS*TAG_W-1:0]      tag_wdata;
   assign tag_wmask = WAYS'(1) << fw_way;
@@ -170,9 +213,21 @@ module dcache_arr
     logic                  t_en, t_we;
     logic [SET_W-1:0]      t_addr;
     logic [WAYS*TAG_W-1:0] t_rdata;
-    assign t_en   = s1_rd_en[k] || fw_en;
-    assign t_we   = fw_en;
-    assign t_addr = fw_en ? fw_set : s1_rd_set[k];
+    if ((k == NLD) || (k == NLD + 1)) begin : g_st_probe_mux
+      localparam int P = (k == NLD) ? 1 : 2;
+      assign t_en   = s1_rd_en[k] || probe_rd_en[P] || fw_en;
+      assign t_we   = fw_en;
+      assign t_addr = fw_en ? fw_set : (probe_rd_en[P] ? probe_rd_set[P] : s1_rd_set[k]);
+      assign probe_snap_tag[P] = t_rdata;
+`ifndef SYNTHESIS
+      assert property (@(posedge clk) disable iff (!rst_n) !(probe_rd_en[P] && (s1_rd_en[k] || fw_en)));
+`endif
+    end else begin : g_plain_tag
+      // Load Tag SRAMs (k=0..3) and ST2 (k=6): ZERO probe mux added!
+      assign t_en   = s1_rd_en[k] || fw_en;
+      assign t_we   = fw_en;
+      assign t_addr = fw_en ? fw_set : s1_rd_set[k];
+    end
 
     ttg_sram_1rw #(
       .DEPTH (SETS),
@@ -201,9 +256,10 @@ module dcache_arr
   logic                  fs_t_en, fs_t_we;
   logic [SET_W-1:0]      fs_t_addr;
   logic [WAYS*TAG_W-1:0] fs_t_rdata;
-  assign fs_t_en   = s1_fs_en || fw_en;
+  assign fs_t_en   = s1_fs_en || probe_rd_en[0] || fw_en;
   assign fs_t_we   = fw_en;
-  assign fs_t_addr = fw_en ? fw_set : s1_fs_set;
+  assign fs_t_addr = fw_en ? fw_set : (probe_rd_en[0] ? probe_rd_set[0] : s1_fs_set);
+  assign probe_snap_tag[0] = fs_t_rdata;
 
   ttg_sram_1rw #(
     .DEPTH (SETS),
@@ -226,6 +282,27 @@ module dcache_arr
   end
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(s1_fs_en && fw_en));
+  assert property (@(posedge clk) disable iff (!rst_n) !(probe_rd_en[0] && (s1_fs_en || fw_en)));
+  // Shadow tag mirror for simulation-only VIPT Single-Color Residency Invariant check on every fill
+  logic [TAG_W-1:0] dbg_tag_q [SETS][WAYS];
+  always_ff @(posedge clk) begin
+    if (fw_en) dbg_tag_q[fw_set][fw_way] <= fw_tag;
+  end
+  always_ff @(posedge clk) begin
+    if (rst_n && fw_en) begin
+      for (int c = 0; c < 4; c++) begin
+        if (2'(c) != fw_set[SET_W-1:PAGE_SET_W]) begin
+          for (int w = 0; w < WAYS; w++) begin
+            if (valid_q[{2'(c), fw_set[PAGE_SET_W-1:0]}][w] &&
+                dbg_tag_q[{2'(c), fw_set[PAGE_SET_W-1:0]}][w] == fw_tag) begin
+              $error("dcache_arr: VIPT Single-Color Residency violated! tag=%0h fw_set=%0h dup_c=%0d w=%0d",
+                     fw_tag, fw_set, c, w);
+            end
+          end
+        end
+      end
+    end
+  end
 `endif
 
   // ------------------------------------------------------------------ 8 word-banks x 4 ways 1RW Data SRAMs (256 x 64)
@@ -309,7 +386,7 @@ module dcache_arr
   // ---- word-bank outputs -> S2 load slots (8:1 64-bit mux per way) ----
   for (genvar i = 0; i < NLD; i++) begin : g_ld_out
     logic [WBANK_W-1:0] wb;
-    assign wb = rd_addr[i][SB_OFF +: WBANK_W];
+    assign wb = ld_rd_wbank[i];
     for (genvar w = 0; w < WAYS; w++) begin : g_ld_w
       assign rd_data[(i * WAYS + w) * DW +: DW] = dbank_rdata[{wb, 2'(w)}];
     end

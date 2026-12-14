@@ -9,6 +9,7 @@ module dcache_s2_ld
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
   input  logic [NLD-1:0]       slot_valid,
+  input  logic [NLD-1:0]       slot_tlb_ok,             // VIPT registered S2 qualification
   input  logic [NLD-1:0]       slot_replayed,
   input  logic [NLD-1:0]       slot_pf,                 // prefetch tag probe (no LSU response)
   input  logic [NLD-1:0]       slot_perf_replay,
@@ -31,8 +32,9 @@ module dcache_s2_ld
   input  logic [NLD-1:0]       find_hit,
   input  logic [CNT_W-1:0]     free_in,
   output logic [NLD-1:0]       resp_valid,
-  output logic [DW-1:0]          resp_data   [NLD],
+  output logic [DW-1:0]        resp_data   [NLD],
   output logic [NLD-1:0]       resp_retry,
+  output logic [NLD-1:0]       resp_bconf,              // 1 on S1 bank conflict (mem_route same-step retry)
   output logic [1:0]           resp_replay [NLD],
   output logic [NLD-1:0]       mreq_en,                 // allocate / request an MSHR entry
   output logic [NLD-1:0]       lu_en,                   // PLRU touch (cache hit)
@@ -75,9 +77,11 @@ module dcache_s2_ld
       end
     end
 
-    logic dem, pfb, fill_same;
-    assign normal = slot_valid[i] && !slot_replayed[i] && !slot_pf[i];
+    logic dem, pfb, fill_same, wb_byp;
+    assign normal = slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i] && !slot_pf[i];
     assign dem    = normal && !slot_perf_replay[i] && slot_lsu[i];
+    // Suppress WB bypass when line is also active in MSHR (dirty synonym draining via WB while MSHR holds newer stores)
+    assign wb_byp = byp_valid[i] && !find_hit[i];
     always_comb begin
       pfb = 1'b0;
       for (int w = 0; w < WAYS; w++) if (hit_oh[w] && rd_pf[i][w]) pfb = 1'b1;
@@ -85,13 +89,13 @@ module dcache_s2_ld
     assign fill_same = (s2f_valid && s2f_line == slot_addr[i][31:OFF_W]) ||
                        (fr_valid && fr_line == slot_addr[i][31:OFF_W]);
     assign pf_cand[i] = slot_valid[i] && slot_pf[i] && !byp_valid[i] && !hit_any && !fill_same && !find_hit[i];
-    assign pfc_raw[i] = dem && !byp_valid[i] && hit_any && pfb;
-    assign acc_miss[i]   = dem && !byp_valid[i] && !hit_any && !probe;
+    assign pfc_raw[i] = dem && !wb_byp && hit_any && pfb;
+    assign acc_miss[i]   = dem && !wb_byp && !hit_any && !probe;
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
     assign acc_line[i]   = slot_addr[i][31:OFF_W];
     assign probe  = icache_req_s2 == 3'(i);
     // miss without an MSHR entry yet (parallel prefix popcount vs free_in replaces 4-deep serial chain)
-    assign cand_alloc[i] = normal && !byp_valid[i] && !hit_any && !probe && !find_hit[i];
+    assign cand_alloc[i] = normal && !wb_byp && !hit_any && !probe && !find_hit[i];
     if (i == 0) begin : g_rk0
       assign alloc_ok[0] = cand_alloc[0] && (free_in != '0);
     end else begin : g_rkn
@@ -100,17 +104,19 @@ module dcache_s2_ld
       assign alloc_ok[i] = cand_alloc[i] && (CNT_W'(rank_i) < free_in);
     end
     assign mreq_en[i]    = alloc_ok[i];
-    assign lu_en[i]      = normal && !byp_valid[i] && hit_any;
-    assign byp_and_hit[i] = normal && byp_valid[i] && hit_any;
+    assign lu_en[i]      = normal && !wb_byp && hit_any;
+    assign byp_and_hit[i] = normal && wb_byp && hit_any;
 
     always_comb begin
-      resp_valid[i]  = slot_valid[i] && !slot_pf[i] && !(slot_replayed[i] && retry_issue[i]);
+      resp_valid[i]  = slot_valid[i] && slot_tlb_ok[i] && !slot_pf[i] && !(slot_replayed[i] && retry_issue[i]);
       resp_retry[i]  = slot_replayed[i];
+      resp_bconf[i]  = slot_replayed[i];
       resp_data[i]   = '0;
       resp_replay[i] = REPLAY_CONFLICT;
       if (normal) begin
         resp_retry[i] = 1'b0;
-        if (byp_valid[i]) begin
+        resp_bconf[i] = 1'b0;
+        if (wb_byp) begin
           resp_data[i]   = byp_data[i];
           resp_replay[i] = REPLAY_HIT;
         end else if (hit_any) begin

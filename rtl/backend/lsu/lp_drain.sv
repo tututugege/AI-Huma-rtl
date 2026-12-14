@@ -28,6 +28,7 @@ module lp_drain
   output logic [SQ-1:0]       dr_mmio,
   output logic [NST-1:0]      req_valid,
   output logic [31:0]         req_addr [NST],
+  output logic [1:0]          req_vcolor [NST],
   output logic [XLEN_BITS-1:0]         req_data [NST],
   output logic [DST_STRB_W-1:0] req_strb [NST],
   output logic [DST_L2_W-1:0]  req_l2 [NST],
@@ -43,7 +44,7 @@ module lp_drain
     .clk(clk), .rst_n(rst_n), .sq(sq), .d_rdy(d_rdy), .wbi_v(wbi_v), .head_ge_q(head_ge_q),
     .retry_busy(retry_busy), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay),
     .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml),
-    .req_valid(req_valid), .req_addr(req_addr), .req_data(req_data), .req_strb(req_strb),
+    .req_valid(req_valid), .req_addr(req_addr), .req_vcolor(req_vcolor), .req_data(req_data), .req_strb(req_strb),
     .req_l2(req_l2), .req_id(req_id)
   );
 

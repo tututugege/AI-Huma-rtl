@@ -42,6 +42,7 @@ package icache_pkg;
     logic                   probe_done;     // dcache_probe_done_r
     logic                   probe_hit;      // dcache_probe_hit_r
     logic [IC_WORD_IDX_W-1:0] probe_word;   // dcache_probe_word_r
+    logic                   stale_reissue;  // stale_reissue_r (keep req_valid_r after CANCEL_WAIT on dirty-evict retry)
     logic [IC_TAG_W-1:0]    ppn;            // ppn_r
     logic [IC_WAY_W-1:0]    replace_idx;    // replace_idx (round-robin pointer, global)
   } ic_regs_t;
@@ -51,7 +52,8 @@ package icache_pkg;
     // see docs/modules/icache.md 4.1 item 5 (C++ holds 1 but the first peek also sees a false module output)
     ifu_ready: 1'b0,
     state: IC_IDLE, miss_txv: 1'b0, miss_txid: '0, ready_seen: 1'b0, inflight: '0, canceled: '0,
-    probe_inflight: 1'b0, probe_done: 1'b0, probe_hit: 1'b0, probe_word: '0, ppn: '0, replace_idx: '0
+    probe_inflight: 1'b0, probe_done: 1'b0, probe_hit: 1'b0, probe_word: '0, stale_reissue: 1'b0,
+    ppn: '0, replace_idx: '0
   };
 
   // non-cacheable fetch: physical address below 0x40000000 (CONFIG_ICACHE_MMIO_UNCACHE_LIMIT) <=> ppn[19:18]==0

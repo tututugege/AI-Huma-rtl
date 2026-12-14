@@ -11,6 +11,7 @@ module dcache_pf
   output logic                 head_valid,
   output logic [LINE_W-1:0]    head_line,
   output logic                 head_llc,
+  output logic [1:0]           head_vcolor,
   input  logic                 head_taken,
   // cache fill event (dcache_s2_fill)
   input  logic                 fill_valid,
@@ -30,7 +31,8 @@ module dcache_pf
   input  logic [2:0]           pf_xq_pop,
   input  logic [NLD-1:0]       pf_xans_v,
   input  logic [LINE_W-1:0]    pf_xans_line [NLD],
-  input  logic [NLD-1:0]       pf_xans_llc
+  input  logic [NLD-1:0]       pf_xans_llc,
+  input  logic [1:0]           pf_xans_vcolor [NLD]
 );
   localparam int QD     = 8;
   localparam int QW     = 3;
@@ -48,14 +50,16 @@ module dcache_pf
   logic [19:0]       cyc_q;
   logic [LINE_W-1:0] q_line_q [QD];
   logic [QD-1:0]     q_llc_q;
+  logic [1:0]        q_vcolor_q [QD];
   logic [QW-1:0]     q_head_q;
   logic [QW:0]       q_cnt_q;
   trn_e_t            trnq_q [TRNQ_N];
   logic [2:0]        trnq_n_q;
 
-  assign head_valid = (q_cnt_q != '0);
-  assign head_line  = q_line_q[q_head_q];
-  assign head_llc   = q_llc_q[q_head_q];
+  assign head_valid  = (q_cnt_q != '0);
+  assign head_line   = q_line_q[q_head_q];
+  assign head_llc    = q_llc_q[q_head_q];
+  assign head_vcolor = q_vcolor_q[q_head_q];
 
   // ---------------- Berti submodules (pipelined hist -> srch_r_q -> tab, no same-cycle srch->trig bypass)
   // ----------------
@@ -66,6 +70,7 @@ module dcache_pf
   logic [1:0]         trig_st [16];
   logic [4:0]         trig_cov [16];
   logic [LINE_W-1:0]  push_line;
+  logic [1:0]         push_vcolor;
   logic               trn_pop;
 
   assign trn_pop = (trnq_n_q != 3'd0);
@@ -106,13 +111,14 @@ module dcache_pf
     .trig_go, .trig_mask, .trig_d, .trig_st, .trig_cov,
     .trig_vline(trnq_q[0].vline), .trig_ppn(trnq_q[0].pline[LINE_W-1:6]), .trig_vaneg(trnq_q[0].vaneg),
     .xq_v(pf_xq_v), .xq_va(pf_xq_va), .xq_llc(pf_xq_llc), .xq_pop(pf_xq_pop),
-    .xans_in_v(pf_xans_v), .xans_in_line(pf_xans_line), .xans_in_llc(pf_xans_llc),
-    .push_en, .push_line, .push_llc
+    .xans_in_v(pf_xans_v), .xans_in_line(pf_xans_line), .xans_in_llc(pf_xans_llc), .xans_in_vcolor(pf_xans_vcolor),
+    .push_en, .push_line, .push_llc, .push_vcolor
   );
 
   // ---------------- 1-cycle register between u_gen and reqq dedup/push ----------------
   logic              push_r_v_q, push_r_llc_q;
   logic [LINE_W-1:0] push_r_line_q;
+  logic [1:0]        push_r_vcolor_q;
 
   // ---------------- reqq dedup + next state ----------------
   logic [QW:0]   cnt_a;
@@ -173,22 +179,25 @@ module dcache_pf
       q_cnt_q       <= '0;
       q_llc_q       <= '0;
       trnq_n_q      <= '0;
-      push_r_v_q    <= 1'b0;
-      push_r_line_q <= '0;
-      push_r_llc_q  <= 1'b0;
+      push_r_v_q      <= 1'b0;
+      push_r_line_q   <= '0;
+      push_r_llc_q    <= 1'b0;
+      push_r_vcolor_q <= 2'd0;
     end else begin
-      cyc_q         <= cyc_q + 20'd1;
-      q_head_q      <= head_a;
-      q_cnt_q       <= cnt_a + (QW+1)'(do_push);
-      trnq_n_q      <= trnq_n_d;
+      cyc_q           <= cyc_q + 20'd1;
+      q_head_q        <= head_a;
+      q_cnt_q         <= cnt_a + (QW+1)'(do_push);
+      trnq_n_q        <= trnq_n_d;
       for (int i = 0; i < TRNQ_N; i++) trnq_q[i] <= trnq_d[i];
-      push_r_v_q    <= push_en;
-      push_r_line_q <= push_line;
-      push_r_llc_q  <= push_llc;
+      push_r_v_q      <= push_en;
+      push_r_line_q   <= push_line;
+      push_r_llc_q    <= push_llc;
+      push_r_vcolor_q <= push_vcolor;
     end
     if (do_push) begin
-      q_line_q[QW'(head_a + QW'(cnt_a))] <= push_r_line_q;
-      q_llc_q[QW'(head_a + QW'(cnt_a))]  <= push_r_llc_q;
+      q_line_q[QW'(head_a + QW'(cnt_a))]   <= push_r_line_q;
+      q_llc_q[QW'(head_a + QW'(cnt_a))]    <= push_r_llc_q;
+      q_vcolor_q[QW'(head_a + QW'(cnt_a))] <= push_r_vcolor_q;
     end
   end
 endmodule

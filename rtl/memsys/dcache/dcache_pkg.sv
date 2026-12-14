@@ -16,20 +16,46 @@ package dcache_pkg;
   localparam int LINE_BITS = WORDS * 32;
   localparam int DWORDS    = LINE_BITS / DW;               // data words per line
   localparam int WORD_W    = $clog2(DWORDS);               // index of a data word inside a line
-  localparam int SET_W     = DCACHE_SET_BITS;
-  localparam int SETS      = DCACHE_SETS_NUM;
-  localparam int TAG_W     = DCACHE_TAG_BITS;
-  localparam int LINE_W    = SET_W + TAG_W;                // line address = addr[31:6]
-  localparam int OFF_W     = DCACHE_OFFSET_BITS;
-  localparam int WBANKS    = DWORDS;                       // 8 doubleword (64-bit) 1RW banks: addr[5:3]
-  localparam int WBANK_W   = WORD_W;                       // 3-bit word-bank index
-  localparam int SWB_N     = 8;                            // 8-entry line-coalescing Load-priority SWB
-  localparam int SWB_CNT_W = $clog2(SWB_N + 1);
-  localparam int MSHR_N    = DCACHE_MSHR_ENTRIES;
-  localparam int MSHR_IDW  = DCACHE_MSHR_BITS;
-  localparam int WB_N      = DCACHE_WB_ENTRIES;
-  localparam int WB_IDW    = DCACHE_WB_BITS;
-  localparam int CNT_W     = DCACHE_MSHR_COUNT_BITS;       // free counts 0..MSHR_N (16) and 0..WB_N
+  localparam int SET_W       = DCACHE_SET_BITS;              // 8 (VA[13:6])
+  localparam int SETS        = DCACHE_SETS_NUM;              // 256
+  localparam int COLOR_W     = DCACHE_COLOR_BITS;            // 2 (VA[13:12])
+  localparam int PAGE_SET_W  = SET_W - COLOR_W;              // 6 (PA[11:6])
+  localparam int TAG_W       = DCACHE_TAG_BITS;              // 20 (PA[31:12])
+  localparam int OFF_W       = DCACHE_OFFSET_BITS;           // 6
+  localparam int LINE_W      = 32 - OFF_W;                   // 26 (PA[31:6] = {tag[19:0], set[5:0]})
+  localparam int PROBE_PORTS = 3;                            // {u_tag_fs_sram, u_tag_st_sram[0..1]}
+  localparam int WBANKS      = DWORDS;                       // 8 doubleword (64-bit) 1RW banks: addr[5:3]
+  localparam int WBANK_W     = WORD_W;                       // 3-bit word-bank index
+  localparam int SWB_N       = 8;                            // 8-entry line-coalescing Load-priority SWB
+  localparam int SWB_CNT_W   = $clog2(SWB_N + 1);
+  localparam int MSHR_N      = DCACHE_MSHR_ENTRIES;
+  localparam int MSHR_IDW    = DCACHE_MSHR_BITS;
+  localparam int WB_N        = DCACHE_WB_ENTRIES;
+  localparam int WB_IDW      = DCACHE_WB_BITS;
+  localparam int CNT_W       = DCACHE_MSHR_COUNT_BITS;       // free counts 0..MSHR_N (16) and 0..WB_N
+
+  // VIPT Scheme B 3-Stage Probe & Pure-FF Synonym Evict FSM types
+  typedef enum logic [1:0] {
+    SYN_IDLE     = 2'd0,
+    SYN_EVICT_S1 = 2'd1,
+    SYN_EVICT_S2 = 2'd2
+  } syn_state_e;
+
+  typedef struct packed {
+    logic                valid;
+    logic                is_final;
+    logic                skip_sram;
+    logic [MSHR_IDW-1:0] mshr_id;
+    logic [LINE_W-1:0]   pa_line;
+  } probe_p2_t;
+
+  typedef struct packed {
+    syn_state_e          state;
+    logic [MSHR_IDW-1:0] mshr_id;
+    logic [LINE_W-1:0]   pa_line;
+    logic [SET_W-1:0]    syn_set;
+    logic [1:0]          syn_way;
+  } syn_evict_t;
 
   // second store word of a merged store request (EXP-024, model LSU_PIPE_MERGE): same line as the first word of
   // its port; strb == 0 means no second word, so every consumer can apply it unconditionally after the first

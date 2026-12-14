@@ -1,12 +1,8 @@
 `default_nettype none
-// Ref: MemSubSystem/MSHR.cpp  class MSHR (comb_inputs_axi, comb_outputs_dcache, comb_inputs_dcache, ...)
-// Miss status holding registers: 8 entries {valid, issued, line, merged-store dirty/data/strobe} + one AXI response
-// hold slot.  Tick order (merged from the C++ in-place `nxt` updates):
-//   A: an AXI accept marks the entry issued; an R response is taken into the hold slot when it is free and matches
-//      an issued entry; find/free/fill_req are read from this state.
-//   B: the fill acknowledge releases the hold slot's entry; requests allocate / merge (dcache_mshr_alloc); the AXI
-//      request and ready outputs come from the final state (an entry allocated this tick can already be sent).
-// mshr_count of the C++ equals popcount(valid) and is not kept.
+// Ref: MemSubSystem/MSHR.cpp  class MSHR (VIPT Scheme B: 3-Color Probe + Dirty-Evict Snoop + Pure-FF AXI AR)
+// Miss status holding registers: 16 entries {valid, issued, line, vcolor, probe_done, syn_wait_wb, discard_spec,
+// dirty_evict_seen, merged-store dirty/data/strobe} + 1 AXI R hold slot + 1-cycle S2->S3 pipe_req.
+// AXI AR is 100% pure-FF / Phase-A driven (zero combinational path from dcache_s2_fill!).
 module dcache_mshr
   import dcache_pkg::*;
 (
@@ -19,32 +15,48 @@ module dcache_mshr
   input  logic [7:0]           ax_resp_id,
   input  logic [LINE_BITS-1:0] ax_resp_data,
   // from stage 2 / the slot registers
-  input  logic [NSLOT-1:0]     find_en,                 // granted slots (lookup of the line)
-  input  logic [NSLOT-1:0]     find_pf,                 // lookups of prefetch probes (no promotion)
-  input  logic [LINE_W-1:0]    find_line  [NSLOT],
-  input  logic [NSLOT-1:0]     req_valid,               // allocate / merge request
-  input  logic [NSLOT-1:0]     req_pf,                  // request of a prefetch probe
-  input  logic [NSLOT-1:0]     req_nofill,              // ... that only goes to the LLC
-  input  logic [LINE_W-1:0]    req_line   [NSLOT],
-  input  logic [11:0]          req_pc_hash [NSLOT],     // EXP-058: 12-bit load PC hash -> LLC Bingo
+  input  logic [NSLOT-1:0]     find_en,
+  input  logic [NSLOT-1:0]     find_pf,
+  input  logic [LINE_W-1:0]    find_line   [NSLOT],
+  input  logic [1:0]           find_vcolor [NSLOT],
+  input  logic [NSLOT-1:0]     req_valid,
+  input  logic [NSLOT-1:0]     req_pf,
+  input  logic [NSLOT-1:0]     req_nofill,
+  input  logic [LINE_W-1:0]    req_line    [NSLOT],
+  input  logic [1:0]           req_vcolor  [NSLOT],
+  input  logic [11:0]          req_pc_hash [NSLOT],
   // store requests (ports NLD..) merge their word; load requests only allocate
-  input  logic [WORD_W-1:0]    req_word   [NST],
-  input  logic [DW-1:0]          req_data   [NST],
-  input  logic [SBW-1:0]           req_strb   [NST],
-  input  st2_t                 req_l2     [NST],
+  input  logic [WORD_W-1:0]    req_word    [NST],
+  input  logic [DW-1:0]        req_data    [NST],
+  input  logic [SBW-1:0]       req_strb    [NST],
+  input  st2_t                 req_l2      [NST],
+  // fill acknowledge, 3-color probe feedback, dirty-eviction snoop & WB mask
   input  logic                 fill_done,
   input  logic [MSHR_IDW-1:0]  fill_id,
+  input  logic                 probe_valid,
+  input  logic [MSHR_IDW-1:0]  probe_id,
+  input  logic                 probe_done_in,
+  input  logic                 probe_syn_dirty,
+  input  logic                 dirty_evict_valid,
+  input  logic [LINE_W-1:0]    dirty_evict_line,
+  input  logic [MSHR_N-1:0]    wb_has_mask,
   // to stage 1/2
   output logic [CNT_W-1:0]     free,
   output logic [NSLOT-1:0]     find_hit,
-  output logic                 release_event,           // an LLC-only prefetch entry was released this tick
+  output logic                 release_event,
   output logic                 fr_valid,
   output logic                 fr_pf,
   output logic [MSHR_IDW-1:0]  fr_id,
   output logic [LINE_W-1:0]    fr_line,
+  output logic [1:0]           fr_vcolor,
   output logic                 fr_dirty,
   output logic [LINE_BITS-1:0] fr_data,
-  // AXI read master outputs (after the whole tick)
+  // VIPT probe metadata (Phase A)
+  output logic [MSHR_N-1:0]    mshr_valid_mask,
+  output logic [MSHR_N-1:0]    mshr_probe_need_mask,
+  output logic [LINE_W-1:0]    mshr_line_addr [MSHR_N],
+  output logic [1:0]           mshr_vcolor    [MSHR_N],
+  // AXI read master outputs (100% pure-FF / Phase-A driven!)
   output logic                 ax_req_valid,
   output logic [LINE_W-1:0]    ax_req_line,
   output logic [MSHR_IDW-1:0]  ax_req_id,
@@ -54,39 +66,62 @@ module dcache_mshr
 
   // ---------------------------------------------------------------- state
   logic [MSHR_N-1:0]    valid_q, issued_q, mdirty_q, pf_q, nofill_q;
-  logic [LINE_W-1:0]    line_q  [MSHR_N];
+  logic [MSHR_N-1:0]    probe_done_q, syn_wait_wb_q, discard_spec_q, dirty_evict_seen_q;
+  logic [1:0]           vcolor_q  [MSHR_N];
+  logic [LINE_W-1:0]    line_q    [MSHR_N];
   logic [11:0]          pc_hash_q [MSHR_N];
-  logic [LINE_BITS-1:0] mdata_q [MSHR_N];
-  logic [LINE_BITS/8-1:0] mstrb_q [MSHR_N];            // per byte
+  logic [LINE_BITS-1:0] mdata_q   [MSHR_N];
+  logic [LINE_BITS/8-1:0] mstrb_q [MSHR_N];
   logic                 hold_valid_q;
   logic [MSHR_IDW-1:0]  hold_id_q;
   logic [LINE_BITS-1:0] hold_data_q;
-  // S2->S3 miss-only pipeline register (cuts S2 Tag->u_hit->mreq_en from S3 u_alloc->mdata_q)
-  logic [NSLOT-1:0]     pipe_valid_q, pipe_pf_q, pipe_nofill_q;
+  // S2->S3 miss-only pipeline register
+  logic [NSLOT-1:0]     pipe_valid_q, pipe_pf_q, pipe_nofill_q, pipe_dirty_evict_seen_q;
   logic [LINE_W-1:0]    pipe_line_q    [NSLOT];
+  logic [1:0]           pipe_vcolor_q  [NSLOT];
   logic [11:0]          pipe_pc_hash_q [NSLOT];
   logic [WORD_W-1:0]    pipe_word_q    [NST];
   logic [DW-1:0]        pipe_data_q    [NST];
   logic [SBW-1:0]       pipe_strb_q    [NST];
   st2_t                 pipe_l2_q      [NST];
 
-  // ---------------------------------------------------------------- A: AXI accept / response
-  logic [MSHR_N-1:0] issued_a, rsel, valid_a, rel_nf, pf_a, nofill_a, promo_a;
-  logic              take_h, take_nf;
+  // ---------------------------------------------------------------- A: AXI accept / response (comb_inputs_axi)
+  logic [MSHR_N-1:0] issued_a_pre, discard_a_pre, rsel, resp_match;
+  logic [MSHR_N-1:0] disc_oh, rel_nf, valid_a, issued_a, discard_a;
+  logic [MSHR_N-1:0] syn_wait_a, de_seen_a, probe_done_a_pre;
+  logic [1:0]        vcolor_a_pre [MSHR_N];
+  logic              take_disc, take_nf, take_h;
+  logic              hold_valid_a;
+  logic [MSHR_IDW-1:0] hold_id_a;
+
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
-      issued_a[e] = issued_q[e] || (ax_req_accepted && ax_req_accepted_id == 8'(e) && valid_q[e]);
-      rsel[e]     = ax_resp_id == 8'(e);
+      logic acc_e;
+      acc_e            = ax_req_accepted && (ax_req_accepted_id == 8'(e)) && valid_q[e] && !issued_q[e];
+      issued_a_pre[e]  = issued_q[e] || acc_e;
+      discard_a_pre[e] = discard_spec_q[e] || (acc_e && (syn_wait_wb_q[e] || dirty_evict_seen_q[e]));
+      rsel[e]          = (ax_resp_id == 8'(e));
+      resp_match[e]    = rsel[e] && valid_q[e] && issued_a_pre[e];
     end
-    // an LLC-only prefetch response is consumed and dropped: its entry is released at once (no hold slot, no fill)
-    take_nf       = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & nofill_q);
-    take_h        = !hold_valid_q && ax_resp_valid && |(rsel & valid_q & issued_a & ~nofill_q);
-    rel_nf        = take_nf ? (rsel & valid_q & issued_a & nofill_q) : '0;
-    valid_a       = valid_q & ~rel_nf;
-    release_event = take_nf;
+    // Unconditional discard_spec R-drop (even if hold_valid_q == 1, prevents R-channel HoL deadlock)
+    take_disc        = ax_resp_valid && |(resp_match & discard_a_pre);
+    take_nf          = !take_disc && !hold_valid_q && ax_resp_valid && |(resp_match & ~discard_a_pre & nofill_q);
+    take_h           = !take_disc && !hold_valid_q && ax_resp_valid && |(resp_match & ~discard_a_pre & ~nofill_q);
+    disc_oh          = take_disc ? (resp_match & discard_a_pre) : '0;
+    rel_nf           = take_nf   ? (resp_match & ~discard_a_pre & nofill_q) : '0;
+    valid_a          = valid_q & ~rel_nf;
+    issued_a         = issued_a_pre & ~disc_oh & ~rel_nf;
+    discard_a        = discard_a_pre & ~disc_oh & ~rel_nf;
+    syn_wait_a       = syn_wait_wb_q & ~rel_nf;
+    de_seen_a        = dirty_evict_seen_q & ~rel_nf;
+    probe_done_a_pre = probe_done_q & ~rel_nf;
+    for (int e = 0; e < MSHR_N; e++) vcolor_a_pre[e] = rel_nf[e] ? 2'd0 : vcolor_q[e];
+    release_event    = take_nf;
+    hold_valid_a     = hold_valid_q || take_h;
+    hold_id_a        = take_h ? ax_resp_id[MSHR_IDW-1:0] : hold_id_q;
   end
 
-  // free count (conservatively reserves 1 slot per valid S2->S3 pipe_req), find, fill request
+  // ---------------------------------------------------------------- A2: free, find, probe metadata, fill_req
   logic [MSHR_IDW:0]           n_valid;
   logic [$clog2(NSLOT+1)-1:0]  n_pipe;
   logic [CNT_W-1:0]            used_tot;
@@ -95,65 +130,118 @@ module dcache_mshr
   assign used_tot = CNT_W'(n_valid) + CNT_W'(n_pipe);
   assign free     = (used_tot >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_tot);
 
-  logic [MSHR_N-1:0] find_oh [NSLOT];
-  logic [NSLOT-1:0]  pipe_hit [NSLOT];
-  logic [NSLOT-1:0]  pipe_promo, pipe_pf_a, pipe_nofill_a;
+  logic [MSHR_N-1:0] pf_a_base, nofill_a_base, pf_a, nofill_a, probe_done_a;
+  logic [1:0]        vcolor_a [MSHR_N];
+  logic [NSLOT-1:0]  pipe_pf_a, pipe_nofill_a;
+  logic [1:0]        pipe_vcolor_a [NSLOT];
   logic              pipe_match_hold;
-  always_comb begin
-    promo_a    = '0;
-    pipe_promo = '0;
-    for (int k = 0; k < NSLOT; k++) begin
-      find_oh[k]  = '0;
-      pipe_hit[k] = '0;
-      for (int e = 0; e < MSHR_N; e++) if (find_en[k] && valid_a[e] && line_q[e] == find_line[k]) begin
-        find_oh[k][e] = 1'b1;
-        // a demand request that finds an in-flight prefetch makes it a normal miss (it must fill the L1D)
-        if (!find_pf[k]) promo_a[e] = 1'b1;
+
+  assign pf_a_base     = pf_q & ~rel_nf;
+  assign nofill_a_base = nofill_q & ~rel_nf;
+
+  // Parallel MSHR / pipe_req find (replaces 7x16 serial chain; bit-exact equivalent)
+  logic [MSHR_N-1:0] find_mshr_m [NSLOT];
+  logic [NSLOT-1:0]  find_pipe_raw [NSLOT], find_pipe_oh [NSLOT];
+  logic [NSLOT-1:0]  find_hit_mshr, find_hit_pipe;
+  for (genvar k = 0; k < NSLOT; k++) begin : g_find_k
+    always_comb begin
+      for (int e = 0; e < MSHR_N; e++) begin
+        find_mshr_m[k][e] = find_en[k] && valid_a[e] && (line_q[e] == find_line[k]);
       end
-      for (int p = 0; p < NSLOT; p++) if (find_en[k] && pipe_valid_q[p] && pipe_line_q[p] == find_line[k]) begin
-        pipe_hit[k][p] = 1'b1;
-        if (!find_pf[k]) pipe_promo[p] = 1'b1;
+      find_hit_mshr[k] = |find_mshr_m[k];
+      for (int p = 0; p < NSLOT; p++) begin
+        find_pipe_raw[k][p] = find_en[k] && !find_hit_mshr[k] && pipe_valid_q[p] && (pipe_line_q[p] == find_line[k]);
       end
-      find_hit[k] = (|find_oh[k]) || (|pipe_hit[k]);
     end
-    pf_a          = pf_q & ~promo_a;
-    nofill_a      = nofill_q & ~promo_a;
-    pipe_pf_a     = pipe_pf_q & ~pipe_promo;
-    pipe_nofill_a = pipe_nofill_q & ~pipe_promo;
-    // Defer fill release by 1 cycle if S2->S3 pipe holds a pending request for the filling line
-    // so any store bytes merge into the MSHR entry cleanly before filling L1D.
-    // fr_* is driven purely from registered hold_*_q (1-cycle register on AXI R response -> cuts take_h off S1/SWB).
-    pipe_match_hold = 1'b0;
-    for (int p = 0; p < NSLOT; p++) begin
-      if (pipe_valid_q[p] && pipe_line_q[p] == line_q[hold_id_q]) pipe_match_hold = 1'b1;
-    end
-    fr_valid = hold_valid_q && !pipe_match_hold;
-    fr_id    = hold_id_q;
-    fr_pf    = pf_a[hold_id_q];
-    fr_line  = line_q[hold_id_q];
-    fr_dirty = mdirty_q[hold_id_q];
-    fr_data  = hold_data_q;
-    // merged store bytes of the entry overwrite the returned line
-    for (int b = 0; b < LINE_BITS / 8; b++) if (mstrb_q[hold_id_q][b]) fr_data[8*b +: 8] = mdata_q[hold_id_q][8*b +: 8];
+    ttg_first_set #(.N(NSLOT)) u_fp_oh (
+      .req(find_pipe_raw[k]), .onehot(find_pipe_oh[k]), .any(find_hit_pipe[k])
+    );
+    assign find_hit[k] = find_hit_mshr[k] || find_hit_pipe[k];
   end
 
-  // ---------------------------------------------------------------- B: release, allocate / merge (from S3 pipe_q)
-  // Decouple exist_oh and u_alloc from rel/done_ok: pipe_match_hold guarantees no pipe_req_q matches hold_id_q
-  // when done_ok=1, and free already excludes hold_id_q, so u_alloc allocates from valid_a (0-cycle change).
-  logic [MSHR_N-1:0] rel, valid_af, alloc_en;
+  // Parallel demand-promotion into prefetch MSHR entries (first matching demand slot k supplies vcolor if nofill)
+  for (genvar e = 0; e < MSHR_N; e++) begin : g_prom_e
+    logic [NSLOT-1:0] dem_m, dem_oh;
+    logic             dem_any;
+    logic [1:0]       dem_vc;
+    always_comb begin
+      for (int k = 0; k < NSLOT; k++) dem_m[k] = find_mshr_m[k][e] && !find_pf[k];
+    end
+    ttg_first_set #(.N(NSLOT)) u_dem_e (.req(dem_m), .onehot(dem_oh), .any(dem_any));
+    ttg_onehot_mux #(.N(NSLOT), .W(2)) u_dem_vc (.sel(dem_oh), .data(find_vcolor), .out(dem_vc));
+    wire prom_e = pf_a_base[e] && dem_any;
+    assign pf_a[e]         = prom_e ? 1'b0 : pf_a_base[e];
+    assign nofill_a[e]     = prom_e ? 1'b0 : nofill_a_base[e];
+    assign vcolor_a[e]     = (prom_e && nofill_a_base[e]) ? dem_vc : vcolor_a_pre[e];
+    assign probe_done_a[e] = (prom_e && nofill_a_base[e]) ? 1'b0   : probe_done_a_pre[e];
+  end
+
+  // Parallel demand-promotion into prefetch pipe_req slots
+  for (genvar p = 0; p < NSLOT; p++) begin : g_prom_p
+    logic [NSLOT-1:0] dem_m, dem_oh;
+    logic             dem_any;
+    logic [1:0]       dem_vc;
+    always_comb begin
+      for (int k = 0; k < NSLOT; k++) dem_m[k] = find_pipe_oh[k][p] && !find_pf[k];
+    end
+    ttg_first_set #(.N(NSLOT)) u_dem_p (.req(dem_m), .onehot(dem_oh), .any(dem_any));
+    ttg_onehot_mux #(.N(NSLOT), .W(2)) u_dem_pvc (.sel(dem_oh), .data(find_vcolor), .out(dem_vc));
+    wire prom_p = pipe_pf_q[p] && dem_any;
+    assign pipe_pf_a[p]     = prom_p ? 1'b0 : pipe_pf_q[p];
+    assign pipe_nofill_a[p] = prom_p ? 1'b0 : pipe_nofill_q[p];
+    assign pipe_vcolor_a[p] = (prom_p && pipe_nofill_q[p]) ? dem_vc : pipe_vcolor_q[p];
+  end
+
+  always_comb begin
+    pipe_match_hold = 1'b0;
+    for (int p = 0; p < NSLOT; p++) begin
+      if (pipe_valid_q[p] && (pipe_line_q[p] == line_q[hold_id_q])) pipe_match_hold = 1'b1;
+    end
+
+    mshr_valid_mask = valid_a;
+    mshr_line_addr  = line_q;
+    mshr_vcolor     = vcolor_a;
+    for (int e = 0; e < MSHR_N; e++) begin
+      mshr_probe_need_mask[e] = valid_a[e] && !probe_done_a[e] && !syn_wait_a[e] && !nofill_a[e];
+    end
+
+    fr_valid  = hold_valid_q && !pipe_match_hold &&
+                probe_done_a[hold_id_q] && !syn_wait_a[hold_id_q] && !discard_a[hold_id_q];
+    fr_id     = hold_id_q;
+    fr_pf     = pf_a[hold_id_q];
+    fr_line   = line_q[hold_id_q];
+    fr_vcolor = vcolor_a[hold_id_q];
+    fr_dirty  = mdirty_q[hold_id_q];
+    fr_data   = hold_data_q;
+    for (int b = 0; b < LINE_BITS / 8; b++) begin
+      if (mstrb_q[hold_id_q][b]) fr_data[8*b +: 8] = mdata_q[hold_id_q][8*b +: 8];
+    end
+  end
+
+  // ---------------------------------------------------------------- A3: Pure-FF AXI AR & R-ready (comb_outputs_axi)
+  logic [MSHR_N-1:0] send_in, send_dem_oh, send_any_oh, send_oh;
+  logic              send_dem_any, send_any;
+  assign send_in = valid_a & ~issued_a & ~syn_wait_a & ~discard_a & ~de_seen_a;
+  ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_a), .onehot(send_dem_oh), .any(send_dem_any));
+  ttg_first_set #(.N(MSHR_N)) u_send_any (.req(send_in),         .onehot(send_any_oh), .any(send_any));
+  assign send_oh = send_dem_any ? send_dem_oh : send_any_oh;
+  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line (.sel(send_oh), .data(line_q),    .out(ax_req_line));
+  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_q), .out(ax_req_pc_hash));
+  ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
+  assign ax_req_valid  = send_any;
+  assign ax_resp_ready = ax_resp_valid ? (take_disc || take_nf || take_h) : !hold_valid_q;
+
+  // ---------------------------------------------------------------- B: alloc/merge, release, WB-drain, snoop, probe
   logic [MSHR_N-1:0] exist_oh [NSLOT];
   logic [MSHR_N-1:0] tgt [NSLOT];
+  logic [MSHR_N-1:0] alloc_en;
   logic [LINE_W-1:0] alloc_line [MSHR_N];
-  logic              done_ok;
+
   always_comb begin
-    done_ok = fill_done && hold_valid_q && !pipe_match_hold &&
-              (hold_id_q == fill_id) && valid_q[fill_id] && issued_a[fill_id];
-    for (int e = 0; e < MSHR_N; e++) rel[e] = done_ok && fill_id == MSHR_IDW'(e);
-    valid_af = valid_a & ~rel;
     for (int k = 0; k < NSLOT; k++) begin
       exist_oh[k] = '0;
       for (int e = 0; e < MSHR_N; e++) begin
-        if (pipe_valid_q[k] && valid_a[e] && line_q[e] == pipe_line_q[k]) exist_oh[k][e] = 1'b1;
+        if (pipe_valid_q[k] && valid_a[e] && (line_q[e] == pipe_line_q[k])) exist_oh[k][e] = 1'b1;
       end
     end
   end
@@ -162,7 +250,7 @@ module dcache_mshr
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
-  // Pre-expand each S3 store port's word(s) to a 512b line image & 64b byte mask ONCE (in parallel with u_alloc!)
+  // Pre-expand each S3 store port's word(s) to 512b line image & 64b byte mask
   logic [LINE_BITS-1:0]   st_line_data [NST];
   logic [LINE_BITS/8-1:0] st_line_strb [NST];
   always_comb begin
@@ -186,11 +274,9 @@ module dcache_mshr
     end
   end
 
-  // merged store data of every entry after this tick's store requests (flat per-byte priority mux, NST=3)
-  logic [MSHR_N-1:0]    mdirty_d;
-  logic [LINE_BITS-1:0] mdata_d [MSHR_N];
+  logic [MSHR_N-1:0]      mdirty_d, mupd;
+  logic [LINE_BITS-1:0]   mdata_d [MSHR_N];
   logic [LINE_BITS/8-1:0] mstrb_d [MSHR_N];
-  logic [MSHR_N-1:0]    mupd;
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
       logic [NST-1:0]         en_e;
@@ -215,72 +301,221 @@ module dcache_mshr
     end
   end
 
-  // prefetch flags after this tick: a new entry takes those of its request; a demand request merging into an entry
-  // promotes it
-  logic [MSHR_N-1:0] pf_d, nofill_d, promo_b;
-  logic [11:0]       pc_hash_d [MSHR_N];
-  always_comb begin
-    for (int e = 0; e < MSHR_N; e++) begin
-      pf_d[e]      = pf_a[e];
-      nofill_d[e]  = nofill_a[e];
-      pc_hash_d[e] = alloc_en[e] ? 12'd0 : pc_hash_q[e];
-      promo_b[e]   = 1'b0;
-      for (int j = NSLOT - 1; j >= 0; j--) if (tgt[j][e] && pipe_valid_q[j]) begin
-        if (alloc_en[e]) begin
-          pf_d[e]      = pipe_pf_a[j];
-          nofill_d[e]  = pipe_nofill_a[j];
-          pc_hash_d[e] = pipe_pc_hash_q[j];
+  // Parallel Step-0 alloc/merge metadata per MSHR entry (replaces 7-step serial chain; bit-exact equivalent)
+  logic [MSHR_N-1:0] s0_pf, s0_nofill, s0_probe_done, s0_syn_wait, s0_discard, s0_de_seen;
+  logic [1:0]        s0_vcolor  [MSHR_N];
+  logic [11:0]       s0_pc_hash [MSHR_N];
+  logic [LINE_W-1:0] eff_line   [MSHR_N];
+
+  for (genvar e = 0; e < MSHR_N; e++) begin : g_s0_e
+    logic [NSLOT-1:0] hit_j, first_oh, dem_oh;
+    logic             first_any, dem_any;
+    logic [1:0]       first_vc, dem_vc;
+    logic [11:0]      first_pch;
+    logic             first_pf, first_nf, first_de;
+    always_comb begin
+      for (int j = 0; j < NSLOT; j++) hit_j[j] = tgt[j][e] && pipe_valid_q[j];
+    end
+    ttg_first_set #(.N(NSLOT)) u_fst (.req(hit_j), .onehot(first_oh), .any(first_any));
+    ttg_first_set #(.N(NSLOT)) u_dem (.req(hit_j & ~pipe_pf_a), .onehot(dem_oh), .any(dem_any));
+    ttg_onehot_mux #(.N(NSLOT), .W(2))  u_fvc  (.sel(first_oh), .data(pipe_vcolor_a),  .out(first_vc));
+    ttg_onehot_mux #(.N(NSLOT), .W(2))  u_dvc  (.sel(dem_oh),   .data(pipe_vcolor_a),  .out(dem_vc));
+    ttg_onehot_mux #(.N(NSLOT), .W(12)) u_fpch (.sel(first_oh), .data(pipe_pc_hash_q), .out(first_pch));
+    assign first_pf = |(first_oh & pipe_pf_a);
+    assign first_nf = |(first_oh & pipe_nofill_a);
+    assign first_de = |(first_oh & pipe_dirty_evict_seen_q);
+
+    always_comb begin
+      eff_line[e] = alloc_en[e] ? alloc_line[e] : line_q[e];
+      if (alloc_en[e] && first_any) begin
+        s0_pc_hash[e]    = first_pch;
+        s0_de_seen[e]    = first_de;
+        s0_syn_wait[e]   = first_de;
+        s0_discard[e]    = 1'b0;
+        if (first_pf && dem_any) begin
+          s0_pf[e]         = 1'b0;
+          s0_nofill[e]     = 1'b0;
+          s0_vcolor[e]     = first_nf ? dem_vc : first_vc;
+          s0_probe_done[e] = 1'b0;
+        end else begin
+          s0_pf[e]         = first_pf;
+          s0_nofill[e]     = first_nf;
+          s0_vcolor[e]     = first_vc;
+          s0_probe_done[e] = first_nf && !first_de;
         end
-        if (!pipe_pf_a[j]) promo_b[e] = 1'b1;
-      end
-      if (promo_b[e]) begin
-        pf_d[e]     = 1'b0;
-        nofill_d[e] = 1'b0;
+      end else if (alloc_en[e]) begin
+        s0_pc_hash[e]    = 12'd0;
+        s0_pf[e]         = pf_a[e];
+        s0_nofill[e]     = nofill_a[e];
+        s0_vcolor[e]     = vcolor_a[e];
+        s0_probe_done[e] = probe_done_a[e];
+        s0_syn_wait[e]   = syn_wait_a[e];
+        s0_discard[e]    = discard_a[e];
+        s0_de_seen[e]    = de_seen_a[e];
+      end else begin
+        s0_pc_hash[e]    = pc_hash_q[e];
+        s0_syn_wait[e]   = syn_wait_a[e];
+        s0_discard[e]    = discard_a[e];
+        s0_de_seen[e]    = de_seen_a[e];
+        if (pf_a[e] && dem_any) begin
+          s0_pf[e]         = 1'b0;
+          s0_nofill[e]     = 1'b0;
+          s0_vcolor[e]     = nofill_a[e] ? dem_vc : vcolor_a[e];
+          s0_probe_done[e] = nofill_a[e] ? 1'b0   : probe_done_a[e];
+        end else begin
+          s0_pf[e]         = pf_a[e];
+          s0_nofill[e]     = nofill_a[e];
+          s0_vcolor[e]     = vcolor_a[e];
+          s0_probe_done[e] = probe_done_a[e];
+        end
       end
     end
   end
 
-  // ---------------------------------------------------------------- AXI outputs (decoupled from stage-2 alloc/fill)
-  logic [MSHR_N-1:0] valid_d, issued_d, send_in, send_dem_oh, send_any_oh, send_oh;
-  logic              send_dem_any, send_any, hold_valid_b;
+  // Final next state of all control flags (exact sequential semantics of MSHR::comb_inputs_dcache)
+  logic [MSHR_N-1:0] valid_d, issued_d, pf_d, nofill_d;
+  logic [MSHR_N-1:0] probe_done_d, syn_wait_d, discard_d, de_seen_d;
+  logic [1:0]        vcolor_d  [MSHR_N];
+  logic [11:0]       pc_hash_d [MSHR_N];
+  logic              hold_valid_d;
+  logic [MSHR_IDW-1:0] hold_id_d;
+  logic [NSLOT-1:0]  pipe_de_seen_d;
+
   always_comb begin
+    logic evict_hit_now, syn_hit_now, hold_de_hit, hold_valid_s1;
+    logic [MSHR_IDW-1:0] hold_id_s1;
+    evict_hit_now  = 1'b0;
+    syn_hit_now    = 1'b0;
+    hold_valid_d   = hold_valid_a;
+    hold_id_d      = hold_id_a;
+    pipe_de_seen_d = '0;
+
+    // Step 0: Load parallel Step-0 state
     for (int e = 0; e < MSHR_N; e++) begin
-      valid_d[e]  = valid_af[e] || alloc_en[e];
-      issued_d[e] = (issued_a[e] && !rel[e] && !rel_nf[e]) && !alloc_en[e];
+      valid_d[e]      = valid_a[e] || alloc_en[e];
+      issued_d[e]     = alloc_en[e] ? 1'b0 : issued_a[e];
+      pf_d[e]         = s0_pf[e];
+      nofill_d[e]     = s0_nofill[e];
+      vcolor_d[e]     = s0_vcolor[e];
+      probe_done_d[e] = s0_probe_done[e];
+      syn_wait_d[e]   = s0_syn_wait[e];
+      discard_d[e]    = s0_discard[e];
+      de_seen_d[e]    = s0_de_seen[e];
+      pc_hash_d[e]    = s0_pc_hash[e];
     end
-    send_in      = valid_a & ~issued_a;
-    hold_valid_b = (hold_valid_q && !done_ok) || take_h;
-  end
-  // Run demand-only and all-entry first_set in parallel (demand misses go out before prefetches)
-  ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_a), .onehot(send_dem_oh), .any(send_dem_any));
-  ttg_first_set #(.N(MSHR_N)) u_send_any (.req(send_in),         .onehot(send_any_oh), .any(send_any));
-  assign send_oh = send_dem_any ? send_dem_oh : send_any_oh;
-  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line (.sel(send_oh), .data(line_q),    .out(ax_req_line));
-  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_q), .out(ax_req_pc_hash));
-  ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
-  always_comb begin
-    ax_req_valid  = send_any;
-    ax_resp_ready = ax_resp_valid ? (take_h || take_nf) : !hold_valid_q;
+
+    // Step 1: fill_done release
+    if (fill_done && hold_valid_q && (hold_id_q == fill_id) && valid_d[fill_id] && issued_d[fill_id]) begin
+      valid_d[fill_id]      = 1'b0;
+      issued_d[fill_id]     = 1'b0;
+      pf_d[fill_id]         = 1'b0;
+      nofill_d[fill_id]     = 1'b0;
+      vcolor_d[fill_id]     = 2'd0;
+      probe_done_d[fill_id] = 1'b0;
+      syn_wait_d[fill_id]   = 1'b0;
+      discard_d[fill_id]    = 1'b0;
+      de_seen_d[fill_id]    = 1'b0;
+      if (hold_valid_d && (hold_id_d == fill_id)) begin
+        hold_valid_d = 1'b0;
+        hold_id_d    = '0;
+      end
+    end
+    hold_valid_s1 = hold_valid_d;
+    hold_id_s1    = hold_id_d;
+
+    // Step 2: Release previously waiting syn_wait_wb entries once WB drained & stale R discarded
+    for (int e = 0; e < MSHR_N; e++) begin
+      evict_hit_now = dirty_evict_valid && (dirty_evict_line == eff_line[e]);
+      syn_hit_now   = probe_valid && probe_syn_dirty && (probe_id == MSHR_IDW'(e));
+      if (valid_d[e] && syn_wait_d[e] && !discard_d[e] && !issued_d[e] &&
+          !evict_hit_now && !syn_hit_now && !wb_has_mask[e]) begin
+        syn_wait_d[e]   = 1'b0;
+        de_seen_d[e]    = 1'b0;
+        probe_done_d[e] = 1'b1;
+      end
+    end
+
+    // Step 3: Snoop ANY dirty eviction (normal fill victim OR dirty synonym) against all MSHRs & incoming pipe_req
+    hold_de_hit = dirty_evict_valid && hold_valid_s1 && valid_d[hold_id_s1] &&
+                  (eff_line[hold_id_s1] == dirty_evict_line);
+    if (hold_de_hit) begin
+      hold_valid_d = 1'b0;
+      hold_id_d    = '0;
+    end
+    if (dirty_evict_valid) begin
+      for (int e = 0; e < MSHR_N; e++) begin
+        if (valid_d[e] && (eff_line[e] == dirty_evict_line)) begin
+          de_seen_d[e]    = 1'b1;
+          syn_wait_d[e]   = 1'b1;
+          probe_done_d[e] = 1'b0;
+          if (hold_valid_s1 && (hold_id_s1 == MSHR_IDW'(e))) begin
+            issued_d[e]  = 1'b0;
+            discard_d[e] = 1'b0;
+          end else if (issued_d[e]) begin
+            discard_d[e] = 1'b1;
+          end
+        end
+      end
+      for (int p = 0; p < NSLOT; p++) begin
+        if (req_valid[p] && (req_line[p] == dirty_evict_line)) begin
+          pipe_de_seen_d[p] = 1'b1;
+        end
+      end
+    end
+
+    // Step 4: Apply 3-Color Tag Probe feedback from dcache_s2_fill
+    if (probe_valid && valid_d[probe_id]) begin
+      if (probe_syn_dirty) begin
+        syn_wait_d[probe_id]   = 1'b1;
+        probe_done_d[probe_id] = 1'b0;
+        if (hold_valid_d && (hold_id_d == probe_id)) begin
+          hold_valid_d        = 1'b0;
+          hold_id_d           = '0;
+          issued_d[probe_id]  = 1'b0;
+          discard_d[probe_id] = 1'b0;
+        end else if (issued_d[probe_id]) begin
+          discard_d[probe_id] = 1'b1;
+        end
+      end else if (probe_done_in) begin
+        if (!syn_wait_d[probe_id] && !de_seen_d[probe_id] && !discard_d[probe_id]) begin
+          probe_done_d[probe_id] = 1'b1;
+        end
+      end
+    end
   end
 
   // ---------------------------------------------------------------- registers
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      valid_q       <= '0;
-      issued_q      <= '0;
-      pf_q          <= '0;
-      nofill_q      <= '0;
-      hold_valid_q  <= 1'b0;
-      pipe_valid_q  <= '0;
-      pipe_pf_q     <= '0;
-      pipe_nofill_q <= '0;
+      valid_q                 <= '0;
+      issued_q                <= '0;
+      pf_q                    <= '0;
+      nofill_q                <= '0;
+      probe_done_q            <= '0;
+      syn_wait_wb_q           <= '0;
+      discard_spec_q          <= '0;
+      dirty_evict_seen_q      <= '0;
+      hold_valid_q            <= 1'b0;
+      hold_id_q               <= '0;
+      pipe_valid_q            <= '0;
+      pipe_pf_q               <= '0;
+      pipe_nofill_q           <= '0;
+      pipe_dirty_evict_seen_q <= '0;
+      for (int e = 0; e < MSHR_N; e++) vcolor_q[e] <= 2'd0;
     end else begin
-      valid_q       <= valid_d;
-      issued_q      <= issued_d;
-      pf_q          <= pf_d;
-      nofill_q      <= nofill_d;
-      hold_valid_q  <= hold_valid_b;
-      pipe_valid_q  <= req_valid;
+      valid_q                 <= valid_d;
+      issued_q                <= issued_d;
+      pf_q                    <= pf_d;
+      nofill_q                <= nofill_d;
+      probe_done_q            <= probe_done_d;
+      syn_wait_wb_q           <= syn_wait_d;
+      discard_spec_q          <= discard_d;
+      dirty_evict_seen_q      <= de_seen_d;
+      hold_valid_q            <= hold_valid_d;
+      hold_id_q               <= hold_id_d;
+      for (int e = 0; e < MSHR_N; e++) vcolor_q[e] <= vcolor_d[e];
+      pipe_valid_q            <= req_valid;
+      pipe_dirty_evict_seen_q <= pipe_de_seen_d;
       for (int k = 0; k < NSLOT; k++) if (req_valid[k]) begin
         pipe_pf_q[k]     <= req_pf[k];
         pipe_nofill_q[k] <= req_nofill[k];
@@ -288,7 +523,6 @@ module dcache_mshr
     end
   end
 
-  // entry payload (written on allocation / merge; the line address and hold data/id are only read while valid)
   always_ff @(posedge clk) begin
     for (int e = 0; e < MSHR_N; e++) begin
       if (alloc_en[e]) begin
@@ -302,11 +536,11 @@ module dcache_mshr
       end
     end
     if (take_h) begin
-      hold_id_q   <= ax_resp_id[MSHR_IDW-1:0];
       hold_data_q <= ax_resp_data;
     end
     for (int k = 0; k < NSLOT; k++) if (req_valid[k]) begin
       pipe_line_q[k]    <= req_line[k];
+      pipe_vcolor_q[k]  <= req_vcolor[k];
       pipe_pc_hash_q[k] <= req_pc_hash[k];
     end
     for (int p = 0; p < NST; p++) if (req_valid[NLD+p]) begin

@@ -19,6 +19,7 @@ module dcache_resp
   input  logic [DW-1:0]          ld_data    [NLD],
   input  logic [31:0]          ld_id      [NLD],
   input  logic [NLD-1:0]       ld_retry,
+  input  logic [NLD-1:0]       ld_bconf,
   input  logic [1:0]           ld_replay  [NLD],
   input  logic [NST-1:0]       st_valid,
   input  logic [1:0]           st_replay  [NST],
@@ -46,6 +47,7 @@ module dcache_resp
   output logic [DW-1:0]          pub_ld_data   [NLD],
   output logic [31:0]          pub_ld_id     [NLD],
   output logic [NLD-1:0]       pub_ld_retry,
+  output logic [NLD-1:0]       pub_ld_bconf,
   output logic [1:0]           pub_ld_replay [NLD],
   output logic [NST-1:0]       pub_st_valid,
   output logic [1:0]           pub_st_replay [NST],
@@ -55,7 +57,7 @@ module dcache_resp
 );
 
   // ---------------------------------------------------------------- state
-  logic [NLD-1:0] ldv_q, ldretry_q;
+  logic [NLD-1:0] ldv_q, ldretry_q, ldbconf_q;
   logic [DW-1:0]  lddata_q [NLD];
   logic [31:0]    ldid_q [NLD];
   logic [1:0]     ldrp_q [NLD];
@@ -71,7 +73,7 @@ module dcache_resp
   logic [LINE_W-1:0] fillline_q;
 
   // ---------------------------------------------------------------- capture (a raw response overwrites the slot)
-  logic [NLD-1:0] ldv_a, ldretry_a;
+  logic [NLD-1:0] ldv_a, ldretry_a, ldbconf_a;
   logic [DW-1:0]  lddata_a [NLD];
   logic [31:0]    ldid_a [NLD];
   logic [1:0]     ldrp_a [NLD];
@@ -90,6 +92,7 @@ module dcache_resp
     for (int i = 0; i < NLD; i++) begin
       ldv_a[i]     = ld_valid[i] || ldv_q[i];
       ldretry_a[i] = ld_valid[i] ? ld_retry[i]  : ldretry_q[i];
+      ldbconf_a[i] = ld_valid[i] ? ld_bconf[i]  : ldbconf_q[i];
       lddata_a[i]  = ld_valid[i] ? ld_data[i]   : lddata_q[i];
       ldid_a[i]    = ld_valid[i] ? ld_id[i]     : ldid_q[i];
       ldrp_a[i]    = ld_valid[i] ? ld_replay[i] : ldrp_q[i];
@@ -188,6 +191,7 @@ module dcache_resp
   always_comb begin
     pub_ld_valid  = ldv_a & {NLD{phase0}};
     pub_ld_retry  = ldretry_a;
+    pub_ld_bconf  = ldbconf_a;
     pub_st_valid  = stv_a & {NST{phase0}};
     pub_fill      = fill_a && phase0;
     pub_fill_line = fillline_a;
@@ -218,6 +222,7 @@ module dcache_resp
   always_ff @(posedge clk) begin
     for (int i = 0; i < NLD; i++) begin
       ldretry_q[i] <= ldretry_a[i];
+      ldbconf_q[i] <= ldbconf_a[i];
       lddata_q[i]  <= lddata_f[i];
       ldid_q[i]    <= ldid_a[i];
       ldrp_q[i]    <= ldrp_f[i];

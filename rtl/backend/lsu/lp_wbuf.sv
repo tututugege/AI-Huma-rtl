@@ -30,6 +30,7 @@ module lp_wbuf
   output logic [SQW-1:0]      dr_ml [SQ],
   output logic [NST-1:0]      req_valid,
   output logic [31:0]         req_addr [NST],
+  output logic [1:0]          req_vcolor [NST],
   output logic [XLEN_BITS-1:0]         req_data [NST],
   output logic [DST_STRB_W-1:0] req_strb [NST],
   output logic [DST_L2_W-1:0]  req_l2 [NST],
@@ -74,6 +75,8 @@ module lp_wbuf
       blk_e[e] = 1'b0;
       for (int o = 0; o < NWB; o++) begin
         if (lt_q[o][e] && v_w[o]) begin
+          // Serialize same-PA different-vcolor committed stores in VIPT drain
+          if (ent_q[o].line == ent_q[e].line && ent_q[o].vcolor != ent_q[e].vcolor) blk_e[e] = 1'b1;
           if (ent_q[e].a0[31:OW] == ent_q[o].a0[31:OW] &&
               (s0[e] & store_strb(ent_q[o].a0[OW-1:0], ent_q[o].f0)) != '0) blk_e[e] = 1'b1;
           if (ent_q[o].two && ent_q[e].a0[31:OW] == ent_q[o].a1[31:OW] &&
@@ -122,6 +125,7 @@ module lp_wbuf
     for (int t = 0; t < NST; t++) begin
       req_valid[t] = 1'b0;
       req_addr[t] = '0;
+      req_vcolor[t] = 2'd0;
       req_data[t] = '0;
       req_strb[t] = '0;
       req_l2[t] = '0;
@@ -130,6 +134,7 @@ module lp_wbuf
         if (t < NDR && issue[e] && e_port[e][t]) begin
           req_valid[t] = 1'b1;
           req_addr[t] = ent_q[e].a0;
+          req_vcolor[t] = ent_q[e].vcolor;
           req_data[t] = align_store_data(ent_q[e].d0, ent_q[e].a0[OW-1:0], ent_q[e].f0);
           req_strb[t] = s0[e];
           req_id[t] = ent_q[e].m0;
@@ -193,8 +198,9 @@ module lp_wbuf
       sq_wbi[j].mmio  = sq[j].mmio;
       sq_wbi[j].done  = sq[j].done;
       sq_wbi[j].lrsc  = sq[j].lrsc;
-      sq_wbi[j].paddr = sq[j].paddr;
-      sq_wbi[j].data  = sq[j].data;
+      sq_wbi[j].paddr  = sq[j].paddr;
+      sq_wbi[j].vcolor = sq[j].vaddr[13:12];
+      sq_wbi[j].data   = sq[j].data;
       sq_wbi[j].f3    = sq[j].func3[1:0];
     end
   end
@@ -217,7 +223,7 @@ module lp_wbuf
     for (int a = 0; a < NINS; a++) begin
       same_line[a] = '0;
       for (int b = a + 1; b < NINS; b++)
-        same_line[a][b] = (sk[a].paddr[31:6] == sk[b].paddr[31:6]);
+        same_line[a][b] = (sk[a].paddr[31:6] == sk[b].paddr[31:6]) && (sk[a].vcolor == sk[b].vcolor);
     end
   end
 
@@ -282,8 +288,9 @@ module lp_wbuf
         ent_n[e].two = 1'b0;
         for (int k = 0; k < NINS; k++) begin
           if (act_alloc[k] && alloc_slot[k] == 2'(e)) begin
-            ent_n[e].mg   = !sk[k].lrsc;
-            ent_n[e].line = sk[k].paddr[31:6];
+            ent_n[e].mg     = !sk[k].lrsc;
+            ent_n[e].line   = sk[k].paddr[31:6];
+            ent_n[e].vcolor = sk[k].vcolor;
             ent_n[e].m0   = jk[k];
             ent_n[e].a0   = sk[k].paddr;
             ent_n[e].d0   = sk[k].data;
