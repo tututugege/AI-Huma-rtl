@@ -40,6 +40,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  ftb1_lookup_meta_t       upd_ftb1_meta,
   input  ah_pred_meta_t           upd_ah_meta,
   input  ftb_br_upd_t             upd_br,
+  input  ftb_upd_pre_t            upd_pre,
   // Predecode false-branch slot clear
   input  logic                    clr_en,
   input  logic [XLEN_BITS-1:0]    clr_base,
@@ -228,7 +229,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .rd_en(s0_ftb_read), .rd_base(s0_base), .rd_cmp_base(s1_base),
     .rd_hit(s1_ftb_hit), .rd_way(s1_ftb_way), .rd_ent(s1_ftb_ent),
     .far_hi_o(far_hi),
-    .upd_en(upd_en), .upd_base(upd_start), .upd_br(upd_br),
+    .upd_en(upd_en), .upd_base(upd_start), .upd_br(upd_br), .upd_pre(upd_pre),
     .upd_meta_hit(upd_ftb1_meta.hit), .upd_meta_way(upd_ftb1_meta.way), .upd_meta_ent(upd_ftb1_meta.ent),
     .rd_bank_mask(ftb1_rd_mask),
     .upd_slot_valid(ftb1_sl_v_raw), .upd_slot_idx(ftb1_sl_idx), .upd_slot_ctr(ftb1_sl_ctr),

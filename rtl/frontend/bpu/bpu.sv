@@ -148,6 +148,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   ftb1_lookup_meta_t    s2_ftb1_meta, upd_ftb1_meta;
   ah_pred_meta_t        s0_ah_meta, s2_ah_meta, upd_ah_meta;
   ftb_br_upd_t          upd_br;
+  ftb_upd_pre_t         upd_pre;
   ftb_rec_t             rec_wr_data;
   logic                 s2_ah_self0;
 
@@ -171,7 +172,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .rec_wr_en(d_valid), .rec_wr_addr(blk_seq_q[FTB_REC_W-1:0]), .rec_wr_data,
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
-    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pc
+    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pre, .upd_pc
   );
 
   // ---- A0 2-Ahead SRAM read launch mux ----
@@ -225,7 +226,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
     .ff_en, .ff_base(r1_q.base), .ff_ent(s2_ftb_ent),
     .upd_en, .upd_start, .upd_ex_fh, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
-    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br,
+    .train_idx, .upd_ftb1_meta, .upd_ah_meta, .upd_br, .upd_pre,
     .clr_en(pd_valid && pd_nb_valid && pdq_have), .clr_base(pd_base), .clr_pc(pd_nb_pc)
   );
 

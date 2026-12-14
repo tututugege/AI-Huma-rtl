@@ -25,6 +25,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                    upd_en,
   input  logic [XLEN_BITS-1:0]    upd_base,
   input  ftb_br_upd_t             upd_br,
+  input  ftb_upd_pre_t            upd_pre,
   input  logic                    upd_meta_hit,
   input  logic [$clog2(WAYS)-1:0] upd_meta_way,
   input  ftb_ent_t                upd_meta_ent,
@@ -89,13 +90,15 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   logic [SET_W-1:0]         rd_set0, upd_s;
   logic [TAG_W-1:0]         upd_tg;
   logic [WAY_W-1:0]         plru_vic, sel_way;
-  logic                     wrb_hit, wrb_wr_en, new_ftb_wr;
-  logic [WRB_DATA_W-1:0]    wrb_rd_data, wrb_wr_data;
-  logic [WRB_KEY_W-1:0]     wrb_rd_key, wrb_wr_key;
+  logic                     wrb_hit, new_ftb_wr;
+  logic [WRB_DATA_W-1:0]    wrb_rd_data;
+  logic [WRB_KEY_W-1:0]     wrb_rd_key;
+  ftb_far_eq_t              upd_far_eq;
 
-  assign rd_set0 = SET_W'(ftb_set_hash(rd_base, SET_W));
-  assign upd_s   = SET_W'(ftb_set_hash(upd_base, SET_W));
-  assign upd_tg  = TAG_W'(ftb_tag_hash(upd_base, SET_W, TAG_W));
+  assign rd_set0    = SET_W'(ftb_set_hash(rd_base, SET_W));
+  assign upd_s      = SET_W'(upd_pre.set_idx);
+  assign upd_tg     = TAG_W'(upd_pre.tag);
+  assign upd_far_eq = ftb_make_far_eq(sv39_pack(upd_base), far_hi_st);
 
   bpu_plru #(.SETS(SETS), .WAYS(WAYS)) u_plru (
     .clk, .rst_n, .rst_sw_addr,
@@ -103,17 +106,23 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     .touch_en(new_ftb_wr), .touch_set(upd_s), .touch_way(sel_way)
   );
 
-  assign wrb_rd_key = {upd_s, upd_tg};
-  bpu_wrbypass #(.PARALLEL_READ(TAG == "BPU_FTB1"), .N(BPU_WRB_N), .KEY_W(WRB_KEY_W), .DATA_W(WRB_DATA_W)) u_wrb (
-    .clk, .rst_n,
-    .rd_key(wrb_rd_key), .rd_hit(wrb_hit), .rd_data(wrb_rd_data),
-    .wr_en(wrb_wr_en), .wr_key(wrb_wr_key), .wr_data(wrb_wr_data)
-  );
-
   logic [WAY_W-1:0] wrb_way;
   ftb_ent_t         wrb_ent, old_ent, cur_ent, new_ent;
   ftb_upsert_res_t  up_res;
   logic             had_hit, any_slot_v, far_do_alloc, far_evict;
+  logic             clr_wrb_ins;
+  logic [SET_W-1:0] clr_wr_set;
+  logic [TAG_W-1:0] clr_wrb_tg;
+  logic [WAY_W-1:0] clr_wr_way;
+  ftb_ent_t         clr_wr_ent;
+
+  assign wrb_rd_key = {upd_s, upd_tg};
+  bpu_wrbypass #(.PARALLEL_READ(TAG == "BPU_FTB1"), .N(BPU_WRB_N), .KEY_W(WRB_KEY_W), .DATA_W(WRB_DATA_W)) u_wrb (
+    .clk, .rst_n,
+    .rd_key(wrb_rd_key), .rd_hit(wrb_hit), .rd_data(wrb_rd_data),
+    .wr0_en(new_ftb_wr), .wr0_data({sel_way, new_ent}),
+    .wr1_en(clr_wrb_ins), .wr1_key({clr_wr_set, clr_wrb_tg}), .wr1_data({clr_wr_way, clr_wr_ent})
+  );
 
   assign {wrb_way, wrb_ent} = wrb_rd_data;
   assign upd_new_ent_o      = new_ent;
@@ -129,19 +138,14 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       old_ent = upd_meta_ent;
       sel_way = upd_meta_way;
     end
-    cur_ent = had_hit ? old_ent : '{valid: 1'b1, tag: upd_tg, pay: '0};
-    up_res  = ftb_upsert_branch(upd_base, cur_ent, upd_br, far_hi_st, far_sel_idx);
-    new_ent = up_res.ent;
-    any_slot_v = new_ent.pay.ts.valid;
-    for (int k = 0; k < 3; k++) if (new_ent.pay.cs[k].valid) any_slot_v = 1'b1;
-    if (!any_slot_v) begin
-      new_ent.valid       = 1'b0;
-      new_ent.pay.carried = 1'b0;
-    end
-    new_ftb_wr     = upd_en && any_slot_v && (!had_hit || !ftb_ent_payload_eq(new_ent, old_ent));
+    cur_ent        = had_hit ? old_ent : '{valid: 1'b1, tag: upd_tg, pay: '0};
+    up_res         = ftb_upsert_branch(upd_base, cur_ent, upd_br, upd_pre, far_hi_v_q, upd_far_eq, far_sel_idx);
+    new_ent        = up_res.ent;
+    any_slot_v     = 1'b1; // Proven invariant: ftb_upsert_branch always leaves >=1 valid slot (asserted below)
+    new_ftb_wr     = upd_en && (!had_hit || up_res.ent_changed);
     far_do_alloc   = upd_en && up_res.used_far_tail && !far_hit_any;
     far_evict      = far_do_alloc && !far_inv_any;
-    upd_slot_valid = upd_en && any_slot_v && up_res.slot_found;
+    upd_slot_valid = upd_en && up_res.slot_found;
     upd_slot_idx   = up_res.slot_idx;
     upd_slot_ctr   = up_res.slot_ctr;
     upd_any_v      = any_slot_v;
@@ -173,13 +177,10 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
   // 2-cycle predecode false-branch slot clear FSM (block-level carried cleared when off==0 or !s_any)
-  logic                 clr_rd_fire, clr_wr_fire, clr_wrb_ins, clr_hit_c;
-  logic [SET_W-1:0]     clr_rd_set, clr_wr_set;
+  logic                 clr_rd_fire, clr_wr_fire, clr_hit_c;
+  logic [SET_W-1:0]     clr_rd_set;
   logic [BK_W-1:0]      clr_t1_bk;
-  logic [WAY_W-1:0]     clr_wr_way;
-  ftb_ent_t             clr_wr_ent;
   logic [SET_BITS-1:0]  raw_clr_rd;
-  logic [TAG_W-1:0]     clr_wrb_tg;
   logic                 clr_pend_v_q, clr_pend_v_d, clr_t1_v_q, clr_t1_v_d;
   logic [XLEN_BITS-1:0] clr_pend_base_q, clr_pend_base_d, clr_pend_pc_q, clr_pend_pc_d;
   logic [XLEN_BITS-1:0] clr_t1_base_q, clr_t1_pc_q;
@@ -256,10 +257,6 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     end
   end
 
-  assign wrb_wr_en   = new_ftb_wr || clr_wrb_ins;
-  assign wrb_wr_key  = new_ftb_wr ? {upd_s, upd_tg} : {clr_wr_set, clr_wrb_tg};
-  assign wrb_wr_data = new_ftb_wr ? {sel_way, new_ent} : {clr_wr_way, clr_wr_ent};
-
   logic                sram_wr_en;
   logic [SET_W-1:0]    sram_wr_addr;
   logic [WAYS-1:0]     sram_wr_wmask;
@@ -324,6 +321,32 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       if (clr_rd_fire_q) clr_hold_set_q <= unpack_set(raw_clr_rd);
     end
   end
+
+`ifndef SYNTHESIS
+  logic [FTB_VA_BITS-1:0] dbg_base_va, dbg_bpc_va, dbg_tgt_va;
+  ftb_upd_pre_t           dbg_ref_pre;
+  logic                   dbg_ref_any_v;
+  always_comb begin
+    dbg_base_va   = sv39_pack(upd_base);
+    dbg_tgt_va    = sv39_pack(upd_br.target);
+    dbg_bpc_va    = (upd_br.offset == 4'd0 && upd_br.carried) ? (dbg_base_va - FTB_VA_BITS'(1))
+                                                              : (dbg_base_va + FTB_VA_BITS'(upd_br.offset));
+    dbg_ref_pre   = ftb_make_upd_pre(dbg_base_va, dbg_bpc_va, dbg_tgt_va, upd_br.br_type, upd_br.actual_dir);
+    dbg_ref_any_v = new_ent.pay.ts.valid || new_ent.pay.cs[0].valid ||
+                    new_ent.pay.cs[1].valid || new_ent.pay.cs[2].valid;
+  end
+  always_ff @(posedge clk) begin
+    if (rst_n && upd_en) begin
+      if (upd_pre !== dbg_ref_pre)
+        $error("bpu_ftb_tab: upd_pre mismatch got=%0h ref=%0h", upd_pre, dbg_ref_pre);
+      if (!dbg_ref_any_v)
+        $error("bpu_ftb_tab: any_slot_v invariant violated!");
+      if (up_res.ent_changed !== !ftb_ent_payload_eq(new_ent, cur_ent))
+        $error("bpu_ftb_tab: ent_changed mismatch fast=%0b ref=%0b",
+               up_res.ent_changed, !ftb_ent_payload_eq(new_ent, cur_ent));
+    end
+  end
+`endif
 
   logic unused_sram;
   assign unused_sram = ^{upd_br.pred_dir, upd_br.alt_pred, upd_br.pcpn};
