@@ -61,8 +61,11 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   input  logic [LSU_LDU_COUNT-1:0] pf_xans_v,
   input  logic [25:0] pf_xans_line [LSU_LDU_COUNT],
   input  logic [LSU_LDU_COUNT-1:0] pf_xans_llc,
+  input  logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
   input  logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT],
+  input  logic lsu2dcache_load_ports_tlb_ok [LSU_LDU_COUNT],
   input  logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT],
+  input  logic [1:0] lsu2dcache_store_ports_vcolor [LSU_STA_COUNT],
   input  logic [XLEN_BITS-1:0] lsu2dcache_store_ports_data [LSU_STA_COUNT],
   input  logic [5:0] lsu2dcache_store_ports_req_id [LSU_STA_COUNT],
   input  logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [LSU_STA_COUNT],
@@ -83,6 +86,7 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   output logic dc_resp_valid,
   output logic dc_resp_retry,
   output logic dc_resp_miss,
+  output logic dc_resp_l2_stale,
   output logic [31:0] dc_resp_data,
   output logic itlb_walk_req_ready,
   output logic itlb_walk_resp_valid,
@@ -197,23 +201,24 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   end
 
   // ======================= mem_route =======================
-  logic        rt_icache_resp_valid, rt_icache_resp_retry, rt_icache_resp_miss;
+  logic        rt_icache_resp_valid, rt_icache_resp_retry, rt_icache_resp_miss, rt_icache_resp_l2_stale;
   logic [31:0] rt_icache_resp_data;
   logic        rt_ptw_event_valid, rt_ptw_wakeup_walk, rt_ptw_grant_valid;
   logic [XLEN_BITS-1:0] rt_ptw_event_data;
   logic [PT_ID_W-1:0] rt_ptw_event_req_id, rt_ptw_grant_req_id;
-  logic        rt_dc_ld_valid [NLD_];
+  logic        rt_dc_ld_valid [NLD_], rt_dc_ld_tlb_ok [NLD_];
   logic [31:0] rt_dc_ld_addr [NLD_], rt_dc_ld_id [NLD_];
   logic        rt_dc_ld_replay [NLD_]; logic [31:0] rt_dc_ld_pc [NLD_]; logic [38:0] rt_dc_ld_va [NLD_];
   logic        rt_dc_st_valid [NST_];
   logic [31:0] rt_dc_st_addr [NST_];
+  logic [1:0]  rt_dc_st_vcolor [NST_];
   logic [XLEN_BITS-1:0] rt_dc_st_data [NST_];
   logic [ST_STRB_W-1:0] rt_dc_st_strb [NST_];
   logic [DST_L2_W-1:0] rt_dc_st_l2 [NST_];  logic [ST_ID_W-1:0] rt_dc_st_id [NST_];
   logic        rt_dc_icache_probe;
 
   // dcache -> route
-  logic        dc_ld_resp_valid [NLD_], dc_ld_resp_retry [NLD_];
+  logic        dc_ld_resp_valid [NLD_], dc_ld_resp_retry [NLD_], dc_ld_resp_bconf [NLD_];
   logic [XLEN_BITS-1:0] dc_ld_resp_data [NLD_];
   logic [31:0] dc_ld_resp_id [NLD_];
   logic [1:0]  dc_ld_resp_replay [NLD_];
@@ -222,6 +227,10 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   logic [31:0] dc_st_resp_id [NST_];
   logic        dc_mshr_fill;
   logic [31:0] dc_mshr_fill_addr;
+  logic        dc_dirty_evict_valid;
+  logic [FILL_LINE_W-1:0] dc_dirty_evict_line;
+  logic [DCACHE_WB_ENTRIES-1:0] dc_wb_valid_mask;
+  logic [FILL_LINE_W-1:0] dc_wb_line_addr [DCACHE_WB_ENTRIES];
 
   // ptw_walk -> route, route <-> axi (MASTER_PTW_R)
   logic        pw_issue_walk_read;
@@ -236,13 +245,21 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .dcache_resp_load_valid(dc_ld_resp_valid), .dcache_resp_load_req_id(dc_ld_resp_id),
     .dcache_resp_load_data(dc_ld_resp_data), .dcache_resp_load_replay(dc_ld_resp_replay),
     .dcache_resp_load3_retry(dc_ld_resp_retry[NLD_-1]),
+    .dcache_resp_load3_bconf(dc_ld_resp_bconf[NLD_-1]),
+    .dcache_dirty_evict_valid(dc_dirty_evict_valid),
+    .dcache_dirty_evict_line(dc_dirty_evict_line),
+    .dcache_wb_valid_mask(dc_wb_valid_mask),
+    .dcache_wb_line_addr(dc_wb_line_addr),
     .dcache_resp_store_valid(dc_st_resp_valid), .dcache_resp_store_req_id(dc_st_resp_id),
     .dcache_resp_store_replay(dc_st_resp_replay),
     .dcache_resp_mshr_fill(dc_mshr_fill), .dcache_resp_mshr_fill_line(dc_mshr_fill_addr[31:6]),
-    .lsu_req_load_valid(lsu2dcache_load_ports_valid), .lsu_req_load_addr(lsu2dcache_load_ports_addr),
+    .lsu_req_load_valid(lsu2dcache_load_ports_valid),
+    .lsu_req_load_tlb_ok(lsu2dcache_load_ports_tlb_ok),
+    .lsu_req_load_addr(lsu2dcache_load_ports_addr),
     .lsu_req_load_req_id(lsu2dcache_load_ports_req_id), .lsu_req_load_replay(lsu2dcache_load_ports_replay),
     .lsu_req_load_pc(lsu2dcache_load_ports_pc), .lsu_req_load_va(lsu2dcache_load_ports_va),
     .lsu_req_store_valid(lsu2dcache_store_ports_valid), .lsu_req_store_addr(lsu2dcache_store_ports_addr),
+    .lsu_req_store_vcolor(lsu2dcache_store_ports_vcolor),
     .lsu_req_store_data(lsu2dcache_store_ports_data), .lsu_req_store_strb(lsu2dcache_store_ports_strb),
     .lsu_req_store_l2(lsu2dcache_store_ports_l2), .lsu_req_store_req_id(lsu2dcache_store_ports_req_id),
     .icache_req_valid(dc_req_valid), .icache_req_addr(dc_req_addr),
@@ -255,12 +272,15 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
     .lsu_resp_store_replay(dcache2lsu_store_resps_replay),
     .lsu_resp_mshr_fill(dcache2lsu_mshr_fill), .lsu_resp_mshr_fill_line(dcache2lsu_mshr_fill_line),
     .icache_resp_valid(rt_icache_resp_valid), .icache_resp_retry(rt_icache_resp_retry),
-    .icache_resp_miss(rt_icache_resp_miss), .icache_resp_data(rt_icache_resp_data),
+    .icache_resp_miss(rt_icache_resp_miss), .icache_resp_l2_stale(rt_icache_resp_l2_stale),
+    .icache_resp_data(rt_icache_resp_data),
     .ptw_event_valid(rt_ptw_event_valid), .ptw_event_data(rt_ptw_event_data), .ptw_event_req_id(rt_ptw_event_req_id),
     .ptw_wakeup_walk(rt_ptw_wakeup_walk),
-    .dcache_req_load_valid(rt_dc_ld_valid), .dcache_req_load_addr(rt_dc_ld_addr), .dcache_req_load_req_id(rt_dc_ld_id),
+    .dcache_req_load_valid(rt_dc_ld_valid), .dcache_req_load_tlb_ok(rt_dc_ld_tlb_ok),
+    .dcache_req_load_addr(rt_dc_ld_addr), .dcache_req_load_req_id(rt_dc_ld_id),
     .dcache_req_load_replay(rt_dc_ld_replay), .dcache_req_load_pc(rt_dc_ld_pc), .dcache_req_load_va(rt_dc_ld_va),
     .dcache_req_store_valid(rt_dc_st_valid), .dcache_req_store_addr(rt_dc_st_addr),
+    .dcache_req_store_vcolor(rt_dc_st_vcolor),
     .dcache_req_store_data(rt_dc_st_data), .dcache_req_store_strb(rt_dc_st_strb),
     .dcache_req_store_l2(rt_dc_st_l2), .dcache_req_store_req_id(rt_dc_st_id),
     .dcache_req_icache_probe(rt_dc_icache_probe),
@@ -270,20 +290,23 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
   // The ICache runs (front_comb_before_back) before MemSubsystem::comb_outputs in a CPU cycle, so it reads the probe
   // response the
   // route block produced in the PREVIOUS cycle: one register stage on the route's icache response.
-  logic        dc_resp_valid_q, dc_resp_retry_q, dc_resp_miss_q;
+  logic        dc_resp_valid_q, dc_resp_retry_q, dc_resp_miss_q, dc_resp_l2_stale_q;
   logic [31:0] dc_resp_data_q;
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      dc_resp_valid_q <= 1'b0; dc_resp_retry_q <= 1'b0; dc_resp_miss_q <= 1'b0; dc_resp_data_q <= 32'd0;
+      dc_resp_valid_q <= 1'b0; dc_resp_retry_q <= 1'b0; dc_resp_miss_q <= 1'b0;
+      dc_resp_l2_stale_q <= 1'b0; dc_resp_data_q <= 32'd0;
     end else if (phase0) begin
       dc_resp_valid_q <= rt_icache_resp_valid; dc_resp_retry_q <= rt_icache_resp_retry;
-      dc_resp_miss_q <= rt_icache_resp_miss;   dc_resp_data_q <= rt_icache_resp_data;
+      dc_resp_miss_q <= rt_icache_resp_miss; dc_resp_l2_stale_q <= rt_icache_resp_l2_stale;
+      dc_resp_data_q <= rt_icache_resp_data;
     end
   end
-  assign dc_resp_valid = dc_resp_valid_q;
-  assign dc_resp_retry = dc_resp_retry_q;
-  assign dc_resp_miss  = dc_resp_miss_q;
-  assign dc_resp_data  = dc_resp_data_q;
+  assign dc_resp_valid    = dc_resp_valid_q;
+  assign dc_resp_retry    = dc_resp_retry_q;
+  assign dc_resp_miss     = dc_resp_miss_q;
+  assign dc_resp_l2_stale = dc_resp_l2_stale_q;
+  assign dc_resp_data     = dc_resp_data_q;
 
   // ======================= ptw_walk =======================
   // client 0 = DTLB, 1 = ITLB
@@ -364,21 +387,23 @@ module mem_top import ttg_cfg_pkg::*; import memcpu_pkg::*; import tlb_mmu_pkg::
 
   dcache u_dcache (
     .clk, .rst_n, .rst_sw_addr, .cpu_phase0(phase0),
-    .ld_req_valid(dc_ld_valid_in), .ld_req_addr(rt_dc_ld_addr), .ld_req_id(rt_dc_ld_id),
-    .ld_req_replay(rt_dc_ld_replay), .ld_req_pc(rt_dc_ld_pc), .ld_req_va(rt_dc_ld_va),
-    .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc,
-    .st_req_valid(dc_st_valid_in), .st_req_addr(rt_dc_st_addr), .st_req_data(rt_dc_st_data),
-    .st_req_strb(rt_dc_st_strb4), .st_req_l2(rt_dc_st_l2c), .st_req_id(rt_dc_st_id32),
+    .ld_req_valid(dc_ld_valid_in), .ld_req_tlb_ok(rt_dc_ld_tlb_ok), .ld_req_addr(rt_dc_ld_addr),
+    .ld_req_id(rt_dc_ld_id), .ld_req_replay(rt_dc_ld_replay), .ld_req_pc(rt_dc_ld_pc), .ld_req_va(rt_dc_ld_va),
+    .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor,
+    .st_req_valid(dc_st_valid_in), .st_req_addr(rt_dc_st_addr), .st_req_vcolor(rt_dc_st_vcolor),
+    .st_req_data(rt_dc_st_data), .st_req_strb(rt_dc_st_strb4), .st_req_l2(rt_dc_st_l2c), .st_req_id(rt_dc_st_id32),
     .icache_req(dc_icache_req),
     .mshr_req_accepted(ax_mshr_acc), .mshr_req_accepted_id({4'b0, ax_mshr_acc_id}),
     .mshr_resp_valid(ax_mshr_rv), .mshr_resp_id({4'b0, ax_mshr_rid}),
     .mshr_resp_data(mshr_resp_data),
     .wb_req_accepted(ax_wb_acc), .wb_resp_valid(ax_wb_rv),
     .ld_resp_valid(dc_ld_resp_valid), .ld_resp_data(dc_ld_resp_data), .ld_resp_id(dc_ld_resp_id),
-    .ld_resp_retry(dc_ld_resp_retry), .ld_resp_replay(dc_ld_resp_replay),
+    .ld_resp_retry(dc_ld_resp_retry), .ld_resp_bconf(dc_ld_resp_bconf), .ld_resp_replay(dc_ld_resp_replay),
     .ld_retry_busy(dcache2lsu_load_retry_busy), .st_retry_busy(dcache2lsu_store_retry_busy),
     .st_resp_valid(dc_st_resp_valid), .st_resp_replay(dc_st_resp_replay), .st_resp_id(dc_st_resp_id),
     .mshr_fill(dc_mshr_fill), .mshr_fill_addr(dc_mshr_fill_addr),
+    .dirty_evict_valid(dc_dirty_evict_valid), .dirty_evict_line(dc_dirty_evict_line),
+    .wb_valid_mask(dc_wb_valid_mask), .wb_line_addr(dc_wb_line_addr),
     .mshr_req_valid(mshr_req_valid), .mshr_req_addr(mshr_req_addr),
     .mshr_req_id(mshr_req_id), .mshr_req_pc_hash(mshr_req_pc_hash),
     .mshr_resp_ready(mshr_resp_ready),

@@ -22,6 +22,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic                    dc_resp_valid,
   input  logic                    dc_resp_retry,
   input  logic                    dc_resp_miss,
+  input  logic                    dc_resp_l2_stale,
   input  logic [IC_WORD_W-1:0]    dc_resp_data,
   input  logic                    dc_probe_busy,
   input  logic                    fdip_fb_busy,
@@ -119,7 +120,8 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   icache_swap u_swap (
     .r(r_q), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_data, .active_resp, .drop_mask,
     .step_done(p_step_done), .step_hit(p_step_hit), .probe_inflight_d(p_infl_d), .probe_done_d(p_done_d),
-    .probe_hit_d(p_hit_d), .probe_word_d(p_word_d), .probe_line_eff, .resp_line_q, .has_invalid, .first_invalid,
+    .probe_hit_d(p_hit_d), .probe_word_d(p_word_d), .dc_resp_valid, .dc_resp_l2_stale,
+    .probe_line_eff, .resp_line_q, .has_invalid, .first_invalid,
     .rd_valid(arr_rd_en), .repl_way,
     .r_n(swap_r_n), .req_ready(swap_req_ready), .mem_req_valid(swap_mem_req_valid),
     .mem_resp_ready(swap_mem_resp_ready), .resp_valid(swap_resp_valid), .resp_single_word(swap_single),

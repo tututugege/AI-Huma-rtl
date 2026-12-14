@@ -22,6 +22,8 @@ module icache_swap import icache_pkg::*; (
   input  logic                    probe_done_d,
   input  logic                    probe_hit_d,
   input  logic [IC_WORD_IDX_W-1:0] probe_word_d,
+  input  logic                    dc_resp_valid,
+  input  logic                    dc_resp_l2_stale,
   input  logic [IC_LINE_W-1:0]    probe_line_eff,   // probed line incl. the word arriving this cycle
   input  logic [IC_LINE_W-1:0]    resp_line_q,      // memory line latched earlier (mem_resp_data_r)
   // set status (meta of the request's set)
@@ -44,6 +46,7 @@ module icache_swap import icache_pkg::*; (
 );
 
   logic sw_req, sw_wait, wdc, cw, unc, accepted_sel, ready_seen_now, gnt, to_wdc;
+  logic l2_stale_retry, stale_swap, stale_wdc, stale_inflight, stale_wait_acc;
   logic finish_swap, finish_wdc, finish, cw_acc;
   logic [IC_WAY_W-1:0] replace_next;
   logic [IC_LINE_W-1:0] mem_line_w;
@@ -55,14 +58,19 @@ module icache_swap import icache_pkg::*; (
     unc = ic_is_uncache(r.ppn[IC_TAG_W-1 -: 2]);
     accepted_sel   = mem_req_accepted && mem_req_accepted_id == r.miss_txid;
     ready_seen_now = sw_req && mem_req_ready && r.miss_txv;
-    gnt            = (sw_req && accepted_sel && active_resp) || (sw_wait && active_resp);
+    l2_stale_retry = r.probe_inflight && dc_resp_valid && dc_resp_l2_stale;
+    stale_swap     = (sw_req || sw_wait) && l2_stale_retry;
+    stale_wdc      = wdc && l2_stale_retry;
+    stale_inflight = r.miss_txv && (sw_wait || (sw_req && accepted_sel));
+    stale_wait_acc = r.miss_txv && !stale_inflight && (r.ready_seen || ready_seen_now);
+    gnt            = !stale_swap && ((sw_req && accepted_sel && active_resp) || (sw_wait && active_resp));
     to_wdc         = gnt && !step_done;
     finish_swap    = gnt && step_done;
-    finish_wdc     = wdc && step_done;
+    finish_wdc     = wdc && !stale_wdc && step_done;
     finish         = finish_swap || finish_wdc;
     cw_acc         = cw && mem_req_accepted && r.miss_txv && accepted_sel;
     txid_mask      = ic_txid_onehot(r.miss_txid);
-    mem_req_valid  = sw_req && !accepted_sel;
+    mem_req_valid  = sw_req && !accepted_sel && !stale_swap;
     mem_resp_ready = gnt;
   end
 
@@ -101,29 +109,55 @@ module icache_swap import icache_pkg::*; (
     r_n.inflight = r.inflight & ~drop_mask;
     r_n.canceled = r.canceled & ~drop_mask;
     req_ready = 1'b0;
-    if (sw_req && accepted_sel && !active_resp) begin
-      r_n.state = IC_SWAP_WAIT;
-      r_n.inflight = (r.inflight & ~drop_mask) | txid_mask;
-    end
-    if (gnt) r_n.replace_idx = replace_next;
-    if (to_wdc) begin
-      r_n.state = IC_WAIT_DC;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
-      r_n.inflight = (r.inflight & ~drop_mask) & ~txid_mask;
-    end
-    if (finish) begin
-      r_n.state = IC_IDLE;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
+    if (stale_swap) begin
       r_n.probe_inflight = 1'b0;  r_n.probe_done = 1'b0;  r_n.probe_hit = 1'b0;  r_n.probe_word = '0;
-      if (r.miss_txv) r_n.inflight = (r.inflight & ~drop_mask) & ~txid_mask;
-      req_ready = 1'b1;
-    end
-    if (cw) begin
-      r_n.state = IC_IDLE;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
-      r_n.probe_inflight = 1'b0;  r_n.probe_done = 1'b0;  r_n.probe_hit = 1'b0;  r_n.probe_word = '0;
-      if (cw_acc) begin
-        r_n.inflight = (r.inflight & ~drop_mask) | txid_mask;
-        r_n.canceled = (r.canceled & ~drop_mask) | txid_mask;
+      if (stale_inflight) begin
+        r_n.inflight   = (r.inflight & ~drop_mask) | txid_mask;
+        r_n.canceled   = (r.canceled & ~drop_mask) | txid_mask;
+        r_n.state      = IC_IDLE;
+        r_n.miss_txv   = 1'b0;
+        r_n.ready_seen = 1'b0;
+      end else if (stale_wait_acc) begin
+        r_n.state         = IC_CANCEL_WAIT;
+        r_n.stale_reissue = 1'b1;
+      end else begin
+        r_n.state      = IC_IDLE;
+        r_n.miss_txv   = 1'b0;
+        r_n.ready_seen = 1'b0;
       end
-      req_ready = 1'b1;
+      req_ready = 1'b0;
+    end else if (stale_wdc) begin
+      r_n.state          = IC_IDLE;
+      r_n.miss_txv       = 1'b0;
+      r_n.ready_seen     = 1'b0;
+      r_n.probe_inflight = 1'b0;  r_n.probe_done = 1'b0;  r_n.probe_hit = 1'b0;  r_n.probe_word = '0;
+      req_ready          = 1'b0;
+    end else begin
+      if (sw_req && accepted_sel && !active_resp) begin
+        r_n.state = IC_SWAP_WAIT;
+        r_n.inflight = (r.inflight & ~drop_mask) | txid_mask;
+      end
+      if (gnt) r_n.replace_idx = replace_next;
+      if (to_wdc) begin
+        r_n.state = IC_WAIT_DC;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
+        r_n.inflight = (r.inflight & ~drop_mask) & ~txid_mask;
+      end
+      if (finish) begin
+        r_n.state = IC_IDLE;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
+        r_n.probe_inflight = 1'b0;  r_n.probe_done = 1'b0;  r_n.probe_hit = 1'b0;  r_n.probe_word = '0;
+        if (r.miss_txv) r_n.inflight = (r.inflight & ~drop_mask) & ~txid_mask;
+        req_ready = 1'b1;
+      end
+      if (cw) begin
+        r_n.state = IC_IDLE;  r_n.miss_txv = 1'b0;  r_n.ready_seen = 1'b0;
+        r_n.probe_inflight = 1'b0;  r_n.probe_done = 1'b0;  r_n.probe_hit = 1'b0;  r_n.probe_word = '0;
+        if (cw_acc) begin
+          r_n.inflight = (r.inflight & ~drop_mask) | txid_mask;
+          r_n.canceled = (r.canceled & ~drop_mask) | txid_mask;
+        end
+        req_ready         = !r.stale_reissue;
+        r_n.stale_reissue = 1'b0;
+      end
     end
   end
 

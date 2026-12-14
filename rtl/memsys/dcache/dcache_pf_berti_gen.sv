@@ -24,10 +24,12 @@ module dcache_pf_berti_gen
   input  logic [NLD-1:0]       xans_in_v,
   input  logic [LINE_W-1:0]    xans_in_line [NLD],
   input  logic [NLD-1:0]       xans_in_llc,
+  input  logic [1:0]           xans_in_vcolor [NLD],
   // 1 candidate per cycle to reqq FIFO
   output logic                 push_en,
   output logic [LINE_W-1:0]    push_line,
-  output logic                 push_llc
+  output logic                 push_llc,
+  output logic [1:0]           push_vcolor
 );
   localparam int DEG  = 12;
   localparam int XQN  = 8;
@@ -49,6 +51,7 @@ module dcache_pf_berti_gen
 
   logic [LINE_W-1:0] xa_line_q [XAN];
   logic [XAN-1:0]    xa_llc_q;
+  logic [1:0]        xa_vcolor_q [XAN];
   logic [3:0]        xa_cnt_q;
 
   // Expose up to NLD head entries of xq_q to LSU DTLB ports
@@ -63,20 +66,23 @@ module dcache_pf_berti_gen
   // ---------------- 1. Append this cycle's xans_in to xans_q, pop 1 to reqq ----------------
   logic [LINE_W-1:0] xa_p_line [XAN];
   logic [XAN-1:0]    xa_p_llc;
+  logic [1:0]        xa_p_vcolor [XAN];
   logic [3:0]        xa_p_cnt;
   logic              xa_pop;
 
   always_comb begin
     logic [3:0] n;
     for (int i = 0; i < XAN; i++) begin
-      xa_p_line[i] = xa_line_q[i];
-      xa_p_llc[i]  = xa_llc_q[i];
+      xa_p_line[i]   = xa_line_q[i];
+      xa_p_llc[i]    = xa_llc_q[i];
+      xa_p_vcolor[i] = xa_vcolor_q[i];
     end
     n = xa_cnt_q;
     for (int q = 0; q < NLD; q++) begin
       if (xans_in_v[q] && (n < 4'(XAN))) begin
-        xa_p_line[n[2:0]] = xans_in_line[q];
-        xa_p_llc[n[2:0]]  = xans_in_llc[q];
+        xa_p_line[n[2:0]]   = xans_in_line[q];
+        xa_p_llc[n[2:0]]    = xans_in_llc[q];
+        xa_p_vcolor[n[2:0]] = xans_in_vcolor[q];
         n = n + 4'd1;
       end
     end
@@ -140,17 +146,20 @@ module dcache_pf_berti_gen
     gen_step_xp   = gen_act && !gen_same_page;
 
     if (xa_pop) begin
-      push_en   = 1'b1;
-      push_line = xa_p_line[0];
-      push_llc  = xa_p_llc[0];
+      push_en     = 1'b1;
+      push_line   = xa_p_line[0];
+      push_llc    = xa_p_llc[0];
+      push_vcolor = xa_p_vcolor[0];
     end else if (gen_step_sp) begin
-      push_en   = 1'b1;
-      push_line = {gen_ppn_q, gen_lo_sum[5:0]};
-      push_llc  = (best_st == 2'd2);
+      push_en     = 1'b1;
+      push_line   = {gen_ppn_q, gen_lo_sum[5:0]};
+      push_llc    = (best_st == 2'd2);
+      push_vcolor = gen_vline_q[7:6];
     end else begin
-      push_en   = 1'b0;
-      push_line = '0;
-      push_llc  = 1'b0;
+      push_en     = 1'b0;
+      push_line   = '0;
+      push_llc    = 1'b0;
+      push_vcolor = 2'd0;
     end
   end
 
@@ -251,14 +260,16 @@ module dcache_pf_berti_gen
       if (xa_pop) begin
         xa_cnt_q <= xa_p_cnt - 4'd1;
         for (int i = 0; i < XAN - 1; i++) begin
-          xa_line_q[i] <= xa_p_line[i + 1];
-          xa_llc_q[i]  <= xa_p_llc[i + 1];
+          xa_line_q[i]   <= xa_p_line[i + 1];
+          xa_llc_q[i]    <= xa_p_llc[i + 1];
+          xa_vcolor_q[i] <= xa_p_vcolor[i + 1];
         end
       end else begin
         xa_cnt_q <= xa_p_cnt;
         for (int i = 0; i < XAN; i++) begin
-          xa_line_q[i] <= xa_p_line[i];
-          xa_llc_q[i]  <= xa_p_llc[i];
+          xa_line_q[i]   <= xa_p_line[i];
+          xa_llc_q[i]    <= xa_p_llc[i];
+          xa_vcolor_q[i] <= xa_p_vcolor[i];
         end
       end
     end

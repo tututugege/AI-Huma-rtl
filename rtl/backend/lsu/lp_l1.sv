@@ -71,6 +71,7 @@ module lp_l1
   output logic [NLD-1:0]      pf_xans_v,
   output logic [25:0]         pf_xans_line [NLD],
   output logic [NLD-1:0]      pf_xans_llc,
+  output logic [1:0]          pf_xans_vcolor [NLD],
   output logic                dtlb_pf_page_set,
   output logic [26:0]         dtlb_pf_page_vpn
 );
@@ -404,9 +405,10 @@ module lp_l1
     dtlb_pf_page_set = 1'b0;
     dtlb_pf_page_vpn = '0;
     for (int q = 0; q < NLD; q++) begin
-      pf_xans_v[q]    = pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_HIT);
-      pf_xans_line[q] = mmu_paddr[q][31:6];
-      pf_xans_llc[q]  = pf_p_llc[q];
+      pf_xans_v[q]      = pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_HIT);
+      pf_xans_line[q]   = mmu_paddr[q][31:6];
+      pf_xans_llc[q]    = pf_p_llc[q];
+      pf_xans_vcolor[q] = pf_p_va[q][13:12];
       if (pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_MISS) &&
           dtlb_walk_next_v && (dtlb_walk_next_vpn == pf_p_va[q][38:12])) begin
         dtlb_pf_page_set = 1'b1;
