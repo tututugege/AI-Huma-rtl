@@ -228,6 +228,26 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
 
+  end else if ((DEPTH == 256) && (WIDTH > 72)) begin : g_256x80_wm
+    // L1D VIPT 20-bit Full-PPN Tag (256x80, MASK_W=4): 12nm-PDK HS 1RW RF (sm12_hsrf_256x80_wm)
+    localparam int NT = (WIDTH + 79) / 80;
+    for (genvar t = 0; t < NT; t++) begin : g_t
+      localparam int LO = t * 80;
+      localparam int SW = ((LO + 80) <= WIDTH) ? 80 : (WIDTH - LO);
+      logic [79:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_hsrf_256x80_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
+        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
   end else if ((DEPTH == 256) && (WIDTH > 64)) begin : g_256x72_wm
     // L1D Tag (256x72, MASK_W=4): 12nm-PDK HS 1RW RF
     localparam int NT = (WIDTH + 71) / 72;

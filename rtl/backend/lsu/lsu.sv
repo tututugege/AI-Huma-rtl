@@ -99,6 +99,7 @@ module lsu
   output logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata,
   output logic [2:0] peripheral_req_mmio_func3,
   output logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT],
+  output logic lsu2dcache_load_ports_tlb_ok [LSU_LDU_COUNT],
   output logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
   output logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_replay [LSU_LDU_COUNT],
@@ -106,6 +107,7 @@ module lsu
   output logic [38:0] lsu2dcache_load_ports_va [LSU_LDU_COUNT],
   output logic lsu2dcache_store_ports_valid [LSU_STA_COUNT],
   output logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT],
+  output logic [1:0] lsu2dcache_store_ports_vcolor [LSU_STA_COUNT],
   output logic [XLEN_BITS-1:0] lsu2dcache_store_ports_data [LSU_STA_COUNT],
   output logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [LSU_STA_COUNT],
   output logic [DST_L2_W-1:0] lsu2dcache_store_ports_l2 [LSU_STA_COUNT],
@@ -123,6 +125,7 @@ module lsu
   output logic [LSU_LDU_COUNT-1:0] pf_xans_v,
   output logic [25:0] pf_xans_line [LSU_LDU_COUNT],
   output logic [LSU_LDU_COUNT-1:0] pf_xans_llc,
+  output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
   output logic dtlb_pf_page_set,
   output logic [26:0] dtlb_pf_page_vpn
 );
@@ -200,7 +203,7 @@ module lsu
   end
 
   logic [XLEN_BITS-1:0] sta_vaddr_w [NST];
-  logic [NLD-1:0] dcl_req_valid_w, dcl_req_replay_w;
+  logic [NLD-1:0] dcl_req_valid_w, dcl_req_tlb_ok_w, dcl_req_replay_w;
   logic [NST-1:0] dcs_req_valid_w;
   lp_vio_req_t    vio_req_w [NST];
 
@@ -242,19 +245,21 @@ module lsu
     .sta_pf(lsu2exe_sta_wb_uop_page_fault_store),
     .per_is_mmio(peripheral_req_is_mmio), .per_wen(peripheral_req_wen), .per_addr(peripheral_req_mmio_addr),
     .per_wdata(peripheral_req_mmio_wdata), .per_func3(peripheral_req_mmio_func3),
-    .dcl_req_valid(dcl_req_valid_w), .dcl_req_replay(dcl_req_replay_w), .dcl_req_addr(lsu2dcache_load_ports_addr),
+    .dcl_req_valid(dcl_req_valid_w), .dcl_req_tlb_ok(dcl_req_tlb_ok_w), .dcl_req_replay(dcl_req_replay_w),
+    .dcl_req_addr(lsu2dcache_load_ports_addr),
     .dcl_req_pc(lsu2dcache_load_ports_pc), .dcl_req_va(lsu2dcache_load_ports_va),
     .dcl_req_id_o(lsu2dcache_load_ports_req_id),
     .dcs_req_valid(dcs_req_valid_w), .dcs_req_addr(lsu2dcache_store_ports_addr),
-    .dcs_req_data(lsu2dcache_store_ports_data),
+    .dcs_req_vcolor(lsu2dcache_store_ports_vcolor), .dcs_req_data(lsu2dcache_store_ports_data),
     .dcs_req_strb(lsu2dcache_store_ports_strb), .dcs_req_l2(lsu2dcache_store_ports_l2),
     .dcs_req_id_o(lsu2dcache_store_ports_req_id),
     .mmu_req_valid(lsu2mmu_req_valid), .mmu_req_vaddr(lsu2mmu_req_vaddr), .mmu_req_idx(lsu2mmu_req_entry_idx),
     .mmu_req_st(lsu2mmu_req_is_store), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
 
   for (genvar i = 0; i < NLD; i++) begin : g_dcl
     assign lsu2dcache_load_ports_valid[i] = dcl_req_valid_w[i];
+    assign lsu2dcache_load_ports_tlb_ok[i] = dcl_req_tlb_ok_w[i];
     assign lsu2dcache_load_ports_replay[i] = dcl_req_replay_w[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_dcs

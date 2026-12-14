@@ -1,8 +1,6 @@
 `default_nettype none
 // Ref: MemSubSystem/RealDcache.cpp RealDcache; MSHR.cpp MSHR; WriteBuffer.cpp WriteBuffer; MemSubsystem.cpp
-// DCache domain top: port adaptation and wiring only (docs/modules/dcache.md).  One clock edge per fast tick;
-// `cpu_phase0` marks tick 0 of the CPU cycle (LSU requests are only presented, and the response only published,
-// on that tick).
+// DCache domain top (64 KiB 4-way VIPT Scheme B): port adaptation and wiring only (docs/modules/dcache.md).
 module dcache
   import dcache_pkg::*;
   import ttg_sram_pkg::SRAM_SWEEP_AW;
@@ -13,6 +11,7 @@ module dcache
   input  logic                 cpu_phase0,
   // routed LSU request
   input  logic                 ld_req_valid  [NLD],
+  input  logic                 ld_req_tlb_ok [NLD],
   input  logic [31:0]          ld_req_addr   [NLD],
   input  logic [31:0]          ld_req_id     [NLD],
   input  logic                 ld_req_replay [NLD],
@@ -20,8 +19,9 @@ module dcache
   input  logic [38:0]          ld_req_va     [NLD],
   input  logic                 st_req_valid  [NST],
   input  logic [31:0]          st_req_addr   [NST],
-  input  logic [DW-1:0]          st_req_data   [NST],
-  input  logic [SBW-1:0]           st_req_strb   [NST],
+  input  logic [1:0]           st_req_vcolor [NST],
+  input  logic [DW-1:0]        st_req_data   [NST],
+  input  logic [SBW-1:0]       st_req_strb   [NST],
   input  st2_t                 st_req_l2     [NST],
   input  logic [31:0]          st_req_id     [NST],
   input  logic [2:0]           icache_req,
@@ -35,9 +35,10 @@ module dcache
   input  logic                 wb_resp_valid,
   // published response
   output logic                 ld_resp_valid  [NLD],
-  output logic [DW-1:0]          ld_resp_data   [NLD],
+  output logic [DW-1:0]        ld_resp_data   [NLD],
   output logic [31:0]          ld_resp_id     [NLD],
   output logic                 ld_resp_retry  [NLD],
+  output logic                 ld_resp_bconf  [NLD],
   output logic [1:0]           ld_resp_replay [NLD],
   output logic                 st_resp_valid  [NST],
   output logic [1:0]           st_resp_replay [NST],
@@ -46,6 +47,11 @@ module dcache
   output logic                 st_retry_busy  [NST],
   output logic                 mshr_fill,
   output logic [31:0]          mshr_fill_addr,
+  // Dirty eviction snoop & WB state -> mem_route (PTW/ICache race protection)
+  output logic                 dirty_evict_valid,
+  output logic [LINE_W-1:0]    dirty_evict_line,
+  output logic [WB_N-1:0]      wb_valid_mask,
+  output logic [LINE_W-1:0]    wb_line_addr   [WB_N],
   // AXI outputs
   output logic                 mshr_req_valid,
   output logic [31:0]          mshr_req_addr,
@@ -53,43 +59,49 @@ module dcache
   output logic [11:0]          mshr_req_pc_hash,
   output logic                 mshr_resp_ready,
   output logic [NLD-1:0]       pf_xq_v,
-  output logic [38:0]          pf_xq_va      [NLD],
+  output logic [38:0]          pf_xq_va       [NLD],
   output logic [NLD-1:0]       pf_xq_llc,
   input  logic [2:0]           pf_xq_pop,
   input  logic [NLD-1:0]       pf_xans_v,
-  input  logic [LINE_W-1:0]    pf_xans_line  [NLD],
+  input  logic [LINE_W-1:0]    pf_xans_line   [NLD],
   input  logic [NLD-1:0]       pf_xans_llc,
+  input  logic [1:0]           pf_xans_vcolor [NLD],
   output logic                 wb_req_valid,
   output logic [31:0]          wb_req_addr,
   output logic [31:0]          wb_req_data    [WORDS]
 );
 
   // boundary 1-bit arrays <-> packed vectors
-  logic [NLD-1:0] ld_req_v, pub_ld_valid, pub_ld_retry;
+  logic [NLD-1:0] ld_req_v, ld_req_tlbok_v, pub_ld_valid, pub_ld_retry, pub_ld_bconf;
   logic [NST-1:0] st_req_v, pub_st_valid;
   logic [NSLOT-1:0] retry_busy;
   for (genvar i = 0; i < NLD; i++) begin : g_bnd_ld
     assign ld_req_v[i]       = ld_req_valid[i];
+    assign ld_req_tlbok_v[i] = ld_req_tlb_ok[i];
     assign ld_resp_valid[i]  = pub_ld_valid[i];
     assign ld_resp_retry[i]  = pub_ld_retry[i];
+    assign ld_resp_bconf[i]  = pub_ld_bconf[i];
   end
   for (genvar i = 0; i < NLD; i++) begin : g_bnd_rb_ld
     assign ld_retry_busy[i] = retry_busy[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_bnd_st
     assign st_retry_busy[i] = retry_busy[NLD+i];
-    assign st_req_v[i]       = st_req_valid[i];
-    assign st_resp_valid[i]  = pub_st_valid[i];
+    assign st_req_v[i]      = st_req_valid[i];
+    assign st_resp_valid[i] = pub_st_valid[i];
   end
 
   // ------------------------------------------------------------ stage-1 registers
   logic [NSLOT-1:0]     slot_valid, slot_replayed, slot_granted, retry_issue, pend_valid;
+  logic [NLD-1:0]       slot_tlb_ok;
   logic [31:0]          slot_addr [NSLOT], slot_id [NSLOT];
+  logic [1:0]           slot_st_vcolor [NST];
   logic [DW-1:0]        slot_data [NST];
-  logic [SBW-1:0]           slot_strb [NST];
+  logic [SBW-1:0]       slot_strb [NST];
   st2_t                 slot_l2   [NST];
   logic [2:0]           icache_req_s2;
   logic                 s2f_valid, s2f_dirty, s2f_pf;
+  logic [1:0]           s2f_vcolor;
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic                 same_fill;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -97,32 +109,46 @@ module dcache
   logic [31:0]          slot_pc [NLD];
   logic [38:0]          slot_va [NLD];
   logic                 pf_head_valid, pf_head_llc, pf_taken, fr_pf, rel_event;
+  logic [1:0]           pf_head_vcolor, fr_vcolor;
   logic [LINE_W-1:0]    pf_head_line;
   logic [MSHR_IDW-1:0]  s2f_id;
   logic [LINE_W-1:0]    s2f_line;
   logic [LINE_BITS-1:0] s2f_data;
-  assign slot_granted = slot_valid & ~slot_replayed;
+  probe_p2_t            probe_p2;
+  syn_evict_t           probe_syn, syn_after_s2;
+  logic [MSHR_N-1:0]    p2_clear_inflight;
 
-  // per-slot views
-  logic [LINE_W-1:0]    slot_line [NSLOT];
-  logic [SET_W-1:0]     ld_set    [NLD], st_set [NST];
-  logic [WORD_W-1:0]    st_word   [NST], ld_word [NLD];
-  logic [LINE_W-1:0]    ld_line   [NLD], st_line [NST];
-  logic [31:0]          ld_addr   [NLD], st_addr [NST];
+  // Cancelled speculative VIPT loads (!slot_tlb_ok) are excluded from MSHR find & WB bypass
+  assign slot_granted = {slot_valid[NSLOT-1:NLD] & ~slot_replayed[NSLOT-1:NLD],
+                         slot_valid[NLD-1:0] & ~slot_replayed[NLD-1:0] & slot_tlb_ok};
+
+  // per-slot views (VIPT: set uses VA[13:6] for loads and {vcolor, PA[11:6]} for stores)
+  logic [LINE_W-1:0]    slot_line   [NSLOT];
+  logic [SET_W-1:0]     slot_set    [NSLOT];
+  logic [1:0]           slot_vcolor [NSLOT];
+  logic [SET_W-1:0]     ld_set      [NLD], st_set [NST];
+  logic [WORD_W-1:0]    st_word     [NST], ld_word [NLD];
+  logic [LINE_W-1:0]    ld_line     [NLD], st_line [NST];
+  logic [31:0]          ld_addr     [NLD], st_addr [NST];
   for (genvar i = 0; i < NLD; i++) begin : g_ldv
-    assign slot_line[i] = slot_addr[i][31:OFF_W];
-    assign ld_line[i]   = slot_addr[i][31:OFF_W];
-    assign ld_set[i]    = slot_addr[i][OFF_W +: SET_W];
-    assign ld_word[i]   = slot_addr[i][SB_OFF +: WORD_W];
-    assign ld_addr[i]   = slot_addr[i];
+    assign slot_line[i]   = slot_addr[i][31:OFF_W];
+    assign ld_line[i]     = slot_addr[i][31:OFF_W];
+    assign ld_set[i]      = slot_va[i][OFF_W +: SET_W];
+    assign slot_set[i]    = ld_set[i];
+    assign slot_vcolor[i] = slot_va[i][13:12];
+    assign ld_word[i]     = slot_va[i][SB_OFF +: WORD_W];
+    assign ld_addr[i]     = slot_addr[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_stv
-    assign slot_line[NLD+i] = slot_addr[NLD+i][31:OFF_W];
-    assign st_line[i]       = slot_addr[NLD+i][31:OFF_W];
-    assign st_set[i]        = slot_addr[NLD+i][OFF_W +: SET_W];
-    assign st_word[i]       = slot_addr[NLD+i][SB_OFF +: WORD_W];
-    assign st_addr[i]       = slot_addr[NLD+i];
+    assign slot_line[NLD+i]   = slot_addr[NLD+i][31:OFF_W];
+    assign st_line[i]         = slot_addr[NLD+i][31:OFF_W];
+    assign st_set[i]          = {slot_st_vcolor[i], slot_addr[NLD+i][OFF_W +: PAGE_SET_W]};
+    assign slot_set[NLD+i]    = st_set[i];
+    assign slot_vcolor[NLD+i] = slot_st_vcolor[i];
+    assign st_word[i]         = slot_addr[NLD+i][SB_OFF +: WORD_W];
+    assign st_addr[i]         = slot_addr[NLD+i];
   end
+  wire [SET_W-1:0] s2f_set = {s2f_vcolor, s2f_line[PAGE_SET_W-1:0]};
 
   // ------------------------------------------------------------ MSHR / WB / fill request
   logic [CNT_W-1:0]     mshr_free;
@@ -135,14 +161,23 @@ module dcache
   logic [MSHR_IDW-1:0]  fr_id;
   logic [LINE_W-1:0]    fr_line;
   logic [LINE_BITS-1:0] fr_data, frf_data;
+  logic [MSHR_N-1:0]    mshr_valid_mask, mshr_probe_need_mask, wb_has_mask;
+  logic [LINE_W-1:0]    mshr_line_addr [MSHR_N];
+  logic [1:0]           mshr_vcolor    [MSHR_N];
   logic [NLD-1:0]       byp_hit;
-  logic [DW-1:0]          byp_data [NLD];
+  logic [DW-1:0]        byp_data [NLD];
   logic [NST-1:0]       wb_mrg_ok, wb_mrg_busy;
 
   // ------------------------------------------------------------ arrays
-  logic [WAYS-1:0]      rd_valid [NSLOT];
-  logic [WAYS-1:0]      rd_pf    [NSLOT];
-  logic [WAYS-1:0]      ld_rd_pf [NLD];
+  logic [SETS-1:0]             set_any_valid;
+  logic [PROBE_PORTS-1:0]      probe_rd_en, probe_snap_valid;
+  logic [SET_W-1:0]            probe_rd_set   [PROBE_PORTS];
+  logic [SET_W-1:0]            probe_snap_set [PROBE_PORTS];
+  logic [WAYS-1:0]             probe_snap_way_valid [PROBE_PORTS];
+  logic [WAYS*TAG_W-1:0]       probe_snap_tag [PROBE_PORTS];
+  logic [WAYS-1:0]             rd_valid [NSLOT];
+  logic [WAYS-1:0]             rd_pf    [NSLOT];
+  logic [WAYS-1:0]             ld_rd_pf [NLD];
   logic [NSLOT*WAYS*TAG_W-1:0] rd_tag;
   logic [NLD*WAYS*DW-1:0]      ld_rd_data;
   logic [WAYS-1:0]             fs_valid, fs_dirty;
@@ -164,12 +199,15 @@ module dcache
   end
 
   // ------------------------------------------------------------ stage 2
-  logic [NLD-1:0]       ld_mreq, ld_lu, s2ld_valid, s2ld_retry;
-  logic [DW-1:0]          s2ld_data [NLD];
+  logic [NLD-1:0]       ld_mreq, ld_lu, s2ld_valid, s2ld_retry, s2ld_bconf;
+  logic [DW-1:0]        s2ld_data [NLD];
   logic [1:0]           s2ld_replay [NLD], ld_lu_way [NLD];
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: SVA $onehot0 check only (ifndef SYNTHESIS)
+  logic [WAYS-1:0]      ld_lu_way_oh [NLD];
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NLD-1:0]       ld_cand_alloc;
   logic [NST-1:0]       st_cand_alloc;
-  logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;   // training events of dcache_pf
+  logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;
   logic [LINE_W-1:0]    acc_line [NLD];
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic [NLD-1:0]       ld_byp_and_hit;
@@ -178,9 +216,15 @@ module dcache
   logic [1:0]           s2st_replay [NST], st_pw_way [NST];
   logic                 fill_valid, fill_dirty, fill_done, evict_valid;
   logic [1:0]           fill_victim, fill_way_tgt;
+  logic [WAYS-1:0]      fill_clear_oh;
   logic [LINE_BITS-1:0] fill_data, evict_data, evict_data_swb;
   logic [MSHR_IDW-1:0]  fill_done_id;
   logic [LINE_W-1:0]    evict_line;
+  logic                 syn_inval_en, syn_evict_swb_en;
+  logic [SET_W-1:0]     syn_inval_set, syn_evict_swb_set;
+  logic [1:0]           syn_inval_way, syn_evict_swb_way;
+  logic                 probe_resp_valid, probe_resp_done, probe_resp_syn_dirty;
+  logic [MSHR_IDW-1:0]  probe_resp_id;
   logic [1:0]           lu_way_w [NSLOT];
   for (genvar i = 0; i < NLD; i++) begin : g_lw
     assign lu_way_w[i] = ld_lu_way[i];
@@ -195,13 +239,14 @@ module dcache
   logic [WBANK_W-1:0]   s1_rd_wbank [NLD];
   logic                 s1_fs_en;
   logic [SET_W-1:0]     s1_fs_set;
+  logic                 syn_blocks_banks;
   logic                 fill_occupies_bank;
   logic [WBANKS-1:0]    s1_rd_bank_busy;
   // SWB wires
   logic [WBANKS-1:0]    swb_preempt_mask;
   logic                 st_swb_full;
-  logic [DW-1:0]        swb_ld_data [NLD];
-  logic [SBW-1:0]       swb_ld_strb [NLD];
+  logic [DW-1:0]        swb_ld_data [NLD][WAYS];
+  logic [SBW-1:0]       swb_ld_strb [NLD][WAYS];
   logic [WBANKS-1:0]    swb_wr_en;
   logic [SET_W-1:0]     swb_wr_set  [WBANKS];
   logic [1:0]           swb_wr_way  [WBANKS];
@@ -210,31 +255,41 @@ module dcache
 
   dcache_s1 u_s1 (
     .clk(clk), .rst_n(rst_n),
-    .ld_req_valid(ld_req_v), .ld_req_addr(ld_req_addr), .ld_req_id(ld_req_id),
+    .ld_req_valid(ld_req_v), .ld_req_tlb_ok(ld_req_tlbok_v), .ld_req_addr(ld_req_addr), .ld_req_id(ld_req_id),
     .ld_req_pc(ld_req_pc), .ld_req_va(ld_req_va),
-    .st_req_valid(st_req_v), .st_req_addr(st_req_addr), .st_req_data(st_req_data),
+    .st_req_valid(st_req_v), .st_req_addr(st_req_addr), .st_req_vcolor(st_req_vcolor), .st_req_data(st_req_data),
     .st_req_strb(st_req_strb), .st_req_l2(st_req_l2), .st_req_id(st_req_id), .icache_req(icache_req),
     .ld_req_replay(ld_req_replay),
-    .pf_head_valid(pf_head_valid), .pf_head_line(pf_head_line), .pf_head_llc(pf_head_llc), .pf_taken(pf_taken),
+    .pf_head_valid(pf_head_valid), .pf_head_line(pf_head_line), .pf_head_llc(pf_head_llc),
+    .pf_head_vcolor(pf_head_vcolor), .pf_taken(pf_taken),
     .slot_pf(slot_pf), .slot_pf_llc(slot_pf_llc), .slot_pc(slot_pc), .slot_va(slot_va),
     .slot_perf_replay(slot_perf_replay),
-    .fr_pf(fr_pf), .s2f_pf(s2f_pf),
+    .fr_pf(fr_pf), .fr_vcolor(fr_vcolor), .s2f_pf(s2f_pf), .s2f_vcolor(s2f_vcolor),
     .blocked(pend_valid),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_id(fr_id), .fr_dirty(frf_dirty), .fr_data(frf_data),
-    .s2_fill_valid(fill_valid),
+    .mshr_valid_mask(mshr_valid_mask), .mshr_probe_need_mask(mshr_probe_need_mask),
+    .mshr_line_addr(mshr_line_addr), .mshr_vcolor(mshr_vcolor),
+    .set_any_valid(set_any_valid),
+    .s2_fill_valid(fill_valid), .syn_after_s2(syn_after_s2), .p2_clear_inflight(p2_clear_inflight),
     .swb_preempt_mask(swb_preempt_mask), .st_swb_full(st_swb_full),
     .mrg_en(st_mrg), .mrg_data(slot_data), .mrg_strb(slot_strb), .mrg_word(st_word),
     .mrg_l2(slot_l2),
-    .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .slot_id(slot_id),
+    .slot_valid(slot_valid), .slot_tlb_ok(slot_tlb_ok), .slot_replayed(slot_replayed),
+    .slot_addr(slot_addr), .slot_id(slot_id), .slot_st_vcolor(slot_st_vcolor),
     .slot_data(slot_data), .slot_strb(slot_strb), .slot_l2(slot_l2), .icache_req_s2(icache_req_s2),
-    .retry_issue(retry_issue),
-    .retry_busy(retry_busy),
+    .retry_issue(retry_issue), .retry_busy(retry_busy),
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .same_fill(same_fill),
+    .probe_p2(probe_p2), .probe_syn(probe_syn),
     .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
     .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
+    .probe_rd_en(probe_rd_en), .probe_rd_set(probe_rd_set),
+    .syn_blocks_banks_o(syn_blocks_banks),
     .fill_occupies_bank_o(fill_occupies_bank), .s1_rd_bank_busy(s1_rd_bank_busy)
   );
+
+  wire [SET_W-1:0] swb_evict_set = syn_evict_swb_en ? syn_evict_swb_set : s2f_set;
+  wire [1:0]       swb_evict_way = syn_evict_swb_en ? syn_evict_swb_way : fill_victim;
 
   dcache_swb u_swb (
     .clk(clk), .rst_n(rst_n),
@@ -244,33 +299,43 @@ module dcache
     .preempt_mask(swb_preempt_mask),
     .st_swb_full(st_swb_full),
     .fill_valid(fill_valid),
-    .fw_set(s2f_line[SET_W-1:0]),
-    .fill_victim(fill_victim),
-    .fill_way_tgt(fill_way_tgt),
+    .fw_set(s2f_set),
+    .fill_clear_oh(fill_clear_oh),
+    .syn_evict_swb_en(syn_evict_swb_en),
+    .syn_evict_swb_set(syn_evict_swb_set),
+    .syn_evict_swb_way(syn_evict_swb_way),
     .st_pw(st_pw), .st_set(st_set), .st_way(st_pw_way), .st_word(st_word),
     .st_data(slot_data), .st_strb(slot_strb), .st_l2(slot_l2),
-    .ld_set(ld_set), .ld_way(ld_lu_way), .ld_word(ld_word),
+    .ld_set(ld_set), .ld_word(ld_word),
     .ld_byp_data(swb_ld_data), .ld_byp_strb(swb_ld_strb),
-    .fs_set(s2f_line[SET_W-1:0]), .fs_victim(fill_victim),
+    .fs_set(swb_evict_set), .fs_victim(swb_evict_way),
     .fs_evict_in(evict_data), .fs_evict_out(evict_data_swb),
     .wr_en(swb_wr_en), .wr_set(swb_wr_set), .wr_way(swb_wr_way),
     .wr_data(swb_wr_data), .wr_strb(swb_wr_strb)
   );
 
+  wire [SET_W-1:0] arr_fs_set = (probe_syn.state == SYN_EVICT_S2) ? probe_syn.syn_set : s2f_set;
+
   dcache_arr u_arr (
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
     .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
     .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
-    .rd_addr(slot_addr), .rd_valid(rd_valid), .rd_pf(rd_pf),
+    .probe_rd_en(probe_rd_en), .probe_rd_set(probe_rd_set),
+    .set_any_valid(set_any_valid),
+    .probe_snap_valid(probe_snap_valid), .probe_snap_set(probe_snap_set),
+    .probe_snap_way_valid(probe_snap_way_valid), .probe_snap_tag(probe_snap_tag),
+    .rd_set(slot_set), .ld_rd_wbank(ld_word),
+    .rd_valid(rd_valid), .rd_pf(rd_pf),
     .rd_tag(rd_tag), .rd_data(ld_rd_data),
-    .fs_set(s2f_line[SET_W-1:0]), .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_plru(fs_plru),
+    .fs_set(arr_fs_set), .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_plru(fs_plru),
     .fs_tag(fs_tag), .fs_line(fs_line),
     .pfc_en(pfc_en), .pfc_way(ld_lu_way),
     .st_dirty_en(st_pw), .st_dirty_set(st_set), .st_dirty_way(st_pw_way),
     .lu_en({st_lu, ld_lu}), .lu_way(lu_way_w),
     .swb_wr_en(swb_wr_en), .swb_wr_set(swb_wr_set), .swb_wr_way(swb_wr_way),
     .swb_wr_data(swb_wr_data), .swb_wr_strb(swb_wr_strb),
-    .fw_en(fill_valid), .fw_set(s2f_line[SET_W-1:0]), .fw_way(fill_way_tgt), .fw_tag(s2f_line[LINE_W-1:SET_W]),
+    .syn_inval_en(syn_inval_en), .syn_inval_set(syn_inval_set), .syn_inval_way(syn_inval_way),
+    .fw_en(fill_valid), .fw_set(s2f_set), .fw_way(fill_way_tgt), .fw_tag(s2f_line[LINE_W-1 -: TAG_W]),
     .fw_dirty(fill_dirty), .fw_pf(s2f_pf), .fw_data(fill_data)
   );
 
@@ -279,13 +344,15 @@ module dcache
     .s2f_valid(s2f_valid), .s2f_line(s2f_line), .fr_valid(fr_valid), .fr_line(fr_line),
     .pf_cand(pf_cand), .acc_valid(acc_valid), .acc_line(acc_line), .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),
     .pfc_en(pfc_en),
-    .slot_valid(slot_valid[NLD-1:0]), .slot_replayed(slot_replayed[NLD-1:0]), .slot_addr(ld_addr),
-    .retry_issue(retry_issue[NLD-1:0]), .icache_req_s2(icache_req_s2),
+    .slot_valid(slot_valid[NLD-1:0]), .slot_tlb_ok(slot_tlb_ok), .slot_replayed(slot_replayed[NLD-1:0]),
+    .slot_addr(ld_addr), .retry_issue(retry_issue[NLD-1:0]), .icache_req_s2(icache_req_s2),
     .rd_valid(ld_rd_valid), .rd_tag(ld_rd_tag), .rd_data(ld_rd_data),
     .swb_byp_data(swb_ld_data), .swb_byp_strb(swb_ld_strb),
     .byp_valid(byp_hit), .byp_data(byp_data), .find_hit(mshr_find_hit[NLD-1:0]), .free_in(mshr_free),
-    .resp_valid(s2ld_valid), .resp_data(s2ld_data), .resp_retry(s2ld_retry), .resp_replay(s2ld_replay),
-    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
+    .resp_valid(s2ld_valid), .resp_data(s2ld_data), .resp_retry(s2ld_retry), .resp_bconf(s2ld_bconf),
+    .resp_replay(s2ld_replay),
+    .mreq_en(ld_mreq), .lu_en(ld_lu), .lu_way(ld_lu_way), .lu_way_oh(ld_lu_way_oh),
+    .cand_out(ld_cand_alloc), .byp_and_hit(ld_byp_and_hit)
   );
 
   dcache_s2_st u_st (
@@ -293,6 +360,7 @@ module dcache
     .retry_issue(retry_issue[NSLOT-1:NLD]),
     .rd_valid(st_rd_valid), .rd_tag(st_rd_tag), .wb_mrg_ok(wb_mrg_ok), .wb_mrg_busy(wb_mrg_busy),
     .find_hit(mshr_find_hit[NSLOT-1:NLD]), .free_in(mshr_free), .ld_cand(ld_cand_alloc),
+    .syn_blocks_banks(syn_blocks_banks),
     .fr_valid(fr_valid), .fr_line(fr_line),
     .resp_valid(s2st_valid), .resp_replay(s2st_replay), .mreq_en(st_mreq), .pw_en(st_pw), .pw_way(st_pw_way),
     .lu_en(st_lu), .mrg_en(st_mrg), .cand_out(st_cand_alloc)
@@ -302,23 +370,36 @@ module dcache
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .fs_valid(fs_valid), .fs_dirty(fs_dirty), .fs_tag(fs_tag), .fs_line(fs_line), .fs_plru(fs_plru),
     .wb_has_room(wb_has_room),
-    .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt), .fill_dirty(fill_dirty),
+    .probe_p2(probe_p2), .probe_syn(probe_syn),
+    .probe_snap_valid(probe_snap_valid), .probe_snap_set(probe_snap_set),
+    .probe_snap_way_valid(probe_snap_way_valid), .probe_snap_tag(probe_snap_tag),
+    .mshr_valid_mask(mshr_valid_mask), .mshr_line_addr(mshr_line_addr),
+    .wb_valid_mask(wb_valid_mask), .wb_line_addr(wb_line_addr),
+    .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt),
+    .fill_clear_oh(fill_clear_oh), .fill_dirty(fill_dirty),
     .fill_data(fill_data), .fill_done(fill_done), .fill_done_id(fill_done_id),
-    .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data)
+    .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data),
+    .syn_inval_en(syn_inval_en), .syn_inval_set(syn_inval_set), .syn_inval_way(syn_inval_way),
+    .syn_evict_swb_en(syn_evict_swb_en), .syn_evict_swb_set(syn_evict_swb_set), .syn_evict_swb_way(syn_evict_swb_way),
+    .probe_resp_valid(probe_resp_valid), .probe_resp_id(probe_resp_id),
+    .probe_resp_done(probe_resp_done), .probe_resp_syn_dirty(probe_resp_syn_dirty),
+    .dirty_evict_valid(dirty_evict_valid), .dirty_evict_line(dirty_evict_line),
+    .wb_has_mask(wb_has_mask),
+    .syn_after_s2(syn_after_s2), .p2_clear_inflight(p2_clear_inflight)
   );
 
   // ------------------------------------------------------------ prefetcher
-  // probe allocation: lowest priority, MSHR entries left after demand loads and stores (parallel 6-bit popcount)
   logic [$clog2(NSLOT + 1)-1:0] dem_cand_cnt;
   ttg_popcount #(.N(NSLOT)) u_dem_cnt (.bits({st_cand_alloc, ld_cand_alloc}), .count(dem_cand_cnt));
   assign pf_ok = pf_cand & {NLD{(CNT_W'(dem_cand_cnt) < mshr_free)}};
   dcache_pf u_pf (
     .clk(clk), .rst_n(rst_n),
-    .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc), .head_taken(pf_taken),
+    .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc), .head_vcolor(pf_head_vcolor),
+    .head_taken(pf_taken),
     .fill_valid(fill_valid), .fill_line(s2f_line), .fill_is_pf(s2f_pf),
     .acc_valid(acc_valid), .acc_line(acc_line), .acc_pc(slot_pc), .acc_va(slot_va),
     .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),
-    .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc
+    .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor
   );
 
   // ------------------------------------------------------------ MSHR
@@ -340,14 +421,22 @@ module dcache
     .clk(clk), .rst_n(rst_n),
     .ax_req_accepted(mshr_req_accepted), .ax_req_accepted_id(mshr_req_accepted_id),
     .ax_resp_valid(mshr_resp_valid), .ax_resp_id(mshr_resp_id), .ax_resp_data(mshr_resp_line),
-    .find_en(slot_granted), .find_pf({{NST{1'b0}}, slot_pf}), .find_line(slot_line),
+    .find_en(slot_granted), .find_pf({{NST{1'b0}}, slot_pf}), .find_line(slot_line), .find_vcolor(slot_vcolor),
     .req_valid({st_mreq, ld_mreq | pf_ok}), .req_pf({{NST{1'b0}}, slot_pf}),
     .req_nofill({{NST{1'b0}}, slot_pf_llc & slot_pf}),
-    .release_event(rel_event), .fr_pf(fr_pf), .req_line(slot_line), .req_pc_hash(mshr_slot_pch),
+    .req_line(slot_line), .req_vcolor(slot_vcolor), .req_pc_hash(mshr_slot_pch),
     .req_word(st_word), .req_data(slot_data), .req_strb(slot_strb), .req_l2(slot_l2),
     .fill_done(fill_done), .fill_id(fill_done_id),
+    .probe_valid(probe_resp_valid), .probe_id(probe_resp_id),
+    .probe_done_in(probe_resp_done), .probe_syn_dirty(probe_resp_syn_dirty),
+    .dirty_evict_valid(dirty_evict_valid), .dirty_evict_line(dirty_evict_line),
+    .wb_has_mask(wb_has_mask),
     .free(mshr_free), .find_hit(mshr_find_hit),
-    .fr_valid(fr_valid), .fr_id(fr_id), .fr_line(fr_line), .fr_dirty(fr_dirty), .fr_data(fr_data),
+    .release_event(rel_event),
+    .fr_valid(fr_valid), .fr_pf(fr_pf), .fr_id(fr_id), .fr_line(fr_line), .fr_vcolor(fr_vcolor),
+    .fr_dirty(fr_dirty), .fr_data(fr_data),
+    .mshr_valid_mask(mshr_valid_mask), .mshr_probe_need_mask(mshr_probe_need_mask),
+    .mshr_line_addr(mshr_line_addr), .mshr_vcolor(mshr_vcolor),
     .ax_req_valid(mshr_req_valid), .ax_req_line(mshr_ax_line), .ax_req_id(mshr_req_id),
     .ax_req_pc_hash(mshr_req_pc_hash),
     .ax_resp_ready(mshr_resp_ready)
@@ -361,10 +450,12 @@ module dcache
     .clk(clk), .rst_n(rst_n),
     .ax_req_accepted(wb_req_accepted), .ax_resp_valid(wb_resp_valid),
     .byp_en(slot_granted[NLD-1:0]), .byp_line(ld_line), .byp_word(ld_word),
-    .mrg_en(slot_granted[NSLOT-1:NLD]), .mrg_line(st_line), .mrg_word(st_word), .mrg_data(slot_data),
+    .mrg_en(slot_granted[NSLOT-1:NLD] & ~mshr_find_hit[NSLOT-1:NLD]),
+    .mrg_line(st_line), .mrg_word(st_word), .mrg_data(slot_data),
     .mrg_strb(slot_strb), .mrg_l2(slot_l2),
     .push_valid(evict_valid), .push_line(evict_line), .push_data(evict_data_swb),
-    .free(wb_free), .has_room(wb_has_room), .byp_hit(byp_hit), .byp_data(byp_data),
+    .free(wb_free), .has_room(wb_has_room), .wb_valid_mask(wb_valid_mask), .wb_line_addr(wb_line_addr),
+    .byp_hit(byp_hit), .byp_data(byp_data),
     .mrg_ok(wb_mrg_ok), .mrg_busy(wb_mrg_busy),
     .ax_req_valid(wb_req_valid), .ax_req_line(wb_ax_line), .ax_req_data(wb_ax_data)
   );
@@ -385,20 +476,27 @@ module dcache
   logic [LINE_W-1:0] pub_fill_line;
   dcache_resp u_resp (
     .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0),
-    .ld_valid(s2ld_valid), .ld_data(s2ld_data), .ld_id(ld_id_w), .ld_retry(s2ld_retry), .ld_replay(s2ld_replay),
+    .ld_valid(s2ld_valid), .ld_data(s2ld_data), .ld_id(ld_id_w),
+    .ld_retry(s2ld_retry), .ld_bconf(s2ld_bconf), .ld_replay(s2ld_replay),
     .st_valid(s2st_valid), .st_replay(s2st_replay), .st_id(st_id_w),
     .fill_valid(fill_valid), .rel_event(rel_event), .fill_line(s2f_line),
     .slot_addr(slot_addr), .slot_data(slot_data), .slot_strb(slot_strb), .slot_l2(slot_l2),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_dirty(fr_dirty), .fr_data(fr_data),
     .frf_dirty(frf_dirty), .frf_data(frf_data), .pend_valid(pend_valid),
     .pub_ld_valid(pub_ld_valid), .pub_ld_data(ld_resp_data), .pub_ld_id(ld_resp_id),
-    .pub_ld_retry(pub_ld_retry), .pub_ld_replay(ld_resp_replay),
+    .pub_ld_retry(pub_ld_retry), .pub_ld_bconf(pub_ld_bconf), .pub_ld_replay(ld_resp_replay),
     .pub_st_valid(pub_st_valid), .pub_st_replay(st_resp_replay), .pub_st_id(st_resp_id),
     .pub_fill(mshr_fill), .pub_fill_line(pub_fill_line)
   );
   assign mshr_fill_addr = {pub_fill_line, {OFF_W{1'b0}}};
 
 `ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(s2f_valid && (probe_syn.state == SYN_EVICT_S2)));
+  for (genvar i = 0; i < NLD; i++) begin : g_sva_ld_oh
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i]) || $onehot0(ld_lu_way_oh[i]));
+  end
   dcache_cover u_cover (
     .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0), .mshr_free(mshr_free), .wb_free(wb_free),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .retry_issue(retry_issue),

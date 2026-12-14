@@ -19,11 +19,13 @@ module dcache_swb
   input  logic [NST-1:0]         s2_st_granted,
   output logic [WBANKS-1:0]      preempt_mask,
   output logic                   st_swb_full,
-  // Stage-2 fill eviction / invalidation
+  // Stage-2 fill / synonym eviction invalidation
   input  logic                   fill_valid,
   input  logic [SET_W-1:0]       fw_set,
-  input  logic [1:0]             fill_victim,
-  input  logic [1:0]             fill_way_tgt,
+  input  logic [WAYS-1:0]        fill_clear_oh,
+  input  logic                   syn_evict_swb_en,
+  input  logic [SET_W-1:0]       syn_evict_swb_set,
+  input  logic [1:0]             syn_evict_swb_way,
   // Stage-2 store hits to enqueue/coalesce (port order 0..NST-1)
   input  logic [NST-1:0]         st_pw,
   input  logic [SET_W-1:0]       st_set      [NST],
@@ -32,12 +34,11 @@ module dcache_swb
   input  logic [DW-1:0]          st_data     [NST],
   input  logic [SBW-1:0]         st_strb     [NST],
   input  st2_t                   st_l2       [NST],
-  // Stage-2 load hit byte-forwarding (reads registered swb_q)
+  // Stage-2 load hit per-way byte-forwarding (100% pure-FF driven from registered swb_q, ld_set, ld_word)
   input  logic [SET_W-1:0]       ld_set      [NLD],
-  input  logic [1:0]             ld_way      [NLD],
   input  logic [WORD_W-1:0]      ld_word     [NLD],
-  output logic [DW-1:0]          ld_byp_data [NLD],
-  output logic [SBW-1:0]         ld_byp_strb [NLD],
+  output logic [DW-1:0]          ld_byp_data [NLD][WAYS],
+  output logic [SBW-1:0]         ld_byp_strb [NLD][WAYS],
   // Stage-2 dirty victim eviction byte-merge (reads registered swb_q)
   input  logic [SET_W-1:0]       fs_set,
   input  logic [1:0]             fs_victim,
@@ -56,11 +57,12 @@ module dcache_swb
 
   // ------------------------------------------------------------------ registered state
   logic [SWB_N-1:0]       valid_q;
-  logic [SET_W-1:0]       set_q   [SWB_N];
-  logic [1:0]             way_q   [SWB_N];
-  logic [WBANKS-1:0]      bmask_q [SWB_N];
-  logic [LINE_BITS-1:0]   data_q  [SWB_N];
-  logic [LINE_BYTES-1:0]  strb_q  [SWB_N];
+  logic [SET_W-1:0]       set_q    [SWB_N];
+  logic [1:0]             way_q    [SWB_N];
+  logic [WAYS-1:0]        way_oh_q [SWB_N];
+  logic [WBANKS-1:0]      bmask_q  [SWB_N];
+  logic [LINE_BITS-1:0]   data_q   [SWB_N];
+  logic [LINE_BYTES-1:0]  strb_q   [SWB_N];
 
   // ------------------------------------------------------------------ per-bank priority pick from swb_q
   logic [SWB_N-1:0] pick_req [WBANKS];
@@ -126,17 +128,17 @@ module dcache_swb
     ttg_onehot_mux #(.N(SWB_N), .W(SBW))   u_wstrb (.sel(pick_oh[b]), .data(b_strb), .out(wr_strb[b]));
   end
 
-  // ------------------------------------------------------------------ S2 Load hit byte forwarding
-  // Pre-select the 64-bit word and match set_q using early S1-registered ld_word/ld_set in parallel
-  // with Tag SRAM; entries are uniquely keyed by (set, way), so ld_hit_oh is strictly one-hot.
+  // ------------------------------------------------------------------ S2 Load hit per-way byte forwarding
+  // 100% pure-FF driven: pre-select the 64-bit word and match (set_q, way_oh_q[k][w]) using S1-registered
+  // ld_set/ld_word in parallel with Tag/Data SRAM reads (zero dependency on Tag compare!).
+  // Entries are uniquely keyed by (set, way), so way_k_oh[w] is strictly one-hot.
   for (genvar i = 0; i < NLD; i++) begin : g_ld_byp
-    logic [SWB_N-1:0] ld_set_hit, ld_hit_oh;
+    logic [SWB_N-1:0] ld_set_hit;
     logic [DW-1:0]    ld_wdata [SWB_N];
     logic [SBW-1:0]   ld_wstrb [SWB_N];
     always_comb begin
       for (int k = 0; k < SWB_N; k++) begin
         ld_set_hit[k] = valid_q[k] && (set_q[k] == ld_set[i]);
-        ld_hit_oh[k]  = ld_set_hit[k] && (way_q[k] == ld_way[i]);
         ld_wdata[k]   = '0;
         ld_wstrb[k]   = '0;
         for (int w = 0; w < DWORDS; w++) begin
@@ -147,8 +149,14 @@ module dcache_swb
         end
       end
     end
-    ttg_onehot_mux #(.N(SWB_N), .W(DW))  u_byp_d (.sel(ld_hit_oh), .data(ld_wdata), .out(ld_byp_data[i]));
-    ttg_onehot_mux #(.N(SWB_N), .W(SBW)) u_byp_s (.sel(ld_hit_oh), .data(ld_wstrb), .out(ld_byp_strb[i]));
+    for (genvar w = 0; w < WAYS; w++) begin : g_way_byp
+      logic [SWB_N-1:0] way_k_oh;
+      always_comb begin
+        for (int k = 0; k < SWB_N; k++) way_k_oh[k] = ld_set_hit[k] && way_oh_q[k][w];
+      end
+      ttg_onehot_mux #(.N(SWB_N), .W(DW))  u_byp_d (.sel(way_k_oh), .data(ld_wdata), .out(ld_byp_data[i][w]));
+      ttg_onehot_mux #(.N(SWB_N), .W(SBW)) u_byp_s (.sel(way_k_oh), .data(ld_wstrb), .out(ld_byp_strb[i][w]));
+    end
   end
 
   // ------------------------------------------------------------------ S2 Victim eviction byte merge
@@ -198,8 +206,13 @@ module dcache_swb
       bmask_ab[k] = nm;
       data_ab[k]  = data_q[k];
       strb_ab[k]  = ns;
-      if (fill_valid && valid_ab[k] && (set_ab[k] == fw_set) &&
-          ((way_ab[k] == fill_victim) || (way_ab[k] == fill_way_tgt))) begin
+      if (fill_valid && valid_ab[k] && (set_ab[k] == fw_set) && (|(way_oh_q[k] & fill_clear_oh))) begin
+        valid_ab[k] = 1'b0;
+        bmask_ab[k] = '0;
+        strb_ab[k]  = '0;
+      end
+      if (syn_evict_swb_en && valid_ab[k] && (set_ab[k] == syn_evict_swb_set) &&
+          (way_ab[k] == syn_evict_swb_way)) begin
         valid_ab[k] = 1'b0;
         bmask_ab[k] = '0;
         strb_ab[k]  = '0;
@@ -357,11 +370,12 @@ module dcache_swb
     end else begin
       valid_q <= valid_d;
       for (int k = 0; k < SWB_N; k++) begin
-        set_q[k]   <= set_d[k];
-        way_q[k]   <= way_d[k];
-        bmask_q[k] <= bmask_d[k];
-        data_q[k]  <= data_d[k];
-        strb_q[k]  <= strb_d[k];
+        set_q[k]    <= set_d[k];
+        way_q[k]    <= way_d[k];
+        way_oh_q[k] <= WAYS'(1) << way_d[k];
+        bmask_q[k]  <= bmask_d[k];
+        data_q[k]   <= data_d[k];
+        strb_q[k]   <= strb_d[k];
       end
     end
   end

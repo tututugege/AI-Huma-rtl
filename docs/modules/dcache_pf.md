@@ -112,6 +112,7 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 
 ## 10. 变更记录
 
+- 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B）：`dcache_pf_berti_gen` 与 `dcache_pf` 随路携带 2-bit 虚拟页色 `vcolor = VA[13:12]`（同页候选取 `gen_vline_q[7:6]`、跨页候选经 `pf_xans_vcolor` 回填），经 `xans_q`、`push_r_vcolor_q` 与 `reqq` 队头 `head_vcolor` 送入 `dcache_s1` 预取探测与 `MSHR` 分配（2 bit/项，0 关键路径影响）。
 - 2026-12-12（`rtl/array-norm` 编码规范与 PPA 清理，同步 `trace-model` `DataPrefetcher.h`）：`dcache_pf_berti_hist.sv` 的 `srchq_q` 改为零移位 Ring Buffer，`hist_v_q`/`hptr_q` 改 packed，并将 `hist_q`（8×1344b）收敛为训练去重（`tset`）优先、搜索 H1（`sset`）共享的单一读口（`h1_go` 门控 `!trn_v || (sset == tset)`），将 1344-bit 组合读 mux 减半。
 - 2026-12-05（EXP-086 Wave 7 `dcache` 时序收敛，同步 `trace-model` `DataPrefetcher.h`）：① `dcache_pf_berti_hist.sv`：Berti 历史搜索拆为 H1（16 路查表 → `h1_*_q`）→ H2（16×16 去重）两级流水，且 `pfl_rd_lat` 改用 64 路 `ttg_onehot_mux`（0 周期）；② `dcache_pf_berti_tab.sv` + `dcache_pf.sv`：T1 拆为 T1a（16 项 PC CAM + `cur_dl` 读 → `t1a_*_q`，导出 `tab_busy = t1a_v_q` 反压 `srch_stall`）→ T1b（16×16 增量匹配 + `pick_k(16, 2)` → `t1_*_q`）；③ `dcache_pf.sv`：`u_gen` 与 `reqq` 16 项去重入队之间新增 1 拍流水寄存器（`push_r_v_q`/`push_r_line_q`/`push_r_llc_q`）。四刀合并额外 SPEC06 IPC 代价 **0.00%**，彻底将原 `u_pf` Top 10 长路径压平至 `dcache` `1.02 ns` 底板。
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`dcache_pf_berti_hist.sv` 精简历史表查询与替换更新的组合深度（0 周期变化）。
