@@ -14,10 +14,12 @@ module bpu_wrbypass #(
   input  logic [KEY_W-1:0]  rd_key,
   output logic              rd_hit,
   output logic [DATA_W-1:0] rd_data,
-  // Single-entry synchronous insert (updates in place on key hit, else FIFO round-robin overwrite)
-  input  logic              wr_en,
-  input  logic [KEY_W-1:0]  wr_key,
-  input  logic [DATA_W-1:0] wr_data
+  // Dual-source synchronous insert (wr0_en reuses rd_key & pre-resolved rd_match; wr1_en uses wr1_key; wr0 wins)
+  input  logic              wr0_en,
+  input  logic [DATA_W-1:0] wr0_data,
+  input  logic              wr1_en,
+  input  logic [KEY_W-1:0]  wr1_key,
+  input  logic [DATA_W-1:0] wr1_data
 );
 
   localparam int PTR_W = $clog2(N);
@@ -27,42 +29,38 @@ module bpu_wrbypass #(
   logic [DATA_W-1:0] data_q  [N];
   logic [PTR_W-1:0]  ptr_q;
 
+  logic [N-1:0] rd_match, wr1_match, ptr_oh, wr0_we, wr1_we;
+  logic         wr1_hit;
+
+  for (genvar i = 0; i < N; i++) begin : g_key_match
+    assign rd_match[i]  = valid_q[i] && (key_q[i] == rd_key);
+    assign wr1_match[i] = valid_q[i] && (key_q[i] == wr1_key);
+    assign ptr_oh[i]    = (ptr_q == PTR_W'(i));
+  end
+
   if (PARALLEL_READ) begin : g_parallel_read
-    logic [N-1:0] matches_key;
-    for (genvar i=0; i<N; i++) begin : g_key_match
-      assign matches_key[i] = valid_q[i] && key_q[i] == rd_key;
-    end
-    assign rd_hit = |matches_key;
+    assign rd_hit = |rd_match;
     always_comb begin
       rd_data = '0;
-      for (int i=0; i<N; i++) rd_data |= data_q[i] & {DATA_W{matches_key[i]}};
+      for (int i = 0; i < N; i++) rd_data |= data_q[i] & {DATA_W{rd_match[i]}};
     end
   end else begin : g_priority_read
-  always_comb begin
-    rd_hit  = 1'b0;
-    rd_data = '0;
-    for (int i = 0; i < N; i++) begin
-      if (!rd_hit && valid_q[i] && (key_q[i] == rd_key)) begin
-        rd_hit  = 1'b1;
-        rd_data = data_q[i];
+    always_comb begin
+      rd_hit  = 1'b0;
+      rd_data = '0;
+      for (int i = 0; i < N; i++) begin
+        if (!rd_hit && rd_match[i]) begin
+          rd_hit  = 1'b1;
+          rd_data = data_q[i];
+        end
       end
     end
   end
 
-  end
-  logic              wr_hit;
-  logic [PTR_W-1:0]  wr_hit_idx;
-
-  always_comb begin
-    wr_hit     = 1'b0;
-    wr_hit_idx = '0;
-    for (int i = 0; i < N; i++) begin
-      if (!wr_hit && valid_q[i] && (key_q[i] == wr_key)) begin
-        wr_hit     = 1'b1;
-        wr_hit_idx = PTR_W'(i);
-      end
-    end
-  end
+  assign wr1_hit = |wr1_match;
+  // Pre-resolved one-hot write masks (ready from FF/rd_key/wr1_key before late wr0_en arrives!)
+  assign wr0_we  = rd_hit  ? rd_match  : ptr_oh;
+  assign wr1_we  = wr1_hit ? wr1_match : ptr_oh;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -72,17 +70,37 @@ module bpu_wrbypass #(
         key_q[i]  <= '0;
         data_q[i] <= '0;
       end
-    end else if (wr_en) begin
-      if (wr_hit) begin
-        data_q[wr_hit_idx] <= wr_data;
-      end else begin
-        valid_q[ptr_q] <= 1'b1;
-        key_q[ptr_q]   <= wr_key;
-        data_q[ptr_q]  <= wr_data;
-        ptr_q          <= ptr_q + PTR_W'(1);
+    end else begin
+      for (int i = 0; i < N; i++) begin
+        if (wr0_en && wr0_we[i]) begin
+          data_q[i] <= wr0_data;
+          if (!rd_hit) begin
+            valid_q[i] <= 1'b1;
+            key_q[i]   <= rd_key;
+          end
+        end else if (!wr0_en && wr1_en && wr1_we[i]) begin
+          data_q[i] <= wr1_data;
+          if (!wr1_hit) begin
+            valid_q[i] <= 1'b1;
+            key_q[i]   <= wr1_key;
+          end
+        end
       end
+      if ((wr0_en && !rd_hit) || (!wr0_en && wr1_en && !wr1_hit))
+        ptr_q <= ptr_q + PTR_W'(1);
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      if (!$onehot0(rd_match))
+        $error("bpu_wrbypass: duplicate rd_match=%b", rd_match);
+      if (wr1_en && !$onehot0(wr1_match))
+        $error("bpu_wrbypass: duplicate wr1_match=%b", wr1_match);
+    end
+  end
+`endif
 
 endmodule
 
