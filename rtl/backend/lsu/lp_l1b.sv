@@ -25,6 +25,7 @@ module lp_l1b
   input  logic [NLD-1:0]      l1_spec_w,       // L1 speculative wakeup fired (from lp_wake)
   output logic [NLD-1:0]      l1_launch,
   output logic [NLD-1:0]      dcl_req_valid,
+  output logic [NLD-1:0]      dcl_req_tlb_ok,
   output logic [31:0]         dcl_req_addr [NLD],
   output logic [30:0]         dcl_req_id_o [NLD],
   output lp_pl12_t            pl12_q [NLD]
@@ -34,16 +35,19 @@ module lp_l1b
 
   always_comb begin
     for (int k = 0; k < NLD; k++) begin
-      logic kill_k;
-      kill_k           = flush || (mispred && ttg_rob_younger(l1[k].rob_idx, l1[k].rob_flag,
+      logic kill_k, tlb_ok_k;
+      kill_k            = flush || (mispred && ttg_rob_younger(l1[k].rob_idx, l1[k].rob_flag,
                                                               dec_rob_idx, dec_rob_flag));
-      ok8[k]           = l1[k].v && !kill_k;
-      bloom_hit[k]     = !l1[k].replay && stq_bloom_q[l1[k].vaddr[10:3]];
-      dcblk[k]         = l_hit[k] && !l_mmio[k] && ld_retry_busy[k];
-      l1_launch[k]     = l1[k].v && l_hit[k] && !l_mmio[k] && !ld_retry_busy[k] && !bloom_hit[k];
-      dcl_req_valid[k] = ok8[k] && l1_launch[k];
-      dcl_req_addr[k]  = l_paddr[k];
-      dcl_req_id_o[k]  = 31'({l1[k].epoch + EPW'(1), LMW'(l1[k].ldq)});
+      ok8[k]            = l1[k].v && !kill_k;
+      tlb_ok_k          = l_hit[k] && !l_mmio[k];
+      bloom_hit[k]      = !l1[k].replay && stq_bloom_q[l1[k].vaddr[10:3]];
+      // VIPT S1 launch: decoupled from DTLB hit/mmio (pure-FF retry-busy, bloom, and DTLB-miss polling replay)
+      dcblk[k]          = ld_retry_busy[k] || (l1[k].replay && l1[k].need_tlb);
+      l1_launch[k]      = l1[k].v && tlb_ok_k && !dcblk[k] && !bloom_hit[k];
+      dcl_req_valid[k]  = ok8[k] && !dcblk[k] && !bloom_hit[k];
+      dcl_req_tlb_ok[k] = tlb_ok_k;
+      dcl_req_addr[k]   = tlb_ok_k ? l_paddr[k] : 32'd0;
+      dcl_req_id_o[k]   = 31'({l1[k].epoch + EPW'(1), LMW'(l1[k].ldq)});
     end
   end
 
@@ -57,7 +61,7 @@ module lp_l1b
       pl12_d[k].tlb       = l_tlb[k];
       pl12_d[k].mmio      = l_mmio[k];
       pl12_d[k].dcblk     = dcblk[k];
-      pl12_d[k].bloom     = l_hit[k] && !l_mmio[k] && !ld_retry_busy[k] && bloom_hit[k];
+      pl12_d[k].bloom     = !dcblk[k] && bloom_hit[k];
       pl12_d[k].paddr     = l_paddr[k];
       pl12_d[k].paddr_p1  = l_paddr_p1[k];
       pl12_d[k].paddr_m1  = l_paddr_m1[k];

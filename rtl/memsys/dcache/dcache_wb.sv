@@ -32,6 +32,8 @@ module dcache_wb
   input  logic [LINE_BITS-1:0] push_data,
   output logic [CNT_W-1:0]     free,
   output logic                 has_room,
+  output logic [WB_N-1:0]      wb_valid_mask,
+  output logic [LINE_W-1:0]    wb_line_addr [WB_N],
   output logic [NLD-1:0]       byp_hit,
   output logic [DW-1:0]          byp_data  [NLD],
   output logic [NST-1:0]       mrg_ok,
@@ -63,8 +65,10 @@ module dcache_wb
     valid_a   = valid_q & ~({WB_N{pop}} & head_oh_q);
     lt_head_a = pop ? (head_oh_q[WB_N-1] ? '0 : {lt_head_q[WB_N-2:0], 1'b1}) : lt_head_q;
   end
-  assign free     = CNT_W'(WB_N) - count_a;
-  assign has_room = ~(&valid_a);
+  assign free          = CNT_W'(WB_N) - count_a;
+  assign has_room      = ~(&valid_a);
+  assign wb_valid_mask = valid_a;
+  assign wb_line_addr  = line_q;
 
   // ---- A: lookups ----
   logic [WB_IDW-1:0] byp_idx [NLD];

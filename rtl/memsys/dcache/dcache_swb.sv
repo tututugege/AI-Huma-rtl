@@ -19,11 +19,14 @@ module dcache_swb
   input  logic [NST-1:0]         s2_st_granted,
   output logic [WBANKS-1:0]      preempt_mask,
   output logic                   st_swb_full,
-  // Stage-2 fill eviction / invalidation
+  // Stage-2 fill / synonym eviction invalidation
   input  logic                   fill_valid,
   input  logic [SET_W-1:0]       fw_set,
   input  logic [1:0]             fill_victim,
   input  logic [1:0]             fill_way_tgt,
+  input  logic                   syn_evict_swb_en,
+  input  logic [SET_W-1:0]       syn_evict_swb_set,
+  input  logic [1:0]             syn_evict_swb_way,
   // Stage-2 store hits to enqueue/coalesce (port order 0..NST-1)
   input  logic [NST-1:0]         st_pw,
   input  logic [SET_W-1:0]       st_set      [NST],
@@ -200,6 +203,12 @@ module dcache_swb
       strb_ab[k]  = ns;
       if (fill_valid && valid_ab[k] && (set_ab[k] == fw_set) &&
           ((way_ab[k] == fill_victim) || (way_ab[k] == fill_way_tgt))) begin
+        valid_ab[k] = 1'b0;
+        bmask_ab[k] = '0;
+        strb_ab[k]  = '0;
+      end
+      if (syn_evict_swb_en && valid_ab[k] && (set_ab[k] == syn_evict_swb_set) &&
+          (way_ab[k] == syn_evict_swb_way)) begin
         valid_ab[k] = 1'b0;
         bmask_ab[k] = '0;
         strb_ab[k]  = '0;

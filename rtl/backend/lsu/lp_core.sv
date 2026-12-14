@@ -90,6 +90,7 @@ module lp_core
   output logic [2:0]          per_func3,
   input  logic                periph_ready,
   output logic [NLD-1:0]      dcl_req_valid,
+  output logic [NLD-1:0]      dcl_req_tlb_ok,
   output logic [NLD-1:0]      dcl_req_replay,
   output logic [31:0]         dcl_req_addr [NLD],
   output logic [31:0]         dcl_req_pc   [NLD],
@@ -97,6 +98,7 @@ module lp_core
   output logic [30:0]         dcl_req_id_o [NLD],
   output logic [NST-1:0]      dcs_req_valid,
   output logic [31:0]         dcs_req_addr [NST],
+  output logic [1:0]          dcs_req_vcolor [NST],
   output logic [XLEN_BITS-1:0]         dcs_req_data [NST],
   output logic [DST_STRB_W-1:0] dcs_req_strb [NST],
   output logic [DST_L2_W-1:0]  dcs_req_l2 [NST],  // merged store {strb2, word2, data2}; strb2 == 0: none
@@ -114,6 +116,7 @@ module lp_core
   output logic [NLD-1:0]      pf_xans_v,
   output logic [25:0]         pf_xans_line [NLD],
   output logic [NLD-1:0]      pf_xans_llc,
+  output logic [1:0]          pf_xans_vcolor [NLD],
   output logic                dtlb_pf_page_set,
   output logic [26:0]         dtlb_pf_page_vpn
 );
@@ -310,7 +313,7 @@ module lp_core
     .s1_v(s1_v), .s1_replay(s1_replay), .s1_stq(s1_stq), .tl_s(tl_s),
     .tl_s_p1(tl_s_p1), .tl_s_m1(tl_s_m1), .tl_s_miss(tl_s_miss),
     .srp_cons(srp_cons), .pf_any(pf_any), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
 
   // memory speculation: 1-cycle registered post-DTLB 32-bit PA check + decoupled RawQueue[64] + LSU Store Sets
   logic [NLD-1:0]  l1_launch;
@@ -424,8 +427,8 @@ module lp_core
                 .l_paddr_p1(l_paddr_p1), .l_paddr_m1(l_paddr_m1), .l_tlb(l_tlb),
                 .ld_retry_busy(ld_retry_busy), .stq_bloom_q(stq_bloom_q),
                 .l1_spec_w(l1_spec_w),
-                .l1_launch(l1_launch), .dcl_req_valid(dcl_req_valid), .dcl_req_addr(dcl_req_addr),
-                .dcl_req_id_o(dcl_req_id_o), .pl12_q(pl12_q));
+                .l1_launch(l1_launch), .dcl_req_valid(dcl_req_valid), .dcl_req_tlb_ok(dcl_req_tlb_ok),
+                .dcl_req_addr(dcl_req_addr), .dcl_req_id_o(dcl_req_id_o), .pl12_q(pl12_q));
 
   for (genvar k = 0; k < NLD; k++) begin : g_rpl  // EXP-009/048: replay flag, load PC, and Sv39 VA for Berti
     assign dcl_req_replay[k] = dcl_req_valid[k] && l1[k].replay && (ldq_q[l1[k].ldq].rtype != REPLAY_HIT);
@@ -597,7 +600,8 @@ module lp_core
     .head_ge_q(head_ge_q),
     .retry_busy(dcs_busy_in), .unc_busy(unc_valid_q), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id),
     .dcs_replay(dcs_replay), .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio),
-    .req_valid(dcs_req_valid), .req_addr(dcs_req_addr), .req_data(dcs_req_data), .req_strb(dcs_req_strb),
+    .req_valid(dcs_req_valid), .req_addr(dcs_req_addr), .req_vcolor(dcs_req_vcolor),
+    .req_data(dcs_req_data), .req_strb(dcs_req_strb),
     .req_l2(dcs_req_l2), .req_id(dcs_req_id_o), .st_set(st_set), .st_addr(st_addr), .st_wdata(st_wdata),
     .st_func3(st_func3), .st_idx(st_idx));
 
