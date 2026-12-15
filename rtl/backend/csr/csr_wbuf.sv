@@ -13,8 +13,8 @@ module csr_wbuf
   input  logic [XLEN_BITS-1:0] exe_wdata,
   input  logic [1:0]  exe_wcmd,
   input  logic        commit,
-  input  logic        drop,            // the CSR instruction trapped (FS = Off): its staged write is discarded
-  input  logic [XLEN_BITS-1:0] old_value,       // current value of CSR pending_idx (read port 2)
+  input  logic        drop,            // D09: rob_bcast_flush & ~rob2csr_commit (clears staged write on flush)
+  input  logic [XLEN_BITS-1:0] old_value,       // current stored value of CSR pending_idx (regs_raw, D12)
   output logic [11:0] pending_idx,
   output logic        commit_fire,     // commit of a staged write this cycle
   output logic [XLEN_BITS-1:0] commit_wdata     // value after csrrs/csrrc read-modify-write
@@ -32,9 +32,9 @@ module csr_wbuf
     idx_d   = exe_we ? exe_idx   : idx_q;
     wdata_d = exe_we ? exe_wdata : wdata_q;
     wcmd_d  = exe_we ? exe_wcmd  : wcmd_q;
-    // reference: the commit clears csr_we after the execute stage set it, so a staged write
-    // arriving in the same cycle as the commit of the previous one is dropped
-    we_d    = (commit_fire | drop) ? 1'b0 : (exe_we | we_q);
+    // D09: any ROB flush (commit or drop = rob_bcast_flush & ~commit) unconditionally clears we_q,
+    // including same-cycle exe_we arriving before FLUSH_REG reaches exu_ctrl.
+    we_d    = (commit | drop) ? 1'b0 : (exe_we | we_q);
   end
 
   always_comb begin

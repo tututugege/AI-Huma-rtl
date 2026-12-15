@@ -227,9 +227,10 @@ package tlb_mmu_pkg;
     return top == '0 || top == '1;
   endfunction
 
+  // D06: mstatus.MPRV applies to data accesses ONLY when current privilege is M-mode (2'd3).
   function automatic logic [1:0] effective_priv(input logic [1:0] access_type, input logic [1:0] privilege,
                                                 input logic mprv, input logic [1:0] mpp);
-    return (access_type != ACC_FETCH && mprv) ? mpp : privilege;
+    return (access_type != ACC_FETCH && privilege == 2'd3 && mprv) ? mpp : privilege;
   endfunction
 
 endpackage

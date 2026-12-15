@@ -105,7 +105,7 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 
 ### 5.3 各口并行
 
-每个口（`tlb_mmu_lane`，`valid = req_valid && translate`）：有效特权级 `effective_priv`（非取指且 `mprv` 时用 `mpp`）；直通（`eff_priv == 3` 或 satp 的 MODE 不是 8）：命中，`paddr = vaddr`（rv64 且 `vaddr[63:32] != 0` 时为 `32'h7fffffff`，落在 RAM 之外）；非规范地址（`vaddr[63:38]` 不是全 0 或全 1）：缺页；否则查表（64 个标签并行比较：`global_page` 或 `asid` 相等，且每一级 VPN 在叶子级别及以上相等），命中和拍首回填 `refill0` 命中都做权限检查（`perm_ok`：取指要 X，load 要 R 或 `mxr && X`，store 要 W，U 态要 U，S 态不能碰 U 页取指、也不能在 `sum = 0` 时碰 U 页，A 必须置位，store 要 D）得到命中或缺页。表里没有则"缺失"（`miss0`）。
+每个口（`tlb_mmu_lane`，`valid = req_valid && translate`）：有效特权级 `effective_priv`（非取指且当前 `privilege == M` 且 `mprv == 1` 时用 `mpp`，否则用 `privilege`，对齐 D06）；直通（`eff_priv == 3` 或 satp 的 MODE 不是 8）：命中，`paddr = vaddr`（rv64 且 `vaddr[63:32] != 0` 时为 `32'h7fffffff`，落在 RAM 之外）；非规范地址（`vaddr[63:38]` 不是全 0 或全 1）：缺页；否则查表（64 个标签并行比较：`global_page` 或 `asid` 相等，且每一级 VPN 在叶子级别及以上相等），命中和拍首回填 `refill0` 命中都做权限检查（`perm_ok`：取指要 X，load 要 R 或 `mxr && X`，store 要 W，U 态要 U，S 态不能碰 U 页取指、也不能在 `sum = 0` 时碰 U 页，A 必须置位，store 要 D）得到命中或缺页。表里没有则"缺失"（`miss0`）。
 
 ### 5.4 共享的 walk：两次选择
 
@@ -187,6 +187,8 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `DTLB_ENTRIES`、`ITLB_ENTRIES`、`LSU_AGU_COUNT`、`XLEN_BITS`（`ttg_cfg_pkg`）；`RV64`、`ASID_W`、`LEVELS`、`VPN_PART_W`、`VPN_W`、`LVL_W`、`VLOW_W`、`PPN_W`、`PERM_W`（`tlb_mmu_pkg`）；`tlb_mmu_core` 的参数 `LANES`、`FETCH`、`ENTRIES`；`tlb_mmu` 的参数 `IDX_W`。
 
 ## 10. 变更记录
+
+- 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D06`）：`tlb_mmu_pkg::effective_priv` 增加 `privilege == 2'd3 (PRV_M)` 门控，确保 `mstatus.MPRV` 仅在 M 态对数据访存生效。
 
 - 2026-12-12（`rtl/tlb-0cyc`，代码 SHA `1fd6023`）：0-cycle 关键路径与逻辑级数优化（在途遍历不在表不变量解耦 `a_req_raw`、`refill_end = early_refill` 消除 `a_ok` 串行链、共享 64 项 `entry_asid_ok`、`u_lane` 双路折叠、`walk_b` 28b 窄选择、`tags_overlap` 显式级位掩码），新增 `tests/tlb_mmu_eq` 并排随机/定向等价测试；权威 SMIC 12nm Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC）：`back_top` `tlb_mmu` `reg2reg +100 ps` / `u_dtlb +110 ps` / 面积 −9.08% / 全局 TNS `+925.5 ns`，`front_top` `tlb_mmu_core_1_1_64_0` WNS `+10 ps` / 面积 −8.15% / 三方 PT 全局 WNS/CPL 逐位持平 `−0.3034/0.9072 ns` / `u_core +220 ps` / TNS `+855.6 ns`（另独立 0.05 ns I/O 初筛 `19` 级 / `0.54 ns` / WNS `0.00 ns` / −9.3% 面积，`0.400 ns` Fmax `1.69 → 2.00 GHz`）；通过全仓 `lint`、`tlb_mmu_eq` 600k 拍+故障注入、`fm_gate` 78/78 0 周期差（开 `SOC_XINIT_UNIQUE=1`）及 Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-11-29 清理 D：去重（周期不变，本目录 RTL 不变）。`lp_pkg::MMU_MISS / MMU_HIT / MMU_PF`（与 `RES_MISS / RES_HIT / RES_FAULT` 同值）删除，`lp_l1` 改为导入 `tlb_mmu_pkg::RES_*`。LSU 寄存器 PL12 里的 DTLB 结果另有编码（命中 = 0），改名 `lp_pkg::PL12_TLB_*` 以区分，二者不互相赋值。

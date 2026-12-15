@@ -87,6 +87,7 @@ module eq_top #(
     .ftq_head(ftq_head), .ftq_rob_pc_resp_pc(ftq_rob_pc_resp_pc),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio), .csr2rob_fs_off(csr2rob_fs_off),
+    .csr_status_privilege(2'd3), .csr_status_mstatus_tvm(1'b0), .csr_status_mstatus_tsr(1'b0),
     .rob2dis_stall(d_rob2dis_stall), .rob2dis_empty(d_rob2dis_empty), .rob2dis_ready(d_rob2dis_ready),
     .rob2dis_enq_idx(d_rob2dis_enq_idx), .rob2dis_free(d_rob2dis_free), .rob2dis_rob_flag(d_rob2dis_rob_flag),
     .rob2csr_commit(d_rob2csr_commit), .rob2csr_fflags(d_rob2csr_fflags),

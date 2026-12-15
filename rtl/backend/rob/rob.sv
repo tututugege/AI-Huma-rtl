@@ -29,6 +29,9 @@ module rob
   input  xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH],
   input  xc_vio_req_t               exu2rob_vio [LSU_STA_COUNT],
   input  logic                      csr2rob_fs_off,
+  input  logic [1:0]                csr_status_privilege,   // D01/D05/D07: committed privilege (0-level FF from u_csr)
+  input  logic                      csr_status_mstatus_tvm, // D01/D07: committed mstatus.TVM (bit 20)
+  input  logic                      csr_status_mstatus_tsr, // D05: committed mstatus.TSR (bit 22)
   output logic                      rob2dis_stall,
   output logic                      rob2dis_empty,
   output logic                      rob2dis_ready,
@@ -89,6 +92,9 @@ module rob
   rob_vio_t                 vio_req      [LSU_STA_COUNT];
 
   for (genvar b = 0; b < ROB_BANK_NUM; b++) begin : g_dispatch
+    logic is_csr_b, csr_we_b;
+    assign is_csr_b        = (dis2rob_uop[b].itype == dis_pkg::INST_CSR);
+    assign csr_we_b        = (dis2rob_uop[b].diag_val[13:12] == 2'b01) || (|dis2rob_uop[b].diag_val[19:15]);
     assign dis_rob_idx[b]  = dis2rob_uop[b].rob_idx;
     assign dis_trap_val[b] = dis2rob_uop[b].diag_val;
     assign dis_uop[b] = '{
@@ -114,6 +120,9 @@ module rob
       fs_need:      dis2rob_uop[b].fs_need,
       fflags:       '0,
       flush_self:   1'b0,
+      csr_min_priv: is_csr_b ? dis2rob_uop[b].diag_val[29:28] : 2'd0,
+      csr_ro_we:    is_csr_b && (dis2rob_uop[b].diag_val[31:30] == 2'b11) && csr_we_b,
+      is_satp:      is_csr_b && (dis2rob_uop[b].diag_val[31:20] == 12'h180),
       itype:        dis2rob_uop[b].itype
     };
   end
@@ -153,6 +162,9 @@ module rob
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .dec_mispred(dec_mispred_eff), .ren_walking(ren2rob_walking), .dec_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .interrupt_req(csr2rob_interrupt_req), .committed_store_pending(lsu2rob_committed_store_pending),
+    .csr_status_privilege(csr_status_privilege),
+    .csr_status_mstatus_tvm(csr_status_mstatus_tvm),
+    .csr_status_mstatus_tsr(csr_status_mstatus_tsr),
     .ftq_head(ftq_head),
     .ftq_resp_pc(ftq_rob_pc_resp_pc[0]),
     .dis_fire(dis2rob_dis_fire), .dis_rob_idx(dis_rob_idx), .dis_trap_val(dis_trap_val),
@@ -180,7 +192,8 @@ module rob
     rob2csr_fflags   = '0;
     rob2csr_fs_dirty = 1'b0;
     for (int b = 0; b < ROB_BANK_NUM; b++) begin
-      if (commit_valid[b] && !rob_is_exception(commit_uop[b]) && !rob_bcast_interrupt && !rob_bcast_flush_self) begin
+      if (commit_valid[b] && !rob_is_exception(commit_uop[b]) &&
+          !((b == 0) && rob_bcast_illegal_inst) && !rob_bcast_interrupt && !rob_bcast_flush_self) begin
         rob2csr_fflags   = rob2csr_fflags | commit_uop[b].fflags;
         rob2csr_fs_dirty = rob2csr_fs_dirty | commit_uop[b].dest_fp | (|commit_uop[b].fflags);
       end
@@ -204,7 +217,8 @@ module rob
     assign rob_commit_uop_page_fault_inst[b]  = commit_uop[b].pf_inst;
     assign rob_commit_uop_page_fault_load[b]  = commit_uop[b].pf_load;
     assign rob_commit_uop_page_fault_store[b] = commit_uop[b].pf_store;
-    assign rob_commit_uop_illegal_inst[b]     = commit_uop[b].illegal_inst;
+    assign rob_commit_uop_illegal_inst[b]     = commit_uop[b].illegal_inst |
+                                                ((b == 0) ? rob_bcast_illegal_inst : 1'b0);
     assign rob_commit_uop_type[b]             = commit_uop[b].itype;
     assign commit_extra_is_ret[b]                          = commit_uop[b].is_ret;
   end

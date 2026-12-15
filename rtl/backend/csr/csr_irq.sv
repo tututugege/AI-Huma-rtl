@@ -1,36 +1,38 @@
 // Ref: back-end/Exu/Csr.cpp  eval_interrupts / Csr::comb_interrupt
 `default_nettype none
 
-// Pending interrupts after mie masking, mideleg delegation and privilege/global-enable gating.
-//   M-mode kinds: pending & enabled & not delegated & (priv < M || mstatus.MIE)
-//   S-mode kinds: (pending & enabled & delegated) | (supervisor pending & enabled),
-//                 taken in U, or in S with sstatus.SIE
+// Pending interrupts after mie masking, mideleg delegation and privilege/global-enable gating (D16/D17).
+//   M-mode pending [5:0]: MEI(11), MSI(3), MTI(7), undelegated SEI(9), undelegated SSI(1), undelegated STI(5)
+//   S-mode pending [2:0]: delegated SEI(9), delegated SSI(1), delegated STI(5)
 module csr_irq
   import csr_pkg::*;
   import ttg_cfg_pkg::*;
 (
-  input  logic [XLEN_BITS-1:0]      mstatus,
-  input  logic [XLEN_BITS-1:0]      mie,
-  input  logic [XLEN_BITS-1:0]      mip,
-  input  logic [XLEN_BITS-1:0]      mideleg,
-  input  logic [1:0]       privilege,
-  output logic [NIRQ-1:0]  m_pending,       // software, timer, external
-  output logic [NIRQ-1:0]  s_pending,
-  output logic             interrupt_req
+  input  logic [XLEN_BITS-1:0] mstatus,
+  input  logic [XLEN_BITS-1:0] mie,
+  input  logic [XLEN_BITS-1:0] mip,
+  input  logic [XLEN_BITS-1:0] mideleg,
+  input  logic [1:0]           privilege,
+  output logic [NIRQ_M-1:0]    m_pending,
+  output logic [NIRQ_S-1:0]    s_pending,
+  output logic                 interrupt_req
 );
 
   logic m_enable, s_enable;
   assign m_enable = (privilege != PRV_M) || mstatus[MSTATUS_MIE];
   assign s_enable = (privilege == PRV_U) || ((privilege == PRV_S) && mstatus[MSTATUS_SIE]);
 
-  for (genvar k = 0; k < NIRQ; k++) begin : g_kind
-    logic m_bit, s_bit_from_m, s_bit_own;
-    assign m_bit        = mip[IRQ_M_BIT[k]] & mie[IRQ_M_BIT[k]];
-    assign s_bit_from_m = m_bit & mideleg[IRQ_M_BIT[k]];
-    assign s_bit_own    = mip[IRQ_S_BIT[k]] & mie[IRQ_S_BIT[k]];
-    assign m_pending[k] = m_bit & ~mideleg[IRQ_M_BIT[k]] & m_enable;
-    assign s_pending[k] = (s_bit_from_m | s_bit_own) & s_enable;
-  end
+  // Strict RISC-V Priv §3.1.9 index order (index 0 = highest priority)
+  assign m_pending[0] = mip[MIP_MEIP] & mie[MIP_MEIP] & m_enable;
+  assign m_pending[1] = mip[MIP_MSIP] & mie[MIP_MSIP] & m_enable;
+  assign m_pending[2] = mip[MIP_MTIP] & mie[MIP_MTIP] & m_enable;
+  assign m_pending[3] = mip[MIP_SEIP] & mie[MIP_SEIP] & ~mideleg[MIP_SEIP] & m_enable;
+  assign m_pending[4] = mip[MIP_SSIP] & mie[MIP_SSIP] & ~mideleg[MIP_SSIP] & m_enable;
+  assign m_pending[5] = mip[MIP_STIP] & mie[MIP_STIP] & ~mideleg[MIP_STIP] & m_enable;
+
+  assign s_pending[0] = mip[MIP_SEIP] & mie[MIP_SEIP] & mideleg[MIP_SEIP] & s_enable;
+  assign s_pending[1] = mip[MIP_SSIP] & mie[MIP_SSIP] & mideleg[MIP_SSIP] & s_enable;
+  assign s_pending[2] = mip[MIP_STIP] & mie[MIP_STIP] & mideleg[MIP_STIP] & s_enable;
 
   assign interrupt_req = (|m_pending) | (|s_pending);
 
