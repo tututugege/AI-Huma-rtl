@@ -69,3 +69,4 @@ l3_cache (顶层：256b AXI4 从口/主口、无旁路 up_ar/aw/w 前向 Reg-Sli
 - `soc_gate.sh`（`chip_top` 真实 AXI4 + 外设，DDR64 + DDR128，`--assert`）：**11/11 PASS**；
 - `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
 - TSMC 28nm + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。
+- 2026-12-15（`rtl/tapeout-hier`）：`l3_cache` / `l3_slice` / `l3_data_sram` 新增带默认值的 `sram_cfg` 端口并贯通至全部 132 颗 Tag/Data 宏（0 周期变化）。

@@ -1,10 +1,10 @@
 # =============================================================================
 # AI-Huma Tapeout-Oriented P&R Signoff SDC Template (chip_top, L3_ASYNC_EN=1)
 # Target Technology: SMIC 12nm SFe 9T (ssg_v0p72_-40c_ccs, real VMC 1RW SRAMs)
-# Physical Partition:
-#   - CoreTile  (clk_core)  : core_top + mem_route + ptw_walk + dcache + core_tile_mem (L2) + soc_xbar
-#   - L3Subsys  (clk_uncore): u_mem/u_l3_subsys (16 MiB 4-slice 1RW L3 + local ttg_rst_sweep)
-#   - CDC Cut               : u_mem/u_l2_l3_cdc (and u_l3_xbar_cdc in chip_top) 5-ch Gray-code AXI4 bridge
+# Physical Partition (true two-tier hierarchy):
+#   - CoreTile  (clk_core)  : u_core_tile (u_core + u_route + u_ptw + u_dcache + u_periph_wrap + u_l2_subsys) + u_xbar
+#   - L3Subsys  (clk_uncore): u_l3_subsys (16 MiB 4-slice 1RW L3 + local u_l3_rst_sweep)
+#   - CDC Cut               : u_l2_l3_cdc and u_l3_xbar_cdc 5-ch Gray-code AXI4 bridges
 #
 # Recommended First-Pass P&R Frequency Tiers (SMIC 12nm 9T, ssg_v0p72_-40c_ccs):
 #   1) Baseline RVT+LVT (SMIC12_ULVT=0, recommended first tapeout pass):
@@ -101,9 +101,9 @@ if {[sizeof_collection $cdc_mem_launch] > 0} {
 #   - Pairing -setup 2 with -hold 1 shifts the hold check back to edge 0 (standard same-edge hold).
 #
 # Macro inventory (196 total):
-#   1) L2 Data     : 4 banks x 8 ways x 2 tiles (sm12_hssram_512x256)        =  64 macros (clk_core)
-#   2) L3 Tag+Meta : 4 slices x 1 tile          (sm12_hdsram_4096x272)       =   4 macros (clk_uncore)
-#   3) L3 Data     : 4 slices x 16 ways x 2 tiles (sm12_ehdsram_4096x256_wm) = 128 macros (clk_uncore)
+#   1) L2 Data     : u_core_tile/u_l2_subsys/u_l2 — 4 banks x 8 ways x 2 tiles (sm12_hssram_512x256) = 64 macros (clk_core)
+#   2) L3 Tag+Meta : u_l3_subsys/u_l3             — 4 slices x 1 tile (sm12_hdsram_4096x272)          =  4 macros (clk_uncore)
+#   3) L3 Data     : u_l3_subsys/u_l3             — 4 slices x 16 ways x 2 tiles (sm12_ehdsram_4096x256_wm) = 128 macros (clk_uncore)
 # Excluded intentionally (1-cycle HS RF / SRAM):
 #   - L2 Tag+Meta  : 4 banks x 1 (sm12_hsrf_512x168)
 #   - All L1I, L1D, BPU, Bingo PHT, and on-chip SoC SRAM macros.

@@ -1,8 +1,8 @@
 `default_nettype none
-// Ref: tests/axi4_async_cdc  Dual-clock soc_top wrapper with mem_top #(.L3_ASYNC_EN(1'b1))
-// Verification-only wrapper: clocks core_top + core_tile_mem on clk (clk_core) and l3_subsys + SimDDR
+// Ref: tests/axi4_async_cdc  Dual-clock soc_top wrapper with peer u_core_tile + u_l2_l3_cdc + u_l3_subsys
+// Verification-only wrapper: clocks u_core_tile on clk (clk_core) and u_l3_subsys + SimDDR
 // on independent clk_uncore (e.g. 1/2 clk_core) to prove full-core 0-FM-diff execution across the async bridge.
-module soc_top_async_l3 import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
+module soc_top_async_l3 import ttg_cfg_pkg::*; import ttg_sram_pkg::*;
 (
   input  logic clk,
   input  logic clk_cpu,
@@ -40,7 +40,6 @@ module soc_top_async_l3 import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
   output logic [5:0] rob_commit_uop_stq_idx [COMMIT_WIDTH],
   output logic [4:0] rob_commit_uop_type [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0] rob_commit_valid,
-  output logic phase0,
   input  logic env_modeled,
   input  logic [XLEN_BITS-1:0] env_rdata,
   output logic env_rd_en,
@@ -70,55 +69,6 @@ module soc_top_async_l3 import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
   output logic [31:0] d_wstrb,
   output logic d_wlast
 );
-  logic mem_req_ready, mem_req_accepted, mem_resp_valid, mem_req_valid, mem_req_bypass, mem_resp_ready;
-  logic [3:0]  mem_req_accepted_id, mem_resp_id, mem_req_id;
-  logic [31:0] mem_req_addr, mem_resp_data [ICACHE_WORD_NUM], dc_resp_data, dc_req_addr;
-  logic [7:0]  mem_req_total_size;
-  logic dc_resp_valid, dc_resp_retry, dc_resp_miss, dc_req_valid;
-  logic itlb_walk_req_ready, itlb_walk_resp_valid, itlb_walk_resp_fault;
-  logic itlb_walk_req_valid, itlb_walk_resp_consumed, itlb_walk_flush;
-  logic [VPN_W-1:0]  itlb_walk_resp_vpn, itlb_walk_req_vpn;
-  logic [PPN_W-1:0]  itlb_walk_resp_leaf_ppn;
-  logic [PERM_W-1:0] itlb_walk_resp_leaf_perm;
-  logic [LVL_W-1:0]  itlb_walk_resp_leaf_level;
-  logic [21:0]       itlb_walk_req_root_ppn;
-  logic dtlb_walk_req_ready, dtlb_walk_resp_valid, dtlb_walk_resp_fault;
-  logic dtlb_walk_req_valid, dtlb_walk_resp_consumed, dtlb_walk_flush;
-  logic [VPN_W-1:0]  dtlb_walk_resp_vpn, dtlb_walk_req_vpn;
-  logic [PPN_W-1:0]  dtlb_walk_resp_leaf_ppn;
-  logic [PERM_W-1:0] dtlb_walk_resp_leaf_perm;
-  logic [LVL_W-1:0]  dtlb_walk_resp_leaf_level;
-  logic [21:0]       dtlb_walk_req_root_ppn;
-  logic [XLEN_BITS-1:0] dcache2lsu_load_resps_data [LSU_LDU_COUNT];
-  logic [1:0]  dcache2lsu_load_resps_replay [LSU_LDU_COUNT];
-  logic [31:0] dcache2lsu_load_resps_req_id [LSU_LDU_COUNT];
-  logic        dcache2lsu_load_resps_valid [LSU_LDU_COUNT];
-  logic        dcache2lsu_load_retry_busy [LSU_LDU_COUNT], dcache2lsu_store_retry_busy [LSU_STA_COUNT];
-  logic        dcache2lsu_mshr_fill;
-  logic [25:0] dcache2lsu_mshr_fill_line;
-  logic [1:0]  dcache2lsu_store_resps_replay [LSU_STA_COUNT];
-  logic [31:0] dcache2lsu_store_resps_req_id [LSU_STA_COUNT];
-  logic        dcache2lsu_store_resps_valid [LSU_STA_COUNT];
-  logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT], lsu2dcache_load_ports_pc [LSU_LDU_COUNT];
-  logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT];
-  logic        lsu2dcache_load_ports_replay [LSU_LDU_COUNT], lsu2dcache_load_ports_valid [LSU_LDU_COUNT];
-  logic [38:0] lsu2dcache_load_ports_va [LSU_LDU_COUNT];
-  logic [LSU_LDU_COUNT-1:0] pf_xq_v, pf_xq_llc, pf_xans_v, pf_xans_llc;
-  logic [38:0] pf_xq_va [LSU_LDU_COUNT];
-  logic [2:0]  pf_xq_pop;
-  logic [25:0] pf_xans_line [LSU_LDU_COUNT];
-  logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT];
-  logic [XLEN_BITS-1:0] lsu2dcache_store_ports_data [LSU_STA_COUNT];
-  logic [5:0]  lsu2dcache_store_ports_req_id [LSU_STA_COUNT];
-  logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [LSU_STA_COUNT];
-  logic [DST_L2_W-1:0]   lsu2dcache_store_ports_l2 [LSU_STA_COUNT];
-  logic        lsu2dcache_store_ports_valid [LSU_STA_COUNT];
-  logic        peripheral_req_is_mmio, peripheral_req_wen;
-  logic [31:0] peripheral_req_mmio_addr;
-  logic [2:0]  peripheral_req_mmio_func3;
-  logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata;
-  logic        peripheral_resp_is_mmio, peripheral_resp_ready;
-  logic [XLEN_BITS-1:0] peripheral_resp_mmio_rdata;
 
   /* verilator lint_off UNUSEDSIGNAL */
   logic        unused_mmio_arvalid, unused_mmio_rready, unused_mmio_awvalid, unused_mmio_wvalid;
@@ -130,31 +80,62 @@ module soc_top_async_l3 import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
   logic [2:0]  unused_mmio_arsize, unused_mmio_awsize, unused_mmio_arprot, unused_mmio_awprot;
   logic [1:0]  unused_mmio_arburst, unused_mmio_awburst;
   logic [63:0] unused_mmio_wdata;
-  logic        unused_l3_rst_n;
+  logic        unused_l2_rlast, unused_clk_cpu;
   /* verilator lint_on UNUSEDSIGNAL */
+  assign unused_clk_cpu = clk_cpu;
 
-  logic                                   core_rst_n;
-  logic [ttg_sram_pkg::SRAM_SWEEP_AW-1:0] rst_sw_addr;
+  logic                     core_rst_n;
+  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr;
   ttg_rst_sweep u_rst_sweep (.clk, .rst_n_i(rst_n), .rst_n_o(core_rst_n), .sw_addr_o(rst_sw_addr), .init_done);
 
-  core_top u_core (
-    .clk(clk_cpu),
+  logic         l2_arvalid, l2_arready, l2_rvalid, l2_rready;
+  logic [5:0]   l2_arid, l2_rid;
+  logic [31:0]  l2_araddr;
+  logic [7:0]   l2_arlen;
+  logic [255:0] l2_rdata;
+  logic         l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
+  logic [5:0]   l2_awid, l2_bid;
+  logic [31:0]  l2_awaddr;
+  logic [7:0]   l2_awlen;
+  logic [255:0] l2_wdata;
+  logic [31:0]  l2_wstrb;
+  logic         l2_bvalid, l2_bready;
+  logic [1:0]   l2_bresp;
+
+  logic         l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
+  logic [5:0]   l3_up_arid, l3_up_rid;
+  logic [31:0]  l3_up_araddr;
+  logic [7:0]   l3_up_arlen;
+  logic [255:0] l3_up_rdata;
+  logic         l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
+  logic [5:0]   l3_up_awid, l3_up_bid;
+  logic [31:0]  l3_up_awaddr;
+  logic [7:0]   l3_up_awlen;
+  logic [255:0] l3_up_wdata;
+  logic [31:0]  l3_up_wstrb;
+  logic         l3_up_bvalid, l3_up_bready;
+  logic [1:0]   l3_up_bresp;
+  logic         l3_rst_n_int;
+
+  core_tile #(.EXT_MMIO_EN(1'b0)) u_core_tile (
+    .clk(clk),
     .rst_n(core_rst_n),
     .rst_sw_addr(rst_sw_addr),
+    .dft_scan_en(1'b0),
+    .sram_cfg(DEFAULT_SRAM_CFG),
     .interrupt_inject_software_irq_pending(1'b0),
     .interrupt_inject_software_irq_pending_valid(1'b0),
-    .*
-  );
-
-  mem_top #(.EXT_MMIO_EN(1'b0), .L3_ASYNC_EN(1'b1), .L3_CDC_DEPTH(8)) u_mem (
-    .clk,
-    .rst_n(core_rst_n),
-    .rst_sw_addr(rst_sw_addr),
-    .clk_uncore(clk_uncore),
-    .rst_uncore_n(rst_uncore_n),
-    .dft_test_mode(1'b0),
-    .l3_rst_n_o(unused_l3_rst_n),
-    .l3_init_done(l3_init_done),
+    .interrupt_inject_external_irq_pending,
+    .interrupt_inject_external_irq_pending_valid,
+    .interrupt_inject_supervisor_external_irq_pending,
+    .interrupt_inject_supervisor_external_irq_pending_valid,
+    .interrupt_inject_timer_irq_pending,
+    .interrupt_inject_timer_irq_pending_valid,
+    .l2_arready, .l2_rvalid, .l2_rid, .l2_rdata,
+    .l2_awready, .l2_wready, .l2_bvalid, .l2_bid, .l2_bresp,
+    .l2_arvalid, .l2_arid, .l2_araddr, .l2_arlen, .l2_rready,
+    .l2_awvalid, .l2_awid, .l2_awaddr, .l2_awlen,
+    .l2_wvalid, .l2_wdata, .l2_wstrb, .l2_wlast, .l2_bready,
     .mmio_arready(1'b0), .mmio_rvalid(1'b0), .mmio_rid(4'd0), .mmio_rdata(64'd0), .mmio_rresp(2'd0), .mmio_rlast(1'b0),
     .mmio_awready(1'b0), .mmio_wready(1'b0), .mmio_bvalid(1'b0), .mmio_bid(4'd0), .mmio_bresp(2'd0),
     .mmio_arvalid(unused_mmio_arvalid), .mmio_rready(unused_mmio_rready),
@@ -168,7 +149,117 @@ module soc_top_async_l3 import ttg_cfg_pkg::*; import tlb_mmu_pkg::*;
     .mmio_awlock(unused_mmio_awlock), .mmio_awcache(unused_mmio_awcache), .mmio_awprot(unused_mmio_awprot),
     .mmio_awqos(unused_mmio_awqos), .mmio_awregion(unused_mmio_awregion),
     .mmio_wdata(unused_mmio_wdata), .mmio_wstrb(unused_mmio_wstrb),
-    .*
+    .env_modeled, .env_rdata, .env_rd_en, .env_rd_addr, .env_rd_func3,
+    .ftq_commit_info_resp_pc, .out_commit_entry_uop_diag_val, .out_mispred, .out_redirect_pc,
+    .rob_bcast_exception, .rob_bcast_fence, .rob_bcast_fence_i, .rob_bcast_flush,
+    .rob_bcast_mret, .rob_bcast_pc, .rob_bcast_sret,
+    .rob_commit_uop_br_taken, .rob_commit_uop_dest_areg, .rob_commit_uop_dest_en,
+    .rob_commit_uop_page_fault_inst, .rob_commit_uop_page_fault_load, .rob_commit_uop_page_fault_store,
+    .rob_commit_uop_rob_flag, .rob_commit_uop_rob_idx, .rob_commit_uop_stq_flag, .rob_commit_uop_stq_idx,
+    .rob_commit_uop_type, .rob_commit_valid
   );
+
+  axi4_async_bridge #(
+    .BYPASS      (1'b0),
+    .ID_W        (6),
+    .ADDR_W      (32),
+    .DATA_W      (256),
+    .FIFO_DEPTH  (8),
+    .SYNC_STAGES (2)
+  ) u_l2_l3_cdc (
+    .s_clk     (clk),
+    .s_rst_n   (core_rst_n),
+    .s_arvalid (l2_arvalid),
+    .s_arready (l2_arready),
+    .s_arid    (l2_arid),
+    .s_araddr  (l2_araddr),
+    .s_arlen   (l2_arlen),
+    .s_rvalid  (l2_rvalid),
+    .s_rready  (l2_rready),
+    .s_rid     (l2_rid),
+    .s_rdata   (l2_rdata),
+    .s_rlast   (unused_l2_rlast),
+    .s_awvalid (l2_awvalid),
+    .s_awready (l2_awready),
+    .s_awid    (l2_awid),
+    .s_awaddr  (l2_awaddr),
+    .s_awlen   (l2_awlen),
+    .s_wvalid  (l2_wvalid),
+    .s_wready  (l2_wready),
+    .s_wdata   (l2_wdata),
+    .s_wstrb   (l2_wstrb),
+    .s_wlast   (l2_wlast),
+    .s_bvalid  (l2_bvalid),
+    .s_bready  (l2_bready),
+    .s_bid     (l2_bid),
+    .s_bresp   (l2_bresp),
+    .m_clk     (clk_uncore),
+    .m_rst_n   (l3_rst_n_int),
+    .m_arvalid (l3_up_arvalid),
+    .m_arready (l3_up_arready),
+    .m_arid    (l3_up_arid),
+    .m_araddr  (l3_up_araddr),
+    .m_arlen   (l3_up_arlen),
+    .m_rvalid  (l3_up_rvalid),
+    .m_rready  (l3_up_rready),
+    .m_rid     (l3_up_rid),
+    .m_rdata   (l3_up_rdata),
+    .m_rlast   (l3_up_rlast),
+    .m_awvalid (l3_up_awvalid),
+    .m_awready (l3_up_awready),
+    .m_awid    (l3_up_awid),
+    .m_awaddr  (l3_up_awaddr),
+    .m_awlen   (l3_up_awlen),
+    .m_wvalid  (l3_up_wvalid),
+    .m_wready  (l3_up_wready),
+    .m_wdata   (l3_up_wdata),
+    .m_wstrb   (l3_up_wstrb),
+    .m_wlast   (l3_up_wlast),
+    .m_bvalid  (l3_up_bvalid),
+    .m_bready  (l3_up_bready),
+    .m_bid     (l3_up_bid),
+    .m_bresp   (l3_up_bresp)
+  );
+
+  l3_subsys #(
+    .L3_ASYNC_EN (1'b1)
+  ) u_l3_subsys (
+    .clk            (clk_uncore),
+    .rst_n          (rst_uncore_n),
+    .dft_test_mode  (1'b0),
+    .dft_scan_en    (1'b0),
+    .rst_sw_addr    (rst_sw_addr),
+    .sram_cfg       (DEFAULT_SRAM_CFG),
+    .l3_rst_n_o     (l3_rst_n_int),
+    .l3_init_done_o (l3_init_done),
+    .up_arvalid     (l3_up_arvalid),
+    .up_arid        (l3_up_arid),
+    .up_araddr      (l3_up_araddr),
+    .up_arlen       (l3_up_arlen),
+    .up_rready      (l3_up_rready),
+    .up_awvalid     (l3_up_awvalid),
+    .up_awid        (l3_up_awid),
+    .up_awaddr      (l3_up_awaddr),
+    .up_awlen       (l3_up_awlen),
+    .up_wvalid      (l3_up_wvalid),
+    .up_wdata       (l3_up_wdata),
+    .up_wstrb       (l3_up_wstrb),
+    .up_wlast       (l3_up_wlast),
+    .up_bready      (l3_up_bready),
+    .up_arready     (l3_up_arready),
+    .up_rvalid      (l3_up_rvalid),
+    .up_rid         (l3_up_rid),
+    .up_rdata       (l3_up_rdata),
+    .up_rlast       (l3_up_rlast),
+    .up_awready     (l3_up_awready),
+    .up_wready      (l3_up_wready),
+    .up_bvalid      (l3_up_bvalid),
+    .up_bid         (l3_up_bid),
+    .up_bresp       (l3_up_bresp),
+    .d_arready, .d_rvalid, .d_rid, .d_rdata, .d_awready, .d_wready, .d_bvalid, .d_bid, .d_bresp,
+    .d_rready, .d_bready, .d_arvalid, .d_arid, .d_araddr, .d_arlen, .d_awvalid, .d_awid, .d_awaddr, .d_awlen,
+    .d_wvalid, .d_wdata, .d_wstrb, .d_wlast
+  );
+
 endmodule
 `default_nettype wire

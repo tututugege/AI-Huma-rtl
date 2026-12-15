@@ -9,10 +9,11 @@
 // Order of SimCpu::cycle(): registered back2front -> front comb -> back comb -> back2front / hold registers.
 module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  import ttg_sram_pkg::*; (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // ---- icache memory side (AXI read master, DCache coherent probe) ----
   input  logic mem_req_ready,
   input  logic mem_req_accepted,
@@ -83,10 +84,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   output logic dtlb_walk_req_valid,
   output logic [VPN_W-1:0] dtlb_walk_req_vpn,
   output logic dtlb_walk_resp_consumed,
-  output logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH],
-  output logic [XLEN_BITS-1:0] out_commit_entry_uop_diag_val [COMMIT_WIDTH],
-  output logic out_mispred,
-  output logic [XLEN_BITS-1:0] out_redirect_pc,
   output logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
   output logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_replay [LSU_LDU_COUNT],
@@ -114,8 +111,14 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   output logic [2:0] peripheral_req_mmio_func3,
   output logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata,
   output logic peripheral_req_wen,
+  output logic rob_bcast_fence
+`ifndef SYNTHESIS
+  ,
+  output logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH],
+  output logic [XLEN_BITS-1:0] out_commit_entry_uop_diag_val [COMMIT_WIDTH],
+  output logic out_mispred,
+  output logic [XLEN_BITS-1:0] out_redirect_pc,
   output logic rob_bcast_exception,
-  output logic rob_bcast_fence,
   output logic rob_bcast_fence_i,
   output logic rob_bcast_flush,
   output logic rob_bcast_mret,
@@ -133,7 +136,44 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   output logic [5:0] rob_commit_uop_stq_idx [COMMIT_WIDTH],
   output logic [4:0] rob_commit_uop_type [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0] rob_commit_valid
+`endif
 );
+
+`ifdef SYNTHESIS
+  // Purely observational retirement/debug signals stripped from synthesis boundary ports (0 functional change)
+  logic [XLEN_BITS-1:0]          ftq_commit_info_resp_pc [COMMIT_WIDTH];
+  logic [XLEN_BITS-1:0]          out_commit_entry_uop_diag_val [COMMIT_WIDTH];
+  logic                          out_mispred;
+  logic [XLEN_BITS-1:0]          out_redirect_pc;
+  logic                          rob_bcast_exception;
+  logic                          rob_bcast_fence_i;
+  logic                          rob_bcast_flush;
+  logic                          rob_bcast_mret;
+  logic [XLEN_BITS-1:0]          rob_bcast_pc;
+  logic                          rob_bcast_sret;
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_br_taken;
+  logic [5:0]                    rob_commit_uop_dest_areg [COMMIT_WIDTH];
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_dest_en;
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_page_fault_inst;
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_page_fault_load;
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_page_fault_store;
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_rob_flag;
+  logic [ROB_IDX_WIDTH-1:0]      rob_commit_uop_rob_idx [COMMIT_WIDTH];
+  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_stq_flag;
+  logic [5:0]                    rob_commit_uop_stq_idx [COMMIT_WIDTH];
+  logic [4:0]                    rob_commit_uop_type [COMMIT_WIDTH];
+  logic [COMMIT_WIDTH-1:0]       rob_commit_valid;
+
+  logic unused_obs;
+  always_comb begin
+    unused_obs = ^{rob_bcast_mret, rob_bcast_sret, rob_bcast_pc,
+                   rob_commit_uop_page_fault_inst, rob_commit_uop_page_fault_load,
+                   rob_commit_uop_page_fault_store, rob_commit_uop_rob_flag, rob_commit_uop_stq_flag};
+    for (int i = 0; i < COMMIT_WIDTH; i++) begin
+      unused_obs ^= ^{rob_commit_uop_rob_idx[i], rob_commit_uop_stq_idx[i]};
+    end
+  end
+`endif
 
   // ---- PMU event bus, tier 1 (EXP-013): read by the testbench; the pmu counters are not on a CSR yet ----
   logic rob_bcast_interrupt, rob_bcast_flush_self;
@@ -189,7 +229,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   assign unused_back_ok = ^{unused_csr_sstatus, unused_ftq_commit_valid, unused_out_no_mispred,
                             unused_ftq2front_ready, unused_ftq2front_fire};
   back_top u_back (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .out_rf_valid(out_rf_valid),
     .out_rf_blk(out_rf_blk),
     .out_rf_type(out_rf_type),
@@ -303,7 +343,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   );
 
   core_front u_front (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .out_mispred,
     .out_rf_valid,
     .out_rf_blk,

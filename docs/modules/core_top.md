@@ -11,7 +11,7 @@ depth: 待测
 
 ## 1. 职责
 
-不含访存子系统的核心：把前端（`front_top`）、后端（`back_top`）和夹在它们之间的两个"胶水"寄存器接成一个核。边界之外是 `mem_top`（`soc_top` 里按端口名对接）。四个文件各管一块：
+不含访存子系统的核心逻辑包装：把前端（`front_top`）、后端（`back_top`）和夹在它们之间的两个"胶水"寄存器接成一个核，实例化于纯 `clk_core` 物理分区 `core_tile`（[core_tile.md](core_tile.md)）内部（综合与 P&R 不对 `u_core` 设硬阻隔）。四个文件各管一块：
 
 | 文件 | 管什么 |
 | --- | --- |
@@ -44,7 +44,8 @@ depth: 待测
 | 出 | `mem_req_*`、`mem_resp_ready`、`dc_req_*` | ICache 的请求 |
 | 出 | `itlb_walk_req_*`、`itlb_walk_flush`、`itlb_walk_resp_consumed`、`dtlb_walk_*` 同组 | 页表遍历请求 |
 | 出 | `lsu2dcache_load_ports_*`、`lsu2dcache_store_ports_*`、`peripheral_req_*` | LSU 的 load / store 口、MMIO 请求 |
-| 出 | `rob_commit_*`、`rob_bcast_*`、`out_mispred`、`out_redirect_pc`、`ftq_commit_info_resp_pc`、`out_commit_entry_uop_diag_val` | 退休流和重定向，给测试平台的逐条对比和 `soc_top` 的输出 |
+| 出（`rob_bcast_fence` 恒保留，其余仅 `` `ifndef SYNTHESIS ``） | `rob_commit_*`、`rob_bcast_*`、`out_mispred`、`out_redirect_pc`、`ftq_commit_info_resp_pc`、`out_commit_entry_uop_diag_val` | 纯观察性退休流与重定向（综合裁剪端口，仅保留 `rob_bcast_fence` 驱动 `u_ptw.sfence_flush`） |
+| 入 | `sram_cfg`（默认 `DEFAULT_SRAM_CFG`） | 静态 SRAM 裕度配置总线，透传至 `u_front`（BPU/ICache）与 `u_back`（ROB） |
 
 内部连线：`core_front` 的输入是后端本拍的输出（`out_mispred`、`out_rf_*`（块号、类别、pc）、`out_stall`、`out_redirect_pc`、`rob_bcast_fence / fence_i`、提交流、FTQ 提交信息（含 `blk_id`）、FTQ 寄存视图 `ftq2fe`、`csr_status_*`）；输出是给 `ftq_ibuf` 的 `front2ftq_*`（取指组：指令、缺页、`pf_inst_hi`、`ftq_idx`）和 `fe2ftq_s0 / s2 / pd`（对统一 FTQ 的写请求）。
 
@@ -125,6 +126,7 @@ RTL 里注释和代码不一致、值得清理的地方（只记录，没有改�
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：`core_top` 迁入 `core_tile`（薄逻辑封装，无硬物理阻隔）；将纯观察性 `rob_commit_*` 等退休诊断输出用 `` `ifndef SYNTHESIS `` 隔离（`rob_bcast_fence` 保留驱动 `u_ptw`），内部功能逻辑 100% 不变；新增带默认值 `sram_cfg` 端口并贯通至 `u_front` / `u_back`。
 - 2026-11-29 清理 E（前端）：`core_front2back` 输出 `back_valid / back_inst / back_page_fault / back_pf_inst_hi / back_ftq_idx` 改名为它们所接的 `front2ftq_valid / front2ftq_inst / front2ftq_page_fault_inst / front2ftq_pf_inst_hi / front2ftq_ftq_idx`（`core_front` 改为同名隐式连接）；对齐指纹读点 `bpu_ptab_base_pc` → `bpu_s2_base_pc`（只改名字，周期不变）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-29 清理 C：删 EXP-051 2-taken 双块残留（EXP-070 起不再产生）：`rtl/core` 文件没有改动；它整体透传的结构体 `fe2ftq_s0 / s2 / pd`、`ftq2fe`（`front_pkg`）删了 `pair`、`is_pair / base_b / a_len`、`nslots`、`ifu_pair / ifu_next_b_idx / pd_is_pair / pd_base_b / pd_a_len` 字段，见 front_top.md、ftq_ibuf.md（周期不变）。

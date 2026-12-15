@@ -8,7 +8,6 @@ module dcache_cover
 (
   input  logic                 clk,
   input  logic                 rst_n,
-  input  logic                 phase0,
   input  logic [CNT_W-1:0]     mshr_free,
   input  logic [CNT_W-1:0]     wb_free,
   input  logic [NSLOT-1:0]     slot_valid,
@@ -137,7 +136,7 @@ module dcache_cover
   cover property (@(posedge clk) disable iff (!rst_n)
     wb_req_valid && wb_resp_valid);
   cover property (@(posedge clk) disable iff (!rst_n)
-    fr_valid && phase0);
+    fr_valid);
   // a load that is both in the WriteBuffer and valid in the cache (the line cannot be in both)
   cover property (@(posedge clk) disable iff (!rst_n)
     |ld_byp_and_hit);

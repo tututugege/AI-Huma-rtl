@@ -7,12 +7,12 @@
 // On memory walk completion (wr_leaf / wr_pwc, mutually exclusive with lk_rd_en & lk_en): refills STLB/SP/PWC.
 // On sfence_flush: invalidates all valid bits and resets PLRU / RR state at posedge.
 module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim; (
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]  rst_sw_addr,
-  input  logic                      cpu_en,
+  input  sram_cfg_t                 sram_cfg = DEFAULT_SRAM_CFG,
   input  logic                      sfence_flush,
   // Cycle T: 1RW SRAM read launch
   input  logic                      lk_rd_en,
@@ -227,8 +227,8 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
 
   // ---- 1RW SRAM banks for 4KB STLB (standalone ttg_sram_1rw primitive) ----
   for (genvar w = 0; w < PT_STLB_WAYS; w++) begin : g_stlb_sram
-    wire bank_we = cpu_en && wr_stlb && !sfence_flush && (wr_stlb_way == PT_STLB_WAY_W'(w));
-    wire bank_re = cpu_en && lk_rd_en;
+    wire bank_we = wr_stlb && !sfence_flush && (wr_stlb_way == PT_STLB_WAY_W'(w));
+    wire bank_re = lk_rd_en;
     ttg_sram_1rw #(
       .DEPTH (PT_STLB_SETS),
       .WIDTH (STLB_ENTRY_W),
@@ -241,7 +241,8 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       .addr (bank_we ? wr_stlb_idx : lk_rd_idx),
       .wdata(wr_stlb_entry),
       .wmask(1'b1),
-      .rdata(stlb_rd_q[w])
+      .rdata(stlb_rd_q[w]),
+      .sram_cfg(sram_cfg)
     );
   end
 
@@ -254,7 +255,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       sp_rr_q      <= '0;
       pwc_valid_q  <= '0;
       pwc_rr_q     <= '0;
-    end else if (cpu_en) begin
+    end else begin
       if (sfence_flush) begin
         stlb_valid_q <= '0;
         stlb_plru_q  <= '0;
@@ -284,7 +285,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
 
   // ---- Non-reset payload FFs: SP CAM & PWC ----
   always_ff @(posedge clk) begin
-    if (cpu_en && !sfence_flush) begin
+    if (!sfence_flush) begin
       if (wr_sp) begin
         sp_global_q[wr_sp_slot] <= wr_glob;
         sp_lvl_q[wr_sp_slot]    <= wr_level;

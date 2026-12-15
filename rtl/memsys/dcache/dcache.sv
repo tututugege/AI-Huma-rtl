@@ -3,12 +3,12 @@
 // DCache domain top (64 KiB 4-way VIPT Scheme B): port adaptation and wiring only (docs/modules/dcache.md).
 module dcache
   import dcache_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic                 clk,
   input  logic                 rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
-  input  logic                 cpu_phase0,
+  input  sram_cfg_t            sram_cfg = DEFAULT_SRAM_CFG,
   // routed LSU request
   input  logic                 ld_req_valid  [NLD],
   input  logic                 ld_req_tlb_ok [NLD],
@@ -317,7 +317,7 @@ module dcache
   wire [SET_W-1:0] arr_fs_set = (probe_syn.state == SYN_EVICT_S2) ? probe_syn.syn_set : s2f_set;
 
   dcache_arr u_arr (
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .s1_rd_en(s1_rd_en), .s1_rd_set(s1_rd_set), .s1_ld_data_re(s1_ld_data_re), .s1_rd_wbank(s1_rd_wbank),
     .s1_fs_en(s1_fs_en), .s1_fs_set(s1_fs_set),
     .probe_rd_en(probe_rd_en), .probe_rd_set(probe_rd_set),
@@ -475,12 +475,12 @@ module dcache
 
   logic [LINE_W-1:0] pub_fill_line;
   dcache_resp u_resp (
-    .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0),
+    .clk(clk), .rst_n(rst_n),
     .ld_valid(s2ld_valid), .ld_data(s2ld_data), .ld_id(ld_id_w),
     .ld_retry(s2ld_retry), .ld_bconf(s2ld_bconf), .ld_replay(s2ld_replay),
     .st_valid(s2st_valid), .st_replay(s2st_replay), .st_id(st_id_w),
     .fill_valid(fill_valid), .rel_event(rel_event), .fill_line(s2f_line),
-    .slot_addr(slot_addr), .slot_data(slot_data), .slot_strb(slot_strb), .slot_l2(slot_l2),
+    .slot_addr(slot_addr),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_dirty(fr_dirty), .fr_data(fr_data),
     .frf_dirty(frf_dirty), .frf_data(frf_data), .pend_valid(pend_valid),
     .pub_ld_valid(pub_ld_valid), .pub_ld_data(ld_resp_data), .pub_ld_id(ld_resp_id),
@@ -498,7 +498,7 @@ module dcache
       !(slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i]) || $onehot0(ld_lu_way_oh[i]));
   end
   dcache_cover u_cover (
-    .clk(clk), .rst_n(rst_n), .phase0(cpu_phase0), .mshr_free(mshr_free), .wb_free(wb_free),
+    .clk(clk), .rst_n(rst_n), .mshr_free(mshr_free), .wb_free(wb_free),
     .slot_valid(slot_valid), .slot_replayed(slot_replayed), .slot_addr(slot_addr), .retry_issue(retry_issue),
     .pend_valid(pend_valid), .s2f_valid(s2f_valid), .same_fill(same_fill), .fill_valid(fill_valid),
     .evict_valid(evict_valid),

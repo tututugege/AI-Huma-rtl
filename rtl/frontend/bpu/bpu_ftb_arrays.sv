@@ -2,10 +2,11 @@
 `default_nettype none
 
 module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  import ttg_sram_pkg::*; (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // S0 uFTB + A0 2-Ahead 1RW SRAM read launch
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  logic                    ah_rd_en,
@@ -225,7 +226,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   bpu_ftb_tab #(
     .SETS(FTB_S1_SETS), .WAYS(FTB_S1_WAYS), .NB(BPU_FTB1_BANKS), .TAG_W(FTB_S1_TAG_W), .TAG("BPU_FTB1")
   ) u_ftb1 (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .rd_en(s0_ftb_read), .rd_base(s0_base), .rd_cmp_base(s1_base),
     .rd_hit(s1_ftb_hit), .rd_way(s1_ftb_way), .rd_ent(s1_ftb_ent),
     .far_hi_o(far_hi),
@@ -239,7 +240,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   // ---- 3. 2-Way 6-table 2-Ahead ExBlockTage (4-Bank 512x128b 1RW -> 48 x 512x72 macros) ----
   bpu_ftb_ex_tage u_ah_ex_tage (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .ah_bank_req, .rd_en(ah_rd_en), .rd_sup(ah_tage_sup), .rd_ix(ah_rd_ex_ix),
     .rd_raw(ah_sram_raw.ex_tage_raw), .use_alt_o(ah_use_alt),
     .upd_en(tage_update_v_q), .upd_ix(tage_update_q.ix), .upd_sl(tage_update_q.slot),
@@ -251,7 +252,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   // ---- 4. 4-table 512-entry 2-Ahead ITT (2-Bank 256x52b 1RW -> 8 x 256x64 macros) ----
   bpu_ftb_itt #(.N_ENT(FTB_ITT_N), .NB(BPU_ITT_BANKS), .HOLD_RD0(1'b1), .TAG("BPU_AITT")) u_aitt (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .rd_en(ah_rd_en), .rd_sup(ah_itt_sup), .rd_ix(ah_rd_itt_ix), .rd_raw(ah_sram_raw.itt_raw),
     .upd_en(itt_update_v_q), .upd_ix(itt_update_q.ix),
     .upd_target(sv39_unpack(itt_update_q.target)), .upd_meta(itt_update_q.meta),

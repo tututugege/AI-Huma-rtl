@@ -2,10 +2,11 @@
 `default_nettype none
 
 module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  import ttg_sram_pkg::*; (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
   input  logic                  rd_en,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
@@ -256,6 +257,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
       .clk         (clk),
       .rst_n       (rst_n),
       .rst_sw_addr (rst_sw_addr),
+      .sram_cfg    (sram_cfg),
       .rd0_en      (rd_en && !rd_sup[t]),
       .rd0_addr    (rd_ix.idx[t]),
       .rd0_data    (tbl_rd0[t]),

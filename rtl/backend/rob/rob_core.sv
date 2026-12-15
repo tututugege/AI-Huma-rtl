@@ -14,13 +14,14 @@
 // A mispredict keeps the entries up to the branch (the tail moves to the entry after it).
 module rob_core
   import ttg_cfg_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
   import rob_pkg::*;
   import ftq_ibuf_pkg::FTQ_PC_BANKS;
 (
   input  logic                       clk,
   input  logic                       rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]   rst_sw_addr,
+  input  sram_cfg_t                  sram_cfg = DEFAULT_SRAM_CFG,
   // inputs
   input  logic                       dec_mispred,
   input  logic                       ren_walking,      // Ren forward walk in progress (1R1W RenLog: pause commit)
@@ -367,7 +368,8 @@ module rob_core
       .we   (bank_we[b]),
       .waddr(bank_line[b]),
       .wdata(bank_inst_word[b]),
-      .wmask(1'b1)
+      .wmask(1'b1),
+      .sram_cfg(sram_cfg)
     );
   end
   ttg_onehot_mux #(.N(NB), .W(32)) u_head_inst_mux (.sel(hb_oh_q), .data(bank_inst_rd), .out(head_inst_word));

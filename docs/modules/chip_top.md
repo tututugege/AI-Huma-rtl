@@ -11,8 +11,9 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 1. 职责
 
-面向未来流片与 FPGA 原型的真实芯片顶层。将 `core_top` 与 `mem_top #(.EXT_MMIO_EN(1'b1))` 封装为核子系统，并在外层接入全套真实可综合片上基础设施：
-- **时钟/复位管理（`soc_crg`）**：2-FF 异步复位同步释放（`soc_rst_sync`），支持 `por_rst_n`、`ext_ndmreset`（为 v2 JTAG Debug Module 预留）、`sw_rst_req` 复位合并及 DFT `dft_test_mode`/`dft_scan_en` 旁路钩子；同步释放后再经 `ttg_rst_sweep` 保持 `SRAM_SWEEP_CYCLES`（4100）拍，让所有 SRAM 包装在复位里把阵列清成初值（`common.md` 4.1 节；软复位同样重新清零，`soc_sram` 不清；DFT 测试模式旁路展宽）；将慢速异步 `clk_rtc` 边沿经 3-FF CDC（`soc_cdc_pulse`）转为 `clk_core` 域单拍 `rtc_tick`。
+面向未来流片与 FPGA 原型的真实芯片顶层。采用真物理两级平级结构：`u_core_tile`（纯 `clk_core` 物理分区 `core_tile #(.EXT_MMIO_EN(1'b1))`，见 [core_tile.md](core_tile.md)）+ `u_l2_l3_cdc` + 平级 `u_l3_subsys`（`clk_uncore` 域共享 L3，见 [l3_async_cdc.md](l3_async_cdc.md)）+ `u_l3_xbar_cdc`，并在外层接入全套真实可综合片上基础设施：
+- **时钟/复位管理（`soc_crg`）**：2-FF 异步复位同步释放（`soc_rst_sync`），支持 `por_rst_n`、`ext_ndmreset`（为 v2 JTAG Debug Module 预留）、`sw_rst_req` 复位合并及 DFT `dft_test_mode`/`dft_scan_en` 旁路钩子（`dft_scan_en` 同时贯通至 `u_core_tile`、`u_l3_subsys` 与 `u_crg`）；同步释放后再经 `ttg_rst_sweep` 保持 `SRAM_SWEEP_CYCLES`（4100）拍，让所有 SRAM 包装在复位里把阵列清成初值（`common.md` 4.1 节；软复位同样重新清零，`soc_sram` 不清；DFT 测试模式旁路展宽）；将慢速异步 `clk_rtc` 边沿经 3-FF CDC（`soc_cdc_pulse`）转为 `clk_core` 域单拍 `rtc_tick`。
+- **安全静态 SRAM 配置桩**：`chip_top` 顶层统一将 `sram_cfg` 静态绑死为 `ttg_sram_pkg::DEFAULT_SRAM_CFG`（`'{rm: 4'b0010, rme: 1'b0, test1: 1'b0}`，禁止活态软件可写 MMIO 寄存器）并贯通至 `u_core_tile`、`u_l3_subsys` 与 `u_sram`。
 - **真实双层 Full-AXI4 互连（`soc_axi` + `soc_xbar`，详见 [soc_axi.md](soc_axi.md)）**：
   - **Tier-1（256-bit System AXI4 Crossbar）**：核 LLC 出口经 5 通道寄存器切片（`soc_axi_reg_slice`）隔离时序后进入 1M×2S 交叉开关（支持 16 读在途）。`S0`（DDR）经可参数化多在途位宽转换器（`soc_axi_downsizer`，256b → `DDR_DATA_W` = 64/128/256b）与输出 `soc_axi_reg_slice` 直出芯片引脚；`S1`（片上空间）经 256b→64b `soc_axi_downsizer` 进入 Tier-2（支持 LLC 对片上 SRAM/BootROM 的读写突发）。
   - **Tier-2（64-bit On-Chip AXI4 Crossbar）**：2M（M0 = 核独立 64b Full-AXI4 MMIO，彻底绕开 LLC；M1 = Tier-1 片上通路）× 3S（原生 Full-AXI4 突发 `soc_bootrom`、原生 Full-AXI4 突发 64 KiB `soc_sram`、`soc_axi_to_lite` 外设桥）+ 内置多拍突发 `DECERR` 从口。
@@ -47,15 +48,17 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 ## 4. 结构
 
 ```
- por_rst_n / sw_rst_req / ext_ndmreset(恒 0) ─► soc_crg ─► sys_rst_n（同步释放 + ttg_rst_sweep 展宽）、rtc_tick
- core_top (u_core) ◄─ .* ─► mem_top #(.EXT_MMIO_EN(1)) (u_mem) ─ LLC 256b / MMIO 64b ─► soc_xbar (u_xbar, 见 soc_axi.md)
-                                                                    ├─► DDR 引脚（DDR_DATA_W）
-                                                                    └─► soc_bootrom / soc_sram / soc_clint / soc_plic / soc_uart / soc_sysctrl（见 soc_periph.md）
+ por_rst_n / rst_uncore_n / sw_rst_req ─► soc_crg ─► sys_rst_n（同步释放 + ttg_rst_sweep 展宽）、rtc_tick
+ core_tile #(.EXT_MMIO_EN(1)) (u_core_tile, clk_core)
+   ├─ 256b L2 AXI4 ─► u_l2_l3_cdc ─► l3_subsys (u_l3_subsys, l3_clk) ─► u_l3_xbar_cdc ─► soc_xbar (u_xbar)
+   └─ 64b MMIO AXI4 ───────────────────────────────────────────────────────────────────► soc_xbar (u_xbar)
+                                                                                           ├─► DDR 引脚（DDR_DATA_W）
+                                                                                           └─► soc_bootrom / soc_sram / soc_clint / soc_plic / soc_uart / soc_sysctrl
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `soc/chip_top/chip_top.sv` | 316 | 芯片顶层：`soc_crg`、`core_top`、`mem_top`、`soc_xbar` 与六个外设的例化和连线；`OC_ID_W = DDR_ID_W + 1` |
+| `soc/chip_top/chip_top.sv` | — | 芯片顶层：`soc_crg`、`core_tile`、平级 `u_l2_l3_cdc` / `u_l3_subsys` / `u_l3_xbar_cdc`、`soc_xbar` 与六个外设的例化和连线；`OC_ID_W = DDR_ID_W + 1` |
 | `soc/soc_pkg/soc_pkg.sv` | 46 | 从口编号 `SLV_*`、地址 `ADDR_*`（`soc_decode_slave` 用它们译码）、`PLIC_NUM_SRC = 8`；AXI 响应码在 `soc_axi_pkg` |
 | `soc/soc_crg/soc_crg.sv` | 43 | 复位合并（`por_rst_n & ~ext_ndmreset & ~sw_rst_req`，DFT 测试模式只看 `por_rst_n`）、同步释放、`ttg_rst_sweep` 展宽、RTC 脉冲 |
 | `soc/soc_crg/soc_rst_sync.sv` | 22 | 2 级触发器的异步置位、同步释放 |
@@ -91,6 +94,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为平级 `u_core_tile`（`core_tile #(.EXT_MMIO_EN(1'b1))`）+ `u_l2_l3_cdc` + `u_l3_subsys` + `u_l3_xbar_cdc`；保持共同复位源与对称复位互锁语义 100% 不变；`-DSYNTHESIS` 隔离观察性端口（顶层 0 根 `rob_commit_*`）；贯通静态 `DEFAULT_SRAM_CFG` 与 `dft_scan_en`（消除 `soc_crg` `unused_dft`）；删除死 `phase0` 线。
 - 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`（`L3_ASYNC_EN=1` 时合并 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时驱动 `u_crg` 与 `u_l3_subsys`，杜绝单边热复位），并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。

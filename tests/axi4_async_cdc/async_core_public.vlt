@@ -1,6 +1,6 @@
 `verilator_config
-public_flat_rd -module "soc_top_async_l3" -var "peripheral_req_mmio_addr"
-public_flat_rd -module "soc_top_async_l3" -var "peripheral_req_mmio_func3"
+public_flat_rd -module "core_tile" -var "peripheral_req_mmio_addr"
+public_flat_rd -module "core_tile" -var "peripheral_req_mmio_func3"
 public_flat_rd -module "back_top" -var "rob_bcast_interrupt"
 public_flat_rd -module "back_top" -var "rob_bcast_flush_self"
 public_flat_rd -module "lp_core" -var "sq"

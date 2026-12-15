@@ -2,7 +2,7 @@
 // Clean Multi-Bank single-port 1RW synchronous SRAM wrapper for BPU arrays (1-Taken: 1 rd0 + 1 wr + optional clr/rst).
 `default_nettype none
 
-module bpu_sram_1rw_banked import ttg_sram_pkg::SRAM_SWEEP_AW; #(
+module bpu_sram_1rw_banked import ttg_sram_pkg::*; #(
   parameter bit DIRECT_CE=0, PREDECODE=0,
   parameter int    W           = 64,
   parameter int    DEPTH       = 4096,
@@ -17,6 +17,7 @@ module bpu_sram_1rw_banked import ttg_sram_pkg::SRAM_SWEEP_AW; #(
   input  logic                     clk,
   input  logic                     rst_n,   // array sweep to INIT while low (ttg_sram_1rw INIT_SWEEP)
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // Predict read port 0
   input logic [NB-1:0] bank_ce, bank_read,
   input  logic                     rd0_en,
@@ -124,7 +125,8 @@ module bpu_sram_1rw_banked import ttg_sram_pkg::SRAM_SWEEP_AW; #(
       .addr (bk_addr[b]),
       .wdata(bk_wdata[b]),
       .wmask(bk_wmask[b]),
-      .rdata(bk_rdata[b])
+      .rdata(bk_rdata[b]),
+      .sram_cfg(sram_cfg)
     );
   end
 

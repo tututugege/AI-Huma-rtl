@@ -4,7 +4,7 @@
 // - Under SYNTH_SMIC12_SRAM: instantiates 2x sm12_ehdsram_4096x256_wm with .WEM tied high locally at macro pins
 //   (eliminating 8,192 slice-level WEM wires) and .LS driven by registered ls_i (gated low during !rst_n).
 // - Under Verilator sim / Yosys: clean 1D array inferred as $mem_v2 with SVA asserting en |-> !ls_eff.
-module l3_data_sram #(
+module l3_data_sram import ttg_sram_pkg::*; #(
   parameter int DEPTH = 4096,
   parameter int WIDTH = 512
 ) (
@@ -17,7 +17,8 @@ module l3_data_sram #(
   input  logic                     we,
   input  logic [$clog2(DEPTH)-1:0] addr,
   input  logic [WIDTH-1:0]         wdata,
-  output logic [WIDTH-1:0]         rdata
+  output logic [WIDTH-1:0]         rdata,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG
 );
 
   /* verilator lint_off UNUSEDSIGNAL */
@@ -38,7 +39,7 @@ module l3_data_sram #(
       end
       sm12_ehdsram_4096x256_wm u_macro (
         .CLK(clk), .ME(en), .WE(we), .ADR(addr), .D(d_p), .WEM({256{1'b1}}), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0),
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm),
         .WA(3'd0), .WPULSE(3'd0), .LS(ls_eff), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
@@ -56,6 +57,8 @@ module l3_data_sram #(
   end
 
   assign rdata = rdata_q;
+  logic unused_sram_cfg;
+  assign unused_sram_cfg = ^sram_cfg;
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) en |-> !ls_eff);

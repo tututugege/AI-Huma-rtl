@@ -35,7 +35,7 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 | 路由请求 id | 4 位计数器（RT_ID_W），高位补 0、第 31 位置 1 | `RT_ID_W`、`mem_route_req.sv` |
 | 数据字 | XLEN = 64（`dcache_resp_load_data`、`ptw_event_data`），给 ICache 的是 32 位 | `XLEN_BITS` |
 | store 位宽 | 数据 `XLEN_BITS`、strb `ST_STRB_W = XLEN/8 + 1`、第二字 `DST_L2_W` | `memcpu_pkg`、`ttg_cfg_pkg` |
-| 状态更新时机 | 只在 `cpu_en`（= `phase0`，现行配置恒为 1）更新 | |
+| 状态更新时机 | 同频每拍更新（原 `cpu_en` / `phase0` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
 ## 3. 接口
 
@@ -128,6 +128,7 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：删除 `mem_route` / `mem_route_state` 恒为 `1'b1` 的死 `cpu_en` 端口与门控（0 周期变化）。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B）：`mem_route_{state,req,resp}.sv` 与 `mem_route.sv` 升级为纯 FF 驱动的 **4-Color PA 一致性探测状态机**（`probe_active_q`/`probe_cont_q`/`probe_next_step_q`/`probe_owner_q`/`probe_addr_q`/`probe_step_q`/`probe_c0_q`/`ic_hint_color_q`/`ic_pend_valid_q`），零 `dcache_resp → dcache_req` 组合反馈；PTW 与步骤 0 并行发射 `MASTER_PTW_R` 读并按 `!probe_active_q` 门控交付；新增 `dcache_resp_load3_bconf` 支持同色步银行冲突重试；监听 `dcache_dirty_evict_valid/line` 与 `dcache_wb_valid_mask/wb_line_addr` 维护 `ptw_dirty_evict_seen_q`/`ptw_wait_wb_q`/`ptw_l2_reissue_q` 与 `ic_dirty_evict_seen_q`/`ic_wait_wb_q`，PTW 丢弃过期 R-beat 并于 WB 排空后重发纯 FF AR，ICache 于 WB 排空后经 `icache_resp_l2_stale` 通知 `icache` 取消/重取过期并行回填；同步透传 `lsu_req_load_tlb_ok` 与 `lsu_req_store_vcolor`。
 - 2026-12-01（EXP-076 Phase 2，PTW→L2）：PTW 改为「L1D 仅查找一致性探测（共享 P3 `icache_probe`、零 L1D 污染）+ 缺失直连私有 L2 `MASTER_PTW_R = 2`」；新增 `ptw_axi_*` 端口及 `ptw_l2_busy_q` / `ptw_l2_sent_q` / `ptw_l2_addr_q` / `ptw_l2_req_id_q` / `ptw_l2_axi_id_q` 状态，移除旧的 `ptw_wait_q` L1D 填充等待路径。
 - 2026-11-28 清理：`mem_route.sv` 文件头去掉已删除的 `spec/mem_route.io` 引用；`memcpu_pkg.sv` 的 `NST` 注释已改正（周期不变）。

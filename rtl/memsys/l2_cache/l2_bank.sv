@@ -11,11 +11,12 @@
 // - 16-entry ring-buffer r_out_q with single-level parallel waiter write; registered *_cnt_q & AR/AW exported.
 module l2_bank
   import l2_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   input  logic [L2_BANK_W-1:0]     bank_id_i,
   // Egress pop (Step 1: bank r_out_q front -> up_r_q)
   input  logic                 egress_pop,
@@ -297,7 +298,8 @@ module l2_bank
     .addr  (tag_we ? tag_wset : tag_rset),
     .wdata (tag_wdata),
     .wmask (1'b1),
-    .rdata (tag_rdata)
+    .rdata (tag_rdata),
+    .sram_cfg (sram_cfg)
   );
 
 `ifndef SYNTHESIS
@@ -330,7 +332,8 @@ module l2_bank
       .addr  (data_addr),
       .wdata (data_wdata),
       .wmask (1'b1),
-      .rdata (data_rdata[w])
+      .rdata (data_rdata[w]),
+      .sram_cfg (sram_cfg)
     );
 
 `ifndef SYNTHESIS

@@ -38,7 +38,7 @@ depth: 44 层（ptw_walk，单模块综合 5446 cells / 21 $mem_v2，2026-11-22�
 | L2 TLB 大页 CAM | 8 项（2MB / 1GB，轮转替换） | `L2TLB_SP_ENTRIES`（`ttg_cfg_pkg`） |
 | Sv39 PWC | 16 项（L2/L1 非叶 PTE，轮转替换） | `L2TLB_PWC_ENTRIES`（`ttg_cfg_pkg`） |
 | 数据字 | `XLEN_BITS = 64`，PTE 直接用 64 位 | |
-| 状态更新时机 | 只在 `cpu_en`（现行配置恒为 1）更新 | |
+| 状态更新时机 | 同频每拍更新（原 `cpu_en` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
 ## 3. 接口
 
@@ -129,6 +129,7 @@ depth: 44 层（ptw_walk，单模块综合 5446 cells / 21 $mem_v2，2026-11-22�
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：删除 `ptw_walk` / `ptw_walk_client` / `ptw_walk_engine` / `ptw_walk_l2tlb` 恒为 `1'b1` 的死 `cpu_en` 端口；贯通带默认值的 `sram_cfg` 端口至 STLB 4 颗 `ttg_sram_1rw`（0 周期变化）。
 - 2026-11-29 清理 E：改名 `ptw_state_e` 的 `PW_L1_REQ/WAIT` → `PW_FIRST_REQ/WAIT`、`PW_L2_REQ/WAIT` → `PW_NEXT_REQ/WAIT`，`ptw_walk_engine` 的 `l1_ppn_q` → `next_ppn_q`、`go_level0` → `go_next`、`in_l1_wait/in_l2_wait` → `in_first_wait/in_next_wait`（`l2_` 只指 L2 TLB）（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重（周期不变）。`ptw_walk_l2tlb` 删除本地 `plru_update / plru_victim`（与 `ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim` 逐字相同），改为按名导入后者。
 - 2026-11-28 清理：`ptw_walk.sv` 文件头去掉已删除的 `spec/ptw_walk.io` 引用；删 `ptw_walk_pte.sv` 一处无效 waiver（周期不变）。

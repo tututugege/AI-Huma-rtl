@@ -10,7 +10,6 @@
 module peripheral_axi_ctl import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   input  logic clk,
   input  logic rst_n,
-  input  logic cpu_en,
   // LSU request
   input  logic        req_is_mmio,
   input  logic        req_wen,
@@ -124,7 +123,7 @@ module peripheral_axi_ctl import memcpu_pkg::*; import ttg_cfg_pkg::*; (
       wdata_q      <= '0;
       rdata_q      <= '0;
       func3_q      <= 3'd0;
-    end else if (cpu_en) begin
+    end else begin
       busy_q       <= busy_d;
       accepted_q   <= accepted_d;
       resp_valid_q <= resp_valid_d;

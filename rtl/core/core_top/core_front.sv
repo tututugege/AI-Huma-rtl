@@ -3,10 +3,11 @@
 
 module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   import bpu_types_pkg::FTB_BLK_ID_W; import icache_pkg::*; import tlb_mmu_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  import ttg_sram_pkg::*; (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // ---- from the back end (cycle t) ----
   input  logic        out_mispred,
   input  logic        out_rf_valid,
@@ -155,7 +156,7 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   logic [FTQ_IDX_WIDTH-1:0] fe_ftq_idx;
 
   front_top u_front (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .be_refetch                 (b2f_refetch),
     .be_refetch_address         (b2f_refetch_address),
     .be_rf_valid                (b2f_rf_valid),

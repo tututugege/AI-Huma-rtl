@@ -1,7 +1,7 @@
 ---
 module: common
 area: core
-rtl: rtl/common（ttg_cfg_pkg.sv、fp_pkg.sv、ttg_first_set.sv、ttg_onehot_mux.sv、ttg_onehot_to_idx.sv、ttg_popcount.sv、ttg_pick_k.sv；sram/ttg_sram_pkg.sv、ttg_sram_1rw.sv、ttg_sram_1r1w.sv、ttg_rst_sweep.sv）
+rtl: rtl/common（ttg_cfg_pkg.sv、fp_pkg.sv、ttg_util_pkg.sv、ttg_first_set.sv、ttg_onehot_mux.sv、ttg_onehot_to_idx.sv、ttg_popcount.sv、ttg_pick_k.sv、ttg_async_fifo.sv、ttg_icg.sv；sram/ttg_sram_pkg.sv、ttg_sram_1rw.sv、ttg_sram_1r1w.sv、ttg_rst_sweep.sv）
 model: 配置包对应 trace-model include/config.h（经 harness/tools/gen_cfg_pkg.py 取值）；fp_pkg 的 FP 延迟取自同一份 config.h；五个组合原语和 SRAM 包装是 RTL 独有，模型里没有对应
 status: 原语有穷举测试（make prims）和综合 / 仿真两种写法的等价测试（tests/common_prims/run.sh 100k PASS；`EXP-083` 将 `ttg_popcount` 综合路径压平为无递归子模块边界的 3:2 CSA Wallace 树）；整核 `fm_gate.sh` 78/78，周期对 scripts/ref_cycles.txt
 depth: 待测（第 6 节只有从代码读出的估计）
@@ -68,7 +68,8 @@ depth: 待测（第 6 节只有从代码读出的估计）
 | `ttg_onehot_to_idx.sv` | 20 | 独热转下标 |
 | `ttg_popcount.sv` | 38 | 数 1 的个数（统一 3:2 CSA Wallace 树，无 `SYNTHESIS` 分叉） |
 | `ttg_pick_k.sv` | 90 | 并行找最低的 K 个 1（统一 Sklansky 二进制分治计数树 `O(NK log N)`，无 `SYNTHESIS` 分叉） |
-| `sram/ttg_sram_pkg.sv` | 15 | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13` |
+| `ttg_icg.sv` | — | 统一集成时钟门控原语（负沿锁存 + AND，带 `te_i` = `dft_scan_en` 旁路与 `!rst_n` 复位期间保钟） |
+| `sram/ttg_sram_pkg.sv` | — | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13`、打包配置 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}` |
 | `sram/ttg_sram_1rw.sv` | 405 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 SMIC 12nm SFe LVT 映射） |
 | `sram/ttg_sram_1r1w.sv` | 225 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
 | `sram/ttg_rst_sweep.sv` | 30 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
@@ -125,6 +126,7 @@ depth 待测。从代码读出的、未综合验证的情形：
 生成器参数：`gen_cfg.sh` 的 `-DXLEN=64 -DRVC=1 -DFP=1` 以及追加的 `-D<macro>=<val>`；`SIM_SRC`（模型目录）；`lint_chip.sh` 的 `CFG`。模型侧 `config.h` 的 `CFG_*` 宏（`CFG_AGU_SHARED`、`CFG_INT_CLUSTERS`、`CFG_INT_IQ_SIZE`、`CFG_INT_IQ_ENQ_WIDTH`、`CFG_MEM_IQ_SIZE`、`CFG_MEM_IQ_ENQ_WIDTH`、`CFG_FPRF_NUM`、`CFG_FP_IQ_SIZE`、`CFG_PRF_NUM`、`CFG_ROB_NUM` 等）。
 
 ## 10. 变更记录
+- 2026-12-15（`rtl/tapeout-hier`）：① `ttg_sram_pkg.sv` 新增打包结构体 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全静态默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}`；② `ttg_sram_1rw.sv` / `ttg_sram_1r1w.sv` 新增带默认值端口 `input sram_cfg_t sram_cfg = DEFAULT_SRAM_CFG`，在 `` `ifdef SYNTH_SMIC12_SRAM `` 宏例化中替换原写死的 `.RM/.RME/.TEST1` 字面量；③ 新增 `rtl/common/ttg_icg.sv` 统一时钟门控原语（负沿锁存 + AND，含 `te_i` DFT 旁路与 `!rst_n` 保钟）。
 - 2026-11-29 清理 D：新增 `ttg_util_pkg`（`ttg_rob_younger`、`ttg_plru4_touch` / `ttg_plru4_victim`），替换 ISU、EXU、PRF、LSU、DCache、PTW、LLC Bingo 里各自的副本；`scripts/rtl_files.sh` 改为先列 `rtl/common` 下的包，别的包可以 import 它（周期不变）。
 
 - 2026-11-28 清理：`ttg_sram_1r1w` 删 `WRITE_FIRST = 0`（读优先）分支，全仓 12 个例化都传 1，参数随后删除（周期不变）；`ttg_sram_pkg::SRAM_SWEEP_CYCLES` 加窄豁免（只被 SRAM 包装和 `soc_top` 读，按目录 lint 时报 UNUSEDPARAM，此前 `lint.sh rtl/common` 和多个 `rtl/soc/*` 目录因此失败）。

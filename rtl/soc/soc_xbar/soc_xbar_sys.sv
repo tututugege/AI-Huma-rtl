@@ -11,7 +11,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
 ) (
   input  logic                    clk,
   input  logic                    rst_n,
-  // Core LLC 256-bit AXI4 port (from mem_top d_*)
+  // Core LLC 256-bit AXI4 port (from u_l3_subsys / u_l3_xbar_cdc)
   input  logic                    c_arvalid,
   output logic                    c_arready,
   input  logic [5:0]              c_arid,

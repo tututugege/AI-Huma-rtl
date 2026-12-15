@@ -2,7 +2,7 @@
 `default_nettype none
 
 module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; #(
+  import ttg_sram_pkg::*; #(
   parameter int    SETS   = FTB_S1_SETS,
   parameter int    WAYS   = FTB_S1_WAYS,
   parameter int    NB     = BPU_FTB1_BANKS,
@@ -12,6 +12,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // Predict read port 0 (1RW sync launch with rd_en/rd_base)
   input  logic                    rd_en,
   input  logic [XLEN_BITS-1:0]    rd_base,
@@ -274,7 +275,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     .HAS_RST(1'b0), .HAS_CLR_RD(1'b1), .HOLD_RD0(1'b0), .TAG(TAG)
   ) u_mem (
     .bank_ce('0), .bank_read('0),
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .rd0_en(rd_en), .rd0_addr(rd_set0), .rd0_data(raw_rd0),
     .clr_rd_en(clr_rd_fire), .clr_rd_addr(clr_rd_set), .clr_rd_data(raw_clr_rd),
     .wr_en(sram_wr_en), .wr_addr(sram_wr_addr), .wr_data(sram_wr_data), .wr_wmask(sram_wr_wmask),

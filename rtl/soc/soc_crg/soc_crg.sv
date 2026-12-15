@@ -19,12 +19,15 @@ module soc_crg import ttg_sram_pkg::SRAM_SWEEP_AW; (
   output logic                     rtc_tick
 );
 
+  logic dft_rst_bypass;
+  assign dft_rst_bypass = dft_test_mode || dft_scan_en;
+
   logic raw_sys_rst_n;
-  assign raw_sys_rst_n = dft_test_mode ? por_rst_n : (por_rst_n & ~ext_ndmreset & ~sw_rst_req);
+  assign raw_sys_rst_n = dft_rst_bypass ? por_rst_n : (por_rst_n & ~ext_ndmreset & ~sw_rst_req);
 
   logic sync_rst_n;
   soc_rst_sync u_sys_rst (
-    .clk(clk_core), .raw_rst_n(raw_sys_rst_n), .dft_test_mode(dft_test_mode), .rst_n(sync_rst_n)
+    .clk(clk_core), .raw_rst_n(raw_sys_rst_n), .dft_test_mode(dft_rst_bypass), .rst_n(sync_rst_n)
   );
   /* verilator lint_off PINCONNECTEMPTY */
   logic swept_rst_n;
@@ -32,14 +35,11 @@ module soc_crg import ttg_sram_pkg::SRAM_SWEEP_AW; (
     .clk(clk_core), .rst_n_i(sync_rst_n), .rst_n_o(swept_rst_n), .sw_addr_o(rst_sw_addr), .init_done()
   );
   /* verilator lint_on PINCONNECTEMPTY */
-  assign sys_rst_n = dft_test_mode ? sync_rst_n : swept_rst_n;   // scan: reset controllable from the pin
+  assign sys_rst_n = dft_rst_bypass ? sync_rst_n : swept_rst_n;  // scan/ATPG: reset controllable from the pin
 
   soc_cdc_pulse u_rtc_tick (
     .dst_clk(clk_core), .dst_rst_n(sys_rst_n), .src_sig(clk_rtc), .pulse_out(rtc_tick)
   );
-
-  logic unused_dft;
-  assign unused_dft = dft_scan_en;
 
 endmodule
 

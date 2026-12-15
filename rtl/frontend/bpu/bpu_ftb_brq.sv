@@ -2,10 +2,11 @@
 `default_nettype none
 
 module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; (
+  import ttg_sram_pkg::*; (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // S2 ftb_rec single write port
   input  logic                    rec_wr_en,
   input  logic [FTB_REC_W-1:0]    rec_wr_addr,
@@ -112,7 +113,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       .addr (bk_addr),
       .wdata(REC_BITS'(rec_wr_data)),
       .wmask(1'b1),
-      .rdata(bk_rdata[b])
+      .rdata(bk_rdata[b]),
+      .sram_cfg(sram_cfg)
     );
   end
   assign rec_rd_raw = head_rd_bk_q ? bk_rdata[1] : bk_rdata[0];

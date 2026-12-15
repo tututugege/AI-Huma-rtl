@@ -147,7 +147,7 @@ module l1d_vipt_tb;
   end
 
   mem_route u_mr (
-    .clk(clk), .rst_n(rst_n), .cpu_en(1'b1),
+    .clk(clk), .rst_n(rst_n),
     .dcache_resp_load_valid(dc_ld_v),
     .dcache_resp_load_req_id(dc_ld_id),
     .dcache_resp_load_data(dc_ld_data),
@@ -226,7 +226,7 @@ module l1d_vipt_tb;
   );
 
   dcache u_dc (
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .cpu_phase0(1'b1),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
     .ld_req_valid(mr_dc_ld_v),
     .ld_req_tlb_ok(mr_dc_ld_tlb),
     .ld_req_addr(mr_dc_ld_addr),

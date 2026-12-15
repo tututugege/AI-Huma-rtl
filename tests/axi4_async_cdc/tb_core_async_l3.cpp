@@ -1,4 +1,4 @@
-// Full-core dual-clock Verilator FM testbench for mem_top #(.L3_ASYNC_EN(1'b1))
+// Full-core dual-clock Verilator FM testbench for peer u_core_tile + u_l2_l3_cdc + u_l3_subsys (L3_ASYNC_EN=1)
 // Drives clk_core (1x) and clk_uncore (1/2 clk_core, configurable) + SimDDR on clk_uncore,
 // checking every committed instruction against function-model (librefcpu) with 0 FM mismatches.
 #include <cstdint>
@@ -111,19 +111,19 @@ int main(int argc, char **argv) {
     for (const auto &c : fm_pend) {
       if (c.irq) {
         auto &R = *top->rootp;
-        const uint8_t priv = R.soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege;
-        const auto &regs = R.soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
+        const uint8_t priv = R.soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege;
+        const auto &regs = R.soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
         const tb_xlen_t msb = tb_xlen_t(1) << (kXlen - 1);
         const uint32_t cause = uint32_t((priv == 3 ? regs[2] : regs[12]) & ~msb);
         if (!fm.interrupt(cyc, tb_xlen_t(cause) | msb, priv, uint32_t(regs[4]) | (1u << cause))) { compare_fail = 1; done = true; break; }
         continue;
       }
-      const tb_xlen_t val = c.rd ? top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[c.preg] : 0u;
+      const tb_xlen_t val = c.rd ? top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[c.preg] : 0u;
       uint64_t fval = 0;
 #ifdef SOC_FP
-      const unsigned fp_tag_base = sizeof(top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q)
-                                 / sizeof(top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[0]);
-      if (c.fp) fval = top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_fp__DOT__reg_file_q[c.fpreg - fp_tag_base];
+      const unsigned fp_tag_base = sizeof(top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q)
+                                 / sizeof(top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[0]);
+      if (c.fp) fval = top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_fp__DOT__reg_file_q[c.fpreg - fp_tag_base];
 #endif
       if (!fm.commit(cyc, c.pc, c.rd, val, c.fp, c.frd, fval, c.pf, &c.st)) { compare_fail = 1; done = true; break; }
     }
@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
     // Peripheral environment (clk_core domain)
     {
       auto *Rt = top->rootp;
-      const uint32_t pa = Rt->soc_top_async_l3__DOT__peripheral_req_mmio_addr;
+      const uint32_t pa = Rt->soc_top_async_l3__DOT__u_core_tile__DOT__peripheral_req_mmio_addr;
       top->env_modeled = PeripheralModel::is_modeled_mmio(pa) ? 1 : 0;
       if (top->env_modeled != env_modeled_prev) top->eval();
       top->env_rdata = top->env_rd_en ? read_mmio(periph, top->env_rd_addr, top->env_rd_func3) : 0;
@@ -196,8 +196,8 @@ int main(int argc, char **argv) {
       if (!fm_pend.empty()) fm_flush(cycles);
       for (int i = 0; i < 8; ++i) {
         if (ttg_getbit(top->rob_commit_valid, i)) {
-          const bool is_flush_self = top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
-          const bool is_irq = top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt;
+          const bool is_flush_self = top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
+          const bool is_irq = top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt;
           if (!is_irq && !is_flush_self) ++committed;
           if (is_flush_self) {
           } else if (!done && is_irq) {
@@ -206,12 +206,12 @@ int main(int argc, char **argv) {
             const bool de = ttg_getbit(top->rob_commit_uop_dest_en, i);
             fm_pend.push_back({top->ftq_commit_info_resp_pc[i],
                                (de && top->rob_commit_uop_dest_areg[i] < 32) ? top->rob_commit_uop_dest_areg[i] : 0u,
-                               top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_ren__DOT__ren_commit_dest_preg[i], false});
+                               top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_ren__DOT__ren_commit_dest_preg[i], false});
             const bool pfs = ttg_getbit(top->rob_commit_uop_page_fault_store, i);
             const bool pfl = ttg_getbit(top->rob_commit_uop_page_fault_load, i);
             if (pfs || pfl) fm_pend.back().pf = pfs ? 2 : 1;
 #ifdef SOC_FP
-            if (de && ((top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_rob__DOT__rob_commit_uop_dest_fp >> i) & 1)) {
+            if (de && ((top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_rob__DOT__rob_commit_uop_dest_fp >> i) & 1)) {
               auto &p = fm_pend.back();
               p.fp = true; p.rd = 0; p.frd = top->rob_commit_uop_dest_areg[i] & 31; p.fpreg = p.preg;
             }
@@ -220,7 +220,7 @@ int main(int argc, char **argv) {
           last_commit_pc = tb_xlen_t(top->ftq_commit_info_resp_pc[i]);
           if (top->rob_commit_uop_type[i] == kUopEbreak) done = true;
           if (top->rob_commit_uop_type[i] == kInstStore && !ttg_getbit(top->rob_commit_uop_page_fault_store, i)) {
-            const auto &fld = top->rootp->soc_top_async_l3__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
+            const auto &fld = top->rootp->soc_top_async_l3__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
             auto bits = [&](int lo, int w) { uint64_t v = 0; for (int b = 0; b < w; ++b) { int k = lo + b; v |= uint64_t((fld[k / 32] >> (k % 32)) & 1u) << b; } return v; };
             constexpr int kRtype = 3, kRobFlag = kRtype + 2, kRobIdx = kRobFlag + 1, kDest = kRobIdx + kCfg_ROB_IDX_WIDTH,
                           kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;

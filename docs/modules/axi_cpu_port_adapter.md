@@ -36,8 +36,7 @@ depth: 9 层 / 227 单元（axi_cpu_port_adapter，单模块综合，2026-11-21�
 
 | 方向 | 信号 | 含义 |
 | --- | --- | --- |
-| 入 | `phase0`、`phase_last` | CPU 周期的第一个 / 最后一个 tick |
-| 入 | `raw_ready / raw_accepted / raw_accepted_id / raw_resp_valid / raw_resp_id / raw_resp_ready [3]` | 互连当拍的值（`mem_axi.sv` 里：`raw_ready` 来自互连的 `m_rd0_req_ready`、`m_rd3_req_ready`、`m_wr1_req_ready`；`raw_accepted` 来自"本 tick 接收"`m_rd_acc_new`、`m_wr_acc_new`；`raw_resp_ready` 是主口自己给的 `resp_ready`） |
+| 入 | `raw_ready / raw_accepted / raw_accepted_id / raw_resp_valid / raw_resp_id / raw_resp_ready [3]` | 私有 L2 当拍的值（`core_tile_mem.sv` 接 `l2_rd_req_ready`/`ax_rd_accepted` 等；原 `phase0`/`phase_last` 死端口已于 `rtl/tapeout-hier` 删除） |
 | 出 | `cpu_ready / cpu_accepted / cpu_accepted_id / cpu_resp_valid / cpu_resp_id / cpu_resp_ready [3]` | 寄存后的视图，给 ICache 和外设口 |
 
 ## 4. 结构
@@ -81,6 +80,7 @@ depth: 9 层 / 227 单元（axi_cpu_port_adapter，单模块综合，2026-11-21�
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：删除 `axi_cpu_port_adapter` / `axi_cpu_port_chan` 恒为 `1'b1` 的死 `phase0` / `phase_last` 端口与过期 `TICKS=16` 多拍累加寄存器（`ready_acc_q`/`acc_q`/`acc_id_q`/`resp0_*_q`），保留与 `phase0 === phase_last === 1'b1` 100% 逐拍代数等价的单拍寄存视图（0 周期变化）。
 - 2026-11-28 清理：`axi_cpu_port_adapter.sv` 文件头去掉已删除的 `spec/axi_cpu_port_adapter.io` 引用（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`，文档核对）：第 9 节补 `CLEAR_ON_POP`、第 6 节补 2026-11-21 的深度、补 EXP-053 的变更记录；门禁改为 77/77 对 `scripts/ref_cycles.txt`。
 - 2026-11-21（EXP-053 P2-1）：`axi_cpu_port_chan` 新增参数 `CLEAR_ON_POP`，通道 0 置 1（见文件头的升级说明）。

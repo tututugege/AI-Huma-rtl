@@ -5,7 +5,7 @@
 #   env  LINT_ROOT  lint another checkout (coordinator review);  LINT_JOBS  parallel directories (default: min(nproc/2, 16), min 4)
 # Directories run in parallel (one job per directory, output printed in directory order). A module directory is compiled
 # once with its own files, the common primitives and only the packages those files need (scripts/list_sv_files.py --pkgs).
-# Assembly directories (back_top, core_top, soc_top, mem_top, chip_top, axi_subsys) only get svlint here: their Verilator
+# Assembly directories (back_top, core_top, core_tile, soc_top, chip_top, axi_subsys) only get svlint here: their Verilator
 # check is the whole-design lint, which lint_chip.sh / lint_soc.sh do (with no arguments this script runs both).
 # Unused package constants (UNUSEDPARAM in *_pkg.sv) are judged only by the whole-design lint of chip_top (lint_soc.sh),
 # where unused means dead; directory lints waive them through scripts/lint_pkg.vlt.
@@ -70,7 +70,7 @@ for d in "${DIRS[@]}"; do
   n=$((n + ${#allf[@]}))
   [ ${#files[@]} -gt 0 ] || continue   # packages only: linted through the modules that use them
   base=$(basename "$d"); vok=1
-  if [ "$base" = back_top ] || [ "$base" = core_top ] || [ "$base" = soc_top ] || [ "$base" = mem_top ] || [ "$base" = chip_top ] ||
+  if [ "$base" = back_top ] || [ "$base" = core_top ] || [ "$base" = core_tile ] || [ "$base" = soc_top ] || [ "$base" = chip_top ] ||
      [ "$base" = axi_subsys ]; then
     :   # assembly of modules from other directories: Verilator check = whole-design lint (lint_chip.sh / lint_soc.sh)
   elif [ "$base" = front_top ]; then
