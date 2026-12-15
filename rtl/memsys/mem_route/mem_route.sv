@@ -5,8 +5,7 @@
 module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic clk,
   input  logic rst_n,
-  input  logic cpu_en,
-  // DCache response (published at tick 0)
+  // DCache response
   input  logic        dcache_resp_load_valid    [NLD],
   input  logic [31:0] dcache_resp_load_req_id   [NLD],
   input  logic [XLEN_BITS-1:0] dcache_resp_load_data [NLD],

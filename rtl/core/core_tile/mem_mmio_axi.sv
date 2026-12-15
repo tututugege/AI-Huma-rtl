@@ -7,7 +7,6 @@
 module mem_mmio_axi import ttg_cfg_pkg::*; (
   input  logic                 clk,
   input  logic                 rst_n,
-  input  logic                 cpu_en,
   // LSU MMIO request / response (same handshake as peripheral_axi)
   input  logic                 req_is_mmio,
   input  logic                 req_wen,
@@ -204,7 +203,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
       func3_q   <= 3'd0;
       resp_v_q  <= 1'b0;
       rdata_q   <= 64'd0;
-    end else if (cpu_en) begin
+    end else begin
       st_q      <= st_d;
       write_q   <= write_d;
       aw_done_q <= aw_done_d;

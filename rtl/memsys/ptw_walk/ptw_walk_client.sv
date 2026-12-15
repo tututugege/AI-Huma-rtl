@@ -7,7 +7,6 @@
 module ptw_walk_client import memcpu_pkg::*; (
   input  logic clk,
   input  logic rst_n,
-  input  logic cpu_en,
   // TLB side
   input  logic                    req_valid,
   input  logic [PT_VPN_W-1:0]     req_vpn,
@@ -65,7 +64,7 @@ module ptw_walk_client import memcpu_pkg::*; (
       pending_q    <= 1'b0;
       inflight_q   <= 1'b0;
       resp_valid_q <= 1'b0;
-    end else if (cpu_en) begin
+    end else begin
       pending_q    <= pending_d;
       inflight_q   <= inflight_d;
       resp_valid_q <= resp_valid_d;
@@ -81,7 +80,7 @@ module ptw_walk_client import memcpu_pkg::*; (
       leaf_ppn_q <= '0;
       perm_q     <= '0;
       level_q    <= '0;
-    end else if (cpu_en) begin
+    end else begin
       if (latch) begin
         vpn_q  <= req_vpn;
         root_q <= req_root_ppn_w[PT_PPN_W-1:0];

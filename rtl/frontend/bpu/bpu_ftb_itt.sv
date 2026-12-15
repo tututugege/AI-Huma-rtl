@@ -2,7 +2,7 @@
 `default_nettype none
 
 module bpu_ftb_itt import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW; #(
+  import ttg_sram_pkg::*; #(
   parameter int    N_ENT    = FTB_ITT_N,
   parameter int    NB       = BPU_ITT_BANKS,
   parameter bit    HOLD_RD0 = 1'b1,
@@ -11,6 +11,7 @@ module bpu_ftb_itt import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // Predict sync read launch (write-wins rd_sup enforces conflict-free 2-Bank 1RW)
   input  logic                 rd_en,
   input  logic [NITT-1:0]      rd_sup,
@@ -125,6 +126,7 @@ module bpu_ftb_itt import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       .clk         (clk),
       .rst_n       (rst_n),
       .rst_sw_addr (rst_sw_addr),
+      .sram_cfg    (sram_cfg),
       .rd0_en      (rd_en && !rd_sup[k]),
       .rd0_addr    (rd_ix.idx[k][IDX_W-1:0]),
       .rd0_data    (rd0_raw[k]),

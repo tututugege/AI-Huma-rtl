@@ -5,12 +5,13 @@
 //   - Supports FIXED, INCR, and WRAP bursts up to 256 beats at 1 beat/cycle peak streaming throughput
 //   - Independent AW and W capture (AW skid + W skid -> zero AW/W deadlock)
 //   - Preserves ARID->RID and AWID->BID; full RLAST & OKAY responses
-module soc_sram import soc_axi_pkg::*; #(
+module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
   parameter int WORDS = 8192,   // 8192 * 8B = 64 KiB
   parameter int ID_W  = 8
 ) (
   input  logic            clk,
   input  logic            rst_n,
+  input  sram_cfg_t       sram_cfg = DEFAULT_SRAM_CFG,
   input  logic            s_arvalid,
   output logic            s_arready,
   input  logic [ID_W-1:0] s_arid,
@@ -201,7 +202,8 @@ module soc_sram import soc_axi_pkg::*; #(
     .addr(sram_wr_en ? sram_wr_idx : sram_rd_idx),
     .wdata(w_data),
     .wmask(w_strb),
-    .rdata(sram_rdata)
+    .rdata(sram_rdata),
+    .sram_cfg(sram_cfg)
   );
 
   always_ff @(posedge clk) begin

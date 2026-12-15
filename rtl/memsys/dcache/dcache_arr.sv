@@ -7,12 +7,13 @@
 // - Strict TRUE 1RW invariant !(re && we) on all 40 SRAM macros, checked by simulation SVAs.
 module dcache_arr
   import dcache_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch;
 (
   input  logic                 clk,
   input  logic                 rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t            sram_cfg = DEFAULT_SRAM_CFG,
   // S1 synchronous SRAM read launch (for next cycle's S2 lookup)
   input  logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
   input  logic [SET_W-1:0]     s1_rd_set     [NSLOT],
@@ -243,7 +244,8 @@ module dcache_arr
       .addr (t_addr),
       .wdata(tag_wdata),
       .wmask(tag_wmask),
-      .rdata(t_rdata)
+      .rdata(t_rdata),
+      .sram_cfg(sram_cfg)
     );
 
     assign rd_tag[k * WAYS * TAG_W +: WAYS * TAG_W] = t_rdata;
@@ -275,7 +277,8 @@ module dcache_arr
     .addr (fs_t_addr),
     .wdata(tag_wdata),
     .wmask(tag_wmask),
-    .rdata(fs_t_rdata)
+    .rdata(fs_t_rdata),
+    .sram_cfg(sram_cfg)
   );
   for (genvar w = 0; w < WAYS; w++) begin : g_fs_tw
     assign fs_tag[w] = fs_t_rdata[w * TAG_W +: TAG_W];
@@ -370,7 +373,8 @@ module dcache_arr
         .addr (d_addr),
         .wdata(d_wdata),
         .wmask(d_wmask),
-        .rdata(dbank_rdata[b * WAYS + w])
+        .rdata(dbank_rdata[b * WAYS + w]),
+        .sram_cfg(sram_cfg)
       );
 
       assign fs_line[w][b * DW +: DW] = dbank_rdata[b * WAYS + w];

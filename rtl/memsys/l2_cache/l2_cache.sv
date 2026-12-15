@@ -8,11 +8,12 @@
 // - 256-bit AXI4 downstream master (AR priority PTW > Demand/Bypass > PF; AW round-robin across banks).
 module l2_cache
   import l2_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // Upstream 4 read master ports
   input  logic         m_rd_valid      [L2_NR],
   input  logic [31:0]  m_rd_addr       [L2_NR],
@@ -544,6 +545,7 @@ module l2_cache
       .clk               (clk),
       .rst_n             (rst_n),
       .rst_sw_addr       (rst_sw_addr),
+      .sram_cfg          (sram_cfg),
       .bank_id_i         (L2_BANK_W'(b)),
       .egress_pop        (bk_egress_pop[b]),
       .rout_valid        (bk_rout_v[b]),
@@ -692,7 +694,7 @@ module l2_cache
   );
 
   l2_bingo u_bingo (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .pop_head    (bg_pop),
     .pf_sent     (ev_bingo_sent),
     .trig_v      (ev_trig_v),

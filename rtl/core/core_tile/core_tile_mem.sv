@@ -6,13 +6,12 @@
 module core_tile_mem
   import ttg_cfg_pkg::*;
   import memcpu_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
-  input  logic phase0,
-  input  logic phase_last,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // ICache read master (core side)
   input  logic mem_req_valid,
   input  logic [31:0] mem_req_addr,
@@ -123,12 +122,12 @@ module core_tile_mem
   logic [3:0]   m_wr_id [2];
 
   // Read master 0: ICache
-  assign m_rd_valid[0]      = phase0 & mem_req_valid;
-  assign m_rd_addr[0]       = phase0 ? mem_req_addr : 32'd0;
-  assign m_rd_size[0]       = phase0 ? mem_req_total_size : 8'd0;
-  assign m_rd_id[0]         = phase0 ? mem_req_id : 4'd0;
-  assign m_rd_bypass[0]     = phase0 & mem_req_bypass;
-  assign m_rd_resp_ready[0] = phase0 & mem_resp_ready;
+  assign m_rd_valid[0]      = mem_req_valid;
+  assign m_rd_addr[0]       = mem_req_addr;
+  assign m_rd_size[0]       = mem_req_total_size;
+  assign m_rd_id[0]         = mem_req_id;
+  assign m_rd_bypass[0]     = mem_req_bypass;
+  assign m_rd_resp_ready[0] = mem_resp_ready;
   // Read master 1: DCache MSHR (64B line fill)
   assign m_rd_valid[1]      = mshr_req_valid;
   assign m_rd_addr[1]       = mshr_req_addr;
@@ -137,19 +136,19 @@ module core_tile_mem
   assign m_rd_bypass[1]     = 1'b0;
   assign m_rd_resp_ready[1] = mshr_resp_ready;
   // Read master 2: PTW direct read master (64B line)
-  assign m_rd_valid[2]      = phase0 & ptw_axi_req_valid;
-  assign m_rd_addr[2]       = phase0 ? ptw_axi_req_addr : 32'd0;
-  assign m_rd_size[2]       = phase0 ? 8'd63 : 8'd0;
-  assign m_rd_id[2]         = phase0 ? ptw_axi_req_id : 4'd0;
+  assign m_rd_valid[2]      = ptw_axi_req_valid;
+  assign m_rd_addr[2]       = ptw_axi_req_addr;
+  assign m_rd_size[2]       = 8'd63;
+  assign m_rd_id[2]         = ptw_axi_req_id;
   assign m_rd_bypass[2]     = 1'b0;
-  assign m_rd_resp_ready[2] = phase0 & ptw_axi_resp_ready;
+  assign m_rd_resp_ready[2] = ptw_axi_resp_ready;
   // Read master 3: peripheral
-  assign m_rd_valid[3]      = phase0 & pa_rd_valid;
-  assign m_rd_addr[3]       = phase0 ? pa_rd_addr : 32'd0;
-  assign m_rd_size[3]       = phase0 ? 8'(pa_rd_size) : 8'd0;
+  assign m_rd_valid[3]      = pa_rd_valid;
+  assign m_rd_addr[3]       = pa_rd_addr;
+  assign m_rd_size[3]       = 8'(pa_rd_size);
   assign m_rd_id[3]         = 4'd0;
-  assign m_rd_bypass[3]     = phase0;
-  assign m_rd_resp_ready[3] = phase0 & pa_rd_resp_ready;
+  assign m_rd_bypass[3]     = 1'b1;
+  assign m_rd_resp_ready[3] = pa_rd_resp_ready;
   // Write master 0: DCache write buffer
   assign m_wr_valid[0]      = wb_req_valid;
   assign m_wr_addr[0]       = wb_req_addr;
@@ -162,17 +161,17 @@ module core_tile_mem
   assign m_wr_bypass[0]     = 1'b0;
   assign m_wr_resp_ready[0] = 1'b1;
   // Write master 1: peripheral
-  assign m_wr_valid[1]      = phase0 & pa_wr_valid;
-  assign m_wr_addr[1]       = phase0 ? pa_wr_addr : 32'd0;
-  assign m_wr_data[1]       = phase0 ? 512'(pa_wr_wdata) : 512'd0;
-  assign m_wr_strb[1]       = phase0 ? 64'(pa_wr_wstrb) : 64'd0;
-  assign m_wr_size[1]       = phase0 ? 8'(pa_wr_size) : 8'd0;
+  assign m_wr_valid[1]      = pa_wr_valid;
+  assign m_wr_addr[1]       = pa_wr_addr;
+  assign m_wr_data[1]       = 512'(pa_wr_wdata);
+  assign m_wr_strb[1]       = 64'(pa_wr_wstrb);
+  assign m_wr_size[1]       = 8'(pa_wr_size);
   assign m_wr_id[1]         = 4'd0;
-  assign m_wr_bypass[1]     = phase0;
-  assign m_wr_resp_ready[1] = phase0 & pa_wr_resp_ready;
+  assign m_wr_bypass[1]     = 1'b1;
+  assign m_wr_resp_ready[1] = pa_wr_resp_ready;
 
   l2_cache u_l2 (
-    .clk, .rst_n, .rst_sw_addr,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .m_rd_valid, .m_rd_addr, .m_rd_size, .m_rd_id, .m_rd_bypass, .m_rd_resp_ready,
     .m_rd_dcache_pc_hash (mshr_req_pc_hash),
     .m_rd_req_ready      (l2_rd_req_ready),
@@ -219,10 +218,10 @@ module core_tile_mem
   assign raw_ready[0]       = l2_rd_req_ready[0];
   assign raw_ready[1]       = l2_rd_req_ready[3];
   assign raw_ready[2]       = l2_wr_req_ready[1];
-  assign raw_accepted[0]    = (AXI_SUBSYSTEM_FREQ_DIV == 1) ? ax_rd_accepted[0]    : ax_rd_acc_new[0];
+  assign raw_accepted[0]    = ax_rd_accepted[0];
   assign raw_accepted[1]    = ax_rd_acc_new[3];
   assign raw_accepted[2]    = ax_wr_acc_new[1];
-  assign raw_accepted_id[0] = (AXI_SUBSYSTEM_FREQ_DIV == 1) ? ax_rd_accepted_id[0] : ax_rd_acc_new_id[0];
+  assign raw_accepted_id[0] = ax_rd_accepted_id[0];
   assign raw_accepted_id[1] = ax_rd_acc_new_id[3];
   assign raw_accepted_id[2] = '0;
   assign raw_resp_valid[0]  = ax_rd_resp_valid[0];
@@ -236,7 +235,7 @@ module core_tile_mem
   assign raw_resp_ready[2]  = m_wr_resp_ready[1];
 
   axi_cpu_port_adapter u_adapt (
-    .clk, .rst_n, .phase0, .phase_last,
+    .clk, .rst_n,
     .raw_ready, .raw_accepted, .raw_accepted_id, .raw_resp_valid, .raw_resp_id, .raw_resp_ready,
     .cpu_ready(ad_ready), .cpu_accepted(ad_accepted), .cpu_accepted_id(ad_accepted_id),
     .cpu_resp_valid(ad_resp_valid), .cpu_resp_id(ad_resp_id), .cpu_resp_ready(ad_resp_ready)
@@ -246,7 +245,7 @@ module core_tile_mem
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       ic_resp_data_q <= 512'd0;
-    end else if (phase_last && raw_resp_valid[0] && !raw_resp_ready[0]) begin
+    end else if (raw_resp_valid[0] && !raw_resp_ready[0]) begin
       ic_resp_data_q <= ax_rd_resp_data[0];
     end
   end
@@ -280,7 +279,10 @@ module core_tile_mem
                        l2_rd_req_ready[1], l2_rd_req_ready[2], l2_wr_req_ready[0],
                        ad_resp_ready[0], ad_resp_ready[1], ad_resp_ready[2], ad_ready[1], ad_ready[2],
                        ad_accepted_id[1], ad_accepted_id[2], ad_resp_id[1], ad_resp_id[2],
-                       ax_rd_accepted_id[2], ax_rd_resp_id[2], ax_rd_acc_new[2], ax_rd_acc_new_id[2]};
+                       ax_rd_accepted_id[2], ax_rd_resp_id[2],
+                       ax_rd_acc_new[0], ax_rd_acc_new_id[0], ax_rd_acc_new[1], ax_rd_acc_new_id[1],
+                       ax_rd_acc_new[2], ax_rd_acc_new_id[2], ax_wr_acc_new[0],
+                       ax_rd_accepted[3], ax_rd_accepted_id[3], ax_wr_accepted[1]};
 
 endmodule
 `default_nettype wire

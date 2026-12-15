@@ -4,11 +4,12 @@
 // 32-entry PLRU bidirectional Stream Prefetcher, and 256-bit AXI4 Slave / Master ports.
 module l3_cache
   import l3_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // Upstream 256-bit AXI4 Slave port (facing l2_cache)
   input  logic         up_arvalid,
   input  logic [5:0]   up_arid,
@@ -357,6 +358,7 @@ module l3_cache
       .clk             (clk),
       .rst_n           (rst_n),
       .rst_sw_addr     (rst_sw_addr),
+      .sram_cfg        (sram_cfg),
       .slice_id_i      (L3_SLICE_W'(s)),
       .egress_pop      (sl_egress_pop[s]),
       .rout_valid      (sl_rout_v[s]),

@@ -10,11 +10,12 @@
 // - 16-entry ring-buffer r_out_q + 1-entry full-throughput output reg-slice rout_reg_q.
 module l3_slice
   import l3_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   input  logic [L3_SLICE_W-1:0]    slice_id_i,
   // Step 1: Egress drain to l3_cache up_r_q
   input  logic                  egress_pop,
@@ -226,7 +227,8 @@ module l3_slice
     .addr  (tag_addr),
     .wdata (tag_wdata),
     .wmask (1'b1),
-    .rdata (tag_rdata)
+    .rdata (tag_rdata),
+    .sram_cfg (sram_cfg)
   );
 
 `ifndef SYNTHESIS
@@ -261,7 +263,8 @@ module l3_slice
       .we    (we_w),
       .addr  (dreq_addr_q),
       .wdata (dreq_wdata_q),
-      .rdata (data_rdata[w])
+      .rdata (data_rdata[w]),
+      .sram_cfg (sram_cfg)
     );
 
 `ifndef SYNTHESIS

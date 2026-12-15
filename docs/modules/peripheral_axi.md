@@ -14,7 +14,7 @@ depth: 10 层（peripheral_axi，单模块综合，2026-11-18，`SYNTH_ABC="stra
 不经过数据缓存的访问（MMIO，即访问外设的读写）的发起单元。LSU 判断某次 load / store 是外设访问（`is_mmio`）后，把请求交给它；它一次只处理一个请求，走两条路之一：
 
 1. **环境建模的设备**（由测试平台里的设备模型回答，如定时器）：当拍接受请求，读数据由环境给（`env_rdata`），下一拍给出响应；
-2. **其余地址**：在 AXI 读 / 写主口（EXTRA 口，见 mem_top.md）上发一次单字访问（旁路 LLC），等 AXI 响应后给出响应。
+2. **其余地址**：在 AXI 读 / 写主口（EXTRA 口，见 [core_tile.md](core_tile.md)）上发一次单字访问（旁路 LLC），等 AXI 响应后给出响应。
 
 响应只有一拍有效（`resp_is_mmio` 为 1 的那一拍），空闲时 `resp_ready` 为 1。
 
@@ -28,7 +28,7 @@ depth: 10 层（peripheral_axi，单模块综合，2026-11-18，`SYNTH_ABC="stra
 | AXI 访问大小 | `total_size = 字节数 - 1`，2 位，取值 0、1、3（1、2、4 字节） | `PA_SIZE_W`（`memcpu_pkg`） |
 | 字节使能 | 4 位 | `axi_wr_req_wstrb` |
 | AXI id | 0（EXTRA 口，`mem_axi` 里写死） | `mem_axi.sv` |
-| 状态更新时机 | 只在 `cpu_en`（= `phase0`，现行配置恒为 1） | |
+| 状态更新时机 | 同频每拍更新（原 `cpu_en` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
 ## 3. 接口
 

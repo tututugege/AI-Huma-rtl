@@ -5,7 +5,6 @@
 module peripheral_axi import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   input  logic clk,
   input  logic rst_n,
-  input  logic cpu_en,
   input  logic        req_is_mmio,
   input  logic        req_wen,
   input  logic [31:0] req_addr,

@@ -1,10 +1,11 @@
 // Ref: front-end/icache/icache_top.cpp  ICacheTop (64KiB 256x4 Lo/Hi 1RW + Even/Odd FF Tag/Valid + SRRIP)
 `default_nettype none
 
-module icache_arr import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   input  logic                    rd_en,
   input  logic                    data_rd_en,
   input  logic [IC_IDX_W-1:0]     rd_index,
@@ -236,12 +237,14 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
     ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_LO")) u_data_lo (
       .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en(lo_en && (lo_way == IC_WAY_W'(w))), .we(eff_we), .addr(lo_set),
-      .wdata(eff_w_line[HALF_W-1:0]), .wmask(1'b1), .rdata(lo_way_rdata[w])
+      .wdata(eff_w_line[HALF_W-1:0]), .wmask(1'b1), .rdata(lo_way_rdata[w]),
+      .sram_cfg(sram_cfg)
     );
     ttg_sram_1rw #(.DEPTH(IC_SETS), .WIDTH(HALF_W), .MASK_W(1), .TAG("ICACHE_DATA_HI")) u_data_hi (
       .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en(hi_en && (hi_way == IC_WAY_W'(w))), .we(eff_we), .addr(hi_set),
-      .wdata(eff_w_line[IC_LINE_W-1:HALF_W]), .wmask(1'b1), .rdata(hi_way_rdata[w])
+      .wdata(eff_w_line[IC_LINE_W-1:HALF_W]), .wmask(1'b1), .rdata(hi_way_rdata[w]),
+      .sram_cfg(sram_cfg)
     );
   end
   assign lo_rdata = lo_way_rdata[lo_rway_q];

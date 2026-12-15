@@ -7,9 +7,21 @@ import re, os
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 hdr = open(os.path.join(ROOT, 'tb/core/core_top_fields.h')).read()
 soc = open(os.path.join(ROOT, 'rtl/core/soc_top/soc_top.sv')).read()
-nets = set(re.findall(r'^\s+logic\s+(?:\[[^\]]*\]\s*)?(\w+)', soc, re.M))
+tile = open(os.path.join(ROOT, 'rtl/core/core_tile/core_tile.sv')).read()
+# Strip `ifdef SYNTHESIS ... `endif blocks when collecting simulation nets from core_tile
+tile_sim = re.sub(r'`ifdef\s+SYNTHESIS\b.*?`endif', '', tile, flags=re.S)
+soc_ports = set(re.findall(r'^\s*(?:input|output)\s+logic\s+(?:\[[^\]]+\]\s*)*(\w+)', soc, re.M))
+# Internal core_top <-> memsys wires live inside core_tile (probed via tb/core/core_public.vlt)
+nets = set()
+for line in tile_sim.splitlines():
+    m = re.match(r'^\s+logic\s+(?:\[[^\]]*\]\s*)?(.+);\s*(?://.*)?$', line)
+    if m:
+        for item in m.group(1).split(','):
+            nm = re.match(r'\s*(\w+)', item)
+            if nm and nm.group(1) not in soc_ports:
+                nets.add(nm.group(1))
 # 1-bit lane arrays declared as packed vectors (`logic [N-1:0] x`, no unpacked dims): read bit-wise
-packed = set(re.findall(r'^\s*(?:input|output)?\s*logic\s+(?:\[[^\]]+\]\s*)+(\w+)\s*[,;)]?\s*(?://.*)?$', soc, re.M))
+packed = set(re.findall(r'^\s*(?:input|output)?\s*logic\s+(?:\[[^\]]+\]\s*)+(\w+)\s*[,;)]?\s*(?://.*)?$', soc + '\n' + tile_sim, re.M))
 rows = re.findall(r'\{"(\w+)", (\d), (\d+), (\d), \{(\d+), (\d+), (\d+), (\d+)\}, (\d+), (\d+), (\d+), (-?\d+)\}', hdr)
 in_b = re.search(r'kInBytes = (\d+)', hdr).group(1)
 out_b = re.search(r'kOutBytes = (\d+)', hdr).group(1)
@@ -29,7 +41,7 @@ out.append('  auto *R = top->rootp; (void)R;')
 for (name, is_out, width, nd, d0, d1, d2, d3, nelem, ebytes, off, when) in rows:
     dims = [int(x) for x in (d0, d1, d2, d3)][:int(nd)]
     base = 'out' if is_out == '1' else 'in'
-    ref = f'R->soc_top__DOT__{name}' if name in nets else f'top->{name}'
+    ref = f'R->soc_top__DOT__u_core_tile__DOT__{name}' if name in nets else f'top->{name}'
     if not dims:
         out.append(f'  ttg::put_elem({base} + {off}, {ebytes}, (uint64_t){ref});')
     elif name in packed and width == '1':

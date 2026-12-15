@@ -1,13 +1,12 @@
 // Ref: MemSubSystem/MemRouteBlock.cpp  MemRouteBlockState (cur/nxt), MemRouteBlock::seq
 `default_nettype none
 
-// State registers of the route block; they update only on cpu_en (CPU-phase tick 0).
+// State registers of the route block.
 // Holds the pure-FF 4-color P3 coherence probe FSM (ICache / PTW), 1-entry ICache pending
 // pulse latch, direct PTW -> L2 (MASTER_PTW_R) channel state, and dirty-eviction snoop flags.
 module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               clk,
   input  logic               rst_n,
-  input  logic               cpu_en,
   // next-state inputs from combinational blocks
   input  route_owner_e       owner_d,
   input  logic [31:0]        route_addr_d,
@@ -106,7 +105,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       ptw_l2_addr_q          <= 32'd0;
       ptw_l2_req_id_q        <= '0;
       ptw_l2_axi_id_q        <= 4'd0;
-    end else if (cpu_en) begin
+    end else begin
       issued_owner_q    <= owner_d;
       issued_addr_q     <= route_addr_d;
       issued_id_q       <= req_id_used;

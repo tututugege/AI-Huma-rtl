@@ -7,7 +7,7 @@ usage:
         print, per CPU cycle (rising edge of the clock `clk_cpu`), the value of every matching signal at the end of the cycle,
         one line per cycle and only when something changed.  --cyc0 = the cycle number of the first dumped cycle (the <from> of
         SOC_TB_VCD), so the output carries the same cycle numbers as the testbench logs.
-Values are printed in hex (vectors) or 0/1.  Names look like  TOP.soc_top.u_core.u_back.u_rob.<signal>.
+Values are printed in hex (vectors) or 0/1.  Names look like  TOP.soc_top.u_core_tile.u_core.u_back.u_rob.<signal>.
 """
 import re, sys
 

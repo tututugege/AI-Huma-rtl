@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Closed-loop check: run programs on RTL core+memsys (tb/core/core_tb, Verilated core_top + mem_top) and compare the cycle count with the
+# Closed-loop check: run programs on RTL core+memsys (tb/core/core_tb, Verilated u_core_tile + u_l3_subsys) and compare the cycle count with the
 # trace-model's (scripts/ref_cycles.txt: "<cycles> <dir>/<file>.bin" = the trace-model gate baseline; a performance reference, not a correctness one).
 #   usage: soc_smoke.sh [max_ref_cycles=20000]      env JOBS (default 4), MINC (skip programs shorter than this)
 set -uo pipefail

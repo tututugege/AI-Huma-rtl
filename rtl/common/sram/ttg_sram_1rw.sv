@@ -27,7 +27,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
   input  logic [$clog2(DEPTH)-1:0] addr,
   input  logic [WIDTH-1:0]         wdata,
   input  logic [MASK_W-1:0]        wmask,
-  output logic [WIDTH-1:0]         rdata
+  output logic [WIDTH-1:0]         rdata,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG
 );
 
   /* verilator lint_off UNUSEDPARAM */
@@ -76,12 +77,14 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
     end
     assign rdata = rdata_q;
+    logic unused_sram_cfg;
+    assign unused_sram_cfg = ^sram_cfg;
 
   end else if ((DEPTH == 4096) && (WIDTH == 272) && (MASK_W == 1)) begin : g_4096x272
     // L3 Tag+Meta: single 12nm-PDK HD&P 1RW SRAM (1p11sadcl02ms, LVT periphery)
     sm12_hdsram_4096x272 u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
 
   end else if (DEPTH == 4096) begin : g_4096x256_wm
@@ -105,7 +108,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       sm12_ehdsram_4096x256_wm u_macro (
         .CLK(clk), .ME(en_i), .WE((MASK_W == 1) ? (we_i && wmask_i[0]) : we_i),
         .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0),
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm),
         .WA(3'd0), .WPULSE(3'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
@@ -115,7 +118,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     // L1I Data (1024x256): single 12nm-PDK HS 1RW SRAM (1p11sassl01ms, LVT periphery)
     sm12_hssram_1024x256 u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
 
   end else if ((DEPTH == 1024) && (WIDTH <= 32)) begin : g_1024x32_wm
@@ -128,7 +131,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     end
     sm12_hssram_1024x32_wm u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
 
@@ -146,7 +149,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hssram_1024x64_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -161,7 +164,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     end
     sm12_hsrf_512x8_wm u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
 
@@ -169,7 +172,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     // L2 Tag+Meta: single 12nm-PDK HS 1RW RF (1p11sasrl128s, LVT periphery)
     sm12_hsrf_512x168 u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
 
   end else if ((DEPTH == 512) && (WIDTH >= 256) && (MASK_W == 1)) begin : g_512x256
@@ -185,7 +188,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hssram_512x256 u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -204,7 +207,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_512x72_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -223,7 +226,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_256x140 u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -243,7 +246,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_256x80_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -263,7 +266,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_256x72_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -283,7 +286,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_256x64_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -297,7 +300,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     end
     sm12_hsrf_128x136 u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
 
@@ -315,7 +318,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_128x64_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -333,7 +336,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     end
     sm12_hsrf_64x32_wm u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i), .ADR(a_p), .D(d_p), .WEM(wem_p), .Q(q_p),
-      .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
     assign rdata = q_p[WIDTH-1:0];
 
@@ -356,7 +359,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_64x64_wm u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i), .ADR(a_p), .D(d_p), .WEM(wem_p), .Q(q_p),
-        .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -388,7 +391,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
         end
         sm12_hssram_1024x64_wm u_macro (
           .CLK(clk), .ME(bank_en), .WE(we_i), .ADR(sub_a), .D(d_p), .WEM(wem_p), .Q(q_p),
-          .TEST1(1'b0), .TEST_RNM(1'b0), .RME(1'b0), .RM(4'd0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+          .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm),
+          .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
         );
         assign q_bk[b][LO +: SW] = q_p[SW-1:0];
       end
@@ -432,6 +436,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
   end
 
   assign rdata = rdata_q;
+  logic unused_sram_cfg;
+  assign unused_sram_cfg = ^sram_cfg;
 `endif
 
 endmodule

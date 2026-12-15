@@ -48,7 +48,7 @@ tb_xlen_t last_commit_pc = 0;   // the reference's global cycle counter (Periphe
 
 namespace {
 constexpr int kTicks = CONFIG_AXI_SUBSYSTEM_FREQ_DIV;   // fast ticks per CPU cycle (platform config.h = trace-model config.h = rtl ttg_cfg_pkg)
-static_assert(kTicks >= 1 && kTicks <= 16, "mem_top phase counter is 4 bits");
+static_assert(kTicks == 1, "core_tile requires AXI_SUBSYSTEM_FREQ_DIV == 1");
 constexpr int kInstStore = 6;   // InstType::STORE
 #include "fpr.h"   // alignment fingerprints (tb/soc/fpr.h, same hash as the trace-model): FPR=<bin cycles>, FPR_DUMP=<from>:<to>
 constexpr int kPmuEv = 51;           // pmu_ev_pkg::PMU_NUM_EV (gen_pmu_pkg.py)
@@ -233,22 +233,6 @@ int main(int argc, char **argv) {
   bool roi_started = (roi_target > 0) && !roi_front_door && (roi_warmup == 0);
   bool roi_done = false;
   uint64_t roi_insts = 0, roi_cyc_base = 0;
-    std::vector<std::pair<size_t, size_t>> skipmask;   // scratch-temporary byte ranges of the Verilated root (build/soc/skipmask.txt)
-  {
-    std::string exe = argv[0];
-    std::ifstream mf(exe.substr(0, exe.rfind('/')) + "/../skipmask.txt");
-    size_t o, s;
-    while (mf >> o >> s) skipmask.push_back({o, s});
-    const auto *base = reinterpret_cast<const uint8_t *>(top->rootp);
-    skipmask.push_back({size_t(reinterpret_cast<const uint8_t *>(&top->rootp->soc_top__DOT__u_mem__DOT__phase_q) - base), 1});   // the tick counter differs by construction
-    std::sort(skipmask.begin(), skipmask.end());
-  }
-  std::vector<std::pair<size_t, size_t>> keep;   // complement: the bytes snapshotted and compared
-  {
-    size_t pos = 0;
-    for (const auto &m : skipmask) { if (m.first > pos) keep.push_back({pos, m.first - pos}); pos = std::max(pos, m.first + m.second); }
-    if (pos < sizeof(*top->rootp)) keep.push_back({pos, sizeof(*top->rootp) - pos});
-  }
   long long prof_ns[16] = {0}, prof_n[16] = {0};
   const bool semihost = std::getenv("SOC_TB_SEMIHOST") != nullptr;
 #ifdef SOC_TB_FM
@@ -260,30 +244,30 @@ int main(int argc, char **argv) {
     for (const auto &c : fm_pend) {
       if (c.irq) {   // the trap was taken on the edge of the interrupt slot: cause / privilege are in the CSR file now
         auto &R = *top->rootp;
-        const uint8_t priv = R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege;
-        const auto &regs = R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
+        const uint8_t priv = R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege;
+        const auto &regs = R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
         const tb_xlen_t msb = tb_xlen_t(1) << (kXlen - 1);
         const uint32_t cause = uint32_t((priv == 3 ? regs[2] : regs[12]) & ~msb);   // R_MCAUSE / R_SCAUSE
         if (!fm.interrupt(cyc, tb_xlen_t(cause) | msb, priv, uint32_t(regs[4]) | (1u << cause))) { compare_fail = 1; done = true; break; }   // R_MIP
         continue;
       }
-      const tb_xlen_t val = c.rd ? top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[c.preg] : 0u;
+      const tb_xlen_t val = c.rd ? top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[c.preg] : 0u;
       uint64_t fval = 0;
 #ifdef SOC_FP
-      const unsigned fp_tag_base = sizeof(top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q)
-                                 / sizeof(top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[0]);
-      if (c.fp) fval = top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_fp__DOT__reg_file_q[c.fpreg - fp_tag_base];   // FP_TAG_BASE
+      const unsigned fp_tag_base = sizeof(top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q)
+                                 / sizeof(top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[0]);
+      if (c.fp) fval = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_fp__DOT__reg_file_q[c.fpreg - fp_tag_base];   // FP_TAG_BASE
 #endif
       if (!fm.commit(cyc, c.pc, c.rd, val, c.fp, c.frd, fval, c.pf, &c.st)) {
-        auto &R = *top->rootp; const auto &g = R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
-        std::fprintf(stderr, "[DBGCSR] priv=%u sepc=%llx scause=%llx stval=%llx mepc=%llx mcause=%llx mip=%llx\n", (unsigned)R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege, (unsigned long long)g[10], (unsigned long long)g[12], (unsigned long long)g[14], (unsigned long long)g[0], (unsigned long long)g[2], (unsigned long long)g[4]);
+        auto &R = *top->rootp; const auto &g = R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs;
+        std::fprintf(stderr, "[DBGCSR] priv=%u sepc=%llx scause=%llx stval=%llx mepc=%llx mcause=%llx mip=%llx\n", (unsigned)R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege, (unsigned long long)g[10], (unsigned long long)g[12], (unsigned long long)g[14], (unsigned long long)g[0], (unsigned long long)g[2], (unsigned long long)g[4]);
         compare_fail = 1; done = true; break; }
     }
     if (!compare_fail && !fm_pend.empty() && fm.strict) {
       auto &R = *top->rootp;
       uint64_t csr_snap[19];
-      for (int k = 0; k < 19; ++k) csr_snap[k] = uint64_t(R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs[k]);
-      if (!fm.check_csr_state(cyc, R.soc_top__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege, csr_snap)) {
+      for (int k = 0; k < 19; ++k) csr_snap[k] = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs[k]);
+      if (!fm.check_csr_state(cyc, R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege, csr_snap)) {
         compare_fail = 1; done = true;
       }
     }
@@ -295,10 +279,7 @@ int main(int argc, char **argv) {
   if (fm_on) fm.mmio_reads = &g_mmio_reads;
   if (fm_on) for (size_t k = 0; k < stub_words.size(); ++k) refcpu_set_io_word(fm.ctx, uint32_t(4 * k), stub_words[k]);
 #endif
-  const bool fast_skip = kTicks >= 16 && std::getenv("SOC_TB_NOSKIP") == nullptr && !skipmask.empty();   // the idle-tick skip needs 16 ticks per cycle
-  std::vector<uint8_t> snap(sizeof(*top->rootp));
   unsigned long long skipped_cycles = 0;
-  auto ddr_idle = [&]() { return ddr.idle_quiescent(); };
 long long eval_ns = 0, eval_n = 0, ev_ns[4] = {0}, ev_k = 0;
 #ifdef SOC_TB_TRACE
 #define TDUMP() do { if (tfp && tr_on) tfp->dump(tr_time++); } while (0)
@@ -307,7 +288,6 @@ long long eval_ns = 0, eval_n = 0, ev_ns[4] = {0}, ev_k = 0;
 #endif
 #define EVAL() do { auto e0 = std::chrono::steady_clock::now(); top->eval(); eval_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(); ev_ns[ev_k++ & 3] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(); ++eval_n; TDUMP(); } while (0)
   uint32_t env_modeled_prev = 0; uint64_t env_rdata_prev = 0;
-  bool skip_request = false;
     // false during reset and the SRAM sweep that follows it (soc_top init_done): the testbench models (DDR, peripherals, monitors)
   // start with the first cycle after init_done, like the trace-model's first cycle
   bool running = false;
@@ -326,8 +306,8 @@ auto tick = [&](int phase) {
     EVAL();
     {   // peripheral environment: region decode + same-cycle read data (combinational inputs of peripheral_axi)
       auto *Rt = top->rootp;
-      const uint32_t pa = Rt->soc_top__DOT__peripheral_req_mmio_addr;
-      const uint8_t pf3 = Rt->soc_top__DOT__peripheral_req_mmio_func3;
+      const uint32_t pa = Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_addr;
+      const uint8_t pf3 = Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_func3;
       top->env_modeled = PeripheralModel::is_modeled_mmio(pa) ? 1 : 0;
       if (top->env_modeled != env_modeled_prev) EVAL();   // env_rd_en depends on env_modeled: let it settle before reading it (a stale rd_en returned 0 for a read whose address and request arrived in the same cycle)
       top->env_rdata = top->env_rd_en ? read_mmio(periph, top->env_rd_addr, top->env_rd_func3) : 0;
@@ -358,12 +338,12 @@ auto tick = [&](int phase) {
     if (phase == 0 && running && std::getenv("SOC_TB_DBG")) {
       auto *R = top->rootp;
       std::fprintf(stderr, "[cyc %llu] mem_req v=%d a=%08x acc=%d resp_v=%d | dc_req v=%d a=%08x resp v=%d r=%d m=%d | ld v=%d%d%d%d a3=%08x | ldresp v=%d%d%d%d | st v=%d%d%d%d\n",
-                   (unsigned long long)cycles + 1, R->soc_top__DOT__mem_req_valid, R->soc_top__DOT__mem_req_addr, R->soc_top__DOT__mem_req_accepted, R->soc_top__DOT__mem_resp_valid,
-                   R->soc_top__DOT__dc_req_valid, R->soc_top__DOT__dc_req_addr, R->soc_top__DOT__dc_resp_valid, R->soc_top__DOT__dc_resp_retry, R->soc_top__DOT__dc_resp_miss,
-                   R->soc_top__DOT__lsu2dcache_load_ports_valid[0], R->soc_top__DOT__lsu2dcache_load_ports_valid[1], R->soc_top__DOT__lsu2dcache_load_ports_valid[2], R->soc_top__DOT__lsu2dcache_load_ports_valid[3],
-                   R->soc_top__DOT__lsu2dcache_load_ports_addr[3],
-                   R->soc_top__DOT__dcache2lsu_load_resps_valid[0], R->soc_top__DOT__dcache2lsu_load_resps_valid[1], R->soc_top__DOT__dcache2lsu_load_resps_valid[2], R->soc_top__DOT__dcache2lsu_load_resps_valid[3],
-                   R->soc_top__DOT__lsu2dcache_store_ports_valid[0], R->soc_top__DOT__lsu2dcache_store_ports_valid[1], R->soc_top__DOT__lsu2dcache_store_ports_valid[2], R->soc_top__DOT__lsu2dcache_store_ports_valid[3]);
+                   (unsigned long long)cycles + 1, R->soc_top__DOT__u_core_tile__DOT__mem_req_valid, R->soc_top__DOT__u_core_tile__DOT__mem_req_addr, R->soc_top__DOT__u_core_tile__DOT__mem_req_accepted, R->soc_top__DOT__u_core_tile__DOT__mem_resp_valid,
+                   R->soc_top__DOT__u_core_tile__DOT__dc_req_valid, R->soc_top__DOT__u_core_tile__DOT__dc_req_addr, R->soc_top__DOT__u_core_tile__DOT__dc_resp_valid, R->soc_top__DOT__u_core_tile__DOT__dc_resp_retry, R->soc_top__DOT__u_core_tile__DOT__dc_resp_miss,
+                   R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[0], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[1], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[2], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[3],
+                   R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_addr[3],
+                   R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[0], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[1], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[2], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[3],
+                   R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[0], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[1], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[2], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[3]);
     }
     if (phase == 0 && running && trace_path && !compare_fail) {
       static std::vector<uint8_t> gi(kInBytesProbe), go(kOutBytesProbe);
@@ -392,7 +372,7 @@ auto tick = [&](int phase) {
 #if defined(SOC_TB_DEBUG) && defined(SOC_LSU_PIPE)
     if (phase == 0 && running && std::getenv("SOC_TB_LSUEVT")) {   // per-cycle LSU boundary events (same format as the model's LSU_PIPE_EVT)
       auto *R = top->rootp;
-#define LSUP(n) R->soc_top__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__##n
+#define LSUP(n) R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__##n
       std::fprintf(stderr, "E t=%llu wb:", (unsigned long long)cycles + 1);
       for (int p = 0; p < LSU_LDU_COUNT; ++p) if (LSUP(lsu2exe_wb_valid) >> p & 1) std::fprintf(stderr, " %d=r%d/p%d/e%d/f%d", p, (int)LSUP(lsu2exe_wb_uop_rob_idx)[p], (int)LSUP(lsu2exe_wb_uop_dest_preg)[p], (int)(LSUP(lsu2exe_wb_uop_dest_en) >> p & 1), (int)(LSUP(lsu2exe_wb_uop_rob_flag) >> p & 1)),
         std::fprintf(stderr, "/v%x/d%x/f%d%d", (unsigned)LSUP(lsu2exe_wb_uop_result)[p], (unsigned)LSUP(lsu2exe_wb_uop_diag_val)[p],
@@ -425,10 +405,10 @@ auto tick = [&](int phase) {
       std::fprintf(stderr, " ai:");
       for (int p = 0; p < 8; ++p) if (LSUP(lsu2dis_ldq_alloc_valid) >> p & 1) std::fprintf(stderr, " %d", (int)LSUP(lsu2dis_ldq_alloc_idx)[p]);
       std::fprintf(stderr, " x:");
-      for (int p = 0; p < LSU_SDU_COUNT; ++p) if (top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__exe2lsu_sdu_req_valid >> p & 1)
+      for (int p = 0; p < LSU_SDU_COUNT; ++p) if (top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__exe2lsu_sdu_req_valid >> p & 1)
         std::fprintf(stderr, " D%d=%d", p, (int)LSUP(exe2lsu_sdu_req_uop_stq_idx)[p]);
       if (const char *si = std::getenv("SOC_TB_STQ")) {
-        const auto &fld = R->soc_top__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[std::atoi(si)];
+        const auto &fld = R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[std::atoi(si)];
         auto bit = [&](int k) { return (int)((fld[k / 32] >> (k % 32)) & 1u); };
         constexpr int kBase = 3 + 2 + 64 + 1 + 7 + 7 + 3 + 32 + 32 + 32;  // = done bit (LSB first: rwait rtype br rob_flag rob_idx dest func3 data paddr vaddr)
         std::fprintf(stderr, " Q[%s]: va=%d pa=%d dv=%d pf=%d wbp=%d wbd=%d cmt=%d iss=%d done=%d", si, bit(kBase + 14), bit(kBase + 13), bit(kBase + 12), bit(kBase + 11), bit(kBase + 5), bit(kBase + 4), bit(kBase + 3), bit(kBase + 2), bit(kBase));
@@ -438,30 +418,30 @@ auto tick = [&](int phase) {
 #endif
     if (phase == 0 && running) {   // the CPU acts in tick 0: look at the retirement stream before the edge
 #ifdef SOC_TB_FM
-      if (const char *pw = std::getenv("SOC_TB_PTW")) { static const uint64_t t0 = std::strtoull(pw, nullptr, 0); if (cycles + 1 >= t0 && cycles + 1 <= t0 + 200) { auto &R = *top->rootp; const char *E = "soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine"; (void)E;
-        if (R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read || R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__event_hit)
-          std::fprintf(stderr, "[PTW cyc %llu] issue=%d addr=%x event_hit=%d data=%llx fault=%d state=%d\n", (unsigned long long)cycles + 1, (int)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read, (unsigned)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__walk_read_addr, (int)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__event_hit, (unsigned long long)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__event_data, (int)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__pub_fault, (int)R.soc_top__DOT__u_mem__DOT__u_ptw__DOT__u_engine__DOT__state_q); } }
+      if (const char *pw = std::getenv("SOC_TB_PTW")) { static const uint64_t t0 = std::strtoull(pw, nullptr, 0); if (cycles + 1 >= t0 && cycles + 1 <= t0 + 200) { auto &R = *top->rootp; const char *E = "soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine"; (void)E;
+        if (R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read || R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_hit)
+          std::fprintf(stderr, "[PTW cyc %llu] issue=%d addr=%x event_hit=%d data=%llx fault=%d state=%d\n", (unsigned long long)cycles + 1, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read, (unsigned)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__walk_read_addr, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_hit, (unsigned long long)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_data, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__pub_fault, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__state_q); } }
       if (fm_on && !fm_pend.empty()) fm_flush(cycles);   // commits of the previous cycle: their register values are visible now
 #endif
       if (fpr::on()) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (the cycle number is the PMU cycle counter)
         auto *R = top->rootp;
         fpr::set_raw_cycle(pmu_total[0]);
-        if (R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__s2_wr_en)   // the S2 write into the FTQ (by name, not by struct bit position)
-          fpr::pt(R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_s2_base_pc,
-                  R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_predict_next_fetch_address,
-                  R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_pred_dir);
-        if (R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_en) {
-          const auto &w = R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_br;
+        if (R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__s2_wr_en)   // the S2 write into the FTQ (by name, not by struct bit position)
+          fpr::pt(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_s2_base_pc,
+                  R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_predict_next_fetch_address,
+                  R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_pred_dir);
+        if (R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_en) {
+          const auto &w = R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_br;
           auto bits = [&](int lo, int n) { uint64_t v = 0; for (int b = 0; b < n; ++b) { const int k = lo + b; v |= uint64_t((w[k / 32] >> (k % 32)) & 1u) << b; } return uint32_t(v); };
           // ftb_br_upd_t, LSB first: target[kXlen] pcpn[3] alt[1] pred[1] dir[1] ty[3] rvc[1] carried[1] offset[4]
-          const uint32_t pc32    = uint32_t(R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_pc);
-          const uint32_t start32 = uint32_t(R->soc_top__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_start);
+          const uint32_t pc32    = uint32_t(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_pc);
+          const uint32_t start32 = uint32_t(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_start);
           fpr::up(pc32, bits(kXlen + 5, 1), bits(kXlen + 6, 3), bits(0, 32), bits(kXlen + 4, 1), bits(kXlen, 3),
                   bits(kXlen + 9, 1), uint64_t(start32), (bits(kXlen + 10, 1) << 4) | bits(kXlen + 11, 4));
         }
       }
       {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
-        const auto &bus = top->rootp->soc_top__DOT__u_core__DOT__pmu_ev_inc;
+        const auto &bus = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc;
         for (int e = 0; e < kPmuEv; ++e) {
           uint32_t v = 0;
           for (int b = 0; b < 8; ++b) { const int bit = e * 8 + b; v |= ((bus[bit / 32] >> (bit % 32)) & 1u) << b; }
@@ -478,8 +458,8 @@ auto tick = [&](int phase) {
       }
       for (int i = 0; i < 8; ++i)
         if (ttg_getbit(top->rob_commit_valid, i)) {
-          const bool is_flush_self = top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
-          if (!top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt && !is_flush_self) {
+          const bool is_flush_self = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
+          if (!top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt && !is_flush_self) {
             ++committed;   // reference: commit_num skips interrupt / flush_self slots
             if (roi_target && !done) {
               if (roi_front_door) {
@@ -500,19 +480,19 @@ auto tick = [&](int phase) {
           }
 #ifdef SOC_TB_FM
           if (is_flush_self) { /* RAW violator refetched from own pc without committing */ }
-          else if (fm_on && !done && top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) fm_pend.push_back({0, 0, 0, true});
+          else if (fm_on && !done && top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) fm_pend.push_back({0, 0, 0, true});
           else if (fm_on && !done && (top->rob_commit_uop_type[i] != kUopEbreak ||
                                       (semihost && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) == 0x01f01013u && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) + 4) == 0x40705013u))) {   // the semihosting marker ebreak is a breakpoint exception: the function model executes it too
             const bool de = ttg_getbit(top->rob_commit_uop_dest_en, i);
             fm_pend.push_back({top->ftq_commit_info_resp_pc[i], (de && top->rob_commit_uop_dest_areg[i] < 32) ? top->rob_commit_uop_dest_areg[i] : 0u,   // areg 32 = AMO with rd == x0 (pseudo destination)
                                
-                               top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_ren__DOT__ren_commit_dest_preg[i], false});
+                               top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_ren__DOT__ren_commit_dest_preg[i], false});
             {   // a page fault the RTL takes (its TLB / walker may still see a stale PTE until sfence.vma): the model takes the same one
               const bool pfs = ttg_getbit(top->rob_commit_uop_page_fault_store, i), pfl = ttg_getbit(top->rob_commit_uop_page_fault_load, i);
               if (pfs || pfl) fm_pend.back().pf = pfs ? 2 : 1;
             }
 #ifdef SOC_FP
-            if (de && ((top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_rob__DOT__rob_commit_uop_dest_fp >> i) & 1)) {
+            if (de && ((top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_rob__DOT__rob_commit_uop_dest_fp >> i) & 1)) {
               auto &p = fm_pend.back();
               p.fp = true; p.rd = 0; p.frd = top->rob_commit_uop_dest_areg[i] & 31; p.fpreg = p.preg;
             }
@@ -533,7 +513,7 @@ auto tick = [&](int phase) {
           if (top->rob_commit_uop_type[i] == kInstStore && !ttg_getbit(top->rob_commit_uop_page_fault_store, i)) {
             // lp_pkg::lp_stq_t (packed, first field = MSB): va_v pa_v data_v pf mmio lrsc sc_pass suppress trp wbp wbd cmt iss mmw done
             // vaddr paddr data func3 dest_preg rob_idx rob_flag rtype[2] rwait[3]
-            const auto &fld = top->rootp->soc_top__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
+            const auto &fld = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
             auto bits = [&](int lo, int w) { uint64_t v = 0; for (int b = 0; b < w; ++b) { int k = lo + b; v |= uint64_t((fld[k / 32] >> (k % 32)) & 1u) << b; } return v; };
             constexpr int kRtype = 3, kRobFlag = kRtype + 2, kRobIdx = kRobFlag + 1, kDest = kRobIdx + kCfg_ROB_IDX_WIDTH,
                           kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;
@@ -562,31 +542,11 @@ auto tick = [&](int phase) {
     if (std::getenv("SOC_TB_TICK") && cycles + 1 >= std::strtoull(std::getenv("SOC_TB_TICK"), nullptr, 0)) {
       auto *R = top->rootp;
       std::fprintf(stderr, "  t%02d dcin_ld_v3=%d icache_req=%d | dc_ld_resp_v3=%d retry3=%d | route: ic_resp_v=%d miss=%d\n", phase,
-        R->soc_top__DOT__u_mem__DOT__dc_ld_valid_in[3], R->soc_top__DOT__u_mem__DOT__dc_icache_req,
-        R->soc_top__DOT__u_mem__DOT__dc_ld_resp_valid[3], R->soc_top__DOT__u_mem__DOT__dc_ld_resp_retry[3],
-        R->soc_top__DOT__dc_resp_valid, R->soc_top__DOT__dc_resp_miss);
+        R->soc_top__DOT__u_core_tile__DOT__rt_dc_ld_valid[3], R->soc_top__DOT__u_core_tile__DOT__dc_icache_req,
+        R->soc_top__DOT__u_core_tile__DOT__dc_ld_resp_valid[3], R->soc_top__DOT__u_core_tile__DOT__dc_ld_resp_retry[3],
+        R->soc_top__DOT__u_core_tile__DOT__dc_resp_valid, R->soc_top__DOT__u_core_tile__DOT__dc_resp_miss);
     }
 #endif
-    if (fast_skip && (phase == 2 || phase == 3) && running) {
-      // pre-edge state (inputs applied, comb settled) of tick 2 vs tick 3: equal and DDR idle => the whole cycle is a fixed point
-      if (phase == 2) {
-        for (const auto &k : keep) std::memcpy(snap.data() + k.first, reinterpret_cast<const uint8_t *>(top->rootp) + k.first, k.second);
-      } else if (ddr_idle()) {
-        bool same = true;
-        for (const auto &k : keep)
-          if (std::memcmp(snap.data() + k.first, reinterpret_cast<const uint8_t *>(top->rootp) + k.first, k.second)) { same = false; break; }
-        if (!same && std::getenv("SOC_TB_IDLEDBG") && cycles >= 2000 && cycles < 2040) {   // debug: where does the state still change?
-          int n = 0;
-          for (const auto &k : keep)
-            for (size_t i = 0; i < k.second && n < 8; ++i)
-              if (snap[k.first + i] != reinterpret_cast<const uint8_t *>(top->rootp)[k.first + i]) { std::fprintf(stderr, "cyc %llu diff at byte %zu\n", (unsigned long long)cycles, k.first + i); ++n; }
-        }
-        if (same) {   // ticks 4..14 are skipped: this tick's edge must load phase 15 (state is a fixed point, so the edge is otherwise a no-op)
-          top->rootp->soc_top__DOT__u_mem__DOT__phase_q = 14;
-          skip_request = true;
-        }
-      }
-    }
     if (running) ddr.seq();   // the DDR model (and DRAMsim3's clock) starts with the first cycle after reset, like the trace-model
     top->clk = 1;
     if (phase == 0) top->clk_cpu = 1;
@@ -648,9 +608,6 @@ auto tick = [&](int phase) {
       tick(p);
       prof_ns[p] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); ++prof_n[p];
       if (p == 0 && done) break;
-      if (skip_request) {   // tick 3 ran with the phase jump armed: its edge loaded phase 15
-        skip_request = false; p = 14; ++skipped_cycles;
-      }
     }
     ++cycles;
     if (log_every && cycles % log_every == 0) {

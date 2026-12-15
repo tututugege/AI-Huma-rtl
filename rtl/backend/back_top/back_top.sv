@@ -21,11 +21,12 @@ module back_top
   import exu_ctrl_pkg::xc_rob_wb_t;
   import exu_ctrl_pkg::xc_agu_req_t;
   import exu_ctrl_pkg::xc_vio_req_t;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // ---- in: front end -> back end (trimmed ibuf payload + Unified FTQ-64 write requests)
   input  logic [31:0]                    front2ftq_inst [BACKEND_FETCH_WIDTH],
   input  logic [BACKEND_FETCH_WIDTH-1:0] front2ftq_page_fault_inst,
@@ -644,7 +645,7 @@ module back_top
 
   // ================= rob
   rob u_rob (
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .csr2rob_interrupt_req(csr2rob_interrupt_req), .csr2rob_fs_off(csr2rob_fs_off),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),

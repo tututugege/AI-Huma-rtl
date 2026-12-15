@@ -1,7 +1,7 @@
 ---
 module: l3_async_cdc
 area: memsys
-rtl: rtl/common/ttg_async_fifo.sv rtl/memsys/l3_subsys/axi4_async_bridge.sv rtl/memsys/l3_subsys/l3_subsys.sv rtl/memsys/mem_top/core_tile_mem.sv synth/sdc/chip_pr_template.sdc
+rtl: rtl/common/ttg_async_fifo.sv rtl/memsys/l3_subsys/axi4_async_bridge.sv rtl/memsys/l3_subsys/l3_subsys.sv rtl/core/core_tile/core_tile_mem.sv synth/sdc/chip_pr_template.sdc
 model: 无直接对应的 trace-model 单元（默认 `L3_ASYNC_EN=0` 时为 0 周期直通，与模型 `AxiSubsystem` / `AXI_L2` / `AXI_L3` 逐拍完全等价；`L3_ASYNC_EN=1` 启用真实物理双时钟异步 CDC 分区）
 status: 已验证（`rtl/l3-async-cdc`：4 种异步时钟比 120,011 事务 CDC 压力 + 双故障注入 100% PASS；`L3_ASYNC_EN=1` 1/2 频双时钟整核 7.13M 指令 `FmCheck` 0 差；默认 `L3_ASYNC_EN=0` 0-cycle 直通全门禁与 12nm PDK DC 均通过）
 depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra` 含 DRC）：`clk_core=0.667ns` WNS `0.00ns` / CPL `0.58ns`（9 级）、`clk_uncore=1.000ns` WNS `0.00ns` / CPL `0.91ns`（11 级）、Cell Area `7,657.55 µm²`（`0.00766 mm²`）、`5,388` FF、`0` DRC 违例
@@ -33,7 +33,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 | `axi4_async_bridge` | `ID_W` / `ADDR_W` / `DATA_W` | `6` / `32` / `256` | 匹配 `l2_cache ↔ l3_cache` 256-bit AXI4 端口 |
 | `axi4_async_bridge` | `FIFO_DEPTH` / `SYNC_STAGES` | `8` / `2` | 透传至 5 路 `ttg_async_fifo` |
 | `l3_subsys` | `L3_ASYNC_EN` | `1'b0` | `0` = 透传外部 `clk`/`rst_n`/`rst_sw_addr`；`1` = `clk` 为 `clk_uncore`，内部例化 2-FF 复位同步 + `ttg_rst_sweep` |
-| `mem_top` / `chip_top` | `L3_ASYNC_EN` / `L3_CDC_DEPTH` | `1'b0` / `8` | 顶层一键切换单时钟直通 vs 真双时钟异步分区 |
+| `chip_top` / `soc_top` | `L3_ASYNC_EN` / `L3_CDC_DEPTH` | `1'b0` / `8` | 顶层一键切换单时钟直通 vs 真双时钟异步分区（平级 `u_core_tile` + `u_l2_l3_cdc` + `u_l3_subsys`） |
 
 5 通道载荷位宽（默认 `ID_W=6, ADDR_W=32, DATA_W=256`）：
 - AR（`s → m`）：`{arid[5:0], araddr[31:0], arlen[7:0]}` = **46 bit**
@@ -61,7 +61,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ### 3.3 `l3_subsys`
 
-- `clk`, `rst_n`, `dft_test_mode`, `rst_sw_addr[SRAM_SWEEP_AW-1:0]`
+- `clk`, `rst_n`, `dft_test_mode`, `dft_scan_en`（默认 `1'b0`）, `rst_sw_addr[SRAM_SWEEP_AW-1:0]`, `sram_cfg`（默认 `DEFAULT_SRAM_CFG`）
 - `l3_rst_n_o`（L3 域扫表完成后的内部复位，供 `axi4_async_bridge` 的 `m_rst_n` 使用）
 - `l3_init_done_o`（L3 SRAM 扫表完成标志）
 - `up_ar*`/`up_r*`/`up_aw*`/`up_w*`/`up_b*`（上游 256-bit AXI4 从口）与 `d_ar*`/`d_r*`/`d_aw*`/`d_w*`/`d_b*`（下游 256-bit AXI4 DDR 主口）
@@ -69,20 +69,21 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 ## 4. 结构
 
 ```
- mem_top (L3_ASYNC_EN=0 默认直通 / L3_ASYNC_EN=1 双时钟分区)
-  ├─ [clk_core 域] mem_route / ptw_walk / dcache / mem_periph_wrap / dc_resp_*_q
-  ├─ [clk_core 域] core_tile_mem (u_core_tile_mem)
-  │                 ├─ l2_cache (u_l2, 1 MiB 4-bank 1RW, 64 颗 Data 宏)
-  │                 └─ axi_cpu_port_adapter (u_adapt) + ic_resp_data_q
-  │                        │ 唯一 256-bit AXI4 边界 (l2_*)
-  │                        ▼
+ chip_top / soc_top (L3_ASYNC_EN=0 默认直通 / L3_ASYNC_EN=1 双时钟分区)
+  ├─ [clk_core 域] core_tile (u_core_tile)
+  │                 ├─ core_top (u_core) / mem_route / ptw_walk / dcache / mem_periph_wrap / dc_resp_*_q
+  │                 └─ core_tile_mem (u_l2_subsys)
+  │                     ├─ l2_cache (u_l2, 1 MiB 4-bank 1RW, 64 颗 Data 宏)
+  │                     └─ axi_cpu_port_adapter (u_adapt) + ic_resp_data_q
+  │                            │ 唯一 256-bit AXI4 边界 (l2_*)
+  │                            ▼
   ├─ [CDC 边界]    axi4_async_bridge #(.BYPASS(!L3_ASYNC_EN)) (u_l2_l3_cdc)
   │                 └─ BYPASS=0 时：5 × ttg_async_fifo (AR / AW / W / R / B)
-  │                        │ 256-bit AXI4 (l3_up_*)
-  │                        ▼
+  │                            │ 256-bit AXI4 (l3_up_*)
+  │                            ▼
   └─ [l3_clk 域]   l3_subsys #(.L3_ASYNC_EN(L3_ASYNC_EN)) (u_l3_subsys)
                     ├─ (L3_ASYNC_EN=1) 2-FF rst_sync_q + ttg_rst_sweep (u_l3_rst_sweep)
-                    └─ l3_cache (u_l3, 16 MiB 4-slice 1RW, 132 颗 Tag/Data 宏) ─► d_* (DDR)
+                    └─ l3_cache (u_l3, 16 MiB 4-slice 1RW, 132 颗 Tag/Data 宏) ─► d_* (DDR / u_l3_xbar_cdc)
 ```
 
 | 文件 | 职责 |
@@ -90,7 +91,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 | `rtl/common/ttg_async_fifo.sv` | 参数化 Cummings 双时钟 Gray-code 异步 FIFO，含 1D unpacked 存储阵列与对端复位互锁 |
 | `rtl/memsys/l3_subsys/axi4_async_bridge.sv` | 5 通道 256-bit AXI4 异步桥，支持 `BYPASS=1` 0 周期零逻辑直通 |
 | `rtl/memsys/l3_subsys/l3_subsys.sv` | `l3_cache` 物理分区封装与 `clk_uncore` 独立 2-FF 复位同步 + `ttg_rst_sweep` 扫表器 |
-| `rtl/memsys/mem_top/core_tile_mem.sv` | `clk_core` 域 L2 + 4R/2W 主口整形 + `axi_cpu_port_adapter` + `ic_resp_data_q` 封装 |
+| `rtl/core/core_tile/core_tile_mem.sv` | `clk_core` 域 L2 + 4R/2W 主口整形 + `axi_cpu_port_adapter` + `ic_resp_data_q` 封装（实例化于 `core_tile` 内 `u_l2_subsys`） |
 | `synth/sdc/chip_pr_template.sdc` | P&R 签核级 SDC 模板（异步时钟组、Gray-code max_delay、196 颗 2-cycle SRAM、rst_sw_addr 多周期） |
 
 状态（`axi4_async_bridge` `BYPASS=0, FIFO_DEPTH=8, SYNC_STAGES=2`）：
@@ -150,5 +151,6 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，`u_l2_l3_cdc` 与 `u_l3_subsys` 提升至 `chip_top` / `soc_top` 与 `u_core_tile` 平级；`core_tile_mem.sv` 迁至 `rtl/core/core_tile/`（实例名 `u_l2_subsys`）；`l3_subsys` 增 `dft_scan_en` 与 `sram_cfg` 贯通；同步更新 `synth/sdc/chip_pr_template.sdc` 层次注释。
 - 2026-12-13（`rtl/l3-async-cdc` R2 修复）：`ttg_async_fifo.sv` 新增对称写域激活互锁（`wr_active_q → rq_wr_active_sync_q` 2-FF 同步，`rd_valid = !empty_q && rq_wr_rst_ok` 且 `!rq_wr_rst_ok` 时禁 pop）；`chip_top.sv` 在 `L3_ASYNC_EN=1` 下合并共同复位源 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时喂给 `u_crg` 与 `u_l3_subsys` 杜绝单边热复位；`tests/axi4_async_cdc` 补非零指针空/非空/背压满队列单边触发共同复位定向测试与故障注入。
 - 2026-12-13（`rtl/l3-async-cdc`）：新建 `ttg_async_fifo.sv`、`axi4_async_bridge.sv`、`l3_subsys.sv`、`core_tile_mem.sv` 与 `synth/sdc/chip_pr_template.sdc`，完成 `core_tile` vs `l3_subsys` 物理边界解耦与 L2↔L3 256-bit 5 通道异步 CDC 桥（默认 `L3_ASYNC_EN=0` 严格 0-cycle 直通）。

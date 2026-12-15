@@ -11,7 +11,7 @@ depth: 仅顶层连线（见 core_top / mem_top）
 
 ## 1. 职责
 
-整核闭环的最外层：一个 `core_top`（核，见 core_top.md）加一个 `mem_top`（访存子系统：`mem_route`、`ptw_walk`、`dcache`、`peripheral_axi`、`axi_subsys`、`axi_cpu_port_adapter`），两者按端口名连接。`mem_top` 的端口名与 `core_top` 的存储侧端口同名、方向相反，所以 `soc_top` 的两个子树实例主要靠 `.*` 连接：`core_top u_core (.clk(clk_cpu), .rst_n(core_rst_n), 软件中断接 0, .*)`、`mem_top #(.EXT_MMIO_EN(1'b0)) u_mem (.clk, .rst_n(core_rst_n), MMIO 主口接常量 / 悬空, .*)`；复位先经 `ttg_rst_sweep` 展宽（SRAM 在复位里清零，[common.md](common.md) 4.1 节）。其余是为 `.*` 声明的同名连线。
+整核闭环的最外层：以与 `chip_top` 对称的平级物理结构实例化 `u_rst_sweep`（`ttg_rst_sweep`）+ `u_core_tile`（`core_tile #(.EXT_MMIO_EN(1'b0))`，见 [core_tile.md](core_tile.md)）+ `u_l2_l3_cdc`（`BYPASS = !L3_ASYNC_EN`）+ `u_l3_subsys`（`L3_ASYNC_EN = 1'b0`，见 [l3_async_cdc.md](l3_async_cdc.md)）。复位先经 `ttg_rst_sweep` 展宽（SRAM 在复位里清零，[common.md](common.md) 4.1 节）。原 `phase0` 死输出口已随 `TICKS=16` 胶水清理一并删除。
 
 边界之外（留在测试平台 `tb/core` → `core_tb`）：DDR 从设备（`d_*` 端口，AXI AR / R / AW / W / B）、外设模型（`env_*` 端口：`env_modeled`、`env_rdata` 入，`env_rd_en / addr / func3` 出）、物理内存、中断源（`interrupt_inject_*` 输入）、时钟与复位。逐条退休流（`rob_commit_*`、`rob_bcast_*`、`out_mispred`、`out_redirect_pc`、`ftq_commit_info_resp_pc`、`out_commit_entry_uop_diag_val`）从 `core_top` 直接导出，给测试平台的函数模型逐条对比。真实流片向 SoC 顶层与全套片上 AXI4/外设由 `chip_top` + `tb/soc`（`soc_tb`）独立承载（见 [chip_top.md](chip_top.md)），两者职责正交：`core_tb` 守护核+存储微架构与三仓逐拍对齐，`soc_tb` 守护全片 AXI4 互联与真实外设集成。
 
@@ -36,25 +36,24 @@ depth: 仅顶层连线（见 core_top / mem_top）
 | 入 | `d_arready`、`d_rvalid / d_rid / d_rdata`、`d_awready`、`d_wready`、`d_bvalid / d_bid / d_bresp` | DDR 从口输出 |
 | 出 | `env_rd_en / env_rd_addr / env_rd_func3` | 对外设模型的读请求 |
 | 出 | `d_arvalid / id / addr / len`、`d_awvalid / id / addr / len`、`d_wvalid / data / strb / last`、`d_rready`、`d_bready` | DDR 主口 |
-| 出 | `phase0` | 访存域的"CPU 周期第 0 个 tick"（现行恒为 1） |
 | 出 | `init_done` | 复位展宽结束（`ttg_rst_sweep`）：外部 `rst_n` 释放后再过 `SRAM_SWEEP_CYCLES`（4100）拍为 1；测试台从这之后开始计周期（`common.md` 4.1 节） |
 | 出 | 退休流和重定向 | 见上；给测试平台逐条对比 |
 
-PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top` 的端口上，测试平台通过 `tb/core/pmu_public.vlt` 声明的 public 变量按层次名读（`soc_top__DOT__u_core__DOT__pmu_ev_inc`，`tb/core/core_tb.cpp`）。
+PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top` 的端口上，测试平台通过 `tb/core/pmu_public.vlt` 声明的 public 变量按层次名读（`soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc`，`tb/core/core_tb.cpp`）。
 
 ## 4. 结构
 
 ```
- rst_n ─► ttg_rst_sweep (u_rst_sweep) ─► core_rst_n、init_done
- clk_cpu ─► core_top (u_core) ◄──── 同名端口（.*）────► mem_top (u_mem) ◄── clk
-                │ 退休流 / 重定向                           │ env_* ↔ 外设模型      │ d_* ↔ DDR 从口
-                ▼                                           ▼                       ▼
-            测试平台：逐条对比、外设 / 物理内存 / DDR / 中断
+ rst_n ─► ttg_rst_sweep (u_rst_sweep) ─► core_rst_n、rst_sw_addr、init_done
+ clk   ─► core_tile #(.EXT_MMIO_EN(0)) (u_core_tile) ─► u_l2_l3_cdc (BYPASS=1) ─► l3_subsys (u_l3_subsys) ─► d_* ↔ DDR 从口
+            │ 退休流 / 重定向 / env_* ↔ 外设模型
+            ▼
+        测试平台：逐条对比、外设 / 物理内存 / DDR / 中断
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `soc_top.sv` | 191 | 端口、为 `.*` 声明的同名连线、三个实例：`ttg_rst_sweep u_rst_sweep`（复位展宽，输出 `core_rst_n` 和 `init_done`）、`core_top u_core`、`mem_top u_mem`（`EXT_MMIO_EN = 0`，真实 MMIO 主口接常量 / 悬空） |
+| `soc_top.sv` | — | 端口与顶层平级实例：`ttg_rst_sweep u_rst_sweep`、`core_tile #(.EXT_MMIO_EN(1'b0)) u_core_tile`、`axi4_async_bridge u_l2_l3_cdc`、`l3_subsys u_l3_subsys` |
 
 `soc_top.sv` 是手工维护的（2026-11 以前由一个生成器生成，生成器和规格已删除）。自己没有寄存器和逻辑；复位展宽在 `ttg_rst_sweep` 里。
 
@@ -92,6 +91,7 @@ depth 待测（由协调者补）。本模块只有连线，没有逻辑；整�
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为 `u_rst_sweep` + `u_core_tile`（`EXT_MMIO_EN=0`）+ `u_l2_l3_cdc` + `u_l3_subsys` 平级结构；删除死输出口 `phase0`；同步更新 `core_public.vlt`、`gen_soc_probe.py`、`core_tb.cpp`（移除 `phase_q` skipmask hack，保留 `clk_cpu` 供 `vcd_query.py` 兼容）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-28 清理：删参数 `PF_EN`（默认 1、没人覆盖；注释写的 h1 实为 Berti），`mem_top` 实例不再传它（周期不变）。
 - 2026-11-28（文档核对）：结构一节补 `u_rst_sweep`、行数 193；测试平台路径改为 `tb/core/core_tb.cpp`、`tb/core/pmu_public.vlt`。

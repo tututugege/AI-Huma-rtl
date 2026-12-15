@@ -1,4 +1,4 @@
-// Ref: rtl/memsys/mem_top/mem_top.sv (peripheral_axi vs external full 64-bit AXI4 MMIO wrapper)
+// Ref: docs/modules/core_tile.md (peripheral_axi vs external full 64-bit AXI4 MMIO wrapper)
 `default_nettype none
 
 // Selects between the simulation peripheral_axi path (EXT_MMIO_EN=0) and the real full 64-bit AXI4
@@ -8,7 +8,6 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
 ) (
   input  logic                 clk,
   input  logic                 rst_n,
-  input  logic                 phase0,
   input  logic                 req_is_mmio,
   input  logic                 req_wen,
   input  logic [31:0]          req_addr,
@@ -84,7 +83,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
 
   if (!EXT_MMIO_EN) begin : g_sim_periph
     peripheral_axi u_periph (
-      .clk, .rst_n, .cpu_en(phase0),
+      .clk, .rst_n,
       .req_is_mmio, .req_wen, .req_addr, .req_wdata, .req_func3,
       .env_modeled, .env_rdata,
       .axi_rd_req_accepted(ax_pa_rd_acc), .axi_rd_resp_valid(ax_pa_rd_rv), .axi_rd_resp_data(ax_pa_rd_data),
@@ -129,7 +128,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
                           mmio_awready, mmio_wready, mmio_bvalid, mmio_bid, mmio_bresp};
   end else begin : g_ext_mmio
     mem_mmio_axi u_mmio_axi (
-      .clk, .rst_n, .cpu_en(phase0),
+      .clk, .rst_n,
       .req_is_mmio, .req_wen, .req_addr, .req_wdata, .req_func3,
       .resp_ready(pa_resp_ready), .resp_is_mmio(pa_resp_is_mmio), .resp_rdata(pa_resp_rdata),
       .m_arvalid(mmio_arvalid), .m_arready(mmio_arready), .m_arid(mmio_arid), .m_araddr(mmio_araddr),
@@ -167,7 +166,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       hold_ready_q <= 1'b0; hold_is_mmio_q <= 1'b0; hold_rdata_q <= '0;
-    end else if (phase0) begin
+    end else begin
       hold_ready_q <= pa_resp_ready; hold_is_mmio_q <= pa_resp_is_mmio; hold_rdata_q <= pa_resp_rdata;
     end
   end

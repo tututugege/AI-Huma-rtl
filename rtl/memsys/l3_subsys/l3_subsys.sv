@@ -6,14 +6,16 @@
 //   reset synchronizer and clk_uncore-domain ttg_rst_sweep so clk_core rst_sw_addr never crosses
 //   asynchronously into the 132 L3 SRAM macros.
 module l3_subsys
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
 #(
   parameter bit L3_ASYNC_EN = 1'b0
 ) (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic                     dft_test_mode,
+  input  logic                     dft_scan_en = 1'b0,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg    = DEFAULT_SRAM_CFG,
   output logic                     l3_rst_n_o,
   output logic                     l3_init_done_o,
   // Upstream 256-bit AXI4 Slave port (facing axi4_async_bridge / L2)
@@ -91,9 +93,11 @@ module l3_subsys
       .init_done (sweep_done)
     );
 
-    assign l3_rst_n_int   = dft_test_mode ? sync_rst_n : swept_rst_n;
+    logic dft_rst_bypass;
+    assign dft_rst_bypass = dft_test_mode || dft_scan_en;
+    assign l3_rst_n_int   = dft_rst_bypass ? sync_rst_n : swept_rst_n;
     assign l3_rst_n_o     = l3_rst_n_int;
-    assign l3_init_done_o = dft_test_mode ? sync_rst_n : sweep_done;
+    assign l3_init_done_o = dft_rst_bypass ? sync_rst_n : sweep_done;
 
     logic unused_ext_sw;
     assign unused_ext_sw = &{1'b0, rst_sw_addr};
@@ -104,13 +108,14 @@ module l3_subsys
     assign l3_init_done_o = rst_n;
 
     logic unused_dft;
-    assign unused_dft = dft_test_mode;
+    assign unused_dft = &{1'b0, dft_test_mode, dft_scan_en};
   end
 
   l3_cache u_l3 (
     .clk         (clk),
     .rst_n       (l3_rst_n_int),
     .rst_sw_addr (l3_sw_addr_int),
+    .sram_cfg    (sram_cfg),
     .up_arvalid, .up_arid, .up_araddr, .up_arlen, .up_rready,
     .up_awvalid, .up_awid, .up_awaddr, .up_awlen,
     .up_wvalid, .up_wdata, .up_wstrb, .up_wlast, .up_bready,

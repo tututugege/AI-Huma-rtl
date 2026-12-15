@@ -41,7 +41,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | 合并的第二个 store 字 | 每个 store 口一拍可带第二个字（`st2_t`，strb 为 0 表示没有） | EXP-024，模型 `LSU_PIPE_MERGE` |
 | 隐藏重试 | 总是开（分级 LSU 是唯一的 LSU） | `dcache_s1` |
 | 预取开关 | 无（预取器固定实例化；原参数 `PF_EN` 2026-11-28 删除） | |
-| 时钟节拍 | `AXI_SUBSYSTEM_FREQ_DIV = 1`：存储域和 CPU 同频，`cpu_phase0` 恒为 1（见 mem_top.md） | |
+| 时钟节拍 | `AXI_SUBSYSTEM_FREQ_DIV = 1`：存储域和 CPU 同频（原 `cpu_phase0` / `phase0` 已于 `rtl/tapeout-hier` 删除，见 [core_tile.md](core_tile.md)） | |
 
 ## 3. 接口
 
@@ -137,7 +137,7 @@ MSHR 的暂存槽里有一行（`fr_valid`）→ 与项里已合并的 store 字
 ### 5.5 AXI 侧
 
 - MSHR：被接受的读请求标 issued；响应 id 对到项号，非 `nofill` 的进暂存槽，`nofill`（只进 LLC 的预取）的直接丢弃并释放该项（`release_event`）；`ax_resp_ready` 在暂存槽空闲时为 1。
-- WB：写请求由队头产生，B 响应弹出队头（写响应 ready 恒为 1，见 mem_top.md 的 `m_wr_resp_ready[0]`）。
+- WB：写请求由队头产生，B 响应弹出队头（写响应 ready 恒为 1，见 [core_tile.md](core_tile.md) 的 `m_wr_resp_ready[0]`）。
 
 ### 5.6 响应发布（`dcache_resp`）
 
@@ -188,6 +188,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-15（`rtl/tapeout-hier`）：删除 `dcache` / `dcache_resp` / `dcache_cover` 中恒为 `1'b1` 的死 `cpu_phase0` / `phase0` 端口与 `TICKS=16` 多拍暂存寄存器（`dcache_resp` 简化为与 `phase0 === 1'b1` 100% 逐拍代数等价的组合前递/发布）；`dcache` / `dcache_arr` 贯通带默认值的 `sram_cfg` 端口。
 - 2026-12-05（EXP-086 Wave 7 `dcache` 全模块 10 刀时序收敛，同步 `trace-model` `MSHR.cpp` / `RealDcache.cpp` / `DataPrefetcher.h`）：① `dcache_swb.sv`（0 周期）：`wr_set/wr_way/wr_data/wr_strb` 改由 `pick_oh` 经 `ttg_onehot_mux` 直接驱动（与 `s1_rd_bank_busy` 解耦），`st_swb_full` 预计算 `preempt_want`/`st_swb_full_preempt` 仅留单级 2:1 mux；② `dcache_mshr.sv`（同步 `MSHR.cpp`）：`fr_valid`/`fr_*` 改由寄存态 `hold_valid_q`/`hold_id_q`/`hold_data_q` 驱动（AXI R 响应 1 拍寄存，切断 `nofill_q/take_h` 直穿 S1/SWB），`exist_oh`/`u_alloc` 改用 `valid_a`（消除 `hold_id_q → fill_done → rel` 环）；③ `dcache_resp.sv`（0 周期）：`fen[i]` 增加 `!st_valid[i] && stv_q[i]` 门控（加 SVA `g_chk_st_fr`），切掉 `u_tag_sram → u_st/u_rk` 后死 512b `line_merge_n`；④ `dcache_s1.sv`（同步 `RealDcache.cpp`）：`fill_occupies_bank` 改为纯 FF `fr_valid || s2f_valid_q`（切断 `s2f_line_q → u_arr → u_fill → u_s1 → u_swb` 0.49 ns 链）；⑤ `dcache_pf` 4 刀见 `dcache_pf.md`。12nm PDK 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 40 宏）DC：`dcache` WNS **`−0.63 → −0.41 ns`**（CPL `1.13 → 1.03 ns`，TNS `−26,252 → −17,453` **−33.5%**，面积 `277.0k → 278.6k µm²` +0.6%），SPEC06 386 点 **`2.3388 → 2.3274 (−0.49%)`**，`fm_gate` 78/78（0 周期差）、`soc_gate` 8/8、Linux 26/26 PASS。
 - 2026-12-04（Wave 6，`rtl/timing-w6`，同步 `trace-model` `MSHR.cpp`）：① `dcache_mshr.sv` 新增 S2→S3 miss-only 流水寄存器（`pipe_*_q`），将 S2 缺失决策（`mreq_en`）与 S3 MSHR 分配/512b store 字节合并解耦；`free` 保守扣除 `popcount(pipe_valid_q)`，`find_hit` 并行查主表与 `pipe_*_q`（支持预取提升），`fr_valid` 在 `pipe_*_q` 含同行请求时暂缓 1 拍以确保 store 字节不丢；② `dcache_arr.sv` 预寄存 S1 `rd_valid_q`/`rd_pf_q`，`dcache_mshr_alloc.sv` 预译码 `line_eq` 并拍平每字节 `mdata_d` mux。SPEC06 386 点实测代价仅 `−0.04%` IPC。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB 4-way VIPT L1D 方案 B）：

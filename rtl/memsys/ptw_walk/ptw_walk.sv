@@ -3,11 +3,11 @@
 
 // Page-table walker shared by the DTLB and the ITLB walk ports.
 // Top level only adapts the flat ports.
-module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::*; (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
-  input  logic cpu_en,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   input  logic [PT_NCLIENT-1:0] client_req_valid,
   input  logic [PT_VPN_W-1:0]     client_req_vpn       [PT_NCLIENT],
   input  logic [PT_PPN_IN_W-1:0]  client_req_root_ppn  [PT_NCLIENT],
@@ -42,7 +42,7 @@ module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg
   for (genvar c = 0; c < PT_NCLIENT; c++) begin : g_client
     assign flush_v[c] = client_flush[c];
     ptw_walk_client u_client (
-      .clk, .rst_n, .cpu_en,
+      .clk, .rst_n,
       .req_valid       (client_req_valid[c]),
       .req_vpn         (client_req_vpn[c]),
       .req_root_ppn    (client_req_root_ppn[c]),
@@ -65,7 +65,7 @@ module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg
   end
 
   ptw_walk_engine u_engine (
-    .clk, .rst_n, .rst_sw_addr, .cpu_en,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .client_pending_a  (pending_a),
     .client_vpn_a      (vpn_a),
     .client_root_ppn_a (root_a),

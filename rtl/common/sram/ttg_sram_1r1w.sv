@@ -28,7 +28,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   input  logic                     we,
   input  logic [$clog2(DEPTH)-1:0] waddr,
   input  logic [WIDTH-1:0]         wdata,
-  input  logic [MASK_W-1:0]        wmask
+  input  logic [MASK_W-1:0]        wmask,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG
 );
 
   /* verilator lint_off UNUSEDPARAM */
@@ -81,6 +82,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
       end
     end
     assign rdata = rdata_q;
+    logic unused_sram_cfg;
+    assign unused_sram_cfg = ^sram_cfg;
   end else if (DEPTH <= 64) begin : g_2prf_64x64_wm
     localparam int NT = (WIDTH + 63) / 64;
     logic [WIDTH-1:0] bit_wmask, m_rdata;
@@ -107,8 +110,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
       sm12_2prf_64x64_wm u_macro (
         .CLK(clk), .MEA(we_i), .WEA(we_i), .ADRA(wa_p), .DA(d_p), .WEMA(wem_p),
         .MEB(re_i), .ADRB(ra_p), .QB(q_p),
-        .RME(1'b0), .RM(4'd0), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
-        .TEST1(1'b0), .TESTRWM(1'b0)
+        .RME(sram_cfg.rme), .RM(sram_cfg.rm), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
+        .TEST1(sram_cfg.test1), .TESTRWM(1'b0)
       );
       assign m_rdata[LO +: SW] = q_p[SW-1:0];
     end
@@ -171,8 +174,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
         sm12_2prf_64x64_wm u_macro (
           .CLK(clk), .MEA(b_we), .WEA(b_we), .ADRA(waddr_i[5:0]), .DA(d_p), .WEMA(wem_p),
           .MEB(b_re), .ADRB(raddr_i[5:0]), .QB(q_p),
-          .RME(1'b0), .RM(4'd0), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
-          .TEST1(1'b0), .TESTRWM(1'b0)
+          .RME(sram_cfg.rme), .RM(sram_cfg.rm), .TEST_RNM(1'b0), .LS(1'b0), .BC1(1'b0), .BC2(1'b0),
+          .TEST1(sram_cfg.test1), .TESTRWM(1'b0)
         );
         assign bk_rdata[b][LO +: SW] = q_p[SW-1:0];
       end
@@ -239,6 +242,8 @@ module ttg_sram_1r1w import ttg_sram_pkg::*; #(
   end
 
   assign rdata = rdata_q;
+  logic unused_sram_cfg;
+  assign unused_sram_cfg = ^sram_cfg;
 `endif
 
 endmodule

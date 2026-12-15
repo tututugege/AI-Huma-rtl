@@ -3,7 +3,7 @@
 
 module rob
   import ttg_cfg_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
   import rob_pkg::*;
   import dis_pkg::dis_rob_uop_t;
   import exu_ctrl_pkg::xc_rob_wb_t, exu_ctrl_pkg::xc_vio_req_t;
@@ -11,6 +11,7 @@ module rob
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]  rst_sw_addr,
+  input  sram_cfg_t                 sram_cfg = DEFAULT_SRAM_CFG,
   input  logic                      dec_bcast_mispred,
   input  logic                      ren2rob_walking,
   input  logic                      flush_pend,
@@ -145,7 +146,7 @@ module rob
   assign dec_mispred_eff = dec_bcast_mispred && !flush_pend;
 
   rob_core u_core (
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .dec_mispred(dec_mispred_eff), .ren_walking(ren2rob_walking), .dec_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .interrupt_req(csr2rob_interrupt_req), .committed_store_pending(lsu2rob_committed_store_pending),
     .ftq_head(ftq_head),

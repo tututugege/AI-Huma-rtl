@@ -3,12 +3,13 @@
 // 1RW SRAM PHT_L (256x4x138b) + PHT_S (128x4x133b) with 3b tree-PLRU & 5-state FSM (1-cycle SRAM capture).
 module l2_bingo_pht
   import l2_pkg::*;
-  import ttg_sram_pkg::SRAM_SWEEP_AW;
+  import ttg_sram_pkg::*;
   import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim;
 (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   input  logic        pred_pend_v,
   input  logic [19:0] pred_pend_reg,
   input  logic [17:0] pred_pend_key,
@@ -94,7 +95,8 @@ module l2_bingo_pht
       .addr (phtl_wr_en[w] ? phtl_wr_idx : phtl_rd_idx),
       .wdata(phtl_wr_data),
       .wmask(1'b1),
-      .rdata(rd_phtl_q[w])
+      .rdata(rd_phtl_q[w]),
+      .sram_cfg(sram_cfg)
     );
   end
   for (genvar w = 0; w < PHT_WAYS; w++) begin : g_phts_bank
@@ -110,7 +112,8 @@ module l2_bingo_pht
       .addr (phts_wr_en[w] ? phts_wr_idx : phts_rd_idx),
       .wdata(phts_wr_data),
       .wmask(1'b1),
-      .rdata(rd_phts_q[w])
+      .rdata(rd_phts_q[w]),
+      .sram_cfg(sram_cfg)
     );
   end
 

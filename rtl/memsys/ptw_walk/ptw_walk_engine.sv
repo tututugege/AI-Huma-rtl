@@ -6,11 +6,11 @@
 // (issue / addr, combinational from the post-select state) -> grant from the route block (REQ -> WAIT, id kept)
 // -> PTE event (id must match the granted request, otherwise it is a stale answer of a flushed walk and is ignored)
 // -> wakeup (the read has to be re-issued: WAIT -> REQ) -> flush of the owner client (-> IDLE).
-module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::SRAM_SWEEP_AW; (
+module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg::*; (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
-  input  logic cpu_en,
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
   // clients
   input  logic [PT_NCLIENT-1:0]   client_pending_a,
   input  logic [PT_VPN_W-1:0]     client_vpn_a      [PT_NCLIENT],
@@ -126,7 +126,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   logic [PT_PERM_W-1:0] l2_hit_perm;
   logic [PT_LVL_W-1:0]  l2_hit_level, l2_pwc_next_level;
   ptw_walk_l2tlb u_l2tlb (
-    .clk, .rst_n, .rst_sw_addr, .cpu_en, .sfence_flush,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg, .sfence_flush,
     .lk_rd_en       (select_any),
     .lk_rd_idx      (lk_rd_idx),
     .lk_en          (in_stlb_lk),
@@ -195,7 +195,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
       next_ppn_q <= '0;
       req_id_q <= '0;
       level_q  <= '0;
-    end else if (cpu_en) begin
+    end else begin
       state_q  <= state_d;
       owner_q  <= owner_b;
       req_id_q <= req_id_c;
