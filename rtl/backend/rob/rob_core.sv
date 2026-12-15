@@ -59,6 +59,7 @@ module rob_core
   output logic [ROB_BANK_NUM-1:0]    commit_valid,
   output logic [ROB_IDX_WIDTH-1:0]   commit_rob_idx [ROB_BANK_NUM],
   output rob_entry_t                 commit_uop [ROB_BANK_NUM],
+  output logic                       head_priv_illegal,
   // rob_bcast
   output logic                       bcast_flush,
   output logic                       bcast_mret,
@@ -115,6 +116,7 @@ module rob_core
   logic [IW-1:0] trap_idx_q, trap_idx_d;
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
   logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_w has settled
+  logic [31:0]   head_inst_word;      // ROB_INST_WORD SRAM output at head_w
   // next state
   logic [IW:0]   head_tag_d, tail_tag_d, count_d, free_d;
   logic          nonempty_d, ready_d;
@@ -125,7 +127,7 @@ module rob_core
   logic [NB-1:0]    bank_clr, bank_in;     // bank_clr: retiring this cycle; bank_in: bank holds a valid window slot
   logic [SLOTW-1:0] bank_bits  [NB];
   rob_entry_t       bank_uop_rd [NB];
-  logic [NB-1:0]    bank_complete, bank_flush, bank_fence, bank_alone, bank_priv_illegal;
+  logic [NB-1:0]    bank_complete, bank_flush, bank_fence, bank_alone, bank_sys_priv_illegal, bank_is_csr;
   logic [NB-1:0]    bank_ftq_ok, bank_norm_ok0, bank_norm_ok, bank_single_base, bank_single_fbase;
   // ---- commit window (slot order) ----
   logic [NB-1:0]    w_in, w_complete;
@@ -133,7 +135,8 @@ module rob_core
   logic [SLOTW-1:0] w_bits [NB];
   // ---- decisions ----
   logic          nonempty, mispred_any, recover, flush_w;
-  logic          h_alone, h_fence, h_priv_illegal, h_single_base, h_single_fbase, fence_block, can_norm_commit;
+  logic          h_alone, h_fence, h_sys_priv_illegal, h_is_csr, h_csr_priv_illegal, h_priv_illegal;
+  logic          h_single_base, h_single_fbase, fence_block, can_norm_commit;
   logic          single_commit, interrupt_fire, group_go;
   logic [NB-1:0] ok, prefix;
   logic [CW-1:0] m_fire;
@@ -174,13 +177,14 @@ module rob_core
   assign recover     = dec_mispred && !flush_w;
   // ---- read: bank b holds window slot (b - head) mod 8; decode 4 flags 8x (per bank) after 32:1 mux ----
   for (genvar b = 0; b < NB; b++) begin : g_rd
-    assign bank_uop_rd[b]       = bank_bits[b];
-    assign bank_complete[b]     = rob_is_complete(bank_uop_rd[b]);
-    assign bank_flush[b]        = rob_is_flush_inst(bank_uop_rd[b]);
-    assign bank_fence[b]        = rob_is_fence_inst(bank_uop_rd[b]);
-    assign bank_alone[b]        = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
-    assign bank_priv_illegal[b] = rob_is_priv_illegal(bank_uop_rd[b], csr_status_privilege,
-                                                      csr_status_mstatus_tvm, csr_status_mstatus_tsr);
+    assign bank_uop_rd[b]           = bank_bits[b];
+    assign bank_complete[b]         = rob_is_complete(bank_uop_rd[b]);
+    assign bank_flush[b]            = rob_is_flush_inst(bank_uop_rd[b]);
+    assign bank_fence[b]            = rob_is_fence_inst(bank_uop_rd[b]);
+    assign bank_alone[b]            = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
+    assign bank_sys_priv_illegal[b] = rob_is_sys_priv_illegal(bank_uop_rd[b], csr_status_privilege,
+                                                              csr_status_mstatus_tvm, csr_status_mstatus_tsr);
+    assign bank_is_csr[b]           = (bank_uop_rd[b].itype == dis_pkg::INST_CSR);
   end
 
   // rotate banks to window slots: slot k is bank (head + k) mod 8, i.e. bank b when the head bank is (b - k) mod 8
@@ -217,7 +221,8 @@ module rob_core
       bank_norm_ok[b]      = bank_norm_ok0[b] && bank_ftq_ok[b];
       bank_single_base[b]  = bank_alone[b] &&
                              (bank_complete[b] || bank_uop_rd[b].flush_self) &&
-                             !((bank_uop_rd[b].illegal_inst || bank_priv_illegal[b]) && !head_inst_valid_q);
+                             !((bank_uop_rd[b].illegal_inst || bank_sys_priv_illegal[b] || bank_is_csr[b]) &&
+                               !head_inst_valid_q);
       bank_single_fbase[b] = bank_single_base[b] && bank_flush[b];
     end
   end
@@ -235,11 +240,15 @@ module rob_core
       w_complete[k] = |(slot_sel[k] & bank_complete);
       ok[k]         = w_in[k] && ((k == 0) ? |(hb_oh_q & bank_norm_ok0) : |(slot_sel[k] & bank_norm_ok));
     end
-    h_alone         = |(hb_oh_q & bank_alone);
-    h_fence         = |(hb_oh_q & bank_fence);
-    h_priv_illegal  = |(hb_oh_q & bank_priv_illegal);
-    h_single_base   = |(hb_oh_q & bank_single_base);
-    h_single_fbase  = |(hb_oh_q & bank_single_fbase);
+    h_alone            = |(hb_oh_q & bank_alone);
+    h_fence            = |(hb_oh_q & bank_fence);
+    h_sys_priv_illegal = |(hb_oh_q & bank_sys_priv_illegal);
+    h_is_csr           = |(hb_oh_q & bank_is_csr);
+    h_csr_priv_illegal = head_inst_valid_q && h_is_csr &&
+                         rob_is_csr_word_illegal(head_inst_word, csr_status_privilege, csr_status_mstatus_tvm);
+    h_priv_illegal     = h_sys_priv_illegal || h_csr_priv_illegal;
+    h_single_base      = |(hb_oh_q & bank_single_base);
+    h_single_fbase     = |(hb_oh_q & bank_single_fbase);
     fence_block     = h_fence && committed_store_pending;
     can_norm_commit = !mispred_any && !ren_walking && nonempty && !interrupt_req;
     interrupt_fire  = !mispred_any && !ren_walking && nonempty && interrupt_req;
@@ -279,7 +288,6 @@ module rob_core
   localparam int ENQW = SLOTW + 32;
   logic [31:0]      bank_inst_word [NB];
   logic [31:0]      bank_inst_rd   [NB];
-  logic [31:0]      head_inst_word;
   logic [NB-1:0]    fire_en;
   logic [LW-1:0]    tail_line_w, tail_line_p1;
   logic [NB-1:0]    pack_we, r0_we, r1_we;
@@ -518,6 +526,7 @@ module rob_core
   );
   assign bcast_interrupt        = interrupt_fire;
   assign rob2csr_interrupt_resp = interrupt_fire;
+  assign head_priv_illegal      = h_priv_illegal;
 
   // ---- next state (Rob::seq): flush > recovery > commit + enqueue ----
   logic [NB:0]             n_oh;
