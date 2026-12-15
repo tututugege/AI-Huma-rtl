@@ -12,7 +12,11 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]  rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                 sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                 sram_cfg,
+`endif
   input  logic                      sfence_flush,
   // Cycle T: 1RW SRAM read launch
   input  logic                      lk_rd_en,

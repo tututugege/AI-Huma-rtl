@@ -11,7 +11,11 @@ module core_tile_mem
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ICache read master (core side)
   input  logic mem_req_valid,
   input  logic [31:0] mem_req_addr,

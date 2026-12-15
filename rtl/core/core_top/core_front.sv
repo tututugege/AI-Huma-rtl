@@ -7,7 +7,11 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ---- from the back end (cycle t) ----
   input  logic        out_mispred,
   input  logic        out_rf_valid,

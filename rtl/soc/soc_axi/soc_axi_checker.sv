@@ -12,8 +12,11 @@ module soc_axi_checker import soc_axi_pkg::*; #(
   parameter int    DATA_W  = 64,
   parameter int    ADDR_W  = 32,
   parameter int    ID_W    = 6,
-  parameter int    MAX_OUT = 32,
+  parameter int    MAX_OUT = 32
+`ifndef SYNTHESIS
+  ,
   parameter string NAME    = "axi4"
+`endif
 ) (
   input logic                clk,
   input logic                rst_n,

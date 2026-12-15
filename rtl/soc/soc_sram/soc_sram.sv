@@ -11,7 +11,11 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
 ) (
   input  logic            clk,
   input  logic            rst_n,
+`ifdef VERILATOR
   input  sram_cfg_t       sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t       sram_cfg,
+`endif
   input  logic            s_arvalid,
   output logic            s_arready,
   input  logic [ID_W-1:0] s_arid,

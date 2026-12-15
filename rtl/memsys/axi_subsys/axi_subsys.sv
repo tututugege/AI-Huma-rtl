@@ -82,6 +82,7 @@ module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
 
   l2_cache u_l2 (
     .clk, .rst_n, .rst_sw_addr,
+    .sram_cfg        (ttg_sram_pkg::DEFAULT_SRAM_CFG),
     .m_rd_valid, .m_rd_addr, .m_rd_size, .m_rd_id, .m_rd_bypass, .m_rd_resp_ready,
     .m_rd_dcache_pc_hash,
     .m_rd_req_ready  (l2_rd_req_ready),
@@ -117,6 +118,7 @@ module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
 
   l3_cache u_l3 (
     .clk, .rst_n, .rst_sw_addr,
+    .sram_cfg        (ttg_sram_pkg::DEFAULT_SRAM_CFG),
     .up_arvalid      (l2_arvalid),
     .up_arid         (l2_arid),
     .up_araddr       (l2_araddr),

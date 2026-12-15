@@ -13,7 +13,11 @@ module dcache_arr
   input  logic                 clk,
   input  logic                 rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t            sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t            sram_cfg,
+`endif
   // S1 synchronous SRAM read launch (for next cycle's S2 lookup)
   input  logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
   input  logic [SET_W-1:0]     s1_rd_set     [NSLOT],

@@ -9,7 +9,11 @@ module l2_bingo_pht
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   input  logic        pred_pend_v,
   input  logic [19:0] pred_pend_reg,
   input  logic [17:0] pred_pend_key,

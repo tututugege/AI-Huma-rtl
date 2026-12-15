@@ -10,7 +10,11 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // clients
   input  logic [PT_NCLIENT-1:0]   client_pending_a,
   input  logic [PT_VPN_W-1:0]     client_vpn_a      [PT_NCLIENT],

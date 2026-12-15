@@ -6,7 +6,11 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
   input  logic                  rd_en,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,

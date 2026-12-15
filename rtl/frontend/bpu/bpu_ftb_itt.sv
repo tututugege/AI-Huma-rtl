@@ -11,7 +11,11 @@ module bpu_ftb_itt import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // Predict sync read launch (write-wins rd_sup enforces conflict-free 2-Bank 1RW)
   input  logic                 rd_en,
   input  logic [NITT-1:0]      rd_sup,

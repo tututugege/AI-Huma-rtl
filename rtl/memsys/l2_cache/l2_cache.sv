@@ -13,7 +13,11 @@ module l2_cache
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // Upstream 4 read master ports
   input  logic         m_rd_valid      [L2_NR],
   input  logic [31:0]  m_rd_addr       [L2_NR],
