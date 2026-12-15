@@ -56,6 +56,7 @@
 # 2026-12-14 regen_refs.sh: trace-model 10331e6 default; L3 Wave-2 (P0-3a+b+c + HotTagSkip)
 # 2026-12-14 regen_refs.sh: trace-model b3e7e15 default; merge BTB-X (btbx_8k_u256_opt) onto L3 Wave-2
 # 2026-12-15 regen_refs.sh: trace-model b3e7e15 default; merge 64 KiB 4-way VIPT L1D (Scheme B) onto BTB-X
+# 2026-12-15 regen_refs.sh: trace-model bb035c7 default; priv-spec wave2 (D11 software-interrupt-vectored)
 1567 add/add.bin
 1495 add-longlong/add-longlong.bin
 2052 atomic-boundary/atomic-boundary.bin
@@ -118,7 +119,7 @@
 4891 select-sort/select-sort.bin
 1784 shift/shift.bin
 4077 shuixianhua/shuixianhua.bin
-2069 software-interrupt-vectored/software-interrupt-vectored.bin
+2093 software-interrupt-vectored/software-interrupt-vectored.bin
 1382 stlf-overlap-boundary/stlf-overlap-boundary.bin
 1495 sub-longlong/sub-longlong.bin
 1957 sum/sum.bin

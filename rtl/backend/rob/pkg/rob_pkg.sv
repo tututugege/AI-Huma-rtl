@@ -47,6 +47,9 @@ package rob_pkg;
     logic                      fs_need;     // F/D: needs mstatus.FS != Off (FP instruction, FP load / store, FP CSR)
     logic [4:0]                fflags;      // F/D: exception flags, accrued into fcsr at commit
     logic                      flush_self;  // memory-order violator: refetch from own pc without committing
+    logic [1:0]                csr_min_priv;// D01: predecoded csr_idx[9:8] (0=U, 1=S, 3=M)
+    logic                      csr_ro_we;   // D02: predecoded INST_CSR write to csr_idx[11:10]==2'b11
+    logic                      is_satp;     // D01: predecoded INST_CSR targeting satp (12'h180)
     logic [INST_TYPE_W-1:0]    itype;
   } rob_entry_t;
 
@@ -112,6 +115,20 @@ package rob_pkg;
 
   function automatic logic rob_is_complete(input rob_entry_t e);
     return e.pend_mask == '0;
+  endfunction
+
+  // D01/D02/D05/D07: ROB-head commit-time privilege/RO/TVM/TSR legality check against committed CSR state.
+  // Legal instructions never stall for head_inst_valid_q (0-cycle impact); illegal instructions wait for
+  // ROB_INST_WORD SRAM read to supply exact mtval/stval and take SEL_ILLEGAL.
+  function automatic logic rob_is_priv_illegal(input rob_entry_t e, input logic [1:0] priv,
+                                               input logic tvm, input logic tsr);
+    logic csr_ill, mret_ill, sret_ill, sfence_ill;
+    csr_ill    = (e.itype == INST_CSR) &&
+                 ((priv < e.csr_min_priv) || e.csr_ro_we || (e.is_satp && (priv == 2'd1) && tvm));
+    mret_ill   = (e.itype == INST_MRET) && (priv != 2'd3);
+    sret_ill   = (e.itype == INST_SRET) && ((priv == 2'd0) || ((priv == 2'd1) && tsr));
+    sfence_ill = (e.itype == INST_SFENCE_VMA) && ((priv == 2'd0) || ((priv == 2'd1) && tvm));
+    return csr_ill | mret_ill | sret_ill | sfence_ill;
   endfunction
 
   // ---- write-back channel -> completion group (rob_cplt_mask_from_issue_port, util.h) ----

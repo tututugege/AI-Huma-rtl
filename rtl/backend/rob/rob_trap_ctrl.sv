@@ -9,6 +9,7 @@ module rob_trap_ctrl
 (
   input  logic              flush_act,          // single_commit && (rob_is_flush_inst(head) || interrupt_fire)
   input  logic              interrupt_fire,
+  input  logic              head_priv_illegal,  // D01/D02/D05/D07: ROB-head priv/RO/TVM/TSR violation
   input  rob_entry_t        single_uop,         // the head entry (slot 0 of the commit window)
   input  logic [ROB_XLEN-1:0]   ftq_resp_pc,        // ftq_rob_pc_resp.resp[0].pc, pc of the committing instruction
   input  logic [ROB_XLEN-1:0]   oldest_trap_val,    // oldest pf_load/pf_store faulting vaddr
@@ -51,14 +52,14 @@ module rob_trap_ctrl
     sel_bp_cond          = single_uop.itype == INST_EBREAK;
     cand[SEL_INT]        = interrupt_fire;
     cand[SEL_ECALL]      = single_uop.itype == INST_ECALL;
-    cand[SEL_MRET]       = single_uop.itype == INST_MRET;
-    cand[SEL_SRET]       = single_uop.itype == INST_SRET;
+    cand[SEL_MRET]       = (single_uop.itype == INST_MRET) && !head_priv_illegal;
+    cand[SEL_SRET]       = (single_uop.itype == INST_SRET) && !head_priv_illegal;
     cand[SEL_PF_STORE]   = single_uop.pf_store;
     cand[SEL_PF_LOAD]    = single_uop.pf_load;
     cand[SEL_PF_INST]    = single_uop.pf_inst;
-    cand[SEL_ILLEGAL]    = single_uop.illegal_inst;
-    cand[SEL_CSR]        = single_uop.itype == INST_CSR;
-    cand[SEL_SFENCE]     = single_uop.itype == INST_SFENCE_VMA;
+    cand[SEL_ILLEGAL]    = single_uop.illegal_inst || head_priv_illegal;
+    cand[SEL_CSR]        = (single_uop.itype == INST_CSR) && !head_priv_illegal;
+    cand[SEL_SFENCE]     = (single_uop.itype == INST_SFENCE_VMA) && !head_priv_illegal;
     cand[SEL_FENCE_I]    = single_uop.itype == INST_FENCE_I;
     cand[SEL_BP]         = sel_bp_cond;
     cand[SEL_FLUSH_SELF] = single_uop.flush_self;
@@ -86,7 +87,8 @@ module rob_trap_ctrl
 
   always_comb begin
     flush            = flush_act;
-    exception        = flush_act && (rob_is_exception(single_uop) || interrupt_fire || sel_bp_cond);
+    exception        = flush_act && (rob_is_exception(single_uop) || head_priv_illegal
+                                     || interrupt_fire || sel_bp_cond);
     ecall            = sel[SEL_ECALL];
     mret             = sel[SEL_MRET];
     sret             = sel[SEL_SRET];

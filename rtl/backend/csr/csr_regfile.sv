@@ -28,7 +28,8 @@ module csr_regfile
   input  logic        inj_supervisor_external,
   input  logic        inj_timer_valid,
   input  logic        inj_timer,
-  output logic [XLEN_BITS-1:0] regs [NREG]
+  output logic [XLEN_BITS-1:0] regs     [NREG],  // effective view (mip.SEIP == seip_sw | seip_ext_q)
+  output logic [XLEN_BITS-1:0] regs_raw [NREG]   // raw stored view (mip.SEIP == seip_sw only, for RMW, D12)
 );
 
   // satp: rv64 implements Bare (0) and Sv39 (8) only; a write of any other mode has no effect
@@ -49,7 +50,21 @@ module csr_regfile
   end
   logic [XLEN_BITS-1:0] regs_q [NREG];
   logic [XLEN_BITS-1:0] regs_d [NREG];
-  assign regs = regs_q;
+  logic                 seip_ext_q;   // D12: external SEIP line (PLIC/XPS_INTC), separate from sw bit regs_q[R_MIP][9]
+
+  always_ff @(posedge clk) begin
+    if (!rst_n)                             seip_ext_q <= 1'b0;
+    else if (inj_supervisor_external_valid) seip_ext_q <= inj_supervisor_external;
+  end
+
+  assign regs_raw = regs_q;
+  for (genvar ro = 0; ro < NREG; ro++) begin : g_out
+    if (ro == R_MIP) begin : g_mip_out
+      assign regs[ro] = regs_q[ro] | (XLEN_BITS'(seip_ext_q) << MIP_SEIP);
+    end else begin : g_norm_out
+      assign regs[ro] = regs_q[ro];
+    end
+  end
 
   for (genvar r = 0; r < NREG; r++) begin : g_reg
     // committed write: the matching table entries that target this register supply the write mask
@@ -82,17 +97,18 @@ module csr_regfile
       // an FP instruction, or a write of fflags / frm / fcsr, leaves FS Dirty
       if (r == R_FCSR)    merged[4:0] = merged[4:0] | fflags_acc;
       if (r == R_MSTATUS && (fs_dirty || fcsr_wr)) merged[MSTATUS_FS +: 2] = 2'b11;
+      // D14: mstatus.MPP == 2'b10 (reserved) always legalizes to 2'b00 (U), matching native Spike
+      if (r == R_MSTATUS && (merged[MSTATUS_MPP +: 2] == 2'b10)) merged[MSTATUS_MPP +: 2] = PRV_U;
     end
 
     if (r == R_MIP) begin : g_mip
-      assign regs_we = trap_wr_en[r] | commit_hit | inj_software_valid | inj_external_valid
-                     | inj_supervisor_external_valid | inj_timer_valid;
+      // D12: inj_supervisor_external updates seip_ext_q separately; regs_q[R_MIP][MIP_SEIP] holds seip_sw only.
+      assign regs_we = trap_wr_en[r] | commit_hit | inj_software_valid | inj_external_valid | inj_timer_valid;
       always_comb begin
         regs_d[r] = merged;
-        if (inj_software_valid)            regs_d[r][MIP_MSIP] = inj_software;
-        if (inj_external_valid)            regs_d[r][MIP_MEIP] = inj_external;
-        if (inj_supervisor_external_valid) regs_d[r][MIP_SEIP] = inj_supervisor_external;
-        if (inj_timer_valid)               regs_d[r][MIP_MTIP] = inj_timer;
+        if (inj_software_valid) regs_d[r][MIP_MSIP] = inj_software;
+        if (inj_external_valid) regs_d[r][MIP_MEIP] = inj_external;
+        if (inj_timer_valid)    regs_d[r][MIP_MTIP] = inj_timer;
       end
     end else begin : g_other
       assign regs_we   = trap_wr_en[r] | commit_hit | (r == R_FCSR && (|fflags_acc))

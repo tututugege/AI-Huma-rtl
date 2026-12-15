@@ -12,6 +12,7 @@ module csr
   input  logic [11:0] exe2csr_idx,
   input  logic [XLEN_BITS-1:0] exe2csr_wdata,
   input  logic [1:0]  exe2csr_wcmd,
+  input  logic        rob_bcast_flush,      // D09: same-cycle ROB flush (clears csr_wbuf on non-CSR flush)
   input  logic        rob_bcast_mret,
   input  logic        rob_bcast_sret,
   input  logic        rob_bcast_ecall,
@@ -46,11 +47,13 @@ module csr
   output logic [1:0]  csr_status_privilege
 );
 
-  logic [XLEN_BITS-1:0] regs [NREG];
+  logic [XLEN_BITS-1:0] regs     [NREG];   // effective view (mip.SEIP == seip_sw | seip_ext_q)
+  logic [XLEN_BITS-1:0] regs_raw [NREG];   // raw stored view (mip.SEIP == seip_sw only, for RMW, D12)
   logic [1:0]  privilege;
 
   // ---- interrupts ----
-  logic [NIRQ-1:0] m_pending, s_pending;
+  logic [NIRQ_M-1:0] m_pending;
+  logic [NIRQ_S-1:0] s_pending;
   csr_irq u_irq (
     .mstatus(regs[R_MSTATUS]), .mie(regs[R_MIE]), .mip(regs[R_MIP]), .mideleg(regs[R_MIDELEG]),
     .privilege(privilege), .m_pending(m_pending), .s_pending(s_pending), .interrupt_req(csr2rob_interrupt_req));
@@ -68,16 +71,16 @@ module csr
     .privilege(privilege), .trap_pc(csr2front_trap_pc),
     .epc(csr2front_epc), .wr_en(trap_wr_en), .wr_val(trap_wr_val));
 
-  // ---- CSR instruction: read at execute, staged write, commit ----
+  // ---- CSR instruction: read at execute (effective view), staged write (RMW reads regs_raw, D12), commit ----
   logic [11:0] pending_idx;
   logic [XLEN_BITS-1:0] pending_old, commit_wdata;
   logic        commit_fire;
   csr_read u_read_exe (.idx(exe2csr_idx), .regs(regs), .rdata(csr2exe_rdata));
-  csr_read u_read_pending (.idx(pending_idx), .regs(regs), .rdata(pending_old));
+  csr_read u_read_pending (.idx(pending_idx), .regs(regs_raw), .rdata(pending_old));
   csr_wbuf u_wbuf (
     .clk(clk), .rst_n(rst_n), .exe_we(exe2csr_we), .exe_idx(exe2csr_idx), .exe_wdata(exe2csr_wdata),
-    .exe_wcmd(exe2csr_wcmd), .commit(rob2csr_commit), .drop(rob_bcast_illegal_inst), .old_value(pending_old),
-    .pending_idx(pending_idx),
+    .exe_wcmd(exe2csr_wcmd), .commit(rob2csr_commit), .drop(rob_bcast_flush & ~rob2csr_commit),
+    .old_value(pending_old), .pending_idx(pending_idx),
     .commit_fire(commit_fire), .commit_wdata(commit_wdata));
 
   csr_regfile u_regfile (
@@ -91,7 +94,7 @@ module csr
     .inj_supervisor_external_valid(interrupt_inject_supervisor_external_irq_pending_valid),
     .inj_supervisor_external(interrupt_inject_supervisor_external_irq_pending),
     .inj_timer_valid(interrupt_inject_timer_irq_pending_valid), .inj_timer(interrupt_inject_timer_irq_pending),
-    .regs(regs));
+    .regs(regs), .regs_raw(regs_raw));
 
   // ---- status for MMU / LSU / front end ----
   assign csr2rob_fs_off       = (regs[R_MSTATUS][MSTATUS_FS +: 2] == 2'b00);

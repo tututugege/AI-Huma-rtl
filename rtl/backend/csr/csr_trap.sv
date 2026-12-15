@@ -12,8 +12,8 @@ module csr_trap
   input  logic        clk,
   input  logic        rst_n,
   input  logic [XLEN_BITS-1:0] regs [NREG],
-  input  logic [NIRQ-1:0] m_pending,
-  input  logic [NIRQ-1:0] s_pending,
+  input  logic [NIRQ_M-1:0] m_pending,
+  input  logic [NIRQ_S-1:0] s_pending,
   input  logic        interrupt_resp,
   input  logic        mret,
   input  logic        sret,
@@ -61,7 +61,10 @@ module csr_trap
 
   // ---- trap value: fault-type causes and the breakpoint (its pc) record a value, interrupts and ecall write 0 ----
   logic [XLEN_BITS-1:0] tval;
-  assign tval = (page_fault_inst | page_fault_load | page_fault_store | illegal_inst | breakpoint) ? trap_val : '0;
+  logic                 tval_en;
+  assign tval_en = ~(m_is_irq | s_is_irq)
+                 & (page_fault_inst | page_fault_load | page_fault_store | illegal_inst | breakpoint);
+  assign tval    = tval_en ? trap_val : '0;
 
   // ---- mstatus update per event ----
   logic [XLEN_BITS-1:0] mstatus_m_trap, mstatus_s_trap, mstatus_mret, mstatus_sret;
@@ -82,11 +85,15 @@ module csr_trap
     mstatus_mret[MSTATUS_MIE]      = mstatus[MSTATUS_MPIE];
     mstatus_mret[MSTATUS_MPIE]     = 1'b1;
     mstatus_mret[MSTATUS_MPP +: 2] = 2'b00;
+    // D06: MRET clears MPRV when returning to a privilege mode < M
+    if (mstatus[MSTATUS_MPP +: 2] != PRV_M) mstatus_mret[MSTATUS_MPRV] = 1'b0;
 
     mstatus_sret = mstatus;
     mstatus_sret[MSTATUS_SIE]  = mstatus[MSTATUS_SPIE];
     mstatus_sret[MSTATUS_SPIE] = 1'b1;
     mstatus_sret[MSTATUS_SPP]  = 1'b0;
+    // D06: SRET unconditionally clears mstatus.MPRV
+    mstatus_sret[MSTATUS_MPRV] = 1'b0;
   end
 
   // ---- register-file write requests ----

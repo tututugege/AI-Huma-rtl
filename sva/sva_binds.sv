@@ -62,3 +62,30 @@ bind soc_top sva_axi_ddr u_sva_axi_ddr (
   .d_bvalid  (d_bvalid),
   .d_bready  (d_bready)
 );
+
+bind back_top sva_csr u_sva_csr (
+  .clk                        (clk),
+  .rst_n                      (rst_n),
+  .rob_bcast_flush            (rob_bcast_flush),
+  .rob_bcast_exception        (rob_bcast_exception),
+  .rob_bcast_ecall            (rob_bcast_ecall),
+  .rob_bcast_illegal_inst     (rob_bcast_illegal_inst),
+  .rob_bcast_page_fault_inst  (rob_bcast_page_fault_inst),
+  .rob_bcast_page_fault_load  (rob_bcast_page_fault_load),
+  .rob_bcast_page_fault_store (rob_bcast_page_fault_store),
+  .rob_bcast_breakpoint       (rob_bcast_breakpoint),
+  .rob2csr_commit             (rob2csr_commit),
+  .rob2csr_interrupt_resp     (rob2csr_interrupt_resp),
+  .rob2csr_fs_dirty           (rob2csr_fs_dirty),
+  .rob2csr_fflags             (rob2csr_fflags),
+  .rob_commit_valid           (rob_commit_valid),
+  .ren_reclaim_all            (u_ren.u_core.reclaim_all),
+  .wbuf_we_q                  (u_csr.u_wbuf.we_q),
+  .csr_status_privilege       (csr_status_privilege),
+  .csr_status_mstatus         (csr_status_mstatus),
+  .mret_act                   (u_csr.u_trap.mret_act),
+  .sret_act                   (u_csr.u_trap.sret_act),
+  .s_trap_only                (u_csr.u_trap.s_trap_only),
+  .m_irq_any                  (u_csr.u_trap.u_class.m_irq_any),
+  .s_irq_any                  (u_csr.u_trap.u_class.s_irq_any)
+);

@@ -600,6 +600,7 @@ module back_top
     .exe2csr_wdata(exe2csr_wdata), .exe2csr_we(exe2csr_we),
     .rob2csr_commit(rob2csr_commit), .rob2csr_fflags(rob2csr_fflags),
     .rob2csr_fs_dirty(rob2csr_fs_dirty), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_breakpoint(rob_bcast_breakpoint), .rob_bcast_ecall(rob_bcast_ecall),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst), .rob_bcast_mret(rob_bcast_mret),
     .rob_bcast_page_fault_inst(rob_bcast_page_fault_inst),
@@ -651,6 +652,9 @@ module back_top
   rob u_rob (
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .csr2rob_interrupt_req(csr2rob_interrupt_req), .csr2rob_fs_off(csr2rob_fs_off),
+    .csr_status_privilege(csr_status_privilege),
+    .csr_status_mstatus_tvm(csr_status_mstatus[csr_pkg::MSTATUS_TVM]),
+    .csr_status_mstatus_tsr(csr_status_mstatus[csr_pkg::MSTATUS_TSR]),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),
     .dec_bcast_mispred(dec_bcast_mispred), .ren2rob_walking(ren2rob_walking),

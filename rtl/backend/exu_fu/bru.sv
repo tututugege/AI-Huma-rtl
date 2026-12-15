@@ -3,6 +3,7 @@
 
 // Branch unit: condition, target, taken/mispredict verdict against the FTQ prediction, and link value (pc + ilen)
 // for single-uop JAL/JALR. The BRU shares Ports 4 & 5 with ALU and only sees UOP_BR / UOP_JUMP (OP_MASK_BR).
+// Note (D08): main fixes RVC_ENABLE=1 (IALIGN=16), so 2-byte aligned branch/jump targets are always legal (no cause=0).
 module bru
   import exu_fu_pkg::*;
   import ttg_cfg_pkg::*;

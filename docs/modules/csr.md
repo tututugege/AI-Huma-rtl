@@ -26,9 +26,9 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 - 存储的寄存器 `NREG = 19`（`csr_pkg::R_*`）：`mtvec`、`mepc`、`mcause`、`mie`、`mip`、`mtval`、`mscratch`、`mstatus`、`mideleg`、`medeleg`、`sepc`、`stvec`、`scause`、`sscratch`、`stval`、`satp`、`mhartid`、`misa`、`fcsr`（`{frm[2:0], fflags[4:0]}`，只在有 F/D 时有意义）。`sstatus`、`sie`、`sip` 是视图，不存储。模型 `CSR_NUM = 22`（`ttg_cfg_pkg`）把这三个也存了；
 - CSR 号表 `NENT = 24`（`ENT_ADDR`）：18 个整数核寄存器各一项，加 `sstatus`、`sie`、`sip` 三个视图，共 21 项；再加 `fflags`（0x001）、`frm`（0x002）、`fcsr`（0x003）三项（都落在 `fcsr` 寄存器上）。每项有写掩码 `ENT_WMASK`、读掩码 `ENT_RMASK`、在寄存器里的移位 `ENT_SHIFT`（`frm` 在 `fcsr` 的第 5 位起）、是否带派生的 SD 位 `ENT_SD`、是否再按 `mideleg` 屏蔽 `ENT_DELEG`；
 - 复位值：`misa = 0x8000000000141103`（`MXL = 2`，A、B、I、M、S、U）加 F、D（`0x28`，F/D 总是有）加 C（`RVC_ENABLE`，`0x4`）；`mstatus = 0xA00000000`（`UXL = SXL = 2`）；特权级 M；其他 0；
-- `mstatus` 写掩码 `0x7FF9BB`，`sstatus` 读掩码 `0x3000DE133`、写掩码 `0xDE133`；`mie` / `mip` 写掩码 `0xAAA`，`mideleg` 和 `sie` 视图 `0x222`，`sip` 只能写 `SSIP`（`0x2`）；
+- `mstatus` 写掩码 `0x007E79AA`（剔除只读 `XS[16:15]` 及 N 扩展遗留 `UPIE/UIE`，对齐原生 Spike），`sstatus` 读掩码 `0x3000C6122`（叠加派生 SD 位后为 `0x80000002000C6122`）、写掩码 `0x000C6122`；`mie` 写掩码 `0xAAA`、`mip` 写掩码收紧为 `0x222`（D11，`MSIP/MTIP/MEIP` 对软件只读）、`mideleg` 和 `sie` 视图 `0x222`，`sip` 只能写 `SSIP`（`0x2`）；`medeleg` 写掩码 `0x000000000000B3FE`（D10）；`misa` / `mhartid` 写掩码 `'0`（D02/D03）；`mepc` / `sepc` 写掩码按 `RVC_ENABLE` 清 bit0 或 `[1:0]`（D04）；`mtvec` / `stvec` 写掩码 `~64'd2`（D15，`MODE 2→0, 3→1`）；写 `mstatus` 时 `MPP == 2'b10` 强制回退 `2'b00 (U)`（D14）；
 - `satp`：只实现 Bare（0）和 Sv39（8），写其他模式无效；
-- 中断：三类（软件、定时器、外部），`mip` 中 M 级位 3、7、11，S 级位 1、5、9。
+- 中断（D12/D16/D17）：三类（软件、定时器、外部），`mip` 中 M 级位 3、7、11，S 级位 1、5、9。`mip.SEIP` 在 `csr_regfile` 中拆分为软件写位 `regs_q[R_MIP][9]`（`seip_sw`）与外部线寄存位 `seip_ext_q`（`inj_supervisor_external` 更新）：对外读口（`csr2exe_rdata`）与中断判定（`csr_irq`）看到逻辑或 `seip_sw | seip_ext_q`，而 `csr_wbuf` 的 `csrrs`/`csrrc` 读改写基值口（`u_read_pending`）仅读 `seip_sw`（避免外部线拉高时 `csrrs mip, SSIP` 错误锁存 `seip_sw`；外部线拉低不擦除 `seip_sw`）。未委托（`mideleg[bit]==0`）的 S 级中断交 M 态处理；严格中断优先级 `MEI(11) > MSI(3) > MTI(7) > SEI(9) > SSI(1) > STI(5)`。
 
 `ttg_cfg_pkg.sv` 目前是手工编辑的，与 `make cfg` 生成的不同步（待统一，见 docs/TODO.md）。
 
@@ -40,7 +40,7 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 | 入 | `rob2csr_commit` | 一条 CSR 指令这拍提交 |
 | 入 | `rob2csr_interrupt_resp` | ROB 响应一次中断 |
 | 入 | `rob2csr_fflags`、`rob2csr_fs_dirty` | 浮点：这拍提交的指令累积的异常标志；有指令使 `FS` 变 Dirty |
-| 入 | `rob_bcast_{mret, sret, ecall, breakpoint, page_fault_inst, page_fault_load, page_fault_store, illegal_inst, trap_val, pc}` | ROB 的陷入广播，**不经 FLUSH_REG 推迟**，和 ROB 的决定同一拍 |
+| 入 | `rob_bcast_{flush, mret, sret, ecall, breakpoint, page_fault_inst, page_fault_load, page_fault_store, illegal_inst, trap_val, pc}` | ROB 的陷入与冲刷广播，**不经 FLUSH_REG 推迟**，和 ROB 的决定同一拍；`rob_bcast_flush` 用于非 CSR 提交冲刷时清零 `csr_wbuf.we_q`（D09） |
 | 入 | `interrupt_inject_{software, external, supervisor_external, timer}_irq_pending` 及各自的 `_valid` | 外部设备（CLINT/PLIC）的中断线：`_valid` 为 1 时把对应 `mip` 位（`MSIP`/`MEIP`/`SEIP`/`MTIP`）设为 `pending` 的值 |
 | 出 | `csr2exe_rdata` | CSR 读出值 |
 | 出 | `csr2rob_interrupt_req` | 有可响应的中断 |
@@ -75,7 +75,7 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 | `csr_cause_sel.sv` | 21 | 按优先级选 cause 码（`ttg_first_set` + 独热选择） |
 | `csr_trap_target.sv` | 18 | 陷入目标：向量模式下中断为 `基址 + 4 × cause` |
 
-状态：`regs_q[19]`（每个 64 位）；`privilege_q`（2 位，复位为 M）；暂存的写请求 `we_q`、`idx_q`（12 位）、`wdata_q`（64 位）、`wcmd_q`（2 位）。
+状态：`regs_q[19]`（每个 64 位）；`seip_ext_q`（1 位，外部监管外部中断线寄存，与 `regs_q[R_MIP][9]` 分离）；`privilege_q`（2 位，复位为 M）；暂存的写请求 `we_q`、`idx_q`（12 位）、`wdata_q`（64 位）、`wcmd_q`（2 位）。
 
 ## 5. 一拍内的数据流
 
@@ -85,15 +85,15 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 
 ### 5.2 提交
 
-`commit_fire = rob2csr_commit && we_q`。提交值：`wcmd == 10` 时 `wdata | 旧值`，`11` 时 `~wdata & 旧值`，否则 `wdata`；旧值来自第二个读口（暂存的 `idx`）。`csr_regfile` 对每个寄存器合并写请求：命中它的 CSR 号项给出写掩码（`sie` / `sip` 再按 `mideleg` 屏蔽）和移位后的值；`satp` 只在模式为 0 或 8 时接受。暂存在提交、或在 `rob_bcast_illegal_inst`（`FS == Off` 时执行了浮点 CSR，非法指令）时清掉。
+`commit_fire = rob2csr_commit && we_q`。提交值：`wcmd == 10` 时 `wdata | 旧值`，`11` 时 `~wdata & 旧值`，否则 `wdata`；旧值来自第二个读口（`u_read_pending`，读 `regs_raw` 使 `mip.SEIP` RMW 仅读 `seip_sw`，符合 D12）。`csr_regfile` 对每个寄存器合并写请求：命中它的 CSR 号项给出写掩码（`sie` / `sip` 再按 `mideleg` 屏蔽）和移位后的值；`satp` 只在模式为 0 或 8 时接受；写 `mstatus` 若 `MPP == 2'b10` 强制合法化为 `2'b00`（D14）。`csr_wbuf.we_q` 在任何 `rob_bcast_flush` 拍（含 `rob2csr_commit` 正常提交及 `drop = rob_bcast_flush & ~rob2csr_commit` 覆盖的中断、全部同步异常、xRET、`flush_self`）均清零，防止陈旧暂存写污染后续纯读 CSR（D09）。
 
 ### 5.3 陷入和 xRET
 
-`csr_trap_class` 判断：`m_trap = (M 级可响应中断 && interrupt_resp) || 各异常按 medeleg 未委托的`；`s_trap` 为委托给 S 级的。同拍 M 优先：`m_trap` > `s_trap`（仅 S）> `mret` > `sret`。结果：`csr2front_trap_pc`（`m_trap` 时用 `mtvec`，否则 `stvec`）和 `csr2front_epc`（`mret` 用 `mepc`，否则 `sepc`）都是当前寄存器的函数，不是下一拍的值；寄存器写请求：`mepc` 或 `sepc` 取 `rob_bcast_pc`，`mcause` 或 `scause` 为 `{是否中断, 0, cause 码}`，`mtval` 或 `stval` 对缺页、非法指令、断点取 `rob_bcast_trap_val`、其余取 0，`mstatus` 按陷入、`mret`、`sret` 各自更新 `MPP / MPIE / MIE`（`SPP / SPIE / SIE`）；特权级陷入时变 M 或 S，`mret` 取 `MPP`，`sret` 取 `SPP`。
+`csr_trap_class` 判断：M 态发生的任何同步异常均不可委托给 S 态（`can_deleg = (privilege != PRV_M)`，D19）；M 态 `ECALL` 恒记 `mcause = 11`（D18）。`m_trap = (M 级可响应中断 && interrupt_resp) || 各未委托异常`；`s_trap = (S 级可响应中断 && interrupt_resp) || 各已委托异常`。同拍 M 优先：`m_trap` > `s_trap`（仅 S）> `mret` > `sret`。`m_is_irq = m_irq_any & interrupt_resp`、`s_is_irq = s_irq_any & interrupt_resp`。`csr_trap_target` 非向量路径恒清低 2 位 `{tvec[XLEN_BITS-1:2], 2'b00}`（D15）。`MRET` 当目标 `MPP != PRV_M` 时清 `mstatus.MPRV`（bit 17），`SRET` 恒清 `mstatus.MPRV`（D06）。当前主线固定 `RVC_ENABLE = 1`（`IALIGN = 16`，无指令地址未对齐异常 cause=0，D08）。
 
 ### 5.4 中断
 
-`csr_irq`：M 级 = `(mip & mie)` 且不委托且（特权级低于 M 或 `mstatus.MIE`）；S 级 = （`mip & mie` 且委托）或（S 级自己的位 `mip & mie`），且（特权级为 U，或为 S 且 `sstatus.SIE`）。`csr2rob_interrupt_req` 是两者之或。外部中断线在时钟沿改 `mip` 的 `MEIP`、`SEIP`、`MTIP`，优先级最高。
+`csr_irq` 输出 6 路 M 级待处理中断（`m_pending[5:0]`：`MEI(11) > MSI(3) > MTI(7) > 未委托 SEI(9) > 未委托 SSI(1) > 未委托 STI(5)`，受 `m_enable = (privilege != PRV_M) || mstatus.MIE` 门控）与 3 路 S 级待处理中断（`s_pending[2:0]`：`已委托 SEI(9) > 已委托 SSI(1) > 已委托 STI(5)`，受 `s_enable = (privilege == PRV_U) || (privilege == PRV_S && mstatus.SIE)` 门控）（D16/D17）。`csr2rob_interrupt_req` 是两者之或。外部中断线中 `MSIP/MEIP/MTIP` 在时钟沿更新 `regs_q[R_MIP]`，`SEIP` 仅更新 `seip_ext_q`（D12）。
 
 ### 5.5 写合并和浮点
 
@@ -139,7 +139,9 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 - **门禁**：`scripts/fm_gate.sh` 77/77，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`。名字对得上本模块的有：`csr-alias-boundary`（`sstatus / sie / sip` 视图）、`trap-boundary`、`illegal-instruction-trap`、`interrupt-vectored`、`software-interrupt-vectored`、`supervisor-external-interrupt-vectored`、`supervisor-trap-delegation`、`supervisor-illegal-delegation`、`timer-interrupt-mask`、`timer-mmio`、`wfi-boundary`、`fd-*`（`FS`、`fflags`）；没有逐个核对每个程序实际覆盖了哪些分支。
 - **Linux**：`scripts/linux_gate.sh`（Linux 启动到 `login:`，逐条提交检查，且对比模型的 PMU 数字）会走 S 级陷入、`satp`、定时器中断；断点异常总是开。
-- **Lint**：`scripts/lint_chip.sh` 0 告警。
+- **SVA 断言（`SOC_SVA=1`）**：`sva/sva_csr.sv` 通过 `sva/sva_binds.sv` 绑定至 `back_top`（零综合污染），永久锁死 5 项特权硬件不变量：`D09`（`rob_bcast_flush && !rob2csr_commit |=> !u_csr.u_wbuf.we_q`）、`D14`（`csr_status_privilege != 2'b10` 与 `mstatus.MPP != 2'b10`）、`D06`（`mret_act && MPP!=M` / `sret_act` 次拍 `MPRV==0`）、`D19`（M 态同步异常永不触发 `s_trap_only`）以及精确异常/中断（`rob_bcast_exception || rob2csr_interrupt_resp` 拍 `rob2csr_commit == 0` 且无非异常写回）。
+- **三仓 CSR 一致性校验**：`scripts/check_csr_consistency.py` 自动核对 `function-model` / `trace-model` / `rtl/rtl/backend/csr/csr_pkg.sv` 的写掩码与只读属性。
+- **Lint**：`scripts/lint.sh` 0 告警。
 - **没有模块级的独立测试**：旧的 trace 回放和变异检查随 `spec/` 退役。**待补**：给 `csr_trap_class` / `csr_cause_sel`（cause 优先级、委托组合）、`csr_regfile` 的写合并（`satp` 非法模式、`sie / sip` 与 `mideleg`、`fcsr` 各视图）补和模型 `Csr::exception`、`Csr::csr_write` 并排的随机测试。
 
 ## 9. 参数与开关速查
@@ -147,6 +149,8 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `XLEN_BITS`、`RVC_ENABLE`、`FPRF_NUM`（`ttg_cfg_pkg`；F/D 总是有）；`NREG`、`NENT`、`ENT_*` 表、`MISA_RESET`、`MSTATUS_RESET`、`MSTATUS_WMASK`、`SSTATUS_MASK`、`SSTATUS_WMASK`（`csr_pkg`）。没有开关。
 
 ## 10. 变更记录
+
+- 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D01`～`D19`）：① `csr_pkg.sv` 对齐原生 Spike 金标准掩码（`MSTATUS_WMASK=0x007E79AA`、`SSTATUS_MASK=0x3000C6122`、`SSTATUS_WMASK=0x000C6122`、`MEDELEG_WMASK=0xB3FE`、`MIP_WMASK=0x222`、`TVEC_WMASK=~2`、`EPC_WMASK`、`R_MISA/R_MHARTID` 只读 `'0`）；② `csr_regfile.sv` 拆分 `seip_ext_q` 与 `regs_q[R_MIP][9]`（`seip_sw`），读口/中断见逻辑或、RMW 口 `u_read_pending` 仅见 `seip_sw`（D12），并加 `mstatus.MPP==2'b10 → 2'b00` WARL 过滤（D14）；③ `csr.sv` + `csr_wbuf.sv` 新增 `rob_bcast_flush` 输入，将 `drop` 扩展为 `rob_bcast_flush & ~rob2csr_commit` 彻底清除任何冲刷拍的暂存写（D09）；④ `csr_irq.sv` / `csr_trap_class.sv` / `csr_trap.sv` / `csr_trap_target.sv` 修复未委托 S 中断交 M 态（D16）、严格中断优先级 `11>3>7>9>1>5`（D17）、M 态 `ECALL` 恒 11（D18）、M 态同步异常永不委托（D19）、`MRET/SRET` 清 `MPRV`（D06）及非向量 `tvec & ~3`（D15）；⑤ 新增永久断言 `sva/sva_csr.sv` 与三仓核验脚本 `scripts/check_csr_consistency.py`。
 
 - 2026-11-28 清理：删 `FP_EN`（F/D 总是有，`NENT_MAX` 并入 `NENT = 24`）、输出 `csr2exe_rdata_vld` / `csr2front_epc_vld` / `csr2front_trap_pc_vld` 与输入 `exe2csr_re`（`back_top` 无人读）、`csr_trap` 的 `trap_taken` / `xret_taken` 输出口（`trap_taken` 改内部线）、ROB 侧宏 `TTG_NO_EBREAK_TRAP`；删不抑制任何告警的 lint 豁免（`csr_cause_sel.sv` 1 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`，文档核对）：断点异常宏统一为 `TTG_NO_EBREAK_TRAP`（默认开启断点异常）；门禁改为 77/77 对 `scripts/ref_cycles.txt`。

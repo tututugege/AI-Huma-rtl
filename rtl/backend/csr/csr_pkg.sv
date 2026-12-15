@@ -49,24 +49,29 @@ package csr_pkg;
     R_MSTATUS, R_MIE, R_MIP,
     R_FCSR, R_FCSR, R_FCSR
   };
-  // with F/D the SD bit (bit XLEN-1) is read-only and derived from FS (csr_read), not stored
-  localparam logic [XLEN_BITS-1:0] MSTATUS_WMASK =
-      XLEN_BITS'(64'h7FF9BB);
-  localparam logic [XLEN_BITS-1:0] SSTATUS_MASK =
-      XLEN_BITS'(64'h3000DE133);  // sstatus read mask
-  localparam logic [XLEN_BITS-1:0] SSTATUS_WMASK =
-      XLEN_BITS'(64'hDE133);  // UXL read-only
-  // Interrupt CSRs per the privileged spec (no N extension; same as the function model):
-  //   mie / mip hold SSI/MSI/STI/MTI/SEI/MEI (0xAAA), mideleg holds SSI/STI/SEI (0x222),
-  //   the supervisor views sie / sip show only the bits delegated by mideleg (ENT_DELEG), and sip can only write SSIP.
-  localparam logic [XLEN_BITS-1:0] MIE_WMASK     = XLEN_BITS'(32'h00000AAA);  // mie and mip
+  // with F/D the SD bit (bit XLEN-1) is read-only and derived from FS (csr_read), not stored.
+  // Masks aligned with native Spike RV64GC+Sv39 (D02/D03/D04/D10/D11/D13/D15):
+  //   MSTATUS_WMASK: TSR|TW|TVM|MXR|SUM|MPRV|FS|MPP|SPP|MPIE|SPIE|MIE|SIE (no XS/UPIE/UIE)
+  //   SSTATUS_WMASK: MXR|SUM|FS|SPP|SPIE|SIE (UXL read-only)
+  localparam logic [XLEN_BITS-1:0] MSTATUS_WMASK = XLEN_BITS'(64'h00000000007E79AA);
+  localparam logic [XLEN_BITS-1:0] SSTATUS_MASK  = XLEN_BITS'(64'h00000003000C6122);  // sstatus read mask (SD derived)
+  localparam logic [XLEN_BITS-1:0] SSTATUS_WMASK = XLEN_BITS'(64'h00000000000C6122);  // UXL read-only
+  // Interrupt CSRs per the privileged spec (no N extension):
+  //   mie holds SSI/MSI/STI/MTI/SEI/MEI (0xAAA), mip SW-writable bits are SSI/STI/SEI (0x222, D11),
+  //   mideleg holds SSI/STI/SEI (0x222), sie/sip masked by mideleg (ENT_DELEG), sip writes SSIP (0x2).
+  localparam logic [XLEN_BITS-1:0] MIE_WMASK     = XLEN_BITS'(32'h00000AAA);
+  localparam logic [XLEN_BITS-1:0] MIP_WMASK     = XLEN_BITS'(32'h00000222);  // D11: MSIP/MTIP/MEIP RO to SW
   localparam logic [XLEN_BITS-1:0] DELEG_MASK    = XLEN_BITS'(32'h00000222);  // mideleg, and the sie view
   localparam logic [XLEN_BITS-1:0] SIP_WMASK     = XLEN_BITS'(32'h00000002);  // SSIP
+  localparam logic [XLEN_BITS-1:0] MEDELEG_WMASK = XLEN_BITS'(64'h000000000000B3FE);  // D10: Spike WARL mask
+  localparam logic [XLEN_BITS-1:0] TVEC_WMASK    = ~XLEN_BITS'(2);                    // D15: MODE 2->0, 3->1
+  localparam logic [XLEN_BITS-1:0] EPC_WMASK     = (RVC_ENABLE != 0) ? ~XLEN_BITS'(1) : ~XLEN_BITS'(3);  // D04
+  localparam logic [XLEN_BITS-1:0] ZERO_MASK     = '0;                                // D02/D03: RO mhartid/misa
   localparam logic [XLEN_BITS-1:0] ALL_ONES      = '1;
   // view masks (CSR-visible bits, before the shift into the stored register)
   localparam logic [XLEN_BITS-1:0] ENT_WMASK [NENT] = '{
-    ALL_ONES, ALL_ONES, ALL_ONES, MIE_WMASK, MIE_WMASK, ALL_ONES, ALL_ONES, MSTATUS_WMASK, DELEG_MASK, ALL_ONES,
-    ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
+    TVEC_WMASK, EPC_WMASK, ALL_ONES, MIE_WMASK, MIP_WMASK, ALL_ONES, ALL_ONES, MSTATUS_WMASK, DELEG_MASK, MEDELEG_WMASK,
+    EPC_WMASK, TVEC_WMASK, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ZERO_MASK, ZERO_MASK,
     SSTATUS_WMASK, DELEG_MASK, SIP_WMASK,
     XLEN_BITS'(32'h1F), XLEN_BITS'(32'h7), XLEN_BITS'(32'hFF)
   };
@@ -112,12 +117,16 @@ package csr_pkg;
   localparam int MSTATUS_MPIE = 7;
   localparam int MSTATUS_SPP  = 8;
   localparam int MSTATUS_MPP  = 11;  // [12:11]
+  localparam int MSTATUS_MPRV = 17;  // D06
+  localparam int MSTATUS_TVM  = 20;  // D01/D07
+  localparam int MSTATUS_TSR  = 22;  // D05
 
-  // ---- interrupt kinds: bit positions in mip/mie, index 0=software 1=timer 2=external ----
-  localparam int NIRQ = 3;
-  localparam int IRQ_M_BIT [NIRQ] = '{3, 7, 11};  // MSIP MTIP MEIP
-  localparam int IRQ_S_BIT [NIRQ] = '{1, 5, 9};   // SSIP STIP SEIP
+  // ---- interrupt kinds: bit positions in mip/mie; D16/D17 priority order MEI>MSI>MTI>SEI>SSI>STI ----
+  localparam int NIRQ_M = 6;  // M-mode: MEI(11), MSI(3), MTI(7), undelegated SEI(9), SSI(1), STI(5)
+  localparam int NIRQ_S = 3;  // S-mode: delegated SEI(9), SSI(1), STI(5)
+  localparam int MIP_SSIP = 1;
   localparam int MIP_MSIP = 3;
+  localparam int MIP_STIP = 5;
   localparam int MIP_MTIP = 7;
   localparam int MIP_SEIP = 9;
   localparam int MIP_MEIP = 11;

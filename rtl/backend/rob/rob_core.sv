@@ -32,6 +32,9 @@ module rob_core
   input  logic [ROB_IDX_WIDTH-1:0]   dec_redirect_rob_idx,
   input  logic                       interrupt_req,
   input  logic                       committed_store_pending,
+  input  logic [1:0]                 csr_status_privilege,
+  input  logic                       csr_status_mstatus_tvm,
+  input  logic                       csr_status_mstatus_tsr,
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]            ftq_resp_pc,
   input  logic [ROB_BANK_NUM-1:0]    dis_fire,
@@ -122,7 +125,7 @@ module rob_core
   logic [NB-1:0]    bank_clr, bank_in;     // bank_clr: retiring this cycle; bank_in: bank holds a valid window slot
   logic [SLOTW-1:0] bank_bits  [NB];
   rob_entry_t       bank_uop_rd [NB];
-  logic [NB-1:0]    bank_complete, bank_flush, bank_fence, bank_alone;
+  logic [NB-1:0]    bank_complete, bank_flush, bank_fence, bank_alone, bank_priv_illegal;
   logic [NB-1:0]    bank_ftq_ok, bank_norm_ok0, bank_norm_ok, bank_single_base, bank_single_fbase;
   // ---- commit window (slot order) ----
   logic [NB-1:0]    w_in, w_complete;
@@ -130,7 +133,7 @@ module rob_core
   logic [SLOTW-1:0] w_bits [NB];
   // ---- decisions ----
   logic          nonempty, mispred_any, recover, flush_w;
-  logic          h_alone, h_fence, h_single_base, h_single_fbase, fence_block, can_norm_commit;
+  logic          h_alone, h_fence, h_priv_illegal, h_single_base, h_single_fbase, fence_block, can_norm_commit;
   logic          single_commit, interrupt_fire, group_go;
   logic [NB-1:0] ok, prefix;
   logic [CW-1:0] m_fire;
@@ -171,11 +174,13 @@ module rob_core
   assign recover     = dec_mispred && !flush_w;
   // ---- read: bank b holds window slot (b - head) mod 8; decode 4 flags 8x (per bank) after 32:1 mux ----
   for (genvar b = 0; b < NB; b++) begin : g_rd
-    assign bank_uop_rd[b]   = bank_bits[b];
-    assign bank_complete[b] = rob_is_complete(bank_uop_rd[b]);
-    assign bank_flush[b]    = rob_is_flush_inst(bank_uop_rd[b]);
-    assign bank_fence[b]    = rob_is_fence_inst(bank_uop_rd[b]);
-    assign bank_alone[b]    = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
+    assign bank_uop_rd[b]       = bank_bits[b];
+    assign bank_complete[b]     = rob_is_complete(bank_uop_rd[b]);
+    assign bank_flush[b]        = rob_is_flush_inst(bank_uop_rd[b]);
+    assign bank_fence[b]        = rob_is_fence_inst(bank_uop_rd[b]);
+    assign bank_alone[b]        = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
+    assign bank_priv_illegal[b] = rob_is_priv_illegal(bank_uop_rd[b], csr_status_privilege,
+                                                      csr_status_mstatus_tvm, csr_status_mstatus_tsr);
   end
 
   // rotate banks to window slots: slot k is bank (head + k) mod 8, i.e. bank b when the head bank is (b - k) mod 8
@@ -212,7 +217,7 @@ module rob_core
       bank_norm_ok[b]      = bank_norm_ok0[b] && bank_ftq_ok[b];
       bank_single_base[b]  = bank_alone[b] &&
                              (bank_complete[b] || bank_uop_rd[b].flush_self) &&
-                             !(bank_uop_rd[b].illegal_inst && !head_inst_valid_q);
+                             !((bank_uop_rd[b].illegal_inst || bank_priv_illegal[b]) && !head_inst_valid_q);
       bank_single_fbase[b] = bank_single_base[b] && bank_flush[b];
     end
   end
@@ -232,6 +237,7 @@ module rob_core
     end
     h_alone         = |(hb_oh_q & bank_alone);
     h_fence         = |(hb_oh_q & bank_fence);
+    h_priv_illegal  = |(hb_oh_q & bank_priv_illegal);
     h_single_base   = |(hb_oh_q & bank_single_base);
     h_single_fbase  = |(hb_oh_q & bank_single_fbase);
     fence_block     = h_fence && committed_store_pending;
@@ -499,6 +505,7 @@ module rob_core
   // ---- trap / flush of the single-retired head ----
   rob_trap_ctrl u_trap (
     .flush_act(flush_w), .interrupt_fire(interrupt_fire),
+    .head_priv_illegal(h_priv_illegal),
     .single_uop(w_uop[0]), .ftq_resp_pc(ftq_resp_pc),
     .oldest_trap_val((trap_v_q && (trap_idx_q == head_w)) ? trap_val_q : '0),
     .head_inst_word(head_inst_word),
