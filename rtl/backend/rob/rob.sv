@@ -92,9 +92,6 @@ module rob
   rob_vio_t                 vio_req      [LSU_STA_COUNT];
 
   for (genvar b = 0; b < ROB_BANK_NUM; b++) begin : g_dispatch
-    logic is_csr_b, csr_we_b;
-    assign is_csr_b        = (dis2rob_uop[b].itype == dis_pkg::INST_CSR);
-    assign csr_we_b        = (dis2rob_uop[b].diag_val[13:12] == 2'b01) || (|dis2rob_uop[b].diag_val[19:15]);
     assign dis_rob_idx[b]  = dis2rob_uop[b].rob_idx;
     assign dis_trap_val[b] = dis2rob_uop[b].diag_val;
     assign dis_uop[b] = '{
@@ -120,9 +117,6 @@ module rob
       fs_need:      dis2rob_uop[b].fs_need,
       fflags:       '0,
       flush_self:   1'b0,
-      csr_min_priv: is_csr_b ? dis2rob_uop[b].diag_val[29:28] : 2'd0,
-      csr_ro_we:    is_csr_b && (dis2rob_uop[b].diag_val[31:30] == 2'b11) && csr_we_b,
-      is_satp:      is_csr_b && (dis2rob_uop[b].diag_val[31:20] == 12'h180),
       itype:        dis2rob_uop[b].itype
     };
   end
@@ -154,6 +148,7 @@ module rob
   logic [ROB_BANK_NUM-1:0]  commit_valid;
   logic [ROB_IDX_WIDTH-1:0] commit_rob_idx [ROB_BANK_NUM];
   rob_entry_t               commit_uop [ROB_BANK_NUM];
+  logic                     head_priv_illegal;
 
   logic dec_mispred_eff;
   assign dec_mispred_eff = dec_bcast_mispred && !flush_pend;
@@ -173,6 +168,7 @@ module rob
     .rob2dis_enq_idx(rob2dis_enq_idx), .rob2dis_rob_flag(rob2dis_rob_flag), .rob2dis_free(rob2dis_free),
     .rob2csr_commit(rob2csr_commit), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
     .commit_valid(commit_valid), .commit_rob_idx(commit_rob_idx), .commit_uop(commit_uop),
+    .head_priv_illegal(head_priv_illegal),
     .bcast_flush(rob_bcast_flush), .bcast_mret(rob_bcast_mret), .bcast_sret(rob_bcast_sret),
     .bcast_ecall(rob_bcast_ecall), .bcast_breakpoint(rob_bcast_breakpoint),
     .bcast_exception(rob_bcast_exception), .bcast_fence(rob_bcast_fence),
@@ -193,7 +189,7 @@ module rob
     rob2csr_fs_dirty = 1'b0;
     for (int b = 0; b < ROB_BANK_NUM; b++) begin
       if (commit_valid[b] && !rob_is_exception(commit_uop[b]) &&
-          !((b == 0) && rob_bcast_illegal_inst) && !rob_bcast_interrupt && !rob_bcast_flush_self) begin
+          !((b == 0) && head_priv_illegal) && !rob_bcast_interrupt && !rob_bcast_flush_self) begin
         rob2csr_fflags   = rob2csr_fflags | commit_uop[b].fflags;
         rob2csr_fs_dirty = rob2csr_fs_dirty | commit_uop[b].dest_fp | (|commit_uop[b].fflags);
       end
@@ -218,7 +214,7 @@ module rob
     assign rob_commit_uop_page_fault_load[b]  = commit_uop[b].pf_load;
     assign rob_commit_uop_page_fault_store[b] = commit_uop[b].pf_store;
     assign rob_commit_uop_illegal_inst[b]     = commit_uop[b].illegal_inst |
-                                                ((b == 0) ? rob_bcast_illegal_inst : 1'b0);
+                                                ((b == 0) ? head_priv_illegal : 1'b0);
     assign rob_commit_uop_type[b]             = commit_uop[b].itype;
     assign commit_extra_is_ret[b]                          = commit_uop[b].is_ret;
   end
