@@ -21,7 +21,11 @@ module rob_core
   input  logic                       clk,
   input  logic                       rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]   rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                  sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                  sram_cfg,
+`endif
   // inputs
   input  logic                       dec_mispred,
   input  logic                       ren_walking,      // Ren forward walk in progress (1R1W RenLog: pause commit)

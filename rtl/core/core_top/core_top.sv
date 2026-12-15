@@ -13,7 +13,11 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ---- icache memory side (AXI read master, DCache coherent probe) ----
   input  logic mem_req_ready,
   input  logic mem_req_accepted,

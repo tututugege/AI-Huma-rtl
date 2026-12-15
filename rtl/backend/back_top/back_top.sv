@@ -26,7 +26,11 @@ module back_top
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ---- in: front end -> back end (trimmed ibuf payload + Unified FTQ-64 write requests)
   input  logic [31:0]                    front2ftq_inst [BACKEND_FETCH_WIDTH],
   input  logic [BACKEND_FETCH_WIDTH-1:0] front2ftq_page_fault_inst,

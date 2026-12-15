@@ -15,7 +15,11 @@ module l3_slice
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   input  logic [L3_SLICE_W-1:0]    slice_id_i,
   // Step 1: Egress drain to l3_cache up_r_q
   input  logic                  egress_pop,

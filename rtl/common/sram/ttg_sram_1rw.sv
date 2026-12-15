@@ -28,7 +28,11 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
   input  logic [WIDTH-1:0]         wdata,
   input  logic [MASK_W-1:0]        wmask,
   output logic [WIDTH-1:0]         rdata,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG
+`else
+  input  sram_cfg_t                sram_cfg
+`endif
 );
 
   /* verilator lint_off UNUSEDPARAM */

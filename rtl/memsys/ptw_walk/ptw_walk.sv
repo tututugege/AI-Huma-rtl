@@ -7,7 +7,11 @@ module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   input  logic [PT_NCLIENT-1:0] client_req_valid,
   input  logic [PT_VPN_W-1:0]     client_req_vpn       [PT_NCLIENT],
   input  logic [PT_PPN_IN_W-1:0]  client_req_root_ppn  [PT_NCLIENT],

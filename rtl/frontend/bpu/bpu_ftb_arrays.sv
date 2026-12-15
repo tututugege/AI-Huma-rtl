@@ -6,7 +6,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // S0 uFTB + A0 2-Ahead 1RW SRAM read launch
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  logic                    ah_rd_en,

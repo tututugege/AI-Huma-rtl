@@ -18,7 +18,11 @@ module l3_data_sram import ttg_sram_pkg::*; #(
   input  logic [$clog2(DEPTH)-1:0] addr,
   input  logic [WIDTH-1:0]         wdata,
   output logic [WIDTH-1:0]         rdata,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG
+`else
+  input  sram_cfg_t                sram_cfg
+`endif
 );
 
   /* verilator lint_off UNUSEDSIGNAL */

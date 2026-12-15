@@ -8,7 +8,11 @@ module dcache
   input  logic                 clk,
   input  logic                 rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t            sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t            sram_cfg,
+`endif
   // routed LSU request
   input  logic                 ld_req_valid  [NLD],
   input  logic                 ld_req_tlb_ok [NLD],

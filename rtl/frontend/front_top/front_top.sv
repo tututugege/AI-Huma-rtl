@@ -7,7 +7,11 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ---- back end -> front end (registered back2front + registered Unified FTQ-64 view) ----
   input  logic        be_refetch,
   input  logic [XLEN_BITS-1:0] be_refetch_address,

@@ -5,7 +5,11 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   input  logic                    rd_en,
   input  logic                    data_rd_en,
   input  logic [IC_IDX_W-1:0]     rd_index,

@@ -13,9 +13,17 @@ module l3_subsys
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic                     dft_test_mode,
+`ifdef VERILATOR
   input  logic                     dft_scan_en = 1'b0,
+`else
+  input  logic                     dft_scan_en,
+`endif
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg    = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   output logic                     l3_rst_n_o,
   output logic                     l3_init_done_o,
   // Upstream 256-bit AXI4 Slave port (facing axi4_async_bridge / L2)

@@ -16,7 +16,11 @@ module l2_bank
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   input  logic [L2_BANK_W-1:0]     bank_id_i,
   // Egress pop (Step 1: bank r_out_q front -> up_r_q)
   input  logic                 egress_pop,

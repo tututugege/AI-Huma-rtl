@@ -19,8 +19,16 @@ module core_tile
   input  logic                     clk,
   input  logic                     rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
   input  logic                     dft_scan_en = 1'b0,
+`else
+  input  logic                     dft_scan_en,
+`endif
+`ifdef VERILATOR
   input  sram_cfg_t                sram_cfg    = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // ---- Interrupt inputs ----
   input  logic interrupt_inject_software_irq_pending,
   input  logic interrupt_inject_software_irq_pending_valid,
