@@ -14,7 +14,9 @@ package ftq_ibuf_pkg;
   localparam int IB_IDX_W = $clog2(IDU_INST_BUFFER_SIZE);
   localparam int IB_COUNT_W = $clog2(IDU_INST_BUFFER_SIZE + 1);
   localparam int LANE_CNT_W = $clog2(BACKEND_FETCH_WIDTH + 1);
-  localparam int DECODE_CNT_W = $clog2(DECODE_WIDTH + 1);
+  localparam int HALF_W = BACKEND_FETCH_WIDTH / 2;
+  localparam int HALF_RANK_W = $clog2(HALF_W);
+  localparam int HALF_CNT_W = $clog2(HALF_W + 1);
   // the FTQ PC storage is FTQ_PC_BANKS banks wide: one read window covers that many consecutive FTQ entries
   localparam int FTQ_PC_BANKS = 8;
 
