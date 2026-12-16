@@ -58,11 +58,12 @@
 # 2026-12-15 regen_refs.sh: trace-model b3e7e15 default; merge 64 KiB 4-way VIPT L1D (Scheme B) onto BTB-X
 # 2026-12-15 regen_refs.sh: trace-model bb035c7 default; priv-spec wave2 (D11 software-interrupt-vectored)
 # 2026-12-16 regen_refs.sh: trace-model 44f5e3c default; combined memsys-pf-w1 + isu-par-sel
+# 2026-12-17 regen_refs.sh: trace-model 9f838ee default; combined w2-lsu-walls + w2-prf-isu
 1571 add/add.bin
 1506 add-longlong/add-longlong.bin
 2052 atomic-boundary/atomic-boundary.bin
-237741 big/coremark.bin
-81842 big/dhrystone.bin
+243530 big/coremark.bin
+80938 big/dhrystone.bin
 1788 bit/bit.bin
 2251 bitmanip-boundary/bitmanip-boundary.bin
 4565 bubble-sort/bubble-sort.bin
@@ -103,7 +104,7 @@
 137065 itt-dispatch/itt-dispatch.bin
 1923 leap-year/leap-year.bin
 1862 load-store-aligned/load-store-aligned.bin
-2804 matrix-mul/matrix-mul.bin
+2786 matrix-mul/matrix-mul.bin
 1972 max/max.bin
 1719 memory-boundary/memory-boundary.bin
 229673 memory-stress-small/memory-stress-small.bin
@@ -113,13 +114,13 @@
 1453 movsx/movsx.bin
 1748 mul-longlong/mul-longlong.bin
 2277 pascal/pascal.bin
-407142 pf-stress/pf-stress.bin
+407237 pf-stress/pf-stress.bin
 6688 prime/prime.bin
 4335 quick-sort/quick-sort.bin
 3191 recursion/recursion.bin
 4908 select-sort/select-sort.bin
 1797 shift/shift.bin
-4077 shuixianhua/shuixianhua.bin
+4048 shuixianhua/shuixianhua.bin
 2090 software-interrupt-vectored/software-interrupt-vectored.bin
 1391 stlf-overlap-boundary/stlf-overlap-boundary.bin
 1506 sub-longlong/sub-longlong.bin
