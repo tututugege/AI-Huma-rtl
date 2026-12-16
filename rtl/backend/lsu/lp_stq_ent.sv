@@ -63,10 +63,10 @@ module lp_stq_ent
   assign q_o = ent_q;
 
   // ---- P1 .. P5 ----
-  logic cmt1, sup1, done1, mmw2, done2, rsp_ok, iss4, done4, done4n;
+  logic cmt1, sup1, done1, mmw2, done2, rsp_ok, iss4, done4;
   logic [1:0] rt4;
-  logic [RWW-1:0] rw4, rw5;
-  logic fl_cand, hit_wake, wbp5, wbd5, pass5, sc_pass5, sup5;
+  logic [RWW-1:0] rsp_rw;
+  logic fl_elig, hit_wake, full_wake, wbp5, wbd5, pass5, sc_pass5, sup5;
   always_comb begin
     cmt1 = ent_q.cmt | cm_go;
     sup1 = ent_q.suppress | (cm_go && (rb_flush || (ent_q.lrsc && !ent_q.sc_pass)));
@@ -77,13 +77,14 @@ module lp_stq_ent
     iss4 = ent_q.iss & !rsp_ok;
     rt4 = rsp_ok ? rsp_rep : ent_q.rtype;
     done4 = done2 | (rsp_ok && rsp_rep == REPLAY_HIT);
-    done4n = ent_q.done | (mm_done & ent_q.mmw) | (rsp_ok && rsp_rep == REPLAY_HIT);   // without this cycle's commit
-    rw4 = rsp_ok ? ((rsp_rep == REPLAY_HIT) ? RWW'(0) : replay_wait(rsp_rep)) : ent_q.rwait;
-    // A store committed in this cycle has no replay wait yet
-    fl_cand = fill_v && win4 && !iss4 && rw4 != '0 && ent_q.cmt && !done4n;
-    full_cand = fl_cand && rt4 == REPLAY_MSHR_FULL;
-    hit_wake = fl_cand && rt4 == REPLAY_MSHR_HIT && fill_line == ent_q.paddr[31 -: LINEW];
-    rw5 = (hit_wake || (full_cand && full_ok)) ? RWW'(0) : rw4;
+    rsp_rw = replay_wait(rsp_rep);
+    // MSHR fill wake reads purely registered cycle-start STQ state (!ent_q.iss, matching load cut F),
+    // decoupling DCache store_resps from the 64-entry full_ok pick tree. Scalar fill_v is factored out
+    // of full_cand so lp_stq's u_fhi/u_flo resolve on pure FF state before fill_v arrives.
+    fl_elig   = win4 && !ent_q.iss && (ent_q.rwait != '0) && ent_q.cmt && !ent_q.done && !ent_q.mmw;
+    full_cand = fl_elig && (ent_q.rtype == REPLAY_MSHR_FULL);
+    hit_wake  = fill_v && fl_elig && (ent_q.rtype == REPLAY_MSHR_HIT) && (fill_line == ent_q.paddr[31 -: LINEW]);
+    full_wake = fill_v && full_ok;
     wbp5 = ent_q.wbp & !wb_go;
     wbd5 = ent_q.wbd | wb_go;
     pass5 = rsv_valid && rsv_addr == ent_q.paddr;
@@ -175,14 +176,15 @@ module lp_stq_ent
   end
 
   // ---- P13 drain view ----
-  logic rw_dec;
-  logic [RWW-1:0] rw13;
+  logic [RWW-1:0] rw_dec_val, rw13_reg, rw13;
   always_comb begin
-    d_elig = win13 && ent_q.cmt && !done4n && !ent_q.iss && !mmw2;
-    // Purely registered drain readiness (decouples dcache2lsu_store_resps / fill_v from lp_wbuf)
+    // Purely registered drain eligibility & readiness (decouples dcache2lsu_store_resps / fill_v / mm_done)
+    d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw;
     d_rdy  = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw && (ent_q.rwait[RWW-1:1] == '0);
-    rw_dec = d_elig && rw5 != '0;
-    rw13 = rw_dec ? rw5 - RWW'(1) : rw5;
+    // Precompute pure-FF decremented rwait in parallel with fill_v / fill_line / full_ok / dcs_replay
+    rw_dec_val = (d_elig && (ent_q.rwait != '0)) ? (ent_q.rwait - RWW'(1)) : ent_q.rwait;
+    rw13_reg   = (hit_wake || full_wake) ? RWW'(0) : rw_dec_val;
+    rw13       = rsp_ok ? rsp_rw : rw13_reg;
     // OPT-D1a: lp_rp masks trp_v with alive_w, and (al_v & alive_w)==0 (SVA in lp_core); drop redundant !al_v
     trp_v = ent_q.trp && !sa_any;
   end

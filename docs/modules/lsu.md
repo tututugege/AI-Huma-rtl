@@ -9,6 +9,14 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 
 # lsu 设计文档
 
+> **2026-12-16 `rtl/w2-lsu-walls`（Wave2-B：双 LSU 结构时序墙 `P1-1` Wall A 残余 + `P2-1` Wall G）**：
+> - **`P1-1` Wall A 残余（`dcache_s2(dcs_replay) → lp_stq(full_ok) → ent_q.rwait`）**：
+>   - `lp_stq_ent.sv` / `lp_stq.sv`：MSHR 填充唤醒（`full_elig` / `hit_elig`）改用纯寄存拍首态 `!ent_q.iss && ent_q.rwait != '0 && ent_q.cmt && !ent_q.done && !ent_q.mmw && ent_q.rtype`（对齐 load 侧既有切点 F，同步修改模型 `RealLsu::dcache2lsu_stq()` 将 MSHR 填充唤醒前移至 `store_resps` 之前并读 `pcur_.stq`）；同时将标量 `fill_v` 提至 64 项 `lp_pickn`（`u_fhi`/`u_flo`）之后门控 `full_wake = fill_v && full_ok`，并纯 FF 预计算 `d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw` 与 `rw_dec_val`，使 `dcs_replay` 仅经 2–3 级组合逻辑直达 `ent_q.rwait/D`（彻底脱离 64 项 `lp_pickn` 与 `rwait - 1` 减法器）。
+> - **`P2-1` Wall G（`lp_stq/vaddr → lp_l2/u_cam → lp_rawq/spec_lo_tag`，纯 0 周期等价）**：
+>   - `lp_cam.sv` / `lp_l2.sv`：① 消除 256 份 9-bit `lp_ovl` store 侧行波加减器（`us ± 1`），直接复用 `pl12_q` 预寄存的 `paddr_p1[8:0]` / `paddr_m1[8:0]`（`lp_l2` 加 SVA 守护 `en -> voff == paddr[11:0]` 及 `±1` 不变量），并将 `ov_full` / `ov_part` 的字节重叠改为预译码 15-bit 字节掩码按位与（消除 `rel_tail` 覆盖减法与 6-bit 有符号比较器）；② 用单棵 6 级二元结合归约树（`cam_merge(older, younger)` 并行归约 `{h, u, m, idx, idx_p1}`，根节点合并 `hi/lo`）替代 `lp_ffs_p`（6 级 Kogge-Stone 前缀或）+ 64 路 `onehot_to_idx`（6 级）+ 64 路 `unk_young`（6 级），并移除无引用的 `lp_ovl.sv` 与 `lp_ffs_p.sv`。
+>   - `lp_rawq.sv`：将 `cam_unk[0..NLD-1]` 从全部 65-bit 载荷写使能/多路选通彻底解耦——以纯 FF `pre_wr_port[p] = l2a_cam_fire[p] && !owns_vio[p] && !port_kill[p]` 与 `pre_wr_oh[p] = pre_wr_port[p] && slot_oh[p][r]`（加 SVA `$onehot0(pre_wr_oh)`）直接驱动 65-bit 载荷与 `spec_lo_tag` 选通，`cam_unk` 仅经 2 级门控单 bit `next_ent.v = pre_wr_r ? |(pre_wr_oh & cam_unk) : keep_base_r`（有效位为 0 时载荷不可观测，100% 周期等价）。
+> - 等价性由 `tests/lsu_w2_walls_eq/`（`lp_cam`、`lp_rawq`、`lp_stq` 三模块各 200k 随机周期 sim `--assert` + `-DSYNTHESIS` + 故障注入 `rc=1`）验证。
+
 > **2026-12-16 `rtl/wave1-0cyc`（纯 0-cycle Wall D：`lp_ptr.sv` 斩断 `rob_commit → stq_free_q` 55 级长链）**：
 > - **`lp_ptr.sv`**：① 用纯 FF `commit_tag_q + 0..7` 预取 `wbd_win[0..7]` 与并行前缀 AND `wbd_pfx[0..7]` + `ttg_popcount(n_wbd_ok)`，消除 `wbd_vec[cm_stq_idx[i]]` 8×64:1 mux 与 8 级串行 `wb_pre` / `n_m` 链；`cm_stq_idx[0..7]` 仅进入单级 6-bit 比较器生成 1-bit `first_ok`（加 SVA 守护同拍提交 store STQ 下标连续不变量）；`cm_go[s]` 由纯 FF `commit_ptr + 0..7` 解码生成，消除 512 路 6-bit 比较器；② `stq_free_d` 与 `tail_tag_d` 拆为并行多路（正常路径 `stq_free_norm = (stq_free_q + n_ret) - 0..4` 经 5-way `al_oh` 单级独热选通，完全脱离 `rob_commit_*` / `flush` / `mispred`；`flush` 路径以 `free_if_cmt_base - n_m_raw` 并行于 `first_ok` 预计算；`mispred` 路径以 `hit_lt_cnt && (!flush || hit_lt_cmt)` 直接并行选通，消除 7 级串联加减比较链）。等价性由 `tests/lp_ptr_0cyc_eq/`（≥200k 随机周期 sim + `-DSYNTHESIS` + 故障注入）证明。
 
@@ -152,7 +160,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
                                               └ lp_out：给分派（ldmeta[64]）/ ISU（rq_active[5:0]）/ ROB 的视图
 ```
 
-文件表（30 个文件，行数为 `wc -l`）：`lsu.sv`、28 个 `lp_*.sv`、`lsu_lrsc.sv`（新增 `lp_ldmeta.sv`、`lp_rawq.sv`，删除 `lp_ent_ms.sv`）。
+文件表（28 个文件）：`lsu.sv`、26 个 `lp_*.sv`、`lsu_lrsc.sv`（`rtl/w2-lsu-walls` 删除无引用的 `lp_ovl.sv`、`lp_ffs_p.sv`）。
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
@@ -160,12 +168,11 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 | `lp_pkg.sv` | 578 | 常量（`LQ=24`、`LM=64`、`RAWQ=64`、`LQW=5`、`LMW=6`、`RAWQW=6`、`RQCW=6`）、9 态 `lp_ld_st_t` 与各结构类型（含 `lp_ldmeta_t` / `lp_rawq_t` / `lp_vio_req_t`、`pl12`/`l1in`/`rp_ent` 随路预寄存 `rawq_v/rawq_idx/rob_idx/rob_flag/mdp`）、地址重叠与 STLF 函数 |
 | `lp_core.sv` | 622 | 顶层连线：接通 `lp_ldmeta` / `lp_ldq(24)` / `lp_rawq(64)` / `lp_stq(64)` / `lp_ms` / L1 / L2 / L3 / WB / RP / Drain / Out |
 | `lp_ldmeta.sv` | 87 | 64 项 Dispatch→AGU 轻量元数据阵列（`v, rob_idx, rob_flag, pc, mdp, ss_v, ssid`），分派写入、L1 AGU 命中即读出释放 |
-| `lp_rawq.sv` | 310 | 64 项独立旁路 RAW 违例队列：并行饱和计数 `can_spec`（纯 FF `owns_raw` 驱动，无需 `ldq_q` 24:1 mux）+ 64→4 直接独热分配/重用（4 端口 `port_kill` 预门控写使能）+ `has_older_unk[snap_idx]` 直查、纯 FF→FF 32b PA 检查、每 STA 口 `64→16 \| FF s2_q \| 16→1` 均分年龄锦标赛树（叶级 `kill_exist` + 前置 `chk_en_r`）输出 `vio_req[NST]`、PA 译码完结/MDP `trn_keep` 释放 |
+| `lp_rawq.sv` | 324 | 64 项独立旁路 RAW 违例队列：并行饱和计数 `can_spec`（纯 FF `owns_raw` 驱动，无需 `ldq_q` 24:1 mux）+ 64→4 直接独热分配/重用（纯 FF `pre_wr_port`/`pre_wr_oh` 驱动 65-bit 载荷与 `spec_lo_tag` 扁平选通，`cam_unk` 解耦为单 bit `next_ent.v` 2 级门控）+ `has_older_unk[snap_idx]` 直查、纯 FF→FF 32b PA 检查、每 STA 口 `64→16 \| FF s2_q \| 16→1` 均分年龄锦标赛树（叶级 `kill_exist` + 前置 `chk_en_r`）输出 `vio_req[NST]`、PA 译码完结/MDP `trn_keep` 释放 |
 | `lp_l1.sv` | 449 | L1 槽形成：新 load 携带 `ag_rq[NLD]` 占本 AGU 槽与 DTLB 口，重放按空闲槽/口分配并透传预寄存 `rawq_v/rawq_idx/rob/mdp`；DTLB 请求与响应 |
 | `lp_l1b.sv` | 89 | DCache 读请求（`l1_launch`，`req_id = {epoch+1, LMW'(rq)}`）、flush/mispred 4 路直接过滤、L1/L2 寄存器 `pl12_q`（含 `lrsc` 与随路 `rawq_v/rawq_idx/rob/mdp`） |
-| `lp_cam.sv` | 99 | 一个 load 槽的 L2a STQ CAM：64 个比较器 + Store Set 选择性未知 store 阻塞、`mdp_blk` 与 7-bit `lo_tag` |
-| `lp_ovl.sv` | 38 | 两个访问区间是否重叠（对数深度，W = 12 或 32） |
-| `lp_l2.sv` | 161 | 每个 load 口的 L2a CAM（接 `lp_rawq.can_spec`）与 L2b 寄存 STLF 确认、转发数据 |
+| `lp_cam.sv` | 178 | 一个 load 槽的 L2a STQ CAM：64 路预译码 15-bit 字节掩码 + `paddr_p1/m1` 无加法比较器 + 单棵 6 级二元结合归约树并行输出 `cand_v / cand / unk / mdp_blk / lo_tag` |
+| `lp_l2.sv` | 170 | 每个 load 口的 L2a CAM（接 `lp_rawq.can_spec`，含 `pl12` `voff == paddr[11:0]` 与 `±1` SVA）与 L2b 寄存 STLF 确认、转发数据 |
 | `lp_l3.sv` | 51 | L3 寄存器：L2 直接完成晚一拍写回 |
 | `lp_wake.sv` | 205 | 对 load 消费者的 14 路唤醒（L1 推测 + 256×2b PC 预测器 + L3 直发 + L2b/L2a + WBP `24→2`）与 L1 推测取消 |
 | `lp_wk.sv` | 111 | 一个停车 load 的唤醒判断（事件 + STLF 确认；仅 24 实例） |
@@ -174,7 +181,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 | `lp_ms.sv` | 98 | 推测用 STQ 视图：6 级并行 Kogge-Stone 前缀或 `has_older_unk[63:0]`（替代 `u_unk_hi/lo` + 减法）、`sta_chk_q` 资格化、转接 `lp_mdp`（输出无 `vio_new` 组合依赖的 `mdp_trn_keep`）与分派 Store Set 查询 |
 | `lp_mdp.sv` | 232 | LSU Store Sets 预测器（`ssit_ld` 512×10b + `ssit_st` 512×6b + 4-bit 置信度；利用 `dispatch_lsu_req` 压缩上限缩为 `6R+4R` 查表，`trn_q[64]` 接 `lp_rawq`，`fb_v_q[24]` 接 `lp_ldq`） |
 | `lp_stq.sv` | 134 | STQ 阵列：事件译码、MSHR_FULL 唤醒限额、写缓冲的"已处理"位 |
-| `lp_stq_ent.sv` | 261 | 一个 STQ 项：提交、DCache 响应、STD / STA 到达、DTLB 结果、排空资格 |
+| `lp_stq_ent.sv` | 264 | 一个 STQ 项：提交、DCache 响应、纯 FF MSHR 填充唤醒与 `rw_dec_val` 预计算、STD / STA 到达、DTLB 结果、排空资格 |
 | `lp_ptr.sv` | 230 | STQ 指针（head、count、ccount）：提交接受、分配槽位、flush / 误预测截断、退休、窗口向量 |
 | `lp_wb.sv` | 298 | 写回口分配：load L3 直发 > WBP (`24→2`) > 预寄存最低优先级 SC；STA 完成；LR/SC 预约 |
 | `lp_rp.sv` | 200 | 重放寄存器：4 个 load 重放寄存器（24 项轮转 `prefix_or_ge_lq`，随路预寄存 `rawq_v/rawq_idx/rob/mdp`）、1 个 STA 重放寄存器（64 项轮转） |
@@ -183,7 +190,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 | `lp_wbuf.sv` | 331 | 写缓冲：复用 `lp_ptr` 寄存 `head_ge_q` 消除 64×6b `>=` 比较；决定哪些项发、插入已提交 store、领头 store 的响应 |
 | `lp_unc.sv` | 79 | 未缓存单元（同时只有一个 MMIO 请求；load 侧以 `LQW=5` 切片索引 `ld_empty`） |
 | `lp_rsv.sv` | 79 | LR / SC 预约更新次序，实例化 `lsu_lrsc` |
-| `lp_ffs_p.sv`、`lp_pickn.sv` | 23、23 | 基元：带前缀或输出的 find-first、取最低 K 个置位 |
+| `lp_pickn.sv` | 23 | 基元：取最低 K 个置位 |
 | `lsu_lrsc.sv` | 46 | LR / SC 预约寄存器 |
 
 28 个 `lp_*` 共 5,471 行，`lsu.sv` 273 行，`lsu_lrsc.sv` 46 行，合计 5,790 行。
@@ -241,7 +248,7 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0
 
 ### 5.6 已提交 store 的排空（写缓冲）
 
-1. **资格**（`lp_stq_ent` 的 `d_elig / d_rdy`）：`win13` 窗口内（只看拍首已提交的，原 `LP_CUT[13]`）、已提交、未 `done`、未在途（`iss`）、不在 MMIO 总线上。`rwait` 每拍倒数（所有符合条件的项同时倒），`d_rdy = rwait <= 1`。MSHR 填充事件把 `MSHR_HIT`（同行）或 `MSHR_FULL`（从 head 起最老的 3 个）的 store 的等待清零；`MSHR_FULL` 的清零排空要晚一拍才看到（原 `LP_CUT[4]`）。
+1. **资格**（`lp_stq_ent` 的 `d_elig / d_rdy`）：`win13` 窗口内（只看拍首已提交的，原 `LP_CUT[13]`）、已提交、未 `done`、未在途（`iss`）、不在 MMIO 总线上（纯 FF `d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw`）。`rwait` 每拍倒数（纯 FF 预计算 `rw_dec_val`），`d_rdy = rwait <= 1`。MSHR 填充事件只唤醒拍首已不在途（`!ent_q.iss`）的 `MSHR_HIT`（同行）或 `MSHR_FULL`（`full_elig` 经 `u_fhi`/`u_flo` 挑选最老的 `NST` 项后再由 `fill_v` 门控），与同拍 `dcache2lsu_store_resps` 严格互斥解耦；`MSHR_FULL` 的清零排空要晚一拍才看到（原 `LP_CUT[4]`）。
 2. **写缓冲**（`lp_wbuf`，`NWB = 4` 项，每项最多 2 个同一缓存行（`paddr[31:6]`）的 store，第一个是领头者，第二个是跟随者）：
    - **发送决定只读寄存器**：项有效、尚未发出、里面所有 store 都 `d_rdy`、没有被更老的有效项按字节重叠挡住（只比项与项之间），则候选；候选按年龄（年龄矩阵 `lt_q`）依次拿空闲的 DCache store 口（口 0、1 里没有 `store_retry_busy` 的，`NDR = 2`）。请求带领头 store 的地址、对齐后的数据、字节使能和 `req_id = 领头 store 的 STQ 号`；有跟随者时 `req_l2` 带第二个 store。发送时 STQ 项置 `iss`，跟随者记下 `mf / ml`（跟随的是哪个领头者），领头者的响应就是它的响应。
    - **插入在发送决定之后**：已提交且还没被缓冲处理过的 store（`cmt && !wbi`）取最老的 4 个（`NINS`），在一级并行逻辑里处理（原 4 级 `lp_wbstep` 已拍平进 `lp_wbuf`）：MMIO 或已 `done` 的直接标为已处理，不进缓冲；能并入"本拍刚新开的那一项"（同一行、可合并（不是 LR / SC）、该项还没有第二个 store）就并入；否则在空闲项里新开一项；缓冲满则本批停止，后面的 store 留在 STQ 里等。（并入寄存的、拍首已有的尾项这条路径被去掉了，因为它依赖较晚的发送决定，对应模型 `CFG_LSU_WBMERGE_REG = 1`。）

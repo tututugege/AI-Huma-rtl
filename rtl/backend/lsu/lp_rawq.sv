@@ -250,41 +250,43 @@ module lp_rawq
     end
   end
 
-  // ---- Per-entry direct one-hot L2a alloc/clear, decoupled STQ/MDP release, flush/mispred kill ----
-  logic [NLD-1:0] wr_port_en, clr_port_en;
+  // ---- Per-entry pure-FF pre-write payload mux + decoupled 1-bit valid update ----
+  // pre_wr_port[p] is 100% pure FF (no cam_unk dependency). When pre_wr_r == 1, either the slot is free
+  // (!q_q[r].v) or owned by port p (owns_rawq[p] && !owns_vio[p] && !port_kill[p]), so if cam_unk[p] == 0
+  // then next_v_r == 0 (invalid slot payload is unobservable). Thus cam_unk only drives 1-bit next_ent.v
+  // (2 gates), completely eliminating cam_unk fanout across the 65-bit payload & spec_lo_tag muxes.
+  logic [NLD-1:0] pre_wr_port;
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      wr_port_en[p]  = l2a_cam_fire[p] &&  cam_unk[p] && !owns_vio[p] && !port_kill[p];
-      clr_port_en[p] = l2a_cam_fire[p] && !cam_unk[p] && owns_rawq[p] && !owns_vio[p];
+      pre_wr_port[p] = l2a_cam_fire[p] && !owns_vio[p] && !port_kill[p];
     end
   end
 
   for (genvar r = 0; r < RAWQ; r++) begin : g_reg
-    logic [NLD-1:0] wr_oh, clr_oh;
-    logic           l2a_wr_r, l2a_clr_r, keep_other, keep_unk, next_v_r;
+    logic [NLD-1:0] pre_wr_oh;
+    logic           pre_wr_r, keep_base_r, next_v_r;
     rawq_wr_t       din_r;
     lp_rawq_t       next_ent;
 
     always_comb begin
       for (int p = 0; p < NLD; p++) begin
-        wr_oh[p]  = wr_port_en[p]  && slot_oh[p][r];
-        clr_oh[p] = clr_port_en[p] && slot_oh[p][r];
+        pre_wr_oh[p] = pre_wr_port[p] && slot_oh[p][r];
       end
-      l2a_wr_r  = |wr_oh;
-      l2a_clr_r = |clr_oh;
-      din_r     = '0;
+      pre_wr_r = |pre_wr_oh;
+      // Flat one-hot OR-of-ANDs mux (pre_wr_oh is guaranteed onehot0; zero priority chain on cam_lo_tag)
+      din_r    = '0;
       for (int p = 0; p < NLD; p++) begin
-        if (wr_oh[p]) din_r = port_din[p];
+        din_r = din_r | ({$bits(rawq_wr_t){pre_wr_oh[p]}} & port_din[p]);
       end
 
-      keep_other = q_q[r].v && !l2a_clr_r && (q_q[r].vio ? mdp_trn_keep[r] : vio_new[r]);
-      keep_unk   = q_q[r].v && !q_q[r].vio && !l2a_clr_r &&
-                   (d_raw_hi[r] ? unk_any : has_older_unk[q_q[r].snap_idx]);
-      next_v_r   = l2a_wr_r || (!kill_exist[r] && (keep_other || keep_unk));
+      keep_base_r = !kill_exist[r] && q_q[r].v &&
+                    (q_q[r].vio ? mdp_trn_keep[r]
+                                : (vio_new[r] || (d_raw_hi[r] ? unk_any : has_older_unk[q_q[r].snap_idx])));
+      next_v_r    = pre_wr_r ? |(pre_wr_oh & cam_unk) : keep_base_r;
 
       next_ent   = q_q[r];
       next_ent.v = next_v_r;
-      if (l2a_wr_r) begin
+      if (pre_wr_r) begin
         next_ent.rob_idx     = din_r.rob_idx;
         next_ent.rob_flag    = din_r.rob_flag;
         next_ent.paddr       = din_r.paddr;
@@ -300,6 +302,11 @@ module lp_rawq
         next_ent.vio_smdp    = vio_smdp_e[r];
       end
     end
+
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n) $onehot0(pre_wr_oh))
+      else $error("lp_rawq[%0d]: multiple ports writing same slot pre_wr_oh=%b", r, pre_wr_oh);
+`endif
 
     assign q_d[r] = next_ent;
   end
