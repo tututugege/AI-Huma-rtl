@@ -75,16 +75,16 @@ depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ftq_ibuf.sv` | 287 | 顶层：端口适配、写请求门控（冲刷 / 误预测那拍不写）、`mdp` 哈希、`ftq2fe` 组装 |
-| `ftq_ibuf_ctrl.sv` | 65 | 握手、块内序号（`lane_rank`）、块尾、IDU 消耗前缀、`flush_prev_q` |
+| `ftq_ibuf.sv` | 298 | 顶层：端口适配、写请求门控（冲刷 / 误预测那拍不写）、`mdp` 哈希、`ftq2fe` 组装 |
+| `ftq_ibuf_ctrl.sv` | 97 | 握手、高低 8 路并行块内序号（`lo_rank`/`hi_rank` → `lane_rank`）、块尾、独热弹出计数 `pop_oh`、`flush_prev_q` |
 | `ftq_ibuf_pkg.sv` | 56 | 位宽常量、`FTQ_PC_BANKS = 8` 与窗口判定 `ftq_in_window`（`idu` / `rob_core` 共用）、`ftq_meta_t`、`ftq_meta_entry_t`、`ib_entry_t` |
-| `ibuf.sv` | 116 | 指令环形缓冲、旁路 |
-| `ftq_ptr.sv` | 188 | 五个指针、空块标记 `empty_blk_q`、满 / 空标志、断言 |
-| `ftq_pc.sv` | 218 | pc / 预测存储（8 bank × 8 行）、四个写者、各读口 |
-| `ftq_meta.sv` | 78 | 训练元数据 SRAM（8 个 `ttg_sram_1r1w`，`WRITE_FIRST`） |
+| `ibuf.sv` | 191 | 指令环形缓冲、高低 8+8 并行空旁路（`ftq_idx` 直通）、推测 `head_tag_q + k` 独热选择 |
+| `ftq_ptr.sv` | 186 | 五个指针、空块标记 `empty_blk_q`、满 / 空标志、断言 |
+| `ftq_pc.sv` | 351 | pc / 预测存储（8 bank × 8 行）、`pd_head` 单项寄存缓存、四个写者、各读口 |
+| `ftq_meta.sv` | 65 | 训练元数据 8-bank FF 阵列 `bank_q[8][8]` |
 | `ftq_bpu.sv` | 39 | 块号与槽类别 |
 
-状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）；`ftq_meta` 的 8 份静态分 bank 1D `mem_q[8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_q`、`tail_q`、`count_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
+状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
 
 ## 5. 一拍内的数据流
 
@@ -100,16 +100,17 @@ depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 
 ### 5.2 接收、发出、弹出（`ftq_ibuf_ctrl`、`ibuf`）
 
-- `ready = !br_redirect_mispred & !flush_prev_q & (组内有效数 <= ibuf 空闲数)`；`fire = front_valid & ready`；`flush_prev_q` 是上一拍的 `rob_bcast_flush`；
-- 写入：第 i 个有效 lane 写在 `tail + lane_rank[i]`；
-- 发出：`ibuf` 非空时是 `entry_q[head + i]`（`i < count`），为空时是本拍接收组里序号为 i 的那条（独热选择）；
-- 弹出数 = `idu_consume_fire` 的前缀 1 的个数；冲刷或误预测时清空（`queue_clear`）。
+- `ready = !br_redirect_mispred & !flush_prev_q & (组内有效数 <= ibuf 空闲数)`；`ready_empty = !br_redirect_mispred & !flush_prev_q`（`ibuf` 为空时 `ib_free = 64 >= 16`，无需等 `incoming` 即可判定）；`fire = front_valid & ready`；`flush_prev_q` 是上一拍的 `rob_bcast_flush`；
+- 高低 8 路并行序号：`front_valid[7:0]` 与 `front_valid[15:8]` 分别做 7 位以内 popcount 得 `lo_rank` / `hi_rank` 与 `lo_cnt` / `hi_cnt`，合并得 `incoming = lo_cnt + hi_cnt` 与 `lane_rank`；写入第 i 个有效 lane 到 `tail + lane_rank[i]`；
+- 发出：`ibuf` 非空时是 `entry_q[head + i]`（`i < count`）；为空时 `issue_valid[i] = ready_empty && (incoming > i)`、`ftq_idx` 直接旁路 `front2ftq_ftq_idx`（绕开 16:1 选路树），其余负载字段经高低 8+8 两级并行压紧并按 `lo_cnt` 归并输出（与原 16:1 独热旁路逐拍 0 周期等价）；
+- 弹出：`ftq_ibuf_ctrl` 直接从 `idu_consume_fire` 生成 9 位独热前导 1 计数 `pop_oh[0..8]`，`ibuf` 预先并行算出 `head_tag_q + 0..8` 后由 `pop_oh` 单级独热多路选出 `head_tag_d`；冲刷或误预测时清空（`queue_clear`）。
 
 ### 5.3 读口（`ftq_pc`、`ftq_meta`、`ftq_bpu`）
 
+- 前端 `pd_ptr` 视图（`pd_base_pc`、`pd_out_pred_dir`、`pd_out_next_pc`）：由 `ftq_pc` 内的 1 项寄存缓存 `pd_head_*_q`（144 FF）直接驱动，省去前端预译码前的 64:1 组合选路；每拍按 `(!rst_n || flush) > recover > pd_fire > stay` 同步更新并前递同拍 S0 / S2 / mispred 写入（`pd_fire` 仅驱动末级 2:1 选择），保证与 `mem_q[pd_ptr]` 逐拍严格相等；
 - 槽 i 的 pc 由 `{pc0, carry}` 重建：`i == 0` 时是 `pc0`，否则 `pc0 + (i + carry) << SLOT_SHIFT`（`ent_pc`；携带块的 `pc0` = 基址 - 2）；槽的 `next_pc` 直接是该项的 `next_pc`；
 - EXU 4 口是随机读；ROB 队头和退休 8 口共用以 `comm_ptr` 为起点的 8 bank 窗口；分派 8 口共用以 `dis_idx[0]` 为起点的窗口；
-- 训练元数据 SRAM 每拍按 `next_comm_ptr` 预读 8 项窗口，退休那拍按退休指令自己的 `(ftq_idx, ftq_offset)` 取；
+- 训练元数据 `ftq_meta` 使用 8-bank FF 阵列，退休那拍按寄存态 `comm_ptr` 窗口读；
 - 误预测修复：`rd_blk = blk_id`，`rd_type = kind[offset]`。
 
 ## 6. 关键路径与深度
@@ -133,16 +134,21 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77/77，周期对 `scripts/ref_cycles.txt` 逐个相等。
-- **仿真断言**：`ftq_ptr` 里两条：FTQ 满时不分配；`comm_ptr` 不停在空块上；`FTQ_SIZE` 非 2 的幂的展开期错误。
-- **Lint**：`scripts/lint_chip.sh` 0 告警。
-- **没有模块级的独立测试**。**待补**：`ftq_ptr`（恢复、丢尾、空块跳过）与模型的随机对拍；`ibuf`（旁路与弹出）的随机测试。
+- **门禁**：`scripts/fm_gate.sh` 78/78，周期对 `scripts/ref_cycles.txt` 逐个相等；Linux 26 窗 PT/UP 逐拍全等。
+- **模块等价测试**：`tests/ftq_ibuf_0cyc_eq/`（`ftq_pc` `pd_head` 缓存 + `ftq_ibuf_ctrl`/`ibuf` 空旁路与独热弹出，200k+ 拍随机对拍含 `-DSYNTHESIS` 与故障注入）。
+- **仿真断言**：`ftq_ptr` 里两条（FTQ 满时不分配、`comm_ptr` 不停在空块上、`FTQ_SIZE` 非 2 的幂展开期错误）；`ftq_pc` 逐拍断言 `pd_head_*_q === mem_q[pd_idx]`；`ibuf` 展开期检查 `IDU_INST_BUFFER_SIZE` 为 2 的幂。
+- **Lint**：`scripts/lint.sh` 0 告警。
+- **待补**：`ftq_ptr`（恢复、丢尾、空块跳过）与模型的独立随机对拍。
 
 ## 9. 参数与开关速查
 
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-16（`rtl/w2-ibuf-reg`，Wave 2 Wall F 0 周期时序优化）：
+  1. **Cut 1（`ftq_pc` `pd_head` 单项寄存缓存）**：新增 `pd_head_pc0_q` / `pd_head_pred_dir_q` / `pd_head_next_pc_q`（144 FF）直接驱动 `pd_base_pc` / `pd_out_pred_dir` / `pd_out_next_pc`，消除预译码发射端的 64:1 组合读口（~225 ps），完整前递 S0 / S2 / mispred / flush / reset 并发边（`pd_fire` 仅控末级 2:1 选路）；
+  2. **Cut 2（`ftq_ibuf_ctrl` + `ibuf` 0 周期空旁路与弹出加速）**：空旁路 `ftq_idx` 直接旁路 `front2ftq_ftq_idx`（绕开 16:1 选路树）、`issue_valid` 解耦 `ib_has_room` 并改由 `ready_empty && (incoming > i)` 驱动、空旁路负载改为高低 8+8 并行压紧 + `lo_cnt` 归并、复用高低 8 位 popcount 消去 8 份 9..15 位重复 popcount；`ib_pop_cnt` + 7 位加法改为 9 位独热前导 1 `pop_oh` 选推测 `head_tag_q + 0..8`；顶层 `ftq_ibuf` 端口与周期行为 100% 0 周期不变（新增 `tests/ftq_ibuf_0cyc_eq/` 200k+ 拍对拍与故障注入验证）。
 
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`ftq_meta` 删除 `ttg_sram_1r1w`（及对组合 `next_comm_ptr` 的预读路径 `u_rob/head_oh_q → commit_valid → ftq_ptr/comm_ptr_d → u_meta`），改为与 `ftq_pc` 一致的 8-bank FF 阵列 `bank_q[8][8]`，提交读窗由寄存态 `comm_ptr` 驱动（`ftq_ptr` 删除 `next_comm_ptr` 出口，`ftq_meta` 删除 `rst_n` 与 `next_comm_ptr` 入口；0 周期变化）。
 

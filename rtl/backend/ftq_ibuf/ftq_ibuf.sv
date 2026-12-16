@@ -88,12 +88,17 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [XLEN_BITS-1:0]           cm_rd_next_pc [COMMIT_WIDTH];
 
   logic                           ready;
+  logic                           ready_empty;
   logic [BACKEND_FETCH_WIDTH-1:0] fire;
+  logic [LANE_CNT_W-1:0]          incoming;
+  logic [HALF_CNT_W-1:0]          lo_cnt;
+  logic [HALF_RANK_W-1:0]         lo_rank [HALF_W];
+  logic [HALF_RANK_W-1:0]         hi_rank [HALF_W];
   logic [LANE_CNT_W-1:0]          lane_rank [BACKEND_FETCH_WIDTH];
   logic [BACKEND_FETCH_WIDTH-1:0] lane_is_last;
   logic [LANE_CNT_W-1:0]          push_cnt;
   logic                           queue_clear;
-  logic [DECODE_CNT_W-1:0]        ib_pop_cnt;
+  logic [DECODE_WIDTH:0]          ib_pop_oh;
   logic [IB_COUNT_W-1:0]          ib_count;
 
   // Unified FTQ-64 pointers & frontend feedback
@@ -151,11 +156,14 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .br_mispred  (br_redirect_mispred),
     .rob_flush   (rob_bcast_flush),
     .ib_count, .idu_fire,
-    .ready, .fire, .lane_rank, .lane_is_last, .push_cnt, .queue_clear, .ib_pop_cnt
+    .ready, .ready_empty, .fire, .incoming, .lo_cnt, .lo_rank, .hi_rank,
+    .lane_rank, .lane_is_last, .push_cnt, .queue_clear, .pop_oh(ib_pop_oh)
   );
 
   ibuf u_ibuf (
-    .clk, .rst_n, .clear(queue_clear), .pop_cnt(ib_pop_cnt), .push_cnt, .push_en(fire), .push_rank(lane_rank),
+    .clk, .rst_n, .clear(queue_clear), .pop_oh(ib_pop_oh), .push_cnt, .incoming, .ready_empty,
+    .front_valid(front2ftq_valid), .front_ftq_idx(front2ftq_ftq_idx),
+    .lo_cnt, .lo_rank, .hi_rank, .push_en(fire), .push_rank(lane_rank),
     .push_entry, .count(ib_count), .issue_valid, .issue_entry
   );
 
@@ -180,7 +188,10 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   );
 
   ftq_pc u_pc (
-    .clk,
+    .clk, .rst_n,
+    .flush          (rob_bcast_flush),
+    .recover        (br_redirect_mispred),
+    .recover_idx    (br_redirect_ftq_idx),
     .s0_wr_en       (s0_wr_eff),
     .s0_idx         (s0_wr_idx),
     .s0_addr        (fe2ftq_s0.addr),
