@@ -9,6 +9,9 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 
 # prf 设计文档
 
+> **2026-12-16 `rtl/w2-prf-isu`（P0-3 0-cycle `prf_bank_arb` 温度计前缀树 + 直连 `req_ok`）**：
+> - `prf_bank_arb.sv` 在 `K == 3` 时用单调温度计编码（`p1/p2/p3`，全 AOI/OAI/AND/OR、**0 个 XOR/XNOR 门**）的 Sklansky 前缀树取代二进制饱和加法 `ttg_pick_k`，并直接由 `!p3_fin[b][r-1]` 与全局 `grant_any_glob` 去重旁路输出 `req_ok[r]`（`r < 3` 恒为 1），绕开原 `4×3` `b_sel` + 12 路 OR 链；0 周期变化，100% 组合等价（经 20 万组 `tests/prf_bank_arb` + 故障注入验证），同步压低 `prf2iss_rf_cancel` 与 `prf_regfile` 读口选择到达时间。
+
 > **2026-12-11 `rtl/prf-p2b-opt`（0 IPC 损失时序收敛：纯 FF `wb_byp` + 全局去重 + 2D 行预译码）**：
 > - 新增纯 FF 输入 `iss2prf_src{1,2}_wbbyp[ISSUE_WIDTH]`（来自 `isu` + `iss_rr_reg`），将 `rf_req_valid` 与 11 路 `int_wb_hits` 比较器彻底解耦（斩断 `0.24 ns` 首段瓶颈），并加 SVA 断言验证有效 RR 请求上 `int_rd_wbbyp == (|int_wb_hits)` 100% 恒等（0 周期变化）；
 > - `prf_bank_arb` 将跨口行号去重由 4 份 bank 内重复改为 1 份全局 `req_preg[j] == req_preg[r]` 比较（去重面积与扇出降 4×），并在 `t=0` 并行将 6-bit 行号预译为 `{hi_oh[7:0], lo_oh[7:0]}`（16-bit 2D 独热字线）直接驱动 `prf_regfile` 的 `8:1 → 8:1` 两级平衡读多路器，消除二进制地址重编码与 6→64 译码链路。
@@ -88,6 +91,7 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 | `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较 |
 | `prf_fp.sv` | 75 | 浮点寄存器堆：写口（调用方给的写回级通道）、读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
 | `prf_awake.sv` | 44 | load 唤醒 |
+| `prf_bank_arb.sv` | 205 | 4-Bank × 3R/bank 整数 PRF 仲裁器（`K==3` 零 XOR/XNOR 单调温度计前缀树 + 直连 `req_ok`） |
 
 状态：整数寄存器堆 `reg_file_q[PRF_NUM]`（256 项，复位全 0）；浮点寄存器堆 `reg_file_q[FPRF_NUM]`（96 项）；写回级每通道 `wb_wen_q`、`wb_is_load_q`、`wb_dest_preg_q`（`PRF_IDX_WIDTH = 9` 位）、`wb_result_q`（64 位）、`wb_rob_idx_q / wb_rob_flag_q` 和浮点的 `wb_fres_q`（64 位）。
 
@@ -158,6 +162,7 @@ RTL 与模型保持一致的细节：
 
 ## 10. 变更记录
 
+- 2026-12-16（`rtl/w2-prf-isu`，P0-3 0-cycle `prf_bank_arb` 时序优化）：`prf_bank_arb.sv` 在 `K == 3` 路径改用零 XOR/XNOR 单调温度计 Sklansky 前缀树（`p1/p2/p3`）与直连 `req_ok`（绕开 `b_sel` + 12 路 OR 链），0 周期变化、100% 组合等价，降低 `prf2iss_rf_cancel` 出口延迟。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`prf_awake` 删除 `WB_LANES = 13` 路 `ttg_popcount` + `ttg_onehot_mux` 压缩网络，直接按 `WB_LD_BASE +: LSU_LOAD_WB_WIDTH`（仅通道 6..9 可为 load）直连输出 4 路唤醒信号，并在 `prf.sv` 加非 LOAD 通道永不为 `wb_wen_q && wb_is_load_q` 的仿真断言（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2`（`ISSUE_WIDTH 19→18`、`WB_LANES 14→13`），`AMO` 绑至 `STD0` 使 `STD1` 取消整数 `src1` 读口，FP→INT 仅限末口 17 使整数寄存器堆写口及 WB 级整数旁路裁至 `INT_WL = WB_FP_BASE + 1 = 11`（`13W→11W`）；整数读口 `27R→24R`、浮点读口 `12R→11R`。12nm PDK Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`prf` 总面积 `291,646.71 → 261,266.55`（**−10.42%**），WNS `−0.25 → −0.24 ns`，TNS `−4,776.04 → −4,310.91`，`20` 层；`back_top (bb)` 总面积 **−2.74%**。
 - 2026-11-29 清理 E：改名 `ftq_prf_pc_req_req_*` / `_resp_resp_*` → `ftq_prf_pc_req_*` / `_resp_*`（只改名字，周期不变）。

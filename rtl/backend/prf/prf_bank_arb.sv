@@ -52,47 +52,152 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
 
   logic [K-1:0] b_sel [NBANK * NREQ];
 
-  for (genvar b = 0; b < NBANK; b++) begin : g_bank
-    logic [NREQ-1:0] b_req, is_unique;
-    logic [NREQ-1:0] grant_oh [K];
-    /* verilator lint_off UNUSEDSIGNAL */   // waiver: per-bank grant count flags not needed externally
-    logic [K-1:0]    grant_v;
-    /* verilator lint_on UNUSEDSIGNAL */
+  // For K == 3, use a monotonic thermometer Sklansky prefix tree (zero XOR/XNOR gates) and drive req_ok directly
+  // from bank full flag + global granted_any dedup (bypassing the 4x3 b_sel + 12-way OR reduction).
+  if (K == 3 && NREQ > 1) begin : g_k3
+    localparam int NP     = NREQ - 1;   // exclusive prefix counts only read indices 0 .. NREQ-2
+    localparam int STAGES = (NP > 1) ? $clog2(NP) : 0;
 
-    for (genvar r = 0; r < NREQ; r++) begin : g_breq
-      assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
-      assign is_unique[r] = b_req[r] && no_dup[r];
-    end
+    logic [NREQ-1:0] b_req_arr  [NBANK];
+    logic [NP-1:0]   p3_fin_arr [NBANK];
+    logic [NP-1:0]   grant_any_b [NBANK];
+    logic [NP-1:0]   grant_any_glob;
 
-    ttg_pick_k #(.N(NREQ), .K(K)) u_pick (
-      .req     (is_unique),
-      .pick_oh (grant_oh),
-      .valid   (grant_v)
-    );
+    for (genvar b = 0; b < NBANK; b++) begin : g_bank
+      logic [NREQ-1:0] b_req, is_unique;
+      logic [NP-1:0]   p1 [STAGES + 1];
+      logic [NP-1:0]   p2 [STAGES + 1];
+      logic [NP-1:0]   p3 [STAGES + 1];
+      logic [NREQ-1:0] grant_oh [K];
 
-    for (genvar k = 0; k < K; k++) begin : g_addr
-      logic [ROW_2D_W-1:0] rd_2d_oh;
-      ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
-        .sel  (grant_oh[k]),
-        .data (row_2d_oh),
-        .out  (rd_2d_oh)
-      );
-      assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
-      assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
-    end
+      for (genvar r = 0; r < NREQ; r++) begin : g_breq
+        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        assign is_unique[r] = b_req[r] && no_dup[r];
+      end
+      assign b_req_arr[b] = b_req;
 
-    for (genvar r = 0; r < NREQ; r++) begin : g_sel
-      for (genvar k = 0; k < K; k++) begin : g_k
-        assign b_sel[b * NREQ + r][k] = grant_oh[k][r] || (b_req[r] && (|(dup_cand[r] & grant_oh[k])));
+      assign p1[0] = is_unique[NP-1:0];
+      assign p2[0] = '0;
+      assign p3[0] = '0;
+
+      for (genvar s = 0; s < STAGES; s++) begin : g_stage
+        localparam int HALF = 1 << s;
+        for (genvar r = 0; r < NP; r++) begin : g_elem
+          if ((r & HALF) != 0) begin : g_comb
+            localparam int L = (r & ~(HALF - 1)) - 1;
+            assign p1[s + 1][r] = p1[s][L] | p1[s][r];
+            assign p2[s + 1][r] = p2[s][L] | p2[s][r] | (p1[s][L] & p1[s][r]);
+            assign p3[s + 1][r] = p3[s][L] | p3[s][r] | (p2[s][L] & p1[s][r]) | (p1[s][L] & p2[s][r]);
+          end else begin : g_pass
+            assign p1[s + 1][r] = p1[s][r];
+            assign p2[s + 1][r] = p2[s][r];
+            assign p3[s + 1][r] = p3[s][r];
+          end
+        end
+      end
+
+      assign p3_fin_arr[b] = p3[STAGES];
+
+      for (genvar r = 0; r < NREQ; r++) begin : g_pick
+        if (r == 0) begin : g_r0
+          assign grant_oh[0][0]    = is_unique[0];
+          assign grant_oh[1][0]    = 1'b0;
+          assign grant_oh[2][0]    = 1'b0;
+          assign grant_any_b[b][0] = is_unique[0];
+        end else begin : g_rn
+          assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+          assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+          assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+          if (r < NP) begin : g_ga
+            assign grant_any_b[b][r] = (r < 3) ? is_unique[r] : (is_unique[r] & ~p3[STAGES][r - 1]);
+          end
+        end
+      end
+
+      for (genvar k = 0; k < K; k++) begin : g_addr
+        logic [ROW_2D_W-1:0] rd_2d_oh;
+        ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
+          .sel  (grant_oh[k]),
+          .data (row_2d_oh),
+          .out  (rd_2d_oh)
+        );
+        assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
+        assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
+      end
+
+      for (genvar r = 0; r < NREQ; r++) begin : g_sel
+        for (genvar k = 0; k < K; k++) begin : g_k
+          assign b_sel[b * NREQ + r][k] = grant_oh[k][r] || (b_req[r] && (|(dup_cand[r] & grant_oh[k])));
+        end
       end
     end
-  end
 
-  for (genvar r = 0; r < NREQ; r++) begin : g_out
-    for (genvar b = 0; b < NBANK; b++) begin : g_ob
-      assign rd_sel[r][b*K +: K] = b_sel[b * NREQ + r];
+    for (genvar r = 0; r < NP; r++) begin : g_gany
+      always_comb begin
+        grant_any_glob[r] = 1'b0;
+        for (int b = 0; b < NBANK; b++) grant_any_glob[r] = grant_any_glob[r] | grant_any_b[b][r];
+      end
     end
-    assign req_ok[r] = !req_valid[r] || (|rd_sel[r]);
+
+    for (genvar r = 0; r < NREQ; r++) begin : g_out
+      for (genvar b = 0; b < NBANK; b++) begin : g_ob
+        assign rd_sel[r][b*K +: K] = b_sel[b * NREQ + r];
+      end
+      if (r < 3) begin : g_ok_lo
+        assign req_ok[r] = 1'b1;
+      end else begin : g_ok_hi
+        logic bank_not_full;
+        always_comb begin
+          bank_not_full = 1'b0;
+          for (int b = 0; b < NBANK; b++)
+            bank_not_full = bank_not_full | (b_req_arr[b][r] && !p3_fin_arr[b][r - 1]);
+        end
+        assign req_ok[r] = !req_valid[r] || bank_not_full || (|(dup_cand[r][NP-1:0] & grant_any_glob));
+      end
+    end
+  end else begin : g_gen
+    for (genvar b = 0; b < NBANK; b++) begin : g_bank
+      logic [NREQ-1:0] b_req, is_unique;
+      logic [NREQ-1:0] grant_oh [K];
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: per-bank grant count flags not needed externally
+      logic [K-1:0]    grant_v;
+      /* verilator lint_on UNUSEDSIGNAL */
+
+      for (genvar r = 0; r < NREQ; r++) begin : g_breq
+        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        assign is_unique[r] = b_req[r] && no_dup[r];
+      end
+
+      ttg_pick_k #(.N(NREQ), .K(K)) u_pick (
+        .req     (is_unique),
+        .pick_oh (grant_oh),
+        .valid   (grant_v)
+      );
+
+      for (genvar k = 0; k < K; k++) begin : g_addr
+        logic [ROW_2D_W-1:0] rd_2d_oh;
+        ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
+          .sel  (grant_oh[k]),
+          .data (row_2d_oh),
+          .out  (rd_2d_oh)
+        );
+        assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
+        assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
+      end
+
+      for (genvar r = 0; r < NREQ; r++) begin : g_sel
+        for (genvar k = 0; k < K; k++) begin : g_k
+          assign b_sel[b * NREQ + r][k] = grant_oh[k][r] || (b_req[r] && (|(dup_cand[r] & grant_oh[k])));
+        end
+      end
+    end
+
+    for (genvar r = 0; r < NREQ; r++) begin : g_out
+      for (genvar b = 0; b < NBANK; b++) begin : g_ob
+        assign rd_sel[r][b*K +: K] = b_sel[b * NREQ + r];
+      end
+      assign req_ok[r] = !req_valid[r] || (|rd_sel[r]);
+    end
   end
 
 endmodule
