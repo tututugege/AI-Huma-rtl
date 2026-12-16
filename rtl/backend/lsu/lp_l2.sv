@@ -110,6 +110,15 @@ module lp_l2
     assign cam_lo_tag[p]  = clt;
     assign cand_v         = en && cv;
 
+`ifndef SYNTHESIS
+    // Guard lp_cam zero-adder invariant: on TLB hit, voff == paddr[11:0] and paddr_p1/m1 == paddr[31:3] +/- 1
+    assert property (@(posedge clk) disable iff (!rst_n)
+      en |-> (pl12[p].voff == pl12[p].paddr[11:0]) &&
+             (pl12[p].paddr_p1 == (pl12[p].paddr[31:3] + 29'd1)) &&
+             (pl12[p].paddr_m1 == (pl12[p].paddr[31:3] - 29'd1)))
+      else $error("lp_l2[%0d]: pl12 voff/paddr_p1/paddr_m1 invariant violated", p);
+`endif
+
     always_comb begin
       dec_a[p]     = '0;
       dec_a[p].act = L2_NONE;

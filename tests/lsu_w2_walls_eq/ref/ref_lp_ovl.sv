@@ -5,7 +5,7 @@
 // Split into the byte-in-8 part (3 bits) and the upper part: |d| < 8 needs the upper parts to be equal or to differ
 // by exactly one, which is an equality / "a == b + 1" test (no carry chain on the late side).  The byte-in-8 part is
 // lp_pkg::rel_ovl, shared with rel12 / rel32_pre_* (ovl == (rel != 0)).
-module lp_ovl import lp_pkg::rel_ovl; #(
+module ref_lp_ovl import lp_pkg::rel_ovl; #(
   parameter int W = 12
 ) (
   input  logic [W-1:0] lo,
