@@ -354,7 +354,6 @@ module isu
   isu_wb_gate u_wb_gate (
     .clk(clk), .rst_n(rst_n), .flush_all(rob_bcast_flush), .cancel_valid(lsu2iss_cancel_valid),
     .cls_1h(grant_wb_cls1h_all), .reserve(grant_valid), .reserve_spec_mask(grant_spec_mask_all),
-    .reserve_rf_park(grant_rf_park_all), .rf_cancel(prf2iss_rf_cancel),
     .cls_free(wb_cls_free));
   assign gate_ok_all = fp_ok_all;
 
@@ -363,7 +362,7 @@ module isu
   logic [WB_NCLS-1:0]     grant_fp_cls1h_all [ISSUE_WIDTH];
   /* verilator lint_on UNUSEDSIGNAL */
   logic [6:0]               fp_free1_cls;
-  logic [FP_REQ_UNITS-1:0]  c_valid, c_fpw, c_f1, c_ok, c_rf_park, c_rf_cancel;
+  logic [FP_REQ_UNITS-1:0]  c_valid, c_fpw, c_f1, c_ok;
   logic [LSU_LDU_COUNT-1:0] c_spec_mask [FP_REQ_UNITS];
   logic [WB_NCLS-1:0]       c_cls_1h [FP_REQ_UNITS];
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_fp_cand
@@ -372,8 +371,6 @@ module isu
       assign c_valid[R]     = cand_valid_all[p];
       assign c_fpw[R]       = grant_fpw_all[p];
       assign c_spec_mask[R] = grant_spec_mask_all[p];
-      assign c_rf_park[R]   = grant_rf_park_all[p];
-      assign c_rf_cancel[R] = prf2iss_rf_cancel[p];
       assign c_f1[R]        = grant_fp_f1_all[p];
       assign c_cls_1h[R]    = grant_fp_cls1h_all[p];
       assign fp_ok_all[p]   = c_ok[R];
@@ -383,8 +380,7 @@ module isu
   end
   isu_fp_gate #(.NC(FP_REQ_UNITS)) u_gate (
     .clk(clk), .rst_n(rst_n), .flush_all(rob_bcast_flush), .cancel_valid(lsu2iss_cancel_valid),
-    .rf_cancel(c_rf_cancel),
-    .cand_valid(c_valid), .cand_fpw(c_fpw), .cand_spec_mask(c_spec_mask), .cand_rf_park(c_rf_park),
+    .cand_valid(c_valid), .cand_fpw(c_fpw), .cand_spec_mask(c_spec_mask),
     .cand_cls_1h(c_cls_1h), .cand_f1(c_f1),
     .fp_free1_cls(fp_free1_cls), .gate_ok(c_ok));
 
@@ -396,10 +392,11 @@ module isu
   logic                     div_rob_flag_q, div_rob_flag_d;
   logic                     div_iss, div_keep;
   always_comb begin
-    div_busy_eff    = div_busy_q && !((|(div_spec_mask_q & lsu2iss_cancel_valid)) ||
-                                      (div_rf_park_q && prf2iss_rf_cancel[1]));
+    // Decouple div_busy_eff (feeds iss_cls_free[1] -> IQ_INT0 select) from late prf2iss_rf_cancel[1];
+    // div_keep still clears div_busy_q at the clock edge on (div_rf_park_q && prf2iss_rf_cancel[1]).
+    div_busy_eff    = div_busy_q && !(|(div_spec_mask_q & lsu2iss_cancel_valid));
     div_iss         = grant_valid[1] && (grant_uop[1].op == op_t'(dis_pkg::UOP_DIV));
-    div_keep        = div_busy_eff && !exe2iss_div_wb_in2 &&
+    div_keep        = div_busy_eff && !(div_rf_park_q && prf2iss_rf_cancel[1]) && !exe2iss_div_wb_in2 &&
                       !(flush_br && ttg_rob_younger(div_rob_idx_q, div_rob_flag_q,
                                                     dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag));
     div_busy_d      = rob_bcast_flush ? 1'b0 : (div_iss || div_keep);
