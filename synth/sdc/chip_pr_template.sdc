@@ -143,6 +143,16 @@ if {[sizeof_collection $sweep_launch_pins] > 0} {
 # =============================================================================
 set_false_path -from [get_ports {por_rst_n rst_uncore_n dft_test_mode dft_scan_en boot_mode[*]}]
 
+# Mission-mode static case analysis: disable DFT scan/test & SMIC 12nm SRAM TEST1/RME test arcs
+set _ca0_ports [get_ports -quiet {dft_test_mode dft_scan_en sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1]}]
+if {[sizeof_collection $_ca0_ports] > 0} {
+  set_case_analysis 0 $_ca0_ports
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection $_sram_rm_ports] > 0} {
+  set_false_path -from $_sram_rm_ports
+}
+
 # External DDR AXI4 interface (timing-isolated by soc_axi_reg_slice inside soc_xbar; clk_core domain)
 set IO_IN_NS  [expr {0.30 * $CLK_CORE_NS}]
 set IO_OUT_NS [expr {0.30 * $CLK_CORE_NS}]

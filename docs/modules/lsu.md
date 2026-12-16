@@ -9,6 +9,9 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 
 # lsu 设计文档
 
+> **2026-12-16 `rtl/wave1-0cyc`（纯 0-cycle Wall D：`lp_ptr.sv` 斩断 `rob_commit → stq_free_q` 55 级长链）**：
+> - **`lp_ptr.sv`**：① 用纯 FF `commit_tag_q + 0..7` 预取 `wbd_win[0..7]` 与并行前缀 AND `wbd_pfx[0..7]` + `ttg_popcount(n_wbd_ok)`，消除 `wbd_vec[cm_stq_idx[i]]` 8×64:1 mux 与 8 级串行 `wb_pre` / `n_m` 链；`cm_stq_idx[0..7]` 仅进入单级 6-bit 比较器生成 1-bit `first_ok`（加 SVA 守护同拍提交 store STQ 下标连续不变量）；`cm_go[s]` 由纯 FF `commit_ptr + 0..7` 解码生成，消除 512 路 6-bit 比较器；② `stq_free_d` 与 `tail_tag_d` 拆为并行多路（正常路径 `stq_free_norm = (stq_free_q + n_ret) - 0..4` 经 5-way `al_oh` 单级独热选通，完全脱离 `rob_commit_*` / `flush` / `mispred`；`flush` 路径以 `free_if_cmt_base - n_m_raw` 并行于 `first_ok` 预计算；`mispred` 路径以 `hit_lt_cnt && (!flush || hit_lt_cmt)` 直接并行选通，消除 7 级串联加减比较链）。等价性由 `tests/lp_ptr_0cyc_eq/`（≥200k 随机周期 sim + `-DSYNTHESIS` + 故障注入）证明。
+
 > **2026-12-13 `rtl/dis-0cyc`（纯 0-cycle `OPT-D1`：斩断 `LSU ↔ Dispatch` 超级长链与 `6 LD / 4 ST` 分配口裁剪）**：
 > - **`lp_stq_ent.sv`**：`trp_v` 删除冗余 `&& !al_v`（改为 `ent_q.trp && !sa_any`，因 `lp_rp` 已与 `alive_w` 相与且新分配槽位恒满足 `(al_v & alive_w) == 0`，加 SVA 守护），彻底斩断 `ldmeta → dispatch → al_v → trp_v → lp_rp` 全核顶路径；
 > - **`lp_ldmeta.sv` / `lp_out.sv`**：`lp_ldmeta` 内部裁剪为 `NDIS_LD = 6`（`IQ_MEM_ENQ_WIDTH`）写口，新增 7-bit 寄存空闲计数 `meta_free_cnt_q`（复位 64；正常拍 `free_q + ag_cnt - dis_cnt`，`flush` 置 64，`mispred` 拍由 `~(meta_q_v & ~young_q)` 并行 64b popcount 加 `ag_acc_surv` 精确计算，全周期 SVA 断言等于 `popcount(meta_empty)`），直驱 0-level `o_ldq_free`；`lp_out` 的 `lp_pickn` 缩为 `64 → 6`（高 2 口绑 0 保持顶层端口不变）；
@@ -232,7 +235,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 2. **STD**：STD 口 k 写入"STQ 项号相同且 `rob_idx / rob_flag` 与登记相同"的项（`sd_hit`），置 `data_v`；若物理地址已有，置 `wbp`（STA 完成待发）。
 3. **STA**：同样要求 ROB 号匹配才接受（`sa_acc`），写 `va_v / vaddr / func3 / lrsc / dest_preg`、清 `pa_v / paddr / trp`，本拍就进入 CAM 视图（旁路）。DTLB 结果：命中 → `pa_v / paddr / mmio`（数据已到则 `wbp`）；缺页 → `pf`，`wbp`（不带数据完成）；未命中 → `trp`。
 4. **STA 完成**（`lp_wb`）：`wbp && alive` 的非 SC 项里取最老的 3 个（从 head 起旋转后取最低 3 个），经 `lsu2exe_sta_wb_req_*` 报给 EXU / ROB，置 `wbd`；SC 项走空闲的 load 写回口，结果 0（预约有效且地址相同，成功）或 1，缺页时 `result = vaddr`。
-5. **提交接受**（`lp_ptr`，并行形式，原 `LP_CUT[6]`）：提交口里的 store（type 6，或 type 18 且 `amo_op != LR`）：同一个提交组里的 store 在 STQ 里是连续的，所以只要第一个 store 的 STQ 号等于提交指针 `head + ccount`，并且组里每个 store 的 `wbd` 都已置位（前缀），就都接受，`ccount` 增加（上限 64）。被接受的项置 `cmt`；如果同拍有 flush 决定（`rob_flush_now`）或是失败的 SC，则同时 `suppress + done`（不写出）。
+5. **提交接受**（`lp_ptr`，纯 FF 预取并行形式）：提交口里的 store（type 6，或 type 18 且 `amo_op != LR`）在 STQ 里连续占据 `commit_ptr + 0..k`，`lp_ptr` 用纯 FF `commit_ptr + 0..7` 预取 `wbd_win` 与前缀 AND `wbd_pfx`，经 `ttg_first_set` 判 `first_ok`、`ttg_popcount` 算 `n_m = first_ok ? min(n_cm_st, n_wbd_ok) : 0`，并由纯 FF `commit_ptr + 0..7` 译码输出 `cm_go`（SVA 校验同组下标连续）；`stq_free_d` / `tail_tag_d` 拆分为 `norm`（`al_oh` 5 路独热选通）、`flush`、`mispred` 并行通路。被接受的项置 `cmt`；若同拍 `rob_flush_now` 或是失败的 SC，则同时 `suppress + done`（不写出）。
 6. **退休**（`lp_ptr`）：队首起最多 4 个 `done` 的 store 离队（只看拍首寄存的 `done`、`ccount`、`count`，原 `LP_CUT[1]`），`head` 前进，`count`、`ccount` 减少，产生 `ev_ret`。
 7. **缺页 store**：随 ROB 的 flush 提交，被 `rob_flush_now` 变成 `suppress + done`，不会写出。
 

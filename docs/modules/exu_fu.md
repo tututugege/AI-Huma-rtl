@@ -9,6 +9,11 @@ depth: 17 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra
 
 # exu_fu 设计文档
 
+> **2026-12-16 `rtl/wave1-0cyc`（纯 0-cycle Wall E：`fp_div_core.sv` S0/S1 流水拆拍，总延迟 11/13/19/23 拍严格不变）**：
+> - **`fp_div_core.sv`**：将原 `accept` 单拍内串联的 `clz64` → 64b 桶形移位 → 53b `ma >= mb` 比较 → 58b 减法 → 13b 指数减法（54 级 / `1.44 ns`）拆为两拍并吸收进既有 `run` 拍（仅增 1 bit `prep_q`，复用 `rem_q/dvs_q/quo_q` 传参）：
+>   - **S0（`accept` 拍）**：指令译码、特殊值判定（NaN/Inf/Zero/Illegal）、并行 `clz64` 与无偏指数 `ea/eb` 计算，清零特殊值路径的 `prep_q`；
+>   - **S1（首 `run` 拍，`prep_q == 1`）**：纯 FF 驱动 52b 次正规左移规格化；FSQRT 完成 `rad - (1<<54)` 与指数折半（随后 9 / 18 拍 × 3 bit 迭代，分别早 2 / 3 拍完成）；FDIV 统一在 S1 内并行完成预对齐（`ma - mb` / `2*ma - mb` 与 `3*mb` 并行）+ 单级 Radix-4 并行 3 路比较（直接产出 `q0, q1, q2` 共 3 bit 商），随后 8（S，共 27 bit，早 1 拍完成）/ 17（D，共 54 bit = `q0` + 52b 尾数 + 1b guard，`rem_q != 0` 精确等价 sticky）拍 × 3 bit 迭代。总完成拍数与 IEEE-754 位级结果 100% 等价（`fp_synth_check` + `tests/fp_div_0cyc_eq/` 证明）。
+
 > **2026-12-10 `rtl/prf-p2a`（BRU 并入 Port 4/5 + 输出 `JAL`/`JALR` 链路值 `result`）**：
 > - `bru.sv` 新增 `output logic [XLEN_BITS-1:0] result`（`is_jump ? pc_plus4 : '0`，零新增加法器，直接复用既有 `pc_plus4`），配合单 uop `JAL`/`JALR` 在 Port 4/5 一次完成目标判定与链路值写回/旁路。
 
@@ -175,6 +180,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `ALU_NUM`、`BRU_NUM`、`LSU_AGU_COUNT`、`LSU_SDU_COUNT`、`MUL_MAX_LATENCY`、`DIV_MAX_LATENCY`、`FP_FMA_LAT`、`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_S_LAT`、`FP_FSQRT_S_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`、`FPRF_NUM`（`ttg_cfg_pkg`）；`MUL_NUM`、`DIV_NUM`（`exu_fu_pkg`）；`mul_core` 的 `STRUCT`（由 `SYNTHESIS` 决定，`mul_pipe` 的 `DEPTH`、`UOP_T`、`div_core` 的 `LAT` 是实例化参数）；`SYNTHESIS`（`fp_core` 和 `mul_core` 的两套实现）。
 
 ## 10. 变更记录
+- 2026-12-16（`rtl/wave1-0cyc`，纯 0-cycle Wall E）：`fp_div_core.sv` 将 `accept` 拍拆分为 S0（译码/特殊值/`clz64`/`ea,eb`）+ S1（首 `run` 拍纯 FF 次正规移位 + 预对齐 + FDIV 单级 Radix-4 并行产 `q0,q1,q2`），复用 `rem_q/dvs_q/quo_q` 仅增 1-bit `prep_q`，严格保持 `fdiv.s=11 / fsqrt.s=13 / fdiv.d=19 / fsqrt.d=23` 拍总延迟与 IEEE-754 位级等价；新增 `tests/fp_div_0cyc_eq/`（sim + `-DSYNTHESIS` + 故障注入）。
 - 2026-12-02（`EXP-081`，核心时序 Wave 2）：① `fp_fma_core` 由 4 拍拆为 **6 拍**（S0 译码 + 4 路 27×27 部分积 → S1 106b 求和 + C 对齐 → S2 163b 加减 → S3 163b CLZ/规格化 → S4 次正规/舍入/打包；`trace-model` `CFG_FP_FMA_LAT 5→7`，`ttg_cfg_pkg` `FP_FMA_LAT = 6`）；② `fp_fcvt_core` 在既有 2 拍延迟（`FP_MISC_LAT = 2`，0 延迟/0 IPC 变化）内拆分为 2 级流水（`fp_pipe_unit` `g_misc` 同步直出，`fp_synth_check` 2,349,995 向量全 0 差）。SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `0.50ns`）：`exu` 关键路径 **`0.91 → 0.78 ns`**（WNS `−0.49 → −0.36 ns`，reg2reg `−0.35 ns`，~**1.28–1.30 GHz / +16.7% Fmax**），逻辑级数 48 → **18 层**，面积 **`76.86k µm²`**，`fp_fma_core` 与 `fp_fcvt_core` 双双退出顶路径。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `div_core`（`g_beh` 与 `g_struct`）与 `exu_iter_ctl` 将 DIV 最小延迟由 `2` 拍提至 **`3` 拍**（`lat_m1` 下限由 `1` 改为 `2`，即 `2..16` / 总延迟 `3..17` 拍，模型 `Fu.h::div_radix16_latency` 同步），`exu_iter_ctl.wb_in2` 简化为纯寄存逻辑 `live && (cnt_q == 2)`（切断 `slot_q[src2] → div_core/clz64 → wb_in2 → isu` 关键路径），`div_core` 新增 1-bit `one_iter_q` 确保 `iters == 1` 只执行 1 步 Radix-16 后保持 1 拍（`div_check` 同步更新）；② `mul_core`（`STRUCT=1`）平衡 3 拍流水线：将 Modified Radix-4 Booth（34 行）与前一半 `NL1 = NL/2 = 4` 级 Wallace 树压缩（34→8 行）前移至 Stage 1 并寄存 `mid_q[8]`（替代 Stage 1 `a_q/b_q`），Stage 2 完成剩余 4 级 Wallace 压缩，Stage 3 保持 128-bit Kogge-Stone CPA（0 周期变化，`mul_check` 验收）；③ `fp_i2f_core`（新增 `clk` 端口）跨既有 2 拍流水线拆分两级（Stage 0：译码 / 绝对值 / `clz64` → 79b 无复位流水寄存器；Stage 1：左移规格化 / 舍入 / 打包 → 组合输出），`fp_pipe_unit` 的 `g_i2f` 改为直出 `res/flags/bad`（与 `g_fma` 同构，`fp_synth_check` 同步加 1 拍检查；0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 减为 2 口且 `AMO` 绑定至 `STD0`；`sdu.sv` 新增参数 `HAS_AMO`（默认 1），`exu.sv` 按 `sdu #(.HAS_AMO(i == 0))` 例化使 `STD1`（口 12）变为纯 `src2` 直通。SMIC 12nm Tier 1（`exu`，`0.50ns`，`PT_LINK_STATUS=1`）：总面积 `82,959.76 → 81,721.51`（**−1.49%**），WNS `−1.70 → −1.57 ns`，TNS `−4,558.98 → −4,434.97`。
