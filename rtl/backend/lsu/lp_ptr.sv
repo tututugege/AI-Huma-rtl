@@ -59,42 +59,65 @@ module lp_ptr
   assign count_w     = tail_tag_q - head_tag_q;
   assign ccount_w    = commit_tag_q - head_tag_q;
 
-  // ---- P1: parallel store commit matching ----
-  logic [NCM-1:0]  cm_store, cm_match, first_st;
+  // ---- P1: parallel store commit matching (pure-FF wbd_win pre-mux + prefix AND + popcount) ----
+  logic [NCM-1:0]  is_st_op, stq_eq_commit, cm_store, first_st;
+  logic [NCM-1:0]  wbd_win, wbd_pfx, slot_go;
   logic [SQW-1:0]  commit_ptr;
-  logic [CNTW-1:0] commit_tag_d, n_m;
-  logic            first_ok, wb_pre;
+  logic [CNTW-1:0] n_cm_st, n_wbd_ok, n_m_raw, commit_tag_if_ok, commit_tag_d;
+  logic            first_ok;
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: ttg_first_set.any unused; first_ok = |(first_st & stq_eq_commit)
+  logic            unused_any_cm_st;
+  /* verilator lint_on UNUSEDSIGNAL */
+
   assign commit_ptr = commit_tag_q[SQW-1:0];
-  always_comb begin
-    first_ok = 1'b0;
-    wb_pre   = 1'b1;
-    for (int i = 0; i < NCM; i++) begin
-      cm_store[i] = cm_valid[i] && (cm_type[i] == 5'd6 || (cm_type[i] == 5'd18 && cm_amo_op[i] != AMO_LR));
-      first_st[i] = cm_store[i];
-      for (int k = 0; k < i; k++) first_st[i] = first_st[i] && !cm_store[k];
-      first_ok = first_ok || (first_st[i] && cm_stq_idx[i] == commit_ptr);
-    end
-    for (int i = 0; i < NCM; i++) begin
-      wb_pre = wb_pre && (!cm_store[i] || wbd_vec[cm_stq_idx[i]]);
-      cm_match[i] = cm_store[i] && first_ok && wb_pre;
-    end
-    n_m = '0;
-    for (int i = 0; i < NCM; i++) n_m = n_m + CNTW'(cm_match[i]);
+  for (genvar i = 0; i < NCM; i++) begin : g_cm_pre
+    assign is_st_op[i]      = (cm_type[i] == 5'd6) || (cm_type[i] == 5'd18 && cm_amo_op[i] != AMO_LR);
+    assign stq_eq_commit[i] = (cm_stq_idx[i] == commit_ptr);
+    assign cm_store[i]      = cm_valid[i] && is_st_op[i];
+    // Pure-FF pre-mux of wbd_vec at commit_ptr + 0..7 (eliminates 8x 64:1 mux on late cm_stq_idx)
+    assign wbd_win[i]       = wbd_vec[commit_ptr + SQW'(i)];
   end
-  assign commit_tag_d = commit_tag_q + n_m;
+  // Parallel prefix AND of pure-FF wbd_win[0..7]
+  assign wbd_pfx[0] = wbd_win[0];
+  for (genvar j = 1; j < NCM; j++) begin : g_wbd_pfx
+    assign wbd_pfx[j] = &wbd_win[j:0];
+  end
+
+  ttg_first_set #(.N(NCM)) u_first_st (.req(cm_store), .onehot(first_st), .any(unused_any_cm_st));
+  assign first_ok = |(first_st & stq_eq_commit);
+
+  ttg_popcount #(.N(NCM), .CW(CNTW)) u_n_cm_st (.bits(cm_store), .count(n_cm_st));
+  ttg_popcount #(.N(NCM), .CW(CNTW)) u_n_wbd   (.bits(wbd_pfx),  .count(n_wbd_ok));
+  assign n_m_raw          = (n_cm_st <= n_wbd_ok) ? n_cm_st : n_wbd_ok;
+  assign commit_tag_if_ok = commit_tag_q + n_m_raw;
+  assign commit_tag_d     = first_ok ? commit_tag_if_ok : commit_tag_q;
+
+  for (genvar j = 0; j < NCM; j++) begin : g_slot_go
+    assign slot_go[j] = first_ok && wbd_pfx[j] && (CNTW'(j) < n_cm_st);
+  end
   for (genvar s = 0; s < SQ; s++) begin : g_cm
-    logic [NCM-1:0] by_port;
-    for (genvar i = 0; i < NCM; i++) begin : g_p
-      assign by_port[i] = cm_match[i] && cm_stq_idx[i] == SQW'(s);
+    logic [NCM-1:0] by_off;
+    for (genvar j = 0; j < NCM; j++) begin : g_p
+      assign by_off[j] = slot_go[j] && ((commit_ptr + SQW'(j)) == SQW'(s));
     end
-    assign cm_go[s] = |by_port;
+    assign cm_go[s] = |by_off;
   end
 
   // ---- P10: prefix-compact NDIS_ST=4 store allocation (constant tail+0..3 offsets from FF tail_tag_q) ----
-  logic [CNTW-1:0] n_al_req;
-  logic [CNTW-1:0] tail_tag_al;
-  ttg_popcount #(.N(NDIS_ST), .CW(CNTW)) u_n_al (.bits(al_req), .count(n_al_req));
-  assign tail_tag_al = tail_tag_q + n_al_req;
+  logic [NDIS_ST:0] al_oh;
+  logic [CNTW-1:0]  tail_al_cand [NDIS_ST+1];
+  logic [CNTW-1:0]  tail_tag_al;
+  assign al_oh[0] = !al_req[0];
+  for (genvar k = 1; k < NDIS_ST; k++) begin : g_al_oh
+    assign al_oh[k] = al_req[k-1] && !al_req[k];
+  end
+  assign al_oh[NDIS_ST] = al_req[NDIS_ST-1];
+  for (genvar k = 0; k <= NDIS_ST; k++) begin : g_tail_al_cand
+    assign tail_al_cand[k] = tail_tag_q + CNTW'(k);
+  end
+  ttg_onehot_mux #(.N(NDIS_ST + 1), .W(CNTW)) u_tail_al_mux (
+    .sel(al_oh), .data(tail_al_cand), .out(tail_tag_al)
+  );
   for (genvar s = 0; s < SQ; s++) begin : g_al
     logic [NDIS_ST-1:0] hit;
     for (genvar i = 0; i < NDIS_ST; i++) begin : g_p
@@ -104,43 +127,7 @@ module lp_ptr
     assign al_v[s] = |hit;
   end
 
-  // ---- P11: rob flush keeps committed stores, mispredict cuts STQ at first uncommitted entry younger than branch ----
-  logic [CNTW-1:0] keep_tag, tail_tag_flushed, tail_tag_fm, tail_tag_m, tail_tag_d;
-  logic [CNTW-1:0] count_fm;
-  logic [SQ-1:0]   hit_slot, cmt_mask, uncmt_hit_slot;
-  logic [SQ-1:0]   hi_hit, lo_hit, hi_oh, lo_oh;
-  logic [SQW-1:0]  hi_ix, lo_ix, first_ix;
-  logic            any_hi, any_lo, any_hit;
-
-  assign keep_tag         = ((commit_tag_d - head_tag_q) > count_w) ? tail_tag_q : commit_tag_d;
-  assign tail_tag_flushed = flush ? keep_tag : tail_tag_al;
-  assign tail_tag_fm      = flush ? keep_tag : tail_tag_q;
-  assign count_fm         = tail_tag_fm - head_tag_q;
-  assign cmt_mask         = cmt_q | cm_go;
-  for (genvar s = 0; s < SQ; s++) begin : g_hit
-    assign hit_slot[s] = ttg_rob_younger(sq_rob_idx[s], sq_rob_flag[s], dec_rob_idx, dec_rob_flag);
-  end
-  // Committing stores are strictly older than any unresolved mispredicted branch: hit_slot & cm_go == 0.
-  assign uncmt_hit_slot = hit_slot & ~cmt_q;
-`ifndef SYNTHESIS
-  assert property (@(posedge clk) disable iff (!rst_n) !(mispred && (|(hit_slot & cm_go))));
-`endif
-  // Parallel hi/lo split on registered head_ge_q (eliminates 64-bit rotr64 barrel shifter)
-  assign hi_hit = uncmt_hit_slot & head_ge_q;
-  assign lo_hit = uncmt_hit_slot & ~head_ge_q;
-  ttg_first_set #(.N(SQ)) u_fhi (.req(hi_hit), .onehot(hi_oh), .any(any_hi));
-  ttg_first_set #(.N(SQ)) u_flo (.req(lo_hit), .onehot(lo_oh), .any(any_lo));
-  ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
-  ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
-  assign any_hit  = any_hi || any_lo;
-  assign first_ix = (any_hi ? hi_ix : lo_ix) - head_w;
-  always_comb begin
-    tail_tag_m = tail_tag_fm;
-    if (any_hit && CNTW'(first_ix) < count_fm) tail_tag_m = head_tag_q + CNTW'(first_ix);
-  end
-  assign tail_tag_d = mispred ? tail_tag_m : tail_tag_flushed;
-
-  // ---- P14: up to NRET Done stores at the head retire (4 tiny decoders, no rotl64) ----
+  // ---- P14: up to NRET Done stores at the head retire (4 tiny decoders, pure FF) ----
   logic [NRET-1:0] ret_ok;
   logic [CNTW-1:0] n_ret;
   logic [CNTW-1:0] head_tag_d;
@@ -171,6 +158,72 @@ module lp_ptr
   end
   assign ev_ret = ev_ret_w;
 
+  // ---- P11 + 3-way parallel tail_tag_d / stq_free_d (norm / flush / mispred decoupled) ----
+  logic [CNTW-1:0] ccount_d_ok, ccount_d, keep_tag;
+  logic [CNTW-1:0] tail_tag_hit, tail_tag_exc, tail_tag_d;
+  logic [CNTW-1:0] stq_free_ret, free_if_cmt_base, free_if_cmt_ok, free_if_cmt;
+  logic [CNTW-1:0] free_norm_cand [NDIS_ST+1];
+  logic [CNTW-1:0] stq_free_norm, stq_free_flush, stq_free_hit, stq_free_exc, stq_free_d;
+  logic [SQ-1:0]   hit_slot, cmt_mask, uncmt_hit_slot;
+  logic [SQ-1:0]   hi_hit, lo_hit, hi_oh, lo_oh;
+  logic [SQW-1:0]  hi_ix, lo_ix, first_ix;
+  logic            any_hi, any_lo, any_hit;
+  logic            cmt_gt_cnt, hit_lt_cnt, hit_lt_cmt, use_hit_m;
+
+  assign cmt_mask = cmt_q | cm_go;
+  for (genvar s = 0; s < SQ; s++) begin : g_hit
+    assign hit_slot[s] = ttg_rob_younger(sq_rob_idx[s], sq_rob_flag[s], dec_rob_idx, dec_rob_flag);
+  end
+  // Committing stores are strictly older than any unresolved mispredicted branch: hit_slot & cm_go == 0.
+  assign uncmt_hit_slot = hit_slot & ~cmt_q;
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(mispred && (|(hit_slot & cm_go))));
+`endif
+  // Parallel hi/lo split on registered head_ge_q (eliminates 64-bit rotr64 barrel shifter)
+  assign hi_hit = uncmt_hit_slot & head_ge_q;
+  assign lo_hit = uncmt_hit_slot & ~head_ge_q;
+  ttg_first_set #(.N(SQ)) u_fhi (.req(hi_hit), .onehot(hi_oh), .any(any_hi));
+  ttg_first_set #(.N(SQ)) u_flo (.req(lo_hit), .onehot(lo_oh), .any(any_lo));
+  ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
+  ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
+  assign any_hit  = any_hi || any_lo;
+  assign first_ix = (any_hi ? hi_ix : lo_ix) - head_w;
+
+  // Path 1 (norm): 100% independent of rob_commit / flush / mispred; 1-level onehot mux after al_oh
+  assign stq_free_ret = stq_free_q + n_ret;
+  for (genvar k = 0; k <= NDIS_ST; k++) begin : g_free_norm_cand
+    assign free_norm_cand[k] = stq_free_ret - CNTW'(k);
+  end
+  ttg_onehot_mux #(.N(NDIS_ST + 1), .W(CNTW)) u_free_norm_mux (
+    .sel(al_oh), .data(free_norm_cand), .out(stq_free_norm)
+  );
+
+  // Path 2 (flush): speculative in parallel with first_ok (eliminates serial 7-bit adder chain)
+  assign ccount_d_ok      = ccount_w + n_m_raw;
+  assign ccount_d         = first_ok ? ccount_d_ok : ccount_w;
+  assign cmt_gt_cnt       = (ccount_d > count_w);
+  assign keep_tag         = cmt_gt_cnt ? tail_tag_q : commit_tag_d;
+  assign free_if_cmt_base = (CNTW'(SQ) - ccount_w) + n_ret;
+  assign free_if_cmt_ok   = free_if_cmt_base - n_m_raw;
+  assign free_if_cmt      = first_ok ? free_if_cmt_ok : free_if_cmt_base;
+  assign stq_free_flush   = cmt_gt_cnt ? stq_free_ret : free_if_cmt;
+
+  // Path 3 (mispred): direct cut from pure-FF head_tag_q + first_ix; hit_lt_cnt independent of rob_commit
+  assign tail_tag_hit = head_tag_q + CNTW'(first_ix);
+  assign stq_free_hit = (CNTW'(SQ) + n_ret) - CNTW'(first_ix);
+  assign hit_lt_cnt   = (CNTW'(first_ix) < count_w);
+  assign hit_lt_cmt   = (CNTW'(first_ix) < ccount_d);
+  assign use_hit_m    = any_hit && hit_lt_cnt && (!flush || hit_lt_cmt);
+
+  assign tail_tag_exc = (mispred && use_hit_m) ? tail_tag_hit :
+                        flush                  ? keep_tag     :
+                                                 tail_tag_q;
+  assign stq_free_exc = (mispred && use_hit_m) ? stq_free_hit   :
+                        flush                  ? stq_free_flush :
+                                                 stq_free_ret;
+  assign tail_tag_d   = (flush || mispred) ? tail_tag_exc : tail_tag_al;
+  assign stq_free_d   = (flush || mispred) ? stq_free_exc : stq_free_norm;
+
   // ---- views (pure FF / 1-2 gate logic, zero rotl64 / barrel shifts) ----
   logic [SQW-1:0]  head_d;
   logic [SQ-1:0]   cmt_reg_mask, alive_d, cmt_d;
@@ -190,8 +243,6 @@ module lp_ptr
                                    (alive_q | al_v);
   assign alive_d = alive_pre_ret & ~ev_ret;
   assign cmt_d   = cmt_mask & ~ev_ret;
-  logic [CNTW-1:0] stq_free_d;
-  assign stq_free_d = CNTW'(SQ) - (tail_tag_d - head_tag_d);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -214,6 +265,21 @@ module lp_ptr
   end
 
 `ifndef SYNTHESIS
+  logic [NCM-1:0] sva_stq_bad;
+  always_comb begin
+    logic [SQW-1:0] exp_idx;
+    sva_stq_bad = '0;
+    exp_idx     = commit_ptr;
+    for (int i = 0; i < NCM; i++) begin
+      if (cm_store[i]) begin
+        sva_stq_bad[i] = (cm_stq_idx[i] != exp_idx);
+        exp_idx        = exp_idx + SQW'(1);
+      end
+    end
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) !(first_ok && (|sva_stq_bad)))
+    else $error("[lp_ptr] non-consecutive cm_stq_idx in commit group: bad=%b commit_ptr=%0d",
+                sva_stq_bad, commit_ptr);
   function automatic logic [SQ-1:0] ring_mask_ref(input logic [SQW-1:0] head, input logic [CNTW-1:0] cnt);
     logic [SQ-1:0] thermo;
     thermo = (cnt >= CNTW'(SQ)) ? '1 : ~('1 << cnt[SQW-1:0]);

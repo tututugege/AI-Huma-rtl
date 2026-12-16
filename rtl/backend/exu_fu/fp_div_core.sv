@@ -1,8 +1,10 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::FDIV (operation class); arithmetic checked against SoftFloat.
 // Synthesizable iterative RV64FD FDIV & FSQRT core:
 //   fdiv.s (11 cyc), fsqrt.s (13 cyc), fdiv.d (19 cyc), fsqrt.d (23 cyc).
-// Advances 3 quotient/root bits per run cycle (8 run cycles for S = 24 bits, 18 run cycles for D = 54 bits),
-// then holds until complete. Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
+// S0 (accept): decode, special cases, parallel clz64 & unbiased exp (reuses rem/dvs/quo regs; +1b prep_q).
+// S1 (1st run): pure-FF subnormal shift + pre-align + FDIV single-level Radix-4 (q0,q1,q2).
+// Run loop: 3 restoring bits/cycle (S div 8, S sqrt 9, D div 17, D sqrt 18), then holds until complete.
+// Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh & tests/fp_div_0cyc_eq).
 `default_nettype none
 module fp_div_core
   import ttg_cfg_pkg::*;
@@ -25,23 +27,26 @@ module fp_div_core
 );
 
   // ---- state ----
+  logic               prep_q;
   logic               is_d_q, is_sqrt_q, ill_q, spec_q, sgn_q;
   logic [2:0]         rm_q;
   logic [63:0]        spec_res_q;
   logic [4:0]         spec_flg_q;
   logic signed [12:0] exp_q;
   logic [4:0]         iters_left_q;
-  logic [57:0]        rem_q;
-  logic [56:0]        dvs_q;       // div: divisor (bit 54=MSB); sqrt: current root Q (bit 54=MSB)
-  logic [55:0]        quo_q;       // div: quotient bits shifted in; sqrt: one-hot bit mask b_k
+  logic [57:0]        rem_q;       // prep_q=1: {lza[5:0], ma_raw[51:0]}; run: remainder
+  logic [56:0]        dvs_q;       // prep_q=1: {5'd0, mb_raw[51:0]}; div: divisor; sqrt: root Q
+  logic [55:0]        quo_q;       // prep_q=1: {22'd0, ezb, eza, lzb[5:0], eb[12:0], ea[12:0]}; div: quo; sqrt: b_k
 
-  // Helper: unpack S or D operand into normalized 53-bit significand + signed unbiased exp
-  task automatic unpack_fp(
+  // Helper: S0 unpack, classify, parallel clz64 & unbiased exp (no barrel shift in S0)
+  task automatic unpack_s0(
     input  logic        is_d,
     input  logic [63:0] raw,
     output logic        sgn,
+    output logic        e_zero,
+    output logic [51:0] m_raw,
+    output logic [5:0]  lz,
     output logic signed [12:0] e_unb,
-    output logic [52:0] sig,
     output logic        is_zero,
     output logic        is_inf,
     output logic        is_nan,
@@ -49,19 +54,25 @@ module fp_div_core
   );
     logic [31:0] u32;
     logic [10:0] e_raw;
-    logic [51:0] m_raw;
-    logic        e_max, e_zero, m_zero;
-    u32 = fp_unbox32(raw);
+    logic [51:0] m_fast;
+    logic        e_max, m_zero;
+    /* verilator lint_off UNUSEDSIGNAL */  // lz7[6] only set when m_fast==0 (handled by special-case path)
+    logic [6:0]  lz7;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic signed [12:0] bias, e_norm, e_sub;
+
+    u32    = fp_unbox32(raw);
+    m_fast = is_d ? raw[51:0] : {raw[22:0], 29'd0};
     if (is_d) begin
-      sgn    = raw[63];
-      e_raw  = raw[62:52];
-      m_raw  = raw[51:0];
-      e_max  = &raw[62:52];
+      sgn   = raw[63];
+      e_raw = raw[62:52];
+      m_raw = raw[51:0];
+      e_max = &raw[62:52];
     end else begin
-      sgn    = u32[31];
-      e_raw  = {3'd0, u32[30:23]};
-      m_raw  = {u32[22:0], 29'd0};
-      e_max  = &u32[30:23];
+      sgn   = u32[31];
+      e_raw = {3'd0, u32[30:23]};
+      m_raw = {u32[22:0], 29'd0};
+      e_max = &u32[30:23];
     end
     e_zero  = (e_raw == 11'd0);
     m_zero  = (m_raw == 52'd0);
@@ -70,31 +81,21 @@ module fp_div_core
     is_nan  = e_max  && !m_zero;
     is_snan = is_nan && !m_raw[51];
 
-    if (is_zero || is_inf || is_nan) begin
-      e_unb = 13'sd0;
-      sig   = 53'd0;
-    end else if (e_zero) begin
-      logic [6:0]  lz;
-      /* verilator lint_off UNUSEDSIGNAL */  // normalisation keeps only the leading 53 bits
-      logic [63:0] norm64;
-      /* verilator lint_on UNUSEDSIGNAL */
-      lz     = clz64({m_raw, 12'd0});
-      norm64 = {m_raw, 12'd0} << lz[5:0];
-      sig    = norm64[63:11];
-      e_unb  = (is_d ? -13'sd1023 : -13'sd127) - $signed({6'd0, lz});
-    end else begin
-      sig   = {1'b1, m_raw};
-      e_unb = $signed({2'd0, e_raw}) - (is_d ? 13'sd1023 : 13'sd127);
-    end
+    // Bypass 32-bit NaN-box AND for clz64: unboxed S forces is_nan=1 -> acc_spec=1, prep_q=0
+    lz7    = clz64({m_fast, 12'd0});
+    lz     = lz7[5:0];
+    bias   = is_d ? 13'sd1023 : 13'sd127;
+    e_norm = $signed({2'd0, e_raw}) - bias;
+    e_sub  = -bias - $signed({7'd0, lz});
+    e_unb  = e_zero ? e_sub : e_norm;
   endtask
 
-  // ---- accept-cycle decode, special cases, and pre-alignment ----
+  // ---- S0 accept-cycle: decode, special cases, clz64 & unbiased exp ----
+  logic               acc_prep;
   logic               acc_is_d, acc_is_sqrt, acc_ill, acc_spec, acc_sgn;
   logic [2:0]         acc_rm;
   logic [63:0]        acc_spec_res;
   logic [4:0]         acc_spec_flg;
-  logic signed [12:0] acc_exp;
-  logic [4:0]         acc_iters;
   logic [57:0]        acc_rem;
   logic [56:0]        acc_dvs;
   logic [55:0]        acc_quo;
@@ -104,9 +105,10 @@ module fp_div_core
     logic [6:0]  funct7;
     logic [4:0]  funct5, rs2;
     logic [1:0]  fmt;
-    logic        sa, sb, az, ai, an, asn, bz, bi, bn, bsn;
+    logic        sa, sb, eza, ezb, az, ai, an, asn, bz, bi, bn, bsn;
+    logic [51:0] ma_raw, mb_raw;
+    logic [5:0]  lza, lzb;
     logic signed [12:0] ea, eb;
-    logic [52:0] ma, mb;
 
     funct7      = imm[11:5];
     rs2         = imm[4:0];
@@ -119,75 +121,137 @@ module fp_div_core
     acc_ill = (fmt > 2'd1) || !fp_rm_valid(acc_rm) ||
               !((funct5 == 5'h03) || (funct5 == 5'h0b && rs2 == 5'd0));
 
-    unpack_fp(acc_is_d, fsrc1, sa, ea, ma, az, ai, an, asn);
-    unpack_fp(acc_is_d, fsrc2, sb, eb, mb, bz, bi, bn, bsn);
+    unpack_s0(acc_is_d, fsrc1, sa, eza, ma_raw, lza, ea, az, ai, an, asn);
+    unpack_s0(acc_is_d, fsrc2, sb, ezb, mb_raw, lzb, eb, bz, bi, bn, bsn);
 
     acc_spec     = 1'b0;
     acc_spec_res = 64'd0;
     acc_spec_flg = 5'd0;
     acc_sgn      = acc_is_sqrt ? sa : (sa ^ sb);
-    acc_exp      = 13'sd0;
-    acc_iters    = acc_is_d ? 5'd18 : 5'd9;   // S: 9*3=27 bits (25 used), D: 18*3=54 bits
-    acc_rem      = 58'd0;
-    acc_dvs      = 57'd0;
-    acc_quo      = 56'd0;
 
     if (acc_is_sqrt) begin
       if (an || (sa && !az)) begin
-        acc_spec               = 1'b1;
-        acc_spec_res           = acc_is_d ? CANON_NAN64 : fp_nanbox32(CANON_NAN32);
-        acc_spec_flg[FLG_NV]   = asn || (!an && sa && !az);
+        acc_spec             = 1'b1;
+        acc_spec_res         = acc_is_d ? CANON_NAN64 : fp_nanbox32(CANON_NAN32);
+        acc_spec_flg[FLG_NV] = asn || (!an && sa && !az);
       end else if (ai) begin
         acc_spec     = 1'b1;
         acc_spec_res = acc_is_d ? {1'b0, 11'h7ff, 52'd0} : fp_nanbox32({1'b0, 8'hff, 23'd0});
       end else if (az) begin
         acc_spec     = 1'b1;
         acc_spec_res = acc_is_d ? {sa, 63'd0} : fp_nanbox32({sa, 31'd0});
-      end else begin
-        // Scale by 2^54 so bit 54 = 1.0:
-        //   if ea even: rad = ma << 2 (in [1,2)), exp = ea/2
-        //   if ea odd : rad = ma << 3 (in [2,4)), exp = (ea-1)/2
-        // Initial root Q0 = 1.0 (1<<54), rem0 = rad - (1<<54), bit mask b1 = 1<<53
-        logic [57:0] rad;
-        if (ea[0]) begin
-          rad     = {2'd0, ma, 3'd0};
-          acc_exp = (ea - 13'sd1) >>> 1;
-        end else begin
-          rad     = {3'd0, ma, 2'd0};
-          acc_exp = ea >>> 1;
-        end
-        acc_rem = rad - (58'd1 << 54);
-        acc_dvs = 57'd1 << 54;   // Q
-        acc_quo = 56'd1 << 53;   // b_k one-hot
       end
     end else begin
-      // FDIV
       if (an || bn || (az && bz) || (ai && bi)) begin
-        acc_spec               = 1'b1;
-        acc_spec_res           = acc_is_d ? CANON_NAN64 : fp_nanbox32(CANON_NAN32);
-        acc_spec_flg[FLG_NV]   = asn || bsn || (!an && !bn && ((az && bz) || (ai && bi)));
+        acc_spec             = 1'b1;
+        acc_spec_res         = acc_is_d ? CANON_NAN64 : fp_nanbox32(CANON_NAN32);
+        acc_spec_flg[FLG_NV] = asn || bsn || (!an && !bn && ((az && bz) || (ai && bi)));
       end else if (bz) begin
-        acc_spec               = 1'b1;
-        acc_spec_res           = acc_is_d ? {acc_sgn, 11'h7ff, 52'd0} : fp_nanbox32({acc_sgn, 8'hff, 23'd0});
-        acc_spec_flg[FLG_DZ]   = !ai;
+        acc_spec             = 1'b1;
+        acc_spec_res         = acc_is_d ? {acc_sgn, 11'h7ff, 52'd0} : fp_nanbox32({acc_sgn, 8'hff, 23'd0});
+        acc_spec_flg[FLG_DZ] = !ai;
       end else if (ai) begin
         acc_spec     = 1'b1;
         acc_spec_res = acc_is_d ? {acc_sgn, 11'h7ff, 52'd0} : fp_nanbox32({acc_sgn, 8'hff, 23'd0});
       end else if (az || bi) begin
         acc_spec     = 1'b1;
         acc_spec_res = acc_is_d ? {acc_sgn, 63'd0} : fp_nanbox32({acc_sgn, 31'd0});
-      end else begin
-        // Pre-align so quotient is strictly in [1.0, 2.0): leading bit q0 = 1
-        if (ma >= mb) begin
-          acc_rem = {5'd0, ma} - {5'd0, mb};
-          acc_exp = ea - eb;
-        end else begin
-          acc_rem = {4'd0, ma, 1'b0} - {5'd0, mb};
-          acc_exp = ea - eb - 13'sd1;
-        end
-        acc_dvs = {4'd0, mb};
-        acc_quo = 56'd1;   // q0 = 1
       end
+    end
+
+    acc_prep = !acc_ill && !acc_spec;
+    acc_rem  = {lza, ma_raw};
+    acc_dvs  = {5'd0, mb_raw};
+    acc_quo  = {22'd0, ezb, eza, lzb, eb, ea};
+  end
+  /* verilator lint_on LATCH */
+
+  // ---- S1 prep-cycle (pure FF inputs): subnormal barrel shift + pre-align + FDIV Radix-4 (q0,q1,q2) ----
+  logic signed [12:0] s1_exp;
+  logic [4:0]         s1_iters;
+  logic [57:0]        s1_rem;
+  logic [56:0]        s1_dvs;
+  logic [55:0]        s1_quo;
+
+  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  always_comb begin
+    logic [51:0] ma_raw_s1, mb_raw_s1;
+    logic [5:0]  lza_s1, lzb_s1;
+    logic        eza_s1, ezb_s1;
+    logic signed [12:0] ea_s1, eb_s1;
+    /* verilator lint_off UNUSEDSIGNAL */  // normalisation keeps top 53b; trial diffs inspect sign bit [MSB]
+    logic [63:0] norm_a, norm_b;
+    logic [53:0] diff_ge, diff_lt;
+    logic [55:0] d1, d2, d3;
+    logic [54:0] r4;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [52:0] ma, mb, rem0, rem2;
+    logic [54:0] mb3;
+    logic        ma_lt_mb;
+    logic [1:0]  q12;
+    logic signed [12:0] exp_div0, exp_div1;
+
+    ma_raw_s1 = rem_q[51:0];
+    lza_s1    = rem_q[57:52];
+    mb_raw_s1 = dvs_q[51:0];
+    ea_s1     = $signed(quo_q[12:0]);
+    eb_s1     = $signed(quo_q[25:13]);
+    lzb_s1    = quo_q[31:26];
+    eza_s1    = quo_q[32];
+    ezb_s1    = quo_q[33];
+
+    norm_a = {ma_raw_s1, 12'd0} << lza_s1;
+    norm_b = {mb_raw_s1, 12'd0} << lzb_s1;
+    ma     = eza_s1 ? norm_a[63:11] : {1'b1, ma_raw_s1};
+    mb     = ezb_s1 ? norm_b[63:11] : {1'b1, mb_raw_s1};
+
+    // Parallel pre-align (ma - mb, 2*ma - mb, 3*mb) and exponent diff
+    diff_ge  = {1'b0, ma} - {1'b0, mb};
+    diff_lt  = {ma, 1'b0} - {1'b0, mb};
+    mb3      = {2'd0, mb} + {1'd0, mb, 1'b0};
+    ma_lt_mb = diff_ge[53];
+    rem0     = ma_lt_mb ? diff_lt[52:0] : diff_ge[52:0];
+    exp_div0 = ea_s1 - eb_s1;
+    exp_div1 = ea_s1 - eb_s1 - 13'sd1;
+
+    // Single-level parallel Radix-4 step: 4*rem0 vs {1,2,3}*mb -> (q1, q2) and rem2 < mb
+    r4 = {rem0, 2'b00};
+    d1 = {1'b0, r4} - {3'd0, mb};
+    d2 = {1'b0, r4} - {2'd0, mb, 1'b0};
+    d3 = {1'b0, r4} - {1'b0, mb3};
+    if (!d3[55]) begin
+      q12  = 2'b11;
+      rem2 = d3[52:0];
+    end else if (!d2[55]) begin
+      q12  = 2'b10;
+      rem2 = d2[52:0];
+    end else if (!d1[55]) begin
+      q12  = 2'b01;
+      rem2 = d1[52:0];
+    end else begin
+      q12  = 2'b00;
+      rem2 = r4[52:0];
+    end
+
+    if (is_sqrt_q) begin
+      logic [57:0] rad;
+      if (ea_s1[0]) begin
+        rad    = {2'd0, ma, 3'd0};
+        s1_exp = (ea_s1 - 13'sd1) >>> 1;
+      end else begin
+        rad    = {3'd0, ma, 2'd0};
+        s1_exp = ea_s1 >>> 1;
+      end
+      s1_iters = is_d_q ? 5'd18 : 5'd9;
+      s1_rem   = rad - (58'd1 << 54);
+      s1_dvs   = 57'd1 << 54;   // Q0 = 1.0
+      s1_quo   = 56'd1 << 53;   // b1 one-hot
+    end else begin
+      s1_exp   = ma_lt_mb ? exp_div1 : exp_div0;
+      s1_iters = is_d_q ? 5'd17 : 5'd8;  // D: 3+17*3=54b (q0+52m+g); S: 3+8*3=27b (q0+23m+g+2s)
+      s1_rem   = {5'd0, rem2};
+      s1_dvs   = {4'd0, mb};
+      s1_quo   = {53'd0, 1'b1, q12};     // q0=1, q1, q2
     end
   end
   /* verilator lint_on LATCH */
@@ -200,6 +264,7 @@ module fp_div_core
   /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
   always_comb begin
     logic [57:0] r, r_sh, trial;
+    logic [58:0] diff;
     logic [56:0] q_sq;
     logic [55:0] q_dv, bk;
     logic        fits;
@@ -209,21 +274,18 @@ module fp_div_core
     q_dv = quo_q;
     bk   = quo_q;
 
-    if (run && !spec_q && !ill_q && (iters_left_q != 5'd0)) begin
+    if (run && !spec_q && !ill_q && !prep_q && (iters_left_q != 5'd0)) begin
       for (int s = 0; s < 3; s++) begin
+        r_sh  = r << 1;
+        trial = is_sqrt_q ? ({q_sq, 1'b0} | {2'd0, bk}) : {1'b0, dvs_q};
+        diff  = {1'b0, r_sh} - {1'b0, trial};
+        fits  = !diff[58];
+        r     = fits ? diff[57:0] : r_sh;
         if (is_sqrt_q) begin
-          r_sh  = r << 1;
-          trial = {q_sq, 1'b0} | {2'd0, bk};
-          fits  = (r_sh >= trial);
-          r     = fits ? (r_sh - trial) : r_sh;
           if (fits) q_sq = q_sq | {1'b0, bk};
-          bk    = bk >> 1;
+          bk = bk >> 1;
         end else begin
-          r_sh  = r << 1;
-          trial = {1'b0, dvs_q};
-          fits  = (r_sh >= trial);
-          r     = fits ? (r_sh - trial) : r_sh;
-          q_dv  = {q_dv[54:0], fits};
+          q_dv = {q_dv[54:0], fits};
         end
       end
     end
@@ -236,6 +298,7 @@ module fp_div_core
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
+      prep_q       <= 1'b0;
       is_d_q       <= 1'b0;
       is_sqrt_q    <= 1'b0;
       ill_q        <= 1'b0;
@@ -250,6 +313,7 @@ module fp_div_core
       dvs_q        <= 57'd0;
       quo_q        <= 56'd0;
     end else if (accept) begin
+      prep_q       <= acc_prep;
       is_d_q       <= acc_is_d;
       is_sqrt_q    <= acc_is_sqrt;
       ill_q        <= acc_ill;
@@ -258,11 +322,18 @@ module fp_div_core
       rm_q         <= acc_rm;
       spec_res_q   <= acc_spec_res;
       spec_flg_q   <= acc_spec_flg;
-      exp_q        <= acc_exp;
-      iters_left_q <= acc_iters;
+      exp_q        <= 13'sd0;
+      iters_left_q <= 5'd0;
       rem_q        <= acc_rem;
       dvs_q        <= acc_dvs;
       quo_q        <= acc_quo;
+    end else if (run && !spec_q && !ill_q && prep_q) begin
+      prep_q       <= 1'b0;
+      exp_q        <= s1_exp;
+      iters_left_q <= s1_iters;
+      rem_q        <= s1_rem;
+      dvs_q        <= s1_dvs;
+      quo_q        <= s1_quo;
     end else if (run && !spec_q && !ill_q && (iters_left_q != 5'd0)) begin
       iters_left_q <= iters_left_q - 5'd1;
       rem_q        <= run_rem;
@@ -286,11 +357,11 @@ module fp_div_core
       // dvs_q[54:0] holds root scaled by 2^54 (55 bits: [54]=1, [53:2]=52b mant, [1]=g, [0]=s0)
       sig55 = {dvs_q[54:1], dvs_q[0] | rem_nz};
     end else if (is_d_q) begin
-      // 18 * 3 = 54 bits shifted in after q0=1 -> quo_q[54]=1, [53:2]=52b mant, [1]=g, [0]=s0
-      sig55 = {quo_q[54:1], quo_q[0] | rem_nz};
+      // S1 yields 3 bits (q0,q1,q2) + 17*3 = 51 bits -> quo_q[53]=1, [52:1]=52b mant, [0]=g, rem_nz=exact sticky
+      sig55 = {quo_q[53:0], rem_nz};
     end else begin
-      // S div: 9 * 3 = 27 bits shifted in after q0=1 -> quo_q[27]=1, [26:4]=23b mant, [3]=g, [2:0]|rem_nz=s
-      sig55 = {quo_q[27:4], 29'd0, quo_q[3], (|quo_q[2:0]) | rem_nz};
+      // S div: S1 yields 3 bits (q0,q1,q2) + 8*3 = 24 bits -> quo_q[26]=1, [25:3]=23b mant, [2]=g, [1:0]|rem_nz=s
+      sig55 = {quo_q[26:3], 29'd0, quo_q[2], (|quo_q[1:0]) | rem_nz};
     end
 
     if (ill_q) begin

@@ -76,6 +76,16 @@ if {$n_got == 1} {
   set target_design $CLUSTER_NAME
 }
 
+# Mission-mode static case analysis before characterize (disable 12nm PDK SRAM TEST1/RME fake arcs)
+set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+if {[sizeof_collection $_ca0_ports] > 0} {
+  set_case_analysis 0 $_ca0_ports
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection $_sram_rm_ports] > 0} {
+  set_false_path -from $_sram_rm_ports
+}
+
 # Ensure timing is up to date before characterize
 update_timing
 

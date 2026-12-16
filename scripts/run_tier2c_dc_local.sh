@@ -215,6 +215,17 @@ puts "=== BEGIN_CHAR_TCL ==="
 source -echo -verbose "$CHAR_TCL"
 puts "=== END_CHAR_TCL ==="
 
+# Mission-mode static case analysis: disable 12nm PDK SRAM TEST1=1 fake half-cycle (+333ps) & RME=1 slow arcs
+set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+if {[sizeof_collection \$_ca0_ports] > 0} {
+  set_case_analysis 0 \$_ca0_ports
+  puts "TIER2C_CASE_ANALYSIS_0=[sizeof_collection \$_ca0_ports]"
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection \$_sram_rm_ports] > 0} {
+  set_false_path -from \$_sram_rm_ports
+}
+
 # Delay-first priority; optional critical_range for large clusters
 set_cost_priority -delay
 set crit_r "$CRIT_RANGE"

@@ -130,6 +130,15 @@ proc apply_sdc {per unc io} {
   if {[sizeof_collection \$rst_port] > 0} {
     set_false_path -from \$rst_port
   }
+  # Mission-mode static case analysis: disable 12nm PDK SRAM TEST1=1 fake half-cycle (+333ps) & RME=1 slow arcs
+  set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+  if {[sizeof_collection \$_ca0_ports] > 0} {
+    set_case_analysis 0 \$_ca0_ports
+  }
+  set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+  if {[sizeof_collection \$_sram_rm_ports] > 0} {
+    set_false_path -from \$_sram_rm_ports
+  }
 }
 
 apply_sdc $COMPILE_CLK $UNC_NS $IO_NS

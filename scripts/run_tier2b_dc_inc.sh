@@ -153,6 +153,15 @@ if {\$ls != 1} {
 }
 
 $SDC_OVERRIDE
+# Mission-mode static case analysis: disable 12nm PDK SRAM TEST1=1 fake half-cycle (+333ps) & RME=1 slow arcs
+set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+if {[sizeof_collection \$_ca0_ports] > 0} {
+  set_case_analysis 0 \$_ca0_ports
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection \$_sram_rm_ports] > 0} {
+  set_false_path -from \$_sram_rm_ports
+}
 $UNTOUCHED_TCL
 
 set t_c0 [clock seconds]
@@ -211,6 +220,14 @@ set ls [link_design]
 puts "PT_LINK_STATUS=\$ls"
 if {\$ls != 1} { exit 3 }
 read_sdc "$OUT/${TOP_DESIGN}_stitched.sdc"
+set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+if {[sizeof_collection \$_ca0_ports] > 0} {
+  set_case_analysis 0 \$_ca0_ports
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection \$_sram_rm_ports] > 0} {
+  set_false_path -from \$_sram_rm_ports
+}
 update_timing
 report_qor > "$OUT/pt_qor.rpt"
 report_global_timing > "$OUT/pt_global_timing.rpt"
@@ -316,6 +333,14 @@ set_clock_uncertainty $UNC_NS [get_clocks clk]
 set_input_delay $IO_NS -clock clk [remove_from_collection [all_inputs] \$clk_port]
 set_output_delay $IO_NS -clock clk [all_outputs]
 set_false_path -from [get_ports -quiet rst_n]
+set _ca0_ports [get_ports -quiet {sram_cfg[test1] sram_cfg[rme] sram_cfg[0] sram_cfg[1] dft_scan_en dft_test_mode}]
+if {[sizeof_collection \$_ca0_ports] > 0} {
+  set_case_analysis 0 \$_ca0_ports
+}
+set _sram_rm_ports [get_ports -quiet {sram_cfg[rm][*] sram_cfg[5] sram_cfg[4] sram_cfg[3] sram_cfg[2]}]
+if {[sizeof_collection \$_sram_rm_ports] > 0} {
+  set_false_path -from \$_sram_rm_ports
+}
 
 set t_c0 [clock seconds]
 compile_ultra -no_autoungroup -no_boundary_optimization
