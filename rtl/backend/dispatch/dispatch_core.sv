@@ -2,9 +2,9 @@
 `default_nettype none
 
 // Dispatch core, structured by hardware function (see docs/modules/dispatch.md):
-//   disbuf (16-entry ring, pure FF dis2ren_ready, pre-decoded dis_dec_t) -> lsu_alloc
-//   -> src_busy (INT/FP split) -> decompose -> iq_alloc (1-bit parallel)
-//   -> fire_ctl -> iq_req (22 active ports) / lsu_req (4 ST / 6 LD)
+//   disbuf (16-entry ring, pure FF dis2ren_ready, pre-decoded dis_dec_t) -> lsu_alloc (exports ld_rank/st_rank)
+//   -> src_busy (INT/FP split) -> decompose -> O(1) LD0/LD1 steering -> iq_alloc (7 physical IQs)
+//   -> fire_ctl -> iq_req (28 active ports, zero dead ports) / lsu_req (4 ST / 6 LD)
 //   busy_table (INT/FP split state) feeds src_busy and is updated by fire_ctl + wakeups.
 module dispatch_core
   import ttg_cfg_pkg::*;
@@ -72,7 +72,9 @@ module dispatch_core
   logic [NUM_SLOTS-1:0] is_store;
   logic [NUM_SLOTS-1:0] is_csr_like;
   logic [NUM_SLOTS-1:0] is_amo;
+  /* verilator lint_off UNUSEDSIGNAL */  // used by SVA AMO.RMW lane-0 exclusivity check
   logic [NUM_SLOTS-1:0] is_amo_rmw;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NUM_SLOTS-1:0] is_wfi;
 
   always_comb begin
@@ -92,15 +94,19 @@ module dispatch_core
   logic [LDQ_IDX_WIDTH-1:0]        ldq_idx [NUM_SLOTS];
   logic [STQ_ACTIVE*NUM_SLOTS-1:0] st_owner_raw;
   logic [LDQ_ACTIVE*NUM_SLOTS-1:0] ld_owner_raw;
+  logic [IQ_POS_W-1:0]             ld_rank [NUM_SLOTS];
+  logic [IQ_POS_W-1:0]             st_rank [NUM_SLOTS];
   dis_res_t                        res [NUM_SLOTS];
-  logic [NUM_SLOTS-1:0]            lsu_ok;
+  logic [NUM_SLOTS-1:0]            ld_pfx_ok;
+  logic [NUM_SLOTS-1:0]            st_pfx_ok;
 
   dispatch_lsu_alloc u_lsu_alloc (
     .inst_valid(inst_valid), .is_load(is_load), .is_store(is_store), .stq_tail(stq_tail),
     .stq_tail_flag(stq_tail_flag), .stq_free(stq_free), .ldq_free(ldq_free),
-    .ldq_alloc_idx(ldq_alloc_idx), .lsu_ok(lsu_ok),
+    .ldq_alloc_idx(ldq_alloc_idx), .ld_pfx_ok(ld_pfx_ok), .st_pfx_ok(st_pfx_ok),
     .stq_idx(stq_idx), .stq_flag(stq_flag), .ldq_idx(ldq_idx),
-    .st_owner_raw(st_owner_raw), .ld_owner_raw(ld_owner_raw));
+    .st_owner_raw(st_owner_raw), .ld_owner_raw(ld_owner_raw),
+    .ld_rank(ld_rank), .st_rank(st_rank));
 
   // Ref: Dispatch::comb_alloc make_rob_idx(enq_idx, i): DisBuf head window is hole-free left-aligned,
   // so valid lane i always has rank == constant i (eliminates 7 rob_rank ttg_popcount instances).
@@ -130,14 +136,19 @@ module dispatch_core
 
   // ---- comb_dispatch: uop split and IQ port allocation ----
   logic                                     br_tog_q, br_tog_d;
+  logic                                     ld_tog_q, ld_tog_d;
   logic [NUM_SLOTS-1:0]                     lane_is_br;
   logic [NUM_SLOTS-1:0]                     lane_is_int_steer;
   logic [NUM_SLOTS-1:0]                     br_par;
   logic [NUM_SLOTS-1:0]                     int_par;
+  logic [IQ_LD_READY_NUM_WIDTH-1:0]         rdy_ld0, rdy_ld1, ld_gap;
+  logic                                     ld1_more, ld0_more;
+  logic [IQ_POS_W-1:0]                      ld_gap_c;
+  logic [NUM_SLOTS-1:0]                     ld_to_ld1;
+  logic [IQ_POS_W-1:0]                      ld_sub_rank [NUM_SLOTS];
   dis_iss_uop_t                             lane_uop_all [NUM_SLOTS * K_NUM];
   logic [IQ_NUM*NUM_SLOTS-1:0]              has_iq_flat;
   logic [NUM_SLOTS*IQ_NUM*DIS_ISS_UOP_W-1:0] uop_iq;
-  dis_iss_uop_t                             uop_mem2_lane0;
   logic [IQ_NUM*NUM_SLOTS*IQ_POS_W-1:0]     used_pos;
   logic [NUM_SLOTS-1:0]                     fit;
 
@@ -177,7 +188,37 @@ module dispatch_core
     assign int_par[i] = ^(lane_is_int_steer[i-1:0]);
   end
 
-  assign uop_mem2_lane0 = lane_uop_all[0 * K_NUM + K_STA];
+  // O(1) parallel occupancy-balanced LD steering across IQ_LD0 / IQ_LD1 (ZERO cross-lane serial chain,
+  // ZERO second popcount): uses registered ready_num[IQ_LD0/LD1] (0..20) + existing ld_rank[i] (0..7)
+  // to compute both target bank ld_to_ld1[i] and per-bank rank ld_sub_rank[i] in closed form.
+  assign rdy_ld0  = ready_num[IQ_LD0][IQ_LD_READY_NUM_WIDTH-1:0];
+  assign rdy_ld1  = ready_num[IQ_LD1][IQ_LD_READY_NUM_WIDTH-1:0];
+  assign ld1_more = (rdy_ld1 > rdy_ld0);
+  assign ld0_more = (rdy_ld0 > rdy_ld1);
+  assign ld_gap   = ld1_more ? (rdy_ld1 - rdy_ld0) : (rdy_ld0 - rdy_ld1);
+  assign ld_gap_c = (ld_gap >= IQ_LD_READY_NUM_WIDTH'(IQ_LD_ENQ_WIDTH))
+                    ? IQ_POS_W'(IQ_LD_ENQ_WIDTH) : ld_gap[IQ_POS_W-1:0];
+
+  always_comb begin
+    for (int i = 0; i < NUM_SLOTS; i++) begin
+      logic [IQ_POS_W-1:0] rk, d;
+      rk = ld_rank[i];
+      d  = rk - ld_gap_c;
+      if (!ld1_more && !ld0_more) begin
+        ld_to_ld1[i]   = ld_tog_q ^ rk[0];
+        ld_sub_rank[i] = {1'b0, rk[IQ_POS_W-1:1]};
+      end else if (rk < ld_gap_c) begin
+        ld_to_ld1[i]   = ld1_more;
+        ld_sub_rank[i] = rk;
+      end else if (ld_gap_c == IQ_POS_W'(IQ_LD_ENQ_WIDTH)) begin
+        ld_to_ld1[i]   = ld0_more;
+        ld_sub_rank[i] = rk - IQ_POS_W'(IQ_LD_ENQ_WIDTH);
+      end else begin
+        ld_to_ld1[i]   = ld1_more ? d[0] : !d[0];
+        ld_sub_rank[i] = d[0] ? (ld_gap_c + {1'b0, d[IQ_POS_W-1:1]}) : {1'b0, d[IQ_POS_W-1:1]};
+      end
+    end
+  end
 
   always_comb begin
     has_iq_flat = '0;
@@ -205,39 +246,50 @@ module dispatch_core
       else
         int_to_int1 = (~br_tog_q) ^ int_par[i];
       has_iq_flat[IQ_INT  * NUM_SLOTS + i] = (has_int_i && !int_to_int1) || (has_br_i && !br_to_int1);
-      has_iq_flat[IQ_INT1 * NUM_SLOTS + i] = (has_int_i &&  int_to_int1) || (has_br_i &&  br_to_int1);
-      has_iq_flat[IQ_MEM  * NUM_SLOTS + i] = has_ld_i || has_st_i;
+      has_iq_flat[IQ_LD0  * NUM_SLOTS + i] = has_ld_i && !ld_to_ld1[i];
+      has_iq_flat[IQ_LD1  * NUM_SLOTS + i] = has_ld_i &&  ld_to_ld1[i];
+      has_iq_flat[IQ_STA  * NUM_SLOTS + i] = has_st_i;
       has_iq_flat[IQ_STD  * NUM_SLOTS + i] = has_st_i;
       has_iq_flat[IQ_FP   * NUM_SLOTS + i] = has_fp_i;
+      has_iq_flat[IQ_INT1 * NUM_SLOTS + i] = (has_int_i &&  int_to_int1) || (has_br_i &&  br_to_int1);
       uop_iq[(i * IQ_NUM + IQ_INT)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_int_br;
-      uop_iq[(i * IQ_NUM + IQ_INT1) * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_int_br;
-      uop_iq[(i * IQ_NUM + IQ_MEM)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = has_ld_i ? u_ld : u_sta;
+      uop_iq[(i * IQ_NUM + IQ_LD0)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_ld;
+      uop_iq[(i * IQ_NUM + IQ_LD1)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_ld;
+      uop_iq[(i * IQ_NUM + IQ_STA)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_sta;
       uop_iq[(i * IQ_NUM + IQ_STD)  * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_std;
       uop_iq[(i * IQ_NUM + IQ_FP)   * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_fp;
+      uop_iq[(i * IQ_NUM + IQ_INT1) * DIS_ISS_UOP_W +: DIS_ISS_UOP_W] = u_int_br;
     end
   end
 
   assign br_tog_d = br_tog_q ^ ((^(dis_fire & lane_is_br)) | (^(dis_fire & lane_is_int_steer)));
+  assign ld_tog_d = ld_tog_q ^ (^(dis_fire & is_load));
   always_ff @(posedge clk) begin
-    if (!rst_n) br_tog_q <= 1'b0;
-    else        br_tog_q <= br_tog_d;
+    if (!rst_n) begin
+      br_tog_q <= 1'b0;
+      ld_tog_q <= 1'b0;
+    end else begin
+      br_tog_q <= br_tog_d;
+      ld_tog_q <= ld_tog_d;
+    end
   end
 
   dispatch_iq_alloc u_iq_alloc (
-    .inst_valid(inst_valid), .has_iq_flat(has_iq_flat), .is_amo_rmw(is_amo_rmw),
+    .inst_valid(inst_valid), .has_iq_flat(has_iq_flat),
+    .ld_sub_rank(ld_sub_rank), .st_rank(st_rank),
     .ready_num(ready_num), .used_pos(used_pos), .fit(fit));
 
   // ---- comb_fire ----
   dispatch_fire_ctl u_fire_ctl (
-    .inst_valid(inst_valid), .lsu_ok(lsu_ok), .fit(fit), .is_csr_like(is_csr_like),
-    .is_amo(is_amo), .is_wfi(is_wfi), .rob_ready(rob_ready), .rob_empty(rob_empty),
-    .rob_stall(rob_stall), .rob_flush(rob_flush), .dec_mispred(dec_mispred),
+    .inst_valid(inst_valid), .ld_pfx_ok(ld_pfx_ok), .st_pfx_ok(st_pfx_ok), .fit(fit),
+    .is_csr_like(is_csr_like), .is_amo(is_amo), .is_wfi(is_wfi), .rob_ready(rob_ready),
+    .rob_empty(rob_empty), .rob_stall(rob_stall), .rob_flush(rob_flush), .dec_mispred(dec_mispred),
     .dis_fire(dis_fire));
 
   dispatch_iq_req u_iq_req (
     .inst_valid(inst_valid), .fire(dis_fire), .has_iq_flat(has_iq_flat),
-    .head_is_amo_rmw(is_amo_rmw[0]), .used_pos(used_pos), .uop_iq(uop_iq),
-    .uop_mem2_lane0(uop_mem2_lane0), .req_valid(req_valid), .req_uop(req_uop));
+    .used_pos(used_pos), .uop_iq(uop_iq),
+    .req_valid(req_valid), .req_uop(req_uop));
 
   logic [LSU_MDP_BITS-1:0] inst_mdp [NUM_SLOTS];
   logic [31:0]             inst_pc  [NUM_SLOTS];
@@ -295,6 +347,27 @@ module dispatch_core
     .cnt_q(disbuf_cnt_q));
 
 `ifndef SYNTHESIS
+  logic ld_sub_rank_ok;
+  always_comb begin
+    int c0, c1;
+    ld_sub_rank_ok = 1'b1;
+    c0 = 0;
+    c1 = 0;
+    for (int i = 0; i < NUM_SLOTS; i++) begin
+      if (inst_valid[i] && is_load[i]) begin
+        if (!ld_to_ld1[i]) begin
+          if (int'(ld_sub_rank[i]) != c0) ld_sub_rank_ok = 1'b0;
+          c0++;
+        end else begin
+          if (int'(ld_sub_rank[i]) != c1) ld_sub_rank_ok = 1'b0;
+          c1++;
+        end
+      end
+    end
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) ld_sub_rank_ok)
+    else $error("[dispatch_core] O(1) closed-form ld_sub_rank mismatch");
+
   always_ff @(posedge clk) begin
     if (rst_n) begin
       // RenLog (depth ROB_NUM) reserves ROB slots ahead of DisBuf: rob_used + disbuf_cnt <= ROB_NUM
@@ -302,10 +375,31 @@ module dispatch_core
         else $error("[dispatch_core] disbuf_cnt_q (%0d) > rob_free (%0d)", disbuf_cnt_q, rob_free);
       assert ((ROB_IDX_WIDTH+1)'($countones(inst_valid)) <= rob_free)
         else $error("[dispatch_core] inst_valid count (%0d) > rob_free (%0d)", $countones(inst_valid), rob_free);
-      // OPT-D2 invariant: ISU caps ready_num[q] at dis_iq_enq_w(q)
+      // Fired loads/stores must strictly obey LDQ_ACTIVE(6) / STQ_ACTIVE(4) and 1:1 match LSU alloc_req
+      assert ($countones(dis_fire & is_load) <= LDQ_ACTIVE)
+        else $error("[dispatch_core] fired loads (%0d) > LDQ_ACTIVE (%0d)",
+                    $countones(dis_fire & is_load), LDQ_ACTIVE);
+      assert ($countones(dis_fire & is_store) <= STQ_ACTIVE)
+        else $error("[dispatch_core] fired stores (%0d) > STQ_ACTIVE (%0d)",
+                    $countones(dis_fire & is_store), STQ_ACTIVE);
+      assert ($countones(ld_req) == $countones(dis_fire & is_load))
+        else $error("[dispatch_core] ld_req count (%0d) != fired loads (%0d)",
+                    $countones(ld_req), $countones(dis_fire & is_load));
+      assert ($countones(st_req) == $countones(dis_fire & is_store))
+        else $error("[dispatch_core] st_req count (%0d) != fired stores (%0d)",
+                    $countones(st_req), $countones(dis_fire & is_store));
+      // ISU ready_num range invariants: LD0/LD1 uncapped (0..20), STA uncapped (0..24), others capped at EW (0..4)
       for (int q = 0; q < IQ_NUM; q++) begin
-        assert (ready_num[q] <= IQ_READY_NUM_WIDTH'(dis_iq_enq_w(q)))
-          else $error("[dispatch_core] ready_num[%0d]=%0d > EW=%0d", q, ready_num[q], dis_iq_enq_w(q));
+        if (q == IQ_LD0 || q == IQ_LD1) begin
+          assert (ready_num[q] <= IQ_READY_NUM_WIDTH'(IQ_LD_SIZE))
+            else $error("[dispatch_core] ready_num[%0d]=%0d > IQ_LD_SIZE=%0d", q, ready_num[q], IQ_LD_SIZE);
+        end else if (q == IQ_STA) begin
+          assert (ready_num[q] <= IQ_READY_NUM_WIDTH'(IQ_STA_SIZE))
+            else $error("[dispatch_core] ready_num[%0d]=%0d > IQ_STA_SIZE=%0d", q, ready_num[q], IQ_STA_SIZE);
+        end else begin
+          assert (ready_num[q] <= IQ_READY_NUM_WIDTH'(dis_iq_enq_w(q)))
+            else $error("[dispatch_core] ready_num[%0d]=%0d > EW=%0d", q, ready_num[q], dis_iq_enq_w(q));
+        end
       end
       // Left-aligned head window and AMO.RMW lane-0 exclusivity
       for (int i = 0; i < NUM_SLOTS; i++) begin

@@ -9,6 +9,12 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 
 # dispatch 设计文档
 
+> **2026-12-15 `rtl/isu-par-sel`（适配 `IQ_MEM` 三拆 `IQ_LD0(20)/IQ_LD1(20)/IQ_STA(24)`：`O(1)` 并行 `ld_rank`-vs-`gap` 转向 + 取消 `AMO.RMW` 2-uop-to-1-IQ 特例）**：
+> - `dis_pkg::IQ_NUM` 由 `5` 扩至 `7`（`IQ_INT=0, IQ_LD0=1, IQ_LD1=2, IQ_STA=3, IQ_STD=4, IQ_FP=5, IQ_INT1=6`），全队列入队宽度统一为 `IQ_PORTS = 4`（总 `dis2iss_req` 口数由 `5×8=40` 缩至 `7×4=28`，零冗余死口）；
+> - `dispatch_lsu_alloc` 直接导出既有 3-bit 并行 `ld_rank[0..7]` 与 `st_rank[0..7]`（零新增 `ttg_popcount`）；
+> - `dispatch_core` 新增 1-bit 平局翻转 `ld_tog_q`（`ld_tog_d = ld_tog_q ^ (^(dis_fire & is_load))`），利用寄存态 `ready_num[IQ_LD0]`（`0..20`）与 `ready_num[IQ_LD1]`（`0..20`）经单份 5-bit 减法器算 `ld_gap_c = min(|rdy_ld1 - rdy_ld0|, 4)`，对全部 8 个 lane 并行一步解析出目标 bank `ld_to_ld1[i]` 与 bank 内秩 `ld_sub_rank[i]`（O(1) 闭式公式，零串行链、零二次 `ttg_popcount`）；`IQ_STA` 直接复用 `st_rank[i]`；
+> - `AMO.RMW` 的 `K_LD` 进 `LD0/LD1`、`K_STA` 进 `STA`、`K_STD` 进 `STD`，单队列至多 1 uop，彻底删除 `dispatch_iq_alloc` 的 `is_amo_rmw` 特判与 `dispatch_iq_req` 的 `uop_mem2_lane0` / `first_is_amo_rmw` 旁路。
+
 > **2026-12-13 `rtl/be-opt1`（后端方案 ① 收敛 `cfgA`：16 项分 bank 环形 `DisBuf` + `Zero-Idiom`，SMIC 12nm DC 消融剔除 `INT_STEER`）**：
 > - **16 项分 bank 环形 `DisBuf`（`dispatch_disbuf.sv` 替代 `dispatch_inst_stage.sv`，深度 `DISBUF_SIZE = 16` 来自 `ttg_cfg_pkg`）**：
 >   - `head_q[3:0]` / `tail_q[3:0]` / `cnt_q[4:0]` 环形缓冲，0 额外延迟，出口窗始终左对齐无空洞（`valid_q[i] = (i < cnt_q)`）；预寄存 `ready_q`（`dis2ren_ready = (cnt_q <= 8)`）、`valid_q[7:0]`、`head_oh_q[7:0]`、`bank_hi_q[7:0]`、`tail_hi_q[7:0]`、`tail_k_q[7:0]`，彻底切断 `lsu2dis/isu/rob -> dis_fire -> dis2ren_ready -> ren -> idu` 五模块跨边界反压组合链；
@@ -40,7 +46,7 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 
 1. 分配资源：每条指令的 ROB 位置（`rob_idx`、`rob_flag`）、load 的 LDQ 项、load / store 的 STQ 位置；
 2. 拆成微操作（uop）：一条指令拆成最多每种一个的 uop，种类 `K_INT / K_LD / K_STA / K_STD / K_BR / K_FP`（例：store 拆成 STA 和 STD，JAL / JALR 单 uop 走 `K_BR`，AMO 读改写拆成 LD、STA、STD）；
-3. 把 uop 映射到 5 个发射队列（INT0、内存（load 和 STA 合并）、STD、FP、INT1），按队列的剩余空间和入队 lane 数决定这条指令能不能整条放下；
+3. 把 uop 映射到 7 个物理发射队列（`IQ_INT0`、`IQ_LD0`、`IQ_LD1`、`IQ_STA`、`IQ_STD`、`IQ_FP`、`IQ_INT1`），对 load 用 O(1) `ld_rank`-vs-`gap` 算法在 `LD0`/`LD1` 间做容量平衡分流，按各队列的剩余空间和入队宽度（`4`）决定整条指令能否放下；
 4. 算源寄存器的"还在等"位（`src*_busy`）：查忙表、叠加本拍的唤醒、本组里比自己老的指令写了同一个物理寄存器的也算在等；
 5. 决定哪些 lane 本拍分派（`dis_fire`），并把 ROB 入队、发射队列入队（`dis2iss`）、LSU 的 LDQ / STQ 分配（`dis2lsu`）、对重命名的反压（`dis2ren.ready`）同时发出。
 
@@ -51,8 +57,8 @@ depth: SMIC 12nm 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `�
 | 项 | 值 | 常量 |
 | --- | --- | --- |
 | lane 数 | 8 | `DECODE_WIDTH`（`dis_pkg::NUM_SLOTS`） |
-| 发射队列 | 5 个：INT0 = 0、内存 = 1、STD = 2、FP = 3、INT1 = 4（分支并入 INT0/INT1） | `dis_pkg::IQ_NUM = 5`，`IQ_INT/IQ_MEM/IQ_STD/IQ_FP/IQ_INT1` |
-| 每队列请求口数 | 8 | `MAX_IQ_DISPATCH_WIDTH`（`IQ_PORTS`） |
+| 发射队列 | 7 个：INT0 = 0、LD0 = 1、LD1 = 2、STA = 3、STD = 4、FP = 5、INT1 = 6 | `dis_pkg::IQ_NUM = 7`，`IQ_INT/IQ_LD0/IQ_LD1/IQ_STA/IQ_STD/IQ_FP/IQ_INT1` |
+| 每队列请求口数 | 4（全队列统一活跃，零死口） | `dis_pkg::IQ_PORTS = 4` |
 | uop 种类 | 6 | `dis_pkg::K_NUM`：`K_INT/K_LD/K_STA/K_STD/K_BR/K_FP` |
 | STQ / LDQ 分配口 | 各 8 | `MAX_STQ_DISPATCH_WIDTH`、`MAX_LDQ_DISPATCH_WIDTH` |
 | STQ / LDQ 项数 | 各 64 | `STQ_SIZE`、`LDQ_SIZE` |
@@ -66,7 +72,8 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | --- | --- |
 | `K_INT` | `UOP_CSR` / `UOP_DIV` 固定进 INT0；`UOP_I2F` 固定进 INT1；其余可转向 INT 按 `(~br_tog_q) ^ int_par[i]` 交替平衡派往 INT0 / INT1 |
 | `K_BR` | `BR` / `JAL` / `JALR`（单 uop）按 `br_tog_q ^ br_par[i]` 交替平衡派往 INT0 / INT1 |
-| `K_LD`、`K_STA` | **都进内存队列**；AMO 读改写同时有 LD 和 STA，一条指令向内存队列送两个 uop |
+| `K_LD` | 经 `rdy_ld0`/`rdy_ld1`（`0..20`）与 `ld_tog_q` 的 O(1) `ld_rank`-vs-`gap` 平衡转向派往 `IQ_LD0` 或 `IQ_LD1` |
+| `K_STA` | 固定进 `IQ_STA`（复用 `st_rank`，AMO 读改写的 LD 与 STA 分属不同物理队列） |
 | `K_STD` | STD 队列 |
 | `K_FP` | FP 队列（FMA、FDIV、FMISC） |
 
@@ -80,13 +87,13 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | --- | --- | --- |
 | 入 | `ren2dis_valid[8]`、`ren2dis_uop_*[8]` | 重命名后的指令（含 `dest_preg`、`src*_preg`、`old_dest_preg`、`me_elim`、FP 标志…）；`is_rvc`、`mdp`（等待表下标）**不是**重命名送来的，见下 |
 | 入 | `rob2dis_{ready, empty, stall, enq_idx, free, rob_flag}` | ROB 的状态：不满、空、队头 8 槽里有冲刷类、尾部位置、空闲项数、环绕标志 |
-| 入 | `iss2dis_ready_num[IQ_NUM]` | 每个队列还能收几个（`min(空闲槽, 入队 lane 数)`，寄存值，见 isu.md） |
+| 入 | `iss2dis_ready_num[IQ_NUM]` | 寄存态空闲数：`INT0/STD/FP/INT1` 为 `0..4`，`LD0/LD1/STA` 为完整 `0..20`/`0..20`/`0..24`（见 isu.md） |
 | 入 | `lsu2dis_{stq_tail, stq_tail_flag, stq_free, ldq_free, ldq_alloc_idx[8]}` | LSU 的 STQ 尾、空闲数、LDQ 空闲项的编号 |
 | 入 | `prf_awake_*`、`iss_awake_*`、`iss_awake_cancel_*`、`lsu2iss_wake_*`、`lsu2iss_cancel_*` | 唤醒（`MAX_WAKEUP_PORTS` + `NUM_LSU_WAKE=14` 路：L1 推测 4 + L3 直发 4 + L2b STLF/L2a fallback 4 + WBP `64→2` 2）；取消输入含 `lsu2iss_cancel`（4 路 L1 取消）与 `iss_awake_cancel`（6 路 ALU 孙代取消） |
 | 入 | `rob_bcast_flush`、`dec_bcast_mispred` | 全局冲刷（`FLUSH_REG` 后晚一拍，docs/FLUSH_REG.md）、误预测 |
 | 出 | `dis2ren_ready` | 重命名可以送下一组 |
 | 出 | `dis2rob_dis_fire[8]`、`dis2rob_uop_*[8]` | 本拍分派的 lane 和写进 ROB 的字段（含 `rob_idx`、`expect_mask`、`fs_need`） |
-| 出 | `dis2iss_req_valid[IQ_NUM*8-1:0]` / `dis2iss_req_uop[IQ_NUM*8*DIS_ISS_UOP_W-1:0]` | 每个队列的 8 个请求口（1D packed 扁平向量） |
+| 出 | `dis2iss_req_valid[IQ_NUM*IQ_PORTS-1:0]` / `dis2iss_req_uop[IQ_NUM*IQ_PORTS*DIS_ISS_UOP_W-1:0]` | 7 个物理队列各 4 个活跃请求口（28 口 1D packed 扁平向量） |
 | 出 | `dis2lsu_*`、`dis2lsu_ldq_*` | LSU 的 STQ / LDQ 分配请求（store 带 `alloc_req`、`rob_idx / rob_flag`、`stq_mdp`；load 带 `ldq_alloc_req`、`ldq_idx`、`rob_idx / rob_flag`、`mdp`、`pc`） |
 | 出 | `pmu_slot_valid[8]` | PMU：这一级每个 lane 是否有指令 |
 
@@ -122,7 +129,7 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | `dispatch_fire_ctl.sv` | 50 | 哪些 lane 分派（`dis_fire`） |
 | `dispatch_lsu_req.sv` | 85 | 发给 LSU 的 4 ST / 6 LD 分配请求 |
 
-状态：`dispatch_disbuf` 的 `buf_q[16]`（`dis_inst_t`）、`head_q[3:0]`、`tail_q[3:0]`、`cnt_q[4:0]` 与预寄存 `ready_q`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_hi_q`/`tail_k_q`；忙表 `busy_int_q[256]` / `busy_fp_q[96]`；1-bit 平局翻转 `br_tog_q`。其余都是组合逻辑。
+状态：`dispatch_disbuf` 的 `buf_q[16]`（`dis_inst_t`）、`head_q[3:0]`、`tail_q[3:0]`、`cnt_q[4:0]` 与预寄存 `ready_q`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_hi_q`/`tail_k_q`；忙表 `busy_int_q[256]` / `busy_fp_q[96]`；1-bit 分支/整数平局翻转 `br_tog_q` 与 1-bit load bank 平局翻转 `ld_tog_q`。其余都是组合逻辑。
 
 输入环形缓冲 `dispatch_disbuf`：`ready_q = (cnt_q <= 8)` 为纯 FF 信号，允许每拍接纳至多 8 条稀疏 `ren2dis` 指令压紧写入 `tail_q..` 并同时从 `head_q` 连续弹走 `popcount(dis_fire)` 条；未 fire 指令留在环内且每拍动态查询 `busy_table | cancel` 刷新源忙位；`kill = rob_flush | dec_mispred` 清零指针与计数。
 
@@ -143,8 +150,8 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 
 - 每个 lane 用 `dispatch_decompose`（复用 `dispatch_inst_stage` 预寄存的静态译码 `dis_dec_t`）得到它每种 uop 和 `expect_mask`；STORE：STA 只用 src1，STD 只用 src2；AMO：LD 不用 src2，STA 的 `dest_en` 只在 SC 时为 1（SC 的 0 / 1 结果走 STA 的写回），STD 标 `is_atomic`、读改写的 STD 的数据源是 load 的目的寄存器（SWAP 不用等它）；JAL / JALR 为单 uop `K_BR`（`UOP_JUMP`），保留 `dest_en` 写回链接值；
 - `expect_mask`：有 INT / BR / LD / FP uop 则含 G0，有 STA 则含 G1，有 STD 则含 G2；SC 固定为 G0 | G2；
-- `dispatch_iq_alloc`：基于 `AMO.RMW` 严格队头独占不变量，对每队列仅用 1-bit 并行 3-bit `ttg_popcount` 计算前序有效占用 `used_pos`（0..7），普通 uop 判 `used_pos < ready_num[q]`、`AMO.RMW` 判 `ready_num[IQ_MEM] >= 2`；各队列都放得下才 `fit`。`ready_num` 已经取过入队 lane 数的上限（`EW = {4, 6, 4, 4, 4}`，见 isu.md），所以不再单独比较入队宽度；
-- `dispatch_iq_req`：仅实例化 22 个活跃入队口（高口恒 0 保持端口宽度不变），`req_uop` 仅用 `inst_valid` 与 `used_pos` 选通、`fire` 仅门控 `req_valid`；全模块仅在 `IQ_MEM` Port 1 保留单份 `AMO.RMW` 第二 uop（`K_STA`）旁路 mux（由 `ttg_first_set(inst_valid)` 触发）。
+- `dispatch_iq_alloc`：7 个物理队列每条指令向单个队列至多发送 1 个 uop（彻底消除 `AMO.RMW` 双 uop 特判）；`IQ_INT`/`IQ_INT1`/`IQ_FP` 用 1-bit 并行 3-bit `ttg_popcount` 算秩，`IQ_LD0`/`IQ_LD1` 直接消费 `dispatch_core` 的 O(1) 闭式 `ld_sub_rank`，`IQ_STA`/`IQ_STD` 直接复用 `dispatch_lsu_alloc` 的 `st_rank`；各队列按 `rank < min(ready_num[q], EW_Q)`（`EW_Q = 4`）并行判 `fit`；
+- `dispatch_iq_req`：7 队列 × 4 活跃口 = 28 个口（零死口、零 `AMO.RMW` 特例旁路），`req_uop` 仅用 `inst_valid` 与 `used_pos` 选通、`fire` 仅门控 `req_valid`。
 
 ### 5.4 fire
 
@@ -206,6 +213,8 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 `DECODE_WIDTH`、`MAX_IQ_DISPATCH_WIDTH`、`MAX_STQ_DISPATCH_WIDTH`、`MAX_LDQ_DISPATCH_WIDTH`、`STQ_SIZE`、`LDQ_SIZE`、`TAG_NUM`、`FPRF_NUM`（F/D 总是有）、`LSU_MDP_BITS`（`mdp`）。取消向量 `cancel_v` 总是生成（原 `LP_L2[3]` 条件已随 `LP_L2` 删除）。`ttg_cfg_pkg.sv` 由 `make cfg`（`harness/tools/gen_cfg_pkg.py`，从 trace-model `include/config.h`）生成，不手改。
 
 ## 10. 变更记录
+
+- 2026-12-15（`rtl/isu-par-sel`，对齐 `trace-model exp/isu-mem-g2 @ 82a3e9b`）：适配 `IQ_MEM` 拆分为 `IQ_LD0(20) + IQ_LD1(20) + IQ_STA(24)`（`IQ_NUM=7`，统一 `IQ_PORTS=4`、28 活跃口）；`dispatch_lsu_alloc` 导出 `ld_rank`/`st_rank`，同时将 `ldq_free`/`stq_free` 预译码为 `ld_ge[0..LDQ_ACTIVE]` / `st_ge[0..STQ_ACTIVE]`（显式截断 7+/5+ 拍内 load/store 超过 `LDQ_ACTIVE=6`/`STQ_ACTIVE=4`）并输出前缀使能 `ld_pfx_ok`/`st_pfx_ok` 旁路 `dispatch_fire_ctl` 的 `stop_here` 串行链；`dispatch_core` 新增 `ld_tog_q` 与 O(1) 并行 `ld_rank`-vs-`gap` 转向及闭式 `ld_sub_rank` 计算，消除 `dispatch_iq_alloc` / `dispatch_iq_req` 中全部 `AMO.RMW` 特例与 12 路死口。文档已核对：`dispatch.md`。
 
 - 2026-12-01（`rtl/store-set`，EXP-077）：`dispatch_lsu_req` / `dispatch_core` / `dispatch` 新增 store 侧 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]` 透传至 LSU（`LSU_MDP_BITS=9`），零 `isu` 改动；通过 `lint` 0、`fm_gate` 78/78、随机上电 78/78、`soc_gate` 11/11、Linux 26/26 窗；SMIC 12nm Tier 1 `26,165 µm²` / 35 级 / WNS `−0.72 ns`。文档已核对：`dispatch.md`。
 - 2026-11-29 清理 D：去重——`dis_pkg` 成为 `InstType` / `UopType` 编码与位宽的唯一定义（加 `UOP_TYPE_NUM = 21`、`uop_set_t`，改正注释里的 UopType 个数 18 → 21），`rob_pkg` / `ren_pkg` / `isu_pkg` / `exu_ctrl_pkg` / `exu_fu_pkg` / `prf` / `idu` 的数值副本改为引用它；口能力表从 `isu_pkg` / `exu_ctrl_pkg` 两份合为 `dis_pkg::issue_port_cap`（逐口掩码相同）；`FPC_NONE` / `FPC_FMA` 从 `idu_ctrl_decode` 移入（周期不变）。

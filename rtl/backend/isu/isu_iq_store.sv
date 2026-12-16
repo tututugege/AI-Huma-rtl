@@ -41,9 +41,12 @@ module isu_iq_store
   input  logic [SIZE-1:0]          enq_free_slot [DW],
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: per-IQ disabled payload fields and unused domain/cancel inputs
   input  isu_uop_t                 enq_uop  [DW],
-  input  logic [DW-1:0]            enq_wait1,
-  input  logic [DW-1:0]            enq_wait2,
-  input  logic [DW-1:0]            enq_wait3,
+  input  logic [DW-1:0]            enq_wait1_n,
+  input  logic [DW-1:0]            enq_wait2_n,
+  input  logic [DW-1:0]            enq_wait3_n,
+  input  logic [DW-1:0]            enq_wake1,
+  input  logic [DW-1:0]            enq_wake2,
+  input  logic [DW-1:0]            enq_wake3,
   input  logic [DW-1:0]            enq_wbbyp1,
   input  logic [DW-1:0]            enq_wbbyp2,
   input  logic [ALU_NUM-1:0]       enq_byp1 [DW],
@@ -151,6 +154,16 @@ module isu_iq_store
     assign enq_killed[w] = flush_br && ttg_rob_younger(enq_uop[w].rob_idx, enq_uop[w].rob_flag, flush_rob_idx,
         flush_rob_flag);
   end
+
+  // Single-stage NOR2 merges active-low enq_wait*_n with feasible enq_wake* once per lane,
+  // avoiding AND2+INV double inversion across u_store and sharing the feasible-path LVT buffer tree.
+  logic [DW-1:0] enq_wait1_eff;
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: unused when HAS_SRC2/HAS_SRC3 == 0
+  logic [DW-1:0] enq_wait2_eff, enq_wait3_eff;
+  /* verilator lint_on UNUSEDSIGNAL */
+  assign enq_wait1_eff = ~(enq_wait1_n | enq_wake1);
+  assign enq_wait2_eff = ~(enq_wait2_n | enq_wake2);
+  assign enq_wait3_eff = ~(enq_wait3_n | enq_wake3);
 
   for (genvar i = 0; i < SIZE; i++) begin : g_slot
     logic [DW-1:0]     free_hit;         // registered one-hot-0 free rank (independent of late enq_valid)
@@ -493,7 +506,7 @@ module isu_iq_store
     end
     assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
     assign s1_after_slow = wait1_c & ~s1_slow;
-    assign wait1_d       = write ? |(free_hit & enq_wait1) : (s1_after_slow & ~s1_lsu_wake & ~s1_fast);
+    assign wait1_d       = write ? |(free_hit & enq_wait1_eff) : (s1_after_slow & ~s1_lsu_wake & ~s1_fast);
 
     // ---- src2 wait, wake, and EXU bypass mask (compiled out for IQ_MEM) ----
     if (HAS_SRC2) begin : g_s2
@@ -586,7 +599,7 @@ module isu_iq_store
       assign s2_cn         = s2_cancel;
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
       assign s2_after_slow = wait2_c & ~s2_slow;
-      assign wait2_d       = write ? |(free_hit & enq_wait2) : (s2_after_slow & ~s2_lsu_wake & ~s2_fast);
+      assign wait2_d       = write ? |(free_hit & enq_wait2_eff) : (s2_after_slow & ~s2_lsu_wake & ~s2_fast);
       always_ff @(posedge clk) begin
         if (!rst_n) wait2_q <= 1'b0;
         else        wait2_q <= wait2_d;
@@ -624,7 +637,7 @@ module isu_iq_store
       assign wait3_raw   = wait3_q;
       assign s3_cn       = s3_cancel;
       assign wait3_c     = HAS_CANCEL ? (wait3_q || (uop.src3_en && s3_cancel)) : wait3_q;
-      assign wait3_d     = write ? |(free_hit & enq_wait3) : ((wait3_c & ~s3_slow) & ~s3_lsu_wake);
+      assign wait3_d     = write ? |(free_hit & enq_wait3_eff) : ((wait3_c & ~s3_slow) & ~s3_lsu_wake);
       always_ff @(posedge clk) begin
         if (!rst_n) wait3_q <= 1'b0;
         else        wait3_q <= wait3_d;
