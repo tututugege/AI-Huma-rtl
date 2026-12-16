@@ -16,7 +16,7 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
 1. **上游 256-bit AXI4 从口（面向 `l2_cache`）**：严格 Moore 输出（`up_ar_q[8]`、`up_aw_q[8]`、`up_w_q[16]`、`up_r_q[16]`、`up_b_q[16]`），取消 `up_ar`/`up_aw`/`up_w` 空队组合旁路（前向 1 拍 Register Slice）并在每 slice 出口增设 1 项满吞吐 `rout_reg_q`（反向 1 拍 Register Slice），彻底切断 `l3_cache ↔ 4×l3_slice` 跨毫米组合长线；全行可缓存写回进 slice `wr_q` 时立即发 posted B 响应，同线读写按序防 RAW 冒险。
 2. **4-slice 可逆 XOR 哈希交织**：`slice = addr[7:6] ^ set[7:6]`（使用 `set` 内部位，零额外 Tag 位，可逆重建受害者写回物理地址），消除大步长跨页访问的热点冲突。
 3. **每 slice 4 MiB 真 6T 1RW 串行 Tag→Data 流水线（L3 Wave-2 真实物理流水）**：4096 set × 16 way × 64B，Tag/Meta 与 Data 全部使用真 6T 1RW SRAM（`ttg_sram_1rw`，零伪 1R1W），`tag_lat = 3`（S0→S1→S2→S3 可停顿三级 Tag 流水）、`data_lat = 5`、`resp_extra_lat = 0`（5 级返回流水线 `dp0_q → dp1_q → dp2_q → dp3_meta_q/dp3_qdata_q[0..3] → dp4_q`，4 象限局部 4:1 Data 读回将跨宏读线由 8,192b 压降至 2,048b）、SRRIP 替换、NINE 包容关系、8 MSHR + 8 VQD / slice（全局 32 MSHR / 32 VQD）。Data 宏采用 `MASK_W = 1`（消除 8,192 根 WEM 线，极罕见 `BYPASS_WR` 命中走 Clean 无效化 + Dirty 4 拍 RMW）、热行读命中跳过冗余 Tag 回写（`rrpv == 0 && pf == 0`）、以及 ≥64 拍空闲滞回 `.LS` Light Sleep 控制（请求到达当拍即拉低 `LS=0`，被 5 拍 Tag→`dreq_q` 天然隐藏，0 周期唤醒代价）。
-4. **内置 32 项双向 Stream 预取器（`l3_stream_pf`）**：5-bit 树形 PLRU（31-bit 状态）、双向检测（`dir ∈ {-1, 0, +1}`）、三级置信度（目标提前量 4/8/16 行，`degree = 4`，`max_dist = 16`）、每拍最多 1 次训练（按 slice 0..3 Step 3 > Step 4 优先级折叠）+ 每拍最多派发 1 条预取候选至目标 slice `pf_q`。
+4. **内置 32 项双向 Stream 预取器（`l3_stream_pf`，`Wave 1B P0-4` 两级 Step B 流水）**：5-bit 树形 PLRU（31-bit 状态）、双向检测（`dir ∈ {-1, 0, +1}`）、三级置信度（目标提前量 4/8/16 行，`degree = 4`，`max_dist = 16`）、每拍最多 1 次训练（按 slice 0..3 Step 3 > Step 4 优先级折叠）+ 每拍最多派发 1 条预取候选至目标 slice `pf_q`。Step B 在 1 拍训练输入寄存（`trn_*_q`）之后拆分为 **S1（32 项窄差值 CAM 查表 + S1→S2 冒险门控）→ S2（`ent_q` / `plru_q` 更新 + S2 侧受害者选路）** 两级流水，彻底斩断单拍 `CAM → first_set → 算术更新 → 32 项写回` 55 级关键路径。
 5. **下游 256-bit AXI4 主口（面向 DDR）**：AR 优先级 Demand/Bypass > Prefetch（跨 slice 轮询），AW+W 跨 slice 轮询各 slice VQD，单拍 bypass 自动 32B 对齐。
 
 ## 2. 配置
@@ -51,7 +51,10 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
   - 仅对每 slice 32 颗 Data 宏启用 `.LS`（`u_tag_ram` 常醒）；连续 64 拍无 `rd/wr/pf/dn_r/s1..s3/dp0..dp3/dreq/ev/ev_cap/mshr_wait_refill` 活动时置 `data_ls_q = 1` 入睡；任何新请求（`rd_push_v`/`wr_push_v`/`pf_push_v`/`dn_r_hs`）当拍即清零 `data_ls_q = 0`，被 Tag S0→S1→S2→S3→`dreq_q` 5 拍天然隐藏（远远大于 12nm PDK `.lib` `0.68–0.865 ns` 唤醒建立时间）。SVA 断言 `(dreq_re_q || dreq_we_q) |-> (!data_ls_q && (&ls_zero_hist_q))`（连续 ≥4 拍 `LS==0` 提前量）。
 - **纯 FF 停顿与 S0 寄存态并行仲裁**：
   - `s3_stalled = s3_q.v && (data_rd_hold_q || (ev_st_q != L3_EV_IDLE) || (tag_wr_v_q && tag_rd_hold_q))`；仿真 SVA 断言 `!(dreq_re_q && dreq_we_q)` 与 `prev_re_q |-> !(re_w || we_w)`。
-  - `l3_slice` 保持同构硬核化（`slice_id_i` 输入引脚）、S0 4 路并行仲裁、`r_out_q` 16 项环形缓冲、slice 内 AR/AW/B/VQD 写回数据预选（跨 slice VQD 总线 1,152b）。`l3_stream_pf` 维持 1 拍训练寄存 + 并行双 `ttg_first_set(32)` 结构。
+  - `l3_slice` 保持同构硬核化（`slice_id_i` 输入引脚）、S0 4 路并行仲裁、`r_out_q` 16 项环形缓冲、slice 内 AR/AW/B/VQD 写回数据预选（跨 slice VQD 总线 1,152b）。
+- **`l3_stream_pf` Step B 两级流水（`Wave 1B P0-4`，对齐 `AXI_L3::StreamPrefetcher`）**：
+  - **S1（查表与冒险门控）**：对已寄存输入 `trn_{v,line,miss}_q` 执行 32 项并行窄差值 CAM（`t_hi ± 1` + 6b `dlo`）与 `u_trn_hit` 选路，将 `{s2_v_q, s2_hit_any_q, s2_hit_idx_q, s2_hit_oh_q, s2_hit_pos_q, s2_step_m_q, s2_line_q}` 同步寄存（`!rst_n` 全清零）。并行检测 S1→S2 同项/同行冒险：`s1_haz = s2_v_q && ((s1_hit_any && (s1_hit_idx == s2_wr_idx)) || (trn_line_q == s2_line_q))`，命中时取消本拍 S1 下发（`s2_v_d = trn_v_q && (s1_hit_any || trn_miss_q) && !s1_haz`），保证 S2 命中项有效性与状态一致性。
+  - **S2（更新与受害者选路）**：仅读纯 FF `ent_q` 与 `plru_q`，在 S2 侧用 `!ent_q[*].v`（`u_trn_inv`）和 `plru_pick(plru_q)` 实时产生 `vic_idx` 与 `s2_wr_idx`，计算 `trn_hit_ent` / `trn_alloc_ent` 与 `plru_d`，并与 Step A（`pop_candidate`，并行双 `ttg_first_set(32)`）并行合并写回 `ent_d`（同项冲突时 Step B-S2 优先）。仿真 SVA 断言 S2 命中项恒有效、`s2_hit_oh_q` 与 `s2_hit_idx_q` 独热一致以及 `s1_haz |-> !s2_v_d`。
 
 ## 4. 结构
 

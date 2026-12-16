@@ -1,12 +1,12 @@
 `default_nettype none
 // Ref: axi-interconnect-kit/axi_interconnect/AXI_L3.cpp (AXI_L3::StreamPrefetcher)
-// 32-entry 5-bit Tree-PLRU bidirectional Stream Prefetcher for Shared L3 (Wave 1c).
+// 32-entry 5-bit Tree-PLRU bidirectional Stream Prefetcher for Shared L3 (Wave 1B P0-4).
 // - 1-cycle registered training input (trn_*_q) decouples l3_slice -> l3_cache -> l3_stream_pf.
-// - Step A (pop_candidate) and Step B (train) execute in parallel reading registered ent_q only
-//   (no ent_p chaining); Step B wins on same-entry collision.
-// - Per-entry precomputed next_line/ahead/next_ok eliminates 32x28b subtractors in Step A;
-//   shared hi+/-1 + 6-bit low sub eliminates 32x28b subtractors in Step B;
-//   dual ttg_first_set(32) replaces variable << emit_rr_q shifter.
+// - Step B split into 2 stages:
+//   * S1: parallel 32-entry narrow-delta CAM (shared hi+/-1 + 6b sub) + S1->S2 hazard squash.
+//   * S2: ent_q/plru_q update + S2-side victim selection from registered ent_q[*].v / plru_q.
+// - Step A (pop_candidate) and Step B-S2 execute in parallel reading registered ent_q only;
+//   Step B-S2 wins on same-entry collision.
 module l3_stream_pf
   import l3_pkg::*;
 (
@@ -37,6 +37,15 @@ module l3_stream_pf
   logic                     trn_v_q;
   logic [L3_LINE_W-1:0]     trn_line_q;
   logic                     trn_miss_q;
+
+  // Step B Stage S1 -> S2 pipeline registers (P0-4)
+  logic                     s2_v_q, s2_v_d;
+  logic                     s2_hit_any_q, s2_hit_any_d;
+  logic [L3_PF_IDX_W-1:0]   s2_hit_idx_q, s2_hit_idx_d;
+  logic [L3_PF_ENTRIES-1:0] s2_hit_oh_q, s2_hit_oh_d;
+  logic                     s2_hit_pos_q, s2_hit_pos_d;
+  logic [4:0]               s2_step_m_q, s2_step_m_d;
+  logic [L3_LINE_W-1:0]     s2_line_q, s2_line_d;
 
   function automatic logic [L3_PF_ENTRIES-2:0] plru_touch(
     input logic [L3_PF_ENTRIES-2:0] bits,
@@ -95,9 +104,9 @@ module l3_stream_pf
   always_comb begin
     for (int i = 0; i < L3_PF_ENTRIES; i++) begin
       logic [4:0] tdist;
-      tdist       = target_dist_of(ent_q[i].conf);
-      pop_elig[i] = ent_q[i].v && (ent_q[i].dir != 2'sd0) && (ent_q[i].pend_cnt != 5'd0);
-      pop_good[i] = pop_elig[i] && ent_q[i].next_ok && (ent_q[i].ahead <= tdist);
+      tdist         = target_dist_of(ent_q[i].conf);
+      pop_elig[i]   = ent_q[i].v && (ent_q[i].dir != 2'sd0) && (ent_q[i].pend_cnt != 5'd0);
+      pop_good[i]   = pop_elig[i] && ent_q[i].next_ok && (ent_q[i].ahead <= tdist);
       pop_hi_req[i] = pop_good[i] && (L3_PF_IDX_W'(i) >= emit_rr_q);
     end
   end
@@ -138,22 +147,102 @@ module l3_stream_pf
   end
 
   // =========================================================================
-  // Step B: Parallel narrow-delta CAM on ent_q (shared hi+/-1 + 6b sub)
+  // Step B - Stage S2 (Update): consumes registered s2_*_q & pre-step ent_q/plru_q
   // =========================================================================
-  logic [20:0]              t_hi, t_hi_p1, t_hi_m1;
-  logic [4:0]               t_lo;
-  logic [L3_PF_ENTRIES-1:0] trn_match, trn_inv;
-  logic [L3_PF_ENTRIES-1:0] trn_pos_v;
-  logic [4:0]               trn_step_mag [L3_PF_ENTRIES];
-  logic [L3_PF_ENTRIES-1:0] hit_oh, inv_oh;
-  logic                     hit_any, inv_any;
-  logic [L3_PF_IDX_W-1:0]   hit_idx, inv_idx;
+  logic [L3_PF_ENTRIES-1:0] trn_inv, inv_oh;
+  logic                     inv_any;
+  logic [L3_PF_IDX_W-1:0]   inv_idx, vic_idx, s2_wr_idx;
 
   always_comb begin
-    t_hi    = trn_line_q[25:5];
-    t_lo    = trn_line_q[4:0];
-    t_hi_p1 = t_hi + 21'd1;
-    t_hi_m1 = t_hi - 21'd1;
+    for (int i = 0; i < L3_PF_ENTRIES; i++) trn_inv[i] = !ent_q[i].v;
+  end
+
+  ttg_first_set #(.N(L3_PF_ENTRIES)) u_trn_inv (.req(trn_inv), .onehot(inv_oh), .any(inv_any));
+  ttg_onehot_to_idx #(.N(L3_PF_ENTRIES), .IDXW(L3_PF_IDX_W)) u_inv_i (.onehot(inv_oh), .idx(inv_idx));
+
+  assign vic_idx   = inv_any ? inv_idx : plru_pick(plru_q);
+  assign s2_wr_idx = s2_hit_any_q ? s2_hit_idx_q : vic_idx;
+
+  pf_ent_t                  trn_hit_ent, trn_alloc_ent;
+  logic [L3_PF_ENTRIES-2:0] plru_d;
+
+  always_comb begin
+    pf_ent_t            e;
+    logic [4:0]         old_pf_ahead, cur_ahead, tdist, room, add_c, sum_c;
+    logic [L3_LINE_W:0] nxt_ext;
+
+    e            = ent_q[s2_hit_idx_q];
+    old_pf_ahead = (e.ahead != 5'd0) ? (e.ahead - 5'd1) : 5'd0;
+    nxt_ext      = '0;
+    room         = 5'd0;
+    add_c        = 5'd0;
+    sum_c        = 5'd0;
+
+    if (e.dir == 2'sd0) begin
+      e.dir       = s2_hit_pos_q ? 2'sd1 : -2'sd1;
+      e.conf      = 2'd1;
+      e.last_line = s2_line_q;
+      cur_ahead   = 5'd0;
+      nxt_ext     = {1'b0, s2_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
+      e.next_line = nxt_ext[L3_LINE_W-1:0];
+      e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, s2_line_q[25:6], 2'd1);
+      e.ahead     = 5'd1;
+    end else begin
+      if (e.conf < 2'd3) e.conf = e.conf + 2'd1;
+      e.last_line = s2_line_q;
+      if (old_pf_ahead > s2_step_m_q) begin
+        cur_ahead = old_pf_ahead - s2_step_m_q;
+        e.ahead   = cur_ahead + 5'd1;
+        // Re-check next_ok because conf/last_line changed (page_ok may have changed)
+        e.next_ok = check_next_ok(1'b1, e.next_line, s2_line_q[25:6], e.conf) &&
+                    ((e.dir > 2'sd0) ? (e.next_line > s2_line_q) : (e.next_line < s2_line_q));
+      end else begin
+        cur_ahead   = 5'd0;
+        nxt_ext     = {1'b0, s2_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
+        e.next_line = nxt_ext[L3_LINE_W-1:0];
+        e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, s2_line_q[25:6], e.conf);
+        e.ahead     = 5'd1;
+      end
+    end
+
+    tdist = target_dist_of(e.conf);
+    if (cur_ahead < tdist) begin
+      room       = tdist - cur_ahead;
+      add_c      = (5'(L3_PF_DEG) < room) ? 5'(L3_PF_DEG) : room;
+      sum_c      = e.pend_cnt + add_c;
+      e.pend_cnt = (sum_c < room) ? sum_c : room;
+    end
+    trn_hit_ent = e;
+
+    trn_alloc_ent = '{
+      v: 1'b1, dir: 2'sd0, conf: 2'd0,
+      last_line: s2_line_q, next_line: s2_line_q,
+      ahead: 5'd0, next_ok: 1'b0, pend_cnt: 5'd0
+    };
+
+    plru_d = s2_v_q ? plru_touch(plru_q, s2_wr_idx) : plru_q;
+  end
+
+  // =========================================================================
+  // Step B - Stage S1 (Lookup): parallel narrow-delta CAM + S1->S2 hazard squash
+  // =========================================================================
+  logic [20:0]              t_hi, t_hi_p1, t_hi_m1;
+  logic                     t_hi_nz, t_hi_nmax;
+  logic [4:0]               t_lo;
+  logic [L3_PF_ENTRIES-1:0] trn_match, trn_pos_v;
+  logic [4:0]               trn_step_mag [L3_PF_ENTRIES];
+  logic [L3_PF_ENTRIES-1:0] s1_hit_oh;
+  logic                     s1_hit_any;
+  logic [L3_PF_IDX_W-1:0]   s1_hit_idx;
+  logic                     s1_haz_same_ent, s1_haz_same_line;
+
+  always_comb begin
+    t_hi      = trn_line_q[25:5];
+    t_lo      = trn_line_q[4:0];
+    t_hi_p1   = t_hi + 21'd1;
+    t_hi_m1   = t_hi - 21'd1;
+    t_hi_nz   = |t_hi;
+    t_hi_nmax = ~(&t_hi);
 
     for (int i = 0; i < L3_PF_ENTRIES; i++) begin
       logic [20:0] e_hi;
@@ -162,15 +251,14 @@ module l3_stream_pf
       logic        hi_eq, hi_m1, hi_p1;
       logic        pos_ok, neg_ok;
 
-      trn_inv[i] = !ent_q[i].v;
-      e_hi       = ent_q[i].last_line[25:5];
-      e_lo       = ent_q[i].last_line[4:0];
-      dlo        = {1'b0, t_lo} - {1'b0, e_lo};
-      neg_mag    = 5'd0 - dlo[4:0];
+      e_hi    = ent_q[i].last_line[25:5];
+      e_lo    = ent_q[i].last_line[4:0];
+      dlo     = {1'b0, t_lo} - {1'b0, e_lo};
+      neg_mag = 5'd0 - dlo[4:0];
 
       hi_eq  = (e_hi == t_hi);
-      hi_m1  = (e_hi == t_hi_m1);
-      hi_p1  = (e_hi == t_hi_p1);
+      hi_m1  = t_hi_nz   && (e_hi == t_hi_m1);
+      hi_p1  = t_hi_nmax && (e_hi == t_hi_p1);
 
       pos_ok = (hi_eq && !dlo[5] && (dlo[4:0] != 5'd0) && (dlo[4:0] <= 5'd20)) ||
                (hi_m1 &&  dlo[5] && (dlo[4:0] != 5'd0) && (dlo[4:0] <= 5'd20));
@@ -193,81 +281,23 @@ module l3_stream_pf
     end
   end
 
-  ttg_first_set #(.N(L3_PF_ENTRIES)) u_trn_hit (.req(trn_match), .onehot(hit_oh), .any(hit_any));
-  ttg_onehot_to_idx #(.N(L3_PF_ENTRIES), .IDXW(L3_PF_IDX_W)) u_hit_i (.onehot(hit_oh), .idx(hit_idx));
-  ttg_first_set #(.N(L3_PF_ENTRIES)) u_trn_inv (.req(trn_inv),   .onehot(inv_oh), .any(inv_any));
-  ttg_onehot_to_idx #(.N(L3_PF_ENTRIES), .IDXW(L3_PF_IDX_W)) u_inv_i (.onehot(inv_oh), .idx(inv_idx));
-
-  // Compute Step B next entry purely from ent_q[hit_idx]
-  pf_ent_t                  trn_hit_ent, trn_alloc_ent;
-  logic [L3_PF_IDX_W-1:0]   vic_idx;
-  logic [L3_PF_ENTRIES-2:0] plru_d;
+  ttg_first_set #(.N(L3_PF_ENTRIES)) u_trn_hit (.req(trn_match), .onehot(s1_hit_oh), .any(s1_hit_any));
+  ttg_onehot_to_idx #(.N(L3_PF_ENTRIES), .IDXW(L3_PF_IDX_W)) u_hit_i (.onehot(s1_hit_oh), .idx(s1_hit_idx));
 
   always_comb begin
-    pf_ent_t            e;
-    logic [4:0]         step_m, old_pf_ahead, cur_ahead, tdist, room, add_c, sum_c;
-    logic [L3_LINE_W:0] nxt_ext;
-
-    e            = ent_q[hit_idx];
-    step_m       = trn_step_mag[hit_idx];
-    old_pf_ahead = (e.ahead != 5'd0) ? (e.ahead - 5'd1) : 5'd0;
-    nxt_ext      = '0;
-    room         = 5'd0;
-    add_c        = 5'd0;
-    sum_c        = 5'd0;
-
-    if (e.dir == 2'sd0) begin
-      e.dir       = trn_pos_v[hit_idx] ? 2'sd1 : -2'sd1;
-      e.conf      = 2'd1;
-      e.last_line = trn_line_q;
-      cur_ahead   = 5'd0;
-      nxt_ext     = {1'b0, trn_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
-      e.next_line = nxt_ext[L3_LINE_W-1:0];
-      e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, trn_line_q[25:6], 2'd1);
-      e.ahead     = 5'd1;
-    end else begin
-      if (e.conf < 2'd3) e.conf = e.conf + 2'd1;
-      e.last_line = trn_line_q;
-      if (old_pf_ahead > step_m) begin
-        cur_ahead = old_pf_ahead - step_m;
-        e.ahead   = cur_ahead + 5'd1;
-        // Re-check next_ok because conf/last_line changed (page_ok may have changed)
-        e.next_ok = check_next_ok(1'b1, e.next_line, trn_line_q[25:6], e.conf) &&
-                    ((e.dir > 2'sd0) ? (e.next_line > trn_line_q) : (e.next_line < trn_line_q));
-      end else begin
-        cur_ahead   = 5'd0;
-        nxt_ext     = {1'b0, trn_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
-        e.next_line = nxt_ext[L3_LINE_W-1:0];
-        e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, trn_line_q[25:6], e.conf);
-        e.ahead     = 5'd1;
-      end
-    end
-
-    tdist = target_dist_of(e.conf);
-    if (cur_ahead < tdist) begin
-      room  = tdist - cur_ahead;
-      add_c = (5'(L3_PF_DEG) < room) ? 5'(L3_PF_DEG) : room;
-      sum_c = e.pend_cnt + add_c;
-      e.pend_cnt = (sum_c < room) ? sum_c : room;
-    end
-    trn_hit_ent = e;
-
-    vic_idx       = inv_any ? inv_idx : plru_pick(plru_q);
-    trn_alloc_ent = '{
-      v: 1'b1, dir: 2'sd0, conf: 2'd0,
-      last_line: trn_line_q, next_line: trn_line_q,
-      ahead: 5'd0, next_ok: 1'b0, pend_cnt: 5'd0
-    };
-
-    plru_d = plru_q;
-    if (trn_v_q) begin
-      if (hit_any)         plru_d = plru_touch(plru_q, hit_idx);
-      else if (trn_miss_q) plru_d = plru_touch(plru_q, vic_idx);
-    end
+    s1_haz_same_ent  = s2_v_q && s1_hit_any && (s1_hit_idx == s2_wr_idx);
+    s1_haz_same_line = s2_v_q && (trn_line_q == s2_line_q);
+    s2_v_d           = trn_v_q && (s1_hit_any || trn_miss_q) && !(s1_haz_same_ent || s1_haz_same_line);
+    s2_hit_any_d     = s1_hit_any;
+    s2_hit_idx_d     = s1_hit_any ? s1_hit_idx : '0;
+    s2_hit_oh_d      = s1_hit_oh;
+    s2_hit_pos_d     = s1_hit_any ? trn_pos_v[s1_hit_idx] : 1'b0;
+    s2_step_m_d      = s1_hit_any ? trn_step_mag[s1_hit_idx] : 5'd0;
+    s2_line_d        = trn_line_q;
   end
 
   // =========================================================================
-  // Parallel merge of Step A and Step B into ent_d (Step B wins on collision)
+  // Parallel merge of Step A and Step B-S2 into ent_d (Step B-S2 wins on collision)
   // =========================================================================
   pf_ent_t ent_d [L3_PF_ENTRIES];
 
@@ -283,10 +313,10 @@ module l3_stream_pf
         ent_d[i].ahead     = a_ahead;
         ent_d[i].pend_cnt  = ent_q[i].pend_cnt - 5'd1;
       end
-      if (trn_v_q) begin
-        if (hit_any && hit_oh[i]) begin
+      if (s2_v_q) begin
+        if (s2_hit_any_q && s2_hit_oh_q[i]) begin
           ent_d[i] = trn_hit_ent;
-        end else if (!hit_any && trn_miss_q && (vic_idx == L3_PF_IDX_W'(i))) begin
+        end else if (!s2_hit_any_q && (vic_idx == L3_PF_IDX_W'(i))) begin
           ent_d[i] = trn_alloc_ent;
         end
       end
@@ -295,20 +325,54 @@ module l3_stream_pf
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      plru_q     <= '0;
-      emit_rr_q  <= '0;
-      trn_v_q    <= 1'b0;
-      trn_line_q <= '0;
-      trn_miss_q <= 1'b0;
+      plru_q       <= '0;
+      emit_rr_q    <= '0;
+      trn_v_q      <= 1'b0;
+      trn_line_q   <= '0;
+      trn_miss_q   <= 1'b0;
+      s2_v_q       <= 1'b0;
+      s2_hit_any_q <= 1'b0;
+      s2_hit_idx_q <= '0;
+      s2_hit_oh_q  <= '0;
+      s2_hit_pos_q <= 1'b0;
+      s2_step_m_q  <= '0;
+      s2_line_q    <= '0;
       for (int i = 0; i < L3_PF_ENTRIES; i++) ent_q[i] <= '0;
     end else begin
-      plru_q     <= plru_d;
-      emit_rr_q  <= emit_rr_d;
-      trn_v_q    <= train_v;
-      trn_line_q <= train_line;
-      trn_miss_q <= train_miss;
+      plru_q       <= plru_d;
+      emit_rr_q    <= emit_rr_d;
+      trn_v_q      <= train_v;
+      trn_line_q   <= train_line;
+      trn_miss_q   <= train_miss;
+      s2_v_q       <= s2_v_d;
+      s2_hit_any_q <= s2_hit_any_d;
+      s2_hit_idx_q <= s2_hit_idx_d;
+      s2_hit_oh_q  <= s2_hit_oh_d;
+      s2_hit_pos_q <= s2_hit_pos_d;
+      s2_step_m_q  <= s2_step_m_d;
+      s2_line_q    <= s2_line_d;
       for (int i = 0; i < L3_PF_ENTRIES; i++) ent_q[i] <= ent_d[i];
     end
   end
+
+`ifndef SYNTHESIS
+  logic sva_post_rst_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) sva_post_rst_q <= 1'b1;
+    else        sva_post_rst_q <= 1'b0;
+  end
+  // Synchronous reset safety on pipeline registers
+  assert property (@(posedge clk) disable iff (!rst_n)
+    sva_post_rst_q |-> (!trn_v_q && !s2_v_q && !s2_hit_any_q && (s2_hit_oh_q == '0)));
+  // S1->S2 squash guarantees S2 hit target entry remains valid
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (s2_v_q && s2_hit_any_q) |-> ent_q[s2_hit_idx_q].v);
+  // Registered one-hot mirror matches s2_hit_idx_q
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (s2_v_q && s2_hit_any_q) |-> ($onehot(s2_hit_oh_q) && s2_hit_oh_q[s2_hit_idx_q]));
+  // S1->S2 same-entry or same-line hazard strictly squashes S2 issue
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (s1_haz_same_ent || s1_haz_same_line) |-> !s2_v_d);
+`endif
 endmodule
 `default_nettype wire
