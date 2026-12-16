@@ -5,15 +5,17 @@ package dis_pkg;
 
   // ---- geometry (all derived from ttg_cfg_pkg / reference config.h) -----------------------------
   localparam int NUM_SLOTS = DECODE_WIDTH;                  // dispatch lanes == decode lanes
-  // issue queues (the numbering of dis2iss / iss2dis): the memory queue holds the loads and the store addresses
-  localparam int IQ_NUM  = 5;
+  // issue queues (the numbering of dis2iss / iss2dis): IQ_MEM is physically split into IQ_LD0 + IQ_LD1 + IQ_STA
+  localparam int IQ_NUM  = 7;
   localparam int IQ_INT  = 0;
-  localparam int IQ_MEM  = 1;
-  localparam int IQ_STD  = 2;
-  localparam int IQ_FP   = 3;
-  localparam int IQ_INT1 = 4;                               // the second integer queue
-  // kinds of uop an instruction is split into (dispatch_decompose): at most one uop of each kind per instruction; the
-  // kinds LD and STA both go to the memory queue (an AMO sends both), INT goes to IQ_INT or IQ_INT1
+  localparam int IQ_LD0  = 1;
+  localparam int IQ_LD1  = 2;
+  localparam int IQ_STA  = 3;
+  localparam int IQ_STD  = 4;
+  localparam int IQ_FP   = 5;
+  localparam int IQ_INT1 = 6;                               // the second integer queue
+  // kinds of uop an instruction is split into (dispatch_decompose): at most one uop of each kind per instruction;
+  // LD steers to IQ_LD0/IQ_LD1, STA goes to IQ_STA (so even AMO.RMW sends <=1 uop per physical IQ)
   localparam int K_NUM = 6;
   localparam int K_INT = 0;
   localparam int K_LD  = 1;
@@ -21,7 +23,25 @@ package dis_pkg;
   localparam int K_STD = 3;
   localparam int K_BR  = 4;
   localparam int K_FP  = 5;
-  localparam int IQ_PORTS = MAX_IQ_DISPATCH_WIDTH;          // request ports per IQ
+  function automatic int dis_iq_enq_w(int q);
+    case (q)
+      IQ_INT:  return IQ_INT_ENQ_WIDTH;
+      IQ_LD0:  return IQ_LD_ENQ_WIDTH;
+      IQ_LD1:  return IQ_LD_ENQ_WIDTH;
+      IQ_STA:  return IQ_STA_ENQ_WIDTH;
+      IQ_STD:  return IQ_STD_ENQ_WIDTH;
+      IQ_FP:   return FP_IQ_ENQ_WIDTH;
+      default: return IQ_INT_ENQ_WIDTH;
+    endcase
+  endfunction
+  function automatic int dis_max_iq_enq_w();
+    int m = 0;
+    for (int q = 0; q < IQ_NUM; q++) begin
+      if (dis_iq_enq_w(q) > m) m = dis_iq_enq_w(q);
+    end
+    return m;
+  endfunction
+  localparam int IQ_PORTS = dis_max_iq_enq_w();             // active request ports per physical IQ (4)
   localparam int IQ_POS_W = $clog2(NUM_SLOTS);              // 1-bit per-IQ pre-fire rank (0..7)
   localparam int STQ_PORTS = MAX_STQ_DISPATCH_WIDTH;
   localparam int LDQ_PORTS = MAX_LDQ_DISPATCH_WIDTH;
@@ -37,15 +57,6 @@ package dis_pkg;
   localparam int NUM_LSU_WAKE  = 3 * LSU_LDU_COUNT + 2;
   localparam int NUM_WAKE      = MAX_WAKEUP_PORTS + NUM_LSU_WAKE;
   localparam int NUM_WAKE_FP   = LSU_LOAD_WB_WIDTH + FPW_CH + NUM_LSU_WAKE; // drops INT-only MUL/DIV/ALU wake channels
-  function automatic int dis_iq_enq_w(int q);
-    case (q)
-      IQ_INT:  return IQ_INT_ENQ_WIDTH;
-      IQ_MEM:  return IQ_MEM_ENQ_WIDTH;
-      IQ_STD:  return IQ_STD_ENQ_WIDTH;
-      IQ_FP:   return FP_IQ_ENQ_WIDTH;
-      default: return IQ_INT_ENQ_WIDTH;
-    endcase
-  endfunction
   // the one definition of the InstType / UopType encodings and widths (rob_pkg, ren_pkg, isu_pkg, exu_ctrl_pkg,
   // exu_fu_pkg and prf refer to these; values are those of types.h / base_types.h)
   localparam int INST_TYPE_W = 5;                           // bit_width_for_count(20 InstType values)

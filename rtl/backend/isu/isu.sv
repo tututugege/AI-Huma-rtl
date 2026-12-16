@@ -10,11 +10,9 @@ module isu
 (
   input  logic                                         clk,
   input  logic                                         rst_n,
-  // dispatch -> issue queues (Isu::comb_enq)
-  /* verilator lint_off UNUSEDSIGNAL */  // waiver: each IQ consumes only its EW <= IQ_DISPATCH_WIDTH enq lanes
+  // dispatch -> issue queues (Isu::comb_enq): 7 physical IQs x 4 active enqueue lanes = 28 ports
   input  logic [IQ_NUM*IQ_DISPATCH_WIDTH-1:0]               dis2iss_req_valid,
   input  logic [IQ_NUM*IQ_DISPATCH_WIDTH*DIS_ISS_UOP_W-1:0] dis2iss_req_uop,
-  /* verilator lint_on UNUSEDSIGNAL */
   // wake-ups driven by the LSU ([0..LDU-1] L1 spec, [LDU..2*LDU-1] L3, [2*LDU..3*LDU-1] L2b/L2a, [3*LDU..] WBP)
   input  logic [3*LSU_LDU_COUNT+1:0] lsu2iss_wake_valid,
   input  logic [PRF_IDX_WIDTH-1:0]   lsu2iss_wake_preg [3*LSU_LDU_COUNT+2],
@@ -55,7 +53,7 @@ module isu
 
 `ifndef SYNTHESIS
   if (IQ_AGU_PORT_BASE != 6 || WAKE_PORTS != ALU_NUM || FAST_WAKE_BASE + FAST_UNITS + FPW_CH != WAKE_NUM ||
-      IQ_DISPATCH_WIDTH != 8) begin : g_cfg_check
+      IQ_DISPATCH_WIDTH != 4 || LSU_AGU_COUNT != 5 || LSU_AGU_SHARED != 2) begin : g_cfg_check
     $error("isu: config.h layout changed, isu_pkg port tables need updating");
   end
 `endif
@@ -94,12 +92,17 @@ module isu
   logic [FP_RAW_N-1:0]        fp_raw_valid;
   logic [PRF_IDX_WIDTH-1:0]   fp_raw_preg [FP_RAW_N];
 
-  // IQ_MEM ReplayQueue[LSU_RQ_SIZE] admission credit flow (1 slot reserved for head_incomplete_rob_idx)
+  // Split IQ_MEM ReplayQueue[LSU_RQ_SIZE] admission credit flow:
+  //   Pre-select static per-bank split purely from registered demand + 1-bit ld_bgt_tog_q
+  //   (clears to 0 on rob_bcast_flush matching Isu::clear_wake_state; ZERO cross-bank wire after select).
+  logic                      ld_bgt_tog_q, ld_bgt_tog_d;
   logic [LSU_RQ_IDX_WIDTH:0] rq_demand;
   logic [2:0]                mem_ld_budget;
+  logic [1:0]                mem_ld0_budget, mem_ld1_budget;
   logic                      mem_ld_head_bypass;
   always_comb begin
     logic [LSU_RQ_IDX_WIDTH:0] rem;
+    logic [1:0]                hi_bgt, lo_bgt;
     rem = '0;
     rq_demand = lsu2iss_rq_active + (LSU_RQ_IDX_WIDTH+1)'(exe2iss_inflight_loads);
     if (rq_demand >= (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE - 1)) begin
@@ -108,7 +111,18 @@ module isu
       rem = (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE - 1) - rq_demand;
       mem_ld_budget = (rem >= (LSU_RQ_IDX_WIDTH+1)'(LSU_LDU_COUNT)) ? 3'(LSU_LDU_COUNT) : rem[2:0];
     end
-    mem_ld_head_bypass = (rq_demand < (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE)) && rob_bcast_head_incomplete_valid;
+    hi_bgt             = mem_ld_budget[2:1] + {1'b0, mem_ld_budget[0]};
+    lo_bgt             = mem_ld_budget[2:1];
+    mem_ld0_budget     = ld_bgt_tog_q ? lo_bgt : hi_bgt;
+    mem_ld1_budget     = ld_bgt_tog_q ? hi_bgt : lo_bgt;
+    mem_ld_head_bypass = (mem_ld_budget == 3'd0) &&
+                         (rq_demand < (LSU_RQ_IDX_WIDTH+1)'(LSU_RQ_SIZE)) &&
+                         rob_bcast_head_incomplete_valid;
+    ld_bgt_tog_d       = rob_bcast_flush ? 1'b0 : ~ld_bgt_tog_q;
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) ld_bgt_tog_q <= 1'b0;
+    else        ld_bgt_tog_q <= ld_bgt_tog_d;
   end
 
   assign flush_br    = dec_bcast_mispred && !rob_bcast_flush;
@@ -470,15 +484,47 @@ module isu
     end
   end
 
-  // ---- one instance per issue queue ----
+  // ---- Shared AGU 2/3 arbitration wires between IQ_LD0(20), IQ_LD1(20), and IQ_STA(24) ----
+  localparam int AGU2_P = IQ_AGU_PORT_BASE + 2; // 8: shared LD0.p1 > STA.p1 (when AGU3 busy)
+  localparam int AGU3_P = IQ_AGU_PORT_BASE + 3; // 9: shared LD1.p1 > STA.p1
+
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: bit [0] read only by `ifndef SYNTHESIS ld_head_bypass mutex SVA
+  logic [1:0]               ld0_sel_valid, ld1_sel_valid;
+  /* verilator lint_on UNUSEDSIGNAL */
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: sta_sel_valid unused (AGU 2/3 mux is driven by ld0/ld1_sel_valid)
+  logic [1:0]               sta_sel_valid;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic                     ld0_p1_valid, ld0_p1_cand, ld1_p1_valid, ld1_p1_cand, sta_p1_valid, sta_p1_cand;
+  isu_uop_t                 ld0_p1_uop, ld1_p1_uop, sta_p1_uop;
+  logic [ALU_NUM-1:0]       ld0_p1_byp1, ld0_p1_byp2, ld1_p1_byp1, ld1_p1_byp2, sta_p1_byp1, sta_p1_byp2;
+  logic                     ld0_p1_lsubyp1, ld0_p1_lsubyp2, ld1_p1_lsubyp1, ld1_p1_lsubyp2;
+  logic                     sta_p1_lsubyp1, sta_p1_lsubyp2;
+  logic                     ld0_p1_wbbyp1, ld0_p1_wbbyp2, ld1_p1_wbbyp1, ld1_p1_wbbyp2;
+  logic                     sta_p1_wbbyp1, sta_p1_wbbyp2;
+  logic                     ld0_p1_rf_park, ld1_p1_rf_park, sta_p1_rf_park;
+  logic [LSU_LDU_COUNT-1:0] ld0_p1_spec_mask, ld1_p1_spec_mask, sta_p1_spec_mask;
+  // Track which physical shared AGU (AGU2 vs AGU3) received IQ_STA.p1 last cycle for exact 1-cycle RR rf_cancel routing
+  logic                     sta1_on_agu2_q, sta1_on_agu2_d;
+  assign sta1_on_agu2_d = (rob_bcast_flush || flush_br) ? 1'b0 : (sta_p1_valid && ld1_sel_valid[1]);
+  always_ff @(posedge clk) begin
+    if (!rst_n) sta1_on_agu2_q <= 1'b0;
+    else        sta1_on_agu2_q <= sta1_on_agu2_d;
+  end
+
+  // ---- one instance per physical issue queue (7: INT0, LD0, LD1, STA, STD, FP, INT1) ----
   for (genvar q = 0; q < IQ_NUM; q++) begin : g_iq
-    localparam int SIZE = iq_size(q);
-    localparam int NP   = iq_port_num(q);
-    localparam int EW   = iq_enq_width(q);
+    localparam int SIZE     = iq_size(q);
+    localparam int NP       = iq_port_num(q);
+    localparam int EW       = iq_enq_width(q);
+    localparam bit IS_LD_Q  = (q == IQ_LD0) || (q == IQ_LD1);
+    localparam bit IS_MEM_Q = IS_LD_Q || (q == IQ_STA);
 
     logic [EW-1:0]            enq_valid;
     isu_enq_t                 enq [EW];
     logic [READY_NUM_W-1:0]   iq_ready_num;
+    /* verilator lint_off UNUSEDSIGNAL */  // waiver: sel_valid_out read only by IQ_LD0/LD1/STA
+    logic [NP-1:0]            g_sel_valid;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [NP-1:0]            g_valid, g_cand, g_gate_ok, g_rf_cn;
     logic [WB_NCLS-1:0]       g_cls_free [NP];
     isu_uop_t                 g_uop [NP];
@@ -486,9 +532,11 @@ module isu
     logic [ALU_NUM-1:0]       g_byp2 [NP];
     logic [NP-1:0]            g_lsubyp1, g_lsubyp2, g_wbbyp1, g_wbbyp2, g_rf_park;
     logic [LSU_LDU_COUNT-1:0] g_spec_mask [NP];
+    /* verilator lint_off UNUSEDSIGNAL */  // waiver: non-FP/non-ALU ports of split mem IQs tie off at shared AGU mux
     logic [NP-1:0]            g_fpw, g_fp_f1, g_fw_ok;
     logic [INT_W-1:0]         g_fw_preg [NP];
     logic [WB_NCLS-1:0]       g_fp_cls1h [NP], g_wb_cls1h [NP];
+    /* verilator lint_on UNUSEDSIGNAL */
 
     for (genvar w = 0; w < EW; w++) begin : g_enq
       localparam int DW_IDX = q * IQ_DISPATCH_WIDTH + w;
@@ -533,33 +581,83 @@ module isu
 
     for (genvar p = 0; p < NP; p++) begin : g_port
       localparam int PP = iq_port(q, p);
-      assign g_gate_ok[p]            = gate_ok_all[PP];
-      assign g_cls_free[p]           = iss_cls_free[PP];
-      assign g_rf_cn[p]              = prf2iss_rf_cancel[PP];
-      assign grant_valid[PP]         = g_valid[p];
-      assign cand_valid_all[PP]      = g_cand[p];
-      assign grant_uop[PP]           = g_uop[p];
-      assign grant_src1_byp[PP]      = g_byp1[p];
-      assign grant_src2_byp[PP]      = g_byp2[p];
-      assign grant_src1_lsubyp_all[PP] = g_lsubyp1[p];
-      assign grant_src2_lsubyp_all[PP] = g_lsubyp2[p];
-      assign grant_src1_wbbyp_all[PP]  = g_wbbyp1[p];
-      assign grant_src2_wbbyp_all[PP]  = g_wbbyp2[p];
-      assign grant_rf_park_all[PP]     = g_rf_park[p];
-      assign grant_spec_mask_all[PP] = g_spec_mask[p];
-      assign grant_fpw_all[PP]      = g_fpw[p];
-      assign grant_fp_f1_all[PP]    = g_fp_f1[p];
-      assign grant_fp_cls1h_all[PP] = g_fp_cls1h[p];
-      assign grant_wb_cls1h_all[PP] = g_wb_cls1h[p];
-      assign grant_fw_ok_all[PP]    = g_fw_ok[p];
-      assign grant_fw_preg_all[PP]  = g_fw_preg[p];
+      if (q == IQ_STA && p == 1) begin : g_sta_p1_in
+        assign g_gate_ok[p]  = !ld1_sel_valid[1] || !ld0_sel_valid[1];
+        assign g_cls_free[p] = iss_cls_free[AGU3_P];
+        assign g_rf_cn[p]    = sta1_on_agu2_q ? prf2iss_rf_cancel[AGU2_P] : prf2iss_rf_cancel[AGU3_P];
+      end else begin : g_norm_in
+        assign g_gate_ok[p]  = gate_ok_all[PP];
+        assign g_cls_free[p] = iss_cls_free[PP];
+        assign g_rf_cn[p]    = prf2iss_rf_cancel[PP];
+      end
+      if (!(IS_MEM_Q && p == 1)) begin : g_direct_out
+        assign grant_valid[PP]           = g_valid[p];
+        assign cand_valid_all[PP]        = g_cand[p];
+        assign grant_uop[PP]             = g_uop[p];
+        assign grant_src1_byp[PP]        = g_byp1[p];
+        assign grant_src2_byp[PP]        = g_byp2[p];
+        assign grant_src1_lsubyp_all[PP] = g_lsubyp1[p];
+        assign grant_src2_lsubyp_all[PP] = g_lsubyp2[p];
+        assign grant_src1_wbbyp_all[PP]  = g_wbbyp1[p];
+        assign grant_src2_wbbyp_all[PP]  = g_wbbyp2[p];
+        assign grant_rf_park_all[PP]     = g_rf_park[p];
+        assign grant_spec_mask_all[PP]   = g_spec_mask[p];
+        assign grant_fpw_all[PP]         = g_fpw[p];
+        assign grant_fp_f1_all[PP]       = g_fp_f1[p];
+        assign grant_fp_cls1h_all[PP]    = g_fp_cls1h[p];
+        assign grant_wb_cls1h_all[PP]    = g_wb_cls1h[p];
+        assign grant_fw_ok_all[PP]       = g_fw_ok[p];
+        assign grant_fw_preg_all[PP]     = g_fw_preg[p];
+      end
+    end
+
+    if (q == IQ_LD0) begin : g_ld0_sh
+      assign ld0_sel_valid    = g_sel_valid;
+      assign ld0_p1_valid     = g_valid[1];
+      assign ld0_p1_cand      = g_cand[1];
+      assign ld0_p1_uop       = g_uop[1];
+      assign ld0_p1_byp1      = g_byp1[1];
+      assign ld0_p1_byp2      = g_byp2[1];
+      assign ld0_p1_lsubyp1   = g_lsubyp1[1];
+      assign ld0_p1_lsubyp2   = g_lsubyp2[1];
+      assign ld0_p1_wbbyp1    = g_wbbyp1[1];
+      assign ld0_p1_wbbyp2    = g_wbbyp2[1];
+      assign ld0_p1_rf_park   = g_rf_park[1];
+      assign ld0_p1_spec_mask = g_spec_mask[1];
+    end else if (q == IQ_LD1) begin : g_ld1_sh
+      assign ld1_sel_valid    = g_sel_valid;
+      assign ld1_p1_valid     = g_valid[1];
+      assign ld1_p1_cand      = g_cand[1];
+      assign ld1_p1_uop       = g_uop[1];
+      assign ld1_p1_byp1      = g_byp1[1];
+      assign ld1_p1_byp2      = g_byp2[1];
+      assign ld1_p1_lsubyp1   = g_lsubyp1[1];
+      assign ld1_p1_lsubyp2   = g_lsubyp2[1];
+      assign ld1_p1_wbbyp1    = g_wbbyp1[1];
+      assign ld1_p1_wbbyp2    = g_wbbyp2[1];
+      assign ld1_p1_rf_park   = g_rf_park[1];
+      assign ld1_p1_spec_mask = g_spec_mask[1];
+    end else if (q == IQ_STA) begin : g_sta_sh
+      assign sta_sel_valid    = g_sel_valid;
+      assign sta_p1_valid     = g_valid[1];
+      assign sta_p1_cand      = g_cand[1];
+      assign sta_p1_uop       = g_uop[1];
+      assign sta_p1_byp1      = g_byp1[1];
+      assign sta_p1_byp2      = g_byp2[1];
+      assign sta_p1_lsubyp1   = g_lsubyp1[1];
+      assign sta_p1_lsubyp2   = g_lsubyp2[1];
+      assign sta_p1_wbbyp1    = g_wbbyp1[1];
+      assign sta_p1_wbbyp2    = g_wbbyp2[1];
+      assign sta_p1_rf_park   = g_rf_park[1];
+      assign sta_p1_spec_mask = g_spec_mask[1];
     end
 
     assign iss2dis_ready_num[q] = iq_ready_num;
 
     isu_iq #(.SIZE(SIZE), .DW(EW), .NP(NP), .QID(q),
-             .AGE_EN((q == IQ_MEM) || (q == IQ_INT0) || (q == IQ_INT1)),
-             .HAS_SRC2(q != IQ_MEM),
+             .AGE_EN(IS_MEM_Q || (q == IQ_INT0) || (q == IQ_INT1)),
+             .CAP_READY(!IS_MEM_Q),
+             .HAS_SRC2(!IS_MEM_Q),
              .HAS_SRC3(q == IQ_FP),
              .HAS_CANCEL(1'b1),
              .SRC1_DOM((q == IQ_FP) ? 1 : 0),
@@ -579,8 +677,8 @@ module isu
       .fast_valid(fast_wake_valid), .fast_preg(fast_wake_preg),
       .gate_ok(g_gate_ok), .cls_free(g_cls_free),
       .fp_free1_cls(fp_free1_cls),
-      .ld_budget((q == IQ_MEM) ? mem_ld_budget : 3'(LSU_LDU_COUNT)),
-      .ld_head_bypass((q == IQ_MEM) ? mem_ld_head_bypass : 1'b0),
+      .ld_budget((q == IQ_LD0) ? mem_ld0_budget : ((q == IQ_LD1) ? mem_ld1_budget : 2'd2)),
+      .ld_head_bypass(IS_LD_Q ? mem_ld_head_bypass : 1'b0),
       .ld_head_rob_idx(rob_bcast_head_incomplete_rob_idx),
       .issue_block(issue_block), .flush_all(rob_bcast_flush), .flush_br(flush_br),
       .flush_rob_idx(dec_bcast_redirect_rob_idx), .flush_rob_flag(dec_bcast_redirect_rob_flag),
@@ -588,7 +686,7 @@ module isu
       .fast_cancel_raw(fast_cancel_raw),
       .fast_cancel_valid_chk(fast_cancel_valid), .fast_cancel_preg_chk(fast_cancel_preg),
       .rf_cn_mask(g_rf_cn),
-      .ready_num(iq_ready_num), .cand_valid(g_cand), .grant_valid(g_valid),
+      .ready_num(iq_ready_num), .sel_valid_out(g_sel_valid), .cand_valid(g_cand), .grant_valid(g_valid),
       .grant_uop(g_uop), .grant_src1_byp(g_byp1), .grant_src2_byp(g_byp2),
       .grant_src1_lsubyp(g_lsubyp1), .grant_src2_lsubyp(g_lsubyp2),
       .grant_src1_wbbyp(g_wbbyp1), .grant_src2_wbbyp(g_wbbyp2), .grant_rf_park(g_rf_park),
@@ -596,6 +694,65 @@ module isu
       .grant_fpw(g_fpw), .grant_fp_cls1h(g_fp_cls1h), .grant_wb_cls1h(g_wb_cls1h), .grant_fp_f1(g_fp_f1),
       .grant_fw_ok(g_fw_ok), .grant_fw_preg(g_fw_preg));
   end
+
+  // ---- Shared AGU 2 (LD0.p1 > STA.p1 when AGU 3 busy) and AGU 3 (LD1.p1 > STA.p1) 2:1 output muxes ----
+  // Select control ld0_sel_valid[1] / ld1_sel_valid[1] derives from early L/H has_two (~95ps, well before payload).
+  assign grant_valid[AGU2_P]           = ld0_sel_valid[1] ? ld0_p1_valid : (ld1_sel_valid[1] ? sta_p1_valid : 1'b0);
+  assign cand_valid_all[AGU2_P]        = ld0_sel_valid[1] ? ld0_p1_cand  : (ld1_sel_valid[1] ? sta_p1_cand  : 1'b0);
+  assign grant_uop[AGU2_P]             = ld0_sel_valid[1] ? ld0_p1_uop       : sta_p1_uop;
+  assign grant_src1_byp[AGU2_P]        = ld0_sel_valid[1] ? ld0_p1_byp1      : sta_p1_byp1;
+  assign grant_src2_byp[AGU2_P]        = ld0_sel_valid[1] ? ld0_p1_byp2      : sta_p1_byp2;
+  assign grant_src1_lsubyp_all[AGU2_P] = ld0_sel_valid[1] ? ld0_p1_lsubyp1   : sta_p1_lsubyp1;
+  assign grant_src2_lsubyp_all[AGU2_P] = ld0_sel_valid[1] ? ld0_p1_lsubyp2   : sta_p1_lsubyp2;
+  assign grant_src1_wbbyp_all[AGU2_P]  = ld0_sel_valid[1] ? ld0_p1_wbbyp1    : sta_p1_wbbyp1;
+  assign grant_src2_wbbyp_all[AGU2_P]  = ld0_sel_valid[1] ? ld0_p1_wbbyp2    : sta_p1_wbbyp2;
+  assign grant_rf_park_all[AGU2_P]     = ld0_sel_valid[1] ? ld0_p1_rf_park   : sta_p1_rf_park;
+  assign grant_spec_mask_all[AGU2_P]   = ld0_sel_valid[1] ? ld0_p1_spec_mask : sta_p1_spec_mask;
+  assign grant_fpw_all[AGU2_P]         = 1'b0;
+  assign grant_fp_f1_all[AGU2_P]       = 1'b1;
+  assign grant_fp_cls1h_all[AGU2_P]    = '0;
+  assign grant_wb_cls1h_all[AGU2_P]    = '0;
+  assign grant_fw_ok_all[AGU2_P]       = 1'b0;
+  assign grant_fw_preg_all[AGU2_P]     = '0;
+
+  assign grant_valid[AGU3_P]           = ld1_sel_valid[1] ? ld1_p1_valid     : sta_p1_valid;
+  assign cand_valid_all[AGU3_P]        = ld1_sel_valid[1] ? ld1_p1_cand      : sta_p1_cand;
+  assign grant_uop[AGU3_P]             = ld1_sel_valid[1] ? ld1_p1_uop       : sta_p1_uop;
+  assign grant_src1_byp[AGU3_P]        = ld1_sel_valid[1] ? ld1_p1_byp1      : sta_p1_byp1;
+  assign grant_src2_byp[AGU3_P]        = ld1_sel_valid[1] ? ld1_p1_byp2      : sta_p1_byp2;
+  assign grant_src1_lsubyp_all[AGU3_P] = ld1_sel_valid[1] ? ld1_p1_lsubyp1   : sta_p1_lsubyp1;
+  assign grant_src2_lsubyp_all[AGU3_P] = ld1_sel_valid[1] ? ld1_p1_lsubyp2   : sta_p1_lsubyp2;
+  assign grant_src1_wbbyp_all[AGU3_P]  = ld1_sel_valid[1] ? ld1_p1_wbbyp1    : sta_p1_wbbyp1;
+  assign grant_src2_wbbyp_all[AGU3_P]  = ld1_sel_valid[1] ? ld1_p1_wbbyp2    : sta_p1_wbbyp2;
+  assign grant_rf_park_all[AGU3_P]     = ld1_sel_valid[1] ? ld1_p1_rf_park   : sta_p1_rf_park;
+  assign grant_spec_mask_all[AGU3_P]   = ld1_sel_valid[1] ? ld1_p1_spec_mask : sta_p1_spec_mask;
+  assign grant_fpw_all[AGU3_P]         = 1'b0;
+  assign grant_fp_f1_all[AGU3_P]       = 1'b1;
+  assign grant_fp_cls1h_all[AGU3_P]    = '0;
+  assign grant_wb_cls1h_all[AGU3_P]    = '0;
+  assign grant_fw_ok_all[AGU3_P]       = 1'b0;
+  assign grant_fw_preg_all[AGU3_P]     = '0;
+
+`ifndef SYNTHESIS
+  logic ld_bgt_grants_ok;
+  always_comb begin
+    int ld_grants, max_ld;
+    ld_grants = int'(grant_valid[IQ_AGU_PORT_BASE + 0]) + int'(grant_valid[IQ_AGU_PORT_BASE + 1]) +
+                int'(grant_valid[AGU2_P] && ld0_sel_valid[1]) +
+                int'(grant_valid[AGU3_P] && ld1_sel_valid[1]);
+    max_ld = (mem_ld_budget != 3'd0) ? int'(mem_ld_budget) : (mem_ld_head_bypass ? 1 : 0);
+    ld_bgt_grants_ok = (ld_grants <= max_ld);
+  end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    ({1'b0, mem_ld0_budget} + {1'b0, mem_ld1_budget}) == mem_ld_budget)
+    else $error("[isu] ld0_budget(%0d) + ld1_budget(%0d) != ld_budget(%0d)",
+                mem_ld0_budget, mem_ld1_budget, mem_ld_budget);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(mem_ld_head_bypass && ld0_sel_valid[0] && ld1_sel_valid[0]))
+    else $error("[isu] duplicate head_incomplete_rob_idx match across IQ_LD0 and IQ_LD1");
+  assert property (@(posedge clk) disable iff (!rst_n) ld_bgt_grants_ok)
+    else $error("[isu] ReplayQueue load budget overflow");
+`endif
 
   assign iss2prf_valid          = grant_valid;
   assign iss2prf_src1_byp       = grant_src1_byp;

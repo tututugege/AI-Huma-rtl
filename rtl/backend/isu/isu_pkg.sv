@@ -23,13 +23,15 @@ package isu_pkg;
   // op classes with a multi-cycle FP latency (delayed wake-up, FP register write reservation)
   localparam op_set_t MASK_FPD = MASK_FMA | MASK_FMISC | MASK_FDIV | MASK_I2F;
   // ---- issue queues and issue ports (config.h GLOBAL_IQ_CONFIG / GLOBAL_ISSUE_PORT_CONFIG) ----------
-  localparam int IQ_NUM  = 5;                               // IQ_INT0, IQ_MEM, IQ_STD, IQ_FP, IQ_INT1 (BR merged)
-  localparam int IQ_INT0 = 0;                               // first integer + branch queue (ports 0, 1, 4)
-  localparam int IQ_MEM  = 1;                               // one queue for the loads and the store addresses
-  localparam int IQ_STD  = 2;                               // store-data queue
-  localparam int IQ_FP   = 3;
-  localparam int IQ_INT1 = 4;                               // second integer + branch queue (ports 2, 3, 5)
-  localparam int IQ_DISPATCH_WIDTH = DECODE_WIDTH;          // enqueue lanes per IQ
+  localparam int IQ_NUM  = dis_pkg::IQ_NUM;                 // 7: INT0, LD0, LD1, STA, STD, FP, INT1
+  localparam int IQ_INT0 = dis_pkg::IQ_INT;                 // first integer + branch queue (ports 0, 1, 4)
+  localparam int IQ_LD0  = dis_pkg::IQ_LD0;                 // load bank 0 (20 slots -> AGU 0, shared AGU 2)
+  localparam int IQ_LD1  = dis_pkg::IQ_LD1;                 // load bank 1 (20 slots -> AGU 1, shared AGU 3)
+  localparam int IQ_STA  = dis_pkg::IQ_STA;                 // store-address queue (24 slots -> AGU 4, shared AGU 3/2)
+  localparam int IQ_STD  = dis_pkg::IQ_STD;                 // store-data queue (24 slots -> STD 0, 1)
+  localparam int IQ_FP   = dis_pkg::IQ_FP;                  // FP queue (32 slots -> FP 0, 1, 2)
+  localparam int IQ_INT1 = dis_pkg::IQ_INT1;                // second integer + branch queue (ports 2, 3, 5)
+  localparam int IQ_DISPATCH_WIDTH = dis_pkg::IQ_PORTS;     // active enqueue lanes per physical IQ (4)
 
   localparam int WAKE_NUM = MAX_WAKEUP_PORTS;               // iss_awake channels
   localparam int READY_NUM_W = IQ_READY_NUM_WIDTH;          // iss2dis.ready_num width
@@ -37,49 +39,43 @@ package isu_pkg;
   function automatic int iq_size(int q);
     case (q)
       IQ_INT0: return IQ_INT_SIZE;
-      IQ_MEM:  return IQ_MEM_SIZE;
+      IQ_LD0:  return IQ_LD_SIZE;
+      IQ_LD1:  return IQ_LD_SIZE;
+      IQ_STA:  return IQ_STA_SIZE;
       IQ_STD:  return IQ_STD_SIZE;
       IQ_FP:   return FP_IQ_SIZE;
       default: return IQ_INT_SIZE;
     endcase
   endfunction
 
-  // enqueue lanes of queue q (config.h IQ_*_ENQ_WIDTH); dispatch fills lanes 0.. in order, higher lanes are unused
+  // enqueue lanes of queue q (config.h IQ_*_ENQ_WIDTH); dispatch fills lanes 0.. in order
   function automatic int iq_enq_width(int q);
-    case (q)
-      IQ_INT0: return IQ_INT_ENQ_WIDTH;
-      IQ_MEM:  return IQ_MEM_ENQ_WIDTH;
-      IQ_STD:  return IQ_STD_ENQ_WIDTH;
-      IQ_FP:   return FP_IQ_ENQ_WIDTH;
-      default: return IQ_INT_ENQ_WIDTH;
-    endcase
-  endfunction
-
-  function automatic int iq_port_base(int q);
-    case (q)
-      IQ_INT0: return IQ_ALU_PORT_BASE;
-      IQ_MEM:  return IQ_AGU_PORT_BASE;
-      IQ_STD:  return IQ_STD_PORT_BASE;
-      IQ_FP:   return IQ_FP_PORT_BASE;
-      default: return IQ_ALU_PORT_BASE;
-    endcase
+    return dis_pkg::dis_iq_enq_w(q);
   endfunction
 
   function automatic int iq_port_num(int q);
     case (q)
-      IQ_INT0: return 3;                                        // queue 0 has the ports 0, 1, 4 ...
-      IQ_INT1: return 3;                                        // ... and queue 4 (IQ_INT1) the ports 2, 3, 5
-      IQ_MEM:  return LSU_AGU_COUNT;                            // the memory queue serves the 5 physical AGU ports
-      IQ_STD:  return LSU_SDU_COUNT;
-      default: return ISSUE_WIDTH - IQ_FP_PORT_BASE;            // the FP ports come last
+      IQ_INT0: return 3;                                        // ports 0, 1, 4
+      IQ_INT1: return 3;                                        // ports 2, 3, 5
+      IQ_LD0:  return 2;                                        // AGU 0 (LD-only), AGU 2 (shared LD>STA)
+      IQ_LD1:  return 2;                                        // AGU 1 (LD-only), AGU 3 (shared LD>STA)
+      IQ_STA:  return 2;                                        // AGU 4 (STA-only), AGU 3/2 (shared when free)
+      IQ_STD:  return LSU_SDU_COUNT;                            // STD 0, 1
+      default: return ISSUE_WIDTH - IQ_FP_PORT_BASE;            // FP ports 13, 14, 15
     endcase
   endfunction
 
-  // physical issue port of port p of queue q (the two INT queues split the six ALU ports 0, 1, 4 / 2, 3, 5)
+  // physical issue port of port p of queue q (for IQ_STA p=1, returns AGU 3; AGU 2/3 have identical shared cap)
   function automatic int iq_port(int q, int p);
-    if (q == IQ_INT1) return (p == 0) ? 2 : (p == 1) ? 3 : 5;
-    if (q == IQ_INT0) return (p == 0) ? 0 : (p == 1) ? 1 : 4;
-    return iq_port_base(q) + p;
+    case (q)
+      IQ_INT0: return (p == 0) ? 0 : (p == 1) ? 1 : 4;
+      IQ_INT1: return (p == 0) ? 2 : (p == 1) ? 3 : 5;
+      IQ_LD0:  return (p == 0) ? (IQ_AGU_PORT_BASE + 0) : (IQ_AGU_PORT_BASE + 2);
+      IQ_LD1:  return (p == 0) ? (IQ_AGU_PORT_BASE + 1) : (IQ_AGU_PORT_BASE + 3);
+      IQ_STA:  return (p == 0) ? (IQ_AGU_PORT_BASE + 4) : (IQ_AGU_PORT_BASE + 3);
+      IQ_STD:  return IQ_STD_PORT_BASE + p;
+      default: return IQ_FP_PORT_BASE + p;
+    endcase
   endfunction
 
   // capability mask of physical issue port p (the table is dis_pkg::issue_port_cap)
