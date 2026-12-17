@@ -80,6 +80,20 @@ package bpu_types_pkg;
     btbx_pay_t               pay;   // 94b
   } ftb_ent_t; // 108 bits (4 ways = 432b = exact 6 x 72b -> 24 x sm12_hsrf_512x72_wm)
 
+  // 3-Block Ahead FTB (AFTB-4K 8w): 8 x 108b = 864b set + S2->S3 FastFill enqueue request
+  typedef ftb_ent_t [AFTB_WAYS-1:0] aftb_set_t;
+
+  typedef struct packed {
+    logic                  valid;
+    logic [AFTB_SET_W-1:0] set;
+    logic [AFTB_TAG_W-1:0] tag;
+    logic                  hit;
+    logic [AFTB_WAY_W-1:0] way;
+    logic                  inv_v;
+    logic [AFTB_WAY_W-1:0] inv_way;
+    ftb_ent_t              ent;
+  } aftb_enq_t;
+
   typedef struct packed {
     logic [FTB_FAR_N-1:0]       valid;
     logic [FTB_FAR_N-1:0][17:0] hi18;
