@@ -96,11 +96,12 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     .refetch(e_refetch),
     .s0_base(e_s0_base), .s0_bnd(e_s0_bnd), .spec_ex_fh(e_spec_ex_fh), .prev_base_q(e_prev_base),
     .s0_ras_nonempty(e_s0_ras_ne), .s0_ras_top(e_s0_ras_top),
-    .ah_a1_raw_q(e_ah_a1_raw), .ftb0_hit(e_ftb0_hit), .ftb0_pay(e_ftb0_pay),
+    .ah_a1_raw_q(e_ah_a1_raw), .ah_aftb_a1_q('0), .ftb0_hit(e_ftb0_hit), .ftb0_pay(e_ftb0_pay),
     .ftb0_pre(make_ftb0_pre(e_s0_base[12:1], e_ftb0_pay)), .far_hi(e_far_hi), .ah_use_alt(e_ah_use_alt),
     .r1_q(e_r1), .r1_ah_meta_q(e_r1_ah_meta), .self0_v_q(e_self0_v), .self0_raw_q(e_self0_raw),
     .s2_ftb_hit(e_s2_ftb_hit), .s2_ftb_way(e_s2_ftb_way), .s2_ftb_ent(e_s2_ftb_ent), .blk_seq_q(e_blk_seq),
     .ah_src_v(e_ah_src_v), .ah_hit(e_ah_hit), .s0_ah_dir_itt(e_s0_ah_dir_itt), .g0(e_g0), .s0_ah_meta(e_s0_ah_meta),
+    .s0_aftb_hit(), .s0_aftb_used(), .s0_aftb_way(), .s0_aftb_inv_v(), .s0_aftb_inv_way(),
     .fin(e_fin), .fin_diff(e_fin_diff), .s2_ah_self0(e_s2_ah_self0), .s2_ftb1_meta(e_s2_ftb1_meta), .s2_ah_meta(e_s2_ah_meta),
     .out_pred_dir(e_out_pred_dir), .out_alt_pred(e_out_alt_pred), .out_pcpn(e_out_pcpn), .out_blk_id(e_out_blk_id)
   );

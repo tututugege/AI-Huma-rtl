@@ -12,9 +12,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  sram_cfg_t                sram_cfg,
 `endif
   input  logic                     refetch,
-  // S0 uFTB + A0 2-Ahead 1RW SRAM read launch (per-way Skew-TAGE bank requests)
+  // S0 uFTB + A0 2-Ahead 1RW SRAM read launch (per-way Skew-TAGE bank requests + AFTB 4K 8w)
   input  logic [XLEN_BITS-1:0]     s0_base,
   input  logic                     ah_rd_en,
+  input  logic [XLEN_BITS-1:0]     ah_rd_key_base,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req0,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req1,
   input  ex_tage_ix_t              ah_rd_ex_ix,
@@ -24,6 +25,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output ftb0_pre_t                ftb0_pre,
   output far_hi_state_t            far_hi,
   output ftb_ah_raw_t              ah_sram_raw,
+  output aftb_set_t                ah_aftb_sram_raw,
   output logic [63:0]              ah_use_alt,
   // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 8m 1RW reads; S1 matches/pre-reduces -> S2 FF
   input  logic                     s0_ftb_read,
@@ -52,10 +54,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output lp_s2_slot_out_t          s2_lp_o   [FTB_SLOTS],
   input  logic                     s3_loop_upd_v,
   input  lp_s2_upd_t               s3_loop_upd,
-  // S2/S3 uFTB FastFill (active only when commit upd_en == 0)
+  // S2/S3 uFTB FastFill (active only when commit upd_en == 0) + S2 AFTB FastFill enqueue
   input  logic                     ff_en,
   input  logic [XLEN_BITS-1:0]     ff_base,
   input  ftb_ent_t                 ff_ent,
+  input  aftb_enq_t                aftb_enq_i,
   // Registered T1 commit update from bpu_ftb_brq (ZERO T0 read!)
   input  logic                     upd_en,
   input  logic [XLEN_BITS-1:0]     upd_start,
@@ -306,7 +309,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
       if (upd_en || ff_en) begin
         uftb_wr_w18_q       <= upd_en ? upd_start[UFTB_W_BITS:1] : ff_base[UFTB_W_BITS:1];
         uftb_wr_pay_q       <= upd_en ? ftb1_new_ent.pay : ff_ent.pay;
-        uftb_wr_has_taken_q <= upd_en ? upd_br.actual_dir : 1'b1;
+        // uFTB Selective Fill (SEL=1): commit allocates only on ah_cold (!upd_ah_v); hits still update
+        uftb_wr_has_taken_q <= upd_en ? (upd_br.actual_dir && !upd_ah_v) : 1'b1;
       end
       uftb_clr_en_q <= clr_en && uftb_clr_pos.vok;
       if (clr_en && uftb_clr_pos.vok) begin
@@ -322,6 +326,13 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .wr_en(uftb_wr_en_q), .wr_w18(uftb_wr_w18_q),
     .wr_pay(uftb_wr_pay_q), .wr_has_taken(uftb_wr_has_taken_q),
     .clr_en(uftb_clr_en_q), .clr_w18(uftb_clr_w18_q), .clr_off(uftb_clr_off_q)
+  );
+
+  // ---- 1b. 3-Block Ahead FTB (AFTB-4K 8-Way 1-Bank 1RW: 512x8w -> 12x 512x72_wm, HOLD_RD0=1, PAW) ----
+  bpu_aftb u_aftb (
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
+    .rd_en(ah_rd_en), .rd_key_base(ah_rd_key_base), .rd_set_o(ah_aftb_sram_raw),
+    .enq_i(aftb_enq_i)
   );
 
   // ---- 2. Main FTB1 (2048x4 = 4-Bank 512x4w 1RW -> 24 x 512x72_wm + FarHi-16 pool) ----

@@ -34,6 +34,16 @@ package bpu_stage_pkg;
   localparam int BT_IDX_W    = $clog2(BT_SETS);      // 9
   localparam int BT_TAG_W    = BPU_BT_TAGB;          // 12
 
+  // ---- 3-Block Ahead FTB (AFTB-4K 8-Way 1-Bank 1RW: 512x8w -> 12x sm12_hsrf_512x72_wm) ----
+  localparam int AFTB_SETS    = BPU_AFTB_SETS;        // 512
+  localparam int AFTB_WAYS    = BPU_AFTB_WAYS;        // 8
+  localparam int AFTB_BANKS   = BPU_AFTB_BANKS;       // 1
+  localparam int AFTB_SET_W   = $clog2(AFTB_SETS);    // 9
+  localparam int AFTB_WAY_W   = $clog2(AFTB_WAYS);    // 3
+  localparam int AFTB_TAG_W   = BPU_AFTB_TAGB;        // 13
+  localparam int AFTB_WRBUF_N = BPU_AFTB_WRBUF;       // 4
+  localparam int AFTB_WRB_N   = BPU_AFTB_WRB_N;       // 8
+
   // ---- Deep-Macro Multi-Bank 1RW geometry & 38-bit Sv39 VA target compression ----
   // BPU_FTB1_BANKS (4) is exported from trace-model/include/config.h via ttg_cfg_pkg
   localparam int BPU_AH_TAGE_BANKS = 4;  // 4-Bank 1RW (512-deep x 128b -> 48 x 512x72 macros across 6 tables)
@@ -147,6 +157,21 @@ package bpu_stage_pkg;
     mask = (32'd1 << tag_w) - 32'd1;
     return (w >> set_w) & mask;
   endfunction
+
+  // ---- AFTB PC-only set hash & 13-bit folded cur_base tag hash ----
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [AFTB_SET_W-1:0] aftb_set_hash(input logic [XLEN_BITS-1:0] pc);
+    logic [31:0] w;
+    w = 32'(pc >> SLOT_SHIFT);
+    return AFTB_SET_W'(w ^ (w >> AFTB_SET_W));
+  endfunction
+
+  function automatic logic [AFTB_TAG_W-1:0] aftb_tag_hash(input logic [XLEN_BITS-1:0] pc);
+    logic [31:0] w;
+    w = 32'(pc >> SLOT_SHIFT);
+    return AFTB_TAG_W'(w ^ (w >> AFTB_TAG_W) ^ (w >> (2 * AFTB_TAG_W)));
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // ---- Predecode false-branch clear: slot offset of clr_pc in the entry at clr_base ----
   // vok: clr_pc lies in the block (or is the carried slot just before it); off: slot offset to clear.
@@ -270,6 +295,11 @@ package bpu_stage_pkg;
     logic                   sq;
     logic                   ah_v;
     logic                   ah_hit;
+    logic                   s0_aftb_hit;
+    logic                   s0_aftb_used;
+    logic [AFTB_WAY_W-1:0]  s0_aftb_way;
+    logic                   s0_aftb_inv_v;
+    logic [AFTB_WAY_W-1:0]  s0_aftb_inv_way;
     logic [XLEN_BITS-1:0]   ah_key_base;
     logic [XLEN_BITS-1:0]   prev_base;
     ex_fh0_t                ah_key_ex_fh;
