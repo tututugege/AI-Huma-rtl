@@ -54,7 +54,7 @@ depth: TSMC 28nm DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 | 入 | `rob_bcast_flush` | 全局冲刷 |
 | 入 | `rob_commit_{valid, uop_ftq_idx, uop_ftq_offset, uop_ftq_is_last}[8]` | 退休 |
 | 入 | `ftq_prf_pc_req_{ftq_idx, ftq_offset}[4]`、`ftq_rob_pc_req_{ftq_idx, ftq_offset}[1]`（没有 valid：每拍都读）、`ftq_dis_req_{ftq_idx, ftq_offset}[8]` | 读请求 |
-| 出 | `ftq2fe`（`ftq_fe_view_t`） | 给前端的寄存视图（`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`ifu_addr`、`ifu_next_set_idx`、`pd_*` 等） |
+| 出 | `ftq2fe`（`ftq_fe_view_t`） | 给前端的寄存视图（`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_set_idx`、`pd_*` 等） |
 | 出 | `ftq2front_ready`、`ftq2front_fire[16]` | 前端握手 |
 | 出 | `ibuf2idu_valid[8]`、`ibuf2idu_entry[8]`（`ib_entry_t`） | 发给 IDU |
 | 出 | `ftq_prf_pc_resp_*`（pc、预测方向、`is_rvc`、`next_pc`）、`ftq_rob_pc_resp_*`（pc、`is_rvc`） | 读响应 |
@@ -107,7 +107,7 @@ depth: TSMC 28nm DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 
 ### 5.3 读口（`ftq_pc`、`ftq_meta`、`ftq_bpu`）
 
-- 前端 `pd_ptr` 视图（`pd_base_pc`、`pd_out_pred_dir`、`pd_out_next_pc`）：由 `ftq_pc` 内的 1 项寄存缓存 `pd_head_*_q`（144 FF）直接驱动，省去前端预译码前的 64:1 组合选路；每拍按 `(!rst_n || flush) > recover > pd_fire > stay` 同步更新并前递同拍 S0 / S2 / mispred 写入（`pd_fire` 仅驱动末级 2:1 选择），保证与 `mem_q[pd_ptr]` 逐拍严格相等；
+- 前端 `pd_ptr` 视图（`pd_base_pc`、`pd_out_pred_dir`、`pd_out_next_pc`）：由 `ftq_pc` 内的 1 项寄存缓存 `pd_head_*_q`（144 FF）直接驱动，省去前端预译码前的 64:1 组合选路；每拍按 `(!rst_n || flush) > recover > pd_fire > stay` 同步更新并前递同拍 S0 / S2 或 S3 `sc_patch_en` / mispred 写入（`pd_fire` 仅驱动末级 2:1 选择），保证与 `mem_q[pd_ptr]` 逐拍严格相等；
 - 槽 i 的 pc 由 `{pc0, carry}` 重建：`i == 0` 时是 `pc0`，否则 `pc0 + (i + carry) << SLOT_SHIFT`（`ent_pc`；携带块的 `pc0` = 基址 - 2）；槽的 `next_pc` 直接是该项的 `next_pc`；
 - EXU 4 口是随机读；ROB 队头和退休 8 口共用以 `comm_ptr` 为起点的 8 bank 窗口；分派 8 口共用以 `dis_idx[0]` 为起点的窗口；
 - 训练元数据 `ftq_meta` 使用 8-bank FF 阵列，退休那拍按寄存态 `comm_ptr` 窗口读；
@@ -145,6 +145,8 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-17（合入 `rtl/bpu-late-s3` + `FT-002` `pd_head` 前递对齐）：`ftq_ptr` 新增寄存比较输出 `pd_at_s2_m1 = (pd_ptr_q == s2_ptr_q - 1)` 经 `ftq2fe` 回传前端；`ftq_pc` 新增与 `s2_wr_en` 互斥的 `sc_patch_en` 写入 `mem_q[s2_idx - 1].{pred_taken, next_pc}` 并同步前递至 4 路 `pd_head_*_d` 缓存候选（附 SVA 互斥与 `pd_head_*_q === mem_q[pd_idx]` 断言）。
 
 - 2026-12-16（`rtl/w2-ibuf-reg`，Wave 2 Wall F 0 周期时序优化）：
   1. **Cut 1（`ftq_pc` `pd_head` 单项寄存缓存）**：新增 `pd_head_pc0_q` / `pd_head_pred_dir_q` / `pd_head_next_pc_q`（144 FF）直接驱动 `pd_base_pc` / `pd_out_pred_dir` / `pd_out_next_pc`，消除预译码发射端的 64:1 组合读口（~225 ps），完整前递 S0 / S2 / mispred / flush / reset 并发边（`pd_fire` 仅控末级 2:1 选路）；

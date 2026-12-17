@@ -14,7 +14,7 @@ module eq_ctrl import ttg_cfg_pkg::*; #(parameter int NCYC = 1000000) ();
   logic [XLEN_BITS-1:0] be_addr, chk_addr;
   logic [XLEN_BITS-1:0] o_ra, n_ra;
   logic [1:0]           o_dt, n_dt;
-  logic                 o_gr, o_ifu, o_pcr, o_rr, o_s0, o_s2, o_fl, n_gr, n_ifu, n_pcr, n_rr, n_s0, n_s2, n_fl;
+  logic                 o_gr, o_ifu, o_pcr, o_rr, o_s0, o_s2, o_fl, n_gr, n_ifu, n_pcr, n_rr, n_s0, n_s2, n_scp, n_fl;
 
   front_ctrl_ref u_o (.clk, .rst_n, .be_refetch, .be_refetch_address(be_addr), .be_fifo_read_enable(be_rd),
     .icache_ready(ic_ready), .ftq_full, .ifu_empty, .ifu_cnt_sat(cnt_sat), .bpu_hold_n(hold_n), .inst_empty,
@@ -24,10 +24,11 @@ module eq_ctrl import ttg_cfg_pkg::*; #(parameter int NCYC = 1000000) ();
     .s0_drop_tail_n(o_dt), .s2_wr_en(o_s2), .do_predecode_flush(o_fl));
   front_ctrl u_n (.clk, .rst_n, .be_refetch, .be_refetch_address(be_addr), .be_fifo_read_enable(be_rd),
     .icache_ready(ic_ready), .ftq_full, .ifu_empty, .ifu_cnt_sat(cnt_sat), .bpu_hold_n(hold_n), .inst_empty,
-    .inst_fifo_room(room), .s2_empty, .bpu_icache_read_valid(rv), .bpu_s2_wr_req(s2req), .checker_flush_enable(chk_fl),
+    .inst_fifo_room(room), .s2_empty, .ftq_pd_at_s2_m1(1'b0), .bpu_icache_read_valid(rv), .bpu_s2_wr_req(s2req),
+    .bpu_sc_patch(1'b0), .checker_flush_enable(chk_fl),
     .bpu_override_squash_n(sq_n), .checker_flush_address(chk_addr), .global_refetch(n_gr), .refetch_address(n_ra),
     .ifu_rd_en(n_ifu), .predecode_can_run(n_pcr), .bpu_icache_read_ready(n_rr), .s0_wr_en(n_s0),
-    .s0_drop_tail_n(n_dt), .s2_wr_en(n_s2), .do_predecode_flush(n_fl));
+    .s0_drop_tail_n(n_dt), .s2_wr_en(n_s2), .s2_sc_patch_en(n_scp), .do_predecode_flush(n_fl));
 
   int ncyc = 0, nerr = 0, nfl = 0;
   task automatic drive();

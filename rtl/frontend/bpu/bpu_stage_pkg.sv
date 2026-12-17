@@ -1,22 +1,38 @@
-// Ref: front-end/BPU/BPU_pipe.h & BpuExTage.h  (Single-Set 2-Ahead BPU: S0->S1->S2, ex_fh[3][6], HR_BITS=256)
+// Ref: front-end/BPU/BPU_pipe.h & BpuExTage.h  (Unified S3 BPU: HR_BITS=1024, ex_fh[3][6], sc_fh[3], bt_fh[3][4])
 `default_nettype none
 package bpu_stage_pkg;
   import ttg_cfg_pkg::*;
   import bpu_pkg::*;
 
-  localparam int UB_SLOT_W = $clog2(FETCH_WIDTH);
-  localparam int HSYM_W    = 3;
-  localparam int HR_BITS   = 256;
-  localparam int HR_PTR_W  = 8;
-  localparam int PQ_DEPTH  = 32;
-  localparam int NITT      = 4;
+  localparam int UB_SLOT_W   = $clog2(FETCH_WIDTH);
+  localparam int HSYM_W      = 3;
+  localparam int HR_BITS     = BPU_HR_BITS;          // 1024
+  localparam int HR_PTR_W    = $clog2(HR_BITS);      // 10
+  localparam int PQ_DEPTH    = 32;
+  localparam int NITT        = 4;
   localparam int ITT_EX_MAP [NITT] = '{1, 2, 3, 5};
-  localparam int EPOCH_W   = 8;
+  localparam int EPOCH_W     = 8;
 
-  // ---- Unified 6-table geometric history engine (shared by 2-Way 2-Ahead ExBlockTage & 4-Table ITT) ----
-  localparam int EX_TN   = 6;
-  localparam int EX_FH_K = 3;
-  localparam int EX_FH_W = 12;
+  // ---- Unified 6-table geometric history engine (shared by 2-Way Skew-TAGE & 4-Table ITT) ----
+  localparam int EX_TN       = 6;
+  localparam int EX_FH_K     = 3;
+  localparam int EX_FH_W     = 12;
+
+  // ---- Compact SC & BackTAGE 4t history geometry ----
+  localparam int SC_GEHL_N   = 3;
+  localparam int SC_FH_LEN   = 9;
+  localparam int SC_CGHR_W   = 12;
+  localparam int SC_BW_W     = 10;
+  localparam int SC_IMLI_W   = 8;
+  localparam int SC_BLKLHT_N = BPU_SC_BLKLHT_N;      // 64
+  localparam int SC_BLKLHT_W = $clog2(SC_BLKLHT_N);  // 6
+  localparam int SC_BLKLHT_B = BPU_SC_BLKLHT_B;      // 10
+
+  localparam int BT_TN       = BPU_BT_TN;            // 4
+  localparam int BT_SETS     = BPU_BT_SETS;          // 512
+  localparam int BT_WAYS     = BPU_BT_WAYS;          // 2
+  localparam int BT_IDX_W    = $clog2(BT_SETS);      // 9
+  localparam int BT_TAG_W    = BPU_BT_TAGB;          // 12
 
   // ---- Deep-Macro Multi-Bank 1RW geometry & 38-bit Sv39 VA target compression ----
   // BPU_FTB1_BANKS (4) is exported from trace-model/include/config.h via ttg_cfg_pkg
@@ -61,6 +77,37 @@ package bpu_stage_pkg;
       default: return 10;
     endcase
   endfunction
+
+  function automatic int unsigned sc_ghr_len(input int g);
+    case (g)
+      0: return 4;
+      1: return 10;
+      default: return 40;
+    endcase
+  endfunction
+
+  function automatic int unsigned bt_ghr_len(input int i);
+    case (i)
+      0: return 80;
+      1: return 180;
+      2: return 360;
+      default: return 700;
+    endcase
+  endfunction
+
+  function automatic int unsigned bt_fh_len(input int k);
+    case (k)
+      0: return 9;
+      1: return 12;
+      default: return 11;
+    endcase
+  endfunction
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [SC_BLKLHT_W-1:0] blk_lht_idx(input logic [31:0] w);
+    return SC_BLKLHT_W'(w ^ (w >> 6));
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // Folded-history rotate left within len bits (bpu_hist_vec SYNTHESIS path and bpu_spec architectural push)
   function automatic logic [EX_FH_W-1:0] rotl_const_ex(input logic [EX_FH_W-1:0] x, input int unsigned a,
@@ -115,15 +162,50 @@ package bpu_stage_pkg;
     return r;
   endfunction
 
-  // ---- Unified history ring + folded histories, RAS ----
+  // ---- Unified history ring + folded histories, SC scalars, RAS ----
   typedef logic [EX_FH_K-1:0][EX_TN-1:0][EX_FH_W-1:0] ex_fh_t;
   // k = 0 slice of ex_fh_t (the index fold): all a 2-Ahead key needs (make_ah_*_index reads only key_ex_fh[0])
   typedef logic [EX_TN-1:0][EX_FH_W-1:0] ex_fh0_t;
+  // Tag-only slices of ex_fh_t (k = 1 [11b] + k = 2 [10b] = 126b, stored in u_rec)
+  typedef struct packed {
+    logic [EX_TN-1:0][10:0] f1;
+    logic [EX_TN-1:0][9:0]  f2;
+  } ex_fh_tag_t;
+
+  // Compact SC folded histories (L=4 -> exact 4b, L=10/40 -> 9b each; 22b total)
+  typedef struct packed {
+    logic [3:0]           f0;
+    logic [SC_FH_LEN-1:0] f1;
+    logic [SC_FH_LEN-1:0] f2;
+  } sc_fh_t;
+
+  // BackTAGE 4t folded histories (4 x (9 + 12 + 11) = 128b exact)
+  typedef struct packed {
+    logic [BT_TN-1:0][8:0]  f0;
+    logic [BT_TN-1:0][11:0] f1;
+    logic [BT_TN-1:0][10:0] f2;
+  } bt_fh_t;
+
+  // SC scalar checkpoint (cghr 12b + bw_hist 10b + imli 8b = 30b)
+  typedef struct packed {
+    logic [SC_CGHR_W-1:0] cghr;
+    logic [SC_BW_W-1:0]   bw_hist;
+    logic [SC_IMLI_W-1:0] imli;
+  } sc_scalar_ck_t;
+
+  // Ordered conditional branch outcomes within one fetch block (for SC scalar + blk_lht updates)
+  typedef struct packed {
+    logic [2:0] n;
+    logic [3:0] dirs;
+    logic [3:0] bwd;
+  } sc_blk_hist_t;
 
   typedef struct packed {
     logic [HR_BITS-1:0]  ring;
     logic [HR_PTR_W-1:0] head;
     ex_fh_t              ex_fh;
+    sc_fh_t              sc_fh;
+    bt_fh_t              bt_fh;
   } hist_t;
 
   typedef struct packed {
@@ -135,6 +217,8 @@ package bpu_stage_pkg;
   typedef struct packed {
     logic [HR_PTR_W-1:0] head;
     ex_fh_t              ex_fh;
+    sc_fh_t              sc_fh;
+    bt_fh_t              bt_fh;
   } hist_ck_t;
 
   typedef struct packed {
@@ -145,8 +229,9 @@ package bpu_stage_pkg;
   } ras_ck_t;
 
   typedef struct packed {
-    hist_ck_t h;
-    ras_ck_t  r;
+    hist_ck_t      h;
+    ras_ck_t       r;
+    sc_scalar_ck_t sc;
   } ck_t;
 
   // ---- Block prediction summary shared by S0 / S1 / S2 ----
@@ -181,17 +266,18 @@ package bpu_stage_pkg;
 
   // ---- Block registers of S1 / S2 stages (single-block 1-Taken) ----
   typedef struct packed {
-    logic                 valid;
-    logic                 sq;
-    logic                 ah_v;
-    logic                 ah_hit;
-    logic [XLEN_BITS-1:0] ah_key_base;
-    logic [XLEN_BITS-1:0] prev_base;
-    ex_fh0_t              ah_key_ex_fh;
-    logic [XLEN_BITS-1:0] base;
-    pred_t                g;
-    ck_t                  ck;
-    ah_dir_itt_t          ah_dir_itt;
+    logic                   valid;
+    logic                   sq;
+    logic                   ah_v;
+    logic                   ah_hit;
+    logic [XLEN_BITS-1:0]   ah_key_base;
+    logic [XLEN_BITS-1:0]   prev_base;
+    ex_fh0_t                ah_key_ex_fh;
+    logic [XLEN_BITS-1:0]   base;
+    pred_t                  g;
+    ck_t                    ck;
+    ah_dir_itt_t            ah_dir_itt;
+    logic [SC_BLKLHT_B-1:0] s0_blk_lht;
   } blk_t;
 
   // ---- Helpers (Same-Page Line-Straddle 2-Fetch: full 32B block, truncates only at 4KB page boundary) ----
@@ -248,7 +334,30 @@ package bpu_stage_pkg;
     n       = h;
     n.head  = c.head;
     n.ex_fh = c.ex_fh;
+    n.sc_fh = c.sc_fh;
+    n.bt_fh = c.bt_fh;
     return n;
+  endfunction
+
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: fh[0] and upper unused bits of fh[1..2] intentionally omitted
+  function automatic ex_fh_tag_t pack_ex_fh_tag(input ex_fh_t fh);
+    ex_fh_tag_t r;
+    for (int t = 0; t < EX_TN; t++) begin
+      r.f1[t] = fh[1][t][10:0];
+      r.f2[t] = fh[2][t][9:0];
+    end
+    return r;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  function automatic ex_fh_t unpack_ex_fh_tag(input ex_fh_tag_t t);
+    ex_fh_t r;
+    r = '0;
+    for (int i = 0; i < EX_TN; i++) begin
+      r[1][i] = {1'b0, t.f1[i]};
+      r[2][i] = {2'b00, t.f2[i]};
+    end
+    return r;
   endfunction
 
   // ---- RAS ----

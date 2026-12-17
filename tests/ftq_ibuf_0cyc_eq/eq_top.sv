@@ -219,9 +219,11 @@ module eq_top;
         ref_mem[s0_idx]       = '{pc0: fe2ftq_s0.addr, carry: 1'b0, pred_taken: '0, is_rvc: '0, next_pc: '0};
         ref_mem_valid[s0_idx] = 1'b1;
       end
-      if (fe2ftq_s2.wr_en) begin
-        ref_mem[ref_s2].pred_taken = fe2ftq_s2.pred_dir;
-        ref_mem[ref_s2].next_pc    = fe2ftq_s2.next_pc;
+      if (fe2ftq_s2.wr_en || fe2ftq_s2.sc_patch_en) begin
+        logic [FTQ_IDX_WIDTH-1:0] s2_wi;
+        s2_wi = fe2ftq_s2.sc_patch_en ? (ref_s2 - FTQ_IDX_WIDTH'(1)) : ref_s2;
+        ref_mem[s2_wi].pred_taken = fe2ftq_s2.pred_dir;
+        ref_mem[s2_wi].next_pc    = fe2ftq_s2.next_pc;
       end
       if (fe2ftq_pd.fire) begin
         ref_mem[ref_pd].pc0        = fe2ftq_pd.pc0;
@@ -447,6 +449,7 @@ module eq_top;
         // S0 write: allowed if total_c < FTQ_SIZE - 1 (and not colliding with s2 or pd)
         do_s0 = (r0[18]) && (total_c < FTQ_IDX_WIDTH'(FTQ_SIZE - 2)) && (ifu_c < FTQ_IDX_WIDTH'(14));
         // S2 write: allowed if s2_c > drop_n
+        // S2 write or mutually-exclusive S3 in-place sc_patch_en at ref_s2 - 1
         do_s2 = (r0[19]) && (s2_c > FTQ_IDX_WIDTH'(drop_n));
         // PD fire: allowed if pd_c > 0
         do_pd = (r0[20]) && (pd_c > FTQ_IDX_WIDTH'(0));
@@ -456,6 +459,16 @@ module eq_top;
         if (do_s0 && do_s2 && (s0_i == ref_s2)) do_s2 = 1'b0;
         if (do_s0 && do_pd && (s0_i == ref_pd)) do_pd = 1'b0;
         if (do_s2 && do_pd && (ref_s2 == ref_pd)) do_pd = 1'b0;
+
+        // Exercise S3 in-place sc_patch_en (mutually exclusive with s2_wr_en, s0 at s2-1, pd at s2-1)
+        begin
+          logic [FTQ_IDX_WIDTH-1:0] sc_i;
+          logic do_sc;
+          sc_i = ref_s2 - FTQ_IDX_WIDTH'(1);
+          do_sc = (!do_s2) && r0[26] && (pd_c > FTQ_IDX_WIDTH'(0)) &&
+                  !(do_s0 && (s0_i == sc_i)) && !(do_pd && (ref_pd == sc_i));
+          fe2ftq_s2.sc_patch_en = do_sc;
+        end
 
         fe2ftq_s0.wr_en   = do_s0;
         fe2ftq_s0.addr    = {r1[63:2], 2'b00};

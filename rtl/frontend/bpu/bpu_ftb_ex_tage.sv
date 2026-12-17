@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuExTage.h  struct ExBlockTage (2-Way 6-table 2-Ahead, 4-Bank 512x128b 1RW, no base SRAM)
+// Ref: front-end/BPU/BpuExTage.h  struct ExBlockTage (Skewed 2-Way 6-table 2-Ahead, per-way 4-Bank 512x64b 1RW)
 `default_nettype none
 
 module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
@@ -11,34 +11,37 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  // A0 sync read launch (write-wins rd_sup enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
-  input  logic                  rd_en,
-  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
-  input  logic [EX_TN-1:0]      rd_sup,
+  // A0 sync read launch (per-way write-wins rd_sup0/1 enforces conflict-free 4-Bank 1RW, HOLD_RD0=1)
+  input  logic                               rd_en,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req0,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req1,
+  input  logic [EX_TN-1:0]                   rd_sup0,
+  input  logic [EX_TN-1:0]                   rd_sup1,
   /* verilator lint_off UNUSEDSIGNAL */
-  input  ex_tage_ix_t           rd_ix,
+  input  ex_tage_ix_t                        rd_ix,
   /* verilator lint_on UNUSEDSIGNAL */
-  output ex_tage_raw_t          rd_raw,
-  output logic [63:0]           use_alt_o,
+  output ex_tage_raw_t                       rd_raw,
+  output logic [63:0]                        use_alt_o,
   // Single-cycle pure commit write (Meta + WRBypass; base comes from u_ftb1 ctr)
-  input  logic                  upd_en,
-  input  ex_tage_ix_t           upd_ix,
-  input  logic [FTB_SLOT_W-1:0] upd_sl,
-  input  logic                  upd_real_dir,
-  input  logic [1:0]            upd_base_ctr,
-  input  logic                  upd_meta_valid,
+  input  logic                               upd_en,
+  input  ex_tage_ix_t                        upd_ix,
+  input  logic [FTB_SLOT_W-1:0]              upd_sl,
+  input  logic                               upd_real_dir,
+  input  logic [1:0]                         upd_base_ctr,
+  input  logic                               upd_meta_valid,
   /* verilator lint_off UNUSEDSIGNAL */
-  input  ex_tage_slot_meta_t    upd_meta,
+  input  ex_tage_slot_meta_t                 upd_meta,
   /* verilator lint_on UNUSEDSIGNAL */
-  // Combinational write masks exported to bpu_ftb_arrays for write-wins arbitration
-  output logic [EX_TN-1:0]      tbl_wr_mask_o,
-  // Per-table 4-bit busy masks (wr | rd0) for deferred 1RW uhi periodic reset
+  // Combinational per-way write masks exported to bpu_ftb_arrays for write-wins arbitration
+  output logic [EX_TN-1:0]                   tbl_wr_mask_w0_o,
+  output logic [EX_TN-1:0]                   tbl_wr_mask_w1_o,
+  // Per-table 4-bit OR'd busy masks (w0 | w1 wr | rd0) for deferred 1RW uhi periodic reset
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] tbl_busy_mask
 );
 
-  localparam int IDX_W     = EX_TAGE_IDX_W;             // 11 (2048 sets)
-  localparam int WRB_IDX_W = IDX_W + 1;                 // 12 ({row_idx[10:0], way})
-  localparam int TBL_W     = FTB_SLOTS * 32;            // 128b = 4 slots x 2 ways x 16b
+  localparam int IDX_W     = EX_TAGE_IDX_W;   // 11 (2048 sets)
+  localparam int WRB_IDX_W = IDX_W + 1;       // 12 ({row_idx[10:0], way})
+  localparam int WAY_W     = FTB_SLOTS * 16;  // 64b = 4 slots x 16b -> 1 x sm12_hsrf_512x72_wm per (table, way, bank)
 
   // ---- Control state registers + per-table deferred 1RW uhi reset ----
   logic [3:0]            lsfr_q, lsfr_d;
@@ -50,7 +53,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
 
   assign use_alt_o = use_alt_q;
 
-  // ---- Inline 8-entry FF WRBypass (keyed by {tbl, sl, row_idx, way}) ----
+  // ---- Inline 8-entry FF WRBypass (keyed by {tbl, sl, idx_of(t,way), way}) ----
   typedef struct packed {
     logic                 valid;
     logic [2:0]           tbl;
@@ -60,33 +63,31 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     logic [1:0]           u;
   } wrb_ent_t;
 
-  wrb_ent_t wrb_q [BPU_WRB_N];
+  wrb_ent_t   wrb_q [BPU_WRB_N];
   logic [2:0] wrb_ptr_q;
 
-  // Parallel one-hot WRBypass lookup: wrb_q keeps unique valid (tbl, sl, idx) keys by construction.
-  // Share upd_sl match (8 cmp) and (tbl, row_idx) match (6x8 cmp) across both ways and provider.
   localparam int TW_N = EX_TN * EX_TAGE_WAYS;
 
-  logic [BPU_WRB_N-1:0]               wrb_sl_m;
-  logic [BPU_WRB_N-1:0]               wrb_oh     [TW_N];
-  logic [TW_N-1:0]                    wrb_hit_tw;
-  logic [2:0]                         wrb_cnt_tw [TW_N];
-  logic [1:0]                         wrb_u_tw   [TW_N];
+  logic [BPU_WRB_N-1:0] wrb_sl_m;
+  logic [BPU_WRB_N-1:0] wrb_oh     [TW_N];
+  logic [TW_N-1:0]      wrb_hit_tw;
+  logic [2:0]           wrb_cnt_tw [TW_N];
+  logic [1:0]           wrb_u_tw   [TW_N];
 
   always_comb begin
     for (int i = 0; i < BPU_WRB_N; i++)
       wrb_sl_m[i] = wrb_q[i].valid && (wrb_q[i].sl == upd_sl);
     for (int t = 0; t < EX_TN; t++) begin
-      logic [BPU_WRB_N-1:0] row_m;
-      for (int i = 0; i < BPU_WRB_N; i++)
-        row_m[i] = wrb_sl_m[i] && (wrb_q[i].tbl == 3'(t)) && (wrb_q[i].idx[WRB_IDX_W-1:1] == upd_ix.idx[t]);
       for (int w = 0; w < EX_TAGE_WAYS; w++) begin
         logic [BPU_WRB_N-1:0] oh;
         logic [2:0]           c_or;
         logic [1:0]           u_or;
-        c_or = 3'd0; u_or = 2'd0;
+        logic [IDX_W-1:0]     ti;
+        ti   = (w == 1) ? upd_ix.idx1[t] : upd_ix.idx[t];
+        c_or = 3'd0;
+        u_or = 2'd0;
         for (int i = 0; i < BPU_WRB_N; i++) begin
-          oh[i] = row_m[i] && (wrb_q[i].idx[0] == 1'(w));
+          oh[i] = wrb_sl_m[i] && (wrb_q[i].tbl == 3'(t)) && (wrb_q[i].idx == {ti, 1'(w)});
           if (oh[i]) begin
             c_or |= wrb_q[i].cnt;
             u_or |= wrb_q[i].u;
@@ -166,7 +167,7 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   assign chosen_oh = (free_pick_v[1] && (lsfr_q[1:0] == 2'b00)) ? free_pick_oh[1] : free_pick_oh[0];
   ttg_onehot_to_idx #(.N(EX_TN), .IDXW(3)) u_chosen_idx (.onehot(chosen_oh), .idx(chosen_t));
 
-  // ---- Stage 2 of commit plan: per-table write masks & new values ----
+  // ---- Stage 2 of commit plan: per-table/way write masks & new values ----
   logic             do_alloc, do_dec_u;
   logic [EX_TN-1:0] tbl_wr_mask, tbl_is_alloc, tbl_way;
   logic [2:0]       tbl_cnt_new [EX_TN];
@@ -202,25 +203,36 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
         tbl_u_new[t]   = u_eff[{3'(t), dw}] - 2'd1;
       end
     end
-    tbl_wr_mask_o = tbl_wr_mask;
+    tbl_wr_mask_w0_o = tbl_wr_mask & ~tbl_way;
+    tbl_wr_mask_w1_o = tbl_wr_mask &  tbl_way;
   end
 
-  // ---- Packed 4-Bank u_tbl[0..5] 1RW SRAMs (512 deep x 128b -> 48 x 512x72 macros) ----
-  logic [TBL_W-1:0]      tbl_rd0  [EX_TN];
-  logic [TBL_W-1:0]      tbl_wr_d [EX_TN];
-  logic [TBL_W-1:0]      tbl_wr_m [EX_TN];
+  // ---- Per-way 4-Bank u_tbl_w{0,1}[0..5] 1RW SRAMs (512 deep x 64b -> 48 x sm12_hsrf_512x72_wm, +0 macros!) ----
+  logic [WAY_W-1:0]      tbl_rd0_w0 [EX_TN];
+  logic [WAY_W-1:0]      tbl_rd0_w1 [EX_TN];
+  logic [WAY_W-1:0]      tbl_wr_d   [EX_TN];
+  logic [WAY_W-1:0]      tbl_wr_m   [EX_TN];
   logic                  rst_en;
-  logic [EX_TN-1:0]      rst_pend_eff, rst_fire, rd0_sup_q;
+  logic [EX_TN-1:0]      rst_pend_eff, rst_fire, rd0_sup0_q, rd0_sup1_q;
   logic [IDX_W-1:0]      rst_row_eff;
   logic [FTB_SLOT_W-1:0] rst_sl_eff;
-  logic [TBL_W-1:0]      rst_wmask;
+  logic [WAY_W-1:0]      rst_wmask;
 
   assign reset_cnt_d  = upd_en ? (reset_cnt_q + 32'd1) : reset_cnt_q;
   assign rst_en       = upd_en && (reset_cnt_d[EX_TAGE_URST-1:0] == '0);
   assign rst_pend_eff = rst_en ? {EX_TN{1'b1}} : rst_pend_q;
   assign rst_row_eff  = rst_en ? reset_cnt_d[EX_TAGE_URST +: IDX_W] : rst_row_q;
   assign rst_sl_eff   = rst_en ? upd_sl : rst_sl_q;
-  assign rst_wmask    = (TBL_W'(1) << {rst_sl_eff, 5'd15}) | (TBL_W'(1) << {rst_sl_eff, 5'd31});
+
+  always_comb begin
+    rst_wmask = '0;
+    case (rst_sl_eff)
+      2'd0:    rst_wmask = 64'h0000_0000_0000_8000;
+      2'd1:    rst_wmask = 64'h0000_0000_8000_0000;
+      2'd2:    rst_wmask = 64'h0000_8000_0000_0000;
+      default: rst_wmask = 64'h8000_0000_0000_0000;
+    endcase
+  end
 
   always_comb begin
     for (int t = 0; t < EX_TN; t++) begin
@@ -240,64 +252,113 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
           lane_m = 16'hc000;
         end
       end
-      tbl_wr_d[t] = {8{lane_d}};
-      tbl_wr_m[t] = {{(TBL_W-16){1'b0}}, lane_m} << {upd_sl, tbl_way[t], 4'd0};
+      tbl_wr_d[t] = {4{lane_d}};
+      tbl_wr_m[t] = '0;
+      case (upd_sl)
+        2'd0:    tbl_wr_m[t][15:0]  = lane_m;
+        2'd1:    tbl_wr_m[t][31:16] = lane_m;
+        2'd2:    tbl_wr_m[t][47:32] = lane_m;
+        default: tbl_wr_m[t][63:48] = lane_m;
+      endcase
     end
   end
 
   for (genvar t = 0; t < EX_TN; t++) begin : g_tbl
     bpu_sram_1rw_banked #(
       .DIRECT_CE(1'b0), .PREDECODE(1'b1),
-      .W       (TBL_W),
+      .W       (WAY_W),
       .DEPTH   (EX_TAGE_SETS),
       .NB      (BPU_AH_TAGE_BANKS),
-      .MASK_W  (TBL_W),
+      .MASK_W  (WAY_W),
       .HAS_RST (1'b1),
       .HOLD_RD0(1'b1),
-      .INIT    ({TBL_W{1'b0}}),
-      .TAG     ("BPU_AH_EX_TAGE")
-    ) u_tbl (
-      .bank_ce('0), .bank_read(ah_bank_req[t * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS]),
+      .INIT    ({WAY_W{1'b0}}),
+      .TAG     ("BPU_AH_EX_TAGE_W0")
+    ) u_tbl_w0 (
+      .bank_ce('0), .bank_read(ah_bank_req0[t * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS]),
       .clk         (clk),
       .rst_n       (rst_n),
       .rst_sw_addr (rst_sw_addr),
       .sram_cfg    (sram_cfg),
-      .rd0_en      (rd_en && !rd_sup[t]),
+      .rd0_en      (rd_en && !rd_sup0[t]),
       .rd0_addr    (rd_ix.idx[t]),
-      .rd0_data    (tbl_rd0[t]),
+      .rd0_data    (tbl_rd0_w0[t]),
       .clr_rd_en   (1'b0),
       .clr_rd_addr ('0),
       /* verilator lint_off PINCONNECTEMPTY */
       .clr_rd_data (),
       /* verilator lint_on PINCONNECTEMPTY */
-      .wr_en       (tbl_wr_mask[t]),
+      .wr_en       (tbl_wr_mask_w0_o[t]),
       .wr_addr     (upd_ix.idx[t]),
       .wr_data     (tbl_wr_d[t]),
       .wr_wmask    (tbl_wr_m[t]),
       .rst_wr_en   (rst_fire[t]),
       .rst_wr_addr (rst_row_eff),
-      .rst_wr_data ({TBL_W{1'b0}}),
+      .rst_wr_data ({WAY_W{1'b0}}),
+      .rst_wr_wmask(rst_wmask)
+    );
+
+    bpu_sram_1rw_banked #(
+      .DIRECT_CE(1'b0), .PREDECODE(1'b1),
+      .W       (WAY_W),
+      .DEPTH   (EX_TAGE_SETS),
+      .NB      (BPU_AH_TAGE_BANKS),
+      .MASK_W  (WAY_W),
+      .HAS_RST (1'b1),
+      .HOLD_RD0(1'b1),
+      .INIT    ({WAY_W{1'b0}}),
+      .TAG     ("BPU_AH_EX_TAGE_W1")
+    ) u_tbl_w1 (
+      .bank_ce('0), .bank_read(ah_bank_req1[t * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS]),
+      .clk         (clk),
+      .rst_n       (rst_n),
+      .rst_sw_addr (rst_sw_addr),
+      .sram_cfg    (sram_cfg),
+      .rd0_en      (rd_en && !rd_sup1[t]),
+      .rd0_addr    (rd_ix.idx1[t]),
+      .rd0_data    (tbl_rd0_w1[t]),
+      .clr_rd_en   (1'b0),
+      .clr_rd_addr ('0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .clr_rd_data (),
+      /* verilator lint_on PINCONNECTEMPTY */
+      .wr_en       (tbl_wr_mask_w1_o[t]),
+      .wr_addr     (upd_ix.idx1[t]),
+      .wr_data     (tbl_wr_d[t]),
+      .wr_wmask    (tbl_wr_m[t]),
+      .rst_wr_en   (rst_fire[t]),
+      .rst_wr_addr (rst_row_eff),
+      .rst_wr_data ({WAY_W{1'b0}}),
       .rst_wr_wmask(rst_wmask)
     );
   end
 
-  // ---- Unpack predict raw ----
+  // ---- Unpack predict raw (per-way sup_mask_w[2]) ----
   always_comb begin
     for (int sl = 0; sl < FTB_SLOTS; sl++) begin
-      rd_raw[sl].sup_mask = rd0_sup_q;
+      rd_raw[sl].sup_mask_w[0] = rd0_sup0_q;
+      rd_raw[sl].sup_mask_w[1] = rd0_sup1_q;
       for (int t = 0; t < EX_TN; t++) begin
-        for (int w = 0; w < EX_TAGE_WAYS; w++) begin
-          logic [15:0] e0;
-          e0 = tbl_rd0[t][sl * 32 + w * 16 +: 16];
-          if (rd0_sup_q[t]) begin
-            rd_raw[sl].cnt[t][w]    = 3'd0;
-            rd_raw[sl].tag[t][w]    = '0;
-            rd_raw[sl].useful[t][w] = 2'd1;
-          end else begin
-            rd_raw[sl].cnt[t][w]    = e0[2:0];
-            rd_raw[sl].tag[t][w]    = e0[13:3];
-            rd_raw[sl].useful[t][w] = e0[15:14];
-          end
+        logic [15:0] e0, e1;
+        e0 = tbl_rd0_w0[t][sl * 16 +: 16];
+        e1 = tbl_rd0_w1[t][sl * 16 +: 16];
+        if (rd0_sup0_q[t]) begin
+          rd_raw[sl].cnt[t][0]    = 3'd0;
+          rd_raw[sl].tag[t][0]    = '0;
+          rd_raw[sl].useful[t][0] = 2'd1;
+        end else begin
+          rd_raw[sl].cnt[t][0]    = e0[2:0];
+          rd_raw[sl].tag[t][0]    = e0[13:3];
+          rd_raw[sl].useful[t][0] = e0[15:14];
+        end
+        if (rd0_sup1_q[t]) begin
+          rd_raw[sl].cnt[t][1]    = 3'd0;
+          rd_raw[sl].tag[t][1]    = '0;
+          rd_raw[sl].useful[t][1] = 2'd1;
+        end else begin
+          rd_raw[sl].cnt[t][1]    = e1[2:0];
+          rd_raw[sl].tag[t][1]    = e1[13:3];
+          rd_raw[sl].useful[t][1] = e1[15:14];
         end
       end
     end
@@ -336,13 +397,11 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
     hit1     = |hit1_oh;
     p1_evict = prov_wr_req && !hit1;
     p1       = p1_evict ? (wrb_ptr_q + 3'd1) : wrb_ptr_q;
-    // chosen_t > prov_t whenever prov_wr_req, so newly written pk never matches ak;
-    // only mask out wrb_ptr_q if p1_evict overwrote an existing ak entry at wrb_ptr_q.
     hit2_oh  = wrb_oh[{chosen_t, free_w[chosen_t]}]
                & ~(p1_evict ? (BPU_WRB_N'(1) << wrb_ptr_q) : '0);
     hit2     = |hit2_oh;
-    pk       = {upd_ix.idx[prov_t], eff_pw};
-    ak       = {upd_ix.idx[chosen_t], free_w[chosen_t]};
+    pk       = {eff_pw ? upd_ix.idx1[prov_t] : upd_ix.idx[prov_t], eff_pw};
+    ak       = {free_w[chosen_t] ? upd_ix.idx1[chosen_t] : upd_ix.idx[chosen_t], free_w[chosen_t]};
     for (int i = 0; i < BPU_WRB_N; i++) begin
       wrb_d[i] = wrb_q[i];
       if (prov_wr_req && hit1_oh[i]) begin
@@ -380,13 +439,16 @@ module bpu_ftb_ex_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stag
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       lsfr_q <= 4'd8; reset_cnt_q <= 32'd0; rst_pend_q <= '0; rst_row_q <= '0;
-      rst_sl_q <= '0; rd0_sup_q <= '0; wrb_ptr_q <= 3'd0;
+      rst_sl_q <= '0; rd0_sup0_q <= '0; rd0_sup1_q <= '0; wrb_ptr_q <= 3'd0;
       for (int i = 0; i < 16; i++) use_alt_q[i] <= FTB_USE_ALT_INIT;
       for (int i = 0; i < BPU_WRB_N; i++) wrb_q[i] <= '0;
     end else begin
       lsfr_q <= lsfr_d; reset_cnt_q <= reset_cnt_d;
       rst_pend_q <= rst_pend_d; rst_row_q <= rst_row_d; rst_sl_q <= rst_sl_d;
-      if (rd_en) rd0_sup_q <= rd_sup;
+      if (rd_en) begin
+        rd0_sup0_q <= rd_sup0;
+        rd0_sup1_q <= rd_sup1;
+      end
       wrb_ptr_q <= wrb_ptr_d;
       use_alt_q <= use_alt_d;
       for (int i = 0; i < BPU_WRB_N; i++) wrb_q[i] <= wrb_d[i];

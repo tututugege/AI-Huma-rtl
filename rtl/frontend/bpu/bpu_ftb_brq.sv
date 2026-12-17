@@ -29,7 +29,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   // 2-cycle registered head output (T0 -> T1: decoupled from the u_rec read)
   output logic                    upd_en,
   output logic [XLEN_BITS-1:0]    upd_start,
-  output ex_fh_t                  upd_ex_fh,
+  output ex_fh_tag_t              upd_ex_fh_tag,
   output logic                    upd_ah_v,
   output logic                    upd_ah_self0,
   output logic [XLEN_BITS-1:0]    upd_ah_key_base,
@@ -37,9 +37,19 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx,
   output ftb1_lookup_meta_t       upd_ftb1_meta,
   output ah_pred_meta_t           upd_ah_meta,
+  output sc_fh_t                  upd_sc_fh,
+  output sc_scalar_ck_t           upd_sc_sc,
+  output logic [SC_BLKLHT_B-1:0]  upd_sc_blk_lht,
+  output logic [FTB_SLOTS-1:0]    upd_sc_pred_mask,
+  output logic [FTB_SLOTS-1:0]    upd_sc_low_conf_mask,
+  output bt_meta_t                upd_bt_meta,
   output ftb_br_upd_t             upd_br,
   output ftb_upd_pre_t            upd_pre,
-  output logic [XLEN_BITS-1:0]    upd_pc
+  output logic [XLEN_BITS-1:0]    upd_pc,
+  // T0 pop notification for architectural SC blk_lht update (Ref: BPU_pipe.h Step 1)
+  output logic                    t0_pop_cond,
+  output logic [FTB_VA_BITS-1:0]  t0_pop_base,
+  output logic                    t0_pop_dir
 );
 
   localparam int PTR_W    = $clog2(FTB_BRQ_N);
@@ -168,19 +178,29 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     t1_pre_d = ftb_make_upd_pre(rc.base, q_head.pc, q_head.target, q_head.br_type, q_head.actual_dir);
   end
 
-  assign upd_en           = train_t1_v_q;
-  assign upd_start        = sv39_unpack(train_t1_rc_q.base);
-  assign upd_ex_fh        = train_t1_rc_q.ex_fh;
-  assign upd_ah_v         = train_t1_rc_q.ah_v;
-  assign upd_ah_self0     = train_t1_rc_q.ah_self0;
-  assign upd_ah_key_base  = sv39_unpack(train_t1_rc_q.ah_key_base);
-  assign upd_prev_base    = sv39_unpack(train_t1_rc_q.prev_base);
-  assign train_idx = train_t1_rc_q.train_idx;
-  assign upd_ftb1_meta    = train_t1_rc_q.ftb1_meta;
-  assign upd_ah_meta      = train_t1_rc_q.ah_meta;
-  assign upd_br           = train_t1_br_q;
-  assign upd_pre          = train_t1_pre_q;
-  assign upd_pc           = sv39_unpack(train_t1_pc_q);
+  assign upd_en               = train_t1_v_q;
+  assign upd_start            = sv39_unpack(train_t1_rc_q.base);
+  assign upd_ex_fh_tag        = train_t1_rc_q.ex_fh_tag;
+  assign upd_ah_v             = train_t1_rc_q.ah_v;
+  assign upd_ah_self0         = train_t1_rc_q.ah_self0;
+  assign upd_ah_key_base      = sv39_unpack(train_t1_rc_q.ah_key_base);
+  assign upd_prev_base        = sv39_unpack(train_t1_rc_q.prev_base);
+  assign train_idx            = train_t1_rc_q.train_idx;
+  assign upd_ftb1_meta        = train_t1_rc_q.ftb1_meta;
+  assign upd_ah_meta          = train_t1_rc_q.ah_meta;
+  assign upd_sc_fh            = train_t1_rc_q.sc_fh;
+  assign upd_sc_sc            = train_t1_rc_q.sc_sc;
+  assign upd_sc_blk_lht       = train_t1_rc_q.sc_blk_lht;
+  assign upd_sc_pred_mask     = train_t1_rc_q.sc_pred_mask;
+  assign upd_sc_low_conf_mask = train_t1_rc_q.sc_low_conf_mask;
+  assign upd_bt_meta          = train_t1_rc_q.bt_meta;
+  assign upd_br               = train_t1_br_q;
+  assign upd_pre              = train_t1_pre_q;
+  assign upd_pc               = sv39_unpack(train_t1_pc_q);
+
+  assign t0_pop_cond          = t1_v_d && (q_head.br_type == BR_DIRECT);
+  assign t0_pop_base          = rc.base;
+  assign t0_pop_dir           = q_head.actual_dir;
 
   // ---- Parallel prefix-sum 8-lane enqueue + parallel slot write (after pop frees 1 slot) ----
   localparam int ENQ_STAGES = (NCOMMIT > 1) ? $clog2(NCOMMIT) : 0;
@@ -290,6 +310,10 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
 `ifndef SYNTHESIS
+  // Architectural width budget check: ftb_rec_t must fit in 7 x 140b = 980b (14 x sm12_hsrf_256x140 across 2 banks)
+  if (REC_BITS > 980) begin : g_rec_bits_err
+    $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 980b (7 x 256x140 budget)", REC_BITS);
+  end
   logic [FTB_REC_W-1:0] dbg_rec_id_q;
   always_ff @(posedge clk) begin
     if (!rst_n)        dbg_rec_id_q <= '0;

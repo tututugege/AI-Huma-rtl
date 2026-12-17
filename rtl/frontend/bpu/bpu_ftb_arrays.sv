@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BpuFtb.h & BPU_pipe.h  (Single-Set 4 arrays: u_ftb0, u_ftb1, u_ah_ex_tage, u_aitt)
+// Ref: front-end/BPU/BpuFtb.h & BPU_pipe.h (Unified S3 arrays: FTB, Skew-TAGE, ITT, BackTAGE, SC, Loop)
 `default_nettype none
 
 module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
@@ -11,45 +11,75 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  // S0 uFTB + A0 2-Ahead 1RW SRAM read launch
-  input  logic [XLEN_BITS-1:0]    s0_base,
-  input  logic                    ah_rd_en,
-  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req,
-  input  ex_tage_ix_t             ah_rd_ex_ix,
-  input  itt_ix_t                 ah_rd_itt_ix,
-  output logic                    ftb0_hit,
-  output btbx_pay_t               ftb0_pay,
-  output far_hi_state_t           far_hi,
-  output ftb_ah_raw_t             ah_sram_raw,
-  output logic [63:0]             ah_use_alt,
-  // S0 launches the main FTB1 read. S1 matches and registers the entry.
-  input  logic                    s0_ftb_read,
-  input  logic                    s1_valid,
-  input  logic [XLEN_BITS-1:0]    s1_base,
-  output logic                    s2_ftb_hit,
-  output logic [1:0]              s2_ftb_way,
-  output ftb_ent_t                s2_ftb_ent,
-  // S2 uFTB FastFill (active only when commit upd_en == 0)
-  input  logic                    ff_en,
-  input  logic [XLEN_BITS-1:0]    ff_base,
-  input  ftb_ent_t                ff_ent,
+  input  logic                     refetch,
+  // S0 uFTB + A0 2-Ahead 1RW SRAM read launch (per-way Skew-TAGE bank requests)
+  input  logic [XLEN_BITS-1:0]     s0_base,
+  input  logic                     ah_rd_en,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req0,
+  input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req1,
+  input  ex_tage_ix_t              ah_rd_ex_ix,
+  input  itt_ix_t                  ah_rd_itt_ix,
+  output logic                     ftb0_hit,
+  output btbx_pay_t                ftb0_pay,
+  output ftb0_pre_t                ftb0_pre,
+  output far_hi_state_t            far_hi,
+  output ftb_ah_raw_t              ah_sram_raw,
+  output logic [63:0]              ah_use_alt,
+  // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 8m 1RW reads; S1 matches/pre-reduces -> S2 FF
+  input  logic                     s0_ftb_read,
+  input  logic                     s0_late_rd,
+  input  sc_fh_t                   s0_sc_fh,
+  input  sc_scalar_ck_t            s0_sc_ck,
+  input  logic [SC_BLKLHT_B-1:0]   s0_blk_lht,
+  input  bt_fh_t                   s0_bt_fh,
+  input  logic                     s1_valid,
+  input  logic [XLEN_BITS-1:0]     s1_base,
+  input  bt_fh_t                   s1_bt_fh,
+  input  logic [XLEN_BITS-1:0]     s2_base,
+  output logic                     s2_ftb_hit,
+  output logic [1:0]               s2_ftb_way,
+  output ftb_ent_t                 s2_ftb_ent,
+  output bt_s2_pre_t               s2_bt_pre,
+  output sc_s2_pre_t               s2_sc_pre,
+  output logic [7:0]               s2_sc_upd_th_hi,
+  output logic signed [6:0]        s2_sc_pupd_th,
+  output logic                     s2_sc_first_h_neg,
+  output logic                     s2_sc_second_h_neg,
+  // LoopPredHw S2 lookup & pure-FF S3 graduation update (commit uses pure-FF BRQ T1 upd_en/upd_pc/upd_br below)
+  input  logic [FTB_SLOTS-1:0]     s2_lp_cond_v,
+  input  logic [3:0]               s2_lp_off [FTB_SLOTS],
+  input  logic                     s2_lp_carried,
+  output lp_s2_slot_out_t          s2_lp_o   [FTB_SLOTS],
+  input  logic                     s3_loop_upd_v,
+  input  lp_s2_upd_t               s3_loop_upd,
+  // S2/S3 uFTB FastFill (active only when commit upd_en == 0)
+  input  logic                     ff_en,
+  input  logic [XLEN_BITS-1:0]     ff_base,
+  input  ftb_ent_t                 ff_ent,
   // Registered T1 commit update from bpu_ftb_brq (ZERO T0 read!)
-  input  logic                    upd_en,
-  input  logic [XLEN_BITS-1:0]    upd_start,
-  input  ex_fh_t                  upd_ex_fh,
-  input  logic                    upd_ah_v,
-  input  logic                    upd_ah_self0,
-  input  logic [XLEN_BITS-1:0]    upd_ah_key_base,
-  input  logic [XLEN_BITS-1:0]    upd_prev_base,
+  input  logic                     upd_en,
+  input  logic [XLEN_BITS-1:0]     upd_start,
+  input  ex_fh_tag_t               upd_ex_fh_tag,
+  input  logic                     upd_ah_v,
+  input  logic                     upd_ah_self0,
+  input  logic [XLEN_BITS-1:0]     upd_ah_key_base,
+  input  logic [XLEN_BITS-1:0]     upd_prev_base,
   input  logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx,
-  input  ftb1_lookup_meta_t       upd_ftb1_meta,
-  input  ah_pred_meta_t           upd_ah_meta,
-  input  ftb_br_upd_t             upd_br,
-  input  ftb_upd_pre_t            upd_pre,
+  input  ftb1_lookup_meta_t        upd_ftb1_meta,
+  input  ah_pred_meta_t            upd_ah_meta,
+  input  sc_fh_t                   upd_sc_fh,
+  input  sc_scalar_ck_t            upd_sc_sc,
+  input  logic [SC_BLKLHT_B-1:0]   upd_sc_blk_lht,
+  input  logic [FTB_SLOTS-1:0]     upd_sc_pred_mask,
+  input  logic [FTB_SLOTS-1:0]     upd_sc_low_conf_mask,
+  input  bt_meta_t                 upd_bt_meta,
+  input  ftb_br_upd_t              upd_br,
+  input  ftb_upd_pre_t             upd_pre,
+  input  logic [XLEN_BITS-1:0]     upd_pc,
   // Predecode false-branch slot clear
-  input  logic                    clr_en,
-  input  logic [XLEN_BITS-1:0]    clr_base,
-  input  logic [XLEN_BITS-1:0]    clr_pc
+  input  logic                     clr_en,
+  input  logic [XLEN_BITS-1:0]     clr_base,
+  input  logic [XLEN_BITS-1:0]     clr_pc
 );
 
   // ---- Predict read bank mask for Main FTB1 (Predict-Always-Wins) ----
@@ -59,31 +89,43 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     if (s0_ftb_read) ftb1_rd_mask[s2_bank_of_pc(s0_base)] = 1'b1;
   end
 
-  // ---- Inter-module commit plan & self0/2-Ahead index reconstruction ----
+  // ---- Inter-module commit plan & self0/2-Ahead/Skew-TAGE/BackTAGE/SC index reconstruction ----
   logic                  ftb1_sl_v, ftb1_sl_v_raw, ftb1_any_v;
   logic [FTB_SLOT_W-1:0] ftb1_sl_idx;
   logic [1:0]            ftb1_sl_ctr;
   ftb_ent_t              ftb1_new_ent;
   logic                  s2_slot_meta_ok, has_ah, is_s0_train;
-  logic                  ah_tage_upd_en, ah_itt_upd_en;
+  logic                  ah_tage_upd_en, ah_itt_upd_en, bt_upd_en;
   logic [XLEN_BITS-1:0]  ah_kbase, ah_pbase;
   ex_fh0_t               ah_kfh;
+  ex_fh_t                upd_ex_fh_full;
   ex_tage_ix_t           upd_ah_ex_ix;
   itt_ix_t               upd_ah_itt_ix;
+  sc_upd_req_t           sc_upd_req;
 
   assign ftb1_sl_v = upd_en && ftb1_any_v && ftb1_sl_v_raw;
 
   always_comb begin
-    has_ah          = upd_ah_v || upd_ah_self0;
-    is_s0_train     = !upd_ah_v && upd_ah_self0;
-    ah_kbase        = is_s0_train ? upd_start : upd_ah_key_base;
-    ah_kfh          = '0;
-    ah_pbase        = is_s0_train ? '0 : upd_prev_base;
-    upd_ah_ex_ix    = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh, ah_pbase, is_s0_train);
-    upd_ah_itt_ix   = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh, ah_pbase, is_s0_train);
-    upd_ah_ex_ix.idx = train_idx;
+    logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] tr_idx_u;
+    logic                                sc_need_upd, use_bt_ctx;
+    logic [3:0]                          sm_pcpn;
+    logic [2:0]                          sm_prov_cnt;
+    logic [1:0]                          sm_base_cnt;
+    logic                                sm_pred, sm_alt;
+
+    has_ah           = upd_ah_v || upd_ah_self0;
+    is_s0_train      = !upd_ah_v && upd_ah_self0;
+    ah_kbase         = is_s0_train ? upd_start : upd_ah_key_base;
+    ah_kfh           = '0;
+    ah_pbase         = is_s0_train ? '0 : upd_prev_base;
+    upd_ex_fh_full   = unpack_ex_fh_tag(upd_ex_fh_tag);
+    upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
+    upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
+    tr_idx_u         = train_idx;
+    upd_ah_ex_ix.idx  = tr_idx_u;
+    upd_ah_ex_ix.idx1 = ah_ex_tage_idx1(ah_kbase, tr_idx_u);
     for (int k = 0; k < NITT; k++) begin
-      upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(train_idx[ITT_EX_MAP[k] * EX_TAGE_IDX_W +: EX_TAGE_IDX_W]) ^
+      upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(tr_idx_u[ITT_EX_MAP[k]]) ^
                              FTB_ITT_IDX_W'((ah_blk_w(ah_kbase) >> 10) ^ (ah_blk_w(ah_kbase) >> 11));
     end
     ah_tage_upd_en  = upd_en && has_ah && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw;
@@ -91,9 +133,51 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     s2_slot_meta_ok = upd_ftb1_meta.hit &&
                       btbx_slot_valid(upd_ftb1_meta.ent.pay, ftb1_sl_idx) &&
                       (btbx_slot_off(upd_ftb1_meta.ent.pay, ftb1_sl_idx) == upd_br.offset);
+    bt_upd_en       = upd_en && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw &&
+                      s2_slot_meta_ok && upd_bt_meta.valid;
+
+    // 2-bit per-slot S2 pre-filter for Compact SC RMW enqueue (matches BpuFtb.h:1410-1448)
+    sc_need_upd = 1'b1;
+    if (upd_ftb1_meta.hit && s2_slot_meta_ok) begin
+      sc_need_upd = (upd_sc_pred_mask[ftb1_sl_idx] != upd_br.actual_dir) || upd_sc_low_conf_mask[ftb1_sl_idx];
+    end
+    sm_pcpn     = upd_ah_meta.ex_tage[ftb1_sl_idx].pcpn;
+    sm_prov_cnt = upd_ah_meta.ex_tage[ftb1_sl_idx].prov_cnt;
+    sm_base_cnt = upd_ah_meta.ex_tage[ftb1_sl_idx].base_cnt;
+    sm_pred     = upd_ah_meta.ex_tage[ftb1_sl_idx].pred;
+    sm_alt      = upd_ah_meta.ex_tage[ftb1_sl_idx].alt;
+    use_bt_ctx  = s2_slot_meta_ok && upd_bt_meta.valid && upd_bt_meta.s[ftb1_sl_idx].used;
+    sc_upd_req  = '0;
+    if (upd_en && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw && sc_need_upd) begin
+      sc_upd_req.valid    = 1'b1;
+      sc_upd_req.slot     = ftb1_sl_idx;
+      sc_upd_req.real_dir = upd_br.actual_dir;
+      sc_upd_req.ix       = make_sc_index(ah_blk_w(upd_start), upd_sc_fh, upd_sc_sc, upd_sc_blk_lht);
+      if (use_bt_ctx) begin
+        sc_upd_req.prov_hit  = 1'b1;
+        sc_upd_req.tage_pred = upd_bt_meta.s[ftb1_sl_idx].prov_cnt[2];
+        sc_upd_req.prov_cnt  = upd_bt_meta.s[ftb1_sl_idx].prov_cnt;
+        sc_upd_req.base_cnt  = sm_base_cnt;
+        sc_upd_req.alt_pred  = sm_pred;
+      end else if (s2_slot_meta_ok) begin
+        sc_upd_req.prov_hit  = has_ah && (sm_pcpn < 4'(EX_TN));
+        sc_upd_req.tage_pred = sm_pred;
+        sc_upd_req.prov_cnt  = sm_prov_cnt;
+        sc_upd_req.base_cnt  = sm_base_cnt;
+        sc_upd_req.alt_pred  = sm_alt;
+      end else begin
+        sc_upd_req.prov_hit  = 1'b0;
+        sc_upd_req.tage_pred = 1'b0;
+        sc_upd_req.prov_cnt  = 3'd1;
+        sc_upd_req.base_cnt  = 2'd1;
+        sc_upd_req.alt_pred  = 1'b0;
+      end
+      sc_upd_req.bway = sc_bias_ways_of(sc_upd_req.tage_pred, sc_upd_req.prov_hit,
+                                        sc_upd_req.prov_cnt, sc_upd_req.base_cnt, sc_upd_req.alt_pred);
+    end
   end
 
-  // Register the committed ExTAGE update after resolving its FTB1 slot.
+  // Register committed ExTAGE, ITT, and BackTAGE updates (T1 -> T2)
   typedef struct packed {
     ex_tage_ix_t        ix;
     logic [FTB_SLOT_W-1:0] slot;
@@ -103,7 +187,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ex_tage_slot_meta_t meta;
   } tage_update_t;
   tage_update_t tage_update_q;
-  logic tage_update_v_q;
+  logic         tage_update_v_q;
+
   always_ff @(posedge clk) begin
     tage_update_v_q <= rst_n && ah_tage_upd_en;
     if (ah_tage_upd_en) begin
@@ -116,14 +201,14 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     end
   end
 
-  // Register the committed ITT update 1 cycle to decouple u_aitt write port from commit decode.
   typedef struct packed {
     itt_ix_t                ix;
     logic [FTB_VA_BITS-1:0] target;
     itt_meta_t              meta;
   } itt_update_t;
   itt_update_t itt_update_q;
-  logic itt_update_v_q;
+  logic        itt_update_v_q;
+
   always_ff @(posedge clk) begin
     itt_update_v_q <= rst_n && ah_itt_upd_en;
     if (ah_itt_upd_en) begin
@@ -133,42 +218,70 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     end
   end
 
-  // ---- Write-wins not-hit 1RW bank arbitration for 2-Ahead ExBlockTage (4B) & ITT (2B) ----
-  logic [EX_TN-1:0]                          ah_tage_wr_mask, ah_tage_sup;
-  logic [NITT-1:0]                           ah_itt_wr_mask, ah_itt_sup;
-  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0]        ah_tage_busy;
+  bt_upd_t bt_upd_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      bt_upd_q <= '0;
+    end else begin
+      bt_upd_q.valid <= bt_upd_en;
+      if (bt_upd_en) begin
+        bt_upd_q.ix         <= upd_bt_meta.ix;
+        bt_upd_q.slot       <= ftb1_sl_idx;
+        bt_upd_q.real_dir   <= upd_br.actual_dir;
+        bt_upd_q.final_pred <= upd_br.pred_dir;
+        bt_upd_q.main_dir   <= upd_ah_meta.ex_tage[ftb1_sl_idx].pred;
+        bt_upd_q.m          <= upd_bt_meta.s[ftb1_sl_idx];
+      end
+    end
+  end
+
+  // ---- Per-way write-wins 1RW bank arbitration for Skew-TAGE (4B/way) & ITT (2B) ----
+  logic [EX_TN-1:0]                   ah_tage_wr_w0, ah_tage_wr_w1;
+  logic [EX_TN-1:0]                   ah_tage_sup0, ah_tage_sup1;
+  logic [NITT-1:0]                    ah_itt_wr_mask, ah_itt_sup;
+  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_tage_busy_any;
 
   always_comb begin
+    logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] busy_w0, busy_w1;
     logic [NITT-1:0][BPU_ITT_BANKS-1:0] ah_itt_busy;
-    logic [BPU_AH_TAGE_BANKS-1:0]       req_k;
-    ah_tage_busy = '0;
-    ah_itt_busy  = '0;
-    req_k        = '0;
+    logic [BPU_AH_TAGE_BANKS-1:0]       req0_k, req1_k;
+
+    busy_w0     = '0;
+    busy_w1     = '0;
+    ah_itt_busy = '0;
+    req0_k      = '0;
+    req1_k      = '0;
     for (int k = 0; k < EX_TN; k++) begin
-      if (ah_tage_wr_mask[k]) begin
-        ah_tage_busy[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx[k][1:0])] = 1'b1;
-      end
+      if (ah_tage_wr_w0[k])
+        busy_w0[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx[k][1:0])] = 1'b1;
+      if (ah_tage_wr_w1[k])
+        busy_w1[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx1[k][1:0])] = 1'b1;
     end
     for (int k = 0; k < NITT; k++)
       if (ah_itt_wr_mask[k]) ah_itt_busy[k][itt_update_q.ix.idx[k][0]] = 1'b1;
 
-    ah_tage_sup = '0;
-    ah_itt_sup  = '0;
+    ah_tage_sup0 = '0;
+    ah_tage_sup1 = '0;
+    ah_itt_sup   = '0;
     if (ah_rd_en) begin
       for (int k = 0; k < EX_TN; k++) begin
-        req_k = ah_bank_req[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS];
-        ah_tage_sup[k] = |(ah_tage_busy[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] & req_k);
-        ah_tage_busy[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] |= req_k;
+        req0_k          = ah_bank_req0[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS];
+        req1_k          = ah_bank_req1[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS];
+        ah_tage_sup0[k] = |(busy_w0[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] & req0_k);
+        ah_tage_sup1[k] = |(busy_w1[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] & req1_k);
+        busy_w0[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] |= req0_k;
+        busy_w1[k * BPU_AH_TAGE_BANKS +: BPU_AH_TAGE_BANKS] |= req1_k;
       end
       for (int k = 0; k < NITT; k++) begin
         if (ah_itt_busy[k][ah_rd_itt_ix.idx[k][0]]) ah_itt_sup[k] = 1'b1;
         else                                        ah_itt_busy[k][ah_rd_itt_ix.idx[k][0]] = 1'b1;
       end
     end
+    ah_tage_busy_any = busy_w0 | busy_w1;
   end
 
-  // ---- 1. S0 uFTB (btbx_u256_opt: 64x4=256 compact FF; Stage 0 wr/clr regs -> W0/C0 pre-decode -> W1/C1) ----
-  localparam int UFTB_W_BITS = FTB_S0_TAG_W + $clog2(FTB_S0_SETS); // 18b (base[18:1])
+  // ---- 1. S0 uFTB (btbx_u256_opt: 64x4=256 compact FF; Stage 0 wr/clr regs -> W0/C0 -> W1/C1) ----
+  localparam int UFTB_W_BITS = FTB_S0_TAG_W + $clog2(FTB_S0_SETS);
   logic                   uftb_wr_en_q, uftb_wr_has_taken_q;
   logic [UFTB_W_BITS-1:0] uftb_wr_w18_q;
   btbx_pay_t              uftb_wr_pay_q;
@@ -205,13 +318,13 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   bpu_uftb u_ftb0 (
     .clk, .rst_n,
-    .rd_w18(s0_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay),
+    .rd_w18(s0_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay), .rd_pre(ftb0_pre),
     .wr_en(uftb_wr_en_q), .wr_w18(uftb_wr_w18_q),
     .wr_pay(uftb_wr_pay_q), .wr_has_taken(uftb_wr_has_taken_q),
     .clr_en(uftb_clr_en_q), .clr_w18(uftb_clr_w18_q), .clr_off(uftb_clr_off_q)
   );
 
-  // ---- 2. Main FTB1 (2048x4 = 4-Bank 512x4w 1RW, 108b/way -> 24 x 512x72 macros + FarHi-16 pool) ----
+  // ---- 2. Main FTB1 (2048x4 = 4-Bank 512x4w 1RW -> 24 x 512x72_wm + FarHi-16 pool) ----
   logic       s1_ftb_hit, s2_ftb_hit_q;
   logic [1:0] s1_ftb_way, s2_ftb_way_q;
   ftb_ent_t   s1_ftb_ent, s2_ftb_ent_q;
@@ -242,25 +355,60 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .clr_en(clr_en), .clr_base(clr_base), .clr_pc(clr_pc)
   );
 
-  // ---- 3. 2-Way 6-table 2-Ahead ExBlockTage (4-Bank 512x128b 1RW -> 48 x 512x72 macros) ----
+  // ---- 3. Skewed 2-Way 6-table 2-Ahead ExBlockTage (per-way 4-Bank 512x64b 1RW -> 48 x 512x72_wm) ----
   bpu_ftb_ex_tage u_ah_ex_tage (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .ah_bank_req, .rd_en(ah_rd_en), .rd_sup(ah_tage_sup), .rd_ix(ah_rd_ex_ix),
+    .ah_bank_req0, .ah_bank_req1, .rd_en(ah_rd_en),
+    .rd_sup0(ah_tage_sup0), .rd_sup1(ah_tage_sup1), .rd_ix(ah_rd_ex_ix),
     .rd_raw(ah_sram_raw.ex_tage_raw), .use_alt_o(ah_use_alt),
     .upd_en(tage_update_v_q), .upd_ix(tage_update_q.ix), .upd_sl(tage_update_q.slot),
     .upd_real_dir(tage_update_q.dir), .upd_base_ctr(tage_update_q.ctr),
     .upd_meta_valid(tage_update_q.meta_valid), .upd_meta(tage_update_q.meta),
-    .tbl_wr_mask_o(ah_tage_wr_mask),
-    .tbl_busy_mask(ah_tage_busy)
+    .tbl_wr_mask_w0_o(ah_tage_wr_w0), .tbl_wr_mask_w1_o(ah_tage_wr_w1),
+    .tbl_busy_mask(ah_tage_busy_any)
   );
 
-  // ---- 4. 4-table 512-entry 2-Ahead ITT (2-Bank 256x52b 1RW -> 8 x 256x64 macros) ----
+  // ---- 4. 4-table 512-entry 2-Ahead ITT (2-Bank 256x52b 1RW -> 8 x 256x64_wm) ----
   bpu_ftb_itt #(.N_ENT(FTB_ITT_N), .NB(BPU_ITT_BANKS), .HOLD_RD0(1'b1), .TAG("BPU_AITT")) u_aitt (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .rd_en(ah_rd_en), .rd_sup(ah_itt_sup), .rd_ix(ah_rd_itt_ix), .rd_raw(ah_sram_raw.itt_raw),
     .upd_en(itt_update_v_q), .upd_ix(itt_update_q.ix),
     .upd_target(sv39_unpack(itt_update_q.target)), .upd_meta(itt_update_q.meta),
     .wr_mask_o(ah_itt_wr_mask)
+  );
+
+  // ---- 5. BackTAGE 4t (8 x sm12_hsrf_512x72_wm 1RW, PAW + WrBuf=4) ----
+  bpu_back_tage u_btage (
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
+    .s0_late_rd, .s0_base, .s0_bt_fh,
+    .s1_valid, .s1_base, .s1_bt_fh,
+    .s2_bt_pre_o(s2_bt_pre),
+    .upd_i(bt_upd_q)
+  );
+
+  // ---- 6. Compact SC 8m (1x 512x72_wm + 7x 256x64_wm 1RW, PAW + RMW Q=4) ----
+  bpu_sc u_sc (
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
+    .s0_late_rd, .s0_base, .s0_sc_fh, .s0_sc_ck, .s0_blk_lht,
+    .s1_valid, .s1_base, .s2_base,
+    .s2_sc_pre_o(s2_sc_pre),
+    .s2_upd_th_hi_o(s2_sc_upd_th_hi),
+    .s2_pupd_th_o(s2_sc_pupd_th),
+    .s2_first_h_neg_o(s2_sc_first_h_neg),
+    .s2_second_h_neg_o(s2_sc_second_h_neg),
+    .upd_req_i(sc_upd_req)
+  );
+
+  // ---- 7. Bounded LoopPredHw (64e 16x4 FF + direct-indexed 64e overlay, 0 CAM, pure-FF S3 apply & T1 commit) ----
+  bpu_loop_hw u_loop (
+    .clk, .rst_n, .refetch,
+    .s2_base, .s2_sl_cond_v(s2_lp_cond_v), .s2_sl_off(s2_lp_off), .s2_sl_carried(s2_lp_carried),
+    .s2_lp_o,
+    .s3_upd_v(s3_loop_upd_v), .s3_upd_i(s3_loop_upd),
+    .cm_valid(upd_en && (upd_br.br_type == BR_DIRECT)),
+    .cm_pc(upd_pc),
+    .cm_actual_dir(upd_br.actual_dir),
+    .cm_pred_dir(upd_br.pred_dir)
   );
 
   logic unused_arr;

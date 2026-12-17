@@ -18,8 +18,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         s0_wr_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     s0_idx,
   input  logic [XLEN_BITS-1:0]         s0_addr,
-  // 2. BPU S2 fill write port (at s2_idx)
+  // 2. BPU S2 fill / S3 in-place patch write port (mutually exclusive: s2_idx vs s2_idx-1)
   input  logic                         s2_wr_en,
+  input  logic                         sc_patch_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     s2_idx,
   input  logic [BACKEND_FETCH_WIDTH-1:0] s2_pred_dir,
   input  logic [XLEN_BITS-1:0]         s2_next_pc,
@@ -119,6 +120,12 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     pd_out_next_pc   = pd_head_next_pc_q;
   end
 
+  // Mutually-exclusive S2 fill / S3 in-place SC patch write address
+  logic                     s2_wr_any;
+  logic [FTQ_IDX_WIDTH-1:0] s2_wr_idx;
+  assign s2_wr_any = s2_wr_en || sc_patch_en;
+  assign s2_wr_idx = sc_patch_en ? (s2_idx - FTQ_IDX_WIDTH'(1)) : s2_idx;
+
   // Next-cycle pd_head cache update: compute stay / adv / rec / zero in parallel so pd_fire is a late 2:1 mux.
   always_comb begin
     /* verilator lint_off UNUSEDSIGNAL */
@@ -147,7 +154,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         stay_pred = '0;
         stay_next = '0;
       end
-      if (s2_wr_en && (s2_idx == pd_idx)) begin
+      if (s2_wr_any && (s2_wr_idx == pd_idx)) begin
         stay_pred = s2_pred_dir;
         stay_next = s2_next_pc;
       end
@@ -165,7 +172,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         adv_pred = '0;
         adv_next = '0;
       end
-      if (s2_wr_en && (s2_idx == pd_p1)) begin
+      if (s2_wr_any && (s2_wr_idx == pd_p1)) begin
         adv_pred = s2_pred_dir;
         adv_next = s2_next_pc;
       end
@@ -183,7 +190,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         rec_pred = '0;
         rec_next = '0;
       end
-      if (s2_wr_en && (s2_idx == rec_p1)) begin
+      if (s2_wr_any && (s2_wr_idx == rec_p1)) begin
         rec_pred = s2_pred_dir;
         rec_next = s2_next_pc;
       end
@@ -206,7 +213,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         zero_pred = '0;
         zero_next = '0;
       end
-      if (s2_wr_en && (s2_idx == '0)) begin
+      if (s2_wr_any && (s2_wr_idx == '0)) begin
         zero_pred = s2_pred_dir;
         zero_next = s2_next_pc;
       end
@@ -306,7 +313,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
   end
 
-  // ---- 4. Mutually-exclusive per-entry writes (S0 / S2 / PD / Mispred) ----
+  // ---- 4. Mutually-exclusive per-entry writes (S0 / S2 or S3 patch / PD / Mispred) ----
   always_ff @(posedge clk) begin
     if (mispred_en) begin
       mem_q[mispred_idx].next_pc <= mispred_target;
@@ -320,9 +327,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
           next_pc:    '0
         };
       end
-      if (s2_wr_en) begin
-        mem_q[s2_idx].pred_taken <= s2_pred_dir;
-        mem_q[s2_idx].next_pc    <= s2_next_pc;
+      if (s2_wr_any) begin
+        mem_q[s2_wr_idx].pred_taken <= s2_pred_dir;
+        mem_q[s2_wr_idx].next_pc    <= s2_next_pc;
       end
       if (pd_fire) begin
         mem_q[pd_idx].pc0        <= pd_pc0;
@@ -338,9 +345,10 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   end
 
 `ifndef SYNTHESIS
-  assert property (@(posedge clk) !(s0_wr_en && s2_wr_en && (s0_idx == s2_idx)));
-  assert property (@(posedge clk) !(s0_wr_en && pd_fire  && (s0_idx == pd_idx)));
-  assert property (@(posedge clk) !(s2_wr_en && pd_fire  && (s2_idx == pd_idx)));
+  assert property (@(posedge clk) !(s2_wr_en && sc_patch_en));
+  assert property (@(posedge clk) !(s0_wr_en && s2_wr_any && (s0_idx == s2_wr_idx)));
+  assert property (@(posedge clk) !(s0_wr_en && pd_fire   && (s0_idx == pd_idx)));
+  assert property (@(posedge clk) !(s2_wr_any && pd_fire  && (s2_wr_idx == pd_idx)));
   assert property (@(posedge clk) disable iff (!rst_n)
     (pd_head_pc0_q === mem_q[pd_idx].pc0) &&
     (pd_head_pred_dir_q === mem_q[pd_idx].pred_taken) &&

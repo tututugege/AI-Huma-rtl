@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BPU_pipe.h  BpuPipe::comb (Single-Set 2-Ahead history/RAS/PC command)
+// Ref: front-end/BPU/BPU_pipe.h  BpuPipe::comb (Unified S3 Late-Override history/RAS/PC command)
 `default_nettype none
 
 module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; (
@@ -6,24 +6,31 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   input  logic                 pd_restore,
   input  logic                 rep_ok,
   input  logic                 ovr,
+  input  logic                 sc_ovr,
+  /* verilator lint_off UNUSEDSIGNAL */
   input  ck_t                  r1_ck,
+  input  ck_t                  s3_ck,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic                 issue,
   input  logic [XLEN_BITS-1:0] pc,
   input  logic [XLEN_BITS-1:0] refetch_address,
   /* verilator lint_off UNUSEDSIGNAL */
   input  pred_t                g0,
   input  pred_t                fin,
-  /* verilator lint_on UNUSEDSIGNAL */
+  input  pred_t                sc_fin,
   input  ck_t                  pd_ck,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic                 pd_hn,
   input  logic [HSYM_W-1:0]    pd_hbits,
   input  logic [1:0]           pd_ras_op,
   input  logic [XLEN_BITS-1:0] pd_ras_val,
+  /* verilator lint_off UNUSEDSIGNAL */
   input  ck_t                  rf_ck_rec,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [2:0]           rf_type,
   input  logic [XLEN_BITS-1:0] rf_pc,
   input  logic                 rf_is_rvc,
-  // !refetch && !issue restore command (direct S2 override: r1 checkpoint + the corrected fin prediction)
+  // !refetch && !issue restore command (S3 or S2 override: ob checkpoint + corrected prediction)
   output logic [1:0]           h_mode,
   output hist_ck_t             h_ck,
   output logic                 h_push_en,
@@ -57,20 +64,27 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   end
 
   always_comb begin
+    /* verilator lint_off UNUSEDSIGNAL */
+    ck_t   ob_ck;
+    pred_t ovr_pred;
+    /* verilator lint_on UNUSEDSIGNAL */
+    ob_ck       = sc_ovr ? s3_ck  : r1_ck;
+    ovr_pred    = sc_ovr ? sc_fin : fin;
+
     h_mode      = ovr ? M_CK : M_HOLD;
-    h_ck        = r1_ck.h;
-    h_push_en   = ovr && fin.taken;
-    h_push_bits = fin.hbits;
+    h_ck        = ob_ck.h;
+    h_push_en   = ovr && ovr_pred.taken;
+    h_push_bits = ovr_pred.hbits;
 
     r_mode      = ovr ? M_CK : M_HOLD;
-    r_ck        = r1_ck.r;
-    r_op        = ovr ? fin.ras_op : 2'd0;
-    r_val       = fin.ras_val;
+    r_ck        = ob_ck.r;
+    r_op        = ovr ? ovr_pred.ras_op : 2'd0;
+    r_val       = ovr_pred.ras_val;
   end
 
   always_comb begin
     if (refetch)    pc_d = refetch_address;
-    else if (ovr)   pc_d = fin.next;
+    else if (ovr)   pc_d = sc_ovr ? sc_fin.next : fin.next;
     else if (issue) pc_d = g0.next;
     else            pc_d = pc;
   end
