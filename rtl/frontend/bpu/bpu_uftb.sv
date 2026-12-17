@@ -4,10 +4,11 @@
 module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
   input  logic                 clk,
   input  logic                 rst_n,
-  // 0-cycle combinational S0 lookup (raw 94b compressed BTB-X payload -> decoded in bpu_eval)
+  // 0-cycle combinational S0 lookup (raw 94b compressed BTB-X payload + 18b W0 pre-folded hbits)
   input  logic [FTB_S0_TAG_W+$clog2(FTB_S0_SETS)-1:0] rd_w18,
   output logic                                        rd_hit,
   output btbx_pay_t                                   rd_pay,
+  output ftb0_pre_t                                   rd_pre,
   // Registered W0 write input (from bpu_ftb_arrays uftb_wr_*_q; priority: commit mirror > S2 FastFill)
   input  logic                                        wr_en,
   input  logic [FTB_S0_TAG_W+$clog2(FTB_S0_SETS)-1:0] wr_w18,
@@ -27,6 +28,7 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
   // Separated FF arrays (1D unpacked only; tag/valid/plru small for fast W0/C0 & S0 tag match)
   btbx_pay_t [WAYS-1:0]          pay_q   [SETS];
+  ftb0_pre_t [WAYS-1:0]          pre_q   [SETS];
   logic [WAYS-1:0][TAG_W-1:0]    tag_q   [SETS];
   logic [SETS-1:0][WAYS-1:0]     valid_q;
   logic [SETS-1:0][2:0]          plru_q;
@@ -37,6 +39,7 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   logic [WAYS-1:0]      w1_woh_q, w1_woh_d;
   logic [TAG_W-1:0]     w1_tag_q;
   btbx_pay_t            w1_pay_q, w1_pay_d;
+  ftb0_pre_t            w1_pre_q, w1_pre_d;
   logic [2:0]           w1_plru_q, w1_plru_d;
 
   logic                 c1_fire_q, c1_fire_d;
@@ -100,6 +103,8 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
     w1_pay_d         = wr_pay;
     w1_pay_d.carried = has_off0 && wr_pay.carried;
+    // Bijective w18[11:0] == base[12:1] guarantees sum14/fold3/carry are 100% exact at W0 write time!
+    w1_pre_d         = make_ftb0_pre(wr_w18[11:0], w1_pay_d);
 
     w1_fire_d = wr_en && any_v && (hit_f || wr_has_taken);
     w1_woh_d  = WAYS'(1) << sel_w;
@@ -148,7 +153,8 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      w1_fire_q     <= 1'b0; w1_set_q <= '0; w1_woh_q <= '0; w1_tag_q <= '0; w1_pay_q <= '0; w1_plru_q <= '0;
+      w1_fire_q     <= 1'b0; w1_set_q <= '0; w1_woh_q <= '0; w1_tag_q <= '0;
+      w1_pay_q      <= '0; w1_pre_q <= '0; w1_plru_q <= '0;
       c1_fire_q     <= 1'b0; c1_set_q <= '0; c1_woh_q <= '0; c1_smask_q <= '0;
       c1_kill_way_q <= 1'b0; c1_kill_car_q <= 1'b0;
     end else begin
@@ -158,6 +164,7 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         w1_woh_q  <= w1_woh_d;
         w1_tag_q  <= wr_tg;
         w1_pay_q  <= w1_pay_d;
+        w1_pre_q  <= w1_pre_d;
         w1_plru_q <= w1_plru_d;
       end
       c1_fire_q <= c1_fire_d;
@@ -209,6 +216,7 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
           if (w1_woh_q[w]) begin
             tag_q[w1_set_q][w] <= w1_tag_q;
             pay_q[w1_set_q][w] <= w1_pay_q;
+            pre_q[w1_set_q][w] <= w1_pre_q;
           end
         end
       end
@@ -219,15 +227,20 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   logic [WAYS-1:0]                 rd_s0_valid, rd_w_match, rd_w_oh;
   logic [WAYS-1:0][TAG_W-1:0]      rd_s0_tag;
   btbx_pay_t [WAYS-1:0]            rd_s0_pay;
+  ftb0_pre_t [WAYS-1:0]            rd_s0_pre;
   logic [$bits(btbx_pay_t)-1:0]    rd_way_bits [WAYS];
+  logic [$bits(ftb0_pre_t)-1:0]    rd_pre_bits [WAYS];
   logic [$bits(btbx_pay_t)-1:0]    rd_m_bits;
+  logic [$bits(ftb0_pre_t)-1:0]    rd_pre_m_bits;
 
   assign rd_s0_valid = valid_q[rd_s];
   assign rd_s0_tag   = tag_q[rd_s];
   assign rd_s0_pay   = pay_q[rd_s];
+  assign rd_s0_pre   = pre_q[rd_s];
   for (genvar w = 0; w < WAYS; w++) begin : g_rd_way
     assign rd_w_match[w]  = rd_s0_valid[w] && (rd_s0_tag[w] == rd_tg);
     assign rd_way_bits[w] = rd_s0_pay[w];
+    assign rd_pre_bits[w] = rd_s0_pre[w];
   end
   ttg_first_set #(.N(WAYS)) u_rd_hit_fs (
     .req(rd_w_match), .any(rd_hit), .onehot(rd_w_oh)
@@ -235,7 +248,11 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   ttg_onehot_mux #(.N(WAYS), .W($bits(btbx_pay_t))) u_rd_way_mux (
     .sel(rd_w_oh), .data(rd_way_bits), .out(rd_m_bits)
   );
+  ttg_onehot_mux #(.N(WAYS), .W($bits(ftb0_pre_t))) u_rd_pre_mux (
+    .sel(rd_w_oh), .data(rd_pre_bits), .out(rd_pre_m_bits)
+  );
   assign rd_pay = btbx_pay_t'(rd_m_bits);
+  assign rd_pre = ftb0_pre_t'(rd_pre_m_bits);
 
 endmodule
 `default_nettype wire

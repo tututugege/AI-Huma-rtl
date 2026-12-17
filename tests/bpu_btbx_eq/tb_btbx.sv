@@ -61,11 +61,12 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   logic [U_W18-1:0] u_rd_w18, u_wr_w18, u_clr_w18;
   logic             u_rd_hit, u_wr_en, u_wr_has_taken, u_clr_en;
   btbx_pay_t        u_rd_pay, u_wr_pay;
+  ftb0_pre_t        u_rd_pre;
   logic [3:0]       u_clr_off;
 
   bpu_uftb u_uftb (
     .clk, .rst_n,
-    .rd_w18(u_rd_w18), .rd_hit(u_rd_hit), .rd_pay(u_rd_pay),
+    .rd_w18(u_rd_w18), .rd_hit(u_rd_hit), .rd_pay(u_rd_pay), .rd_pre(u_rd_pre),
     .wr_en(u_wr_en), .wr_w18(u_wr_w18), .wr_pay(u_wr_pay), .wr_has_taken(u_wr_has_taken),
     .clr_en(u_clr_en), .clr_w18(u_clr_w18), .clr_off(u_clr_off)
   );
@@ -95,7 +96,8 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     .refetch(e_refetch),
     .s0_base(e_s0_base), .s0_bnd(e_s0_bnd), .spec_ex_fh(e_spec_ex_fh), .prev_base_q(e_prev_base),
     .s0_ras_nonempty(e_s0_ras_ne), .s0_ras_top(e_s0_ras_top),
-    .ah_a1_raw_q(e_ah_a1_raw), .ftb0_hit(e_ftb0_hit), .ftb0_pay(e_ftb0_pay), .far_hi(e_far_hi), .ah_use_alt(e_ah_use_alt),
+    .ah_a1_raw_q(e_ah_a1_raw), .ftb0_hit(e_ftb0_hit), .ftb0_pay(e_ftb0_pay),
+    .ftb0_pre(make_ftb0_pre(e_s0_base[12:1], e_ftb0_pay)), .far_hi(e_far_hi), .ah_use_alt(e_ah_use_alt),
     .r1_q(e_r1), .r1_ah_meta_q(e_r1_ah_meta), .self0_v_q(e_self0_v), .self0_raw_q(e_self0_raw),
     .s2_ftb_hit(e_s2_ftb_hit), .s2_ftb_way(e_s2_ftb_way), .s2_ftb_ent(e_s2_ftb_ent), .blk_seq_q(e_blk_seq),
     .ah_src_v(e_ah_src_v), .ah_hit(e_ah_hit), .s0_ah_dir_itt(e_s0_ah_dir_itt), .g0(e_g0), .s0_ah_meta(e_s0_ah_meta),
@@ -570,6 +572,25 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
           fail_msg($sformatf("uFTB ts.valid mismatch cyc=%0d", cyc));
         if (exp_pay.ts.valid && (u_rd_pay.ts !== exp_pay.ts))
           fail_msg($sformatf("uFTB ts data mismatch cyc=%0d", cyc));
+        begin
+          ftb0_pre_t exp_pre;
+          exp_pre = make_ftb0_pre(r_w[11:0], exp_pay);
+          for (int k = 0; k < 3; k++) begin
+            if (exp_pay.cs[k].valid &&
+                ((u_rd_pre.f_lo[k] !== exp_pre.f_lo[k]) || (u_rd_pre.carry[k] !== exp_pre.carry[k])))
+              fail_msg($sformatf("uFTB pre cond[%0d] mismatch cyc=%0d", k, cyc));
+          end
+          if (exp_pay.ts.valid && (u_rd_pre.ts_f_lo !== exp_pre.ts_f_lo))
+            fail_msg($sformatf("uFTB pre ts_f_lo mismatch cyc=%0d", cyc));
+          for (int k = 0; k < 3; k++) begin
+            if (exp_pay.cs[k].valid && (u_rd_pre.off_in_rng[k] !== exp_pre.off_in_rng[k]))
+              fail_msg($sformatf("uFTB pre off_in_rng[%0d] mismatch cyc=%0d", k, cyc));
+          end
+          if (exp_pay.ts.valid && (u_rd_pre.off_in_rng[3] !== exp_pre.off_in_rng[3]))
+            fail_msg($sformatf("uFTB pre off_in_rng[3] mismatch cyc=%0d", cyc));
+          if ((u_rd_pre.ord !== exp_pre.ord) || (u_rd_pre.lt_ord !== exp_pre.lt_ord))
+            fail_msg($sformatf("uFTB pre order mismatch cyc=%0d", cyc));
+        end
       end
 
       step_uftb_golden(we, w_w, wp, wtk, ce, c_w, coff);
@@ -613,6 +634,8 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       fail_msg($sformatf("S2 carried off12 Cut A2 failed: fin_diff=%0b next=%0h", e_fin_diff, e_fin.next));
 
     // Case B: Slot0 becomes NOT taken in S2 -> Slot3 FarHi BR_CALL wins -> fin_diff=1, direct slot-3 RAS push!
+    // Also perturb S0 ftb0_pay.ts.tgt20 so S2 MUST compute fold3_tgt20 from s2_ftb_ent (no S0->S2 cross-bleed!).
+    e_ftb0_pay.ts.tgt20        = 20'h54321;
     e_s2_ftb_ent.pay.cs[0].ctr = 2'd0;
     #1;
     if (!e_fin_diff || !e_fin.taken || (e_fin.slot !== 4'd4) || e_fin.carried ||
@@ -622,6 +645,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       fail_msg($sformatf("S2 FarHi BR_CALL override failed: diff=%0b next=%0h ras_op=%0d ras_val=%0h",
                          e_fin_diff, e_fin.next, e_fin.ras_op, e_fin.ras_val));
     // Also verify S0 direct slot-3 FarHi BR_CALL matches S2 with fin_diff=0
+    e_ftb0_pay.ts.tgt20 = 20'h12345;
     e_ftb0_pay.cs[0].ctr = 2'd0;
     #1;
     e_r1.g = e_g0;
@@ -629,6 +653,14 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     if (e_fin_diff || !e_g0.taken || (e_g0.ras_op !== 2'd1) || (e_g0.ras_val !== 64'h0000_0000_8002_000c) ||
         (e_g0.next !== sv39_unpack({18'h3f_ffe, 20'h12345})))
       fail_msg("S0/S2 FarHi BR_CALL match failed");
+    // Case C: mid-page base (0x8002_0010) must allow offset=10 (4KB-page block_bnd -> nslots=16, NOT 32B clamp!)
+    e_s0_base          = 64'h0000_0000_8002_0010;
+    e_s0_bnd           = block_bnd(e_s0_base);
+    e_ftb0_pay         = '0;
+    e_ftb0_pay.cs[0]   = '{valid: 1'b1, offset: 4'd10, ctr: 2'd3, off12: 12'h004};
+    #1;
+    if (!e_g0.taken || (e_g0.slot !== 4'd10))
+      fail_msg($sformatf("S0 mid-page block_bnd off=10 failed: taken=%0b slot=%0d", e_g0.taken, e_g0.slot));
     $display("PASS [4/5] bpu_eval S0/S2 off12 + FarHi-16 + carried + direct slot-3 RAS + Cut A2");
 
     // =========================================================================

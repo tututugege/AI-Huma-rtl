@@ -90,11 +90,11 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   logic        global_refetch;
   logic [XLEN_BITS-1:0] refetch_address;
   logic        ifu_rd_en, predecode_can_run, bpu_icache_read_ready;
-  logic        s0_wr_en, s2_wr_en, do_predecode_flush;
+  logic        s0_wr_en, s2_wr_en, s2_sc_patch_en, do_predecode_flush;
   logic        inst_empty, inst_fifo_room;
   logic [1:0]  s0_drop_tail_n, bpu_override_squash_n, bpu_hold_n;
   logic        refetch_pd;
-  logic        bpu_icache_read_valid, bpu_s2_wr_req;
+  logic        bpu_icache_read_valid, bpu_s2_wr_req, bpu_sc_patch;
   logic        checker_flush_enable;
   logic [XLEN_BITS-1:0] checker_flush_address;
   logic        icache_ready;
@@ -110,12 +110,14 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     .bpu_hold_n,
     .inst_empty, .inst_fifo_room,
     .s2_empty              (ftq2fe.s2_empty),
+    .ftq_pd_at_s2_m1       (ftq2fe.pd_at_s2_m1),
     .bpu_icache_read_valid,
     .bpu_s2_wr_req,
+    .bpu_sc_patch,
     .checker_flush_enable, .checker_flush_address,
     .bpu_override_squash_n,
     .global_refetch, .refetch_address, .ifu_rd_en, .predecode_can_run, .bpu_icache_read_ready,
-    .s0_wr_en, .s0_drop_tail_n, .s2_wr_en, .do_predecode_flush
+    .s0_wr_en, .s0_drop_tail_n, .s2_wr_en, .s2_sc_patch_en, .do_predecode_flush
   );
 
   // ---- fetch side & FDIP wires ----
@@ -179,14 +181,14 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     .refetch_pd, .rf_valid(be_rf_valid), .rf_blk(be_rf_blk),
     .next_rf_valid(be_next_rf_valid), .next_rf_blk(be_next_rf_blk), .rf_type(be_rf_type),
     .rf_pc(be_rf_pc), .rf_is_rvc(be_rf_is_rvc),
-    .bpu_icache_read_ready, .s2_wr_en, .predecode_can_run,
+    .bpu_icache_read_ready, .s2_wr_en, .s2_sc_patch_en, .predecode_can_run,
     .ftq_pd_idx      (ftq2fe.pd_idx),
     .ftq_pd_base_pc  (ftq2fe.pd_base_pc),
     .ftq_pd_pred_dir (ftq2fe.pd_pred_dir),
     .ftq_pd_next_pc  (ftq2fe.pd_next_pc),
     .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
     .inst_rd,
-    .bpu_icache_read_valid, .bpu_fetch_address, .bpu_s2_wr_req,
+    .bpu_icache_read_valid, .bpu_fetch_address, .bpu_s2_wr_req, .bpu_sc_patch,
     .bpu_override_squash_n, .bpu_hold_n, .fdip_s2_en, .fdip_s2_va, .fdip_s2_clear,
     .checker_flush_enable, .checker_flush_address,
     .fe2ftq_s2, .fe2ftq_pd,

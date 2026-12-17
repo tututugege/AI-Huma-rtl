@@ -38,7 +38,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 | 入 | `be_refetch`、`be_refetch_address` | 后端重定向（寄存后的 back2front） |
 | 入 | `be_rf_valid / _blk / _type / _pc / _is_rvc`、`be_next_rf_blk` | 后端误预测带回的修复信息（块号，BPU 用内部 `u_rf_rec` 恢复） |
 | 入 | `itlb_flush`、`fence_i`、`fifo_read_enable` | SFENCE.VMA、FENCE.I、后端本拍收取指组 |
-| 入 | `ftq2fe`（`ftq_fe_view_t`） | 统一 FTQ 的寄存视图：`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`ifu_addr`、`ifu_next_set_idx`、`pd_idx / pd_base_pc / pd_pred_dir / pd_next_pc` |
+| 入 | `ftq2fe`（`ftq_fe_view_t`） | 统一 FTQ 的寄存视图：`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_set_idx`、`pd_idx / pd_base_pc / pd_pred_dir / pd_next_pc` |
 | 入 | `csr_status_*` | satp、特权级、mxr、sum、mprv、mpp，给 ITLB |
 | 入 | `upd_valid`、`base_pc`、`actual_dir`、`upd_is_rvc`、`br_type`、`target`、`pred_dir`、`alt_pred`、`pcpn`、`blk_id`（各 `[NCOMMIT]`） | 提交流的 BPU 训练包 |
 | 入 | `mem_*`、`dc_*`、`ptw_walk_*` | I-Cache 的存储侧响应 |
@@ -106,6 +106,8 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 无开关。常量：`RVC_ENABLE`、`FETCH_WIDTH`、`FETCH_BYTES`、`SLOT_BYTES`、`COMMIT_WIDTH`、`INSTRUCTION_FIFO_SIZE`、`FTQ_SIZE`（`ttg_cfg_pkg`）；`INST_FIFO_DEPTH`、`KIND_W`（`front_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-15（`rtl/bpu-late-s3`）：透传 `ftq2fe.pd_at_s2_m1` → `front_ctrl.ftq_pd_at_s2_m1` 与 `bpu.sc_patch_en` → `front_ctrl.bpu_sc_patch` / `fe2ftq_s2.sc_patch_en`，支持 BPU S3 原地 FTQ 修补与 1 拍预译码防冲突门控。
 
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：合体 BPU 训练写 T2 流水化、L0 ITLB + PTW 响应打拍、FDIP 切链、`inst_fifo` 队首预取寄存及 Sv39 PC/target 窄位宽计算；Tier 1（0.50 ns / 真实 SRAM）`front_top` WNS `−1.48 → −1.38 ns`、TNS `−102,333 → −82,100 (−19.8%)`、总面积 `2,615,683 → 2,553,267 (−2.4%)`、逻辑+FF 面积 `−3.8%`；详见总仓 `docs/exp/EXP-075-fe-mem-timing.md`。
 - 2026-11-29 清理 F：（1）跨行 A / B 合并从 `front_head_fix` 移到 `inst_fifo` 写入前（`front_fetch_buf`），条目 652 → 371 位；（2）I-Cache 改出半字：`fetch_group[16]`（32 位）/ `fetch_upper_ok` / `b_fetch_group` → `fetch_half[16]` + `fetch_up16` / `b_half[16]`，`b_actual_n` 收为 4 位（最高位恒 0）；（3）`front_pred_path` 删 16 个 `front_slot_kind`（槽类别来自 `front_head_fix.kind_o`），`front_pd_info` 改接 `kind`；（4）`front_ctrl` 并入 `front_refetch_ctrl` / `front_ctrl_enables`（周期不变）。

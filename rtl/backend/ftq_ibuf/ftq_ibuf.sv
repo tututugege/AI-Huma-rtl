@@ -103,17 +103,18 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
 
   // Unified FTQ-64 pointers & frontend feedback
   logic [FTQ_IDX_WIDTH-1:0]       comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
-  logic                           ftq_full, ifu_empty, s2_empty;
+  logic                           ftq_full, ifu_empty, s2_empty, pd_at_s2_m1;
   logic [1:0]                     ifu_cnt_sat;
   logic [XLEN_BITS-1:0]           ifu_addr, pd_base_pc, pd_out_next_pc;
   logic [5:0]                     ifu_next_set_idx;
   logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir;
 
   // Gate frontend writes against backend flush/mispred (matches PreIduQueue::seq early return)
-  logic s0_wr_eff, s2_wr_eff, pd_fire_eff;
-  assign s0_wr_eff   = fe2ftq_s0.wr_en && !rob_bcast_flush && !br_redirect_mispred;
-  assign s2_wr_eff   = fe2ftq_s2.wr_en && !rob_bcast_flush && !br_redirect_mispred;
-  assign pd_fire_eff = fe2ftq_pd.fire  && !rob_bcast_flush && !br_redirect_mispred;
+  logic s0_wr_eff, s2_wr_eff, sc_patch_eff, pd_fire_eff;
+  assign s0_wr_eff    = fe2ftq_s0.wr_en       && !rob_bcast_flush && !br_redirect_mispred;
+  assign s2_wr_eff    = fe2ftq_s2.wr_en       && !rob_bcast_flush && !br_redirect_mispred;
+  assign sc_patch_eff = fe2ftq_s2.sc_patch_en && !rob_bcast_flush && !br_redirect_mispred;
+  assign pd_fire_eff  = fe2ftq_pd.fire        && !rob_bcast_flush && !br_redirect_mispred;
 
   logic unused_s2_base_bpu;
   assign unused_s2_base_bpu = ^{fe2ftq_s2.base_pc, bpu_ptr_unused};
@@ -184,7 +185,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
     .bpu_ptr        (bpu_ptr_unused),
     .s0_wr_idx,
-    .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty
+    .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty, .pd_at_s2_m1
   );
 
   ftq_pc u_pc (
@@ -196,6 +197,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .s0_idx         (s0_wr_idx),
     .s0_addr        (fe2ftq_s0.addr),
     .s2_wr_en       (s2_wr_eff),
+    .sc_patch_en    (sc_patch_eff),
     .s2_idx         (s2_ptr),
     .s2_pred_dir    (fe2ftq_s2.pred_dir),
     .s2_next_pc     (fe2ftq_s2.next_pc),
@@ -254,6 +256,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     ftq2fe.ifu_empty       = ifu_empty;
     ftq2fe.ifu_cnt_sat     = ifu_cnt_sat;
     ftq2fe.s2_empty        = s2_empty;
+    ftq2fe.pd_at_s2_m1     = pd_at_s2_m1;
     ftq2fe.ifu_addr        = ifu_addr;
     ftq2fe.ifu_next_set_idx = ifu_next_set_idx;
     ftq2fe.pd_idx          = pd_ptr;

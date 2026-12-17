@@ -38,18 +38,18 @@ RTL 是一个模块一个文件：
 | 入 | `be_refetch`、`be_refetch_address` | 后端重定向（寄存后的 back2front） |
 | 入 | `be_fifo_read_enable` | 后端本拍收取指组（`core_front` 的 `can_read`） |
 | 入 | `icache_ready` | I-Cache 能接一个取指请求 |
-| 入 | `ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty` | 统一 FTQ 的寄存视图（`ftq2fe`） |
-| 入 | `bpu_hold_n` | BPU：S1 里还可能被 S2 覆盖丢掉的块数（0 或 1，`bpu_ctl`：`r0.valid && r0.sq`） |
+| 入 | `ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`ftq_pd_at_s2_m1` | 统一 FTQ 的寄存视图（`ftq2fe`；`ftq_pd_at_s2_m1` = `pd_ptr == s2_ptr - 1`） |
+| 入 | `bpu_hold_n` | BPU：可能被 S2/S3 覆盖丢掉的块数（0..2） |
 | 入 | `inst_empty`、`inst_fifo_room` | 指令队列空、有空位 |
 | 入 | `bpu_icache_read_valid` | BPU 的 S0 块要写 FTQ（分配 `bpu_ptr`） |
-| 入 | `bpu_s2_wr_req` | BPU 的 S2 块要写 FTQ（`s2_ptr`） |
+| 入 | `bpu_s2_wr_req`、`bpu_sc_patch` | BPU 的 S2 块写 FTQ（`s2_ptr`）或互斥 S3 原地修补 `FTQ[(s2_ptr-1)&63]` |
 | 入 | `bpu_override_squash_n` | S2 覆盖要丢掉的最年轻块数（0..2） |
 | 入 | `checker_flush_enable`、`checker_flush_address` | 预译码检查器要冲刷及修正后的地址 |
 | 出 | `global_refetch`、`refetch_address` | 全局重取指及地址（后端优先） |
 | 出 | `ifu_rd_en` | IFU 读 FTQ 队首（`ifu_ptr`）并向 I-Cache 发请求 |
 | 出 | `predecode_can_run` | 读指令队列队首并做预译码检查 |
 | 出 | `bpu_icache_read_ready` | BPU 门控 |
-| 出 | `s0_wr_en`、`s0_drop_tail_n`、`s2_wr_en` | FTQ 的 S0 写、丢尾块数、S2 写 |
+| 出 | `s0_wr_en`、`s0_drop_tail_n`、`s2_wr_en`、`s2_sc_patch_en` | FTQ 的 S0 写、丢尾块数、S2 写、S3 原地修补使能 |
 | 出 | `do_predecode_flush` | 预译码冲刷（检查器要求且本拍确实检查了） |
 
 ## 4. 结构
@@ -72,12 +72,13 @@ RTL 是一个模块一个文件：
 | 信号 | 表达式 |
 | --- | --- |
 | `ifu_rd_en` | `icache_ready & !ifu_empty & !global_refetch & (ifu_cnt_sat > bpu_hold_n) & inst_fifo_room` |
-| `predecode_can_run` | `be_fifo_read_enable & !inst_empty & !s2_empty & !global_refetch` |
+| `predecode_can_run` | `be_fifo_read_enable & !inst_empty & !s2_empty & !global_refetch & !(bpu_sc_patch & ftq_pd_at_s2_m1)` |
 | `bpu_stall` | `ftq_full` |
 | `bpu_can_run`（内部信号） | `!bpu_stall | global_refetch` |
 | `bpu_icache_read_ready` | `!bpu_stall` |
 | `s0_wr_en` | `bpu_icache_read_valid & bpu_can_run` |
 | `s2_wr_en` | `bpu_s2_wr_req & !global_refetch` |
+| `s2_sc_patch_en` | `bpu_sc_patch & !global_refetch` |
 | `s0_drop_tail_n` | `global_refetch ? 0 : bpu_override_squash_n` |
 | `do_predecode_flush` | `predecode_can_run & checker_flush_enable` |
 
@@ -111,6 +112,8 @@ RTL 是一个模块一个文件：
 无开关。用到的常量：`XLEN_BITS`、`INSTRUCTION_FIFO_SIZE`、`FTQ_SIZE`（`ttg_cfg_pkg`）；`INST_FIFO_DEPTH`（`front_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-15（`rtl/bpu-late-s3`）：新增 `ftq_pd_at_s2_m1`、`bpu_sc_patch` 输入与 `s2_sc_patch_en` 输出；`predecode_can_run` 增加 `!(bpu_sc_patch && ftq_pd_at_s2_m1)` 1 拍防冲突门控，保护 S3 原地修补 `FTQ[(s2_ptr-1)&63]` 不被同拍预译码消费。
 
 - 2026-11-29 清理 F：`front_refetch_ctrl` 和 `front_ctrl_enables` 并入 `front_ctrl.sv`（原 `front_ctrl` 只是把两者连起来的外壳），逻辑原样；随机对拍 `tests/fe_clean_f/run.sh ctrl`（周期不变）。
 - 2026-11-29 清理 E：改名（取指地址队列和 PTAB 已不存在）：`fa_rd_en` → `ifu_rd_en`、`fa_wr_en` → `s0_wr_en`、`fa_drop_tail_n` → `s0_drop_tail_n`、`fa_empty` → `ifu_empty`、`fa_cnt_sat` → `ifu_cnt_sat`、`bpu_ptab_write_enable` → `bpu_s2_wr_req`（只改名字，周期不变）。

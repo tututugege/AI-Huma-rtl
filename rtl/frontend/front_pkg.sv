@@ -56,6 +56,7 @@ package front_pkg;
     logic                     ifu_empty;       // ifu_ptr == bpu_ptr
     logic [1:0]               ifu_cnt_sat;     // min(bpu_ptr - ifu_ptr, 3) for S3 hold_n check
     logic                     s2_empty;        // pd_ptr == s2_ptr
+    logic                     pd_at_s2_m1;     // pd_ptr == (s2_ptr - 1) for S3 patch hazard block
     logic [XLEN_BITS-1:0]     ifu_addr;        // entry[ifu_ptr].pc0
     logic [5:0]               ifu_next_set_idx; // entry[ifu_ptr+1].pc0[11:6] (L1I SRAM pre-launch)
     logic [FTQ_IDX_WIDTH-1:0] pd_idx;          // pd_ptr
@@ -72,9 +73,10 @@ package front_pkg;
     logic                 ifu_pop;
   } fe_ftq_s0_t;
 
-  // Frontend BPU S2 fill (prediction + ftq_meta written once at s2_ptr) -> ftq_ibuf
+  // Frontend BPU S2 fill (at s2_ptr) or mutually-exclusive S3 in-place patch (at s2_ptr-1) -> ftq_ibuf
   typedef struct packed {
     logic                               wr_en;
+    logic                               sc_patch_en;
     logic [XLEN_BITS-1:0]               base_pc;
     logic [FETCH_WIDTH-1:0]             pred_dir;
     logic [XLEN_BITS-1:0]               next_pc;

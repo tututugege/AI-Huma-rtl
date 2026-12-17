@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BPU_pipe.h  State::spec / arch / sras / aras (256b ring, 200b arch_sr, unified ex_fh[3][6])
+// Ref: front-end/BPU/BPU_pipe.h  State::spec / arch / sras / aras (1024b ring, 704b arch_sr, ex_fh+sc_fh+bt_fh)
 `default_nettype none
 
 module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; (
@@ -11,7 +11,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  logic [NCOMMIT-1:0]  actual_dir,
   input  logic [NCOMMIT-1:0]  upd_is_rvc,
   input  logic [XLEN_BITS-1:0] target   [NCOMMIT],
-  // !refetch && !issue restore command (direct S2 override: 0..1 symbol, 0..1 RAS op)
+  // !refetch && !issue restore command (S2 or S3 override: 0..1 symbol, 0..1 RAS op)
   input  logic [1:0]          h_mode,
   input  hist_ck_t            h_ck,
   input  logic                h_push_en,
@@ -21,10 +21,13 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  logic [1:0]          r_op,
   input  logic [XLEN_BITS-1:0] r_val,
   // Registered S0 view (always from registered spec_q / rp_q / st_q!)
+  input  sc_scalar_ck_t       spec_sc_ck,
   output ck_t                 spec_ck,
   output logic                spec_ras_nonempty,
   output logic [XLEN_BITS-1:0] spec_ras_top,
   output ex_fh_t              spec_ex_fh,
+  output sc_fh_t              spec_sc_fh,
+  output bt_fh_t              spec_bt_fh,
   // Control + S0 single-block issue push + refetch-only restore command
   input  logic                refetch,
   input  logic                issue,
@@ -46,12 +49,14 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   localparam logic [1:0] M_CK   = 2'd2;
   localparam logic [1:0] M_ARCH = 2'd3;
 
-  // Architectural history never rolls back: 200-bit linear shift register (covers EX_GHR_LEN[5] = 178)
-  localparam int ARCH_SR_W = 200;
+  // Architectural history never rolls back: 704-bit linear shift register (covers BT_GHR_LEN[3] = 700)
+  localparam int ARCH_SR_W = 704;
 
   hist_t                  spec_q, spec_d;
   logic [ARCH_SR_W-1:0]   arch_sr_q, arch_sr_d;
   ex_fh_t                 arch_ex_fh_q, arch_ex_fh_d;
+  sc_fh_t                 arch_sc_fh_q, arch_sc_fh_d;
+  bt_fh_t                 arch_bt_fh_q, arch_bt_fh_d;
   rasc_t                  aras_q, aras_d;
   logic [RASQ_N-1:0][FTB_VA_BITS-1:0] st_q, st_d;
   logic [RASQ_N-1:0][RASQ_W-1:0]      nos_q, nos_d;
@@ -78,15 +83,27 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   typedef struct packed {
     logic [ARCH_SR_W-1:0] sr;
     ex_fh_t               ex_fh;
+    sc_fh_t               sc_fh;
+    bt_fh_t               bt_fh;
   } arch_hist_t;
 
-  function automatic arch_hist_t arch_push_vec(input logic [ARCH_SR_W-1:0] sr,
-                                               input ex_fh_t ex_fh,
-                                               input logic [3:0] sn, input logic [23:0] d);
-    arch_hist_t res;
+  function automatic arch_hist_t arch_push_vec(
+    input logic [ARCH_SR_W-1:0] sr,
+    input ex_fh_t               ex_fh,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input sc_fh_t               sc_fh,
+    /* verilator lint_on UNUSEDSIGNAL */
+    input bt_fh_t               bt_fh,
+    input logic [3:0]           sn,
+    input logic [23:0]          d
+  );
+    arch_hist_t  res;
     logic [5:0]  nb;
     logic [23:0] keep, din, din_of;
     logic [23:0] ex_outw [EX_TN];
+    logic [23:0] sc_outw [SC_GEHL_N];
+    logic [23:0] bt_outw [BT_TN];
+
     nb = {2'b0, sn} + {1'b0, sn, 1'b0}; // 3 * sn (0..24)
     for (int u = 0; u < 24; u++) begin
       keep[u] = (6'(u) < nb);
@@ -99,6 +116,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       end
     end
     res.sr = (sr << nb) | {{(ARCH_SR_W - 24){1'b0}}, din};
+
+    // Exiting bit windows for ExTAGE (6), SC (2: g=1,2), BackTAGE (4)
     for (int i = 0; i < EX_TN; i++) begin
       logic [23:0] raw_o;
       raw_o = '0;
@@ -113,6 +132,39 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         end
       end
     end
+
+    sc_outw[0] = '0;
+    for (int g = 1; g < SC_GEHL_N; g++) begin
+      logic [23:0] raw_o;
+      raw_o = '0;
+      for (int j = 0; j < 24; j++) begin
+        if (j < sc_ghr_len(g)) raw_o[j] = sr[sc_ghr_len(g) - 1 - j];
+        else                   raw_o[j] = din_of[j - sc_ghr_len(g)];
+      end
+      sc_outw[g] = '0;
+      for (int c = 1; c <= 8; c++) begin
+        if (sn == 4'(c)) begin
+          for (int u = 0; u < 3 * c; u++) sc_outw[g][u] = raw_o[3 * c - 1 - u];
+        end
+      end
+    end
+
+    for (int i = 0; i < BT_TN; i++) begin
+      logic [23:0] raw_o;
+      raw_o = '0;
+      for (int j = 0; j < 24; j++) begin
+        // All bt_ghr_len >= 80 > 24, so raw_o always comes from sr
+        raw_o[j] = sr[bt_ghr_len(i) - 1 - j];
+      end
+      bt_outw[i] = '0;
+      for (int c = 1; c <= 8; c++) begin
+        if (sn == 4'(c)) begin
+          for (int u = 0; u < 3 * c; u++) bt_outw[i][u] = raw_o[3 * c - 1 - u];
+        end
+      end
+    end
+
+    // Parallel folded-history updates
     for (int k = 0; k < EX_FH_K; k++) begin
       for (int i = 0; i < EX_TN; i++) begin
         logic [EX_FH_W-1:0] acc;
@@ -124,6 +176,40 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         res.ex_fh[k][i] = acc;
       end
     end
+
+    res.sc_fh.f0 = res.sr[3:0];
+    begin
+      logic [EX_FH_W-1:0] acc1, acc2;
+      acc1 = rotl_sym_ex({3'd0, sc_fh.f1}, sn, SC_FH_LEN);
+      acc2 = rotl_sym_ex({3'd0, sc_fh.f2}, sn, SC_FH_LEN);
+      for (int u = 0; u < 24; u++) begin
+        acc1 = acc1 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(sc_outw[1][u]) << (sc_ghr_len(1) % SC_FH_LEN)),
+                                    u % SC_FH_LEN, SC_FH_LEN);
+        acc2 = acc2 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(sc_outw[2][u]) << (sc_ghr_len(2) % SC_FH_LEN)),
+                                    u % SC_FH_LEN, SC_FH_LEN);
+      end
+      res.sc_fh.f1 = acc1[SC_FH_LEN-1:0];
+      res.sc_fh.f2 = acc2[SC_FH_LEN-1:0];
+    end
+
+    for (int i = 0; i < BT_TN; i++) begin
+      logic [EX_FH_W-1:0] a0, a1, a2;
+      a0 = rotl_sym_ex({3'd0, bt_fh.f0[i]}, sn, bt_fh_len(0));
+      a1 = rotl_sym_ex(bt_fh.f1[i],         sn, bt_fh_len(1));
+      a2 = rotl_sym_ex({1'b0, bt_fh.f2[i]}, sn, bt_fh_len(2));
+      for (int u = 0; u < 24; u++) begin
+        a0 = a0 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(0))),
+                                u % bt_fh_len(0), bt_fh_len(0));
+        a1 = a1 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(1))),
+                                u % bt_fh_len(1), bt_fh_len(1));
+        a2 = a2 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(2))),
+                                u % bt_fh_len(2), bt_fh_len(2));
+      end
+      res.bt_fh.f0[i] = a0[8:0];
+      res.bt_fh.f1[i] = a1[11:0];
+      res.bt_fh.f2[i] = a2[10:0];
+    end
+
     return res;
   endfunction
 
@@ -132,6 +218,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     h       = '0;
     h.head  = '0;
     h.ex_fh = a.ex_fh;
+    h.sc_fh = a.sc_fh;
+    h.bt_fh = a.bt_fh;
     for (int k = 0; k < ARCH_SR_W; k++) begin
       h.ring[HR_BITS - 1 - k] = a.sr[k];
     end
@@ -140,9 +228,11 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
   arch_hist_t arch_next_st;
   always_comb begin
-    arch_next_st = arch_push_vec(arch_sr_q, arch_ex_fh_q, arch_sym_n, arch_d_bits);
+    arch_next_st = arch_push_vec(arch_sr_q, arch_ex_fh_q, arch_sc_fh_q, arch_bt_fh_q, arch_sym_n, arch_d_bits);
     arch_sr_d    = arch_next_st.sr;
     arch_ex_fh_d = arch_next_st.ex_fh;
+    arch_sc_fh_d = arch_next_st.sc_fh;
+    arch_bt_fh_d = arch_next_st.bt_fh;
   end
 
   // ---- Parallel 3-level Kogge-Stone architectural RAS update (8 commit lanes) ----
@@ -245,11 +335,15 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     arch_hist_t a_reg;
     a_reg.sr    = arch_sr_q;
     a_reg.ex_fh = arch_ex_fh_q;
+    a_reg.sc_fh = arch_sc_fh_q;
+    a_reg.bt_fh = arch_bt_fh_q;
     spec_r1_ar  = arch_to_hist(a_reg);
   end
 
-  assign spec_d = refetch ? ((hr_mode == M_CK) ? spec_r1_ck : spec_r1_ar)
-                          : (issue ? spec_q1 : spec_n1);
+  // Single final 2:1 mux on late spec_q1 (u_q1) & flat refetch selection right at spec_q/D
+  hist_t spec_non_q1;
+  assign spec_non_q1 = refetch ? ((hr_mode == M_CK) ? spec_r1_ck : spec_r1_ar) : spec_n1;
+  assign spec_d      = (!refetch && issue) ? spec_q1 : spec_non_q1;
 
   // ---- Speculative RAS: 64-entry queue + 1-push write overlay ----
   function automatic logic [FTB_VA_BITS-1:0] arch_st(input logic [RAS_PTR_W-1:0] j);
@@ -307,28 +401,58 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     return s;
   endfunction
 
-  rst_t s_old, s_d1_ck, s_d1_ar, s_d1, s_q1;
-  rptr_t next_rp;
+  rst_t s_d1_ck, s_d1_ar, s_d1, s_q1;
+  rptr_t rp_ck_0, rp_ck_1, rp_ck_2, rp_hd_0, rp_hd_1, rp_hd_2;
+  rptr_t s_old_ck_p, s_old_hd_p, s_old_p, next_rp;
+
+  // t=0 pure-FF RAS pointer precomputation for all 3 ops (hold/push/pop) on both M_CK (r_ck) & M_HOLD (rp_q):
+  // Late ovr (r_mode/r_op/issue) NEVER touches nos_q 64:1 mux or +/-1 adders — only a shallow final mux!
   always_comb begin
-    rst_t s_n1;
-    s_n1  = '0;
-    s_n1.p = (r_mode == M_CK) ? '{tosr: r_ck.tosr, tosw: r_ck.tosw, cnt: r_ck.cnt} : rp_q;
-    s_old = do_op(s_n1, r_op, sv39_pack(r_val));
+    rst_t ck_base, hd_base;
+    /* verilator lint_off UNUSEDSIGNAL */
+    rst_t t_ck1, t_ck2, t_hd1, t_hd2;
+    /* verilator lint_on UNUSEDSIGNAL */
+    ck_base   = '0;
+    ck_base.p = '{tosr: r_ck.tosr, tosw: r_ck.tosw, cnt: r_ck.cnt};
+    hd_base   = '0;
+    hd_base.p = rp_q;
+
+    t_ck1   = do_op(ck_base, 2'd1, '0);
+    t_ck2   = do_op(ck_base, 2'd2, '0);
+    t_hd1   = do_op(hd_base, 2'd1, '0);
+    t_hd2   = do_op(hd_base, 2'd2, '0);
+
+    rp_ck_0 = ck_base.p;
+    rp_ck_1 = t_ck1.p;
+    rp_ck_2 = t_ck2.p;
+
+    rp_hd_0 = hd_base.p;
+    rp_hd_1 = t_hd1.p;
+    rp_hd_2 = t_hd2.p;
+
+    s_old_ck_p = (r_op == 2'd1) ? rp_ck_1 : ((r_op == 2'd2) ? rp_ck_2 : rp_ck_0);
+    s_old_hd_p = (r_op == 2'd1) ? rp_hd_1 : ((r_op == 2'd2) ? rp_hd_2 : rp_hd_0);
+    s_old_p    = (r_mode == M_CK) ? s_old_ck_p : s_old_hd_p;
   end
   // Compute M_CK and M_ARCH refetch RAS paths in parallel so late rr_mode (rep_ok) only drives final 2:1 mux
   always_comb s_d1_ck = do_op(start(M_CK, rr_ck), rr_op, sv39_pack(rr_val));
   always_comb s_d1_ar = do_op(start(M_ARCH, '0), 2'd0, '0);
   assign s_d1    = (rr_mode == M_CK) ? s_d1_ck : s_d1_ar;
   always_comb s_q1 = do_op(start(2'd0, '0), g0_r_op, sv39_pack(g0_r_val));
-  assign next_rp = refetch ? s_d1.p : (issue ? s_q1.p : s_old.p);
+  assign next_rp = refetch ? s_d1.p : (issue ? s_q1.p : s_old_p);
 
   always_comb begin
     spec_ck.h.head    = spec_q.head;
     spec_ck.h.ex_fh   = spec_q.ex_fh;
+    spec_ck.h.sc_fh   = spec_q.sc_fh;
+    spec_ck.h.bt_fh   = spec_q.bt_fh;
     spec_ck.r         = '{tosr: rp_q.tosr, tosw: rp_q.tosw, cnt: rp_q.cnt, top: st_q[rp_q.tosr]};
+    spec_ck.sc        = spec_sc_ck;
     spec_ras_nonempty = (rp_q.cnt != '0);
     spec_ras_top      = sv39_unpack(st_q[rp_q.tosr]);
     spec_ex_fh        = spec_q.ex_fh;
+    spec_sc_fh        = spec_q.sc_fh;
+    spec_bt_fh        = spec_q.bt_fh;
   end
 
   always_comb begin
@@ -354,6 +478,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       spec_q       <= '0;
       arch_sr_q    <= '0;
       arch_ex_fh_q <= '0;
+      arch_sc_fh_q <= '0;
+      arch_bt_fh_q <= '0;
       rp_q         <= '0;
       aras_q       <= '0;
       st_q         <= '0;
@@ -362,6 +488,8 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       spec_q       <= spec_d;
       arch_sr_q    <= arch_sr_d;
       arch_ex_fh_q <= arch_ex_fh_d;
+      arch_sc_fh_q <= arch_sc_fh_d;
+      arch_bt_fh_q <= arch_bt_fh_d;
       rp_q         <= next_rp;
       aras_q       <= aras_d;
       st_q         <= st_d;
@@ -370,10 +498,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   end
 
   logic unused_ok;
-  assign unused_ok = ^{r_ck.top, rr_ck.top, s_old.o, s_d1.o, s_q1.o, r_val, rr_val, g0_r_val};
-
-  // bpu_hist_vec precondition (docs/06-equivalence-policy.md 4) sym_n <= MAX_SYM holds by construction:
-  // all three instances are MAX_SYM = 1 and take a 1-bit count ({3'd0, en}).
+  assign unused_ok = ^{r_ck.top, rr_ck.top, s_d1.o, s_q1.o, r_val, rr_val, g0_r_val};
 
 endmodule
 

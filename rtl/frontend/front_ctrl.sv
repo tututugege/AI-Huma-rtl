@@ -20,8 +20,10 @@ module front_ctrl import ttg_cfg_pkg::*; (
   input  logic        inst_empty,
   input  logic        inst_fifo_room,
   input  logic        s2_empty,
+  input  logic        ftq_pd_at_s2_m1,
   input  logic        bpu_icache_read_valid,
   input  logic        bpu_s2_wr_req,
+  input  logic        bpu_sc_patch,
   input  logic        checker_flush_enable,
   input  logic [1:0]  bpu_override_squash_n,
   input  logic [XLEN_BITS-1:0] checker_flush_address,
@@ -33,6 +35,7 @@ module front_ctrl import ttg_cfg_pkg::*; (
   output logic        s0_wr_en,
   output logic [1:0]  s0_drop_tail_n,
   output logic        s2_wr_en,
+  output logic        s2_sc_patch_en,
   output logic        do_predecode_flush
 );
 
@@ -64,12 +67,14 @@ module front_ctrl import ttg_cfg_pkg::*; (
   always_comb begin
     ifu_rd_en             = icache_ready && !ifu_empty && !global_refetch && (ifu_cnt_sat > bpu_hold_n)
                             && inst_fifo_room;
-    predecode_can_run     = be_fifo_read_enable && !inst_empty && !s2_empty && !global_refetch;
+    predecode_can_run     = be_fifo_read_enable && !inst_empty && !s2_empty && !global_refetch
+                            && !(bpu_sc_patch && ftq_pd_at_s2_m1);
     bpu_stall             = ftq_full;
     bpu_can_run           = !bpu_stall || global_refetch;
     bpu_icache_read_ready = !bpu_stall;
     s0_wr_en              = bpu_icache_read_valid && bpu_can_run;
     s2_wr_en              = bpu_s2_wr_req && !global_refetch;
+    s2_sc_patch_en        = bpu_sc_patch && !global_refetch;
     s0_drop_tail_n        = global_refetch ? 2'd0 : bpu_override_squash_n;
     do_predecode_flush    = predecode_can_run && checker_flush_enable;
   end

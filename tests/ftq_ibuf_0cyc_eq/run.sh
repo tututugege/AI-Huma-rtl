@@ -77,8 +77,8 @@ python3 - "$MUT1/ftq_pc.sv" << 'PY'
 import sys
 p = sys.argv[1]
 s = open(p).read()
-old = "if (s2_wr_en && (s2_idx == pd_p1)) begin"
-new = "if (1'b0 && s2_wr_en && (s2_idx == pd_p1)) begin // FAULT_INJ_PD_HEAD_S2_FWD"
+old = "if (s2_wr_any && (s2_wr_idx == pd_p1)) begin"
+new = "if (1'b0 && s2_wr_any && (s2_wr_idx == pd_p1)) begin // FAULT_INJ_PD_HEAD_S2_FWD"
 assert old in s, "mutation target 1 not found in ftq_pc.sv"
 open(p, "w").write(s.replace(old, new, 1))
 PY

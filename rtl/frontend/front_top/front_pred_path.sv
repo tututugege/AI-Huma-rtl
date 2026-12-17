@@ -17,6 +17,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   input  logic                be_refetch,
   input  logic                bpu_icache_read_ready,
   input  logic                s2_wr_en,
+  input  logic                s2_sc_patch_en,
   input  logic                predecode_can_run,
   input  logic                refetch_pd,
   // Unified FTQ-64 registered pd_ptr prediction view (from ftq_ibuf)
@@ -49,6 +50,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   output logic                bpu_icache_read_valid,
   output logic [XLEN_BITS-1:0] bpu_fetch_address,
   output logic                bpu_s2_wr_req,
+  output logic                bpu_sc_patch,
   output logic [1:0]          bpu_override_squash_n,
   output logic [1:0]          bpu_hold_n,
   output logic                fdip_s2_en,
@@ -113,6 +115,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .override_squash_n          (bpu_override_squash_n),
     .hold_n                     (bpu_hold_n),
     .s2_wr_req                  (bpu_s2_wr_req),
+    .sc_patch_en                (bpu_sc_patch),
     .s2_base_pc                 (bpu_s2_base_pc),
     .predict_next_fetch_address (bpu_predict_next_fetch_address),
     .out_pred_dir               (bpu_pred_dir),
@@ -121,16 +124,17 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .out_blk_id                 (bpu_blk_id)
   );
 
-  // ---- S2 write request to Unified FTQ-64 (registered next cycle; no ptab_bypass!) ----
+  // ---- S2 write / S3 in-place patch request to Unified FTQ-64 (mutually exclusive) ----
   always_comb begin
-    fe2ftq_s2          = '0;
-    fe2ftq_s2.wr_en    = s2_wr_en;
-    fe2ftq_s2.base_pc  = bpu_s2_base_pc;
-    fe2ftq_s2.pred_dir = bpu_pred_dir;
-    fe2ftq_s2.next_pc  = bpu_predict_next_fetch_address;
-    fe2ftq_s2.alt_pred = bpu_alt_pred;
+    fe2ftq_s2             = '0;
+    fe2ftq_s2.wr_en       = s2_wr_en;
+    fe2ftq_s2.sc_patch_en = s2_sc_patch_en;
+    fe2ftq_s2.base_pc     = bpu_s2_base_pc;
+    fe2ftq_s2.pred_dir    = bpu_pred_dir;
+    fe2ftq_s2.next_pc     = bpu_predict_next_fetch_address;
+    fe2ftq_s2.alt_pred    = bpu_alt_pred;
     for (int i = 0; i < FETCH_WIDTH; i++) fe2ftq_s2.pcpn[i] = bpu_pcpn[i];
-    fe2ftq_s2.blk_id   = bpu_blk_id;
+    fe2ftq_s2.blk_id      = bpu_blk_id;
   end
 
   // ---- Head fix (line-straddle A/B merge + FTQ pd_ptr PC cut + RVC carry/straddler) ----

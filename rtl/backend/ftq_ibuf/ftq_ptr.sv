@@ -30,7 +30,8 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   output logic                         ftq_full,
   output logic                         ifu_empty,
   output logic [1:0]                   ifu_cnt_sat,
-  output logic                         s2_empty
+  output logic                         s2_empty,
+  output logic                         pd_at_s2_m1
 );
 
   localparam int W = FTQ_IDX_WIDTH;
@@ -48,7 +49,8 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign ftq_full    = (total_cnt >= W'(FTQ_SIZE - 1)) || (ifu_cnt >= W'(15));
   assign ifu_empty   = (ifu_ptr_q == bpu_ptr_q);
   assign ifu_cnt_sat = (ifu_cnt >= W'(3)) ? 2'd3 : ifu_cnt[1:0];
-  assign s2_empty   = (pd_ptr_q == s2_ptr_q);
+  assign s2_empty    = (pd_ptr_q == s2_ptr_q);
+  assign pd_at_s2_m1 = (pd_ptr_q == (s2_ptr_q - W'(1)));
 
   assign comm_ptr = comm_ptr_q;
   assign pd_ptr   = pd_ptr_q;
