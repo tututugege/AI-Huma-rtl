@@ -2,9 +2,9 @@
 module: bpu
 area: frontend
 rtl: rtl/frontend/bpu
-model: trace-model-bpu-ahead-ftb (`exp/bpu-ahead-ftb`) front-end/BPU/BpuFtb.h、BpuExTage.h、BpuBackTage.h、BpuSc.h、BpuLoopHw.h、BPU_pipe.h（调度单元 `front.core.bpu_pipe`，类 `BpuPipe`，Unified S3 Late-Override + 3-Block Ahead FTB：`uFTB 256 (SEL=1)` + `AFTB 4096 (512×8w 1-Bank 1RW)` + `Main FTB 8192` BTB-X + `Skew-TAGE` 2-Way 6t + `ITT 4t` + `BackTAGE 4t` + `Compact SC 8m` + `LoopPredHw 64e`）
-status: Ahead-FTB 4K 8-Way（`rtl/bpu-ahead-ftb`）已全门禁 + Tier 2c DC 验证通过（待 G3 评审）
-depth: SMIC 12nm 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real` SRAM, `SMIC12_ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`)：基线 `main` (`330ea00`) `bpu` WNS −0.3342 ns (`−0.33 ns` QoR) / CPL 0.9421 ns / 114 宏 / 851.2k µm² / DRC 0/0；`rtl/bpu-ahead-ftb` (`AFTB-4K 8w + uFTB-256 SEL=1`) WNS −0.3361 ns (`−0.34 ns` QoR, `+1.9 ps` 噪声带内，Top-100 路径 0 条涉及 AFTB) / CPL 0.9442 ns / 126 宏（+12） / 938.1k µm² / DRC 1/1，见第 6 节
+model: trace-model-smart-uftb-g2 (`exp/bpu-smart-uftb-g2`) front-end/BPU/BpuFtb.h、BPU_pipe.h（调度单元 `front.core.bpu_pipe`，类 `BpuPipe`，Unified S3 Late-Override + 3-Block Ahead FTB + Area-Saver Smart-uFTB：`Compact 2-Slot uFTB 256 (32×8w, 88b/e, EXCL3 2b-SRRIP, SEL=1)` + `AFTB 4096 (512×8w 1-Bank 1RW, AFTB_PRIO=1)` + `Main FTB 8192` BTB-X + `Skew-TAGE` 2-Way 6t + `ITT 4t` + `BackTAGE 4t` + `Compact SC 8m` + `LoopPredHw 64e`）
+status: Area-Saver Smart-uFTB（`rtl/bpu-smart-uftb`，对齐 `exp/bpu-smart-uftb-g2`）全门禁与 SMIC 12nm Tier 2c DC 验证通过，待 G3 评审
+depth: SMIC 12nm 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real` SRAM, `SMIC12_ULVT=0`, `TEST1=0/RME=0`, `bpu_char_s3.tcl`, `CHAR_TCL_MISSES=0`)：同口径 BASE `3cdd0d4` (`AFTB-4K 8w + 4-slot uFTB-256`) WNS −0.3361 ns (`−0.34 ns` QoR) / CPL 0.9442 ns / TNS −11,690.3 ns / 126 宏 / 938.1k µm² (`u_ftb0` 55.1k) / DRC 1/1 → **`rtl/bpu-smart-uftb` (`Compact 2-Slot uFTB-256 32×8w + AFTB_PRIO=1 + EXCL3`) WNS −0.3156 ns (`−0.32 ns` QoR, `+20.5 ps` 更快) / CPL 0.9212 ns / TNS −11,106.3 ns (`−5.0%`) / 126 宏 / 920.8k µm² (`−17.3k µm²`, stdcell `−8.7%`, `u_ftb0` 38.0k `−31.0%`) / DRC `0/0`**，见第 6.1 节
 ---
 
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
@@ -42,8 +42,8 @@ depth: SMIC 12nm 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `rea
    - `refetch` 时清 `r0_q`/`r1_q`/`ah_key_q.valid`/`ah_a1_raw_q.valid`/`prev_base_q`。
 2. **S0（0 气泡主力预测，`pc_q` / `spec_q` / `ah_a1_raw_q` / `ah_aftb_a1_q` / `u_ftb0` / `FarHi-16` 纯寄存驱动）**：
    - 无同拍 `refetch` 发射（`2A`：`issue = !refetch && !ovr && icache_read_ready`）；
-   - 并行查找 BTB-X 紧凑单 Bank FF `u_ftb0`（`64 × 4 = 256` 项，每路 `1b valid + 12b tag + 94b payload` = `107b` + `36b ftb0_pre_t`，`SEL=1` 选择性分配）与纯 FF 8 路 `ah_aftb_a1_q`（13 位折叠 `cur_base` tag 匹配，0 SRAM 延迟，与 `s0_ah_dir_itt` 并行完成 4 槽 `a_ord`/`a_lt_ord`/`a_in_rng` 预排；`uFTB > AFTB` 优先级，末级单 2:1 mux 切合 `g0` / `s0_blk_hist`），并与 `ah_a1_raw_q` 融合；
-   - 落实 3 项零增位时序优化：① `T=0` 代数拆解 `fold3`（预折 `fold3_hi20(base_hi / ±1)` 与 `fold3_hi12(pc_q[31:20])`，`FarHi-16` 同步预存 3b `far_hi_fold_q`），14b `sum14` 后仅剩 2 级 `fold3_lo12` + XOR3；② `slot 3` 直出 `g0.ras_val`（槽 0..2 恒为 `BR_DIRECT` 不推 RAS，将 64b `ras_val` 移出 4:1 `s0_win` mux）；③ W0/C0 两拍预译码写/清槽（`uftb_wr_q -> W0 -> w1_*_q -> W1`、`uftb_clr_q -> C0 -> c1_*_q -> C1`，清槽仅改 4b slot valid + 1b carried，消除 94b×256 载荷清槽 mux）；
+   - 并行查找 **Area-Saver Compact 2-Slot `u_ftb0`**（`32 × 8 = 256` 项，每路 `1b valid + 13b tag + 58b uftb_pay_t (1b carried + 20b cond s0 + 37b tail/cond2 s1, 1b bias, 2b orig_slot) + 14b uftb_pre_t + 2b rrpv` = `88b/项`，相对旧 4 槽 `143b/项` 净省 `-38.8%` FF 并减半组译码 `64:1 → 32:1`；`SEL=1` 选择性分配 + 1 拍延迟 S1 `rd_q` `EXCL3` 4 级 2b-SRRIP 保护 `rrpv==0`）与纯 FF 8 路 `ah_aftb_a1_q`（13 位折叠 `cur_base` tag 匹配，0 SRAM 延迟，与 `s0_ah_dir_itt` 并行完成 4 槽 `a_ord`/`a_lt_ord`/`a_in_rng` 预排；**`AFTB_PRIO=1`（`AFTB > uFTB` 优先级）**，使稳态多分支块由 4 槽 AFTB 全速覆盖而 Compact 2-Slot `uFTB` 专注 `ah_cold` 与 AFTB 缺失块，末级单 2:1 mux `aftb_hit ? g0_a : g0_u` 切合 `g0` / `s0_blk_hist`），并与 `ah_a1_raw_q` 融合；
+   - 落实 3 项零增位时序优化：① `T=0` 代数拆解 `fold3`（预折 `fold3_hi20(base_hi / ±1)` 与 `fold3_hi12(pc_q[31:20])`，`FarHi-16` 同步预存 3b `far_hi_fold_q`），14b `sum14` 后仅剩 2 级 `fold3_lo12` + XOR3；② 尾槽直出 `g0.ras_val`（条件槽恒为 `BR_DIRECT` 不推 RAS，将 64b `ras_val` 移出 `s0_win` mux）；③ W0/C0 两拍预译码写/清槽（`uftb_wr_q -> W0 -> w1_*_q -> W1`、`uftb_clr_q -> C0 -> c1_*_q -> C1`，W0 `t=0` 与 tag/RRPV 查找并行预折 4 槽 `f_lo/carry/off_in_rng` 后经 2 槽精选压缩为 14b `uftb_pre_t`，C1 仅改 2b 槽位 valid + 1b carried）；
    - 将 `s0_base` 送入 Unified FTQ-64，推进 `spec_q` 与投机 RAS，并更新 `prev_base_q <= s0_base`。
 3. **S1（`r0_q`，Main FTB 4-Bank 1RW 同步读 & `self0` 捕获）**：
    - 单块读取 BTB-X **Main FTB**（`u_ftb1`，`2048 × 4 = 8192` 项，4-Bank 1RW，`512 × 432b` = 精确 `24 × sm12_hsrf_512x72_wm`，+0 宏）；
@@ -67,7 +67,7 @@ depth: SMIC 12nm 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `rea
 
 | 阵列 | 逻辑规模 | 物理实现 / 1RW Bank | 真实 SMIC 12nm 宏映射 |
 | --- | --- | --- | --- |
-| `u_ftb0` | `64 × 4 = 256` 项 | 单 Bank FF（`bpu_uftb.sv`，`107b/项` + `36b ftb0_pre`，W0/C0 预译码，`SEL=1` 仅 `!ah_v` 提交分配） | 标准单元 FF |
+| `u_ftb0` | `32 × 8 = 256` 项 | 单 Bank Compact 2-Slot FF（`bpu_uftb.sv`，`1b valid + 13b tag + 58b uftb_pay_t + 14b uftb_pre_t + 2b rrpv = 88b/项`，W0/C0 预译码，`SEL=1` + 1 拍延迟 S1 `rd_q` `EXCL3` 2b-SRRIP） | 标准单元 FF |
 | `u_aftb`（Ahead-FTB 4K） | `512 × 8 = 4096` 项 | 1-Bank 1RW，`512 × 864b`，`MASK_W=8`，`HOLD_RD0=1`（PAW + `WrBuf=4` + 8e WRB + `512×7b` PLRU，S2 FastFill） | `12 × sm12_hsrf_512x72_wm`（+12 宏） |
 | `u_ftb1` | `2048 × 4 = 8192` 项 | 4-Bank 1RW，`512 × 432b`，`MASK_W=4` | `24 × sm12_hsrf_512x72_wm` |
 | `FarHi-16` | `16 × 18b` + `3b fold3` | 共享全相联 FF 池 | 标准单元 FF |
@@ -80,7 +80,7 @@ depth: SMIC 12nm 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `rea
 | `u_rf_rec` | `256 × 519b` (`bpu_rf_rec_t <= 560b`) | 单 Bank 纯 `1RW`（`next_rf_valid` 读优先） | `4 × sm12_hsrf_256x140`（+1 宏） |
 | 历史 / RAS / BlkLHT | `HR_BITS=1024`，`ARCH_SR_W=704`，`64×10b` BlkLHT | `ex_fh[3][6]` + `sc_fh[3]` + `bt_fh[3][4]` + SC 标量 + RAS | 标准单元 FF（总宏数 `114 + 12 = 126`） |
 
-对应常量（均由 `trace-model-bpu-ahead-ftb/include/config.h` 经 `make cfg` 导出至 `ttg_cfg_pkg.sv`）：`BPU_AFTB_SETS = 512`、`BPU_AFTB_WAYS = 8`、`BPU_AFTB_BANKS = 1`、`BPU_AFTB_TAGB = 13`、`BPU_AFTB_WRBUF = 4`、`BPU_AFTB_WRB_N = 8`、`BPU_HR_BITS = 1024`、`BPU_BT_TN = 4`、`BPU_BT_SETS = 512`、`BPU_BT_WAYS = 2`、`BPU_BT_TAGB = 12`、`BPU_BT_WRB_N = 8`、`BPU_BT_WRBUF_N = 4`、`BPU_SC_CTR_BITS = 5`、`BPU_SC_BLKLHT_N = 64`、`BPU_SC_BLKLHT_B = 10`、`BPU_SC_RMW_Q = 4`、`BPU_LOOP_SETS = 16`、`BPU_LOOP_WAYS = 4`、`BPU_LOOP_TAGB = 14`、`BPU_LOOP_ITERB = 14`；其余同 BTB-X 基线。
+对应常量（均由 `trace-model-smart-uftb-g2/include/config.h` 经 `make cfg` 导出至 `ttg_cfg_pkg.sv`）：`BPU_FTB0_SETS = 32`、`BPU_FTB0_WAYS = 8`、`BPU_FTB0_TAGB = 13`、`BPU_FTB0_TGTB = 20`、`BPU_AFTB_SETS = 512`、`BPU_AFTB_WAYS = 8`、`BPU_AFTB_BANKS = 1`、`BPU_AFTB_TAGB = 13`、`BPU_AFTB_WRBUF = 4`、`BPU_AFTB_WRB_N = 8`、`BPU_HR_BITS = 1024`、`BPU_BT_TN = 4`、`BPU_BT_SETS = 512`、`BPU_BT_WAYS = 2`、`BPU_BT_TAGB = 12`、`BPU_BT_WRB_N = 8`、`BPU_BT_WRBUF_N = 4`、`BPU_SC_CTR_BITS = 5`、`BPU_SC_BLKLHT_N = 64`、`BPU_SC_BLKLHT_B = 10`、`BPU_SC_RMW_Q = 4`、`BPU_LOOP_SETS = 16`、`BPU_LOOP_WAYS = 4`、`BPU_LOOP_TAGB = 14`、`BPU_LOOP_ITERB = 14`；其余同 BTB-X 基线。
 
 SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`、`u_aitt`、`u_btage`、`u_sc`、`u_rec`、`u_rf_rec`）复位期间复用顶层 `rst_sw_addr` 逐地址清扫至 `INIT_VAL`（`BW0` 通过 `addr[0]` 反相映射实现单常值清扫与偶 `-1`/奇 `0` 精确初值等价），见 [common.md](common.md) 4.1 节。
 
@@ -107,7 +107,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 | `bpu_types_pkg.sv` | 654 | BTB-X 紧缩结构（`btbx_cond_slot_t` / `btbx_tail_slot_t` / `btbx_pay_t` / `ftb_ent_t` / `far_hi_state_t` / `ftb_upd_pre_t` / `ftb_far_eq_t`）、2-Way 6 表 3-block ahead ExTAGE / 4 表 ITT 类型、3-block ahead 索引 / 标签散列、`ah_ex_tage_select_slot`、`ftb_make_upd_pre`、`ftb_make_far_eq`、`ftb_upsert_branch`（含 4b/12b 尾槽条件分支救援、2 级 `min_c` 树、精确并行 `ent_changed` 与块级 `carried` 同步） |
 | `bpu_sram_1rw_banked.sv` | 188 | 通用单口 Multi-Bank 1RW 同步 SRAM 封装（1 预测读 + 1 提交写 + `HOLD_RD0` + 可选 `clr_rd` / `rst_wr`） |
 | `bpu_plru.sv` / `bpu_wrbypass.sv` | 99 + 107 | 提交期 per-set tree-PLRU 与 8 项双写源复用读口匹配 FF WRBypass CAM+Mem |
-| `bpu_uftb.sv` | 258 | 64×4=256 项单 Bank BTB-X 紧凑 FF uFTB（`107b/项` + `36b ftb0_pre`，0 拍查，W0/C0 两拍预译码写/清槽，`SEL=1`） |
+| `bpu_uftb.sv` | — | 32×8=256 项单 Bank Compact 2-Slot FF uFTB（`88b/项`：`1b valid + 13b tag + 58b uftb_pay_t + 14b uftb_pre_t + 2b rrpv`，0 拍查，W0/C0 两拍预译码写/清槽 + 1 拍延迟 S1 `rd_q` `EXCL3` 4 级 SRRIP） |
 | `bpu_aftb.sv` | — | 512×8=4096 项 1-Bank 1RW 3-block ahead FTB（`12×512x72_wm`，`HOLD_RD0=1`，PAW + `WrBuf=4` + 8e tag-only WRB + `bpu_plru` + 1 拍 `aftb_enq_q` 切拍） |
 | `bpu_ftb_tab.sv` | 355 | 纯 1RW SRAM Main FTB（`u_ftb1`，`2048×4` 4-Bank 1RW `108b/way` + 共享 `FarHi-16` 池 + 1 项 `FtbWrBuf` + 2 拍 `clr` 状态机 + 导出 `upd_new_ent_o`） |
 | `bpu_ftb_ex_tage.sv` | 391 | 单套 2-Way 6 表 4-Bank 1RW 3-block ahead ExBlockTage（无 Base SRAM，`(tbl,sl,idx,way)` WRBypass，per-PC `use_alt`，双路并行 `uhi` 复位） |
@@ -128,7 +128,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 
 ## 5. 一拍内的数据流
 
-- **A0 → S0**：`ah_a1_raw_q` 保持已在 `A0` 读出并稳定寄存的数据；`S0` 拍用当前 `spec_ex_fh` 与 `prev_base_q` 做 2-Way tag 比较（2 路并行 `hit0/hit1` 选路，无串行循环），`u_ftb0` 64 组 × 4 路并行读出后按 `resolve_ah_dir` 选中 4 槽方向并与 `g0` 求值合并。
+- **A0 → S0**：`ah_a1_raw_q` 保持已在 `A0` 读出并稳定寄存的数据；`S0` 拍用当前 `spec_ex_fh` 与 `prev_base_q` 做 2-Way tag 比较（2 路并行 `hit0/hit1` 选路，无串行循环），`u_ftb0` 32 组 × 8 路并行读出 Compact 2-Slot 载荷并按 `orig_slot` 映射到 `s0_ah_dir_itt` 对应槽位，与纯 FF `ah_aftb_a1_q` 并行求值后按 `AFTB_PRIO=1`（`aftb_hit ? g0_a : g0_u`）单 2:1 mux 切合输出 `g0` / `s0_blk_hist`；同拍寄存 1 拍延迟 `rd_q` 在 S1 更新 `EXCL3` 2b-SRRIP（0 S0 时序开销）。
 - **S2**：`self0_raw_q` 仅使用寄存 FF 数据，与 `u_ftb1` 同步 1RW 宏读（`CLK→Q`）及 tag 比对**并行**完成 1-block ahead 2-Way 6 表 TAGE + 4 表 ITT 选路；若触发 `ovr`，当拍同步驱动 `u_spec` 检查点恢复、`ah_rd_en_eff` 重启 A0 并清 `r0_q`/`r1_q`/`ah_a1_raw_q`（原 `BPU_FAST_OVR=0` 的 1 拍 `ovr_pend_q` 解耦已于 2026-11-28 删除；若 `ovr → u_spec` / `ovr → A0` 成为瓶颈需重新实现）。
 - **Train**：`T0 → T1 → T2` 三拍提交流水将 `u_rec` 宏读（`T0`）、WRBypass + `compute_commit_plan`（`T1`）与主 FTB1/ExTAGE/ITT SRAM 写口及读写银行仲裁（`T2`，纯 FF 驱动）彻底切分：`T0` 并行预计算 `upd_pre`（`set_idx`/`tag` 散列、纯 FF 的 `off12_val` 39-bit 相对偏移与 18-bit `is_far_upd`）寄存进 `train_t1_pre_q`；`T1` 零门延迟直驱 `u_ftb1/u_wrb` CAM，并行完成 `FarHi-16` 高位匹配 + 12-bit 尾槽条件分支救援与精确 `ent_changed`（替代 108-bit `ftb_ent_payload_eq`），`u_wrb` 写口直接复用读口 `rd_match` 独热掩码，彻底消除 T1 后端长链。
 
@@ -160,44 +160,45 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
   2. **时序/主频优于 `main`**：受益于 `T0 → T1` 提交流水切断 `u_brq.u_rec -> u_ftb1` 跨宏提交长路，`bpu` Tier 1 `WNS` 从 `−1.99 ns` 改善至 `−1.75 ns`（按 `EXP-071` 标定系数 `Fmax_GT/Fmax_T1 = 1.65` 折算约 `0.688 GHz`，按 `main bpu` 比值 `1.75` 折算约 `0.729 GHz`），`front_top` 的全局 `reg->reg WNS` 由 `−2.13 ns` 改善至 `−1.90 ns`，瓶颈仍在 `u_icache.u_arr`（`satp` / data SRAM 地址多路复用），`u_bpu` 未拖慢前端主频。
   3. **`BPU_FAST_OVR=1` 无时序/面积惩罚**：`FAST_OVR=1` 与 `FAST_OVR=0` A/B 对照的 `WNS` 完全一致（均为 `−1.75 ns`、55 级至 `u_ftb1.../A[0]`），可无额外代价保留 0 气泡 fast-override（少 1 拍 `ovr_pend` 气泡）。
 
-### 6.1 SMIC 12nm Tier 2c DC 实测（`rtl/bpu-ahead-ftb`，`0.667 ns`, `SMIC12_ULVT=0`, `TEST1=0/RME=0`, `real` SRAM）
+### 6.1 SMIC 12nm Tier 2c DC 实测（`rtl/bpu-smart-uftb`，`0.667 ns`, `SMIC12_ULVT=0`, `TEST1=0/RME=0`, `real` SRAM）
 
-- **Phase-1 独立子模块 A/B DC（4C 标准 `compile_ultra`，`CHAR_TCL_MISSES=0`，DRC 均 `0/0`）**：
-  - `FTB1-S0`（`u_ftb1` `24×512×72_wm` SRAM Q → S1 4-way 13b tag + BTB-X 译码 + `u_spec`/`u_sc_hist` 边界 `0.16 ns`）：Mode 1（全分歧）**`WNS −0.57 ns`**（CPL `1.04 ns`），Mode 2（仅 S0 miss）**`WNS −0.51 ns`**（CPL `0.99 ns`），较 `bpu` 基线 `−0.334 ns` 退化 `+176..236 ps`，**物理受阻已放弃**。
-  - `bpu_aftb` 独立模块：`AFTB-4K 8w 1-bk`（`12×512×72_wm`）**`WNS −0.02 ns`**（CPL `0.51 ns`，Area `84.3k µm²`，DRC `0/0`）；`AFTB-2K 4w 1-bk`（`6×512×72_wm`）`WNS 0.00 ns`（Area `42.2k µm²`）。
-  - `bpu_eval` S0 双路径 + 并行预排 `a_ord`/`a_lt_ord` 独立 A/B：`main` `−0.26 ns`（`8.71k µm²`）→ `AFTB-4K 8w` **`−0.27 ns`**（`+10 ps`，`10.26k µm²`，DRC `0/0`）。
-  - `bpu_uftb` 缩容参考：`uFTB-256` `0.00 ns` / `68.7k µm²`、`uFTB-128` `−0.03 ns` / `35.6k µm²`（`−33.1k µm²`）、`uFTB-64` `0.00 ns` / `17.7k µm²`；因 `FTB1-S0` 放弃后保留 `uFTB-256` 带来 `+0.41%` SPEC06 净增益（`+1.75%` vs `+1.34%`），主线保留 `uFTB-256 (SEL=1)`。
-- **Phase-2 全模块 `bpu` Tier 2c DC（`compute-node`，8C 标准 `compile_ultra`，`bpu_char_s3.tcl`，`CHAR_TCL_MISSES=0`）**：
+- **独立子模块 A/B DC（`dc-ultra`, 4C, `0.667 ns`, `SMIC12_ULVT=0`, `mode=none`, DRC 均 `0/0`）**：
+  - `bpu_uftb`：`3cdd0d4`（4-Slot `64×4w`, `143b/e`）`57,578.3 µm²`（Comb `24,976.8` / Noncomb `32,601.5`, `152,095` cells, WNS `−0.06 ns`）→ **`rtl/bpu-smart-uftb`（Compact 2-Slot `32×8w`, `88b/e`, W0 `t=0` 预计算 + `hit_oh` 解耦）`38,167.6 µm²`（`−19,410.8 µm² / −33.7%`；Comb `18,187.6` / Noncomb `19,980.0` `−38.7%`, `100,073` cells, DRC `0/0`）**，W0 内部组合路径 `~0.58 ns`（模块内 `wr_*` 均由 `uftb_wr_*_q` FF 直驱，彻底退出 `bpu` 关键路径）。
+  - `bpu_eval`：`3cdd0d4` `6,018.9 µm²`（`24,805` cells）→ **`rtl/bpu-smart-uftb` `5,967.3 µm²`（`−51.6 µm²`, `24,626` cells）**。
+  - 早期 `rtl/bpu-ahead-ftb` 探索：`FTB1-S0`（Mode 1 `−0.57 ns` / Mode 2 `−0.51 ns`）物理受阻已放弃；`bpu_aftb`（`AFTB-4K 8w 1-bk`, `12×512×72_wm`）`WNS −0.02 ns` / `84.3k µm²`。
+- **全模块 `bpu` Tier 2c DC 同口径 A/B（BASE vs NEW，8C 标准 `compile_ultra`，`bpu_char_s3.tcl`，`CHAR_TCL_MISSES=0`）**：
 
-| 配置 | WNS (4-dec / QoR) | CPL | TNS | Macros (1RW) | Cell Area (Comb / Noncomb / Macro) | Max Trans / Cap DRC | SPEC06 INT 386 ΔIPC |
-| --- | :---: | :---: | ---: | ---: | --- | :---: | :---: |
-| `main` (`330ea00`) | `−0.3342` (`−0.33`) | `0.9421 ns` | `−10,024.1` | `114` | `851.2k` (`111.9k / 75.5k / 663.9k`) | `0 / 0` | `0.00%` (`2.3972`) |
-| **`rtl/bpu-ahead-ftb` (`AFTB-4K 8w + uFTB-256 SEL=1`)** | **`−0.3361` (`−0.34`, `+1.9 ps`)** | **`0.9442 ns`** | `−11,690.3` | **`126` (`+12`)** | **`938.1k` (`+86.8k`, `+10.2%`)** (`118.1k / 81.8k / 738.2k`) | `1 / 1`（608,747 线中 1 线） | **`+1.75%`**（386/386，11/12 正向） |
+| 配置 | WNS (4-dec / QoR) | CPL | TNS | Macros (1RW) | Cell Area (Comb / Noncomb / Macro) | `u_ftb0` Area | Max Trans / Cap DRC | SPEC06 INT 386 ΔIPC |
+| --- | :---: | :---: | ---: | ---: | --- | ---: | :---: | :---: |
+| `main` (`330ea00`) | `−0.3342` (`−0.33`) | `0.9421 ns` | `−10,024.1` | `114` | `851.2k` (`111.9k / 75.5k / 663.9k`) | — | `0 / 0` | `0.00%` (`2.3972`) |
+| BASE `3cdd0d4` (`AFTB-4K 8w + 4-slot uFTB-256`) | `−0.3361` (`−0.34`) | `0.9442 ns` | `−11,690.3` | `126` | `938.1k` (`118.1k / 81.8k / 738.2k`) | `55.1k` | `1 / 1` | `+1.75%` (`2.4392`) |
+| **`rtl/bpu-smart-uftb` (`Compact 2-Slot uFTB-256 32×8w + AFTB_PRIO=1 + EXCL3`)** | **`−0.3156` (`−0.32`, `+20.5 ps`)** | **`0.9212 ns`** | **`−11,106.3` (`−5.0%`)** | **`126` (`+0`)** | **`920.8k` (`−17.3k`, stdcell `−8.7%`)** (`112.4k / 70.1k / 738.2k`) | **`38.0k` (`−31.0%`)** | **`0 / 0`** | **`+1.71%` (`2.4382`, vs BASE `−0.04%`)** |
 
-  - Top-100 关键路径（`paths_top.json`：`−0.3361 .. −0.3322 ns`）中 **`0` 条涉及 `AFTB`**；Top-12 全部为原有 S0 `pc_q -> u_sc_hist/u_spec` 与 S2 `r1_q/s2_ftb_ent_q/u_rf_rec -> r_s3_q/u_sc_hist` 平衡前沿，相对 `330ea00` 的 `+1.9 ps` 位于 600k 门级网表 DC 优化收敛噪声带内（对照 `330ea00` 自身同口径跨运行波动约 `10 ps`）。
+  - `bpu_base`（`3cdd0d4`）的 #1 关键路径（`−0.3361 ns`，49 级逻辑：`pc_q_reg[7] -> u_ftb0 -> u_eval -> u_sc_hist/spec_sc_q_reg[imli][0]`）在 `rtl/bpu-smart-uftb` 中因 `u_ftb0` 组译码减半（`64:1 → 32:1`）及 2 槽 Path U 精简缩短了 **`+22.7 ps`**（退居 `−0.3134 ns`），全模块 WNS 改善至 **`−0.3156 ns`**（`20` 级逻辑，受未改动的 `u_rf_rec` SRAM 边界限定）、违例路径数减少 `−10.3%`（`54,394 → 48,771`）、叶子单元净省 **`−49,988`（`−8.4%`）**、FF 净省 **`−13,268`（`−14.5%`）**，并彻底清零 DRC（`1/1 → 0/0`）；Top-100 路径中 `0` 条涉及 `AFTB`。
 
 ## 7. 与模型的差异
 
-- `u_ftb1`（`2048×4=8192`，`108b/way`）与 `u_ftb0`（单 Bank `64×4=256`，`107b/项`）均采用 BTB-X 紧凑载荷（块级 1b `carried` + Slot 0..2 `off12` + Slot 3 `tgt20+is_far+far_idx4`）加共享 `FarHi-16` 池，模型（`trace-model` `BpuFtb.h` / `BPU_pipe.h`）与 RTL 逐位同构、S0/S2 解码与 W0/C0→W1/C1 两拍写/清槽语义完全逐拍一致。
+- `u_ftb1`（`2048×4=8192`，`108b/way`）与 `u_aftb`（`512×8=4096`，`108b/way`）采用完整 4 槽 BTB-X 紧凑载荷，`u_ftb0`（单 Bank `32×8=256`，`88b/项`）采用 Area-Saver Compact 2-Slot 载荷（`1b carried + 20b cond s0 + 37b tail/cond2 s1`，保留 2b `orig_slot` 与 1b `bias`，配合 `14b uftb_pre_t` 与 `EXCL3` 2b-SRRIP），并与 `AFTB_PRIO=1` 协同；模型（`trace-model` `BpuFtb.h` / `BPU_pipe.h`）与 RTL 逐位同构、S0/S2 解码与 W0/C0/RD→W1/C1 两拍写/清槽/RRPV 语义完全逐拍一致。
 - S2 覆盖固定为快速覆盖（原 `BPU_FAST_OVR = 1`；2026-11-28 删开关）。模型与 RTL 默认配置一致，无实验开关残留，`fm_gate.sh` 78/78 与 Linux 26 窗 PT/UP 严格逐拍等价。
 
 ## 8. 验证
 
-- **静态检查与编码规范（`rtl/bpu-ahead-ftb`）**：
-  - `python3 scripts/doc_lint.py --rtl-dir $HOME/AI-Huma/rtl-bpu-ahead-ftb`：`OK (0 broken links, 0 stale keywords, TMA up-to-date)`。
+- **静态检查与编码规范（`rtl/bpu-smart-uftb`）**：
+  - `python3 scripts/doc_lint.py`：`OK (0 broken links, 0 stale keywords, TMA up-to-date)`。
   - `python3 harness/tools/svlint.py rtl/frontend/bpu/*.sv`：`0` errors。
-  - 全量 `LINT_JOBS=32 bash scripts/lint.sh`（`compute-node`）：**`lint ok (42 dirs, + lint_chip, lint_soc)`**（含正常与 `-DSYNTHESIS` 双口径）。
-- **模块级随机对拍等价测试（`compute-node`，常规 + `-DSYNTHESIS` + 故障注入）**：
-  - `tests/bpu_aftb_eq/run.sh`（新增）：`bpu_aftb` 100k 拍 + `bpu_eval` S0 双路径 100k 向量，`0` 差，故障注入 `2/2` 检出。
-  - `tests/bpu_btbx_eq/run.sh`：`100k×5` `0` 差，故障注入 `1/1` 检出。
+  - 全量 `LINT_JOBS=32 bash scripts/lint.sh`（`eda`）：**`lint ok (42 dirs, + lint_chip, lint_soc)`**（含正常与 `-DSYNTHESIS` 双口径）。
+- **模块级随机对拍等价测试（`eda`，常规 + `-DSYNTHESIS` + 故障注入）**：
+  - `tests/bpu_aftb_eq/run.sh`：`bpu_aftb` 100k 拍 + `bpu_eval` S0 双路径（Compact 2-Slot `uFTB` + `AFTB_PRIO=1`）100k 向量，`0` 差，故障注入 `2/2` 检出。
+  - `tests/bpu_btbx_eq/run.sh`：`100k×5`（含独立 4 槽黄金模型对拍 Compact 2-Slot `32×8w` `EXCL3` `bpu_uftb` W0/C0/RD/W1/C1、定向 `W1+C0` 槽位重排/同路换 tag/部分清槽 `carried`+`ftb0_pre_t`/连续 `C1+C0` 零僵尸/`C1+W0` 旁路测试）`0` 差，故障注入 `2/2`（含 `FI_C0_NOBYP` 变异注入）检出。
   - `tests/bpu_s3_late_eq/run.sh`：`100k` `0` 差，故障注入 `4/4` 检出。
-- **整核与全片架构/逐拍等价门禁（对齐 `exp/bpu-ahead-ftb`）**：
-  - `trace-model`：`comb_graph.py --check` `0` 失配/`0` 冒险；`run_gate_on.sh` `PF=1` `62/62 PASS`、`PF=0` `62/62 PASS`；`linux_check.sh`（200M 拍）`login=1 oops/panic=0`；SPEC06 INT 386/386（`PMU=1`）**`+1.75%`** geomean IPC（相对 `main @ 5f493be`，11/12 正向，`458.sjeng +6.47%`、`483.xalancbmk +5.93%`、`445.gobmk +5.37%`、`403.gcc +2.56%`）。
-  - `fm_gate.sh`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`，8T `core_tb`）：**`PASS 78 FAIL 0 SKIP 0`**，对 `scripts/ref_cycles.txt` **`cycle_diffs = 0`**。
+- **整核与全片架构/逐拍等价门禁（对齐 `exp/bpu-smart-uftb-g2`）**：
+  - `trace-model`：`comb_graph.py --check` `22 modules, 43 phases, 0 contract mismatches, 0 hazards`；`run_gate_on.sh` `PF=1` `62/62 PASS`、`PF=0` `62/62 PASS`；`linux_check.sh`（200M 拍）`rc=3 login=1 oops/panic=0`；SPEC06 INT 386/386（`PMU=1`）GM IPC **`2.4382`**（相对 `main C0 2.3972` **`+1.71%`**，相对 `AFTB-G2 2.4392` `−0.04%`，7/12 基准正向/持平，与 G1 `excl3_c2_u256_8w 2.4383` 一致）。
+  - `fm_gate.sh`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`，8T `core_tb`）：**`PASS 78 FAIL 0 SKIP 0`**，对 `scripts/ref_cycles.txt` **`cycles different = 0`**。
   - `soc_gate.sh --skip-lint --skip-w128`（`chip_top` AXI4 SoC）：**`PASS=8 FAIL=0`**。
-  - `linux_segments_cmp.sh`（3 节点分片 26 窗 PT/UP 逐拍对拍，8T `core_tb`）：**`PASS=26 FAIL=0`（`SHARD_ALIGN_BAD=0`）**。
+  - `linux_segments_cmp.sh`（3 节点分片 26 窗 PT/UP 逐拍对拍，8T `core_tb`）：**`PASS=26 FAIL=0`（`ALIGN_BAD=0`、`LINUX26_RC=0`）**。
 - **综合与时序验证（`eda` 集群）**：
-  - 全模块 `bpu` Tier 2c SMIC 12nm DC（`compute-node`，8C 标准 `compile_ultra`，`0.667 ns`，`SMIC12_ULVT=0`，`TEST1=0/RME=0`，`real` SRAM，`CHAR_TCL_MISSES=0`）：**`WNS −0.3361 ns`（CPL `0.9442 ns`，相对 `330ea00` `+1.9 ps`，Top-100 路径 `0` 条涉及 AFTB）、`126` 宏（`114+12` 100% 1RW）、Area `938,080.5 µm²`、DRC `1/1`**（详见第 6.1 节）。
+  - 独立子模块 A/B DC：`bpu_uftb` `57.6k → 38.2k µm²`（`−33.7%`）、`bpu_eval` `6.02k → 5.97k µm²`（`−0.9%`），均 DRC `0/0`。
+  - 全模块 `bpu` Tier 2c SMIC 12nm DC 同口径 A/B（BASE `3cdd0d4` vs NEW `rtl/bpu-smart-uftb`，8C 标准 `compile_ultra`，`0.667 ns`，`SMIC12_ULVT=0`，`TEST1=0/RME=0`，`real` SRAM，`bpu_char_s3.tcl`，`CHAR_TCL_MISSES=0`）：**`WNS −0.3361 → −0.3156 ns`（`+20.5 ps` 更快）、`CPL 0.9442 → 0.9212 ns`、`TNS −11,690.3 → −11,106.3 ns`（`−5.0%`）、`126` 宏不变、Cell Area `938,080.5 → 920,757.8 µm²`（`−17,322.7 µm²` / stdcell `−8.7%` / `u_ftb0 −31.0%`）、DRC `1/1 → 0/0`**（详见第 6.1 节）。
 
 ## 9. 参数与开关速查
 
@@ -205,6 +206,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 - 尺寸常量见第 2 节。
 
 ## 10. 变更记录
+- 2026-12-18（`rtl/bpu-smart-uftb`，Area-Saver Smart-uFTB 落地，对齐 `exp/bpu-smart-uftb-g2`）：在 `3cdd0d4`（`AFTB-4K 8w`）基础上将 `u_ftb0` 升级为 **Compact 2-Slot `uFTB-256`（`32×8w`，`88b/e` = `1b v + 13b tag + 58b uftb_pay_t + 14b ftb0_pre_t + 2b rrpv`，保持 `w18 = base[18:1]` 双射无别名）+ `AFTB_PRIO=1` + `EXCL3` 4 级 2b-SRRIP**（1 拍延迟 S0→S1 `rd_q` 写口，保护 `rrpv==0`）：① `bpu_types_pkg.sv` 定义 20b `uftb_cond_slot_t` / 37b `uftb_slot1_t` / 58b `uftb_pay_t`（1b `bias` + 2b `orig_slot`）与 14b `ftb0_pre_t`；② `bpu_uftb.sv` 重写为 `32×8w` Compact 2-Slot，W0 `t=0` 并行预计算 4 槽 `f_lo/carry/off_in_rng`、`src_sc_gt`、`src_off_lt/ne`、`t0_k1/t0_k2_fb` 并用 `hit_oh` 独热 mux 解耦 14b `ex_meta` 读取，W0/C0 均对在途 `C1→W1` 实施精确旁路（彻底消除 `orig_slot` 重排、同路换 tag 与连续清槽竞争，同步对齐 `BPU_pipe.h`），S1 延迟 `rd_*_q` 落实 `EXCL3`；③ `bpu_eval.sv` 将 Path U 精简为 2 槽解码并切换至 `AFTB_PRIO=1`（`aftb_hit ? g0_a : g0_u`）；④ 全门禁与综合闭环通过：`doc_lint=0`、`svlint=0`、`lint.sh 42 dirs+chip+soc=0`、`bpu_aftb_eq`/`bpu_btbx_eq`（独立 4 槽黄金模型 + 定向竞争测试 + `FI_C0_NOBYP`）/`bpu_s3_late_eq`（sim + `-DSYNTHESIS` + 8/8 FI）全过、`fm_gate 78/78`（0 周期差）、`soc_gate 8/8`、Linux `26/26` PT/UP 逐拍全等；SPEC06 INT 386 GM IPC `2.4382`（`+1.71%` vs `main C0`，`−0.04%` vs `AFTB-G2`）；SMIC 12nm 全模块 `bpu` Tier 2c DC 同口径 A/B（`CHAR_TCL_MISSES=0`）：WNS **`−0.3361 → −0.3156 ns`（`+20.5 ps` 更快）**、TNS `−11,690.3 → −11,106.3 ns`（`−5.0%`）、Cell Area **`938.1k → 920.8k µm²`（`−17.3k µm²`，stdcell `−8.7%`，`u_ftb0 55.1k → 38.0k µm² −31.0%`）**、DRC **`1/1 → 0/0`**。
 - 2026-12-17（`rtl/bpu-ahead-ftb`，Ahead-FTB 4K 8-Way 1-Bank 落地，对齐 `exp/bpu-ahead-ftb`）：Phase-1 SMIC 12nm 独立子模块 A/B DC 实测 `FTB1-S0`（`u_ftb1` SRAM Q → S1 override）受物理延迟限制（Mode 1 `-0.57 ns`、Mode 2 `-0.51 ns`，较基线 `-0.334 ns` 退化 `+176..236 ps`）予以放弃；采纳时序干净的最优配置 **3-Block Ahead FTB (`AFTB-4K 8w 1-Bank`, `12 × sm12_hsrf_512x72_wm`, `+12m` → `126` 宏, `0` 新增 `u_rec` 位) + `uFTB-256 (SEL=1)`**（终版 SPEC06 INT 386 **`+1.75%`** IPC）：① 新增 `bpu_aftb.sv`（`PC-only` 索引、`HOLD_RD0=1` 抗停顿、`WrBuf=4` PAW 仲裁、8 项 tag-only WRB、单口 `bpu_plru` 与 1 拍 `aftb_enq_q` S2→S3 切拍）；② `bpu_eval.sv` 实施 S0 双路径并行求值（保留 `uFTB` `ftb0_pre_t` 路径零扰动，纯 FF `ah_aftb_a1_q` 8 路 13 位折叠 tag 匹配并与 `s0_ah_dir_itt` 并行预排 `a_ord`/`a_lt_ord`/`a_in_rng`，末级 `ftb0_hit` 单 2:1 mux 切合）；③ `bpu_ftb_arrays.sv` 提交写口 `u_ftb0` 增加 `SEL=1` 门控（`has_taken = upd_br.actual_dir && !upd_ah_v`）。全门禁通过（`doc_lint=0`、`lint.sh 42 dirs+chip+soc=0`、`bpu_aftb_eq/bpu_btbx_eq/bpu_s3_late_eq` 全过、`fm_gate 78/78` `0` 周期差、`soc_gate 8/8`、Linux `26/26` PT/UP 逐拍一致）；全模块 `bpu` Tier 2c DC `WNS −0.3361 ns`（`+1.9 ps`，Top-100 `0` 条 AFTB 路径）、`126` 宏、`938.1k µm²`、DRC `1/1`。
 - 2026-12-17（`rtl/bpu-late-s3`，严格子模块 DC A/B 门禁精选 0 周期纯 RTL 收敛至 `TEST1=0` `<= -0.334 ns`，保持对齐 `1266aaa`）：针对 `87740c6` 全模块 `TEST1=0` DC（`-0.371 ns`）仅保留子模块独立 A/B 实测纯正向改动（`bpu_spec.sv` `-0.17 ns` 与 `bpu_loop_hw.sv` `-0.30 ns` 保持 `7b8f277`）：① `bpu_types_pkg.sv` + `bpu_eval.sv` 在 uFTB `W0` `ftb0_pre_t`（`36b/项`）中进一步预存 `off_in_rng[3:0]`、按 `(offset,slot)` 预排序的 `ord[3:0]` 与 `lt_ord[5:0]`（对 `C1` 清槽严格不变），S0 `g0` 与 `s0_blk_hist` 彻底移除 5b `offset<nslots` 比较器、4×4 `bef/leq`、`rk` 计数与散射 mux（独立 DC A/B：`-0.28 -> -0.25 ns`）；② `bpu_sc.sv` + `bpu_s2_late_eval.sv` 将 `+5` 折叠进 S1 `b7`（7b 有符号 `[-43,+50]`，S1 零额外门并省 16 FF），S2 改用 9b 进位保存 `(ps0/1_s, ps0/1_c)` 彻底取消 `bpu_sc` S2 串行 CPA #1，在 `bpu_s2_late_eval` 以单级 9b CSA+CPA 计算 `raw9=sum10+5`，同时移除 `ovr_s3` 上冗余 `any_flip` 依赖并并行预比 6 对 `s2_slot_off`（独立 DC：`bpu_sc -0.19 ns`、`bpu_s2_late_eval -0.27 ns`）；③ `bpu_ctl.sv` 将 `hold_n` 化简为 2 门直算（切断 `refetch -> override_squash_n -> hold_n[0]` 路径）。
 - 2026-12-16（`rtl/bpu-late-s3`，两刀精准收口 `TEST1=0` `<= -0.334 ns`，保持对齐 `1266aaa`）：在已清零 4 条 `-0.427 ns` 路径族（`u_rf_rec -> bt_fh`、`r_s3_q -> u_loop -> r_s3_q`、`u_sc -> u_s2_late`、`r1_q -> u_spec/rp_q`）基础上精准修复剩余 2 条：① `bpu_uftb.sv` + `bpu_eval.sv` 利用 `w18 = base[18:1]` 双射无别名特性，在 uFTB `W0` 写口预计算并存储 `ftb0_pre_t`（`30b/项`：3 个条件槽 `f_lo[3b]+carry[2b]` + 尾槽 `ts_f_lo[3b]` + 6 对槽位有序矩阵 `lt[6b]/eq[6b]`），将 S0 `hbits`、`s0_win` 与 `s0_blk_hist` 上的 14b 加法器、4 级 `fold3` XOR 树与 4b 偏移比较器彻底移除（附 `bpu.sv` 非综合逐拍不变式断言）；② `bpu_loop_hw.sv` 在 `t=0` 预计算 `s3_post_p1[4]`、`eff_next_64` 与 `eff_exit_64` 置于 16:1 `off_res` mux 之前（旁路后 0 14b 加法器、16:1 mux 后 0 14b 比较器）。

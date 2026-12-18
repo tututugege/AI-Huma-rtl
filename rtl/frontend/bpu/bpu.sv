@@ -248,10 +248,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     end
   end
 
-  // ---- Unified Predictor Arrays (uFTB, Main FTB1, Skew-TAGE, ITT, BackTAGE 4t, Compact SC 8m, LoopPredHw) ----
-  logic                 ftb0_hit, s2_ftb_hit, ff_en, s2_ff_en, s3_ff_en;
+  // ---- Unified Predictor Arrays (Compact 2-Slot uFTB, AFTB, FTB1, Skew-TAGE, ITT, BackTAGE, SC, Loop) ----
+  logic                 ftb0_hit, s2_ftb_hit, ff_en, s2_ff_en, s3_ff_en, ff_ah_cold;
+  logic                 ah_src_v, ah_hit, fin_diff;
+  ah_dir_itt_t          s0_ah_dir_itt;
+  logic [3:0]           ff_pref_off;
   logic [63:0]          ah_use_alt;
-  btbx_pay_t            ftb0_pay;
+  uftb_pay_t            ftb0_pay;
   ftb0_pre_t            ftb0_pre;
   far_hi_state_t        far_hi;
   ftb_ent_t             s2_ftb_ent, ff_ent;
@@ -288,11 +291,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     assign s2_lp_cond_v[k] = s2_ftb_hit && s2_in_rng[k] && (s2_slot_ty[k] == BR_DIRECT);
   end
 
-  assign s2_ff_en = d_valid && s2_ftb_hit && !r1_q.g.hit && fin.taken;
-  assign s3_ff_en = sc_patch && r_s3_q.ftb_hit && !r_s3_q.blk.g.hit && r_s3_q.s3_fin.taken && !r_s3_q.s2_out_taken;
-  assign ff_en    = s2_ff_en || s3_ff_en;
-  assign ff_base  = sc_patch ? r_s3_q.blk.base     : r1_q.base;
-  assign ff_ent   = sc_patch ? r_s3_q.s2_meta.ent  : s2_ftb_ent;
+  assign s2_ff_en    = d_valid && s2_ftb_hit && !r1_q.g.hit && fin.taken;
+  assign s3_ff_en    = sc_patch && r_s3_q.ftb_hit && !r_s3_q.blk.g.hit && r_s3_q.s3_fin.taken && !r_s3_q.s2_out_taken;
+  assign ff_en       = s2_ff_en || s3_ff_en;
+  assign ff_ah_cold  = sc_patch ? !r_s3_q.blk.ah_v    : !r1_q.ah_v;
+  assign ff_pref_off = sc_patch ? r_s3_q.s3_fin.slot  : fin.slot;
+  assign ff_base     = sc_patch ? r_s3_q.blk.base     : r1_q.base;
+  assign ff_ent      = sc_patch ? r_s3_q.s2_meta.ent  : s2_ftb_ent;
 
   // S2-FastFill-Only AFTB enqueue (miss_fill / stale_ref / alias_inv; registered 1 cycle inside u_aftb)
   always_comb begin
@@ -314,7 +319,9 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   bpu_ftb_arrays u_arrays (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg, .refetch,
     .s0_base, .ah_rd_en(ah_rd_en_eff), .ah_rd_key_base, .ah_bank_req0, .ah_bank_req1, .ah_rd_ex_ix, .ah_rd_itt_ix,
-    .ftb0_hit, .ftb0_pay, .ftb0_pre, .far_hi, .ah_sram_raw, .ah_aftb_sram_raw, .ah_use_alt,
+    .ftb0_hit, .ftb0_pay, .ftb0_pre,
+    .uftb_rd_touch_en(s0_go), .uftb_rd_ah_cold(!ah_src_v), .uftb_rd_aftb_hit(s0_aftb_hit),
+    .far_hi, .ah_sram_raw, .ah_aftb_sram_raw, .ah_use_alt,
     .s0_ftb_read(ftb1_spec_read), .s0_late_rd,
     .s0_sc_fh(spec_sc_fh), .s0_sc_ck(spec_sc_ck), .s0_blk_lht, .s0_bt_fh(spec_bt_fh),
     .s1_valid(r0_q.valid), .s1_base(r0_q.base), .s1_bt_fh(r0_q.ck.h.bt_fh),
@@ -323,7 +330,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_bt_pre, .s2_sc_pre, .s2_sc_upd_th_hi, .s2_sc_pupd_th, .s2_sc_first_h_neg, .s2_sc_second_h_neg,
     .s2_lp_cond_v, .s2_lp_off(s2_slot_off), .s2_lp_carried(s2_ftb_ent.pay.carried), .s2_lp_o(s2_lp),
     .s3_loop_upd_v(r_s3_q.valid), .s3_loop_upd(r_s3_q.lp_upd),
-    .ff_en, .ff_base, .ff_ent, .aftb_enq_i(aftb_ff_enq),
+    .ff_en, .ff_ah_cold, .ff_pref_off, .ff_base, .ff_ent, .aftb_enq_i(aftb_ff_enq),
     .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
     .train_idx, .upd_ftb1_meta, .upd_ah_meta,
     .upd_sc_fh, .upd_sc_sc, .upd_sc_blk_lht, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
@@ -332,9 +339,6 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   );
 
   // ---- S0 / S2 main evaluation (untouched critical path) ----
-  logic        ah_src_v, ah_hit, fin_diff;
-  ah_dir_itt_t s0_ah_dir_itt;
-
   bpu_eval u_eval (
     .refetch,
     .s0_base, .s0_bnd, .spec_ex_fh, .prev_base_q,
@@ -541,23 +545,20 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_comb dbg_exp_ftb0_pre = make_ftb0_pre(s0_base[12:1], ftb0_pay);
   always_ff @(posedge clk) begin
     if (rst_n && ftb0_hit) begin
-      for (int k = 0; k < 3; k++) begin
-        if (ftb0_pay.cs[k].valid &&
-            ((ftb0_pre.f_lo[k] !== dbg_exp_ftb0_pre.f_lo[k]) ||
-             (ftb0_pre.carry[k] !== dbg_exp_ftb0_pre.carry[k])))
-          $error("bpu: ftb0_pre cond slot %0d mismatch base=%0h", k, s0_base);
-      end
-      if (ftb0_pay.ts.valid && (ftb0_pre.ts_f_lo !== dbg_exp_ftb0_pre.ts_f_lo))
-        $error("bpu: ftb0_pre tail slot mismatch base=%0h", s0_base);
-      for (int k = 0; k < 3; k++) begin
-        if (ftb0_pay.cs[k].valid && (ftb0_pre.off_in_rng[k] !== dbg_exp_ftb0_pre.off_in_rng[k]))
-          $error("bpu: ftb0_pre off_in_rng[%0d] mismatch base=%0h", k, s0_base);
-      end
-      if (ftb0_pay.ts.valid && (ftb0_pre.off_in_rng[3] !== dbg_exp_ftb0_pre.off_in_rng[3]))
-        $error("bpu: ftb0_pre off_in_rng[3] mismatch base=%0h", s0_base);
-      if ((ftb0_pre.ord !== dbg_exp_ftb0_pre.ord) || (ftb0_pre.lt_ord !== dbg_exp_ftb0_pre.lt_ord))
-        $error("bpu: ftb0_pre order mismatch base=%0h got={%0h,%0h} exp={%0h,%0h}",
-               s0_base, ftb0_pre.ord, ftb0_pre.lt_ord, dbg_exp_ftb0_pre.ord, dbg_exp_ftb0_pre.lt_ord);
+      if (ftb0_pay.s0.valid &&
+          ((ftb0_pre.f_lo0 !== dbg_exp_ftb0_pre.f_lo0) ||
+           (ftb0_pre.carry0 !== dbg_exp_ftb0_pre.carry0) ||
+           (ftb0_pre.off_in_rng[0] !== dbg_exp_ftb0_pre.off_in_rng[0])))
+        $error("bpu: ftb0_pre s0 mismatch base=%0h", s0_base);
+      if (ftb0_pay.s1.valid &&
+          ((ftb0_pre.f_lo1 !== dbg_exp_ftb0_pre.f_lo1) ||
+           (ftb0_pre.carry1 !== dbg_exp_ftb0_pre.carry1) ||
+           (ftb0_pre.off_in_rng[1] !== dbg_exp_ftb0_pre.off_in_rng[1])))
+        $error("bpu: ftb0_pre s1 mismatch base=%0h", s0_base);
+      if (ftb0_pay.s0.valid && ftb0_pay.s1.valid &&
+          ((ftb0_pre.s1_before_s0 !== dbg_exp_ftb0_pre.s1_before_s0) ||
+           (ftb0_pre.off_neq !== dbg_exp_ftb0_pre.off_neq)))
+        $error("bpu: ftb0_pre order mismatch base=%0h", s0_base);
     end
   end
   assert property (@(posedge clk) disable iff (!rst_n) !(s2_wr_req && sc_patch_en));

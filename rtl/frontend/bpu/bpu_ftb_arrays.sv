@@ -21,8 +21,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  ex_tage_ix_t              ah_rd_ex_ix,
   input  itt_ix_t                  ah_rd_itt_ix,
   output logic                     ftb0_hit,
-  output btbx_pay_t                ftb0_pay,
+  output uftb_pay_t                ftb0_pay,
   output ftb0_pre_t                ftb0_pre,
+  input  logic                     uftb_rd_touch_en,
+  input  logic                     uftb_rd_ah_cold,
+  input  logic                     uftb_rd_aftb_hit,
   output far_hi_state_t            far_hi,
   output ftb_ah_raw_t              ah_sram_raw,
   output aftb_set_t                ah_aftb_sram_raw,
@@ -56,6 +59,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  lp_s2_upd_t               s3_loop_upd,
   // S2/S3 uFTB FastFill (active only when commit upd_en == 0) + S2 AFTB FastFill enqueue
   input  logic                     ff_en,
+  input  logic                     ff_ah_cold,
+  input  logic [3:0]               ff_pref_off,
   input  logic [XLEN_BITS-1:0]     ff_base,
   input  ftb_ent_t                 ff_ent,
   input  aftb_enq_t                aftb_enq_i,
@@ -283,9 +288,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     ah_tage_busy_any = busy_w0 | busy_w1;
   end
 
-  // ---- 1. S0 uFTB (btbx_u256_opt: 64x4=256 compact FF; Stage 0 wr/clr regs -> W0/C0 -> W1/C1) ----
+  // ---- 1. S0 Compact 2-Slot Smart-uFTB (32x8w=256 FF, EXCL3 2b-SRRIP; Stage 0 wr/clr regs -> W0/C0 -> W1/C1) ----
   localparam int UFTB_W_BITS = FTB_S0_TAG_W + $clog2(FTB_S0_SETS);
-  logic                   uftb_wr_en_q, uftb_wr_has_taken_q;
+  logic                   uftb_wr_en_q, uftb_wr_has_taken_q, uftb_wr_is_ff_q, uftb_wr_is_ah_cold_q;
+  logic [3:0]             uftb_wr_pref_off_q;
   logic [UFTB_W_BITS-1:0] uftb_wr_w18_q;
   btbx_pay_t              uftb_wr_pay_q;
   logic                   uftb_clr_en_q;
@@ -297,20 +303,26 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      uftb_wr_en_q        <= 1'b0;
-      uftb_wr_has_taken_q <= 1'b0;
-      uftb_wr_w18_q       <= '0;
-      uftb_wr_pay_q       <= '0;
-      uftb_clr_en_q       <= 1'b0;
-      uftb_clr_w18_q      <= '0;
-      uftb_clr_off_q      <= '0;
+      uftb_wr_en_q         <= 1'b0;
+      uftb_wr_has_taken_q  <= 1'b0;
+      uftb_wr_is_ff_q      <= 1'b0;
+      uftb_wr_is_ah_cold_q <= 1'b0;
+      uftb_wr_pref_off_q   <= '0;
+      uftb_wr_w18_q        <= '0;
+      uftb_wr_pay_q        <= '0;
+      uftb_clr_en_q        <= 1'b0;
+      uftb_clr_w18_q       <= '0;
+      uftb_clr_off_q       <= '0;
     end else begin
       uftb_wr_en_q <= upd_en || ff_en;
       if (upd_en || ff_en) begin
-        uftb_wr_w18_q       <= upd_en ? upd_start[UFTB_W_BITS:1] : ff_base[UFTB_W_BITS:1];
-        uftb_wr_pay_q       <= upd_en ? ftb1_new_ent.pay : ff_ent.pay;
-        // uFTB Selective Fill (SEL=1): commit allocates only on ah_cold (!upd_ah_v); hits still update
-        uftb_wr_has_taken_q <= upd_en ? (upd_br.actual_dir && !upd_ah_v) : 1'b1;
+        uftb_wr_w18_q        <= upd_en ? upd_start[UFTB_W_BITS:1] : ff_base[UFTB_W_BITS:1];
+        uftb_wr_pay_q        <= upd_en ? ftb1_new_ent.pay : ff_ent.pay;
+        // uFTB Selective Fill (SEL=1): commit allocates only on ah_cold (!upd_ah_v); hits still refresh
+        uftb_wr_has_taken_q  <= upd_en ? (upd_br.actual_dir && !upd_ah_v) : 1'b1;
+        uftb_wr_is_ff_q      <= !upd_en;
+        uftb_wr_is_ah_cold_q <= upd_en ? !upd_ah_v : ff_ah_cold;
+        uftb_wr_pref_off_q   <= upd_en ? upd_br.offset : ff_pref_off;
       end
       uftb_clr_en_q <= clr_en && uftb_clr_pos.vok;
       if (clr_en && uftb_clr_pos.vok) begin
@@ -323,8 +335,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   bpu_uftb u_ftb0 (
     .clk, .rst_n,
     .rd_w18(s0_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay), .rd_pre(ftb0_pre),
+    .rd_touch_en(uftb_rd_touch_en), .rd_ah_cold(uftb_rd_ah_cold), .rd_aftb_hit(uftb_rd_aftb_hit),
     .wr_en(uftb_wr_en_q), .wr_w18(uftb_wr_w18_q),
     .wr_pay(uftb_wr_pay_q), .wr_has_taken(uftb_wr_has_taken_q),
+    .wr_is_fastfill(uftb_wr_is_ff_q), .wr_is_ah_cold(uftb_wr_is_ah_cold_q), .wr_pref_off(uftb_wr_pref_off_q),
     .clr_en(uftb_clr_en_q), .clr_w18(uftb_clr_w18_q), .clr_off(uftb_clr_off_q)
   );
 

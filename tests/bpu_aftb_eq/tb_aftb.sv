@@ -2,9 +2,10 @@
 // Standalone 100k x 2 lockstep equivalence & fault-injection testbench for Ahead-FTB (AFTB-4K 8w 1-Bank):
 //   1. bpu_aftb (100,000 random cycles): 512x8w 1-Bank 1RW SRAM, HOLD_RD0=1 across stalls/writes,
 //      1-cycle enq_q, 8-entry WRB CAM, single-port 8-way PLRU, 4-entry WrBuf PAW drain/coalesce/drop.
-//   2. bpu_eval S0 Split-Path (100,000 random vectors): parallel uFTB + AFTB 8w tag match + pre-sorted
-//      a_ord/a_lt_ord vs golden direct BTB-X reference (uFTB>AFTB priority, AFTB-only, both miss,
-//      ah_src_v=0, carried slot-0, 4KB page boundary, FarHi-16, RAS, ITT, unordered/duplicate offsets).
+//   2. bpu_eval S0 Split-Path (100,000 random vectors): parallel Compact 2-Slot uFTB + AFTB 8w tag match
+//      + pre-sorted a_ord/a_lt_ord vs golden direct BTB-X reference (AFTB_PRIO=1 AFTB>uFTB, cond+tail &
+//      cond+cond2 orig_slot Skew-TAGE alignment, both miss, ah_src_v=0, carried slot-0, 4KB page boundary,
+//      FarHi-16, RAS, ITT, unordered/duplicate offsets).
 module tb_aftb;
   import ttg_cfg_pkg::*;
   import bpu_pkg::*;
@@ -37,7 +38,7 @@ module tb_aftb;
   ex_fh_t               e_spec_ex_fh;
   ftb_ah_pipe_t         e_ah_a1_raw;
   aftb_set_t            e_ah_aftb_a1;
-  btbx_pay_t            e_ftb0_pay;
+  uftb_pay_t            e_ftb0_pay;
   far_hi_state_t        e_far_hi;
   logic [63:0]          e_ah_use_alt;
   logic                 e_ah_src_v, e_ah_hit;
@@ -129,7 +130,7 @@ module tb_aftb;
     input  logic                 ah_v_i,
     input  ah_dir_itt_t          ah_di_i,
     input  logic                 u_hit_i,
-    input  btbx_pay_t            u_pay_i,
+    input  uftb_pay_t            u_pay_i,
     input  aftb_set_t            a_set_i,
     input  far_hi_state_t        far_i,
     output pred_t                g_exp,
@@ -142,7 +143,7 @@ module tb_aftb;
     output logic [AFTB_WAY_W-1:0] a_inv_way_exp
   );
     logic [AFTB_TAG_W-1:0] tg;
-    btbx_pay_t pay;
+    btbx_pay_t pay, a_pay, u_exp_pay;
     logic have;
     logic [4:0] nslots;
     logic [5:0] diff6;
@@ -157,20 +158,41 @@ module tb_aftb;
 
     tg = aftb_tag_hash(base_i);
     a_hit_exp = 1'b0; a_way_exp = '0; a_inv_v_exp = 1'b0; a_inv_way_exp = '0;
-    pay = '0;
+    a_pay = '0;
     if (ah_v_i) begin
       for (int w = 0; w < AFTB_WAYS; w++) begin
         if (!a_set_i[w].valid && !a_inv_v_exp) begin
           a_inv_v_exp = 1'b1; a_inv_way_exp = AFTB_WAY_W'(w);
         end
         if (!a_hit_exp && a_set_i[w].valid && (a_set_i[w].tag == tg)) begin
-          a_hit_exp = 1'b1; a_way_exp = AFTB_WAY_W'(w); pay = a_set_i[w].pay;
+          a_hit_exp = 1'b1; a_way_exp = AFTB_WAY_W'(w); a_pay = a_set_i[w].pay;
         end
       end
     end
-    a_used_exp = !u_hit_i && a_hit_exp;
-    have = u_hit_i || a_hit_exp;
-    if (u_hit_i) pay = u_pay_i;
+    // Expand canonical Compact 2-Slot uFTB into full 4-slot BTB-X at orig_slot positions
+    u_exp_pay = '0;
+    u_exp_pay.carried = u_pay_i.carried;
+    if (u_pay_i.s0.valid) begin
+      u_exp_pay.cs[u_pay_i.s0.orig_slot] = '{
+        valid: 1'b1, offset: u_pay_i.s0.offset, ctr: {u_pay_i.s0.bias, 1'b0}, off12: u_pay_i.s0.off12
+      };
+    end
+    if (u_pay_i.s1.valid) begin
+      if (u_pay_i.s1.orig_slot == 2'd3) begin
+        u_exp_pay.ts = '{
+          valid: 1'b1, offset: u_pay_i.s1.offset, is_rvc: u_pay_i.s1.is_rvc, br_type: u_pay_i.s1.br_type,
+          ctr: {u_pay_i.s1.bias, 1'b0}, is_far: u_pay_i.s1.is_far, far_idx: u_pay_i.s1.far_idx, tgt20: u_pay_i.s1.tgt20
+        };
+      end else begin
+        u_exp_pay.cs[u_pay_i.s1.orig_slot] = '{
+          valid: 1'b1, offset: u_pay_i.s1.offset, ctr: {u_pay_i.s1.bias, 1'b0}, off12: u_pay_i.s1.tgt20[11:0]
+        };
+      end
+    end
+    // AFTB_PRIO=1: AFTB wins over Compact uFTB whenever AFTB hits
+    a_used_exp = a_hit_exp;
+    have = a_hit_exp || u_hit_i;
+    pay = a_hit_exp ? a_pay : (u_hit_i ? u_exp_pay : '0);
 
     diff6  = bnd_i[5:0] - base_i[5:0];
     nslots = (bnd_i != '0) ? 5'((diff6 + 6'd1) >> 1) : 5'd0;
@@ -278,6 +300,38 @@ module tb_aftb;
     return p;
   endfunction
 
+  function automatic uftb_pay_t rand_uftb_pay(inout logic [63:0] st);
+    uftb_pay_t u;
+    logic [63:0] r0, r1;
+    logic [1:0]  o0, o1;
+    r0 = rand64(st); r1 = rand64(st);
+    u = '0;
+    u.carried = r0[0];
+    // Pick canonical orig_slot pair with o0 < o1 (o0 in 0..2, o1 in (o0+1)..3)
+    case (r0[3:1])
+      3'd0: begin o0 = 2'd0; o1 = 2'd1; end
+      3'd1: begin o0 = 2'd0; o1 = 2'd2; end
+      3'd2: begin o0 = 2'd1; o1 = 2'd2; end
+      3'd3: begin o0 = 2'd0; o1 = 2'd3; end
+      3'd4: begin o0 = 2'd1; o1 = 2'd3; end
+      default: begin o0 = 2'd2; o1 = 2'd3; end
+    endcase
+    if (r0[4]) begin
+      u.s0 = '{valid: 1'b1, offset: r0[8:5], bias: r0[9], orig_slot: o0, off12: r0[21:10]};
+    end
+    if (r0[22]) begin
+      logic [2:0] bt;
+      bt = (r1[2:0] > 3'd5) ? 3'd1 : r1[2:0];
+      if (o1 == 2'd3) begin
+        u.s1 = '{valid: 1'b1, offset: r0[26:23], bias: r0[27], orig_slot: 2'd3,
+                 is_rvc: r0[28], br_type: bt, is_far: r0[29], far_idx: r0[33:30], tgt20: r1[22:3]};
+      end else begin
+        u.s1 = '{valid: 1'b1, offset: r0[26:23], bias: r0[27], orig_slot: o1,
+                 is_rvc: 1'b0, br_type: BR_DIRECT, is_far: 1'b0, far_idx: 4'd0, tgt20: {8'd0, r1[14:3]}};
+      end
+    end
+    return u;
+  endfunction
   int err_cnt = 0;
   logic [63:0] rng = 64'h9e3779b97f4a7c15;
 
@@ -420,7 +474,7 @@ module tb_aftb;
         e_far_hi.fold[f]  = fold3_hi12(rf[12:1]);
       end
       e_ftb0_hit = r0[14];
-      e_ftb0_pay = rand_pay(rng);
+      e_ftb0_pay = rand_uftb_pay(rng);
       // Populate 8-way AFTB set with realistic hits, misses, invalid slots, and duplicate/unordered offsets
       for (int w = 0; w < AFTB_WAYS; w++) begin
         logic [63:0] rw;
@@ -457,7 +511,7 @@ module tb_aftb;
         $fatal(1, "tb_aftb mismatch");
       end
     end
-    $display("PASS [2/2] bpu_eval S0 Split-Path 100,000 random vectors (uFTB || AFTB 8w pre-sorted)");
+    $display("PASS [2/2] bpu_eval S0 Split-Path 100,000 random vectors (AFTB_PRIO=1: AFTB 8w || Compact 2-Slot uFTB)");
 
     if (err_cnt == 0) $display("ALL tb_aftb CHECKS PASSED");
     $finish(0);

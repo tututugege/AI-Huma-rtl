@@ -9,9 +9,9 @@ package bpu_types_pkg;
   localparam int FTB_SLOTS     = 4;
   localparam int FTB_SLOT_W    = 2;
   localparam int FTB_TAG_W     = 10;
-  localparam int FTB_S0_SETS   = BPU_FTB0_SETS;  // 64 sets x 4 ways = 256 FF uFTB (106b + 1b valid)
-  localparam int FTB_S0_WAYS   = BPU_FTB0_WAYS;  // 4
-  localparam int FTB_S0_TAG_W  = BPU_FTB0_TAGB;  // 12
+  localparam int FTB_S0_SETS   = BPU_FTB0_SETS;  // 32 sets x 8 ways = 256 Compact 2-Slot FF uFTB (88b/entry)
+  localparam int FTB_S0_WAYS   = BPU_FTB0_WAYS;  // 8
+  localparam int FTB_S0_TAG_W  = BPU_FTB0_TAGB;  // 13
   localparam int FTB_S0_TGT_B  = BPU_FTB0_TGTB;  // 20
   localparam int FTB_S1_SETS   = BPU_FTB1_SETS;  // 2048 sets x 4 ways = 4-Bank 512x4w (108b/way -> 24 x 512x72 macros)
   localparam int FTB_S1_WAYS   = BPU_FTB1_WAYS;  // 4
@@ -73,6 +73,33 @@ package bpu_types_pkg;
     btbx_cond_slot_t [2:0] cs;      // 57b (slots 0..2: BR_DIRECT only)
     btbx_tail_slot_t       ts;      // 36b (slot 3: tail slot)
   } btbx_pay_t; // 94 bits
+
+  // Compact 2-Slot Smart-uFTB payload (58b vs 94b 4-slot: -36b/entry; 1b bias, 2b orig_slot for Skew-TAGE)
+  typedef struct packed {
+    logic        valid;     // 1b
+    logic [3:0]  offset;    // 4b
+    logic        bias;      // 1b (= ctr[1])
+    logic [1:0]  orig_slot; // 2b (0..2)
+    logic [11:0] off12;     // 12b
+  } uftb_cond_slot_t; // 20 bits
+
+  typedef struct packed {
+    logic                    valid;     // 1b
+    logic [3:0]              offset;    // 4b
+    logic                    bias;      // 1b (= ctr[1])
+    logic [1:0]              orig_slot; // 2b (3=tail slot; 0..2=2nd cond slot w/ off12 in tgt20[11:0])
+    logic                    is_rvc;    // 1b (valid when orig_slot == 3)
+    logic [2:0]              br_type;   // 3b (valid when orig_slot == 3; BR_DIRECT otherwise)
+    logic                    is_far;    // 1b (valid when orig_slot == 3)
+    logic [FTB_FAR_W-1:0]    far_idx;   // 4b (valid when orig_slot == 3)
+    logic [FTB_S0_TGT_B-1:0] tgt20;     // 20b (tail tgt20 when orig_slot == 3; [11:0]=off12 otherwise)
+  } uftb_slot1_t; // 37 bits
+
+  typedef struct packed {
+    logic            carried; // 1b block-level (invariant: carried => offset == 0)
+    uftb_cond_slot_t s0;      // 20b (always cond slot 0..2)
+    uftb_slot1_t     s1;      // 37b (tail slot 3 OR 2nd cond slot 0..2)
+  } uftb_pay_t; // 58 bits
 
   typedef struct packed {
     logic                    valid;
@@ -136,59 +163,60 @@ package bpu_types_pkg;
 
   typedef struct packed { logic hit; logic [1:0] way; ftb_ent_t ent; } ftb1_lookup_meta_t;
 
-  // uFTB W0 write-time pre-folded S0 hbits, range & sorted-order helper (36b/entry; 100% invariant on w18 & C1 clear!)
-  // Removes 14b adder, 4-level fold3 XOR, 5b offset<nslots cmp, 4x4 bef/leq, rk popcount & scatter mux from S0!
+  // Compact 2-Slot uFTB W0 write-time pre-folded S0 hbits, range & order helper (14b/entry vs 36b 4-slot!)
+  // Removes 14b adder, 4-level fold3 XOR, 5b offset<nslots cmp, and offset sort from S0; 100% invariant on w18 & C1!
   typedef struct packed {
-    logic [2:0][2:0] f_lo;       // fold3(sum14[11:0]) for cond slots 0..2
-    logic [2:0][1:0] carry;      // sum14[13:12]       for cond slots 0..2
-    logic [2:0]      ts_f_lo;    // fold3_tgt20(ts.tgt20) for tail slot 3
-    logic [3:0]      off_in_rng; // is_car_k || (offs[k] < (16 - base_lo[3:0])) (invariant under C1 clear)
-    logic [3:0][1:0] ord;        // slot indices 0..3 sorted ascending by (offset, slot_idx)
-    logic [5:0]      lt_ord;     // (offs[ord[q]] < offs[ord[p]]) for (q,p) in {(0,1),(0,2),(1,2),(0,3),(1,3),(2,3)}
-  } ftb0_pre_t;
+    logic [2:0] f_lo0;        // fold3(sum14[11:0]) for s0 (cond)
+    logic [1:0] carry0;       // sum14[13:12]       for s0 (cond)
+    logic [2:0] f_lo1;        // fold3_tgt20(s1.tgt20) if tail, else fold3(sum14[11:0]) for s1 (2nd cond)
+    logic [1:0] carry1;       // 2'd0 if tail, else sum14[13:12] for s1
+    logic [1:0] off_in_rng;   // [0]=s0 in range, [1]=s1 in range (invariant under C1 clear)
+    logic       s1_before_s0; // (s1.offset < s0.offset) (canonical packing guarantees s0.orig_slot < s1.orig_slot)
+    logic       off_neq;      // (s0.offset != s1.offset)
+  } ftb0_pre_t; // 14 bits
+
+  // 4-tier EXCL3 2-bit SRRIP S0->S1 read-hit transition: 0=ah_cold VIP, 1=AFTB-miss VIP, 2=fresh FF, 3=redundant victim
+  function automatic logic [1:0] uftb_excl3_rd_rrpv(
+    input logic [1:0] cur_r,
+    input logic       ah_cold,
+    input logic       aftb_hit
+  );
+    if (ah_cold)              return 2'd0;
+    else if (cur_r == 2'd0)   return 2'd0;
+    else if (!aftb_hit)       return 2'd1;
+    else                      return 2'd3;
+  endfunction
 
   function automatic ftb0_pre_t make_ftb0_pre(
     input logic [11:0] base_lo,
-    input btbx_pay_t   pay
+    input uftb_pay_t   pay
   );
-    ftb0_pre_t        res;
-    logic [3:0]       offs [FTB_SLOTS];
-    logic [4:0]       nslots;
-    logic [1:0]       ord_i [FTB_SLOTS];
+    ftb0_pre_t   res;
+    logic [4:0]  nslots;
+    logic        is_car0, is_car1, s1_is_tail;
+    logic [13:0] sd0, s14_0, sd1, s14_1;
     res    = '0;
     // Exact 4KB-page block_bnd(base) nslots from bijective base_lo[10:0] == base[11:1]
     nslots = (&base_lo[10:4]) ? (5'd16 - {1'b0, base_lo[3:0]}) : 5'd16;
-    for (int k = 0; k < 3; k++) begin
-      logic        is_car_k;
-      logic [13:0] sdelta, s14;
-      is_car_k          = (pay.cs[k].offset == 4'd0) && pay.carried;
-      sdelta            = is_car_k ? 14'h3fff : {10'd0, pay.cs[k].offset};
-      s14               = {2'b00, base_lo} + {{2{pay.cs[k].off12[11]}}, pay.cs[k].off12} + sdelta;
-      res.f_lo[k]       = (s14[2:0] ^ s14[5:3]) ^ (s14[8:6] ^ s14[11:9]);
-      res.carry[k]      = s14[13:12];
-      offs[k]           = pay.cs[k].offset;
-      res.off_in_rng[k] = is_car_k || ({1'b0, pay.cs[k].offset} < nslots);
-    end
-    offs[3]           = pay.ts.offset;
-    res.ts_f_lo       = fold3_tgt20(pay.ts.tgt20);
-    res.off_in_rng[3] = ((pay.ts.offset == 4'd0) && pay.carried) || ({1'b0, pay.ts.offset} < nslots);
-    // Exact 4-element stable sort by (offset, slot_idx) -> ord_i[0..3]
-    for (int k = 0; k < FTB_SLOTS; k++) begin
-      int rk;
-      rk = 0;
-      for (int j = 0; j < FTB_SLOTS; j++) begin
-        if ((j < k) && (offs[j] <= offs[k])) rk++;
-        if ((j > k) && (offs[j] <  offs[k])) rk++;
-      end
-      ord_i[rk] = 2'(k);
-    end
-    for (int p = 0; p < FTB_SLOTS; p++) res.ord[p] = ord_i[p];
-    res.lt_ord[0] = (offs[ord_i[0]] < offs[ord_i[1]]);
-    res.lt_ord[1] = (offs[ord_i[0]] < offs[ord_i[2]]);
-    res.lt_ord[2] = (offs[ord_i[1]] < offs[ord_i[2]]);
-    res.lt_ord[3] = (offs[ord_i[0]] < offs[ord_i[3]]);
-    res.lt_ord[4] = (offs[ord_i[1]] < offs[ord_i[3]]);
-    res.lt_ord[5] = (offs[ord_i[2]] < offs[ord_i[3]]);
+
+    is_car0           = (pay.s0.offset == 4'd0) && pay.carried;
+    sd0               = is_car0 ? 14'h3fff : {10'd0, pay.s0.offset};
+    s14_0             = {2'b00, base_lo} + {{2{pay.s0.off12[11]}}, pay.s0.off12} + sd0;
+    res.f_lo0         = (s14_0[2:0] ^ s14_0[5:3]) ^ (s14_0[8:6] ^ s14_0[11:9]);
+    res.carry0        = s14_0[13:12];
+    res.off_in_rng[0] = is_car0 || ({1'b0, pay.s0.offset} < nslots);
+
+    s1_is_tail        = (pay.s1.orig_slot == 2'd3);
+    is_car1           = (pay.s1.offset == 4'd0) && pay.carried;
+    sd1               = is_car1 ? 14'h3fff : {10'd0, pay.s1.offset};
+    s14_1             = {2'b00, base_lo} + {{2{pay.s1.tgt20[11]}}, pay.s1.tgt20[11:0]} + sd1;
+    res.f_lo1         = s1_is_tail ? fold3_tgt20(pay.s1.tgt20)
+                                   : ((s14_1[2:0] ^ s14_1[5:3]) ^ (s14_1[8:6] ^ s14_1[11:9]));
+    res.carry1        = s1_is_tail ? 2'd0 : s14_1[13:12];
+    res.off_in_rng[1] = is_car1 || ({1'b0, pay.s1.offset} < nslots);
+
+    res.s1_before_s0  = (pay.s1.offset < pay.s0.offset);
+    res.off_neq       = (pay.s0.offset != pay.s1.offset);
     return res;
   endfunction
 
