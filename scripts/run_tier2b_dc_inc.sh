@@ -10,16 +10,24 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _env in "$SCRIPT_DIR/../local.env" "$SCRIPT_DIR/../../local.env" "${AI_HUMA_LOCAL_ENV:-}"; do
+  [ -n "$_env" ] && [ -f "$_env" ] && source "$_env"
+done
 
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
-export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:/eda-tools/synopsys/prime/W-2024.09-SP2/bin:$PATH"
+[ -d /eda-tools/synopsys/syn/W-2024.09-SP2/bin ] && export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
+[ -d /eda-tools/synopsys/prime/W-2024.09-SP2/bin ] && export PATH="/eda-tools/synopsys/prime/W-2024.09-SP2/bin:$PATH"
 
-SMIC12_DB_DIR="${SMIC12_DB_DIR:-$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-${SMIC12_PDK_DIR:-}}"
+if [ -z "$SMIC12_DB_DIR" ] || [ ! -d "$SMIC12_DB_DIR" ]; then
+  echo "ERROR: SMIC12_DB_DIR (or SMIC12_PDK_DIR) must be set to a valid directory (e.g. via local.env)" >&2
+  exit 1
+fi
 SMIC12_ULVT="${SMIC12_ULVT:-0}"
 TARGET_LIBS_TCL="scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
 [ "$SMIC12_ULVT" = "1" ] && TARGET_LIBS_TCL+=" scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
 
-SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-$CLUSTER_DATA_DIR/smic12_sram_db}"
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-${SMIC12_SRAM_DIR:-}}"
 SRAM_LIBS_TCL=""
 SRAM_DBS_FULL=""
 if [ -d "$SRAM_DB_DIR" ]; then
@@ -40,7 +48,7 @@ if [ $# -gt 0 ] && [[ "$1" == --* ]]; then
   IO_NS="0.12"
   CORES="8"
   PT_ONLY="0"
-  RTL_ROOT="$CLUSTER_DATA_DIR/fast_ppa_eval"
+  RTL_ROOT="${EDA_NFS_ROOT:-$SCRIPT_DIR/..}"
   declare -a REPLACES=()
   declare -a UNTOUCHED=()
 
@@ -190,8 +198,8 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-  ALIB_SEED="$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_alib/alib-52"
-  [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
+  ALIB_SEED="${SMIC12_ALIB_SEED:-}"
+  [ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
 
   echo "[$(date +%T)] $(hostname -s) Tier2b(Generic) START top=$TOP_DESIGN pt_only=$PT_ONLY cores=$CORES"
   t0=$(date +%s)
@@ -272,7 +280,7 @@ UNC_NS=${4:-0.05}
 IO_NS=${5:-0.12}
 OUT=$6
 CORES=${7:-8}
-RTL_ROOT=${8:-$CLUSTER_DATA_DIR/fast_ppa_eval}
+RTL_ROOT=${8:-${EDA_NFS_ROOT:-$SCRIPT_DIR/..}}
 
 DEFS_TCL="{SYNTHESIS SYNTH_SMIC12_SRAM}"
 
@@ -357,8 +365,8 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-ALIB_SEED="$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_alib/alib-52"
-[ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
+ALIB_SEED="${SMIC12_ALIB_SEED:-}"
+[ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
 
 echo "[$(date +%T)] $(hostname -s) Tier2b START front_top incremental (clk=${CLK_NS}ns cores=$CORES)"
 t0=$(date +%s)

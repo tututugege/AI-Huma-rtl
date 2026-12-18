@@ -3,27 +3,40 @@
 # Usage: run_tier1_yosys_pt.sh <module> <sram_mode: real|bb|none> <clk_ns> <unc_ns> <io_ns> <out_dir> [rtl_root]
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _env in "$SCRIPT_DIR/../local.env" "$SCRIPT_DIR/../../local.env" "${AI_HUMA_LOCAL_ENV:-}"; do
+  [ -n "$_env" ] && [ -f "$_env" ] && source "$_env"
+done
+
 M=$1
 SRAM_MODE=${2:-none}
 CLK_NS=${3:-0.50}
 UNC_NS=${4:-0.03}
 IO_NS=${5:-0.05}
 OUT=$6
-RTL_ROOT=${7:-$CLUSTER_DATA_DIR/fast_ppa_eval}
+RTL_ROOT=${7:-${EDA_NFS_ROOT:-$SCRIPT_DIR/..}}
 
-export PATH="$CLUSTER_DATA_DIR/tools/oss-cad-suite/bin:$PATH"
-SLANG="$CLUSTER_DATA_DIR/tools/oss-cad-suite/share/yosys/plugins/slang.so"
+[ -n "${OSS_CAD_BIN:-}" ] && export PATH="$OSS_CAD_BIN:$PATH"
+SLANG="${YOSYS_SLANG_SO:-slang.so}"
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
-export PATH="/eda-tools/synopsys/prime/W-2024.09-SP2/bin:$PATH"
+[ -d /eda-tools/synopsys/prime/W-2024.09-SP2/bin ] && export PATH="/eda-tools/synopsys/prime/W-2024.09-SP2/bin:$PATH"
 
 # SMIC 12nm 9T standard cell library (2026 Q2 PDK, SSG 0.72V -40C CCS)
-SMIC12_DB_DIR="${SMIC12_DB_DIR:-$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-${SMIC12_PDK_DIR:-}}"
+if [ -z "$SMIC12_DB_DIR" ] || [ ! -d "$SMIC12_DB_DIR" ]; then
+  echo "ERROR: SMIC12_DB_DIR (or SMIC12_PDK_DIR) must be set to a valid directory (e.g. via local.env)" >&2
+  exit 1
+fi
 STD_DB_RVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db"
 STD_DB_LVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
 STD_DB_ULVT="$SMIC12_DB_DIR/scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
-STD_LIB_LVT="${SMIC12_NLDM_LIB_LVT:-$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_lib/scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_nldm.lib}"
-SRAM_LIB_DIR="${SMIC12_SRAM_LIB_DIR:-$CLUSTER_DATA_DIR/smic12_sram_db}"
-SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-$CLUSTER_DATA_DIR/smic12_sram_db}"
+STD_LIB_LVT="${SMIC12_NLDM_LIB_LVT:-}"
+if [ -z "$STD_LIB_LVT" ] || [ ! -f "$STD_LIB_LVT" ]; then
+  echo "ERROR: SMIC12_NLDM_LIB_LVT must be set to a valid NLDM .lib file (e.g. via local.env)" >&2
+  exit 1
+fi
+SRAM_LIB_DIR="${SMIC12_SRAM_LIB_DIR:-${SMIC12_SRAM_DB_DIR:-${SMIC12_SRAM_DIR:-}}}"
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-${SMIC12_SRAM_DIR:-}}"
 SMIC12_ULVT="${SMIC12_ULVT:-0}"
 
 mkdir -p "$OUT"

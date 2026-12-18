@@ -25,7 +25,7 @@ AI-Huma 乱序 RISC-V 核的 SystemVerilog 实现。起点是把 tututugege 模�
 ## 常用命令（在本目录执行）
 
 ```bash
-export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"        # dev-host 必须用 Verilator 5.052
+export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"        # 需使用 Verilator 5.052
 make cfg                                                    # 由 trace-model/include/config.h 生成 rtl/common/ttg_cfg_pkg.sv（不要手改）
 bash scripts/lint.sh                                        # 编码规范 + verilator -Wall，按目录
 bash scripts/lint_chip.sh && bash scripts/lint_soc.sh       # soc_top 与 chip_top 整芯 -Wall，输出 0 warnings 为通过

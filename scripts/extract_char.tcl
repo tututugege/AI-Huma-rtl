@@ -15,8 +15,22 @@ if {![info exists NIGHTLY_DDC] || ![info exists TOP_DESIGN] || ![info exists TAR
 
 file mkdir $OUT_DIR
 
-set SMIC12_DB_DIR [expr {[info exists ::env(SMIC12_DB_DIR)] ? $::env(SMIC12_DB_DIR) : "$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell"}]
-set SRAM_DB_DIR   [expr {[info exists ::env(SMIC12_SRAM_DB_DIR)] ? $::env(SMIC12_SRAM_DB_DIR) : "$CLUSTER_DATA_DIR/smic12_sram_db"}]
+if {[info exists ::env(SMIC12_DB_DIR)] && $::env(SMIC12_DB_DIR) ne ""} {
+  set SMIC12_DB_DIR $::env(SMIC12_DB_DIR)
+} elseif {[info exists ::env(SMIC12_PDK_DIR)] && $::env(SMIC12_PDK_DIR) ne ""} {
+  set SMIC12_DB_DIR $::env(SMIC12_PDK_DIR)
+} else {
+  puts "ERROR: SMIC12_DB_DIR (or SMIC12_PDK_DIR) environment variable must be set (e.g. via local.env)"
+  exit 1
+}
+if {[info exists ::env(SMIC12_SRAM_DB_DIR)] && $::env(SMIC12_SRAM_DB_DIR) ne ""} {
+  set SRAM_DB_DIR $::env(SMIC12_SRAM_DB_DIR)
+} elseif {[info exists ::env(SMIC12_SRAM_DIR)] && $::env(SMIC12_SRAM_DIR) ne ""} {
+  set SRAM_DB_DIR $::env(SMIC12_SRAM_DIR)
+} else {
+  puts "ERROR: SMIC12_SRAM_DB_DIR (or SMIC12_SRAM_DIR) environment variable must be set (e.g. via local.env)"
+  exit 1
+}
 set SMIC12_ULVT   [expr {[info exists ::env(SMIC12_ULVT)] ? $::env(SMIC12_ULVT) : "0"}]
 
 set search_path [concat $search_path [list $SMIC12_DB_DIR $SRAM_DB_DIR]]

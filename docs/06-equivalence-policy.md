@@ -7,7 +7,7 @@
 1. **架构正确性 = 逐条提交与 `function-model` 一致**（核测试平台 `tb/core` 的 `core_tb`，`SOC_FM=1` 构建、`SOC_TB_FM=1` 运行）：
    - 默认模式比较每条提交的 PC、整数/浮点目的寄存器、RAM store 地址与数据、设备 load 计数；
    - **严格模式（`SOC_TB_FM_STRICT=1`）**额外比较 MMIO/跨字 store 数据以及每次提交周期边界的 `privilege` + 18 个架构 CSR（含 `fcsr`）；
-   - `function-model` 本身通过 `Spike`（`--diff`）对拍验证（详见 `rtl/tools/fuzz/README.md` 与 `docs/SERVER.md`）。
+   - `function-model` 本身通过 `Spike`（`--diff`）对拍验证（详见 `rtl/tools/fuzz/README.md` 与 `function-model/docs/SPIKE_DIFFTEST.md`）。
 2. **周期数是性能与对齐指标**：
    - `scripts/ref_cycles.txt` 为当前默认配置下 `trace-model` 的参考周期（模型默认配置 = RTL 配置，无需任何环境变量）；
    - **合入 `main` 时**要求 `fm_gate.sh` 全部程序逐条对比 0 不一致、SVA 0 报错、且周期与 `ref_cycles.txt` 逐个相等。

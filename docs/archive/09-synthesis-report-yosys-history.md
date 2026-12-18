@@ -201,8 +201,8 @@ rv32 配置包（改动时在旧基线 `15af4b4` 上测）：`tlb_mmu` 159 → 6
 ### 12.1 权威综合参数与避坑记录
 
 - **工具与路径（`compute-node` ~ `compute-node` 集群共享 NFS）**：
-  - `yosys`：`$CLUSTER_DATA_DIR/tools/oss-cad-suite/bin/yosys`（`Yosys 0.71+52`）
-  - `slang.so`：`$CLUSTER_DATA_DIR/tools/oss-cad-suite/share/yosys/plugins/slang.so`
+  - `yosys`：`$OSS_CAD_DIR/bin/yosys`（`Yosys 0.71+52`）
+  - `slang.so`：`$OSS_CAD_DIR/share/yosys/plugins/slang.so`
 - **正式口径环境变量**：
   ```bash
   export SLANG_OPTS="--unroll-limit 100000 -Wno-error=index-oob"
@@ -280,7 +280,7 @@ rv32 配置包（改动时在旧基线 `15af4b4` 上测）：`tlb_mmu` 159 → 6
 
 ## 13. EXP-051 里程碑 B（`2-taken` + `2-ahead B` + 4-Bank `icache` / FDIP）受影响模块综合（2026-11-21）
 
-在 `compute-node` / `compute-node` 按同口径（`SYNTH_LIGHT=1 SYNTH_MEM=1 SYNTH_LTP=1 SYNTH_NO_MEMPRIO=1 SYNTH_ABC="strash;balance;map"`，无 `dc2`，通用门代理、无工艺库/WNS）重测全部前端与 FTQ 受影响模块，结果存档于 `$CLUSTER_DATA_DIR/rtl_synth_work/res_fe2f/`：
+在 `compute-node` 按同口径（`SYNTH_LIGHT=1 SYNTH_MEM=1 SYNTH_LTP=1 SYNTH_NO_MEMPRIO=1 SYNTH_ABC="strash;balance;map"`，无 `dc2`，通用门代理、无工艺库/WNS）重测全部前端与 FTQ 受影响模块，结果存档于 `$CLUSTER_DATA_DIR/rtl_synth_work/res_fe2f/`：
 
 | 模块 | EXP-050 `main`（单元 / 深度） | EXP-051 里程碑 B（单元 / 深度） | 变化 | 耗时 / 最长路径线索 |
 |---|---:|---:|---:|---|
@@ -297,7 +297,7 @@ rv32 配置包（改动时在旧基线 `15af4b4` 上测）：`tlb_mmu` 159 → 6
 
 ## 14. EXP-053 前端结构清理（Phase 1 零周期重构 + Phase 2 去补丁微架构重构，2026-11-21）
 
-在 `compute-node` / `compute-node` / `compute-node` 按同口径（`SYNTH_LIGHT=1 SYNTH_MEM=1 SYNTH_LTP=1 SYNTH_NO_MEMPRIO=1 SYNTH_ABC="strash;balance;map"`，通用门代理、无工艺库/WNS）对前端与受影响后端/访存模块重测，结果存档于 `$CLUSTER_DATA_DIR/rtl_synth_work/res_p2/`：
+在 `compute-node` 按同口径（`SYNTH_LIGHT=1 SYNTH_MEM=1 SYNTH_LTP=1 SYNTH_NO_MEMPRIO=1 SYNTH_ABC="strash;balance;map"`，通用门代理、无工艺库/WNS）对前端与受影响后端/访存模块重测，结果存档于 `$CLUSTER_DATA_DIR/rtl_synth_work/res_p2/`：
 
 - **Phase 1（零周期改动结构重构）**：真 4-bank 1R1W `icache_arr` + 并行 SRRIP；`bpu_eval` 并行 `ftb_eval_ent`、`bpu_hist_vec` 零取模并行移位、切断 `r1_q → ovr_a → spec_a → g0_b` 假路径、收紧 `MAX_SYM`；`inst_fifo_entry_t` 改存紧凑原始半字 + 单份展开预译码与 4 轮 Kogge-Stone `start_a/b` 前缀扫描挪至 `front_head_fix`；彻底删除死线 `tage_idx` / `tage_tag` / `ftq_commit_info_resp_valid_t`。
 - **Phase 2（微架构去补丁）**：
