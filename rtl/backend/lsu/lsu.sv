@@ -48,14 +48,14 @@ module lsu
   input  logic [31:0] dcache2lsu_load_resps_req_id [LSU_LDU_COUNT],
   input  logic [XLEN_BITS-1:0] dcache2lsu_load_resps_data [LSU_LDU_COUNT],
   input  logic [1:0] dcache2lsu_load_resps_replay [LSU_LDU_COUNT],
-  input  logic dcache2lsu_store_resps_valid [LSU_STA_COUNT],
-  input  logic [31:0] dcache2lsu_store_resps_req_id [LSU_STA_COUNT],
-  input  logic [1:0] dcache2lsu_store_resps_replay [LSU_STA_COUNT],
+  input  logic dcache2lsu_store_resps_valid [DCACHE_STORE_PORTS],
+  input  logic [31:0] dcache2lsu_store_resps_req_id [DCACHE_STORE_PORTS],
+  input  logic [1:0] dcache2lsu_store_resps_replay [DCACHE_STORE_PORTS],
   input  logic dcache2lsu_mshr_fill,
   input  logic [25:0] dcache2lsu_mshr_fill_line,
   // hidden DCache bank-retry latches (registered bits)
   input  logic dcache2lsu_load_retry_busy [LSU_LDU_COUNT],
-  input  logic dcache2lsu_store_retry_busy [LSU_STA_COUNT],
+  input  logic dcache2lsu_store_retry_busy [DCACHE_STORE_PORTS],
   input  logic [LSU_AGU_COUNT-1:0] mmu2lsu_resp_valid,
   input  logic [31:0] mmu2lsu_resp_paddr [LSU_AGU_COUNT],
   input  logic [28:0] mmu2lsu_resp_paddr_p1 [LSU_AGU_COUNT],
@@ -105,13 +105,12 @@ module lsu
   output logic lsu2dcache_load_ports_replay [LSU_LDU_COUNT],
   output logic [31:0] lsu2dcache_load_ports_pc [LSU_LDU_COUNT],
   output logic [38:0] lsu2dcache_load_ports_va [LSU_LDU_COUNT],
-  output logic lsu2dcache_store_ports_valid [LSU_STA_COUNT],
-  output logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT],
-  output logic [1:0] lsu2dcache_store_ports_vcolor [LSU_STA_COUNT],
-  output logic [XLEN_BITS-1:0] lsu2dcache_store_ports_data [LSU_STA_COUNT],
-  output logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [LSU_STA_COUNT],
-  output logic [DST_L2_W-1:0] lsu2dcache_store_ports_l2 [LSU_STA_COUNT],
-  output logic [5:0] lsu2dcache_store_ports_req_id [LSU_STA_COUNT],
+  output logic lsu2dcache_store_ports_valid [DCACHE_STORE_PORTS],
+  output logic [31:0] lsu2dcache_store_ports_addr [DCACHE_STORE_PORTS],
+  output logic [1:0] lsu2dcache_store_ports_vcolor [DCACHE_STORE_PORTS],
+  output logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [DCACHE_STORE_PORTS],
+  output logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [DCACHE_STORE_PORTS],
+  output logic [5:0] lsu2dcache_store_ports_req_id [DCACHE_STORE_PORTS],
   output logic [LSU_AGU_COUNT-1:0] lsu2mmu_req_valid,
   output logic [XLEN_BITS-1:0] lsu2mmu_req_vaddr [LSU_AGU_COUNT],
   output logic [5:0] lsu2mmu_req_entry_idx [LSU_AGU_COUNT],
@@ -138,7 +137,7 @@ module lsu
   lp_agu_st_t   ags [NST];
   logic [NCM-1:0] cm_valid_w;
   logic [NLD-1:0] dcl_valid_w, ld_rbusy_w;
-  logic [NST-1:0] dcs_valid_w, st_rbusy_w;
+  logic [NST_DC-1:0] dcs_valid_w, st_rbusy_w;
 
   always_comb begin
     for (int i = 0; i < NDIS; i++) begin
@@ -196,6 +195,8 @@ module lsu
       ags[k].dest     = exe2lsu_agu[p].dest_preg;
       ags[k].func3    = exe2lsu_agu[p].func3;
       ags[k].sc       = exe2lsu_agu[p].is_atomic && (exe2lsu_agu[p].amo_op == AMO_SC);
+    end
+    for (int k = 0; k < NST_DC; k++) begin
       dcs_valid_w[k]  = dcache2lsu_store_resps_valid[k];
       st_rbusy_w[k]   = dcache2lsu_store_retry_busy[k];
     end
@@ -204,7 +205,7 @@ module lsu
 
   logic [XLEN_BITS-1:0] sta_vaddr_w [NST];
   logic [NLD-1:0] dcl_req_valid_w, dcl_req_tlb_ok_w, dcl_req_replay_w;
-  logic [NST-1:0] dcs_req_valid_w;
+  logic [NST_DC-1:0] dcs_req_valid_w;
   lp_vio_req_t    vio_req_w [NST];
 
   lp_core u_core (
@@ -251,7 +252,7 @@ module lsu
     .dcl_req_id_o(lsu2dcache_load_ports_req_id),
     .dcs_req_valid(dcs_req_valid_w), .dcs_req_addr(lsu2dcache_store_ports_addr),
     .dcs_req_vcolor(lsu2dcache_store_ports_vcolor), .dcs_req_data(lsu2dcache_store_ports_data),
-    .dcs_req_strb(lsu2dcache_store_ports_strb), .dcs_req_l2(lsu2dcache_store_ports_l2),
+    .dcs_req_strb(lsu2dcache_store_ports_strb),
     .dcs_req_id_o(lsu2dcache_store_ports_req_id),
     .mmu_req_valid(lsu2mmu_req_valid), .mmu_req_vaddr(lsu2mmu_req_vaddr), .mmu_req_idx(lsu2mmu_req_entry_idx),
     .mmu_req_st(lsu2mmu_req_is_store), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
@@ -262,8 +263,10 @@ module lsu
     assign lsu2dcache_load_ports_tlb_ok[i] = dcl_req_tlb_ok_w[i];
     assign lsu2dcache_load_ports_replay[i] = dcl_req_replay_w[i];
   end
-  for (genvar i = 0; i < NST; i++) begin : g_dcs
+  for (genvar i = 0; i < NST_DC; i++) begin : g_dcs_req
     assign lsu2dcache_store_ports_valid[i] = dcs_req_valid_w[i];
+  end
+  for (genvar i = 0; i < NST; i++) begin : g_dcs
     assign lsu2exe_sta_wb_uop_diag_val[i] = sta_vaddr_w[i];
     assign lsu2exe_sta_wb_uop_result[i] = sta_vaddr_w[i];
     assign lsu2exe_vio_req[i] = '{

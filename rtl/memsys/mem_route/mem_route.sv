@@ -29,12 +29,11 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               lsu_req_load_replay [NLD],
   input  logic [31:0]        lsu_req_load_pc     [NLD],
   input  logic [38:0]        lsu_req_load_va     [NLD],
-  input  logic        lsu_req_store_valid       [NST],
-  input  logic [31:0] lsu_req_store_addr        [NST],
-  input  logic [1:0]  lsu_req_store_vcolor      [NST],
-  input  logic [XLEN_BITS-1:0] lsu_req_store_data [NST],
-  input  logic [ST_STRB_W-1:0] lsu_req_store_strb [NST],
-  input  logic [DST_L2_W-1:0]  lsu_req_store_l2   [NST],
+  input  logic                 lsu_req_store_valid  [NST],
+  input  logic [31:0]          lsu_req_store_addr   [NST],
+  input  logic [1:0]           lsu_req_store_vcolor [NST],
+  input  logic [ST_DATA_W-1:0] lsu_req_store_data   [NST],
+  input  logic [ST_STRB_W-1:0] lsu_req_store_strb   [NST],
   input  logic [ST_ID_W-1:0]   lsu_req_store_req_id [NST],
   // ICache and PTW walk requests
   input  logic        icache_req_valid,
@@ -76,12 +75,11 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic        dcache_req_load_replay    [NLD],
   output logic [31:0] dcache_req_load_pc        [NLD],
   output logic [38:0] dcache_req_load_va        [NLD],
-  output logic        dcache_req_store_valid    [NST],
-  output logic [31:0] dcache_req_store_addr     [NST],
-  output logic [1:0]  dcache_req_store_vcolor   [NST],
-  output logic [XLEN_BITS-1:0] dcache_req_store_data [NST],
-  output logic [ST_STRB_W-1:0] dcache_req_store_strb [NST],
-  output logic [DST_L2_W-1:0]  dcache_req_store_l2   [NST],
+  output logic                 dcache_req_store_valid  [NST],
+  output logic [31:0]          dcache_req_store_addr   [NST],
+  output logic [1:0]           dcache_req_store_vcolor [NST],
+  output logic [ST_DATA_W-1:0] dcache_req_store_data   [NST],
+  output logic [ST_STRB_W-1:0] dcache_req_store_strb   [NST],
   output logic [ST_ID_W-1:0]   dcache_req_store_req_id [NST],
   output logic        dcache_req_icache_probe,
   output logic        ptw_grant_valid,
@@ -170,7 +168,6 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     assign dcache_req_store_vcolor[s] = lsu_req_store_vcolor[s];
     assign dcache_req_store_data[s]   = lsu_req_store_data[s];
     assign dcache_req_store_strb[s]   = lsu_req_store_strb[s];
-    assign dcache_req_store_l2[s]     = lsu_req_store_l2[s];
     assign dcache_req_store_req_id[s] = lsu_req_store_req_id[s];
   end
   assign lsu_resp_mshr_fill      = dcache_resp_mshr_fill;

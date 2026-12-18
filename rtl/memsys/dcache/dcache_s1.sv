@@ -19,13 +19,12 @@ module dcache_s1
   input  logic                 ld_req_replay [NLD],
   input  logic [31:0]          ld_req_pc     [NLD],
   input  logic [38:0]          ld_req_va     [NLD],
-  input  logic [NST-1:0]       st_req_valid,
-  input  logic [31:0]          st_req_addr  [NST],
-  input  logic [1:0]           st_req_vcolor [NST],
-  input  logic [DW-1:0]        st_req_data  [NST],
-  input  logic [SBW-1:0]       st_req_strb  [NST],
-  input  st2_t                 st_req_l2    [NST],
-  input  logic [31:0]          st_req_id    [NST],
+  input  logic [NST-1:0]        st_req_valid,
+  input  logic [31:0]           st_req_addr   [NST],
+  input  logic [1:0]            st_req_vcolor [NST],
+  input  logic [LINE_BITS-1:0]  st_req_data   [NST],
+  input  logic [LINE_BYTES-1:0] st_req_strb   [NST],
+  input  logic [31:0]           st_req_id     [NST],
   input  logic [2:0]           icache_req,
   // prefetch tag-probe candidate (FIFO head of dcache_pf)
   input  logic                 pf_head_valid,
@@ -58,21 +57,18 @@ module dcache_s1
   input  logic [WBANKS-1:0]    swb_preempt_mask,
   input  logic                 st_swb_full,
   // stores merged into the incoming fill (applied to the snapshot)
-  input  logic [NST-1:0]       mrg_en,
-  input  logic [DW-1:0]        mrg_data     [NST],
-  input  logic [SBW-1:0]       mrg_strb     [NST],
-  input  logic [WORD_W-1:0]    mrg_word     [NST],
-  input  st2_t                 mrg_l2       [NST],
+  input  logic [NST-1:0]        mrg_en,
+  input  logic [LINE_BITS-1:0]  mrg_data      [NST],
+  input  logic [LINE_BYTES-1:0] mrg_strb      [NST],
   // ---- stage-1 registers seen by stage 2 / arrays / WB+MSHR lookups ----
-  output logic [NSLOT-1:0]     slot_valid,
-  output logic [NLD-1:0]       slot_tlb_ok,
-  output logic [NSLOT-1:0]     slot_replayed,
-  output logic [31:0]          slot_addr    [NSLOT],
-  output logic [31:0]          slot_id      [NSLOT],
-  output logic [1:0]           slot_st_vcolor [NST],
-  output logic [DW-1:0]        slot_data    [NST],
-  output logic [SBW-1:0]       slot_strb    [NST],
-  output st2_t                 slot_l2      [NST],
+  output logic [NSLOT-1:0]      slot_valid,
+  output logic [NLD-1:0]        slot_tlb_ok,
+  output logic [NSLOT-1:0]      slot_replayed,
+  output logic [31:0]           slot_addr     [NSLOT],
+  output logic [31:0]           slot_id       [NSLOT],
+  output logic [1:0]            slot_st_vcolor [NST],
+  output logic [LINE_BITS-1:0]  slot_data     [NST],
+  output logic [LINE_BYTES-1:0] slot_strb     [NST],
   output logic [2:0]           icache_req_s2,
   output logic [NLD-1:0]       slot_pf,
   output logic [NLD-1:0]       slot_pf_llc,
@@ -120,10 +116,9 @@ module dcache_s1
   logic [NLD-1:0]   slot_tlb_ok_q;
   logic [31:0]      slot_addr_q [NSLOT];
   logic [31:0]      slot_id_q   [NSLOT];
-  logic [1:0]       slot_st_vcolor_q [NST];
-  logic [DW-1:0]    slot_data_q [NST];
-  logic [SBW-1:0]   slot_strb_q [NST];
-  st2_t             slot_l2_q   [NST];
+  logic [1:0]            slot_st_vcolor_q [NST];
+  logic [LINE_BITS-1:0]  slot_data_q [NST];
+  logic [LINE_BYTES-1:0] slot_strb_q [NST];
   logic [2:0]       icache_req_r_q;
   logic             s2f_valid_q, s2f_dirty_q, s2f_pf_q;
   logic [1:0]       s2f_vcolor_q;
@@ -139,10 +134,9 @@ module dcache_s1
   logic [31:0]      rty_id_q   [NSLOT];
   logic [31:0]      rty_pc_q   [NLD];
   logic [38:0]      rty_va_q   [NLD];
-  logic [1:0]       rty_st_vcolor_q [NST];
-  logic [DW-1:0]    rty_data_q [NST];
-  logic [SBW-1:0]   rty_strb_q [NST];
-  st2_t             rty_l2_q   [NST];
+  logic [1:0]            rty_st_vcolor_q [NST];
+  logic [LINE_BITS-1:0]  rty_data_q [NST];
+  logic [LINE_BYTES-1:0] rty_strb_q [NST];
   // 3-Stage Probe & Synonym Evict FSM registers
   probe_p0_t        probe_p0_q;
   probe_p2_t        probe_p2_q;
@@ -158,7 +152,6 @@ module dcache_s1
   assign slot_st_vcolor   = slot_st_vcolor_q;
   assign slot_data        = slot_data_q;
   assign slot_strb        = slot_strb_q;
-  assign slot_l2          = slot_l2_q;
   assign icache_req_s2    = icache_req_r_q;
   assign s2f_valid        = s2f_valid_q;
   assign s2f_id           = s2f_id_q;
@@ -180,10 +173,9 @@ module dcache_s1
   logic [NLD-1:0]   pf_sel, perf_rep_d, req_tlb_ok;
   logic [31:0]      req_addr [NSLOT];
   logic [31:0]      req_id   [NSLOT];
-  logic [1:0]       req_st_vcolor [NST];
-  logic [DW-1:0]    req_data [NST];
-  logic [SBW-1:0]   req_strb [NST];
-  st2_t             req_l2   [NST];
+  logic [1:0]            req_st_vcolor [NST];
+  logic [LINE_BITS-1:0]  req_data [NST];
+  logic [LINE_BYTES-1:0] req_strb [NST];
 
   always_comb begin
     for (int i = 0; i < NSLOT; i++) begin
@@ -229,8 +221,6 @@ module dcache_s1
                                               : (use_pend[NLD+i] ? rty_data_q[i] : slot_data_q[i]);
     assign req_strb[i]      = st_req_valid[i] ? st_req_strb[i]
                                               : (use_pend[NLD+i] ? rty_strb_q[i] : slot_strb_q[i]);
-    assign req_l2[i]        = st_req_valid[i] ? st_req_l2[i]
-                                              : (use_pend[NLD+i] ? rty_l2_q[i] : slot_l2_q[i]);
   end
 
   // ------------------------------------------------------------------ fill & synonym-evict snapshot control (pure FF!)
@@ -247,36 +237,34 @@ module dcache_s1
   assign fill_occupies_bank_o = fill_occupies_bank;
 
   // ------------------------------------------------------------------ word-bank grant (VA[5:3] for loads, 8 banks)
-  // Order: fill/syn (all 8 banks) > SWB preempt > P3 probe > load retries > loads > store retries > stores.
-  logic [NSLOT-1:0]    grant, retry_first;
-  logic [WBANK_W-1:0]  req_bank [NSLOT];
-  logic [2:0]          key [NSLOT];
-  for (genvar i = 0; i < NSLOT; i++) begin : g_bank
-    if (i < NLD) begin : g_bk_ld
-      wire is_p3_probe = (icache_req == 3'(i)) && ld_req_valid[i];
-      assign req_bank[i]    = req_va[i][SB_OFF +: WBANK_W];
-      assign retry_first[i] = use_pend[i] || use_new[i];
-      assign key[i]         = is_p3_probe ? 3'd0 : (retry_first[i] ? 3'd1 : 3'd2);
-    end else begin : g_bk_st
-      assign req_bank[i]    = req_addr[i][SB_OFF +: WBANK_W];
-      assign retry_first[i] = use_pend[i] || use_new[i];
-      assign key[i]         = retry_first[i] ? 3'd3 : 3'd4;
-    end
+  // Order: fill/syn (all 8 banks) > SWB preempt > P3 probe > load retries > loads.
+  // DC_ST_NOBANK=1: stores only read their dedicated Tag SRAM and enqueue into SWB (never read 1RW Data SRAM),
+  // so stores do NOT arbitrate 8 word banks and do NOT set s1_rd_bank_busy / pf_bank_busy.
+  logic [NSLOT-1:0]    grant;
+  logic [NLD-1:0]      retry_first;
+  logic [WBANK_W-1:0]  req_bank [NLD];
+  logic [1:0]          key [NLD];
+  for (genvar i = 0; i < NLD; i++) begin : g_bank
+    wire is_p3_probe = (icache_req == 3'(i)) && ld_req_valid[i];
+    assign req_bank[i]    = req_va[i][SB_OFF +: WBANK_W];
+    assign retry_first[i] = use_pend[i] || use_new[i];
+    assign key[i]         = is_p3_probe ? 2'd0 : (retry_first[i] ? 2'd1 : 2'd2);
   end
-  for (genvar i = 0; i < NSLOT; i++) begin : g_grant
+  for (genvar i = 0; i < NLD; i++) begin : g_grant_ld
     logic no_earlier_same_bank;
-    logic st_blocked;
-    assign st_blocked = (i >= NLD) && st_swb_full;
     always_comb begin
       no_earlier_same_bank = 1'b1;
-      for (int j = 0; j < NSLOT; j++) begin
-        if (j != i && req_v[j] && !((j >= NLD) && st_swb_full) &&
+      for (int j = 0; j < NLD; j++) begin
+        if (j != i && req_v[j] &&
             req_bank[j] == req_bank[i] && (key[j] < key[i] || (key[j] == key[i] && j < i)))
           no_earlier_same_bank = 1'b0;
       end
-      grant[i] = req_v[i] && !fill_occupies_bank && !st_blocked &&
+      grant[i] = req_v[i] && !fill_occupies_bank &&
                  !swb_preempt_mask[req_bank[i]] && no_earlier_same_bank;
     end
+  end
+  for (genvar i = 0; i < NST; i++) begin : g_grant_st
+    assign grant[NLD+i] = req_v[NLD+i] && !fill_occupies_bank && !st_swb_full;
   end
 
   // ------------------------------------------------------------------ prefetch tag probe (lowest priority, bank 0)
@@ -284,7 +272,7 @@ module dcache_s1
   logic [NLD-1:0]    idle_first;
   always_comb begin
     pf_bank_busy = fill_occupies_bank || swb_preempt_mask[0];
-    for (int j = 0; j < NSLOT; j++) if (grant[j] && req_bank[j] == '0) pf_bank_busy = 1'b1;
+    for (int j = 0; j < NLD; j++) if (grant[j] && req_bank[j] == '0) pf_bank_busy = 1'b1;
     idle_first = '0;
     for (int i = NLD - 1; i >= 0; i--) if (!req_v[i]) begin
       idle_first = '0;
@@ -298,7 +286,7 @@ module dcache_s1
   always_comb begin
     for (int b = 0; b < WBANKS; b++) begin
       s1_rd_bank_busy[b] = fill_occupies_bank || (pf_go && (b == 0));
-      for (int j = 0; j < NSLOT; j++) begin
+      for (int j = 0; j < NLD; j++) begin
         if (grant[j] && (req_bank[j] == WBANK_W'(b))) s1_rd_bank_busy[b] = 1'b1;
       end
     end
@@ -311,13 +299,12 @@ module dcache_s1
   logic [NSLOT-1:0] rty_set;
   assign rty_set = retry_issue & ~use_new;
 
-  logic [NST-1:0][WORD_W-1:0] mw1, mw2;
-  logic [NST-1:0][DW-1:0]     md1, md2;
-  logic [NST-1:0][SBW-1:0]    ms1, ms2;
+  logic [NST-1:0][LINE_BITS-1:0]  md_line;
+  logic [NST-1:0][LINE_BYTES-1:0] ms_line;
   always_comb begin
     for (int p = 0; p < NST; p++) begin
-      mw1[p] = mrg_word[p];    md1[p] = mrg_data[p];    ms1[p] = mrg_strb[p];
-      mw2[p] = mrg_l2[p].word; md2[p] = mrg_l2[p].data; ms2[p] = mrg_l2[p].strb;
+      md_line[p] = mrg_data[p];
+      ms_line[p] = mrg_strb[p];
     end
   end
 
@@ -345,7 +332,7 @@ module dcache_s1
       s2f_data_d   = fill_snap ? fr_data   : '0;
     end
     if (s2f_valid_d) begin
-      s2f_data_d = line_merge_n(s2f_data_d, mrg_en, mw1, md1, ms1, mw2, md2, ms2);
+      s2f_data_d = line_merge_n(s2f_data_d, mrg_en, md_line, ms_line);
       if (|mrg_en) s2f_dirty_d = 1'b1;
     end
   end
@@ -424,7 +411,8 @@ module dcache_s1
     p0_free_for_new = !probe_p0_q.valid;
     p0_canceled     = !mshr_probe_need_mask[probe_p0_q.mshr_id] ||
                       ((probe_syn_q.state != SYN_IDLE) && (probe_syn_q.mshr_id == probe_p0_q.mshr_id));
-    port_free       = {!s1_rd_en[NLD + 1], !s1_rd_en[NLD + 0], !s1_fs_en};
+    port_free[0] = !s1_fs_en;
+    for (int p = 1; p < PROBE_PORTS; p++) port_free[p] = !s1_rd_en[NLD + p - 1];
     new_tried       = probe_p0_q.tried_mask;
     launched        = 2'd0;
     done_launch     = 1'b0;
@@ -446,24 +434,14 @@ module dcache_s1
           for (int k = 1; k <= 3; k++) begin
             probe_c = probe_p0_q.target_vcolor + 2'(k);
             if (!new_tried[probe_c]) begin
-              if (port_free[0]) begin
-                port_free[0]    = 1'b0;
-                probe_rd_en[0]  = 1'b1;
-                probe_rd_set[0] = {probe_c, probe_p0_q.pa_line[PAGE_SET_W-1:0]};
-                new_tried[probe_c] = 1'b1;
-                launched        = launched + 2'd1;
-              end else if (port_free[1]) begin
-                port_free[1]    = 1'b0;
-                probe_rd_en[1]  = 1'b1;
-                probe_rd_set[1] = {probe_c, probe_p0_q.pa_line[PAGE_SET_W-1:0]};
-                new_tried[probe_c] = 1'b1;
-                launched        = launched + 2'd1;
-              end else if (port_free[2]) begin
-                port_free[2]    = 1'b0;
-                probe_rd_en[2]  = 1'b1;
-                probe_rd_set[2] = {probe_c, probe_p0_q.pa_line[PAGE_SET_W-1:0]};
-                new_tried[probe_c] = 1'b1;
-                launched        = launched + 2'd1;
+              for (int p = 0; p < PROBE_PORTS; p++) begin
+                if (!new_tried[probe_c] && port_free[p]) begin
+                  port_free[p]       = 1'b0;
+                  probe_rd_en[p]     = 1'b1;
+                  probe_rd_set[p]    = {probe_c, probe_p0_q.pa_line[PAGE_SET_W-1:0]};
+                  new_tried[probe_c] = 1'b1;
+                  launched           = launched + 2'd1;
+                end
               end
             end
           end
@@ -577,12 +555,10 @@ module dcache_s1
       slot_st_vcolor_q[p] <= req_st_vcolor[p];
       slot_data_q[p]      <= req_data[p];
       slot_strb_q[p]      <= req_strb[p];
-      slot_l2_q[p]        <= req_l2[p];
       if (rty_set[NLD+p]) begin
         rty_st_vcolor_q[p] <= slot_st_vcolor_q[p];
         rty_data_q[p]      <= slot_data_q[p];
         rty_strb_q[p]      <= slot_strb_q[p];
-        rty_l2_q[p]        <= slot_l2_q[p];
       end
     end
     s2f_id_q     <= s2f_id_d;

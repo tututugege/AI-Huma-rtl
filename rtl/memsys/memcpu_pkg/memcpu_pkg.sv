@@ -5,11 +5,12 @@ package memcpu_pkg;
 
   // ---- DCache load/store ports (LSU side) ----
   localparam int NLD        = LSU_LDU_COUNT;         // load ports; the LAST one (NLD-1) is shared with ICache / PTW
-  localparam int NST        = LSU_STA_COUNT;         // store ports (STA count)
+  localparam int NST        = DCACHE_STORE_PORTS;    // DCache store ports (1 from Micro-WCB)
   localparam int P3         = NLD - 1;               // shared load port
   localparam int LD_ID_W    = 31;                    // LSU load request id (bit 31 = route flag, route block's)
-  localparam int ST_ID_W    = 6;                     // LSU store request id (STQ index)
-  localparam int ST_STRB_W  = DST_STRB_W;            // store strobe bits (XLEN/8 + 1); the DCache uses XLEN/8
+  localparam int ST_ID_W    = 6;                     // LSU store request id (WCB slot index)
+  localparam int ST_DATA_W  = DST_DATA_W;            // 64B line store data width (512 bits)
+  localparam int ST_STRB_W  = DST_STRB_W;            // 64B line store byte strobe width (64 bits)
   localparam int FILL_LINE_W = 26;                   // mshr_fill_addr >> 6
 
   // ---- route request ids {1, 0.., counter}; only the low RT_ID_W bits are kept: one route request is in flight

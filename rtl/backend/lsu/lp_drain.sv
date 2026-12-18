@@ -1,51 +1,58 @@
-// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (comb_lsu2dcache_stq_p: drain through the write buffer, MMIO)
+// Ref: back-end/Lsu/LsuPipeRequests.cpp  RealLsu::lsu2dcache_stq (MMIO head store + 4x64B Micro-WCB drain/enq)
 `default_nettype none
 
-// Committed-store drain of the staged LSU (EXP-024): the committed stores go through the write buffer (lp_wbuf), which
-// groups up to two stores of one cache line into one DCache request.  The head store, when it is MMIO, takes the
+// Committed-store drain of the staged LSU (Opt-4B): committed cacheable stores coalesce into the post-commit
+// 4x64B Micro-WCB (lp_wcb) and retire atomically from STQ via enq_pop. The head store, when MMIO, takes the
 // uncached unit.
 module lp_drain
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 (
-  input  logic                clk,
-  input  logic                rst_n,
-  input  lp_stq_t             sq [SQ],
-  input  logic [SQ-1:0]       d_rdy,
-  input  logic [SQ-1:0]       d_elig,
-  input  logic [SQ-1:0]       wbi_v,
-  input  logic [SQW-1:0]      head_q,
-  input  logic [SQ-1:0]       head_ge_q,
-  input  logic [NST-1:0]      retry_busy,
-  input  logic                unc_busy,
-  input  logic [NST-1:0]      dcs_valid,
-  input  logic [31:0]         dcs_req_id [NST],
-  input  logic [1:0]          dcs_replay [NST],
-  output logic [SQ-1:0]       wb_mark,
-  output logic [SQ-1:0]       dr_pick,
-  output logic [SQ-1:0]       dr_fol,
-  output logic [SQW-1:0]      dr_ml [SQ],
-  output logic [SQ-1:0]       dr_mmio,
-  output logic [NST-1:0]      req_valid,
-  output logic [31:0]         req_addr [NST],
-  output logic [1:0]          req_vcolor [NST],
-  output logic [XLEN_BITS-1:0]         req_data [NST],
-  output logic [DST_STRB_W-1:0] req_strb [NST],
-  output logic [DST_L2_W-1:0]  req_l2 [NST],
-  output logic [SQW-1:0]      req_id [NST],
-  output logic                st_set,
-  output logic [31:0]         st_addr,
-  output logic [XLEN_BITS-1:0]         st_wdata,
-  output logic [2:0]          st_func3,
-  output logic [SQW-1:0]      st_idx
+  input  logic                   clk,
+  input  logic                   rst_n,
+  input  lp_stq_t                sq [SQ],
+  input  logic [SQ-1:0]          d_elig,
+  input  logic [SQ-1:0]          win13,
+  input  logic [SQW-1:0]         head_q,
+  input  logic [NST_DC-1:0]      retry_busy,
+  input  logic                   unc_busy,
+  input  logic [NST_DC-1:0]      dcs_valid,
+  input  logic [31:0]            dcs_req_id  [NST_DC],
+  input  logic [1:0]             dcs_replay  [NST_DC],
+  input  logic                   fill_v,
+  input  logic [LINEW-1:0]       fill_line,
+  output logic [WCB_ENQ_W-1:0]   enq_pop,
+  output logic [SQ-1:0]          dr_mmio,
+  output logic [NST_DC-1:0]      req_valid,
+  output logic [31:0]            req_addr    [NST_DC],
+  output logic [1:0]             req_vcolor  [NST_DC],
+  output logic [DST_DATA_W-1:0]  req_data    [NST_DC],
+  output logic [DST_STRB_W-1:0]  req_strb    [NST_DC],
+  output logic [SQW-1:0]         req_id      [NST_DC],
+  output logic [NWCB-1:0]        wcb_valid,
+  output logic [LINEW-1:0]       wcb_line    [NWCB],
+  output logic [DST_STRB_W-1:0]  wcb_bmask   [NWCB],
+  output logic [DST_DATA_W-1:0]  wcb_data    [NWCB],
+  output logic                   wcb_any_valid,
+  output logic [NWCB-1:0]        wcb_drain_hit_mask,
+  output logic                   st_set,
+  output logic [31:0]            st_addr,
+  output logic [XLEN_BITS-1:0]   st_wdata,
+  output logic [2:0]             st_func3,
+  output logic [SQW-1:0]         st_idx
 );
 
-  lp_wbuf u_wb (
-    .clk(clk), .rst_n(rst_n), .sq(sq), .d_rdy(d_rdy), .wbi_v(wbi_v), .head_ge_q(head_ge_q),
-    .retry_busy(retry_busy), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay),
-    .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml),
-    .req_valid(req_valid), .req_addr(req_addr), .req_vcolor(req_vcolor), .req_data(req_data), .req_strb(req_strb),
-    .req_l2(req_l2), .req_id(req_id)
+  lp_wcb u_wcb (
+    .clk(clk), .rst_n(rst_n),
+    .sq(sq), .win13(win13), .head_q(head_q),
+    .retry_busy(retry_busy),
+    .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay),
+    .fill_v(fill_v), .fill_line(fill_line),
+    .enq_pop(enq_pop),
+    .req_valid(req_valid), .req_addr(req_addr), .req_vcolor(req_vcolor),
+    .req_data(req_data), .req_strb(req_strb), .req_id(req_id),
+    .wcb_valid(wcb_valid), .wcb_line(wcb_line), .wcb_bmask(wcb_bmask), .wcb_data(wcb_data),
+    .wcb_any_valid(wcb_any_valid), .wcb_drain_hit_mask(wcb_drain_hit_mask)
   );
 
   // ---- MMIO store: only the head, uncached unit free ----

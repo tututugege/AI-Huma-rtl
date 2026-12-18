@@ -81,6 +81,8 @@ module lp_ldq_ent
   input  lp_std_t             sdw [NSD],
   input  logic                fill_v,
   input  logic [LINEW-1:0]    fill_line,
+  input  logic [NWCB-1:0]     wcb_valid_q,
+  input  logic [NWCB-1:0]     wcb_drain_hit_mask,
   input  logic                full_ok,
   output logic                full_cand,
   // P14 replay register pick
@@ -254,6 +256,13 @@ module lp_ldq_ent
           if (ew.res_set) begin
             res9 = ew.res;
             raw9 = 1'b1;
+          end
+        end
+        3'(RC_SBUF): begin
+          if (f_q.blk < SQW'(NWCB)) begin
+            if (wcb_drain_hit_mask[f_q.blk[WCBW-1:0]] || !wcb_valid_q[f_q.blk[WCBW-1:0]]) st9 = LS_RDY;
+          end else begin
+            if ((|wcb_drain_hit_mask) || !(|wcb_valid_q)) st9 = LS_RDY;
           end
         end
         default: st9 = st8;

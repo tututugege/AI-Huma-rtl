@@ -3,11 +3,18 @@ module: lsu
 area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
-status: 整核周期与模型逐个相等（`EXP-091 + v4 0-cycle`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期偏差，Linux 26/26 窗 132.60M 指令 PT/UP 100% 全等）
-depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `0.667ns`, `DC_LINK_STATUS=1`）：拆表前 `w11b` `266.89k µm²` / WNS `−0.35 ns` (CPL `0.96 ns`, TNS `−6,677`) → `split v2` `217.36k µm²`（−18.56%）/ WNS `−0.51 ns` → `split v3` `217.23k µm²`（−18.61%）/ WNS `−0.47 ns`（CPL `1.08 ns`, TNS `−10,187`）→ **`split v4` 终值 `217.42k µm²`（−18.54% / −49.5k, 750,437 cells −21.0%, 44,154 FFs）/ WNS `−0.32 ns`（+30 ps vs `w11b`, +190 ps vs `v2`）/ CPL `0.93 ns`（37 级）/ TNS `−6,508.35`（Hold 0）**
+status: Opt-4B Micro-WCB 整核已验证（`lint`/`lint_chip`/`lint_soc` 0，`lp_wcb_eq` 200k×2 拍 + 3/3 故障注入 PASS，`lp_l2_eq` 100k×2 拍 + 3/3 故障注入 PASS，`l1d_vipt_eq` 6/6×2 + 3/3 故障注入 PASS，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期差，`soc_gate` 11/11 PASS，Linux 26/26 窗 145.6M 指令 PT/UP 100% 全等，SPEC06 386 点 `+0.54%` / SPEC17 124 点 `+0.18%`）
+depth: SMIC 12nm 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667ns`, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：`lsu` BASE `197,683.1 µm²` / WNS `−0.7944 ns` / reg2reg `−0.78 ns` / TNS `−23,908` / DRC `0/0/0` → NEW **`198,921.4 µm²`（`+1,238.3 µm²` / `+0.63%`）/ WNS `−0.7903 ns`（`+4.1 ps` 零回退）/ reg2reg `−0.78 ns`（`0.00 ns`）/ TNS `−24,335` / DRC `0/0/0` / Top-100 含 `0/100` `lp_wcb` 路径（6 条 `dcache2lsu_store_resps_replay -> lp_ldq_ent` 唤醒路径均快于 BASE WNS `-0.7944 ns`）**；与 `dcache`（`−27,270.2 µm²`, `−2` SRAM 宏, WNS `−0.8199 → −0.7384 ns`）合计净面积 **`−26,031.9 µm²`（`−5.40%`）**
 ---
 
 # lsu 设计文档
+
+> **2026-12-18 `rtl/lsu-micro-wcb`（Opt-4B：后提交 4×64B Micro-WCB + 4-Entry L2b 前递 + DCache Store 口裁剪 `3→1`）**：
+> - **新增 `lp_wcb.sv` 替代 `lp_wbuf.sv`**：4 项 × 64B 完整缓存行后提交写合并缓冲（`LSU_WCB_ENTRIES = 4`，`LSU_WCB_ENQ_W = 4`，`THRESH = 0` 激进排空，`DRAIN = 1` 单 DCache store 口，`MAX_ALLOC = 1`，`NO_DUP_LINE = 1`）：
+>   - **VIPT 2b `vcolor` 安全**：每项携带 `2b vcolor = vaddr[13:12]`；同 PA 行不同 `vcolor` 严格不合并、入队停顿直至异色项排空并收到 `REPLAY_HIT`；
+>   - **原子 STQ 退休 + 6-FF 年龄矩阵**：每拍最多 4 条连续队首已提交 store 合并/分配入 `lp_wcb` 并同拍经 `wcb_enq_pop` 原子退休出 STQ（`lp_ptr.sv` `ret_ok[k] = done_q_vec || wcb_enq_pop`），同时删除 `lp_stq`/`lp_stq_ent` 中全部 `iss/rtype/rwait/wbi_q/mf_q/ml_q/u_fhi/u_flo` 与 64× `dcs_req_id`/`fill_line` 比较器；入队查纯拍首寄存 `pcur` 状态（与 `dcs_replay` 彻底解耦，切断 `dcache_s2_st → lp_wcb → lp_ptr` 路径）；排空使用 6-FF `4×4` 反对称年龄矩阵选最老 `WCB_READY` 项，输出 1 口 512b 行数据 + 64b 字节使能（删除 `DST_L2_W`）；
+>   - **4-Entry L2b WCB 前递 + `RC_SBUF`（`3'd5`）**：L2a（`lp_l2.sv`）在无 STQ 命中且 `TLB_HIT && !mmio` 时并行查 4 项 `lp_wcb`（复用 `pl12.paddr_p1[28:3]` 判跨行），全覆盖则打入 `pl2b_q`（`wcb_fwd = 1, wcb_slot`）于 L2b 从寄存态 `wcb_data_q[wcb_slot]` 经 `extract_data` 直接前递完成；部分覆盖或跨行重叠则停入 `RC_SBUF`（`blk = wcb_slot`），在 `lp_ldq_ent` 等待该 WCB 项收到 `REPLAY_HIT`（或非有效）即唤醒重放；
+>   - **`o_committed_store_pending`（`lp_out.sv`）**：扩展为 `(ccount_q != '0) || wcb_any_valid`，保证 `FENCE` / `FENCE.I` / `AMO` / `MMIO` / 异常前 WCB 完全排空。
 
 > **2026-12-16 `rtl/w2-lsu-walls`（Wave2-B：双 LSU 结构时序墙 `P1-1` Wall A 残余 + `P2-1` Wall G）**：
 > - **`P1-1` Wall A 残余（`dcache_s2(dcs_replay) → lp_stq(full_ok) → ent_q.rwait`）**：
@@ -72,24 +79,23 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `XLEN_BITS` | 64 | 数据字宽；物理地址在 LSU 里是 32 位 |
 | `LDQ_SIZE` / `STQ_SIZE` | 64 / 64 | 队列项数；下标宽 `LDQ_IDX_WIDTH` / `STQ_IDX_WIDTH` = 6 |
 | `LSU_LDU_COUNT`（`NLD`） | 4 | load 流水线条数 = DCache load 口数 = load 写回口数（`LSU_LOAD_WB_WIDTH` = 4） |
-| `LSU_STA_COUNT`（`NST`） | 3 | STA 口数（地址 + DTLB）；也是 DCache store 口数、STA 写回口数 |
+| `LSU_STA_COUNT`（`NST`） | 3 | STA 口数（地址 + DTLB、STA 写回口数）；DCache store 口数为 `DCACHE_STORE_PORTS`（`NST_DC = 1`） |
 | `LSU_SDU_COUNT`（`NSD`） | 3 | STD（store 数据）写口数 |
 | `LSU_AGU_COUNT`（`NPH`） | 5 | 物理 AGU 数 = DTLB 口数（见下） |
 | `LSU_AGU_SHARED`（`NM`） | 2 | 共用 AGU 数：2 个 AGU 既能做 load 地址也能做 STA 地址（load 优先） |
 | `MAX_LDQ_DISPATCH_WIDTH`（`NDIS`） | 8 | 每拍最多分配的 LDQ / STQ 项数 |
 | `COMMIT_WIDTH`（`NCM`） | 8 | ROB 每拍提交口数 |
 | `NRP` | 4 | load 重放寄存器个数（模型 `CFG_LSU_PIPE_RP`） |
-| `NDR` | 2（`min(NST, 2)`） | 写缓冲每拍最多发出的 store 请求数，只用 DCache store 口 0、1（模型 `CFG_LSU_PIPE_DRAIN`） |
-| `NWB` / 每项 store 数 | 4 / 2 | 写缓冲项数、每项最多两个 store（`lp_pkg`；模型 `CFG_LSU_PIPE_WBUF` 4、`_WBMAX` 2） |
-| `NINS`（`lp_wbuf`） | 4 | 写缓冲每拍最多插入的已提交 store 数（模型 `CFG_LSU_PIPE_WBINS` 4） |
-| `NRET` | 4 | STQ 每拍最多从队首退休的 store 数 |
+| `DCACHE_STORE_PORTS`（`NST_DC`） | 1 | Micro-WCB 每拍发往 DCache 的 64B 行写口数（`THRESH = 0`、`DRAIN = 1`） |
+| `LSU_WCB_ENTRIES`（`NWCB`） / `LSU_WCB_ENQ_W` | 4 / 4 | 后提交 4×64B Micro-WCB 项数、每拍最多从 STQ 队首原子入队/退休的已提交 store 数 |
+| `NRET` | 4 | STQ 每拍最多从队首退休的 store 数（含 `wcb_enq_pop` 原子退休） |
 | `EPW` / `RWW` | 4 / 3 | 每个 LDQ 项的请求代号位宽、重放倒计时位宽（`RWW = LSU_REPLAY_WAIT_CYCLES_WIDTH`） |
 | `LSU_REPLAY_WAIT_CYCLES`（`memcpu_pkg::replay_wait`） | 4 | MSHR_HIT / MSHR_FULL 类重放的等待拍数 |
 | 访存相关性推测 | 固定开 | 原 `LSU_MEMSPEC` / `lp_pkg::MS`，2026-11-28 删除开关 |
 | `LSU_MDP_BITS` / `LSU_MDP_SSID_BITS` / `LSU_MDP_CONF_BITS` | 9 / 5 / 4 | LSU Store Sets：`ssit_ld`（512 × 10b：1b valid + 5b SSID + 4b 置信度）与 `ssit_st`（512 × 6b：1b valid + 5b SSID），无周期清表（EXP-077） |
 | （原 `LP_CUT` / `LP_L2`） | 已删除 | 原来的关键路径切点掩码 `LP_CUT = 262143`（18 位全 1）和功能位 `LP_L2 = 1915` 在 EXP-069（9eb22e8，2026-11-26）删除，对应行为固定写死在代码里，见第 9 节 |
 | `DCACHE_OFFSET_BITS` / `LINEW` | 6 / 26 | 缓存行 64 B；行号位宽 `32 - 6` |
-| `DST_STRB_W` / `DST_L2_W` | 9 / 75 | store 请求的字节使能位宽（`XLEN/8 + 1`，多出的一位只用于冲突检查）/ 第二个 store 字的位宽 |
+| `DST_DATA_W` / `DST_STRB_W` | 512 / 64 | DCache 64B 整行 store 请求的数据与字节使能位宽（旧 `DST_L2_W` 已随 `lp_wbuf` 删除） |
 
 **AGU 与口的对应**（`lp_l1`：`NM = 2`、`NL = NLD - NM = 2`、`NS = NST - NM = 1`、`NPH = LSU_AGU_COUNT = 5`）：物理口 0、1 只给 load；口 2、3 共用（load 优先）；口 4 只给 STA（STA 槽 0）。STA 物理口映射：`st_port(k) = (k < NS) ? (NLD + k) : (NL + NM - 1 - (k - NS))`（即 STA 槽 0/1/2 在物理 AGU 口 4/3/2）；EXU 输出 5 路共享请求 `exe2lsu_agu [LSU_AGU_COUNT]`（按 `op == UOP_STA` 区分 load/STA），在 `lsu.sv` 解包为 `agl[NLD]` 和 `ags[NST]`。与 [isu.md](isu.md) 里的发射口对应：`IQ_AGU_PORT_BASE = 6` 起共 5 个口，口 6、7 = 物理 AGU 0、1（load）；口 8、9 = 物理 AGU 2、3（load/STA 共用）；口 10 = 物理 AGU 4（STA）。
 
@@ -107,7 +113,7 @@ depth: SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-fast`, `
 | `LS_MMR` | MMIO load 在总线上 |
 | `LS_WB3` | 在 L2 已决定直接完成，在 L3 寄存器里，下一拍写回 |
 
-**停车原因**（`lp_rc_t`，`rcause`）：`RC_TLB`（DTLB 没命中，等 `rwait` 拍后重试）、`RC_ADDR`（挡住它的老 store 还没有地址，等那个 store 的 STA 事件）、`RC_HOLD`（部分重叠或未决的 SC，等那个 store 退休或 SC 判决）、`RC_DATA`（store 盖住 load 但数据还没到，等 STD 写入，`rwait` 里借用来放 load 在 store 数据里的字节偏移）、`RC_DC`（DCache 回了冲突 / MSHR 命中 / MSHR 满，倒计时或等填充）。
+**停车原因**（`lp_rc_t`，`rcause`）：`RC_TLB`（DTLB 没命中，等 `rwait` 拍后重试）、`RC_ADDR`（挡住它的老 store 还没有地址，等那个 store 的 STA 事件）、`RC_HOLD`（部分重叠或未决的 SC，等那个 store 退休或 SC 判决）、`RC_DATA`（store 盖住 load 但数据还没到，等 STD 写入，`rwait` 里借用来放 load 在 store 数据里的字节偏移）、`RC_DC`（DCache 回了冲突 / MSHR 命中 / MSHR 满，倒计时或等填充）、`RC_SBUF`（与 `lp_wcb` 某项发生部分字节重叠或跨行重叠，等该 WCB 项排空完成即唤醒重放）。
 
 ## 3. 接口
 
@@ -396,6 +402,8 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B G3 Round-2 时序与验证加固，0 周期变化）：`lp_rp.sv` 新增 `sq_vaddr` one-hot 预锁存 `srp_vaddr_q`，`lp_core.sv` 利用已注册不变量令 `srp_ok = srp_v_q`、`rp_pipe = rp_v_q`（附带 SVA 断言保护），消除 `srp_stq_q / rp_ldq_q` 64:1 选通链，SMIC 12nm 正式 Tier-2c `lsu` 最差 WNS 收敛至 `−0.7903 ns`（优于基线 `−0.7944 ns` `+4.1 ps`，DRC `0/0/0`）；新增独立参考模型随机对拍与故障注入测试 `tests/lp_l2_eq/`（100,064×2 拍 0 差 + 3/3 故障检出）。
+- 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B 后提交 4×64B Micro-WCB + DCache Store 口裁剪 `3→1`）：新增 `lp_wcb.sv`（4×64B VIPT `2b vcolor` 安全写合并缓冲，`THRESH=0`、`DRAIN=1`、`ENQ_W=4`、`MAX_ALLOC=1`、`NO_DUP_LINE=1`、6-FF 年龄矩阵、纯拍首 `pcur` 入队与 `dcs_replay` 解耦、L2a 查表 + L2b 4 路前递 + `RC_SBUF` 部分/跨行重叠等待）替换 `lp_wbuf.sv`；`lp_ptr` 支持 `wcb_enq_pop` 原子 STQ 退休；`lp_stq`/`lp_stq_ent` 删除全部 `iss/rtype/rwait/wbi_q/mf_q/ml_q/u_fhi/u_flo`；`lp_out` 扩展 `o_committed_store_pending = (ccount_q != '0) || wcb_any_valid`；DCache store 接口缩为 `DCACHE_STORE_PORTS = 1` × 512b 行数据 + 64b 字节使能（删除 `DST_L2_W`）。
 - 2026-12-02（`EXP-081`，核心时序 Wave 2）：① **0 周期三连优化**：`lp_ms` 去掉 `rotr64` 改 `head_ge_q` 拆分，`lp_cam` 改用 `head_ge_q & alive_w`，`lp_ldq_ent` 的 132 份 `extract_data` 下移至 `lp_wb` 4 个写回口；② **切掉 `g_l2w[0..3].u_wk`**：同拍刚在 L2 停车的 load 不再于本拍进 `lp_wk`，改为下拍由寄存 `LS_RPW` 唤醒（`lp_ldq`/`lp_ldq_ent`/`lp_wk` + ABA 安全 `older_n` + `pa_v`/`data_v`/`sc_ok` 电平兜底），同步将 `PL12_TLB_MISS` 直转 `L2_RDY`（bloom 重放 `cause = RC_DC`），模型 `LsuPipeRequests.cpp`/`LsuPipeWriteback.cpp` 同步；③ **解耦 MMIO 环路**：`lp_unc` 导出 `unc_valid_q` 接 `lp_core`/`lp_drain`，切断 `mmio_store_issue` 组合环；④ **全模块清零 `rotl64`/`rotr64`/`<< count`/64b `popcount`**：`lp_ptr` 新增寄存 64-bit `alive_q`/`cmt_q`（附 SVA 等价断言）+ 4 路译码 `ev_ret` + `head_ge_q` 拆分 `mispred`，`lp_stq` 改 `head_ge_q` 拆分，`lp_out` 改 8-bit `ld_free_v` 计数（0 周期变化）。SMIC 12nm 真实 DC（`0.50ns`）：`lsu` 关键路径 **`1.08 → 0.91 ns`**（WNS `−0.65 → −0.54 ns`，38→35 层，~**1.02–1.10 GHz / +10.2% Fmax**），TNS **`−19.9%`**，面积 **`290.9k → 271.0k µm²`（−6.8%）**。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `lp_ptr` 导出随 `head_d` 更新的 `head_ge_q`（`>= head_q` 掩码），`lp_wb` 删除 64-bit `rotr64`/`rotl64` 桶形移位器，改用 `head_ge_q` 拆分为 `hi/lo` 路并行 `lp_pickn` / `ttg_first_set`（0 周期变化）；② `lp_wake` 将 256×2-bit `l1_hit_pred_q` 训练推迟 1 拍（先寄存 `train_en_q`/`train_hit_q`/`train_pc8_q` 再于下拍更新预测器表，切分 `u_ptr/lp_cam → wbd_v → l1_hit_pred_q`，模型 `RealLsu::l3_register` 同步延迟 1 拍）；③ `lp_rp` 将 `trp_vec` 脱离 `alive_post` 改为 `trp_v & alive_w` 并在 `flush || mispred` 时阻断 `srp_take_any`（模型 `RealLsu::fill_replay_registers` 同步门控；`lp_core` 加 SVA 断言 `!(trp_v & ev_ret)`），且 `trp_ge_q` / `rp_ge_q` 改为直接基于 one-hot pick 的 6 级并行前缀 OR 算得（消除 `64'(-1) << ptr_d` 移位器）。
 

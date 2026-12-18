@@ -99,9 +99,9 @@ def main():
     # RTL-only switch (not a trace-model constant): 1 = staged LSU (rtl/backend/lsu/lp_*.sv, docs/analysis/lsu-pipe.md), 0 = legacy LSU.
     lines.append('  // fixed design constants (harness/tools/gen_cfg_pkg.py FIXED), not exported from the model')
     lines += ['  localparam int %s = %d;' % (k, v) for k, v in FIXED.items()]
-    lines.append('  // core <-> dcache data word: XLEN bits; a store request carries a strobe of XLEN/8 + 1 bits (the extra one: the\n  // next data word, conflict checks only) and a second data word {strb, word index, data}')
-    lines.append('  localparam int DST_STRB_W = XLEN_BITS / 8 + 1;')
-    lines.append('  localparam int DST_L2_W = XLEN_BITS / 8 + $clog2(DCACHE_LINE_SIZE * 8 / XLEN_BITS) + XLEN_BITS;')
+    lines.append('  // core <-> dcache 64B line-write store request (from Micro-WCB): 512b data + 64b byte strobe')
+    lines.append('  localparam int DST_DATA_W = DCACHE_LINE_SIZE * 8;')
+    lines.append('  localparam int DST_STRB_W = DCACHE_LINE_SIZE;')
     lines += ['endpackage', '`default_nettype wire', '']
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     open(out, 'w').write('\n'.join(lines))

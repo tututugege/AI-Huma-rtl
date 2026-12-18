@@ -21,13 +21,12 @@ module dcache
   input  logic                 ld_req_replay [NLD],
   input  logic [31:0]          ld_req_pc     [NLD],
   input  logic [38:0]          ld_req_va     [NLD],
-  input  logic                 st_req_valid  [NST],
-  input  logic [31:0]          st_req_addr   [NST],
-  input  logic [1:0]           st_req_vcolor [NST],
-  input  logic [DW-1:0]        st_req_data   [NST],
-  input  logic [SBW-1:0]       st_req_strb   [NST],
-  input  st2_t                 st_req_l2     [NST],
-  input  logic [31:0]          st_req_id     [NST],
+  input  logic                  st_req_valid  [NST],
+  input  logic [31:0]           st_req_addr   [NST],
+  input  logic [1:0]            st_req_vcolor [NST],
+  input  logic [LINE_BITS-1:0]  st_req_data   [NST],
+  input  logic [LINE_BYTES-1:0] st_req_strb   [NST],
+  input  logic [31:0]           st_req_id     [NST],
   input  logic [2:0]           icache_req,
   // AXI inputs
   input  logic                 mshr_req_accepted,
@@ -102,10 +101,9 @@ module dcache
   logic [NSLOT-1:0]     slot_valid, slot_replayed, slot_granted, retry_issue, pend_valid;
   logic [NLD-1:0]       slot_tlb_ok;
   logic [31:0]          slot_addr [NSLOT], slot_id [NSLOT];
-  logic [1:0]           slot_st_vcolor [NST];
-  logic [DW-1:0]        slot_data [NST];
-  logic [SBW-1:0]       slot_strb [NST];
-  st2_t                 slot_l2   [NST];
+  logic [1:0]            slot_st_vcolor [NST];
+  logic [LINE_BITS-1:0]  slot_data [NST];
+  logic [LINE_BYTES-1:0] slot_strb [NST];
   logic [2:0]           icache_req_s2;
   logic                 s2f_valid, s2f_dirty, s2f_pf;
   logic [1:0]           s2f_vcolor;
@@ -134,7 +132,7 @@ module dcache
   logic [SET_W-1:0]     slot_set    [NSLOT];
   logic [1:0]           slot_vcolor [NSLOT];
   logic [SET_W-1:0]     ld_set      [NLD], st_set [NST];
-  logic [WORD_W-1:0]    st_word     [NST], ld_word [NLD];
+  logic [WORD_W-1:0]    ld_word     [NLD];
   logic [LINE_W-1:0]    ld_line     [NLD], st_line [NST];
   logic [31:0]          ld_addr     [NLD], st_addr [NST];
   for (genvar i = 0; i < NLD; i++) begin : g_ldv
@@ -152,7 +150,6 @@ module dcache
     assign st_set[i]          = {slot_st_vcolor[i], slot_addr[NLD+i][OFF_W +: PAGE_SET_W]};
     assign slot_set[NLD+i]    = st_set[i];
     assign slot_vcolor[NLD+i] = slot_st_vcolor[i];
-    assign st_word[i]         = slot_addr[NLD+i][SB_OFF +: WORD_W];
     assign st_addr[i]         = slot_addr[NLD+i];
   end
   wire [SET_W-1:0] s2f_set = {s2f_vcolor, s2f_line[PAGE_SET_W-1:0]};
@@ -265,7 +262,7 @@ module dcache
     .ld_req_valid(ld_req_v), .ld_req_tlb_ok(ld_req_tlbok_v), .ld_req_addr(ld_req_addr), .ld_req_id(ld_req_id),
     .ld_req_pc(ld_req_pc), .ld_req_va(ld_req_va),
     .st_req_valid(st_req_v), .st_req_addr(st_req_addr), .st_req_vcolor(st_req_vcolor), .st_req_data(st_req_data),
-    .st_req_strb(st_req_strb), .st_req_l2(st_req_l2), .st_req_id(st_req_id), .icache_req(icache_req),
+    .st_req_strb(st_req_strb), .st_req_id(st_req_id), .icache_req(icache_req),
     .ld_req_replay(ld_req_replay),
     .pf_head_valid(pf_head_valid), .pf_head_line(pf_head_line), .pf_head_llc(pf_head_llc),
     .pf_head_vcolor(pf_head_vcolor), .pf_taken(pf_taken),
@@ -279,11 +276,10 @@ module dcache
     .set_any_valid(set_any_valid),
     .s2_fill_valid(fill_valid), .syn_after_s2(syn_after_s2), .p2_clear_inflight(p2_clear_inflight),
     .swb_preempt_mask(swb_preempt_mask), .st_swb_full(st_swb_full),
-    .mrg_en(st_mrg), .mrg_data(slot_data), .mrg_strb(slot_strb), .mrg_word(st_word),
-    .mrg_l2(slot_l2),
+    .mrg_en(st_mrg), .mrg_data(slot_data), .mrg_strb(slot_strb),
     .slot_valid(slot_valid), .slot_tlb_ok(slot_tlb_ok), .slot_replayed(slot_replayed),
     .slot_addr(slot_addr), .slot_id(slot_id), .slot_st_vcolor(slot_st_vcolor),
-    .slot_data(slot_data), .slot_strb(slot_strb), .slot_l2(slot_l2), .icache_req_s2(icache_req_s2),
+    .slot_data(slot_data), .slot_strb(slot_strb), .icache_req_s2(icache_req_s2),
     .retry_issue(retry_issue), .retry_busy(retry_busy),
     .s2f_valid(s2f_valid), .s2f_id(s2f_id), .s2f_dirty(s2f_dirty), .s2f_line(s2f_line), .s2f_data(s2f_data),
     .same_fill(same_fill),
@@ -311,8 +307,8 @@ module dcache
     .syn_evict_swb_en(syn_evict_swb_en),
     .syn_evict_swb_set(syn_evict_swb_set),
     .syn_evict_swb_way(syn_evict_swb_way),
-    .st_pw(st_pw), .st_set(st_set), .st_way(st_pw_way), .st_word(st_word),
-    .st_data(slot_data), .st_strb(slot_strb), .st_l2(slot_l2),
+    .st_pw(st_pw), .st_set(st_set), .st_way(st_pw_way),
+    .st_data(slot_data), .st_strb(slot_strb),
     .ld_set(ld_set), .ld_word(ld_word),
     .ld_byp_data(swb_ld_data), .ld_byp_strb(swb_ld_strb),
     .fs_set(swb_evict_set), .fs_victim(swb_evict_way),
@@ -438,7 +434,7 @@ module dcache
     .req_valid({st_mreq, ld_mreq | pf_ok}), .req_pf({{NST{1'b0}}, slot_pf}),
     .req_nofill({{NST{1'b0}}, slot_pf_llc & slot_pf}),
     .req_line(slot_line), .req_vcolor(slot_vcolor), .req_pc_hash(mshr_slot_pch),
-    .req_word(st_word), .req_data(slot_data), .req_strb(slot_strb), .req_l2(slot_l2),
+    .req_data(slot_data), .req_strb(slot_strb),
     .fill_done(fill_done), .fill_id(fill_done_id),
     .probe_valid(probe_resp_valid), .probe_id(probe_resp_id),
     .probe_done_in(probe_resp_done), .probe_syn_dirty(probe_resp_syn_dirty),
@@ -464,8 +460,8 @@ module dcache
     .ax_req_accepted(wb_req_accepted), .ax_resp_valid(wb_resp_valid),
     .byp_en(slot_granted[NLD-1:0]), .byp_line(ld_line), .byp_word(ld_word),
     .mrg_en(slot_granted[NSLOT-1:NLD] & ~mshr_find_hit[NSLOT-1:NLD]),
-    .mrg_line(st_line), .mrg_word(st_word), .mrg_data(slot_data),
-    .mrg_strb(slot_strb), .mrg_l2(slot_l2),
+    .mrg_line(st_line), .mrg_data(slot_data),
+    .mrg_strb(slot_strb),
     .push_valid(evict_valid), .push_line(evict_line), .push_data(evict_data_swb),
     .free(wb_free), .has_room(wb_has_room), .wb_valid_mask(wb_valid_mask), .wb_line_addr(wb_line_addr),
     .byp_hit(byp_hit), .byp_data(byp_data),
