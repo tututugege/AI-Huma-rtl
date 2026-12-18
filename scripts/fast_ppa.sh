@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Unified AI-Huma Fast PPA Wrapper across Tier 0 / 0-elab / 1 / 2a / 2b
-# Refuses running heavy synthesis (Tier 1/2a/2b) on dev-host or cluster-login.
+# Unified AI-Huma Fast PPA Wrapper across Tier 0 / 0-elab / 1 / 2a / 2b / 2c
+# Refuses running heavy synthesis (Tier 1/2a/2b/2c) on login/jump hosts or hosts without PDK.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-NFS_EVAL_ROOT="$CLUSTER_DATA_DIR/fast_ppa_eval"
+for _env in "$SCRIPT_DIR/../local.env" "$REPO_ROOT/local.env" "${AI_HUMA_LOCAL_ENV:-}"; do
+  [ -n "$_env" ] && [ -f "$_env" ] && source "$_env"
+done
+NFS_EVAL_ROOT="${EDA_NFS_ROOT:-}"
 
 TIER="1"
 MOD="front_top"
@@ -54,7 +57,7 @@ Usage: $(basename "$0") [options]
   --prefix <str>              Tier 2c: unique sub-design prefix before writing .ddc
   --single-lvt                Tier 2c: LVT-only screening for critical path
   --rtl-root <path>           RTL root containing rtl/ and optional files.f
-  --host <compute-node>             Dispatch command to remote eda compute node via ssh
+  --host <compute-node>       Dispatch command to remote compute node via ssh
   -h, --help                  Show this help message
 EOF
 }
@@ -109,8 +112,14 @@ fi
 # If --host is specified and we are not already on that host, forward via SSH
 CUR_HOST="$(hostname -s)"
 if [ -n "$HOST" ] && [ "$CUR_HOST" != "$HOST" ]; then
-  if [ "$HOST" = "cluster-login" ] || [ "$HOST" = "dev-host" ]; then
-    echo "ERROR: Refusing to dispatch heavy/PDK jobs onto $HOST; use compute-node..compute-node." >&2
+  for _fh in ${PPA_FORBIDDEN_HOSTS:-}; do
+    if [ "$HOST" = "$_fh" ]; then
+      echo "ERROR: Refusing to dispatch heavy/PDK jobs onto forbidden host $HOST; specify a compute node." >&2
+      exit 1
+    fi
+  done
+  if [ -z "$NFS_EVAL_ROOT" ]; then
+    echo "ERROR: EDA_NFS_ROOT must be set (e.g. in local.env) when using --host remote dispatch." >&2
     exit 1
   fi
   REMOTE_OUT="${OUT_DIR:-$NFS_EVAL_ROOT/ad_hoc/${TIER}_${MOD}}"
@@ -131,10 +140,14 @@ if [ -n "$HOST" ] && [ "$CUR_HOST" != "$HOST" ]; then
   exec ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" "bash $NFS_EVAL_ROOT/scripts/fast_ppa.sh $QARGS"
 fi
 
-# Local execution guardrails (refuse hosts without 12nm-PDK PDK such as dev-host, and refuse cluster-login)
-SMIC12_PDK_DIR="${SMIC12_DB_DIR:-$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell}"
-if [[ "$CUR_HOST" == "cluster-login"* ]] || [ ! -d "$SMIC12_PDK_DIR" ]; then
-  echo "ERROR: Cannot run Tier $TIER directly on $CUR_HOST (missing $SMIC12_PDK_DIR or cluster-login forbidden). Pass --host compute-node..compute-node." >&2
+# Local execution guardrails (refuse forbidden login/dev hosts or hosts without 12nm-PDK PDK)
+SMIC12_PDK_DIR="${SMIC12_DB_DIR:-${SMIC12_PDK_DIR:-}}"
+_is_forbidden=0
+for _fh in ${PPA_FORBIDDEN_HOSTS:-}; do
+  [[ "$CUR_HOST" == "$_fh"* ]] && _is_forbidden=1
+done
+if [ "$_is_forbidden" -eq 1 ] || [ -z "$SMIC12_PDK_DIR" ] || [ ! -d "$SMIC12_PDK_DIR" ]; then
+  echo "ERROR: Cannot run Tier $TIER directly on $CUR_HOST (missing SMIC12_PDK_DIR/SMIC12_DB_DIR or host forbidden). Set local.env or pass --host <compute-node>." >&2
   exit 1
 fi
 
@@ -171,7 +184,7 @@ find_script() {
   fi
 }
 
-OUT_DIR="${OUT_DIR:-$NFS_EVAL_ROOT/ad_hoc/${TIER}_${MOD}}"
+OUT_DIR="${OUT_DIR:-${NFS_EVAL_ROOT:-/tmp/fast_ppa_eval}/ad_hoc/${TIER}_${MOD}}"
 
 case "$TIER" in
   0)

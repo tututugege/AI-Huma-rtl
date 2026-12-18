@@ -23,7 +23,7 @@ rtl 是 AI-Huma 的 `rv64gc` + `Sv39` SystemVerilog 实现（含全套自研可�
 完整说明见仓库根 [../README.md](../README.md)，脚本见 [../scripts/README.md](../scripts/README.md)。
 
 ```bash
-export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"   # dev-host 必须用 Verilator 5.052
+export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"   # 需使用 Verilator 5.052
 make cfg                                               # 从 trace-model/include/config.h 生成 rtl/common/ttg_cfg_pkg.sv（不要手改）
 bash scripts/lint.sh && bash scripts/lint_chip.sh && bash scripts/lint_soc.sh
 SOC_FM=1 CORE_OUT=$PWD/build/core_fm bash tb/core/build.sh
@@ -48,4 +48,4 @@ programs/    缩短版 dhrystone/coremark（programs/big）、定向短测试（
 build/       构建产物（不入库）
 ```
 
-测试程序默认由本仓库构建于 `build/progs/`；Linux 镜像本机位于 `~/rv64spec/linux_j.bin`，集群 26 窗检查点库位于 `$CLUSTER_DATA_DIR/linux_ckpt_rv64gc/`（详见总仓 [docs/SERVER.md](../../docs/SERVER.md)）。
+测试程序默认由本仓库构建于 `build/progs/`；Linux 镜像本机位于 `~/rv64spec/linux_j.bin`，集群 26 窗检查点库位于 `$CLUSTER_DATA_DIR/linux_ckpt_rv64gc/`（详见本地集群环境配置）。

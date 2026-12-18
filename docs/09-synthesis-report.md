@@ -2,7 +2,7 @@
 
 > 早期 Yosys 通用门历史记录（§1–14，2026-11-05 ~ 11-21）已归档至 [archive/09-synthesis-report-yosys-history.md](archive/09-synthesis-report-yosys-history.md)。
 > - **权威工艺签核**：Synopsys DC `W-2024.09-SP2` + 28nm PDK HPC+（`ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50ns / 2.0GHz`, `compile_ultra`）。
-> - **分钟级快速代理**：`compute-node`~`10` 上 Yosys + `yosys-slang`（`SYNTH_ABC="strash;balance;map"`，大存储加 `SYNTH_NO_MEMPRIO=1`，脚本见 [../scripts/synth_depth.sh](../scripts/synth_depth.sh)）。
+> - **分钟级快速代理**：`remote-cluster` 上 Yosys + `yosys-slang`（`SYNTH_ABC="strash;balance;map"`，大存储加 `SYNTH_NO_MEMPRIO=1`，脚本见 [../scripts/synth_depth.sh](../scripts/synth_depth.sh)）。
 > - **注意（2026-11-28）**：本文所有数字都早于 SRAM 复位清扫（`rtl/common/sram`：每个 SRAM 包装多一个地址计数器和写口选择，整核复位经 `ttg_rst_sweep` 延长，见 `docs/modules/common.md` 4.1 节），之后还没有重新综合。§20 起提到的 `-DSRAM_BLACKBOX` 在现在的 RTL 里已没有对应的 `ifdef`（真宏用 `-DSYNTH_TSMC28_SRAM`），只剩 `scripts/run_tier1_yosys_pt.sh`、`run_tier2_dc_fast.sh` 还在传。
 
 ## 15. 28nm PDK HPC+ Synopsys DC 时序基线与第一轮优化（EXP-062，2026-11-24）
@@ -191,14 +191,14 @@
 
 ```bash
 # Tier 0 零延迟计算 SRAM 宏数量、面积与 Padding 浪费（在 dev-host 自动转发至 eda）
-bash scripts/fast_ppa.sh --tier 0 --mod all --host compute-node
+bash scripts/fast_ppa.sh --tier 0 --mod all --host <compute-node>
 
 # Tier 1 分钟级 Yosys + PrimeTime 迭代验证（支持 tlb_mmu / ftq_ibuf / isu / lsu / bpu / front_top）
-bash scripts/fast_ppa.sh --tier 1 --mod front_top --host compute-node
+bash scripts/fast_ppa.sh --tier 1 --mod front_top --host <compute-node>
 
 # Tier 2a DC 快速模式 + 导出 .ddc；Tier 2b 增量拼装 front_top
-bash scripts/fast_ppa.sh --tier 2a --effort dc-ultra-relax --mod bpu --host compute-node --out $CLUSTER_DATA_DIR/out/bpu_relax
-bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ... --host compute-node --out $CLUSTER_DATA_DIR/out/ft_inc
+bash scripts/fast_ppa.sh --tier 2a --effort dc-ultra-relax --mod bpu --host <compute-node> --out $CLUSTER_DATA_DIR/out/bpu_relax
+bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ... --host <compute-node> --out $CLUSTER_DATA_DIR/out/ft_inc
 ```
 
 ## 23. EXP-072 EXU 无阻塞重构 + 真 5 物理 AGU（2026-11-28）
@@ -253,7 +253,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 25. EXP-076 三级全真 6T 1RW Cache 层次 + L1D 8-bank 字交错 1RW + 8 项 SWB（2026-12-01）
 
-> **综合条件**：28nm PDK HPC+ 真实 1RW SRAM 宏（`SYNTH_TSMC28_SRAM`，`ssg0p81v125c`，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），全片零 `ttg_sram_1r1w` 残留，全部达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。原始报告位于集群 `$CLUSTER_DATA_DIR/fast_ppa_eval/`（`compute-node`/`compute-node`/`compute-node`）。
+> **综合条件**：28nm PDK HPC+ 真实 1RW SRAM 宏（`SYNTH_TSMC28_SRAM`，`ssg0p81v125c`，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），全片零 `ttg_sram_1r1w` 残留，全部达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。原始报告位于集群 `$CLUSTER_DATA_DIR/fast_ppa_eval/`（`compute-node`）。
 
 ### 25.1 Tier 1（`Yosys LVT + 真实 1RW SRAM + PrimeTime STA`）结果与对照
 
@@ -269,7 +269,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 26. EXP-077 LSU Store Sets + Post-DTLB 32 位 PA 检查与 12nm PDK 9T 默认工艺切换（2026-12-01）
 
-> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm PDK 切换为 **12nm PDK 9T（2026 Q2 PDK，`ssg_v0p72_-40c_ccs`，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_{main_base,storeset}/`。
+> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm PDK 切换为 **12nm PDK 9T（2026 Q2 PDK，`ssg_v0p72_-40c_ccs`，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$SMIC12_DB_DIR/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_{main_base,storeset}/`。
 
 ### 26.1 12nm PDK Tier 1（`Yosys 12nm-PDK LVT + PrimeTime CCS STA`）同工艺新旧对照
 
@@ -283,7 +283,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 27. EXP-079 PRF 读写端口 Phase 1 裁剪（12nm PDK 9T Tier 1 对照，2026-12-02）
 
-> **综合条件**：同 EXP-077 默认 12nm PDK 9T PDK（`ssg_v0p72_-40c_ccs`, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, `BUFV8_90S9T20L`），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{smic12_base_3b54312,smic12_prf_p1}/`（`compute-node`/`compute-node`）。
+> **综合条件**：同 EXP-077 默认 12nm PDK 9T PDK（`ssg_v0p72_-40c_ccs`, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, `BUFV8_90S9T20L`），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{smic12_base_3b54312,smic12_prf_p1}/`（`compute-node`）。
 
 ### 27.1 12nm PDK Tier 1（`Yosys 12nm-PDK LVT + PrimeTime CCS STA`）同工艺新旧对照
 

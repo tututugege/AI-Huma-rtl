@@ -16,3 +16,7 @@ a.out
 /programs/big/cm/
 /programs/big/dhry/
 ds3_out/
+
+# Local environment (keep local, never commit)
+local.env
+*.local.env

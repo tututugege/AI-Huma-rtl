@@ -14,6 +14,9 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _env in "$SCRIPT_DIR/../local.env" "$SCRIPT_DIR/../../local.env" "${AI_HUMA_LOCAL_ENV:-}"; do
+  [ -n "$_env" ] && [ -f "$_env" ] && source "$_env"
+done
 
 PARENT_TOP=""
 CELLS=""
@@ -22,7 +25,7 @@ DESIGN=""
 ELAB_PARAMS=""
 CHAR_TCL=""
 OUT=""
-RTL_ROOT="$CLUSTER_DATA_DIR/fast_ppa_eval"
+RTL_ROOT="${EDA_NFS_ROOT:-$SCRIPT_DIR/..}"
 SRAM_MODE="real"
 CORES="4"
 CRIT_RANGE=""
@@ -91,9 +94,13 @@ CHAR_TCL="$(cd "$(dirname "$CHAR_TCL")" && pwd)/$(basename "$CHAR_TCL")"
 OUT="$(mkdir -p "$OUT" && cd "$OUT" && pwd)"
 
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
-export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
+[ -d /eda-tools/synopsys/syn/W-2024.09-SP2/bin ] && export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
 
-SMIC12_DB_DIR="${SMIC12_DB_DIR:-$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-${SMIC12_PDK_DIR:-}}"
+if [ -z "$SMIC12_DB_DIR" ] || [ ! -d "$SMIC12_DB_DIR" ]; then
+  echo "ERROR: SMIC12_DB_DIR (or SMIC12_PDK_DIR) must be set to a valid directory (e.g. via local.env)" >&2
+  exit 1
+fi
 SMIC12_ULVT="${SMIC12_ULVT:-0}"
 LINK_STD_LIBS_TCL="scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
 [ "$SMIC12_ULVT" = "1" ] && LINK_STD_LIBS_TCL+=" scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
@@ -105,7 +112,7 @@ else
   TARGET_LIBS_TCL="$LINK_STD_LIBS_TCL"
 fi
 
-SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-$CLUSTER_DATA_DIR/smic12_sram_db}"
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-${SMIC12_SRAM_DIR:-}}"
 SRAM_LIBS_TCL=""
 DEFS="{SYNTHESIS}"
 if [ "$SRAM_MODE" = "real" ]; then
@@ -270,8 +277,8 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-ALIB_SEED="$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_alib/alib-52"
-[ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
+ALIB_SEED="${SMIC12_ALIB_SEED:-}"
+[ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
 
 echo "[$(date +%T)] $(hostname -s) Tier2c START label=${CLUSTER_NAME:-${DESIGN:-$CELLS}} cores=$CORES lvt_only=$SINGLE_LVT fast=$FAST_ULTRA crit_range=${CRIT_RANGE:-none}"
 t0=$(date +%s)

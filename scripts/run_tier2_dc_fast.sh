@@ -4,6 +4,11 @@
 # Usage: run_tier2_dc_fast.sh <module> <sram_mode: real|bb|none> <effort_mode> <clk_ns> <unc_ns> <io_ns> <out_dir> [cores] [rtl_root]
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for _env in "$SCRIPT_DIR/../local.env" "$SCRIPT_DIR/../../local.env" "${AI_HUMA_LOCAL_ENV:-}"; do
+  [ -n "$_env" ] && [ -f "$_env" ] && source "$_env"
+done
+
 M=$1
 SRAM_MODE=${2:-none}
 EFFORT=${3:-dc-ultra-relax}
@@ -12,19 +17,23 @@ UNC_NS=${5:-0.03}
 IO_NS=${6:-0.05}
 OUT=$7
 CORES=${8:-16}
-RTL_ROOT=${9:-$CLUSTER_DATA_DIR/fast_ppa_eval}
+RTL_ROOT=${9:-${EDA_NFS_ROOT:-$SCRIPT_DIR/..}}
 
 source /eda-tools/modulefiles/init.sh 2>/dev/null || true
-export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
+[ -d /eda-tools/synopsys/syn/W-2024.09-SP2/bin ] && export PATH="/eda-tools/synopsys/syn/W-2024.09-SP2/bin:$PATH"
 
 # 12nm PDK 9T standard cell library (2026 Q2 PDK, SSG 0.72V -40C CCS)
-SMIC12_DB_DIR="${SMIC12_DB_DIR:-$SMIC12_PDK_DIR/SMIC12_PDK/2026_Q2/9T_std_cell}"
+SMIC12_DB_DIR="${SMIC12_DB_DIR:-${SMIC12_PDK_DIR:-}}"
+if [ -z "$SMIC12_DB_DIR" ] || [ ! -d "$SMIC12_DB_DIR" ]; then
+  echo "ERROR: SMIC12_DB_DIR (or SMIC12_PDK_DIR) must be set to a valid directory (e.g. via local.env)" >&2
+  exit 1
+fi
 SMIC12_ULVT="${SMIC12_ULVT:-0}"
 TARGET_LIBS_TCL="scc12nsfe_90sdb_9tc20_rvt_ssg_v0p72_-40c_ccs.db scc12nsfe_90sdb_9tc20_lvt_ssg_v0p72_-40c_ccs.db"
 if [ "$SMIC12_ULVT" = "1" ]; then
   TARGET_LIBS_TCL+=" scc12nsfe_90sdb_9tc20_ulvt_ssg_v0p72_-40c_ccs.db"
 fi
-SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-$CLUSTER_DATA_DIR/smic12_sram_db}"
+SRAM_DB_DIR="${SMIC12_SRAM_DB_DIR:-${SMIC12_SRAM_DIR:-}}"
 
 SRAM_LIBS_TCL=""
 if [ "$SRAM_MODE" = "real" ]; then
@@ -162,14 +171,14 @@ puts "DC_TOTAL_SEC=\$t_tot"
 quit
 TCL
 
-ALIB_SEED="$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_alib/alib-52"
-[ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
+ALIB_SEED="${SMIC12_ALIB_SEED:-}"
+[ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
 echo "[$(date +%T)] $(hostname -s) Tier2a(12nm-PDK) START $M ($EFFORT mode=$SRAM_MODE clk=${CLK_NS}ns ulvt=$SMIC12_ULVT cores=$CORES)"
 t0=$(date +%s)
 (cd "$WORK" && dc_shell -f "$WORK/run.tcl") > "$OUT/dc.log" 2>&1
 rc=$?
 t1=$(date +%s)
-if [ $rc -eq 0 ] && [ ! -d "$ALIB_SEED" ] && [ -d "$WORK/alib-52" ]; then
+if [ $rc -eq 0 ] && [ -n "$ALIB_SEED" ] && [ ! -d "$ALIB_SEED" ] && [ -d "$WORK/alib-52" ]; then
   mkdir -p "$(dirname "$ALIB_SEED")" && cp -r "$WORK/alib-52" "$ALIB_SEED" 2>/dev/null || true
 fi
 
