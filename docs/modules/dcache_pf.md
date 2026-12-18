@@ -3,20 +3,22 @@ module: dcache_pf
 area: memsys
 rtl: rtl/memsys/dcache/dcache_pf.sv
 model: trace-model MemSubSystem/include/DataPrefetcher.h（类 `DataPrefetcher`，`RealDcache` 的成员 `pf`，没有自己的调度单元；它的 `seq()` 由 `RealDcache::seq()` 调用）
-status: 整核周期与模型逐个相等（EXP-062：4 级流水化硬件 Berti，rv64gc Linux 26/26 窗 PT/UP 逐拍全等 + SPEC06 386 点 +0.51%）
-depth: 75 层（EXP-062 优化后：Yosys `384→75` 层，拆测 `berti_hist` 33 / `berti_gen` 49 / `berti_tab` 75；**TSMC 28nm HPC+ DC `ssg0p81v125c` `0.50ns`：`WNS -2.23→-0.35 ns`、`0.37→1.18 GHz`、`172→53 lvl`、面积 `184,092→147,594 um²`，见 09-synthesis-report 第 15 节**）
+status: Timely-Berti 整核三仓逐拍全等已验证（dcache_pf_eq 400k 拍 0 差+故障注入，lint 0/0，fm_gate 78/78 0 周期差 0 SVA，soc_gate 10/10，rv64gc Linux 26/26 窗 143.1M 指令 PT/UP 全等；SPEC06 386 点 +1.29%，SPEC17 FP-Rate 170 点 +0.48%）
+depth: SMIC 12nm RVT+LVT 1.5 GHz (`0.667 ns`, `dc-ultra`, `mode=none`, `TEST1=0/RME=0`)：独立 `dcache_pf` WNS −0.35 ns / CPL 0.95 ns（`u_tstride` 退出 Top-10，比 `dcache` 临界路径留 80 ps 余量）/ Area 64,428.93 µm²（较基线 48,660.08 µm² +15.77k µm²，0/0 DRC）；整模块 `dcache`（40 颗真 1RW 宏）WNS −0.36 ns / CPL 0.97 ns（与基线 `+0.00 ns` 零退化）
 ---
 
 # dcache_pf 设计文档
 
 ## 1. 职责
 
-L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟地址增量 + 复用 LSU 空闲 DTLB 口跨页翻译）**（EXP-048 M3，对应模型 `DataPrefetcher` `PF_KIND=4` `BertiHw`；替代旧 `h1` 全局步长器）。核心结构全部采用有界硬件表与每拍单操作流水：
-- **历史表与延迟测量**（`dcache_pf_berti_hist`）：8 组 × 16 路 FIFO 历史表，按 `(pc, vline)` 全组去重保留最早时间戳；16 项在途需求缺失表 `infl`、16 项在途预取发包表 `pf_issue`、64 项预取填充延迟表 `pf_lat`、20 位循环周期计数器 `cyc_q`、4 项搜索队列 `srch_q`。
-- **每 PC 增量表**（`dcache_pf_berti_tab`）：16 项全相联 PC 表（4 位精确 LRU），每项 16 个有符号 7 位增量槽（`-63..+63`）；每拍至多执行 1 次搜索（16 槽并行命中累加 + 至多 2 个新增量分配），满 16 次搜索结算状态（`cov >= 11` → L1，`cov >= 6` → LLC，其余清零）。
-- **候选生成与跨页翻译队列**（`dcache_pf_berti_gen`）：16→1 锦标赛选择器每拍发射 1 个候选（L1 优先、覆盖率高优先，突发度 `DEG=12`）；同页候选直接拼物理页帧进 8 项请求 FIFO `reqq`，跨页候选进 8 项去重 VA 队列 `xq` 送 LSU 空闲 load DTLB 口翻译，命中结果经 8 项 `xans_q` 回填 `reqq`。
+L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher）**，将硬件 **Berti（16 路去重历史表 + 虚拟地址增量 + 复用 LSU 空闲 DTLB 口跨页翻译）** 与轻量无除法器 **Timely-Stride（32 项 `UniTab[32]` + L1 Near / L2 Far 双窗口高水位流式生成器）** 融合在单一模块内，实现零状态重复：
+- **共享延迟测量与历史表**（`dcache_pf_berti_hist`）：8 组 × 16 路 FIFO 历史表，按 `(pc, vline)` 全组去重保留最早时间戳；16 项在途需求缺失表 `infl`、16 项在途预取发包表 `pfi`（由 `dcache` 真实 S2 预取 MSHR 分配 `s2_pf_alloc` 经 1 拍寄存 `pfi_r_q` 驱动，含 **`LATEFIX`**：需求填充同样匹配/清除 `pfi`，迟到预取上报完整发出→填充延迟）、64 项预取填充延迟表 `pfl`、20 位循环周期计数器 `cyc_q`、4 项搜索队列 `srchq`；统一向 `dcache_pf_tstride` 导出 1 拍寄存延迟反馈 `lat_fb_q`（零重复延迟表）。
+- **每 PC 增量表**（`dcache_pf_berti_tab`）：16 项全相联 PC 表（4 位精确 LRU），每项 16 个有符号 7 位增量槽（`-63..+63`）；两级流水 T1a/T1b + T2（每拍至多执行 1 次搜索，满 16 次结算 `cov >= 11` → L1、`cov >= 6` → L2 直推 `ext_pf`）。
+- **Berti 突发生成器**（`dcache_pf_berti_gen`）：16→1 锦标赛选择器每拍输出 1 个候选（L1 优先、覆盖率高优先，`DEG=12`），带 `ack` 握手机制；同页 `st==1` 进 L1 `reqq`，同页 `st==2` 走 `ext_pf` 直推 L2，跨页候选进共享 `xq[8]`。
+- **Timely-Stride 双窗口引擎**（`dcache_pf_tstride`）：32 项全相联 `UniTab[32]`（5 位精确 LRU、8 位有符号步长、3 位置信度、12 位 Q4 周期 EWMA、11 位延迟 EWMA、L1/L2 高水位 `NOOVL` 指针），采用无冒险 3 级流水线（S1 查表/步长/周期 EWMA → S2 零除法器前导 1 指数 + 3 位尾数 8 项倒数 LUT 计算 `tSteps` 及步长偏移 → S3 高水位判定与流式突发发射）与 2 项 L1 Near + 2 项 L2 Far 流式生成器（零 32 项 `candq` CAM）；L2 Far 候选（同页与跨页回填）均经 `ext_pf` 直推 `l2_cache`，绕过 L1D tag 探针与 16 项 L1 MSHR。与 Berti 互补共存（Timely-Stride 在 L1/L2/xq 仲裁优先，不抑制 Berti 多增量触发，SPEC06 386 点实测比互斥门控高 `+0.11%` 且省去跨模块 CAM 连线）。
+- **共享跨页翻译队列与三通道仲裁**（`dcache_pf`）：统一管理 `trnq[4]`、共享 `xq[8]` / `xans[8]`（复用 LSU 空闲 DTLB 端口）及三路独立输出仲裁（L1 `reqq` via `push_r_q`、L2 直推 `ext_pf` via 纯 FF `ext_pf_r_q`、跨页 `xq`）。
 
-它在模型里不是调度单元：`DataPrefetcher`（`PF_KIND` 默认 4，即 `BertiHw`）的输入由 `RealDcache::stage2` 写入，输出（队头）被 `RealDcache::stage1` 读，状态在 `RealDcache::seq` → `pf.seq()` 里更新。
+它在模型里不是调度单元：`DataPrefetcher`（`PF_KIND` 默认 4，即 `Timely-Berti`）的输入由 `RealDcache::stage2` 写入，输出（`reqq` 队头与纯寄存 `ext_pf_r_q`）分别被 `RealDcache::stage1` 和 `AXI_L2` 读取，状态在 `RealDcache::seq` → `pf.seq()` 里更新。
 
 ## 2. 配置（现行默认）
 
@@ -33,8 +35,8 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 | 增量范围 | 有符号 7 位，`-63..+63` 行，不为 0 | `srch_d`（同上） |
 | PC 增量表 | 16 项全相联 PC × 每项 16 个增量槽，4 位精确 LRU | `DPCS = 16`、`DDELTAS = 16`（`dcache_pf_berti_tab.sv`） |
 | 结算 | 每项每 16 次搜索结算一次：覆盖数 `≥ 11` → 进 L1（`st = 1`），`≥ 6` → 只进 LLC（`st = 2`），其余不发（`st = 0`） | `ROUND = 16`、`HI_COV = 11`、`LO_COV = 6`（同上） |
-| 突发 | 每次触发最多 12 个候选，每拍 1 个 | `DEG = 12`（`dcache_pf_berti_gen.sv`） |
-| 跨页 VA 队列 / 翻译结果队列 | 8 / 8 项 | `XQN = 8`、`XAN = 8`（同上） |
+| 突发 | Berti 每次触发最多 12 个候选，每拍 1 个；Timely-Stride L1 Near `DEG_L1=4`（冷启最多 8，稳态 NOOVL 1 行/触发）、L2 Far `L2_MULT=2`（`MAX_LA=32`） | `DEG = 12`（`dcache_pf_berti_gen.sv`）；`UNIS = 32`、`DEG_L1 = 4`、`MAX_LA = 32`、`STRM_N = 2`（`dcache_pf_tstride.sv`） |
+| 跨页 VA 队列 / 翻译结果队列 | 8 / 8 项（L2 Far 跨页仅在 `xq_n_p < 6` 时入队，为 L1 Near 留余量） | `XQN = 8`、`XAN = 8`（`dcache_pf.sv`） |
 | 行号位数 | 26（物理地址 `[31:6]`） | `LINE_W`（`dcache_pkg`） |
 | MSHR 保留 | 0：只要有空项就能分配 | `dcache.sv`：`pf_free = mshr_free - ld_alloc_cnt - st_alloc_cnt`，`pf_ok = pf_cand & (pf_free != 0)` |
 | 总开关 | RTL 无（固定开；原参数 `PF_EN` 2026-11-28 删除） | 模型：环境变量 `PF_ENABLE`（0 关闭） |
@@ -43,8 +45,10 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 
 | 方向 | 信号 | 含义 |
 | --- | --- | --- |
-| 出 | `head_valid`、`head_line`、`head_llc` | `reqq` 队头：非空、行号、是否只进 LLC |
-| 入 | `head_taken` | `dcache_s1` 这拍把队头送去探测了，下一拍弹出；不是只进 LLC 的那一个同时记入预取发出表（测延迟用） |
+| 出 | `head_valid`、`head_line`、`head_llc`、`head_vcolor` | `reqq` 队头：非空、行号、恒为 `0`（L2-only 候选已走 `ext_pf` 直推 L2）、2-bit VIPT 虚拟页色 |
+| 入 | `head_taken` | `dcache_s1` 这拍把队头送去探测了，下一拍弹出 |
+| 入 | `s2_pf_alloc_v`、`s2_pf_alloc_line` | `dcache` S2 真实分配 L1 预取 MSHR（`!no_fill`）事件，在 `dcache_pf` 内打 1 拍寄存后写入 `pfi`（零 S2 关键路径影响） |
+| 出 | `ext_pf_valid`、`ext_pf_line` | 纯寄存（`ext_pf_r_q`）直推 `l2_cache` `ext_pf_q[16]` 的 L2 预取侧带（承载 Berti `st==2` 与 Timely-Stride L2 Far，绕过 L1 MSHR） |
 | 入 | `fill_valid`、`fill_line`、`fill_is_pf` | `dcache_s2_fill` 本拍的填充：需求填充用来量需求缺失延迟，预取填充用来量预取延迟 |
 | 入 | `acc_valid / acc_line / acc_pc / acc_va / acc_miss / acc_pf_hit [NLD]` | 本拍第二级各 load 口的访问事件：物理行号、load 的 PC（32 位）、虚拟地址（39 位）、是否未命中、是否第一次用到预取行 |
 | 出 | `pf_xq_v / pf_xq_va [38:0] / pf_xq_llc [NLD]` | 跨页候选：`xq` 队头最多 `NLD` 项的虚拟地址，送 LSU（`lp_l1`）借空闲 load 口的 DTLB 翻译 |
@@ -56,17 +60,22 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 ## 4. 结构
 
 ```
- acc_* (≤2/拍) ─► trnq[4] ─(每拍 1 个)─┬─► dcache_pf_berti_hist ─(搜索结果)─► srch_r_q（寄存）─► dcache_pf_berti_tab（更新）
-                                        └─► dcache_pf_berti_tab（触发读）─► dcache_pf_berti_gen ─┬─(同页)──────────► reqq[8] ─► head_*
- fill_* / head_taken ─► hist 的延迟测量                                              └─(跨页) xq[8] ─► LSU DTLB ─► xans[8] ─┘
+ acc_* (≤2/拍) ─► trnq[4] ─(每拍 1 个)─┬─► dcache_pf_berti_hist (+LATEFIX) ─┬─► srch_r_q ─► dcache_pf_berti_tab ─► dcache_pf_berti_gen ─┐
+                                        │         ▲  (lat_fb_q 纯 FF 共享)   └───────────────────────────────────┐                           │
+ s2_pf_alloc ─► pfi_r_q ─► fill_* ──────┘         │                                                              ▼                           ▼
+                                        └─► dcache_pf_tstride (3 级无除法器 UniTab[32] + L1/L2 流式生成器) ──► 共享三通道仲裁 + xq[8]/xans[8]
+                                                ├─► push_r_q ─► reqq[8] ─► head_* (L1D S1 探针)
+                                                ├─► ext_pf_r_q (纯 FF) ──► l2_cache ext_pf_q[16] (L2 直推，绕过 L1 MSHR)
+                                                └─► xq[8] ─► LSU 空闲 DTLB ─► xans[8] ─► 回流 L1 reqq / L2 ext_pf
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `dcache_pf.sv` | 185 | 顶层：周期计数器、训练 FIFO `trnq`、请求 FIFO `reqq`（去重）、三个子模块的连接、hist→tab 之间的寄存级 `srch_r_*_q` |
-| `dcache_pf_berti_hist.sv` | 277 | 历史表（按组全组去重）、在途需求缺失表 `infl`、预取发出表 `pfi`、预取延迟表 `pfl`、搜索队列 `srchq`；每拍对搜索队列头做一次 16 路"及时增量"搜索 |
-| `dcache_pf_berti_tab.sv` | 284 | 每 PC 增量表：两级流水（T1 查 PC、16 槽并行命中计数；T2 选出两个空位插入未命中的新增量、满 16 次结算）；触发读直接读寄存的表 |
-| `dcache_pf_berti_gen.sv` | 268 | 突发生成：16 选 1 锦标赛（4 级二叉树），同页候选拼物理页号进 `reqq`，跨页候选进 `xq`（去重）；`xans` 结果优先进 `reqq` |
+| `dcache_pf.sv` | ~290 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]` 与五个子模块互联 |
+| `dcache_pf_berti_hist.sv` | ~350 | 历史表（按组全组去重）、`infl[16]`、`pfi[16]`（含 `LATEFIX` 与空槽优先分配）、`pfl[64]`、`srchq[4]`；H1/H2 两级搜索；导出寄存 `lat_fb_q` 供 `tstride` 共享 |
+| `dcache_pf_berti_tab.sv` | 284 | 每 PC 增量表（不变）：T1a/T1b + T2 两级流水，触发读直接读寄存表 |
+| `dcache_pf_berti_gen.sv` | ~140 | Berti 突发生成器：16 选 1 锦标赛树，输出同页/跨页候选并接受顶层 `gen_ack` 握手（`xq`/`xans` 上移至 `dcache_pf` 共享） |
+| `dcache_pf_tstride.sv` | ~380 | Timely-Stride 引擎：32 项 `UniTab[32]` 无冒险 3 级流水（S1 查表/步长/Q4 周期 EWMA、S2 零除法器前导 1 + 8 项倒数 LUT `tSteps`、S3 高水位判定）+ 2 项 L1 Near / 2 项 L2 Far 流式突发队列 |
 
 状态（全部寄存器）：`cyc_q`（20 位）；`trnq_q[4]`（PC、虚拟行号、物理行号、VA 符号位、是否未命中）；`reqq`：`q_line_q[8]`（26 位）、`q_llc_q[8]`、`q_head_q`、`q_cnt_q`；`srch_r_*_q`；hist：`hist_q[8][16]`（PC、行号、20 位时间戳）、`infl_q[16]`、`pfi_*_q[16]`、`pfl_*_q[64]`（12 位延迟）、`srchq_q[4]`；tab：16 项 PC、每项 16 个增量槽（增量、覆盖数、上轮覆盖数、`st`）、`cnt_q[16]`（5 位搜索计数）、LRU；gen：`gen_mask_q`、`gen_left_q`、`gen_vline_q`、`gen_ppn_q`、每槽增量 / `st` / 覆盖数，`xq_*_q[8]`、`xa_*_q[8]`。
 
@@ -112,6 +121,7 @@ L1 数据缓存的预取器，硬件化 **Berti（16 路去重历史表 + 虚拟
 
 ## 10. 变更记录
 
+- 2026-12-17（`rtl/pf-timely-berti`，**Timely-Berti** 统一预取器）：融合 `BertiHw + LATEFIX`、`dcache_pf_tstride`（32 项 `UniTab[32]` 无冒险 3 级流水、零除法器前导 1+8 项倒数 LUT `tSteps`、L1 Near/L2 Far 流式双生成器、无 `ts_locked` 互补优先仲裁）与纯 FF `ext_pf_r_q` 直推 L2 侧带（Berti `st==2` 与 Timely-Stride L2 Far 绕过 L1D MSHR 直入 `l2_cache` `ext_pf_q[16]`）；共享 `berti_hist` 延迟测量（1 拍寄存 `s2_pf_alloc → pfi_r_q` + `LATEFIX` + `lat_fb_q`）、`trnq[4]`、`reqq[8]` 与 `xq[8]/xans[8]`；新增 `tests/dcache_pf_eq/` 随机事件流对拍测试。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B）：`dcache_pf_berti_gen` 与 `dcache_pf` 随路携带 2-bit 虚拟页色 `vcolor = VA[13:12]`（同页候选取 `gen_vline_q[7:6]`、跨页候选经 `pf_xans_vcolor` 回填），经 `xans_q`、`push_r_vcolor_q` 与 `reqq` 队头 `head_vcolor` 送入 `dcache_s1` 预取探测与 `MSHR` 分配（2 bit/项，0 关键路径影响）。
 - 2026-12-12（`rtl/array-norm` 编码规范与 PPA 清理，同步 `trace-model` `DataPrefetcher.h`）：`dcache_pf_berti_hist.sv` 的 `srchq_q` 改为零移位 Ring Buffer，`hist_v_q`/`hptr_q` 改 packed，并将 `hist_q`（8×1344b）收敛为训练去重（`tset`）优先、搜索 H1（`sset`）共享的单一读口（`h1_go` 门控 `!trn_v || (sset == tset)`），将 1344-bit 组合读 mux 减半。
 - 2026-12-05（EXP-086 Wave 7 `dcache` 时序收敛，同步 `trace-model` `DataPrefetcher.h`）：① `dcache_pf_berti_hist.sv`：Berti 历史搜索拆为 H1（16 路查表 → `h1_*_q`）→ H2（16×16 去重）两级流水，且 `pfl_rd_lat` 改用 64 路 `ttg_onehot_mux`（0 周期）；② `dcache_pf_berti_tab.sv` + `dcache_pf.sv`：T1 拆为 T1a（16 项 PC CAM + `cur_dl` 读 → `t1a_*_q`，导出 `tab_busy = t1a_v_q` 反压 `srch_stall`）→ T1b（16×16 增量匹配 + `pick_k(16, 2)` → `t1_*_q`）；③ `dcache_pf.sv`：`u_gen` 与 `reqq` 16 项去重入队之间新增 1 拍流水寄存器（`push_r_v_q`/`push_r_line_q`/`push_r_llc_q`）。四刀合并额外 SPEC06 IPC 代价 **0.00%**，彻底将原 `u_pf` Top 10 长路径压平至 `dcache` `1.02 ns` 底板。

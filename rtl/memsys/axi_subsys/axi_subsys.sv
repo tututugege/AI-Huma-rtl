@@ -85,6 +85,8 @@ module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
     .sram_cfg        (ttg_sram_pkg::DEFAULT_SRAM_CFG),
     .m_rd_valid, .m_rd_addr, .m_rd_size, .m_rd_id, .m_rd_bypass, .m_rd_resp_ready,
     .m_rd_dcache_pc_hash,
+    .ext_pf_valid    (1'b0),
+    .ext_pf_line     ('0),
     .m_rd_req_ready  (l2_rd_req_ready),
     .m_rd_accepted, .m_rd_accepted_id, .m_rd_acc_new, .m_rd_acc_new_id,
     .m_rd_resp_valid, .m_rd_resp_id, .m_rd_resp_data,

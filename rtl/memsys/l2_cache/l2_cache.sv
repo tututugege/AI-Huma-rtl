@@ -26,6 +26,9 @@ module l2_cache
   input  logic         m_rd_bypass     [L2_NR],
   input  logic         m_rd_resp_ready [L2_NR],
   input  logic [11:0]  m_rd_dcache_pc_hash,
+  // Pure-FF external direct-to-L2 prefetch sideband (from dcache_pf ext_pf_r_q)
+  input  logic                 ext_pf_valid,
+  input  logic [L2_LINE_W-1:0] ext_pf_line,
   output logic         m_rd_req_ready  [L2_NR],
   output logic         m_rd_accepted   [L2_NR],
   output logic [3:0]   m_rd_accepted_id[L2_NR],
@@ -619,8 +622,8 @@ module l2_cache
   logic                 ev_trig_v, ev_trig_pf, ev_fill_v, ev_fill_pf, ev_evict_v, ev_bingo_sent;
   logic [L2_LINE_W-1:0] ev_trig_line, ev_fill_line, ev_evict_line;
   logic [11:0]          ev_trig_pch;
-  logic                 bop_empty, bop_pop, bg_empty, bg_pop;
-  logic [L2_LINE_W-1:0] bop_head, bg_head;
+  logic                 ext_empty, ext_pop, bop_empty, bop_pop, bg_empty, bg_pop;
+  logic [L2_LINE_W-1:0] ext_head, bop_head, bg_head;
 
   // Fold per-bank events: all banks' Step 3 triggers (0..3) beat Step 4 triggers (0..3), matching AXI_L2::seq
   always_comb begin
@@ -657,16 +660,24 @@ module l2_cache
   end
 
   always_comb begin
-    logic [L2_BANK_W-1:0] bop_bk, bg_bk;
+    logic [L2_BANK_W-1:0] ext_bk, bop_bk, bg_bk;
+    ext_pop = 1'b0;
     bop_pop = 1'b0;
     bg_pop  = 1'b0;
     for (int b = 0; b < L2_BANKS; b++) begin
       bk_pf_push_v[b]   = 1'b0;
       bk_pf_push_req[b] = '0;
     end
+    ext_bk = ext_head[L2_BANK_W-1:0];
     bop_bk = bop_head[L2_BANK_W-1:0];
     bg_bk  = bg_head[L2_BANK_W-1:0];
-    if (!bop_empty) begin
+    if (!ext_empty) begin
+      if (bk_pf_has_room[ext_bk]) begin
+        bk_pf_push_v[ext_bk]   = 1'b1;
+        bk_pf_push_req[ext_bk] = '{line: ext_head, from_bingo: 1'b0};
+        ext_pop                = 1'b1;
+      end
+    end else if (!bop_empty) begin
       if (bk_pf_has_room[bop_bk]) begin
         bk_pf_push_v[bop_bk]   = 1'b1;
         bk_pf_push_req[bop_bk] = '{line: bop_head, from_bingo: 1'b0};
@@ -684,6 +695,19 @@ module l2_cache
       end
     end
   end
+
+  logic [L2_LINE_W-1:0] ext_pf_cand [1];
+  assign ext_pf_cand[0] = ext_pf_line;
+
+  l2_pfq #(.N(L2_EXT_PF_Q), .NCAND(1), .W(L2_LINE_W)) u_ext_pfq (
+    .clk, .rst_n,
+    .pop       (ext_pop),
+    .push_v    (ext_pf_valid && l2_ram_line_ok(ext_pf_line)),
+    .cand_line (ext_pf_cand),
+    .cand_sel  (1'b0),
+    .empty     (ext_empty),
+    .head      (ext_head)
+  );
 
   l2_bop u_bop (
     .clk, .rst_n,

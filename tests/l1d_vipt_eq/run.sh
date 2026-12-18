@@ -39,6 +39,7 @@ run_one() {
     "$ROOT/rtl/memsys/dcache/dcache_pf_berti_hist.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_pf_berti_tab.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_pf_berti_gen.sv" \
+    "$ROOT/rtl/memsys/dcache/dcache_pf_tstride.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_pf.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_wb_find.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_wb.sv" \

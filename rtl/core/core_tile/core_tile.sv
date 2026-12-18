@@ -377,6 +377,8 @@ module core_tile
   logic [31:0] mshr_req_addr, wb_req_addr;
   logic [dcache_pkg::MSHR_IDW-1:0] mshr_req_id;
   logic [11:0] mshr_req_pc_hash;
+  logic        dc_ext_pf_valid;
+  logic [25:0] dc_ext_pf_line;
   logic [31:0] wb_req_data [DCACHE_WORD_NUM];
   logic [31:0] mshr_resp_data [DCACHE_WORD_NUM];
 
@@ -419,7 +421,8 @@ module core_tile
     .mshr_req_valid(mshr_req_valid), .mshr_req_addr(mshr_req_addr),
     .mshr_req_id(mshr_req_id), .mshr_req_pc_hash(mshr_req_pc_hash),
     .mshr_resp_ready(mshr_resp_ready),
-    .wb_req_valid(wb_req_valid), .wb_req_addr(wb_req_addr), .wb_req_data(wb_req_data)
+    .wb_req_valid(wb_req_valid), .wb_req_addr(wb_req_addr), .wb_req_data(wb_req_data),
+    .ext_pf_valid(dc_ext_pf_valid), .ext_pf_line(dc_ext_pf_line)
   );
 
   // ======================= peripheral_axi / external AXI4 MMIO + hold =======================
@@ -453,7 +456,8 @@ module core_tile
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .mem_req_valid, .mem_req_addr, .mem_req_total_size, .mem_req_bypass, .mem_req_id, .mem_resp_ready,
     .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id, .mem_resp_data,
-    .mshr_req_valid, .mshr_req_addr, .mshr_req_id(4'(mshr_req_id)), .mshr_req_pc_hash, .mshr_resp_ready,
+    .mshr_req_valid, .mshr_req_addr, .mshr_req_id(4'(mshr_req_id)), .mshr_req_pc_hash,
+    .ext_pf_valid(dc_ext_pf_valid), .ext_pf_line(dc_ext_pf_line), .mshr_resp_ready,
     .wb_req_valid, .wb_req_addr, .wb_req_data,
     .mshr_req_accepted(ax_mshr_acc), .mshr_req_accepted_id(ax_mshr_acc_id), .mshr_resp_valid(ax_mshr_rv),
     .mshr_resp_id(ax_mshr_rid), .mshr_resp_data,
