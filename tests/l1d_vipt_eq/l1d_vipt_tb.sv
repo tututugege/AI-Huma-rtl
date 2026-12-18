@@ -276,7 +276,9 @@ module l1d_vipt_tb;
     .pf_xans_llc('0), .pf_xans_vcolor(pf_xans_vcolor),
     .wb_req_valid(wb_req_valid),
     .wb_req_addr(wb_req_addr),
-    .wb_req_data(wb_req_data)
+    .wb_req_data(wb_req_data),
+    .ext_pf_valid(),
+    .ext_pf_line()
   );
 
   // =========================================================================

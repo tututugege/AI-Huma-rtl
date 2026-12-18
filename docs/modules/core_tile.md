@@ -96,4 +96,5 @@ core_tile (纯 clk_core 物理分区)
 
 ## 10. 变更记录
 
+- 2026-12-17（`rtl/pf-timely-berti`）：`core_tile` 与 `core_tile_mem` 内部直连 `u_dcache` → `u_l2_subsys/u_l2` 的 27-bit 纯 FF 侧带 `ext_pf_valid`/`ext_pf_line`（不改变 `core_tile` 对外端口）。
 - 2026-12-15（`rtl/tapeout-hier`）：新建 `core_tile` 纯 `clk_core` 物理分区并退役 `mem_top`；隔离 `` `ifndef SYNTHESIS `` 观察端口；贯通静态安全 `sram_cfg` 与 `dft_scan_en`；清理全部过期 `TICKS=16 / phase0 / phase_last / cpu_en / phase_q` 胶水。

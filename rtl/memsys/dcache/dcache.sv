@@ -72,7 +72,10 @@ module dcache
   input  logic [1:0]           pf_xans_vcolor [NLD],
   output logic                 wb_req_valid,
   output logic [31:0]          wb_req_addr,
-  output logic [31:0]          wb_req_data    [WORDS]
+  output logic [31:0]          wb_req_data    [WORDS],
+  // Pure-FF direct-to-L2 prefetch sideband (Timely-Berti -> l2_cache ext_pf_q[16])
+  output logic                 ext_pf_valid,
+  output logic [LINE_W-1:0]    ext_pf_line
 );
 
   // boundary 1-bit arrays <-> packed vectors
@@ -394,12 +397,18 @@ module dcache
 
   // ------------------------------------------------------------ prefetcher
   logic [$clog2(NSLOT + 1)-1:0] dem_cand_cnt;
+  logic                         s2_pf_alloc_v;
+  logic [LINE_W-1:0]            s2_pf_alloc_line;
   ttg_popcount #(.N(NSLOT)) u_dem_cnt (.bits({st_cand_alloc, ld_cand_alloc}), .count(dem_cand_cnt));
-  assign pf_ok = pf_cand & {NLD{(CNT_W'(dem_cand_cnt) < mshr_free)}};
+  assign pf_ok         = pf_cand & {NLD{(CNT_W'(dem_cand_cnt) < mshr_free)}};
+  assign s2_pf_alloc_v = |(pf_ok & ~slot_pf_llc);
+  ttg_onehot_mux #(.N(NLD), .W(LINE_W)) u_pf_alloc_ln (.sel(slot_pf), .data(ld_line), .out(s2_pf_alloc_line));
   dcache_pf u_pf (
     .clk(clk), .rst_n(rst_n),
     .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc), .head_vcolor(pf_head_vcolor),
     .head_taken(pf_taken),
+    .s2_pf_alloc_v(s2_pf_alloc_v), .s2_pf_alloc_line(s2_pf_alloc_line),
+    .ext_pf_valid(ext_pf_valid), .ext_pf_line(ext_pf_line),
     .fill_valid(fill_valid), .fill_line(s2f_line), .fill_is_pf(s2f_pf),
     .acc_valid(acc_valid), .acc_line(acc_line), .acc_pc(slot_pc), .acc_va(slot_va),
     .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),
@@ -497,6 +506,8 @@ module dcache
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n)
     !(s2f_valid && (probe_syn.state == SYN_EVICT_S2)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    $onehot0(slot_pf) && $onehot0(pf_ok));
   for (genvar i = 0; i < NLD; i++) begin : g_sva_ld_oh
     assert property (@(posedge clk) disable iff (!rst_n)
       !(slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i]) || $onehot0(ld_lu_way_oh[i]));

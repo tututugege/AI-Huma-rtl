@@ -3,8 +3,8 @@ module: l2_cache
 area: memsys
 rtl: rtl/memsys/l2_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L2.cpp、include/AXI_L2.h（类 `AXI_L2`）
-status: Phase 2/3 已验证（lint 0/0，eq_test 50,334 拍×2 模式+故障注入双模式比较器捕获，fm_gate 78/78 0 周期差 0 SVA，rv64gc Linux 26/26 窗 PT/UP 逐拍全等）
-depth: 12nm PDK RVT+LVT 0.667 ns Tier 2c（BANK_ID=0, CHAR_TCL_MISSES=0, 17 真 1RW 宏+2-cycle MCP）：l2_bank 14 级 / WNS −0.5774 ns（较 8bd7caf −0.6826 ns 改善 +105.2 ps，CPL 0.47→0.37 ns，内部 reg2reg −0.53→−0.33 ns）、TNS −1,715.33 ns（−25.9%）、Area 419,843.80 µm²（+9.43 µm² / +0.002%，Leaf Cells −1,076）；Tier 2b --pt-only（mem_top 4×g_bank BANK_ID=0..3 逐实例替换）：l2_bank 退出 Top-100（97→0），mem_top 全局 WNS −0.6855→−0.6827 ns（+2.8 ps）、TNS −12.5%
+status: Timely-Berti 整核已验证（新增 ext_pf_q[16] + PF_MAX_INF=4/PF_RES=1；lint 0/0，fm_gate 78/78 0 周期差 0 SVA，soc_gate 10/10，rv64gc Linux 26/26 窗 143.1M 指令 PT/UP 逐拍全等）
+depth: 12nm PDK RVT+LVT 0.667 ns (`dc-ultra`, `real` 76 宏, `L2_MCP_COUNT=64`, `TEST1=0/RME=0`, `DC_LINK_STATUS=1`)：整模块 `l2_cache` WNS −0.50 ns / CPL 1.11 ns / 54 级 / Area 1,825,180.53 µm² / `0/0` DRC（对比 `main @ 87ac156`：WNS −0.50 ns / CPL 1.12 ns / 57 级 / Area 1,825,627.91 µm²，WNS `+0.00 ns` 零退化、CPL `-10 ps`、`ext_pf_q` 零出现于 `timing_max.rpt`）
 ---
 
 # l2_cache 设计文档
@@ -32,8 +32,8 @@ depth: 12nm PDK RVT+LVT 0.667 ns Tier 2c（BANK_ID=0, CHAR_TCL_MISSES=0, 17 真 
 | 地址划分 | `bank = addr[7:6]`、`set = addr[16:8]`（9b）、`tag = addr[31:17]`（15b） | 零填充匹配 512×72 宏 |
 | Tag+Meta SRAM（每 bank） | `ttg_sram_1rw(512, 168, MASK_W=1, INIT_SWEEP=1)` | 每路 21b `{v,d,pf,pf_bingo,tag[14:0],rrpv[1:0]}`，3 × `512×72` 1RW 宏 |
 | Data SRAM（每 bank） | 8 路 × `ttg_sram_1rw(512, 512, MASK_W=1, INIT_SWEEP=0)` | 串行 Tag→Data 仅选通命中/目标 1 路 |
-| MSHR / VQD（每 bank） | 6 MSHR（`ptw_res=1`, `pf_res=2`, `pf_max_inflight=2`）/ 4 VQD | 全局 24 MSHR / 16 VQD |
-| 队列深度（每 bank） | `ptw_q=8`, `rd_q=8`, `wr_q=4`, `pf_q=8`, `r_out_q=16` | 固定硬件循环队列 |
+| MSHR / VQD（每 bank） | 6 MSHR（`ptw_res=1`, `pf_res=1`, `pf_max_inflight=4`）/ 4 VQD | 全局 24 MSHR / 16 VQD |
+| 队列深度（每 bank / 外部预取） | `ptw_q=8`, `rd_q=8`, `wr_q=4`, `pf_q=8`, `r_out_q=16`, `ext_pf_q=16` | 固定硬件循环队列（`ext_pf_q` 复用 `l2_pfq #(.N(16))` 接收 `dcache_pf` 直推 L2 预取，仲裁优先级 `ext_pf_q > BOP > Bingo`） |
 | 延迟参数 | `tag_lat = 2`（S0→S1→S2），`data_lat = 3`（3 级返回流水） | 对齐 `AXI_L2Config` |
 | 下游 AXI4 ID 编码 | `ARID/RID = {bank[2:0], mshr_slot[2:0]}`；`AWID/BID = {bank[2:0], vqd_slot[2:0]}` | 6-bit 宽，零映射表 |
 
@@ -83,4 +83,5 @@ l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AX
 - 2026-12-12（`rtl/l2bank-0cyc`，纯 0 周期关键路径与逻辑级数压减）：针对 Wave 5 顶路径 `rd_head_q → rd_q_q`（38 级 / `0.75 ns`），实施 5 项纯 0 周期 RTL 重构——(1) 4 条入口队列预寄存 `*_front_q`（`wr_q` 仅预寄存 47-bit `wr_front_ctrl_q` + 独立 4-bit `wr_head_oh_q` + `ttg_onehot_mux` 选 576-bit 写载荷）与旋转 one-hot 队首指针 `*_head_oh_q`（含 `rout_head_oh_q`，带 SVA）；(2) `rd_q` 零加法器预计算候选级联，将晚到端口 `rd_push_v[2..3]` / `rd_push_req[2..3]` 下推至纯 2:1 mux 末级选通，并解耦 `wr_q`/`ptw_q`/`pf_q` 并行 `pop_*`；(3) 预寄存 1-bit `s2_tag_fwd_q`（带 SVA）消除 S2 9-bit 比较器跨模块瓶颈；(4) S0 信用阈值直比消元 + 6-bit 最低位 one-hot MSHR 匹配；(5) S2 SRRIP 2-bit `rrpv` 扁平受害者/增量并算与 one-hot `data_way_oh` 直驱 Data SRAM（并删除 `l2_pkg.sv` 死函数 `l2_srrip_victim`；严守 100% 纯同步 1RW SRAM 与 2-cycle MCP 红线）。12nm PDK Tier 2c（`BANK_ID=0`）WNS **+105.2 ps**（`-0.6826 → -0.5774 ns`，CPL `0.47 → 0.37 ns`）、总面积 `+9.43 µm²`（`+0.002%`，Comb `-163.50 µm²` / Noncomb `+172.94 µm²`）；Tier 2b `--pt-only`（4×`g_bank[0..3]` 各自保留 `BANK_ID=0..3` 专用网表）`l2_bank` 退出 `mem_top` Top-100（`97 → 0`），`mem_top` 全局 WNS `-0.6855 → -0.6827 ns`（`+2.8 ps`）、TNS `-12.5%`。
 - 2026-12-12（`rtl/array-norm` 编码规范与 PPA 清理，同步 `trace-model` `AXI_L2.cpp`）：(1) `l2_cache.sv` `b*L2_MSHR_N+s` 改移位加法消除 72 个幽灵 `$mul`；(2) `up_b_q` 及非 ICache `up_r_q` 改零移位 Ring Buffer（`WR_PORTS=1`）；(3) `MASTER_ICACHE` 拆分为 `ic_dem_q`（深 8）与 `ic_pf_q`（深 8）双零移位 Ring Buffer + Demand>Prefetch 2:1 优先级仲裁与 1 拍 `ic_switch_hold_q` 防死锁切换（消除 64×516b 移位翻转）；(4) `l2_pfq.sv` 改零移位 Ring Buffer；(5) `l2_bingo_pht` / `l2_bop` 复位整理并接入 `rst_sw_addr`。
 - 2026-12-13（`rtl/memsys-pr-0cyc`，纯 0 周期 P&R 跨块总线裁切、同构硬核化与读返回移位解耦）：(1) 将 VQD 写载荷/掩码选择（`dn_w_slot` + `dn_w_beat`）、B 通道旁路元数据选择（`dn_b_slot`）及 AR/AW 候选预选全部下沉至 `l2_bank` 内部，跨 bank VQD 载荷总线 `9,216b → 1,152b`（`-87.5%`）、下游 AR/AW/B/VQD 总输出 `10,776b → 1,488b`（`-86.2%`），同时消除 `l2_cache.sv` 24 项扁平 AR 数组与移位加法；(2) `l2_bank` `BANK_ID` 参数改输入引脚 `bank_id_i`（4 颗 bank 同构）；(3) `dp1_q → dp2_q` 移出 `is_bypass` 512b 移位至 `dp2_q → r_out_q` 并对 `dp2_q` 载荷加 `if (dp1_q.v)` 门控（严守 `l2_cache` 外部端口与 1RW SRAM / 2-cycle MCP 不变）。
+- 2026-12-17（`rtl/pf-timely-berti`）：`l2_pkg.sv` 调整 `L2_PF_MAX_INF = 4`、`L2_PF_RES = 1`（`L2_MSHR_N=6`、`L2_PTW_RES=1` 不变）并新增 `L2_EXT_PF_Q = 16`；`l2_cache.sv` 新增纯寄存输入侧带 `ext_pf_valid`/`ext_pf_line` 与 `l2_pfq #(.N(16)) u_ext_pfq`（去重、满丢最老，先弹后压），Step 5 预取派发优先级设为 `ext_pf_q > BOP > Bingo`（零 `l2_bank` 关键路径变更）。
 - 2026-12-15（`rtl/tapeout-hier`）：`l2_cache` / `l2_bank` / `l2_bingo` / `l2_bingo_pht` 新增带默认值的 `sram_cfg` 端口并贯通至全部 Tag/Data/PHT `ttg_sram_1rw`（0 周期变化）。

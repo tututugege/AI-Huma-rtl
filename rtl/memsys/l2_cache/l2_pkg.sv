@@ -26,8 +26,8 @@ package l2_pkg;
   localparam int L2_MSHR_N       = 6;
   localparam int L2_MSHR_W       = 3;
   localparam int L2_PTW_RES      = 1;
-  localparam int L2_PF_RES       = 2;
-  localparam int L2_PF_MAX_INF   = 2;
+  localparam int L2_PF_RES       = 1;
+  localparam int L2_PF_MAX_INF   = 4;
   localparam int L2_VQD_N        = 4;
   localparam int L2_VQD_W        = 2;
   localparam int L2_WAIT_N       = 8;
@@ -48,6 +48,7 @@ package l2_pkg;
   localparam int L2_BOP_RR_BITS  = 8;
   localparam int L2_BOP_RR_SZ    = 256;
   localparam int L2_BOP_Q        = 8;
+  localparam int L2_EXT_PF_Q     = 16;
 
   localparam int L2_BG_FT_N      = 32;
   localparam int L2_BG_AGT_N     = 32;
