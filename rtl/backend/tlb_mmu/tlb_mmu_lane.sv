@@ -40,7 +40,8 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   output logic [1:0]          result,
   output logic [31:0]         paddr,
   output logic [28:0]         paddr_p1,
-  output logic [28:0]         paddr_m1
+  output logic [28:0]         paddr_m1,
+  output logic                mmio
 );
 
   logic              noncanon, rf_tag_match, rm0, rf_hit, use_rf_xlat;
@@ -82,8 +83,9 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     logic [28:0] va_p1, va_m1;
     logic        va_c0, va_b0, va_c1, va_b1, va_c2, va_b2;
     logic [28:0] pa_tbl_p1, pa_tbl_m1, pa_rf_p1, pa_rf_m1;
+    logic        bare_mmio, va_1g_hi, mmio_tbl, mmio_rf;
     always_comb begin
-      // Computed in parallel with TLB CAM so paddr +/- 1 needs only a final 2:1 mux after lookup
+      // Computed in parallel with TLB CAM so paddr +/- 1 and mmio need only a final 2:1 mux after lookup
       va_p1 = vaddr[31:3] + 29'd1;
       va_m1 = vaddr[31:3] - 29'd1;
       va_c0 = &vaddr[11:3];
@@ -92,11 +94,15 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       va_b1 = (vaddr[20:3] == 18'd0);
       va_c2 = &vaddr[29:3];
       va_b2 = (vaddr[29:3] == 27'd0);
+      bare_mmio = is_mmio_paddr(bare_pa);
+      va_1g_hi  = |vaddr[29:28];
       if (bare) begin
         pa_tbl_p1 = va_hi_nz ? 29'h10000000 : va_p1;
         pa_tbl_m1 = va_hi_nz ? 29'h0ffffffe : va_m1;
         pa_rf_p1  = pa_tbl_p1;
         pa_rf_m1  = pa_tbl_m1;
+        mmio_tbl  = bare_mmio;
+        mmio_rf   = bare_mmio;
       end else begin
         pa_tbl_p1 = compose_paddr_adj(va_p1[26:0], table_xlat.level, table_xlat.ppn, table_xlat.ppn_p1,
             va_c0, va_c1, va_c2);
@@ -106,15 +112,22 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
             va_c0, va_c1, va_c2);
         pa_rf_m1  = compose_paddr_adj(va_m1[26:0], refill.xlat.level, refill.xlat.ppn, refill.xlat.ppn_m1,
             va_b0, va_b1, va_b2);
+        mmio_tbl  = table_xlat.is_mmio ||
+                    (RV64 && va_1g_hi && (table_xlat.level == LVL_W'(2)) && (table_xlat.ppn[19:18] == 2'b01));
+        mmio_rf   = refill.xlat.is_mmio ||
+                    (RV64 && va_1g_hi && (refill.xlat.level == LVL_W'(2)) && (refill.xlat.ppn[19:18] == 2'b01));
       end
       paddr_p1 = use_rf_xlat ? pa_rf_p1 : pa_tbl_p1;
       paddr_m1 = use_rf_xlat ? pa_rf_m1 : pa_tbl_m1;
+      mmio     = use_rf_xlat ? mmio_rf  : mmio_tbl;
     end
   end else begin : g_noadj
     logic unused_adj;
-    assign unused_adj = ^{table_xlat.ppn_p1, table_xlat.ppn_m1, refill.xlat.ppn_p1, refill.xlat.ppn_m1};
+    assign unused_adj = ^{table_xlat.ppn_p1, table_xlat.ppn_m1, table_xlat.is_mmio,
+                          refill.xlat.ppn_p1, refill.xlat.ppn_m1, refill.xlat.is_mmio};
     assign paddr_p1 = '0;
     assign paddr_m1 = '0;
+    assign mmio     = 1'b0;
   end
 
 endmodule

@@ -59,9 +59,10 @@ module lp_ldq_ent
   input  logic                unc_busy,
   output logic                mmw_ok,
   input  logic                mi_pick,
-  // P12 launch
+  // P12 launch (split into pre-DTLB l1_launch_pre and late 1-bit l1_tlb_ok to push tlb_ok to epoch D-pin)
   input  logic [NLD-1:0]      l1_tgt,
-  input  logic [NLD-1:0]      l1_launch,
+  input  logic [NLD-1:0]      l1_launch_pre,
+  input  logic [NLD-1:0]      l1_tlb_ok,
   output logic                pipe_st,             // registered state == PIPE
   output logic                dcw_st,              // registered state == DCW
   output logic                wb3_st,              // registered state == WB3
@@ -95,6 +96,7 @@ module lp_ldq_ent
 
   lp_ld_st_t st_q;
   lp_ldq_t   f_q;
+  logic      is_wb_q, is_rdy_q;
 
   assign q_o     = f_q;
   assign empty_w = (st_q == LS_EMPTY);
@@ -174,6 +176,8 @@ module lp_ldq_ent
   logic [ROBW-1:0]      ridx7;
   logic                 rflg7;
   logic [EPW-1:0]       epoch_p1, epoch_nx;
+  logic [NLD-1:0]       ep_pre;
+  logic                 ep_bump;
 
   assign sp_we_eff = l2_ok && !l2_is_b && sp_we;
   assign epoch_p1  = f_q.epoch + EPW'(1);
@@ -186,7 +190,7 @@ module lp_ldq_ent
     pipe_st = (st_q == LS_PIPE);
     dcw_st  = (st_q == LS_DCW);
     wb3_st  = (st_q == LS_WB3);
-    wbp_st  = (st_q == LS_WBP);
+    wbp_st  = is_wb_q;
     vaddr6  = ag_we ? ag_s.vaddr : f_q.vaddr;
     tl_hit  = tl_s.hit;
     tl_pf   = tl_s.pf;
@@ -203,7 +207,10 @@ module lp_ldq_ent
     st8      = kill ? LS_EMPTY : st6;
     kill_cur = flush || (mispred && (st_q != LS_EMPTY) &&
                          ttg_rob_younger(f_q.rob_idx, f_q.rob_flag, dec_rob_idx, dec_rob_flag));
-    epoch_nx = (!kill && (|(l1_tgt & l1_launch))) ? epoch_p1 : f_q.epoch;
+    // W9b: precompute pre-DTLB target mask & epoch+1 at t=0; push late l1_tlb_ok to single 2:1 mux at D-pin
+    ep_pre   = kill ? '0 : (l1_tgt & l1_launch_pre);
+    ep_bump  = |(ep_pre & l1_tlb_ok);
+    epoch_nx = ep_bump ? epoch_p1 : f_q.epoch;
   end
 
   // ---- P13 wake-up ----
@@ -268,7 +275,8 @@ module lp_ldq_ent
         default: st9 = st8;
       endcase
     end
-    rdy9 = (st_q == LS_RDY) && !kill_cur;
+    // W10C: pure-FF replay eligibility decoupled from combinational mispred (lp_rp gates take with !flush && !mispred)
+    rdy9 = is_rdy_q;
   end
 
   // Store Set confidence feedback: triggered when an MDP-blocked load resolves in L2b or RC_ADDR wake.
@@ -285,9 +293,22 @@ module lp_ldq_ent
   assign st_d = rp_pick ? LS_PIPE : st9;
 
   always_ff @(posedge clk) begin
-    if (!rst_n) st_q <= LS_EMPTY;
-    else        st_q <= st_d;
+    if (!rst_n) begin
+      st_q     <= LS_EMPTY;
+      is_wb_q  <= 1'b0;
+      is_rdy_q <= 1'b0;
+    end else begin
+      st_q     <= st_d;
+      is_wb_q  <= (st_d == LS_WBP);
+      is_rdy_q <= (st_d == LS_RDY);
+    end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
+    else $error("[lp_ldq_ent] state shadow FF mismatch");
+`endif
 
   always_ff @(posedge clk) begin
     f_q.epoch <= epoch_nx;

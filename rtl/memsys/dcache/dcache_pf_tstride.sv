@@ -331,11 +331,23 @@ module dcache_pf_tstride
     logic [6:0]         q7;
     logic [2:0]         pre_v;
     logic [3:0]         l2cap;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic signed [14:0] ts_mul;
-    logic signed [11:0] pre_mul;
-    logic signed [12:0] l2_mul;
-    /* verilator lint_on UNUSEDSIGNAL */
+    // Precompute signed multiples of p1_q.stride in parallel with s2_e_oh/s2_prod/s2_sh_sel (0-cycle exact)
+    logic signed [12:0] s1, s2, s3, s4, s5, s6, s7, s8, s16, s24, s32;
+    logic signed [12:0] ts_lo, ts_hi, ts_off_v;
+    logic signed [9:0]  pre_off_v;
+    logic signed [10:0] l2_off_v;
+
+    s1  = {{5{p1_q.stride[7]}}, p1_q.stride};
+    s2  = s1 <<< 1;
+    s3  = s2 + s1;
+    s4  = s1 <<< 2;
+    s5  = s4 + s1;
+    s6  = s4 + s2;
+    s8  = s1 <<< 3;
+    s7  = s8 - s1;
+    s16 = s1 <<< 4;
+    s24 = s16 + s8;
+    s32 = s1 <<< 5;
 
     next_p2 = '0;
     hi_ovf  = s2_sh_sel[7];
@@ -346,9 +358,41 @@ module dcache_pf_tstride
     pre_v   = ((ts - 6'd1) < 6'd4) ? (ts[2:0] - 3'd1) : 3'd4;
     l2cap   = (ts < 6'd8) ? ts[3:0] : 4'd8;
 
-    ts_mul  = $signed({1'b0, ts})    * $signed(p1_q.stride);
-    pre_mul = $signed({1'b0, pre_v}) * $signed(p1_q.stride);
-    l2_mul  = $signed({1'b0, l2cap}) * $signed(p1_q.stride);
+    case (ts[2:0])
+      3'd1:    ts_lo = s1;
+      3'd2:    ts_lo = s2;
+      3'd3:    ts_lo = s3;
+      3'd4:    ts_lo = s4;
+      3'd5:    ts_lo = s5;
+      3'd6:    ts_lo = s6;
+      3'd7:    ts_lo = s7;
+      default: ts_lo = 13'sd0;
+    endcase
+    case (ts[5:3])
+      3'd1:    ts_hi = s8;
+      3'd2:    ts_hi = s16;
+      3'd3:    ts_hi = s24;
+      3'd4:    ts_hi = s32;
+      default: ts_hi = 13'sd0;
+    endcase
+    ts_off_v = ts_hi + ts_lo;
+
+    case (pre_v)
+      3'd1:    pre_off_v = s1[9:0];
+      3'd2:    pre_off_v = s2[9:0];
+      3'd3:    pre_off_v = s3[9:0];
+      default: pre_off_v = s4[9:0];
+    endcase
+
+    case (l2cap)
+      4'd2:    l2_off_v = s2[10:0];
+      4'd3:    l2_off_v = s3[10:0];
+      4'd4:    l2_off_v = s4[10:0];
+      4'd5:    l2_off_v = s5[10:0];
+      4'd6:    l2_off_v = s6[10:0];
+      4'd7:    l2_off_v = s7[10:0];
+      default: l2_off_v = s8[10:0];
+    endcase
 
     if (p1_q.v && !(s1_reset_hwm && (p1_q.idx == s1_e))) begin
       next_p2 = '{
@@ -358,11 +402,11 @@ module dcache_pf_tstride
         pline:       p1_q.pline,
         vaneg:       p1_q.vaneg,
         stride:      p1_q.stride,
-        ts_off:      ts_mul[12:0],
+        ts_off:      ts_off_v,
         pre:         pre_v,
-        pre_off:     pre_mul[9:0],
+        pre_off:     pre_off_v,
         l2_cap_j:    l2cap,
-        l2_cold_off: l2_mul[10:0]
+        l2_cold_off: l2_off_v
       };
     end
   end

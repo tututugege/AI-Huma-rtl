@@ -12,6 +12,7 @@ module lp_l1
   // new arrivals
   input  lp_agu_ld_t          ag [NLD],
   input  logic [NLD-1:0]      ag_acc,
+  input  logic [NLD-1:0]      ag_kill,
   input  logic [LQW-1:0]      ag_rq [NLD],
   input  logic [EPW-1:0]      ag_epoch [NLD],
   input  logic [NLD-1:0]      ag_ss_v,
@@ -24,6 +25,7 @@ module lp_l1
   input  logic [NRP-1:0]      rp_v,
   input  logic [LQW-1:0]      rp_ldq [NRP],
   input  logic [NRP-1:0]      rp_pipe,          // the entry of rp[r] is still PIPE
+  input  logic [NRP-1:0]      rp_kill,          // precomputed flush/mispred kill of rp_f[r]
   input  lp_rp_ent_t          rp_f [NRP],       // pre-registered immutable LDQ fields of rp[r]
   input  logic                srp_v,
   input  logic [SQW-1:0]      srp_stq,
@@ -35,6 +37,7 @@ module lp_l1
   input  logic [31:0]              mmu_paddr [LSU_AGU_COUNT],
   input  logic [28:0]              mmu_paddr_p1 [LSU_AGU_COUNT],
   input  logic [28:0]              mmu_paddr_m1 [LSU_AGU_COUNT],
+  input  logic [LSU_AGU_COUNT-1:0] mmu_mmio,
   input  logic [1:0]               mmu_result [LSU_AGU_COUNT],
   input  logic [5:0]               mmu_entry [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] mmu_req_valid,
@@ -43,6 +46,7 @@ module lp_l1
   output logic [LSU_AGU_COUNT-1:0] mmu_req_st,       // the request is a store address (the port type is per request)
   // load slots
   output lp_l1in_t            l1 [NLD],
+  output logic [NLD-1:0]      l1_kill,          // precomputed flush/mispred kill of slot k
   output lp_tl_t              tl_l [NLD],       // writes into the LDQ entry
   output logic [1:0]          l_tlb [NLD],      // 0 hit, 1 miss, 2 page fault
   output logic                l_hit [NLD],      // physical address usable (hit or replay with a known address)
@@ -110,144 +114,178 @@ module lp_l1
     return (k < NS) ? NLD + k : NL + NM - 1 - (k - NS);
   endfunction
 
-  // ---- DTLB port allocation of the replays (a short chain over the replay registers, on thermometer counters) ----
-  // used_new: the ports held by the new requests. The load replays take the free load-capable ports lowest first, so
-  // the j-th
-  // replay that needs the DTLB gets the j-th free port (port_of[j]). The chain over the replay registers carries three
-  // thermometer-coded counters (a consumed replay shifts them by one): the load slots left, the DTLB ports left and the
-  // DTLB ports taken (its position selects the port).
-  logic [NPH-1:0] used_new;
-  logic [NLD-1:0] free_l;                 // free ports a load may use
-  logic [2:0]     fcnt [NLD+1];           // free load-capable ports below q
-  logic [2:0]     port_of [NLD];          // the j-th free load-capable port
-  logic [2:0]     nf;
-  logic [NLD-1:0] free_s;                 // free load slots: the AGU of the slot has no valid load request
-  logic [2:0]     scnt [NLD+1];           // free load slots below q
-  logic [2:0]     slot_of [NLD];          // the j-th free load slot
-  logic [2:0]     nfs;
-  logic [NLD-1:0] sr_t [NRP+1];           // sr_t[r][i]: more than i load slots left before replay register r
-  logic [NLD-1:0] pr_t [NRP+1];           // more than i DTLB ports left
-  logic [NLD-1:0] ut_t [NRP+1];           // more than i DTLB ports taken by the older replays
-  logic [2:0]     rpos [NRP];             // replay register r takes the rpos-th free load slot
-  logic [NRP-1:0] rp_ok;
-  logic [NRP-1:0] rp_need;                // the replay of register r is a DTLB request
-  logic [2:0]     rp_phys [NRP];          // its port
-  logic [NPH-1:0] picked;                 // ports taken by the load replays
+  // ---- W2: Parallel DTLB port & load-slot replay allocation (pure-FF precomputed table indexed by (nfs, nf)) ----
+  // Replay allocation over NRP=4 depends only on pure-FF (rp_v, rp_pipe, rp_need) and the two 3-bit counts
+  // (nfs = popcount(free_s), nf = popcount(free_l)), with nf <= nfs <= NLD. Precomputing the 4-step allocation
+  // for all (s, p) pairs purely from FFs removes the 4-stage serial thermometer chain from the late ag/sa.occ path.
+  logic [NRP-1:0] rp_need;
+  logic [NRP-1:0] tbl_cons       [NLD+1][NLD+1];
+  logic [NLD-1:0] tbl_ut         [NLD+1][NLD+1];
+  logic [NRP-1:0] tbl_slot_oh    [NLD+1][NLD+1][NLD];
+  logic [1:0]     tbl_slot_prank [NLD+1][NLD+1][NLD];
+  logic [NRP-1:0] tbl_port_oh    [NLD+1][NLD+1][NLD];
+
   always_comb begin
-    // Slot k of L1 is AGU k, the DTLB port of an AGU is its own: a request holds them when the AGU holds a uop (a
-    // register of the EXU slot, before
-    // the flush / mispredict kill), whether the request is accepted (alive) or not, so the replay allocation does not
-    // wait for the kill or the
-    // acceptance check (they contain the flush)
+    for (int r = 0; r < NRP; r++) rp_need[r] = rp_pipe[r] && !rp_f[r].pa_v;
+    for (int s = 0; s <= NLD; s++) begin
+      for (int p = 0; p <= NLD; p++) begin
+        int s_left, p_left, s_used, p_used, p_eff;
+        p_eff  = (p > s) ? s : p;
+        s_left = s;
+        p_left = p_eff;
+        s_used = 0;
+        p_used = 0;
+        tbl_cons[s][p] = '0;
+        tbl_ut[s][p]   = '0;
+        for (int j = 0; j < NLD; j++) begin
+          tbl_slot_oh[s][p][j]    = '0;
+          tbl_slot_prank[s][p][j] = '0;
+          tbl_port_oh[s][p][j]    = '0;
+        end
+        for (int r = 0; r < NRP; r++) begin
+          logic cons_r, ok_r, take_r;
+          cons_r = rp_v[r] && (s_left > 0) && (!rp_need[r] || (p_left > 0));
+          ok_r   = cons_r && rp_pipe[r];
+          take_r = ok_r && rp_need[r];
+          tbl_cons[s][p][r] = cons_r;
+          if (ok_r) begin
+            tbl_slot_oh[s][p][s_used][r] = 1'b1;
+            tbl_slot_prank[s][p][s_used] = take_r ? 2'(p_used) : 2'd0;
+            s_left = s_left - 1;
+            s_used = s_used + 1;
+          end
+          if (take_r) begin
+            tbl_port_oh[s][p][p_used][r] = 1'b1;
+            tbl_ut[s][p][p_used]         = 1'b1;
+            p_left = p_left - 1;
+            p_used = p_used + 1;
+          end
+        end
+      end
+    end
+  end
+
+  logic [NPH-1:0] used_new, picked;
+  logic [NLD-1:0] free_l, free_s, ut_end;
+  logic [2:0]     nf, nfs;
+  logic [1:0]     srank [NLD], prank [NLD];
+  logic [2:0]     port_of [NLD];
+  logic [NRP-1:0] slot_r_oh [NLD];
+  logic [1:0]     slot_prank [NLD];
+  logic [NRP-1:0] port_r_oh [NLD];
+
+  always_comb begin
     used_new = '0;
     for (int i = 0; i < NLD; i++) used_new[i] = ag[i].occ;
     for (int k = 0; k < NST; k++) if (sa[k].occ) used_new[st_phys(k)] = 1'b1;
     free_l = ~used_new[NLD-1:0];
-    fcnt[0] = '0;
-    for (int q = 0; q < NLD; q++) fcnt[q+1] = fcnt[q] + 3'(free_l[q]);
-    nf = fcnt[NLD];
+    for (int i = 0; i < NLD; i++) free_s[i] = !ag[i].occ;
+
+    // Parallel 4-bit popcounts and prefix ranks (<=2 gate levels)
+    nfs = 3'(free_s[0]) + 3'(free_s[1]) + 3'(free_s[2]) + 3'(free_s[3]);
+    nf  = 3'(free_l[0]) + 3'(free_l[1]) + 3'(free_l[2]) + 3'(free_l[3]);
+    srank[0] = 2'd0;
+    srank[1] = 2'(free_s[0]);
+    srank[2] = 2'(free_s[0]) + 2'(free_s[1]);
+    srank[3] = 2'(free_s[0]) + 2'(free_s[1]) + 2'(free_s[2]);
+    prank[0] = 2'd0;
+    prank[1] = 2'(free_l[0]);
+    prank[2] = 2'(free_l[0]) + 2'(free_l[1]);
+    prank[3] = 2'(free_l[0]) + 2'(free_l[1]) + 2'(free_l[2]);
+
     for (int j = 0; j < NLD; j++) begin
       port_of[j] = '0;
-      for (int q = 0; q < NLD; q++) if (free_l[q] && fcnt[q] == 3'(j)) port_of[j] = 3'(q);
+      for (int q = 0; q < NLD; q++) if (free_l[q] && (prank[q] == 2'(j))) port_of[j] = 3'(q);
     end
-    free_s = '0;
-    for (int i = 0; i < NLD; i++) free_s[i] = !ag[i].occ;
-    scnt[0] = '0;
-    for (int q = 0; q < NLD; q++) scnt[q+1] = scnt[q] + 3'(free_s[q]);
-    nfs = scnt[NLD];
-    for (int j = 0; j < NLD; j++) begin
-      slot_of[j] = '0;
-      for (int q = 0; q < NLD; q++) if (free_s[q] && scnt[q] == 3'(j)) slot_of[j] = 3'(q);
-    end
-    for (int i = 0; i < NLD; i++) begin
-      sr_t[0][i] = nfs > 3'(i);
-      pr_t[0][i] = nf > 3'(i);
-    end
-    ut_t[0] = '0;
-    for (int r = 0; r < NRP; r++) begin
-      logic cons, take_port;
-      rp_need[r] = rp_pipe[r] && !rp_f[r].pa_v;
-      cons = rp_v[r] && sr_t[r][0] && (!rp_need[r] || pr_t[r][0]);   // a slot left, and a port if it needs one
-      rp_cons[r] = cons;
-      rp_ok[r] = cons && rp_pipe[r];
-      take_port = rp_ok[r] && rp_need[r];
-      sr_t[r+1] = rp_ok[r] ? (sr_t[r] >> 1) : sr_t[r];
-      pr_t[r+1] = take_port ? (pr_t[r] >> 1) : pr_t[r];
-      ut_t[r+1] = take_port ? {ut_t[r][NLD-2:0], 1'b1} : ut_t[r];
-      rp_phys[r] = '0;
-      for (int j = 0; j < NLD; j++) begin   // the (ports taken)-th free port
-        if (rp_need[r] && (j == 0 ? !ut_t[r][0] : (ut_t[r][j-1] && !ut_t[r][j]))) rp_phys[r] = port_of[j];
-      end
-    end
-    // free load slot of the replay: the older consumed replays took the first ones
-    rpos[0] = '0;
-    for (int r = 1; r < NRP; r++) rpos[r] = rpos[r-1] + 3'(rp_ok[r-1]);
-    picked = '0;
-    for (int q = 0; q < NLD; q++)
-      for (int j = 0; j < NLD; j++) if (free_l[q] && fcnt[q] == 3'(j) && ut_t[NRP][j]) picked[q] = 1'b1;
-  end
 
-  // ---- load slots ----
-  always_comb begin
+    rp_cons = tbl_cons[nfs][nf];
+    ut_end  = tbl_ut[nfs][nf];
+    picked  = '0;
     for (int k = 0; k < NLD; k++) begin
-      l1[k] = '0;
-      mmu_l_req_port[k] = '0;
-      for (int i = 0; i < NLD; i++) begin
-        if (ag_acc[i] && i == k) begin
-          mmu_l_req_port[k] = 3'(i);   // a new load sits in the slot and holds the port of its AGU
-          l1[k].v = 1'b1;
-          l1[k].need_tlb = 1'b1;
-          l1[k].ldq = ag_rq[i];
-          l1[k].vaddr = ag[i].vaddr;
-          l1[k].func3 = ag[i].func3;
-          l1[k].snap_idx = ag[i].snap_idx;
-          l1[k].snap_flag = ag[i].snap_flag;
-          l1[k].lrsc = ag[i].lr;
-          l1[k].epoch = ag_epoch[i];
-          l1[k].ss_v = ag_ss_v[i];
-          l1[k].ssid = ag_ssid[i];
-          l1[k].dest = ag[i].dest;
-          l1[k].rob_idx = ag[i].rob_idx;
-          l1[k].rob_flag = ag[i].rob_flag;
-          l1[k].no_l1_spec = 1'b0;
-          l1[k].pc8 = ag_pc8[i];
-          l1[k].mdp = ag_mdp[i];
-          l1[k].rawq_v = 1'b0;
-          l1[k].rawq_idx = '0;
-        end
-      end
+      slot_r_oh[k]  = free_s[k] ? tbl_slot_oh[nfs][nf][srank[k]]    : '0;
+      slot_prank[k] = free_s[k] ? tbl_slot_prank[nfs][nf][srank[k]] : 2'd0;
+    end
+    for (int q = 0; q < NLD; q++) begin
+      port_r_oh[q] = free_l[q] ? tbl_port_oh[nfs][nf][prank[q]] : '0;
+      picked[q]    = free_l[q] && ut_end[prank[q]];
+    end
+  end
+
+  // ---- load slots (flat 4-way one-hot replay payload mux + 2:1 select with ag[k]) ----
+  lp_l1in_t        rp_l1_ent [NRP];
+  logic [NLD-1:0]  slot_rp_v, slot_rp_need;
+  lp_l1in_t        slot_rp_l1 [NLD];
+  logic [NLD-1:0]  slot_rp_kill;
+  always_comb begin
+    for (int r = 0; r < NRP; r++) begin
+      rp_l1_ent[r] = '{
+        v:          1'b1,
+        replay:     1'b1,
+        need_tlb:   !rp_f[r].pa_v,
+        ldq:        rp_ldq[r],
+        vaddr:      rp_f[r].vaddr,
+        func3:      rp_f[r].func3,
+        snap_idx:   rp_f[r].snap_idx,
+        snap_flag:  rp_f[r].snap_flag,
+        pa_v:       rp_f[r].pa_v,
+        paddr_reg:  rp_f[r].paddr,
+        mmio_reg:   rp_f[r].mmio,
+        lrsc:       rp_f[r].lrsc,
+        epoch:      rp_f[r].epoch,
+        ss_v:       rp_f[r].ss_v,
+        ssid:       rp_f[r].ssid,
+        dest:       rp_f[r].dest_preg,
+        rob_idx:    rp_f[r].rob_idx,
+        rob_flag:   rp_f[r].rob_flag,
+        no_l1_spec: rp_f[r].no_l1_spec,
+        pc8:        8'd0,
+        mdp:        rp_f[r].mdp,
+        rawq_v:     rp_f[r].rawq_v,
+        rawq_idx:   rp_f[r].rawq_idx
+      };
+    end
+    for (int k = 0; k < NLD; k++) begin
+      slot_rp_v[k]    = |slot_r_oh[k];
+      slot_rp_need[k] = |(slot_r_oh[k] & rp_need);
+      slot_rp_kill[k] = |(slot_r_oh[k] & rp_kill);
+      slot_rp_l1[k]   = '0;
       for (int r = 0; r < NRP; r++) begin
-        if (rp_ok[r] && slot_of[rpos[r][1:0]] == 3'(k)) begin
-          mmu_l_req_port[k] = rp_phys[r];
-          l1[k].v = 1'b1;
-          l1[k].replay = 1'b1;
-          l1[k].need_tlb = !rp_f[r].pa_v;
-          l1[k].ldq = rp_ldq[r];
-          l1[k].vaddr = rp_f[r].vaddr;
-          l1[k].func3 = rp_f[r].func3;
-          l1[k].snap_idx = rp_f[r].snap_idx;
-          l1[k].snap_flag = rp_f[r].snap_flag;
-          l1[k].pa_v = rp_f[r].pa_v;
-          l1[k].paddr_reg = rp_f[r].paddr;
-          l1[k].mmio_reg = rp_f[r].mmio;
-          l1[k].lrsc = rp_f[r].lrsc;
-          l1[k].epoch = rp_f[r].epoch;
-          l1[k].ss_v = rp_f[r].ss_v;
-          l1[k].ssid = rp_f[r].ssid;
-          l1[k].dest = rp_f[r].dest_preg;
-          l1[k].rob_idx = rp_f[r].rob_idx;
-          l1[k].rob_flag = rp_f[r].rob_flag;
-          l1[k].no_l1_spec = rp_f[r].no_l1_spec;
-          l1[k].pc8 = '0;
-          l1[k].mdp = rp_f[r].mdp;
-          l1[k].rawq_v = rp_f[r].rawq_v;
-          l1[k].rawq_idx = rp_f[r].rawq_idx;
-        end
+        slot_rp_l1[k] = slot_rp_l1[k] | ({$bits(lp_l1in_t){slot_r_oh[k][r]}} & rp_l1_ent[r]);
+      end
+      l1[k]             = '0;
+      l1_kill[k]        = 1'b0;
+      mmu_l_req_port[k] = '0;
+      if (ag_acc[k]) begin
+        mmu_l_req_port[k] = 3'(k);   // a new load sits in the slot and holds the port of its AGU
+        l1_kill[k]        = ag_kill[k];
+        l1[k].v           = 1'b1;
+        l1[k].need_tlb    = 1'b1;
+        l1[k].ldq         = ag_rq[k];
+        l1[k].vaddr       = ag[k].vaddr;
+        l1[k].func3       = ag[k].func3;
+        l1[k].snap_idx    = ag[k].snap_idx;
+        l1[k].snap_flag   = ag[k].snap_flag;
+        l1[k].lrsc        = ag[k].lr;
+        l1[k].epoch       = ag_epoch[k];
+        l1[k].ss_v        = ag_ss_v[k];
+        l1[k].ssid        = ag_ssid[k];
+        l1[k].dest        = ag[k].dest;
+        l1[k].rob_idx     = ag[k].rob_idx;
+        l1[k].rob_flag    = ag[k].rob_flag;
+        l1[k].no_l1_spec  = 1'b0;
+        l1[k].pc8         = ag_pc8[k];
+        l1[k].mdp         = ag_mdp[k];
+        l1[k].rawq_v      = 1'b0;
+        l1[k].rawq_idx    = '0;
+      end else if (slot_rp_v[k]) begin
+        mmu_l_req_port[k] = slot_rp_need[k] ? port_of[slot_prank[k]] : 3'd0;
+        l1_kill[k]        = slot_rp_kill[k];
+        l1[k]             = slot_rp_l1[k];
       end
     end
   end
 
-  // ---- DTLB responses of the load slots ----
+  // ---- DTLB responses of the load slots (W9b: direct pre-stored mmu_mmio, zero 32b range compare) ----
   always_comb begin
     for (int k = 0; k < NLD; k++) begin
       logic resp_ok, r_hit, r_pf;
@@ -264,7 +302,7 @@ module lp_l1
       tl_l[k].hit = l1[k].v && l1[k].need_tlb && r_hit;
       tl_l[k].pf = l1[k].v && l1[k].need_tlb && r_pf;
       tl_l[k].paddr = mmu_l_paddr[k];
-      tl_l[k].mmio = is_mmio_addr(mmu_l_paddr[k]);
+      tl_l[k].mmio = mmu_mmio[mmu_l_req_port[k]];
       if (l1[k].need_tlb) begin
         l_hit[k]      = r_hit;
         l_tlb[k]      = r_hit ? PL12_TLB_HIT : (r_pf ? PL12_TLB_PF : PL12_TLB_MISS);
@@ -334,10 +372,10 @@ module lp_l1
       lsu_mmu_va[q]  = '0;
       lsu_mmu_idx[q] = '0;
       lsu_mmu_st[q]  = 1'b0;
-      if (q < NLD && ag_acc[q])                                                        lsu_mmu_v[q] = 1'b1;
-      for (int k = 0; k < NST; k++) if (sa_acc[k] && st_phys(k) == q)                  lsu_mmu_v[q] = 1'b1;
-      for (int r = 0; r < NRP; r++) if (rp_ok[r] && rp_need[r] && rp_phys[r] == 3'(q)) lsu_mmu_v[q] = 1'b1;
-      if (srp_req && srp_phys == 3'(q))                                                lsu_mmu_v[q] = 1'b1;
+      if (q < NLD && ag_acc[q])                                       lsu_mmu_v[q] = 1'b1;
+      for (int k = 0; k < NST; k++) if (sa_acc[k] && st_phys(k) == q) lsu_mmu_v[q] = 1'b1;
+      if (q < NLD && (|port_r_oh[q]))                                 lsu_mmu_v[q] = 1'b1;
+      if (srp_req && srp_phys == 3'(q))                               lsu_mmu_v[q] = 1'b1;
 
       if (q < NLD && ag[q].occ) begin
         lsu_mmu_va[q]  = ag[q].vaddr;
@@ -348,21 +386,20 @@ module lp_l1
         sa_occ_cur = 1'b0;
         for (int k = 0; k < NST; k++) begin
           if (sa[k].occ && st_phys(k) == q) begin
-            sa_occ_cur       = 1'b1;
+            sa_occ_cur     = 1'b1;
             lsu_mmu_va[q]  = sa[k].vaddr;
             lsu_mmu_idx[q] = 6'(sa[k].stq);
             lsu_mmu_st[q]  = 1'b1;
           end
         end
         if (!sa_occ_cur) begin
-          for (int r = 0; r < NRP; r++) begin
-            if (rp_ok[r] && rp_need[r] && rp_phys[r] == 3'(q)) begin
-              lsu_mmu_va[q]  = rp_f[r].vaddr;
-              lsu_mmu_idx[q] = 6'(rp_ldq[r]);
-              lsu_mmu_st[q]  = 1'b0;
+          if (q < NLD && (|port_r_oh[q])) begin
+            for (int r = 0; r < NRP; r++) begin
+              lsu_mmu_va[q]  = lsu_mmu_va[q]  | ({XLEN_BITS{port_r_oh[q][r]}} & rp_f[r].vaddr);
+              lsu_mmu_idx[q] = lsu_mmu_idx[q] | ({6{port_r_oh[q][r]}}         & 6'(rp_ldq[r]));
             end
-          end
-          if (srp_cons && srp_phys == 3'(q)) begin
+            lsu_mmu_st[q] = 1'b0;
+          end else if (srp_cons && srp_phys == 3'(q)) begin
             lsu_mmu_va[q]  = srp_vaddr;
             lsu_mmu_idx[q] = 6'(srp_stq);
             lsu_mmu_st[q]  = 1'b1;
@@ -431,7 +468,7 @@ module lp_l1
       tl_s[k].hit   = s1_v[k] && resp_ok && mmu_s_result[k] == RES_HIT;
       tl_s[k].pf    = s1_v[k] && resp_ok && mmu_s_result[k] == RES_FAULT;
       tl_s[k].paddr = mmu_s_paddr[k];
-      tl_s[k].mmio  = is_mmio_addr(mmu_s_paddr[k]);
+      tl_s[k].mmio  = mmu_mmio[mmu_s_req_port[k]];
       tl_s_p1[k]    = mmu_s_paddr_p1[k];
       tl_s_m1[k]    = mmu_s_paddr_m1[k];
       tl_s_miss[k]  = s1_v[k] && !(tl_s[k].hit || tl_s[k].pf);

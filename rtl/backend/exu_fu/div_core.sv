@@ -1,15 +1,15 @@
-// Ref: back-end/Exu/include/Fu.h  div_radix16_latency (1x Radix-16 / dual Radix-4 early-out divider)
+// Ref: back-end/Exu/include/Fu.h  div_radix4_latency (1x Radix-4 early-out divider)
 `default_nettype none
 
-// Variable-latency Radix-16 (dual Radix-4, 4 quotient bits/cycle) early-out divider for RV64 div/divu/rem/remu/*W.
-//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff -> lat_m1 (2..16),
-//                  4-bit-step barrel left-shift of |a| by (60 - (diff & ~3)), and precompute 3*|b|.
-//   run cycles   : 1..16 cycles of 2 cascaded Radix-4 steps (4 bits/cycle);
+// Variable-latency Radix-4 (2 quotient bits/cycle) early-out divider for RV64 div/divu/rem/remu/*W.
+//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff -> lat_m1 (2..32),
+//                  2-bit-step barrel left-shift of |a| by (62 - (diff & ~1)), and precompute 3*|b|.
+//   run cycles   : 1..32 cycles of a single Radix-4 step (2 bits/cycle);
 //                  held unchanged when early-out or 1-iter done.
 //   complete     : sign fix-up of quotient or remainder (single shared Kogge-Stone negator).
-// Total latency = lat_m1 + 1 = 3..17 cycles (3 for early-out or 1..4 quotient bits, up to 17 for 61..64 bits).
-//   STRUCT = 0 (default in simulation): behavioural 4-step restoring loop, fast to simulate.
-//   STRUCT = 1 (default in synthesis) : dual parallel Radix-4 with 66-bit Kogge-Stone subtractors.
+// Total latency = lat_m1 + 1 = 3..33 cycles (3 for early-out or 1..2 quotient bits, up to 33 for 63..64 bits).
+//   STRUCT = 0 (default in simulation): behavioural 2-step restoring loop, fast to simulate.
+//   STRUCT = 1 (default in synthesis) : single parallel Radix-4 with 66-bit Kogge-Stone subtractors.
 module div_core
   import ttg_cfg_pkg::*;
   import fp_arith_pkg::clz64;
@@ -28,7 +28,7 @@ module div_core
   input  logic                 is_word,
   input  logic [XLEN_BITS-1:0] src1_rdata,
   input  logic [XLEN_BITS-1:0] src2_rdata,
-  output logic [4:0]           lat_m1,       // cycles to wait after accept (2..16 -> total latency 3..17)
+  output logic [5:0]           lat_m1,       // cycles to wait after accept (2..32 -> total latency 3..33)
   output logic [XLEN_BITS-1:0] result        // valid when complete
 );
 
@@ -47,13 +47,11 @@ module div_core
     logic [HW-1:0] a_mag_w, b_mag_w;
     logic [W-1:0]  a_mag, b_mag, a_shifted, a_rem0;
     logic [6:0]    lz_a, lz_b;
-    /* verilator lint_off UNUSEDSIGNAL */
-    /* verilator lint_off UNUSEDSIGNAL */
+    /* verilator lint_off UNUSEDSIGNAL */  // diff[0] unused (2-bit Radix-4 alignment)
     logic [5:0]    diff;
     /* verilator lint_on UNUSEDSIGNAL */
-    /* verilator lint_on UNUSEDSIGNAL */
     logic [5:0]    sh_amt;
-    logic [4:0]    iters;
+    logic [5:0]    iters;
 
     always_comb begin
       is_signed = !func3[0];
@@ -69,21 +67,21 @@ module div_core
       lz_a      = clz64(a_mag);
       lz_b      = clz64(b_mag);
       diff      = 6'(lz_b - lz_a);
-      iters     = {1'b0, diff[5:2]} + 5'd1;              // 1..16
-      sh_amt    = 6'd60 - {diff[5:2], 2'b00};            // 0..60 in steps of 4
+      iters     = {1'b0, diff[5:1]} + 6'd1;              // 1..32
+      sh_amt    = 6'd62 - {diff[5:1], 1'b0};             // 0..62 in steps of 2
       a_shifted = a_mag << sh_amt;
-      a_rem0    = (iters == 5'd16) ? '0 : (a_mag >> {iters[3:0], 2'b00});
-      lat_m1    = (early_out || (iters == 5'd1)) ? 5'd2 : iters;
+      a_rem0    = (iters == 6'd32) ? '0 : (a_mag >> {iters[4:0], 1'b0});
+      lat_m1    = (early_out || (iters == 6'd1)) ? 6'd2 : iters;
     end
 
-    // ---- run side: 4 restoring steps per cycle ----
-    logic [W-1:0] rem_s [5];
-    logic [W-1:0] qd_s  [5];
+    // ---- run side: 2 restoring steps per cycle ----
+    logic [W-1:0] rem_s [3];
+    logic [W-1:0] qd_s  [3];
     always_comb begin
       rem_s[0] = rem_q;
       qd_s[0]  = qd_q;
     end
-    for (genvar s = 0; s < 4; s++) begin : g_step
+    for (genvar s = 0; s < 2; s++) begin : g_step
       div_step u_step (
         .rem_in(rem_s[s]), .qd_in(qd_s[s]), .divisor(dvs_q), .rem_out(rem_s[s+1]), .qd_out(qd_s[s+1])
       );
@@ -95,14 +93,14 @@ module div_core
         qd_d       = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
         dvs_d      = b_mag;
         eo_d       = early_out;
-        one_iter_d = !early_out && (iters == 5'd1);
+        one_iter_d = !early_out && (iters == 6'd1);
         is_rem_d   = func3[1];
         neg_q_d    = (a_neg != b_neg) && b_nz;
         neg_r_d    = a_neg;
         word_d     = is_word;
       end else if (run && !eo_q) begin
-        rem_d      = rem_s[4];
-        qd_d       = qd_s[4];
+        rem_d      = rem_s[2];
+        qd_d       = qd_s[2];
         dvs_d      = dvs_q;
         eo_d       = one_iter_q;
         one_iter_d = 1'b0;
@@ -183,15 +181,15 @@ module div_core
     // Extra state: precomputed 3 * dvs_q (66 bits)
     logic [SW-1:0] dvs3_q, dvs3_d;
 
-    // ---- accept side: Kogge-Stone magnitudes, early-out, clz64, 4-bit-step shift, 3*b_mag ----
+    // ---- accept side: Kogge-Stone magnitudes, early-out, clz64, 2-bit-step shift, 3*b_mag ----
     logic          is_signed, a_neg, b_neg, b_nz, early_out;
     logic [W-1:0]  a_in_w, b_in_w, a_neg_v, b_neg_v, a_mag, b_mag, a_shifted, a_rem0;
     logic [6:0]    lz_a, lz_b;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [5:0]    diff;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]    sh4;
-    logic [4:0]    iters;
+    logic [4:0]    sh2;
+    logic [5:0]    iters;
     logic [SW-1:0] b3_calc;
     logic [SW:0]   cmp_ab;
 
@@ -216,11 +214,11 @@ module div_core
       lz_a      = clz64(a_mag);
       lz_b      = clz64(b_mag);
       diff      = 6'(lz_b - lz_a);
-      iters     = {1'b0, diff[5:2]} + 5'd1;              // 1..16
-      sh4       = 4'd15 - diff[5:2];                     // 0..15 nibbles (0..60 bits)
-      a_shifted = a_mag << {sh4, 2'b00};
-      a_rem0    = (iters == 5'd16) ? '0 : (a_mag >> {iters[3:0], 2'b00});
-      lat_m1    = (early_out || (iters == 5'd1)) ? 5'd2 : iters;
+      iters     = {1'b0, diff[5:1]} + 6'd1;              // 1..32
+      sh2       = 5'd31 - diff[5:1];                     // 0..31 pairs (0..62 bits)
+      a_shifted = a_mag << {sh2, 1'b0};
+      a_rem0    = (iters == 6'd32) ? '0 : (a_mag >> {iters[4:0], 1'b0});
+      lat_m1    = (early_out || (iters == 6'd1)) ? 6'd2 : iters;
 
       begin
         logic [SW:0] b3_tmp;
@@ -232,37 +230,26 @@ module div_core
       end
     end
 
-    // ---- run side: 2 cascaded parallel Radix-4 stages (4 quotient bits/cycle) ----
-    logic [SW-1:0] d1, d2, sh2_a, sh2_b;
-    logic [SW:0]   sub1_a, sub2_a, sub3_a, sub1_b, sub2_b, sub3_b;
-    logic [W-1:0]  rem_mid, run_rem, run_qd;
-    logic [1:0]    q_hi, q_lo;
+    // ---- run side: single parallel Radix-4 stage (2 quotient bits/cycle, ~24 logic levels) ----
+    logic [SW-1:0] d1, d2, sh2_a;
+    logic [SW:0]   sub1_a, sub2_a, sub3_a;
+    logic [W-1:0]  run_rem, run_qd;
+    logic [1:0]    q_dig;
 
     always_comb begin
       d1     = {2'b00, dvs_q};
       d2     = {1'b0,  dvs_q, 1'b0};
 
-      // Stage A: upper 2 quotient bits
       sh2_a  = {rem_q, qd_q[W-1:W-2]};
       sub1_a = ks_add_sw(sh2_a, ~d1,     1'b1);
       sub2_a = ks_add_sw(sh2_a, ~d2,     1'b1);
       sub3_a = ks_add_sw(sh2_a, ~dvs3_q, 1'b1);
-      if (sub3_a[SW])      begin q_hi = 2'd3; rem_mid = sub3_a[W-1:0]; end
-      else if (sub2_a[SW]) begin q_hi = 2'd2; rem_mid = sub2_a[W-1:0]; end
-      else if (sub1_a[SW]) begin q_hi = 2'd1; rem_mid = sub1_a[W-1:0]; end
-      else                 begin q_hi = 2'd0; rem_mid = sh2_a[W-1:0];  end
+      if (sub3_a[SW])      begin q_dig = 2'd3; run_rem = sub3_a[W-1:0]; end
+      else if (sub2_a[SW]) begin q_dig = 2'd2; run_rem = sub2_a[W-1:0]; end
+      else if (sub1_a[SW]) begin q_dig = 2'd1; run_rem = sub1_a[W-1:0]; end
+      else                 begin q_dig = 2'd0; run_rem = sh2_a[W-1:0];  end
 
-      // Stage B: lower 2 quotient bits
-      sh2_b  = {rem_mid, qd_q[W-3:W-4]};
-      sub1_b = ks_add_sw(sh2_b, ~d1,     1'b1);
-      sub2_b = ks_add_sw(sh2_b, ~d2,     1'b1);
-      sub3_b = ks_add_sw(sh2_b, ~dvs3_q, 1'b1);
-      if (sub3_b[SW])      begin q_lo = 2'd3; run_rem = sub3_b[W-1:0]; end
-      else if (sub2_b[SW]) begin q_lo = 2'd2; run_rem = sub2_b[W-1:0]; end
-      else if (sub1_b[SW]) begin q_lo = 2'd1; run_rem = sub1_b[W-1:0]; end
-      else                 begin q_lo = 2'd0; run_rem = sh2_b[W-1:0];  end
-
-      run_qd = {qd_q[W-5:0], q_hi, q_lo};
+      run_qd = {qd_q[W-3:0], q_dig};
     end
 
     always_comb begin
@@ -272,7 +259,7 @@ module div_core
         dvs_d      = b_mag;
         dvs3_d     = b3_calc;
         eo_d       = early_out;
-        one_iter_d = !early_out && (iters == 5'd1);
+        one_iter_d = !early_out && (iters == 6'd1);
         is_rem_d   = func3[1];
         neg_q_d    = (a_neg != b_neg) && b_nz;
         neg_r_d    = a_neg;

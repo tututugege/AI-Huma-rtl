@@ -3,8 +3,8 @@ module: mem_route
 area: memsys
 rtl: rtl/memsys/mem_route
 model: trace-model MemSubSystem/MemRouteBlock.cpp、include/MemRouteBlock.h（调度单元 `mem_subsystem.mem_route_block`，类 `MemRouteBlock`，阶段 `comb_response`、`comb_request`）
-status: Opt-4B 单口 512b/64b store 直通整核已验证（`lint` 0/0，`l1d_vipt_eq` 6/6 + 3/3 故障注入 PASS，`fm_gate` 78/78 0 周期差，`soc_gate` 11/11 PASS，Linux 26/26 窗 PT/UP 全等）
-depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 6 节）
+status: Wave 3C W13B（`dcache → ptw` 响应 `ptw_event_*_q` / `ptw_wakeup_walk_q` 1 拍纯 FF 寄存 + `!ptw_wakeup_walk_q` 门控）已验证（`lint` 0/0，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
+depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=none`）：CPL **`0.55 ns` / Slack `0.00 ns`（MET 1.50 GHz, TNS `0.00`）** / Area `873.8 µm²`；引脚级 STA 证实 `dcache_resp_* → {ptw_event_*, ptw_wakeup_walk}` = **0 组合路径**（纯 FF 输出 `0.073 ns`）
 ---
 
 # mem_route 设计文档
@@ -128,6 +128,7 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 ## 10. 变更记录
 
+- 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W13B，同步 `trace-model` `MemRouteBlock.h/.cpp`）：`mem_route_state.sv` 新增 1 拍寄存寄存器 `ptw_event_valid_q` / `ptw_event_data_q` / `ptw_event_req_id_q` / `ptw_wakeup_walk_q`，`ptw_event_*` 与 `ptw_wakeup_walk` 改为 100% 纯 FF 输出（仅对低频页表遍历响应引入 +1 拍），彻底切断 `dcache Tag SRAM / dcache_mshr / l2_cache → mem_route → ptw_walk` 跨模块关键路径；`mem_route_req.sv` 发起新 `OWN_WALK` 探测增加 `!ptw_wakeup_walk_q && !ptw_event_valid_q` 门控（`mem_route.sv` 带互斥 SVA 断言），防止已冲刷遍历的延迟唤醒或延迟 PTE 事件与新遍历同拍授权碰撞（消除 4-bit `RT_ID_W` 回绕别名隐患）。
 - 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B）：store 直通通道改为 `NST = DCACHE_STORE_PORTS = 1` × 512b 行数据（`DST_DATA_W`）+ 64b 字节使能（`ST_STRB_W = DST_STRB_W`），删除 `lsu_req_store_l2` / `dcache_req_store_l2`。
 
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `mem_route` / `mem_route_state` 恒为 `1'b1` 的死 `cpu_en` 端口与门控（0 周期变化）。

@@ -128,7 +128,14 @@ module l2_bingo_pht
   logic [PHT_WAYS-1:0] pred_l_eq, pred_s_eq;
   logic        pred_l_hit, pred_s_hit;
   logic [1:0]  pred_l_way, pred_s_way;
-  logic [63:0] pred_l_mask, pred_s_mask, pred_s_rot, pred_raw_mask, pred_hit_mask;
+  logic [63:0] pred_l_way_mask [PHT_WAYS], pred_s_way_mask [PHT_WAYS];
+  logic [63:0] pred_l_mask, pred_s_mask, pred_s_rot, pred_raw_mask;
+  logic        pout_v_q;
+  logic [19:0] pout_reg_q;
+  logic [5:0]  pout_off_q;
+  logic [63:0] pout_raw_mask_q;
+  logic [63:0] pout_hit_mask, pout_rot_mask;
+  logic [5:0]  pout_base;
   logic [6:0]  pred_dense;
 
   always_comb begin
@@ -139,27 +146,36 @@ module l2_bingo_pht
     for (int w = 0; w < PHT_WAYS; w++) begin
       pred_l_eq[w] = rd_phtl_v_q[w] && (cap_phtl_q[w][137:128] == pred_tag_l);
       pred_s_eq[w] = rd_phts_v_q[w] && (cap_phts_q[w][132:128] == pred_tag_s);
+      for (int b = 0; b < 64; b++) begin
+        pred_l_way_mask[w][b] = (cap_phtl_q[w][2*b +: 2] != 2'd0);
+        pred_s_way_mask[w][b] = (cap_phts_q[w][2*b +: 2] != 2'd0);
+      end
     end
-    pred_l_hit = |pred_l_eq;
-    pred_l_way = pred_l_eq[0] ? 2'd0 : pred_l_eq[1] ? 2'd1 : pred_l_eq[2] ? 2'd2 : 2'd3;
-    pred_s_hit = !pred_l_hit && (|pred_s_eq);
-    pred_s_way = pred_s_eq[0] ? 2'd0 : pred_s_eq[1] ? 2'd1 : pred_s_eq[2] ? 2'd2 : 2'd3;
-    for (int b = 0; b < 64; b++) begin
-      pred_l_mask[b] = (cap_phtl_q[pred_l_way][2*b +: 2] != 2'd0);
-      pred_s_mask[b] = (cap_phts_q[pred_s_way][2*b +: 2] != 2'd0);
-    end
-    pred_s_rot = (pred_cur_off_q == 6'd0) ? pred_s_mask
-               : ((pred_s_mask << pred_cur_off_q) | (pred_s_mask >> (7'd64 - {1'b0, pred_cur_off_q})));
+    pred_l_hit  = |pred_l_eq;
+    pred_l_way  = pred_l_eq[0] ? 2'd0 : pred_l_eq[1] ? 2'd1 : pred_l_eq[2] ? 2'd2 : 2'd3;
+    pred_s_hit  = !pred_l_hit && (|pred_s_eq);
+    pred_s_way  = pred_s_eq[0] ? 2'd0 : pred_s_eq[1] ? 2'd1 : pred_s_eq[2] ? 2'd2 : 2'd3;
+    pred_l_mask = pred_l_way_mask[pred_l_way];
+    pred_s_mask = pred_s_way_mask[pred_s_way];
+    pred_s_rot  = (pred_cur_off_q == 6'd0) ? pred_s_mask
+                : ((pred_s_mask << pred_cur_off_q) | (pred_s_mask >> (7'd64 - {1'b0, pred_cur_off_q})));
     pred_raw_mask = pred_l_hit ? pred_l_mask : (pred_s_hit ? pred_s_rot : 64'd0);
-    pred_hit_mask = pred_raw_mask & ~(64'd1 << pred_cur_off_q);
   end
-  ttg_popcount #(.N(64)) u_dense_cnt (.bits(pred_raw_mask), .count(pred_dense));
 
-  assign pred_out_v    = (fsm_q == ST_PRED) && (pred_l_hit || pred_s_hit) &&
-                         (pred_dense < 7'(B_MAXDENSE)) && (pred_hit_mask != 64'd0);
-  assign pred_out_reg  = pred_cur_reg_q;
-  assign pred_out_off  = pred_cur_off_q;
-  assign pred_out_mask = pred_hit_mask;
+  // Wave 3B (W4): Stage 2 of prediction output (pure FF pout_*_q -> parallel popcount + pre-rotation)
+  ttg_popcount #(.N(64)) u_dense_cnt (.bits(pout_raw_mask_q), .count(pred_dense));
+
+  always_comb begin
+    pout_hit_mask = pout_raw_mask_q & ~(64'd1 << pout_off_q);
+    pout_base     = pout_off_q + 6'd1;
+    pout_rot_mask = (pout_base == 6'd0) ? pout_hit_mask
+                  : ((pout_hit_mask >> pout_base) | (pout_hit_mask << (7'd64 - {1'b0, pout_base})));
+  end
+
+  assign pred_out_v    = pout_v_q && (pred_dense < 7'(B_MAXDENSE)) && (pout_hit_mask != 64'd0);
+  assign pred_out_reg  = pout_reg_q;
+  assign pred_out_off  = pout_base;
+  assign pred_out_mask = pout_rot_mask;
 
   logic [9:0]  cmt_tag_l;
   logic [4:0]  cmt_tag_s;
@@ -276,17 +292,27 @@ module l2_bingo_pht
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      fsm_q       <= ST_IDLE;
-      rd_phtl_v_q <= '0;
-      rd_phts_v_q <= '0;
-      phtl_v_q    <= '0;
-      phts_v_q    <= '0;
+      fsm_q           <= ST_IDLE;
+      rd_phtl_v_q     <= '0;
+      rd_phts_v_q     <= '0;
+      phtl_v_q        <= '0;
+      phts_v_q        <= '0;
+      pout_v_q        <= 1'b0;
+      pout_reg_q      <= 20'd0;
+      pout_off_q      <= 6'd0;
+      pout_raw_mask_q <= 64'd0;
     end else begin
       fsm_q <= fsm_d;
       if (phtl_rd_en) rd_phtl_v_q <= phtl_v_q[phtl_rd_idx];
       if (phts_rd_en) rd_phts_v_q <= phts_v_q[phts_rd_idx];
       if (|phtl_wr_en) phtl_v_q[phtl_wr_idx] <= phtl_v_q[phtl_wr_idx] | phtl_wr_en;
       if (|phts_wr_en) phts_v_q[phts_wr_idx] <= phts_v_q[phts_wr_idx] | phts_wr_en;
+      pout_v_q <= (fsm_q == ST_PRED) && (pred_l_hit || pred_s_hit);
+      if ((fsm_q == ST_PRED) && (pred_l_hit || pred_s_hit)) begin
+        pout_reg_q      <= pred_cur_reg_q;
+        pout_off_q      <= pred_cur_off_q;
+        pout_raw_mask_q <= pred_raw_mask;
+      end
     end
   end
 

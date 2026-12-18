@@ -39,6 +39,7 @@ module dcache_s2_fill
   output logic                 fill_valid,
   output logic [1:0]           fill_victim,
   output logic [1:0]           fill_way_tgt,
+  output logic [WAYS-1:0]      fill_way_oh,
   output logic [WAYS-1:0]      fill_clear_oh,
   output logic                 fill_dirty,
   output logic [LINE_BITS-1:0] fill_data,
@@ -75,7 +76,7 @@ module dcache_s2_fill
   assign fill_pg_set = s2f_line[PAGE_SET_W-1:0];
 
   // ---- victim: first invalid way, else PLRU ----
-  logic [WAYS-1:0] inv_oh;
+  logic [WAYS-1:0] inv_oh, victim_oh;
   logic            any_invalid;
   logic [1:0]      victim;
   ttg_first_set #(.N(WAYS)) u_inv (.req(~fs_valid), .onehot(inv_oh), .any(any_invalid));
@@ -85,6 +86,7 @@ module dcache_s2_fill
       victim = '0;
       for (int w = 0; w < WAYS; w++) if (inv_oh[w]) victim = 2'(w);
     end
+    victim_oh = any_invalid ? inv_oh : (WAYS'(1) << ttg_plru4_victim(fs_plru));
   end
 
   // ---- way already holding the line ----
@@ -95,6 +97,7 @@ module dcache_s2_fill
     for (int w = 0; w < WAYS; w++) tag_match_in[w] = fs_valid[w] && (fs_tag[w] == fill_tag);
   end
   ttg_first_set #(.N(WAYS)) u_tag (.req(tag_match_in), .onehot(tag_match_oh), .any(tag_match_any));
+  assign fill_way_oh = tag_match_any ? tag_match_oh : victim_oh;
   always_comb begin
     fill_way_tgt = victim;
     if (tag_match_any) begin

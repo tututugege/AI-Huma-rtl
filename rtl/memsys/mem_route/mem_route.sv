@@ -104,6 +104,16 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   logic                      ptw_l2_acc, ptw_l2_done, ptw_l2_cancel, ptw_l2_drop_stale;
   logic                      ptw_dirty_snoop, ptw_wb_drained, ptw_l2_mark_discard;
   logic                      ptw_l2_start, resp_ptw_l2_start;
+  logic                      ptw_event_valid_d, ptw_event_valid_q;
+  logic [XLEN_BITS-1:0]      ptw_event_data_d, ptw_event_data_q;
+  logic [RT_ID_W-1:0]        ptw_event_req_id_d, ptw_event_req_id_q;
+  logic                      ptw_wakeup_walk_d, ptw_wakeup_walk_q;
+
+  // 1-cycle registered PTW event & wakeup outputs (severs dcache/l2 -> mem_route -> ptw)
+  assign ptw_event_valid  = ptw_event_valid_q;
+  assign ptw_event_data   = ptw_event_data_q;
+  assign ptw_event_req_id = ptw_event_req_id_q;
+  assign ptw_wakeup_walk  = ptw_wakeup_walk_q;
 
   mem_route_state u_state (
     .dirty_evict_valid (dcache_dirty_evict_valid),
@@ -131,7 +141,10 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     .ic_miss           (icache_resp_miss),
     .ic_l2_stale       (icache_resp_l2_stale),
     .ic_data           (icache_resp_data),
-    .wakeup_walk       (ptw_wakeup_walk),
+    .ptw_event_valid   (ptw_event_valid_d),
+    .ptw_event_data    (ptw_event_data_d),
+    .ptw_event_req_id  (ptw_event_req_id_d),
+    .wakeup_walk       (ptw_wakeup_walk_d),
     .*
   );
 
@@ -172,6 +185,13 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   end
   assign lsu_resp_mshr_fill      = dcache_resp_mshr_fill;
   assign lsu_resp_mshr_fill_line = dcache_resp_mshr_fill_line;
+
+`ifndef SYNTHESIS
+  // W13B coherence guard: a registered stale/delayed ptw_event or ptw_wakeup pulse must never coincide
+  // with a new OWN_WALK grant (prevents 4-bit RT_ID_W wrap-around aliasing onto a fresh walk in ptw_walk_engine).
+  assert property (@(posedge clk) disable iff (!rst_n) !(ptw_grant_valid && ptw_event_valid_q));
+  assert property (@(posedge clk) disable iff (!rst_n) !(ptw_grant_valid && ptw_wakeup_walk_q));
+`endif
 
 endmodule
 

@@ -73,6 +73,7 @@ module dcache_mshr
   logic                 hold_valid_q;
   logic [MSHR_IDW-1:0]  hold_id_q;
   logic [LINE_BITS-1:0] hold_data_q;
+  logic [MSHR_IDW:0]    n_valid_q;
   // S2->S3 miss-only pipeline register
   logic [NSLOT-1:0]     pipe_valid_q, pipe_pf_q, pipe_nofill_q, pipe_dirty_evict_seen_q;
   logic [LINE_W-1:0]    pipe_line_q    [NSLOT];
@@ -82,13 +83,22 @@ module dcache_mshr
   logic [LINE_BYTES-1:0] pipe_strb_q    [NST];
 
   // ---------------------------------------------------------------- A: AXI accept / response (comb_inputs_axi)
-  logic [MSHR_N-1:0] issued_a_pre, discard_a_pre, rsel, resp_match;
-  logic [MSHR_N-1:0] disc_oh, rel_nf, valid_a, issued_a, discard_a;
-  logic [MSHR_N-1:0] syn_wait_a, de_seen_a, probe_done_a_pre;
-  logic [1:0]        vcolor_a_pre [MSHR_N];
-  logic              take_disc, take_nf, take_h;
-  logic              hold_valid_a;
-  logic [MSHR_IDW-1:0] hold_id_a;
+  // L2 read hit latency >= 4 cycles, so an R-beat never returns on the exact cycle AR is accepted.
+  // Removing acc_e from R-response matching (SVA-guarded) severs l2/rd_acc_id_q -> dcache_mshr -> s2_ld/l2!
+  logic [MSHR_N-1:0]   issued_a_pre, discard_a_pre, rsel;
+  logic [MSHR_N-1:0]   disc_cand, nf_cand, h_cand;
+  logic [MSHR_N-1:0]   disc_oh, rel_nf, valid_a, issued_a, discard_a;
+  logic [MSHR_N-1:0]   syn_wait_a, de_seen_a, probe_done_a_pre;
+  logic [1:0]          vcolor_a_pre [MSHR_N];
+  logic                id_in_range, take_disc, take_nf, take_h;
+  logic                hold_valid_a;
+  logic [MSHR_IDW-1:0] resp_idx, hold_id_a;
+
+  assign id_in_range = (ax_resp_id[7:MSHR_IDW] == '0);
+  assign resp_idx    = ax_resp_id[MSHR_IDW-1:0];
+  assign disc_cand   = valid_q & issued_q & discard_spec_q;
+  assign nf_cand     = valid_q & issued_q & ~discard_spec_q & nofill_q;
+  assign h_cand      = valid_q & issued_q & ~discard_spec_q & ~nofill_q;
 
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
@@ -96,15 +106,14 @@ module dcache_mshr
       acc_e            = ax_req_accepted && (ax_req_accepted_id == 8'(e)) && valid_q[e] && !issued_q[e];
       issued_a_pre[e]  = issued_q[e] || acc_e;
       discard_a_pre[e] = discard_spec_q[e] || (acc_e && (syn_wait_wb_q[e] || dirty_evict_seen_q[e]));
-      rsel[e]          = (ax_resp_id == 8'(e));
-      resp_match[e]    = rsel[e] && valid_q[e] && issued_a_pre[e];
+      rsel[e]          = id_in_range && (resp_idx == MSHR_IDW'(e));
     end
     // Unconditional discard_spec R-drop (even if hold_valid_q == 1, prevents R-channel HoL deadlock)
-    take_disc        = ax_resp_valid && |(resp_match & discard_a_pre);
-    take_nf          = !take_disc && !hold_valid_q && ax_resp_valid && |(resp_match & ~discard_a_pre & nofill_q);
-    take_h           = !take_disc && !hold_valid_q && ax_resp_valid && |(resp_match & ~discard_a_pre & ~nofill_q);
-    disc_oh          = take_disc ? (resp_match & discard_a_pre) : '0;
-    rel_nf           = take_nf   ? (resp_match & ~discard_a_pre & nofill_q) : '0;
+    take_disc        = ax_resp_valid && id_in_range && disc_cand[resp_idx];
+    take_nf          = !hold_valid_q && ax_resp_valid && id_in_range && nf_cand[resp_idx];
+    take_h           = !hold_valid_q && ax_resp_valid && id_in_range && h_cand[resp_idx];
+    disc_oh          = take_disc ? rsel : '0;
+    rel_nf           = take_nf   ? rsel : '0;
     valid_a          = valid_q & ~rel_nf;
     issued_a         = issued_a_pre & ~disc_oh & ~rel_nf;
     discard_a        = discard_a_pre & ~disc_oh & ~rel_nf;
@@ -114,17 +123,19 @@ module dcache_mshr
     for (int e = 0; e < MSHR_N; e++) vcolor_a_pre[e] = rel_nf[e] ? 2'd0 : vcolor_q[e];
     release_event    = take_nf;
     hold_valid_a     = hold_valid_q || take_h;
-    hold_id_a        = take_h ? ax_resp_id[MSHR_IDW-1:0] : hold_id_q;
+    hold_id_a        = take_h ? resp_idx : hold_id_q;
   end
 
   // ---------------------------------------------------------------- A2: free, find, probe metadata, fill_req
-  logic [MSHR_IDW:0]           n_valid;
+  // Decouple free from rel_nf: pre-registered n_valid_q + pure-FF n_pipe -> final 2:1 mux on take_nf.
   logic [$clog2(NSLOT+1)-1:0]  n_pipe;
-  logic [CNT_W-1:0]            used_tot;
-  ttg_popcount #(.N(MSHR_N)) u_cnt  (.bits(valid_a),      .count(n_valid));
-  ttg_popcount #(.N(NSLOT))  u_pcnt (.bits(pipe_valid_q), .count(n_pipe));
-  assign used_tot = CNT_W'(n_valid) + CNT_W'(n_pipe);
-  assign free     = (used_tot >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_tot);
+  logic [CNT_W-1:0]            used_q_tot, used_nf_tot, free_no_nf, free_with_nf;
+  ttg_popcount #(.N(NSLOT)) u_pcnt (.bits(pipe_valid_q), .count(n_pipe));
+  assign used_q_tot   = CNT_W'(n_valid_q) + CNT_W'(n_pipe);
+  assign used_nf_tot  = used_q_tot - CNT_W'(1);
+  assign free_no_nf   = (used_q_tot  >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_q_tot);
+  assign free_with_nf = (used_nf_tot >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_nf_tot);
+  assign free         = take_nf ? free_with_nf : free_no_nf;
 
   logic [MSHR_N-1:0] pf_a_base, nofill_a_base, pf_a, nofill_a, probe_done_a;
   logic [1:0]        vcolor_a [MSHR_N];
@@ -227,7 +238,9 @@ module dcache_mshr
   ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_q), .out(ax_req_pc_hash));
   ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
   assign ax_req_valid  = send_any;
-  assign ax_resp_ready = ax_resp_valid ? (take_disc || take_nf || take_h) : !hold_valid_q;
+  assign ax_resp_ready = ax_resp_valid
+      ? (id_in_range && valid_q[resp_idx] && issued_q[resp_idx] && (discard_spec_q[resp_idx] || !hold_valid_q))
+      : !hold_valid_q;
 
   // ---------------------------------------------------------------- B: alloc/merge, release, WB-drain, snoop, probe
   logic [MSHR_N-1:0] exist_oh [NSLOT];
@@ -472,9 +485,13 @@ module dcache_mshr
   end
 
   // ---------------------------------------------------------------- registers
+  logic [MSHR_IDW:0] n_valid_d;
+  ttg_popcount #(.N(MSHR_N)) u_cnt_d (.bits(valid_d), .count(n_valid_d));
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       valid_q                 <= '0;
+      n_valid_q               <= '0;
       issued_q                <= '0;
       pf_q                    <= '0;
       nofill_q                <= '0;
@@ -491,6 +508,7 @@ module dcache_mshr
       for (int e = 0; e < MSHR_N; e++) vcolor_q[e] <= 2'd0;
     end else begin
       valid_q                 <= valid_d;
+      n_valid_q               <= n_valid_d;
       issued_q                <= issued_d;
       pf_q                    <= pf_d;
       nofill_q                <= nofill_d;
@@ -537,10 +555,18 @@ module dcache_mshr
   end
 
 `ifndef SYNTHESIS
-  // Structural invariant guaranteeing pure-FF fr_valid / fr_vcolor equivalence
+  // Structural invariants: pure-FF fr_valid/fr_vcolor, no same-cycle AR-accept + R-resp on same ID, exact n_valid_q
   assert property (@(posedge clk) disable iff (!rst_n)
     hold_valid_q |-> (valid_q[hold_id_q] && issued_q[hold_id_q] && !nofill_q[hold_id_q] &&
                       !discard_spec_q[hold_id_q] && !rel_nf[hold_id_q]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(ax_resp_valid && ax_req_accepted && (ax_resp_id == ax_req_accepted_id) &&
+      id_in_range && valid_q[resp_idx] && !issued_q[resp_idx]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    n_valid_q == (MSHR_IDW + 1)'($countones(valid_q)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    free == (((CNT_W'($countones(valid_a)) + CNT_W'(n_pipe)) >= CNT_W'(MSHR_N))
+             ? '0 : (CNT_W'(MSHR_N) - CNT_W'($countones(valid_a)) - CNT_W'(n_pipe))));
 `endif
 
 endmodule

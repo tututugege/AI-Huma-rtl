@@ -96,8 +96,8 @@ module exu_ctrl_wb_rob
     end
   end
 
-  // RawQueue violation requests (already 1-cycle registered inside lp_rawq across its 64->8 | FF | 8->1 age tree;
-  // apply Cycle T+1 flush/mispred kill filter here before forwarding to ROB)
+  // RawQueue violation requests (2-stage registered inside lp_rawq as 64->8 | s3_q | 8->1 | vio_req_q;
+  // apply final Cycle T+3 flush/mispred kill filter here before forwarding to ROB)
   for (genvar s = 0; s < LSU_STA_COUNT; s++) begin : g_vio
     logic vout_drop;
     assign vout_drop = flush || xc_killed(mispred, vio_in[s].rob_idx, vio_in[s].rob_flag, kill_rob_idx, kill_rob_flag);

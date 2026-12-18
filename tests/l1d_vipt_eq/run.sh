@@ -88,7 +88,7 @@ if [ "$WITH_FAULTS" = "1" ]; then
 
   echo "=== Fault-Injection 2: disable SWB dirty-byte merge into fs_evict_out (expect rc!=0) ==="
   cp "$SWB" "$OUT/swb_f2.sv"
-  sed -i 's/if (strb_q\[k\]\[bi\]) fs_evict_out\[8 \* bi +: 8\] = data_q\[k\]\[8 \* bi +: 8\];/if (1'\''b0 \&\& strb_q[k][bi]) fs_evict_out[8 * bi +: 8] = data_q[k][8 * bi +: 8];/' "$OUT/swb_f2.sv"
+  sed -i 's/ev_swb_strb\[bi\] ? ev_swb_data\[8 \* bi +: 8\] : fs_evict_in\[8 \* bi +: 8\]/fs_evict_in[8 * bi +: 8]/' "$OUT/swb_f2.sv"
   if run_one sim "$MSHR" "$OUT/swb_f2.sv" "$WBUF" f2 > "$OUT/f2.log" 2>&1; then
     echo "FAIL: Fault-Injection 2 unexpectedly passed!"; exit 1
   else

@@ -105,34 +105,49 @@ module mul_core
     clmul_s2_q   <= clmul_q;
   end
 
-  // ---- t -> t+1 -> t+2: balanced carry-save multiplier ----
-  logic [PW-1:0] sum_d, car_d, sum_q, car_q;
+  // ---- t -> t+1 -> t+2: balanced carry-save multiplier + 8x16b Kogge-Stone Carry-Select CPA ----
+  logic [PW-1:0] prod_w;
+  always_ff @(posedge clk) begin
+    f3_s2_q  <= f3_q;
+    wd_s2_q  <= wd_q;
+  end
+
   if (!STRUCT) begin : g_beh
     logic [AW-1:0] a_q, b_q;
+    logic [PW-1:0] sum_q;
     always_ff @(posedge clk) begin
       a_q <= a_ext;
       b_q <= b_ext;
     end
     logic signed [PW-1:0] prod;
     always_comb begin
-      prod  = $signed(a_q) * $signed(b_q);           // signed x signed, extended to 2*XLEN bits by context
-      sum_d = prod;
-      car_d = '0;
+      prod = $signed(a_q) * $signed(b_q);            // signed x signed, extended to 2*XLEN bits by context
     end
+    always_ff @(posedge clk) begin
+      sum_q <= prod;
+    end
+    assign prod_w = sum_q;
   end else begin : g_tree
     // Modified Radix-4 Booth encoding over AW-bit signed multiplier b_ext (sign-extended + 0 at LSB).
     // Each of the NB groups selects d_j in {-2,-1,0,+1,+2} * a_ext as an MW-bit signed partial product pp
     // (inverted when neg=1, with +1 collected into s_vec at bit 2*j). Sign extension mod 2^PW uses:
     //   sext(pp) === {~pp[MW-1], pp} - 2^MW  (mod 2^PW)
     // All -2^(MW+2*j) terms fold into CONST_FIX (bits MW..PW-1), disjoint from s_vec (bits 0..2*(NB-1)).
-    // Stage 0 (t): Booth + first NL1 Wallace levels -> mid_q; Stage 1 (t+1): remaining NL2 levels -> sum_d, car_d.
-    localparam int NL1  = NL / 2;
-    localparam int NL2  = NL - NL1;
-    localparam int NMID = rows_at(NL1);
+    // Stage 0 (t)  : Booth + first NL1 Wallace levels -> mid_q
+    // Stage 1 (t+1): remaining NL2 Wallace levels + 8x16b Kogge-Stone Carry-Select -> s0_q/s1_q/bg_q/bp_q
+    // Stage 2 (t+2): 3-level 7b carry prefix + 16b MUX2 select + output mux (~9 levels total, cuts W16d)
+    localparam int NL1   = NL / 2;
+    localparam int NL2   = NL - NL1;
+    localparam int NMID  = rows_at(NL1);
+    localparam int BW_CS = 16;
+    localparam int NB_CS = PW / BW_CS;               // 8 blocks for 128-bit product
+    localparam int LV_CS = $clog2(BW_CS);            // 4 Kogge-Stone levels per 16b block
+    localparam int LV_HI = $clog2(NB_CS);            // 3 Kogge-Stone levels across 8 blocks
 
     logic [PW-1:0] rows1 [(NL1+1)*NC];
     logic [PW-1:0] mid_d [NMID], mid_q [NMID];
     logic [PW-1:0] rows2 [(NL2+1)*NMID];
+    logic [PW-1:0] sum_d, car_d;
 
     always_comb begin
       logic [AW+1:0] b_pad;
@@ -202,40 +217,83 @@ module mul_core
     end
     assign sum_d = rows2[NL2 * NMID];
     assign car_d = rows2[NL2 * NMID + 1];
-  end
 
-  always_ff @(posedge clk) begin
-    sum_q <= sum_d;
-    car_q <= car_d;
-    f3_s2_q  <= f3_q;
-    wd_s2_q  <= wd_q;
-  end
+    // Stage 1 tail: 8 parallel 16-bit Kogge-Stone Carry-Select pre-sums (s0 for cin=0, s1 for cin=1) + block G/P
+    logic [BW_CS-1:0] s0_d [NB_CS], s0_q [NB_CS];
+    logic [BW_CS-1:0] s1_d [NB_CS-1], s1_q [NB_CS-1];
+    logic [NB_CS-2:0] bg_d, bg_q;
+    logic [NB_CS-2:1] bp_d, bp_q;
 
-  // ---- t + 2: carry-propagate add and half select ----
-  logic [PW-1:0] prod_w;
-  if (!STRUCT) begin : g_add
-    assign prod_w = sum_q + car_q;
-  end else begin : g_ks
-    // Kogge-Stone parallel-prefix adder (log2(PW) levels; the `+` of a synthesis tool maps to a long carry chain)
-    localparam int LV = $clog2(PW);
-    logic [PW-1:0] gg [LV+1];
-    logic [PW-1:0] pp [LV+1];
+    for (genvar b = 0; b < NB_CS; b++) begin : g_blk
+      logic [BW_CS-1:0] a_b, c_b;
+      logic [BW_CS-1:0] gg [LV_CS+1];
+      logic [BW_CS-1:0] pp [LV_CS+1];
+      always_comb begin
+        a_b   = sum_d[b * BW_CS +: BW_CS];
+        c_b   = car_d[b * BW_CS +: BW_CS];
+        gg[0] = a_b & c_b;
+        pp[0] = a_b ^ c_b;
+        for (int l = 0; l < LV_CS; l++) begin
+          for (int i = 0; i < BW_CS; i++) begin
+            if (i >= (1 << l)) begin
+              gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
+              pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
+            end else begin
+              gg[l+1][i] = gg[l][i];
+              pp[l+1][i] = pp[l][i];
+            end
+          end
+        end
+        s0_d[b] = pp[0] ^ {gg[LV_CS][BW_CS-2:0], 1'b0};
+      end
+      if (b > 0) begin : g_s1
+        assign s1_d[b - 1] = pp[0] ^ {(gg[LV_CS][BW_CS-2:0] | pp[LV_CS][BW_CS-2:0]), 1'b1};
+      end
+      if (b < NB_CS - 1) begin : g_bg
+        assign bg_d[b] = gg[LV_CS][BW_CS-1];
+      end
+      if (b > 0 && b < NB_CS - 1) begin : g_bp
+        assign bp_d[b] = pp[LV_CS][BW_CS-1];
+      end
+      if (b == 0) begin : g_un0
+        logic unused_p0;
+        assign unused_p0 = pp[LV_CS][BW_CS-1];
+      end
+      if (b == NB_CS - 1) begin : g_un_hi
+        logic unused_hi;
+        assign unused_hi = ^{gg[LV_CS][BW_CS-1], pp[LV_CS][BW_CS-1]};
+      end
+    end
+
+    always_ff @(posedge clk) begin
+      for (int b = 0; b < NB_CS; b++)     s0_q[b] <= s0_d[b];
+      for (int b = 0; b < NB_CS - 1; b++) s1_q[b] <= s1_d[b];
+      bg_q <= bg_d;
+      bp_q <= bp_d;
+    end
+
+    // Stage 2 (t+2): 3-level Kogge-Stone block-carry prefix + final 16-bit carry-select MUX2
+    logic [NB_CS-2:0] hi_g [LV_HI+1];
+    logic [NB_CS-2:0] hi_p [LV_HI+1];
     always_comb begin
-      gg[0] = sum_q & car_q;
-      pp[0] = sum_q ^ car_q;
-      for (int l = 0; l < LV; l++) begin
-        for (int i = 0; i < PW; i++) begin
+      hi_g[0] = bg_q;
+      hi_p[0] = {bp_q, 1'b0};
+      for (int l = 0; l < LV_HI; l++) begin
+        for (int i = 0; i < NB_CS - 1; i++) begin
           if (i >= (1 << l)) begin
-            gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
-            pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
+            hi_g[l+1][i] = hi_g[l][i] | (hi_p[l][i] & hi_g[l][i - (1 << l)]);
+            hi_p[l+1][i] = hi_p[l][i] & hi_p[l][i - (1 << l)];
           end else begin
-            gg[l+1][i] = gg[l][i];
-            pp[l+1][i] = pp[l][i];
+            hi_g[l+1][i] = hi_g[l][i];
+            hi_p[l+1][i] = hi_p[l][i];
           end
         end
       end
+      prod_w[0 +: BW_CS] = s0_q[0];
+      for (int b = 1; b < NB_CS; b++) begin
+        prod_w[b * BW_CS +: BW_CS] = hi_g[LV_HI][b - 1] ? s1_q[b - 1] : s0_q[b];
+      end
     end
-    assign prod_w = pp[0] ^ {gg[LV][PW-2:0], 1'b0};
   end
 
   always_comb begin

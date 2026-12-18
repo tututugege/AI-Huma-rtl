@@ -9,6 +9,13 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 
 # tlb_mmu 设计文档
 
+> **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W3a + W9b）**：
+> - **W3a（`tlb_mmu_core.sv`，Type B）**：新建 walk 时置 `walk_b.req_sent = 1'b0`，取消同拍直发 PTW；`ptw_req_valid = walk_issue = translate && walk_q.active && !walk_q.req_sent && ptw_req_ready`，`ptw_req_vpn = walk_q.vpn`、`ptw_req_root_ppn = walk_q.satp[21:0]` 完全由纯寄存 `walk_q` 驱动（1 拍后发 PTW，附 SVA 守护 `walk_issue` 与 `b_any / early_consume / a_retire` 互斥），彻底斩断 `lsu → dtlb → ptw/STLB SRAM` 跨模块长链；同步更新 `trace-model` `TlbMmu.cpp` 与 `icache_top.cpp`。
+> - **W9b（`tlb_mmu_pkg.sv` / `tlb_mmu_store.sv` / `tlb_mmu_lookup.sv` / `tlb_mmu_lane.sv` / `tlb_mmu.sv`，Type A 0-cycle）**：
+>   1. DTLB（`STORE_ADJ = !FETCH`）在表项回填时预存 1-bit `is_mmio`（`mk_xlat` 计算，`tlb_mmu_lane` 兼顾 Sv39 1 GiB 大页 `ppn[19:18] == 2'b01` 与 `vaddr[29:28]` 边界及直通模式，附 `ifndef SYNTHESIS` SVA 逐拍核验 `resp_mmio[l] == is_mmio_paddr(resp_paddr[l])`），新增 `resp_mmio [LSU_AGU_COUNT]` 输出供 LSU `lp_l1` 直接使用，消除 LSU L1 侧 7 路 32-bit 物理地址区间比较器；
+>   2. `tlb_mmu_lookup.sv` 的 `g_adj` `64→1` 翻译载荷选通拆分为分层 `4×16 + 4→1` 独热多路器，压减 64 路扁平负载。
+> - **实测 12nm PDK DC（4C 标准 `compile_ultra`，`0.667 ns`，`RVT+LVT`，`ULVT=0`）**：`tlb_mmu_core` CPL `0.59 ns`、WNS `0.00 ns`、TNS `0.00 ns`（`29,754.4 µm²`）；`req_vaddr/req_valid → ptw_req_*` 为 **`No paths`**，`walk_q → ptw_req_valid` `0.16 ns`（`+0.43 ns` slack），`resp_mmio` `0.59 ns`（`0.00 ns` slack）。`tlb_mmu_eq` 200k×3 模式 0 误、`fm_gate` 78/78 零偏差。
+
 > **0-cycle 关键路径与级数优化（`rtl/tlb-0cyc`）**：
 > - 切断 `walk_q -> u_early -> early_consume -> walk0 -> walk_same -> u_first_a -> a_ok -> refill_end -> u_store/tags_overlap -> entry_valid_q` 36 级长链：
 >   1. `walk_satp_match = (walk_q.satp == satp)` 在 `tlb_mmu_core` 中单点直接由 `walk_q` 计算，`walk_vpn_match[l]` 由 `walk_q.vpn` 直接比较，不再经 `early_consume` 门控；
@@ -63,7 +70,7 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 | 出 | `resp_valid / resp_result [1:0] / resp_paddr [31:0] / resp_entry_idx [IDX_W]  [LSU_AGU_COUNT]` | 响应：`resp_valid = req_valid && translate`；`resp_result`：0 未命中（还在走遍历，请再试）、1 命中、2 缺页；`resp_entry_idx` 是请求的项号原样带回 |
 | 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [21:0]` | 遍历请求：页号和 `satp[21:0]`（根页表） |
 | 出 | `ptw_walk_resp_consumed`、`ptw_walk_flush` | 本拍消费了 PTW 的响应；本拍 fence 或 cancel，让 PTW 丢弃在途遍历 |
-| 出 | `resp_paddr_p1 / resp_paddr_m1 [28:0] [LSU_AGU_COUNT]` | 物理地址 `paddr[31:3] ± 1`，随翻译结果并行给出（EXP-070），LSU 跨 8 字节访问不再自己做加法 |
+| 出 | `resp_paddr_p1 / resp_paddr_m1 [28:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]` | 物理地址 `paddr[31:3] ± 1`（EXP-070）与 1-bit 预存 MMIO 标记（Wave 3D W9b），随翻译结果并行给出，LSU 不再做 29-bit 加法与 32-bit MMIO 区间比较 |
 | 入 / 出 | `pf_page_set`、`pf_page_vpn`（入）；`walk_next_v`、`walk_next_vpn`（出） | L1D 预取器跨页翻译：LSU 为预取候选发起遍历时记下页号 `pf_page_q`，该遍历以页故障结束时提前丢掉（`early_pf_drop`）；`walk_next_*` 是下一拍的在途遍历页号，给 LSU 判断（见文末"EXP-048 M3 补充"） |
 
 ## 4. 结构
@@ -112,12 +119,12 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 模型里 5 个口按口号顺序依次服务，每个口看到前面的口留下的 walk、回填和 PTW 状态（口 0 优先级最高）。真正会改变共享状态的口一拍最多两个，RTL 并行算出来：
 
 - **A**：拍首 walk 在途时，第一个"在 walk 页与 satp 上活跃（`live && walk_satp_match && walk_vpn_match`）"的口。由于在途遍历不变量保证了 `walk_q.active` 期间表中必无 `(walk_q.vpn, satp_asid(walk_q.satp))` 匹配项，且 `translate && !early_consume` 蕴含 `refill0_valid == 0`，因此 `a_req_raw` 无需等待 64 项 CAM `u_lookup` 或 `u_early`，直接送入 `ttg_first_set` 与 `a_perm_ok`，再以 `!early_consume` 与 `early_done` 汇合产生 `a_issue / a_consume / a_retire / a_ok`。
-- **B**：walk 拍首空闲（任何缺失口，视图 0），或被 A 退休（A 之后的缺失口：A 成功时用视图 1，A 出错时用视图 0），第一个缺失的口启动新 walk，`req_sent = ptw_req_ready`（PTW 能接就同拍发出）。三种情况各有一个 `ttg_first_set`，最后按情况选，仅对 28-bit 口差异字段（`vpn` + `is_store`）做 5:1 选择，其余共享上下文（`satp / eff_priv / mxr / sum`）直接拼装。
+- **B**：walk 拍首空闲（任何缺失口，视图 0），或被 A 退休（A 之后的缺失口：A 成功时用视图 1，A 出错时用视图 0），第一个缺失的口启动新 walk，固定置 `req_sent = 1'b0`（W3a：下一拍由纯寄存 `walk_q` 发往 PTW）。三种情况各有一个 `ttg_first_set`，最后按情况选，仅对 28-bit 口差异字段（`vpn` + `is_store`）做 5:1 选择，其余共享上下文（`satp / eff_priv / mxr / sum`）直接拼装。
 - 回填载荷唯一：`a_ok` 成立时必有 `walk_q.satp == satp` 且 `!early_consume`，故 A 产生的回填与 `early_refill` 逐位全等（`refill_end = early_refill`）。每个口只需对 `table_xlat` 与 `early_refill.xlat` 两路并行计算 `compose_paddr / compose_paddr_adj / perm_ok`，末级由单一 `use_rf_xlat = retire || (rf_tag_match && (use_refill1 || refill0_valid))` 做 2:1 选择。
 
 ### 5.5 提交
 
-`walk_d`：fence 或 cancel → 空；否则 B 选中的口启动的新 walk（`walk_b`）；否则 A 退休 → 空；否则 A 发了请求 → `req_sent = 1`；否则拍首 walk 不变（被提前退休消费了则为空）。回填（`a_ok` 或拍首的 `refill0_valid`）在时钟沿写进 `entry_q[repl_q]`，`repl_q` 加 1（绕回）。PTW 请求（`ptw_walk_req_valid = a_issue || (b_any && ptw_req_ready)`）的内容取 `walk_end` 的 `vpn` 和 `satp[21:0]`。`ptw_walk_resp_consumed = early_consume || a_consume`。
+`walk_d`：fence 或 cancel → 空；否则 B 选中的口启动的新 walk（`walk_b`，`req_sent = 0`）；否则 A 退休 → 空；否则纯寄存 `walk_issue` 发了请求 → `req_sent = 1`；否则拍首 walk 不变（被提前退休消费了则为空）。回填（`a_ok` 或拍首的 `refill0_valid`）在时钟沿写进 `entry_q[repl_q]`，`repl_q` 加 1（绕回）。PTW 请求（`ptw_walk_req_valid = walk_issue`）的 `vpn` 和 `satp[21:0]` 纯取自寄存态 `walk_q`。`ptw_walk_resp_consumed = early_consume || a_consume`。
 
 ## 6. 关键路径与深度
 

@@ -38,6 +38,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   output logic [31:0] resp_paddr [LANES],
   output logic [28:0] resp_paddr_p1 [LANES],
   output logic [28:0] resp_paddr_m1 [LANES],
+  output logic        resp_mmio [LANES],
   output logic        ptw_req_valid,
   output logic [VPN_W-1:0] ptw_req_vpn,
   output logic [21:0] ptw_req_root_ppn,
@@ -139,21 +140,22 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       .live(lane_live[l]), .walk_vpn_match(walk_vpn_match[l]),
       .miss0(miss0[l]), .miss1(miss1[l]), .resp_perm_ok(resp_perm_ok[l]),
       .use_refill1(use_refill1[l]), .retire(retire[l]), .result(resp_result[l]),
-      .paddr(resp_paddr[l]), .paddr_p1(resp_paddr_p1[l]), .paddr_m1(resp_paddr_m1[l])
+      .paddr(resp_paddr[l]), .paddr_p1(resp_paddr_p1[l]), .paddr_m1(resp_paddr_m1[l]), .mmio(resp_mmio[l])
     );
     assign resp_valid[l] = req_valid[l] && translate;
   end
 
   // A: the port that serves the in-flight walk (runs in parallel with u_lookup and u_early)
   logic [LANES-1:0] a_req_raw, a_oh_raw, after_a_raw;
-  logic             a_any_raw, a_perm_ok, a_any, a_issue, a_consume, a_retire, a_ok;
+  logic             a_any_raw, a_perm_ok, a_any, a_consume, a_retire, a_ok, walk_issue;
   ttg_first_set #(.N(LANES)) u_first_a (.req(a_req_raw), .onehot(a_oh_raw), .any(a_any_raw));
   always_comb begin
     a_req_raw   = (walk_q.active && walk_satp_match) ? (lane_live & walk_vpn_match) : '0;
     for (int l = 0; l < LANES; l++) after_a_raw[l] = |(a_req_raw & ((LANES'(1) << l) - LANES'(1)));   // above A
     a_perm_ok   = |(a_oh_raw & resp_perm_ok);
     a_any       = a_any_raw && !early_consume;
-    a_issue     = a_any && !walk_q.req_sent && ptw_req_ready;
+    // W3a: issue pending walk purely from registered walk_q (decoupled from req_vaddr / u_lookup / A-lane)
+    walk_issue  = translate && walk_q.active && !walk_q.req_sent && ptw_req_ready;
     a_consume   = a_any && walk_q.req_sent && ptw_resp_valid;
     a_retire    = a_any && early_done;
     a_ok        = a_retire && !ptw_resp.fault && a_perm_ok;
@@ -193,7 +195,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     end
     walk_b = '{
       active:      1'b1,
-      req_sent:    ptw_req_ready,
+      req_sent:    1'b0,
       vpn:         b_vpn,
       access_type: FETCH ? ACC_FETCH : (b_is_store ? ACC_STORE : ACC_LOAD),
       satp:        satp,
@@ -211,16 +213,15 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     else if (early_consume || a_retire) walk_end = '0;
     else begin
       walk_end = walk_q;
-      if (a_issue) walk_end.req_sent = 1'b1;
+      if (walk_issue) walk_end.req_sent = 1'b1;
     end
     walk_d            = (fence || cancel) ? '0 : walk_end;
     refill_valid_end  = a_ok || refill0_valid;
     refill_end        = early_refill;
-    ptw_req_valid     = a_issue || (b_any && ptw_req_ready);
-    // the request carries the walk register as left by the last port (a walk is never rewritten after its request
-    // went out)
-    ptw_req_vpn       = walk_end.vpn;
-    ptw_req_root_ppn  = walk_end.satp[21:0];
+    // W3a: PTW request driven strictly from registered walk_q (severs lsu -> dtlb -> ptw/STLB SRAM wall)
+    ptw_req_valid     = walk_issue;
+    ptw_req_vpn       = walk_q.vpn;
+    ptw_req_root_ppn  = walk_q.satp[21:0];
     ptw_resp_consumed = early_consume || a_consume;
     ptw_flush         = fence || cancel;
   end
@@ -300,6 +301,16 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     if (rst_n && a_ok) begin
       if (!walk_satp_match || early_consume)
         $error("tlb_mmu_core: refill identity invariant violated");
+    end
+    if (rst_n && walk_issue) begin
+      if (b_any || early_consume || a_retire)
+        $error("tlb_mmu_core: walk_issue mutual exclusion violated");
+    end
+    if (!FETCH && rst_n) begin
+      for (int l = 0; l < LANES; l++) begin
+        if (resp_valid[l] && (resp_result[l] == RES_HIT) && (resp_mmio[l] != is_mmio_paddr(resp_paddr[l])))
+          $error("tlb_mmu_core: lane %0d resp_mmio=%b != is_mmio_paddr(%h)", l, resp_mmio[l], resp_paddr[l]);
+      end
     end
   end
 `endif

@@ -40,11 +40,15 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
 );
 
   ptw_state_e              state_q;
-  logic                    owner_q;     // client of the active walk (meaningful unless IDLE)
-  logic                    rr_q;        // client preferred by the next selection
-  logic [PT_PPN_W-1:0]     next_ppn_q;  // ppn of the latest pointer PTE / PWC hit: base of the next table read
-  logic [PT_ID_W-1:0]      req_id_q;    // id of the granted read (meaningful in *_WAIT)
-  logic [PT_LVL_W-1:0]     level_q;     // level of the PTE read in flight (Sv39: 2, 1, 0)
+  logic                    owner_q;       // client of the active walk (meaningful unless IDLE)
+  logic                    rr_q;          // client preferred by the next selection
+  logic [PT_PPN_W-1:0]     next_ppn_q;    // ppn of the latest pointer PTE / PWC hit: base of the next table read
+  logic [PT_ID_W-1:0]      req_id_q;      // id of the granted read (meaningful in *_WAIT)
+  logic [PT_LVL_W-1:0]     level_q;       // level of the PTE read in flight (Sv39: 2, 1, 0)
+  // Registered active-walk request metadata (loaded on select_any; severs client_vpn_a false paths, 0-cycle)
+  logic [PT_VPN_W-1:0]     cur_vpn_q;
+  logic [PT_PPN_W-1:0]     cur_root_q;
+  logic [PT_STLB_IDX_W-1:0] cur_stlb_idx_q;
 
   // ---- select (IDLE only; round robin, rr_q first) ----
   wire idle = state_q == PW_IDLE;
@@ -68,9 +72,9 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     owner_b = select_any ? sel_client : owner_q;
   end
 
-  // ---- read request (only in PW_FIRST_REQ / PW_NEXT_REQ; never in PW_IDLE/select_any) ----
-  wire [PT_VPN_W-1:0] cur_vpn  = client_vpn_a[owner_q];
-  wire [PT_PPN_W-1:0] cur_root = client_root_ppn_a[owner_q];
+  // ---- read request (only in PW_FIRST_REQ / PW_NEXT_REQ; pure-FF cur_vpn_q/cur_root_q!) ----
+  wire [PT_VPN_W-1:0] cur_vpn  = cur_vpn_q;
+  wire [PT_PPN_W-1:0] cur_root = cur_root_q;
   logic [PT_VPN_PART_W-1:0] next_vpn_part;
   always_comb begin
     case (level_q)
@@ -122,9 +126,14 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   );
 
   // ---- L2 TLB + Superpage CAM + Sv39 PWC ----
+  // Pre-hash STLB index per client in parallel with round-robin select, leaving a single 2:1 mux before SRAM ADR.
   wire in_stlb_lk = (state_q == PW_STLB_LK);
-  wire [PT_STLB_IDX_W-1:0] lk_rd_idx =
-      client_vpn_a[sel_client][PT_STLB_IDX_W-1:0] ^ client_vpn_a[sel_client][PT_VPN_PART_W +: PT_STLB_IDX_W];
+  logic [PT_STLB_IDX_W-1:0] client_stlb_idx [PT_NCLIENT];
+  for (genvar c = 0; c < PT_NCLIENT; c++) begin : g_stlb_hash
+    assign client_stlb_idx[c] =
+        client_vpn_a[c][PT_STLB_IDX_W-1:0] ^ client_vpn_a[c][PT_VPN_PART_W +: PT_STLB_IDX_W];
+  end
+  wire [PT_STLB_IDX_W-1:0] lk_rd_idx = pick_first ? client_stlb_idx[first] : client_stlb_idx[second];
   logic                 l2_hit_leaf, l2_hit_pwc;
   logic [PT_PPN_W-1:0]  l2_hit_ppn, l2_pwc_ppn;
   logic [PT_PERM_W-1:0] l2_hit_perm;
@@ -133,6 +142,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     .clk, .rst_n, .rst_sw_addr, .sram_cfg, .sfence_flush,
     .lk_rd_en       (select_any),
     .lk_rd_idx      (lk_rd_idx),
+    .cur_stlb_idx   (cur_stlb_idx_q),
     .lk_en          (in_stlb_lk),
     .lk_vpn         (cur_vpn),
     .lk_root        (cur_root),
@@ -193,17 +203,25 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      state_q  <= PW_IDLE;
-      owner_q  <= 1'b0;
-      rr_q     <= 1'b0;
-      next_ppn_q <= '0;
-      req_id_q <= '0;
-      level_q  <= '0;
+      state_q        <= PW_IDLE;
+      owner_q        <= 1'b0;
+      rr_q           <= 1'b0;
+      next_ppn_q     <= '0;
+      req_id_q       <= '0;
+      level_q        <= '0;
+      cur_vpn_q      <= '0;
+      cur_root_q     <= '0;
+      cur_stlb_idx_q <= '0;
     end else begin
       state_q  <= state_d;
       owner_q  <= owner_b;
       req_id_q <= req_id_c;
-      if (select_any) rr_q <= !sel_client;
+      if (select_any) begin
+        rr_q           <= !sel_client;
+        cur_vpn_q      <= client_vpn_a[sel_client];
+        cur_root_q     <= client_root_ppn_a[sel_client];
+        cur_stlb_idx_q <= lk_rd_idx;
+      end
       if (stlb_pwc_go) begin
         next_ppn_q <= l2_pwc_ppn;
         level_q  <= l2_pwc_next_level;
@@ -215,6 +233,14 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
       end
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (state_q != PW_IDLE) |-> (cur_vpn_q == client_vpn_a[owner_q] &&
+                              cur_root_q == client_root_ppn_a[owner_q] &&
+                              cur_stlb_idx_q == (cur_vpn_q[PT_STLB_IDX_W-1:0] ^
+                                                 cur_vpn_q[PT_VPN_PART_W +: PT_STLB_IDX_W])));
+`endif
 
 endmodule
 

@@ -65,10 +65,11 @@ module dcache_arr
   input  logic                 syn_inval_en,
   input  logic [SET_W-1:0]     syn_inval_set,
   input  logic [1:0]           syn_inval_way,
-  // Line fill write (broadcast to all 8 Tag SRAMs + all 8 word-banks of fw_way)
+  // Line fill write (broadcast to all 6 Tag SRAMs + all 8 word-banks of fw_way)
   input  logic                 fw_en,
   input  logic [SET_W-1:0]     fw_set,
   input  logic [1:0]           fw_way,
+  input  logic [WAYS-1:0]      fw_way_oh,
   input  logic [TAG_W-1:0]     fw_tag,
   input  logic                 fw_dirty,
   input  logic                 fw_pf,
@@ -208,10 +209,10 @@ module dcache_arr
   assert property (@(posedge clk) disable iff (!rst_n) !(fw_en && syn_inval_en));
 `endif
 
-  // ------------------------------------------------------------------ 8 replicated TRUE 1RW Tag SRAMs (256 x 80)
+  // ------------------------------------------------------------------ 6 replicated TRUE 1RW Tag SRAMs (256 x 80)
   logic [WAYS-1:0]            tag_wmask;
   logic [WAYS*TAG_W-1:0]      tag_wdata;
-  assign tag_wmask = WAYS'(1) << fw_way;
+  assign tag_wmask = fw_way_oh;
   assign tag_wdata = {WAYS{fw_tag}};
 
   for (genvar k = 0; k < NSLOT; k++) begin : g_tag_slot
@@ -355,13 +356,15 @@ module dcache_arr
       logic [DW-1:0]    d_wdata;
       logic [SBW-1:0]   d_wmask;
 
-      assign fw_we_bw  = fw_en && (fw_way == 2'(w));
+      // Decouple Data SRAM ADR/D/WEM from u_tag_fs_sram (fw_way_oh): when fw_en == 1, fill_occupies_bank
+      // guarantees data_re_b == 0 and swb_wr_en[b] == 0, so inactive ways have ME=0/WE=0 (SVA-verified).
+      assign fw_we_bw  = fw_en && fw_way_oh[w];
       assign swb_we_bw = swb_wr_en[b] && (swb_wr_way[b] == 2'(w));
       assign d_we      = fw_we_bw || swb_we_bw;
       assign d_en      = data_re_b || d_we;
-      assign d_addr    = d_we ? (fw_we_bw ? fw_set : swb_wr_set[b]) : data_rset_b;
-      assign d_wdata   = fw_we_bw ? fw_data[b * DW +: DW] : swb_wr_data[b];
-      assign d_wmask   = fw_we_bw ? {SBW{1'b1}} : swb_wr_strb[b];
+      assign d_addr    = fw_en ? fw_set : (swb_we_bw ? swb_wr_set[b] : data_rset_b);
+      assign d_wdata   = fw_en ? fw_data[b * DW +: DW] : swb_wr_data[b];
+      assign d_wmask   = fw_en ? {SBW{1'b1}} : swb_wr_strb[b];
 
       ttg_sram_1rw #(
         .DEPTH (SETS),
@@ -384,9 +387,11 @@ module dcache_arr
       assign fs_line[w][b * DW +: DW] = dbank_rdata[b * WAYS + w];
 
 `ifndef SYNTHESIS
-      // Strict TRUE 1RW mutual exclusion on every Data SRAM macro
+      // Strict TRUE 1RW mutual exclusion & fw_en decoupling invariant on every Data SRAM macro
       assert property (@(posedge clk) disable iff (!rst_n) !(data_re_b && d_we));
       assert property (@(posedge clk) disable iff (!rst_n) !(fw_we_bw && swb_we_bw));
+      assert property (@(posedge clk) disable iff (!rst_n) fw_en |-> (!data_re_b && !swb_wr_en[b]));
+      assert property (@(posedge clk) disable iff (!rst_n) fw_en |-> (fw_way_oh == (WAYS'(1) << fw_way)));
 `endif
     end
   end

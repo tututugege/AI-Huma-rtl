@@ -60,69 +60,42 @@ module dcache_swb
   logic [WBANKS-1:0]      bmask_q  [SWB_N];
   logic [LINE_BITS-1:0]   data_q   [SWB_N];
   logic [LINE_BYTES-1:0]  strb_q   [SWB_N];
+  // Pre-registered per-bank drain pick & preemption/full flags (cuts swb <-> s1 ping-pong, 0-cycle)
+  logic [SWB_N-1:0]       pick_oh_q        [WBANKS];
+  logic [WBANKS-1:0]      pick_any_q;
+  logic [NST:0]           preempt_want_c_q;
+  logic [NST:0]           full_preempt_c_q;
 
-  // ------------------------------------------------------------------ per-bank priority pick from swb_q
-  logic [SWB_N-1:0] pick_req [WBANKS];
-  logic [SWB_N-1:0] pick_oh  [WBANKS];
-  logic [WBANKS-1:0] pick_any;
-
-  for (genvar b = 0; b < WBANKS; b++) begin : g_pick
-    always_comb begin
-      for (int k = 0; k < SWB_N; k++) pick_req[b][k] = valid_q[k] && bmask_q[k][b];
-    end
-    ttg_first_set #(.N(SWB_N)) u_pick (.req(pick_req[b]), .onehot(pick_oh[b]), .any(pick_any[b]));
-  end
-
-  // ------------------------------------------------------------------ preemption & store backpressure
-  // Precompute both fill_occupies_bank=0 (preempt_want) and fill_occupies_bank=1 (no preempt) branches
-  // purely from registered swb_q, leaving only a single 2:1 mux on fill_occupies_bank (0-cycle change).
-  logic [SWB_CNT_W-1:0] used_q_cnt, used_after_cnt;
+  // ------------------------------------------------------------------ preemption & store backpressure (pure-FF!)
   logic [$clog2(NST + 1)-1:0] s2_st_cnt;
-  logic                 preempt_want, preempt_active, st_swb_full_preempt;
-  logic [SWB_N-1:0]     rem_valid;
+  logic                       preempt_want, preempt_active, st_swb_full_preempt;
 
-  ttg_popcount #(.N(SWB_N)) u_used_q (.bits(valid_q), .count(used_q_cnt));
-  ttg_popcount #(.N(NST))   u_s2_st  (.bits(s2_st_granted), .count(s2_st_cnt));
+  ttg_popcount #(.N(NST)) u_s2_st (.bits(s2_st_granted), .count(s2_st_cnt));
 
-  assign preempt_want   = ({1'b0, used_q_cnt} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
-  assign preempt_active = !fill_occupies_bank && preempt_want;
-  assign preempt_mask   = preempt_active ? pick_any : '0;
-
-  always_comb begin
-    for (int k = 0; k < SWB_N; k++) begin
-      logic [WBANKS-1:0] rem_m;
-      rem_m = bmask_q[k];
-      if (preempt_want) begin
-        for (int b = 0; b < WBANKS; b++) begin
-          if (pick_oh[b][k]) rem_m[b] = 1'b0;
-        end
-      end
-      rem_valid[k] = valid_q[k] && (|rem_m);
-    end
-  end
-
-  ttg_popcount #(.N(SWB_N)) u_used_after (.bits(rem_valid), .count(used_after_cnt));
-  assign st_swb_full_preempt = ({1'b0, used_after_cnt} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign preempt_want        = preempt_want_c_q[s2_st_cnt];
+  assign st_swb_full_preempt = full_preempt_c_q[s2_st_cnt];
+  assign preempt_active      = !fill_occupies_bank && preempt_want;
+  assign preempt_mask        = preempt_active ? pick_any_q : '0;
   assign st_swb_full         = fill_occupies_bank ? preempt_want : st_swb_full_preempt;
 
   // ------------------------------------------------------------------ 1RW Data SRAM drain outputs
-  // Decouple wr_set/wr_way/wr_data/wr_strb from s1_rd_bank_busy (driven directly from FF pick_oh).
+  // Decouple wr_set/wr_way/wr_data/wr_strb from s1_rd_bank_busy (driven directly from FF pick_oh_q).
   logic [SWB_N-1:0] drain_oh [WBANKS];
   for (genvar b = 0; b < WBANKS; b++) begin : g_drain
     logic [DW-1:0]  b_data [SWB_N];
     logic [SBW-1:0] b_strb [SWB_N];
     always_comb begin
-      wr_en[b]    = !s1_rd_bank_busy[b] && pick_any[b];
-      drain_oh[b] = wr_en[b] ? pick_oh[b] : '0;
+      wr_en[b]    = !s1_rd_bank_busy[b] && pick_any_q[b];
+      drain_oh[b] = wr_en[b] ? pick_oh_q[b] : '0;
       for (int k = 0; k < SWB_N; k++) begin
         b_data[k] = data_q[k][b * DW +: DW];
         b_strb[k] = strb_q[k][b * SBW +: SBW];
       end
     end
-    ttg_onehot_mux #(.N(SWB_N), .W(SET_W)) u_wset  (.sel(pick_oh[b]), .data(set_q),  .out(wr_set[b]));
-    ttg_onehot_mux #(.N(SWB_N), .W(2))     u_wway  (.sel(pick_oh[b]), .data(way_q),  .out(wr_way[b]));
-    ttg_onehot_mux #(.N(SWB_N), .W(DW))    u_wdata (.sel(pick_oh[b]), .data(b_data), .out(wr_data[b]));
-    ttg_onehot_mux #(.N(SWB_N), .W(SBW))   u_wstrb (.sel(pick_oh[b]), .data(b_strb), .out(wr_strb[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(SET_W)) u_wset  (.sel(pick_oh_q[b]), .data(set_q),  .out(wr_set[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(2))     u_wway  (.sel(pick_oh_q[b]), .data(way_q),  .out(wr_way[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(DW))    u_wdata (.sel(pick_oh_q[b]), .data(b_data), .out(wr_data[b]));
+    ttg_onehot_mux #(.N(SWB_N), .W(SBW))   u_wstrb (.sel(pick_oh_q[b]), .data(b_strb), .out(wr_strb[b]));
   end
 
   // ------------------------------------------------------------------ S2 Load hit per-way byte forwarding
@@ -157,14 +130,20 @@ module dcache_swb
   end
 
   // ------------------------------------------------------------------ S2 Victim eviction byte merge
+  // Pure-FF driven fs_set/fs_victim -> one-hot SWB select in parallel with Data SRAM read -> single 2:1 byte mux.
+  logic [SWB_N-1:0]      ev_hit_oh;
+  logic [LINE_BITS-1:0]  ev_swb_data;
+  logic [LINE_BYTES-1:0] ev_swb_strb;
   always_comb begin
-    fs_evict_out = fs_evict_in;
     for (int k = 0; k < SWB_N; k++) begin
-      if (valid_q[k] && (set_q[k] == fs_set) && (way_q[k] == fs_victim)) begin
-        for (int bi = 0; bi < LINE_BYTES; bi++) begin
-          if (strb_q[k][bi]) fs_evict_out[8 * bi +: 8] = data_q[k][8 * bi +: 8];
-        end
-      end
+      ev_hit_oh[k] = valid_q[k] && (set_q[k] == fs_set) && (way_q[k] == fs_victim);
+    end
+  end
+  ttg_onehot_mux #(.N(SWB_N), .W(LINE_BITS))  u_ev_d (.sel(ev_hit_oh), .data(data_q), .out(ev_swb_data));
+  ttg_onehot_mux #(.N(SWB_N), .W(LINE_BYTES)) u_ev_s (.sel(ev_hit_oh), .data(strb_q), .out(ev_swb_strb));
+  always_comb begin
+    for (int bi = 0; bi < LINE_BYTES; bi++) begin
+      fs_evict_out[8 * bi +: 8] = ev_swb_strb[bi] ? ev_swb_data[8 * bi +: 8] : fs_evict_in[8 * bi +: 8];
     end
   end
 
@@ -333,15 +312,64 @@ module dcache_swb
     end
   end
 
+  // ------------------------------------------------------------------ precompute next-cycle pick & full flags
+  logic [SWB_N-1:0]      pick_req_d       [WBANKS];
+  logic [SWB_N-1:0]      pick_oh_d        [WBANKS];
+  logic [WBANKS-1:0]     pick_any_d;
+  logic [SWB_N-1:0]      rem_valid_d;
+  logic [SWB_CNT_W-1:0]  used_d_cnt, used_after_d_cnt;
+  logic [NST:0]          preempt_want_c_d, full_preempt_c_d;
+
+  for (genvar b = 0; b < WBANKS; b++) begin : g_pick_d
+    always_comb begin
+      for (int k = 0; k < SWB_N; k++) pick_req_d[b][k] = valid_d[k] && bmask_d[k][b];
+    end
+    ttg_first_set #(.N(SWB_N)) u_pick_d (.req(pick_req_d[b]), .onehot(pick_oh_d[b]), .any(pick_any_d[b]));
+  end
+
+  always_comb begin
+    rem_valid_d[0] = 1'b0;
+    for (int k = 1; k < SWB_N; k++) begin
+      logic [WBANKS-1:0] rem_m_d;
+      for (int b = 0; b < WBANKS; b++) begin
+        logic earlier_b;
+        earlier_b = 1'b0;
+        for (int j = 0; j < k; j++) earlier_b = earlier_b | pick_req_d[b][j];
+        rem_m_d[b] = pick_req_d[b][k] && earlier_b;
+      end
+      rem_valid_d[k] = |rem_m_d;
+    end
+  end
+
+  ttg_popcount #(.N(SWB_N)) u_used_d       (.bits(valid_d),     .count(used_d_cnt));
+  ttg_popcount #(.N(SWB_N)) u_used_after_d (.bits(rem_valid_d), .count(used_after_d_cnt));
+
+  always_comb begin
+    for (int c = 0; c <= NST; c++) begin
+      preempt_want_c_d[c] = ({1'b0, used_d_cnt}       + (SWB_CNT_W + 1)'(c)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+      full_preempt_c_d[c] = ({1'b0, used_after_d_cnt} + (SWB_CNT_W + 1)'(c)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+    end
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      valid_q <= '0;
+      valid_q    <= '0;
+      pick_any_q <= '0;
+      for (int b = 0; b < WBANKS; b++) pick_oh_q[b] <= '0;
+      for (int c = 0; c <= NST; c++) begin
+        preempt_want_c_q[c] <= ((SWB_CNT_W + 1)'(c) > (SWB_CNT_W + 1)'(SWB_FREE_LIM));
+        full_preempt_c_q[c] <= ((SWB_CNT_W + 1)'(c) > (SWB_CNT_W + 1)'(SWB_FREE_LIM));
+      end
       for (int k = 0; k < SWB_N; k++) begin
         bmask_q[k] <= '0;
         strb_q[k]  <= '0;
       end
     end else begin
-      valid_q <= valid_d;
+      valid_q          <= valid_d;
+      pick_any_q       <= pick_any_d;
+      preempt_want_c_q <= preempt_want_c_d;
+      full_preempt_c_q <= full_preempt_c_d;
+      for (int b = 0; b < WBANKS; b++) pick_oh_q[b] <= pick_oh_d[b];
       for (int k = 0; k < SWB_N; k++) begin
         set_q[k]    <= set_d[k];
         way_q[k]    <= way_d[k];
@@ -354,7 +382,45 @@ module dcache_swb
   end
 
 `ifndef SYNTHESIS
+  // Verify pre-registered pick_oh_q / pick_any_q / preempt_want / st_swb_full_preempt match direct recomputation
+  logic [SWB_N-1:0]      chk_pick_oh [WBANKS];
+  logic [WBANKS-1:0]     chk_pick_any;
+  logic [SWB_N-1:0]      chk_rem_valid;
+  logic [SWB_CNT_W-1:0]  chk_used_cnt, chk_used_after;
+  logic                  chk_preempt_want, chk_full_preempt;
+  always_comb begin
+    chk_used_cnt = '0;
+    for (int k = 0; k < SWB_N; k++) chk_used_cnt = chk_used_cnt + SWB_CNT_W'(valid_q[k]);
+    chk_preempt_want = ({1'b0, chk_used_cnt} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+    for (int b = 0; b < WBANKS; b++) begin
+      chk_pick_oh[b]  = '0;
+      chk_pick_any[b] = 1'b0;
+      for (int k = 0; k < SWB_N; k++) begin
+        if (!chk_pick_any[b] && valid_q[k] && bmask_q[k][b]) begin
+          chk_pick_oh[b][k] = 1'b1;
+          chk_pick_any[b]   = 1'b1;
+        end
+      end
+    end
+    chk_used_after = '0;
+    for (int k = 0; k < SWB_N; k++) begin
+      logic [WBANKS-1:0] rm;
+      rm = bmask_q[k];
+      if (chk_preempt_want) begin
+        for (int b = 0; b < WBANKS; b++) if (chk_pick_oh[b][k]) rm[b] = 1'b0;
+      end
+      chk_rem_valid[k] = valid_q[k] && (|rm);
+      chk_used_after   = chk_used_after + SWB_CNT_W'(chk_rem_valid[k]);
+    end
+    chk_full_preempt = ({1'b0, chk_used_after} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  end
   assert property (@(posedge clk) disable iff (!rst_n) (ovf_dbg == '0));
+  assert property (@(posedge clk) disable iff (!rst_n) (pick_any_q == chk_pick_any));
+  assert property (@(posedge clk) disable iff (!rst_n) (preempt_want == chk_preempt_want));
+  assert property (@(posedge clk) disable iff (!rst_n) (st_swb_full_preempt == chk_full_preempt));
+  for (genvar b = 0; b < WBANKS; b++) begin : g_sva_pick
+    assert property (@(posedge clk) disable iff (!rst_n) (pick_oh_q[b] == chk_pick_oh[b]));
+  end
   always_ff @(posedge clk) begin
     if (rst_n) begin
       for (int i = 0; i < SWB_N; i++) begin

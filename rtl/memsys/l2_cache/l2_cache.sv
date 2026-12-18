@@ -622,6 +622,10 @@ module l2_cache
   logic                 ev_trig_v, ev_trig_pf, ev_fill_v, ev_fill_pf, ev_evict_v, ev_bingo_sent;
   logic [L2_LINE_W-1:0] ev_trig_line, ev_fill_line, ev_evict_line;
   logic [11:0]          ev_trig_pch;
+  // Wave 3B (W4): 1-cycle registered event stage between l2_bank and {u_bop, u_bingo}
+  logic                 ev_trig_v_q, ev_trig_pf_q, ev_fill_v_q, ev_fill_pf_q, ev_bingo_sent_q;
+  logic [L2_LINE_W-1:0] ev_trig_line_q, ev_fill_line_q;
+  logic [11:0]          ev_trig_pch_q;
   logic                 ext_empty, ext_pop, bop_empty, bop_pop, bg_empty, bg_pop;
   logic [L2_LINE_W-1:0] ext_head, bop_head, bg_head;
 
@@ -712,11 +716,11 @@ module l2_cache
   l2_bop u_bop (
     .clk, .rst_n,
     .pop_head    (bop_pop),
-    .fill_v      (ev_fill_v),
-    .fill_pf     (ev_fill_pf),
-    .fill_line   (ev_fill_line),
-    .trig_v      (ev_trig_v),
-    .trig_line   (ev_trig_line),
+    .fill_v      (ev_fill_v_q),
+    .fill_pf     (ev_fill_pf_q),
+    .fill_line   (ev_fill_line_q),
+    .trig_v      (ev_trig_v_q),
+    .trig_line   (ev_trig_line_q),
     .q_empty     (bop_empty),
     .q_head_line (bop_head)
   );
@@ -724,11 +728,11 @@ module l2_cache
   l2_bingo u_bingo (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .pop_head    (bg_pop),
-    .pf_sent     (ev_bingo_sent),
-    .trig_v      (ev_trig_v),
-    .trig_pf     (ev_trig_pf),
-    .trig_line   (ev_trig_line),
-    .trig_pch    (ev_trig_pch),
+    .pf_sent     (ev_bingo_sent_q),
+    .trig_v      (ev_trig_v_q),
+    .trig_pf     (ev_trig_pf_q),
+    .trig_line   (ev_trig_line_q),
+    .trig_pch    (ev_trig_pch_q),
     .evict_v     (ev_evict_v),
     .evict_reg   (ev_evict_line[25:6]),
     .q_empty     (bg_empty),
@@ -751,7 +755,6 @@ module l2_cache
     logic [2:0]           wr_cnt_cur  [L2_BANKS];
     logic [3:0]           ptw_cnt_cur [L2_BANKS];
     logic [3:0]           rd_cnt_cur  [L2_BANKS];
-    logic                 up_wr_v_mid [L2_NW];
     logic                 full_cacheable, can_push, can_post_b;
     logic [L2_BANK_W-1:0] wb, rb;
     logic [1:0]           m_rr;
@@ -774,7 +777,6 @@ module l2_cache
     end
     for (int w = 0; w < L2_NW; w++) begin
       up_wr_d[w]     = up_wr_q[w];
-      up_wr_v_mid[w] = up_wr_q[w].v;
       b_push2_v[w]   = 1'b0;
       b_push2_idx[w] = up_b_tail_s2[w];
       b_push2_ent[w] = '0;
@@ -784,6 +786,7 @@ module l2_cache
     for (int m = 0; m < L2_NR; m++) up_rd_d[m] = up_rd_q[m];
 
     // 6.1 Dispatch captured up_wr_q -> target bank wr_q (Posted B for full 64B cacheable RAM writes)
+    // Wave 3B (W16b): check pure-FF up_b_cnt_q[w] < (L2_UP_BQ_N - 1) to sever d_bid -> Step 2.4 -> Step 6.1
     for (int w = 0; w < L2_NW; w++) begin
       if (up_wr_q[w].v) begin
         full_cacheable = !up_wr_q[w].bypass && (up_wr_q[w].total_size == 8'd63) &&
@@ -791,7 +794,7 @@ module l2_cache
                          l2_ram_line_ok(up_wr_q[w].addr[31:6]);
         wb         = l2_bank_of(up_wr_q[w].addr);
         can_push   = (wr_cnt_cur[wb] < 3'(L2_WRQ_N));
-        can_post_b = !full_cacheable || (up_b_cnt_d[w] < 5'(L2_UP_BQ_N));
+        can_post_b = !full_cacheable || (up_b_cnt_q[w] < 5'(L2_UP_BQ_N - 1));
         if (can_push && can_post_b) begin
           bk_wr_push_v[wb][w]       = 1'b1;
           bk_wr_push_req[{wb, 1'(w)}] = '{master: 2'(w), addr: up_wr_q[w].addr, total_size: up_wr_q[w].total_size,
@@ -806,18 +809,18 @@ module l2_cache
             up_b_cnt_d[w]  = up_b_cnt_s2[w] + 5'd1;
           end
           up_wr_d[w].v   = 1'b0;
-          up_wr_v_mid[w] = 1'b0;
         end
       end
     end
 
-    // 6.2 Dispatch captured up_rd_q -> target bank ptw_q / rd_q (RR, RAW check vs remaining up_wr_q)
+    // 6.2 Dispatch captured up_rd_q -> target bank ptw_q / rd_q (RR, RAW check vs start-of-cycle up_wr_q)
+    // Wave 3B (W16b): check pure-FF up_wr_q[w].v (strictly conservative, decouples Step 6.1 -> Step 6.2)
     for (int k = 0; k < L2_NR; k++) begin
       m_rr = up_rd_rr_q + 2'(k);
       if (up_rd_q[m_rr].v) begin
         wr_haz = 1'b0;
         for (int w = 0; w < L2_NW; w++) begin
-          if (up_wr_v_mid[w] && (up_wr_q[w].addr[31:6] == up_rd_q[m_rr].addr[31:6])) wr_haz = 1'b1;
+          if (up_wr_q[w].v && (up_wr_q[w].addr[31:6] == up_rd_q[m_rr].addr[31:6])) wr_haz = 1'b1;
         end
         cacheable = !up_rd_q[m_rr].bypass && (up_rd_q[m_rr].total_size == 8'd63) &&
                     (up_rd_q[m_rr].addr[5:0] == 6'd0) && l2_ram_line_ok(up_rd_q[m_rr].addr[31:6]);
@@ -914,6 +917,14 @@ module l2_cache
       dn_aw_rr_q       <= '0;
       up_r_rr_q        <= '0;
       up_rd_rr_q       <= 2'd0;
+      ev_trig_v_q      <= 1'b0;
+      ev_trig_pf_q     <= 1'b0;
+      ev_trig_line_q   <= '0;
+      ev_trig_pch_q    <= 12'd0;
+      ev_fill_v_q      <= 1'b0;
+      ev_fill_pf_q     <= 1'b0;
+      ev_fill_line_q   <= '0;
+      ev_bingo_sent_q  <= 1'b0;
     end else begin
       for (int m = 0; m < L2_NR; m++) begin
         up_rd_q[m]     <= up_rd_d[m];
@@ -947,6 +958,14 @@ module l2_cache
       dn_aw_rr_q       <= dn_aw_rr_d;
       up_r_rr_q        <= up_r_rr_d;
       up_rd_rr_q       <= up_rd_rr_d;
+      ev_trig_v_q      <= ev_trig_v;
+      ev_trig_pf_q     <= ev_trig_pf;
+      ev_trig_line_q   <= ev_trig_line;
+      ev_trig_pch_q    <= ev_trig_pch;
+      ev_fill_v_q      <= ev_fill_v;
+      ev_fill_pf_q     <= ev_fill_pf;
+      ev_fill_line_q   <= ev_fill_line;
+      ev_bingo_sent_q  <= ev_bingo_sent;
     end
   end
 
@@ -959,6 +978,17 @@ module l2_cache
   assign unused_ok = &{1'b0, d_rid[5], d_bid[5], d_bid[2], ev_evict_line[5:0],
                        bk_pf_s3_trig_bop[0], bk_pf_s3_trig_bop[1], bk_pf_s3_trig_bop[2], bk_pf_s3_trig_bop[3],
                        bk_pf_s4_trig_bop[0], bk_pf_s4_trig_bop[1], bk_pf_s4_trig_bop[2], bk_pf_s4_trig_bop[3]};
+
+`ifndef SYNTHESIS
+  for (genvar w = 0; w < L2_NW; w++) begin : g_w16b_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      up_b_cnt_d[w] <= 5'(L2_UP_BQ_N));
+    assert property (@(posedge clk) disable iff (!rst_n)
+      b_push2_v[w] |-> (up_b_cnt_s2[w] < 5'(L2_UP_BQ_N)));
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(b_push1_v[w] && b_push2_v[w] && (b_push1_idx[w] == b_push2_idx[w])));
+  end
+`endif
 
 endmodule
 `default_nettype wire

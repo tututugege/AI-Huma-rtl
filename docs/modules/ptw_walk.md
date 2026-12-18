@@ -3,8 +3,8 @@ module: ptw_walk
 area: memsys
 rtl: rtl/memsys/ptw_walk
 model: trace-model MemSubSystem/include/MemPtwBlock.h、include/PtwWalkPort.h（调度单元 `mem_subsystem.ptw_block`，类 `MemPtwBlock`，阶段 `comb_request`、`comb_feedback`；类全部写在头文件里）
-status: 整核周期与模型逐个相等（fm_gate 68/68 + 定向 l2tlb_pwc.S 9041/9041 + memspec_pf.S 3295/3295，0 FM 差异）
-depth: 44 层（ptw_walk，单模块综合 5446 cells / 21 $mem_v2，2026-11-22，`SYNTH_ABC="strash;balance;map" SYNTH_NO_MEMPRIO=1`，生成门代理，见第 6 节）
+status: Wave 3C W3b（0 周期 `cur_vpn_q`/`cur_root_q`/`cur_stlb_idx_q` 寄存 + STLB SRAM `.addr` 与 `bank_we` 解耦 + `stlb_rd_valid_q`/`stlb_rd_plru_q` 预寄存）已验证（`w3c_dcache_ptw_eq/tb_ptw_eq` 50k 拍 + 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
+depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` SRAM 4 宏, `TEST1=0/RME=0`）：CPL **`0.65 ns` / Slack `−0.05 ns`（等效 `0.72 ns` / 1.39 GHz，较原 `1.243 ns` 缩短 `520 ps`）** / Area `31,752.6 µm²`
 ---
 
 # ptw_walk 设计文档
@@ -129,6 +129,7 @@ depth: 44 层（ptw_walk，单模块综合 5446 cells / 21 $mem_v2，2026-11-22�
 
 ## 10. 变更记录
 
+- 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W3b，严格 0 周期）：① `ptw_walk_engine.sv` 在 `select_any` 时预寄存 `cur_vpn_q`、`cur_root_q` 与 `cur_stlb_idx_q`（带仿真 SVA 核对），非 IDLE 状态下的 `walk_read_addr` 与 `u_l2tlb` 查表/回填地址全部改由纯 FF 驱动（消除 `client_vpn_a` 假组合路径），且在 `sel_client` 2:1 选择之前并行预计算双客户 `vpn[7:0] ^ vpn[16:9]` 哈希索引；② `ptw_walk_l2tlb.sv` 将 STLB 1RW SRAM 地址口改由 `lk_rd_en ? lk_rd_idx : cur_stlb_idx` 直接选择（与 `wr_stlb_way`/`bank_we` 彻底解耦，带 `!(lk_rd_en && wr_stlb)` SVA），并在 `lk_rd_en` 时预寄存目标组的 4b `stlb_rd_valid_q` 与 3b `stlb_rd_plru_q`（`sfence_flush` 时同步清零，带 SVA），消除 `stlb_hit` 与 `wr_stlb_way` 上的 256:1 多路选择长链。
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `ptw_walk` / `ptw_walk_client` / `ptw_walk_engine` / `ptw_walk_l2tlb` 恒为 `1'b1` 的死 `cpu_en` 端口；贯通带默认值的 `sram_cfg` 端口至 STLB 4 颗 `ttg_sram_1rw`（0 周期变化）。
 - 2026-11-29 清理 E：改名 `ptw_state_e` 的 `PW_L1_REQ/WAIT` → `PW_FIRST_REQ/WAIT`、`PW_L2_REQ/WAIT` → `PW_NEXT_REQ/WAIT`，`ptw_walk_engine` 的 `l1_ppn_q` → `next_ppn_q`、`go_level0` → `go_next`、`in_l1_wait/in_l2_wait` → `in_first_wait/in_next_wait`（`l2_` 只指 L2 TLB）（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重（周期不变）。`ptw_walk_l2tlb` 删除本地 `plru_update / plru_victim`（与 `ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim` 逐字相同），改为按名导入后者。

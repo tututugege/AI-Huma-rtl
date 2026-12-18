@@ -39,6 +39,10 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               ptw_dirty_snoop,
   input  logic               ptw_wb_drained,
   input  logic               ptw_l2_mark_discard,
+  input  logic               ptw_event_valid_d,
+  input  logic [XLEN_BITS-1:0] ptw_event_data_d,
+  input  logic [RT_ID_W-1:0] ptw_event_req_id_d,
+  input  logic               ptw_wakeup_walk_d,
   // current state
   output route_owner_e       issued_owner_q,
   output logic [RT_ID_W-1:0] issued_id_q,
@@ -67,7 +71,11 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic               ptw_l2_reissue_q,
   output logic [31:0]        ptw_l2_addr_q,
   output logic [RT_ID_W-1:0] ptw_l2_req_id_q,
-  output logic [3:0]         ptw_l2_axi_id_q
+  output logic [3:0]         ptw_l2_axi_id_q,
+  output logic               ptw_event_valid_q,
+  output logic [XLEN_BITS-1:0] ptw_event_data_q,
+  output logic [RT_ID_W-1:0] ptw_event_req_id_q,
+  output logic               ptw_wakeup_walk_q
 );
 
   wire granted      = (owner_d != OWN_NONE);
@@ -105,7 +113,15 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       ptw_l2_addr_q          <= 32'd0;
       ptw_l2_req_id_q        <= '0;
       ptw_l2_axi_id_q        <= 4'd0;
+      ptw_event_valid_q      <= 1'b0;
+      ptw_event_data_q       <= '0;
+      ptw_event_req_id_q     <= '0;
+      ptw_wakeup_walk_q      <= 1'b0;
     end else begin
+      ptw_event_valid_q      <= ptw_event_valid_d;
+      ptw_event_data_q       <= ptw_event_data_d;
+      ptw_event_req_id_q     <= ptw_event_req_id_d;
+      ptw_wakeup_walk_q      <= ptw_wakeup_walk_d;
       issued_owner_q    <= owner_d;
       issued_addr_q     <= route_addr_d;
       issued_id_q       <= req_id_used;

@@ -220,7 +220,7 @@ module dcache
   logic [1:0]           s2st_replay [NST], st_pw_way [NST];
   logic                 fill_valid, fill_dirty, fill_done, evict_valid;
   logic [1:0]           fill_victim, fill_way_tgt;
-  logic [WAYS-1:0]      fill_clear_oh;
+  logic [WAYS-1:0]      fill_way_oh, fill_clear_oh;
   logic [LINE_BITS-1:0] fill_data, evict_data, evict_data_swb;
   logic [MSHR_IDW-1:0]  fill_done_id;
   logic [LINE_W-1:0]    evict_line;
@@ -291,8 +291,9 @@ module dcache
     .fill_occupies_bank_o(fill_occupies_bank), .s1_rd_bank_busy(s1_rd_bank_busy)
   );
 
-  wire [SET_W-1:0] swb_evict_set = syn_evict_swb_en ? syn_evict_swb_set : s2f_set;
-  wire [1:0]       swb_evict_way = syn_evict_swb_en ? syn_evict_swb_way : fill_victim;
+  // Pure-FF eviction set/way mux (decoupled from u_tag_fs_sram syn_evict_swb_en tag compare!)
+  wire [SET_W-1:0] swb_evict_set = (probe_syn.state == SYN_EVICT_S2) ? probe_syn.syn_set : s2f_set;
+  wire [1:0]       swb_evict_way = (probe_syn.state == SYN_EVICT_S2) ? probe_syn.syn_way : fill_victim;
 
   dcache_swb u_swb (
     .clk(clk), .rst_n(rst_n),
@@ -338,7 +339,8 @@ module dcache
     .swb_wr_en(swb_wr_en), .swb_wr_set(swb_wr_set), .swb_wr_way(swb_wr_way),
     .swb_wr_data(swb_wr_data), .swb_wr_strb(swb_wr_strb),
     .syn_inval_en(syn_inval_en), .syn_inval_set(syn_inval_set), .syn_inval_way(syn_inval_way),
-    .fw_en(fill_valid), .fw_set(s2f_set), .fw_way(fill_way_tgt), .fw_tag(s2f_line[LINE_W-1 -: TAG_W]),
+    .fw_en(fill_valid), .fw_set(s2f_set), .fw_way(fill_way_tgt), .fw_way_oh(fill_way_oh),
+    .fw_tag(s2f_line[LINE_W-1 -: TAG_W]),
     .fw_dirty(fill_dirty), .fw_pf(s2f_pf), .fw_data(fill_data)
   );
 
@@ -379,7 +381,7 @@ module dcache
     .mshr_valid_mask(mshr_valid_mask), .mshr_line_addr(mshr_line_addr),
     .wb_valid_mask(wb_valid_mask), .wb_line_addr(wb_line_addr),
     .fill_valid(fill_valid), .fill_victim(fill_victim), .fill_way_tgt(fill_way_tgt),
-    .fill_clear_oh(fill_clear_oh), .fill_dirty(fill_dirty),
+    .fill_way_oh(fill_way_oh), .fill_clear_oh(fill_clear_oh), .fill_dirty(fill_dirty),
     .fill_data(fill_data), .fill_done(fill_done), .fill_done_id(fill_done_id),
     .evict_valid(evict_valid), .evict_line(evict_line), .evict_data(evict_data),
     .syn_inval_en(syn_inval_en), .syn_inval_set(syn_inval_set), .syn_inval_way(syn_inval_way),

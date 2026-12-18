@@ -45,7 +45,8 @@ module lp_ldq
   output logic [LQW-1:0]      ag_rq [NLD],
   input  lp_l1in_t            l1 [NLD],
   input  lp_tl_t              tl_l [NLD],
-  input  logic [NLD-1:0]      l1_launch,
+  input  logic [NLD-1:0]      l1_launch_pre,
+  input  logic [NLD-1:0]      l1_tlb_ok,
   // P9 MMIO issue
   input  logic                rb_hi_valid,
   input  logic [ROBW-1:0]     rb_hi_rob_idx,
@@ -214,7 +215,7 @@ module lp_ldq
       .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
       .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag(stq_head_tag), .unc_busy(unc_busy),
       .mmw_ok(mmw_ok[e]), .mi_pick(mi_oh[e]),
-      .l1_tgt(l1_tgt), .l1_launch(l1_launch), .kill_cur(kill_cur[e]),
+      .l1_tgt(l1_tgt), .l1_launch_pre(l1_launch_pre), .l1_tlb_ok(l1_tlb_ok), .kill_cur(kill_cur[e]),
       .head_tag(head_tag), .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
       .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
       .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),

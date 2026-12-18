@@ -159,6 +159,7 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   logic [VPN_W-1:0] nc_walk_vpn;
   logic [28:0]      nc_resp_paddr_p1 [1];
   logic [28:0]      nc_resp_paddr_m1 [1];
+  logic             nc_resp_mmio [1];
   logic             nc_peek_ok    [1];
   logic [31:0]      nc_peek_paddr [1];
   /* verilator lint_on UNUSEDSIGNAL */
@@ -172,7 +173,7 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
     .pf_page_set(1'b0), .pf_page_vpn('0),
     .peek_vaddr('{default: '0}), .peek_ok(nc_peek_ok), .peek_paddr(nc_peek_paddr),
     .resp_valid(lane_resp_valid), .resp_result(lane_resp_result), .resp_paddr(lane_resp_paddr),
-    .resp_paddr_p1(nc_resp_paddr_p1), .resp_paddr_m1(nc_resp_paddr_m1),
+    .resp_paddr_p1(nc_resp_paddr_p1), .resp_paddr_m1(nc_resp_paddr_m1), .resp_mmio(nc_resp_mmio),
     .ptw_req_valid, .ptw_req_vpn, .ptw_req_root_ppn, .ptw_resp_consumed(core_ptw_consumed), .ptw_flush,
     .walk_next_v(nc_walk_v), .walk_next_vpn(nc_walk_vpn)
   );

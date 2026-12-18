@@ -103,20 +103,20 @@ depth: Tier 1 28nm PDK (Yosys+PrimeTime STA, clk=0.65ns, compute-node): icache 7
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `icache.sv` | 255 | 顶层：F0 → F1 两级（`f1_q`）、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
+| `icache.sv` | 304 | 顶层：F0 → F1 两级（`f1_q`）、`dc_req_valid/addr` 1 拍输出寄存（`dc_req_v_q/dc_req_addr_q`，切断 W1/W12 到 `mem_route → dcache`）与 1-bit `dc_chan_busy_q/dc_orphan` 在途探针防混叠护栏、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
-| `icache_ctl.sv` | 238 | 例化下面各块，选择、寄存器、冲刷合并、存储侧输出 |
-| `icache_arr.sv` | 240 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份 `icache_tag_bank`（Even/Odd）、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
-| `icache_tag_bank.sv` | 57 | 单 bank 纯 1D 标签/有效位 FF 存储叶子（`tag_q[128]` 80b 宽 + `valid_q[128]` 4b 宽，全 1D packed 端口，便于等价性验证按 word-level memory 抽象） |
-| `icache_itlb.sv` | 260 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
+| `icache_ctl.sv` | 312 | 例化下面各块，选择、寄存器、冲刷合并、`mem_resp_ready` 纯寄存器化（切断 W11）、存储侧输出 |
+| `icache_arr.sv` | 272 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份 `icache_tag_bank`（Even/Odd）、A / B 两路命中比较、第一个无效路、SRRIP 选路与更新、FDIP 回填写口 |
+| `icache_tag_bank.sv` | 72 | 单 bank 纯 1D 标签/有效位 FF 存储叶子（`tag_q[128]` 80b 宽 + `valid_q[128]` 4b 宽，全 1D packed 端口，便于等价性验证按 word-level memory 抽象） |
+| `icache_itlb.sv` | 261 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
 | `icache_idle.sv` | 58 | 空闲态一步 |
-| `icache_swap.sv` | 125 | 缺失服务一步 |
-| `icache_kill.sv` | 90 | 取消一步 |
+| `icache_swap.sv` | 166 | 缺失服务一步 |
+| `icache_kill.sv` | 82 | 取消一步（不发无效探针，`r_n.ifu_ready = (r_n.state == IC_IDLE)`） |
 | `icache_probe.sv` | 72 | 探针一步 |
 | `icache_txn.sv` | 40 | 响应分类 |
 | `icache_resp.sv` | 54 | A 块取指组切片：16 个槽半字 + 槽 15 之上的半字 |
-| `icache_fdip.sv` | 282 | FDIP 预取：S2 地址去重队列、预取事务、1 项回填缓冲 |
+| `icache_fdip.sv` | 325 | FDIP 预取：S2 地址去重队列、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
 
 状态：`ic_regs_t` 共 136 位（请求有效 1、请求 pc 64、`ifu_ready` 1、状态 3、缺失事务号有效 1 + 号 4（`IC_TXID_W`）、`ready_seen` 1、在途 16 + 被取消 16（`IC_TXID_N`）、探针 3 位控制 + 字号 4、`ppn` 20、替换指针 2（`IC_WAY_W`））；两个 512 位的数据寄存器 `resp_line_q`（响应行）、`probe_line_q`（探针行，按字写使能）；阵列；替换状态 `repl_q`（`IC_SETS` = 256 组 × `IC_RB` = 8 位，复位清 0，`fence.i` 不清）；F0 → F1 寄存器 `f1_q`；FDIP 的队列、事务槽和回填缓冲；ITLB 的 64 项。
 
@@ -124,7 +124,13 @@ depth: Tier 1 28nm PDK (Yosys+PrimeTime STA, clk=0.65ns, compute-node): icache 7
 
 ### 一次冲刷拍里的双步
 
-预译码冲刷那一拍（`invalidate = 1`）模型先做取指步 N，再做取消步 K。RTL 一次组合求值：`R1 = kill1 ? K(R0) : N(R0)`（`kill1 = refetch | fence_i`），`R2 = invalidate ? K(R1) : R1`，`R2` 是时钟沿装载的值。取指组和阵列写口只看第一步（`resp_valid = !kill1 & ...`，不含 `invalidate`），存储侧输出（AXI 请求、`mem_resp_ready`、DCache 探针请求）取最后一步：`invalidate ? K(R1) : (kill1 ? K(R0) : N(R0))`。冲刷拍里 K 在 SWAP_IN 会先走一次探针；若本拍起始处于 `IC_IDLE`（`invalidate && is_idle`），`icache_ctl` 与模型 `ICacheTop::invalidate_step` 均抑制无效的 demand DCache probe。
+预译码冲刷那一拍（`invalidate = 1`）模型先做取指步 N，再做取消步 K。RTL 一次组合求值：`R1 = kill1 ? K(R0) : N(R0)`（`kill1 = refetch | fence_i`），`R2 = invalidate ? K(R1) : R1`，`R2` 是时钟沿装载的值。取指组和阵列写口只看第一步（`resp_valid = !kill1 & ...`，不含 `invalidate`）；`mem_req_valid` 在 `invalidate` 或 `kill1` 时拉低；`mem_resp_ready` 完全由第一步寄存器态与响应 ID 决定（`drop_resp || (!kill1 && !is_idle && swap_mem_resp_ready)`，`u_k1_a/u_k1_b` 固定接 `mem_resp_valid = 0`，彻底切断 `icache_arr/hit` 与 `invalidate` 到 `mem_resp_ready → l2_cache` 的组合路径，并由 SVA 校验 `is_idle && !kill1 && invalidate` 下 `k1_b_mrr == k1_a_mrr`）；DCache 探针请求在 `kill1 || invalidate` 时不再发出无效探针，并在 `icache` 顶层经 1 拍输出寄存器（`dc_req_v_q / dc_req_addr_q`）驱动至 `mem_route`（彻底切断 `invalidate` 与 `u_fdip` 到 `mem_route → dcache` 的跨模块路径）。
+
+### FDIP 3 级解耦预取流水（`icache_fdip`）
+
+- **Stage P0（VA 队列弹出 + L0 ITLB 翻译 → `pk_*_q`）**：仅看纯寄存器条件 `!refetch && !fence_i && (!pk_v_q || !pk_chk_v_q) && qn_mid != 0`，在保持 1 行/拍命中流式扫描的同时与下游探针/Tag 查表完全解耦，防止 `u_arr` 或 `probe_v_q` 串入 8 项去重 CAM（`q_va_q`）；
+- **Stage P1（1 拍 ICache Tag 预过滤 → `pk_chk_*_q`）**：`arr_peek_index/tag` 纯由 `pk_idx_q / pk_pa_q[31:12]` 驱动（不再按 `probe_v_q` 复用），当 `!pk_chk_v_q && pk_v_q` 时将 `!arr_peek_hit` 过滤结果打入 `pk_chk_v_q / pk_chk_pa_q / pk_chk_idx_q`；
+- **Stage P2（去重与 1-beat DCache 探针发射）**：仅由 `pk_chk_*_q` 驱动 `fdip_dc_req_valid/addr`（再经 `icache` 顶层 1 拍输出寄存送往 `mem_route`）；探针完成后不再重复组合读 `arr_peek_hit`（`icache_arr` 回填侧 `!ff_hit_any` 已保证零重复写入）。
 
 ## 5. 一拍内的数据流
 
@@ -140,7 +146,7 @@ depth: Tier 1 28nm PDK (Yosys+PrimeTime STA, clk=0.65ns, compute-node): icache 7
 4. 空闲态一步：**快速通路**——本拍新来的请求且 ITLB 已有回答（`fast = !req_valid_q & req_valid & ppn_valid`），命中或页故障就当拍回答；**登记通路**——否则请求登记到槽里，之后每拍用登记的 pc 重试，直到答出。登记的请求缺失（`ppn_valid & !page_fault & !hit`）则分配一个空闲事务号，进 `IC_SWAP_REQ`；
 5. 缺失服务：发 AXI 读（`mem_req_valid = SWAP_REQ & !accepted`）；被接收后若响应还没到，进 `SWAP_WAIT`；响应到（`gnt`）后若探针已完成就回填，否则进 `WAIT_DC`；回填：写一路（`tw_we = finish & !不缓存`），同拍把行作为取指响应；探针 16 个字全命中时，回填并响应的是探针行（DCache 里的更新数据），否则是内存行；
 6. 取消：`refetch | fence_i` 时 K：丢掉登记请求、`ifu_ready` 置 0；在途缺失：请求已经出去（或本拍被接收）就把事务号标为"被取消"，迟到的响应由 `icache_txn` 判为丢弃并用 `mem_resp_ready` 吞掉；若请求已经 `ready` 但接收脉冲还没来则进 `CANCEL_WAIT` 等一拍；否则直接释放；
-7. `icache_ready` 来自寄存器；取消后 `ifu_ready` 当拍恢复（除非 AXI 接收脉冲还要等，由 `accepted_now` 压住），这是固定行为，没有开关。
+7. `icache_ready` 来自寄存器；取消后 `ifu_ready` 当拍恢复（`r_n.ifu_ready = (r_n.state == IC_IDLE)`，仅在等待 AXI 接收脉冲进入 `IC_CANCEL_WAIT` 时拉低，与模型一致），这是固定行为，没有开关。
 
 **替换状态（SRRIP）**：RRPV（re-reference prediction value，再访问预测值，0 = 预计很快再用，3 = 预计很久不用）。
 
@@ -196,7 +202,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 - `replace_idx` 仍是一个**全局**寄存器（不是每组一个），存的是 `gnt` 那一拍选出的路（`replace_idx = replace_next`）；`WAIT_DC` 态回填用这个存下来的路（`tw_way = wdc ? r.replace_idx : replace_next`）；不缓存的取指不动它；查表读无效时选路退回"指针 +1"（模型同样）；
 - SRRIP 的替换状态不随 `fence.i` 清除（有效位清掉后先用无效路，旧状态只影响之后的选路），模型同样；
 - `ppn_r`（缺失的物理页号）在登记通路每次 ITLB 有回答（非故障）都更新；
-- 冲刷拍里 K 可能新发探针请求；
+- 冲刷拍里 K 不再新发死探针请求（Wave 3A W1，与模型同步）；
 - ITLB 在登记请求有效的每一拍都被查询（含缺失服务期间）；`tlb_mmu_core` 的 `FETCH` 参数关掉 DTLB 才有的"提前回填 / 消费"路径；
 - `ptw_walk_flush` 复位后第一拍也置位：参考的初始化调用把 ITLB 的 flush 留在遍历器口上；
 - ITLB 前提 `itlb_flush ⇒ refetch`（后端 SFENCE.VMA 同时冲刷流水线）：RTL 用"fence > cancel > translate"的优先级，并加了仿真断言（`icache_itlb.sv`）。
@@ -227,6 +233,10 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-18（Wave 3A `icache` >1.0 GHz 三面时序墙根治 W1 / W11 / W12，`rtl/w3a-icache-timing`，同步 `trace-model` `icache_module.cpp` / `icache_top.h` / `icache_top.cpp`）：
+  1. **W11（`icache_ctl.sv`，`0-cycle`）**：移除 `idle_enter_swap` 与 `invalidate`（`u_k1`）对 `mem_resp_ready` 的组合依赖（`u_k1_a/u_k1_b` 接 `mem_resp_valid=0`，`mem_resp_ready = drop_resp || (!kill1 && !is_idle && swap_mem_resp_ready)` 纯寄存器驱动，附 SVA 证明 `is_idle && !kill1 && invalidate |-> k1_b_mrr == k1_a_mrr`），彻底切断 FTQ → `icache_arr/hit` → `mem_resp_ready → l2_cache` 组合链；
+  2. **W1（`icache_ctl.sv` / `icache_kill.sv` / `icache.sv`）**：取消 `icache_kill` 的死探针发射（`ctl_dc_req_valid = !invalidate && !kill1 && n_dc_v`，`demand_dc_busy` 纯寄存器化；同时清理 `icache_kill.sv` 遗留的 `&& !accepted_now` 滞后补丁，使 `r_n.ifu_ready = (r_n.state == IC_IDLE)` 严格对齐 `icache_module.cpp`），并在 `icache.sv` 对 `dc_req_valid/dc_req_addr` 增加 1 拍输出寄存器 `dc_req_v_q/dc_req_addr_q` 与 1-bit `dc_chan_busy_q/dc_orphan` 孤儿探针防混叠护栏（附 SVA `!(dc_req_v_q && dc_req_v_d)` 与 `!(dc_chan_busy_q && dc_req_v_d)`，防止被取消的 demand 探针迟到 `dc_resp_miss` 错配给后续 FDIP 探针造成脏行失一致），彻底斩断 `invalidate` 与 `u_fdip` 到 `mem_route → dcache` 的跨模块路径；
+  3. **W12（`icache_fdip.sv`）**：在 `pk_*_q`（L0 ITLB 翻译）与 DCache 探针发射之间插入 1 拍 Tag 预过滤寄存器 `pk_chk_*_q`（`pk_chk_pa_d/pk_chk_idx_d` 无条件前递，使 `arr_peek_hit` 仅扇出 1-bit `pk_chk_v_d`），`arr_peek_index/tag` 纯由 `pk_idx_q/pk_pa_q[31:12]` 驱动，移除探针完成侧重复 `!arr_peek_hit`（回填侧 `icache_arr` `!ff_hit_any` 已护栏），且 Stage P0 队列弹出仅看纯 FF `(!pk_v_q || !pk_chk_v_q)`（在保持 1 行/拍命中流式扫描的同时彻底切断 `u_fdip/probe_v_q → u_arr → {u_fdip/q_va_q, dc_req_*}` 55 级组合环）。
 - 2026-12-06（EXP-088 Wave 9，`exp/timing-w9`，同步 `trace-model` `icache_top.cpp`）：`icache_itlb.sv` 将 FDIP 只读 `peek_fdip_*` 改为直接查 8 项 L0 ITLB（裸机/M-mode 维持直通恒等映射），`u_core` 参数缩为 **`NPEEK=0`**，彻底删除 64-entry L1 ITLB peek CAM 与 64:1×70b mux。12nm PDK 1.5 GHz (`dc-ultra-fast`, `real`) `front_top` 原 Top 10 `u_fdip/qh_q → u_itlb/u_pk_lookup` 100% 清除，CPL `1.39 → 1.34 ns`（−50 ps）、TNS `−62.3k → −60.7k`、面积净省 `2,831 µm²`；SPEC06 386 点仅 `−0.01%` IPC。
 - 2026-12-04（Wave 6，`rtl/timing-w6`，同步 `trace-model` `icache_top.cpp`）：① `icache_itlb.sv` 新增 **8 项 PLRU L0 ITLB**（`L0_ENTRIES = 8`）：Sv39 启用时（`satp[63:60]==8 && priv!=3`）先查 8 项小表（命中 0 额外周期返回 `ppn_valid/ppn`），L0 缺失时当拍查 64 项 L1 `tlb_mmu_core` 并返回 `ppn_valid=0`（自然停顿 1 拍），L1 命中则在时钟沿按 PLRU 回填 L0（L1 故障则打入 1 项 `l0_fault_v_q` 下拍返回）；`itlb_flush` 或 `(satp, privilege)` 变化时清空 L0，裸机/M-mode 直接旁路；彻底切断 64 项 L1 ITLB CAM 到 `icache_arr` Tag 比较与 `icache_ctl` FSM 的组合长链；② `icache_ctl.sv` 拆分并行 `u_k1_a`/`u_k1_b`。SPEC06 386 点实测代价仅 `−0.06%` IPC（相比固定 3 级流水 `−1.02%` 收回 94%）。
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：① `icache_itlb.sv` 增加单顶项 L0 ITLB（上次翻译页快表）并对 PTW 响应打一拍寄存，缩短 F0 翻译路径；② `icache_fdip.sv` / `icache.sv` 拆平 FDIP 队列更新与回填控制；③ `icache_ctl.sv` 在 `invalidate && is_idle` 时抑制无效 demand DCache probe（同步 `trace-model` `icache_top.cpp` / `icache_top.h`）。验证：`lint_chip` 0、`fm_gate` 77/77（0 周期差）、Linux 26/26 窗 PT/UP 全等。

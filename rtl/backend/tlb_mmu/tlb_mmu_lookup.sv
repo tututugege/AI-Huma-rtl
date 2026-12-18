@@ -31,12 +31,28 @@ module tlb_mmu_lookup import tlb_mmu_pkg::*; #(
   assign hit = |match;
 
   if (HAS_ADJ) begin : g_adj
-    logic [XLAT_W-1:0] xlat_vec [ENTRIES];
+    // Hierarchical 4x16 + 4->1 one-hot mux (splits flat 64->1 tree for lower delay and wiring congestion)
+    localparam int NGRP  = (ENTRIES >= 4) ? 4 : 1;
+    localparam int GSIZE = ENTRIES / NGRP;
+    logic [XLAT_W-1:0] grp_out [NGRP];
     logic [XLAT_W-1:0] xlat_bits;
-    always_comb begin
-      for (int i = 0; i < ENTRIES; i++) xlat_vec[i] = XLAT_W'(entry_xlat[i]);
+
+    for (genvar g = 0; g < NGRP; g++) begin : g_sub
+      logic [GSIZE-1:0]  g_sel;
+      logic [XLAT_W-1:0] g_vec [GSIZE];
+      always_comb begin
+        for (int i = 0; i < GSIZE; i++) begin
+          g_sel[i] = match[g * GSIZE + i];
+          g_vec[i] = XLAT_W'(entry_xlat[g * GSIZE + i]);
+        end
+      end
+      ttg_onehot_mux #(.N(GSIZE), .W(XLAT_W)) u_sub (.sel(g_sel), .data(g_vec), .out(grp_out[g]));
     end
-    ttg_onehot_mux #(.N(ENTRIES), .W(XLAT_W)) u_mux (.sel(match), .data(xlat_vec), .out(xlat_bits));
+
+    always_comb begin
+      xlat_bits = '0;
+      for (int g = 0; g < NGRP; g++) xlat_bits = xlat_bits | grp_out[g];
+    end
     assign xlat = tlb_mmu_xlat_t'(xlat_bits);
   end else begin : g_noadj
     logic [BASE_W-1:0]  entry_base [ENTRIES];
@@ -45,16 +61,17 @@ module tlb_mmu_lookup import tlb_mmu_pkg::*; #(
     always_comb begin
       for (int i = 0; i < ENTRIES; i++) begin
         entry_base[i] = {entry_xlat[i].level, entry_xlat[i].ppn, entry_xlat[i].perm};
-        unused_adj[i] = ^{entry_xlat[i].ppn_p1, entry_xlat[i].ppn_m1};
+        unused_adj[i] = ^{entry_xlat[i].ppn_p1, entry_xlat[i].ppn_m1, entry_xlat[i].is_mmio};
       end
     end
     ttg_onehot_mux #(.N(ENTRIES), .W(BASE_W)) u_mux (.sel(match), .data(entry_base), .out(base_bits));
     assign xlat = '{
-      level:  base_bits[PPN_W + PERM_W +: LVL_W],
-      ppn:    base_bits[PERM_W +: PPN_W],
-      ppn_p1: '0,
-      ppn_m1: '0,
-      perm:   base_bits[0 +: PERM_W]
+      level:   base_bits[PPN_W + PERM_W +: LVL_W],
+      ppn:     base_bits[PERM_W +: PPN_W],
+      ppn_p1:  '0,
+      ppn_m1:  '0,
+      perm:    base_bits[0 +: PERM_W],
+      is_mmio: 1'b0
     };
   end
 

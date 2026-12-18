@@ -77,6 +77,9 @@ module dcache_pf
 
   logic              pfi_r_v_q;
   logic [LINE_W-1:0] pfi_r_line_q;
+  logic              fill_r_v_q;
+  logic [LINE_W-1:0] fill_r_line_q;
+  logic              fill_r_is_pf_q;
   logic              push_r_v_q;
   logic [LINE_W-1:0] push_r_line_q;
   logic [1:0]        push_r_vcolor_q;
@@ -131,7 +134,7 @@ module dcache_pf
   dcache_pf_berti_hist u_hist (
     .clk, .rst_n, .cyc_q,
     .pfi_en(pfi_r_v_q), .pfi_pline(pfi_r_line_q),
-    .fill_valid, .fill_pline(fill_line), .fill_is_pf,
+    .fill_valid(fill_r_v_q), .fill_pline(fill_r_line_q), .fill_is_pf(fill_r_is_pf_q),
     .trn_v(trn_pop), .trn_miss(trnq_q[0].miss), .trn_pc(trnq_q[0].pc),
     .trn_vline(trnq_q[0].vline), .trn_pline(trnq_q[0].pline),
     .srch_stall(srch_r_v_q || tab_busy),
@@ -413,6 +416,9 @@ module dcache_pf
       xa_cnt_q        <= '0;
       pfi_r_v_q       <= 1'b0;
       pfi_r_line_q    <= '0;
+      fill_r_v_q      <= 1'b0;
+      fill_r_line_q   <= '0;
+      fill_r_is_pf_q  <= 1'b0;
       push_r_v_q      <= 1'b0;
       push_r_line_q   <= '0;
       push_r_vcolor_q <= 2'd0;
@@ -426,6 +432,9 @@ module dcache_pf
       for (int i = 0; i < TRNQ_N; i++) trnq_q[i] <= trnq_d[i];
       pfi_r_v_q       <= s2_pf_alloc_v;
       pfi_r_line_q    <= s2_pf_alloc_line;
+      fill_r_v_q      <= fill_valid;
+      fill_r_line_q   <= fill_line;
+      fill_r_is_pf_q  <= fill_is_pf;
       push_r_v_q      <= next_push_v;
       push_r_line_q   <= next_push_line;
       push_r_vcolor_q <= next_push_vcolor;
