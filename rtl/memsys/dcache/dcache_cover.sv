@@ -48,7 +48,7 @@ module dcache_cover
     st_find = 1'b0;
     st_conf = 1'b0;
     req_bank_conflict = 1'b0;
-    for (int j = 1; j < NSLOT; j++)
+    for (int j = 1; j < NLD; j++)
       for (int i = 0; i < j; i++)
         if (slot_valid[j] && slot_replayed[j] && slot_valid[i] && !slot_replayed[i] &&
             slot_addr[i][SB_OFF +: WBANK_W] == slot_addr[j][SB_OFF +: WBANK_W]) req_bank_conflict = 1'b1;

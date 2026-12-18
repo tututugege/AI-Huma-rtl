@@ -22,12 +22,14 @@ module lp_rp
   input  logic [SQ-1:0]       alive_w,
   input  logic [SQ-1:0]       alive_fl,
   input  lp_ldq_t             ldq_q [LQ],
+  input  logic [XLEN_BITS-1:0] sq_vaddr [SQ],
   output logic [NRP-1:0]      rp_v_q,
   output logic [LQW-1:0]      rp_ldq_q [NRP],
   output lp_rp_ent_t          rp_f_q [NRP],
   output logic [LQ-1:0]       rp_pick,
   output logic                srp_v_q,
   output logic [SQW-1:0]      srp_stq_q,
+  output logic [XLEN_BITS-1:0] srp_vaddr_q,
   output logic [SQ-1:0]       srp_take
 );
 
@@ -165,8 +167,9 @@ module lp_rp
   // STA replay register: store with a pending DTLB retry, taken when free (outside flush/mispred cycles so trp_vec
   // uses registered alive_w instead of alive_post). Rotates via prefix_or_ge (no 64-bit barrel shifter).
   logic [SQ-1:0]  trp_vec, trp_hi, trp_oh_hi, trp_oh_lo, trp_oh, trp_ge_q, trp_ge_d, trp_hi_ge, trp_lo_ge;
-  logic [SQW-1:0] trp_ix, srp_new;
-  logic           trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
+  logic [SQW-1:0]       trp_ix, srp_new;
+  logic [XLEN_BITS-1:0] trp_vaddr;
+  logic                 trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
   always_comb begin
     srp_v_c      = srp_v_q && !srp_cons && alive_fl[srp_stq_q];
     trp_vec      = trp_v & alive_w;
@@ -182,6 +185,7 @@ module lp_rp
   ttg_first_set #(.N(SQ)) u_trp_hi (.req(trp_hi),  .onehot(trp_oh_hi), .any(trp_any_hi));
   ttg_first_set #(.N(SQ)) u_trp_lo (.req(trp_vec), .onehot(trp_oh_lo), .any(trp_any_lo));
   ttg_onehot_to_idx #(.N(SQ)) u_trpi (.onehot(trp_oh), .idx(trp_ix));
+  ttg_onehot_mux #(.N(SQ), .W(XLEN_BITS)) u_trp_va (.sel(trp_oh), .data(sq_vaddr), .out(trp_vaddr));
   assign srp_take = srp_take_any ? trp_oh : '0;
 
   always_ff @(posedge clk) begin
@@ -192,7 +196,10 @@ module lp_rp
       srp_v_q   <= srp_v_c || srp_take_any;
       trp_ge_q  <= trp_ge_d;
     end
-    if (srp_take_any) srp_stq_q <= srp_new;
+    if (srp_take_any) begin
+      srp_stq_q   <= srp_new;
+      srp_vaddr_q <= trp_vaddr;
+    end
   end
 
 endmodule

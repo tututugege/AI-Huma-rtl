@@ -15,6 +15,7 @@ module lp_out
   input  logic [CNTW-1:0]     tail_tag_q,
   input  logic [CNTW-1:0]     stq_free_q,
   input  logic [CNTW-1:0]     ccount_q,
+  input  logic                wcb_any_valid,
   output logic [SQW-1:0]      o_stq_tail,
   output logic                o_stq_tail_flag,
   output logic [CNTW-1:0]     o_stq_free,
@@ -38,7 +39,7 @@ module lp_out
   assign o_stq_tail      = tail_tag_q[SQW-1:0];
   assign o_stq_tail_flag = tail_tag_q[SQW];
   assign o_stq_free      = stq_free_q;
-  assign o_committed_store_pending = (ccount_q != '0);
+  assign o_committed_store_pending = (ccount_q != '0) || wcb_any_valid;
 
   always_comb begin
     o_ldq_alloc_valid = '0;

@@ -3,8 +3,8 @@ module: dcache
 area: memsys
 rtl: rtl/memsys/dcache（除 dcache_pf.sv，它有自己的文档 dcache_pf.md）
 model: trace-model MemSubSystem/RealDcache.cpp、WriteBuffer.cpp、MSHR.cpp、DcacheConfig.cpp 及对应头文件（三个调度单元 `mem_subsystem.dcache_`（类 `RealDcache`，阶段 `comb_stage2`、`comb_stage1`）、`mem_subsystem.wb_`（`WriteBuffer`）、`mem_subsystem.mshr_`（`MSHR`），后两者各有 `comb_axi_to_dcache`、`comb_dcache_to_axi`）
-status: Timely-Berti 整核已验证（lint 0/0，dcache_pf_eq 400k 拍 0 差，fm_gate 78/78 0 周期差 0 SVA，soc_gate 10/10，rv64gc Linux 26/26 窗 143.1M 指令 PT/UP 逐拍全等，SPEC06 386 点 geomean_ipc 2.4281 / +1.29%）
-depth: 12nm PDK RVT+LVT 1.5 GHz (`0.667 ns`, `dc-ultra`, `real` 40 宏, `TEST1=0/RME=0`)：`dcache` WNS −0.36 ns / CPL 0.97 ns（较 `main @ 87ac156` `-0.36 ns / 0.97 ns` 零退化）/ TNS −16,639.93 ns / 面积 296,333.10 µm²（较基线 280,867.36 µm² +15.47k µm² / +5.5%，DC_LINK_STATUS=1）
+status: Opt-4B Store 口裁剪（`3→1`, `SWB 8→4`, `DC_ST_NOBANK=1`）整核已验证（`lint` 0/0，`lp_wcb_eq` 200k 拍 PASS，`l1d_vipt_eq` 6/6 + 3/3 故障注入 PASS，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 11/11 PASS，rv64gc Linux 26/26 窗 145.6M 指令 PT/UP 逐拍全等，SPEC06 386 点 `2.4705→2.4838` / `+0.54%`，SPEC17 124 点 `+0.18%`）
+depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667 ns`, `real` SRAM, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：BASE `284,090.0 µm²` / `40` 宏 / WNS `−0.82 ns` / reg2reg `−0.79 ns` / TNS `−30,634.8` → NEW **`256,819.8 µm²`（`−27,270.2 µm²` / `−9.6%`：`u_swb −11.59k`、`u_arr −2×256×80 Tag SRAM −7.75k`、`u_mshr −3.80k`、`u_wb −3.41k`）/ `38` 宏（`−2`）/ WNS `−0.74 ns`（`+80 ps`）/ reg2reg `−0.71 ns`（`+80 ps`）/ TNS `−25,816.9`（`+4,818 ns`）**
 ---
 
 # dcache 设计文档
@@ -31,14 +31,14 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | --- | --- | --- |
 | 组数 / 路数 / 行大小 | 256 组 × 4 路 × 64 字节 = 64 KiB | `DCACHE_SETS_NUM`、`DCACHE_WAYS_NUM`、`DCACHE_LINE_SIZE` |
 | 地址划分（VIPT 方案 B） | 行内偏移 `[5:0]`，组号 `VA[13:6]`（8 位 = `{vcolor[1:0], PA[11:6]}`），tag `PA[31:12]`（20 位全 PPN） | `DCACHE_OFFSET_BITS`、`DCACHE_SET_BITS`、`DCACHE_COLOR_BITS`、`DCACHE_TAG_BITS` |
-| bank | 8 个双字交错 1RW bank，bank 号 = 双字偏移 = `VA[5:3]`（`WBANKS = 8`，`WBANK_W = 3`）；每个 bank 覆盖全部 256 组（`SETS = 256`）的 64 位数据字，映射为 `8 × 4 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`sm12_hsrf_256x64_wm`）；Tag 阵列按请求口复制为 8 份（7 请求槽 + 1 填充快照）`ttg_sram_1rw(256, 80, MASK_W=4)`（`sm12_hsrf_256x80_wm` 零浪费，共 **40 颗** 真 6T 1RW 宏） | EXP-076 / VIPT 方案 B，`dcache_pkg` |
-| SWB（写合并缓冲） | 8 项按 `(set, way)` 行合并的 Load 优先 Store Write-Coalescing Buffer（`dcache_swb.sv`，`SWB_N = 8`）；S2 store 命中先写 SWB（含合并第二字 `st_req_l2`），空闲 bank 免费回填 1RW Data SRAM；`used_q + s2_st_cnt > SWB_N - NST`（>5）时提前抢占 1RW bank 排空，并在抢占后仍超限时反压 S1 store（Load 永不被 SWB 反压）；支持 S2 Load/ICache 探针按字节前递及 S2 脏牺牲行驱逐按字节合并 | EXP-076，`dcache_swb.sv` |
-| 数据字 | 与 LSU 交换的字宽 `DW = XLEN_BITS = 64`；行内按 `DWORDS = 512/64 = 8` 个 64 位字；AXI 一侧仍是 16 个 32 位字（`WORDS = DCACHE_WORD_NUM = 16`） | `dcache_pkg` |
+| bank | 8 个双字交错 1RW bank，bank 号 = 双字偏移 = `VA[5:3]`（`WBANKS = 8`，`WBANK_W = 3`）；每个 bank 覆盖全部 256 组（`SETS = 256`）的 64 位数据字，映射为 `8 × 4 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`sm12_hsrf_256x64_wm`）；Tag 阵列按请求口复制为 6 份（4 Load + 1 Store + 1 填充快照）`ttg_sram_1rw(256, 80, MASK_W=4)`（`sm12_hsrf_256x80_wm`，共 **38 颗** 真 6T 1RW 宏，较旧 40 颗省 **2 颗** `256×80` 宏）；3-Color Tag Probe 复用 `{u_tag_fs_sram, u_tag_st_sram[0]}`（`PROBE_PORTS = 2`，Load Tag SRAM 零 mux）；`DC_ST_NOBANK=1`：Store 不读 1RW Data SRAM、不参与 8-bank 冲突仲裁且不置位 `s1_rd_bank_busy`（仅需 `!fill_occupies_bank && !st_swb_full`） | EXP-076 / VIPT 方案 B / Opt-4B，`dcache_pkg` |
+| SWB（写合并缓冲） | 4 项按 `(set, way)` 行合并的 Load 优先 Store Write-Coalescing Buffer（`dcache_swb.sv`，`SWB_N = DCACHE_SWB_ENTRIES = 4`，`NST = 1`）；S2 store 命中直接将 512b 行数据 + 64b 字节使能合入 SWB，空闲 bank 免费回填 1RW Data SRAM；`used_q + s2_st_cnt > SWB_N - NST`（>3）时提前抢占 1RW bank 排空，并在抢占后仍超限时反压 S1 store（Load 永不被 SWB 反压）；支持 S2 Load/ICache 探针按字节前递及 S2 脏牺牲行驱逐按字节合并 | EXP-076 / Opt-4B，`dcache_swb.sv` |
+| 数据字 | Load 字宽 `DW = XLEN_BITS = 64`（行内 `DWORDS = 8` 个 64 位字）；Store 口直接收 LSU Micro-WCB 的 64B 行写（`LINE_BITS = 512` 位数据 + `LINE_BYTES = 64` 位字节使能）；AXI 一侧为 16 个 32 位字（`WORDS = DCACHE_WORD_NUM = 16`） | `dcache_pkg` |
 | 替换 | 每组 3 位树形 PLRU（4 路），牺牲路 = 第一个无效路，否则按 PLRU | `ttg_util_pkg::ttg_plru4_touch`（`dcache_arr`）、`ttg_plru4_victim`（`dcache_s2_fill.sv`） |
 | MSHR | 16 项，id 4 位（`DCACHE_MSHR_ENTRIES`、`DCACHE_MSHR_BITS`），空闲计数 5 位（`CNT_W`，0..16） | EXP-048 |
 | WB | 8 项，环形队列（`DCACHE_WB_ENTRIES`） | |
-| 端口 | 4 个 load 口（`NLD`）、3 个 store 口（`NST`），7 个请求槽（`NSLOT`）；最后一个 load 口（`P3 = NLD - 1`）被 ICache 探测和页表遍历共用 | `LSU_LDU_COUNT`、`LSU_STA_COUNT`、`memcpu_pkg` |
-| 合并的第二个 store 字 | 每个 store 口一拍可带第二个字（`st2_t`，strb 为 0 表示没有） | EXP-024，模型 `LSU_PIPE_MERGE` |
+| 端口 | 4 个 load 口（`NLD`）、1 个 store 口（`NST = DCACHE_STORE_PORTS = 1`），5 个请求槽（`NSLOT = 5`）；最后一个 load 口（`P3 = NLD - 1`）被 ICache 探测和页表遍历共用 | `LSU_LDU_COUNT`、`DCACHE_STORE_PORTS`、`memcpu_pkg` |
+| Store 整行写接口 | 1 口直接携带 512b 行数据 + 64b 字节使能（旧 `st2_t` / `st_req_l2` 已随 `lp_wbuf` 删除） | Opt-4B，`dcache_pkg` |
 | 隐藏重试 | 总是开（分级 LSU 是唯一的 LSU） | `dcache_s1` |
 | 预取开关 | 无（预取器固定实例化；原参数 `PF_EN` 2026-11-28 删除） | |
 | 时钟节拍 | `AXI_SUBSYSTEM_FREQ_DIV = 1`：存储域和 CPU 同频（原 `cpu_phase0` / `phase0` 已于 `rtl/tapeout-hier` 删除，见 [core_tile.md](core_tile.md)） | |
@@ -52,7 +52,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | 入 | `ld_req_valid/addr/pc/va/id/replay [NLD]` | load 请求（EXP-048 M3 新增 32 位 `pc` 与 39 位 Sv39 `va` 供 Berti 训练）
 | 双向 | `pf_xq_*` / `pf_xq_pop` / `pf_xans_*` | EXP-048 M3：Berti 跨页虚拟地址候选送 LSU 空闲 DTLB 口翻译，命中物理行回填预取器
 | 入 | `ld_req_valid/addr/id/replay [NLD]` | （旧端口名对照）load 请求：地址、32 位请求 id（第 31 位是"路由块的请求"标记，见 mem_route.md）、`replay` 为 LSU 重发标志（重发的请求和隐藏重试不参与预取训练，`slot_perf_replay`，见 dcache_pf.md） |
-| 入 | `st_req_valid/addr/data/strb/l2/id [NST]` | store 请求：数据、字节使能、第二个字 `st_req_l2`、id |
+| 入 | `st_req_valid/addr/vcolor/data/strb/id [NST]` | store 请求（`NST = 1`）：64B 对齐物理行地址、2b VIPT 虚拟色、512b 行数据、64b 字节使能、32b id（来自 `lp_wcb` 槽号） |
 | 入 | `icache_req [2:0]` | 本拍哪个 load 口上是 ICache 的探测（`NLD` 表示没有） |
 | 入 | `mshr_req_accepted/_id`、`mshr_resp_valid/_id/_data[16]` | AXI 读主口：请求被接受、整行返回 |
 | 入 | `wb_req_accepted`、`wb_resp_valid` | AXI 写主口：请求被接受、写响应 |
@@ -189,6 +189,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B Store 口裁剪 `3→1` + SWB `8→4` + `DC_ST_NOBANK=1`）：`dcache_pkg` 切至 `NST = DCACHE_STORE_PORTS = 1`、`NSLOT = 5`、`SWB_N = DCACHE_SWB_ENTRIES = 4`、`PROBE_PORTS = 2`，删除 `st2_t` 与 `line_merge_n` 改用 512b/64b 直接按字节合并；`dcache_arr` 裁剪 2 颗 `sm12_hsrf_256x80_wm` Tag SRAM（总宏数 `40 → 38`）；`dcache_s1` 移除 store 8-bank 冲突仲裁（`grant[NLD] = req_v[NLD] && !fill_occupies_bank && !st_swb_full`，且 store 不置 `s1_rd_bank_busy`、不阻挡 `pf_bank_busy`）；`dcache_swb` 简化为 4 项单口 2:1 字节合并；`dcache_mshr` / `dcache_wb` 同步简化为单口 512b/64b 合并。
 - 2026-12-17（`rtl/pf-timely-berti`）：`dcache.sv` 新增向 `u_pf` 的 `s2_pf_alloc_v`/`s2_pf_alloc_line` 精确 L1 预取 MSHR 分配事件连线（`u_pf` 内打 1 拍寄存，零 S2 关键路径影响）并透出 `u_pf` 纯 FF 侧带 `ext_pf_valid`/`ext_pf_line` 至 `core_tile` → `l2_cache`（L1 MSHR 保持 16 项不变）。
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `dcache` / `dcache_resp` / `dcache_cover` 中恒为 `1'b1` 的死 `cpu_phase0` / `phase0` 端口与 `TICKS=16` 多拍暂存寄存器（`dcache_resp` 简化为与 `phase0 === 1'b1` 100% 逐拍代数等价的组合前递/发布）；`dcache` / `dcache_arr` 贯通带默认值的 `sram_cfg` 端口。
 - 2026-12-05（EXP-086 Wave 7 `dcache` 全模块 10 刀时序收敛，同步 `trace-model` `MSHR.cpp` / `RealDcache.cpp` / `DataPrefetcher.h`）：① `dcache_swb.sv`（0 周期）：`wr_set/wr_way/wr_data/wr_strb` 改由 `pick_oh` 经 `ttg_onehot_mux` 直接驱动（与 `s1_rd_bank_busy` 解耦），`st_swb_full` 预计算 `preempt_want`/`st_swb_full_preempt` 仅留单级 2:1 mux；② `dcache_mshr.sv`（同步 `MSHR.cpp`）：`fr_valid`/`fr_*` 改由寄存态 `hold_valid_q`/`hold_id_q`/`hold_data_q` 驱动（AXI R 响应 1 拍寄存，切断 `nofill_q/take_h` 直穿 S1/SWB），`exist_oh`/`u_alloc` 改用 `valid_a`（消除 `hold_id_q → fill_done → rel` 环）；③ `dcache_resp.sv`（0 周期）：`fen[i]` 增加 `!st_valid[i] && stv_q[i]` 门控（加 SVA `g_chk_st_fr`），切掉 `u_tag_sram → u_st/u_rk` 后死 512b `line_merge_n`；④ `dcache_s1.sv`（同步 `RealDcache.cpp`）：`fill_occupies_bank` 改为纯 FF `fr_valid || s2f_valid_q`（切断 `s2f_line_q → u_arr → u_fill → u_s1 → u_swb` 0.49 ns 链）；⑤ `dcache_pf` 4 刀见 `dcache_pf.md`。12nm PDK 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 40 宏）DC：`dcache` WNS **`−0.63 → −0.41 ns`**（CPL `1.13 → 1.03 ns`，TNS `−26,252 → −17,453` **−33.5%**，面积 `277.0k → 278.6k µm²` +0.6%），SPEC06 386 点 **`2.3388 → 2.3274 (−0.49%)`**，`fm_gate` 78/78（0 周期差）、`soc_gate` 8/8、Linux 26/26 PASS。

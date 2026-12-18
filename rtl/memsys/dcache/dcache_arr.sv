@@ -1,10 +1,10 @@
 `default_nettype none
 // Ref: MemSubSystem/DcacheConfig.cpp  Dcache_Read/Dcache_Write/write_dcache_line
-// L1D Cache Arrays (EXP-076): TRUE 6T 1RW 8-bank word-interleaved Data + 8 replicated TRUE 1RW Tag + control FFs.
-// - Data: 8 word-banks (addr[5:3]) x 4 ways = 32 x ttg_sram_1rw(256, 64, MASK_W=8) -> TEM5N28HPCPLVTA256X64M4SWSO.
-// - Tag : 8 replicated copies (NSLOT slots + 1 fill snapshot) x ttg_sram_1rw(256, 72, MASK_W=4) -> 256X72M4SWSO.
+// L1D Cache Arrays (EXP-076 / Opt-4B): TRUE 6T 1RW 8-bank word-interleaved Data + 6 replicated TRUE 1RW Tag + ctrl FFs.
+// - Data: 8 word-banks (addr[5:3]) x 4 ways = 32 x ttg_sram_1rw(256, 64, MASK_W=8).
+// - Tag : 6 replicated copies (4 Load + 1 Store + 1 Fill = NSLOT + 1) x ttg_sram_1rw(256, 80, MASK_W=4).
 // - Control: 256 x 4 valid/dirty/pf FFs + 256 x 3 PLRU FFs (supports multi-slot same-set updates in slot order).
-// - Strict TRUE 1RW invariant !(re && we) on all 40 SRAM macros, checked by simulation SVAs.
+// - Strict TRUE 1RW invariant !(re && we) on all 38 SRAM macros, checked by simulation SVAs.
 module dcache_arr
   import dcache_pkg::*;
   import ttg_sram_pkg::*;
@@ -218,8 +218,8 @@ module dcache_arr
     logic                  t_en, t_we;
     logic [SET_W-1:0]      t_addr;
     logic [WAYS*TAG_W-1:0] t_rdata;
-    if ((k == NLD) || (k == NLD + 1)) begin : g_st_probe_mux
-      localparam int P = (k == NLD) ? 1 : 2;
+    if ((k >= NLD) && ((k - NLD + 1) < PROBE_PORTS)) begin : g_st_probe_mux
+      localparam int P = k - NLD + 1;
       assign t_en   = s1_rd_en[k] || probe_rd_en[P] || fw_en;
       assign t_we   = fw_en;
       assign t_addr = fw_en ? fw_set : (probe_rd_en[P] ? probe_rd_set[P] : s1_rd_set[k]);
@@ -228,7 +228,7 @@ module dcache_arr
       assert property (@(posedge clk) disable iff (!rst_n) !(probe_rd_en[P] && (s1_rd_en[k] || fw_en)));
 `endif
     end else begin : g_plain_tag
-      // Load Tag SRAMs (k=0..3) and ST2 (k=6): ZERO probe mux added!
+      // Load Tag SRAMs (k=0..3): ZERO probe mux added!
       assign t_en   = s1_rd_en[k] || fw_en;
       assign t_we   = fw_en;
       assign t_addr = fw_en ? fw_set : s1_rd_set[k];

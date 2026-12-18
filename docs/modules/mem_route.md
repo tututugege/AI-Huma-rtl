@@ -3,7 +3,7 @@ module: mem_route
 area: memsys
 rtl: rtl/memsys/mem_route
 model: trace-model MemSubSystem/MemRouteBlock.cpp、include/MemRouteBlock.h（调度单元 `mem_subsystem.mem_route_block`，类 `MemRouteBlock`，阶段 `comb_response`、`comb_request`）
-status: 整核周期与模型逐个相等（fm_gate 77/77，参考 scripts/ref_cycles.txt）
+status: Opt-4B 单口 512b/64b store 直通整核已验证（`lint` 0/0，`l1d_vipt_eq` 6/6 + 3/3 故障注入 PASS，`fm_gate` 78/78 0 周期差，`soc_gate` 11/11 PASS，Linux 26/26 窗 PT/UP 全等）
 depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 6 节）
 ---
 
@@ -28,13 +28,13 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 | 项 | 值 | 来源 |
 | --- | --- | --- |
-| load 口 / store 口数 | 4 / 3 | `LSU_LDU_COUNT`、`LSU_STA_COUNT`（`NLD`、`NST`，`memcpu_pkg`） |
+| load 口 / store 口数 | 4 / 1 | `LSU_LDU_COUNT`、`DCACHE_STORE_PORTS`（`NLD`、`NST`，`memcpu_pkg`） |
 | 共享口 | P3 = 3（最后一个 load 口） | `memcpu_pkg::P3` |
 | LSU load id 宽度 | 31 位（第 31 位留给路由标记） | `LD_ID_W` |
-| LSU store id 宽度 | 6 位（STQ 项号） | `ST_ID_W` |
+| LSU store id 宽度 | 6 位（WCB 槽号） | `ST_ID_W` |
 | 路由请求 id | 4 位计数器（RT_ID_W），高位补 0、第 31 位置 1 | `RT_ID_W`、`mem_route_req.sv` |
 | 数据字 | XLEN = 64（`dcache_resp_load_data`、`ptw_event_data`），给 ICache 的是 32 位 | `XLEN_BITS` |
-| store 位宽 | 数据 `XLEN_BITS`、strb `ST_STRB_W = XLEN/8 + 1`、第二字 `DST_L2_W` | `memcpu_pkg`、`ttg_cfg_pkg` |
+| store 位宽 | 整行数据 `DST_DATA_W = 512`、字节使能 `ST_STRB_W = DST_STRB_W = 64`（删除 `DST_L2_W`） | `memcpu_pkg`、`ttg_cfg_pkg` |
 | 状态更新时机 | 同频每拍更新（原 `cpu_en` / `phase0` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
 ## 3. 接口
@@ -124,9 +124,11 @@ depth: 9 层（mem_route，单模块综合，2026-11-18，`SYNTH_ABC="strash;bal
 
 ## 9. 参数与开关速查
 
-`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`XLEN_BITS`、`DST_STRB_W`、`DST_L2_W`（`ttg_cfg_pkg`）；`RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`P3`、`FILL_LINE_W = 26`（`memcpu_pkg`）。
+`LSU_LDU_COUNT`、`DCACHE_STORE_PORTS`、`XLEN_BITS`、`DST_DATA_W`、`DST_STRB_W`（`ttg_cfg_pkg`）；`RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`P3`、`FILL_LINE_W = 26`（`memcpu_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B）：store 直通通道改为 `NST = DCACHE_STORE_PORTS = 1` × 512b 行数据（`DST_DATA_W`）+ 64b 字节使能（`ST_STRB_W = DST_STRB_W`），删除 `lsu_req_store_l2` / `dcache_req_store_l2`。
 
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `mem_route` / `mem_route_state` 恒为 `1'b1` 的死 `cpu_en` 端口与门控（0 周期变化）。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B）：`mem_route_{state,req,resp}.sv` 与 `mem_route.sv` 升级为纯 FF 驱动的 **4-Color PA 一致性探测状态机**（`probe_active_q`/`probe_cont_q`/`probe_next_step_q`/`probe_owner_q`/`probe_addr_q`/`probe_step_q`/`probe_c0_q`/`ic_hint_color_q`/`ic_pend_valid_q`），零 `dcache_resp → dcache_req` 组合反馈；PTW 与步骤 0 并行发射 `MASTER_PTW_R` 读并按 `!probe_active_q` 门控交付；新增 `dcache_resp_load3_bconf` 支持同色步银行冲突重试；监听 `dcache_dirty_evict_valid/line` 与 `dcache_wb_valid_mask/wb_line_addr` 维护 `ptw_dirty_evict_seen_q`/`ptw_wait_wb_q`/`ptw_l2_reissue_q` 与 `ic_dirty_evict_seen_q`/`ic_wait_wb_q`，PTW 丢弃过期 R-beat 并于 WB 排空后重发纯 FF AR，ICache 于 WB 排空后经 `icache_resp_l2_stale` 通知 `icache` 取消/重取过期并行回填；同步透传 `lsu_req_load_tlb_ok` 与 `lsu_req_store_vcolor`。

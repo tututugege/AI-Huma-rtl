@@ -26,14 +26,12 @@ module dcache_swb
   input  logic                   syn_evict_swb_en,
   input  logic [SET_W-1:0]       syn_evict_swb_set,
   input  logic [1:0]             syn_evict_swb_way,
-  // Stage-2 store hits to enqueue/coalesce (port order 0..NST-1)
+  // Stage-2 store hits to enqueue/coalesce (port order 0..NST-1, 64B line-write interface)
   input  logic [NST-1:0]         st_pw,
   input  logic [SET_W-1:0]       st_set      [NST],
   input  logic [1:0]             st_way      [NST],
-  input  logic [WORD_W-1:0]      st_word     [NST],
-  input  logic [DW-1:0]          st_data     [NST],
-  input  logic [SBW-1:0]         st_strb     [NST],
-  input  st2_t                   st_l2       [NST],
+  input  logic [LINE_BITS-1:0]   st_data     [NST],
+  input  logic [LINE_BYTES-1:0]  st_strb     [NST],
   // Stage-2 load hit per-way byte-forwarding (100% pure-FF driven from registered swb_q, ld_set, ld_word)
   input  logic [SET_W-1:0]       ld_set      [NLD],
   input  logic [WORD_W-1:0]      ld_word     [NLD],
@@ -52,7 +50,6 @@ module dcache_swb
   output logic [SBW-1:0]         wr_strb     [WBANKS]
 );
 
-  localparam int LINE_BYTES = LINE_BITS / 8;
   localparam int SWB_FREE_LIM = SWB_N - NST;
 
   // ------------------------------------------------------------------ registered state
@@ -87,7 +84,7 @@ module dcache_swb
   ttg_popcount #(.N(SWB_N)) u_used_q (.bits(valid_q), .count(used_q_cnt));
   ttg_popcount #(.N(NST))   u_s2_st  (.bits(s2_st_granted), .count(s2_st_cnt));
 
-  assign preempt_want   = ({1'b0, used_q_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign preempt_want   = ({1'b0, used_q_cnt} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
   assign preempt_active = !fill_occupies_bank && preempt_want;
   assign preempt_mask   = preempt_active ? pick_any : '0;
 
@@ -105,7 +102,7 @@ module dcache_swb
   end
 
   ttg_popcount #(.N(SWB_N)) u_used_after (.bits(rem_valid), .count(used_after_cnt));
-  assign st_swb_full_preempt = ({1'b0, used_after_cnt} + {2'b0, s2_st_cnt}) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
+  assign st_swb_full_preempt = ({1'b0, used_after_cnt} + (SWB_CNT_W + 1)'(s2_st_cnt)) > (SWB_CNT_W + 1)'(SWB_FREE_LIM);
   assign st_swb_full         = fill_occupies_bank ? preempt_want : st_swb_full_preempt;
 
   // ------------------------------------------------------------------ 1RW Data SRAM drain outputs
@@ -245,117 +242,93 @@ module dcache_swb
     .valid   (free_v)
   );
 
-  // Pairwise port comparisons & target one-hot assignment (NST == 3)
-  logic             same_01, same_02, same_12;
-  logic [NST-1:0]   need_alloc;
-  logic [SWB_N-1:0] alloc_oh [NST];
-  logic [SWB_N-1:0] tgt_oh   [NST];
-
-  always_comb begin
-    same_01 = st_pw[0] && st_pw[1] && (st_set[0] == st_set[1]) && (st_way[0] == st_way[1]);
-    same_02 = st_pw[0] && st_pw[2] && (st_set[0] == st_set[2]) && (st_way[0] == st_way[2]);
-    same_12 = st_pw[1] && st_pw[2] && (st_set[1] == st_set[2]) && (st_way[1] == st_way[2]);
-
-    need_alloc[0] = st_pw[0] && !hit_ab_any[0];
-    need_alloc[1] = st_pw[1] && !hit_ab_any[1] && !same_01;
-    need_alloc[2] = st_pw[2] && !hit_ab_any[2] && !same_02 && !same_12;
-
-    alloc_oh[0] = free_v[0] ? free_oh[0] : '0;
-    alloc_oh[1] = need_alloc[0] ? (free_v[1] ? free_oh[1] : '0)
-                                : (free_v[0] ? free_oh[0] : '0);
-
-    if (need_alloc[0] && need_alloc[1]) begin
-      alloc_oh[2] = free_v[2] ? free_oh[2] : '0;
-    end else if (need_alloc[0] || need_alloc[1]) begin
-      alloc_oh[2] = free_v[1] ? free_oh[1] : '0;
-    end else begin
-      alloc_oh[2] = free_v[0] ? free_oh[0] : '0;
-    end
-
-    tgt_oh[0] = hit_ab_any[0] ? hit_ab_oh[0] : (need_alloc[0] ? alloc_oh[0] : '0);
-    tgt_oh[1] = hit_ab_any[1] ? hit_ab_oh[1]
-              : (same_01 ? alloc_oh[0] : (need_alloc[1] ? alloc_oh[1] : '0));
-    tgt_oh[2] = hit_ab_any[2] ? hit_ab_oh[2]
-              : (same_02 ? alloc_oh[0] : (same_12 ? alloc_oh[1] : (need_alloc[2] ? alloc_oh[2] : '0)));
-  end
-
-  // Parallel per-port 512b expansion from S1-registered word/data/strb (no 512b barrel shift:
-  // p_data is only consumed where p_strb is 1, so each word replicates st_data with a 2:1 mux for st_l2)
-  logic [WBANKS-1:0]     p_bmask [NST];
-  logic [LINE_BITS-1:0]  p_data  [NST];
-  logic [LINE_BYTES-1:0] p_strb  [NST];
-
-  always_comb begin
-    for (int p = 0; p < NST; p++) begin
-      logic              l2_v;
-      logic [WBANKS-1:0] w0_oh, w1_oh;
-      l2_v       = |st_l2[p].strb;
-      w0_oh      = WBANKS'(1) << st_word[p];
-      w1_oh      = l2_v ? (WBANKS'(1) << st_l2[p].word) : '0;
-      p_bmask[p] = w0_oh | w1_oh;
-      for (int w = 0; w < WBANKS; w++) begin
-        p_strb[p][w * SBW +: SBW] = (w0_oh[w] ? st_strb[p] : '0) | (w1_oh[w] ? st_l2[p].strb : '0);
-        for (int b = 0; b < SBW; b++) begin
-          p_data[p][(w * SBW + b) * 8 +: 8] = (w1_oh[w] && st_l2[p].strb[b])
-                                            ? st_l2[p].data[8 * b +: 8]
-                                            : st_data[p][8 * b +: 8];
-        end
-      end
-    end
-  end
-
-  // Single-level 4-way priority merge per SWB slot (p=2 > p=1 > p=0 > base)
+  // Target one-hot assignment & 64B line merge (parameterized over NST; single 2:1 mux when NST == 1)
+  logic [SWB_N-1:0] tgt_oh [NST];
+  logic [WBANKS-1:0] p_bmask [NST];
 `ifndef SYNTHESIS
-  logic [NST-1:0] ovf_dbg;
-  always_comb begin
-    ovf_dbg[0] = need_alloc[0] && !free_v[0];
-    ovf_dbg[1] = need_alloc[1] && !(need_alloc[0] ? free_v[1] : free_v[0]);
-    ovf_dbg[2] = need_alloc[2] && !((need_alloc[0] && need_alloc[1]) ? free_v[2]
-                                   : ((need_alloc[0] || need_alloc[1]) ? free_v[1] : free_v[0]));
-  end
+  logic [NST-1:0]   ovf_dbg;
 `endif
 
   always_comb begin
+    logic [NST-1:0]   na_v;
+    logic [SWB_N-1:0] tg_v [NST];
+    na_v = '0;
+`ifndef SYNTHESIS
+    ovf_dbg = '0;
+`endif
+    for (int p = 0; p < NST; p++) begin
+      tg_v[p] = '0;
+      for (int w = 0; w < WBANKS; w++) begin
+        p_bmask[p][w] = |st_strb[p][w * SBW +: SBW];
+      end
+    end
+    for (int p = 0; p < NST; p++) begin
+      logic dup_earlier;
+      logic [SWB_N-1:0] dup_tgt;
+      int rank_p;
+      dup_earlier = 1'b0;
+      dup_tgt     = '0;
+      rank_p      = 0;
+      for (int q = 0; q < p; q++) begin
+        if (st_pw[q] && (st_set[q] == st_set[p]) && (st_way[q] == st_way[p])) begin
+          dup_earlier = 1'b1;
+          dup_tgt     = tg_v[q];
+        end
+        if (na_v[q]) rank_p = rank_p + 1;
+      end
+      na_v[p] = st_pw[p] && !hit_ab_any[p] && !dup_earlier;
+`ifndef SYNTHESIS
+      ovf_dbg[p] = na_v[p] && !free_v[rank_p];
+`endif
+      if (hit_ab_any[p])    tg_v[p] = hit_ab_oh[p];
+      else if (dup_earlier) tg_v[p] = dup_tgt;
+      else if (na_v[p])     tg_v[p] = free_v[rank_p] ? free_oh[rank_p] : '0;
+      else                  tg_v[p] = '0;
+    end
+    for (int p = 0; p < NST; p++) tgt_oh[p] = tg_v[p];
+  end
+
+  always_comb begin
     for (int k = 0; k < SWB_N; k++) begin
-      logic                  m0, m1, m2, any_m, is_new;
+      logic                  any_m, is_new;
       logic [WBANKS-1:0]     base_bm;
       logic [LINE_BITS-1:0]  base_d;
       logic [LINE_BYTES-1:0] base_s;
 
-      m0     = tgt_oh[0][k];
-      m1     = tgt_oh[1][k];
-      m2     = tgt_oh[2][k];
-      any_m  = m0 | m1 | m2;
+      any_m = 1'b0;
+      for (int p = 0; p < NST; p++) any_m = any_m | tgt_oh[p][k];
       is_new = !valid_ab[k] && any_m;
 
       valid_d[k] = valid_ab[k] | any_m;
+      set_d[k]   = set_ab[k];
+      way_d[k]   = way_ab[k];
       if (is_new) begin
-        set_d[k] = m0 ? st_set[0] : (m1 ? st_set[1] : st_set[2]);
-        way_d[k] = m0 ? st_way[0] : (m1 ? st_way[1] : st_way[2]);
-      end else begin
-        set_d[k] = set_ab[k];
-        way_d[k] = way_ab[k];
+        for (int p = NST - 1; p >= 0; p--) begin
+          if (tgt_oh[p][k]) begin
+            set_d[k] = st_set[p];
+            way_d[k] = st_way[p];
+          end
+        end
       end
 
       base_bm = valid_ab[k] ? bmask_ab[k] : '0;
       base_d  = valid_ab[k] ? data_ab[k]  : '0;
       base_s  = valid_ab[k] ? strb_ab[k]  : '0;
 
-      bmask_d[k] = base_bm
-                 | (m0 ? p_bmask[0] : '0)
-                 | (m1 ? p_bmask[1] : '0)
-                 | (m2 ? p_bmask[2] : '0);
+      bmask_d[k] = base_bm;
+      for (int p = 0; p < NST; p++) begin
+        if (tgt_oh[p][k]) bmask_d[k] = bmask_d[k] | p_bmask[p];
+      end
 
-      for (int bi = 0; bi < LINE_BYTES; bi++) begin
-        logic w0, w1, w2;
-        w0 = m0 && p_strb[0][bi];
-        w1 = m1 && p_strb[1][bi];
-        w2 = m2 && p_strb[2][bi];
-        strb_d[k][bi] = base_s[bi] | w0 | w1 | w2;
-        if (w2)      data_d[k][8 * bi +: 8] = p_data[2][8 * bi +: 8];
-        else if (w1) data_d[k][8 * bi +: 8] = p_data[1][8 * bi +: 8];
-        else if (w0) data_d[k][8 * bi +: 8] = p_data[0][8 * bi +: 8];
-        else         data_d[k][8 * bi +: 8] = base_d[8 * bi +: 8];
+      strb_d[k] = base_s;
+      data_d[k] = base_d;
+      for (int p = 0; p < NST; p++) begin
+        if (tgt_oh[p][k]) begin
+          strb_d[k] = strb_d[k] | st_strb[p];
+          for (int bi = 0; bi < LINE_BYTES; bi++) begin
+            if (st_strb[p][bi]) data_d[k][8 * bi +: 8] = st_data[p][8 * bi +: 8];
+          end
+        end
       end
     end
   end

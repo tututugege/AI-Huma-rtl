@@ -13,7 +13,10 @@ package lp_pkg;
   localparam int SSIDW = LSU_MDP_SSID_BITS; // Store Set ID width
   localparam int CONFW = LSU_MDP_CONF_BITS; // Store Set load confidence counter width
   localparam int NRP  = 4;                  // load replay registers (model CFG_LSU_PIPE_RP)
-  localparam int NDR  = (NST < 2) ? NST : 2;  // committed-store drain ports (model CFG_LSU_PIPE_DRAIN)
+  localparam int NST_DC = DCACHE_STORE_PORTS; // DCache store ports (1 from Micro-WCB)
+  localparam int NWCB = LSU_WCB_ENTRIES;    // post-commit 4x64B Micro-WCB entries
+  localparam int WCBW = $clog2(NWCB);       // WCB slot index width (2)
+  localparam int WCB_ENQ_W = LSU_WCB_ENQ_W; // max STQ head stores enqueued into WCB per cycle (4)
   localparam int NRET = 4;                  // STQ head entries freed per cycle
   localparam int NDIS = MAX_LDQ_DISPATCH_WIDTH;
   localparam int NDIS_LD = (IQ_MEM_ENQ_WIDTH < NDIS) ? IQ_MEM_ENQ_WIDTH : NDIS; // max 6 loads dispatched/cycle
@@ -49,7 +52,7 @@ package lp_pkg;
   } lp_ld_st_t;
 
   typedef enum logic [2:0] {
-    RC_TLB = 3'd0, RC_ADDR, RC_HOLD, RC_DATA, RC_DC
+    RC_TLB = 3'd0, RC_ADDR, RC_HOLD, RC_DATA, RC_DC, RC_SBUF
   } lp_rc_t;
 
   typedef enum logic [2:0] {
@@ -111,12 +114,14 @@ package lp_pkg;
     logic [RAWQW-1:0] rawq_idx;
   } lp_pl12_t;
 
-  // L2a -> L2b pipeline register (STLF-only: decouples 64-entry STQ CAM from stlf_confirm + lp_wk)
+  // L2a -> L2b pipeline register (STLF confirm + Micro-WCB forwarding)
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
     logic [EPW-1:0]  epoch;
     logic [SQW-1:0]  cand;
+    logic            wcb_fwd;
+    logic [WCBW-1:0] wcb_slot;
     logic [31:0]     paddr;
     logic [28:0]     paddr_p1;
     logic [28:0]     paddr_m1;
@@ -302,14 +307,14 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] data;
   } lp_sta_info_t;
 
-  // STQ entry registers (read ports: CAM, L2 confirm, write-back, drain)
-  // NOTE: core_tb.cpp unpacks va_v..rwait from LSB; keep new fields at the MSB (above va_v).
+  // STQ entry registers (read ports: CAM, L2 confirm, write-back, Micro-WCB enqueue)
+  // NOTE: core_tb.cpp unpacks va_v..rob_flag from LSB; keep new fields at the MSB (above va_v).
   typedef struct packed {
     logic            ss_v;         // Store Set valid read at dispatch
     logic [SSIDW-1:0] ssid;
     logic [MDPW-1:0] mdp;          // Store Set index of the store PC
     logic            va_v, pa_v, data_v, pf, mmio, lrsc, sc_pass, suppress;
-    logic            trp, wbp, wbd, cmt, iss, mmw, done;
+    logic            trp, wbp, wbd, cmt, mmw, done;
     logic [XLEN_BITS-1:0] vaddr;
     logic [31:0]     paddr;
     logic [XLEN_BITS-1:0] data;
@@ -317,30 +322,14 @@ package lp_pkg;
     logic [PRFW-1:0] dest_preg;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [1:0]      rtype;
-    logic [RWW-1:0]  rwait;
   } lp_stq_t;
 
-  // EXP-024 write buffer: entries of up to two stores of one cache line, and the store handed to the insertion
-  localparam int NWB = 4;
-  typedef struct packed {
-    logic            v, st, mg, two;     // valid, sent to the DCache, mergeable, holds two stores
-    logic [25:0]     line;
-    logic [1:0]      vcolor;             // VIPT virtual color VA[13:12]
-    logic [SQW-1:0]  m0, m1;             // STQ indices of the stores (first = leader)
-    logic [31:0]     a0, a1;             // their physical address
-    logic [XLEN_BITS-1:0] d0, d1;        // their data
-    logic [1:0]      f0, f1;             // their size
-  } wbe_t;
-  typedef wbe_t [NWB-1:0]            wbs_t;   // all entries
-  typedef logic [NWB-1:0][NWB-1:0]   ltm_t;   // age matrix
-  typedef struct packed {
-    logic            mmio, done, lrsc;
-    logic [31:0]     paddr;
-    logic [1:0]      vcolor;
-    logic [XLEN_BITS-1:0] data;
-    logic [1:0]      f3;
-  } wbi_t;
+  // Post-commit Micro-WCB entry state (Opt-4B)
+  typedef enum logic [1:0] {
+    WCB_INVALID  = 2'd0,
+    WCB_VALID    = 2'd1,
+    WCB_INFLIGHT = 2'd2
+  } lp_wcb_st_t;
 
   // ReplayQueue[24] entry registers visible to the glue (write-back, MMIO, wake, L2a)
   typedef struct packed {

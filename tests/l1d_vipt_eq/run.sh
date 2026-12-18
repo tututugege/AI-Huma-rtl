@@ -4,7 +4,7 @@
 #   - 3 fault-injection checks verifying non-zero rc when:
 #       F1: MSHR dirty_evict / probe_syn_dirty snoop is disabled
 #       F2: dcache_swb dirty-byte merge on SYN_EVICT_S2 is disabled
-#       F3: lp_wbuf same-PA different-vcolor no-merge/serialization is disabled
+#       F3: lp_wcb same-PA different-vcolor no-merge/serialization is disabled
 # Usage: run.sh [--with-faults]
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -59,7 +59,6 @@ run_one() {
     "$ROOT/rtl/memsys/mem_route/mem_route_req.sv" \
     "$ROOT/rtl/memsys/mem_route/mem_route.sv" \
     "$ROOT/rtl/backend/lsu/lp_pkg.sv" \
-    "$ROOT/rtl/backend/lsu/lp_pickn.sv" \
     "$wbuf_sv" \
     "$TDIR/l1d_vipt_tb.sv" \
     > "$d/build.log" 2>&1 || { tail -40 "$d/build.log"; return 2; }
@@ -68,7 +67,7 @@ run_one() {
 
 MSHR="$ROOT/rtl/memsys/dcache/dcache_mshr.sv"
 SWB="$ROOT/rtl/memsys/dcache/dcache_swb.sv"
-WBUF="$ROOT/rtl/backend/lsu/lp_wbuf.sv"
+WBUF="$ROOT/rtl/backend/lsu/lp_wcb.sv"
 
 echo "=== [1/2] l1d_vipt_tb sim mode (--assert --x-initial unique) ==="
 run_one sim "$MSHR" "$SWB" "$WBUF" good
@@ -96,11 +95,11 @@ if [ "$WITH_FAULTS" = "1" ]; then
     echo "PASS Fault-Injection 2 caught (rc=1): $(grep -m1 -E 'FAIL|Assertion' "$OUT/f2.log" || tail -n 1 "$OUT/f2.log")"
   fi
 
-  echo "=== Fault-Injection 3: disable lp_wbuf same-PA different-vcolor check (expect rc!=0) ==="
-  cp "$WBUF" "$OUT/wbuf_f3.sv"
-  sed -i 's/if (ent_q\[o\].line == ent_q\[e\].line && ent_q\[o\].vcolor != ent_q\[e\].vcolor) blk_e\[e\] = 1'\''b1;/if (1'\''b0) blk_e[e] = 1'\''b1;/' "$OUT/wbuf_f3.sv"
-  sed -i 's/ent\[y\].vcolor == it.vcolor &&/1'\''b1 \&\&/' "$OUT/wbuf_f3.sv"
-  if run_one sim "$MSHR" "$SWB" "$OUT/wbuf_f3.sv" f3 > "$OUT/f3.log" 2>&1; then
+  echo "=== Fault-Injection 3: disable lp_wcb same-PA different-vcolor check (expect rc!=0) ==="
+  cp "$WBUF" "$OUT/wcb_f3.sv"
+  sed -i 's/(vcolor_q\[k\] == rk_vcolor\[r\])/1'\''b1/' "$OUT/wcb_f3.sv"
+  sed -i 's/pair_vc_eq\[r\]\[a\]   = (rk_vcolor\[a\] == rk_vcolor\[r\]);/pair_vc_eq[r][a]   = 1'\''b1;/' "$OUT/wcb_f3.sv"
+  if run_one sim "$MSHR" "$SWB" "$OUT/wcb_f3.sv" f3 > "$OUT/f3.log" 2>&1; then
     echo "FAIL: Fault-Injection 3 unexpectedly passed!"; exit 1
   else
     echo "PASS Fault-Injection 3 caught (rc=1): $(grep -m1 -E 'FAIL|Assertion' "$OUT/f3.log" || tail -n 1 "$OUT/f3.log")"

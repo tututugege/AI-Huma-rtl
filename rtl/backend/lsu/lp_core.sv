@@ -38,13 +38,13 @@ module lp_core
   input  logic [31:0]         dcl_req_id [NLD],
   input  logic [XLEN_BITS-1:0]         dcl_data [NLD],
   input  logic [1:0]          dcl_replay [NLD],
-  input  logic [NST-1:0]      dcs_valid,
-  input  logic [31:0]         dcs_req_id [NST],
-  input  logic [1:0]          dcs_replay [NST],
+  input  logic [NST_DC-1:0]   dcs_valid,
+  input  logic [31:0]         dcs_req_id [NST_DC],
+  input  logic [1:0]          dcs_replay [NST_DC],
   input  logic                fill_valid,
   input  logic [LINEW-1:0]    fill_line,
   input  logic [NLD-1:0]      ld_retry_busy,
-  input  logic [NST-1:0]      st_retry_busy,
+  input  logic [NST_DC-1:0]   st_retry_busy,
   // MMU
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
   input  logic [31:0]              mmu_paddr [LSU_AGU_COUNT],
@@ -96,13 +96,12 @@ module lp_core
   output logic [31:0]         dcl_req_pc   [NLD],
   output logic [38:0]         dcl_req_va   [NLD],
   output logic [30:0]         dcl_req_id_o [NLD],
-  output logic [NST-1:0]      dcs_req_valid,
-  output logic [31:0]         dcs_req_addr [NST],
-  output logic [1:0]          dcs_req_vcolor [NST],
-  output logic [XLEN_BITS-1:0]         dcs_req_data [NST],
-  output logic [DST_STRB_W-1:0] dcs_req_strb [NST],
-  output logic [DST_L2_W-1:0]  dcs_req_l2 [NST],  // merged store {strb2, word2, data2}; strb2 == 0: none
-  output logic [SQW-1:0]      dcs_req_id_o [NST],
+  output logic [NST_DC-1:0]     dcs_req_valid,
+  output logic [31:0]           dcs_req_addr   [NST_DC],
+  output logic [1:0]            dcs_req_vcolor [NST_DC],
+  output logic [DST_DATA_W-1:0] dcs_req_data   [NST_DC],
+  output logic [DST_STRB_W-1:0] dcs_req_strb   [NST_DC],
+  output logic [SQW-1:0]        dcs_req_id_o   [NST_DC],
   output logic [LSU_AGU_COUNT-1:0] mmu_req_valid,
   output logic [XLEN_BITS-1:0]     mmu_req_vaddr [LSU_AGU_COUNT],
   output logic [5:0]               mmu_req_idx [LSU_AGU_COUNT],
@@ -152,11 +151,19 @@ module lp_core
   logic [CNTW-1:0] count_q;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [CNTW-1:0] ccount_q, tail_tag_q, stq_free_q;
-  logic [SQ-1:0]   alive_w, win4, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
+  logic [SQ-1:0]   alive_w, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
   logic [SQ*NDIS_ST-1:0] al_slot;
-  logic [SQ-1:0]   trp_v, d_elig, d_rdy, sd_acc;
+  logic [SQ-1:0]   trp_v, d_elig, sd_acc;
   lp_sta_info_t    vw [SQ];
   logic [NST-1:0]  sa_acc;
+  // Micro-WCB pure-FF views & events
+  logic [WCB_ENQ_W-1:0]   wcb_enq_pop;
+  logic [NWCB-1:0]        wcb_valid;
+  logic [LINEW-1:0]       wcb_line  [NWCB];
+  logic [DST_STRB_W-1:0]  wcb_bmask [NWCB];
+  logic [DST_DATA_W-1:0]  wcb_data  [NWCB];
+  logic                   wcb_any_valid;
+  logic [NWCB-1:0]        wcb_drain_hit_mask;
 
   // ------------------------------------------------------------------ uncached unit, reservation
   logic            unc_valid_q, unc_is_load_q, unc_valid_post_resp;
@@ -184,6 +191,8 @@ module lp_core
   lp_l2 u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q), .pipe_st(pipe_st), .ldq_ep(ldq_ep), .sq(sq),
               .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q), .alive_w(alive_w),
               .can_spec(can_spec),
+              .wcb_valid(wcb_valid), .wcb_line(wcb_line),
+              .wcb_bmask(wcb_bmask), .wcb_data(wcb_data),
               .pl2b_q(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
               .cam_mdp_blk(cam_mdp_blk), .cam_lo_tag(cam_lo_tag),
               .dec_a(l2a_dec), .dec_b(l2b_dec), .wbd_l2b(wbd_l2b), .fwd_data(fwd_data));
@@ -275,16 +284,18 @@ module lp_core
   logic [31:0]     l_paddr [NLD];
   logic [28:0]     l_paddr_p1 [NLD], l_paddr_m1 [NLD];
   logic [28:0]     tl_s_p1 [NST], tl_s_m1 [NST];
-  logic [NRP-1:0]  rp_cons, rp_pipe;
-  lp_rp_ent_t      rp_f_q [NRP];
-  logic [EPW-1:0]  ag_epoch [NLD];
-  logic [NLD-1:0]  ag_ss_v;
-  logic [SSIDW-1:0] ag_ssid [NLD];
-  logic [7:0]      ag_pc8 [NLD];
-  logic [MDPW-1:0] ag_mdp [NLD];
-  logic [NST-1:0]  s1_v, s1_replay, tl_s_miss;
-  logic [SQW-1:0]  s1_stq [NST];
-  logic            srp_cons, srp_ok, pf_any;
+  logic [NRP-1:0]       rp_cons, rp_pipe;
+  lp_rp_ent_t           rp_f_q [NRP];
+  logic [XLEN_BITS-1:0] srp_vaddr_q;
+  logic [XLEN_BITS-1:0] sq_vaddr [SQ];
+  logic [EPW-1:0]       ag_epoch [NLD];
+  logic [NLD-1:0]       ag_ss_v;
+  logic [SSIDW-1:0]     ag_ssid [NLD];
+  logic [7:0]           ag_pc8 [NLD];
+  logic [MDPW-1:0]      ag_mdp [NLD];
+  logic [NST-1:0]       s1_v, s1_replay, tl_s_miss;
+  logic [SQW-1:0]       s1_stq [NST];
+  logic                 srp_cons, srp_ok, pf_any;
   always_comb begin
     for (int i = 0; i < NLD; i++) begin
       ag_epoch[i] = ldq_q[ag_rq[i]].epoch;
@@ -293,10 +304,10 @@ module lp_core
       ag_pc8[i]   = ag_meta[i].pc[8:1];
       ag_mdp[i]   = ag_meta[i].mdp;
     end
-    for (int r = 0; r < NRP; r++) begin
-      rp_pipe[r] = pipe_st[rp_ldq_q[r]];
-    end
-    srp_ok = alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v && !sq[srp_stq_q].pf;
+    for (int j = 0; j < SQ; j++) sq_vaddr[j] = sq[j].vaddr;
+    // Registered replay invariants (guarded by SVA below): eliminates 64:1 pipe_st/sq muxes before lp_l1 -> mmu_req
+    rp_pipe = rp_v_q;
+    srp_ok  = srp_v_q;
   end
 
   lp_l1 u_l1 (
@@ -304,7 +315,7 @@ module lp_core
     .ag_ss_v(ag_ss_v), .ag_ssid(ag_ssid), .ag_pc8(ag_pc8), .ag_mdp(ag_mdp),
     .sa(ags), .sa_acc(sa_acc),
     .rp_v(rp_v_q), .rp_ldq(rp_ldq_q), .rp_pipe(rp_pipe), .rp_f(rp_f_q),
-    .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(sq[srp_stq_q].vaddr),
+    .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(srp_vaddr_q),
     .mmu_valid(mmu_valid), .mmu_paddr(mmu_paddr), .mmu_paddr_p1(mmu_paddr_p1), .mmu_paddr_m1(mmu_paddr_m1),
     .mmu_result(mmu_result), .mmu_entry(mmu_entry),
     .mmu_req_valid(mmu_req_valid), .mmu_req_vaddr(mmu_req_vaddr), .mmu_req_idx(mmu_req_idx), .mmu_req_st(mmu_req_st),
@@ -525,29 +536,27 @@ module lp_core
     .cm_valid(cm_valid), .cm_type(cm_type), .cm_amo_op(cm_amo_op), .cm_stq_idx(cm_stq_idx), .wbd_vec(wbd_vec),
     .cm_go(cm_go), .al_req(st_al_req), .al_v(al_v), .al_slot(al_slot),
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
-    .done_q_vec(done_q_v),
+    .done_q_vec(done_q_v), .wcb_enq_pop(wcb_enq_pop),
     .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_flag_w(head_flag_q),
     .tail_tag_w(tail_tag_q), .stq_free_w(stq_free_q),
     .count_w(count_q), .ccount_w(ccount_q),
-    .alive_w(alive_w), .win4(win4), .win13(win13), .alive_post(alive_post),
+    .alive_w(alive_w), .win13(win13), .alive_post(alive_post),
     .alive_flushed(alive_flushed), .alive_fl(alive_fl));
 
-  logic [SQ-1:0] dr_pick, dr_mmio, dr_fol, wb_mark, wbi_v;  logic [SQW-1:0] dr_ml [SQ];
+  logic [SQ-1:0] dr_mmio;
   logic fill_en;
   assign fill_en = fill_valid;
 
   lp_stq u_stq (
-    .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush_now), .head_ge_q(head_ge_q),
-    .win4(win4), .win13(win13), .cm_go(cm_go),
+    .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush_now),
+    .win13(win13), .cm_go(cm_go),
     .mm_done(resp_fire && !unc_is_load_q), .mm_idx(unc_idx_q),
-    .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay), .fill_v(fill_en), .fill_line(fill_line),
     .wb_go_s(wb_go_s), .sc_go(sc_go), .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q),
     .sdw(sdw), .ags(ags), .s1_v(s1_v), .s1_stq(s1_stq), .tl_s_miss(tl_s_miss), .tl_s(tl_s),
     .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw_act),
-    .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio), .srp_take(srp_take),
-    .wb_mark(wb_mark), .wbi_v(wbi_v),
+    .dr_mmio(dr_mmio), .srp_take(srp_take),
     .sq(sq), .vw(vw), .trp_v(trp_v),
-    .d_elig(d_elig), .d_rdy(d_rdy), .sd_acc(sd_acc), .sa_acc(sa_acc));
+    .d_elig(d_elig), .sd_acc(sd_acc), .sa_acc(sa_acc));
 
   logic [SQ-1:0] stq_va_v, stq_data_v, stq_sc_ok;
   always_comb begin
@@ -577,6 +586,7 @@ module lp_core
     .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
     .alive_post(alive_w),
     .sta_info(sta_info_w), .sdw(sdw_w), .fill_v(fill_en), .fill_line(fill_line),
+    .wcb_valid_q(wcb_valid), .wcb_drain_hit_mask(wcb_drain_hit_mask),
     .rp_pick(rp_pick),
     .q_o(ldq_q), .empty_w(empty_w), .res_v(res_v),
     .pipe_st(pipe_st), .dcw_st(dcw_st), .wb3_st(wb3_st), .wbp_st(wbp_st),
@@ -584,26 +594,27 @@ module lp_core
     .mi_v(mi_v), .mi_idx(mi_idx), .mi_addr(mi_addr), .mi_func3(mi_func3));
 
   // ------------------------------------------------------------------ store drain (P13), uncached unit, reservation
-  logic [NST-1:0] dcs_busy_in;
-  logic           st_set;
+  logic [NST_DC-1:0] dcs_busy_in;
+  logic              st_set;
   logic [31:0] st_addr;  logic [XLEN_BITS-1:0] st_wdata;
-  logic [2:0]     st_func3;
-  logic [SQW-1:0] st_idx;
-  logic [SQ-1:0]  st_mmw;
+  logic [2:0]        st_func3;
+  logic [SQW-1:0]    st_idx;
+  logic [SQ-1:0]     st_mmw;
   always_comb begin
     for (int j = 0; j < SQ; j++) st_mmw[j] = sq[j].mmw;
     dcs_busy_in = st_retry_busy;
   end
 
   lp_drain u_drain (
-    .clk(clk), .rst_n(rst_n), .sq(sq), .d_rdy(d_rdy), .d_elig(d_elig), .wbi_v(wbi_v), .head_q(head_q),
-    .head_ge_q(head_ge_q),
+    .clk(clk), .rst_n(rst_n), .sq(sq), .d_elig(d_elig), .win13(win13), .head_q(head_q),
     .retry_busy(dcs_busy_in), .unc_busy(unc_valid_q), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id),
-    .dcs_replay(dcs_replay), .wb_mark(wb_mark), .dr_pick(dr_pick), .dr_fol(dr_fol), .dr_ml(dr_ml), .dr_mmio(dr_mmio),
+    .dcs_replay(dcs_replay), .fill_v(fill_en), .fill_line(fill_line),
+    .enq_pop(wcb_enq_pop), .dr_mmio(dr_mmio),
     .req_valid(dcs_req_valid), .req_addr(dcs_req_addr), .req_vcolor(dcs_req_vcolor),
-    .req_data(dcs_req_data), .req_strb(dcs_req_strb),
-    .req_l2(dcs_req_l2), .req_id(dcs_req_id_o), .st_set(st_set), .st_addr(st_addr), .st_wdata(st_wdata),
-    .st_func3(st_func3), .st_idx(st_idx));
+    .req_data(dcs_req_data), .req_strb(dcs_req_strb), .req_id(dcs_req_id_o),
+    .wcb_valid(wcb_valid), .wcb_line(wcb_line), .wcb_bmask(wcb_bmask), .wcb_data(wcb_data),
+    .wcb_any_valid(wcb_any_valid), .wcb_drain_hit_mask(wcb_drain_hit_mask),
+    .st_set(st_set), .st_addr(st_addr), .st_wdata(st_wdata), .st_func3(st_func3), .st_idx(st_idx));
 
   lp_unc u_unc (
     .clk(clk), .rst_n(rst_n), .resp_fire(resp_fire), .valid_q(unc_valid_q), .is_load_q(unc_is_load_q),
@@ -635,14 +646,27 @@ module lp_core
 
   lp_rp u_rp (.clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred), .rdy9(rdy9),
               .empty8(kill_cur), .rp_cons(rp_cons), .srp_cons(srp_cons),
-              .trp_v(trp_v), .alive_w(alive_w), .alive_fl(alive_fl), .ldq_q(ldq_q), .rp_v_q(rp_v_q),
-              .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick), .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q),
+              .trp_v(trp_v), .alive_w(alive_w), .alive_fl(alive_fl), .ldq_q(ldq_q), .sq_vaddr(sq_vaddr),
+              .rp_v_q(rp_v_q), .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick),
+              .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q), .srp_vaddr_q(srp_vaddr_q),
               .srp_take(srp_take));
 
   logic unused_alive_post;
   assign unused_alive_post = ^alive_post;
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
+  // Registered replay invariants justifying rp_pipe = rp_v_q, srp_ok = srp_v_q, and srp_vaddr_q shadow register
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !srp_v_q || (alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v && !sq[srp_stq_q].pf &&
+                 (srp_vaddr_q == sq[srp_stq_q].vaddr)));
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int r = 0; r < NRP; r++) begin
+        assert (!rp_v_q[r] || pipe_st[rp_ldq_q[r]])
+          else $error("[lp_core] rp_v_q[%0d] active while !pipe_st[%0d]", r, rp_ldq_q[r]);
+      end
+    end
+  end
   // OPT-D1a invariant: newly allocated STQ entries are never already alive (justifies dropping !al_v in lp_stq_ent)
   assert property (@(posedge clk) disable iff (!rst_n) (al_v & alive_w) == '0);
   // OPT-D1c invariant: 0-level tail_tag_q / stq_free_q match head_q + count_q
@@ -664,6 +688,7 @@ module lp_core
   // outputs to dispatch / ISU / ROB
   lp_out u_out (.meta_empty(meta_empty), .meta_free_cnt_q(meta_free_cnt), .rq_empty(empty_w),
                 .tail_tag_q(tail_tag_q), .stq_free_q(stq_free_q), .ccount_q(ccount_q),
+                .wcb_any_valid(wcb_any_valid),
                 .o_stq_tail(o_stq_tail), .o_stq_tail_flag(o_stq_tail_flag), .o_stq_free(o_stq_free),
                 .o_ldq_free(o_ldq_free), .o_ldq_alloc_valid(o_ldq_alloc_valid), .o_ldq_alloc_idx(o_ldq_alloc_idx),
                 .o_rq_active(o_rq_active), .o_committed_store_pending(o_committed_store_pending));

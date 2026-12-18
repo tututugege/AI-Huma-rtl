@@ -5,7 +5,7 @@
 //   Test 3: MSHR dirty-eviction race (speculative AR -> stale R discard/hold drop -> WB drain -> clean AR)
 //   Test 4: mem_route PTW 4-color L1D hit + PTW cross-color dirty-eviction race (snoop -> WB wait -> clean L2)
 //   Test 5: mem_route ICache cross-color dirty-eviction race -> icache_resp_l2_stale assertion
-//   Test 6: lp_wbuf same-PA different-vcolor no-merge & drain serialization
+//   Test 6: lp_wcb same-PA different-vcolor no-merge & drain serialization
 module l1d_vipt_tb;
   import ttg_cfg_pkg::*;
   import memcpu_pkg::*;
@@ -33,9 +33,8 @@ module l1d_vipt_tb;
   logic        lsu_req_store_valid  [NST];
   logic [31:0] lsu_req_store_addr   [NST];
   logic [1:0]  lsu_req_store_vcolor [NST];
-  logic [DW-1:0] lsu_req_store_data [NST];
+  logic [ST_DATA_W-1:0] lsu_req_store_data [NST];
   logic [ST_STRB_W-1:0] lsu_req_store_strb [NST];
-  logic [DST_L2_W-1:0] lsu_req_store_l2 [NST];
   logic [ST_ID_W-1:0]  lsu_req_store_req_id [NST];
 
   logic        icache_req_valid;
@@ -54,13 +53,10 @@ module l1d_vipt_tb;
   logic        mr_dc_st_v      [NST];
   logic [31:0] mr_dc_st_addr   [NST];
   logic [1:0]  mr_dc_st_vc     [NST];
-  logic [DW-1:0] mr_dc_st_data [NST];
+  logic [ST_DATA_W-1:0] mr_dc_st_data [NST];
   logic [ST_STRB_W-1:0] mr_dc_st_strb [NST];
-  logic [SBW-1:0]       mr_dc_st_strb8 [NST];
-  logic [DST_L2_W-1:0] mr_dc_st_l2 [NST];
   logic [ST_ID_W-1:0]  mr_dc_st_id [NST];
   logic [31:0]         mr_dc_st_id32 [NST];
-  st2_t                mr_dc_st_l2_s [NST];
   logic        mr_dc_ic_probe;
 
   logic        dc_ld_v      [NLD];
@@ -141,8 +137,6 @@ module l1d_vipt_tb;
     end
     for (int i = 0; i < NST; i++) begin
       mr_dc_st_id32[i]  = {{(32-ST_ID_W){1'b0}}, mr_dc_st_id[i]};
-      mr_dc_st_l2_s[i]  = st2_t'(mr_dc_st_l2[i]);
-      mr_dc_st_strb8[i] = mr_dc_st_strb[i][SBW-1:0];
     end
   end
 
@@ -175,7 +169,6 @@ module l1d_vipt_tb;
     .lsu_req_store_vcolor(lsu_req_store_vcolor),
     .lsu_req_store_data(lsu_req_store_data),
     .lsu_req_store_strb(lsu_req_store_strb),
-    .lsu_req_store_l2(lsu_req_store_l2),
     .lsu_req_store_req_id(lsu_req_store_req_id),
     .icache_req_valid(icache_req_valid),
     .icache_req_addr(icache_req_addr),
@@ -218,7 +211,6 @@ module l1d_vipt_tb;
     .dcache_req_store_vcolor(mr_dc_st_vc),
     .dcache_req_store_data(mr_dc_st_data),
     .dcache_req_store_strb(mr_dc_st_strb),
-    .dcache_req_store_l2(mr_dc_st_l2),
     .dcache_req_store_req_id(mr_dc_st_id),
     .dcache_req_icache_probe(mr_dc_ic_probe),
     .ptw_grant_valid(ptw_grant_valid),
@@ -238,8 +230,7 @@ module l1d_vipt_tb;
     .st_req_addr(mr_dc_st_addr),
     .st_req_vcolor(mr_dc_st_vc),
     .st_req_data(mr_dc_st_data),
-    .st_req_strb(mr_dc_st_strb8),
-    .st_req_l2(mr_dc_st_l2_s),
+    .st_req_strb(mr_dc_st_strb),
     .st_req_id(mr_dc_st_id32),
     .icache_req(mr_dc_ic_probe ? 3'd3 : 3'd7),
     .mshr_req_accepted(mshr_req_accepted),
@@ -282,31 +273,39 @@ module l1d_vipt_tb;
   );
 
   // =========================================================================
-  // DUT 2: lp_wbuf (standalone VIPT color no-merge & drain serialization)
+  // DUT 2: lp_wcb (standalone VIPT color no-merge & drain serialization)
   // =========================================================================
-  lp_stq_t               wb_sq [SQ];
-  logic [SQ-1:0]         wb_d_rdy, wb_wbi_v, wb_head_ge;
-  logic [NST-1:0]        wb_retry_busy, wb_dcs_v;
-  logic [31:0]           wb_dcs_id [NST];
-  logic [1:0]            wb_dcs_rep [NST];
-  logic [SQ-1:0]         wb_mark, wb_dr_pick, wb_dr_fol;
-  logic [SQW-1:0]        wb_dr_ml [SQ];
-  logic [NST-1:0]        wb_req_v;
-  logic [31:0]           wb_req_a [NST];
-  logic [1:0]            wb_req_vc [NST];
-  logic [XLEN_BITS-1:0]  wb_req_d [NST];
-  logic [DST_STRB_W-1:0] wb_req_strb [NST];
-  logic [DST_L2_W-1:0]   wb_req_l2 [NST];
-  logic [SQW-1:0]        wb_req_id [NST];
+  lp_stq_t               wcb_sq [SQ];
+  logic [SQ-1:0]         wcb_win13;
+  logic [SQW-1:0]        wcb_head_q;
+  logic [NST_DC-1:0]     wcb_retry_busy, wcb_dcs_v;
+  logic [31:0]           wcb_dcs_id [NST_DC];
+  logic [1:0]            wcb_dcs_rep [NST_DC];
+  logic [WCB_ENQ_W-1:0]  wcb_enq_pop;
+  logic [NST_DC-1:0]     wcb_req_v;
+  logic [31:0]           wcb_req_a [NST_DC];
+  logic [1:0]            wcb_req_vc [NST_DC];
+  logic [DST_DATA_W-1:0] wcb_req_d [NST_DC];
+  logic [DST_STRB_W-1:0] wcb_req_strb [NST_DC];
+  logic [SQW-1:0]        wcb_req_id [NST_DC];
+  logic [NWCB-1:0]       wcb_valid_o, wcb_drain_hit_o;
+  logic [LINEW-1:0]      wcb_line_o [NWCB];
+  logic [DST_STRB_W-1:0] wcb_bmask_o [NWCB];
+  logic [DST_DATA_W-1:0] wcb_data_o [NWCB];
+  logic                  wcb_any_valid_o;
 
-  lp_wbuf u_wbuf (
+  lp_wcb u_wcb (
     .clk(clk), .rst_n(rst_n),
-    .sq(wb_sq), .d_rdy(wb_d_rdy), .wbi_v(wb_wbi_v), .head_ge_q(wb_head_ge),
-    .retry_busy(wb_retry_busy),
-    .dcs_valid(wb_dcs_v), .dcs_req_id(wb_dcs_id), .dcs_replay(wb_dcs_rep),
-    .wb_mark(wb_mark), .dr_pick(wb_dr_pick), .dr_fol(wb_dr_fol), .dr_ml(wb_dr_ml),
-    .req_valid(wb_req_v), .req_addr(wb_req_a), .req_vcolor(wb_req_vc),
-    .req_data(wb_req_d), .req_strb(wb_req_strb), .req_l2(wb_req_l2), .req_id(wb_req_id)
+    .sq(wcb_sq), .win13(wcb_win13), .head_q(wcb_head_q),
+    .retry_busy(wcb_retry_busy),
+    .dcs_valid(wcb_dcs_v), .dcs_req_id(wcb_dcs_id), .dcs_replay(wcb_dcs_rep),
+    .fill_v(1'b0), .fill_line('0),
+    .enq_pop(wcb_enq_pop),
+    .req_valid(wcb_req_v), .req_addr(wcb_req_a), .req_vcolor(wcb_req_vc),
+    .req_data(wcb_req_d), .req_strb(wcb_req_strb), .req_id(wcb_req_id),
+    .wcb_valid(wcb_valid_o), .wcb_line(wcb_line_o),
+    .wcb_bmask(wcb_bmask_o), .wcb_data(wcb_data_o),
+    .wcb_any_valid(wcb_any_valid_o), .wcb_drain_hit_mask(wcb_drain_hit_o)
   );
 
   // =========================================================================
@@ -471,9 +470,8 @@ module l1d_vipt_tb;
       lsu_req_store_valid[i]  = 1'b0;
       lsu_req_store_addr[i]   = 32'd0;
       lsu_req_store_vcolor[i] = 2'd0;
-      lsu_req_store_data[i]   = 64'd0;
+      lsu_req_store_data[i]   = '0;
       lsu_req_store_strb[i]   = '0;
-      lsu_req_store_l2[i]     = '0;
       lsu_req_store_req_id[i] = '0;
     end
     icache_req_valid   = 1'b0;
@@ -544,10 +542,10 @@ module l1d_vipt_tb;
     for (cyc = 0; cyc < 200 && !got_hit; cyc++) begin
       @(negedge clk);
       lsu_req_store_valid[0]  = 1'b1;
-      lsu_req_store_addr[0]   = pa;
+      lsu_req_store_addr[0]   = {pa[31:6], 6'd0};
       lsu_req_store_vcolor[0] = vc;
-      lsu_req_store_data[0]   = wdata;
-      lsu_req_store_strb[0]   = {1'b0, strb};
+      lsu_req_store_data[0]   = ST_DATA_W'(wdata) << (pa[5:0] * 8);
+      lsu_req_store_strb[0]   = ST_STRB_W'(strb) << pa[5:0];
       lsu_req_store_req_id[0] = ST_ID_W'(6'h01);
       @(posedge clk);
       #1;
@@ -582,15 +580,14 @@ module l1d_vipt_tb;
   initial begin
     clear_inputs();
     for (int i = 0; i < 1024; i++) l2_mem[i] = '0;
-    for (int i = 0; i < SQ; i++) wb_sq[i] = '0;
-    wb_d_rdy      = '0;
-    wb_wbi_v      = '0;
-    wb_head_ge    = '1;
-    wb_retry_busy = '0;
-    wb_dcs_v      = '0;
-    for (int i = 0; i < NST; i++) begin
-      wb_dcs_id[i]  = 32'd0;
-      wb_dcs_rep[i] = 2'd0;
+    for (int i = 0; i < SQ; i++) wcb_sq[i] = '0;
+    wcb_win13      = '0;
+    wcb_head_q     = '0;
+    wcb_retry_busy = '0;
+    wcb_dcs_v      = '0;
+    for (int i = 0; i < NST_DC; i++) begin
+      wcb_dcs_id[i]  = 32'd0;
+      wcb_dcs_rep[i] = 2'd0;
     end
 
     // Reset + full SRAM/valid sweep (260 cycles)
@@ -632,19 +629,39 @@ module l1d_vipt_tb;
     do_load(32'h2000, 2'd0, got);
     do_load(32'h2040, 2'd0, got);
     do_load(32'h2080, 2'd0, got);
-    // Issue 3 stores in ONE cycle (fills 3 SWB entries: 0x2040, 0x2080, 0x2000!) AND simultaneously
-    // issue the cross-color Load miss to 0x2000 at vcolor=1 on port 0 so 0x2000 is STILL resident
-    // in dcache_swb when SYN_EVICT_S2 evicts 0x2000!
+    // Trigger cross-color Load miss to 0x2000 at vcolor=1 FIRST, then enqueue 0x2040/0x2080/0x2000
+    // stores while keeping bank 0 busy with clean loads so 0x2000 is GUARANTEED to sit in dcache_swb
+    // when SYN_EVICT_S2 evicts 0x2000!
     @(negedge clk);
-    lsu_req_store_valid[0]  = 1'b1; lsu_req_store_addr[0]   = 32'h2040; lsu_req_store_vcolor[0] = 2'd0;
-    lsu_req_store_data[0]   = 64'h1111_0000_0000_2040; lsu_req_store_strb[0] = 9'h0FF; lsu_req_store_req_id[0] = 6'h10;
-    lsu_req_store_valid[1]  = 1'b1; lsu_req_store_addr[1]   = 32'h2080; lsu_req_store_vcolor[1] = 2'd0;
-    lsu_req_store_data[1]   = 64'h2222_0000_0000_2080; lsu_req_store_strb[1] = 9'h0FF; lsu_req_store_req_id[1] = 6'h11;
-    lsu_req_store_valid[2]  = 1'b1; lsu_req_store_addr[2]   = 32'h2000; lsu_req_store_vcolor[2] = 2'd0;
-    lsu_req_store_data[2]   = 64'hDEAD_BEEF_5566_7788; lsu_req_store_strb[2] = 9'h0FF; lsu_req_store_req_id[2] = 6'h12;
+    lsu_req_load_valid[0]  = 1'b1; lsu_req_load_tlb_ok[0] = 1'b1;
+    lsu_req_load_addr[0]   = 32'h2000; lsu_req_load_req_id[0] = LD_ID_W'(10'h20);
+    lsu_req_load_va[0]     = mk_va(2'd1, 32'h2000);
     @(posedge clk); #1;
-    lsu_req_store_valid[0] = 1'b0; lsu_req_store_valid[1] = 1'b0; lsu_req_store_valid[2] = 1'b0;
-    // Immediately (0 idle cycles while SWB has 0x2040, 0x2080 ahead of 0x2000!) load PA=0x2000 at vcolor=1
+    // t=1: store 0x2040 + load 0x2040 (blocks SWB flush on bank 0)
+    @(negedge clk);
+    lsu_req_load_addr[0]   = 32'h2040; lsu_req_load_va[0] = mk_va(2'd0, 32'h2040);
+    lsu_req_store_valid[0] = 1'b1; lsu_req_store_addr[0] = 32'h2040; lsu_req_store_vcolor[0] = 2'd0;
+    lsu_req_store_data[0]  = {448'd0, 64'h1111_0000_0000_2040}; lsu_req_store_strb[0] = 64'h0000_0000_0000_00FF;
+    lsu_req_store_req_id[0]= 6'h10;
+    @(posedge clk); #1;
+    // t=2: store 0x2080 + load 0x2040
+    @(negedge clk);
+    lsu_req_store_addr[0]  = 32'h2080;
+    lsu_req_store_data[0]  = {448'd0, 64'h2222_0000_0000_2080};
+    lsu_req_store_req_id[0]= 6'h11;
+    @(posedge clk); #1;
+    // t=3: store 0x2000 (hits in S1, lands in SWB at t=4 right behind 0x2040 & 0x2080!) + load 0x2040
+    @(negedge clk);
+    lsu_req_store_addr[0]  = 32'h2000;
+    lsu_req_store_data[0]  = {448'd0, 64'hDEAD_BEEF_5566_7788};
+    lsu_req_store_req_id[0]= 6'h12;
+    @(posedge clk); #1;
+    // t=4: keep bank 0 busy for 1 more cycle until SYN_EVICT_S1 fires!
+    @(negedge clk);
+    lsu_req_store_valid[0] = 1'b0;
+    @(posedge clk); #1;
+    lsu_req_load_valid[0]  = 1'b0;
+    // Complete load PA=0x2000 at vcolor=1
     do_load(32'h2000, 2'd1, got);
     if (got !== 64'hDEAD_BEEF_5566_7788) begin
       $display("FAIL T2b: SWB dirty-byte merge lost! got=%h expect=DEADBEEF55667788", got);
@@ -803,74 +820,80 @@ module l1d_vipt_tb;
     $display("PASS Test 5: mem_route ICache Cross-Color Dirty-Eviction Race -> icache_resp_l2_stale=1");
 
     // -----------------------------------------------------------------------
-    // TEST 6: lp_wbuf Same-PA Different-vcolor No-Merge & Drain Serialization
+    // TEST 6: lp_wcb Same-PA Different-vcolor No-Merge & Drain Serialization
     // -----------------------------------------------------------------------
     // Populate sq[0] (PA=0x6000, VA color=0, word0) and sq[1] (PA=0x6008, VA color=1, word1):
     // Same cache line PA[31:6]=0x180, non-overlapping bytes, DIFFERENT vcolor!
     @(negedge clk);
-    wb_sq[0]       = '0;
-    wb_sq[0].va_v  = 1'b1;
-    wb_sq[0].pa_v  = 1'b1;
-    wb_sq[0].data_v= 1'b1;
-    wb_sq[0].cmt   = 1'b1;
-    wb_sq[0].vaddr = 64'h0000_0000_0000_0000; // vcolor = 0
-    wb_sq[0].paddr = 32'h0000_6000;
-    wb_sq[0].data  = 64'hAAAA_AAAA_AAAA_AAAA;
-    wb_sq[0].func3 = 3'd3; // SD
+    wcb_sq[0]       = '0;
+    wcb_sq[0].va_v  = 1'b1;
+    wcb_sq[0].pa_v  = 1'b1;
+    wcb_sq[0].data_v= 1'b1;
+    wcb_sq[0].cmt   = 1'b1;
+    wcb_sq[0].vaddr = 64'h0000_0000_0000_0000; // vcolor = 0
+    wcb_sq[0].paddr = 32'h0000_6000;
+    wcb_sq[0].data  = 64'hAAAA_AAAA_AAAA_AAAA;
+    wcb_sq[0].func3 = 3'd3; // SD
 
-    wb_sq[1]       = '0;
-    wb_sq[1].va_v  = 1'b1;
-    wb_sq[1].pa_v  = 1'b1;
-    wb_sq[1].data_v= 1'b1;
-    wb_sq[1].cmt   = 1'b1;
-    wb_sq[1].vaddr = 64'h0000_0000_0000_1000; // vcolor = 1
-    wb_sq[1].paddr = 32'h0000_6008;           // same PA line 0x6000, non-overlapping offset +8!
-    wb_sq[1].data  = 64'hBBBB_BBBB_BBBB_BBBB;
-    wb_sq[1].func3 = 3'd3; // SD
+    wcb_sq[1]       = '0;
+    wcb_sq[1].va_v  = 1'b1;
+    wcb_sq[1].pa_v  = 1'b1;
+    wcb_sq[1].data_v= 1'b1;
+    wcb_sq[1].cmt   = 1'b1;
+    wcb_sq[1].vaddr = 64'h0000_0000_0000_1000; // vcolor = 1
+    wcb_sq[1].paddr = 32'h0000_6008;           // same PA line 0x6000, non-overlapping offset +8!
+    wcb_sq[1].data  = 64'hBBBB_BBBB_BBBB_BBBB;
+    wcb_sq[1].func3 = 3'd3; // SD
 
-    wb_d_rdy   = '0;
-    wb_d_rdy[0]= 1'b1;
-    wb_d_rdy[1]= 1'b1;
-    wb_wbi_v   = '0;
-    wb_head_ge = '1;
-
-    // Cycle 1: lp_wbuf inserts sq[0] and sq[1]
+    wcb_win13      = '0;
+    wcb_win13[0]   = 1'b1;
+    wcb_win13[1]   = 1'b1;
+    wcb_head_q     = '0;
+    wcb_retry_busy = '0;
+    wcb_dcs_v      = '0;
+    #1;
+    // Cycle 0: rank 0 (vcolor=0) MUST be popped, while rank 1 (same PA, vcolor=1) MUST NOT merge!
+    if (wcb_enq_pop !== 4'b0001) begin
+      $display("FAIL T6a: lp_wcb illegally merged same-PA different-vcolor stores! enq_pop=%b", wcb_enq_pop);
+      $fatal(1);
+    end
+    // Clock 1: slot 0 allocated with vcolor=0, sq head advances to 1 (vcolor=1 still stalled!)
     @(posedge clk); #1;
-    wb_wbi_v[0] = wb_mark[0];
-    wb_wbi_v[1] = wb_mark[1];
-    // Next cycle: check outputs!
-    // MUST NOT merge (req_l2[0] valid bit MSB == 0) AND MUST NOT issue both ports simultaneously!
-    if (wb_req_v[0] && wb_req_v[1]) begin
-      $display("FAIL T6a: lp_wbuf issued same-PA different-vcolor stores concurrently! vc0=%0d vc1=%0d",
-               wb_req_vc[0], wb_req_vc[1]);
+    wcb_head_q   = SQW'(1);
+    wcb_win13[0] = 1'b0;
+    #1;
+    if (wcb_enq_pop[0]) begin
+      $display("FAIL T6b: lp_wcb admitted different-vcolor store while older vcolor=0 still resident!");
       $fatal(1);
     end
-    if (!wb_req_v[0]) begin
-      $display("FAIL T6b: lp_wbuf did not issue older vcolor=0 store!");
+    if (!wcb_req_v[0] || wcb_req_vc[0] !== 2'd0 || wcb_req_strb[0] !== 64'h0000_0000_0000_00FF) begin
+      $display("FAIL T6c: lp_wcb did not issue older vcolor=0 store cleanly! v=%0d vc=%0d strb=%h",
+               wcb_req_v[0], wcb_req_vc[0], wcb_req_strb[0]);
       $fatal(1);
     end
-    if (wb_req_l2[0][DST_L2_W-1] != 1'b0) begin
-      $display("FAIL T6c: lp_wbuf illegally merged same-PA different-vcolor stores into lane 2!");
-      $fatal(1);
-    end
-    if (wb_req_vc[0] !== 2'd0) begin
-      $display("FAIL T6d: older entry wrong vcolor=%0d", wb_req_vc[0]);
-      $fatal(1);
-    end
-    // Clock once so ent[0] transitions to sent (st=1), then ack older store with REPLAY_HIT
+    // Clock 2: slot 0 transitions to WCB_INFLIGHT; ack with REPLAY_HIT on next cycle
     @(posedge clk); #1;
     @(negedge clk);
-    wb_dcs_v[0]   = 1'b1;
-    wb_dcs_id[0]  = 32'd0;
-    wb_dcs_rep[0] = REPLAY_HIT;
+    wcb_dcs_v[0]   = 1'b1;
+    wcb_dcs_id[0]  = 32'd0;
+    wcb_dcs_rep[0] = REPLAY_HIT;
     @(posedge clk); #1;
-    wb_dcs_v[0] = 1'b0;
-    if (!wb_req_v[0] || wb_req_vc[0] !== 2'd1 || wb_req_a[0] !== 32'h0000_6008) begin
-      $display("FAIL T6e: younger vcolor=1 store did not issue after older completed! v=%0d vc=%0d a=%h",
-               wb_req_v[0], wb_req_vc[0], wb_req_a[0]);
+    wcb_dcs_v[0] = 1'b0;
+    // Cycle 3: slot 0 is now INVALID -> younger vcolor=1 store can now enqueue!
+    if (wcb_enq_pop !== 4'b0001) begin
+      $display("FAIL T6d: younger vcolor=1 store did not enqueue after older freed! enq_pop=%b", wcb_enq_pop);
       $fatal(1);
     end
-    $display("PASS Test 6: lp_wbuf Same-PA Different-vcolor No-Merge & Drain Serialization");
+    @(posedge clk); #1;
+    wcb_head_q   = SQW'(2);
+    wcb_win13[1] = 1'b0;
+    #1;
+    if (!wcb_req_v[0] || wcb_req_vc[0] !== 2'd1 || wcb_req_strb[0] !== 64'h0000_0000_0000_FF00) begin
+      $display("FAIL T6e: younger vcolor=1 store did not issue cleanly! v=%0d vc=%0d strb=%h",
+               wcb_req_v[0], wcb_req_vc[0], wcb_req_strb[0]);
+      $fatal(1);
+    end
+    $display("PASS Test 6: lp_wcb Same-PA Different-vcolor No-Merge & Drain Serialization");
 
     $display("ALL L1D VIPT EQ TESTS PASSED (6/6)");
     $finish;

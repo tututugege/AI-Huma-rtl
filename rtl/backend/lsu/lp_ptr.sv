@@ -30,8 +30,9 @@ module lp_ptr
   // P11 mispredict cut (entry ROB pointer)
   input  logic [ROBW-1:0]     sq_rob_idx [SQ],
   input  logic [SQ-1:0]       sq_rob_flag,
-  // P14 retire
+  // P14 retire (done stores + stores atomically enqueued into Micro-WCB this cycle)
   input  logic [SQ-1:0]       done_q_vec,    // done bits as registered
+  input  logic [NRET-1:0]     wcb_enq_pop,   // ranks 0..NRET-1 accepted into lp_wcb this cycle
   output logic [SQ-1:0]       ev_ret,
   // state / views
   output logic [SQW-1:0]      head_w,
@@ -42,7 +43,6 @@ module lp_ptr
   output logic [CNTW-1:0]     count_w,
   output logic [CNTW-1:0]     ccount_w,
   output logic [SQ-1:0]       alive_w,       // inside [head, head + count) at the start of the cycle (registered FF)
-  output logic [SQ-1:0]       win4,          // rank < min(ccount, count) at start of cycle (registered FF AND)
   output logic [SQ-1:0]       win13,         // rank < min(ccount, count) at start of cycle (registered FF AND)
   output logic [SQ-1:0]       alive_post,    // inside the final window
   output logic [SQ-1:0]       alive_flushed, // inside the window after rob-flush step only (uncached unit)
@@ -127,14 +127,15 @@ module lp_ptr
     assign al_v[s] = |hit;
   end
 
-  // ---- P14: up to NRET Done stores at the head retire (4 tiny decoders, pure FF) ----
+  // ---- P14: up to NRET Done or WCB-enqueued stores at the head retire ----
   logic [NRET-1:0] ret_ok;
   logic [CNTW-1:0] n_ret;
   logic [CNTW-1:0] head_tag_d;
   logic [SQ-1:0]   ev_ret_w;
   always_comb begin
     for (int k = 0; k < NRET; k++) begin
-      ret_ok[k] = ccount_w > CNTW'(k) && count_w > CNTW'(k) && done_q_vec[head_w + SQW'(k)];
+      ret_ok[k] = ccount_w > CNTW'(k) && count_w > CNTW'(k) &&
+                  (done_q_vec[head_w + SQW'(k)] || wcb_enq_pop[k]);
     end
     n_ret    = '0;
     ev_ret_w = '0;
@@ -230,7 +231,6 @@ module lp_ptr
   assign head_d        = head_tag_d[SQW-1:0];
   assign alive_w       = alive_q;
   assign cmt_reg_mask  = alive_q & cmt_q;
-  assign win4          = cmt_reg_mask;
   assign win13         = cmt_reg_mask;
   assign alive_flushed = alive_q & cmt_mask;
   assign alive_post    = alive_q & ~ev_ret & ~(mispred ? uncmt_hit_slot : '0) & (flush ? cmt_mask : '1);

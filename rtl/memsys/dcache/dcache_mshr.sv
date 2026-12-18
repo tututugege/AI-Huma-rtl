@@ -25,11 +25,9 @@ module dcache_mshr
   input  logic [LINE_W-1:0]    req_line    [NSLOT],
   input  logic [1:0]           req_vcolor  [NSLOT],
   input  logic [11:0]          req_pc_hash [NSLOT],
-  // store requests (ports NLD..) merge their word; load requests only allocate
-  input  logic [WORD_W-1:0]    req_word    [NST],
-  input  logic [DW-1:0]        req_data    [NST],
-  input  logic [SBW-1:0]       req_strb    [NST],
-  input  st2_t                 req_l2      [NST],
+  // store requests (ports NLD..) merge their 64B line; load requests only allocate
+  input  logic [LINE_BITS-1:0]  req_data    [NST],
+  input  logic [LINE_BYTES-1:0] req_strb    [NST],
   // fill acknowledge, 3-color probe feedback, dirty-eviction snoop & WB mask
   input  logic                 fill_done,
   input  logic [MSHR_IDW-1:0]  fill_id,
@@ -80,10 +78,8 @@ module dcache_mshr
   logic [LINE_W-1:0]    pipe_line_q    [NSLOT];
   logic [1:0]           pipe_vcolor_q  [NSLOT];
   logic [11:0]          pipe_pc_hash_q [NSLOT];
-  logic [WORD_W-1:0]    pipe_word_q    [NST];
-  logic [DW-1:0]        pipe_data_q    [NST];
-  logic [SBW-1:0]       pipe_strb_q    [NST];
-  st2_t                 pipe_l2_q      [NST];
+  logic [LINE_BITS-1:0]  pipe_data_q    [NST];
+  logic [LINE_BYTES-1:0] pipe_strb_q    [NST];
 
   // ---------------------------------------------------------------- A: AXI accept / response (comb_inputs_axi)
   logic [MSHR_N-1:0] issued_a_pre, discard_a_pre, rsel, resp_match;
@@ -252,52 +248,28 @@ module dcache_mshr
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
-  // Pre-expand each S3 store port's word(s) to 512b line image & 64b byte mask
-  logic [LINE_BITS-1:0]   st_line_data [NST];
-  logic [LINE_BITS/8-1:0] st_line_strb [NST];
-  always_comb begin
-    for (int p = 0; p < NST; p++) begin
-      st_line_data[p] = '0;
-      st_line_strb[p] = '0;
-      for (int w = 0; w < DWORDS; w++) begin
-        if (pipe_word_q[p] == WORD_W'(w)) begin
-          for (int b = 0; b < SBW; b++) if (pipe_strb_q[p][b]) begin
-            st_line_data[p][(w * SBW + b) * 8 +: 8] = pipe_data_q[p][8 * b +: 8];
-            st_line_strb[p][w * SBW + b]            = 1'b1;
-          end
-        end
-        if (pipe_l2_q[p].word == WORD_W'(w)) begin
-          for (int b = 0; b < SBW; b++) if (pipe_l2_q[p].strb[b]) begin
-            st_line_data[p][(w * SBW + b) * 8 +: 8] = pipe_l2_q[p].data[8 * b +: 8];
-            st_line_strb[p][w * SBW + b]            = 1'b1;
-          end
-        end
-      end
-    end
-  end
-
+  // Direct 64B line-store byte merge into MSHR entries (single 2:1 byte mux when NST == 1)
   logic [MSHR_N-1:0]      mdirty_d, mupd;
   logic [LINE_BITS-1:0]   mdata_d [MSHR_N];
-  logic [LINE_BITS/8-1:0] mstrb_d [MSHR_N];
+  logic [LINE_BYTES-1:0]  mstrb_d [MSHR_N];
   always_comb begin
     for (int e = 0; e < MSHR_N; e++) begin
-      logic [NST-1:0]         en_e;
-      logic [LINE_BITS/8-1:0] p_strb [NST];
-      logic [LINE_BITS/8-1:0] base_strb;
-      logic [LINE_BITS-1:0]   base_data;
-      base_strb = alloc_en[e] ? '0 : mstrb_q[e];
-      base_data = alloc_en[e] ? '0 : mdata_q[e];
+      logic [NST-1:0]        en_e;
+      logic [LINE_BYTES-1:0] cur_strb;
+      logic [LINE_BITS-1:0]  cur_data;
+      cur_strb = alloc_en[e] ? '0 : mstrb_q[e];
+      cur_data = alloc_en[e] ? '0 : mdata_q[e];
       for (int p = 0; p < NST; p++) begin
-        en_e[p]   = tgt[NLD+p][e];
-        p_strb[p] = {LINE_BITS/8{en_e[p]}} & st_line_strb[p];
+        en_e[p] = tgt[NLD+p][e];
+        if (en_e[p]) begin
+          cur_strb = cur_strb | pipe_strb_q[p];
+          for (int b = 0; b < LINE_BYTES; b++) begin
+            if (pipe_strb_q[p][b]) cur_data[8*b +: 8] = pipe_data_q[p][8*b +: 8];
+          end
+        end
       end
-      mstrb_d[e] = base_strb | p_strb[0] | p_strb[1] | p_strb[2];
-      for (int b = 0; b < LINE_BITS / 8; b++) begin
-        if (p_strb[2][b])      mdata_d[e][8*b +: 8] = st_line_data[2][8*b +: 8];
-        else if (p_strb[1][b]) mdata_d[e][8*b +: 8] = st_line_data[1][8*b +: 8];
-        else if (p_strb[0][b]) mdata_d[e][8*b +: 8] = st_line_data[0][8*b +: 8];
-        else                   mdata_d[e][8*b +: 8] = base_data[8*b +: 8];
-      end
+      mstrb_d[e]  = cur_strb;
+      mdata_d[e]  = cur_data;
       mdirty_d[e] = (|en_e) ? 1'b1 : (alloc_en[e] ? 1'b0 : mdirty_q[e]);
       mupd[e]     = alloc_en[e] || (|en_e);
     end
@@ -559,10 +531,8 @@ module dcache_mshr
       pipe_pc_hash_q[k] <= req_pc_hash[k];
     end
     for (int p = 0; p < NST; p++) if (req_valid[NLD+p]) begin
-      pipe_word_q[p] <= req_word[p];
       pipe_data_q[p] <= req_data[p];
       pipe_strb_q[p] <= req_strb[p];
-      pipe_l2_q[p]   <= req_l2[p];
     end
   end
 

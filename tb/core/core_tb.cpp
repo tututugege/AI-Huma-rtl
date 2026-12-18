@@ -337,13 +337,13 @@ auto tick = [&](int phase) {
     ddr.comb_inputs();
     if (phase == 0 && running && std::getenv("SOC_TB_DBG")) {
       auto *R = top->rootp;
-      std::fprintf(stderr, "[cyc %llu] mem_req v=%d a=%08x acc=%d resp_v=%d | dc_req v=%d a=%08x resp v=%d r=%d m=%d | ld v=%d%d%d%d a3=%08x | ldresp v=%d%d%d%d | st v=%d%d%d%d\n",
+      std::fprintf(stderr, "[cyc %llu] mem_req v=%d a=%08x acc=%d resp_v=%d | dc_req v=%d a=%08x resp v=%d r=%d m=%d | ld v=%d%d%d%d a3=%08x | ldresp v=%d%d%d%d | st v=%d\n",
                    (unsigned long long)cycles + 1, R->soc_top__DOT__u_core_tile__DOT__mem_req_valid, R->soc_top__DOT__u_core_tile__DOT__mem_req_addr, R->soc_top__DOT__u_core_tile__DOT__mem_req_accepted, R->soc_top__DOT__u_core_tile__DOT__mem_resp_valid,
                    R->soc_top__DOT__u_core_tile__DOT__dc_req_valid, R->soc_top__DOT__u_core_tile__DOT__dc_req_addr, R->soc_top__DOT__u_core_tile__DOT__dc_resp_valid, R->soc_top__DOT__u_core_tile__DOT__dc_resp_retry, R->soc_top__DOT__u_core_tile__DOT__dc_resp_miss,
                    R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[0], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[1], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[2], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_valid[3],
                    R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_load_ports_addr[3],
                    R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[0], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[1], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[2], R->soc_top__DOT__u_core_tile__DOT__dcache2lsu_load_resps_valid[3],
-                   R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[0], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[1], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[2], R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[3]);
+                   R->soc_top__DOT__u_core_tile__DOT__lsu2dcache_store_ports_valid[0]);
     }
     if (phase == 0 && running && trace_path && !compare_fail) {
       static std::vector<uint8_t> gi(kInBytesProbe), go(kOutBytesProbe);
@@ -384,7 +384,7 @@ auto tick = [&](int phase) {
       std::fprintf(stderr, " dl:");
       for (int p = 0; p < LSU_LDU_COUNT; ++p) if (LSUP(lsu2dcache_load_ports_valid)[p]) std::fprintf(stderr, " %d=%x/%x", p, (unsigned)LSUP(lsu2dcache_load_ports_addr)[p], (unsigned)LSUP(lsu2dcache_load_ports_req_id)[p]);
       std::fprintf(stderr, " ds:");
-      for (int p = 0; p < LSU_STA_COUNT; ++p) if (LSUP(lsu2dcache_store_ports_valid)[p]) std::fprintf(stderr, " %d=%x/%d", p, (unsigned)LSUP(lsu2dcache_store_ports_addr)[p], (int)LSUP(lsu2dcache_store_ports_req_id)[p]);
+      for (int p = 0; p < (int)std::size(LSUP(lsu2dcache_store_ports_valid).m_storage); ++p) if (LSUP(lsu2dcache_store_ports_valid)[p]) std::fprintf(stderr, " %d=%x/%d", p, (unsigned)LSUP(lsu2dcache_store_ports_addr)[p], (int)LSUP(lsu2dcache_store_ports_req_id)[p]);
       std::fprintf(stderr, " mmu:");
       for (int p = 0; p < LSU_AGU_COUNT; ++p) if (LSUP(lsu2mmu_req_valid) >> p & 1) std::fprintf(stderr, " %c%d=%d", (LSUP(lsu2mmu_req_is_store) >> p & 1) ? 'S' : 'L', p, (int)LSUP(lsu2mmu_req_entry_idx)[p]);   // DTLB ports (one per physical AGU)
       std::fprintf(stderr, " d: sf=%d lf=%d tl=%d/%d cp=%d", (int)LSUP(lsu2dis_stq_free), (int)LSUP(lsu2dis_ldq_free), (int)LSUP(lsu2dis_stq_tail),
@@ -398,10 +398,10 @@ auto tick = [&](int phase) {
       std::fprintf(stderr, " in:");
       for (int p = 0; p < LSU_AGU_COUNT; ++p) if (LSUP(mmu2lsu_resp_valid) >> p & 1) std::fprintf(stderr, " m%d=%d/%x", p, (int)LSUP(mmu2lsu_resp_result)[p], (unsigned)LSUP(mmu2lsu_resp_paddr)[p]);
       for (int p = 0; p < LSU_LDU_COUNT; ++p) if (LSUP(dcache2lsu_load_resps_valid)[p]) std::fprintf(stderr, " dr%d=%x/%d", p, (unsigned)(LSUP(dcache2lsu_load_resps_req_id)[p] & 0x7fffffffu), (int)LSUP(dcache2lsu_load_resps_replay)[p]);
-      for (int p = 0; p < LSU_STA_COUNT; ++p) if (LSUP(dcache2lsu_store_resps_valid)[p]) std::fprintf(stderr, " sr%d=%d/%d", p, (int)LSUP(dcache2lsu_store_resps_req_id)[p], (int)LSUP(dcache2lsu_store_resps_replay)[p]);
+      for (int p = 0; p < (int)std::size(LSUP(dcache2lsu_store_resps_valid).m_storage); ++p) if (LSUP(dcache2lsu_store_resps_valid)[p]) std::fprintf(stderr, " sr%d=%d/%d", p, (int)LSUP(dcache2lsu_store_resps_req_id)[p], (int)LSUP(dcache2lsu_store_resps_replay)[p]);
       if (LSUP(dcache2lsu_mshr_fill)) std::fprintf(stderr, " fill=%x", (unsigned)LSUP(dcache2lsu_mshr_fill_line));
       for (int p = 0; p < LSU_LDU_COUNT; ++p) if (LSUP(dcache2lsu_load_retry_busy)[p]) std::fprintf(stderr, " rb%d", p);
-      for (int p = 0; p < LSU_STA_COUNT; ++p) if (LSUP(dcache2lsu_store_retry_busy)[p]) std::fprintf(stderr, " sb%d", p);
+      for (int p = 0; p < (int)std::size(LSUP(dcache2lsu_store_retry_busy).m_storage); ++p) if (LSUP(dcache2lsu_store_retry_busy)[p]) std::fprintf(stderr, " sb%d", p);
       std::fprintf(stderr, " ai:");
       for (int p = 0; p < 8; ++p) if (LSUP(lsu2dis_ldq_alloc_valid) >> p & 1) std::fprintf(stderr, " %d", (int)LSUP(lsu2dis_ldq_alloc_idx)[p]);
       std::fprintf(stderr, " x:");
@@ -410,8 +410,8 @@ auto tick = [&](int phase) {
       if (const char *si = std::getenv("SOC_TB_STQ")) {
         const auto &fld = R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[std::atoi(si)];
         auto bit = [&](int k) { return (int)((fld[k / 32] >> (k % 32)) & 1u); };
-        constexpr int kBase = 3 + 2 + 64 + 1 + 7 + 7 + 3 + 32 + 32 + 32;  // = done bit (LSB first: rwait rtype br rob_flag rob_idx dest func3 data paddr vaddr)
-        std::fprintf(stderr, " Q[%s]: va=%d pa=%d dv=%d pf=%d wbp=%d wbd=%d cmt=%d iss=%d done=%d", si, bit(kBase + 14), bit(kBase + 13), bit(kBase + 12), bit(kBase + 11), bit(kBase + 5), bit(kBase + 4), bit(kBase + 3), bit(kBase + 2), bit(kBase));
+        constexpr int kBase = 1 + kCfg_ROB_IDX_WIDTH + kCfg_PRF_IDX_WIDTH + 3 + kXlen + 32 + kXlen;  // = done bit (LSB first: rob_flag rob_idx dest func3 data paddr vaddr)
+        std::fprintf(stderr, " Q[%s]: va=%d pa=%d dv=%d pf=%d wbp=%d wbd=%d cmt=%d mmw=%d done=%d", si, bit(kBase + 13), bit(kBase + 12), bit(kBase + 11), bit(kBase + 10), bit(kBase + 4), bit(kBase + 3), bit(kBase + 2), bit(kBase + 1), bit(kBase));
       }
       std::fprintf(stderr, "\n");
     }
@@ -511,14 +511,14 @@ auto tick = [&](int phase) {
           }
           // SimCpu::commit_sync: a committing store applies its device effect (PeripheralModel::on_commit_store) from the STQ entry
           if (top->rob_commit_uop_type[i] == kInstStore && !ttg_getbit(top->rob_commit_uop_page_fault_store, i)) {
-            // lp_pkg::lp_stq_t (packed, first field = MSB): va_v pa_v data_v pf mmio lrsc sc_pass suppress trp wbp wbd cmt iss mmw done
-            // vaddr paddr data func3 dest_preg rob_idx rob_flag rtype[2] rwait[3]
+            // lp_pkg::lp_stq_t (packed, first field = MSB): ss_v ssid mdp va_v pa_v data_v pf mmio lrsc sc_pass suppress trp wbp wbd cmt mmw done
+            // vaddr paddr data func3 dest_preg rob_idx rob_flag
             const auto &fld = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
             auto bits = [&](int lo, int w) { uint64_t v = 0; for (int b = 0; b < w; ++b) { int k = lo + b; v |= uint64_t((fld[k / 32] >> (k % 32)) & 1u) << b; } return v; };
-            constexpr int kRtype = 3, kRobFlag = kRtype + 2, kRobIdx = kRobFlag + 1, kDest = kRobIdx + kCfg_ROB_IDX_WIDTH,
+            constexpr int kRobFlag = 0, kRobIdx = kRobFlag + 1, kDest = kRobIdx + kCfg_ROB_IDX_WIDTH,
                           kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;
-            // flags above done (LSB first): done mmw iss cmt wbd wbp trp suppress sc_pass lrsc mmio pf data_v pa_v va_v
-            constexpr int kSuppress = kDone + 7, kDataV = kDone + 12, kPaV = kDone + 13;
+            // flags above done (LSB first): done mmw cmt wbd wbp trp suppress sc_pass lrsc mmio pf data_v pa_v va_v
+            constexpr int kSuppress = kDone + 6, kDataV = kDone + 11, kPaV = kDone + 12;
             if (const char *stlog = std::getenv("SOC_TB_STLOG")) {   // debug: every committed store into the 8-byte word of this physical address
               static const uint32_t want = uint32_t(std::strtoul(stlog, nullptr, 16)) & ~7u;
               const uint32_t pa_ = uint32_t(bits(kPaddr, 32));

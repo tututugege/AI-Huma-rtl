@@ -67,6 +67,8 @@ module lp_ldq
   input  lp_std_t             sdw [NSD],
   input  logic                fill_v,
   input  logic [LINEW-1:0]    fill_line,
+  input  logic [NWCB-1:0]     wcb_valid_q,
+  input  logic [NWCB-1:0]     wcb_drain_hit_mask,
   // P14
   input  logic [LQ-1:0]       rp_pick,
   // views
@@ -216,6 +218,7 @@ module lp_ldq
       .head_tag(head_tag), .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
       .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
       .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),
+      .wcb_valid_q(wcb_valid_q), .wcb_drain_hit_mask(wcb_drain_hit_mask),
       .full_ok(full_ok[e]), .full_cand(full_cand[e]), .rdy9(rdy9[e]), .rp_pick(rp_pick[e]),
       .q_o(q_o[e]), .empty_w(empty_w[e])
     );

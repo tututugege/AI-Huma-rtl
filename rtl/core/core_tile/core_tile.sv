@@ -143,7 +143,7 @@ module core_tile
   end
 
   localparam int NLD_ = LSU_LDU_COUNT;
-  localparam int NST_ = LSU_STA_COUNT;
+  localparam int NST_ = DCACHE_STORE_PORTS;
 
 `ifdef SYNTHESIS
   logic                 rob_bcast_fence;
@@ -201,13 +201,12 @@ module core_tile
   logic [25:0] pf_xans_line [NLD_];
   logic        lsu2dcache_load_ports_valid [NLD_];
   logic        lsu2dcache_load_ports_tlb_ok [NLD_];
-  logic [31:0] lsu2dcache_store_ports_addr [NST_];
-  logic [1:0]  lsu2dcache_store_ports_vcolor [NST_];
-  logic [XLEN_BITS-1:0] lsu2dcache_store_ports_data [NST_];
-  logic [5:0]  lsu2dcache_store_ports_req_id [NST_];
+  logic [31:0]           lsu2dcache_store_ports_addr [NST_];
+  logic [1:0]            lsu2dcache_store_ports_vcolor [NST_];
+  logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [NST_];
+  logic [5:0]            lsu2dcache_store_ports_req_id [NST_];
   logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [NST_];
-  logic [DST_L2_W-1:0]   lsu2dcache_store_ports_l2 [NST_];
-  logic        lsu2dcache_store_ports_valid [NST_];
+  logic                  lsu2dcache_store_ports_valid [NST_];
   logic        peripheral_req_is_mmio, peripheral_req_wen;
   logic [31:0] peripheral_req_mmio_addr;
   logic [2:0]  peripheral_req_mmio_func3;
@@ -232,13 +231,12 @@ module core_tile
   logic        rt_dc_ld_replay [NLD_];
   logic [31:0] rt_dc_ld_pc [NLD_];
   logic [38:0] rt_dc_ld_va [NLD_];
-  logic        rt_dc_st_valid [NST_];
-  logic [31:0] rt_dc_st_addr [NST_];
-  logic [1:0]  rt_dc_st_vcolor [NST_];
-  logic [XLEN_BITS-1:0] rt_dc_st_data [NST_];
-  logic [ST_STRB_W-1:0] rt_dc_st_strb [NST_];
-  logic [DST_L2_W-1:0]  rt_dc_st_l2 [NST_];
-  logic [ST_ID_W-1:0]   rt_dc_st_id [NST_];
+  logic                  rt_dc_st_valid [NST_];
+  logic [31:0]           rt_dc_st_addr [NST_];
+  logic [1:0]            rt_dc_st_vcolor [NST_];
+  logic [ST_DATA_W-1:0]  rt_dc_st_data [NST_];
+  logic [ST_STRB_W-1:0]  rt_dc_st_strb [NST_];
+  logic [ST_ID_W-1:0]    rt_dc_st_id [NST_];
   logic        rt_dc_icache_probe;
 
   // dcache -> route
@@ -285,7 +283,7 @@ module core_tile
     .lsu_req_store_valid(lsu2dcache_store_ports_valid), .lsu_req_store_addr(lsu2dcache_store_ports_addr),
     .lsu_req_store_vcolor(lsu2dcache_store_ports_vcolor),
     .lsu_req_store_data(lsu2dcache_store_ports_data), .lsu_req_store_strb(lsu2dcache_store_ports_strb),
-    .lsu_req_store_l2(lsu2dcache_store_ports_l2), .lsu_req_store_req_id(lsu2dcache_store_ports_req_id),
+    .lsu_req_store_req_id(lsu2dcache_store_ports_req_id),
     .icache_req_valid(dc_req_valid), .icache_req_addr(dc_req_addr),
     .ptw_walk_req_valid(pw_issue_walk_read), .ptw_walk_req_addr(pw_walk_read_addr),
     .ptw_axi_req_accepted, .ptw_axi_resp_valid, .ptw_axi_resp_data,
@@ -306,7 +304,7 @@ module core_tile
     .dcache_req_store_valid(rt_dc_st_valid), .dcache_req_store_addr(rt_dc_st_addr),
     .dcache_req_store_vcolor(rt_dc_st_vcolor),
     .dcache_req_store_data(rt_dc_st_data), .dcache_req_store_strb(rt_dc_st_strb),
-    .dcache_req_store_l2(rt_dc_st_l2), .dcache_req_store_req_id(rt_dc_st_id),
+    .dcache_req_store_req_id(rt_dc_st_id),
     .dcache_req_icache_probe(rt_dc_icache_probe),
     .ptw_grant_valid(rt_ptw_grant_valid), .ptw_grant_req_id(rt_ptw_grant_req_id)
   );
@@ -385,13 +383,9 @@ module core_tile
   logic [2:0] dc_icache_req;
   assign dc_icache_req = rt_dc_icache_probe ? 3'(NLD_ - 1) : 3'(NLD_);
 
-  logic [dcache_pkg::SBW-1:0] rt_dc_st_strb4 [NST_];
-  dcache_pkg::st2_t           rt_dc_st_l2c [NST_];
-  logic [31:0]                rt_dc_st_id32 [NST_];
+  logic [31:0] rt_dc_st_id32 [NST_];
   for (genvar s = 0; s < NST_; s++) begin : g_stconv
-    assign rt_dc_st_strb4[s] = rt_dc_st_strb[s][dcache_pkg::SBW-1:0];
-    assign rt_dc_st_l2c[s]   = dcache_pkg::st2_t'(rt_dc_st_l2[s]);
-    assign rt_dc_st_id32[s]  = 32'(rt_dc_st_id[s]);
+    assign rt_dc_st_id32[s] = 32'(rt_dc_st_id[s]);
   end
 
   logic        ax_mshr_acc, ax_mshr_rv, ax_wb_acc, ax_wb_rv;
@@ -405,7 +399,7 @@ module core_tile
     .ld_req_id(rt_dc_ld_id), .ld_req_replay(rt_dc_ld_replay), .ld_req_pc(rt_dc_ld_pc), .ld_req_va(rt_dc_ld_va),
     .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor,
     .st_req_valid(rt_dc_st_valid), .st_req_addr(rt_dc_st_addr), .st_req_vcolor(rt_dc_st_vcolor),
-    .st_req_data(rt_dc_st_data), .st_req_strb(rt_dc_st_strb4), .st_req_l2(rt_dc_st_l2c), .st_req_id(rt_dc_st_id32),
+    .st_req_data(rt_dc_st_data), .st_req_strb(rt_dc_st_strb), .st_req_id(rt_dc_st_id32),
     .icache_req(dc_icache_req),
     .mshr_req_accepted(ax_mshr_acc), .mshr_req_accepted_id({4'b0, ax_mshr_acc_id}),
     .mshr_resp_valid(ax_mshr_rv), .mshr_resp_id({4'b0, ax_mshr_rid}),

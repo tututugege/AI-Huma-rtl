@@ -7,7 +7,6 @@
 module lp_stq_ent
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-  import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL, memcpu_pkg::replay_wait;
 #(
   parameter int IDX = 0
 ) (
@@ -18,14 +17,6 @@ module lp_stq_ent
   input  logic                cm_go,
   // P2 MMIO store response
   input  logic                mm_done,
-  // P4 DCache store response, MSHR fill wake
-  input  logic                rsp_v,
-  input  logic [1:0]          rsp_rep,
-  input  logic                win4,              // rank < min(ccount, count)
-  input  logic                fill_v,
-  input  logic [LINEW-1:0]    fill_line,
-  input  logic                full_ok,
-  output logic                full_cand,
   // P5 write-back
   input  logic                wb_go,
   input  logic                sc_go,             // an SC (not faulting) is written back: verdict from the reservation
@@ -45,12 +36,10 @@ module lp_stq_ent
   /* verilator lint_off UNUSEDSIGNAL */  // only some fields are used
   input  lp_dis_st_t          al_d,
   /* verilator lint_on UNUSEDSIGNAL */
-  // P13 drain
+  // P13 drain (MMIO head only; cacheable stores enqueue into lp_wcb & retire atomically)
   input  logic                win13,             // rank < min(ccount, count) at drain time
-  input  logic                dr_pick,
   input  logic                dr_mmio,
   output logic                d_elig,
-  output logic                d_rdy,
   // P14
   input  logic                srp_take,
   // views
@@ -63,28 +52,14 @@ module lp_stq_ent
   assign q_o = ent_q;
 
   // ---- P1 .. P5 ----
-  logic cmt1, sup1, done1, mmw2, done2, rsp_ok, iss4, done4;
-  logic [1:0] rt4;
-  logic [RWW-1:0] rsp_rw;
-  logic fl_elig, hit_wake, full_wake, wbp5, wbd5, pass5, sc_pass5, sup5;
+  logic cmt1, sup1, done1, mmw2, done2;
+  logic wbp5, wbd5, pass5, sc_pass5, sup5;
   always_comb begin
     cmt1 = ent_q.cmt | cm_go;
     sup1 = ent_q.suppress | (cm_go && (rb_flush || (ent_q.lrsc && !ent_q.sc_pass)));
     done1 = ent_q.done | (cm_go && (rb_flush || (ent_q.lrsc && !ent_q.sc_pass)));
     mmw2 = ent_q.mmw & !mm_done;
     done2 = done1 | (mm_done & ent_q.mmw);
-    rsp_ok = rsp_v && ent_q.iss;
-    iss4 = ent_q.iss & !rsp_ok;
-    rt4 = rsp_ok ? rsp_rep : ent_q.rtype;
-    done4 = done2 | (rsp_ok && rsp_rep == REPLAY_HIT);
-    rsp_rw = replay_wait(rsp_rep);
-    // MSHR fill wake reads purely registered cycle-start STQ state (!ent_q.iss, matching load cut F),
-    // decoupling DCache store_resps from the 64-entry full_ok pick tree. Scalar fill_v is factored out
-    // of full_cand so lp_stq's u_fhi/u_flo resolve on pure FF state before fill_v arrives.
-    fl_elig   = win4 && !ent_q.iss && (ent_q.rwait != '0) && ent_q.cmt && !ent_q.done && !ent_q.mmw;
-    full_cand = fl_elig && (ent_q.rtype == REPLAY_MSHR_FULL);
-    hit_wake  = fill_v && fl_elig && (ent_q.rtype == REPLAY_MSHR_HIT) && (fill_line == ent_q.paddr[31 -: LINEW]);
-    full_wake = fill_v && full_ok;
     wbp5 = ent_q.wbp & !wb_go;
     wbd5 = ent_q.wbd | wb_go;
     pass5 = rsv_valid && rsv_addr == ent_q.paddr;
@@ -175,18 +150,11 @@ module lp_stq_ent
     vw.data = data6;
   end
 
-  // ---- P13 drain view ----
-  logic [RWW-1:0] rw_dec_val, rw13_reg, rw13;
+  // ---- P13 drain view (MMIO head eligibility) ----
   always_comb begin
-    // Purely registered drain eligibility & readiness (decouples dcache2lsu_store_resps / fill_v / mm_done)
-    d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw;
-    d_rdy  = win13 && ent_q.cmt && !ent_q.done && !ent_q.iss && !ent_q.mmw && (ent_q.rwait[RWW-1:1] == '0);
-    // Precompute pure-FF decremented rwait in parallel with fill_v / fill_line / full_ok / dcs_replay
-    rw_dec_val = (d_elig && (ent_q.rwait != '0)) ? (ent_q.rwait - RWW'(1)) : ent_q.rwait;
-    rw13_reg   = (hit_wake || full_wake) ? RWW'(0) : rw_dec_val;
-    rw13       = rsp_ok ? rsp_rw : rw13_reg;
+    d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.mmw;
     // OPT-D1a: lp_rp masks trp_v with alive_w, and (al_v & alive_w)==0 (SVA in lp_core); drop redundant !al_v
-    trp_v = ent_q.trp && !sa_any;
+    trp_v  = ent_q.trp && !sa_any;
   end
 
   // ---- registers ----
@@ -196,7 +164,6 @@ module lp_stq_ent
       ent_q.done <= 1'b0;
       ent_q.wbp <= 1'b0;
       ent_q.wbd <= 1'b0;
-      ent_q.iss <= 1'b0;
       ent_q.mmw <= 1'b0;
       ent_q.trp <= 1'b0;
     end else if (al_v) begin
@@ -204,15 +171,13 @@ module lp_stq_ent
       ent_q.done <= 1'b0;
       ent_q.wbp <= 1'b0;
       ent_q.wbd <= 1'b0;
-      ent_q.iss <= 1'b0;
       ent_q.mmw <= 1'b0;
       ent_q.trp <= 1'b0;
     end else begin
       ent_q.cmt <= cmt1;
-      ent_q.done <= done4;
+      ent_q.done <= done2;
       ent_q.wbp <= wbp8;
       ent_q.wbd <= wbd5;
-      ent_q.iss <= iss4 | dr_pick;
       ent_q.mmw <= mmw2 | dr_mmio;
       ent_q.trp <= trp8 & !srp_take;
     end
@@ -235,8 +200,6 @@ module lp_stq_ent
       ent_q.dest_preg <= '0;
       ent_q.rob_idx <= al_d.rob_idx;
       ent_q.rob_flag <= al_d.rob_flag;
-      ent_q.rtype <= '0;
-      ent_q.rwait <= '0;
       ent_q.ss_v  <= al_d.ss_v;
       ent_q.ssid  <= al_d.ssid;
       ent_q.mdp   <= al_d.mdp;
@@ -254,8 +217,6 @@ module lp_stq_ent
       ent_q.data <= data6;
       ent_q.func3 <= f3_6;
       if (sa_any) ent_q.dest_preg <= sta_s.dest;
-      ent_q.rtype <= rt4;
-      ent_q.rwait <= rw13;
     end
   end
 

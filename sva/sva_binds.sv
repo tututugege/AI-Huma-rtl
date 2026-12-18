@@ -35,6 +35,7 @@ bind lp_core sva_lsu u_sva_lsu (
   .o_stq_free                (o_stq_free),
   .o_ldq_free                (o_ldq_free),
   .o_committed_store_pending (o_committed_store_pending),
+  .wcb_any_valid             (wcb_any_valid),
   .unc_valid_q               (unc_valid_q),
   .rsv_valid_q               (rsv_valid_q)
 );

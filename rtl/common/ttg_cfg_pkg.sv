@@ -28,6 +28,8 @@ package ttg_cfg_pkg;
   localparam int DCACHE_MSHR_COUNT_BITS = 5;
   localparam int DCACHE_WB_ENTRIES = 8;
   localparam int DCACHE_WB_BITS = 3;
+  localparam int DCACHE_STORE_PORTS = 1;
+  localparam int DCACHE_SWB_ENTRIES = 4;
   localparam int DCACHE_SET_BITS = 8;
   localparam int ARF_NUM = 32;
   localparam int PRF_NUM = 256;
@@ -42,6 +44,8 @@ package ttg_cfg_pkg;
   localparam int LSU_MDP_BITS = 9;
   localparam int LSU_MDP_SSID_BITS = 5;
   localparam int LSU_MDP_CONF_BITS = 4;
+  localparam int LSU_WCB_ENTRIES = 4;
+  localparam int LSU_WCB_ENQ_W = 4;
   localparam int ROB_BANK_NUM = 8;
   localparam int ROB_NUM = 256;
   localparam int ROB_LINE_NUM = 32;
@@ -133,9 +137,9 @@ package ttg_cfg_pkg;
   localparam int XLEN_BITS = 64;
   localparam int IQ_STD_SIZE = 24;
   localparam int LSU_REPLAY_WAIT_CYCLES_WIDTH = 3;
-  localparam int BPU_FTB0_SETS = 64;
-  localparam int BPU_FTB0_WAYS = 4;
-  localparam int BPU_FTB0_TAGB = 12;
+  localparam int BPU_FTB0_SETS = 32;
+  localparam int BPU_FTB0_WAYS = 8;
+  localparam int BPU_FTB0_TAGB = 13;
   localparam int BPU_FTB0_TGTB = 20;
   localparam int BPU_FTB1_SETS = 2048;
   localparam int BPU_FTB1_WAYS = 4;
@@ -171,9 +175,8 @@ package ttg_cfg_pkg;
   localparam int FP_IQ_SIZE = 32;
   localparam int FP_IQ_ENQ_WIDTH = 4;
   // fixed design constants (harness/tools/gen_cfg_pkg.py FIXED), not exported from the model
-  // core <-> dcache data word: XLEN bits; a store request carries a strobe of XLEN/8 + 1 bits (the extra one: the
-  // next data word, conflict checks only) and a second data word {strb, word index, data}
-  localparam int DST_STRB_W = XLEN_BITS / 8 + 1;
-  localparam int DST_L2_W = XLEN_BITS / 8 + $clog2(DCACHE_LINE_SIZE * 8 / XLEN_BITS) + XLEN_BITS;
+  // core <-> dcache 64B line-write store request (from Micro-WCB): 512b data + 64b byte strobe
+  localparam int DST_DATA_W = DCACHE_LINE_SIZE * 8;
+  localparam int DST_STRB_W = DCACHE_LINE_SIZE;
 endpackage
 `default_nettype wire

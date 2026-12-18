@@ -22,6 +22,11 @@ module lp_l2
   input  logic                head_flag_q,
   input  logic [SQ-1:0]       alive_w,
   input  logic [NLD-1:0]      can_spec,        // !lrsc && sidecar RawQueue slot available (from lp_rawq)
+  // Pure-FF post-commit 4x64B Micro-WCB state (Opt-4B: L2a lookup & L2b forwarding)
+  input  logic [NWCB-1:0]       wcb_valid,
+  input  logic [LINEW-1:0]      wcb_line  [NWCB],
+  input  logic [DST_STRB_W-1:0] wcb_bmask [NWCB],
+  input  logic [DST_DATA_W-1:0] wcb_data  [NWCB],
   output lp_pl2b_t            pl2b_q [NLD],
   output logic [NLD-1:0]      cam_en,
   output logic [NLD-1:0]      cam_unk,
@@ -36,14 +41,14 @@ module lp_l2
   lp_pl2b_t pl2b_d [NLD];
 
   for (genvar p = 0; p < NLD; p++) begin : g_port
-    // ---- L2b: registered STLF confirm (zero CAM on this path) ----
+    // ---- L2b: registered STLF confirm & Micro-WCB forwarding (zero CAM on this path) ----
     logic        s_supp, s_va, s_pa, s_dv, s_hold;
     logic [11:0] s_voff;
     logic [31:0] s_paddr;
-    logic [XLEN_BITS-1:0] s_data;
+    logic [XLEN_BITS-1:0] s_data, wcb_dw, fwd_raw;
     logic [2:0]  s_f3;
     lp_conf_t    conf;
-    logic [OW-1:0] off;
+    logic [OW-1:0] off, fwd_off;
 
     assign s_supp  = sq[pl2b_q[p].cand].suppress;
     assign s_va    = sq[pl2b_q[p].cand].va_v;
@@ -55,45 +60,98 @@ module lp_l2
     assign s_hold  = sq[pl2b_q[p].cand].lrsc && !sq[pl2b_q[p].cand].sc_pass;
     assign s_data  = sq[pl2b_q[p].cand].data;
 
+    always_comb begin
+      logic [XLEN_BITS-1:0] dw_k [NWCB];
+      for (int k = 0; k < NWCB; k++) begin
+        dw_k[k] = '0;
+        for (int w = 0; w < 8; w++) begin
+          if (pl2b_q[p].paddr[5:3] == 3'(w)) dw_k[k] = wcb_data[k][w * XLEN_BITS +: XLEN_BITS];
+        end
+      end
+      wcb_dw = dw_k[pl2b_q[p].wcb_slot];
+    end
+
     assign conf = stlf_confirm_pre_l(pl2b_q[p].voff, pl2b_q[p].paddr, pl2b_q[p].paddr_p1, pl2b_q[p].paddr_m1,
                                      pl2b_q[p].func3, alive_w[pl2b_q[p].cand], s_supp, s_va, s_voff, s_pa,
                                      s_paddr, s_f3, s_dv, s_hold);
     assign off         = pl2b_q[p].paddr[OW-1:0] - s_paddr[OW-1:0];
-    assign fwd_data[p] = extract_data(s_data, off, pl2b_q[p].func3);
+    assign fwd_raw     = pl2b_q[p].wcb_fwd ? wcb_dw : s_data;
+    assign fwd_off     = pl2b_q[p].wcb_fwd ? pl2b_q[p].paddr[OW-1:0] : off;
+    assign fwd_data[p] = extract_data(fwd_raw, fwd_off, pl2b_q[p].func3);
 
     always_comb begin
       dec_b[p]     = '0;
       dec_b[p].act = L2_NONE;
       if (pl2b_q[p].v) begin
-        case (conf)
-          CF_REPLAY: dec_b[p].act = L2_RDY;
-          CF_NOADDR: begin
-            dec_b[p].act   = L2_PARK;
-            dec_b[p].cause = RC_ADDR;
-            dec_b[p].blk   = pl2b_q[p].cand;
-          end
-          CF_HOLD: begin
-            dec_b[p].act   = L2_PARK;
-            dec_b[p].cause = RC_HOLD;
-            dec_b[p].blk   = pl2b_q[p].cand;
-          end
-          CF_DATA: begin
-            dec_b[p].act    = L2_PARK;
-            dec_b[p].cause  = RC_DATA;
-            dec_b[p].blk    = pl2b_q[p].cand;
-            dec_b[p].wait_c = RWW'(off);
-          end
-          default: dec_b[p].act = L2_WBD;
-        endcase
+        if (pl2b_q[p].wcb_fwd) begin
+          dec_b[p].act = L2_WBD;
+        end else begin
+          case (conf)
+            CF_REPLAY: dec_b[p].act = L2_RDY;
+            CF_NOADDR: begin
+              dec_b[p].act   = L2_PARK;
+              dec_b[p].cause = RC_ADDR;
+              dec_b[p].blk   = pl2b_q[p].cand;
+            end
+            CF_HOLD: begin
+              dec_b[p].act   = L2_PARK;
+              dec_b[p].cause = RC_HOLD;
+              dec_b[p].blk   = pl2b_q[p].cand;
+            end
+            CF_DATA: begin
+              dec_b[p].act    = L2_PARK;
+              dec_b[p].cause  = RC_DATA;
+              dec_b[p].blk    = pl2b_q[p].cand;
+              dec_b[p].wait_c = RWW'(off);
+            end
+            default: dec_b[p].act = L2_WBD;
+          endcase
+        end
       end
     end
     assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_q[p].ldq] &&
                         (pl2b_q[p].epoch == ldq_ep[pl2b_q[p].ldq]);
 
-    // ---- L2a: STQ CAM + fast-path decision (non-STLF = 0 extra cycles; STLF latches into pl2b_q) ----
+    // ---- L2a: STQ CAM + 4-entry Micro-WCB lookup (parallel on pure FFs) ----
     logic           en, cv, cu, cmb, cand_v;
     logic [SQW-1:0] ci;
     logic [SQW:0]   clt;
+
+    logic                 cross_line, wcb_cover, wcb_partial;
+    logic [NWCB-1:0]      wcb_m_lo, wcb_m_hi, wcb_ov_lo, wcb_cov_lo, wcb_ov_hi;
+    logic [WCBW-1:0]      wcb_slot_idx;
+    logic [SQW-1:0]       wcb_blk;
+    always_comb begin
+      logic [5:0]            off6;
+      logic [3:0]            w4;
+      logic [2:0]            hi_cnt;
+      logic [7:0]            wmask8, ld_mask_hi;
+      logic [DST_STRB_W-1:0] ld_mask_lo;
+      off6 = pl12[p].paddr[5:0];
+      w4   = 4'(ld_width13(pl12[p].func3));
+      case (pl12[p].func3[1:0])
+        2'b00:   wmask8 = 8'h01;
+        2'b01:   wmask8 = 8'h03;
+        2'b10:   wmask8 = 8'h0F;
+        default: wmask8 = 8'hFF;
+      endcase
+      ld_mask_lo = DST_STRB_W'(wmask8) << off6;
+      cross_line = ({1'b0, off6} + {3'b0, w4}) > 7'd64;
+      hi_cnt     = off6[2:0] + w4[2:0];
+      ld_mask_hi = (8'd1 << hi_cnt) - 8'd1;
+      for (int k = 0; k < NWCB; k++) begin
+        wcb_m_lo[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr[31:6]);
+        wcb_m_hi[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr_p1[28:3]);
+        wcb_ov_lo[k]  = |(wcb_bmask[k] & ld_mask_lo);
+        wcb_cov_lo[k] = ((wcb_bmask[k] & ld_mask_lo) == ld_mask_lo);
+        wcb_ov_hi[k]  = |(wcb_bmask[k][7:0] & ld_mask_hi);
+      end
+      wcb_cover   = !cross_line && (|(wcb_m_lo & wcb_cov_lo));
+      wcb_partial = cross_line ? (|((wcb_m_lo & wcb_ov_lo) | (wcb_m_hi & wcb_ov_hi)))
+                               : ((|(wcb_m_lo & wcb_ov_lo)) && !wcb_cover);
+    end
+    ttg_onehot_to_idx #(.N(NWCB), .IDXW(WCBW)) u_wcb_ix (.onehot(wcb_m_lo), .idx(wcb_slot_idx));
+    assign wcb_blk = cross_line ? SQW'(NWCB) : SQW'(wcb_slot_idx);
 
     assign en = pl12[p].v && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
     lp_cam u_cam (
@@ -117,6 +175,9 @@ module lp_l2
              (pl12[p].paddr_p1 == (pl12[p].paddr[31:3] + 29'd1)) &&
              (pl12[p].paddr_m1 == (pl12[p].paddr[31:3] - 29'd1)))
       else $error("lp_l2[%0d]: pl12 voff/paddr_p1/paddr_m1 invariant violated", p);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (en && cross_line) |-> (pl12[p].paddr_p1[28:3] == (pl12[p].paddr[31:6] + LINEW'(1))))
+      else $error("lp_l2[%0d]: cross_line paddr_p1[28:3] != line+1", p);
 `endif
 
     always_comb begin
@@ -132,7 +193,19 @@ module lp_l2
         end else if (pl12[p].mmio) begin
           dec_a[p].act = L2_MMW;
         end else if (!cand_v) begin
-          if (pl12[p].dcblk) begin
+          if (wcb_partial) begin
+            dec_a[p].act   = L2_PARK;
+            dec_a[p].cause = RC_SBUF;
+            dec_a[p].blk   = wcb_blk;
+          end else if (wcb_cover) begin
+            pl2b_d[p].v        = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
+            pl2b_d[p].ldq      = pl12[p].ldq;
+            pl2b_d[p].epoch    = pl12[p].epoch;
+            pl2b_d[p].wcb_fwd  = 1'b1;
+            pl2b_d[p].wcb_slot = wcb_slot_idx;
+            pl2b_d[p].paddr    = pl12[p].paddr;
+            pl2b_d[p].func3    = pl12[p].func3;
+          end else if (pl12[p].dcblk) begin
             dec_a[p].act    = L2_PARK;
             dec_a[p].cause  = RC_DC;
             dec_a[p].wait_c = replay_wait(REPLAY_CONFLICT);
