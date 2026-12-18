@@ -88,7 +88,8 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   logic [IC_LINE_W/2-1:0] lo_rdata, hi_rdata;
   logic [XLEN_BITS-13:0] mmu_req_vtag;
   logic ppn_valid, page_fault, f0_resp_valid, f0_from_sram, f0_resp_pf, f0_resp_single;
-  logic r_req_valid_o, demand_idle_req, demand_mem_req_step0, demand_dc_busy, demand_miss_txv;
+  logic r_req_valid_o, demand_idle_req, demand_mem_req_step0, demand_dc_busy, ctl_probe_inflight, demand_miss_txv;
+  logic dc_chan_busy_q, dc_chan_busy_d, dc_orphan;
   logic [25:0] demand_miss_line;
   logic ctl_mem_req_valid, ctl_mem_req_bypass, ctl_mem_resp_ready, ctl_dc_req_valid;
   logic [31:0] ctl_mem_req_addr, ctl_dc_req_addr, fdip_req_addr, fdip_dc_req_addr, peek_fdip_paddr;
@@ -107,7 +108,8 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .mem_req_accepted_id,
     .mem_resp_valid    (fdip_rsp_raw ? 1'b0 : mem_resp_valid),
     .mem_resp_id, .mem_resp_data(mem_resp_line),
-    .dc_resp_valid, .dc_resp_retry, .dc_resp_miss, .dc_resp_l2_stale, .dc_resp_data, .dc_probe_busy(fdip_probe_busy),
+    .dc_resp_valid, .dc_resp_retry, .dc_resp_miss, .dc_resp_l2_stale, .dc_resp_data,
+    .dc_probe_busy(fdip_probe_busy || dc_orphan),
     .fdip_fb_busy,
     .hit(arr_hit), .has_invalid(arr_has_invalid), .first_invalid(arr_first_invalid), .repl_way(arr_repl_way),
     .arr_rd_en, .arr_data_rd_en, .arr_rd_index, .arr_rd_pc, .arr_cmp_valid,
@@ -116,7 +118,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .resp_valid(f0_resp_valid), .f0_from_sram, .resp_pc(f0_pc), .resp_ppn(f0_ppn),
     .resp_page_fault(f0_resp_pf), .resp_single_word(f0_resp_single), .resp_line(f0_byp_line),
     .icache_ready, .r_req_valid_o, .demand_idle_req,
-    .demand_mem_req_step0, .demand_dc_busy, .demand_miss_txv, .demand_miss_line,
+    .demand_mem_req_step0, .demand_dc_busy, .ctl_probe_inflight, .demand_miss_txv, .demand_miss_line,
     .mem_req_valid(ctl_mem_req_valid), .mem_req_addr(ctl_mem_req_addr),
     .mem_req_total_size(ctl_mem_req_total_size), .mem_req_bypass(ctl_mem_req_bypass),
     .mem_req_id(ctl_mem_req_id), .mem_resp_ready(ctl_mem_resp_ready),
@@ -189,7 +191,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
 
   icache_fdip u_fdip (
     .clk, .rst_n, .refetch, .fence_i,
-    .demand_mem_req_step0, .demand_dc_busy, .demand_miss_txv, .demand_miss_line,
+    .demand_mem_req_step0, .demand_dc_busy(demand_dc_busy || dc_orphan), .demand_miss_txv, .demand_miss_line,
     .demand_tw_we(tw_we), .demand_idle_req,
     .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id, .mem_resp_line,
     .dc_resp_valid, .dc_resp_retry, .dc_resp_miss,
@@ -203,10 +205,33 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .fdip_fill_we, .fdip_fill_index, .fdip_fill_tag, .fdip_fill_line
   );
 
+  // W1 & W12: 1-cycle registered icache -> mem_route DCache probe output channel (pure-FF dc_req_valid/dc_req_addr)
+  // Plus 1-bit dc_chan_busy_q / dc_orphan coherence guard: blocks new demand/FDIP probe launch while a killed
+  // demand probe is still draining in mem_route (prevents stale dc_resp_miss from aliasing onto a new probe!).
+  logic        dc_req_v_q, dc_req_v_d;
+  logic [31:0] dc_req_addr_q, dc_req_addr_d;
+
+  assign dc_orphan      = dc_chan_busy_q && !ctl_probe_inflight && !fdip_probe_busy;
+  assign dc_chan_busy_d = dc_req_v_d ? 1'b1 : (dc_resp_valid ? 1'b0 : dc_chan_busy_q);
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      dc_req_v_q     <= 1'b0;
+      dc_req_addr_q  <= 32'd0;
+      dc_chan_busy_q <= 1'b0;
+    end else begin
+      dc_req_v_q     <= dc_req_v_d;
+      dc_req_addr_q  <= dc_req_addr_d;
+      dc_chan_busy_q <= dc_chan_busy_d;
+    end
+  end
+
   always_comb begin
     mem_resp_ready = ctl_mem_resp_ready || fdip_rsp;
-    dc_req_valid   = fdip_dc_req_valid ? 1'b1             : ctl_dc_req_valid;
-    dc_req_addr    = fdip_dc_req_valid ? fdip_dc_req_addr : ctl_dc_req_addr;
+    dc_req_v_d     = fdip_dc_req_valid || ctl_dc_req_valid;
+    dc_req_addr_d  = fdip_dc_req_valid ? fdip_dc_req_addr : ctl_dc_req_addr;
+    dc_req_valid   = dc_req_v_q;
+    dc_req_addr    = dc_req_addr_q;
     if (fdip_req_valid) begin
       mem_req_valid = 1'b1; mem_req_addr = fdip_req_addr;
       mem_req_total_size = 8'(IC_LINE_W / 8 - 1); mem_req_bypass = 1'b0; mem_req_id = fdip_req_id;
@@ -215,6 +240,12 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
       mem_req_total_size = ctl_mem_req_total_size; mem_req_bypass = ctl_mem_req_bypass; mem_req_id = ctl_mem_req_id;
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(fdip_dc_req_valid && ctl_dc_req_valid));
+  assert property (@(posedge clk) disable iff (!rst_n) !(dc_req_v_q && dc_req_v_d));
+  assert property (@(posedge clk) disable iff (!rst_n) !(dc_chan_busy_q && dc_req_v_d));
+`endif
 
   logic itlb_ptw_flush, first_cycle_q;
   icache_itlb #(.ENTRIES(ITLB_ENTRIES)) u_itlb (

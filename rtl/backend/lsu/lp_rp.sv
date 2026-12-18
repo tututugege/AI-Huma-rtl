@@ -15,7 +15,7 @@ module lp_rp
   input  logic                flush,
   input  logic                mispred,
   input  logic [LQ-1:0]       rdy9,
-  input  logic [LQ-1:0]       empty8,
+  input  logic [NRP-1:0]      rp_kill,
   input  logic [NRP-1:0]      rp_cons,
   input  logic                srp_cons,
   input  logic [SQ-1:0]       trp_v,
@@ -116,36 +116,46 @@ module lp_rp
     );
   end
 
-  // the j-th free register takes the j-th RDY entry (in rotated order); busy registers keep theirs
-  logic [2:0] nfb [NRP];  // free registers before r
+  // W10C: compute replay-register fill purely from registered rdy9 and rp_v_hold (outside flush/mispred cycles
+  // empty8/rp_kill are identically 0); gate rp_take / rp_pick / rp_ge_d by scalar (!flush && !mispred) at the D-pin.
+  logic [NRP-1:0] rp_v_hold, rp_take_raw;
+  logic [LQ-1:0]  rp_pick_raw, rp_ge_new;
+  logic           rp_en, rp_any_take_raw;
+  logic [2:0]     nfb [NRP];  // free registers before r
   always_comb begin
-    rp_pick     = '0;
+    rp_en       = !flush && !mispred;
+    rp_pick_raw = '0;
     rp_last_oh  = '0;
     for (int r = 0; r < NRP; r++) begin
-      rp_v_c[r] = rp_v_q[r] && !rp_cons[r] && !empty8[rp_ldq_q[r]];
+      rp_v_hold[r] = rp_v_q[r] && !rp_cons[r];
+      rp_v_c[r]    = rp_v_hold[r] && !rp_kill[r];
       nfb[r] = '0;
-      for (int k = 0; k < r; k++) nfb[r] = nfb[r] + 3'(!rp_v_c[k]);
-      rp_take[r] = 1'b0;
-      rp_new[r] = '0;
-      rp_new_f[r] = '0;
-      rp_selo[r] = '0;
+      for (int k = 0; k < r; k++) nfb[r] = nfb[r] + 3'(!rp_v_hold[k]);
+      rp_take_raw[r] = 1'b0;
+      rp_new[r]      = '0;
+      rp_new_f[r]    = '0;
+      rp_selo[r]     = '0;
       for (int j = 0; j < NRP; j++) begin
         if (nfb[r] == 3'(j)) begin
-          rp_take[r]  = !rp_v_c[r] && rp_pv[j];
-          rp_new[r]   = rp_ix[j];
-          rp_new_f[r] = rp_cand_f[j];
-          rp_selo[r]  = rp_oh_unrot[j];
+          rp_take_raw[r] = !rp_v_hold[r] && rp_pv[j];
+          rp_new[r]      = rp_ix[j];
+          rp_new_f[r]    = rp_cand_f[j];
+          rp_selo[r]     = rp_oh_unrot[j];
         end
       end
+      rp_take[r] = rp_en && rp_take_raw[r];
     end
     for (int r = 0; r < NRP; r++) begin
-      if (rp_take[r]) begin
-        rp_pick    = rp_pick | rp_selo[r];
-        rp_last_oh = rp_selo[r];
+      if (rp_take_raw[r]) begin
+        rp_pick_raw = rp_pick_raw | rp_selo[r];
+        rp_last_oh  = rp_selo[r];
       end
     end
-    rp_any_take = |rp_take;
-    rp_ge_d     = rp_any_take ? prefix_or_ge_lq(rp_last_oh[LQ-2:0], rp_last_oh[LQ-1]) : rp_ge_q;
+    rp_any_take_raw = |rp_take_raw;
+    rp_any_take     = rp_en && rp_any_take_raw;
+    rp_pick         = rp_en ? rp_pick_raw : '0;
+    rp_ge_new       = prefix_or_ge_lq(rp_last_oh[LQ-2:0], rp_last_oh[LQ-1]);
+    rp_ge_d         = rp_any_take ? rp_ge_new : rp_ge_q;
   end
 
   always_ff @(posedge clk) begin

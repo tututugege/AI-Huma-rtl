@@ -46,9 +46,18 @@ package tlb_mmu_pkg;
     logic [PPN_W-1:0]  ppn_p1;
     logic [PPN_W-1:0]  ppn_m1;
     logic [PERM_W-1:0] perm;
+    logic              is_mmio;
   } tlb_mmu_xlat_t;
 
-  // Build xlat payload at refill time with precomputed ppn +/- 1 at the leaf's page granularity
+  // MMIO = every address outside the cacheable windows (matches lp_pkg::is_mmio_addr / mmio_address_map.h)
+  function automatic logic is_mmio_paddr(input logic [31:0] a);
+    logic cacheable;
+    cacheable = (a >= 32'(SIM_CACHE_ADDR_1_MIN) && a < 32'(SIM_CACHE_ADDR_1_MAX)) ||
+                (a >= 32'(SIM_CACHE_ADDR_2_MIN));
+    return !cacheable;
+  endfunction
+
+  // Build xlat payload at refill time with precomputed ppn +/- 1 at the leaf's page granularity and 1-bit is_mmio
   function automatic tlb_mmu_xlat_t mk_xlat(input logic [LVL_W-1:0] level,
                                             input logic [PPN_W-1:0] ppn,
                                             input logic [PERM_W-1:0] perm);
@@ -66,11 +75,16 @@ package tlb_mmu_pkg;
         x.ppn_p1 = {ppn[19:18] + 2'd1, 18'd0};
         x.ppn_m1 = {ppn[19:18] - 2'd1, 18'd0};
       end
+      // For 4K/2M pages paddr[31:28] == ppn[19:16]; for 1G superpages ppn[19:18]==2'b00 is always MMIO,
+      // 2'b01 is qualified by |vaddr[29:28] in tlb_mmu_lane, and 2'b1x is always cacheable.
+      if (level == LVL_W'(2)) x.is_mmio = (ppn[19:18] == 2'b00);
+      else                    x.is_mmio = is_mmio_paddr({ppn, 12'd0});
     end else begin
       if (level == LVL_W'(1)) begin
         x.ppn_p1 = {ppn[19:10] + 10'd1, 10'd0};
         x.ppn_m1 = {ppn[19:10] - 10'd1, 10'd0};
       end
+      x.is_mmio = is_mmio_paddr({ppn, 12'd0});
     end
     return x;
   endfunction

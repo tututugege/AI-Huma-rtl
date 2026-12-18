@@ -1,6 +1,9 @@
 `default_nettype none
-// Ref: MemSubSystem/include/Bop.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (step_prefetchers)
-// Private L2 Best-Offset Prefetcher (26 offsets, 256-entry RR table, 8-entry deduplicated candidate queue).
+// Ref: MemSubSystem/include/BopHw.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (Wave 3B W4)
+// 2-stage pipelined Private L2 Best-Offset Prefetcher (26 offsets, 256-entry 27b RR table, 8-entry dedup FIFO):
+// - Stage 1: RR table write + probe (same-cycle fill forwarding) using pre-registered s1_off_q,
+//            plus parallel 6-bit intra-page candidate pre-compute (using registered best_q / on_q).
+// - Stage 2: 26-entry score_q max-tree + phase FSM in parallel with NCAND=1 l2_pfq push.
 module l2_bop
   import l2_pkg::*;
 (
@@ -21,31 +24,57 @@ module l2_bop
     6'd40, 6'd45, 6'd48, 6'd50, 6'd54, 6'd60
   };
 
-  logic [31:0]                   rr_tag_q [L2_BOP_RR_SZ];
+  // Stage 1 state
+  logic [26:0]                   rr_tag_q [L2_BOP_RR_SZ];
   logic [L2_BOP_RR_SZ-1:0]       rr_v_q;
-  logic [L2_BOP_OFFS-1:0][4:0]   score_q;
-  logic [4:0]                    test_q;
-  logic [6:0]              round_q;
-  logic [5:0]              best_q;
-  logic                    on_q;
+  logic [4:0]                    s1_test_q, s1_test_d;
+  logic [5:0]                    s1_off_q, s1_off_d;
 
-  // RR fill + probe (same-cycle fill forwarded to learn)
-  logic                     rr_we, rr_hit;
-  logic [31:0]              rr_wval, probe_val;
+  // Stage 1 -> Stage 2 pipeline registers (sync reset for 4-state X-safety)
+  logic        p1_v_q;
+  logic        p1_rr_hit_q;
+  logic [4:0]  p1_test_q;
+  logic        p1_cand_ok_q;
+  logic [25:0] p1_cand_ln_q;
+
+  // Stage 2 state
+  logic [L2_BOP_OFFS-1:0][4:0]   score_q;
+  logic [4:0]                    step_q, step_d;
+  logic [6:0]                    round_q, round_d;
+  logic [5:0]                    best_q, best_d;
+  logic                          on_q, on_d;
+
+  // =========================================================================
+  // Stage 1: RR Fill + Probe & Parallel 6-bit Intra-Page Candidate Precompute
+  // =========================================================================
+  logic                      rr_we, rr_hit_arr, rr_hit;
+  logic [26:0]               rr_wval, probe_val;
   logic [L2_BOP_RR_BITS-1:0] rr_widx, probe_idx;
-  logic [5:0]               cur_off;
+  logic [6:0]                off_sum;
+  logic [25:0]               cand_ln_s1;
+  logic                      cand_ok_s1;
 
   always_comb begin
-    rr_we     = fill_v && (fill_pf || !on_q);
-    rr_wval   = fill_pf ? ({6'b0, fill_line} - {26'b0, best_q}) : {6'b0, fill_line};
-    rr_widx   = rr_wval[7:0] ^ rr_wval[15:8];
-    cur_off   = OFF_ROM[test_q];
-    probe_val = {6'b0, trig_line} - {26'b0, cur_off};
-    probe_idx = probe_val[7:0] ^ probe_val[15:8];
-    if (rr_we && (rr_widx == probe_idx)) rr_hit = (rr_wval == probe_val);
-    else                                 rr_hit = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val);
+    rr_we      = fill_v && (fill_pf || !on_q);
+    rr_wval    = fill_pf ? ({1'b0, fill_line} - {21'b0, best_q}) : {1'b0, fill_line};
+    rr_widx    = rr_wval[7:0] ^ rr_wval[15:8];
+
+    probe_val  = {1'b0, trig_line} - {21'b0, s1_off_q};
+    probe_idx  = probe_val[7:0] ^ probe_val[15:8];
+    rr_hit_arr = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val);
+    rr_hit     = (rr_we && (rr_widx == probe_idx)) ? (rr_wval == probe_val) : rr_hit_arr;
+
+    off_sum    = {1'b0, trig_line[5:0]} + {1'b0, best_q};
+    cand_ln_s1 = {trig_line[25:6], off_sum[5:0]};
+    cand_ok_s1 = trig_v && on_q && !off_sum[6] && l2_ram_line_ok(cand_ln_s1);
+
+    s1_test_d  = trig_v ? ((s1_test_q == 5'(L2_BOP_OFFS - 1)) ? 5'd0 : (s1_test_q + 5'd1)) : s1_test_q;
+    s1_off_d   = OFF_ROM[s1_test_d];
   end
 
+  // =========================================================================
+  // Stage 2A: Score Update & Phase-End Selection
+  // =========================================================================
   typedef struct packed {
     logic       v;
     logic [4:0] sc;
@@ -58,10 +87,7 @@ module l2_bop
   endfunction
 
   logic [4:0] score_inc, base_best_sc, base_best_idx, best_sc, best_idx;
-  logic [4:0] test_d;
-  logic [6:0] round_d;
-  logic [5:0] best_d;
-  logic       hit_max, last_off, end_round, do_end_phase, on_d, test_wins;
+  logic       hit_max, last_step, end_round, do_end_phase, test_wins;
 
   always_comb begin
     bop_cand_t b0 [32], b1 [16], b2 [8], b3 [4], b4 [2];
@@ -82,91 +108,95 @@ module l2_bop
   end
 
   always_comb begin
-    score_inc    = score_q[test_q] + 5'd1;
-    hit_max      = rr_hit && (score_inc >= 5'(L2_BOP_SCORE_MX));
-    last_off     = (test_q == 5'(L2_BOP_OFFS - 1));
-    end_round    = !hit_max && last_off && (round_q + 7'd1 >= 7'(L2_BOP_ROUNDS));
-    do_end_phase = trig_v && (hit_max || end_round);
+    score_inc    = score_q[p1_test_q] + 5'd1;
+    hit_max      = p1_rr_hit_q && (score_inc >= 5'(L2_BOP_SCORE_MX));
+    last_step    = (step_q == 5'(L2_BOP_OFFS - 1));
+    end_round    = !hit_max && last_step && (round_q + 7'd1 >= 7'(L2_BOP_ROUNDS));
+    do_end_phase = p1_v_q && (hit_max || end_round);
 
-    test_wins = rr_hit && ((score_inc > base_best_sc) || ((score_inc == base_best_sc) && (test_q < base_best_idx)));
+    test_wins = p1_rr_hit_q &&
+                ((score_inc > base_best_sc) || ((score_inc == base_best_sc) && (p1_test_q < base_best_idx)));
     best_sc   = test_wins ? score_inc : base_best_sc;
-    best_idx  = test_wins ? test_q    : base_best_idx;
+    best_idx  = test_wins ? p1_test_q : base_best_idx;
 
     on_d    = on_q;
     best_d  = best_q;
-    test_d  = test_q;
+    step_d  = step_q;
     round_d = round_q;
     if (do_end_phase) begin
       on_d = (best_sc > 5'(L2_BOP_BAD));
       if (on_d) best_d = OFF_ROM[best_idx];
-      test_d  = 5'd0;
+      step_d  = 5'd0;
       round_d = 7'd0;
-    end else if (trig_v) begin
-      if (last_off) begin
-        test_d  = 5'd0;
+    end else if (p1_v_q) begin
+      if (last_step) begin
+        step_d  = 5'd0;
         round_d = round_q + 7'd1;
       end else begin
-        test_d  = test_q + 5'd1;
+        step_d  = step_q + 5'd1;
       end
     end
   end
 
-  logic [5:0]  cand_off [3];
-  logic [25:0] cand_ln  [3];
-  logic [2:0]  cand_ok_v;
-  logic [1:0]  cand_sel;
-  logic        cand_ok;
+  // =========================================================================
+  // Stage 2B: Deduplicated Candidate Queue (pure-FF inputs from Stage 1)
+  // =========================================================================
+  logic [25:0] cand_lines [1];
+  assign cand_lines[0] = p1_cand_ln_q;
 
-  always_comb begin
-    cand_off[0] = best_q;
-    cand_off[1] = OFF_ROM[base_best_idx];
-    cand_off[2] = cur_off;
-
-    for (int c = 0; c < 3; c++) begin
-      logic [31:0] s;
-      s            = {6'b0, trig_line} + {26'b0, cand_off[c]};
-      cand_ln[c]   = s[25:0];
-      cand_ok_v[c] = (s[31:6] == {6'b0, trig_line[25:6]}) && l2_ram_line_ok(s[25:0]);
-    end
-
-    if (do_end_phase && on_d) begin
-      cand_sel = test_wins ? 2'd2 : 2'd1;
-      cand_ok  = trig_v && (test_wins ? cand_ok_v[2] : cand_ok_v[1]);
-    end else begin
-      cand_sel = 2'd0;
-      cand_ok  = trig_v && on_d && cand_ok_v[0];
-    end
-  end
-
-  l2_pfq #(.N(L2_BOP_Q), .NCAND(3), .W(26)) u_q (
-    .clk, .rst_n, .pop(pop_head), .push_v(cand_ok), .cand_line(cand_ln), .cand_sel,
+  l2_pfq #(.N(L2_BOP_Q), .NCAND(1), .W(26)) u_q (
+    .clk, .rst_n, .pop(pop_head), .push_v(p1_cand_ok_q), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );
 
+  // =========================================================================
+  // Sequential Registers
+  // =========================================================================
   always_ff @(posedge clk) begin
     if (rr_we) rr_tag_q[rr_widx] <= rr_wval;
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rr_v_q  <= '0;
-      score_q <= '0;
-      test_q  <= '0;
-      round_q <= '0;
-      best_q  <= 6'd1;
-      on_q    <= 1'b1;
+      rr_v_q       <= '0;
+      s1_test_q    <= 5'd0;
+      s1_off_q     <= OFF_ROM[0];
+      p1_v_q       <= 1'b0;
+      p1_rr_hit_q  <= 1'b0;
+      p1_test_q    <= 5'd0;
+      p1_cand_ok_q <= 1'b0;
+      p1_cand_ln_q <= 26'd0;
+      score_q      <= '0;
+      step_q       <= 5'd0;
+      round_q      <= 7'd0;
+      best_q       <= 6'd1;
+      on_q         <= 1'b1;
     end else begin
       if (rr_we) rr_v_q[rr_widx] <= 1'b1;
+      s1_test_q    <= s1_test_d;
+      s1_off_q     <= s1_off_d;
+      p1_v_q       <= trig_v;
+      p1_rr_hit_q  <= trig_v && rr_hit;
+      p1_test_q    <= s1_test_q;
+      p1_cand_ok_q <= cand_ok_s1;
+      p1_cand_ln_q <= cand_ln_s1;
       if (do_end_phase) begin
         score_q <= '0;
-      end else if (trig_v && rr_hit) begin
-        score_q[test_q] <= score_inc;
+      end else if (p1_v_q && p1_rr_hit_q) begin
+        score_q[p1_test_q] <= score_inc;
       end
-      test_q  <= test_d;
-      round_q <= round_d;
-      best_q  <= best_d;
-      on_q    <= on_d;
+      step_q       <= step_d;
+      round_q      <= round_d;
+      best_q       <= best_d;
+      on_q         <= on_d;
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) s1_test_q < 5'(L2_BOP_OFFS));
+  assert property (@(posedge clk) disable iff (!rst_n) p1_test_q < 5'(L2_BOP_OFFS));
+  assert property (@(posedge clk) disable iff (!rst_n) step_q    < 5'(L2_BOP_OFFS));
+  assert property (@(posedge clk) disable iff (!rst_n) s1_off_q == OFF_ROM[s1_test_q]);
+`endif
 endmodule
 `default_nettype wire

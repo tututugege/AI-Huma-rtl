@@ -21,6 +21,8 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   // Cycle T: 1RW SRAM read launch
   input  logic                      lk_rd_en,
   input  logic [PT_STLB_IDX_W-1:0]  lk_rd_idx,
+  // Cycle T+1+: registered STLB index of the active walk (pure FF from ptw_walk_engine)
+  input  logic [PT_STLB_IDX_W-1:0]  cur_stlb_idx,
   // Cycle T+1: tag compare & hit/PWC outputs
   input  logic                      lk_en,
   input  logic [PT_VPN_W-1:0]       lk_vpn,
@@ -51,9 +53,12 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   localparam int B_GLOB    = B_ROOT_LO + PT_PPN_W;
 
   // ---- STLB storage: 4 banks of 256 x 76b 1RW SRAM (declared per-way inside generate) + valid/PLRU FFs ----
-  logic [STLB_ENTRY_W-1:0]              stlb_rd_q   [PT_STLB_WAYS];
+  logic [STLB_ENTRY_W-1:0]              stlb_rd_q       [PT_STLB_WAYS];
   logic [PT_STLB_SETS-1:0][PT_STLB_WAYS-1:0] stlb_valid_q;
   logic [PT_STLB_SETS-1:0][2:0]         stlb_plru_q;
+  // Pre-registered valid/PLRU snapshot of the active walk's STLB set (eliminates 256:1 muxes in hit/victim!)
+  logic [PT_STLB_WAYS-1:0]              stlb_rd_valid_q;
+  logic [2:0]                           stlb_rd_plru_q;
 
   // ---- Superpage CAM (8 entries, RR replacement) ----
   logic [PT_SP_N-1:0]       sp_valid_q;
@@ -75,8 +80,8 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   logic [PT_PPN_W-1:0]      pwc_ppn_q   [PT_PWC_N];
   logic [PT_PWC_IDX_W-1:0]  pwc_rr_q;
 
-  // ---- Lookup decode (Cycle T+1) ----
-  wire [PT_STLB_IDX_W-1:0]  lk_idx  = lk_vpn[PT_STLB_IDX_W-1:0] ^ lk_vpn[PT_VPN_PART_W +: PT_STLB_IDX_W];
+  // ---- Lookup decode (Cycle T+1; cur_stlb_idx & stlb_rd_valid_q are pure FFs) ----
+  wire [PT_STLB_IDX_W-1:0]  lk_idx  = cur_stlb_idx;
   wire [PT_VPN_PART_W-1:0]  lk_vpn2 = lk_vpn[2 * PT_VPN_PART_W +: PT_VPN_PART_W];
   wire [PT_VPN_PART_W-1:0]  lk_vpn1 = lk_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
 
@@ -97,7 +102,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       e_glob = stlb_rd_q[w][B_GLOB];
       e_root = stlb_rd_q[w][B_ROOT_LO +: PT_PPN_W];
       e_vpn  = stlb_rd_q[w][B_VPN_LO  +: PT_VPN_W];
-      if (lk_en && stlb_valid_q[lk_idx][w] && (e_vpn == lk_vpn) && (e_glob || (e_root == lk_root))) begin
+      if (lk_en && stlb_rd_valid_q[w] && (e_vpn == lk_vpn) && (e_glob || (e_root == lk_root))) begin
         stlb_hit      = 1'b1;
         stlb_hit_way  = PT_STLB_WAY_W'(w);
         stlb_hit_ppn  = stlb_rd_q[w][B_PPN_LO  +: PT_PPN_W];
@@ -162,24 +167,24 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   wire wr_stlb = wr_leaf && (wr_level == PT_LVL_W'(0));
   wire wr_sp   = wr_leaf && (wr_level != PT_LVL_W'(0));
   wire wr_glob = wr_perm[5];   // PTE_G
-  wire [PT_STLB_IDX_W-1:0]  wr_stlb_idx = wr_vpn[PT_STLB_IDX_W-1:0] ^ wr_vpn[PT_VPN_PART_W +: PT_STLB_IDX_W];
+  wire [PT_STLB_IDX_W-1:0]  wr_stlb_idx = cur_stlb_idx;
   wire [PT_VPN_PART_W-1:0]  wr_vpn2     = wr_vpn[2 * PT_VPN_PART_W +: PT_VPN_PART_W];
   wire [PT_VPN_PART_W-1:0]  wr_vpn1     = wr_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
   wire [STLB_ENTRY_W-1:0]   wr_stlb_entry = {wr_glob, wr_root, wr_vpn, wr_ppn, wr_perm};
 
-  // STLB victim way: first invalid way, else tree-PLRU victim (no match possible after STLB miss)
+  // STLB victim way: computed from pure-FF 4b stlb_rd_valid_q + 3b stlb_rd_plru_q (zero 256:1 muxes!)
   logic                     stlb_has_inv;
   logic [PT_STLB_WAY_W-1:0] stlb_inv_way, wr_stlb_way;
   always_comb begin
     stlb_has_inv = 1'b0;
     stlb_inv_way = '0;
     for (int w = PT_STLB_WAYS - 1; w >= 0; w--) begin
-      if (!stlb_valid_q[wr_stlb_idx][w]) begin
+      if (!stlb_rd_valid_q[w]) begin
         stlb_has_inv = 1'b1;
         stlb_inv_way = PT_STLB_WAY_W'(w);
       end
     end
-    wr_stlb_way = stlb_has_inv ? stlb_inv_way : ttg_plru4_victim(stlb_plru_q[wr_stlb_idx]);
+    wr_stlb_way = stlb_has_inv ? stlb_inv_way : ttg_plru4_victim(stlb_rd_plru_q);
   end
 
   // SP CAM write slot: matching entry, else first invalid, else sp_rr_q
@@ -230,6 +235,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   end
 
   // ---- 1RW SRAM banks for 4KB STLB (standalone ttg_sram_1rw primitive) ----
+  // lk_rd_en and wr_stlb are mutually exclusive by FSM state -> ADR selects purely on lk_rd_en (zero bank_we path!)
   for (genvar w = 0; w < PT_STLB_WAYS; w++) begin : g_stlb_sram
     wire bank_we = wr_stlb && !sfence_flush && (wr_stlb_way == PT_STLB_WAY_W'(w));
     wire bank_re = lk_rd_en;
@@ -242,7 +248,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
       .en   (bank_we || bank_re),
       .we   (bank_we),
-      .addr (bank_we ? wr_stlb_idx : lk_rd_idx),
+      .addr (lk_rd_en ? lk_rd_idx : wr_stlb_idx),
       .wdata(wr_stlb_entry),
       .wmask(1'b1),
       .rdata(stlb_rd_q[w]),
@@ -253,27 +259,35 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   // ---- Resettable control/valid FF state: STLB valid/PLRU, SP valid/RR, PWC valid/RR ----
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      stlb_valid_q <= '0;
-      stlb_plru_q  <= '0;
-      sp_valid_q   <= '0;
-      sp_rr_q      <= '0;
-      pwc_valid_q  <= '0;
-      pwc_rr_q     <= '0;
+      stlb_valid_q    <= '0;
+      stlb_plru_q     <= '0;
+      stlb_rd_valid_q <= '0;
+      stlb_rd_plru_q  <= '0;
+      sp_valid_q      <= '0;
+      sp_rr_q         <= '0;
+      pwc_valid_q     <= '0;
+      pwc_rr_q        <= '0;
     end else begin
       if (sfence_flush) begin
-        stlb_valid_q <= '0;
-        stlb_plru_q  <= '0;
-        sp_valid_q   <= '0;
-        sp_rr_q      <= '0;
-        pwc_valid_q  <= '0;
-        pwc_rr_q     <= '0;
+        stlb_valid_q    <= '0;
+        stlb_plru_q     <= '0;
+        stlb_rd_valid_q <= '0;
+        stlb_rd_plru_q  <= '0;
+        sp_valid_q      <= '0;
+        sp_rr_q         <= '0;
+        pwc_valid_q     <= '0;
+        pwc_rr_q        <= '0;
       end else begin
+        if (lk_rd_en) begin
+          stlb_rd_valid_q <= stlb_valid_q[lk_rd_idx];
+          stlb_rd_plru_q  <= stlb_plru_q[lk_rd_idx];
+        end
         if (stlb_hit) begin
-          stlb_plru_q[lk_idx] <= ttg_plru4_touch(stlb_plru_q[lk_idx], stlb_hit_way);
+          stlb_plru_q[lk_idx] <= ttg_plru4_touch(stlb_rd_plru_q, stlb_hit_way);
         end
         if (wr_stlb) begin
           stlb_valid_q[wr_stlb_idx][wr_stlb_way] <= 1'b1;
-          stlb_plru_q[wr_stlb_idx]               <= ttg_plru4_touch(stlb_plru_q[wr_stlb_idx], wr_stlb_way);
+          stlb_plru_q[wr_stlb_idx]               <= ttg_plru4_touch(stlb_rd_plru_q, wr_stlb_way);
         end
         if (wr_sp) begin
           sp_valid_q[wr_sp_slot] <= 1'b1;
@@ -308,6 +322,16 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
       end
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(lk_rd_en && wr_stlb));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    lk_en |-> (stlb_rd_valid_q == stlb_valid_q[cur_stlb_idx] &&
+               stlb_rd_plru_q  == stlb_plru_q[cur_stlb_idx]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    wr_stlb |-> (stlb_rd_valid_q == stlb_valid_q[cur_stlb_idx] &&
+                 stlb_rd_plru_q  == stlb_plru_q[cur_stlb_idx]));
+`endif
 
 endmodule
 

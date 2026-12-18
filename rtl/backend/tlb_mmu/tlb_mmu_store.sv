@@ -79,27 +79,30 @@ module tlb_mmu_store import tlb_mmu_pkg::*; #(
 
   assign entry_valid = entry_valid_q;
   if (STORE_ADJ) begin : g_adj
-    logic [PPN_W-1:0] ppn_p1_q [ENTRIES];
-    logic [PPN_W-1:0] ppn_m1_q [ENTRIES];
+    logic [PPN_W-1:0] ppn_p1_q  [ENTRIES];
+    logic [PPN_W-1:0] ppn_m1_q  [ENTRIES];
+    logic             is_mmio_q [ENTRIES];
     always_ff @(posedge clk) begin
       if (write_en) begin
-        ppn_p1_q[repl_q] <= refill.xlat.ppn_p1;
-        ppn_m1_q[repl_q] <= refill.xlat.ppn_m1;
+        ppn_p1_q[repl_q]  <= refill.xlat.ppn_p1;
+        ppn_m1_q[repl_q]  <= refill.xlat.ppn_m1;
+        is_mmio_q[repl_q] <= refill.xlat.is_mmio;
       end
     end
     for (genvar i = 0; i < ENTRIES; i++) begin : g_entry
       assign entry[i] = '{
         tag:  tag_q[i],
-        xlat: '{level: level_q[i], ppn: ppn_q[i], ppn_p1: ppn_p1_q[i], ppn_m1: ppn_m1_q[i], perm: perm_q[i]}
+        xlat: '{level: level_q[i], ppn: ppn_q[i], ppn_p1: ppn_p1_q[i], ppn_m1: ppn_m1_q[i],
+                perm: perm_q[i], is_mmio: is_mmio_q[i]}
       };
     end
   end else begin : g_noadj
     logic unused_adj;
-    assign unused_adj = ^{refill.xlat.ppn_p1, refill.xlat.ppn_m1};
+    assign unused_adj = ^{refill.xlat.ppn_p1, refill.xlat.ppn_m1, refill.xlat.is_mmio};
     for (genvar i = 0; i < ENTRIES; i++) begin : g_entry
       assign entry[i] = '{
         tag:  tag_q[i],
-        xlat: '{level: level_q[i], ppn: ppn_q[i], ppn_p1: '0, ppn_m1: '0, perm: perm_q[i]}
+        xlat: '{level: level_q[i], ppn: ppn_q[i], ppn_p1: '0, ppn_m1: '0, perm: perm_q[i], is_mmio: 1'b0}
       };
     end
   end

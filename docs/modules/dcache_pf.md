@@ -3,8 +3,8 @@ module: dcache_pf
 area: memsys
 rtl: rtl/memsys/dcache/dcache_pf.sv
 model: trace-model MemSubSystem/include/DataPrefetcher.h（类 `DataPrefetcher`，`RealDcache` 的成员 `pf`，没有自己的调度单元；它的 `seq()` 由 `RealDcache::seq()` 调用）
-status: Timely-Berti 整核三仓逐拍全等已验证（dcache_pf_eq 400k 拍 0 差+故障注入，lint 0/0，fm_gate 78/78 0 周期差 0 SVA，soc_gate 10/10，rv64gc Linux 26/26 窗 143.1M 指令 PT/UP 全等；SPEC06 386 点 +1.29%，SPEC17 FP-Rate 170 点 +0.48%）
-depth: SMIC 12nm RVT+LVT 1.5 GHz (`0.667 ns`, `dc-ultra`, `mode=none`, `TEST1=0/RME=0`)：独立 `dcache_pf` WNS −0.35 ns / CPL 0.95 ns（`u_tstride` 退出 Top-10，比 `dcache` 临界路径留 80 ps 余量）/ Area 64,428.93 µm²（较基线 48,660.08 µm² +15.77k µm²，0/0 DRC）；整模块 `dcache`（40 颗真 1RW 宏）WNS −0.36 ns / CPL 0.97 ns（与基线 `+0.00 ns` 零退化）
+status: Wave 3C 时序墙消除（W16c 入口 `fill_r_*_q` 1 拍寄存 + `dcache_pf_tstride` S2 无乘法器移位表）已验证（`dcache_pf_eq` 400k 拍 0 差+2/2 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10）
+depth: SMIC 12nm 正式 Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `TEST1=0/RME=0`）：`dcache` 顶层引脚级 STA 证实 `u_s1/u_arr_tag → u_pf/u_hist` = **0 组合路径**（`u_s1 → fill_r_v_q` = `0.59 ns` MET、`s2f_line_q → fill_r_line_q` = `0.15 ns`）；独立 4C DC `dcache_pf_tstride` CPL **`0.85 ns` / Slack `−0.25 ns`**（`17,018.9 µm²`，消除原 `1.31 ns` 乘法器链）
 ---
 
 # dcache_pf 设计文档
@@ -128,4 +128,5 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`dcache_pf_berti_hist.sv` 精简历史表查询与替换更新的组合深度（0 周期变化）。
 - 2026-11-28 清理：删参数 `PF_EN`（`soc_top` / `chip_top` / `mem_top` / `dcache`，默认 1、没有脚本覆盖）及 `dcache` 的 `g_nopf` 分支，预取器固定实例化（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：第 2–7 节按现行 Berti RTL（`dcache_pf` + `dcache_pf_berti_hist / tab / gen`）重写，删掉旧 h1 步长预取器的描述（见 git 历史）；文件表补上三个 Berti 子模块；门禁参考改为 `scripts/ref_cycles.txt`。
+- 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W16c）：① `dcache_pf.sv` 在入口对 `fill_valid`/`fill_line`/`fill_is_pf` 打 1 拍寄存（`fill_r_*_q`，与 `trace-model` `DataPrefetcher.h` `seq_berti_hw()` 1:1 同步），彻底切断 `dcache_s1 → u_fill → u_pf/u_hist` 跨模块路径；② `dcache_pf_tstride.sv` Stage 2（严格 0 周期）将 `ts * stride` / `pre_v * stride` / `l2cap * stride` 三个后置乘法器替换为 `t=0` 预计算的步长常数移位加表 + 扁平多路选择与单级 13b 加法，消除 `p1_q → p2_q` 内部时序瓶颈。
 - 更早：EXP-062 四级流水化硬件 Berti；EXP-048 M3 硬件 Berti 替换 h1；预取器引入于 EXP-009。见 git 历史。

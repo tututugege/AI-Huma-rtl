@@ -9,6 +9,16 @@ depth: SMIC 12nm 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compil
 
 # lsu 设计文档
 
+> **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W2 + W9b + W10A/B/C）**：
+> - **W2 + W9b（`lp_l1.sv` / `lp_l1b.sv` / `lp_ldq_ent.sv` / `lp_ldq.sv` / `lp_core.sv` / `lsu.sv`，Type A 0-cycle）**：
+>   1. **并行重放选通 + 预计算 Bloom / Kill**：`lp_core` 直接在 `agl[k]` 上并行于 `lp_l1` 预查 `ag_bloom[k] = stq_bloom_q[agl[k].vaddr[10:3]]`（重放绕过 Bloom）及预计算 `ag_kill[k]`、`rp_kill[r]`；`lp_l1` 用纯 FF 预计算表 `(nfs, nf)` + 扁平 4 路独热多路器替代原 4 步串行温度计重放分配循环；
+>   2. **DTLB 预存 `mmu_mmio`**：新增 `mmu2lsu_resp_mmio [LSU_AGU_COUNT]` 输入（由 `tlb_mmu` 回填预存 1-bit `is_mmio` 驱动），彻底删除 `lp_l1.sv` 中全部 7 路 32-bit 物理地址 MMIO 区间比较器；
+>   3. **晚 `tlb_ok` 推至 D 端 2:1 mux**：`lp_l1b` 拆分预 DTLB `l1_launch_pre` 与晚到的 1-bit `dcl_req_tlb_ok`，于 `t=0` 预计算 `epoch + 1`，在 `pl12_q.epoch` 与 `lp_ldq_ent` `f_q.epoch` D 端仅留单级 2:1 选通。
+> - **W10A（`lp_rawq.sv` + `rob_core.sv`，Type B）**：`lp_rawq` 每 STA 口 64→1 违例年龄锦标赛树重排为 `64→8 | FF s3_q[7:0] | 8→1 | FF vio_req_q`（输出 `vio_req` 为 0 级纯 FF，并由 `s6_kill` 过滤 `flush/mispred`）；为防止极端边界拍 store 与违例年轻 load 在 `vio_req_q` 写入 ROB `flush_self` 前同拍提交，ROB `rob_core.sv` 将 `can_norm_commit` 门控以 `!(|vio_valid)`（仅推迟 1 拍正常提交，不影响中断；同步更新 `trace-model` `LsuPipeOutputs.cpp` / `LsuPipeWriteback.cpp` / `Rob.cpp`）。
+> - **W10B（`lp_ldq_ent.sv` / `lp_wb.sv`，Type A 0-cycle）**：`lp_ldq_ent` 预寄存 1-bit `is_wb_q`（`st_d == LS_WBP`）直驱 `wbp_vec`；`lp_wb` 令 L3 直通与 SC 载荷在 `t=0` 并行于 `wbp_vec` 读出，WBP 载荷经分层 `4×WBGW + 4→1` 独热多路器由 `wp_oh_w` 直接选通（与 `fr_oh` / `wp_acc_w` 全并行，消除 `wp_ix` 二进制译码链路）。
+> - **W10C（`lp_ldq_ent.sv` / `lp_rp.sv`，Type B）**：`lp_ldq_ent` 预寄存 1-bit `is_rdy_q`（`st_d == LS_RDY`）直驱 `rdy9`，彻底切断 `dec_bcast_mispred`（`ttg_rob_younger`）到 `lp_ldq → lp_rp` 重放资格扫描的组合依赖；`lp_rp` 纯 FF 扫描 `rdy9` 并在末级 D 端以标量 `(!flush && !mispred)` 门控 `rp_take`/`rp_pick`/`rp_ge_d`，复用 4-bit `rp_kill` 替代 24:1 `empty8` 读口（同步更新 `trace-model` `LsuPipeRequests.cpp`）。
+> - **实测 SMIC 12nm DC（`0.667 ns`，`RVT+LVT`，`ULVT=0`）**：独立 4C 子模块 `lp_l1+lp_l1b` CPL **`0.54 ns`** / WNS `0.00 ns`（`dcl_req_valid` `0.48 ns`、`mmu_valid → pl12_q.epoch` `0.32 ns`），`lp_rawq` `vio_req_q → vio_req` **`0.05 ns`** 纯 FF（`+0.54 ns` slack），`lp_wb` CPL **`0.54 ns`** / WNS `0.00 ns`；8C `lsu` Tier-2c（`CHAR_TCL_MISSES=0`）TNS `−24,335.5 → −23,626.6 ns`（**`+708.9 ns`**）、面积 `198,921.4 → 199,062.5 µm²`（`+0.07%`），`exe2lsu_agu → lsu2dcache`（4→0）与 `u_ldq → lsu2iss` WBP（2→0）全部退出 Top-100（原 `lsu_char.tcl` 残留的 W3a 前 `lsu2mmu_req_vaddr` `1.00 ns` 外延将在合入 `back_top` 时随 W3a 消除）。`w3d_lsu_exu_eq`（100k×2 + 4/4 FI）/`lp_wcb_eq`/`lp_l2_eq` 全通过，`fm_gate` 78/78 零偏差，`soc_gate` 10/10 PASS。
+
 > **2026-12-18 `rtl/lsu-micro-wcb`（Opt-4B：后提交 4×64B Micro-WCB + 4-Entry L2b 前递 + DCache Store 口裁剪 `3→1`）**：
 > - **新增 `lp_wcb.sv` 替代 `lp_wbuf.sv`**：4 项 × 64B 完整缓存行后提交写合并缓冲（`LSU_WCB_ENTRIES = 4`，`LSU_WCB_ENQ_W = 4`，`THRESH = 0` 激进排空，`DRAIN = 1` 单 DCache store 口，`MAX_ALLOC = 1`，`NO_DUP_LINE = 1`）：
 >   - **VIPT 2b `vcolor` 安全**：每项携带 `2b vcolor = vaddr[13:12]`；同 PA 行不同 `vcolor` 严格不合并、入队停顿直至异色项排空并收到 `REPLAY_HIT`；
@@ -129,7 +139,7 @@ depth: SMIC 12nm 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compil
 | 入 | `rob_bcast_flush`、`rob_flush_now`、`dec_bcast_{mispred, redirect_rob_idx, redirect_rob_flag}` | 全局 flush（经 `FLUSH_REG` 已晚一拍，见 docs/FLUSH_REG.md；`rob_flush_now` 是本拍的决定）、误预测及被预测错的分支的 ROB 号 |
 | 入 | `rob_flush_now` | 本拍 ROB 刚做出的 flush 决定（不晚一拍）：只用来限定本拍提交的 store（带 flush 提交的 store 不能写出） |
 | 入 | `rob_bcast_head_valid / _rob_idx`、`rob_bcast_head_incomplete_valid / _rob_idx` | ROB 头 / 头部未完成指令，MMIO load 判断"自己是最老的未完成指令" |
-| 入 | `mmu2lsu_resp_valid / _paddr / _result / _entry_idx [LSU_AGU_COUNT]` | DTLB 响应（同拍组合返回），`_result`：0 未命中、1 命中、2 缺页 |
+| 入 | `mmu2lsu_resp_valid / _paddr / _paddr_p1 / _paddr_m1 / _mmio / _result / _entry_idx [LSU_AGU_COUNT]` | DTLB 响应（同拍组合返回），含预存 1-bit `_mmio`（Wave 3D W9b）与 `_paddr ± 1`（EXP-070）；`_result`：0 未命中、1 命中、2 缺页 |
 | 入 | `dcache2lsu_load_resps_valid / _req_id / _data / _replay [LSU_LDU_COUNT]` | DCache load 响应；`_replay`：0 HIT、1 CONFLICT、2 MSHR_HIT、3 MSHR_FULL；`req_id[31]` 为 1 的响应不是 LSU 的（`mem_route_req.sv` 在口 3 上插入 I-cache 回填和页表遍历的请求，用这一位标记） |
 | 入 | `dcache2lsu_store_resps_valid / _req_id / _replay [LSU_STA_COUNT]` | DCache store 响应，`req_id` = 领头 store 的 STQ 项号 |
 | 入 | `dcache2lsu_mshr_fill / _fill_line` | MSHR 填充事件（唤醒等填充的 load / store） |

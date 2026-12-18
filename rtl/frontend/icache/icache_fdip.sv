@@ -76,10 +76,14 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   logic                 probe_cancel_q, probe_cancel_d, probe_cancel_m;
   logic [31:0]          probe_pa_q, probe_pa_d;
   logic [IC_IDX_W-1:0]  probe_idx_q, probe_idx_d;
-  // 1-cycle peek translation stage: decouples ITLB 64-entry CAM from icache_arr tag check & dc_req_addr
+  // Stage P0 -> P1: 1-cycle L0 ITLB peek translation stage
   logic                 pk_v_q, pk_v_d;
   logic [31:0]          pk_pa_q, pk_pa_d;
   logic [IC_IDX_W-1:0]  pk_idx_q, pk_idx_d;
+  // Stage P1 -> P2 (W12): 1-cycle ICache tag-array pre-filter register before DCache probe launch
+  logic                 pk_chk_v_q, pk_chk_v_d;
+  logic [31:0]          pk_chk_pa_q, pk_chk_pa_d;
+  logic [IC_IDX_W-1:0]  pk_chk_idx_q, pk_chk_idx_d;
   logic                 fb_v_q, fb_v_d;
   logic [IC_IDX_W-1:0]  fb_idx_q, fb_idx_d;
   logic [IC_TAG_W-1:0]  fb_tag_q, fb_tag_d;
@@ -95,14 +99,14 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   assign fdip_probe_busy = probe_v_q;
   assign fdip_fb_busy    = fb_v_q;
 
-  logic [31:0]         pk_pa_line, peek_arr_pa;
+  logic [31:0]         pk_pa_line;
   logic [IC_IDX_W-1:0] pk_vidx;
   assign peek_vaddr     = {{(XLEN_BITS - VA_BITS){q_va_q[qh_q][LINE_W-1]}}, q_va_q[qh_q], {IC_OFF_W{1'b0}}};
   assign pk_vidx        = q_va_q[qh_q][IC_IDX_W-1:0];
   assign pk_pa_line     = {peek_paddr[31:IC_OFF_W], {IC_OFF_W{1'b0}}};
-  assign peek_arr_pa    = probe_v_q ? probe_pa_q : pk_pa_q;
-  assign arr_peek_index = probe_v_q ? probe_idx_q : pk_idx_q;
-  assign arr_peek_tag   = peek_arr_pa[31:12];
+  // W12: pure-FF tag-peek port (no probe_v_q mux); drives Stage P1 pre-filter register pk_chk_v_q only.
+  assign arr_peek_index = pk_idx_q;
+  assign arr_peek_tag   = pk_pa_q[31:12];
 
   // Stage 1a: fill buffer drain, fence cancel, AXI accept & resp into fill buffer
   always_comb begin
@@ -153,9 +157,9 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     end
   end
 
-  // Stage 1b: 1-beat DCache probe completion & 1-pop/cycle probe launch
+  // Stage 1b: 1-beat DCache probe completion & decoupled P2/P1/P0 probe launch pipeline
   always_comb begin
-    logic free_v, free_id, dup_probe_pa, dup_pk_pa, canc;
+    logic free_v, free_id, dup_probe_pa, dup_pk_chk_pa, canc;
     for (int s = 0; s < FDIP_N; s++) slots_d[s] = slots_m[s];
     sending_v_d       = sending_v_m;
     sending_id_d      = sending_id_m;
@@ -167,13 +171,16 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     pk_v_d            = pk_v_q;
     pk_pa_d           = pk_pa_q;
     pk_idx_d          = pk_idx_q;
+    pk_chk_v_d        = pk_chk_v_q;
+    pk_chk_pa_d       = pk_chk_pa_q;
+    pk_chk_idx_d      = pk_chk_idx_q;
     for (int k = 0; k < FDIP_Q; k++) q_mid[k] = q_va_q[k];
     qh_mid            = fence_i ? '0 : qh_q;
     qn_mid            = fence_i ? '0 : qn_q;
     fdip_dc_req_valid = 1'b0;
     fdip_dc_req_addr  = 32'd0;
     canc              = 1'b0;
-    dup_pk_pa         = 1'b0;
+    dup_pk_chk_pa     = 1'b0;
     free_v       = !slots_d[0].active || !slots_d[1].active;
     free_id      = !slots_d[0].active ? 1'b0 : 1'b1;
     dup_probe_pa = (demand_miss_txv && (demand_miss_line == probe_pa_q[31:IC_OFF_W])) ||
@@ -188,7 +195,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
         probe_cancel_d = 1'b0;
         if (!canc && dc_resp_retry && !demand_dc_busy) probe_retry_d = 1'b1;
         else if (!canc && !dc_resp_retry && dc_resp_miss &&
-                 !sending_v_d && !demand_mem_req_step0 && free_v && !dup_probe_pa && !arr_peek_hit) begin
+                 !sending_v_d && !demand_mem_req_step0 && free_v && !dup_probe_pa) begin
           slots_d[free_id] = '{
             active: 1'b1, issued: 1'b0, canceled: 1'b0,
             paddr: probe_pa_q, index: probe_idx_q, ptag: probe_pa_q[31:12]
@@ -198,25 +205,39 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
         end
       end
     end
-    free_v    = !slots_d[0].active || !slots_d[1].active;
-    dup_pk_pa = (demand_miss_txv && (demand_miss_line == pk_pa_q[31:IC_OFF_W])) ||
-                (slots_d[0].active && (slots_d[0].paddr == pk_pa_q)) ||
-                (slots_d[1].active && (slots_d[1].paddr == pk_pa_q)) ||
-                (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == pk_pa_q[31:IC_OFF_W]));
-    if (refetch || fence_i) pk_v_d = 1'b0;
+    free_v        = !slots_d[0].active || !slots_d[1].active;
+    dup_pk_chk_pa = (demand_miss_txv && (demand_miss_line == pk_chk_pa_q[31:IC_OFF_W])) ||
+                    (slots_d[0].active && (slots_d[0].paddr == pk_chk_pa_q)) ||
+                    (slots_d[1].active && (slots_d[1].paddr == pk_chk_pa_q)) ||
+                    (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == pk_chk_pa_q[31:IC_OFF_W]));
+    if (refetch || fence_i) begin
+      pk_v_d     = 1'b0;
+      pk_chk_v_d = 1'b0;
+    end
+    // Stage P2: launch DCache probe from tag-filtered pk_chk_*_q (zero arr_peek_hit path!)
     if (refetch || fence_i || demand_dc_busy) begin
       probe_retry_d = 1'b0;
     end else if (!probe_v_q && probe_retry_d) begin
       probe_retry_d = 1'b0; probe_v_d = 1'b1; probe_cancel_d = 1'b0;
       fdip_dc_req_valid = 1'b1; fdip_dc_req_addr = probe_pa_q;
-    end else if (!probe_v_q && !sending_v_d && !demand_mem_req_step0 && free_v && pk_v_q) begin
-      pk_v_d = 1'b0;
-      if (!dup_pk_pa && !arr_peek_hit) begin
-        probe_v_d = 1'b1; probe_cancel_d = 1'b0; probe_pa_d = pk_pa_q; probe_idx_d = pk_idx_q;
-        fdip_dc_req_valid = 1'b1; fdip_dc_req_addr = pk_pa_q;
+    end else if (!probe_v_q && !sending_v_d && !demand_mem_req_step0 && free_v && pk_chk_v_q) begin
+      pk_chk_v_d = 1'b0;
+      if (!dup_pk_chk_pa) begin
+        probe_v_d = 1'b1; probe_cancel_d = 1'b0; probe_pa_d = pk_chk_pa_q; probe_idx_d = pk_chk_idx_q;
+        fdip_dc_req_valid = 1'b1; fdip_dc_req_addr = pk_chk_pa_q;
       end
     end
-    if (!refetch && !fence_i && !pk_v_d && (qn_mid != '0)) begin
+    // Stage P1: 1-cycle tag-array pre-filter (pk_v_q -> pk_chk_v_q), mutually exclusive with Stage P2 via !pk_chk_v_q.
+    // Unconditionally forward pk_pa_q/pk_idx_q so arr_peek_hit only fans out to 1-bit pk_chk_v_d (cuts W12).
+    if (!refetch && !fence_i && !pk_chk_v_q && pk_v_q) begin
+      pk_v_d       = 1'b0;
+      pk_chk_pa_d  = pk_pa_q;
+      pk_chk_idx_d = pk_idx_q;
+      if (!arr_peek_hit) pk_chk_v_d = 1'b1;
+    end
+    // Stage P0: 1-pop/cycle VA queue + L0 ITLB translate (pure-FF (!pk_v_q || !pk_chk_v_q) gate enables 1 line/cyc
+    // hit-scan streaming through P0->P1 while completely severing the u_arr -> q_va_q combinational loop!)
+    if (!refetch && !fence_i && (!pk_v_q || !pk_chk_v_q) && (qn_mid != '0)) begin
       qh_mid = qh_mid + FDIP_QP_W'(1);
       qn_mid = qn_mid - FDIP_QN_W'(1);
       if (peek_ok && pk_pa_line[31]) begin
@@ -278,6 +299,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       probe_v_q <= 1'b0; probe_retry_q <= 1'b0; probe_cancel_q <= 1'b0;
       probe_pa_q <= 32'd0; probe_idx_q <= '0;
       pk_v_q <= 1'b0; pk_pa_q <= 32'd0; pk_idx_q <= '0;
+      pk_chk_v_q <= 1'b0; pk_chk_pa_q <= 32'd0; pk_chk_idx_q <= '0;
       fb_v_q <= 1'b0; fb_idx_q <= '0; fb_tag_q <= '0; fb_line_q <= '0;
       for (int k = 0; k < FDIP_Q; k++) q_va_q[k] <= '0;
       qh_q <= '0; qn_q <= '0;
@@ -287,6 +309,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       probe_v_q <= probe_v_d; probe_retry_q <= probe_retry_d; probe_cancel_q <= probe_cancel_d;
       probe_pa_q <= probe_pa_d; probe_idx_q <= probe_idx_d;
       pk_v_q <= pk_v_d; pk_pa_q <= pk_pa_d; pk_idx_q <= pk_idx_d;
+      pk_chk_v_q <= pk_chk_v_d; pk_chk_pa_q <= pk_chk_pa_d; pk_chk_idx_q <= pk_chk_idx_d;
       fb_v_q <= fb_v_d; fb_idx_q <= fb_idx_d; fb_tag_q <= fb_tag_d; fb_line_q <= fb_line_d;
       for (int k = 0; k < FDIP_Q; k++) q_va_q[k] <= q_va_d[k];
       qh_q <= qh_d; qn_q <= qn_d;
@@ -294,7 +317,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   end
 
   logic unused_fdip;
-  assign unused_fdip = ^{peek_paddr[IC_OFF_W-1:0], peek_arr_pa[11:0],
+  assign unused_fdip = ^{peek_paddr[IC_OFF_W-1:0],
                          b_miss_va[XLEN_BITS-1:VA_BITS], b_miss_va[IC_OFF_W-1:0],
                          s2_va[XLEN_BITS-1:VA_BITS], s2_va[IC_OFF_W-1:0], probe_pa_q[IC_OFF_W-1:0]};
 

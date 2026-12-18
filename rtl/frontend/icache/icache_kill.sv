@@ -8,8 +8,7 @@
 //   - a miss in flight is abandoned: if its AXI request already left (or is accepted right now) its id is marked
 //     "canceled" so the late response is dropped; if the master port showed ready but the accept pulse is still
 //     outstanding the FSM waits one cycle for it (CANCEL_WAIT); otherwise everything is simply released;
-//   - in SWAP_IN the DCache probe is stepped first (reference behaviour: it may issue a probe request in this
-// very cycle).
+//   - no dead-on-arrival DCache probe is issued on a kill cycle (Wave 3A W1).
 module icache_kill import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  ic_regs_t                r,
   input  logic                    mem_req_ready,
@@ -17,11 +16,8 @@ module icache_kill import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic [IC_TXID_W-1:0]    mem_req_accepted_id,
   input  logic                    mem_resp_valid,
   input  logic [IC_TXID_W-1:0]    mem_resp_id,
-  input  logic                    dc_probe_busy,
   output ic_regs_t                r_n,
-  output logic                    mem_resp_ready,
-  output logic                    dc_req_valid,
-  output logic [31:0]             dc_req_addr
+  output logic                    mem_resp_ready
 );
 
   logic drop_resp;
@@ -47,11 +43,7 @@ module icache_kill import ttg_cfg_pkg::*; import icache_pkg::*; (
                        && mem_req_accepted_id == r.miss_txid;
   end
 
-  // DCache probe request of the SWAP_IN case (step_dcache_probe runs before the kill test there)
   always_comb begin
-    dc_req_valid = swap_in && r.req_valid && !ic_is_uncache(r.ppn[IC_TAG_W-1 -: 2]) && !r.probe_done
-                   && !r.probe_inflight && !dc_probe_busy;
-    dc_req_addr  = ic_probe_addr(r.ppn, r.req_pc[11:IC_OFF_W], r.probe_word);
     mem_resp_ready = drop_resp;
   end
 
@@ -81,9 +73,8 @@ module icache_kill import ttg_cfg_pkg::*; import icache_pkg::*; (
       end
       default: r_n.state = IC_IDLE;
     endcase
-    // No dead cycle after a redirect: ready again at once unless it must wait for an AXI accept. The reference model
-    // sees the accept pulse one cycle after this RTL, so accepted_now holds ready back for one cycle.
-    r_n.ifu_ready = (r_n.state == IC_IDLE) && !accepted_now;
+    // No dead cycle after a redirect: ready again at once unless waiting for an AXI accept (matches icache_module.cpp).
+    r_n.ifu_ready = (r_n.state == IC_IDLE);
   end
 
 endmodule

@@ -8,8 +8,8 @@ module div_check_top import ttg_cfg_pkg::*; (
   input  logic                 is_word,
   input  logic [XLEN_BITS-1:0] a,
   input  logic [XLEN_BITS-1:0] b,
-  output logic [4:0]           lat_beh,
-  output logic [4:0]           lat_str,
+  output logic [5:0]           lat_beh,
+  output logic [5:0]           lat_str,
   output logic [XLEN_BITS-1:0] res_beh,
   output logic [XLEN_BITS-1:0] res_str
 );

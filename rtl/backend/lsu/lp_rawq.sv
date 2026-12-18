@@ -5,9 +5,8 @@
 //   - Allocates at L2a (64->4 lp_pickn on ~v_vec, or reuses owned slot on replay) when load passes an
 //     unknown-address older store (cam_unk). Exports fast saturated-popcount can_spec[NLD] to lp_l2 before CAM.
 //   - Runs pure FF->FF post-DTLB 32-bit PA overlap check against registered sta_chk_q[NST] (skipping L2a-reused
-//     slots). Splits the 64->1 8-bit age tournament tree across the 1-cycle vio pipeline register as
-//     (64->16 | FF s2_q | 16->1 -> vio_req[NST] -> exu_ctrl -> ROB flush_self; 0-cycle change), masking
-//     flush/mispred kills at the leaf s0 in parallel with PA overlap check.
+//     slots). Splits the 64->1 8-bit age tournament tree across two pipeline registers as
+//     (64->8 | FF s3_q | 8->1 | FF vio_req_q -> exu_ctrl -> ROB flush_self; W10A pure-FF output).
 //   - Releases non-violated entries directly via lp_ms prefix-OR has_older_unk[snap_idx], violated entries
 //     once lp_mdp consumes their training bit (!mdp_trn_keep[r]), and kills on flush / younger mispredict.
 module lp_rawq
@@ -192,7 +191,7 @@ module lp_rawq
     end
   end
 
-  // ---- Split 64 -> 1 oldest-load age tournament tree across the 1-cycle vio register (64->16 | FF | 16->1) ----
+  // ---- Split 64 -> 1 oldest-load age tournament tree across 2 registers (64->8 | FF s3_q | 8->1 | FF vio_req_q) ----
   typedef struct packed {
     logic            v;
     logic [ROBW-1:0] age;
@@ -208,10 +207,12 @@ module lp_rawq
 
   for (genvar k = 0; k < NST; k++) begin : g_tree
     rq_age_t        s0 [64], s1 [32], s2 [16], s3 [8], s4 [4], s5 [2];
-    rq_age_t [15:0] s2_q;
+    rq_age_t [7:0]  s3_q;
     /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
-    rq_age_t s6;
+    rq_age_t        s6;
     /* verilator lint_on UNUSEDSIGNAL */
+    logic           s6_kill, vio_d_v;
+    lp_vio_req_t    vio_req_q;
 
     always_comb begin
       for (int r = 0; r < RAWQ; r++) begin
@@ -224,30 +225,45 @@ module lp_rawq
       end
       for (int i = 0; i < 32; i++) s1[i] = pick_older(s0[2*i], s0[2*i+1]);
       for (int i = 0; i < 16; i++) s2[i] = pick_older(s1[2*i], s1[2*i+1]);
+      for (int i = 0; i < 8;  i++) s3[i] = pick_older(s2[2*i], s2[2*i+1]);
     end
 
     always_ff @(posedge clk) begin
-      for (int i = 0; i < 16; i++) begin
+      for (int i = 0; i < 8; i++) begin
         if (!rst_n) begin
-          s2_q[i].v <= 1'b0;
+          s3_q[i].v <= 1'b0;
         end else begin
-          s2_q[i].v <= s2[i].v;
-          if (s2[i].v) begin
-            s2_q[i].age      <= s2[i].age;
-            s2_q[i].rob_idx  <= s2[i].rob_idx;
-            s2_q[i].rob_flag <= s2[i].rob_flag;
+          s3_q[i].v <= s3[i].v;
+          if (s3[i].v) begin
+            s3_q[i].age      <= s3[i].age;
+            s3_q[i].rob_idx  <= s3[i].rob_idx;
+            s3_q[i].rob_flag <= s3[i].rob_flag;
           end
         end
       end
     end
 
     always_comb begin
-      for (int i = 0; i < 8; i++) s3[i] = pick_older(s2_q[2*i], s2_q[2*i+1]);
-      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3[2*i],   s3[2*i+1]);
+      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3_q[2*i], s3_q[2*i+1]);
       for (int i = 0; i < 2; i++) s5[i] = pick_older(s4[2*i],   s4[2*i+1]);
-      s6 = pick_older(s5[0], s5[1]);
-      vio_req[k] = '{valid: s6.v, rob_idx: s6.rob_idx, rob_flag: s6.rob_flag};
+      s6      = pick_older(s5[0], s5[1]);
+      s6_kill = flush || (mispred && ttg_rob_younger(s6.rob_idx, s6.rob_flag, dec_rob_idx, dec_rob_flag));
+      vio_d_v = s6.v && !s6_kill;
     end
+
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        vio_req_q <= '0;
+      end else begin
+        vio_req_q.valid <= vio_d_v;
+        if (vio_d_v) begin
+          vio_req_q.rob_idx  <= s6.rob_idx;
+          vio_req_q.rob_flag <= s6.rob_flag;
+        end
+      end
+    end
+
+    assign vio_req[k] = vio_req_q;
   end
 
   // ---- Per-entry pure-FF pre-write payload mux + decoupled 1-bit valid update ----

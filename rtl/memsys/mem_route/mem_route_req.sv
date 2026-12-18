@@ -30,6 +30,8 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      ic_pend_valid_q,
   input  logic [31:0]               ic_pend_addr_q,
   input  logic                      ic_wait_wb_q,
+  input  logic                      ptw_wakeup_walk_q,
+  input  logic                      ptw_event_valid_q,
   // PTW -> L2 channel state & resp comb flags
   input  logic                      ptw_l2_busy_q,
   input  logic                      ptw_l2_sent_q,
@@ -127,7 +129,8 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       req_c0       = ic_hint_color_q;
       req_step     = 2'd0;
       req_id_used  = next_id_q;
-    end else if (walk_req_valid && (issued_owner_q != OWN_WALK) && !ptw_l2_busy_q) begin
+    end else if (walk_req_valid && (issued_owner_q != OWN_WALK) && !ptw_l2_busy_q &&
+                 !ptw_wakeup_walk_q && !ptw_event_valid_q) begin
       owner_d          = OWN_WALK;
       route_addr_d     = walk_req_addr;
       req_c0           = walk_req_addr[13:12];

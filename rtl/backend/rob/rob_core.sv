@@ -250,7 +250,8 @@ module rob_core
     h_single_base      = |(hb_oh_q & bank_single_base);
     h_single_fbase     = |(hb_oh_q & bank_single_fbase);
     fence_block     = h_fence && committed_store_pending;
-    can_norm_commit = !mispred_any && !ren_walking && nonempty && !interrupt_req;
+    // W10A: pause normal/single commit 1 cycle when pure-FF vio_req_q is arriving so flush_self latches first
+    can_norm_commit = !mispred_any && !ren_walking && nonempty && !interrupt_req && !(|vio_valid);
     interrupt_fire  = !mispred_any && !ren_walking && nonempty && interrupt_req;
     single_commit   = interrupt_fire || (can_norm_commit && h_single_base && !fence_block);
     flush_w         = interrupt_fire || (can_norm_commit && h_single_fbase && !fence_block);

@@ -31,11 +31,11 @@ module div_unit
   output logic                     done_dest_en
 );
 
-  localparam int CW = 5;
+  localparam int CW = 6;
 
   logic       accept, run;
   logic       wb_next;     // the result is written next cycle (drives the early wake-up)
-  logic [4:0] lat_m1;
+  logic [5:0] lat_m1;
 
   exu_iter_ctl #(.CW(CW)) u_ctl (
     .clk(clk), .rst_n(rst_n), .flush_all(flush_all), .flush_br(flush_br),

@@ -3,8 +3,8 @@ module: dcache
 area: memsys
 rtl: rtl/memsys/dcache（除 dcache_pf.sv，它有自己的文档 dcache_pf.md）
 model: trace-model MemSubSystem/RealDcache.cpp、WriteBuffer.cpp、MSHR.cpp、DcacheConfig.cpp 及对应头文件（三个调度单元 `mem_subsystem.dcache_`（类 `RealDcache`，阶段 `comb_stage2`、`comb_stage1`）、`mem_subsystem.wb_`（`WriteBuffer`）、`mem_subsystem.mshr_`（`MSHR`），后两者各有 `comb_axi_to_dcache`、`comb_dcache_to_axi`）
-status: Opt-4B Store 口裁剪（`3→1`, `SWB 8→4`, `DC_ST_NOBANK=1`）整核已验证（`lint` 0/0，`lp_wcb_eq` 200k 拍 PASS，`l1d_vipt_eq` 6/6 + 3/3 故障注入 PASS，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 11/11 PASS，rv64gc Linux 26/26 窗 145.6M 指令 PT/UP 逐拍全等，SPEC06 386 点 `2.4705→2.4838` / `+0.54%`，SPEC17 124 点 `+0.18%`）
-depth: SMIC 12nm 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667 ns`, `real` SRAM, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：BASE `284,090.0 µm²` / `40` 宏 / WNS `−0.82 ns` / reg2reg `−0.79 ns` / TNS `−30,634.8` → NEW **`256,819.8 µm²`（`−27,270.2 µm²` / `−9.6%`：`u_swb −11.59k`、`u_arr −2×256×80 Tag SRAM −7.75k`、`u_mshr −3.80k`、`u_wb −3.41k`）/ `38` 宏（`−2`）/ WNS `−0.74 ns`（`+80 ps`）/ reg2reg `−0.71 ns`（`+80 ps`）/ TNS `−25,816.9`（`+4,818 ns`）**
+status: Wave 3C 时序墙消除（W5A SWB 预寄存 + W5B Tag→Data/WB 解耦 + W13A MSHR 解耦 + W16c fill_r_q/tstride 移位表）已验证（`lint` 0/0，`w3c_dcache_ptw_eq` 5/5 故障注入，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`dcache_pf_eq` 400k + 2/2 故障注入，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
+depth: SMIC 12nm 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667 ns`, `real` SRAM, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：`dcache` **`256,491.6 µm²`（`−328.3 µm²`）/ `38` 宏 / WNS `−0.74 ns`（受外部 char `ld_req_addr[3]` 输入延迟限制）/ TNS `−22,970.9`（较基线 `−25,816.9` 改善 `+2,846 ns`）**；独立 4C DC：`dcache_swb` CPL **`0.54 ns` / Slack `0.00 ns`**（`6,810.0 µm²`）、`dcache_mshr` CPL **`0.69 ns` / Slack `−0.09 ns`**（`24,620.9 µm²`）；引脚级 STA 证实 `u_tag_fs_sram → data_sram/{WEM,ADR,D}` = 0 路径、`mshr_req_accepted → ld_resp` = 0 路径、`u_swb → u_wb/data_q` = `0.60 ns`（MET）
 ---
 
 # dcache 设计文档
@@ -189,6 +189,11 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W5 / W13A / W16c）：
+  - **W5A（`dcache_swb.sv`，0 周期）**：将 `pick_oh_q[WBANKS]`、`pick_any_q[WBANKS]`、`preempt_want_c_q[0..NST]` 与 `full_preempt_c_q[0..NST]` 预寄存于时钟沿（带仿真 SVA 与原始 `valid_q`/`bmask_q` 重算逐拍核对），`preempt_mask` / `st_swb_full` / `wr_*` 改由纯 FF 直驱，彻底切断 `dcache_swb ↔ dcache_s1` 组合乒乓环。
+  - **W5B（`dcache.sv` / `dcache_swb.sv` / `dcache_s2_fill.sv` / `dcache_arr.sv`，0 周期）**：① `dcache_s2_fill` 直出 4b 独热 `fill_way_oh`；`dcache_arr` 利用 `fw_en |-> (!data_re_b && !swb_wr_en[b])`（带 SVA）将 32 颗 Data SRAM 的 `ADR`/`D`/`WEM` 彻底与 `u_tag_fs_sram` 解耦（仅 1b `WE`/`ME` 受 `fw_way_oh` 门控）；② `dcache.sv` 将 `swb_evict_set`/`swb_evict_way` 改由纯 FF `probe_syn.state == SYN_EVICT_S2` 选择，且 `dcache_swb` 改为纯 FF 独热 `ev_hit_oh` + `ttg_onehot_mux` 与 Data SRAM 读并行完成 512b 合并，彻底切断 `u_tag_fs_sram → u_swb → u_wb/data_q`。
+  - **W13A（`dcache_mshr.sv`，0 周期 + SVA 守护）**：① 从 `resp_match` / `take_{disc,nf,h}` 移除同拍 `acc_e`（L2 命中延迟 ≥ 4 拍，同拍 AR 接受与同 ID R 返回架构不可能，带 SVA 守护），改以纯 FF `valid_q/issued_q/discard_spec_q/nofill_q` 按 `ax_resp_id` 索引，切断 `l2 → dcache_mshr → {dcache_s2_ld, l2/up_r_ready}` 链；② 预寄存 `n_valid_q`（带 SVA），`free` 改为并行纯 FF `free_no_nf`/`free_with_nf` 经 `take_nf` 单级 2:1 mux 输出，与 `rel_nf` 解耦。
+  - **W16c（`dcache_pf.sv` / `dcache_pf_tstride.sv`）**：见 `dcache_pf.md`。
 - 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B Store 口裁剪 `3→1` + SWB `8→4` + `DC_ST_NOBANK=1`）：`dcache_pkg` 切至 `NST = DCACHE_STORE_PORTS = 1`、`NSLOT = 5`、`SWB_N = DCACHE_SWB_ENTRIES = 4`、`PROBE_PORTS = 2`，删除 `st2_t` 与 `line_merge_n` 改用 512b/64b 直接按字节合并；`dcache_arr` 裁剪 2 颗 `sm12_hsrf_256x80_wm` Tag SRAM（总宏数 `40 → 38`）；`dcache_s1` 移除 store 8-bank 冲突仲裁（`grant[NLD] = req_v[NLD] && !fill_occupies_bank && !st_swb_full`，且 store 不置 `s1_rd_bank_busy`、不阻挡 `pf_bank_busy`）；`dcache_swb` 简化为 4 项单口 2:1 字节合并；`dcache_mshr` / `dcache_wb` 同步简化为单口 512b/64b 合并。
 - 2026-12-17（`rtl/pf-timely-berti`）：`dcache.sv` 新增向 `u_pf` 的 `s2_pf_alloc_v`/`s2_pf_alloc_line` 精确 L1 预取 MSHR 分配事件连线（`u_pf` 内打 1 拍寄存，零 S2 关键路径影响）并透出 `u_pf` 纯 FF 侧带 `ext_pf_valid`/`ext_pf_line` 至 `core_tile` → `l2_cache`（L1 MSHR 保持 16 项不变）。
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `dcache` / `dcache_resp` / `dcache_cover` 中恒为 `1'b1` 的死 `cpu_phase0` / `phase0` 端口与 `TICKS=16` 多拍暂存寄存器（`dcache_resp` 简化为与 `phase0 === 1'b1` 100% 逐拍代数等价的组合前递/发布）；`dcache` / `dcache_arr` 贯通带默认值的 `sram_cfg` 端口。

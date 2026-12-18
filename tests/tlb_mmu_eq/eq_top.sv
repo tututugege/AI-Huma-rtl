@@ -38,6 +38,7 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   output logic [31:0] resp_paddr [LANES],
   output logic [28:0] resp_paddr_p1 [LANES],
   output logic [28:0] resp_paddr_m1 [LANES],
+  output logic        resp_mmio [LANES],
   output logic        ptw_req_valid,
   output logic [VPN_W-1:0] ptw_req_vpn,
   output logic [21:0] ptw_req_root_ppn,
@@ -95,10 +96,12 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     logic           consumed;
     logic           started_this_cyc;
     logic           translate;
+    logic           req_sent_was;
     logic           early_done, early_ok, early_pf, early_c;
     tlb_mmu_entry_t early_e;
 
     translate = !fence && !cancel;
+    req_sent_was = ref_walk_q.req_sent;
     w         = ref_walk_q;
     rv        = ptw_resp_valid;
     rf_v      = 1'b0;
@@ -131,6 +134,12 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       consumed = 1'b1;
     end
 
+    // 1b. W3a: issue pending walk purely from registered ref_walk_q
+    if (translate && ref_walk_q.active && !ref_walk_q.req_sent && ptw_req_ready) begin
+      req_v      = 1'b1;
+      w.req_sent = 1'b1;
+    end
+
     // 2. Sequential lane-by-lane translation (exact TlbMmu.cpp order: lane 0 .. LANES-1)
     for (int l = 0; l < LANES; l++) begin
       logic [1:0]        acc, ep;
@@ -147,6 +156,7 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       resp_paddr[l]    = '0;
       resp_paddr_p1[l] = '0;
       resp_paddr_m1[l] = '0;
+      resp_mmio[l]     = 1'b0;
 
       if (req_valid[l] && translate) begin
         acc      = FETCH ? ACC_FETCH : (req_is_store[l] ? ACC_STORE : ACC_LOAD);
@@ -165,6 +175,7 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
           resp_paddr[l]    = pa;
           resp_paddr_p1[l] = FETCH ? 29'd0 : pa_p1;
           resp_paddr_m1[l] = FETCH ? 29'd0 : pa_m1;
+          resp_mmio[l]     = FETCH ? 1'b0 : is_mmio_paddr(pa);
         end else if (noncanon) begin
           resp_result[l] = RES_FAULT;
         end else begin
@@ -189,16 +200,12 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
             resp_paddr[l]    = pa;
             resp_paddr_p1[l] = FETCH ? 29'd0 : (pa[31:3] + 29'd1);
             resp_paddr_m1[l] = FETCH ? 29'd0 : (pa[31:3] - 29'd1);
+            resp_mmio[l]     = FETCH ? 1'b0 : is_mmio_paddr(pa);
           end else begin
             // Miss: interact with walk register
             if (w.active) begin
               if (!started_this_cyc && w.vpn == vpn && w.satp == satp) begin
-                if (!w.req_sent) begin
-                  if (ptw_req_ready) begin
-                    w.req_sent = 1'b1;
-                    req_v      = 1'b1;
-                  end
-                end else if (rv) begin
+                if (req_sent_was && rv) begin
                   consumed = 1'b1;
                   rv       = 1'b0;
                   if (ptw_resp.vpn == w.vpn) begin
@@ -217,16 +224,16 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
                       resp_paddr[l]    = pa;
                       resp_paddr_p1[l] = FETCH ? 29'd0 : (pa[31:3] + 29'd1);
                       resp_paddr_m1[l] = FETCH ? 29'd0 : (pa[31:3] - 29'd1);
+                      resp_mmio[l]     = FETCH ? 1'b0 : is_mmio_paddr(pa);
                     end
                   end
                 end
               end
             end else begin
-              // Start new walk
-              w = '{active: 1'b1, req_sent: ptw_req_ready, vpn: vpn, access_type: acc,
+              // W3a: Start new walk (registered with req_sent=0; PTW issued on next cycle)
+              w = '{active: 1'b1, req_sent: 1'b0, vpn: vpn, access_type: acc,
                     satp: satp, eff_priv: ep, mxr: mxr, sum: sum};
               started_this_cyc = 1'b1;
-              if (ptw_req_ready) req_v = 1'b1;
             end
           end
         end
@@ -237,8 +244,8 @@ module tlb_mmu_ref import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     ref_refill_v      = rf_v;
     ref_refill_e      = rf_e;
     ptw_req_valid     = req_v;
-    ptw_req_vpn       = w.vpn;
-    ptw_req_root_ppn  = w.satp[21:0];
+    ptw_req_vpn       = ref_walk_q.vpn;
+    ptw_req_root_ppn  = ref_walk_q.satp[21:0];
     ptw_resp_consumed = consumed;
     ptw_flush         = fence || cancel;
     walk_next_v       = ref_walk_d.active;
@@ -348,6 +355,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   logic [1:0]  d_dut_res [5], d_ref_res [5];
   logic [31:0] d_dut_pa [5], d_ref_pa [5];
   logic [28:0] d_dut_p1 [5], d_ref_p1 [5], d_dut_m1 [5], d_ref_m1 [5];
+  logic        d_dut_mmio [5], d_ref_mmio [5];
   logic        d_dut_pqv, d_ref_pqv, d_dut_pc, d_ref_pc, d_dut_pf, d_ref_pf, d_dut_wnv, d_ref_wnv;
   logic [VPN_W-1:0] d_dut_pqvpn, d_ref_pqvpn, d_dut_wnvpn, d_ref_wnvpn;
   logic [21:0] d_dut_pqppn, d_ref_pqppn;
@@ -361,7 +369,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     .pf_page_set, .pf_page_vpn,
     .peek_vaddr('{default: '0}), .peek_ok(d_dut_pko), .peek_paddr(d_dut_pkp),
     .resp_valid(d_dut_rv), .resp_result(d_dut_res), .resp_paddr(d_dut_pa),
-    .resp_paddr_p1(d_dut_p1), .resp_paddr_m1(d_dut_m1),
+    .resp_paddr_p1(d_dut_p1), .resp_paddr_m1(d_dut_m1), .resp_mmio(d_dut_mmio),
     .ptw_req_valid(d_dut_pqv), .ptw_req_vpn(d_dut_pqvpn), .ptw_req_root_ppn(d_dut_pqppn),
     .ptw_resp_consumed(d_dut_pc), .ptw_flush(d_dut_pf),
     .walk_next_v(d_dut_wnv), .walk_next_vpn(d_dut_wnvpn)
@@ -373,7 +381,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     .pf_page_set, .pf_page_vpn,
     .peek_vaddr('{default: '0}), .peek_ok(d_ref_pko), .peek_paddr(d_ref_pkp),
     .resp_valid(d_ref_rv), .resp_result(d_ref_res), .resp_paddr(d_ref_pa),
-    .resp_paddr_p1(d_ref_p1), .resp_paddr_m1(d_ref_m1),
+    .resp_paddr_p1(d_ref_p1), .resp_paddr_m1(d_ref_m1), .resp_mmio(d_ref_mmio),
     .ptw_req_valid(d_ref_pqv), .ptw_req_vpn(d_ref_pqvpn), .ptw_req_root_ppn(d_ref_pqppn),
     .ptw_resp_consumed(d_ref_pc), .ptw_flush(d_ref_pf),
     .walk_next_v(d_ref_wnv), .walk_next_vpn(d_ref_wnvpn)
@@ -390,6 +398,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   logic [1:0]  i_dut_res [1], i_ref_res [1];
   logic [31:0] i_dut_pa [1], i_ref_pa [1];
   logic [28:0] i_dut_p1 [1], i_ref_p1 [1], i_dut_m1 [1], i_ref_m1 [1];
+  logic        i_dut_mmio [1], i_ref_mmio [1];
   logic        i_dut_pqv, i_ref_pqv, i_dut_pc, i_ref_pc, i_dut_pf, i_ref_pf, i_dut_wnv, i_ref_wnv;
   logic [VPN_W-1:0] i_dut_pqvpn, i_ref_pqvpn, i_dut_wnvpn, i_ref_wnvpn;
   logic [21:0] i_dut_pqppn, i_ref_pqppn;
@@ -403,7 +412,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     .pf_page_set(1'b0), .pf_page_vpn('0),
     .peek_vaddr, .peek_ok(i_dut_pko), .peek_paddr(i_dut_pkp),
     .resp_valid(i_dut_rv), .resp_result(i_dut_res), .resp_paddr(i_dut_pa),
-    .resp_paddr_p1(i_dut_p1), .resp_paddr_m1(i_dut_m1),
+    .resp_paddr_p1(i_dut_p1), .resp_paddr_m1(i_dut_m1), .resp_mmio(i_dut_mmio),
     .ptw_req_valid(i_dut_pqv), .ptw_req_vpn(i_dut_pqvpn), .ptw_req_root_ppn(i_dut_pqppn),
     .ptw_resp_consumed(i_dut_pc), .ptw_flush(i_dut_pf),
     .walk_next_v(i_dut_wnv), .walk_next_vpn(i_dut_wnvpn)
@@ -415,7 +424,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     .pf_page_set(1'b0), .pf_page_vpn('0),
     .peek_vaddr, .peek_ok(i_ref_pko), .peek_paddr(i_ref_pkp),
     .resp_valid(i_ref_rv), .resp_result(i_ref_res), .resp_paddr(i_ref_pa),
-    .resp_paddr_p1(i_ref_p1), .resp_paddr_m1(i_ref_m1),
+    .resp_paddr_p1(i_ref_p1), .resp_paddr_m1(i_ref_m1), .resp_mmio(i_ref_mmio),
     .ptw_req_valid(i_ref_pqv), .ptw_req_vpn(i_ref_pqvpn), .ptw_req_root_ppn(i_ref_pqppn),
     .ptw_resp_consumed(i_ref_pc), .ptw_flush(i_ref_pf),
     .walk_next_v(i_ref_wnv), .walk_next_vpn(i_ref_wnvpn)
@@ -438,9 +447,11 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         errs++;
       end
       if (d_ref_rv[l] && d_ref_res[l] == RES_HIT) begin
-        if (d_dut_pa[l] !== d_ref_pa[l] || d_dut_p1[l] !== d_ref_p1[l] || d_dut_m1[l] !== d_ref_m1[l]) begin
-          $display("FAIL [%s] cyc=%0d DTLB lane=%0d pa=%h/%h p1=%h/%h m1=%h/%h",
-                   tag, cyc, l, d_dut_pa[l], d_ref_pa[l], d_dut_p1[l], d_ref_p1[l], d_dut_m1[l], d_ref_m1[l]);
+        if (d_dut_pa[l] !== d_ref_pa[l] || d_dut_p1[l] !== d_ref_p1[l] ||
+            d_dut_m1[l] !== d_ref_m1[l] || d_dut_mmio[l] !== d_ref_mmio[l]) begin
+          $display("FAIL [%s] cyc=%0d DTLB lane=%0d pa=%h/%h p1=%h/%h m1=%h/%h mmio=%b/%b",
+                   tag, cyc, l, d_dut_pa[l], d_ref_pa[l], d_dut_p1[l], d_ref_p1[l],
+                   d_dut_m1[l], d_ref_m1[l], d_dut_mmio[l], d_ref_mmio[l]);
           errs++;
         end
       end
@@ -561,7 +572,7 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     rst_n = 1'b1;
 
     // =========================================================================
-    // Directed Test 1: Store initiates walk on RO page -> early_refill_ok=0,
+    // Directed Test 1: Store initiates walk on RO page -> next cycle pure-FF issue ->
     //                  then lane 1 LOAD retires walk (a_ok=1), lane 2 hits view 1,
     //                  lane 3 misses and starts walk_b in the SAME cycle!
     // =========================================================================
@@ -570,6 +581,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     req_is_store[0] = 1'b1;
     req_vaddr[0]    = mk_va(27'h001_0010, 12'hff8); // boundary +1 carry
     step("dir1_start_store_walk");
+    clear_inputs();
+    step("dir1_issue_store_walk");
 
     // Next cycle: PTW responds with R=1, W=0, A=1, D=0 (fails STORE, passes LOAD!)
     clear_inputs();
@@ -585,6 +598,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     req_valid[3] = 1'b1; req_is_store[3] = 1'b0; req_vaddr[3] = mk_va(27'h001_0030, 12'h008);
     cov_a_ok++; cov_a_ok_and_b++;
     step("dir1_a_ok_view1_walkb");
+    clear_inputs();
+    step("dir1_issue_walkb");
 
     // =========================================================================
     // Directed Test 2: Superpage 4K -> 2M -> 1G -> 4K dedup & global ASID overlap
@@ -608,6 +623,9 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     satp = {4'd8, 16'h0002, 44'h00000_008000};
     req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h001_0200, 12'h000);
     step("dir2_start_1g_global");
+    clear_inputs();
+    satp = {4'd8, 16'h0002, 44'h00000_008000};
+    step("dir2_issue_1g_global");
 
     clear_inputs();
     satp = {4'd8, 16'h0002, 44'h00000_008000};
@@ -617,11 +635,13 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     step("dir2_refill_1g_global_dedup");
 
     // Switch back to ASID=1 -> must hit 1G global page (old ASID=1 2M was deduped!)
+    // Also tests 1G superpage MMIO boundary: ppn=0x40000 -> vaddr[29:28]=00 cacheable, 01/10/11 MMIO!
     clear_inputs();
     satp = {4'd8, 16'h0001, 44'h00000_008000};
-    req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h001_0010, 12'h000);
-    req_valid[1] = 1'b1; req_vaddr[1] = mk_va(27'h003_ffff, 12'hff8); // 1G top carry
+    req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h001_0010, 12'h000); // vaddr[29:28]=00 -> cacheable
+    req_valid[1] = 1'b1; req_vaddr[1] = mk_va(27'h003_ffff, 12'hff8); // vaddr[29:28]=11 -> MMIO!
     req_valid[2] = 1'b1; req_vaddr[2] = mk_va(27'h000_0000, 12'h000); // 1G bottom borrow
+    req_valid[3] = 1'b1; req_vaddr[3] = mk_va(27'h001_0000, 12'h000); // vaddr[29:28]=01 -> MMIO!
     step("dir2_lookup_1g_global_asid1");
 
     // =========================================================================
@@ -631,6 +651,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     clear_inputs();
     req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h010_0005, 12'h000);
     step("dir3_start_for_cancel");
+    clear_inputs();
+    step("dir3_issue_for_cancel");
 
     clear_inputs();
     cancel         = 1'b1;
@@ -649,6 +671,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h010_0099, 12'h000);
     pf_page_set  = 1'b1; pf_page_vpn  = 27'h010_0099;
     step("dir3_start_pf_walk");
+    clear_inputs();
+    step("dir3_issue_pf_walk");
 
     clear_inputs();
     ptw_resp_valid = 1'b1;
@@ -660,6 +684,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     clear_inputs();
     req_valid[0] = 1'b1; req_vaddr[0] = mk_va(27'h010_00aa, 12'h000);
     step("dir3_start_for_fence");
+    clear_inputs();
+    step("dir3_issue_for_fence");
 
     clear_inputs();
     fence          = 1'b1;
@@ -676,6 +702,8 @@ module eq_top import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       req_valid[0] = 1'b1;
       req_vaddr[0] = mk_va(27'h020_0000 + 27'(k), 12'h000);
       step("dir4_wrap_req");
+      clear_inputs();
+      step("dir4_wrap_issue");
 
       clear_inputs();
       ptw_resp_valid = 1'b1;

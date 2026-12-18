@@ -55,6 +55,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic                    demand_idle_req,
   output logic                    demand_mem_req_step0,
   output logic                    demand_dc_busy,
+  output logic                    ctl_probe_inflight,
   output logic                    demand_miss_txv,
   output logic [25:0]             demand_miss_line,
   output logic                    mem_req_valid,
@@ -155,11 +156,10 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   assign idle_enter_swap = is_idle && (idle_r_n.state == IC_SWAP_REQ);
 
   ic_regs_t k0_r_n, k1_a_in, k1_b_in, k1_a_r_n, k1_b_r_n, k1_r_n, n_regs, r1;
-  logic k0_mrr, k0_dc_v, k1_a_mrr, k1_b_mrr, k1_mrr, k1_dc_v, unused_k1_b_dc_v;
-  logic [31:0] k0_dc_a, k1_dc_a, unused_k1_b_dc_a;
+  logic unused_k0_mrr, unused_k1_a_mrr, unused_k1_b_mrr;
   icache_kill u_k0 (
     .r(r_q), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
-    .dc_probe_busy, .r_n(k0_r_n), .mem_resp_ready(k0_mrr), .dc_req_valid(k0_dc_v), .dc_req_addr(k0_dc_a)
+    .r_n(k0_r_n), .mem_resp_ready(unused_k0_mrr)
   );
   always_comb begin
     ic_regs_t idle_base, swap_base;
@@ -179,14 +179,18 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     k1_b_in.ready_seen = 1'b0;
     k1_b_in.probe_inflight = 1'b0; k1_b_in.probe_done = 1'b0; k1_b_in.probe_hit = 1'b0; k1_b_in.probe_word = '0;
   end
+  // W11: mem_resp_ready is decided purely by Step-1 (pure FF r_q + mem_resp_id, independent of invalidate and
+  // idle_enter_swap / icache_arr hit). Step-1 already cleared inflight/canceled on accepted responses, so u_k1_a/b
+  // see mem_resp_valid = 1'b0 and preserve any unaccepted canceled txid until next cycle.
   icache_kill u_k1_a (
-    .r(k1_a_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
-    .dc_probe_busy, .r_n(k1_a_r_n), .mem_resp_ready(k1_a_mrr), .dc_req_valid(k1_dc_v), .dc_req_addr(k1_dc_a)
+    .r(k1_a_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id,
+    .mem_resp_valid(1'b0), .mem_resp_id(mem_resp_id),
+    .r_n(k1_a_r_n), .mem_resp_ready(unused_k1_a_mrr)
   );
   icache_kill u_k1_b (
-    .r(k1_b_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
-    .dc_probe_busy, .r_n(k1_b_r_n), .mem_resp_ready(k1_b_mrr), .dc_req_valid(unused_k1_b_dc_v),
-    .dc_req_addr(unused_k1_b_dc_a)
+    .r(k1_b_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id,
+    .mem_resp_valid(1'b0), .mem_resp_id(mem_resp_id),
+    .r_n(k1_b_r_n), .mem_resp_ready(unused_k1_b_mrr)
   );
 
   always_comb begin
@@ -204,22 +208,33 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
       k1_r_n.req_pc = slot_pc_d;
       k1_r_n.ppn    = r1.ppn;
     end
-    k1_mrr = (!kill1 && idle_enter_swap) ? k1_b_mrr : k1_a_mrr;
     r_d    = invalidate ? k1_r_n : r1;
   end
 
 `ifndef SYNTHESIS
-  ic_regs_t ref_k1_r_n;
-  logic     ref_k1_mrr, ref_k1_dc_v;
-  logic [31:0] ref_k1_dc_a;
+  ic_regs_t ref_k1_r_n, unused_ref_a_r_n, unused_ref_b_r_n;
+  logic     unused_ref_k1_mrr, ref_k1_a_mrr, ref_k1_b_mrr;
   icache_kill u_k1_ref (
-    .r(r1), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
-    .dc_probe_busy, .r_n(ref_k1_r_n), .mem_resp_ready(ref_k1_mrr), .dc_req_valid(ref_k1_dc_v), .dc_req_addr(ref_k1_dc_a)
+    .r(r1), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id,
+    .mem_resp_valid(1'b0), .mem_resp_id(mem_resp_id),
+    .r_n(ref_k1_r_n), .mem_resp_ready(unused_ref_k1_mrr)
+  );
+  // W11 invariant check: even with live mem_resp_valid, a newly allocated idle_alloc_id cannot have an
+  // in-flight response returning in the same cycle, so k1_b_mrr == k1_a_mrr holds unconditionally.
+  icache_kill u_k1_a_mrr_chk (
+    .r(k1_a_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
+    .r_n(unused_ref_a_r_n), .mem_resp_ready(ref_k1_a_mrr)
+  );
+  icache_kill u_k1_b_mrr_chk (
+    .r(k1_b_in), .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id,
+    .r_n(unused_ref_b_r_n), .mem_resp_ready(ref_k1_b_mrr)
   );
   assert property (@(posedge clk) disable iff (!rst_n)
-    invalidate |-> (k1_r_n == ref_k1_r_n && k1_mrr == ref_k1_mrr));
+    invalidate |-> (k1_r_n == ref_k1_r_n));
   assert property (@(posedge clk) disable iff (!rst_n)
-    (invalidate && !is_idle) |-> (k1_dc_v == ref_k1_dc_v && k1_dc_a == ref_k1_dc_a));
+    (is_idle && !kill1 && invalidate) |-> (ref_k1_b_mrr == ref_k1_a_mrr));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (unused_k0_mrr == drop_resp));
 `endif
 
   always_ff @(posedge clk) begin
@@ -273,30 +288,24 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
 
   logic n_dc_v;
   always_comb begin
-    n_dc_v = (r_q.state == IC_SWAP_REQ || r_q.state == IC_SWAP_WAIT || r_q.state == IC_WAIT_DC) && p_dc_req_valid;
-    demand_dc_busy     = ((r_q.state != IC_IDLE) && !r_q.probe_done) || r_q.probe_inflight ||
-                         (kill1 ? k0_dc_v : n_dc_v);
+    n_dc_v             = (r_q.state == IC_SWAP_REQ || r_q.state == IC_SWAP_WAIT || r_q.state == IC_WAIT_DC) &&
+                         p_dc_req_valid;
+    demand_dc_busy     = ((r_q.state != IC_IDLE) && !r_q.probe_done) || r_q.probe_inflight;
+    ctl_probe_inflight = r_q.probe_inflight;
     mem_req_valid      = !invalidate && !kill1 && swap_mem_req_valid;
     mem_req_addr       = ic_req_mem_addr(r_q.ppn, r_q.req_pc[11:0]);
     mem_req_total_size = unc ? 8'd3 : 8'(IC_LINE_W / 8 - 1);
     mem_req_bypass     = unc;
     mem_req_id         = r_q.miss_txid;
-    if (invalidate) begin
-      mem_resp_ready = k1_mrr;
-      // When is_idle, any new miss entering SWAP_REQ is killed in the same cycle by invalidate;
-      // suppressing its dead-on-arrival probe cuts ITLB/icache_arr -> u_k1 -> dc_req_addr completely.
-      dc_req_valid   = !is_idle && k1_dc_v;
-      dc_req_addr    = is_idle ? 32'd0 : k1_dc_a;
-    end else if (kill1) begin
-      mem_resp_ready = k0_mrr;
-      dc_req_valid   = k0_dc_v;
-      dc_req_addr    = k0_dc_a;
-    end else begin
-      mem_resp_ready = drop_resp || (!is_idle && swap_mem_resp_ready);
-      dc_req_valid   = n_dc_v;
-      dc_req_addr    = p_dc_req_addr;
-    end
+    // W11: pure-FF r_q + mem_resp_id/mem_req_accepted/dc_resp_l2_stale/kill1 (zero hit/u_arr/invalidate path!)
+    mem_resp_ready     = drop_resp || (!kill1 && !is_idle && swap_mem_resp_ready);
+    // W1: no dead-on-arrival probe on kill1/invalidate; dc_req_addr is pure-FF (registered at icache.sv output)
+    dc_req_valid       = !invalidate && !kill1 && n_dc_v;
+    dc_req_addr        = p_dc_req_addr;
   end
+
+  logic unused_ctl;
+  assign unused_ctl = ^{unused_k0_mrr, unused_k1_a_mrr, unused_k1_b_mrr};
 
 endmodule
 

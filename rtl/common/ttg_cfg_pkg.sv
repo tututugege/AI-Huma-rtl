@@ -87,7 +87,7 @@ package ttg_cfg_pkg;
   localparam int LSU_RQ_SIZE = 24;
   localparam int LSU_RAWQ_SIZE = 64;
   localparam int MUL_MAX_LATENCY = 3;
-  localparam int DIV_MAX_LATENCY = 17;
+  localparam int DIV_MAX_LATENCY = 33;
   localparam int LSU_STA_COUNT = 3;
   localparam int LSU_LDU_COUNT = 4;
   localparam int LSU_AGU_COUNT = 5;

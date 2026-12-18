@@ -9,6 +9,11 @@ depth: 17 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra
 
 # exu_fu 设计文档
 
+> **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W16a + W16d）**：
+> - **W16a（`div_core.sv` / `div_unit.sv`，Type B）**：将整数除法器由单拍双步 Radix-16（4 bit/拍，55 级，`DIV_MAX_LATENCY = 17`）改为 **单步 Radix-4（2 bit/拍，early-out 3..33 拍，`DIV_MAX_LATENCY = 33`，`CW = 6`、`lat_m1[5:0]`）**，仅需单级 3 路并行 66-bit Kogge-Stone 减法比较（`1d/2d/3d`），将 `div_core` 组合深度减半；同步更新 `trace-model` `config.h`（`CONFIG_DIV_LATENCY = 33`）与 `Fu.h::div_radix4_latency` 并由 `make cfg` 重新生成 `ttg_cfg_pkg.sv`。
+> - **W16d（`mul_core.sv`，Type A 0-cycle）**：将原集中于 Stage 2（`t+2`）的 128-bit Kogge-Stone 末级进位传播加法跨 `t+1 → t+2` 边界拆分为 **8×16-bit Kogge-Stone 进位选择（Carry-Select）**：Stage 1（`t+1`）Wallace 压缩后并行计算 8 个 16-bit 块的 `s0_d[0..7]`、`s1_d[1..7]` 与块级 `bg_d[0..6]/bp_d[1..6]` 并寄存（共 253 FF，少于原 256 FF `sum_q/car_q`）；Stage 2（`t+2`）仅做 3 级 7-bit Kogge-Stone 块间进位前缀 + 16-bit 2:1 选择与高低半字输出，显著压低 `mul_core → prf → exu/u_slot` 关键路径。
+> - **实测 SMIC 12nm DC（4C 标准 `compile_ultra`，`0.667 ns`，`RVT+LVT`，`ULVT=0`）**：`div_core` CPL **`0.64 ns`**（`rem_q → rem_q` `0.69 ns`，`1,909.7 µm²`）；`mul_core` CPL **`0.54 ns`**、WNS **`0.00 ns`**、TNS **`0.00 ns`**（Stage 2 `bg_q → result[63]` `0.54 ns` / `+0.05 ns` slack，Stage 1 `mid_q → s1_q` `0.59 ns`，`9,230.9 µm²`）。`div_check` 103,528 次 / `mul_check` 3,999,998 次 / `w3d_lsu_exu_eq` + FI 全通过，`fm_gate` 78/78 零偏差。
+
 > **2026-12-16 `rtl/wave1-0cyc`（纯 0-cycle Wall E：`fp_div_core.sv` S0/S1 流水拆拍，总延迟 11/13/19/23 拍严格不变）**：
 > - **`fp_div_core.sv`**：将原 `accept` 单拍内串联的 `clz64` → 64b 桶形移位 → 53b `ma >= mb` 比较 → 58b 减法 → 13b 指数减法（54 级 / `1.44 ns`）拆为两拍并吸收进既有 `run` 拍（仅增 1 bit `prep_q`，复用 `rem_q/dvs_q/quo_q` 传参）：
 >   - **S0（`accept` 拍）**：指令译码、特殊值判定（NaN/Inf/Zero/Illegal）、并行 `clz64` 与无偏指数 `ea/eb` 计算，清零特殊值路径的 `prep_q`；
@@ -29,7 +34,7 @@ depth: 17 层 / SMIC 12nm 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra
 
 - **单周期**（SINGLE）：ALU、BRU、AGU、SDU，输入槽里的指令这一拍就出结果，没有状态；CSR 单元没有硬件（见下）；
 - **流水线**（PIPE）：定延迟、每拍可收一条：MUL（延迟 `MUL_MAX_LATENCY = 3`），浮点的 FMA（`FP_FMA_LAT = 6`，EXP-081 由 4 拍拆为 6 拍）、FMISC（`FP_MISC_LAT = 2`，含 2 拍流水化 `fp_fcvt_core`）、I2F（`FP_I2F_LAT = 2`）；
-- **迭代**（ITER）：一次只做一条、延迟按操作而变：DIV（**1 个 Radix-16 双 Radix-4 + Early-out 变延迟除法器**，`DIV_MAX_LATENCY = 17`，实际延迟 `2..17` 拍，完成前 2 拍经 `wb_in2` 通知 ISU 预留写回口，完成前 1 拍在 EXU 侧唤醒消费者）、浮点的 FDIV（除法 / 开方，单精度 `FP_FDIV_S_LAT = 11`、`FP_FSQRT_S_LAT = 13`，双精度 `FP_FDIV_D_LAT = 19`、`FP_FSQRT_D_LAT = 23`）。
+- **迭代**（ITER）：一次只做一条、延迟按操作而变：DIV（**1 个单步 Radix-4 + Early-out 变延迟除法器**，`DIV_MAX_LATENCY = 33`，实际延迟 `3..33` 拍，完成前 2 拍经 `wb_in2` 通知 ISU 预留写回口，完成前 1 拍在 EXU 侧唤醒消费者）、浮点的 FDIV（除法 / 开方，单精度 `FP_FDIV_S_LAT = 11`、`FP_FSQRT_S_LAT = 13`，双精度 `FP_FDIV_D_LAT = 19`、`FP_FSQRT_D_LAT = 23`）。
 
 槽、口内仲裁、写回、flush / 分支号清除的分发都在 `exu_ctrl`；本模块只在一处自己处理 flush：MUL / DIV / 浮点这些会把指令留在单元里若干拍的 FU，要自己杀掉被全局 flush 或误预测杀死（比被预测错的分支更年轻）的在飞指令。
 
@@ -48,7 +53,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | AGU | 5（`LSU_AGU_COUNT`；2 仅 load、2 共享、1 仅 STA） | `g_agu[i].u_agu` → `agu` | 单周期 | 6..10 |
 | SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu #(.HAS_AMO(i==0))` | 单周期 | 11（`HAS_AMO=1`）、12（`HAS_AMO=0` 纯直通） |
 | MUL | 2（`exu_fu_pkg::MUL_NUM`） | `g_mul[i].u_mul` → `mul_unit`（`mul_core` + `mul_pipe`） | 流水线，3 拍 | 0、2 |
-| DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 2..17 拍（Radix-16 Early-out） | 1 |
+| DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 3..33 拍（1× Radix-4 Early-out） | 1 |
 | FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，6、2、2 拍 | 15、16；15、16、17；2、3 |
 | FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 17 |
 
@@ -131,7 +136,7 @@ flush 由 `exu_ctrl` 送来：`exu2fu_flush_all = rob_bcast_flush`；`exu2fu_flu
 | ALU 最长路径 | 槽 → 操作数选择（`src1_is_pc`、`src2_is_imm`）→ 加减法器或移位 / clmul / bitcnt → 9 路独热选择 → *W 符号扩展 → `result`；之后它还要经 `exu_ctrl` 口内仲裁和 PRF 旁路比较才回到下一拍的槽 |
 | BRU | 比较（64 位）→ 条件 → `br_taken` → `mispred`（要和 `ftq_next_pc == 目标` 的 64 位比较），再进 `exu_ctrl_br_arb` |
 | DIV 接收拍 | 取绝对值 → 2 步恢复除法（两级 64 位减法比较）→ 寄存 |
-| `mul_core` t+2 拍 | 128 位 Kogge-Stone 加法（`LV = clog2(2 * XLEN) = 7` 级前缀）→ 选半 → `result` |
+| `mul_core` t+2 拍 | 8×16-bit Carry-Select：Stage 1 预计算各 16b 块 `s0/s1/bg/bp`，t+2 拍仅 3 级 7-bit Kogge-Stone 块进位前缀 + 16b MUX2 → 选半 → `result` |
 
 本分支和深度有关的改动：
 

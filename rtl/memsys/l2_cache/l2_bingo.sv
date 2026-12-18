@@ -73,46 +73,44 @@ module l2_bingo
 
   logic        emit_v_q, emit_v_d;
   logic [19:0] emit_reg_q, emit_reg_d;
-  logic [5:0]  emit_off_q, emit_off_d;
+  logic [5:0]  emit_base_q, emit_base_d;
   logic [63:0] emit_mask_q, emit_mask_d;
   logic [4:0]  emit_left_q, emit_left_d;
+  logic        push_cand_q, push_cand_d;
+  logic [25:0] cand_line_q, cand_line_d;
 
-  logic [5:0]  rot_sh, emit_pick_d, emit_pick_idx;
-  logic [63:0] emit_rot, emit_pick_oh;
-  logic        emit_pick_any, push_cand;
-  logic [25:0] cand_line;
+  logic [5:0]  emit_pick_d, emit_pick_idx;
+  logic [63:0] emit_pick_oh;
+  logic        emit_pick_any;
 
-  always_comb begin
-    rot_sh   = emit_off_q + 6'd1;
-    emit_rot = (rot_sh == 6'd0) ? emit_mask_q :
-               ((emit_mask_q >> rot_sh) | (emit_mask_q << (7'd64 - {1'b0, rot_sh})));
-  end
-  ttg_first_set #(.N(64)) u_emit_fs (.req(emit_rot), .onehot(emit_pick_oh), .any(emit_pick_any));
+  // Wave 3B (W4): emit_mask_q is pre-rotated in u_pht Stage 2 (bit 0 == emit_base_q),
+  // removing the 64-bit barrel rotator from the per-cycle emitter loop.
+  ttg_first_set #(.N(64)) u_emit_fs (.req(emit_mask_q), .onehot(emit_pick_oh), .any(emit_pick_any));
   ttg_onehot_to_idx #(.N(64), .IDXW(6)) u_emit_idx (.onehot(emit_pick_oh), .idx(emit_pick_d));
-  assign emit_pick_idx = rot_sh + emit_pick_d;
+  assign emit_pick_idx = emit_base_q + emit_pick_d;
 
   always_comb begin
     emit_v_d    = emit_v_q;
     emit_reg_d  = emit_reg_q;
-    emit_off_d  = emit_off_q;
+    emit_base_d = emit_base_q;
     emit_mask_d = emit_mask_q;
     emit_left_d = emit_left_q;
     probe_cnt_d = probe_cnt_q;
-    push_cand   = 1'b0;
-    cand_line   = 26'd0;
+    push_cand_d = 1'b0;
+    cand_line_d = 26'd0;
 
     if (emit_v_q && (emit_left_q != 5'd0) && emit_pick_any) begin
-      cand_line   = {emit_reg_q, emit_pick_idx};
-      push_cand   = 1'b1;
-      emit_mask_d = emit_mask_q & ~(64'd1 << emit_pick_idx);
+      cand_line_d = {emit_reg_q, emit_pick_idx};
+      push_cand_d = 1'b1;
+      emit_mask_d = emit_mask_q & ~emit_pick_oh;
       emit_left_d = emit_left_q - 5'd1;
       if ((emit_left_d == 5'd0) || (emit_mask_d == 64'd0)) emit_v_d = 1'b0;
     end
     if (pred_out_v) begin
-      if (!throttled_d) begin
+      if (!throttled_q) begin
         emit_v_d    = 1'b1;
         emit_reg_d  = pred_out_reg;
-        emit_off_d  = pred_out_off;
+        emit_base_d = pred_out_off;
         emit_mask_d = pred_out_mask;
         emit_left_d = 5'(B_DEG);
       end else begin
@@ -120,7 +118,7 @@ module l2_bingo
         if (probe_cnt_q == 3'd0) begin
           emit_v_d    = 1'b1;
           emit_reg_d  = pred_out_reg;
-          emit_off_d  = pred_out_off;
+          emit_base_d = pred_out_off;
           emit_mask_d = pred_out_mask;
           emit_left_d = 5'(B_THR_DEG);
         end
@@ -129,9 +127,9 @@ module l2_bingo
   end
 
   logic [25:0] cand_lines [1];
-  assign cand_lines[0] = cand_line;
+  assign cand_lines[0] = cand_line_q;
   l2_pfq #(.N(BQ_N), .NCAND(1), .W(26)) u_q (
-    .clk, .rst_n, .pop(pop_head), .push_v(push_cand), .cand_line(cand_lines), .cand_sel(1'b0),
+    .clk, .rst_n, .pop(pop_head), .push_v(push_cand_q), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );
 
@@ -142,18 +140,22 @@ module l2_bingo
       throttled_q  <= 1'b0;
       probe_cnt_q  <= 3'd0;
       emit_v_q     <= 1'b0;
+      push_cand_q  <= 1'b0;
+      cand_line_q  <= 26'd0;
     end else begin
       win_sent_q   <= win_sent_d;
       win_useful_q <= win_useful_d;
       throttled_q  <= throttled_d;
       probe_cnt_q  <= probe_cnt_d;
       emit_v_q     <= emit_v_d;
+      push_cand_q  <= push_cand_d;
+      cand_line_q  <= cand_line_d;
     end
   end
 
   always_ff @(posedge clk) begin
     emit_reg_q  <= emit_reg_d;
-    emit_off_q  <= emit_off_d;
+    emit_base_q <= emit_base_d;
     emit_mask_q <= emit_mask_d;
     emit_left_q <= emit_left_d;
   end
