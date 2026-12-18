@@ -13,7 +13,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  ftb_ah_pipe_t            ah_a1_raw_q,
   input  aftb_set_t               ah_aftb_a1_q,
   input  logic                    ftb0_hit,
-  input  btbx_pay_t               ftb0_pay,
+  input  uftb_pay_t               ftb0_pay,
   input  ftb0_pre_t               ftb0_pre,
   input  far_hi_state_t           far_hi,
   input  logic [63:0]             ah_use_alt,
@@ -67,8 +67,6 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 );
 
   // ---- S0 Stage 1: 2-Ahead FF select (with current H_t & MORSL prev_base) ----
-  logic [FTB_SLOTS-1:0] s0_dirs;
-
   always_comb begin
     ex_tage_ix_t       s0_ex_ix;
     itt_ix_t           s0_itt_ix;
@@ -133,7 +131,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   assign aftb_pay        = btbx_pay_t'(aftb_pay_bits);
   assign aftb_hit        = ah_src_v && aftb_hit_raw;
   assign s0_aftb_hit     = aftb_hit;
-  assign s0_aftb_used    = !ftb0_hit && aftb_hit;
+  // AFTB_PRIO=1: full 4-slot AFTB wins over Compact 2-Slot uFTB whenever AFTB hits
+  assign s0_aftb_used    = aftb_hit;
   assign s0_aftb_inv_v   = ah_src_v && aftb_inv_v_raw;
   always_comb begin
     aftb_way_raw     = '0;
@@ -146,9 +145,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s0_aftb_inv_way = s0_aftb_inv_v ? aftb_inv_way_raw : '0;
   end
 
-  // ---- S0 Stage 2: Split-Path Parallel S0 Eval (Path U uFTB+ftb0_pre || Path A AFTB w/ parallel pre-sort) ----
-  logic [FTB_SLOTS-1:0][2:0] s0_r3, a0_r3;
-  logic [FTB_SLOTS-1:0]      s0_in_rng, s0_slot_tk, s0_win;
+  // ---- S0 Stage 2: Split-Path Parallel S0 Eval (Path U Compact 2-Slot uFTB || Path A 4-Slot AFTB; AFTB_PRIO=1) ----
+  logic [FTB_SLOTS-1:0][2:0] a0_r3;
   logic [FTB_SLOTS-1:0]      a0_in_rng, a0_slot_tk, a0_win;
 
   always_comb begin
@@ -176,15 +174,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     logic [XLEN_BITS-1:0]   s0_ras_rvc      [NLANE];
     logic [XLEN_BITS-1:0]   s0_ras_32       [NLANE];
     logic [HSYM_W-1:0]      s0_hsym_tgt_ras, s0_hsym_tgt_itt;
-    logic [3:0]             s0_slot_off     [FTB_SLOTS];
-    logic [2:0]             s0_slot_ty      [FTB_SLOTS];
-    logic [XLEN_BITS-1:0]   s0_slot_next    [FTB_SLOTS];
-    logic [HSYM_W-1:0]      s0_slot_hbits   [FTB_SLOTS];
-    logic [1:0]             s0_slot3_ras_op;
-    logic [XLEN_BITS-1:0]   s0_slot3_ras_val;
-    logic                   s0_slot3_rvc;
-    logic [FTB_SLOTS-1:0]   s0_is_cond_in_rng, s0_slot_is_bwd;
     logic [XLEN_BITS-1:0]   s0_pc_off [NLANE];
+    logic [FTB_SLOTS-1:0]   s0_ah_p0, s0_ah_p1;
     pred_t                  g0_u, g0_a;
     sc_blk_hist_t           hist_u, hist_a;
 
@@ -237,160 +228,132 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
     s0_hsym_tgt_ras = fold3_u32(32'(s0_ras_top >> SLOT_SHIFT));
     s0_hsym_tgt_itt = fold3_u32(s0_ah_dir_itt.itt_tgt[31:0]);
-
-    // ---- Path U: uFTB (ftb0_pre_t fast path, untouched) ----
-    for (int k = 0; k < 3; k++) begin
-      btbx_cond_slot_t        ck;
-      logic                   is_car_k;
-      logic [11:0]            sdelta12, sum12;
-      logic [1:0]             cry_k;
-      logic [25:0]            hi_sel;
-      logic [FTB_VA_BITS-1:0] tgt_va_k;
-      logic [HSYM_W-1:0]      pc_hi0, pc_hip1, pc_him1, f_hi_pc;
-
-      ck           = ftb0_pay.cs[k];
-      is_car_k     = (ck.offset == 4'd0) && ftb0_pay.carried;
-      s0_in_rng[k] = ck.valid && ftb0_pre.off_in_rng[k] && (is_car_k ? s0_car_ok : s0_bnd_nz);
-
-      cry_k    = ftb0_pre.carry[k];
-      hi_sel   = cry_k[1] ? s0_base_hi_m1 : (cry_k[0] ? s0_base_hi_p1 : s0_base_hi);
-      sdelta12 = is_car_k ? 12'hfff : {8'd0, ck.offset};
-      sum12    = s0_base_lo + ck.off12 + sdelta12;
-      tgt_va_k = {hi_sel, sum12};
-
-      pc_hi0   = is_car_k ? s0_pc_hi0_m2  : s0_pc_hi0_off[ck.offset];
-      pc_hip1  = is_car_k ? s0_pc_hip1_m2 : s0_pc_hip1_off[ck.offset];
-      pc_him1  = is_car_k ? s0_pc_him1_m2 : s0_pc_him1_off[ck.offset];
-      f_hi_pc  = cry_k[1] ? pc_him1 : (cry_k[0] ? pc_hip1 : pc_hi0);
-
-      s0_slot_off[k]        = ck.offset;
-      s0_slot_ty[k]         = BR_DIRECT;
-      s0_slot_next[k]       = sv39_unpack(tgt_va_k);
-      s0_slot_hbits[k]      = ftb0_pre.f_lo[k] ^ f_hi_pc;
-      s0_is_cond_in_rng[k]  = s0_in_rng[k];
-      s0_slot_is_bwd[k]     = (hi_sel[25] == (is_car_k ? s0_pc_m2[38] : s0_pc_off[ck.offset][38]))
-                              ? ck.off12[11] : !hi_sel[25];
-
-      s0_r3[k]      = resolve_ah_dir(s0_ah_dir_itt.s[k], ck.ctr);
-      s0_dirs[k]    = ah_src_v ? s0_r3[k][0] : ck.ctr[1];
-      s0_slot_tk[k] = s0_in_rng[k] && s0_dirs[k];
-    end
-
-    begin
-      btbx_tail_slot_t        tk;
-      logic                   is_car_3, use_far_3, use_ras_3, use_itt_3;
-      logic [17:0]            hi18_3;
-      logic [HSYM_W-1:0]      hi_fold_3, raw_tgt_fold_3, hsym_pc_3, hsym_tgt_3;
-      logic [FTB_VA_BITS-1:0] raw_tgt_va_3;
-
-      tk           = ftb0_pay.ts;
-      is_car_3     = (tk.offset == 4'd0) && ftb0_pay.carried;
-      s0_in_rng[3] = tk.valid && ftb0_pre.off_in_rng[3] && (is_car_3 ? s0_car_ok : s0_bnd_nz);
-
-      use_far_3      = tk.is_far && far_hi.valid[tk.far_idx];
-      hi18_3         = use_far_3 ? far_hi.hi18[tk.far_idx] : s0_base_va[FTB_VA_BITS-1:20];
-      hi_fold_3      = use_far_3 ? far_hi.fold[tk.far_idx] : s0_hsym_s3_hi;
-      raw_tgt_va_3   = {hi18_3, tk.tgt20};
-      raw_tgt_fold_3 = ftb0_pre.ts_f_lo ^ hi_fold_3;
-
-      use_ras_3 = (tk.br_type == BR_RET) && s0_ras_nonempty;
-      use_itt_3 = !use_ras_3 && ftb_br_ind(tk.br_type) && s0_itt_hit;
-
-      hsym_pc_3  = is_car_3 ? s0_hsym_pc_m2 : s0_hsym_pc_off[tk.offset];
-      hsym_tgt_3 = use_ras_3 ? s0_hsym_tgt_ras : (use_itt_3 ? s0_hsym_tgt_itt : raw_tgt_fold_3);
-
-      s0_slot_off[3]       = tk.offset;
-      s0_slot_ty[3]        = tk.br_type;
-      s0_slot_next[3]      = use_ras_3 ? s0_ras_top : (use_itt_3 ? s0_itt_tgt : sv39_unpack(raw_tgt_va_3));
-      s0_slot_hbits[3]     = hsym_pc_3 ^ hsym_tgt_3;
-      s0_is_cond_in_rng[3] = s0_in_rng[3] && (tk.br_type == BR_DIRECT);
-      begin
-        logic        hi_lt_3, hi_eq_3;
-        logic [19:0] bpc_lo20_3;
-        bpc_lo20_3 = is_car_3 ? s0_pc_m2[20:1] : s0_pc_off[tk.offset][20:1];
-        if (is_car_3 && s0_m2_wrap) begin
-          hi_lt_3 = use_far_3 ? s0_far_ltm[tk.far_idx] : s0_bhi_lt_m1;
-          hi_eq_3 = use_far_3 ? s0_far_eqm[tk.far_idx] : 1'b0;
-        end else if (!is_car_3 && s0_off_wrap[tk.offset]) begin
-          hi_lt_3 = use_far_3 ? s0_far_ltp[tk.far_idx] : s0_bhi_lt_p1;
-          hi_eq_3 = use_far_3 ? s0_far_eqp[tk.far_idx] : 1'b0;
-        end else begin
-          hi_lt_3 = use_far_3 ? s0_far_lt0[tk.far_idx] : 1'b0;
-          hi_eq_3 = use_far_3 ? s0_far_eq0[tk.far_idx] : 1'b1;
-        end
-        s0_slot_is_bwd[3] = hi_lt_3 || (hi_eq_3 && (tk.tgt20 < bpc_lo20_3));
-      end
-      s0_slot3_ras_op  = ftb_br_call(tk.br_type) ? 2'd1 : ((tk.br_type == BR_RET) ? 2'd2 : 2'd0);
-      s0_slot3_ras_val = is_car_3 ? (tk.is_rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
-                                  : (tk.is_rvc ? s0_ras_rvc[tk.offset] : s0_ras_32[tk.offset]);
-      s0_slot3_rvc     = tk.is_rvc;
-
-      s0_r3[3]      = resolve_ah_dir(s0_ah_dir_itt.s[3], tk.ctr);
-      s0_dirs[3]    = ah_src_v ? s0_r3[3][0] : tk.ctr[1];
-      s0_slot_tk[3] = s0_in_rng[3] && ((tk.br_type == BR_DIRECT) ? s0_dirs[3] : 1'b1);
-    end
-
-    begin
-      logic [FTB_SLOTS-1:0] ord_tk, ord_cond, ord_bwd, win_ord, e;
-      logic                 e0, e1, e2, e3;
-      for (int p = 0; p < FTB_SLOTS; p++) begin
-        ord_tk[p]   = s0_slot_tk[ftb0_pre.ord[p]];
-        ord_cond[p] = s0_is_cond_in_rng[ftb0_pre.ord[p]];
-        ord_bwd[p]  = s0_slot_is_bwd[ftb0_pre.ord[p]];
-      end
-
-      win_ord[0] =  ord_tk[0];
-      win_ord[1] = !ord_tk[0] &&  ord_tk[1];
-      win_ord[2] = !ord_tk[0] && !ord_tk[1] &&  ord_tk[2];
-      win_ord[3] = !ord_tk[0] && !ord_tk[1] && !ord_tk[2] && ord_tk[3];
-      s0_win = '0;
-      for (int p = 0; p < FTB_SLOTS; p++) begin
-        if (win_ord[p]) s0_win[ftb0_pre.ord[p]] = 1'b1;
-      end
-
-      e0 = ord_cond[0];
-      e1 = ord_cond[1] && !(ord_tk[0] && ftb0_pre.lt_ord[0]);
-      e2 = ord_cond[2] && !(ord_tk[0] && ftb0_pre.lt_ord[1]) && !(ord_tk[1] && ftb0_pre.lt_ord[2]);
-      e3 = ord_cond[3] && !(ord_tk[0] && ftb0_pre.lt_ord[3]) && !(ord_tk[1] && ftb0_pre.lt_ord[4]) &&
-                          !(ord_tk[2] && ftb0_pre.lt_ord[5]);
-      e  = {e3, e2, e1, e0};
-
-      hist_u         = '0;
-      hist_u.dirs[0] = e0 ? ord_tk[0] : (e1 ? ord_tk[1] : (e2 ? ord_tk[2] : (e3 ? ord_tk[3] : 1'b0)));
-      hist_u.dirs[1] = (e0 && e1) ? ord_tk[1]
-                     : (((e0 ^ e1) && e2) ? ord_tk[2]
-                     : (((e0 || e1 || e2) && e3) ? ord_tk[3] : 1'b0));
-      hist_u.dirs[2] = (e0 && e1 && e2) ? ord_tk[2]
-                     : ((((e0 && e1) || (e0 && e2) || (e1 && e2)) && e3) ? ord_tk[3] : 1'b0);
-      hist_u.dirs[3] = (e0 && e1 && e2 && e3) ? ord_tk[3] : 1'b0;
-
-      hist_u.bwd[0]  = e0 ? ord_bwd[0] : (e1 ? ord_bwd[1] : (e2 ? ord_bwd[2] : (e3 ? ord_bwd[3] : 1'b0)));
-      hist_u.bwd[1]  = (e0 && e1) ? ord_bwd[1]
-                     : (((e0 ^ e1) && e2) ? ord_bwd[2]
-                     : (((e0 || e1 || e2) && e3) ? ord_bwd[3] : 1'b0));
-      hist_u.bwd[2]  = (e0 && e1 && e2) ? ord_bwd[2]
-                     : ((((e0 && e1) || (e0 && e2) || (e1 && e2)) && e3) ? ord_bwd[3] : 1'b0);
-      hist_u.bwd[3]  = (e0 && e1 && e2 && e3) ? ord_bwd[3] : 1'b0;
-
-      hist_u.n       = {2'b00, e[0]} + {2'b00, e[1]} + {2'b00, e[2]} + {2'b00, e[3]};
-    end
-
-    g0_u         = '0;
-    g0_u.hit     = 1'b1;
-    g0_u.taken   = |s0_slot_tk;
-    g0_u.next    = s0_bnd;
-    g0_u.ty      = BR_NONCTL;
-    g0_u.rvc     = s0_win[3] ? s0_slot3_rvc : 1'b0;
-    g0_u.ras_op  = s0_win[3] ? s0_slot3_ras_op : 2'd0;
-    g0_u.ras_val = s0_slot3_ras_val;
     for (int k = 0; k < FTB_SLOTS; k++) begin
-      if (s0_win[k]) begin
-        g0_u.slot    = UB_SLOT_W'(s0_slot_off[k]);
-        g0_u.ty      = s0_slot_ty[k];
-        g0_u.next    = s0_slot_next[k];
-        g0_u.hbits   = s0_slot_hbits[k];
-        g0_u.carried = (s0_slot_off[k] == 4'd0) && ftb0_pay.carried;
+      ah_slot_tage_t ts;
+      ts = s0_ah_dir_itt.s[k];
+      s0_ah_p0[k] = (ts.pcpn >= 4'(EX_TN)) ? 1'b0 : (ts.use_alt ? (ts.alt_is_tagged ? ts.alt_dir : 1'b0) : ts.prov_dir);
+      s0_ah_p1[k] = (ts.pcpn >= 4'(EX_TN)) ? 1'b1 : (ts.use_alt ? (ts.alt_is_tagged ? ts.alt_dir : 1'b1) : ts.prov_dir);
+    end
+
+    // ---- Path U: Compact 2-Slot uFTB (s0=cond, s1=tail or 2nd cond; 14b ftb0_pre_t, 1b s1_before_s0) ----
+    begin
+      logic                 u_is_car0, u_is_car1, u_s1_is_tail;
+      logic [1:0]           u_in_rng, u_cond, u_bwd, u_dir, u_tk, u_win;
+      logic [1:0]           u_ord_tk, u_ord_cond, u_ord_bwd;
+      logic                 ue0, ue1;
+      logic [11:0]          u_sum12_0, u_sum12_1c;
+      logic [25:0]          u_hi_sel0, u_hi_sel1c;
+      logic [HSYM_W-1:0]    u_fhi0, u_fhi1c, u_hb0, u_hb1_c, u_hb1_t, u_hb1;
+      logic [XLEN_BITS-1:0] u_next0, u_next1_c, u_next1_t, u_next1;
+      logic                 u_bwd1_c, u_bwd1_t;
+      logic [2:0]           u_ty1;
+      logic [1:0]           u_s1_rop;
+      logic [XLEN_BITS-1:0] u_s1_rval;
+      logic                 u_use_far1, u_use_ras1, u_use_itt1, u_hi_lt1, u_hi_eq1;
+      logic [17:0]          u_hi18_1;
+      logic [19:0]          u_bpc_lo20_1;
+      logic [HSYM_W-1:0]    u_hi_fold1, u_raw_fold1, u_hpc1, u_htgt1;
+
+      // Slot 0 (always cond)
+      u_is_car0   = (ftb0_pay.s0.offset == 4'd0) && ftb0_pay.carried;
+      u_in_rng[0] = ftb0_hit && ftb0_pay.s0.valid && ftb0_pre.off_in_rng[0] &&
+                    (u_is_car0 ? s0_car_ok : s0_bnd_nz);
+      u_hi_sel0   = ftb0_pre.carry0[1] ? s0_base_hi_m1
+                  : (ftb0_pre.carry0[0] ? s0_base_hi_p1 : s0_base_hi);
+      u_sum12_0   = s0_base_lo + ftb0_pay.s0.off12 + (u_is_car0 ? 12'hfff : {8'd0, ftb0_pay.s0.offset});
+      u_next0     = sv39_unpack({u_hi_sel0, u_sum12_0});
+      u_fhi0      = ftb0_pre.carry0[1] ? (u_is_car0 ? s0_pc_him1_m2 : s0_pc_him1_off[ftb0_pay.s0.offset])
+                  : (ftb0_pre.carry0[0] ? (u_is_car0 ? s0_pc_hip1_m2 : s0_pc_hip1_off[ftb0_pay.s0.offset])
+                                        : (u_is_car0 ? s0_pc_hi0_m2  : s0_pc_hi0_off[ftb0_pay.s0.offset]));
+      u_hb0       = ftb0_pre.f_lo0 ^ u_fhi0;
+      u_bwd[0]    = (u_hi_sel0[25] == (u_is_car0 ? s0_pc_m2[38] : s0_pc_off[ftb0_pay.s0.offset][38]))
+                    ? ftb0_pay.s0.off12[11] : !u_hi_sel0[25];
+      u_cond[0]   = u_in_rng[0];
+      u_dir[0]    = ah_src_v ? (ftb0_pay.s0.bias ? s0_ah_p1[ftb0_pay.s0.orig_slot] : s0_ah_p0[ftb0_pay.s0.orig_slot])
+                             : ftb0_pay.s0.bias;
+      u_tk[0]     = u_in_rng[0] && u_dir[0];
+
+      // Slot 1 (tail when orig_slot == 3, else 2nd cond slot with off12 in tgt20[11:0])
+      u_s1_is_tail = (ftb0_pay.s1.orig_slot == 2'd3);
+      u_is_car1    = (ftb0_pay.s1.offset == 4'd0) && ftb0_pay.carried;
+      u_in_rng[1]  = ftb0_hit && ftb0_pay.s1.valid && ftb0_pre.off_in_rng[1] &&
+                     (u_is_car1 ? s0_car_ok : s0_bnd_nz);
+
+      // Cond view of Slot 1
+      u_hi_sel1c  = ftb0_pre.carry1[1] ? s0_base_hi_m1
+                  : (ftb0_pre.carry1[0] ? s0_base_hi_p1 : s0_base_hi);
+      u_sum12_1c  = s0_base_lo + ftb0_pay.s1.tgt20[11:0] + (u_is_car1 ? 12'hfff : {8'd0, ftb0_pay.s1.offset});
+      u_next1_c   = sv39_unpack({u_hi_sel1c, u_sum12_1c});
+      u_fhi1c     = ftb0_pre.carry1[1] ? (u_is_car1 ? s0_pc_him1_m2 : s0_pc_him1_off[ftb0_pay.s1.offset])
+                  : (ftb0_pre.carry1[0] ? (u_is_car1 ? s0_pc_hip1_m2 : s0_pc_hip1_off[ftb0_pay.s1.offset])
+                                        : (u_is_car1 ? s0_pc_hi0_m2  : s0_pc_hi0_off[ftb0_pay.s1.offset]));
+      u_hb1_c     = ftb0_pre.f_lo1 ^ u_fhi1c;
+      u_bwd1_c    = (u_hi_sel1c[25] == (u_is_car1 ? s0_pc_m2[38] : s0_pc_off[ftb0_pay.s1.offset][38]))
+                    ? ftb0_pay.s1.tgt20[11] : !u_hi_sel1c[25];
+
+      // Tail view of Slot 1
+      u_use_far1   = ftb0_pay.s1.is_far && far_hi.valid[ftb0_pay.s1.far_idx];
+      u_hi18_1     = u_use_far1 ? far_hi.hi18[ftb0_pay.s1.far_idx] : s0_base_va[FTB_VA_BITS-1:20];
+      u_hi_fold1   = u_use_far1 ? far_hi.fold[ftb0_pay.s1.far_idx] : s0_hsym_s3_hi;
+      u_raw_fold1  = ftb0_pre.f_lo1 ^ u_hi_fold1;
+      u_use_ras1   = (ftb0_pay.s1.br_type == BR_RET) && s0_ras_nonempty;
+      u_use_itt1   = !u_use_ras1 && ftb_br_ind(ftb0_pay.s1.br_type) && s0_itt_hit;
+      u_hpc1       = u_is_car1 ? s0_hsym_pc_m2 : s0_hsym_pc_off[ftb0_pay.s1.offset];
+      u_htgt1      = u_use_ras1 ? s0_hsym_tgt_ras : (u_use_itt1 ? s0_hsym_tgt_itt : u_raw_fold1);
+      u_next1_t    = u_use_ras1 ? s0_ras_top : (u_use_itt1 ? s0_itt_tgt : sv39_unpack({u_hi18_1, ftb0_pay.s1.tgt20}));
+      u_hb1_t      = u_hpc1 ^ u_htgt1;
+      u_bpc_lo20_1 = u_is_car1 ? s0_pc_m2[20:1] : s0_pc_off[ftb0_pay.s1.offset][20:1];
+      if (u_is_car1 && s0_m2_wrap) begin
+        u_hi_lt1 = u_use_far1 ? s0_far_ltm[ftb0_pay.s1.far_idx] : s0_bhi_lt_m1;
+        u_hi_eq1 = u_use_far1 ? s0_far_eqm[ftb0_pay.s1.far_idx] : 1'b0;
+      end else if (!u_is_car1 && s0_off_wrap[ftb0_pay.s1.offset]) begin
+        u_hi_lt1 = u_use_far1 ? s0_far_ltp[ftb0_pay.s1.far_idx] : s0_bhi_lt_p1;
+        u_hi_eq1 = u_use_far1 ? s0_far_eqp[ftb0_pay.s1.far_idx] : 1'b0;
+      end else begin
+        u_hi_lt1 = u_use_far1 ? s0_far_lt0[ftb0_pay.s1.far_idx] : 1'b0;
+        u_hi_eq1 = u_use_far1 ? s0_far_eq0[ftb0_pay.s1.far_idx] : 1'b1;
       end
+      u_bwd1_t    = u_hi_lt1 || (u_hi_eq1 && (ftb0_pay.s1.tgt20 < u_bpc_lo20_1));
+
+      u_next1     = u_s1_is_tail ? u_next1_t : u_next1_c;
+      u_hb1       = u_s1_is_tail ? u_hb1_t   : u_hb1_c;
+      u_bwd[1]    = u_s1_is_tail ? u_bwd1_t  : u_bwd1_c;
+      u_ty1       = u_s1_is_tail ? ftb0_pay.s1.br_type : BR_DIRECT;
+      u_cond[1]   = u_in_rng[1] && (!u_s1_is_tail || (ftb0_pay.s1.br_type == BR_DIRECT));
+      u_dir[1]    = ah_src_v ? (ftb0_pay.s1.bias ? s0_ah_p1[ftb0_pay.s1.orig_slot] : s0_ah_p0[ftb0_pay.s1.orig_slot])
+                             : ftb0_pay.s1.bias;
+      u_tk[1]     = u_in_rng[1] && ((!u_s1_is_tail || (ftb0_pay.s1.br_type == BR_DIRECT)) ? u_dir[1] : 1'b1);
+      u_s1_rop    = ftb_br_call(ftb0_pay.s1.br_type) ? 2'd1 : ((ftb0_pay.s1.br_type == BR_RET) ? 2'd2 : 2'd0);
+      u_s1_rval   = u_is_car1 ? (ftb0_pay.s1.is_rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
+                              : (ftb0_pay.s1.is_rvc ? s0_ras_rvc[ftb0_pay.s1.offset] : s0_ras_32[ftb0_pay.s1.offset]);
+
+      // 2-slot order via 1-bit ftb0_pre.s1_before_s0
+      u_ord_tk    = ftb0_pre.s1_before_s0 ? {u_tk[0],   u_tk[1]}   : {u_tk[1],   u_tk[0]};
+      u_ord_cond  = ftb0_pre.s1_before_s0 ? {u_cond[0], u_cond[1]} : {u_cond[1], u_cond[0]};
+      u_ord_bwd   = ftb0_pre.s1_before_s0 ? {u_bwd[0],  u_bwd[1]}  : {u_bwd[1],  u_bwd[0]};
+
+      u_win[0]    = ftb0_pre.s1_before_s0 ? (!u_tk[1] && u_tk[0]) : u_tk[0];
+      u_win[1]    = ftb0_pre.s1_before_s0 ? u_tk[1]               : (!u_tk[0] && u_tk[1]);
+
+      ue0         = u_ord_cond[0];
+      ue1         = u_ord_cond[1] && !(u_ord_tk[0] && ftb0_pre.off_neq);
+      hist_u      = '0;
+      hist_u.dirs = {2'b00, (ue0 && ue1) ? u_ord_tk[1]  : 1'b0, ue0 ? u_ord_tk[0]  : (ue1 ? u_ord_tk[1]  : 1'b0)};
+      hist_u.bwd  = {2'b00, (ue0 && ue1) ? u_ord_bwd[1] : 1'b0, ue0 ? u_ord_bwd[0] : (ue1 ? u_ord_bwd[1] : 1'b0)};
+      hist_u.n    = {1'b0, (ue0 && ue1), (ue0 ^ ue1)};
+
+      g0_u         = '0;
+      g0_u.hit     = ftb0_hit;
+      g0_u.taken   = |u_tk;
+      g0_u.next    = u_win[0] ? u_next0 : (u_win[1] ? u_next1 : s0_bnd);
+      g0_u.slot    = u_win[0] ? UB_SLOT_W'(ftb0_pay.s0.offset)
+                              : (u_win[1] ? UB_SLOT_W'(ftb0_pay.s1.offset) : '0);
+      g0_u.ty      = u_win[0] ? BR_DIRECT : (u_win[1] ? u_ty1 : BR_NONCTL);
+      g0_u.hbits   = u_win[0] ? u_hb0     : (u_win[1] ? u_hb1 : '0);
+      g0_u.carried = u_win[0] ? u_is_car0 : (u_win[1] ? u_is_car1 : 1'b0);
+      g0_u.rvc     = (u_win[1] && u_s1_is_tail) ? ftb0_pay.s1.is_rvc : 1'b0;
+      g0_u.ras_op  = (u_win[1] && u_s1_is_tail) ? u_s1_rop : 2'd0;
+      g0_u.ras_val = u_s1_rval;
     end
 
     // ---- Path A: Pure-FF AFTB 8w parallel BTB-X decode + pre-sorted a_ord/a_lt_ord (parallel w/ s0_ah_dir_itt!) ----
@@ -432,12 +395,12 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         a_ty[k]       = BR_DIRECT;
         a_next[k]     = sv39_unpack(tgt_va_k);
         a_hb[k]       = f_lo_a ^ f_lo_b ^ f_hi_pc;
-        a_cond[k]     = aftb_hit && a0_in_rng[k];
+        a_cond[k]     = a0_in_rng[k];
         a_bwd[k]      = (hi_sel[25] == (is_car_k ? s0_pc_m2[38] : s0_pc_off[ck.offset][38]))
                         ? ck.off12[11] : !hi_sel[25];
         a0_r3[k]      = resolve_ah_dir(s0_ah_dir_itt.s[k], ck.ctr);
         dir_k         = ah_src_v ? a0_r3[k][0] : ck.ctr[1];
-        a0_slot_tk[k] = aftb_hit && a0_in_rng[k] && dir_k;
+        a0_slot_tk[k] = a0_in_rng[k] && dir_k;
       end
 
       begin
@@ -464,7 +427,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         a_ty[3]        = tk.br_type;
         a_next[3]      = use_ras_3 ? s0_ras_top : (use_itt_3 ? s0_itt_tgt : sv39_unpack(raw_tgt_va_3));
         a_hb[3]        = hsym_pc_3 ^ hsym_tgt_3;
-        a_cond[3]      = aftb_hit && a0_in_rng[3] && (tk.br_type == BR_DIRECT);
+        a_cond[3]      = a0_in_rng[3] && (tk.br_type == BR_DIRECT);
         bpc_lo20_3     = is_car_3 ? s0_pc_m2[20:1] : s0_pc_off[tk.offset][20:1];
         if (is_car_3 && s0_m2_wrap) begin
           hi_lt_3 = use_far_3 ? s0_far_ltm[tk.far_idx] : s0_bhi_lt_m1;
@@ -483,7 +446,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         a_s3_rvc      = tk.is_rvc;
         a0_r3[3]      = resolve_ah_dir(s0_ah_dir_itt.s[3], tk.ctr);
         dir_3         = ah_src_v ? a0_r3[3][0] : tk.ctr[1];
-        a0_slot_tk[3] = aftb_hit && a0_in_rng[3] && ((tk.br_type == BR_DIRECT) ? dir_3 : 1'b1);
+        a0_slot_tk[3] = a0_in_rng[3] && ((tk.br_type == BR_DIRECT) ? dir_3 : 1'b1);
       end
 
       // Pure-FF pre-sort of AFTB slot offsets (runs in parallel with s0_ah_dir_itt; cuts 4x4 sort off s0_blk_hist!)
@@ -543,7 +506,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       hist_a.n       = {2'b00, ae[0]} + {2'b00, ae[1]} + {2'b00, ae[2]} + {2'b00, ae[3]};
 
       g0_a         = '0;
-      g0_a.hit     = aftb_hit;
+      g0_a.hit     = 1'b1;
       g0_a.taken   = |a0_slot_tk;
       g0_a.next    = s0_bnd;
       g0_a.ty      = BR_NONCTL;
@@ -561,9 +524,9 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       end
     end
 
-    // Single final 2:1 mux controlled by early-arriving ftb0_hit (uFTB > AFTB priority)
-    g0          = ftb0_hit ? g0_u   : g0_a;
-    s0_blk_hist = ftb0_hit ? hist_u : hist_a;
+    // Single final 2:1 mux controlled by pure-FF early-arriving aftb_hit (AFTB_PRIO=1: AFTB > Compact uFTB!)
+    g0          = aftb_hit ? g0_a   : g0_u;
+    s0_blk_hist = aftb_hit ? hist_a : hist_u;
     ah_hit      = g0.hit && ah_src_v;
   end
 
@@ -873,7 +836,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   assign s2_slot_is_bwd_o   = s2_slot_is_bwd;
 
   logic unused_ok;
-  assign unused_ok = ^{eff_di.valid, s0_r3, a0_r3, s2_r3};
+  assign unused_ok = ^{eff_di.valid, a0_r3, s2_r3};
 
 endmodule
 `default_nettype wire
