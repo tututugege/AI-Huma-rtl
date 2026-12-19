@@ -187,14 +187,13 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   endfunction
 
   // Decouple late h_mode (ovr) & h_push_en from u_n1_ck: restore & fold from FF spec_q/h_ck in parallel
-  hist_t spec_n1_ck0, spec_n1_ck1, spec_n1, spec_q1, spec_r1_ck, spec_r1_ar;
+  hist_t spec_n1_ck0, spec_n1_ck1, spec_q1, spec_r1_ck, spec_r1_ar;
   hist_t base_rck;
   always_comb spec_n1_ck0 = hist_restore(spec_q, h_ck);
   always_comb base_rck    = hist_restore(spec_q, hr_ck);
 
   bpu_hist_vec #(.MAX_SYM(1)) u_n1_ck (.h(spec_n1_ck0), .sym_n(4'd1),
                      .d(pack_sym(1'b1, h_push_bits)), .h_next(spec_n1_ck1));
-  assign spec_n1 = (h_mode == M_CK) ? (h_push_en ? spec_n1_ck1 : spec_n1_ck0) : spec_q;
 
   bpu_hist_vec #(.MAX_SYM(1)) u_q1 (.h(spec_q), .sym_n({3'd0, g0_h_en}),
                      .d(pack_sym(g0_h_en, g0_h_bits)), .h_next(spec_q1));
@@ -211,10 +210,14 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     spec_r1_ar  = arch_to_hist(a_reg);
   end
 
-  // Single final 2:1 mux on late spec_q1 (u_q1) & flat refetch selection right at spec_q/D
-  hist_t spec_non_q1;
-  assign spec_non_q1 = refetch ? ((hr_mode == M_CK) ? spec_r1_ck : spec_r1_ar) : spec_n1;
-  assign spec_d      = (!refetch && issue) ? spec_q1 : spec_non_q1;
+  // Wave 4 W4-2: flatten spec_d so late spec_n1_ck1 (u_eval -> h_push_bits -> u_n1_ck) only hits 1 final 2:1 mux!
+  logic  use_n1_ck1, use_q1;
+  hist_t spec_early;
+  assign use_n1_ck1 = !refetch && !issue && (h_mode == M_CK) && h_push_en;
+  assign use_q1     = !refetch &&  issue;
+  assign spec_early = refetch ? ((hr_mode == M_CK) ? spec_r1_ck : spec_r1_ar)
+                              : ((h_mode == M_CK) ? spec_n1_ck0 : spec_q);
+  assign spec_d     = use_n1_ck1 ? spec_n1_ck1 : (use_q1 ? spec_q1 : spec_early);
 
   // ---- Speculative RAS: 64-entry queue + 1-push write overlay ----
   function automatic logic [FTB_VA_BITS-1:0] arch_st(input logic [RAS_PTR_W-1:0] j);

@@ -78,8 +78,8 @@ depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口�
 | `ftq_ibuf_ctrl.sv` | 握手、高低 8 路并行块内序号、块尾、独热弹出计数 `pop_oh`、`flush_prev_q` |
 | `ftq_ibuf_pkg.sv` | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
 | `ibuf.sv` | 指令环形缓冲、高低 8+8 并行空旁路、推测 `head_tag_q + k` 独热选择 |
-| `ftq_ptr.sv` | 六个指针（新增 `train_ptr`、`train_active`、`train_force_evict`）、`rob_flush_now` 截断、非归零 `flush` |
-| `ftq_pc.sv` | pc / 预测存储、`pd_head` 单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口（取消综合期 8 路提交读窗） |
+| `ftq_ptr.sv` | 六个指针（新增 `train_ptr`、`train_active`、`train_force_evict`）、`rob_flush_now` 截断、非归零 `flush`；Wave 4 W4-1：从纯 FF `bpu_ptr_q`/`pd_ptr_q` 预计算 `bpu_m[0..3]`、`oh_bpu_m[0..3]` 与 5 路 `clr_pd_cand[0..4]`，并将 `comm_ptr_d` 的 `skip_empty` 与 `s0_drop_tail_n`/`s0_wr_en`/`pd_flush` 完全解耦 |
+| `ftq_pc.sv` | pc / 预测存储、`pd_head` 与 `ifu_head`（Wave 4 W4-10，1 项 64b 寄存缓存 `ifu_head_pc_q`，消除 `ftq_pc -> icache/fetch_address` 64:1 选路）单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口（取消综合期 8 路提交读窗） |
 | `ftq_bpu.sv` | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。

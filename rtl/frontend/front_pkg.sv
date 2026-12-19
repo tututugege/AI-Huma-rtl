@@ -35,17 +35,28 @@ package front_pkg;
 
   // instruction_FIFO entry: one halfword window of FETCH_WIDTH slots, already merged at the write side
   // (front_fetch_buf: Block A, and for a same-page line straddle the next line B behind A's a_len slots).
-  // The 32-bit window of slot i is {half[i+1], half[i]} while slot i+1 is valid, {up16, half[i]} on the last valid
-  // slot (up16 = the halfword above it); expand/predecode runs once in front_head_fix.
+  // Wave 4 W4-9: inst_fifo pre-decodes the pure-input fields (32b expanded inst, rvc, start_a/b, branch kind,
+  // last_oh, up_ok, seq, comp_word/kind) on its write side so head_q feeds front_head_fix from pure FFs.
   typedef struct packed {
-    logic                         is_straddle;   // B merged behind A (the sequential pc does not wrap to A's line)
-    logic                         single_word;   // uncached answer (one 32-bit word = 2 slots)
-    logic                         tail_ok;       // pc[5:0] == 32 and B hit: the halfword above slot 15 is real
-    logic [XLEN_BITS-1:0]         base;          // pc of slot 0
-    logic [FETCH_WIDTH-1:0]       valid;         // a prefix of the slots
-    logic [FETCH_WIDTH-1:0]       pf;            // page fault (Block A only)
-    logic [FETCH_WIDTH-1:0][15:0] half;          // slot halfword (low half of a NOP on invalid / faulting slots)
-    logic [15:0]                  up16;          // halfword above the last valid slot (0 on a fault)
+    logic                               is_straddle;   // B merged behind A (the sequential pc does not wrap to A's line)
+    logic                               single_word;   // uncached answer (one 32-bit word = 2 slots)
+    logic                               tail_ok;       // pc[5:0] == 32 and B hit: the halfword above slot 15 is real
+    logic [XLEN_BITS-1:0]               base;          // pc of slot 0
+    logic [FETCH_WIDTH-1:0]             valid;         // a prefix of the slots
+    logic [FETCH_WIDTH-1:0]             pf;            // page fault (Block A only)
+    logic [FETCH_WIDTH-1:0][15:0]       half;          // slot halfword (low half of a NOP on invalid / faulting slots)
+    logic [15:0]                        up16;          // halfword above the last valid slot (0 on a fault)
+    // Pre-decoded fields populated by inst_fifo on write side
+    logic [FETCH_WIDTH-1:0][31:0]       pre_inst;      // RVC-expanded 32-bit instruction per slot
+    logic [FETCH_WIDTH-1:0]             pre_rvc;       // RVC_ENABLE && valid[i] && (half[i][1:0] != 2'b11)
+    logic [FETCH_WIDTH-1:0]             pre_sa;        // start_a (no carry) from 4-round Kogge-Stone scan
+    logic [FETCH_WIDTH-1:0]             pre_sb;        // start_b (carry) from 4-round Kogge-Stone scan
+    logic [FETCH_WIDTH-1:0][KIND_W-1:0] pre_kind;      // branch kind (BR_*) of pre_inst[i]
+    logic [FETCH_WIDTH-1:0]             pre_last_oh;   // one-hot last valid slot
+    logic                               pre_up_ok;     // valid[0] && !single_word && (last_pc_p2[5:0]!=0 || tail_ok)
+    logic [XLEN_BITS-1:0]               pre_seq;       // sequential next PC (without straddler completion)
+    logic [31:0]                        pre_comp_word; // {up16, half[last]}
+    logic [KIND_W-1:0]                  pre_comp_kind; // branch kind of pre_comp_word
   } inst_fifo_entry_t;
 
   // ---- Unified FTQ-64 frontend <-> backend interface (zero combinational loop) ----

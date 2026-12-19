@@ -32,17 +32,14 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   output logic [XLEN_BITS-1:0]    seq_next_o
 );
 
-  localparam int          IC_OFF_W    = $clog2(ICACHE_LINE_SIZE);
-
-  // ---- Step 1: slot windows from the merged halfword window ----
-  logic                   use_straddle;
+  // ---- Step 1: slot PCs + pure-FF pre-decoded fields from inst_fifo head_q (Wave 4 W4-9) ----
   logic [FETCH_WIDTH-1:0] s1_v, s1_pf;
   logic [XLEN_BITS-1:0]   s1_pc   [FETCH_WIDTH], pd_pc [FETCH_WIDTH];
-  logic [15:0]            s1_lo   [FETCH_WIDTH];
+  logic [15:0]            s1_lo0;
 
-  assign use_straddle = inst_e.is_straddle;
-  assign s1_v         = inst_e.valid;
-  assign s1_pf        = inst_e.pf;
+  assign s1_v   = inst_e.valid;
+  assign s1_pf  = inst_e.pf;
+  assign s1_lo0 = inst_e.half[0];
 
   // Shared high-word +1 incrementer: replaces 32x 64-bit adders with 2x 58-bit incrementers + 32x 6-bit adds.
   logic [XLEN_BITS-7:0] base_hi_p1, pd_base_hi_p1;
@@ -52,7 +49,6 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
       logic [6:0] s1_lo7, pd_lo7;
-      s1_lo[i] = inst_e.half[i];
       s1_lo7   = {1'b0, inst_e.base[5:0]} + 7'(SLOT_BYTES * i);
       pd_lo7   = {1'b0, pd_base_pc[5:0]}  + 7'(SLOT_BYTES * i);
       s1_pc[i] = {s1_lo7[6] ? base_hi_p1    : inst_e.base[XLEN_BITS-1:6], s1_lo7[5:0]};
@@ -60,111 +56,64 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     end
   end
 
-  // First invalid slot in s1_v -> s1_last_oh, s1_up16, s1_up_ok, s1_seq (O(log N))
-  logic [FETCH_WIDTH-1:0] s1_inv_oh, s1_last_oh;
-  logic                   s1_any_inv, s1_has_v, s1_up_ok;
-  logic [15:0]            s1_up16;
+  logic [FETCH_WIDTH-1:0] s1_last_oh;
+  logic                   s1_has_v, s1_up_ok;
   logic [XLEN_BITS-1:0]   s1_pc_p2 [FETCH_WIDTH], s1_pc_p4 [FETCH_WIDTH];
-  logic [XLEN_BITS-1:0]   s1_last_pc_p2, s1_seq_raw, s1_seq;
+  logic [XLEN_BITS-1:0]   s1_last_pc_p2, s1_seq;
 
-  // T=0 precomputed +2/+4 (hidden behind s2_last_oh; exact 64-bit even on wrong-path wraparound)
   for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_s1_pcp
     assign s1_pc_p2[i] = s1_pc[i] + XLEN_BITS'(2);
     assign s1_pc_p4[i] = s1_pc[i] + XLEN_BITS'(4);
   end
 
-  ttg_first_set #(.N(FETCH_WIDTH)) u_s1_inv (.req(~s1_v), .onehot(s1_inv_oh), .any(s1_any_inv));
-  assign s1_last_oh = s1_any_inv ? {1'b0, s1_inv_oh[FETCH_WIDTH-1:1]} : {1'b1, {(FETCH_WIDTH-1){1'b0}}};
+  assign s1_last_oh = inst_e.pre_last_oh;
   assign s1_has_v   = s1_v[0];
-  assign s1_up16    = inst_e.up16;
+  assign s1_up_ok   = inst_e.pre_up_ok;
+  assign s1_seq     = inst_e.pre_seq;
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s1_lpc2 (.sel(s1_last_oh), .data(s1_pc_p2), .out(s1_last_pc_p2));
-  assign s1_up_ok   = s1_has_v && (!inst_e.single_word) &&
-                      ((s1_last_pc_p2[IC_OFF_W-1:0] != '0) || inst_e.tail_ok);
-  assign s1_seq_raw = s1_has_v ? s1_last_pc_p2 : inst_e.base;
-  assign s1_seq     = (!use_straddle && (s1_seq_raw[XLEN_BITS-1:IC_OFF_W] != inst_e.base[XLEN_BITS-1:IC_OFF_W]))
-                      ? {s1_seq_raw[XLEN_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}}
-                      : s1_seq_raw;
 
-  // ---- Step 2: Single 16-lane RVC expand + branch decode + 4-round O(log N) prefix start scan ----
-  logic [31:0]            s1_win  [FETCH_WIDTH], s1_inst [FETCH_WIDTH];
+  // ---- Step 2: Pure-FF pre-decoded inst/rvc/kind/sa/sb + lightweight target adder ----
+  function automatic logic [XLEN_BITS-1:0] calc_br_target(
+    input logic [XLEN_BITS-1:0] pc,
+    input logic [31:0]          inst
+  );
+    logic                  is_jal, is_branch;
+    logic [20:0]           imm21;
+    logic [21:0]           lo22;
+    logic [XLEN_BITS-22:0] hi_p1, hi_m1, hi_sel;
+    is_jal    = (inst[6:0] == OPCODE_JAL);
+    is_branch = (inst[6:0] == OPCODE_BRANCH);
+    imm21     = ({21{is_jal}}    & {inst[31], inst[19:12], inst[20], inst[30:21], 1'b0}) |
+                ({21{is_branch}} & {{8{inst[31]}}, inst[31], inst[7], inst[30:25], inst[11:8], 1'b0});
+    lo22      = {1'b0, pc[20:0]} + {1'b0, imm21};
+    hi_p1     = pc[XLEN_BITS-1:21] + (XLEN_BITS - 21)'(1);
+    hi_m1     = pc[XLEN_BITS-1:21] - (XLEN_BITS - 21)'(1);
+    hi_sel    = (!imm21[20] && lo22[21]) ? hi_p1
+              : (imm21[20] && !lo22[21]) ? hi_m1
+              : pc[XLEN_BITS-1:21];
+    return (is_jal || is_branch) ? {hi_sel, lo22[20:0]} : '0;
+  endfunction
+
+  logic [31:0]            s1_inst [FETCH_WIDTH];
   logic [FETCH_WIDTH-1:0] s1_rvc, s1_sa, s1_sb;
   logic [KIND_W-1:0]      s1_kind [FETCH_WIDTH];
   logic [XLEN_BITS-1:0]   s1_tgt  [FETCH_WIDTH];
 
-  // the window of slot i takes slot i+1 as its upper half while slot i+1 is valid (valid is a prefix, so this is every
-  // valid slot but the last).  A faulting group holds NOP low halves, so its windows decode as non-branch either way.
+  assign s1_rvc = inst_e.pre_rvc;
+  assign s1_sa  = inst_e.pre_sa;
+  assign s1_sb  = inst_e.pre_sb;
+
   for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_dec
-    logic [31:0] ex;
-    if (i + 1 < FETCH_WIDTH) begin : g_mid
-      assign s1_win[i] = s1_v[i + 1] ? {s1_lo[i + 1], s1_lo[i]} : {16'h0000, s1_lo[i]};
-    end else begin : g_end
-      assign s1_win[i] = {16'h0000, s1_lo[i]};
-    end
-    rvc_expand u_exp (.h(s1_lo[i]), .inst(ex));
-    assign s1_rvc[i]  = (RVC_ENABLE != 0) && s1_v[i] && (s1_lo[i][1:0] != 2'b11);
-    assign s1_inst[i] = s1_rvc[i] ? ex : s1_win[i];
-    predecode_lane u_pd (.pc(s1_pc[i]), .inst(s1_inst[i]), .kind(s1_kind[i]), .target(s1_tgt[i]));
+    assign s1_inst[i] = inst_e.pre_inst[i];
+    assign s1_kind[i] = inst_e.pre_kind[i];
+    assign s1_tgt[i]  = calc_br_target(s1_pc[i], s1_inst[i]);
   end
-
-  // 4-round Kogge-Stone prefix scan for start_a (no carry: lane 0 starts) / start_b (carry: lane 1 starts)
-  logic [FETCH_WIDTH-1:0] s1_v_pre, ga_gen, gb_gen;
-  always_comb begin
-    // Leading valid prefix mask: bits strictly before first zero in s1_v
-    logic [FETCH_WIDTH-1:0] z_pre;
-    z_pre = ~s1_v;
-    z_pre = z_pre | (z_pre << 1);
-    z_pre = z_pre | (z_pre << 2);
-    z_pre = z_pre | (z_pre << 4);
-    z_pre = z_pre | (z_pre << 8);
-    s1_v_pre = ~z_pre;
-
-    ga_gen[0] = 1'b1;
-    gb_gen[0] = 1'b0;
-    for (int i = 1; i < FETCH_WIDTH; i++) begin
-      ga_gen[i] = s1_rvc[i - 1];
-      gb_gen[i] = (i == 1) ? 1'b1 : s1_rvc[i - 1];
-    end
-  end
-
-  // Helper: nearest-left generator parity (4-round Kogge-Stone parallel prefix tree)
-  function automatic logic [FETCH_WIDTH-1:0] scan_starts(input logic [FETCH_WIDTH-1:0] gen,
-                                                         input logic [FETCH_WIDTH-1:0] vmask);
-    logic [FETCH_WIDTH-1:0] out;
-    logic [FETCH_WIDTH-1:0] h0, p0, h1, p1, h2, p2, h3, p3, h4, p4;
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      h0[i] = gen[i];
-      p0[i] = 1'(i & 1);
-    end
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      h1[i] = (i >= 1) ? (h0[i] || h0[i - 1]) : h0[i];
-      p1[i] = (i >= 1) ? (h0[i] ? p0[i] : p0[i - 1]) : p0[i];
-    end
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      h2[i] = (i >= 2) ? (h1[i] || h1[i - 2]) : h1[i];
-      p2[i] = (i >= 2) ? (h1[i] ? p1[i] : p1[i - 2]) : p1[i];
-    end
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      h3[i] = (i >= 4) ? (h2[i] || h2[i - 4]) : h2[i];
-      p3[i] = (i >= 4) ? (h2[i] ? p2[i] : p2[i - 4]) : p2[i];
-    end
-    for (int i = 0; i < FETCH_WIDTH; i++) begin
-      h4[i] = (i >= 8) ? (h3[i] || h3[i - 8]) : h3[i];
-      p4[i] = (i >= 8) ? (h3[i] ? p3[i] : p3[i - 8]) : p3[i];
-      out[i] = vmask[i] && h4[i] && (p4[i] == 1'(i & 1));
-    end
-    return out;
-  endfunction
-
-  assign s1_sa = (RVC_ENABLE != 0) ? scan_starts(ga_gen, s1_v_pre) : '0;
-  assign s1_sb = (RVC_ENABLE != 0) ? scan_starts(gb_gen, s1_v_pre) : '0;
 
   // ---- Step 3: Parallel FTQ PD PC agreement cut ----
   // Algebraic identity: s1_pc[i] = inst_e.base + 2*i and pd_pc[i] = pd_base_pc + 2*i (mod 2^64),
   // so s1_pc[i] == pd_pc[i] for all i iff (inst_e.base == pd_base_pc).
-  // Eliminates 16x 64-bit comparators, 4-round cut_mask, u_s2_inv, and u_s2_up16!
   logic                   base_eq, s2_has_v, s2_up_ok;
   logic [FETCH_WIDTH-1:0] s2_v, s2_last_oh;
-  logic [15:0]            s2_up16;
   logic [XLEN_BITS-1:0]   s2_last_pc, s2_last_pc_p4, s2_seq;
 
   assign base_eq    = (inst_e.base == pd_base_pc);
@@ -172,7 +121,6 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign s2_has_v   = base_eq && s1_has_v;
   assign s2_last_oh = s1_last_oh;
   assign s2_seq     = s1_seq;
-  assign s2_up16    = s1_up16;
   assign s2_up_ok   = s1_up_ok;
   assign pf_o       = s1_pf;
 
@@ -186,11 +134,10 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   logic [XLEN_BITS-1:0]   asm_tgt, comp_tgt;
   logic [FETCH_WIDTH-1:0] chain, straddle_raw_oh, complete_oh, straddle_oh, keep;
   logic [15:0]            raw_low [FETCH_WIDTH];
-  logic [15:0]            comp_low;
 
   assign carry    = (RVC_ENABLE != 0) && lh_valid && (lh_pc == s1_pc[0]) && s2_v[0];
   assign asm_pc   = s1_pc[0] - XLEN_BITS'(SLOT_BYTES);
-  assign asm_word = {s1_lo[0], lh_data};   // carry => slot 0 valid => slot 0 is a Block A slot (a_len >= 1)
+  assign asm_word = {s1_lo0, lh_data};   // carry => slot 0 valid => slot 0 is a Block A slot (a_len >= 1)
 
   predecode_lane u_asm (.pc(asm_pc), .inst(asm_word), .kind(asm_kind), .target(asm_tgt));
 
@@ -208,14 +155,10 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     end
   end
 
-  // Select straddler candidate directly from s2_last_oh & s1_lo (100% parallel with scan_starts/chain and complete_oh!)
-  // Proof: complete_oh[i] => s2_last_oh[i] && !s1_rvc[i] && !(i==0 && carry), so comp_pc === s2_last_pc and
-  // comp_low === s1_lo[last].
-  assign comp_pc = s2_last_pc;
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_comp_low (.sel(s2_last_oh), .data(s1_lo), .out(comp_low));
-  assign comp_word = {s2_up16, comp_low};
-
-  predecode_lane u_comp (.pc(comp_pc), .inst(comp_word), .kind(comp_kind), .target(comp_tgt));
+  assign comp_pc   = s2_last_pc;
+  assign comp_word = inst_e.pre_comp_word;
+  assign comp_kind = inst_e.pre_comp_kind;
+  assign comp_tgt  = calc_br_target(comp_pc, comp_word);
 
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
@@ -253,7 +196,8 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh), .data(raw_low), .out(carry_low));
 
   logic unused_hf;
-  assign unused_hf = s1_inv_oh[0];
+  assign unused_hf = ^{inst_e.is_straddle, inst_e.single_word, inst_e.tail_ok, inst_e.up16,
+                       inst_e.half[FETCH_WIDTH-1:1]};
 
 endmodule
 

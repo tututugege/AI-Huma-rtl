@@ -107,6 +107,8 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 
 ## 10. 变更记录
 
+- 2026-12-20（Wave 4 W4-9 `rtl/w4a-fe-ftq`）：`inst_fifo` 写入侧预译码 16 路 32b 展开指令、`rvc`、`sa`/`sb`、`kind`、`last_oh`/`up_ok`/`seq` 与 `comp_word`/`comp_kind` 存入 `inst_fifo_entry_t`（`front_pkg.sv`），`front_head_fix.sv` 直接消费纯 FF 预译码字段，0 周期压缩 `inst_fifo -> front_head_fix -> ibuf -> idu -> ren` 路径。
+
 - 2026-12-15（`rtl/bpu-late-s3`）：透传 `ftq2fe.pd_at_s2_m1` → `front_ctrl.ftq_pd_at_s2_m1` 与 `bpu.sc_patch_en` → `front_ctrl.bpu_sc_patch` / `fe2ftq_s2.sc_patch_en`，支持 BPU S3 原地 FTQ 修补与 1 拍预译码防冲突门控。
 
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：合体 BPU 训练写 T2 流水化、L0 ITLB + PTW 响应打拍、FDIP 切链、`inst_fifo` 队首预取寄存及 Sv39 PC/target 窄位宽计算；Tier 1（0.50 ns / 真实 SRAM）`front_top` WNS `−1.48 → −1.38 ns`、TNS `−102,333 → −82,100 (−19.8%)`、总面积 `2,615,683 → 2,553,267 (−2.4%)`、逻辑+FF 面积 `−3.8%`；详见总仓 `docs/exp/EXP-075-fe-mem-timing.md`。

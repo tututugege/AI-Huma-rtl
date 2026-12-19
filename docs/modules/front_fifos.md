@@ -83,6 +83,8 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 ## 10. 变更记录
 
+- 2026-12-20（Wave 4 W4-9 `rtl/w4a-fe-ftq`）：将 `front_head_fix` 中仅依赖 `inst_fifo_entry_t` 的纯输入运算（16 路 `rvc_expand` 展开指令 `s1_inst[16]`、`s1_rvc`、4 轮 Kogge-Stone `s1_sa`/`s1_sb`、`s1_kind[16]`、`s1_last_oh`、`s1_up_ok`、`s1_seq`、`comp_word`/`comp_kind`）前移至 4 项 `inst_fifo` 写入侧预译码并存入 `inst_fifo_entry_t`（`head_q` 纯 FF 直出至 `front_head_fix`），严格 0 周期等价，大幅压缩 `inst_fifo -> front_head_fix -> ibuf -> idu -> ren` 关键路径。
+
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`inst_fifo.sv` 新增队首预取寄存器，消除从 16 项阵列做 16:1 宽读（371 位/项）后再进入预译码的组合串链（0 周期变化）。
 - 2026-11-29 清理 F：A/B 跨行合并移到队列前（`front_fetch_buf`），条目从 `raw_a` + `raw_b` 两组半字（+`a_len`、`b_actual_n`、`up16_a`、`up16_b`、`b_ok`）改为一个合并好的窗口 `half[16]` + `up16` + `tail_ok`，`base_a / valid_a / pf_a / single_word_a` 改名 `base / valid / pf / single_word`，条目 652 → 371 位（16 项共省 4,496 个触发器）（周期不变）。
 - 2026-11-29 清理 E：改名 `inst_fifo_entry_t.is_pair` → `is_straddle`（同页跨行 B 块，不是旧的 2-taken 双块）（只改名字，周期不变）。

@@ -26,6 +26,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic [XLEN_BITS-1:0]         s2_next_pc,
   // 3. Predecode in-place update write port (at pd_idx)
   input  logic                         pd_fire,
+  input  logic                         pd_flush,
   input  logic [FTQ_IDX_WIDTH-1:0]     pd_idx,
   input  logic                         pd_carry,
   input  logic [XLEN_BITS-1:0]         pd_pc0,
@@ -36,7 +37,8 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         mispred_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     mispred_idx,
   input  logic [XLEN_BITS-1:0]         mispred_target,
-  // Frontend registered read pointers & outputs (pure reads of mem_q / pd_head cache)
+  // Frontend registered read pointers & outputs (pure reads of pd_head / ifu_head 1-entry caches)
+  input  logic                         ifu_pop,
   input  logic [FTQ_IDX_WIDTH-1:0]     ifu_ptr,
   output logic [XLEN_BITS-1:0]         ifu_addr,
   output logic [5:0]                   ifu_next_set_idx,
@@ -92,10 +94,12 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 
   ftq_pc_ent_t mem_q [FTQ_SIZE];
 
-  // 1-entry registered pd_head cache (tracks mem_q[pd_idx] 0-cycle exact; removes 64:1 mux before front_top predecode)
+  // 1-entry registered pd_head & ifu_head caches (track mem_q[pd_idx] & mem_q[ifu_ptr].pc0 0-cycle exact;
+  // removes 64:1 muxes before front_top predecode and icache fetch_address [Wave 4 W4-10]).
   logic [XLEN_BITS-1:0]           pd_head_pc0_q,      pd_head_pc0_d;
   logic [BACKEND_FETCH_WIDTH-1:0] pd_head_pred_dir_q, pd_head_pred_dir_d;
   logic [XLEN_BITS-1:0]           pd_head_next_pc_q,  pd_head_next_pc_d;
+  logic [XLEN_BITS-1:0]           ifu_head_pc_q,      ifu_head_pc_d;
 
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [XLEN_BITS-1:0] ent_pc(
@@ -108,16 +112,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // ---- 0. Frontend registered read views (ifu_ptr, ifu_ptr+1 set indices; pd_ptr from 1-entry pd_head cache) ----
+  // ---- 0. Frontend registered read views (ifu_ptr from ifu_head cache; pd_ptr from pd_head cache) ----
+  logic [FTQ_IDX_WIDTH-1:0] ifu_p1;
+  /* verilator lint_off UNUSEDSIGNAL */
+  ftq_pc_ent_t              ie1;
+  /* verilator lint_on UNUSEDSIGNAL */
   always_comb begin
-    /* verilator lint_off UNUSEDSIGNAL */
-    ftq_pc_ent_t ie0, ie1;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [FTQ_IDX_WIDTH-1:0] ifu_p1;
     ifu_p1           = ifu_ptr + FTQ_IDX_WIDTH'(1);
-    ie0              = mem_q[ifu_ptr];
     ie1              = mem_q[ifu_p1];
-    ifu_addr         = ie0.pc0;
+    ifu_addr         = ifu_head_pc_q;
     ifu_next_set_idx = ie1.pc0[11:6];
     pd_base_pc       = pd_head_pc0_q;
     pd_out_pred_dir  = pd_head_pred_dir_q;
@@ -237,6 +240,30 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       pd_head_pred_dir_d = stay_pred;
       pd_head_next_pc_d  = stay_next;
     end
+
+    // Next-cycle ifu_head_pc_q cache update (tracks mem_q[ifu_ptr].pc0 0-cycle exact; reuses ie1/pe_*)
+    begin
+      logic [XLEN_BITS-1:0] ifu_stay_pc, ifu_adv_pc, ifu_pdfl_pc, ifu_rec_pc;
+      ifu_stay_pc = ifu_head_pc_q;
+      ifu_adv_pc  = ie1.pc0;
+      ifu_pdfl_pc = pe_p1.pc0;
+      ifu_rec_pc  = pe_rec.pc0;
+      if (!mispred_en) begin
+        if (s0_wr_en && (s0_idx == ifu_ptr)) ifu_stay_pc = s0_addr;
+        if (pd_fire  && (pd_idx == ifu_ptr)) ifu_stay_pc = pd_pc0;
+        if (s0_wr_en && (s0_idx == ifu_p1))  ifu_adv_pc  = s0_addr;
+        if (pd_fire  && (pd_idx == ifu_p1))  ifu_adv_pc  = pd_pc0;
+        if (s0_wr_en && (s0_idx == pd_p1))   ifu_pdfl_pc = s0_addr;
+        if (s0_wr_en && (s0_idx == rec_p1))  ifu_rec_pc  = s0_addr;
+        if (pd_fire  && (pd_idx == rec_p1))  ifu_rec_pc  = pd_pc0;
+      end
+      if (!rst_n)                   ifu_head_pc_d = pe_zero.pc0;
+      else if (flush)               ifu_head_pc_d = pe_fl.pc0;
+      else if (recover)             ifu_head_pc_d = ifu_rec_pc;
+      else if (pd_fire && pd_flush) ifu_head_pc_d = ifu_pdfl_pc;
+      else if (ifu_pop)             ifu_head_pc_d = ifu_adv_pc;
+      else                          ifu_head_pc_d = ifu_stay_pc;
+    end
   end
 
   // ---- 1. EXU/PRF 4 random read ports ----
@@ -331,6 +358,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     pd_head_pc0_q      <= pd_head_pc0_d;
     pd_head_pred_dir_q <= pd_head_pred_dir_d;
     pd_head_next_pc_q  <= pd_head_next_pc_d;
+    ifu_head_pc_q      <= ifu_head_pc_d;
   end
 
 `ifndef SYNTHESIS
@@ -341,7 +369,8 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assert property (@(posedge clk) disable iff (!rst_n)
     (pd_head_pc0_q === mem_q[pd_idx].pc0) &&
     (pd_head_pred_dir_q === mem_q[pd_idx].pred_taken) &&
-    (pd_head_next_pc_q === mem_q[pd_idx].next_pc));
+    (pd_head_next_pc_q === mem_q[pd_idx].next_pc) &&
+    (ifu_head_pc_q === mem_q[ifu_ptr].pc0));
 `endif
 
 endmodule

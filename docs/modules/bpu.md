@@ -9,6 +9,11 @@ depth: 12nm PDK 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real
 
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
 
+> **2026-12-20 Wave 4 W4-2（`rtl/w4a-fe-ftq`：0 周期 S2 `bpu_eval` / `bpu_sc_hist` / `bpu_spec` 关键路径切分）**：
+> - `bpu_eval.sv`：S2 Stage 3 复用与 Path A 同构的纯 FTB 槽位预排序 `s2_ord[0..3]` / `s2_lt_ord[0..5]`（与 `self0` `eff_di` 并行），替代原串行 4×4 偏移比较与 `sc_make_blk_hist`（将 `s2_blk_hist` 与 `s2_win` 从串行改为全并行，并直接按 `s2_ord` 索引 `fin`/`fin_diff`）；
+> - `bpu_sc_hist.sv`：将 S2 覆盖（`r1_sc_ck + s2_blk_hist`）与 S3 覆盖（`s3_sc_ck + s3_blk_hist`）的 `push_scalar_blk` 并行计算，把 `sc_ovr` 移至末级 2:1 mux；
+> - `bpu_spec.sv`：将 `spec_n1_ck1` / `spec_q1` / `spec_r1_*` 展平为末级并行选择，消除 `spec_n1_ck1 -> spec_n1 -> spec_non_q1 -> spec_d` 四级级联 2:1 mux。
+
 > **2026-12-19 EXP-109（`rtl/bpu-ftq-train`：BPU 饱和命中免训练 + 单路 `train_ptr` 接入）**：
 > - `bpu_s2_late_eval` 计算 4 槽严格饱和免训练掩码（FTB1 命中 + 槽计数器饱和 + ExTAGE 饱和且 `alt` 分歧时 `u==3` + BackTAGE 饱和 + SC `!low_conf && pred==dir` + `!loop_upd.valid` + ITTAGE `conf==3 && u==1`），展为 16 位 `can_skip_mask` 随纯 FF `r_s3_q` 于 S3 经 `fe2ftq_s2.s3_valid/s3_can_skip_mask` 写入 FTQ；
 > - 彻底删除 `out_alt_pred[16]`、`out_pcpn[16][3]`、`ftb_br_upd_t.{alt_pred, pcpn}` 及 8 路提交输入端口，改为单分支/拍 `train_*` + 单块/拍 `arch_*`；

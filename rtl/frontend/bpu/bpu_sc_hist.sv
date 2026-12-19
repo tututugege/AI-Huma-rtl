@@ -178,16 +178,15 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign s3_idx = blk_lht_idx(32'(s3_base >> SLOT_SHIFT));
   assign rf_idx = blk_lht_idx(rf_rec_base[31:0]);
 
-  // Precompute parallel refetch paths (M_CK vs M_ARCH) so late rep_ok only drives final 2:1 mux
+  // Precompute parallel refetch paths (M_CK vs M_ARCH) and parallel S2/S3 override scalar pushes (Wave 4 W4-2)
   logic          rf_is_cond, rf_tk, rf_bwd;
-  sc_scalar_ck_t rf_sc_rep, ovr_sc_base, ovr_sc_next, s0_sc_next;
+  sc_scalar_ck_t rf_sc_rep, s2_sc_next, s3_sc_next, s0_sc_next;
   logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] lht_rf_rep, lht_ovr, lht_s0;
 
   always_comb begin
-    logic [XLEN_BITS-1:0] rf_pc_next;
+    logic [XLEN_BITS-1:0]   rf_pc_next;
     logic [SC_BLKLHT_W-1:0] ob_idx;
-    logic [SC_BLKLHT_B-1:0] ob_lht_pre;
-    sc_blk_hist_t           ovr_bh;
+    logic [SC_BLKLHT_B-1:0] s2_lht_val, s3_lht_val, ob_lht_val;
 
     rf_pc_next = rf_pc + (rf_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
     rf_is_cond = (rf_type == BR_DIRECT);
@@ -198,40 +197,43 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     lht_rf_rep = arch_lht_q;
     if (rf_is_cond) lht_rf_rep[rf_idx] = {arch_lht_q[rf_idx][SC_BLKLHT_B-2:0], rf_tk};
 
-    // Override (S3 or S2): 3-point youngest-to-oldest undo of spec_lht_q + push_blk
-    ovr_sc_base = sc_ovr ? s3_sc_ck    : r1_sc_ck;
-    ovr_bh      = sc_ovr ? s3_blk_hist : s2_blk_hist;
-    ob_idx      = sc_ovr ? s3_idx      : r1_idx;
-    ob_lht_pre  = sc_ovr ? s3_s0_blk_lht : r1_s0_blk_lht;
+    // Parallel S2 & S3 scalar/LHT pushes (no sc_ovr mux before push_scalar_blk!)
+    s2_sc_next = push_scalar_blk(r1_sc_ck, s2_blk_hist);
+    s3_sc_next = push_scalar_blk(s3_sc_ck, s3_blk_hist);
+    s2_lht_val = push_lht_blk(r1_s0_blk_lht, s2_blk_hist);
+    s3_lht_val = push_lht_blk(s3_s0_blk_lht, s3_blk_hist);
 
-    ovr_sc_next = push_scalar_blk(ovr_sc_base, ovr_bh);
-    lht_ovr     = spec_lht_q;
+    ob_idx     = sc_ovr ? s3_idx     : r1_idx;
+    ob_lht_val = sc_ovr ? s3_lht_val : s2_lht_val;
+    lht_ovr    = spec_lht_q;
     if (r0_valid)           lht_ovr[r0_idx] = r0_s0_blk_lht;
     if (sc_ovr && r1_valid) lht_ovr[r1_idx] = r1_s0_blk_lht;
-    lht_ovr[ob_idx] = push_lht_blk(ob_lht_pre, ovr_bh);
+    lht_ovr[ob_idx] = ob_lht_val;
 
     // Normal S0 issue
     s0_sc_next      = push_scalar_blk(spec_sc_q, s0_blk_hist);
     lht_s0          = spec_lht_q;
     lht_s0[s0_idx]  = push_lht_blk(spec_lht_q[s0_idx], s0_blk_hist);
 
-    // Single final 2:1 mux on late s0_sc_next (pc_q -> u_ftb0 -> u_eval -> spec_sc_q/D!)
+    // Final flat selection: late s2_sc_next only traverses a single 2:1 mux at spec_sc_q/D!
     begin
-      sc_scalar_ck_t                           other_sc;
+      sc_scalar_ck_t                           non_s2_sc, early_sc;
       logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] other_lht;
-      logic                                    use_s0;
+      logic                                    use_s0, use_s2_ovr;
       if (refetch) begin
-        other_sc  = pd_restore ? pd_sc_ck  : (rep_ok ? rf_sc_rep  : arch_sc_q);
+        early_sc  = pd_restore ? pd_sc_ck   : (rep_ok ? rf_sc_rep  : arch_sc_q);
         other_lht = pd_restore ? arch_lht_q : (rep_ok ? lht_rf_rep : arch_lht_q);
       end else if (ovr) begin
-        other_sc  = ovr_sc_next;
+        early_sc  = s3_sc_next;
         other_lht = lht_ovr;
       end else begin
-        other_sc  = spec_sc_q;
+        early_sc  = spec_sc_q;
         other_lht = spec_lht_q;
       end
       use_s0     = !refetch && !ovr && issue;
-      spec_sc_d  = use_s0 ? s0_sc_next : other_sc;
+      use_s2_ovr = !refetch &&  ovr && !sc_ovr;
+      non_s2_sc  = use_s0 ? s0_sc_next : early_sc;
+      spec_sc_d  = use_s2_ovr ? s2_sc_next : non_s2_sc;
       spec_lht_d = use_s0 ? lht_s0     : other_lht;
     end
   end

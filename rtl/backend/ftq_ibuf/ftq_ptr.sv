@@ -71,17 +71,78 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign ifu_ptr   = ifu_ptr_q;
   assign bpu_ptr   = bpu_ptr_q;
 
-  logic [1:0]   drop_n_eff;
-  logic [W-1:0] bpu_after_drop;
-  assign drop_n_eff     = (W'(s0_drop_tail_n) < ifu_cnt) ? s0_drop_tail_n : ifu_cnt[1:0];
-  assign bpu_after_drop = bpu_ptr_q - W'(drop_n_eff);
-  assign s0_wr_idx      = bpu_after_drop;
+  // Wave 4 W4-1: precompute pure-FF bpu_ptr offsets, one-hot masks, and 5 candidate pd_flush range masks at t=0
+  // so late s0_drop_tail_n / s0_wr_en only drive shallow muxes + 1 AND gate into empty_blk_q/D.
+  logic [W-1:0]        bpu_p1, pd_p1;
+  logic [W-1:0]        bpu_m     [4];
+  logic [W-1:0]        bpu_cand  [5];
+  logic [FTQ_SIZE-1:0] oh_bpu_m  [4];
+  logic [FTQ_SIZE-1:0] oh_pd;
+  logic [FTQ_SIZE-1:0] clr_pd_cand [5];
 
   always_comb begin
-    logic [W-1:0]        recover_tail, disc_rec, disc_fl, bpu_after_s0, disc_pd;
-    logic                last_cm_v, skip_empty;
+    bpu_p1      = bpu_ptr_q + W'(1);
+    pd_p1       = pd_ptr_q  + W'(1);
+    bpu_m[0]    = bpu_ptr_q;
+    bpu_m[1]    = bpu_ptr_q - W'(1);
+    bpu_m[2]    = bpu_ptr_q - W'(2);
+    bpu_m[3]    = bpu_ptr_q - W'(3);
+    bpu_cand[0] = bpu_p1;
+    bpu_cand[1] = bpu_m[0];
+    bpu_cand[2] = bpu_m[1];
+    bpu_cand[3] = bpu_m[2];
+    bpu_cand[4] = bpu_m[3];
+    for (int k = 0; k < 4; k++) begin
+      oh_bpu_m[k] = FTQ_SIZE'(1) << bpu_m[k];
+    end
+    oh_pd = FTQ_SIZE'(1) << pd_ptr_q;
+    for (int c = 0; c < 5; c++) begin
+      logic [W-1:0] disc_c;
+      disc_c = bpu_cand[c] - pd_p1;
+      for (int i = 0; i < FTQ_SIZE; i++) begin
+        clr_pd_cand[c][i] = ((W'(i) - pd_p1) < disc_c);
+      end
+    end
+  end
+
+  logic [1:0]          drop_n_eff;
+  logic [2:0]          s0_cand_sel;
+  logic [W-1:0]        bpu_after_drop, bpu_after_s0;
+  logic [FTQ_SIZE-1:0] clr_s0, clr_s0_eff, clr_pd, clr_late;
+  assign drop_n_eff     = (s0_drop_tail_n < ifu_cnt_sat) ? s0_drop_tail_n : ifu_cnt_sat;
+  assign bpu_after_drop = bpu_m[drop_n_eff];
+  assign s0_wr_idx      = bpu_after_drop;
+  always_comb begin
+    case ({s0_wr_en, drop_n_eff})
+      3'b1_00: s0_cand_sel = 3'd0; // bpu + 1
+      3'b0_00,
+      3'b1_01: s0_cand_sel = 3'd1; // bpu
+      3'b0_01,
+      3'b1_10: s0_cand_sel = 3'd2; // bpu - 1
+      3'b0_10,
+      3'b1_11: s0_cand_sel = 3'd3; // bpu - 2
+      default: s0_cand_sel = 3'd4; // bpu - 3
+    endcase
+    bpu_after_s0 = bpu_cand[s0_cand_sel];
+    clr_s0       = ((drop_n_eff >= 2'd1) ? oh_bpu_m[1] : '0)
+                 | ((drop_n_eff >= 2'd2) ? oh_bpu_m[2] : '0)
+                 | (s0_wr_en             ? oh_bpu_m[drop_n_eff] : '0);
+    clr_s0_eff   = pd_fire ? (clr_s0 & ~oh_pd) : clr_s0;
+    clr_pd       = clr_pd_cand[s0_cand_sel];
+    clr_late     = clr_s0_eff | ((pd_fire && pd_flush) ? clr_pd : '0);
+  end
+
+`ifndef SYNTHESIS
+  logic         sva_check_skip;
+  logic [W-1:0] sva_comm_step1;
+  logic         sva_eb_at_comm1;
+`endif
+
+  always_comb begin
+    logic [W-1:0]        recover_tail, disc_rec, disc_fl;
+    logic                last_cm_v, skip_empty, eb_at_comm1;
     logic [W-1:0]        last_cm_idx, comm_step1, cm_span;
-    logic [FTQ_SIZE-1:0] eb_mid;
+    logic [FTQ_SIZE-1:0] eb_no_s0;
 
     train_ptr_d  = train_active && train_adv ? (train_ptr_q + W'(1)) : train_ptr_q;
     comm_ptr_d   = comm_ptr_q;
@@ -89,15 +150,19 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     s2_ptr_d     = s2_ptr_q;
     ifu_ptr_d    = ifu_ptr_q;
     bpu_ptr_d    = bpu_ptr_q;
-    eb_mid       = empty_blk_q;
+    eb_no_s0     = empty_blk_q;
     empty_blk_d  = empty_blk_q;
-    bpu_after_s0 = '0;
-    disc_pd      = '0;
     last_cm_v    = 1'b0;
     last_cm_idx  = '0;
     comm_step1   = '0;
     cm_span      = '0;
     skip_empty   = 1'b0;
+    eb_at_comm1  = 1'b0;
+`ifndef SYNTHESIS
+    sva_check_skip  = 1'b0;
+    sva_comm_step1  = '0;
+    sva_eb_at_comm1 = 1'b0;
+`endif
 
     recover_tail = recover_idx + W'(1);
     disc_rec     = bpu_ptr_q - recover_tail;
@@ -111,9 +176,9 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       ifu_ptr_d    = comm_ptr_q;
       bpu_ptr_d    = comm_ptr_q;
       for (int i = 0; i < FTQ_SIZE; i++) begin
-        if ((W'(i) - comm_ptr_q) < disc_fl) eb_mid[i] = 1'b0;
+        if ((W'(i) - comm_ptr_q) < disc_fl) eb_no_s0[i] = 1'b0;
       end
-      empty_blk_d  = eb_mid;
+      empty_blk_d  = eb_no_s0;
     end else if (recover && !flush_now) begin
       comm_ptr_d   = comm_ptr_q;
       pd_ptr_d     = recover_tail;
@@ -121,49 +186,37 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       ifu_ptr_d    = recover_tail;
       bpu_ptr_d    = recover_tail;
       for (int i = 0; i < FTQ_SIZE; i++) begin
-        if ((W'(i) - recover_tail) < disc_rec) eb_mid[i] = 1'b0;
+        if ((W'(i) - recover_tail) < disc_rec) eb_no_s0[i] = 1'b0;
       end
-      empty_blk_d = eb_mid;
+      empty_blk_d = eb_no_s0;
     end else begin
-      // 1. S0 allocate / S3-override drop_tail_n (0..2) / IFU issue pop
-      if (drop_n_eff >= 2'd1) eb_mid[bpu_ptr_q - W'(1)] = 1'b0;
-      if (drop_n_eff >= 2'd2) eb_mid[bpu_ptr_q - W'(2)] = 1'b0;
-      bpu_after_s0 = bpu_after_drop + W'(s0_wr_en);
-      bpu_ptr_d    = bpu_after_s0;
-      if (s0_wr_en) begin
-        eb_mid[bpu_after_drop] = 1'b0;
-      end
-      ifu_ptr_d = ifu_ptr_q + W'(s0_ifu_pop);
-
-      // 2. BPU S2/S3 fill
-      s2_ptr_d = s2_ptr_q + W'(s2_wr_en);
-
-      // 3. Predecode in-place update (+ frontend-only rollback on pd_flush)
+      // 1-3. Pointer updates (S0 allocate/drop, IFU pop, S2 fill, PD fire/flush)
       pd_ptr_d = pd_ptr_q + W'(pd_fire);
-      if (pd_fire) begin
-        eb_mid[pd_ptr_q] = pd_empty_blk;
-        if (pd_flush) begin
-          disc_pd   = bpu_after_s0 - pd_ptr_d;
-          for (int i = 0; i < FTQ_SIZE; i++) begin
-            if ((W'(i) - pd_ptr_d) < disc_pd) eb_mid[i] = 1'b0;
-          end
-          bpu_ptr_d = pd_ptr_d;
-          ifu_ptr_d = pd_ptr_d;
-          s2_ptr_d  = pd_ptr_d;
-        end
+      if (pd_fire && pd_flush) begin
+        bpu_ptr_d = pd_ptr_d;
+        ifu_ptr_d = pd_ptr_d;
+        s2_ptr_d  = pd_ptr_d;
+      end else begin
+        bpu_ptr_d = bpu_after_s0;
+        ifu_ptr_d = ifu_ptr_q + W'(s0_ifu_pop);
+        s2_ptr_d  = s2_ptr_q + W'(s2_wr_en);
       end
 
-      // 4. ROB commit retire (flush_now truncates trapping block; normal jumps past highest ftq_is_last + empty_blk)
+      if (pd_fire) begin
+        eb_no_s0[pd_ptr_q] = pd_empty_blk;
+      end
+
+      // 4. ROB commit retire (decoupled from late s0_drop_tail_n / s0_wr_en / pd_flush!)
       if (flush_now) begin
         if (commit_valid[0]) begin
           comm_step1 = (commit_trap_off != '0) ? (commit_ftq_idx[0] + W'(1)) : commit_ftq_idx[0];
           cm_span    = comm_step1 - comm_ptr_q;
           for (int i = 0; i < FTQ_SIZE; i++) begin
-            if ((W'(i) - comm_ptr_q) < cm_span) eb_mid[i] = 1'b0;
+            if ((W'(i) - comm_ptr_q) < cm_span) eb_no_s0[i] = 1'b0;
           end
           comm_ptr_d = comm_step1;
         end
-        empty_blk_d = eb_mid;
+        empty_blk_d = eb_no_s0 & ~clr_late;
       end else begin
         last_cm_v   = 1'b0;
         last_cm_idx = comm_ptr_q;
@@ -176,12 +229,19 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
         comm_step1 = last_cm_v ? (last_cm_idx + W'(1)) : comm_ptr_q;
         cm_span    = comm_step1 - comm_ptr_q;
         for (int i = 0; i < FTQ_SIZE; i++) begin
-          if ((W'(i) - comm_ptr_q) < cm_span) eb_mid[i] = 1'b0;
+          if ((W'(i) - comm_ptr_q) < cm_span) eb_no_s0[i] = 1'b0;
         end
-        skip_empty = (comm_step1 != pd_ptr_d) && eb_mid[comm_step1];
-        if (skip_empty) eb_mid[comm_step1] = 1'b0;
+        // Retiring ROB tail comm_step1 (< pd_ptr_d) cannot alias S0/pd_flush speculative tail clears.
+        eb_at_comm1 = (pd_fire && (comm_step1 == pd_ptr_q)) ? pd_empty_blk : empty_blk_q[comm_step1];
+        skip_empty  = (comm_step1 != pd_ptr_d) && eb_at_comm1;
+        if (skip_empty) eb_no_s0[comm_step1] = 1'b0;
         comm_ptr_d  = comm_step1 + W'(skip_empty);
-        empty_blk_d = eb_mid;
+        empty_blk_d = eb_no_s0 & ~clr_late;
+`ifndef SYNTHESIS
+        sva_check_skip  = (comm_step1 != pd_ptr_d);
+        sva_comm_step1  = comm_step1;
+        sva_eb_at_comm1 = eb_at_comm1;
+`endif
       end
     end
   end
@@ -214,6 +274,8 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     !(!flush && !recover && !flush_now && s0_wr_en && (total_cnt >= W'(FTQ_SIZE - 1))));
   assert property (@(posedge clk) disable iff (!rst_n)
     !(!flush && !recover && !flush_now && (comm_ptr_d != pd_ptr_d) && empty_blk_d[comm_ptr_d]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(sva_check_skip && sva_eb_at_comm1 && clr_late[sva_comm_step1]));
 `endif
 
 endmodule
