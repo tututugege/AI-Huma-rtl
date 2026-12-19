@@ -330,14 +330,27 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     end
 
     // Per-lane parallel match against slot_pre[0..NSLOTS-1] (completely parallel across all 5 lanes!)
+    // A fault_pending slot only matches requests with identical access/privilege context so a
+    // mismatched-type access (e.g., LOAD on a STORE-faulting page) cannot steal/drop the fault
+    // or livelock behind it.
     logic [LANES-1:0][NSLOTS-1:0] lane_slot_hit;
     logic [LANES-1:0]             lane_any_match, lane_fp_match, lane_alloc_cand;
     always_comb begin
+      logic [1:0] l_acc;
+      logic       same_ctx;
+      l_acc    = '0;
+      same_ctx = 1'b0;
       for (int l = 0; l < LANES; l++) begin
+        l_acc             = req_is_store[l] ? ACC_STORE : ACC_LOAD;
         lane_any_match[l] = 1'b0;
         lane_fp_match[l]  = 1'b0;
         for (int i = 0; i < NSLOTS; i++) begin
-          lane_slot_hit[l][i] = slot_satp_ok[i] && (slot_pre[i].vpn == req_vaddr[l][12 +: VPN_W]);
+          same_ctx = (slot_pre[i].access_type == l_acc) &&
+                     (slot_pre[i].eff_priv == core_eff_priv) &&
+                     (slot_pre[i].sum == sum) && (slot_pre[i].mxr == mxr);
+          lane_slot_hit[l][i] = slot_satp_ok[i] &&
+                                (slot_pre[i].vpn == req_vaddr[l][12 +: VPN_W]) &&
+                                (!slot_pre[i].fault_pending || same_ctx);
           if (lane_slot_hit[l][i]) begin
             lane_any_match[l] = 1'b1;
             if (slot_pre[i].fault_pending) lane_fp_match[l] = 1'b1;
@@ -352,30 +365,25 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     logic             alloc_any;
     ttg_first_set #(.N(LANES)) u_first_alloc (.req(lane_alloc_cand), .onehot(alloc_oh), .any(alloc_any));
 
-    // Per-slot fault_pending consumption: first missing lane matching a fault_pending slot consumes it
-    // (only reports FAULT when access_type/priv/sum/mxr match; otherwise drops stale fault slot for clean re-walk).
+    // Per-slot fault_pending consumption: first missing lane with matching context consumes it and reports FAULT
     logic [NSLOTS-1:0] fp_consumed_slot;
     logic [LANES-1:0]  lane_fp_fire;
     always_comb begin
       logic [NSLOTS-1:0] seen_fp;
-      logic [1:0]        l_acc;
-      logic              same_ctx;
+      logic              lane_done;
       seen_fp          = '0;
       fp_consumed_slot = '0;
       lane_fp_fire     = '0;
-      l_acc            = '0;
-      same_ctx         = 1'b0;
+      lane_done        = 1'b0;
       for (int l = 0; l < LANES; l++) begin
+        lane_done = 1'b0;
         if (translate && lane_miss0[l] && lane_fp_match[l]) begin
-          l_acc = req_is_store[l] ? ACC_STORE : ACC_LOAD;
           for (int i = 0; i < NSLOTS; i++) begin
-            if (lane_slot_hit[l][i] && slot_pre[i].fault_pending && !seen_fp[i]) begin
-              same_ctx            = (slot_pre[i].access_type == l_acc) &&
-                                    (slot_pre[i].eff_priv == core_eff_priv) &&
-                                    (slot_pre[i].sum == sum) && (slot_pre[i].mxr == mxr);
+            if (!lane_done && lane_slot_hit[l][i] && slot_pre[i].fault_pending && !seen_fp[i]) begin
               seen_fp[i]          = 1'b1;
               fp_consumed_slot[i] = 1'b1;
-              if (same_ctx) lane_fp_fire[l] = 1'b1;
+              lane_fp_fire[l]     = 1'b1;
+              lane_done           = 1'b1;
             end
           end
         end
