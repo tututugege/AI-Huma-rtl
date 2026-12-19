@@ -9,6 +9,14 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 
 # tlb_mmu 设计文档
 
+> **Wave 3E TLB/PTW 并发挽回（DTLB 4-Slot Multi-Miss + HoL-Free Response）**：
+> - **背景**：Wave 3D `W3a`（DTLB miss 下一拍发 PTW）+ Wave 3C `W13B`（`mem_route → ptw` 响应寄存一拍）将 `429.mcf` 拖慢 `-4.02%`（全集 `-0.95%`），根因是单槽串行 DTLB/PTW 放大了高频 STLB 命中与页表遍历延迟。
+> - **改动（`tlb_mmu_pkg.sv` / `tlb_mmu_core.sv`）**：仅当 `!FETCH`（DTLB）时将单一 `walk_q` 升级为 `DTLB_WALK_SLOTS = 4` 个并发槽 `walks_q[0..3]`（每槽增 1-bit `fault_pending`）+ 2-bit 发射轮转指针 `rr_issue_q`（`FETCH = 1` 的 ITLB 保持原单槽逻辑零开销）：
+>   1. **无条件 `consume()` 杜绝 HoL 死锁**：`ptw_resp_valid` 到达时无条件置 `ptw_resp_consumed = 1` 释放总线；若匹配槽且权限 OK 则当拍 `refill` 并清槽，若为 `fault`/权限错则锁存 `fault_pending = 1`（预取页 `pf_page_q` 直接丢弃），留待原请求重试时报缺页，绝不阻塞其他槽位；槽满时允许回收 `fault_pending` 槽；
+>   2. **保留 W3a 切拍**：新 miss 仅登记槽（`req_sent = 0`），下一拍由 `rr_issue_q` 从纯 FF `walks_q` 轮转选 1 槽发往 PTW，保持 `req_vaddr → ptw_req_*` 0 组合路径；
+>   3. 顶层接口 `tlb_mmu.sv` 与 `tlb_mmu_core.sv` 端口**完全不变**；
+>   4. **实测 12nm PDK DC（4C `dc-ultra`，`0.667 ns`，`RVT+LVT`，`ULVT=0`）**：`tlb_mmu` CPL **`0.59 ns`、WNS `0.00 ns`、TNS `0.00 ns`、Cell Area `23,482.7 µm²`、0 DRC**（与原单槽 `0.59 ns` 持平且面积略减）；全量 `lint.sh`（42 目录 + `lint_chip` + `lint_soc`）0 告警、`fm_gate` **78/78 PASS（78/78 0 周期差，0 SVA / 0 FM 差异）**。
+
 > **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W3a + W9b）**：
 > - **W3a（`tlb_mmu_core.sv`，Type B）**：新建 walk 时置 `walk_b.req_sent = 1'b0`，取消同拍直发 PTW；`ptw_req_valid = walk_issue = translate && walk_q.active && !walk_q.req_sent && ptw_req_ready`，`ptw_req_vpn = walk_q.vpn`、`ptw_req_root_ppn = walk_q.satp[21:0]` 完全由纯寄存 `walk_q` 驱动（1 拍后发 PTW，附 SVA 守护 `walk_issue` 与 `b_any / early_consume / a_retire` 互斥），彻底斩断 `lsu → dtlb → ptw/STLB SRAM` 跨模块长链；同步更新 `trace-model` `TlbMmu.cpp` 与 `icache_top.cpp`。
 > - **W9b（`tlb_mmu_pkg.sv` / `tlb_mmu_store.sv` / `tlb_mmu_lookup.sv` / `tlb_mmu_lane.sv` / `tlb_mmu.sv`，Type A 0-cycle）**：

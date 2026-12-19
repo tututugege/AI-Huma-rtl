@@ -95,10 +95,11 @@ package tlb_mmu_pkg;
     tlb_mmu_xlat_t xlat;
   } tlb_mmu_entry_t;
 
-  // the single in-flight page walk (WalkRegs)
+  // in-flight page walk slot (WalkRegs)
   typedef struct packed {
     logic             active;
     logic             req_sent;
+    logic             fault_pending;
     logic [VPN_W-1:0] vpn;
     logic [1:0]       access_type;
     logic [XLEN_BITS-1:0]      satp;

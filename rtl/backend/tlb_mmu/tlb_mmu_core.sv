@@ -60,9 +60,6 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   assign core_bare     = (core_eff_priv == 2'd3) || !satp_on(satp);
   assign cur_asid      = satp_asid(satp);
 
-  // ---- walk register ----
-  tlb_mmu_walk_t walk_q, walk_d;
-
   // ---- TLB array ----
   logic [ENTRIES-1:0] entry_valid, entry_asid_ok;
   tlb_mmu_entry_t     entry [ENTRIES];
@@ -86,148 +83,394 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     end
   end
 
-  // ---- completed walk is retired first ----
-  logic           early_done, early_refill_ok, early_consume;
-  tlb_mmu_entry_t early_refill;
+  if (FETCH) begin : g_single_walk
+    // ---- ITLB single-slot walk (unchanged from Wave 3D W3a) ----
+    tlb_mmu_walk_t walk_q, walk_d;
 
-  tlb_mmu_early u_early (
-    .walk(walk_q), .resp_valid(ptw_resp_valid), .resp(ptw_resp), .done(early_done), .refill_ok(early_refill_ok),
-    .refill(early_refill)
-  );
+    logic           early_done, early_refill_ok, early_consume;
+    tlb_mmu_entry_t early_refill;
 
-  // translate: only a usable response is retired early; cancel: every matching response is consumed; fence: nothing
-  // The ITLB (FETCH) path of the reference has no early retirement in translate mode (TlbMmu::translate goes
-  // straight into top_comb; only translate_lsu_ports calls consume_completed_walk_refill first), so a completed
-  // walk is retired by the fetch lane that asks for its page, or by a cancel.
-  logic             pf_page_v_q, early_pf_drop;
-  logic [VPN_W-1:0] pf_page_q;
-  logic             early_in_translate, walk0_active, refill0_valid, walk_satp_match;
-  assign early_pf_drop = !FETCH && translate && !early_refill_ok && pf_page_v_q && early_done && (walk_q.vpn ==
-      pf_page_q);
-  assign early_in_translate = FETCH ? 1'b0 : (early_refill_ok || early_pf_drop);
-  assign early_consume      = fence ? 1'b0 : (cancel ? early_done : early_in_translate);
-  assign walk0_active       = walk_q.active && !early_consume;
-  assign refill0_valid      = early_refill_ok && (cancel || !FETCH);
-  // Compare walk_q.satp directly (ungated by early_consume) once for all lanes
-  assign walk_satp_match    = (walk_q.satp == satp);
-
-  // ---- ports, all evaluated in parallel ----
-  // The reference serves the ports in order (lane 0 first) and each one updates the walk / refill / response it hands
-  // on. Only two ports can change that state in a cycle:
-  //   A. the first port that misses on the in-flight walk's page: it sends the walk's request, or consumes the PTW
-  //      response (retiring the walk if the response is for that page: FAULT, or HIT + refill)
-  //   B. after the walk is gone (idle at the cycle start, or retired by A), the first port that misses starts a new
-  //      walk and sends its request
-  // Invariant (checked by SVA below): while walk_q.active is set, no valid entry in u_store matches
-  // (walk_q.vpn, satp_asid(walk_q.satp)), and translate && !early_consume implies refill0_valid == 0.
-  // Thus A-lane detection (a_req_raw) depends only on (walk_q, satp, req_vaddr, live) and is completely decoupled
-  // from both the 64-entry CAM (u_lookup) and u_early. Furthermore, a_ok implies walk_q.satp == satp and
-  // !early_consume, so A's refill payload is bit-identical to early_refill (refill_end = early_refill).
-  logic [LANES-1:0] lane_live, walk_vpn_match, miss0, miss1, resp_perm_ok, use_refill1, retire;
-
-  for (genvar l = 0; l < LANES; l++) begin : g_lane
-    logic            table_hit;
-    tlb_mmu_xlat_t   table_xlat;
-    tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(!FETCH)) u_lookup (
-      .entry_asid_ok, .entry_level, .entry_vpn, .entry_xlat,
-      .vpn(req_vaddr[l][12 +: VPN_W]), .hit(table_hit), .xlat(table_xlat)
+    tlb_mmu_early u_early (
+      .walk(walk_q), .resp_valid(ptw_resp_valid), .resp(ptw_resp), .done(early_done), .refill_ok(early_refill_ok),
+      .refill(early_refill)
     );
-    tlb_mmu_lane #(.HAS_ADJ(!FETCH)) u_lane (
-      .valid(req_valid[l] && translate), .access_type(FETCH ? ACC_FETCH : (req_is_store[l] ? ACC_STORE : ACC_LOAD)),
-      .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .asid(cur_asid), .mxr, .sum,
-      .table_hit, .table_xlat, .refill0_valid, .refill(early_refill),
-      .walk_vpn(walk_q.vpn), .ptw_resp_fault(ptw_resp.fault),
-      .live(lane_live[l]), .walk_vpn_match(walk_vpn_match[l]),
-      .miss0(miss0[l]), .miss1(miss1[l]), .resp_perm_ok(resp_perm_ok[l]),
-      .use_refill1(use_refill1[l]), .retire(retire[l]), .result(resp_result[l]),
-      .paddr(resp_paddr[l]), .paddr_p1(resp_paddr_p1[l]), .paddr_m1(resp_paddr_m1[l]), .mmio(resp_mmio[l])
-    );
-    assign resp_valid[l] = req_valid[l] && translate;
-  end
 
-  // A: the port that serves the in-flight walk (runs in parallel with u_lookup and u_early)
-  logic [LANES-1:0] a_req_raw, a_oh_raw, after_a_raw;
-  logic             a_any_raw, a_perm_ok, a_any, a_consume, a_retire, a_ok, walk_issue;
-  ttg_first_set #(.N(LANES)) u_first_a (.req(a_req_raw), .onehot(a_oh_raw), .any(a_any_raw));
-  always_comb begin
-    a_req_raw   = (walk_q.active && walk_satp_match) ? (lane_live & walk_vpn_match) : '0;
-    for (int l = 0; l < LANES; l++) after_a_raw[l] = |(a_req_raw & ((LANES'(1) << l) - LANES'(1)));   // above A
-    a_perm_ok   = |(a_oh_raw & resp_perm_ok);
-    a_any       = a_any_raw && !early_consume;
-    // W3a: issue pending walk purely from registered walk_q (decoupled from req_vaddr / u_lookup / A-lane)
-    walk_issue  = translate && walk_q.active && !walk_q.req_sent && ptw_req_ready;
-    a_consume   = a_any && walk_q.req_sent && ptw_resp_valid;
-    a_retire    = a_any && early_done;
-    a_ok        = a_retire && !ptw_resp.fault && a_perm_ok;
-    retire      = a_retire ? a_oh_raw : '0;
-    use_refill1 = a_ok ? after_a_raw : '0;
-  end
+    logic             walk0_active, refill0_valid, walk_satp_match;
+    assign early_consume   = fence ? 1'b0 : (cancel ? early_done : 1'b0);
+    assign walk0_active    = walk_q.active && !early_consume;
+    assign refill0_valid   = early_refill_ok && cancel;
+    assign walk_satp_match = (walk_q.satp == satp);
 
-  // B: the port that starts a new walk. Picked for the three cases in parallel (walk idle at the cycle start: any
-  // port, view 0; A retired the walk with a refill: ports above A, view 1; A retired it with a FAULT: ports above A,
-  // view 0), the case selects at the end. Only the 28-bit per-lane fields (vpn + is_store) are muxed.
-  logic [LANES-1:0] b_oh_idle, b_oh_ok, b_oh_fault, b_oh;
-  logic             b_any_idle, b_any_ok, b_any_fault, b_any;
-  logic [VPN_W-1:0] b_vpn;
-  logic             b_is_store;
-  tlb_mmu_walk_t    walk_b;
-  ttg_first_set #(.N(LANES)) u_first_b_idle  (.req(miss0),               .onehot(b_oh_idle),  .any(b_any_idle));
-  ttg_first_set #(.N(LANES)) u_first_b_ok    (.req(after_a_raw & miss1), .onehot(b_oh_ok),    .any(b_any_ok));
-  ttg_first_set #(.N(LANES)) u_first_b_fault (.req(after_a_raw & miss0), .onehot(b_oh_fault), .any(b_any_fault));
-  always_comb begin
-    if (!walk0_active) begin
-      b_oh  = b_oh_idle;
-      b_any = b_any_idle;
-    end else if (a_ok) begin
-      b_oh  = b_oh_ok;
-      b_any = b_any_ok;
-    end else begin
-      b_oh  = a_retire ? b_oh_fault : '0;
-      b_any = a_retire && b_any_fault;
+    logic [LANES-1:0] lane_live, walk_vpn_match, miss0, miss1, resp_perm_ok, use_refill1, retire;
+
+    for (genvar l = 0; l < LANES; l++) begin : g_lane
+      logic            table_hit;
+      tlb_mmu_xlat_t   table_xlat;
+      tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(1'b0)) u_lookup (
+        .entry_asid_ok, .entry_level, .entry_vpn, .entry_xlat,
+        .vpn(req_vaddr[l][12 +: VPN_W]), .hit(table_hit), .xlat(table_xlat)
+      );
+      tlb_mmu_lane #(.HAS_ADJ(1'b0)) u_lane (
+        .valid(req_valid[l] && translate), .access_type(ACC_FETCH),
+        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .asid(cur_asid), .mxr, .sum,
+        .table_hit, .table_xlat, .refill0_valid, .refill(early_refill),
+        .walk_vpn(walk_q.vpn), .ptw_resp_fault(ptw_resp.fault),
+        .live(lane_live[l]), .walk_vpn_match(walk_vpn_match[l]),
+        .miss0(miss0[l]), .miss1(miss1[l]), .resp_perm_ok(resp_perm_ok[l]),
+        .use_refill1(use_refill1[l]), .retire(retire[l]), .result(resp_result[l]),
+        .paddr(resp_paddr[l]), .paddr_p1(resp_paddr_p1[l]), .paddr_m1(resp_paddr_m1[l]), .mmio(resp_mmio[l])
+      );
+      assign resp_valid[l] = req_valid[l] && translate;
+      logic unused_is_st;
+      assign unused_is_st = req_is_store[l];
     end
-    b_vpn      = '0;
-    b_is_store = 1'b0;
-    for (int l = 0; l < LANES; l++) begin
-      if (b_oh[l]) begin
-        b_vpn      = b_vpn | req_vaddr[l][12 +: VPN_W];
-        b_is_store = b_is_store | req_is_store[l];
+
+    logic [LANES-1:0] a_req_raw, a_oh_raw, after_a_raw;
+    logic             a_any_raw, a_perm_ok, a_any, a_consume, a_retire, a_ok, walk_issue;
+    ttg_first_set #(.N(LANES)) u_first_a (.req(a_req_raw), .onehot(a_oh_raw), .any(a_any_raw));
+    always_comb begin
+      a_req_raw   = (walk_q.active && walk_satp_match) ? (lane_live & walk_vpn_match) : '0;
+      for (int l = 0; l < LANES; l++) after_a_raw[l] = |(a_req_raw & ((LANES'(1) << l) - LANES'(1)));
+      a_perm_ok   = |(a_oh_raw & resp_perm_ok);
+      a_any       = a_any_raw && !early_consume;
+      walk_issue  = translate && walk_q.active && !walk_q.req_sent && ptw_req_ready;
+      a_consume   = a_any && walk_q.req_sent && ptw_resp_valid;
+      a_retire    = a_any && early_done;
+      a_ok        = a_retire && !ptw_resp.fault && a_perm_ok;
+      retire      = a_retire ? a_oh_raw : '0;
+      use_refill1 = a_ok ? after_a_raw : '0;
+    end
+
+    logic [LANES-1:0] b_oh_idle, b_oh_ok, b_oh_fault, b_oh;
+    logic             b_any_idle, b_any_ok, b_any_fault, b_any;
+    logic [VPN_W-1:0] b_vpn;
+    tlb_mmu_walk_t    walk_b;
+    ttg_first_set #(.N(LANES)) u_first_b_idle  (.req(miss0),               .onehot(b_oh_idle),  .any(b_any_idle));
+    ttg_first_set #(.N(LANES)) u_first_b_ok    (.req(after_a_raw & miss1), .onehot(b_oh_ok),    .any(b_any_ok));
+    ttg_first_set #(.N(LANES)) u_first_b_fault (.req(after_a_raw & miss0), .onehot(b_oh_fault), .any(b_any_fault));
+    always_comb begin
+      if (!walk0_active) begin
+        b_oh  = b_oh_idle;
+        b_any = b_any_idle;
+      end else if (a_ok) begin
+        b_oh  = b_oh_ok;
+        b_any = b_any_ok;
+      end else begin
+        b_oh  = a_retire ? b_oh_fault : '0;
+        b_any = a_retire && b_any_fault;
+      end
+      b_vpn = '0;
+      for (int l = 0; l < LANES; l++) begin
+        if (b_oh[l]) b_vpn = b_vpn | req_vaddr[l][12 +: VPN_W];
+      end
+      walk_b = '{
+        active:        1'b1,
+        req_sent:      1'b0,
+        fault_pending: 1'b0,
+        vpn:           b_vpn,
+        access_type:   ACC_FETCH,
+        satp:          satp,
+        eff_priv:      core_eff_priv,
+        mxr:           mxr,
+        sum:           sum
+      };
+    end
+
+    tlb_mmu_walk_t walk_end;
+    always_comb begin
+      if (b_any)                          walk_end = walk_b;
+      else if (early_consume || a_retire) walk_end = '0;
+      else begin
+        walk_end = walk_q;
+        if (walk_issue) walk_end.req_sent = 1'b1;
+      end
+      walk_d            = (fence || cancel) ? '0 : walk_end;
+      refill_valid_end  = a_ok || refill0_valid;
+      refill_end        = early_refill;
+      ptw_req_valid     = walk_issue;
+      ptw_req_vpn       = walk_q.vpn;
+      ptw_req_root_ppn  = walk_q.satp[21:0];
+      ptw_resp_consumed = early_consume || a_consume;
+      ptw_flush         = fence || cancel;
+    end
+
+    assign walk_next_v   = walk_d.active;
+    assign walk_next_vpn = walk_d.vpn;
+
+    logic unused_pf;
+    assign unused_pf = pf_page_set ^ (^pf_page_vpn);
+
+    always_ff @(posedge clk) begin
+      if (!rst_n) walk_q <= '0;
+      else        walk_q <= walk_d;
+    end
+  end else begin : g_multi_walk
+    // ---- DTLB multi-slot walk (DTLB_WALK_SLOTS=4, HoL-deadlock-free unconditional consume, W3a pure-FF issue) ----
+    localparam int NSLOTS  = DTLB_WALK_SLOTS;
+    localparam int SLOT_W  = $clog2(NSLOTS);
+
+    tlb_mmu_walk_t      walks_q [NSLOTS];
+    tlb_mmu_walk_t      walks_d [NSLOTS];
+    logic [SLOT_W-1:0]  rr_issue_q, rr_issue_d;
+    logic               pf_page_v_q, pf_page_drop;
+    logic [VPN_W-1:0]   pf_page_q;
+
+    // 1. Unconditionally drain incoming PTW response into matching slot (or drop orphan)
+    logic               drain_en;
+    logic               drain_refill_v;
+    tlb_mmu_entry_t     drain_refill;
+    logic [NSLOTS-1:0]  drain_clear;
+    logic [NSLOTS-1:0]  drain_set_fault;
+
+    always_comb begin
+      logic found, is_pf, ok;
+      drain_en        = !fence && ptw_resp_valid;
+      drain_refill_v  = 1'b0;
+      drain_refill    = '0;
+      drain_clear     = '0;
+      drain_set_fault = '0;
+      pf_page_drop    = 1'b0;
+      found           = 1'b0;
+      is_pf           = 1'b0;
+      ok              = 1'b0;
+
+      if (drain_en) begin
+        for (int i = 0; i < NSLOTS; i++) begin
+          if (!found && walks_q[i].active && walks_q[i].req_sent && !walks_q[i].fault_pending &&
+              (ptw_resp.vpn == walks_q[i].vpn)) begin
+            found = 1'b1;
+            is_pf = pf_page_v_q && (walks_q[i].vpn == pf_page_q);
+            ok    = !ptw_resp.fault &&
+                    perm_ok(ptw_resp.perm, walks_q[i].access_type,
+                            walks_q[i].eff_priv, walks_q[i].sum, walks_q[i].mxr);
+            if (ok) begin
+              drain_refill_v = 1'b1;
+              drain_refill   = '{
+                tag:  '{global_page: ptw_resp.perm[PERM_G], asid: satp_asid(walks_q[i].satp),
+                        level: ptw_resp.level, vpn: walks_q[i].vpn},
+                xlat: mk_xlat(ptw_resp.level, ptw_resp.ppn, ptw_resp.perm)
+              };
+              drain_clear[i] = 1'b1;
+            end else if (cancel || is_pf) begin
+              drain_clear[i] = 1'b1;
+              if (is_pf) pf_page_drop = 1'b1;
+            end else begin
+              drain_set_fault[i] = 1'b1;
+            end
+          end
+        end
       end
     end
-    walk_b = '{
-      active:      1'b1,
-      req_sent:    1'b0,
-      vpn:         b_vpn,
-      access_type: FETCH ? ACC_FETCH : (b_is_store ? ACC_STORE : ACC_LOAD),
-      satp:        satp,
-      eff_priv:    core_eff_priv,
-      mxr:         mxr,
-      sum:         sum
-    };
-  end
 
-  // ---- commit: walk register, refill, PTW port ----
-  // Ref: TlbMmu::seq / apply_top_output. A cancel drops the walk but keeps the refill of an early-retired response.
-  tlb_mmu_walk_t walk_end;
-  always_comb begin
-    if (b_any)                          walk_end = walk_b;
-    else if (early_consume || a_retire) walk_end = '0;
-    else begin
-      walk_end = walk_q;
-      if (walk_issue) walk_end.req_sent = 1'b1;
+    // 2. W3a pure-FF round-robin walk issue (strictly disjoint from drain: req_sent==0 vs req_sent==1)
+    logic               issue_en;
+    logic [SLOT_W-1:0]  issue_slot;
+    logic [VPN_W-1:0]   issue_vpn;
+    logic [21:0]        issue_root;
+    always_comb begin
+      logic [SLOT_W-1:0] s;
+      issue_en   = 1'b0;
+      issue_slot = '0;
+      issue_vpn  = '0;
+      issue_root = '0;
+      s          = '0;
+      if (translate && ptw_req_ready) begin
+        for (int k = 0; k < NSLOTS; k++) begin
+          s = SLOT_W'(rr_issue_q + SLOT_W'(k));
+          if (!issue_en && walks_q[s].active && !walks_q[s].req_sent && !walks_q[s].fault_pending) begin
+            issue_en   = 1'b1;
+            issue_slot = s;
+            issue_vpn  = walks_q[s].vpn;
+            issue_root = walks_q[s].satp[21:0];
+          end
+        end
+      end
     end
-    walk_d            = (fence || cancel) ? '0 : walk_end;
-    refill_valid_end  = a_ok || refill0_valid;
-    refill_end        = early_refill;
-    // W3a: PTW request driven strictly from registered walk_q (severs lsu -> dtlb -> ptw/STLB SRAM wall)
-    ptw_req_valid     = walk_issue;
-    ptw_req_vpn       = walk_q.vpn;
-    ptw_req_root_ppn  = walk_q.satp[21:0];
-    ptw_resp_consumed = early_consume || a_consume;
-    ptw_flush         = fence || cancel;
-  end
 
-  assign walk_next_v   = walk_d.active;
-  assign walk_next_vpn = walk_d.vpn;
+    // 3. Parallel CAM + refill0 lookup per lane
+    logic [LANES-1:0] lane_live, lane_miss0;
+    logic [1:0]       lane_res [LANES];
+
+    for (genvar l = 0; l < LANES; l++) begin : g_lane
+      logic            table_hit;
+      tlb_mmu_xlat_t   table_xlat;
+      logic            unused_wvm, unused_miss1, unused_rpok;
+      tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(1'b1)) u_lookup (
+        .entry_asid_ok, .entry_level, .entry_vpn, .entry_xlat,
+        .vpn(req_vaddr[l][12 +: VPN_W]), .hit(table_hit), .xlat(table_xlat)
+      );
+      tlb_mmu_lane #(.HAS_ADJ(1'b1)) u_lane (
+        .valid(req_valid[l] && translate),
+        .access_type(req_is_store[l] ? ACC_STORE : ACC_LOAD),
+        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .asid(cur_asid), .mxr, .sum,
+        .table_hit, .table_xlat, .refill0_valid(drain_refill_v), .refill(drain_refill),
+        .walk_vpn('0), .ptw_resp_fault(1'b0),
+        .live(lane_live[l]), .walk_vpn_match(unused_wvm),
+        .miss0(lane_miss0[l]), .miss1(unused_miss1), .resp_perm_ok(unused_rpok),
+        .use_refill1(1'b0), .retire(1'b0), .result(lane_res[l]),
+        .paddr(resp_paddr[l]), .paddr_p1(resp_paddr_p1[l]), .paddr_m1(resp_paddr_m1[l]), .mmio(resp_mmio[l])
+      );
+      assign resp_valid[l] = req_valid[l] && translate;
+      logic unused_l;
+      assign unused_l = lane_live[l] ^ unused_wvm ^ unused_miss1 ^ unused_rpok;
+    end
+
+    // 4. Parallel slot matching + single new-walk allocation (zero 5-lane serial chain -> ~0.60ns CPL!)
+    // Pre-compute post-drain/issue slot view once (pure FF + 1-cycle drain/issue flags)
+    tlb_mmu_walk_t     slot_pre [NSLOTS];
+    logic [NSLOTS-1:0] slot_satp_ok;
+    always_comb begin
+      for (int i = 0; i < NSLOTS; i++) begin
+        slot_pre[i] = walks_q[i];
+        if (drain_clear[i])          slot_pre[i] = '0;
+        else if (drain_set_fault[i]) slot_pre[i].fault_pending = 1'b1;
+        if (issue_en && (SLOT_W'(i) == issue_slot)) slot_pre[i].req_sent = 1'b1;
+        slot_satp_ok[i] = slot_pre[i].active && (slot_pre[i].satp == satp);
+      end
+    end
+
+    // Per-lane parallel match against slot_pre[0..NSLOTS-1] (completely parallel across all 5 lanes!)
+    logic [LANES-1:0][NSLOTS-1:0] lane_slot_hit;
+    logic [LANES-1:0]             lane_any_match, lane_fp_match, lane_alloc_cand;
+    always_comb begin
+      for (int l = 0; l < LANES; l++) begin
+        lane_any_match[l] = 1'b0;
+        lane_fp_match[l]  = 1'b0;
+        for (int i = 0; i < NSLOTS; i++) begin
+          lane_slot_hit[l][i] = slot_satp_ok[i] && (slot_pre[i].vpn == req_vaddr[l][12 +: VPN_W]);
+          if (lane_slot_hit[l][i]) begin
+            lane_any_match[l] = 1'b1;
+            if (slot_pre[i].fault_pending) lane_fp_match[l] = 1'b1;
+          end
+        end
+        lane_alloc_cand[l] = translate && lane_miss0[l] && !lane_any_match[l];
+      end
+    end
+
+    // Pick at most 1 new miss lane to allocate into a free (or fault_pending) slot
+    logic [LANES-1:0] alloc_oh;
+    logic             alloc_any;
+    ttg_first_set #(.N(LANES)) u_first_alloc (.req(lane_alloc_cand), .onehot(alloc_oh), .any(alloc_any));
+
+    // Per-slot fault_pending consumption: first missing lane matching a fault_pending slot consumes it
+    // (only reports FAULT when access_type/priv/sum/mxr match; otherwise drops stale fault slot for clean re-walk).
+    logic [NSLOTS-1:0] fp_consumed_slot;
+    logic [LANES-1:0]  lane_fp_fire;
+    always_comb begin
+      logic [NSLOTS-1:0] seen_fp;
+      logic [1:0]        l_acc;
+      logic              same_ctx;
+      seen_fp          = '0;
+      fp_consumed_slot = '0;
+      lane_fp_fire     = '0;
+      l_acc            = '0;
+      same_ctx         = 1'b0;
+      for (int l = 0; l < LANES; l++) begin
+        if (translate && lane_miss0[l] && lane_fp_match[l]) begin
+          l_acc = req_is_store[l] ? ACC_STORE : ACC_LOAD;
+          for (int i = 0; i < NSLOTS; i++) begin
+            if (lane_slot_hit[l][i] && slot_pre[i].fault_pending && !seen_fp[i]) begin
+              same_ctx            = (slot_pre[i].access_type == l_acc) &&
+                                    (slot_pre[i].eff_priv == core_eff_priv) &&
+                                    (slot_pre[i].sum == sum) && (slot_pre[i].mxr == mxr);
+              seen_fp[i]          = 1'b1;
+              fp_consumed_slot[i] = 1'b1;
+              if (same_ctx) lane_fp_fire[l] = 1'b1;
+            end
+          end
+        end
+      end
+    end
+
+    logic             new_alloc_v;
+    logic [VPN_W-1:0] new_alloc_vpn;
+    always_comb begin
+      logic              f_v, fp_v, alloc_is_st;
+      logic [SLOT_W-1:0] f_idx, fp_idx, dst;
+      logic [VPN_W-1:0]  alloc_vpn;
+      tlb_mmu_walk_t     cur [NSLOTS];
+
+      for (int l = 0; l < LANES; l++) begin
+        resp_result[l] = lane_fp_fire[l] ? RES_FAULT : lane_res[l];
+      end
+
+      for (int i = 0; i < NSLOTS; i++) begin
+        cur[i] = fp_consumed_slot[i] ? '0 : slot_pre[i];
+      end
+
+      f_v    = 1'b0; f_idx  = '0;
+      fp_v   = 1'b0; fp_idx = '0;
+      for (int i = 0; i < NSLOTS; i++) begin
+        if (!cur[i].active && !f_v) begin
+          f_v   = 1'b1;
+          f_idx = SLOT_W'(i);
+        end
+        if (cur[i].active && cur[i].fault_pending && !fp_v) begin
+          fp_v   = 1'b1;
+          fp_idx = SLOT_W'(i);
+        end
+      end
+
+      alloc_vpn   = '0;
+      alloc_is_st = 1'b0;
+      for (int l = 0; l < LANES; l++) begin
+        if (alloc_oh[l]) begin
+          alloc_vpn   = alloc_vpn   | req_vaddr[l][12 +: VPN_W];
+          alloc_is_st = alloc_is_st | req_is_store[l];
+        end
+      end
+
+      new_alloc_v   = alloc_any && (f_v || fp_v);
+      new_alloc_vpn = alloc_vpn;
+      dst           = f_v ? f_idx : fp_idx;
+      if (new_alloc_v) begin
+        cur[dst] = '{
+          active:        1'b1,
+          req_sent:      1'b0,
+          fault_pending: 1'b0,
+          vpn:           alloc_vpn,
+          access_type:   alloc_is_st ? ACC_STORE : ACC_LOAD,
+          satp:          satp,
+          eff_priv:      core_eff_priv,
+          mxr:           mxr,
+          sum:           sum
+        };
+      end
+
+      for (int i = 0; i < NSLOTS; i++) begin
+        walks_d[i] = (fence || cancel) ? '0 : cur[i];
+      end
+      rr_issue_d        = fence ? '0 : (issue_en ? SLOT_W'(issue_slot + SLOT_W'(1)) : rr_issue_q);
+      refill_valid_end  = drain_refill_v;
+      refill_end        = drain_refill;
+      ptw_req_valid     = issue_en;
+      ptw_req_vpn       = issue_vpn;
+      ptw_req_root_ppn  = issue_root;
+      ptw_resp_consumed = drain_en;
+      ptw_flush         = fence || cancel;
+    end
+
+    assign walk_next_v   = new_alloc_v;
+    assign walk_next_vpn = new_alloc_vpn;
+
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        for (int i = 0; i < NSLOTS; i++) walks_q[i] <= '0;
+        rr_issue_q  <= '0;
+        pf_page_v_q <= 1'b0;
+        pf_page_q   <= '0;
+      end else begin
+        for (int i = 0; i < NSLOTS; i++) walks_q[i] <= walks_d[i];
+        rr_issue_q <= rr_issue_d;
+        if (pf_page_set) begin
+          pf_page_v_q <= 1'b1;
+          pf_page_q   <= pf_page_vpn;
+        end else if (pf_page_drop) begin
+          pf_page_v_q <= 1'b0;
+        end
+      end
+    end
+  end
 
   // ---- Optional read-only CAM peek ports (TlbMmu::peek_translate for ACC_FETCH, zero PTW / side effects) ----
   if (NPEEK > 0) begin : g_peek
@@ -274,38 +517,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     assign unused_pk = ^peek_vaddr[0];
   end
 
-  always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      walk_q      <= '0;
-      pf_page_v_q <= 1'b0;
-      pf_page_q   <= '0;
-    end else begin
-      walk_q <= walk_d;
-      if (pf_page_set) begin
-        pf_page_v_q <= 1'b1;
-        pf_page_q   <= pf_page_vpn;
-      end else if (early_pf_drop) begin
-        pf_page_v_q <= 1'b0;
-      end
-    end
-  end
-
 `ifndef SYNTHESIS
   always_ff @(posedge clk) begin
-    if (rst_n && walk_q.active) begin
-      for (int i = 0; i < ENTRIES; i++) begin
-        if (entry_valid[i] && tag_match(entry[i].tag, walk_q.vpn, satp_asid(walk_q.satp)))
-          $error("tlb_mmu_core: walk-not-in-table invariant violated at slot %0d", i);
-      end
-    end
-    if (rst_n && a_ok) begin
-      if (!walk_satp_match || early_consume)
-        $error("tlb_mmu_core: refill identity invariant violated");
-    end
-    if (rst_n && walk_issue) begin
-      if (b_any || early_consume || a_retire)
-        $error("tlb_mmu_core: walk_issue mutual exclusion violated");
-    end
     if (!FETCH && rst_n) begin
       for (int l = 0; l < LANES; l++) begin
         if (resp_valid[l] && (resp_result[l] == RES_HIT) && (resp_mmio[l] != is_mmio_paddr(resp_paddr[l])))

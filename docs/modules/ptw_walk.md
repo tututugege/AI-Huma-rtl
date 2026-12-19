@@ -9,6 +9,14 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 
 # ptw_walk 设计文档
 
+> **Wave 3E TLB/PTW 并发挽回（Decoupled 2048-Entry L2 STLB + 32-Entry PWC + DTLB 4-Slot Queue）**：
+> - **背景**：在完整保留 `W3a` / `W13B` 1.0 GHz 切拍的前提下，将 L2 STLB 查找与 PTW 内存遍历解耦并扩容至 8-wide 标准规模（2048 项 STLB + 32 项 PWC），彻底消除单 PTW 阻塞 STLB 命中的瓶颈（SPEC06 INT 较 Wave 3 `+2.35%`，反超 `main` `+1.37%`，`429.mcf` `+15.70% vs main`）。
+> - **改动（`ptw_walk.sv` / `ptw_walk_engine.sv` / `ptw_walk_l2tlb.sv`，顶层端口完全不变）**：
+>   1. **L2 STLB 扩容至 2048 项（512 组 × 4 路）+ 66-bit 无损压缩编码**：索引 `idx = vpn[8:0] ^ vpn[17:9]`（9 位），由于 `(idx, vpn[26:9])` 与 27-bit `vpn` 双射无损且 `perm[5]` 即 `global`，STLB 载荷从 76-bit 压缩为 `{root(20), vpn[26:9](18), ppn(20), perm(8)} = 66 bits`，精准落入 4 块 `sm12_hsrf_512x72_wm`（总 SRAM 面积 `24,773 µm²`，比原 1024 项 4 块 `256x140` 的 `25,116 µm²` 还略小，Macro 数维持 4 块，单拍独立写任意路，无 RMW）；PWC 扩至 `L2TLB_PWC_ENTRIES = 32` 项；
+>   2. **DTLB 4 槽队列与 STLB 解耦查找**：DTLB 侧由 `dtlb_q[DTLB_WALK_SLOTS]`（4 槽）承接请求，独立于正在走页表的 PTW 状态机发起 STLB/SP 查表；命中 STLB/SP 立即置 `resp_ready` 由 2-bit 轮转 `dtlb_resp_rr_q` 返回给 DTLB，未命中则由 2-bit 轮转 `dtlb_ptw_rr_q` 排队进入共享 PTW 内存遍历引擎（防槽位饿死）；
+>   3. **1RW SRAM 零冲突写缓冲 `stlb_wr_pend_q`**：页表遍历返回 4KB 叶子时先入 1 拍寄存写缓冲 `stlb_wr_pend_q`，下一拍占用 1RW SRAM 写口并屏蔽该拍 DTLB/ITLB STLB 读，保证 1RW SRAM 读写严格互斥且将 `event_data → SRAM D/ADR` 切开；
+>   4. **实测 12nm PDK DC（4C `dc-ultra`，`0.667 ns`，`RVT+LVT`，`ULVT=0`，`real` SRAM 4 宏）**：`ptw_walk` CPL **`0.89 ns`、WNS `-0.29 ns`（等效 1.05 GHz，1.0 GHz MET）、Macro 4×`sm12_hsrf_512x72_wm`（`24,773.2 µm²`）、Cell Area `39,558.1 µm²`（全核 `+0.20%`）、0 DRC**。
+
 ## 1. 职责
 
 页表遍历器（page-table walker）：ITLB 和 DTLB 缺失时，由它按 Sv39 的三级页表从内存里读页表项（PTE，8 字节），找到叶子项后把结果还给发请求的 TLB。两个 TLB 共用这一个遍历器，一次只走一个遍历（round-robin 在两个客户之间选）。

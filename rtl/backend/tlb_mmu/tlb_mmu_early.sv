@@ -16,6 +16,8 @@ module tlb_mmu_early import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; (
 );
 
   logic perm_pass;
+  logic unused_fp;
+  assign unused_fp = walk.fault_pending;
 
   always_comb begin
     done = walk.active && walk.req_sent && resp_valid && resp.vpn == walk.vpn;

@@ -64,8 +64,9 @@
 # 2026-12-18 regen_refs.sh: trace-model 398cea2 default; EXP-103 Timely-Berti combined with EXP-102 AFTB-4K
 # 2026-12-18 regen_refs.sh: trace-model 42dc21d default; combined EXP-104 (Smart-uFTB) + EXP-105 (Micro-WCB)
 # 2026-12-18 regen_refs.sh: trace-model f9254c9 default; Wave 3 integrated 1.0 GHz (W3-A+B+C+D)
-1585 add/add.bin
+# 2026-12-19 regen_refs.sh: trace-model unknown default
 1519 add-longlong/add-longlong.bin
+1585 add/add.bin
 2164 atomic-boundary/atomic-boundary.bin
 212097 big/coremark.bin
 76706 big/dhrystone.bin
@@ -80,12 +81,12 @@
 3316 directed/fe_ret_icache.bin
 1591 directed/fp_wb_conflict.bin
 6163 directed/irq_flush_race.bin
-11408 directed/l2tlb_pwc.bin
+11317 directed/l2tlb_pwc.bin
 13170 directed/llc_ddr_wb.bin
 3334 directed/lsu_wbp_stlf.bin
 2411 directed/memspec_addr.bin
 4670 directed/memspec_data.bin
-4156 directed/memspec_pf.bin
+3745 directed/memspec_pf.bin
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
 3762 directed/rvc_cross_page.bin
