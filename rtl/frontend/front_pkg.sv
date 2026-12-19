@@ -8,7 +8,6 @@ package front_pkg;
   localparam int INST_FIFO_DEPTH = INSTRUCTION_FIFO_SIZE;
 
   // prediction metadata (BPU_configs.h, wire_types.h)
-  localparam int PCPN_W        = 3;
   localparam int BLK_ID_W      = 10;   // FTB block ID (matches bpu_types_pkg::FTB_BLK_ID_W)
   localparam int KIND_W        = 3;
 
@@ -73,16 +72,16 @@ package front_pkg;
     logic                 ifu_pop;
   } fe_ftq_s0_t;
 
-  // Frontend BPU S2 fill (at s2_ptr) or mutually-exclusive S3 in-place patch (at s2_ptr-1) -> ftq_ibuf
+  // Frontend BPU S2 fill (at s2_ptr) or mutually-exclusive S3 in-place patch / can_skip_mask (at s2_ptr-1) -> ftq_ibuf
   typedef struct packed {
-    logic                               wr_en;
-    logic                               sc_patch_en;
-    logic [XLEN_BITS-1:0]               base_pc;
-    logic [FETCH_WIDTH-1:0]             pred_dir;
-    logic [XLEN_BITS-1:0]               next_pc;
-    logic [FETCH_WIDTH-1:0]             alt_pred;
-    logic [FETCH_WIDTH-1:0][PCPN_W-1:0] pcpn;
-    logic [BLK_ID_W-1:0]                blk_id;
+    logic                   wr_en;
+    logic                   sc_patch_en;
+    logic [XLEN_BITS-1:0]   base_pc;
+    logic [FETCH_WIDTH-1:0] pred_dir;
+    logic [XLEN_BITS-1:0]   next_pc;
+    logic [BLK_ID_W-1:0]    blk_id;
+    logic                   s3_valid;
+    logic [FETCH_WIDTH-1:0] s3_can_skip_mask;
   } fe_ftq_s2_t;
 
   // Frontend Predecode in-place update at pd_ptr (+ frontend-only rollback on flush) -> ftq_ibuf
@@ -96,7 +95,29 @@ package front_pkg;
     logic [FETCH_WIDTH-1:0]             is_rvc;
     logic [XLEN_BITS-1:0]               next_pc;
     logic [FETCH_WIDTH-1:0][KIND_W-1:0] slot_kind;
+    logic [FETCH_WIDTH-1:0]             br_mask;
+    logic [FTQ_OFFSET_WIDTH-1:0]        end_off;
+    logic                               end_taken;
   } fe_ftq_pd_t;
+
+  // Single-branch/cycle FTQ train_ptr drain packet + single-block/cycle arch history/RAS update (EXP-109)
+  typedef struct packed {
+    logic                   valid;
+    logic [XLEN_BITS-1:0]   base_pc;
+    logic                   is_rvc;
+    logic                   pred_dir;
+    logic                   actual_dir;
+    logic [KIND_W-1:0]      br_type;
+    logic [XLEN_BITS-1:0]   target;
+    logic [BLK_ID_W-1:0]    blk_id;
+  } ftq_train_pkt_t;
+
+  typedef struct packed {
+    logic                   taken_valid;
+    logic [2:0]             hsym;
+    logic [1:0]             ras_op;
+    logic [XLEN_BITS-1:0]   ras_val;
+  } ftq_arch_blk_t;
 endpackage
 
 `default_nettype wire

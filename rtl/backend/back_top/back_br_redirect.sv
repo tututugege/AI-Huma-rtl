@@ -14,6 +14,7 @@ module back_br_redirect import ttg_cfg_pkg::*; (
   input  logic [FTQ_OFFSET_WIDTH-1:0] exu_ftq_offset,
   input  logic [XLEN_BITS-1:0]        exu_br_pc,
   input  logic                        exu_br_is_rvc,
+  input  logic                        exu_br_taken,
   output logic                        mispred,
   output logic [XLEN_BITS-1:0]        redirect_pc,
   output logic [ROB_IDX_WIDTH-1:0]    redirect_rob_idx,
@@ -21,7 +22,8 @@ module back_br_redirect import ttg_cfg_pkg::*; (
   output logic [FTQ_IDX_WIDTH-1:0]    ftq_idx,
   output logic [FTQ_OFFSET_WIDTH-1:0] ftq_offset,
   output logic [XLEN_BITS-1:0]        br_pc,
-  output logic                        br_is_rvc
+  output logic                        br_is_rvc,
+  output logic                        br_taken
 );
 
   logic                        mispred_q;
@@ -32,6 +34,7 @@ module back_br_redirect import ttg_cfg_pkg::*; (
   logic [FTQ_OFFSET_WIDTH-1:0] ftq_offset_q;
   logic [XLEN_BITS-1:0]        br_pc_q;
   logic                        br_is_rvc_q;
+  logic                        br_taken_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -43,6 +46,7 @@ module back_br_redirect import ttg_cfg_pkg::*; (
       ftq_offset_q        <= '0;
       br_pc_q             <= '0;
       br_is_rvc_q         <= 1'b0;
+      br_taken_q          <= 1'b0;
     end else begin
       mispred_q           <= exu_mispred & ~rob_flush;
       redirect_pc_q       <= exu_redirect_pc;
@@ -52,6 +56,7 @@ module back_br_redirect import ttg_cfg_pkg::*; (
       ftq_offset_q        <= exu_ftq_offset;
       br_pc_q             <= exu_br_pc;
       br_is_rvc_q         <= exu_br_is_rvc;
+      br_taken_q          <= exu_br_taken;
     end
   end
 
@@ -63,6 +68,7 @@ module back_br_redirect import ttg_cfg_pkg::*; (
   assign ftq_offset        = ftq_offset_q;
   assign br_pc             = br_pc_q;
   assign br_is_rvc         = br_is_rvc_q;
+  assign br_taken          = br_taken_q;
 
 endmodule
 

@@ -9,6 +9,13 @@ depth: 12nm PDK 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real
 
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
 
+> **2026-12-19 EXP-109（`rtl/bpu-ftq-train`：BPU 饱和命中免训练 + 单路 `train_ptr` 接入）**：
+> - `bpu_s2_late_eval` 计算 4 槽严格饱和免训练掩码（FTB1 命中 + 槽计数器饱和 + ExTAGE 饱和且 `alt` 分歧时 `u==3` + BackTAGE 饱和 + SC `!low_conf && pred==dir` + `!loop_upd.valid` + ITTAGE `conf==3 && u==1`），展为 16 位 `can_skip_mask` 随纯 FF `r_s3_q` 于 S3 经 `fe2ftq_s2.s3_valid/s3_can_skip_mask` 写入 FTQ；
+> - 彻底删除 `out_alt_pred[16]`、`out_pcpn[16][3]`、`ftb_br_upd_t.{alt_pred, pcpn}` 及 8 路提交输入端口，改为单分支/拍 `train_*` + 单块/拍 `arch_*`；
+> - `bpu_ftb_brq` 由 16 项 8 路并行入队 FIFO 收缩为 4 项单路 T0 缓冲（0 8 路前缀和/16×8 独热 mux）；`bpu_spec` 架构历史更新由 0..8 符号 24 位桶形移位器收缩为 0/1 符号 3 位移位、`aras` 由 3 级 Kogge-Stone 8 路并行前缀树收缩为单 op 压栈/弹栈；`bpu_sc_hist` 架构标量更新由 8 路并行压缩收缩为单分支 `push_scalar_one`。
+
+> - 12nm PDK 9T DC A/B（`dc-ultra`, `clk=0.65 ns`, 4C, `real` SRAM, `SMIC12_ULVT=0`）：`main` `919,274.5 µm²` (stdcell `181,068.6 µm²`) / arrival `0.99 ns` / WNS `-0.41 ns` / TNS `-14,735.1 ns` → **EXP-109 `911,019.0 µm²` (`-8,255.5 µm²`, stdcell `172,813.2 µm²`, `-4.6%`) / arrival `0.99 ns` (0 ps 退化) / WNS `-0.42 ns` / TNS `-13,982.0 ns` (`+753.0 ns`)**。
+
 > **2026-12-16 Unified S3 Late-Override BPU（`rtl/bpu-late-s3`，对齐 `trace-model-bpu-s3-g2 @ 1266aaa`）**：
 > 在保留单套 3-block ahead BTB-X 架构、`u_ftb1`（`2048×4` 4-Bank 1RW）与 `bpu_eval` S2 零扰动的前提下，统一扩展 `HR_BITS = 1024`（`ARCH_SR_W = 704`）全局历史环并落地四项协同预测器（100% 纯同步 `1RW` SRAM，`95 + 19 = 114` 宏）：
 > - **`BPU_SKEW_TAGE`（+0 宏、+0 `u_rec` 位）**：`u_ah_ex_tage` 按路拆分为 2 路独立 4-Bank `512×64b` 1RW（仍精确 `48×512×72` 宏），Way-1 使用可逆双射偏斜索引 `ex_tage_skew_idx1(wk, idx0, t)` 与按路独立 `bank_busy` / `sup_mask_w[2]`。

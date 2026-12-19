@@ -48,7 +48,6 @@ module rob
   output logic [5:0]                rob_commit_uop_ftq_idx [COMMIT_WIDTH],
   output logic [FTQ_OFFSET_WIDTH-1:0] rob_commit_uop_ftq_offset [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_ftq_is_last,
-  output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_br_taken,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_dest_en,
   output logic [6:0]                rob_commit_uop_func7 [COMMIT_WIDTH],
   output logic [ROB_IDX_WIDTH-1:0]  rob_commit_uop_rob_idx [COMMIT_WIDTH],
@@ -60,7 +59,6 @@ module rob
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_page_fault_store,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_illegal_inst,
   output logic [4:0]                rob_commit_uop_type [COMMIT_WIDTH],
-  output logic [COMMIT_WIDTH-1:0]   commit_extra_is_ret,
   output logic                      rob_bcast_flush,
   output logic                      rob_bcast_mret,
   output logic                      rob_bcast_sret,
@@ -101,9 +99,6 @@ module rob
       ftq_idx:      dis2rob_uop[b].ftq_idx,
       ftq_offset:   dis2rob_uop[b].ftq_offset,
       ftq_is_last:  dis2rob_uop[b].ftq_is_last,
-      br_taken:     1'b0,
-      is_ret:       (dis2rob_uop[b].itype == dis_pkg::INST_JALR) && (dis2rob_uop[b].src1_areg == 6'd1) &&
-                    (dis2rob_uop[b].dest_areg == 6'd0) && (dis2rob_uop[b].imm == 32'd0),
       is_amo_lr:    dis2rob_uop[b].is_amo_lr,
       rob_flag:     dis2rob_uop[b].rob_flag,
       stq_idx:      dis2rob_uop[b].stq_idx,
@@ -126,7 +121,6 @@ module rob
       valid:      exu2rob[p].valid,
       result:     exu2rob[p].result,
       rob_idx:    exu2rob[p].rob_idx,
-      br_taken:   exu2rob[p].br_taken,
       pf_inst:    1'b0,
       pf_load:    exu2rob[p].page_fault_load,
       pf_store:   exu2rob[p].page_fault_store,
@@ -203,7 +197,6 @@ module rob
     assign rob_commit_uop_ftq_idx[b]          = commit_uop[b].ftq_idx;
     assign rob_commit_uop_ftq_offset[b]       = commit_uop[b].ftq_offset;
     assign rob_commit_uop_ftq_is_last[b]      = commit_uop[b].ftq_is_last;
-    assign rob_commit_uop_br_taken[b]         = commit_uop[b].br_taken;
     assign rob_commit_uop_dest_en[b]          = commit_uop[b].dest_en;
     assign rob_commit_uop_func7[b]            = {commit_uop[b].is_amo_lr ? 5'b00010 : 5'b00000, 2'b00};
     assign rob_commit_uop_rob_idx[b]          = commit_rob_idx[b];
@@ -216,7 +209,6 @@ module rob
     assign rob_commit_uop_illegal_inst[b]     = commit_uop[b].illegal_inst |
                                                 ((b == 0) ? head_priv_illegal : 1'b0);
     assign rob_commit_uop_type[b]             = commit_uop[b].itype;
-    assign commit_extra_is_ret[b]                          = commit_uop[b].is_ret;
   end
 
 endmodule

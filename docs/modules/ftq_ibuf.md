@@ -3,8 +3,8 @@ module: ftq_ibuf
 area: backend
 rtl: rtl/backend/ftq_ibuf
 model: trace-model back-end/PreIduQueue.cpp、back-end/InstructionBuffer.cpp、back-end/include/PreIduQueue.h、back-end/include/InstructionBuffer.h、back-end/include/FTQ.h（调度单元 `back.pre`，类 `PreIduQueue`，阶段 `comb_accept_front`、`comb_commit_info`）
-status: 整核周期与模型逐个相等（EXP-070 Unified FTQ-64：吸收前端 `fetch_addr_fifo`/`ptab`/`front2back_fifo`；fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
-depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）；Yosys 门代理 39 层（2026-11-18，当时的 `pre_idu_queue`）；EXP-070 后未重测，见第 6 节
+status: 整核周期与模型逐个相等（EXP-109 `rtl/bpu-ftq-train`：整删 `ftq_meta.sv`，原地 `train_ptr` 位图排空；`fm_gate.sh` 78/78 0-cycle diff，`soc_gate.sh` 8/8，`exp109_ftq_brq_eq` 6/6）
+depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口径 A/B `main` `64,038.2 µm²` (Noncomb `19,395.3 µm²`) / WNS `-0.24 ns` (reg2reg `-0.23 ns`) → **EXP-109 `60,545.1 µm²` (`-3,493.1 µm²`, `-5.5%`; Noncomb `16,562.9 µm²`, `-14.6%`) / WNS `-0.30 ns` (reg2reg `-0.29 ns`)**
 ---
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
@@ -33,12 +33,11 @@ depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 | 发给 IDU 的组宽 | 8 | `DECODE_WIDTH` |
 | 指令缓冲项数 | 64 | `IDU_INST_BUFFER_SIZE` |
 | FTQ 项数 | 64（2 的幂，有展开期检查） | `FTQ_SIZE`，`FTQ_IDX_WIDTH = 6` |
+| FTQ 原地训练滞后上限 | 24 块（超限非阻塞淘汰最老块，不反压 `ftq_full`） | `FTQ_TRAIN_LAG = 24` |
 | FTQ 项内槽下标 | 4 位 | `FTQ_OFFSET_WIDTH` |
 | FTQ 满 | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1` 或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（15 是字面量） |
-| PRF / ROB pc 读口 | 2 / 1（`rtl/prf-p2a`：BRU 与 PC-ALU 共享 Port 4/5 的 2 个读口） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
-| 退休读口 | 8 | `COMMIT_WIDTH` |
-| 块号 / `pcpn` | 10 / 3 位 | `ftq_ibuf_pkg::BLK_ID_W`、`PCPN_W` |
-| 训练元数据 | 每项 74 位：块号 10 + 16 槽 ×（`alt_pred` 1 + `pcpn` 3） | `ftq_meta_entry_t` |
+| PRF / ROB / Train pc 读口 | 4 / 1 / 1（EXP-109 取消 8 路提交读口，改单口 `train_ptr` 原地排空） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
+| 原地训练元数据（`ftq_bpu`） | 每项 +21b：`need_train_mask_q[15:0]` + `end_off_q[3:0]` + `end_taken_q`（整删 `ftq_meta.sv` 74b/项） | `ftq_bpu.sv` |
 | pc 存储项 `ftq_pc_ent_t` | 按字段 161 位：`pc0` 64、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_pc` 64 | `ftq_pc.sv` |
 | Store Set 下标 `mdp` | `pc[SLOT_SHIFT +: 9] ^ pc[SLOT_SHIFT + 9 +: 9]` | `LSU_MDP_BITS = 9`、`SLOT_SHIFT = 1` |
 
@@ -46,19 +45,20 @@ depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
-| 入 | `clk`、`rst_n` | `rst_n` 也驱动 `ftq_meta` SRAM 的复位清零（[common.md](common.md) 4.1 节） |
+| 入 | `clk`、`rst_n` | 指针、`ibuf`、`pd_head` 复位 |
 | 入 | `front2ftq_{valid, inst, page_fault_inst, pf_inst_hi}[16]`、`front2ftq_ftq_idx` | 前端检查完的取指组（`core_front2back` 输出） |
-| 入 | `fe2ftq_s0`、`fe2ftq_s2`、`fe2ftq_pd` | 前端对 FTQ 的三组写请求（见 [front_top.md](front_top.md)） |
+| 入 | `fe2ftq_s0`、`fe2ftq_s2`、`fe2ftq_pd` | 前端对 FTQ 的三组写请求（含 S3 `s3_valid`/`s3_can_skip_mask` 与 PD `br_mask`/`end_off`/`end_taken`） |
 | 入 | `idu_consume_fire[8]` | IDU 消耗了哪些 |
-| 入 | `br_redirect_{mispred, ftq_idx, ftq_offset, pc}` | 寄存后的误预测（`back_top` 的 `back_br_redirect`） |
-| 入 | `rob_bcast_flush` | 全局冲刷 |
-| 入 | `rob_commit_{valid, uop_ftq_idx, uop_ftq_offset, uop_ftq_is_last}[8]` | 退休 |
-| 入 | `ftq_prf_pc_req_{ftq_idx, ftq_offset}[4]`、`ftq_rob_pc_req_{ftq_idx, ftq_offset}[1]`（没有 valid：每拍都读）、`ftq_dis_req_{ftq_idx, ftq_offset}[8]` | 读请求 |
+| 入 | `br_redirect_{mispred, taken, ftq_idx, ftq_offset, pc}` | 寄存后的误预测（复用 `mispred_idx` 单写口截断并置位 `need_train_mask`） |
+| 入 | `rob_bcast_flush`、`rob_flush_now` | 延后全局冲刷（保留 `[train_ptr .. comm_ptr-1]`）与当拍异常/中断/`flush_self` 截断 |
+| 入 | `rob_commit_{valid, uop_ftq_idx, uop_ftq_offset, uop_ftq_is_last}[8]` | 退休（驱动 `comm_ptr` 与 `rob_flush_now` 截断） |
+| 入 | `ftq_prf_pc_req_{ftq_idx, ftq_offset}[4]`、`ftq_rob_pc_req_{ftq_idx, ftq_offset}[1]`、`ftq_dis_req_{ftq_idx, ftq_offset}[8]` | 读请求 |
 | 出 | `ftq2fe`（`ftq_fe_view_t`） | 给前端的寄存视图（`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_set_idx`、`pd_*` 等） |
 | 出 | `ftq2front_ready`、`ftq2front_fire[16]` | 前端握手 |
 | 出 | `ibuf2idu_valid[8]`、`ibuf2idu_entry[8]`（`ib_entry_t`） | 发给 IDU |
 | 出 | `ftq_prf_pc_resp_*`（pc、预测方向、`is_rvc`、`next_pc`）、`ftq_rob_pc_resp_*`（pc、`is_rvc`） | 读响应 |
-| 出 | `ftq_commit_info_resp_{valid, pc, next_pc, pred_taken, is_rvc, alt_pred, pcpn, blk_id}[8]` | 退休读 |
+| 出 | `ftq_train_pkt`（`ftq_train_pkt_t`）、`ftq_arch_blk`（`ftq_arch_blk_t`） | EXP-109 单分支/拍训练包 + 单块/拍架构 GHR/RAS 更新（经 `core_back2front` 喂 BPU） |
+| 出（仅 `` `ifndef SYNTHESIS ``） | `ftq_commit_info_resp_pc[8]` | 仿真期 `core_tb` 逐条对齐观察 PC（综合期 0 硬件） |
 | 出 | `ftq_dis_resp_{mdp, pc, is_rvc}[8]` | 分派读 |
 | 出 | `out_rf_blk`、`out_rf_type` | 误预测修复：出错分支所在块的块号和槽的分支类别 |
 | 出 | `ftq_head_out` | `comm_ptr` |
@@ -66,23 +66,21 @@ depth: 28nm PDK DC（EXP-069 `ftq_ibuf_bb` 243,191 µm² / reg2reg 1.72 GHz）�
 ## 4. 结构
 
 ```
- fe2ftq_s0/s2/pd ─► ftq_ptr  : comm / pd / s2 / ifu / bpu 五个指针、空块标记、满 / 空标志
-                 ─► ftq_pc   : 8-bank pc / 预测存储；前端寄存视图；EXU 4 口、ROB+退休窗口、分派窗口
-                 ─► ftq_meta : 8 × (8 × 74b) 同步 1R1W SRAM，训练元数据，按 next_comm_ptr 预读
-                 ─► ftq_bpu  : 块号（S2 写）+ 槽类别（PD 写），误预测修复读
+ fe2ftq_s0/s2/pd ─► ftq_ptr  : train / comm / pd / s2 / ifu / bpu 六个指针、空块标记、滞后超限非阻塞淘汰
+                 ─► ftq_pc   : pc / 预测存储；前端寄存视图；EXU 4 口、ROB 1 口、Train 1 口、分派 8-bank 窗
+                 ─► ftq_bpu  : 块号（S2）+ 槽类别（PD）+ 原地训练位图（+21b/项）+ ttg_first_set 逐拍排空
  front2ftq ─► ftq_ibuf_ctrl（握手、序号、块尾、弹出数）─► ibuf（64 项环形缓冲，空时旁路）─► ibuf2idu
 ```
 
-| 文件 | 行数 | 职责 |
-| --- | --- | --- |
-| `ftq_ibuf.sv` | 298 | 顶层：端口适配、写请求门控（冲刷 / 误预测那拍不写）、`mdp` 哈希、`ftq2fe` 组装 |
-| `ftq_ibuf_ctrl.sv` | 97 | 握手、高低 8 路并行块内序号（`lo_rank`/`hi_rank` → `lane_rank`）、块尾、独热弹出计数 `pop_oh`、`flush_prev_q` |
-| `ftq_ibuf_pkg.sv` | 56 | 位宽常量、`FTQ_PC_BANKS = 8` 与窗口判定 `ftq_in_window`（`idu` / `rob_core` 共用）、`ftq_meta_t`、`ftq_meta_entry_t`、`ib_entry_t` |
-| `ibuf.sv` | 191 | 指令环形缓冲、高低 8+8 并行空旁路（`ftq_idx` 直通）、推测 `head_tag_q + k` 独热选择 |
-| `ftq_ptr.sv` | 186 | 五个指针、空块标记 `empty_blk_q`、满 / 空标志、断言 |
-| `ftq_pc.sv` | 351 | pc / 预测存储（8 bank × 8 行）、`pd_head` 单项寄存缓存、四个写者、各读口 |
-| `ftq_meta.sv` | 65 | 训练元数据 8-bank FF 阵列 `bank_q[8][8]` |
-| `ftq_bpu.sv` | 39 | 块号与槽类别 |
+| 文件 | 职责 |
+| --- | --- |
+| `ftq_ibuf.sv` | 顶层：端口适配、写请求门控、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
+| `ftq_ibuf_ctrl.sv` | 握手、高低 8 路并行块内序号、块尾、独热弹出计数 `pop_oh`、`flush_prev_q` |
+| `ftq_ibuf_pkg.sv` | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
+| `ibuf.sv` | 指令环形缓冲、高低 8+8 并行空旁路、推测 `head_tag_q + k` 独热选择 |
+| `ftq_ptr.sv` | 六个指针（新增 `train_ptr`、`train_active`、`train_force_evict`）、`rob_flush_now` 截断、非归零 `flush` |
+| `ftq_pc.sv` | pc / 预测存储、`pd_head` 单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口（取消综合期 8 路提交读窗） |
+| `ftq_bpu.sv` | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
 

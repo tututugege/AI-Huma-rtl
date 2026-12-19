@@ -77,6 +77,7 @@ module exu_ctrl
   output logic [FTQ_IDX_WIDTH-1:0] exu2id_ftq_idx,
   output logic [FTQ_OFFSET_WIDTH-1:0] exu2id_ftq_offset,
   output logic [XLEN_BITS-1:0] exu2id_br_pc, output logic exu2id_br_is_rvc,
+  output logic exu2id_br_taken,
   output logic exu2fu_flush_all,
   output logic exu2fu_flush_br,
   output logic [ROB_IDX_WIDTH-1:0] exu2fu_flush_rob_idx,
@@ -210,7 +211,7 @@ module exu_ctrl
     .fu_done, .mispred(exu2id_mispred), .redirect_pc(exu2id_redirect_pc),
     .redirect_rob_idx(exu2id_redirect_rob_idx), .redirect_rob_flag(exu2id_redirect_rob_flag),
     .ftq_idx(exu2id_ftq_idx), .ftq_offset(exu2id_ftq_offset),
-    .br_pc(exu2id_br_pc), .br_is_rvc(exu2id_br_is_rvc)
+    .br_pc(exu2id_br_pc), .br_is_rvc(exu2id_br_is_rvc), .br_taken(exu2id_br_taken)
   );
   exu_ctrl_lsu_req u_lsu_req (
     .fu_occ, .fu_done, .exe2lsu_agu,

@@ -38,12 +38,12 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic [SC_BLKLHT_B-1:0]  s3_s0_blk_lht,
   input  sc_scalar_ck_t           s3_sc_ck,
   input  sc_blk_hist_t            s3_blk_hist,
-  // Architectural commit updates (scalars on commit; arch_blk_lht on T0 BRQ pop)
-  input  logic [NCOMMIT-1:0]      upd_valid,
-  input  logic [XLEN_BITS-1:0]    base_pc    [NCOMMIT],
-  input  logic [2:0]              br_type    [NCOMMIT],
-  input  logic [NCOMMIT-1:0]      actual_dir,
-  input  logic [XLEN_BITS-1:0]    target     [NCOMMIT],
+  // Architectural commit updates (1-branch/cycle scalars on train_pkt; arch_blk_lht on T0 pop)
+  input  logic                    train_valid,
+  input  logic [XLEN_BITS-1:0]    train_pc,
+  input  logic [2:0]              train_br_type,
+  input  logic                    train_actual_dir,
+  input  logic [XLEN_BITS-1:0]    train_target,
   input  logic                    t0_pop_cond,
   input  logic [FTB_VA_BITS-1:0]  t0_pop_base,
   input  logic                    t0_pop_dir,
@@ -156,99 +156,12 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     return v;
   endfunction
 
-  // ---- Architectural updates (parallel 8-lane commit -> scalars; T0 BRQ pop -> arch_blk_lht) ----
+  // ---- Architectural updates (1-branch/cycle scalars on train_pkt; T0 pop -> arch_blk_lht) ----
   always_comb begin
     logic [SC_BLKLHT_W-1:0] tidx;
-    logic [NCOMMIT-1:0]     c_en, c_bwd, c_bwt, c_clr, c_inc;
-    logic [3:0]             n_en, n_inc_all, n_inc_after;
-    logic [7:0]             p_imli [9];
-    logic [7:0]             dir_pk, bwt_pk;
-    logic [NCOMMIT-1:0]     after_mask;
-    logic                   any_clr, clr_ge;
-    logic [2:0]             rk_after;
-
-    for (int i = 0; i < NCOMMIT; i++) begin
-      c_en[i]  = upd_valid[i] && (br_type[i] == BR_DIRECT);
-      c_bwd[i] = (target[i] < base_pc[i]);
-      c_bwt[i] = actual_dir[i] && c_bwd[i];
-      c_clr[i] = c_en[i] && c_bwd[i] && !actual_dir[i];
-      c_inc[i] = c_en[i] && c_bwd[i] &&  actual_dir[i];
-    end
-
-    // Parallel rank compaction of c_en lanes (max 8 bits; 3-level depth, 0 serial imli adders!)
-    dir_pk   = '0;
-    bwt_pk   = '0;
-    n_en     = 4'd0;
-    rk_after = 3'd0;
-    for (int i = 0; i < NCOMMIT; i++) n_en = n_en + {3'd0, c_en[i]};
-    for (int i = 0; i < NCOMMIT; i++) begin
-      rk_after = 3'd0;
-      for (int j = i + 1; j < NCOMMIT; j++) rk_after = rk_after + {2'd0, c_en[j]};
-      if (c_en[i]) begin
-        dir_pk[rk_after] = actual_dir[i];
-        bwt_pk[rk_after] = c_bwt[i];
-      end
-    end
-
-    case (n_en)
-      4'd1: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-2:0], dir_pk[0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-2:0], bwt_pk[0]};
-      end
-      4'd2: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-3:0], dir_pk[1:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-3:0], bwt_pk[1:0]};
-      end
-      4'd3: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-4:0], dir_pk[2:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-4:0], bwt_pk[2:0]};
-      end
-      4'd4: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-5:0], dir_pk[3:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-5:0], bwt_pk[3:0]};
-      end
-      4'd5: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-6:0], dir_pk[4:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-6:0], bwt_pk[4:0]};
-      end
-      4'd6: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-7:0], dir_pk[5:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-7:0], bwt_pk[5:0]};
-      end
-      4'd7: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-8:0], dir_pk[6:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-8:0], bwt_pk[6:0]};
-      end
-      4'd8: begin
-        arch_sc_d.cghr    = {arch_sc_q.cghr[SC_CGHR_W-9:0], dir_pk[7:0]};
-        arch_sc_d.bw_hist = {arch_sc_q.bw_hist[SC_BW_W-9:0], bwt_pk[7:0]};
-      end
-      default: begin
-        arch_sc_d.cghr    = arch_sc_q.cghr;
-        arch_sc_d.bw_hist = arch_sc_q.bw_hist;
-      end
-    endcase
-
-    // t=0 pure-FF precomputed arch_sc_q.imli + 0..8 (saturated at 255)
-    for (int k = 0; k <= NCOMMIT; k++) begin
-      p_imli[k] = (arch_sc_q.imli >= (8'd255 - 8'(k))) ? 8'd255 : (arch_sc_q.imli + 8'(k));
-    end
-
-    // Youngest clear mask: after_mask[i] = 1 iff no clr at j >= i (i.e. strictly after youngest clr)
-    any_clr = |c_clr;
-    clr_ge  = 1'b0;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      clr_ge = 1'b0;
-      for (int j = i; j < NCOMMIT; j++) clr_ge = clr_ge | c_clr[j];
-      after_mask[i] = !clr_ge;
-    end
-    n_inc_all   = 4'd0;
-    n_inc_after = 4'd0;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      n_inc_all   = n_inc_all   + {3'd0, c_inc[i]};
-      n_inc_after = n_inc_after + {3'd0, (c_inc[i] && after_mask[i])};
-    end
-    arch_sc_d.imli = any_clr ? {4'd0, n_inc_after} : p_imli[n_inc_all];
+    arch_sc_d = (train_valid && (train_br_type == BR_DIRECT))
+                ? push_scalar_one(arch_sc_q, train_actual_dir, (train_target < train_pc))
+                : arch_sc_q;
 
     arch_lht_d = arch_lht_q;
     tidx       = blk_lht_idx(t0_pop_base[31:0]);
@@ -256,21 +169,6 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       arch_lht_d[tidx] = {arch_lht_q[tidx][SC_BLKLHT_B-2:0], t0_pop_dir};
     end
   end
-
-`ifndef SYNTHESIS
-  sc_scalar_ck_t dbg_ref_arch_sc;
-  always_comb begin
-    dbg_ref_arch_sc = arch_sc_q;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      if (upd_valid[i] && (br_type[i] == BR_DIRECT))
-        dbg_ref_arch_sc = push_scalar_one(dbg_ref_arch_sc, actual_dir[i], target[i] < base_pc[i]);
-    end
-  end
-  always_ff @(posedge clk) begin
-    if (rst_n && (arch_sc_d !== dbg_ref_arch_sc))
-      $error("bpu_sc_hist: parallel arch_sc_d mismatch got=%0h ref=%0h", arch_sc_d, dbg_ref_arch_sc);
-  end
-`endif
 
   // ---- Speculative updates (refetch / ovr / issue / hold) ----
   logic [SC_BLKLHT_W-1:0] s0_idx, r0_idx, r1_idx, s3_idx, rf_idx;

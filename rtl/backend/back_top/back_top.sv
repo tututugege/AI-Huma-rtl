@@ -8,6 +8,8 @@ module back_top
   import front_pkg::fe_ftq_s0_t;
   import front_pkg::fe_ftq_s2_t;
   import front_pkg::fe_ftq_pd_t;
+  import front_pkg::ftq_train_pkt_t;
+  import front_pkg::ftq_arch_blk_t;
   import tlb_mmu_pkg::*;
   import fp_pkg::*;
   import ftq_ibuf_pkg::ib_entry_t;
@@ -75,19 +77,15 @@ module back_top
   input  logic ptw_walk_resp_valid,
   input  logic [VPN_W-1:0] ptw_walk_resp_vpn,
   // ---- out: to core_top / front end
-  output logic [COMMIT_WIDTH-1:0] commit_extra_is_ret,
   output logic [XLEN_BITS-1:0] csr_status_mstatus,
   output logic [1:0] csr_status_privilege,
   output logic [XLEN_BITS-1:0] csr_status_satp,
   output logic [XLEN_BITS-1:0] csr_status_sstatus,
-  output logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_alt_pred,
+  output ftq_train_pkt_t ftq_train_pkt,
+  output ftq_arch_blk_t  ftq_arch_blk,
+`ifndef SYNTHESIS
   output logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH],
-  output logic [2:0] ftq_commit_info_resp_pcpn [COMMIT_WIDTH],
-  output logic ftq_commit_info_resp_pred_taken [COMMIT_WIDTH],
-  output logic ftq_commit_info_resp_is_rvc [COMMIT_WIDTH],
-  output logic [9:0] ftq_commit_info_resp_blk_id [COMMIT_WIDTH],
-  output logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_valid,
-  output logic [XLEN_BITS-1:0] out_commit_entry_uop_diag_val [COMMIT_WIDTH],
+`endif
   output logic out_mispred,
   output logic out_no_mispred,
   output logic [XLEN_BITS-1:0] out_redirect_pc,
@@ -147,7 +145,6 @@ module back_top
   output logic [XLEN_BITS-1:0] rob_bcast_pc,
   output logic rob_bcast_sret,
   // ---- out: ROB commit
-  output logic [COMMIT_WIDTH-1:0] rob_commit_uop_br_taken,
   output logic [5:0] rob_commit_uop_dest_areg [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0] rob_commit_uop_dest_en,
   output logic [COMMIT_WIDTH-1:0] rob_commit_uop_page_fault_inst,
@@ -178,12 +175,12 @@ module back_top
   logic [DECODE_WIDTH-1:0]       ren2dis_uop_is_rvc;
   logic [FTQ_IDX_WIDTH-1:0]      ren2dis_ftq_idx [DECODE_WIDTH];
   logic [FTQ_OFFSET_WIDTH-1:0]   ren2dis_ftq_off [DECODE_WIDTH];
-  logic [XLEN_BITS-1:0]          ftq_commit_info_resp_next_pc [COMMIT_WIDTH];
   logic [FTQ_IDX_WIDTH-1:0]      ftq_head_out;
 
   // ---- idu / br_redirect -> ren / global mispredict ----
   logic [XLEN_BITS-1:0]          br_redirect_br_pc;
   logic                          br_redirect_is_rvc;
+  logic                          br_redirect_taken;
   logic [5:0]                    br_redirect_ftq_idx;
   logic [FTQ_OFFSET_WIDTH-1:0]   br_redirect_ftq_offset;
   logic                          br_redirect_mispred;
@@ -279,6 +276,7 @@ module back_top
   logic [LSU_SDU_COUNT-1:0]      exe2lsu_sdu_req_valid;
   logic [XLEN_BITS-1:0]          exu2id_br_pc;
   logic                          exu2id_br_is_rvc;
+  logic                          exu2id_br_taken;
   logic [5:0]                    exu2id_ftq_idx;
   logic [FTQ_OFFSET_WIDTH-1:0]   exu2id_ftq_offset;
   logic                          exu2id_mispred;
@@ -375,6 +373,7 @@ module back_top
     .clk(clk), .rst_n(rst_n),
     .br_redirect_ftq_idx(br_redirect_ftq_idx), .br_redirect_ftq_offset(br_redirect_ftq_offset),
     .br_redirect_pc(br_redirect_pc), .br_redirect_mispred(br_redirect_mispred),
+    .br_redirect_taken(br_redirect_taken),
     .idu_consume_fire(idu_consume_fire),
     .ftq_prf_pc_req_ftq_idx(ftq_prf_pc_req_ftq_idx),
     .ftq_prf_pc_req_ftq_offset(ftq_prf_pc_req_ftq_offset),
@@ -383,6 +382,7 @@ module back_top
     .ftq_rob_pc_req_ftq_idx(ftq_rob_pc_req_ftq_idx),
     .ftq_rob_pc_req_ftq_offset(ftq_rob_pc_req_ftq_offset),
     .rob_bcast_flush(rob_flush_q),
+    .rob_flush_now(rob_bcast_flush),
     .rob_commit_uop_ftq_idx(rob_commit_uop_ftq_idx),
     .rob_commit_uop_ftq_is_last(rob_commit_uop_ftq_is_last),
     .rob_commit_uop_ftq_offset(rob_commit_uop_ftq_offset),
@@ -401,14 +401,11 @@ module back_top
     .ftq_prf_pc_resp_next_pc(ftq_prf_pc_resp_next_pc),
     .ftq_rob_pc_resp_pc(ftq_rob_pc_resp_pc),
     .ftq_rob_pc_resp_is_rvc(ftq_rob_pc_resp_is_rvc),
-    .ftq_commit_info_resp_valid(ftq_commit_info_resp_valid),
-    .ftq_commit_info_resp_pc(ftq_commit_info_resp_pc),
-    .ftq_commit_info_resp_next_pc(ftq_commit_info_resp_next_pc),
-    .ftq_commit_info_resp_pred_taken(ftq_commit_info_resp_pred_taken),
-    .ftq_commit_info_resp_is_rvc(ftq_commit_info_resp_is_rvc),
-    .ftq_commit_info_resp_alt_pred(ftq_commit_info_resp_alt_pred),
-    .ftq_commit_info_resp_pcpn(ftq_commit_info_resp_pcpn),
-    .ftq_commit_info_resp_blk_id(ftq_commit_info_resp_blk_id)
+    .ftq_train_pkt(ftq_train_pkt),
+    .ftq_arch_blk(ftq_arch_blk)
+`ifndef SYNTHESIS
+    ,.ftq_commit_info_resp_pc(ftq_commit_info_resp_pc)
+`endif
   );
 
   // ================= br_redirect + idu
@@ -417,11 +414,11 @@ module back_top
     .exu_mispred(exu2id_mispred), .exu_redirect_pc(exu2id_redirect_pc),
     .exu_redirect_rob_idx(exu2id_redirect_rob_idx), .exu_redirect_rob_flag(exu2id_redirect_rob_flag),
     .exu_ftq_idx(exu2id_ftq_idx), .exu_ftq_offset(exu2id_ftq_offset),
-    .exu_br_pc(exu2id_br_pc), .exu_br_is_rvc(exu2id_br_is_rvc),
+    .exu_br_pc(exu2id_br_pc), .exu_br_is_rvc(exu2id_br_is_rvc), .exu_br_taken(exu2id_br_taken),
     .mispred(dec_bcast_mispred), .redirect_pc(br_redirect_pc),
     .redirect_rob_idx(dec_bcast_redirect_rob_idx), .redirect_rob_flag(dec_bcast_redirect_rob_flag),
     .ftq_idx(br_redirect_ftq_idx), .ftq_offset(br_redirect_ftq_offset),
-    .br_pc(br_redirect_br_pc), .br_is_rvc(br_redirect_is_rvc)
+    .br_pc(br_redirect_br_pc), .br_is_rvc(br_redirect_is_rvc), .br_taken(br_redirect_taken)
   );
   assign br_redirect_mispred = dec_bcast_mispred;
   assign pmu_branch_mispred = dec_bcast_mispred;
@@ -590,7 +587,7 @@ module back_top
     .exu2id_mispred(exu2id_mispred), .exu2id_redirect_pc(exu2id_redirect_pc),
     .exu2id_redirect_rob_idx(exu2id_redirect_rob_idx), .exu2id_redirect_rob_flag(exu2id_redirect_rob_flag),
     .exu2id_ftq_idx(exu2id_ftq_idx), .exu2id_ftq_offset(exu2id_ftq_offset),
-    .exu2id_br_pc(exu2id_br_pc), .exu2id_br_is_rvc(exu2id_br_is_rvc)
+    .exu2id_br_pc(exu2id_br_pc), .exu2id_br_is_rvc(exu2id_br_is_rvc), .exu2id_br_taken(exu2id_br_taken)
   );
 
   // ================= csr
@@ -672,7 +669,6 @@ module back_top
     .rob_commit_uop_ftq_idx(rob_commit_uop_ftq_idx),
     .rob_commit_uop_ftq_offset(rob_commit_uop_ftq_offset),
     .rob_commit_uop_ftq_is_last(rob_commit_uop_ftq_is_last),
-    .rob_commit_uop_br_taken(rob_commit_uop_br_taken),
     .rob_commit_uop_dest_en(rob_commit_uop_dest_en),
     .rob_commit_uop_func7(rob_commit_uop_func7),
     .rob_commit_uop_rob_idx(rob_commit_uop_rob_idx),
@@ -684,7 +680,6 @@ module back_top
     .rob_commit_uop_page_fault_store(rob_commit_uop_page_fault_store),
     .rob_commit_uop_illegal_inst(rob_commit_uop_illegal_inst),
     .rob_commit_uop_type(rob_commit_uop_type),
-    .commit_extra_is_ret(commit_extra_is_ret),
     .rob_bcast_flush(rob_bcast_flush), .flush_pend(rob_flush_q),
     .rob_bcast_mret(rob_bcast_mret), .rob_bcast_sret(rob_bcast_sret),
     .rob_bcast_ecall(rob_bcast_ecall), .rob_bcast_breakpoint(rob_bcast_breakpoint),
@@ -830,16 +825,10 @@ module back_top
     .rob_bcast_flush(rob_bcast_flush), .flush_q(rob_flush_q),
     .rob_bcast_mret(rob_bcast_mret), .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_is_rvc(ftq_rob_pc_resp_is_rvc[0]), .rob_bcast_sret(rob_bcast_sret),
-    .rob_commit_uop_type(rob_commit_uop_type),
-    .rob_commit_uop_br_taken(rob_commit_uop_br_taken),
-    .ftq_commit_pc(ftq_commit_info_resp_pc), .ftq_commit_next_pc(ftq_commit_info_resp_next_pc),
-    .ftq_commit_is_rvc(ftq_commit_info_resp_is_rvc),
     .rob_commit_uop_func7(rob_commit_uop_func7),
-    .rob_commit_valid(rob_commit_valid),
     .out_mispred(out_mispred), .out_no_mispred(out_no_mispred), .out_stall(out_stall),
     .out_redirect_pc(out_redirect_pc), .out_rf_valid(out_rf_valid),
     .out_rf_pc(out_rf_pc), .out_rf_is_rvc(out_rf_is_rvc),
-    .out_commit_entry_uop_diag_val(out_commit_entry_uop_diag_val),
     .csr_status_mstatus_mxr(csr_status_mstatus_mxr), .csr_status_mstatus_sum(csr_status_mstatus_sum),
     .csr_status_mstatus_mprv(csr_status_mstatus_mprv), .csr_status_mstatus_mpp(csr_status_mstatus_mpp),
     .rob_commit_uop_amo_op(rob_commit_uop_amo_op)

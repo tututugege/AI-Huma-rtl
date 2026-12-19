@@ -32,8 +32,6 @@ package rob_pkg;
     logic [FTQ_IDX_WIDTH-1:0]  ftq_idx;
     logic [FTQ_OFFSET_WIDTH-1:0] ftq_offset;
     logic                      ftq_is_last;
-    logic                      br_taken;
-    logic                      is_ret;      // jalr x0, 0(ra): pre-decoded for BPU commit training
     logic                      is_amo_lr;   // func7[6:2] == AMO_LR: pre-decoded for LSU STQ commit
     logic                      rob_flag;
     logic [STQ_IDX_WIDTH-1:0]  stq_idx;
@@ -63,7 +61,6 @@ package rob_pkg;
     logic                     valid;
     logic [ROB_XLEN-1:0]      result;
     logic [ROB_IDX_WIDTH-1:0] rob_idx;
-    logic                     br_taken;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
@@ -80,8 +77,6 @@ package rob_pkg;
     logic                     pf_load;
     logic                     pf_store;
     logic                     sta_clr_load;  // STA port with fault: drop pf_load if the slot has pf_store (AMO)
-    logic                     br_we;
-    logic                     br_taken;
     logic                     illegal;
     logic [4:0]               fflags;
     logic                     fs_off;
@@ -153,18 +148,14 @@ package rob_pkg;
                                                 input logic [CPLT_W-1:0] cplt_bit);
     rob_event_t ev;
     logic has_pf;
-    logic is_br;
     logic mem_port;
     has_pf = wb.pf_inst | wb.pf_load | wb.pf_store;
-    is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR);
     mem_port = is_ld | is_sta;
     ev.cplt_bit = cplt_bit;
     ev.pf_inst = mem_port & wb.pf_inst;
     ev.pf_load = mem_port & wb.pf_load;
     ev.pf_store = mem_port & wb.pf_store;
     ev.sta_clr_load = is_sta & has_pf;
-    ev.br_we = is_br;
-    ev.br_taken = wb.br_taken;
     ev.illegal = wb.illegal;
     ev.fflags = wb.fflags;
     ev.fs_off = wb.fs_off;
@@ -183,9 +174,6 @@ package rob_pkg;
     nxt.illegal_inst = cur.illegal_inst | ev.illegal | (cur.fs_need & ev.fs_off);
     nxt.fflags = cur.fflags | ev.fflags;
     if (ev.sta_clr_load && nxt.pf_store) nxt.pf_load = 1'b0;
-    if (ev.br_we) begin
-      nxt.br_taken = ev.br_taken;
-    end
     return nxt;
   endfunction
 

@@ -144,8 +144,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
 
 `ifdef SYNTHESIS
   // Purely observational retirement/debug signals stripped from synthesis boundary ports (0 functional change)
-  logic [XLEN_BITS-1:0]          ftq_commit_info_resp_pc [COMMIT_WIDTH];
-  logic [XLEN_BITS-1:0]          out_commit_entry_uop_diag_val [COMMIT_WIDTH];
   logic                          out_mispred;
   logic [XLEN_BITS-1:0]          out_redirect_pc;
   logic                          rob_bcast_exception;
@@ -154,7 +152,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   logic                          rob_bcast_mret;
   logic [XLEN_BITS-1:0]          rob_bcast_pc;
   logic                          rob_bcast_sret;
-  logic [COMMIT_WIDTH-1:0]       rob_commit_uop_br_taken;
   logic [5:0]                    rob_commit_uop_dest_areg [COMMIT_WIDTH];
   logic [COMMIT_WIDTH-1:0]       rob_commit_uop_dest_en;
   logic [COMMIT_WIDTH-1:0]       rob_commit_uop_page_fault_inst;
@@ -170,11 +167,17 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   logic unused_obs;
   always_comb begin
     unused_obs = ^{rob_bcast_mret, rob_bcast_sret, rob_bcast_pc,
+                   rob_commit_uop_dest_en,
                    rob_commit_uop_page_fault_inst, rob_commit_uop_page_fault_load,
                    rob_commit_uop_page_fault_store, rob_commit_uop_rob_flag, rob_commit_uop_stq_flag};
     for (int i = 0; i < COMMIT_WIDTH; i++) begin
-      unused_obs ^= ^{rob_commit_uop_rob_idx[i], rob_commit_uop_stq_idx[i]};
+      unused_obs ^= ^{rob_commit_uop_dest_areg[i], rob_commit_uop_rob_idx[i], rob_commit_uop_stq_idx[i]};
     end
+  end
+`else
+  assign rob_commit_uop_br_taken = '0;
+  always_comb begin
+    for (int i = 0; i < COMMIT_WIDTH; i++) out_commit_entry_uop_diag_val[i] = '0;
   end
 `endif
 
@@ -205,15 +208,11 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   fe_ftq_s0_t                     fe2ftq_s0;
   fe_ftq_s2_t                     fe2ftq_s2;
   fe_ftq_pd_t                     fe2ftq_pd;
-  logic [COMMIT_WIDTH-1:0] commit_extra_is_ret;
+  ftq_train_pkt_t                 ftq_train_pkt;
+  ftq_arch_blk_t                  ftq_arch_blk;
   logic [XLEN_BITS-1:0] csr_status_mstatus;
   logic [1:0] csr_status_privilege;
   logic [XLEN_BITS-1:0] csr_status_satp;
-  logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_alt_pred;
-  logic [2:0] ftq_commit_info_resp_pcpn [COMMIT_WIDTH];
-  logic ftq_commit_info_resp_pred_taken [COMMIT_WIDTH];
-  logic ftq_commit_info_resp_is_rvc [COMMIT_WIDTH];
-  logic [FTB_BLK_ID_W-1:0] ftq_commit_info_resp_blk_id [COMMIT_WIDTH];
   logic out_stall;
 
   pmu_ev_core #(.COMMIT_W(COMMIT_WIDTH)) u_pmu_ev (
@@ -225,11 +224,10 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
 
   // ---- back end (explicitly sink diagnostic/debug outputs unused at core_top; no PINMISSING waiver) ----
   logic [XLEN_BITS-1:0]           unused_csr_sstatus;
-  logic [COMMIT_WIDTH-1:0]        unused_ftq_commit_valid;
   logic                           unused_out_no_mispred, unused_ftq2front_ready;
   logic [BACKEND_FETCH_WIDTH-1:0] unused_ftq2front_fire;
   logic                           unused_back_ok;
-  assign unused_back_ok = ^{unused_csr_sstatus, unused_ftq_commit_valid, unused_out_no_mispred,
+  assign unused_back_ok = ^{unused_csr_sstatus, unused_out_no_mispred,
                             unused_ftq2front_ready, unused_ftq2front_fire};
   back_top u_back (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
@@ -248,7 +246,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .fe2ftq_pd(fe2ftq_pd),
     .ftq2fe(ftq2fe),
     .csr_status_sstatus(unused_csr_sstatus),
-    .ftq_commit_info_resp_valid(unused_ftq_commit_valid),
     .out_no_mispred(unused_out_no_mispred),
     .ftq2front_fire(unused_ftq2front_fire),
     .ftq2front_ready(unused_ftq2front_ready),
@@ -281,17 +278,14 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .ptw_walk_resp_leaf_ppn(dtlb_walk_resp_leaf_ppn),
     .ptw_walk_resp_valid(dtlb_walk_resp_valid),
     .ptw_walk_resp_vpn(dtlb_walk_resp_vpn),
-    .commit_extra_is_ret(commit_extra_is_ret),
     .csr_status_mstatus(csr_status_mstatus),
     .csr_status_privilege(csr_status_privilege),
     .csr_status_satp(csr_status_satp),
-    .ftq_commit_info_resp_alt_pred(ftq_commit_info_resp_alt_pred),
+    .ftq_train_pkt(ftq_train_pkt),
+    .ftq_arch_blk(ftq_arch_blk),
+`ifndef SYNTHESIS
     .ftq_commit_info_resp_pc(ftq_commit_info_resp_pc),
-    .ftq_commit_info_resp_pcpn(ftq_commit_info_resp_pcpn),
-    .ftq_commit_info_resp_pred_taken(ftq_commit_info_resp_pred_taken),
-    .ftq_commit_info_resp_is_rvc(ftq_commit_info_resp_is_rvc),
-    .ftq_commit_info_resp_blk_id(ftq_commit_info_resp_blk_id),
-    .out_commit_entry_uop_diag_val(out_commit_entry_uop_diag_val),
+`endif
     .out_mispred(out_mispred),
     .out_redirect_pc(out_redirect_pc),
     .out_stall(out_stall),
@@ -330,7 +324,6 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .rob_bcast_mret(rob_bcast_mret),
     .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_sret(rob_bcast_sret),
-    .rob_commit_uop_br_taken(rob_commit_uop_br_taken),
     .rob_commit_uop_dest_areg(rob_commit_uop_dest_areg),
     .rob_commit_uop_dest_en(rob_commit_uop_dest_en),
     .rob_commit_uop_page_fault_inst(rob_commit_uop_page_fault_inst),
@@ -357,20 +350,8 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .ftq2fe,
     .rob_bcast_fence,
     .rob_bcast_fence_i,
-    .rob_bcast_interrupt(rob_bcast_interrupt || rob_bcast_flush_self),
-    .rob_commit_valid,
-    .rob_commit_uop_type,
-    .rob_commit_uop_br_taken,
-    .rob_commit_uop_dest_en,
-    .rob_commit_uop_dest_areg,
-    .out_commit_entry_uop_diag_val,
-    .commit_extra_is_ret,
-    .ftq_commit_info_resp_pc,
-    .ftq_commit_info_resp_pred_taken,
-    .ftq_commit_info_resp_is_rvc,
-    .ftq_commit_info_resp_alt_pred,
-    .ftq_commit_info_resp_pcpn,
-    .ftq_commit_info_resp_blk_id,
+    .ftq_train_pkt,
+    .ftq_arch_blk,
     .csr_status_satp,
     .csr_status_privilege,
     .csr_status_mstatus,

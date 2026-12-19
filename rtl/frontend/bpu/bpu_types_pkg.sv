@@ -26,7 +26,6 @@ package bpu_types_pkg;
   localparam int EX_TAGE_URST  = 11;
   localparam int FTB_ITT_N     = 512;
   localparam int FTB_ITT_IDX_W = $clog2(FTB_ITT_N);         // 9
-  localparam int FTB_BRQ_N     = 16;
   localparam int FTB_REC_N     = 512;
   localparam int FTB_REC_W     = 9;
   localparam int FTB_RF_REC_N  = 256;
@@ -158,7 +157,7 @@ package bpu_types_pkg;
 
   typedef struct packed {
     logic [3:0] offset; logic carried, is_rvc; logic [2:0] br_type;
-    logic actual_dir, pred_dir, alt_pred; logic [PCPN_W-1:0] pcpn; logic [XLEN_BITS-1:0] target;
+    logic actual_dir, pred_dir; logic [XLEN_BITS-1:0] target;
   } ftb_br_upd_t;
 
   typedef struct packed { logic hit; logic [1:0] way; ftb_ent_t ent; } ftb1_lookup_meta_t;
@@ -341,6 +340,7 @@ package bpu_types_pkg;
     logic [FTB_BLK_ID_W-1:0] rec_id;
     logic [FTB_SLOTS-1:0]    sc_pred_mask;
     logic [FTB_SLOTS-1:0]    sc_low_conf_mask;
+    logic [NLANE-1:0]        can_skip_mask;
     blk_t                    blk;
     pred_t                   s3_fin;
     logic [NLANE-1:0]        s3_pred_dir;

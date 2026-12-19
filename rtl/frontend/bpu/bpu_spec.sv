@@ -4,13 +4,11 @@
 module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; (
   input  logic                clk,
   input  logic                rst_n,
-  // commit stream (architectural copies)
-  input  logic [NCOMMIT-1:0]  upd_valid,
-  input  logic [XLEN_BITS-1:0] base_pc  [NCOMMIT],
-  input  logic [2:0]          br_type  [NCOMMIT],
-  input  logic [NCOMMIT-1:0]  actual_dir,
-  input  logic [NCOMMIT-1:0]  upd_is_rvc,
-  input  logic [XLEN_BITS-1:0] target   [NCOMMIT],
+  // Single-block/cycle architectural history & RAS update from FTQ train_ptr (EXP-109)
+  input  logic                arch_taken_valid,
+  input  logic [HSYM_W-1:0]   arch_hsym,
+  input  logic [1:0]          arch_ras_op,
+  input  logic [XLEN_BITS-1:0] arch_ras_val,
   // !refetch && !issue restore command (S2 or S3 override: 0..1 symbol, 0..1 RAS op)
   input  logic [1:0]          h_mode,
   input  hist_ck_t            h_ck,
@@ -62,24 +60,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   logic [RASQ_N-1:0][RASQ_W-1:0]      nos_q, nos_d;
   rptr_t                  rp_q;
 
-  // ---- Commit stream -> architectural history (0..8 symbols) ----
-  logic [23:0] arch_d_bits;
-  logic [3:0]  arch_sym_n;
-
-  always_comb begin
-    logic [2:0] hs_t;
-    arch_d_bits = '0;
-    arch_sym_n  = '0;
-    hs_t        = '0;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      hs_t = hsym_of(base_pc[i], target[i]);
-      if (upd_valid[i] && (br_type[i] != BR_NONCTL) && actual_dir[i]) begin
-        arch_d_bits = {arch_d_bits[20:0], hs_t[0], hs_t[1], hs_t[2]};
-        arch_sym_n  = arch_sym_n + 4'd1;
-      end
-    end
-  end
-
+  // ---- Single-block/cycle architectural history update (0 or 1 symbol = 3 bits!) ----
   typedef struct packed {
     logic [ARCH_SR_W-1:0] sr;
     ex_fh_t               ex_fh;
@@ -87,90 +68,36 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     bt_fh_t               bt_fh;
   } arch_hist_t;
 
-  function automatic arch_hist_t arch_push_vec(
+  function automatic arch_hist_t arch_push_one(
     input logic [ARCH_SR_W-1:0] sr,
     input ex_fh_t               ex_fh,
     /* verilator lint_off UNUSEDSIGNAL */
     input sc_fh_t               sc_fh,
     /* verilator lint_on UNUSEDSIGNAL */
     input bt_fh_t               bt_fh,
-    input logic [3:0]           sn,
-    input logic [23:0]          d
+    input logic                 en,
+    input logic [HSYM_W-1:0]    sym
   );
-    arch_hist_t  res;
-    logic [5:0]  nb;
-    logic [23:0] keep, din, din_of;
-    logic [23:0] ex_outw [EX_TN];
-    logic [23:0] sc_outw [SC_GEHL_N];
-    logic [23:0] bt_outw [BT_TN];
+    arch_hist_t res;
+    logic [2:0] d;
+    res.sr    = sr;
+    res.ex_fh = ex_fh;
+    res.sc_fh = sc_fh;
+    res.bt_fh = bt_fh;
+    if (!en) return res;
 
-    nb = {2'b0, sn} + {1'b0, sn, 1'b0}; // 3 * sn (0..24)
-    for (int u = 0; u < 24; u++) begin
-      keep[u] = (6'(u) < nb);
-      din[u]  = d[u] && keep[u];
-    end
-    din_of = '0;
-    for (int c = 1; c <= 8; c++) begin
-      if (sn == 4'(c)) begin
-        for (int j = 0; j < 3 * c; j++) din_of[j] = d[3 * c - 1 - j];
-      end
-    end
-    res.sr = (sr << nb) | {{(ARCH_SR_W - 24){1'b0}}, din};
+    // Push bit 0, then bit 1, then bit 2 (d[2]=sym[0] oldest, d[0]=sym[2] newest)
+    d = {sym[0], sym[1], sym[2]};
+    res.sr = {sr[ARCH_SR_W-4:0], d};
 
-    // Exiting bit windows for ExTAGE (6), SC (2: g=1,2), BackTAGE (4)
-    for (int i = 0; i < EX_TN; i++) begin
-      logic [23:0] raw_o;
-      raw_o = '0;
-      for (int j = 0; j < 24; j++) begin
-        if (j < ex_ghr_len(i)) raw_o[j] = sr[ex_ghr_len(i) - 1 - j];
-        else                   raw_o[j] = din_of[j - ex_ghr_len(i)];
-      end
-      ex_outw[i] = '0;
-      for (int c = 1; c <= 8; c++) begin
-        if (sn == 4'(c)) begin
-          for (int u = 0; u < 3 * c; u++) ex_outw[i][u] = raw_o[3 * c - 1 - u];
-        end
-      end
-    end
-
-    sc_outw[0] = '0;
-    for (int g = 1; g < SC_GEHL_N; g++) begin
-      logic [23:0] raw_o;
-      raw_o = '0;
-      for (int j = 0; j < 24; j++) begin
-        if (j < sc_ghr_len(g)) raw_o[j] = sr[sc_ghr_len(g) - 1 - j];
-        else                   raw_o[j] = din_of[j - sc_ghr_len(g)];
-      end
-      sc_outw[g] = '0;
-      for (int c = 1; c <= 8; c++) begin
-        if (sn == 4'(c)) begin
-          for (int u = 0; u < 3 * c; u++) sc_outw[g][u] = raw_o[3 * c - 1 - u];
-        end
-      end
-    end
-
-    for (int i = 0; i < BT_TN; i++) begin
-      logic [23:0] raw_o;
-      raw_o = '0;
-      for (int j = 0; j < 24; j++) begin
-        // All bt_ghr_len >= 80 > 24, so raw_o always comes from sr
-        raw_o[j] = sr[bt_ghr_len(i) - 1 - j];
-      end
-      bt_outw[i] = '0;
-      for (int c = 1; c <= 8; c++) begin
-        if (sn == 4'(c)) begin
-          for (int u = 0; u < 3 * c; u++) bt_outw[i][u] = raw_o[3 * c - 1 - u];
-        end
-      end
-    end
-
-    // Parallel folded-history updates
     for (int k = 0; k < EX_FH_K; k++) begin
       for (int i = 0; i < EX_TN; i++) begin
         logic [EX_FH_W-1:0] acc;
-        acc = rotl_sym_ex(ex_fh[k][i], sn, ex_fh_len(k));
-        for (int u = 0; u < 24; u++) begin
-          acc = acc ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(ex_outw[i][u]) << (ex_ghr_len(i) % ex_fh_len(k))),
+        logic [2:0]         out3;
+        out3 = {sr[ex_ghr_len(i)-1], sr[ex_ghr_len(i)-2], sr[ex_ghr_len(i)-3]};
+        acc  = rotl_sym_ex(ex_fh[k][i], 4'd1, ex_fh_len(k));
+        for (int u = 0; u < 3; u++) begin
+          acc = acc ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(out3[u]) << (ex_ghr_len(i) % ex_fh_len(k))),
                                     u % ex_fh_len(k), ex_fh_len(k));
         end
         res.ex_fh[k][i] = acc;
@@ -180,12 +107,15 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     res.sc_fh.f0 = res.sr[3:0];
     begin
       logic [EX_FH_W-1:0] acc1, acc2;
-      acc1 = rotl_sym_ex({3'd0, sc_fh.f1}, sn, SC_FH_LEN);
-      acc2 = rotl_sym_ex({3'd0, sc_fh.f2}, sn, SC_FH_LEN);
-      for (int u = 0; u < 24; u++) begin
-        acc1 = acc1 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(sc_outw[1][u]) << (sc_ghr_len(1) % SC_FH_LEN)),
+      logic [2:0]         o1, o2;
+      o1   = {sr[sc_ghr_len(1)-1], sr[sc_ghr_len(1)-2], sr[sc_ghr_len(1)-3]};
+      o2   = {sr[sc_ghr_len(2)-1], sr[sc_ghr_len(2)-2], sr[sc_ghr_len(2)-3]};
+      acc1 = rotl_sym_ex({3'd0, sc_fh.f1}, 4'd1, SC_FH_LEN);
+      acc2 = rotl_sym_ex({3'd0, sc_fh.f2}, 4'd1, SC_FH_LEN);
+      for (int u = 0; u < 3; u++) begin
+        acc1 = acc1 ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(o1[u]) << (sc_ghr_len(1) % SC_FH_LEN)),
                                     u % SC_FH_LEN, SC_FH_LEN);
-        acc2 = acc2 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(sc_outw[2][u]) << (sc_ghr_len(2) % SC_FH_LEN)),
+        acc2 = acc2 ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(o2[u]) << (sc_ghr_len(2) % SC_FH_LEN)),
                                     u % SC_FH_LEN, SC_FH_LEN);
       end
       res.sc_fh.f1 = acc1[SC_FH_LEN-1:0];
@@ -194,22 +124,23 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
     for (int i = 0; i < BT_TN; i++) begin
       logic [EX_FH_W-1:0] a0, a1, a2;
-      a0 = rotl_sym_ex({3'd0, bt_fh.f0[i]}, sn, bt_fh_len(0));
-      a1 = rotl_sym_ex(bt_fh.f1[i],         sn, bt_fh_len(1));
-      a2 = rotl_sym_ex({1'b0, bt_fh.f2[i]}, sn, bt_fh_len(2));
-      for (int u = 0; u < 24; u++) begin
-        a0 = a0 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(0))),
+      logic [2:0]         ob;
+      ob = {sr[bt_ghr_len(i)-1], sr[bt_ghr_len(i)-2], sr[bt_ghr_len(i)-3]};
+      a0 = rotl_sym_ex({3'd0, bt_fh.f0[i]}, 4'd1, bt_fh_len(0));
+      a1 = rotl_sym_ex(bt_fh.f1[i],         4'd1, bt_fh_len(1));
+      a2 = rotl_sym_ex({1'b0, bt_fh.f2[i]}, 4'd1, bt_fh_len(2));
+      for (int u = 0; u < 3; u++) begin
+        a0 = a0 ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(ob[u]) << (bt_ghr_len(i) % bt_fh_len(0))),
                                 u % bt_fh_len(0), bt_fh_len(0));
-        a1 = a1 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(1))),
+        a1 = a1 ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(ob[u]) << (bt_ghr_len(i) % bt_fh_len(1))),
                                 u % bt_fh_len(1), bt_fh_len(1));
-        a2 = a2 ^ rotl_const_ex(EX_FH_W'(din[u]) ^ (EX_FH_W'(bt_outw[i][u]) << (bt_ghr_len(i) % bt_fh_len(2))),
+        a2 = a2 ^ rotl_const_ex(EX_FH_W'(d[u]) ^ (EX_FH_W'(ob[u]) << (bt_ghr_len(i) % bt_fh_len(2))),
                                 u % bt_fh_len(2), bt_fh_len(2));
       end
       res.bt_fh.f0[i] = a0[8:0];
       res.bt_fh.f1[i] = a1[11:0];
       res.bt_fh.f2[i] = a2[10:0];
     end
-
     return res;
   endfunction
 
@@ -228,85 +159,25 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
   arch_hist_t arch_next_st;
   always_comb begin
-    arch_next_st = arch_push_vec(arch_sr_q, arch_ex_fh_q, arch_sc_fh_q, arch_bt_fh_q, arch_sym_n, arch_d_bits);
+    arch_next_st = arch_push_one(arch_sr_q, arch_ex_fh_q, arch_sc_fh_q, arch_bt_fh_q, arch_taken_valid, arch_hsym);
     arch_sr_d    = arch_next_st.sr;
     arch_ex_fh_d = arch_next_st.ex_fh;
     arch_sc_fh_d = arch_next_st.sc_fh;
     arch_bt_fh_d = arch_next_st.bt_fh;
   end
 
-  // ---- Parallel 3-level Kogge-Stone architectural RAS update (8 commit lanes) ----
-  typedef struct packed {
-    logic signed [4:0]    d;
-    logic [RAS_CNT_W-1:0] lo;
-    logic [RAS_CNT_W-1:0] hi;
-  } ras_op_t;
-
-  function automatic logic [RAS_CNT_W-1:0] ras_clamp_add(input logic [RAS_CNT_W-1:0] x,
-                                                         input logic signed [4:0] d,
-                                                         input logic [RAS_CNT_W-1:0] lo,
-                                                         input logic [RAS_CNT_W-1:0] hi);
-    logic signed [RAS_CNT_W+1:0] s;
-    s = $signed({2'b00, x}) + $signed({{(RAS_CNT_W-3){d[4]}}, d});
-    if (s < $signed({2'b00, lo}))      return lo;
-    else if (s > $signed({2'b00, hi})) return hi;
-    else                               return s[RAS_CNT_W-1:0];
-  endfunction
-
-  function automatic ras_op_t ras_compose(input ras_op_t a, input ras_op_t b);
-    ras_op_t c;
-    c.d  = a.d + b.d;
-    c.lo = ras_clamp_add(a.lo, b.d, b.lo, b.hi);
-    c.hi = ras_clamp_add(a.hi, b.d, b.lo, b.hi);
-    return c;
-  endfunction
-
-  logic [NCOMMIT-1:0]     c_push;
-  logic [FTB_VA_BITS-1:0] c_val [NCOMMIT];
-  logic [RAS_PTR_W-1:0]   ptr_after [NCOMMIT];
-
+  // ---- Single-op architectural RAS update (replaces 3-level Kogge-Stone 8-lane prefix tree!) ----
   always_comb begin
-    logic [NCOMMIT-1:0]   c_pop, c_eff_pop;
-    ras_op_t              p0 [NCOMMIT], p1 [NCOMMIT], p2 [NCOMMIT], p3 [NCOMMIT];
-    logic [RAS_CNT_W-1:0] cnt_before [NCOMMIT];
-
-    for (int i = 0; i < NCOMMIT; i++) begin
-      c_push[i] = upd_valid[i] && (br_type[i] == BR_CALL || br_type[i] == BR_ICALL);
-      c_pop[i]  = upd_valid[i] && (br_type[i] == BR_RET);
-      c_val[i]  = sv39_pack(base_pc[i] + (upd_is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4)));
-      if (c_push[i])      p0[i] = '{d:  5'sd1, lo: RAS_CNT_W'(1), hi: RAS_CNT_W'(RAS_DEPTH)};
-      else if (c_pop[i])  p0[i] = '{d: -5'sd1, lo: RAS_CNT_W'(0), hi: RAS_CNT_W'(RAS_DEPTH - 1)};
-      else                p0[i] = '{d:  5'sd0, lo: RAS_CNT_W'(0), hi: RAS_CNT_W'(RAS_DEPTH)};
-    end
-
-    for (int i = 0; i < NCOMMIT; i++) p1[i] = (i >= 1) ? ras_compose(p0[i-1], p0[i]) : p0[i];
-    for (int i = 0; i < NCOMMIT; i++) p2[i] = (i >= 2) ? ras_compose(p1[i-2], p1[i]) : p1[i];
-    for (int i = 0; i < NCOMMIT; i++) p3[i] = (i >= 4) ? ras_compose(p2[i-4], p2[i]) : p2[i];
-
-    cnt_before[0] = aras_q.cnt;
-    for (int i = 1; i < NCOMMIT; i++) begin
-      cnt_before[i] = ras_clamp_add(aras_q.cnt, p3[i-1].d, p3[i-1].lo, p3[i-1].hi);
-    end
-    for (int i = 0; i < NCOMMIT; i++) begin
-      c_eff_pop[i] = c_pop[i] && (cnt_before[i] != '0);
-    end
-
-    begin
-      logic signed [4:0] d0 [NCOMMIT], d1 [NCOMMIT], d2 [NCOMMIT], d3 [NCOMMIT];
-      for (int i = 0; i < NCOMMIT; i++) d0[i] = c_push[i] ? 5'sd1 : (c_eff_pop[i] ? -5'sd1 : 5'sd0);
-      for (int i = 0; i < NCOMMIT; i++) d1[i] = (i >= 1) ? (d0[i-1] + d0[i]) : d0[i];
-      for (int i = 0; i < NCOMMIT; i++) d2[i] = (i >= 2) ? (d1[i-2] + d1[i]) : d1[i];
-      for (int i = 0; i < NCOMMIT; i++) d3[i] = (i >= 4) ? (d2[i-4] + d2[i]) : d2[i];
-      for (int i = 0; i < NCOMMIT; i++) ptr_after[i] = aras_q.ptr + RAS_PTR_W'(d3[i]);
-    end
-
-    aras_d.cnt = ras_clamp_add(aras_q.cnt, p3[NCOMMIT-1].d, p3[NCOMMIT-1].lo, p3[NCOMMIT-1].hi);
-    aras_d.ptr = ptr_after[NCOMMIT-1];
-    for (int e = 0; e < RAS_DEPTH; e++) begin
-      aras_d.st[e] = aras_q.st[e];
-      for (int i = 0; i < NCOMMIT; i++) begin
-        if (c_push[i] && (ptr_after[i] == RAS_PTR_W'(e))) aras_d.st[e] = c_val[i];
-      end
+    logic [RAS_PTR_W-1:0] next_ptr;
+    aras_d   = aras_q;
+    next_ptr = aras_q.ptr + RAS_PTR_W'(1);
+    if (arch_ras_op == 2'd1) begin
+      aras_d.ptr          = next_ptr;
+      aras_d.st[next_ptr] = sv39_pack(arch_ras_val);
+      if (aras_q.cnt < RAS_CNT_W'(RAS_DEPTH)) aras_d.cnt = aras_q.cnt + RAS_CNT_W'(1);
+    end else if (arch_ras_op == 2'd2 && aras_q.cnt != '0) begin
+      aras_d.ptr = aras_q.ptr - RAS_PTR_W'(1);
+      aras_d.cnt = aras_q.cnt - RAS_CNT_W'(1);
     end
   end
 

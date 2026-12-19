@@ -64,7 +64,7 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 | 出 | `ftq2fe`（`ftq_fe_view_t`）、`ftq2front_fire [BACKEND_FETCH_WIDTH]`、`ftq2front_ready` | FTQ 给前端的视图、本拍接收的取指槽、能否接收 |
 | 入 | `dcache2lsu_*`、`peripheral_resp_*`、`ptw_walk_resp_*`、`ptw_walk_req_ready` | 访存子系统、MMIO、页表遍历的响应 |
 | 入 | `interrupt_inject_*` | 外部中断线，直接进 `csr` |
-| 出 | `out_mispred`、`out_no_mispred`、`out_stall`、`out_redirect_pc`、`out_rf_valid / _pc / _is_rvc / _type / _blk`、`ftq_commit_info_*`、`commit_extra_*`、`out_commit_entry_uop_diag_val` | 给前端的重定向、停顿、BPU 训练和修复数据 |
+| 出 | `out_mispred`、`out_no_mispred`、`out_stall`、`out_redirect_pc`、`out_rf_valid / _pc / _is_rvc / _type / _blk`、`ftq_train_pkt`、`ftq_arch_blk`（EXP-109 单分支/拍训练包 + 单块/拍架构 GHR/RAS 更新，替代原 8 路 `ftq_commit_info_*`/`commit_extra_is_ret`/`out_commit_entry_uop_diag_val`） | 给前端的重定向、停顿、BPU 训练和修复数据 |
 | 出 | `rob_commit_*`、`rob_bcast_*`（flush、fence、fence_i、exception、interrupt、mret、sret、pc） | 提交信息和 ROB 广播，给前端、difftest 和测试台；其中 `rob_bcast_flush` 是 ROB 这一拍的决定（**未推迟**），`rob_bcast_fence`、`rob_bcast_fence_i` 是推迟一拍之后的值 |
 | 出 | `csr_status_{mstatus, sstatus, satp, privilege}` | CSR 状态 |
 | 出 | `lsu2dcache_*`、`peripheral_req_*`、`ptw_walk_req_*`、`ptw_walk_flush`、`ptw_walk_resp_consumed` | 发往访存子系统和 PTW |

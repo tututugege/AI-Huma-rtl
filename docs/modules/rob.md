@@ -9,6 +9,9 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 
 # rob 设计文档
 
+> **2026-12-19 EXP-109（`rtl/bpu-ftq-train`：FTQ 原地 `train_ptr` 排空，删除 ROB `br_taken`/`is_ret`）**：
+> - 删除 `rob_entry_t` 中的 `br_taken`（1b）与 `is_ret`（1b）（每项位宽 50b → **48b**）、`rob_wb_t.br_taken`、`rob_event_t.{br_we, br_taken}`、`rob_commit_uop_br_taken` 与 `commit_extra_is_ret` 端口；BPU 提交训练完全改由 `ftq_ibuf` 原地 `train_ptr` 从 `ftq_bpu.kind_q` 与 `end_off/end_taken` 供给。
+
 > **Wave 3D W10A 协同（`rtl/w3d-lsu-exu-timing`）**：`lp_rawq` 输出端新增 1 拍 `vio_req_q` 寄存后，`rob_core.sv` 将正常提交使能 `can_norm_commit` 增加 `&& !(|vio_valid)` 门控（仅在存在有效 RAW 违例写回的该拍暂停 1 拍正常提交，中断不受影响），确保违例年轻 load 在 `flush_self` 锁存前绝不会与对应 store 同拍退休（同步对齐 `trace-model` `Rob.cpp`）。
 
 > **2026-12-11 `rtl/rob-0cyc`（纯 0-cycle 关键路径、边界输出锥与逻辑级数压减）**：
