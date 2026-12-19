@@ -52,6 +52,8 @@ package exu_fu_pkg;
     logic       sext_h;
     logic       rev8;
     logic       orcb;
+    logic       czero;     // Zicond conditional zero (czero.eqz / czero.nez)
+    logic       czero_nez; // 1 = czero.nez, 0 = czero.eqz
     // rv64 *W instructions (is_word): operand preconditioning and result sign-extension
     logic       w_res;     // result = sext32(result[31:0])
     logic       w_zext_a;  // operand1 = zext32(operand1) before the adder / shifter (add.uw, shNadd.uw, slli.uw, srlw)
@@ -80,13 +82,14 @@ package exu_fu_pkg;
     localparam logic [6:0] F7_BCLR   = 7'h24;
     localparam logic [6:0] F7_BSET   = 7'h14;
     localparam logic [6:0] F7_BINV   = 7'h34;
+    localparam logic [6:0] F7_CZERO  = 7'h07;
 
     alu_ctl_t   ctl;
     logic [6:0] func7;
     logic       op_is_add, op_is_wfi, imm_form, reg_form;
     logic       f3_sub, f3_sll, f3_slt, f3_sltu, f3_xor, f3_srl, f3_or, f3_and;
     logic       f7_base, f7_bclr, f7_bset, f7_binv, f7_rot;
-    logic       alt_r, shadd_r, mm_r, pack_r;
+    logic       alt_r, shadd_r, mm_r, pack_r, czero_r;
     logic       sll_s, rol_s, srl_s, sra_s, ror_s, bclr_s, bset_s, binv_s, bext_s, unary_s, rev8_s, orcb_s;
     logic       srl_other, uw_add, uw_sll;
 
@@ -112,6 +115,7 @@ package exu_fu_pkg;
     shadd_r   = (func7 == F7_SHADD) && reg_form;
     mm_r      = (func7 == F7_MINMAX) && reg_form;
     pack_r    = (func7 == F7_PACK) && reg_form;
+    czero_r   = (func7 == F7_CZERO) && reg_form;
 
     sll_s     = f3_sll && f7_base;
     rol_s     = f3_sll && f7_rot && reg_form;
@@ -125,7 +129,7 @@ package exu_fu_pkg;
     rev8_s    = f3_srl && f7_binv && imm_form && (imm_lo == 5'd24);
     orcb_s    = f3_srl && f7_bset && imm_form && (imm_lo == 5'd7);
     srl_other = alt_r || (func7[5] && imm_form) || f7_rot || f7_bclr || (f7_binv && imm_form)
-             || (f7_bset && imm_form) || mm_r;
+             || (f7_bset && imm_form) || mm_r || czero_r;
     srl_s     = f3_srl && !srl_other;
     uw_add    = is_word && reg_form && (func7 == F7_PACK) && f3_sub;
     uw_sll    = is_word && imm_form && f3_sll && (func7 == F7_PACK);
@@ -137,7 +141,7 @@ package exu_fu_pkg;
       ctl.add_shamt = {shadd_r && (f3_xor || f3_or), shadd_r && (f3_slt || f3_or)};
       ctl.slt       = f3_slt && !(shadd_r || mm_r);
       ctl.sltu      = f3_sltu && !mm_r;
-      ctl.lg_and    = (f3_and && !(mm_r || pack_r)) || bclr_s;
+      ctl.lg_and    = (f3_and && !(mm_r || pack_r || czero_r)) || bclr_s;
       ctl.lg_or     = (f3_or && !(mm_r || shadd_r)) || bset_s;
       ctl.lg_xor    = (f3_xor && !(shadd_r || mm_r || pack_r)) || binv_s;
       ctl.lg_inv_b  = (alt_r && (f3_and || f3_or || f3_xor)) || bclr_s;
@@ -159,6 +163,8 @@ package exu_fu_pkg;
       ctl.sext_h    = unary_s && (imm_lo == 5'd5);
       ctl.rev8      = rev8_s;
       ctl.orcb      = orcb_s;
+      ctl.czero     = czero_r && (f3_srl || f3_and);
+      ctl.czero_nez = czero_r && f3_and;
       ctl.w_res     = is_word && !uw_add && !uw_sll && !(shadd_r && (f3_slt || f3_xor || f3_or));
       ctl.w_zext_a  = uw_add || uw_sll || (is_word && shadd_r) || (is_word && srl_s);
       ctl.w_sext_a  = is_word && sra_s;

@@ -17,7 +17,7 @@ RTL_ROOT=${RTL_ROOT:-$(cd "$_env_dir/.." && pwd)}
 AI_HUMA_ROOT=${AI_HUMA_ROOT:-$(cd "$RTL_ROOT/.." && pwd)}
 TTG_PROGS=${TTG_PROGS:-$RTL_ROOT/build/progs}
 FM_GIT=${FM_GIT:-$AI_HUMA_ROOT/function-model}
-FM_REV=${FM_REV:-6d020c7}
+FM_REV=${FM_REV:-18982de}
 TTG_BIG=${TTG_BIG:-$RTL_ROOT/programs/big}
 TM=${TM:-$AI_HUMA_ROOT/trace-model/build/simulator}
 export RTL_ROOT AI_HUMA_ROOT TTG_PROGS TTG_BIG TM FM_GIT FM_REV

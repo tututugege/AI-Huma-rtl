@@ -9,6 +9,10 @@ depth: 17 层 / 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `dc-ultra-
 
 # exu_fu 设计文档
 
+> **2026-12-19 `rtl/zicond`（新增 RISC-V `Zicond` 扩展：`czero.eqz` / `czero.nez`）**：
+> - **`exu_fu_pkg.sv`**：`alu_ctl_t` 新增 `czero`、`czero_nez` 2 bit 预译码控制位；`alu_decode_fn` 增加 `F7_CZERO = 7'h07`、`czero_r = (func7 == F7_CZERO) && reg_form`，并在 `srl_other` 与 `ctl.lg_and` 中排除 `czero_r` 避免 `srl`/`and` 共触发（`idu_ctrl_decode.sv` 对 `OP` + `funct7 != 1` 已直接路由至 `CLS_OP_ALU`）。
+> - **`alu.sv`**：纯组合计算 `opb_zero = (opb == '0)`、`czero_zero = ctl.czero_nez ? !opb_zero : opb_zero`、`czero_res = czero_zero ? '0 : opa`，与 `pack_res` 共享 `u_res` 的 `src[6]` 槽位（`NSRC = 8` 保持 2 的幂，不增加 `ttg_onehot_mux` 树深与关键路径延迟）。
+
 > **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W16a + W16d）**：
 > - **W16a（`div_core.sv` / `div_unit.sv`，Type B）**：将整数除法器由单拍双步 Radix-16（4 bit/拍，55 级，`DIV_MAX_LATENCY = 17`）改为 **单步 Radix-4（2 bit/拍，early-out 3..33 拍，`DIV_MAX_LATENCY = 33`，`CW = 6`、`lat_m1[5:0]`）**，仅需单级 3 路并行 66-bit Kogge-Stone 减法比较（`1d/2d/3d`），将 `div_core` 组合深度减半；同步更新 `trace-model` `config.h`（`CONFIG_DIV_LATENCY = 33`）与 `Fu.h::div_radix4_latency` 并由 `make cfg` 重新生成 `ttg_cfg_pkg.sv`。
 > - **W16d（`mul_core.sv`，Type A 0-cycle）**：将原集中于 Stage 2（`t+2`）的 128-bit Kogge-Stone 末级进位传播加法跨 `t+1 → t+2` 边界拆分为 **8×16-bit Kogge-Stone 进位选择（Carry-Select）**：Stage 1（`t+1`）Wallace 压缩后并行计算 8 个 16-bit 块的 `s0_d[0..7]`、`s1_d[1..7]` 与块级 `bg_d[0..6]/bp_d[1..6]` 并寄存（共 253 FF，少于原 256 FF `sum_q/car_q`）；Stage 2（`t+2`）仅做 3 级 7-bit Kogge-Stone 块间进位前缀 + 16-bit 2:1 选择与高低半字输出，显著压低 `mul_core → prf → exu/u_slot` 关键路径。
@@ -88,7 +92,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `exu_fu_pkg.sv` | — | AMO 编码、`MUL_NUM`、`DIV_NUM`、`alu_ctl_t`、`fu_uop_t` / `fp_uop_t`（uop 类型与宽度用 `dis_pkg::uop_op_e` / `UOP_TYPE_W`） |
-| `alu.sv` | — | 整数 ALU（RV64I、*W、Zba / Zbb / Zbs / Zbc 子集） |
+| `alu.sv` | — | 整数 ALU（RV64I、*W、Zba / Zbb / Zbs / Zicond 子集） |
 | `alu_decode.sv` | — | 把 `op / func3 / func7 / imm[4:0]` 译成 `alu_ctl_t` 的互斥选择位 |
 | `alu_shift.sv`、`alu_clmul.sv`、`alu_bitcnt.sv` | — | 漏斗移位器、无进位乘法、clz / ctz / cpop / sext / rev8 / orc.b |
 | `bru.sv` | — | 分支：条件、目标、误预测判定 |
@@ -185,6 +189,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `ALU_NUM`、`BRU_NUM`、`LSU_AGU_COUNT`、`LSU_SDU_COUNT`、`MUL_MAX_LATENCY`、`DIV_MAX_LATENCY`、`FP_FMA_LAT`、`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_S_LAT`、`FP_FSQRT_S_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`、`FPRF_NUM`（`ttg_cfg_pkg`）；`MUL_NUM`、`DIV_NUM`（`exu_fu_pkg`）；`mul_core` 的 `STRUCT`（由 `SYNTHESIS` 决定，`mul_pipe` 的 `DEPTH`、`UOP_T`、`div_core` 的 `LAT` 是实例化参数）；`SYNTHESIS`（`fp_core` 和 `mul_core` 的两套实现）。
 
 ## 10. 变更记录
+- 2026-12-19（`rtl/zicond`）：新增 RISC-V `Zicond`（`czero.eqz` / `czero.nez`，`OP` + `funct7 = 7'h07`，`funct3 = 5 / 7`）：`exu_fu_pkg.sv` 的 `alu_ctl_t` 新增 `czero`、`czero_nez` 并于 `alu_decode_fn` 在 `srl_other` 与 `ctl.lg_and` 中排除 `czero_r`；`alu.sv` 新增 `opb_zero` 判零与 `czero_res` 并与 `pack_res` 共享 `src[6]` 保持 `NSRC = 8` 树深不变；新增定向测试 `programs/directed/zicond_test.S`。
 - 2026-12-16（`rtl/wave1-0cyc`，纯 0-cycle Wall E）：`fp_div_core.sv` 将 `accept` 拍拆分为 S0（译码/特殊值/`clz64`/`ea,eb`）+ S1（首 `run` 拍纯 FF 次正规移位 + 预对齐 + FDIV 单级 Radix-4 并行产 `q0,q1,q2`），复用 `rem_q/dvs_q/quo_q` 仅增 1-bit `prep_q`，严格保持 `fdiv.s=11 / fsqrt.s=13 / fdiv.d=19 / fsqrt.d=23` 拍总延迟与 IEEE-754 位级等价；新增 `tests/fp_div_0cyc_eq/`（sim + `-DSYNTHESIS` + 故障注入）。
 - 2026-12-02（`EXP-081`，核心时序 Wave 2）：① `fp_fma_core` 由 4 拍拆为 **6 拍**（S0 译码 + 4 路 27×27 部分积 → S1 106b 求和 + C 对齐 → S2 163b 加减 → S3 163b CLZ/规格化 → S4 次正规/舍入/打包；`trace-model` `CFG_FP_FMA_LAT 5→7`，`ttg_cfg_pkg` `FP_FMA_LAT = 6`）；② `fp_fcvt_core` 在既有 2 拍延迟（`FP_MISC_LAT = 2`，0 延迟/0 IPC 变化）内拆分为 2 级流水（`fp_pipe_unit` `g_misc` 同步直出，`fp_synth_check` 2,349,995 向量全 0 差）。12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `0.50ns`）：`exu` 关键路径 **`0.91 → 0.78 ns`**（WNS `−0.49 → −0.36 ns`，reg2reg `−0.35 ns`，~**1.28–1.30 GHz / +16.7% Fmax**），逻辑级数 48 → **18 层**，面积 **`76.86k µm²`**，`fp_fma_core` 与 `fp_fcvt_core` 双双退出顶路径。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：① `div_core`（`g_beh` 与 `g_struct`）与 `exu_iter_ctl` 将 DIV 最小延迟由 `2` 拍提至 **`3` 拍**（`lat_m1` 下限由 `1` 改为 `2`，即 `2..16` / 总延迟 `3..17` 拍，模型 `Fu.h::div_radix16_latency` 同步），`exu_iter_ctl.wb_in2` 简化为纯寄存逻辑 `live && (cnt_q == 2)`（切断 `slot_q[src2] → div_core/clz64 → wb_in2 → isu` 关键路径），`div_core` 新增 1-bit `one_iter_q` 确保 `iters == 1` 只执行 1 步 Radix-16 后保持 1 拍（`div_check` 同步更新）；② `mul_core`（`STRUCT=1`）平衡 3 拍流水线：将 Modified Radix-4 Booth（34 行）与前一半 `NL1 = NL/2 = 4` 级 Wallace 树压缩（34→8 行）前移至 Stage 1 并寄存 `mid_q[8]`（替代 Stage 1 `a_q/b_q`），Stage 2 完成剩余 4 级 Wallace 压缩，Stage 3 保持 128-bit Kogge-Stone CPA（0 周期变化，`mul_check` 验收）；③ `fp_i2f_core`（新增 `clk` 端口）跨既有 2 拍流水线拆分两级（Stage 0：译码 / 绝对值 / `clz64` → 79b 无复位流水寄存器；Stage 1：左移规格化 / 舍入 / 打包 → 组合输出），`fp_pipe_unit` 的 `g_i2f` 改为直出 `res/flags/bad`（与 `g_fma` 同构，`fp_synth_check` 同步加 1 拍检查；0 周期变化）。
