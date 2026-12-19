@@ -66,11 +66,12 @@
 # 2026-12-18 regen_refs.sh: trace-model f9254c9 default; Wave 3 integrated 1.0 GHz (W3-A+B+C+D)
 # 2026-12-19 regen_refs.sh: trace-model unknown default
 # 2026-12-20 regen_refs.sh: trace-model unknown default; wave3+wave3e+exp109+zicond
+# 2026-12-20 regen_refs.sh: trace-model exp/w4d-rob-ren; W4-8B head_incomplete_q + W4-8A fp_free_q
 1585 add/add.bin
 1519 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
 209788 big/coremark.bin
-78100 big/dhrystone.bin
+77293 big/dhrystone.bin
 1797 bit/bit.bin
 2315 bitmanip-boundary/bitmanip-boundary.bin
 4657 bubble-sort/bubble-sort.bin
@@ -80,8 +81,8 @@
 1551 dcache-mshr-pressure/dcache-mshr-pressure.bin
 2208 directed/fe_2taken_fdip.bin
 3366 directed/fe_ret_icache.bin
-1591 directed/fp_wb_conflict.bin
-6134 directed/irq_flush_race.bin
+1593 directed/fp_wb_conflict.bin
+6190 directed/irq_flush_race.bin
 11455 directed/l2tlb_pwc.bin
 12949 directed/llc_ddr_wb.bin
 3334 directed/lsu_wbp_stlf.bin
@@ -91,7 +92,7 @@
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
 3762 directed/rvc_cross_page.bin
-2151 directed/sv39_edge.bin
+2165 directed/sv39_edge.bin
 3970 directed/sv39_priv_itlb.bin
 2059 div/div.bin
 1181 dummy/dummy.bin
@@ -101,13 +102,13 @@
 1814 fd-fcvt/fd-fcvt.bin
 1788 fd-fdiv/fd-fdiv.bin
 1688 fd-fsqrt/fd-fsqrt.bin
-34166 fd-matmul/fd-matmul.bin
+34488 fd-matmul/fd-matmul.bin
 1711 fence-i-self-modify/fence-i-self-modify.bin
 1514 fib/fib.bin
 2437 goldbach/goldbach.bin
 1520 if-else/if-else.bin
 1522 illegal-instruction-trap/illegal-instruction-trap.bin
-3649 interrupt-vectored/interrupt-vectored.bin
+3653 interrupt-vectored/interrupt-vectored.bin
 134448 itt-dispatch/itt-dispatch.bin
 1931 leap-year/leap-year.bin
 1876 load-store-aligned/load-store-aligned.bin
@@ -131,13 +132,13 @@
 2241 software-interrupt-vectored/software-interrupt-vectored.bin
 1411 stlf-overlap-boundary/stlf-overlap-boundary.bin
 1519 sub-longlong/sub-longlong.bin
-1967 sum/sum.bin
+1971 sum/sum.bin
 2073 supervisor-external-interrupt-vectored/supervisor-external-interrupt-vectored.bin
 1828 supervisor-illegal-delegation/supervisor-illegal-delegation.bin
 2109 supervisor-trap-delegation/supervisor-trap-delegation.bin
 1319 switch/switch.bin
-4611 timer-interrupt-mask/timer-interrupt-mask.bin
-250279 timer-mmio/timer-mmio.bin
+4613 timer-interrupt-mask/timer-interrupt-mask.bin
+253577 timer-mmio/timer-mmio.bin
 1548 to-lower-case/to-lower-case.bin
 2191 trap-boundary/trap-boundary.bin
 1550 trap-precise-store/trap-precise-store.bin

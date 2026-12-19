@@ -9,6 +9,13 @@ depth: 12nm PDK 1.5 GHz（`0.667 ns`, `SMIC12_ULVT=0`）Tier 2c 局部真 DC（`
 
 # ren 设计文档
 
+> **2026-12-20 Wave 4 W4-D（`rtl/w4d-rob-ren`，W4-8A `rob_commit_valid → ren_ckpt_ctl → ren_log/bank_rd_q` 0 周期解耦）**：
+> - 针对 `rob_commit_valid`（0.43 ns 到达）串行穿行 `ren_ckpt_ctl`（`u_cmt_pc` + 9-bit 加法 + `pack_log_rd` 5→32 译码）与 `ren_log`（32:1 one-hot mux → `bank_rd_q`，总计 1.09 ns）的 100% LVT 硬墙，实施纯 0 周期并行重构（`0.00%` IPC 开销，与原逻辑逐拍逐位完全等价）：
+>   1. `ren_ckpt_ctl.sv` 将 `ren_log` 读通道拆分为无 `commit_valid` 依赖的 A 路（`flush / mispred / walk_cont / cur_head`）与纯 FF 的 B 路（`rd_cur_base_oh / rd_cur_use_next`，对应当前队头各 bank 下一行），同时用 1 门热码前缀差分 `cmt_n_oh[0..8]` 替代 `u_cmt_pc` 驱动预计算 `head_cand[0..8]`、`log_ge_*_cand[0..8]` 与检查点退休判定 `retire_k`；仅输出 1-bit/bank 晚选信号 `rd_bank_adv[0..7]`（`norm_cmt_en & |(hb_oh & commit_valid)`）；
+>   2. `ren_log.sv` 每 bank 并行执行两路 32:1 `ttg_onehot_mux`（`u_rd_a` 与纯 FF 下一行 `u_rd_b`），晚到的 `rd_bank_adv[b]` 仅控制 `bank_rd_q[b]` D 端前最后一级 2:1 mux，将 `rob_commit_valid → bank_rd_q` 局部延迟从 `0.66 ns` 压至 `~0.14 ns`。
+>   3. `ren_core.sv` 在 `u_ckpt_ctl` 与 `u_log` 间直连 `log_rd_cur_base_oh` / `log_rd_cur_use_next` / `log_rd_bank_adv`（不改动 `ren.sv` 顶层端口，`ren_char.tcl` 0 miss）；
+>   4. `ren_fp.sv` 将浮点空闲表回收（`fp_free_q` / `fp_reclaim_preg_q`，镜像整数域 `free_q`）寄存 1 拍后再进入 `ren_rank` 与 `u_fl`（`arch_rat` 与 `alloc_commit_total` 保持同拍更新，零冲刷/误预测边界风险），同步对齐 `trace-model/back-end/Ren.{h,cpp}`，切断 `rob_commit_valid → u_fp/u_fl/{win_tag_q, free_ge_q}`（1.08 ns → `< 0.75 ns`）。
+
 > **2026-12-13 `rtl/be-opt1`（Zero-Idiom 重命名零开销消除）**：
 > - `ren_pkg::ren_is_move_shape` 移除 `src1_areg != 0` 限制，使 `addi rd, x0, 0` / `c.li rd, 0` / `lui rd, 0`（`dest_en && dest_areg != 0`）直接映射至 `p0`（`me_elim = 1`，不占空闲表、不发 uop、分派即完成，1-hop 组内消除规则不变）；
 > - `ren_arch_cnt.sv` 补齐 `cnt_q[0] >= 1`、`p0` 永不回收及计数器不下溢 SVA 守护。

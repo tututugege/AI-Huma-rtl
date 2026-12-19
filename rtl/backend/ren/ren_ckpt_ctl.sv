@@ -25,8 +25,11 @@ module ren_ckpt_ctl
   output logic                     walk_active,
   output logic [N-1:0]             log_prefix_ok,    // monotonic: lanes 0..i fit in RenLog (and not walking)
   output logic [ROB_IDX_WIDTH-1:0] lane_rob_idx [N], // ROB index for each lane (valid prefix)
-  output logic [ROB_LINE_NUM-1:0]  rd_base_oh,       // pre-decoded one-hot line select for next-cycle ren_log read
-  output logic [ROB_BANK_NUM-1:0]  rd_use_next,      // per-bank next-line flag for next-cycle ren_log read
+  output logic [ROB_LINE_NUM-1:0]  rd_base_oh,       // pre-decoded one-hot line select for A-path (no commit dep)
+  output logic [ROB_BANK_NUM-1:0]  rd_use_next,      // per-bank next-line flag for A-path (no commit dep)
+  output logic [ROB_LINE_NUM-1:0]  rd_cur_base_oh,   // pure-FF current head line one-hot (B-path next-line read)
+  output logic [ROB_BANK_NUM-1:0]  rd_cur_use_next,  // pure-FF per-bank next-line flag for current head
+  output logic [ROB_BANK_NUM-1:0]  rd_bank_adv,      // late 1-bit/bank select: pick B-path next line on commit
   output logic [$clog2(ROB_BANK_NUM)-1:0] rd_base_bank, // base bank for next-cycle ren_log rotation
   output logic [N-1:0]             walk_slot_en,     // slots active in current walk step
   // Single-write-port checkpoint data control (shared by INT and FP ren_ckpt)
@@ -93,8 +96,13 @@ module ren_ckpt_ctl
     assign log_prefix_ok[i] = ~walk_active_q & (inst_valid[i] ? ok_nxt : ok_cur);
   end
 
-  logic [CW-1:0] commit_cnt;
-  ttg_popcount #(.N(C)) u_cmt_pc (.bits(commit_valid), .count(commit_cnt));
+  // Thermometer prefix commit_valid -> 1-gate one-hot commit count cmt_n_oh[0..C] (no popcount on critical path)
+  logic [C:0] cmt_n_oh;
+  assign cmt_n_oh[0] = ~commit_valid[0];
+  for (genvar j = 1; j < C; j++) begin : g_cmt_oh
+    assign cmt_n_oh[j] = commit_valid[j-1] & ~commit_valid[j];
+  end
+  assign cmt_n_oh[C] = commit_valid[C-1];
 
   // Factor dis_ready past ren_last_write and past ren_log_free / log_ge_d comparators
   ren_last_write #(.N(N), .W(ICW)) u_ptr_next (
@@ -139,7 +147,8 @@ module ren_ckpt_ctl
     logic [IW-1:0] age_k;
     assign s         = ckpt_head + KW'(k);
     assign age_k     = ckpt_rob_idx_q[s] - ren_rob_head;
-    assign retire_k[k] = (KCW'(k) < ckpt_count) & ckpt_valid_q[s] & ({1'b0, age_k} < ICW'(commit_cnt));
+    assign retire_k[k] = (KCW'(k) < ckpt_count) & ckpt_valid_q[s]
+                       & (age_k[IW-1:BW] == '0) & commit_valid[age_k[BW-1:0]];
   end
   ttg_popcount #(.N(NK)) u_ret_pc (.bits(retire_k), .count(retire_cnt));
   assign ckpt_head_tag_after_ret = ckpt_head_tag_q + retire_cnt;
@@ -238,10 +247,15 @@ module ren_ckpt_ctl
     return {bk, un, oh};
   endfunction
 
+  localparam int ROH = NL + NB;
   logic [RPK-1:0] mis_cands [NK+1];
   logic [NK:0]    mis_sel;
-  logic [RPK-1:0] mis_pack, norm_pack, rd_pack;
-  logic [IW-1:0]  norm_base;
+  logic [RPK-1:0] mis_pack;
+  logic [ROH-1:0] cur_oh_pack, walk_oh_pack, norm_a_pack, rd_a_pack;
+  logic           walk_cont;
+  logic [IW-1:0]  walk_next_ptr;
+  logic [NB-1:0]  hb_oh;
+  logic           norm_cmt_en;
 
   for (genvar s = 0; s < NK; s++) begin : g_mis_cand
     assign mis_cands[s] = pack_log_rd(slot_ptr_q[s]);
@@ -252,33 +266,79 @@ module ren_ckpt_ctl
 
   ttg_onehot_mux #(.N(NK + 1), .W(RPK)) u_mis_rd_pack (.sel(mis_sel), .data(mis_cands), .out(mis_pack));
 
+  // Precompute head_norm_d candidates from pure FF ren_head_tag_q and mux with 1-gate cmt_n_oh
+  logic [ICW-1:0] head_cand [C+1];
   logic [ICW-1:0] head_norm_d;
-  assign head_norm_d = ren_head_tag_q + ICW'(commit_cnt);
+  for (genvar j = 0; j <= C; j++) begin : g_head_cand
+    assign head_cand[j] = ren_head_tag_q + ICW'(j);
+  end
+  ttg_onehot_mux #(.N(C + 1), .W(ICW)) u_head_norm (.sel(cmt_n_oh), .data(head_cand), .out(head_norm_d));
 
-  assign norm_base = (walk_active_q && (walk_rem_q > ICW'(walk_step))) ? (walk_ptr_q + IW'(walk_step))
-                                                                       : head_norm_d[IW-1:0];
-  assign norm_pack = pack_log_rd(norm_base);
+  // Decouple ren_log 32:1 read from commit_valid: A-path has 0% commit_valid dep;
+  // B-path is pure FF (cur_head + 1 line); late commit_valid only drives 1-bit/bank rd_bank_adv[b].
+  function automatic logic [ROH-1:0] pack_log_rd_oh(input logic [IW-1:0] addr);
+    logic [NL-1:0] oh;
+    logic [NB-1:0] un;
+    logic [BW-1:0] bk;
+    logic [LW-1:0] ln;
+    bk = addr[BW-1:0];
+    ln = addr[IW-1:BW];
+    for (int l = 0; l < NL; l++) oh[l] = (ln == LW'(l));
+    for (int b = 0; b < NB; b++) un[b] = (b == NB - 1) ? 1'b0 : (BW'(b) < bk);
+    return {un, oh};
+  endfunction
 
-  localparam logic [RPK-1:0] FLUSH_RD_PACK = {{BW{1'b0}}, {NB{1'b0}}, {{(NL-1){1'b0}}, 1'b1}};
-  assign rd_pack      = flush ? FLUSH_RD_PACK : (mispred ? mis_pack : norm_pack);
-  assign rd_base_oh   = rd_pack[NL-1:0];
-  assign rd_use_next  = rd_pack[NL +: NB];
-  assign rd_base_bank = rd_pack[NL + NB +: BW];
+  assign walk_cont     = walk_active_q & (walk_rem_q > ICW'(walk_step));
+  assign walk_next_ptr = walk_ptr_q + IW'(walk_step);
+  assign cur_oh_pack   = pack_log_rd_oh(ren_rob_head);
+  assign walk_oh_pack  = pack_log_rd_oh(walk_next_ptr);
+  assign norm_a_pack   = walk_cont ? walk_oh_pack : cur_oh_pack;
 
-  // ---- next head/tail tags & pre-registered log_ge_q (commit_cnt & dis_ready both pushed late) ----
-  logic [ICW-1:0] free_taken_base, free_hold_base, free_taken_d, free_hold_d, free_mis_d;
+  localparam logic [ROH-1:0] FLUSH_RD_OH = {{NB{1'b0}}, {{(NL-1){1'b0}}, 1'b1}};
+  assign rd_a_pack       = flush ? FLUSH_RD_OH : (mispred ? mis_pack[ROH-1:0] : norm_a_pack);
+  assign rd_base_oh      = rd_a_pack[NL-1:0];
+  assign rd_use_next     = rd_a_pack[NL +: NB];
+  assign rd_cur_base_oh  = cur_oh_pack[NL-1:0];
+  assign rd_cur_use_next = cur_oh_pack[NL +: NB];
+  assign rd_base_bank    = flush ? '0 : (mispred ? mis_pack[NL + NB +: BW]
+                         : (walk_cont ? walk_next_ptr[BW-1:0] : head_norm_d[BW-1:0]));
+
+  for (genvar b = 0; b < NB; b++) begin : g_hb_oh
+    assign hb_oh[b] = (ren_rob_head[BW-1:0] == BW'(b));
+  end
+  assign norm_cmt_en = ~flush & ~mispred & ~walk_cont;
+  for (genvar b = 0; b < NB; b++) begin : g_bank_adv
+    logic [NB-1:0] b_slot_hit;
+    for (genvar k = 0; k < NB; k++) begin : g_k
+      assign b_slot_hit[k] = hb_oh[(b - k + NB) % NB] & commit_valid[k];
+    end
+    assign rd_bank_adv[b] = norm_cmt_en & (|b_slot_hit);
+  end
+
+  // ---- next head/tail tags & pre-registered log_ge_q (commit_valid & dis_ready both pushed late) ----
+  logic [ICW-1:0] free_taken_base, free_hold_base, free_mis_d;
+  logic [N:1]     log_ge_taken_c [C+1], log_ge_hold_c [C+1];
   logic [N:1]     log_ge_taken, log_ge_hold, log_ge_mis;
+
+  assign free_taken_base = ICW'(ROB_NUM) - (tail_taken_cand - ren_head_tag_q);
+  assign free_hold_base  = ICW'(ROB_NUM) - (ren_tail_tag_q  - ren_head_tag_q);
+  assign free_mis_d      = ICW'(ROB_NUM) - ({1'b0, br_age} + ICW'(1));
+
+  for (genvar j = 0; j <= C; j++) begin : g_lge_cand
+    logic [ICW-1:0] ft_j, fh_j;
+    assign ft_j = free_taken_base + ICW'(j);
+    assign fh_j = free_hold_base  + ICW'(j);
+    for (genvar k = 1; k <= N; k++) begin : g_k
+      assign log_ge_taken_c[j][k] = (ft_j >= ICW'(k));
+      assign log_ge_hold_c[j][k]  = (fh_j >= ICW'(k));
+    end
+  end
+  ttg_onehot_mux #(.N(C + 1), .W(N)) u_lge_taken (.sel(cmt_n_oh), .data(log_ge_taken_c), .out(log_ge_taken));
+  ttg_onehot_mux #(.N(C + 1), .W(N)) u_lge_hold  (.sel(cmt_n_oh), .data(log_ge_hold_c),  .out(log_ge_hold));
+
   always_comb begin
-    // Factor commit_cnt out of the 9-bit tail-head subtraction (exact mod 2^ICW)
-    free_taken_base = ICW'(ROB_NUM) - (tail_taken_cand - ren_head_tag_q);
-    free_hold_base  = ICW'(ROB_NUM) - (ren_tail_tag_q  - ren_head_tag_q);
-    free_taken_d    = free_taken_base + ICW'(commit_cnt);
-    free_hold_d     = free_hold_base  + ICW'(commit_cnt);
-    free_mis_d      = ICW'(ROB_NUM) - ({1'b0, br_age} + ICW'(1));
     for (int k = 1; k <= N; k++) begin
-      log_ge_taken[k] = (free_taken_d >= ICW'(k));
-      log_ge_hold[k]  = (free_hold_d  >= ICW'(k));
-      log_ge_mis[k]   = (free_mis_d   >= ICW'(k));
+      log_ge_mis[k] = (free_mis_d >= ICW'(k));
     end
 
     if (flush) begin
@@ -351,17 +411,24 @@ module ren_ckpt_ctl
 
 `ifndef SYNTHESIS
   logic [ICW-1:0] sva_log_free;
+  logic [CW-1:0]  sva_cmt_cnt;
   logic [IW-1:0]  sva_rd_base_ref;
   logic [RPK-1:0] sva_rd_pack_ref;
   always_comb begin
+    sva_cmt_cnt = '0;
+    for (int i = 0; i < C; i++) sva_cmt_cnt = sva_cmt_cnt + CW'(commit_valid[i]);
     sva_log_free = ICW'(ROB_NUM) - (ren_tail_tag_q - ren_head_tag_q);
     if (flush)              sva_rd_base_ref = '0;
     else if (mispred)       sva_rd_base_ref = mis_walk_active ? mis_walk_ptr : ren_rob_head;
     else if (walk_active_q) sva_rd_base_ref = (walk_rem_q > ICW'(walk_step)) ? (walk_ptr_q + IW'(walk_step))
-                                                                             : (ren_rob_head + IW'(commit_cnt));
-    else                    sva_rd_base_ref = ren_rob_head + IW'(commit_cnt);
+                                                                             : (ren_rob_head + IW'(sva_cmt_cnt));
+    else                    sva_rd_base_ref = ren_rob_head + IW'(sva_cmt_cnt);
     sva_rd_pack_ref = pack_log_rd(sva_rd_base_ref);
   end
+
+  a_ctl_cmt_therm: assert property (@(posedge clk) disable iff (!rst_n)
+    (commit_valid & (commit_valid >> 1)) == (commit_valid >> 1))
+    else $error("[REN_CTL] commit_valid=%b is not a thermometer prefix", commit_valid);
 
   for (genvar k = 1; k <= N; k++) begin : g_sva_lge
     a_ctl_log_ge_eq: assert property (@(posedge clk) disable iff (!rst_n)
@@ -378,9 +445,28 @@ module ren_ckpt_ctl
       else $error("[REN_CTL] slot_ptr_q[%0d] mismatch", s);
   end
 
-  a_ctl_rd_pack_eq: assert property (@(posedge clk) disable iff (!rst_n)
-    rd_pack == sva_rd_pack_ref)
-    else $error("[REN_CTL] pre-decoded rd_pack mismatch");
+  a_ctl_rd_bank_eq: assert property (@(posedge clk) disable iff (!rst_n)
+    rd_base_bank == sva_rd_pack_ref[NL + NB +: BW])
+    else $error("[REN_CTL] rd_base_bank mismatch");
+
+  for (genvar b = 0; b < NB; b++) begin : g_sva_rd_oh
+    logic [NL-1:0] sva_ref_oh, sva_a_oh, sva_b_oh, sva_eff_oh;
+    logic [NL-1:0] sva_ref_p1, sva_a_p1, sva_cur_p1, sva_cur_p2;
+    for (genvar l = 0; l < NL; l++) begin : g_rot_sva
+      assign sva_ref_p1[l] = sva_rd_pack_ref[(l + NL - 1) % NL];
+      assign sva_a_p1[l]   = rd_base_oh[(l + NL - 1) % NL];
+      assign sva_cur_p1[l] = rd_cur_base_oh[(l + NL - 1) % NL];
+      assign sva_cur_p2[l] = rd_cur_base_oh[(l + NL - 2) % NL];
+    end
+    assign sva_ref_oh = (b == NB - 1) ? sva_rd_pack_ref[NL-1:0]
+                      : (sva_rd_pack_ref[NL + b] ? sva_ref_p1 : sva_rd_pack_ref[NL-1:0]);
+    assign sva_a_oh   = (b == NB - 1) ? rd_base_oh : (rd_use_next[b] ? sva_a_p1 : rd_base_oh);
+    assign sva_b_oh   = (b == NB - 1) ? sva_cur_p1 : (rd_cur_use_next[b] ? sva_cur_p2 : sva_cur_p1);
+    assign sva_eff_oh = rd_bank_adv[b] ? sva_b_oh : sva_a_oh;
+    a_ctl_rd_oh_eq: assert property (@(posedge clk) disable iff (!rst_n)
+      sva_eff_oh == sva_ref_oh)
+      else $error("[REN_CTL] bank %0d effective rd_oh mismatch", b);
+  end
 `endif
 
 endmodule

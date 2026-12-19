@@ -59,8 +59,8 @@ module ren_core
   logic                     walk_active;
   logic [N-1:0]             walk_slot_en;
   logic [ROB_IDX_WIDTH-1:0] lane_rob_idx [N];
-  logic [ROB_LINE_NUM-1:0]  log_rd_base_oh;
-  logic [ROB_BANK_NUM-1:0]  log_rd_use_next;
+  logic [ROB_LINE_NUM-1:0]  log_rd_base_oh, log_rd_cur_base_oh;
+  logic [ROB_BANK_NUM-1:0]  log_rd_use_next, log_rd_cur_use_next, log_rd_bank_adv;
   logic [$clog2(ROB_BANK_NUM)-1:0] log_rd_base_bank;
   logic                     ckpt_wr_en, ckpt_rd_hit;
   logic [KW-1:0]            ckpt_wr_slot;
@@ -164,7 +164,9 @@ module ren_core
     .commit_valid(c_valid), .flush(rob_flush), .mispred(dec_mispred),
     .dec_redirect_rob_idx(dec_redirect_rob_idx),
     .walk_active(walk_active), .log_prefix_ok(log_prefix_ok), .lane_rob_idx(lane_rob_idx),
-    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next), .rd_base_bank(log_rd_base_bank),
+    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next),
+    .rd_cur_base_oh(log_rd_cur_base_oh), .rd_cur_use_next(log_rd_cur_use_next),
+    .rd_bank_adv(log_rd_bank_adv), .rd_base_bank(log_rd_base_bank),
     .walk_slot_en(walk_slot_en),
     .ckpt_wr_en(ckpt_wr_en), .ckpt_wr_slot(ckpt_wr_slot), .ckpt_wr_lane_oh(ckpt_wr_lane_oh),
     .ckpt_rd_hit(ckpt_rd_hit), .ckpt_rd_slot_oh(ckpt_rd_slot_oh)
@@ -172,7 +174,9 @@ module ren_core
 
   ren_log u_log (
     .clk(clk), .wr_valid(ren2dis_valid), .wr_en(dis_ready), .wr_rob_idx(lane_rob_idx), .wr_entry(log_wr_entry),
-    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next), .rd_base_bank(log_rd_base_bank),
+    .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next),
+    .rd_cur_base_oh(log_rd_cur_base_oh), .rd_cur_use_next(log_rd_cur_use_next),
+    .rd_bank_adv(log_rd_bank_adv), .rd_base_bank(log_rd_base_bank),
     .rd_slot(log_rd_slot)
   );
 
