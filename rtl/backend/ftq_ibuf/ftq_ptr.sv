@@ -103,8 +103,6 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     disc_rec     = bpu_ptr_q - recover_tail;
     disc_fl      = bpu_ptr_q - comm_ptr_q;
 
-    if (train_active && train_adv) eb_mid[train_ptr_q] = 1'b0;
-
     if (flush) begin
       // Preserve [train_ptr .. comm_ptr-1] for in-place BPU training drain; discard >= comm_ptr
       comm_ptr_d   = comm_ptr_q;

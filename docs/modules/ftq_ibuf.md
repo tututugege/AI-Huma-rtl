@@ -33,7 +33,7 @@ depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口�
 | 发给 IDU 的组宽 | 8 | `DECODE_WIDTH` |
 | 指令缓冲项数 | 64 | `IDU_INST_BUFFER_SIZE` |
 | FTQ 项数 | 64（2 的幂，有展开期检查） | `FTQ_SIZE`，`FTQ_IDX_WIDTH = 6` |
-| FTQ 原地训练滞后上限 | 8 块（超限非阻塞淘汰最老块，不反压 `ftq_full`） | `FTQ_TRAIN_LAG = 8` |
+| FTQ 原地训练滞后上限 | 24 块（超限非阻塞淘汰最老块，不反压 `ftq_full`） | `FTQ_TRAIN_LAG = 24` |
 | FTQ 项内槽下标 | 4 位 | `FTQ_OFFSET_WIDTH` |
 | FTQ 满 | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1` 或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（15 是字面量） |
 | PRF / ROB / Train pc 读口 | 4 / 1 / 1（EXP-109 取消 8 路提交读口，改单口 `train_ptr` 原地排空） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |

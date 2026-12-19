@@ -64,11 +64,12 @@
 # 2026-12-18 regen_refs.sh: trace-model 398cea2 default; EXP-103 Timely-Berti combined with EXP-102 AFTB-4K
 # 2026-12-18 regen_refs.sh: trace-model 42dc21d default; combined EXP-104 (Smart-uFTB) + EXP-105 (Micro-WCB)
 # 2026-12-19 regen_refs.sh: trace-model bc97e12 default; EXP-109 ftq_tp8 v3
+# 2026-12-19 regen_refs.sh: trace-model 45f5d29 default; EXP-109 ftq_tp8 lag24
 1523 add-longlong/add-longlong.bin
 1571 add/add.bin
 2007 atomic-boundary/atomic-boundary.bin
-212692 big/coremark.bin
-78187 big/dhrystone.bin
+213687 big/coremark.bin
+78240 big/dhrystone.bin
 1757 bit/bit.bin
 2268 bitmanip-boundary/bitmanip-boundary.bin
 4619 bubble-sort/bubble-sort.bin
@@ -102,11 +103,11 @@
 34148 fd-matmul/fd-matmul.bin
 1663 fence-i-self-modify/fence-i-self-modify.bin
 1514 fib/fib.bin
-2550 goldbach/goldbach.bin
+2449 goldbach/goldbach.bin
 1504 if-else/if-else.bin
 1509 illegal-instruction-trap/illegal-instruction-trap.bin
 3639 interrupt-vectored/interrupt-vectored.bin
-139461 itt-dispatch/itt-dispatch.bin
+133941 itt-dispatch/itt-dispatch.bin
 1934 leap-year/leap-year.bin
 1862 load-store-aligned/load-store-aligned.bin
 2832 matrix-mul/matrix-mul.bin
@@ -120,10 +121,10 @@
 1748 mul-longlong/mul-longlong.bin
 2316 pascal/pascal.bin
 396596 pf-stress/pf-stress.bin
-6783 prime/prime.bin
+6771 prime/prime.bin
 4416 quick-sort/quick-sort.bin
 3363 recursion/recursion.bin
-4954 select-sort/select-sort.bin
+4928 select-sort/select-sort.bin
 1797 shift/shift.bin
 4102 shuixianhua/shuixianhua.bin
 2090 software-interrupt-vectored/software-interrupt-vectored.bin
