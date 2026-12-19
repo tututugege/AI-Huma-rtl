@@ -340,7 +340,6 @@ package exu_ctrl_pkg;
     logic [ROB_IDX_WIDTH-1:0] rob_idx;
     xc_op_t                   op;
     logic [XLEN_BITS-1:0]     result;
-    logic                     br_taken;
     logic                     page_fault_load;
     logic                     page_fault_store;
     logic [FFLAGS_W-1:0]      fflags;

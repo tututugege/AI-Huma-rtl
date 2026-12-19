@@ -33,17 +33,9 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   input  logic [2:0]          rf_type,
   input  logic [XLEN_BITS-1:0] rf_pc,
   input  logic                rf_is_rvc,
-  // commit-time update of the BPU
-  input  logic [NCOMMIT-1:0]  upd_valid,
-  input  logic [XLEN_BITS-1:0] base_pc    [NCOMMIT],
-  input  logic [NCOMMIT-1:0]  actual_dir,
-  input  logic [NCOMMIT-1:0]  upd_is_rvc,
-  input  logic [2:0]          br_type    [NCOMMIT],
-  input  logic [XLEN_BITS-1:0] target     [NCOMMIT],
-  input  logic [NCOMMIT-1:0]  pred_dir,
-  input  logic [NCOMMIT-1:0]  alt_pred,
-  input  logic [front_pkg::PCPN_W-1:0] pcpn [NCOMMIT],
-  input  logic [FTB_BLK_ID_W-1:0] blk_id    [NCOMMIT],
+  // Single-branch/cycle FTQ train_ptr drain & single-block/cycle arch update (EXP-109)
+  input  ftq_train_pkt_t      train_pkt,
+  input  ftq_arch_blk_t       arch_blk,
   // instruction queue head
   input  inst_fifo_entry_t    inst_rd,
   // to control / fetch / icache FDIP
@@ -71,9 +63,8 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
 
   // ---- BPU ----
   logic [XLEN_BITS-1:0]   bpu_predict_next_fetch_address, bpu_s2_base_pc;
-  logic                   bpu_override_valid;
-  logic [FETCH_WIDTH-1:0] bpu_pred_dir, bpu_alt_pred;
-  logic [front_pkg::PCPN_W-1:0] bpu_pcpn [FETCH_WIDTH];
+  logic                   bpu_override_valid, bpu_s3_valid;
+  logic [FETCH_WIDTH-1:0] bpu_pred_dir, bpu_s3_can_skip_mask;
   logic [FTB_BLK_ID_W-1:0] bpu_blk_id;
 
   logic                 pd_valid, pd_flush, pd_nb_valid, pd_hn;
@@ -108,7 +99,18 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .rf_valid, .rf_blk, .next_rf_valid, .next_rf_blk, .rf_type, .rf_pc, .rf_is_rvc,
     .pd_valid, .pd_flush, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
     .pd_nb_valid, .pd_nb_pc,
-    .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
+    .train_valid                (train_pkt.valid),
+    .train_pc                   (train_pkt.base_pc),
+    .train_actual_dir           (train_pkt.actual_dir),
+    .train_is_rvc               (train_pkt.is_rvc),
+    .train_br_type              (train_pkt.br_type),
+    .train_target               (train_pkt.target),
+    .train_pred_dir             (train_pkt.pred_dir),
+    .train_blk_id               (train_pkt.blk_id),
+    .arch_taken_valid           (arch_blk.taken_valid),
+    .arch_hsym                  (arch_blk.hsym),
+    .arch_ras_op                (arch_blk.ras_op),
+    .arch_ras_val               (arch_blk.ras_val),
     .icache_read_valid          (bpu_icache_read_valid),
     .fetch_address              (bpu_fetch_address),
     .override_valid             (bpu_override_valid),
@@ -116,25 +118,25 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .hold_n                     (bpu_hold_n),
     .s2_wr_req                  (bpu_s2_wr_req),
     .sc_patch_en                (bpu_sc_patch),
+    .s3_valid                   (bpu_s3_valid),
+    .s3_can_skip_mask           (bpu_s3_can_skip_mask),
     .s2_base_pc                 (bpu_s2_base_pc),
     .predict_next_fetch_address (bpu_predict_next_fetch_address),
     .out_pred_dir               (bpu_pred_dir),
-    .out_alt_pred               (bpu_alt_pred),
-    .out_pcpn                   (bpu_pcpn),
     .out_blk_id                 (bpu_blk_id)
   );
 
-  // ---- S2 write / S3 in-place patch request to Unified FTQ-64 (mutually exclusive) ----
+  // ---- S2 write / S3 in-place patch & can_skip_mask request to Unified FTQ-64 ----
   always_comb begin
-    fe2ftq_s2             = '0;
-    fe2ftq_s2.wr_en       = s2_wr_en;
-    fe2ftq_s2.sc_patch_en = s2_sc_patch_en;
-    fe2ftq_s2.base_pc     = bpu_s2_base_pc;
-    fe2ftq_s2.pred_dir    = bpu_pred_dir;
-    fe2ftq_s2.next_pc     = bpu_predict_next_fetch_address;
-    fe2ftq_s2.alt_pred    = bpu_alt_pred;
-    for (int i = 0; i < FETCH_WIDTH; i++) fe2ftq_s2.pcpn[i] = bpu_pcpn[i];
-    fe2ftq_s2.blk_id      = bpu_blk_id;
+    fe2ftq_s2                  = '0;
+    fe2ftq_s2.wr_en            = s2_wr_en;
+    fe2ftq_s2.sc_patch_en      = s2_sc_patch_en;
+    fe2ftq_s2.base_pc          = bpu_s2_base_pc;
+    fe2ftq_s2.pred_dir         = bpu_pred_dir;
+    fe2ftq_s2.next_pc          = bpu_predict_next_fetch_address;
+    fe2ftq_s2.blk_id           = bpu_blk_id;
+    fe2ftq_s2.s3_valid         = bpu_s3_valid;
+    fe2ftq_s2.s3_can_skip_mask = bpu_s3_can_skip_mask;
   end
 
   // ---- Head fix (line-straddle A/B merge + FTQ pd_ptr PC cut + RVC carry/straddler) ----
@@ -233,6 +235,14 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
 
   // ---- Unified FTQ-64 PD write request + direct delivery to core_front2back ----
   always_comb begin
+    logic [FETCH_WIDTH-1:0]      pd_br_m;
+    logic [FTQ_OFFSET_WIDTH-1:0] pd_eoff;
+    pd_br_m = '0;
+    pd_eoff = '0;
+    for (int i = 0; i < FETCH_WIDTH; i++) begin
+      pd_br_m[i] = pd_cut_valid[i] && (hf_kind[i] != BR_NONCTL);
+      if (pd_cut_valid[i]) pd_eoff = FTQ_OFFSET_WIDTH'(i);
+    end
     fe2ftq_pd           = '0;
     fe2ftq_pd.fire      = predecode_can_run;
     fe2ftq_pd.flush     = predecode_can_run && checker_flush_enable;
@@ -243,6 +253,9 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     fe2ftq_pd.is_rvc    = hf_rvc;
     fe2ftq_pd.next_pc   = checker_next_corrected;
     for (int i = 0; i < FETCH_WIDTH; i++) fe2ftq_pd.slot_kind[i] = hf_kind[i];
+    fe2ftq_pd.br_mask   = pd_br_m;
+    fe2ftq_pd.end_off   = pd_eoff;
+    fe2ftq_pd.end_taken = |(pd_cut_valid & checker_dir_corrected);
 
     out_lane_valid      = predecode_can_run ? pd_cut_valid : '0;
     out_instructions    = hf_insts;

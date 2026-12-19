@@ -4,7 +4,6 @@ package bpu_pkg;
   import ttg_cfg_pkg::*;
 
   localparam int NLANE   = FETCH_WIDTH;       // lanes of one fetch group (RVC=1: 16 two-byte slots)
-  localparam int NCOMMIT = COMMIT_WIDTH;      // commit lanes (8)
 
   // branch types (BPU_configs.h)
   localparam logic [2:0] BR_DIRECT  = 3'd0;   // conditional branch
@@ -15,12 +14,8 @@ package bpu_pkg;
   localparam logic [2:0] BR_JAL     = 3'd5;
   localparam logic [2:0] BR_ICALL   = 3'd6;   // jalr rd=ra: indirect target and RAS push of its own pc+4
 
-  // ---- TAGE / block-ID widths ----
-  // pcpn encoding of the training packet: TN = "no provider", 0..TN-1 = provider table
-  // (ExBlockTage tables >= TN are clamped to TN-1 in bpu_eval); there is no 1-Ahead TAGE any more.
-  localparam int TN      = 4;
+  // ---- Block-ID width ----
   localparam int T_IDX_W = 10;                // FTB blk_id width (1024 sequence numbers)
-  localparam int PCPN_W  = 3;
 
   // ---- RAS ----
   localparam int RAS_DEPTH = 32;

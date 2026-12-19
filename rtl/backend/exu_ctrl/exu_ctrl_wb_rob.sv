@@ -30,7 +30,6 @@ module exu_ctrl_wb_rob
     localparam int P = IS_ALU ? (IQ_ALU_PORT_BASE + (c - ROB_WB_ALU_BASE))
                      : IS_STD ? (IQ_STD_PORT_BASE + (c - ROB_WB_STD_BASE))
                               : (IQ_FP_PORT_BASE  + (c - ROB_WB_FP_BASE));
-    localparam bit IS_BR_PORT = IS_ALU && (P >= IQ_BR_PORT_BASE) && (P < IQ_BR_PORT_BASE + BRU_NUM);
     if (IS_LD || IS_STA) begin : g_lsu
       localparam int I = IS_LD ? (c - ROB_WB_LD_BASE) : (c - ROB_WB_STA_BASE);
       logic                     in_v, in_dropped, out_dropped;
@@ -75,7 +74,6 @@ module exu_ctrl_wb_rob
         rob_idx:          rob_idx_q,
         op:               IS_LD ? dis_pkg::UOP_LOAD : dis_pkg::UOP_STA,
         result:           result_q,
-        br_taken:         1'b0,
         page_fault_load:  pf_load_q,
         page_fault_store: pf_store_q,
         fflags:           '0,
@@ -87,7 +85,6 @@ module exu_ctrl_wb_rob
         rob_idx:          win[P].rob_idx,
         op:               win[P].op,
         result:           '0,
-        br_taken:         IS_BR_PORT && win[P].br_taken,
         page_fault_load:  1'b0,
         page_fault_store: 1'b0,
         fflags:           win[P].fflags,

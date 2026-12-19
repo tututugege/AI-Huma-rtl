@@ -43,7 +43,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 | 入 | `upd_valid`、`base_pc`、`actual_dir`、`upd_is_rvc`、`br_type`、`target`、`pred_dir`、`alt_pred`、`pcpn`、`blk_id`（各 `[NCOMMIT]`） | 提交流的 BPU 训练包 |
 | 入 | `mem_*`、`dc_*`、`ptw_walk_*` | I-Cache 的存储侧响应 |
 | 出 | `out_lane_valid`、`out_instructions`、`out_page_fault_inst`、`out_pf_inst_hi`、`out_ftq_idx` | 送后端的取指组（已在第一个预测跳转之后截断），后端由 `out_ftq_idx` 向 FTQ 查 pc 与预测 |
-| 出 | `fe2ftq_s0`、`fe2ftq_s2`、`fe2ftq_pd` | 写统一 FTQ：S0 分配 / 丢尾 / IFU 弹出；S2 预测与训练元数据；预译码结果（修正后方向、`is_rvc`、`next_pc`、`slot_kind`、`carry`、`pc0`、`empty_blk`） |
+| 出 | `fe2ftq_s0`、`fe2ftq_s2`、`fe2ftq_pd` | 写统一 FTQ：S0 分配 / 丢尾 / IFU 弹出；S2 预测、`blk_id` 与 S3 `s3_valid`/`s3_can_skip_mask`（已删除死线 `alt_pred`/`pcpn`）；预译码结果（修正后方向、`is_rvc`、`next_pc`、`slot_kind`、`br_mask`、`end_off`、`end_taken`、`carry`、`pc0`、`empty_blk`） |
 | 出 | `mem_req_*`、`mem_resp_ready`、`dc_req_*`、`ptw_walk_req_*`、`ptw_walk_resp_consumed`、`ptw_walk_flush` | I-Cache 的存储侧请求 |
 
 ## 4. 结构

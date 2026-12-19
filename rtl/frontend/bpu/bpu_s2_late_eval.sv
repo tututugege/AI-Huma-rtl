@@ -96,6 +96,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     bt_meta_t             bt_m;
     pred_t                s3_fin_c;
     logic [NLANE-1:0]     s3_pdir_c;
+    logic [NLANE-1:0]     s3_cskip_c;
     sc_blk_hist_t         s3_bh_c;
     lp_s2_upd_t           lp_upd_c;
 
@@ -276,11 +277,41 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       end
     end
 
-    s3_pdir_c = '0;
+    s3_pdir_c  = '0;
+    s3_cskip_c = '0;
     if (s2_ftb_hit) begin
       for (int k = 0; k < FTB_SLOTS; k++) begin
         if (btbx_slot_valid(s2_ftb_ent.pay, FTB_SLOT_W'(k)) && ({1'b0, s2_slot_off[k]} < s2_nslots))
           s3_pdir_c[s2_slot_off[k]] = s3_slot_tk[k];
+      end
+    end
+    // Strict per-slot saturation mask (EXP-109): FTB1 hit + slot ctr saturated + ExTAGE/BackTAGE/SC/ITT saturated
+    if (s2_late_ok) begin
+      for (int k = 0; k < FTB_SLOTS; k++) begin
+        logic [1:0] sl_ctr;
+        logic       pdir, ftb_sat, ex_sat, bt_sat, sc_sat, itt_sat, skip_k;
+        /* verilator lint_off UNUSEDSIGNAL */
+        ex_tage_slot_meta_t am_s;
+        /* verilator lint_on UNUSEDSIGNAL */
+        sl_ctr = (k < 3) ? s2_ftb_ent.pay.cs[k].ctr : s2_ftb_ent.pay.ts.ctr;
+        pdir   = final_dir[k];
+        am_s   = s2_ah_meta.ex_tage[k];
+        ftb_sat = pdir ? (sl_ctr == 2'd3) : (sl_ctr == 2'd0);
+        ex_sat  = !eff_ah_v || (
+                    (am_s.pred == pdir) &&
+                    ((am_s.pcpn >= 4'(EX_TN)) ||
+                     ((pdir ? (am_s.prov_cnt == 3'd7) : (am_s.prov_cnt == 3'd0)) &&
+                      ((pdir == am_s.alt) || (am_s.prov_u == 2'd3))))
+                  );
+        bt_sat  = !bt_m.s[k].hit || (pdir ? (bt_m.s[k].prov_cnt == 3'd7) : (bt_m.s[k].prov_cnt == 3'd0));
+        sc_sat  = !sc_lm[k] && (sc_pm[k] == pdir);
+        itt_sat = !eff_ah_v || (s2_ah_meta.itt.hit && (s2_ah_meta.itt.conf == 2'd3) &&
+                                s2_ah_meta.itt.u_mask[s2_ah_meta.itt.hit_k]);
+        if (!s2_in_rng[k])             skip_k = 1'b0;
+        else if (is_cond_in_rng[k])    skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !lp_upd_c.t[k].valid;
+        else if (ftb_br_ind(s2_slot_ty[k])) skip_k = (sl_ctr == 2'd3) && itt_sat;
+        else                           skip_k = (sl_ctr == 2'd3);
+        if (skip_k) s3_cskip_c[s2_slot_off[k]] = 1'b1;
       end
     end
 
@@ -315,6 +346,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     r_s3_d.rec_id           = blk_seq_q;
     r_s3_d.sc_pred_mask     = sc_pm;
     r_s3_d.sc_low_conf_mask = sc_lm;
+    r_s3_d.can_skip_mask    = s3_cskip_c;
     r_s3_d.blk              = r1_q;
     r_s3_d.s3_fin           = s3_fin_c;
     r_s3_d.s3_pred_dir      = s3_pdir_c;

@@ -60,7 +60,8 @@ module exu
   output logic [5:0] exu2id_ftq_idx,
   output logic [FTQ_OFFSET_WIDTH-1:0] exu2id_ftq_offset,
   output logic [XLEN_BITS-1:0] exu2id_br_pc,
-  output logic exu2id_br_is_rvc
+  output logic exu2id_br_is_rvc,
+  output logic exu2id_br_taken
 );
 
   // ---- functional-unit side of exu_ctrl
@@ -186,6 +187,7 @@ module exu
     .exu2id_ftq_offset(exu2id_ftq_offset),
     .exu2id_br_pc(exu2id_br_pc),
     .exu2id_br_is_rvc(exu2id_br_is_rvc),
+    .exu2id_br_taken(exu2id_br_taken),
     .fu_alu_result(fu_alu_result),
     .fu_agu_result(fu_agu_result),
     .fu_sdu_result(fu_sdu_result),

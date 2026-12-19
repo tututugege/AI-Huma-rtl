@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BPU_pipe.h  FTB_BRQ (16-entry BRQ + single-bank u_rec + T0->T1 training register)
+// Ref: front-end/BPU/BPU_pipe.h  FTB_BRQ (4-entry 1-lane T0 buffer + 2-bank 1RW u_rec + T0->T1 training register)
 `default_nettype none
 
 module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
@@ -11,21 +11,19 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  // S2 ftb_rec single write port
+  // S3 ftb_rec single write port
   input  logic                    rec_wr_en,
   input  logic [FTB_REC_W-1:0]    rec_wr_addr,
   input  ftb_rec_t                rec_wr_data,
-  // 8-lane commit stream
-  input  logic [NCOMMIT-1:0]      upd_valid,
-  input  logic [XLEN_BITS-1:0]    base_pc    [NCOMMIT],
-  input  logic [NCOMMIT-1:0]      actual_dir,
-  input  logic [NCOMMIT-1:0]      upd_is_rvc,
-  input  logic [2:0]              br_type    [NCOMMIT],
-  input  logic [XLEN_BITS-1:0]    target     [NCOMMIT],
-  input  logic [NCOMMIT-1:0]      pred_dir,
-  input  logic [NCOMMIT-1:0]      alt_pred,
-  input  logic [PCPN_W-1:0]       pcpn       [NCOMMIT],
-  input  logic [FTB_BLK_ID_W-1:0] blk_id     [NCOMMIT],
+  // Single-branch/cycle FTQ train_ptr drain input (EXP-109)
+  input  logic                    train_valid,
+  input  logic [XLEN_BITS-1:0]    train_pc,
+  input  logic                    train_actual_dir,
+  input  logic                    train_is_rvc,
+  input  logic [2:0]              train_br_type,
+  input  logic [XLEN_BITS-1:0]    train_target,
+  input  logic                    train_pred_dir,
+  input  logic [FTB_BLK_ID_W-1:0] train_blk_id,
   // 2-cycle registered head output (T0 -> T1: decoupled from the u_rec read)
   output logic                    upd_en,
   output logic [XLEN_BITS-1:0]    upd_start,
@@ -52,8 +50,9 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic                    t0_pop_dir
 );
 
-  localparam int PTR_W    = $clog2(FTB_BRQ_N);
-  localparam int CNT_W    = $clog2(FTB_BRQ_N + 1);
+  localparam int BRQ_N    = 4;
+  localparam int PTR_W    = $clog2(BRQ_N);
+  localparam int CNT_W    = $clog2(BRQ_N + 1);
   localparam int REC_BITS = $bits(ftb_rec_t);
 
   typedef struct packed {
@@ -63,51 +62,48 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [2:0]              br_type;
     logic                    actual_dir;
     logic                    pred_dir;
-    logic                    alt_pred;
-    logic [PCPN_W-1:0]       pcpn;
     logic [FTB_VA_BITS-1:0]  target;
   } brq_ent_t;
 
-  brq_ent_t [FTB_BRQ_N-1:0] brq_q;
-  brq_ent_t [FTB_BRQ_N-1:0] brq_d;
-  logic [PTR_W-1:0] head_q, head_d;
-  logic [CNT_W-1:0] cnt_q, cnt_d;
+  // 4-entry 1-lane T0 buffer (absorbs 2-bank 1RW u_rec bank conflicts; 0 8-lane prefix/muxes)
+  brq_ent_t [BRQ_N-1:0] brq_q;
+  logic [PTR_W-1:0]     head_q, head_d, tail_idx;
+  logic [CNT_W-1:0]     cnt_q, cnt_d, base_cnt;
+  logic                 enq_req, enq_fire, do_pop;
 
   logic [FTB_REC_W-1:0] next_rec_id;
   logic [REC_BITS-1:0]  rec_rd_raw;
   logic [REC_BITS-1:0]  bk_rdata [2];
   logic                 head_rd_v_q, head_rd_v_d;
   logic                 head_rd_bk_q, head_rd_bk_d;
-  logic                 do_pop, need_rd, rd_bk, wr_bk, rd_conflict, rd_fire;
+  logic                 need_rd, rd_bk, wr_bk, rd_conflict, rd_fire;
 
-  logic [NCOMMIT-1:0] enq_req;
-  for (genvar lane = 0; lane < NCOMMIT; lane++) begin : g_enq_req
-    assign enq_req[lane] = upd_valid[lane] && br_type[lane] != BR_NONCTL;
-  end
+  assign enq_req  = train_valid && (train_br_type != BR_NONCTL);
+  assign do_pop   = (cnt_q != '0) && head_rd_v_q;
+  assign head_d   = head_q + PTR_W'(do_pop);
+  assign base_cnt = cnt_q - CNT_W'(do_pop);
+  assign enq_fire = enq_req && (base_cnt < CNT_W'(BRQ_N));
+  assign tail_idx = head_d + PTR_W'(base_cnt);
+  assign cnt_d    = base_cnt + CNT_W'(enq_fire);
 
-  // Next cycle's head blk_id:
-  // - If !do_pop and queue non-empty (previous pre-read conflicted with S2 write), retry current head.
-  // - Else if do_pop and cnt_q > 1, advance to head_q + 1.
-  // - Else (queue becomes empty before enqueue), pick first arriving commit branch lane.
+  // Next cycle's u_rec pre-read address
   always_comb begin
-    next_rec_id = '0;
-    for (int i = NCOMMIT-1; i >= 0; i--)
-      if (enq_req[i]) next_rec_id = blk_id[i][FTB_REC_W-1:0];
     if (!do_pop && (cnt_q != '0))
       next_rec_id = brq_q[head_q].blk_id[FTB_REC_W-1:0];
     else if (do_pop && (cnt_q > CNT_W'(1)))
       next_rec_id = brq_q[head_q + PTR_W'(1)].blk_id[FTB_REC_W-1:0];
+    else
+      next_rec_id = train_blk_id[FTB_REC_W-1:0];
   end
-  assign need_rd     = (!do_pop && (cnt_q != '0)) || (do_pop && (cnt_q > CNT_W'(1))) || (|enq_req);
-  assign rd_bk       = next_rec_id[0];
-  assign wr_bk       = rec_wr_addr[0];
-  assign rd_conflict = rec_wr_en && (rd_bk == wr_bk);
-  assign rd_fire     = need_rd && !rd_conflict;
-  assign head_rd_v_d = rd_fire;
+  assign need_rd      = (cnt_d != '0);
+  assign rd_bk        = next_rec_id[0];
+  assign wr_bk        = rec_wr_addr[0];
+  assign rd_conflict  = rec_wr_en && (rd_bk == wr_bk);
+  assign rd_fire      = need_rd && !rd_conflict;
+  assign head_rd_v_d  = rd_fire;
   assign head_rd_bk_d = rd_bk;
 
-  // Even/odd 2-bank pure single-port 1RW SRAM (2 x 256 x REC_BITS), write-priority on S2 rec_wr_en.
-  // Since blk_seq_q increments +1 per write, a bank written this cycle is guaranteed free next cycle.
+  // Even/odd 2-bank pure single-port 1RW SRAM (2 x 256 x REC_BITS), write-priority on S3 rec_wr_en.
   for (genvar b = 0; b < 2; b++) begin : g_rec_bk
     logic                 bk_we, bk_re, bk_en;
     logic [FTB_REC_W-2:0] bk_addr;
@@ -135,7 +131,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 
   // ---- Stage T0 decode -> Stage T1 pipeline registers ----
   logic                 carried, in_blk, t1_v_d;
-  brq_ent_t             q_head;
+  brq_ent_t             q_head, enq_ent;
   ftb_rec_t             rc;
   ftb_br_upd_t          t1_br_d;
   ftb_upd_pre_t         t1_pre_d;
@@ -152,10 +148,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [FTB_VA_BITS-1:0] q_pc_p1;
     logic [10:0]            diff11;
     logic                   same_page, in_page_rng;
-    do_pop    = (cnt_q != '0) && head_rd_v_q;
-    q_head    = brq_q[head_q];
-    rc        = ftb_rec_t'(rec_rd_raw);
-    // T=0 38-bit Sv39 halfword arithmetic (replaces 64-bit block_bnd + 2x 64-bit cmp + 64-bit sub)
+    q_head      = brq_q[head_q];
+    rc          = ftb_rec_t'(rec_rd_raw);
     q_pc_p1     = q_head.pc + FTB_VA_BITS'(1);
     carried     = (rc.base == q_pc_p1) &&
                   ((rc.base[FTB_VA_BITS-1] == q_head.pc[FTB_VA_BITS-1]) || (q_head.pc == {FTB_VA_BITS{1'b1}}));
@@ -171,11 +165,18 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     t1_br_d.br_type    = q_head.br_type;
     t1_br_d.actual_dir = q_head.actual_dir;
     t1_br_d.pred_dir   = q_head.pred_dir;
-    t1_br_d.alt_pred   = q_head.alt_pred;
-    t1_br_d.pcpn       = q_head.pcpn;
     t1_br_d.target     = sv39_unpack(q_head.target);
-    // Precompute T1 hash (set_idx/tag), FF-only off12_val (bpc_va == q_head.pc whenever in_blk), and is_far_upd
-    t1_pre_d = ftb_make_upd_pre(rc.base, q_head.pc, q_head.target, q_head.br_type, q_head.actual_dir);
+    t1_pre_d           = ftb_make_upd_pre(rc.base, q_head.pc, q_head.target, q_head.br_type, q_head.actual_dir);
+
+    enq_ent = '{
+      blk_id:     train_blk_id,
+      pc:         sv39_pack(train_pc),
+      is_rvc:     train_is_rvc,
+      br_type:    train_br_type,
+      actual_dir: train_actual_dir,
+      pred_dir:   train_pred_dir,
+      target:     sv39_pack(train_target)
+    };
   end
 
   assign upd_en               = train_t1_v_q;
@@ -202,84 +203,12 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign t0_pop_base          = rc.base;
   assign t0_pop_dir           = q_head.actual_dir;
 
-  // ---- Parallel prefix-sum 8-lane enqueue + parallel slot write (after pop frees 1 slot) ----
-  localparam int ENQ_STAGES = (NCOMMIT > 1) ? $clog2(NCOMMIT) : 0;
-  localparam int BRQ_ENT_W  = $bits(brq_ent_t);
-
-  logic [CNT_W-1:0]     enq_pre [(ENQ_STAGES + 1) * NCOMMIT];
-  logic [CNT_W-1:0]     enq_pfx [NCOMMIT];
-  logic [CNT_W-1:0]     tot_enq, base_cnt, free_cnt;
-  logic [PTR_W-1:0]     base_tail;
-  logic [PTR_W-1:0]     enq_idx [NCOMMIT];
-  logic [NCOMMIT-1:0]   enq_accept;
-  logic [BRQ_ENT_W-1:0] enq_bits [NCOMMIT];
-  logic [FTB_BRQ_N-1:0] slot_we;
-
-  for (genvar i = 0; i < NCOMMIT; i++) begin : g_enq_init
-    assign enq_pre[i] = CNT_W'(enq_req[i]);
-  end
-
-  for (genvar s = 0; s < ENQ_STAGES; s++) begin : g_enq_stage
-    localparam int HALF = 1 << s;
-    for (genvar i = 0; i < NCOMMIT; i++) begin : g_enq_elem
-      if ((i & HALF) != 0) begin : g_enq_add
-        localparam int LEFT_IDX = (i & ~(HALF - 1)) - 1;
-        assign enq_pre[(s + 1) * NCOMMIT + i] = enq_pre[s * NCOMMIT + LEFT_IDX] + enq_pre[s * NCOMMIT + i];
-      end else begin : g_enq_pass
-        assign enq_pre[(s + 1) * NCOMMIT + i] = enq_pre[s * NCOMMIT + i];
-      end
-    end
-  end
-
-  always_comb begin
-    enq_pfx[0] = '0;
-    for (int i = 1; i < NCOMMIT; i++) enq_pfx[i] = enq_pre[ENQ_STAGES * NCOMMIT + i - 1];
-    tot_enq   = enq_pre[ENQ_STAGES * NCOMMIT + NCOMMIT - 1];
-    head_d    = head_q + PTR_W'(do_pop);
-    base_cnt  = cnt_q - CNT_W'(do_pop);
-    base_tail = head_d + PTR_W'(base_cnt);
-    free_cnt  = CNT_W'(FTB_BRQ_N) - base_cnt;
-    for (int i = 0; i < NCOMMIT; i++) begin
-      brq_ent_t e;
-      enq_accept[i] = enq_req[i] && (enq_pfx[i] < free_cnt);
-      enq_idx[i]    = base_tail + PTR_W'(enq_pfx[i]);
-      e = '{
-        blk_id:     blk_id[i],
-        pc:         sv39_pack(base_pc[i]),
-        is_rvc:     upd_is_rvc[i],
-        br_type:    br_type[i],
-        actual_dir: actual_dir[i],
-        pred_dir:   pred_dir[i],
-        alt_pred:   alt_pred[i],
-        pcpn:       pcpn[i],
-        target:     sv39_pack(target[i])
-      };
-      enq_bits[i] = BRQ_ENT_W'(e);
-    end
-    cnt_d = (tot_enq >= free_cnt) ? CNT_W'(FTB_BRQ_N) : (base_cnt + tot_enq);
-  end
-
-  for (genvar k = 0; k < FTB_BRQ_N; k++) begin : g_brq_slot
-    logic [NCOMMIT-1:0]   lane_oh;
-    logic [BRQ_ENT_W-1:0] slot_mux_bits;
-    for (genvar i = 0; i < NCOMMIT; i++) begin : g_lane
-      assign lane_oh[i] = enq_accept[i] && (enq_idx[i] == PTR_W'(k));
-    end
-    assign slot_we[k] = |lane_oh;
-    ttg_onehot_mux #(.N(NCOMMIT), .W(BRQ_ENT_W)) u_slot_mux (
-      .sel (lane_oh),
-      .data(enq_bits),
-      .out (slot_mux_bits)
-    );
-    assign brq_d[k] = brq_ent_t'(slot_mux_bits);
-  end
-
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_q        <= '0;
-      cnt_q         <= '0;
-      head_rd_v_q   <= 1'b0;
-      head_rd_bk_q  <= 1'b0;
+      head_q         <= '0;
+      cnt_q          <= '0;
+      head_rd_v_q    <= 1'b0;
+      head_rd_bk_q   <= 1'b0;
       train_t1_v_q   <= 1'b0;
       train_t1_br_q  <= '0;
       train_t1_pre_q <= '0;
@@ -296,21 +225,12 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
         train_t1_pc_q  <= q_head.pc;
       end
     end
-    if (!rst_n)      train_t1_rc_q <= '0;
-    else if (do_pop) train_t1_rc_q <= rc;
-  end
-
-  // Payload brq_q is guarded by cnt_q/head_q: no reset needed (4-state safe)
-  always_ff @(posedge clk) begin
-    if (rst_n) begin
-      for (int k = 0; k < FTB_BRQ_N; k++) begin
-        if (slot_we[k]) brq_q[k] <= brq_d[k];
-      end
-    end
+    if (rst_n && enq_fire) brq_q[tail_idx] <= enq_ent;
+    if (!rst_n)            train_t1_rc_q <= '0;
+    else if (do_pop)       train_t1_rc_q <= rc;
   end
 
 `ifndef SYNTHESIS
-  // Architectural width budget check: ftb_rec_t must fit in 7 x 140b = 980b (14 x sm12_hsrf_256x140 across 2 banks)
   if (REC_BITS > 980) begin : g_rec_bits_err
     $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 980b (7 x 256x140 budget)", REC_BITS);
   end

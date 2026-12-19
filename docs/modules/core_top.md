@@ -47,27 +47,27 @@ depth: 待测
 | 出（`rob_bcast_fence` 恒保留，其余仅 `` `ifndef SYNTHESIS ``） | `rob_commit_*`、`rob_bcast_*`、`out_mispred`、`out_redirect_pc`、`ftq_commit_info_resp_pc`、`out_commit_entry_uop_diag_val` | 纯观察性退休流与重定向（综合裁剪端口，仅保留 `rob_bcast_fence` 驱动 `u_ptw.sfence_flush`） |
 | 入 | `sram_cfg`（默认 `DEFAULT_SRAM_CFG`） | 静态 SRAM 裕度配置总线，透传至 `u_front`（BPU/ICache）与 `u_back`（ROB） |
 
-内部连线：`core_front` 的输入是后端本拍的输出（`out_mispred`、`out_rf_*`（块号、类别、pc）、`out_stall`、`out_redirect_pc`、`rob_bcast_fence / fence_i`、提交流、FTQ 提交信息（含 `blk_id`）、FTQ 寄存视图 `ftq2fe`、`csr_status_*`）；输出是给 `ftq_ibuf` 的 `front2ftq_*`（取指组：指令、缺页、`pf_inst_hi`、`ftq_idx`）和 `fe2ftq_s0 / s2 / pd`（对统一 FTQ 的写请求）。
+内部连线：`core_front` 的输入是后端本拍的输出（`out_mispred`、`out_rf_*`（块号、类别、pc）、`out_stall`、`out_redirect_pc`、`rob_bcast_fence / fence_i`、EXP-109 单分支/拍 `ftq_train_pkt` 与单块/拍 `ftq_arch_blk`、FTQ 寄存视图 `ftq2fe`、`csr_status_*`）；输出是给 `ftq_ibuf` 的 `front2ftq_*`（取指组：指令、缺页、`pf_inst_hi`、`ftq_idx`）和 `fe2ftq_s0 / s2 / pd`（对统一 FTQ 的写请求）。
 
 ## 4. 结构
 
 ```
- back_top ──out_mispred / out_rf_* / out_stall / out_redirect_pc / 提交流 / FTQ 提交信息 / ftq2fe──┐
-    ▲ front2ftq_* (16 lane)、fe2ftq_s0/s2/pd                                                         ▼
-    │                                                              core_back2front（寄存一拍）
- core_front2back ◄── 前端输出 ◄── front_top ◄── 重定向 / 训练 / fence ──────────┘
+ back_top ──out_mispred / out_rf_* / out_stall / out_redirect_pc / ftq_train_pkt / ftq_arch_blk / ftq2fe──┐
+    ▲ front2ftq_* (16 lane)、fe2ftq_s0/s2/pd                                                                ▼
+    │                                                                       core_back2front（寄存一拍）
+ core_front2back ◄── 前端输出 ◄── front_top ◄── 重定向 / 训练 / fence ────────────────────┘
    （hold）        ▲ can_read = !stall_q | refetch_q
  core_top: pmu_ev_core（事件总线，给测试平台读）
 ```
 
-| 文件 | 行数 | 职责 |
-| --- | --- | --- |
-| `core_top.sv` | 362 | 顶层连线，`pmu_ev_core` 实例 |
-| `core_front.sv` | 229 | `front_top`、`core_back2front`、`core_front2back` 的连接，`can_read` |
-| `core_back2front.sv` | 183 | 提交 lane 的指令类别判定（JAL / JALR / BR、call / icall / ret）和训练包，重定向和 fence 寄存器 |
-| `core_front2back.sv` | 83 | hold 寄存器（有效、缺页、`pf_inst_hi`、指令、`ftq_idx`，约 566 个触发器） |
+| 文件 | 职责 |
+| --- | --- |
+| `core_top.sv` | 顶层连线，`pmu_ev_core` 实例 |
+| `core_front.sv` | `front_top`、`core_back2front`、`core_front2back` 的连接，`can_read` |
+| `core_back2front.sv` | 重定向、fence、stall 与 EXP-109 单分支/拍 `train_pkt_q` + 单块/拍 `arch_blk_q` 寄存器（跨界总线 >1,100 根 → ~215 根） |
+| `core_front2back.sv` | hold 寄存器（有效、缺页、`pf_inst_hi`、指令、`ftq_idx`，约 566 个触发器） |
 
-状态：`core_back2front`：`refetch_q`、`refetch_address_q`、`rf_*_q`（分支修复信息）、`itlb_flush_q`、`fence_i_q`、`stall_q`，以及每个提交 lane 一组 `upd_*_q`（共 8 组）；`core_front2back`：`hold_valid_q`、`hold_inst_q`、`hold_page_fault_q`、`hold_pf_inst_hi_q`、`hold_ftq_idx_q`。
+状态：`core_back2front`：`refetch_q`、`refetch_address_q`、`rf_*_q`（分支修复信息）、`itlb_flush_q`、`fence_i_q`、`stall_q`、`train_pkt_q`、`arch_blk_q`；`core_front2back`：`hold_valid_q`、`hold_inst_q`、`hold_page_fault_q`、`hold_pf_inst_hi_q`、`hold_ftq_idx_q`。
 
 ## 5. 一拍内的数据流
 

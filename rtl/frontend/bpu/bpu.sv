@@ -35,16 +35,18 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   input  logic [XLEN_BITS-1:0]    pd_ras_val,
   input  logic                    pd_nb_valid,
   input  logic [XLEN_BITS-1:0]    pd_nb_pc,
-  input  logic [NCOMMIT-1:0]      upd_valid,
-  input  logic [XLEN_BITS-1:0]    base_pc    [NCOMMIT],
-  input  logic [NCOMMIT-1:0]      actual_dir,
-  input  logic [NCOMMIT-1:0]      upd_is_rvc,
-  input  logic [2:0]              br_type    [NCOMMIT],
-  input  logic [XLEN_BITS-1:0]    target     [NCOMMIT],
-  input  logic [NCOMMIT-1:0]      pred_dir,
-  input  logic [NCOMMIT-1:0]      alt_pred,
-  input  logic [PCPN_W-1:0]       pcpn       [NCOMMIT],
-  input  logic [FTB_BLK_ID_W-1:0] blk_id     [NCOMMIT],
+  input  logic                    train_valid,
+  input  logic [XLEN_BITS-1:0]    train_pc,
+  input  logic                    train_actual_dir,
+  input  logic                    train_is_rvc,
+  input  logic [2:0]              train_br_type,
+  input  logic [XLEN_BITS-1:0]    train_target,
+  input  logic                    train_pred_dir,
+  input  logic [FTB_BLK_ID_W-1:0] train_blk_id,
+  input  logic                    arch_taken_valid,
+  input  logic [HSYM_W-1:0]       arch_hsym,
+  input  logic [1:0]              arch_ras_op,
+  input  logic [XLEN_BITS-1:0]    arch_ras_val,
   output logic                    icache_read_valid,
   output logic [XLEN_BITS-1:0]    fetch_address,
   output logic                    override_valid,
@@ -52,11 +54,11 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   output logic [1:0]              hold_n,
   output logic                    s2_wr_req,
   output logic                    sc_patch_en,
+  output logic                    s3_valid,
+  output logic [NLANE-1:0]        s3_can_skip_mask,
   output logic [XLEN_BITS-1:0]    s2_base_pc,
   output logic [XLEN_BITS-1:0]    predict_next_fetch_address,
   output logic [NLANE-1:0]        out_pred_dir,
-  output logic [NLANE-1:0]        out_alt_pred,
-  output logic [PCPN_W-1:0]       out_pcpn      [NLANE],
   output logic [FTB_BLK_ID_W-1:0] out_blk_id
 );
 
@@ -204,7 +206,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .rec_wr_en(r_s3_q.valid && !refetch),
     .rec_wr_addr(r_s3_q.rec_id[FTB_REC_W-1:0]),
     .rec_wr_data,
-    .upd_valid, .base_pc, .actual_dir, .upd_is_rvc, .br_type, .target, .pred_dir, .alt_pred, .pcpn, .blk_id,
+    .train_valid, .train_pc, .train_actual_dir, .train_is_rvc,
+    .train_br_type, .train_target, .train_pred_dir, .train_blk_id,
     .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
     .train_idx, .upd_ftb1_meta, .upd_ah_meta,
     .upd_sc_fh, .upd_sc_sc, .upd_sc_blk_lht, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
@@ -353,7 +356,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_slot_off_o(s2_slot_off), .s2_slot_ty_o(s2_slot_ty), .s2_slot_next_o(s2_slot_next),
     .s2_slot_hbits_o(s2_slot_hbits), .s2_slot3_ras_op_o(s2_slot3_ras_op),
     .s2_slot3_ras_val_o(s2_slot3_ras_val), .s2_slot3_rvc_o(s2_slot3_rvc), .s2_slot_is_bwd_o(s2_slot_is_bwd),
-    .out_pred_dir(s2_pred_dir), .out_alt_pred, .out_pcpn, .out_blk_id
+    .out_pred_dir(s2_pred_dir), .out_blk_id
   );
 
   // ---- S2 parallel late evaluation (BackTAGE pol=2 -> SC -> LoopPredHw -> pure FF r_s3_q) ----
@@ -407,7 +410,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   bpu_spec u_spec (
     .ck_write_slot_q(eff_ck_write_slot),
-    .clk, .rst_n, .upd_valid, .base_pc, .br_type, .actual_dir, .upd_is_rvc, .target,
+    .clk, .rst_n, .arch_taken_valid, .arch_hsym, .arch_ras_op, .arch_ras_val,
     .h_mode, .h_ck, .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val,
     .spec_sc_ck, .spec_ck, .spec_ras_nonempty, .spec_ras_top, .spec_ex_fh, .spec_sc_fh, .spec_bt_fh,
     .refetch, .issue,
@@ -426,7 +429,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .r1_sc_ck(r1_q.ck.sc), .s2_blk_hist,
     .s3_base(r_s3_q.blk.base), .s3_s0_blk_lht(r_s3_q.blk.s0_blk_lht),
     .s3_sc_ck(r_s3_q.blk.ck.sc), .s3_blk_hist(r_s3_q.s3_blk_hist),
-    .upd_valid, .base_pc, .br_type, .actual_dir, .target,
+    .train_valid, .train_pc, .train_br_type, .train_actual_dir, .train_target,
     .t0_pop_cond, .t0_pop_base, .t0_pop_dir,
     .spec_sc_ck, .s0_blk_lht
   );
@@ -509,6 +512,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
         r_s3_q.rec_id           <= r_s3_d.rec_id;
         r_s3_q.sc_pred_mask     <= r_s3_d.sc_pred_mask;
         r_s3_q.sc_low_conf_mask <= r_s3_d.sc_low_conf_mask;
+        r_s3_q.can_skip_mask    <= r_s3_d.can_skip_mask;
         r_s3_q.blk              <= r_s3_d.blk;
         r_s3_q.s3_fin           <= r_s3_d.s3_fin;
         r_s3_q.s3_pred_dir      <= r_s3_d.s3_pred_dir;
@@ -536,6 +540,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign hold_n                     = ctl_hold_n;
   assign s2_wr_req                  = d_valid;
   assign sc_patch_en                = sc_patch;
+  assign s3_valid                   = r_s3_q.valid && !refetch;
+  assign s3_can_skip_mask           = r_s3_q.can_skip_mask;
   assign s2_base_pc                 = r1_q.base;
   assign predict_next_fetch_address = sc_patch ? r_s3_q.s3_fin.next : fin.next;
   assign out_pred_dir               = sc_patch ? r_s3_q.s3_pred_dir : s2_pred_dir;

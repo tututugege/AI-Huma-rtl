@@ -1,14 +1,11 @@
-// Ref: back-end/BackTop.cpp  BackTop::comb (tail: out.*, commit_entry), comb_lsu_mmu, Idu.cpp:539 (store flag)
+// Ref: back-end/BackTop.cpp  BackTop::comb (tail: out.*), comb_lsu_mmu, Idu.cpp:539 (store flag)
 `default_nettype none
 
 // The few behaviours of BackTop that belong to no sub-module (docs/modules/back_top.md, "Glue"):
-//  * Back_out.{mispred, stall, redirect_pc}: what SimCpu/the front end see (BackTop.cpp:340-362)
-//  * the flush-time override of the committed slots' diag_val with the redirect pc (BackTop.cpp:364-372); it is applied
-//    only to the copy that leaves the back end (commit_entry), no back-end consumer reads diag_val of rob_commit
+//  * Back_out.{mispred, stall, redirect_pc}: what SimCpu/the front end see
 //  * the four mstatus bits the DTLB needs (LSU copies csr_status into lsu2mmu_io; here taken straight from Csr)
 module back_top_glue
   import ttg_cfg_pkg::*;
-  import dis_pkg::*;
 (
   input  logic        clk,
   input  logic        rst_n,
@@ -27,12 +24,6 @@ module back_top_glue
   input  logic br_redirect_is_rvc,
   input  logic        dec_bcast_mispred,
   input  logic        ftq2front_ready,
-  input  logic [COMMIT_WIDTH-1:0] rob_commit_valid,
-  input  logic [4:0]  rob_commit_uop_type [COMMIT_WIDTH],
-  input  logic [COMMIT_WIDTH-1:0] rob_commit_uop_br_taken,
-  input  logic [XLEN_BITS-1:0] ftq_commit_pc [COMMIT_WIDTH],
-  input  logic [XLEN_BITS-1:0] ftq_commit_next_pc [COMMIT_WIDTH],
-  input  logic        ftq_commit_is_rvc [COMMIT_WIDTH],
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: only MXR / SUM / MPRV / MPP are read here
   input  logic [XLEN_BITS-1:0] csr_status_mstatus,
   /* verilator lint_on UNUSEDSIGNAL */
@@ -44,7 +35,6 @@ module back_top_glue
   output logic        out_rf_valid,    // the redirect is a branch mispredict (not a ROB flush): BPU history repair
   output logic [XLEN_BITS-1:0] out_rf_pc,       // pc of the mispredicted branch
   output logic out_rf_is_rvc,                   // ... and whether it is a 16-bit instruction
-  output logic [XLEN_BITS-1:0] out_commit_entry_uop_diag_val [COMMIT_WIDTH],
   output logic        csr_status_mstatus_mxr,
   output logic        csr_status_mstatus_sum,
   output logic        csr_status_mstatus_mprv,
@@ -62,9 +52,8 @@ module back_top_glue
   end
 
   // FLUSH_REG: the front end is redirected by a flush one cycle after the decision (with the back end's clear), from a
-  // registered pc; in the cycle of the
-  // decision the redirect is held back (a branch mispredict of that cycle is dropped as well: the flush wins). Ref:
-  // Rob::redirect with pend_.
+  // registered pc; in the cycle of the decision the redirect is held back (a branch mispredict of that cycle is dropped
+  // as well: the flush wins). Ref: Rob::redirect with pend_.
   logic [XLEN_BITS-1:0] redirect_pc_q;
   always_ff @(posedge clk) begin
     if (!rst_n) redirect_pc_q <= '0;
@@ -77,21 +66,6 @@ module back_top_glue
   assign out_rf_valid    = dec_bcast_mispred & ~rob_bcast_flush & ~flush_q;
   assign out_rf_pc       = br_redirect_br_pc;
   assign out_rf_is_rvc   = br_redirect_is_rvc;
-
-  // Branch target for BPU commit training: reconstructed from FTQ (taken -> ftq_commit_next_pc, which already
-  // carries the mispredict-corrected target; not-taken -> sequential pc + 2/4), removing 64b diag_val from ROB.
-  for (genvar i = 0; i < COMMIT_WIDTH; i++) begin : g_commit
-    logic is_taken_ctl;
-    assign is_taken_ctl = (rob_commit_uop_type[i] == INST_JAL) ||
-                          (rob_commit_uop_type[i] == INST_JALR) ||
-                          ((rob_commit_uop_type[i] == INST_BR) && rob_commit_uop_br_taken[i]);
-    assign out_commit_entry_uop_diag_val[i] = is_taken_ctl
-                                              ? ftq_commit_next_pc[i]
-                                              : (ftq_commit_pc[i] + (ftq_commit_is_rvc[i] ? XLEN_BITS'(2) :
-                                                  XLEN_BITS'(4)));
-  end
-  logic commit_valid_unused;  // lint: kept as a port so the glue's interface documents the qualification
-  assign commit_valid_unused = |rob_commit_valid;
 
   // LSU reads the AMO sub-opcode of committed stores (RealLsu::comb_stq_commit): amo_op = func7[6:2]
   for (genvar i = 0; i < COMMIT_WIDTH; i++) begin : g_amo

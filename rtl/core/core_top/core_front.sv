@@ -24,20 +24,8 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   input  ftq_fe_view_t ftq2fe,
   input  logic        rob_bcast_fence,
   input  logic        rob_bcast_fence_i,
-  input  logic        rob_bcast_interrupt,
-  input  logic [COMMIT_WIDTH-1:0] rob_commit_valid,
-  input  logic [4:0]  rob_commit_uop_type [COMMIT_WIDTH],
-  input  logic [COMMIT_WIDTH-1:0] rob_commit_uop_br_taken,
-  input  logic [COMMIT_WIDTH-1:0] rob_commit_uop_dest_en,
-  input  logic [5:0]  rob_commit_uop_dest_areg [COMMIT_WIDTH],
-  input  logic [XLEN_BITS-1:0] out_commit_entry_uop_diag_val [COMMIT_WIDTH],
-  input  logic [COMMIT_WIDTH-1:0] commit_extra_is_ret,
-  input  logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH],
-  input  logic        ftq_commit_info_resp_pred_taken [COMMIT_WIDTH],
-  input  logic        ftq_commit_info_resp_is_rvc [COMMIT_WIDTH],
-  input  logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_alt_pred,
-  input  logic [2:0]  ftq_commit_info_resp_pcpn [COMMIT_WIDTH],
-  input  logic [FTB_BLK_ID_W-1:0] ftq_commit_info_resp_blk_id [COMMIT_WIDTH],
+  input  ftq_train_pkt_t ftq_train_pkt,
+  input  ftq_arch_blk_t  ftq_arch_blk,
   input  logic [XLEN_BITS-1:0] csr_status_satp,
   input  logic [1:0]  csr_status_privilege,
   /* verilator lint_off UNUSEDSIGNAL */   // only the mxr / sum / mprv / mpp bits go to the ITLB
@@ -94,16 +82,8 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   logic [2:0]  b2f_rf_type;
   logic [XLEN_BITS-1:0] b2f_rf_pc;
   logic        b2f_rf_is_rvc;
-  logic [COMMIT_WIDTH-1:0] upd_valid;
-  logic [XLEN_BITS-1:0] upd_base_pc  [COMMIT_WIDTH];
-  logic [COMMIT_WIDTH-1:0] upd_actual_dir;
-  logic [COMMIT_WIDTH-1:0] upd_is_rvc;
-  logic [2:0]  upd_br_type  [COMMIT_WIDTH];
-  logic [XLEN_BITS-1:0] upd_target   [COMMIT_WIDTH];
-  logic [COMMIT_WIDTH-1:0] upd_pred_dir;
-  logic [COMMIT_WIDTH-1:0] upd_alt_pred;
-  logic [2:0]  upd_pcpn     [COMMIT_WIDTH];
-  logic [FTB_BLK_ID_W-1:0] upd_blk_id [COMMIT_WIDTH];
+  ftq_train_pkt_t b2f_train_pkt;
+  ftq_arch_blk_t  b2f_arch_blk;
 
   core_back2front u_b2f (
     .clk, .rst_n,
@@ -113,20 +93,8 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     .out_rf_valid, .out_rf_blk, .out_rf_type, .out_rf_pc, .out_rf_is_rvc,
     .rob_bcast_fence         (rob_bcast_fence),
     .rob_bcast_fence_i       (rob_bcast_fence_i),
-    .rob_bcast_interrupt     (rob_bcast_interrupt),
-    .commit_valid            (rob_commit_valid),
-    .commit_type             (rob_commit_uop_type),
-    .commit_br_taken         (rob_commit_uop_br_taken),
-    .commit_dest_en          (rob_commit_uop_dest_en),
-    .commit_dest_areg        (rob_commit_uop_dest_areg),
-    .commit_diag_val         (out_commit_entry_uop_diag_val),
-    .commit_is_ret           (commit_extra_is_ret),
-    .ftq_pc                  (ftq_commit_info_resp_pc),
-    .ftq_pred_taken          (ftq_commit_info_resp_pred_taken),
-    .ftq_is_rvc              (ftq_commit_info_resp_is_rvc),
-    .ftq_alt_pred            (ftq_commit_info_resp_alt_pred),
-    .ftq_pcpn                (ftq_commit_info_resp_pcpn),
-    .ftq_blk_id              (ftq_commit_info_resp_blk_id),
+    .ftq_train_pkt,
+    .ftq_arch_blk,
     .refetch_q               (b2f_refetch),
     .refetch_address_q       (b2f_refetch_address),
     .rf_valid_q              (b2f_rf_valid),
@@ -137,16 +105,8 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     .itlb_flush_q            (b2f_itlb_flush),
     .fence_i_q               (b2f_fence_i),
     .stall_q                 (b2f_stall),
-    .upd_valid_q             (upd_valid),
-    .upd_base_pc_q           (upd_base_pc),
-    .upd_actual_dir_q        (upd_actual_dir),
-    .upd_is_rvc_q            (upd_is_rvc),
-    .upd_br_type_q           (upd_br_type),
-    .upd_target_q            (upd_target),
-    .upd_pred_dir_q          (upd_pred_dir),
-    .upd_alt_pred_q          (upd_alt_pred),
-    .upd_pcpn_q              (upd_pcpn),
-    .upd_blk_id_q            (upd_blk_id)
+    .train_pkt_q             (b2f_train_pkt),
+    .arch_blk_q              (b2f_arch_blk)
   );
 
   // ---- front end ----
@@ -180,16 +140,8 @@ module core_front import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     .csr_status_mstatus_sum     (csr_status_mstatus[18]),
     .csr_status_mstatus_mprv    (csr_status_mstatus[17]),
     .csr_status_mstatus_mpp     (csr_status_mstatus[12:11]),
-    .upd_valid                  (upd_valid),
-    .base_pc                    (upd_base_pc),
-    .actual_dir                 (upd_actual_dir),
-    .upd_is_rvc                 (upd_is_rvc),
-    .br_type                    (upd_br_type),
-    .target                     (upd_target),
-    .pred_dir                   (upd_pred_dir),
-    .alt_pred                   (upd_alt_pred),
-    .pcpn                       (upd_pcpn),
-    .blk_id                     (upd_blk_id),
+    .train_pkt                  (b2f_train_pkt),
+    .arch_blk                   (b2f_arch_blk),
     .mem_req_ready, .mem_req_accepted, .mem_req_accepted_id, .mem_resp_valid, .mem_resp_id, .mem_resp_data,
     .dc_resp_valid, .dc_resp_retry, .dc_resp_miss, .dc_resp_l2_stale, .dc_resp_data,
     .ptw_walk_req_ready         (itlb_walk_req_ready),

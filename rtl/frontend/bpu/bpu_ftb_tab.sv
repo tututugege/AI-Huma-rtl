@@ -354,7 +354,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 `endif
 
   logic unused_sram;
-  assign unused_sram = ^{upd_br.pred_dir, upd_br.alt_pred, upd_br.pcpn};
+  assign unused_sram = upd_br.pred_dir;
 
 endmodule
 `default_nettype wire

@@ -61,8 +61,6 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   output logic                    s2_slot3_rvc_o,
   output logic [FTB_SLOTS-1:0]    s2_slot_is_bwd_o,
   output logic [NLANE-1:0]        out_pred_dir,
-  output logic [NLANE-1:0]        out_alt_pred,
-  output logic [PCPN_W-1:0]       out_pcpn      [NLANE],
   output logic [FTB_BLK_ID_W-1:0] out_blk_id
 );
 
@@ -807,16 +805,11 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       end
     end
 
-    out_pred_dir = '0; out_alt_pred = '0; out_blk_id = blk_seq_q;
-    for (int i = 0; i < NLANE; i++) out_pcpn[i] = PCPN_W'(TN);
+    out_pred_dir = '0; out_blk_id = blk_seq_q;
     if (s2_ftb_hit) begin
       for (int k = 0; k < FTB_SLOTS; k++) begin
         if (btbx_slot_valid(s2_ftb_ent.pay, FTB_SLOT_W'(k)) && ({1'b0, s2_slot_off[k]} < s2_nslots)) begin
           out_pred_dir[s2_slot_off[k]] = s2_slot_tk[k];
-          out_alt_pred[s2_slot_off[k]] = s2_alt[k];
-          out_pcpn[s2_slot_off[k]]     = (eff_ah_v && (eff_di.s[k].pcpn < 4'(EX_TN)))
-              ? ((eff_di.s[k].pcpn >= 4'(TN)) ? PCPN_W'(TN - 1) : PCPN_W'(eff_di.s[k].pcpn))
-              : PCPN_W'(TN);
         end
       end
     end

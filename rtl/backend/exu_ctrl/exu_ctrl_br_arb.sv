@@ -13,11 +13,12 @@ module exu_ctrl_br_arb
   output logic [FTQ_IDX_WIDTH-1:0]     ftq_idx,
   output logic [FTQ_OFFSET_WIDTH-1:0]  ftq_offset,
   output logic [XLEN_BITS-1:0]         br_pc,
-  output logic                         br_is_rvc
+  output logic                         br_is_rvc,
+  output logic                         br_taken
 );
 
   localparam int NBR = BRU_NUM;
-  localparam int DW  = XLEN_BITS + ROB_IDX_WIDTH + 1 + FTQ_IDX_WIDTH + FTQ_OFFSET_WIDTH + XLEN_BITS + 1;
+  localparam int DW  = XLEN_BITS + ROB_IDX_WIDTH + 1 + FTQ_IDX_WIDTH + FTQ_OFFSET_WIDTH + XLEN_BITS + 2;
 
   logic [NBR-1:0] resolved;
   logic [NBR-1:0] wrong;
@@ -31,7 +32,7 @@ module exu_ctrl_br_arb
     assign resolved[i] = fu_done[FU].complete;
     assign wrong[i]    = resolved[i] && fu_done[FU].mispred;
     assign cand[i]     = {fu_done[FU].diag_val, fu_done[FU].rob_idx, fu_done[FU].rob_flag, fu_done[FU].ftq_idx,
-                          fu_done[FU].ftq_offset, fu_done[FU].pc, fu_done[FU].is_rvc};
+                          fu_done[FU].ftq_offset, fu_done[FU].pc, fu_done[FU].is_rvc, fu_done[FU].br_taken};
     for (genvar j = 0; j < NBR; j++) begin : g_cmp
       if (j == i) begin : g_self
         assign beaten_by[j] = 1'b0;
@@ -54,7 +55,7 @@ module exu_ctrl_br_arb
 
   always_comb begin
     mispred = |wrong;
-    {redirect_pc, redirect_rob_idx, redirect_rob_flag, ftq_idx, ftq_offset, br_pc, br_is_rvc} = oldest_bits;
+    {redirect_pc, redirect_rob_idx, redirect_rob_flag, ftq_idx, ftq_offset, br_pc, br_is_rvc, br_taken} = oldest_bits;
   end
 
 endmodule

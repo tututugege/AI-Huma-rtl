@@ -1,12 +1,12 @@
-// Ref: back-end/PreIduQueue.cpp  Unified FTQ-64 ftq_lookup_entries[] (S0/S2/PD/Mispred 4-writer ring +
-// FE/EXU/ROB/CM/DIS reads)
+// Ref: back-end/FtqIbuf.cpp  Unified FTQ-64 ftq_lookup_entries[] (EXP-109: 8->1 commit/train read port)
 `default_nettype none
 
-// Compact 8-bank Unified FTQ-64 PC storage:
-//   - 4 mutually-exclusive per-entry writers: S0 (bpu_ptr), S2 (s2_ptr), PD (pd_ptr), Mispred (mispred_idx).
-//   - Registered frontend read views: ifu_ptr (+ ifu_ptr+1 6b set indices for L1I SRAM pre-launch) and pd_ptr.
+// Compact Unified FTQ-64 PC storage:
+//   - 4 mutually-exclusive per-entry writers: S0, S2/S3, PD, Mispred.
+//   - Registered frontend read views: ifu_ptr (+ ifu_ptr+1 set idx) and pd_ptr (1-entry cache).
 //   - 4 random read ports for EXU/PRF (2 PC-ALU + 2 BRU).
-//   - 1 shared 8-bank 8:1 sequential window (anchored at comm_ptr) for ROB head + 8 Commit ports.
+//   - 1 direct read port for ROB head (rob_idx).
+//   - 1 direct read port for in-place train_ptr drain (EXP-109; replaces 8-bank 8-wide commit read window!).
 //   - 1 shared 8-bank 8:1 sequential window (anchored at dis_idx[0]) for 8 Dispatch ports (32-bit PC only).
 module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         clk,
@@ -36,14 +36,14 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         mispred_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     mispred_idx,
   input  logic [XLEN_BITS-1:0]         mispred_target,
-  // Frontend registered read pointers & outputs (pure reads of bank_q)
+  // Frontend registered read pointers & outputs (pure reads of mem_q / pd_head cache)
   input  logic [FTQ_IDX_WIDTH-1:0]     ifu_ptr,
   output logic [XLEN_BITS-1:0]         ifu_addr,
   output logic [5:0]                   ifu_next_set_idx,
   output logic [XLEN_BITS-1:0]         pd_base_pc,
   output logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir,
   output logic [XLEN_BITS-1:0]         pd_out_next_pc,
-  // Oldest live FTQ index (anchor for 8-bank commit + ROB window)
+  // Oldest uncommitted FTQ index (comm_ptr: flush target for pd_head cache)
   input  logic [FTQ_IDX_WIDTH-1:0]     ftq_head,
   // EXU/PRF random read ports (2 PC-ALU + 2 BRU = 4 ports)
   input  logic [FTQ_IDX_WIDTH-1:0]     prf_idx [FTQ_PRF_PC_PORT_NUM],
@@ -52,20 +52,24 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   output logic                         prf_pred_taken [FTQ_PRF_PC_PORT_NUM],
   output logic                         prf_is_rvc [FTQ_PRF_PC_PORT_NUM],
   output logic [XLEN_BITS-1:0]         prf_next_pc [FTQ_PRF_PC_PORT_NUM],
-  // ROB head read port (reuses 8-bank commit window)
-  /* verilator lint_off UNUSEDSIGNAL */
+  // ROB head single read port
   input  logic [FTQ_IDX_WIDTH-1:0]     rob_idx,
-  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [FTQ_OFFSET_WIDTH-1:0]  rob_off,
   output logic [XLEN_BITS-1:0]         rob_pc,
   output logic                         rob_is_rvc,
-  // Commit 8-wide read ports (8-bank 8:1 window)
+  // Single train_ptr read port (EXP-109: replaces 8-wide commit read ports!)
+  input  logic [FTQ_IDX_WIDTH-1:0]     train_idx,
+  output logic [XLEN_BITS-1:0]         train_pc0,
+  output logic                         train_carry,
+  output logic [BACKEND_FETCH_WIDTH-1:0] train_pred_taken,
+  output logic [BACKEND_FETCH_WIDTH-1:0] train_is_rvc,
+  output logic [XLEN_BITS-1:0]         train_next_pc,
+`ifndef SYNTHESIS
+  // Simulation-only difftest PC observation (0 synthesis hardware)
   input  logic [FTQ_IDX_WIDTH-1:0]     cm_idx [COMMIT_WIDTH],
   input  logic [FTQ_OFFSET_WIDTH-1:0]  cm_off [COMMIT_WIDTH],
   output logic [XLEN_BITS-1:0]         cm_pc [COMMIT_WIDTH],
-  output logic                         cm_pred_taken [COMMIT_WIDTH],
-  output logic                         cm_is_rvc [COMMIT_WIDTH],
-  output logic [XLEN_BITS-1:0]         cm_next_pc [COMMIT_WIDTH],
+`endif
   // Dispatch 8-wide read ports (8-bank 8:1 window, 32-bit PC for MDP/prefetchers)
   input  logic [FTQ_IDX_WIDTH-1:0]     dis_idx [DECODE_WIDTH],
   input  logic [FTQ_OFFSET_WIDTH-1:0]  dis_off [DECODE_WIDTH],
@@ -126,20 +130,21 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign s2_wr_any = s2_wr_en || sc_patch_en;
   assign s2_wr_idx = sc_patch_en ? (s2_idx - FTQ_IDX_WIDTH'(1)) : s2_idx;
 
-  // Next-cycle pd_head cache update: compute stay / adv / rec / zero in parallel so pd_fire is a late 2:1 mux.
+  // Next-cycle pd_head cache update: compute stay / adv / rec / fl / zero in parallel so pd_fire is a late 2:1 mux.
   always_comb begin
     /* verilator lint_off UNUSEDSIGNAL */
-    ftq_pc_ent_t pe_p1, pe_rec, pe_zero;
+    ftq_pc_ent_t pe_p1, pe_rec, pe_fl, pe_zero;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [FTQ_IDX_WIDTH-1:0]       pd_p1, rec_p1;
-    logic [XLEN_BITS-1:0]           stay_pc0, adv_pc0, rec_pc0, zero_pc0;
-    logic [BACKEND_FETCH_WIDTH-1:0] stay_pred, adv_pred, rec_pred, zero_pred;
-    logic [XLEN_BITS-1:0]           stay_next, adv_next, rec_next, zero_next;
+    logic [XLEN_BITS-1:0]           stay_pc0, adv_pc0, rec_pc0, fl_pc0, zero_pc0;
+    logic [BACKEND_FETCH_WIDTH-1:0] stay_pred, adv_pred, rec_pred, fl_pred, zero_pred;
+    logic [XLEN_BITS-1:0]           stay_next, adv_next, rec_next, fl_next, zero_next;
 
     pd_p1   = pd_idx + FTQ_IDX_WIDTH'(1);
     rec_p1  = recover_idx + FTQ_IDX_WIDTH'(1);
     pe_p1   = mem_q[pd_p1];
     pe_rec  = mem_q[rec_p1];
+    pe_fl   = mem_q[ftq_head];
     pe_zero = mem_q[0];
 
     // Candidate 1: stay at pd_idx (!flush && !recover && !pd_fire)
@@ -201,33 +206,24 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       end
     end
 
-    // Candidate 4: reset / flush to entry 0 (!rst_n || flush)
+    // Candidate 4: flush to ftq_head (comm_ptr; flush gates all writes)
+    fl_pc0  = pe_fl.pc0;
+    fl_pred = pe_fl.pred_taken;
+    fl_next = pe_fl.next_pc;
+
+    // Candidate 5: reset to entry 0 (!rst_n)
     zero_pc0  = pe_zero.pc0;
     zero_pred = pe_zero.pred_taken;
     zero_next = pe_zero.next_pc;
-    if (mispred_en) begin
-      if (mispred_idx == '0) zero_next = mispred_target;
-    end else begin
-      if (s0_wr_en && (s0_idx == '0)) begin
-        zero_pc0  = s0_addr;
-        zero_pred = '0;
-        zero_next = '0;
-      end
-      if (s2_wr_any && (s2_wr_idx == '0)) begin
-        zero_pred = s2_pred_dir;
-        zero_next = s2_next_pc;
-      end
-      if (pd_fire && (pd_idx == '0)) begin
-        zero_pc0  = pd_pc0;
-        zero_pred = pd_pred_dir;
-        zero_next = pd_next_pc;
-      end
-    end
 
-    if (!rst_n || flush) begin
+    if (!rst_n) begin
       pd_head_pc0_d      = zero_pc0;
       pd_head_pred_dir_d = zero_pred;
       pd_head_next_pc_d  = zero_next;
+    end else if (flush) begin
+      pd_head_pc0_d      = fl_pc0;
+      pd_head_pred_dir_d = fl_pred;
+      pd_head_next_pc_d  = fl_next;
     end else if (recover) begin
       pd_head_pc0_d      = rec_pc0;
       pd_head_pred_dir_d = rec_pred;
@@ -255,33 +251,26 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
   end
 
-  // ---- 2. Commit 8 + ROB 1 shared 8-bank 8:1 window (anchored at ftq_head) ----
-  ftq_pc_ent_t cm_win [NB];
+  // ---- 2. ROB head (1 port) + In-place train_ptr (1 port) ----
   always_comb begin
-    logic [BW-1:0] hb;
-    logic [LW-1:0] hl;
-    hb = ftq_head[BW-1:0];
-    hl = ftq_head[FTQ_IDX_WIDTH-1:BW];
-    for (int b = 0; b < NB; b++) begin
-      logic [LW-1:0] r;
-      r         = (BW'(b) < hb) ? (hl + LW'(1)) : hl;
-      cm_win[b] = mem_q[{r, BW'(b)}];
-    end
-  end
+    /* verilator lint_off UNUSEDSIGNAL */
+    ftq_pc_ent_t re, te;
+    /* verilator lint_on UNUSEDSIGNAL */
+    re               = mem_q[rob_idx];
+    rob_pc           = ent_pc(re, rob_off);
+    rob_is_rvc       = re.is_rvc[rob_off];
 
-  always_comb begin
-    ftq_pc_ent_t re;
-    re         = cm_win[rob_idx[BW-1:0]];
-    rob_pc     = ent_pc(re, rob_off);
-    rob_is_rvc = re.is_rvc[rob_off];
+    te               = mem_q[train_idx];
+    train_pc0        = te.pc0;
+    train_carry      = te.carry;
+    train_pred_taken = te.pred_taken;
+    train_is_rvc     = te.is_rvc;
+    train_next_pc    = te.next_pc;
+`ifndef SYNTHESIS
     for (int k = 0; k < COMMIT_WIDTH; k++) begin
-      ftq_pc_ent_t ce;
-      ce               = cm_win[cm_idx[k][BW-1:0]];
-      cm_pc[k]         = ent_pc(ce, cm_off[k]);
-      cm_pred_taken[k] = ce.pred_taken[cm_off[k]];
-      cm_is_rvc[k]     = ce.is_rvc[cm_off[k]];
-      cm_next_pc[k]    = ce.next_pc;
+      cm_pc[k] = ent_pc(mem_q[cm_idx[k]], cm_off[k]);
     end
+`endif
   end
 
   // ---- 3. Dispatch 8 shared 8-bank 8:1 window (anchored at dis_idx[0], 32-bit PC only) ----

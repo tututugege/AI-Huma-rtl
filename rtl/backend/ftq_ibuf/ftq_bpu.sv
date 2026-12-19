@@ -1,37 +1,207 @@
-// Ref: back-end/PreIduQueue.cpp  ftq_train_meta_fifo[].meta.blk_id (block ID written at S2 + branch kind written at PD)
+// Ref: back-end/FtqIbuf.cpp  Block ID (S2) + slot kind (PD) + EXP-109 in-place training bitmap & train_ptr drain
 `default_nettype none
 
-module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::KIND_W; import bpu_types_pkg::FTB_BLK_ID_W; (
-  input  logic                        clk,
-  // S2 write port (at s2_idx)
-  input  logic                        s2_wr_en,
-  input  logic [FTQ_IDX_WIDTH-1:0]    s2_idx,
-  input  logic [FTB_BLK_ID_W-1:0]     s2_blk_id,
+module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
+  import bpu_types_pkg::FTB_BLK_ID_W; (
+  input  logic                          clk,
+  // S0 allocate write port (clears need_train_mask)
+  input  logic                          s0_wr_en,
+  input  logic [FTQ_IDX_WIDTH-1:0]      s0_idx,
+  // S2 write port (at s2_idx) & S3 can_skip_mask write port (at s2_idx - 1)
+  input  logic                          s2_wr_en,
+  input  logic [FTQ_IDX_WIDTH-1:0]      s2_idx,
+  input  logic [FTB_BLK_ID_W-1:0]       s2_blk_id,
+  input  logic                          s3_valid,
+  input  logic [BACKEND_FETCH_WIDTH-1:0] s3_can_skip_mask,
   // PD write port (at pd_idx)
-  input  logic                        pd_fire,
-  input  logic [FTQ_IDX_WIDTH-1:0]    pd_idx,
+  input  logic                          pd_fire,
+  input  logic                          pd_flush,
+  input  logic [FTQ_IDX_WIDTH-1:0]      pd_idx,
   input  logic [FETCH_WIDTH*KIND_W-1:0] pd_kind,
-  // Mispredict lookup port
-  input  logic [FTQ_IDX_WIDTH-1:0]    rd_idx,
-  input  logic [FTQ_OFFSET_WIDTH-1:0] rd_offset,
-  output logic [FTB_BLK_ID_W-1:0]     rd_blk,
-  output logic [2:0]                  rd_type
+  input  logic [BACKEND_FETCH_WIDTH-1:0] pd_br_mask,
+  input  logic [FTQ_OFFSET_WIDTH-1:0]   pd_end_off,
+  input  logic                          pd_end_taken,
+  // Branch mispredict in-place truncation/mark port (mutually exclusive with s0/s2/s3/pd)
+  input  logic                          mispred_en,
+  input  logic [FTQ_IDX_WIDTH-1:0]      mispred_idx,
+  input  logic [FTQ_OFFSET_WIDTH-1:0]   mispred_off,
+  input  logic                          mispred_taken,
+  // ROB flush_now (Cycle T) trapping-block truncation port
+  input  logic                          trap_trunc_en,
+  input  logic [FTQ_IDX_WIDTH-1:0]      trap_idx,
+  input  logic [FTQ_OFFSET_WIDTH-1:0]   trap_off,
+  // Mispredict lookup port (for BPU history repair)
+  input  logic [FTQ_IDX_WIDTH-1:0]      rd_idx,
+  input  logic [FTQ_OFFSET_WIDTH-1:0]   rd_offset,
+  output logic [FTB_BLK_ID_W-1:0]       rd_blk,
+  output logic [2:0]                    rd_type,
+  // Single train_ptr drain port (EXP-109: reads 1 FTQ entry/cycle, emits <=1 train_pkt + <=1 arch_blk)
+  input  logic                          train_active,
+  input  logic                          train_force_evict,
+  input  logic [FTQ_IDX_WIDTH-1:0]      train_idx,
+  input  logic [XLEN_BITS-1:0]          train_pc0,
+  input  logic                          train_carry,
+  input  logic [BACKEND_FETCH_WIDTH-1:0] train_pred_taken,
+  input  logic [BACKEND_FETCH_WIDTH-1:0] train_is_rvc,
+  input  logic [XLEN_BITS-1:0]          train_next_pc,
+  output logic                          train_adv,
+  output ftq_train_pkt_t                train_pkt,
+  output ftq_arch_blk_t                 arch_blk
 );
 
-  logic [FTB_BLK_ID_W-1:0]          id_q   [FTQ_SIZE];
-  logic [FETCH_WIDTH*KIND_W-1:0]    kind_q [FTQ_SIZE];
+  logic [FTB_BLK_ID_W-1:0]          id_q              [FTQ_SIZE];
+  logic [FETCH_WIDTH*KIND_W-1:0]    kind_q            [FTQ_SIZE];
+  // EXP-109 in-place training metadata: +21 bit/entry (1,344 FFs total)
+  logic [BACKEND_FETCH_WIDTH-1:0]   need_train_mask_q [FTQ_SIZE];
+  logic [FTQ_OFFSET_WIDTH-1:0]      end_off_q         [FTQ_SIZE];
+  logic [FTQ_SIZE-1:0]              end_taken_q;
 
-  logic [FETCH_WIDTH*KIND_W-1:0]    kind_r;
+  // Helper: slot PC from (pc0, carry, off)
+  function automatic logic [XLEN_BITS-1:0] slot_pc_of(
+    input logic [XLEN_BITS-1:0]        pc0,
+    input logic                        carry,
+    input logic [FTQ_OFFSET_WIDTH-1:0] off
+  );
+    logic [4:0] step;
+    step = (off == '0) ? 5'd0 : ({1'b0, off} + {4'b0, carry});
+    return pc0 + (XLEN_BITS'(step) << SLOT_SHIFT);
+  endfunction
 
+  // Helper: 3-bit history symbol (exact match to bpu_stage_pkg::hsym_of / bpuf::hist_sym)
+  function automatic logic [2:0] fold3_hsym(
+    input logic [31:0] bpc_w,
+    input logic [31:0] tgt_w
+  );
+    logic [31:0] v;
+    logic [2:0]  r;
+    v = bpc_w ^ tgt_w ^ {7'd0, bpc_w[31:7]};
+    r = '0;
+    for (int i = 0; i < 32; i += 3) r = r ^ 3'(v >> i);
+    return r;
+  endfunction
+
+  // Helper: lower_mask(off) = (1 << off) - 1
+  function automatic logic [BACKEND_FETCH_WIDTH-1:0] lower_mask_of(
+    input logic [FTQ_OFFSET_WIDTH-1:0] off
+  );
+    logic [BACKEND_FETCH_WIDTH-1:0] m;
+    for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) m[i] = (FTQ_OFFSET_WIDTH'(i) < off);
+    return m;
+  endfunction
+
+  // ---- 1. Mispredict repair lookup ----
+  logic [FETCH_WIDTH*KIND_W-1:0] kind_r;
   always_comb begin
     kind_r  = kind_q[rd_idx];
     rd_blk  = id_q[rd_idx];
     rd_type = kind_r[rd_offset * KIND_W +: KIND_W];
   end
 
+  // ---- 2. In-place train_ptr single-port bitmap drain ----
+  logic [BACKEND_FETCH_WIDTH-1:0] tr_mask, tr_oh, tr_rem;
+  logic                           tr_any;
+
+  assign tr_mask = need_train_mask_q[train_idx];
+
+  ttg_first_set #(.N(BACKEND_FETCH_WIDTH)) u_tr_ffs (
+    .req    (tr_mask),
+    .onehot (tr_oh),
+    .any    (tr_any)
+  );
+
+  assign tr_rem    = tr_mask & ~tr_oh;
+  assign train_adv = train_active && ((tr_rem == '0) || train_force_evict);
+
+  always_comb begin
+    logic [FTQ_OFFSET_WIDTH-1:0]    tr_off, e_off;
+    logic [FETCH_WIDTH*KIND_W-1:0]  tr_kind_v;
+    logic [KIND_W-1:0]              tr_ty, e_ty;
+    logic                           tr_act_dir, tr_rvc, e_taken, e_rvc;
+    logic [XLEN_BITS-1:0]           tr_pc, e_pc;
+
+    tr_off = '0;
+    for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) begin
+      if (tr_oh[i]) tr_off = FTQ_OFFSET_WIDTH'(i);
+    end
+
+    tr_kind_v  = kind_q[train_idx];
+    tr_ty      = tr_kind_v[tr_off * KIND_W +: KIND_W];
+    e_off      = end_off_q[train_idx];
+    e_taken    = end_taken_q[train_idx];
+    e_ty       = tr_kind_v[e_off * KIND_W +: KIND_W];
+
+    tr_pc      = slot_pc_of(train_pc0, train_carry, tr_off);
+    tr_rvc     = train_is_rvc[tr_off];
+    tr_act_dir = e_taken && (tr_off == e_off);
+
+    train_pkt = '0;
+    if (train_active && tr_any && (tr_ty != BR_NONCTL)) begin
+      train_pkt.valid      = 1'b1;
+      train_pkt.base_pc    = tr_pc;
+      train_pkt.is_rvc     = tr_rvc;
+      train_pkt.pred_dir   = train_pred_taken[tr_off];
+      train_pkt.actual_dir = tr_act_dir;
+      train_pkt.br_type    = tr_ty;
+      train_pkt.target     = tr_act_dir ? train_next_pc : (tr_pc + (tr_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4)));
+      train_pkt.blk_id     = id_q[train_idx];
+    end
+
+    e_pc     = slot_pc_of(train_pc0, train_carry, e_off);
+    e_rvc    = train_is_rvc[e_off];
+    arch_blk = '0;
+    if (train_adv && e_taken && (e_ty != BR_NONCTL)) begin
+      arch_blk.taken_valid = 1'b1;
+      arch_blk.hsym        = fold3_hsym(e_pc[32:1], train_next_pc[32:1]);
+      if (e_ty == BR_CALL || e_ty == BR_ICALL) begin
+        arch_blk.ras_op  = 2'd1;
+        arch_blk.ras_val = e_pc + (e_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
+      end else if (e_ty == BR_RET) begin
+        arch_blk.ras_op  = 2'd2;
+      end
+    end
+  end
+
+  // ---- 3. Mutually-exclusive per-entry writes (S0 / S2 / S3 / PD / Mispred / TrapTrunc / TrainDrain) ----
+  logic [FTQ_IDX_WIDTH-1:0]       s3_idx;
+  logic [BACKEND_FETCH_WIDTH-1:0] pd_cskip;
+  assign s3_idx   = s2_idx - FTQ_IDX_WIDTH'(1);
+  assign pd_cskip = pd_flush ? '0
+                  : ((s3_valid && (pd_idx == s3_idx)) ? s3_can_skip_mask : need_train_mask_q[pd_idx]);
+
   always_ff @(posedge clk) begin
     if (s2_wr_en) id_q[s2_idx]   <= s2_blk_id;
     if (pd_fire)  kind_q[pd_idx] <= pd_kind;
+
+    // 1. In-place train_ptr drain (always on committed entry train_idx < comm_ptr)
+    if (train_active) begin
+      need_train_mask_q[train_idx] <= train_adv ? '0 : tr_rem;
+    end
+
+    // 2. Uncommitted writers (mutually exclusive with train_idx)
+    if (mispred_en) begin
+      need_train_mask_q[mispred_idx] <= (need_train_mask_q[mispred_idx] & lower_mask_of(mispred_off))
+                                      | (BACKEND_FETCH_WIDTH'(1) << mispred_off);
+      end_off_q[mispred_idx]         <= mispred_off;
+      end_taken_q[mispred_idx]       <= mispred_taken;
+    end else begin
+      if (s0_wr_en) begin
+        need_train_mask_q[s0_idx] <= '0;
+        end_off_q[s0_idx]         <= '0;
+        end_taken_q[s0_idx]       <= 1'b0;
+      end
+      if (s3_valid && !(pd_fire && (pd_idx == s3_idx))) begin
+        need_train_mask_q[s3_idx] <= s3_can_skip_mask;
+      end
+      if (pd_fire) begin
+        need_train_mask_q[pd_idx] <= pd_br_mask & ~pd_cskip;
+        end_off_q[pd_idx]         <= pd_end_off;
+        end_taken_q[pd_idx]       <= pd_end_taken;
+      end
+      if (trap_trunc_en) begin
+        need_train_mask_q[trap_idx] <= need_train_mask_q[trap_idx] & lower_mask_of(trap_off);
+        end_taken_q[trap_idx]       <= 1'b0;
+      end
+    end
   end
 
 endmodule

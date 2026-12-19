@@ -9,6 +9,9 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 
 # rob 设计文档
 
+> **2026-12-19 EXP-109（`rtl/bpu-ftq-train`：FTQ 原地 `train_ptr` 排空，删除 ROB `br_taken`/`is_ret`）**：
+> - 删除 `rob_entry_t` 中的 `br_taken`（1b）与 `is_ret`（1b）（每项位宽 50b → **48b**）、`rob_wb_t.br_taken`、`rob_event_t.{br_we, br_taken}`、`rob_commit_uop_br_taken` 与 `commit_extra_is_ret` 端口；BPU 提交训练完全改由 `ftq_ibuf` 原地 `train_ptr` 从 `ftq_bpu.kind_q` 与 `end_off/end_taken` 供给。
+
 > **2026-12-11 `rtl/rob-0cyc`（纯 0-cycle 关键路径、边界输出锥与逻辑级数压减）**：
 > - **`oldest_trap` 追踪器去 `flush_w` 反馈 + 并行年龄矩阵**：将 `k0[0..7].v` 的分支恢复过滤条件由 `recover`（`dec_mispred && !flush_w`）改为直接用 `dec_mispred`（因 `flush_w == 1` 时终态恒清零，与原逻辑逐位等价），彻底切断 `rd_onehot_q → single_commit → flush_w → oldest_trap → trap_val_q` 的 33 级顶路径；同时以 1 级 28 路并行两两比较年龄矩阵（`trap_lt[i][j]`）替代 3 级串行 `pick_older_trap` 锦标赛树，直接输出一热 `trap_win_oh` 驱动单级 8:1 `ttg_onehot_mux`。
 > - **`rd_onehot_d` / `hb_oh_d` 增量移位与并行 `n_oh`**：利用每拍最多退休 8 条（每 bank 最多前进 1 行）的不变量，`rd_onehot_d[b]` 直接由 `bank_clr[b]` 控制对 `rd_onehot_q[b]` 做 1 级循环左移 1 位（`flush_w` 清为 `NL'(1)`），删除 `u_head_sel → hl_d+1 → 8×32` 译码长链；`n_oh` 直接由 `single_commit / group_go / ok / prefix` 并行生成并直接旋转 `hb_oh_q` 得到 `hb_oh_d`。

@@ -19,7 +19,6 @@ package bpu_stage_pkg;
   localparam int EX_FH_W     = 12;
 
   // ---- Compact SC & BackTAGE 4t history geometry ----
-  localparam int SC_GEHL_N   = 3;
   localparam int SC_FH_LEN   = 9;
   localparam int SC_CGHR_W   = 12;
   localparam int SC_BW_W     = 10;

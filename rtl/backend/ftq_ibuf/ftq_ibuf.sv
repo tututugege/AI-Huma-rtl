@@ -1,13 +1,12 @@
-// Ref: back-end/PreIduQueue.cpp  class PreIduQueue (+ InstructionBuffer.cpp, include/FTQ.h) — Unified FTQ-64
+// Ref: back-end/FtqIbuf.cpp  class FtqIbuf (+ InstructionBuffer.cpp, include/FTQ.h) — Unified FTQ-64 + EXP-109
 `default_nettype none
 
 // Unified FTQ-64 + IBuf top:
 //   ftq_ibuf_ctrl    front-end ibuf handshake, group compaction ranks, ibuf pop count
 //   ibuf             instruction ring buffer (feeds the Idu issue group)
-//   ftq_ptr          Unified FTQ-64 5-pointer ring (comm_ptr/pd_ptr/s2_ptr/ifu_ptr/bpu_ptr)
-//   ftq_pc           Unified FTQ-64 PC storage (FE + PRF + ROB + Commit + Dispatch)
-//   ftq_meta         8 x (8 x 74b) strict sync 1R1W SRAM for BPU training metadata (pre-launched on next_comm_ptr)
-//   ftq_bpu          Block ID (S2) + slot kind (PD) lookup for mispredict repair
+//   ftq_ptr          Unified FTQ-64 6-pointer ring (train_ptr/comm_ptr/pd_ptr/s2_ptr/ifu_ptr/bpu_ptr)
+//   ftq_pc           Unified FTQ-64 PC storage (FE + PRF + ROB + single train_ptr + Dispatch)
+//   ftq_bpu          Block ID (S2) + slot kind (PD) + in-place train_ptr bitmap drain (EXP-109)
 module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg::*;
   import bpu_types_pkg::FTB_BLK_ID_W; (
   input  logic clk,
@@ -26,10 +25,12 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   // Backend control / commit / lookup ports
   input  logic [DECODE_WIDTH-1:0] idu_consume_fire,
   input  logic br_redirect_mispred,
+  input  logic br_redirect_taken,
   input  logic [FTQ_IDX_WIDTH-1:0] br_redirect_ftq_idx,
   input  logic [FTQ_OFFSET_WIDTH-1:0] br_redirect_ftq_offset,
   input  logic [XLEN_BITS-1:0] br_redirect_pc,
   input  logic rob_bcast_flush,
+  input  logic rob_flush_now,
   input  logic [COMMIT_WIDTH-1:0] rob_commit_valid,
   input  logic [FTQ_IDX_WIDTH-1:0] rob_commit_uop_ftq_idx [COMMIT_WIDTH],
   input  logic [FTQ_OFFSET_WIDTH-1:0] rob_commit_uop_ftq_offset [COMMIT_WIDTH],
@@ -56,24 +57,19 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   output logic [XLEN_BITS-1:0] ftq_prf_pc_resp_next_pc [FTQ_PRF_PC_PORT_NUM],
   output logic [XLEN_BITS-1:0] ftq_rob_pc_resp_pc [FTQ_ROB_PC_PORT_NUM],
   output logic [FTQ_ROB_PC_PORT_NUM-1:0] ftq_rob_pc_resp_is_rvc,
-  output logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_valid,
-  output logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH],
-  output logic [XLEN_BITS-1:0] ftq_commit_info_resp_next_pc [COMMIT_WIDTH],
-  output logic ftq_commit_info_resp_pred_taken [COMMIT_WIDTH],
-  output logic ftq_commit_info_resp_is_rvc [COMMIT_WIDTH],
-  output logic [COMMIT_WIDTH-1:0] ftq_commit_info_resp_alt_pred,
-  output logic [ftq_ibuf_pkg::PCPN_W-1:0] ftq_commit_info_resp_pcpn [COMMIT_WIDTH],
-  output logic [ftq_ibuf_pkg::BLK_ID_W-1:0] ftq_commit_info_resp_blk_id [COMMIT_WIDTH]
+  // Single-branch/cycle FTQ train_ptr drain & single-block/cycle arch update (EXP-109)
+  output ftq_train_pkt_t ftq_train_pkt,
+  output ftq_arch_blk_t  ftq_arch_blk
+`ifndef SYNTHESIS
+  ,output logic [XLEN_BITS-1:0] ftq_commit_info_resp_pc [COMMIT_WIDTH]
+`endif
 );
 
   logic [DECODE_WIDTH-1:0]        idu_fire;
   logic [COMMIT_WIDTH-1:0]        commit_valid;
   logic [COMMIT_WIDTH-1:0]        commit_is_last;
-  ftq_meta_t                      s2_meta [BACKEND_FETCH_WIDTH];
   ib_entry_t                      push_entry [BACKEND_FETCH_WIDTH];
   ib_entry_t                      issue_entry [DECODE_WIDTH];
-  ftq_meta_t                      rd_meta [COMMIT_WIDTH];
-  logic [ftq_ibuf_pkg::BLK_ID_W-1:0] rd_blk_id [COMMIT_WIDTH];
   logic [DECODE_WIDTH-1:0]        issue_valid;
 
   logic [XLEN_BITS-1:0]           prf_rd_pc [FTQ_PRF_PC_PORT_NUM];
@@ -82,10 +78,9 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [XLEN_BITS-1:0]           prf_rd_next_pc [FTQ_PRF_PC_PORT_NUM];
   logic [XLEN_BITS-1:0]           rob_rd_pc;
   logic                           rob_rd_is_rvc;
-  logic [XLEN_BITS-1:0]           cm_rd_pc [COMMIT_WIDTH];
-  logic                           cm_rd_pred_taken [COMMIT_WIDTH];
-  logic                           cm_rd_is_rvc [COMMIT_WIDTH];
-  logic [XLEN_BITS-1:0]           cm_rd_next_pc [COMMIT_WIDTH];
+  logic [XLEN_BITS-1:0]           tr_pc0, tr_next_pc;
+  logic                           tr_carry;
+  logic [BACKEND_FETCH_WIDTH-1:0] tr_pred_taken, tr_is_rvc;
 
   logic                           ready;
   logic                           ready_empty;
@@ -102,27 +97,36 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [IB_COUNT_W-1:0]          ib_count;
 
   // Unified FTQ-64 pointers & frontend feedback
-  logic [FTQ_IDX_WIDTH-1:0]       comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
+  logic [FTQ_IDX_WIDTH-1:0]       train_ptr, comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
   logic                           ftq_full, ifu_empty, s2_empty, pd_at_s2_m1;
+  logic                           train_active, train_force_evict, train_adv;
   logic [1:0]                     ifu_cnt_sat;
   logic [XLEN_BITS-1:0]           ifu_addr, pd_base_pc, pd_out_next_pc;
   logic [5:0]                     ifu_next_set_idx;
   logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir;
 
-  // Gate frontend writes against backend flush/mispred (matches PreIduQueue::seq early return)
-  logic s0_wr_eff, s2_wr_eff, sc_patch_eff, pd_fire_eff;
-  assign s0_wr_eff    = fe2ftq_s0.wr_en       && !rob_bcast_flush && !br_redirect_mispred;
-  assign s2_wr_eff    = fe2ftq_s2.wr_en       && !rob_bcast_flush && !br_redirect_mispred;
-  assign sc_patch_eff = fe2ftq_s2.sc_patch_en && !rob_bcast_flush && !br_redirect_mispred;
-  assign pd_fire_eff  = fe2ftq_pd.fire        && !rob_bcast_flush && !br_redirect_mispred;
+  // Gate frontend writes against backend flush/mispred (matches FtqIbuf::seq early return)
+  logic mispred_eff, s0_wr_eff, s2_wr_eff, sc_patch_eff, s3_valid_eff, pd_fire_eff, trap_trunc_eff;
+  assign mispred_eff    = br_redirect_mispred && !rob_bcast_flush && !rob_flush_now;
+  assign s0_wr_eff      = fe2ftq_s0.wr_en       && !rob_bcast_flush && !mispred_eff;
+  assign s2_wr_eff      = fe2ftq_s2.wr_en       && !rob_bcast_flush && !mispred_eff;
+  assign sc_patch_eff   = fe2ftq_s2.sc_patch_en && !rob_bcast_flush && !mispred_eff;
+  assign s3_valid_eff   = fe2ftq_s2.s3_valid    && !rob_bcast_flush && !mispred_eff;
+  assign pd_fire_eff    = fe2ftq_pd.fire        && !rob_bcast_flush && !mispred_eff;
+  assign trap_trunc_eff = rob_flush_now && !rob_bcast_flush && rob_commit_valid[0];
 
   logic unused_s2_base_bpu;
-  assign unused_s2_base_bpu = ^{fe2ftq_s2.base_pc, bpu_ptr_unused};
+  assign unused_s2_base_bpu = ^{fe2ftq_s2.base_pc, bpu_ptr_unused, rob_commit_uop_ftq_offset[1]};
+  logic [FTQ_OFFSET_WIDTH-1:0] unused_cm_off_hi;
+  always_comb begin
+    unused_cm_off_hi = '0;
+    for (int k = 1; k < COMMIT_WIDTH; k++) unused_cm_off_hi ^= rob_commit_uop_ftq_offset[k];
+  end
+  logic unused_cm_off_red;
+  assign unused_cm_off_red = ^unused_cm_off_hi;
 
   always_comb begin
     for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) begin
-      s2_meta[i].alt_pred           = fe2ftq_s2.alt_pred[i];
-      s2_meta[i].pcpn               = fe2ftq_s2.pcpn[i];
       push_entry[i].inst            = front2ftq_inst[i];
       push_entry[i].page_fault_inst = front2ftq_page_fault_inst[i];
       push_entry[i].pf_inst_hi      = front2ftq_pf_inst_hi[i];
@@ -170,28 +174,32 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
 
   ftq_ptr u_ptr (
     .clk, .rst_n,
-    .flush          (rob_bcast_flush),
-    .recover        (br_redirect_mispred),
-    .recover_idx    (br_redirect_ftq_idx),
-    .s0_wr_en       (fe2ftq_s0.wr_en),
-    .s0_drop_tail_n (fe2ftq_s0.drop_tail_n),
-    .s0_ifu_pop     (fe2ftq_s0.ifu_pop),
-    .s2_wr_en       (fe2ftq_s2.wr_en),
-    .pd_fire        (fe2ftq_pd.fire),
-    .pd_flush       (fe2ftq_pd.flush),
-    .pd_empty_blk   (fe2ftq_pd.empty_blk),
+    .flush           (rob_bcast_flush),
+    .flush_now       (rob_flush_now),
+    .recover         (br_redirect_mispred),
+    .recover_idx     (br_redirect_ftq_idx),
+    .s0_wr_en        (fe2ftq_s0.wr_en),
+    .s0_drop_tail_n  (fe2ftq_s0.drop_tail_n),
+    .s0_ifu_pop      (fe2ftq_s0.ifu_pop),
+    .s2_wr_en        (fe2ftq_s2.wr_en),
+    .pd_fire         (fe2ftq_pd.fire),
+    .pd_flush        (fe2ftq_pd.flush),
+    .pd_empty_blk    (fe2ftq_pd.empty_blk),
     .commit_valid, .commit_is_last,
-    .commit_ftq_idx (rob_commit_uop_ftq_idx),
-    .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
-    .bpu_ptr        (bpu_ptr_unused),
+    .commit_ftq_idx  (rob_commit_uop_ftq_idx),
+    .commit_trap_off (rob_commit_uop_ftq_offset[0]),
+    .train_adv,
+    .train_ptr, .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
+    .bpu_ptr         (bpu_ptr_unused),
     .s0_wr_idx,
-    .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty, .pd_at_s2_m1
+    .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty, .pd_at_s2_m1,
+    .train_active, .train_force_evict
   );
 
   ftq_pc u_pc (
     .clk, .rst_n,
     .flush          (rob_bcast_flush),
-    .recover        (br_redirect_mispred),
+    .recover        (mispred_eff),
     .recover_idx    (br_redirect_ftq_idx),
     .s0_wr_en       (s0_wr_eff),
     .s0_idx         (s0_wr_idx),
@@ -208,7 +216,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .pd_pred_dir    (fe2ftq_pd.pred_dir),
     .pd_is_rvc      (fe2ftq_pd.is_rvc),
     .pd_next_pc     (fe2ftq_pd.next_pc),
-    .mispred_en     (br_redirect_mispred && !rob_bcast_flush),
+    .mispred_en     (mispred_eff),
     .mispred_idx    (br_redirect_ftq_idx),
     .mispred_target (br_redirect_pc),
     .ifu_ptr, .ifu_addr, .ifu_next_set_idx,
@@ -218,36 +226,58 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .prf_pc(prf_rd_pc), .prf_pred_taken(prf_rd_pred_taken), .prf_is_rvc(prf_rd_is_rvc), .prf_next_pc(prf_rd_next_pc),
     .rob_idx(ftq_rob_pc_req_ftq_idx[0]), .rob_off(ftq_rob_pc_req_ftq_offset[0]),
     .rob_pc(rob_rd_pc), .rob_is_rvc(rob_rd_is_rvc),
+    .train_idx      (train_ptr),
+    .train_pc0      (tr_pc0),
+    .train_carry    (tr_carry),
+    .train_pred_taken(tr_pred_taken),
+    .train_is_rvc   (tr_is_rvc),
+    .train_next_pc  (tr_next_pc),
+`ifndef SYNTHESIS
     .cm_idx(rob_commit_uop_ftq_idx), .cm_off(rob_commit_uop_ftq_offset),
-    .cm_pc(cm_rd_pc), .cm_pred_taken(cm_rd_pred_taken), .cm_is_rvc(cm_rd_is_rvc), .cm_next_pc(cm_rd_next_pc),
+    .cm_pc(ftq_commit_info_resp_pc),
+`endif
     .dis_idx(ftq_dis_req_ftq_idx), .dis_off(ftq_dis_req_ftq_offset),
     .dis_pc(dis_pc), .dis_is_rvc(dis_is_rvc)
   );
 
-  ftq_meta u_meta (
-    .clk,
-    .wr_en         (s2_wr_eff),
-    .wr_idx        (s2_ptr),
-    .wr_blk_id     (fe2ftq_s2.blk_id),
-    .wr_meta       (s2_meta),
-    .comm_ptr      (comm_ptr),
-    .rd_idx        (rob_commit_uop_ftq_idx),
-    .rd_offset     (rob_commit_uop_ftq_offset),
-    .rd_meta, .rd_blk_id
-  );
-
   ftq_bpu u_bpu (
     .clk,
-    .s2_wr_en   (s2_wr_eff),
-    .s2_idx     (s2_ptr),
-    .s2_blk_id  (fe2ftq_s2.blk_id),
-    .pd_fire    (pd_fire_eff),
-    .pd_idx     (pd_ptr),
-    .pd_kind    (fe2ftq_pd.slot_kind),
-    .rd_idx     (br_redirect_ftq_idx),
-    .rd_offset  (br_redirect_ftq_offset),
-    .rd_blk     (out_rf_blk),
-    .rd_type    (out_rf_type)
+    .s0_wr_en        (s0_wr_eff),
+    .s0_idx          (s0_wr_idx),
+    .s2_wr_en        (s2_wr_eff),
+    .s2_idx          (s2_ptr),
+    .s2_blk_id       (fe2ftq_s2.blk_id),
+    .s3_valid        (s3_valid_eff),
+    .s3_can_skip_mask(fe2ftq_s2.s3_can_skip_mask),
+    .pd_fire         (pd_fire_eff),
+    .pd_flush        (fe2ftq_pd.flush),
+    .pd_idx          (pd_ptr),
+    .pd_kind         (fe2ftq_pd.slot_kind),
+    .pd_br_mask      (fe2ftq_pd.br_mask),
+    .pd_end_off      (fe2ftq_pd.end_off),
+    .pd_end_taken    (fe2ftq_pd.end_taken),
+    .mispred_en      (mispred_eff),
+    .mispred_idx     (br_redirect_ftq_idx),
+    .mispred_off     (br_redirect_ftq_offset),
+    .mispred_taken   (br_redirect_taken),
+    .trap_trunc_en   (trap_trunc_eff),
+    .trap_idx        (rob_commit_uop_ftq_idx[0]),
+    .trap_off        (rob_commit_uop_ftq_offset[0]),
+    .rd_idx          (br_redirect_ftq_idx),
+    .rd_offset       (br_redirect_ftq_offset),
+    .rd_blk          (out_rf_blk),
+    .rd_type         (out_rf_type),
+    .train_active,
+    .train_force_evict,
+    .train_idx       (train_ptr),
+    .train_pc0       (tr_pc0),
+    .train_carry     (tr_carry),
+    .train_pred_taken(tr_pred_taken),
+    .train_is_rvc    (tr_is_rvc),
+    .train_next_pc   (tr_next_pc),
+    .train_adv,
+    .train_pkt       (ftq_train_pkt),
+    .arch_blk        (ftq_arch_blk)
   );
 
   // ---- registered frontend feedback bundle ----
@@ -283,16 +313,6 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     for (int p = 0; p < FTQ_ROB_PC_PORT_NUM; p++) begin
       ftq_rob_pc_resp_pc[p]     = rob_rd_pc;
       ftq_rob_pc_resp_is_rvc[p] = rob_rd_is_rvc;
-    end
-    for (int i = 0; i < COMMIT_WIDTH; i++) begin
-      ftq_commit_info_resp_valid[i]      = commit_valid[i];
-      ftq_commit_info_resp_pc[i]         = cm_rd_pc[i];
-      ftq_commit_info_resp_next_pc[i]    = cm_rd_next_pc[i];
-      ftq_commit_info_resp_pred_taken[i] = cm_rd_pred_taken[i];
-      ftq_commit_info_resp_is_rvc[i]     = cm_rd_is_rvc[i];
-      ftq_commit_info_resp_alt_pred[i]   = rd_meta[i].alt_pred;
-      ftq_commit_info_resp_pcpn[i]       = rd_meta[i].pcpn;
-      ftq_commit_info_resp_blk_id[i]     = rd_blk_id[i];
     end
   end
 
