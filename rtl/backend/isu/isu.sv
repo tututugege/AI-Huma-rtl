@@ -264,6 +264,14 @@ module isu
   isu_wake_bus #(.N(SLOW_INT_N), .BASE(0), .TAGS(PRF_NUM)) u_wake_int (
     .wake_valid(slow_int_valid), .wake_preg(slow_int_preg), .woken(woken_slow_int));
 
+  // Domain-qualified 8-bit slow INT channels for direct enq_wake CAM in isu_iq (avoids 256:1 mux on late dis2iss preg)
+  logic [SLOW_INT_N-1:0] slow_int_enq_v;
+  logic [INT_W-1:0]      slow_int_enq_p [SLOW_INT_N];
+  for (genvar k = 0; k < SLOW_INT_N; k++) begin : g_si_enq
+    assign slow_int_enq_v[k] = slow_int_valid[k] && (slow_int_preg[k] < PRF_IDX_WIDTH'(PRF_NUM));
+    assign slow_int_enq_p[k] = slow_int_preg[k][INT_W-1:0];
+  end
+
   // Domain-qualified direct LSU L1/L2 wake valid masks (exact match to u_wake_int / u_wake_fp tag ranges).
   // Qualifying lsu_l2_wb_valid into lsu_l2_int_v / lsu_l2_fp_v at ISU top also isolates the shared lsu->dis
   // lsu2iss_wake_valid[8..11] net from per-IQ fanout.
@@ -659,9 +667,11 @@ module isu
              .HAS_CANCEL(1'b1),
              .SRC1_DOM((q == IQ_FP) ? 1 : 0),
              .SRC2_DOM((q == IQ_FP) ? 1 : ((q == IQ_STD) ? 2 : 0)),
-             .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N)) u_iq (
+             .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N),
+             .SLOW_INT_N(SLOW_INT_N)) u_iq (
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
       .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
+      .slow_int_enq_v(slow_int_enq_v), .slow_int_enq_p(slow_int_enq_p),
       .lsu_l1_int_v(lsu_l1_int_v), .lsu_l1_fp_v(lsu_l1_fp_v),
       .lsu_l2_int_v(lsu_l2_int_v), .lsu_l2_fp_v(lsu_l2_fp_v),
       .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),

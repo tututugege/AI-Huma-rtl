@@ -129,8 +129,10 @@ module dispatch_core
   logic [NUM_SLOTS-1:0] busy2;
   logic [NUM_SLOTS-1:0] busy3;
 
+  // Decouple same-cycle cancel_int/cancel_fp from dispatch_src_busy (u_busy_table still absorbs them on clk;
+  // isu_iq folds same-cycle LSU/ALU cancels directly at enqueue for strict 0-cycle equivalence).
   dispatch_src_busy u_src_busy (
-    .busy_int(busy_int_q | cancel_int), .busy_fp(busy_fp_q | cancel_fp),
+    .busy_int(busy_int_q), .busy_fp(busy_fp_q),
     .inst(inst_q), .inst_valid(inst_valid),
     .busy1(busy1), .busy2(busy2), .busy3(busy3));
 

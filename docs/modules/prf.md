@@ -9,6 +9,10 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 
 # prf 设计文档
 
+> **2026-12-20 `rtl/w4b-prf-dis-isu`（Wave 4 W4-3：`prf_bank_arb` 删跨 uop `19×18` 去重 CAM，仅保留同 uop `src1==src2` 去重）**：
+> - `prf_bank_arb.sv` 删除 19×18 全局跨 uop `dup_cand` 比较矩阵、18 路 OR 与 `b_sel`/`req_ok` 18 路 AND-OR 归约，改为仅对前 `PAIR_N = 2 * ALU_NUM = 12` 个双源 ALU/BRU 读口（奇索引 `r = 1,3,5,7,9,11`）做同 uop 单路 `src1 == src2` 去重（`same_uop_dup[r] = req_valid[r-1] && (req_preg[r-1] == req_preg[r])`）；其余读口 `no_dup[r] = 1'b1`、`b_sel = grant_oh[k][r]`、`req_ok = !req_valid[r] || bank_not_full`；
+> - `trace-model/back-end/Exu/Exu.cpp`（`Exu::ready`）同步对齐同 uop 去重语义，保证 `fm_gate 78/78` 0 周期偏差；大幅压缩 `iss_rr → prf_bank_arb → prf_regfile → exu`（W4-3）与 `prf2iss_rf_cancel` 组合深度。
+
 > **2026-12-16 `rtl/w2-prf-isu`（P0-3 0-cycle `prf_bank_arb` 温度计前缀树 + 直连 `req_ok`）**：
 > - `prf_bank_arb.sv` 在 `K == 3` 时用单调温度计编码（`p1/p2/p3`，全 AOI/OAI/AND/OR、**0 个 XOR/XNOR 门**）的 Sklansky 前缀树取代二进制饱和加法 `ttg_pick_k`，并直接由 `!p3_fin[b][r-1]` 与全局 `grant_any_glob` 去重旁路输出 `req_ok[r]`（`r < 3` 恒为 1），绕开原 `4×3` `b_sel` + 12 路 OR 链；0 周期变化，100% 组合等价（经 20 万组 `tests/prf_bank_arb` + 故障注入验证），同步压低 `prf2iss_rf_cancel` 与 `prf_regfile` 读口选择到达时间。
 

@@ -9,6 +9,10 @@ depth: 12nm PDK 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−
 
 # dispatch 设计文档
 
+> **2026-12-20 `rtl/w4b-prf-dis-isu`（Wave 4 W4-7：0-cycle 预寄存 `DisBuf` 窄静态译码窗 `head_dec_q[0..7]` + 解耦 `dispatch_src_busy` 的 `cancel_int/fp`）**：
+> - **`dispatch_disbuf.sv` 预寄存 `head_dec_q[0..7]`（仅 `dis_dec_t`）**：将 `dispatch_core` 关键控制/分流所需的窄静态译码字段（`dis_dec_t`）在 `t=0` 按 `head_q` 旋转 post-enqueue 缓冲，再由单门 `fire_oh[0..8]` 经 9:1 独热 mux 预寄存为纯 FF `head_dec_q[0..7]`（0 周期变化，SVA 校验有效项与 `buf_q[head_q + i].dec` 恒等），同时宽数据载荷（含晚到 `0.92 ns` `ren2dis_uop_mdp`）保留原 `bank_hi_q`/`head_oh_q` 读出；
+> - **`dispatch_core.sv` 解耦 `dispatch_src_busy` 的同拍 `cancel_int/cancel_fp`**：`u_src_busy` 改直读纯 FF `busy_int_q` / `busy_fp_q`（切断 `prf2iss_rf_cancel → isu → iss_awake_cancel_valid → cancel_int → dispatch_src_busy → dis2iss_req_uop` 跨模块长链），`u_busy_table` 仍正常接 `cancel_int/cancel_fp` 于时钟沿回置忙位；同拍入队指令的 cancel 合并由 `isu_iq.sv` 在入队口并行叠加（`enq_cancel1/2/3`），整核严格 0 周期全等。
+
 > **2026-12-15 `rtl/isu-par-sel`（适配 `IQ_MEM` 三拆 `IQ_LD0(20)/IQ_LD1(20)/IQ_STA(24)`：`O(1)` 并行 `ld_rank`-vs-`gap` 转向 + 取消 `AMO.RMW` 2-uop-to-1-IQ 特例）**：
 > - `dis_pkg::IQ_NUM` 由 `5` 扩至 `7`（`IQ_INT=0, IQ_LD0=1, IQ_LD1=2, IQ_STA=3, IQ_STD=4, IQ_FP=5, IQ_INT1=6`），全队列入队宽度统一为 `IQ_PORTS = 4`（总 `dis2iss_req` 口数由 `5×8=40` 缩至 `7×4=28`，零冗余死口）；
 > - `dispatch_lsu_alloc` 直接导出既有 3-bit 并行 `ld_rank[0..7]` 与 `st_rank[0..7]`（零新增 `ttg_popcount`）；
