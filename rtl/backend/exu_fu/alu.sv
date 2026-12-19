@@ -1,7 +1,7 @@
 // Ref: back-end/Exu/include/Fu.h  AluUnit
 `default_nettype none
 
-// Integer ALU: RV64I (+ *W forms) + Zba/Zbb/Zbs subset (no dead RV32 Zbc clmul).
+// Integer ALU: RV64I (+ *W forms) + Zba/Zbb/Zbs/Zicond subset (no dead RV32 Zbc clmul).
 // Operands (opa, opb) and decoded control (ctl) are pre-selected and registered in RR stage
 // (exu_ctrl_slot), so EX starts directly from FF outputs with zero decode or src1/src2 mux delay.
 module alu
@@ -57,7 +57,8 @@ module alu
            | (ctl.lg_xor ? (opa ^ lg_b) : '0);
   end
 
-  logic [XLEN_BITS-1:0] shf_res, unary_res, mm_res, pack_res;
+  logic [XLEN_BITS-1:0] shf_res, unary_res, mm_res, pack_res, czero_res;
+  logic                 opb_zero, czero_zero;
   logic [XLEN_BITS-1:0] shf_x, cnt_x;
 
   // shifter input: rotates of a word run on {a, a}, the other word shifts on the extended opa_w
@@ -86,6 +87,10 @@ module alu
     pack_res = ctl.packh ? {{(XLEN_BITS - 16){1'b0}}, opb[7:0], opa[7:0]}
              : (ctl.w_res) ? XLEN_BITS'({opb[15:0], opa[15:0]})
              : {opb[XLEN_BITS/2-1:0], opa[XLEN_BITS/2-1:0]};
+    // Zicond: czero.eqz (rs2 == 0 ? 0 : rs1) / czero.nez (rs2 != 0 ? 0 : rs1)
+    opb_zero   = (opb == '0);
+    czero_zero = ctl.czero_nez ? !opb_zero : opb_zero;
+    czero_res  = czero_zero ? '0 : opa;
   end
 
   logic [XLEN_BITS-1:0] src [NSRC];
@@ -96,7 +101,7 @@ module alu
     src[3] = mm_res;
     src[4] = shf_res;
     src[5] = {{(XLEN_BITS - 1){1'b0}}, shf_res[0]};   // bext: (opa >> shamt) & 1, shifter run as a logical right shift
-    src[6] = pack_res;
+    src[6] = ctl.czero ? czero_res : pack_res;        // share slot with pack_res to keep NSRC=8 (depth-3 OR tree)
     src[7] = unary_res;
   end
 
@@ -104,7 +109,7 @@ module alu
   logic [XLEN_BITS-1:0] res_raw;
   ttg_onehot_mux #(.N(NSRC), .W(XLEN_BITS)) u_res (
     .sel({ctl.clz | ctl.ctz | ctl.cpop | ctl.sext_b | ctl.sext_h | ctl.rev8 | ctl.orcb,
-          ctl.pack | ctl.packh, ctl.bext, ctl.shf, ctl.mm,
+          ctl.pack | ctl.packh | ctl.czero, ctl.bext, ctl.shf, ctl.mm,
           ctl.lg_and | ctl.lg_or | ctl.lg_xor, ctl.slt | ctl.sltu, ctl.add}),
     .data(src), .out(res_raw)
   );
