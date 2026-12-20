@@ -81,17 +81,24 @@ NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
 [ "${NPHYS:-0}" -le 0 ] && NPHYS=$NCPU
 NNUMA=${#NUMA_MASKS[@]}
 
+MAX_MT_JOBS=0
+if [ "$TB_THREADS" -gt 1 ]; then
+  # Never oversubscribe physical cores with busy-spinning Verilator threads (prevents spin-barrier convoying)
+  MAX_MT_JOBS=$(( NPHYS / TB_THREADS ))
+  [ "$MAX_MT_JOBS" -lt 1 ] && MAX_MT_JOBS=1
+  [ "$NNUMA" -gt 0 ] && [ "$MAX_MT_JOBS" -lt "$NNUMA" ] && MAX_MT_JOBS=$NNUMA
+  [ "$MAX_MT_JOBS" -gt 24 ] && MAX_MT_JOBS=24
+fi
+
 if [ -z "${JOBS:-}" ]; then
   if [ "$TB_THREADS" -gt 1 ]; then
-    # Never oversubscribe physical cores with busy-spinning Verilator threads
-    DJOBS=$(( NPHYS / TB_THREADS ))
-    [ "$DJOBS" -lt 1 ] && DJOBS=1
-    [ "$NNUMA" -gt 0 ] && [ "$DJOBS" -lt "$NNUMA" ] && DJOBS=$NNUMA
-    [ "$DJOBS" -gt 24 ] && DJOBS=24
+    JOBS=$MAX_MT_JOBS
   else
     DJOBS=$(( NCPU / 2 )); [ "$DJOBS" -lt 6 ] && DJOBS=6; [ "$DJOBS" -gt 16 ] && DJOBS=16
+    JOBS=$DJOBS
   fi
-  JOBS=$DJOBS
+elif [ "$TB_THREADS" -gt 1 ] && [ "${FM_GATE_ALLOW_OVERSUB:-0}" != 1 ] && [ "$JOBS" -gt "$MAX_MT_JOBS" ]; then
+  JOBS=$MAX_MT_JOBS
 fi
 
 # Sort jobs longest-first (LPT scheduling) so long tails (pf-stress, timer-mmio, memory-stress-small, coremark, itt-dispatch) start at t=0
@@ -134,17 +141,52 @@ RES_DIR="$OUT/.res"; rm -rf "$RES_DIR"; mkdir -p "$RES_DIR"
 
 worker() {
   local wid=$1 pin=$2
-  local idx line ref rel
+  local idx rc line ref rel
   while true; do
-    idx=$(flock "$QUEUE_LOCK" bash -c "i=\$(cat '$QUEUE_IDX'); if [ \$i -le $TOTAL_JOBS ]; then echo \$((i+1)) > '$QUEUE_IDX'; echo \$i; else echo 0; fi")
-    [ "${idx:-0}" -gt 0 ] || break
+    idx=$(flock "$QUEUE_LOCK" bash -c '
+      set -euo pipefail
+      i=$(cat "$1")
+      case "$i" in ""|*[!0-9]*) exit 2 ;; esac
+      if [ "$i" -le "$2" ]; then
+        echo $((i + 1)) > "$1"
+        echo "$i"
+      else
+        echo "DONE"
+      fi
+    ' _ "$QUEUE_IDX" "$TOTAL_JOBS")
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "ERROR: fm_gate worker $wid: queue flock failed (rc=$rc)" >&2
+      return 1
+    fi
+    if [ "$idx" = "DONE" ]; then
+      break
+    fi
+    case "$idx" in
+      ""|*[!0-9]*)
+        echo "ERROR: fm_gate worker $wid: invalid queue index '$idx'" >&2
+        return 1
+        ;;
+    esac
+    if [ "$idx" -lt 1 ] || [ "$idx" -gt "$TOTAL_JOBS" ]; then
+      echo "ERROR: fm_gate worker $wid: out-of-range queue index '$idx' (total=$TOTAL_JOBS)" >&2
+      return 1
+    fi
     line=$(sed -n "${idx}p" "$JOBLIST")
     read -r ref rel <<< "$line"
-    [ -n "${rel:-}" ] || continue
-    run_one "$ref" "$rel" "$pin" >> "$RES_DIR/w${wid}.txt"
+    if [ -z "${ref:-}" ] || [ -z "${rel:-}" ]; then
+      echo "ERROR: fm_gate worker $wid: malformed joblist line $idx ('$line')" >&2
+      return 1
+    fi
+    run_one "$ref" "$rel" "$pin" >> "$RES_DIR/w${wid}.txt" || {
+      echo "ERROR: fm_gate worker $wid: run_one failed on $rel" >&2
+      return 1
+    }
   done
+  return 0
 }
 
+WORKER_RC=0
 # If flock is unavailable (e.g. macOS), fall back cleanly to xargs -P
 if command -v flock >/dev/null 2>&1; then
   PIDS=()
@@ -154,14 +196,47 @@ if command -v flock >/dev/null 2>&1; then
     worker "$w" "$pin" &
     PIDS+=($!)
   done
-  for pid in "${PIDS[@]}"; do wait "$pid" || true; done
-  cat "$RES_DIR"/w*.txt 2>/dev/null | sort > "$OUT/summary.txt"
-  rm -rf "$RES_DIR" "$QUEUE_LOCK" "$QUEUE_IDX" "$JOBLIST"
+  for pid in "${PIDS[@]}"; do
+    if ! wait "$pid"; then
+      WORKER_RC=1
+    fi
+  done
+  shopt -s nullglob
+  res_files=("$RES_DIR"/w*.txt)
+  shopt -u nullglob
+  if [ "${#res_files[@]}" -gt 0 ]; then
+    cat "${res_files[@]}" | sort > "$OUT/summary.txt"
+  else
+    : > "$OUT/summary.txt"
+  fi
+  rm -rf "$RES_DIR" "$QUEUE_LOCK" "$QUEUE_IDX"
 else
   export -f run_one; export OUT TB TB_LONG LONG_THRESH
-  xargs -P "$JOBS" -L1 bash -c 'run_one "$0" "$1" ""' < "$JOBLIST" | sort > "$OUT/summary.txt"
-  rm -f "$JOBLIST"
+  if ! xargs -P "$JOBS" -L1 bash -c 'run_one "$0" "$1" ""' < "$JOBLIST" | sort > "$OUT/summary.txt"; then
+    WORKER_RC=1
+  fi
 fi
+
+# Verify exact 1:1 completeness and uniqueness between JOBLIST and summary.txt
+EXPECTED_SET="$OUT/.expected.txt"
+ACTUAL_SET="$OUT/.actual.txt"
+awk '{ n=$2; sub(/^.*\//, "", n); sub(/\.bin$/, "", n); print n }' "$JOBLIST" | sort > "$EXPECTED_SET"
+awk 'NF >= 2 { print $2 }' "$OUT/summary.txt" | sort > "$ACTUAL_SET"
+ACTUAL_JOBS=$(wc -l < "$ACTUAL_SET" | tr -d ' ')
+COMPLETE_RC=0
+diff -u "$EXPECTED_SET" "$ACTUAL_SET" > "$OUT/.completeness.diff" 2>&1
+DIFF_RC=$?
+if [ "$ACTUAL_JOBS" -ne "$TOTAL_JOBS" ] || [ "$DIFF_RC" -ne 0 ]; then
+  COMPLETE_RC=1
+  echo "ERROR: fm_gate summary completeness mismatch (expected=$TOTAL_JOBS actual=$ACTUAL_JOBS):" >&2
+  head -30 "$OUT/.completeness.diff" >&2
+fi
+rm -f "$JOBLIST" "$EXPECTED_SET" "$ACTUAL_SET" "$OUT/.completeness.diff"
 
 echo "== $(basename "$OUT"): PASS $(grep -c '^PASS' "$OUT/summary.txt")  FAIL $(grep -c '^FAIL' "$OUT/summary.txt")  SKIP $(grep -c '^SKIP' "$OUT/summary.txt")"
 awk '$1=="PASS" { split($5, r, "="); if ($3 != r[2]) d++ } END { print "cycles different from ref_cycles.txt: " d+0 }' "$OUT/summary.txt"
+
+if [ "$WORKER_RC" -ne 0 ] || [ "$COMPLETE_RC" -ne 0 ]; then
+  echo "ERROR: fm_gate aborted due to worker/queue failure (worker_rc=$WORKER_RC completeness_rc=$COMPLETE_RC)" >&2
+  exit 1
+fi
