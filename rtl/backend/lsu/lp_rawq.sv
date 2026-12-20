@@ -152,8 +152,8 @@ module lp_rawq
   logic [NST-1:0]   vio_k_oh [RAWQ];
 
   for (genvar r = 0; r < RAWQ; r++) begin : g_chk
-    logic [NST-1:0] ov32, ovl, ovl_oh;
-    logic           ovl_any, chk_en_r;
+    logic [NST-1:0] ov32, ovl_raw, ovl_oh_raw;
+    logic           ovl_any_raw, chk_en_raw;
     logic [SQW:0]   d_raw, lo_diff;
     logic [SQW-1:0] spec_lo;
 
@@ -161,37 +161,40 @@ module lp_rawq
       assign ov32[k] = (rel32_pre_s(q_q[r].paddr, q_q[r].func3, sta_chk_q[k].paddr,
                                     sta_chk_q[k].paddr_p1, sta_chk_q[k].paddr_m1, sta_chk_q[k].func3) != 2'd0);
     end
-    ttg_first_set #(.N(NST)) u_first (.req(ovl), .onehot(ovl_oh), .any(ovl_any));
+    // W4-6B: run ttg_first_set on pure-FF ovl_raw in parallel with l2a_reuse, then gate by !l2a_reuse[r]
+    ttg_first_set #(.N(NST)) u_first (.req(ovl_raw), .onehot(ovl_oh_raw), .any(ovl_any_raw));
 
     always_comb begin
       d_raw         = {q_q[r].snap_flag, q_q[r].snap_idx} - head_tag;
       d_raw_hi[r]   = d_raw[SQW];
       lo_diff       = q_q[r].spec_lo_tag - head_tag;
       spec_lo       = lo_diff[SQW] ? '0 : lo_diff[SQW-1:0];
-      chk_en_r      = q_q[r].v && !q_q[r].vio && !l2a_reuse[r];
+      chk_en_raw    = q_q[r].v && !q_q[r].vio;
       kill_exist[r] = flush || (mispred && ttg_rob_younger(q_q[r].rob_idx, q_q[r].rob_flag,
                                                            dec_rob_idx, dec_rob_flag));
       // sc_v[k] guarantees sc_rank[k] < count_q, so sc_rank[k] < older_r[r] iff sc_rank[k] < d_raw
       for (int k = 0; k < NST; k++) begin
-        ovl[k] = chk_en_r && sc_v[k] &&
-                 (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < CNTW'(d_raw)) && ov32[k];
+        ovl_raw[k] = chk_en_raw && sc_v[k] &&
+                     (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < CNTW'(d_raw)) && ov32[k];
       end
-      vio_new[r]    = ovl_any;
-      vio_k_oh[r]   = ovl_oh;
+      vio_new[r]    = ovl_any_raw && !l2a_reuse[r];
+      vio_k_oh[r]   = ovl_oh_raw & {NST{!l2a_reuse[r]}};
       vio_smdp_e[r] = '0;
       for (int k = 0; k < NST; k++) begin
-        if (ovl_oh[k]) vio_smdp_e[r] = sta_chk_q[k].mdp;
+        if (ovl_oh_raw[k]) vio_smdp_e[r] = sta_chk_q[k].mdp;
       end
     end
   end
 
   always_comb begin
     for (int k = 0; k < NST; k++) begin
-      for (int r = 0; r < RAWQ; r++) vio_k_hit[k][r] = vio_k_oh[r][k] && !kill_exist[r];
+      // W4-6B: kill_exist pushed to 16 group winners s2[0..15] (surviving entry always beats younger killed entry)
+      for (int r = 0; r < RAWQ; r++) vio_k_hit[k][r] = vio_k_oh[r][k];
     end
   end
 
-  // ---- Split 64 -> 1 oldest-load age tournament tree across 2 registers (64->8 | FF s3_q | 8->1 | FF vio_req_q) ----
+  // ---- W4-6B: Rebalanced 64 -> 1 oldest-load age tournament tree (64->16 | FF s2_q | 16->1 | FF vio_req_q) ----
+  // Preserves exact 2-cycle delivery latency to ROB while cutting Stage 1 depth by 1 tournament level + kill_exist.
   typedef struct packed {
     logic            v;
     logic [ROBW-1:0] age;
@@ -207,7 +210,8 @@ module lp_rawq
 
   for (genvar k = 0; k < NST; k++) begin : g_tree
     rq_age_t        s0 [64], s1 [32], s2 [16], s3 [8], s4 [4], s5 [2];
-    rq_age_t [7:0]  s3_q;
+    rq_age_t [15:0] s2_q;
+    logic [15:0]    s2_kill;
     /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
     rq_age_t        s6;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -224,27 +228,30 @@ module lp_rawq
         };
       end
       for (int i = 0; i < 32; i++) s1[i] = pick_older(s0[2*i], s0[2*i+1]);
-      for (int i = 0; i < 16; i++) s2[i] = pick_older(s1[2*i], s1[2*i+1]);
-      for (int i = 0; i < 8;  i++) s3[i] = pick_older(s2[2*i], s2[2*i+1]);
+      for (int i = 0; i < 16; i++) begin
+        s2[i]      = pick_older(s1[2*i], s1[2*i+1]);
+        s2_kill[i] = flush || (mispred && ttg_rob_younger(s2[i].rob_idx, s2[i].rob_flag, dec_rob_idx, dec_rob_flag));
+      end
     end
 
     always_ff @(posedge clk) begin
-      for (int i = 0; i < 8; i++) begin
+      for (int i = 0; i < 16; i++) begin
         if (!rst_n) begin
-          s3_q[i].v <= 1'b0;
+          s2_q[i].v <= 1'b0;
         end else begin
-          s3_q[i].v <= s3[i].v;
-          if (s3[i].v) begin
-            s3_q[i].age      <= s3[i].age;
-            s3_q[i].rob_idx  <= s3[i].rob_idx;
-            s3_q[i].rob_flag <= s3[i].rob_flag;
+          s2_q[i].v <= s2[i].v && !s2_kill[i];
+          if (s2[i].v && !s2_kill[i]) begin
+            s2_q[i].age      <= s2[i].age;
+            s2_q[i].rob_idx  <= s2[i].rob_idx;
+            s2_q[i].rob_flag <= s2[i].rob_flag;
           end
         end
       end
     end
 
     always_comb begin
-      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3_q[2*i], s3_q[2*i+1]);
+      for (int i = 0; i < 8; i++) s3[i] = pick_older(s2_q[2*i], s2_q[2*i+1]);
+      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3[2*i],   s3[2*i+1]);
       for (int i = 0; i < 2; i++) s5[i] = pick_older(s4[2*i],   s4[2*i+1]);
       s6      = pick_older(s5[0], s5[1]);
       s6_kill = flush || (mispred && ttg_rob_younger(s6.rob_idx, s6.rob_flag, dec_rob_idx, dec_rob_flag));

@@ -9,6 +9,11 @@ depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile
 
 # lsu 设计文档
 
+> **Wave 4C 时序消墙（`rtl/w4c-lsu-pf` — W4-5 + W4-6A/B）**：
+> - **W4-5（`lp_stq.sv` / `lp_stq_ent.sv`，0 周期等价）**：`lp_stq` 按 STA 端口预译码 64-bit 独热 `s1_stq_oh[k]` 并经单级高端口优先门控生成 `tl_tgt_oh[j][k]`；`lp_stq_ent` 将与 DTLB 无关的写使能（`en_wbp_hit = tl_tgt_oh_na & {NST{can_wbp_hit}}`、`en_wbp_pf = tl_tgt_oh_na & {NST{can_wbp_pf}}` 等）提前在 `t=0` 算好，晚到的 `tl[k].hit`/`tl[k].pf`/`tl_miss[k]` 仅经 1 级扁平 AND-OR 门控直达 `ent_q.{wbp, pa_v, pf, trp, mmio, paddr}` D 端，大幅削减 Store AGU → DTLB → `lp_stq[wbp]` 尾段延迟。
+> - **W4-6A（`lp_wake.sv` + `trace-model` `LsuPipeWriteback.cpp`）**：① 出站唤醒有效位 `wk_valid[0..13]`（含 `wbp_meta_v[e].elig`）去除冗余的 `!(mispred && ttg_rob_younger(...))` 与 `!flush` 门控（内部顺序追踪 `l1_spec_w`/`l2_spec_w`/`spec_trk`/`cn_q`/`l3_sw_q`/`train_en` 仍保留精确 `mispred`/`flush` 门控；误预测拍被杀消费者在 IQ 同拍清除、释放物理寄存器在 `dispatch_busy_table` 无副作用）；② 通道 `[2*NLD+p]` 仲裁顺序调整为纯 FF `l2_sw_base[p]` 优先于晚到的 `wbd_l2b_ep[p]`，使 `wk_preg[2*NLD+p] = l2_sw_base[p] ? l2a_preg : l2b_preg` 完全脱离 `wbd_l2b_ep`（削减 `~390 ps`）；极罕见同拍同口冲突时 `l2b_w[p]` 让路并由下拍 L3 `wk_valid[NLD+p]` 自动唤醒（`trace-model` `LsuPipeWriteback.cpp` 同步对齐，0 周期差异）。
+> - **W4-6B（`lp_rawq.sv`，0 周期等价）**：将既有两级 64→1 违例年龄锦标赛树从 `64→8 | s3_q | 8→1 | vio_req_q` 重平衡为 **`64→16 | s2_q[15:0] | 16→1 | vio_req_q`**（严格保持 2 拍违例送达时延，避免与 ROB 提交竞态）；并将 `kill_exist`（`flush || mispred && ttg_rob_younger`）从 64 项树叶后移至 16 路组胜者 `s2[0..15]`（任意存活项恒老于任意误预测杀死项，数学严格等价），同时分离纯 FF `ovl_raw` 与晚到的 `!l2a_reuse[r]` 门控，消除 `u_ldq/f_q[epoch] → u_rawq/s3_q` 39 级瓶颈。
+
 > **Wave 3D 时序消墙（`rtl/w3d-lsu-exu-timing` — W2 + W9b + W10A/B/C）**：
 > - **W2 + W9b（`lp_l1.sv` / `lp_l1b.sv` / `lp_ldq_ent.sv` / `lp_ldq.sv` / `lp_core.sv` / `lsu.sv`，Type A 0-cycle）**：
 >   1. **并行重放选通 + 预计算 Bloom / Kill**：`lp_core` 直接在 `agl[k]` 上并行于 `lp_l1` 预查 `ag_bloom[k] = stq_bloom_q[agl[k].vaddr[10:3]]`（重放绕过 Bloom）及预计算 `ag_kill[k]`、`rp_kill[r]`；`lp_l1` 用纯 FF 预计算表 `(nfs, nf)` + 扁平 4 路独热多路器替代原 4 步串行温度计重放分配循环；

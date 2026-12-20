@@ -66,12 +66,13 @@
 # 2026-12-18 regen_refs.sh: trace-model f9254c9 default; Wave 3 integrated 1.0 GHz (W3-A+B+C+D)
 # 2026-12-19 regen_refs.sh: trace-model unknown default
 # 2026-12-20 regen_refs.sh: trace-model unknown default; wave3+wave3e+exp109+zicond
+# 2026-12-20 regen_refs.sh: trace-model 40c768d default; W4-C lsu + dcache_pf timing cuts
 1585 add/add.bin
 1519 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
-209788 big/coremark.bin
-78100 big/dhrystone.bin
-1797 bit/bit.bin
+211632 big/coremark.bin
+77005 big/dhrystone.bin
+1795 bit/bit.bin
 2315 bitmanip-boundary/bitmanip-boundary.bin
 4657 bubble-sort/bubble-sort.bin
 4375 crc32/crc32.bin
@@ -85,9 +86,9 @@
 11455 directed/l2tlb_pwc.bin
 12949 directed/llc_ddr_wb.bin
 3334 directed/lsu_wbp_stlf.bin
-2411 directed/memspec_addr.bin
+2407 directed/memspec_addr.bin
 4670 directed/memspec_data.bin
-3998 directed/memspec_pf.bin
+4015 directed/memspec_pf.bin
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
 3762 directed/rvc_cross_page.bin
@@ -113,15 +114,15 @@
 1876 load-store-aligned/load-store-aligned.bin
 2855 matrix-mul/matrix-mul.bin
 1970 max/max.bin
-1709 memory-boundary/memory-boundary.bin
-242470 memory-stress-small/memory-stress-small.bin
+1684 memory-boundary/memory-boundary.bin
+242448 memory-stress-small/memory-stress-small.bin
 1890 mersenne/mersenne.bin
 2356 min3/min3.bin
 1356 mov-c/mov-c.bin
 1481 movsx/movsx.bin
 1746 mul-longlong/mul-longlong.bin
 2318 pascal/pascal.bin
-397640 pf-stress/pf-stress.bin
+398424 pf-stress/pf-stress.bin
 7034 prime/prime.bin
 4351 quick-sort/quick-sort.bin
 3221 recursion/recursion.bin

@@ -128,5 +128,9 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 - 2026-11-30（EXP-075 `mem_top` v2 时序优化）：`dcache_pf_berti_hist.sv` 精简历史表查询与替换更新的组合深度（0 周期变化）。
 - 2026-11-28 清理：删参数 `PF_EN`（`soc_top` / `chip_top` / `mem_top` / `dcache`，默认 1、没有脚本覆盖）及 `dcache` 的 `g_nopf` 分支，预取器固定实例化（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：第 2–7 节按现行 Berti RTL（`dcache_pf` + `dcache_pf_berti_hist / tab / gen`）重写，删掉旧 h1 步长预取器的描述（见 git 历史）；文件表补上三个 Berti 子模块；门禁参考改为 `scripts/ref_cycles.txt`。
+- 2026-12-19（`rtl/w4c-lsu-pf`，Wave 4C 时序消墙 **W4-4**）：
+  1. **`dcache_pf_berti_gen.sv`**：在 16→1 锦标赛树与 `dcache_pf` 三通道仲裁 / `xq` 去重 CAM 之间插入 1 拍输出寄存缓冲 `gen_best_q`（`gen_best_{v,sp,llc,sp_line,vcolor,xp_va,xp_neg,pg_p1,pg_m1}_q`，冷路径 +1 拍起始延迟，稳态仍保持 1 候选/拍；同步 `trace-model` `DataPrefetcher.h` `BertiHw`），所有 `gen_*` 输出变为纯 FF（0.06 ns），彻底斩断 47 级 `u_gen/gen_st_q → xq_va_q` 关键路径；
+  2. **`dcache_pf.sv`**：在 `pf_xans_*` 入口新增 1 拍寄存 `xans_r_*_q`（同步 `trace-model` `DataPrefetcher.h` `seq_berti_hw()`），彻底斩断晚到 `pf_xans_v[3] → {gen_mask_q, l2_q, push_r_v_q}` 跨模块路径；
+  3. **`dcache_pf_berti_hist.sv`**（0 周期等价）：将 4 项 `srchq_q` 从环形缓冲改为移位队列（队头恒为 `srchq_q[0]`）并在表项内预存 3-bit `sset`，消除 `srchq_head_q` 4:1 mux 与 `hset()`，将 `srchq_head_q → hist_q[hist_rset] → h1_ok_q` 压缩至 `< 0.75 ns`。
 - 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W16c）：① `dcache_pf.sv` 在入口对 `fill_valid`/`fill_line`/`fill_is_pf` 打 1 拍寄存（`fill_r_*_q`，与 `trace-model` `DataPrefetcher.h` `seq_berti_hw()` 1:1 同步），彻底切断 `dcache_s1 → u_fill → u_pf/u_hist` 跨模块路径；② `dcache_pf_tstride.sv` Stage 2（严格 0 周期）将 `ts * stride` / `pre_v * stride` / `l2cap * stride` 三个后置乘法器替换为 `t=0` 预计算的步长常数移位加表 + 扁平多路选择与单级 13b 加法，消除 `p1_q → p2_q` 内部时序瓶颈。
 - 更早：EXP-062 四级流水化硬件 Berti；EXP-048 M3 硬件 Berti 替换 h1；预取器引入于 EXP-009。见 git 历史。
