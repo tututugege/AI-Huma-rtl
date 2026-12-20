@@ -165,12 +165,11 @@ module dcache_pf_berti_hist
     end
   end
 
-  // ---------------- 2. pf_issue + pf_lat + infl CAM lookups (with LATEFIX: pfi matches both pf & demand fills)
-  // ----------------
+  // ---------------- 2. Stage F1: pfi + infl fill CAM match & onehot payload read (pure FF -> f1_*_q) ----------------
   logic [PFI_N-1:0]  pfi_hit_iss, pfi_hit_iss_oh, pfi_inv_oh, pfi_hit_fill, pfi_hit_fill_oh;
   logic              pfi_iss_any, pfi_inv_any, pfi_fill_any;
-  logic [3:0]        pfi_iss_idx, pfi_inv_idx, pfi_fill_idx;
-  logic [19:0]       pfi_t_fill, pfi_fill_diff;
+  logic [3:0]        pfi_iss_idx, pfi_inv_idx;
+  logic [19:0]       pfi_t_fill;
 
   always_comb begin
     for (int i = 0; i < PFI_N; i++) begin
@@ -183,20 +182,70 @@ module dcache_pf_berti_hist
   ttg_first_set #(.N(PFI_N)) u_pfi_inv (.req(~pfi_v_q), .onehot(pfi_inv_oh), .any(pfi_inv_any));
   ttg_onehot_to_idx #(.N(PFI_N), .IDXW(4)) u_pfi_inv_i (.onehot(pfi_inv_oh), .idx(pfi_inv_idx));
   ttg_first_set #(.N(PFI_N)) u_pfi_fl (.req(pfi_hit_fill), .onehot(pfi_hit_fill_oh), .any(pfi_fill_any));
-  ttg_onehot_to_idx #(.N(PFI_N), .IDXW(4)) u_pfi_fl_i (.onehot(pfi_hit_fill_oh), .idx(pfi_fill_idx));
+  ttg_onehot_mux #(.N(PFI_N), .W(20)) u_pfi_t_fl (.sel(pfi_hit_fill_oh), .data(pfi_t_q), .out(pfi_t_fill));
 
-  logic [11:0]       pf_fill_lat;
+  logic [INFL_N-1:0] infl_hit_fl, infl_hit_fl_oh, infl_v_post_fl;
+  logic              infl_fl_any, infl_have_trn, hist_dup;
+  logic [31:0]       infl_pc_a [INFL_N];
+  logic [31:0]       infl_vl_a [INFL_N];
+  logic [19:0]       infl_t_a  [INFL_N];
+  logic [31:0]       infl_fl_pc, infl_fl_vline;
+  logic [19:0]       infl_fl_t;
+
+  for (genvar i = 0; i < INFL_N; i++) begin : g_infl_u
+    assign infl_pc_a[i] = infl_q[i].pc;
+    assign infl_vl_a[i] = infl_q[i].vline;
+    assign infl_t_a[i]  = infl_q[i].t;
+  end
+
+  always_comb begin
+    for (int i = 0; i < INFL_N; i++) begin
+      infl_hit_fl[i] = fill_valid && !fill_is_pf && infl_v_q[i] && (infl_q[i].pline == fill_pline);
+    end
+  end
+  ttg_first_set #(.N(INFL_N)) u_infl_fl (.req(infl_hit_fl), .onehot(infl_hit_fl_oh), .any(infl_fl_any));
+  ttg_onehot_mux #(.N(INFL_N), .W(32)) u_infl_pc (.sel(infl_hit_fl_oh), .data(infl_pc_a), .out(infl_fl_pc));
+  ttg_onehot_mux #(.N(INFL_N), .W(32)) u_infl_vl (.sel(infl_hit_fl_oh), .data(infl_vl_a), .out(infl_fl_vline));
+  ttg_onehot_mux #(.N(INFL_N), .W(20)) u_infl_t  (.sel(infl_hit_fl_oh), .data(infl_t_a),  .out(infl_fl_t));
+
+  // W5-D 1-cycle F1->F2 pipeline register isolating CAM match from latency subtract/compare/srchq/lat_fb
+  logic              f1_infl_v_q;
+  logic [31:0]       f1_infl_pc_q;
+  logic [31:0]       f1_infl_vline_q;
+  logic [19:0]       f1_infl_t_q;
+  logic              f1_pfi_v_q;
+  logic              f1_pfi_is_pf_q;
+  logic [LINE_W-1:0] f1_pfi_pline_q;
+  logic [19:0]       f1_pfi_t_q;
+  logic [19:0]       f1_cyc_q;
+
+  // ---------------- 3. Stage F2: latency arithmetic, LATEFIX compare, pfl CAM, srchq push & lat_fb ----------------
+  logic [19:0]       f2_pfi_diff;
+  logic [11:0]       f2_pf_fill_lat, f2_dem_lat, f2_fl_lat;
+  logic              f2_use_pfi_lat;
   logic [PFL_N-1:0]  pfl_hit_wr, pfl_hit_wr_oh, pfl_hit_rd, pfl_hit_rd_oh;
   logic              pfl_wr_any, pfl_rd_any;
   logic [5:0]        pfl_wr_idx, pfl_rd_idx;
   logic [11:0]       pfl_rd_lat;
+  srch_e_t           srch_fl, srch_ph;
+
+  logic              lat_fb_v_q;
+  logic [31:0]       lat_fb_pc_q;
+  logic [11:0]       lat_fb_lat_q;
+
+  assign lat_fb_v   = lat_fb_v_q;
+  assign lat_fb_pc  = lat_fb_pc_q;
+  assign lat_fb_lat = lat_fb_lat_q;
 
   always_comb begin
-    pfi_t_fill    = pfi_t_q[pfi_fill_idx];
-    pfi_fill_diff = cyc_q - pfi_t_fill;
-    pf_fill_lat   = clamp12(pfi_fill_diff);
+    f2_pfi_diff    = f1_cyc_q - f1_pfi_t_q;
+    f2_pf_fill_lat = clamp12(f2_pfi_diff);
+    f2_dem_lat     = clamp12(f1_cyc_q - f1_infl_t_q);
+    f2_use_pfi_lat = f1_pfi_v_q && (f2_pfi_diff <= 20'd4000) && (f2_pf_fill_lat > f2_dem_lat);
+    f2_fl_lat      = f2_use_pfi_lat ? f2_pf_fill_lat : f2_dem_lat;
+
     for (int k = 0; k < PFL_N; k++) begin
-      pfl_hit_wr[k] = fill_is_pf && pfi_fill_any && pfl_v_q[k] && (pfl_line_q[k] == fill_pline);
+      pfl_hit_wr[k] = f1_pfi_is_pf_q && f1_pfi_v_q && pfl_v_q[k] && (pfl_line_q[k] == f1_pfi_pline_q);
       pfl_hit_rd[k] = trn_v && !trn_miss && pfl_v_q[k] && (pfl_line_q[k] == trn_pline);
     end
   end
@@ -205,30 +254,6 @@ module dcache_pf_berti_hist
   ttg_first_set #(.N(PFL_N)) u_pfl_rd (.req(pfl_hit_rd), .onehot(pfl_hit_rd_oh), .any(pfl_rd_any));
   ttg_onehot_to_idx #(.N(PFL_N), .IDXW(6)) u_pfl_rd_i (.onehot(pfl_hit_rd_oh), .idx(pfl_rd_idx));
   ttg_onehot_mux #(.N(PFL_N), .W(12)) u_pfl_rd_lat (.sel(pfl_hit_rd_oh), .data(pfl_lat_q), .out(pfl_rd_lat));
-
-  // ---------------- 3. infl demand fill CAM + miss insert + history dedup ----------------
-  logic [INFL_N-1:0] infl_hit_fl, infl_hit_fl_oh, infl_v_post_fl;
-  logic              infl_fl_any, infl_have_trn, hist_dup;
-  logic [3:0]        infl_fl_idx;
-  srch_e_t           srch_fl, srch_ph;
-
-  always_comb begin
-    for (int i = 0; i < INFL_N; i++) begin
-      infl_hit_fl[i] = fill_valid && !fill_is_pf && infl_v_q[i] && (infl_q[i].pline == fill_pline);
-    end
-  end
-  ttg_first_set #(.N(INFL_N)) u_infl_fl (.req(infl_hit_fl), .onehot(infl_hit_fl_oh), .any(infl_fl_any));
-  ttg_onehot_to_idx #(.N(INFL_N), .IDXW(4)) u_infl_fl_i (.onehot(infl_hit_fl_oh), .idx(infl_fl_idx));
-
-  logic [11:0]       dem_lat, fl_lat;
-  logic              use_pfi_lat;
-  logic              lat_fb_v_q;
-  logic [31:0]       lat_fb_pc_q;
-  logic [11:0]       lat_fb_lat_q;
-
-  assign lat_fb_v   = lat_fb_v_q;
-  assign lat_fb_pc  = lat_fb_pc_q;
-  assign lat_fb_lat = lat_fb_lat_q;
 
   always_comb begin
     infl_v_post_fl = infl_v_q & ~infl_hit_fl_oh;
@@ -244,15 +269,12 @@ module dcache_pf_berti_hist
       he = hist_e_t'(hist_row[w * HIST_W +: HIST_W]);
       if (hist_vrow[w] && (he.pc == trn_pc) && (he.line == trn_vline)) hist_dup = 1'b1;
     end
-    dem_lat     = clamp12(cyc_q - infl_q[infl_fl_idx].t);
-    use_pfi_lat = pfi_fill_any && (pfi_fill_diff <= 20'd4000) && (pf_fill_lat > dem_lat);
-    fl_lat      = use_pfi_lat ? pf_fill_lat : dem_lat;
-    srch_fl     = '{pc: infl_q[infl_fl_idx].pc, line: infl_q[infl_fl_idx].vline,
-                    t_dem: infl_q[infl_fl_idx].t, lat: fl_lat, sset: hset(infl_q[infl_fl_idx].pc[9:1])};
-    srch_ph     = '{pc: trn_pc, line: trn_vline, t_dem: cyc_q, lat: pfl_rd_lat, sset: tset};
+    srch_fl = '{pc: f1_infl_pc_q, line: f1_infl_vline_q,
+                t_dem: f1_infl_t_q, lat: f2_fl_lat, sset: hset(f1_infl_pc_q[9:1])};
+    srch_ph = '{pc: trn_pc, line: trn_vline, t_dem: cyc_q, lat: pfl_rd_lat, sset: tset};
   end
 
-  // ---------------- 4. srchq shift-register FIFO control (pop 1 from [0], push fill/pf_hit) ----------------
+  // ---------------- 4. srchq shift-register FIFO control (pop 1 from [0], push F2 fill / pf_hit) ----------------
   srch_e_t    srchq_d [SRCHQ_N];
   logic [2:0] srchq_n_d;
 
@@ -264,7 +286,7 @@ module dcache_pf_berti_hist
       for (int i = 0; i < SRCHQ_N - 1; i++) srchq_d[i] = srchq_q[i + 1];
       n = n - 3'd1;
     end
-    if (infl_fl_any && (n < 3'(SRCHQ_N))) begin
+    if (f1_infl_v_q && (n < 3'(SRCHQ_N))) begin
       srchq_d[n[1:0]] = srch_fl;
       n = n + 3'd1;
     end
@@ -281,22 +303,31 @@ module dcache_pf_berti_hist
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      hist_v_q     <= '0;
-      hptr_q       <= '0;
-      infl_v_q     <= '0;
-      infl_ptr_q   <= '0;
-      pfi_v_q      <= '0;
-      pfi_ptr_q    <= '0;
-      pfl_v_q      <= '0;
-      pfl_ptr_q    <= '0;
-      srchq_n_q    <= '0;
-      h1_v_q       <= 1'b0;
-      h1_pc_q      <= '0;
-      h1_ok_q      <= '0;
+      hist_v_q        <= '0;
+      hptr_q          <= '0;
+      infl_v_q        <= '0;
+      infl_ptr_q      <= '0;
+      pfi_v_q         <= '0;
+      pfi_ptr_q       <= '0;
+      pfl_v_q         <= '0;
+      pfl_ptr_q       <= '0;
+      srchq_n_q       <= '0;
+      h1_v_q          <= 1'b0;
+      h1_pc_q         <= '0;
+      h1_ok_q         <= '0;
       for (int w = 0; w < HWAYS; w++) h1_d_q[w] <= '0;
-      lat_fb_v_q   <= 1'b0;
-      lat_fb_pc_q  <= '0;
-      lat_fb_lat_q <= '0;
+      f1_infl_v_q     <= 1'b0;
+      f1_infl_pc_q    <= '0;
+      f1_infl_vline_q <= '0;
+      f1_infl_t_q     <= '0;
+      f1_pfi_v_q      <= 1'b0;
+      f1_pfi_is_pf_q  <= 1'b0;
+      f1_pfi_pline_q  <= '0;
+      f1_pfi_t_q      <= '0;
+      f1_cyc_q        <= '0;
+      lat_fb_v_q      <= 1'b0;
+      lat_fb_pc_q     <= '0;
+      lat_fb_lat_q    <= '0;
     end else begin
       // pfi update (prefer matching slot, else first invalid slot, else FIFO ptr)
       if (pfi_en) begin
@@ -313,26 +344,39 @@ module dcache_pf_berti_hist
           pfi_ptr_q             <= pfi_ptr_q + 4'd1;
         end
       end
-      if (pfi_fill_any) pfi_v_q[pfi_fill_idx] <= 1'b0;
+      for (int i = 0; i < PFI_N; i++) begin
+        if (pfi_hit_fill_oh[i]) pfi_v_q[i] <= 1'b0;
+      end
 
-      // pfl update (only on prefetch fills)
-      if (fill_is_pf && pfi_fill_any) begin
+      // F1 -> F2 pipeline registers
+      f1_infl_v_q     <= infl_fl_any;
+      f1_infl_pc_q    <= infl_fl_pc;
+      f1_infl_vline_q <= infl_fl_vline;
+      f1_infl_t_q     <= infl_fl_t;
+      f1_pfi_v_q      <= pfi_fill_any;
+      f1_pfi_is_pf_q  <= fill_is_pf;
+      f1_pfi_pline_q  <= fill_pline;
+      f1_pfi_t_q      <= pfi_t_fill;
+      f1_cyc_q        <= cyc_q;
+
+      // pfl update (F2 prefetch fill write; pf_hit read-clear takes priority)
+      if (f1_pfi_is_pf_q && f1_pfi_v_q) begin
         if (pfl_wr_any) begin
-          pfl_lat_q[pfl_wr_idx] <= pf_fill_lat;
+          pfl_lat_q[pfl_wr_idx] <= f2_pf_fill_lat;
         end else begin
           pfl_v_q[pfl_ptr_q]    <= 1'b1;
-          pfl_line_q[pfl_ptr_q] <= fill_pline;
-          pfl_lat_q[pfl_ptr_q]  <= pf_fill_lat;
+          pfl_line_q[pfl_ptr_q] <= f1_pfi_pline_q;
+          pfl_lat_q[pfl_ptr_q]  <= f2_pf_fill_lat;
           pfl_ptr_q             <= pfl_ptr_q + 6'd1;
         end
       end
       if (pfl_rd_any) pfl_v_q[pfl_rd_idx] <= 1'b0;
 
-      // Shared latency feedback register (demand fill > pf_hit)
-      if (infl_fl_any) begin
+      // Shared latency feedback register (F2 demand fill > pf_hit)
+      if (f1_infl_v_q) begin
         lat_fb_v_q   <= 1'b1;
-        lat_fb_pc_q  <= infl_q[infl_fl_idx].pc;
-        lat_fb_lat_q <= fl_lat;
+        lat_fb_pc_q  <= f1_infl_pc_q;
+        lat_fb_lat_q <= f2_fl_lat;
       end else if (pfl_rd_any) begin
         lat_fb_v_q   <= 1'b1;
         lat_fb_pc_q  <= trn_pc;
@@ -343,8 +387,10 @@ module dcache_pf_berti_hist
         lat_fb_lat_q <= '0;
       end
 
-      // infl update
-      if (infl_fl_any) infl_v_q[infl_fl_idx] <= 1'b0;
+      // infl update (clear immediately in F1)
+      for (int i = 0; i < INFL_N; i++) begin
+        if (infl_hit_fl_oh[i]) infl_v_q[i] <= 1'b0;
+      end
       if (trn_v && trn_miss && !infl_have_trn) begin
         infl_v_q[infl_ptr_q] <= 1'b1;
         infl_q[infl_ptr_q]   <= '{pline: trn_pline, vline: trn_vline, pc: trn_pc, t: cyc_q};
