@@ -34,7 +34,7 @@ package ttg_cfg_pkg;
   localparam int ARF_NUM = 32;
   localparam int PRF_NUM = 256;
   localparam int PRF_BANK_NUM = 4;
-  localparam int PRF_BANK_RD_PORTS = 3;
+  localparam int PRF_BANK_RD_PORTS = 4;
   localparam int FPRF_NUM = 96;
   localparam int FP_TAG_BASE = 256;
   localparam int TAG_NUM = 352;

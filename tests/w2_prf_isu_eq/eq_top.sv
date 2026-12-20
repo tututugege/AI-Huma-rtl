@@ -23,11 +23,13 @@ module eq_top
 `endif
 
   // =========================================================================
-  // 1. prf_bank_arb randomized equivalence (K=3 thermometer vs golden loop)
+  // 1. prf_bank_arb randomized equivalence (Wave 4E Rec-F: K=4 + partitioned dedup)
   // =========================================================================
   localparam int NREQ     = 19;
   localparam int NBANK    = PRF_BANK_NUM;
   localparam int K        = PRF_BANK_RD_PORTS;
+  localparam int PAIR_N   = 2 * ALU_NUM;
+  localparam int AGU_N    = LSU_AGU_COUNT;
   localparam int INT_W    = $clog2(PRF_NUM);
   localparam int BANK_W   = $clog2(NBANK);
   localparam int ROW_W    = INT_W - BANK_W;
@@ -43,7 +45,7 @@ module eq_top
   logic [NBANK*K-1:0]          arb_rd_sel     [NREQ];
   logic [NREQ-1:0]             arb_req_ok;
 
-  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K)) u_arb (
+  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N)) u_arb (
     .req_valid  (arb_req_valid),
     .req_preg   (arb_req_preg),
     .bank_rd_lo (arb_bank_rd_lo),
@@ -52,7 +54,12 @@ module eq_top
     .req_ok     (arb_req_ok)
   );
 
-  logic [ROW_W-1:0]    arb_ref_addr [NBANK][K];
+  function automatic int arb_dup_group(int r);
+    if (r < PAIR_N)         return r / 2;
+    if (r < PAIR_N + AGU_N) return PAIR_N / 2;
+    return (PAIR_N / 2) + 1;
+  endfunction
+
   logic [ROW_LO_N-1:0] arb_ref_lo   [NBANK][K];
   logic [ROW_HI_N-1:0] arb_ref_hi   [NBANK][K];
   logic [NBANK*K-1:0]  arb_ref_sel  [NREQ];
@@ -60,44 +67,56 @@ module eq_top
 
   always_comb begin
     int n_granted [NBANK];
+    bit granted   [NREQ];
+    int grant_slot[NREQ];
     for (int b = 0; b < NBANK; b++) begin
       n_granted[b] = 0;
       for (int k = 0; k < K; k++) begin
-        arb_ref_addr[b][k] = '0;
-        arb_ref_lo[b][k]   = '0;
-        arb_ref_hi[b][k]   = '0;
+        arb_ref_lo[b][k] = '0;
+        arb_ref_hi[b][k] = '0;
       end
     end
     for (int r = 0; r < NREQ; r++) begin
       arb_ref_sel[r] = '0;
       arb_ref_ok[r]  = 1'b1;
+      granted[r]     = 1'b0;
+      grant_slot[r]  = 0;
     end
     for (int r = 0; r < NREQ; r++) begin
       if (arb_req_valid[r]) begin
-        int b, slot;
+        int b, g, slot;
         logic [ROW_W-1:0] row;
-        bit found;
-        b     = int'(arb_req_preg[r][BANK_W-1:0]);
-        row   = arb_req_preg[r][INT_W-1:BANK_W];
-        found = 1'b0;
-        slot  = 0;
-        for (int k = 0; k < K; k++) begin
-          if (!found && (k < n_granted[b]) && (arb_ref_addr[b][k] == row)) begin
-            found = 1'b1;
-            slot  = k;
+        bit is_dup, dup_granted;
+        b           = int'(arb_req_preg[r][BANK_W-1:0]);
+        row         = arb_req_preg[r][INT_W-1:BANK_W];
+        g           = arb_dup_group(r);
+        is_dup      = 1'b0;
+        dup_granted = 1'b0;
+        slot        = 0;
+        for (int j = 0; j < r; j++) begin
+          if (arb_req_valid[j] && (arb_dup_group(j) == g) && (arb_req_preg[j] == arb_req_preg[r])) begin
+            is_dup      = 1'b1;
+            dup_granted = granted[j];
+            slot        = grant_slot[j];
+            break;
           end
         end
-        if (found) begin
-          arb_ref_sel[r][b * K + slot] = 1'b1;
+        if (is_dup) begin
+          granted[r]    = dup_granted;
+          grant_slot[r] = slot;
+          if (dup_granted) arb_ref_sel[r][b * K + slot] = 1'b1;
+          else             arb_ref_ok[r] = 1'b0;
         end else if (n_granted[b] < K) begin
           slot = n_granted[b];
-          arb_ref_addr[b][slot]        = row;
           arb_ref_lo[b][slot]          = ROW_LO_N'(1) << row[ROW_LO_W-1:0];
           arb_ref_hi[b][slot]          = ROW_HI_N'(1) << row[ROW_LO_W +: ROW_HI_W];
           arb_ref_sel[r][b * K + slot] = 1'b1;
           n_granted[b]                 = n_granted[b] + 1;
+          granted[r]                   = 1'b1;
+          grant_slot[r]                = slot;
         end else begin
           arb_ref_ok[r] = 1'b0;
+          granted[r]    = 1'b0;
         end
       end
     end
@@ -349,8 +368,9 @@ module eq_top
             mismatches++;
           end
           if (arb_req_valid[r] && arb_ref_ok[r]) begin
+            int g = arb_dup_group(r);
             for (int j = 0; j < r; j++)
-              if (arb_req_valid[j] && (arb_req_preg[j] == arb_req_preg[r])) begin tot_dups++; break; end
+              if (arb_req_valid[j] && (arb_dup_group(j) == g) && (arb_req_preg[j] == arb_req_preg[r])) begin tot_dups++; break; end
           end
         end
       end

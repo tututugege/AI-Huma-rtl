@@ -82,7 +82,7 @@ module prf
       for (int i = 0; i < NIP; i++) n += int'(int_rd_need(s, i));
     return n;
   endfunction
-  // Fixed static priority order for 4-Bank x 3R/bank INT PRF arbitration (matches trace-model Exu::ready):
+  // Fixed static priority order for 4-Bank x 4R/bank INT PRF arbitration (matches trace-model Exu::ready):
   //   0..1: Port 4 (BRU+ALU), 2..3: Port 5 (BRU+ALU), 4..11: Port 0..3 (ALU),
   //   12..16: AGU Port 6..10 (src1), 17: STD0 (src2), 18: STD1 (src2) / STD0 AMO (src1)
   function automatic int int_rd_idx(int s, int i);
@@ -254,7 +254,7 @@ module prf
   assign int_wb_dest_preg[WB_FP_BASE] = wb_dest_preg_q[WL - 1];
   assign int_wb_result[WB_FP_BASE]    = wb_result_q[WL - 1];
 
-  // ---- 4-Bank x 3R/bank INT PRF arbitration, banked read, and bypass ----
+  // ---- 4-Bank x 4R/bank INT PRF arbitration, banked read, and bypass ----
   logic [INT_WL-1:0]       int_wb_hits  [N_INT_RD];
   logic [N_INT_RD-1:0]     rf_req_valid, rf_req_ok;
   logic [BANK_TOT*ROW_LO_N-1:0]  bank_rd_lo;
@@ -276,9 +276,11 @@ module prf
   end
 
   prf_bank_arb #(
-    .NREQ  (N_INT_RD),
-    .NBANK (PRF_BANK_NUM),
-    .K     (PRF_BANK_RD_PORTS)
+    .NREQ   (N_INT_RD),
+    .NBANK  (PRF_BANK_NUM),
+    .K      (PRF_BANK_RD_PORTS),
+    .PAIR_N (2 * ALU_NUM),
+    .AGU_N  (LSU_AGU_COUNT)
   ) u_bank_arb (
     .req_valid  (rf_req_valid),
     .req_preg   (int_rd_preg_lo),

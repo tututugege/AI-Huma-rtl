@@ -1,17 +1,19 @@
-// Ref: back-end/Exu/Exu.cpp  Exu::ready (RR-stage 4-Bank x 3R/bank INT PRF bank arbiter)
+// Ref: back-end/Exu/Exu.cpp  Exu::ready (RR-stage 4-Bank x 4R/bank INT PRF bank arbiter, Wave 4E Rec-F)
 `default_nettype none
 
-// Pure combinational same-uop dedup + per-bank top-K arbiter for banked INT PRF.
-// Requestors 0..NREQ-1 are ordered in fixed static priority (lowest index = highest priority), where
-// 0..PAIR_N-1 are dual-source ALU/BRU pairs (2*k = src1, 2*k+1 = src2). Only same-uop src1 == src2
-// deduplication is performed (eliminating the 19x18 cross-uop CAM); each bank b in 0..NBANK-1
-// independently selects up to K rows using thermometer Sklansky prefix tree (K==3) or ttg_pick_k
-// and muxes t=0 pre-decoded 2D one-hot row selects {hi_oh, lo_oh} for two-stage banked RF read.
+// Pure combinational partitioned low-depth dedup + per-bank top-K arbiter for banked INT PRF.
+// Requestors 0..NREQ-1 are ordered in fixed static priority (lowest index = highest priority):
+//   - 0 .. PAIR_N-1           : dual-source ALU/BRU pairs {2*k, 2*k+1} (same-uop src1==src2 only, 0 cross-uop CAM)
+//   - PAIR_N .. PAIR_N+AGU_N-1: intra-AGU dedup group (collapses sp/base bursts; max 4-way OR for AGU_N=5)
+//   - PAIR_N+AGU_N .. NREQ-1  : intra-STD dedup group (1 comparator for STD_N=2)
+// Each bank b in 0..NBANK-1 independently selects up to K unique rows using a zero-XOR monotonic thermometer
+// Sklansky prefix tree (K==3 or K==4) or ttg_pick_k, muxing t=0 pre-decoded 2D one-hot row selects {hi_oh, lo_oh}.
 module prf_bank_arb import ttg_cfg_pkg::*; #(
   parameter int NREQ     = 19,
   parameter int NBANK    = PRF_BANK_NUM,
   parameter int K        = PRF_BANK_RD_PORTS,
   parameter int PAIR_N   = 2 * ALU_NUM,
+  parameter int AGU_N    = LSU_AGU_COUNT,
   parameter int INT_W    = $clog2(PRF_NUM),
   parameter int BANK_W   = $clog2(NBANK),
   parameter int ROW_W    = INT_W - BANK_W,
@@ -29,42 +31,64 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
 );
 
   localparam int ROW_2D_W = ROW_HI_N + ROW_LO_N;
-  localparam int NPAIR    = (PAIR_N > 1) ? (PAIR_N / 2) : 1;
+  localparam int AGU_BASE = PAIR_N;
+  localparam int STD_BASE = PAIR_N + AGU_N;
 
-  // Parallel t=0 2D row pre-decode and same-uop src1 == src2 dedup (odd r < PAIR_N only)
+  function automatic int dup_base(int r);
+    if (r < PAIR_N)   return (r & ~1);
+    if (r < STD_BASE) return AGU_BASE;
+    return STD_BASE;
+  endfunction
+
+  function automatic int dup_offset(int r);
+    int off = 0;
+    for (int i = 0; i < r; i++) off += (i - dup_base(i));
+    return off;
+  endfunction
+
+  localparam int N_DUP_COMP = dup_offset(NREQ);
+  localparam int N_DUP_W    = (N_DUP_COMP > 0) ? N_DUP_COMP : 1;
+
+  // Parallel t=0 2D row pre-decode and partitioned low-depth dedup (17 comps for 19R/12P/5AGU)
   logic [ROW_2D_W-1:0] row_2d_oh [NREQ];
-  logic [NPAIR-1:0]    pair_dup;
+  logic [N_DUP_W-1:0]  dup_cmp;
   logic [NREQ-1:0]     no_dup;
 
+  if (N_DUP_COMP == 0) begin : g_no_dup_cmp
+    assign dup_cmp[0] = 1'b0;
+  end
+
   for (genvar r = 0; r < NREQ; r++) begin : g_pre
+    localparam int J0  = dup_base(r);
+    localparam int NJ  = r - J0;
+    localparam int OFF = dup_offset(r);
+
     logic [ROW_LO_W-1:0] r_lo;
     logic [ROW_HI_W-1:0] r_hi;
     assign r_lo = req_preg[r][BANK_W +: ROW_LO_W];
     assign r_hi = req_preg[r][BANK_W + ROW_LO_W +: ROW_HI_W];
     assign row_2d_oh[r] = {ROW_HI_N'(1) << r_hi, ROW_LO_N'(1) << r_lo};
 
-    if ((r < PAIR_N) && ((r & 1) != 0)) begin : g_pair_dup
-      assign pair_dup[r / 2] = req_valid[r - 1] && (req_preg[r - 1] == req_preg[r]);
-      assign no_dup[r]       = !pair_dup[r / 2];
-    end else begin : g_no_dup
-      assign no_dup[r]       = 1'b1;
+    if (NJ > 0) begin : g_dup
+      for (genvar m = 0; m < NJ; m++) begin : g_cmp
+        assign dup_cmp[OFF + m] = req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+      end
+      assign no_dup[r] = !(|dup_cmp[OFF +: NJ]);
+    end else begin : g_nodup
+      assign no_dup[r] = 1'b1;
     end
-  end
-  if (PAIR_N < 2) begin : g_no_pairs
-    assign pair_dup[0] = 1'b0;
   end
 
   logic [K-1:0] b_sel [NBANK * NREQ];
 
-  // For K == 3, use a monotonic thermometer Sklansky prefix tree (zero XOR/XNOR gates) and drive req_ok directly
-  // from bank full flag + same-uop pair grant (bypassing the 4x3 b_sel + 12-way OR reduction).
-  if (K == 3 && NREQ > 1) begin : g_k3
+  // For K == 3 or K == 4, use a monotonic thermometer Sklansky prefix tree (zero XOR/XNOR gates) and drive
+  // req_ok directly from bank full flag + same-group leader bank_not_full (valid by prefix monotonicity).
+  if ((K == 3 || K == 4) && (NREQ > K)) begin : g_therm
     localparam int NP     = NREQ - 1;   // exclusive prefix counts only read indices 0 .. NREQ-2
     localparam int STAGES = (NP > 1) ? $clog2(NP) : 0;
 
-    logic [NREQ-1:0] b_req_arr  [NBANK];
-    logic [NP-1:0]   p3_fin_arr [NBANK];
-    logic [NREQ-1:0] grant_any_b [NBANK];
+    logic [NREQ-1:K]   b_req_hi  [NBANK];
+    logic [NP-1:K-1]   pfull_hi  [NBANK];
 
     for (genvar b = 0; b < NBANK; b++) begin : g_bank
       logic [NREQ-1:0] b_req, is_unique;
@@ -77,7 +101,7 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
         assign is_unique[r] = b_req[r] && no_dup[r];
       end
-      assign b_req_arr[b] = b_req;
+      assign b_req_hi[b] = b_req[NREQ-1:K];
 
       assign p1[0] = is_unique[NP-1:0];
       assign p2[0] = '0;
@@ -99,22 +123,51 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         end
       end
 
-      assign p3_fin_arr[b] = p3[STAGES];
+      if (K == 4) begin : g_k4
+        logic [NP-1:0] p4 [STAGES + 1];
+        assign p4[0] = '0;
+        for (genvar s = 0; s < STAGES; s++) begin : g_stage4
+          localparam int HALF = 1 << s;
+          for (genvar r = 0; r < NP; r++) begin : g_elem4
+            if ((r & HALF) != 0) begin : g_comb4
+              localparam int L = (r & ~(HALF - 1)) - 1;
+              assign p4[s + 1][r] = p4[s][L] | p4[s][r]
+                                  | (p3[s][L] & p1[s][r])
+                                  | (p2[s][L] & p2[s][r])
+                                  | (p1[s][L] & p3[s][r]);
+            end else begin : g_pass4
+              assign p4[s + 1][r] = p4[s][r];
+            end
+          end
+        end
 
-      for (genvar r = 0; r < NREQ; r++) begin : g_pick
-        if (r == 0) begin : g_r0
-          assign grant_oh[0][0]    = is_unique[0];
-          assign grant_oh[1][0]    = 1'b0;
-          assign grant_oh[2][0]    = 1'b0;
-          assign grant_any_b[b][0] = 1'b0;
-        end else begin : g_rn
-          assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
-          assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
-          assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
-          if ((r + 1 < PAIR_N) && ((r & 1) == 0) && (r + 1 >= 3)) begin : g_ga
-            assign grant_any_b[b][r] = (r < 3) ? is_unique[r] : (is_unique[r] & ~p3[STAGES][r - 1]);
-          end else begin : g_noga
-            assign grant_any_b[b][r] = 1'b0;
+        assign pfull_hi[b] = p4[STAGES][NP-1:K-1];
+
+        for (genvar r = 0; r < NREQ; r++) begin : g_pick4
+          if (r == 0) begin : g_r0
+            assign grant_oh[0][0] = is_unique[0];
+            assign grant_oh[1][0] = 1'b0;
+            assign grant_oh[2][0] = 1'b0;
+            assign grant_oh[3][0] = 1'b0;
+          end else begin : g_rn
+            assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+            assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+            assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+            assign grant_oh[3][r] = is_unique[r] &  p3[STAGES][r - 1] & ~p4[STAGES][r - 1];
+          end
+        end
+      end else begin : g_k3
+        assign pfull_hi[b] = p3[STAGES][NP-1:K-1];
+
+        for (genvar r = 0; r < NREQ; r++) begin : g_pick3
+          if (r == 0) begin : g_r0
+            assign grant_oh[0][0] = is_unique[0];
+            assign grant_oh[1][0] = 1'b0;
+            assign grant_oh[2][0] = 1'b0;
+          end else begin : g_rn
+            assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+            assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+            assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
           end
         end
       end
@@ -131,9 +184,16 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       end
 
       for (genvar r = 0; r < NREQ; r++) begin : g_sel
+        localparam int J0  = dup_base(r);
+        localparam int NJ  = r - J0;
+        localparam int OFF = dup_offset(r);
         for (genvar k = 0; k < K; k++) begin : g_k
-          if ((r < PAIR_N) && ((r & 1) != 0)) begin : g_pair_sel
-            assign b_sel[b * NREQ + r][k] = grant_oh[k][r] || (b_req[r] && pair_dup[r / 2] && grant_oh[k][r - 1]);
+          if (NJ > 0) begin : g_dup_sel
+            logic [NJ-1:0] dup_grant_v;
+            for (genvar m = 0; m < NJ; m++) begin : g_dg
+              assign dup_grant_v[m] = dup_cmp[OFF + m] & grant_oh[k][J0 + m];
+            end
+            assign b_sel[b * NREQ + r][k] = grant_oh[k][r] | (b_req[r] & (|dup_grant_v));
           end else begin : g_direct_sel
             assign b_sel[b * NREQ + r][k] = grant_oh[k][r];
           end
@@ -141,29 +201,36 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       end
     end
 
+    logic [NREQ-1:K] bank_not_full;
+    for (genvar r = K; r < NREQ; r++) begin : g_bnf
+      logic [NBANK-1:0] bnf_b;
+      for (genvar b = 0; b < NBANK; b++) begin : g_bnf_b
+        assign bnf_b[b] = b_req_hi[b][r] & !pfull_hi[b][r - 1];
+      end
+      assign bank_not_full[r] = |bnf_b;
+    end
+
     for (genvar r = 0; r < NREQ; r++) begin : g_out
+      localparam int J0  = dup_base(r);
+      localparam int NJ  = r - J0;
+      localparam int OFF = dup_offset(r);
       for (genvar b = 0; b < NBANK; b++) begin : g_ob
         assign rd_sel[r][b*K +: K] = b_sel[b * NREQ + r];
       end
-      if (r < 3) begin : g_ok_lo
+      if (r < K) begin : g_ok_lo
         assign req_ok[r] = 1'b1;
-      end else begin : g_ok_hi
-        logic bank_not_full;
-        always_comb begin
-          bank_not_full = 1'b0;
-          for (int b = 0; b < NBANK; b++)
-            bank_not_full = bank_not_full | (b_req_arr[b][r] && !p3_fin_arr[b][r - 1]);
-        end
-        if ((r < PAIR_N) && ((r & 1) != 0)) begin : g_ok_pair
-          logic prev_granted;
-          always_comb begin
-            prev_granted = 1'b0;
-            for (int b = 0; b < NBANK; b++) prev_granted = prev_granted | grant_any_b[b][r - 1];
+      end else if (NJ > 0) begin : g_ok_dup
+        logic [NJ-1:0] dup_ok_v;
+        for (genvar m = 0; m < NJ; m++) begin : g_dok
+          if ((J0 + m) < K) begin : g_dok_lo
+            assign dup_ok_v[m] = dup_cmp[OFF + m];
+          end else begin : g_dok_hi
+            assign dup_ok_v[m] = dup_cmp[OFF + m] & bank_not_full[J0 + m];
           end
-          assign req_ok[r] = !req_valid[r] || bank_not_full || (pair_dup[r / 2] && prev_granted);
-        end else begin : g_ok_nopair
-          assign req_ok[r] = !req_valid[r] || bank_not_full;
         end
+        assign req_ok[r] = !req_valid[r] | bank_not_full[r] | (|dup_ok_v);
+      end else begin : g_ok_nodup
+        assign req_ok[r] = !req_valid[r] | bank_not_full[r];
       end
     end
   end else begin : g_gen
@@ -197,9 +264,16 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       end
 
       for (genvar r = 0; r < NREQ; r++) begin : g_sel
+        localparam int J0  = dup_base(r);
+        localparam int NJ  = r - J0;
+        localparam int OFF = dup_offset(r);
         for (genvar k = 0; k < K; k++) begin : g_k
-          if ((r < PAIR_N) && ((r & 1) != 0)) begin : g_pair_sel
-            assign b_sel[b * NREQ + r][k] = grant_oh[k][r] || (b_req[r] && pair_dup[r / 2] && grant_oh[k][r - 1]);
+          if (NJ > 0) begin : g_dup_sel
+            logic [NJ-1:0] dup_grant_v;
+            for (genvar m = 0; m < NJ; m++) begin : g_dg
+              assign dup_grant_v[m] = dup_cmp[OFF + m] & grant_oh[k][J0 + m];
+            end
+            assign b_sel[b * NREQ + r][k] = grant_oh[k][r] | (b_req[r] & (|dup_grant_v));
           end else begin : g_direct_sel
             assign b_sel[b * NREQ + r][k] = grant_oh[k][r];
           end

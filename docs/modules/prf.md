@@ -9,6 +9,14 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 
 # prf 设计文档
 
+> **2026-12-20 `rtl/w4e-ipc-recovery`（Wave 4E `Rec-F`：`4-Bank × 4R/bank` 整数 PRF + 17 比较器低深度组内去重）**：
+> - `PRF_BANK_RD_PORTS` 由 3 增至 **4**（由 `make cfg` 从 `trace-model/include/config.h` 同步）：4 个 64 项整数 bank 各配 4 个 `64:1` 读口（共 `4 × 4 = 16` 个读口）；`prf_bypass` 的 `rf_sel` 独热多路器为 `16:1`（满 4 层平衡二叉树，与原 `12:1` 相同树深）；
+> - `prf_bank_arb.sv` 新增 `K == 4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树（`p1/p2/p3/p4`）与直连 `req_ok`（`r < 4` 恒为 1，并利用 `p4` 单调性直接以 `bank_not_full[j]` 旁路重复领导者授权，免串联 `no_dup[j]`）；
+> - 去重保持 0 跨 uop ALU/BRU CAM，改为 **17 个 8-bit 比较器**分区低深度去重（对齐 `Exu.cpp` `Rec-F`）：
+>   - `r = 0..11`（6 组 ALU/BRU 双源口）：仅同 uop `src1 == src2`（6 比较器）；
+>   - `r = 12..16`（5 个 AGU 读口）：AGU 组内去重（10 比较器，最大 4 路 OR，折叠 `sp`/基址突发性同 bank 冲突）；
+>   - `r = 17..18`（2 个 STD 读口）：STD 组内去重（1 比较器）。
+
 > **2026-12-20 `rtl/w4b-prf-dis-isu`（Wave 4 W4-3：`prf_bank_arb` 删跨 uop `19×18` 去重 CAM，仅保留同 uop `src1==src2` 去重）**：
 > - `prf_bank_arb.sv` 删除 19×18 全局跨 uop `dup_cand` 比较矩阵、18 路 OR 与 `b_sel`/`req_ok` 18 路 AND-OR 归约，改为仅对前 `PAIR_N = 2 * ALU_NUM = 12` 个双源 ALU/BRU 读口（奇索引 `r = 1,3,5,7,9,11`）做同 uop 单路 `src1 == src2` 去重（`same_uop_dup[r] = req_valid[r-1] && (req_preg[r-1] == req_preg[r])`）；其余读口 `no_dup[r] = 1'b1`、`b_sel = grant_oh[k][r]`、`req_ok = !req_valid[r] || bank_not_full`；
 > - `trace-model/back-end/Exu/Exu.cpp`（`Exu::ready`）同步对齐同 uop 去重语义，保证 `fm_gate 78/78` 0 周期偏差；大幅压缩 `iss_rr → prf_bank_arb → prf_regfile → exu`（W4-3）与 `prf2iss_rf_cancel` 组合深度。
@@ -95,7 +103,7 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 | `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较 |
 | `prf_fp.sv` | 75 | 浮点寄存器堆：写口（调用方给的写回级通道）、读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
 | `prf_awake.sv` | 44 | load 唤醒 |
-| `prf_bank_arb.sv` | 205 | 4-Bank × 3R/bank 整数 PRF 仲裁器（`K==3` 零 XOR/XNOR 单调温度计前缀树 + 直连 `req_ok`） |
+| `prf_bank_arb.sv` | 294 | 4-Bank × 4R/bank 整数 PRF 仲裁器（`K==3/4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树 + 17 比较器分区去重（6 ALU 同 uop + 10 AGU 组内 + 1 STD 组内）+ 直连 `req_ok`） |
 
 状态：整数寄存器堆 `reg_file_q[PRF_NUM]`（256 项，复位全 0）；浮点寄存器堆 `reg_file_q[FPRF_NUM]`（96 项）；写回级每通道 `wb_wen_q`、`wb_is_load_q`、`wb_dest_preg_q`（`PRF_IDX_WIDTH = 9` 位）、`wb_result_q`（64 位）、`wb_rob_idx_q / wb_rob_flag_q` 和浮点的 `wb_fres_q`（64 位）。
 
@@ -166,6 +174,7 @@ RTL 与模型保持一致的细节：
 
 ## 10. 变更记录
 
+- 2026-12-20（`rtl/w4e-ipc-recovery`，Wave 4E `Rec-F`）：`PRF_BANK_RD_PORTS` `3→4`（`4B×4R`，16 个 `64:1` 读口，`prf_bypass` `16:1` 平衡树与原 `12:1` 同深度）；`prf_bank_arb.sv` 支持 `K==4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树（`p1..p4`），并采用 17 比较器低深度分区去重（`r=0..11` 同 uop 6 比较器 + `r=12..16` AGU 组内 10 比较器/最大 4 路 OR + `r=17..18` STD 组内 1 比较器，0 跨 uop ALU CAM），与 `trace-model` `exp/w4e-ipc-recovery`（`a135ed8`）`fm_gate` **78/78 逐拍对齐**（0 周期差）；12nm PDK Tier 2c DC（`ULVT=0`，`prf_char_clean.tcl`，`CHAR_TCL_MISSES=0`）+ `core_tile` `--pt-only` 对比 W4-B（`3f569b2`/`a452365`）：`iss_rr→rf_cancel→isu` `+13 ps`、`iss_rr→prf→exu` `+2 ps`、`iss_rr→prf2exe_valid→exu` `+11 ps`、`reg→exu` `+33 ps`，0 DRC，面积 `88,619.91 µm²`（`u_regfile` 保留层级，对比基线 `108,574.16 µm²`）。
 - 2026-12-16（`rtl/w2-prf-isu`，P0-3 0-cycle `prf_bank_arb` 时序优化）：`prf_bank_arb.sv` 在 `K == 3` 路径改用零 XOR/XNOR 单调温度计 Sklansky 前缀树（`p1/p2/p3`）与直连 `req_ok`（绕开 `b_sel` + 12 路 OR 链），0 周期变化、100% 组合等价，降低 `prf2iss_rf_cancel` 出口延迟。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`prf_awake` 删除 `WB_LANES = 13` 路 `ttg_popcount` + `ttg_onehot_mux` 压缩网络，直接按 `WB_LD_BASE +: LSU_LOAD_WB_WIDTH`（仅通道 6..9 可为 load）直连输出 4 路唤醒信号，并在 `prf.sv` 加非 LOAD 通道永不为 `wb_wen_q && wb_is_load_q` 的仿真断言（0 周期变化）。
 - 2026-12-02（`rtl/prf-p1`，Option A 读写口收敛）：`STD` 端口 `3→2`（`ISSUE_WIDTH 19→18`、`WB_LANES 14→13`），`AMO` 绑至 `STD0` 使 `STD1` 取消整数 `src1` 读口，FP→INT 仅限末口 17 使整数寄存器堆写口及 WB 级整数旁路裁至 `INT_WL = WB_FP_BASE + 1 = 11`（`13W→11W`）；整数读口 `27R→24R`、浮点读口 `12R→11R`。12nm PDK Tier 1（`0.50ns`，`PT_LINK_STATUS=1`）：`prf` 总面积 `291,646.71 → 261,266.55`（**−10.42%**），WNS `−0.25 → −0.24 ns`，TNS `−4,776.04 → −4,310.91`，`20` 层；`back_top (bb)` 总面积 **−2.74%**。
