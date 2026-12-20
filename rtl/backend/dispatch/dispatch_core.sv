@@ -100,8 +100,13 @@ module dispatch_core
   logic [NUM_SLOTS-1:0]            ld_pfx_ok;
   logic [NUM_SLOTS-1:0]            st_pfx_ok;
 
+  // Left-aligned head window invariant: for any valid lane i, lanes 0..i-1 are guaranteed valid.
+  // Passing ALL_VALID to prefix allocators and parity generators keeps valid_q strictly off the
+  // XOR/popcount -> fit -> dis_fire cone (dispatch_fire_ctl and dis_fire still mask every output).
+  localparam logic [NUM_SLOTS-1:0] ALL_VALID = '1;
+
   dispatch_lsu_alloc u_lsu_alloc (
-    .inst_valid(inst_valid), .is_load(is_load), .is_store(is_store), .stq_tail(stq_tail),
+    .inst_valid(ALL_VALID), .is_load(is_load), .is_store(is_store), .stq_tail(stq_tail),
     .stq_tail_flag(stq_tail_flag), .stq_free(stq_free), .ldq_free(ldq_free),
     .ldq_alloc_idx(ldq_alloc_idx), .ld_pfx_ok(ld_pfx_ok), .st_pfx_ok(st_pfx_ok),
     .stq_idx(stq_idx), .stq_flag(stq_flag), .ldq_idx(ldq_idx),
@@ -178,8 +183,8 @@ module dispatch_core
     for (genvar k = 0; k < K_NUM; k++) begin : g_uk
       assign lane_uop_all[i * K_NUM + k] = uop_k_loc[k];
     end
-    assign lane_is_br[i]        = inst_valid[i] && inst_q[i].dec.cls.to_br;
-    assign lane_is_int_steer[i] = inst_valid[i] && inst_q[i].dec.is_int_steer;
+    assign lane_is_br[i]        = inst_q[i].dec.cls.to_br;
+    assign lane_is_int_steer[i] = inst_q[i].dec.is_int_steer;
   end
 
   // Parallel XOR prefix parities for balanced alternating steering of K_BR and steerable K_INT across IQ_INT / IQ_INT1.
@@ -277,7 +282,7 @@ module dispatch_core
   end
 
   dispatch_iq_alloc u_iq_alloc (
-    .inst_valid(inst_valid), .has_iq_flat(has_iq_flat),
+    .inst_valid(ALL_VALID), .has_iq_flat(has_iq_flat),
     .ld_sub_rank(ld_sub_rank), .st_rank(st_rank),
     .ready_num(ready_num), .used_pos(used_pos), .fit(fit));
 

@@ -6,20 +6,23 @@
 // Accepts narrow LANES write-back ports directly (eliminating 256 x 64b inter-module bus) with 2x(4->16)
 // factored write-address pre-decode. Keeps flat reg_file_q[NREG] name for core_public.vlt / core_tb observation.
 module prf_regfile import ttg_cfg_pkg::*; #(
-  parameter int LANES    = WB_LANES,
-  parameter int NREG     = PRF_NUM,
-  parameter int NBANK    = PRF_BANK_NUM,
-  parameter int BANK_NRD = PRF_BANK_RD_PORTS,
-  parameter int ROW_W    = $clog2(NREG / NBANK),
-  parameter int ROW_LO_W = ROW_W / 2,
-  parameter int ROW_HI_W = ROW_W - ROW_LO_W,
-  parameter int ROW_LO_N = 1 << ROW_LO_W,
-  parameter int ROW_HI_N = 1 << ROW_HI_W
+  parameter int LANES        = WB_LANES,
+  parameter int NREG         = PRF_NUM,
+  parameter int NBANK        = PRF_BANK_NUM,
+  parameter int BANK_NRD     = PRF_BANK_RD_PORTS,
+  parameter bit PRE_IN_RANGE = 1'b0,
+  parameter int ROW_W        = $clog2(NREG / NBANK),
+  parameter int ROW_LO_W     = ROW_W / 2,
+  parameter int ROW_HI_W     = ROW_W - ROW_LO_W,
+  parameter int ROW_LO_N     = 1 << ROW_LO_W,
+  parameter int ROW_HI_N     = 1 << ROW_HI_W
 ) (
   input  logic                                clk,
   input  logic                                rst_n,
   input  logic [LANES-1:0]                    wb_wen,
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: MSB unused when PRE_IN_RANGE == 1 (pre-qualified in prf_wb_pipe)
   input  logic [PRF_IDX_WIDTH-1:0]            wb_dest_preg [LANES],
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [XLEN_BITS-1:0]                wb_result    [LANES],
   input  logic [NBANK*BANK_NRD*ROW_LO_N-1:0]  bank_rd_lo,
   input  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi,
@@ -39,7 +42,11 @@ module prf_regfile import ttg_cfg_pkg::*; #(
   logic [LANES-1:0][WR_HI_N-1:0] wb_dec_hi;
   for (genvar l = 0; l < LANES; l++) begin : g_wdec
     logic wb_in_range;
-    assign wb_in_range = wb_wen[l] && (wb_dest_preg[l] < PRF_IDX_WIDTH'(NREG));
+    if (PRE_IN_RANGE) begin : g_pre
+      assign wb_in_range = wb_wen[l];
+    end else begin : g_chk
+      assign wb_in_range = wb_wen[l] && (wb_dest_preg[l] < PRF_IDX_WIDTH'(NREG));
+    end
     for (genvar d = 0; d < WR_LO_N; d++) begin : g_lo
       assign wb_dec_lo[l][d] = wb_in_range && (wb_dest_preg[l][WR_LO_W-1:0] == WR_LO_W'(d));
     end
