@@ -1,8 +1,10 @@
 `default_nettype none
 // Ref: MemSubSystem/include/BopHw.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (Wave 3B W4)
-// 2-stage pipelined Private L2 Best-Offset Prefetcher (26 offsets, 256-entry 27b RR table, 8-entry dedup FIFO):
+// 2-stage pipelined Private L2 Best-Offset Prefetcher (26 offsets, 256-entry 19b bijective RR, 8-entry dedup FIFO):
 // - Stage 1: RR table write + probe (same-cycle fill forwarding) using pre-registered s1_off_q,
 //            plus parallel 6-bit intra-page candidate pre-compute (using registered best_q / on_q).
+//            Bijection proof: idx = val[7:0] ^ val[15:8] uniquely recovers val[7:0] from idx and val[15:8],
+//            so comparing 19b tag val[26:8] at matching idx is unconditionally bit-exact to 27b val[26:0].
 // - Stage 2: 26-entry score_q max-tree + phase FSM in parallel with NCAND=1 l2_pfq push.
 module l2_bop
   import l2_pkg::*;
@@ -24,8 +26,8 @@ module l2_bop
     6'd40, 6'd45, 6'd48, 6'd50, 6'd54, 6'd60
   };
 
-  // Stage 1 state
-  logic [26:0]                   rr_tag_q [L2_BOP_RR_SZ];
+  // Stage 1 state (19b bijective RR tag: val[26:8], lossless since idx = val[7:0] ^ val[15:8])
+  logic [18:0]                   rr_tag_q [L2_BOP_RR_SZ];
   logic [L2_BOP_RR_SZ-1:0]       rr_v_q;
   logic [4:0]                    s1_test_q, s1_test_d;
   logic [5:0]                    s1_off_q, s1_off_d;
@@ -61,8 +63,8 @@ module l2_bop
 
     probe_val  = {1'b0, trig_line} - {21'b0, s1_off_q};
     probe_idx  = probe_val[7:0] ^ probe_val[15:8];
-    rr_hit_arr = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val);
-    rr_hit     = (rr_we && (rr_widx == probe_idx)) ? (rr_wval == probe_val) : rr_hit_arr;
+    rr_hit_arr = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val[26:8]);
+    rr_hit     = (rr_we && (rr_widx == probe_idx)) ? (rr_wval[26:8] == probe_val[26:8]) : rr_hit_arr;
 
     off_sum    = {1'b0, trig_line[5:0]} + {1'b0, best_q};
     cand_ln_s1 = {trig_line[25:6], off_sum[5:0]};
@@ -153,7 +155,7 @@ module l2_bop
   // Sequential Registers
   // =========================================================================
   always_ff @(posedge clk) begin
-    if (rr_we) rr_tag_q[rr_widx] <= rr_wval;
+    if (rr_we) rr_tag_q[rr_widx] <= rr_wval[26:8];
   end
 
   always_ff @(posedge clk) begin

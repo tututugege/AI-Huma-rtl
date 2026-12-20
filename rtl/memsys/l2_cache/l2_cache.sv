@@ -106,6 +106,11 @@ module l2_cache
   } up_r_ent_t;
 
   typedef struct packed {
+    logic [3:0]              id;
+    logic [L2_UP_EXT_DW-1:0] data;
+  } up_ext_r_ent_t;
+
+  typedef struct packed {
     logic [3:0] id;
     logic [1:0] resp;
   } up_b_ent_t;
@@ -132,7 +137,6 @@ module l2_cache
   } dn_wr_t;
 
   localparam int L2_IC_RQ_N = 8;
-  localparam int L2_NR_NIC  = L2_NR - 1;
 
   up_rd_slot_t up_rd_q       [L2_NR];
   up_wr_slot_t up_wr_q       [L2_NW];
@@ -151,13 +155,27 @@ module l2_cache
   logic [7:0]  ic_front_stall_q;
   logic        ic_switch_hold_q;
 
-  // Non-ICache read master ring buffers (m=1..L2_NR-1, WR_PORTS=1 each)
-  logic [3:0]  up_r_head_q   [L2_NR_NIC];
-  logic [3:0]  up_r_tail_q   [L2_NR_NIC];
-  logic [4:0]  up_r_cnt_q    [L2_NR_NIC];
-  up_r_ent_t   up_r_head_ent [L2_NR_NIC];
-  logic [L2_NR_NIC-1:0] up_r_push_v;
-  up_r_ent_t   up_r_push_ent [L2_NR_NIC];
+  // Non-ICache read master ring buffers (F1: per-master depth & width specialization, WR_PORTS=1 each)
+  // - m=1 (DCache MSHR):    16 x 516b
+  // - m=2 (PTW):             2 x 516b (max 1 outstanding read in mem_route)
+  // - m=3 (Peripheral MMIO): 2 x  36b (max 1 outstanding 32b read in peripheral_axi)
+  up_r_ent_t     dc_r_q [L2_UP_RQ_N];
+  logic [3:0]    dc_r_head_q, dc_r_tail_q;
+  logic [4:0]    dc_r_cnt_q;
+  logic          dc_r_push_v;
+  up_r_ent_t     dc_r_push_ent;
+
+  up_r_ent_t     ptw_r_q [L2_UP_PTW_RQ_N];
+  logic          ptw_r_head_q, ptw_r_tail_q;
+  logic [1:0]    ptw_r_cnt_q;
+  logic          ptw_r_push_v;
+  up_r_ent_t     ptw_r_push_ent;
+
+  up_ext_r_ent_t ext_r_q [L2_UP_EXT_RQ_N];
+  logic          ext_r_head_q, ext_r_tail_q;
+  logic [1:0]    ext_r_cnt_q;
+  logic          ext_r_push_v;
+  up_ext_r_ent_t ext_r_push_ent;
 
   // Write master B response ring buffers
   logic [3:0]  up_b_head_q   [L2_NW];
@@ -233,13 +251,10 @@ module l2_cache
   // =========================================================================
   // Ring Buffer Storage (Zero-shift, WR_PORTS=1 per read queue)
   // =========================================================================
-  for (genvar m = 1; m < L2_NR; m++) begin : g_up_r_buf
-    localparam int MI = m - 1;
-    up_r_ent_t q_q [L2_UP_RQ_N];
-    always_ff @(posedge clk) begin
-      if (up_r_push_v[MI]) q_q[up_r_tail_q[MI]] <= up_r_push_ent[MI];
-    end
-    assign up_r_head_ent[MI] = q_q[up_r_head_q[MI]];
+  always_ff @(posedge clk) begin
+    if (dc_r_push_v)  dc_r_q[dc_r_tail_q]   <= dc_r_push_ent;
+    if (ptw_r_push_v) ptw_r_q[ptw_r_tail_q] <= ptw_r_push_ent;
+    if (ext_r_push_v) ext_r_q[ext_r_tail_q] <= ext_r_push_ent;
   end
 
   for (genvar w = 0; w < L2_NW; w++) begin : g_up_b_buf
@@ -268,11 +283,24 @@ module l2_cache
       assign m_rd_resp_valid[m] = ic_cur_v && !ic_switch_hold_q;
       assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? ic_head.id   : 4'd0;
       assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? ic_head.data : 512'd0;
-    end else begin : g_nic_out
-      localparam int MI = m - 1;
-      assign m_rd_resp_valid[m] = (up_r_cnt_q[MI] != 5'd0);
-      assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? up_r_head_ent[MI].id   : 4'd0;
-      assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? up_r_head_ent[MI].data : 512'd0;
+    end else if (m == L2_M_DCACHE_R) begin : g_dc_out
+      up_r_ent_t dc_head;
+      assign dc_head            = dc_r_q[dc_r_head_q];
+      assign m_rd_resp_valid[m] = (dc_r_cnt_q != 5'd0);
+      assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? dc_head.id   : 4'd0;
+      assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? dc_head.data : 512'd0;
+    end else if (m == L2_M_PTW_R) begin : g_ptw_out
+      up_r_ent_t ptw_head;
+      assign ptw_head           = ptw_r_q[ptw_r_head_q];
+      assign m_rd_resp_valid[m] = (ptw_r_cnt_q != 2'd0);
+      assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? ptw_head.id   : 4'd0;
+      assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? ptw_head.data : 512'd0;
+    end else begin : g_ext_out
+      up_ext_r_ent_t ext_head;
+      assign ext_head           = ext_r_q[ext_r_head_q];
+      assign m_rd_resp_valid[m] = (ext_r_cnt_q != 2'd0);
+      assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? ext_head.id : 4'd0;
+      assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? {{(512-L2_UP_EXT_DW){1'b0}}, ext_head.data} : 512'd0;
     end
   end
 
@@ -333,9 +361,12 @@ module l2_cache
   logic [7:0]           ic_front_stall_d;
   logic                 ic_switch_hold_d;
 
-  logic [3:0]           up_r_head_d  [L2_NR_NIC];
-  logic [3:0]           up_r_tail_d  [L2_NR_NIC];
-  logic [4:0]           up_r_cnt_d   [L2_NR_NIC];
+  logic [3:0]           dc_r_head_d, dc_r_tail_d;
+  logic [4:0]           dc_r_cnt_d;
+  logic                 ptw_r_head_d, ptw_r_tail_d;
+  logic [1:0]           ptw_r_cnt_p, ptw_r_cnt_d;
+  logic                 ext_r_head_d, ext_r_tail_d;
+  logic [1:0]           ext_r_cnt_p, ext_r_cnt_d;
   logic [3:0]           up_b_head_d  [L2_NW];
   logic [4:0]           up_b_cnt_s1  [L2_NW];
   logic [L2_BANK_W-1:0] up_r_rr_d;
@@ -345,7 +376,8 @@ module l2_cache
     logic [1:0]           m_dst;
     logic                 ic_pop, ic_dem_pop, ic_pf_pop;
     logic [3:0]           ic_dem_cnt_p, ic_pf_cnt_p;
-    logic [4:0]           up_r_cnt_p [L2_NR_NIC];
+    logic                 dc_pop, ptw_pop, ext_pop_r;
+    logic [4:0]           dc_r_cnt_p;
 
     b     = '0;
     m_dst = 2'd0;
@@ -361,12 +393,18 @@ module l2_cache
     ic_pf_head_d  = ic_pf_pop  ? (ic_pf_head_q  + 3'd1) : ic_pf_head_q;
     ic_pf_cnt_p   = ic_pf_pop  ? (ic_pf_cnt_q   - 4'd1) : ic_pf_cnt_q;
 
-    for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-      logic pop_m;
-      pop_m           = (up_r_cnt_q[mi] != 5'd0) && m_rd_resp_ready[mi + 1];
-      up_r_head_d[mi] = pop_m ? (up_r_head_q[mi] + 4'd1) : up_r_head_q[mi];
-      up_r_cnt_p[mi]  = pop_m ? (up_r_cnt_q[mi]  - 5'd1) : up_r_cnt_q[mi];
-    end
+    dc_pop       = (dc_r_cnt_q != 5'd0) && m_rd_resp_ready[L2_M_DCACHE_R];
+    dc_r_head_d  = dc_pop ? (dc_r_head_q + 4'd1) : dc_r_head_q;
+    dc_r_cnt_p   = dc_pop ? (dc_r_cnt_q  - 5'd1) : dc_r_cnt_q;
+
+    ptw_pop      = (ptw_r_cnt_q != 2'd0) && m_rd_resp_ready[L2_M_PTW_R];
+    ptw_r_head_d = ptw_pop ? ~ptw_r_head_q : ptw_r_head_q;
+    ptw_r_cnt_p  = ptw_pop ? (ptw_r_cnt_q - 2'd1) : ptw_r_cnt_q;
+
+    ext_pop_r    = (ext_r_cnt_q != 2'd0) && m_rd_resp_ready[3];
+    ext_r_head_d = ext_pop_r ? ~ext_r_head_q : ext_r_head_q;
+    ext_r_cnt_p  = ext_pop_r ? (ext_r_cnt_q - 2'd1) : ext_r_cnt_q;
+
     for (int w = 0; w < L2_NW; w++) begin
       logic pop_w;
       pop_w          = (up_b_cnt_q[w] != 5'd0) && m_wr_resp_ready[w];
@@ -378,10 +416,9 @@ module l2_cache
     for (int bi = 0; bi < L2_BANKS; bi++) bk_egress_pop[bi] = 1'b0;
     ic_dem_push_v   = 1'b0; ic_dem_push_ent = '0;
     ic_pf_push_v    = 1'b0; ic_pf_push_ent  = '0;
-    for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-      up_r_push_v[mi]   = 1'b0;
-      up_r_push_ent[mi] = '0;
-    end
+    dc_r_push_v     = 1'b0; dc_r_push_ent   = '0;
+    ptw_r_push_v    = 1'b0; ptw_r_push_ent  = '0;
+    ext_r_push_v    = 1'b0; ext_r_push_ent  = '0;
     for (int k = 0; k < L2_BANKS; k++) begin
       b = up_r_rr_q + L2_BANK_W'(k);
       if (bk_rout_v[b]) begin
@@ -400,13 +437,23 @@ module l2_cache
               bk_egress_pop[b] = 1'b1;
             end
           end
+        end else if (m_dst == 2'(L2_M_DCACHE_R)) begin
+          if (!dc_r_push_v && (dc_r_cnt_p < 5'(L2_UP_RQ_N))) begin
+            dc_r_push_v      = 1'b1;
+            dc_r_push_ent    = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
+            bk_egress_pop[b] = 1'b1;
+          end
+        end else if (m_dst == 2'(L2_M_PTW_R)) begin
+          if (!ptw_r_push_v && (ptw_r_cnt_p < 2'(L2_UP_PTW_RQ_N))) begin
+            ptw_r_push_v     = 1'b1;
+            ptw_r_push_ent   = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
+            bk_egress_pop[b] = 1'b1;
+          end
         end else begin
-          for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-            if ((m_dst == 2'(mi + 1)) && !up_r_push_v[mi] && (up_r_cnt_p[mi] < 5'(L2_UP_RQ_N))) begin
-              up_r_push_v[mi]   = 1'b1;
-              up_r_push_ent[mi] = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
-              bk_egress_pop[b]  = 1'b1;
-            end
+          if (!ext_r_push_v && (ext_r_cnt_p < 2'(L2_UP_EXT_RQ_N))) begin
+            ext_r_push_v     = 1'b1;
+            ext_r_push_ent   = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data[L2_UP_EXT_DW-1:0]};
+            bk_egress_pop[b] = 1'b1;
           end
         end
       end
@@ -415,10 +462,12 @@ module l2_cache
     ic_dem_tail_d = ic_dem_tail_q + {2'd0, ic_dem_push_v};
     ic_pf_cnt_d   = ic_pf_cnt_p + {3'd0, ic_pf_push_v};
     ic_pf_tail_d  = ic_pf_tail_q + {2'd0, ic_pf_push_v};
-    for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-      up_r_cnt_d[mi]  = up_r_cnt_p[mi] + {4'd0, up_r_push_v[mi]};
-      up_r_tail_d[mi] = up_r_tail_q[mi] + {3'd0, up_r_push_v[mi]};
-    end
+    dc_r_cnt_d    = dc_r_cnt_p + {4'd0, dc_r_push_v};
+    dc_r_tail_d   = dc_r_tail_q + {3'd0, dc_r_push_v};
+    ptw_r_cnt_d   = ptw_r_cnt_p + {1'b0, ptw_r_push_v};
+    ptw_r_tail_d  = ptw_r_push_v ? ~ptw_r_tail_q : ptw_r_tail_q;
+    ext_r_cnt_d   = ext_r_cnt_p + {1'b0, ext_r_push_v};
+    ext_r_tail_d  = ext_r_push_v ? ~ext_r_tail_q : ext_r_tail_q;
     up_r_rr_d = up_r_rr_q + L2_BANK_W'(1);
 
     // 1.3 MASTER_ICACHE 2:1 priority arbitration (Demand > Prefetch) + race-free HoL escape hatch
@@ -827,7 +876,7 @@ module l2_cache
         rb = l2_bank_of(up_rd_q[m_rr].addr);
         if (!wr_haz) begin
           if ((m_rr == 2'(L2_M_PTW_R)) && cacheable) begin
-            if (ptw_cnt_cur[rb] < 4'(L2_RDQ_N)) begin
+            if (ptw_cnt_cur[rb] < 4'(L2_PTWQ_N)) begin
               bk_ptw_push_v[rb]   = 1'b1;
               bk_ptw_push_req[rb] = '{master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
                                       id: up_rd_q[m_rr].id, is_bypass: 1'b0, pc_hash: up_rd_q[m_rr].pc_hash};
@@ -890,11 +939,15 @@ module l2_cache
         rd_acc_q[m]    <= 1'b0;
         rd_acc_id_q[m] <= 4'd0;
       end
-      for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-        up_r_head_q[mi] <= 4'd0;
-        up_r_tail_q[mi] <= 4'd0;
-        up_r_cnt_q[mi]  <= 5'd0;
-      end
+      dc_r_head_q      <= 4'd0;
+      dc_r_tail_q      <= 4'd0;
+      dc_r_cnt_q       <= 5'd0;
+      ptw_r_head_q     <= 1'b0;
+      ptw_r_tail_q     <= 1'b0;
+      ptw_r_cnt_q      <= 2'd0;
+      ext_r_head_q     <= 1'b0;
+      ext_r_tail_q     <= 1'b0;
+      ext_r_cnt_q      <= 2'd0;
       ic_dem_head_q    <= 3'd0;
       ic_dem_tail_q    <= 3'd0;
       ic_dem_cnt_q     <= 4'd0;
@@ -931,11 +984,15 @@ module l2_cache
         rd_acc_q[m]    <= rd_acc_d[m];
         rd_acc_id_q[m] <= rd_acc_id_d[m];
       end
-      for (int mi = 0; mi < L2_NR_NIC; mi++) begin
-        up_r_head_q[mi] <= up_r_head_d[mi];
-        up_r_tail_q[mi] <= up_r_tail_d[mi];
-        up_r_cnt_q[mi]  <= up_r_cnt_d[mi];
-      end
+      dc_r_head_q      <= dc_r_head_d;
+      dc_r_tail_q      <= dc_r_tail_d;
+      dc_r_cnt_q       <= dc_r_cnt_d;
+      ptw_r_head_q     <= ptw_r_head_d;
+      ptw_r_tail_q     <= ptw_r_tail_d;
+      ptw_r_cnt_q      <= ptw_r_cnt_d;
+      ext_r_head_q     <= ext_r_head_d;
+      ext_r_tail_q     <= ext_r_tail_d;
+      ext_r_cnt_q      <= ext_r_cnt_d;
       ic_dem_head_q    <= ic_dem_head_d;
       ic_dem_tail_q    <= ic_dem_tail_d;
       ic_dem_cnt_q     <= ic_dem_cnt_d;
@@ -987,6 +1044,24 @@ module l2_cache
       b_push2_v[w] |-> (up_b_cnt_s2[w] < 5'(L2_UP_BQ_N)));
     assert property (@(posedge clk) disable iff (!rst_n)
       !(b_push1_v[w] && b_push2_v[w] && (b_push1_idx[w] == b_push2_idx[w])));
+  end
+  // F1 SVA guards: per-master specialized up_r buffers never overflow and m=3 MMIO read fits in 32b
+  assert property (@(posedge clk) disable iff (!rst_n) dc_r_cnt_d  <= 5'(L2_UP_RQ_N));
+  assert property (@(posedge clk) disable iff (!rst_n) ptw_r_cnt_d <= 2'(L2_UP_PTW_RQ_N));
+  assert property (@(posedge clk) disable iff (!rst_n) ext_r_cnt_d <= 2'(L2_UP_EXT_RQ_N));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(ptw_r_push_v && (ptw_r_cnt_p >= 2'(L2_UP_PTW_RQ_N))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(ext_r_push_v && (ext_r_cnt_p >= 2'(L2_UP_EXT_RQ_N))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    m_rd_valid[3] |-> (m_rd_size[3] < 8'(L2_UP_EXT_DW / 8)));
+  for (genvar b = 0; b < L2_BANKS; b++) begin : g_f1_bp_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(bk_rout_v[b] && (bk_rout_head[b].master == 2'(L2_M_PTW_R)) &&
+        (ptw_r_cnt_p >= 2'(L2_UP_PTW_RQ_N))));
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(bk_rout_v[b] && (bk_rout_head[b].master == 2'd3) &&
+        (ext_r_cnt_p >= 2'(L2_UP_EXT_RQ_N))));
   end
 `endif
 

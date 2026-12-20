@@ -55,6 +55,7 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
 - **`l3_stream_pf` Step B 两级流水（`Wave 1B P0-4`，对齐 `AXI_L3::StreamPrefetcher`）**：
   - **S1（查表与冒险门控）**：对已寄存输入 `trn_{v,line,miss}_q` 执行 32 项并行窄差值 CAM（`t_hi ± 1` + 6b `dlo`）与 `u_trn_hit` 选路，将 `{s2_v_q, s2_hit_any_q, s2_hit_idx_q, s2_hit_oh_q, s2_hit_pos_q, s2_step_m_q, s2_line_q}` 同步寄存（`!rst_n` 全清零）。并行检测 S1→S2 同项/同行冒险：`s1_haz = s2_v_q && ((s1_hit_any && (s1_hit_idx == s2_wr_idx)) || (trn_line_q == s2_line_q))`，命中时取消本拍 S1 下发（`s2_v_d = trn_v_q && (s1_hit_any || trn_miss_q) && !s1_haz`），保证 S2 命中项有效性与状态一致性。
   - **S2（更新与受害者选路）**：仅读纯 FF `ent_q` 与 `plru_q`，在 S2 侧用 `!ent_q[*].v`（`u_trn_inv`）和 `plru_pick(plru_q)` 实时产生 `vic_idx` 与 `s2_wr_idx`，计算 `trn_hit_ent` / `trn_alloc_ent` 与 `plru_d`，并与 Step A（`pop_candidate`，并行双 `ttg_first_set(32)`）并行合并写回 `ent_d`（同项冲突时 Step B-S2 优先）。仿真 SVA 断言 S2 命中项恒有效、`s2_hit_oh_q` 与 `s2_hit_idx_q` 独热一致以及 `s1_haz |-> !s2_v_d`。
+  - **F13 冗余 `next_line` 消元（`rtl/bundle-a-memsys-slim`，纯 0 周期）**：删除 `pf_ent_t` 中 26-bit 冗余字段 `next_line`（`32×26 = 832` FF）；Step A 通过独热选路（`pop_win_oh`）读出唯一获胜项后并行计算 `cand_line = last_line ± ahead` 与次拍 `a_next_ok`（`last_line ± (ahead + 1)`），Step B-S2 同理按 `s2_line_q ± e.ahead` 重算 `next_ok`（利用 `ahead ≤ 17` 永不饱和不变量，带 SVA 断言），与原实现 100% 逐拍等价。
 
 ## 4. 结构
 
@@ -73,3 +74,4 @@ l3_cache (顶层：256b AXI4 从口/主口、无旁路 up_ar/aw/w 前向 Reg-Sli
 - `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
 - 28nm PDK + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。
 - 2026-12-15（`rtl/tapeout-hier`）：`l3_cache` / `l3_slice` / `l3_data_sram` 新增带默认值的 `sram_cfg` 端口并贯通至全部 132 颗 Tag/Data 宏（0 周期变化）。
+- 2026-12-20（`rtl/bundle-a-memsys-slim`，Bundle A F13 纯 0 周期载荷瘦身）：`l3_stream_pf.sv` 移除 `ent_q[32]` 中 26-bit 冗余 `next_line` 字段（`-832` FF），Step A 改用 `pop_win_oh` 独热选路读出唯一获胜项后并行推导 `cand_line` 与 `a_next_ok`，Step B-S2 统一按 `s2_line_q ± e.ahead` 计算 `next_ok`（端口零变更，0 周期偏差）。验证：`memsys_pf_w1_eq` 200k 拍（`sim`+`-DSYNTHESIS`）0 差 + 故障注入捕获、`l3_wave2_eq` PASS、`fm_gate` 78/78 0 周期差、`soc_gate` 10/10 PASS。12nm PDK Tier 2c DC 同约束对比（4C, `ULVT=0`, `1.00 ns`, `CHAR_TCL_MISSES=0`）：WNS `0.00 → 0.00 ns`（MET）、TNS `0.00 → 0.00 ns`、Area `6,746.82 → 4,893.90 µm²`（**`-1,852.92 µm²` / `-27.5%`**）、Seq FF `2,311 → 1,479`（`-832`）、Leaf Cells `21,591 → 16,421`（`-5,170`）、`0/0` DRC。

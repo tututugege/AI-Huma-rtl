@@ -23,9 +23,8 @@ module l3_stream_pf
     logic signed [1:0]    dir;       // 0, +1, -1
     logic [1:0]           conf;      // 0..3
     logic [L3_LINE_W-1:0] last_line;
-    logic [L3_LINE_W-1:0] next_line; // next line to emit (= pf_line + dir)
-    logic [4:0]           ahead;     // 1..31: distance of next_line from last_line along dir
-    logic                 next_ok;   // precomputed in-RAM & range & page-boundary check for next_line
+    logic [4:0]           ahead;     // 1..17: distance of next line to emit from last_line along dir
+    logic                 next_ok;   // precomputed in-RAM & range & page-boundary check for next line
     logic [4:0]           pend_cnt;  // 0..16
   } pf_ent_t;
 
@@ -118,32 +117,55 @@ module l3_stream_pf
   assign pop_win_oh = pop_hi_any ? pop_hi_oh : pop_lo_oh;
   ttg_onehot_to_idx #(.N(L3_PF_ENTRIES), .IDXW(L3_PF_IDX_W)) u_pop_idx (.onehot(pop_win_oh), .idx(pop_win_idx));
 
-  // Single 26-bit inc/dec ONLY for the 1 winning entry
-  logic [L3_LINE_W-1:0] a_next_ln;
+  // One-hot winner readout (bypasses pop_win_idx encode -> 32:1 binary mux)
+  typedef struct packed {
+    logic [L3_LINE_W-1:0] last_line;
+    logic signed [1:0]    dir;
+    logic [1:0]           conf;
+    logic [4:0]           ahead;
+  } win_sel_t;
+
+  localparam int WIN_SEL_BITS = $bits(win_sel_t);
+  logic [WIN_SEL_BITS-1:0] win_sel_bits;
+  win_sel_t                win_sel;
+
+  always_comb begin
+    win_sel_bits = '0;
+    for (int i = 0; i < L3_PF_ENTRIES; i++) begin
+      if (pop_win_oh[i]) begin
+        win_sel_bits |= {ent_q[i].last_line, ent_q[i].dir, ent_q[i].conf, ent_q[i].ahead};
+      end
+    end
+  end
+  assign win_sel = win_sel_t'(win_sel_bits);
+
+  // Parallel derivation of cand_line (last_line +/- ahead) and next-cycle a_next_ok (last_line +/- (ahead+1))
   logic                 a_next_ok;
   logic [4:0]           a_ahead;
 
   always_comb begin
-    logic [L3_LINE_W-1:0] win_next_ln;
+    logic [L3_LINE_W-1:0] win_last_ln, win_next_ln;
     logic signed [1:0]    win_dir;
-    logic [19:0]          win_last_pg;
     logic [1:0]           win_conf;
     logic [4:0]           win_ahead;
     logic [L3_LINE_W:0]   nxt_ext;
 
-    win_next_ln = ent_q[pop_win_idx].next_line;
-    win_dir     = ent_q[pop_win_idx].dir;
-    win_last_pg = ent_q[pop_win_idx].last_line[25:6];
-    win_conf    = ent_q[pop_win_idx].conf;
-    win_ahead   = ent_q[pop_win_idx].ahead;
+    win_last_ln = win_sel.last_line;
+    win_dir     = win_sel.dir;
+    win_conf    = win_sel.conf;
+    win_ahead   = win_sel.ahead;
 
-    cand_line = cand_v ? win_next_ln : '0;
-    emit_rr_d = cand_v ? (pop_win_idx + 5'd1) : emit_rr_q;
+    win_next_ln = (win_dir > 2'sd0)
+                  ? (win_last_ln + {{(L3_LINE_W-5){1'b0}}, win_ahead})
+                  : (win_last_ln - {{(L3_LINE_W-5){1'b0}}, win_ahead});
+    cand_line   = cand_v ? win_next_ln : '0;
+    emit_rr_d   = cand_v ? (pop_win_idx + 5'd1) : emit_rr_q;
 
-    nxt_ext   = {1'b0, win_next_ln} + ((win_dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
-    a_next_ln = nxt_ext[L3_LINE_W-1:0];
-    a_next_ok = check_next_ok(!nxt_ext[L3_LINE_W], a_next_ln, win_last_pg, win_conf);
-    a_ahead   = (win_ahead < 5'd31) ? (win_ahead + 5'd1) : 5'd31;
+    a_ahead     = (win_ahead < 5'd31) ? (win_ahead + 5'd1) : 5'd31;
+    nxt_ext     = (win_dir > 2'sd0)
+                  ? ({1'b0, win_last_ln} + {{(L3_LINE_W-4){1'b0}}, a_ahead})
+                  : ({1'b0, win_last_ln} - {{(L3_LINE_W-4){1'b0}}, a_ahead});
+    a_next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], win_last_ln[25:6], win_conf);
   end
 
   // =========================================================================
@@ -183,9 +205,6 @@ module l3_stream_pf
       e.conf      = 2'd1;
       e.last_line = s2_line_q;
       cur_ahead   = 5'd0;
-      nxt_ext     = {1'b0, s2_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
-      e.next_line = nxt_ext[L3_LINE_W-1:0];
-      e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, s2_line_q[25:6], 2'd1);
       e.ahead     = 5'd1;
     end else begin
       if (e.conf < 2'd3) e.conf = e.conf + 2'd1;
@@ -193,17 +212,16 @@ module l3_stream_pf
       if (old_pf_ahead > s2_step_m_q) begin
         cur_ahead = old_pf_ahead - s2_step_m_q;
         e.ahead   = cur_ahead + 5'd1;
-        // Re-check next_ok because conf/last_line changed (page_ok may have changed)
-        e.next_ok = check_next_ok(1'b1, e.next_line, s2_line_q[25:6], e.conf) &&
-                    ((e.dir > 2'sd0) ? (e.next_line > s2_line_q) : (e.next_line < s2_line_q));
       end else begin
-        cur_ahead   = 5'd0;
-        nxt_ext     = {1'b0, s2_line_q} + ((e.dir > 2'sd0) ? 27'd1 : 27'h7FF_FFFF);
-        e.next_line = nxt_ext[L3_LINE_W-1:0];
-        e.next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], e.next_line, s2_line_q[25:6], e.conf);
-        e.ahead     = 5'd1;
+        cur_ahead = 5'd0;
+        e.ahead   = 5'd1;
       end
     end
+
+    nxt_ext   = (e.dir > 2'sd0)
+                ? ({1'b0, s2_line_q} + {{(L3_LINE_W-4){1'b0}}, e.ahead})
+                : ({1'b0, s2_line_q} - {{(L3_LINE_W-4){1'b0}}, e.ahead});
+    e.next_ok = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], s2_line_q[25:6], e.conf);
 
     tdist = target_dist_of(e.conf);
     if (cur_ahead < tdist) begin
@@ -216,7 +234,7 @@ module l3_stream_pf
 
     trn_alloc_ent = '{
       v: 1'b1, dir: 2'sd0, conf: 2'd0,
-      last_line: s2_line_q, next_line: s2_line_q,
+      last_line: s2_line_q,
       ahead: 5'd0, next_ok: 1'b0, pend_cnt: 5'd0
     };
 
@@ -308,7 +326,6 @@ module l3_stream_pf
         ent_d[i].pend_cnt = 5'd0;
       end
       if (cand_v && pop_win_oh[i]) begin
-        ent_d[i].next_line = a_next_ln;
         ent_d[i].next_ok   = a_next_ok;
         ent_d[i].ahead     = a_ahead;
         ent_d[i].pend_cnt  = ent_q[i].pend_cnt - 5'd1;
@@ -373,6 +390,9 @@ module l3_stream_pf
   // S1->S2 same-entry or same-line hazard strictly squashes S2 issue
   assert property (@(posedge clk) disable iff (!rst_n)
     (s1_haz_same_ent || s1_haz_same_line) |-> !s2_v_d);
+  // F13 invariant: ahead never saturates (bounded by L3_PF_MAX_DIST + 1 = 17 < 31)
+  assert property (@(posedge clk) disable iff (!rst_n)
+    cand_v |-> (win_sel.ahead <= 5'(L3_PF_MAX_DIST)));
 `endif
 endmodule
 `default_nettype wire

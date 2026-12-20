@@ -97,7 +97,7 @@ module l2_bank
     l2_op_e               kind;
     logic [1:0]           master;
     logic [31:0]          addr;
-    logic [7:0]           total_size;
+    logic                 len;
     logic [3:0]           id;
     logic [11:0]          pc_hash;
     logic [L2_MSHR_W-1:0] mshr_slot;
@@ -153,10 +153,35 @@ module l2_bank
   typedef struct packed {
     logic [1:0]  master;
     logic [31:0] addr;
-    logic [7:0]  total_size;
+    logic        len;
     logic [3:0]  id;
     logic        is_bypass;
   } wr_ctrl_t;
+
+  // F11: slim internal queue payloads (total_size[7:0] -> 1b len; ptw_q drops const fields)
+  typedef struct packed {
+    logic [L2_LINE_W-1:0] line;
+    logic [3:0]           id;
+  } ptw_q_ent_t;
+
+  typedef struct packed {
+    logic [1:0]  master;
+    logic [31:0] addr;
+    logic        len;
+    logic [3:0]  id;
+    logic        is_bypass;
+    logic [11:0] pc_hash;
+  } rd_q_ent_t;
+
+  typedef struct packed {
+    logic [1:0]   master;
+    logic [31:0]  addr;
+    logic         len;
+    logic [3:0]   id;
+    logic         is_bypass;
+    logic [511:0] wdata;
+    logic [63:0]  strb;
+  } wr_q_ent_t;
 
   function automatic logic [L2_MSHR_N-1:0] first_set_oh6(input logic [L2_MSHR_N-1:0] v);
     logic [L2_MSHR_N-1:0] oh;
@@ -195,17 +220,16 @@ module l2_bank
   endfunction
 
   // Zero-shift ring-buffer queues (head_q / head_oh_q / front_q / tail_q / cnt_q; valid_q bitmap for wr_q & pf_q)
-  l2_rd_req_t            ptw_q_q  [L2_RDQ_N];
-  logic [2:0]            ptw_head_q, ptw_tail_q;
-  logic [L2_RDQ_N-1:0]   ptw_head_oh_q;
-  l2_rd_req_t            ptw_front_q;
-  logic [3:0]            ptw_cnt_q;
-  l2_rd_req_t            rd_q_q   [L2_RDQ_N];
+  ptw_q_ent_t            ptw_q_q  [L2_PTWQ_N];
+  logic                  ptw_head_q, ptw_tail_q;
+  ptw_q_ent_t            ptw_front_q;
+  logic [1:0]            ptw_cnt_q;
+  rd_q_ent_t             rd_q_q   [L2_RDQ_N];
   logic [2:0]            rd_head_q, rd_tail_q;
   logic [L2_RDQ_N-1:0]   rd_head_oh_q;
-  l2_rd_req_t            rd_front_q;
+  rd_q_ent_t             rd_front_q;
   logic [3:0]            rd_cnt_q;
-  l2_wr_req_t            wr_q_q   [L2_WRQ_N];
+  wr_q_ent_t             wr_q_q   [L2_WRQ_N];
   logic [1:0]            wr_head_q, wr_tail_q;
   logic [L2_WRQ_N-1:0]   wr_head_oh_q;
   wr_ctrl_t              wr_front_ctrl_q;
@@ -253,7 +277,7 @@ module l2_bank
   logic [63:0]  vqd_strb_q  [L2_VQD_N];
 
   localparam int ROUT_BITS    = $bits(l2_rout_t);
-  localparam int RD_REQ_BITS  = $bits(l2_rd_req_t);
+  localparam int RD_REQ_BITS  = $bits(rd_q_ent_t);
   localparam int WR_CTRL_BITS = $bits(wr_ctrl_t);
   localparam int PF_REQ_BITS  = $bits(l2_pf_req_t);
 
@@ -271,7 +295,7 @@ module l2_bank
   assign rout_valid    = (rout_cnt_q != 5'd0);
   assign rout_head     = l2_rout_t'(rout_head_bits);
   assign wr_q_cnt_p    = wr_cnt_q;
-  assign ptw_q_cnt_p   = ptw_cnt_q;
+  assign ptw_q_cnt_p   = {2'd0, ptw_cnt_q};
   assign rd_q_cnt_p    = rd_cnt_q;
   assign pf_q_has_room = (pf_cnt_q < 4'(L2_PFQ_N));
 
@@ -703,7 +727,7 @@ module l2_bank
             s3_mshr_alloc_v               = 1'b1;
             s3_mshr_alloc_val.state       = MS_WAIT_AR;
             s3_mshr_alloc_val.addr        = s2_q.addr;
-            s3_mshr_alloc_val.len         = (s2_q.total_size >= 8'd32);
+            s3_mshr_alloc_val.len         = s2_q.len;
             s3_mshr_alloc_val.is_bypass   = 1'b1;
             s3_mshr_alloc_val.waiter_cnt  = 4'd1;
             s3_mshr_alloc_val.w_master[0] = s2_q.master;
@@ -773,7 +797,7 @@ module l2_bank
         OP_BYPASS_WR: begin
           s3_vqd_alloc_v     = 1'b1;
           s3_vqd_alloc_val   = '{state: VQ_WAIT_AW, addr: s2_q.addr,
-                                 len: (s2_q.total_size >= 8'd32),
+                                 len: s2_q.len,
                                  master: s2_q.master, up_id: s2_q.id, is_bypass: 1'b1};
           s3_vqd_alloc_wdata = s2_q.wdata;
           s3_vqd_alloc_strb  = s2_q.strb;
@@ -997,7 +1021,8 @@ module l2_bank
 
   // Pre-registered ring-buffer head entries (zero mux on S0 arbitration!) + one-hot payload mux for wr_q
   wr_ctrl_t   wr_head_ctrl;
-  l2_rd_req_t ptw_head_e, rd_head_e;
+  ptw_q_ent_t ptw_head_e;
+  rd_q_ent_t  rd_head_e;
   l2_pf_req_t pf_head_e;
   assign wr_head_ctrl = wr_front_ctrl_q;
   assign ptw_head_e   = ptw_front_q;
@@ -1084,9 +1109,9 @@ module l2_bank
                  !in_vqd && vqd_has_1 &&
                  (!ms_hit || c_wr_stale);
 
-    // Candidate 3: PTW Read (ptw_head_e)
-    pln  = ptw_head_e.addr[31:6];
-    pset = l2_set_of(ptw_head_e.addr);
+    // Candidate 3: PTW Read (ptw_head_e, always cacheable non-bypass)
+    pln  = ptw_head_e.line;
+    pset = ptw_head_e.line[L2_BANK_W +: L2_SET_W];
     haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], pln) ||
            evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, pset);
     for (int w = 0; w < L2_WRQ_N; w++) begin
@@ -1100,8 +1125,8 @@ module l2_bank
     end
     ms_hit      = |ms_match;
     c_ptw_ms_oh = first_set_oh6(ms_match);
-    c_ptw_merge = !ptw_head_e.is_bypass && |(c_ptw_ms_oh & mshr_can_merge_v);
-    c_ptw_v     = tag_avail && (ptw_cnt_q != 4'd0) && !haz &&
+    c_ptw_merge = |(c_ptw_ms_oh & mshr_can_merge_v);
+    c_ptw_v     = tag_avail && (ptw_cnt_q != 2'd0) && !haz &&
                   (c_ptw_merge || (!ms_hit && mshr_ok_ptw && rout_has_1));
 
     // Candidate 4: Demand / Bypass Read (rd_head_e)
@@ -1135,7 +1160,7 @@ module l2_bank
       if ((mshr_q[i].state != MS_FREE) && (mshr_q[i].addr[31:6] == fln)) c_pf_drop = 1'b1;
     end
     c_pf_v = tag_avail && (pf_cnt_q != 4'd0) &&
-             (ptw_cnt_q == 4'd0) && (rd_cnt_q == 4'd0) && (wr_cnt_q == 3'd0) &&
+             (ptw_cnt_q == 2'd0) && (rd_cnt_q == 4'd0) && (wr_cnt_q == 3'd0) &&
              (c_pf_drop || (!evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, fset) &&
                             mshr_ok_pf && pf_inf_ok));
   end
@@ -1199,19 +1224,19 @@ module l2_bank
       tag_rset          = l2_set_of(c_ref_info.addr);
     end else if (win_wr) begin
       s1_d     = '{v: 1'b1, kind: (wr_head_ctrl.is_bypass ? OP_BYPASS_WR : OP_CACHE_WR),
-                   master: wr_head_ctrl.master, addr: wr_head_ctrl.addr, total_size: wr_head_ctrl.total_size,
+                   master: wr_head_ctrl.master, addr: wr_head_ctrl.addr, len: wr_head_ctrl.len,
                    id: wr_head_ctrl.id, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                    from_bingo: 1'b0, wdata: wr_head_wdata, strb: wr_head_strb};
       tag_re   = 1'b1;
       tag_rset = l2_set_of(wr_head_ctrl.addr);
     end else if (win_ptw) begin
       if (!c_ptw_merge) begin
-        s1_d     = '{v: 1'b1, kind: (ptw_head_e.is_bypass ? OP_BYPASS_RD : OP_PTW_RD),
-                     master: ptw_head_e.master, addr: ptw_head_e.addr, total_size: ptw_head_e.total_size,
-                     id: ptw_head_e.id, pc_hash: ptw_head_e.pc_hash, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
+        s1_d     = '{v: 1'b1, kind: OP_PTW_RD,
+                     master: 2'(L2_M_PTW_R), addr: {ptw_head_e.line, 6'd0}, len: 1'b1,
+                     id: ptw_head_e.id, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                      from_bingo: 1'b0, wdata: '0, strb: '0};
         tag_re   = 1'b1;
-        tag_rset = l2_set_of(ptw_head_e.addr);
+        tag_rset = ptw_head_e.line[L2_BANK_W +: L2_SET_W];
       end
     end else if (win_rd) begin
       if (c_rd_merge) begin
@@ -1224,7 +1249,7 @@ module l2_bank
         end
       end else begin
         s1_d     = '{v: 1'b1, kind: (rd_head_e.is_bypass ? OP_BYPASS_RD : OP_DEMAND_RD),
-                     master: rd_head_e.master, addr: rd_head_e.addr, total_size: rd_head_e.total_size,
+                     master: rd_head_e.master, addr: rd_head_e.addr, len: rd_head_e.len,
                      id: rd_head_e.id, pc_hash: rd_head_e.pc_hash, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                      from_bingo: 1'b0, wdata: '0, strb: '0};
         tag_re   = 1'b1;
@@ -1232,7 +1257,7 @@ module l2_bank
       end
     end else if (win_pf && !c_pf_drop) begin
       s1_d     = '{v: 1'b1, kind: OP_PREFETCH, master: 2'd0, addr: {pf_head_e.line, 6'd0},
-                   total_size: 8'd63, id: 4'd0, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
+                   len: 1'b1, id: 4'd0, pc_hash: 12'd0, mshr_slot: '0, ref_wcnt: 4'd0, ref_need_vqd: 1'b0,
                    from_bingo: pf_head_e.from_bingo, wdata: '0, strb: '0};
       tag_re   = 1'b1;
       tag_rset = l2_set_of({pf_head_e.line, 6'd0});
@@ -1292,7 +1317,7 @@ module l2_bank
       end else if (win_ptw && c_ptw_merge && c_ptw_ms_oh[i]) begin
         if (mshr_q[i].is_pf && (mshr_q[i].waiter_cnt == 4'd0)) mshr_d[i].is_pf = 1'b0;
         mshr_d[i].is_ptw                             = 1'b1;
-        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = ptw_head_e.master;
+        mshr_d[i].w_master[mshr_q[i].waiter_cnt[2:0]] = 2'(L2_M_PTW_R);
         mshr_d[i].w_id[mshr_q[i].waiter_cnt[2:0]]     = ptw_head_e.id;
         mshr_d[i].waiter_cnt                         = mshr_q[i].waiter_cnt + 4'd1;
       end else if (win_rd && c_rd_merge && c_rd_ms_oh[i]) begin
@@ -1343,17 +1368,29 @@ module l2_bank
   // =========================================================================
   // Step 5 & Step 6: Parallel Ring-Buffer Pop + Push & Pre-Registered Fronts
   // =========================================================================
+  // Ingress payload compression (F11: total_size[7:0] >= 32 <=> |total_size[7:5])
+  rd_q_ent_t rd_in_req [L2_NR];
+  wr_q_ent_t wr_in_req [L2_NW];
+  for (genvar k = 0; k < L2_NR; k++) begin : g_rd_in
+    assign rd_in_req[k] = '{master: rd_push_req[k].master, addr: rd_push_req[k].addr,
+                            len: |rd_push_req[k].total_size[7:5], id: rd_push_req[k].id,
+                            is_bypass: rd_push_req[k].is_bypass, pc_hash: rd_push_req[k].pc_hash};
+  end
+  for (genvar w = 0; w < L2_NW; w++) begin : g_wr_in
+    assign wr_in_req[w] = '{master: wr_push_req[w].master, addr: wr_push_req[w].addr,
+                            len: |wr_push_req[w].total_size[7:5], id: wr_push_req[w].id,
+                            is_bypass: wr_push_req[w].is_bypass,
+                            wdata: wr_push_req[w].wdata, strb: wr_push_req[w].strb};
+  end
+
   // Pre-read head+1 via rotated one-hot head pointers (completely independent of pop_*)
-  logic [L2_RDQ_N-1:0] ptw_head_oh_p1, rd_head_oh_p1;
+  logic [L2_RDQ_N-1:0] rd_head_oh_p1;
   logic [L2_WRQ_N-1:0] wr_head_oh_p1;
   logic [L2_PFQ_N-1:0] pf_head_oh_p1;
-  assign ptw_head_oh_p1 = {ptw_head_oh_q[L2_RDQ_N-2:0], ptw_head_oh_q[L2_RDQ_N-1]};
   assign rd_head_oh_p1  = {rd_head_oh_q[L2_RDQ_N-2:0],  rd_head_oh_q[L2_RDQ_N-1]};
   assign wr_head_oh_p1  = {wr_head_oh_q[L2_WRQ_N-2:0],  wr_head_oh_q[L2_WRQ_N-1]};
   assign pf_head_oh_p1  = {pf_head_oh_q[L2_PFQ_N-2:0],  pf_head_oh_q[L2_PFQ_N-1]};
 
-  logic [RD_REQ_BITS-1:0]  ptw_q_bits [L2_RDQ_N];
-  logic [RD_REQ_BITS-1:0]  ptw_head_p1_bits;
   logic [RD_REQ_BITS-1:0]  rd_q_bits  [L2_RDQ_N];
   logic [RD_REQ_BITS-1:0]  rd_head_p1_bits;
   logic [WR_CTRL_BITS-1:0] wr_q_ctrl_bits [L2_WRQ_N];
@@ -1361,21 +1398,17 @@ module l2_bank
   logic [PF_REQ_BITS-1:0]  pf_q_bits  [L2_PFQ_N];
   logic [PF_REQ_BITS-1:0]  pf_head_p1_bits;
 
-  for (genvar i = 0; i < L2_RDQ_N; i++) begin : g_rd_ptw_bits
-    assign ptw_q_bits[i] = ptw_q_q[i];
+  for (genvar i = 0; i < L2_RDQ_N; i++) begin : g_rd_bits
     assign rd_q_bits[i]  = rd_q_q[i];
   end
   for (genvar i = 0; i < L2_WRQ_N; i++) begin : g_wr_ctrl_bits
-    assign wr_q_ctrl_bits[i] = {wr_q_q[i].master, wr_q_q[i].addr, wr_q_q[i].total_size,
+    assign wr_q_ctrl_bits[i] = {wr_q_q[i].master, wr_q_q[i].addr, wr_q_q[i].len,
                                 wr_q_q[i].id, wr_q_q[i].is_bypass};
   end
   for (genvar i = 0; i < L2_PFQ_N; i++) begin : g_pf_bits
     assign pf_q_bits[i] = pf_q_q[i];
   end
 
-  ttg_onehot_mux #(.N(L2_RDQ_N), .W(RD_REQ_BITS)) u_ptw_head_p1_mux (
-    .sel(ptw_head_oh_p1), .data(ptw_q_bits), .out(ptw_head_p1_bits)
-  );
   ttg_onehot_mux #(.N(L2_RDQ_N), .W(RD_REQ_BITS)) u_rd_head_p1_mux (
     .sel(rd_head_oh_p1), .data(rd_q_bits), .out(rd_head_p1_bits)
   );
@@ -1386,25 +1419,23 @@ module l2_bank
     .sel(pf_head_oh_p1), .data(pf_q_bits), .out(pf_head_p1_bits)
   );
 
-  l2_rd_req_t ptw_head_p1_e, rd_head_p1_e;
+  rd_q_ent_t  rd_head_p1_e;
   wr_ctrl_t   wr_head_p1_ctrl;
   l2_pf_req_t pf_head_p1_e;
-  assign ptw_head_p1_e   = l2_rd_req_t'(ptw_head_p1_bits);
-  assign rd_head_p1_e    = l2_rd_req_t'(rd_head_p1_bits);
+  assign rd_head_p1_e    = rd_q_ent_t'(rd_head_p1_bits);
   assign wr_head_p1_ctrl = wr_ctrl_t'(wr_head_p1_ctrl_bits);
   assign pf_head_p1_e    = l2_pf_req_t'(pf_head_p1_bits);
 
-  l2_rd_req_t          ptw_d [L2_RDQ_N];
-  logic [2:0]          ptw_head_d, ptw_tail_d;
-  logic [L2_RDQ_N-1:0] ptw_head_oh_d;
-  l2_rd_req_t          ptw_front_d;
-  logic [3:0]          ptw_cnt_d;
-  l2_rd_req_t          rd_d  [L2_RDQ_N];
+  ptw_q_ent_t          ptw_d [L2_PTWQ_N];
+  logic                ptw_head_d, ptw_tail_d;
+  ptw_q_ent_t          ptw_front_d;
+  logic [1:0]          ptw_cnt_d;
+  rd_q_ent_t           rd_d  [L2_RDQ_N];
   logic [2:0]          rd_head_d, rd_tail_d;
   logic [L2_RDQ_N-1:0] rd_head_oh_d;
-  l2_rd_req_t          rd_front_d;
+  rd_q_ent_t           rd_front_d;
   logic [3:0]          rd_cnt_d;
-  l2_wr_req_t          wr_d  [L2_WRQ_N];
+  wr_q_ent_t           wr_d  [L2_WRQ_N];
   logic [1:0]          wr_head_d, wr_tail_d;
   logic [L2_WRQ_N-1:0] wr_head_oh_d;
   wr_ctrl_t            wr_front_ctrl_d;
@@ -1422,18 +1453,18 @@ module l2_bank
 
   always_comb begin
     // ---- wr_q parallel compacting push + pop-decoupled update (L2_WRQ_N=4, L2_NW=2) ----
-    l2_wr_req_t wr_compact [L2_NW];
+    wr_q_ent_t  wr_compact [L2_NW];
     logic [1:0] wr_p_tot, wr_push_n_nopop, wr_push_n_pop;
     logic [2:0] wr_space_nopop, wr_space_pop;
     logic       wr_first_push_v;
     wr_ctrl_t   wr_first_ctrl, wr_front_nopop, wr_front_pop;
 
-    wr_compact[0]   = wr_push_v[0] ? wr_push_req[0] : wr_push_req[1];
-    wr_compact[1]   = wr_push_req[1];
+    wr_compact[0]   = wr_push_v[0] ? wr_in_req[0] : wr_in_req[1];
+    wr_compact[1]   = wr_in_req[1];
     wr_p_tot        = {1'b0, wr_push_v[0]} + {1'b0, wr_push_v[1]};
     wr_first_push_v = |wr_push_v;
     wr_first_ctrl   = '{master: wr_compact[0].master, addr: wr_compact[0].addr,
-                        total_size: wr_compact[0].total_size, id: wr_compact[0].id,
+                        len: wr_compact[0].len, id: wr_compact[0].id,
                         is_bypass: wr_compact[0].is_bypass};
 
     wr_space_nopop  = 3'(L2_WRQ_N) - wr_cnt_q;
@@ -1454,7 +1485,7 @@ module l2_bank
     for (int i = 0; i < L2_WRQ_N; i++) begin
       logic [1:0] off_i;
       logic       we_nopop, we_pop, we_i;
-      l2_wr_req_t cand_i;
+      wr_q_ent_t  cand_i;
       off_i         = 2'(i) - wr_tail_q;
       cand_i        = off_i[0] ? wr_compact[1] : wr_compact[0];
       we_nopop      = !off_i[1] && (off_i < wr_push_n_nopop);
@@ -1465,26 +1496,26 @@ module l2_bank
       wr_valid_d[i] = we_i ? 1'b1 : ((pop_wr && wr_head_oh_q[i]) ? 1'b0 : wr_valid_q[i]);
     end
 
-    // ---- ptw_q pop-decoupled update (L2_RDQ_N=8, 1 push port) ----
+    // ---- ptw_q pop-decoupled update (F11: L2_PTWQ_N=2, 30b slim entry, 1 push port) ----
     begin
       logic       ptw_do_push_nopop, ptw_do_push_pop, ptw_do_push;
-      l2_rd_req_t ptw_front_nopop, ptw_front_pop;
-      ptw_do_push_nopop = ptw_push_v && !ptw_cnt_q[3];
+      ptw_q_ent_t ptw_push_ent, ptw_front_nopop, ptw_front_pop;
+      ptw_push_ent      = '{line: ptw_push_req.addr[31:6], id: ptw_push_req.id};
+      ptw_do_push_nopop = ptw_push_v && !ptw_cnt_q[1];
       ptw_do_push_pop   = ptw_push_v;
       ptw_do_push       = pop_ptw ? ptw_do_push_pop : ptw_do_push_nopop;
 
-      ptw_head_d    = pop_ptw ? (ptw_head_q + 3'd1) : ptw_head_q;
-      ptw_head_oh_d = pop_ptw ? ptw_head_oh_p1 : ptw_head_oh_q;
-      ptw_tail_d    = ptw_do_push ? (ptw_tail_q + 3'd1) : ptw_tail_q;
-      ptw_cnt_d     = pop_ptw ? (ptw_do_push_pop   ? ptw_cnt_q : (ptw_cnt_q - 4'd1))
-                              : (ptw_do_push_nopop ? (ptw_cnt_q + 4'd1) : ptw_cnt_q);
+      ptw_head_d    = pop_ptw ? ~ptw_head_q : ptw_head_q;
+      ptw_tail_d    = ptw_do_push ? ~ptw_tail_q : ptw_tail_q;
+      ptw_cnt_d     = pop_ptw ? (ptw_do_push_pop   ? ptw_cnt_q : (ptw_cnt_q - 2'd1))
+                              : (ptw_do_push_nopop ? (ptw_cnt_q + 2'd1) : ptw_cnt_q);
 
-      ptw_front_nopop = (ptw_cnt_q == 4'd0) ? (ptw_push_v ? ptw_push_req : ptw_front_q) : ptw_front_q;
-      ptw_front_pop   = (ptw_cnt_q == 4'd1) ? (ptw_push_v ? ptw_push_req : ptw_front_q) : ptw_head_p1_e;
+      ptw_front_nopop = (ptw_cnt_q == 2'd0) ? (ptw_push_v ? ptw_push_ent : ptw_front_q) : ptw_front_q;
+      ptw_front_pop   = (ptw_cnt_q == 2'd1) ? (ptw_push_v ? ptw_push_ent : ptw_front_q) : ptw_q_q[~ptw_head_q];
       ptw_front_d     = pop_ptw ? ptw_front_pop : ptw_front_nopop;
 
-      for (int i = 0; i < L2_RDQ_N; i++) begin
-        ptw_d[i] = (ptw_do_push && (3'(i) == ptw_tail_q)) ? ptw_push_req : ptw_q_q[i];
+      for (int i = 0; i < L2_PTWQ_N; i++) begin
+        ptw_d[i] = (ptw_do_push && (1'(i) == ptw_tail_q)) ? ptw_push_ent : ptw_q_q[i];
       end
     end
 
@@ -1499,8 +1530,8 @@ module l2_bank
       logic       rd_any01, rd_front_empty_en;
       logic [3:0] cnt_p2_0, cnt_p2_1, cnt_p2_2, cnt_v3_0, cnt_v3_1;
       logic [2:0] tail_p2_0, tail_p2_1, tail_p2_2, tail_v3_0, tail_v3_1;
-      l2_rd_req_t rd_c01 [2];
-      l2_rd_req_t rd_front_s1, rd_front_s2;
+      rd_q_ent_t  rd_c01 [2];
+      rd_q_ent_t  rd_front_s1, rd_front_s2;
 
       rd_head_d    = pop_rd ? (rd_head_q + 3'd1) : rd_head_q;
       rd_head_oh_d = pop_rd ? rd_head_oh_p1 : rd_head_oh_q;
@@ -1518,8 +1549,8 @@ module l2_bank
       // Early ports 0..1 (rd_push_v[1:0])
       rd_p01    = {1'b0, rd_push_v[0]} + {1'b0, rd_push_v[1]}; // 0, 1, 2
       rd_any01  = rd_push_v[0] || rd_push_v[1];
-      rd_c01[0] = rd_push_v[0] ? rd_push_req[0] : rd_push_req[1];
-      rd_c01[1] = rd_push_req[1];
+      rd_c01[0] = rd_push_v[0] ? rd_in_req[0] : rd_in_req[1];
+      rd_c01[1] = rd_in_req[1];
 
       // Select 3 consecutive candidates for (v2, v3) using rd_p01 (independent of v2, v3)
       cnt_p2_0  = (rd_p01 == 2'd0) ? rd_cnt_c[0]  : (rd_p01 == 2'd1) ? rd_cnt_c[1]  : rd_cnt_c[2];
@@ -1542,15 +1573,15 @@ module l2_bank
       rd_front_empty_en = pop_rd ? (rd_cnt_q == 4'd1) : (rd_cnt_q == 4'd0);
       rd_front_s1       = (rd_front_empty_en && rd_any01) ? rd_c01[0] :
                           (pop_rd && (rd_cnt_q != 4'd1))  ? rd_head_p1_e : rd_front_q;
-      rd_front_s2       = (rd_push_v[2] && rd_front_empty_en && !rd_any01) ? rd_push_req[2] : rd_front_s1;
+      rd_front_s2       = (rd_push_v[2] && rd_front_empty_en && !rd_any01) ? rd_in_req[2] : rd_front_s1;
       rd_front_d        = (rd_push_v[3] && rd_front_empty_en && !rd_any01 && !rd_push_v[2])
-                          ? rd_push_req[3] : rd_front_s2;
+                          ? rd_in_req[3] : rd_front_s2;
 
       // Per-slot write: has_room_i from FF+pop_rd only; ports 0..1 -> port 2 (1 mux) -> port 3 (1 mux)
       for (int i = 0; i < L2_RDQ_N; i++) begin
         logic [2:0] off_i;
         logic       has_room_i, we01_i, s2_en_i, s3_if_v2_0, s3_if_v2_1, s3_en_i;
-        l2_rd_req_t cand01_i, rd_s1_i, rd_s2_i;
+        rd_q_ent_t  cand01_i, rd_s1_i, rd_s2_i;
         off_i      = 3'(i) - rd_tail_q;
         has_room_i = !off_i[2] && ({1'b0, off_i} < rd_space);
         cand01_i   = off_i[0] ? rd_c01[1] : rd_c01[0];
@@ -1558,12 +1589,12 @@ module l2_bank
         rd_s1_i    = we01_i ? cand01_i : rd_q_q[i];
 
         s2_en_i    = has_room_i && (off_i == {1'b0, rd_p01});
-        rd_s2_i    = (rd_push_v[2] && s2_en_i) ? rd_push_req[2] : rd_s1_i;
+        rd_s2_i    = (rd_push_v[2] && s2_en_i) ? rd_in_req[2] : rd_s1_i;
 
         s3_if_v2_0 = has_room_i && (off_i == {1'b0, rd_p01});
         s3_if_v2_1 = has_room_i && (off_i == ({1'b0, rd_p01} + 3'd1));
         s3_en_i    = rd_push_v[2] ? s3_if_v2_1 : s3_if_v2_0;
-        rd_d[i]    = (rd_push_v[3] && s3_en_i) ? rd_push_req[3] : rd_s2_i;
+        rd_d[i]    = (rd_push_v[3] && s3_en_i) ? rd_in_req[3] : rd_s2_i;
       end
     end
 
@@ -1600,11 +1631,10 @@ module l2_bank
   // =========================================================================
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      ptw_head_q      <= 3'd0;
-      ptw_head_oh_q   <= {{(L2_RDQ_N-1){1'b0}}, 1'b1};
+      ptw_head_q      <= 1'b0;
       ptw_front_q     <= '0;
-      ptw_tail_q      <= 3'd0;
-      ptw_cnt_q       <= 4'd0;
+      ptw_tail_q      <= 1'b0;
+      ptw_cnt_q       <= 2'd0;
       rd_head_q       <= 3'd0;
       rd_head_oh_q    <= {{(L2_RDQ_N-1){1'b0}}, 1'b1};
       rd_front_q      <= '0;
@@ -1642,7 +1672,6 @@ module l2_bank
       for (int i = 0; i < L2_VQD_N;  i++) vqd_q[i]  <= '0;
     end else begin
       ptw_head_q      <= ptw_head_d;
-      ptw_head_oh_q   <= ptw_head_oh_d;
       ptw_front_q     <= ptw_front_d;
       ptw_tail_q      <= ptw_tail_d;
       ptw_cnt_q       <= ptw_cnt_d;
@@ -1700,7 +1729,13 @@ module l2_bank
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot(rd_head_oh_q) && (rd_head_oh_q == (L2_RDQ_N'(1) << rd_head_q)));
   assert property (@(posedge clk) disable iff (!rst_n)
-    $onehot(ptw_head_oh_q) && (ptw_head_oh_q == (L2_RDQ_N'(1) << ptw_head_q)));
+    ptw_cnt_q <= 2'(L2_PTWQ_N));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(ptw_push_v && !pop_ptw && (ptw_cnt_q == 2'(L2_PTWQ_N))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    ptw_push_v |-> ((ptw_push_req.master == 2'(L2_M_PTW_R)) && !ptw_push_req.is_bypass &&
+                    (ptw_push_req.addr[5:0] == 6'd0) && (ptw_push_req.total_size == 8'd63) &&
+                    (ptw_push_req.pc_hash == 12'd0)));
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot(wr_head_oh_q) && (wr_head_oh_q == (L2_WRQ_N'(1) << wr_head_q)));
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -1710,11 +1745,11 @@ module l2_bank
   assert property (@(posedge clk) disable iff (!rst_n)
     (rd_cnt_q != 4'd0) |-> (rd_front_q == rd_q_q[rd_head_q]));
   assert property (@(posedge clk) disable iff (!rst_n)
-    (ptw_cnt_q != 4'd0) |-> (ptw_front_q == ptw_q_q[ptw_head_q]));
+    (ptw_cnt_q != 2'd0) |-> (ptw_front_q == ptw_q_q[ptw_head_q]));
   assert property (@(posedge clk) disable iff (!rst_n)
     (wr_cnt_q != 3'd0) |-> (wr_front_ctrl_q == '{master: wr_q_q[wr_head_q].master,
                                                  addr: wr_q_q[wr_head_q].addr,
-                                                 total_size: wr_q_q[wr_head_q].total_size,
+                                                 len: wr_q_q[wr_head_q].len,
                                                  id: wr_q_q[wr_head_q].id,
                                                  is_bypass: wr_q_q[wr_head_q].is_bypass}));
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -1741,7 +1776,7 @@ module l2_bank
     ev_way_q       <= ev_way_d;
     ev_vqd_slot_q  <= ev_vqd_slot_d;
     ev_wdata_q     <= ev_wdata_d;
-    for (int i = 0; i < L2_RDQ_N;  i++) ptw_q_q[i]     <= ptw_d[i];
+    for (int i = 0; i < L2_PTWQ_N; i++) ptw_q_q[i]     <= ptw_d[i];
     for (int i = 0; i < L2_RDQ_N;  i++) rd_q_q[i]      <= rd_d[i];
     for (int i = 0; i < L2_WRQ_N;  i++) wr_q_q[i]      <= wr_d[i];
     for (int i = 0; i < L2_PFQ_N;  i++) pf_q_q[i]      <= pf_d[i];
@@ -1752,6 +1787,14 @@ module l2_bank
       vqd_strb_q[i]  <= vqd_strb_d[i];
     end
   end
+
+  logic unused_ok;
+  assign unused_ok = &{1'b0,
+    ptw_push_req.master, ptw_push_req.addr[5:0], ptw_push_req.total_size,
+    ptw_push_req.is_bypass, ptw_push_req.pc_hash,
+    rd_push_req[0].total_size[4:0], rd_push_req[1].total_size[4:0],
+    rd_push_req[2].total_size[4:0], rd_push_req[3].total_size[4:0],
+    wr_push_req[0].total_size[4:0], wr_push_req[1].total_size[4:0]};
 
 endmodule
 `default_nettype wire

@@ -34,10 +34,14 @@ package l2_pkg;
 
   // Queue depths
   localparam int L2_RDQ_N        = 8;
+  localparam int L2_PTWQ_N       = 2;  // PTW (m=2): max 1 outstanding read globally (mem_route)
   localparam int L2_WRQ_N        = 4;
   localparam int L2_PFQ_N        = 8;
   localparam int L2_ROUT_N       = 16;
-  localparam int L2_UP_RQ_N      = 16; // max in-flight per master <= 16 (4b ID / 16 MSHRs)
+  localparam int L2_UP_RQ_N      = 16; // DCache (m=1): max 16 MSHRs in flight
+  localparam int L2_UP_PTW_RQ_N  = 2;  // PTW (m=2): max 1 outstanding AXI read
+  localparam int L2_UP_EXT_RQ_N  = 2;  // Peripheral MMIO (m=3): max 1 outstanding AXI read
+  localparam int L2_UP_EXT_DW    = 32; // Peripheral MMIO (m=3): 32-bit word response (core_tile_mem [31:0])
   localparam int L2_UP_BQ_N      = 16;
 
   // BOP & Bingo 4KB prefetcher parameters (matching Bop.h & BingoHw.h)
