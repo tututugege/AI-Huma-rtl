@@ -34,7 +34,6 @@ package l2_pkg;
 
   // Queue depths
   localparam int L2_RDQ_N        = 8;
-  localparam int L2_PTWQ_N       = 2;  // PTW (m=2): max 1 outstanding read globally (mem_route)
   localparam int L2_WRQ_N        = 4;
   localparam int L2_PFQ_N        = 8;
   localparam int L2_ROUT_N       = 16;

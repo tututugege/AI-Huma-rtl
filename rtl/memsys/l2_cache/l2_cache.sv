@@ -876,7 +876,7 @@ module l2_cache
         rb = l2_bank_of(up_rd_q[m_rr].addr);
         if (!wr_haz) begin
           if ((m_rr == 2'(L2_M_PTW_R)) && cacheable) begin
-            if (ptw_cnt_cur[rb] < 4'(L2_PTWQ_N)) begin
+            if (ptw_cnt_cur[rb] < 4'(L2_RDQ_N)) begin
               bk_ptw_push_v[rb]   = 1'b1;
               bk_ptw_push_req[rb] = '{master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
                                       id: up_rd_q[m_rr].id, is_bypass: 1'b0, pc_hash: up_rd_q[m_rr].pc_hash};
