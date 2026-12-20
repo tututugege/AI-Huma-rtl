@@ -21,7 +21,10 @@
 #include "verilated.h"
 
 #include "trace_format.h"
+#include "core_cfg_widths.inc"
+#ifdef SOC_TB_PROBE
 #include "core_probe.inc"
+#endif
 
 #include "PhysMemory.h"
 #include <deque>
@@ -84,6 +87,7 @@ void load_image(const char *path) {
   pmem_write(UART_ADDR_BASE + 0x08u, 0);
 }
 
+#ifdef SOC_TB_PROBE
 // ---- optional per-cycle comparison with a core_top trace recorded from the reference (scripts/record.sh core_top prog) ----
 struct RefTrace {
   FILE *f = nullptr;
@@ -160,6 +164,8 @@ int compare_boundary(const uint8_t *got_in, const uint8_t *got_out, const uint8_
   return bad;
 }
 
+#endif  // SOC_TB_PROBE
+
 // value of a load of `func3` from the little-endian bytes `raw`, extended to the register width (rv32: the low 32 bits)
 uint64_t extend_load(uint64_t raw, uint8_t func3) {
   uint64_t v;
@@ -188,9 +194,11 @@ int main(int argc, char **argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);   // line buffered: a log redirected to a file shows the console output while a long run is still going
   if (argc < 2) { std::fprintf(stderr, "usage: core_tb prog.bin [max_cycles]\n"); return 2; }
   const uint64_t max_cycles = argc > 2 ? std::strtoull(argv[2], nullptr, 0) : 2000000;
+#ifdef SOC_TB_PROBE
   const char *trace_path = std::getenv("SOC_TB_TRACE");   // reference trace of the core_top boundary (per-cycle compare)
   RefTrace trace;
   if (trace_path && !trace.open(trace_path)) { std::fprintf(stderr, "cannot read trace %s\n", trace_path); return 2; }
+#endif
   int compare_fail = 0;
   Verilated::commandArgs(argc, argv);
   // SOC_TB_RAND_INIT=<seed>: random power-on values of every register / memory without a reset (needs a testbench built with
@@ -279,6 +287,20 @@ int main(int argc, char **argv) {
   if (fm_on) fm.mmio_reads = &g_mmio_reads;
   if (fm_on) for (size_t k = 0; k < stub_words.size(); ++k) refcpu_set_io_word(fm.ctx, uint32_t(4 * k), stub_words[k]);
 #endif
+  const bool prof_on = std::getenv("SOC_TB_PROF") != nullptr;
+  const bool dbg_on = std::getenv("SOC_TB_DBG") != nullptr;
+  const char *ptw_env = std::getenv("SOC_TB_PTW");
+  const uint64_t ptw_t0 = ptw_env ? std::strtoull(ptw_env, nullptr, 0) : 0;
+  const bool commit_log = std::getenv("SOC_TB_COMMIT") != nullptr;
+  const char *stlog_env = std::getenv("SOC_TB_STLOG");
+  const uint32_t stlog_want = stlog_env ? (uint32_t(std::strtoul(stlog_env, nullptr, 16)) & ~7u) : 0;
+  const bool noop_on = std::getenv("SOC_TB_NOOP") != nullptr;
+  const bool pmu_print = std::getenv("SOC_TB_PMU") != nullptr;
+  const uint64_t pmu_iv = std::getenv("SOC_TB_PMU_IV") ? std::strtoull(std::getenv("SOC_TB_PMU_IV"), nullptr, 0) : 0;
+  const bool fpr_active = fpr::on();
+  const bool pmu_active = pmu_print || (pmu_iv != 0) || fpr_active;
+  uint64_t pmu_last[kPmuEv] = {0}, pmu_next = pmu_iv;
+  (void)dbg_on; (void)ptw_env; (void)ptw_t0; (void)pmu_active; (void)pmu_last; (void)pmu_next; (void)fpr_active;
   unsigned long long skipped_cycles = 0;
 long long eval_ns = 0, eval_n = 0, ev_ns[4] = {0}, ev_k = 0;
 #ifdef SOC_TB_TRACE
@@ -286,7 +308,7 @@ long long eval_ns = 0, eval_n = 0, ev_ns[4] = {0}, ev_k = 0;
 #else
 #define TDUMP() do {} while (0)
 #endif
-#define EVAL() do { auto e0 = std::chrono::steady_clock::now(); top->eval(); eval_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(); ev_ns[ev_k++ & 3] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(); ++eval_n; TDUMP(); } while (0)
+#define EVAL() do { if (__builtin_expect(prof_on, 0)) { auto e0 = std::chrono::steady_clock::now(); top->eval(); auto dt = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count(); eval_ns += dt; ev_ns[ev_k++ & 3] += dt; ++eval_n; } else { top->eval(); } TDUMP(); } while (0)
   uint32_t env_modeled_prev = 0; uint64_t env_rdata_prev = 0;
     // false during reset and the SRAM sweep that follows it (soc_top init_done): the testbench models (DDR, peripherals, monitors)
   // start with the first cycle after init_done, like the trace-model's first cycle
@@ -307,11 +329,9 @@ auto tick = [&](int phase) {
     {   // peripheral environment: region decode + same-cycle read data (combinational inputs of peripheral_axi)
       auto *Rt = top->rootp;
       const uint32_t pa = Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_addr;
-      const uint8_t pf3 = Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_func3;
       top->env_modeled = PeripheralModel::is_modeled_mmio(pa) ? 1 : 0;
       if (top->env_modeled != env_modeled_prev) EVAL();   // env_rd_en depends on env_modeled: let it settle before reading it (a stale rd_en returned 0 for a read whose address and request arrived in the same cycle)
       top->env_rdata = top->env_rd_en ? read_mmio(periph, top->env_rd_addr, top->env_rd_func3) : 0;
-      (void)pf3;
       if (top->env_rdata != env_rdata_prev) EVAL();   // an eval with unchanged inputs is a no-op
       env_modeled_prev = top->env_modeled; env_rdata_prev = top->env_rdata;
     }
@@ -335,7 +355,8 @@ auto tick = [&](int phase) {
     ddr.io.w.wlast = top->d_wlast;
     ddr.io.b.bready = top->d_bready;
     ddr.comb_inputs();
-    if (phase == 0 && running && std::getenv("SOC_TB_DBG")) {
+#ifdef SOC_TB_PROBE
+    if (phase == 0 && running && __builtin_expect(dbg_on, 0)) {
       auto *R = top->rootp;
       std::fprintf(stderr, "[cyc %llu] mem_req v=%d a=%08x acc=%d resp_v=%d | dc_req v=%d a=%08x resp v=%d r=%d m=%d | ld v=%d%d%d%d a3=%08x | ldresp v=%d%d%d%d | st v=%d\n",
                    (unsigned long long)cycles + 1, R->soc_top__DOT__u_core_tile__DOT__mem_req_valid, R->soc_top__DOT__u_core_tile__DOT__mem_req_addr, R->soc_top__DOT__u_core_tile__DOT__mem_req_accepted, R->soc_top__DOT__u_core_tile__DOT__mem_resp_valid,
@@ -369,6 +390,7 @@ auto tick = [&](int phase) {
         }
       }
     }
+#endif  // SOC_TB_PROBE
 #if defined(SOC_TB_DEBUG) && defined(SOC_LSU_PIPE)
     if (phase == 0 && running && std::getenv("SOC_TB_LSUEVT")) {   // per-cycle LSU boundary events (same format as the model's LSU_PIPE_EVT)
       auto *R = top->rootp;
@@ -418,12 +440,15 @@ auto tick = [&](int phase) {
 #endif
     if (phase == 0 && running) {   // the CPU acts in tick 0: look at the retirement stream before the edge
 #ifdef SOC_TB_FM
-      if (const char *pw = std::getenv("SOC_TB_PTW")) { static const uint64_t t0 = std::strtoull(pw, nullptr, 0); if (cycles + 1 >= t0 && cycles + 1 <= t0 + 200) { auto &R = *top->rootp; const char *E = "soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine"; (void)E;
+#ifndef SOC_TB_NO_PMU
+      if (__builtin_expect(ptw_env != nullptr, 0)) { if (cycles + 1 >= ptw_t0 && cycles + 1 <= ptw_t0 + 200) { auto &R = *top->rootp; const char *E = "soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine"; (void)E;
         if (R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read || R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_hit)
           std::fprintf(stderr, "[PTW cyc %llu] issue=%d addr=%x event_hit=%d data=%llx fault=%d state=%d\n", (unsigned long long)cycles + 1, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__issue_walk_read, (unsigned)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__walk_read_addr, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_hit, (unsigned long long)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__event_data, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__pub_fault, (int)R.soc_top__DOT__u_core_tile__DOT__u_ptw__DOT__u_engine__DOT__state_q); } }
+#endif
       if (fm_on && !fm_pend.empty()) fm_flush(cycles);   // commits of the previous cycle: their register values are visible now
 #endif
-      if (fpr::on()) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (the cycle number is the PMU cycle counter)
+#ifndef SOC_TB_NO_PMU
+      if (__builtin_expect(fpr_active, 0)) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (the cycle number is the PMU cycle counter)
         auto *R = top->rootp;
         fpr::set_raw_cycle(pmu_total[0]);
         if (R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__s2_wr_en)   // the S2 write into the FTQ (by name, not by struct bit position)
@@ -440,15 +465,9 @@ auto tick = [&](int phase) {
                   bits(kXlen + 5, 1), uint64_t(start32), (bits(kXlen + 6, 1) << 4) | bits(kXlen + 7, 4));
         }
       }
-      {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
+      if (__builtin_expect(pmu_active, 0)) {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
         const auto &bus = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc;
-        for (int e = 0; e < kPmuEv; ++e) {
-          uint32_t v = 0;
-          for (int b = 0; b < 8; ++b) { const int bit = e * 8 + b; v |= ((bus[bit / 32] >> (bit % 32)) & 1u) << b; }
-          pmu_total[e] += v;
-        }
-        static const uint64_t pmu_iv = std::getenv("SOC_TB_PMU_IV") ? std::strtoull(std::getenv("SOC_TB_PMU_IV"), nullptr, 0) : 0;   // time series: every N cycles, the per-event deltas
-        static uint64_t pmu_last[kPmuEv], pmu_next = pmu_iv;
+        for (int e = 0; e < kPmuEv; ++e) pmu_total[e] += (bus[e >> 2] >> ((e & 3) * 8)) & 0xFFu;
         if (pmu_iv && pmu_total[0] >= pmu_next) {
           std::printf("PMU_IV %llu", (unsigned long long)pmu_total[0]);
           for (int e = 0; e < kPmuEv; ++e) { std::printf(" %llu", (unsigned long long)(pmu_total[e] - pmu_last[e])); pmu_last[e] = pmu_total[e]; }
@@ -456,6 +475,7 @@ auto tick = [&](int phase) {
           pmu_next += pmu_iv;
         }
       }
+#endif  // SOC_TB_NO_PMU
       for (int i = 0; i < 8; ++i)
         if (ttg_getbit(top->rob_commit_valid, i)) {
           const bool is_flush_self = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
@@ -500,7 +520,7 @@ auto tick = [&](int phase) {
           }
 #endif
           last_commit_pc = tb_xlen_t(top->ftq_commit_info_resp_pc[i]);
-          if (std::getenv("SOC_TB_COMMIT")) std::fprintf(stderr, "[cyc %llu] commit[%d] type=%d pc=%llx\n", (unsigned long long)cycles + 1, i,
+          if (__builtin_expect(commit_log, 0)) std::fprintf(stderr, "[cyc %llu] commit[%d] type=%d pc=%llx\n", (unsigned long long)cycles + 1, i,
                                                          top->rob_commit_uop_type[i], (unsigned long long)top->ftq_commit_info_resp_pc[i]);
           if (top->rob_commit_uop_type[i] == kUopEbreak) {
             // SOC_TB_SEMIHOST: the ebreak of the semihosting marker sequence (slli x0,x0,0x1f; ebreak; srai x0,x0,7) is a breakpoint
@@ -519,10 +539,9 @@ auto tick = [&](int phase) {
                           kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;
             // flags above done (LSB first): done mmw cmt wbd wbp trp suppress sc_pass lrsc mmio pf data_v pa_v va_v
             constexpr int kSuppress = kDone + 6, kDataV = kDone + 11, kPaV = kDone + 12;
-            if (const char *stlog = std::getenv("SOC_TB_STLOG")) {   // debug: every committed store into the 8-byte word of this physical address
-              static const uint32_t want = uint32_t(std::strtoul(stlog, nullptr, 16)) & ~7u;
+            if (__builtin_expect(stlog_env != nullptr, 0)) {   // debug: every committed store into the 8-byte word of this physical address
               const uint32_t pa_ = uint32_t(bits(kPaddr, 32));
-              if ((pa_ & ~7u) == want && !bits(kSuppress, 1))
+              if ((pa_ & ~7u) == stlog_want && !bits(kSuppress, 1))
                 std::fprintf(stderr, "[STLOG] cyc %llu pc=%llx pa=%08x f3=%u data=%llx\n", (unsigned long long)cycles + 1, (unsigned long long)top->ftq_commit_info_resp_pc[i], pa_, unsigned(bits(kFunc3, 3)), (unsigned long long)bits(kData, kXlen));
             }
             if (!bits(kSuppress, 1) && bits(kPaV, 1) && bits(kDataV, 1)) { const uint32_t pa_ = uint32_t(bits(kPaddr, 32)); const uint64_t d_ = bits(kData, kXlen); const uint8_t f3_ = uint8_t(bits(kFunc3, 3));
@@ -562,7 +581,7 @@ auto tick = [&](int phase) {
       top->interrupt_inject_timer_irq_pending = irq.timer_irq_pending;
       top->interrupt_inject_timer_irq_pending_valid = irq.timer_irq_pending_valid;
     }
-    if (std::getenv("SOC_TB_NOOP") && phase == 5 && cycles == 1000) {   // probe: cost of eval() with nothing changed
+    if (__builtin_expect(noop_on, 0) && phase == 5 && cycles == 1000) {   // probe: cost of eval() with nothing changed
       for (int k = 0; k < 3; ++k) {
         auto e0 = std::chrono::steady_clock::now(); top->eval();
         std::fprintf(stderr, "noop eval after edge, #%d: %.1f us\n", k, std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count() / 1000.0);
@@ -604,9 +623,13 @@ auto tick = [&](int phase) {
 #endif
     if (trace_cyc) std::fprintf(stderr, "cyc %llu\n", (unsigned long long)cycles + 1);
     for (int p = 0; p < kTicks; ++p) {
-      auto t0 = std::chrono::steady_clock::now();
-      tick(p);
-      prof_ns[p] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); ++prof_n[p];
+      if (__builtin_expect(prof_on, 0)) {
+        auto t0 = std::chrono::steady_clock::now();
+        tick(p);
+        prof_ns[p] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); ++prof_n[p];
+      } else {
+        tick(p);
+      }
       if (p == 0 && done) break;
     }
     ++cycles;
@@ -622,7 +645,7 @@ auto tick = [&](int phase) {
     }
   }
   if (compare_fail) std::printf("FIRST MISMATCH at cycle %llu (see above)\n", (unsigned long long)cycles + 1);
-  if (std::getenv("SOC_TB_PMU")) for (int e = 0; e < kPmuEv; ++e) std::printf("PMU_EV %d %llu\n", e, (unsigned long long)pmu_total[e]);
+  if (pmu_print) for (int e = 0; e < kPmuEv; ++e) std::printf("PMU_EV %d %llu\n", e, (unsigned long long)pmu_total[e]);
   std::printf("RTL sim-time(cycle)= %llu, committed= %llu%s\n", (unsigned long long)cycles, (unsigned long long)committed,
               done ? "" : "  (NO EBREAK within the cycle cap)");
   if (roi_target) {
@@ -630,8 +653,8 @@ auto tick = [&](int phase) {
     std::printf("RTL ROI: cycle_num= %llu, inst_num= %llu, status= %s\n",
                 (unsigned long long)roi_cyc, (unsigned long long)roi_insts, roi_done ? "Success" : "Incomplete");
   }
-  if (std::getenv("SOC_TB_PROF")) std::fprintf(stderr, "eval: n=%lld total=%.2f s  by-index(ns/eval): %.0f %.0f %.0f %.0f\n", eval_n, eval_ns / 1e9, ev_ns[0]*4.0/eval_n, ev_ns[1]*4.0/eval_n, ev_ns[2]*4.0/eval_n, ev_ns[3]*4.0/eval_n);
-  if (std::getenv("SOC_TB_PROF")) for (int i = 0; i < 16; ++i) if (prof_n[i]) std::fprintf(stderr, "tick %2d: n=%lld avg=%.1f us\n", i, prof_n[i], prof_ns[i] / 1000.0 / prof_n[i]);
+  if (prof_on) std::fprintf(stderr, "eval: n=%lld total=%.2f s  by-index(ns/eval): %.0f %.0f %.0f %.0f\n", eval_n, eval_ns / 1e9, ev_ns[0]*4.0/eval_n, ev_ns[1]*4.0/eval_n, ev_ns[2]*4.0/eval_n, ev_ns[3]*4.0/eval_n);
+  if (prof_on) for (int i = 0; i < 16; ++i) if (prof_n[i]) std::fprintf(stderr, "tick %2d: n=%lld avg=%.1f us\n", i, prof_n[i], prof_ns[i] / 1000.0 / prof_n[i]);
 #ifdef SOC_TB_FM
   if (fm_on) { fm_flush(cycles); std::fprintf(stderr, "[FM] %llu instructions checked against the function model (%llu device/counter values adopted, %llu interrupts, %llu stores [%llu MMIO] and %llu device loads checked%s)%s\n", (unsigned long long)fm.steps, (unsigned long long)fm.synced_io, (unsigned long long)fm.irqs, (unsigned long long)fm.stores_checked, (unsigned long long)fm.mmio_stores_checked, (unsigned long long)fm.io_loads, fm.strict ? ", strict CSR on" : "", fm.failed ? "  ** MISMATCH **" : ""); }
 #endif

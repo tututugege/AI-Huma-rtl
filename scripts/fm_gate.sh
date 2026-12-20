@@ -4,23 +4,164 @@
 #   PASS = ebreak reached within 3x(ref)+20000 cycles and no [FM] mismatch line ("rtl=" / "rejects"); the
 #   "[FM] N instructions checked" summary line is not a mismatch. Writes <outdir>/<name>.log and <outdir>/summary.txt
 #   ("PASS name cycles committed ref=..."). Cycles are not compared here: compare summary.txt with ref_cycles.txt / trace-model.
-#   env JOBS (default: min(nproc/2, 16), min 6), REF_CYCLES (reference table, default scripts/ref_cycles.txt; e.g. a trace-model run with the prefetcher on)
+#   Scheduling & NUMA env knobs:
+#     JOBS           worker concurrency (default: auto-sized from physical cores / TB_THREADS to avoid spin-barrier oversubscription)
+#     FM_GATE_NUMA=1 bind each worker slot to a single NUMA socket's physical cores via taskset (default: 1 on Linux when taskset exists)
+#     TB_THREADS     threads per core_tb instance (default: auto-detected from Vsoc_top.mk next to core_tb, else 1)
+#     TB_LONG        optional high-thread core_tb binary used for long programs (ref >= LONG_THRESH, default 100000)
+#     REF_CYCLES     reference table (default: scripts/ref_cycles.txt; automatically sorted longest-first for LPT scheduling)
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); . "$ROOT/scripts/env.sh"
 TB=$1; OUT=$2; mkdir -p "$OUT"
 { ls "$TTG_PROGS"/tests/*/*.bin "$ROOT"/programs/directed/*.bin; echo "$TTG_BIG/dhrystone.bin"; echo "$TTG_BIG/coremark.bin"; } > "$OUT/progs.txt"
-one() {
-  ref=$1; rel=$2; n=$(basename "$rel" .bin)
+
+# Auto-detect compiled Verilator thread count from Vsoc_top.cpp next to core_tb
+TB_CPP="$(dirname "$TB")/Vsoc_top.cpp"
+if [ -z "${TB_THREADS:-}" ]; then
+  if [ -f "$TB_CPP" ]; then
+    TB_THREADS=$(sed -n 's/.*Vsoc_top::threads().*return \([0-9]*\).*/\1/p' "$TB_CPP" | head -1)
+  fi
+  TB_THREADS=${TB_THREADS:-1}
+fi
+[ "$TB_THREADS" -lt 1 ] 2>/dev/null && TB_THREADS=1
+
+# Discover per-NUMA-socket physical CPU masks on Linux (avoids cross-socket LLC thrashing and SMT contention)
+NUMA_MASKS=()
+NPHYS=0
+if [ "${FM_GATE_NUMA:-1}" = 1 ] && [ "$(uname -s)" = "Linux" ] && command -v taskset >/dev/null 2>&1 && [ -d /sys/devices/system/node/node0 ]; then
+  while IFS= read -r mask; do
+    [ -n "$mask" ] && NUMA_MASKS+=("$mask")
+  done < <(python3 -c '
+import glob, os
+def parse_list(s):
+    out = set()
+    for part in s.strip().split(","):
+        if not part: continue
+        if "-" in part:
+            a, b = part.split("-")
+            out.update(range(int(a), int(b) + 1))
+        else:
+            out.add(int(part))
+    return out
+phys = set()
+for p in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list"):
+    try:
+        s = open(p).read().strip()
+        first = min(parse_list(s))
+        phys.add(first)
+    except Exception:
+        pass
+for n in sorted(glob.glob("/sys/devices/system/node/node[0-9]*"), key=lambda x: int(os.path.basename(x)[4:])):
+    cpuf = os.path.join(n, "cpulist")
+    if not os.path.exists(cpuf): continue
+    cpus = sorted(parse_list(open(cpuf).read()) & (phys if phys else parse_list(open(cpuf).read())))
+    if cpus:
+        # compact range notation
+        ranges = []
+        s = e = cpus[0]
+        for c in cpus[1:]:
+            if c == e + 1: e = c
+            else:
+                ranges.append(f"{s}-{e}" if s != e else f"{s}")
+                s = e = c
+        ranges.append(f"{s}-{e}" if s != e else f"{s}")
+        print(",".join(ranges))
+' 2>/dev/null || true)
+  NPHYS=$(python3 -c '
+import glob
+s = set()
+for p in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/topology/thread_siblings_list"):
+    try: s.add(open(p).read().strip())
+    except Exception: pass
+print(len(s))
+' 2>/dev/null || echo 0)
+fi
+
+NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
+[ "${NPHYS:-0}" -le 0 ] && NPHYS=$NCPU
+NNUMA=${#NUMA_MASKS[@]}
+
+if [ -z "${JOBS:-}" ]; then
+  if [ "$TB_THREADS" -gt 1 ]; then
+    # Never oversubscribe physical cores with busy-spinning Verilator threads
+    DJOBS=$(( NPHYS / TB_THREADS ))
+    [ "$DJOBS" -lt 1 ] && DJOBS=1
+    [ "$NNUMA" -gt 0 ] && [ "$DJOBS" -lt "$NNUMA" ] && DJOBS=$NNUMA
+    [ "$DJOBS" -gt 24 ] && DJOBS=24
+  else
+    DJOBS=$(( NCPU / 2 )); [ "$DJOBS" -lt 6 ] && DJOBS=6; [ "$DJOBS" -gt 16 ] && DJOBS=16
+  fi
+  JOBS=$DJOBS
+fi
+
+# Sort jobs longest-first (LPT scheduling) so long tails (pf-stress, timer-mmio, memory-stress-small, coremark, itt-dispatch) start at t=0
+JOBLIST="$OUT/.jobs_lpt.txt"
+grep -v '^#' "${REF_CYCLES:-$ROOT/scripts/ref_cycles.txt}" | grep . | sort -k1,1nr > "$JOBLIST"
+
+TB_LONG=${TB_LONG:-}
+LONG_THRESH=${LONG_THRESH:-100000}
+
+run_one() {
+  local ref=$1 rel=$2 pin=$3
+  local n p bin cmd
+  n=$(basename "$rel" .bin)
   p=$(grep -F "/$rel" "$OUT/progs.txt" | head -1); [ -n "$p" ] || { echo "SKIP $n"; return; }
-  SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" perl -e 'alarm 5400; exec @ARGV' "$TB" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1
-  l=$(grep -a "sim-time" "$OUT/$n.log" | head -1); fm=$(grep -aE "^\[FM\].*(rtl=|rejects)" "$OUT/$n.log" | wc -l | tr -d " ")
+  bin="$TB"
+  if [ -n "$TB_LONG" ] && [ "$ref" -ge "$LONG_THRESH" ]; then bin="$TB_LONG"; fi
+  if [ -n "$pin" ]; then
+    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" taskset -c "$pin" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1
+  else
+    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1
+  fi
+  local l fm sva cyc
+  l=$(grep -a "sim-time" "$OUT/$n.log" | head -1)
+  fm=$(grep -aE "^\[FM\].*(rtl=|rejects)" "$OUT/$n.log" | wc -l | tr -d " ")
   sva=$(grep -aE "%Error|Assertion failed|\[SVA_" "$OUT/$n.log" | wc -l | tr -d " ")
   cyc=$(echo "$l" | sed -n 's/.*= \([0-9]*\), committed= \([0-9]*\).*/\1 \2/p')
-  if [ -n "$cyc" ] && [ "$fm" = 0 ] && [ "$sva" = 0 ] && ! echo "$l" | grep -q "NO EBREAK"; then echo "PASS $n $cyc ref=$ref"; else echo "FAIL $n fm=$fm sva=$sva $l"; fi
+  if [ -n "$cyc" ] && [ "$fm" = 0 ] && [ "$sva" = 0 ] && ! echo "$l" | grep -q "NO EBREAK"; then
+    echo "PASS $n $cyc ref=$ref"
+  else
+    echo "FAIL $n fm=$fm sva=$sva $l"
+  fi
 }
-export -f one; export OUT TB
-NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
-DJOBS=$(( NCPU / 2 )); [ "$DJOBS" -lt 6 ] && DJOBS=6; [ "$DJOBS" -gt 16 ] && DJOBS=16
-grep -v '^#' "${REF_CYCLES:-$ROOT/scripts/ref_cycles.txt}" | grep . | xargs -P "${JOBS:-$DJOBS}" -L1 bash -c 'one $0 $1' | sort > "$OUT/summary.txt"
+
+# Dynamic LPT worker pool: JOBS persistent workers pull from a shared atomic queue; each worker is pinned to 1 NUMA socket
+QUEUE_LOCK="$OUT/.q.lock"
+QUEUE_IDX="$OUT/.q.idx"
+echo 1 > "$QUEUE_IDX"
+TOTAL_JOBS=$(wc -l < "$JOBLIST" | tr -d ' ')
+RES_DIR="$OUT/.res"; rm -rf "$RES_DIR"; mkdir -p "$RES_DIR"
+
+worker() {
+  local wid=$1 pin=$2
+  local idx line ref rel
+  while true; do
+    idx=$(flock "$QUEUE_LOCK" bash -c "i=\$(cat '$QUEUE_IDX'); if [ \$i -le $TOTAL_JOBS ]; then echo \$((i+1)) > '$QUEUE_IDX'; echo \$i; else echo 0; fi")
+    [ "${idx:-0}" -gt 0 ] || break
+    line=$(sed -n "${idx}p" "$JOBLIST")
+    read -r ref rel <<< "$line"
+    [ -n "${rel:-}" ] || continue
+    run_one "$ref" "$rel" "$pin" >> "$RES_DIR/w${wid}.txt"
+  done
+}
+
+# If flock is unavailable (e.g. macOS), fall back cleanly to xargs -P
+if command -v flock >/dev/null 2>&1; then
+  PIDS=()
+  for ((w=0; w<JOBS; w++)); do
+    pin=""
+    if [ "$NNUMA" -gt 0 ]; then pin="${NUMA_MASKS[$((w % NNUMA))]}"; fi
+    worker "$w" "$pin" &
+    PIDS+=($!)
+  done
+  for pid in "${PIDS[@]}"; do wait "$pid" || true; done
+  cat "$RES_DIR"/w*.txt 2>/dev/null | sort > "$OUT/summary.txt"
+  rm -rf "$RES_DIR" "$QUEUE_LOCK" "$QUEUE_IDX" "$JOBLIST"
+else
+  export -f run_one; export OUT TB TB_LONG LONG_THRESH
+  xargs -P "$JOBS" -L1 bash -c 'run_one "$0" "$1" ""' < "$JOBLIST" | sort > "$OUT/summary.txt"
+  rm -f "$JOBLIST"
+fi
+
 echo "== $(basename "$OUT"): PASS $(grep -c '^PASS' "$OUT/summary.txt")  FAIL $(grep -c '^FAIL' "$OUT/summary.txt")  SKIP $(grep -c '^SKIP' "$OUT/summary.txt")"
 awk '$1=="PASS" { split($5, r, "="); if ($3 != r[2]) d++ } END { print "cycles different from ref_cycles.txt: " d+0 }' "$OUT/summary.txt"
