@@ -1109,9 +1109,13 @@ module isu_iq_store
         if (IS_STA_CFG) begin : g_sva_sta
           assert property (@(posedge clk) disable iff (!rst_n)
             enq_valid[w] |-> (enq_uop[w].op == op_t'(dis_pkg::UOP_STA) && enq_uop[w].src1_en &&
-                              !enq_uop[w].dest_fp && !enq_uop[w].src1_fp && !enq_uop[w].src2_fp &&
+                              !enq_uop[w].src2_en && !enq_uop[w].dest_fp && !enq_uop[w].src1_fp &&
                               enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM) &&
-                              (!enq_uop[w].dest_en || enq_uop[w].dest_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+                              (!enq_uop[w].dest_en || enq_uop[w].dest_preg < PRF_IDX_WIDTH'(PRF_NUM))))
+            else $error("[isu_iq_store g_sva_sta w=%0d] op=%0d s1en=%0d s2en=%0d fp=%b%b%b s1p=%0d den=%0d dp=%0d",
+                        w, enq_uop[w].op, enq_uop[w].src1_en, enq_uop[w].src2_en,
+                        enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp,
+                        enq_uop[w].src1_preg, enq_uop[w].dest_en, enq_uop[w].dest_preg);
         end
         if (IS_STD_CFG) begin : g_sva_std
           assert property (@(posedge clk) disable iff (!rst_n)
