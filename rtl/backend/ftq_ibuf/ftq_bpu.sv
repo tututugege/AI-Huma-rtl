@@ -53,6 +53,8 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   logic [FETCH_WIDTH*KIND_W-1:0]    kind_q            [FTQ_SIZE];
   // EXP-109 in-place training metadata: +21 bit/entry (1,344 FFs total)
   logic [BACKEND_FETCH_WIDTH-1:0]   need_train_mask_q [FTQ_SIZE];
+  // Wave 5 W5-3: 16-FF cache of need_train_mask_q[train_idx] (breaks train_ptr_q -> 64:1 mux -> 64x16 D-pins!)
+  logic [BACKEND_FETCH_WIDTH-1:0]   train_mask_cur_q, train_mask_cur_d;
   logic [FTQ_OFFSET_WIDTH-1:0]      end_off_q         [FTQ_SIZE];
   logic [FTQ_SIZE-1:0]              end_taken_q;
 
@@ -101,7 +103,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   logic [BACKEND_FETCH_WIDTH-1:0] tr_mask, tr_oh, tr_rem;
   logic                           tr_any;
 
-  assign tr_mask = need_train_mask_q[train_idx];
+  assign tr_mask = train_mask_cur_q;
 
   ttg_first_set #(.N(BACKEND_FETCH_WIDTH)) u_tr_ffs (
     .req    (tr_mask),
@@ -161,26 +163,86 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     end
   end
 
+  // Helper: forward mutually-exclusive uncommitted mask writes onto an index (used for train_mask_cur_d)
+  function automatic logic [BACKEND_FETCH_WIDTH-1:0] fwd_uncomm_mask(
+    input logic [FTQ_IDX_WIDTH-1:0]       idx,
+    input logic [BACKEND_FETCH_WIDTH-1:0] base_m,
+    input logic                           m_en,
+    input logic [FTQ_IDX_WIDTH-1:0]       m_idx,
+    input logic [BACKEND_FETCH_WIDTH-1:0] m_val,
+    input logic                           s0_en,
+    input logic [FTQ_IDX_WIDTH-1:0]       s0_i,
+    input logic                           s3_en,
+    input logic [FTQ_IDX_WIDTH-1:0]       s3_i,
+    input logic [BACKEND_FETCH_WIDTH-1:0] s3_val,
+    input logic                           p_en,
+    input logic [FTQ_IDX_WIDTH-1:0]       p_i,
+    input logic [BACKEND_FETCH_WIDTH-1:0] p_val,
+    input logic                           t_en,
+    input logic [FTQ_IDX_WIDTH-1:0]       t_i,
+    input logic [BACKEND_FETCH_WIDTH-1:0] t_val
+  );
+    logic [BACKEND_FETCH_WIDTH-1:0] r;
+    r = base_m;
+    if (m_en) begin
+      if (m_idx == idx) r = m_val;
+    end else begin
+      if (s0_en && (s0_i == idx)) r = '0;
+      if (s3_en && !(p_en && (p_i == s3_i)) && (s3_i == idx)) r = s3_val;
+      if (p_en && (p_i == idx)) r = p_val;
+      if (t_en && (t_i == idx)) r = t_val;
+    end
+    return r;
+  endfunction
+
   // ---- 3. Mutually-exclusive per-entry writes (S0 / S2 / S3 / PD / Mispred / TrapTrunc / TrainDrain) ----
-  logic [FTQ_IDX_WIDTH-1:0]       s3_idx;
-  logic [BACKEND_FETCH_WIDTH-1:0] pd_cskip;
+  logic [FTQ_IDX_WIDTH-1:0]       s3_idx, tr_p1;
+  logic [BACKEND_FETCH_WIDTH-1:0] pd_cskip, mispred_mask_val, pd_mask_val, trap_mask_val;
+  logic [BACKEND_FETCH_WIDTH-1:0] tr_cur_nxt, tr_p1_nxt;
   assign s3_idx   = s2_idx - FTQ_IDX_WIDTH'(1);
+  assign tr_p1    = train_idx + FTQ_IDX_WIDTH'(1);
   assign pd_cskip = pd_flush ? '0
                   : ((s3_valid && (pd_idx == s3_idx)) ? s3_can_skip_mask : need_train_mask_q[pd_idx]);
+  assign mispred_mask_val = (need_train_mask_q[mispred_idx] & lower_mask_of(mispred_off))
+                          | (BACKEND_FETCH_WIDTH'(1) << mispred_off);
+  assign pd_mask_val      = pd_br_mask & ~pd_cskip;
+  assign trap_mask_val    = need_train_mask_q[trap_idx] & lower_mask_of(trap_off);
+
+  always_comb begin
+    tr_cur_nxt = fwd_uncomm_mask(
+      train_idx, need_train_mask_q[train_idx],
+      mispred_en, mispred_idx, mispred_mask_val,
+      s0_wr_en, s0_idx,
+      s3_valid, s3_idx, s3_can_skip_mask,
+      pd_fire, pd_idx, pd_mask_val,
+      trap_trunc_en, trap_idx, trap_mask_val
+    );
+    tr_p1_nxt = fwd_uncomm_mask(
+      tr_p1, need_train_mask_q[tr_p1],
+      mispred_en, mispred_idx, mispred_mask_val,
+      s0_wr_en, s0_idx,
+      s3_valid, s3_idx, s3_can_skip_mask,
+      pd_fire, pd_idx, pd_mask_val,
+      trap_trunc_en, trap_idx, trap_mask_val
+    );
+    train_mask_cur_d = !train_active ? tr_cur_nxt : (train_adv ? tr_p1_nxt : tr_rem);
+  end
 
   always_ff @(posedge clk) begin
     if (s2_wr_en) id_q[s2_idx]   <= s2_blk_id;
     if (pd_fire)  kind_q[pd_idx] <= pd_kind;
 
+    train_mask_cur_q <= train_mask_cur_d;
+
     // 1. In-place train_ptr drain (always on committed entry train_idx < comm_ptr)
+    //    tr_rem == '0 already implies '0, so train_adv ? '0 : tr_rem == train_force_evict ? '0 : tr_rem
     if (train_active) begin
-      need_train_mask_q[train_idx] <= train_adv ? '0 : tr_rem;
+      need_train_mask_q[train_idx] <= train_force_evict ? '0 : tr_rem;
     end
 
     // 2. Uncommitted writers (mutually exclusive with train_idx)
     if (mispred_en) begin
-      need_train_mask_q[mispred_idx] <= (need_train_mask_q[mispred_idx] & lower_mask_of(mispred_off))
-                                      | (BACKEND_FETCH_WIDTH'(1) << mispred_off);
+      need_train_mask_q[mispred_idx] <= mispred_mask_val;
       end_off_q[mispred_idx]         <= mispred_off;
       end_taken_q[mispred_idx]       <= mispred_taken;
     end else begin
@@ -193,16 +255,30 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
         need_train_mask_q[s3_idx] <= s3_can_skip_mask;
       end
       if (pd_fire) begin
-        need_train_mask_q[pd_idx] <= pd_br_mask & ~pd_cskip;
+        need_train_mask_q[pd_idx] <= pd_mask_val;
         end_off_q[pd_idx]         <= pd_end_off;
         end_taken_q[pd_idx]       <= pd_end_taken;
       end
       if (trap_trunc_en) begin
-        need_train_mask_q[trap_idx] <= need_train_mask_q[trap_idx] & lower_mask_of(trap_off);
+        need_train_mask_q[trap_idx] <= trap_mask_val;
         end_taken_q[trap_idx]       <= 1'b0;
       end
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk)
+    !(train_active && (
+      (mispred_en && (mispred_idx == train_idx)) ||
+      (!mispred_en && (
+        (s0_wr_en && (s0_idx == train_idx)) ||
+        (s3_valid && !(pd_fire && (pd_idx == s3_idx)) && (s3_idx == train_idx)) ||
+        (pd_fire && (pd_idx == train_idx)) ||
+        (trap_trunc_en && (trap_idx == train_idx))
+      ))
+    )));
+  assert property (@(posedge clk) !train_active || (train_mask_cur_q === need_train_mask_q[train_idx]));
+`endif
 
 endmodule
 

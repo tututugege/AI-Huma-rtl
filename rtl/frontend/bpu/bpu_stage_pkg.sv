@@ -258,6 +258,17 @@ package bpu_stage_pkg;
     sc_scalar_ck_t sc;
   } ck_t;
 
+  // Wave 5 F16: slim checkpoint omitting the 18 const-0 upper bits of ex_fh[1..2] (ex_fh_len=11,10).
+  typedef struct packed {
+    logic [HR_PTR_W-1:0] head;
+    ex_fh0_t             ex_fh0;
+    ex_fh_tag_t          ex_fh_tag;
+    sc_fh_t              sc_fh;
+    bt_fh_t              bt_fh;
+    ras_ck_t             r;
+    sc_scalar_ck_t       sc;
+  } ck_slim_t;
+
   // ---- Block prediction summary shared by S0 / S1 / S2 ----
   typedef struct packed {
     logic                 hit;
@@ -271,6 +282,20 @@ package bpu_stage_pkg;
     logic [1:0]           ras_op;
     logic [XLEN_BITS-1:0] ras_val;
   } pred_t;
+
+  // Wave 5 F16: 38b Sv39 compact prediction record for r_s3_q.s3_fin & bpu.sv pipeline regs (-52b/record).
+  typedef struct packed {
+    logic                   hit;
+    logic                   taken;
+    logic [UB_SLOT_W-1:0]   slot;
+    logic [2:0]             ty;
+    logic                   rvc;
+    logic                   carried;
+    logic [FTB_VA_BITS-1:0] next;
+    logic [HSYM_W-1:0]      hbits;
+    logic [1:0]             ras_op;
+    logic [FTB_VA_BITS-1:0] ras_val;
+  } s3_pred_t;
 
   // ---- 2-Ahead resolved direction/ITT summary carried S0 -> S1 -> S2 ----
   typedef struct packed {
@@ -308,6 +333,18 @@ package bpu_stage_pkg;
     ah_dir_itt_t            ah_dir_itt;
     logic [SC_BLKLHT_B-1:0] s0_blk_lht;
   } blk_t;
+
+  // Wave 5 F16: slim S3 block record keeping only fields consumed in S3 with 38b Sv39 PCs & ck_slim_t (-329b).
+  typedef struct packed {
+    logic                   ah_v;
+    logic                   g_hit;
+    logic [FTB_VA_BITS-1:0] ah_key_base;
+    logic [FTB_VA_BITS-1:0] prev_base;
+    ex_fh0_t                ah_key_ex_fh;
+    logic [FTB_VA_BITS-1:0] base;
+    ck_slim_t               ck;
+    logic [SC_BLKLHT_B-1:0] s0_blk_lht;
+  } s3_slim_blk_t;
 
   // ---- Helpers (Same-Page Line-Straddle 2-Fetch: full 32B block, truncates only at 4KB page boundary) ----
   function automatic logic [XLEN_BITS-1:0] block_bnd(input logic [XLEN_BITS-1:0] base);
@@ -386,6 +423,62 @@ package bpu_stage_pkg;
       r[1][i] = {1'b0, t.f1[i]};
       r[2][i] = {2'b00, t.f2[i]};
     end
+    return r;
+  endfunction
+
+  function automatic ck_slim_t pack_ck_slim(input ck_t c);
+    ck_slim_t r;
+    r.head      = c.h.head;
+    r.ex_fh0    = c.h.ex_fh[0];
+    r.ex_fh_tag = pack_ex_fh_tag(c.h.ex_fh);
+    r.sc_fh     = c.h.sc_fh;
+    r.bt_fh     = c.h.bt_fh;
+    r.r         = c.r;
+    r.sc        = c.sc;
+    return r;
+  endfunction
+
+  function automatic ck_t unpack_ck_slim(input ck_slim_t c);
+    ck_t    r;
+    ex_fh_t fh;
+    fh    = unpack_ex_fh_tag(c.ex_fh_tag);
+    fh[0] = c.ex_fh0;
+    r.h.head  = c.head;
+    r.h.ex_fh = fh;
+    r.h.sc_fh = c.sc_fh;
+    r.h.bt_fh = c.bt_fh;
+    r.r       = c.r;
+    r.sc      = c.sc;
+    return r;
+  endfunction
+
+  function automatic s3_pred_t pack_s3_pred(input pred_t p);
+    s3_pred_t r;
+    r.hit     = p.hit;
+    r.taken   = p.taken;
+    r.slot    = p.slot;
+    r.ty      = p.ty;
+    r.rvc     = p.rvc;
+    r.carried = p.carried;
+    r.next    = sv39_pack(p.next);
+    r.hbits   = p.hbits;
+    r.ras_op  = p.ras_op;
+    r.ras_val = sv39_pack(p.ras_val);
+    return r;
+  endfunction
+
+  function automatic pred_t unpack_s3_pred(input s3_pred_t p);
+    pred_t r;
+    r.hit     = p.hit;
+    r.taken   = p.taken;
+    r.slot    = p.slot;
+    r.ty      = p.ty;
+    r.rvc     = p.rvc;
+    r.carried = p.carried;
+    r.next    = sv39_unpack(p.next);
+    r.hbits   = p.hbits;
+    r.ras_op  = p.ras_op;
+    r.ras_val = sv39_unpack(p.ras_val);
     return r;
   endfunction
 

@@ -103,9 +103,32 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign s1_sa  = inst_e.pre_sa;
   assign s1_sb  = inst_e.pre_sb;
 
+  // Wave 5 W5-8: decode comp_kind from pure-FF pre_comp_word (off icache -> inst_fifo write cone)
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [KIND_W-1:0] decode_comp_kind(input logic [31:0] inst);
+    logic is_jal, is_branch, is_jalr, rd_ra, is_ret;
+    logic [KIND_W-1:0] k;
+    is_jal    = (inst[6:0] == OPCODE_JAL);
+    is_branch = (inst[6:0] == OPCODE_BRANCH);
+    is_jalr   = (inst[6:0] == OPCODE_JALR);
+    rd_ra     = (inst[11:7] == 5'd1);
+    is_ret    = (inst[19:15] == 5'd1) && (inst[11:7] == 5'd0) && (inst[31:20] == 12'd0);
+    k         = BR_NONCTL;
+    if (is_branch) k = BR_DIRECT;
+    if (is_jal)    k = rd_ra ? BR_CALL : BR_JAL;
+    if (is_jalr)   k = is_ret ? BR_RET : rd_ra ? BR_ICALL : BR_IDIRECT;
+    return k;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
   for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_dec
     assign s1_inst[i] = inst_e.pre_inst[i];
-    assign s1_kind[i] = inst_e.pre_kind[i];
+    // Refine 32b JALR rd==0 -> BR_RET purely from FF pre_inst[i] (C.JR ra is already BR_RET in pre_kind[i])
+    assign s1_kind[i] = ((inst_e.pre_kind[i] == BR_IDIRECT) &&
+                         (inst_e.pre_inst[i][11:7]  == 5'd0) &&
+                         (inst_e.pre_inst[i][19:15] == 5'd1) &&
+                         (inst_e.pre_inst[i][31:20] == 12'd0))
+                        ? BR_RET : inst_e.pre_kind[i];
     assign s1_tgt[i]  = calc_br_target(s1_pc[i], s1_inst[i]);
   end
 
@@ -157,7 +180,7 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
 
   assign comp_pc   = s2_last_pc;
   assign comp_word = inst_e.pre_comp_word;
-  assign comp_kind = inst_e.pre_comp_kind;
+  assign comp_kind = decode_comp_kind(comp_word);
   assign comp_tgt  = calc_br_target(comp_pc, comp_word);
 
   always_comb begin
@@ -197,7 +220,7 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
 
   logic unused_hf;
   assign unused_hf = ^{inst_e.is_straddle, inst_e.single_word, inst_e.tail_ok, inst_e.up16,
-                       inst_e.half[FETCH_WIDTH-1:1]};
+                       inst_e.pre_comp_kind, inst_e.half[FETCH_WIDTH-1:1]};
 
 endmodule
 

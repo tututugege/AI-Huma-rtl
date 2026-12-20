@@ -129,20 +129,32 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       .sel(hi_sel[k]), .data(hi_in), .out(hi_pay[k]));
   end
 
+  // Wave 5 W5-8: balanced binary MUX2 tree keyed directly on lo_cnt bits (lo_cnt[0] earliest -> lo_cnt[2]/gt latest)
+  // eliminates repeated (lo_cnt == c) comparators and reduces lo_cnt fanout on the empty-IBuf bypass path.
+  logic [DECODE_WIDTH-1:0] lo_gt;
+  assign lo_gt[0] = (lo_cnt != '0);
+  assign lo_gt[1] = |lo_cnt[3:1];
+  assign lo_gt[2] = |lo_cnt[3:2] || (&lo_cnt[1:0]);
+  assign lo_gt[3] = |lo_cnt[3:2];
+  assign lo_gt[4] = lo_cnt[3] || (lo_cnt[2] && (|lo_cnt[1:0]));
+  assign lo_gt[5] = lo_cnt[3] || (lo_cnt[2] && lo_cnt[1]);
+  assign lo_gt[6] = lo_cnt[3] || (&lo_cnt[2:0]);
+  assign lo_gt[7] = lo_cnt[3];
+
   bp_pay_t bp_pay [DECODE_WIDTH];
   for (genvar i = 0; i < DECODE_WIDTH; i++) begin : g_bp_merge
-    logic [i+1:0] merge_sel;
-    bp_pay_t      merge_in [i+2];
     always_comb begin
-      merge_sel[0] = (lo_cnt > HALF_CNT_W'(i));
-      merge_in[0]  = lo_pay[i];
-      for (int c = 0; c <= i; c++) begin
-        merge_sel[c + 1] = (lo_cnt == HALF_CNT_W'(c));
-        merge_in[c + 1]  = hi_pay[i - c];
-      end
+      bp_pay_t s0_0, s0_1, s0_2, s0_3;
+      bp_pay_t s1_0, s1_1, s2_0;
+      s0_0 = lo_cnt[0] ? ((i >= 1) ? hi_pay[i - 1] : hi_pay[0]) : hi_pay[i];
+      s0_1 = lo_cnt[0] ? ((i >= 3) ? hi_pay[i - 3] : hi_pay[0]) : ((i >= 2) ? hi_pay[i - 2] : hi_pay[0]);
+      s0_2 = lo_cnt[0] ? ((i >= 5) ? hi_pay[i - 5] : hi_pay[0]) : ((i >= 4) ? hi_pay[i - 4] : hi_pay[0]);
+      s0_3 = lo_cnt[0] ? ((i >= 7) ? hi_pay[i - 7] : hi_pay[0]) : ((i >= 6) ? hi_pay[i - 6] : hi_pay[0]);
+      s1_0 = (i >= 2) ? (lo_cnt[1] ? s0_1 : s0_0) : s0_0;
+      s1_1 = (i >= 6) ? (lo_cnt[1] ? s0_3 : s0_2) : s0_2;
+      s2_0 = (i >= 4) ? (lo_cnt[2] ? s1_1 : s1_0) : s1_0;
+      bp_pay[i] = lo_gt[i] ? lo_pay[i] : s2_0;
     end
-    ttg_onehot_mux #(.N(i + 2), .W($bits(bp_pay_t))) u_bp_m (
-      .sel(merge_sel), .data(merge_in), .out(bp_pay[i]));
 
     assign issue_valid[i] = is_empty ? (ready_empty && (incoming > LANE_CNT_W'(i))) : buf_valid[i];
     always_comb begin

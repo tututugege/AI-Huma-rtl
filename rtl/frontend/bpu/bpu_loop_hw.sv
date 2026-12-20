@@ -58,57 +58,87 @@ module bpu_loop_hw import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // ---- S2 Lookup: t=0 Precomputed s3_post_p1[4] + base_next_64/eff_exit_64 + 16-set FF Tag Match ----
-  // Zero 14b adders AFTER S3 bypass and zero 14b comparators AFTER 16:1 off_res mux (both arrive ~0.42ns)!
+  // ---- S2 Lookup: t=0 pure-FF S3 4-entry pre-lookup -> parallel eff_exit_64/eff_next_64 || prefix tag match ----
+  // Zero 14b adders/comparators after S3 bypass AND zero S3 match after the 16:1 off_res mux!
+  // Explicit 3-level parallel-prefix +1/-1 on w_hi0 eliminates DC's slow serial ripple chain for tg1/tgm1.
   logic [FTB_SLOTS-1:0][LP_ITER_W-1:0] s3_post_p1;
+  logic [FTB_SLOTS-1:0]                s3_m_exit;
   logic [LP_N-1:0][LP_ITER_W-1:0]      eff_next_64;
-  logic [LP_N-1:0]                     eff_exit_64;
+  logic [LP_N-1:0]                     base_conf_64, eff_exit_64;
   lp_s2_slot_out_t                     set_res [LP_SETS];
   lp_s2_slot_out_t                     off_res [LP_SETS];
   lp_s2_slot_out_t                     car_res;
+
+  // Fast 28-bit parallel-prefix +1 / -1 (all-ones / all-zeros prefix tree: 5 shallow stages vs 28b ripple)
+  function automatic logic [27:0] inc28_prefix(input logic [27:0] x);
+    logic [26:0] p0, p1, p2, p3, p4, p5;
+    p0 = x[26:0];
+    p1 = p0 & {p0[25:0], 1'b1};
+    p2 = p1 & {p1[24:0], 2'b11};
+    p3 = p2 & {p2[22:0], 4'hf};
+    p4 = p3 & {p3[18:0], 8'hff};
+    p5 = p4 & {p4[10:0], 16'hffff};
+    return x ^ {p5, 1'b1};
+  endfunction
+
+  function automatic logic [27:0] dec28_prefix(input logic [27:0] x);
+    logic [26:0] p0, p1, p2, p3, p4, p5;
+    p0 = ~x[26:0];
+    p1 = p0 & {p0[25:0], 1'b1};
+    p2 = p1 & {p1[24:0], 2'b11};
+    p3 = p2 & {p2[22:0], 4'hf};
+    p4 = p3 & {p3[18:0], 8'hff};
+    p5 = p4 & {p4[10:0], 16'hffff};
+    return x ^ {p5, 1'b1};
+  endfunction
 
   always_comb begin
     logic [3:0]          base_s, car_s;
     logic [27:0]         w_hi0, w_hi1, w_him1;
     logic [LP_TAG_W-1:0] tg0, tg1, tgm1, car_tg;
 
-    // 1. Precompute S3 bypass post_iter + 1 at t=0 from pure FF r_s3_q.lp_upd (4 adders only!)
+    // 1. t=0 pure-FF 4-entry S3 bypass precomputation (4x 64:1 mux + 4x 14b cmp instead of 64x 14b cmp!)
+    for (int i = 0; i < LP_N; i++) begin
+      base_conf_64[i] = (e_q[i].conf == CONF_MAX) && (e_q[i].past_iter >= LP_ITER_W'(3));
+    end
     for (int m = 0; m < FTB_SLOTS; m++) begin
+      logic [LP_IDX_W-1:0] mi;
+      mi            = s3_upd_i.t[m].idx;
       s3_post_p1[m] = (s3_upd_i.t[m].post_iter == MAX_ITER)
                       ? MAX_ITER : (s3_upd_i.t[m].post_iter + LP_ITER_W'(1));
+      s3_m_exit[m]  = base_conf_64[mi] && (s3_upd_i.t[m].post_iter == e_q[mi].past_iter);
     end
 
-    // 2. Precompute eff_next_64 & eff_exit_64 at t=0 BEFORE 16:1 mux (ZERO 14b adders after S3 bypass!)
+    // 2. Parallel eff_next_64 / eff_exit_64 (only 6b constant compare + 4-way AOI -> ready BEFORE wm[0..3]!)
     for (int i = 0; i < LP_N; i++) begin
-      logic [LP_ITER_W-1:0] base_iter, base_p1, s3_post_sel, s3_p1_sel;
-      logic                 conf_ok, base_eq, s3_hit;
+      logic [LP_ITER_W-1:0] base_iter, base_p1, s3_p1_sel;
+      logic                 base_exit, s3_hit, s3_exit_sel;
       base_iter = ovl_v_q[i] ? spec_iter_q[i] : e_q[i].arch_iter;
       base_p1   = (base_iter == MAX_ITER) ? MAX_ITER : (base_iter + LP_ITER_W'(1));
-      conf_ok   = (e_q[i].conf == CONF_MAX) && (e_q[i].past_iter >= LP_ITER_W'(3));
-      base_eq   = (base_iter == e_q[i].past_iter);
+      base_exit = base_conf_64[i] && (base_iter == e_q[i].past_iter);
 
       s3_hit      = 1'b0;
-      s3_post_sel = '0;
       s3_p1_sel   = '0;
+      s3_exit_sel = 1'b0;
       if (s3_upd_v) begin
         for (int m = 0; m < FTB_SLOTS; m++) begin
           if (s3_upd_i.t[m].valid && (s3_upd_i.t[m].idx == LP_IDX_W'(i))) begin
             s3_hit      = 1'b1;
-            s3_post_sel = s3_upd_i.t[m].post_iter;
             s3_p1_sel   = s3_post_p1[m];
+            s3_exit_sel = s3_m_exit[m];
           end
         end
       end
 
       eff_next_64[i] = s3_hit ? s3_p1_sel : base_p1;
-      eff_exit_64[i] = conf_ok && (s3_hit ? (s3_post_sel == e_q[i].past_iter) : base_eq);
+      eff_exit_64[i] = s3_hit ? s3_exit_sel : base_exit;
     end
 
-    // 3. Match all 16 sets + carried entry in parallel with eff_next_64/eff_exit_64
+    // 3. Fast prefix +1/-1 & 16-set + carried tag match (finishes in parallel with eff_exit_64!)
     base_s = s2_base[4:1];
     w_hi0  = s2_base[32:5];
-    w_hi1  = w_hi0 + 28'd1;
-    w_him1 = w_hi0 - 28'd1;
+    w_hi1  = inc28_prefix(w_hi0);
+    w_him1 = dec28_prefix(w_hi0);
     tg0    = w_hi0[13:0]  ^ w_hi0[27:14];
     tg1    = w_hi1[13:0]  ^ w_hi1[27:14];
     tgm1   = w_him1[13:0] ^ w_him1[27:14];
@@ -161,14 +191,14 @@ module bpu_loop_hw import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       end
     end
 
-    // 4. Pre-rotate set_res[0..15] by base_s -> s2_sl_off[k] hits pure 16:1 mux (0 adders/cmps after mux!)
+    // 4. Pre-rotate by base_s -> pure 16:1 mux straight out (0 logic after 16:1 mux!)
     for (int off = 0; off < LP_SETS; off++) begin
       off_res[off] = set_res[4'(base_s + 4'(off))];
     end
 
     for (int k = 0; k < FTB_SLOTS; k++) begin
       lp_s2_slot_out_t res_k;
-      res_k = (s2_sl_carried && (s2_sl_off[k] == 4'd0)) ? car_res : off_res[s2_sl_off[k]];
+      res_k      = (s2_sl_carried && (s2_sl_off[k] == 4'd0)) ? car_res : off_res[s2_sl_off[k]];
       s2_lp_o[k] = s2_sl_cond_v[k] ? res_k : '0;
     end
   end

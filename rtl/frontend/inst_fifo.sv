@@ -24,23 +24,33 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   localparam int CNT_W    = $clog2(DEPTH + 1);
   localparam int IC_OFF_W = $clog2(ICACHE_LINE_SIZE);
 
-  // ---- Wave 4 W4-9: Write-side pre-decode (16-lane RVC expand + branch kind + Kogge-Stone start_a/b) ----
-  /* verilator lint_off UNUSEDSIGNAL */
-  function automatic logic [KIND_W-1:0] decode_br_kind(input logic [31:0] inst);
-    logic is_jal, is_branch, is_jalr, rd_ra, is_ret;
+  // ---- Wave 4 W4-9 + Wave 5 W5-8: Write-side pre-decode (fast pre_kind bypasses rvc_expand & half[i+1]) ----
+  // For 32b JALR with rd==0, writes BR_IDIRECT and front_head_fix refines BR_RET from pure-FF pre_inst[i].
+  // For RVC (half[1:0] != 2'b11), decodes all branch kinds including C.JR ra -> BR_RET directly from half[15:0].
+  function automatic logic [KIND_W-1:0] decode_br_kind_fast(input logic [15:0] h, input logic v);
     logic [KIND_W-1:0] k;
-    is_jal    = (inst[6:0] == OPCODE_JAL);
-    is_branch = (inst[6:0] == OPCODE_BRANCH);
-    is_jalr   = (inst[6:0] == OPCODE_JALR);
-    rd_ra     = (inst[11:7] == 5'd1);
-    is_ret    = (inst[19:15] == 5'd1) && (inst[11:7] == 5'd0) && (inst[31:20] == 12'd0);
-    k         = BR_NONCTL;
-    if (is_branch) k = BR_DIRECT;
-    if (is_jal)    k = rd_ra ? BR_CALL : BR_JAL;
-    if (is_jalr)   k = is_ret ? BR_RET : rd_ra ? BR_ICALL : BR_IDIRECT;
+    k = BR_NONCTL;
+    if (h[1:0] == 2'b11) begin
+      case (h[6:0])
+        OPCODE_BRANCH: k = BR_DIRECT;
+        OPCODE_JAL:    k = (h[11:7] == 5'd1) ? BR_CALL  : BR_JAL;
+        OPCODE_JALR:   k = (h[11:7] == 5'd1) ? BR_ICALL : BR_IDIRECT;
+        default:       k = BR_NONCTL;
+      endcase
+    end else if ((RVC_ENABLE != 0) && v) begin
+      if (h[1:0] == 2'b01) begin
+        case (h[15:13])
+          3'd5:    k = BR_JAL;
+          3'd6,
+          3'd7:    k = BR_DIRECT;
+          default: k = BR_NONCTL;
+        endcase
+      end else if ((h[1:0] == 2'b10) && (h[15:13] == 3'd4) && (h[6:2] == 5'd0) && (h[11:7] != 5'd0)) begin
+        k = h[12] ? BR_ICALL : ((h[11:7] == 5'd1) ? BR_RET : BR_IDIRECT);
+      end
+    end
     return k;
   endfunction
-  /* verilator lint_on UNUSEDSIGNAL */
 
   function automatic logic [FETCH_WIDTH-1:0] scan_starts(input logic [FETCH_WIDTH-1:0] gen,
                                                          input logic [FETCH_WIDTH-1:0] vmask);
@@ -101,7 +111,7 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     rvc_expand u_exp (.h(wr_entry.half[i]), .inst(ex));
     assign w_rvc[i]  = (RVC_ENABLE != 0) && w_v[i] && (wr_entry.half[i][1:0] != 2'b11);
     assign w_inst[i] = w_rvc[i] ? ex : w_win[i];
-    assign w_kind[i] = decode_br_kind(w_inst[i]);
+    assign w_kind[i] = decode_br_kind_fast(wr_entry.half[i], w_v[i]);
   end
 
   ttg_first_set #(.N(FETCH_WIDTH)) u_w_inv (.req(~w_v), .onehot(w_inv_oh), .any(w_any_inv));
@@ -112,11 +122,13 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   assign w_up_ok     = w_has_v && (!wr_entry.single_word) &&
                        ((w_last_pc_p2[IC_OFF_W-1:0] != '0) || wr_entry.tail_ok);
   assign w_seq_raw   = w_has_v ? w_last_pc_p2 : wr_entry.base;
-  assign w_seq       = (!wr_entry.is_straddle && (w_seq_raw[XLEN_BITS-1:IC_OFF_W] != wr_entry.base[XLEN_BITS-1:IC_OFF_W]))
+  assign w_seq       = (!wr_entry.is_straddle &&
+                        (w_seq_raw[XLEN_BITS-1:IC_OFF_W] != wr_entry.base[XLEN_BITS-1:IC_OFF_W]))
                        ? {w_seq_raw[XLEN_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}}
                        : w_seq_raw;
   assign w_comp_word = {wr_entry.up16, w_comp_low};
-  assign w_comp_kind = decode_br_kind(w_comp_word);
+  // Wave 5 W5-8: comp_kind decoded in front_head_fix from pure-FF pre_comp_word (removes write-side cone)
+  assign w_comp_kind = BR_NONCTL;
 
   always_comb begin
     logic [FETCH_WIDTH-1:0] z_pre;

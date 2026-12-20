@@ -44,43 +44,83 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   output s3_blk_t                 r_s3_d
 );
 
-  logic [FTB_SLOTS-1:0][15:0] pre_sc_pred, pre_lt_th, pre_lt_th2, pre_lt_th4;
+  logic [FTB_SLOTS-1:0][15:0] pre_sc_pred, pre_lt_th, pre_dir_m0, pre_dir_m1;
 
-  // 1. t=0 Pure-FF 9b Carry-Save SC Evaluation across ALL 4 slots x 16 bidx IN PARALLEL with bpu_eval/BackTAGE!
-  //    1 CSA32 + single 9b CPA -> raw9 = sum10 + 5 (lsum = 2*raw9; eliminates serial CPA #1 in bpu_sc S2!).
-  //    Finishes ~0.44ns from pure FF, so late s2_ah_meta only drives a 16:1 1-bit MUX!
+  // Carry-save 9-bit sign-bit only (bounds proof: raw9 in [-155,+155], th_h in [2,159],
+  // so raw9-th_h in [-202,+153] and raw9+th_h-1 in [-154,+208] never overflow signed 9-bit [-256,+255]).
+  // Carry-save 9-bit sign-bit with explicit 3-level Kogge-Stone carry tree (6 shallow levels vs 13 ripple AD1!).
+  // Bounds proof: raw9 in [-155,+155], th_h in [2,159], so raw9-th_h and raw9+th_h-1 never overflow signed 9-bit.
+  function automatic logic csa_sign9(input logic [8:0] a, input logic [8:0] b, input logic [8:0] c);
+    logic [8:0] fs, fc;
+    logic [7:0] g0;
+    logic [7:1] p0;
+    logic       g1_7, g1_5, g1_3, g1_1, p1_7, p1_5, p1_3, g2_7, g2_3, p2_7, c8;
+    fs   = a ^ b ^ c;
+    fc   = {((a[7:0] & b[7:0]) | (b[7:0] & c[7:0]) | (a[7:0] & c[7:0])), 1'b0};
+    g0   = fs[7:0] & fc[7:0];
+    p0   = fs[7:1] | fc[7:1];
+    g1_7 = g0[7] | (p0[7] & g0[6]);
+    g1_5 = g0[5] | (p0[5] & g0[4]);
+    g1_3 = g0[3] | (p0[3] & g0[2]);
+    g1_1 = g0[1] | (p0[1] & g0[0]);
+    p1_7 = p0[7] & p0[6];
+    p1_5 = p0[5] & p0[4];
+    p1_3 = p0[3] & p0[2];
+    g2_7 = g1_7  | (p1_7  & g1_5);
+    g2_3 = g1_3  | (p1_3  & g1_1);
+    p2_7 = p1_7  & p1_5;
+    c8   = g2_7  | (p2_7  & g2_3);
+    return fs[8] ^ fc[8] ^ c8;
+  endfunction
+
+  // 1. t=0 Pure-FF CSA-folded SC Threshold & Pre-Folded Direction Lookup (Wave 5 W5-7):
+  //    - Eliminates serial 9b CPA + 9b comparators after ps0/1_{s,c} (~150 ps off s2_p1a_q -> can_skip_mask).
+  //    - Pre-folds use_sc / sc_flip into pre_dir_m0/m1[k][bi] (~120 ps off u_eval -> s3_fin/can_skip_mask).
   always_comb begin
     logic signed [9:0] th_raw, th_p, th2_p, th4_p;
-    logic signed [8:0] th_h, th_hn, th2_h, th2_hn, th4_h, th4_hn;
+    logic [8:0]        th_h, th_hm1, th2_h, th2_hm1, th4_h, th4_hm1;
+    logic [15:0][8:0]  b9_v, b9_m_th, b9_p_thm1, b9_m_th2, b9_p_th2m1, b9_m_th4, b9_p_th4m1;
 
     th_raw = $signed({2'b00, s2_upd_th_hi}) + $signed({{3{s2_pupd_th[6]}}, s2_pupd_th});
     th_p   = (th_raw < 10'sd4) ? 10'sd4 : th_raw;
     th2_p  = $signed({1'b0, th_p[9:1]});
     th4_p  = $signed({2'b00, th_p[9:2]});
 
-    th_h   = 9'((th_p  + 10'sd1) >>> 1);
-    th_hn  = -th_h;
-    th2_h  = 9'((th2_p + 10'sd1) >>> 1);
-    th2_hn = -th2_h;
-    th4_h  = 9'((th4_p + 10'sd1) >>> 1);
-    th4_hn = -th4_h;
+    th_h    = 9'((th_p  + 10'sd1) >>> 1);
+    th2_h   = 9'((th2_p + 10'sd1) >>> 1);
+    th4_h   = 9'((th4_p + 10'sd1) >>> 1);
+    th_hm1  = th_h  - 9'd1;
+    th2_hm1 = th2_h - 9'd1;
+    th4_hm1 = th4_h - 9'd1;
+
+    for (int bi = 0; bi < 16; bi++) begin
+      logic [8:0] b9;
+      b9             = {{2{s2_sc_pre.b7[bi][6]}}, s2_sc_pre.b7[bi]};
+      b9_v[bi]       = b9;
+      b9_m_th[bi]    = b9 - th_h;
+      b9_p_thm1[bi]  = b9 + th_hm1;
+      b9_m_th2[bi]   = b9 - th2_h;
+      b9_p_th2m1[bi] = b9 + th2_hm1;
+      b9_m_th4[bi]   = b9 - th4_h;
+      b9_p_th4m1[bi] = b9 + th4_hm1;
+    end
 
     for (int k = 0; k < FTB_SLOTS; k++) begin
       for (int bi = 0; bi < 16; bi++) begin
-        logic [8:0]        sv, cv, b9, fs, fc;
-        logic signed [8:0] raw9;
-        logic              sp;
-        sv   = bi[3] ? s2_sc_pre.ps1_s[k] : s2_sc_pre.ps0_s[k];
-        cv   = bi[3] ? s2_sc_pre.ps1_c[k] : s2_sc_pre.ps0_c[k];
-        b9   = {{2{s2_sc_pre.b7[bi][6]}}, s2_sc_pre.b7[bi]};
-        fs   = sv ^ cv ^ b9;
-        fc   = {((sv[7:0] & cv[7:0]) | (cv[7:0] & b9[7:0]) | (sv[7:0] & b9[7:0])), 1'b0};
-        raw9 = $signed(fs + fc);
-        sp   = !raw9[8];
+        logic [8:0] sv, cv;
+        logic       sp, lt_th, lt_th2, lt_th4, use_m0, use_m1;
+        sv     = bi[3] ? s2_sc_pre.ps1_s[k] : s2_sc_pre.ps0_s[k];
+        cv     = bi[3] ? s2_sc_pre.ps1_c[k] : s2_sc_pre.ps0_c[k];
+        sp     = !csa_sign9(sv, cv, b9_v[bi]);
+        lt_th  = sp ? csa_sign9(sv, cv, b9_m_th[bi])  : !csa_sign9(sv, cv, b9_p_thm1[bi]);
+        lt_th2 = sp ? csa_sign9(sv, cv, b9_m_th2[bi]) : !csa_sign9(sv, cv, b9_p_th2m1[bi]);
+        lt_th4 = sp ? csa_sign9(sv, cv, b9_m_th4[bi]) : !csa_sign9(sv, cv, b9_p_th4m1[bi]);
+        use_m0 = bi[1] ? (lt_th4 ? 1'b0 : (lt_th2 ? s2_second_h_neg : 1'b1)) : 1'b1;
+        use_m1 = lt_th4 ? s2_first_h_neg : 1'b1;
         pre_sc_pred[k][bi] = sp;
-        pre_lt_th[k][bi]   = sp ? (raw9 < th_h)  : (raw9 > th_hn);
-        pre_lt_th2[k][bi]  = sp ? (raw9 < th2_h) : (raw9 > th2_hn);
-        pre_lt_th4[k][bi]  = sp ? (raw9 < th4_h) : (raw9 > th4_hn);
+        pre_lt_th[k][bi]   = lt_th;
+        pre_dir_m0[k][bi]  = ((sp != bi[3]) && use_m0) ? sp : bi[3];
+        pre_dir_m1[k][bi]  = ((sp != bi[3]) && use_m1) ? sp : bi[3];
       end
     end
   end
@@ -149,7 +189,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       logic        sc_tp, sc_ph, sc_ap, sc_lo, sc_med, sc_hi, ad;
       logic [2:0]  sc_pc;
       logic [3:0]  bidx;
-      logic        sc_pred, lt_th, lt_th2, lt_th4, use_sc, sc_flip;
+      logic        sc_pred, lt_th;
       /* verilator lint_off UNUSEDSIGNAL */
       ex_tage_slot_meta_t am;
       /* verilator lint_on UNUSEDSIGNAL */
@@ -196,22 +236,10 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       ad   = (sc_ap != sc_tp);
       bidx = {sc_tp, sc_lo && ad, sc_hi, ad};
 
-      // 16:1 1-bit MUX from t=0 precomputed SC verdicts (0 adders/comparators after u_eval!)
-      sc_pred = pre_sc_pred[k][bidx];
-      lt_th   = pre_lt_th[k][bidx];
-      lt_th2  = pre_lt_th2[k][bidx];
-      lt_th4  = pre_lt_th4[k][bidx];
-
-      use_sc = 1'b1;
-      if (sc_hi) begin
-        if (lt_th4)      use_sc = 1'b0;
-        else if (lt_th2) use_sc = s2_second_h_neg;
-      end else if (sc_med && lt_th4) begin
-        use_sc = s2_first_h_neg;
-      end
-      sc_flip = (sc_pred != sc_tp) && use_sc;
-
-      pre_lp_dir[k] = sc_flip ? sc_pred : sc_tp;
+      // 16:1 1-bit MUX from t=0 pre-folded SC verdict tables (0 use_sc/sc_flip logic after u_eval!)
+      sc_pred       = pre_sc_pred[k][bidx];
+      lt_th         = pre_lt_th[k][bidx];
+      pre_lp_dir[k] = sc_med ? pre_dir_m1[k][bidx] : pre_dir_m0[k][bidx];
       if (s2_late_ok && is_cond) begin
         sc_pm[k] = sc_pred;
         sc_lm[k] = lt_th;
@@ -308,7 +336,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
         itt_sat = !eff_ah_v || (s2_ah_meta.itt.hit && (s2_ah_meta.itt.conf == 2'd3) &&
                                 s2_ah_meta.itt.u_mask[s2_ah_meta.itt.hit_k]);
         if (!s2_in_rng[k])             skip_k = 1'b0;
-        else if (is_cond_in_rng[k])    skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !lp_upd_c.t[k].valid;
+        else if (is_cond_in_rng[k])    skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !s2_lp[k].hit;
         else if (ftb_br_ind(s2_slot_ty[k])) skip_k = (sl_ctr == 2'd3) && itt_sat;
         else                           skip_k = (sl_ctr == 2'd3);
         if (skip_k) s3_cskip_c[s2_slot_off[k]] = 1'b1;
@@ -347,8 +375,17 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     r_s3_d.sc_pred_mask     = sc_pm;
     r_s3_d.sc_low_conf_mask = sc_lm;
     r_s3_d.can_skip_mask    = s3_cskip_c;
-    r_s3_d.blk              = r1_q;
-    r_s3_d.s3_fin           = s3_fin_c;
+    r_s3_d.blk              = '{
+      ah_v:         r1_q.ah_v,
+      g_hit:        r1_q.g.hit,
+      ah_key_base:  sv39_pack(r1_q.ah_key_base),
+      prev_base:    sv39_pack(r1_q.prev_base),
+      ah_key_ex_fh: r1_q.ah_key_ex_fh,
+      base:         sv39_pack(r1_q.base),
+      ck:           pack_ck_slim(r1_q.ck),
+      s0_blk_lht:   r1_q.s0_blk_lht
+    };
+    r_s3_d.s3_fin           = pack_s3_pred(s3_fin_c);
     r_s3_d.s3_pred_dir      = s3_pdir_c;
     r_s3_d.s3_blk_hist      = s3_bh_c;
     r_s3_d.s2_meta          = s2_ftb1_meta;

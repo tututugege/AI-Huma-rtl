@@ -341,8 +341,8 @@ package bpu_types_pkg;
     logic [FTB_SLOTS-1:0]    sc_pred_mask;
     logic [FTB_SLOTS-1:0]    sc_low_conf_mask;
     logic [NLANE-1:0]        can_skip_mask;
-    blk_t                    blk;
-    pred_t                   s3_fin;
+    s3_slim_blk_t            blk;
+    s3_pred_t                s3_fin;
     logic [NLANE-1:0]        s3_pred_dir;
     sc_blk_hist_t            s3_blk_hist;
     ftb1_lookup_meta_t       s2_meta;
@@ -372,7 +372,7 @@ package bpu_types_pkg;
 
   typedef struct packed {
     logic valid; logic [FTB_BLK_ID_W-1:0] id; logic [EPOCH_W-1:0] epoch;
-    logic [FTB_VA_BITS-1:0] base; ck_t ck;
+    logic [FTB_VA_BITS-1:0] base; ck_slim_t ck;
   } bpu_rf_rec_t;
 
   typedef struct packed { ex_tage_raw_t ex_tage_raw; ftb_itt_raw_t itt_raw; } ftb_ah_raw_t;
