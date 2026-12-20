@@ -117,6 +117,8 @@ module rob_core
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
   logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_w has settled
   logic [31:0]   head_inst_word;      // ROB_INST_WORD SRAM output at head_w
+  logic          head_incomplete_valid_q;   // W4-8B: 1-cycle registered head_incomplete broadcast
+  logic [IW-1:0] head_incomplete_rob_idx_q;
   // next state
   logic [IW:0]   head_tag_d, tail_tag_d, count_d, free_d;
   logic          nonempty_d, ready_d;
@@ -261,12 +263,16 @@ module rob_core
   end
 
   // ---- head information (Rob::comb_ready / comb_ftq_pc_req / comb_commit_compact) ----
-  // the first window slot that holds an incomplete entry (direct 8:1 mux over precomputed commit_rob_idx)
+  // first incomplete slot in window (registered 1 cycle at head_incomplete_*_q to cut rob -> isu/iss_rr)
   logic [NB-1:0] incpl_oh;
-  ttg_first_set #(.N(NB)) u_incpl (.req(w_in & ~w_complete), .onehot(incpl_oh), .any(bcast_head_incomplete_valid));
+  logic          incpl_valid_w;
+  logic [IW-1:0] incpl_rob_idx_w;
+  ttg_first_set #(.N(NB)) u_incpl (.req(w_in & ~w_complete), .onehot(incpl_oh), .any(incpl_valid_w));
   ttg_onehot_mux #(.N(NB), .W(IW)) u_incpl_idx (
-    .sel(incpl_oh), .data(commit_rob_idx), .out(bcast_head_incomplete_rob_idx)
+    .sel(incpl_oh), .data(commit_rob_idx), .out(incpl_rob_idx_w)
   );
+  assign bcast_head_incomplete_valid   = head_incomplete_valid_q;
+  assign bcast_head_incomplete_rob_idx = head_incomplete_rob_idx_q;
   always_comb begin
     rob2dis_stall      = |(bank_in & bank_flush);
     ftq_req_ftq_idx    = w_uop[0].ftq_idx;
@@ -622,6 +628,8 @@ module rob_core
       trap_idx_q        <= '0;
       trap_val_q        <= '0;
       head_inst_valid_q <= 1'b0;
+      head_incomplete_valid_q   <= 1'b0;
+      head_incomplete_rob_idx_q <= '0;
     end else begin
       head_tag_q        <= head_tag_d;
       tail_tag_q        <= tail_tag_d;
@@ -636,6 +644,13 @@ module rob_core
       trap_idx_q        <= trap_idx_d;
       trap_val_q        <= trap_val_d;
       head_inst_valid_q <= nonempty && !flush_w && !commit_valid[0];
+      if (flush_w || dec_mispred) begin
+        head_incomplete_valid_q   <= 1'b0;
+        head_incomplete_rob_idx_q <= '0;
+      end else begin
+        head_incomplete_valid_q   <= incpl_valid_w;
+        head_incomplete_rob_idx_q <= incpl_rob_idx_w;
+      end
     end
   end
 

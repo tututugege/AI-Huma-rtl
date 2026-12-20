@@ -18,6 +18,9 @@ module ren_log
   input  ren_log_entry_t           wr_entry [N],
   input  logic [ROB_LINE_NUM-1:0]  rd_base_oh,
   input  logic [ROB_BANK_NUM-1:0]  rd_use_next,
+  input  logic [ROB_LINE_NUM-1:0]  rd_cur_base_oh,
+  input  logic [ROB_BANK_NUM-1:0]  rd_cur_use_next,
+  input  logic [ROB_BANK_NUM-1:0]  rd_bank_adv,
   input  logic [$clog2(ROB_BANK_NUM)-1:0] rd_base_bank,
   output ren_log_entry_t           rd_slot [N]
 );
@@ -43,16 +46,19 @@ module ren_log
   logic [NB-1:0] bank_we;
   logic [LW-1:0] bank_wline [NB];
   logic [EW-1:0] bank_wdata [NB];
-  logic [NL-1:0] rd_next_oh;
+  logic [NL-1:0] rd_next_oh, rd_cur_p1_oh, rd_cur_p2_oh;
   logic [BW-1:0] base_bank_q;
   logic [NB-1:0] bb_oh;
-  logic [EW-1:0] bank_rd [NB];
+  logic [EW-1:0] bank_rd_a [NB];
+  logic [EW-1:0] bank_rd_b [NB];
   logic [EW-1:0] bank_rd_q [NB];
   logic [EW-1:0] rd_slot_rot [NB];
 
   for (genvar l = 0; l < NL; l++) begin : g_next_oh
-    // 0-gate cyclic shift: (base_line + 1 == l) <=> (base_line == (l - 1) mod NL)
-    assign rd_next_oh[l] = rd_base_oh[(l + NL - 1) % NL];
+    // 0-gate cyclic shifts: +1 for A-path, +1 / +2 for pure-FF B-path (current head next line)
+    assign rd_next_oh[l]   = rd_base_oh[(l + NL - 1) % NL];
+    assign rd_cur_p1_oh[l] = rd_cur_base_oh[(l + NL - 1) % NL];
+    assign rd_cur_p2_oh[l] = rd_cur_base_oh[(l + NL - 2) % NL];
   end
 
   for (genvar b = 0; b < NB; b++) begin : g_bank
@@ -60,7 +66,7 @@ module ren_log
     logic [N-1:0]  hit;
     logic [LW-1:0] lines [N];
     logic [EW-1:0] datas [N];
-    logic [NL-1:0] rd_oh;
+    logic [NL-1:0] rd_oh_a, rd_oh_b;
     for (genvar i = 0; i < N; i++) begin : g_wr_lane
       packed_log_t pe;
       assign pe = '{
@@ -84,13 +90,16 @@ module ren_log
     end
 
     if (b == NB - 1) begin : g_last_bank
-      assign rd_oh = rd_base_oh;
+      assign rd_oh_a = rd_base_oh;
+      assign rd_oh_b = rd_cur_p1_oh;
     end else begin : g_other_bank
-      assign rd_oh = rd_use_next[b] ? rd_next_oh : rd_base_oh;
+      assign rd_oh_a = rd_use_next[b]     ? rd_next_oh   : rd_base_oh;
+      assign rd_oh_b = rd_cur_use_next[b] ? rd_cur_p2_oh : rd_cur_p1_oh;
     end
-    ttg_onehot_mux #(.N(NL), .W(EW)) u_rd (.sel(rd_oh), .data(mem_q), .out(bank_rd[b]));
+    ttg_onehot_mux #(.N(NL), .W(EW)) u_rd_a (.sel(rd_oh_a), .data(mem_q), .out(bank_rd_a[b]));
+    ttg_onehot_mux #(.N(NL), .W(EW)) u_rd_b (.sel(rd_oh_b), .data(mem_q), .out(bank_rd_b[b]));
     always_ff @(posedge clk) begin
-      bank_rd_q[b] <= bank_rd[b];
+      bank_rd_q[b] <= rd_bank_adv[b] ? bank_rd_b[b] : bank_rd_a[b];
     end
   end
 
@@ -121,10 +130,10 @@ module ren_log
   end
 
   // lint sink (Verilator ignores unused_* names): MSB of wr_entry.dest_preg / old_dest_preg equals dest_fp;
-  // rd_use_next[NB-1] is always 0
+  // rd_use_next[NB-1] and rd_cur_use_next[NB-1] are always 0
   logic unused_bits;
   always_comb begin
-    unused_bits = rd_use_next[NB-1];
+    unused_bits = rd_use_next[NB-1] ^ rd_cur_use_next[NB-1];
     for (int i = 0; i < N; i++) unused_bits ^= wr_entry[i].dest_preg[PRF_IDX_WIDTH-1] ^
         wr_entry[i].old_dest_preg[PRF_IDX_WIDTH-1];
   end

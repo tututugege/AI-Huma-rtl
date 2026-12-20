@@ -9,6 +9,9 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 
 # rob 设计文档
 
+> **2026-12-20 Wave 4 W4-D（`rtl/w4d-rob-ren`，W4-8B `bcast_head_incomplete_*` 寄存化）**：
+> - `rob_core.sv` 将 `bcast_head_incomplete_valid` 与 `bcast_head_incomplete_rob_idx` 改为 1 拍寄存输出（`head_incomplete_valid_q` / `head_incomplete_rob_idx_q`，在 `!rst_n || flush_w || dec_mispred` 时清零），同步对齐 `trace-model/back-end/Rob.{h,cpp}`。彻底切断 `rd_onehot_q → rob_bank 32:1 → bank_complete → slot_sel → u_incpl → isu/iss_rr`（43 级、1.10 ns）跨模块关键路径，使 `rob_bcast_head_incomplete_*` 直出 0 级触发器（~0.06 ns）。下游 `isu` 紧急 load 旁路与 `lsu` MMIO 队头检查均保守安全（`head_incomplete_valid_q=0` 时 `lsu` 回退至 0 级 `head_rob_idx` 精确队头）。
+
 > **2026-12-19 EXP-109（`rtl/bpu-ftq-train`：FTQ 原地 `train_ptr` 排空，删除 ROB `br_taken`/`is_ret`）**：
 > - 删除 `rob_entry_t` 中的 `br_taken`（1b）与 `is_ret`（1b）（每项位宽 50b → **48b**）、`rob_wb_t.br_taken`、`rob_event_t.{br_we, br_taken}`、`rob_commit_uop_br_taken` 与 `commit_extra_is_ret` 端口；BPU 提交训练完全改由 `ftq_ibuf` 原地 `train_ptr` 从 `ftq_bpu.kind_q` 与 `end_off/end_taken` 供给。
 

@@ -137,7 +137,21 @@ module ren_fp
   end
 
   // ---- commit side ----
-  ren_rank u_free_rank (.sel(reclaim), .rank(free_rank), .total(free_total));
+  // 1-cycle pipelined FP free-list reclaim (mirrors INT free_q; cuts rob_commit_valid -> u_fp/u_fl)
+  logic [CW-1:0] alloc_commit_total;
+  ttg_popcount #(.N(C)) u_fp_ac_pc (.bits(reclaim), .count(alloc_commit_total));
+
+  logic [C-1:0] fp_free_q;
+  preg_t        fp_reclaim_preg_q [C];
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      fp_free_q <= '0;
+    end else begin
+      fp_free_q         <= reclaim;
+      fp_reclaim_preg_q <= c_old_dest_preg;
+    end
+  end
+  ren_rank u_free_rank (.sel(fp_free_q), .rank(free_rank), .total(free_total));
 
   // Keep dis_ready off shift_raw; ren_free_list applies shift_en = walk_active | dis_ready at final 2:1 mux
   ren_last_write #(.N(N), .W(SW)) u_shift_next (
@@ -145,12 +159,12 @@ module ren_fp
   );
   assign shift_raw = walk_active ? walk_fp_cnt : (any_out ? shift_last : '0);
 
-  // FP domain of the free list: a ring of FPRF_NUM (96) slots holding local tags; head_commit advances by
-  // reclaim_total (no move elimination in the FP domain)
+  // FP domain of the free list: a ring of FPRF_NUM (96) slots holding local tags; head_commit advances on
+  // same-cycle alloc_commit_total while reclaimed tags enter tail 1 cycle later via fp_free_q
   ren_free_list #(.NUM(FPN), .RESV(FP_ARF_NUM), .TAG_BASE(FP_TAG_BASE), .PORT_W(FP_PTR_W)) u_fl (
     .clk(clk), .rst_n(rst_n), .shift_raw(shift_raw), .shift_en(walk_active | dis_ready), .walk_active(walk_active),
-    .reclaim(reclaim), .reclaim_rank(free_rank),
-    .reclaim_total(free_total), .alloc_commit_total(free_total), .reclaim_preg(c_old_dest_preg),
+    .reclaim(fp_free_q), .reclaim_rank(free_rank),
+    .reclaim_total(free_total), .alloc_commit_total(alloc_commit_total), .reclaim_preg(fp_reclaim_preg_q),
     .flush(rob_flush), .mispred(dec_mispred),
     .ckpt_hit(ckpt_rd_hit), .ckpt_head(ckpt_head), .window(window), .free_count(free_count_unused),
     .free_ge(free_ge), .head(head)
