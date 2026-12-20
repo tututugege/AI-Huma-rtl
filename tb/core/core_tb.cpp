@@ -433,11 +433,11 @@ auto tick = [&](int phase) {
         if (R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_en) {
           const auto &w = R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_br;
           auto bits = [&](int lo, int n) { uint64_t v = 0; for (int b = 0; b < n; ++b) { const int k = lo + b; v |= uint64_t((w[k / 32] >> (k % 32)) & 1u) << b; } return uint32_t(v); };
-          // ftb_br_upd_t, LSB first: target[kXlen] pcpn[3] alt[1] pred[1] dir[1] ty[3] rvc[1] carried[1] offset[4]
+          // ftb_br_upd_t, LSB first: target[kXlen] pred_dir[1] actual_dir[1] br_type[3] is_rvc[1] carried[1] offset[4]
           const uint32_t pc32    = uint32_t(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_pc);
           const uint32_t start32 = uint32_t(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__u_bpu__DOT__u_brq__DOT__upd_start);
-          fpr::up(pc32, bits(kXlen + 5, 1), bits(kXlen + 6, 3), bits(0, 32), bits(kXlen + 4, 1), bits(kXlen, 3),
-                  bits(kXlen + 9, 1), uint64_t(start32), (bits(kXlen + 10, 1) << 4) | bits(kXlen + 11, 4));
+          fpr::up(pc32, bits(kXlen + 1, 1), bits(kXlen + 2, 3), bits(0, 32), bits(kXlen, 1), 4u,
+                  bits(kXlen + 5, 1), uint64_t(start32), (bits(kXlen + 6, 1) << 4) | bits(kXlen + 7, 4));
         }
       }
       {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals

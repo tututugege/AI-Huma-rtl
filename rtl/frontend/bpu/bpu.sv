@@ -224,7 +224,10 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req0, ah_bank_req1;
 
   always_ff @(posedge clk) replay_pending_q <= rst_n && !refetch && ovr;
-  assign replay_read    = replay_pending_q && !icache_read_ready;
+  // Pure-FF !s3_ovr_ff matches TM else-if priority (d.ovr > replay_pending): when replay_pending_q=1,
+  // r1_q.valid is guaranteed 0 (cleared on prev ovr), so ovr can only be s3_ovr_ff; suppressing
+  // replay_read on s3_ovr_ff prevents spurious ahead SRAM reads from blocking AFTB WrBuf drain.
+  assign replay_read    = replay_pending_q && !icache_read_ready && !s3_ovr_ff;
   assign ah_rd_en_eff   = !refetch && (replay_read || icache_read_ready);
   assign ah_rd_key_base = replay_read ? ah_key_q.key_base : s0_base;
   assign ftb1_spec_read = !refetch && icache_read_ready;

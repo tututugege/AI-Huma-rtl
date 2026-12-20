@@ -211,56 +211,78 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
 
     tlb_mmu_walk_t      walks_q [NSLOTS];
     tlb_mmu_walk_t      walks_d [NSLOTS];
+    logic [NSLOTS-1:0]  fault_hard_q, fault_hard_d;
+    logic [NSLOTS-1:0]  slot_is_pf_q;
+    logic [5:0]         fp_age_q [NSLOTS];
+    logic [5:0]         fp_age_d [NSLOTS];
+    logic [NSLOTS-1:0]  pre_fp_evict;
     logic [SLOT_W-1:0]  rr_issue_q, rr_issue_d;
     logic               pf_page_v_q, pf_page_drop;
     logic [VPN_W-1:0]   pf_page_q;
 
+    // Pure-FF aged fault_pending eviction eligibility (63-cycle grace window covers RQ=24 & STQ=48 replay rotation)
+    always_comb begin
+      for (int i = 0; i < NSLOTS; i++) begin
+        pre_fp_evict[i] = walks_q[i].active && walks_q[i].fault_pending && (&fp_age_q[i]);
+      end
+    end
+
     // 1. Unconditionally drain incoming PTW response into matching slot (or drop orphan)
+    //    Decouple drain_refill payload (vpn/level/global/xlat directly from ptw_resp) and parallel per-slot
+    //    perm_ok from the 27-bit VPN match + first-set so u_lane refill0 runs in parallel with slot matching.
     logic               drain_en;
     logic               drain_refill_v;
     tlb_mmu_entry_t     drain_refill;
+    logic [NSLOTS-1:0]  drain_cand, drain_hit_oh, drain_slot_ok, drain_slot_pfm, drain_slot_ispf;
+    logic               drain_hit_any;
     logic [NSLOTS-1:0]  drain_clear;
     logic [NSLOTS-1:0]  drain_set_fault;
 
     always_comb begin
-      logic found, is_pf, ok;
+      for (int i = 0; i < NSLOTS; i++) begin
+        drain_cand[i]      = walks_q[i].active && walks_q[i].req_sent && !walks_q[i].fault_pending &&
+                             (ptw_resp.vpn == walks_q[i].vpn);
+        drain_slot_ok[i]   = !ptw_resp.fault &&
+                             perm_ok(ptw_resp.perm, walks_q[i].access_type,
+                                     walks_q[i].eff_priv, walks_q[i].sum, walks_q[i].mxr);
+        drain_slot_pfm[i]  = pf_page_v_q && (walks_q[i].vpn == pf_page_q);
+        drain_slot_ispf[i] = slot_is_pf_q[i] || drain_slot_pfm[i];
+      end
+    end
+
+    ttg_first_set #(.N(NSLOTS)) u_first_drain (.req(drain_cand), .onehot(drain_hit_oh), .any(drain_hit_any));
+
+    always_comb begin
+      logic [ASID_W-1:0] drain_asid;
       drain_en        = !fence && ptw_resp_valid;
-      drain_refill_v  = 1'b0;
-      drain_refill    = '0;
+      drain_asid      = '0;
       drain_clear     = '0;
       drain_set_fault = '0;
       pf_page_drop    = 1'b0;
-      found           = 1'b0;
-      is_pf           = 1'b0;
-      ok              = 1'b0;
 
-      if (drain_en) begin
-        for (int i = 0; i < NSLOTS; i++) begin
-          if (!found && walks_q[i].active && walks_q[i].req_sent && !walks_q[i].fault_pending &&
-              (ptw_resp.vpn == walks_q[i].vpn)) begin
-            found = 1'b1;
-            is_pf = pf_page_v_q && (walks_q[i].vpn == pf_page_q);
-            ok    = !ptw_resp.fault &&
-                    perm_ok(ptw_resp.perm, walks_q[i].access_type,
-                            walks_q[i].eff_priv, walks_q[i].sum, walks_q[i].mxr);
-            if (ok) begin
-              drain_refill_v = 1'b1;
-              drain_refill   = '{
-                tag:  '{global_page: ptw_resp.perm[PERM_G], asid: satp_asid(walks_q[i].satp),
-                        level: ptw_resp.level, vpn: walks_q[i].vpn},
-                xlat: mk_xlat(ptw_resp.level, ptw_resp.ppn, ptw_resp.perm)
-              };
-              drain_clear[i] = 1'b1;
-            end else if (cancel || is_pf) begin
-              drain_clear[i] = 1'b1;
-              if (is_pf) pf_page_drop = 1'b1;
-            end else begin
-              drain_set_fault[i] = 1'b1;
-            end
+      for (int i = 0; i < NSLOTS; i++) begin
+        if (drain_hit_oh[i]) drain_asid = drain_asid | satp_asid(walks_q[i].satp);
+        if (drain_en && drain_hit_oh[i]) begin
+          if (drain_slot_ok[i]) begin
+            drain_clear[i] = 1'b1;
+          end else if (cancel || drain_slot_ispf[i]) begin
+            drain_clear[i] = 1'b1;
+            if (drain_slot_pfm[i]) pf_page_drop = 1'b1;
+          end else begin
+            drain_set_fault[i] = 1'b1;
           end
         end
       end
+
+      drain_refill_v = drain_en && |(drain_hit_oh & drain_slot_ok);
+      drain_refill   = '{
+        tag:  '{global_page: ptw_resp.perm[PERM_G], asid: drain_asid,
+                level: ptw_resp.level, vpn: ptw_resp.vpn},
+        xlat: mk_xlat(ptw_resp.level, ptw_resp.ppn, ptw_resp.perm)
+      };
     end
+    logic unused_drain_any;
+    assign unused_drain_any = drain_hit_any;
 
     // 2. W3a pure-FF round-robin walk issue (strictly disjoint from drain: req_sent==0 vs req_sent==1)
     logic               issue_en;
@@ -315,45 +337,51 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       assign unused_l = lane_live[l] ^ unused_wvm ^ unused_miss1 ^ unused_rpok;
     end
 
-    // 4. Parallel slot matching + single new-walk allocation (zero 5-lane serial chain -> ~0.60ns CPL!)
-    // Pre-compute post-drain/issue slot view once (pure FF + 1-cycle drain/issue flags)
+    // 4. Parallel slot matching + single new-walk allocation
+    //    Compute 64-bit SATP, 27-bit VPN, and permission-context comparisons directly from pure-FF walks_q
+    //    in parallel with drain_en, gating with 1-bit drain_clear / drain_set_fault at the end.
     tlb_mmu_walk_t     slot_pre [NSLOTS];
-    logic [NSLOTS-1:0] slot_satp_ok;
+    logic [NSLOTS-1:0] raw_satp_ok, slot_fp_pre, slot_fhard_pre;
     always_comb begin
       for (int i = 0; i < NSLOTS; i++) begin
         slot_pre[i] = walks_q[i];
         if (drain_clear[i])          slot_pre[i] = '0;
         else if (drain_set_fault[i]) slot_pre[i].fault_pending = 1'b1;
         if (issue_en && (SLOT_W'(i) == issue_slot)) slot_pre[i].req_sent = 1'b1;
-        slot_satp_ok[i] = slot_pre[i].active && (slot_pre[i].satp == satp);
+        raw_satp_ok[i]    = walks_q[i].active && (walks_q[i].satp == satp);
+        slot_fp_pre[i]    = (walks_q[i].fault_pending || drain_set_fault[i]) && !drain_clear[i];
+        slot_fhard_pre[i] = walks_q[i].fault_pending ? fault_hard_q[i] : ptw_resp.fault;
       end
     end
 
-    // Per-lane parallel match against slot_pre[0..NSLOTS-1] (completely parallel across all 5 lanes!)
-    // A fault_pending slot only matches requests with identical access/privilege context so a
-    // mismatched-type access (e.g., LOAD on a STORE-faulting page) cannot steal/drop the fault
-    // or livelock behind it.
+    // Per-lane parallel match against walks_q[0..NSLOTS-1] (completely parallel across all 5 lanes!)
+    // A hard PTW fault (fault_hard=1: !V/reserved/misaligned/L0 non-leaf) faults for any access type/priv on the
+    // same (vpn, satp). A permission fault (fault_hard=0) requires matching (eff_priv, sum, mxr) and either the
+    // same access_type or LOAD->STORE (Sv39 W=>R guarantees !perm_ok(LOAD) => !perm_ok(STORE)), while preventing
+    // a LOAD lane from stealing a STORE-only (W=0/D=0) fault_pending slot.
     logic [LANES-1:0][NSLOTS-1:0] lane_slot_hit;
     logic [LANES-1:0]             lane_any_match, lane_fp_match, lane_alloc_cand;
     always_comb begin
       logic [1:0] l_acc;
-      logic       same_ctx;
-      l_acc    = '0;
-      same_ctx = 1'b0;
+      logic       raw_vpn_eq, raw_perm_ok;
+      l_acc       = '0;
+      raw_vpn_eq  = 1'b0;
+      raw_perm_ok = 1'b0;
       for (int l = 0; l < LANES; l++) begin
         l_acc             = req_is_store[l] ? ACC_STORE : ACC_LOAD;
         lane_any_match[l] = 1'b0;
         lane_fp_match[l]  = 1'b0;
         for (int i = 0; i < NSLOTS; i++) begin
-          same_ctx = (slot_pre[i].access_type == l_acc) &&
-                     (slot_pre[i].eff_priv == core_eff_priv) &&
-                     (slot_pre[i].sum == sum) && (slot_pre[i].mxr == mxr);
-          lane_slot_hit[l][i] = slot_satp_ok[i] &&
-                                (slot_pre[i].vpn == req_vaddr[l][12 +: VPN_W]) &&
-                                (!slot_pre[i].fault_pending || same_ctx);
+          raw_vpn_eq  = (walks_q[i].vpn == req_vaddr[l][12 +: VPN_W]);
+          raw_perm_ok = (walks_q[i].eff_priv == core_eff_priv) &&
+                        (walks_q[i].sum == sum) && (walks_q[i].mxr == mxr) &&
+                        ((walks_q[i].access_type == l_acc) ||
+                         ((walks_q[i].access_type == ACC_LOAD) && (l_acc == ACC_STORE)));
+          lane_slot_hit[l][i] = raw_satp_ok[i] && !drain_clear[i] && raw_vpn_eq &&
+                                (!slot_fp_pre[i] || slot_fhard_pre[i] || raw_perm_ok);
           if (lane_slot_hit[l][i]) begin
             lane_any_match[l] = 1'b1;
-            if (slot_pre[i].fault_pending) lane_fp_match[l] = 1'b1;
+            if (slot_fp_pre[i]) lane_fp_match[l] = 1'b1;
           end
         end
         lane_alloc_cand[l] = translate && lane_miss0[l] && !lane_any_match[l];
@@ -390,8 +418,9 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       end
     end
 
-    logic             new_alloc_v;
-    logic [VPN_W-1:0] new_alloc_vpn;
+    logic              new_alloc_v;
+    logic [VPN_W-1:0]  new_alloc_vpn;
+    logic [SLOT_W-1:0] alloc_dst;
     always_comb begin
       logic              f_v, fp_v, alloc_is_st;
       logic [SLOT_W-1:0] f_idx, fp_idx, dst;
@@ -413,7 +442,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
           f_v   = 1'b1;
           f_idx = SLOT_W'(i);
         end
-        if (cur[i].active && cur[i].fault_pending && !fp_v) begin
+        if (cur[i].active && pre_fp_evict[i] && !fp_v) begin
           fp_v   = 1'b1;
           fp_idx = SLOT_W'(i);
         end
@@ -431,6 +460,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       new_alloc_v   = alloc_any && (f_v || fp_v);
       new_alloc_vpn = alloc_vpn;
       dst           = f_v ? f_idx : fp_idx;
+      alloc_dst     = dst;
       if (new_alloc_v) begin
         cur[dst] = '{
           active:        1'b1,
@@ -447,6 +477,23 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
 
       for (int i = 0; i < NSLOTS; i++) begin
         walks_d[i] = (fence || cancel) ? '0 : cur[i];
+        if (fence || cancel) begin
+          fault_hard_d[i] = 1'b0;
+          fp_age_d[i]     = 6'd0;
+        end else if (new_alloc_v && (SLOT_W'(i) == dst)) begin
+          fault_hard_d[i] = 1'b0;
+          fp_age_d[i]     = 6'd0;
+        end else if (fp_consumed_slot[i] || drain_clear[i]) begin
+          fault_hard_d[i] = 1'b0;
+          fp_age_d[i]     = 6'd0;
+        end else if (drain_set_fault[i]) begin
+          fault_hard_d[i] = ptw_resp.fault;
+          fp_age_d[i]     = 6'd0;
+        end else begin
+          fault_hard_d[i] = fault_hard_q[i];
+          fp_age_d[i]     = (walks_q[i].active && walks_q[i].fault_pending && !(&fp_age_q[i]))
+                            ? (fp_age_q[i] + 6'd1) : fp_age_q[i];
+        end
       end
       rr_issue_d        = fence ? '0 : (issue_en ? SLOT_W'(issue_slot + SLOT_W'(1)) : rr_issue_q);
       refill_valid_end  = drain_refill_v;
@@ -463,12 +510,31 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
-        for (int i = 0; i < NSLOTS; i++) walks_q[i] <= '0;
-        rr_issue_q  <= '0;
-        pf_page_v_q <= 1'b0;
-        pf_page_q   <= '0;
+        for (int i = 0; i < NSLOTS; i++) begin
+          walks_q[i]  <= '0;
+          fp_age_q[i] <= 6'd0;
+        end
+        fault_hard_q <= '0;
+        slot_is_pf_q <= '0;
+        rr_issue_q   <= '0;
+        pf_page_v_q  <= 1'b0;
+        pf_page_q    <= '0;
       end else begin
-        for (int i = 0; i < NSLOTS; i++) walks_q[i] <= walks_d[i];
+        for (int i = 0; i < NSLOTS; i++) begin
+          walks_q[i]  <= walks_d[i];
+          fp_age_q[i] <= fp_age_d[i];
+        end
+        fault_hard_q <= fault_hard_d;
+        if (fence || cancel) begin
+          slot_is_pf_q <= '0;
+        end else begin
+          for (int i = 0; i < NSLOTS; i++) begin
+            if (new_alloc_v && (SLOT_W'(i) == alloc_dst))
+              slot_is_pf_q[i] <= pf_page_set && (pf_page_vpn == new_alloc_vpn);
+            else if (drain_clear[i] || fp_consumed_slot[i])
+              slot_is_pf_q[i] <= 1'b0;
+          end
+        end
         rr_issue_q <= rr_issue_d;
         if (pf_page_set) begin
           pf_page_v_q <= 1'b1;

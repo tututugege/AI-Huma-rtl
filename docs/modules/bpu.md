@@ -64,7 +64,7 @@ depth: 12nm PDK 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real
    - `bpu_eval` 保持原样完成 `u_ftb1` + `self0` 终判、`fin`/`fin_diff`、`u_rf_rec[256]` 写入、FTQ `s2_ptr` 写入与 S2 `FastFill`（含 `u_aftb` S2-FastFill-Only 缺失回填 / 过期刷新 / 别名失效，经 1 拍 `aftb_enq_q` 寄存解耦进入 `bpu_aftb` `WrBuf=4` + 8 项 `AftbWayWrb` + 单口 `bpu_plru`，0 新增 `u_rec` 位）；
    - `bpu_s2_late_eval` 基于纯 FF `s2_bt_pre_q`、`s2_sc_pre_q`、`bpu_loop_hw` 与 `bpu_eval` 译码槽并行完成 `BackTAGE pol=2 → SC → LoopPredHw`（优先级 `L_hw > SC > BackTAGE > S2`）与 4 位 `slot_diff_s2` 精确分歧检测，锁存纯 FF `r_s3_q`（含 `s3_ovr`、`s3_fin`、`s3_pred_dir`、`s3_blk_hist`、`bt_meta`、`sc_pred_mask`/`sc_low_conf_mask`）。
 5. **S3（`r_s3_q`，纯 FF 原地修补 & 单口 `u_rec` 写入）**：
-   - 当 `r_s3_q.valid && r_s3_q.s3_ovr && !refetch`（`sc_patch_en`）时，原地修补 `FTQ[(s2_ptr-1)&63]`（配合 `front_ctrl` 1 拍 `pd_must_wait`），压制当拍 S2 `d_valid` 并丢弃 `r1_q`/`r0_q`（0..2 块，3 气泡），O(1) 恢复 `u_spec`/`bpu_sc_hist` 历史与重启 A0（必要时触发 S3 `FastFill`）；
+   - 当 `r_s3_q.valid && r_s3_q.s3_ovr && !refetch`（`sc_patch_en`）时，原地修补 `FTQ[(s2_ptr-1)&63]`（配合 `front_ctrl` 1 拍 `pd_must_wait`），压制当拍 S2 `d_valid` 并丢弃 `r1_q`/`r0_q`（0..2 块，3 气泡），压制 `replay_read`（`replay_pending_q && !icache_read_ready && !s3_ovr_ff`，与 TM `d.ovr > replay_pending` 优先级严格 1:1，避免阻挡 AFTB WrBuf 排空），O(1) 恢复 `u_spec`/`bpu_sc_hist` 历史与重启 A0（必要时触发 S3 `FastFill`）；
    - 当 `r_s3_q.valid && !refetch` 时，由纯 FF `r_s3_q` 单次写入 2-Bank 1RW `u_rec[512]`（含 `bt_meta` + 紧凑 SC 历史与 2 位/槽预过滤掩码，0 第二写口）。
 6. **修复**：
    - `refetch` 时优先级 `pd_restore`（`bpu_pdq`）> 后端 `u_rf_rec[256]` > 架构状态直映 `arch_sr_q/arch_*_fh_q/aras_q` 并递增 `epoch_q`；同步单拍清零 `bpu_loop_hw` `ovl[0..15].valid` 并恢复 `spec_blk_lht <= arch_blk_lht_q`。

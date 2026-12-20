@@ -9,6 +9,15 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 
 # tlb_mmu 设计文档
 
+> - **Wave 4E DTLB `fault_pending` 跨类型硬缺页与槽位防抢占加固**：
+>   - **根因**：在 Linux `s19`（未映射用户栈自动扩展页 `PTE = 0`）中，年轻投机 LOAD 在 lane 0..3 先占槽并触发硬缺页（`ptw_resp.fault = 1`），`fault_pending` 槽沿用 `LOAD` 上下文，导致 ROB 队首 STORE（lane 4）被 `same_ctx` 拒配并在同拍被 lane 0 新缺失立即驱逐，形成周期性活锁；另并发 `pf_x_` 预取会覆盖单页 `pf_page_q` 留下孤立 `fault_pending` 槽。
+>   - **改动（`tlb_mmu_core.sv` `g_multi_walk`，端口与 ITLB 零改动，仅增 32 FF）**：
+>     1. 每槽增 1-bit `fault_hard_q`（记录 `ptw_resp.fault`）：硬缺页（`!V`/保留位/超页未对齐/L0 指针）与 `(access_type, eff_priv, sum, mxr)` 无关，匹配同 `(vpn, satp)` 的任意口；权限缺页（`fault_hard = 0`）保持同 `(eff_priv, sum, mxr)` 检查，且依据 Sv39 合法项 `W => R`（`!perm_ok(LOAD) => !perm_ok(STORE)`）允许 `STORE` 消费 `LOAD` 权限缺页槽，同时保持 `LOAD` 不可窃取 `STORE` 缺页槽（守住 `403.gcc` COW/dirty-bit 回归）；
+>     2. 每槽增 1-bit `slot_is_pf_q`（随 `pf_page_set` 锁存），确保多路并发预取缺页全部就地丢弃，不污染 `fault_pending`；
+>     3. 每槽增 6-bit 饱和年龄 `fp_age_q[0..3]`（`0..63`，覆盖 `LSU_RQ_SIZE=24` 与 `STQ_SIZE=48` 轮转周期）：仅当纯寄存 `pre_fp_evict[i] = walks_q[i].active && walks_q[i].fault_pending && (&fp_age_q[i])` 为真时允许 Pass 2 回收 `fault_pending` 槽，杜绝新到缺页同拍被抢占引发的 ping-pong 活锁；
+>     4. **0-cycle 时序解耦**：将 `drain_refill` 载荷（`vpn/level/global/xlat`）直接取自 `ptw_resp` 并与 `ttg_first_set` 并行 `drain_slot_ok` 选槽解耦，同时将 64-bit `satp` / 27-bit `vpn` / `perm_ctx_ok` 比较直接前移至纯寄存 `walks_q` 并行执行（末级再由 1-bit `drain_clear`/`drain_set_fault` 门控）；
+>     5. **实测 12nm PDK DC（4C 标准 `compile_ultra`，`0.667 ns`，`RVT+LVT`，`ULVT=0`）**：`tlb_mmu` **WNS `0.00 ns`、TNS `0.00 ns`、CPL `0.61 ns`、Cell Area `23,537.7 µm²`（组合面积 `16,574.8 µm²`，较 Wave 3E `16,611.3 µm²` 略降 `-36.5 µm²`）、0 DRC**。
+
 > **Wave 3E TLB/PTW 并发挽回（DTLB 4-Slot Multi-Miss + HoL-Free Response）**：
 > - **背景**：Wave 3D `W3a`（DTLB miss 下一拍发 PTW）+ Wave 3C `W13B`（`mem_route → ptw` 响应寄存一拍）将 `429.mcf` 拖慢 `-4.02%`（全集 `-0.95%`），根因是单槽串行 DTLB/PTW 放大了高频 STLB 命中与页表遍历延迟。
 > - **改动（`tlb_mmu_pkg.sv` / `tlb_mmu_core.sv`）**：仅当 `!FETCH`（DTLB）时将单一 `walk_q` 升级为 `DTLB_WALK_SLOTS = 4` 个并发槽 `walks_q[0..3]`（每槽增 1-bit `fault_pending`）+ 2-bit 发射轮转指针 `rr_issue_q`（`FETCH = 1` 的 ITLB 保持原单槽逻辑零开销）：
