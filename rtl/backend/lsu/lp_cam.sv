@@ -10,7 +10,9 @@ module lp_cam
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 (
+  /* verilator lint_off UNUSEDSIGNAL */  // voff[2:0] shares paddr[2:0] (F6 invariant, guarded in lp_l2)
   input  logic [11:0]         voff,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [2:0]          func3,
   input  logic [31:0]         paddr,
   input  logic [28:0]         paddr_p1,  // precomputed paddr[31:3] + 1 (eliminates all 29b & 9b adders in lp_cam)
@@ -81,47 +83,68 @@ module lp_cam
     mask_lo = alive_w & ~head_ge_q & (full_win ? '1 : (wrap ? lt_snap : '0));
   end
 
-  // Load-side byte-in-8 masks & wrap guards computed once per CAM
-  logic [14:0] l_m_pa, l_m_va;
+  // W5-11 + F6: split 64 comparators into 4x16 balanced fanout banks for pl12_q[paddr], and share
+  // sq[j].paddr[11:0] == sq[j].vaddr[11:0] (guarded by SVA in lp_l2) to eliminate 64x byte_mask15 & [11:3] compares.
+  logic [14:0] l_m_pa;
   logic        pa_not_max, pa_not_zero, va_not_max, va_not_zero;
   assign l_m_pa      = byte_mask15(paddr[2:0], func3);
-  assign l_m_va      = byte_mask15(voff[2:0],  func3);
   assign pa_not_max  = !(&paddr[31:3]);
   assign pa_not_zero = (paddr[31:3] != 29'd0);
   assign va_not_max  = !(&voff[11:3]);
   assign va_not_zero = (voff[11:3] != 9'd0);
 
-  for (genvar j = 0; j < SQ; j++) begin : g_cmp
-    logic        eq0_f, s_l1_f, l_s1_f, c0_f, c1_f, cm_f, ov_full;
-    logic        eq0_p, s_l1_p, l_s1_p, c0_p, c1_p, cm_p, ov_part;
-    logic [14:0] s_m_pa, s_m_va;
-    logic        ss_match, blk_unk;
+  for (genvar b = 0; b < 4; b++) begin : g_bank
+    logic [19:0] pa_hi_b;
+    logic [28:0] pa_p1_b, pa_m1_b;
+    logic [8:0]  vo_b;
+    logic [14:0] l_m_b;
+    logic        pa_nm_b, pa_nz_b, va_nm_b, va_nz_b;
+    logic        ld_ss_v_b, spec_ok_b;
+    logic [SSIDW-1:0] ld_ssid_b;
 
-    assign eq0_f   = (sq[j].paddr[31:3] == paddr[31:3]);
-    assign s_l1_f  = (sq[j].paddr[31:3] == paddr_p1) && pa_not_max;
-    assign l_s1_f  = (sq[j].paddr[31:3] == paddr_m1) && pa_not_zero;
-    assign s_m_pa  = byte_mask15(sq[j].paddr[2:0], sq[j].func3);
-    assign c0_f    = |(l_m_pa[7:0]  & s_m_pa[7:0]);
-    assign c1_f    = |(l_m_pa[14:8] & s_m_pa[6:0]);
-    assign cm_f    = |(l_m_pa[6:0]  & s_m_pa[14:8]);
-    assign ov_full = (eq0_f && c0_f) || (s_l1_f && c1_f) || (l_s1_f && cm_f);
+    assign pa_hi_b   = paddr[31:12];
+    assign pa_p1_b   = paddr_p1;
+    assign pa_m1_b   = paddr_m1;
+    assign vo_b      = voff[11:3];
+    assign l_m_b     = l_m_pa;
+    assign pa_nm_b   = pa_not_max;
+    assign pa_nz_b   = pa_not_zero;
+    assign va_nm_b   = va_not_max;
+    assign va_nz_b   = va_not_zero;
+    assign ld_ss_v_b = ld_ss_v;
+    assign ld_ssid_b = ld_ssid;
+    assign spec_ok_b = spec_ok;
 
-    // Zero store-side ripple adders: paddr_p1[8:0] == voff[11:3] + 1, paddr_m1[8:0] == voff[11:3] - 1
-    // (guarded by SVA in lp_l2 whenever CAM output is consumed)
-    assign eq0_p   = (sq[j].vaddr[11:3] == voff[11:3]);
-    assign s_l1_p  = (sq[j].vaddr[11:3] == paddr_p1[8:0]) && va_not_max;
-    assign l_s1_p  = (sq[j].vaddr[11:3] == paddr_m1[8:0]) && va_not_zero;
-    assign s_m_va  = byte_mask15(sq[j].vaddr[2:0], sq[j].func3);
-    assign c0_p    = |(l_m_va[7:0]  & s_m_va[7:0]);
-    assign c1_p    = |(l_m_va[14:8] & s_m_va[6:0]);
-    assign cm_p    = |(l_m_va[6:0]  & s_m_va[14:8]);
-    assign ov_part = (eq0_p && c0_p) || (s_l1_p && c1_p) || (l_s1_p && cm_p);
+    for (genvar i = 0; i < 16; i++) begin : g_cmp
+      localparam int J = b * 16 + i;
+      logic        eq0_lo, eq0_f, s_l1_lo, s_l1_f, l_s1_lo, l_s1_f;
+      logic        s_l1_p, l_s1_p, c0, c1, cm, ov_full, ov_part;
+      logic [14:0] s_m;
+      logic        ss_match, blk_unk;
 
-    assign ss_match   = ld_ss_v && sq[j].ss_v && (ld_ssid == sq[j].ssid);
-    assign blk_unk    = !spec_ok || ss_match;
-    assign raw_hit[j] = !sq[j].suppress &&
-                        (!sq[j].va_v ? blk_unk : (sq[j].pa_v ? ov_full : ov_part));
-    assign raw_unk[j] = !sq[j].suppress && !sq[j].va_v;
+      assign eq0_lo  = (sq[J].paddr[11:3] == vo_b);
+      assign s_l1_lo = (sq[J].paddr[11:3] == pa_p1_b[8:0]);
+      assign l_s1_lo = (sq[J].paddr[11:3] == pa_m1_b[8:0]);
+
+      assign eq0_f   = eq0_lo  && (sq[J].paddr[31:12] == pa_hi_b);
+      assign s_l1_f  = s_l1_lo && (sq[J].paddr[31:12] == pa_p1_b[28:9]) && pa_nm_b;
+      assign l_s1_f  = l_s1_lo && (sq[J].paddr[31:12] == pa_m1_b[28:9]) && pa_nz_b;
+      assign s_l1_p  = s_l1_lo && va_nm_b;
+      assign l_s1_p  = l_s1_lo && va_nz_b;
+
+      assign s_m     = byte_mask15(sq[J].paddr[2:0], sq[J].func3);
+      assign c0      = |(l_m_b[7:0]  & s_m[7:0]);
+      assign c1      = |(l_m_b[14:8] & s_m[6:0]);
+      assign cm      = |(l_m_b[6:0]  & s_m[14:8]);
+      assign ov_full = (eq0_f  && c0) || (s_l1_f && c1) || (l_s1_f && cm);
+      assign ov_part = (eq0_lo && c0) || (s_l1_p && c1) || (l_s1_p && cm);
+
+      assign ss_match   = ld_ss_v_b && sq[J].ss_v && (ld_ssid_b == sq[J].ssid);
+      assign blk_unk    = !spec_ok_b || ss_match;
+      assign raw_hit[J] = !sq[J].suppress &&
+                          (!sq[J].va_v ? blk_unk : (sq[J].pa_v ? ov_full : ov_part));
+      assign raw_unk[J] = !sq[J].suppress && !sq[J].va_v;
+    end
   end
 
   assign hit_hi = mask_hi & raw_hit;
