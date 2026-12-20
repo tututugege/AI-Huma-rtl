@@ -198,6 +198,29 @@ int main(int argc, char **argv) {
   const char *trace_path = std::getenv("SOC_TB_TRACE");   // reference trace of the core_top boundary (per-cycle compare)
   RefTrace trace;
   if (trace_path && !trace.open(trace_path)) { std::fprintf(stderr, "cannot read trace %s\n", trace_path); return 2; }
+#else
+  if (const char *tp = std::getenv("SOC_TB_TRACE"); tp && tp[0] != '\0') {
+    std::fprintf(stderr, "ERROR: SOC_TB_TRACE=%s requested, but core_tb was built with SOC_PROBE=0 (missing SOC_TB_PROBE). Rebuild with SOC_PROBE=1.\n", tp);
+    return 2;
+  }
+  if (const char *dg = std::getenv("SOC_TB_DBG"); dg && dg[0] != '\0') {
+    std::fprintf(stderr, "ERROR: SOC_TB_DBG=%s requested, but core_tb was built with SOC_PROBE=0 (missing SOC_TB_PROBE). Rebuild with SOC_PROBE=1.\n", dg);
+    return 2;
+  }
+#endif
+#ifdef SOC_TB_NO_PMU
+  if (const char *fp = std::getenv("FPR"); fp && fp[0] != '\0') {
+    std::fprintf(stderr, "ERROR: FPR=%s requested, but core_tb was built with SOC_PMU=0 (SOC_TB_NO_PMU). Rebuild with SOC_PMU=1.\n", fp);
+    return 2;
+  }
+  if (const char *pm = std::getenv("SOC_TB_PMU"); pm && pm[0] != '\0') {
+    std::fprintf(stderr, "ERROR: SOC_TB_PMU=%s requested, but core_tb was built with SOC_PMU=0 (SOC_TB_NO_PMU). Rebuild with SOC_PMU=1.\n", pm);
+    return 2;
+  }
+  if (const char *pw = std::getenv("SOC_TB_PTW"); pw && pw[0] != '\0') {
+    std::fprintf(stderr, "ERROR: SOC_TB_PTW=%s requested, but core_tb was built with SOC_PMU=0 (SOC_TB_NO_PMU). Rebuild with SOC_PMU=1.\n", pw);
+    return 2;
+  }
 #endif
   int compare_fail = 0;
   Verilated::commandArgs(argc, argv);
