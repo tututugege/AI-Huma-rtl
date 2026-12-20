@@ -58,10 +58,8 @@ module lp_wake
 
   always_comb begin
     for (int e = 0; e < LQ; e++) begin
-      wbp_meta_v[e].elig = !ldq_q[e].pf &&
-                           (ldq_q[e].dest_preg != '0) && !flush &&
-                           !(mispred && ttg_rob_younger(ldq_q[e].rob_idx, ldq_q[e].rob_flag,
-                                                       dec_rob_idx, dec_rob_flag));
+      // W4-6A: drop redundant flush/mispred gating on outbound WBP wakeup (squashed consumers are killed in IQ)
+      wbp_meta_v[e].elig      = !ldq_q[e].pf && (ldq_q[e].dest_preg != '0);
       wbp_meta_v[e].dest_preg = ldq_q[e].dest_preg;
     end
   end
@@ -85,58 +83,62 @@ module lp_wake
     for (int p = 0; p < NLD; p++) spec_preg_trk[p] = '0;
 
     for (int p = 0; p < NLD; p++) begin
-      logic            l2a_alive_p, l1_pred_ok;
+      logic            l2a_alive_p, l1_pred_ok, l1_sw_out, l2_sw_base, l2b_dest_nz;
       logic [LQW-1:0]  l2a_ldq, l2b_ldq, l3_ldq;
+      logic [PRFW-1:0] l2a_preg, l2b_preg;
 
       // [0..NLD-1]: f7st L1 speculative wakeup from registered AGU/RP slot
-      l1_pred_ok = l1[p].replay || l1_hit_pred_q[l1[p].pc8][1];
-      l1_sw_w[p] = l1[p].v && !l1[p].no_l1_spec && !ld_retry_busy[p] && l1_pred_ok &&
-                   (l1[p].dest != '0) && !flush &&
-                   !(mispred && ttg_rob_younger(l1[p].rob_idx, l1[p].rob_flag, dec_rob_idx, dec_rob_flag));
-      wk_valid[p] = l1_sw_w[p];
+      l1_pred_ok  = l1[p].replay || l1_hit_pred_q[l1[p].pc8][1];
+      l1_sw_out   = l1[p].v && !l1[p].no_l1_spec && !ld_retry_busy[p] && l1_pred_ok &&
+                    (l1[p].dest != '0);
+      l1_sw_w[p]  = l1_sw_out && !flush &&
+                    !(mispred && ttg_rob_younger(l1[p].rob_idx, l1[p].rob_flag, dec_rob_idx, dec_rob_flag));
+      wk_valid[p] = l1_sw_out;
       wk_preg[p]  = l1[p].dest;
 
       // [NLD..2*NLD-1]: L3 register direct write-back wakeup (unless already woken speculatively at L1/L2)
       l3_ldq = wbw_idx[p];
       wk_valid[NLD + p] = wbw_v[p] && !l3_sw_q[p] &&
-                          !ldq_q[l3_ldq].pf &&
-                          (ldq_q[l3_ldq].dest_preg != '0) && !flush &&
-                          !(mispred && ttg_rob_younger(ldq_q[l3_ldq].rob_idx, ldq_q[l3_ldq].rob_flag,
-                                                      dec_rob_idx, dec_rob_flag));
+                          !ldq_q[l3_ldq].pf && (ldq_q[l3_ldq].dest_preg != '0);
       wk_preg[NLD + p]  = ldq_q[l3_ldq].dest_preg;
 
-      // [2*NLD..3*NLD-1]: L2b confirmed STLF wakeup or L2a fallback speculative wakeup
+      // [2*NLD..3*NLD-1]: W4-6A pure-FF L2a fallback priority > L2b confirmed STLF wakeup
+      // (decouples wk_preg[2*NLD + p] completely from late wbd_l2b_ep; rare collision wakes via L3 next cycle)
       l2a_ldq     = pl12[p].ldq;
       l2b_ldq     = pl2b_idx[p];
+      l2a_preg    = ldq_q[l2a_ldq].dest_preg;
+      l2b_preg    = ldq_q[l2b_ldq].dest_preg;
+      l2b_dest_nz = (l2b_preg != '0);
       l2a_alive_p = pl12[p].v && pipe_st[l2a_ldq] && (pl12[p].epoch == ldq_q[l2a_ldq].epoch);
 
       l1_eff_w[p] = pl12[p].v && pl12[p].spec_w && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
 
-      l2b_w[p]    = wbd_l2b_ep[p] &&
-                    (ldq_q[l2b_ldq].dest_preg != '0) && !flush &&
-                    !(mispred && ttg_rob_younger(ldq_q[l2b_ldq].rob_idx, ldq_q[l2b_ldq].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
-
-      l2_sw_w[p]  = !pl12[p].spec_w && !l2b_w[p] && l2a_alive_p &&
+      l2_sw_base  = !pl12[p].spec_w && l2a_alive_p &&
                     (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio && !pl12[p].dcblk && !pl12[p].bloom &&
-                    (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
+                    (l2a_preg != '0);
+
+      l2_sw_w[p]  = l2_sw_base && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
 
-      wk_valid[2*NLD + p] = l2b_w[p] || l2_sw_w[p];
-      wk_preg[2*NLD + p]  = l2b_w[p] ? ldq_q[l2b_ldq].dest_preg : ldq_q[l2a_ldq].dest_preg;
+      l2b_w[p]    = !l2_sw_base && wbd_l2b_ep[p] && l2b_dest_nz && !flush &&
+                    !(mispred && ttg_rob_younger(ldq_q[l2b_ldq].rob_idx, ldq_q[l2b_ldq].rob_flag,
+                                                dec_rob_idx, dec_rob_flag));
+
+      wk_valid[2*NLD + p] = l2_sw_base || (wbd_l2b_ep[p] && l2b_dest_nz);
+      wk_preg[2*NLD + p]  = l2_sw_base ? l2a_preg : l2b_preg;
 
       // Cancel / L3 sw tracking for L1 or L2a speculative wakeups (require PL12_TLB_HIT for direct hit!)
       spec_trk[p]      = l1_eff_w[p] || l2_sw_w[p];
-      spec_preg_trk[p] = l1_eff_w[p] ? pl12[p].spec_preg : ldq_q[l2a_ldq].dest_preg;
+      spec_preg_trk[p] = l1_eff_w[p] ? pl12[p].spec_preg : l2a_preg;
       hit_direct[p]    = wbd_v[p] && (wbd_idx[p] == l2a_ldq) && (pl12[p].tlb == PL12_TLB_HIT);
 
       // Train L1D hit confidence predictor (+1 on direct hit, -1 on non-direct)
       train_en[p] = pl12[p].v && !pl12[p].replay && !pl12[p].dcblk &&
                     pipe_st[l2a_ldq] && (ldq_q[l2a_ldq].epoch == pl12[p].epoch) &&
-                    (ldq_q[l2a_ldq].dest_preg != '0) && !flush &&
+                    (l2a_preg != '0) && !flush &&
                     !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
     end

@@ -67,15 +67,19 @@ module lp_stq_ent
     sup5 = sc_go ? !pass5 : sup1;
   end
 
-  // ---- P6 STD / STA arrival, P8 DTLB ----
+  // ---- P6 STD / STA arrival, P8 DTLB (W4-5: flat one-hot late DTLB gating at FF D-pins) ----
   logic [NSD-1:0] sd_hit;
   logic [NST-1:0] sa_hit;
   /* verilator lint_off UNUSEDSIGNAL */  // only the fields used by this entry are read
   lp_std_t std_s;
   lp_agu_st_t sta_s;
   /* verilator lint_on UNUSEDSIGNAL */
-  lp_tl_t tl_s;
-  logic tl_any, tl_m, data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, sa_any;
+  logic [NST-1:0] tl_hit_v, tl_pf_v, tl_mmio_v;
+  logic [NST-1:0] en_wbp_hit, en_wbp_pf, tl_hit_sel;
+  logic can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_miss;
+  logic [31:0] tl_paddr_mux;
+  logic tl_mmio_mux;
+  logic data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, sa_any;
   logic [XLEN_BITS-1:0] vaddr6, data6;
   logic [31:0] paddr6, paddr8;
   logic [2:0] f3_6;
@@ -83,9 +87,6 @@ module lp_stq_ent
   always_comb begin
     std_s = '0;
     sta_s = '0;
-    tl_s = '0;
-    tl_any = 1'b0;
-    tl_m = 1'b0;
     for (int k = 0; k < NSD; k++) begin
       sd_hit[k] = sdw[k].v && sdw[k].stq == SQW'(IDX) && sdw[k].rob_idx == ent_q.rob_idx &&
                   sdw[k].rob_flag == ent_q.rob_flag;
@@ -95,11 +96,9 @@ module lp_stq_ent
       sa_hit[k] = sta[k].v && sta[k].stq == SQW'(IDX) && sta[k].rob_idx == ent_q.rob_idx &&
                   sta[k].rob_flag == ent_q.rob_flag;
       if (sa_hit[k]) sta_s = sta[k];
-      if (tl_tgt[k]) begin
-        tl_s = tl[k];
-        tl_any = 1'b1;
-        tl_m = tl_miss[k];
-      end
+      tl_hit_v[k]  = tl[k].hit;
+      tl_pf_v[k]   = tl[k].pf;
+      tl_mmio_v[k] = tl[k].mmio;
     end
     sd_acc = |sd_hit;
     sa_acc = sa_hit;
@@ -108,31 +107,39 @@ module lp_stq_ent
 
   always_comb begin
     data_v6 = ent_q.data_v | sd_acc;
-    data6 = sd_acc ? std_s.data : ent_q.data;
-    wbp6 = wbp5 | (sd_acc && ent_q.pa_v && !wbp5 && !wbd5);
-    va6 = ent_q.va_v | sa_any;
-    vaddr6 = sa_any ? sta_s.vaddr : ent_q.vaddr;
-    f3_6 = sa_any ? sta_s.func3 : ent_q.func3;
-    lrsc6 = sa_any ? sta_s.sc : ent_q.lrsc;
-    pa6 = sa_any ? 1'b0 : ent_q.pa_v;
-    paddr6 = sa_any ? 32'd0 : ent_q.paddr;
-    trp8 = sa_any ? 1'b0 : ent_q.trp;
-    pa8 = pa6;
-    paddr8 = paddr6;
-    wbp8 = wbp6;
-    pf8 = ent_q.pf;
-    mmio8 = ent_q.mmio;
-    if (tl_any && tl_m) trp8 = 1'b1;
-    if (tl_any && tl_s.hit) begin
-      pa8 = 1'b1;
-      paddr8 = tl_s.paddr;
-      mmio8 = tl_s.mmio;
-      if (data_v6 && !wbp6 && !wbd5) wbp8 = 1'b1;
+    data6   = sd_acc ? std_s.data : ent_q.data;
+    wbp6    = wbp5 | (sd_acc && ent_q.pa_v && !wbp5 && !wbd5);
+    va6     = ent_q.va_v | sa_any;
+    vaddr6  = sa_any ? sta_s.vaddr : ent_q.vaddr;
+    f3_6    = sa_any ? sta_s.func3 : ent_q.func3;
+    lrsc6   = sa_any ? sta_s.sc : ent_q.lrsc;
+    pa6     = sa_any ? 1'b0 : ent_q.pa_v;
+    paddr6  = sa_any ? 32'd0 : ent_q.paddr;
+
+    // Pre-DTLB enables (early from s1_stq_oh & local FF state)
+    can_wbp_hit = data_v6 && !wbp6 && !wbd5;
+    can_wbp_pf  = !wbp6 && !wbd5;
+    en_wbp_hit  = tl_tgt & {NST{can_wbp_hit}};
+    en_wbp_pf   = tl_tgt & {NST{can_wbp_pf}};
+
+    // Late DTLB 1-level AND-OR gating (tl_tgt is guaranteed onehot0 by lp_stq)
+    tl_hit_sel  = tl_tgt & tl_hit_v;
+    any_tl_hit  = |tl_hit_sel;
+    any_tl_pf   = |(tl_tgt & tl_pf_v);
+    any_tl_miss = |(tl_tgt & tl_miss);
+
+    tl_paddr_mux = '0;
+    for (int k = 0; k < NST; k++) begin
+      tl_paddr_mux = tl_paddr_mux | ({32{tl_tgt[k]}} & tl[k].paddr);
     end
-    if (tl_any && tl_s.pf) begin
-      pf8 = 1'b1;
-      if (!wbp6 && !wbd5) wbp8 = 1'b1;
-    end
+    tl_mmio_mux = |(tl_tgt & tl_mmio_v);
+
+    trp8   = (sa_any ? 1'b0 : ent_q.trp) | any_tl_miss;
+    pa8    = pa6 | any_tl_hit;
+    paddr8 = any_tl_hit ? tl_paddr_mux : paddr6;
+    mmio8  = any_tl_hit ? tl_mmio_mux  : ent_q.mmio;
+    pf8    = ent_q.pf | any_tl_pf;
+    wbp8   = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));
   end
 
   // Pre-DTLB view: lp_core overlays tl_s[k].hit / paddr / paddr_p1 / paddr_m1 directly (cuts u_dtlb -> u_stq/vw 64:1

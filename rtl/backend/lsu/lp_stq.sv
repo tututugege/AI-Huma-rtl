@@ -44,19 +44,30 @@ module lp_stq
 );
 
   logic [NST-1:0] sa_acc_e [SQ];
+  // W4-5: pre-decode 64b one-hot s1_stq_oh[k] once per STA port (independent of DTLB)
+  logic [SQ-1:0]  s1_stq_oh [NST];
 
   always_comb begin
     sa_acc = '0;
     for (int j = 0; j < SQ; j++) sa_acc = sa_acc | sa_acc_e[j];
+    for (int k = 0; k < NST; k++) begin
+      s1_stq_oh[k] = '0;
+      if (s1_v[k]) s1_stq_oh[k][s1_stq[k]] = 1'b1;
+    end
   end
 
   for (genvar j = 0; j < SQ; j++) begin : g_e
-    logic [NST-1:0] tl_tgt;
+    logic [NST-1:0] tl_tgt, tl_tgt_oh;
     lp_dis_st_t     al_d;
 
     always_comb begin
+      for (int k = 0; k < NST; k++) tl_tgt[k] = s1_stq_oh[k][j];
+      // Preserve highest-k priority identical to `for (k=0; k<NST; k++) if (tl_tgt[k])`
       for (int k = 0; k < NST; k++) begin
-        tl_tgt[k] = s1_v[k] && s1_stq[k] == SQW'(j);
+        logic higher;
+        higher = 1'b0;
+        for (int h = k + 1; h < NST; h++) higher = higher | tl_tgt[h];
+        tl_tgt_oh[k] = tl_tgt[k] & !higher;
       end
       al_d = '0;
       for (int i = 0; i < NDIS_ST; i++) if (al_slot[j * NDIS_ST + i]) al_d = dis_st[i];
@@ -67,7 +78,7 @@ module lp_stq
       .cm_go(cm_go[j]), .mm_done(mm_done && mm_idx == SQW'(j)),
       .wb_go(wb_go_s[j]), .sc_go(sc_go[j]), .rsv_valid(rsv_valid), .rsv_addr(rsv_addr),
       .sdw(sdw), .sta(ags), .sd_acc(sd_acc[j]), .sa_acc(sa_acc_e[j]),
-      .tl_tgt(tl_tgt), .tl_miss(tl_s_miss), .tl(tl_s),
+      .tl_tgt(tl_tgt_oh), .tl_miss(tl_s_miss), .tl(tl_s),
       .al_v(al_v[j]), .al_d(al_d),
       .win13(win13[j]), .dr_mmio(dr_mmio[j]),
       .d_elig(d_elig[j]),

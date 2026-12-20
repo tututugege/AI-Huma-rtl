@@ -56,6 +56,7 @@ module dcache_pf_berti_hist
     logic [31:0] line;
     logic [19:0] t_dem;
     logic [11:0] lat;
+    logic [2:0]  sset;
   } srch_e_t;
 
   localparam int HIST_W = $bits(hist_e_t);
@@ -80,7 +81,6 @@ module dcache_pf_berti_hist
   logic [5:0]        pfl_ptr_q;
 
   srch_e_t           srchq_q [SRCHQ_N];
-  logic [1:0]        srchq_head_q, srchq_tail_q;
   logic [2:0]        srchq_n_q;
 
   function automatic logic [2:0] hset(input logic [8:0] pc9);
@@ -110,9 +110,9 @@ module dcache_pf_berti_hist
   logic signed [6:0]       w_d [HWAYS];
 
   always_comb begin
-    srch_head = srchq_q[srchq_head_q];
+    srch_head = srchq_q[0];
     tset      = hset(trn_pc[9:1]);
-    sset      = hset(srch_head.pc[9:1]);
+    sset      = srch_head.sset;
     hist_rset = trn_v ? tset : sset;
     hist_row  = hist_q[hist_rset];
     hist_vrow = hist_v_q[hist_rset];
@@ -248,24 +248,31 @@ module dcache_pf_berti_hist
     use_pfi_lat = pfi_fill_any && (pfi_fill_diff <= 20'd4000) && (pf_fill_lat > dem_lat);
     fl_lat      = use_pfi_lat ? pf_fill_lat : dem_lat;
     srch_fl     = '{pc: infl_q[infl_fl_idx].pc, line: infl_q[infl_fl_idx].vline,
-                    t_dem: infl_q[infl_fl_idx].t, lat: fl_lat};
-    srch_ph     = '{pc: trn_pc, line: trn_vline, t_dem: cyc_q, lat: pfl_rd_lat};
+                    t_dem: infl_q[infl_fl_idx].t, lat: fl_lat, sset: hset(infl_q[infl_fl_idx].pc[9:1])};
+    srch_ph     = '{pc: trn_pc, line: trn_vline, t_dem: cyc_q, lat: pfl_rd_lat, sset: tset};
   end
 
-  // ---------------- 4. srchq ring buffer control (pop 1, push fill search, push pf_hit search) ----------------
-  logic [2:0] srchq_n_pop, srchq_n_fl, srchq_n_d;
-  logic       push_fl, push_ph;
-  logic [1:0] srchq_head_d, srchq_tail_fl, srchq_tail_d;
+  // ---------------- 4. srchq shift-register FIFO control (pop 1 from [0], push fill/pf_hit) ----------------
+  srch_e_t    srchq_d [SRCHQ_N];
+  logic [2:0] srchq_n_d;
 
   always_comb begin
-    srchq_n_pop   = srchq_n_q - (h1_go ? 3'd1 : 3'd0);
-    srchq_head_d  = srchq_head_q + (h1_go ? 2'd1 : 2'd0);
-    push_fl       = infl_fl_any && (srchq_n_pop < 3'(SRCHQ_N));
-    srchq_n_fl    = srchq_n_pop + (push_fl ? 3'd1 : 3'd0);
-    srchq_tail_fl = srchq_tail_q + (push_fl ? 2'd1 : 2'd0);
-    push_ph       = pfl_rd_any && (srchq_n_fl < 3'(SRCHQ_N));
-    srchq_n_d     = srchq_n_fl + (push_ph ? 3'd1 : 3'd0);
-    srchq_tail_d  = srchq_tail_fl + (push_ph ? 2'd1 : 2'd0);
+    logic [2:0] n;
+    for (int i = 0; i < SRCHQ_N; i++) srchq_d[i] = srchq_q[i];
+    n = srchq_n_q;
+    if (h1_go) begin
+      for (int i = 0; i < SRCHQ_N - 1; i++) srchq_d[i] = srchq_q[i + 1];
+      n = n - 3'd1;
+    end
+    if (infl_fl_any && (n < 3'(SRCHQ_N))) begin
+      srchq_d[n[1:0]] = srch_fl;
+      n = n + 3'd1;
+    end
+    if (pfl_rd_any && (n < 3'(SRCHQ_N))) begin
+      srchq_d[n[1:0]] = srch_ph;
+      n = n + 3'd1;
+    end
+    srchq_n_d = n;
   end
 
   // ---------------- 5. Registers ----------------
@@ -282,8 +289,6 @@ module dcache_pf_berti_hist
       pfi_ptr_q    <= '0;
       pfl_v_q      <= '0;
       pfl_ptr_q    <= '0;
-      srchq_head_q <= '0;
-      srchq_tail_q <= '0;
       srchq_n_q    <= '0;
       h1_v_q       <= 1'b0;
       h1_pc_q      <= '0;
@@ -355,12 +360,9 @@ module dcache_pf_berti_hist
         hptr_q[tset]                 <= hptr_q[tset] + 4'd1;
       end
 
-      // srchq ring buffer & H1 pipeline update
-      srchq_head_q <= srchq_head_d;
-      srchq_tail_q <= srchq_tail_d;
-      srchq_n_q    <= srchq_n_d;
-      if (push_fl) srchq_q[srchq_tail_q]  <= srch_fl;
-      if (push_ph) srchq_q[srchq_tail_fl] <= srch_ph;
+      // srchq shift-register FIFO & H1 pipeline update
+      srchq_n_q <= srchq_n_d;
+      for (int i = 0; i < SRCHQ_N; i++) srchq_q[i] <= srchq_d[i];
       h1_v_q  <= h1_go;
       h1_pc_q <= srch_head.pc;
       h1_ok_q <= w_ok;

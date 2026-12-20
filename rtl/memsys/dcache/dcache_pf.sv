@@ -75,6 +75,12 @@ module dcache_pf
   logic [1:0]        xa_vcolor_q [XAN];
   logic [3:0]        xa_cnt_q;
 
+  // W4-4: 1-cycle input register for late pf_xans_* from LSU DTLB
+  logic [NLD-1:0]    xans_r_v_q;
+  logic [LINE_W-1:0] xans_r_line_q   [NLD];
+  logic [NLD-1:0]    xans_r_llc_q;
+  logic [1:0]        xans_r_vcolor_q [NLD];
+
   logic              pfi_r_v_q;
   logic [LINE_W-1:0] pfi_r_line_q;
   logic              fill_r_v_q;
@@ -196,10 +202,10 @@ module dcache_pf
     end
     n = xa_cnt_q;
     for (int q = 0; q < NLD; q++) begin
-      if (pf_xans_v[q] && (n < 4'(XAN))) begin
-        xa_p_line[n[2:0]]   = pf_xans_line[q];
-        xa_p_llc[n[2:0]]    = pf_xans_llc[q];
-        xa_p_vcolor[n[2:0]] = pf_xans_vcolor[q];
+      if (xans_r_v_q[q] && (n < 4'(XAN))) begin
+        xa_p_line[n[2:0]]   = xans_r_line_q[q];
+        xa_p_llc[n[2:0]]    = xans_r_llc_q[q];
+        xa_p_vcolor[n[2:0]] = xans_r_vcolor_q[q];
         n = n + 4'd1;
       end
     end
@@ -414,6 +420,7 @@ module dcache_pf
       trnq_n_q        <= '0;
       xq_cnt_q        <= '0;
       xa_cnt_q        <= '0;
+      xans_r_v_q      <= '0;
       pfi_r_v_q       <= 1'b0;
       pfi_r_line_q    <= '0;
       fill_r_v_q      <= 1'b0;
@@ -432,6 +439,12 @@ module dcache_pf
       for (int i = 0; i < TRNQ_N; i++) trnq_q[i] <= trnq_d[i];
       pfi_r_v_q       <= s2_pf_alloc_v;
       pfi_r_line_q    <= s2_pf_alloc_line;
+      xans_r_v_q      <= pf_xans_v;
+      xans_r_llc_q    <= pf_xans_llc;
+      for (int q = 0; q < NLD; q++) begin
+        xans_r_line_q[q]   <= pf_xans_line[q];
+        xans_r_vcolor_q[q] <= pf_xans_vcolor[q];
+      end
       fill_r_v_q      <= fill_valid;
       fill_r_line_q   <= fill_line;
       fill_r_is_pf_q  <= fill_is_pf;
