@@ -16,7 +16,9 @@ module lp_wb
   input  logic                mispred,
   input  logic [NLD-1:0]      wbd_v,
   input  logic [LQW-1:0]      wbd_idx [NLD],
+  /* verilator lint_off UNUSEDSIGNAL */  // wbd_hasdata is checked by SVA only (W5-2 removes dead extract_data)
   input  logic [NLD-1:0]      wbd_hasdata,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [XLEN_BITS-1:0]         wbd_data [NLD],
   input  lp_ldq_t             ldq_q [LQ],
   input  logic [XLEN_BITS-1:0]         ldq_res [LQ],
@@ -225,25 +227,85 @@ module lp_wb
     end
   end
 
-  // L3 direct payload (pure-FF wbd_idx[p], runs at t=0 in parallel with u_wp)
-  lp_wb_ent_t           l3_ent [NLD];
+  // W5-2: L3 direct payload drops dead extract_data/res/raw_off/res_raw (wbd_hasdata==0 iff wbd_l2a==PL12_TLB_PF,
+  // where l3_ent.pf==1 selects vaddr). Uses hierarchical 4xWBGW + 4->1 one-hot mux directly from FF wbd_idx[p].
+  typedef struct packed {
+    logic [XLEN_BITS-1:0] vaddr;
+    logic [31:0]          paddr;
+    logic [PRFW-1:0]      dest_preg;
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+    logic [2:0]           func3;
+    logic                 pf;
+    logic                 lrsc;
+  } lp_l3_ent_t;
+  localparam int L3EW = $bits(lp_l3_ent_t);
+
+  logic [L3EW-1:0] ldq_l3_v [LQ];
+  always_comb begin
+    for (int e = 0; e < LQ; e++) begin
+      lp_l3_ent_t ent_l3;
+      ent_l3 = '{
+        vaddr:     ldq_q[e].vaddr,
+        paddr:     ldq_q[e].paddr,
+        dest_preg: ldq_q[e].dest_preg,
+        rob_idx:   ldq_q[e].rob_idx,
+        rob_flag:  ldq_q[e].rob_flag,
+        func3:     ldq_q[e].func3,
+        pf:        ldq_q[e].pf,
+        lrsc:      ldq_q[e].lrsc
+      };
+      ldq_l3_v[e] = L3EW'(ent_l3);
+    end
+  end
+
+  lp_l3_ent_t           l3_ent [NLD];
   logic [XLEN_BITS-1:0] l3_res [NLD];
   logic [PRFW-1:0]      l3_dest [NLD];
   logic [NLD-1:0]       l3_dest_en, l3_isw;
-  always_comb begin
-    for (int p = 0; p < NLD; p++) begin
-      logic [XLEN_BITS-1:0] l3_val;
-      l3_ent[p]     = lp_wb_ent_t'(ldq_wb_v[wbd_idx[p]]);
-      l3_val        = wbd_hasdata[p]
-                      ? wbd_data[p]
-                      : (l3_ent[p].res_raw
-                         ? extract_data(l3_ent[p].res, l3_ent[p].raw_off, l3_ent[p].func3)
-                         : l3_ent[p].res);
-      l3_res[p]     = l3_ent[p].pf ? l3_ent[p].vaddr : l3_val;
+  for (genvar p = 0; p < NLD; p++) begin : g_l3_mux
+    logic [LQ-1:0]   l3_oh;
+    logic [L3EW-1:0] grp_out [WBGRP];
+    logic [L3EW-1:0] sel_bits;
+    always_comb begin
+      l3_oh = '0;
+      l3_oh[wbd_idx[p]] = 1'b1;
+    end
+    for (genvar g = 0; g < WBGRP; g++) begin : g_sub
+      logic [WBGW-1:0] g_sel;
+      logic [L3EW-1:0] g_vec [WBGW];
+      always_comb begin
+        for (int i = 0; i < WBGW; i++) begin
+          if (g * WBGW + i < LQ) begin
+            g_sel[i] = l3_oh[g * WBGW + i];
+            g_vec[i] = ldq_l3_v[g * WBGW + i];
+          end else begin
+            g_sel[i] = 1'b0;
+            g_vec[i] = '0;
+          end
+        end
+      end
+      ttg_onehot_mux #(.N(WBGW), .W(L3EW)) u_sub (.sel(g_sel), .data(g_vec), .out(grp_out[g]));
+    end
+    always_comb begin
+      sel_bits = '0;
+      for (int g = 0; g < WBGRP; g++) sel_bits = sel_bits | grp_out[g];
+      l3_ent[p]     = lp_l3_ent_t'(sel_bits);
+      // W5-2b: lp_core carries faulting vaddr in l3_data_q on wbd_l2a, so wbd_data[p] is already the final L3 result
+      // (zero l3_idx_q -> l3_pf / l3_vaddr mux on wb_result[p]!).
+      l3_res[p]     = wbd_data[p];
       l3_dest[p]    = l3_ent[p].pf ? PRFW'(0) : l3_ent[p].dest_preg;
       l3_dest_en[p] = !l3_ent[p].pf && (l3_ent[p].dest_preg != '0);
       l3_isw[p]     = (l3_ent[p].func3[1:0] == 2'd2);
     end
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (wbd_v[p] && !wbd_hasdata[p]) |-> (l3_ent[p].pf && (wbd_data[p] == l3_ent[p].vaddr)))
+      else $error("[lp_wb] port %0d: !wbd_hasdata without l3_ent.pf or vaddr mismatch", p);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (wbd_v[p] && l3_ent[p].pf) |-> !wbd_hasdata[p])
+      else $error("[lp_wb] port %0d: l3_ent.pf with wbd_hasdata=1", p);
+`endif
   end
 
   // SC payload (pure-FF sc_req_idx_q, runs at t=0 in parallel with u_wp)
@@ -264,7 +326,12 @@ module lp_wb
   end
 
   // ---- Final per-port selection: L3 direct > WBP[0..NWBP-1] > lowest-priority pre-registered SC ----
-  logic [NLD-1:0] sc_port_oh, kind_sc;
+  // W5-2: split wbd_v / wp_here / sc_port_oh buffering & flatten WP/SC OR-of-ANDs, leaving single 2:1 wbd_v mux at out
+  logic [NLD-1:0]  sc_port_oh, kind_sc;
+  logic [NWBP-1:0] wp_here_res  [NLD];
+  logic [NWBP-1:0] wp_here_diag [NLD];
+  logic [NWBP-1:0] wp_here_ctrl [NLD];
+  logic [NLD-1:0]  kind_sc_res, kind_sc_diag, kind_sc_ctrl;
   always_comb begin
     sc_fire    = 1'b0;
     sc_port_oh = '0;
@@ -274,53 +341,60 @@ module lp_wb
         sc_port_oh = fr_oh[p];
       end
     end
-    kind_sc = sc_fire ? sc_port_oh : '0;
+    kind_sc      = sc_fire ? sc_port_oh : '0;
+    kind_sc_res  = kind_sc;
+    kind_sc_diag = kind_sc;
+    kind_sc_ctrl = kind_sc;
     for (int p = 0; p < NLD; p++) begin
-      logic [NWBP-1:0] wp_here;
-      for (int m = 0; m < NWBP; m++) wp_here[m] = wp_acc_w[m] && fr_oh[m][p];
-      wb_valid[p]    = wbd_v[p] || (|wp_here) || kind_sc[p];
-      wb_diag[p]     = '0;
-      wb_result[p]   = '0;
-      wb_dest[p]     = '0;
-      wb_rob[p]      = '0;
-      wb_rob_flag[p] = 1'b0;
-      wb_dest_en[p]  = 1'b0;
-      wb_pf_load[p]  = 1'b0;
-      wb_pf_store[p] = 1'b0;
-      wb_isw[p]      = 1'b0;
-      if (wbd_v[p]) begin
-        wb_diag[p]     = l3_ent[p].vaddr;
-        wb_result[p]   = l3_res[p];
-        wb_dest[p]     = l3_dest[p];
-        wb_rob[p]      = l3_ent[p].rob_idx;
-        wb_rob_flag[p] = l3_ent[p].rob_flag;
-        wb_dest_en[p]  = l3_dest_en[p];
-        wb_pf_load[p]  = l3_ent[p].pf;
-        wb_isw[p]      = l3_isw[p];
-      end else if (|wp_here) begin
-        for (int m = 0; m < NWBP; m++) begin
-          if (wp_here[m]) begin
-            wb_diag[p]     = wp_ent[m].vaddr;
-            wb_result[p]   = wp_res[m];
-            wb_dest[p]     = wp_dest[m];
-            wb_rob[p]      = wp_ent[m].rob_idx;
-            wb_rob_flag[p] = wp_ent[m].rob_flag;
-            wb_dest_en[p]  = wp_dest_en[m];
-            wb_pf_load[p]  = wp_ent[m].pf;
-            wb_isw[p]      = wp_isw[m];
-          end
-        end
-      end else if (kind_sc[p]) begin
-        wb_diag[p]     = sc_diag;
-        wb_result[p]   = sc_res;
-        wb_dest[p]     = sc_dest;
-        wb_rob[p]      = sc_rob;
-        wb_rob_flag[p] = sc_rob_flag;
-        wb_dest_en[p]  = sc_dest_en;
-        wb_pf_store[p] = sc_pf;
+      logic [XLEN_BITS-1:0] wp_sc_diag, wp_sc_res;
+      logic [PRFW-1:0]      wp_sc_dest;
+      logic [ROBW-1:0]      wp_sc_rob;
+      logic                 wp_sc_rob_flag, wp_sc_dest_en, wp_sc_pf_ld, wp_sc_pf_st, wp_sc_isw;
+      for (int m = 0; m < NWBP; m++) begin
+        logic wh;
+        wh                 = wp_acc_w[m] && fr_oh[m][p];
+        wp_here_res[p][m]  = wh;
+        wp_here_diag[p][m] = wh;
+        wp_here_ctrl[p][m] = wh;
       end
+      wp_sc_res      = ({XLEN_BITS{kind_sc_res[p]}}  & sc_res);
+      wp_sc_diag     = ({XLEN_BITS{kind_sc_diag[p]}} & sc_diag);
+      wp_sc_dest     = ({PRFW{kind_sc_ctrl[p]}}      & sc_dest);
+      wp_sc_rob      = ({ROBW{kind_sc_ctrl[p]}}      & sc_rob);
+      wp_sc_rob_flag = (kind_sc_ctrl[p] && sc_rob_flag);
+      wp_sc_dest_en  = (kind_sc_ctrl[p] && sc_dest_en);
+      wp_sc_pf_ld    = 1'b0;
+      wp_sc_pf_st    = (kind_sc_ctrl[p] && sc_pf);
+      wp_sc_isw      = 1'b0;
+      for (int m = 0; m < NWBP; m++) begin
+        wp_sc_res      = wp_sc_res      | ({XLEN_BITS{wp_here_res[p][m]}}  & wp_res[m]);
+        wp_sc_diag     = wp_sc_diag     | ({XLEN_BITS{wp_here_diag[p][m]}} & wp_ent[m].vaddr);
+        wp_sc_dest     = wp_sc_dest     | ({PRFW{wp_here_ctrl[p][m]}}      & wp_dest[m]);
+        wp_sc_rob      = wp_sc_rob      | ({ROBW{wp_here_ctrl[p][m]}}      & wp_ent[m].rob_idx);
+        wp_sc_rob_flag = wp_sc_rob_flag | (wp_here_ctrl[p][m] && wp_ent[m].rob_flag);
+        wp_sc_dest_en  = wp_sc_dest_en  | (wp_here_ctrl[p][m] && wp_dest_en[m]);
+        wp_sc_pf_ld    = wp_sc_pf_ld    | (wp_here_ctrl[p][m] && wp_ent[m].pf);
+        wp_sc_isw      = wp_sc_isw      | (wp_here_ctrl[p][m] && wp_isw[m]);
+      end
+      wb_valid[p]    = wbd_v[p] || (|wp_here_ctrl[p]) || kind_sc_ctrl[p];
+      wb_result[p]   = wbd_v[p] ? l3_res[p]          : wp_sc_res;
+      wb_diag[p]     = wbd_v[p] ? l3_ent[p].vaddr    : wp_sc_diag;
+      wb_dest[p]     = wbd_v[p] ? l3_dest[p]         : wp_sc_dest;
+      wb_rob[p]      = wbd_v[p] ? l3_ent[p].rob_idx  : wp_sc_rob;
+      wb_rob_flag[p] = wbd_v[p] ? l3_ent[p].rob_flag : wp_sc_rob_flag;
+      wb_dest_en[p]  = wbd_v[p] ? l3_dest_en[p]      : wp_sc_dest_en;
+      wb_pf_load[p]  = wbd_v[p] ? l3_ent[p].pf       : wp_sc_pf_ld;
+      wb_pf_store[p] = wbd_v[p] ? 1'b0               : wp_sc_pf_st;
+      wb_isw[p]      = wbd_v[p] ? l3_isw[p]          : wp_sc_isw;
     end
   end
+`ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_wb_sel_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      $onehot0({wbd_v[p], wp_here_ctrl[p], kind_sc_ctrl[p]}))
+      else $error("[lp_wb] port %0d: non-onehot0 mux select", p);
+  end
+`endif
 
   // ---- bookkeeping: direct one-hot wb_go (zero wp_ix -> decoder loop) and STQ completions ----
   always_comb begin

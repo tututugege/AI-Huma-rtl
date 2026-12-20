@@ -50,7 +50,7 @@ run_one synth "$L2SV" good
 if [ "$WITH_FAULTS" = "1" ]; then
   echo "=== Fault-Injection 1: corrupt L2b WCB forwarding select (expect rc!=0) ==="
   cp "$L2SV" "$OUT/l2_f1.sv"
-  sed -i 's/assign fwd_raw     = pl2b_q\[p\].wcb_fwd ? wcb_dw : s_data;/assign fwd_raw     = s_data;/' "$OUT/l2_f1.sv"
+  sed -i 's/assign fwd_raw     = pl2b_o\[p\].wcb_fwd ? wcb_dw : s_data;/assign fwd_raw     = s_data;/' "$OUT/l2_f1.sv"
   if run_one sim "$OUT/l2_f1.sv" f1 > "$OUT/f1.log" 2>&1; then
     echo "FAIL: Fault-Injection 1 unexpectedly passed!"; exit 1
   else

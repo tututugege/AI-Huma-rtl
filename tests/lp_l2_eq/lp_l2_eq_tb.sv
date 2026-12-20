@@ -45,7 +45,7 @@ module lp_l2_eq_tb;
     .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q),
     .alive_w(alive_w), .can_spec(can_spec),
     .wcb_valid(wcb_valid), .wcb_line(wcb_line), .wcb_bmask(wcb_bmask), .wcb_data(wcb_data),
-    .pl2b_q(dut_pl2b_q), .cam_en(dut_cam_en), .cam_unk(dut_cam_unk),
+    .pl2b_o(dut_pl2b_q), .cam_en(dut_cam_en), .cam_unk(dut_cam_unk),
     .cam_mdp_blk(dut_cam_mdp_blk), .cam_lo_tag(dut_cam_lo_tag),
     .dec_a(dut_dec_a), .dec_b(dut_dec_b), .wbd_l2b(dut_wbd_l2b), .fwd_data(dut_fwd_data)
   );

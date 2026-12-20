@@ -48,53 +48,103 @@ module lp_stq_ent
   output logic                trp_v              // STA DTLB retry pending (after P8)
 );
 
-  lp_stq_t ent_q;
-  assign q_o = ent_q;
+  // W5-11 + Bundle C F6/F15: dedup vaddr[11:0] == paddr[11:0] into shared off_q (12b) and drop dead store func3[2]
+  // (1b) -> -12 FFs/ent net (including +1b pa_ovf_q). Keeps va_ext_q[24:0] (vaddr[63:39]) so cancelled/fenced
+  // (tl_s_miss=1) non-canonical Sv39 stores and BARE va_hi_nz stores remain 100% lossless without core_bare or F9.
+  logic                 ss_v_q, va_v_q, pa_v_q, data_v_q, pf_q, mmio_q, lrsc_q, sc_pass_q, suppress_q;
+  logic                 trp_q, wbp_q, wbd_q, cmt_q, mmw_q, done_q;
+  logic [SSIDW-1:0]     ssid_q;
+  logic [MDPW-1:0]      mdp_q;
+  logic [XLEN_BITS-1:39] va_ext_q;   // vaddr[63:39] (exact across fence/cancel tl_miss)
+  logic [26:0]          va_hi_q;     // vaddr[38:12]
+  logic [19:0]          pa_hi_q;     // paddr[31:12]
+  logic [11:0]          off_q;       // shared page offset: vaddr[11:0] == paddr[11:0]
+  logic                 pa_ovf_q;    // 1 when BARE-mode va_hi_nz clamped paddr to 32'h7fff_ffff (mmio=1)
+  logic [XLEN_BITS-1:0] data_q;
+  logic [1:0]           f3_q;        // func3[1:0] (store/AMO width; func3[2] is unused)
+  logic [PRFW-1:0]      dest_preg_q;
+  logic [ROBW-1:0]      rob_idx_q;
+  logic                 rob_flag_q;
+
+  logic [XLEN_BITS-1:0] ent_vaddr;
+  logic [31:0]          ent_paddr;
+  assign ent_vaddr = {va_ext_q, va_hi_q, off_q};
+  assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
+
+  always_comb begin
+    q_o.ss_v      = ss_v_q;
+    q_o.ssid      = ssid_q;
+    q_o.mdp       = mdp_q;
+    q_o.va_v      = va_v_q;
+    q_o.pa_v      = pa_v_q;
+    q_o.data_v    = data_v_q;
+    q_o.pf        = pf_q;
+    q_o.mmio      = mmio_q;
+    q_o.lrsc      = lrsc_q;
+    q_o.sc_pass   = sc_pass_q;
+    q_o.suppress  = suppress_q;
+    q_o.trp       = trp_q;
+    q_o.wbp       = wbp_q;
+    q_o.wbd       = wbd_q;
+    q_o.cmt       = cmt_q;
+    q_o.mmw       = mmw_q;
+    q_o.done      = done_q;
+    q_o.vaddr     = ent_vaddr;
+    q_o.paddr     = ent_paddr;
+    q_o.data      = data_q;
+    q_o.func3     = {1'b0, f3_q};
+    q_o.dest_preg = dest_preg_q;
+    q_o.rob_idx   = rob_idx_q;
+    q_o.rob_flag  = rob_flag_q;
+  end
 
   // ---- P1 .. P5 ----
   logic cmt1, sup1, done1, mmw2, done2;
   logic wbp5, wbd5, pass5, sc_pass5, sup5;
   always_comb begin
-    cmt1 = ent_q.cmt | cm_go;
-    sup1 = ent_q.suppress | (cm_go && (rb_flush || (ent_q.lrsc && !ent_q.sc_pass)));
-    done1 = ent_q.done | (cm_go && (rb_flush || (ent_q.lrsc && !ent_q.sc_pass)));
-    mmw2 = ent_q.mmw & !mm_done;
-    done2 = done1 | (mm_done & ent_q.mmw);
-    wbp5 = ent_q.wbp & !wb_go;
-    wbd5 = ent_q.wbd | wb_go;
-    pass5 = rsv_valid && rsv_addr == ent_q.paddr;
-    sc_pass5 = sc_go ? pass5 : ent_q.sc_pass;
-    sup5 = sc_go ? !pass5 : sup1;
+    cmt1     = cmt_q | cm_go;
+    sup1     = suppress_q | (cm_go && (rb_flush || (lrsc_q && !sc_pass_q)));
+    done1    = done_q | (cm_go && (rb_flush || (lrsc_q && !sc_pass_q)));
+    mmw2     = mmw_q & !mm_done;
+    done2    = done1 | (mm_done & mmw_q);
+    wbp5     = wbp_q & !wb_go;
+    wbd5     = wbd_q | wb_go;
+    pass5    = rsv_valid && rsv_addr == ent_paddr;
+    sc_pass5 = sc_go ? pass5 : sc_pass_q;
+    sup5     = sc_go ? !pass5 : sup1;
   end
 
-  // ---- P6 STD / STA arrival, P8 DTLB (W4-5: flat one-hot late DTLB gating at FF D-pins) ----
+  // ---- P6 STD / STA arrival, P8 DTLB (W4-5 + W5-11: pre-selected tl_pa_hi_mux, single 2:1 hit mux at pa_hi_q/D) ----
   logic [NSD-1:0] sd_hit;
   logic [NST-1:0] sa_hit;
   /* verilator lint_off UNUSEDSIGNAL */  // only the fields used by this entry are read
   lp_std_t std_s;
   lp_agu_st_t sta_s;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [NST-1:0] tl_hit_v, tl_pf_v, tl_mmio_v;
-  logic [NST-1:0] en_wbp_hit, en_wbp_pf, tl_hit_sel;
-  logic can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_miss;
-  logic [31:0] tl_paddr_mux;
-  logic tl_mmio_mux;
-  logic data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, sa_any;
-  logic [XLEN_BITS-1:0] vaddr6, data6;
-  logic [31:0] paddr6, paddr8;
-  logic [2:0] f3_6;
-  logic lrsc6, mmio8;
+  logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_mmio_v;
+  logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
+  logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_miss;
+  logic [19:0]          tl_pa_hi_mux, pa_hi6, pa_hi8;
+  logic [11:0]          tl_pa_lo_mux;
+  logic                 tl_mmio_mux, pa_ovf6, pa_ovf8;
+  logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, sa_any;
+  logic [XLEN_BITS-1:0] data6;
+  logic [XLEN_BITS-1:39] va_ext6;
+  logic [26:0]          va_hi6;
+  logic [11:0]          voff6;
+  logic [1:0]           f3_6;
+  logic                 lrsc6, mmio8;
   always_comb begin
     std_s = '0;
     sta_s = '0;
     for (int k = 0; k < NSD; k++) begin
-      sd_hit[k] = sdw[k].v && sdw[k].stq == SQW'(IDX) && sdw[k].rob_idx == ent_q.rob_idx &&
-                  sdw[k].rob_flag == ent_q.rob_flag;
+      sd_hit[k] = sdw[k].v && sdw[k].stq == SQW'(IDX) && sdw[k].rob_idx == rob_idx_q &&
+                  sdw[k].rob_flag == rob_flag_q;
       if (sd_hit[k]) std_s = sdw[k];
     end
     for (int k = 0; k < NST; k++) begin
-      sa_hit[k] = sta[k].v && sta[k].stq == SQW'(IDX) && sta[k].rob_idx == ent_q.rob_idx &&
-                  sta[k].rob_flag == ent_q.rob_flag;
+      sa_hit[k] = sta[k].v && sta[k].stq == SQW'(IDX) && sta[k].rob_idx == rob_idx_q &&
+                  sta[k].rob_flag == rob_flag_q;
       if (sa_hit[k]) sta_s = sta[k];
       tl_hit_v[k]  = tl[k].hit;
       tl_pf_v[k]   = tl[k].pf;
@@ -106,21 +156,31 @@ module lp_stq_ent
   end
 
   always_comb begin
-    data_v6 = ent_q.data_v | sd_acc;
-    data6   = sd_acc ? std_s.data : ent_q.data;
-    wbp6    = wbp5 | (sd_acc && ent_q.pa_v && !wbp5 && !wbd5);
-    va6     = ent_q.va_v | sa_any;
-    vaddr6  = sa_any ? sta_s.vaddr : ent_q.vaddr;
-    f3_6    = sa_any ? sta_s.func3 : ent_q.func3;
-    lrsc6   = sa_any ? sta_s.sc : ent_q.lrsc;
-    pa6     = sa_any ? 1'b0 : ent_q.pa_v;
-    paddr6  = sa_any ? 32'd0 : ent_q.paddr;
+    data_v6 = data_v_q | sd_acc;
+    data6   = sd_acc ? std_s.data : data_q;
+    wbp6    = wbp5 | (sd_acc && pa_v_q && !wbp5 && !wbd5);
+    va6     = va_v_q | sa_any;
+    va_ext6 = sa_any ? sta_s.vaddr[XLEN_BITS-1:39] : va_ext_q;
+    va_hi6  = sa_any ? sta_s.vaddr[38:12] : va_hi_q;
+    voff6   = sa_any ? sta_s.vaddr[11:0]  : off_q;
+    f3_6    = sa_any ? sta_s.func3[1:0]   : f3_q;
+    lrsc6   = sa_any ? sta_s.sc           : lrsc_q;
+    pa6     = sa_any ? 1'b0               : pa_v_q;
+    pa_hi6  = sa_any ? 20'd0              : pa_hi_q;
+    pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
 
-    // Pre-DTLB enables (early from s1_stq_oh & local FF state)
-    can_wbp_hit = data_v6 && !wbp6 && !wbd5;
-    can_wbp_pf  = !wbp6 && !wbd5;
-    en_wbp_hit  = tl_tgt & {NST{can_wbp_hit}};
-    en_wbp_pf   = tl_tgt & {NST{can_wbp_pf}};
+    // Pre-DTLB enables & tl_tgt-selected 20-bit PPN (early from s1_stq_oh & local FF state)
+    can_wbp_hit  = data_v6 && !wbp6 && !wbd5;
+    can_wbp_pf   = !wbp6 && !wbd5;
+    en_wbp_hit   = tl_tgt & {NST{can_wbp_hit}};
+    en_wbp_pf    = tl_tgt & {NST{can_wbp_pf}};
+    tl_pa_hi_mux = '0;
+    tl_pa_lo_mux = '0;
+    for (int k = 0; k < NST; k++) begin
+      tl_pa_hi_mux = tl_pa_hi_mux | ({20{tl_tgt[k]}} & tl[k].paddr[31:12]);
+      tl_pa_lo_mux = tl_pa_lo_mux | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);
+    end
+    tl_mmio_mux = |(tl_tgt & tl_mmio_v);
 
     // Late DTLB 1-level AND-OR gating (tl_tgt is guaranteed onehot0 by lp_stq)
     tl_hit_sel  = tl_tgt & tl_hit_v;
@@ -128,104 +188,123 @@ module lp_stq_ent
     any_tl_pf   = |(tl_tgt & tl_pf_v);
     any_tl_miss = |(tl_tgt & tl_miss);
 
-    tl_paddr_mux = '0;
-    for (int k = 0; k < NST; k++) begin
-      tl_paddr_mux = tl_paddr_mux | ({32{tl_tgt[k]}} & tl[k].paddr);
-    end
-    tl_mmio_mux = |(tl_tgt & tl_mmio_v);
-
-    trp8   = (sa_any ? 1'b0 : ent_q.trp) | any_tl_miss;
-    pa8    = pa6 | any_tl_hit;
-    paddr8 = any_tl_hit ? tl_paddr_mux : paddr6;
-    mmio8  = any_tl_hit ? tl_mmio_mux  : ent_q.mmio;
-    pf8    = ent_q.pf | any_tl_pf;
-    wbp8   = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));
+    trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
+    pa8     = pa6 | any_tl_hit;
+    pa_hi8  = any_tl_hit ? tl_pa_hi_mux : pa_hi6;
+    pa_ovf8 = any_tl_hit ? (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == 32'h7fff_ffff)) : pa_ovf6;
+    mmio8   = any_tl_hit ? tl_mmio_mux  : mmio_q;
+    pf8     = pf_q | any_tl_pf;
+    wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));
   end
 
   // Pre-DTLB view: lp_core overlays tl_s[k].hit / paddr / paddr_p1 / paddr_m1 directly (cuts u_dtlb -> u_stq/vw 64:1
   // mux)
   always_comb begin
-    vw = '0;
-    vw.va_v = va6;
-    vw.voff = vaddr6[11:0];
-    vw.func3 = f3_6;
-    vw.pa_v = pa6;
-    vw.paddr = paddr6;
-    vw.data_v = data_v6;
-    vw.hold_sc = lrsc6 && !sc_pass5;
+    vw          = '0;
+    vw.va_v     = va6;
+    vw.voff     = voff6;
+    vw.func3    = {1'b0, f3_6};
+    vw.pa_v     = pa6;
+    vw.paddr    = {pa_hi6, pa_ovf6 ? 12'hfff : voff6};
+    vw.data_v   = data_v6;
+    vw.hold_sc  = lrsc6 && !sc_pass5;
     vw.suppress = sup5;
-    vw.data = data6;
+    vw.data     = data6;
   end
 
   // ---- P13 drain view (MMIO head eligibility) ----
   always_comb begin
-    d_elig = win13 && ent_q.cmt && !ent_q.done && !ent_q.mmw;
+    d_elig = win13 && cmt_q && !done_q && !mmw_q;
     // OPT-D1a: lp_rp masks trp_v with alive_w, and (al_v & alive_w)==0 (SVA in lp_core); drop redundant !al_v
-    trp_v  = ent_q.trp && !sa_any;
+    trp_v  = trp_q && !sa_any;
   end
 
   // ---- registers ----
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      ent_q.cmt <= 1'b0;
-      ent_q.done <= 1'b0;
-      ent_q.wbp <= 1'b0;
-      ent_q.wbd <= 1'b0;
-      ent_q.mmw <= 1'b0;
-      ent_q.trp <= 1'b0;
+      cmt_q  <= 1'b0;
+      done_q <= 1'b0;
+      wbp_q  <= 1'b0;
+      wbd_q  <= 1'b0;
+      mmw_q  <= 1'b0;
+      trp_q  <= 1'b0;
     end else if (al_v) begin
-      ent_q.cmt <= 1'b0;
-      ent_q.done <= 1'b0;
-      ent_q.wbp <= 1'b0;
-      ent_q.wbd <= 1'b0;
-      ent_q.mmw <= 1'b0;
-      ent_q.trp <= 1'b0;
+      cmt_q  <= 1'b0;
+      done_q <= 1'b0;
+      wbp_q  <= 1'b0;
+      wbd_q  <= 1'b0;
+      mmw_q  <= 1'b0;
+      trp_q  <= 1'b0;
     end else begin
-      ent_q.cmt <= cmt1;
-      ent_q.done <= done2;
-      ent_q.wbp <= wbp8;
-      ent_q.wbd <= wbd5;
-      ent_q.mmw <= mmw2 | dr_mmio;
-      ent_q.trp <= trp8 & !srp_take;
+      cmt_q  <= cmt1;
+      done_q <= done2;
+      wbp_q  <= wbp8;
+      wbd_q  <= wbd5;
+      mmw_q  <= mmw2 | dr_mmio;
+      trp_q  <= trp8 & !srp_take;
     end
   end
 
   always_ff @(posedge clk) begin
     if (al_v) begin
-      ent_q.va_v <= 1'b0;
-      ent_q.pa_v <= 1'b0;
-      ent_q.data_v <= 1'b0;
-      ent_q.pf <= 1'b0;
-      ent_q.mmio <= 1'b0;
-      ent_q.lrsc <= 1'b0;
-      ent_q.sc_pass <= 1'b0;
-      ent_q.suppress <= 1'b0;
-      ent_q.vaddr <= '0;
-      ent_q.paddr <= '0;
-      ent_q.data <= '0;
-      ent_q.func3 <= al_d.func3;
-      ent_q.dest_preg <= '0;
-      ent_q.rob_idx <= al_d.rob_idx;
-      ent_q.rob_flag <= al_d.rob_flag;
-      ent_q.ss_v  <= al_d.ss_v;
-      ent_q.ssid  <= al_d.ssid;
-      ent_q.mdp   <= al_d.mdp;
+      va_v_q      <= 1'b0;
+      pa_v_q      <= 1'b0;
+      data_v_q    <= 1'b0;
+      pf_q        <= 1'b0;
+      mmio_q      <= 1'b0;
+      lrsc_q      <= 1'b0;
+      sc_pass_q   <= 1'b0;
+      suppress_q  <= 1'b0;
+      va_ext_q    <= '0;
+      va_hi_q     <= '0;
+      pa_hi_q     <= '0;
+      off_q       <= '0;
+      pa_ovf_q    <= 1'b0;
+      data_q      <= '0;
+      f3_q        <= al_d.func3[1:0];
+      dest_preg_q <= '0;
+      rob_idx_q   <= al_d.rob_idx;
+      rob_flag_q  <= al_d.rob_flag;
+      ss_v_q      <= al_d.ss_v;
+      ssid_q      <= al_d.ssid;
+      mdp_q       <= al_d.mdp;
     end else begin
-      ent_q.va_v <= va6;
-      ent_q.pa_v <= pa8;
-      ent_q.data_v <= data_v6;
-      ent_q.pf <= pf8;
-      ent_q.mmio <= mmio8;
-      ent_q.lrsc <= lrsc6;
-      ent_q.sc_pass <= sc_pass5;
-      ent_q.suppress <= sup5;
-      ent_q.vaddr <= vaddr6;
-      ent_q.paddr <= paddr8;
-      ent_q.data <= data6;
-      ent_q.func3 <= f3_6;
-      if (sa_any) ent_q.dest_preg <= sta_s.dest;
+      va_v_q     <= va6;
+      pa_v_q     <= pa8;
+      data_v_q   <= data_v6;
+      pf_q       <= pf8;
+      mmio_q     <= mmio8;
+      lrsc_q     <= lrsc6;
+      sc_pass_q  <= sc_pass5;
+      suppress_q <= sup5;
+      va_ext_q   <= va_ext6;
+      va_hi_q    <= va_hi6;
+      pa_hi_q    <= pa_hi8;
+      off_q      <= voff6;
+      pa_ovf_q   <= pa_ovf8;
+      data_q     <= data6;
+      f3_q       <= f3_6;
+      if (sa_any) dest_preg_q <= sta_s.dest;
     end
   end
+
+`ifndef SYNTHESIS
+  logic [XLEN_BITS-1:0] vaddr6;
+  assign vaddr6 = {va_ext6, va_hi6, voff6};
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!al_v && any_tl_hit && !(tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == 32'h7fff_ffff))) |->
+      ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa_lo_mux == voff6)))
+    else $error("[lp_stq_ent %0d] F6 invariant violated on tl_hit: va=%h pa_lo=%h", IDX, vaddr6, tl_pa_lo_mux);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!al_v && sa_any) |-> !sta_s.func3[2])
+    else $error("[lp_stq_ent %0d] F15 STA store func3[2] != 0", IDX);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    al_v |-> !al_d.func3[2])
+    else $error("[lp_stq_ent %0d] F15 alloc store func3[2] != 0", IDX);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !al_v && any_tl_pf |-> !any_tl_hit)
+    else $error("[lp_stq_ent %0d] F6 tl_pf collided with tl_hit", IDX);
+`endif
 
 endmodule
 

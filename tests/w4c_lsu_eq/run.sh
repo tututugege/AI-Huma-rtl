@@ -65,7 +65,7 @@ if [ "$DO_FAULT" = 1 ]; then
   echo "=== [FAULT-1] lp_stq_ent: drop pf contribution to wbp8 ==="
   mut1="$OUT/mut1"; rm -rf "$mut1" && mkdir -p "$mut1"
   cp "$ROOT/rtl/backend/lsu"/{lp_stq_ent,lp_stq,lp_rawq,lp_wake}.sv "$mut1/"
-  sed -i 's/wbp8   = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));/wbp8   = wbp6 | (|(en_wbp_hit \& tl_hit_v));/' "$mut1/lp_stq_ent.sv"
+  sed -i 's/wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));/wbp8    = wbp6 | (|(en_wbp_hit \& tl_hit_v));/' "$mut1/lp_stq_ent.sv"
   if build_and_run fi1 "$mut1" --assert; then echo "ERROR: FAULT-1 was NOT caught!"; exit 1; else echo "FAULT-1 CAUGHT (rc!=0) OK"; fi
 
   echo "=== [FAULT-2] lp_rawq: drop s2_kill gating on s2_q ==="

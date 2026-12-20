@@ -27,7 +27,7 @@ module lp_l2
   input  logic [LINEW-1:0]      wcb_line  [NWCB],
   input  logic [DST_STRB_W-1:0] wcb_bmask [NWCB],
   input  logic [DST_DATA_W-1:0] wcb_data  [NWCB],
-  output lp_pl2b_t            pl2b_q [NLD],
+  output lp_pl2b_t            pl2b_o [NLD],
   output logic [NLD-1:0]      cam_en,
   output logic [NLD-1:0]      cam_unk,
   output logic [NLD-1:0]      cam_mdp_blk,
@@ -38,9 +38,33 @@ module lp_l2
   output logic [XLEN_BITS-1:0] fwd_data [NLD]
 );
 
-  lp_pl2b_t pl2b_d [NLD];
+  // Bundle C F6: drop duplicate pl2b_q.voff (4x12=48 FFs) and consume pl12[p].paddr[11:0] (lets DC prune pl12_q.voff).
+  typedef struct packed {
+    logic            v;
+    logic [LQW-1:0]  ldq;
+    logic [EPW-1:0]  epoch;
+    logic [SQW-1:0]  cand;
+    logic            wcb_fwd;
+    logic [WCBW-1:0] wcb_slot;
+    logic [31:0]     paddr;
+    logic [28:0]     paddr_p1;
+    logic [28:0]     paddr_m1;
+    logic [2:0]      func3;
+  } lp_pl2b_int_t;
+  lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
 
   for (genvar p = 0; p < NLD; p++) begin : g_port
+    assign pl2b_o[p].v        = pl2b_int_q[p].v;
+    assign pl2b_o[p].ldq      = pl2b_int_q[p].ldq;
+    assign pl2b_o[p].epoch    = pl2b_int_q[p].epoch;
+    assign pl2b_o[p].cand     = pl2b_int_q[p].cand;
+    assign pl2b_o[p].wcb_fwd  = pl2b_int_q[p].wcb_fwd;
+    assign pl2b_o[p].wcb_slot = pl2b_int_q[p].wcb_slot;
+    assign pl2b_o[p].paddr    = pl2b_int_q[p].paddr;
+    assign pl2b_o[p].paddr_p1 = pl2b_int_q[p].paddr_p1;
+    assign pl2b_o[p].paddr_m1 = pl2b_int_q[p].paddr_m1;
+    assign pl2b_o[p].voff     = pl2b_int_q[p].wcb_fwd ? 12'd0 : pl2b_int_q[p].paddr[11:0];
+    assign pl2b_o[p].func3    = pl2b_int_q[p].func3;
     // ---- L2b: registered STLF confirm & Micro-WCB forwarding (zero CAM on this path) ----
     logic        s_supp, s_va, s_pa, s_dv, s_hold;
     logic [11:0] s_voff;
@@ -50,40 +74,40 @@ module lp_l2
     lp_conf_t    conf;
     logic [OW-1:0] off, fwd_off;
 
-    assign s_supp  = sq[pl2b_q[p].cand].suppress;
-    assign s_va    = sq[pl2b_q[p].cand].va_v;
-    assign s_voff  = sq[pl2b_q[p].cand].vaddr[11:0];
-    assign s_pa    = sq[pl2b_q[p].cand].pa_v;
-    assign s_paddr = sq[pl2b_q[p].cand].paddr;
-    assign s_f3    = sq[pl2b_q[p].cand].func3;
-    assign s_dv    = sq[pl2b_q[p].cand].data_v;
-    assign s_hold  = sq[pl2b_q[p].cand].lrsc && !sq[pl2b_q[p].cand].sc_pass;
-    assign s_data  = sq[pl2b_q[p].cand].data;
+    assign s_supp  = sq[pl2b_o[p].cand].suppress;
+    assign s_va    = sq[pl2b_o[p].cand].va_v;
+    assign s_voff  = sq[pl2b_o[p].cand].vaddr[11:0];
+    assign s_pa    = sq[pl2b_o[p].cand].pa_v;
+    assign s_paddr = sq[pl2b_o[p].cand].paddr;
+    assign s_f3    = sq[pl2b_o[p].cand].func3;
+    assign s_dv    = sq[pl2b_o[p].cand].data_v;
+    assign s_hold  = sq[pl2b_o[p].cand].lrsc && !sq[pl2b_o[p].cand].sc_pass;
+    assign s_data  = sq[pl2b_o[p].cand].data;
 
     always_comb begin
       logic [XLEN_BITS-1:0] dw_k [NWCB];
       for (int k = 0; k < NWCB; k++) begin
         dw_k[k] = '0;
         for (int w = 0; w < 8; w++) begin
-          if (pl2b_q[p].paddr[5:3] == 3'(w)) dw_k[k] = wcb_data[k][w * XLEN_BITS +: XLEN_BITS];
+          if (pl2b_o[p].paddr[5:3] == 3'(w)) dw_k[k] = wcb_data[k][w * XLEN_BITS +: XLEN_BITS];
         end
       end
-      wcb_dw = dw_k[pl2b_q[p].wcb_slot];
+      wcb_dw = dw_k[pl2b_o[p].wcb_slot];
     end
 
-    assign conf = stlf_confirm_pre_l(pl2b_q[p].voff, pl2b_q[p].paddr, pl2b_q[p].paddr_p1, pl2b_q[p].paddr_m1,
-                                     pl2b_q[p].func3, alive_w[pl2b_q[p].cand], s_supp, s_va, s_voff, s_pa,
+    assign conf = stlf_confirm_pre_l(pl2b_o[p].voff, pl2b_o[p].paddr, pl2b_o[p].paddr_p1, pl2b_o[p].paddr_m1,
+                                     pl2b_o[p].func3, alive_w[pl2b_o[p].cand], s_supp, s_va, s_voff, s_pa,
                                      s_paddr, s_f3, s_dv, s_hold);
-    assign off         = pl2b_q[p].paddr[OW-1:0] - s_paddr[OW-1:0];
-    assign fwd_raw     = pl2b_q[p].wcb_fwd ? wcb_dw : s_data;
-    assign fwd_off     = pl2b_q[p].wcb_fwd ? pl2b_q[p].paddr[OW-1:0] : off;
-    assign fwd_data[p] = extract_data(fwd_raw, fwd_off, pl2b_q[p].func3);
+    assign off         = pl2b_o[p].paddr[OW-1:0] - s_paddr[OW-1:0];
+    assign fwd_raw     = pl2b_o[p].wcb_fwd ? wcb_dw : s_data;
+    assign fwd_off     = pl2b_o[p].wcb_fwd ? pl2b_o[p].paddr[OW-1:0] : off;
+    assign fwd_data[p] = extract_data(fwd_raw, fwd_off, pl2b_o[p].func3);
 
     always_comb begin
       dec_b[p]     = '0;
       dec_b[p].act = L2_NONE;
-      if (pl2b_q[p].v) begin
-        if (pl2b_q[p].wcb_fwd) begin
+      if (pl2b_o[p].v) begin
+        if (pl2b_o[p].wcb_fwd) begin
           dec_b[p].act = L2_WBD;
         end else begin
           case (conf)
@@ -91,17 +115,17 @@ module lp_l2
             CF_NOADDR: begin
               dec_b[p].act   = L2_PARK;
               dec_b[p].cause = RC_ADDR;
-              dec_b[p].blk   = pl2b_q[p].cand;
+              dec_b[p].blk   = pl2b_o[p].cand;
             end
             CF_HOLD: begin
               dec_b[p].act   = L2_PARK;
               dec_b[p].cause = RC_HOLD;
-              dec_b[p].blk   = pl2b_q[p].cand;
+              dec_b[p].blk   = pl2b_o[p].cand;
             end
             CF_DATA: begin
               dec_b[p].act    = L2_PARK;
               dec_b[p].cause  = RC_DATA;
-              dec_b[p].blk    = pl2b_q[p].cand;
+              dec_b[p].blk    = pl2b_o[p].cand;
               dec_b[p].wait_c = RWW'(off);
             end
             default: dec_b[p].act = L2_WBD;
@@ -109,8 +133,8 @@ module lp_l2
         end
       end
     end
-    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_q[p].ldq] &&
-                        (pl2b_q[p].epoch == ldq_ep[pl2b_q[p].ldq]);
+    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_o[p].ldq] &&
+                        (pl2b_o[p].epoch == ldq_ep[pl2b_o[p].ldq]);
 
     // ---- L2a: STQ CAM + 4-entry Micro-WCB lookup (parallel on pure FFs) ----
     logic           en, cv, cu, cmb, cand_v;
@@ -155,7 +179,7 @@ module lp_l2
 
     assign en = pl12[p].v && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
     lp_cam u_cam (
-      .voff(pl12[p].voff), .func3(pl12[p].func3), .paddr(pl12[p].paddr),
+      .voff(pl12[p].paddr[11:0]), .func3(pl12[p].func3), .paddr(pl12[p].paddr),
       .paddr_p1(pl12[p].paddr_p1), .paddr_m1(pl12[p].paddr_m1),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
       .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w), .sq(sq),
@@ -224,7 +248,6 @@ module lp_l2
           pl2b_d[p].paddr    = pl12[p].paddr;
           pl2b_d[p].paddr_p1 = pl12[p].paddr_p1;
           pl2b_d[p].paddr_m1 = pl12[p].paddr_m1;
-          pl2b_d[p].voff     = pl12[p].voff;
           pl2b_d[p].func3    = pl12[p].func3;
         end
       end
@@ -233,10 +256,23 @@ module lp_l2
 
   always_ff @(posedge clk) begin
     for (int p = 0; p < NLD; p++) begin
-      if (!rst_n) pl2b_q[p] <= '0;
-      else        pl2b_q[p] <= pl2b_d[p];
+      if (!rst_n) pl2b_int_q[p] <= '0;
+      else        pl2b_int_q[p] <= pl2b_d[p];
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int j = 0; j < SQ; j++) begin
+        if (alive_w[j] && sq[j].va_v && !(sq[j].pa_v && sq[j].mmio && (sq[j].paddr == 32'h7fff_ffff))) begin
+          assert (sq[j].vaddr[11:0] == sq[j].paddr[11:0])
+            else $error("lp_l2: F6 violated on sq[%0d] voff=%h pa_lo=%h", j, sq[j].vaddr[11:0], sq[j].paddr[11:0]);
+        end
+      end
+    end
+  end
+`endif
 
 endmodule
 
