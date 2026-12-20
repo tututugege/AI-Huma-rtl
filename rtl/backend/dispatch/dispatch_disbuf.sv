@@ -9,8 +9,10 @@
 //   - Banked 8x2 storage avoids 16x200b shift/compact arrays and cuts write/read muxes in half:
 //       * Enqueue: 8 shared 8:1 one-hot muxes (1 per bank) selected by ren_valid prefix rank == tail_k_q[b],
 //         driving per-half write enables (we_lo / we_hi) via pure FF tail_hi_q[b].
-//       * Readout: 8 x 2:1 half-bank muxes (pure FF bank_hi_q[b]) + 8 x 8:1 one-hot barrel rotate
-//         (pure FF head_oh_q), keeping late dis_fire / pop_n off all data paths.
+//       * Split readout: wide payload uses 8 x 2:1 half-bank muxes (pure FF bank_hi_q[b]) +
+//         8 x 8:1 one-hot rotate (pure FF head_oh_q), keeping late ren2dis_uop_mdp off any second mux;
+//         narrow static decode head_dec_q[0..7] (dis_dec_t only) is pre-registered from next-cycle
+//         bank_hi_d / head_oh_d so dispatch_core control/steering reads 0-level FFs at t=0.
 //   - Flush/mispredict (kill = rob_flush | dec_mispred) clears head_q/tail_q/cnt_q and derived FFs.
 module dispatch_disbuf
   import ttg_cfg_pkg::*;
@@ -34,6 +36,7 @@ module dispatch_disbuf
   localparam int BNK_W  = $clog2(NUM_SLOTS);        // 3 bits (8 banks)
   localparam int N_CW   = $clog2(NUM_SLOTS + 1);    // 4 bits (0..8)
   localparam int INST_W = $bits(dis_inst_t);
+  localparam int DEC_W  = $bits(dis_dec_t);
 
 `ifndef SYNTHESIS
   if (DEPTH != 2 * NUM_SLOTS) begin : g_depth_chk
@@ -42,7 +45,9 @@ module dispatch_disbuf
 `endif
 
   // ---- state registers ----
-  dis_inst_t               buf_q [DEPTH];
+  dis_inst_t               buf_q      [DEPTH];
+  dis_dec_t                head_dec_q [NUM_SLOTS];
+  dis_dec_t                head_dec_d [NUM_SLOTS];
   logic [PTR_W-1:0]        head_q, head_d;
   logic [PTR_W-1:0]        tail_q, tail_d;
   logic [CNT_W-1:0]        cnt_d;
@@ -56,7 +61,7 @@ module dispatch_disbuf
 
   assign dis2ren_ready = ready_q;
 
-  // ---- banked readout: 8 x 2:1 half select (bank_hi_q) + 8 x 8:1 one-hot rotate (head_oh_q) ----
+  // ---- banked readout of wide payload: 8 x 2:1 (bank_hi_q) + 8 x 8:1 rotate (head_oh_q) ----
   logic [INST_W-1:0] bank_rd [NUM_SLOTS];
   always_comb begin
     for (int b = 0; b < NUM_SLOTS; b++) begin
@@ -67,6 +72,7 @@ module dispatch_disbuf
   for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_rd_lane
     logic [INST_W-1:0] rot_in [NUM_SLOTS];
     logic [INST_W-1:0] lane_bits;
+    dis_inst_t         lane_raw;
     for (genvar h = 0; h < NUM_SLOTS; h++) begin : g_rot
       localparam int B_IDX = (h + i) & (NUM_SLOTS - 1);
       assign rot_in[h] = bank_rd[B_IDX];
@@ -74,7 +80,11 @@ module dispatch_disbuf
     ttg_onehot_mux #(.N(NUM_SLOTS), .W(INST_W)) u_rd_rot (
       .sel(head_oh_q), .data(rot_in), .out(lane_bits)
     );
-    assign head_inst[i] = dis_inst_t'(lane_bits);
+    always_comb begin
+      lane_raw     = dis_inst_t'(lane_bits);
+      head_inst[i] = lane_raw;
+      head_inst[i].dec = head_dec_q[i];
+    end
   end
 
   // ---- banked sparse enqueue compaction: 8 shared 8:1 one-hot muxes + per-half WE ----
@@ -131,6 +141,56 @@ module dispatch_disbuf
     end
   end
 
+  // ---- pre-registered narrow head_dec_q[0..7]: t=0 head_q rotation + 1-gate fire_oh 9:1 mux ----
+  // Decouples head_dec_d from pop_n/head_d/head_oh_d/bank_hi_d: after late fire arrives, only
+  // 1-gate fire_oh[0..8] + 9:1 onehot mux sits before head_dec_q D-pin (~0.10 ns vs ~0.55 ns).
+  logic [DEC_W-1:0] ren_dec_bits [NUM_SLOTS];
+  always_comb begin
+    for (int j = 0; j < NUM_SLOTS; j++) ren_dec_bits[j] = ren_inst[j].dec;
+  end
+
+  logic [DEC_W-1:0] buf_next_dec [DEPTH];
+  for (genvar b = 0; b < NUM_SLOTS; b++) begin : g_wr_dec
+    logic [NUM_SLOTS-1:0] wr_lane_oh;
+    logic [DEC_W-1:0]     bank_wdec;
+    always_comb begin
+      for (int j = 0; j < NUM_SLOTS; j++) begin
+        wr_lane_oh[j] = ren_valid[j] && (enq_rank[j] == tail_k_q[b]);
+      end
+    end
+    ttg_onehot_mux #(.N(NUM_SLOTS), .W(DEC_W)) u_wr_dec_mux (
+      .sel(wr_lane_oh), .data(ren_dec_bits), .out(bank_wdec)
+    );
+    assign buf_next_dec[b]             = we_lo[b] ? bank_wdec : buf_q[b].dec;
+    assign buf_next_dec[NUM_SLOTS + b] = we_hi[b] ? bank_wdec : buf_q[NUM_SLOTS + b].dec;
+  end
+
+  logic [DEC_W-1:0] win_dec [DEPTH];
+  always_comb begin
+    for (int m = 0; m < DEPTH; m++) begin
+      win_dec[m] = buf_next_dec[head_q + PTR_W'(m)];
+    end
+  end
+
+  logic [NUM_SLOTS:0] fire_oh;
+  assign fire_oh[0] = !fire[0];
+  for (genvar k = 1; k < NUM_SLOTS; k++) begin : g_foh
+    assign fire_oh[k] = fire[k - 1] && !fire[k];
+  end
+  assign fire_oh[NUM_SLOTS] = fire[NUM_SLOTS - 1];
+
+  for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_dec_lane
+    logic [DEC_W-1:0] shift_in [NUM_SLOTS + 1];
+    logic [DEC_W-1:0] dec_bits;
+    for (genvar k = 0; k <= NUM_SLOTS; k++) begin : g_sh
+      assign shift_in[k] = win_dec[i + k];
+    end
+    ttg_onehot_mux #(.N(NUM_SLOTS + 1), .W(DEC_W)) u_dec_sh (
+      .sel(fire_oh), .data(shift_in), .out(dec_bits)
+    );
+    assign head_dec_d[i] = dis_dec_t'(dec_bits);
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       head_q    <= '0;
@@ -141,8 +201,9 @@ module dispatch_disbuf
       head_oh_q <= {{(NUM_SLOTS-1){1'b0}}, 1'b1};
       bank_hi_q <= '0;
       tail_hi_q <= '0;
-      for (int b = 0; b < NUM_SLOTS; b++) tail_k_q[b] <= BNK_W'(b);
-      for (int e = 0; e < DEPTH; e++)     buf_q[e]    <= '0;
+      for (int b = 0; b < NUM_SLOTS; b++) tail_k_q[b]   <= BNK_W'(b);
+      for (int i = 0; i < NUM_SLOTS; i++) head_dec_q[i] <= '0;
+      for (int e = 0; e < DEPTH; e++)     buf_q[e]      <= '0;
     end else begin
       head_q    <= head_d;
       tail_q    <= tail_d;
@@ -156,6 +217,9 @@ module dispatch_disbuf
         tail_k_q[b] <= tail_k_d[b];
         if (we_lo[b]) buf_q[b]             <= dis_inst_t'(bank_wdata[b]);
         if (we_hi[b]) buf_q[NUM_SLOTS + b] <= dis_inst_t'(bank_wdata[b]);
+      end
+      for (int i = 0; i < NUM_SLOTS; i++) begin
+        head_dec_q[i] <= head_dec_d[i];
       end
     end
   end
@@ -180,6 +244,8 @@ module dispatch_disbuf
       for (int i = 0; i < NUM_SLOTS; i++) begin
         assert (valid_q[i] == (cnt_q > CNT_W'(i)))
           else $error("[dispatch_disbuf] valid_q[%0d]=%b mismatch cnt_q=%0d", i, valid_q[i], cnt_q);
+        assert (!valid_q[i] || (head_dec_q[i] == buf_q[head_q + PTR_W'(i)].dec))
+          else $error("[dispatch_disbuf] head_dec_q[%0d] != buf_q[%0d].dec", i, head_q + PTR_W'(i));
         assert (!fire[i] || valid_q[i])
           else $error("[dispatch_disbuf] fire[%0d] without valid_q", i);
         if (i > 0) begin

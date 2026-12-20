@@ -9,6 +9,11 @@ depth: 12nm PDK 真实 DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `SMIC12_ULVT=0`, Ti
 
 # isu 设计文档
 
+> **2026-12-20 `rtl/w4b-prf-dis-isu`（Wave 4 W4-7：0-cycle 消除 `u_compact` 35→8 压紧链 + `isu_iq` 并行 17 路 `enq_wake` CAM 与同拍 `enq_cancel`）**：
+> 1. **`isu_wake_src.sv` 按口直出 FP 延迟唤醒（取代 35→8 `isu_wake_compact`）**：`FP_REQ_UNITS = 5` 个端口中前 4 口（Port 2/3/13/14）受 `isu_wb_gate` 保证每拍至多 1 槽到期（严格 `$onehot0(p_wv)`），直接用 7:1 独热 mux 输出至 `fpw[0..3]`；末口（Port 15，含 FDIV 与 FMA/FMISC）至多 2 槽同拍到期（`$countones(p_wv) <= 2`），用 `ttg_pick_k #(.N(7), .K(2))` 输出至 `fpw[4..5]`，其余 `fpw[6..7]` 绑 0（附 SVA 断言）；`iss_awake_wake_preg` 出口延迟由 0.84 ns 压至 ~0.18 ns（同时解除 `dispatch/u_busy_table` 1.08 ns 瓶颈），严格 0 周期等价；
+> 2. **`isu.sv` + `isu_iq.sv` 入队并行 17 路慢唤醒 CAM（取代 256:1 `woken_slow_int` 索引）**：`isu.sv` 将 `SLOW_INT_N = 17` 路慢整型唤醒按域预资格化为 `slow_int_enq_v` / `slow_int_enq_p` 送入各 `isu_iq`，入队 4 路 `enq_wake1/2` 改用 17 路 8-bit 并行比较替代 256:1 位图多路器（`u_store` 存槽唤醒保持原 256-bit 位图不变），大幅压低 `dis2iss_req_uop → enq_wake → wait_q`；
+> 3. **`isu_iq.sv` 入队并行叠加同拍 `enq_cancel1/2/3`**：配合 `dispatch_core.sv` 将 `cancel_int/cancel_fp` 移出 `dispatch_src_busy`，`isu_iq.sv` 在入队口并行比对 `cancel_valid/preg`（4 路 LSU）与 `fast_cancel_valid_chk/preg_chk`（6 路 ALU）并入 `enq_wait*_n`，整核严格 0 周期位精确等价。
+
 > **2026-12-16 `rtl/w2-prf-isu`（P0-3 Wall B 解耦：切断 `prf2iss_rf_cancel → isu_wb_gate / div_busy_eff / isu_fp_gate → IQ select → fast_wake` 组合长链）**：
 > 1. **`isu_wb_gate` 去除同拍 `rf_cancel` 预留释放**：删除 `reserve_rf_park`、`rf_cancel` 端口与 `spec_rf_q` 寄存器，`spec_cancel` 仅响应早到 LSU `cancel_valid`（~0.04 ns）；在极罕见的 MUL/I2F 整数 PRF bank 冲突（~0.01%）下保守保留单口写回占槽 1–2 拍直至自然移出，彻底切断 `iss_rr → prf_bank_arb → prf2iss_rf_cancel → u_wb_gate/cls_free → IQ_INT0/1 → grant_fw_preg → fast_wake` 的 `1.45 ns`（59 级）Wall B 主路径；
 > 2. **`div_busy_eff` 与 `div_keep` 解耦（零死锁）**：`isu.sv` 中组合态 `div_busy_eff` 仅响应 LSU `lsu2iss_cancel_valid`（切断 `prf2iss_rf_cancel[1] → div_busy_eff → iss_cls_free[1][2..3] → IQ_INT0 select → fast_wake` 隐藏孪生路径），同时在寄存次态 `div_keep` 中保留 `!(div_rf_park_q && prf2iss_rf_cancel[1])` 以在时钟沿清零 `div_busy_q`，确保 DIV 冲突后仅保守阻塞背靠背 DIV 1 拍、绝不死锁；

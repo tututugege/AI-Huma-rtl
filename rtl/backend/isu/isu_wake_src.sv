@@ -162,9 +162,19 @@ module isu_wake_src
 
   // Per-port private countdown slots (one request per cycle each): no cross-port 5-way allocation on the FP grant path.
   // Max in-flight per port: I2F=3, FMA/FMISC=FP_FMA_LAT, FDIV(1)+FMISC(2)=3 -> FP_PORT_SLOTS private slots/port.
+  // Direct per-port FPW output replaces 35->8 isu_wake_compact: ports 0..FP_REQ_UNITS-2 are strictly onehot0
+  // (guaranteed by isu_wb_gate), while FP_LAST (with FDIV + FMA/FMISC) has <=2 simultaneous wakes -> 2 channels.
+`ifndef SYNTHESIS
+  if (FP_REQ_UNITS + 1 > FPW_CH) begin : g_fpw_chk
+    $error("isu_wake_src: direct per-port FPW requires FP_REQ_UNITS + 1 <= FPW_CH");
+  end
+`endif
   localparam int FP_TOT_SLOTS  = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [FP_TOT_SLOTS-1:0]      fp_slot_valid;
   logic [PRF_IDX_WIDTH-1:0]     fp_slot_preg [FP_TOT_SLOTS];
+  logic [FPW_CH-1:0]            fpw_valid;
+  logic [PRF_IDX_WIDTH-1:0]     fpw_preg [FPW_CH];
+
   for (genvar r = 0; r < FP_REQ_UNITS; r++) begin : g_fp_port
     logic [FP_PORT_SLOTS-1:0] p_wv;
     logic [PRF_IDX_WIDTH-1:0] p_wp [FP_PORT_SLOTS];
@@ -178,15 +188,43 @@ module isu_wake_src
       assign fp_slot_valid[r * FP_PORT_SLOTS + s] = p_wv[s];
       assign fp_slot_preg[r * FP_PORT_SLOTS + s]  = p_wp[s];
     end
+    if (r < FP_REQ_UNITS - 1) begin : g_fpw_1
+      assign fpw_valid[r] = |p_wv;
+      ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_fpw_mux (
+        .sel(p_wv), .data(p_wp), .out(fpw_preg[r]));
+`ifndef SYNTHESIS
+      always_ff @(posedge clk) if (rst_n) begin
+        assert ($onehot0(p_wv))
+          else $error("[isu_wake_src] FP port %0d had multiple simultaneous wakes: %b", r, p_wv);
+      end
+`endif
+    end else begin : g_fpw_2
+      logic [FP_PORT_SLOTS-1:0] last_pick [2];
+      logic [1:0]               last_v;
+      ttg_pick_k #(.N(FP_PORT_SLOTS), .K(2)) u_fpw_pick (
+        .req(p_wv), .pick_oh(last_pick), .valid(last_v));
+      for (genvar k = 0; k < 2; k++) begin : g_k
+        assign fpw_valid[r + k] = last_v[k];
+        ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_fpw_mux (
+          .sel(last_pick[k]), .data(p_wp), .out(fpw_preg[r + k]));
+      end
+`ifndef SYNTHESIS
+      always_ff @(posedge clk) if (rst_n) begin
+        assert ($countones(p_wv) <= 2)
+          else $error("[isu_wake_src] FP_LAST port %0d had >2 simultaneous wakes: %b", r, p_wv);
+      end
+`endif
+    end
+  end
+
+  for (genvar c = FP_REQ_UNITS + 1; c < FPW_CH; c++) begin : g_fpw_tie
+    assign fpw_valid[c] = 1'b0;
+    assign fpw_preg[c]  = '0;
   end
 
   assign fp_raw_valid = fp_slot_valid;
   assign fp_raw_preg  = fp_slot_preg;
 
-  logic [FPW_CH-1:0]        fpw_valid;
-  logic [PRF_IDX_WIDTH-1:0] fpw_preg [FPW_CH];
-  isu_wake_compact #(.N(FP_TOT_SLOTS), .M(FPW_CH)) u_compact (
-    .clk(clk), .in_valid(fp_slot_valid), .in_preg(fp_slot_preg), .out_valid(fpw_valid), .out_preg(fpw_preg));
   for (genvar c = 0; c < FPW_CH; c++) begin : g_ch
     assign wake_valid[FP_WAKE_BASE + c] = fpw_valid[c];
     assign wake_preg[FP_WAKE_BASE + c]  = fpw_preg[c];

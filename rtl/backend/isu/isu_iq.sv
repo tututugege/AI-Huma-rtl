@@ -19,7 +19,8 @@ module isu_iq
   parameter int SRC2_DOM  = 0,      // 0 = INT, 1 = FP, 2 = BOTH
   parameter int FP_TAGS    = FPRF_NUM,
   parameter int INT_W      = $clog2(PRF_NUM),
-  parameter int CANCEL_N   = LSU_LDU_COUNT
+  parameter int CANCEL_N   = LSU_LDU_COUNT,
+  parameter int SLOW_INT_N = 17
 ) (
   input  logic                     clk,
   input  logic                     rst_n,
@@ -28,6 +29,8 @@ module isu_iq
   input  logic [PRF_NUM-1:0]       woken_slow_int,
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: domain/IQ-specific wake & RF-park inputs unused in some IQ types
+  input  logic [SLOW_INT_N-1:0]    slow_int_enq_v,
+  input  logic [INT_W-1:0]         slow_int_enq_p  [SLOW_INT_N],
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_int_v,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_fp_v,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l2_int_v,
@@ -435,16 +438,35 @@ module isu_iq
     for (int p = 0; p < NP; p++) granted_slot = granted_slot | granted_by_port[p];
   end
 
-  // ---- enqueue: dispatch uop, wake-up of this cycle folded in, slot allocation ----
+  // ---- enqueue: dispatch uop, wake-up and same-cycle cancel folded in, slot allocation ----
   localparam int FP_W = (FP_TAGS > 1) ? $clog2(FP_TAGS) : 1;
+  // Direct 17-ch 8-bit CAM for late dis2iss enqueue preg (avoids 256:1 woken_slow_int mux on critical path)
   function automatic logic enq_int_slow(input logic [PRF_IDX_WIDTH-1:0] preg);
-    return (preg < PRF_IDX_WIDTH'(PRF_NUM)) ? woken_slow_int[preg[INT_W-1:0]] : 1'b0;
+    logic hit;
+    hit = 1'b0;
+    for (int k = 0; k < SLOW_INT_N; k++)
+      hit = hit || (slow_int_enq_v[k] && (slow_int_enq_p[k] == preg[INT_W-1:0]));
+    return (preg < PRF_IDX_WIDTH'(PRF_NUM)) && hit;
   endfunction
   function automatic logic enq_fp_slow(input logic [PRF_IDX_WIDTH-1:0] preg);
     logic [PRF_IDX_WIDTH-1:0] idx;
     idx = preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
     return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)) ? woken_slow_fp[idx[FP_W-1:0]] :
         1'b0;
+  endfunction
+  function automatic logic enq_lsu_cancel(input logic [PRF_IDX_WIDTH-1:0] preg);
+    logic hit;
+    hit = 1'b0;
+    for (int k = 0; k < CANCEL_N; k++)
+      hit = hit || (cancel_valid[k] && (cancel_preg[k] == preg));
+    return hit;
+  endfunction
+  function automatic logic enq_alu_cancel(input logic [PRF_IDX_WIDTH-1:0] preg);
+    logic hit;
+    hit = 1'b0;
+    for (int a = 0; a < ALU_NUM; a++)
+      hit = hit || (fast_cancel_valid_chk[a] && (fast_cancel_preg_chk[a] == preg));
+    return (preg != '0) && hit;
   endfunction
 
   for (genvar w = 0; w < DW; w++) begin : g_enq
@@ -468,14 +490,15 @@ module isu_iq
       assign enq_byp1[w]    = '0;
       assign enq_mul1[w]    = 2'b00;
     end else if (SRC1_DOM == 1) begin : g_e1_fp
-      logic e1_lsu_woken;
+      logic e1_lsu_woken, e1_cancel;
       assign e1_lsu_woken   = (|(lsu_l1_fp_v & h1_l1_eq)) || (|(lsu_l2_fp_v & h1_l2_eq));
+      assign e1_cancel      = enq_lsu_cancel(enq[w].uop.src1_preg);
       assign enq_wake1[w]   = enq_fp_slow(enq[w].uop.src1_preg) || e1_lsu_woken;
       assign enq_byp1[w]    = '0;
       assign enq_mul1[w]    = 2'b00;
-      assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && enq[w].src1_busy);
+      assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && (enq[w].src1_busy || e1_cancel));
     end else begin : g_e1_int
-      logic e1_lsu_woken;
+      logic e1_lsu_woken, e1_cancel;
       logic [ALU_NUM-1:0] e1_fast_m, e1_slow_m;
       always_comb begin
         e1_slow_m = '0;
@@ -485,20 +508,21 @@ module isu_iq
           e1_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src1_preg[INT_W-1:0]);
       end
       assign e1_lsu_woken   = (|(lsu_l1_int_v & h1_l1_eq)) || (|(lsu_l2_int_v & h1_l2_eq));
+      assign e1_cancel      = enq_lsu_cancel(enq[w].uop.src1_preg) || enq_alu_cancel(enq[w].uop.src1_preg);
       assign enq_wake1[w]   = enq_int_slow(enq[w].uop.src1_preg) || (|e1_fast_m) || e1_lsu_woken;
       assign enq_byp1[w]    = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
                               ? (e1_slow_m | e1_fast_m) : '0;
       assign enq_mul1[w]    = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
                               ? {e1_slow_m[2], e1_slow_m[0]} : 2'b00;
-      // Active-low single-stage NAND2 (fanout=1 on late dis2iss src*_busy) feeds NOR2 in u_store directly,
-      // avoiding AND2+INV double inversion across the u_store boundary and isolating from all wake cones.
-      assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && enq[w].src1_busy);
+      assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && (enq[w].src1_busy || e1_cancel));
     end
 
     if (HAS_SRC2) begin : g_e2
+      logic e2_cancel;
       if (SRC2_DOM == 1) begin : g_e2_fp
         logic e2_lsu_woken;
         assign e2_lsu_woken = (|(lsu_l1_fp_v & h2_l1_eq)) || (|(lsu_l2_fp_v & h2_l2_eq));
+        assign e2_cancel    = enq_lsu_cancel(enq[w].uop.src2_preg);
         assign enq_wake2[w] = enq_fp_slow(enq[w].uop.src2_preg) || e2_lsu_woken;
         assign enq_byp2[w]  = '0;
         assign enq_mul2[w]  = 2'b00;
@@ -516,6 +540,7 @@ module isu_iq
         assign e2_slow_woken = e2_is_int ? enq_int_slow(enq[w].uop.src2_preg) : enq_fp_slow(enq[w].uop.src2_preg);
         assign e2_lsu_woken  = e2_is_int ? ((|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq)))
                                          : ((|(lsu_l1_fp_v  & h2_l1_eq)) || (|(lsu_l2_fp_v  & h2_l2_eq)));
+        assign e2_cancel     = enq_lsu_cancel(enq[w].uop.src2_preg) || enq_alu_cancel(enq[w].uop.src2_preg);
         assign enq_wake2[w]  = e2_slow_woken || (|e2_fast_m) || e2_lsu_woken;
         assign enq_byp2[w]   = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
                                ? (e2_slow_m | e2_fast_m) : '0;
@@ -532,13 +557,14 @@ module isu_iq
             e2_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
         end
         assign e2_lsu_woken = (|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq));
+        assign e2_cancel    = enq_lsu_cancel(enq[w].uop.src2_preg) || enq_alu_cancel(enq[w].uop.src2_preg);
         assign enq_wake2[w] = enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m) || e2_lsu_woken;
         assign enq_byp2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
                               ? (e2_slow_m | e2_fast_m) : '0;
         assign enq_mul2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
                               ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
       end
-      assign enq_wait2_n[w] = !(enq_valid[w] && enq[w].uop.src2_en && enq[w].src2_busy);
+      assign enq_wait2_n[w] = !(enq_valid[w] && enq[w].uop.src2_en && (enq[w].src2_busy || e2_cancel));
     end else begin : g_no_e2
       assign enq_wait2_n[w] = 1'b1;
       assign enq_wake2[w]   = 1'b0;
@@ -547,10 +573,11 @@ module isu_iq
     end
 
     if (HAS_SRC3) begin : g_e3
-      logic e3_lsu_woken;
+      logic e3_lsu_woken, e3_cancel;
       assign e3_lsu_woken   = (|(lsu_l1_fp_v & h3_l1_eq)) || (|(lsu_l2_fp_v & h3_l2_eq));
+      assign e3_cancel      = enq_lsu_cancel(enq[w].uop.src3_preg);
       assign enq_wake3[w]   = enq_fp_slow(enq[w].uop.src3_preg) || e3_lsu_woken;
-      assign enq_wait3_n[w] = !(enq_valid[w] && enq[w].uop.src3_en && enq[w].src3_busy);
+      assign enq_wait3_n[w] = !(enq_valid[w] && enq[w].uop.src3_en && (enq[w].src3_busy || e3_cancel));
     end else begin : g_no_e3
       assign enq_wait3_n[w] = 1'b1;
       assign enq_wake3[w]   = 1'b0;
