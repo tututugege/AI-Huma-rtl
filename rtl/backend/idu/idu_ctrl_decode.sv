@@ -40,11 +40,12 @@ module idu_ctrl_decode (
                           INST_SRET = 32'h10200073, INST_WFI = 32'h10500073;
   localparam logic [4:0] AMO_LR = 5'b00010, AMO_SC = 5'b00011;   // funct7[6:2]
 
-  // CSR addresses implemented by the reference CSR file (Ref: Exu/include/Csr.h enum_number_csr_code, 21 entries)
-  localparam int NUM_KNOWN_CSR = 21;
+  // CSR addresses implemented by the CSR file (21 core + 10 standard RO-0 CSRs = 31 entries)
+  localparam int NUM_KNOWN_CSR = 31;
   localparam logic [11:0] KNOWN_CSR [NUM_KNOWN_CSR] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302, 12'h141,
-    12'h105, 12'h142, 12'h140, 12'h143, 12'h100, 12'h104, 12'h144, 12'h180, 12'hf14, 12'h301};
+    12'h105, 12'h142, 12'h140, 12'h143, 12'h100, 12'h104, 12'h144, 12'h180, 12'hf14, 12'h301,
+    12'hf11, 12'hf12, 12'hf13, 12'hf15, 12'h310, 12'h30a, 12'h31a, 12'h10a, 12'h306, 12'h106};
   // fflags / frm / fcsr: executed by the function model, no timing effect here; every other CSR outside KNOWN_CSR traps
   localparam logic [11:0] CSR_FFLAGS = 12'h001, CSR_FCSR = 12'h003;
 

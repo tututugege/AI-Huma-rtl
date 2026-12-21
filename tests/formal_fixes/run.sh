@@ -19,6 +19,7 @@ verilator --binary --timing -j 4 -Wno-fatal \
   rtl/backend/csr/csr_trap_class.sv \
   rtl/backend/csr/csr_trap_target.sv \
   rtl/backend/csr/csr_trap.sv \
+  rtl/backend/csr/csr_read.sv \
   rtl/backend/csr/csr_wbuf.sv \
   rtl/backend/csr/csr_regfile.sv \
   rtl/backend/tlb_mmu/tlb_mmu_pkg.sv \

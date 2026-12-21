@@ -22,6 +22,7 @@
 //   D12_mip_seip_sw_ext       : mip.SEIP software bit preserved when external SEIP is low, OR'd when high
 //   D13_mstatus_sd_ro         : mstatus/sstatus SD (bit 31) is read-only summary of FS/XS
 //   D19_m_sync_no_deleg       : M-mode synchronous exceptions never delegate to S-mode
+//   G01_G05_csr_avail         : 10 standard RO-0 CSRs (mvendorid..scounteren) decode legal and read 0
 module formal_fixes_tb;
   import lsu_pkg::*;
   import csr_pkg::*;
@@ -138,6 +139,11 @@ module formal_fixes_tb;
     .inj_timer_valid(1'b0), .inj_timer(1'b0),
     .regs(rf_regs)
   );
+
+  // ---- DUT: csr_read (G01..G05) ----
+  logic [11:0] rd_csr_idx = 12'd0;
+  logic [31:0] rd_csr_data;
+  csr_read u_csr_read (.idx(rd_csr_idx), .regs(rf_regs), .rdata(rd_csr_data));
 
   // ---- DUT: lsu_lrsc (PRECOND_lrsc_flush) ----
   logic           lrsc_valid_q, lrsc_valid_i = 1'b0, lrsc_flush = 1'b0, lrsc_pf = 1'b0, lrsc_mispred = 1'b0;
@@ -541,8 +547,26 @@ module formal_fixes_tb;
             $sformatf("ill(m=%0b,s=%0b) pfl(m=%0b,s=%0b)", ill_m, ill_s, pfl_m, pfl_s));
     end
 
+    // =========================================================================
+    // [G01..G05] 10 standard RO-0 CSRs decode legal and read 0
+    // =========================================================================
+    begin
+      localparam logic [11:0] ADD_CSRS [10] = '{
+        12'hf11, 12'hf12, 12'hf13, 12'hf15, 12'h310, 12'h30a, 12'h31a, 12'h10a, 12'h306, 12'h106
+      };
+      logic all_ok;
+      all_ok = 1'b1;
+      for (int i = 0; i < 10; i++) begin
+        dec_inst   = {ADD_CSRS[i], 5'd0, 3'b010, 5'd5, 7'b1110011}; // csrrs x5, csr, x0
+        rd_csr_idx = ADD_CSRS[i];
+        #1;
+        if (dec_illegal || (rd_csr_data != 32'd0)) all_ok = 1'b0;
+      end
+      check("G01_G05_csr_avail", all_ok, "one or more G01-G05 CSRs failed decode or read-0");
+    end
+
     if (fail_cnt == 0) begin
-      $display("FORMAL_FIXES_TB: ALL 21 TESTS PASSED");
+      $display("FORMAL_FIXES_TB: ALL 22 TESTS PASSED");
       $finish;
     end else begin
       $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);

@@ -27,16 +27,20 @@ package csr_pkg;
   localparam logic [31:0] MISA_RESET = 32'h40141103;  // U/S/M RV32IAMB
 
   // ---- CSR address table: address, backing register, write mask, read mask ----
-  localparam int NENT = 21;
+  // Includes read-only-zero standard CSRs: mvendorid(f11), marchid(f12), mimpid(f13), mconfigptr(f15),
+  // mstatush(310), menvcfg(30a), menvcfgh(31a), senvcfg(10a), mcounteren(306), scounteren(106).
+  localparam int NENT = 31;
   localparam logic [11:0] ENT_ADDR [NENT] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302,
     12'h141, 12'h105, 12'h142, 12'h140, 12'h143, 12'h180, 12'hf14, 12'h301,
-    12'h100, 12'h104, 12'h144
+    12'h100, 12'h104, 12'h144,
+    12'hf11, 12'hf12, 12'hf13, 12'hf15, 12'h310, 12'h30a, 12'h31a, 12'h10a, 12'h306, 12'h106
   };
   localparam int ENT_REG [NENT] = '{
     R_MTVEC, R_MEPC, R_MCAUSE, R_MIE, R_MIP, R_MTVAL, R_MSCRATCH, R_MSTATUS, R_MIDELEG, R_MEDELEG,
     R_SEPC, R_STVEC, R_SCAUSE, R_SSCRATCH, R_STVAL, R_SATP, R_MHARTID, R_MISA,
-    R_MSTATUS, R_MIE, R_MIP
+    R_MSTATUS, R_MIE, R_MIP,
+    R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID
   };
   localparam logic [31:0] MSTATUS_WMASK = 32'h007FF9BB;  // SD (bit 31) is read-only summary of FS/XS
   localparam logic [31:0] SSTATUS_WMASK = 32'h000DE133;
@@ -50,23 +54,26 @@ package csr_pkg;
   localparam logic [31:0] MEDELEG_WMASK = 32'h0000B3FF;  // medeleg (excludes reserved bit 10, M-ecall bit 11, bit 14)
   localparam logic [31:0] SIP_WMASK     = 32'h00000002;  // SSIP
   localparam logic [31:0] EPC_WMASK     = 32'hFFFFFFFC;  // mepc / sepc (IALIGN=32: bits [1:0] hardwired 0)
-  localparam logic [31:0] ZERO_MASK     = 32'h00000000;  // read-only CSRs (mhartid, misa)
+  localparam logic [31:0] ZERO_MASK     = 32'h00000000;  // read-only / RO-0 CSRs
   localparam logic [31:0] ALL_ONES      = 32'hFFFFFFFF;
   localparam logic [31:0] ENT_WMASK [NENT] = '{
     ALL_ONES, EPC_WMASK, ALL_ONES, MIE_WMASK, MIP_WMASK, ALL_ONES, ALL_ONES, MSTATUS_WMASK, DELEG_MASK, MEDELEG_WMASK,
     EPC_WMASK, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ZERO_MASK, ZERO_MASK,
-    SSTATUS_WMASK, DELEG_MASK, SIP_WMASK
+    SSTATUS_WMASK, DELEG_MASK, SIP_WMASK,
+    ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK
   };
   localparam logic [31:0] ENT_RMASK [NENT] = '{
     ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
     ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
-    SSTATUS_MASK, DELEG_MASK, DELEG_MASK
+    SSTATUS_MASK, DELEG_MASK, DELEG_MASK,
+    ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK
   };
   // entries that are additionally masked by mideleg (sie, sip)
   localparam logic ENT_DELEG [NENT] = '{
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
-    1'b0, 1'b1, 1'b1
+    1'b0, 1'b1, 1'b1,
+    1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0
   };
 
   // ---- privilege levels ----
