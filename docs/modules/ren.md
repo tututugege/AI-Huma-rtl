@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-21 Wave 6 `W6-C`（`ren_free_list.sv` 退休恢复 `ge_commit_base` 预计算，0 周期）**：
+> - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `rob/rd_onehot_q[1][27] → rob_bcast_interrupt (0.47 ns) → u_ren/alloc_commit_total (0.72 ns) → u_fp/u_fl/{head_commit_d, ring_diff, XOR3V2} → free_ge_q[6]/D` 达 `1.1025 ns`（`u_fp/u_fl` 内耗时 `380 ps`）；
+> - 在 `ren_free_list.sv`（INT 与 FP 共享，外部端口不变）内利用不变式 `0 <= free_commit_rec + alloc_commit_total < NUM`（INT: `223+4<256`，FP: `64+4<96`）提前由 `tail_d` 与 `head_commit_q` 计算无 `alloc_commit_total` 依赖的 `free_commit_base = ring_diff(tail_d, head_commit_q)` 及其温度计位图 `ge_commit_base[1..N+C]`；晚到的 `alloc_commit_total` 仅译码为 5-bit 独热码 `alloc_commit_oh[0..C]`，通过单级与或 `|(alloc_commit_oh & ge_commit_base[k +: C+1])` 直接得到 `free_ge_commit[k]`，彻底消除 `u_fp/u_fl` 内的模 96 加减与 `XOR3V2`。补齐 `a_fl_commit_base_ok` / `a_fl_commit_rec_eq` SVA 断言。
+
 > **2026-12-20 Wave 4 W4-D（`rtl/w4d-rob-ren`，W4-8A `rob_commit_valid → ren_ckpt_ctl → ren_log/bank_rd_q` 0 周期解耦）**：
 > - 针对 `rob_commit_valid`（0.43 ns 到达）串行穿行 `ren_ckpt_ctl`（`u_cmt_pc` + 9-bit 加法 + `pack_log_rd` 5→32 译码）与 `ren_log`（32:1 one-hot mux → `bank_rd_q`，总计 1.09 ns）的 100% LVT 硬墙，实施纯 0 周期并行重构（`0.00%` IPC 开销，与原逻辑逐拍逐位完全等价）：
 >   1. `ren_ckpt_ctl.sv` 将 `ren_log` 读通道拆分为无 `commit_valid` 依赖的 A 路（`flush / mispred / walk_cont / cur_head`）与纯 FF 的 B 路（`rd_cur_base_oh / rd_cur_use_next`，对应当前队头各 bank 下一行），同时用 1 门热码前缀差分 `cmt_n_oh[0..8]` 替代 `u_cmt_pc` 驱动预计算 `head_cand[0..8]`、`log_ge_*_cand[0..8]` 与检查点退休判定 `retire_k`；仅输出 1-bit/bank 晚选信号 `rd_bank_adv[0..7]`（`norm_cmt_en & |(hb_oh & commit_valid)`）；

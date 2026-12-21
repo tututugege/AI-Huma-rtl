@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同�
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
 
+> **2026-12-21 Wave 6 `W6-C`（`ibuf.sv` 无 XOR 一热秩树 + 空旁路末级 MUX 合并，0 周期，保留空旁路）**：
+> - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `front2ftq_valid[10] → u_ctrl/hi_rank[4][2]（XNOR2+XOR2，130 ps）→ u_ibuf/hi_pay → bp_pay → is_empty → issue_entry[3]` 耗时 `380 ps`；
+> - 保留 `ibuf` 空旁路（`EXP-098` 去旁路损失 `-0.63%` IPC），在 `ibuf.sv` 内直接由 `front_valid` 以 2-bit 对和（`p01/p23/p45/p67`）无 `XOR` 树生成 `lo_sel / hi_sel` 一热选择信号，消除 `hi_rank` 二进制 `popcount → == k` 往返；并将 `issue_entry[i]` 改写为 `(is_empty & ~lo_gt[i]) ? s2_0 : (is_empty ? lo_pay[i] : buf_entry[i])`，把纯 FF `is_empty` 移到晚到达 `s2_0` 之前，使 `s2_0` 只经 1 级末级 2:1 MUX。外部端口不变，严格 0 周期逐位等价。
+
 ## 1. 职责
 
 前端和后端之间的缓冲，由两部分组成：

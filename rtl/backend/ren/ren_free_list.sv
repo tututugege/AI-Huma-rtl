@@ -248,10 +248,19 @@ module ren_free_list
   // ---- pointers & pre-registered free_count / free_ge ----
   // Precompute 2*N-bit thermometer ge_hold[m] = (free_hold >= m) independently of shift_raw (free_hold <= NUM-RESV
   // never wraps modulo NUM); free_ge_taken[k] = ge_hold[k + shift_raw] selects straight off 1-hot shift_oh.
-  ptr_t       rec_head, head_taken, free_after_pop, free_taken, free_hold;
-  ptr_t       free_commit_rec, free_ckpt_rec, free_ptrs_rec;
+  // Wave 6 W6-C: similarly decouple late alloc_commit_total (from rob_bcast_interrupt) off the mod-NUM
+  // commit-recovery path: precompute free_commit_base = ring_diff(tail_d, head_commit_q) and its thermometer
+  // ge_commit_base[1..N+C] purely from FFs (for FP), then select free_ge_commit[k] via 1-hot alloc_commit_oh.
+  ptr_t         rec_head, head_taken, free_after_pop, free_taken, free_hold;
+  ptr_t         free_commit_base, free_commit_rec, free_ckpt_rec, free_ptrs_rec;
   logic [2*N:1] ge_hold;
-  logic [N:1]   free_ge_rec, free_ge_taken, free_ge_hold;
+  logic [N+C:0] ge_commit_base;
+  logic [C:0]   alloc_commit_oh;
+  logic [N:1]   free_ge_commit, free_ge_ckpt, free_ge_rec, free_ge_taken, free_ge_hold;
+
+  for (genvar a = 0; a <= C; a++) begin : g_ac_oh
+    assign alloc_commit_oh[a] = (alloc_commit_total == CW'(a));
+  end
 
   always_comb begin
     head_commit_d  = ring_add(head_commit_q, ptr_t'(alloc_commit_total));
@@ -259,25 +268,31 @@ module ren_free_list
     rec_head       = flush ? head_commit_d : (ckpt_hit ? ptr_t'(ckpt_head) : head_commit_d);
     head_taken     = ring_add(head_q, ptr_t'(shift_raw));
 
-    free_after_pop = free_count_q - ptr_t'(shift_raw);
-    free_taken     = free_after_pop + ptr_t'(reclaim_total);
-    free_hold      = free_count_q   + ptr_t'(reclaim_total);
-    free_ckpt_rec  = ring_diff(tail_d, ptr_t'(ckpt_head));
-    if (POW2) begin
-      free_commit_rec = (tail_d - head_commit_q) - ptr_t'(alloc_commit_total);
-    end else begin
-      free_commit_rec = (reclaim_total == alloc_commit_total) ? ring_diff(tail_q, head_commit_q)
-                                                              : ring_diff(tail_d, head_commit_d);
-    end
-    free_ptrs_rec = (flush || !ckpt_hit) ? free_commit_rec : free_ckpt_rec;
+    free_after_pop   = free_count_q - ptr_t'(shift_raw);
+    free_taken       = free_after_pop + ptr_t'(reclaim_total);
+    free_hold        = free_count_q   + ptr_t'(reclaim_total);
+    free_ckpt_rec    = ring_diff(tail_d, ptr_t'(ckpt_head));
+    free_commit_base = ring_diff(tail_d, head_commit_q);
+    free_commit_rec  = ring_diff(free_commit_base, ptr_t'(alloc_commit_total));
+    free_ptrs_rec    = (flush || !ckpt_hit) ? free_commit_rec : free_ckpt_rec;
 
     for (int m = 1; m <= 2*N; m++) begin
       ge_hold[m] = (free_hold >= ptr_t'(m));
     end
+    ge_commit_base[0] = 1'b1;
+    for (int m = 1; m <= N + C; m++) begin
+      ge_commit_base[m] = (free_commit_base >= ptr_t'(m));
+    end
     for (int k = 1; k <= N; k++) begin
-      free_ge_rec[k]   = (free_ptrs_rec >= ptr_t'(k));
-      free_ge_hold[k]  = ge_hold[k];
-      free_ge_taken[k] = |(shift_oh & ge_hold[k +: N+1]);
+      logic [C:0] term_k;
+      for (int a = 0; a <= C; a++) begin
+        term_k[a] = ge_commit_base[k + a] | ~ge_commit_base[a];
+      end
+      free_ge_commit[k] = |(alloc_commit_oh & term_k);
+      free_ge_ckpt[k]   = (free_ckpt_rec >= ptr_t'(k));
+      free_ge_rec[k]    = (flush || !ckpt_hit) ? free_ge_commit[k] : free_ge_ckpt[k];
+      free_ge_hold[k]   = ge_hold[k];
+      free_ge_taken[k]  = |(shift_oh & ge_hold[k +: N+1]);
     end
 
     // Final 2:1 muxes on shift_en (recovery flush/mispred overrides)
@@ -352,6 +367,11 @@ module ren_free_list
     ((PW + 1)'(free_count_q) + (PW + 1)'(reclaim_total)) < (PW + 1)'(NUM))
     else $error("[REN_FL] free_hold wrap: free_count_q=%0d reclaim_total=%0d NUM=%0d",
                 free_count_q, reclaim_total, NUM);
+
+  a_fl_commit_rec_eq: assert property (@(posedge clk) disable iff (!rst_n)
+    free_commit_rec == ring_diff(tail_d, head_commit_d))
+    else $error("[REN_FL] free_commit_rec=%0d != ring_diff(tail_d=%0d, head_commit_d=%0d)=%0d",
+                free_commit_rec, tail_d, head_commit_d, ring_diff(tail_d, head_commit_d));
 `endif
 
 endmodule

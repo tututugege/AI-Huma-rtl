@@ -9,6 +9,10 @@ depth: 27 层 / 10,144 单元（predecode，单模块综合，2026-11-21，`SYNT
 
 # predecode 设计文档（预译码、头修正、预测检查）
 
+> **2026-12-21 Wave 6 `W6-C`（`front_head_fix.sv` `base_eq` 末级因子化，0 周期）**：
+> - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `inst_fifo/head_q[base][36] → front_head_fix → front_top → ftq_ibuf → ibuf → idu → ren/u_pipe/s1_inst_q[3][imm]` 达 `1.10 ns`（`front_head_fix` 内 `base_eq` 后串联 9 级 `s2_v → s2_has_v → carry → chain → straddle → complete → keep → valid_o → ptype_o`，耗时 `310 ps`）；
+> - 将 64 位 `base_eq = (inst_e.base == pd_base_pc)`（拆分为 4×16b 平衡归约）彻底移至输出末级：先与 `base_eq` 并行算出 `carry_raw / chain_raw / straddle_raw_oh_raw / complete_oh_raw / straddle_oh_raw / keep_raw / valid_raw / ptype_raw / t_raw`，末级仅用单级与/选通门控 `valid_o / ptype_o / ptarget_o / carry / straddle / seq_next_o / group_end_pc`（`carry_low` 直取 `straddle_oh_raw`，因下游 `lh_new_valid` 已由 `straddle` 门控）。外部端口不变，严格 0 周期逐位等价。
+
 > **EXP-053 前端结构清理（Phase 1 + P2-2）升级**：
 > - `front_head_fix` 承接来自 `inst_fifo` 的紧凑原始半字流，统一做单份 `rvc_expand` + `predecode` 及 4 轮 Kogge-Stone `start_a`/`start_b` 前缀扫描（`` `ifdef SYNTHESIS `` 综合走并行树、仿真走快速扫描，与 `fe_clean_eq_tb` 65,536 全枚举双路径零差异），并用按 64B 行掩码对齐的 `s1_seq` 兼容错路奇地址；
 > - 跨 4KB 页 RVC 第二半字取指缺页改为输出显式 1-bit `pf_inst_hi`（替代原先写 `insts_o[0]=32'd2` 借 `diag_val[1]` 透传）；

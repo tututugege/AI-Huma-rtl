@@ -109,6 +109,66 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
   end
 
+  // Wave 6 W6-C: XOR-free 2-bit pair-sum one-hot rank tree directly from front_valid (eliminates
+  // hi_rank/lo_rank binary popcount -> == k round-trip while keeping empty-IBuf 0-cycle bypass).
+  function automatic logic [HALF_W-1:0] pair_conv(
+    input logic [HALF_W-1:0] a,
+    input logic [HALF_W-1:0] b,
+    input int                max_s
+  );
+    logic [HALF_W-1:0] r;
+    r = '0;
+    for (int s = 0; s <= max_s && s < HALF_W; s++) begin
+      logic t;
+      t = 1'b0;
+      for (int x = 0; x <= s && x <= 4; x++) begin
+        int y;
+        y = s - x;
+        if (y <= 4 && x < HALF_W && y < HALF_W) t |= (a[x] & b[y]);
+      end
+      r[s] = t;
+    end
+    return r;
+  endfunction
+
+  function automatic logic [HALF_W-1:0] rank_oh_half(input logic [HALF_W-2:0] fv, input int m);
+    logic [HALF_W-1:0] p01, p23, p45, p0123, p456, b0, b2, b4;
+    p01 = '0; p23 = '0; p45 = '0; b0 = '0; b2 = '0; b4 = '0;
+    b0[0] = ~fv[0]; b0[1] = fv[0];
+    p01[0] = ~fv[0] & ~fv[1]; p01[1] = fv[0] ^ fv[1]; p01[2] = fv[0] & fv[1];
+    p23[0] = ~fv[2] & ~fv[3]; p23[1] = fv[2] ^ fv[3]; p23[2] = fv[2] & fv[3];
+    p45[0] = ~fv[4] & ~fv[5]; p45[1] = fv[4] ^ fv[5]; p45[2] = fv[4] & fv[5];
+    b2[0] = ~fv[2]; b2[1] = fv[2];
+    b4[0] = ~fv[4]; b4[1] = fv[4];
+    p0123 = pair_conv(p01, p23, 4);
+    p456  = '0;
+    p456[0] = p45[0] & ~fv[6];
+    p456[1] = (p45[1] & ~fv[6]) | (p45[0] & fv[6]);
+    p456[2] = (p45[2] & ~fv[6]) | (p45[1] & fv[6]);
+    p456[3] = p45[2] & fv[6];
+    case (m)
+      0: return HALF_W'(1);
+      1: return b0;
+      2: return p01;
+      3: return pair_conv(p01, b2, 3);
+      4: return p0123;
+      5: return pair_conv(p0123, b4, 5);
+      6: return pair_conv(p0123, p45, 6);
+      default: return pair_conv(p0123, p456, HALF_W - 1);
+    endcase
+  endfunction
+
+  logic [HALF_W-1:0] fv_lo, fv_hi;
+  logic [HALF_W-1:0] lo_roh [HALF_W], hi_roh [HALF_W];
+  assign fv_lo = front_valid[HALF_W-1:0];
+  assign fv_hi = front_valid[BACKEND_FETCH_WIDTH-1:HALF_W];
+  always_comb begin
+    for (int m = 0; m < HALF_W; m++) begin
+      lo_roh[m] = rank_oh_half(fv_lo[HALF_W-2:0], m);
+      hi_roh[m] = rank_oh_half(fv_hi[HALF_W-2:0], m);
+    end
+  end
+
   logic [HALF_W-1:0] lo_sel [HALF_W], hi_sel [HALF_W];
   bp_pay_t           lo_pay [HALF_W], hi_pay [HALF_W];
   for (genvar k = 0; k < HALF_W; k++) begin : g_half_bp
@@ -118,8 +178,8 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
           lo_sel[k][m] = 1'b0;
           hi_sel[k][m] = 1'b0;
         end else begin
-          lo_sel[k][m] = front_valid[m]          && (lo_rank[m] == HALF_RANK_W'(k));
-          hi_sel[k][m] = front_valid[HALF_W + m] && (hi_rank[m] == HALF_RANK_W'(k));
+          lo_sel[k][m] = fv_lo[m] && lo_roh[m][k];
+          hi_sel[k][m] = fv_hi[m] && hi_roh[m][k];
         end
       end
     end
@@ -143,6 +203,8 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 
   bp_pay_t bp_pay [DECODE_WIDTH];
   for (genvar i = 0; i < DECODE_WIDTH; i++) begin : g_bp_merge
+    logic      use_hi;
+    ib_entry_t lo_e, hi_e, lo_or_buf;
     always_comb begin
       bp_pay_t s0_0, s0_1, s0_2, s0_3;
       bp_pay_t s1_0, s1_1, s2_0;
@@ -153,23 +215,39 @@ module ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       s1_0 = (i >= 2) ? (lo_cnt[1] ? s0_1 : s0_0) : s0_0;
       s1_1 = (i >= 6) ? (lo_cnt[1] ? s0_3 : s0_2) : s0_2;
       s2_0 = (i >= 4) ? (lo_cnt[2] ? s1_1 : s1_0) : s1_0;
-      bp_pay[i] = lo_gt[i] ? lo_pay[i] : s2_0;
+      bp_pay[i] = s2_0;
     end
 
     assign issue_valid[i] = is_empty ? (ready_empty && (incoming > LANE_CNT_W'(i))) : buf_valid[i];
+    // Wave 6 W6-C: hoist pure-FF is_empty mux before late hi-half s2_0 so s2_0 traverses only 1 final 2:1 mux.
+    assign use_hi = is_empty && !lo_gt[i];
     always_comb begin
-      if (is_empty) begin
-        issue_entry[i].inst            = bp_pay[i].inst;
-        issue_entry[i].page_fault_inst = bp_pay[i].page_fault_inst;
-        issue_entry[i].pf_inst_hi      = bp_pay[i].pf_inst_hi;
-        issue_entry[i].ftq_idx         = front_ftq_idx;
-        issue_entry[i].ftq_offset      = bp_pay[i].ftq_offset;
-        issue_entry[i].ftq_is_last     = bp_pay[i].ftq_is_last;
-      end else begin
-        issue_entry[i] = buf_entry[i];
-      end
+      lo_e.inst            = lo_pay[i].inst;
+      lo_e.page_fault_inst = lo_pay[i].page_fault_inst;
+      lo_e.pf_inst_hi      = lo_pay[i].pf_inst_hi;
+      lo_e.ftq_idx         = front_ftq_idx;
+      lo_e.ftq_offset      = lo_pay[i].ftq_offset;
+      lo_e.ftq_is_last     = lo_pay[i].ftq_is_last;
+
+      hi_e.inst            = bp_pay[i].inst;
+      hi_e.page_fault_inst = bp_pay[i].page_fault_inst;
+      hi_e.pf_inst_hi      = bp_pay[i].pf_inst_hi;
+      hi_e.ftq_idx         = front_ftq_idx;
+      hi_e.ftq_offset      = bp_pay[i].ftq_offset;
+      hi_e.ftq_is_last     = bp_pay[i].ftq_is_last;
+
+      lo_or_buf      = is_empty ? lo_e : buf_entry[i];
+      issue_entry[i] = use_hi ? hi_e : lo_or_buf;
     end
   end
+
+  logic [HALF_RANK_W-1:0] unused_rank_xor;
+  always_comb begin
+    unused_rank_xor = '0;
+    for (int m = 0; m < HALF_W; m++) unused_rank_xor ^= lo_rank[m] ^ hi_rank[m];
+  end
+  logic unused_rank_sink;
+  assign unused_rank_sink = ^unused_rank_xor;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

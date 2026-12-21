@@ -132,20 +132,21 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     assign s1_tgt[i]  = calc_br_target(s1_pc[i], s1_inst[i]);
   end
 
-  // ---- Step 3: Parallel FTQ PD PC agreement cut ----
+  // ---- Step 3: Parallel FTQ PD PC agreement cut (Wave 6 W6-C: base_eq factored to output gates) ----
   // Algebraic identity: s1_pc[i] = inst_e.base + 2*i and pd_pc[i] = pd_base_pc + 2*i (mod 2^64),
   // so s1_pc[i] == pd_pc[i] for all i iff (inst_e.base == pd_base_pc).
-  logic                   base_eq, s2_has_v, s2_up_ok;
-  logic [FETCH_WIDTH-1:0] s2_v, s2_last_oh;
+  // Evaluate all head-fix cones speculatively against s1_v/s1_has_v in parallel with the 64-bit base_eq
+  // compare (balanced 4x16b reduction), then apply base_eq at the output AND/MUX stage.
+  logic                   base_eq, base_eq0, base_eq1, base_eq2, base_eq3;
   logic [XLEN_BITS-1:0]   s2_last_pc, s2_last_pc_p4, s2_seq;
 
-  assign base_eq    = (inst_e.base == pd_base_pc);
-  assign s2_v       = base_eq ? s1_v : '0;
-  assign s2_has_v   = base_eq && s1_has_v;
-  assign s2_last_oh = s1_last_oh;
-  assign s2_seq     = s1_seq;
-  assign s2_up_ok   = s1_up_ok;
-  assign pf_o       = s1_pf;
+  assign base_eq0 = (inst_e.base[15:0]  == pd_base_pc[15:0]);
+  assign base_eq1 = (inst_e.base[31:16] == pd_base_pc[31:16]);
+  assign base_eq2 = (inst_e.base[47:32] == pd_base_pc[47:32]);
+  assign base_eq3 = (inst_e.base[63:48] == pd_base_pc[63:48]);
+  assign base_eq  = (base_eq0 && base_eq1) && (base_eq2 && base_eq3);
+  assign s2_seq   = s1_seq;
+  assign pf_o     = s1_pf;
 
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc  (.sel(s1_last_oh), .data(s1_pc),    .out(s2_last_pc));
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s2_lpc4 (.sel(s1_last_oh), .data(s1_pc_p4), .out(s2_last_pc_p4));
@@ -155,24 +156,28 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   logic [31:0]            asm_word, comp_word;
   logic [KIND_W-1:0]      asm_kind, comp_kind;
   logic [XLEN_BITS-1:0]   asm_tgt, comp_tgt;
-  logic [FETCH_WIDTH-1:0] chain, straddle_raw_oh, complete_oh, straddle_oh, keep;
+  logic                   carry_raw;
+  logic [FETCH_WIDTH-1:0] chain_raw, straddle_raw_oh, complete_oh_raw, straddle_oh_raw, complete_oh, keep_raw, valid_raw;
   logic [15:0]            raw_low [FETCH_WIDTH];
 
-  assign carry    = (RVC_ENABLE != 0) && lh_valid && (lh_pc == s1_pc[0]) && s2_v[0];
-  assign asm_pc   = s1_pc[0] - XLEN_BITS'(SLOT_BYTES);
-  assign asm_word = {s1_lo0, lh_data};   // carry => slot 0 valid => slot 0 is a Block A slot (a_len >= 1)
+  assign carry_raw = (RVC_ENABLE != 0) && lh_valid && (lh_pc == s1_pc[0]) && s1_v[0];
+  assign carry     = base_eq && carry_raw;
+  assign asm_pc    = s1_pc[0] - XLEN_BITS'(SLOT_BYTES);
+  assign asm_word  = {s1_lo0, lh_data};   // carry => slot 0 valid => slot 0 is a Block A slot (a_len >= 1)
 
   predecode_lane u_asm (.pc(asm_pc), .inst(asm_word), .kind(asm_kind), .target(asm_tgt));
 
   always_comb begin
-    chain = carry ? s1_sb : s1_sa;
+    chain_raw = carry_raw ? s1_sb : s1_sa;
     for (int i = 0; i < FETCH_WIDTH; i++) begin
-      straddle_raw_oh[i] = (RVC_ENABLE != 0) && s2_last_oh[i] && s2_has_v && chain[i] && !s1_rvc[i] && !s1_pf[i];
-      complete_oh[i]     = straddle_raw_oh[i] && predict_dir[i] && s2_up_ok;
-      straddle_oh[i]     = straddle_raw_oh[i] && !complete_oh[i];
+      straddle_raw_oh[i] = (RVC_ENABLE != 0) && s1_last_oh[i] && s1_has_v && chain_raw[i] && !s1_rvc[i] && !s1_pf[i];
+      complete_oh_raw[i] = straddle_raw_oh[i] && predict_dir[i] && s1_up_ok;
+      straddle_oh_raw[i] = straddle_raw_oh[i] && !complete_oh_raw[i];
+      complete_oh[i]     = base_eq && complete_oh_raw[i];
       raw_low[i]         = s1_inst[i][15:0];
-      keep[i]            = (RVC_ENABLE != 0) ? (s2_v[i] && (chain[i] || (carry && (i == 0)))) : s2_v[i];
-      valid_o[i]         = keep[i] && !straddle_oh[i];
+      keep_raw[i]        = (RVC_ENABLE != 0) ? (s1_v[i] && (chain_raw[i] || (carry_raw && (i == 0)))) : s1_v[i];
+      valid_raw[i]       = keep_raw[i] && !straddle_oh_raw[i];
+      valid_o[i]         = base_eq && valid_raw[i];
       slot_pc_o[i]       = (i == 0 && carry) ? asm_pc : s1_pc[i];
       pd_pc_o[i]         = (i == 0 && carry) ? asm_pc : pd_pc[i];
     end
@@ -185,38 +190,45 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
 
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
-      logic [KIND_W-1:0]    k;
-      logic [XLEN_BITS-1:0] t;
+      logic [KIND_W-1:0]    k_raw, k_out;
+      logic [XLEN_BITS-1:0] t_raw;
+      if (i == 0 && carry_raw) begin
+        k_raw = asm_kind;
+        t_raw = asm_tgt;
+      end else if (complete_oh_raw[i]) begin
+        k_raw = comp_kind;
+        t_raw = comp_tgt;
+      end else begin
+        k_raw = s1_kind[i];
+        t_raw = s1_tgt[i];
+      end
       if (i == 0 && carry) begin
         insts_o[i]  = asm_word;
         is_rvc_o[i] = 1'b0;
-        k           = asm_kind;
-        t           = asm_tgt;
+        k_out       = asm_kind;
       end else if (complete_oh[i]) begin
         insts_o[i]  = comp_word;
         is_rvc_o[i] = 1'b0;
-        k           = comp_kind;
-        t           = comp_tgt;
+        k_out       = comp_kind;
       end else begin
         insts_o[i]  = s1_inst[i];
         is_rvc_o[i] = (RVC_ENABLE != 0) && s1_rvc[i];
-        k           = s1_kind[i];
-        t           = s1_tgt[i];
+        k_out       = s1_kind[i];
       end
       // the checker sees the decode of the assembled word even on a fault (valid_o => !cut); the FTQ kind is the NOP's
-      ptype_o[i]   = valid_o[i] ? ptype_of_kind(k) : PREDECODE_NON_BRANCH;
-      ptarget_o[i] = valid_o[i] ? t : '0;
-      kind_o[i]    = s1_pf[i] ? BR_NONCTL : k;
+      ptype_o[i]   = (base_eq && valid_raw[i]) ? ptype_of_kind(k_raw) : PREDECODE_NON_BRANCH;
+      ptarget_o[i] = (base_eq && valid_raw[i]) ? t_raw : '0;
+      kind_o[i]    = s1_pf[i] ? BR_NONCTL : k_out;
       // Explicit 1-bit flag for cross-page 2nd-halfword instruction page-fault (+2 in ROB stval)
       pf_hi_o[i] = s1_pf[i] && (i == 0) && carry;
       if (s1_pf[i]) insts_o[i] = 32'h00000013;
     end
-    group_end_pc = s2_has_v ? ((s1_last_oh[0] && carry) ? s1_pc[0] : s1_last_pc_p2) : slot_pc_o[0];
+    group_end_pc = (base_eq && s1_has_v) ? ((s1_last_oh[0] && carry_raw) ? s1_pc[0] : s1_last_pc_p2) : slot_pc_o[0];
   end
 
-  assign straddle   = |straddle_oh;
-  assign seq_next_o = (|complete_oh) ? s2_last_pc_p4 : s2_seq;
-  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh), .data(raw_low), .out(carry_low));
+  assign straddle   = base_eq && (|straddle_oh_raw);
+  assign seq_next_o = (base_eq && (|complete_oh_raw)) ? s2_last_pc_p4 : s2_seq;
+  ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh_raw), .data(raw_low), .out(carry_low));
 
   logic unused_hf;
   assign unused_hf = ^{inst_e.is_straddle, inst_e.single_word, inst_e.tail_ok, inst_e.up16,
