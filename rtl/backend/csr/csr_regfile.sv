@@ -46,7 +46,9 @@ module csr_regfile
   logic fcsr_wr;
   always_comb begin
     fcsr_wr = 1'b0;
-    for (int e = 21; e < NENT; e++) fcsr_wr = fcsr_wr | hit[e];
+    for (int e = 0; e < NENT; e++) begin
+      if (ENT_REG[e] == R_FCSR) fcsr_wr = fcsr_wr | hit[e];
+    end
   end
   logic [XLEN_BITS-1:0] regs_q [NREG];
   logic [XLEN_BITS-1:0] regs_d [NREG];

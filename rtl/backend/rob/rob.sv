@@ -31,6 +31,7 @@ module rob
   input  logic                      csr2rob_fs_off,
   input  logic [1:0]                csr_status_privilege,   // D01/D05/D07: committed privilege (0-level FF from u_csr)
   input  logic                      csr_status_mstatus_tvm, // D01/D07: committed mstatus.TVM (bit 20)
+  input  logic                      csr_status_mstatus_tw,  // WFI: committed mstatus.TW (bit 21)
   input  logic                      csr_status_mstatus_tsr, // D05: committed mstatus.TSR (bit 22)
   output logic                      rob2dis_stall,
   output logic                      rob2dis_empty,
@@ -153,6 +154,7 @@ module rob
     .interrupt_req(csr2rob_interrupt_req), .committed_store_pending(lsu2rob_committed_store_pending),
     .csr_status_privilege(csr_status_privilege),
     .csr_status_mstatus_tvm(csr_status_mstatus_tvm),
+    .csr_status_mstatus_tw(csr_status_mstatus_tw),
     .csr_status_mstatus_tsr(csr_status_mstatus_tsr),
     .ftq_head(ftq_head),
     .ftq_resp_pc(ftq_rob_pc_resp_pc[0]),

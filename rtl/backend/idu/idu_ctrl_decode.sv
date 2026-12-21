@@ -55,12 +55,13 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
                           INST_SRET = 32'h10200073, INST_WFI = 32'h10500073;
   localparam logic [4:0] AMO_LR = 5'b00010, AMO_SC = 5'b00011;   // funct7[6:2]
 
-  // CSR addresses implemented by the reference CSR file (Ref: Exu/include/Csr.h enum_number_csr_code, 21 entries)
-  localparam int NUM_KNOWN_CSR = 24;   // 21 integer-core CSRs + fflags / frm / fcsr (F/D, real CSR instructions)
-  localparam logic [11:0] KNOWN_CSR [24] = '{
+  // CSR addresses implemented by the reference CSR file (Ref: Exu/include/Csr.h enum_number_csr_code)
+  localparam int NUM_KNOWN_CSR = 28;   // 21 integer-core CSRs + fflags/frm/fcsr + 4 RO-0 Machine Info CSRs
+  localparam logic [11:0] KNOWN_CSR [28] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302, 12'h141,
     12'h105, 12'h142, 12'h140, 12'h143, 12'h100, 12'h104, 12'h144, 12'h180, 12'hf14, 12'h301,
-    12'h001, 12'h002, 12'h003};
+    12'h001, 12'h002, 12'h003,
+    12'hf11, 12'hf12, 12'hf13, 12'hf15};
 
   // ---- classes (index into the one-hot `cls` and into ROM) ----
   localparam int CLS_LUI = 0, CLS_AUIPC = 1, CLS_JAL = 2, CLS_JALR = 3, CLS_BR = 4, CLS_LOAD = 5, CLS_STORE = 6,

@@ -31,7 +31,7 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 | 译码类别 | 40 类（含"非法"） | `idu_ctrl_decode` 的 `NCLS = 40` |
 | 常量表 ROM 行宽 | 21 位 | `ROMW` |
 | F/D | 总是开 | 无开关 |
-| 已知 CSR | 24 个 | `NUM_KNOWN_CSR`；不在表里的 CSR 访问译成 NOP 并标为非法指令（`CLS_CSR_NOP`，`csr_illegal` 恒为 1） |
+| 已知 CSR | 28 个 | `NUM_KNOWN_CSR`（24 原有 + `mvendorid`/`marchid`/`mimpid`/`mconfigptr`）；不在表里的 CSR 访问译成 NOP 并标为非法指令（`CLS_CSR_NOP`，`csr_illegal` 恒为 1） |
 
 ## 3. 接口
 

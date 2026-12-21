@@ -34,6 +34,7 @@ module rob_core
   input  logic                       committed_store_pending,
   input  logic [1:0]                 csr_status_privilege,
   input  logic                       csr_status_mstatus_tvm,
+  input  logic                       csr_status_mstatus_tw,
   input  logic                       csr_status_mstatus_tsr,
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]            ftq_resp_pc,
@@ -185,7 +186,8 @@ module rob_core
     assign bank_fence[b]            = rob_is_fence_inst(bank_uop_rd[b]);
     assign bank_alone[b]            = bank_flush[b] || bank_fence[b] || rob_is_wfi(bank_uop_rd[b]);
     assign bank_sys_priv_illegal[b] = rob_is_sys_priv_illegal(bank_uop_rd[b], csr_status_privilege,
-                                                              csr_status_mstatus_tvm, csr_status_mstatus_tsr);
+                                                              csr_status_mstatus_tvm, csr_status_mstatus_tw,
+                                                              csr_status_mstatus_tsr);
     assign bank_is_csr[b]           = (bank_uop_rd[b].itype == dis_pkg::INST_CSR);
   end
 
@@ -225,7 +227,7 @@ module rob_core
                              (bank_complete[b] || bank_uop_rd[b].flush_self) &&
                              !((bank_uop_rd[b].illegal_inst || bank_sys_priv_illegal[b] || bank_is_csr[b]) &&
                                !head_inst_valid_q);
-      bank_single_fbase[b] = bank_single_base[b] && bank_flush[b];
+      bank_single_fbase[b] = bank_single_base[b] && (bank_flush[b] || bank_sys_priv_illegal[b]);
     end
   end
 

@@ -49,6 +49,8 @@ def parse_fm(fm_dir: Path) -> dict:
     out["MEDELEG_WMASK"] = parse_int(extract_one(exec_cpp, r"kMedelegMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "FM kMedelegMask"))
     out["MISA_RO"] = bool(re.search(r"csr_idx\s*==\s*csr_misa\s*\)\s*\{[^}]*read-only", exec_cpp, re.IGNORECASE))
     out["MHARTID_RO"] = bool(re.search(r"\(\(csr_addr\s*>>\s*10\)\s*&\s*3u?\)\s*==\s*3u?", exec_cpp))
+    for name in ("mvendorid", "marchid", "mimpid", "mconfigptr"):
+        out[f"{name.upper()}_RO"] = out["MHARTID_RO"] and bool(re.search(rf"csr_addr\s*!=\s*number_{name}\b", exec_cpp))
     out["EPC_RVC1_WMASK"] = MASK64 ^ 1 if re.search(r"csr_idx\s*==\s*csr_mepc\s*\|\|\s*csr_idx\s*==\s*csr_sepc\)\s*\{[^}]*~\(RVC\s*\?\s*xlen_t\(1\)\s*:\s*xlen_t\(3\)\)", exec_cpp) else -1
     out["TVEC_WMASK"] = MASK64 ^ 2 if re.search(r"csr_idx\s*==\s*csr_mtvec\s*\|\|\s*csr_idx\s*==\s*csr_stvec\)\s*\{[^}]*&\s*~xlen_t\(2\)", exec_cpp) else -1
     out["MISA_RESET_C1"] = (2 << 62) | (parse_int(extract_one(exec_cpp, r"state\.csr\[csr_misa\]\s*=\s*\(xlen_t\(2\)\s*<<\s*62\)\s*\|\s*\(([0-9a-fA-Fx]+)", "FM misa")) | 4)
@@ -69,6 +71,13 @@ def parse_tm(tm_dir: Path) -> dict:
     out["MEDELEG_WMASK"] = parse_int(extract_one(csr_cpp, r"kMedelegWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kMedelegWriteMask"))
     out["MISA_RO"] = bool(re.search(r"csr_idx\s*==\s*number_mhartid\s*\|\|\s*csr_idx\s*==\s*number_misa\)\s*return;", csr_cpp))
     out["MHARTID_RO"] = out["MISA_RO"] and bool(re.search(r"\(\(csr_addr\s*>>\s*10\)\s*&\s*3u?\)\s*==\s*3u?", rob_cpp))
+    inst_dec = (tm_dir / "bridge/InstDecode.cpp").read_text()
+    for name in ("mvendorid", "marchid", "mimpid", "mconfigptr"):
+        out[f"{name.upper()}_RO"] = (
+            out["MHARTID_RO"]
+            and bool(re.search(rf"case\s+number_{name}\s*:", inst_dec))
+            and bool(re.search(rf"csr_idx\s*==\s*number_{name}\b", csr_cpp))
+        )
     out["EPC_RVC1_WMASK"] = MASK64 ^ 1 if re.search(r"csr_idx\s*==\s*number_mepc\s*\|\|\s*csr_idx\s*==\s*number_sepc\)\s*\{[^}]*~\(kRvc\s*\?\s*xlen_t\(1\)\s*:\s*xlen_t\(3\)\)", csr_cpp) else -1
     out["TVEC_WMASK"] = MASK64 ^ 2 if re.search(r"csr_idx\s*==\s*number_mtvec\s*\|\|\s*csr_idx\s*==\s*number_stvec\)\s*\{[^}]*&\s*~xlen_t\(2\)", csr_cpp) else -1
     out["MISA_RESET_C1"] = (2 << 62) | (parse_int(extract_one(csr_cpp, r"CSR_RegFile\[csr_misa\]\s*=\s*\(xlen_t\(2\)\s*<<\s*62\)\s*\|\s*\(([0-9a-fA-Fx]+)", "TM misa")) | 4)
@@ -92,6 +101,10 @@ def parse_rtl(rtl_dir: Path) -> dict:
     addr_to_wm = dict(zip(addrs, wmasks))
     out["MISA_RO"] = addr_to_wm.get("12'h301") == "ZERO_MASK"
     out["MHARTID_RO"] = addr_to_wm.get("12'hf14") == "ZERO_MASK"
+    rmasks = [t.strip() for t in extract_one(pkg, r"ENT_RMASK\s*\[NENT\]\s*=\s*'\{([^}]+)\}", "RTL ENT_RMASK").split(",")]
+    addr_to_rm = dict(zip(addrs, rmasks))
+    for name, addr in (("MVENDORID", "12'hf11"), ("MARCHID", "12'hf12"), ("MIMPID", "12'hf13"), ("MCONFIGPTR", "12'hf15")):
+        out[f"{name}_RO"] = addr_to_wm.get(addr) == "ZERO_MASK" and addr_to_rm.get(addr) == "ZERO_MASK"
     epc_ok = (addr_to_wm.get("12'h341") == "EPC_WMASK" and addr_to_wm.get("12'h141") == "EPC_WMASK"
               and bool(re.search(r"EPC_WMASK\s*=\s*\(RVC_ENABLE\s*!=\s*0\)\s*\?\s*~XLEN_BITS'\(1\)\s*:\s*~XLEN_BITS'\(3\)", pkg)))
     out["EPC_RVC1_WMASK"] = MASK64 ^ 1 if epc_ok else -1

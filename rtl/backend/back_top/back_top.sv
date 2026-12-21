@@ -651,6 +651,7 @@ module back_top
     .csr2rob_interrupt_req(csr2rob_interrupt_req), .csr2rob_fs_off(csr2rob_fs_off),
     .csr_status_privilege(csr_status_privilege),
     .csr_status_mstatus_tvm(csr_status_mstatus[csr_pkg::MSTATUS_TVM]),
+    .csr_status_mstatus_tw(csr_status_mstatus[csr_pkg::MSTATUS_TW]),
     .csr_status_mstatus_tsr(csr_status_mstatus[csr_pkg::MSTATUS_TSR]),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),

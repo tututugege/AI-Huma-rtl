@@ -36,18 +36,20 @@ package csr_pkg;
   localparam logic [XLEN_BITS-1:0] MSTATUS_RESET = XLEN_BITS'(64'hA00000000);
 
   // ---- CSR address table: address, backing register, write mask, read mask ----
-  localparam int NENT = 24;                       // 21 integer-core CSRs + fflags / frm / fcsr
+  localparam int NENT = 28;                       // 21 integer-core CSRs + fflags/frm/fcsr + 4 RO-0 Machine Info CSRs
   localparam logic [11:0] ENT_ADDR [NENT] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302,
     12'h141, 12'h105, 12'h142, 12'h140, 12'h143, 12'h180, 12'hf14, 12'h301,
     12'h100, 12'h104, 12'h144,
-    12'h001, 12'h002, 12'h003
+    12'h001, 12'h002, 12'h003,
+    12'hf11, 12'hf12, 12'hf13, 12'hf15
   };
   localparam int ENT_REG [NENT] = '{
     R_MTVEC, R_MEPC, R_MCAUSE, R_MIE, R_MIP, R_MTVAL, R_MSCRATCH, R_MSTATUS, R_MIDELEG, R_MEDELEG,
     R_SEPC, R_STVEC, R_SCAUSE, R_SSCRATCH, R_STVAL, R_SATP, R_MHARTID, R_MISA,
     R_MSTATUS, R_MIE, R_MIP,
-    R_FCSR, R_FCSR, R_FCSR
+    R_FCSR, R_FCSR, R_FCSR,
+    R_MHARTID, R_MHARTID, R_MHARTID, R_MHARTID
   };
   // with F/D the SD bit (bit XLEN-1) is read-only and derived from FS (csr_read), not stored.
   // Masks aligned with native Spike RV64GC+Sv39 (D02/D03/D04/D10/D11/D13/D15):
@@ -73,24 +75,28 @@ package csr_pkg;
     TVEC_WMASK, EPC_WMASK, ALL_ONES, MIE_WMASK, MIP_WMASK, ALL_ONES, ALL_ONES, MSTATUS_WMASK, DELEG_MASK, MEDELEG_WMASK,
     EPC_WMASK, TVEC_WMASK, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ZERO_MASK, ZERO_MASK,
     SSTATUS_WMASK, DELEG_MASK, SIP_WMASK,
-    XLEN_BITS'(32'h1F), XLEN_BITS'(32'h7), XLEN_BITS'(32'hFF)
+    XLEN_BITS'(32'h1F), XLEN_BITS'(32'h7), XLEN_BITS'(32'hFF),
+    ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK
   };
   localparam logic [XLEN_BITS-1:0] ENT_RMASK [NENT] = '{
     ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
     ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
     SSTATUS_MASK, DELEG_MASK, DELEG_MASK,
-    XLEN_BITS'(32'h1F), XLEN_BITS'(32'h7), XLEN_BITS'(32'hFF)
+    XLEN_BITS'(32'h1F), XLEN_BITS'(32'h7), XLEN_BITS'(32'hFF),
+    ZERO_MASK, ZERO_MASK, ZERO_MASK, ZERO_MASK
   };
   // bit position of the CSR's bit 0 inside the stored register (frm sits above fflags in fcsr)
   localparam int ENT_SHIFT [NENT] = '{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 5, 0
+    0, 5, 0,
+    0, 0, 0, 0
   };
   // views of mstatus that show the derived SD bit (mstatus, sstatus)
   localparam logic ENT_SD [NENT] = '{
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
     1'b1, 1'b0, 1'b0,
-    1'b0, 1'b0, 1'b0
+    1'b0, 1'b0, 1'b0,
+    1'b0, 1'b0, 1'b0, 1'b0
   };
   localparam int MSTATUS_FS = 13;   // [14:13]
   // entries that are additionally masked by mideleg (sie, sip)
@@ -98,7 +104,8 @@ package csr_pkg;
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
     1'b0, 1'b1, 1'b1,
-    1'b0, 1'b0, 1'b0
+    1'b0, 1'b0, 1'b0,
+    1'b0, 1'b0, 1'b0, 1'b0
   };
 
   // ---- privilege levels ----
@@ -119,6 +126,7 @@ package csr_pkg;
   localparam int MSTATUS_MPP  = 11;  // [12:11]
   localparam int MSTATUS_MPRV = 17;  // D06
   localparam int MSTATUS_TVM  = 20;  // D01/D07
+  localparam int MSTATUS_TW   = 21;  // WFI timeout wait
   localparam int MSTATUS_TSR  = 22;  // D05
 
   // ---- interrupt kinds: bit positions in mip/mie; D16/D17 priority order MEI>MSI>MTI>SEI>SSI>STI ----

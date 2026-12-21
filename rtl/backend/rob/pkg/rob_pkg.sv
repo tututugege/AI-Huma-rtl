@@ -109,14 +109,15 @@ package rob_pkg;
     return e.pend_mask == '0;
   endfunction
 
-  // D05/D07: ROB-head privilege/TVM/TSR legality check for MRET/SRET/SFENCE.VMA (zero extra rob_entry_t bits).
+  // D05/D07 + WFI TW: ROB-head privilege/TVM/TW/TSR check for MRET/SRET/SFENCE.VMA/WFI (zero extra rob_entry_t bits).
   function automatic logic rob_is_sys_priv_illegal(input rob_entry_t e, input logic [1:0] priv,
-                                                   input logic tvm, input logic tsr);
-    logic mret_ill, sret_ill, sfence_ill;
+                                                   input logic tvm, input logic tw, input logic tsr);
+    logic mret_ill, sret_ill, sfence_ill, wfi_ill;
     mret_ill   = (e.itype == INST_MRET) && (priv != 2'd3);
     sret_ill   = (e.itype == INST_SRET) && ((priv == 2'd0) || ((priv == 2'd1) && tsr));
     sfence_ill = (e.itype == INST_SFENCE_VMA) && ((priv == 2'd0) || ((priv == 2'd1) && tvm));
-    return mret_ill | sret_ill | sfence_ill;
+    wfi_ill    = (e.itype == INST_WFI) && ((priv == 2'd0) || ((priv == 2'd1) && tw));
+    return mret_ill | sret_ill | sfence_ill | wfi_ill;
   endfunction
 
   // D01/D02: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM output (zero ROB entry FFs).
