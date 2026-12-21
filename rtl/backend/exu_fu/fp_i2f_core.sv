@@ -44,7 +44,9 @@ module fp_i2f_core
   endfunction
 
   // Small 8-bit leading-zero count for fine shift inside Stage 1
+  /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [2:0] clz8(input logic [7:0] x);
+  /* verilator lint_on UNUSEDSIGNAL */
     if (x[7])      return 3'd0;
     else if (x[6]) return 3'd1;
     else if (x[5]) return 3'd2;
@@ -62,7 +64,9 @@ module fp_i2f_core
   logic [2:0]  rm_d, rm_q;
   logic        sign_d, sign_q;
   logic [63:0] data_d, data_q;
+  /* verilator lint_off UNUSEDSIGNAL */  // byte_nz_q[0] implicit in priority encode fallback 3'd7
   logic [7:0]  byte_nz_d, byte_nz_q;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic        is_zero_d, is_zero_q;
   logic        is_fmv_d, is_fmv_q;
   logic        ill_d, ill_q;

@@ -374,6 +374,15 @@ module fp_fma_core
     logic [CW-1:0]  p_s_ext, p_c_ext, k_ext, c_ext;
     logic [CW-1:0]  t0, t1;
 
+    s2_cs_sum = '0;
+    s2_cs_car = '0;
+    p_s_ext   = '0;
+    p_c_ext = '0;
+    k_ext   = '0;
+    c_ext   = '0;
+    t0      = '0;
+    t1      = '0;
+
     w0 = s2_w_q[0];
     w1 = s2_w_q[1];
     w2 = s2_w_q[2];
@@ -415,7 +424,7 @@ module fp_fma_core
   logic [63:0]        s3_spec_res_q;
   logic [4:0]         s3_spec_flg_q;
   logic               s3_sp_q, s3_sc_q;
-  logic               s3_eff_sub_q, s3_neg_c_q, s3_use_prod_q, s3_p_stk_q, s3_c_stk_q;
+  logic               s3_neg_c_q, s3_use_prod_q, s3_p_stk_q, s3_c_stk_q;
   logic signed [12:0] s3_e_top_q;
   logic [CW-1:0]      s3_sum_q, s3_car_q;
 
@@ -428,7 +437,6 @@ module fp_fma_core
     s3_spec_flg_q <= s2_spec_flg_q;
     s3_sp_q       <= s2_sp_q;
     s3_sc_q       <= s2_sc_q;
-    s3_eff_sub_q  <= s2_eff_sub_q;
     s3_neg_c_q    <= s2_neg_c;
     s3_use_prod_q <= s2_use_prod_q;
     s3_p_stk_q    <= s2_p_stk_q;
@@ -446,6 +454,7 @@ module fp_fma_core
   logic          s3_res_sgn_pre, s3_sticky;
   logic [7:0]    s3_lz_lza;
 
+  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
   always_comb begin
     localparam int KS_LV = 8; // ceil(log2(164)) = 8
     logic [CW-1:0] gg [KS_LV+1];
@@ -489,6 +498,7 @@ module fp_fma_core
       s3_res_sgn_pre = sum1[CW-1] ? s3_sc_q       : s3_sp_q;
     end
   end
+  /* verilator lint_on LATCH */
 
   // Parallel Schmookler-Nowka LZA directly on registered (s3_sum_q, s3_car_q)
   always_comb begin
