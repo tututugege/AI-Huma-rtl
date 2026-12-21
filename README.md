@@ -8,7 +8,7 @@ AI-Huma 乱序 RISC-V 核的 SystemVerilog 实现。起点是把 tututugege 模�
   - **前端**：均衡 4 级（S3 Late-Override）+ 3-Block Ahead BPU（精简 2-Slot `uFTB-256` `32×8w` 2-bit SRRIP + 3-Block Ahead FTB 4K `512×8w` 1RW + 8K 主 FTB + 分层 TAGE-SC-L〔2 路 6 表 Skew-TAGE + 4 表长历史 TAGE + 统计校正器 SC + 64 项直址循环预测器〕+ 4 表 ITT，含饱和命中免训练与 FTQ 原地 `train_ptr` 排空，见 `docs/modules/bpu.md`）、64 KiB（`256×4`）Lo-32B/Hi-32B 两级 VIPT ICache（单口 1RW 宏，8 项 L0 + 64 项 L1 ITLB，见 `docs/modules/icache.md`）、FDIP 预取（1 项回填缓冲）、4 项 `inst_fifo`（写入侧预译码，见 `docs/modules/front_fifos.md`）；
   - **后端**：64 项统一 FTQ（`FTQ_TRAIN_LAG = 24`，见 `docs/modules/ftq_ibuf.md`）、2 级流水重命名（`IDU → S1 → S2 → DISPATCH`、零习语与 1-hop `MOVE_ELIM`、稀疏 `K=4` 检查点 + 本地 256 项 `ren_log`）、16 项环形 `DisBuf`、`PRF=256 (4B×4R=16R/11W) / FPRF=96 / ROB=256`、7 物理发射队列（`INT0/INT1/LD0/LD1/STA/STD/FP`，`ISSUE_WIDTH = 16`、`ROB_WB_WIDTH = 18`、`TOTAL_FU_COUNT = 27`，5 个物理 AGU）、Radix-4 Booth 乘法 + 1× 单步 Radix-4 Early-out 变延迟除法（`DIV_MAX_LATENCY = 33`）+ Zicond（`czero.eqz`/`czero.nez`）+ 全套自研可综合 RV64FD FPU（默认仿真走 DPI、`SYNTHESIS` / `-DFPU_REAL` 走真 RTL）、`ReplayQueue[24]` + `RawQueue[64]`（`flush_self`）与 Store Sets 访存相关推测；
   - **访存与层次化结构**：纯 `clk_core` 物理分区 `core_tile`（替代已退役 `mem_top`）+ 平级 `u_l2_l3_cdc` + `l3_subsys`（`clk_uncore` 分区，默认 `L3_ASYNC_EN=0` 0-cycle 直通）；64 KiB 4-way VIPT 真 1RW L1D（1-Store-Port 64B 行写 + 16-MSHR + 4-entry SWB + 自研 Timely-Berti 统一预取器〔基于 Berti 延迟量测扩展〕）、统一 2048 项 L2 STLB + 32 项 Sv39 PWC、1 MiB 4-bank 1RW L2 Cache、16 MiB 4-slice 1RW L3 Cache。
-- **验证状态**：`lint.sh`（含 `lint_chip.sh` 与 `lint_soc.sh`）0 警告/0 错误；`fm_gate.sh` **81/81 PASS（0 FM 不一致、与 `trace-model` / `ref_cycles.txt` 0 周期差）**；`soc_gate.sh`（`chip_top` 全片 AXI4 SoC）PASS；`rv64gc` + `Sv39` Linux 5.15 **26 窗检查点对齐（`s01..s26`，~1.326 亿指令）26/26 PASS、PT/UP 指纹 100% 逐拍全等**。
+- **验证状态**：`lint.sh`（含 `lint_chip.sh` 与 `lint_soc.sh`）0 警告/0 错误；`fm_gate.sh` **82/82 PASS（0 FM 不一致、与 `trace-model` / `ref_cycles.txt` 0 周期差）**；`soc_gate.sh`（`chip_top` 全片 AXI4 SoC）PASS；`rv64gc` + `Sv39` Linux 5.15 **26 窗检查点对齐（`s01..s26`，~1.326 亿指令）26/26 PASS、PT/UP 指纹 100% 逐拍全等**。
 - **综合口径**：现行默认综合工艺为 **12nm 商用工艺（9T，`RVT+LVT` + 真实 1RW SRAM 宏）**，日常精细时序走 Tier 2c（4 核标准 `compile_ultra`）+ Tier 2b（`--pt-only`）；历史 28nm 工艺 DC 记录保留在 [docs/09-synthesis-report.md](docs/09-synthesis-report.md)。
 - 每个原子模块的设计文档位于 `docs/modules/`（索引 `docs/05-module-tracker.md`），RTL 开发流程见总仓库 `docs/WORKFLOW.md` 第 7 节。
 
@@ -33,7 +33,7 @@ bash scripts/lint_chip.sh && bash scripts/lint_soc.sh       # soc_top 与 chip_t
 TM_SRC=../trace-model bash scripts/build_progs.sh           # -> build/progs（env.sh 的 TTG_PROGS 默认值）
 # 1) 核+存储子系统测试台（core_tb）：function-model 由 scripts/fm_lib.sh 按固定版本 FM_REV 自动构建
 SOC_FM=1 CORE_OUT=$PWD/build/core_fm bash tb/core/build.sh
-bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate   # 81 个程序逐条对拍 + 周期比对
+bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate   # 82 个程序逐条对拍 + 周期比对
 # 2) 真实全片 SoC 一键回归门禁（soc_tb + axi_unit + lint_soc + DDR_DATA_W=64/128，加 --linux 测 Linux 启动）
 bash scripts/soc_gate.sh
 # 模型默认配置改了（= RTL 配置改了）之后重新生成参考周期：
@@ -41,7 +41,7 @@ bash scripts/regen_refs.sh <trace-model 的 simulator> "说明"
 ```
 
 - **测试平台构建**：`tb/core/build.sh`（输出 `obj/core_tb`）与 `tb/soc/build.sh`（输出 `obj/soc_tb`）默认用全部核编译 C++（`JOBS` 可改），并按 5000 条语句拆分生成的 C++。`tb/core/build.sh` 默认优先选 `clang++` + ThinLTO（`CORE_LTO=auto`，`-static` 时自动关闭）、热文件 `CORE_OPT_FAST=-O3` / 冷文件 `CORE_OPT_SLOW=-Os`，并支持 `SOC_PMU=1|0` 与 `SOC_PROBE=0|1`（`fm_gate` 可设 `SOC_PMU=0 SOC_PROBE=0` 加速）；集群长跑 `core_tb` 必须开 8 线程（`CORE_VOPT="--threads 8"`）。`core_tb` 自带 `tb/core/fpr.h`（对齐指纹，哈希与 trace-model 相同）。
-- **正确性门禁**：核侧逐条提交对比 function-model（`tb/core/fm_check.h`），`fm_gate.sh` 跑 `scripts/ref_cycles.txt` 的 81 个 rv64 程序；全片 SoC 侧由 `scripts/soc_gate.sh` 守住。
+- **正确性门禁**：核侧逐条提交对比 function-model（`tb/core/fm_check.h`），`fm_gate.sh` 跑 `scripts/ref_cycles.txt` 的 82 个 rv64 程序；全片 SoC 侧由 `scripts/soc_gate.sh` 守住。
 - **周期**是性能指标：`ref_cycles.txt` 是 trace-model 默认配置下的周期（`scripts/regen_refs.sh` 生成），合入 main 时 `core_tb` 与它逐个相等。
 - **跑 Linux**（长跑/集群 26 窗对齐）：`core_tb` 用 `scripts/build_soc64_linux.sh` 构建，默认 **4 线程**（`THREADS` 可改；`rob_pkg::EBREAK_TRAP` 已默认开启），集群跨机静态链接时需传 `CORE_COPT="-O2 -march=x86-64-v3 -mtune=generic"` 与 `CORE_LDFLAGS="-static -Wl,--whole-archive -lpthread -Wl,--no-whole-archive -latomic"`。运行时设 `SOC_TB_SEMIHOST=1 SOC_TB_FM=1 SOC_TB_LOG=2000000`；分段并行检查见 `scripts/linux_segments_cmp.sh`。
 - 测试平台调试开关：`SOC_TB_LOG=<n>`（每 n 周期一行进度）、`SOC_TB_STLOG=<物理地址>`（打印提交到该 8 字节字的 store）、`SOC_TB_COMMIT`、`SOC_TB_RAND_INIT=<种子>`（所有寄存器和存储随机上电值，需 `SOC_XINIT_UNIQUE=1` 构建；0 = 全零，默认）、`DEBUG=1`（`--public-flat-rw`）。
