@@ -188,9 +188,10 @@ module lp_ldq_ent
       endcase
     end
     rs_ok  = rs_v && (st2 == LS_DCW) && (f_q.epoch == rs_ep);
-    // W5-1: decouple f_q.result/res_raw write enable from l2_ok (64-entry lp_cam); !f_q.pf preserves F6 fault VA
-    rs_raw_we = rs_v && rs_hit && rs_busy && !f_q.pf && (f_q.epoch == rs_ep) &&
-                ((st_q == LS_DCW) || (st1 == LS_PIPE));
+    // W5-1: decouple f_q.result/res_raw WE from l2_dec (64-entry lp_cam); gate LS_PIPE by pure-FF
+    // (l2_ok && !l2_is_b && f_q.pa_v) so stale dcache responses on L1 (!pa_v, l2_v==0) never clobber F6 VA.
+    rs_raw_we = rs_v && rs_hit && rs_busy && f_q.pa_v && !f_q.pf && (f_q.epoch == rs_ep) &&
+                ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
     st3    = st2;
     if (rs_ok && rs_hit && rs_busy) st3 = LS_WBP;
@@ -398,7 +399,8 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     !f_q.pa_v |-> (!rs_raw_we && !(mm_go && st_q == LS_MMR) &&
                    !(rpw_a && (f_q.rcause == 3'(RC_DATA)) && ew.res_set)))
-    else $error("[lp_ldq_ent] f_q.result overwritten while !f_q.pa_v");
+    else $error("[lp_ldq_ent] f_q.result overwritten !pa_v st=%0d rs=%0d/%0d l2=%0d mm=%0d rpw=%0d rc=%0d",
+                st_q, rs_raw_we, rs_v, l2_ok, mm_go, rpw_a, f_q.rcause);
   // Bundle C F6 guards: outside BARE va_hi_nz clamp (32'h7fff_ffff, mmio=1), VA is Sv39 canonical & offset matches
   assert property (@(posedge clk) disable iff (!rst_n)
     (tl_hit && !(tl_s.mmio && (tl_pa == 32'h7fff_ffff))) |->
