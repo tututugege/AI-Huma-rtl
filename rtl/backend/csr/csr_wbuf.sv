@@ -11,6 +11,7 @@ module csr_wbuf
   input  logic [11:0] exe_idx,
   input  logic [31:0] exe_wdata,
   input  logic [1:0]  exe_wcmd,
+  input  logic        flush,           // trap / interrupt flush discards staged CSR write
   input  logic        commit,
   input  logic [31:0] old_value,       // current value of CSR pending_idx (read port 2)
   output logic [11:0] pending_idx,
@@ -24,15 +25,14 @@ module csr_wbuf
   logic [1:0]  wcmd_q, wcmd_d;
 
   assign pending_idx = idx_q;
-  assign commit_fire = commit & we_q;
+  assign commit_fire = commit & we_q & ~flush;
 
   always_comb begin
     idx_d   = exe_we ? exe_idx   : idx_q;
     wdata_d = exe_we ? exe_wdata : wdata_q;
     wcmd_d  = exe_we ? exe_wcmd  : wcmd_q;
-    // reference: the commit clears csr_we after the execute stage set it, so a staged write
-    // arriving in the same cycle as the commit of the previous one is dropped
-    we_d    = commit_fire ? 1'b0 : (exe_we | we_q);
+    // flush (trap/interrupt) or commit clears any staged write
+    we_d    = (flush | commit_fire) ? 1'b0 : (exe_we | we_q);
   end
 
   always_comb begin

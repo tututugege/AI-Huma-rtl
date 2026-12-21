@@ -32,7 +32,6 @@ module csr_regfile
 
   logic [31:0] regs_q [NREG];
   logic [31:0] regs_d [NREG];
-  assign regs = regs_q;
 
   for (genvar r = 0; r < NREG; r++) begin : g_reg
     // committed write: the matching table entries that target this register supply the write mask
@@ -60,29 +59,37 @@ module csr_regfile
     end
 
     if (r == R_MIP) begin : g_mip
-      assign regs_we = trap_wr_en[r] | commit_hit | inj_external_valid | inj_supervisor_external_valid
-                     | inj_timer_valid;
+      logic seip_ext_q;
+      always_ff @(posedge clk) begin
+        if (!rst_n)                             seip_ext_q <= 1'b0;
+        else if (inj_supervisor_external_valid) seip_ext_q <= inj_supervisor_external;
+      end
+      assign regs_we = trap_wr_en[r] | commit_hit | inj_external_valid | inj_timer_valid;
       always_comb begin
         regs_d[r] = merged;
-        if (inj_external_valid)            regs_d[r][MIP_MEIP] = inj_external;
-        if (inj_supervisor_external_valid) regs_d[r][MIP_SEIP] = inj_supervisor_external;
-        if (inj_timer_valid)               regs_d[r][MIP_MTIP] = inj_timer;
+        if (inj_external_valid) regs_d[r][MIP_MEIP] = inj_external;
+        if (inj_timer_valid)    regs_d[r][MIP_MTIP] = inj_timer;
       end
+      assign regs[r] = regs_q[r] | (seip_ext_q ? (32'd1 << MIP_SEIP) : 32'd0);
     end else if (r == R_MTVEC || r == R_STVEC) begin : g_tvec
       assign regs_we = trap_wr_en[r] | commit_hit;
       always_comb begin
         regs_d[r] = merged;
         if (commit_hit && merged[1]) regs_d[r][1:0] = 2'b00;
       end
+      assign regs[r] = regs_q[r];
     end else if (r == R_MSTATUS) begin : g_mstatus
       assign regs_we = trap_wr_en[r] | commit_hit;
       always_comb begin
         regs_d[r] = merged;
         if (commit_hit && (merged[MSTATUS_MPP +: 2] == 2'b10)) regs_d[r][MSTATUS_MPP +: 2] = PRV_U;
+        regs_d[r][31] = (regs_d[r][14:13] == 2'b11) || (regs_d[r][16:15] == 2'b11);
       end
+      assign regs[r] = regs_q[r];
     end else begin : g_other
       assign regs_we   = trap_wr_en[r] | commit_hit;
       assign regs_d[r] = merged;
+      assign regs[r]   = regs_q[r];
     end
 
     always_ff @(posedge clk) begin

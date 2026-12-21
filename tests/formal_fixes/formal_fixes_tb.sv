@@ -18,6 +18,10 @@
 //   EXTRA_branch_load_store_f3: reserved funct3 on BRANCH / LOAD / STORE traps as illegal_inst
 //   PRECOND_lrsc_flush        : lsu_lrsc clears reservation on global trap/interrupt/xRET flush
 //   PRECOND_sys_fence_illegal : unknown SYSTEM encodings (CLS_SYS_NOP) and reserved MISC-MEM funct3 trap illegal
+//   D09_csr_wbuf_flush        : trap/interrupt flush discards staged CSR write in csr_wbuf
+//   D12_mip_seip_sw_ext       : mip.SEIP software bit preserved when external SEIP is low, OR'd when high
+//   D13_mstatus_sd_ro         : mstatus/sstatus SD (bit 31) is read-only summary of FS/XS
+//   D19_m_sync_no_deleg       : M-mode synchronous exceptions never delegate to S-mode
 module formal_fixes_tb;
   import lsu_pkg::*;
   import csr_pkg::*;
@@ -88,7 +92,7 @@ module formal_fixes_tb;
   logic [1:0]      cls_priv = PRV_M;
   logic [31:0]     cls_medeleg = 32'd0;
   logic [NIRQ-1:0] cls_m_pending = '0, cls_m_s_pending = '0, cls_s_pending = '0;
-  logic            cls_irq_resp = 1'b0, cls_ecall = 1'b0;
+  logic            cls_irq_resp = 1'b0, cls_ecall = 1'b0, cls_ill = 1'b0, cls_pfl = 1'b0;
   logic            cls_m_trap, cls_s_trap, cls_m_is_irq, cls_s_is_irq;
   logic [3:0]      cls_m_code, cls_s_code;
 
@@ -96,19 +100,33 @@ module formal_fixes_tb;
     .privilege(cls_priv), .medeleg(cls_medeleg),
     .m_pending(cls_m_pending), .m_s_pending(cls_m_s_pending), .s_pending(cls_s_pending),
     .interrupt_resp(cls_irq_resp), .ecall(cls_ecall),
-    .page_fault_inst(1'b0), .page_fault_load(1'b0), .page_fault_store(1'b0),
-    .illegal_inst(1'b0), .breakpoint(1'b0),
+    .page_fault_inst(1'b0), .page_fault_load(cls_pfl), .page_fault_store(1'b0),
+    .illegal_inst(cls_ill), .breakpoint(1'b0),
     .m_trap(cls_m_trap), .s_trap(cls_s_trap),
     .m_is_irq(cls_m_is_irq), .s_is_irq(cls_s_is_irq),
     .m_code(cls_m_code), .s_code(cls_s_code)
   );
 
-  // ---- DUT: csr_regfile (SEC2_2..SEC2_6, SEC2_EXTRA) ----
+  // ---- DUT: csr_wbuf (D09) ----
+  logic        wb_exe_we = 1'b0, wb_flush = 1'b0, wb_commit = 1'b0, wb_commit_fire;
+  logic [11:0] wb_exe_idx = 12'd0, wb_pending_idx;
+  logic [31:0] wb_exe_wdata = 32'd0, wb_commit_wdata;
+  logic [1:0]  wb_exe_wcmd = 2'd0;
+
+  csr_wbuf u_csr_wbuf (
+    .clk(clk), .rst_n(rst_n),
+    .exe_we(wb_exe_we), .exe_idx(wb_exe_idx), .exe_wdata(wb_exe_wdata), .exe_wcmd(wb_exe_wcmd),
+    .flush(wb_flush), .commit(wb_commit), .old_value(32'd0),
+    .pending_idx(wb_pending_idx), .commit_fire(wb_commit_fire), .commit_wdata(wb_commit_wdata)
+  );
+
+  // ---- DUT: csr_regfile (SEC2_2..SEC2_6, SEC2_EXTRA, D12, D13) ----
   logic        rf_trap_we [NREG];
   logic [31:0] rf_trap_wv [NREG];
   logic        rf_commit_fire = 1'b0;
   logic [11:0] rf_commit_idx = 12'd0;
   logic [31:0] rf_commit_wdata = 32'd0;
+  logic        rf_inj_seip_vld = 1'b0, rf_inj_seip = 1'b0;
   logic [31:0] rf_regs [NREG];
 
   csr_regfile u_csr_regfile (
@@ -116,7 +134,7 @@ module formal_fixes_tb;
     .trap_wr_en(rf_trap_we), .trap_wr_val(rf_trap_wv),
     .commit_fire(rf_commit_fire), .commit_idx(rf_commit_idx), .commit_wdata(rf_commit_wdata),
     .inj_external_valid(1'b0), .inj_external(1'b0),
-    .inj_supervisor_external_valid(1'b0), .inj_supervisor_external(1'b0),
+    .inj_supervisor_external_valid(rf_inj_seip_vld), .inj_supervisor_external(rf_inj_seip),
     .inj_timer_valid(1'b0), .inj_timer(1'b0),
     .regs(rf_regs)
   );
@@ -451,8 +469,80 @@ module formal_fixes_tb;
                       fence_ok, fencei_ok, fence_bad2, fence_bad7, sys_bad_uret, sys_bad_f4));
     end
 
+    // =========================================================================
+    // [D09] csr_wbuf flush discards cancelled CSR write on trap/interrupt
+    // =========================================================================
+    begin
+      logic fire_after_flush;
+      @(negedge clk);
+      wb_exe_we = 1'b1; wb_exe_idx = 12'h340; wb_exe_wdata = 32'd7; wb_flush = 1'b0; wb_commit = 1'b0;
+      @(posedge clk);
+      @(negedge clk);
+      wb_exe_we = 1'b0; wb_flush = 1'b1; // interrupt cancels staged write
+      @(posedge clk);
+      @(negedge clk);
+      wb_flush = 1'b0; wb_commit = 1'b1; // later commit in trap handler must NOT fire cancelled write
+      #1; fire_after_flush = wb_commit_fire;
+      @(posedge clk);
+      @(negedge clk); wb_commit = 1'b0;
+      check("D09_csr_wbuf_flush", !fire_after_flush, $sformatf("fire_after_flush=%0b", fire_after_flush));
+    end
+
+    // =========================================================================
+    // [D12] mip.SEIP software bit preserved when external SEIP is low, OR'd when high
+    // =========================================================================
+    begin
+      logic seip_sw_with_ext0, seip_ext1_with_sw0;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h344; rf_commit_wdata = (32'd1 << MIP_SEIP);
+      rf_inj_seip_vld = 1'b1; rf_inj_seip = 1'b0;
+      @(posedge clk); #1; seip_sw_with_ext0 = rf_regs[R_MIP][MIP_SEIP];
+      @(negedge clk);
+      rf_commit_wdata = 32'd0; rf_inj_seip = 1'b1;
+      @(posedge clk); #1; seip_ext1_with_sw0 = rf_regs[R_MIP][MIP_SEIP];
+      @(negedge clk);
+      rf_commit_fire = 1'b0; rf_inj_seip = 1'b0;
+      @(posedge clk);
+      @(negedge clk); rf_inj_seip_vld = 1'b0;
+      check("D12_mip_seip_sw_ext",
+            seip_sw_with_ext0 && seip_ext1_with_sw0,
+            $sformatf("sw1_ext0=%0b sw0_ext1=%0b", seip_sw_with_ext0, seip_ext1_with_sw0));
+    end
+
+    // =========================================================================
+    // [D13] mstatus/sstatus SD (bit 31) is read-only summary of FS/XS
+    // =========================================================================
+    begin
+      logic sd_clean, sd_dirty;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'h8000_0000; // FS=0, XS=0, try SD=1
+      @(posedge clk); #1; sd_clean = rf_regs[R_MSTATUS][31];
+      @(negedge clk);
+      rf_commit_wdata = 32'h0000_6000; // FS=3 (Dirty) -> SD must become 1
+      @(posedge clk); #1; sd_dirty = rf_regs[R_MSTATUS][31];
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("D13_mstatus_sd_ro", (!sd_clean) && sd_dirty, $sformatf("sd_clean=%0b sd_dirty=%0b", sd_clean, sd_dirty));
+    end
+
+    // =========================================================================
+    // [D19] M-mode synchronous exceptions never delegate to S-mode
+    // =========================================================================
+    begin
+      logic ill_m, ill_s, pfl_m, pfl_s;
+      cls_priv    = PRV_M;
+      cls_medeleg = 32'h0000_b3ff;
+      cls_ill     = 1'b1; cls_pfl = 1'b0; #1;
+      ill_m = cls_m_trap; ill_s = cls_s_trap;
+      cls_ill     = 1'b0; cls_pfl = 1'b1; #1;
+      pfl_m = cls_m_trap; pfl_s = cls_s_trap;
+      cls_pfl     = 1'b0;
+      check("D19_m_sync_no_deleg",
+            ill_m && !ill_s && pfl_m && !pfl_s,
+            $sformatf("ill(m=%0b,s=%0b) pfl(m=%0b,s=%0b)", ill_m, ill_s, pfl_m, pfl_s));
+    end
+
     if (fail_cnt == 0) begin
-      $display("FORMAL_FIXES_TB: ALL 17 TESTS PASSED");
+      $display("FORMAL_FIXES_TB: ALL 21 TESTS PASSED");
       $finish;
     end else begin
       $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);

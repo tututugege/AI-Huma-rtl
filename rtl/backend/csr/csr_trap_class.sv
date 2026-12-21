@@ -33,10 +33,10 @@ module csr_trap_class
   assign ecall_m = ecall & (privilege == PRV_M);
   assign d_u   = medeleg[MEDELEG_U_ECALL];
   assign d_s   = medeleg[MEDELEG_S_ECALL];
-  assign d_pfi = medeleg[MEDELEG_PF_INST];
-  assign d_pfl = medeleg[MEDELEG_PF_LOAD];
-  assign d_pfs = medeleg[MEDELEG_PF_STORE];
-  assign d_ill = medeleg[MEDELEG_ILLEGAL];
+  assign d_pfi = medeleg[MEDELEG_PF_INST]  & (privilege != PRV_M);
+  assign d_pfl = medeleg[MEDELEG_PF_LOAD]  & (privilege != PRV_M);
+  assign d_pfs = medeleg[MEDELEG_PF_STORE] & (privilege != PRV_M);
+  assign d_ill = medeleg[MEDELEG_ILLEGAL]  & (privilege != PRV_M);
   assign d_bp  = medeleg[MEDELEG_BREAKPOINT] & (privilege != PRV_M);   // a trap taken in M mode is never delegated
 
   logic m_irq_any, s_irq_any;

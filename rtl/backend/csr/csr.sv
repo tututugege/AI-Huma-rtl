@@ -74,8 +74,8 @@ module csr
   csr_read u_read_pending (.idx(pending_idx), .regs(regs), .rdata(pending_old));
   csr_wbuf u_wbuf (
     .clk(clk), .rst_n(rst_n), .exe_we(exe2csr_we), .exe_idx(exe2csr_idx), .exe_wdata(exe2csr_wdata),
-    .exe_wcmd(exe2csr_wcmd), .commit(rob2csr_commit), .old_value(pending_old), .pending_idx(pending_idx),
-    .commit_fire(commit_fire), .commit_wdata(commit_wdata));
+    .exe_wcmd(exe2csr_wcmd), .flush(csr2front_trap_pc_vld), .commit(rob2csr_commit), .old_value(pending_old),
+    .pending_idx(pending_idx), .commit_fire(commit_fire), .commit_wdata(commit_wdata));
 
   csr_regfile u_regfile (
     .clk(clk), .rst_n(rst_n), .trap_wr_en(trap_wr_en), .trap_wr_val(trap_wr_val),

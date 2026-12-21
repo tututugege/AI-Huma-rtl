@@ -38,8 +38,9 @@ package csr_pkg;
     R_SEPC, R_STVEC, R_SCAUSE, R_SSCRATCH, R_STVAL, R_SATP, R_MHARTID, R_MISA,
     R_MSTATUS, R_MIE, R_MIP
   };
-  localparam logic [31:0] MSTATUS_WMASK = 32'h807FF9BB;
-  localparam logic [31:0] SSTATUS_MASK  = 32'h800DE133;  // also the sstatus read mask
+  localparam logic [31:0] MSTATUS_WMASK = 32'h007FF9BB;  // SD (bit 31) is read-only summary of FS/XS
+  localparam logic [31:0] SSTATUS_WMASK = 32'h000DE133;
+  localparam logic [31:0] SSTATUS_MASK  = 32'h800DE133;  // sstatus read mask (includes read-only SD bit 31)
   // Interrupt CSRs per the privileged spec (no N extension; same as the function model):
   //   mie / mip hold SSI/MSI/STI/MTI/SEI/MEI (0xAAA), mideleg holds SSI/STI/SEI (0x222),
   //   the supervisor views sie / sip show only the bits delegated by mideleg (ENT_DELEG), and sip can only write SSIP.
@@ -54,7 +55,7 @@ package csr_pkg;
   localparam logic [31:0] ENT_WMASK [NENT] = '{
     ALL_ONES, EPC_WMASK, ALL_ONES, MIE_WMASK, MIP_WMASK, ALL_ONES, ALL_ONES, MSTATUS_WMASK, DELEG_MASK, MEDELEG_WMASK,
     EPC_WMASK, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ZERO_MASK, ZERO_MASK,
-    SSTATUS_MASK, DELEG_MASK, SIP_WMASK
+    SSTATUS_WMASK, DELEG_MASK, SIP_WMASK
   };
   localparam logic [31:0] ENT_RMASK [NENT] = '{
     ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES, ALL_ONES,
