@@ -336,7 +336,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
         itt_sat = !eff_ah_v || (s2_ah_meta.itt.hit && (s2_ah_meta.itt.conf == 2'd3) &&
                                 s2_ah_meta.itt.u_mask[s2_ah_meta.itt.hit_k]);
         if (!s2_in_rng[k])             skip_k = 1'b0;
-        else if (is_cond_in_rng[k])    skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !s2_lp[k].hit;
+        else if (is_cond_in_rng[k])    skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !lp_upd_c.t[k].valid;
         else if (ftb_br_ind(s2_slot_ty[k])) skip_k = (sl_ctr == 2'd3) && itt_sat;
         else                           skip_k = (sl_ctr == 2'd3);
         if (skip_k) s3_cskip_c[s2_slot_off[k]] = 1'b1;
