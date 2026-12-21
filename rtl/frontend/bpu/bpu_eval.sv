@@ -177,9 +177,12 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     pred_t                  g0_u, g0_a;
     sc_blk_hist_t           hist_u, hist_a;
 
-    s0_bnd_nz       = (s0_bnd != '0);
-    s0_diff6        = s0_bnd[5:0] - s0_base[5:0];
-    s0_nslots       = s0_bnd_nz ? 5'((s0_diff6 + 6'd1) >> 1) : 5'd0;
+    // Wave 6 W6-D: bypass 64b block_bnd adder/cmp/zero-detect for s0_bnd_nz and s0_nslots
+    // (cuts pc_q[34] -> u_eval -> s0_blk_hist -> spec_sc_q[imli] critical path).
+    // block_bnd(base) == 0 iff base[XLEN_BITS-1:5] == '1; page-cross occurs iff base[11:5] == 7'h7f.
+    s0_bnd_nz       = (s0_base[XLEN_BITS-1:5] != {(XLEN_BITS-5){1'b1}});
+    s0_diff6        = (&s0_base[11:5]) ? (6'd0 - s0_base[5:0]) : 6'd32;
+    s0_nslots       = s0_bnd_nz ? ((&s0_base[11:5]) ? 5'((s0_diff6 + 6'd1) >> 1) : 5'd16) : 5'd0;
     s0_car_ok       = s0_bnd_nz && (|s0_base[XLEN_BITS-1:1]);
     s0_base_va      = sv39_pack(s0_base);
     s0_base_lo      = s0_base_va[11:0];
@@ -203,8 +206,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s0_bhi18_0      = s0_base_va[FTB_VA_BITS-1:20];
     s0_bhi18_p1     = s0_bhi18_0 + 18'd1;
     s0_bhi18_m1     = s0_bhi18_0 - 18'd1;
-    s0_bhi_lt_p1    = (s0_bhi18_0 < s0_bhi18_p1);
-    s0_bhi_lt_m1    = (s0_bhi18_0 < s0_bhi18_m1);
+    s0_bhi_lt_p1    = (s0_bhi18_0 != 18'h3ffff);
+    s0_bhi_lt_m1    = (s0_bhi18_0 == 18'd0);
     s0_m2_wrap      = (s0_base_va[19:0] == 20'd0);
     for (int f = 0; f < FTB_FAR_N; f++) begin
       s0_far_lt0[f] = (far_hi.hi18[f] <  s0_bhi18_0);

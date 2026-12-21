@@ -122,22 +122,20 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     begin
       logic       after_c1, after_c2, after_c3;
       logic [2:0] inc_after;
+      logic [7:0] imli_no_clr;
       after_c3  = !clr[3];
       after_c2  = !(clr[3] | clr[2]);
       after_c1  = !(clr[3] | clr[2] | clr[1]);
       inc_cnt   = {2'd0, inc[0]} + {2'd0, inc[1]} + {2'd0, inc[2]} + {2'd0, inc[3]};
       inc_after = {2'd0, (inc[1] && after_c1)} + {2'd0, (inc[2] && after_c2)} + {2'd0, (inc[3] && after_c3)};
-      if (|clr) begin
-        s.imli = {5'd0, inc_after};
-      end else begin
-        case (inc_cnt)
-          3'd1:    s.imli = p1;
-          3'd2:    s.imli = p2;
-          3'd3:    s.imli = p3;
-          3'd4:    s.imli = p4;
-          default: s.imli = cur.imli;
-        endcase
-      end
+      case (inc_cnt)
+        3'd1:    imli_no_clr = p1;
+        3'd2:    imli_no_clr = p2;
+        3'd3:    imli_no_clr = p3;
+        3'd4:    imli_no_clr = p4;
+        default: imli_no_clr = cur.imli;
+      endcase
+      s.imli = (|clr) ? {5'd0, inc_after} : imli_no_clr;
     end
     return s;
   endfunction
