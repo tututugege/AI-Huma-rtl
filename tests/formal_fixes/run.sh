@@ -10,9 +10,14 @@ mkdir -p "$MDIR"
 
 verilator --binary --timing -j 4 -Wno-fatal \
   -Irtl/common -Irtl/backend/lsu -Irtl/backend/csr -Irtl/backend/tlb_mmu -Irtl/backend/idu \
+  -Irtl/backend/exu_fu -Irtl/backend/rob -Irtl/backend/rob/pkg -Irtl/backend/ren \
   rtl/common/ttg_cfg_pkg.sv \
+  rtl/common/ttg_first_set.sv \
+  rtl/common/ttg_popcount.sv \
   rtl/backend/lsu/lsu_pkg.sv \
   rtl/backend/lsu/lsu_lrsc.sv \
+  rtl/backend/lsu/lsu_ldq_ent.sv \
+  rtl/backend/lsu/lsu_stq_ent.sv \
   rtl/backend/csr/csr_pkg.sv \
   rtl/backend/csr/csr_irq.sv \
   rtl/backend/csr/csr_cause_sel.sv \
@@ -24,6 +29,13 @@ verilator --binary --timing -j 4 -Wno-fatal \
   rtl/backend/csr/csr_regfile.sv \
   rtl/backend/tlb_mmu/tlb_mmu_pkg.sv \
   rtl/backend/idu/idu_ctrl_decode.sv \
+  rtl/backend/exu_fu/exu_fu_pkg.sv \
+  rtl/backend/exu_fu/exu_fu_sc_ctl.sv \
+  rtl/backend/exu_fu/bru.sv \
+  rtl/backend/rob/pkg/rob_pkg.sv \
+  rtl/backend/rob/rob_trap_ctrl.sv \
+  rtl/backend/ren/ren_pkg.sv \
+  rtl/backend/ren/ren_commit_filter.sv \
   tests/formal_fixes/formal_fixes_tb.sv \
   --top-module formal_fixes_tb \
   -Mdir "$MDIR"

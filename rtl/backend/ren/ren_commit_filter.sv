@@ -18,6 +18,7 @@ module ren_commit_filter
   input  logic [C-1:0]                 commit_illegal_inst,
   input  logic [INST_TYPE_WIDTH-1:0]   commit_inst_type [C],
   input  logic                         rob_interrupt,
+  input  logic                         rob_exception,
   output logic [C-1:0]                 reclaim,       // commit slot retires a dest and is not an exception/interrupt
   output logic [CW-1:0]                rank [C],      // number of reclaiming slots before this one
   output logic [CW-1:0]                total          // number of reclaiming slots
@@ -29,7 +30,7 @@ module ren_commit_filter
     logic [C-1:0] before_mask;
     assign is_exception[k] = commit_page_fault_inst[k] | commit_page_fault_load[k] | commit_page_fault_store[k] |
                              commit_illegal_inst[k] | (commit_inst_type[k] == ITYPE_ECALL);
-    assign reclaim[k] = commit_valid[k] & commit_dest_en[k] & ~is_exception[k] & ~rob_interrupt;
+    assign reclaim[k] = commit_valid[k] & commit_dest_en[k] & ~is_exception[k] & ~rob_interrupt & ~rob_exception;
     assign before_mask = reclaim & ~({C{1'b1}} << k);
     ttg_popcount #(.N(C)) u_rank (.bits(before_mask), .count(rank[k]));
   end

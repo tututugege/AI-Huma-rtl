@@ -70,7 +70,7 @@ package lsu_pkg;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
     logic [1:0]      replay;
-    logic            mmio, pf, lrsc;
+    logic            mmio, pf, ma, lrsc;
   } ldq_fld_t;
 
   // STQ entry data fields (the state machine and the replay wait are held separately, see lsu_stq_ent)
@@ -82,7 +82,7 @@ package lsu_pkg;
     logic            rob_flag;
     logic [BRW-1:0]  br_mask;
     logic [1:0]      replay;
-    logic            data_valid, paddr_valid, pf, suppress, mmio, lrsc, sc_pass;
+    logic            data_valid, paddr_valid, pf, ma, suppress, mmio, lrsc, sc_pass;
   } stq_fld_t;
 
   // LDQ events (one bundle per entry per cycle; "go" is already fully qualified by the queue logic)
@@ -90,7 +90,7 @@ package lsu_pkg;
   typedef struct packed { logic go; logic hit; logic [1:0] rp; logic [31:0] data; } ldq_dc_t;    // D
   typedef struct packed {                                                                          // G
     logic go; logic [31:0] vaddr; logic [PRFW-1:0] dest; logic [2:0] func3;
-    logic [SQW-1:0] snap_idx; logic snap_flag; logic lrsc;
+    logic [SQW-1:0] snap_idx; logic snap_flag; logic lrsc; logic ma;
   } ldq_agu_t;
   typedef struct packed { logic go; logic [1:0] res; logic [31:0] paddr; } ldq_tr_t;            // I1
   typedef struct packed { logic stlf, fin, retry; } ldq_tw_t;                                    // I2
@@ -104,6 +104,7 @@ package lsu_pkg;
   typedef struct packed { logic go; logic sc_upd; logic pass; } stq_wb_t;                        // F
   typedef struct packed { logic std_go; logic std_rdy; logic [31:0] data;                          // G
                           logic sta_go; logic [31:0] vaddr; logic [2:0] func3; logic [PRFW-1:0] dest; logic lrsc;
+                          logic ma;
                         } stq_ex_t;
   typedef struct packed { logic go; logic [1:0] res; logic [31:0] paddr; } stq_tr_t;            // I1
   typedef struct packed { logic done, retry; } stq_tw_t;                                         // I2
@@ -229,6 +230,14 @@ package lsu_pkg;
       2'b00:   return 3'd1;
       2'b01:   return 3'd2;
       default: return 3'd4;
+    endcase
+  endfunction
+
+  function automatic logic is_misaligned(input logic [1:0] off, input logic [1:0] f3);
+    case (f3)
+      2'b01:   return off[0];
+      2'b10:   return |off;
+      default: return 1'b0;
     endcase
   endfunction
 

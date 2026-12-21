@@ -361,6 +361,8 @@ module back_top import ttg_cfg_pkg::*; (
   logic [4:0] exu2rob_entry_uop_op [ISSUE_WIDTH];
   logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_page_fault_load;
   logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_page_fault_store;
+  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_misaligned_load;
+  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_misaligned_store;
   logic [31:0] exu2rob_entry_uop_result [ISSUE_WIDTH];
   logic [6:0] exu2rob_entry_uop_rob_idx [ISSUE_WIDTH];
   logic [ISSUE_WIDTH-1:0] exu2rob_entry_valid;
@@ -393,6 +395,9 @@ module back_top import ttg_cfg_pkg::*; (
   logic rob_bcast_page_fault_inst;
   logic rob_bcast_page_fault_load;
   logic rob_bcast_page_fault_store;
+  logic rob_bcast_misaligned_inst;
+  logic rob_bcast_misaligned_load;
+  logic rob_bcast_misaligned_store;
   logic [31:0] rob_bcast_trap_val;
   logic [6:0] rob_commit_commit_entry_uop_dest_preg [COMMIT_WIDTH];
   logic [31:0] rob_commit_commit_entry_uop_diag_val [COMMIT_WIDTH];
@@ -425,6 +430,7 @@ module back_top import ttg_cfg_pkg::*; (
   logic [BR_MASK_WIDTH-1:0] lsu2exe_sta_wb_req_uop_br_mask [LSU_STA_COUNT];
   logic [31:0] lsu2exe_sta_wb_req_uop_diag_val [LSU_STA_COUNT];
   logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_uop_page_fault_store;
+  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_uop_misaligned_store;
   logic [31:0] lsu2exe_sta_wb_req_uop_result [LSU_STA_COUNT];
   logic [6:0] lsu2exe_sta_wb_req_uop_rob_idx [LSU_STA_COUNT];
   logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_valid;
@@ -434,6 +440,8 @@ module back_top import ttg_cfg_pkg::*; (
   logic [31:0] lsu2exe_wb_req_uop_diag_val [LSU_LOAD_WB_WIDTH];
   logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_page_fault_load;
   logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_page_fault_store;
+  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_misaligned_load;
+  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_misaligned_store;
   logic [31:0] lsu2exe_wb_req_uop_result [LSU_LOAD_WB_WIDTH];
   logic [6:0] lsu2exe_wb_req_uop_rob_idx [LSU_LOAD_WB_WIDTH];
   logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_valid;
@@ -627,6 +635,7 @@ module back_top import ttg_cfg_pkg::*; (
     // inputs from rob
     .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_interrupt(rob_bcast_interrupt),
+    .rob_bcast_exception(rob_bcast_exception),
     .rob_commit_commit_entry_uop_dest_areg(rob_commit_commit_entry_uop_dest_areg),
     .rob_commit_commit_entry_uop_dest_en(rob_commit_commit_entry_uop_dest_en),
     .rob_commit_commit_entry_uop_dest_preg(rob_commit_commit_entry_uop_dest_preg),
@@ -954,6 +963,7 @@ module back_top import ttg_cfg_pkg::*; (
     .lsu2exe_sta_wb_req_uop_br_mask(lsu2exe_sta_wb_req_uop_br_mask),
     .lsu2exe_sta_wb_req_uop_diag_val(lsu2exe_sta_wb_req_uop_diag_val),
     .lsu2exe_sta_wb_req_uop_page_fault_store(lsu2exe_sta_wb_req_uop_page_fault_store),
+    .lsu2exe_sta_wb_req_uop_misaligned_store(lsu2exe_sta_wb_req_uop_misaligned_store),
     .lsu2exe_sta_wb_req_uop_result(lsu2exe_sta_wb_req_uop_result),
     .lsu2exe_sta_wb_req_uop_rob_idx(lsu2exe_sta_wb_req_uop_rob_idx),
     .lsu2exe_sta_wb_req_valid(lsu2exe_sta_wb_req_valid),
@@ -963,6 +973,8 @@ module back_top import ttg_cfg_pkg::*; (
     .lsu2exe_wb_req_uop_diag_val(lsu2exe_wb_req_uop_diag_val),
     .lsu2exe_wb_req_uop_page_fault_load(lsu2exe_wb_req_uop_page_fault_load),
     .lsu2exe_wb_req_uop_page_fault_store(lsu2exe_wb_req_uop_page_fault_store),
+    .lsu2exe_wb_req_uop_misaligned_load(lsu2exe_wb_req_uop_misaligned_load),
+    .lsu2exe_wb_req_uop_misaligned_store(lsu2exe_wb_req_uop_misaligned_store),
     .lsu2exe_wb_req_uop_result(lsu2exe_wb_req_uop_result),
     .lsu2exe_wb_req_uop_rob_idx(lsu2exe_wb_req_uop_rob_idx),
     .lsu2exe_wb_req_valid(lsu2exe_wb_req_valid),
@@ -1020,6 +1032,8 @@ module back_top import ttg_cfg_pkg::*; (
     .exu2rob_entry_uop_br_taken(exu2rob_entry_uop_br_taken),
     .exu2rob_entry_uop_page_fault_load(exu2rob_entry_uop_page_fault_load),
     .exu2rob_entry_uop_page_fault_store(exu2rob_entry_uop_page_fault_store),
+    .exu2rob_entry_uop_misaligned_load(exu2rob_entry_uop_misaligned_load),
+    .exu2rob_entry_uop_misaligned_store(exu2rob_entry_uop_misaligned_store),
     .exe2lsu_ldu_req_valid(exe2lsu_ldu_req_valid),
     .exe2lsu_ldu_req_uop_result(exe2lsu_ldu_req_uop_result),
     .exe2lsu_ldu_req_uop_dest_preg(exe2lsu_ldu_req_uop_dest_preg),
@@ -1073,6 +1087,9 @@ module back_top import ttg_cfg_pkg::*; (
     .rob_bcast_page_fault_inst(rob_bcast_page_fault_inst),
     .rob_bcast_page_fault_load(rob_bcast_page_fault_load),
     .rob_bcast_page_fault_store(rob_bcast_page_fault_store),
+    .rob_bcast_misaligned_inst(rob_bcast_misaligned_inst),
+    .rob_bcast_misaligned_load(rob_bcast_misaligned_load),
+    .rob_bcast_misaligned_store(rob_bcast_misaligned_store),
     .rob_bcast_pc(rob_bcast_pc),
     .rob_bcast_sret(rob_bcast_sret),
     .rob_bcast_trap_val(rob_bcast_trap_val),
@@ -1131,6 +1148,8 @@ module back_top import ttg_cfg_pkg::*; (
     .exu2rob_entry_uop_op(exu2rob_entry_uop_op),
     .exu2rob_entry_uop_page_fault_load(exu2rob_entry_uop_page_fault_load),
     .exu2rob_entry_uop_page_fault_store(exu2rob_entry_uop_page_fault_store),
+    .exu2rob_entry_uop_misaligned_load(exu2rob_entry_uop_misaligned_load),
+    .exu2rob_entry_uop_misaligned_store(exu2rob_entry_uop_misaligned_store),
     .exu2rob_entry_uop_result(exu2rob_entry_uop_result),
     .exu2rob_entry_uop_rob_idx(exu2rob_entry_uop_rob_idx),
     .exu2rob_entry_valid(exu2rob_entry_valid),
@@ -1185,6 +1204,9 @@ module back_top import ttg_cfg_pkg::*; (
     .rob_bcast_page_fault_inst(rob_bcast_page_fault_inst),
     .rob_bcast_page_fault_load(rob_bcast_page_fault_load),
     .rob_bcast_page_fault_store(rob_bcast_page_fault_store),
+    .rob_bcast_misaligned_inst(rob_bcast_misaligned_inst),
+    .rob_bcast_misaligned_load(rob_bcast_misaligned_load),
+    .rob_bcast_misaligned_store(rob_bcast_misaligned_store),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst),
     .rob_bcast_interrupt(rob_bcast_interrupt),
     .rob_bcast_trap_val_valid(nc_rob_bcast_trap_val_valid),
@@ -1349,12 +1371,15 @@ module back_top import ttg_cfg_pkg::*; (
     .lsu2exe_wb_req_uop_dest_en(lsu2exe_wb_req_uop_dest_en),
     .lsu2exe_wb_req_uop_page_fault_load(lsu2exe_wb_req_uop_page_fault_load),
     .lsu2exe_wb_req_uop_page_fault_store(lsu2exe_wb_req_uop_page_fault_store),
+    .lsu2exe_wb_req_uop_misaligned_load(lsu2exe_wb_req_uop_misaligned_load),
+    .lsu2exe_wb_req_uop_misaligned_store(lsu2exe_wb_req_uop_misaligned_store),
     .lsu2exe_sta_wb_req_valid(lsu2exe_sta_wb_req_valid),
     .lsu2exe_sta_wb_req_uop_diag_val(lsu2exe_sta_wb_req_uop_diag_val),
     .lsu2exe_sta_wb_req_uop_result(lsu2exe_sta_wb_req_uop_result),
     .lsu2exe_sta_wb_req_uop_br_mask(lsu2exe_sta_wb_req_uop_br_mask),
     .lsu2exe_sta_wb_req_uop_rob_idx(lsu2exe_sta_wb_req_uop_rob_idx),
     .lsu2exe_sta_wb_req_uop_page_fault_store(lsu2exe_sta_wb_req_uop_page_fault_store),
+    .lsu2exe_sta_wb_req_uop_misaligned_store(lsu2exe_sta_wb_req_uop_misaligned_store),
     .peripheral_req_is_mmio(peripheral_req_is_mmio),
     .peripheral_req_wen(peripheral_req_wen),
     .peripheral_req_mmio_addr(peripheral_req_mmio_addr),

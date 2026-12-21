@@ -91,12 +91,15 @@ module lsu
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_dest_en,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_page_fault_load,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_page_fault_store,
+  output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_misaligned_load,
+  output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_req_uop_misaligned_store,
   output logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_valid,
   output logic [31:0] lsu2exe_sta_wb_req_uop_diag_val [LSU_STA_COUNT],
   output logic [31:0] lsu2exe_sta_wb_req_uop_result [LSU_STA_COUNT],
   output logic [BR_MASK_WIDTH-1:0] lsu2exe_sta_wb_req_uop_br_mask [LSU_STA_COUNT],
   output logic [6:0] lsu2exe_sta_wb_req_uop_rob_idx [LSU_STA_COUNT],
   output logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_uop_page_fault_store,
+  output logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_req_uop_misaligned_store,
   output logic peripheral_req_is_mmio,
   output logic peripheral_req_wen,
   output logic [31:0] peripheral_req_mmio_addr,
@@ -137,8 +140,11 @@ module lsu
   logic [LSU_LOAD_WB_WIDTH-1:0] wb_dest_en_vec;
   logic [LSU_LOAD_WB_WIDTH-1:0] wb_pf_load_vec;
   logic [LSU_LOAD_WB_WIDTH-1:0] wb_pf_store_vec;
+  logic [LSU_LOAD_WB_WIDTH-1:0] wb_ma_load_vec;
+  logic [LSU_LOAD_WB_WIDTH-1:0] wb_ma_store_vec;
   logic [LSU_STA_COUNT-1:0] sta_wb_valid_vec;
   logic [LSU_STA_COUNT-1:0] sta_wb_pf_store_vec;
+  logic [LSU_STA_COUNT-1:0] sta_wb_ma_store_vec;
   logic [LSU_LDU_COUNT-1:0] dcl_req_valid_vec;
   logic [LSU_STA_COUNT-1:0] dcs_req_valid_vec;
   logic [LSU_LDU_COUNT-1:0] mmu_ld_req_valid_vec;
@@ -196,11 +202,20 @@ module lsu
   for (genvar i = 0; i < LSU_LOAD_WB_WIDTH; i++) begin : g_wb_pf_store_lt_store
     assign lsu2exe_wb_req_uop_page_fault_store[i] = wb_pf_store_vec[i];
   end
+  for (genvar i = 0; i < LSU_LOAD_WB_WIDTH; i++) begin : g_wb_ma_load
+    assign lsu2exe_wb_req_uop_misaligned_load[i] = wb_ma_load_vec[i];
+  end
+  for (genvar i = 0; i < LSU_LOAD_WB_WIDTH; i++) begin : g_wb_ma_store
+    assign lsu2exe_wb_req_uop_misaligned_store[i] = wb_ma_store_vec[i];
+  end
   for (genvar i = 0; i < LSU_STA_COUNT; i++) begin : g_sta_wb_valid_eq_valid
     assign lsu2exe_sta_wb_req_valid[i] = sta_wb_valid_vec[i];
   end
   for (genvar i = 0; i < LSU_STA_COUNT; i++) begin : g_sta_wb_pf_store_lt_store
     assign lsu2exe_sta_wb_req_uop_page_fault_store[i] = sta_wb_pf_store_vec[i];
+  end
+  for (genvar i = 0; i < LSU_STA_COUNT; i++) begin : g_sta_wb_ma_store
+    assign lsu2exe_sta_wb_req_uop_misaligned_store[i] = sta_wb_ma_store_vec[i];
   end
   for (genvar i = 0; i < LSU_LDU_COUNT; i++) begin : g_dcl_req_valid_ts_valid
     assign lsu2dcache_load_ports_valid[i] = dcl_req_valid_vec[i];
@@ -256,8 +271,10 @@ module lsu
     .wb_diag_val(lsu2exe_wb_req_uop_diag_val), .wb_result(lsu2exe_wb_req_uop_result),
     .wb_dest_preg(lsu2exe_wb_req_uop_dest_preg), .wb_br_mask(lsu2exe_wb_req_uop_br_mask),
     .wb_rob_idx(lsu2exe_wb_req_uop_rob_idx), .wb_dest_en(wb_dest_en_vec), .wb_pf_load(wb_pf_load_vec),
-    .wb_pf_store(wb_pf_store_vec), .sta_wb_valid(sta_wb_valid_vec), .sta_wb_br_mask(lsu2exe_sta_wb_req_uop_br_mask),
+    .wb_pf_store(wb_pf_store_vec), .wb_ma_load(wb_ma_load_vec), .wb_ma_store(wb_ma_store_vec),
+    .sta_wb_valid(sta_wb_valid_vec), .sta_wb_br_mask(lsu2exe_sta_wb_req_uop_br_mask),
     .sta_wb_rob_idx(lsu2exe_sta_wb_req_uop_rob_idx), .sta_wb_pf_store(sta_wb_pf_store_vec),
+    .sta_wb_ma_store(sta_wb_ma_store_vec),
     .periph_req_is_mmio(peripheral_req_is_mmio), .periph_req_wen(peripheral_req_wen),
     .periph_req_addr(peripheral_req_mmio_addr), .periph_req_wdata(peripheral_req_mmio_wdata),
     .periph_req_fun3(peripheral_req_mmio_fun3), .dcl_req_valid(dcl_req_valid_vec),

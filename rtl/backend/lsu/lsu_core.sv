@@ -104,6 +104,7 @@ module lsu_core
   output logic periph_req_wen,
   output logic [BRW-1:0] sta_wb_br_mask [NST],
   output logic [NST-1:0] sta_wb_pf_store,
+  output logic [NST-1:0] sta_wb_ma_store,
   output logic [ROBW-1:0] sta_wb_rob_idx [NST],
   output logic [31:0] sta_wb_vaddr [NST],
   output logic [NST-1:0] sta_wb_valid,
@@ -111,8 +112,7 @@ module lsu_core
   output logic [NLD-1:0] wb_dest_en,
   output logic [PRFW-1:0] wb_dest_preg [NLD],
   output logic [31:0] wb_diag_val [NLD],
-  output logic [NLD-1:0] wb_pf_load,
-  output logic [NLD-1:0] wb_pf_store,
+  output logic [NLD-1:0] wb_pf_load, wb_pf_store, wb_ma_load, wb_ma_store,
   output logic [31:0] wb_result [NLD],
   output logic [ROBW-1:0] wb_rob_idx [NLD],
   output logic [NLD-1:0] wb_valid
@@ -259,7 +259,7 @@ module lsu_core
   // ---- F: write-back (SC / STA first, loads take the remaining ports) ----
   logic [RCW-1:0]  n_sc;
   logic            sc_clear;
-  logic [NLD-1:0]  sc_valid, sc_dest_en, sc_pf_store;
+  logic [NLD-1:0]  sc_valid, sc_dest_en, sc_pf_store, sc_ma_store;
   logic [31:0]     sc_diag_val [NLD], sc_result [NLD];
   logic [PRFW-1:0] sc_dest_preg [NLD];
   logic [BRW-1:0]  sc_br_mask [NLD];
@@ -268,9 +268,9 @@ module lsu_core
     .mdone_q(mdone_v0), .lrsc_valid_q(lrsc_valid_q), .lrsc_addr_q(lrsc_addr_q), .st_dc(st_dc), .fld_q(st_fld_q),
     .ev(st_wbe), .mdone_op(mdone_o0), .sc_clear(sc_clear), .n_sc(n_sc), .sc_valid(sc_valid),
     .sc_diag_val(sc_diag_val), .sc_result(sc_result), .sc_dest_preg(sc_dest_preg), .sc_br_mask(sc_br_mask),
-    .sc_rob_idx(sc_rob_idx), .sc_dest_en(sc_dest_en), .sc_pf_store(sc_pf_store), .sta_valid(sta_wb_valid),
-    .sta_vaddr(sta_wb_vaddr), .sta_br_mask(sta_wb_br_mask), .sta_rob_idx(sta_wb_rob_idx),
-    .sta_pf_store(sta_wb_pf_store));
+    .sc_rob_idx(sc_rob_idx), .sc_dest_en(sc_dest_en), .sc_pf_store(sc_pf_store), .sc_ma_store(sc_ma_store),
+    .sta_valid(sta_wb_valid), .sta_vaddr(sta_wb_vaddr), .sta_br_mask(sta_wb_br_mask), .sta_rob_idx(sta_wb_rob_idx),
+    .sta_pf_store(sta_wb_pf_store), .sta_ma_store(sta_wb_ma_store));
   logic            st_resv_clear;
   always_comb begin
     st_resv_clear = 1'b0;
@@ -284,11 +284,12 @@ module lsu_core
     .finish_d(fin_v2), .ld_st_rsp(ld_st_rsp), .fld_q(ld_fld_q), .result_f(ld_result_f), .n_sc(n_sc),
     .sc_valid(sc_valid), .sc_diag_val(sc_diag_val), .sc_result(sc_result), .sc_dest_preg(sc_dest_preg),
     .sc_br_mask(sc_br_mask), .sc_rob_idx(sc_rob_idx), .sc_dest_en(sc_dest_en), .sc_pf_store(sc_pf_store),
+    .sc_ma_store(sc_ma_store),
     .lrsc_valid_i(lrsc_valid_f1), .lrsc_addr_i(lrsc_addr_q), .lrsc_br_i(lrsc_br_q), .wb_go(ld_wb_go),
     .fin_op(fin_o2), .lrsc_valid_o(lrsc_valid_f2), .lrsc_addr_o(lrsc_addr_f2), .lrsc_br_o(lrsc_br_f2),
     .wb_valid(wb_valid), .wb_diag_val(wb_diag_val), .wb_result(wb_result), .wb_dest_preg(wb_dest_preg),
     .wb_br_mask(wb_br_mask), .wb_rob_idx(wb_rob_idx), .wb_dest_en(wb_dest_en), .wb_pf_load(wb_pf_load),
-    .wb_pf_store(wb_pf_store));
+    .wb_pf_store(wb_pf_store), .wb_ma_load(wb_ma_load), .wb_ma_store(wb_ma_store));
   // ---- G: EXU requests ----
   lsu_exe_in_st u_exe_st (
     .sdu_valid(sdu_valid), .sdu_result(sdu_result), .sdu_rob_idx(sdu_rob_idx), .sdu_rob_flag(sdu_rob_flag),

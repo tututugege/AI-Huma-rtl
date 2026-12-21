@@ -27,10 +27,18 @@
 //   D02_csr_ro_write          : write intent to read-only CSR (mhartid) traps illegal; zero-imm read legal
 //   D05_xret_priv_tsr         : unauthorized MRET/SRET & S-mode TSR=1 SRET trap illegal
 //   D07_sfence_priv_tvm       : U-mode & S-mode TVM=1 SFENCE.VMA trap illegal
+//   MA_lsu_misaligned_detect  : LSU is_misaligned + LDQ/STQ skip TLB & set ma fault
+//   MA_rob_csr_cause4_6_prio  : misaligned load/store/AMO -> cause 4/6, beats page fault, mtval=vaddr, medeleg
+//   D08_bru_rob_csr_cause0    : misaligned taken JAL/JALR/BEQ -> cause 0, mepc=jump PC, mtval=target; NT BNE ok
+//   MA_D08_ren_suppress_rd    : ren_commit_filter suppresses rd reclaim when rob_exception=1
 module formal_fixes_tb;
+  import ttg_cfg_pkg::*;
   import lsu_pkg::*;
   import csr_pkg::*;
   import tlb_mmu_pkg::*;
+  import exu_fu_pkg::*;
+  import rob_pkg::*;
+  import ren_pkg::*;
 
   int fail_cnt = 0;
 
@@ -53,6 +61,7 @@ module formal_fixes_tb;
   logic [NIRQ-1:0] trap_m_pending = '0, trap_m_s_pending = '0, trap_s_pending = '0;
   logic            trap_irq_resp = 1'b0, trap_mret = 1'b0, trap_sret = 1'b0;
   logic            trap_ecall = 1'b0, trap_pfi = 1'b0, trap_pfl = 1'b0, trap_pfs = 1'b0;
+  logic            trap_mai = 1'b0, trap_mal = 1'b0, trap_mas = 1'b0;
   logic            trap_ill = 1'b0, trap_bp = 1'b0;
   logic [31:0]     trap_val = 32'd0, trap_pc_in = 32'd0;
   logic [1:0]      trap_priv;
@@ -66,6 +75,7 @@ module formal_fixes_tb;
     .m_pending(trap_m_pending), .m_s_pending(trap_m_s_pending), .s_pending(trap_s_pending), .interrupt_resp(trap_irq_resp),
     .mret(trap_mret), .sret(trap_sret), .ecall(trap_ecall),
     .page_fault_inst(trap_pfi), .page_fault_load(trap_pfl), .page_fault_store(trap_pfs),
+    .misaligned_inst(trap_mai), .misaligned_load(trap_mal), .misaligned_store(trap_mas),
     .illegal_inst(trap_ill), .breakpoint(trap_bp),
     .trap_val(trap_val), .pc(trap_pc_in),
     .privilege(trap_priv), .trap_taken(trap_taken), .trap_pc(trap_pc_out),
@@ -98,6 +108,7 @@ module formal_fixes_tb;
   logic [31:0]     cls_medeleg = 32'd0;
   logic [NIRQ-1:0] cls_m_pending = '0, cls_m_s_pending = '0, cls_s_pending = '0;
   logic            cls_irq_resp = 1'b0, cls_ecall = 1'b0, cls_ill = 1'b0, cls_pfl = 1'b0;
+  logic            cls_mai = 1'b0, cls_mal = 1'b0, cls_mas = 1'b0;
   logic            cls_m_trap, cls_s_trap, cls_m_is_irq, cls_s_is_irq;
   logic [3:0]      cls_m_code, cls_s_code;
 
@@ -106,10 +117,87 @@ module formal_fixes_tb;
     .m_pending(cls_m_pending), .m_s_pending(cls_m_s_pending), .s_pending(cls_s_pending),
     .interrupt_resp(cls_irq_resp), .ecall(cls_ecall),
     .page_fault_inst(1'b0), .page_fault_load(cls_pfl), .page_fault_store(1'b0),
+    .misaligned_inst(cls_mai), .misaligned_load(cls_mal), .misaligned_store(cls_mas),
     .illegal_inst(cls_ill), .breakpoint(1'b0),
     .m_trap(cls_m_trap), .s_trap(cls_s_trap),
     .m_is_irq(cls_m_is_irq), .s_is_irq(cls_s_is_irq),
     .m_code(cls_m_code), .s_code(cls_s_code)
+  );
+
+  // ---- DUT: bru (D08) ----
+  logic            bru_en = 1'b1, bru_consume = 1'b0, bru_src1_en = 1'b0, bru_pred_taken = 1'b0;
+  logic [OP_W-1:0] bru_op = '0;
+  logic [2:0]      bru_func3 = 3'd0;
+  logic [31:0]     bru_src1 = 32'd0, bru_src2 = 32'd0, bru_pc = 32'd0, bru_imm = 32'd0, bru_next_pc = 32'd0;
+  logic            bru_complete, bru_ready, bru_taken, bru_mispred;
+  logic [31:0]     bru_diag_val;
+  bru u_bru (
+    .en(bru_en), .consume(bru_consume), .op(bru_op), .func3(bru_func3), .src1_en(bru_src1_en),
+    .src1_rdata(bru_src1), .src2_rdata(bru_src2), .pc(bru_pc), .imm(bru_imm),
+    .ftq_pred_taken(bru_pred_taken), .ftq_next_pc(bru_next_pc),
+    .complete(bru_complete), .ready(bru_ready), .br_taken(bru_taken), .mispred(bru_mispred), .diag_val(bru_diag_val)
+  );
+
+  // ---- DUT: rob_trap_ctrl (MA & D08) ----
+  logic            rtc_single_commit = 1'b0, rtc_irq_fire = 1'b0;
+  rob_entry_t      rtc_uop = '0;
+  logic [31:0]     rtc_pc_in = 32'd0;
+  logic            rtc_flush, rtc_exc, rtc_mret, rtc_sret, rtc_ecall, rtc_fence, rtc_fence_i;
+  logic            rtc_pfi, rtc_pfl, rtc_pfs, rtc_mai, rtc_mal, rtc_mas, rtc_ill, rtc_bp;
+  logic            rtc_csr_commit, rtc_tval_vld;
+  logic [31:0]     rtc_tval, rtc_pc_out;
+  rob_trap_ctrl u_rob_trap_ctrl (
+    .single_commit(rtc_single_commit), .interrupt_fire(rtc_irq_fire), .single_uop(rtc_uop), .ftq_resp_pc(rtc_pc_in),
+    .flush(rtc_flush), .exception(rtc_exc), .mret(rtc_mret), .sret(rtc_sret), .ecall(rtc_ecall),
+    .fence(rtc_fence), .fence_i(rtc_fence_i),
+    .page_fault_inst(rtc_pfi), .page_fault_load(rtc_pfl), .page_fault_store(rtc_pfs),
+    .misaligned_inst(rtc_mai), .misaligned_load(rtc_mal), .misaligned_store(rtc_mas),
+    .illegal_inst(rtc_ill), .breakpoint(rtc_bp),
+    .rob2csr_commit(rtc_csr_commit), .trap_val_valid(rtc_tval_vld), .trap_val(rtc_tval), .pc(rtc_pc_out)
+  );
+
+  // ---- DUT: ren_commit_filter (MA & D08 rd suppression) ----
+  logic [COMMIT_WIDTH-1:0] rcf_valid = '0, rcf_dest_en = '0, rcf_reclaim;
+  logic [INST_TYPE_WIDTH-1:0] rcf_itype [COMMIT_WIDTH];
+  logic [$clog2(COMMIT_WIDTH+1)-1:0] rcf_rank [COMMIT_WIDTH], rcf_total;
+  logic rcf_rob_exc = 1'b0;
+  ren_commit_filter u_ren_cf (
+    .commit_valid(rcf_valid), .commit_dest_en(rcf_dest_en),
+    .commit_page_fault_inst('0), .commit_page_fault_load('0), .commit_page_fault_store('0),
+    .commit_illegal_inst('0), .commit_inst_type(rcf_itype),
+    .rob_interrupt(1'b0), .rob_exception(rcf_rob_exc),
+    .reclaim(rcf_reclaim), .rank(rcf_rank), .total(rcf_total)
+  );
+
+  // ---- DUT: lsu_ldq_ent + lsu_stq_ent (MA skip-TLB check) ----
+  ldq_agu_t  ldq_agu_ev = '0;
+  ldq_al_t   ldq_al_ev  = '0;
+  ld_state_t ldq_st_cur, ldq_st_rsp, ldq_st_agu, ldq_st_tlb, ldq_st_win, ldq_st_fl;
+  ldq_fld_t  ldq_fld_cur, ldq_fld_e;
+  logic [31:0] ldq_res_f;
+  lsu_ldq_ent u_ldq_ent (
+    .clk(clk), .rst_n(rst_n),
+    .mm_ev('0), .dc_ev('0), .wb_go(1'b0), .agu_ev(ldq_agu_ev), .tr_ev('0), .tw_ev('0), .sf_ev('0),
+    .al_ev(ldq_al_ev), .flush(1'b0), .mispred(1'b0), .dec_br_mask('0), .clear_mask('0), .iss_go(1'b0),
+    .st_cur(ldq_st_cur), .st_rsp(ldq_st_rsp), .st_agu(ldq_st_agu), .st_tlb(ldq_st_tlb),
+    .st_win(ldq_st_win), .st_fl(ldq_st_fl), .fld_cur(ldq_fld_cur), .fld_e(ldq_fld_e), .result_f(ldq_res_f)
+  );
+
+  stq_ex_t   stq_ex_ev = '0;
+  stq_tw_t   stq_tw_ev = '0;
+  stq_al_t   stq_al_ev = '0;
+  st_state_t stq_st_cur, stq_st_dc, stq_st_exe, stq_st_tlb, stq_st_win, stq_st_al, stq_st_nx;
+  stq_fld_t  stq_fld_cur, stq_fld_e;
+  logic [RWW-1:0] stq_wait_dc, stq_wait_n;
+  logic [BRW-1:0] stq_br_al;
+  lsu_stq_ent u_stq_ent (
+    .clk(clk), .rst_n(rst_n),
+    .cm_go(1'b0), .flush(1'b0), .mm_go(1'b0), .dc_ev('0), .wk_go(1'b0), .wb_ev('0),
+    .ex_ev(stq_ex_ev), .tr_ev('0), .tw_ev(stq_tw_ev), .al_ev(stq_al_ev), .clr_win(1'b0),
+    .clear_mask('0), .is_ev('0),
+    .st_cur(stq_st_cur), .st_dc(stq_st_dc), .st_exe(stq_st_exe), .st_tlb(stq_st_tlb),
+    .st_win(stq_st_win), .st_al(stq_st_al), .st_nx(stq_st_nx),
+    .fld_cur(stq_fld_cur), .fld_e(stq_fld_e), .wait_dc(stq_wait_dc), .wait_n(stq_wait_n), .br_al(stq_br_al)
   );
 
   // ---- DUT: csr_wbuf (D09) ----
@@ -646,8 +734,118 @@ module formal_fixes_tb;
             $sformatf("U=%0b S_tvm=%0b S_ok=%0b M_ok=%0b", sf_u, sf_s_tvm, sf_s_ok, sf_m_ok));
     end
 
+    // =========================================================================
+    // [MA_lsu] LSU is_misaligned + LDQ/STQ skip TLB & set ma fault
+    // =========================================================================
+    begin
+      logic fn_ok, ld_ok, st_ok;
+      fn_ok = (!is_misaligned(2'd1, 2'b00)) && (!is_misaligned(2'd3, 2'b00)) &&
+              (!is_misaligned(2'd2, 2'b01)) &&   is_misaligned(2'd1, 2'b01)  && is_misaligned(2'd3, 2'b01) &&
+              (!is_misaligned(2'd0, 2'b10)) &&   is_misaligned(2'd1, 2'b10)  && is_misaligned(2'd2, 2'b10);
+      @(negedge clk);
+      ldq_agu_ev = '0; ldq_agu_ev.go = 1'b1; ldq_agu_ev.vaddr = 32'h0040_0001; ldq_agu_ev.func3 = 3'b010;
+      ldq_agu_ev.ma = 1'b1;
+      stq_ex_ev  = '0; stq_ex_ev.sta_go = 1'b1; stq_ex_ev.vaddr = 32'h0040_0001; stq_ex_ev.func3 = 3'b010;
+      stq_ex_ev.ma = 1'b1;
+      stq_tw_ev  = '0; stq_tw_ev.done = 1'b1;
+      #1;
+      ld_ok = (ldq_st_agu == LD_WAIT_FINISH) && ldq_fld_e.ma;
+      st_ok = (stq_st_exe == ST_WAIT_DONE) && (stq_st_win == ST_PAGE_FAULT) && stq_fld_e.ma;
+      ldq_agu_ev = '0; stq_ex_ev = '0; stq_tw_ev = '0;
+      check("MA_lsu_misaligned_detect", fn_ok && ld_ok && st_ok,
+            $sformatf("fn=%0b ld=%0b st=%0b", fn_ok, ld_ok, st_ok));
+    end
+
+    // =========================================================================
+    // [MA_rob_csr] Misaligned load/store/AMO -> cause 4/6, beats page fault, medeleg
+    // =========================================================================
+    begin
+      rob_wb_t    wb_ld, wb_st;
+      rob_event_t ev_ld, ev_st;
+      rob_entry_t ent;
+      logic       ld_ok, amo_ok, deleg_ok;
+      // Load misaligned + page_fault simultaneously -> misaligned (cause 4) wins
+      rtc_uop = '0; rtc_uop.ma_load = 1'b1; rtc_uop.pf_load = 1'b1; rtc_uop.diag_val = 32'h0040_0001;
+      rtc_single_commit = 1'b1; rtc_pc_in = 32'h0000_010c; #1;
+      cls_priv = PRV_M; cls_medeleg = 32'h0000_b3ff;
+      cls_mai = 1'b0; cls_mal = rtc_mal; cls_mas = rtc_mas; cls_pfl = rtc_pfl; #1;
+      ld_ok = rtc_exc && rtc_mal && (!rtc_pfl) && (rtc_tval == 32'h0040_0001) &&
+              cls_m_trap && (!cls_s_trap) && (cls_m_code == 4'd4);
+      // AMO: LD sets ma_load, then STA sets ma_store -> sta_clr_load drops ma_load -> cause 6
+      wb_ld = '0; wb_ld.valid = 1'b1; wb_ld.op = UOP_TYPE_W'(8); wb_ld.result = 32'h8000_1002; wb_ld.ma_load = 1'b1;
+      wb_st = '0; wb_st.valid = 1'b1; wb_st.op = UOP_TYPE_W'(10); wb_st.result = 32'h8000_1002; wb_st.ma_store = 1'b1;
+      ev_ld = rob_make_event(wb_ld, 1'b1, 1'b0, CPLT_G0);
+      ev_st = rob_make_event(wb_st, 1'b0, 1'b1, CPLT_G1);
+      ent   = rob_apply_event(rob_apply_event('0, ev_ld), ev_st);
+      rtc_uop = ent; #1;
+      cls_mal = rtc_mal; cls_mas = rtc_mas; cls_pfl = 1'b0; #1;
+      amo_ok = (!ent.ma_load) && ent.ma_store && rtc_mas && (rtc_tval == 32'h8000_1002) &&
+               cls_m_trap && (cls_m_code == 4'd6);
+      // S-mode delegation via medeleg[6]
+      cls_priv = PRV_S; #1;
+      deleg_ok = (!cls_m_trap) && cls_s_trap && (cls_s_code == 4'd6);
+      rtc_single_commit = 1'b0; cls_mal = 1'b0; cls_mas = 1'b0;
+      check("MA_rob_csr_cause4_6_prio", ld_ok && amo_ok && deleg_ok,
+            $sformatf("ld=%0b amo=%0b deleg=%0b", ld_ok, amo_ok, deleg_ok));
+    end
+
+    // =========================================================================
+    // [D08] Misaligned taken JAL/JALR/BEQ -> cause 0, mepc=jump PC, mtval=target
+    // =========================================================================
+    begin
+      logic jal_ok, jalr_ma_ok, jalr_al_ok, beq_ok, bne_nt_ok, trap_ok;
+      rob_wb_t    wb_br;
+      rob_event_t ev_br;
+      rob_entry_t ent_br;
+      bru_en = 1'b1; bru_pred_taken = 1'b0; bru_pc = 32'h0000_0010;
+      // JAL +2 -> target 0x12 (misaligned, no frontend mispred redirect)
+      bru_op = UOP_JUMP; bru_src1_en = 1'b0; bru_imm = 32'd2; #1;
+      jal_ok = bru_taken && (bru_diag_val == 32'h12) && (!bru_mispred);
+      // JALR 0x12(x0) -> target 0x12 (misaligned)
+      bru_src1_en = 1'b1; bru_src1 = 32'd0; bru_imm = 32'h12; #1;
+      jalr_ma_ok = bru_taken && (bru_diag_val == 32'h12) && (!bru_mispred);
+      // JALR 0x15(x0) -> bit 0 cleared -> 0x14 (aligned, mispred=1 since pred_taken=0)
+      bru_imm = 32'h15; #1;
+      jalr_al_ok = bru_taken && (bru_diag_val == 32'h14) && bru_mispred;
+      // BEQ x0, x0, +2 (taken) -> target 0x12 (misaligned)
+      bru_op = UOP_BR; bru_func3 = 3'b000; bru_src1_en = 1'b0; bru_src1 = 32'd0; bru_src2 = 32'd0; bru_imm = 32'd2; #1;
+      beq_ok = bru_taken && (bru_diag_val == 32'h12) && (!bru_mispred);
+      // BNE x0, x0, +2 (not taken) -> diag_val=0x14, aligned
+      bru_func3 = 3'b001; #1;
+      bne_nt_ok = (!bru_taken) && (bru_diag_val == 32'h14) && (!bru_mispred);
+      // ROB + CSR cause 0 check for JAL to 0x12 at PC 0x10
+      wb_br = '0; wb_br.valid = 1'b1; wb_br.op = rob_pkg::UOP_JUMP; wb_br.br_taken = 1'b1; wb_br.diag_val = 32'h12;
+      ev_br  = rob_make_event(wb_br, 1'b0, 1'b0, CPLT_G1);
+      ent_br = rob_apply_event('0, ev_br);
+      rtc_uop = ent_br; rtc_single_commit = 1'b1; rtc_pc_in = 32'h10; #1;
+      trap_mai = rtc_mai; trap_val = rtc_tval; trap_pc_in = rtc_pc_out; #1;
+      trap_ok = ent_br.ma_inst && rtc_exc && rtc_mai && (rtc_tval == 32'h12) && (rtc_pc_out == 32'h10) &&
+                trap_taken && (trap_wr_val[R_MCAUSE] == 32'd0) &&
+                (trap_wr_val[R_MEPC] == 32'h10) && (trap_wr_val[R_MTVAL] == 32'h12);
+      rtc_single_commit = 1'b0; trap_mai = 1'b0;
+      check("D08_bru_rob_csr_cause0",
+            jal_ok && jalr_ma_ok && jalr_al_ok && beq_ok && bne_nt_ok && trap_ok,
+            $sformatf("jal=%0b jalr_ma=%0b jalr_al=%0b beq=%0b bne=%0b trap=%0b",
+                      jal_ok, jalr_ma_ok, jalr_al_ok, beq_ok, bne_nt_ok, trap_ok));
+    end
+
+    // =========================================================================
+    // [MA_D08_ren] ren_commit_filter suppresses rd reclaim when rob_exception=1
+    // =========================================================================
+    begin
+      logic normal_reclaim, exc_suppressed;
+      for (int k = 0; k < COMMIT_WIDTH; k++) rcf_itype[k] = '0;
+      rcf_valid = '0; rcf_valid[0] = 1'b1;
+      rcf_dest_en = '0; rcf_dest_en[0] = 1'b1;
+      rcf_rob_exc = 1'b0; #1; normal_reclaim = rcf_reclaim[0];
+      rcf_rob_exc = 1'b1; #1; exc_suppressed = !rcf_reclaim[0];
+      rcf_rob_exc = 1'b0;
+      check("MA_D08_ren_suppress_rd", normal_reclaim && exc_suppressed,
+            $sformatf("normal=%0b exc_sup=%0b", normal_reclaim, exc_suppressed));
+    end
+
     if (fail_cnt == 0) begin
-      $display("FORMAL_FIXES_TB: ALL 26 TESTS PASSED");
+      $display("FORMAL_FIXES_TB: ALL 30 TESTS PASSED");
       $finish;
     end else begin
       $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);

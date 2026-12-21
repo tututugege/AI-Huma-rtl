@@ -23,6 +23,7 @@ module ren_core
   input  logic          dis_ready,
   input  logic          rob_flush,
   input  logic          rob_interrupt,
+  input  logic          rob_exception,
   // rob_commit
   input  ren_commit_t   commit [C],
   // ren2dec / ren2dis
@@ -132,7 +133,8 @@ module ren_core
   ren_commit_filter u_cf (
     .commit_valid(c_valid), .commit_dest_en(c_dest_en), .commit_page_fault_inst(c_pf_inst),
     .commit_page_fault_load(c_pf_load), .commit_page_fault_store(c_pf_store), .commit_illegal_inst(c_illegal),
-    .commit_inst_type(c_type), .rob_interrupt(rob_interrupt), .reclaim(reclaim), .rank(reclaim_rank),
+    .commit_inst_type(c_type), .rob_interrupt(rob_interrupt), .rob_exception(rob_exception),
+    .reclaim(reclaim), .rank(reclaim_rank),
     .total(reclaim_total)
   );
 

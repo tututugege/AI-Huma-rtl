@@ -103,8 +103,11 @@ package csr_pkg;
   localparam int MIP_MEIP = 11;
 
   // ---- medeleg bits ----
+  localparam int MEDELEG_MA_INST = 0;
   localparam int MEDELEG_ILLEGAL = 2;
   localparam int MEDELEG_BREAKPOINT = 3;
+  localparam int MEDELEG_MA_LOAD = 4;
+  localparam int MEDELEG_MA_STORE = 6;
   localparam int MEDELEG_U_ECALL = 8;
   localparam int MEDELEG_S_ECALL = 9;
   localparam int MEDELEG_PF_INST = 12;

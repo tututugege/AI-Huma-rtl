@@ -53,7 +53,7 @@ module lsu_ldq_ent
     if (mm_ev.go) st_rsp = LD_READY_TO_WB;
     if (dc_ev.go) st_rsp = dc_ev.hit ? LD_READY_TO_WB : LD_READY_TO_ISSUE;
     st_wb  = wb_go ? LD_EMPTY : st_rsp;
-    st_agu = agu_ev.go ? LD_WAIT_TLB : st_wb;
+    st_agu = agu_ev.go ? (agu_ev.ma ? LD_WAIT_FINISH : LD_WAIT_TLB) : st_wb;
     st_tlb = st_agu;
     if (tr_ev.go) begin
       case (tr_ev.res)
@@ -85,7 +85,7 @@ module lsu_ldq_ent
   end
 
   // ---- data fields: write enables / write data (docs/analysis/lsu-structure.md section 1) ----
-  logic           res_we, replay_we, pf_set, pf_clr, brm_we;
+  logic           res_we, replay_we, pf_set, pf_clr, ma_set, brm_we;
   logic [31:0]    res_wd, res_cd;
   logic [1:0]     replay_wd;
   logic [BRW-1:0] brm_wd;
@@ -98,6 +98,7 @@ module lsu_ldq_ent
   assign replay_wd = al_ev.go ? REPLAY_HIT : dc_ev.rp;
   assign pf_set    = tr_ev.go && tr_ev.res == MMU_PAGE_FAULT;
   assign pf_clr    = al_ev.go;
+  assign ma_set    = agu_ev.go && agu_ev.ma;
   assign brm_we    = al_ev.go || (st_cur != LD_EMPTY && clear_mask != '0);
   assign brm_wd    = (st_cur != LD_EMPTY) ? brm_al & ~clear_mask : brm_al;
 
@@ -125,6 +126,8 @@ module lsu_ldq_ent
     if (replay_we) fld_reg_q.replay <= replay_wd;
     if (pf_clr)    fld_reg_q.pf     <= 1'b0;
     else if (pf_set) fld_reg_q.pf   <= 1'b1;
+    if (pf_clr)    fld_reg_q.ma     <= 1'b0;
+    else if (ma_set) fld_reg_q.ma   <= 1'b1;
     if (brm_we)    fld_reg_q.br_mask <= brm_wd;
   end
 
@@ -150,6 +153,8 @@ module lsu_ldq_ent
     if (replay_we) fld_e.replay = replay_wd;
     if (pf_clr)    fld_e.pf     = 1'b0;
     else if (pf_set) fld_e.pf   = 1'b1;
+    if (pf_clr)    fld_e.ma     = 1'b0;
+    else if (ma_set) fld_e.ma   = 1'b1;
     if (brm_we)    fld_e.br_mask = brm_wd;
   end
 

@@ -278,6 +278,8 @@ package exu_ctrl_pkg;
     logic                     dest_en;
     logic                     page_fault_load;
     logic                     page_fault_store;
+    logic                     misaligned_load;
+    logic                     misaligned_store;
   } xc_lsu_wb_t;
 
 endpackage

@@ -40,7 +40,7 @@ module lsu_stq_ent
   st_state_t st_reg_q;
   stq_fld_t  fld_reg_q;
   logic [RWW-1:0] wait_reg_q;
-  logic      to_done, pf_i1, dv_g;
+  logic      to_done, pf_i1, ma_i1, dv_g;
 
   assign st_cur  = st_reg_q;
   assign fld_cur = fld_reg_q;
@@ -48,13 +48,14 @@ module lsu_stq_ent
   // ---- state chain ----
   assign to_done = flush || (fld_cur.lrsc && !fld_cur.sc_pass);
   assign pf_i1   = fld_cur.pf || (tr_ev.go && tr_ev.res == MMU_PAGE_FAULT);
+  assign ma_i1   = fld_cur.ma || (ex_ev.sta_go && ex_ev.ma);
   assign dv_g    = fld_cur.data_valid || ex_ev.std_go;
   always_comb begin
     st_cm  = cm_go ? (to_done ? ST_DONE : ST_COMMITTED) : st_cur;
     st_mm  = mm_go ? ST_DONE : st_cm;
     st_dc  = dc_ev.go ? (dc_ev.hit ? ST_DONE : ST_COMMITTED) : st_mm;
     st_wb  = wb_ev.go ? ST_WAIT_COMMIT : st_dc;
-    st_exe = ex_ev.sta_go ? ST_WAIT_TLB : (ex_ev.std_rdy ? ST_READY : st_wb);
+    st_exe = ex_ev.sta_go ? (ex_ev.ma ? ST_WAIT_DONE : ST_WAIT_TLB) : (ex_ev.std_rdy ? ST_READY : st_wb);
     st_tlb = st_exe;
     if (tr_ev.go) begin
       case (tr_ev.res)
@@ -66,7 +67,7 @@ module lsu_stq_ent
     end
     st_win = st_tlb;
     if (tw_ev.retry) st_win = ST_WAIT_TLB;
-    if (tw_ev.done)  st_win = pf_i1 ? ST_PAGE_FAULT : ST_READY;
+    if (tw_ev.done)  st_win = (pf_i1 || ma_i1) ? ST_PAGE_FAULT : ST_READY;
     st_al  = al_ev.go ? ST_ALLOCATED : st_win;
     st_nx  = st_al;
     if (is_ev.mm)  st_nx = ST_WAIT_MMIO_RESP;
@@ -80,7 +81,7 @@ module lsu_stq_ent
   end
 
   // ---- data fields: write enable / write data ----
-  logic           supp_we, supp_wd, scp_we, scp_wd, dv_we, pv_we, pv_wd, pf_we, pf_wd, mmio_we, mmio_wd;
+  logic           supp_we, supp_wd, scp_we, scp_wd, dv_we, pv_we, pv_wd, pf_we, pf_wd, ma_we, ma_wd, mmio_we, mmio_wd;
   logic           lrsc_we, lrsc_wd, rep_we, wait_we, brm_we, tr_hit;
   logic [1:0]     rep_wd;
   logic [RWW-1:0] w_dc, w_wk, w_n, wait_wd;
@@ -97,6 +98,8 @@ module lsu_stq_ent
   assign pv_wd   = !al_ev.go && tr_hit;
   assign pf_we   = (tr_ev.go && tr_ev.res == MMU_PAGE_FAULT) || al_ev.go;
   assign pf_wd   = !al_ev.go;
+  assign ma_we   = (ex_ev.sta_go && ex_ev.ma) || al_ev.go;
+  assign ma_wd   = !al_ev.go;
   assign mmio_we = tr_hit || al_ev.go;
   assign mmio_wd = !al_ev.go && is_mmio_addr(tr_ev.paddr);
   assign lrsc_we = ex_ev.sta_go || al_ev.go;
@@ -137,6 +140,7 @@ module lsu_stq_ent
     if (dv_we)   fld_reg_q.data_valid  <= !al_ev.go;
     if (pv_we)   fld_reg_q.paddr_valid <= pv_wd;
     if (pf_we)   fld_reg_q.pf          <= pf_wd;
+    if (ma_we)   fld_reg_q.ma          <= ma_wd;
     if (mmio_we) fld_reg_q.mmio        <= mmio_wd;
     if (lrsc_we) fld_reg_q.lrsc        <= lrsc_wd;
     if (rep_we)  fld_reg_q.replay      <= rep_wd;
@@ -161,6 +165,7 @@ module lsu_stq_ent
     if (dv_we)   fld_e.data_valid  = !al_ev.go;
     if (pv_we)   fld_e.paddr_valid = pv_wd;
     if (pf_we)   fld_e.pf          = pf_wd;
+    if (ma_we)   fld_e.ma          = ma_wd;
     if (mmio_we) fld_e.mmio        = mmio_wd;
     if (lrsc_we) fld_e.lrsc        = lrsc_wd;
     if (rep_we)  fld_e.replay      = rep_wd;

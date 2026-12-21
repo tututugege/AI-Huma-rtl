@@ -69,6 +69,9 @@ package rob_pkg;
     logic                      pf_inst;
     logic                      pf_load;
     logic                      pf_store;
+    logic                      ma_inst;
+    logic                      ma_load;
+    logic                      ma_store;
     logic                      illegal_inst;
     logic [INST_TYPE_W-1:0]    itype;
   } rob_entry_t;
@@ -86,6 +89,8 @@ package rob_pkg;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
+    logic                     ma_load;
+    logic                     ma_store;
     logic [UOP_TYPE_W-1:0]    op;
   } rob_wb_t;
 
@@ -99,7 +104,10 @@ package rob_pkg;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
-    logic                     sta_clr_load;  // STA port with fault: drop pf_load if the slot has pf_store (AMO)
+    logic                     ma_inst;
+    logic                     ma_load;
+    logic                     ma_store;
+    logic                     sta_clr_load;  // STA port with fault: drop load fault if the slot has store fault (AMO)
     logic                     br_we;
     logic                     br_mispred;
     logic                     br_taken;
@@ -110,8 +118,12 @@ package rob_pkg;
     return e.pf_inst | e.pf_load | e.pf_store;
   endfunction
 
+  function automatic logic rob_is_misaligned(input rob_entry_t e);
+    return e.ma_inst | e.ma_load | e.ma_store;
+  endfunction
+
   function automatic logic rob_is_exception(input rob_entry_t e);
-    return rob_is_page_fault(e) | e.illegal_inst | (e.itype == ITYPE_ECALL);
+    return rob_is_page_fault(e) | rob_is_misaligned(e) | e.illegal_inst | (e.itype == ITYPE_ECALL);
   endfunction
 
   function automatic logic rob_is_flush_inst(input rob_entry_t e);
@@ -148,21 +160,24 @@ package rob_pkg;
   function automatic rob_event_t rob_make_event(input rob_wb_t wb, input logic is_ld, input logic is_sta,
                                                 input logic [CPLT_W-1:0] cplt_bit);
     rob_event_t ev;
-    logic has_pf;
+    logic has_fault;
     logic is_br;
     logic mem_port;
-    has_pf = wb.pf_inst | wb.pf_load | wb.pf_store;
+    has_fault = wb.pf_inst | wb.pf_load | wb.pf_store | wb.ma_load | wb.ma_store;
     is_br = (wb.op == UOP_JUMP) | (wb.op == UOP_BR);
     mem_port = is_ld | is_sta;
     ev.valid = wb.valid;
     ev.rob_idx = wb.rob_idx;
     ev.cplt_bit = cplt_bit;
     ev.diag_we = mem_port | is_br;
-    ev.diag_val = (is_br | ~has_pf) ? wb.diag_val : wb.result;  // branch uop overrides; fault: result carries the tval
+    ev.diag_val = (is_br | ~has_fault) ? wb.diag_val : wb.result;  // branch uop overrides; fault: result carries tval
     ev.pf_inst = mem_port & wb.pf_inst;
     ev.pf_load = mem_port & wb.pf_load;
     ev.pf_store = mem_port & wb.pf_store;
-    ev.sta_clr_load = is_sta & has_pf;
+    ev.ma_inst = is_br & wb.br_taken & (wb.diag_val[1:0] != 2'b00);
+    ev.ma_load = mem_port & wb.ma_load;
+    ev.ma_store = mem_port & wb.ma_store;
+    ev.sta_clr_load = is_sta & has_fault;
     ev.br_we = is_br;
     ev.br_mispred = wb.mispred;
     ev.br_taken = wb.br_taken;
@@ -177,7 +192,11 @@ package rob_pkg;
     nxt.pf_inst = cur.pf_inst | ev.pf_inst;
     nxt.pf_load = cur.pf_load | ev.pf_load;
     nxt.pf_store = cur.pf_store | ev.pf_store;
+    nxt.ma_inst = cur.ma_inst | ev.ma_inst;
+    nxt.ma_load = cur.ma_load | ev.ma_load;
+    nxt.ma_store = cur.ma_store | ev.ma_store;
     if (ev.sta_clr_load && nxt.pf_store) nxt.pf_load = 1'b0;
+    if (ev.sta_clr_load && nxt.ma_store) nxt.ma_load = 1'b0;
     if (ev.br_we) begin
       nxt.mispred = ev.br_mispred;
       nxt.br_taken = ev.br_taken;

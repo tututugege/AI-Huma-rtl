@@ -24,15 +24,17 @@ module lsu_wb_stq
   output logic [ROBW-1:0]  sc_rob_idx    [NLD],
   output logic [NLD-1:0]   sc_dest_en,
   output logic [NLD-1:0]   sc_pf_store,
+  output logic [NLD-1:0]   sc_ma_store,
   // STA write-back
   output logic [NST-1:0]   sta_valid,
   output logic [31:0]      sta_vaddr     [NST],
   output logic [BRW-1:0]   sta_br_mask   [NST],
   output logic [ROBW-1:0]  sta_rob_idx   [NST],
-  output logic [NST-1:0]   sta_pf_store
+  output logic [NST-1:0]   sta_pf_store,
+  output logic [NST-1:0]   sta_ma_store
 );
 
-  logic [WIN-1:0] valid_w, cand, is_sc, is_sta, acc_sc, acc_sta, pf_p, sc_pass_p, acc_any;
+  logic [WIN-1:0] valid_w, cand, is_sc, is_sta, acc_sc, acc_sta, pf_p, ma_p, fault_p, sc_pass_p, acc_any;
   logic [RIW-1:0] idx_w [WIN];
   logic [RCW-1:0] rank_sc [WIN], rank_sta [WIN];
   logic [31:0]    sc_result_p [WIN];
@@ -45,8 +47,10 @@ module lsu_wb_stq
     assign is_sc[p]       = cand[p] && f_p[p].lrsc;
     assign is_sta[p]      = cand[p] && !f_p[p].lrsc;
     assign pf_p[p]        = f_p[p].pf;
+    assign ma_p[p]        = f_p[p].ma;
+    assign fault_p[p]     = pf_p[p] | ma_p[p];
     assign sc_pass_p[p]   = lrsc_valid_q && lrsc_addr_q == f_p[p].paddr;
-    assign sc_result_p[p] = pf_p[p] ? f_p[p].vaddr : (sc_pass_p[p] ? 32'd0 : 32'd1);
+    assign sc_result_p[p] = fault_p[p] ? f_p[p].vaddr : (sc_pass_p[p] ? 32'd0 : 32'd1);
   end
   lsu_rank #(.N(WIN), .CW(RCW)) u_rank_sc  (.bits(is_sc),  .rank(rank_sc));
   lsu_rank #(.N(WIN), .CW(RCW)) u_rank_sta (.bits(is_sta), .rank(rank_sta));
@@ -55,7 +59,7 @@ module lsu_wb_stq
     assign acc_sta[p] = is_sta[p] && rank_sta[p] < RCW'(NST);
   end
   assign acc_any  = acc_sc | acc_sta;
-  assign sc_clear = |(acc_sc & ~pf_p);
+  assign sc_clear = |(acc_sc & ~fault_p);
   ttg_popcount #(.N(WIN), .CW(RCW)) u_nsc (.bits(acc_sc), .count(n_sc));
   assign mdone_op = rop_kp(valid_w & ~acc_any);
 
@@ -70,16 +74,18 @@ module lsu_wb_stq
       sc_rob_idx[k]   = '0;
       sc_dest_en[k]   = 1'b0;
       sc_pf_store[k]  = 1'b0;
+      sc_ma_store[k]  = 1'b0;
       for (int p = 0; p < WIN; p++) begin
         if (acc_sc[p] && rank_sc[p] == RCW'(k)) begin
           sc_valid[k]     = 1'b1;
           sc_diag_val[k]  = f_p[p].vaddr;
           sc_result[k]    = sc_result_p[p];
-          sc_dest_preg[k] = pf_p[p] ? '0 : f_p[p].dest;
+          sc_dest_preg[k] = fault_p[p] ? '0 : f_p[p].dest;
           sc_br_mask[k]   = f_p[p].br_mask;
           sc_rob_idx[k]   = f_p[p].rob_idx;
-          sc_dest_en[k]   = !pf_p[p] && f_p[p].dest != '0;
+          sc_dest_en[k]   = !fault_p[p] && f_p[p].dest != '0;
           sc_pf_store[k]  = pf_p[p];
+          sc_ma_store[k]  = ma_p[p];
         end
       end
     end
@@ -91,6 +97,7 @@ module lsu_wb_stq
       sta_br_mask[k]  = '0;
       sta_rob_idx[k]  = '0;
       sta_pf_store[k] = 1'b0;
+      sta_ma_store[k] = 1'b0;
       for (int p = 0; p < WIN; p++) begin
         if (acc_sta[p] && rank_sta[p] == RCW'(k)) begin
           sta_valid[k]    = 1'b1;
@@ -98,6 +105,7 @@ module lsu_wb_stq
           sta_br_mask[k]  = f_p[p].br_mask;
           sta_rob_idx[k]  = f_p[p].rob_idx;
           sta_pf_store[k] = pf_p[p];
+          sta_ma_store[k] = ma_p[p];
         end
       end
     end
@@ -108,7 +116,7 @@ module lsu_wb_stq
     logic [WIN-1:0] by_pos, sc_by_pos;
     for (genvar p = 0; p < WIN; p++) begin : g_p
       assign by_pos[p]    = acc_any[p] && idx_w[p] == RIW'(e);
-      assign sc_by_pos[p] = acc_sc[p] && !pf_p[p] && idx_w[p] == RIW'(e);
+      assign sc_by_pos[p] = acc_sc[p] && !fault_p[p] && idx_w[p] == RIW'(e);
     end
     assign ev[e].go     = |by_pos;
     assign ev[e].sc_upd = |sc_by_pos;

@@ -61,6 +61,7 @@ module lsu_exe_in_st
           ev[e].func3 = sta_func3[p];
           ev[e].dest  = sta_dest_preg[p];
           ev[e].lrsc  = sta_is_atomic[p] && sta_amo_op[p] == AMO_SC;
+          ev[e].ma    = is_misaligned(sta_result[p][1:0], sta_func3[p][1:0]);
         end
       end
     end

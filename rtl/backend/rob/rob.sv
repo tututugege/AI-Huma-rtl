@@ -42,6 +42,8 @@ module rob
   input  logic exu2rob_entry_uop_br_taken [ISSUE_WIDTH],
   input  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_page_fault_load,
   input  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_page_fault_store,
+  input  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_misaligned_load,
+  input  logic [ISSUE_WIDTH-1:0] exu2rob_entry_uop_misaligned_store,
   input  logic [4:0] exu2rob_entry_uop_op [ISSUE_WIDTH],
   output logic rob2dis_stall,
   output logic rob2dis_empty,
@@ -84,6 +86,9 @@ module rob
   output logic rob_bcast_page_fault_inst,
   output logic rob_bcast_page_fault_load,
   output logic rob_bcast_page_fault_store,
+  output logic rob_bcast_misaligned_inst,
+  output logic rob_bcast_misaligned_load,
+  output logic rob_bcast_misaligned_store,
   output logic rob_bcast_illegal_inst,
   output logic rob_bcast_interrupt,
   output logic rob_bcast_trap_val_valid,
@@ -128,6 +133,9 @@ module rob
       pf_inst:       dis2rob_uop_page_fault_inst[b],
       pf_load:       1'b0,
       pf_store:      1'b0,
+      ma_inst:       1'b0,
+      ma_load:       1'b0,
+      ma_store:      1'b0,
       illegal_inst:  dis2rob_uop_illegal_inst[b],
       itype:         dis2rob_uop_type[b]
     };
@@ -144,6 +152,8 @@ module rob
       pf_inst:    1'b0,   // no writer in the back end (instruction page faults come from the front end)
       pf_load:    exu2rob_entry_uop_page_fault_load[p],
       pf_store:   exu2rob_entry_uop_page_fault_store[p],
+      ma_load:    exu2rob_entry_uop_misaligned_load[p],
+      ma_store:   exu2rob_entry_uop_misaligned_store[p],
       op:         exu2rob_entry_uop_op[p]
     };
   end
@@ -168,6 +178,8 @@ module rob
     .bcast_exception(rob_bcast_exception), .bcast_fence(rob_bcast_fence),
     .bcast_fence_i(rob_bcast_fence_i), .bcast_page_fault_inst(rob_bcast_page_fault_inst),
     .bcast_page_fault_load(rob_bcast_page_fault_load), .bcast_page_fault_store(rob_bcast_page_fault_store),
+    .bcast_misaligned_inst(rob_bcast_misaligned_inst), .bcast_misaligned_load(rob_bcast_misaligned_load),
+    .bcast_misaligned_store(rob_bcast_misaligned_store),
     .bcast_illegal_inst(rob_bcast_illegal_inst), .bcast_interrupt(rob_bcast_interrupt),
     .bcast_trap_val_valid(rob_bcast_trap_val_valid), .bcast_trap_val(rob_bcast_trap_val), .bcast_pc(rob_bcast_pc),
     .bcast_head_rob_idx(rob_bcast_head_rob_idx), .bcast_head_valid(rob_bcast_head_valid),

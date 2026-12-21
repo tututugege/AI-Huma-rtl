@@ -27,7 +27,7 @@ module bru
 
   exu_fu_sc_ctl u_ctl (.en(en), .consume(consume), .complete(complete), .ready(ready));
 
-  logic        is_br, is_jump, cond_eq, cond_lt_s, cond_lt_u, cond_taken;
+  logic        is_br, is_jump, cond_eq, cond_lt_s, cond_lt_u, cond_taken, misaligned_target;
   logic [31:0] pc_plus4, target;
 
   // Ref: BruUnit::impl_compute  (condition of a conditional branch)
@@ -55,8 +55,10 @@ module bru
     target   = (is_jump && src1_en) ? ((src1_rdata + imm) & ~32'd1) : (pc + imm);
     br_taken = is_jump || (is_br && cond_taken);
     diag_val = br_taken ? target : pc_plus4;
+    // IALIGN=32: taken jump/branch to a misaligned target traps with cause 0 at commit; do not redirect frontend
+    misaligned_target = br_taken && (target[1:0] != 2'b00);
     // correct prediction = predicted taken to the right target, or predicted not-taken and not taken
-    mispred  = br_taken ? !(ftq_pred_taken && (ftq_next_pc == target)) : ftq_pred_taken;
+    mispred  = misaligned_target ? 1'b0 : (br_taken ? !(ftq_pred_taken && (ftq_next_pc == target)) : ftq_pred_taken);
   end
 
 endmodule

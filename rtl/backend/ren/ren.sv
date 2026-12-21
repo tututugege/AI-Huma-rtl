@@ -37,6 +37,7 @@ module ren
   input  logic dis2ren_ready,
   input  logic rob_bcast_flush,
   input  logic rob_bcast_interrupt,
+  input  logic rob_bcast_exception,
   input  logic [COMMIT_WIDTH-1:0] rob_commit_commit_entry_valid,
   input  logic [AREG_IDX_WIDTH-1:0] rob_commit_commit_entry_uop_dest_areg [COMMIT_WIDTH],
   input  logic [PRF_IDX_WIDTH-1:0] rob_commit_commit_entry_uop_dest_preg [COMMIT_WIDTH],
@@ -152,6 +153,7 @@ dest_areg: rob_commit_commit_entry_uop_dest_areg[k],
     .clk(clk), .rst_n(rst_n), .dec_valid(dec_valid), .dec_uop(dec_uop),
     .dec_mispred(dec_bcast_mispred), .dec_br_id(dec_bcast_br_id), .dec_clear_mask(dec_bcast_clear_mask),
     .dis_ready(dis2ren_ready), .rob_flush(rob_bcast_flush), .rob_interrupt(rob_bcast_interrupt),
+    .rob_exception(rob_bcast_exception),
     .commit(commit), .ren2dec_ready(ren2dec_ready), .ren2dis_valid(out_valid), .ren2dis_uop(out_uop)
   );
 

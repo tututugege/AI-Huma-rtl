@@ -44,6 +44,7 @@ module lsu_exe_in_ld
           ev[e].snap_idx  = req_stq_idx[p];
           ev[e].snap_flag = req_stq_flag[p];
           ev[e].lrsc      = req_is_atomic[p] && req_amo_op[p] == AMO_LR;
+          ev[e].ma        = is_misaligned(req_result[p][1:0], req_func3[p][1:0]);
         end
       end
     end

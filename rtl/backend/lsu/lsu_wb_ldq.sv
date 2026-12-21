@@ -19,6 +19,7 @@ module lsu_wb_ldq
   input  logic [ROBW-1:0]  sc_rob_idx    [NLD],
   input  logic [NLD-1:0]   sc_dest_en,
   input  logic [NLD-1:0]   sc_pf_store,
+  input  logic [NLD-1:0]   sc_ma_store,
   input  logic             lrsc_valid_i,
   input  logic [31:0]      lrsc_addr_i,
   input  logic [BRW-1:0]   lrsc_br_i,
@@ -36,7 +37,9 @@ module lsu_wb_ldq
   output logic [ROBW-1:0]  wb_rob_idx    [NLD],
   output logic [NLD-1:0]   wb_dest_en,
   output logic [NLD-1:0]   wb_pf_load,
-  output logic [NLD-1:0]   wb_pf_store
+  output logic [NLD-1:0]   wb_pf_store,
+  output logic [NLD-1:0]   wb_ma_load,
+  output logic [NLD-1:0]   wb_ma_store
 );
 
   logic [WIN-1:0] valid_w, cand, acc, lr_p;
@@ -54,7 +57,7 @@ module lsu_wb_ldq
   lsu_rank #(.N(WIN), .CW(RCW)) u_rank (.bits(cand), .rank(rank));
   for (genvar p = 0; p < WIN; p++) begin : g_acc
     assign acc[p]  = cand[p] && rank[p] + n_sc < RCW'(NLD);
-    assign lr_p[p] = acc[p] && f_p[p].lrsc && !f_p[p].pf;
+    assign lr_p[p] = acc[p] && f_p[p].lrsc && !f_p[p].pf && !f_p[p].ma;
   end
   assign fin_op = rop_kp(valid_w & ~acc);
 
@@ -69,17 +72,21 @@ module lsu_wb_ldq
       wb_dest_en[k]   = sc_dest_en[k];
       wb_pf_load[k]   = 1'b0;
       wb_pf_store[k]  = sc_pf_store[k];
+      wb_ma_load[k]   = 1'b0;
+      wb_ma_store[k]  = sc_ma_store[k];
       for (int p = 0; p < WIN; p++) begin
         if (acc[p] && rank[p] + n_sc == RCW'(k)) begin
           wb_valid[k]     = 1'b1;
           wb_diag_val[k]  = f_p[p].vaddr;
-          wb_result[k]    = f_p[p].pf ? f_p[p].vaddr : res_p[p];
+          wb_result[k]    = (f_p[p].pf || f_p[p].ma) ? f_p[p].vaddr : res_p[p];
           wb_dest_preg[k] = f_p[p].dest;
           wb_br_mask[k]   = f_p[p].br_mask;
           wb_rob_idx[k]   = f_p[p].rob_idx;
           wb_dest_en[k]   = f_p[p].dest != '0;
           wb_pf_load[k]   = f_p[p].pf;
           wb_pf_store[k]  = 1'b0;
+          wb_ma_load[k]   = f_p[p].ma;
+          wb_ma_store[k]  = 1'b0;
         end
       end
     end
