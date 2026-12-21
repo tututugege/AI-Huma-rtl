@@ -11,6 +11,9 @@ module idu_decoder import ttg_cfg_pkg::*; (
   input  logic [FTQ_IDX_WIDTH-1:0]    entry_ftq_idx,
   input  logic [FTQ_OFFSET_WIDTH-1:0] entry_ftq_offset,
   input  logic                        entry_ftq_is_last,
+  input  logic [1:0]                  csr_status_privilege,
+  input  logic                        csr_status_mstatus_tvm,
+  input  logic                        csr_status_mstatus_tsr,
   output logic [31:0]                 uop_diag_val,
   output logic [AREG_IDX_WIDTH-1:0]   uop_dest_areg,
   output logic [AREG_IDX_WIDTH-1:0]   uop_src1_areg,
@@ -45,7 +48,9 @@ module idu_decoder import ttg_cfg_pkg::*; (
   logic        decoded_en;     // not a page fault: decoded fields reach the output (page fault -> NOP uop)
 
   idu_ctrl_decode u_ctrl (
-    .inst(entry_inst), .uop_type(raw_type), .dest_en(raw_dest_en), .src1_en(raw_src1_en), .src2_en(raw_src2_en),
+    .inst(entry_inst), .privilege(csr_status_privilege),
+    .mstatus_tvm(csr_status_mstatus_tvm), .mstatus_tsr(csr_status_mstatus_tsr),
+    .uop_type(raw_type), .dest_en(raw_dest_en), .src1_en(raw_src1_en), .src2_en(raw_src2_en),
     .src1_is_pc(raw_src1_is_pc), .src2_is_imm(raw_src2_is_imm), .is_atomic(raw_is_atomic), .func3(raw_func3),
     .dest_areg(raw_dest_areg), .src1_areg(raw_src1_areg), .src2_areg(raw_src2_areg),
     .illegal_inst(raw_illegal_inst), .is_branch(raw_is_branch), .imm_sel(raw_imm_sel)

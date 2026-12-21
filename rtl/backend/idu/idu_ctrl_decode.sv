@@ -6,6 +6,9 @@
 // The C++ `switch (opcode)` + nested if/else chains become: class one-hot (below) + ROM (further below).
 module idu_ctrl_decode (
   input  logic [31:0] inst,
+  input  logic [1:0]  privilege,         // current committed privilege: 0=U, 1=S, 3=M
+  input  logic        mstatus_tvm,       // mstatus.TVM (bit 20): trap S-mode satp / sfence.vma
+  input  logic        mstatus_tsr,       // mstatus.TSR (bit 22): trap S-mode sret
   output logic [4:0]  uop_type,
   output logic        dest_en,
   output logic        src1_en,
@@ -122,25 +125,34 @@ module idu_ctrl_decode (
 
   // ---- SYSTEM opcode sub-decode ----
   logic [NUM_KNOWN_CSR-1:0] csr_hit;
-  logic csr_known, csr_form, csr_imm_form, sys_csr, sys_plain, csr_illegal;
+  logic csr_known, csr_form, csr_imm_form, sys_csr, sys_csr_ok, sys_plain, csr_illegal;
+  logic csr_ro_illegal, csr_priv_illegal, csr_tvm_illegal;
   logic is_ecall, is_ebreak, is_mret, is_wfi, is_sret, is_sfence;
+  logic mret_ok, sret_ok, sfence_ok;
 
   for (genvar c = 0; c < NUM_KNOWN_CSR; c++) begin : g_csr_hit
     assign csr_hit[c] = (csr_idx == KNOWN_CSR[c]);
   end
 
-  assign csr_known    = |csr_hit;
-  assign csr_form     = funct3[0] | funct3[1];                 // csrrw/s/c(i); funct3 = 000/100 is non-CSR
-  assign csr_imm_form = funct3[2] & csr_form;                  // csrrwi/si/ci
-  assign csr_illegal  = (csr_idx < CSR_FFLAGS) | (csr_idx > CSR_FCSR);   // the CSR_NOP class holds only unknown CSRs
-  assign sys_csr      = op_system & csr_form;
-  assign sys_plain    = op_system & ~csr_form;
-  assign is_ecall     = (inst == INST_ECALL);
-  assign is_ebreak    = (inst == INST_EBREAK);
-  assign is_mret      = (inst == INST_MRET);
-  assign is_wfi       = (inst == INST_WFI);
-  assign is_sret      = (inst == INST_SRET);
-  assign is_sfence    = (funct7 == 7'b0001001) & (funct3 == 3'b000) & (rd_idx == 5'd0);
+  assign csr_known        = |csr_hit;
+  assign csr_form         = funct3[0] | funct3[1];                 // csrrw/s/c(i); funct3 = 000/100 is non-CSR
+  assign csr_imm_form     = funct3[2] & csr_form;                  // csrrwi/si/ci
+  assign csr_illegal      = (csr_idx < CSR_FFLAGS) | (csr_idx > CSR_FCSR);  // CSR_NOP holds unknown CSRs
+  assign sys_csr          = op_system & csr_form;
+  assign csr_ro_illegal   = (csr_idx[11:10] == 2'b11) & ((funct3[1:0] == 2'b01) | (rs1_idx != 5'd0));
+  assign csr_priv_illegal = (privilege < csr_idx[9:8]);
+  assign csr_tvm_illegal  = (privilege == 2'd1) & mstatus_tvm & (csr_idx == 12'h180);
+  assign sys_csr_ok       = sys_csr & ~(csr_ro_illegal | csr_priv_illegal | csr_tvm_illegal);
+  assign sys_plain        = op_system & ~csr_form;
+  assign is_ecall         = (inst == INST_ECALL);
+  assign is_ebreak        = (inst == INST_EBREAK);
+  assign is_mret          = (inst == INST_MRET);
+  assign is_wfi           = (inst == INST_WFI);
+  assign is_sret          = (inst == INST_SRET);
+  assign is_sfence        = (funct7 == 7'b0001001) & (funct3 == 3'b000) & (rd_idx == 5'd0);
+  assign mret_ok          = is_mret & (privilege == 2'd3);
+  assign sret_ok          = is_sret & ((privilege == 2'd3) | ((privilege == 2'd1) & ~mstatus_tsr));
+  assign sfence_ok        = is_sfence & ((privilege == 2'd3) | ((privilege == 2'd1) & ~mstatus_tvm));
 
   // ---- class one-hot (mutually exclusive by construction; SYSTEM encodings differ in funct7/imm) ----
   logic [NCLS-1:0] cls;
@@ -161,15 +173,15 @@ module idu_ctrl_decode (
   assign cls[CLS_OP_DIV]   = (opcode == OPC_OP) & (funct7 == 7'd1) & funct3[2];
   assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 == 3'b000);
   assign cls[CLS_FENCE_I]  = (opcode == OPC_FENCE) & (funct3 == 3'b001);
-  assign cls[CLS_CSR]      = sys_csr & csr_known;
-  assign cls[CLS_CSR_NOP]  = sys_csr & ~csr_known;
+  assign cls[CLS_CSR]      = sys_csr_ok & csr_known;
+  assign cls[CLS_CSR_NOP]  = sys_csr_ok & ~csr_known;
   assign cls[CLS_ECALL]    = sys_plain & is_ecall;
   assign cls[CLS_EBREAK]   = sys_plain & is_ebreak;
-  assign cls[CLS_MRET]     = sys_plain & is_mret;
+  assign cls[CLS_MRET]     = sys_plain & mret_ok;
   assign cls[CLS_WFI]      = sys_plain & is_wfi;
-  assign cls[CLS_SRET]     = sys_plain & is_sret;
-  assign cls[CLS_SFENCE]   = sys_plain & is_sfence;
-  assign cls[CLS_SYS_NOP]  = sys_plain & ~(is_ecall | is_ebreak | is_mret | is_wfi | is_sret | is_sfence);
+  assign cls[CLS_SRET]     = sys_plain & sret_ok;
+  assign cls[CLS_SFENCE]   = sys_plain & sfence_ok;
+  assign cls[CLS_SYS_NOP]  = sys_plain & ~(is_ecall | is_ebreak | mret_ok | is_wfi | sret_ok | sfence_ok);
   assign cls[CLS_AMO]      = (opcode == OPC_AMO) & (amo_op != AMO_LR);
   assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & (amo_op == AMO_LR);
   assign cls[CLS_FP_UNARY] = (opcode == OPC_FP) & fp_unary_f7;

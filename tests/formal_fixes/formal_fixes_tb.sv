@@ -23,6 +23,10 @@
 //   D13_mstatus_sd_ro         : mstatus/sstatus SD (bit 31) is read-only summary of FS/XS
 //   D19_m_sync_no_deleg       : M-mode synchronous exceptions never delegate to S-mode
 //   G01_G05_csr_avail         : 10 standard RO-0 CSRs (mvendorid..scounteren) decode legal and read 0
+//   D01_csr_priv_tvm          : CSR privilege check & S-mode TVM=1 satp access trap illegal
+//   D02_csr_ro_write          : write intent to read-only CSR (mhartid) traps illegal; zero-imm read legal
+//   D05_xret_priv_tsr         : unauthorized MRET/SRET & S-mode TSR=1 SRET trap illegal
+//   D07_sfence_priv_tvm       : U-mode & S-mode TVM=1 SFENCE.VMA trap illegal
 module formal_fixes_tb;
   import lsu_pkg::*;
   import csr_pkg::*;
@@ -158,8 +162,10 @@ module formal_fixes_tb;
     .dec_br_mask(lrsc_dec_bm), .clear_mask(lrsc_clr_bm)
   );
 
-  // ---- DUT: idu_ctrl_decode (SEC2_1, EXTRA) ----
+  // ---- DUT: idu_ctrl_decode (SEC2_1, EXTRA, D01, D02, D05, D07) ----
   logic [31:0] dec_inst = 32'd0;
+  logic [1:0]  dec_priv = PRV_M;
+  logic        dec_tvm = 1'b0, dec_tsr = 1'b0;
   logic [4:0]  dec_uop_type;
   logic        dec_dest_en, dec_src1_en, dec_src2_en, dec_src1_is_pc, dec_src2_is_imm, dec_is_atomic;
   logic [2:0]  dec_func3;
@@ -168,7 +174,8 @@ module formal_fixes_tb;
   logic [6:0]  dec_imm_sel;
 
   idu_ctrl_decode u_idu_ctrl_decode (
-    .inst(dec_inst), .uop_type(dec_uop_type),
+    .inst(dec_inst), .privilege(dec_priv), .mstatus_tvm(dec_tvm), .mstatus_tsr(dec_tsr),
+    .uop_type(dec_uop_type),
     .dest_en(dec_dest_en), .src1_en(dec_src1_en), .src2_en(dec_src2_en),
     .src1_is_pc(dec_src1_is_pc), .src2_is_imm(dec_src2_is_imm), .is_atomic(dec_is_atomic),
     .func3(dec_func3), .dest_areg(dec_dest_areg), .src1_areg(dec_src1_areg), .src2_areg(dec_src2_areg),
@@ -565,8 +572,82 @@ module formal_fixes_tb;
       check("G01_G05_csr_avail", all_ok, "one or more G01-G05 CSRs failed decode or read-0");
     end
 
+    // =========================================================================
+    // [D01] CSR privilege check & S-mode TVM=1 satp access trap illegal
+    // =========================================================================
+    begin
+      logic s_read_mstatus, u_read_sstatus, s_tvm_satp, s_notvm_satp, m_read_mstatus;
+      dec_priv = PRV_S; dec_tvm = 1'b0; dec_tsr = 1'b0;
+      dec_inst = {12'h300, 5'd0, 3'b010, 5'd5, 7'b1110011}; #1; s_read_mstatus = dec_illegal; // S read mstatus -> illegal
+      dec_priv = PRV_U;
+      dec_inst = {12'h100, 5'd0, 3'b010, 5'd5, 7'b1110011}; #1; u_read_sstatus = dec_illegal; // U read sstatus -> illegal
+      dec_priv = PRV_S; dec_tvm = 1'b1;
+      dec_inst = {12'h180, 5'd0, 3'b010, 5'd5, 7'b1110011}; #1; s_tvm_satp     = dec_illegal; // S TVM=1 read satp -> illegal
+      dec_tvm  = 1'b0;
+      #1;                                                       s_notvm_satp   = dec_illegal; // S TVM=0 read satp -> legal
+      dec_priv = PRV_M;
+      dec_inst = {12'h300, 5'd0, 3'b010, 5'd5, 7'b1110011}; #1; m_read_mstatus = dec_illegal; // M read mstatus -> legal
+      check("D01_csr_priv_tvm",
+            s_read_mstatus && u_read_sstatus && s_tvm_satp && (!s_notvm_satp) && (!m_read_mstatus),
+            $sformatf("s_mstat=%0b u_sstat=%0b s_tvm=%0b s_ok=%0b m_ok=%0b",
+                      s_read_mstatus, u_read_sstatus, s_tvm_satp, s_notvm_satp, m_read_mstatus));
+    end
+
+    // =========================================================================
+    // [D02] Write intent to read-only CSR (mhartid) traps illegal; zero-imm read legal
+    // =========================================================================
+    begin
+      logic w_csrrw, w_csrrs_x1, w_csrrsi_1, r_csrrs_x0, r_csrrsi_0;
+      dec_priv = PRV_M; dec_tvm = 1'b0; dec_tsr = 1'b0;
+      dec_inst = {12'hf14, 5'd0, 3'b001, 5'd5, 7'b1110011}; #1; w_csrrw    = dec_illegal; // csrrw x5, mhartid, x0 -> illegal
+      dec_inst = {12'hf14, 5'd1, 3'b010, 5'd5, 7'b1110011}; #1; w_csrrs_x1 = dec_illegal; // csrrs x5, mhartid, x1 -> illegal
+      dec_inst = {12'hf14, 5'd1, 3'b110, 5'd5, 7'b1110011}; #1; w_csrrsi_1 = dec_illegal; // csrrsi x5, mhartid, 1 -> illegal
+      dec_inst = {12'hf14, 5'd0, 3'b010, 5'd5, 7'b1110011}; #1; r_csrrs_x0 = dec_illegal; // csrrs x5, mhartid, x0 -> legal
+      dec_inst = {12'hf14, 5'd0, 3'b110, 5'd5, 7'b1110011}; #1; r_csrrsi_0 = dec_illegal; // csrrsi x5, mhartid, 0 -> legal
+      check("D02_csr_ro_write",
+            w_csrrw && w_csrrs_x1 && w_csrrsi_1 && (!r_csrrs_x0) && (!r_csrrsi_0),
+            $sformatf("rw=%0b rs1=%0b rsi1=%0b rs0=%0b rsi0=%0b",
+                      w_csrrw, w_csrrs_x1, w_csrrsi_1, r_csrrs_x0, r_csrrsi_0));
+    end
+
+    // =========================================================================
+    // [D05] Unauthorized MRET/SRET & S-mode TSR=1 SRET trap illegal
+    // =========================================================================
+    begin
+      logic mret_s, mret_u, mret_m, sret_u, sret_s_tsr, sret_s_ok;
+      dec_tvm = 1'b0; dec_tsr = 1'b0;
+      dec_inst = 32'h3020_0073; // MRET
+      dec_priv = PRV_S; #1; mret_s = dec_illegal;
+      dec_priv = PRV_U; #1; mret_u = dec_illegal;
+      dec_priv = PRV_M; #1; mret_m = dec_illegal;
+      dec_inst = 32'h1020_0073; // SRET
+      dec_priv = PRV_U; #1; sret_u = dec_illegal;
+      dec_priv = PRV_S; dec_tsr = 1'b1; #1; sret_s_tsr = dec_illegal;
+      dec_tsr  = 1'b0; #1; sret_s_ok = dec_illegal;
+      check("D05_xret_priv_tsr",
+            mret_s && mret_u && (!mret_m) && sret_u && sret_s_tsr && (!sret_s_ok),
+            $sformatf("mret(S=%0b,U=%0b,M=%0b) sret(U=%0b,S_tsr=%0b,S_ok=%0b)",
+                      mret_s, mret_u, mret_m, sret_u, sret_s_tsr, sret_s_ok));
+    end
+
+    // =========================================================================
+    // [D07] U-mode & S-mode TVM=1 SFENCE.VMA trap illegal
+    // =========================================================================
+    begin
+      logic sf_u, sf_s_tvm, sf_s_ok, sf_m_ok;
+      dec_tsr = 1'b0;
+      dec_inst = 32'h1200_0073; // SFENCE.VMA x0, x0
+      dec_priv = PRV_U; dec_tvm = 1'b0; #1; sf_u     = dec_illegal;
+      dec_priv = PRV_S; dec_tvm = 1'b1; #1; sf_s_tvm = dec_illegal;
+      dec_priv = PRV_S; dec_tvm = 1'b0; #1; sf_s_ok  = dec_illegal;
+      dec_priv = PRV_M; dec_tvm = 1'b1; #1; sf_m_ok  = dec_illegal;
+      check("D07_sfence_priv_tvm",
+            sf_u && sf_s_tvm && (!sf_s_ok) && (!sf_m_ok),
+            $sformatf("U=%0b S_tvm=%0b S_ok=%0b M_ok=%0b", sf_u, sf_s_tvm, sf_s_ok, sf_m_ok));
+    end
+
     if (fail_cnt == 0) begin
-      $display("FORMAL_FIXES_TB: ALL 22 TESTS PASSED");
+      $display("FORMAL_FIXES_TB: ALL 26 TESTS PASSED");
       $finish;
     end else begin
       $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);

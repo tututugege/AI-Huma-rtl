@@ -552,6 +552,10 @@ module back_top import ttg_cfg_pkg::*; (
     .ren2dec_ready(ren2dec_ready),
     // inputs from rob
     .rob_bcast_flush(rob_bcast_flush),
+    // inputs from csr
+    .csr_status_privilege(csr_status_privilege),
+    .csr_status_mstatus_tvm(csr_status_mstatus[20]),
+    .csr_status_mstatus_tsr(csr_status_mstatus[22]),
     // outputs
     .dec2ren_valid(dec2ren_valid),
     .dec2ren_uop_diag_val(dec2ren_uop_diag_val),

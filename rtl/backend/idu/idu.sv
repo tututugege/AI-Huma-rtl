@@ -16,6 +16,10 @@ module idu import ttg_cfg_pkg::*; (
   // rename ready, ROB flush
   input  logic                        ren2dec_ready,
   input  logic                        rob_bcast_flush,
+  // CSR privilege status
+  input  logic [1:0]                  csr_status_privilege,
+  input  logic                        csr_status_mstatus_tvm,
+  input  logic                        csr_status_mstatus_tsr,
   // EXU branch resolution
   input  logic                        exu2id_mispred,
   input  logic [31:0]                 exu2id_redirect_pc,
@@ -91,6 +95,9 @@ module idu import ttg_cfg_pkg::*; (
       .entry_valid(pre_issue_entries_valid[i]), .entry_inst(pre_issue_entries_inst[i]),
       .entry_page_fault_inst(pre_issue_entries_page_fault_inst[i]), .entry_ftq_idx(pre_issue_entries_ftq_idx[i]),
       .entry_ftq_offset(pre_issue_entries_ftq_offset[i]), .entry_ftq_is_last(pre_issue_entries_ftq_is_last[i]),
+      .csr_status_privilege(csr_status_privilege),
+      .csr_status_mstatus_tvm(csr_status_mstatus_tvm),
+      .csr_status_mstatus_tsr(csr_status_mstatus_tsr),
       .uop_diag_val(dec2ren_uop_diag_val[i]), .uop_dest_areg(dec2ren_uop_dest_areg[i]),
       .uop_src1_areg(dec2ren_uop_src1_areg[i]), .uop_src2_areg(dec2ren_uop_src2_areg[i]),
       .uop_ftq_idx(dec2ren_uop_ftq_idx[i]), .uop_ftq_offset(dec2ren_uop_ftq_offset[i]),
