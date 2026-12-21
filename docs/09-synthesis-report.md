@@ -1,20 +1,20 @@
-# 09 综合报告（28nm PDK HPC+ Synopsys DC 权威签核 + Yosys 快速代理）
+# 09 综合报告（28nm 历史工艺 Synopsys DC 权威签核 + Yosys 快速代理）
 
 > 早期 Yosys 通用门历史记录（§1–14，2026-11-05 ~ 11-21）已归档至 [archive/09-synthesis-report-yosys-history.md](archive/09-synthesis-report-yosys-history.md)。
-> - **权威工艺签核**：Synopsys DC `W-2024.09-SP2` + 28nm PDK HPC+（`ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50ns / 2.0GHz`, `compile_ultra`）。
+> - **权威工艺签核**：商用 DC + 28nm 历史工艺（worst-case 角, 12T SVT+LVT, `CLK=0.50ns / 2.0GHz`, `compile_ultra`）。
 > - **分钟级快速代理**：`remote-cluster` 上 Yosys + `yosys-slang`（`SYNTH_ABC="strash;balance;map"`，大存储加 `SYNTH_NO_MEMPRIO=1`，脚本见 [../scripts/synth_depth.sh](../scripts/synth_depth.sh)）。
 > - **注意（2026-11-28）**：本文所有数字都早于 SRAM 复位清扫（`rtl/common/sram`：每个 SRAM 包装多一个地址计数器和写口选择，整核复位经 `ttg_rst_sweep` 延长，见 `docs/modules/common.md` 4.1 节），之后还没有重新综合。§20 起提到的 `-DSRAM_BLACKBOX` 在现在的 RTL 里已没有对应的 `ifdef`（真宏用 `-DSYNTH_TSMC28_SRAM`），只剩 `scripts/run_tier1_yosys_pt.sh`、`run_tier2_dc_fast.sh` 还在传。
 
-## 15. 28nm PDK HPC+ Synopsys DC 时序基线与第一轮优化（EXP-062，2026-11-24）
+## 15. 28nm 历史工艺 Synopsys DC 时序基线与第一轮优化（EXP-062，2026-11-24）
 
 ### 15.1 工艺库与约束口径（权威签核标准）
 
-从本阶段起，以 **Synopsys Design Compiler (`W-2024.09-SP2`) + 28nm PDK HPC+ 标准单元库** 作为权威时序签核口径，Yosys（`SYNTH_ABC="strash;balance;map"`）仅作分钟级快速迭代代理：
-- **工艺角与标准单元库**：`tcbn28hpcplusbwp12t40p140ssg0p81v125c.db`（12T SVT, worst-case `0.81V / 125°C`）+ `tcbn28hpcplusbwp12t40p140lvtssg0p81v125c.db`（12T LVT）
+从本阶段起，以 **商用综合工具 DC + 28nm 历史工艺 标准单元库** 作为权威时序签核口径，Yosys（`SYNTH_ABC="strash;balance;map"`）仅作分钟级快速迭代代理：
+- **工艺角与标准单元库**：28nm 12T SVT 标准单元库（12T SVT, worst-case `0.81V / 125°C`）+ 28nm 12T LVT 标准单元库（12T LVT）
 - **时序约束**：`CLK = 0.50 ns`（目标 `2.0 GHz`），`clock_uncertainty = 0.03 ns`，`input_delay = output_delay = 0.05 ns`，`compile_ultra`
 - **脚本存档**：`$CLUSTER_DATA_DIR/dc28_check/{run_dc.sh, list_files.py}`（`list_files.py` 按 `::` 引用做包拓扑排序，解决 DC 按字母顺序读包失败）；同步修复 `div_core.sv` 与 `bpu_spec.sv` 两处 DC Presto 函数返回值直接切片语法。
 
-### 15.2 全核主要模块 28nm PDK DC 时序基线（优化前，22 模块）
+### 15.2 全核主要模块 28nm 历史工艺 DC 时序基线（优化前，22 模块）
 
 | 模块 | WNS (ns) | 估算 Fmax (GHz) | 逻辑级数 (lvl) | Cell Area (um²) | 关键路径 / 状态 |
 |---|---:|---:|---:|---:|---|
@@ -53,9 +53,9 @@
 | **`ren`** | **−0.45 → −0.36** | **1.05 → 1.16 (+1.10×)** | **49 → 48** | 144,202 → 144,365 | 91 | `ren_ckpt_ctl` 提前输出 `rd_base_next`，`ren_log` 在 `T-1` 拍预寄存 8 项读窗 `rd_slot_q[0..7]` 移出提交→空闲表关键路径（0 周期变化） |
 | **`dcache_mshr`** | −0.37 → −0.37（reg2reg −0.35） | 1.15 → 1.15（reg2reg 1.18） | 54 | 99,463 | **123 → 99 (<100)** | `dcache_mshr_alloc` 8 级串行 `ttg_first_set` 改 `ttg_pick_k(16,8)` + 并行 `ttg_popcount`（0 周期变化，跌破 Yosys 100 层红线） |
 
-## 16. 第二轮 28nm PDK HPC+ DC 时序优化（EXP-063，2026-11-24）
+## 16. 第二轮 28nm 历史工艺 DC 时序优化（EXP-063，2026-11-24）
 
-同口径 Synopsys DC (`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`) 攻克 `bpu_eval`、`bpu_spec`、`lsu` 并修复 `exu_ctrl` DC `(VER-37)` 补齐全部 23/23 核心模块实测数据：
+同口径商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`） 攻克 `bpu_eval`、`bpu_spec`、`lsu` 并修复 `exu_ctrl` DC `(VER-37)` 补齐全部 23/23 核心模块实测数据：
 
 | 模块 | DC WNS (ns) 改前 → 改后 | DC Fmax (GHz) 改前 → 改后 | 纯组合延迟 / reg2reg | DC 逻辑级数 | DC Area (um²) | 关键改动 |
 |---|---|---|---|---:|---:|---|
@@ -64,15 +64,15 @@
 | **`bpu_spec`** | **−0.66 → −0.33** | **0.86 → 1.20 (+39.5%)** | **0.70 ns (1.43 GHz)** / reg2reg **−0.32 ns (1.22 GHz)** | 52 | **156,084 → 142,200 (−8.9%)** | `M_ARCH` 重定向改为直接从寄存态 `arch_sr_q / arch_fh_q / aras_q` 恢复，彻底切断 `commit br_type[0..7] → aras_d → spec_a_ras_top` 关键路径；同步 `trace-model`（`~0.00%` IPC） |
 | **`lsu`** | **−0.71 → −0.64** | **0.83 → 0.88 (+6.0%)** | 1.06 ns / reg2reg −0.64 ns | 56 | **927,154 → 918,551 (−0.9%)** | 0 周期变化：`lp_cam` 用代数恒等式 `mask_unrot & rotr64(raw, head)` 与常量比较 `i < older` 消除 2 个 64-bit 桶形移位器；`lp_wk` 3 路 `stlf_confirm` 与 `sta_info[k].stq == blk` 并行预计算（余下关键路径 `rp_ldq_q → lp_cam → req_id` 与 `lp_ldq_ent` P1..P14 链留待第三轮流水切分） |
 
-### 16.1 第二轮后全核 23 模块 28nm PDK DC 时序分布总览
+### 16.1 第二轮后全核 23 模块 28nm 历史工艺 DC 时序分布总览
 
 - **≥ 1.50 GHz（11 模块）**：`bpu_ctl` (≥2.50)、`exu_ctrl` / `dcache_s1` / `dcache_s2_ld` / `dcache_s2_st` / `icache_ctl` / `icache_itlb` (≥2.00)、`dispatch` / `tlb_mmu` (1.89)、`mul_unit` (1.85)、`pre_idu_queue` (1.82)、`div_unit` (1.67)、`rob` (1.64)、`idu` (1.54)（实际 14 模块 ≥ 1.54 GHz）。
 - **1.15 ~ 1.49 GHz（7 模块，接近 1.5 GHz 门槛）**：`dcache_wb` (1.49)、`axi_llc_bop` (1.47)、`isu` (1.37)、**`bpu_eval` (1.28，纯组合 1.47)**、**`bpu_spec` (1.20，纯组合 1.43)**、`dcache_pf` (1.18)、`ren` (1.16)、`dcache_mshr` (1.15 / reg2reg 1.18)（8 模块）。
 - **< 1.00 GHz（仅剩 1 模块）**：`lsu` (0.88 GHz) —— 第三轮聚焦 `lsu` 流水切分与 `ren` 两级重命名向全核 1.5 GHz 冲刺。
 
-## 17. 第三轮 28nm PDK HPC+ DC 时序优化（EXP-064，2026-11-24）
+## 17. 第三轮 28nm 历史工艺 DC 时序优化（EXP-064，2026-11-24）
 
-同口径 Synopsys DC (`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`) 推进 `dcache_pf`、`dcache_mshr`、`lsu`（Wave 1+2，均 0 周期变化）与 `ren` 2-stage 流水化：
+同口径商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`） 推进 `dcache_pf`、`dcache_mshr`、`lsu`（Wave 1+2，均 0 周期变化）与 `ren` 2-stage 流水化：
 
 | 模块 | DC WNS (ns) 改前 → 改后 | DC Fmax (GHz) 改前 → 改后 | 纯组合延迟 / reg2reg | DC 逻辑级数 | DC Area (um²) | 关键改动 |
 |---|---|---|---|---:|---:|---|
@@ -81,30 +81,30 @@
 | **`ren` (`ren_2s`)** | **−0.36 → −0.32** | **1.16 → 1.22 (+5.2%)** | 0.79 ns / reg2reg −0.32 ns（TNS −5,375） | **46 → 40** | 144,365 → 157,570 | 2 级流水化（`IDU → S1 → S2 → DISPATCH`，S1 预译码 RAT one-hot 地址与同组 RAW/WAW 矩阵）+ `ren_ckpt_ctl` 静态槽位预计算 + `ren_log` 8:1 旋转后移至 `bank_rd_q` 之后 + `ren_alloc_sel` 直接前缀 `ttg_popcount`；同步 `trace-model`（SPEC06 INT 386 点 `−1.07%`）；新顶路径仍在 S2（`ckpt_count_q → u_ckpt` 0.79 ns 与 `rd_oh_q → ren_elim_sel → u_rat` 0.78 ns），第四轮重平衡 S1/S2 切点 |
 | **`lsu` (Wave 1+2)** | **−0.64 → −0.53** | **0.88 → 0.97 (+10.2%)** | 0.98 ns (1.02 GHz) / TNS **−15.7k → −10.6k (−32.6%)** | 56 → 59 | **918,551 → 873,552 (−4.9%)** | 0 周期变化：`lp_pickn` 全切 `ttg_pick_k`；`lp_cam` 未旋转 `hi/lo` 拆分消 2× `rotr64` 与 `+ head`；`lp_rp` 预寄存 `rp_f_q[0..3]` 消 64:1 LDQ mux 并切断 `epoch_nx → dcl_req_id`；`lp_pkg` `rel12/rel32` 8B 块拆分；`lp_wb` `alive_unrot(count_q) & rotr64` 消 `sta_*` 瓶颈；新顶路径为 `ldq/st_q → lp_l1 → lp_cam → ldq/f_q[spec]`（0.98 ns），第四轮通过 `L0/L1` 流水拆拍攻克 |
 
-### 17.1 第三轮后全核 23 模块 28nm PDK DC 时序分布总览
+### 17.1 第三轮后全核 23 模块 28nm 历史工艺 DC 时序分布总览
 
 - **≥ 1.50 GHz（14 模块）**：`bpu_ctl` (≥2.50)、`exu_ctrl` / `dcache_s1` / `dcache_s2_ld` / `dcache_s2_st` / `icache_ctl` / `icache_itlb` (≥2.00)、`dispatch` / `tlb_mmu` (1.89)、`mul_unit` (1.85)、`pre_idu_queue` (1.82)、`div_unit` (1.67)、`rob` (1.64)、`idu` (1.54)。
 - **1.20 ~ 1.49 GHz（8 模块）**：`dcache_wb` (1.49)、`axi_llc_bop` (1.47)、`isu` (1.37)、**`dcache_pf` (1.35，纯组合 1.43)**、**`dcache_mshr` (1.28，reg2reg 1.30，纯组合 1.54)**、`bpu_eval` (1.28，纯组合 1.47)、**`ren` (1.22)**、`bpu_spec` (1.20，纯组合 1.43)。
 - **< 1.20 GHz（仅剩 1 模块）**：**`lsu` (0.97 GHz)** —— 22/23 模块已全部 ≥ 1.20 GHz（20/23 ≥ 1.28 GHz），第四轮聚焦 `lsu` `L0/L1` 流水拆拍与 `ren` S1/S2 切点重平衡。
 
-## 18. 第四轮 28nm PDK HPC+ DC 时序优化（EXP-065，2026-11-25）
+## 18. 第四轮 28nm 历史工艺 DC 时序优化（EXP-065，2026-11-25）
 
-同口径 Synopsys DC (`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`) 主攻 `ren` S1/S2 重平衡与 `lsu` 并行 CAM + Bloom Filter + L2a/L2b 拆拍 + 零 29-bit 加法器 + `lp_wbuf` 拍平：
+同口径商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`） 主攻 `ren` S1/S2 重平衡与 `lsu` 并行 CAM + Bloom Filter + L2a/L2b 拆拍 + 零 29-bit 加法器 + `lp_wbuf` 拍平：
 
 | 模块 | DC WNS (ns) 改前 → 改后 | DC Fmax (GHz) 改前 → 改后 | 纯组合延迟 / TNS | DC 逻辑级数 | DC Area (um²) | 关键改动 |
 |---|---|---|---|---:|---:|---|
 | **`ren`** | **−0.32 → −0.10** | **1.22 → 1.67 (+36.9%)** | TNS **−5,375 → −1,330 (−75.3%)** | **40 → 26 (−35%)** | **157,570 → 156,632 (−0.6%)** | 取消 `MOVE_ELIM_MAX_REFS=7` 上限（`CNT_W=6` 永不溢出），删 `ren_elim_sel` 264×8b 比较器与 8×33b popcount 改复用 S1 `raw_hit_src1_q` + 3 级 Kogge-Stone 指针跳跃；`ren_rat`/`ren_core`/`ren_fp` 检查点写流水化 1 拍（0 周期变化）；`ren_arch_cnt` 简化归零判定 + 1 拍寄存 INT 空闲表回收（同步 `trace-model`） |
 | **`lsu`** | **−0.53 → −0.39** | **0.97 → 1.12 (+15.5%)**（较 R1 0.83 GHz **+34.9%**） | **0.85 ns (1.18 GHz)** / TNS **−10,579 → −8,988 (−15.2%)** | **56 → 49 (−12.5%)** | **873,552 → 840,182 (−3.8%)**（较 R1 −9.4%） | `lp_unc` 寄存 `mmio_out`；`stq_cam` 后移至 L2a 与 D-Cache 响应并行 + 256-bit 寄存 `stq_bloom_q`（`vaddr[10:3]`）防 `456.hmmer` STQ 排空饥饿；L2 拆 **L2a**（快路径+CAM）与 **L2b**（仅 ~7% STLF 命中打 1 拍 `PL2B`）；切断 `rs_busy→res_v→lp_wb` 假路径；FF 前一次性预计算 `paddr[31:3] ± 1` 消除 ~700 份 29-bit 加法器；`lp_wbuf` 零周期变化拍平取代 4 级串行 `lp_wbstep`（SPEC06 INT 386/386 合计 `−0.802%`） |
 
-### 18.1 第四轮后全核 23 模块 28nm PDK DC 时序分布总览
+### 18.1 第四轮后全核 23 模块 28nm 历史工艺 DC 时序分布总览
 
 - **≥ 1.50 GHz（15 模块）**：`bpu_ctl` (≥2.50)、`exu_ctrl` / `dcache_s1` / `dcache_s2_ld` / `dcache_s2_st` / `icache_ctl` / `icache_itlb` (≥2.00)、`dispatch` / `tlb_mmu` (1.89)、`mul_unit` (1.85)、`pre_idu_queue` (1.82)、**`ren` (1.67)**、`div_unit` (1.67)、`rob` (1.64)、`idu` (1.54)。
 - **1.20 ~ 1.49 GHz（7 模块）**：`dcache_wb` (1.49)、`axi_llc_bop` (1.47)、`isu` (1.37)、`dcache_pf` (1.35，纯组合 1.43)、`dcache_mshr` (1.28，reg2reg 1.30，纯组合 1.54)、`bpu_eval` (1.28，纯组合 1.47)、`bpu_spec` (1.20，纯组合 1.43)。
 - **1.12 ~ 1.19 GHz（仅剩 1 模块）**：**`lsu` (1.12 GHz，纯组合 1.18 GHz)** —— 全核 23/23 模块全部站上 **≥ 1.12 GHz**（22/23 ≥ 1.20 GHz，15/23 ≥ 1.54 GHz），`lsu` 残余 Top 10 齐平在 `−0.39 ns`（`u_ldq/f_q[blk] → f_q[result]` STLF 数据合并与 `dec_bcast_br_mask → u_rp/u_ldq`）。
 
-## 19. 方案 C（9-bit `rob_ptr` 循环年龄冲刷 + `IQ_BR=64`）28nm PDK HPC+ DC 综合结果（EXP-068，2026-11-25）
+## 19. 方案 C（9-bit `rob_ptr` 循环年龄冲刷 + `IQ_BR=64`）28nm 历史工艺 DC 综合结果（EXP-068，2026-11-25）
 
-同口径 Synopsys DC (`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`) 评估全后端删除 32-bit `br_mask`/`clear_mask`/`br_id` 改用 9-bit `{rob_flag, rob_idx}` 循环年龄冲刷并将 `IQ_BR_SIZE` 由 32 扩至 64 后的受影响核心后端模块：
+同口径商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`） 评估全后端删除 32-bit `br_mask`/`clear_mask`/`br_id` 改用 9-bit `{rob_flag, rob_idx}` 循环年龄冲刷并将 `IQ_BR_SIZE` 由 32 扩至 64 后的受影响核心后端模块：
 
 | 模块 | DC WNS (ns) 改前 → 改后 | DC Fmax (GHz) 改前 → 改后 | 纯组合延迟 / TNS | DC 逻辑级数 | DC Area (um²) | 关键变化 |
 |---|---|---|---|---:|---:|---|
@@ -114,9 +114,9 @@
 
 - **三模块合计后端面积净省 `107,960 um²`**，全核 23 模块中 **≥ 2.00 GHz 模块由 7 个增至 8 个**（新增 `idu` 2.70 GHz），全核短板频率维持 `1.12 GHz` 零回退。
 
-## 20. `rtl/area-opt` 代码精简 + 全显式严格同步 SRAM 化（`SRAM_BLACKBOX`）28nm PDK HPC+ DC 综合结果（2026-11-26）
+## 20. `rtl/area-opt` 代码精简 + 全显式严格同步 SRAM 化（`SRAM_BLACKBOX`）28nm 历史工艺 DC 综合结果（2026-11-26）
 
-同口径 Synopsys DC（`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`），对全核存储阵列完成 **100% 严格同步 1R1W/1RW SRAM 化**（彻底删除组合读 `ttg_sram_rf.sv` 与 `bpu_mem.sv`，全部挂接 `ttg_sram_1r1w` / `ttg_sram_1rw` 并支持 `-DSRAM_BLACKBOX`）及 5 项代码/结构体/开关精简后，对全部核心模块与首次可综合的大型存储子系统进行实测签核：
+同口径商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `CLK=0.50 ns / 2.0 GHz`, `compile_ultra`），对全核存储阵列完成 **100% 严格同步 1R1W/1RW SRAM 化**（彻底删除组合读 `ttg_sram_rf.sv` 与 `bpu_mem.sv`，全部挂接 `ttg_sram_1r1w` / `ttg_sram_1rw` 并支持 `-DSRAM_BLACKBOX`）及 5 项代码/结构体/开关精简后，对全部核心模块与首次可综合的大型存储子系统进行实测签核：
 
 > **口径说明**：带 `_bb` 后缀的模块启用 `-DSRAM_BLACKBOX`，每个 `ttg_sram_1r1w` / `ttg_sram_1rw` 实例综合为单字输出寄存 stub（`rdata_bb_reg`）以反映外围逻辑 + 寄存器面积（不含实际 SRAM 宏单元面积）；其余模块（`isu` / `lsu` / `bpu_spec`）为 100% 完整标准单元综合。
 
@@ -138,15 +138,15 @@
 - **全核大型存储模块首次全部具备 DC 28nm 签核能力**：`icache`（32 KiB）、`dcache`（64 KiB）、`axi_llc`（4 MiB）、`ptw_walk_l2tlb`（1024 项 STLB）、`bpu`（~590 KiB）及 `rob`（1 KiB 指令字）100% 显式接入 `ttg_sram_1r1w` / `ttg_sram_1rw`，零组合读 RAM 残留。
 - **综合暴露的后续优化抓手**：① `bpu` 内 `u_ftb0`（64×4 FF）占全 BPU 面积 44.5% 且 S2 TAGE → `u_spec` 组合链达 `1.85 ns`；② `icache` 顶路径在 `u_fdip`；③ 后续结合 `front_top` 去 `ptab_bypass`（SPEC386 仅 −0.03%）与 `back_top` DTLB/LSU 解耦（0 周期变化）可进一步大幅拉升整核频率。
 
-## 21. EXP-070（Unified FTQ-64 + LSU/DTLB 切链 + Clean BPU v11 零黑盒真实 28nm PDK SRAM）DC 综合结果（2026-11-27）
+## 21. EXP-070（Unified FTQ-64 + LSU/DTLB 切链 + Clean BPU v11 零黑盒真实 28nm 历史工艺 SRAM）DC 综合结果（2026-11-27）
 
-同工艺库 Synopsys DC（`W-2024.09-SP2`, 28nm PDK HPC+ `ssg0p81v125c`, 12T SVT+LVT, `compile_ultra -no_autoungroup`），**前端 `bpu` / `front_top` 全面禁用 `SRAM_BLACKBOX`，改为 `-define {SYNTHESIS SYNTH_TSMC28_SRAM}` 映射真实 28nm PDK SRAM 宏（`tem5n28hpcplvta*`）综合出真实时序与面积**；后端子系统沿用 `0.50 ns` 黑盒对照验证切链收益：
+同工艺库 商用 DC（28nm 历史工艺 worst-case 角, 12T SVT+LVT, `compile_ultra -no_autoungroup`），**前端 `bpu` / `front_top` 全面禁用 `SRAM_BLACKBOX`，改为 `-define {SYNTHESIS SYNTH_TSMC28_SRAM}` 映射真实 28nm 历史工艺 SRAM 宏（28nm 1RW SRAM 宏）综合出真实时序与面积**；后端子系统沿用 `0.50 ns` 黑盒对照验证切链收益：
 
 | 模块 / 版本 | SRAM 口径 / 时钟 | DC WNS (ns) | 估算 Fmax | 逻辑级数 / TNS | 总面积 (µm²)（逻辑+FF / 真实 SRAM 宏） | 关键路径与结论 |
 |---|---|---:|---|---|---:|---|
-| **`bpu` (`bpu_v11_065ns`)** | 真实 28nm-PDK 宏 / `0.65 ns` | `−0.58` | `813 MHz` | `58 lvl` / `−27,002` | `2,076,194`（`386.0k` / `1,690.2k` · **156 宏**） | Clean BPU v11（1RW 8-bank、去 SC 与旧 2-Ahead B），顶路径 `u_s2_tage → u_atage`（`arrival 1.11 ns`） |
-| **`bpu` (`bpu_v11_a1a2_065ns`)** | 真实 28nm-PDK 宏 / `0.65 ns` | **`−0.49`** | **`877 MHz`**（**+83%** vs `v10.1` `478 MHz`） | **`47 lvl` / `−21,929` (−18.8%)** | **`2,075,545`**（`254.5k` 组合 + `130.9k` 非组合 = **`385.4k` −59.1%** / `1,690.2k` · **156 宏**，`50,913` FFs） | 叠加 A1/A2 切断 `s2_tage → atage`，新顶路径 `u_ftb1` 真实宏 → `u_spec/st_q`（`arrival 1.09 ns`） |
-| **`front_top` (`front_top_v11_opt_065ns`)** | 真实 28nm-PDK 宏 / `0.65 ns` | **`−0.86`** | **`662 MHz`**（vs 改前 `−1.57 ns`，`CPL 1.33 ns`） | `74 lvl` / `−75,349`（0 DRC） | **`4,229,478`**（`733.6k` 逻辑+FF `17.3%` / `3,495.8k` `82.7%` · **436 真宏**，`97,958` FFs） | 零黑盒全前端综合完成；顶路径为 `ftq2fe[ifu_addr] → u_icache → inst_fifo`（`arr 1.45 ns`）与 reg2reg `u_rec` 真宏 → `u_atage/wrb_q`（`arr 1.44 ns`）；实测 `u_icache/u_arr` 单模块即占 `1,654.5k um²`（39.1%，因 `16×512b` 填充至 `64-depth` 宏放大 ~4×）；另检出 1 条 `u_icache/u_ctl/u_idle → u_fetch_buf → u_arr/u_hit` 组合伪环（`OPT-150`）待后续切断 |
+| **`bpu` (`bpu_v11_065ns`)** | 真实 28nm 历史工艺 宏 / `0.65 ns` | `−0.58` | `813 MHz` | `58 lvl` / `−27,002` | `2,076,194`（`386.0k` / `1,690.2k` · **156 宏**） | Clean BPU v11（1RW 8-bank、去 SC 与旧 2-Ahead B），顶路径 `u_s2_tage → u_atage`（`arrival 1.11 ns`） |
+| **`bpu` (`bpu_v11_a1a2_065ns`)** | 真实 28nm 历史工艺 宏 / `0.65 ns` | **`−0.49`** | **`877 MHz`**（**+83%** vs `v10.1` `478 MHz`） | **`47 lvl` / `−21,929` (−18.8%)** | **`2,075,545`**（`254.5k` 组合 + `130.9k` 非组合 = **`385.4k` −59.1%** / `1,690.2k` · **156 宏**，`50,913` FFs） | 叠加 A1/A2 切断 `s2_tage → atage`，新顶路径 `u_ftb1` 真实宏 → `u_spec/st_q`（`arrival 1.09 ns`） |
+| **`front_top` (`front_top_v11_opt_065ns`)** | 真实 28nm 历史工艺 宏 / `0.65 ns` | **`−0.86`** | **`662 MHz`**（vs 改前 `−1.57 ns`，`CPL 1.33 ns`） | `74 lvl` / `−75,349`（0 DRC） | **`4,229,478`**（`733.6k` 逻辑+FF `17.3%` / `3,495.8k` `82.7%` · **436 真宏**，`97,958` FFs） | 零黑盒全前端综合完成；顶路径为 `ftq2fe[ifu_addr] → u_icache → inst_fifo`（`arr 1.45 ns`）与 reg2reg `u_rec` 真宏 → `u_atage/wrb_q`（`arr 1.44 ns`）；实测 `u_icache/u_arr` 单模块即占 `1,654.5k um²`（39.1%，因 `16×512b` 填充至 `64-depth` 宏放大 ~4×）；另检出 1 条 `u_icache/u_ctl/u_idle → u_fetch_buf → u_arr/u_hit` 组合伪环（`OPT-150`）待后续切断 |
 | **`back_top_bb`** | `SRAM_BLACKBOX` / `0.50 ns` | `−0.70` | `833 MHz`（`arrival 1.16 ns`） | `62 lvl` / `−71,543` | `2,572,725`（`2,154.2k` 组合 + `418.6k` 非组合，`159,559` FFs） | 彻底消除 EXU/LSU ↔ DTLB `1.24 ns (780 MHz)` 同拍往返链；新顶路径为 `u_lsu/u_ldq → u_isu/g_iq[5]`（`1.16 ns`） |
 | **`ftq_ibuf_bb`** | `SRAM_BLACKBOX` / `0.50 ns` | `−0.15` | `1.54 GHz`（reg2reg `1.56 GHz`） | `32 lvl` / `−749` | `239,315`（`23,025` FFs） | Unified FTQ-64（`PTAB+FA+FTQ` 合一 + 同步 1R1W `ftq_meta`），面积与 EXP-069 基本持平 |
 | **`tlb_mmu_bb`** | `SRAM_BLACKBOX` / `0.50 ns` | **`−0.03`** | **`1.89 GHz`（持平）** | `23 lvl` / `−110` | `94,793`（`7,490` FFs） | 回填预存 `ppn_p1/m1`（兼容 Sv39 大页与 bare），L1 TLB 时序零回退 |
@@ -160,7 +160,7 @@
 为解决日常微架构探索中 `compile_ultra` 全套综合耗时过长（单次 `0.7–4.4 h`）的问题，项目落地了四层快速 PPA 工具链（统一入口 [scripts/fast_ppa.sh](../scripts/README.md)，完整复现报告存放在集群 `$CLUSTER_DATA_DIR/fast_ppa_eval/summary_report.txt`），并在同一 RTL 快照（`0dceb0d`）下以 Tier 3 `compile_ultra` 为基准完成全量实测对标：
 
 - **Tier 0 Analytical / Fast Elab**（总仓 `scripts/ppa_est.py`）：`analytical` 模式（`0.00–0.02 ms`）基于架构参数直算 SRAM `.lib` 拼装；`elab` 模式（`0.41–10.94 s`）通过 `yosys-slang` 直接展开 RTL 层次，**SRAM 宏数（`180`/`256`/`436`）与宏面积误差 0.000%（`Fallback=0`）**，并自动暴露 Padding 浪费（`icache 4.00x`、`bpu 1.07x`、`front_top 1.25x`）与 SRAM 时序下界（`0.336–0.359 ns`）。
-- **Tier 1 Yosys + PrimeTime**（`run_tier1_yosys_pt.sh` + `buf_high_fanout.py`）：Yosys (`strash;balance;map` / `dfflegalize` + `dfflibmap` + `abc -constr BUFFD1BWP12T40P140LVT` + `buffer -p -N 16 -S 80`) 映射 28nm PDK LVT + 真实 SRAM 宏，经 `buf_high_fanout.py` 修复高扇出未缓冲线网（如 `bpu` 插入 `1034` 缓冲器、`front_top` `2062` 缓冲器）后，送入 Synopsys `pt_shell W-2024.09-SP2` 做真实 STA。
+- **Tier 1 Yosys + PrimeTime**（`run_tier1_yosys_pt.sh` + `buf_high_fanout.py`）：Yosys (`strash;balance;map` / `dfflegalize` + `dfflibmap` + `abc -constr <28nm_LVT_BUF>` + `buffer -p -N 16 -S 80`) 映射 28nm 历史工艺 LVT + 真实 SRAM 宏，经 `buf_high_fanout.py` 修复高扇出未缓冲线网（如 `bpu` 插入 `1034` 缓冲器、`front_top` `2062` 缓冲器）后，送入 商用静态时序工具 PrimeTime 做真实 STA。
 - **Tier 2a DC Fast Mode**（`run_tier2_dc_fast.sh`）：`dc-ultra-relax` 模式（在 `5.00 ns` 宽松时钟下运行 `compile_ultra -no_autoungroup -no_boundary_optimization -no_design_rule` + 本地预热 `alib-52` + 排除 `/rtl/soc/`，再切回目标时钟 `update_timing` 并导出 `<mod>.ddc`）。
 - **Tier 2b DC 增量拼装**（`run_tier2b_dc_inc.sh`）：读入预编译的 `bpu.ddc`（`20M`）与 `icache.ddc`（`18M`）并设 `set_dont_touch`，仅重编译 `front_top` 胶水逻辑。
 
@@ -182,9 +182,9 @@
   - **Tier 1 (`Yosys + PrimeTime`)**：**提速 `13.7×–48.6×`**，总面积 `MAPE = 20.5%`、**`Spearman(Area) = 1.000`**、**`Spearman(Fmax) = 0.929`**，标定比例因子稳定为 **`Fmax_GT / Fmax_Tier1 = 1.65 ± 0.29`（CV = `17.6%`）**；`reg->reg` 分组 WNS 为 `tlb_mmu −0.28`、`isu −0.38`、`ftq_ibuf −0.56`、`lsu −0.87`、`bpu −1.99`、`front_top −2.13`。**适合作为日常 RTL 迭代主力工具**。
   - **Tier 2a (`dc-ultra-relax`)**：**提速 `1.9×–7.9×`**，总面积 `MAPE = 13.7%`、**`Spearman(Area) = 1.000`**、`Spearman(Fmax) = 0.829`；含真宏前端面积误差仅 **`−0.1% ~ −0.6%`**。纯逻辑模块因 `5.00 ns` 宽松综合且禁用 DRC 修复，工具优先选用最小驱动 SVT D1 单元且不对高扇出插缓冲，因此纯逻辑面积偏小（`−8.9% ~ −37.0%`）、回放时序偏悲观（`WNS* −3.26 ~ −4.48 ns`），适合用于精准评估 SRAM 前端面积与结构瓶颈。
   - **Tier 2b (`front_top_inc`)**：`t_assemble = 1982 s`（`7.96×`）、`DC_LINK_STATUS=1`、`436` 宏零丢失、`dont_touch` 实例面积漂移 `0.00%`、总面积误差 `−0.5%`。
-- **DC `W-2024.09-SP2` 负向实测与工程规则**：
+- **DC 当前版本商用 DC 负向实测与工程规则**：
   1. `compile -map_effort low` 已废弃（`OPT-1303` 自动回退 `medium`）：`tlb_mmu dc-low` 运行 `26m36s+` 仍未结束（面积 `139,774.7`、`WNS −0.28`）；`bpu dc-low-relax` 运行 `12m30s+` 仍卡在 Pass 1，均不具实用价值。
-  2. `compile_use_low_timing_effort` 在 `W-2024.09-SP2` 中已失效被忽略（`INFO-100`）；紧约束 `tlb_mmu dc-ultra-fast`（`0.50 ns`）至 `28m30s` 仍未收尾（`area=85,318.6, WNS −0.10`），不足 GT 半倍速。
+  2. `compile_use_low_timing_effort` 在当前商用 DC 版本中已失效被忽略（`INFO-100`）；紧约束 `tlb_mmu dc-ultra-fast`（`0.50 ns`）至 `28m30s` 仍未收尾（`area=85,318.6, WNS −0.10`），不足 GT 半倍速。
   3. **`alib-52` 与 `/rtl/soc/` 坑**：DC 默认在 `./alib-52` 建库导致多节点在 NFS `$HOME` 争用锁；`run_tier2*.sh` 改为拷贝预热 `alib-52` 至节点本地 `/tmp` 运行；此外通用 `files.f` 含 `soc_axi_checker.sv`（line 16 `string` 触发 `VER-700`/`VER-518`），非 SoC 核心模块在 DC 脚本中自动过滤 `/rtl/soc/` 后全量达成 `VER_ERR=0`。
 
 ### 22.3 常用快速评估命令
@@ -203,7 +203,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 23. EXP-072 EXU 无阻塞重构 + 真 5 物理 AGU（2026-11-28）
 
-> **综合条件**：28nm PDK HPC+（`ssg0p81v125c`, 12T SVT+LVT, `compile_ultra`, `clk = 0.50 ns`, `DC W-2024.09-SP2`）；`isu` 与 `lsu` 采用 EXP-071 标定后的 **Tier 1（`Yosys + PrimeTime`）** 快速确认路径与 `EXP-071` 同配置基线对比（后台 Tier 3 `isu_new`、`lsu_new` 与 Tier 2a `back_top_bb_t2a_*` 仍在集群 `$CLUSTER_DATA_DIR/dc28_exu_clean/out/` 异步运行中）。全部已完成综合均达成 `DC_LINK_STATUS=1` / `PT_LINK_STATUS=1`、`0` 错误、`0` 未映射单元。
+> **综合条件**：28nm 历史工艺（worst-case 角, 12T SVT+LVT, `compile_ultra`, `clk = 0.50 ns`, 商用 DC）；`isu` 与 `lsu` 采用 EXP-071 标定后的 **Tier 1（`Yosys + PrimeTime`）** 快速确认路径与 `EXP-071` 同配置基线对比（后台 Tier 3 `isu_new`、`lsu_new` 与 Tier 2a `back_top_bb_t2a_*` 仍在集群 `$CLUSTER_DATA_DIR/dc28_exu_clean/out/` 异步运行中）。全部已完成综合均达成 `DC_LINK_STATUS=1` / `PT_LINK_STATUS=1`、`0` 错误、`0` 未映射单元。
 
 ### 23.1 Tier 3 Synopsys DC28 模块级签核对比
 
@@ -223,7 +223,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 24. EXP-075 前端 `fe_mega` 与存储子系统 `mem_top` v2 真实 SRAM 时序优化（2026-11-30）
 
-> **综合条件**：28nm PDK HPC+ 真实 SRAM 宏（`SYNTH_TSMC28_SRAM`，`ssg0p81v125c`，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），均严格达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。对照组为同约束下的 EXP-074 基线（RTL `3981436`）。原始报告位于集群 `$CLUSTER_DATA_DIR/fe_opt_1130/out/` 与 `$CLUSTER_DATA_DIR/mem_opt_1130/t1_{base,opt,v2}_{axi_subsys,dcache}/`。
+> **综合条件**：28nm 历史工艺 真实 SRAM 宏（`SYNTH_TSMC28_SRAM`，28nm worst-case 角，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），均严格达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。对照组为同约束下的 EXP-074 基线（RTL `3981436`）。原始报告位于集群 `$CLUSTER_DATA_DIR/fe_opt_1130/out/` 与 `$CLUSTER_DATA_DIR/mem_opt_1130/t1_{base,opt,v2}_{axi_subsys,dcache}/`。
 
 ### 24.1 Tier 1（`Yosys LVT + 真实 SRAM + PrimeTime STA`）前后对照
 
@@ -253,7 +253,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 25. EXP-076 三级全真 6T 1RW Cache 层次 + L1D 8-bank 字交错 1RW + 8 项 SWB（2026-12-01）
 
-> **综合条件**：28nm PDK HPC+ 真实 1RW SRAM 宏（`SYNTH_TSMC28_SRAM`，`ssg0p81v125c`，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），全片零 `ttg_sram_1r1w` 残留，全部达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。原始报告位于集群 `$CLUSTER_DATA_DIR/fast_ppa_eval/`（`compute-node`）。
+> **综合条件**：28nm 历史工艺 真实 1RW SRAM 宏（`SYNTH_TSMC28_SRAM`，28nm worst-case 角，12T LVT，**`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`**），全片零 `ttg_sram_1r1w` 残留，全部达成 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`。原始报告位于集群 `$CLUSTER_DATA_DIR/fast_ppa_eval/`（`compute-node`）。
 
 ### 25.1 Tier 1（`Yosys LVT + 真实 1RW SRAM + PrimeTime STA`）结果与对照
 
@@ -267,33 +267,33 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 - **宏规范化结论**：EXP-076 彻底消除 `dcache` 与 `axi_llc` 全部伪 1R1W 宏（`dcache` 576→40 颗宏、`−77.9%` 总面积、`−61.0%` TNS），且 1 MiB L2 + 16 MiB L3 全部采用 `512×72` 真 6T 1RW 零 padding 宏。`dcache` WNS 增加的 `0.30 ns`（`−1.19→−1.49 ns`）来自新增 8 项 SWB 全相联转发与 8-bank 字交错仲裁，后续可与 `l2_bank`/`l3_slice` 一起在 28nm DC 轮次做流水重平衡。
 
-## 26. EXP-077 LSU Store Sets + Post-DTLB 32 位 PA 检查与 12nm PDK 9T 默认工艺切换（2026-12-01）
+## 26. EXP-077 LSU Store Sets + Post-DTLB 32 位 PA 检查与 12nm 商用工艺 9T 默认工艺切换（2026-12-01）
 
-> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm PDK 切换为 **12nm PDK 9T（2026 Q2 PDK，`ssg_v0p72_-40c_ccs`，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$SMIC12_DB_DIR/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/smic12_{main_base,storeset}/`。
+> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm 历史工艺 切换为 **12nm 商用工艺 9T（2026 Q2 PDK，12nm worst-case 角，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$12nm 商用工艺_DB_DIR/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/pdk12_{main_base,storeset}/`。
 
-### 26.1 12nm PDK Tier 1（`Yosys 12nm-PDK LVT + PrimeTime CCS STA`）同工艺新旧对照
+### 26.1 12nm 商用工艺 Tier 1（`Yosys 12nm 商用工艺 LVT + PrimeTime CCS STA`）同工艺新旧对照
 
 | 模块 | 版本 | 逻辑级数 | Critical Path (`ns`) | WNS (`ns`) | TNS (`ns`) | FFs | 总面积 (`µm²`) | 变化与说明 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| **`lsu`** | `main` 基线 (`0504e5d`) | 60 | 1.81 | `−1.38` | `−29,888` | 34,773 | **339,132** | 12nm PDK 9T 同工艺基线 |
-| **`lsu`** | **EXP-077 (`rtl/store-set`)** | **59 (−1)** | **1.80** | **`−1.36` (+0.02)** | `−42,822` | 45,978 | **403,523 (+64.4k / +19.0%)** | **WNS 无退化反优 `+0.02 ns`**；1 拍寄存 Post-DTLB 32b PA 检查（`sta_chk_q`）取代旧 12b 组合检查，净增 `+0.064 mm²` 换 SPEC06 386 点 **`+3.22%`**；较 28nm PDK 同设计（`1,250.8k µm²`）缩小 **3.10×** |
+| **`lsu`** | `main` 基线 (`0504e5d`) | 60 | 1.81 | `−1.38` | `−29,888` | 34,773 | **339,132** | 12nm 商用工艺 9T 同工艺基线 |
+| **`lsu`** | **EXP-077 (`rtl/store-set`)** | **59 (−1)** | **1.80** | **`−1.36` (+0.02)** | `−42,822` | 45,978 | **403,523 (+64.4k / +19.0%)** | **WNS 无退化反优 `+0.02 ns`**；1 拍寄存 Post-DTLB 32b PA 检查（`sta_chk_q`）取代旧 12b 组合检查，净增 `+0.064 mm²` 换 SPEC06 386 点 **`+3.22%`**；较 28nm 历史工艺 同设计（`1,250.8k µm²`）缩小 **3.10×** |
 | **`lp_mdp`** | EXP-077（独立） | 34 | 1.09 | `−0.65` | `−5,133` | 8,389 | **41,133** | 512 项 `ssit_ld` + `ssit_st` + 4-bit 饱和置信度，完全不在 `lsu` 顶路径 |
-| **`dispatch`** | `main` 基线 (`0504e5d`) | 33 | 1.16 | `−0.73` | `−6,056` | 2,272 | **25,718** | 12nm PDK 9T 同工艺基线 |
+| **`dispatch`** | `main` 基线 (`0504e5d`) | 33 | 1.16 | `−0.73` | `−6,056` | 2,272 | **25,718** | 12nm 商用工艺 9T 同工艺基线 |
 | **`dispatch`** | **EXP-077 (`rtl/store-set`)** | 35 | **1.14** | **`−0.72` (+0.01)** | `−6,173` | 2,296 | **26,165 (+448 / +1.7%)** | 仅增 store 侧 9-bit `dis2lsu_stq_mdp` 透传（+24 FF），零时序退化 |
 
-## 27. EXP-079 PRF 读写端口 Phase 1 裁剪（12nm PDK 9T Tier 1 对照，2026-12-02）
+## 27. EXP-079 PRF 读写端口 Phase 1 裁剪（12nm 商用工艺 9T Tier 1 对照，2026-12-02）
 
-> **综合条件**：同 EXP-077 默认 12nm PDK 9T PDK（`ssg_v0p72_-40c_ccs`, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, `BUFV8_90S9T20L`），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{smic12_base_3b54312,smic12_prf_p1}/`（`compute-node`）。
+> **综合条件**：同 EXP-077 默认 12nm 商用工艺 9T PDK（worst-case 角, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, `BUFV8_90S9T20L`），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{pdk12_base_3b54312,pdk12_prf_p1}/`（`compute-node`）。
 
-### 27.1 12nm PDK Tier 1（`Yosys 12nm-PDK LVT + PrimeTime CCS STA`）同工艺新旧对照
+### 27.1 12nm 商用工艺 Tier 1（`Yosys 12nm 商用工艺 LVT + PrimeTime CCS STA`）同工艺新旧对照
 
 | 模块 (`mode`) | 版本 | 逻辑级数 | Critical Path (`ns`) | WNS (`ns`) | TNS (`ns`) | Leaf Cells | Sequential FFs | 总面积 (`µm²`) | 变化与说明 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| **`prf`** (`none`) | 基线 (`3b54312`) | 30 | 0.67 | `−0.25` | `−4,776.04` | 1,227,216 | 24,196 | 291,646.71 | 12nm PDK 同工艺基线 |
+| **`prf`** (`none`) | 基线 (`3b54312`) | 30 | 0.67 | `−0.25` | `−4,776.04` | 1,227,216 | 24,196 | 291,646.71 | 12nm 商用工艺 同工艺基线 |
 | **`prf`** (`none`) | **EXP-079 (`rtl/prf-p1`)** | **20** | **0.66** | **`−0.24` (+0.01)** | **`−4,310.91` (−9.7%)** | **1,095,310 (−10.7%)** | **24,068 (−128)** | **261,266.55 (−30,380.16 / −10.42%)** | 整数读口 `27R→24R` + 写/旁路 `13W→11W` + 浮点 `12R→11R`，`prf` 面积直降 **10.42%**、TNS 与 WNS 同步改善 |
-| **`isu`** (`none`) | 基线 (`3b54312`) | 38 | 1.38 | `−0.94` | `−16,411.92` | 731,034 | 31,377 | 184,043.98 | 12nm PDK 同工艺基线 |
+| **`isu`** (`none`) | 基线 (`3b54312`) | 38 | 1.38 | `−0.94` | `−16,411.92` | 731,034 | 31,377 | 184,043.98 | 12nm 商用工艺 同工艺基线 |
 | **`isu`** (`none`) | **EXP-079 (`rtl/prf-p1`)** | **32** | 1.38 | `−0.96` (−0.02) | `−16,887.54` | 752,080 | 32,065 (+688) | 188,887.02 (+4,843.05 / +2.63%) | `STD` 3→2 后为吸收突发 store 压差将 `IQ_STD` 由 `16→24` 扩容，Seq +688 FF、面积 +2.63%、WNS 微差 `−0.02 ns` |
-| **`exu`** (`none`) | 基线 (`3b54312`) | 71 | 2.12 | `−1.70` | `−4,558.98` | 341,003 | 7,652 | 82,959.76 | 12nm PDK 同工艺基线 |
+| **`exu`** (`none`) | 基线 (`3b54312`) | 71 | 2.12 | `−1.70` | `−4,558.98` | 341,003 | 7,652 | 82,959.76 | 12nm 商用工艺 同工艺基线 |
 | **`exu`** (`none`) | **EXP-079 (`rtl/prf-p1`)** | 72 | **1.99** | **`−1.57` (+0.13)** | **`−4,434.97` (−2.7%)** | **335,167** | **7,421 (−231)** | **81,721.51 (−1,238.25 / −1.49%)** | 裁掉 `STD2` 槽位/写回口、`STD1` `HAS_AMO=0` 纯直通及 `FP0/1` INT 写回通道 |
 | **`back_top`** (`bb`) | 基线 (`3b54312`) | 90 | 2.27 | `−1.83` | `−216,105.31` | 4,762,952 | 181,715 | 1,170,077.84 | 整后端黑盒 SRAM 基线（Pins `17,561,702`） |
 | **`back_top`** (`bb`) | **EXP-079 (`rtl/prf-p1`)** | **39** | 2.30 | `−1.85` (−0.02) | **`−213,439.52` (−2,665.79)** | **4,626,238 (−2.87%)** | 181,951 | **1,138,019.41 (−32,058.43 / −2.74%)** | 整后端净省 **32,058.43 µm²（−2.74%）**，Pin 数由 `17.56M → 17.03M`（−531,676 pins），总体 setup TNS 改善 |

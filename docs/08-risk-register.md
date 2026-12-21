@@ -12,7 +12,7 @@
 | V-4 | **LR/SC 遇异步中断的保留位分歧（原 R-7）** | 已关闭 | 2026-12-21 ISA 合规包 C 已三仓同步修复：`lsu_lrsc` 接入晚一拍 `rob_bcast_flush`/`rob_bcast_exception`（异常/中断无条件清保留、推测 `LR` 遇任何冲刷清保留），`function-model` `exception()`（`MTrap \|\| STrap`）同步清 `reserve_valid`（保留 `mret` 检查点恢复路径），新增 `D23` 进 `fm_gate` |
 | V-5 | **长程与极罕见覆盖死角**：① BPU TAGE `reset_cnt[23]` 需数百万次更新（短测试未触发）；② `dcache_resp.sv` `fwd_st`/`fwd_st_full`/`fwd_ld_full` 与 `lp_ldq_ent.sv` `L2_WBP` 仍为 0 命中；③ 尚未在集群跑全量 `--coverage-toggle`（`SOC_COV=all`）与 26 窗 Linux 下 `SOC_SVA=1` | 中 | 已建 `rtl/sva/` 与 `tools/fuzz/`，待上集群长跑与补洞 |
 | V-6 | **形式化验证（CEC / FPV）尚未接入**：EXP-062~065 大量组合逻辑改写缺少 Yosys `equiv_*` / Formality 形式等价（此前 `isu_fp_gate` 跨类写回 Bug 即由手改重结合引入） | **高** | 登记在 TODO：优先为组合降深度模块建立 Yosys CEC |
-| V-7 | **门级后仿（GLS）与 RTL-vs-Gate LEC 未做**：已跑 28nm PDK DC 综合，但尚未对综合网表做门级仿真与形式等价 | 中 | 待整核 DC 综合收敛后补齐 |
+| V-7 | **门级后仿（GLS）与 RTL-vs-Gate LEC 未做**：已跑 28nm 历史工艺 DC 综合，但尚未对综合网表做门级仿真与形式等价 | 中 | 待整核 DC 综合收敛后补齐 |
 
 ## 2. 架构功能与硬件限制
 

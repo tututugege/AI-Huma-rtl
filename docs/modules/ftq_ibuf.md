@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/ftq_ibuf
 model: trace-model back-end/PreIduQueue.cpp、back-end/InstructionBuffer.cpp、back-end/include/PreIduQueue.h、back-end/include/InstructionBuffer.h、back-end/include/FTQ.h（调度单元 `back.pre`，类 `PreIduQueue`，阶段 `comb_accept_front`、`comb_commit_info`）
 status: 整核周期与模型逐个相等（EXP-109 `rtl/bpu-ftq-train`：整删 `ftq_meta.sv`，原地 `train_ptr` 位图排空；`fm_gate.sh` 78/78 0-cycle diff，`soc_gate.sh` 8/8，`exp109_ftq_brq_eq` 6/6）
-depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口径 A/B `main` `64,038.2 µm²` (Noncomb `19,395.3 µm²`) / WNS `-0.24 ns` (reg2reg `-0.23 ns`) → **EXP-109 `60,545.1 µm²` (`-3,493.1 µm²`, `-5.5%`; Noncomb `16,562.9 µm²`, `-14.6%`) / WNS `-0.30 ns` (reg2reg `-0.29 ns`)**
+depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同口径 A/B `main` `64,038.2 µm²` (Noncomb `19,395.3 µm²`) / WNS `-0.24 ns` (reg2reg `-0.23 ns`) → **EXP-109 `60,545.1 µm²` (`-3,493.1 µm²`, `-5.5%`; Noncomb `16,562.9 µm²`, `-14.6%`) / WNS `-0.30 ns` (reg2reg `-0.29 ns`)**
 ---
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
@@ -115,7 +115,7 @@ depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口�
 
 | 日期 / 口径 | 结果 |
 | --- | --- |
-| EXP-069，28nm PDK HPC+ DC（`ftq_ibuf_bb`） | 243,191 µm²，reg2reg 1.72 GHz（统一 FTQ 之前） |
+| EXP-069，28nm 历史工艺 DC（`ftq_ibuf_bb`） | 243,191 µm²，reg2reg 1.72 GHz（统一 FTQ 之前） |
 | 2026-11-26（`rtl/area-opt`）DC | 约 211k µm²（`pre_idu_queue` 1,684,992 µm² 降 87.5%） |
 | 2026-11-18，Yosys 门代理（`SYNTH_ABC="strash;balance;map"`） | 39 层（当时的 `pre_idu_queue`） |
 
@@ -148,7 +148,7 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
   1. **`ftq_bpu.sv`（`W5-3`）**：新增 16-FF `train_mask_cur_q` 缓存当前 `train_idx` 的 16 位训练位图（`!train_active` 时直接跟进 `need_train_mask_q[train_idx]` 与未提交写前递；`train_active && !train_adv` 原地更新为 `tr_rem`；`train_adv` 预装载 `need_train_mask_q[train_idx+1]` 并前递未提交写），写回 `need_train_mask_q[train_idx]` 简化为 `train_force_evict ? '0 : tr_rem`，彻底切断 `train_ptr_q -> 64:1 mux -> ttg_first_set -> 64×16 D-pin` 关键路径（附 SVA 断言 `train_mask_cur_q === need_train_mask_q[train_idx]` 及未提交写互斥）；
   2. **`ftq_pc.sv`（Bundle B `F4`）**：`ftq_pc_ent_t` 中 `pc0`/`next_pc` 由 64b 压缩至 38b Sv39（`pc[38:1]`）+ 1b `noncanon`（`161b → 111b`，−50b/项；F64 净省 3,148 FF / F128 净省 6,348 FF），配合独立 `nc_pc0_hi_q`/`nc_next_hi_q`（各 26b：`{pc[63:39], pc[0]}` + 有效位与最老索引追踪）完整无损保留 `page_fault_inst` 的 64b `sepc`/`stval`；同步将已废弃的 `dis_is_rvc[8]` 输出置 0 消除 8 路 16:1 选路（保持外部端口不变），并附 SVA 验证非规范 round-trip；
   3. **`ibuf.sv`（`W5-8`）**：空旁路 `bp_pay` 归并改为按 `lo_cnt` 比特分级的平衡 `MUX2` 树（降低 `lo_cnt[1]` 扇出与串联门级），缩短 `front2ftq_valid -> ibuf2idu_entry` 关键路径。
-  - **实测验证（12nm PDK Tier 2c DC `ULVT=0`/8C，`CHAR_TCL_MISSES=0`）**：vs `w4e_g3_r2_dc/ftq_ibuf_cand`（`8a90296`），面积 `58,008.03 → 49,011.66 µm²`（**−8,996.37 µm² / −15.5%**，Seq `18,563 → 15,445` **−3,118 FF**），总 WNS `−0.49 → −0.47 ns`（+20 ps，仅剩 0 级 IO 路径），`reg2reg` WNS `−0.47 → −0.40 ns`（**+70 ps**，`need_train_mask`/`train_mask_cur` 在 `paths_top.json` 命中为 0），TNS `−6,970.73 → −5,541.64 ns`（−20.5%），违规路径 `20,616 → 16,289`；Hold 违规 0；8T `fm_gate 78/78 PASS`（0 周期差），`lint` 0 警告。
+  - **实测验证（12nm 商用工艺 Tier 2c DC `ULVT=0`/8C，`CHAR_TCL_MISSES=0`）**：vs `w4e_g3_r2_dc/ftq_ibuf_cand`（`8a90296`），面积 `58,008.03 → 49,011.66 µm²`（**−8,996.37 µm² / −15.5%**，Seq `18,563 → 15,445` **−3,118 FF**），总 WNS `−0.49 → −0.47 ns`（+20 ps，仅剩 0 级 IO 路径），`reg2reg` WNS `−0.47 → −0.40 ns`（**+70 ps**，`need_train_mask`/`train_mask_cur` 在 `paths_top.json` 命中为 0），TNS `−6,970.73 → −5,541.64 ns`（−20.5%），违规路径 `20,616 → 16,289`；Hold 违规 0；8T `fm_gate 78/78 PASS`（0 周期差），`lint` 0 警告。
 
 - 2026-12-17（合入 `rtl/bpu-late-s3` + `FT-002` `pd_head` 前递对齐）：`ftq_ptr` 新增寄存比较输出 `pd_at_s2_m1 = (pd_ptr_q == s2_ptr_q - 1)` 经 `ftq2fe` 回传前端；`ftq_pc` 新增与 `s2_wr_en` 互斥的 `sc_patch_en` 写入 `mem_q[s2_idx - 1].{pred_taken, next_pc}` 并同步前递至 4 路 `pd_head_*_d` 缓存候选（附 SVA 互斥与 `pd_head_*_q === mem_q[pd_idx]` 断言）。
 
@@ -176,7 +176,7 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 
 **2026-11-26 `rtl/area-opt` 重命名、8-Bank 窗与接口统一**：
 - 模块由 `pre_idu_queue` 正式重命名为 `ftq_ibuf`（端口同步统一为 `front2ftq_*`、`ftq2front_*`、`ibuf2idu_*`），删除全部已固化参数开关；
-- `ftq_pc`（64 项 × 134b 紧凑基址+偏移）与 `ftq_meta` 改为 8-Bank 布局共享 8:1 提交/分派窗，PRF PC 读口收敛为 2 个 PC-ALU 口 + 2 个 BRU 口（共 4 口）；28nm PDK DC 综合面积由原 `pre_idu_queue` `1,684,992 µm²` 降至约 `211k µm²`（**−87.5%**）。
+- `ftq_pc`（64 项 × 134b 紧凑基址+偏移）与 `ftq_meta` 改为 8-Bank 布局共享 8:1 提交/分派窗，PRF PC 读口收敛为 2 个 PC-ALU 口 + 2 个 BRU 口（共 4 口）；28nm 历史工艺 DC 综合面积由原 `pre_idu_queue` `1,684,992 µm²` 降至约 `211k µm²`（**−87.5%**）。
 
 **EXP-053 前端结构清理（Phase 1 + P2-2）升级**：
 - 删除 `pre_idu_ftq_meta` / `pre_idu_pkg` 中不再使用的死线 `tage_idx[1..3]`、`tage_tag` 及 `ftq_commit_info_resp_valid_t`，仅保留 10-bit `blk_id`；

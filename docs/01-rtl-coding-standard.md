@@ -71,7 +71,7 @@ end
 - 条目内含多个字段时，用 packed struct 做条目类型，一次整条写入，不要把字段拆成并行的多个数组各自一套 `_d`。
 - 理由：这是硬件上的 SRAM / 寄存器堆写法；整体算次态会生成 N 倍的无效逻辑，综合出大量多余的数据通路，而且让仿真慢一到两个数量级（前端 FIFO 的存储、BPU 的预测表是典型）。
 - **禁止 2D/3D 多维动态索引存储阵列（形式/等价验证硬规范）**：状态寄存器阵列统一写成单维 `logic [W-1:0] mem_q [DEPTH]`（`way` 维度 pack 进字宽配合写掩码，`bank` 维度用静态 `generate` 拆为独立作用域或独立叶子模块）。总 bit 数 ≥ 数千位或含高并发组合读的大 FF 表项（如 `icache_tag_bank`）应抽成无控制逻辑的纯 1D 存储叶子模块，端口全用 1D packed 向量，便于等价性证明工具（Verimod / LEC / Formality）按 word-level memory 抽象或黑盒。
-- 大阵列（> 数千位）用同步读写的 SRAM 包装 `rtl/common/sram/ttg_sram_1rw.sv` / `ttg_sram_1r1w.sv`（`-DSYNTH_SMIC12_SRAM` 时直接实例化 12nm PDK 宏），在设计笔记里写明端口数与读写时序。包装有 `rst_n` 口，每个实例都要接；`INIT_SWEEP=1`（默认）时复位期间把 `INIT_VAL` 写满每个地址，要求 `DEPTH + 1 ≤ ttg_sram_pkg::SRAM_SWEEP_CYCLES`（4100，展开时检查），整核复位由 `ttg_rst_sweep` 延长这么多拍（见 `docs/modules/common.md` 4.1 节）。
+- 大阵列（> 数千位）用同步读写的 SRAM 包装 `rtl/common/sram/ttg_sram_1rw.sv` / `ttg_sram_1r1w.sv`（`-DSYNTH_SMIC12_SRAM` 时直接实例化 12nm 商用工艺 宏），在设计笔记里写明端口数与读写时序。包装有 `rst_n` 口，每个实例都要接；`INIT_SWEEP=1`（默认）时复位期间把 `INIT_VAL` 写满每个地址，要求 `DEPTH + 1 ≤ ttg_sram_pkg::SRAM_SWEEP_CYCLES`（4100，展开时检查），整核复位由 `ttg_rst_sweep` 延长这么多拍（见 `docs/modules/common.md` 4.1 节）。
 
 **一拍内多个阶段顺序改写同一个阵列**（C++ 的 `nxt` 习惯）也不是硬件结构：不要为每个阶段生成一份整体拷贝（`st_v1..st_v5`）。把"对同一阵列的所有写"合并成按条目的写使能和写数据（优先级链），由一次 `always_ff` 写入。
 

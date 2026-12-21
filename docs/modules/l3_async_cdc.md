@@ -3,8 +3,8 @@ module: l3_async_cdc
 area: memsys
 rtl: rtl/common/ttg_async_fifo.sv rtl/memsys/l3_subsys/axi4_async_bridge.sv rtl/memsys/l3_subsys/l3_subsys.sv rtl/core/core_tile/core_tile_mem.sv synth/sdc/chip_pr_template.sdc
 model: 无直接对应的 trace-model 单元（默认 `L3_ASYNC_EN=0` 时为 0 周期直通，与模型 `AxiSubsystem` / `AXI_L2` / `AXI_L3` 逐拍完全等价；`L3_ASYNC_EN=1` 启用真实物理双时钟异步 CDC 分区）
-status: 已验证（`rtl/l3-async-cdc`：4 种异步时钟比 120,011 事务 CDC 压力 + 双故障注入 100% PASS；`L3_ASYNC_EN=1` 1/2 频双时钟整核 7.13M 指令 `FmCheck` 0 差；默认 `L3_ASYNC_EN=0` 0-cycle 直通全门禁与 12nm PDK DC 均通过）
-depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra` 含 DRC）：`clk_core=0.667ns` WNS `0.00ns` / CPL `0.58ns`（9 级）、`clk_uncore=1.000ns` WNS `0.00ns` / CPL `0.91ns`（11 级）、Cell Area `7,657.55 µm²`（`0.00766 mm²`）、`5,388` FF、`0` DRC 违例
+status: 已验证（`rtl/l3-async-cdc`：4 种异步时钟比 120,011 事务 CDC 压力 + 双故障注入 100% PASS；`L3_ASYNC_EN=1` 1/2 频双时钟整核 7.13M 指令 `FmCheck` 0 差；默认 `L3_ASYNC_EN=0` 0-cycle 直通全门禁与 12nm 商用工艺 DC 均通过）
+depth: `axi4_async_bridge`（`BYPASS=0`）12nm 商用工艺 9T（RVT+LVT，`compile_ultra` 含 DRC）：`clk_core=0.667ns` WNS `0.00ns` / CPL `0.58ns`（9 级）、`clk_uncore=1.000ns` WNS `0.00ns` / CPL `0.91ns`（11 级）、Cell Area `7,657.55 µm²`（`0.00766 mm²`）、`5,388` FF、`0` DRC 违例
 ---
 
 # l3_async_cdc（CoreTile / L3 物理分区与异步 AXI4 CDC 桥）设计文档
@@ -110,7 +110,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 6. 关键路径与深度
 
-12nm PDK 9T（`ssg_v0p72_-40c_ccs`，`RVT+LVT`，`SMIC12_ULVT=0`，8 核标准 `compile_ultra` 含完整 DRC，`compute-node`，2026-12-13）单模块 `axi4_async_bridge`（`BYPASS=0, ID_W=6, ADDR_W=32, DATA_W=256, FIFO_DEPTH=8, SYNC_STAGES=2`）实测结果：
+12nm 商用工艺 9T（worst-case 角，`RVT+LVT`，`ULVT=0`，8 核标准 `compile_ultra` 含完整 DRC，`compute-node`，2026-12-13）单模块 `axi4_async_bridge`（`BYPASS=0, ID_W=6, ADDR_W=32, DATA_W=256, FIFO_DEPTH=8, SYNC_STAGES=2`）实测结果：
 
 | 指标 | 实测值 |
 | --- | --- |
@@ -138,7 +138,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
    - 实测 `core_init_cyc = 4110`、`l3_init_cyc = 8213`（验证跨 4,103 拍扫表偏斜的对端复位互锁）；
    - `dcache-conflict-writeback`（1,906 提交）、`dcache-mshr-pressure`（93 提交）、`memory-stress`（**7,127,283 提交**）全部 `fm_fail=0, done=1`。
 3. **默认 `L3_ASYNC_EN=0` 全套门禁**：`doc_lint` 0、`lint.sh`（常规 + `-DSYNTHESIS` + `L3_ASYNC_EN=1` 专项 `chip_top` 302 模块 0 告警）、8 线程 `fm_gate` 78/78（0 FM / 0 SVA / 0 周期差）、`soc_gate` 8/8、Linux 26/26 窗 PT/UP 逐拍全等。
-4. **12nm PDK 真 DC 综合**：`axi4_async_bridge`（`BYPASS=0`，`s_clk=0.667ns`, `m_clk=1.0ns`，8 核标准 `compile_ultra` 含 DRC，详见第 6 节）。
+4. **12nm 商用工艺 真 DC 综合**：`axi4_async_bridge`（`BYPASS=0`，`s_clk=0.667ns`, `m_clk=1.0ns`，8 核标准 `compile_ultra` 含 DRC，详见第 6 节）。
 
 ## 9. 参数与开关速查
 

@@ -71,7 +71,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 | `ttg_async_fifo.sv` | 153 | 异步 FIFO 原语（Gray 码指针 CDC，供 `axi4_async_bridge` 等使用） |
 | `ttg_icg.sv` | 30 | 统一集成时钟门控原语（负沿锁存 + AND，带 `te_i` = `dft_scan_en` 旁路与 `!rst_n` 复位期间保钟） |
 | `sram/ttg_sram_pkg.sv` | 25 | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13`、打包配置 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}` |
-| `sram/ttg_sram_1rw.sv` | 448 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 12nm PDK SFe LVT 映射） |
+| `sram/ttg_sram_1rw.sv` | 448 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 12nm 商用工艺 LVT 映射） |
 | `sram/ttg_sram_1r1w.sv` | 254 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
 | `sram/ttg_rst_sweep.sv` | 31 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
 
@@ -136,8 +136,8 @@ depth 待测。从代码读出的、未综合验证的情形：
 - `261bd67..HEAD` 里 `rtl/common` 的改动（均为配置包）：`b9ae0d5`（共享 AGU：`LSU_AGU_SHARED`、`LSU_AGU_PHYS`）、`237738c` / `120701a`（合并的内存发射队列、6 条入队 lane、`MEM_AGE`）、`0e82d3f`（`IQ_SAME_CYCLE_REUSE`）、`6d7ed85`（两个 INT 队列：`INT_CLUSTERS`、`IQ_INT_SIZE`、`IQ_INT_ENQ_WIDTH`）、`2e6acb6`（去掉 `MEM_MERGE`、`IQ_LD_*`、`IQ_STA_*`）；另有 `1db84c7` 及其回退 `ad24170`。
 - 更早：见 git 历史。
 - 2026-11-28（`rtl/iss-rr`，0 周期变化）：`ttg_popcount` 综合树改用逐层收窄位宽加法器（第 `d` 层仅取 `min(d+1, CW)` 比特做 `min(d+2, CW)` 比特加法，消除叶层全宽 `CW` 进位链；`tests/common_prims` 与仿真路径保持逐位等价）。
-- 2026-12-02（`EXP-080`）：将 `` `ifdef SYNTH_TSMC28_SRAM `` 全面替换为 `` `ifdef SYNTH_SMIC12_SRAM ``，对接 Synopsys VMC 生成的 17 颗 12nm PDK SFe LVT 真实 SRAM/RF 宏（`1p11sasrl128s` HS RF、`1p11sassl01ms` HS SRAM、`1p11sadcl02ms` HD&P SRAM、`1p11sadel02ms` Extreme HD SRAM 与 `2p11sacul128s` 真 2P 1R1W RF，统一 `ssgs_ccw0p72vn40c` 角）。
-- 2026-11-28（`exp/wbp-v2`）：彻底移除 `` `ifdef SRAM_BLACKBOX `` / `syn_black_box` 分支，所有综合统一走 `` `ifdef SYNTH_TSMC28_SRAM `` 真实 28nm PDK HS LVT SRAM 宏映射（含新增 `1024x32` 与通用 `512x72` bank/bit tiling）。
+- 2026-12-02（`EXP-080`）：将 `` `ifdef SYNTH_TSMC28_SRAM `` 全面替换为 `` `ifdef SYNTH_SMIC12_SRAM ``，对接 商用 SRAM 编译器 生成的 17 颗 12nm 商用工艺 LVT 真实 SRAM/RF 宏（HS RF / HS SRAM / HD&P SRAM / Extreme HD SRAM 与 2P 1R1W RF，统一 12nm worst-case 角）。
+- 2026-11-28（`exp/wbp-v2`）：彻底移除 `` `ifdef SRAM_BLACKBOX `` / `syn_black_box` 分支，所有综合统一走 `` `ifdef SYNTH_TSMC28_SRAM `` 真实 28nm 历史工艺 HS LVT SRAM 宏映射（含新增 `1024x32` 与通用 `512x72` bank/bit tiling）。
 - 2026-11-26（`rtl/area-opt`）：新增 `rtl/common/sram/` 独立 SRAM 原语层：`ttg_sram_1rw.sv`（单口同步 1RW）与 `ttg_sram_1r1w.sv`（伪双口同步 1R1W，支持 `WRITE_FIRST` 与仿真初始化 `INIT_VAL`），彻底删除组合异步读封装 `ttg_sram_rf.sv`；两者均内置 `` `ifdef SRAM_BLACKBOX `` 宏分支供 Synopsys DC 黑盒与工艺宏映射（全芯片 `lint_chip.sh` 与 `-DSRAM_BLACKBOX` lint 均为 0 告警）；全芯片大存储已统一收口为严格 1 拍同步 SRAM：LLC（4 MiB+）、L1 D-Cache（64 KiB Data + Tag）、Bingo PHT（25.6 KiB）、L2 TLB STLB（9.5 KiB）、L1 I-Cache Data（32 KiB，4-bank 预发起）、ROB 非法指令字表（8×32×32b = 1 KiB）与 BPU 全部大表（~590 KiB，含 Main FTB / 2-block ahead A / 3-block ahead B / S2 8-table TAGE / S2 SC / S2 ITT / 2-bank `ftb_rec` / 2-bank `rf_rec`，经 `bpu_sram_sync` 统一封装）。
 - 2026-11-18：删除只剩一种取值的常量：`INT_CLUSTERS`（2）、`MEM_AGE`（1）、`IQ_SAME_CYCLE_REUSE`（0）、`LSU_WAIT_MSHR_FILL`（1）、`LP_STAEV_REG`（1，在 `lp_pkg`），用到它们的地方直接写成唯一取值。
 - 2026-11-29 清理：`fp_pkg`、`ttg_sram_pkg` 删包级 `lint_off UNUSEDPARAM` 豁免（`scripts/lint.sh` 改为只编所需的包，包常量是否未用只在整芯片 lint 判定，见 `docs/01-rtl-coding-standard.md` 8.5；整芯片 lint 普通 / `-DSYNTHESIS` 下无死常量）；`ttg_cfg_pkg`（生成的配置包）保留（周期不变）。

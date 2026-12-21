@@ -127,18 +127,18 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 1. **`INST_FIFO_DEPTH` `16 → 4`**：`inst_fifo` 缩减 75%（省 ~4,500 FF），`front_fetch_buf.sv` 的 `inst_fifo_room` 改为参数化位宽；
 2. **`front_head_fix.sv`（0 周期）**：利用 `s1_pc[i] = base + 2*i` 恒等式将 16×64b PC 比较、4 级 `cut_mask`、`u_s2_inv`、`u_s2_up16`、`u_end_pc` 与 64b `+2` 加法器化简为单个 `base_eq = (inst_e.base == pd_base_pc)`；
 3. **`front_pd_info.sv`（0 周期）**：将来自 `u_checker` 的迟到 `flush` 移至 `u_nb` + `u_nb_pc` 之后；
-4. **综合收益**：12nm PDK 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS **`−0.77 → −0.37 ns`**（CPL **`1.34 → 0.98 ns`** +36.7% Fmax, TNS `−60,703 → −31,433` **−48.2%**, 面积 `925.4k → 920.0k µm²` −5,357 µm²），正式与独立 `bpu`（`−0.37 ns / 0.98 ns`）拉平。
+4. **综合收益**：12nm 商用工艺 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS **`−0.77 → −0.37 ns`**（CPL **`1.34 → 0.98 ns`** +36.7% Fmax, TNS `−60,703 → −31,433` **−48.2%**, 面积 `925.4k → 920.0k µm²` −5,357 µm²），正式与独立 `bpu`（`−0.37 ns / 0.98 ns`）拉平。
 
 **EXP-087（Wave 8 `bpu` + `front_head_fix` / `front_pd_info` 8 刀时序收敛）升级**：
 1. **`front_head_fix.sv`（0 周期）**：在 `T=0` 预计算 16 路 `s1_pc_p2` / `s1_pc_p4` 并随 `s2_last_oh` 并行 mux（`u_s2_lpc2` / `u_s2_lpc4`），彻底消除 `u_s2_lpc` 之后串行的 64 位 `+2`/`+4` 加法器；
 2. **`front_pd_info.sv`（0 周期）**：`ctrl_tk` 去掉晚到的 `flush` 门控，`u_tk`/`u_sym1`/`u_rop1`/`u_rval1` 与 `predecode_checker` 全并行计算，仅在末尾用 `tk1_flush = flush && tk1_any` 门控；
-3. **综合收益**：12nm PDK 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS `−0.84 → −0.78 ns`（TNS `−66,334 → −62,346` −6.0%），原 `u_bpu`（`1.44 ns`）与 `u_head_fix → u_checker → u_pd`（`1.44 ns`）双双退出 Top 10（单测 `bpu` `−0.62 → −0.37 ns / 0.98 ns`）。
+3. **综合收益**：12nm 商用工艺 1.5 GHz（`dc-ultra-fast`, `real`）`front_top` WNS `−0.84 → −0.78 ns`（TNS `−66,334 → −62,346` −6.0%），原 `u_bpu`（`1.44 ns`）与 `u_head_fix → u_checker → u_pd`（`1.44 ns`）双双退出 Top 10（单测 `bpu` `−0.62 → −0.37 ns / 0.98 ns`）。
 
 **EXP-070（Unified FTQ-64 + Clean BPU v11 + 同页 2-Fetch + A1/A2/B1 时序切割）升级**：
 1. **Unified FTQ-64 统一前端队列**：删除前端独立的 `fetch_addr_fifo`、`ptab` 与 `front2back_fifo`（仅留 `inst_fifo`），由后端 `ftq_ibuf` 的 64 项统一 FTQ 承载全部预测块地址与元数据，彻底消除 `ptab_bypass` 跨模块长链；
 2. **1-Taken 同页 2-Fetch 与 `off6 == 32` `up16`**：在 1-Taken FTB 架构下，当块落在同 4KB 页下半部且无跳转冲突时，同拍读取连续相邻 32B 缓存行（`is_pair`），并在 `off6 == 32` 的 32-bit 分支跨 64B 边界处复用 `b_ok` 将 `raw_b[0]` 送入 `up16_a`（0 新增 `inst_fifo_entry_t` 位宽），消除跨行 32-bit Taken 分支的 Predecode Flush；
 3. **Cut B1（寄存 `fdip_s2_{en,va,clear}`）**：在 `front_pred_path.sv` 将 BPU S2 的 FDIP 入队信号与 `global_refetch` 寄存 1 拍后再送入 `icache_fdip` 8 项去重 CAM，彻底斩断 `u_bpu → u_icache/u_fdip` 跨子系统关键路径；
-4. **零黑盒真 SRAM**：`ttg_sram_1r1w` 在 `SYNTH_TSMC28_SRAM` 下全部映射为真实 28nm PDK 1RW SRAM 宏单元 + `WRITE_FIRST` 旁路 FF（≤1024b 小表走 FF）。
+4. **零黑盒真 SRAM**：`ttg_sram_1r1w` 在 `SYNTH_TSMC28_SRAM` 下全部映射为真实 28nm 历史工艺 1RW SRAM 宏单元 + `WRITE_FIRST` 旁路 FF（≤1024b 小表走 FF）。
 
 **EXP-053 前端结构清理（Phase 1 + Phase 2）升级**：
 1. **紧凑原始半字 `inst_fifo_entry_t` 与单份展开预译码（Phase 1）**：`front_fetch_buf` 不再做双份展开/预译码与宽目标存储，`inst_fifo` 仅存原始 16b 半字流与精简元数据；单份 `rvc_expand` + `predecode` 与 4 轮 Kogge-Stone `start_a`/`start_b` 前缀扫描统一落在 `front_head_fix`（按实际 `s1_seq` 64B 行掩码对齐，兼容错路奇地址）；
@@ -150,4 +150,4 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 2. `ptab` 与 `front2back_fifo` 用紧凑字段 `{is_pair, a_len[3:0], base_b[63:0]}` 重建 16 槽 PC（无需存 16×64b），并删除原 166 位 `bpu_ck`（由 `out_tage_idx[*][0] = blk_id` 在 BPU 内部 `rec_q[256]` 直接修复）；
 3. `front_top` 将 S2 确认信号（`ptab_wr_en`、`bpu_predict_next_fetch_address`、`bpu_override_valid`）接入 `icache` FDIP 队列。
 
-- 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序）：`front_head_fix.sv` 接续 `inst_fifo.sv` 轻量 `pre_kind` 优化——在纯 FF 侧用 `pre_inst[i]` 精确补判 32b `JALR` 的 `BR_RET`（`rd==0 && rs1==1 && imm==0`）并由纯 FF `pre_comp_word` 计算 `comp_kind`，配合 `bpu`（`W5-7` R2 + `F16`）与 `inst_fifo`（`W5-8`）压缩 `front_top` 关键路径，保持外部端口与周期 100% 不变。**实测（R2，12nm PDK Tier 2c DC `ULVT=0`/8C，同 `front_top_char.tcl` `CHAR_TCL_MISSES=18188`）**：vs `w4a_fe_dc/front_top`，WNS `−0.44 → −0.42 ns`（**+20 ps**，已追平未拥有 `u_rf_rec → u_spec/spec_q[ring][826]` `1.03 ns` 上限），TNS `−26,590.67 → −25,861.54 ns`（**−729.13 ns**），违规路径 `90,737 → 87,664`（−3,073），面积 `1,096,905.90 → 1,094,055.74 µm²`（**−2,850.16 µm²**，Seq `113,516 → 112,645` **−871 FF**）；`pre_kind` 命中 0，`u_sc/` 命中 2；`lint` 0 警告、8T `fm_gate 78/78 PASS`（0 周期差）。
+- 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序）：`front_head_fix.sv` 接续 `inst_fifo.sv` 轻量 `pre_kind` 优化——在纯 FF 侧用 `pre_inst[i]` 精确补判 32b `JALR` 的 `BR_RET`（`rd==0 && rs1==1 && imm==0`）并由纯 FF `pre_comp_word` 计算 `comp_kind`，配合 `bpu`（`W5-7` R2 + `F16`）与 `inst_fifo`（`W5-8`）压缩 `front_top` 关键路径，保持外部端口与周期 100% 不变。**实测（R2，12nm 商用工艺 Tier 2c DC `ULVT=0`/8C，同 `front_top_char.tcl` `CHAR_TCL_MISSES=18188`）**：vs `w4a_fe_dc/front_top`，WNS `−0.44 → −0.42 ns`（**+20 ps**，已追平未拥有 `u_rf_rec → u_spec/spec_q[ring][826]` `1.03 ns` 上限），TNS `−26,590.67 → −25,861.54 ns`（**−729.13 ns**），违规路径 `90,737 → 87,664`（−3,073），面积 `1,096,905.90 → 1,094,055.74 µm²`（**−2,850.16 µm²**，Seq `113,516 → 112,645` **−871 FF**）；`pre_kind` 命中 0，`u_sc/` 命中 2；`lint` 0 警告、8T `fm_gate 78/78 PASS`（0 周期差）。

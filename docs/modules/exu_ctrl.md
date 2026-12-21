@@ -15,7 +15,7 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 > **2026-12-10 `rtl/lsu-split`（LSU 违例通道对接 + 移除 `rob_defer` / `flush_pipe`）**：
 > - `exu_ctrl_pkg.sv` 新增 `xc_vio_req_t`，删除 `xc_rob_wb_t` / `xc_lsu_wb_t` 中的 `rob_defer` 与 `flush_pipe`；
-> - `exu_ctrl_wb_rob` 将 `lsu2exe_vio_req[LSU_STA_COUNT]`（已在 `lp_rawq` 内部 `64→8 | FF s3_q | 8→1` 跨拍寄存）施加 Cycle `T+1` `flush/mispred` 组合杀死过滤后转交 `exu2rob_vio`（12nm PDK Tier 1 vs `w12`：WNS `−0.11 → −0.09 ns`，TNS `−137 → −110`，面积 `8.70k → 8.72k µm²`）。
+> - `exu_ctrl_wb_rob` 将 `lsu2exe_vio_req[LSU_STA_COUNT]`（已在 `lp_rawq` 内部 `64→8 | FF s3_q | 8→1` 跨拍寄存）施加 Cycle `T+1` `flush/mispred` 组合杀死过滤后转交 `exu2rob_vio`（12nm 商用工艺 Tier 1 vs `w12`：WNS `−0.11 → −0.09 ns`，TNS `−137 → −110`，面积 `8.70k → 8.72k µm²`）。
 
 ## 1. 职责
 
@@ -170,9 +170,9 @@ RTL 与模型保持一致的细节：
 - 2026-11-29 清理 D：去重——删 `xc_port_cap`（与 `isu_pkg::port_cap` 同一张表，现只留 `dis_pkg::issue_port_cap`，`xc_port_has` 直接读它）；删 uop 编码副本 `XC_OP_NUM`、`XC_UOP_MUL/DIV/FMA/FMISC/FDIV/I2F`，`xc_mc_op` / `xc_fp_op` 改用 `dis_pkg::UOP_*`，`xc_opset_t` / `xc_op_t` 由 `dis_pkg::uop_set_t` / `UOP_TYPE_W` 定义；`exu_ctrl` / `exu_ctrl_fu_out` / `exu_ctrl_wb_prf` / `exu_ctrl_wb_rob` 改用 `dis_pkg::UOP_TYPE_W` / `UOP_LOAD` / `UOP_STA`；`XC_OP_W` / `XC_UOP_LOAD` / `XC_UOP_STA` 仅为 `lsu.sv` 留作别名（数值不变）（周期不变）。
 - 2026-11-28 清理：删 `FP_EN`（`XC_OP_NUM = 21`、`N_FPU = 8`、`exu_ctrl_fu_out` 的 `g_no_fp`、端口能力里的 I2F 条件）、输出 `exu2fu_mc_func7 / _op / _imm`（`exu.sv` 不读）与 `exe2csr_re`（`csr` 不读，改为内部线 `csr_re`）、`exu_ctrl_pkg` 两处 `LSU_MEMSPEC:` 注释前缀；删不抑制任何告警的 lint 豁免（`exu_ctrl_fu_out` / `exu_ctrl_lsu_req` / `exu_ctrl_wb_prf` / `exu_ctrl_wb_rob` 各 1 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：`exe2iss_div_wb_in2` 在 `exu.sv` 而不在 `exu_ctrl`，删去错误的 `exe2iss_div_wb_next` 输出；写回 / 旁路总线为 `exe2prf`；`exu2id_*` 列全；文件表补行数；门禁参考改为 `scripts/ref_cycles.txt`（77 个程序）。
-- 2026-11-28（`rtl/exu-clean`，EXP-072）：非阻塞 EXU 控制面重构与真 5 物理 AGU 收敛——删除 `exu_ctrl_ready.sv`、`exu_ctrl_lsu_out.sv` 及全部逐 FU `ready/consume` 协议，改为发射即占用；AGU 槽由逻辑 7 槽+映射直接收敛为真 5 物理端口（复用口 4 由 ISU 直选），仅传 `div_wb_next` 通知 ISU 错开 PORT 1 写回；28nm PDK HPC+ DC（`0.50 ns`）实测 **`WNS = 0.00 ns`（`CPL 0.37 ns`, `11 lvl`）**、触发器 `4,765`、面积 **`19,432.06 µm²`（较旧 `31,760.90 µm²` 降 −38.8%）**；通过 `lint_chip`/`lint_soc` 0、strict+SVA `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 与 Linux 26/26 窗对齐。
+- 2026-11-28（`rtl/exu-clean`，EXP-072）：非阻塞 EXU 控制面重构与真 5 物理 AGU 收敛——删除 `exu_ctrl_ready.sv`、`exu_ctrl_lsu_out.sv` 及全部逐 FU `ready/consume` 协议，改为发射即占用；AGU 槽由逻辑 7 槽+映射直接收敛为真 5 物理端口（复用口 4 由 ISU 直选），仅传 `div_wb_next` 通知 ISU 错开 PORT 1 写回；28nm 历史工艺 DC（`0.50 ns`）实测 **`WNS = 0.00 ns`（`CPL 0.37 ns`, `11 lvl`）**、触发器 `4,765`、面积 **`19,432.06 µm²`（较旧 `31,760.90 µm²` 降 −38.8%）**；通过 `lint_chip`/`lint_soc` 0、strict+SVA `fm_gate` 77/77、`riscv-tests` 152/152、`soc_gate --linux` 12/12 与 Linux 26/26 窗对齐。
 
-- 2026-11-24（`rtl/timing-opt2`，EXP-063，0 周期变化）：将 `exu_ctrl_pkg.sv` 中 `xc_is_fp_kind` 返回类型由 `bit` 改为 `int`（返回 `1 : 0`），并同步调整 `exu_ctrl_fu_view` / `exu_ctrl_ready` / `exu_ctrl_fu_in` 3 处调用与 `localparam` 计数循环，消除 Synopsys DC Presto 内部断言 `(VER-37)`；28nm PDK HPC+ DC 实测 **WNS = 0.00 ns（MET ≥2.00 GHz）**、13 级、`31,761 um²`；通过 `lint_chip` 0、`fm_gate` 69/69。
+- 2026-11-24（`rtl/timing-opt2`，EXP-063，0 周期变化）：将 `exu_ctrl_pkg.sv` 中 `xc_is_fp_kind` 返回类型由 `bit` 改为 `int`（返回 `1 : 0`），并同步调整 `exu_ctrl_fu_view` / `exu_ctrl_ready` / `exu_ctrl_fu_in` 3 处调用与 `localparam` 计数循环，消除 Synopsys DC Presto 内部断言 `(VER-37)`；28nm 历史工艺 DC 实测 **WNS = 0.00 ns（MET ≥2.00 GHz）**、13 级、`31,761 um²`；通过 `lint_chip` 0、`fm_gate` 69/69。
 - 2026-11-21（`rtl/fe-2fetch-2taken`，EXP-051 里程碑 B）：`exu_ctrl_pkg`（`xc_inst_t` / `xc_done_t`）、`exu_ctrl_fu_view`、`exu_ctrl_br_arb`、`exu_ctrl` 透传 4 位 `ftq_offset`（`prf2exe_iss_entry_uop_ftq_offset` → `exu2id_ftq_offset`），供后端误预测精确索引双块 FTQ（避免同 PC 在 Block A/B 重复时的歧义）；通过 `lint_chip` 0、`fm_gate` 68/68（0 周期偏差）与 Linux 27 窗对齐。
 - 2026-11-19（`exp/wb-presel`，EXP-046）：`exu_ctrl_wb_prf` 输出按通道编号的写回总线（`WB_LANES = 13`：ALU 6、load 4、浮点口 3），不再按发射口输出 21 路；STA 写回不再进写回总线（`sta_wb` 只给 `exu_ctrl_wb_rob`）。周期不变。
 - 2026-11-18（exp/agu-share，`261bd67..HEAD`）：

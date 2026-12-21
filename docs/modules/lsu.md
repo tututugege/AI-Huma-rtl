@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
 status: Opt-4B Micro-WCB + Wave 3D/4C/5C 整核已验证（`lint`/`lint_chip`/`lint_soc` 0，`w5c_lsu_eq`/`lp_wcb_eq`/`lp_l2_eq`/`w3d_lsu_exu_eq`/`l1d_vipt_eq` PASS，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期差，`soc_gate` 10/10 PASS，Linux 26/26 窗 PT/UP 100% 全等）
-depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667ns`, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：Wave 5C `w5c_lsu_dc_r3` `190,291.7 µm²`（`−4.01%` / `−2,083 FF`）/ TNS `−13,183.5 ns`（`+367.3 ns`）/ DRC `0/0/0`，`u_cam → f_q[result]` 断链、`l3_data_q → wb` `0.14 ns MET`（`WNS −0.69 ns` 受外部 `in_del=0.92 ns` `dcache2lsu_load_resps_data` 主导）
+depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667ns`, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：Wave 5C `w5c_lsu_dc_r3` `190,291.7 µm²`（`−4.01%` / `−2,083 FF`）/ TNS `−13,183.5 ns`（`+367.3 ns`）/ DRC `0/0/0`，`u_cam → f_q[result]` 断链、`l3_data_q → wb` `0.14 ns MET`（`WNS −0.69 ns` 受外部 `in_del=0.92 ns` `dcache2lsu_load_resps_data` 主导）
 ---
 
 # lsu 设计文档
@@ -153,7 +153,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 - **MMIO（`lp_unc`）与 LR/SC（`lp_rsv` / `lsu_lrsc`）**：`lp_unc` 单在途，MMIO load 需 `LS_MMW` 且为 ROB 最老未完成指令且 `snap == head`；`lsu_lrsc` 含 `spec_q`，缺页或年轻于误预测时清预约。
 - **冲刷语义**：晚一拍 `rb_flush` 清空 `ReplayQueue`/`lp_rawq` 并保留 STQ 已提交项（`rob_flush_now` 仅限本拍提交 store 置 `suppress + done`）；误预测使用 9-bit `{rob_flag, rob_idx}` 循环年龄截断。
 
-## 6. 时序收敛与关键路径记录（12nm PDK DC，`0.667 ns`，`RVT+LVT`，`ULVT=0`）
+## 6. 时序收敛与关键路径记录（12nm 商用工艺 DC，`0.667 ns`，`RVT+LVT`，`ULVT=0`）
 
 | 阶段 / 模块 | 关键变更 | 实测指标 |
 | --- | --- | --- |

@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/idu
 model: trace-model back-end/Idu.cpp、back-end/include/Idu.h（调度单元 `back.idu`，类 `Idu`，阶段 `comb_decode`、`comb_fire`）
 status: 整核周期与模型逐个相等（fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
-depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 2026-11-21 的 66 层 / 31,607 cells 降 −79.1%）；**28nm PDK HPC+ DC (`ssg0p81v125c`, `0.50ns`)：14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm²**；见第 6 节
+depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 2026-11-21 的 66 层 / 31,607 cells 降 −79.1%）；**28nm 历史工艺 DC (worst-case 角, `0.50ns`)：14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm²**；见第 6 节
 ---
 
 # idu 设计文档
@@ -84,7 +84,7 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 | 日期 | 口径 | 结果 |
 | --- | --- | --- |
 | 2026-11-25 | Yosys 门代理（`SYNTH_ABC="strash;balance;map"`），删除分支标签之后 | 19 层 / 6,595 单元 |
-| 2026-11-25 | 28nm PDK HPC+ DC（`ssg0p81v125c`，0.50 ns） | 14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm² |
+| 2026-11-25 | 28nm 历史工艺 DC（worst-case 角，0.50 ns） | 14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm² |
 | 2026-11-21 | Yosys 门代理，EXP-052 之后 | 66 层 / 31,607 单元 |
 | 2026-11-18 | Yosys 门代理（`scripts/synth_depth.sh`） | 67 层（当时最长路径在分支标签状态里，已删除） |
 
@@ -114,7 +114,7 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 - 2026-11-28 清理：删 ROM 的 `is_branch` 列（`ROMW` 22 → 21）、`idu_ctrl_decode` / `idu_decoder` 的 `is_branch` 输出和 `idu_decoder` 的 `entry_valid` 输入、`idu.sv` 的 `lane_is_branch`；F/D 写死（删 `HAS_FP`，`NUM_KNOWN_CSR = 24`）；`idu_decoder` 头注释去掉 `br_id / br_mask`（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`）：文档按现行 RTL 重写（第 1–9 节；旧正文描述的是 EXP-070 之前 / 删除分支标签之前的结构）。
 - 2026-11-25（`idu_br_latch` 迁出至 `back_top`）：将 `idu_br_latch.sv` 移至 `rtl/backend/back_top/` 并删除透传模块 `idu_bcast.sv`，`idu.sv` 去掉 `clk`/`rst_n` 与全部 `exu2id_*`/`dec_bcast_*`/`br_latch_*` 端口（仅保留 1-bit 输入 `dec_bcast_mispred`），成为纯组合 8 路译码器（零周期变化）。
-- 2026-11-25（`rtl/rob-ptr-bpu`，方案 C 9-bit `rob_ptr` 冲刷）：彻底删除 `br_id` / `br_mask` / `clear_mask` 及 5 个分支标签子模块（`idu_br_alloc` / `idu_br_group` / `idu_br_state` / `idu_br_cp` / `idu_fire_ctl`），`idu_br_latch` / `idu_bcast` 透传 `{redirect_rob_flag, redirect_rob_idx}`；Yosys **19 层 / 6,595 cells**（原 66 层 / 31,607 cells），28nm PDK DC **14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm²**（较 `main` 18,195.6 µm² **−89.0%**）；`lint_chip` 0、`fm_gate` 69/69（0 周期差）、Linux 26/26 窗 PT/UP 100% 全等。
+- 2026-11-25（`rtl/rob-ptr-bpu`，方案 C 9-bit `rob_ptr` 冲刷）：彻底删除 `br_id` / `br_mask` / `clear_mask` 及 5 个分支标签子模块（`idu_br_alloc` / `idu_br_group` / `idu_br_state` / `idu_br_cp` / `idu_fire_ctl`），`idu_br_latch` / `idu_bcast` 透传 `{redirect_rob_flag, redirect_rob_idx}`；Yosys **19 层 / 6,595 cells**（原 66 层 / 31,607 cells），28nm 历史工艺 DC **14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm²**（较 `main` 18,195.6 µm² **−89.0%**）；`lint_chip` 0、`fm_gate` 69/69（0 周期差）、Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-11-21（`rtl/move-elim-1hop`，EXP-052）：`idu_decoder` 新增 `c_mv_canon`，将 `add rd, x0, rs2`（含全部展开后的 `c.mv`）规范化为 `addi rd, rs2, 0` 供 `ren` 移动消除识别；`compute-node` Yosys 深度 66 层（31,607 cells），`lint_chip` 0、`fm_gate` 68/68（0 周期偏差）。
 - 2026-11-21（`rtl/fe-2fetch-2taken`，EXP-051 里程碑 B）：`idu` 与 `idu_br_latch` 新增 4 位 `exu2id_ftq_offset` → `br_latch_ftq_offset` 寄存透传，供 `pre_idu_ftq_bpu` 按精确 `ftq_offset` 索引双块 FTQ 修复记录；通过 `lint_chip` 0、`fm_gate` 68/68（0 周期偏差）与 Linux 27 窗对齐。
 - `git log --oneline 261bd67..HEAD -- rtl/backend/idu`：本分支没有对本模块的提交；FLUSH_REG（`803692f`）只改了 `back_top` 的连线，使 `rob_bcast_flush` 到本模块晚一拍。更早：见 git 历史。

@@ -4,7 +4,7 @@ area: memsys
 rtl: rtl/memsys/l3_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L3.cpp、include/AXI_L3.h（类 `AXI_L3`）
 status: Bundle A `d076033` + L3 Wave-2 已验证（`F13` `l3_stream_pf` 去 `next_line` 省 832 FF；`lint` 0/0，`memsys_pf_w1_eq` 200k + FI，`l3_wave2_eq` PASS，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10，Linux 26/26 窗 PT/UP 逐拍全等）
-depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2`，4 slice 共 132 宏）：4 象限 4:1 Data 读回流水 + `MASK_W=1` 砍 8,192 根 WEM 线/slice + 32 宏/slice `.LS` 轻睡眠 + 顶层 1 拍 Reg-Slice；`l3_stream_pf`（4C, `1.00 ns`, `ULVT=0`）WNS `0.00 ns`（MET）/ Area `4,893.90 µm²`（`−27.5%`）/ Seq `1,479`（`−832` FF）/ `0/0` DRC
+depth: 12nm 商用工艺 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2`，4 slice 共 132 宏）：4 象限 4:1 Data 读回流水 + `MASK_W=1` 砍 8,192 根 WEM 线/slice + 32 宏/slice `.LS` 轻睡眠 + 顶层 1 拍 Reg-Slice；`l3_stream_pf`（4C, `1.00 ns`, `ULVT=0`）WNS `0.00 ns`（MET）/ Area `4,893.90 µm²`（`−27.5%`）/ Seq `1,479`（`−832` FF）/ `0/0` DRC
 ---
 
 # l3_cache 设计文档
@@ -25,8 +25,8 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
 | --- | --- | --- |
 | 容量 / 相联度 / 行宽 | 16 MiB / 16 way / 64 B | `SLICES=4`, `SETS=4096`, `WAYS=16`（`l3_pkg.sv`） |
 | 地址划分 | `set = addr[19:8]`（12b）、`slice = addr[7:6] ^ set[7:6]`（2b）、`tag = addr[31:20]`（12b） | 零额外 Tag 位，可逆重构物理地址 |
-| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，**1 × `sm12_hdsram_4096x272`**（4 slice 共 4 宏）；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
-| Data SRAM（每 slice） | 16 路 × `l3_data_sram(4096, 512)`（`MASK_W=1`, `.LS` 使能） | 每路 2 × `sm12_ehdsram_4096x256_wm`，共 **32 宏/slice**（4 slice 共 128 宏）；总计 **33 宏/slice × 4 = 132 宏**；宏口就地 tie-high `.WEM` |
+| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，**1 × `4096x272` 1RW 宏**（4 slice 共 4 宏）；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
+| Data SRAM（每 slice） | 16 路 × `l3_data_sram(4096, 512)`（`MASK_W=1`, `.LS` 使能） | 每路 2 × `4096x256` 1RW 宏，共 **32 宏/slice**（4 slice 共 128 宏）；总计 **33 宏/slice × 4 = 132 宏**；宏口就地 tie-high `.WEM` |
 | MSHR / VQD（每 slice） | 8 MSHR（`pf_res=2`, `pf_max_inflight=4`, `max_waiters=4`）/ 8 VQD | 全局 32 MSHR / 32 VQD |
 | 队列深度（每 slice） | `rd_q=8`, `wr_q=8`, `pf_q=8`, `r_out_q=16` + 1 项出口 `rout_reg_q` | 固定硬件循环队列 + 满吞吐反向 Register Slice |
 | 延迟参数 | `tag_lat = 3`（S0→S1→S2→S3），`ret_lat = data_lat(5) + resp_extra_lat(0) = 5`，顶层 Reg-Slice 往返 `+2c` | 对齐 `AXI_L3Config`（L2 端口到端口空载 L3 Hit = 25c） |
@@ -42,13 +42,13 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
   - 16 路划分为 4 个物理象限 `q ∈ [0..3]`（`way[3:2] == q`），读回管线扩展为 5 级 `dp0_q → dp1_q → dp2_q → dp3_meta_q / dp3_qdata_q[0..3] → dp4_q`：DP2 拍（2-cycle MCP 窗口末端）在每个象限内仅做局部 **4:1 512b mux** 并按写使能门控锁存进 `dp3_qdata_q[q]`（每次仅 1 个象限 512 FF 翻转）；DP3 拍由中心仅对 `4 × 512b = 2,048` 根寄存后连线做 4:1 汇合与 `is_byp_hi` 移位进 `dp4_q`，次拍推入 `rout_q_q`。
   - 脏受害者替换复用同一套 4 象限捕获寄存器（与 `dp2_q.v` 互斥，SVA 断言 `!(dp2_q.v && ev_cap1_v_q)`）：仍为 2 拍 S3 停顿（`L3_EV_WAIT_RD → L3_EV_DO_WR`），非停顿 2 拍捕获（`ev_cap1_v_q` 象限 4:1 锁存 → `ev_cap2_v_q` 中心 4:1 写入 `vqd_wdata_q[slot]` 并置 `L3_VQ_WAIT_AW`，与 `AXI_L3.cpp` 100% 逐拍对齐）。
 - **`MASK_W = 1` 与 `L3_OP_BYPASS_WR` 命中处理（`P0-3c`）**：
-  - `u_data_ram` 切为 `MASK_W = 1`（`ttg_sram_1rw.sv` 在 `sm12_ehdsram_4096x256_wm` 宏引脚处就地 tie-high `.WEM`，砍除每 slice 8,192 根 WEM 长线，全片砍 32,768 根）。
+  - `u_data_ram` 切为 `MASK_W = 1`（`ttg_sram_1rw.sv` 在 `4096x256` 1RW 宏 宏引脚处就地 tie-high `.WEM`，砍除每 slice 8,192 根 WEM 长线，全片砍 32,768 根）。
   - 极罕见 `L3_OP_BYPASS_WR` 在 S3 命中时：① **Clean 行（`!d`）**直接写 Tag 无效化（`L3_WAY_INIT`，0 次 Data SRAM 访问）；② **Dirty 行（`d == 1`）**复用 `ev_st_q` 走 4 拍 RMW（`L3_EV_RMW_RD → L3_EV_RMW_HOLD → L3_EV_RMW_CAP → L3_EV_RMW_WR`），借用 4 象限 `dp3_qdata_q` 读出旧 64B、在中心做单套 64B 字节合并后以 `MASK_W = 1` 全行写回 Data SRAM，同时 VQD 正常下发 bypass 写至 DDR。SVA 断言所有 `L3_OP_CACHE_WR` 恒满足 `&s3_q.strb == 1`。
 - **`l3_cache ↔ 4×l3_slice` 顶层 1 拍 Register Slice（`P0-3b`，往返 `+2c`）**：
   - 前向：取消 `l3_cache` 中 `up_ar`/`up_aw`/`up_w` 空队组合旁路，仅派发已入队寄存器表项，随后将当拍新握手写入队列尾部（RAW 检查仅比对剩余已入队 `up_aw_q`）。
   - 反向：每颗 `l3_slice` 出口增设 1 项满吞吐 `rout_reg_v_q / rout_reg_q`（`rout_valid`/`rout_head` 纯 FF 输出，`rout_q_q` 16:1 读口留在 slice 内部）。
 - **Data 宏 `.LS` Light Sleep 控制（`P1`，0 拍唤醒代价）**：
-  - 仅对每 slice 32 颗 Data 宏启用 `.LS`（`u_tag_ram` 常醒）；连续 64 拍无 `rd/wr/pf/dn_r/s1..s3/dp0..dp3/dreq/ev/ev_cap/mshr_wait_refill` 活动时置 `data_ls_q = 1` 入睡；任何新请求（`rd_push_v`/`wr_push_v`/`pf_push_v`/`dn_r_hs`）当拍即清零 `data_ls_q = 0`，被 Tag S0→S1→S2→S3→`dreq_q` 5 拍天然隐藏（远远大于 12nm PDK `.lib` `0.68–0.865 ns` 唤醒建立时间）。SVA 断言 `(dreq_re_q || dreq_we_q) |-> (!data_ls_q && (&ls_zero_hist_q))`（连续 ≥4 拍 `LS==0` 提前量）。
+  - 仅对每 slice 32 颗 Data 宏启用 `.LS`（`u_tag_ram` 常醒）；连续 64 拍无 `rd/wr/pf/dn_r/s1..s3/dp0..dp3/dreq/ev/ev_cap/mshr_wait_refill` 活动时置 `data_ls_q = 1` 入睡；任何新请求（`rd_push_v`/`wr_push_v`/`pf_push_v`/`dn_r_hs`）当拍即清零 `data_ls_q = 0`，被 Tag S0→S1→S2→S3→`dreq_q` 5 拍天然隐藏（远远大于 12nm 商用工艺 `.lib` `0.68–0.865 ns` 唤醒建立时间）。SVA 断言 `(dreq_re_q || dreq_we_q) |-> (!data_ls_q && (&ls_zero_hist_q))`（连续 ≥4 拍 `LS==0` 提前量）。
 - **纯 FF 停顿与 S0 寄存态并行仲裁**：
   - `s3_stalled = s3_q.v && (data_rd_hold_q || (ev_st_q != L3_EV_IDLE) || (tag_wr_v_q && tag_rd_hold_q))`；仿真 SVA 断言 `!(dreq_re_q && dreq_we_q)` 与 `prev_re_q |-> !(re_w || we_w)`。
   - `l3_slice` 保持同构硬核化（`slice_id_i` 输入引脚）、S0 4 路并行仲裁、`r_out_q` 16 项环形缓冲、slice 内 AR/AW/B/VQD 写回数据预选（跨 slice VQD 总线 1,152b）。
@@ -72,6 +72,6 @@ l3_cache (顶层：256b AXI4 从口/主口、无旁路 up_ar/aw/w 前向 Reg-Sli
 - `SOC_FM=1 SOC_ASSERT=1` `fm_gate.sh`：**77/77 PASS**，0 FM 错误，0 SVA 断言失败，77/77 与 `trace-model-l2l3`（`CACHE_HIER=1 L3_REPL=srrip L3_PF=1 DCACHE_WORD_BANK=1 DCACHE_1RW=1 DCACHE_SWB=8`）逐程序 **0 周期偏差**；
 - `soc_gate.sh`（`chip_top` 真实 AXI4 + 外设，DDR64 + DDR128，`--assert`）：**11/11 PASS**；
 - `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
-- 28nm PDK + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。
+- 28nm 历史工艺 + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。
 - 2026-12-15（`rtl/tapeout-hier`）：`l3_cache` / `l3_slice` / `l3_data_sram` 新增带默认值的 `sram_cfg` 端口并贯通至全部 132 颗 Tag/Data 宏（0 周期变化）。
-- 2026-12-20（`rtl/bundle-a-memsys-slim`，Bundle A F13 纯 0 周期载荷瘦身）：`l3_stream_pf.sv` 移除 `ent_q[32]` 中 26-bit 冗余 `next_line` 字段（`-832` FF），Step A 改用 `pop_win_oh` 独热选路读出唯一获胜项后并行推导 `cand_line` 与 `a_next_ok`，Step B-S2 统一按 `s2_line_q ± e.ahead` 计算 `next_ok`（端口零变更，0 周期偏差）。验证：`memsys_pf_w1_eq` 200k 拍（`sim`+`-DSYNTHESIS`）0 差 + 故障注入捕获、`l3_wave2_eq` PASS、`fm_gate` 78/78 0 周期差、`soc_gate` 10/10 PASS。12nm PDK Tier 2c DC 同约束对比（4C, `ULVT=0`, `1.00 ns`, `CHAR_TCL_MISSES=0`）：WNS `0.00 → 0.00 ns`（MET）、TNS `0.00 → 0.00 ns`、Area `6,746.82 → 4,893.90 µm²`（**`-1,852.92 µm²` / `-27.5%`**）、Seq FF `2,311 → 1,479`（`-832`）、Leaf Cells `21,591 → 16,421`（`-5,170`）、`0/0` DRC。
+- 2026-12-20（`rtl/bundle-a-memsys-slim`，Bundle A F13 纯 0 周期载荷瘦身）：`l3_stream_pf.sv` 移除 `ent_q[32]` 中 26-bit 冗余 `next_line` 字段（`-832` FF），Step A 改用 `pop_win_oh` 独热选路读出唯一获胜项后并行推导 `cand_line` 与 `a_next_ok`，Step B-S2 统一按 `s2_line_q ± e.ahead` 计算 `next_ok`（端口零变更，0 周期偏差）。验证：`memsys_pf_w1_eq` 200k 拍（`sim`+`-DSYNTHESIS`）0 差 + 故障注入捕获、`l3_wave2_eq` PASS、`fm_gate` 78/78 0 周期差、`soc_gate` 10/10 PASS。12nm 商用工艺 Tier 2c DC 同约束对比（4C, `ULVT=0`, `1.00 ns`, `CHAR_TCL_MISSES=0`）：WNS `0.00 → 0.00 ns`（MET）、TNS `0.00 → 0.00 ns`、Area `6,746.82 → 4,893.90 µm²`（**`-1,852.92 µm²` / `-27.5%`**）、Seq FF `2,311 → 1,479`（`-832`）、Leaf Cells `21,591 → 16,421`（`-5,170`）、`0/0` DRC。

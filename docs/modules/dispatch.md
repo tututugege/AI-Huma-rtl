@@ -4,7 +4,7 @@ area: backend
 rtl: rtl/backend/dispatch
 model: trace-model back-end/Dispatch.cpp、back-end/include/Dispatch.h（调度单元 `back.dis`，类 `Dispatch`，阶段 `comb_alloc`、`comb_dispatch`）
 status: 整核周期与模型逐个相等（EXP-077：向 LSU 透传 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]`；`fm_gate` 78/78 + `XINIT_UNIQUE` 78/78 + `soc_gate` 11/11 + Linux 26/26 窗 100% 全等）
-depth: 12nm PDK 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）
+depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）
 ---
 
 # dispatch 设计文档
@@ -19,12 +19,12 @@ depth: 12nm PDK 9T (`ssg_v0p72_-40c_ccs`, `0.50ns`) Tier 1：`dispatch` WNS `−
 > - `dispatch_core` 新增 1-bit 平局翻转 `ld_tog_q`（`ld_tog_d = ld_tog_q ^ (^(dis_fire & is_load))`），利用寄存态 `ready_num[IQ_LD0]`（`0..20`）与 `ready_num[IQ_LD1]`（`0..20`）经单份 5-bit 减法器算 `ld_gap_c = min(|rdy_ld1 - rdy_ld0|, 4)`，对全部 8 个 lane 并行一步解析出目标 bank `ld_to_ld1[i]` 与 bank 内秩 `ld_sub_rank[i]`（O(1) 闭式公式，零串行链、零二次 `ttg_popcount`）；`IQ_STA` 直接复用 `st_rank[i]`；
 > - `AMO.RMW` 的 `K_LD` 进 `LD0/LD1`、`K_STA` 进 `STA`、`K_STD` 进 `STD`，单队列至多 1 uop，彻底删除 `dispatch_iq_alloc` 的 `is_amo_rmw` 特判与 `dispatch_iq_req` 的 `uop_mem2_lane0` / `first_is_amo_rmw` 旁路。
 
-> **2026-12-13 `rtl/be-opt1`（后端方案 ① 收敛 `cfgA`：16 项分 bank 环形 `DisBuf` + `Zero-Idiom`，12nm PDK DC 消融剔除 `INT_STEER`）**：
+> **2026-12-13 `rtl/be-opt1`（后端方案 ① 收敛 `cfgA`：16 项分 bank 环形 `DisBuf` + `Zero-Idiom`，12nm 商用工艺 DC 消融剔除 `INT_STEER`）**：
 > - **16 项分 bank 环形 `DisBuf`（`dispatch_disbuf.sv` 替代 `dispatch_inst_stage.sv`，深度 `DISBUF_SIZE = 16` 来自 `ttg_cfg_pkg`）**：
 >   - `head_q[3:0]` / `tail_q[3:0]` / `cnt_q[4:0]` 环形缓冲，0 额外延迟，出口窗始终左对齐无空洞（`valid_q[i] = (i < cnt_q)`）；预寄存 `ready_q`（`dis2ren_ready = (cnt_q <= 8)`）、`valid_q[7:0]`、`head_oh_q[7:0]`、`bank_hi_q[7:0]`、`tail_hi_q[7:0]`、`tail_k_q[7:0]`，彻底切断 `lsu2dis/isu/rob -> dis_fire -> dis2ren_ready -> ren -> idu` 五模块跨边界反压组合链；
->   - 8 bank × 2 项存储结构：入队按 `ren_valid` 前缀秩与纯 FF `tail_k_q[b]` 做 8 份共享 8:1 独热选择 + 半区 WE（规避 16×8:1 写 mux 与整体移位紧缩）；出队按纯 FF `bank_hi_q[b]`（8×2:1 半区选）+ `head_oh_q`（8×8:1 桶形旋转）输出 `head_inst[0..7]`（12nm PDK 实测读窗仅 70 ps）；
+>   - 8 bank × 2 项存储结构：入队按 `ren_valid` 前缀秩与纯 FF `tail_k_q[b]` 做 8 份共享 8:1 独热选择 + 半区 WE（规避 16×8:1 写 mux 与整体移位紧缩）；出队按纯 FF `bank_hi_q[b]`（8×2:1 半区选）+ `head_oh_q`（8×8:1 桶形旋转）输出 `head_inst[0..7]`（12nm 商用工艺 实测读窗仅 70 ps）；
 >   - 利用左对齐无空洞不变式简化下游：`dispatch_core` 的 `rob_idx[i]` 改为常量偏移 `rob_enq_idx + i`（省去 7 份 `rob_rank` `ttg_popcount`），`dispatch_iq_req` 队头 `AMO.RMW` 恒为 lane 0（省去 `ttg_first_set` 与 8:1 `u_mux_amo2`），`dispatch_fire_ctl` 的 `serialize_block` 对 `i > 0` 简化为恒阻塞；`kill = rob_flush | dec_mispred` 同步清零 `DisBuf`；SVA 守护 `disbuf_cnt <= rob_free`（`RenLog` 容量守恒）与环形指针一致性；长滞留指令源忙位每拍直读动态更新的 `busy_table | cancel` + 组内 `0..i-1` RAW，无需在缓冲内回写刷新。
-> - **12nm PDK DC 消融结论（剔除 `INT_STEER` 退回 `cfgA`）**：实测 2×4 并行推测前缀 `dispatch_int_steer`（`--fast --cores 8`，`CHAR_TCL_MISSES=0`）仍消耗 `0.60 ns`（30 级逻辑，将 `dispatch` WNS 从 `−0.71 ns` 拖慢至 `−0.77 ns`），而其相对 `cfgA` 仅提供 `+0.02%` SPEC06 INT IPC（`2.3590` vs `2.3595`）。按 G2 评审与关键路径红线剔除 `INT_STEER`，保留 2 门零串行 XOR 奇偶平衡分流（`br_tog_q ^ br_par / int_par`），同时实现 `isu/` 零改动。
+> - **12nm 商用工艺 DC 消融结论（剔除 `INT_STEER` 退回 `cfgA`）**：实测 2×4 并行推测前缀 `dispatch_int_steer`（`--fast --cores 8`，`CHAR_TCL_MISSES=0`）仍消耗 `0.60 ns`（30 级逻辑，将 `dispatch` WNS 从 `−0.71 ns` 拖慢至 `−0.77 ns`），而其相对 `cfgA` 仅提供 `+0.02%` SPEC06 INT IPC（`2.3590` vs `2.3595`）。按 G2 评审与关键路径红线剔除 `INT_STEER`，保留 2 门零串行 XOR 奇偶平衡分流（`br_tog_q ^ br_par / int_par`），同时实现 `isu/` 零改动。
 
 > **2026-12-13 `rtl/dis-0cyc`（纯 0-cycle 提频与瘦身：`OPT-D1b` + `OPT-D2` + `OPT-D3b` + `OPT-D4`）**：
 > - **`OPT-D1b`（剥离 LSU 请求数据 `fire`/授权耦合 + 缩 `6 LD / 4 ST`）**：`dispatch_lsu_alloc` 用精确位宽 3-bit `ttg_popcount` 计算 `ld_rank`/`st_rank`，生成纯寄存前向独热选择 `ld_owner_raw[0..5]` / `st_owner_raw[0..3]` 与 6 路独热 `ldq_idx` mux；`dispatch_lsu_req` 仅用 `fire` 门控 `st_req[0..3]` / `ld_req[0..5]`（`st_req[4..7]`、`ld_req[6..7]` 恒 0，顶层端口签名不变），所有数据载荷（`mdp / pc / rob_idx / rob_flag`）纯由 `owner_raw` 选通，`ld_idx[0..5]` 直通 `ldq_alloc_idx[0..5]`（消除 8:1 mux 与 `fire`/`ldq_free` 对 `lp_mdp` 的延迟耦合）；删除未读死线 `st_func3` / `st_stq_flag`。
@@ -207,7 +207,7 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 ## 8. 验证
 
 - **门禁**：`scripts/fm_gate.sh` 78 个程序（含 `directed/memspec_storeset`，`SOC_FM=1 SOC_SVA=1` 与随机上电 `SOC_XINIT_UNIQUE=1 RAND_INIT=42` 均 78/78 PASS，0 周期差）、`soc_gate.sh` 11/11 PASS、Linux 26/26 窗（132.60M 指令）PT/UP 100% 全等（2026-12-01，`rtl/store-set`）。
-- **12nm PDK Tier 1 PPA**：`dispatch` WNS `−0.72 ns` / 35 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）。
+- **12nm 商用工艺 Tier 1 PPA**：`dispatch` WNS `−0.72 ns` / 35 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）。
 - **PMU**：`scripts/pmu_parity.sh`（一级事件含 `SLOT_FIRE`、`SLOT_KILL`）；本模块只输出 `pmu_slot_valid`。
 - **Lint**：`scripts/lint_chip.sh` 0 告警。
 - **没有模块级的独立测试**：旧体系（`spec/` 的 trace 回放和变异检查）已退役。**待补**：给 `dispatch_decompose`（对照模型 `decompose_inst`）和 `dispatch_iq_alloc` / `dispatch_fire_ctl`（对照模型的串行 `comb_dispatch`）各补一个新旧并排的随机测试；目前正确性靠整核周期逐拍相等和 Linux 启动。
@@ -218,10 +218,10 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 
 ## 10. 变更记录
 
-- 2026-12-20（`rtl/w5b-be-prf-dis-isu-ren`，Wave 5 `W5-B`：`W5-6`，纯 0-cycle）：① `dispatch_disbuf.sv` 切断 `we_lo`/`we_hi`（含晚到 `ren_valid`）对已占槽 `head_dec_q` 的耦合：以纯 FF `buf_win_dec[m] = buf_q[head_q + m].dec` 供 `m < cnt_q`，仅空尾槽 `m >= cnt_q` 选取经 `enq_rank` 压缩的 `tail_dec[m - cnt_q]`；并将扇出 ~232 的 `fire_oh` 9:1 mux 替换为基于单调前缀 `fire[0..7]` 的 3 级平衡 `MUX2` 树（`fire[7]` 仅在叶级 1 个 `MUX2` 进入）；② `dispatch_core.sv` 利用 `inst_valid` 严格左对齐不变量，将 `br_par`/`int_par`、`u_lsu_alloc` 与 `u_iq_alloc` 的前缀输入与 `valid_q` 解耦（仅在 `dispatch_fire_ctl` 与发射/提交掩码门控 `valid_q`），消除 `valid_q[0] → XOR/popcount → dis_fire[7]` 链；所有外部端口不变，0 周期变化。12nm PDK Tier 2c DC（`ULVT=0`，`dispatch_char.tcl`，`CHAR_TCL_MISSES=0`，对比 `dispatch_v3 @ 8a90296`）：WNS `−0.52 → −0.48 ns`（`+40 ps`，新关键路径为 `iss_awake_wake_preg[18][7] → busy_int_q[230]`）、r2r `−0.44 → −0.42 ns`（`+20 ps`，原 `valid_q[0] → head_dec_q[0][fs_need]` 路径消失）、TNS `−2,318.64 → −2,298.68 ns`（`−20.0 ns`）、面积 `24,793.15 → 25,065.94 µm²`（`+1.10%`，`4,462` FF 持平）、DRC `0/0`；`eq_dis` 100k 随机 + `fi_tail_dec` 注入通过，`lint` 0、`fm_gate` 78/78（0 周期差）。
+- 2026-12-20（`rtl/w5b-be-prf-dis-isu-ren`，Wave 5 `W5-B`：`W5-6`，纯 0-cycle）：① `dispatch_disbuf.sv` 切断 `we_lo`/`we_hi`（含晚到 `ren_valid`）对已占槽 `head_dec_q` 的耦合：以纯 FF `buf_win_dec[m] = buf_q[head_q + m].dec` 供 `m < cnt_q`，仅空尾槽 `m >= cnt_q` 选取经 `enq_rank` 压缩的 `tail_dec[m - cnt_q]`；并将扇出 ~232 的 `fire_oh` 9:1 mux 替换为基于单调前缀 `fire[0..7]` 的 3 级平衡 `MUX2` 树（`fire[7]` 仅在叶级 1 个 `MUX2` 进入）；② `dispatch_core.sv` 利用 `inst_valid` 严格左对齐不变量，将 `br_par`/`int_par`、`u_lsu_alloc` 与 `u_iq_alloc` 的前缀输入与 `valid_q` 解耦（仅在 `dispatch_fire_ctl` 与发射/提交掩码门控 `valid_q`），消除 `valid_q[0] → XOR/popcount → dis_fire[7]` 链；所有外部端口不变，0 周期变化。12nm 商用工艺 Tier 2c DC（`ULVT=0`，`dispatch_char.tcl`，`CHAR_TCL_MISSES=0`，对比 `dispatch_v3 @ 8a90296`）：WNS `−0.52 → −0.48 ns`（`+40 ps`，新关键路径为 `iss_awake_wake_preg[18][7] → busy_int_q[230]`）、r2r `−0.44 → −0.42 ns`（`+20 ps`，原 `valid_q[0] → head_dec_q[0][fs_need]` 路径消失）、TNS `−2,318.64 → −2,298.68 ns`（`−20.0 ns`）、面积 `24,793.15 → 25,065.94 µm²`（`+1.10%`，`4,462` FF 持平）、DRC `0/0`；`eq_dis` 100k 随机 + `fi_tail_dec` 注入通过，`lint` 0、`fm_gate` 78/78（0 周期差）。
 - 2026-12-15（`rtl/isu-par-sel`，对齐 `trace-model exp/isu-mem-g2 @ 82a3e9b`）：适配 `IQ_MEM` 拆分为 `IQ_LD0(20) + IQ_LD1(20) + IQ_STA(24)`（`IQ_NUM=7`，统一 `IQ_PORTS=4`、28 活跃口）；`dispatch_lsu_alloc` 导出 `ld_rank`/`st_rank`，同时将 `ldq_free`/`stq_free` 预译码为 `ld_ge[0..LDQ_ACTIVE]` / `st_ge[0..STQ_ACTIVE]`（显式截断 7+/5+ 拍内 load/store 超过 `LDQ_ACTIVE=6`/`STQ_ACTIVE=4`）并输出前缀使能 `ld_pfx_ok`/`st_pfx_ok` 旁路 `dispatch_fire_ctl` 的 `stop_here` 串行链；`dispatch_core` 新增 `ld_tog_q` 与 O(1) 并行 `ld_rank`-vs-`gap` 转向及闭式 `ld_sub_rank` 计算，消除 `dispatch_iq_alloc` / `dispatch_iq_req` 中全部 `AMO.RMW` 特例与 12 路死口。文档已核对：`dispatch.md`。
 
-- 2026-12-01（`rtl/store-set`，EXP-077）：`dispatch_lsu_req` / `dispatch_core` / `dispatch` 新增 store 侧 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]` 透传至 LSU（`LSU_MDP_BITS=9`），零 `isu` 改动；通过 `lint` 0、`fm_gate` 78/78、随机上电 78/78、`soc_gate` 11/11、Linux 26/26 窗；12nm PDK Tier 1 `26,165 µm²` / 35 级 / WNS `−0.72 ns`。文档已核对：`dispatch.md`。
+- 2026-12-01（`rtl/store-set`，EXP-077）：`dispatch_lsu_req` / `dispatch_core` / `dispatch` 新增 store 侧 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]` 透传至 LSU（`LSU_MDP_BITS=9`），零 `isu` 改动；通过 `lint` 0、`fm_gate` 78/78、随机上电 78/78、`soc_gate` 11/11、Linux 26/26 窗；12nm 商用工艺 Tier 1 `26,165 µm²` / 35 级 / WNS `−0.72 ns`。文档已核对：`dispatch.md`。
 - 2026-11-29 清理 D：去重——`dis_pkg` 成为 `InstType` / `UopType` 编码与位宽的唯一定义（加 `UOP_TYPE_NUM = 21`、`uop_set_t`，改正注释里的 UopType 个数 18 → 21），`rob_pkg` / `ren_pkg` / `isu_pkg` / `exu_ctrl_pkg` / `exu_fu_pkg` / `prf` / `idu` 的数值副本改为引用它；口能力表从 `isu_pkg` / `exu_ctrl_pkg` 两份合为 `dis_pkg::issue_port_cap`（逐口掩码相同）；`FPC_NONE` / `FPC_FMA` 从 `idu_ctrl_decode` 移入（周期不变）。
 - 2026-11-28 清理：删 `FP_EN`（F/D 总是有：`dispatch_decompose` 的 `g_has_fp` / `g_fp` 生成块、`dispatch_core` / `dispatch.sv` 的 `FP_EN` 条件）、输入链 `lsu2dis_ldq_alloc_valid` → `dispatch_core` → `dispatch_lsu_alloc.ldq_alloc_valid`（未读）、`dis_pkg` 未用的 `SLOT_IDX_W`、`IQ_PORT_W`、`FPC_FMA`；死文件 `dispatch_wake_match.sv`（0 个实例）的文件表行；删不抑制任何告警的 lint 豁免（`dispatch.sv` 2 处、`dispatch_decompose.sv` 1 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。
 - 2026-11-28（文档核对，无 RTL 变化）：忙表 `TAG_NUM = 352` / `FP_TAG_BASE = 256`；`NUM_WAKE = 35`，与模型 `WAKE_CH_ALL` 一致；去掉分支掩码相关描述；`is_rvc / mdp / pc` 来自 `ftq_ibuf`；文件表行数并补 `dispatch_wake_match.sv`（未实例化）；`ttg_cfg_pkg` 为生成文件；门禁参考改为 `scripts/ref_cycles.txt`（77 个程序）。

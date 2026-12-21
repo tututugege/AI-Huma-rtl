@@ -88,7 +88,7 @@ core_tile (纯 clk_core 物理分区)
 - `scripts/fm_gate.sh` 78/78 PASS（0 周期差）；
 - `linux26` 26/26 窗 PASS；
 - `scripts/soc_gate.sh` DDR64 + DDR128 10/10 PASS + `-GL3_ASYNC_EN=1` 双时钟 `lint_soc` 0 错；
-- 12nm PDK DC `analyze + elaborate + link` 体检验证 `core_tile` / `l3_subsys` / `chip_top(L3_ASYNC_EN=1)` 宏数、196 颗 2-cycle MCP 精确匹配及 0 根 `rob_commit_*` 端口。
+- 12nm 商用工艺 DC `analyze + elaborate + link` 体检验证 `core_tile` / `l3_subsys` / `chip_top(L3_ASYNC_EN=1)` 宏数、196 颗 2-cycle MCP 精确匹配及 0 根 `rob_commit_*` 端口。
 
 ## 9. 参数与开关速查
 

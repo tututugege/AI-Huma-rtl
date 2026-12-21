@@ -4,7 +4,7 @@ area: memsys
 rtl: rtl/memsys/axi_subsys
 model: trace-model AxiSubsystem.cpp、include/AxiSubsystem.h（调度单元 `axi`，类 `AxiSubsystem`）
 status: 独立/遗留两级缓存串联包装（现行整核层次已于 `rtl/tapeout-hier` 改为 `core_tile_mem` → `axi4_async_bridge` → `l3_subsys`）
-depth: 见 [l2_cache.md](l2_cache.md)（76 宏）与 [l3_cache.md](l3_cache.md)（132 宏）；`axi_subsys` 顶层本身为纯连线无时序状态
+depth: 见 `l2_cache.md`（76 宏）与 `l3_cache.md`（132 宏）；`axi_subsys` 顶层本身为纯连线无时序状态
 ---
 
 # axi_subsys 设计文档

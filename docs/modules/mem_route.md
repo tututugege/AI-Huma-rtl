@@ -4,7 +4,7 @@ area: memsys
 rtl: rtl/memsys/mem_route
 model: trace-model MemSubSystem/MemRouteBlock.cpp、include/MemRouteBlock.h（调度单元 `mem_subsystem.mem_route_block`，类 `MemRouteBlock`，阶段 `comb_response`、`comb_request`）
 status: Wave 3C W13B（`dcache → ptw` 响应 `ptw_event_*_q` / `ptw_wakeup_walk_q` 1 拍纯 FF 寄存 + `!ptw_wakeup_walk_q` 门控）已验证（`lint` 0/0，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
-depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=none`）：CPL **`0.55 ns` / Slack `0.00 ns`（MET 1.50 GHz, TNS `0.00`）** / Area `873.8 µm²`；引脚级 STA 证实 `dcache_resp_* → {ptw_event_*, ptw_wakeup_walk}` = **0 组合路径**（纯 FF 输出 `0.073 ns`）
+depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=none`）：CPL **`0.55 ns` / Slack `0.00 ns`（MET 1.50 GHz, TNS `0.00`）** / Area `873.8 µm²`；引脚级 STA 证实 `dcache_resp_* → {ptw_event_*, ptw_wakeup_walk}` = **0 组合路径**（纯 FF 输出 `0.073 ns`）
 ---
 
 # mem_route 设计文档
