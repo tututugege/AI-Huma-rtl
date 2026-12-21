@@ -23,11 +23,12 @@ module fp_fcvt_core
   // Stage 0 (cycle t): decode, special cases, fcvt.d.s, and FCVT shifts
   // =========================================================================
   logic        s0_fast, s0_ill, s0_is_sd, s0_sd_norm, s0_sign;
-  logic        s0_is_long, s0_is_signed, s0_g, s0_s, s0_tiny_after;
+  logic        s0_is_long, s0_is_signed, s0_g, s0_s, s0_tiny_after, s0_sd_sub_hi;
   logic [2:0]  s0_rm;
   logic [63:0] s0_fast_res, s0_int_part, s0_clamp_max, s0_clamp_min;
   logic [4:0]  s0_fast_flg;
   logic [22:0] s0_sd_mant;
+  logic [28:0] s0_sd_lo;
   logic signed [11:0] s0_sd_es;
 
   /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
@@ -56,12 +57,14 @@ module fp_fcvt_core
     s0_g          = 1'b0;
     s0_s          = 1'b0;
     s0_tiny_after = 1'b0;
+    s0_sd_sub_hi  = 1'b0;
     s0_fast_res   = 64'd0;
     s0_fast_flg   = 5'd0;
     s0_int_part   = 64'd0;
     s0_clamp_max  = 64'd0;
     s0_clamp_min  = 64'd0;
     s0_sd_mant    = 23'd0;
+    s0_sd_lo      = 29'd0;
     s0_sd_es      = 12'sd0;
 
     if (fmt > 2'd1 || !fp_rm_valid(s0_rm)) begin
@@ -141,26 +144,32 @@ module fp_fcvt_core
             end else begin
               logic [11:0] rsh;
               /* verilator lint_off UNUSEDSIGNAL */
-              logic [53:0] sig54, shifted, mask;
+              logic [53:0] sig54, shifted;
               /* verilator lint_on UNUSEDSIGNAL */
               logic        lost;
               s0_sd_norm = 1'b0;
               rsh        = 12'd1 - e_s;
               sig54      = {1'b1, ma, 1'b0};
+              lost       = 1'b0;
               if (ea == 11'd0 || rsh >= 12'd26) begin
                 shifted = 54'd0;
                 s0_g    = 1'b0;
                 s0_s    = 1'b1;
+                s0_sd_lo = 29'd0;
               end else begin
                 shifted = sig54 >> rsh[4:0];
-                mask    = (54'd1 << rsh[4:0]) - 54'd1;
-                lost    = (sig54 & mask) != 54'd0;
-                s0_g    = shifted[29];
-                s0_s    = (|shifted[28:0]) | lost;
+                // Replace 54b (1<<rsh)-1 subtractor with direct bit comparison, push 29b OR to S1
+                for (int b = 0; b < 26; b++) begin
+                  if (b < int'(rsh[4:0])) lost = lost | sig54[b];
+                end
+                s0_g     = shifted[29];
+                s0_s     = lost;
+                s0_sd_lo = shifted[28:0];
               end
               s0_sd_mant    = shifted[52:30];
-              s0_tiny_after = !((e_s == 12'sd0) && (&ma[51:29]) &&
-                                fp_round_inc(s0_rm, sa, ma[29], ma[28], |ma[27:0]));
+              // Defer tiny-after-rounding increment/check to S1 (cuts S0 critical path!)
+              s0_sd_sub_hi  = (e_s == 12'sd0) && (&ma[51:29]);
+              s0_tiny_after = !s0_sd_sub_hi;
             end
           end
         end
@@ -251,11 +260,12 @@ module fp_fcvt_core
 
   // ---- Stage 0 -> Stage 1 registers ----
   logic        s1_fast_q, s1_ill_q, s1_is_sd_q, s1_sd_norm_q, s1_sign_q;
-  logic        s1_is_long_q, s1_is_signed_q, s1_g_q, s1_s_q, s1_tiny_after_q;
+  logic        s1_is_long_q, s1_is_signed_q, s1_g_q, s1_s_q, s1_tiny_after_q, s1_sd_sub_hi_q;
   logic [2:0]  s1_rm_q;
   logic [63:0] s1_fast_res_q, s1_int_part_q, s1_clamp_max_q, s1_clamp_min_q;
   logic [4:0]  s1_fast_flg_q;
   logic [22:0] s1_sd_mant_q;
+  logic [28:0] s1_sd_lo_q;
   logic signed [11:0] s1_sd_es_q;
 
   always_ff @(posedge clk) begin
@@ -269,6 +279,7 @@ module fp_fcvt_core
     s1_g_q          <= s0_g;
     s1_s_q          <= s0_s;
     s1_tiny_after_q <= s0_tiny_after;
+    s1_sd_sub_hi_q  <= s0_sd_sub_hi;
     s1_rm_q         <= s0_rm;
     s1_fast_res_q   <= s0_fast_res;
     s1_fast_flg_q   <= s0_fast_flg;
@@ -276,6 +287,7 @@ module fp_fcvt_core
     s1_clamp_max_q  <= s0_clamp_max;
     s1_clamp_min_q  <= s0_clamp_min;
     s1_sd_mant_q    <= s0_sd_mant;
+    s1_sd_lo_q      <= s0_sd_lo;
     s1_sd_es_q      <= s0_sd_es;
   end
 
@@ -292,9 +304,10 @@ module fp_fcvt_core
       result = s1_fast_res_q;
       fflags = s1_fast_flg_q;
     end else if (s1_is_sd_q) begin
-      logic        rinc;
+      logic        rinc, eff_s, tiny_after;
       logic [23:0] mant_inc;
-      rinc     = fp_round_inc(s1_rm_q, s1_sign_q, s1_sd_mant_q[0], s1_g_q, s1_s_q);
+      eff_s    = s1_s_q | (|s1_sd_lo_q);
+      rinc     = fp_round_inc(s1_rm_q, s1_sign_q, s1_sd_mant_q[0], s1_g_q, eff_s);
       mant_inc = {1'b0, s1_sd_mant_q} + {23'd0, rinc};
       if (s1_sd_norm_q) begin
         logic signed [11:0] e_out;
@@ -306,12 +319,16 @@ module fp_fcvt_core
           max_fin        = (s1_rm_q == 3'd1) || (s1_rm_q == 3'd2 && !s1_sign_q) || (s1_rm_q == 3'd3 && s1_sign_q);
           result         = fp_nanbox32(max_fin ? {s1_sign_q, 8'hfe, 23'h7fffff} : {s1_sign_q, 8'hff, 23'd0});
         end else begin
-          fflags[FLG_NX] = s1_g_q | s1_s_q;
+          fflags[FLG_NX] = s1_g_q | eff_s;
           result         = fp_nanbox32({s1_sign_q, e_out[7:0], mant_inc[22:0]});
         end
       end else begin
-        fflags[FLG_NX] = s1_g_q | s1_s_q;
-        fflags[FLG_UF] = (s1_g_q | s1_s_q) && s1_tiny_after_q;
+        // For e_s == 0 & all-1s mantissa (rsh==1): ma[29]=s1_g_q, ma[28]=s1_sd_lo_q[28], ma[27:0]=s1_sd_lo_q[27:0]
+        tiny_after     = s1_sd_sub_hi_q
+                         ? !fp_round_inc(s1_rm_q, s1_sign_q, s1_g_q, s1_sd_lo_q[28], |s1_sd_lo_q[27:0])
+                         : s1_tiny_after_q;
+        fflags[FLG_NX] = s1_g_q | eff_s;
+        fflags[FLG_UF] = (s1_g_q | eff_s) && tiny_after;
         result         = fp_nanbox32({s1_sign_q, 7'd0, mant_inc[23], mant_inc[22:0]});
       end
     end else begin

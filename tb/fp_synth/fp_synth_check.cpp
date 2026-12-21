@@ -224,7 +224,7 @@ int main() {
     uint32_t frm = nxt() & 7;
     uint32_t f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
     uint64_t a = gen_fp64(fmt == 1), b = gen_fp64(fmt == 1);
-    const int lat = is_sq ? (fmt ? 26 : 12) : (fmt ? 30 : 15);
+    const int lat = is_sq ? (fmt ? 27 : 13) : (fmt ? 31 : 16);
     top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.fsrc1 = a; top.fsrc2 = b; top.frm = frm;
     top.div_accept = 1; top.div_run = 0;
     top.clk = 0; top.eval(); top.clk = 1; top.eval();

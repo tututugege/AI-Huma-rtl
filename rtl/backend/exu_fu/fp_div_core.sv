@@ -1,10 +1,11 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::FDIV (operation class); arithmetic checked against SoftFloat.
 // Synthesizable Radix-4 SRT (2 bits/cycle) RV64FD FDIV & FSQRT core:
-//   fdiv.s (15 cyc), fsqrt.s (12 cyc), fdiv.d (30 cyc), fsqrt.d (26 cyc).
+//   fdiv.s (16 cyc), fsqrt.s (13 cyc), fdiv.d (31 cyc), fsqrt.d (27 cyc).
 // S0 (accept): decode, special cases, parallel clz64 & unbiased exp.
-// S1 (1st run): pure-FF subnormal shift + pre-align (FDIV ma<mb / FSQRT 6-bit rounded s_top).
-// Run loop: unified Carry-Save (w_s, w_c) -> 8-bit CPA -> QDS table -> 5:1 mux (constant shifts)
-//           -> 3:2 CSA -> on-the-fly (Q, QM). Zero full-width CPA in inner loop!
+// S1a (1st run): pure-FF subnormal shift + FDIV ma<mb / FSQRT 6-bit rounded s_top compare.
+// S1b (2nd run): pure-FF align / FSQRT s_top^2 subtract & shift.
+// Run loop: unified Carry-Save (w_s, w_c) -> 8-bit CPA -> QDS table -> 5:1 mux (~X + hot-1 cin!)
+//           -> 3:2 CSA -> on-the-fly (Q, QM). ZERO carry-propagate adders/negators in inner loop!
 // Output: single final Kogge-Stone CPA for w_final sign fix-up (if w_final < 0: Q <- QM) & IEEE rounding.
 // Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none
@@ -71,7 +72,8 @@ module fp_div_core
   endfunction
 
   // ---- state ----
-  logic               prep_q;
+  logic               prep_q, prep2_q;
+  logic [6:0]         sq_stop_q;
   logic               is_d_q, is_sqrt_q, ill_q, spec_q, sgn_q;
   logic [2:0]         rm_q;
   logic [63:0]        spec_res_q;
@@ -222,14 +224,15 @@ module fp_div_core
   end
   /* verilator lint_on LATCH */
 
-  // ---- S1 prep-cycle (pure FF inputs): subnormal shift + FDIV/FSQRT init ----
-  logic signed [12:0] s1_exp;
-  logic [4:0]         s1_iters;
-  logic [62:0]        s1_ws, s1_wc;
-  logic [59:0]        s1_dvs;
-  logic [55:0]        s1_qo, s1_qm;
-  logic [46:0]        s1_sq_lsb;
-  logic [2:0]         s1_div_idx;
+  // ---- S1a prep-cycle (pure FF inputs): subnormal shift + ma<mb / s_top compare ----
+  logic signed [12:0] s1a_exp;
+  logic [4:0]         s1a_iters;
+  logic [62:0]        s1a_ws, s1a_wc;
+  logic [59:0]        s1a_dvs;
+  logic [55:0]        s1a_qo, s1a_qm;
+  logic [6:0]         s1a_stop;
+  logic [2:0]         s1a_div_idx;
+  logic               s1a_lt;
 
   /* verilator lint_off LATCH */
   always_comb begin
@@ -241,7 +244,9 @@ module fp_div_core
     logic [63:0] norm_a, norm_b;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [52:0] ma, mb;
-    logic        ma_lt_mb;
+    logic [54:0] rad;
+    logic [11:0] rad_top;
+    logic [6:0]  s_top;
 
     ma_raw_s1 = ws_q[51:0];
     lza_s1    = ws_q[57:52];
@@ -257,55 +262,52 @@ module fp_div_core
     ma     = eza_s1 ? norm_a[63:11] : {1'b1, ma_raw_s1};
     mb     = ezb_s1 ? norm_b[63:11] : {1'b1, mb_raw_s1};
 
-    ma_lt_mb   = (ma < mb);
-    s1_div_idx = mb[51:49];
-    s1_wc      = 63'd0;
-    s1_sq_lsb  = 47'd1 << 46;
+    s1a_lt      = (ma < mb);
+    s1a_div_idx = mb[51:49];
+    s1a_wc      = 63'd0;
+    s1a_stop    = 7'd32;
 
     if (is_sqrt_q) begin
-      // SHIFT = 55: bit 55 = 1.0, bit 54 = 0.5
-      // rad in [0.25, 1.0): even -> ma<<1, odd -> ma<<2
-      logic [54:0] rad;
-      logic [11:0] rad_top;
-      logic [6:0]  s_top;
-      logic [13:0] s_sq;
-
       if (ea_s1[0]) begin
-        rad    = {ma, 2'b00};
-        s1_exp = (ea_s1 - 13'sd1) >>> 1;
+        rad     = {ma, 2'b00};
+        s1a_exp = (ea_s1 - 13'sd1) >>> 1;
       end else begin
-        rad    = {1'b0, ma, 1'b0};
-        s1_exp = ea_s1 >>> 1;
+        rad     = {1'b0, ma, 1'b0};
+        s1a_exp = ea_s1 >>> 1;
       end
-
-      // 6-bit rounded sqrt init: s_top in [32..64] via parallel constant thresholds
-      // s_top = smallest k in [32..64] such that rad_top <= k*k + k
       rad_top = rad[54:43];
       s_top   = 7'd32;
       for (int k = 32; k <= 63; k++) begin
         if (rad_top > 12'(k * k + k)) s_top = 7'(k + 1);
       end
-      s_sq  = 14'(s_top) * 14'(s_top);
-      s1_ws = ({8'd0, rad} - {6'd0, s_sq, 43'd0}) << 5;
-
-      // Fixed-position Q_fix/QM_fix: bit 54 = 0.5, bit 49 = 1/64
-      s1_qo    = {s_top, 49'd0};
-      s1_qm    = {7'(s_top - 7'd1), 49'd0};
-      s1_dvs   = 60'd0;
-      s1_iters = is_d_q ? 5'd24 : 5'd10;
+      s1a_stop  = s_top;
+      s1a_ws    = {8'd0, rad};
+      s1a_dvs   = 60'd0;
+      s1a_qo    = {s_top, 49'd0};
+      s1a_qm    = {7'(s_top - 7'd1), 49'd0};
+      s1a_iters = is_d_q ? 5'd24 : 5'd10;
     end else begin
-      // FDIV: d = mb << 2 (60b signed domain, bit 55 = 1.0, bit 54 = 0.5)
-      s1_exp   = ma_lt_mb ? (ea_s1 - eb_s1 - 13'sd1) : (ea_s1 - eb_s1);
-      s1_ws    = ma_lt_mb ? {9'd0, ma, 1'b0} : {10'd0, ma};
-      s1_dvs   = {5'd0, mb, 2'b00};
-      s1_qo    = 56'd0;
-      s1_qm    = 56'd0;
-      s1_iters = is_d_q ? 5'd28 : 5'd13;
+      s1a_exp   = s1a_lt ? (ea_s1 - eb_s1 - 13'sd1) : (ea_s1 - eb_s1);
+      s1a_ws    = s1a_lt ? {9'd0, ma, 1'b0} : {10'd0, ma};
+      s1a_dvs   = {5'd0, mb, 2'b00};
+      s1a_qo    = 56'd0;
+      s1a_qm    = 56'd0;
+      s1a_iters = is_d_q ? 5'd28 : 5'd13;
     end
   end
   /* verilator lint_on LATCH */
 
-  // ---- run-cycle: single Radix-4 SRT step (8b CPA -> QDS -> 5:1 mux -> 3:2 CSA -> OTF) ----
+  // ---- S1b prep-cycle (pure FF inputs): FSQRT s_top^2 subtract & << 5 (FDIV passthrough) ----
+  logic [62:0] s1b_ws;
+  logic [46:0] s1b_sq_lsb;
+  always_comb begin
+    logic [13:0] s_sq;
+    s_sq       = 14'(sq_stop_q) * 14'(sq_stop_q);
+    s1b_ws     = is_sqrt_q ? ((ws_q - {6'd0, s_sq, 43'd0}) << 5) : ws_q;
+    s1b_sq_lsb = 47'd1 << 46;
+  end
+
+  // ---- run-cycle: Carry-Save Radix-4 SRT (8b CPA -> QDS -> 5:1 mux (~X + hot-1 cin) -> 3:2 CSA -> OTF) ----
   logic [62:0] run_ws, run_wc;
   logic [55:0] run_qo, run_qm;
   logic [46:0] run_sq_lsb;
@@ -318,14 +320,13 @@ module fp_div_core
     logic signed [2:0] q_dig;
     logic [62:0]       lsb_ext;
     logic [55:0]       lsb_56;
+    logic              neg_sel;
 
     ws_sh   = ws_q << 2;
     wc_sh   = wc_q << 2;
-    // Both FDIV (bit 55=1.0 -> bit 50=2^-5) and FSQRT (bit 55=1.0 -> bit 50=2^-5) align identically!
     w_hat_u = ws_sh[57:50] + wc_sh[57:50];
     w_hat   = $signed(w_hat_u);
 
-    // For FSQRT: 1xxx -> idx = q_q[53:51]; saturate to 7 if q_q[55] == 1 (Q==1.0)
     idx   = is_sqrt_q ? (q_q[55] ? 3'd7 : q_q[53:51]) : div_idx_q;
     q_dig = srt4_qds(w_hat, idx);
 
@@ -333,27 +334,30 @@ module fp_div_core
     lsb_ext = {16'd0, sq_lsb_q};
     lsb_56  = {9'd0, sq_lsb_q};
 
+    // Replace -X with ~X + hot-1 cin folded into wc_sh[0] (guaranteed 0 after << 2)!
+    // ZERO carry-propagate negators inside the inner loop.
+    neg_sel = (q_dig == 3'sd2) || (q_dig == 3'sd1);
     if (is_sqrt_q) begin
       unique case (q_dig)
-        3'sd2:   add_v = -({6'd0, q_q, 1'b0} | (lsb_ext << 2));
-        3'sd1:   add_v = -({7'd0, q_q} | lsb_ext);
+        3'sd2:   add_v = ~({6'd0, q_q, 1'b0} | (lsb_ext << 2));
+        3'sd1:   add_v = ~({7'd0, q_q} | lsb_ext);
         3'sd0:   add_v = 63'd0;
         -3'sd1:  add_v = ({7'd0, qm_q} | (lsb_ext << 2) | (lsb_ext << 1) | lsb_ext);
         default: add_v = ({6'd0, qm_q, 1'b0} | (lsb_ext << 3) | (lsb_ext << 2)); // -2
       endcase
     end else begin
       unique case (q_dig)
-        3'sd2:   add_v = -(d_ext << 1);
-        3'sd1:   add_v = -d_ext;
+        3'sd2:   add_v = ~(d_ext << 1);
+        3'sd1:   add_v = ~d_ext;
         3'sd0:   add_v = 63'd0;
         -3'sd1:  add_v = d_ext;
         default: add_v = (d_ext << 1); // -2
       endcase
     end
 
-    // 3:2 Carry-Save Adder (no carry propagation!)
+    // 3:2 Carry-Save Adder with hot-1 cin inserted at free bit 0 of run_wc
     run_ws = ws_sh ^ wc_sh ^ add_v;
-    run_wc = ((ws_sh & wc_sh) | (ws_sh & add_v) | (wc_sh & add_v)) << 1;
+    run_wc = (((ws_sh & wc_sh) | (ws_sh & add_v) | (wc_sh & add_v)) << 1) | {62'd0, neg_sel};
 
     // On-the-fly Q / QM update
     if (is_sqrt_q) begin
@@ -395,6 +399,8 @@ module fp_div_core
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       prep_q       <= 1'b0;
+      prep2_q      <= 1'b0;
+      sq_stop_q    <= 7'd0;
       is_d_q       <= 1'b0;
       is_sqrt_q    <= 1'b0;
       ill_q        <= 1'b0;
@@ -414,6 +420,7 @@ module fp_div_core
       div_idx_q    <= 3'd0;
     end else if (accept) begin
       prep_q       <= acc_prep;
+      prep2_q      <= 1'b0;
       is_d_q       <= acc_is_d;
       is_sqrt_q    <= acc_is_sqrt;
       ill_q        <= acc_ill;
@@ -431,15 +438,20 @@ module fp_div_core
       qm_q         <= acc_qm;
     end else if (run && !spec_q && !ill_q && prep_q) begin
       prep_q       <= 1'b0;
-      exp_q        <= s1_exp;
-      iters_left_q <= s1_iters;
-      ws_q         <= s1_ws;
-      wc_q         <= s1_wc;
-      dvs_q        <= s1_dvs;
-      q_q          <= s1_qo;
-      qm_q         <= s1_qm;
-      sq_lsb_q     <= s1_sq_lsb;
-      div_idx_q    <= s1_div_idx;
+      prep2_q      <= 1'b1;
+      sq_stop_q    <= s1a_stop;
+      exp_q        <= s1a_exp;
+      iters_left_q <= s1a_iters;
+      ws_q         <= s1a_ws;
+      wc_q         <= s1a_wc;
+      dvs_q        <= s1a_dvs;
+      q_q          <= s1a_qo;
+      qm_q         <= s1a_qm;
+      div_idx_q    <= s1a_div_idx;
+    end else if (run && !spec_q && !ill_q && prep2_q) begin
+      prep2_q      <= 1'b0;
+      ws_q         <= s1b_ws;
+      sq_lsb_q     <= s1b_sq_lsb;
     end else if (run && !spec_q && !ill_q && (iters_left_q != 5'd0)) begin
       iters_left_q <= iters_left_q - 5'd1;
       ws_q         <= run_ws;
