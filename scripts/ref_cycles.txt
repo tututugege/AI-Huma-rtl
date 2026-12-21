@@ -93,9 +93,13 @@
 3839 directed/memspec_pf.bin
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
+27113 directed/priv_csr_trap.bin
+40780 directed/priv_d09_wbuf_race.bin
+6191 directed/priv_irq_platform.bin
 3762 directed/rvc_cross_page.bin
 2165 directed/sv39_edge.bin
 3970 directed/sv39_priv_itlb.bin
+1895 directed/zicond_test.bin
 2059 div/div.bin
 1181 dummy/dummy.bin
 1570 fact/fact.bin
