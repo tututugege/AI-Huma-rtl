@@ -271,7 +271,15 @@ module lsu_core
     .sc_rob_idx(sc_rob_idx), .sc_dest_en(sc_dest_en), .sc_pf_store(sc_pf_store), .sta_valid(sta_wb_valid),
     .sta_vaddr(sta_wb_vaddr), .sta_br_mask(sta_wb_br_mask), .sta_rob_idx(sta_wb_rob_idx),
     .sta_pf_store(sta_wb_pf_store));
-  assign lrsc_valid_f1 = lrsc_valid_q && !sc_clear;   // an SC consumed the reservation
+  logic            st_resv_clear;
+  always_comb begin
+    st_resv_clear = 1'b0;
+    for (int e = 0; e < SQ; e++) begin
+      if (st_cm[e] && !st_fld_q[e].lrsc && (st_fld_q[e].paddr[31:2] == lrsc_addr_q[31:2]))
+        st_resv_clear = 1'b1;
+    end
+  end
+  assign lrsc_valid_f1 = lrsc_valid_q && !sc_clear && !st_resv_clear;   // SC consumed or committed store hit word
   lsu_wb_ldq u_wb_ldq (
     .finish_d(fin_v2), .ld_st_rsp(ld_st_rsp), .fld_q(ld_fld_q), .result_f(ld_result_f), .n_sc(n_sc),
     .sc_valid(sc_valid), .sc_diag_val(sc_diag_val), .sc_result(sc_result), .sc_dest_preg(sc_dest_preg),
@@ -361,8 +369,8 @@ module lsu_core
     .func3_o(unc_func3_o), .idx_o(unc_idx_o));
   lsu_lrsc u_lrsc (
     .clk(clk), .rst_n(rst_n), .valid_q(lrsc_valid_q), .addr_q(lrsc_addr_q), .br_q(lrsc_br_q), .valid_i(lrsc_valid_f2),
-    .addr_i(lrsc_addr_f2), .br_i(lrsc_br_f2), .pf_clear(lrsc_clear_ld || lrsc_clear_st), .mispred(dec_mispred),
-    .dec_br_mask(dec_br_mask), .clear_mask(dec_clear_mask));
+    .addr_i(lrsc_addr_f2), .br_i(lrsc_br_f2), .flush(rb_flush), .pf_clear(lrsc_clear_ld || lrsc_clear_st),
+    .mispred(dec_mispred), .dec_br_mask(dec_br_mask), .clear_mask(dec_clear_mask));
   // ---- M / N: DCache requests ----
   lsu_dc_req_ld u_dc_req_ld (
     .wdc_i(wdc_v3), .wd_wait(wd_wait_wk), .req_gen_q(req_gen_q), .ld_st_fl(ld_st_fl), .ld_fld(ld_fld_e),

@@ -90,7 +90,7 @@ module idu_ctrl_decode (
     CLS_WFI:      row(T_WFI,        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, IMM_NONE),
     CLS_SRET:     row(T_SRET,       0, 0, 0, 0, 1, 0, 0, 0, 0, 0, IMM_NONE),
     CLS_SFENCE:   row(T_SFENCE_VMA, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_SYS_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, IMM_NONE),
+    CLS_SYS_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 1, 0, IMM_NONE),
     CLS_AMO:      row(T_AMO,        1, 1, 1, 0, 1, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_AMO_LR:   row(T_AMO,        1, 1, 0, 0, 1, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_FP:       row(T_FP,         1, 1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_RS2),
@@ -147,15 +147,18 @@ module idu_ctrl_decode (
   assign cls[CLS_LUI]      = (opcode == OPC_LUI);
   assign cls[CLS_AUIPC]    = (opcode == OPC_AUIPC);
   assign cls[CLS_JAL]      = (opcode == OPC_JAL);
-  assign cls[CLS_JALR]     = (opcode == OPC_JALR);
-  assign cls[CLS_BR]       = (opcode == OPC_BRANCH);
-  assign cls[CLS_LOAD]     = (opcode == OPC_LOAD);
-  assign cls[CLS_STORE]    = (opcode == OPC_STORE);
+  assign cls[CLS_JALR]     = (opcode == OPC_JALR) & (funct3 == 3'b000);
+  assign cls[CLS_BR]       = (opcode == OPC_BRANCH) & (funct3[2:1] != 2'b01);
+  assign cls[CLS_LOAD]     = (opcode == OPC_LOAD) &
+                             ((funct3 == 3'b000) | (funct3 == 3'b001) | (funct3 == 3'b010) |
+                              (funct3 == 3'b100) | (funct3 == 3'b101));
+  assign cls[CLS_STORE]    = (opcode == OPC_STORE) &
+                             ((funct3 == 3'b000) | (funct3 == 3'b001) | (funct3 == 3'b010));
   assign cls[CLS_OPIMM]    = (opcode == OPC_OPIMM);
   assign cls[CLS_OP_ALU]   = (opcode == OPC_OP) & (funct7 != 7'd1);
   assign cls[CLS_OP_MUL]   = (opcode == OPC_OP) & (funct7 == 7'd1) & ~funct3[2];
   assign cls[CLS_OP_DIV]   = (opcode == OPC_OP) & (funct7 == 7'd1) & funct3[2];
-  assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 != 3'b001);
+  assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 == 3'b000);
   assign cls[CLS_FENCE_I]  = (opcode == OPC_FENCE) & (funct3 == 3'b001);
   assign cls[CLS_CSR]      = sys_csr & csr_known;
   assign cls[CLS_CSR_NOP]  = sys_csr & ~csr_known;

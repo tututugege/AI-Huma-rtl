@@ -13,8 +13,9 @@ module csr_irq
   input  logic [31:0]      mip,
   input  logic [31:0]      mideleg,
   input  logic [1:0]       privilege,
-  output logic [NIRQ-1:0]  m_pending,       // software, timer, external
-  output logic [NIRQ-1:0]  s_pending,
+  output logic [NIRQ-1:0]  m_pending,       // M-level (software, timer, external) taken in M-mode
+  output logic [NIRQ-1:0]  m_s_pending,     // undelegated S-level (software, timer, external) taken in M-mode
+  output logic [NIRQ-1:0]  s_pending,       // delegated S-level (software, timer, external) taken in S-mode
   output logic             interrupt_req
 );
 
@@ -23,15 +24,15 @@ module csr_irq
   assign s_enable = (privilege == PRV_U) || ((privilege == PRV_S) && mstatus[MSTATUS_SIE]);
 
   for (genvar k = 0; k < NIRQ; k++) begin : g_kind
-    logic m_bit, s_bit_from_m, s_bit_own;
-    assign m_bit        = mip[IRQ_M_BIT[k]] & mie[IRQ_M_BIT[k]];
-    assign s_bit_from_m = m_bit & mideleg[IRQ_M_BIT[k]];
-    assign s_bit_own    = mip[IRQ_S_BIT[k]] & mie[IRQ_S_BIT[k]];
-    assign m_pending[k] = m_bit & ~mideleg[IRQ_M_BIT[k]] & m_enable;
-    assign s_pending[k] = (s_bit_from_m | s_bit_own) & s_enable;
+    logic m_bit, s_bit_own;
+    assign m_bit          = mip[IRQ_M_BIT[k]] & mie[IRQ_M_BIT[k]];
+    assign s_bit_own      = mip[IRQ_S_BIT[k]] & mie[IRQ_S_BIT[k]];
+    assign m_pending[k]   = m_bit & ~mideleg[IRQ_M_BIT[k]] & m_enable;
+    assign m_s_pending[k] = s_bit_own & ~mideleg[IRQ_S_BIT[k]] & m_enable;
+    assign s_pending[k]   = ((m_bit & mideleg[IRQ_M_BIT[k]]) | (s_bit_own & mideleg[IRQ_S_BIT[k]])) & s_enable;
   end
 
-  assign interrupt_req = (|m_pending) | (|s_pending);
+  assign interrupt_req = (|m_pending) | (|m_s_pending) | (|s_pending);
 
 endmodule
 

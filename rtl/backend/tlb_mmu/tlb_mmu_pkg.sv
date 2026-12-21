@@ -110,10 +110,10 @@ package tlb_mmu_pkg;
     return level ? {ppn[PPN_W-1:VPN_PART_W], vaddr_low} : {ppn, vaddr_low[11:0]};
   endfunction
 
-  // Ref: TlbMmu::build_translate_context (eff_priv): loads/stores honour MSTATUS.MPRV, fetches do not
+  // Ref: TlbMmu::build_translate_context (eff_priv): loads/stores honour MSTATUS.MPRV in M-mode only, fetches do not
   function automatic logic [1:0] effective_priv(input logic [1:0] access_type, input logic [1:0] privilege,
                                                 input logic mprv, input logic [1:0] mpp);
-    return (access_type != ACC_FETCH && mprv) ? mpp : privilege;
+    return (access_type != ACC_FETCH && privilege == 2'd3 && mprv) ? mpp : privilege;
   endfunction
 
 endpackage

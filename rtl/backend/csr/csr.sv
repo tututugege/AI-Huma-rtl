@@ -47,16 +47,17 @@ module csr
   logic [1:0]  privilege;
 
   // ---- interrupts ----
-  logic [NIRQ-1:0] m_pending, s_pending;
+  logic [NIRQ-1:0] m_pending, m_s_pending, s_pending;
   csr_irq u_irq (
     .mstatus(regs[R_MSTATUS]), .mie(regs[R_MIE]), .mip(regs[R_MIP]), .mideleg(regs[R_MIDELEG]),
-    .privilege(privilege), .m_pending(m_pending), .s_pending(s_pending), .interrupt_req(csr2rob_interrupt_req));
+    .privilege(privilege), .m_pending(m_pending), .m_s_pending(m_s_pending), .s_pending(s_pending),
+    .interrupt_req(csr2rob_interrupt_req));
 
   // ---- trap / xRET ----
   logic        trap_wr_en  [NREG];
   logic [31:0] trap_wr_val [NREG];
   csr_trap u_trap (
-    .clk(clk), .rst_n(rst_n), .regs(regs), .m_pending(m_pending), .s_pending(s_pending),
+    .clk(clk), .rst_n(rst_n), .regs(regs), .m_pending(m_pending), .m_s_pending(m_s_pending), .s_pending(s_pending),
     .interrupt_resp(rob2csr_interrupt_resp), .mret(rob_bcast_mret), .sret(rob_bcast_sret),
     .ecall(rob_bcast_ecall), .page_fault_inst(rob_bcast_page_fault_inst),
     .page_fault_load(rob_bcast_page_fault_load), .page_fault_store(rob_bcast_page_fault_store),

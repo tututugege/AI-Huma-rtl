@@ -206,16 +206,18 @@ module axi_llc_core
 
   // ---------------- stage 3: lookup resolution ----------------
   logic [WAYS-1:0] reserved;
-  logic acc_a;
+  logic acc_a, lk_vl_hit;
   assign reserved = ms_rsv | wp_rsv[0] | wp_rsv[1];
   assign acc_a = rq_acc[lk_master][0];
   axi_llc_linecam #(.N(NMSHR)) u_lk_ms (.vld(ml_vld_cur), .addr(ml_line_cur), .line(line_of(lk_addr)), .hit(lk_ms_hit));
+  axi_llc_linecam #(.N(NVL))   u_lk_vl (.vld(vl_vld_cur), .addr(vl_addr_cur), .line(line_of(lk_addr)), .hit(lk_vl_hit));
 
   axi_llc_resolve u_resolve (
     .act(act), .is_write(lk_is_write), .bypass(lk_bypass), .laddr(lk_addr),
     .lk_v(t_v), .lk_d(t_d), .lk_t(t_t), .lk_line(t_line), .lk_repl(t_repl),
     .wdata(wp_ctx_data[lk_master[0]]), .wstrb(wp_ctx_strb[lk_master[0]]), .wsize(wp_ctx_size[lk_master[0]]),
-    .tbl_busy2(busy2), .vwb_busy2(v_busy2), .acc_a(acc_a), .mshr_free(ms_free_q), .mshr_line_hit(lk_ms_hit),
+    .tbl_busy2(busy2), .vwb_busy2(v_busy2), .acc_a(acc_a), .mshr_free(ms_free_q),
+    .mshr_line_hit(lk_ms_hit || lk_vl_hit),
     .reserved(reserved),
     .done(rs_done), .retry(rs_retry), .tw(tw_lookup), .enq_v(rs_enq_v), .enq_data(rs_enq_data),
     .vu_go(rs_vu_go), .vu_way(rs_vu_way), .vu_data(rs_vu_data), .cdone_set(rs_cdone), .cpend_set(rs_cpend),

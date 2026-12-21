@@ -68,6 +68,18 @@ module csr_regfile
         if (inj_supervisor_external_valid) regs_d[r][MIP_SEIP] = inj_supervisor_external;
         if (inj_timer_valid)               regs_d[r][MIP_MTIP] = inj_timer;
       end
+    end else if (r == R_MTVEC || r == R_STVEC) begin : g_tvec
+      assign regs_we = trap_wr_en[r] | commit_hit;
+      always_comb begin
+        regs_d[r] = merged;
+        if (commit_hit && merged[1]) regs_d[r][1:0] = 2'b00;
+      end
+    end else if (r == R_MSTATUS) begin : g_mstatus
+      assign regs_we = trap_wr_en[r] | commit_hit;
+      always_comb begin
+        regs_d[r] = merged;
+        if (commit_hit && (merged[MSTATUS_MPP +: 2] == 2'b10)) regs_d[r][MSTATUS_MPP +: 2] = PRV_U;
+      end
     end else begin : g_other
       assign regs_we   = trap_wr_en[r] | commit_hit;
       assign regs_d[r] = merged;

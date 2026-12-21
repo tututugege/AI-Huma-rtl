@@ -12,6 +12,7 @@ module csr_trap
   input  logic        rst_n,
   input  logic [31:0] regs [NREG],
   input  logic [NIRQ-1:0] m_pending,
+  input  logic [NIRQ-1:0] m_s_pending,
   input  logic [NIRQ-1:0] s_pending,
   input  logic        interrupt_resp,
   input  logic        mret,
@@ -40,7 +41,8 @@ module csr_trap
   logic       m_trap, s_trap_raw, m_is_irq, s_is_irq;
   logic [3:0] m_code, s_code;
   csr_trap_class u_class (
-    .privilege(privilege_q), .medeleg(regs[R_MEDELEG]), .m_pending(m_pending), .s_pending(s_pending),
+    .privilege(privilege_q), .medeleg(regs[R_MEDELEG]),
+    .m_pending(m_pending), .m_s_pending(m_s_pending), .s_pending(s_pending),
     .interrupt_resp(interrupt_resp), .ecall(ecall), .page_fault_inst(page_fault_inst),
     .page_fault_load(page_fault_load), .page_fault_store(page_fault_store), .illegal_inst(illegal_inst),
     .breakpoint(breakpoint),
@@ -84,11 +86,13 @@ module csr_trap
     mstatus_mret[MSTATUS_MIE]      = mstatus[MSTATUS_MPIE];
     mstatus_mret[MSTATUS_MPIE]     = 1'b1;
     mstatus_mret[MSTATUS_MPP +: 2] = 2'b00;
+    if (mstatus[MSTATUS_MPP +: 2] != PRV_M) mstatus_mret[MSTATUS_MPRV] = 1'b0;
 
     mstatus_sret = mstatus;
     mstatus_sret[MSTATUS_SIE]  = mstatus[MSTATUS_SPIE];
     mstatus_sret[MSTATUS_SPIE] = 1'b1;
     mstatus_sret[MSTATUS_SPP]  = 1'b0;
+    mstatus_sret[MSTATUS_MPRV] = 1'b0;
   end
 
   // ---- register-file write requests ----

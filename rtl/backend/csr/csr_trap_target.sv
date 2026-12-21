@@ -11,7 +11,7 @@ module csr_trap_target (
 
   logic [31:0] vectored_pc;
   assign vectored_pc = {tvec[31:2], 2'b00} + {26'b0, cause_code, 2'b00};
-  assign target_pc   = (tvec[0] && is_interrupt) ? vectored_pc : tvec;
+  assign target_pc   = ((tvec[1:0] == 2'b01) && is_interrupt) ? vectored_pc : {tvec[31:2], 2'b00};
 
 endmodule
 

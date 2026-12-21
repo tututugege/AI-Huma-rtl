@@ -241,14 +241,16 @@ package lsu_pkg;
     return !cacheable;
   endfunction
 
-  // check_stlf(): 0 = disjoint, 1 = store covers the load, 2 = partial overlap (32-bit address wrap as in C++)
+  // check_stlf(): 0 = disjoint, 1 = store covers the load, 2 = partial overlap (33-bit end avoids wraparound)
   function automatic logic [1:0] stlf_class(input logic [31:0] l_addr, input logic [1:0] l_f3,
                                             input logic [31:0] s_addr, input logic [1:0] s_f3);
-    logic [31:0] s_end, l_end;
-    s_end = s_addr + 32'(mem_width(s_f3));
-    l_end = l_addr + 32'(mem_width(l_f3));
-    if (s_addr <= l_addr && s_end >= l_end) return 2'd1;
-    else if (l_end <= s_addr || l_addr >= s_end) return 2'd0;
+    logic [32:0] s_beg, l_beg, s_end, l_end;
+    s_beg = {1'b0, s_addr};
+    l_beg = {1'b0, l_addr};
+    s_end = s_beg + 33'(mem_width(s_f3));
+    l_end = l_beg + 33'(mem_width(l_f3));
+    if (s_beg <= l_beg && s_end >= l_end) return 2'd1;
+    else if (l_end <= s_beg || l_beg >= s_end) return 2'd0;
     else return 2'd2;
   endfunction
 

@@ -1,0 +1,465 @@
+`default_nettype none
+
+// Directed unit tests for RV32 baseline (2d96516) bug fixes:
+//   SEC1_1  : stlf_class 32-bit address end wraparound
+//   SEC2_1  : JALR with funct3 != 0 must trap as illegal instruction
+//   SEC2_2  : mtvec reserved mode (2/3) legalized to direct (0)
+//   SEC2_3  : stvec reserved mode (2/3) legalized to direct (0)
+//   SEC2_4  : mepc write mask clears bits [1:0] (no-C RV32)
+//   SEC2_5  : sepc write mask clears bits [1:0] (no-C RV32)
+//   SEC2_6  : medeleg write mask clears reserved bits (0x0000_b3ff)
+//   SEC2_7  : M-mode ECALL always reports mcause=11 even if medeleg[8]=1
+//   SEC2_8  : mret/sret clears mstatus.MPRV when returning to privilege < M
+//   SEC2_9  : DTLB effective_priv honours MPRV in M-mode only
+//   SEC2_10 : vectored tvec synchronous trap jumps to BASE (clears [1:0])
+//   SEC2_11 : undelegated SSIP routes to M-mode (cause 1); delegated routes to S-mode
+//   SEC2_12 : M-mode interrupt priority MEIP(11) > MSIP(3) > MTIP(7)
+//   SEC2_EXTRA_csr_warl       : CSR WARL masks (mip, misa, mhartid, mstatus.MPP=2)
+//   EXTRA_branch_load_store_f3: reserved funct3 on BRANCH / LOAD / STORE traps as illegal_inst
+//   PRECOND_lrsc_flush        : lsu_lrsc clears reservation on global trap/interrupt/xRET flush
+//   PRECOND_sys_fence_illegal : unknown SYSTEM encodings (CLS_SYS_NOP) and reserved MISC-MEM funct3 trap illegal
+module formal_fixes_tb;
+  import lsu_pkg::*;
+  import csr_pkg::*;
+  import tlb_mmu_pkg::*;
+
+  int fail_cnt = 0;
+
+  task automatic check(input string name, input logic cond, input string msg);
+    if (!cond) begin
+      $display("FAIL [%s]: %s", name, msg);
+      fail_cnt++;
+    end else begin
+      $display("PASS [%s]", name);
+    end
+  endtask
+
+  // ---- Shared clock / reset ----
+  logic clk = 1'b0;
+  logic rst_n = 1'b0;
+  always #5 clk = ~clk;
+
+  // ---- DUT: csr_trap (SEC2_8) ----
+  logic [31:0]     trap_regs [NREG];
+  logic [NIRQ-1:0] trap_m_pending = '0, trap_m_s_pending = '0, trap_s_pending = '0;
+  logic            trap_irq_resp = 1'b0, trap_mret = 1'b0, trap_sret = 1'b0;
+  logic            trap_ecall = 1'b0, trap_pfi = 1'b0, trap_pfl = 1'b0, trap_pfs = 1'b0;
+  logic            trap_ill = 1'b0, trap_bp = 1'b0;
+  logic [31:0]     trap_val = 32'd0, trap_pc_in = 32'd0;
+  logic [1:0]      trap_priv;
+  logic            trap_taken, xret_taken;
+  logic [31:0]     trap_pc_out, trap_epc;
+  logic            trap_wr_en [NREG];
+  logic [31:0]     trap_wr_val [NREG];
+
+  csr_trap u_csr_trap (
+    .clk(clk), .rst_n(rst_n), .regs(trap_regs),
+    .m_pending(trap_m_pending), .m_s_pending(trap_m_s_pending), .s_pending(trap_s_pending), .interrupt_resp(trap_irq_resp),
+    .mret(trap_mret), .sret(trap_sret), .ecall(trap_ecall),
+    .page_fault_inst(trap_pfi), .page_fault_load(trap_pfl), .page_fault_store(trap_pfs),
+    .illegal_inst(trap_ill), .breakpoint(trap_bp),
+    .trap_val(trap_val), .pc(trap_pc_in),
+    .privilege(trap_priv), .trap_taken(trap_taken), .trap_pc(trap_pc_out),
+    .xret_taken(xret_taken), .epc(trap_epc), .wr_en(trap_wr_en), .wr_val(trap_wr_val)
+  );
+
+  // ---- DUT: csr_trap_target (SEC2_10) ----
+  logic [31:0] tgt_tvec = 32'd0;
+  logic        tgt_is_irq = 1'b0;
+  logic [3:0]  tgt_cause = 4'd0;
+  logic [31:0] tgt_pc;
+
+  csr_trap_target u_csr_trap_target (
+    .tvec(tgt_tvec), .is_interrupt(tgt_is_irq), .cause_code(tgt_cause), .target_pc(tgt_pc)
+  );
+
+  // ---- DUT: csr_irq + csr_trap_class (SEC2_7, SEC2_11, SEC2_12) ----
+  logic [31:0]     irq_mstatus = 32'd0, irq_mie = 32'd0, irq_mip = 32'd0, irq_mideleg = 32'd0;
+  logic [1:0]      irq_priv = PRV_M;
+  logic [NIRQ-1:0] irq_m_pending, irq_m_s_pending, irq_s_pending;
+  logic            irq_req;
+
+  csr_irq u_csr_irq (
+    .mstatus(irq_mstatus), .mie(irq_mie), .mip(irq_mip), .mideleg(irq_mideleg),
+    .privilege(irq_priv), .m_pending(irq_m_pending), .m_s_pending(irq_m_s_pending),
+    .s_pending(irq_s_pending), .interrupt_req(irq_req)
+  );
+
+  logic [1:0]      cls_priv = PRV_M;
+  logic [31:0]     cls_medeleg = 32'd0;
+  logic [NIRQ-1:0] cls_m_pending = '0, cls_m_s_pending = '0, cls_s_pending = '0;
+  logic            cls_irq_resp = 1'b0, cls_ecall = 1'b0;
+  logic            cls_m_trap, cls_s_trap, cls_m_is_irq, cls_s_is_irq;
+  logic [3:0]      cls_m_code, cls_s_code;
+
+  csr_trap_class u_csr_trap_class (
+    .privilege(cls_priv), .medeleg(cls_medeleg),
+    .m_pending(cls_m_pending), .m_s_pending(cls_m_s_pending), .s_pending(cls_s_pending),
+    .interrupt_resp(cls_irq_resp), .ecall(cls_ecall),
+    .page_fault_inst(1'b0), .page_fault_load(1'b0), .page_fault_store(1'b0),
+    .illegal_inst(1'b0), .breakpoint(1'b0),
+    .m_trap(cls_m_trap), .s_trap(cls_s_trap),
+    .m_is_irq(cls_m_is_irq), .s_is_irq(cls_s_is_irq),
+    .m_code(cls_m_code), .s_code(cls_s_code)
+  );
+
+  // ---- DUT: csr_regfile (SEC2_2..SEC2_6, SEC2_EXTRA) ----
+  logic        rf_trap_we [NREG];
+  logic [31:0] rf_trap_wv [NREG];
+  logic        rf_commit_fire = 1'b0;
+  logic [11:0] rf_commit_idx = 12'd0;
+  logic [31:0] rf_commit_wdata = 32'd0;
+  logic [31:0] rf_regs [NREG];
+
+  csr_regfile u_csr_regfile (
+    .clk(clk), .rst_n(rst_n),
+    .trap_wr_en(rf_trap_we), .trap_wr_val(rf_trap_wv),
+    .commit_fire(rf_commit_fire), .commit_idx(rf_commit_idx), .commit_wdata(rf_commit_wdata),
+    .inj_external_valid(1'b0), .inj_external(1'b0),
+    .inj_supervisor_external_valid(1'b0), .inj_supervisor_external(1'b0),
+    .inj_timer_valid(1'b0), .inj_timer(1'b0),
+    .regs(rf_regs)
+  );
+
+  // ---- DUT: lsu_lrsc (PRECOND_lrsc_flush) ----
+  logic           lrsc_valid_q, lrsc_valid_i = 1'b0, lrsc_flush = 1'b0, lrsc_pf = 1'b0, lrsc_mispred = 1'b0;
+  logic [31:0]    lrsc_addr_q, lrsc_addr_i = 32'd0;
+  logic [BRW-1:0] lrsc_br_q, lrsc_br_i = '0, lrsc_dec_bm = '0, lrsc_clr_bm = '0;
+
+  lsu_lrsc u_lsu_lrsc (
+    .clk(clk), .rst_n(rst_n),
+    .valid_q(lrsc_valid_q), .addr_q(lrsc_addr_q), .br_q(lrsc_br_q),
+    .valid_i(lrsc_valid_i), .addr_i(lrsc_addr_i), .br_i(lrsc_br_i),
+    .flush(lrsc_flush), .pf_clear(lrsc_pf), .mispred(lrsc_mispred),
+    .dec_br_mask(lrsc_dec_bm), .clear_mask(lrsc_clr_bm)
+  );
+
+  // ---- DUT: idu_ctrl_decode (SEC2_1, EXTRA) ----
+  logic [31:0] dec_inst = 32'd0;
+  logic [4:0]  dec_uop_type;
+  logic        dec_dest_en, dec_src1_en, dec_src2_en, dec_src1_is_pc, dec_src2_is_imm, dec_is_atomic;
+  logic [2:0]  dec_func3;
+  logic [5:0]  dec_dest_areg, dec_src1_areg, dec_src2_areg;
+  logic        dec_illegal, dec_is_branch;
+  logic [6:0]  dec_imm_sel;
+
+  idu_ctrl_decode u_idu_ctrl_decode (
+    .inst(dec_inst), .uop_type(dec_uop_type),
+    .dest_en(dec_dest_en), .src1_en(dec_src1_en), .src2_en(dec_src2_en),
+    .src1_is_pc(dec_src1_is_pc), .src2_is_imm(dec_src2_is_imm), .is_atomic(dec_is_atomic),
+    .func3(dec_func3), .dest_areg(dec_dest_areg), .src1_areg(dec_src1_areg), .src2_areg(dec_src2_areg),
+    .illegal_inst(dec_illegal), .is_branch(dec_is_branch), .imm_sel(dec_imm_sel)
+  );
+
+  initial begin
+    for (int r = 0; r < NREG; r++) begin
+      trap_regs[r]  = 32'd0;
+      rf_trap_we[r] = 1'b0;
+      rf_trap_wv[r] = 32'd0;
+    end
+
+    // Reset sequence
+    rst_n = 1'b0;
+    repeat (2) @(posedge clk);
+    rst_n = 1'b1;
+    @(posedge clk);
+
+    // =========================================================================
+    // [一.1] stlf_class 32-bit address wraparound
+    // =========================================================================
+    begin
+      logic [1:0] r_lb, r_lh, r_lw, r_cover, r_part;
+      r_lb    = stlf_class(32'hffff_ffff, 2'b00, 32'h0000_0000, 2'b00);
+      r_lh    = stlf_class(32'hffff_fffe, 2'b01, 32'h0000_0000, 2'b00);
+      r_lw    = stlf_class(32'hffff_fffc, 2'b10, 32'h0000_0000, 2'b00);
+      r_cover = stlf_class(32'hffff_ffff, 2'b00, 32'hffff_fffc, 2'b10);
+      r_part  = stlf_class(32'hffff_fffc, 2'b10, 32'hffff_fffe, 2'b01);
+      check("SEC1_1_stlf_wrap",
+            (r_lb == 2'd0) && (r_lh == 2'd0) && (r_lw == 2'd0) &&
+            (r_cover == 2'd1) && (r_part == 2'd2),
+            $sformatf("lb=%0d lh=%0d lw=%0d cover=%0d part=%0d", r_lb, r_lh, r_lw, r_cover, r_part));
+    end
+
+    // =========================================================================
+    // [二.1] JALR with funct3 != 0 must be illegal_inst
+    // =========================================================================
+    begin
+      logic ill_ok, ill_bad1, ill_bad7;
+      dec_inst = 32'h0000_0067; #1; ill_ok   = dec_illegal;
+      dec_inst = 32'h0000_1067; #1; ill_bad1 = dec_illegal;
+      dec_inst = 32'h0000_7067; #1; ill_bad7 = dec_illegal;
+      check("SEC2_1_jalr_funct3",
+            (!ill_ok) && ill_bad1 && ill_bad7,
+            $sformatf("f3=0:%0b f3=1:%0b f3=7:%0b", ill_ok, ill_bad1, ill_bad7));
+    end
+
+    // =========================================================================
+    // [二.2] mtvec reserved mode (2/3) legalized to direct (0)
+    // =========================================================================
+    begin
+      logic [31:0] mtvec_m2, mtvec_m1;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h305; rf_commit_wdata = 32'h0000_0102;
+      @(posedge clk); #1; mtvec_m2 = rf_regs[R_MTVEC];
+      @(negedge clk);
+      rf_commit_idx = 12'h305; rf_commit_wdata = 32'h0000_0101;
+      @(posedge clk); #1; mtvec_m1 = rf_regs[R_MTVEC];
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_2_mtvec_mode2",
+            (mtvec_m2 == 32'h0000_0100) && (mtvec_m1 == 32'h0000_0101),
+            $sformatf("mtvec_m2=0x%08x mtvec_m1=0x%08x", mtvec_m2, mtvec_m1));
+    end
+
+    // =========================================================================
+    // [二.3] stvec reserved mode (2/3) legalized to direct (0)
+    // =========================================================================
+    begin
+      logic [31:0] stvec_m2, stvec_m3;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h105; rf_commit_wdata = 32'h0000_0202;
+      @(posedge clk); #1; stvec_m2 = rf_regs[R_STVEC];
+      @(negedge clk);
+      rf_commit_idx = 12'h105; rf_commit_wdata = 32'h0000_0203;
+      @(posedge clk); #1; stvec_m3 = rf_regs[R_STVEC];
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_3_stvec_mode2",
+            (stvec_m2 == 32'h0000_0200) && (stvec_m3 == 32'h0000_0200),
+            $sformatf("stvec_m2=0x%08x stvec_m3=0x%08x", stvec_m2, stvec_m3));
+    end
+
+    // =========================================================================
+    // [二.4] mepc write mask clears bits [1:0]
+    // =========================================================================
+    begin
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h341; rf_commit_wdata = 32'h1234_567f;
+      @(posedge clk); #1;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_4_mepc_align",
+            (rf_regs[R_MEPC] == 32'h1234_567c),
+            $sformatf("mepc=0x%08x", rf_regs[R_MEPC]));
+    end
+
+    // =========================================================================
+    // [二.5] sepc write mask clears bits [1:0]
+    // =========================================================================
+    begin
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h141; rf_commit_wdata = 32'h0000_0001;
+      @(posedge clk); #1;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_5_sepc_align",
+            (rf_regs[R_SEPC] == 32'h0000_0000),
+            $sformatf("sepc=0x%08x", rf_regs[R_SEPC]));
+    end
+
+    // =========================================================================
+    // [二.6] medeleg write mask clears reserved bits (0x0000_b3ff)
+    // =========================================================================
+    begin
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h302; rf_commit_wdata = 32'hffff_ffff;
+      @(posedge clk); #1;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_6_medeleg_warl",
+            (rf_regs[R_MEDELEG] == 32'h0000_b3ff),
+            $sformatf("medeleg=0x%08x", rf_regs[R_MEDELEG]));
+    end
+
+    // =========================================================================
+    // [二.7] M-mode ECALL with medeleg[8]=1 must still report mcause=11
+    // =========================================================================
+    begin
+      cls_priv      = PRV_M;
+      cls_medeleg   = (32'd1 << MEDELEG_U_ECALL);
+      cls_m_pending = '0; cls_m_s_pending = '0; cls_s_pending = '0;
+      cls_irq_resp  = 1'b0; cls_ecall = 1'b1;
+      #1;
+      check("SEC2_7_m_ecall_cause",
+            cls_m_trap && !cls_m_is_irq && (cls_m_code == 4'd11),
+            $sformatf("m_trap=%0b m_is_irq=%0b m_code=%0d", cls_m_trap, cls_m_is_irq, cls_m_code));
+      cls_ecall = 1'b0;
+    end
+
+    // =========================================================================
+    // [二.8] mret/sret must clear mstatus.MPRV when returning to privilege < M
+    // =========================================================================
+    begin
+      logic mprv_to_s, mprv_to_u, mprv_to_m, mprv_sret;
+      trap_regs[R_MSTATUS] = (32'd1 << 17) | (32'd1 << 11);
+      trap_mret = 1'b1; trap_sret = 1'b0; #1; mprv_to_s = trap_wr_val[R_MSTATUS][17];
+      trap_regs[R_MSTATUS] = (32'd1 << 17) | (32'd0 << 11);
+      #1; mprv_to_u = trap_wr_val[R_MSTATUS][17];
+      trap_regs[R_MSTATUS] = (32'd1 << 17) | (32'd3 << 11);
+      #1; mprv_to_m = trap_wr_val[R_MSTATUS][17];
+      trap_regs[R_MSTATUS] = (32'd1 << 17) | (32'd1 << 8);
+      trap_mret = 1'b0; trap_sret = 1'b1; #1; mprv_sret = trap_wr_val[R_MSTATUS][17];
+      trap_sret = 1'b0;
+      check("SEC2_8_xret_mprv",
+            (mprv_to_s == 1'b0) && (mprv_to_u == 1'b0) && (mprv_to_m == 1'b1) && (mprv_sret == 1'b0),
+            $sformatf("mret->S:%0b mret->U:%0b mret->M:%0b sret:%0b", mprv_to_s, mprv_to_u, mprv_to_m, mprv_sret));
+    end
+
+    // =========================================================================
+    // [二.9] DTLB effective_priv: MPRV only applies in M-mode
+    // =========================================================================
+    begin
+      logic [1:0] ep_s_ld, ep_u_st, ep_m_ld, ep_m_if;
+      ep_s_ld = effective_priv(ACC_LOAD,  PRV_S, 1'b1, PRV_M);
+      ep_u_st = effective_priv(ACC_STORE, PRV_U, 1'b1, PRV_M);
+      ep_m_ld = effective_priv(ACC_LOAD,  PRV_M, 1'b1, PRV_S);
+      ep_m_if = effective_priv(ACC_FETCH, PRV_M, 1'b1, PRV_S);
+      check("SEC2_9_dtlb_mprv",
+            (ep_s_ld == PRV_S) && (ep_u_st == PRV_U) && (ep_m_ld == PRV_S) && (ep_m_if == PRV_M),
+            $sformatf("S_ld=%0d U_st=%0d M_ld=%0d M_if=%0d", ep_s_ld, ep_u_st, ep_m_ld, ep_m_if));
+    end
+
+    // =========================================================================
+    // [二.10] csr_trap_target: vectored tvec synchronous trap clears [1:0]
+    // =========================================================================
+    begin
+      logic [31:0] sync_vec, irq_vec, sync_dir;
+      tgt_tvec = 32'h0000_0101; tgt_is_irq = 1'b0; tgt_cause = 4'd2; #1; sync_vec = tgt_pc;
+      tgt_tvec = 32'h0000_0101; tgt_is_irq = 1'b1; tgt_cause = 4'd7; #1; irq_vec  = tgt_pc;
+      tgt_tvec = 32'h0000_0100; tgt_is_irq = 1'b0; tgt_cause = 4'd2; #1; sync_dir = tgt_pc;
+      check("SEC2_10_tvec_sync",
+            (sync_vec == 32'h0000_0100) && (irq_vec == 32'h0000_011c) && (sync_dir == 32'h0000_0100),
+            $sformatf("sync_vec=0x%08x irq_vec=0x%08x sync_dir=0x%08x", sync_vec, irq_vec, sync_dir));
+    end
+
+    // =========================================================================
+    // [二.11] Undelegated SSIP routes to M-mode (cause 1); delegated routes to S-mode
+    // =========================================================================
+    begin
+      logic       undel_m_trap, undel_s_trap, del_m_trap, del_s_trap;
+      logic [3:0] undel_m_code, del_s_code;
+      irq_priv = PRV_S; irq_mstatus = (32'd1 << MSTATUS_SIE);
+      irq_mie  = (32'd1 << 1); irq_mip = (32'd1 << 1); irq_mideleg = 32'd0;
+      #1;
+      cls_priv = PRV_S; cls_medeleg = 32'd0; cls_irq_resp = 1'b1;
+      cls_m_pending = irq_m_pending; cls_m_s_pending = irq_m_s_pending; cls_s_pending = irq_s_pending;
+      #1;
+      undel_m_trap = cls_m_trap; undel_s_trap = cls_s_trap; undel_m_code = cls_m_code;
+
+      irq_mideleg = (32'd1 << 1);
+      #1;
+      cls_m_pending = irq_m_pending; cls_m_s_pending = irq_m_s_pending; cls_s_pending = irq_s_pending;
+      #1;
+      del_m_trap = cls_m_trap; del_s_trap = cls_s_trap; del_s_code = cls_s_code;
+      cls_m_pending = '0; cls_m_s_pending = '0; cls_s_pending = '0; cls_irq_resp = 1'b0;
+
+      check("SEC2_11_ssip_routing",
+            undel_m_trap && !undel_s_trap && (undel_m_code == 4'd1) &&
+            !del_m_trap && del_s_trap && (del_s_code == 4'd1),
+            $sformatf("undel(m=%0b,s=%0b,mc=%0d) del(m=%0b,s=%0b,sc=%0d)",
+                      undel_m_trap, undel_s_trap, undel_m_code, del_m_trap, del_s_trap, del_s_code));
+    end
+
+    // =========================================================================
+    // [二.12] M-mode interrupt priority: MEIP(11) > MSIP(3) > MTIP(7)
+    // =========================================================================
+    begin
+      logic [3:0] code_meip_msip, code_msip_mtip;
+      cls_priv = PRV_M; cls_medeleg = 32'd0; cls_irq_resp = 1'b1;
+      cls_m_pending = 3'b101; #1; code_meip_msip = cls_m_code;
+      cls_m_pending = 3'b011; #1; code_msip_mtip = cls_m_code;
+      cls_m_pending = '0; cls_irq_resp = 1'b0;
+      check("SEC2_12_meip_msip_prio",
+            (code_meip_msip == 4'd11) && (code_msip_mtip == 4'd3),
+            $sformatf("MEIP+MSIP=%0d MSIP+MTIP=%0d", code_meip_msip, code_msip_mtip));
+    end
+
+    // =========================================================================
+    // [二.补充] CSR WARL masks: mip, misa, mhartid, mstatus.MPP=2
+    // =========================================================================
+    begin
+      logic [31:0] v_mip, v_misa, v_mhartid;
+      logic [1:0]  v_mpp;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h344; rf_commit_wdata = 32'hffff_ffff;
+      @(posedge clk); #1; v_mip = rf_regs[R_MIP];
+      @(negedge clk);
+      rf_commit_idx = 12'h301; rf_commit_wdata = 32'h0000_0000;
+      @(posedge clk); #1; v_misa = rf_regs[R_MISA];
+      @(negedge clk);
+      rf_commit_idx = 12'hf14; rf_commit_wdata = 32'hdead_beef;
+      @(posedge clk); #1; v_mhartid = rf_regs[R_MHARTID];
+      @(negedge clk);
+      rf_commit_idx = 12'h300; rf_commit_wdata = (32'd2 << 11);
+      @(posedge clk); #1; v_mpp = rf_regs[R_MSTATUS][12:11];
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("SEC2_EXTRA_csr_warl",
+            (v_mip == 32'h0000_0222) && (v_misa == MISA_RESET) &&
+            (v_mhartid == 32'd0) && (v_mpp == PRV_U),
+            $sformatf("mip=0x%08x misa=0x%08x mhartid=0x%08x mpp=%0d", v_mip, v_misa, v_mhartid, v_mpp));
+    end
+
+    // =========================================================================
+    // [额外收紧] Reserved funct3 on BRANCH / LOAD / STORE must trap as illegal_inst
+    // =========================================================================
+    begin
+      logic br_ok, br_bad2, br_bad3, ld_ok, ld_bad3, ld_bad6, ld_bad7, st_ok, st_bad3, st_bad7;
+      dec_inst = {17'd0, 3'b000, 5'd0, 7'b1100011}; #1; br_ok   = dec_illegal;
+      dec_inst = {17'd0, 3'b010, 5'd0, 7'b1100011}; #1; br_bad2 = dec_illegal;
+      dec_inst = {17'd0, 3'b011, 5'd0, 7'b1100011}; #1; br_bad3 = dec_illegal;
+      dec_inst = {17'd0, 3'b010, 5'd0, 7'b0000011}; #1; ld_ok   = dec_illegal;
+      dec_inst = {17'd0, 3'b011, 5'd0, 7'b0000011}; #1; ld_bad3 = dec_illegal;
+      dec_inst = {17'd0, 3'b110, 5'd0, 7'b0000011}; #1; ld_bad6 = dec_illegal;
+      dec_inst = {17'd0, 3'b111, 5'd0, 7'b0000011}; #1; ld_bad7 = dec_illegal;
+      dec_inst = {17'd0, 3'b010, 5'd0, 7'b0100011}; #1; st_ok   = dec_illegal;
+      dec_inst = {17'd0, 3'b011, 5'd0, 7'b0100011}; #1; st_bad3 = dec_illegal;
+      dec_inst = {17'd0, 3'b111, 5'd0, 7'b0100011}; #1; st_bad7 = dec_illegal;
+      check("EXTRA_branch_load_store_f3",
+            (!br_ok) && br_bad2 && br_bad3 &&
+            (!ld_ok) && ld_bad3 && ld_bad6 && ld_bad7 &&
+            (!st_ok) && st_bad3 && st_bad7,
+            $sformatf("br=%0b/%0b/%0b ld=%0b/%0b/%0b/%0b st=%0b/%0b/%0b",
+                      br_ok, br_bad2, br_bad3, ld_ok, ld_bad3, ld_bad6, ld_bad7, st_ok, st_bad3, st_bad7));
+    end
+
+    // =========================================================================
+    // [前提收紧] lsu_lrsc clears reservation on global flush (trap/interrupt/xRET)
+    // =========================================================================
+    begin
+      logic v_armed, v_after_flush;
+      @(negedge clk);
+      lrsc_valid_i = 1'b1; lrsc_addr_i = 32'h8000_1000; lrsc_br_i = '0; lrsc_flush = 1'b0;
+      @(posedge clk); #1; v_armed = lrsc_valid_q;
+      @(negedge clk);
+      lrsc_valid_i = 1'b1; lrsc_flush = 1'b1;
+      @(posedge clk); #1; v_after_flush = lrsc_valid_q;
+      @(negedge clk); lrsc_valid_i = 1'b0; lrsc_flush = 1'b0;
+      check("PRECOND_lrsc_flush",
+            v_armed && !v_after_flush,
+            $sformatf("armed=%0b after_flush=%0b", v_armed, v_after_flush));
+    end
+
+    // =========================================================================
+    // [前提收紧] Unknown SYSTEM encodings and reserved MISC-MEM funct3 trap illegal
+    // =========================================================================
+    begin
+      logic fence_ok, fencei_ok, fence_bad2, fence_bad7, sys_bad_uret, sys_bad_f4;
+      dec_inst = 32'h0ff0_000f; #1; fence_ok     = dec_illegal; // FENCE (f3=000) -> legal
+      dec_inst = 32'h0000_100f; #1; fencei_ok    = dec_illegal; // FENCE.I (f3=001) -> legal
+      dec_inst = 32'h0000_200f; #1; fence_bad2   = dec_illegal; // MISC-MEM f3=010 -> illegal
+      dec_inst = 32'h0000_700f; #1; fence_bad7   = dec_illegal; // MISC-MEM f3=111 -> illegal
+      dec_inst = 32'h0020_0073; #1; sys_bad_uret = dec_illegal; // URET (unknown SYSTEM) -> illegal
+      dec_inst = 32'h0000_4073; #1; sys_bad_f4   = dec_illegal; // SYSTEM f3=100 -> illegal
+      check("PRECOND_sys_fence_illegal",
+            (!fence_ok) && (!fencei_ok) && fence_bad2 && fence_bad7 && sys_bad_uret && sys_bad_f4,
+            $sformatf("f=%0b fi=%0b f2=%0b f7=%0b uret=%0b f4=%0b",
+                      fence_ok, fencei_ok, fence_bad2, fence_bad7, sys_bad_uret, sys_bad_f4));
+    end
+
+    if (fail_cnt == 0) begin
+      $display("FORMAL_FIXES_TB: ALL 17 TESTS PASSED");
+      $finish;
+    end else begin
+      $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);
+      $fatal(1, "formal_fixes_tb failed");
+    end
+  end
+
+endmodule
+
+`default_nettype wire
