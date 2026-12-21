@@ -9,6 +9,10 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 
 # exu_fu 设计文档
 
+> **2026-12-21 `rtl/w6b-exu`（Wave 6 W6-B，严格 0-cycle 消墙：FMA Stage 1a 乘法器 Carry-Save 结构化 + ALU 64-bit Kogge-Stone）**：
+> - **`fp_fma_core.sv`（`STRUCT` 参数，默认 `SYNTHESIS` 下为 1）**：Wave 5 `core_tile` DC（`ULVT=0`, `0.667 ns`）中 Stage 1a `s1_ma_q[42] -> s1b_p_hl_q[52..37]` 占 Top-100 中 `21×`（`1.0932 ns`），根因是 DC 将 4 路 `27×27` `*` 综合成串行 `AD1V0P5C` 行波加法器 + `XNOR2V3`（fo=59）/ `NAND2V3`（fo=56）。改用 **2 路并行 Modified Radix-4 Booth + Wallace 3:2 压缩树直接模 `2^106`（消除 4 路 Carry-Save 间的进位泄漏，同时消除整个 Stage 1a CPA！）**：`lo = ma_lo[26:0] * mb[52:0]`（106b）、`hi = ma_hi[25:0] * mb[52:0]`（79b，代表 `[105:27]`），寄存 `(lo_sum, lo_car, hi_sum, hi_car)`（共 370 FF vs 原 212 FF，`+158 FF/FMA`）；**Stage 1b** 仅需 2 级 3:2 CSA（`4→2`）+ 显式 106-bit Kogge-Stone CPA 一次性重组乘积 `prod106`。延迟严格保持 `FP_FMA_LAT = 6`（0-cycle，零 `trace-model` 改动，零端口改动）。
+> - **`alu.sv`**：Wave 5 `core_tile` DC 中 `alu_ctl_q[0][add_shamt][0] -> exe2prf[0][result][47] -> prf -> slot_q[4][src2_rdata][47]` 达 `1.1028 ns`（`u_exu` 内占 `0.81 ns` / 20 级，`V0P5` 弱驱动进位链）。将 `add_a` 移位选择与 64-bit 加减法改为显式 `unique case (ctl.add_shamt)` + **显式 6 级 64-bit Kogge-Stone 加法器**（0-cycle，零端口改动）。
+
 > **2026-12-19 `rtl/zicond`（新增 RISC-V `Zicond` 扩展：`czero.eqz` / `czero.nez`）**：
 > - **`exu_fu_pkg.sv`**：`alu_ctl_t` 新增 `czero`、`czero_nez` 2 bit 预译码控制位；`alu_decode_fn` 增加 `F7_CZERO = 7'h07`、`czero_r = (func7 == F7_CZERO) && reg_form`，并在 `srl_other` 与 `ctl.lg_and` 中排除 `czero_r` 避免 `srl`/`and` 共触发（`idu_ctrl_decode.sv` 对 `OP` + `funct7 != 1` 已直接路由至 `CLS_OP_ALU`）。
 > - **`alu.sv`**：纯组合计算 `opb_zero = (opb == '0)`、`czero_zero = ctl.czero_nez ? !opb_zero : opb_zero`、`czero_res = czero_zero ? '0 : opa`，与 `pack_res` 共享 `u_res` 的 `src[6]` 槽位（`NSRC = 8` 保持 2 的幂，不增加 `ttg_onehot_mux` 树深与关键路径延迟）。

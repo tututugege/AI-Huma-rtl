@@ -9,6 +9,9 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 # exu_ctrl 设计文档
 
+> **2026-12-21 `rtl/w6b-exu`（Wave 6 W6-B，严格 0-cycle：`exu_ctrl_slot` 预寄存 `fu_occ_q` / `fu_match_q`）**：
+> - **`exu_ctrl_slot.sv`**：Wave 5 `core_tile` DC Top-100 出现 `slot_q_reg[6,9][op][1] -> fu_occ -> exe2lsu_agu[i].raw -> lsu/u_core/u_l1` 与 `dtlb/slot_is_pf_q` 路径。将每 FU 的 `KIND_OPS[op]` 译码前移至 RR 拍进 `slot_q` 前预寄存为 `fu_match_q[f]`，并同步生成 `fu_occ_q[f] <= port_load[PORT] && KIND_OPS[iss_inst[PORT].op]`；EX 拍 `fu_occ[f]` 直接从 FF 输出，`fu_en[f] = port_live[PORT] && fu_match_q[f]`，切断 `slot_q[6,9][op][1]` 扇出与两级译码门延迟（0-cycle，零端口改动）。
+
 > **2026-12-10 `rtl/prf-p2a`（BRU 并入 Port 4/5、`ISSUE_WIDTH: 18 → 16`、`ROB_WB_WIDTH: 20 → 18`）**：
 > - `BRU0`/`BRU1` 并入 Port 4/5（与 `ALU4`/`ALU5` 共享发射口、`exe2prf[4..5]` 写回/旁路通道及 `exu2rob[4..5]` 完成通道）；新增 `fu_bru_result[BRU_NUM]` 输入，供单 uop `JAL`/`JALR` 直接写回链路值 `pc + ilen`；
 > - `exu_ctrl_wb_rob` 删除独立 `ROB_WB_BR_BASE` 分支，改为在 Port 4/5 对应 `exu2rob[4..5]` 透传 `br_taken`；`exu_ctrl_br_arb` 仍由 `xc_kind_fu(XC_K_BR, i)` 精确索引 BRU 完成记录，不受 Port 4/5 普通 ALU 干扰。

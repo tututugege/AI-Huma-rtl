@@ -7,7 +7,13 @@
 module fp_fma_core
   import ttg_cfg_pkg::*;
   import fp_arith_pkg::*;
-(
+#(
+`ifdef SYNTHESIS
+  parameter bit STRUCT = 1'b1
+`else
+  parameter bit STRUCT = 1'b0
+`endif
+) (
   input  logic        clk,
   input  logic [2:0]  func3,
   /* verilator lint_off UNUSEDSIGNAL */
@@ -221,28 +227,137 @@ module fp_fma_core
   //       - If rsh_c >= 163: c collapses into c_sticky (unless cz); e_top = ep + 56.
   localparam int AW = 163;
 
-  logic [53:0]        s1a_p_ll;
-  logic [52:0]        s1a_p_lh, s1a_p_hl;
-  logic [51:0]        s1a_p_hh;
+  // Two parallel Radix-4 Booth + Wallace 3:2 CSA trees in Stage 1a mod 2^106 (NO CPA in Stage 1a!):
+  //   Tree 0 (lo): ma_lo[26:0] * mb[52:0]          mod 2^106  -> (s1a_lo_sum, s1a_lo_car) [105:0]
+  //   Tree 1 (hi): ma_hi[25:0] * (mb[52:0] << 27)  mod 2^106  -> (s1a_hi_sum, s1a_hi_car) [105:27]
+  // Computing both trees directly mod 2^106 guarantees zero spurious carry leakage between partial
+  // products when Stage 1b reduces the 4 carry-save rows -> 2 rows (2 CSA levels) + 106b Kogge-Stone CPA.
+  logic [105:0]       s1a_lo_sum, s1a_lo_car;
+  logic [78:0]        s1a_hi_sum, s1a_hi_car;
   logic               s1a_use_prod;
   logic [AW-1:0]      s1a_c_aligned;
   logic               s1a_p_stk, s1a_c_stk, s1a_eff_sub;
   logic signed [12:0] s1a_e_top;
 
+  function automatic int fma_rows_next(input int n);
+    return 2 * (n / 3) + (n % 3);
+  endfunction
+
+  function automatic int fma_wallace_levels(input int nc);
+    int n, l;
+    n = nc;
+    l = 0;
+    for (int i = 0; i < 32; i++) begin
+      if (n > 2) begin
+        n = fma_rows_next(n);
+        l++;
+      end
+    end
+    return l;
+  endfunction
+
+  function automatic logic [105:0] fma_const_fix106(input int nb, input int mw);
+    logic [105:0] c;
+    c = '0;
+    for (int j = 0; j < nb; j++) begin
+      if (mw + 2 * j < 106) c = c - (106'd1 << (mw + 2 * j));
+    end
+    return c;
+  endfunction
+
+  for (genvar pm = 0; pm < 2; pm++) begin : g_pm
+    // pm=0: multiplier = ma_lo[26:0] (27b), multiplicand = mb[52:0] (53b), pw = 106
+    // pm=1: multiplier = ma_hi[25:0] (26b), multiplicand = mb[52:0] (53b), pw = 79 (represents bits [105:27])
+    localparam int WB = (pm == 0) ? 27 : 26;
+    localparam int PW = (pm == 0) ? 106 : 79;
+    logic [WB-1:0] pm_b;
+    logic [PW-1:0] pm_sum, pm_car;
+
+    if (pm == 0) begin : g_in0
+      assign pm_b = s1_ma_q[26:0];
+    end else begin : g_in1
+      assign pm_b = s1_ma_q[52:27];
+    end
+
+    if (!STRUCT) begin : g_beh
+      always_comb begin
+        pm_sum = PW'(53'(s1_mb_q)) * PW'(pm_b);
+        pm_car = '0;
+      end
+    end else begin : g_tree
+      localparam int EAW = 54;                  // positive signed extension of mb[52:0]
+      localparam int EBW = WB + 1;              // positive signed extension of ma slice
+      localparam int NB  = (EBW + 1) / 2;       // 14 Radix-4 Booth groups
+      localparam int MW  = EAW + 2;             // 56-bit signed width of +/-2*mb
+      localparam int NC  = NB + 1;              // 14 Booth rows + 1 const/hot-1 row = 15 rows
+      localparam int NL  = fma_wallace_levels(NC);
+
+      localparam logic [PW-1:0] CONST_FIX = PW'(fma_const_fix106(NB, MW));
+
+      logic [PW-1:0] rows [(NL+1)*NC];
+
+      always_comb begin
+        logic [EAW-1:0] a_ext;
+        logic [EBW+1:0] b_pad;
+        logic [MW-1:0]  a1, a2, mag, pp;
+        logic [PW-1:0]  s_vec;
+        logic [2:0]     win;
+        logic           neg;
+        int n;
+
+        for (int idx = 0; idx < (NL + 1) * NC; idx++) rows[idx] = '0;
+        a_ext = {1'b0, s1_mb_q};
+        b_pad = {2'b00, pm_b, 1'b0};
+        a1    = {{(MW - EAW){1'b0}}, a_ext};
+        a2    = {{(MW - EAW - 1){1'b0}}, a_ext, 1'b0};
+        s_vec = '0;
+
+        for (int j = 0; j < NB; j++) begin
+          win = b_pad[2*j +: 3];
+          unique case (win)
+            3'b000, 3'b111: begin neg = 1'b0; mag = '0; end
+            3'b001, 3'b010: begin neg = 1'b0; mag = a1; end
+            3'b011:         begin neg = 1'b0; mag = a2; end
+            3'b100:         begin neg = 1'b1; mag = a2; end
+            3'b101, 3'b110: begin neg = 1'b1; mag = a1; end
+          endcase
+          pp = neg ? ~mag : mag;
+          rows[j]    = PW'({~pp[MW-1], pp}) << (2 * j);
+          s_vec[2*j] = neg;
+        end
+        rows[NB] = CONST_FIX | s_vec;
+
+        n = NC;
+        for (int l = 0; l < NL; l++) begin
+          for (int g = 0; g < n / 3; g++) begin
+            rows[(l + 1) * NC + 2 * g]     = rows[l * NC + 3 * g] ^ rows[l * NC + 3 * g + 1] ^
+                                             rows[l * NC + 3 * g + 2];
+            rows[(l + 1) * NC + 2 * g + 1] = ((rows[l * NC + 3 * g] & rows[l * NC + 3 * g + 1]) |
+                                              (rows[l * NC + 3 * g] & rows[l * NC + 3 * g + 2]) |
+                                              (rows[l * NC + 3 * g + 1] & rows[l * NC + 3 * g + 2])) << 1;
+          end
+          for (int k = 0; k < n % 3; k++) begin
+            rows[(l + 1) * NC + 2 * (n / 3) + k] = rows[l * NC + 3 * (n / 3) + k];
+          end
+          n = fma_rows_next(n);
+        end
+        pm_sum = rows[NL * NC];
+        pm_car = rows[NL * NC + 1];
+      end
+    end
+
+    if (pm == 0) begin : g_out0
+      assign s1a_lo_sum = pm_sum;
+      assign s1a_lo_car = pm_car;
+    end else begin : g_out1
+      assign s1a_hi_sum = pm_sum;
+      assign s1a_hi_car = pm_car;
+    end
+  end
+
   /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
   always_comb begin
-    logic [26:0]        ma_lo, mb_lo;
-    logic [25:0]        ma_hi, mb_hi;
     logic signed [12:0] ep, rsh_c;
-
-    ma_lo       = s1_ma_q[26:0];
-    ma_hi       = s1_ma_q[52:27];
-    mb_lo       = s1_mb_q[26:0];
-    mb_hi       = s1_mb_q[52:27];
-    s1a_p_ll    = 54'(ma_lo) * 54'(mb_lo);
-    s1a_p_lh    = 53'(ma_lo) * 53'(mb_hi);
-    s1a_p_hl    = 53'(ma_hi) * 53'(mb_lo);
-    s1a_p_hh    = 52'(ma_hi) * 52'(mb_hi);
 
     ep          = s1_ea_q + s1_eb_q;
     rsh_c       = (ep + 13'sd56) - s1_ec_q;
@@ -289,9 +404,8 @@ module fp_fma_core
   logic               s1b_sp_q, s1b_sc_q, s1b_pzero_q, s1b_cz_q;
   logic               s1b_eff_sub_q, s1b_p_stk_q, s1b_c_stk_q, s1b_use_prod_q;
   logic signed [12:0] s1b_e_top_q;
-  logic [53:0]        s1b_p_ll_q;
-  logic [52:0]        s1b_p_lh_q, s1b_p_hl_q;
-  logic [51:0]        s1b_p_hh_q;
+  logic [105:0]       s1b_lo_sum_q, s1b_lo_car_q;
+  logic [78:0]        s1b_hi_sum_q, s1b_hi_car_q;
   logic [AW-1:0]      s1b_c_aligned_q;
 
   always_ff @(posedge clk) begin
@@ -310,25 +424,66 @@ module fp_fma_core
     s1b_c_stk_q     <= s1a_c_stk;
     s1b_use_prod_q  <= s1a_use_prod;
     s1b_e_top_q     <= s1a_e_top;
-    s1b_p_ll_q      <= s1a_p_ll;
-    s1b_p_lh_q      <= s1a_p_lh;
-    s1b_p_hl_q      <= s1a_p_hl;
-    s1b_p_hh_q      <= s1a_p_hh;
+    s1b_lo_sum_q    <= s1a_lo_sum;
+    s1b_lo_car_q    <= s1a_lo_car;
+    s1b_hi_sum_q    <= s1a_hi_sum;
+    s1b_hi_car_q    <= s1a_hi_car;
     s1b_c_aligned_q <= s1a_c_aligned;
   end
 
   // =========================================================================
-  // Stage 1b (cycle t+2): 106-bit partial-product recombination
+  // Stage 1b (cycle t+2): 106-bit partial-product recombination (4->2 CSA + Kogge-Stone CPA)
   // =========================================================================
   logic [105:0] s1b_prod106;
-  always_comb begin
-    logic [105:0] t0, t1, t2, t3, prod_sum;
-    t0       = {52'd0, s1b_p_ll_q};
-    t1       = {26'd0, s1b_p_lh_q, 27'd0};
-    t2       = {26'd0, s1b_p_hl_q, 27'd0};
-    t3       = {s1b_p_hh_q, 54'd0};
-    prod_sum = (t0 + t1) + (t2 + t3);
-    s1b_prod106 = s1b_use_prod_q ? prod_sum : 106'd0;
+  if (!STRUCT) begin : g_recomb_beh
+    always_comb begin
+      logic [105:0] prod_sum;
+      prod_sum    = (s1b_lo_sum_q + s1b_lo_car_q)
+                  + ({s1b_hi_sum_q, 27'd0} + {s1b_hi_car_q, 27'd0});
+      s1b_prod106 = s1b_use_prod_q ? prod_sum : 106'd0;
+    end
+  end else begin : g_recomb_tree
+    localparam int PW106 = 106;
+    localparam int KS_LV = 7;                   // ceil(log2(106)) = 7
+    logic [PW106-1:0] prod_sum;
+    always_comb begin
+      logic [PW106-1:0] r0 [4];
+      logic [PW106-1:0] r1 [3];
+      logic [PW106-1:0] s_fin, c_fin;
+      logic [PW106-1:0] gg [KS_LV+1];
+      logic [PW106-1:0] pp [KS_LV+1];
+
+      r0[0] = s1b_lo_sum_q;
+      r0[1] = s1b_lo_car_q;
+      r0[2] = {s1b_hi_sum_q, 27'd0};
+      r0[3] = {s1b_hi_car_q, 27'd0};
+
+      // Level 1: 4 -> 3
+      r1[0] = r0[0] ^ r0[1] ^ r0[2];
+      r1[1] = ((r0[0] & r0[1]) | (r0[0] & r0[2]) | (r0[1] & r0[2])) << 1;
+      r1[2] = r0[3];
+
+      // Level 2: 3 -> 2
+      s_fin = r1[0] ^ r1[1] ^ r1[2];
+      c_fin = ((r1[0] & r1[1]) | (r1[0] & r1[2]) | (r1[1] & r1[2])) << 1;
+
+      // 106-bit Kogge-Stone CPA
+      gg[0] = s_fin & c_fin;
+      pp[0] = s_fin ^ c_fin;
+      for (int l = 0; l < KS_LV; l++) begin
+        for (int i = 0; i < PW106; i++) begin
+          if (i >= (1 << l)) begin
+            gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
+            pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
+          end else begin
+            gg[l+1][i] = gg[l][i];
+            pp[l+1][i] = pp[l][i];
+          end
+        end
+      end
+      prod_sum    = pp[0] ^ {gg[KS_LV][PW106-2:0], 1'b0};
+      s1b_prod106 = s1b_use_prod_q ? prod_sum : 106'd0;
+    end
   end
 
   // ---- Stage 1b -> Stage 1c registers ----

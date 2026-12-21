@@ -32,10 +32,36 @@ module alu
   end
 
   // ---- adder / subtractor (add, sub, sh1add, sh2add, sh3add) ----
-  logic [XLEN_BITS-1:0] add_a, add_res;
+  // Explicit 64-bit Kogge-Stone prefix adder avoids DC synthesizing slow V0P5 ripple/hybrid carry chains
+  // on the alu_ctl_q[add_shamt] -> exe2prf -> prf -> slot_q critical bypass path.
+  localparam int ADD_LV = $clog2(XLEN_BITS);
+  logic [XLEN_BITS-1:0] add_a, add_b, add_res;
   always_comb begin
-    add_a   = opa_w << ctl.add_shamt;
-    add_res = ctl.sub ? (add_a - opb) : (add_a + opb);
+    logic [XLEN_BITS-1:0] gg [ADD_LV+1];
+    logic [XLEN_BITS-1:0] pp [ADD_LV+1];
+    unique case (ctl.add_shamt)
+      2'd0:    add_a = opa_w;
+      2'd1:    add_a = {opa_w[XLEN_BITS-2:0], 1'b0};
+      2'd2:    add_a = {opa_w[XLEN_BITS-3:0], 2'b0};
+      default: add_a = {opa_w[XLEN_BITS-4:0], 3'b0};
+    endcase
+    add_b = ctl.sub ? ~opb : opb;
+    pp[0] = add_a ^ add_b;
+    gg[0]    = add_a & add_b;
+    // Exact carry-in injection: g'[0] = g[0] | (p[0] & cin), with c[i+1] = g'[i]
+    gg[0][0] = (add_a[0] & add_b[0]) | (pp[0][0] & ctl.sub);
+    for (int l = 0; l < ADD_LV; l++) begin
+      for (int i = 0; i < XLEN_BITS; i++) begin
+        if (i >= (1 << l)) begin
+          gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
+          pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
+        end else begin
+          gg[l+1][i] = gg[l][i];
+          pp[l+1][i] = pp[l][i];
+        end
+      end
+    end
+    add_res = pp[0] ^ {gg[ADD_LV][XLEN_BITS-2:0], ctl.sub};
   end
 
   // ---- comparators (slt/sltu and min/max family share them) ----

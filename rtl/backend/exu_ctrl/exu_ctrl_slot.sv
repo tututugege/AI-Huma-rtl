@@ -77,15 +77,27 @@ module exu_ctrl_slot
     end
   end
 
+  logic [N_FU-1:0]          fu_match_q, fu_match_d, fu_occ_q, fu_occ_d;
   for (genvar f = 0; f < N_FU; f++) begin : g_fu
     localparam int PORT = xc_fu_port(f);
     localparam logic [31:0] KIND_OPS = 32'(xc_kind_mask(xc_fu_kind(f)));
-    logic match;
+    logic in_match;
     always_comb begin
-      match      = KIND_OPS[slot_q[PORT].op];
-      fu_en[f]   = port_live[PORT] && match;
-      fu_occ[f]  = valid_q[PORT] && match;
-      fu_inst[f] = slot_q[PORT];
+      in_match      = KIND_OPS[iss_inst[PORT].op];
+      fu_match_d[f] = port_load[PORT] ? in_match : fu_match_q[f];
+      fu_occ_d[f]   = port_load[PORT] && in_match;
+      fu_en[f]      = port_live[PORT] && fu_match_q[f];
+      fu_occ[f]     = fu_occ_q[f];
+      fu_inst[f]    = slot_q[PORT];
+    end
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        fu_match_q[f] <= 1'b0;
+        fu_occ_q[f]   <= 1'b0;
+      end else begin
+        fu_match_q[f] <= fu_match_d[f];
+        fu_occ_q[f]   <= fu_occ_d[f];
+      end
     end
   end
 
