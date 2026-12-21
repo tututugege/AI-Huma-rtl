@@ -17,7 +17,7 @@ depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile
 2. 接收 EXU 的 5 路物理 AGU 地址请求（`exe2lsu_agu`）与 2 路 store 数据（`exe2lsu_sdu_req_*`），查 DTLB（`lsu2mmu_*` / `mmu2lsu_*`，含预存 `_mmio` 与 `_paddr ± 1`），在 L2a 对 STQ 与 `lp_wcb` 做部分地址 CAM / 转发查询，向 DCache 发 load 读请求（首次与已翻译重放直接用 `VA[13:3]` VIPT 并行索引）；
 3. 处理 DCache 响应、STLF / Micro-WCB 前递确认、停车/唤醒/重放、load 写回（`lsu2exe_wb_valid` 等，首次写回即释放 `ReplayQueue[24]`）与 14 路消费者唤醒（`lsu2iss_wake_*`）；
 4. 管理 store 生命周期：STA / STD 到齐后经 `lsu2exe_sta_wb_valid` 向 ROB 报完成；ROB 提交后每拍最多 4 条连续队首已提交 store 原子入队 `lp_wcb[4]` 并经 `wcb_enq_pop` 退休出 STQ；`lp_wcb` 通过 1 个 DCache store 口发出 64B 整行写（512b 数据 + 64b 字节使能）；
-5. MMIO（未缓存）load/store 走唯一未缓存单元 `lp_unc`；LR/SC 用预约寄存器 `lsu_lrsc`；
+5. MMIO（未缓存）load/store 走唯一未缓存单元 `lp_unc`；LR/SC 用预约寄存器 `lsu_lrsc`（接入晚一拍 `rob_bcast_flush` 清除推测 `LR` 保留，接入晚一拍 `rob_bcast_exception` 在任何异常/中断陷入时无条件清除保留，与 `function-model` 对齐关闭 R-7）；
 6. 访存相关性推测（固定开）：load 经 Store Sets（`lp_mdp` 512 项）选择性越过未知地址老 store，侧挂 `lp_rawq[64]` 做 1 拍寄存 Post-DTLB 32-bit PA 违例检查，违例项经 `lsu2exe_vio_req[NST]` 通知 ROB 置位 `flush_self`；
 7. 处理晚一拍 `rob_bcast_flush`、本拍 `rob_flush_now`（仅限定同拍提交 store）与 9-bit `{rob_flag, rob_idx}` 误预测循环年龄截断。
 

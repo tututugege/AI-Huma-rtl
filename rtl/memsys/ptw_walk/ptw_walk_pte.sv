@@ -19,10 +19,12 @@ module ptw_walk_pte import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   wire r = pte_w[1];
   wire w = pte_w[2];
   wire x = pte_w[3];
-  // Sv39: bits 63:54 are reserved (Svnapot / Svpbmt are not implemented)
-  wire rsvd_hi     = (pte_w[63:54] != 10'd0);
-  wire reserved    = !v || (!r && w) || rsvd_hi;
-  wire is_leaf_enc = r || x;
+  // Sv39: bits 63:54 are reserved (Svnapot / Svpbmt not implemented), and bits 53:30 exceed the
+  // 32-bit physical address space (PA >= 4 GiB) -> fault (aligned with function-model).
+  wire rsvd_hi       = (pte_w[63:30] != 34'd0);
+  wire non_leaf_rsvd = pte_w[7] || pte_w[6] || pte_w[4];  // D / A / U reserved on non-leaf PTE
+  wire reserved      = !v || (!r && w) || rsvd_hi;
+  wire is_leaf_enc   = r || x;
   // the ppn bits below a superpage's level must be zero
   logic misaligned;
   always_comb begin
@@ -42,7 +44,7 @@ module ptw_walk_pte import memcpu_pkg::*; import ttg_cfg_pkg::*; (
     end else if (is_leaf_enc) begin
       fault = misaligned;
       leaf  = !misaligned;
-    end else if (level == '0) begin
+    end else if (level == '0 || non_leaf_rsvd) begin
       fault = 1'b1;
     end else begin
       pointer = 1'b1;

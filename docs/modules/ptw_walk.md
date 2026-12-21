@@ -26,7 +26,7 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 1. **客户侧**（每个 TLB 一份）：锁存请求（DTLB 侧为 `dtlb_q[DTLB_WALK_SLOTS]` 4 槽并发队列，ITLB 侧为单槽），维护"挂起 / 在途 / 响应有效"状态，将响应寄存后给 TLB；
 2. **统一 L2 TLB + Sv39 PWC**（`ptw_walk_l2tlb`）：**2048 项** 4 路组相联 4KB 页 STLB（**512 组 × 4 路**，66-bit 无损压缩 `{root(20), vpn[26:9](18), ppn(20), perm(8)}`，索引 `vpn[8:0] ^ vpn[17:9]`，3-bit 树 PLRU，**4 × `sm12_hsrf_512x72_wm`**）+ 8 项大页 CAM（2MB/1GB，轮转替换）+ **32 项** Sv39 非叶页表项缓存 PWC（L2/L1 指针，轮转替换）；在 `sfence_flush`（`rob_bcast_fence`）时全清有效位；
 3. **遍历器状态机**：选客户 → 1 拍 `PW_STLB_LK` 查 STLB/SP/PWC（命中 STLB/SP 直接发布叶子、总延迟 2 拍；命中 PWC L1 跳至 0 级单次读、命中 PWC L2 跳至 1 级两次读；全缺失则从 2 级开始）→ 读页表项 → 发布结果并回填 STLB/PWC；
-4. **PTE 判断**：无效、`W` 无 `R`、保留位、未对齐的大页、级别 0 上还是指针，都是缺页；有 `R` 或 `X` 是叶子；其余是指向下一级的指针。
+4. **PTE 判断**：无效、`W` 无 `R`、保留位（`pte[63:54]` 及 32 位物理地址越界 `pte[53:30]`）、非叶 PTE 保留位（`D/A/U`，`pte[7]/pte[6]/pte[4]`）、未对齐的大页、级别 0 上还是指针，都是缺页；有 `R` 或 `X` 是叶子；其余是指向下一级的指针。
 
 模型对应一个调度单元 `ptw_block`（`MemPtwBlock::comb_request`：TLB 的请求进、读请求出；`comb_feedback`：授权 / 事件 / 唤醒进、更新状态、消耗 TLB 的请求）。
 

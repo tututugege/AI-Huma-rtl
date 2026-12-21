@@ -17,6 +17,7 @@ module lp_core
   input  logic [ROBW-1:0]     cm_rob_idx [NCM],
   input  logic [NCM-1:0]      cm_rob_flag,
   input  logic                rb_flush,
+  input  logic                rb_exception,
   input  logic                rb_flush_now,   // the flush decided in this cycle: qualifies the store commits
   input  logic                rb_head_valid,
   input  logic [ROBW-1:0]     rb_head_rob_idx,
@@ -656,7 +657,7 @@ module lp_core
                  .lr1_v(lr1_v), .lr1_addr(lr1_addr), .lr1_rob_idx(lr1_rob_idx), .lr1_rob_flag(lr1_rob_flag),
                  .sc_clr(sc_clr),
                  .lr2_v(lr2_v), .lr2_addr(lr2_addr), .lr2_rob_idx(lr2_rob_idx), .lr2_rob_flag(lr2_rob_flag),
-                 .pf_any(pf_any), .mispred(dec_mispred),
+                 .pf_any(pf_any), .rb_flush(rb_flush), .rb_exception(rb_exception), .mispred(dec_mispred),
                  .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
                  .rsv_valid_q(rsv_valid_q), .rsv_addr_q(rsv_addr_q));
 

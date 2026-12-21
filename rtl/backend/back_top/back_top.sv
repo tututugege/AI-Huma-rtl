@@ -159,7 +159,7 @@ module back_top
 );
 
   // FLUSH_REG delayed flush / fence broadcasts
-  logic rob_flush_q, rob_fence_q, rob_fence_i_q, rob_fence_raw, rob_fence_i_raw;
+  logic rob_flush_q, rob_exc_q, rob_fence_q, rob_fence_i_q, rob_fence_raw, rob_fence_i_raw;
 
   // ---- ftq_ibuf -> idu / prf / rob / dispatch ----
   logic [XLEN_BITS-1:0]          ftq_prf_pc_resp_next_pc [FTQ_PRF_PC_PORT_NUM];
@@ -623,10 +623,12 @@ module back_top
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rob_flush_q   <= 1'b0;
+      rob_exc_q     <= 1'b0;
       rob_fence_q   <= 1'b0;
       rob_fence_i_q <= 1'b0;
     end else begin
       rob_flush_q   <= rob_bcast_flush;
+      rob_exc_q     <= rob_bcast_exception;
       rob_fence_q   <= rob_fence_raw;
       rob_fence_i_q <= rob_fence_i_raw;
     end
@@ -747,7 +749,7 @@ module back_top
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
-    .rob_bcast_flush(rob_flush_q), .rob_flush_now(rob_bcast_flush),
+    .rob_bcast_flush(rob_flush_q), .rob_bcast_exception(rob_exc_q), .rob_flush_now(rob_bcast_flush),
     .rob_bcast_head_incomplete_rob_idx(rob_bcast_head_incomplete_rob_idx),
     .rob_bcast_head_incomplete_valid(rob_bcast_head_incomplete_valid),
     .rob_bcast_head_rob_idx(rob_bcast_head_rob_idx), .rob_bcast_head_valid(rob_bcast_head_valid),

@@ -16,6 +16,7 @@ module lsu
   input  logic [ROB_IDX_WIDTH-1:0] rob_commit_uop_rob_idx [COMMIT_WIDTH],
   input  logic [COMMIT_WIDTH-1:0] rob_commit_uop_rob_flag,
   input  logic rob_bcast_flush,
+  input  logic rob_bcast_exception,
   // the flush decided in this cycle (rob_bcast_flush is delayed by FLUSH_REG): it qualifies this cycle's store commits
   input  logic rob_flush_now,
   input  logic rob_bcast_head_valid,
@@ -214,7 +215,8 @@ module lsu
     .cm_valid(cm_valid_w), .cm_type(rob_commit_uop_type), .cm_amo_op(rob_commit_uop_amo_op),
     .cm_stq_idx(rob_commit_uop_stq_idx),
     .cm_rob_idx(rob_commit_uop_rob_idx), .cm_rob_flag(rob_commit_uop_rob_flag),
-    .rb_flush(rob_bcast_flush), .rb_flush_now(rob_flush_now), .rb_head_valid(rob_bcast_head_valid),
+    .rb_flush(rob_bcast_flush), .rb_exception(rob_bcast_exception), .rb_flush_now(rob_flush_now),
+    .rb_head_valid(rob_bcast_head_valid),
     .rb_head_rob_idx(rob_bcast_head_rob_idx), .rb_hi_valid(rob_bcast_head_incomplete_valid),
     .rb_hi_rob_idx(rob_bcast_head_incomplete_rob_idx), .dec_mispred(dec_bcast_mispred),
     .dec_rob_idx(dec_bcast_redirect_rob_idx), .dec_rob_flag(dec_bcast_redirect_rob_flag),

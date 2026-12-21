@@ -21,12 +21,14 @@ module lsu_lrsc
   input  logic             rob_flag_i,
   input  logic             spec_i,
   input  logic             pf_clear,           // a load or store page fault (comb_tlb_in_*)
+  input  logic             flush_clear,        // delayed rob_bcast_flush (clears speculative LR)
+  input  logic             exc_clear,          // delayed rob_bcast_exception (clears any reservation, R-7)
   input  logic             mispred,
   input  logic [ROBW-1:0]  dec_rob_idx,
   input  logic             dec_rob_flag
 );
   logic alive;
-  assign alive = valid_i && !pf_clear &&
+  assign alive = valid_i && !pf_clear && !exc_clear && !(flush_clear && spec_i) &&
                  !(mispred && spec_i && ttg_rob_younger(rob_idx_i, rob_flag_i, dec_rob_idx, dec_rob_flag));
 
   always_ff @(posedge clk) begin

@@ -21,6 +21,8 @@ module lp_rsv
   input  logic [ROBW-1:0]  lr2_rob_idx,
   input  logic             lr2_rob_flag,
   input  logic             pf_any,
+  input  logic             rb_flush,
+  input  logic             rb_exception,
   input  logic             mispred,
   input  logic [ROBW-1:0]  dec_rob_idx,
   input  logic             dec_rob_flag,
@@ -71,7 +73,8 @@ module lp_rsv
     .valid_q(rsv_valid_q), .addr_q(rsv_addr_q),
     .rob_idx_q(rsv_rob_idx_q), .rob_flag_q(rsv_rob_flag_q), .spec_q(rsv_spec_q),
     .valid_i(rv_i), .addr_i(ra_i), .rob_idx_i(rri_i), .rob_flag_i(rrf_i), .spec_i(rs_i),
-    .pf_clear(pf_any), .mispred(mispred), .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag)
+    .pf_clear(pf_any), .flush_clear(rb_flush), .exc_clear(rb_exception),
+    .mispred(mispred), .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag)
   );
 
 endmodule
