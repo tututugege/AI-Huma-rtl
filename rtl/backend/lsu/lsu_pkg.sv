@@ -73,8 +73,10 @@ package lsu_pkg;
     logic            mmio, pf, ma, lrsc;
   } ldq_fld_t;
 
-  // STQ entry data fields (the state machine and the replay wait are held separately, see lsu_stq_ent)
+  // STQ entry data fields (the state machine and the replay wait are held separately, see lsu_stq_ent).
+  // Keep `ma` at the MSB so the LSB-relative layout of sc_pass..data stays unchanged for soc_tb probes.
   typedef struct packed {
+    logic            ma;
     logic [31:0]     data, vaddr, paddr;
     logic [2:0]      func3;
     logic [PRFW-1:0] dest;
@@ -82,7 +84,7 @@ package lsu_pkg;
     logic            rob_flag;
     logic [BRW-1:0]  br_mask;
     logic [1:0]      replay;
-    logic            data_valid, paddr_valid, pf, ma, suppress, mmio, lrsc, sc_pass;
+    logic            data_valid, paddr_valid, pf, suppress, mmio, lrsc, sc_pass;
   } stq_fld_t;
 
   // LDQ events (one bundle per entry per cycle; "go" is already fully qualified by the queue logic)
