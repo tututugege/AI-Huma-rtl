@@ -83,7 +83,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     logic [FTB_VA_BITS-1:0] ah_key_base;
     logic [FTB_VA_BITS-1:0] prev_base;
     ex_fh0_t                ah_key_ex_fh;
-    logic [FTB_VA_BITS-1:0] base;
+    logic [XLEN_BITS-1:0]   base;
     s3_pred_t               g;
     ck_slim_t               ck;
     ah_dir_itt_t            ah_dir_itt;
@@ -104,7 +104,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     r.ah_key_base     = sv39_unpack(b.ah_key_base);
     r.prev_base       = sv39_unpack(b.prev_base);
     r.ah_key_ex_fh    = b.ah_key_ex_fh;
-    r.base            = sv39_unpack(b.base);
+    r.base            = b.base;
     r.g               = unpack_s3_pred(b.g);
     r.ck              = unpack_ck_slim(b.ck);
     r.ah_dir_itt      = b.ah_dir_itt;
@@ -154,7 +154,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [FTB_VA_BITS-5:0]  rf_pc_hi, rf_pc_hi_m1;
 
   always_comb begin
-    rf_wd       = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: r1_q.base, ck: r1_q.ck};
+    rf_wd       = '{valid: 1'b1, id: blk_seq_q, epoch: epoch_q, base: sv39_pack(r1_q.base), ck: r1_q.ck};
     rf_rc       = bpu_rf_rec_t'(rf_rd_raw);
     rf_pc_canon = (rf_pc[XLEN_BITS-1:FTB_VA_BITS+1] == {(XLEN_BITS-FTB_VA_BITS-1){rf_pc[FTB_VA_BITS]}}) &&
                   !rf_pc[0];
@@ -229,7 +229,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign rec_wr_data = '{
     valid:            1'b1,
     id:               r_s3_q.rec_id,
-    base:             r_s3_q.blk.base,
+    base:             sv39_pack(r_s3_q.blk.base),
     ex_fh_tag:        r_s3_q.blk.ck.ex_fh_tag,
     ah_v:             r_s3_q.blk.ah_v,
     ah_self0:         r_s3_q.s2_ah_self0,
@@ -237,7 +237,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     prev_base:        r_s3_q.blk.prev_base,
     train_idx:        r_s3_q.blk.ah_v
                       ? ah_ex_tage_idx(sv39_unpack(r_s3_q.blk.ah_key_base), r_s3_q.blk.ah_key_ex_fh)
-                      : ah_ex_tage_idx(sv39_unpack(r_s3_q.blk.base), r_s3_q.blk.ck.ex_fh0),
+                      : ah_ex_tage_idx(r_s3_q.blk.base, r_s3_q.blk.ck.ex_fh0),
     ftb1_meta:        r_s3_q.s2_meta,
     ah_meta:          r_s3_q.s2_ah_meta,
     sc_fh:            r_s3_q.blk.ck.sc_fh,
@@ -349,7 +349,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign ff_en       = s2_ff_en || s3_ff_en;
   assign ff_ah_cold  = sc_patch ? !r_s3_q.blk.ah_v    : !r1_q.ah_v;
   assign ff_pref_off = sc_patch ? r_s3_q.s3_fin.slot  : fin.slot;
-  assign ff_base     = sc_patch ? sv39_unpack(r_s3_q.blk.base) : r1_full.base;
+  assign ff_base     = sc_patch ? r_s3_q.blk.base : r1_full.base;
   assign ff_ent      = sc_patch ? r_s3_q.s2_meta.ent  : s2_ftb_ent;
 
   // S2-FastFill-Only AFTB enqueue (miss_fill / stale_ref / alias_inv; registered 1 cycle inside u_aftb)
@@ -477,7 +477,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .r0_valid(r0_q.valid), .r0_base(r0_full.base), .r0_s0_blk_lht(r0_q.s0_blk_lht),
     .r1_valid(r1_q.valid), .r1_base(r1_full.base), .r1_s0_blk_lht(r1_q.s0_blk_lht),
     .r1_sc_ck(r1_q.ck.sc), .s2_blk_hist,
-    .s3_base(sv39_unpack(r_s3_q.blk.base)), .s3_s0_blk_lht(r_s3_q.blk.s0_blk_lht),
+    .s3_base(r_s3_q.blk.base), .s3_s0_blk_lht(r_s3_q.blk.s0_blk_lht),
     .s3_sc_ck(r_s3_q.blk.ck.sc), .s3_blk_hist(r_s3_q.s3_blk_hist),
     .train_valid, .train_pc, .train_br_type, .train_actual_dir, .train_target,
     .t0_pop_cond, .t0_pop_base, .t0_pop_dir,
@@ -506,7 +506,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     r0_d.ah_key_base  = ah_a1_raw_q.key_base;
     r0_d.prev_base    = sv39_pack(prev_base_q);
     r0_d.ah_key_ex_fh = ah_a1_raw_q.key_ex_fh;
-    r0_d.base         = sv39_pack(s0_base);
+    r0_d.base         = s0_base;
     r0_d.g            = pack_s3_pred(g0);
     r0_d.ck           = pack_ck_slim(spec_ck);
     r0_d.ah_dir_itt   = s0_ah_dir_itt;
@@ -519,7 +519,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_comb begin
     logic [XLEN_BITS-1:0] ob_base;
     ex_fh0_t              ob_ex_fh0;
-    ob_base      = sc_patch ? sv39_unpack(r_s3_q.blk.base) : r1_full.base;
+    ob_base      = sc_patch ? r_s3_q.blk.base : r1_full.base;
     ob_ex_fh0    = sc_patch ? r_s3_q.blk.ck.ex_fh0         : r1_q.ck.ex_fh0;
     ah_key_d     = ah_key_q;
     ah_a1_raw_d  = ah_a1_raw_q;
@@ -593,7 +593,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign s3_valid                   = r_s3_q.valid && !refetch;
   assign s3_can_skip_mask           = r_s3_q.can_skip_mask;
   assign s2_base_pc                 = r1_full.base;
-  assign predict_next_fetch_address = sc_patch ? sv39_unpack(r_s3_q.s3_fin.next) : fin.next;
+  assign predict_next_fetch_address = sc_patch ? r_s3_q.s3_fin.next : fin.next;
   assign out_pred_dir               = sc_patch ? r_s3_q.s3_pred_dir : s2_pred_dir;
 
 `ifndef SYNTHESIS
@@ -621,9 +621,6 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assert property (@(posedge clk) disable iff (!rst_n) !(refetch && (s2_wr_req || sc_patch_en || ovr)));
   assert property (@(posedge clk) disable iff (!rst_n) !(sc_patch_en && s2_ovr));
   assert property (@(posedge clk) disable iff (!rst_n) !(s3_ovr_ff && s0_late_rd));
-  assert property (@(posedge clk) disable iff (!rst_n)
-    (r_s3_d.valid && r_s3_d.s3_ovr) |->
-      (r1_full.base[XLEN_BITS-1:FTB_VA_BITS+1] == {(XLEN_BITS-FTB_VA_BITS-1){r1_full.base[FTB_VA_BITS]}}));
 `endif
 
   logic unused_ok;

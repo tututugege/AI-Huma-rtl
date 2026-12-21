@@ -511,6 +511,12 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assert property (@(posedge clk) disable iff (!rst_n)
     nc_next_v_q && (nc_next_idx_q == pd_idx) && mem_q[pd_idx].next_nc
     |-> (unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q) === dbg_next_q[pd_idx]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    mem_q[pd_idx].pc0_nc |->
+      (unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc, nc_pc0_hi_q) === dbg_pc0_q[pd_idx]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    mem_q[pd_idx].next_nc |->
+      (unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q) === dbg_next_q[pd_idx]));
 `endif
 
 endmodule

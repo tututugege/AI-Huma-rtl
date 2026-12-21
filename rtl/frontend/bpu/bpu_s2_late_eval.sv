@@ -381,7 +381,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       ah_key_base:  sv39_pack(r1_q.ah_key_base),
       prev_base:    sv39_pack(r1_q.prev_base),
       ah_key_ex_fh: r1_q.ah_key_ex_fh,
-      base:         sv39_pack(r1_q.base),
+      base:         r1_q.base,
       ck:           pack_ck_slim(r1_q.ck),
       s0_blk_lht:   r1_q.s0_blk_lht
     };
