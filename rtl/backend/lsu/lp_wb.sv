@@ -68,16 +68,13 @@ module lp_wb
   // ---- picks: SC / STA in age order via head_ge_q hi/lo split, free ports (~wbd_v), WBP loads (64->NWBP) ----
   logic [SQ-1:0]  sc_vec, st_vec, sc_live, st_live, sc_hi, sc_lo, st_hi, st_lo;
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [SQW-1:0] st_hi_ix [NST], st_lo_ix [NST];
   logic [1:0]     fr_ix [NLD];
   logic [LQW-1:0] wp_ix [NWBP];
   /* verilator lint_on UNUSEDSIGNAL */
   logic [SQ-1:0]  sc_hi_oh, sc_lo_oh, sc_oh_unrot;
   logic           sc_hi_v, sc_lo_v, sc_any_v;
   logic [SQW-1:0] sc_idx_unrot;
-  logic [SQ-1:0]  st_hi_oh [NST], st_lo_oh [NST], st_oh_unrot [NST];
-  logic [NST-1:0] st_hi_v, st_lo_v, st_pv;
-  logic [1:0]     st_hi_cnt;
+  logic [SQ-1:0]  st_wb_go_vec;
   logic [LQ-1:0]  wp_oh_w [NWBP];
   logic [NWBP-1:0] wp_pv, wp_acc_w;
   logic [NLD-1:0] free1;
@@ -105,11 +102,119 @@ module lp_wb
   assign sc_any_v    = sc_hi_v || sc_lo_v;
   assign sc_oh_unrot = sc_hi_v ? sc_hi_oh : sc_lo_oh;
   ttg_onehot_to_idx #(.N(SQ))   u_sc_ix (.onehot(sc_oh_unrot), .idx(sc_idx_unrot));
-  lp_pickn #(.N(SQ),  .K(NST))  u_st_hi (.vec(st_hi),  .onehot(st_hi_oh), .idx(st_hi_ix), .v(st_hi_v));
-  lp_pickn #(.N(SQ),  .K(NST))  u_st_lo (.vec(st_lo),  .onehot(st_lo_oh), .idx(st_lo_ix), .v(st_lo_v));
   lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
   lp_pickn #(.N(LQ),  .K(NWBP)) u_wp    (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
+
+  // W6A: 16x8 unary thermometer-coded (4b >=1..>=4) Kogge-Stone STA picker + parallel group pre-mux.
+  // Concatenating st_ord = {st_lo, st_hi} eliminates st_hi_cnt / lo_k / hi-lo combine mux;
+  // splitting sta_ctrl (rob/flag/pf) from sta_vaddr removes the fanout-75 select buffer.
+  localparam int STGW     = 8;
+  localparam int STG_HALF = SQ / STGW;      // 8
+  localparam int STG      = 2 * STG_HALF;   // 16
+
+  function automatic logic [3:0] unary_add4(input logic [3:0] a, input logic [3:0] b);
+    logic [3:0] c;
+    c[0] = a[0] | b[0];
+    c[1] = a[1] | b[1] | (a[0] & b[0]);
+    c[2] = a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]);
+    c[3] = a[3] | b[3] | (a[2] & b[0]) | (a[1] & b[1]) | (a[0] & b[2]);
+    return c;
+  endfunction
+
+  function automatic logic [3:0] unary4(input logic [3:0] x);
+    logic p01, p23, g01, g23;
+    p01 = x[0] | x[1];
+    p23 = x[2] | x[3];
+    g01 = x[0] & x[1];
+    g23 = x[2] & x[3];
+    return {g01 & g23, (g01 & p23) | (g23 & p01), g01 | g23 | (p01 & p23), p01 | p23};
+  endfunction
+
+  function automatic logic unary_eq4(input logic [3:0] u, input int k);
+    case (k)
+      0:       return !u[0];
+      1:       return u[0] && !u[1];
+      2:       return u[1] && !u[2];
+      3:       return u[2] && !u[3];
+      default: return 1'b0;
+    endcase
+  endfunction
+
+  logic [3:0] st_gc      [STG];
+  logic [7:0] st_loc_oh  [STG][NST];
+  logic [3:0] st_inc     [5][STG];
+  logic [3:0] st_pre_in  [STG];
+  logic [3:0] st_pre_tot;
+
+  always_comb begin
+    logic [2*SQ-1:0] st_ord;
+    st_ord = {st_lo, st_hi};
+    for (int g = 0; g < STG; g++) begin
+      logic [7:0] x;
+      logic [3:0] lo, hi, u_lo, u_hi;
+      logic [3:0] lo_pre [4];
+      logic [3:0] hi_pre [4];
+      logic [3:0] lo_oh  [NST];
+      logic [3:0] hi_oh  [NST];
+      x    = st_ord[g*STGW +: STGW];
+      lo   = x[3:0];
+      hi   = x[7:4];
+      u_lo = unary4(lo);
+      u_hi = unary4(hi);
+      st_gc[g] = unary_add4(u_lo, u_hi);
+
+      lo_pre[0] = 4'b0000;
+      lo_pre[1] = {3'b000, lo[0]};
+      lo_pre[2] = {2'b00, lo[0] & lo[1], lo[0] | lo[1]};
+      lo_pre[3] = {1'b0, lo[0] & lo[1] & lo[2],
+                   (lo[0] & lo[1]) | (lo[0] & lo[2]) | (lo[1] & lo[2]),
+                   lo[0] | lo[1] | lo[2]};
+      hi_pre[0] = 4'b0000;
+      hi_pre[1] = {3'b000, hi[0]};
+      hi_pre[2] = {2'b00, hi[0] & hi[1], hi[0] | hi[1]};
+      hi_pre[3] = {1'b0, hi[0] & hi[1] & hi[2],
+                   (hi[0] & hi[1]) | (hi[0] & hi[2]) | (hi[1] & hi[2]),
+                   hi[0] | hi[1] | hi[2]};
+      for (int r = 0; r < NST; r++) begin
+        logic [3:0] hi_r;
+        hi_r = 4'b0000;
+        for (int b = 0; b < 4; b++) begin
+          lo_oh[r][b] = lo[b] && unary_eq4(lo_pre[b], r);
+          hi_oh[r][b] = hi[b] && unary_eq4(hi_pre[b], r);
+        end
+        for (int q = 0; q <= r; q++) begin
+          if (unary_eq4(u_lo, r - q)) hi_r = hi_r | hi_oh[q];
+        end
+        st_loc_oh[g][r] = {hi_r, lo_oh[r]};
+      end
+      st_inc[0][g] = st_gc[g];
+    end
+    for (int s = 0; s < 4; s++) begin
+      int step;
+      step = 1 << s;
+      for (int g = 0; g < STG; g++) begin
+        st_inc[s+1][g] = (g >= step) ? unary_add4(st_inc[s][g - step], st_inc[s][g]) : st_inc[s][g];
+      end
+    end
+    st_pre_in[0] = 4'b0000;
+    for (int g = 1; g < STG; g++) st_pre_in[g] = st_inc[4][g - 1];
+    st_pre_tot = st_inc[4][STG - 1];
+
+    st_wb_go_vec = '0;
+    for (int g = 0; g < STG_HALF; g++) begin
+      for (int b = 0; b < STGW; b++) begin
+        logic go_hi, go_lo;
+        go_hi = 1'b0;
+        go_lo = 1'b0;
+        for (int r = 0; r < NST; r++) begin
+          go_hi = go_hi | (st_loc_oh[g][r][b]            && !st_pre_in[g][NST - 1 - r]);
+          go_lo = go_lo | (st_loc_oh[g + STG_HALF][r][b] && !st_pre_in[g + STG_HALF][NST - 1 - r]);
+        end
+        st_wb_go_vec[g*STGW + b] = go_hi | go_lo;
+      end
+    end
+  end
 
   // 1-cycle pre-registered SC request (decouples sq -> u_sc from WBP and wake-up)
   logic           sc_req_v_q;
@@ -130,19 +235,6 @@ module lp_wb
   end
 
   always_comb begin
-    st_hi_cnt = 2'd0;
-    for (int m = 0; m < NST; m++) st_hi_cnt = st_hi_cnt + 2'(st_hi_v[m]);
-    for (int m = 0; m < NST; m++) begin
-      logic [1:0] lo_k;
-      lo_k = (2'(m) >= st_hi_cnt) ? (2'(m) - st_hi_cnt) : 2'd0;
-      if (st_hi_v[m]) begin
-        st_pv[m]       = 1'b1;
-        st_oh_unrot[m] = st_hi_oh[m];
-      end else begin
-        st_pv[m]       = st_lo_v[lo_k];
-        st_oh_unrot[m] = st_lo_oh[lo_k];
-      end
-    end
     for (int m = 0; m < NWBP; m++) wp_acc_w[m] = wp_pv[m] && (nfree_l3 > NF_W'(m));
   end
   assign wp_acc = wp_acc_w;
@@ -401,9 +493,8 @@ module lp_wb
     wb_go = '0;
     for (int p = 0; p < NLD; p++) if (wbd_v[p]) wb_go[wbd_idx[p]] = 1'b1;
     for (int m = 0; m < NWBP; m++) if (wp_acc_w[m]) wb_go = wb_go | wp_oh_w[m];
-    wb_go_s = '0;
+    wb_go_s = st_wb_go_vec;
     sc_go = '0;
-    for (int m = 0; m < NST; m++) if (st_pv[m]) wb_go_s = wb_go_s | st_oh_unrot[m];
     if (sc_fire) begin
       wb_go_s[sc_req_idx_q] = 1'b1;
       if (!sq[sc_req_idx_q].pf) sc_go[sc_req_idx_q] = 1'b1;
@@ -439,30 +530,62 @@ module lp_wb
     end
   end
 
+  // W6A: parallel 8:1 group pre-mux (in parallel with 4-stage Kogge-Stone prefix) + split ctrl/vaddr selects
   typedef struct packed {
-    logic [XLEN_BITS-1:0] vaddr;
-    logic [ROBW-1:0]      rob_idx;
-    logic                 rob_flag;
-    logic                 pf;
-  } lp_sta_wb_t;
-  lp_sta_wb_t sq_sta_v [SQ], sta_sel [NST];
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic            pf;
+  } lp_sta_ctrl_t;
+  localparam int STACW = $bits(lp_sta_ctrl_t);
+
+  lp_sta_ctrl_t         g_sta_ctrl [STG][NST];
+  logic [XLEN_BITS-1:0] g_sta_va   [STG][NST];
   always_comb begin
-    for (int j = 0; j < SQ; j++) begin
-      sq_sta_v[j].vaddr    = sq[j].vaddr;
-      sq_sta_v[j].rob_idx  = sq[j].rob_idx;
-      sq_sta_v[j].rob_flag = sq[j].rob_flag;
-      sq_sta_v[j].pf       = sq[j].pf;
+    for (int g = 0; g < STG; g++) begin
+      int base_g;
+      base_g = ((g < STG_HALF) ? g : (g - STG_HALF)) * STGW;
+      for (int r = 0; r < NST; r++) begin
+        logic [STACW-1:0]     c_acc;
+        logic [XLEN_BITS-1:0] v_acc;
+        c_acc = '0;
+        v_acc = '0;
+        for (int b = 0; b < STGW; b++) begin
+          lp_sta_ctrl_t c_b;
+          c_b = '{rob_idx: sq[base_g + b].rob_idx,
+                  rob_flag: sq[base_g + b].rob_flag,
+                  pf: sq[base_g + b].pf};
+          c_acc = c_acc | ({STACW{st_loc_oh[g][r][b]}}     & STACW'(c_b));
+          v_acc = v_acc | ({XLEN_BITS{st_loc_oh[g][r][b]}} & sq[base_g + b].vaddr);
+        end
+        g_sta_ctrl[g][r] = lp_sta_ctrl_t'(c_acc);
+        g_sta_va[g][r]   = v_acc;
+      end
     end
   end
-  for (genvar m = 0; m < NST; m++) begin : g_sta
-    ttg_onehot_mux #(.N(SQ), .W($bits(lp_sta_wb_t))) u_stamux (
-      .sel(st_oh_unrot[m]), .data(sq_sta_v), .out(sta_sel[m])
-    );
-    assign sta_valid[m]    = st_pv[m];
-    assign sta_vaddr[m]    = sta_sel[m].vaddr;
-    assign sta_rob[m]      = sta_sel[m].rob_idx;
-    assign sta_rob_flag[m] = sta_sel[m].rob_flag;
-    assign sta_pf[m]       = sta_sel[m].pf;
+
+  always_comb begin
+    for (int m = 0; m < NST; m++) begin
+      logic [STACW-1:0]     c_out;
+      logic [XLEN_BITS-1:0] v_out;
+      lp_sta_ctrl_t         c_sel;
+      c_out = '0;
+      v_out = '0;
+      for (int g = 0; g < STG; g++) begin
+        for (int r = 0; r <= m; r++) begin
+          logic sel_c, sel_v;
+          sel_c = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
+          sel_v = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
+          c_out = c_out | ({STACW{sel_c}}     & STACW'(g_sta_ctrl[g][r]));
+          v_out = v_out | ({XLEN_BITS{sel_v}} & g_sta_va[g][r]);
+        end
+      end
+      c_sel          = lp_sta_ctrl_t'(c_out);
+      sta_valid[m]    = st_pre_tot[m];
+      sta_vaddr[m]    = v_out;
+      sta_rob[m]      = c_sel.rob_idx;
+      sta_rob_flag[m] = c_sel.rob_flag;
+      sta_pf[m]       = c_sel.pf;
+    end
   end
 
 endmodule

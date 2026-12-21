@@ -114,62 +114,52 @@ module lp_l1
     return (k < NS) ? NLD + k : NL + NM - 1 - (k - NS);
   endfunction
 
-  // ---- W2: Parallel DTLB port & load-slot replay allocation (pure-FF precomputed table indexed by (nfs, nf)) ----
-  // Replay allocation over NRP=4 depends only on pure-FF (rp_v, rp_pipe, rp_need) and the two 3-bit counts
-  // (nfs = popcount(free_s), nf = popcount(free_l)), with nf <= nfs <= NLD. Precomputing the 4-step allocation
-  // for all (s, p) pairs purely from FFs removes the 4-stage serial thermometer chain from the late ag/sa.occ path.
+  // ---- W6A: Direct FF-rank DTLB port & load-slot replay allocation (eliminates 3b adders & 5x5x4 table mux) ----
+  // For each replay r, s_rank_r[r] = count{k<r : rp_v[k] && rp_pipe[k]}, np_rank_r[r] = count{k<r : rp_v[k] &&
+  // rp_pipe[k] && !rp_need[k]}, and p_rank_r[r] = count{k<r : rp_v[k] && rp_pipe[k] && rp_need[k]} depend only on
+  // pure FFs. For port-needing replays (rp_need[r]==1), no earlier port-needing replay can have been skipped on
+  // p_left==0, so s_used == s_rank_r[r] and free_l[q] && prank[q]==p_rank_r[r] already guarantees nf > p_rank_r[r]
+  // (zero dependency on nf on the critical port_r_oh -> mmu_req_vaddr path!). For !rp_need[r], earlier port-needing
+  // replays consume min(p_rank_r[r], nf) slots, so s_used == np_rank_r[r] + min(p_rank_r[r], nf).
   logic [NRP-1:0] rp_need;
-  logic [NRP-1:0] tbl_cons       [NLD+1][NLD+1];
-  logic [NLD-1:0] tbl_ut         [NLD+1][NLD+1];
-  logic [NRP-1:0] tbl_slot_oh    [NLD+1][NLD+1][NLD];
-  logic [1:0]     tbl_slot_prank [NLD+1][NLD+1][NLD];
-  logic [NRP-1:0] tbl_port_oh    [NLD+1][NLD+1][NLD];
+  logic [2:0]     s_rank_r  [NRP];
+  logic [2:0]     np_rank_r [NRP];
+  logic [2:0]     p_rank_r  [NRP];
 
   always_comb begin
-    for (int r = 0; r < NRP; r++) rp_need[r] = rp_pipe[r] && !rp_f[r].pa_v;
-    for (int s = 0; s <= NLD; s++) begin
-      for (int p = 0; p <= NLD; p++) begin
-        int s_left, p_left, s_used, p_used, p_eff;
-        p_eff  = (p > s) ? s : p;
-        s_left = s;
-        p_left = p_eff;
-        s_used = 0;
-        p_used = 0;
-        tbl_cons[s][p] = '0;
-        tbl_ut[s][p]   = '0;
-        for (int j = 0; j < NLD; j++) begin
-          tbl_slot_oh[s][p][j]    = '0;
-          tbl_slot_prank[s][p][j] = '0;
-          tbl_port_oh[s][p][j]    = '0;
-        end
-        for (int r = 0; r < NRP; r++) begin
-          logic cons_r, ok_r, take_r;
-          cons_r = rp_v[r] && (s_left > 0) && (!rp_need[r] || (p_left > 0));
-          ok_r   = cons_r && rp_pipe[r];
-          take_r = ok_r && rp_need[r];
-          tbl_cons[s][p][r] = cons_r;
-          if (ok_r) begin
-            tbl_slot_oh[s][p][s_used][r] = 1'b1;
-            tbl_slot_prank[s][p][s_used] = take_r ? 2'(p_used) : 2'd0;
-            s_left = s_left - 1;
-            s_used = s_used + 1;
-          end
-          if (take_r) begin
-            tbl_port_oh[s][p][p_used][r] = 1'b1;
-            tbl_ut[s][p][p_used]         = 1'b1;
-            p_left = p_left - 1;
-            p_used = p_used + 1;
-          end
-        end
+    logic [2:0] sr, npr, pr;
+    sr  = 3'd0;
+    npr = 3'd0;
+    pr  = 3'd0;
+    for (int r = 0; r < NRP; r++) begin
+      rp_need[r]   = rp_pipe[r] && !rp_f[r].pa_v;
+      s_rank_r[r]  = sr;
+      np_rank_r[r] = npr;
+      p_rank_r[r]  = pr;
+      if (rp_v[r] && rp_pipe[r]) begin
+        sr = sr + 3'd1;
+        if (rp_need[r]) pr  = pr  + 3'd1;
+        else            npr = npr + 3'd1;
       end
     end
   end
 
+  function automatic logic [3:0] unary_ge4(input logic [3:0] x);
+    logic p01, p23, g01, g23;
+    p01 = x[0] | x[1];
+    p23 = x[2] | x[3];
+    g01 = x[0] & x[1];
+    g23 = x[2] & x[3];
+    return {g01 & g23, (g01 & p23) | (g23 & p01), g01 | g23 | (p01 & p23), p01 | p23};
+  endfunction
+
   logic [NPH-1:0] used_new, picked;
-  logic [NLD-1:0] free_l, free_s, ut_end;
-  logic [2:0]     nf, nfs;
+  logic [NLD-1:0] free_l, free_s;
+  logic [3:0]     s_ge, p_ge;
+  logic [2:0]     nf_cnt;
   logic [1:0]     srank [NLD], prank [NLD];
   logic [2:0]     port_of [NLD];
+  logic [2:0]     s_used_r [NRP];
   logic [NRP-1:0] slot_r_oh [NLD];
   logic [1:0]     slot_prank [NLD];
   logic [NRP-1:0] port_r_oh [NLD];
@@ -181,9 +171,9 @@ module lp_l1
     free_l = ~used_new[NLD-1:0];
     for (int i = 0; i < NLD; i++) free_s[i] = !ag[i].occ;
 
-    // Parallel 4-bit popcounts and prefix ranks (<=2 gate levels)
-    nfs = 3'(free_s[0]) + 3'(free_s[1]) + 3'(free_s[2]) + 3'(free_s[3]);
-    nf  = 3'(free_l[0]) + 3'(free_l[1]) + 3'(free_l[2]) + 3'(free_l[3]);
+    s_ge   = unary_ge4(free_s);
+    p_ge   = unary_ge4(free_l);
+    nf_cnt = 3'(p_ge[0]) + 3'(p_ge[1]) + 3'(p_ge[2]) + 3'(p_ge[3]);
     srank[0] = 2'd0;
     srank[1] = 2'(free_s[0]);
     srank[2] = 2'(free_s[0]) + 2'(free_s[1]);
@@ -198,16 +188,35 @@ module lp_l1
       for (int q = 0; q < NLD; q++) if (free_l[q] && (prank[q] == 2'(j))) port_of[j] = 3'(q);
     end
 
-    rp_cons = tbl_cons[nfs][nf];
-    ut_end  = tbl_ut[nfs][nf];
-    picked  = '0;
-    for (int k = 0; k < NLD; k++) begin
-      slot_r_oh[k]  = free_s[k] ? tbl_slot_oh[nfs][nf][srank[k]]    : '0;
-      slot_prank[k] = free_s[k] ? tbl_slot_prank[nfs][nf][srank[k]] : 2'd0;
+    for (int r = 0; r < NRP; r++) begin
+      logic [2:0] p_used_b;
+      logic       s_ok_r, p_ok_r;
+      p_used_b    = (p_rank_r[r] < nf_cnt) ? p_rank_r[r] : nf_cnt;
+      s_used_r[r] = rp_need[r] ? s_rank_r[r] : (np_rank_r[r] + p_used_b);
+      s_ok_r      = s_ge[s_used_r[r][1:0]];
+      p_ok_r      = !rp_need[r] || p_ge[p_rank_r[r][1:0]];
+      rp_cons[r]  = rp_v[r] && s_ok_r && p_ok_r;
     end
+
+    for (int k = 0; k < NLD; k++) begin
+      slot_r_oh[k]  = '0;
+      slot_prank[k] = 2'd0;
+      for (int r = 0; r < NRP; r++) begin
+        logic hit_kr;
+        hit_kr = rp_cons[r] && rp_pipe[r] && free_s[k] && (srank[k] == s_used_r[r][1:0]);
+        slot_r_oh[k][r] = hit_kr;
+        if (hit_kr && rp_need[r]) slot_prank[k] = slot_prank[k] | p_rank_r[r][1:0];
+      end
+    end
+
+    picked = '0;
     for (int q = 0; q < NLD; q++) begin
-      port_r_oh[q] = free_l[q] ? tbl_port_oh[nfs][nf][prank[q]] : '0;
-      picked[q]    = free_l[q] && ut_end[prank[q]];
+      port_r_oh[q] = '0;
+      for (int r = 0; r < NRP; r++) begin
+        port_r_oh[q][r] = rp_v[r] && rp_pipe[r] && rp_need[r] &&
+                          free_l[q] && s_ge[s_rank_r[r][1:0]] && (prank[q] == p_rank_r[r][1:0]);
+      end
+      picked[q] = |port_r_oh[q];
     end
   end
 
@@ -300,7 +309,9 @@ module lp_l1
       r_pf = resp_ok && mmu_l_result[k] == RES_FAULT;
       tl_l[k] = '0;
       tl_l[k].hit = l1[k].v && l1[k].need_tlb && r_hit;
-      tl_l[k].pf = l1[k].v && l1[k].need_tlb && r_pf;
+      // W6A: compute tl_l[k].pf directly from mmu_l_result[k] to avoid sharing l_tlb[k][1] fanout-22 buffer
+      tl_l[k].pf = l1[k].v && l1[k].need_tlb && mmu_l_valid[k] &&
+                   (mmu_l_entry[k] == l1[k].ldq) && (mmu_l_result[k] == RES_FAULT);
       tl_l[k].paddr = mmu_l_paddr[k];
       tl_l[k].mmio = mmu_mmio[mmu_l_req_port[k]];
       if (l1[k].need_tlb) begin

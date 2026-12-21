@@ -238,10 +238,9 @@ module lp_ldq_ent
 
   // ---- P5 .. P11: WB free, AGU allocation, DTLB result, MMIO issue, flush / mispred ----
   lp_ld_st_t            st4, st5, st6, st8;
-  logic                 sp_we_eff, tl_hit, tl_pf, kill;
+  logic                 sp_we_eff, tl_hit, tl_pf, tl_mmio, kill;
   logic [31:0]          tl_pa;
-  logic [XLEN_BITS-1:0] vaddr6;
-  lp_tl_t               tl_s;
+  logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_mmio_v;
   logic [ROBW-1:0]      ridx7;
   logic                 rflg7;
   logic [EPW-1:0]       epoch_p1, epoch_nx;
@@ -252,18 +251,23 @@ module lp_ldq_ent
   assign epoch_p1  = f_q.epoch + EPW'(1);
 
   always_comb begin
-    tl_s = '0;
-    for (int k = 0; k < NLD; k++) if (tl_tgt[k]) tl_s = tl[k];
+    tl_pa = '0;
+    for (int k = 0; k < NLD; k++) begin
+      tl_hit_v[k]  = tl[k].hit;
+      tl_pf_v[k]   = tl[k].pf;
+      tl_mmio_v[k] = tl[k].mmio;
+      tl_pa        = tl_pa | ({32{tl_tgt[k]}} & tl[k].paddr);
+    end
+    // W6A: flat one-hot AND-OR for DTLB hit/pf/mmio (replaces 4-level priority loop on tl_s)
+    tl_hit  = |(tl_tgt & tl_hit_v);
+    tl_pf   = |(tl_tgt & tl_pf_v);
+    tl_mmio = |(tl_tgt & tl_mmio_v);
     st4     = wb_go ? LS_EMPTY : st3;
     st5     = ag_we ? LS_PIPE  : st4;
     pipe_st = (st_q == LS_PIPE);
     dcw_st  = (st_q == LS_DCW);
     wb3_st  = (st_q == LS_WB3);
     wbp_st  = is_wb_q;
-    vaddr6  = ag_we ? ag_s.vaddr : ent_vaddr;
-    tl_hit  = tl_s.hit;
-    tl_pf   = tl_s.pf;
-    tl_pa   = tl_s.paddr;
     mmw_ok  = (st_q == LS_MMW) &&
               (rb_hi_valid ? (rb_hi_rob_idx == f_q.rob_idx)
                            : (rb_head_valid && (rb_head_rob_idx == f_q.rob_idx))) &&
@@ -403,10 +407,18 @@ module lp_ldq_ent
                 st_q, rs_raw_we, rs_v, l2_ok, mm_go, rpw_a, f_q.rcause);
   // Bundle C F6 guards: outside BARE va_hi_nz clamp (32'h7fff_ffff, mmio=1), VA is Sv39 canonical & offset matches
   assert property (@(posedge clk) disable iff (!rst_n)
-    (tl_hit && !(tl_s.mmio && (tl_pa == 32'h7fff_ffff))) |->
-      ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa[11:0] == vaddr6[11:0])))
-    else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h", vaddr6, tl_pa);
+    (tl_hit && !(tl_mmio && (tl_pa == 32'h7fff_ffff))) |->
+      ((pf_va[XLEN_BITS-1:39] == {25{pf_va[38]}}) && (tl_pa[11:0] == pf_va[11:0])))
+    else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h", pf_va, tl_pa);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    $onehot0(tl_tgt))
+    else $error("[lp_ldq_ent] tl_tgt not onehot0: %b", tl_tgt);
 `endif
+
+  // W6A: decouple tl_pf as a single clean 2:1 mux at f_q.result/D (same-cycle ag_we && tl_pf uses ag_s.vaddr)
+  logic [XLEN_BITS-1:0] res_no_pf, pf_va;
+  assign res_no_pf = ag_we ? {ag_s.vaddr[XLEN_BITS-1:39], 39'd0} : res9;
+  assign pf_va     = ag_we ? ag_s.vaddr : ent_vaddr;
 
   always_ff @(posedge clk) begin
     f_q.epoch <= epoch_nx;
@@ -423,7 +435,6 @@ module lp_ldq_ent
       f_q.mmio       <= 1'b0;
       f_q.pf         <= 1'b0;
       f_q.lrsc       <= ag_s.lr;
-      f_q.result     <= {ag_s.vaddr[XLEN_BITS-1:39], 39'd0};
       f_q.snap_idx   <= ag_s.snap_idx;
       f_q.snap_flag  <= ag_s.snap_flag;
       f_q.rcause     <= '0;
@@ -444,7 +455,6 @@ module lp_ldq_ent
       f_q.blk        <= blk3;
       f_q.rwait      <= wt9;
       f_q.rtype      <= rt3;
-      f_q.result     <= res9;
       f_q.res_raw    <= raw9;
       f_q.no_l1_spec <= no_l1_spec_p13;
       if (sp_we_eff) begin
@@ -458,12 +468,12 @@ module lp_ldq_ent
     if (tl_hit) begin
       f_q.pa_v  <= 1'b1;
       pa_hi_q   <= tl_pa[31:12];
-      pa_ovf_q  <= tl_s.mmio && (tl_pa == 32'h7fff_ffff);
-      f_q.mmio  <= tl_s.mmio;
+      pa_ovf_q  <= tl_mmio && (tl_pa == 32'h7fff_ffff);
+      f_q.mmio  <= tl_mmio;
     end
+    f_q.result <= tl_pf ? pf_va : res_no_pf;
     if (tl_pf) begin
       f_q.pf      <= 1'b1;
-      f_q.result  <= vaddr6;
       f_q.res_raw <= 1'b0;
     end
   end
