@@ -76,7 +76,7 @@ if [ "$DO_FAULT" = 1 ]; then
   }
 
   echo "=== [FAULT-1] Knife 1: drop s1_lsu_wake in isu_iq_store.sv ==="
-  run_mut k1 isu_iq_store.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("& ~s1_lsu_wake & ~s1_fast", "& ~s1_fast"); assert n!=s; open(p,"w").write(n)'
+  run_mut k1 isu_iq_store.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("~(s1_slow | s1_lsu_wake | s1_fast)", "~(s1_slow | s1_fast)"); assert n!=s; open(p,"w").write(n)'
 
   echo "=== [FAULT-2] Knife 2: drop rr_park_ret in isu_iq.sv ==="
   run_mut k2 isu_iq.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("rr_park_ret[p]    = act && !cn;", "rr_park_ret[p]    = 1'\''b0;"); assert n!=s; open(p,"w").write(n)'

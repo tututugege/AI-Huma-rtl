@@ -218,7 +218,7 @@ module eq_top
           ra = next_rng();
           idx = ra[SQW-1:0];
           st_dis_st[i] = '0;
-          st_dis_st[i].func3    = ra[8:6];
+          st_dis_st[i].func3    = {1'b0, ra[7:6]};
           st_dis_st[i].rob_idx  = ra[16:9];
           st_dis_st[i].rob_flag = ra[17];
           st_dis_st[i].ss_v     = ra[18];
@@ -240,15 +240,16 @@ module eq_top
           st_sdw[k].data     = next_rng();
         end
         for (int k = 0; k < NST; k++) begin
-          logic [63:0] ra, rt;
-          ra = next_rng(); rt = next_rng();
+          logic [63:0] ra, rt, rva;
+          ra = next_rng(); rt = next_rng(); rva = next_rng();
           st_ags[k] = '0;
           st_ags[k].v        = ra[0];
           st_ags[k].stq      = ra[6:1];
           st_ags[k].rob_idx  = r_sq[ra[6:1]].rob_idx;
           st_ags[k].rob_flag = r_sq[ra[6:1]].rob_flag;
-          st_ags[k].vaddr    = next_rng();
-          st_ags[k].func3    = ra[9:7];
+          // F6: legal Sv39 canonical VA (non-canonical PF preservation tested directly in tests/w5c_lsu_eq)
+          st_ags[k].vaddr    = {{25{rva[38]}}, rva[38:0]};
+          st_ags[k].func3    = {1'b0, ra[8:7]};
           st_ags[k].sc       = ra[10];
           st_ags[k].dest     = ra[19:11];
           st_s1_v[k]         = rt[0];
@@ -258,8 +259,27 @@ module eq_top
           st_tl[k].hit       = rt[8] && !rt[9];
           st_tl[k].pf        = rt[9];
           st_tl[k].mmio      = rt[10];
-          st_tl[k].paddr     = {rt[42:11]};
+          st_tl[k].paddr     = {rt[42:23], 12'd0};
           if (st_s1_v[k] && (st_tl[k].hit || st_tl[k].pf || st_tl_miss[k])) st_tl_hits++;
+        end
+        for (int k = 0; k < NST; k++) begin
+          logic [11:0] voff_k;
+          logic        has_sa, ent_va6, ent_pf;
+          has_sa = 1'b0;
+          voff_k = r_sq[st_s1_stq[k]].vaddr[11:0];
+          for (int j = 0; j < NST; j++) begin
+            if (st_ags[j].v && st_ags[j].stq == st_s1_stq[k]) begin
+              has_sa = 1'b1;
+              voff_k = st_ags[j].vaddr[11:0];
+            end
+          end
+          ent_va6 = r_sq[st_s1_stq[k]].va_v || has_sa;
+          ent_pf  = r_sq[st_s1_stq[k]].pf;
+          // Real LSU protocol: DTLB only fires on entries with valid VA and not already faulted;
+          // STA never re-fires on an already-faulted entry.
+          if (r_sq[st_ags[k].stq].pf) st_ags[k].v = 1'b0;
+          if (!ent_va6 || ent_pf)     st_s1_v[k]  = 1'b0;
+          st_tl[k].paddr[11:0] = voff_k;
         end
       end
 
@@ -407,13 +427,20 @@ module eq_top
         $fatal(1);
       end
       for (int j = 0; j < SQ; j++) begin
-        if (d_sq[j] !== r_sq[j] || d_vw[j] !== r_vw[j]) begin
-          $display("FAIL lp_stq[%0d] cyc=%0d sq=%h/%h vw=%h/%h", cyc, j, d_sq[j], r_sq[j], d_vw[j], r_vw[j]);
+        lp_stq_t ds, rs;
+        lp_sta_info_t dv, rv;
+        ds = d_sq[j]; rs = r_sq[j];
+        dv = d_vw[j]; rv = r_vw[j];
+        // F6: paddr[11:0] aliases vaddr[11:0] (va_ext_q preserves [63:39] and data_q stays exact even on pf)
+        if (!ds.pa_v) ds.paddr[11:0] = rs.paddr[11:0];
+        if (!dv.pa_v) dv.paddr[11:0] = rv.paddr[11:0];
+        if (ds !== rs || dv !== rv) begin
+          $display("FAIL lp_stq[%0d] cyc=%0d sq=%h/%h vw=%h/%h", j, cyc, ds, rs, dv, rv);
           $fatal(1);
         end
       end
 
-      // ---- Check 2: lp_rawq 100% bit-exact ----
+      // ---- Check 2: lp_rawq 100% bit-exact (F15: vio_smdp overlays paddr[8:0] when vio==1) ----
       if (d_can_spec !== r_can_spec || d_rawq_v_o !== r_rawq_v_o || d_vio_new !== r_vio_new) begin
         $display("FAIL lp_rawq scalar cyc=%0d can=%h/%h v=%h/%h vio=%h/%h",
                  cyc, d_can_spec, r_can_spec, d_rawq_v_o, r_rawq_v_o, d_vio_new, r_vio_new);
@@ -426,9 +453,15 @@ module eq_top
         end
       end
       for (int r = 0; r < RAWQ; r++) begin
-        if (d_rawq_o[r] !== r_rawq_o[r]) begin
-          $display("FAIL lp_rawq ent[%0d] cyc=%0d %h/%h", cyc, r, d_rawq_o[r], r_rawq_o[r]);
-          $fatal(1);
+        lp_rawq_t dr, rr;
+        dr = d_rawq_o[r]; rr = r_rawq_o[r];
+        if (dr.v || rr.v) begin
+          if (dr.vio || rr.vio) dr.paddr = rr.paddr;
+          else                  dr.vio_smdp = rr.vio_smdp;
+          if (dr !== rr) begin
+            $display("FAIL lp_rawq ent[%0d] cyc=%0d %h/%h", cyc, r, dr, rr);
+            $fatal(1);
+          end
         end
       end
       for (int k = 0; k < NST; k++) begin

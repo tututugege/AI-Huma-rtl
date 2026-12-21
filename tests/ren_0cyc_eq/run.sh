@@ -53,12 +53,11 @@ echo "=== [2/2] ren_0cyc_eq: -DSYNTHESIS + --x-initial unique (NVEC=$NVEC) ==="
 build_and_run synth "$ROOT/rtl/backend/ren" -DSYNTHESIS
 
 if [ "$DO_FAULT" = 1 ]; then
-  echo "=== [FAULT-1] Inject write-bypass bug in ren_free_list (byp_t & byp_h forced 0) ==="
+  echo "=== [FAULT-1] Inject write-bypass bug in ren_free_list (byp_m forced 0) ==="
   mut1="$OUT/mut_fl"
   rm -rf "$mut1" && mkdir -p "$mut1"
   cp "$ROOT/rtl/backend/ren"/*.sv "$mut1/"
-  sed -i 's/assign byp_t     = bank_we\[b_t\] & (bank_wline\[b_t\] == line_t);/assign byp_t     = 1'\''b0;/' "$mut1/ren_free_list.sv"
-  sed -i 's/assign byp_h        = bank_we\[b_h\] & (bank_wline\[b_h\] == line_h);/assign byp_h        = 1'\''b0;/' "$mut1/ren_free_list.sv"
+  sed -i 's/assign byp_m        = bank_we\[b_m\] & (bank_wline\[b_m\] == line_m);/assign byp_m        = 1'\''b0;/' "$mut1/ren_free_list.sv"
   set +e
   build_and_run fault_fl "$mut1" -DSYNTHESIS
   rc1=$?

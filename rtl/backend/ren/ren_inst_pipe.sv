@@ -54,8 +54,8 @@ module ren_inst_pipe
   end
 
   // ---- Stage 1 combinational pre-decode (feeds S2 metadata registers) ----
+  // wr_oh_q[i] shares exact s1_rd_oh[i] expression, reset, and s2_take_new enable (DC CSE merges FFs).
   logic [RAT_NUM-1:0] s1_rd_oh [3*N];
-  logic [RAT_NUM-1:0] s1_wr_oh [N];
   logic [N-1:0]       s1_move_shape, s1_is_branch;
   logic [N-1:0]       s1_hit_dest [N], s1_hit_src1 [N], s1_hit_src2 [N];
 
@@ -65,7 +65,6 @@ module ren_inst_pipe
         s1_rd_oh[i][e]       = (s1_inst_q[i].dest_areg == areg_t'(e));
         s1_rd_oh[N + i][e]   = (s1_inst_q[i].src1_areg == areg_t'(e));
         s1_rd_oh[2*N + i][e] = (s1_inst_q[i].src2_areg == areg_t'(e));
-        s1_wr_oh[i][e]       = (s1_inst_q[i].dest_areg == areg_t'(e));
       end
       s1_move_shape[i] = ren_is_move_shape(s1_inst_q[i].inst_type, s1_inst_q[i].src2_is_imm,
                                            s1_inst_q[i].is_word, s1_inst_q[i].func3, s1_inst_q[i].imm,
@@ -156,7 +155,7 @@ module ren_inst_pipe
         is_branch_q  <= s1_is_branch;
         for (int r = 0; r < 3*N; r++) rd_oh_q[r] <= s1_rd_oh[r];
         for (int i = 0; i < N; i++) begin
-          wr_oh_q[i]        <= s1_wr_oh[i];
+          wr_oh_q[i]        <= s1_rd_oh[i];
           raw_hit_dest_q[i] <= s1_hit_dest[i];
           raw_hit_src1_q[i] <= s1_hit_src1[i];
           raw_hit_src2_q[i] <= s1_hit_src2[i];

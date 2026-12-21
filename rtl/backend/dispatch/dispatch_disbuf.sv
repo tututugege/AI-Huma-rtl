@@ -141,43 +141,39 @@ module dispatch_disbuf
     end
   end
 
-  // ---- pre-registered narrow head_dec_q[0..7]: t=0 head_q rotation + 1-gate fire_oh 9:1 mux ----
-  // Decouples head_dec_d from pop_n/head_d/head_oh_d/bank_hi_d: after late fire arrives, only
-  // 1-gate fire_oh[0..8] + 9:1 onehot mux sits before head_dec_q D-pin (~0.10 ns vs ~0.55 ns).
+  // ---- pre-registered narrow head_dec_q[0..7]: pure-FF buf_win_dec + tail_dec + monotonic binary mux ----
+  // Occupied slots (m < cnt_q) read pure-FF buf_q directly, severing late ren_valid / we_lo / we_hi.
+  // Only empty tail slots (m >= cnt_q) select from enq_rank-compacted ren_inst[*].dec.
+  // Monotonic left-aligned fire[0..7] selects shift_in[0..8] via a 3-stage binary MUX2 tree (fire[7] = 1 MUX2),
+  // eliminating the fanout-~232 fire_oh INV/NAND buffer chain before head_dec_q D-pins.
   logic [DEC_W-1:0] ren_dec_bits [NUM_SLOTS];
   always_comb begin
     for (int j = 0; j < NUM_SLOTS; j++) ren_dec_bits[j] = ren_inst[j].dec;
   end
 
-  logic [DEC_W-1:0] buf_next_dec [DEPTH];
-  for (genvar b = 0; b < NUM_SLOTS; b++) begin : g_wr_dec
-    logic [NUM_SLOTS-1:0] wr_lane_oh;
-    logic [DEC_W-1:0]     bank_wdec;
+  logic [DEC_W-1:0] tail_dec [NUM_SLOTS];
+  for (genvar r = 0; r < NUM_SLOTS; r++) begin : g_tail_dec
+    logic [NUM_SLOTS-1:0] t_sel;
     always_comb begin
       for (int j = 0; j < NUM_SLOTS; j++) begin
-        wr_lane_oh[j] = ren_valid[j] && (enq_rank[j] == tail_k_q[b]);
+        t_sel[j] = ren_valid[j] && (enq_rank[j] == BNK_W'(r));
       end
     end
-    ttg_onehot_mux #(.N(NUM_SLOTS), .W(DEC_W)) u_wr_dec_mux (
-      .sel(wr_lane_oh), .data(ren_dec_bits), .out(bank_wdec)
+    ttg_onehot_mux #(.N(NUM_SLOTS), .W(DEC_W)) u_tdec_mux (
+      .sel(t_sel), .data(ren_dec_bits), .out(tail_dec[r])
     );
-    assign buf_next_dec[b]             = we_lo[b] ? bank_wdec : buf_q[b].dec;
-    assign buf_next_dec[NUM_SLOTS + b] = we_hi[b] ? bank_wdec : buf_q[NUM_SLOTS + b].dec;
   end
 
-  logic [DEC_W-1:0] win_dec [DEPTH];
+  logic [DEC_W-1:0] buf_win_dec [DEPTH];
+  logic [DEC_W-1:0] win_dec     [DEPTH];
   always_comb begin
     for (int m = 0; m < DEPTH; m++) begin
-      win_dec[m] = buf_next_dec[head_q + PTR_W'(m)];
+      logic [BNK_W-1:0] t_off;
+      buf_win_dec[m] = buf_q[head_q + PTR_W'(m)].dec;
+      t_off          = BNK_W'(m) - cnt_q[BNK_W-1:0];
+      win_dec[m]     = (CNT_W'(m) < cnt_q) ? buf_win_dec[m] : tail_dec[t_off];
     end
   end
-
-  logic [NUM_SLOTS:0] fire_oh;
-  assign fire_oh[0] = !fire[0];
-  for (genvar k = 1; k < NUM_SLOTS; k++) begin : g_foh
-    assign fire_oh[k] = fire[k - 1] && !fire[k];
-  end
-  assign fire_oh[NUM_SLOTS] = fire[NUM_SLOTS - 1];
 
   for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_dec_lane
     logic [DEC_W-1:0] shift_in [NUM_SLOTS + 1];
@@ -185,9 +181,27 @@ module dispatch_disbuf
     for (genvar k = 0; k <= NUM_SLOTS; k++) begin : g_sh
       assign shift_in[k] = win_dec[i + k];
     end
-    ttg_onehot_mux #(.N(NUM_SLOTS + 1), .W(DEC_W)) u_dec_sh (
-      .sel(fire_oh), .data(shift_in), .out(dec_bits)
-    );
+    if (NUM_SLOTS == 8) begin : g_bin8
+      logic [DEC_W-1:0] w01, w23, w45, w67, w03, w47, w07;
+      assign w01      = fire[0] ? shift_in[1] : shift_in[0];
+      assign w23      = fire[2] ? shift_in[3] : shift_in[2];
+      assign w45      = fire[4] ? shift_in[5] : shift_in[4];
+      assign w67      = fire[6] ? shift_in[7] : shift_in[6];
+      assign w03      = fire[1] ? w23 : w01;
+      assign w47      = fire[5] ? w67 : w45;
+      assign w07      = fire[3] ? w47 : w03;
+      assign dec_bits = fire[7] ? shift_in[8] : w07;
+    end else begin : g_gen_sh
+      logic [NUM_SLOTS:0] fire_oh;
+      assign fire_oh[0] = !fire[0];
+      for (genvar k = 1; k < NUM_SLOTS; k++) begin : g_foh
+        assign fire_oh[k] = fire[k - 1] && !fire[k];
+      end
+      assign fire_oh[NUM_SLOTS] = fire[NUM_SLOTS - 1];
+      ttg_onehot_mux #(.N(NUM_SLOTS + 1), .W(DEC_W)) u_dec_sh (
+        .sel(fire_oh), .data(shift_in), .out(dec_bits)
+      );
+    end
     assign head_dec_d[i] = dis_dec_t'(dec_bits);
   end
 

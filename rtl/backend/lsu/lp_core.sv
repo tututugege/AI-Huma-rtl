@@ -195,7 +195,7 @@ module lp_core
               .can_spec(can_spec),
               .wcb_valid(wcb_valid), .wcb_line(wcb_line),
               .wcb_bmask(wcb_bmask), .wcb_data(wcb_data),
-              .pl2b_q(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
+              .pl2b_o(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
               .cam_mdp_blk(cam_mdp_blk), .cam_lo_tag(cam_lo_tag),
               .dec_a(l2a_dec), .dec_b(l2b_dec), .wbd_l2b(wbd_l2b), .fwd_data(fwd_data));
 
@@ -204,10 +204,10 @@ module lp_core
       logic rs_l2a_dcw, rs_in_range;
       rs_in_range = (dcl_req_id[p][LMW-1:0] < LMW'(LQ));
       rs_idx[p]   = dcl_req_id[p][LQW-1:0];
-      // Direct registered pipe_st/dcw_st + epoch qualification (cuts 300+ ps lp_ldq l2_ok/rs_ok round-trip)
-      wbd_l2a[p] = (l2a_dec[p].act == L2_WBD) && pipe_st[pl12_q[p].ldq] &&
-                   (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
+      // W5-1b: compute wbd_l2a directly from registered pl12_q (cuts lp_cam -> l2a_dec[1] -> rs_busy -> f_q[result]!)
       wbd_l2b_ep[p] = wbd_l2b[p];
+      wbd_l2a[p] = pl12_q[p].v && (pl12_q[p].tlb == PL12_TLB_PF) && !wbd_l2b_ep[p] &&
+                   pipe_st[pl12_q[p].ldq] && (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
       wbd_l2[p]  = wbd_l2b_ep[p] || wbd_l2a[p];
       rs_l2a_dcw = 1'b0;
       for (int q = 0; q < NLD; q++) begin
@@ -225,9 +225,11 @@ module lp_core
                    ? pl2b_q[p].ldq : (wbd_l2a[p] ? pl12_q[p].ldq : rs_idx[p]);
       wbd_hasdata[p] = wbd_l2b_ep[p]
                        ? 1'b1 : (wbd_l2a[p] ? 1'b0 : 1'b1);
+      // W5-2b: carry faulting vaddr in wbd_data on wbd_l2a (PL12_TLB_PF) so lp_wb reads l3_data_q directly (0.18 ns!)
       wbd_data[p] = wbd_l2b_ep[p] ? fwd_data[p]
-                               : extract_data(dcl_data[p], ldq_q[rs_idx[p]].paddr[OW-1:0],
-                                                     ldq_q[rs_idx[p]].func3);
+                : (wbd_l2a[p]     ? ldq_q[pl12_q[p].ldq].result
+                                  : extract_data(dcl_data[p], ldq_q[rs_idx[p]].paddr[OW-1:0],
+                                                 ldq_q[rs_idx[p]].func3));
     end
   end
 
@@ -668,6 +670,12 @@ module lp_core
   logic unused_alive_post;
   assign unused_alive_post = ^alive_post;
 `ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_wbd_l2a_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      wbd_l2a[p] == ((l2a_dec[p].act == L2_WBD) && pipe_st[pl12_q[p].ldq] &&
+                     (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch)))
+      else $error("[lp_core] W5-1b wbd_l2a[%0d] mismatch vs l2a_dec", p);
+  end
   assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
   // Registered replay invariants justifying rp_pipe = rp_v_q, srp_ok = srp_v_q, and srp_vaddr_q shadow register
   assert property (@(posedge clk) disable iff (!rst_n)

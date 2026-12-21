@@ -38,7 +38,7 @@ depth: 12nm PDK 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `SMIC12_ULVT=0`)：同口�
 | FTQ 满 | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1` 或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（15 是字面量） |
 | PRF / ROB / Train pc 读口 | 4 / 1 / 1（EXP-109 取消 8 路提交读口，改单口 `train_ptr` 原地排空） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
 | 原地训练元数据（`ftq_bpu`） | 每项 +21b：`need_train_mask_q[15:0]` + `end_off_q[3:0]` + `end_taken_q`（整删 `ftq_meta.sv` 74b/项） | `ftq_bpu.sv` |
-| pc 存储项 `ftq_pc_ent_t` | 按字段 161 位：`pc0` 64、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_pc` 64 | `ftq_pc.sv` |
+| pc 存储项 `ftq_pc_ent_t` | Wave 5 F4：111 位（`pc0_va` 38、`pc0_nc` 1、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_va` 38、`next_nc` 1）+ 2×26b 非规范侧寄存器（`nc_pc0_hi_q`/`nc_next_hi_q`） | `ftq_pc.sv` |
 | Store Set 下标 `mdp` | `pc[SLOT_SHIFT +: 9] ^ pc[SLOT_SHIFT + 9 +: 9]` | `LSU_MDP_BITS = 9`、`SLOT_SHIFT = 1` |
 
 ## 3. 接口
@@ -143,6 +143,12 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序 + Bundle B `F4`）：
+  1. **`ftq_bpu.sv`（`W5-3`）**：新增 16-FF `train_mask_cur_q` 缓存当前 `train_idx` 的 16 位训练位图（`!train_active` 时直接跟进 `need_train_mask_q[train_idx]` 与未提交写前递；`train_active && !train_adv` 原地更新为 `tr_rem`；`train_adv` 预装载 `need_train_mask_q[train_idx+1]` 并前递未提交写），写回 `need_train_mask_q[train_idx]` 简化为 `train_force_evict ? '0 : tr_rem`，彻底切断 `train_ptr_q -> 64:1 mux -> ttg_first_set -> 64×16 D-pin` 关键路径（附 SVA 断言 `train_mask_cur_q === need_train_mask_q[train_idx]` 及未提交写互斥）；
+  2. **`ftq_pc.sv`（Bundle B `F4`）**：`ftq_pc_ent_t` 中 `pc0`/`next_pc` 由 64b 压缩至 38b Sv39（`pc[38:1]`）+ 1b `noncanon`（`161b → 111b`，−50b/项；F64 净省 3,148 FF / F128 净省 6,348 FF），配合独立 `nc_pc0_hi_q`/`nc_next_hi_q`（各 26b：`{pc[63:39], pc[0]}` + 有效位与最老索引追踪）完整无损保留 `page_fault_inst` 的 64b `sepc`/`stval`；同步将已废弃的 `dis_is_rvc[8]` 输出置 0 消除 8 路 16:1 选路（保持外部端口不变），并附 SVA 验证非规范 round-trip；
+  3. **`ibuf.sv`（`W5-8`）**：空旁路 `bp_pay` 归并改为按 `lo_cnt` 比特分级的平衡 `MUX2` 树（降低 `lo_cnt[1]` 扇出与串联门级），缩短 `front2ftq_valid -> ibuf2idu_entry` 关键路径。
+  - **实测验证（12nm PDK Tier 2c DC `ULVT=0`/8C，`CHAR_TCL_MISSES=0`）**：vs `w4e_g3_r2_dc/ftq_ibuf_cand`（`8a90296`），面积 `58,008.03 → 49,011.66 µm²`（**−8,996.37 µm² / −15.5%**，Seq `18,563 → 15,445` **−3,118 FF**），总 WNS `−0.49 → −0.47 ns`（+20 ps，仅剩 0 级 IO 路径），`reg2reg` WNS `−0.47 → −0.40 ns`（**+70 ps**，`need_train_mask`/`train_mask_cur` 在 `paths_top.json` 命中为 0），TNS `−6,970.73 → −5,541.64 ns`（−20.5%），违规路径 `20,616 → 16,289`；Hold 违规 0；8T `fm_gate 78/78 PASS`（0 周期差），`lint` 0 警告。
 
 - 2026-12-17（合入 `rtl/bpu-late-s3` + `FT-002` `pd_head` 前递对齐）：`ftq_ptr` 新增寄存比较输出 `pd_at_s2_m1 = (pd_ptr_q == s2_ptr_q - 1)` 经 `ftq2fe` 回传前端；`ftq_pc` 新增与 `s2_wr_en` 互斥的 `sc_patch_en` 写入 `mem_q[s2_idx - 1].{pred_taken, next_pc}` 并同步前递至 4 路 `pd_head_*_d` 缓存候选（附 SVA 互斥与 `pd_head_*_q === mem_q[pd_idx]` 断言）。
 

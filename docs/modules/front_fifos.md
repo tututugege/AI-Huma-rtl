@@ -83,6 +83,8 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 ## 10. 变更记录
 
+- 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序）：`inst_fifo.sv` 写入侧 `w_kind[i]` 改由直译 `wr_entry.half[i]` 的轻量函数 `decode_br_kind_fast` 生成（完全绕开 `rvc_expand` 与跨槽 `half[i+1]` 依赖；`BR_RET` 仅在 32b `JALR` `rd==0` 时延后至 `front_head_fix.sv` 由纯 FF `pre_inst[i]` 完成，RVC `C.JR ra` 仍当场直出 `BR_RET`），`pre_comp_kind` 同步移至 `front_head_fix.sv` 由纯 FF `pre_comp_word` 解码，不改 `front_pkg.sv` 结构体位宽。`front_top_r2` `paths_top.json` 中 `pre_kind` 命中归 0；`w5a_fe_eq`（sim/synth + 4/4 FI）、`lint` 0 警告、8T `fm_gate 78/78 PASS`（0 周期差）。
+
 - 2026-12-20（Wave 4 W4-9 `rtl/w4a-fe-ftq`）：将 `front_head_fix` 中仅依赖 `inst_fifo_entry_t` 的纯输入运算（16 路 `rvc_expand` 展开指令 `s1_inst[16]`、`s1_rvc`、4 轮 Kogge-Stone `s1_sa`/`s1_sb`、`s1_kind[16]`、`s1_last_oh`、`s1_up_ok`、`s1_seq`、`comp_word`/`comp_kind`）前移至 4 项 `inst_fifo` 写入侧预译码并存入 `inst_fifo_entry_t`（`head_q` 纯 FF 直出至 `front_head_fix`），严格 0 周期等价，大幅压缩 `inst_fifo -> front_head_fix -> ibuf -> idu -> ren` 关键路径。
 
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`inst_fifo.sv` 新增队首预取寄存器，消除从 16 项阵列做 16:1 宽读（371 位/项）后再进入预译码的组合串链（0 周期变化）。

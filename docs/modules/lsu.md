@@ -3,8 +3,8 @@ module: lsu
 area: backend
 rtl: rtl/backend/lsu
 model: trace-model back-end/Lsu/RealLsuPipe.cpp、LsuPipeOutputs.cpp、LsuPipeWriteback.cpp、LsuPipeTranslate.cpp、LsuPipeRequests.cpp、LsuPipeInternal.h、include/RealLsu.h、include/RealLsuPipe.h（调度单元 `back.lsu`，类 `RealLsu`，阶段 `comb_outputs / comb_writeback / comb_translate / comb_requests / comb_commit_store`）
-status: Opt-4B Micro-WCB + Wave 3D/4C 整核已验证（`lint`/`lint_chip`/`lint_soc` 0，`lp_wcb_eq` / `lp_l2_eq` / `w3d_lsu_exu_eq` / `l1d_vipt_eq` PASS，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期差，`soc_gate` 10/10 PASS，Linux 26/26 窗 PT/UP 100% 全等）
-depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667ns`, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：Opt-4B `lsu` `198,921.4 µm²` / WNS `−0.7903 ns` / reg2reg `−0.78 ns` / DRC `0/0/0`；Wave 3D `lsu` `199,062.5 µm²`（`+0.07%`）/ TNS `−23,626.6 ns`（`+708.9 ns`），`exe2lsu_agu → lsu2dcache` 与 `u_ldq → lsu2iss` WBP 全部退出 Top-100（`lp_l1+lp_l1b` 独立 4C CPL `0.54 ns` WNS `0.00 ns`）
+status: Opt-4B Micro-WCB + Wave 3D/4C/5C 整核已验证（`lint`/`lint_chip`/`lint_soc` 0，`w5c_lsu_eq`/`lp_wcb_eq`/`lp_l2_eq`/`w3d_lsu_exu_eq`/`l1d_vipt_eq` PASS，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 PASS 0 周期差，`soc_gate` 10/10 PASS，Linux 26/26 窗 PT/UP 100% 全等）
+depth: 12nm PDK 正式 Tier-2c DC（`ssg_v0p72_-40c_ccs`, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667ns`, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：Wave 5C `w5c_lsu_dc_r3` `190,291.7 µm²`（`−4.01%` / `−2,083 FF`）/ TNS `−13,183.5 ns`（`+367.3 ns`）/ DRC `0/0/0`，`u_cam → f_q[result]` 断链、`l3_data_q → wb` `0.14 ns MET`（`WNS −0.69 ns` 受外部 `in_del=0.92 ns` `dcache2lsu_load_resps_data` 主导）
 ---
 
 # lsu 设计文档
@@ -160,6 +160,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 | **Opt-4B `lsu`（8C Tier-2c）** | 4×64B `lp_wcb` 替 `lp_wbuf`、DCache Store `3→1`、`srp_vaddr_q` 预锁存、`rp_pipe = rp_v_q` | `198,921.4 µm²` / WNS `−0.7903 ns`（vs 基线 `−0.7944 ns`, `+4.1 ps`）/ reg2reg `−0.78 ns` / DRC `0/0/0`；与 `dcache` 合计净省 `−26,031.9 µm²`（`−5.40%`） |
 | **Wave 3D `lsu`（8C Tier-2c）** | `W2+W9b`（预查 Bloom/Kill + `mmu_mmio` + 晚 `tlb_ok` 推 D 端）、`W10A`（`vio_req_q` + ROB 门控）、`W10B`（`is_wb_q` + 分层 WBP mux）、`W10C`（`is_rdy_q` + 标量门控） | `199,062.5 µm²`（`+0.07%`）/ TNS `−23,626.6 ns`（`+708.9 ns`）；`lp_l1+lp_l1b` 独立 4C CPL `0.54 ns` WNS `0.00 ns`、`lp_rawq` `vio_req_q→vio_req` `0.05 ns`、`lp_wb` CPL `0.54 ns` |
 | **Wave 4C（W4-5 + W4-6A/B）** | `lp_stq` `s1_stq_oh` + `en_wbp_*` 预计算；`lp_wake` 去出站冗余门控 + `l2_sw_base` 优先；`lp_rawq` `64→16\|s2_q\|16→1` + 组胜者 `kill_exist` | 消除 Store AGU→DTLB→`wbp` 尾段、`wbd_l2b_ep`（`~390 ps`）与 `f_q[epoch]→s3_q` 39 级瓶颈 |
+| **Wave 5C（W5-1/2/11 + F6/F15）** | `lp_ldq_ent`/`lp_core` 解耦 `rs_raw_we` 与 `l2_ok`（`LS_PIPE` 门控 `l2_ok && !l2_is_b && f_q.pa_v`）、`wbd_l2a` 直送缺页 VA、`lp_wb` 去死分支；`lp_stq_ent`/`lp_cam` 预选 `pa_hi` + 4×16 分组；Bundle C `F6/F15` 瘦身 | `190,291.7 µm²`（`−4.01%`）/ `42,532` FF（`−2,083`）/ TNS `−13,183.5 ns`（`+367.3 ns`）/ DRC `0/0/0`；`u_cam → f_q[result]` 清零、`l3_data_q → wb` `0.14 ns MET` |
 
 （`lsu_char.tcl` 残留的 W3a 前 `lsu2mmu_req_vaddr` `1.00 ns` 外延随 `back_top` 集成时与 `tlb_mmu` W3a 同步消除。）
 
@@ -171,7 +172,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 8. 验证
 
-- **模块级随机对拍 + 故障注入**：`tests/lp_wcb_eq/`（200k×2 拍 + 3/3 FI）、`tests/lp_l2_eq/`（100,064×2 拍 + 3/3 FI）、`tests/w3d_lsu_exu_eq/`（100k×2 拍 + 4/4 FI）、`tests/lsu_w2_walls_eq/`（`lp_cam`/`lp_rawq`/`lp_stq` 各 200k 拍 + FI）、`tests/lp_ptr_0cyc_eq/`（200k 拍 + FI）。
+- **模块级随机对拍 + 故障注入**：`tests/w5c_lsu_eq/`（`D1–D4` + 30k×2 + 4/4 FI）、`tests/lp_wcb_eq/`（200k×2 拍 + 3/3 FI）、`tests/lp_l2_eq/`（100,064×2 拍 + 3/3 FI）、`tests/w3d_lsu_exu_eq/`（100k×2 拍 + 4/4 FI）、`tests/lsu_w2_walls_eq/`（`lp_cam`/`lp_rawq`/`lp_stq` 各 200k 拍 + FI）、`tests/lp_ptr_0cyc_eq/`（200k 拍 + FI）。
 - **整核门禁**：`scripts/lint.sh`（42 目录 + `lint_chip` + `lint_soc`）0 告警；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `scripts/fm_gate.sh` **78/78 PASS**（逐程序 0 周期差，含 `directed/memspec_*`、`memspec_storeset`、`lsu_wbp_stlf`）；`scripts/soc_gate.sh` **10/10 PASS**；`rv64gc` Linux **26/26 窗**（145.6M 指令）PT/UP 100% 全等。
 - **SVA（`sva/sva_lsu.sv`，`SOC_SVA=1`）**：bind 至 `lp_core`，检查 `count_q <= SQ`、`ccount_q <= count_q`、空闲计数上界、`o_committed_store_pending == ((ccount_q != 0) || wcb_any_valid)`、STQ 连续提交与 `pre_wr_oh` 独热等不变量。
 - **定位工具**：`tb/core/core_tb.cpp` 支持 `SOC_TB_LSUEVT=1` 打印逐拍边界事件，对齐模型 `LSU_PIPE_EVT`。
@@ -182,6 +183,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
+- **2026-12-21（`rtl/wave5-1ghz`，Wave 5C + `152ebd8`）**：`W5-1/1b`（`rs_raw_we` 与 `l2_ok` 解耦、`LS_PIPE` 分支门控 `l2_ok && !l2_is_b && f_q.pa_v` 修复 `s20` `!pa_v` 覆写、`wbd_l2a` 直取 `pl12_q`）、`W5-2/2b`（`lp_wb` 去死分支、`l3_data_q` 直存缺页 VA）、`W5-11`（`lp_stq_ent` 预选 `pa_hi`、`lp_cam` 4×16 分组去冗余比较）与 Bundle C `F6/F15` 瘦身（`lp_ldq_ent` `vaddr[63:39]` 暂存 `f_q.result`、`lp_stq_ent`/`lp_rawq`/`lp_l2` 压缩，端口重命名 `pl2b_o`）；`lsu` Tier-2c `190,291.7 µm²`（`−4.01%` / `−2,083 FF`）、TNS `+367.3 ns`、DRC `0/0/0`，`fm_gate` 78/78 0 差、Linux 26/26 全等。
 - **2026-12-19（`rtl/w4c-lsu-pf`，Wave 4C）**：W4-5（`lp_stq` `s1_stq_oh` 预译码 + `lp_stq_ent` `en_wbp_*` 提前计算，0 周期）；W4-6A（`lp_wake` 出站去冗余门控 + `l2_sw_base` 优先脱离 `wbd_l2b_ep`）；W4-6B（`lp_rawq` `64→16|s2_q|16→1` + 组胜者 `kill_exist`，0 周期）。
 - **2026-12-18（`rtl/w3d-lsu-exu-timing`，Wave 3D）**：W2+W9b（Bloom/Kill 预查 + DTLB 预存 `mmu_mmio` + 晚 `tlb_ok` 推 D 端）、W10A（`lp_rawq` `vio_req_q` + ROB 提交门控）、W10B（`is_wb_q` + 分层 WBP mux）、W10C（`is_rdy_q` + `lp_rp` 标量门控）；8C `lsu` Tier-2c TNS `+708.9 ns`，`fm_gate` 78/78 0 周期差。
 - **2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B）**：新增 `lp_wcb.sv`（4×64B VIPT `2b vcolor` 安全、6-FF 年龄矩阵、纯 `pcur` 入队、L2b 前递 + `RC_SBUF`、1 口 512b/64b 写）替换 `lp_wbuf.sv`；`lp_ptr` 原子退休 `wcb_enq_pop`；`lp_rp` 预锁存 `srp_vaddr_q`、`lp_core` 直用 `srp_ok/rp_pipe`；`lsu` 面积 `198,921.4 µm²` / WNS `−0.7903 ns`（与 `dcache` 合计净省 `−26,031.9 µm²`）；SPEC06 386 `+0.54%` / SPEC17 124 `+0.18%`。

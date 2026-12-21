@@ -1128,7 +1128,7 @@ module tb_bpu_s3_late
         // Check bpu_s2_late_eval s3_ovr exact disagree invariant
         begin
           logic exp_dis;
-          exp_dis = pred_differs(le_r_s3_d.s3_fin, le_s2_fin);
+          exp_dis = pred_differs(unpack_s3_pred(le_r_s3_d.s3_fin), le_s2_fin);
           if (le_r_s3_d.s3_ovr && !exp_dis) begin
             $display("FAIL [s2_late_eval] cyc=%0d s3_ovr=1 but pred_differs=0", cyc);
             nerr++;

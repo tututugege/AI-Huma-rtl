@@ -107,43 +107,101 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       assign p2[0] = '0;
       assign p3[0] = '0;
 
-      for (genvar s = 0; s < STAGES; s++) begin : g_stage
-        localparam int HALF = 1 << s;
-        for (genvar r = 0; r < NP; r++) begin : g_elem
-          if ((r & HALF) != 0) begin : g_comb
-            localparam int L = (r & ~(HALF - 1)) - 1;
-            assign p1[s + 1][r] = p1[s][L] | p1[s][r];
-            assign p2[s + 1][r] = p2[s][L] | p2[s][r] | (p1[s][L] & p1[s][r]);
-            assign p3[s + 1][r] = p3[s][L] | p3[s][r] | (p2[s][L] & p1[s][r]) | (p1[s][L] & p2[s][r]);
-          end else begin : g_pass
-            assign p1[s + 1][r] = p1[s][r];
-            assign p2[s + 1][r] = p2[s][r];
-            assign p3[s + 1][r] = p3[s][r];
-          end
-        end
-      end
+      if ((K == 4) && (PAIR_N > 0) && (PAIR_N < NP)) begin : g_k4_split
+        // Compute ALU PAIR_N prefix (pair-only dedup, 1 comp max) in parallel with AGU/STD tail prefix
+        // (4-way dedup OR), then merge ALU total into r >= PAIR_N in a single associative combine stage.
+        localparam int ALU_NP  = PAIR_N;
+        localparam int ALU_ST  = (ALU_NP > 1) ? $clog2(ALU_NP) : 0;
+        localparam int TAIL_NP = NP - PAIR_N;
+        localparam int TAIL_ST = (TAIL_NP > 1) ? $clog2(TAIL_NP) : 0;
 
-      if (K == 4) begin : g_k4
-        logic [NP-1:0] p4 [STAGES + 1];
-        assign p4[0] = '0;
-        for (genvar s = 0; s < STAGES; s++) begin : g_stage4
+        logic [ALU_NP-1:0]  ap1 [ALU_ST + 1], ap2 [ALU_ST + 1], ap3 [ALU_ST + 1], ap4 [ALU_ST + 1];
+        logic [TAIL_NP-1:0] tp1 [TAIL_ST + 1], tp2 [TAIL_ST + 1], tp3 [TAIL_ST + 1], tp4 [TAIL_ST + 1];
+        logic [NP-1:0]      p4_fin;
+        logic               a1_tot, a2_tot, a3_tot, a4_tot;
+
+        assign ap1[0] = is_unique[ALU_NP-1:0];
+        assign ap2[0] = '0;
+        assign ap3[0] = '0;
+        assign ap4[0] = '0;
+        for (genvar s = 0; s < ALU_ST; s++) begin : g_alu_s
           localparam int HALF = 1 << s;
-          for (genvar r = 0; r < NP; r++) begin : g_elem4
-            if ((r & HALF) != 0) begin : g_comb4
+          for (genvar r = 0; r < ALU_NP; r++) begin : g_alu_e
+            if ((r & HALF) != 0) begin : g_comb
               localparam int L = (r & ~(HALF - 1)) - 1;
-              assign p4[s + 1][r] = p4[s][L] | p4[s][r]
-                                  | (p3[s][L] & p1[s][r])
-                                  | (p2[s][L] & p2[s][r])
-                                  | (p1[s][L] & p3[s][r]);
-            end else begin : g_pass4
-              assign p4[s + 1][r] = p4[s][r];
+              assign ap1[s + 1][r] = ap1[s][L] | ap1[s][r];
+              assign ap2[s + 1][r] = ap2[s][L] | ap2[s][r] | (ap1[s][L] & ap1[s][r]);
+              assign ap3[s + 1][r] = ap3[s][L] | ap3[s][r] | (ap2[s][L] & ap1[s][r]) | (ap1[s][L] & ap2[s][r]);
+              assign ap4[s + 1][r] = ap4[s][L] | ap4[s][r]
+                                   | (ap3[s][L] & ap1[s][r])
+                                   | (ap2[s][L] & ap2[s][r])
+                                   | (ap1[s][L] & ap3[s][r]);
+            end else begin : g_pass
+              assign ap1[s + 1][r] = ap1[s][r];
+              assign ap2[s + 1][r] = ap2[s][r];
+              assign ap3[s + 1][r] = ap3[s][r];
+              assign ap4[s + 1][r] = ap4[s][r];
             end
           end
         end
 
-        assign pfull_hi[b] = p4[STAGES][NP-1:K-1];
+        assign tp1[0] = is_unique[NP-1:PAIR_N];
+        assign tp2[0] = '0;
+        assign tp3[0] = '0;
+        assign tp4[0] = '0;
+        for (genvar s = 0; s < TAIL_ST; s++) begin : g_tail_s
+          localparam int HALF = 1 << s;
+          for (genvar r = 0; r < TAIL_NP; r++) begin : g_tail_e
+            if ((r & HALF) != 0) begin : g_comb
+              localparam int L = (r & ~(HALF - 1)) - 1;
+              assign tp1[s + 1][r] = tp1[s][L] | tp1[s][r];
+              assign tp2[s + 1][r] = tp2[s][L] | tp2[s][r] | (tp1[s][L] & tp1[s][r]);
+              assign tp3[s + 1][r] = tp3[s][L] | tp3[s][r] | (tp2[s][L] & tp1[s][r]) | (tp1[s][L] & tp2[s][r]);
+              assign tp4[s + 1][r] = tp4[s][L] | tp4[s][r]
+                                   | (tp3[s][L] & tp1[s][r])
+                                   | (tp2[s][L] & tp2[s][r])
+                                   | (tp1[s][L] & tp3[s][r]);
+            end else begin : g_pass
+              assign tp1[s + 1][r] = tp1[s][r];
+              assign tp2[s + 1][r] = tp2[s][r];
+              assign tp3[s + 1][r] = tp3[s][r];
+              assign tp4[s + 1][r] = tp4[s][r];
+            end
+          end
+        end
 
-        for (genvar r = 0; r < NREQ; r++) begin : g_pick4
+        assign a1_tot = ap1[ALU_ST][ALU_NP-1];
+        assign a2_tot = ap2[ALU_ST][ALU_NP-1];
+        assign a3_tot = ap3[ALU_ST][ALU_NP-1];
+        assign a4_tot = ap4[ALU_ST][ALU_NP-1];
+
+        for (genvar r = 0; r < ALU_NP; r++) begin : g_out_a
+          assign p1[STAGES][r] = ap1[ALU_ST][r];
+          assign p2[STAGES][r] = ap2[ALU_ST][r];
+          assign p3[STAGES][r] = ap3[ALU_ST][r];
+          assign p4_fin[r]     = ap4[ALU_ST][r];
+        end
+        for (genvar r = 0; r < TAIL_NP; r++) begin : g_out_t
+          assign p1[STAGES][PAIR_N + r] = a1_tot | tp1[TAIL_ST][r];
+          assign p2[STAGES][PAIR_N + r] = a2_tot | tp2[TAIL_ST][r] | (a1_tot & tp1[TAIL_ST][r]);
+          assign p3[STAGES][PAIR_N + r] = a3_tot | tp3[TAIL_ST][r]
+                                        | (a2_tot & tp1[TAIL_ST][r]) | (a1_tot & tp2[TAIL_ST][r]);
+          assign p4_fin[PAIR_N + r]     = a4_tot | tp4[TAIL_ST][r]
+                                        | (a3_tot & tp1[TAIL_ST][r])
+                                        | (a2_tot & tp2[TAIL_ST][r])
+                                        | (a1_tot & tp3[TAIL_ST][r]);
+        end
+
+        // Unused flat stages 1..STAGES-1 when split path is active
+        for (genvar s = 1; s < STAGES; s++) begin : g_unused_s
+          assign p1[s] = '0;
+          assign p2[s] = '0;
+          assign p3[s] = '0;
+        end
+
+        assign pfull_hi[b] = p4_fin[NP-1:K-1];
+
+        for (genvar r = 0; r < NREQ; r++) begin : g_pick4s
           if (r == 0) begin : g_r0
             assign grant_oh[0][0] = is_unique[0];
             assign grant_oh[1][0] = 1'b0;
@@ -153,21 +211,72 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
             assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
             assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
             assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
-            assign grant_oh[3][r] = is_unique[r] &  p3[STAGES][r - 1] & ~p4[STAGES][r - 1];
+            assign grant_oh[3][r] = is_unique[r] &  p3[STAGES][r - 1] & ~p4_fin[r - 1];
           end
         end
-      end else begin : g_k3
-        assign pfull_hi[b] = p3[STAGES][NP-1:K-1];
+      end else begin : g_flat_pfx
+        for (genvar s = 0; s < STAGES; s++) begin : g_stage
+          localparam int HALF = 1 << s;
+          for (genvar r = 0; r < NP; r++) begin : g_elem
+            if ((r & HALF) != 0) begin : g_comb
+              localparam int L = (r & ~(HALF - 1)) - 1;
+              assign p1[s + 1][r] = p1[s][L] | p1[s][r];
+              assign p2[s + 1][r] = p2[s][L] | p2[s][r] | (p1[s][L] & p1[s][r]);
+              assign p3[s + 1][r] = p3[s][L] | p3[s][r] | (p2[s][L] & p1[s][r]) | (p1[s][L] & p2[s][r]);
+            end else begin : g_pass
+              assign p1[s + 1][r] = p1[s][r];
+              assign p2[s + 1][r] = p2[s][r];
+              assign p3[s + 1][r] = p3[s][r];
+            end
+          end
+        end
 
-        for (genvar r = 0; r < NREQ; r++) begin : g_pick3
-          if (r == 0) begin : g_r0
-            assign grant_oh[0][0] = is_unique[0];
-            assign grant_oh[1][0] = 1'b0;
-            assign grant_oh[2][0] = 1'b0;
-          end else begin : g_rn
-            assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
-            assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
-            assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+        if (K == 4) begin : g_k4
+          logic [NP-1:0] p4 [STAGES + 1];
+          assign p4[0] = '0;
+          for (genvar s = 0; s < STAGES; s++) begin : g_stage4
+            localparam int HALF = 1 << s;
+            for (genvar r = 0; r < NP; r++) begin : g_elem4
+              if ((r & HALF) != 0) begin : g_comb4
+                localparam int L = (r & ~(HALF - 1)) - 1;
+                assign p4[s + 1][r] = p4[s][L] | p4[s][r]
+                                    | (p3[s][L] & p1[s][r])
+                                    | (p2[s][L] & p2[s][r])
+                                    | (p1[s][L] & p3[s][r]);
+              end else begin : g_pass4
+                assign p4[s + 1][r] = p4[s][r];
+              end
+            end
+          end
+
+          assign pfull_hi[b] = p4[STAGES][NP-1:K-1];
+
+          for (genvar r = 0; r < NREQ; r++) begin : g_pick4
+            if (r == 0) begin : g_r0
+              assign grant_oh[0][0] = is_unique[0];
+              assign grant_oh[1][0] = 1'b0;
+              assign grant_oh[2][0] = 1'b0;
+              assign grant_oh[3][0] = 1'b0;
+            end else begin : g_rn
+              assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+              assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+              assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+              assign grant_oh[3][r] = is_unique[r] &  p3[STAGES][r - 1] & ~p4[STAGES][r - 1];
+            end
+          end
+        end else begin : g_k3
+          assign pfull_hi[b] = p3[STAGES][NP-1:K-1];
+
+          for (genvar r = 0; r < NREQ; r++) begin : g_pick3
+            if (r == 0) begin : g_r0
+              assign grant_oh[0][0] = is_unique[0];
+              assign grant_oh[1][0] = 1'b0;
+              assign grant_oh[2][0] = 1'b0;
+            end else begin : g_rn
+              assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+              assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+              assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+            end
           end
         end
       end

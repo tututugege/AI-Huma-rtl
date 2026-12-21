@@ -240,23 +240,31 @@ module dcache_s1
   // Order: fill/syn (all 8 banks) > SWB preempt > P3 probe > load retries > loads.
   // DC_ST_NOBANK=1: stores only read their dedicated Tag SRAM and enqueue into SWB (never read 1RW Data SRAM),
   // so stores do NOT arbitrate 8 word banks and do NOT set s1_rd_bank_busy / pf_bank_busy.
+  // Factor mutually-exclusive priority flags (is_p3_probe / retry_first / is_new_ld) ahead of req_bank comparison.
   logic [NSLOT-1:0]    grant;
-  logic [NLD-1:0]      retry_first;
+  logic [NLD-1:0]      retry_first, is_p3_probe, is_new_ld, req_b0;
   logic [WBANK_W-1:0]  req_bank [NLD];
-  logic [1:0]          key [NLD];
+  logic [WBANK_W-1:0]  ff_bank  [NLD];
   for (genvar i = 0; i < NLD; i++) begin : g_bank
-    wire is_p3_probe = (icache_req == 3'(i)) && ld_req_valid[i];
-    assign req_bank[i]    = req_va[i][SB_OFF +: WBANK_W];
+    assign is_p3_probe[i] = (icache_req == 3'(i)) && ld_req_valid[i];
     assign retry_first[i] = use_pend[i] || use_new[i];
-    assign key[i]         = is_p3_probe ? 2'd0 : (retry_first[i] ? 2'd1 : 2'd2);
+    assign is_new_ld[i]   = ld_req_valid[i] && (icache_req != 3'(i));
+    assign ff_bank[i]     = use_pend[i] ? rty_va_q[i][SB_OFF +: WBANK_W]
+                                        : slot_va_q[i][SB_OFF +: WBANK_W];
+    assign req_bank[i]    = ld_req_valid[i] ? ld_req_va[i][SB_OFF +: WBANK_W] : ff_bank[i];
+    assign req_b0[i]      = ld_req_valid[i] ? (ld_req_va[i][SB_OFF +: WBANK_W] == '0)
+                                            : (retry_first[i] && (ff_bank[i] == '0));
   end
   for (genvar i = 0; i < NLD; i++) begin : g_grant_ld
     logic no_earlier_same_bank;
     always_comb begin
       no_earlier_same_bank = 1'b1;
       for (int j = 0; j < NLD; j++) begin
-        if (j != i && req_v[j] &&
-            req_bank[j] == req_bank[i] && (key[j] < key[i] || (key[j] == key[i] && j < i)))
+        logic j_beats_i;
+        j_beats_i = (is_p3_probe[j] && (!is_p3_probe[i] || (j < i))) ||
+                    (retry_first[j] && !is_p3_probe[i] && (!retry_first[i] || (j < i))) ||
+                    (is_new_ld[j]   && is_new_ld[i] && (j < i));
+        if (j != i && req_v[j] && (req_bank[j] == req_bank[i]) && j_beats_i)
           no_earlier_same_bank = 1'b0;
       end
       grant[i] = req_v[i] && !fill_occupies_bank &&
@@ -268,11 +276,12 @@ module dcache_s1
   end
 
   // ------------------------------------------------------------------ prefetch tag probe (lowest priority, bank 0)
+  // Exact identity: if !fill_occupies_bank && !swb_preempt_mask[0], then some granted load uses bank 0
+  // iff some requesting load targets bank 0 (eliminates grant[]/priority from pf_bank_busy & pf_sel).
   logic              pf_bank_busy, pf_go;
   logic [NLD-1:0]    idle_first;
   always_comb begin
-    pf_bank_busy = fill_occupies_bank || swb_preempt_mask[0];
-    for (int j = 0; j < NLD; j++) if (grant[j] && req_bank[j] == '0) pf_bank_busy = 1'b1;
+    pf_bank_busy = fill_occupies_bank || swb_preempt_mask[0] || (|req_b0);
     idle_first = '0;
     for (int i = NLD - 1; i >= 0; i--) if (!req_v[i]) begin
       idle_first = '0;
@@ -349,10 +358,19 @@ module dcache_s1
   for (genvar i = 0; i < NLD; i++) begin : g_s1_wbank
     assign s1_rd_wbank[i] = req_va[i][SB_OFF +: WBANK_W];
   end
+  wire [SET_W-1:0] pf_head_set = {pf_head_vcolor, pf_head_line[PAGE_SET_W-1:0]};
   for (genvar i = 0; i < NSLOT; i++) begin : g_s1_rset
     if (i < NLD) begin : g_ld_rset
-      assign s1_rd_set[i] = pf_sel[i] ? {pf_head_vcolor, pf_head_line[PAGE_SET_W-1:0]}
-                                      : req_va[i][OFF_W +: SET_W];
+      // When !req_v[i] (!ld_req_valid[i] && !retry_first[i]), s1_rd_set[i] is only sampled when pf_sel[i]==1,
+      // so defaulting to pf_head_set decouples bank_arb/pf_sel from s1_rd_set[i] -> u_arr/{rd_valid_q, rd_pf_q}.
+      wire [SET_W-1:0] ff_set = use_pend[i] ? rty_va_q[i][OFF_W +: SET_W]
+                                            : slot_va_q[i][OFF_W +: SET_W];
+      assign s1_rd_set[i] = ld_req_valid[i] ? ld_req_va[i][OFF_W +: SET_W]
+                                            : (retry_first[i] ? ff_set : pf_head_set);
+`ifndef SYNTHESIS
+      assert property (@(posedge clk) disable iff (!rst_n)
+        s1_rd_en[i] |-> (s1_rd_set[i] == (pf_sel[i] ? pf_head_set : req_va[i][OFF_W +: SET_W])));
+`endif
     end else begin : g_st_rset
       assign s1_rd_set[i] = {req_st_vcolor[i-NLD], req_addr[i][OFF_W +: PAGE_SET_W]};
     end

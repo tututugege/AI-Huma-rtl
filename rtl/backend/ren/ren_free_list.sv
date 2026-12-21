@@ -58,8 +58,7 @@ module ren_free_list
   localparam int PW    = $clog2(NUM);           // ring position = stored local tag width
   localparam int BW    = $clog2(NB);
   localparam int LW    = $clog2(NL);
-  localparam int SUMW  = BW + 2;                // covers max base_bank(7) + shift_raw(8) + k(7) = 22
-  localparam int HSUMW = BW + 1;                // covers max base_bank(7) + k(7) = 14
+  localparam int SUMW  = BW + 2;                // covers max base_bank(7) + 2*NB-1(15) = 22
   localparam bit POW2  = (NUM == (1 << PW));    // the ring wraps for free at 2^PW
   typedef logic [PW-1:0] ptr_t;
 
@@ -200,10 +199,13 @@ module ren_free_list
     ttg_onehot_mux #(.N(NB), .W(PW)) u_rot (.sel(slot_sel), .data(bank_rd), .out(bank_rot[k]));
   end
 
-  // ---- 16-entry sliding window + post-shift write bypass: taken (shift_raw) vs hold/refill (shift=0) ----
-  // bank_wline is pure FF (tail_q), so line comparisons are completely off the rob_commit_valid cone!
-  // Late shift_en (dis_ready | walk_active) enters ONLY at the final 2:1 mux before win_tag_q.
-  logic [PW-1:0] win16 [2*NB];
+  // ---- 16-entry sliding window with shift_raw-independent reclaim write bypass ----
+  // Precompute write bypass for all 2*NB ring offsets m = 0..15 purely from head_q/tail_q FFs and bank_we/bank_wdata.
+  // After late shift_raw -> shift_oh arrives, win_taken is a single 9:1 one-hot mux followed by the final 2:1 mux.
+  logic [PW-1:0] win16     [2*NB];
+  logic [PW-1:0] win16_byp [2*NB];
+  logic [NB-1:0] byp_hold;
+  logic [BW-1:0] b_hold    [NB];
   logic [N:0]    shift_oh;
   logic          win_take_sel;
 
@@ -211,48 +213,45 @@ module ren_free_list
     assign win16[k]      = win_tag_q[k];
     assign win16[NB + k] = bank_rot[k];
   end
+  for (genvar m = 0; m < 2*NB; m++) begin : g_win16_byp
+    logic [SUMW-1:0] sum_m;
+    logic [BW-1:0]   b_m;
+    logic [LW-1:0]   line_m;
+    logic            byp_m;
+    assign sum_m        = SUMW'(base_bank) + SUMW'(m);
+    assign b_m          = sum_m[BW-1:0];
+    assign line_m       = sum_m[BW+1] ? next2_line : (sum_m[BW] ? next_line : base_line);
+    assign byp_m        = bank_we[b_m] & (bank_wline[b_m] == line_m);
+    assign win16_byp[m] = byp_m ? bank_wdata[b_m] : win16[m];
+    if (m < NB) begin : g_hold_meta
+      assign byp_hold[m] = byp_m;
+      assign b_hold[m]   = b_m;
+    end
+  end
+
   for (genvar s = 0; s <= N; s++) begin : g_sh_oh
     assign shift_oh[s] = (shift_raw == SW'(s));
   end
   assign win_take_sel = ~win_dirty_q & shift_en;
 
   for (genvar k = 0; k < NB; k++) begin : g_win_d
-    logic [PW-1:0]    cand [N+1];
-    logic [PW-1:0]    win_shift, win_taken, win_hold_pre, win_hold;
-    logic [SUMW-1:0]  sum_t;
-    logic [HSUMW-1:0] sum_h;
-    logic [BW-1:0]    b_t, b_h;
-    logic [LW-1:0]    line_t, line_h;
-    logic             byp_t, byp_h;
-
+    logic [PW-1:0] cand [N+1];
+    logic [PW-1:0] win_taken, win_hold;
     for (genvar s = 0; s <= N; s++) begin : g_cand
-      assign cand[s] = win16[k + s];
+      assign cand[s] = win16_byp[k + s];
     end
-    ttg_onehot_mux #(.N(N + 1), .W(PW)) u_shift (.sel(shift_oh), .data(cand), .out(win_shift));
-
-    // Taken candidate (shift_raw): post-shift reclaim write bypass at head_q + shift_raw + k
-    assign sum_t     = SUMW'(base_bank) + SUMW'(shift_raw) + SUMW'(k);
-    assign b_t       = sum_t[BW-1:0];
-    assign line_t    = sum_t[BW+1] ? next2_line : (sum_t[BW] ? next_line : base_line);
-    assign byp_t     = bank_we[b_t] & (bank_wline[b_t] == line_t);
-    assign win_taken = byp_t ? bank_wdata[b_t] : win_shift;
-
-    // Hold / dirty-refill candidate (shift=0): reclaim write bypass at head_q + k (b_h, line_h, bank_wline are FFs)
-    assign win_hold_pre = win_dirty_q ? bank_rot[k] : win_tag_q[k];
-    assign sum_h        = HSUMW'(base_bank) + HSUMW'(k);
-    assign b_h          = sum_h[BW-1:0];
-    assign line_h       = sum_h[BW] ? next_line : base_line;
-    assign byp_h        = bank_we[b_h] & (bank_wline[b_h] == line_h);
-    assign win_hold     = byp_h ? bank_wdata[b_h] : win_hold_pre;
-
-    // Final 2:1 mux on late shift_en
+    ttg_onehot_mux #(.N(N + 1), .W(PW)) u_shift (.sel(shift_oh), .data(cand), .out(win_taken));
+    assign win_hold     = win_dirty_q ? (byp_hold[k] ? bank_wdata[b_hold[k]] : bank_rot[k]) : win16_byp[k];
     assign win_tag_d[k] = win_take_sel ? win_taken : win_hold;
   end
 
-  // ---- pointers & pre-registered free_count / free_ge (reclaim_total & shift_en both pushed late) ----
+  // ---- pointers & pre-registered free_count / free_ge ----
+  // Precompute 2*N-bit thermometer ge_hold[m] = (free_hold >= m) independently of shift_raw (free_hold <= NUM-RESV
+  // never wraps modulo NUM); free_ge_taken[k] = ge_hold[k + shift_raw] selects straight off 1-hot shift_oh.
   ptr_t       rec_head, head_taken, free_after_pop, free_taken, free_hold;
   ptr_t       free_commit_rec, free_ckpt_rec, free_ptrs_rec;
-  logic [N:1] free_ge_rec, free_ge_taken, free_ge_hold;
+  logic [2*N:1] ge_hold;
+  logic [N:1]   free_ge_rec, free_ge_taken, free_ge_hold;
 
   always_comb begin
     head_commit_d  = ring_add(head_commit_q, ptr_t'(alloc_commit_total));
@@ -260,13 +259,10 @@ module ren_free_list
     rec_head       = flush ? head_commit_d : (ckpt_hit ? ptr_t'(ckpt_head) : head_commit_d);
     head_taken     = ring_add(head_q, ptr_t'(shift_raw));
 
-    // Push reclaim_total / alloc_commit_total late to minimize rob_commit_valid critical cone & pin load:
-    //   - free_after_pop = free_count_q - shift_raw is independent of reclaim_total (mod 2^PW exact)
-    //   - FP (reclaim_total == alloc_commit_total) constant-folds free_commit_rec to ring_diff(tail_q, head_commit_q)
-    free_after_pop  = free_count_q - ptr_t'(shift_raw);
-    free_taken      = free_after_pop + ptr_t'(reclaim_total);
-    free_hold       = free_count_q   + ptr_t'(reclaim_total);
-    free_ckpt_rec   = ring_diff(tail_d, ptr_t'(ckpt_head));
+    free_after_pop = free_count_q - ptr_t'(shift_raw);
+    free_taken     = free_after_pop + ptr_t'(reclaim_total);
+    free_hold      = free_count_q   + ptr_t'(reclaim_total);
+    free_ckpt_rec  = ring_diff(tail_d, ptr_t'(ckpt_head));
     if (POW2) begin
       free_commit_rec = (tail_d - head_commit_q) - ptr_t'(alloc_commit_total);
     end else begin
@@ -275,10 +271,13 @@ module ren_free_list
     end
     free_ptrs_rec = (flush || !ckpt_hit) ? free_commit_rec : free_ckpt_rec;
 
+    for (int m = 1; m <= 2*N; m++) begin
+      ge_hold[m] = (free_hold >= ptr_t'(m));
+    end
     for (int k = 1; k <= N; k++) begin
       free_ge_rec[k]   = (free_ptrs_rec >= ptr_t'(k));
-      free_ge_taken[k] = (free_taken    >= ptr_t'(k));
-      free_ge_hold[k]  = (free_hold     >= ptr_t'(k));
+      free_ge_hold[k]  = ge_hold[k];
+      free_ge_taken[k] = |(shift_oh & ge_hold[k +: N+1]);
     end
 
     // Final 2:1 muxes on shift_en (recovery flush/mispred overrides)
@@ -348,6 +347,11 @@ module ren_free_list
   a_fl_dirty_no_shift: assert property (@(posedge clk) disable iff (!rst_n)
     (!win_dirty_q) || flush || mispred || walk_active || (!shift_en) || (shift_raw == '0))
     else $error("[REN_FL] non-zero shift_raw=%0d while win_dirty_q=1 and shift_en=1", shift_raw);
+
+  a_fl_hold_nowrap: assert property (@(posedge clk) disable iff (!rst_n)
+    ((PW + 1)'(free_count_q) + (PW + 1)'(reclaim_total)) < (PW + 1)'(NUM))
+    else $error("[REN_FL] free_hold wrap: free_count_q=%0d reclaim_total=%0d NUM=%0d",
+                free_count_q, reclaim_total, NUM);
 `endif
 
 endmodule

@@ -94,16 +94,82 @@ module lp_ldq_ent
   output logic                empty_w
 );
 
-  lp_ld_st_t st_q;
-  lp_ldq_t   f_q;
-  logic      is_wb_q, is_rdy_q;
+  // W5-1 + Bundle C F6: internal state drops canonical vaddr[63:39] (25b) and dedups vaddr[11:0] == paddr[11:0] (12b).
+  // Non-canonical faulting VAs are preserved verbatim in f_q.result[63:0] (protected by !pf_q on rs_raw_we).
+  typedef struct packed {
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+    logic [PRFW-1:0]      dest_preg;
+    logic [2:0]           func3;
+    logic                 pa_v;
+    logic                 mmio, pf, lrsc;
+    logic [XLEN_BITS-1:0] result;
+    logic [SQW-1:0]       snap_idx;
+    logic                 snap_flag;
+    logic [2:0]           rcause;
+    logic [SQW-1:0]       blk;
+    logic [RWW-1:0]       rwait;
+    logic [1:0]           rtype;
+    logic [EPW-1:0]       epoch;
+    logic                 ss_v;
+    logic [SSIDW-1:0]     ssid;
+    logic                 mdp_blk;
+    logic                 rawq_v;
+    logic [RAWQW-1:0]     rawq_idx;
+    logic [MDPW-1:0]      mdp;
+    logic [31:0]          pc;
+    logic                 no_l1_spec;
+    logic                 res_raw;
+  } lp_ldq_int_t;
 
-  assign q_o     = f_q;
+  lp_ld_st_t   st_q;
+  lp_ldq_int_t f_q;
+  logic [26:0] va_hi_q;   // vaddr[38:12]
+  logic [19:0] pa_hi_q;   // paddr[31:12]
+  logic [11:0] off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
+  logic        pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to 32'h7fff_ffff (mmio=1)
+  logic        is_wb_q, is_rdy_q;
+
+  logic [XLEN_BITS-1:0] ent_vaddr;
+  logic [31:0]          ent_paddr;
+  // Preserve raw vaddr[63:39] in f_q.result[63:39] while !pa_v (cancelled/fenced/replayed loads) or pf (fault VA)
+  assign ent_vaddr = {(!f_q.pa_v || f_q.pf) ? f_q.result[XLEN_BITS-1:39] : {25{va_hi_q[26]}}, va_hi_q, off_q};
+  assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
+
+  always_comb begin
+    q_o.rob_idx    = f_q.rob_idx;
+    q_o.rob_flag   = f_q.rob_flag;
+    q_o.dest_preg  = f_q.dest_preg;
+    q_o.func3      = f_q.func3;
+    q_o.vaddr      = ent_vaddr;
+    q_o.pa_v       = f_q.pa_v;
+    q_o.paddr      = ent_paddr;
+    q_o.mmio       = f_q.mmio;
+    q_o.pf         = f_q.pf;
+    q_o.lrsc       = f_q.lrsc;
+    q_o.result     = f_q.result;
+    q_o.snap_idx   = f_q.snap_idx;
+    q_o.snap_flag  = f_q.snap_flag;
+    q_o.rcause     = f_q.rcause;
+    q_o.blk        = f_q.blk;
+    q_o.rwait      = f_q.rwait;
+    q_o.rtype      = f_q.rtype;
+    q_o.epoch      = f_q.epoch;
+    q_o.ss_v       = f_q.ss_v;
+    q_o.ssid       = f_q.ssid;
+    q_o.mdp_blk    = f_q.mdp_blk;
+    q_o.rawq_v     = f_q.rawq_v;
+    q_o.rawq_idx   = f_q.rawq_idx;
+    q_o.mdp        = f_q.mdp;
+    q_o.pc         = f_q.pc;
+    q_o.no_l1_spec = f_q.no_l1_spec;
+    q_o.res_raw    = f_q.res_raw;
+  end
   assign empty_w = (st_q == LS_EMPTY);
 
   // ---- state chain P2 .. P3 ----
   lp_ld_st_t st1, st2, st3;
-  logic      l2_ok, rs_ok, park_a, park_b;
+  logic      l2_ok, rs_ok, rs_raw_we, park_a, park_b;
   always_comb begin
     st1 = st_q;
     if (mm_go && st_q == LS_MMR) st1 = LS_WBP;
@@ -122,6 +188,10 @@ module lp_ldq_ent
       endcase
     end
     rs_ok  = rs_v && (st2 == LS_DCW) && (f_q.epoch == rs_ep);
+    // W5-1: decouple f_q.result/res_raw WE from l2_dec (64-entry lp_cam); gate LS_PIPE by pure-FF
+    // (l2_ok && !l2_is_b && f_q.pa_v) so stale dcache responses on L1 (!pa_v, l2_v==0) never clobber F6 VA.
+    rs_raw_we = rs_v && rs_hit && rs_busy && f_q.pa_v && !f_q.pf && (f_q.epoch == rs_ep) &&
+                ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
     st3    = st2;
     if (rs_ok && rs_hit && rs_busy) st3 = LS_WBP;
@@ -134,30 +204,29 @@ module lp_ldq_ent
   logic [SQW-1:0]       blk3;
   logic [RWW-1:0]       wt3;
   logic [1:0]           rt3;
-  logic [XLEN_BITS-1:0] res3;
-  logic                 raw3;
+  logic [XLEN_BITS-1:0] res_pre;
+  logic                 raw_pre;
   always_comb begin
-    rc3  = f_q.rcause;
-    blk3 = f_q.blk;
-    wt3  = f_q.rwait;
-    rt3  = f_q.rtype;
-    res3 = f_q.result;
-    raw3 = f_q.res_raw;
+    rc3     = f_q.rcause;
+    blk3    = f_q.blk;
+    wt3     = f_q.rwait;
+    rt3     = f_q.rtype;
+    res_pre = f_q.result;
+    raw_pre = f_q.res_raw;
     if (mm_go && st_q == LS_MMR) begin
-      res3 = mm_data;
-      raw3 = 1'b0;
+      res_pre = mm_data;
+      raw_pre = 1'b0;
     end
+    if (rs_raw_we) begin
+      wt3 = RWW'(off_q[OW-1:0]);
+    end
+    // park_a retains priority on f_q.rwait (RC_DATA borrows rwait for store byte offset)
     if (park_a) begin
       rc3  = l2_dec.cause;
       blk3 = l2_dec.blk;
       wt3  = l2_dec.wait_c;
     end
     if (rs_ok) rt3 = rs_rep;
-    if (rs_ok && rs_hit && rs_busy) begin
-      res3 = rs_raw;
-      wt3  = RWW'(f_q.paddr[OW-1:0]);
-      raw3 = 1'b1;
-    end
     if (park_b) begin
       rc3  = 3'(RC_DC);
       blk3 = '0;
@@ -191,7 +260,7 @@ module lp_ldq_ent
     dcw_st  = (st_q == LS_DCW);
     wb3_st  = (st_q == LS_WB3);
     wbp_st  = is_wb_q;
-    vaddr6  = ag_we ? ag_s.vaddr : f_q.vaddr;
+    vaddr6  = ag_we ? ag_s.vaddr : ent_vaddr;
     tl_hit  = tl_s.hit;
     tl_pf   = tl_s.pf;
     tl_pa   = tl_s.paddr;
@@ -224,7 +293,7 @@ module lp_ldq_ent
 
   lp_wk u_wk (
     .cause(f_q.rcause), .blk(f_q.blk),
-    .l_voff(f_q.vaddr[11:0]), .l_paddr(f_q.paddr),
+    .l_voff(off_q), .l_paddr(ent_paddr),
     .l_func3(f_q.func3), .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
     .l_stq_tag({f_q.snap_flag, f_q.snap_idx}), .head_tag(head_tag),
     .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
@@ -233,7 +302,7 @@ module lp_ldq_ent
 
   always_comb begin
     rpw_a          = (st_q == LS_RPW) && !kill_cur;
-    fill_hit       = fill_v && (f_q.rtype == REPLAY_MSHR_HIT) && (fill_line == f_q.paddr[31 -: LINEW]);
+    fill_hit       = fill_v && (f_q.rtype == REPLAY_MSHR_HIT) && (fill_line == {pa_hi_q, off_q[11:6]});
     wake_dc        = fill_hit || (fill_v && (f_q.rtype == REPLAY_MSHR_FULL) && full_ok);
     full_cand      = (st_q == LS_RPW) && !kill_cur && (f_q.rcause == 3'(RC_DC)) &&
                      fill_v && (f_q.rtype == REPLAY_MSHR_FULL);
@@ -243,11 +312,13 @@ module lp_ldq_ent
   end
 
   always_comb begin
-    st9  = st8;
-    rc9  = rc3;
-    wt9  = wt3;
-    res9 = res3;
-    raw9 = raw3;
+    logic [XLEN_BITS-1:0] res_no_rs;
+    logic                 raw_no_rs;
+    st9       = st8;
+    rc9       = rc3;
+    wt9       = wt3;
+    res_no_rs = res_pre;
+    raw_no_rs = raw_pre;
     if (rpw_a) begin
       case (f_q.rcause)
         3'(RC_TLB), 3'(RC_DC): begin
@@ -261,8 +332,8 @@ module lp_ldq_ent
           if (ew.rc_set) rc9 = ew.rc;
           if (ew.wt_set) wt9 = ew.wt;
           if (ew.res_set) begin
-            res9 = ew.res;
-            raw9 = 1'b1;
+            res_no_rs = ew.res;
+            raw_no_rs = 1'b1;
           end
         end
         3'(RC_SBUF): begin
@@ -275,6 +346,9 @@ module lp_ldq_ent
         default: st9 = st8;
       endcase
     end
+    // W5-1: single 2:1 mux puts rs_raw directly at f_q.result/D (rpw_a & mm_go are mutually exclusive with rs_raw_we)
+    res9 = rs_raw_we ? rs_raw : res_no_rs;
+    raw9 = rs_raw_we ? 1'b1   : raw_no_rs;
     // W10C: pure-FF replay eligibility decoupled from combinational mispred (lp_rp gates take with !flush && !mispred)
     rdy9 = is_rdy_q;
   end
@@ -308,6 +382,30 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
     else $error("[lp_ldq_ent] state shadow FF mismatch");
+  // W5-1 guards: decoupled rs_raw_we never hits mm_go/rpw_a, never clobbers PF VA, and l2a WBD/WBP always has pf_q
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(rs_raw_we && (mm_go && st_q == LS_MMR)) && !(rs_raw_we && rpw_a))
+    else $error("[lp_ldq_ent] rs_raw_we collided with mm_go or rpw_a");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (l2_ok && !l2_is_b && (l2_dec.act == L2_WBD || l2_dec.act == L2_WBP)) |-> f_q.pf)
+    else $error("[lp_ldq_ent] l2a WBD/WBP without f_q.pf");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(rs_ok && rs_hit && rs_busy && f_q.pf))
+    else $error("[lp_ldq_ent] rs_ok hit+busy on faulting entry");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !((st_q == LS_WBP || st_q == LS_WB3) && f_q.res_raw && f_q.pf))
+    else $error("[lp_ldq_ent] res_raw set on faulting WB entry");
+  // W5-1 guard: f_q.result holds raw vaddr[63:39] while !pa_v, so no data write may fire before pa_v
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !f_q.pa_v |-> (!rs_raw_we && !(mm_go && st_q == LS_MMR) &&
+                   !(rpw_a && (f_q.rcause == 3'(RC_DATA)) && ew.res_set)))
+    else $error("[lp_ldq_ent] f_q.result overwritten !pa_v st=%0d rs=%0d/%0d l2=%0d mm=%0d rpw=%0d rc=%0d",
+                st_q, rs_raw_we, rs_v, l2_ok, mm_go, rpw_a, f_q.rcause);
+  // Bundle C F6 guards: outside BARE va_hi_nz clamp (32'h7fff_ffff, mmio=1), VA is Sv39 canonical & offset matches
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (tl_hit && !(tl_s.mmio && (tl_pa == 32'h7fff_ffff))) |->
+      ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa[11:0] == vaddr6[11:0])))
+    else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h", vaddr6, tl_pa);
 `endif
 
   always_ff @(posedge clk) begin
@@ -317,13 +415,15 @@ module lp_ldq_ent
       f_q.rob_flag   <= ag_s.rob_flag;
       f_q.dest_preg  <= ag_s.dest;
       f_q.func3      <= ag_s.func3;
-      f_q.vaddr      <= ag_s.vaddr;
+      va_hi_q        <= ag_s.vaddr[38:12];
+      off_q          <= ag_s.vaddr[11:0];
       f_q.pa_v       <= 1'b0;
-      f_q.paddr      <= '0;
+      pa_hi_q        <= '0;
+      pa_ovf_q       <= 1'b0;
       f_q.mmio       <= 1'b0;
       f_q.pf         <= 1'b0;
       f_q.lrsc       <= ag_s.lr;
-      f_q.result     <= '0;
+      f_q.result     <= {ag_s.vaddr[XLEN_BITS-1:39], 39'd0};
       f_q.snap_idx   <= ag_s.snap_idx;
       f_q.snap_flag  <= ag_s.snap_flag;
       f_q.rcause     <= '0;
@@ -357,7 +457,8 @@ module lp_ldq_ent
     end
     if (tl_hit) begin
       f_q.pa_v  <= 1'b1;
-      f_q.paddr <= tl_pa;
+      pa_hi_q   <= tl_pa[31:12];
+      pa_ovf_q  <= tl_s.mmio && (tl_pa == 32'h7fff_ffff);
       f_q.mmio  <= tl_s.mmio;
     end
     if (tl_pf) begin

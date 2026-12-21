@@ -87,16 +87,31 @@ module dcache_arr
     for (int s = 0; s < SETS; s++) set_any_valid[s] = |valid_q[s];
   end
 
-  // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2)
+  // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2).
+  // Balanced 4-color x 64:1 two-level tree with pfc_clr computed in parallel with pf_q read.
   logic [WAYS-1:0] rd_valid_q [NSLOT];
   logic [WAYS-1:0] rd_pf_q    [NSLOT];
+  logic [WAYS-1:0] rd_valid_d [NSLOT];
   logic [WAYS-1:0] s1_pf_fwd  [NSLOT];
   always_comb begin
     for (int k = 0; k < NSLOT; k++) begin
-      s1_pf_fwd[k] = pf_q[s1_rd_set[k]];
-      for (int j = 0; j < NLD; j++) begin
-        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) s1_pf_fwd[k][pfc_way[j]] = 1'b0;
+      logic [COLOR_W-1:0]    rc;
+      logic [PAGE_SET_W-1:0] rp;
+      logic [WAYS-1:0]       v_by_c [4];
+      logic [WAYS-1:0]       p_by_c [4];
+      logic [WAYS-1:0]       pfc_clr;
+      rc = s1_rd_set[k][SET_W-1:PAGE_SET_W];
+      rp = s1_rd_set[k][PAGE_SET_W-1:0];
+      for (int c = 0; c < 4; c++) begin
+        v_by_c[c] = valid_q[{2'(c), rp}];
+        p_by_c[c] = pf_q[{2'(c), rp}];
       end
+      rd_valid_d[k] = v_by_c[rc];
+      pfc_clr       = '0;
+      for (int j = 0; j < NLD; j++) begin
+        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) pfc_clr[pfc_way[j]] = 1'b1;
+      end
+      s1_pf_fwd[k] = p_by_c[rc] & ~pfc_clr;
     end
   end
   for (genvar k = 0; k < NSLOT; k++) begin : g_ctrl_rd
@@ -184,7 +199,7 @@ module dcache_arr
       end
       for (int k = 0; k < NSLOT; k++) begin
         if (s1_rd_en[k]) begin
-          rd_valid_q[k] <= valid_q[s1_rd_set[k]];
+          rd_valid_q[k] <= rd_valid_d[k];
           rd_pf_q[k]    <= s1_pf_fwd[k];
         end
       end

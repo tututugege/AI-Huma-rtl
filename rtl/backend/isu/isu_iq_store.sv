@@ -107,14 +107,49 @@ module isu_iq_store
 
   localparam int FP_W = (FP_TAGS > 1) ? $clog2(FP_TAGS) : 1;
 
-  // Common payload fields stored in every IQ
+  // Per-IQ F10 payload specialization derived uniquely from existing IQ feature parameters (no external port change).
+  localparam bit IS_LD_CFG     = HAS_LDQ;
+  localparam bit IS_STA_CFG    = HAS_STQ && !HAS_LDQ && !HAS_SRC2;
+  localparam bit IS_STD_CFG    = HAS_STQ && !HAS_DEST;
+  localparam bit IS_FP_CFG     = HAS_SRC3;
+  localparam bit IS_INT0_CFG   = HAS_FTQ && HAS_CSR;
+  localparam bit IS_INT1_CFG   = HAS_FTQ && !HAS_CSR;
+  localparam bit CONST_OP_EN   = IS_LD_CFG || IS_STA_CFG || IS_STD_CFG;
+  localparam bit NARROW_FP_OP  = IS_FP_CFG;
+  localparam bit CONST_S1_EN   = IS_LD_CFG || IS_STA_CFG;
+  localparam bit PACK_CSR_IMM  = IS_INT0_CFG && (IMM_W == 32);
+  localparam bit FP_IMM_PACK   = IS_FP_CFG && (IMM_W == 17);
+  localparam bit INT_S1_PREG   = !IS_FP_CFG;
+  localparam bit INT_S2_PREG   = HAS_SRC2 && (SRC2_DOM == 0);
+  localparam bit FP_S1_PREG    = IS_FP_CFG && (SRC1_DOM == 1);
+  localparam bit FP_S2_PREG    = IS_FP_CFG && (SRC2_DOM == 1);
+  localparam bit FP_S3_PREG    = IS_FP_CFG;
+  localparam bit INT_DEST_PREG = HAS_DEST && (IS_INT0_CFG || IS_STA_CFG);
+  localparam int S1_PREG_W     = INT_S1_PREG ? INT_W : (FP_S1_PREG ? FP_W : PRF_IDX_WIDTH);
+  localparam int S2_PREG_W     = INT_S2_PREG ? INT_W : (FP_S2_PREG ? FP_W : PRF_IDX_WIDTH);
+  localparam int S3_PREG_W     = FP_S3_PREG  ? FP_W  : PRF_IDX_WIDTH;
+  localparam int DEST_PREG_W   = INT_DEST_PREG ? INT_W : PRF_IDX_WIDTH;
+  localparam int F3_W          = IS_STD_CFG ? 1 : 3;
+  localparam int OP_STORE_W    = CONST_OP_EN ? 0 : (NARROW_FP_OP ? 2 : $bits(op_t));
+  localparam int F7_STORE_W    = IS_STA_CFG ? 1 : ((IS_LD_CFG || IS_STD_CFG) ? 5 : 7);
+
+  function automatic logic [1:0] fp_op_enc(input op_t op);
+    if (op == op_t'(dis_pkg::UOP_FMISC))     return 2'd1;
+    else if (op == op_t'(dis_pkg::UOP_FDIV)) return 2'd2;
+    else                                     return 2'd0;
+  endfunction
+  function automatic op_t fp_op_dec(input logic [1:0] e);
+    if (e == 2'd1)      return op_t'(dis_pkg::UOP_FMISC);
+    else if (e == 2'd2) return op_t'(dis_pkg::UOP_FDIV);
+    else                return op_t'(dis_pkg::UOP_FMA);
+  endfunction
+
+  // Common payload fields stored in every IQ (F10: drop const op/src1_en, narrow STD func3 & FP op, domain-exact src1)
   typedef struct packed {
-    logic [PRF_IDX_WIDTH-1:0] src1_preg;
-    logic                     src1_en;
-    logic [2:0]               func3;
+    logic [S1_PREG_W-1:0]     src1_preg;
+    logic [F3_W-1:0]          func3;
     logic [ROB_IDX_WIDTH-1:0] rob_idx;
     logic                     rob_flag;
-    op_t                      op;
   } iq_core_t;
   localparam int CORE_W = $bits(iq_core_t);
 
@@ -130,8 +165,17 @@ module isu_iq_store
     return m;
   endfunction
 
+  // Two-stage 16x16 factored lookup for PRF_NUM==256 to flatten late woken_slow_int -> wait*_q mux tree
   function automatic logic lookup_int_map(input logic [PRF_NUM-1:0] m, input logic [PRF_IDX_WIDTH-1:0] preg);
-    return (preg < PRF_IDX_WIDTH'(PRF_NUM)) ? m[preg[INT_W-1:0]] : 1'b0;
+    if (PRF_NUM == 256) begin
+      logic [15:0] hi_oh, lo_oh, grp_hit;
+      for (int h = 0; h < 16; h++) hi_oh[h] = (preg[7:4] == 4'(h));
+      for (int l = 0; l < 16; l++) lo_oh[l] = (preg[3:0] == 4'(l));
+      for (int h = 0; h < 16; h++) grp_hit[h] = hi_oh[h] && (|(m[h*16 +: 16] & lo_oh));
+      return (preg < PRF_IDX_WIDTH'(PRF_NUM)) && (|grp_hit);
+    end else begin
+      return (preg < PRF_IDX_WIDTH'(PRF_NUM)) ? m[preg[INT_W-1:0]] : 1'b0;
+    end
   endfunction
 
   function automatic logic lookup_fp_map(input logic [FP_TAGS-1:0] m, input logic [PRF_IDX_WIDTH-1:0] preg);
@@ -143,13 +187,27 @@ module isu_iq_store
   logic [CORE_W-1:0] enq_core [DW];
   logic [DW-1:0]     enq_killed;
   for (genvar w = 0; w < DW; w++) begin : g_pack
+    logic [S1_PREG_W-1:0] s1p_enc;
+    logic [F3_W-1:0]      f3_enc;
+    if (FP_S1_PREG) begin : g_s1_fp_enc
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bits above FP_W are 0 inside FP domain
+      logic [PRF_IDX_WIDTH-1:0] diff;
+      /* verilator lint_on UNUSEDSIGNAL */
+      assign diff    = enq_uop[w].src1_preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
+      assign s1p_enc = diff[FP_W-1:0];
+    end else begin : g_s1_raw_enc
+      assign s1p_enc = enq_uop[w].src1_preg[S1_PREG_W-1:0];
+    end
+    if (IS_STD_CFG) begin : g_f3_std
+      assign f3_enc = (enq_uop[w].func3 == 3'b010);
+    end else begin : g_f3_raw
+      assign f3_enc = enq_uop[w].func3;
+    end
     assign enq_core[w]   = iq_core_t'{
-      src1_preg: enq_uop[w].src1_preg,
-      src1_en:   enq_uop[w].src1_en,
-      func3:     enq_uop[w].func3,
+      src1_preg: s1p_enc,
+      func3:     f3_enc,
       rob_idx:   enq_uop[w].rob_idx,
-      rob_flag:  enq_uop[w].rob_flag,
-      op:        enq_uop[w].op
+      rob_flag:  enq_uop[w].rob_flag
     };
     assign enq_killed[w] = flush_br && ttg_rob_younger(enq_uop[w].rob_idx, enq_uop[w].rob_flag, flush_rob_idx,
         flush_rob_flag);
@@ -183,9 +241,11 @@ module isu_iq_store
     assign write = |(free_hit & enq_valid);
     ttg_onehot_mux #(.N(DW), .W(CORE_W)) u_new_core (.sel(free_hit), .data(enq_core), .out(new_core));
 
-    // ---- Per-IQ optional payload fields (compiled out when unused by this IQ) ----
-    logic [PRF_IDX_WIDTH-1:0]    f_dest_preg, f_src2_preg, f_src3_preg;
-    logic                        f_dest_en, f_src2_en, f_src3_en;
+    // ---- Per-IQ optional / F10-pruned payload fields ----
+    logic [PRF_IDX_WIDTH-1:0]    f_src1_preg, f_dest_preg, f_src2_preg, f_src3_preg;
+    logic                        f_src1_en, f_dest_en, f_src2_en, f_src3_en;
+    logic [2:0]                  f_func3;
+    op_t                         f_op;
     logic [FTQ_IDX_WIDTH-1:0]    f_ftq_idx;
     logic [FTQ_OFFSET_WIDTH-1:0] f_ftq_offset;
     logic [STQ_IDX_WIDTH-1:0]    f_stq_idx;
@@ -198,52 +258,135 @@ module isu_iq_store
     logic                        f_dest_fp, f_src1_fp, f_src2_fp;
     logic [31:0]                 f_imm;
 
+    // Decode core_q fields
+    if (FP_S1_PREG) begin : g_s1p_fp
+      assign f_src1_preg = PRF_IDX_WIDTH'(FP_TAG_BASE) + PRF_IDX_WIDTH'(core_q.src1_preg);
+    end else begin : g_s1p_int
+      assign f_src1_preg = PRF_IDX_WIDTH'(core_q.src1_preg);
+    end
+    if (IS_STD_CFG) begin : g_f3d_std
+      assign f_func3 = core_q.func3[0] ? 3'b010 : 3'b011;
+    end else begin : g_f3d_raw
+      assign f_func3 = core_q.func3;
+    end
+
+    if (CONST_S1_EN) begin : g_const_s1en
+      assign f_src1_en = 1'b1;
+    end else begin : g_var_s1en
+      logic [DW-1:0] e;
+      logic          field_q;
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        assign e[w] = enq_uop[w].src1_en;
+      end
+      always_ff @(posedge clk) begin
+        if (!rst_n)     field_q <= 1'b0;
+        else if (write) field_q <= |(free_hit & e);
+      end
+      assign f_src1_en = field_q;
+    end
+
+    if (CONST_OP_EN) begin : g_const_op
+      assign f_op = IS_LD_CFG  ? op_t'(dis_pkg::UOP_LOAD)
+                  : IS_STA_CFG ? op_t'(dis_pkg::UOP_STA)
+                               : op_t'(dis_pkg::UOP_STD);
+    end else if (NARROW_FP_OP) begin : g_fp_op
+      logic [1:0] e [DW], sel, field_q;
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        assign e[w] = fp_op_enc(enq_uop[w].op);
+      end
+      ttg_onehot_mux #(.N(DW), .W(2)) u_m (.sel(free_hit), .data(e), .out(sel));
+      always_ff @(posedge clk) begin
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
+      end
+      assign f_op = fp_op_dec(field_q);
+    end else begin : g_full_op
+      localparam int OW = (OP_STORE_W > 0) ? OP_STORE_W : 1;
+      logic [OW-1:0] e [DW], sel, field_q;
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        assign e[w] = OW'(enq_uop[w].op);
+      end
+      ttg_onehot_mux #(.N(DW), .W(OW)) u_m (.sel(free_hit), .data(e), .out(sel));
+      always_ff @(posedge clk) begin
+        if (!rst_n)     field_q <= '0;
+        else if (write) field_q <= sel;
+      end
+      assign f_op = op_t'(field_q);
+    end
+
     if (HAS_DEST) begin : g_dest
-      localparam int W = PRF_IDX_WIDTH + 1;
+      localparam int W = DEST_PREG_W + 1;
       logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = {enq_uop[w].dest_preg, enq_uop[w].dest_en};
+        assign e[w] = {enq_uop[w].dest_preg[DEST_PREG_W-1:0], enq_uop[w].dest_en};
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
       end
-      assign {f_dest_preg, f_dest_en} = field_q;
+      assign f_dest_preg = PRF_IDX_WIDTH'(field_q[W-1:1]);
+      assign f_dest_en   = field_q[0];
     end else begin : g_no_dest
       assign f_dest_preg = '0;
       assign f_dest_en   = 1'b0;
     end
 
     if (HAS_SRC2) begin : g_src2_f
-      localparam int W = PRF_IDX_WIDTH + 1;
+      localparam int W = S2_PREG_W + 1;
       logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = {enq_uop[w].src2_preg, enq_uop[w].src2_en};
+        if (FP_S2_PREG) begin : g_fp2
+          /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bits above FP_W are 0 inside FP domain
+          logic [PRF_IDX_WIDTH-1:0] diff;
+          /* verilator lint_on UNUSEDSIGNAL */
+          assign diff = enq_uop[w].src2_preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
+          assign e[w] = {diff[S2_PREG_W-1:0], enq_uop[w].src2_en};
+        end else begin : g_raw2
+          assign e[w] = {enq_uop[w].src2_preg[S2_PREG_W-1:0], enq_uop[w].src2_en};
+        end
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
       end
-      assign {f_src2_preg, f_src2_en} = field_q;
+      if (FP_S2_PREG) begin : g_d_fp2
+        assign f_src2_preg = PRF_IDX_WIDTH'(FP_TAG_BASE) + PRF_IDX_WIDTH'(field_q[W-1:1]);
+      end else begin : g_d_raw2
+        assign f_src2_preg = PRF_IDX_WIDTH'(field_q[W-1:1]);
+      end
+      assign f_src2_en = field_q[0];
     end else begin : g_no_src2_f
       assign f_src2_preg = '0;
       assign f_src2_en   = 1'b0;
     end
 
     if (HAS_SRC3) begin : g_src3_f
-      localparam int W = PRF_IDX_WIDTH + 1;
+      localparam int W = S3_PREG_W + 1;
       logic [W-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = {enq_uop[w].src3_preg, enq_uop[w].src3_en};
+        if (FP_S3_PREG) begin : g_fp3
+          /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bits above FP_W are 0 inside FP domain
+          logic [PRF_IDX_WIDTH-1:0] diff;
+          /* verilator lint_on UNUSEDSIGNAL */
+          assign diff = enq_uop[w].src3_preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
+          assign e[w] = {diff[S3_PREG_W-1:0], enq_uop[w].src3_en};
+        end else begin : g_raw3
+          assign e[w] = {enq_uop[w].src3_preg[S3_PREG_W-1:0], enq_uop[w].src3_en};
+        end
       end
       ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
       always_ff @(posedge clk) begin
         if (!rst_n)     field_q <= '0;
         else if (write) field_q <= sel;
       end
-      assign {f_src3_preg, f_src3_en} = field_q;
+      if (FP_S3_PREG) begin : g_d_fp3
+        assign f_src3_preg = PRF_IDX_WIDTH'(FP_TAG_BASE) + PRF_IDX_WIDTH'(field_q[W-1:1]);
+      end else begin : g_d_raw3
+        assign f_src3_preg = PRF_IDX_WIDTH'(field_q[W-1:1]);
+      end
+      assign f_src3_en = field_q[0];
     end else begin : g_no_src3_f
       assign f_src3_preg = '0;
       assign f_src3_en   = 1'b0;
@@ -267,17 +410,31 @@ module isu_iq_store
     end
 
     if (HAS_STQ) begin : g_stq_f
-      localparam int W = STQ_IDX_WIDTH + 1;
-      logic [W-1:0] e [DW], sel, field_q;
-      for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = {enq_uop[w].stq_idx, enq_uop[w].stq_flag};
+      if (IS_STA_CFG || IS_STD_CFG) begin : g_stq_noflag
+        logic [STQ_IDX_WIDTH-1:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].stq_idx;
+        end
+        ttg_onehot_mux #(.N(DW), .W(STQ_IDX_WIDTH)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign f_stq_idx  = field_q;
+        assign f_stq_flag = 1'b0;
+      end else begin : g_stq_flag
+        localparam int W = STQ_IDX_WIDTH + 1;
+        logic [W-1:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = {enq_uop[w].stq_idx, enq_uop[w].stq_flag};
+        end
+        ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign {f_stq_idx, f_stq_flag} = field_q;
       end
-      ttg_onehot_mux #(.N(DW), .W(W)) u_m (.sel(free_hit), .data(e), .out(sel));
-      always_ff @(posedge clk) begin
-        if (!rst_n)     field_q <= '0;
-        else if (write) field_q <= sel;
-      end
-      assign {f_stq_idx, f_stq_flag} = field_q;
     end else begin : g_no_stq_f
       assign f_stq_idx  = '0;
       assign f_stq_flag = 1'b0;
@@ -298,7 +455,8 @@ module isu_iq_store
       assign f_ldq_idx = '0;
     end
 
-    if (HAS_CSR) begin : g_csr_f
+    // csr_idx is packed into imm[31:20] on INT0 when PACK_CSR_IMM==1 (saves 32*12=384 FFs).
+    if (HAS_CSR && !PACK_CSR_IMM) begin : g_csr_f
       logic [CSR_IDX_WIDTH-1:0] e [DW], sel, field_q;
       for (genvar w = 0; w < DW; w++) begin : g_w
         assign e[w] = enq_uop[w].csr_idx;
@@ -309,7 +467,7 @@ module isu_iq_store
         else if (write) field_q <= sel;
       end
       assign f_csr_idx = field_q;
-    end else begin : g_no_csr_f
+    end else if (!HAS_CSR) begin : g_no_csr_f
       assign f_csr_idx = '0;
     end
 
@@ -329,16 +487,40 @@ module isu_iq_store
     end
 
     if (HAS_FUNC7) begin : g_f7_f
-      logic [6:0] e [DW], sel, field_q;
-      for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = enq_uop[w].func7;
+      if (IS_STA_CFG) begin : g_f7_sta
+        logic [DW-1:0] e;
+        logic          field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = (enq_uop[w].func7[6:2] == dis_pkg::AMO_SC);
+        end
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= 1'b0;
+          else if (write) field_q <= |(free_hit & e);
+        end
+        assign f_func7 = field_q ? {dis_pkg::AMO_SC, 2'b00} : 7'd0;
+      end else if (F7_STORE_W == 5) begin : g_f7_5
+        logic [4:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].func7[6:2];
+        end
+        ttg_onehot_mux #(.N(DW), .W(5)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign f_func7 = {field_q, 2'b00};
+      end else begin : g_f7_full
+        logic [6:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].func7;
+        end
+        ttg_onehot_mux #(.N(DW), .W(7)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign f_func7 = field_q;
       end
-      ttg_onehot_mux #(.N(DW), .W(7)) u_m (.sel(free_hit), .data(e), .out(sel));
-      always_ff @(posedge clk) begin
-        if (!rst_n)     field_q <= '0;
-        else if (write) field_q <= sel;
-      end
-      assign f_func7 = field_q;
     end else begin : g_no_f7_f
       assign f_func7 = '0;
     end
@@ -359,37 +541,101 @@ module isu_iq_store
     end
 
     if (HAS_FP_FL) begin : g_fp_fl
-      logic [2:0] e [DW], sel, field_q;
-      for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = {enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp};
+      if (IS_STA_CFG) begin : g_fpfl_sta
+        assign {f_dest_fp, f_src1_fp, f_src2_fp} = 3'b000;
+      end else if (IS_STD_CFG) begin : g_fpfl_std
+        logic [DW-1:0] e;
+        logic          field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].src2_fp;
+        end
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= 1'b0;
+          else if (write) field_q <= |(free_hit & e);
+        end
+        assign {f_dest_fp, f_src1_fp, f_src2_fp} = {2'b00, field_q};
+      end else if (IS_INT1_CFG || IS_LD_CFG) begin : g_fpfl_dest_only
+        logic [DW-1:0] e;
+        logic          field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].dest_fp;
+        end
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= 1'b0;
+          else if (write) field_q <= |(free_hit & e);
+        end
+        assign {f_dest_fp, f_src1_fp, f_src2_fp} = {field_q, 2'b00};
+      end else if (IS_FP_CFG) begin : g_fpfl_fp
+        logic [DW-1:0] e;
+        logic          field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].dest_fp;
+        end
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= 1'b0;
+          else if (write) field_q <= |(free_hit & e);
+        end
+        assign {f_dest_fp, f_src1_fp, f_src2_fp} = {field_q, 1'b1, f_src2_en};
+      end else begin : g_fpfl_full
+        logic [2:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = {enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp};
+        end
+        ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign {f_dest_fp, f_src1_fp, f_src2_fp} = field_q;
       end
-      ttg_onehot_mux #(.N(DW), .W(3)) u_m (.sel(free_hit), .data(e), .out(sel));
-      always_ff @(posedge clk) begin
-        if (!rst_n)     field_q <= '0;
-        else if (write) field_q <= sel;
-      end
-      assign {f_dest_fp, f_src1_fp, f_src2_fp} = field_q;
     end else begin : g_no_fp_fl
       assign {f_dest_fp, f_src1_fp, f_src2_fp} = 3'b0;
     end
 
     if (IMM_W > 0) begin : g_imm_f
-      localparam int IW = (IMM_W > 0) ? IMM_W : 1;
-      logic [IW-1:0] e [DW], sel, field_q;
-      for (genvar w = 0; w < DW; w++) begin : g_w
-        assign e[w] = enq_uop[w].imm[IW-1:0];
-      end
-      ttg_onehot_mux #(.N(DW), .W(IW)) u_m (.sel(free_hit), .data(e), .out(sel));
-      always_ff @(posedge clk) begin
-        if (!rst_n)     field_q <= '0;
-        else if (write) field_q <= sel;
-      end
-      if (IW == 32) begin : g_i32
-        assign f_imm = field_q;
-      end else if (IMM_SEXT) begin : g_isext
-        assign f_imm = {{(32 - IW){field_q[IW-1]}}, field_q};
-      end else begin : g_izext
-        assign f_imm = {{(32 - IW){1'b0}}, field_q};
+      if (FP_IMM_PACK) begin : g_imm_fp8
+        logic [7:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = {enq_uop[w].imm[14:12], enq_uop[w].imm[4:0]};
+        end
+        ttg_onehot_mux #(.N(DW), .W(8)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign f_imm = {15'd0, 2'b10, field_q[7:5], f_func7, field_q[4:0]};
+      end else if (PACK_CSR_IMM) begin : g_imm_csr32
+        logic [31:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = (enq_uop[w].op == op_t'(dis_pkg::UOP_CSR))
+                        ? {enq_uop[w].csr_idx, 15'd0, enq_uop[w].imm[4:0]}
+                        : enq_uop[w].imm;
+        end
+        ttg_onehot_mux #(.N(DW), .W(32)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        assign f_csr_idx = (f_op == op_t'(dis_pkg::UOP_CSR)) ? field_q[31:20] : '0;
+        assign f_imm     = (f_op == op_t'(dis_pkg::UOP_CSR)) ? {27'd0, field_q[4:0]} : field_q;
+      end else begin : g_imm_std
+        localparam int IW = (IMM_W > 0) ? IMM_W : 1;
+        logic [IW-1:0] e [DW], sel, field_q;
+        for (genvar w = 0; w < DW; w++) begin : g_w
+          assign e[w] = enq_uop[w].imm[IW-1:0];
+        end
+        ttg_onehot_mux #(.N(DW), .W(IW)) u_m (.sel(free_hit), .data(e), .out(sel));
+        always_ff @(posedge clk) begin
+          if (!rst_n)     field_q <= '0;
+          else if (write) field_q <= sel;
+        end
+        if (IW == 32) begin : g_i32
+          assign f_imm = field_q;
+        end else if (IMM_SEXT) begin : g_isext
+          assign f_imm = {{(32 - IW){field_q[IW-1]}}, field_q};
+        end else begin : g_izext
+          assign f_imm = {{(32 - IW){1'b0}}, field_q};
+        end
       end
     end else begin : g_no_imm_f
       assign f_imm = 32'd0;
@@ -397,14 +643,14 @@ module isu_iq_store
 
     assign uop = '{
       dest_preg:   f_dest_preg,
-      src1_preg:   core_q.src1_preg,
+      src1_preg:   f_src1_preg,
       src2_preg:   f_src2_preg,
       src3_preg:   f_src3_preg,
       ftq_idx:     f_ftq_idx,
       ftq_offset:  f_ftq_offset,
       is_atomic:   f_is_atomic,
       dest_en:     f_dest_en,
-      src1_en:     core_q.src1_en,
+      src1_en:     f_src1_en,
       src2_en:     f_src2_en,
       src3_en:     f_src3_en,
       dest_fp:     f_dest_fp,
@@ -413,7 +659,7 @@ module isu_iq_store
       src1_is_pc:  f_src1_is_pc,
       src2_is_imm: f_src2_is_imm,
       is_word:     f_is_word,
-      func3:       core_q.func3,
+      func3:       f_func3,
       func7:       f_func7,
       imm:         f_imm,
       csr_idx:     f_csr_idx,
@@ -422,14 +668,14 @@ module isu_iq_store
       stq_flag:    f_stq_flag,
       ldq_idx:     f_ldq_idx,
       rob_flag:    core_q.rob_flag,
-      op:          core_q.op
+      op:          f_op
     };
 
     // 2-stage per-source 4-bit L1/L2a-spec masks replace 4-way 9-bit cancel_preg CAMs on ready/select critical path
-    /* verilator lint_off UNUSEDSIGNAL */  // spec2/spec3 unused when HAS_SRC2/HAS_SRC3 == 0
+    /* verilator lint_off UNUSEDSIGNAL */  // spec2/spec3/rf_rr unused when HAS_SRC2/HAS_SRC3/HAS_RF_PARK == 0
     logic [LSU_LDU_COUNT-1:0] spec1_t1_q, spec1_t1_d, spec1_t2_q, spec1_t2_d;
-    logic [LSU_LDU_COUNT-1:0] spec2_t1_q, spec2_t1_d, spec2_t2_q, spec2_t2_d;
-    logic [LSU_LDU_COUNT-1:0] spec3_t1_q, spec3_t1_d, spec3_t2_q, spec3_t2_d;
+    logic [LSU_LDU_COUNT-1:0] spec2_t1_v, spec2_t1_d, spec2_t2_v, spec2_t2_d;
+    logic [LSU_LDU_COUNT-1:0] spec3_t1_v, spec3_t1_d, spec3_t2_v, spec3_t2_d;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [LSU_LDU_COUNT-1:0] spec_t1_w, spec_rr_q, spec_rr_d;
     logic [LSU_LDU_COUNT-1:0] cn_port_mask;
@@ -442,7 +688,7 @@ module isu_iq_store
     logic                     s1_fast_cn, s2_fast_cn;
     /* verilator lint_on UNUSEDSIGNAL */
     assign cn_port_mask = cancel_valid[LSU_LDU_COUNT-1:0];
-    assign spec_t1_w    = spec1_t1_q | spec2_t1_q | spec3_t1_q;
+    assign spec_t1_w    = spec1_t1_q | spec2_t1_v | spec3_t1_v;
 
     // Shared per-slot direct LSU L1/L2 tag comparators (used for both wait*_d wakeup and spec/wb_l2 tracking)
     logic [LSU_LDU_COUNT-1:0] l1_eq1, l2_eq1;
@@ -505,15 +751,15 @@ module isu_iq_store
       assign slot_byp1[i]   = byp1_q;
     end
     assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
-    assign s1_after_slow = wait1_c & ~s1_slow;
-    assign wait1_d       = write ? |(free_hit & enq_wait1_eff) : (s1_after_slow & ~s1_lsu_wake & ~s1_fast);
+    assign s1_after_slow = wait1_c & ~(s1_slow | s1_lsu_wake | s1_fast);
+    assign wait1_d       = write ? |(free_hit & enq_wait1_eff) : s1_after_slow;
 
     // ---- src2 wait, wake, and EXU bypass mask (compiled out for IQ_MEM) ----
     if (HAS_SRC2) begin : g_s2
       logic wait2_q, wait2_d;
       logic s2_cancel, s2_slow, s2_lsu_wake, s2_fast, s2_after_slow;
       if (SRC2_DOM == 1) begin : g_s2_fp
-        assign s2_cancel    = HAS_CANCEL ? (|(spec2_t2_q & cn_port_mask)) : 1'b0;
+        assign s2_cancel    = HAS_CANCEL ? (|(spec2_t2_v & cn_port_mask)) : 1'b0;
         assign s2_fast_cn   = 1'b0;
         assign s2_slow      = lookup_fp_map(woken_slow_fp, uop.src2_preg);
         assign s2_lsu_wake  = (|(lsu_l1_fp_v & l1_eq2)) || (|(lsu_l2_fp_v & l2_eq2));
@@ -521,28 +767,31 @@ module isu_iq_store
         assign slot_byp2[i] = '0;
       end else if (SRC2_DOM == 2) begin : g_s2_both
         logic s2_is_int, s2_fast_cancel;
+        logic s2_int_slow, s2_fp_slow, s2_int_lsu, s2_fp_lsu;
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
         logic [1:0]         enq_mul2_sel, mul_byp2_q, mul_byp2_d;
         assign s2_is_int   = uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM);
-        assign s2_slow     = s2_is_int ? lookup_int_map(woken_slow_int, uop.src2_preg)
-                                       : lookup_fp_map(woken_slow_fp, uop.src2_preg);
-        assign s2_lsu_wake = s2_is_int ? ((|(lsu_l1_int_v & l1_eq2)) || (|(lsu_l2_int_v & l2_eq2)))
-                                       : ((|(lsu_l1_fp_v  & l1_eq2)) || (|(lsu_l2_fp_v  & l2_eq2)));
+        assign s2_int_slow = lookup_int_map(woken_slow_int, uop.src2_preg);
+        assign s2_fp_slow  = lookup_fp_map(woken_slow_fp, uop.src2_preg);
+        assign s2_slow     = s2_is_int ? s2_int_slow : s2_fp_slow;
+        assign s2_int_lsu  = (|(lsu_l1_int_v & l1_eq2)) || (|(lsu_l2_int_v & l2_eq2));
+        assign s2_fp_lsu   = (|(lsu_l1_fp_v  & l1_eq2)) || (|(lsu_l2_fp_v  & l2_eq2));
+        assign s2_lsu_wake = s2_is_int ? s2_int_lsu : s2_fp_lsu;
         always_comb begin
           s2_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
-            s2_fast_match[k] = s2_is_int && fast_valid[k] && (fast_preg[k] == uop.src2_preg[INT_W-1:0]);
+            s2_fast_match[k] = fast_valid[k] && (fast_preg[k] == uop.src2_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
-            s2_slow_exu_match[k] = s2_is_int && slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
+            s2_slow_exu_match[k] = slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
         end
-        assign s2_fast = |s2_fast_match;
+        assign s2_fast = s2_is_int && (|s2_fast_match);
         ttg_onehot_mux #(.N(DW), .W(ALU_NUM)) u_eb2 (.sel(free_hit), .data(enq_byp2), .out(enq_byp2_sel));
         ttg_onehot_mux #(.N(DW), .W(2))       u_em2 (.sel(free_hit), .data(enq_mul2), .out(enq_mul2_sel));
         assign byp2_d = write ? enq_byp2_sel
-                              : ((wait2_c && uop.src2_en && (uop.src2_preg != '0))
+                              : ((s2_is_int && wait2_c && uop.src2_en && (uop.src2_preg != '0))
                                  ? (s2_slow_exu_match | s2_fast_match) : '0);
         assign mul_byp2_d = write ? enq_mul2_sel
-                                  : ((wait2_c && uop.src2_en && (uop.src2_preg != '0))
+                                  : ((s2_is_int && wait2_c && uop.src2_en && (uop.src2_preg != '0))
                                      ? {s2_slow_exu_match[2], s2_slow_exu_match[0]} : 2'b00);
         always_ff @(posedge clk) begin
           if (!rst_n) begin
@@ -556,7 +805,7 @@ module isu_iq_store
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
         assign s2_fast_cn     = s2_fast_cancel;
-        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_q & cn_port_mask)) || s2_fast_cancel) : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_v & cn_port_mask)) || s2_fast_cancel) : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end else begin : g_s2_int
         logic [ALU_NUM-1:0] s2_fast_match, s2_slow_exu_match, enq_byp2_sel, byp2_q, byp2_d, fast_only_byp2;
@@ -592,14 +841,14 @@ module isu_iq_store
         assign fast_only_byp2 = byp2_q & ~{{(ALU_NUM-3){1'b0}}, mul_byp2_q[1], 1'b0, mul_byp2_q[0]};
         assign s2_fast_cancel = |(fast_only_byp2 & fast_cancel_raw);
         assign s2_fast_cn     = s2_fast_cancel;
-        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_q & cn_port_mask)) || s2_fast_cancel) : 1'b0;
+        assign s2_cancel      = HAS_CANCEL ? ((|(spec2_t2_v & cn_port_mask)) || s2_fast_cancel) : 1'b0;
         assign slot_byp2[i]   = byp2_q;
       end
       assign wait2_raw     = wait2_q;
       assign s2_cn         = s2_cancel;
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
-      assign s2_after_slow = wait2_c & ~s2_slow;
-      assign wait2_d       = write ? |(free_hit & enq_wait2_eff) : (s2_after_slow & ~s2_lsu_wake & ~s2_fast);
+      assign s2_after_slow = wait2_c & ~(s2_slow | s2_lsu_wake | s2_fast);
+      assign wait2_d       = write ? |(free_hit & enq_wait2_eff) : s2_after_slow;
       always_ff @(posedge clk) begin
         if (!rst_n) wait2_q <= 1'b0;
         else        wait2_q <= wait2_d;
@@ -631,7 +880,7 @@ module isu_iq_store
     if (HAS_SRC3) begin : g_s3
       logic wait3_q, wait3_d;
       logic s3_cancel, s3_slow, s3_lsu_wake;
-      assign s3_cancel   = HAS_CANCEL ? (|(spec3_t2_q & cn_port_mask)) : 1'b0;
+      assign s3_cancel   = HAS_CANCEL ? (|(spec3_t2_v & cn_port_mask)) : 1'b0;
       assign s3_slow     = lookup_fp_map(woken_slow_fp, uop.src3_preg);
       assign s3_lsu_wake = (|(lsu_l1_fp_v & l1_eq3)) || (|(lsu_l2_fp_v & l2_eq3));
       assign wait3_raw   = wait3_q;
@@ -650,14 +899,17 @@ module isu_iq_store
 
     logic enq_killed_hit;
     logic rr_active, rr_cancelled, rr_retired, park_rr;
-    logic [NP-1:0] rf_rr_q, rf_rr_d, grant_port_oh;
+    logic [NP-1:0] rf_rr_v, grant_port_oh;
+    /* verilator lint_off UNUSEDSIGNAL */  // waiver: rf_rr_d unused when HAS_RF_PARK == 0 (IQ_FP)
+    logic [NP-1:0] rf_rr_d;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic s1_lsubyp, s2_lsubyp, need_rf_park;
 
     for (genvar p = 0; p < NP; p++) begin : g_gp
       assign grant_port_oh[p] = granted_by_port[p][i];
     end
     assign s1_lsubyp = |spec1_t1_q;
-    assign s2_lsubyp = HAS_SRC2 ? (|spec2_t1_q) : 1'b0;
+    assign s2_lsubyp = HAS_SRC2 ? (|spec2_t1_v) : 1'b0;
     if (HAS_RF_PARK) begin : g_rf_park
       logic s1_rf, s2_rf, s1_int_ok, s2_int_ok, wb_s1_slow, wb_s2_slow;
       logic wbbyp1_q, wbbyp1_d, wbbyp2_q, wbbyp2_d;
@@ -681,7 +933,7 @@ module isu_iq_store
       assign wbbyp2_d = HAS_SRC2
                         ? (write ? |(free_hit & enq_wbbyp2)
                                  : (s2_int_ok && (((|slot_byp2[i]) && !s2_fast_cn) ||
-                                                  (|spec2_t1_q) || (|wb_l2_2_m) || wb_s2_slow)))
+                                                  (|spec2_t1_v) || (|wb_l2_2_m) || wb_s2_slow)))
                         : 1'b0;
       always_ff @(posedge clk) begin
         if (!rst_n) begin
@@ -709,8 +961,8 @@ module isu_iq_store
 
     // RR-stage speculative/RF-park state: registers and cancels only. Kept out of the always_comb below, which also
     // reads issue_clear (this cycle's grant): slot_ready (from rr_active) feeds the select that produces the grant.
-    assign rr_active    = (|spec_rr_q) || (HAS_RF_PARK && (|rf_rr_q));
-    assign rr_cancelled = (|(spec_rr_q & cn_port_mask)) || (HAS_RF_PARK && (|(rf_rr_q & rf_cn_mask)));
+    assign rr_active    = (|spec_rr_q) || (HAS_RF_PARK && (|rf_rr_v));
+    assign rr_cancelled = (|(spec_rr_q & cn_port_mask)) || (HAS_RF_PARK && (|(rf_rr_v & rf_cn_mask)));
     assign rr_retired   = rr_active && !rr_cancelled;
 
     // Ref: IssueQueue::enqueue / comb_wakeup / commit_issue / flush_br / clear_br / flush_all
@@ -747,9 +999,9 @@ module isu_iq_store
                    : (write ? (enq_killed_hit ? '0 : enq_spec3_t1_sel) : wake_spec3_m);
       spec1_t2_d = !valid_d ? '0 : (write ? (enq_killed_hit ? '0 : enq_spec1_t2_sel) : (spec1_t1_q | wake_l2_1_m));
       spec2_t2_d = (!valid_d || !HAS_SRC2) ? '0
-                   : (write ? (enq_killed_hit ? '0 : enq_spec2_t2_sel) : (spec2_t1_q | wake_l2_2_m));
+                   : (write ? (enq_killed_hit ? '0 : enq_spec2_t2_sel) : (spec2_t1_v | wake_l2_2_m));
       spec3_t2_d = (!valid_d || !HAS_SRC3) ? '0
-                   : (write ? (enq_killed_hit ? '0 : enq_spec3_t2_sel) : (spec3_t1_q | wake_l2_3_m));
+                   : (write ? (enq_killed_hit ? '0 : enq_spec3_t2_sel) : (spec3_t1_v | wake_l2_3_m));
     end
 
     always_ff @(posedge clk) begin
@@ -758,26 +1010,64 @@ module isu_iq_store
         core_q     <= '0;
         wait1_q    <= 1'b0;
         spec1_t1_q <= '0;
-        spec2_t1_q <= '0;
-        spec3_t1_q <= '0;
         spec1_t2_q <= '0;
-        spec2_t2_q <= '0;
-        spec3_t2_q <= '0;
         spec_rr_q  <= '0;
-        rf_rr_q    <= '0;
       end else begin
         valid_q    <= valid_d;
         if (write) core_q <= iq_core_t'(new_core);
         wait1_q    <= wait1_d;
         spec1_t1_q <= spec1_t1_d;
-        spec2_t1_q <= spec2_t1_d;
-        spec3_t1_q <= spec3_t1_d;
         spec1_t2_q <= spec1_t2_d;
-        spec2_t2_q <= spec2_t2_d;
-        spec3_t2_q <= spec3_t2_d;
         spec_rr_q  <= spec_rr_d;
-        rf_rr_q    <= rf_rr_d;
       end
+    end
+
+    // Guard const-0 spec2/spec3/rf_rr FFs with generate-if (1,824 const-0 FFs eliminated from DC & Verilator)
+    if (HAS_SRC2) begin : g_spec2_ff
+      logic [LSU_LDU_COUNT-1:0] spec2_t1_q, spec2_t2_q;
+      always_ff @(posedge clk) begin
+        if (!rst_n) begin
+          spec2_t1_q <= '0;
+          spec2_t2_q <= '0;
+        end else begin
+          spec2_t1_q <= spec2_t1_d;
+          spec2_t2_q <= spec2_t2_d;
+        end
+      end
+      assign spec2_t1_v = spec2_t1_q;
+      assign spec2_t2_v = spec2_t2_q;
+    end else begin : g_no_spec2_ff
+      assign spec2_t1_v = '0;
+      assign spec2_t2_v = '0;
+    end
+
+    if (HAS_SRC3) begin : g_spec3_ff
+      logic [LSU_LDU_COUNT-1:0] spec3_t1_q, spec3_t2_q;
+      always_ff @(posedge clk) begin
+        if (!rst_n) begin
+          spec3_t1_q <= '0;
+          spec3_t2_q <= '0;
+        end else begin
+          spec3_t1_q <= spec3_t1_d;
+          spec3_t2_q <= spec3_t2_d;
+        end
+      end
+      assign spec3_t1_v = spec3_t1_q;
+      assign spec3_t2_v = spec3_t2_q;
+    end else begin : g_no_spec3_ff
+      assign spec3_t1_v = '0;
+      assign spec3_t2_v = '0;
+    end
+
+    if (HAS_RF_PARK) begin : g_rfrr_ff
+      logic [NP-1:0] rf_rr_q;
+      always_ff @(posedge clk) begin
+        if (!rst_n) rf_rr_q <= '0;
+        else        rf_rr_q <= rf_rr_d;
+      end
+      assign rf_rr_v = rf_rr_q;
+    end else begin : g_no_rfrr_ff
+      assign rf_rr_v = '0;
     end
 
     assign slot_valid[i]   = valid_q;
@@ -808,6 +1098,65 @@ module isu_iq_store
     assert property (@(posedge clk) disable iff (!rst_n)
       (valid_q && !old_killed && !flush_all) |->
         (wait1_c == (wait1_q || (uop.src1_en && (s1_lsu_cn_chk || s1_fast_cam_chk)))));
+    if (i == 0) begin : g_f10_sva
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        if (IS_LD_CFG) begin : g_sva_ld
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> (enq_uop[w].op == op_t'(dis_pkg::UOP_LOAD) && enq_uop[w].src1_en &&
+                              !enq_uop[w].src1_fp && !enq_uop[w].src2_fp &&
+                              enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM)));
+        end
+        if (IS_STA_CFG) begin : g_sva_sta
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> (enq_uop[w].op == op_t'(dis_pkg::UOP_STA) && enq_uop[w].src1_en &&
+                              !enq_uop[w].src2_en && !enq_uop[w].dest_fp && !enq_uop[w].src1_fp &&
+                              enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM) &&
+                              (!enq_uop[w].dest_en || enq_uop[w].dest_preg < PRF_IDX_WIDTH'(PRF_NUM))))
+            else $error("[isu_iq_store g_sva_sta w=%0d] op=%0d s1en=%0d s2en=%0d fp=%b%b%b s1p=%0d den=%0d dp=%0d",
+                        w, enq_uop[w].op, enq_uop[w].src1_en, enq_uop[w].src2_en,
+                        enq_uop[w].dest_fp, enq_uop[w].src1_fp, enq_uop[w].src2_fp,
+                        enq_uop[w].src1_preg, enq_uop[w].dest_en, enq_uop[w].dest_preg);
+        end
+        if (IS_STD_CFG) begin : g_sva_std
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> (enq_uop[w].op == op_t'(dis_pkg::UOP_STD) &&
+                              !enq_uop[w].dest_fp && !enq_uop[w].src1_fp &&
+                              (!enq_uop[w].src1_en || enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+        end
+        if (IS_FP_CFG) begin : g_sva_fp
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> ((enq_uop[w].op == op_t'(dis_pkg::UOP_FMA) ||
+                               enq_uop[w].op == op_t'(dis_pkg::UOP_FMISC) ||
+                               enq_uop[w].op == op_t'(dis_pkg::UOP_FDIV)) &&
+                              enq_uop[w].src1_fp && (enq_uop[w].src2_fp == enq_uop[w].src2_en) &&
+                              (!enq_uop[w].src1_en || enq_uop[w].src1_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                              (!enq_uop[w].src2_en || enq_uop[w].src2_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                              (!enq_uop[w].src3_en || enq_uop[w].src3_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE))));
+          if (FP_IMM_PACK) begin : g_sva_fpimm
+            assert property (@(posedge clk) disable iff (!rst_n)
+              enq_valid[w] |-> (enq_uop[w].imm[16:15] == 2'b10 &&
+                                enq_uop[w].imm[11:5] == enq_uop[w].func7));
+          end
+        end
+        if (IS_INT0_CFG) begin : g_sva_int0
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> ((!enq_uop[w].src1_en || enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
+                              (!enq_uop[w].src2_en || enq_uop[w].src2_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
+                              (!enq_uop[w].dest_en || enq_uop[w].dest_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+          if (PACK_CSR_IMM) begin : g_sva_csr
+            assert property (@(posedge clk) disable iff (!rst_n)
+              (enq_valid[w] && enq_uop[w].op == op_t'(dis_pkg::UOP_CSR)) |->
+                (enq_uop[w].imm[31:5] == '0));
+          end
+        end
+        if (IS_INT1_CFG) begin : g_sva_int1
+          assert property (@(posedge clk) disable iff (!rst_n)
+            enq_valid[w] |-> (!enq_uop[w].src1_fp && !enq_uop[w].src2_fp &&
+                              (!enq_uop[w].src1_en || enq_uop[w].src1_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
+                              (!enq_uop[w].src2_en || enq_uop[w].src2_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+        end
+      end
+    end
 `endif
   end
 

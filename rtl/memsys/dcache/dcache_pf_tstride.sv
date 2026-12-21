@@ -43,6 +43,16 @@ module dcache_pf_tstride
   typedef struct packed {
     logic              v;
     logic [IDXW-1:0]   idx;
+    logic [UNIS-1:0]   idx_oh;
+    logic [31:0]       vline;
+    logic [LINE_W-1:0] pline;
+    logic              vaneg;
+    logic [19:0]       cyc;
+  } pipe1a_t;
+
+  typedef struct packed {
+    logic              v;
+    logic [IDXW-1:0]   idx;
     logic [31:0]       vline;
     logic [LINE_W-1:0] pline;
     logic              vaneg;
@@ -91,6 +101,7 @@ module dcache_pf_tstride
   logic [31:0]       u_last_l2_q    [UNIS];
 
   logic [10:0]       lat_avg_q;
+  pipe1a_t           p1a_q;
   pipe1_t            p1_q;
   pipe2_t            p2_q;
 
@@ -119,26 +130,58 @@ module dcache_pf_tstride
   end
 
   // =========================================================================
-  // Stage 1: UniTab[32] PC CAM + stride match + Q4 period EWMA + ts_locked
+  // Stage 1a: UniTab[32] PC CAM + alloc/LRU commit -> p1a_q (W5-D 1-cycle cut)
+  // On miss (s1a_alloc_new), initializes UniTab[s1a_e] immediately (p1a_q.v=0).
+  // On hit, passes registered one-hot idx_oh to Stage 1b with zero back-to-back hazard.
   // =========================================================================
-  logic [UNIS-1:0] s1_hit_vec, s1_hit_oh, s1_inv_oh, s1_lru_vec, s1_lru_oh;
-  logic            s1_hit_any, s1_inv_any, s1_lru_any_unused;
-  logic [IDXW-1:0] s1_hit_idx, s1_inv_idx, s1_lru_idx, s1_e, s1_old_lru;
+  logic [UNIS-1:0] s1a_hit_vec, s1a_hit_oh, s1a_inv_oh, s1a_lru_vec, s1a_lru_oh;
+  logic            s1a_hit_any, s1a_inv_any, s1_lru_any_unused;
+  logic [IDXW-1:0] s1a_hit_idx, s1a_inv_idx, s1a_lru_idx, s1a_e, s1a_old_lru, s1a_cur_lru;
+  logic            s1a_alloc_new;
+  pipe1a_t         next_p1a;
 
   always_comb begin
     for (int i = 0; i < UNIS; i++) begin
-      s1_hit_vec[i] = u_v_q[i] && (u_pc_q[i] == trn_pc);
-      s1_lru_vec[i] = (u_lru_q[i] == IDXW'(UNIS - 1));
+      s1a_hit_vec[i] = u_v_q[i] && (u_pc_q[i] == trn_pc);
+      s1a_lru_vec[i] = (u_lru_q[i] == IDXW'(UNIS - 1));
     end
   end
-  ttg_first_set #(.N(UNIS)) u_s1_hit (.req(s1_hit_vec), .onehot(s1_hit_oh), .any(s1_hit_any));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_hit_i (.onehot(s1_hit_oh), .idx(s1_hit_idx));
-  ttg_first_set #(.N(UNIS)) u_s1_inv (.req(~u_v_q), .onehot(s1_inv_oh), .any(s1_inv_any));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_inv_i (.onehot(s1_inv_oh), .idx(s1_inv_idx));
-  ttg_first_set #(.N(UNIS)) u_s1_lru (.req(s1_lru_vec), .onehot(s1_lru_oh), .any(s1_lru_any_unused));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_lru_i (.onehot(s1_lru_oh), .idx(s1_lru_idx));
+  ttg_first_set #(.N(UNIS)) u_s1_hit (.req(s1a_hit_vec), .onehot(s1a_hit_oh), .any(s1a_hit_any));
+  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_hit_i (.onehot(s1a_hit_oh), .idx(s1a_hit_idx));
+  ttg_first_set #(.N(UNIS)) u_s1_inv (.req(~u_v_q), .onehot(s1a_inv_oh), .any(s1a_inv_any));
+  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_inv_i (.onehot(s1a_inv_oh), .idx(s1a_inv_idx));
+  ttg_first_set #(.N(UNIS)) u_s1_lru (.req(s1a_lru_vec), .onehot(s1a_lru_oh), .any(s1_lru_any_unused));
+  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_lru_i (.onehot(s1a_lru_oh), .idx(s1a_lru_idx));
+  ttg_onehot_mux #(.N(UNIS), .W(IDXW)) u_m_lru (.sel(s1a_hit_oh), .data(u_lru_q), .out(s1a_cur_lru));
 
-  // Read matched entry payload via flat onehot muxes
+  always_comb begin
+    logic [IDXW-1:0] vic_idx;
+    vic_idx       = s1a_inv_any ? s1a_inv_idx : (|s1a_lru_vec ? s1a_lru_idx : 5'd0);
+    s1a_e         = s1a_hit_any ? s1a_hit_idx : vic_idx;
+    s1a_old_lru   = s1a_hit_any ? s1a_cur_lru : IDXW'(UNIS - 1);
+    s1a_alloc_new = trn_v && !s1a_hit_any;
+    next_p1a      = '0;
+    if (trn_v && s1a_hit_any) begin
+      next_p1a = '{
+        v:      1'b1,
+        idx:    s1a_hit_idx,
+        idx_oh: s1a_hit_oh,
+        vline:  trn_vline,
+        pline:  trn_pline,
+        vaneg:  trn_vaneg,
+        cyc:    cyc_q
+      };
+    end
+  end
+
+`ifndef SYNTHESIS
+  // S1a allocates only invalid or LRU-31 slots; p1a_q.idx became valid with LRU=0 on the previous cycle.
+  assert property (@(posedge clk) disable iff (!rst_n) !(s1a_alloc_new && p1a_q.v && (s1a_e == p1a_q.idx)));
+`endif
+
+  // =========================================================================
+  // Stage 1b: One-hot payload read (p1a_q.idx_oh) + stride match + Q4 period EWMA
+  // =========================================================================
   logic [31:0]       cur_last_vline;
   logic [7:0]        cur_stride_u;
   logic signed [7:0] cur_stride;
@@ -146,55 +189,49 @@ module dcache_pf_tstride
   logic [19:0]       cur_last_t;
   logic [11:0]       cur_per_q4;
   logic [10:0]       cur_lat_ewma;
-  logic [IDXW-1:0]   cur_lru;
   logic [7:0]        u_stride_u [UNIS];
 
   for (genvar i = 0; i < UNIS; i++) begin : g_su
     assign u_stride_u[i] = u_stride_q[i];
   end
 
-  ttg_onehot_mux #(.N(UNIS), .W(32))   u_m_lv  (.sel(s1_hit_oh), .data(u_last_vline_q), .out(cur_last_vline));
-  ttg_onehot_mux #(.N(UNIS), .W(8))    u_m_st  (.sel(s1_hit_oh), .data(u_stride_u),     .out(cur_stride_u));
-  ttg_onehot_mux #(.N(UNIS), .W(3))    u_m_cf  (.sel(s1_hit_oh), .data(u_conf_q),       .out(cur_conf));
-  ttg_onehot_mux #(.N(UNIS), .W(20))   u_m_lt  (.sel(s1_hit_oh), .data(u_last_t_q),     .out(cur_last_t));
-  ttg_onehot_mux #(.N(UNIS), .W(12))   u_m_pq  (.sel(s1_hit_oh), .data(u_per_q4_q),     .out(cur_per_q4));
-  ttg_onehot_mux #(.N(UNIS), .W(11))   u_m_le  (.sel(s1_hit_oh), .data(u_lat_ewma_q),   .out(cur_lat_ewma));
-  ttg_onehot_mux #(.N(UNIS), .W(IDXW)) u_m_lru (.sel(s1_hit_oh), .data(u_lru_q),        .out(cur_lru));
+  ttg_onehot_mux #(.N(UNIS), .W(32)) u_m_lv (.sel(p1a_q.idx_oh), .data(u_last_vline_q), .out(cur_last_vline));
+  ttg_onehot_mux #(.N(UNIS), .W(8))  u_m_st (.sel(p1a_q.idx_oh), .data(u_stride_u),     .out(cur_stride_u));
+  ttg_onehot_mux #(.N(UNIS), .W(3))  u_m_cf (.sel(p1a_q.idx_oh), .data(u_conf_q),       .out(cur_conf));
+  ttg_onehot_mux #(.N(UNIS), .W(20)) u_m_lt (.sel(p1a_q.idx_oh), .data(u_last_t_q),     .out(cur_last_t));
+  ttg_onehot_mux #(.N(UNIS), .W(12)) u_m_pq (.sel(p1a_q.idx_oh), .data(u_per_q4_q),     .out(cur_per_q4));
+  ttg_onehot_mux #(.N(UNIS), .W(11)) u_m_le (.sel(p1a_q.idx_oh), .data(u_lat_ewma_q),   .out(cur_lat_ewma));
 
   assign cur_stride = $signed(cur_stride_u);
 
-  logic              s1_alloc_new, s1_reset_hwm, s1_step_hit, s1_mismatch;
-  logic signed [7:0] s1_new_stride;
-  logic [2:0]        s1_new_conf;
-  logic [11:0]       s1_new_per;
+  logic              s1b_reset_hwm, s1b_step_hit, s1b_per_we, s1b_mismatch;
+  logic signed [7:0] s1b_new_stride;
+  logic [2:0]        s1b_new_conf;
+  logic [11:0]       s1b_np;
   pipe1_t            next_p1;
 
   always_comb begin
-    logic [IDXW-1:0]   vic_idx;
     logic signed [31:0] d32, s32, s2x, s3x, s4x;
-    logic              is_k1, is_k2, is_k3, is_k4, is_strag, d_in_range;
-    logic [19:0]       dt;
-    logic [7:0]        dt8;
-    logic [12:0]       sq4_raw, np_raw;
-    logic [11:0]       sq4, np;
-    logic [10:0]       lat_use;
-    logic [11:0]       per_use;
+    logic               is_k1, is_k2, is_k3, is_k4, is_strag, d_in_range;
+    logic [19:0]        dt;
+    logic [7:0]         dt8;
+    logic [12:0]        sq4_k1, sq4_k2, sq4_k3, sq4_k4, sq4_raw, np_raw;
+    logic [11:0]        sq4, np, new_per;
+    logic [10:0]        lat_use;
+    logic [11:0]        per_use;
 
-    vic_idx    = s1_inv_any ? s1_inv_idx : (|s1_lru_vec ? s1_lru_idx : 5'd0);
-    s1_e       = s1_hit_any ? s1_hit_idx : vic_idx;
-    s1_old_lru = s1_hit_any ? cur_lru    : IDXW'(UNIS - 1);
+    s1b_reset_hwm  = 1'b0;
+    s1b_step_hit   = 1'b0;
+    s1b_per_we     = 1'b0;
+    s1b_mismatch   = 1'b0;
+    s1b_new_stride = 8'sd0;
+    s1b_new_conf   = 3'd0;
+    s1b_np         = 12'd0;
+    new_per        = cur_per_q4;
+    per_use        = 12'd64;
+    next_p1        = '0;
 
-    s1_alloc_new  = 1'b0;
-    s1_reset_hwm  = 1'b0;
-    s1_step_hit   = 1'b0;
-    s1_mismatch   = 1'b0;
-    s1_new_stride = 8'sd0;
-    s1_new_conf   = 3'd0;
-    s1_new_per    = 12'd0;
-    per_use       = 12'd64;
-    next_p1       = '0;
-
-    d32        = $signed(trn_vline - cur_last_vline);
+    d32        = $signed(p1a_q.vline - cur_last_vline);
     s32        = {{24{cur_stride[7]}}, cur_stride};
     s2x        = s32 <<< 1;
     s3x        = s2x + s32;
@@ -206,55 +243,57 @@ module dcache_pf_tstride
     is_strag   = (cur_stride != 8'sd0) && (cur_conf >= 3'd3) && ((d32 == -s32) || (d32 == -s2x));
     d_in_range = (d32 >= -32'sd64) && (d32 <= 32'sd64);
 
-    dt  = cyc_q - cur_last_t;
-    dt8 = dt[7:0];
-    if (is_k1)      sq4_raw = {1'b0, dt8, 4'b0};
-    else if (is_k2) sq4_raw = {2'b0, dt8, 3'b0};
-    else if (is_k3) sq4_raw = ({1'b0, dt8, 4'b0} + {3'b0, dt8, 2'b0} + {5'b0, dt8}) >> 2;
-    else            sq4_raw = {3'b0, dt8, 2'b0};
+    // Compute dt and all 4 sq4 candidates in parallel with d32 / is_k1..k4
+    dt     = p1a_q.cyc - cur_last_t;
+    dt8    = dt[7:0];
+    sq4_k1 = {1'b0, dt8, 4'b0};
+    sq4_k2 = {2'b0, dt8, 3'b0};
+    sq4_k3 = ({1'b0, dt8, 4'b0} + {3'b0, dt8, 2'b0} + {5'b0, dt8}) >> 2;
+    sq4_k4 = {3'b0, dt8, 2'b0};
+    if (is_k1)      sq4_raw = sq4_k1;
+    else if (is_k2) sq4_raw = sq4_k2;
+    else if (is_k3) sq4_raw = sq4_k3;
+    else            sq4_raw = sq4_k4;
     sq4 = (sq4_raw < 13'd4) ? 12'd4 : (sq4_raw > 13'd4095) ? 12'd4095 : sq4_raw[11:0];
 
     np_raw = (cur_per_q4 == 12'd0)
         ? {1'b0, sq4}
         : ({1'b0, cur_per_q4} - {4'b0, cur_per_q4[11:3]} + {4'b0, sq4[11:3]});
-    np = (np_raw < 13'd4) ? 12'd4 : (np_raw > 13'd4095) ? 12'd4095 : np_raw[11:0];
+    np     = (np_raw < 13'd4) ? 12'd4 : (np_raw > 13'd4095) ? 12'd4095 : np_raw[11:0];
+    s1b_np = np;
 
     lat_use = (cur_lat_ewma != 11'd0) ? cur_lat_ewma : lat_avg_q;
     if (lat_use < 11'd8)    lat_use = 11'd8;
     if (lat_use > 11'd1024) lat_use = 11'd1024;
 
-    if (trn_v) begin
-      if (!s1_hit_any) begin
-        s1_alloc_new = 1'b1;
-        s1_reset_hwm = 1'b1;
-      end else if ((d32 == 32'sd0) || is_strag) begin
-        // Ignore duplicate line or OoO straggler; LRU still touched
-      end else if (is_k1 || is_k2 || is_k3 || is_k4) begin
-        s1_step_hit = 1'b1;
-        s1_new_conf = (cur_conf < 3'd7) ? (cur_conf + 3'd1) : 3'd7;
-        s1_new_per  = (dt <= 20'd255) ? np : cur_per_q4;
-        per_use     = (s1_new_per != 12'd0) ? s1_new_per : 12'd64;
+    if (p1a_q.v) begin
+      if (is_k1 || is_k2 || is_k3 || is_k4) begin
+        s1b_step_hit = 1'b1;
+        s1b_per_we   = (dt <= 20'd255);
+        s1b_new_conf = (cur_conf < 3'd7) ? (cur_conf + 3'd1) : 3'd7;
+        new_per      = s1b_per_we ? np : cur_per_q4;
+        per_use      = (new_per != 12'd0) ? new_per : 12'd64;
         if (per_use < 12'd4) per_use = 12'd4;
-        if (s1_new_conf >= 3'd3) begin
+        if (s1b_new_conf >= 3'd3) begin
           next_p1 = '{
             v:      1'b1,
-            idx:    s1_e,
-            vline:  trn_vline,
-            pline:  trn_pline,
-            vaneg:  trn_vaneg,
+            idx:    p1a_q.idx,
+            vline:  p1a_q.vline,
+            pline:  p1a_q.pline,
+            vaneg:  p1a_q.vaneg,
             stride: cur_stride,
             lat:    lat_use,
             per:    per_use
           };
         end
-      end else begin
-        s1_mismatch = 1'b1;
-        s1_new_conf = (cur_conf > 3'd0) ? (cur_conf - 3'd1) : 3'd0;
-        if (s1_new_conf == 3'd0) begin
-          s1_reset_hwm  = 1'b1;
-          s1_new_stride = d_in_range ? $signed(d32[7:0]) : 8'sd0;
+      end else if ((d32 != 32'sd0) && !is_strag) begin
+        s1b_mismatch = 1'b1;
+        s1b_new_conf = (cur_conf > 3'd0) ? (cur_conf - 3'd1) : 3'd0;
+        if (s1b_new_conf == 3'd0) begin
+          s1b_reset_hwm  = 1'b1;
+          s1b_new_stride = d_in_range ? $signed(d32[7:0]) : 8'sd0;
         end else begin
-          s1_new_stride = cur_stride;
+          s1b_new_stride = cur_stride;
         end
       end
     end
@@ -394,7 +433,7 @@ module dcache_pf_tstride
       default: l2_off_v = s8[10:0];
     endcase
 
-    if (p1_q.v && !(s1_reset_hwm && (p1_q.idx == s1_e))) begin
+    if (p1_q.v && !(s1b_reset_hwm && (p1_q.idx == p1a_q.idx)) && !(s1a_alloc_new && (p1_q.idx == s1a_e))) begin
       next_p2 = '{
         v:           1'b1,
         idx:         p1_q.idx,
@@ -427,7 +466,7 @@ module dcache_pf_tstride
     logic [7:0]         abs_s;
     logic [31:0]        base1, end1, hi2, hi2_cold, lo1, last_l1, last_l2;
 
-    s3_act        = p2_q.v && !(s1_reset_hwm && (p2_q.idx == s1_e));
+    s3_act        = p2_q.v && !(s1b_reset_hwm && (p2_q.idx == p1a_q.idx)) && !(s1a_alloc_new && (p2_q.idx == s1a_e));
     l1_launch     = 1'b0;
     l2_launch     = 1'b0;
     s3_upd_l1_hwm = 1'b0;
@@ -590,6 +629,7 @@ module dcache_pf_tstride
       u_l1_hwm_v_q <= '0;
       u_l2_hwm_v_q <= '0;
       lat_avg_q    <= 11'd64;
+      p1a_q        <= '0;
       p1_q         <= '0;
       p2_q         <= '0;
       l1_head_q    <= 1'b0;
@@ -624,44 +664,56 @@ module dcache_pf_tstride
         u_last_l2_q[p2_q.idx]  <= s3_new_l2_hwm;
       end
 
-      // 3. Stage 1 UniTab commit (overrides lat_ewma/hwm on s1_alloc_new/s1_reset_hwm)
-      if (trn_v) begin
+      // 3. Stage 1b UniTab commit via registered one-hot p1a_q.idx_oh (overrides S3 HWM on s1b_reset_hwm)
+      if (s1b_step_hit) begin
         for (int i = 0; i < UNIS; i++) begin
-          if (u_v_q[i] && (IDXW'(i) != s1_e) && (u_lru_q[i] < s1_old_lru)) begin
-            u_lru_q[i] <= u_lru_q[i] + IDXW'(1);
+          if (p1a_q.idx_oh[i]) begin
+            u_conf_q[i]       <= s1b_new_conf;
+            if (s1b_per_we) u_per_q4_q[i] <= s1b_np;
+            u_last_vline_q[i] <= p1a_q.vline;
+            u_last_t_q[i]     <= p1a_q.cyc;
           end
         end
-        u_lru_q[s1_e] <= '0;
-        if (s1_alloc_new) begin
-          u_v_q[s1_e]          <= 1'b1;
-          u_pc_q[s1_e]         <= trn_pc;
-          u_last_vline_q[s1_e] <= trn_vline;
-          u_stride_q[s1_e]     <= 8'sd0;
-          u_conf_q[s1_e]       <= 3'd0;
-          u_last_t_q[s1_e]     <= cyc_q;
-          u_per_q4_q[s1_e]     <= 12'd0;
-          u_lat_ewma_q[s1_e]   <= 11'd0;
-          u_l1_hwm_v_q[s1_e]   <= 1'b0;
-          u_l2_hwm_v_q[s1_e]   <= 1'b0;
-        end else if (s1_step_hit) begin
-          u_conf_q[s1_e]       <= s1_new_conf;
-          u_per_q4_q[s1_e]     <= s1_new_per;
-          u_last_vline_q[s1_e] <= trn_vline;
-          u_last_t_q[s1_e]     <= cyc_q;
-        end else if (s1_mismatch) begin
-          u_conf_q[s1_e]       <= s1_new_conf;
-          u_stride_q[s1_e]     <= s1_new_stride;
-          if (s1_reset_hwm) begin
-            u_per_q4_q[s1_e]   <= 12'd0;
-            u_l1_hwm_v_q[s1_e] <= 1'b0;
-            u_l2_hwm_v_q[s1_e] <= 1'b0;
+      end else if (s1b_mismatch) begin
+        for (int i = 0; i < UNIS; i++) begin
+          if (p1a_q.idx_oh[i]) begin
+            u_conf_q[i]       <= s1b_new_conf;
+            u_stride_q[i]     <= s1b_new_stride;
+            if (s1b_reset_hwm) begin
+              u_per_q4_q[i]   <= 12'd0;
+              u_l1_hwm_v_q[i] <= 1'b0;
+              u_l2_hwm_v_q[i] <= 1'b0;
+            end
+            u_last_vline_q[i] <= p1a_q.vline;
+            u_last_t_q[i]     <= p1a_q.cyc;
           end
-          u_last_vline_q[s1_e] <= trn_vline;
-          u_last_t_q[s1_e]     <= cyc_q;
         end
       end
 
-      // 4. Advance pipeline regs & stream queues
+      // 4. Stage 1a LRU & alloc commit (overrides lat_ewma/hwm/S1b on s1a_alloc_new)
+      if (trn_v) begin
+        for (int i = 0; i < UNIS; i++) begin
+          if (u_v_q[i] && (IDXW'(i) != s1a_e) && (u_lru_q[i] < s1a_old_lru)) begin
+            u_lru_q[i] <= u_lru_q[i] + IDXW'(1);
+          end
+        end
+        u_lru_q[s1a_e] <= '0;
+        if (s1a_alloc_new) begin
+          u_v_q[s1a_e]          <= 1'b1;
+          u_pc_q[s1a_e]         <= trn_pc;
+          u_last_vline_q[s1a_e] <= trn_vline;
+          u_stride_q[s1a_e]     <= 8'sd0;
+          u_conf_q[s1a_e]       <= 3'd0;
+          u_last_t_q[s1a_e]     <= cyc_q;
+          u_per_q4_q[s1a_e]     <= 12'd0;
+          u_lat_ewma_q[s1a_e]   <= 11'd0;
+          u_l1_hwm_v_q[s1a_e]   <= 1'b0;
+          u_l2_hwm_v_q[s1a_e]   <= 1'b0;
+        end
+      end
+
+      // 5. Advance pipeline regs & stream queues
+      p1a_q     <= next_p1a;
       p1_q      <= next_p1;
       p2_q      <= next_p2;
       l1_head_q <= l1_head_d;

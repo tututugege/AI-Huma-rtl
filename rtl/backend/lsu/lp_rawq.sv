@@ -49,12 +49,36 @@ module lp_rawq
   output lp_vio_req_t         vio_req [NST]
 );
 
-  lp_rawq_t [RAWQ-1:0] q_q, q_d;
+  // Bundle C F15: overlay vio_smdp[MDPW-1:0] onto paddr[MDPW-1:0] when vio==1 (-9b/ent), drop dead func3[2] (-1b/ent).
+  typedef struct packed {
+    logic            v;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic [31:0]     paddr;     // when vio==1, low MDPW bits store vio_smdp (paddr is never read once vio==1)
+    logic [1:0]      f3;        // func3[1:0] only (rel32_pre_s ignores sign bit func3[2])
+    logic [SQW-1:0]  snap_idx;
+    logic            snap_flag;
+    logic [SQW:0]    spec_lo_tag;
+    logic [MDPW-1:0] mdp;
+    logic            vio;
+  } rawq_ent_t;
+
+  rawq_ent_t [RAWQ-1:0] q_q, q_d;
   logic [RAWQ-1:0] v_vec, free_vec;
   for (genvar r = 0; r < RAWQ; r++) begin : g_out
-    assign rawq_o[r]   = q_q[r];
-    assign v_vec[r]    = q_q[r].v;
-    assign rawq_v_o[r] = q_q[r].v;
+    assign rawq_o[r].v           = q_q[r].v;
+    assign rawq_o[r].rob_idx     = q_q[r].rob_idx;
+    assign rawq_o[r].rob_flag    = q_q[r].rob_flag;
+    assign rawq_o[r].paddr       = q_q[r].paddr;
+    assign rawq_o[r].func3       = {1'b0, q_q[r].f3};
+    assign rawq_o[r].snap_idx    = q_q[r].snap_idx;
+    assign rawq_o[r].snap_flag   = q_q[r].snap_flag;
+    assign rawq_o[r].spec_lo_tag = q_q[r].spec_lo_tag;
+    assign rawq_o[r].mdp         = q_q[r].mdp;
+    assign rawq_o[r].vio         = q_q[r].vio;
+    assign rawq_o[r].vio_smdp    = q_q[r].paddr[MDPW-1:0];
+    assign v_vec[r]              = q_q[r].v;
+    assign rawq_v_o[r]           = q_q[r].v;
   end
   assign free_vec = ~v_vec;
 
@@ -158,7 +182,7 @@ module lp_rawq
     logic [SQW-1:0] spec_lo;
 
     for (genvar k = 0; k < NST; k++) begin : g_ov
-      assign ov32[k] = (rel32_pre_s(q_q[r].paddr, q_q[r].func3, sta_chk_q[k].paddr,
+      assign ov32[k] = (rel32_pre_s(q_q[r].paddr, {1'b0, q_q[r].f3}, sta_chk_q[k].paddr,
                                     sta_chk_q[k].paddr_p1, sta_chk_q[k].paddr_m1, sta_chk_q[k].func3) != 2'd0);
     end
     // W4-6B: run ttg_first_set on pure-FF ovl_raw in parallel with l2a_reuse, then gate by !l2a_reuse[r]
@@ -289,7 +313,7 @@ module lp_rawq
     logic [NLD-1:0] pre_wr_oh;
     logic           pre_wr_r, keep_base_r, next_v_r;
     rawq_wr_t       din_r;
-    lp_rawq_t       next_ent;
+    rawq_ent_t      next_ent;
 
     always_comb begin
       for (int p = 0; p < NLD; p++) begin
@@ -313,16 +337,15 @@ module lp_rawq
         next_ent.rob_idx     = din_r.rob_idx;
         next_ent.rob_flag    = din_r.rob_flag;
         next_ent.paddr       = din_r.paddr;
-        next_ent.func3       = din_r.func3;
+        next_ent.f3          = din_r.func3[1:0];
         next_ent.snap_idx    = din_r.snap_idx;
         next_ent.snap_flag   = din_r.snap_flag;
         next_ent.spec_lo_tag = din_r.spec_lo_tag;
         next_ent.mdp         = din_r.mdp;
         next_ent.vio         = 1'b0;
-        next_ent.vio_smdp    = '0;
       end else if (vio_new[r]) begin
-        next_ent.vio         = 1'b1;
-        next_ent.vio_smdp    = vio_smdp_e[r];
+        next_ent.vio              = 1'b1;
+        next_ent.paddr[MDPW-1:0]  = vio_smdp_e[r];
       end
     end
 
