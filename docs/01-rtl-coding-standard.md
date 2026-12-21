@@ -12,7 +12,7 @@
 2. **三层结构**：
    - 顶层 `<mod>.sv`：只做端口适配——把平铺端口（见模块文档第 3 节）打包/拆包成内部 struct，实例化核心子模块。不放逻辑。
    - 核心子模块：按硬件功能拆分（例：重命名拆成 RAT、空闲表、组内依赖检查、checkpoint 各一个模块），内部可用 packed struct / enum。
-   - 通用原语：`rtl/common/ttg_*.sv`（find-first-set、独热 mux、popcount 等）。新原语先放在本模块目录并以模块名为前缀（`ren_xxx.sv`），由协调者统一提升到 common。
+   - 通用原语：`rtl/common/ttg_*.sv`（find-first-set、独热 mux、popcount 等）。新原语先放在本模块目录并以模块名为前缀（`ren_xxx.sv`），由 Servant 统一提升到 common。
 3. **用硬件构造表达并行**：优先级选择用 `ttg_first_set`；多路选择用独热 mux；"数前面有几个"用前缀和/popcount；队列用读写指针+满空标志。**禁止**把 C++ 的"for 循环 + break + 运行计数器"搬进 `always_comb`（S11 检查）。
 4. **体量（建议，不是硬性规定）**：一个文件大约 800 行、一个 `always_comb` 大约 120 行时，`svlint` 会给出一条 S10 提示（不算失败）。超一点没关系；明显超过、而且有清楚的功能边界（一个能单独讲清楚、单独验证的单元）时再拆。不要为了凑行数把一段连贯的逻辑切成小模块。（2026-11-29 改：原来是硬上限 400 / 60 行，结果一半文件不到 100 行、不少 `always_comb` 卡在 45–60 行被硬切开，模块间的端口和连线比逻辑本身还长。）
 5. **命名表达含义**：信号名说明它是什么（`free_preg_onehot`、`rename_group_conflict`），不用 `tmp`、`flag1`、`cnt2`；一个信号一个含义，不复用变量。
@@ -35,7 +35,7 @@
 - 无 tab、无行尾空白、行宽 ≤ 120。
 - 参数/常量：`UPPER_SNAKE_CASE`；信号/变量：`lower_snake_case`；类型：`lower_snake_case_t`；枚举值：`UPPER_SNAKE_CASE`。
 - 模块名与 C++ 中对应的类/模块名一致（`Rob` → `rob`，`Isu` → `isu`）。
-- 目录：`rtl/common`（package、通用单元；`rtl/common/sram` 是 SRAM 包装）、`rtl/backend`、`rtl/frontend`、`rtl/memsys`（访存子系统与 AXI/LLC）、`rtl/core`（`core_top`、`soc_top`）、`rtl/pmu`、`rtl/soc`（全片 SoC：`chip_top`、AXI4 互联、片上外设）。
+- 目录：`rtl/common`（package、通用单元；`rtl/common/sram` 是 SRAM 包装）、`rtl/backend`、`rtl/frontend`、`rtl/memsys`（访存子系统与 AXI/L2/L3）、`rtl/core`（`core_top`、`core_tile`、`soc_top`）、`rtl/pmu`、`rtl/soc`（全片 SoC：`chip_top`、AXI4 互联、片上外设）。
 
 ## 3. 时钟、复位、寄存器
 

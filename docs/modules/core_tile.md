@@ -3,7 +3,7 @@ module: core_tile
 area: core
 rtl: rtl/core/core_tile（core_tile.sv、core_tile_mem.sv、mem_periph_wrap.sv、mem_mmio_axi.sv）
 model: trace-model SimCpu + MemSubsystem + AXI_L2（纯 `clk_core` 物理分区：0-cycle 等价重组，不含行为变更）
-status: 已实现待全套门禁验收（替换已退役的 mem_top）
+status: 已合入 main（替换已退役的 mem_top；fm_gate 78/78 0 周期差，Linux 26/26 窗全等，soc_gate 8/8）
 depth: 待测（含 core_top + dcache + ptw_walk + mem_route + l2_cache 全部 clk_core 逻辑，DC 展开与链接体检见设计笔记）
 ---
 
@@ -60,10 +60,10 @@ core_tile (纯 clk_core 物理分区)
 
 | 文件 | 职责 |
 | --- | --- |
-| `rtl/core/core_tile/core_tile.sv` | 纯 `clk_core` 域物理分区顶层，集成 `u_core` + 本地存储/外设/私有 L2 子系统 |
-| `rtl/core/core_tile/core_tile_mem.sv` | 4R/2W 主口适配 + `l2_cache` + `axi_cpu_port_adapter` + `ic_resp_data_q` 封装 |
-| `rtl/core/core_tile/mem_periph_wrap.sv` | `EXT_MMIO_EN` 选择仿真 `peripheral_axi` 或真实 64-bit `mem_mmio_axi` + 1 拍响应保持寄存 |
-| `rtl/core/core_tile/mem_mmio_axi.sv` | 64-bit Full-AXI4 Device-nGnRnE 单拍 MMIO 主口（绕开 LLC） |
+| `rtl/core/core_tile/core_tile.sv` | 477 | 纯 `clk_core` 域物理分区顶层，集成 `u_core` + 本地存储/外设/私有 L2 子系统 |
+| `rtl/core/core_tile/core_tile_mem.sv` | 296 | 4R/2W 主口适配 + `l2_cache` + `axi_cpu_port_adapter` + `ic_resp_data_q` 封装 |
+| `rtl/core/core_tile/mem_periph_wrap.sv` | 179 | `EXT_MMIO_EN` 选择仿真 `peripheral_axi` 或真实 64-bit `mem_mmio_axi` + 1 拍响应保持寄存 |
+| `rtl/core/core_tile/mem_mmio_axi.sv` | 234 | 64-bit Full-AXI4 Device-nGnRnE 单拍 MMIO 主口（绕开 LLC） |
 
 ## 5. 一拍内的数据流
 

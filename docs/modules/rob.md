@@ -153,7 +153,7 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 
 ## 6. 关键路径与深度
 
-协调者给出的单模块综合数：`rob` **62 层**（通用门代理；本文作者未复测，也不知道最长路径的逐段分布：**待测**，由协调者补）。
+Servant 记录的早期单模块综合数：`rob` **62 层**（通用门代理，早于 EXP-084 / `rtl/rob-0cyc`；现行 12nm PDK Tier 2c/2b 权威数据见文档头部 `depth:` 字段）。
 
 从代码读出的长组合链（未综合验证）：
 

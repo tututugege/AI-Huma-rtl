@@ -58,7 +58,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `soc/chip_top/chip_top.sv` | — | 芯片顶层：`soc_crg`、`core_tile`、平级 `u_l2_l3_cdc` / `u_l3_subsys` / `u_l3_xbar_cdc`、`soc_xbar` 与六个外设的例化和连线；`OC_ID_W = DDR_ID_W + 1` |
+| `soc/chip_top/chip_top.sv` | 533 | 芯片顶层：`soc_crg`、`core_tile`、平级 `u_l2_l3_cdc` / `u_l3_subsys` / `u_l3_xbar_cdc`、`soc_xbar` 与六个外设的例化和连线；`OC_ID_W = DDR_ID_W + 1` |
 | `soc/soc_pkg/soc_pkg.sv` | 46 | 从口编号 `SLV_*`、地址 `ADDR_*`（`soc_decode_slave` 用它们译码）、`PLIC_NUM_SRC = 8`；AXI 响应码在 `soc_axi_pkg` |
 | `soc/soc_crg/soc_crg.sv` | 43 | 复位合并（`por_rst_n & ~ext_ndmreset & ~sw_rst_req`，DFT 测试模式只看 `por_rst_n`）、同步释放、`ttg_rst_sweep` 展宽、RTC 脉冲 |
 | `soc/soc_crg/soc_rst_sync.sv` | 22 | 2 级触发器的异步置位、同步释放 |
@@ -84,7 +84,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 - **Lint**：`scripts/lint.sh`、`scripts/lint_soc.sh`、`scripts/lint_chip.sh` 全部 0 警告/0 错误。
 - **AXI4 协议与压力单测**：`tb/axi_unit/build.sh`（开启 `--assert`）5 项测试全 PASS，0 `soc_axi_checker` 错误。
 - **芯片级仿真（`tb/soc/soc_tb`）**：默认 `DDR_DATA_W=64` 与 `DDR_DATA_W=128`（均开启 `--assert`）实测全套定向测试（`soc_smoke`、`soc_uart_fifo` 外部 `uart_rxd` 与非 1 分频/16B FIFO 突发、`soc_plic_ext` 外部 `ext_irq` 多源优先级仲裁与 S-mode `seip`、`soc_reset_boot` `sw_rst_req` 软复位切 `boot_mode=01` SRAM 启动、`boot_mode=10` park）及真实 `linux_j.bin`（OpenSBI v1.2 → `Linux version`）。
-- **回归保护**：原 `soc_top` + `tb/core/core_tb` `scripts/fm_gate.sh` 77/77 PASS，0 周期差异。
+- **回归保护**：原 `soc_top` + `tb/core/core_tb` `scripts/fm_gate.sh` 78/78 PASS，0 周期差异。
 
 ## 9. 参数与开关速查
 

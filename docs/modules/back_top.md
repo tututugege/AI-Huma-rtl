@@ -47,9 +47,9 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 | 项 | 值（常量） |
 | --- | --- |
 | 实例（文件行数） | `back_top.sv` 1660、`back_top_glue.sv` 103、`exu.sv` 657；子模块见各自文档 |
-| 发射口、FU | `ISSUE_WIDTH = 16`，`ROB_WB_WIDTH = 19`，`TOTAL_FU_COUNT = 27`，7 个物理发射队列（`dis_pkg::IQ_NUM = 7`：`INT0/LD0/LD1/STA/STD/FP/INT1`，全队列 4 路入队 = 28 活跃口），唤醒通道 `MAX_WAKEUP_PORTS = 21` |
+| 发射口、FU | `ISSUE_WIDTH = 16`，`ROB_WB_WIDTH = 18`，`TOTAL_FU_COUNT = 27`，7 个物理发射队列（`dis_pkg::IQ_NUM = 7`：`INT0/LD0/LD1/STA/STD/FP/INT1`，全队列 4 路入队 = 28 活跃口），唤醒通道 `MAX_WAKEUP_PORTS = 21` |
 | 译码 / 提交宽度 | `DECODE_WIDTH = 8`，`COMMIT_WIDTH = 8`，`BACKEND_FETCH_WIDTH = 16` |
-| 访存口 | `LSU_LDU_COUNT = 4`、`LSU_STA_COUNT = 3`、`LSU_SDU_COUNT = 3`、`LSU_AGU_COUNT = 5`、`LSU_AGU_SHARED = 2`（统一 5 个物理 AGU：口 6..7 只做 load，口 8..9 load/STA 共用，口 10 只做 STA；`exe2lsu_agu`、DTLB 与 LSU 按 `LSU_AGU_COUNT = 5` 配口，`back_top.sv` 的 `lsu2mmu_*`、`mmu2lsu_*`） |
+| 访存口 | `LSU_LDU_COUNT = 4`、`LSU_STA_COUNT = 3`、`LSU_SDU_COUNT = 2`、`LSU_AGU_COUNT = 5`、`LSU_AGU_SHARED = 2`（统一 5 个物理 AGU：口 6..7 只做 load，口 8..9 load/STA 共用，口 10 只做 STA；`exe2lsu_agu`、DTLB 与 LSU 按 `LSU_AGU_COUNT = 5` 配口，`back_top.sv` 的 `lsu2mmu_*`、`mmu2lsu_*`） |
 | 寄存器 | 本层只有 `rob_flush_q`、`rob_fence_q`、`rob_fence_i_q`（各 1 位）和胶水里的 `redirect_pc_q`（`XLEN_BITS = 64` 位） |
 
 `ttg_cfg_pkg.sv` 已由 `make cfg` 同步生成。`back_top.sv` 和 `exu.sv` 文件头写的是"由 `tools/gen_backtop.py` 生成到 2026-11，生成器已删除"。

@@ -53,13 +53,13 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | FU | 实例数（常量） | `exu.sv` 里的实例 → 叶子 | 模式和延迟 | 所在口 |
 | --- | --- | --- | --- | --- |
 | ALU | 6（`ALU_NUM`） | `g_alu[i].u_alu` → `alu` | 单周期 | 0..5 |
-| BRU | 2（`BRU_NUM`） | `g_bru[i].u_bru` → `bru` | 单周期 | 13、14 |
+| BRU | 2（`BRU_NUM`） | `g_bru[i].u_bru` → `bru` | 单周期 | 4、5（与 ALU 共享） |
 | AGU | 5（`LSU_AGU_COUNT`；2 仅 load、2 共享、1 仅 STA） | `g_agu[i].u_agu` → `agu` | 单周期 | 6..10 |
 | SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu #(.HAS_AMO(i==0))` | 单周期 | 11（`HAS_AMO=1`）、12（`HAS_AMO=0` 纯直通） |
 | MUL | 2（`exu_fu_pkg::MUL_NUM`） | `g_mul[i].u_mul` → `mul_unit`（`mul_core` + `mul_pipe`） | 流水线，3 拍 | 0、2 |
 | DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 3..33 拍（1× Radix-4 Early-out） | 1 |
-| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，6、2、2 拍 | 15、16；15、16、17；2、3 |
-| FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 17 |
+| FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，6、2、2 拍 | 13、14；13、14、15；2、3 |
+| FDIV | 1 | `fp_div_unit`（`exu_iter_ctl` + `fp_core`） | 迭代，按操作 11 / 13 / 19 / 23 拍 | 15 |
 
 5 个 AGU 即 5 个物理 AGU（统一覆盖 load 6..7、共享 8..9、STA 10）；`MUL_NUM = 2`、`DIV_NUM = 1` 是 `exu_fu_pkg` 常量，`exu_ctrl_pkg::N_MC = 3`、`N_FPU = 8`；`ttg_cfg_pkg.sv` 由 `make cfg` 同步生成。
 
@@ -165,7 +165,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 配置相关的有意取舍：
 
-- **`fp_core` 综合时是占位**：仿真时通过 DPI 调 Berkeley softfloat（`tb/fp_dpi/fp_dpi.cpp`），与函数模型逐位一致（`tests/fp_dpi`）；综合时（`SYNTHESIS`）结果恒为 0、`fflags` 恒为 0、`illegal` 恒为 0，等可综合的浮点数据通路（代码里称 S7，未做）。所以任何含浮点 FU 的综合深度和面积都不含真正的浮点运算；
+- **`fp_core` 综合与仿真双路径**：默认仿真通过 DPI 调 Berkeley softfloat（`tb/fp_dpi/fp_dpi.cpp`），与函数模型逐位一致（`tests/fp_dpi`）；综合时（`SYNTHESIS`）或开启 `-DFPU_REAL` 仿真时，走自研可综合 RV64FD 算术核心（`fp_misc_core` / `fp_i2f_core` / `fp_fcvt_core` / `fp_fma_core` / `fp_div_core`），并非占位。
 - **AGU 5 个物理实例各服务对应端口**（共享口 4 在 `isu_iq_select` 选口并由 `exu_ctrl_lsu_req` 复用 `exu.sv` 的 `g_agu[4]`）；
 - `exu_fu_pkg.sv` 的注释里引用的 `config.h:371-398` 行号和 `alu_decode.sv` 头注释里的 `docs/modules/exu_int.md` 都是过时引用；`alu_decode.sv` 说"ALU 口见不到 UOP_JUMP，所以模型里 JUMP 时 `operand2 = 4` 的分支不翻译"，该模型分支现在已不存在（Fu.h 里没有运算）。
 

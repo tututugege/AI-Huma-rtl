@@ -3,7 +3,7 @@ module: front_top
 area: frontend
 rtl: rtl/frontend/front_top（front_top.sv、front_fetch_buf.sv、front_pred_path.sv）
 model: trace-model front-end/front_core.h 的 `FrontCore`（各调度单元 `front.core.*` 的连线 `FrontCore::FrontCore` 和阶段顺序 `FrontCore::comb`）；指令起点扫描对应 front-end/front_top.cpp 的 `InstPort::comb_write`（调度单元 `front.core.inst_port`）
-status: 整核周期与模型逐个相等（EXP-070 Unified FTQ-64 + 3-block ahead BPU + 64 KiB 2 级 ICache；fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
+status: 整核周期与模型逐个相等（EXP-070 Unified FTQ-64 + 3-block ahead BPU + 64 KiB 2 级 ICache + EXP-089 `INST_FIFO_DEPTH=4`；fm_gate.sh 78/78，周期对 scripts/ref_cycles.txt）
 depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64 级 / WNS −1.82 ns；Yosys 门代理 216 层（EXP-053，2026-11-21）；见第 6 节
 ---
 
@@ -26,7 +26,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 | 取指组 | 16 个槽，每槽 2 字节，共 32 字节 | `FETCH_WIDTH = 16`、`SLOT_BYTES = 2`、`FETCH_BYTES = 32` |
 | 压缩指令 | 开 | `RVC_ENABLE = 1` |
 | 训练口数 | 8 | `COMMIT_WIDTH = 8`（BPU 里叫 `NCOMMIT`） |
-| 指令队列 | 16 项 × `inst_fifo_entry_t`（按字段 371 位） | `INSTRUCTION_FIFO_SIZE`，见 [front_fifos.md](front_fifos.md) |
+| 指令队列 | 4 项 × `inst_fifo_entry_t`（EXP-089 由 16 缩至 4；W4-9 加入写入侧预译码字段） | `INSTRUCTION_FIFO_SIZE = 4`，见 [front_fifos.md](front_fifos.md) |
 | 统一 FTQ | 64 项 | `FTQ_SIZE`、`FTQ_IDX_WIDTH = 6`（在 `ftq_ibuf`） |
 | 块号 | 10 位 | `FTB_BLK_ID_W`（`bpu_types_pkg`） |
 
@@ -96,7 +96,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77/77，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）逐个相等；触及前端的有 `fence-i-self-modify`、`itt-dispatch`、`directed/fe_2taken_fdip`、各陷入 / 中断程序、`dhrystone / coremark`。
+- **门禁**：`scripts/fm_gate.sh` 78/78，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）逐个相等；触及前端的有 `fence-i-self-modify`、`itt-dispatch`、`directed/fe_2taken_fdip`、各陷入 / 中断程序、`dhrystone / coremark`。
 - **Linux**：`scripts/linux_gate.sh`、`scripts/linux_segments_cmp.sh`；前端 PT / UP 指纹 `scripts/align_check.sh` / `align_check.py`。
 - **等价测试**：`tb/fe_clean_eq`（`front_head_fix` 起点扫描的综合 / 仿真两种写法，65,536 种压缩模式全枚举）；`tests/fe_clean_f/run.sh`（清理 F 前后：取指链 `icache_resp → front_fetch_buf → inst_fifo → front_head_fix → 检查器 → front_pd_info` 100 万拍随机对拍、分支译码 / `rvc_expand`、`front_ctrl` 合并，含变异检查，见 [predecode.md](predecode.md) 第 8 节）。
 - **Lint**：`scripts/lint_chip.sh` 0 告警。

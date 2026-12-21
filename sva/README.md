@@ -1,6 +1,6 @@
 # `rtl/sva/` — 非侵入式 SVA 断言与覆盖率框架
 
-本目录通过 SystemVerilog `bind` 将微架构不变量断言与功能覆盖点挂载到 RTL 模块上：
+本目录通过 SystemVerilog `bind` 将微架构不变量断言与功能覆盖点挂载到 RTL 模块上（文件：`sva_binds.sv`、`sva_axi_ddr.sv`、`sva_csr.sv`、`sva_lsu.sv`、`sva_ren.sv`、`sva_rob.sv`）：
 - **零综合污染**：`scripts/rtl_files.sh` 与综合脚本不会拉入本目录。
 - **零快速测试拖慢**：默认构建全部关闭，仅在显式传参时启用。
 
@@ -30,6 +30,6 @@ cd rtl
 # 构建全开验证版 core_tb（不影响默认快速版 build/core_fm）
 SOC_FM=1 SOC_SVA=1 SOC_XINIT_UNIQUE=1 CORE_OUT=$PWD/build/core_verif bash tb/core/build.sh
 
-# 跑全量 77 程序门禁（开启严格 CSR/MMIO store 对拍）
+# 跑全量 78 程序门禁（开启严格 CSR/MMIO store 对拍）
 SOC_TB_FM_STRICT=1 bash scripts/fm_gate.sh $PWD/build/core_verif/obj/core_tb $PWD/build/gate_verif
 ```

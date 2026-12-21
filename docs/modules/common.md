@@ -13,9 +13,9 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 整个 RTL 共用的东西（除 4.1 节的 SRAM 包装外都没有时钟、没有状态）：
 
-1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（`localparam`），`rtl/` 下 221 个文件引用它（2026-11-28 `grep` 统计）；
+1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（**177 个 `localparam`**，`184` 行），`rtl/` 下 213 个文件引用它（`main @ d076033` `grep` 统计）；
 2. `fp_pkg`：F / D 扩展共用的小常量和函数（FP 数据宽度、`flw` 的 NaN 装箱、`fdiv / fsqrt` 的延迟查表），11 个文件引用；
-3. 五个组合逻辑原语：`ttg_first_set`（找最低位的 1）、`ttg_onehot_mux`（独热选择的 AND-OR 多路选择）、`ttg_onehot_to_idx`（独热转下标）、`ttg_popcount`（数 1 的个数）、`ttg_pick_k`（并行找最低的 K 个 1），分别被 39 / 46 / 26 / 21 / 9 个其他文件使用（2026-11-28 `grep -w` 统计，不含自身）；
+3. 五个组合逻辑原语：`ttg_first_set`（找最低位的 1）、`ttg_onehot_mux`（独热选择的 AND-OR 多路选择）、`ttg_onehot_to_idx`（独热转下标）、`ttg_popcount`（数 1 的个数）、`ttg_pick_k`（并行找最低的 K 个 1），分别被 50 / 65 / 27 / 30 / 11 个其他文件使用（`main @ d076033` `grep -w` 统计，不含自身）；
 4. SRAM 包装 `ttg_sram_1rw` / `ttg_sram_1r1w` 和复位展宽 `ttg_rst_sweep`（4.1 节）；
 5. `ttg_util_pkg`：几个模块原来各写一份的小函数，现在只此一份：`ttg_rob_younger`（按 ROB 下标 + 回绕位判断 a 是否比 b 年轻）、`ttg_plru4_touch` / `ttg_plru4_victim`（4 路树形伪 LRU，位 0 是根）。
 
@@ -60,19 +60,20 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ttg_cfg_pkg.sv` | 194 | 配置常量包 |
-| `fp_pkg.sv` | 31 | F / D 共用常量与函数 |
-| `ttg_util_pkg.sv` | 28 | 共用小函数：ROB 年龄比较、4 路树形 PLRU |
-| `ttg_first_set.sv` | 28 | 找最低位的 1（统一 Kogge-Stone 前缀 OR 树，无 `SYNTHESIS` 分叉） |
-| `ttg_onehot_mux.sv` | 36 | 独热 AND-OR 多路选择（统一平衡堆序二叉 OR 树，无 `SYNTHESIS` 分叉） |
+| `ttg_cfg_pkg.sv` | 184 | 配置常量包（177 个 `localparam`，由 `make cfg` 生成） |
+| `fp_pkg.sv` | 29 | F / D 共用常量与函数 |
+| `ttg_util_pkg.sv` | 27 | 共用小函数：ROB 年龄比较、4 路树形 PLRU |
+| `ttg_first_set.sv` | 27 | 找最低位的 1（统一 Kogge-Stone 前缀 OR 树，无 `SYNTHESIS` 分叉） |
+| `ttg_onehot_mux.sv` | 35 | 独热 AND-OR 多路选择（统一平衡堆序二叉 OR 树，无 `SYNTHESIS` 分叉） |
 | `ttg_onehot_to_idx.sv` | 20 | 独热转下标 |
-| `ttg_popcount.sv` | 38 | 数 1 的个数（统一 3:2 CSA Wallace 树，无 `SYNTHESIS` 分叉） |
-| `ttg_pick_k.sv` | 90 | 并行找最低的 K 个 1（统一 Sklansky 二进制分治计数树 `O(NK log N)`，无 `SYNTHESIS` 分叉） |
-| `ttg_icg.sv` | — | 统一集成时钟门控原语（负沿锁存 + AND，带 `te_i` = `dft_scan_en` 旁路与 `!rst_n` 复位期间保钟） |
-| `sram/ttg_sram_pkg.sv` | — | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13`、打包配置 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}` |
-| `sram/ttg_sram_1rw.sv` | 405 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 12nm PDK SFe LVT 映射） |
-| `sram/ttg_sram_1r1w.sv` | 225 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
-| `sram/ttg_rst_sweep.sv` | 30 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
+| `ttg_popcount.sv` | 80 | 数 1 的个数（统一 3:2 CSA Wallace 树，无 `SYNTHESIS` 分叉） |
+| `ttg_pick_k.sv` | 65 | 并行找最低的 K 个 1（统一 Sklansky 二进制分治计数树 `O(NK log N)`，无 `SYNTHESIS` 分叉） |
+| `ttg_async_fifo.sv` | 153 | 异步 FIFO 原语（Gray 码指针 CDC，供 `axi4_async_bridge` 等使用） |
+| `ttg_icg.sv` | 30 | 统一集成时钟门控原语（负沿锁存 + AND，带 `te_i` = `dft_scan_en` 旁路与 `!rst_n` 复位期间保钟） |
+| `sram/ttg_sram_pkg.sv` | 25 | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13`、打包配置 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}` |
+| `sram/ttg_sram_1rw.sv` | 448 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 17 宏真实 12nm PDK SFe LVT 映射） |
+| `sram/ttg_sram_1r1w.sv` | 254 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
+| `sram/ttg_rst_sweep.sv` | 31 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
 
 ### 4.1 SRAM 原语与复位清零（`rtl/common/sram`，2026-11-28）
 
@@ -84,7 +85,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 - 写掩码路径在 `always_comb` 内先展开为全宽 `bit_mask`，`always_ff` 中对 `mem_q[addr]` 仅做单次写赋值，保证 Yosys 推断 `WR_PORTS = 1`。
 - 删除了 `initial`：仿真、综合和芯片从同一个状态开始。
 - `ttg_sram_pkg::SRAM_SWEEP_CYCLES = 4100`（最深的清零表是 LLC 的 4096 组）。每个 `INIT_SWEEP=1` 的包装在展开时检查 `DEPTH + 1 <= SRAM_SWEEP_CYCLES`，不满足就 `$error`。
-- `ttg_rst_sweep`：复位展宽，外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，输出 `rst_n_o`、`sw_addr_o` 和 `init_done`。`soc_top`（`core_tb` 的顶层）用它给 `core_top` / `mem_top` 产生复位与扫零地址，并导出 `init_done`；`chip_top` 的 `soc_crg` 用它展宽 `sys_rst_n`（DFT 测试模式下旁路）。
+- `ttg_rst_sweep`：复位展宽，外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，输出 `rst_n_o`、`sw_addr_o` 和 `init_done`。`soc_top`（`core_tb` 的顶层）用它给 `core_tile` / `l3_subsys` 产生复位与扫零地址，并导出 `init_done`；`chip_top` 的 `soc_crg` 用它展宽 `sys_rst_n`（DFT 测试模式下旁路）。
 - `soc_sram`（软件可见的 64 KiB 片上 RAM，测试台会预装内容）设 `INIT_SWEEP = 0`。
 - 测试台 `tb/core/core_tb.cpp`：外部复位 3 拍后一直跑到 `init_done`，这些拍不计入周期，DDR / 外设模型和各种监视从 `init_done` 之后的第一拍开始，所以和模型比的周期不变。`SOC_TB_RAND_INIT=<seed>`（需要 `SOC_XINIT_UNIQUE=1` 编的测试台）给所有没有复位的寄存器和存储随机上电值。
 
@@ -116,7 +117,7 @@ depth 待测。从代码读出的、未综合验证的情形：
 
 - **原语的穷举测试**：`make prims`（`Makefile`：Verilator 编 `rtl/common/ttg_*.sv` + `tests/common/prims_tb.sv`，运行 `build/prims/Vprims_tb`，期望输出 `PRIMS PASS`）。它对 `N = 6` 的全部 2^6 种输入检查 `ttg_first_set`、`ttg_onehot_to_idx`、`ttg_popcount`（`CW = 4`）、`ttg_onehot_mux`（`W = 8`）与参考算法一致；`N` 只测了 6，其他 N（特别是大的 N，如 16、32、64）没有覆盖。本次没有运行它。
 - **综合 / 仿真两种写法的等价测试**：`tests/common_prims/run.sh [工作目录]`：`ttg_first_set`、`ttg_onehot_mux`、`ttg_popcount`、`ttg_pick_k` 的 `SYNTHESIS` 树形写法与仿真写法在 10 万组随机向量上逐位相同（`N = 64`、`K = 6`、`W = 32`）。
-- **整核门禁**：`scripts/fm_gate.sh` 77/77，周期对 `scripts/ref_cycles.txt`；`scripts/lint_chip.sh`（原语和配置包都在整芯片 lint 范围内；`PR=$(find rtl/common -name 'ttg_*.sv' ...)` 单独列入）。
+- **整核门禁**：`scripts/fm_gate.sh` 78/78，周期对 `scripts/ref_cycles.txt`；`scripts/lint_chip.sh`（原语和配置包都在整芯片 lint 范围内；`PR=$(find rtl/common -name 'ttg_*.sv' ...)` 单独列入）。
 - **SRAM 复位清零（4.1 节）**：`SOC_XINIT_UNIQUE=1 CORE_VOPT=-DSYNTHESIS` 编的 `core_tb`，`SOC_TB_RAND_INIT=7 / 11 / 12345` 下 `fm_gate.sh` 都是 77/77、周期与 `ref_cycles.txt` 0 处不同（2026-11-28，fe-2ahead）。改之前同样配置下 coremark 随种子变成 289,640 / 296,512 拍（全 0 初值 285,752）。
 - **配置包**：没有自动检查它与 `config.h` 的一致性。**待补**：一个脚本，用固定的 `-D` 列表跑生成器并与检入文件比较（见第 2 节的待办）。
 - `fp_pkg`：没有独立测试；`tests/fp_gate`、`tests/fp_decode`、`tests/fp_chain` 等 FP 测试经过 FP 单元间接使用它，本次没有核对它们各自测什么。

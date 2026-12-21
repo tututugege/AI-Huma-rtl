@@ -21,10 +21,10 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 执行单元的控制侧：每个功能单元（FU）前面有一个一项的输入寄存器，叫**输入槽**；每个发射口上可能挂几个 FU，同拍只有一个能把结果交出去。exu_ctrl 管这些槽、管口内仲裁、管结果往哪里送，但不做任何运算（运算在 `exu_fu`）。每拍做六件事：
 
-1. 把 PRF 读出的发射结果（`prf2exe_iss_entry_*`）装进每发射口一套的 19 个无停顿流水线寄存器（`valid_q / slot_q`）；被 flush 或被误预测杀死时清掉；
+1. 把 PRF 读出的发射结果（`prf2exe_iss_entry_*`）装进每发射口一套的 16 个无停顿流水线寄存器（`valid_q / slot_q`）；被 flush 或被误预测杀死时清掉；
 2. 由组合逻辑将口寄存器分发至匹配的 FU（`exu2fu_*`），收回 FU 的结果（`fu_*`），整理成每个 FU 一条统一的"完成记录"；
 3. 每个发射口内由写回预约保证每拍至多一个 FU 完成（仿真 `$onehot0` 断言检查），直接用一热选择器选出赢家（无 `consume` 反压）；
-4. 把结果送出去：写回 PRF 并兼作 EXU 级旁路（`exe2prf [WB_LANES]`，`WB_LANES = 13`；其中 ALU 通道 0..5 由 PRF 按独热直选旁路）、完成报告给 ROB（`exu2rob`，21 通道 `ROB_WB_WIDTH`）、AGU 结果变成 5 路统一 LSU 请求（`exe2lsu_agu`）、CSR 指令的读写请求（`exe2csr`）；
+4. 把结果送出去：写回 PRF 并兼作 EXU 级旁路（`exe2prf [WB_LANES]`，`WB_LANES = 13`；其中 ALU 通道 0..5 由 PRF 按独热直选旁路）、完成报告给 ROB（`exu2rob`，18 通道 `ROB_WB_WIDTH`）、AGU 结果变成 5 路统一 LSU 请求（`exe2lsu_agu`）、CSR 指令的读写请求（`exe2csr`）；
 5. 汇总 BRU 的结果：最老的一条误预测分支触发重定向（`exu2id_*`）；
 6. 仅从 `exu.sv` 顶层口 1 迭代除法器输出 1-bit `exe2iss_div_wb_in2`（提前 2 拍即 `live && cnt_q == 2` 纯寄存输出时屏蔽 Port 1 ALU 发射，适配 **ISS → RR → EX** 两拍；DIV 的晚唤醒走 `exe2iss_div_wake_*`；`exu_iter_ctl` 仍输出 `div_wb_next`，但 `exu.sv` 只接线、没有使用；这些都在 `exu.sv`，不经过 `exu_ctrl`；EXP-072 已删除 `exu_ctrl_ready` 与 `exe2iss_fu_ready_mask`）。
 
@@ -34,7 +34,7 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 ## 2. 配置（`ttg_cfg_pkg` / `exu_ctrl_pkg`，现行默认）
 
-口号与 isu.md 一致：`ISSUE_WIDTH = 19`，口基址 `IQ_ALU_PORT_BASE = 0`、`IQ_AGU_PORT_BASE = 6`、`IQ_STD_PORT_BASE = 11`、`IQ_BR_PORT_BASE = 14`、`IQ_FP_PORT_BASE = 16`。ROB 写回通道数 `ROB_WB_WIDTH = 21`（将 4 load 与 3 STA 拆开：`ROB_WB_ALU_BASE = 0`、`ROB_WB_LD_BASE = 6`、`ROB_WB_STA_BASE = 10`、`ROB_WB_STD_BASE = 13`、`ROB_WB_BR_BASE = 16`、`ROB_WB_FP_BASE = 18`）。每个口上的 FU 实例由口能力表 `dis_pkg::issue_port_cap()`（与 ISU 共用的唯一一份）给出的能力掩码推出，实例号（`fu_idx`）按"口号从小到大，口内按优先级顺序"排，`TOTAL_FU_COUNT = 28`：
+口号与 isu.md 一致：`ISSUE_WIDTH = 16`，口基址 `IQ_ALU_PORT_BASE = 0`、`IQ_BR_PORT_BASE = 4`（Port 4/5 兼 ALU 与 BRU）、`IQ_AGU_PORT_BASE = 6`、`IQ_STD_PORT_BASE = 11`、`IQ_FP_PORT_BASE = 13`。ROB 写回通道数 `ROB_WB_WIDTH = 18`（`ROB_WB_ALU_BASE = 0`、`ROB_WB_LD_BASE = 6`、`ROB_WB_STA_BASE = 10`、`ROB_WB_STD_BASE = 13`、`ROB_WB_FP_BASE = 15`，分支完成复用 Port 4/5）。每个口上的 FU 实例由口能力表 `dis_pkg::issue_port_cap()`（与 ISU 共用的唯一一份）给出的能力掩码推出，实例号（`fu_idx`）按"口号从小到大，口内按优先级顺序"排，`TOTAL_FU_COUNT = 27`（`N_MC = 3`、`N_FPU = 8`、`N_AGU = LSU_AGU_COUNT = 5`、`N_SDU = LSU_SDU_COUNT = 2`、`CSR_FU = 2`、`CSR_PORT = 0`）：
 
 | 口 | 能力（`dis_pkg::issue_port_cap`） | FU 实例（口内优先级从高到低）和 `fu_idx` |
 | --- | --- | --- |
@@ -42,14 +42,13 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 | 1 | ALU、DIV | DIV 3、ALU 4 |
 | 2 | ALU、MUL、I2F | MUL 5、I2F 6、ALU 7 |
 | 3 | ALU、I2F | I2F 8、ALU 9 |
-| 4、5 | ALU | ALU 10、ALU 11 |
-| 6、7 | LOAD | load AGU 12、13 |
-| 8、9 | LOAD、STA | 共享 AGU 14、15 |
-| 10 | STA | STA AGU 16 |
-| 11..13 | STD | SDU 17..19 |
-| 14、15 | BR | BRU 20、21 |
-| 16、17 | FMA、FMISC | FMA、FMISC（22、23；24、25） |
-| 18 | FDIV、FMISC | FDIV 26、FMISC 27 |
+| 4、5 | ALU、BR | BRU、ALU |
+| 6、7 | LOAD | load AGU |
+| 8、9 | LOAD、STA | 共享 AGU |
+| 10 | STA | STA AGU |
+| 11、12 | STD | SDU ×2 |
+| 13、14 | FMA、FMISC | FMA、FMISC |
+| 15 | FDIV、FMISC | FDIV、FMISC |
 
 优先级顺序就是 `exu_ctrl_pkg` 里 `XC_K_*` 的编号顺序（MUL、DIV、AGU、SDU、BR、I2F、ALU、CSR、FMA、FDIV、FMISC，共 `XC_KINDS = 11` 类），和模型 `Exu::init` 里 `kSpecs` 的顺序一致。
 

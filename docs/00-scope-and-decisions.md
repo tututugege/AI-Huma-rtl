@@ -21,7 +21,7 @@ rtl 是 AI-Huma 自己的处理器实现。第一阶段（至 2026-11-04）把 t
 | 时钟/复位 | 单时钟 `clk`，同步低有效复位 `rst_n` | 简单、可综合 |
 | 对照方式 | 整核测试平台逐条提交对比 function-model（`scripts/fm_gate.sh`、`tb/core/fm_check.h`）；周期与 trace-model 整程序比较（`scripts/ref_cycles.txt`，合入 main 时逐个相等）。翻译阶段用的 trace 回放 / 模块锁步已退役（2026-11-04，标签 `legacy-reference`） | RTL 要自己迭代微架构，逐拍一致不再成立 |
 | 位宽 | `XLEN_BITS = 64`（rv64gc，Sv39 虚拟地址 + 32 位物理地址）；dcache 行和 AXI 侧是 32 位字 | 见 [08-risk-register.md](08-risk-register.md) A-2 |
-| 综合性 | 写成可综合风格（见规范）；有 yosys 通用门代理和 28nm PDK HPC+ Synopsys DC 综合（[09](09-synthesis-report.md)） | 避免以后重写 |
+| 综合性 | 写成可综合风格（见规范）；现行默认综合工艺为 12nm PDK 9T（`SYNTH_SMIC12_SRAM` + Synopsys DC/PT），历史 28nm PDK HPC+ DC 签核与 Yosys 通用门代理见 [09](09-synthesis-report.md) | 避免以后重写 |
 
 ## 范围分级
 

@@ -3,8 +3,8 @@ module: l3_cache
 area: memsys
 rtl: rtl/memsys/l3_cache
 model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L3.cpp、include/AXI_L3.h（类 `AXI_L3`）
-status: Phase 3 已验证（`L3 Wave-2`，lint 0/0，`SOC_FM=1 SOC_SVA=1` `fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 8/8，Linux 26/26）
-depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2`，8C 标准 `compile_ultra`）：4 象限 4:1 Data 读回流水 + `MASK_W=1` 砍 8,192 根 WEM 线 + 32 宏 `.LS` 轻睡眠 + 顶层 1 拍 Reg-Slice（待实测填入最终 WNS/Area）
+status: Bundle A `d076033` + L3 Wave-2 已验证（`F13` `l3_stream_pf` 去 `next_line` 省 832 FF；`lint` 0/0，`memsys_pf_w1_eq` 200k + FI，`l3_wave2_eq` PASS，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10，Linux 26/26 窗 PT/UP 逐拍全等）
+depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2`，4 slice 共 132 宏）：4 象限 4:1 Data 读回流水 + `MASK_W=1` 砍 8,192 根 WEM 线/slice + 32 宏/slice `.LS` 轻睡眠 + 顶层 1 拍 Reg-Slice；`l3_stream_pf`（4C, `1.00 ns`, `ULVT=0`）WNS `0.00 ns`（MET）/ Area `4,893.90 µm²`（`−27.5%`）/ Seq `1,479`（`−832` FF）/ `0/0` DRC
 ---
 
 # l3_cache 设计文档
@@ -25,8 +25,8 @@ depth: 12nm PDK 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicycle_path 2
 | --- | --- | --- |
 | 容量 / 相联度 / 行宽 | 16 MiB / 16 way / 64 B | `SLICES=4`, `SETS=4096`, `WAYS=16`（`l3_pkg.sv`） |
 | 地址划分 | `set = addr[19:8]`（12b）、`slice = addr[7:6] ^ set[7:6]`（2b）、`tag = addr[31:20]`（12b） | 零额外 Tag 位，可逆重构物理地址 |
-| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，共 272b；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
-| Data SRAM（每 slice） | 16 路 × `l3_data_sram(4096, 512)`（`MASK_W=1`, `.LS` 使能） | 串行 Tag→Data 仅选通 1 路；宏口就地 tie-high `.WEM` 消除 8,192 根 WEM 走线；`ls_i` 接 64 拍空闲滞回 `.LS` 控制 |
+| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，**1 × `sm12_hdsram_4096x272`**（4 slice 共 4 宏）；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
+| Data SRAM（每 slice） | 16 路 × `l3_data_sram(4096, 512)`（`MASK_W=1`, `.LS` 使能） | 每路 2 × `sm12_ehdsram_4096x256_wm`，共 **32 宏/slice**（4 slice 共 128 宏）；总计 **33 宏/slice × 4 = 132 宏**；宏口就地 tie-high `.WEM` |
 | MSHR / VQD（每 slice） | 8 MSHR（`pf_res=2`, `pf_max_inflight=4`, `max_waiters=4`）/ 8 VQD | 全局 32 MSHR / 32 VQD |
 | 队列深度（每 slice） | `rd_q=8`, `wr_q=8`, `pf_q=8`, `r_out_q=16` + 1 项出口 `rout_reg_q` | 固定硬件循环队列 + 满吞吐反向 Register Slice |
 | 延迟参数 | `tag_lat = 3`（S0→S1→S2→S3），`ret_lat = data_lat(5) + resp_extra_lat(0) = 5`，顶层 Reg-Slice 往返 `+2c` | 对齐 `AXI_L3Config`（L2 端口到端口空载 L3 Hit = 25c） |

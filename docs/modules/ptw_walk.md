@@ -3,8 +3,8 @@ module: ptw_walk
 area: memsys
 rtl: rtl/memsys/ptw_walk
 model: trace-model MemSubSystem/include/MemPtwBlock.h、include/PtwWalkPort.h（调度单元 `mem_subsystem.ptw_block`，类 `MemPtwBlock`，阶段 `comb_request`、`comb_feedback`；类全部写在头文件里）
-status: Wave 3C W3b（0 周期 `cur_vpn_q`/`cur_root_q`/`cur_stlb_idx_q` 寄存 + STLB SRAM `.addr` 与 `bank_we` 解耦 + `stlb_rd_valid_q`/`stlb_rd_plru_q` 预寄存）已验证（`w3c_dcache_ptw_eq/tb_ptw_eq` 50k 拍 + 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
-depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` SRAM 4 宏, `TEST1=0/RME=0`）：CPL **`0.65 ns` / Slack `−0.05 ns`（等效 `0.72 ns` / 1.39 GHz，较原 `1.243 ns` 缩短 `520 ps`）** / Area `31,752.6 µm²`
+status: Wave 3E（2048 项 L2 STLB + 32 项 Sv39 PWC + DTLB 4 槽队列）+ Wave 3C W3b 已验证（`w3c_dcache_ptw_eq/tb_ptw_eq` 50k 拍 + 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
+depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` SRAM 4 宏 `sm12_hsrf_512x72_wm`, `TEST1=0/RME=0`）：Wave 3E `ptw_walk` CPL **`0.89 ns` / WNS `−0.29 ns`（1.0 GHz MET）/ Macro 4×`sm12_hsrf_512x72_wm`（`24,773.2 µm²`）/ Area `39,558.1 µm²` / 0 DRC**
 ---
 
 # ptw_walk 设计文档
@@ -23,8 +23,8 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 
 遍历器自己不访问内存：它每拍最多发出一个"读这个地址"的请求，经 `mem_route` 借数据缓存的 P3 口（见 mem_route.md）去读；请求被接受时 `mem_route` 给"授权"（grant），PTE 回来时给"事件"（event），读没成功（冲突或等填充）时给"唤醒"（wakeup）让它重发。
 
-1. **客户侧**（每个 TLB 一份）：锁存请求，维护"挂起 / 在途 / 响应有效"三个状态，把响应（是否缺页、叶子 PPN、权限、叶子级别）寄存后给 TLB；
-2. **统一 L2 TLB + Sv39 PWC**（`ptw_walk_l2tlb`）：1024 项 4 路组相联 4KB 页 STLB（256 组 × 4 路，3-bit 树 PLRU）+ 8 项大页 CAM（2MB/1GB，轮转替换）+ 16 项 Sv39 非叶页表项缓存 PWC（L2/L1 指针，轮转替换）；在 `sfence_flush`（`rob_bcast_fence`）时全清有效位；
+1. **客户侧**（每个 TLB 一份）：锁存请求（DTLB 侧为 `dtlb_q[DTLB_WALK_SLOTS]` 4 槽并发队列，ITLB 侧为单槽），维护"挂起 / 在途 / 响应有效"状态，将响应寄存后给 TLB；
+2. **统一 L2 TLB + Sv39 PWC**（`ptw_walk_l2tlb`）：**2048 项** 4 路组相联 4KB 页 STLB（**512 组 × 4 路**，66-bit 无损压缩 `{root(20), vpn[26:9](18), ppn(20), perm(8)}`，索引 `vpn[8:0] ^ vpn[17:9]`，3-bit 树 PLRU，**4 × `sm12_hsrf_512x72_wm`**）+ 8 项大页 CAM（2MB/1GB，轮转替换）+ **32 项** Sv39 非叶页表项缓存 PWC（L2/L1 指针，轮转替换）；在 `sfence_flush`（`rob_bcast_fence`）时全清有效位；
 3. **遍历器状态机**：选客户 → 1 拍 `PW_STLB_LK` 查 STLB/SP/PWC（命中 STLB/SP 直接发布叶子、总延迟 2 拍；命中 PWC L1 跳至 0 级单次读、命中 PWC L2 跳至 1 级两次读；全缺失则从 2 级开始）→ 读页表项 → 发布结果并回填 STLB/PWC；
 4. **PTE 判断**：无效、`W` 无 `R`、保留位、未对齐的大页、级别 0 上还是指针，都是缺页；有 `R` 或 `X` 是叶子；其余是指向下一级的指针。
 
@@ -42,9 +42,9 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 | 权限位 | 8 位（pte[7:0]） | `PT_PERM_W` |
 | 叶子级别 | 2 位（0..2） | `PT_LVL_W` |
 | 读请求 id | 4 位（与 `mem_route` 的路由 id 同宽） | `PT_ID_W = RT_ID_W` |
-| L2 TLB（4KB STLB） | 1024 项（256 组 × 4 路，3-bit 树 PLRU，索引 `vpn0[7:0] ^ vpn1[7:0]`） | `L2TLB_ENTRIES` / `L2TLB_WAYS`（`ttg_cfg_pkg`） |
+| L2 TLB（4KB STLB） | **2048 项**（512 组 × 4 路，3-bit 树 PLRU，索引 `vpn[8:0] ^ vpn[17:9]`，66b 无损压缩） | `L2TLB_ENTRIES` / `L2TLB_WAYS`（`ttg_cfg_pkg`），`4 × sm12_hsrf_512x72_wm` |
 | L2 TLB 大页 CAM | 8 项（2MB / 1GB，轮转替换） | `L2TLB_SP_ENTRIES`（`ttg_cfg_pkg`） |
-| Sv39 PWC | 16 项（L2/L1 非叶 PTE，轮转替换） | `L2TLB_PWC_ENTRIES`（`ttg_cfg_pkg`） |
+| Sv39 PWC | **32 项**（L2/L1 非叶 PTE，轮转替换） | `L2TLB_PWC_ENTRIES`（`ttg_cfg_pkg`） |
 | 数据字 | `XLEN_BITS = 64`，PTE 直接用 64 位 | |
 | 状态更新时机 | 同频每拍更新（原 `cpu_en` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
@@ -73,13 +73,13 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ptw_walk.sv` | 82 | 顶层：连线（含 `sfence_flush`） |
-| `ptw_walk_client.sv` | 108 | 客户侧 |
-| `ptw_walk_engine.sv` | 208 | 状态机（含 `PW_STLB_LK` 查表拍与回填） |
-| `ptw_walk_l2tlb.sv` | 317 | 统一 L2 TLB（4 路 256×76b 1RW SRAM + 3-bit PLRU（`ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim`）+ 8 项大页 CAM）+ 16 项 PWC |
+| `ptw_walk.sv` | 98 | 顶层：连线（含 `sfence_flush`） |
+| `ptw_walk_client.sv` | 107 | 客户侧 |
+| `ptw_walk_engine.sv` | 554 | 状态机（DTLB 4 槽 `dtlb_q` + `PW_STLB_LK` 解耦查表拍 + `stlb_wr_pend_q`） |
+| `ptw_walk_l2tlb.sv` | 349 | 统一 L2 TLB（4 路 512×66b 1RW SRAM `4×sm12_hsrf_512x72_wm` + 3-bit PLRU + 8 项大页 CAM）+ 32 项 PWC |
 | `ptw_walk_pte.sv` | 57 | PTE 判断（纯组合） |
 
-状态：每个客户的 `pending_q`、`inflight_q`、`resp_valid_q`、`vpn_q`（27 位）、`root_q`（20 位）、响应的 `fault_q`/`leaf_ppn_q`/`perm_q`/`level_q`；引擎的 `state_q`（6 个状态）、`owner_q`、`rr_q`（下次优先的客户）、`next_ppn_q`（上一级指针项的页号 = 下一级页表的基址，20 位）、`req_id_q`（已授权读请求的 id）、`level_q`（后续读的级别）；`ptw_walk_l2tlb` 内的 4 路 256×76b 1RW STLB SRAM（`mem_q`）、`stlb_rd_q`、`stlb_valid_q`、`stlb_plru_q`、8 项大页 CAM + `sp_rr_q`、16 项 PWC + `pwc_rr_q`。
+状态：每个客户的 `pending_q`、`inflight_q`、`resp_valid_q`、`vpn_q`（27 位）、`root_q`（20 位）、响应的 `fault_q`/`leaf_ppn_q`/`perm_q`/`level_q`；引擎的 `dtlb_q[4]`（`dtlb_resp_rr_q`/`dtlb_ptw_rr_q`）、`stlb_wr_pend_q`、`state_q`（6 个状态）、`owner_q`、`rr_q`、`next_ppn_q`、`req_id_q`、`level_q`；`ptw_walk_l2tlb` 内的 4 路 512×66b 1RW STLB SRAM（4 宏 `sm12_hsrf_512x72_wm`）、`stlb_rd_q`、`stlb_valid_q`、`stlb_plru_q`、8 项大页 CAM + `sp_rr_q`、32 项 PWC + `pwc_rr_q`。
 
 引擎的六个状态（`ptw_state_e`）：`PW_IDLE`、`PW_STLB_LK`（1 拍 L2 TLB / 大页 CAM / PWC 查表）、`PW_FIRST_REQ`（要发第一次读，级别 2）、`PW_FIRST_WAIT`（第一次读已授权，等 PTE）、`PW_NEXT_REQ`（要发 PWC 跳转或下一级读）、`PW_NEXT_WAIT`。`FIRST_*` 是顶层读（Sv39 级别 2），`NEXT_*` 是之后所有的读（级别 1 或级别 0，真正的级别在 `level_q`）；本文件里 `l2_` 前缀只指 L2 TLB。模型 `WalkState` 仍沿用旧名 `L1_*` / `L2_*`（同一含义）。
 
@@ -107,7 +107,7 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 
 单模块综合深度 **44 层**，面积 **5,446 cells**（含 `21 $mem_v2`、206 FFs；`ptw_walk`；2026-11-22；`scripts/synth_depth.sh l2tlb2 ptw_walk`，`SYNTH_ABC="strash;balance;map" SYNTH_NO_MEMPRIO=1`）。综合报告最长路径：`\g_client[0].u_client.inflight_q` → `vpn_a` → `u_l2tlb.pwc_l1_hit` → `stlb_pwc_go` → `u_engine.state_q`（44 层，较加入 L2 TLB 前的 47 层更浅，因 `PW_FIRST_REQ/PW_NEXT_REQ` 的 grant 与 PTE 判别已从 `select_any -> state_b` 路径解耦）。
 
-- 4 路 256×76b STLB 是 4 个 `ttg_sram_1rw`（`TAG = "L2TLB_STLB"`，`DEPTH = PT_STLB_SETS = 256`，`WIDTH = STLB_ENTRY_W`）；内容由 `rst_n` 期间的 SRAM 清扫写 `INIT_VAL`（common.md 4.1），有效位 `stlb_valid_q` 和 PLRU 仍在触发器里、同步复位；写操作与读操作按 FSM 状态严格互斥（`PW_IDLE` 读、`*_WAIT` 写），无读写转发冲突；
+- 4 路 512×66b STLB 为 4 颗 `ttg_sram_1rw`（`TAG = "L2TLB_STLB"`，`DEPTH = PT_STLB_SETS = 512`，`WIDTH = STLB_ENTRY_W = 66` → **`4 × sm12_hsrf_512x72_wm`**，`24,773.2 µm²`）；有效位与 PLRU 位于同步复位触发器中；写操作经 1 拍 `stlb_wr_pend_q` 与读互斥；
 - L1 ITLB / DTLB 关键路径完全不受 L2 TLB 影响。
 
 ## 7. 与模型的差异和取舍
@@ -122,13 +122,11 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 
 代码里看起来不一致的地方：无（2026-11-29 清理 E 已把 `go_level0` / `l1_ppn_q` / `PW_L1_*` / `PW_L2_*` 改为 `go_next` / `next_ppn_q` / `PW_FIRST_*` / `PW_NEXT_*`）。
 
-未核对（继承自旧文档）：无，旧文档内容未带入。
-
 ## 8. 验证
 
 - **定向测试**：`programs/directed/l2tlb_pwc.S`（覆盖 4KB STLB 命中、3-bit tree-PLRU 淘汰、2MB SP CAM、PWC L2/L1、以及 `sfence.vma` 重映射刷新；RTL 与模型均 `9041` cycles，`0` FM 差异）与 `programs/directed/memspec_pf.S`（`3295` cycles，`0` FM 差异）。
-- **门禁**：`scripts/fm_gate.sh` 68 个程序全过（`68/68 PASS`，`0` FM 差异，`0` cycle 差异）。
-- **Linux 整核门禁**：27 窗口 `linux_segments_cmp.sh`（逐提交对拍功能模型 + PT/UP 指纹逐窗口比对）。
+- **门禁**：`scripts/fm_gate.sh` 78/78 PASS（`0` FM 差异，`0` cycle 差异）；`scripts/soc_gate.sh` 10/10 PASS。
+- **Linux 整核门禁**：26 窗口 `linux_segments_cmp.sh`（逐提交对拍功能模型 + PT/UP 指纹 100% 全等）。
 - **Lint**：`scripts/lint.sh rtl/memsys/ptw_walk rtl/memsys/memcpu_pkg` 与 `scripts/lint_chip.sh` 均 0 warnings/errors。
 
 ## 9. 参数与开关速查
@@ -143,5 +141,5 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` S
 - 2026-11-29 清理 D：去重（周期不变）。`ptw_walk_l2tlb` 删除本地 `plru_update / plru_victim`（与 `ttg_util_pkg::ttg_plru4_touch / ttg_plru4_victim` 逐字相同），改为按名导入后者。
 - 2026-11-28 清理：`ptw_walk.sv` 文件头去掉已删除的 `spec/ptw_walk.io` 引用；删 `ptw_walk_pte.sv` 一处无效 waiver（周期不变）。
 - 2026-11-28（rtl 73761fa，SRAM 复位清扫）：`ptw_walk_l2tlb` 的 4 个 STLB `ttg_sram_1rw` 实例接上 `rst_n`；复位期间 SRAM 外壳逐地址写 `INIT_VAL`，`ttg_rst_sweep` 把复位拉长 `SRAM_SWEEP_CYCLES = 4100` 拍，不再依赖上电值（common.md 4.1）；0 周期变化，`fm_gate` 77/77。
-- **2026-11-22 (`rtl/l2tlb`)**：新增 `ptw_walk_l2tlb.sv`（1024 项 4 路 1RW SRAM STLB + 3-bit PLRU、8 项大页 CAM、16 项 Sv39 PWC）与 `PW_STLB_LK` 查表拍，经 `mem_top.rob_bcast_fence` 接入 `sfence_flush`；解耦 `PW_L1_REQ/PW_L2_REQ` 与 `select_any` 路径（综合 `5446 cells / depth=44`）。
+- **2026-11-22 (`rtl/l2tlb`)**：初版新增 `ptw_walk_l2tlb.sv`（1024 项 4 路 1RW SRAM STLB + 8 项大页 CAM + 16 项 Sv39 PWC）与 `PW_STLB_LK` 查表拍，接入 `sfence_flush`（后由 Wave 3E 扩至 2048 项 STLB / 32 项 PWC，`mem_top` 已于 `rtl/tapeout-hier` 退役并迁至 `core_tile`）。
 - 更早：`72f2cd9` rv64 step 3：Sv39 TLB 和页表遍历器；`8abb7ab` RTL 清理；`2d78026` 初次引入。

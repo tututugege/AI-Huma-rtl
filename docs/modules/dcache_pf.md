@@ -71,11 +71,11 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `dcache_pf.sv` | ~290 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]` 与五个子模块互联 |
-| `dcache_pf_berti_hist.sv` | ~350 | 历史表（按组全组去重）、`infl[16]`、`pfi[16]`（含 `LATEFIX` 与空槽优先分配）、`pfl[64]`、`srchq[4]`；H1/H2 两级搜索；导出寄存 `lat_fb_q` 供 `tstride` 共享 |
-| `dcache_pf_berti_tab.sv` | 284 | 每 PC 增量表（不变）：T1a/T1b + T2 两级流水，触发读直接读寄存表 |
-| `dcache_pf_berti_gen.sv` | ~140 | Berti 突发生成器：16 选 1 锦标赛树，输出同页/跨页候选并接受顶层 `gen_ack` 握手（`xq`/`xans` 上移至 `dcache_pf` 共享） |
-| `dcache_pf_tstride.sv` | ~380 | Timely-Stride 引擎：32 项 `UniTab[32]` 无冒险 3 级流水（S1 查表/步长/Q4 周期 EWMA、S2 零除法器前导 1 + 8 项倒数 LUT `tSteps`、S3 高水位判定）+ 2 项 L1 Near / 2 项 L2 Far 流式突发队列 |
+| `dcache_pf.sv` | 486 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`/`xans_r_*_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]` 与五个子模块互联 |
+| `dcache_pf_berti_hist.sv` | 374 | 历史表（按组全组去重）、`infl[16]`、`pfi[16]`（含 `LATEFIX` 与空槽优先分配）、`pfl[64]`、移位队列 `srchq[4]`；H1/H2 两级搜索；导出寄存 `lat_fb_q` 供 `tstride` 共享 |
+| `dcache_pf_berti_tab.sv` | 313 | 每 PC 增量表（不变）：T1a/T1b + T2 两级流水，触发读直接读寄存表 |
+| `dcache_pf_berti_gen.sv` | 165 | Berti 突发生成器：16 选 1 锦标赛树 + 1 拍 `gen_best_q` 输出寄存（Wave 4C W4-4），输出同页/跨页候选并接受顶层 `gen_ack` 握手（`xq`/`xans` 已上移至 `dcache_pf` 共享） |
+| `dcache_pf_tstride.sv` | 682 | Timely-Stride 引擎：32 项 `UniTab[32]` 无冒险 3 级流水（S1 查表/步长/Q4 周期 EWMA、S2 零除法器前导 1 + 8 项倒数 LUT `tSteps`、S3 高水位判定）+ 2 项 L1 Near / 2 项 L2 Far 流式突发队列 |
 
 状态（全部寄存器）：`cyc_q`（20 位）；`trnq_q[4]`（PC、虚拟行号、物理行号、VA 符号位、是否未命中）；`reqq`：`q_line_q[8]`（26 位）、`q_llc_q[8]`、`q_head_q`、`q_cnt_q`；`srch_r_*_q`；hist：`hist_q[8][16]`（PC、行号、20 位时间戳）、`infl_q[16]`、`pfi_*_q[16]`、`pfl_*_q[64]`（12 位延迟）、`srchq_q[4]`；tab：16 项 PC、每项 16 个增量槽（增量、覆盖数、上轮覆盖数、`st`）、`cnt_q[16]`（5 位搜索计数）、LRU；gen：`gen_mask_q`、`gen_left_q`、`gen_vline_q`、`gen_ppn_q`、每槽增量 / `st` / 覆盖数，`xq_*_q[8]`、`xa_*_q[8]`。
 
@@ -109,11 +109,11 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh`（77 个程序，周期逐个等于 `scripts/ref_cycles.txt`）。预取行为影响周期，所以周期相等同时验证了预取器；直接的预取程序有 `pf-stress`、`directed/memspec_pf.bin`。
-- **关闭预取**：RTL 没有关预取的构建（2026-11-28 删了参数 `PF_EN` 和 `scripts/ref_cycles_nopf.txt`）；模型里关预取的门禁（`PF_ENABLE=0`，`baseline_nopf.csv`）照旧，用于研究。
-- **Linux**：`scripts/linux_gate.sh` 的 PMU 序列对比。
-- **Lint**：`scripts/lint_chip.sh`。
-- **没有模块级独立测试**。**待补**：给 `dcache_pf` 加一个和模型 `BertiHw` 并排的随机事件流测试（输入访问 / 填充 / `head_taken` / 翻译结果序列，比较 `reqq` 队头和 `xq` 序列），改深度时用。
+- **门禁**：`scripts/fm_gate.sh`（78/78 PASS，周期逐个等于 `scripts/ref_cycles.txt`）。预取行为影响周期，所以周期相等同时验证了预取器；直接的预取程序有 `pf-stress`、`directed/memspec_pf.bin`。
+- **关闭预取**：RTL 没有关预取的构建（`PF_EN` 参数已删除）；模型里关预取的门禁（`PF_ENABLE=0`）仅用于研究。
+- **Linux**：`scripts/linux_gate.sh` / `linux_segments_cmp.sh`（26/26 窗 PT/UP 全等）。
+- **Lint**：`scripts/lint.sh rtl/memsys/dcache`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh` 0 告警。
+- **模块级独立测试**：`tests/dcache_pf_eq/`（随机事件流对拍 + 故障注入，Wave 3C 400k 拍 0 差 + 2/2 故障检出）。
 
 ## 9. 参数与开关速查
 

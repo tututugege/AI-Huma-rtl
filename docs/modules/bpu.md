@@ -3,7 +3,7 @@ module: bpu
 area: frontend
 rtl: rtl/frontend/bpu
 model: trace-model-smart-uftb-g2 (`exp/bpu-smart-uftb-g2`) front-end/BPU/BpuFtb.h、BPU_pipe.h（调度单元 `front.core.bpu_pipe`，类 `BpuPipe`，Unified S3 Late-Override + 3-Block Ahead FTB + Area-Saver Smart-uFTB：`Compact 2-Slot uFTB 256 (32×8w, 88b/e, EXCL3 2b-SRRIP, SEL=1)` + `AFTB 4096 (512×8w 1-Bank 1RW, AFTB_PRIO=1)` + `Main FTB 8192` BTB-X + `Skew-TAGE` 2-Way 6t + `ITT 4t` + `BackTAGE 4t` + `Compact SC 8m` + `LoopPredHw 64e`）
-status: Area-Saver Smart-uFTB（`rtl/bpu-smart-uftb`，对齐 `exp/bpu-smart-uftb-g2`）全门禁与 12nm PDK Tier 2c DC 验证通过，待 G3 评审
+status: 已合入 main（`349e988`，Area-Saver Smart-uFTB + `5d44b73` W4-2 + `ab50221` EXP-109 + `8a90296` replay_read S3 竞态修复；`fm_gate` 78/78 0 周期差，Linux 26/26 窗全等）
 depth: 12nm PDK 1.5 GHz (`0.667 ns`, Tier 2c DC 8C 标准 `compile_ultra`, `real` SRAM, `SMIC12_ULVT=0`, `TEST1=0/RME=0`, `bpu_char_s3.tcl`, `CHAR_TCL_MISSES=0`)：同口径 BASE `3cdd0d4` (`AFTB-4K 8w + 4-slot uFTB-256`) WNS −0.3361 ns (`−0.34 ns` QoR) / CPL 0.9442 ns / TNS −11,690.3 ns / 126 宏 / 938.1k µm² (`u_ftb0` 55.1k) / DRC 1/1 → **`rtl/bpu-smart-uftb` (`Compact 2-Slot uFTB-256 32×8w + AFTB_PRIO=1 + EXCL3`) WNS −0.3156 ns (`−0.32 ns` QoR, `+20.5 ps` 更快) / CPL 0.9212 ns / TNS −11,106.3 ns (`−5.0%`) / 126 宏 / 920.8k µm² (`−17.3k µm²`, stdcell `−8.7%`, `u_ftb0` 38.0k `−31.0%`) / DRC `0/0`**，见第 6.1 节
 ---
 

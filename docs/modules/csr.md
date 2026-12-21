@@ -30,7 +30,7 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 - `satp`：只实现 Bare（0）和 Sv39（8），写其他模式无效；
 - 中断（D12/D16/D17）：三类（软件、定时器、外部），`mip` 中 M 级位 3、7、11，S 级位 1、5、9。`mip.SEIP` 在 `csr_regfile` 中拆分为软件写位 `regs_q[R_MIP][9]`（`seip_sw`）与外部线寄存位 `seip_ext_q`（`inj_supervisor_external` 更新）：对外读口（`csr2exe_rdata`）与中断判定（`csr_irq`）看到逻辑或 `seip_sw | seip_ext_q`，而 `csr_wbuf` 的 `csrrs`/`csrrc` 读改写基值口（`u_read_pending`）仅读 `seip_sw`（避免外部线拉高时 `csrrs mip, SSIP` 错误锁存 `seip_sw`；外部线拉低不擦除 `seip_sw`）。未委托（`mideleg[bit]==0`）的 S 级中断交 M 态处理；严格中断优先级 `MEI(11) > MSI(3) > MTI(7) > SEI(9) > SSI(1) > STI(5)`。
 
-`ttg_cfg_pkg.sv` 目前是手工编辑的，与 `make cfg` 生成的不同步（待统一，见 docs/TODO.md）。
+`ttg_cfg_pkg.sv` 由 `make cfg` 从 `trace-model/include/config.h` 统一生成（177 个 `localparam`，禁止手改）。
 
 ## 3. 接口
 

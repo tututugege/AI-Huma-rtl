@@ -3,8 +3,8 @@ module: prf
 area: backend
 rtl: rtl/backend/prf
 model: 当前 trace-model 里没有对应的调度单元：模型没有寄存器堆（操作数值是 trace 的事实），`Prf.cpp` 已不存在。唯一有对应的时序行为是 back-end/Exu/Exu.cpp 的 `Exu::load_wake` 和 `LoadWake` 写回寄存器（RTL 的 `prf_awake`）；FTQ pc 读口对应 `Exu::seq` 里的 `needs_ftq_pc`
-status: 整核周期与模型逐个相等（`EXP-079 main`，`lint`/`lint_chip`/`lint_soc` 0，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` 11/11 PASS，Linux 26/26 窗 132.6M 指令 PT/UP 100% 全等）
-depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `PT_LINK_STATUS=1`）：总面积 **261,266.55**（较 `3b54312` 基线 `291,646.71` 降 **−10.42%**），WNS `−0.24 ns` / TNS `−4,310.91`（基线 `−0.25 ns` / `−4,776.04`）；另保留 2026-11-23 EXP-060 深度代理 25 层 / 639,644 cells 记录
+status: 整核周期与模型逐个相等（`rtl/w4e-ipc-recovery` `74d41ff` 已合入 `main`：`4B×4R=16R/11W` 整数 PRF + 17 比较器组内去重；`fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` PASS，Linux 26/26 窗全等）
+depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, EXP-079 历史基线）；现行 `4B×4R` Rec-F 12nm PDK Tier 2c DC（`ULVT=0`, `prf_char_clean.tcl`, `CHAR_TCL_MISSES=0`）：0 DRC，面积 `88,619.91 µm²`（`u_regfile` 保留层级，对比 W4-B `108,574.16 µm²`），见第 10 节
 ---
 
 # prf 设计文档
@@ -43,7 +43,7 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 
 物理寄存器堆，是 ISU 和执行单元之间的一环。每拍做五件事：
 
-1. 为 ISU 这拍发射的每条指令读出操作数：整数读口按口需要生成（共 24 个，见第 2 节），浮点口和浮点 store-data 口另有浮点读口；读口带**旁路**：如果想读的寄存器正好被某个执行单元这拍出结果、或者被写回级这拍要写，就直接取那个值，不等写进寄存器堆；
+1. 为 ISU 这拍发射的每条指令读出操作数：逻辑整数读口按发射口实际需要生成 **19 个**（经 `prf_bank_arb` 仲裁映射至 **4-Bank × 4R/bank = 16 个物理 `64:1` 读口**），浮点口和浮点 store-data 口另有 **11 个**浮点读口；读口带**旁路**：如果想读的寄存器正好被某个执行单元这拍出结果、或者被写回级这拍要写，就直接取那个值，不等写进寄存器堆；
 2. 接收 `exu_ctrl` 的写回总线（`exe2prf`，`WB_LANES = 13` 条通道，EXP-046 之前按发射口编号是 21 条）：先在**写回级**（每条通道一组寄存器）停一拍，下一拍写进寄存器堆（仅整数相关通道 `INT_WL = 11` 路写回整数寄存器堆与整数旁路，FP0/FP1 只写浮点寄存器堆），同一拍被旁路给读口；
 3. 为需要 pc 的指令（用 pc 做源的 ALU 指令、分支）向 FTQ 要 pc、预测方向、下一 pc，并把回答按口送回（`ftq_prf_pc_req / resp`）；
 4. 把写回级里的 load 广播成唤醒（`prf_awake`，最多 `LSU_LOAD_WB_WIDTH = 4` 个），去 ISU 和分派；
@@ -59,7 +59,7 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 | 浮点物理寄存器 | `FPRF_NUM = 96`，每个 `FW = FLEN = 64` 位；浮点寄存器的编号从 `FP_TAG_BASE = 256` 起，和整数寄存器共用一个编号空间 `TAG_NUM = 352`，编号宽 `PRF_IDX_WIDTH = 9` |
 | 写回通道数 | `WB_LANES = 13`（`ttg_cfg_pkg`，由模型 `config.h` 的 `WB_*` 生成）：通道 `WB_ALU_BASE = 0`..5 是 ALU 口 0..5，`WB_LD_BASE = 6`..9 是 4 路 load 写回（含 SC），`WB_FP_BASE = 10`..12 是浮点口 15..17。STA / STD / BR 口不写寄存器，没有通道。由于仅末浮点口 17 允许 FP→INT 写回（通道 `12 = WB_LANES - 1`），整数寄存器堆写口 `INT_WL = WB_FP_BASE + 1 = 11`（通道 0..9 + 通道 12）；浮点寄存器堆 6 个写口（见 5.1） |
 | 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 16`：与 16 个物理发射口一一对应 |
-| 整数读口 | 仅按发射口实际需要生成 **19 个**（ALU+BRU 6×2 + 物理 AGU 5×1 + STD0 `src2` 1 + STD1 `src2` 1（兼供 `STD0` AMO RMW `src1` 借用）；FP 口 13..15 不读整数） |
+| 整数读口（逻辑 → 物理） | 逻辑请求 **19 个**（ALU+BRU 6×2 + 物理 AGU 5×1 + STD0 `src2` 1 + STD1 `src2` 1（兼供 `STD0` AMO RMW `src1` 借用）；FP 口 13..15 不读整数），经 `prf_bank_arb` 映射到 **4-Bank × 4R/bank = 16 个**物理 `64:1` 读口（`PRF_BANK_NUM = 4`、`PRF_BANK_RD_PORTS = 4`、`BANK_TOT = 16`） |
 | 浮点读口 | `NRD = 3 * FP_LANES + LSU_SDU_COUNT = 11`：3 个浮点口（`ISSUE_WIDTH - IQ_FP_PORT_BASE`）各 3 个源，2 个 store-data 口各 1 个数据源（fsw / fsd） |
 | 旁路源 | **唤醒驱动二维 Mask + 写回级混合架构**：整数 EXU 级直接复用 `exe2prf[WB_ALU_BASE + 0..5]`（6 条 ALU/MUL/CSR/BRU-JUMP 通道），由 ISU 随发射送来的 6 位独热码 `src{1,2}_byp`（经 `iss_rr_reg` 锁存一拍）直驱 6:1 MUX（**0 个 EXU 级 tag 比较器**）；浮点 EXU 级仅需 1 路迭代 FDIV（`exe2prf[WB_FP_BASE + 2]`，流水化 FMA/FMISC/I2F 唤醒时已完成、消费者发射时已在 `wb_fres_q`）；WB 级整数侧仅比 `INT_WL = 11` 路 `int_wb_*`（去掉 FP0/FP1）；`lsu_byp` 4 路常开并入 |
 | FTQ pc 口 | `FTQ_PRF_PC_PORT_NUM = 2`：直连 Port 4、Port 5（`IQ_BR_PORT_BASE + 0..1`），由 BRU 与 `src1_is_pc` ALU 共用 |
@@ -97,12 +97,12 @@ depth: 20 层 / 1,095,310 cells（12nm PDK Tier 1, `mode=none`, `clk=0.50ns`, `P
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `prf.sv` | 400 | 顶层：端口适配、按口需求生成 24 个整数读口及其旁路实例、筛选 `INT_WL = 11` 路写回整数侧、浮点读口编号、浮点写回暂存与压缩（EXP-046）、pc 口接线 |
+| `prf.sv` | 581 | 顶层：端口适配、按口需求生成 19 路整数逻辑读请求与旁路实例、接入 `prf_bank_arb`（`4B×4R=16`）、筛选 `INT_WL = 11` 路写回整数侧、浮点读口编号（`NRD = 11`）、浮点写回暂存与压缩、pc 口接线 |
 | `prf_wb_pipe.sv` | 61 | `WB_LANES = 13` 通道写回级寄存器 |
-| `prf_regfile.sv` | 72 | 整数寄存器堆：11 路窄写口内部 `2×(4→16)` 分解预译码写入 `reg_file_q[256]` + 异步读口（`NRD = 24`） |
-| `prf_bypass.sv` | 55 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较 |
-| `prf_fp.sv` | 75 | 浮点寄存器堆：写口（调用方给的写回级通道）、读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
-| `prf_awake.sv` | 44 | load 唤醒 |
+| `prf_regfile.sv` | 94 | 整数寄存器堆：4 个 64 项 bank × 4 读口（`BANK_TOT = 16` 个 `64:1` 读口），11 路窄写口内部 `2×(4→16)` 分解预译码写入 |
+| `prf_bypass.sv` | 53 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较，物理 bank 读口 `RF_N = 16` 路独热选择 |
+| `prf_fp.sv` | 102 | 浮点寄存器堆：写口（调用方给的写回级通道）、11 个读口加旁路（同一个编号空间里编号 ≥ `FP_TAG_BASE` 的才是浮点寄存器） |
+| `prf_awake.sv` | 31 | load 唤醒（直连 `WB_LD_BASE +: LSU_LOAD_WB_WIDTH`） |
 | `prf_bank_arb.sv` | 294 | 4-Bank × 4R/bank 整数 PRF 仲裁器（`K==3/4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树 + 17 比较器分区去重（6 ALU 同 uop + 10 AGU 组内 + 1 STD 组内）+ 直连 `req_ok`） |
 
 状态：整数寄存器堆 `reg_file_q[PRF_NUM]`（256 项，复位全 0）；浮点寄存器堆 `reg_file_q[FPRF_NUM]`（96 项）；写回级每通道 `wb_wen_q`、`wb_is_load_q`、`wb_dest_preg_q`（`PRF_IDX_WIDTH = 9` 位）、`wb_result_q`（64 位）、`wb_rob_idx_q / wb_rob_flag_q` 和浮点的 `wb_fres_q`（64 位）。

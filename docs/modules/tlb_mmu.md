@@ -3,7 +3,7 @@ module: tlb_mmu
 area: backend
 rtl: rtl/backend/tlb_mmu
 model: trace-model back-end/Lsu/TlbMmu.cpp、back-end/Lsu/include/TlbMmu.h（类 `TlbMmu`，`Kind::DTLB`；LSU 的子模块 `RealLsu::dtlb`，没有单独的调度单元，在 `back.lsu` 的 `comb_translate` 里被调用）
-status: 整核周期与模型逐个相等（`rtl/tlb-0cyc`：0-cycle 关键路径与逻辑级数优化；`lint.sh` 41 目录 + `lint_chip`/`lint_soc` 0 告警，`tests/tlb_mmu_eq` 600k 拍全等，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 零偏差，Linux 26/26 窗 PT/UP 100% 全等）
+status: Opt-4B / Wave 3E / Wave 4E 整核已验证（`DTLB_WALK_SLOTS=4` + `s19` 活锁修复；`lint` 42 目录 + `lint_chip`/`lint_soc` 0 告警，`tlb_mmu_eq` 600k 拍 + `tlb_mmu_dtlb_livelock` 5/5 PASS，`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 零偏差，Linux 26/26 窗 PT/UP 100% 全等）
 depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC）：`back_top` `tlb_mmu` Tier 2c `reg2reg` −0.50→−0.40 ns（+100 ps）、WNS −0.6076→−0.6054 ns、TNS −13.2%、Area 26,639→24,220 µm²（−9.08%），`back_top` PT `u_dtlb` +110 ps、TNS +925.5 ns、Area −2,427 µm²；`front_top` `tlb_mmu_core_1_1_64_0` Tier 2c WNS −0.11→−0.10 ns、Area −8.15%，`front_top` 三方 PT WNS/CPL 逐位持平 −0.3034/0.9072 ns、`u_core` +220 ps、TNS +855.6 ns（另独立 0.05 ns I/O 初筛：19 级 / 0.54 ns / WNS 0.00 ns / −9.3% 面积，0.400 ns Fmax 1.69→2.00 GHz）
 ---
 
@@ -50,7 +50,7 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 后端的数据 TLB（DTLB）和它的页表遍历客户端。每个物理 AGU 口有一个翻译口（`LSU_AGU_COUNT = 5` 个），一拍内最多服务 5 个请求；响应同拍组合返回给 LSU（没有输出寄存器）。每拍做这些事：
 
 1. 对每个有效请求：直通（M 态或 satp 的 MODE 不是 Sv39 时地址不翻译）、非规范地址报缺页、查 64 项全相联表加权限检查，命中则给出物理地址，权限不符给缺页；
-2. 表里没有时走页表遍历：同一时刻只有**一个**遍历在途（一个 walk 寄存器），遍历请求发给共享的页表遍历器（PTW），响应回来后回填 TLB 并结果给请求它的口；
+2. 表里没有时走页表遍历：DTLB（`!FETCH`）维护 `DTLB_WALK_SLOTS = 4` 个并发遍历槽 `walks_q[0..3]`（含 `fault_pending` / `fault_hard_q` / `slot_is_pf_q` / 6-bit `fp_age_q` 防 `s19` 活锁）+ 轮转指针 `rr_issue_q`，ITLB（`FETCH = 1`）保持单槽；遍历请求在登记下一拍由纯寄存槽发往共享 PTW（W3a），响应回来后无条件消费释放总线、回填 TLB 或锁存 `fault_pending`；
 3. 三种互斥的拍：`fence`（SFENCE.VMA：清表和遍历）、`cancel`（流水线 flush 或误预测：丢掉在途遍历，通知 PTW）、`translate`（正常服务请求）；`fence` 优先于 `cancel`；fence / cancel 的拍所有请求都得不到响应。
 
 模型里 DTLB 是 `RealLsu` 的成员（`TlbMmu dtlb{DTLB_ENTRIES, Kind::DTLB}`），`comb(fence, cancel, req, resp, n)` 在 `RealLsu::tlb()` 里被调用（`comb_translate` 阶段，请求按口序依次服务），`seq()` 在 `RealLsu::seq()` 里调用；它不是调度单元，内部没有阶段。RTL 里 `tlb_mmu`（顶层，只做端口适配）是独立模块，实例在 `back_top`（`u_dtlb`）。I-cache 的 ITLB 复用同一个核心 `tlb_mmu_core`（`rtl/frontend/icache/icache_itlb.sv`，`LANES = 1`、`FETCH = 1`、`ENTRIES = ITLB_ENTRIES` = 64），不属于本模块的顶层，但它的行为由本文第 5 节的核心决定。
@@ -82,7 +82,7 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 | --- | --- | --- |
 | 入 | `req_valid / req_vaddr / req_entry_idx / req_is_store [LSU_AGU_COUNT]` | 每个物理口一个请求；`req_is_store` 区分 load（访问类型 1）和 store（2），共用口按每个请求的类型走 |
 | 入 | `csr_status_satp [XLEN_BITS]`、`csr_status_privilege [1:0]`、`csr_status_mstatus_mxr / _sum / _mprv`、`csr_status_mstatus_mpp [1:0]` | 翻译上下文 |
-| 入 | `rob_bcast_fence`、`rob_bcast_flush`、`dec_bcast_mispred` | `fence` 清表；`cancel = rob_bcast_flush \|\| dec_bcast_mispred`。`back_top` 接的是 `rob_fence_q` 和 `rob_flush_q`，即全局 flush 和 fence 晚一拍（docs/FLUSH_REG.md），误预测不晚 |
+| 入 | `rob_bcast_fence`、`rob_bcast_flush`、`dec_bcast_mispred` | `fence` 清表；`cancel = rob_bcast_flush \|\| dec_bcast_mispred`。`back_top` 接的是 `rob_fence_q` 和 `rob_flush_q`（全局 flush 和 fence 晚一拍），误预测不晚 |
 | 入 | `ptw_walk_req_ready`、`ptw_walk_resp_valid / _fault / _vpn [27] / _leaf_ppn [20] / _leaf_perm [8] / _leaf_level [2]` | PTW 的 walk 端口：能否接受请求、响应（出错，或叶子的 ppn / perm / level） |
 | 出 | `resp_valid / resp_result [1:0] / resp_paddr [31:0] / resp_entry_idx [IDX_W]  [LSU_AGU_COUNT]` | 响应：`resp_valid = req_valid && translate`；`resp_result`：0 未命中（还在走遍历，请再试）、1 命中、2 缺页；`resp_entry_idx` 是请求的项号原样带回 |
 | 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [21:0]` | 遍历请求：页号和 `satp[21:0]`（根页表） |
@@ -107,13 +107,13 @@ depth: 12nm PDK RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC�
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `tlb_mmu_pkg.sv` | 233 | 常量（响应码 `RES_MISS / RES_HIT / RES_FAULT` 是唯一定义，LSU 的 `lp_l1` 按名导入）、类型（`tlb_mmu_tag_t / _xlat_t / _entry_t / _walk_t / _ptw_resp_t`）、权限检查 `perm_ok`、VPN 级位匹配 `vpn_match`、标签匹配 `tag_match`、重叠判定 `tags_overlap`（显式级位掩码）、物理地址合成 `compose_paddr / compose_paddr_adj`、`satp_on / satp_asid`、规范地址检查 `va_canonical`、有效特权级 `effective_priv` |
-| `tlb_mmu.sv` | 99 | 顶层：端口适配，实例化 `tlb_mmu_core`（`FETCH = 0`、`ENTRIES = DTLB_ENTRIES`），`cancel = flush \|\| mispred` |
-| `tlb_mmu_core.sv` | 309 | N 口翻译核心（DTLB 和 ITLB 共用）：共享 64 项 `entry_asid_ok`、`walk_satp_match`、模式选择、提前退休、解耦的 A / B 两次选择（不变量 SVA）、walk 寄存器（28b 窄 `walk_b` 选择）、恒等 `refill_end = early_refill` 和 PTW 端口输出 |
-| `tlb_mmu_lane.sv` | 122 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、共享 `rf_tag_match`、查表与回填两路并行 `compose_paddr / compose_paddr_adj / perm_ok` + 末级 2:1 选择；`HAS_ADJ = !FETCH` 剥离 ITLB 不用的 `paddr ± 1` 逻辑 |
-| `tlb_mmu_lookup.sv` | 63 | 一个口的查表：接收核心共享的 `entry_asid_ok`，仅做 64 项 27-bit `vpn_match` 并行比较，由 `tlb_mmu_store` 重填去重保独热，直接 `ttg_onehot_mux` 选翻译（`HAS_ADJ=0` 时仅选 30b `{level,ppn,perm}`） |
-| `tlb_mmu_early.sv` | 33 | walk 的响应已到时的提前退休：用 walk 寄存器里保存的上下文判权限，产生本拍回填 |
-| `tlb_mmu_store.sv` | 120 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；回填时用并行 `tags_overlap` 清除重叠旧项保独热（`(entry_valid_q & ~overlap) \| repl_oh`），fence 清 valid 和指针；`STORE_ADJ = !FETCH` 使 ITLB 不例化 `ppn_p1/m1`（省 2,560 FF） |
+| `tlb_mmu_pkg.sv` | 252 | 常量（响应码 `RES_MISS / RES_HIT / RES_FAULT` 是唯一定义，LSU 的 `lp_l1` 按名导入）、类型（`tlb_mmu_tag_t / _xlat_t / _entry_t / _walk_t / _ptw_resp_t`）、权限检查 `perm_ok`、VPN 级位匹配 `vpn_match`、标签匹配 `tag_match`、重叠判定 `tags_overlap`（显式级位掩码）、物理地址合成 `compose_paddr / compose_paddr_adj`、`satp_on / satp_asid`、规范地址检查 `va_canonical`、有效特权级 `effective_priv` |
+| `tlb_mmu.sv` | 102 | 顶层：端口适配，实例化 `tlb_mmu_core`（`FETCH = 0`、`ENTRIES = DTLB_ENTRIES`），`cancel = flush \|\| mispred` |
+| `tlb_mmu_core.sv` | 607 | N 口翻译核心（DTLB `DTLB_WALK_SLOTS = 4` 多槽与 ITLB 单槽共用）：共享 64 项 `entry_asid_ok`、`fault_hard_q`/`slot_is_pf_q`/`fp_age_q`（Wave 4E）、W3a 纯 FF 发 PTW、提前退休、解耦的 A / B 两次选择与恒等 `refill_end` |
+| `tlb_mmu_lane.sv` | 135 | 一个口自己能算的部分：直通 / 非规范 / 命中 / 缺失、共享 `rf_tag_match`、查表与回填两路并行 `compose_paddr / compose_paddr_adj / perm_ok` + 末级 2:1 选择；`HAS_ADJ = !FETCH` 剥离 ITLB 不用的 `paddr ± 1` 逻辑 |
+| `tlb_mmu_lookup.sv` | 80 | 一个口的查表：接收核心共享的 `entry_asid_ok`，仅做 64 项 27-bit `vpn_match` 并行比较，由 `tlb_mmu_store` 重填去重保独热，直接 `ttg_onehot_mux` 选翻译（`HAS_ADJ=0` 时仅选 30b `{level,ppn,perm}`） |
+| `tlb_mmu_early.sv` | 35 | walk 的响应已到时的提前退休：用 walk 寄存器里保存的上下文判权限，产生本拍回填 |
+| `tlb_mmu_store.sv` | 123 | TLB 阵列：valid 向量 + 项 + 轮转替换指针；回填时用并行 `tags_overlap` 清除重叠旧项保独热（`(entry_valid_q & ~overlap) \| repl_oh`），fence 清 valid 和指针；`STORE_ADJ = !FETCH` 使 ITLB 不例化 `ppn_p1/m1`（省 2,560 FF） |
 
 状态：`entry_valid_q [64]`、`entry_q [64]`（项内容不复位，只在 valid 置位时被读）、`repl_q`（6 位轮转指针，复位 0）、`walk_q`（99 位）。没有"挂起的回填"状态：模型里"本拍 comb 写、本拍 seq 提交"的影子在 RTL 里就是组合信号 `refill_end` 和 `walk_d`，回填当拍旁路给各口、时钟沿写阵列。
 
@@ -185,22 +185,22 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 - cancel 拍已到的合法响应仍会回填进表，出错或权限不符的响应也被消费；
-- 响应出错、且之后没有同页请求时，响应一直留在 PTW 端口，walk 一直 active，直到有同页请求（缺页）或 cancel / fence；
+- 响应出错、且之后没有同页请求时，ITLB 响应留在 PTW 端口直到同页请求或 cancel/fence；DTLB（`DTLB_WALK_SLOTS = 4`）则无条件 `consume()` 释放总线并将 `fault_pending` 锁存在对应槽（配合 `fault_hard_q` / `slot_is_pf_q` / `fp_age_q` 防止 `s19` 活锁）；
 - `walk.satp != satp`（整字比较，含 ASID）会让同页请求被当作"别的页的 walk"，返回未命中；
-- 一次只有一个 walk；一拍最多发一个 PTW 请求：A 发请求要求 walk 在途且尚未发出，B 启动新 walk 要求 walk 空闲或已被 A 退休，两者互斥。
+- ITLB 一次只有一个 walk；DTLB 最多 4 个并发 walk 槽、每拍最多向 PTW 发 1 个请求（由 `rr_issue_q` 从纯 FF 槽轮转选择）。
 
 在代码里看到的可疑点（只记录，没有改）：
 
 - 文件头的 `Ref:` 注释仍引用旧模型函数名（`TlbMmu::top_comb / translate_lsu_ports / flush / cancel_pending_walk / core_comb / lookup_table_comb / consume_completed_walk_refill`、`BackTop::comb_lsu_mmu`、"reference model commit 2f31e8d"），现行 `TlbMmu.cpp` 里是 `comb / translate_one / take_completed_walk / make_refill / seq`，语义对应但名字已不存在；
-- `tlb_mmu_pkg.sv` 里 `RV64 = 0`（Sv32）的各分支现行配置不用；
-- 没有模块级测试的历史缺口已在 `rtl/tlb-0cyc` 补齐（见第 8 节 `tests/tlb_mmu_eq`）。
+- `tlb_mmu_pkg.sv` 里 `RV64 = 0`（Sv32）的各分支现行配置不用。
 
-未核对（继承自旧文档）：旧文档 `docs/modules/tlb_mmu.md` 的验证部分（73 个真实程序的 trace、34 个变异体及其被谁抓到的表）描述的是已退役的 trace 回放体系，没有采用；其中"PTW 只用 `req.vaddr[31:12]` 和 `req.satp[21:0]`"这类 PTW 侧的消费者核对没有在本次重新验证（RTL 里 `ptw_walk_req_vpn` 27 位、`ptw_walk_req_root_ppn` 22 位与此一致，但没有读 PTW 一侧）。
+（PTW 侧已核对：`ptw_walk` 消费 `ptw_walk_req_vpn` 27 位与 `ptw_walk_req_root_ppn` 22 位，见 [ptw_walk.md](ptw_walk.md)。）
 
 ## 8. 验证
 
 - **最新整核门禁（2026-12-11，`rtl/tlb-0cyc`）**：`lint.sh`（41 目录 + `lint_chip` + `lint_soc`）0 告警；`tests/tlb_mmu_eq`（DTLB 5 口 + ITLB 1 口 + 2 peek 口，`sim` / `-DSYNTHESIS` / `--x-initial unique` 三模式各 200,158 拍 = 600,474 拍 + 故障注入验证）0 错误；`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` 78/78 全通且 0 周期差（含 `tlb_mmu_core` 不变量 SVA 逐拍检查）；Linux 26/26 窗（每窗 5.1M 指令，含 Sv39 遍历/ASID/超页/fence）PT/UP 指纹 100% 全等。
 - **整核门禁**：`scripts/fm_gate.sh`，78 个程序，逐条提交对功能模型、周期对参考表 `scripts/ref_cycles.txt`。涉及翻译的：`pf-stress`（缺页压力）、`trap-precise-store`、`directed/memspec_pf`（错误路径上缺页的 load），以及所有在 M 态直通下的访存。M 态以外的 Sv39 翻译主要靠 Linux 检查点覆盖。
+- **定向活锁测试**：`tests/tlb_mmu_dtlb_livelock/run.sh`（5 场景覆盖 Wave 4E `s19` 硬缺页与 `LOAD→STORE` 权限缺页，`5/5 PASS`）。
 - **Linux**：`scripts/linux_gate.sh`（从复位启动，RTL 对模型）和 `scripts/linux_segments_cmp.sh`（26 窗检查点）：Sv39、ASID、fence、页表遍历在这里被真正用到。
 - **Lint**：`scripts/lint.sh`（含 `lint_chip.sh` 与 `lint_soc.sh`，并对 `rtl/backend/tlb_mmu` 与 `rtl/frontend/icache` 独立检查）。
 - **模块级等价测试**：`tests/tlb_mmu_eq/`（`eq_top.sv` + `run.sh`），将 `tlb_mmu_core`（DTLB 5 口与 ITLB 1 口 + 2 peek 口）与独立串行黄金参考模型并排逐拍对比，覆盖 `a_ok` + view 1 + 同拍 `walk_b`、4K/2M/1G 超页与全局/ASID 去重、`paddr ± 1` 跨页进借位、同拍 `cancel`/`fence`/`pf_page_drop`、64 项绕回与 20 万拍随机压力。
@@ -212,6 +212,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- **2026-12-20（`rtl/w4e-ipc-recovery`，代码 `8a90296`）**：Wave 4E 修复 Linux `s19` DTLB `fault_pending` 活锁（新增 `fault_hard_q`/`slot_is_pf_q`/`fp_age_q[0..3]` 共 32 FF + 0-cycle 解耦 `drain_refill`）；新增 `tests/tlb_mmu_dtlb_livelock`（5/5 PASS），12nm PDK DC WNS `0.00 ns` / CPL `0.61 ns` / `23,537.7 µm²` / 0 DRC，`fm_gate` 78/78 0 周期差，Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D06`）：`tlb_mmu_pkg::effective_priv` 增加 `privilege == 2'd3 (PRV_M)` 门控，确保 `mstatus.MPRV` 仅在 M 态对数据访存生效。
 
 - 2026-12-12（`rtl/tlb-0cyc`，代码 SHA `1fd6023`）：0-cycle 关键路径与逻辑级数优化（在途遍历不在表不变量解耦 `a_req_raw`、`refill_end = early_refill` 消除 `a_ok` 串行链、共享 64 项 `entry_asid_ok`、`u_lane` 双路折叠、`walk_b` 28b 窄选择、`tags_overlap` 显式级位掩码），新增 `tests/tlb_mmu_eq` 并排随机/定向等价测试；权威 12nm PDK Tier 2c/2b（`CHAR_TCL_MISSES=0`, 0 DRC）：`back_top` `tlb_mmu` `reg2reg +100 ps` / `u_dtlb +110 ps` / 面积 −9.08% / 全局 TNS `+925.5 ns`，`front_top` `tlb_mmu_core_1_1_64_0` WNS `+10 ps` / 面积 −8.15% / 三方 PT 全局 WNS/CPL 逐位持平 `−0.3034/0.9072 ns` / `u_core +220 ps` / TNS `+855.6 ns`（另独立 0.05 ns I/O 初筛 `19` 级 / `0.54 ns` / WNS `0.00 ns` / −9.3% 面积，`0.400 ns` Fmax `1.69 → 2.00 GHz`）；通过全仓 `lint`、`tlb_mmu_eq` 600k 拍+故障注入、`fm_gate` 78/78 0 周期差（开 `SOC_XINIT_UNIQUE=1`）及 Linux 26/26 窗 PT/UP 100% 全等。

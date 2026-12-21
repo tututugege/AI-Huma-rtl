@@ -17,8 +17,8 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 
 每拍做的事：
 
-1. **接收请求**：4 个 load 口、3 个 store 口（`LSU_LDU_COUNT`、`LSU_STA_COUNT`）。请求来自 `mem_route`（它把 LSU 的请求和 ICache、页表遍历的请求合并到最后一个 load 口上，见 mem_route.md）。每个口一拍一个请求，先进"第一级"寄存器；
-2. **第二级**（下一拍）：读 tag 阵列做命中判断，命中则返回数据（load）或写入字（store）；不命中则去 MSHR 分配或合并；写回缓冲里有同一行则直接转发（load）或合并（store）；
+1. **接收请求**：4 个 load 口、**1 个 store 口**（`LSU_LDU_COUNT = 4`、`DCACHE_STORE_PORTS = 1`）。请求来自 `mem_route`（它把 LSU 的请求和 ICache、页表遍历的探测合并到最后一个 load 口上，见 mem_route.md）。每个口一拍一个请求，先进"第一级"寄存器；
+2. **第二级**（下一拍）：读 tag 阵列做命中判断，命中则返回数据（load）或按 512b/64b 整行写入 SWB（store）；不命中则去 MSHR 分配或合并；写回缓冲里有同一行则直接转发（load）或合并（store）；
 3. **行填充**：MSHR 收到 AXI 返回的整行后，选牺牲路，脏牺牲行推进 WB，新行写进阵列；
 4. **AXI 请求**：MSHR 发读（整行 64 字节），WB 发写（整行）；
 5. **预取**：`dcache_pf` 给出预取候选，借空闲的 load 口做 tag 探测（见 dcache_pf.md）。
@@ -73,8 +73,8 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
  dcache_s1 ─ 每口选一个请求（真实请求 / 隐藏重试 / 预取探测）、bank 授权、
    │         第一级到第二级的寄存器（7 个槽、探测口号、填充快照 s2f、隐藏重试寄存器）
    │
-   ├─► dcache_arr ─ 8 word-bank × 4 路真 1RW Data SRAM（32 颗 256×64）+ 8 份复制真 1RW Tag SRAM（8 颗 256×72）+ valid/dirty/pf/PLRU 触发器
-   ├─► dcache_swb ─ 8 项按 (set,way) 行合并写缓冲：S2 store 入队/合并、空闲 bank 写 1RW Data SRAM、S2 load 字节前递、脏牺牲行字节合并
+   ├─► dcache_arr ─ 8 word-bank × 4 路真 1RW Data SRAM（32 颗 `sm12_hsrf_256x64_wm`）+ 6 份复制真 1RW Tag SRAM（6 颗 `sm12_hsrf_256x80_wm`：4L+1S+1F）+ valid/dirty/pf/PLRU 触发器
+   ├─► dcache_swb ─ 4 项按 (set,way) 行合并写缓冲：S2 store 入队/合并、空闲 bank 写 1RW Data SRAM、S2 load 字节前递、脏牺牲行字节合并
    ├─► dcache_wb  ─ WB 8 项环：load 转发、store 合并、追加驱逐行、AXI 写请求
    ├─► dcache_mshr ─ MSHR 16 项 + AXI 响应暂存：查找、分配 / 合并（dcache_mshr_alloc）、填充请求、AXI 读请求
    │
@@ -85,29 +85,29 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 ```
 
 | 文件 | 行数 | 职责 |
-| --- | --- | --- |
-| `dcache.sv` | 361 | 顶层：只做端口适配和连线 |
-| `dcache_pkg.sv` | 67 | 常量（端口数、地址域）、`line_word`、字节使能合并函数 `line_merge_n`（replay 编码用 `memcpu_pkg::REPLAY_*`，4 路树形 PLRU 用 `ttg_util_pkg::ttg_plru4_*`） |
-| `dcache_s1.sv` | ~360 | 第一级：请求选择、8 路 `addr[5:3]` word-bank 授权（含真 1RW 填充读写双拍互斥与 SWB 抢占/store 反压）、预取探测放行、第一级到第二级寄存器、填充快照、隐藏重试寄存器 |
-| `dcache_arr.sv` | ~220 | 真 1RW 阵列：8×4 颗 256×64 Data SRAM + 8 颗 256×72 复制 Tag SRAM + 256×4 控制位/PLRU 触发器，仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
-| `dcache_swb.sv` | ~220 | 8 项按 `(set,way)` 行合并 Load 优先 Store 写缓冲：S2 store 合并入队、空闲/抢占 bank 排空、S2 load 字节前递、S2 牺牲行驱逐合并与填充失效 |
-| `dcache_s2_ld.sv` | 126 | load 口第二级决策（纯组合） |
-| `dcache_s2_st.sv` | 95 | store 口第二级决策（纯组合） |
-| `dcache_s2_fill.sv` | 86 | 填充侧：选牺牲路、判断 WB 是否有空间、出驱逐行 |
-| `dcache_mshr.sv` | 262 | MSHR |
-| `dcache_mshr_alloc.sv` | 66 | MSHR 分配 / 合并：第 k 个要分配的请求拿第 k 个空闲项 |
-| `dcache_wb.sv` | 146 | 写回缓冲 |
-| `dcache_wb_find.sv` | 33 | 在 WB 环里找某一行的最年轻项 |
-| `dcache_resp.sv` | 232 | 响应暂存、用到达的填充行转发、发布 |
-| `dcache_cover.sv` | 150 | 仅仿真：29 条 `cover property`，统计各条路径有没有走到；没有硬件 |
+| --- | ---: | --- |
+| `dcache.sv` | 528 | 顶层：只做端口适配和连线 |
+| `dcache_pkg.sv` | 88 | 常量（端口数、地址域）、`line_word`、字节使能合并函数 `line_merge_n`（replay 编码用 `memcpu_pkg::REPLAY_*`，4 路树形 PLRU 用 `ttg_util_pkg::ttg_plru4_*`） |
+| `dcache_s1.sv` | 573 | 第一级：请求选择、8 路 `addr[5:3]` word-bank 授权（含真 1RW 填充读写双拍互斥与 SWB 抢占/store 反压）、VIPT 3-Color Tag Probe P0/P1、第一级到第二级寄存器（5 槽）、填充快照、隐藏重试寄存器 |
+| `dcache_arr.sv` | 409 | 真 1RW 阵列：8×4 颗 `256×64` Data SRAM + 6 颗 `256×80` 复制 Tag SRAM（共 **38 宏**）+ 256×4 控制位/PLRU 触发器，仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
+| `dcache_swb.sv` | 437 | 4 项（`DCACHE_SWB_ENTRIES=4`）按 `(set,way)` 行合并 Load 优先 Store 写缓冲：S2 store 合并入队、空闲/抢占 bank 排空、S2 load 字节前递、S2 牺牲行驱逐合并与填充失效 |
+| `dcache_s2_ld.sv` | 154 | load 口第二级决策（纯组合） |
+| `dcache_s2_st.sv` | 109 | store 口第二级决策（纯组合） |
+| `dcache_s2_fill.sv` | 293 | 填充侧：选牺牲路、判断 WB 是否有空间、出驱逐行、VIPT `SYN_EVICT_S1/S2` |
+| `dcache_mshr.sv` | 573 | MSHR（含 S2→S3 `pipe_*_q`、VIPT 脏驱逐竞态闭合） |
+| `dcache_mshr_alloc.sv` | 87 | MSHR 分配 / 合并：第 k 个要分配的请求拿第 k 个空闲项 |
+| `dcache_wb.sv` | 209 | 写回缓冲 |
+| `dcache_wb_find.sv` | 43 | 在 WB 环里找某一行的最年轻项 |
+| `dcache_resp.sv` | 109 | 响应直通转发（`phase0` 已删除，代数等价于单拍组合发布） |
+| `dcache_cover.sv` | 149 | 仅仿真：29 条 `cover property`，统计各条路径有没有走到；没有硬件 |
 
-（`dcache_pf.sv` 214 行，见 dcache_pf.md。）
+（`dcache_pf.sv` 486 行，见 [dcache_pf.md](dcache_pf.md)。）
 
 几个非平凡文件的说明：
 
-- **dcache_s1**：每个口先选"这拍谁来占用"：真实请求优先；没有真实请求时，用隐藏重试寄存器里的请求，再没有就重发第二级刚判成 bank 冲突的那个请求。然后按 8 路双字 bank（`addr[5:3]`，预取探测固定 bank 0）授权：优先级是 填充（牺牲读拍 `fr_valid` 及真 1RW 填充写拍 `s2_fill_valid` 均独占全部 8 bank，并把同拍新 `fill_snap` 延后 1 拍以保 Tag/Data 真 1RW `!(re && we)`）> SWB 抢占 bank（仅当 `used_q + s2_st_cnt > SWB_N - NST` 时由寄存态 `swb_q` 驱动，零 S2 组合路径）> load 0..3 > store 0..2（若 `used_after_preempt + s2_st_cnt > SWB_N - NST`，store 置 `st_swb_full` 走隐藏重试反压，数学保证 SWB 永不溢出）。预取探测取第一个空闲的 load 口，条件是 bank 0 未被占用。
-- **dcache_arr**：全面取消旧 16×`dcache_bank` 与假 1R1W 宏，改为纯真 6T 1RW `ttg_sram_1rw`（`INIT_SWEEP=1`）：① **Data**：`8 word-bank × 4 路 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`TAG = "DCACHE_DATA"`）；每 bank 每拍在「填充牺牲读 `s1_fs_en` / 单一 load 读 `s1_rd_en` / 填充整行写 `fw_en` / SWB 单字排空写 `swb_wr_en[b]`」四者间严格互斥（store 与预取探测仅查 Tag 不读 Data 省功耗）；② **Tag**：8 份复制（7 请求槽 + 1 填充快照）`ttg_sram_1rw(256, 72, MASK_W=4)`（`TAG = "DCACHE_TAG"`），每份存 4 路 × 18b tag，填充写 `fw_en` 广播全部 8 份（因 `s2_fill_valid` 独占全部 8 bank，`s1_rd_en == 0` 且 `s1_fs_en == 0`，严格互斥）；③ **控制位**：256×4 `valid_q/dirty_q/pf_q` 与 256×3 `plru_q` 保持同步复位触发器（支持同拍多槽命中同一组时的 `dirty_q`、`pf_q` 与按槽序链式 `ttg_plru4_touch` 更新，与 `Dcache_Write` 逐拍一致）。
-- **dcache_swb**：8 项按 `(set_idx[7:0], way_idx[1:0])` 唯一索引的写合并缓冲（每项含 `valid`、`set_idx`、`way_idx`、`bank_mask[7:0]`、`data[511:0]`、`strb[63:0]`）。每拍顺序：① 读寄存态 `swb_q` 对每个 word-bank `b` 用 `ttg_first_set` 选最低编号待写项，驱动 `swb_preempt_mask`、`st_swb_full`（零 S2 组合依赖）与空闲 bank 排空写口 `swb_wr_*[8]`（同时清对应 `bank_mask[b]` 与 `strb[8*b +: 8]`）；② S2 Load 命中（含 ICache 探针）用 S1 寄存 `ld_word`/`ld_set` 并行预选 64b 字与 set 匹配，Tag 路号到达后直接过扁平 `ttg_onehot_mux` 按字节覆盖读字；S2 脏牺牲行驱逐按 `(fs_set, victim)` 匹配 `swb_q` 按字节合并进 `evict_data`；③ `fill_valid` 时失效匹配 `(fw_set, victim)` 或 `(fw_set, fill_way_tgt)` 的项得到 `*_ab` 基态；④ **并行 3 口入队/合并（0 周期变化）**：3 个 S2 store 口利用 `(set, way)` 唯一性免 `ttg_first_set` 直出独热 CAM 命中（set 匹配提前与 Tag 读并行）、扁平化 `tgt_oh[0..2]`（消除口间串行依赖）、`ttg_pick_k #(.N(8), .K(3))` 分配空闲槽，并以 S1 寄存 `st_word/st_data/st_l2` 的逐字 2:1 mux 取代 512b 移位展开，最后每槽单级 4 选 1 优先级合并（`p=2 > p=1 > p=0 > base`）。
+- **dcache_s1**：每个口先选"这拍谁来占用"：真实请求优先；没有真实请求时，用隐藏重试寄存器里的请求，再没有就重发第二级刚判成 bank 冲突的那个请求。然后按 8 路双字 bank（`addr[5:3]`，预取探测固定 bank 0）授权：优先级是 填充（牺牲读拍 `fr_valid` 及真 1RW 填充写拍 `s2_fill_valid` 均独占全部 8 bank，并把同拍新 `fill_snap` 延后 1 拍以保 Tag/Data 真 1RW `!(re && we)`）> SWB 抢占 bank（仅当 `used_q + s2_st_cnt > SWB_N - NST` 时由寄存态 `swb_q` 驱动，零 S2 组合路径）> load 0..3；单 store 口不参与 8-bank 冲突仲裁（`DC_ST_NOBANK=1`，仅需 `!fill_occupies_bank && !st_swb_full`）。预取探测取第一个空闲的 load 口，条件是 bank 0 未被占用。
+- **dcache_arr**：全面采用真 6T 1RW `ttg_sram_1rw`（`INIT_SWEEP=1`）：① **Data**：`8 word-bank × 4 路 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`sm12_hsrf_256x64_wm`）；每 bank 每拍在「填充牺牲读 `s1_fs_en` / 单一 load 读 `s1_rd_en` / 填充整行写 `fw_en` / SWB 单字排空写 `swb_wr_en[b]`」四者间严格互斥（store 与预取探测仅查 Tag 不读 Data 省功耗）；② **Tag**：**6 份复制**（4 Load + 1 Store + 1 Fill Snapshot）`ttg_sram_1rw(256, 80, MASK_W=4)`（`sm12_hsrf_256x80_wm`，**共 38 宏**），每份存 4 路 × 20b 全 PPN tag，填充写 `fw_en` 广播全部 6 份（因 `s2_fill_valid` 独占全部 8 bank，`s1_rd_en == 0` 且 `s1_fs_en == 0`，严格互斥）；③ **控制位**：256×4 `valid_q/dirty_q/pf_q` 与 256×3 `plru_q` 保持同步复位触发器。
+- **dcache_swb**：**4 项**（`SWB_N = 4`）按 `(set_idx[7:0], way_idx[1:0])` 唯一索引的写合并缓冲（每项含 `valid`、`set_idx`、`way_idx`、`way_oh`、`bank_mask[7:0]`、`data[511:0]`、`strb[63:0]`）。每拍顺序：① 读寄存态 `pick_oh_q` / `preempt_want_c_q`（Wave 3C W5A）驱动 `preempt_mask`、`st_swb_full` 与空闲 bank 排空写口；② S2 Load 命中（含 ICache 探针）按 4 路并行预输出 `ld_byp_data/strb`，S2 脏牺牲行驱逐按纯 FF 独热 `ev_hit_oh` 合并；③ `fill_valid` 时按 `fill_clear_oh` 失效匹配项；④ 单 store 口直接按 512b/64b 字节合并入队。
 - **dcache_mshr**：每项存 `valid`、`issued`（读请求已被 AXI 接受）、行地址、已合并的 store 数据 / 字节使能 / dirty、`pf`（预取项）、`nofill`（只进 LLC 的预取项）；另有一个 AXI 响应暂存槽（`hold_*`，只有一个）以及一级 **S2→S3 miss-only 流水寄存器（`pipe_*_q`，Wave 6）**。每拍顺序：① 读 `valid_q`/`pipe_*_q` 处理 AXI 侧（接受标记、响应入暂存槽）、`free`（保守扣除 `popcount(pipe_valid_q)`，无地址比较器）、`find_hit`（同时查 MSHR 主表与 `pipe_*_q`，并支持 demand 命中 `pipe_*_q` 时当拍提升预取项）与 `fr_valid`（若 `pipe_*_q` 中有同行在途请求则暂缓 1 拍释放填充，待 `pipe_*_q` 合并进 MSHR 后下拍完整写出）；② 填充确认释放项；③ 用寄存态 `pipe_*_q` 驱动 `dcache_mshr_alloc` 与 512b store 字节合并，同时将本拍 S2 缺失请求（`req_*`）打入 `pipe_*_q`，彻底切断 S2 Tag SRAM → `u_hit` → `mreq_en` → `u_alloc` → `mdata_q` 长路径；④ AXI 读请求与 ready 由寄存态直接驱动。
 - **dcache_wb**：8 项环（`head`、`count`），`send` 表示有写请求在途；B 响应弹出队头；load 转发取同行的最年轻项（`dcache_wb_find`），store 合并到同行最年轻项（若它是队头且有写在途则报 busy）；被驱逐的脏行追加到队尾；AXI 写请求就是队头（含这拍的合并和追加）。
 - **dcache_resp**：每个口保存一个待发布响应（及它所答复的请求，store 还有数据）。TICKS = 1 时这层是纯组合直通（见 7）。当一个等填充的响应（MSHR_HIT / MSHR_FULL）遇到同一行的填充到达，响应当拍变 HIT：load 取填充行里的字，store 合并进填充行并使其变脏（`frf_data`/`frf_dirty` 再交给 s1 做快照）。
@@ -142,7 +142,7 @@ MSHR 的暂存槽里有一行（`fr_valid`）→ 与项里已合并的 store 字
 
 ### 5.6 响应发布（`dcache_resp`）
 
-第二级的原始响应进暂存，经"填充转发"后发布到 `mem_route`。TICKS = 1 时 `phase0` 恒为 1，响应在第二级的当拍就发布，不再多保留一拍。
+第二级的原始响应经"填充转发"后组合直通发布到 `mem_route`（原 `TICKS=16` 多拍暂存与 `phase0` 已于 `rtl/tapeout-hier` 删除）。
 
 ## 6. 关键路径与深度
 
@@ -159,7 +159,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 - **模型不带数据，RTL 带**：模型的 `DcacheArrays` 只有 tag / valid / dirty / pf / PLRU，数据从功能内存取（`MemRouteBlock::comb_response` 里 `tbhook::mem_read`）。RTL 把 512 位行经过阵列、MSHR 项（store 合并数据和字节使能）、暂存槽、填充快照、WB 项传递，load 返回的是真实数据。这部分是 RTL 独有的，不影响周期，由整核逐提交对拍功能模型来验证。
 - **bank 冲突检查**：模型有 `check_data_bank_access`（调试用，同拍同 bank 两个访问会中止）；RTL 在 `dcache_arr` 里用仿真断言做同样的事。
 - **`dcache_cover`**：RTL 独有的仿真覆盖点，无硬件。
-- **响应暂存与节拍**：`dcache_resp` 从 16 倍频的旧结构（一个 CPU 周期 16 个存储域节拍，每口攒一个响应，在节拍 0 发布）保留下来。现在 `AXI_SUBSYSTEM_FREQ_DIV = 1`，`phase0` 恒真，这一层退化为组合直通；模型对应的是 `RealDcache::drive_response`（用同一拍到达的填充把等待中的响应改成 HIT，用上一拍记录的元数据 `resp_meta_cur_` 匹配）。
+- **响应暂存与节拍**：`dcache_resp` 原为 16 倍频结构，已于 `rtl/tapeout-hier` 删去 `cpu_phase0`/`phase0` 死端口与多拍暂存寄存器，简化为纯组合直通转发；模型对应 `RealDcache::drive_response`。
 - **MSHR / WB 的相位解耦（EXP-075）**：模型与 RTL 均将 AXI 侧请求输出（`ax_req_*` / `ax_resp_ready`）前置至 Stage 2 分配/追加之前、仅依赖拍初/A 段寄存态驱动，切断 Stage 2 组合链直穿 AXI 通道。
 - **`mshr_count`**：模型有这个计数器，RTL 不存，用 `valid` 位的 popcount 代替（文件头注释）。
 - **脏牺牲行 WB 满的处理**：模型和 RTL 一致：本拍不填充、不确认，快照保持；模型代码注释里写"当作干净行覆盖"，但 `dirty_info.valid = false` 并且 `fill_write_.valid = false`，实际行为是不填充，没有数据丢失。
@@ -167,15 +167,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 - **预取器**：模型的 `DataPrefetcher` 是 `RealDcache` 的成员（`pf`），没有单独调度；RTL 拆成 `dcache_pf`（见 dcache_pf.md）。
 - **模型里有、RTL 里没有的**：性能统计（`perf_replay`、`PfStats`、`sample_perf`）、`getenv` 调试、功能预热接口 `warm_access`、`llc_warm_set` 等（快速预热用，RTL 没有）。
 
-未核对（继承自旧文档）：无，旧文档的内容没有带入。以下两条标注"RTL 注释称"的说法是 RTL 文件头注释的原话，没有再对照模型逐行核对：`write_dcache_line` 按 tag 重新找路、同拍 store 与填充的 bank 不会冲突（因此填充数据恰好等于快照）。
-
-代码里看起来可疑的地方（未改，仅记录）：
-- `dcache_s2_fill.sv`：写入的路 `fill_way_tgt` 在"该 tag 已在某路"时取那一路（RTL 注释称对应模型 `write_dcache_line` 的重新按 tag 找路），但驱逐行 `evict_line` / `evict_data` 和 `victim_dirty` 始终用 `victim` 路；两者不同时（同 tag 已在另一路）驱逐的是 `victim` 的脏行，模型 `stage2` 同样用 `select_way` 判断驱逐，所以行为一致，但这个组合是否会真发生没有验证。
-- `dcache.sv` 里 `slot_lsu = !slot_id[31]` 用 id 的最高位区分"LSU 请求"和"路由块 / 预取探测请求"；预取探测用固定 id `32'h8000_0000`（`dcache_s1.sv`），与路由块的 id 同属第 31 位为 1，约定见 mem_route.md。
-
-## 8. 验证
-
-- **门禁**：`scripts/fm_gate.sh` 77 个程序，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）。其中与 dcache 直接相关的有 `dcache-conflict-writeback`、`dcache-mshr-pressure`、`pf-stress`、`memory-stress-small`、`memory-boundary`、`directed/memspec_*`。
+- **门禁**：`scripts/fm_gate.sh` 78/78 PASS，每条提交对比功能模型，周期对 `scripts/ref_cycles.txt`（`scripts/regen_refs.sh` 由模型默认配置生成）。其中与 dcache 直接相关的有 `dcache-conflict-writeback`、`dcache-mshr-pressure`、`pf-stress`、`memory-stress-small`、`memory-boundary`、`directed/memspec_*`。
 - **定向程序（需要用 Homebrew LLVM 构建，不在 77 个里）**：`tests/dcache/wb-burst.c`、`wb-flood.c`、`wb-merge.c`，用 `scripts/build_dcache_tests.sh` 构建，覆盖写回缓冲突发、洪泛、store 合并进 WB 项和 load 从 WB 转发。
 - **覆盖点**：`dcache_cover.sv` 的 29 条 `cover property`（仅仿真）。
 - **断言**（仅仿真）：`dcache_arr` 的"每拍每 bank 只有一个请求者"、`dcache_resp` 的"响应暂存不会被同口新响应覆盖"。
@@ -185,7 +177,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 9. 参数与开关速查
 
-`DCACHE_SETS_NUM`、`DCACHE_WAYS_NUM`、`DCACHE_LINE_SIZE`、`DCACHE_WORD_NUM`、`DCACHE_*_BITS`、`DCACHE_BANK_NUM`、`DCACHE_MSHR_ENTRIES`、`DCACHE_WB_ENTRIES`、`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`XLEN_BITS`（`ttg_cfg_pkg`）；`AXI_SUBSYSTEM_FREQ_DIV`（决定 `cpu_phase0`）。`ttg_cfg_pkg.sv` 由 `make cfg`（`harness/tools/gen_cfg_pkg.py`，从 trace-model `include/config.h`）生成，不手改。
+`DCACHE_SETS_NUM`、`DCACHE_WAYS_NUM`、`DCACHE_LINE_SIZE`、`DCACHE_WORD_NUM`、`DCACHE_*_BITS`、`DCACHE_BANK_NUM`、`DCACHE_SWB_ENTRIES`、`DCACHE_STORE_PORTS`、`DCACHE_MSHR_ENTRIES`、`DCACHE_WB_ENTRIES`、`LSU_LDU_COUNT`、`XLEN_BITS`（`ttg_cfg_pkg`）。`ttg_cfg_pkg.sv` 由 `make cfg`（`harness/tools/gen_cfg_pkg.py`，从 trace-model `include/config.h`）生成，不手改。
 
 ## 10. 变更记录
 

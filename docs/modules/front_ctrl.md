@@ -27,7 +27,7 @@ RTL 是一个模块一个文件：
 | --- | --- | --- |
 | FTQ 满 `ftq_full` | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1`（63）或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（`FTQ_SIZE = 64`；15 是 `ftq_ptr.sv` 里的字面量，没有具名常量） |
 | `ifu_cnt_sat` | `min(bpu_ptr - ifu_ptr, 3)`，2 位 | `ftq_ptr.sv` |
-| 指令队列有空位 `inst_fifo_room` | `inst_fifo` 占用 + I-Cache 在途取指数 `ic_inflight` < `INST_FIFO_DEPTH`（= `INSTRUCTION_FIFO_SIZE` = 16） | `front_fetch_buf.sv`、`front_pkg` |
+| 指令队列有空位 `inst_fifo_room` | `inst_fifo` 占用 + I-Cache 在途取指数 `ic_inflight` < `INST_FIFO_DEPTH`（= `INSTRUCTION_FIFO_SIZE` = 4） | `front_fetch_buf.sv`、`front_pkg` |
 | 重取指地址 | 64 位 | `XLEN_BITS` |
 
 ## 3. 接口
@@ -102,7 +102,7 @@ RTL 是一个模块一个文件：
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77/77，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）逐个相等。任何一个使能错一拍，取指时序就变，周期会差。
+- **门禁**：`scripts/fm_gate.sh` 78/78，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）逐个相等。任何一个使能错一拍，取指时序就变，周期会差。
 - **Linux**：`scripts/linux_gate.sh`、`scripts/linux_segments_cmp.sh`；前端 PT / UP 指纹 `scripts/align_check.sh`。
 - **Lint**：`scripts/lint_chip.sh` 0 告警。
 - **没有模块级的独立测试**。**待补**：使能逻辑与模型表达式并排的穷举测试（输入十几位，可以穷举）。

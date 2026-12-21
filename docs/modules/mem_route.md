@@ -35,7 +35,7 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=no
 | 路由请求 id | 4 位计数器（RT_ID_W），高位补 0、第 31 位置 1 | `RT_ID_W`、`mem_route_req.sv` |
 | 数据字 | XLEN = 64（`dcache_resp_load_data`、`ptw_event_data`），给 ICache 的是 32 位 | `XLEN_BITS` |
 | store 位宽 | 整行数据 `DST_DATA_W = 512`、字节使能 `ST_STRB_W = DST_STRB_W = 64`（删除 `DST_L2_W`） | `memcpu_pkg`、`ttg_cfg_pkg` |
-| 状态更新时机 | 同频每拍更新（原 `cpu_en` / `phase0` 死端口已于 `rtl/tapeout-hier` 删除） | |
+| 状态更新时机 | 同频每拍更新（原 `cpu_en` 死端口已于 `rtl/tapeout-hier` 删除） | |
 
 ## 3. 接口
 
@@ -58,15 +58,15 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=no
  mem_route (顶层：寄存器声明、store / fill 直通，连接下面三块)
    ├ mem_route_req   : 仲裁（ICache > 遍历器，上拍的主人不能连赢）、P3 请求替换、记录被挤掉的 LSU 请求
    ├ mem_route_resp  : 响应分流（LSU / ICache / 遍历器），遍历器等填充的标志 ptw_wait 的次态
-   └ mem_route_state : 状态寄存器（cpu_en 时更新）
+   └ mem_route_state : 状态寄存器（每拍更新）
 ```
 
 | 文件 | 行数 | 职责 |
-| --- | --- | --- |
-| `mem_route.sv` | 158 | 顶层与直通路径 |
-| `mem_route_req.sv` | 118 | 请求侧（P3 探测仲裁 + PTW→L2 `ptw_axi_req` 发射） |
-| `mem_route_resp.sv` | 109 | 响应侧（LSU / ICache / PTW 分流与 PTW 缺失当拍零气泡发 L2） |
-| `mem_route_state.sv` | 86 | 状态寄存器（含 `ptw_l2_*` 在途状态） |
+| --- | ---: | --- |
+| `mem_route.sv` | 198 | 顶层与直通路径 |
+| `mem_route_req.sv` | 217 | 请求侧（P3 探测仲裁 + PTW→L2 `ptw_axi_req` 发射） |
+| `mem_route_resp.sv` | 280 | 响应侧（LSU / ICache / PTW 分流与 PTW 缺失当拍零气泡发 L2） |
+| `mem_route_state.sv` | 252 | 状态寄存器（含 4-Color 探测与 `ptw_l2_*` / `ptw_event_*_q` / `ptw_wakeup_walk_q`） |
 
 状态（`mem_route_state`）：上一拍路由请求的主人 `issued_owner_q`（2 位）、它的 id `issued_id_q`（4 位）、它的地址 `issued_addr_q`（供 ICache 选 32 位半及 PTW 缺失直发 L2）、下一个路由 id `next_id_q`、被挤掉的 LSU 请求的有效位和 id `lsu_replay_valid_q`/`lsu_replay_id_q`（31 位），以及 PTW→L2 在途状态 `ptw_l2_busy_q` / `ptw_l2_sent_q` / `ptw_l2_addr_q` / `ptw_l2_req_id_q` / `ptw_l2_axi_id_q`（旧 L1D `ptw_wait_q` 已于 EXP-076 删除）。
 
@@ -89,7 +89,7 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=no
 
 ### 5.3 状态更新
 
-`cpu_en` 时更新 `issued_owner_q`、`issued_id_q`、`next_id_q`、`issued_addr_q`、`lsu_replay_*` 及 `ptw_l2_*` 在途状态寄存器。
+每拍更新 `issued_owner_q`、`issued_id_q`、`next_id_q`、`issued_addr_q`、`lsu_replay_*`、4-Color 探测状态寄存器、`ptw_l2_*` 在途状态寄存器以及 Wave 3C W13B 输出寄存器 `ptw_event_*_q` / `ptw_wakeup_walk_q`。
 
 ## 6. 关键路径与深度
 
@@ -106,21 +106,17 @@ depth: 12nm PDK 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=no
 - **PTE 数据**：模型用功能内存连读两个 32 位字拼成 64 位；RTL 直接用数据缓存返回的 64 位字；
 - **模型的 `Owner::LSU`、`PtwEvent.replay`、`PtwEvent.req_addr`、`PtwGrant.owner`** RTL 没有：RTL 的主人只有 NONE / ICACHE / WALK 三个；模型里 `PtwEvent.replay` 在路由块里恒为 0（`comb_response` 只在 HIT 时产生事件并置 `replay = 0`），所以 RTL 的遍历器没有"回放事件"分支（见 ptw_walk.md）；
 - **被挤掉的 LSU 响应数据**：模型保留数据缓存响应的数据字段，RTL 清零；两者的 replay 都是 CONFLICT，LSU 不使用数据；
-- 在模型里 `MemRouteBlock` 的状态用 `q_` 保存、`seq()` 更新；RTL 状态单独放在 `mem_route_state`，并且只在 `cpu_en` 时更新。
+- 在模型里 `MemRouteBlock` 的状态用 `q_` 保存、`seq()` 更新；RTL 状态单独放在 `mem_route_state`，每拍同步更新。
 
 模型与 RTL 一致、读代码时容易误判的地方：
 
-- 遍历器在等填充时不是立刻重发，而是 `ptw_wait_q` 置位，等下一个 `mshr_fill` 才唤醒（可能已经是几拍之后）；
+- PTW 缺失 L1D 探测后不分配 L1D MSHR，而是直发私有 L2 `MASTER_PTW_R = 2`（EXP-076），返回与唤醒再经 Wave 3C W13B `ptw_event_*_q` / `ptw_wakeup_walk_q` 寄存 1 拍输出；
 - 一个主人刚占过 P3，下一拍无论有无请求都让位，所以 ICache 取指缺失连续探测时，LSU 与它交替。
-
-
-未核对（继承自旧文档）：无，旧文档内容未带入。
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77 个程序，周期对 `scripts/ref_cycles.txt`；ICache 缺失时由 `rtl/frontend/icache/icache_probe.sv` 发出探测请求（`dc_req_valid`），所以有 ICache 缺失的程序都会走 ICache 探测这条路径（哪些缺失发探测由 ICache 决定，见 icache.md）。页表遍历路径由开分页的程序（Linux）覆盖：`scripts/linux_gate.sh`。
-- **Lint**：`scripts/lint_chip.sh`。
-- **没有 mem_route 的模块级测试**。**待补**：路由块与模型 `MemRouteBlock` 并排的随机测试（随机的 ICache / 遍历器 / LSU 请求，随机的数据缓存响应），重点是 P3 仲裁、被挤掉请求的重发、`ptw_wait`。
+- **整核与模块门禁**：`scripts/fm_gate.sh` 78/78 PASS（周期对 `scripts/ref_cycles.txt` 0 偏差）、`scripts/soc_gate.sh` 10/10 PASS、`tests/l1d_vipt_eq/` 6/6 + 3/3 故障注入 PASS、`scripts/linux_segments_cmp.sh` 26/26 窗 PT/UP 全等。
+- **Lint**：`scripts/lint.sh rtl/memsys/mem_route`、`scripts/lint_chip.sh`、`scripts/lint_soc.sh` 0 告警。
 
 ## 9. 参数与开关速查
 

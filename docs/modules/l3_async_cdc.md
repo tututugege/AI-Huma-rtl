@@ -104,9 +104,9 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 - **读域（`rd_clk`）**：对称引入 `wr_active_q → rq_wr_active_sync_q` 2-FF 同步，`rd_valid = !empty_q && rq_wr_active_sync_q[SYNC_STAGES-1]`，`rd_fire = rd_ready && rd_valid`（写域未激活时禁止 pop 且 `rd_data` 恒 0）；`empty_d = (!rq_wr_active_sync_q[SYNC_STAGES-1]) || (rptr_gray_d == rq_wptr_sync_q[SYNC_STAGES-1])`。因 `wptr_gray_q` 须经 `SYNC_STAGES >= 2` 拍同步后才会释放 `empty_q`，读取时对应槽位数据早已在写域稳定且在读指针回传前不会被覆盖，无亚稳态风险。
 
 ### 5.2 共同复位契约与双向跨频扫表互锁（关键流片细节）
-- **顶层共同复位契约（禁止单边热复位）**：`L3_ASYNC_EN=1` 时，`mem_top` 的 `rst_n`（`clk_core` 域）与 `rst_uncore_n`（`clk_uncore` 域）**必须源自同一共同功能复位源**，严禁单边热复位清空指针。在 `chip_top.sv` 中 `joint_por_rst_n = dft_test_mode ? por_rst_n : (por_rst_n & rst_uncore_n)`，分别送入 `u_crg`（`clk_core` 2-FF 同步释放 + `ttg_rst_sweep`）和 `raw_uncore_rst_n = joint_por_rst_n & ~sw_rst_req` → `u_l3_subsys`（`clk_uncore` 2-FF 同步释放 + `u_l3_rst_sweep`），确保 `por_rst_n`、`rst_uncore_n` 或 `sw_rst_req` 任意一侧触发复位时，两域共同异步进复位、各自同步释放并重新扫表，彻底杜绝非零指针（如 `wptr=rptr=3`）单边归零重放旧槽位脏数据或在途事务丢失。
+- **顶层共同复位契约（禁止单边热复位）**：`L3_ASYNC_EN=1` 时，`core_tile` 的 `rst_n`（`clk_core` 域）与 `l3_subsys` 的 `rst_uncore_n`（`clk_uncore` 域）**必须源自同一共同功能复位源**，严禁单边热复位清空指针。在 `chip_top.sv` 中 `joint_por_rst_n = dft_test_mode ? por_rst_n : (por_rst_n & rst_uncore_n)`，分别送入 `u_crg`（`clk_core` 2-FF 同步释放 + `ttg_rst_sweep`）和 `raw_uncore_rst_n = joint_por_rst_n & ~sw_rst_req` → `u_l3_subsys`（`clk_uncore` 2-FF 同步释放 + `u_l3_rst_sweep`），确保 `por_rst_n`、`rst_uncore_n` 或 `sw_rst_req` 任意一侧触发复位时，两域共同异步进复位、各自同步释放并重新扫表，彻底杜绝非零指针（如 `wptr=rptr=3`）单边归零重放旧槽位脏数据或在途事务丢失。
 - **双向释放偏斜互锁**：无论 `clk_uncore` 慢于 `clk_core`（`core_rst_n` 早释放 ~4100 拍）还是快于 `clk_core`（`l3_rst_n` 早释放），`ttg_async_fifo` 双向同步 `rd_active_q → wq_rd_active_sync_q`（封锁 `wr_ready`）与 `wr_active_q → rq_wr_active_sync_q`（封锁 `rd_valid` 与 pop），确保双侧均完成复位释放并以对齐的 0 指针启动传输，且无 reset-to-data 跨域混用。
-- 在 `chip_top` 启用 `L3_ASYNC_EN=1` 时，`u_mem` 下游 `d_*`（`clk_uncore` 域）与 `u_xbar`（`clk_core` 域）之间同样例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），保证 `l3_subsys` 进出口两端全隔离。
+- 在 `chip_top` 启用 `L3_ASYNC_EN=1` 时，`u_l3_subsys` 下游 `d_*`（`clk_uncore` 域）与 `u_xbar`（`clk_core` 域）之间同样例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），保证 `l3_subsys` 进出口两端全隔离。
 
 ## 6. 关键路径与深度
 
@@ -124,11 +124,9 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 7. 与模型的差异和取舍
 
-- 默认 `L3_ASYNC_EN=0` 时，RTL 在 `mem_top` 与 `chip_top` 中完全退化为 0 周期纯连线直通，与 `trace-model`（`AXI_L2` → `AXI_L3`）保持 0 周期差；
+- 默认 `L3_ASYNC_EN=0` 时，RTL 在 `soc_top` 与 `chip_top` 中完全退化为 0 周期纯连线直通，与 `trace-model`（`AXI_L2` → `AXI_L3`）保持 0 周期差；
 - `L3_ASYNC_EN=1` 为流片物理实现模式，跨越 `axi4_async_bridge` 会引入每方向 2–3 拍同步延迟，不在 `ref_cycles.txt` 逐拍锁步口径内，而是通过双时钟 CDC 压力测试与双时钟整核 `FmCheck`（0 FM 差异）验证功能完备性；
-- 原 `rtl/memsys/mem_top/mem_axi.sv` 与 `rtl/memsys/axi_subsys/axi_subsys.sv` 保持未改动，维持与并行工作树的文件零冲突及既有单模块 `axi_subsys` 综合脚本兼容。
-
-未核对：无。
+- 原 `mem_top` / `mem_axi.sv` 已于 `rtl/tapeout-hier` 退役；`rtl/memsys/axi_subsys/axi_subsys.sv` 保持未改动，作为独立/遗留两级缓存包装兼容保留。
 
 ## 8. 验证
 
@@ -144,7 +142,7 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm PDK 9T（RVT+LVT，`compile_ultra
 
 ## 9. 参数与开关速查
 
-- `mem_top` / `chip_top`：`L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）；
+- `soc_top` / `chip_top`：`L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）；
 - `axi4_async_bridge`：`BYPASS`（默认 `1'b0`）、`ID_W`（`6`）、`ADDR_W`（`32`）、`DATA_W`（`256`）、`FIFO_DEPTH`（`8`）、`SYNC_STAGES`（`2`）；
 - `ttg_async_fifo`：`WIDTH`、`DEPTH`、`SYNC_STAGES`；
 - `l3_subsys`：`L3_ASYNC_EN`（默认 `1'b0`）。

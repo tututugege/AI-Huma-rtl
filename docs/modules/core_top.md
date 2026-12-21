@@ -3,7 +3,7 @@ module: core_top
 area: core
 rtl: rtl/core/core_top（core_top.sv、core_front.sv、core_back2front.sv、core_front2back.sv）
 model: trace-model Back2Front.cpp、include/Back2Front.h（调度单元 `b2f`，类 `Back2Front`，阶段 `comb_front`）；Front2Back.cpp、include/Front2Back.h（调度单元 `f2b`，类 `Front2Back`，阶段 `comb`）；SimCpu.cpp 的 `SimCpu::cycle`（把前端、后端和这两个寄存器接起来）
-status: 整核周期与模型逐个相等（fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
+status: 整核周期与模型逐个相等（fm_gate.sh 78/78，周期对 scripts/ref_cycles.txt）
 depth: 待测
 ---
 
@@ -34,7 +34,7 @@ depth: 待测
 
 ## 3. 接口
 
-端口很多，按组列（名字与 `mem_top` 同名、方向相反，`soc_top` 用 `.*` 连）：
+端口很多，按组列（实例化于 `core_tile` 内部，由 `core_tile.sv` 显式连接）：
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ RTL 里注释和代码不一致、值得清理的地方（只记录，没有改�
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77/77，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）。
+- **门禁**：`scripts/fm_gate.sh` 78/78，每条提交对比函数模型，周期对 `scripts/ref_cycles.txt`（模型默认配置 = RTL 配置）。
 - **Lint**：`scripts/lint_chip.sh`（以 `soc_top` 为顶，覆盖本模块）。
 - **Linux 启动门禁**：`scripts/build_soc64_linux.sh` + `scripts/linux_gate.sh`（全程）；`scripts/linux_segments_cmp.sh`（并行窗口，RTL 对模型）。
 - **与模型对齐**：`scripts/cmp_trace_model.sh`（整程序周期与提交数）、`scripts/align_check.sh`（PMU 序列与 S2 写 FTQ / 预测表更新的指纹，找第一个不同的区间）。

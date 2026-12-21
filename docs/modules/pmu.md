@@ -17,7 +17,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 2. **事件产生**（`pmu_ev_core`）：从提交槽、冲刷 / 重定向信号和分派槽，在核里（`core_top`）算出"tier 1"事件的增量，其余通道恒为 0；
 3. **计数器块**（`pmu`）：2 个固定 64 位计数器（`mcycle`、`minstret`）加 `NUM_HPM`（默认 8）个可编程 64 位计数器（每个 = 一个事件选择寄存器 + 66 选 1 的增量选择 + 64 位加法器），`mcountinhibit`、`mcounteren`，通过标准的机器态计数器 CSR 读写。没有溢出中断（计数器 64 位）。
 
-**CSR 侧没有接线**：`pmu` 模块在 `rtl/` 里没有被任何模块实例化（`grep` 只在 `rtl/pmu` 自己里找到），`csr_*` 端口无人驱动，计数器还不能被软件读到；目前真正在用的是事件总线，测试平台按层次名读 `core_top` 里的 `pmu_ev_inc`（`tb/soc/pmu_public.vlt`），与模型逐事件对比。`rtl/README.md` 也写着"tier 1，CSR 未接"。
+**CSR 侧没有接线**：`pmu` 模块在 `rtl/` 里没有被任何模块实例化（`grep` 只在 `rtl/pmu` 自己里找到），`csr_*` 端口无人驱动，计数器还不能被软件读到；目前真正在用的是事件总线，测试平台按层次名读 `core_top` 里的 `pmu_ev_inc`（`tb/core/pmu_public.vlt`），与模型逐事件对比。`rtl/README.md` 也写着"tier 1，CSR 未接"。
 
 ## 2. 配置（`pmu_ev_pkg`、`pmu` 参数）
 
@@ -56,7 +56,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `pmu_ev_pkg.sv` | 88 | 生成：事件 id、每事件位宽（已提交；改事件表后重新生成：`python3 scripts/gen_pmu_pkg.py <pmu_events.def>`） |
-| `pmu_ev_core.sv` | 121 | tier 1 事件的产生；分派槽的自顶向下分类 |
+| `pmu_ev_core.sv` | 123 | tier 1 事件的产生；分派槽的自顶向下分类 |
 | `pmu.sv` | 155 | 计数器、CSR 译码与读写 |
 
 `scripts/gen_pmu_pkg.py` 同时写 `tests/pmu/pmu_ev_widths.inc`。该脚本的默认输入路径是 `../trace-model/include/pmu_events.def`（环境变量 `PMU_EVENTS_DEF` 可改）。

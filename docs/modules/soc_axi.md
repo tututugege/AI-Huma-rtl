@@ -81,9 +81,9 @@ depth: 75 层（100,853 cells，compute-node Yosys `SYNTH_ABC="strash;balance;ma
 
 ## 8. 验证
 
-- **Lint**：`scripts/lint.sh rtl/soc/soc_axi rtl/soc/soc_xbar rtl/soc/soc_bootrom rtl/soc/soc_sram rtl/soc/chip_top rtl/memsys/mem_top rtl/memsys/axi_interconnect`、`scripts/lint_soc.sh`、`scripts/lint_chip.sh` 全部 0 警告/0 错误。
+- **Lint**：`scripts/lint.sh rtl/soc/soc_axi rtl/soc/soc_xbar rtl/soc/soc_bootrom rtl/soc/soc_sram rtl/soc/chip_top`、`scripts/lint_soc.sh`、`scripts/lint_chip.sh` 全部 0 警告/0 错误。
 - **独立 AXI4 协议与随机压力测试**（[tb/axi_unit/build.sh](../../tb/axi_unit/build.sh)）：开启 `--assert` 与全边界 `soc_axi_checker`，实测 16 读在途乱序交织 R 拍、AW-before-W / W-before-AW / 同时到达、INCR/WRAP/FIXED 突发、LLC 256b→64b 读写 SRAM 与 DDR、BootROM `SLVERR`、未映射 `DECERR` 与 500 笔随机压力测试全部通过，0 协议错误。
-- **整芯片验证**：`chip_top` 默认 `DDR_DATA_W=64`（每条 64B 缓存行对应真实 8 拍 AXI4 INCR 突发）及 `DDR_DATA_W=128`（4 拍突发）实测 `soc_smoke.bin` 与 OpenSBI/Linux 启动，0 `soc_axi_checker` 错误；`soc_top` 的 `fm_gate.sh` 77/77 PASS（周期对 `scripts/ref_cycles.txt`）。
+- **整芯片验证**：`chip_top` 默认 `DDR_DATA_W=64`（每条 64B 缓存行对应真实 8 拍 AXI4 INCR 突发）及 `DDR_DATA_W=128`（4 拍突发）实测 `soc_smoke.bin` 与 OpenSBI/Linux 启动，0 `soc_axi_checker` 错误；`soc_top` 的 `fm_gate.sh` 78/78 PASS（周期对 `scripts/ref_cycles.txt`）。
 
 ## 9. 参数与开关速查
 
@@ -97,5 +97,5 @@ depth: 75 层（100,853 cells，compute-node Yosys `SYNTH_ABC="strash;balance;ma
 - 2026-11-26（`5fa54e2`）：新增 `soc_axi` / `soc_xbar`。同一轮对核边界的两处改动：
 
 - `rtl/memsys/axi_interconnect/axi_ic_aw.sv`：`o_bready` 解除对 `d_bid` 的组合依赖（单写在途，改为仿真断言检查 `d_bid == w_q.id`），对 `soc_top` 零周期变化。
-- `rtl/memsys/mem_top/mem_mmio_axi.sv`：升级为完整 64-bit Full-AXI4 Master（输出真实 `ARSIZE/AWSIZE`、`ARCACHE/AWCACHE = Device-nGnRnE`、`ARBURST/AWBURST = INCR`、`ARLOCK/AWLOCK`、`ARQOS/AWQOS`、`ARREGION/AWREGION`、`WLAST`），保留低 3 位字节地址。
+- `rtl/memsys/mem_top/mem_mmio_axi.sv`（现已于 2026-12-15 `rtl/tapeout-hier` 迁至 `rtl/core/core_tile/mem_mmio_axi.sv`）：升级为完整 64-bit Full-AXI4 Master（输出真实 `ARSIZE/AWSIZE`、`ARCACHE/AWCACHE = Device-nGnRnE`、`ARBURST/AWBURST = INCR`、`ARLOCK/AWLOCK`、`ARQOS/AWQOS`、`ARREGION/AWREGION`、`WLAST`），保留低 3 位字节地址。
 - 2026-11-29 清理：`soc_axi_pkg` 删包级 `lint_off UNUSEDPARAM` 豁免（`scripts/lint.sh` 改为只编所需的包，包常量是否未用只在整芯片 lint 判定，见 `docs/01-rtl-coding-standard.md` 8.5；整芯片 lint 普通 / `-DSYNTHESIS` 下无死常量）（周期不变）。

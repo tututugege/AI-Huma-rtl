@@ -3,8 +3,8 @@ module: soc_top
 area: core
 rtl: rtl/core/soc_top/soc_top.sv
 model: trace-model SimCpu.cpp / include/SimCpu.h（`SimCpu::cycle`：核 + `MemSubsystem` + `AxiSubsystem` 的整体调度；不是单个调度单元）
-status: 整核周期与 trace-model 逐个相等（`core_tb` + `fm_gate.sh` 77/77 PASS，0 周期差；26 窗 Linux PT/UP 全等）
-depth: 仅顶层连线（见 core_top / mem_top）
+status: 整核周期与 trace-model 逐个相等（`core_tb` + `fm_gate.sh` 78/78 PASS，0 周期差；26 窗 Linux PT/UP 全等）
+depth: 仅顶层连线（见 core_tile / core_top / l3_async_cdc）
 ---
 
 # soc_top 设计文档
@@ -53,7 +53,7 @@ PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `soc_top.sv` | — | 端口与顶层平级实例：`ttg_rst_sweep u_rst_sweep`、`core_tile #(.EXT_MMIO_EN(1'b0)) u_core_tile`、`axi4_async_bridge u_l2_l3_cdc`、`l3_subsys u_l3_subsys` |
+| `soc_top.sv` | 266 | 端口与顶层平级实例：`ttg_rst_sweep u_rst_sweep`、`core_tile #(.EXT_MMIO_EN(1'b0)) u_core_tile`、`axi4_async_bridge u_l2_l3_cdc`、`l3_subsys u_l3_subsys` |
 
 `soc_top.sv` 是手工维护的（2026-11 以前由一个生成器生成，生成器和规格已删除）。自己没有寄存器和逻辑；复位展宽在 `ttg_rst_sweep` 里。
 
@@ -63,20 +63,18 @@ PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top
 
 ## 6. 关键路径与深度
 
-depth 待测（由协调者补）。本模块只有连线，没有逻辑；整芯片的关键路径在 `core_top` 与 `mem_top` 的子模块里（见各自文档）。跨 `core_top` / `mem_top` 的组合路径（核的 LSU 请求 → `mem_route` → `dcache`，DCache 响应 → LSU）具体深度没有读到，留给 mem_top 一侧的文档。未综合验证。
+本模块只有连线，没有逻辑；整芯片的关键路径在 `core_tile` 与 `l3_subsys` 的子模块里（见各自文档）。跨 `core_top` / `dcache` 的组合路径见 [core_tile.md](core_tile.md)、[lsu.md](lsu.md) 与 [dcache.md](dcache.md)。
 
 ## 7. 与模型的差异和取舍
 
-- 双时钟：RTL 有 `clk` 和 `clk_cpu`，原 16 倍频方案遗留；现行 1 tick / 周期时两者同沿。模型没有时钟的概念，一个 `SimCpu::cycle` 就是一个 CPU 周期（`AxiSubsystem` 的 tick 数 = `CONFIG_AXI_SUBSYSTEM_FREQ_DIV` = 1）。
+- 双时钟：RTL 保留 `clk` 和 `clk_cpu` 端口以兼容 `vcd_query.py` 与测试台；现行 `AXI_SUBSYSTEM_FREQ_DIV = 1`，两者同沿触发。模型没有时钟概念，一个 `SimCpu::cycle` 就是一个 CPU 周期。
 - 外设：模型的 `PeripheralModel` 在 `MemSubsystem` 里；RTL 的 `peripheral_axi` 只管请求侧，设备在测试平台（`env_*`）。
 - 没有 `restore_pc`（从快速模式切回）和检查点恢复入口：测试平台用 `ckpt2image.py` / `ckpt2stub.py` 把检查点变成镜像和启动桩（见 `scripts/linux_segments_cmp.sh`）。
-- `mem_top.sv`、`mem_axi.sv`、适配器的文件头注释仍写"16 倍频 / 16 tick"，现行配置不是（`TICKS = AXI_SUBSYSTEM_FREQ_DIV = 1`，`phase0` 恒 1），只记录，没有改。
-
-未核对（继承自旧文档）：旧文档里的"集成时的非显然规则"（DCache 的 LSU 请求只在 tick 0 进入、ICache 响应加一级 `cpu_en` 寄存器、外设响应有保持寄存器、读口 1 / 写口 0 直连常量等）是 16 tick 时代的结论，本次只对着 `mem_top.sv` / `mem_axi.sv` 看到了其中一部分的代码（`cpu_en(phase0)`、`m_rd_size[1] = 8'd63`、`m_wr_strb[0] = '1`、`m_wr_resp_ready[0] = 1'b1`），没有逐条核对；"空闲 tick 跳过"（测试平台加速）在 16 tick 下才有意义，现行配置下没有用到。
+- 原 `mem_top.sv`、`mem_axi.sv` 及 `TICKS=16` / `phase0` / `phase_last` / `cpu_en` 胶水已于 2026-12-15（`rtl/tapeout-hier`）彻底删除；`core_tile.sv` 在编译期通过 `$error` 护栏强制 `AXI_SUBSYSTEM_FREQ_DIV == 1`。
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh <core_tb> <outdir>`：77 个程序，每条提交对比函数模型（`SOC_FM=1` 构建）；周期对 `scripts/ref_cycles.txt`（模型同配置生成）。构建：`SOC_FM=1 CORE_OUT=<绝对路径> bash tb/core/build.sh`。
+- **门禁**：`scripts/fm_gate.sh <core_tb> <outdir>`：78 个程序，每条提交对比函数模型（`SOC_FM=1` 构建）；周期对 `scripts/ref_cycles.txt`（模型同配置生成）。构建：`SOC_FM=1 CORE_OUT=<绝对路径> bash tb/core/build.sh`。
 - **SVA 断言与覆盖（`SOC_SVA=1`）**：`sva/sva_axi_ddr.sv` 通过 `bind` 挂载至 `soc_top`（零综合污染），检查外部 DDR AXI4 主口 AR/AW/W 通道 `valid` 稳定性规则，并带 5 个通道握手 cover（AR/AW/W/R/B；`programs/directed/llc_ddr_wb.S` 已打通 AW/W/B 92 次）。
 - **构建与运行期验证开关**：`tb/core/build.sh` 支持 `SOC_ASSERT=1`、`SOC_SVA=1`、`SOC_XINIT_UNIQUE=1`、`SOC_COV=1|all`（默认全关）；运行期支持 `SOC_TB_FM_STRICT=1`（MMIO/跨字 store + 18 架构 CSR + 特权级对比）与 `SOC_TB_COV_OUT`。
 - **Lint**：`scripts/lint_chip.sh`（以 `soc_top` 为顶，整芯片 Verilator `-Wall`）。
