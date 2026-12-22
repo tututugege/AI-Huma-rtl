@@ -109,10 +109,12 @@ module div_core
   logic          prep_q, eo_q, one_iter_q;
   logic          is_rem_q, neg_q_q, neg_r_q, word_q;
 
-  // ---- S0 accept-side: |a|, |b|, early-out, clz64 (NO barrel shift in accept!) ----
+  // ---- S0 accept-side: |a|, |b|, early-out, parallel clz64 (NO clz64 after ks_neg_w!) ----
   logic          is_signed, a_neg, b_neg, b_nz, early_out;
   logic [W-1:0]  a_in_w, b_in_w, a_neg_v, b_neg_v, a_mag, b_mag;
-  logic [6:0]    lz_a, lz_b;
+  logic [W-1:0]  a_clz_in, b_clz_in;
+  logic [6:0]    lz_a_raw, lz_b_raw, lz_a, lz_b;
+  logic          a_neg_pow2, b_neg_pow2;
   logic [5:0]    diff, iters;
 
   always_comb begin
@@ -121,6 +123,15 @@ module div_core
     b_neg     = is_signed && (is_word ? src2_rdata[HW-1] : src2_rdata[W-1]);
     a_in_w    = is_word ? {{HW{1'b0}}, src1_rdata[HW-1:0]} : src1_rdata;
     b_in_w    = is_word ? {{HW{1'b0}}, src2_rdata[HW-1:0]} : src2_rdata;
+
+    // Run clz64 on ~x (masked to word width for *W) IN PARALLEL with ks_neg_w!
+    a_clz_in  = is_word ? {{HW{1'b0}}, (a_neg ? ~src1_rdata[HW-1:0] : src1_rdata[HW-1:0])}
+                        : (a_neg ? ~src1_rdata : src1_rdata);
+    b_clz_in  = is_word ? {{HW{1'b0}}, (b_neg ? ~src2_rdata[HW-1:0] : src2_rdata[HW-1:0])}
+                        : (b_neg ? ~src2_rdata : src2_rdata);
+    lz_a_raw  = clz64(a_clz_in);
+    lz_b_raw  = clz64(b_clz_in);
+
     a_neg_v   = ks_neg_w(a_in_w);
     b_neg_v   = ks_neg_w(b_in_w);
     a_mag     = is_word ? {{HW{1'b0}}, (a_neg ? a_neg_v[HW-1:0] : src1_rdata[HW-1:0])}
@@ -130,11 +141,14 @@ module div_core
     b_nz      = |b_in_w;
     early_out = (!b_nz) || (a_mag < b_mag);
 
-    lz_a   = clz64(a_mag);
-    lz_b   = clz64(b_mag);
-    diff   = 6'(lz_b - lz_a);
-    iters  = 6'((7'(diff) + 7'd3) >> 1);      // 1..33, guarantees w_0 < 0.5 * d_norm
-    lat_m1 = (early_out || (iters == 6'd1)) ? 6'd2 : (iters + 6'd1);
+    // For negative x, clz64(-x) == clz64(~x) - 1 iff -x is an exact power of 2 (i.e. (~x & -x) == 0)
+    a_neg_pow2 = a_neg && ((a_clz_in & a_mag) == '0);
+    b_neg_pow2 = b_neg && ((b_clz_in & b_mag) == '0);
+    lz_a       = lz_a_raw - {6'd0, a_neg_pow2};
+    lz_b       = lz_b_raw - {6'd0, b_neg_pow2};
+    diff       = 6'(lz_b - lz_a);
+    iters      = 6'((7'(diff) + 7'd3) >> 1);      // 1..33, guarantees w_0 < 0.5 * d_norm
+    lat_m1     = (early_out || (iters == 6'd1)) ? 6'd2 : (iters + 6'd1);
   end
 
   // ---- S1 prep-cycle (pure FF inputs): normalize d_norm & align a_full into (ws_q, a_sh_q) ----

@@ -20,6 +20,10 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 > - **P1 `fp_i2f_core.sv`（2 拍，保持 `FP_I2F_LAT = 2`）**：将原 S0 串联的 `0 - val_ext` + `clz64` 拆分：S0 仅做符号扩展、显式 64b Kogge-Stone `mag = |val|` 与 8b 粗粒度 `byte_nz[7:0]`；S1 完成 `lz_hi`（3b 优先级编码）+ 字节级粗移 + `clz8` 细编码 + 0..7b 细移 + 舍入打包。
 > - **P2 `fp_div_core.sv`（Radix-4 SRT，2 bit/拍）**：用 Carry-Save 余数 `(w_s, w_c)` + 截断 7b CPA + QDS 表 + 4:1 倍数选择（`±d, ±2d` 或开方试商）+ 3:2 CSA + on-the-fly `Q`/`QM` 转换替代串行恢复减法器，末拍单次 CPA 修正负余数（`if w_final < 0: Q ← QM`）并生成精确 sticky。
 > - **P3 `div_core.sv`（Radix-4 SRT，2 bit/拍）**：用同样的 Carry-Save + QDS + on-the-fly `Q`/`QM` 替代原 3× 并行 66b Kogge-Stone 减法器，保留 early-out 与完整 RV64M 语义。
+> - **P5 0-cycle 微优化（相对 `trace-model-fu-rewrite @ ae34819` 严格 0 拍变化）**：
+>   - `div_core.sv`：`clz64` 在 `a_neg ? ~x : x` 上与 `ks_neg_w` 并行计算，负 2 的幂（`(~x & -x) == 0`）仅减 1，切断 `ks_neg_w → clz64` 串行链；
+>   - `fp_fma_core.sv`：1 级 Wallace 3:2 CSA 由 `S1`（28→6 行，`NL=4`）移入 `S2`（6→4→3→2），平衡 `S1`/`S2` 延迟；
+>   - `fp_div_core.sv`：在 8b CPA + QDS 并行预计算 5 路 on-the-fly `(Q, QM)` 候选，晚到的 `q_dig` 仅驱动末级 5:1 mux。
 
 > **2026-12-21 `rtl/w6b-exu`（Wave 6 W6-B，严格 0-cycle 消墙：FMA Stage 1a 乘法器 Carry-Save 结构化 + ALU 64-bit Kogge-Stone）**：
 > - **`fp_fma_core.sv`（`STRUCT` 参数，默认 `SYNTHESIS` 下为 1）**：Wave 5 `core_tile` DC（`ULVT=0`, `0.667 ns`）中 Stage 1a `s1_ma_q[42] -> s1b_p_hl_q[52..37]` 占 Top-100 中 `21×`（`1.0932 ns`），根因是 DC 将 4 路 `27×27` `*` 综合成串行 `AD1V0P5C` 行波加法器 + `XNOR2V3`（fo=59）/ `NAND2V3`（fo=56）。改用 **2 路并行 Modified Radix-4 Booth + Wallace 3:2 压缩树直接模 `2^106`（消除 4 路 Carry-Save 间的进位泄漏，同时消除整个 Stage 1a CPA！）**：`lo = ma_lo[26:0] * mb[52:0]`（106b）、`hi = ma_hi[25:0] * mb[52:0]`（79b，代表 `[105:27]`），寄存 `(lo_sum, lo_car, hi_sum, hi_car)`（共 370 FF vs 原 212 FF，`+158 FF/FMA`）；**Stage 1b** 仅需 2 级 3:2 CSA（`4→2`）+ 显式 106-bit Kogge-Stone CPA 一次性重组乘积 `prod106`。延迟严格保持 `FP_FMA_LAT = 6`（0-cycle，零 `trace-model` 改动，零端口改动）。

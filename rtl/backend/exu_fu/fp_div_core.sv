@@ -359,40 +359,37 @@ module fp_div_core
     run_ws = ws_sh ^ wc_sh ^ add_v;
     run_wc = (((ws_sh & wc_sh) | (ws_sh & add_v) | (wc_sh & add_v)) << 1) | {62'd0, neg_sel};
 
-    // On-the-fly Q / QM update
-    if (is_sqrt_q) begin
+    // Pre-compute all 5 OTF next-(Q, QM) candidates IN PARALLEL with 8b CPA + QDS
+    // so late QDS q_dig drives only a single final 5:1 mux into (q_q, qm_q).
+    begin
+      logic [55:0] q_p2, q_p1, q_0, q_m1, q_m2;
+      logic [55:0] qm_p2, qm_p1, qm_0, qm_m1, qm_m2;
+      if (is_sqrt_q) begin
+        q_p2  = q_q  | (lsb_56 << 2);
+        qm_p2 = q_q  | (lsb_56 << 1);
+        q_p1  = q_q  | (lsb_56 << 1);
+        qm_p1 = q_q;
+        q_0   = q_q;
+        qm_0  = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
+        q_m1  = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
+        qm_m1 = qm_q | (lsb_56 << 2);
+        q_m2  = qm_q | (lsb_56 << 2);
+        qm_m2 = qm_q | (lsb_56 << 1);
+      end else begin
+        q_p2  = {q_q[53:0],  2'b10}; qm_p2 = {q_q[53:0],  2'b01};
+        q_p1  = {q_q[53:0],  2'b01}; qm_p1 = {q_q[53:0],  2'b00};
+        q_0   = {q_q[53:0],  2'b00}; qm_0  = {qm_q[53:0], 2'b11};
+        q_m1  = {qm_q[53:0], 2'b11}; qm_m1 = {qm_q[53:0], 2'b10};
+        q_m2  = {qm_q[53:0], 2'b10}; qm_m2 = {qm_q[53:0], 2'b01};
+      end
       unique case (q_dig)
-        3'sd2: begin
-          run_qo = q_q | (lsb_56 << 2);
-          run_qm = q_q | (lsb_56 << 1);
-        end
-        3'sd1: begin
-          run_qo = q_q | (lsb_56 << 1);
-          run_qm = q_q;
-        end
-        3'sd0: begin
-          run_qo = q_q;
-          run_qm = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
-        end
-        -3'sd1: begin
-          run_qo = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
-          run_qm = qm_q | (lsb_56 << 2);
-        end
-        default: begin // -2
-          run_qo = qm_q | (lsb_56 << 2);
-          run_qm = qm_q | (lsb_56 << 1);
-        end
+        3'sd2:   begin run_qo = q_p2; run_qm = qm_p2; end
+        3'sd1:   begin run_qo = q_p1; run_qm = qm_p1; end
+        3'sd0:   begin run_qo = q_0;  run_qm = qm_0;  end
+        -3'sd1:  begin run_qo = q_m1; run_qm = qm_m1; end
+        default: begin run_qo = q_m2; run_qm = qm_m2; end
       endcase
-      run_sq_lsb = sq_lsb_q >> 2;
-    end else begin
-      unique case (q_dig)
-        3'sd2:   begin run_qo = {q_q[53:0], 2'b10};  run_qm = {q_q[53:0], 2'b01};  end
-        3'sd1:   begin run_qo = {q_q[53:0], 2'b01};  run_qm = {q_q[53:0], 2'b00};  end
-        3'sd0:   begin run_qo = {q_q[53:0], 2'b00};  run_qm = {qm_q[53:0], 2'b11}; end
-        -3'sd1:  begin run_qo = {qm_q[53:0], 2'b11}; run_qm = {qm_q[53:0], 2'b10}; end
-        default: begin run_qo = {qm_q[53:0], 2'b10}; run_qm = {qm_q[53:0], 2'b01}; end
-      endcase
-      run_sq_lsb = sq_lsb_q;
+      run_sq_lsb = is_sqrt_q ? (sq_lsb_q >> 2) : sq_lsb_q;
     end
   end
 

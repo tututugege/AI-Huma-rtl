@@ -215,10 +215,10 @@ module fp_fma_core
   end
 
   // =========================================================================
-  // Stage 1 (cycle t+1): Radix-4 Booth + 5 Wallace CSA levels (28->4 rows)
+  // Stage 1 (cycle t+1): Radix-4 Booth + 4 Wallace CSA levels (28->6 rows)
   //                      || Addend C 163-bit right-shift alignment & sticky
   // =========================================================================
-  logic [PMW-1:0]     s1_w_out [4];
+  logic [PMW-1:0]     s1_w_out [6];
   logic               s1_use_prod, s1_eff_sub, s1_p_stk, s1_c_stk;
   logic [AW-1:0]      s1_c_aligned;
   logic signed [12:0] s1_e_top;
@@ -232,13 +232,15 @@ module fp_fma_core
       s1_w_out[1] = 108'haaaaaaaaaaaaa80000000000000;
       s1_w_out[2] = '0;
       s1_w_out[3] = '0;
+      s1_w_out[4] = '0;
+      s1_w_out[5] = '0;
     end
   end else begin : g_booth_tree
     // 27 Radix-4 Booth positive-extended 56b rows + 1 hot-1 s_vec row = 28 rows
-    // 5 levels of 3:2 CSA: 28 -> 19 -> 13 -> 9 -> 6 -> 4 rows (exact 108b unsigned sum = ma*mb + K)
+    // 4 levels of 3:2 CSA: 28 -> 19 -> 13 -> 9 -> 6 rows (balanced S1 vs S2!)
     localparam int NB = 27;
     localparam int NC = NB + 1;
-    localparam int NL = 5;
+    localparam int NL = 4;
 
     function automatic int next_rows(input int n);
       return 2 * (n / 3) + (n % 3);
@@ -291,7 +293,7 @@ module fp_fma_core
         n = next_rows(n);
       end
 
-      for (int r = 0; r < 4; r++) s1_w_out[r] = rows[NL * NC + r];
+      for (int r = 0; r < 6; r++) s1_w_out[r] = rows[NL * NC + r];
     end
   end
 
@@ -339,7 +341,7 @@ module fp_fma_core
   logic               s2_sp_q, s2_sc_q;
   logic               s2_eff_sub_q, s2_p_stk_q, s2_c_stk_q, s2_use_prod_q;
   logic signed [12:0] s2_e_top_q;
-  logic [PMW-1:0]     s2_w_q [4];
+  logic [PMW-1:0]     s2_w_q [6];
   logic [AW-1:0]      s2_c_aligned_q;
 
   always_ff @(posedge clk) begin
@@ -356,12 +358,12 @@ module fp_fma_core
     s2_c_stk_q     <= s1_c_stk;
     s2_use_prod_q  <= s1_use_prod;
     s2_e_top_q     <= s1_e_top;
-    for (int r = 0; r < 4; r++) s2_w_q[r] <= s1_w_out[r];
+    for (int r = 0; r < 6; r++) s2_w_q[r] <= s1_w_out[r];
     s2_c_aligned_q <= s1_c_aligned;
   end
 
   // =========================================================================
-  // Stage 2 (cycle t+2): Remaining 2 Wallace levels (4->2) + final 4:2 CSA
+  // Stage 2 (cycle t+2): Remaining 3 Wallace levels (6->4->3->2) + final 4:2 CSA
   //                      folding -(K<<2) and C (or ~C) into single (sum, car)
   // =========================================================================
   logic [CW-1:0] s2_cs_sum, s2_cs_car;
@@ -377,16 +379,17 @@ module fp_fma_core
     s2_cs_sum = '0;
     s2_cs_car = '0;
     p_s_ext   = '0;
-    p_c_ext = '0;
-    k_ext   = '0;
-    c_ext   = '0;
-    t0      = '0;
-    t1      = '0;
+    p_c_ext   = '0;
+    k_ext     = '0;
+    c_ext     = '0;
+    t0        = '0;
+    t1        = '0;
 
-    w0 = s2_w_q[0];
-    w1 = s2_w_q[1];
-    w2 = s2_w_q[2];
-    w3 = s2_w_q[3];
+    // 6 -> 4 (108b, moved 1 level from S1 to balance S1/S2)
+    w0 = s2_w_q[0] ^ s2_w_q[1] ^ s2_w_q[2];
+    w1 = ((s2_w_q[0] & s2_w_q[1]) | (s2_w_q[0] & s2_w_q[2]) | (s2_w_q[1] & s2_w_q[2])) << 1;
+    w2 = s2_w_q[3] ^ s2_w_q[4] ^ s2_w_q[5];
+    w3 = ((s2_w_q[3] & s2_w_q[4]) | (s2_w_q[3] & s2_w_q[5]) | (s2_w_q[4] & s2_w_q[5])) << 1;
 
     // 4 -> 3 (108b)
     m0 = w0 ^ w1 ^ w2;
