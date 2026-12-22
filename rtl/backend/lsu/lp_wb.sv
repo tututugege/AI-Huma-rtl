@@ -141,10 +141,10 @@ module lp_wb
     endcase
   endfunction
 
-  logic [3:0] st_gc      [STG];
-  logic [7:0] st_loc_oh  [STG][NST];
-  logic [3:0] st_inc     [5][STG];
-  logic [3:0] st_pre_in  [STG];
+  logic [3:0]                  st_gc      [STG];
+  logic [STG-1:0][NST-1:0][7:0] st_loc_oh;
+  logic [4:0][STG-1:0][3:0]    st_inc;
+  logic [3:0]                  st_pre_in  [STG];
   logic [3:0] st_pre_tot;
 
   always_comb begin
@@ -538,8 +538,8 @@ module lp_wb
   } lp_sta_ctrl_t;
   localparam int STACW = $bits(lp_sta_ctrl_t);
 
-  lp_sta_ctrl_t         g_sta_ctrl [STG][NST];
-  logic [XLEN_BITS-1:0] g_sta_va   [STG][NST];
+  lp_sta_ctrl_t [STG-1:0][NST-1:0]           g_sta_ctrl;
+  logic [STG-1:0][NST-1:0][XLEN_BITS-1:0]    g_sta_va;
   always_comb begin
     for (int g = 0; g < STG; g++) begin
       int base_g;
