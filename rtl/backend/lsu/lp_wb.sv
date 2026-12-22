@@ -141,11 +141,11 @@ module lp_wb
     endcase
   endfunction
 
-  logic [3:0]                  st_gc      [STG];
+  logic [3:0]                   st_gc      [STG];
   logic [STG-1:0][NST-1:0][7:0] st_loc_oh;
-  logic [4:0][STG-1:0][3:0]    st_inc;
-  logic [3:0]                  st_pre_in  [STG];
-  logic [3:0] st_pre_tot;
+  logic [STG-1:0][3:0]          st_inc0, st_inc1, st_inc2, st_inc3, st_inc4;
+  logic [3:0]                   st_pre_in  [STG];
+  logic [3:0]                   st_pre_tot;
 
   always_comb begin
     logic [2*SQ-1:0] st_ord;
@@ -188,18 +188,15 @@ module lp_wb
         end
         st_loc_oh[g][r] = {hi_r, lo_oh[r]};
       end
-      st_inc[0][g] = st_gc[g];
+      st_inc0[g] = st_gc[g];
     end
-    for (int s = 0; s < 4; s++) begin
-      int step;
-      step = 1 << s;
-      for (int g = 0; g < STG; g++) begin
-        st_inc[s+1][g] = (g >= step) ? unary_add4(st_inc[s][g - step], st_inc[s][g]) : st_inc[s][g];
-      end
-    end
+    for (int g = 0; g < STG; g++) st_inc1[g] = (g >= 1) ? unary_add4(st_inc0[g - 1], st_inc0[g]) : st_inc0[g];
+    for (int g = 0; g < STG; g++) st_inc2[g] = (g >= 2) ? unary_add4(st_inc1[g - 2], st_inc1[g]) : st_inc1[g];
+    for (int g = 0; g < STG; g++) st_inc3[g] = (g >= 4) ? unary_add4(st_inc2[g - 4], st_inc2[g]) : st_inc2[g];
+    for (int g = 0; g < STG; g++) st_inc4[g] = (g >= 8) ? unary_add4(st_inc3[g - 8], st_inc3[g]) : st_inc3[g];
     st_pre_in[0] = 4'b0000;
-    for (int g = 1; g < STG; g++) st_pre_in[g] = st_inc[4][g - 1];
-    st_pre_tot = st_inc[4][STG - 1];
+    for (int g = 1; g < STG; g++) st_pre_in[g] = st_inc4[g - 1];
+    st_pre_tot = st_inc4[STG - 1];
 
     st_wb_go_vec = '0;
     for (int g = 0; g < STG_HALF; g++) begin
