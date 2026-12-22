@@ -9,6 +9,26 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 
 # exu_fu 设计文档
 
+> **2026-12-21 `rtl/fu-rewrite`（Clean-room FU 重写：1-CPA FMA + LZA、平衡 I2F、Radix-4 SRT FDIV/FSQRT 与 INT DIV）**：
+> - **P1 `fp_fma_core.sv`（6 拍，严格保持 `FP_FMA_LAT = 6`，收回 `+17.98%` `fd-matmul` 损失）**：彻底消除 `w6b` 的三重 CPA 反模式（`106b` CPA + `3× 164b` KS + 串行 `3× clz64`），改为经典 **1-CPA 融合 + 并行 Schmookler-Nowka LZA**：
+>   - `S0`：译码、特殊值判定、解包与次正规 `clz64` 规格化；
+>   - `S1`：53×53 Radix-4 Booth（27 行正扩展 `u_j`）+ 前 5 级 Wallace 3:2 压缩（27→4 行，109b 无 `CONST_FIX` 进位泄漏）‖ 加数 `C` 163b 右移对齐与 `c_stk` 收集；
+>   - `S2`：剩余 2 级 3:2 压缩 + 常数 `-(K<<2)` + `c_aligned`（或 `~c_aligned`）终级 4:2 CSA 折合为单一 164b `(sum, carry)` 对；
+>   - `S3`：**单一 164b Kogge-Stone 双输出（`sum0 = A+B`, `sum1 = A+B+1`）CPA**（`eff_sub` 负数一律取 `~sum0`，无二次增量器）‖ **Schmookler-Nowka LZA** 与并行 `clz163`；
+>   - `S4`：按 `lz_lza` 左移规格化 + ±1 LZA 误差修正 + sticky OR 与 `exact_zero`；
+>   - `S5`：次正规右移、IEEE-754 舍入（53b/24b）、舍入后下溢（RISC-V tininess-after-rounding）、打包与 `fflags`。
+> - **P1 `fp_i2f_core.sv`（2 拍，保持 `FP_I2F_LAT = 2`）**：将原 S0 串联的 `0 - val_ext` + `clz64` 拆分：S0 仅做符号扩展、显式 64b Kogge-Stone `mag = |val|` 与 8b 粗粒度 `byte_nz[7:0]`；S1 完成 `lz_hi`（3b 优先级编码）+ 字节级粗移 + `clz8` 细编码 + 0..7b 细移 + 舍入打包。
+> - **P2 `fp_div_core.sv`（Radix-4 SRT，2 bit/拍）**：用 Carry-Save 余数 `(w_s, w_c)` + 截断 7b CPA + QDS 表 + 4:1 倍数选择（`±d, ±2d` 或开方试商）+ 3:2 CSA + on-the-fly `Q`/`QM` 转换替代串行恢复减法器，末拍单次 CPA 修正负余数（`if w_final < 0: Q ← QM`）并生成精确 sticky。
+> - **P3 `div_core.sv`（Radix-4 SRT，2 bit/拍）**：用同样的 Carry-Save + QDS + on-the-fly `Q`/`QM` 替代原 3× 并行 66b Kogge-Stone 减法器，保留 early-out 与完整 RV64M 语义。
+> - **P5 0-cycle 微优化（相对 `trace-model-fu-rewrite @ ae34819` 严格 0 拍变化）**：
+>   - `div_core.sv`：`clz64` 在 `a_neg ? ~x : x` 上与 `ks_neg_w` 并行计算，负 2 的幂（`(~x & -x) == 0`）仅减 1，切断 `ks_neg_w → clz64` 串行链；
+>   - `fp_fma_core.sv`：1 级 Wallace 3:2 CSA 由 `S1`（28→6 行，`NL=4`）移入 `S2`（6→4→3→2），平衡 `S1`/`S2` 延迟；
+>   - `fp_div_core.sv`：在 8b CPA + QDS 并行预计算 5 路 on-the-fly `(Q, QM)` 候选，晚到的 `q_dig` 仅驱动末级 5:1 mux。
+
+> **2026-12-21 `rtl/w6b-exu`（Wave 6 W6-B，严格 0-cycle 消墙：FMA Stage 1a 乘法器 Carry-Save 结构化 + ALU 64-bit Kogge-Stone）**：
+> - **`fp_fma_core.sv`（`STRUCT` 参数，默认 `SYNTHESIS` 下为 1）**：Wave 5 `core_tile` DC（`ULVT=0`, `0.667 ns`）中 Stage 1a `s1_ma_q[42] -> s1b_p_hl_q[52..37]` 占 Top-100 中 `21×`（`1.0932 ns`），根因是 DC 将 4 路 `27×27` `*` 综合成串行 `AD1V0P5C` 行波加法器 + `XNOR2V3`（fo=59）/ `NAND2V3`（fo=56）。改用 **2 路并行 Modified Radix-4 Booth + Wallace 3:2 压缩树直接模 `2^106`（消除 4 路 Carry-Save 间的进位泄漏，同时消除整个 Stage 1a CPA！）**：`lo = ma_lo[26:0] * mb[52:0]`（106b）、`hi = ma_hi[25:0] * mb[52:0]`（79b，代表 `[105:27]`），寄存 `(lo_sum, lo_car, hi_sum, hi_car)`（共 370 FF vs 原 212 FF，`+158 FF/FMA`）；**Stage 1b** 仅需 2 级 3:2 CSA（`4→2`）+ 显式 106-bit Kogge-Stone CPA 一次性重组乘积 `prod106`。延迟严格保持 `FP_FMA_LAT = 6`（0-cycle，零 `trace-model` 改动，零端口改动）。
+> - **`alu.sv`**：Wave 5 `core_tile` DC 中 `alu_ctl_q[0][add_shamt][0] -> exe2prf[0][result][47] -> prf -> slot_q[4][src2_rdata][47]` 达 `1.1028 ns`（`u_exu` 内占 `0.81 ns` / 20 级，`V0P5` 弱驱动进位链）。将 `add_a` 移位选择与 64-bit 加减法改为显式 `unique case (ctl.add_shamt)` + **显式 6 级 64-bit Kogge-Stone 加法器**（0-cycle，零端口改动）。
+
 > **2026-12-19 `rtl/zicond`（新增 RISC-V `Zicond` 扩展：`czero.eqz` / `czero.nez`）**：
 > - **`exu_fu_pkg.sv`**：`alu_ctl_t` 新增 `czero`、`czero_nez` 2 bit 预译码控制位；`alu_decode_fn` 增加 `F7_CZERO = 7'h07`、`czero_r = (func7 == F7_CZERO) && reg_form`，并在 `srl_other` 与 `ctl.lg_and` 中排除 `czero_r` 避免 `srl`/`and` 共触发（`idu_ctrl_decode.sv` 对 `OP` + `funct7 != 1` 已直接路由至 `CLS_OP_ALU`）。
 > - **`alu.sv`**：纯组合计算 `opb_zero = (opb == '0)`、`czero_zero = ctl.czero_nez ? !opb_zero : opb_zero`、`czero_res = czero_zero ? '0 : opa`，与 `pack_res` 共享 `u_res` 的 `src[6]` 槽位（`NSRC = 8` 保持 2 的幂，不增加 `ttg_onehot_mux` 树深与关键路径延迟）。

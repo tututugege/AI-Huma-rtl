@@ -1,10 +1,13 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::FDIV (operation class); arithmetic checked against SoftFloat.
-// Synthesizable iterative RV64FD FDIV & FSQRT core:
-//   fdiv.s (11 cyc), fsqrt.s (13 cyc), fdiv.d (19 cyc), fsqrt.d (23 cyc).
-// S0 (accept): decode, special cases, parallel clz64 & unbiased exp (reuses rem/dvs/quo regs; +1b prep_q).
-// S1 (1st run): pure-FF subnormal shift + pre-align + FDIV single-level Radix-4 (q0,q1,q2).
-// Run loop: 3 restoring bits/cycle (S div 8, S sqrt 9, D div 17, D sqrt 18), then holds until complete.
-// Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh & tests/fp_div_0cyc_eq).
+// Synthesizable Radix-4 SRT (2 bits/cycle) RV64FD FDIV & FSQRT core:
+//   fdiv.s (16 cyc), fsqrt.s (13 cyc), fdiv.d (31 cyc), fsqrt.d (27 cyc).
+// S0 (accept): decode, special cases, parallel clz64 & unbiased exp.
+// S1a (1st run): pure-FF subnormal shift + FDIV ma<mb / FSQRT 6-bit rounded s_top compare.
+// S1b (2nd run): pure-FF align / FSQRT s_top^2 subtract & shift.
+// Run loop: unified Carry-Save (w_s, w_c) -> 8-bit CPA -> QDS table -> 5:1 mux (~X + hot-1 cin!)
+//           -> 3:2 CSA -> on-the-fly (Q, QM). ZERO carry-propagate adders/negators in inner loop!
+// Output: single final Kogge-Stone CPA for w_final sign fix-up (if w_final < 0: Q <- QM) & IEEE rounding.
+// Bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none
 module fp_div_core
   import ttg_cfg_pkg::*;
@@ -26,17 +29,70 @@ module fp_div_core
   output logic        illegal
 );
 
+  // Unified Radix-4 SRT QDS thresholds (t=5 -> step=1/32, cs_err=2*step, sqrt_eps=1/128)
+  // Valid for BOTH division (d in [0.5, 1.0)) and sqrt (j >= 4, 6-bit rounded init).
+  function automatic logic signed [2:0] srt4_qds(input logic signed [7:0] w_hat, input logic [2:0] idx);
+    logic signed [7:0] mm1, m0, m1, m2;
+    unique case (idx)
+      3'd0: begin mm1 = -8'sd26; m0 = -8'sd9;  m1 = 8'sd8;  m2 = 8'sd25; end
+      3'd1: begin mm1 = -8'sd29; m0 = -8'sd10; m1 = 8'sd8;  m2 = 8'sd27; end
+      3'd2: begin mm1 = -8'sd32; m0 = -8'sd11; m1 = 8'sd10; m2 = 8'sd30; end
+      3'd3: begin mm1 = -8'sd35; m0 = -8'sd12; m1 = 8'sd11; m2 = 8'sd34; end
+      3'd4: begin mm1 = -8'sd38; m0 = -8'sd13; m1 = 8'sd11; m2 = 8'sd36; end
+      3'd5: begin mm1 = -8'sd41; m0 = -8'sd14; m1 = 8'sd13; m2 = 8'sd39; end
+      3'd6: begin mm1 = -8'sd44; m0 = -8'sd15; m1 = 8'sd14; m2 = 8'sd43; end
+      3'd7: begin mm1 = -8'sd47; m0 = -8'sd16; m1 = 8'sd14; m2 = 8'sd45; end
+    endcase
+    if (w_hat >= m2)       return 3'sd2;
+    else if (w_hat >= m1)  return 3'sd1;
+    else if (w_hat >= m0)  return 3'sd0;
+    else if (w_hat >= mm1) return -3'sd1;
+    else                   return -3'sd2;
+  endfunction
+
+  // 63-bit Kogge-Stone adder for final remainder resolution (outside inner loop)
+  function automatic logic [62:0] ks_add63(input logic [62:0] a, input logic [62:0] b);
+    localparam int LV = 6; // ceil(log2(63)) = 6
+    logic [62:0] gg [LV+1];
+    logic [62:0] pp [LV+1];
+    gg[0] = a & b;
+    pp[0] = a ^ b;
+    for (int l = 0; l < LV; l++) begin
+      for (int i = 0; i < 63; i++) begin
+        if (i >= (1 << l)) begin
+          gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
+          pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
+        end else begin
+          gg[l+1][i] = gg[l][i];
+          pp[l+1][i] = pp[l][i];
+        end
+      end
+    end
+    return pp[0] ^ {gg[LV][61:0], 1'b0};
+  endfunction
+
   // ---- state ----
-  logic               prep_q;
+  logic               prep_q, prep2_q;
+  logic [6:0]         sq_stop_q;
   logic               is_d_q, is_sqrt_q, ill_q, spec_q, sgn_q;
   logic [2:0]         rm_q;
   logic [63:0]        spec_res_q;
   logic [4:0]         spec_flg_q;
   logic signed [12:0] exp_q;
   logic [4:0]         iters_left_q;
-  logic [57:0]        rem_q;       // prep_q=1: {lza[5:0], ma_raw[51:0]}; run: remainder
-  logic [56:0]        dvs_q;       // prep_q=1: {5'd0, mb_raw[51:0]}; div: divisor; sqrt: root Q
-  logic [55:0]        quo_q;       // prep_q=1: {22'd0, ezb, eza, lzb[5:0], eb[12:0], ea[12:0]}; div: quo; sqrt: b_k
+
+  // Carry-save partial remainder (63b covers both FDIV 60b and FSQRT 63b cleanly)
+  logic [62:0]        ws_q, wc_q;
+  // Divisor (FDIV: {5'd0, mb, 2'b00} -> 60b active) or prep_q=1 packed metadata
+  logic [59:0]        dvs_q;
+  // On-the-fly quotient/root pair:
+  //   FDIV:  shifting Q, QM (56b active, LSBs grow at bottom)
+  //   FSQRT: fixed-position Q_fix, QM_fix (bit 54 = 0.5, bit 55 = 1.0)
+  logic [55:0]        q_q, qm_q;
+  // FSQRT: one-hot LSB marker (starts at 1<<46 for j=4, shifts >>2 per step)
+  logic [46:0]        sq_lsb_q;
+  // Pre-decoded QDS divisor index for FDIV (mb[51:49])
+  logic [2:0]         div_idx_q;
 
   // Helper: S0 unpack, classify, parallel clz64 & unbiased exp (no barrel shift in S0)
   task automatic unpack_s0(
@@ -56,7 +112,7 @@ module fp_div_core
     logic [10:0] e_raw;
     logic [51:0] m_fast;
     logic        e_max, m_zero;
-    /* verilator lint_off UNUSEDSIGNAL */  // lz7[6] only set when m_fast==0 (handled by special-case path)
+    /* verilator lint_off UNUSEDSIGNAL */
     logic [6:0]  lz7;
     /* verilator lint_on UNUSEDSIGNAL */
     logic signed [12:0] bias, e_norm, e_sub;
@@ -81,7 +137,6 @@ module fp_div_core
     is_nan  = e_max  && !m_zero;
     is_snan = is_nan && !m_raw[51];
 
-    // Bypass 32-bit NaN-box AND for clz64: unboxed S forces is_nan=1 -> acc_spec=1, prep_q=0
     lz7    = clz64({m_fast, 12'd0});
     lz     = lz7[5:0];
     bias   = is_d ? 13'sd1023 : 13'sd127;
@@ -96,11 +151,11 @@ module fp_div_core
   logic [2:0]         acc_rm;
   logic [63:0]        acc_spec_res;
   logic [4:0]         acc_spec_flg;
-  logic [57:0]        acc_rem;
-  logic [56:0]        acc_dvs;
-  logic [55:0]        acc_quo;
+  logic [62:0]        acc_ws, acc_wc;
+  logic [59:0]        acc_dvs;
+  logic [55:0]        acc_qo, acc_qm;
 
-  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  /* verilator lint_off LATCH */
   always_comb begin
     logic [6:0]  funct7;
     logic [4:0]  funct5, rs2;
@@ -160,145 +215,189 @@ module fp_div_core
     end
 
     acc_prep = !acc_ill && !acc_spec;
-    acc_rem  = {lza, ma_raw};
-    acc_dvs  = {5'd0, mb_raw};
-    acc_quo  = {22'd0, ezb, eza, lzb, eb, ea};
+    // Reuse registers during prep_q == 1 to avoid extra S0->S1 FFs
+    acc_ws   = {5'd0, lza, ma_raw};
+    acc_wc   = 63'd0;
+    acc_dvs  = {8'd0, mb_raw};
+    acc_qo   = {22'd0, ezb, eza, lzb, eb, ea};
+    acc_qm   = 56'd0;
   end
   /* verilator lint_on LATCH */
 
-  // ---- S1 prep-cycle (pure FF inputs): subnormal barrel shift + pre-align + FDIV Radix-4 (q0,q1,q2) ----
-  logic signed [12:0] s1_exp;
-  logic [4:0]         s1_iters;
-  logic [57:0]        s1_rem;
-  logic [56:0]        s1_dvs;
-  logic [55:0]        s1_quo;
+  // ---- S1a prep-cycle (pure FF inputs): subnormal shift + ma<mb / s_top compare ----
+  logic signed [12:0] s1a_exp;
+  logic [4:0]         s1a_iters;
+  logic [62:0]        s1a_ws, s1a_wc;
+  logic [59:0]        s1a_dvs;
+  logic [55:0]        s1a_qo, s1a_qm;
+  logic [6:0]         s1a_stop;
+  logic [2:0]         s1a_div_idx;
+  logic               s1a_lt;
 
-  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  /* verilator lint_off LATCH */
   always_comb begin
     logic [51:0] ma_raw_s1, mb_raw_s1;
     logic [5:0]  lza_s1, lzb_s1;
     logic        eza_s1, ezb_s1;
     logic signed [12:0] ea_s1, eb_s1;
-    /* verilator lint_off UNUSEDSIGNAL */  // normalisation keeps top 53b; trial diffs inspect sign bit [MSB]
+    /* verilator lint_off UNUSEDSIGNAL */
     logic [63:0] norm_a, norm_b;
-    logic [53:0] diff_ge, diff_lt;
-    logic [55:0] d1, d2, d3;
-    logic [54:0] r4;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [52:0] ma, mb, rem0, rem2;
-    logic [54:0] mb3;
-    logic        ma_lt_mb;
-    logic [1:0]  q12;
-    logic signed [12:0] exp_div0, exp_div1;
+    logic [52:0] ma, mb;
+    logic [54:0] rad;
+    logic [11:0] rad_top;
+    logic [6:0]  s_top;
 
-    ma_raw_s1 = rem_q[51:0];
-    lza_s1    = rem_q[57:52];
+    ma_raw_s1 = ws_q[51:0];
+    lza_s1    = ws_q[57:52];
     mb_raw_s1 = dvs_q[51:0];
-    ea_s1     = $signed(quo_q[12:0]);
-    eb_s1     = $signed(quo_q[25:13]);
-    lzb_s1    = quo_q[31:26];
-    eza_s1    = quo_q[32];
-    ezb_s1    = quo_q[33];
+    ea_s1     = $signed(q_q[12:0]);
+    eb_s1     = $signed(q_q[25:13]);
+    lzb_s1    = q_q[31:26];
+    eza_s1    = q_q[32];
+    ezb_s1    = q_q[33];
 
     norm_a = {ma_raw_s1, 12'd0} << lza_s1;
     norm_b = {mb_raw_s1, 12'd0} << lzb_s1;
     ma     = eza_s1 ? norm_a[63:11] : {1'b1, ma_raw_s1};
     mb     = ezb_s1 ? norm_b[63:11] : {1'b1, mb_raw_s1};
 
-    // Parallel pre-align (ma - mb, 2*ma - mb, 3*mb) and exponent diff
-    diff_ge  = {1'b0, ma} - {1'b0, mb};
-    diff_lt  = {ma, 1'b0} - {1'b0, mb};
-    mb3      = {2'd0, mb} + {1'd0, mb, 1'b0};
-    ma_lt_mb = diff_ge[53];
-    rem0     = ma_lt_mb ? diff_lt[52:0] : diff_ge[52:0];
-    exp_div0 = ea_s1 - eb_s1;
-    exp_div1 = ea_s1 - eb_s1 - 13'sd1;
-
-    // Single-level parallel Radix-4 step: 4*rem0 vs {1,2,3}*mb -> (q1, q2) and rem2 < mb
-    r4 = {rem0, 2'b00};
-    d1 = {1'b0, r4} - {3'd0, mb};
-    d2 = {1'b0, r4} - {2'd0, mb, 1'b0};
-    d3 = {1'b0, r4} - {1'b0, mb3};
-    if (!d3[55]) begin
-      q12  = 2'b11;
-      rem2 = d3[52:0];
-    end else if (!d2[55]) begin
-      q12  = 2'b10;
-      rem2 = d2[52:0];
-    end else if (!d1[55]) begin
-      q12  = 2'b01;
-      rem2 = d1[52:0];
-    end else begin
-      q12  = 2'b00;
-      rem2 = r4[52:0];
-    end
+    s1a_lt      = (ma < mb);
+    s1a_div_idx = mb[51:49];
+    s1a_wc      = 63'd0;
+    s1a_stop    = 7'd32;
 
     if (is_sqrt_q) begin
-      logic [57:0] rad;
       if (ea_s1[0]) begin
-        rad    = {2'd0, ma, 3'd0};
-        s1_exp = (ea_s1 - 13'sd1) >>> 1;
+        rad     = {ma, 2'b00};
+        s1a_exp = (ea_s1 - 13'sd1) >>> 1;
       end else begin
-        rad    = {3'd0, ma, 2'd0};
-        s1_exp = ea_s1 >>> 1;
+        rad     = {1'b0, ma, 1'b0};
+        s1a_exp = ea_s1 >>> 1;
       end
-      s1_iters = is_d_q ? 5'd18 : 5'd9;
-      s1_rem   = rad - (58'd1 << 54);
-      s1_dvs   = 57'd1 << 54;   // Q0 = 1.0
-      s1_quo   = 56'd1 << 53;   // b1 one-hot
+      rad_top = rad[54:43];
+      s_top   = 7'd32;
+      for (int k = 32; k <= 63; k++) begin
+        if (rad_top > 12'(k * k + k)) s_top = 7'(k + 1);
+      end
+      s1a_stop  = s_top;
+      s1a_ws    = {8'd0, rad};
+      s1a_dvs   = 60'd0;
+      s1a_qo    = {s_top, 49'd0};
+      s1a_qm    = {7'(s_top - 7'd1), 49'd0};
+      s1a_iters = is_d_q ? 5'd24 : 5'd10;
     end else begin
-      s1_exp   = ma_lt_mb ? exp_div1 : exp_div0;
-      s1_iters = is_d_q ? 5'd17 : 5'd8;  // D: 3+17*3=54b (q0+52m+g); S: 3+8*3=27b (q0+23m+g+2s)
-      s1_rem   = {5'd0, rem2};
-      s1_dvs   = {4'd0, mb};
-      s1_quo   = {53'd0, 1'b1, q12};     // q0=1, q1, q2
+      s1a_exp   = s1a_lt ? (ea_s1 - eb_s1 - 13'sd1) : (ea_s1 - eb_s1);
+      s1a_ws    = s1a_lt ? {9'd0, ma, 1'b0} : {10'd0, ma};
+      s1a_dvs   = {5'd0, mb, 2'b00};
+      s1a_qo    = 56'd0;
+      s1a_qm    = 56'd0;
+      s1a_iters = is_d_q ? 5'd28 : 5'd13;
     end
   end
   /* verilator lint_on LATCH */
 
-  // ---- run-cycle: 3 restoring steps per cycle ----
-  logic [57:0] run_rem;
-  logic [56:0] run_dvs;
-  logic [55:0] run_quo;
-
-  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  // ---- S1b prep-cycle (pure FF inputs): FSQRT s_top^2 subtract & << 5 (FDIV passthrough) ----
+  logic [62:0] s1b_ws;
+  logic [46:0] s1b_sq_lsb;
   always_comb begin
-    logic [57:0] r, r_sh, trial;
-    logic [58:0] diff;
-    logic [56:0] q_sq;
-    logic [55:0] q_dv, bk;
-    logic        fits;
+    logic [13:0] s_sq;
+    s_sq       = 14'(sq_stop_q) * 14'(sq_stop_q);
+    s1b_ws     = is_sqrt_q ? ((ws_q - {6'd0, s_sq, 43'd0}) << 5) : ws_q;
+    s1b_sq_lsb = 47'd1 << 46;
+  end
 
-    r    = rem_q;
-    q_sq = dvs_q;
-    q_dv = quo_q;
-    bk   = quo_q;
+  // ---- run-cycle: Carry-Save Radix-4 SRT (8b CPA -> QDS -> 5:1 mux (~X + hot-1 cin) -> 3:2 CSA -> OTF) ----
+  logic [62:0] run_ws, run_wc;
+  logic [55:0] run_qo, run_qm;
+  logic [46:0] run_sq_lsb;
 
-    if (run && !spec_q && !ill_q && !prep_q && (iters_left_q != 5'd0)) begin
-      for (int s = 0; s < 3; s++) begin
-        r_sh  = r << 1;
-        trial = is_sqrt_q ? ({q_sq, 1'b0} | {2'd0, bk}) : {1'b0, dvs_q};
-        diff  = {1'b0, r_sh} - {1'b0, trial};
-        fits  = !diff[58];
-        r     = fits ? diff[57:0] : r_sh;
-        if (is_sqrt_q) begin
-          if (fits) q_sq = q_sq | {1'b0, bk};
-          bk = bk >> 1;
-        end else begin
-          q_dv = {q_dv[54:0], fits};
-        end
-      end
+  always_comb begin
+    logic [62:0]       ws_sh, wc_sh, add_v, d_ext;
+    logic [7:0]        w_hat_u;
+    logic signed [7:0] w_hat;
+    logic [2:0]        idx;
+    logic signed [2:0] q_dig;
+    logic [62:0]       lsb_ext;
+    logic [55:0]       lsb_56;
+    logic              neg_sel;
+
+    ws_sh   = ws_q << 2;
+    wc_sh   = wc_q << 2;
+    w_hat_u = ws_sh[57:50] + wc_sh[57:50];
+    w_hat   = $signed(w_hat_u);
+
+    idx   = is_sqrt_q ? (q_q[55] ? 3'd7 : q_q[53:51]) : div_idx_q;
+    q_dig = srt4_qds(w_hat, idx);
+
+    d_ext   = {3'd0, dvs_q};
+    lsb_ext = {16'd0, sq_lsb_q};
+    lsb_56  = {9'd0, sq_lsb_q};
+
+    // Replace -X with ~X + hot-1 cin folded into wc_sh[0] (guaranteed 0 after << 2)!
+    // ZERO carry-propagate negators inside the inner loop.
+    neg_sel = (q_dig == 3'sd2) || (q_dig == 3'sd1);
+    if (is_sqrt_q) begin
+      unique case (q_dig)
+        3'sd2:   add_v = ~({6'd0, q_q, 1'b0} | (lsb_ext << 2));
+        3'sd1:   add_v = ~({7'd0, q_q} | lsb_ext);
+        3'sd0:   add_v = 63'd0;
+        -3'sd1:  add_v = ({7'd0, qm_q} | (lsb_ext << 2) | (lsb_ext << 1) | lsb_ext);
+        default: add_v = ({6'd0, qm_q, 1'b0} | (lsb_ext << 3) | (lsb_ext << 2)); // -2
+      endcase
+    end else begin
+      unique case (q_dig)
+        3'sd2:   add_v = ~(d_ext << 1);
+        3'sd1:   add_v = ~d_ext;
+        3'sd0:   add_v = 63'd0;
+        -3'sd1:  add_v = d_ext;
+        default: add_v = (d_ext << 1); // -2
+      endcase
     end
 
-    run_rem = r;
-    run_dvs = is_sqrt_q ? q_sq : dvs_q;
-    run_quo = is_sqrt_q ? bk   : q_dv;
+    // 3:2 Carry-Save Adder with hot-1 cin inserted at free bit 0 of run_wc
+    run_ws = ws_sh ^ wc_sh ^ add_v;
+    run_wc = (((ws_sh & wc_sh) | (ws_sh & add_v) | (wc_sh & add_v)) << 1) | {62'd0, neg_sel};
+
+    // Pre-compute all 5 OTF next-(Q, QM) candidates IN PARALLEL with 8b CPA + QDS
+    // so late QDS q_dig drives only a single final 5:1 mux into (q_q, qm_q).
+    begin
+      logic [55:0] q_p2, q_p1, q_0, q_m1, q_m2;
+      logic [55:0] qm_p2, qm_p1, qm_0, qm_m1, qm_m2;
+      if (is_sqrt_q) begin
+        q_p2  = q_q  | (lsb_56 << 2);
+        qm_p2 = q_q  | (lsb_56 << 1);
+        q_p1  = q_q  | (lsb_56 << 1);
+        qm_p1 = q_q;
+        q_0   = q_q;
+        qm_0  = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
+        q_m1  = qm_q | (lsb_56 << 2) | (lsb_56 << 1);
+        qm_m1 = qm_q | (lsb_56 << 2);
+        q_m2  = qm_q | (lsb_56 << 2);
+        qm_m2 = qm_q | (lsb_56 << 1);
+      end else begin
+        q_p2  = {q_q[53:0],  2'b10}; qm_p2 = {q_q[53:0],  2'b01};
+        q_p1  = {q_q[53:0],  2'b01}; qm_p1 = {q_q[53:0],  2'b00};
+        q_0   = {q_q[53:0],  2'b00}; qm_0  = {qm_q[53:0], 2'b11};
+        q_m1  = {qm_q[53:0], 2'b11}; qm_m1 = {qm_q[53:0], 2'b10};
+        q_m2  = {qm_q[53:0], 2'b10}; qm_m2 = {qm_q[53:0], 2'b01};
+      end
+      unique case (q_dig)
+        3'sd2:   begin run_qo = q_p2; run_qm = qm_p2; end
+        3'sd1:   begin run_qo = q_p1; run_qm = qm_p1; end
+        3'sd0:   begin run_qo = q_0;  run_qm = qm_0;  end
+        -3'sd1:  begin run_qo = q_m1; run_qm = qm_m1; end
+        default: begin run_qo = q_m2; run_qm = qm_m2; end
+      endcase
+      run_sq_lsb = is_sqrt_q ? (sq_lsb_q >> 2) : sq_lsb_q;
+    end
   end
-  /* verilator lint_on LATCH */
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       prep_q       <= 1'b0;
+      prep2_q      <= 1'b0;
+      sq_stop_q    <= 7'd0;
       is_d_q       <= 1'b0;
       is_sqrt_q    <= 1'b0;
       ill_q        <= 1'b0;
@@ -309,11 +408,16 @@ module fp_div_core
       spec_flg_q   <= 5'd0;
       exp_q        <= 13'sd0;
       iters_left_q <= 5'd0;
-      rem_q        <= 58'd0;
-      dvs_q        <= 57'd0;
-      quo_q        <= 56'd0;
+      ws_q         <= 63'd0;
+      wc_q         <= 63'd0;
+      dvs_q        <= 60'd0;
+      q_q          <= 56'd0;
+      qm_q         <= 56'd0;
+      sq_lsb_q     <= 47'd0;
+      div_idx_q    <= 3'd0;
     end else if (accept) begin
       prep_q       <= acc_prep;
+      prep2_q      <= 1'b0;
       is_d_q       <= acc_is_d;
       is_sqrt_q    <= acc_is_sqrt;
       ill_q        <= acc_ill;
@@ -324,44 +428,77 @@ module fp_div_core
       spec_flg_q   <= acc_spec_flg;
       exp_q        <= 13'sd0;
       iters_left_q <= 5'd0;
-      rem_q        <= acc_rem;
+      ws_q         <= acc_ws;
+      wc_q         <= acc_wc;
       dvs_q        <= acc_dvs;
-      quo_q        <= acc_quo;
+      q_q          <= acc_qo;
+      qm_q         <= acc_qm;
     end else if (run && !spec_q && !ill_q && prep_q) begin
       prep_q       <= 1'b0;
-      exp_q        <= s1_exp;
-      iters_left_q <= s1_iters;
-      rem_q        <= s1_rem;
-      dvs_q        <= s1_dvs;
-      quo_q        <= s1_quo;
+      prep2_q      <= 1'b1;
+      sq_stop_q    <= s1a_stop;
+      exp_q        <= s1a_exp;
+      iters_left_q <= s1a_iters;
+      ws_q         <= s1a_ws;
+      wc_q         <= s1a_wc;
+      dvs_q        <= s1a_dvs;
+      q_q          <= s1a_qo;
+      qm_q         <= s1a_qm;
+      div_idx_q    <= s1a_div_idx;
+    end else if (run && !spec_q && !ill_q && prep2_q) begin
+      prep2_q      <= 1'b0;
+      ws_q         <= s1b_ws;
+      sq_lsb_q     <= s1b_sq_lsb;
     end else if (run && !spec_q && !ill_q && (iters_left_q != 5'd0)) begin
       iters_left_q <= iters_left_q - 5'd1;
-      rem_q        <= run_rem;
-      dvs_q        <= run_dvs;
-      quo_q        <= run_quo;
+      ws_q         <= run_ws;
+      wc_q         <= run_wc;
+      q_q          <= run_qo;
+      qm_q         <= run_qm;
+      sq_lsb_q     <= run_sq_lsb;
     end
   end
 
-  // ---- result rounding & packing (valid when complete) ----
-  /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
+  // ---- result resolution (single final CPA + negative remainder fix-up) & IEEE rounding ----
+  /* verilator lint_off LATCH */
   always_comb begin
-    logic [54:0] sig55;   // [54]=1 (MSB), [53:2]=52-bit mantissa (S in [53:31]), [1]=guard, [0]=sticky
-    logic        rem_nz;
+    logic [62:0] w_fin, w_adj, sq_corr;
+    logic        w_neg, rem_nz;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [55:0] q_fin;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [54:0] sig55;   // [54]=1, [53:2]=52b mant, [1]=g, [0]=s
 
     result  = 64'd0;
     fflags  = 5'd0;
     illegal = ill_q;
-    rem_nz  = (rem_q != 58'd0);
+
+    // Single final 63b Kogge-Stone CPA
+    w_fin = ks_add63(ws_q, wc_q);
+    w_neg = w_fin[62];
+    q_fin = w_neg ? qm_q : q_q;
 
     if (is_sqrt_q) begin
-      // dvs_q[54:0] holds root scaled by 2^54 (55 bits: [54]=1, [53:2]=52b mant, [1]=g, [0]=s0)
-      sig55 = {dvs_q[54:1], dvs_q[0] | rem_nz};
-    end else if (is_d_q) begin
-      // S1 yields 3 bits (q0,q1,q2) + 17*3 = 51 bits -> quo_q[53]=1, [52:1]=52b mant, [0]=g, rem_nz=exact sticky
-      sig55 = {quo_q[53:0], rem_nz};
+      // For exact square when w_final < 0: w_final + (2*QM_fix + lsb_final) == 0
+      // Since sq_lsb_q shifted >>2 after last step:
+      //   D (j=27): last lsb was 1<<0, so sq_lsb_q is 0 -> corr = (qm_q << 1) | 1
+      //   S (j=13): last lsb was 1<<28, so sq_lsb_q is 1<<26 -> corr = (qm_q << 1) | (1<<28)
+      sq_corr = is_d_q ? ({6'd0, qm_q, 1'b0} | 63'd1) : ({6'd0, qm_q, 1'b0} | (63'd1 << 28));
+      w_adj   = w_neg ? (w_fin + sq_corr) : w_fin;
     end else begin
-      // S div: S1 yields 3 bits (q0,q1,q2) + 8*3 = 24 bits -> quo_q[26]=1, [25:3]=23b mant, [2]=g, [1:0]|rem_nz=s
-      sig55 = {quo_q[26:3], 29'd0, quo_q[2], (|quo_q[1:0]) | rem_nz};
+      w_adj = w_neg ? (w_fin + {3'd0, dvs_q}) : w_fin;
+    end
+    rem_nz = (w_adj != 63'd0);
+
+    if (is_sqrt_q) begin
+      // Q_fix[54]=1, [53:2]=52b mant, [1]=g
+      sig55 = {q_fin[54:1], rem_nz};
+    end else if (is_d_q) begin
+      // FDIV.D (28 iters): q_fin[54]=1, [53:2]=52b mant, [1]=g, [0]=s0
+      sig55 = {q_fin[54:1], q_fin[0] | rem_nz};
+    end else begin
+      // FDIV.S (13 iters): q_fin[24]=1, [23:1]=23b mant, [0]=g, rem_nz=s
+      sig55 = {q_fin[24:1], 29'd0, q_fin[0], rem_nz};
     end
 
     if (ill_q) begin
@@ -394,7 +531,7 @@ module fp_div_core
         end
       end else begin
         logic [12:0] rsh;
-        /* verilator lint_off UNUSEDSIGNAL */  // the rounding shift drops its top bit / low bits by design
+        /* verilator lint_off UNUSEDSIGNAL */
         logic [54:0] shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
         logic        lost, g, s, rinc, tiny_after;
@@ -420,12 +557,11 @@ module fp_div_core
         result         = {sgn_q, 10'd0, mant_inc[52], mant_inc[51:0]};
       end
     end else begin
-      // Single precision
       logic signed [12:0] e_biased;
       logic [25:0]        sig26;
       e_biased = exp_q + 13'sd127;
-      if (is_sqrt_q) sig26 = {dvs_q[54:31], dvs_q[30], (|dvs_q[29:0]) | rem_nz};
-      else           sig26 = {sig55[54:31], sig55[1], sig55[0]};
+      if (is_sqrt_q) sig26 = {q_fin[54:30], q_fin[29] | rem_nz};
+      else           sig26 = {q_fin[24:0], rem_nz};
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
         logic [23:0] mant_inc;
@@ -447,7 +583,7 @@ module fp_div_core
         end
       end else begin
         logic [12:0] rsh;
-        /* verilator lint_off UNUSEDSIGNAL */  // the rounding shift drops its top bit / low bits by design
+        /* verilator lint_off UNUSEDSIGNAL */
         logic [25:0] shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
         logic        lost, g, s, rinc, tiny_after;

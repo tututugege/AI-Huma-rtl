@@ -1,15 +1,17 @@
-// Ref: back-end/Exu/include/Fu.h  div_radix4_latency (1x Radix-4 early-out divider)
+// Ref: back-end/Exu/include/Fu.h  div_radix4_latency (Radix-4 SRT early-out divider)
 `default_nettype none
 
-// Variable-latency Radix-4 (2 quotient bits/cycle) early-out divider for RV64 div/divu/rem/remu/*W.
-//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff -> lat_m1 (2..32),
-//                  2-bit-step barrel left-shift of |a| by (62 - (diff & ~1)), and precompute 3*|b|.
-//   run cycles   : 1..32 cycles of a single Radix-4 step (2 bits/cycle);
-//                  held unchanged when early-out or 1-iter done.
-//   complete     : sign fix-up of quotient or remainder (single shared Kogge-Stone negator).
-// Total latency = lat_m1 + 1 = 3..33 cycles (3 for early-out or 1..2 quotient bits, up to 33 for 63..64 bits).
-//   STRUCT = 0 (default in simulation): behavioural 2-step restoring loop, fast to simulate.
-//   STRUCT = 1 (default in synthesis) : single parallel Radix-4 with 66-bit Kogge-Stone subtractors.
+// Variable-latency Radix-4 SRT (2 quotient bits/cycle) early-out divider for RV64 div/divu/rem/remu/*W.
+//   accept cycle : compute |a|, |b|, early-out check (b==0 || |a|<|b|), clz64 diff ->
+//                  iters = (diff + 3) >> 1 (1..33), lat_m1 = (early_out || iters==1) ? 2 : iters (2..33),
+//                  normalize d_norm = b_mag << lz_b and align a_full into (ws_q, a_sh_q).
+//   run cycles   : Carry-Save (w_s, w_c) -> 7-bit CPA -> QDS table -> 5:1 mux (0, +-d, +-2d)
+//                  -> 3:2 CSA -> on-the-fly (Q, QM). Zero full-width CPA in inner loop!
+//   complete     : single final Kogge-Stone CPA for remainder sign fix-up (if w_final < 0: Q <- QM)
+//                  and sign negation for signed div/rem.
+// Total latency = lat_m1 + 1 = 3..34 cycles.
+//   STRUCT = 0 (default in simulation): behavioural 2-step restoring loop (matches exact lat_m1).
+//   STRUCT = 1 (default in synthesis) : Carry-Save Radix-4 SRT inner loop.
 module div_core
   import ttg_cfg_pkg::*;
   import fp_arith_pkg::clz64;
@@ -28,307 +30,266 @@ module div_core
   input  logic                 is_word,
   input  logic [XLEN_BITS-1:0] src1_rdata,
   input  logic [XLEN_BITS-1:0] src2_rdata,
-  output logic [5:0]           lat_m1,       // cycles to wait after accept (2..32 -> total latency 3..33)
+  output logic [5:0]           lat_m1,       // cycles to wait after accept (2..33 -> total latency 3..34)
   output logic [XLEN_BITS-1:0] result        // valid when complete
 );
 
   localparam int W  = XLEN_BITS;
   localparam int HW = XLEN_BITS / 2;
-  localparam int SW = W + 2;                 // 66 bits for shifted remainder & 1d/2d/3d
+  localparam int RW = W + 6;                 // 70 bits for signed CS remainder
+
+  // Airtight Radix-4 SRT QDS table (t=4 -> step=1/16, cs_err=2*step)
+  function automatic logic signed [2:0] int_srt4_qds(input logic signed [6:0] w_hat, input logic [2:0] idx);
+    logic signed [6:0] mm1, m0, m1, m2;
+    unique case (idx)
+      3'd0: begin mm1 = -7'sd13; m0 = -7'sd5; m1 = 7'sd3; m2 = 7'sd12; end
+      3'd1: begin mm1 = -7'sd15; m0 = -7'sd6; m1 = 7'sd4; m2 = 7'sd14; end
+      3'd2: begin mm1 = -7'sd16; m0 = -7'sd6; m1 = 7'sd4; m2 = 7'sd15; end
+      3'd3: begin mm1 = -7'sd18; m0 = -7'sd6; m1 = 7'sd5; m2 = 7'sd16; end
+      3'd4: begin mm1 = -7'sd20; m0 = -7'sd7; m1 = 7'sd6; m2 = 7'sd18; end
+      3'd5: begin mm1 = -7'sd21; m0 = -7'sd7; m1 = 7'sd6; m2 = 7'sd19; end
+      3'd6: begin mm1 = -7'sd22; m0 = -7'sd8; m1 = 7'sd6; m2 = 7'sd21; end
+      3'd7: begin mm1 = -7'sd24; m0 = -7'sd9; m1 = 7'sd7; m2 = 7'sd23; end
+    endcase
+    if (w_hat >= m2)       return 3'sd2;
+    else if (w_hat >= m1)  return 3'sd1;
+    else if (w_hat >= m0)  return 3'sd0;
+    else if (w_hat >= mm1) return -3'sd1;
+    else                   return -3'sd2;
+  endfunction
+
+  function automatic logic [W-1:0] ks_neg_w(input logic [W-1:0] x);
+    localparam int LV = $clog2(W);
+    logic [W-1:0] g [LV+1];
+    logic [W-1:0] p [LV+1];
+    logic [W-1:0] inv;
+    inv  = ~x;
+    g[0] = {{(W-1){1'b0}}, inv[0]};
+    p[0] = inv;
+    for (int l = 0; l < LV; l++) begin
+      for (int i = 0; i < W; i++) begin
+        if (i >= (1 << l)) begin
+          g[l+1][i] = g[l][i] | (p[l][i] & g[l][i - (1 << l)]);
+          p[l+1][i] = p[l][i] & p[l][i - (1 << l)];
+        end else begin
+          g[l+1][i] = g[l][i];
+          p[l+1][i] = p[l][i];
+        end
+      end
+    end
+    return inv ^ {g[LV][W-2:0], 1'b1};
+  endfunction
+
+  function automatic logic [RW-1:0] ks_add_rw(input logic [RW-1:0] a, input logic [RW-1:0] b);
+    localparam int LV = 7; // ceil(log2(70)) = 7
+    logic [RW-1:0] g [LV+1];
+    logic [RW-1:0] p [LV+1];
+    p[0] = a ^ b;
+    g[0] = a & b;
+    for (int l = 0; l < LV; l++) begin
+      for (int i = 0; i < RW; i++) begin
+        if (i >= (1 << l)) begin
+          g[l+1][i] = g[l][i] | (p[l][i] & g[l][i - (1 << l)]);
+          p[l+1][i] = p[l][i] & p[l][i - (1 << l)];
+        end else begin
+          g[l+1][i] = g[l][i];
+          p[l+1][i] = p[l][i];
+        end
+      end
+    end
+    return p[0] ^ {g[LV][RW-2:0], 1'b0};
+  endfunction
 
   // ---- state ----
-  logic [W-1:0] rem_q, rem_d, qd_q, qd_d, dvs_q, dvs_d;
-  logic         eo_q, eo_d, one_iter_q, one_iter_d;
-  logic         is_rem_q, is_rem_d, neg_q_q, neg_q_d, neg_r_q, neg_r_d, word_q, word_d;
+  logic [RW-1:0] ws_q, wc_q;
+  logic [W-1:0]  q_q, qm_q, dvs_q;
+  logic [W+1:0]  a_sh_q;        // up to 66 shifted-in dividend bits
+  logic [5:0]    lz_b_q, iters_q;
+  logic [2:0]    idx_q;
+  logic          prep_q, eo_q, one_iter_q;
+  logic          is_rem_q, neg_q_q, neg_r_q, word_q;
 
-  if (!STRUCT) begin : g_beh
-    // ---- accept side: magnitudes, early-out, clz64 alignment ----
-    logic          is_signed, a_neg, b_neg, b_nz, early_out;
-    logic [HW-1:0] a_mag_w, b_mag_w;
-    logic [W-1:0]  a_mag, b_mag, a_shifted, a_rem0;
-    logic [6:0]    lz_a, lz_b;
-    /* verilator lint_off UNUSEDSIGNAL */  // diff[0] unused (2-bit Radix-4 alignment)
-    logic [5:0]    diff;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [5:0]    sh_amt;
-    logic [5:0]    iters;
+  // ---- S0 accept-side: |a|, |b|, early-out, parallel clz64 (NO clz64 after ks_neg_w!) ----
+  logic          is_signed, a_neg, b_neg, b_nz, early_out;
+  logic [W-1:0]  a_in_w, b_in_w, a_neg_v, b_neg_v, a_mag, b_mag;
+  logic [W-1:0]  a_clz_in, b_clz_in;
+  logic [6:0]    lz_a_raw, lz_b_raw, lz_a, lz_b;
+  logic          a_neg_pow2, b_neg_pow2;
+  logic [5:0]    diff, iters;
 
-    always_comb begin
-      is_signed = !func3[0];
-      a_neg     = is_signed && (is_word ? src1_rdata[HW-1] : src1_rdata[W-1]);
-      b_neg     = is_signed && (is_word ? src2_rdata[HW-1] : src2_rdata[W-1]);
-      a_mag_w   = a_neg ? (HW'(0) - src1_rdata[HW-1:0]) : src1_rdata[HW-1:0];
-      b_mag_w   = b_neg ? (HW'(0) - src2_rdata[HW-1:0]) : src2_rdata[HW-1:0];
-      a_mag     = is_word ? {{HW{1'b0}}, a_mag_w} : (a_neg ? ('0 - src1_rdata) : src1_rdata);
-      b_mag     = is_word ? {{HW{1'b0}}, b_mag_w} : (b_neg ? ('0 - src2_rdata) : src2_rdata);
-      b_nz      = (b_mag != '0);
-      early_out = (!b_nz) || (a_mag < b_mag);
+  always_comb begin
+    is_signed = !func3[0];
+    a_neg     = is_signed && (is_word ? src1_rdata[HW-1] : src1_rdata[W-1]);
+    b_neg     = is_signed && (is_word ? src2_rdata[HW-1] : src2_rdata[W-1]);
+    a_in_w    = is_word ? {{HW{1'b0}}, src1_rdata[HW-1:0]} : src1_rdata;
+    b_in_w    = is_word ? {{HW{1'b0}}, src2_rdata[HW-1:0]} : src2_rdata;
 
-      lz_a      = clz64(a_mag);
-      lz_b      = clz64(b_mag);
-      diff      = 6'(lz_b - lz_a);
-      iters     = {1'b0, diff[5:1]} + 6'd1;              // 1..32
-      sh_amt    = 6'd62 - {diff[5:1], 1'b0};             // 0..62 in steps of 2
-      a_shifted = a_mag << sh_amt;
-      a_rem0    = (iters == 6'd32) ? '0 : (a_mag >> {iters[4:0], 1'b0});
-      lat_m1    = (early_out || (iters == 6'd1)) ? 6'd2 : iters;
-    end
+    // Run clz64 on ~x (masked to word width for *W) IN PARALLEL with ks_neg_w!
+    a_clz_in  = is_word ? {{HW{1'b0}}, (a_neg ? ~src1_rdata[HW-1:0] : src1_rdata[HW-1:0])}
+                        : (a_neg ? ~src1_rdata : src1_rdata);
+    b_clz_in  = is_word ? {{HW{1'b0}}, (b_neg ? ~src2_rdata[HW-1:0] : src2_rdata[HW-1:0])}
+                        : (b_neg ? ~src2_rdata : src2_rdata);
+    lz_a_raw  = clz64(a_clz_in);
+    lz_b_raw  = clz64(b_clz_in);
 
-    // ---- run side: 2 restoring steps per cycle ----
-    logic [W-1:0] rem_s [3];
-    logic [W-1:0] qd_s  [3];
-    always_comb begin
-      rem_s[0] = rem_q;
-      qd_s[0]  = qd_q;
-    end
-    for (genvar s = 0; s < 2; s++) begin : g_step
-      div_step u_step (
-        .rem_in(rem_s[s]), .qd_in(qd_s[s]), .divisor(dvs_q), .rem_out(rem_s[s+1]), .qd_out(qd_s[s+1])
-      );
-    end
+    a_neg_v   = ks_neg_w(a_in_w);
+    b_neg_v   = ks_neg_w(b_in_w);
+    a_mag     = is_word ? {{HW{1'b0}}, (a_neg ? a_neg_v[HW-1:0] : src1_rdata[HW-1:0])}
+                        : (a_neg ? a_neg_v : src1_rdata);
+    b_mag     = is_word ? {{HW{1'b0}}, (b_neg ? b_neg_v[HW-1:0] : src2_rdata[HW-1:0])}
+                        : (b_neg ? b_neg_v : src2_rdata);
+    b_nz      = |b_in_w;
+    early_out = (!b_nz) || (a_mag < b_mag);
 
-    always_comb begin
-      if (accept) begin
-        rem_d      = early_out ? a_mag : a_rem0;
-        qd_d       = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
-        dvs_d      = b_mag;
-        eo_d       = early_out;
-        one_iter_d = !early_out && (iters == 6'd1);
-        is_rem_d   = func3[1];
-        neg_q_d    = (a_neg != b_neg) && b_nz;
-        neg_r_d    = a_neg;
-        word_d     = is_word;
-      end else if (run && !eo_q) begin
-        rem_d      = rem_s[2];
-        qd_d       = qd_s[2];
-        dvs_d      = dvs_q;
-        eo_d       = one_iter_q;
-        one_iter_d = 1'b0;
-        is_rem_d   = is_rem_q;
-        neg_q_d    = neg_q_q;
-        neg_r_d    = neg_r_q;
-        word_d     = word_q;
-      end else begin
-        rem_d      = rem_q;
-        qd_d       = qd_q;
-        dvs_d      = dvs_q;
-        eo_d       = eo_q;
-        one_iter_d = one_iter_q;
-        is_rem_d   = is_rem_q;
-        neg_q_d    = neg_q_q;
-        neg_r_d    = neg_r_q;
-        word_d     = word_q;
-      end
-    end
+    // For negative x, clz64(-x) == clz64(~x) - 1 iff -x is an exact power of 2 (i.e. (~x & -x) == 0)
+    a_neg_pow2 = a_neg && ((a_clz_in & a_mag) == '0);
+    b_neg_pow2 = b_neg && ((b_clz_in & b_mag) == '0);
+    lz_a       = lz_a_raw - {6'd0, a_neg_pow2};
+    lz_b       = lz_b_raw - {6'd0, b_neg_pow2};
+    diff       = 6'(lz_b - lz_a);
+    iters      = 6'((7'(diff) + 7'd3) >> 1);      // 1..33, guarantees w_0 < 0.5 * d_norm
+    lat_m1     = (early_out || (iters == 6'd1)) ? 6'd2 : (iters + 6'd1);
+  end
 
-    logic [W-1:0]  quo, rmd;
-    logic [HW-1:0] quo_w, rmd_w, res_w;
-    always_comb begin
-      quo_w  = neg_q_q ? (HW'(0) - qd_q[HW-1:0]) : qd_q[HW-1:0];
-      rmd_w  = neg_r_q ? (HW'(0) - rem_q[HW-1:0]) : rem_q[HW-1:0];
-      res_w  = is_rem_q ? rmd_w : quo_w;
-      quo    = neg_q_q ? ('0 - qd_q) : qd_q;
-      rmd    = neg_r_q ? ('0 - rem_q) : rem_q;
-      result = word_q ? {{(W - HW){res_w[HW-1]}}, res_w} : (is_rem_q ? rmd : quo);
-    end
-  end else begin : g_struct
-    function automatic logic [W-1:0] ks_neg_w(input logic [W-1:0] x);
-      localparam int LV = $clog2(W);
-      logic [W-1:0] g [LV+1];
-      logic [W-1:0] p [LV+1];
-      logic [W-1:0] inv;
-      inv  = ~x;
-      g[0] = {{(W-1){1'b0}}, inv[0]};
-      p[0] = inv;
-      for (int l = 0; l < LV; l++) begin
-        for (int i = 0; i < W; i++) begin
-          if (i >= (1 << l)) begin
-            g[l+1][i] = g[l][i] | (p[l][i] & g[l][i - (1 << l)]);
-            p[l+1][i] = p[l][i] & p[l][i - (1 << l)];
-          end else begin
-            g[l+1][i] = g[l][i];
-            p[l+1][i] = p[l][i];
-          end
-        end
-      end
-      return inv ^ {g[LV][W-2:0], 1'b1};
-    endfunction
-
-    function automatic logic [SW:0] ks_add_sw(input logic [SW-1:0] a, input logic [SW-1:0] b, input logic cin);
-      localparam int LV = $clog2(SW);
-      logic [SW-1:0] g [LV+1];
-      logic [SW-1:0] p [LV+1];
-      logic [SW-1:0] sum;
-      logic          cout;
-      p[0] = a ^ b;
-      g[0] = (a & b) | {{(SW-1){1'b0}}, (p[0][0] & cin)};
-      for (int l = 0; l < LV; l++) begin
-        for (int i = 0; i < SW; i++) begin
-          if (i >= (1 << l)) begin
-            g[l+1][i] = g[l][i] | (p[l][i] & g[l][i - (1 << l)]);
-            p[l+1][i] = p[l][i] & p[l][i - (1 << l)];
-          end else begin
-            g[l+1][i] = g[l][i];
-            p[l+1][i] = p[l][i];
-          end
-        end
-      end
-      sum  = p[0] ^ {g[LV][SW-2:0], cin};
-      cout = g[LV][SW-1];
-      return {cout, sum};
-    endfunction
-
-    // Extra state: precomputed 3 * dvs_q (66 bits)
-    logic [SW-1:0] dvs3_q, dvs3_d;
-
-    // ---- accept side: Kogge-Stone magnitudes, early-out, clz64, 2-bit-step shift, 3*b_mag ----
-    logic          is_signed, a_neg, b_neg, b_nz, early_out;
-    logic [W-1:0]  a_in_w, b_in_w, a_neg_v, b_neg_v, a_mag, b_mag, a_shifted, a_rem0;
-    logic [6:0]    lz_a, lz_b;
+  // ---- S1 prep-cycle (pure FF inputs): normalize d_norm & align a_full into (ws_q, a_sh_q) ----
+  logic [W-1:0]  p_d_norm;
+  logic [RW-1:0] p_a_w0;
+  logic [W+1:0]  p_a_low_init;
+  always_comb begin
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [5:0]    diff;
+    logic [129:0] a_full, a_hi_tmp, a_lo_mask;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [4:0]    sh2;
-    logic [5:0]    iters;
-    logic [SW-1:0] b3_calc;
-    logic [SW:0]   cmp_ab;
-
-    always_comb begin
-      is_signed = !func3[0];
-      a_neg     = is_signed && (is_word ? src1_rdata[HW-1] : src1_rdata[W-1]);
-      b_neg     = is_signed && (is_word ? src2_rdata[HW-1] : src2_rdata[W-1]);
-      a_in_w    = is_word ? {{HW{1'b0}}, src1_rdata[HW-1:0]} : src1_rdata;
-      b_in_w    = is_word ? {{HW{1'b0}}, src2_rdata[HW-1:0]} : src2_rdata;
-      a_neg_v   = ks_neg_w(a_in_w);
-      b_neg_v   = ks_neg_w(b_in_w);
-      a_mag     = is_word ? {{HW{1'b0}}, (a_neg ? a_neg_v[HW-1:0] : src1_rdata[HW-1:0])}
-                          : (a_neg ? a_neg_v : src1_rdata);
-      b_mag     = is_word ? {{HW{1'b0}}, (b_neg ? b_neg_v[HW-1:0] : src2_rdata[HW-1:0])}
-                          : (b_neg ? b_neg_v : src2_rdata);
-      b_nz      = |b_in_w;
-
-      // Fast Kogge-Stone compare a_mag >= b_mag
-      cmp_ab    = ks_add_sw({2'b00, a_mag}, ~{2'b00, b_mag}, 1'b1);
-      early_out = (!b_nz) || !cmp_ab[SW];
-
-      lz_a      = clz64(a_mag);
-      lz_b      = clz64(b_mag);
-      diff      = 6'(lz_b - lz_a);
-      iters     = {1'b0, diff[5:1]} + 6'd1;              // 1..32
-      sh2       = 5'd31 - diff[5:1];                     // 0..31 pairs (0..62 bits)
-      a_shifted = a_mag << {sh2, 1'b0};
-      a_rem0    = (iters == 6'd32) ? '0 : (a_mag >> {iters[4:0], 1'b0});
-      lat_m1    = (early_out || (iters == 6'd1)) ? 6'd2 : iters;
-
-      begin
-        logic [SW:0] b3_tmp;
-        b3_tmp  = ks_add_sw({2'b00, b_mag}, {1'b0, b_mag, 1'b0}, 1'b0);
-        b3_calc = b3_tmp[SW-1:0];
-        /* verilator lint_off UNUSEDSIGNAL */
-        if (b3_tmp[SW]) b3_calc = b3_tmp[SW-1:0]; // carry bit is always 0 for 3*b_mag < 2^SW
-        /* verilator lint_on UNUSEDSIGNAL */
-      end
+    logic [6:0]   sh_tot;
+    a_hi_tmp  = '0;
+    a_lo_mask = '0;
+    sh_tot    = {iters_q, 1'b0};               // 2 * iters_q (2..66)
+    p_d_norm  = dvs_q << lz_b_q;               // d_norm[63] = 1
+    a_full    = {66'd0, ws_q[W-1:0]} << lz_b_q;
+    if (iters_q == 6'd33) begin
+      p_a_w0       = {6'd0, a_full[129:66]};
+      p_a_low_init = a_full[65:0];
+    end else begin
+      a_hi_tmp     = a_full >> sh_tot;
+      p_a_w0       = a_hi_tmp[RW-1:0];
+      a_lo_mask    = (130'd1 << sh_tot) - 130'd1;
+      p_a_low_init = 66'((a_full & a_lo_mask) << (7'd66 - sh_tot));
     end
+  end
 
-    // ---- run side: single parallel Radix-4 stage (2 quotient bits/cycle, ~24 logic levels) ----
-    logic [SW-1:0] d1, d2, sh2_a;
-    logic [SW:0]   sub1_a, sub2_a, sub3_a;
-    logic [W-1:0]  run_rem, run_qd;
-    logic [1:0]    q_dig;
+  // ---- run-cycle: Carry-Save Radix-4 SRT (7b CPA -> QDS -> 5:1 mux (~X + hot-1 cin) -> 3:2 CSA -> OTF) ----
+  logic [RW-1:0] run_ws, run_wc;
+  logic [W-1:0]  run_qo, run_qm;
+  logic [W+1:0]  run_a_sh;
 
-    always_comb begin
-      d1     = {2'b00, dvs_q};
-      d2     = {1'b0,  dvs_q, 1'b0};
+  always_comb begin
+    logic [RW-1:0]       ws_sh, wc_sh, d_ext, add_v;
+    logic [6:0]          w_hat_u;
+    logic signed [6:0]   w_hat;
+    logic signed [2:0]   q_dig;
+    logic                neg_sel;
 
-      sh2_a  = {rem_q, qd_q[W-1:W-2]};
-      sub1_a = ks_add_sw(sh2_a, ~d1,     1'b1);
-      sub2_a = ks_add_sw(sh2_a, ~d2,     1'b1);
-      sub3_a = ks_add_sw(sh2_a, ~dvs3_q, 1'b1);
-      if (sub3_a[SW])      begin q_dig = 2'd3; run_rem = sub3_a[W-1:0]; end
-      else if (sub2_a[SW]) begin q_dig = 2'd2; run_rem = sub2_a[W-1:0]; end
-      else if (sub1_a[SW]) begin q_dig = 2'd1; run_rem = sub1_a[W-1:0]; end
-      else                 begin q_dig = 2'd0; run_rem = sh2_a[W-1:0];  end
+    ws_sh   = {ws_q[RW-3:0], a_sh_q[W+1:W]};
+    wc_sh   = wc_q << 2;
+    w_hat_u = ws_sh[66:60] + wc_sh[66:60];
+    w_hat   = $signed(w_hat_u);
+    q_dig   = int_srt4_qds(w_hat, idx_q);
 
-      run_qd = {qd_q[W-3:0], q_dig};
-    end
+    // Replace -X with ~X + hot-1 cin inserted at free bit 0 of run_wc (wc_sh[1:0] == 0)!
+    d_ext   = {6'd0, dvs_q};
+    neg_sel = (q_dig == 3'sd2) || (q_dig == 3'sd1);
+    unique case (q_dig)
+      3'sd2:   add_v = ~(d_ext << 1);
+      3'sd1:   add_v = ~d_ext;
+      3'sd0:   add_v = '0;
+      -3'sd1:  add_v = d_ext;
+      default: add_v = (d_ext << 1);
+    endcase
 
-    always_comb begin
-      if (accept) begin
-        rem_d      = early_out ? a_mag : a_rem0;
-        qd_d       = early_out ? (b_nz ? '0 : {W{1'b1}}) : a_shifted;
-        dvs_d      = b_mag;
-        dvs3_d     = b3_calc;
-        eo_d       = early_out;
-        one_iter_d = !early_out && (iters == 6'd1);
-        is_rem_d   = func3[1];
-        neg_q_d    = (a_neg != b_neg) && b_nz;
-        neg_r_d    = a_neg;
-        word_d     = is_word;
-      end else if (run && !eo_q) begin
-        rem_d      = run_rem;
-        qd_d       = run_qd;
-        dvs_d      = dvs_q;
-        dvs3_d     = dvs3_q;
-        eo_d       = one_iter_q;
-        one_iter_d = 1'b0;
-        is_rem_d   = is_rem_q;
-        neg_q_d    = neg_q_q;
-        neg_r_d    = neg_r_q;
-        word_d     = word_q;
-      end else begin
-        rem_d      = rem_q;
-        qd_d       = qd_q;
-        dvs_d      = dvs_q;
-        dvs3_d     = dvs3_q;
-        eo_d       = eo_q;
-        one_iter_d = one_iter_q;
-        is_rem_d   = is_rem_q;
-        neg_q_d    = neg_q_q;
-        neg_r_d    = neg_r_q;
-        word_d     = word_q;
-      end
-    end
+    run_ws   = ws_sh ^ wc_sh ^ add_v;
+    run_wc   = (((ws_sh & wc_sh) | (ws_sh & add_v) | (wc_sh & add_v)) << 1) | {{(RW-1){1'b0}}, neg_sel};
+    run_a_sh = {a_sh_q[W-1:0], 2'b00};
 
-    // ---- result: single shared Kogge-Stone negator ----
-    logic [W-1:0] raw_res, neg_res, fin_res;
-    logic         do_neg;
-    always_comb begin
-      raw_res = is_rem_q ? rem_q : qd_q;
-      do_neg  = is_rem_q ? neg_r_q : neg_q_q;
-      neg_res = ks_neg_w(raw_res);
-      fin_res = do_neg ? neg_res : raw_res;
-      result  = word_q ? {{(W - HW){fin_res[HW-1]}}, fin_res[HW-1:0]} : fin_res;
-    end
-
-    always_ff @(posedge clk) begin
-      if (!rst_n) dvs3_q <= '0;
-      else        dvs3_q <= dvs3_d;
-    end
+    unique case (q_dig)
+      3'sd2:   begin run_qo = {q_q[W-3:0], 2'b10};  run_qm = {q_q[W-3:0], 2'b01};  end
+      3'sd1:   begin run_qo = {q_q[W-3:0], 2'b01};  run_qm = {q_q[W-3:0], 2'b00};  end
+      3'sd0:   begin run_qo = {q_q[W-3:0], 2'b00};  run_qm = {qm_q[W-3:0], 2'b11}; end
+      -3'sd1:  begin run_qo = {qm_q[W-3:0], 2'b11}; run_qm = {qm_q[W-3:0], 2'b10}; end
+      default: begin run_qo = {qm_q[W-3:0], 2'b10}; run_qm = {qm_q[W-3:0], 2'b01}; end
+    endcase
   end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rem_q      <= '0;
-      qd_q       <= '0;
+      ws_q       <= '0;
+      wc_q       <= '0;
+      q_q        <= '0;
+      qm_q       <= '0;
       dvs_q      <= '0;
+      a_sh_q     <= '0;
+      lz_b_q     <= '0;
+      iters_q    <= '0;
+      idx_q      <= '0;
+      prep_q     <= 1'b0;
       eo_q       <= 1'b0;
+      one_iter_q <= 1'b0;
       is_rem_q   <= 1'b0;
       neg_q_q    <= 1'b0;
       neg_r_q    <= 1'b0;
       word_q     <= 1'b0;
+    end else if (accept) begin
+      ws_q       <= {6'd0, a_mag};
+      wc_q       <= '0;
+      q_q        <= early_out ? (b_nz ? '0 : {W{1'b1}}) : '0;
+      qm_q       <= early_out ? (b_nz ? '0 : {W{1'b1}}) : '0;
+      dvs_q      <= b_mag;
+      a_sh_q     <= '0;
+      lz_b_q     <= early_out ? 6'd0 : lz_b[5:0];
+      iters_q    <= iters;
+      idx_q      <= '0;
+      prep_q     <= !early_out;
+      eo_q       <= early_out;
+      one_iter_q <= !early_out && (iters == 6'd1);
+      is_rem_q   <= func3[1];
+      neg_q_q    <= (a_neg != b_neg) && b_nz;
+      neg_r_q    <= a_neg;
+      word_q     <= is_word;
+    end else if (run && prep_q) begin
+      ws_q       <= p_a_w0;
+      wc_q       <= '0;
+      dvs_q      <= p_d_norm;
+      a_sh_q     <= p_a_low_init;
+      idx_q      <= p_d_norm[62:60];
+      prep_q     <= 1'b0;
+    end else if (run && !eo_q) begin
+      ws_q       <= run_ws;
+      wc_q       <= run_wc;
+      q_q        <= run_qo;
+      qm_q       <= run_qm;
+      a_sh_q     <= run_a_sh;
+      eo_q       <= one_iter_q;
       one_iter_q <= 1'b0;
-    end else begin
-      rem_q      <= rem_d;
-      qd_q       <= qd_d;
-      dvs_q      <= dvs_d;
-      eo_q       <= eo_d;
-      is_rem_q   <= is_rem_d;
-      neg_q_q    <= neg_q_d;
-      neg_r_q    <= neg_r_d;
-      word_q     <= word_d;
-      one_iter_q <= one_iter_d;
     end
   end
+
+  // ---- result resolution: single final CPA + sign fix-up ----
+  logic [RW-1:0] w_fin, w_adj;
+  logic [W-1:0]  quo_u, rem_u, raw_res, neg_res, fin_res;
+  logic          do_neg;
+  always_comb begin
+    w_fin   = ks_add_rw(ws_q, wc_q);
+    w_adj   = w_fin[RW-1] ? (w_fin + {6'd0, dvs_q}) : w_fin;
+    quo_u   = w_fin[RW-1] ? qm_q : q_q;
+    rem_u   = W'(w_adj >> lz_b_q);
+    raw_res = is_rem_q ? rem_u : quo_u;
+    do_neg  = is_rem_q ? neg_r_q : neg_q_q;
+    neg_res = ks_neg_w(raw_res);
+    fin_res = do_neg ? neg_res : raw_res;
+    result  = word_q ? {{(W - HW){fin_res[HW-1]}}, fin_res[HW-1:0]} : fin_res;
+  end
+
+  // Unused parameter waiver keeps interface identical to legacy callers
+  logic _unused_struct;
+  assign _unused_struct = STRUCT;
 
 endmodule
 

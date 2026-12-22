@@ -23,7 +23,7 @@ module isu_fp_gate
   output logic [NC-1:0] gate_ok         // candidate may issue (not an FP write, or a port is free in its cycle)
 );
 
-  localparam int DEPTH = FP_FSQRT_D_LAT + 1;
+  localparam int DEPTH = ((FP_FDIV_D_LAT > FP_FSQRT_D_LAT) ? FP_FDIV_D_LAT : FP_FSQRT_D_LAT) + 1;
   localparam int CNT_W = $clog2(FP_WB_PORTS + 2);
 
   // busy_q[d] = number of reserved FP write ports (d + 1) cycles from now (d = 0 .. DEPTH - 1)
