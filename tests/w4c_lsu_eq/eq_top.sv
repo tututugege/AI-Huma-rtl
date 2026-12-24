@@ -116,10 +116,15 @@ module eq_top
   logic [PRFW-1:0]     d_wk_preg [NWK], r_wk_preg [NWK];
   logic [PRFW-1:0]     d_cn_preg [NLD], r_cn_preg [NLD];
 
+  logic [7:0] wk_ag_pc8 [NLD];
+  always_comb begin
+    for (int p = 0; p < NLD; p++) wk_ag_pc8[p] = wk_l1[p].pc8;
+  end
+
   lp_wake u_dut_wake (
     .clk, .rst_n, .flush(wk_flush), .mispred(wk_mispred),
     .dec_rob_idx(wk_dec_idx), .dec_rob_flag(wk_dec_flag),
-    .l1(wk_l1), .ld_retry_busy(wk_retry_busy), .pl12(wk_pl12), .pl2b_idx(wk_pl2b_idx),
+    .l1(wk_l1), .ag_pc8(wk_ag_pc8), .ld_retry_busy(wk_retry_busy), .pl12(wk_pl12), .pl2b_idx(wk_pl2b_idx),
     .pipe_st(wk_pipe_st), .ldq_q(wk_ldq),
     .wbd_v(wk_wbd_v), .wbd_idx(wk_wbd_idx), .wbd_l2b_ep(wk_wbd_l2b_ep),
     .wbw_v(wk_wbw_v), .wbw_idx(wk_wbw_idx), .wp_acc(wk_wp_acc), .wp_oh(wk_wp_oh),

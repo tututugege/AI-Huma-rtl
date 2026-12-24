@@ -40,18 +40,30 @@ module eq_top
 
   logic [NREQ-1:0]             arb_req_valid;
   logic [INT_W-1:0]            arb_req_preg   [NREQ];
+  logic [NREQ-1:0][NBANK-1:0]  arb_req_bank_oh;
+  logic [PAIR_N/2-1:0]         arb_pair_eq;
   logic [NBANK*K*ROW_LO_N-1:0] arb_bank_rd_lo;
   logic [NBANK*K*ROW_HI_N-1:0] arb_bank_rd_hi;
   logic [NBANK*K-1:0]          arb_rd_sel     [NREQ];
   logic [NREQ-1:0]             arb_req_ok;
 
-  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N)) u_arb (
-    .req_valid  (arb_req_valid),
-    .req_preg   (arb_req_preg),
-    .bank_rd_lo (arb_bank_rd_lo),
-    .bank_rd_hi (arb_bank_rd_hi),
-    .rd_sel     (arb_rd_sel),
-    .req_ok     (arb_req_ok)
+  always_comb begin
+    for (int r = 0; r < NREQ; r++)
+      for (int b = 0; b < NBANK; b++)
+        arb_req_bank_oh[r][b] = (arb_req_preg[r][BANK_W-1:0] == BANK_W'(b));
+    for (int k = 0; k < PAIR_N / 2; k++)
+      arb_pair_eq[k] = (arb_req_preg[2*k] == arb_req_preg[2*k + 1]);
+  end
+
+  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_arb (
+    .req_valid   (arb_req_valid),
+    .req_preg    (arb_req_preg),
+    .req_bank_oh (arb_req_bank_oh),
+    .pair_eq     (arb_pair_eq),
+    .bank_rd_lo  (arb_bank_rd_lo),
+    .bank_rd_hi  (arb_bank_rd_hi),
+    .rd_sel      (arb_rd_sel),
+    .req_ok      (arb_req_ok)
   );
 
   function automatic int arb_dup_group(int r);

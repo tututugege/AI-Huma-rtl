@@ -238,6 +238,7 @@ module back_top
   logic [PRF_IDX_WIDTH-1:0]      iss_awake_cancel_preg [ALU_NUM];
 
   // ---- iss_rr_reg -> prf ----
+  localparam int N_INT_RD = 2 * ALU_NUM + LSU_AGU_COUNT + LSU_SDU_COUNT;
   logic [ISSUE_WIDTH-1:0]        rr_raw_valid;
   logic [ISSUE_WIDTH-1:0]        rr_valid;
   isu_uop_t                      rr_uop       [ISSUE_WIDTH];
@@ -247,6 +248,18 @@ module back_top
   logic [ISSUE_WIDTH-1:0]        rr_src2_lsubyp;
   logic [ISSUE_WIDTH-1:0]        rr_src1_wbbyp;
   logic [ISSUE_WIDTH-1:0]        rr_src2_wbbyp;
+  logic [N_INT_RD-1:0]           rr_rf_req_valid;
+  logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
+  logic [ALU_NUM-1:0]            rr_pair_eq;
+  logic                          rr_std0_borrow;
+  logic [LDQ_IDX_WIDTH-1:0]      rr_ld_ldq_idx  [LSU_LDU_COUNT];
+  logic [ROB_IDX_WIDTH-1:0]      rr_ld_rob_idx  [LSU_LDU_COUNT];
+  logic [LSU_LDU_COUNT-1:0]      rr_ld_rob_flag;
+  for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_rr_ld
+    assign rr_ld_ldq_idx[k]  = rr_uop[IQ_AGU_PORT_BASE + k].ldq_idx;
+    assign rr_ld_rob_idx[k]  = rr_uop[IQ_AGU_PORT_BASE + k].rob_idx;
+    assign rr_ld_rob_flag[k] = rr_uop[IQ_AGU_PORT_BASE + k].rob_flag;
+  end
 
   // ---- prf -> exu / ftq / isu ----
   logic [5:0]                    ftq_prf_pc_req_ftq_idx    [FTQ_PRF_PC_PORT_NUM];
@@ -518,7 +531,9 @@ module back_top
     .rr_raw_valid(rr_raw_valid), .rr_valid(rr_valid), .rr_uop(rr_uop),
     .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp),
     .rr_src1_lsubyp(rr_src1_lsubyp), .rr_src2_lsubyp(rr_src2_lsubyp),
-    .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp)
+    .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
+    .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
+    .rr_pair_eq(rr_pair_eq), .rr_std0_borrow(rr_std0_borrow)
   );
 
   // ================= prf
@@ -535,6 +550,8 @@ module back_top
     .iss2prf_src1_byp(rr_src1_byp), .iss2prf_src2_byp(rr_src2_byp),
     .iss2prf_src1_lsubyp(rr_src1_lsubyp), .iss2prf_src2_lsubyp(rr_src2_lsubyp),
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
+    .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
+    .iss2prf_pair_eq(rr_pair_eq), .iss2prf_std0_borrow(rr_std0_borrow),
     .ftq_prf_pc_resp_next_pc(ftq_prf_pc_resp_next_pc),
     .ftq_prf_pc_resp_pc(ftq_prf_pc_resp_pc),
     .ftq_prf_pc_resp_pred_taken(ftq_prf_pc_resp_pred_taken),
@@ -740,6 +757,7 @@ module back_top
     .mmu2lsu_resp_mmio(mmu2lsu_resp_mmio),
     .mmu2lsu_resp_result(mmu2lsu_resp_result), .mmu2lsu_resp_valid(mmu2lsu_resp_valid),
     .exe2lsu_agu(exe2lsu_agu),
+    .rr_ld_ldq_idx(rr_ld_ldq_idx), .rr_ld_rob_idx(rr_ld_rob_idx), .rr_ld_rob_flag(rr_ld_rob_flag),
     .exe2lsu_sdu_req_uop_result(exe2lsu_sdu_req_uop_result),
     .exe2lsu_sdu_req_uop_rob_flag(exe2lsu_sdu_req_uop_rob_flag),
     .exe2lsu_sdu_req_uop_rob_idx(exe2lsu_sdu_req_uop_rob_idx),

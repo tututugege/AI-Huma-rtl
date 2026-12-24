@@ -32,6 +32,9 @@ module lp_core
   input  lp_std_t             sdw [NSD],
   input  lp_agu_ld_t          agl [NLD],
   input  lp_agu_st_t          ags [NST],
+  input  logic [LMW-1:0]      rr_ld_ldq_idx  [NLD],
+  input  logic [ROBW-1:0]     rr_ld_rob_idx  [NLD],
+  input  logic [NLD-1:0]      rr_ld_rob_flag,
   // peripheral response
   input  logic                periph_is_mmio,
   input  logic [XLEN_BITS-1:0]         periph_rdata,
@@ -249,9 +252,10 @@ module lp_core
   lp_l3 u_l3 (.clk(clk), .rst_n(rst_n), .wbd_v(wbd_v), .wbd_idx(wbd_idx), .wbd_hasdata(wbd_hasdata),
               .wbd_data(wbd_data), .wb3_st(wb3_st), .wbw_v(wbw_v), .wbw_idx(wbw_idx), .wbw_hd(wbw_hd),
               .wbw_data(wbw_data));
+  logic [7:0]      ag_pc8 [NLD];
   lp_wake u_wake (.clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
                   .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
-                  .l1(l1), .ld_retry_busy(ld_retry_busy),
+                  .l1(l1), .ag_pc8(ag_pc8), .ld_retry_busy(ld_retry_busy),
                   .pl12(pl12_q), .pl2b_idx(pl2b_idx), .pipe_st(pipe_st), .ldq_q(ldq_q),
                   .wbd_v(wbd_v), .wbd_idx(wbd_idx), .wbd_l2b_ep(wbd_l2b_ep),
                   .wbw_v(wbw_v), .wbw_idx(wbw_idx), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
@@ -297,7 +301,6 @@ module lp_core
   logic [EPW-1:0]       ag_epoch [NLD];
   logic [NLD-1:0]       ag_ss_v;
   logic [SSIDW-1:0]     ag_ssid [NLD];
-  logic [7:0]           ag_pc8 [NLD];
   logic [MDPW-1:0]      ag_mdp [NLD];
   logic [NST-1:0]       s1_v, s1_replay, tl_s_miss;
   logic [SQW-1:0]       s1_stq [NST];
@@ -389,10 +392,11 @@ module lp_core
     for (int i = 0; i < NDIS_LD; i++) dis_ldw_act[i] = dis_ldw[i];
   end
 
-  lp_ldmeta u_ldmeta (
+  lp_ldmeta #(.USE_RR_PRE(1'b1)) u_ldmeta (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
     .dis(dis_ldw_act), .agl(agl),
+    .rr_ldq_idx(rr_ld_ldq_idx), .rr_rob_idx(rr_ld_rob_idx), .rr_rob_flag(rr_ld_rob_flag),
     .ag_acc(ag_acc), .ag_meta(ag_meta), .meta_empty(meta_empty), .meta_free_cnt(meta_free_cnt)
   );
 

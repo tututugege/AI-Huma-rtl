@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C comp
 
 # lsu 设计文档
 
+> **2026-12-24 `rtl/w7c-prf-exu`（Wave 7 W7-C：Wall #5b RR 级 `lp_ldmeta` 预读 + `lp_wake` 预测器并行索引，0 周期变化）**：
+> - `lsu` / `lp_core` / `lp_ldmeta`（`USE_RR_PRE=1`）新增 RR 级纯 FF 输入 `rr_ld_ldq_idx / rob_idx / rob_flag [NLD]`（来自 `u_iss_rr` 口 `6..9`）：提前 1 拍在 RR 级完成 64:1 `meta_q` 读出与 9-bit ROB 号比对，锁存为 `pre_meta_q[NLD]`（`pc/mdp/ss_v/ssid`）与 `pre_match_q[NLD]`（附 SVA 逐拍比对原 64:1 读出恒等）；EX 级 `ag_acc[p] = agl[p].v && pre_match_q[p]`（1 级门）且 `ag_meta[p]` 为纯 FF，彻底移除 EX 级 `u_ldmeta` 64:1 MUX 与 9-bit 比较器；
+> - `lp_wake` 新增纯 FF 输入 `ag_pc8[NLD]`，将 256:1 `l1_hit_pred_q` 预测器索引由 `l1[p].pc8` 改为直连 `ag_pc8[p]`（重放路径 `l1[p].replay` 恒短路为 1，0 周期等价），使 `l1_hit_pred_q` 与 `lp_l1` 完全并行。
+
 ## 1. 职责
 
 访存单元：4 条 load 流水线、3 个 STA 口、2 个 STD 口（`LSU_SDU_COUNT = 2`）、5 个物理 AGU 口（其中 2 个 load/STA 共用），拆表后的 load 侧（`lp_ldmeta[64]` + `ReplayQueue[24]` + 侧挂 `lp_rawq[64]`）与 64 项 STQ、4×64B 后提交 `Micro-WCB`（`lp_wcb`）。每拍做这些事：

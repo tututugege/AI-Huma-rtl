@@ -135,10 +135,20 @@ module lsu_eq_top #(
     end
   end
 
+  logic [LMW-1:0]  dut_rr_ldq_idx [NLD];
+  logic [ROBW-1:0] dut_rr_rob_idx [NLD];
+  always_comb begin
+    for (int p = 0; p < NLD; p++) begin
+      dut_rr_ldq_idx[p] = '0;
+      dut_rr_rob_idx[p] = '0;
+    end
+  end
+
   lp_ldmeta u_dut_ldmeta (
     .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
     .dis(dut_dis_ld), .agl(dut_agl),
+    .rr_ldq_idx(dut_rr_ldq_idx), .rr_rob_idx(dut_rr_rob_idx), .rr_rob_flag('0),
     .ag_acc(dut_ag_acc), .ag_meta(dut_ag_meta),
     .meta_empty(dut_meta_empty), .meta_free_cnt(dut_meta_free_cnt)
   );

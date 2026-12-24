@@ -19,6 +19,7 @@ module lp_wake
   input  logic [ROBW-1:0]     dec_rob_idx,
   input  logic                dec_rob_flag,
   input  lp_l1in_t            l1 [NLD],
+  input  logic [7:0]          ag_pc8 [NLD],          // W7-C: pure-FF RR-pre-read pc8 for parallel L1 hit pred lookup
   input  logic [NLD-1:0]      ld_retry_busy,
   input  lp_pl12_t            pl12 [NLD],
   input  logic [LQW-1:0]      pl2b_idx [NLD],
@@ -88,7 +89,8 @@ module lp_wake
       logic [PRFW-1:0] l2a_preg, l2b_preg;
 
       // [0..NLD-1]: f7st L1 speculative wakeup from registered AGU/RP slot
-      l1_pred_ok  = l1[p].replay || l1_hit_pred_q[l1[p].pc8][1];
+      // W7-C: index l1_hit_pred_q directly by pure-FF ag_pc8[p] in parallel with lp_l1 (replay short-circuits to 1)
+      l1_pred_ok  = l1[p].replay || l1_hit_pred_q[ag_pc8[p]][1];
       l1_sw_out   = l1[p].v && !l1[p].no_l1_spec && !ld_retry_busy[p] && l1_pred_ok &&
                     (l1[p].dest != '0);
       l1_sw_w[p]  = l1_sw_out && !flush &&

@@ -10,7 +10,9 @@ module lp_ldmeta
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import ttg_util_pkg::ttg_rob_younger;
-(
+#(
+  parameter bit USE_RR_PRE = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -18,8 +20,11 @@ module lp_ldmeta
   input  logic [ROBW-1:0]     dec_rob_idx,
   input  logic                dec_rob_flag,
   input  lp_dis_ld_t          dis [NDIS_LD],
-  /* verilator lint_off UNUSEDSIGNAL */  // only v / ldq / rob_idx / rob_flag are read from agl
+  /* verilator lint_off UNUSEDSIGNAL */  // only v / ldq (/ rob_idx / rob_flag when !USE_RR_PRE) are read from agl
   input  lp_agu_ld_t          agl [NLD],
+  input  logic [LMW-1:0]      rr_ldq_idx  [NLD],  // W7-C: RR-stage pure-FF ldq_idx (used when USE_RR_PRE == 1)
+  input  logic [ROBW-1:0]     rr_rob_idx  [NLD],
+  input  logic [NLD-1:0]      rr_rob_flag,
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [NLD-1:0]      ag_acc,
   output lp_ldmeta_t          ag_meta [NLD],
@@ -34,18 +39,104 @@ module lp_ldmeta
 
   always_comb begin
     for (int m = 0; m < LM; m++) meta_empty[m] = !meta_q[m].v;
-    for (int p = 0; p < NLD; p++) begin
-      lp_ldmeta_t cur_m;
-      cur_m      = meta_q[agl[p].ldq];
-      ag_acc[p]  = agl[p].v && cur_m.v &&
-                   (cur_m.rob_idx == agl[p].rob_idx) && (cur_m.rob_flag == agl[p].rob_flag);
-      ag_meta[p] = cur_m;
-    end
   end
 
   logic [LM-1:0]      ag_clr, dis_we;
   logic [NDIS_LD-1:0] dis_v_act;
   lp_dis_ld_t         dis_sel [LM];
+
+  if (USE_RR_PRE) begin : g_rr_pre
+    // W7-C: Pre-read meta_q[rr_ldq_idx] in RR stage (1 cycle before EX AGU) and register payload + ROB match,
+    // eliminating the 64:1 meta_q mux and 9b comparator from the EX-stage wakeup / DTLB critical path.
+    logic [NLD-1:0]    pre_match_q, pre_match_d;
+    logic [31:0]       pre_pc_q   [NLD], pre_pc_d   [NLD];
+    logic [MDPW-1:0]   pre_mdp_q  [NLD], pre_mdp_d  [NLD];
+    logic [NLD-1:0]    pre_ss_v_q, pre_ss_v_d;
+    logic [SSIDW-1:0]  pre_ssid_q [NLD], pre_ssid_d [NLD];
+
+    always_comb begin
+      for (int p = 0; p < NLD; p++) begin
+        ag_acc[p]          = agl[p].v && pre_match_q[p];
+        ag_meta[p]         = '0;
+        ag_meta[p].v       = pre_match_q[p];
+        ag_meta[p].pc      = pre_pc_q[p];
+        ag_meta[p].mdp     = pre_mdp_q[p];
+        ag_meta[p].ss_v    = pre_ss_v_q[p];
+        ag_meta[p].ssid    = pre_ssid_q[p];
+      end
+    end
+
+    always_comb begin
+      for (int p = 0; p < NLD; p++) begin
+        lp_ldmeta_t rr_m;
+        rr_m           = meta_q[rr_ldq_idx[p]];
+        pre_match_d[p] = !flush && rr_m.v && !ag_clr[rr_ldq_idx[p]] &&
+                         (rr_m.rob_idx == rr_rob_idx[p]) && (rr_m.rob_flag == rr_rob_flag[p]);
+        pre_pc_d[p]    = rr_m.pc;
+        pre_mdp_d[p]   = rr_m.mdp;
+        pre_ss_v_d[p]  = rr_m.ss_v;
+        pre_ssid_d[p]  = rr_m.ssid;
+      end
+    end
+
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        pre_match_q <= '0;
+        pre_ss_v_q  <= '0;
+        for (int p = 0; p < NLD; p++) begin
+          pre_pc_q[p]   <= '0;
+          pre_mdp_q[p]  <= '0;
+          pre_ssid_q[p] <= '0;
+        end
+      end else begin
+        pre_match_q <= pre_match_d;
+        pre_ss_v_q  <= pre_ss_v_d;
+        for (int p = 0; p < NLD; p++) begin
+          pre_pc_q[p]   <= pre_pc_d[p];
+          pre_mdp_q[p]  <= pre_mdp_d[p];
+          pre_ssid_q[p] <= pre_ssid_d[p];
+        end
+      end
+    end
+
+`ifndef SYNTHESIS
+    lp_ldmeta_t     ref_m_chk   [NLD];
+    logic [NLD-1:0] ref_acc_chk;
+    always_comb begin
+      for (int p = 0; p < NLD; p++) begin
+        ref_m_chk[p]   = meta_q[agl[p].ldq];
+        ref_acc_chk[p] = agl[p].v && ref_m_chk[p].v &&
+                         (ref_m_chk[p].rob_idx == agl[p].rob_idx) &&
+                         (ref_m_chk[p].rob_flag == agl[p].rob_flag);
+      end
+    end
+    always_ff @(posedge clk) begin
+      if (rst_n) begin
+        for (int p = 0; p < NLD; p++) begin
+          assert (ag_acc[p] == ref_acc_chk[p])
+            else $error("[lp_ldmeta] W7-C RR pre-read ag_acc[%0d]=%0b != ref=%0b (ldq=%0d)",
+                        p, ag_acc[p], ref_acc_chk[p], agl[p].ldq);
+          if (ref_acc_chk[p]) begin
+            assert ((ag_meta[p].pc == ref_m_chk[p].pc) && (ag_meta[p].mdp == ref_m_chk[p].mdp) &&
+                    (ag_meta[p].ss_v == ref_m_chk[p].ss_v) && (ag_meta[p].ssid == ref_m_chk[p].ssid))
+              else $error("[lp_ldmeta] W7-C RR pre-read ag_meta[%0d] mismatch (ldq=%0d)", p, agl[p].ldq);
+          end
+        end
+      end
+    end
+`endif
+  end else begin : g_ex_read
+    always_comb begin
+      for (int p = 0; p < NLD; p++) begin
+        lp_ldmeta_t cur_m;
+        cur_m      = meta_q[agl[p].ldq];
+        ag_acc[p]  = agl[p].v && cur_m.v &&
+                     (cur_m.rob_idx == agl[p].rob_idx) && (cur_m.rob_flag == agl[p].rob_flag);
+        ag_meta[p] = cur_m;
+      end
+    end
+  end
+
   always_comb begin
     ag_clr = '0;
     dis_we = '0;

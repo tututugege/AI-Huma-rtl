@@ -19,6 +19,8 @@ module eq_top import ttg_cfg_pkg::*; #(
 
   logic [NREQ-1:0]               req_valid;
   logic [INT_W-1:0]              req_preg   [NREQ];
+  logic [NREQ-1:0][NBANK-1:0]    req_bank_oh;
+  logic [PAIR_N/2-1:0]           pair_eq;
   logic [NBANK*K*ROW_LO_N-1:0]   bank_rd_lo_flat;
   logic [NBANK*K*ROW_HI_N-1:0]   bank_rd_hi_flat;
   logic [ROW_LO_N-1:0]           bank_rd_lo [NBANK][K];
@@ -26,13 +28,23 @@ module eq_top import ttg_cfg_pkg::*; #(
   logic [NBANK*K-1:0]            rd_sel     [NREQ];
   logic [NREQ-1:0]               req_ok;
 
-  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N)) u_dut (
-    .req_valid  (req_valid),
-    .req_preg   (req_preg),
-    .bank_rd_lo (bank_rd_lo_flat),
-    .bank_rd_hi (bank_rd_hi_flat),
-    .rd_sel     (rd_sel),
-    .req_ok     (req_ok)
+  always_comb begin
+    for (int r = 0; r < NREQ; r++)
+      for (int b = 0; b < NBANK; b++)
+        req_bank_oh[r][b] = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+    for (int k = 0; k < PAIR_N / 2; k++)
+      pair_eq[k] = (req_preg[2*k] == req_preg[2*k + 1]);
+  end
+
+  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_dut (
+    .req_valid   (req_valid),
+    .req_preg    (req_preg),
+    .req_bank_oh (req_bank_oh),
+    .pair_eq     (pair_eq),
+    .bank_rd_lo  (bank_rd_lo_flat),
+    .bank_rd_hi  (bank_rd_hi_flat),
+    .rd_sel      (rd_sel),
+    .req_ok      (req_ok)
   );
 
   for (genvar b = 0; b < NBANK; b++) begin : g_unp_b

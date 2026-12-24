@@ -20,10 +20,17 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
   parameter int ROW_LO_W = ROW_W / 2,
   parameter int ROW_HI_W = ROW_W - ROW_LO_W,
   parameter int ROW_LO_N = 1 << ROW_LO_W,
-  parameter int ROW_HI_N = 1 << ROW_HI_W
+  parameter int ROW_HI_N = 1 << ROW_HI_W,
+  parameter bit PRE_DEC  = 1'b0,
+  parameter int N_PAIRS  = (PAIR_N > 1) ? (PAIR_N / 2) : 1,
+  parameter logic [N_PAIRS-1:0] PRE_PAIR_MASK = {N_PAIRS{1'b1}}
 ) (
   input  logic [NREQ-1:0]             req_valid,
   input  logic [INT_W-1:0]            req_preg   [NREQ],
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: used only when PRE_DEC == 1
+  input  logic [NREQ-1:0][NBANK-1:0]  req_bank_oh,
+  input  logic [N_PAIRS-1:0]          pair_eq,
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [NBANK*K*ROW_LO_N-1:0] bank_rd_lo,
   output logic [NBANK*K*ROW_HI_N-1:0] bank_rd_hi,
   output logic [NBANK*K-1:0]          rd_sel     [NREQ],
@@ -70,8 +77,12 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
     assign row_2d_oh[r] = {ROW_HI_N'(1) << r_hi, ROW_LO_N'(1) << r_lo};
 
     if (NJ > 0) begin : g_dup
-      for (genvar m = 0; m < NJ; m++) begin : g_cmp
-        assign dup_cmp[OFF + m] = req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+      if (PRE_DEC && (r < PAIR_N) && PRE_PAIR_MASK[r / 2]) begin : g_pair_pre
+        assign dup_cmp[OFF] = req_valid[J0] & pair_eq[r / 2];
+      end else begin : g_cmp_all
+        for (genvar m = 0; m < NJ; m++) begin : g_cmp
+          assign dup_cmp[OFF + m] = req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+        end
       end
       assign no_dup[r] = !(|dup_cmp[OFF +: NJ]);
     end else begin : g_nodup
@@ -98,7 +109,11 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       logic [NREQ-1:0] grant_oh [K];
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        if (PRE_DEC) begin : g_breq_pre
+          assign b_req[r] = req_valid[r] & req_bank_oh[r][b];
+        end else begin : g_breq_dec
+          assign b_req[r] = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        end
         assign is_unique[r] = b_req[r] && no_dup[r];
       end
       assign b_req_hi[b] = b_req[NREQ-1:K];
@@ -351,7 +366,11 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       /* verilator lint_on UNUSEDSIGNAL */
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        if (PRE_DEC) begin : g_breq_pre
+          assign b_req[r] = req_valid[r] & req_bank_oh[r][b];
+        end else begin : g_breq_dec
+          assign b_req[r] = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        end
         assign is_unique[r] = b_req[r] && no_dup[r];
       end
 

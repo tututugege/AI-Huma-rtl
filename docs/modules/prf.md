@@ -9,6 +9,10 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 # prf 设计文档
 
+> **2026-12-24 `rtl/w7c-prf-exu`（Wave 7 W7-C：Wall #1 纯 FF 入口 + `prf_bypass` 去串链优化，0 周期变化）**：
+> - `prf` 接收来自 `iss_rr_reg` 的纯 FF 预译码信号 `iss2prf_rf_req_valid[19]`、`iss2prf_bank_oh[19][4]`、`iss2prf_pair_eq[5:2]`（`PRE_PAIR_MASK=6'b111100`）与 `iss2prf_std0_borrow`（附 SVA 恒等断言），使 `prf_bank_arb` 在 `t=0` 直接从纯 FF 启动（跳过 `prf.sv` 6 层 `rf_req_valid` 资格化、4×2→4 bank 译码与口 0..3 8-bit 同 uop 比较器）；
+> - `prf_bypass` 改由 `non_fu_en && !wb_any` 直接门控 4-bit `rf_k_sel` 与 11-bit `wb_hits`（消去 64-bit `early_data` 选通），将 `lsu_byp_valid` 移至 `lsu_tag_ok` 末级单门并直传原始 `lsu_byp_valid`（消去 `lsu_byp_int_v` 串联门），末级改为清晰的 2:1 `lsu_any ? lsu_data : early_data` 与 `use_fu ? fu_data : non_fu_data` 选择结构，避免 `compile_ultra` 将 37 路旁路压成 12 层 `AOI21/OAI21` 串链。
+
 > **2026-12-20 `rtl/w4e-ipc-recovery`（Wave 4E `Rec-F`：`4-Bank × 4R/bank` 整数 PRF + 17 比较器低深度组内去重）**：
 > - `PRF_BANK_RD_PORTS` 由 3 增至 **4**（由 `make cfg` 从 `trace-model/include/config.h` 同步）：4 个 64 项整数 bank 各配 4 个 `64:1` 读口（共 `4 × 4 = 16` 个读口）；`prf_bypass` 的 `rf_sel` 独热多路器为 `16:1`（满 4 层平衡二叉树，与原 `12:1` 相同树深）；
 > - `prf_bank_arb.sv` 新增 `K == 4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树（`p1/p2/p3/p4`）与直连 `req_ok`（`r < 4` 恒为 1，并利用 `p4` 单调性直接以 `bank_not_full[j]` 旁路重复领导者授权，免串联 `no_dup[j]`）；

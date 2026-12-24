@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-24 `rtl/w7c-prf-exu`（Wave 7 W7-C：`iss_rr_reg` 预寄存 `rf_req_valid/bank_oh/pair_eq` + RR 级 `lp_ldmeta` 预读连线，0 周期变化）**：
+> - `iss_rr_reg` 在 ISS→RR 寄存器边界预寄存 `rr_rf_req_valid[19]`、`rr_bank_oh[19][4]`、`rr_pair_eq[5:2]`（口 0..3；较晚的口 4/5 仍由 `u_bank_arb` 从纯 FF 直接比较以避免拉长 ISS→RR 边界）与 `rr_std0_borrow`（均为纯 FF 输出，0 组合深度直驱 `u_prf/u_bank_arb` 与 `u_prf/u_bypass`，消除 `u_prf` 入口 6 层 `rf_req_valid` 与同 uop 8-bit 比较器）；
+> - `back_top.sv` 将 `u_iss_rr` 纯 FF 的 4 路 load AGU 元数据索引 `rr_uop[6..9].{ldq_idx, rob_idx, rob_flag}` 接入 `u_lsu`（`rr_ld_*`），使 `lp_ldmeta` 提前 1 拍在 RR 级读出 `meta_q` 并锁存，彻底旁路 EX 级 `u_ldmeta` 64:1 MUX 关键路径。
+
 > **2026-12-11 `rtl/prf-p2b-opt`（`iss_rr_reg` 新增纯 FF `src{1,2}_wbbyp` 透传）**：
 > - `iss_rr_reg` 与 `back_top.sv` 新增 `iss_src{1,2}_wbbyp` → `rr_src{1,2}_wbbyp` 连线至 `u_prf`，使 `prf_bank_arb` 入口完全纯 FF 化（0 周期变化）。
 
