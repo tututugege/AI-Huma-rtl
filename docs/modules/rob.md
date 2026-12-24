@@ -3,11 +3,16 @@ module: rob
 area: backend
 rtl: rtl/backend/rob
 model: trace-model back-end/Rob.cpp、back-end/include/Rob.h（调度单元 `back.rob`，类 `Rob`，阶段 `comb_commit`；`comb_redirect` 在 RTL 里不属于 ROB，见第 7 节）
-status: 整核周期与模型逐个相等（`rtl/rob-0cyc` `197955d`：fm_gate 78/78 零偏差 + SOC_XINIT_UNIQUE=1 + SVA、Linux 26/26 窗 PT/UP 全等、50k 拍三模式含稀疏空洞 `dis_fire` 并排等价 0 差异）
-depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` + 全 DRC, 12nm 商用工艺 9T `0.667 ns`, `ULVT=0`) WNS `−0.5891 → −0.5815 ns`（+7.6 ps）、纯内部 `reg2reg` `−0.50 → −0.34 ns`（+160 ps）、0 DRC、Leaf Cells `115,969 → 114,491`（−1.27%）、Area `41,145.98 → 41,571.79 µm²`（+1.03%）；Tier 2b `--pt-only`（2.34M cells `back_top.ddc` PrimeTime CCS STA）整块 WNS `−0.6123 → −0.6123 ns`（0.0 ps 零退化）、CPL `1.2191 → 1.2191 ns`、TNS `−77,843.91 → −77,441.20 ns`（+402.71 ns）、`u_rob` 退出 Top-100（12→0）、`rob_internal` +68.4 ps / `rob_from` +27.9 ps / `rob_to` +25.0 ps / `rob_through` +27.9 ps。（注：历史 `ed1d077` 均匀 `0.05 ns` I/O 单模块初筛为 19 层 / CPL 0.59 ns / WNS 0.00 ns / 47,583.26 µm² −1.60%，同口径基线 31 层 / 0.64 ns / −0.03 ns / 48,356.30 µm²，原 `exp093_dc` 33 层 / 0.70 ns / −0.09 ns / 54,578.50 µm²。）
+status: 整核周期与模型逐个相等（`rtl/w7e-rob`：`doc_lint=0`、`lint.sh` 42 目录+`lint_chip`+`lint_soc` 0 告警、`fm_gate` 82/82 PASS 零周期差、50k 拍四模式含故障注入 `tests/rob_w7e_eq` 0 差异）
+depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` + 全 DRC, 12nm 商用工艺 9T `0.667 ns`, `ULVT=0`, `mode=real`) WNS `−0.46 → −0.44 ns`（+20 ps，CPL `0.39 → 0.01 ns` 0 级纯透传 `ftq_rob_pc_resp_pc → rob_bcast_pc`）、TNS `−8,234.36 → −4,621.40 ns`（−43.9%, +3,612.96 ns）、DRC `1 → 0`（0 trans / 0 cap）、Area `36,176.65 → 37,668.55 µm²`（+4.12%）；目标 41 级墙双半程均退出 Top-20：Half 1 `rd_onehot_q → rob2dis_stall` `0.39 → 0.33 ns`（13→6 级，slack `−0.46 → −0.40 ns`），Half 2 `dis2rob_dis_fire → uop_q` 核内延迟 **`+0.62 → +0.26 ns`**（24→10 级，**−360 ps**，slack `−0.46 → −0.26 ns`，120 ps 高扇出 `AOI22BBV1` 墙彻底消除），`rob_commit_valid` `0.47 → 0.41 ns`（slack `−0.46 → −0.43 ns`）。
 ---
 
 # rob 设计文档
+
+> **2026-12-24 Wave 7 W7-E（`rtl/w7e-rob`，斩断 41 级 `rd_onehot_q → rob2dis_stall → u_dis → dis2rob_dis_fire → rob/uop_q` 全芯片第一瓶颈墙，严格 0-cycle）**：
+> - **Half 2（`dis2rob_dis_fire → uop_q` 24 级 → ~6 级）**：利用 `dispatch`（`disbuf` 左对齐无空洞窗口 + `dispatch_fire_ctl` / `dispatch_lsu_alloc` 单调前缀）保证 `dis2rob_dis_fire` 恒为连续前缀（`fire_en[i] → fire_en[0..i-1]`，新增 `ifndef SYNTHESIS` SVA 每拍核验），彻底删除 3 级蝶形左压缩网络（`enq_gap` + `s0/s1/pack`）、`ttg_popcount(fire_en)` 与 3 级桶形旋转器；新增 8-bit 寄存一热尾 bank 视图 `tb_oh_q` 与单级 8:1 `ttg_onehot_mux`（`u_enq_rot`），将 `bank_uop`/`bank_inst_word` 数据通路与 `dis_fire` 100% 解耦（消除 `dis_fire → bank_uop` 的 32 扇出 `AOI22BBV1` 墙）；`bank_we[b] = |(enq_sel_rdy[b] & dis_fire)` 压至 2 级门，配合 `rob_bank` 内由纯 FF `bank_line` 预译码的 `bank_line_oh[l]`，使 `dis_fire → fire_we[l] → uop_q/D` 仅余 ~5–6 级门。同步以连续前缀 2 级一热 `m_fire_oh[0..8]` 替代 `ttg_popcount`，并以纯 FF 预计算的 17 路无进位净增量候选 `cnt_norm_d[-8..+8]` 配合 `delta_oh = conv(m_fire_oh, n_oh)` 并行选通 `count_d/free_d/w_in_d`，彻底将加法器移出 `n_oh` 与 `dis_fire` 双路径。
+> - **Half 1（`rd_onehot_q → rob2dis_stall` / `rob_commit_valid` / `rob_bcast_flush` 13–16 级 → ~6–10 级）**：每条 `rob_entry` 预存 3-bit 静态/写回镜像标志（`is_flush_q`、`is_alone_q`、`norm_ok0_q`，入队端在 `rob_core` 预译码仅 8 份，写回端在 `rob_wb_decode` 预归约 `sets_flush` 1-bit，SVA 逐拍核验与 `uop_q` 恒等），`rob_bank` 以 1-bit 32:1 归约直接输出 `bank_flush`/`bank_alone`/`bank_norm_ok0`，避开 48-bit `u_rd_mux` 后 `rob_is_flush_inst`/`rob_is_fence_inst`/`rob_is_wfi` 译码长链；`rob2dis_stall = |(bank_in & bank_flush)` 仅 6 级逻辑门；利用 `single_commit` 与 `group_go` 互斥不变量，将 `commit_valid[1..7]` 写为 `group_go && prefix[k]`，彻底切断 `single_commit` / `committed_store_pending` 对 `commit_valid[1..7]` 的虚假依赖。
+> - **Wave 8 展望**：本提交已严格 0-cycle 将该 41 级墙压穿；若后续 1.5 GHz 目标需要进一步压低 `rob_commit_valid` → `u_dis`/`u_ren` 跨模块路径，Wave 8 可考虑 1 拍延迟 ROB 提交释放（`commit → free` 寄存化），需同步修改 `trace-model` 并跑 SPEC06 量化 IPC 影响。
 
 > **2026-12-21 ISA 合规包 A（`rtl/isa-pkg-a`：`WFI` U 态 / `mstatus.TW=1` 检查）**：
 > - `rob.sv` / `rob_core.sv` 新增 1-bit 输入 `csr_status_mstatus_tw`（接 `csr_status_mstatus[csr_pkg::MSTATUS_TW]`）；`rob_pkg::rob_is_sys_priv_illegal()` 新增 `WFI` 合法性判定：`priv == U || (priv == S && tw)` 触发 `head_priv_illegal`，且 `rob_core.sv` 将 `bank_single_fbase[b]` 扩展为 `bank_single_base[b] && (bank_flush[b] || bank_sys_priv_illegal[b])`，确保越权 `WFI` 走 `illegal_inst` 冲刷陷入并输出准确 `mtval`/`stval`（合法 `WFI` 零周期/零关键路径影响）。
@@ -100,23 +105,24 @@ depth: Tier 2c (`rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` +
 ## 4. 结构
 
 ```
- dis2rob ─► 3 级蝶形左压缩 + 3 级桶形旋转（tail_tag_q 驱动 bank_line/bank_we）─► rob_entry[bank][line]（8 × 32 个槽）
- exu2rob / vio_req ─► rob_wb_decode + 行列分解译码（bank_oh / line_oh）─► 各 rob_entry 按 1-bit 命中信号依次应用
- rob_entry 读出：每 bank 用寄存一热 rd_onehot_q[b] 从 32 行选 1 ─► 8 bank 轻量分类 + 不旋转 stall / 50b g_rot ─► 窗口槽 0..7
- 窗口 ─► ok[k]（完成、非冲刷类、在 FTQ 8 项窗口内）─► prefix / 并行 n_oh ─► commit_valid / bank_clr
+ dis2rob ─► 单级 8:1 旋转（纯 FF tb_oh_q，与 dis_fire 100% 解耦）+ 预译码 is_flush/is_alone/norm_ok0 ─► rob_entry[bank][line]（8 × 32 个槽）
+ dis2rob_dis_fire ─► 2 级 bank_we（enq_sel_rdy）+ 预译码 bank_line_oh ─► 1 级 fire_we[l]；2 级一热 m_fire_oh + delta_oh 选预计算 17 路 cnt_norm_d
+ exu2rob / vio_req ─► rob_wb_decode（含 1b sets_flush）+ 行列分解译码（bank_oh / line_oh）─► 各 rob_entry 按 1-bit 命中信号依次应用
+ rob_entry 读出：每 bank 用寄存一热 rd_onehot_q[b] 读 1b bank_flush/bank_alone/bank_norm_ok0 + 48b u_rd_mux ─► 6 级 rob2dis_stall / 48b g_rot ─► 窗口槽 0..7
+ 窗口 ─► ok[k]（norm_ok0 + ftq_ok）─► prefix / 并行 n_oh ─► commit_valid（[1..7] 去 single_commit 依赖）/ bank_clr
         └► rob_trap_ctrl（ttg_first_set 与 flush_act 并行 + 4:1 onehot mux 选 trap_val）
- rob_core : head_tag_q / tail_tag_q / rd_onehot_q（按 bank_clr 增量左移）/ hb_oh_q（按 n_oh 直接旋转）；oldest_trap 并行年龄矩阵
+ rob_core : head_tag_q / tail_tag_q / rd_onehot_q（按 bank_clr 增量左移）/ hb_oh_q / tb_oh_q；oldest_trap 并行年龄矩阵
 ```
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `rob.sv` | 207 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
-| `rob_core.sv` | 620 | 紧凑 ROB 的核心：窗口读出、8-bank 轻量分类与不旋转 stall、寄存化容量/窗口镜像、3 级蝶形左压缩 + 3 级桶形旋转入队、环形几何误预测恢复、增量一热指针次态、并行年龄矩阵 `oldest_trap`；例化 8 个 `rob_bank` 与 8 bank 指令字 SRAM（`ROB_INST_WORD`，接入 `rst_sw_addr`） |
-| `rob_bank.sv` | 72 | 单个 ROB bank（32 个 `rob_entry` 槽 + 局部 32:1 `ttg_onehot_mux` 读出），将 `rob_core` 顶层胶水端口与扇出缩减 ~8× |
-| `rob_entry.sv` | 67 | 一个槽（valid + `rob_entry_t`）的次态：按预译码 `wb_hit` 应用写回、按 `vio_idx_hit`/`vio_flag` 与末级 `vio_valid` 置 `flush_self`、标记最后一条、入队、清除 |
-| `rob_wb_decode.sv` | 20 | 每个写回口翻成事件 `rob_event_t`（写哪个字段、置哪个完成位） |
-| `rob_trap_ctrl.sv` | 108 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、并行 `ttg_first_set` 原因优先级、4:1 one-hot mux `trap_val`、`pc` |
-| `pkg/rob_pkg.sv` | 172 | 槽结构 `rob_entry_t`、写回结构、指令分类函数、完成组、事件应用函数 |
+| `rob.sv` | 218 | 顶层：平铺端口 <-> 结构体，实例化 `rob_core`；F/D 的 fflags / fs_dirty 累加 |
+| `rob_core.sv` | 702 | 紧凑 ROB 的核心：窗口读出、1-bit 预存标志直通 `rob2dis_stall`/提交判决、寄存化容量/窗口镜像、纯 FF `tb_oh_q` 单级 8:1 旋转入队 + 连续前缀 2 级 `bank_we`/`m_fire_oh`、17 路无进位 `delta_oh` 计数次态、环形几何误预测恢复、增量一热指针次态、并行年龄矩阵 `oldest_trap`；例化 8 个 `rob_bank` 与 8 bank 指令字 SRAM（`ROB_INST_WORD`，接入 `rst_sw_addr`） |
+| `rob_bank.sv` | 106 | 单个 ROB bank（32 个 `rob_entry` 槽 + 局部 32:1 `ttg_onehot_mux` 读出 + 预译码 `bank_line_oh` + 1-bit `bank_flush/alone/norm_ok0` 归约） |
+| `rob_entry.sv` | 115 | 一个槽（valid + `rob_entry_t` + 3-bit `is_flush_q/is_alone_q/norm_ok0_q` 镜像）的次态：按预译码 `wb_hit` 应用写回、按 `vio_idx_hit`/`vio_flag` 与末级 `vio_valid` 置 `flush_self`、标记最后一条、入队、清除 |
+| `rob_wb_decode.sv` | 20 | 每个写回口翻成事件 `rob_event_t`（写哪个字段、置哪个完成位、1-bit `sets_flush` 预归约） |
+| `rob_trap_ctrl.sv` | 110 | 队头单独退休时的冲刷（含 `flush_self` 重取本 PC）、并行 `ttg_first_set` 原因优先级、4:1 one-hot mux `trap_val`、`pc` |
+| `pkg/rob_pkg.sv` | 185 | 槽结构 `rob_entry_t`、写回结构、指令分类函数、完成组、事件应用函数 |
 
 紧凑核的几点：
 
@@ -210,6 +216,8 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 `ROB_NUM`、`ROB_BANK_NUM`、`ROB_LINE_NUM`、`COMMIT_WIDTH`、`DECODE_WIDTH`、`ROB_WB_WIDTH`、`ROB_WB_*_BASE`（写回通道到完成组）。`ebreak` 总是报断点异常（没有开关）。
 
 ## 10. 变更记录
+
+- 2026-12-24（`rtl/w7e-rob`，Wave 7 W7-E 严格 0-cycle 斩断 41 级 `rd_onehot_q → rob2dis_stall → u_dis → dis2rob_dis_fire → rob/uop_q` 墙）：① 删除 3 级蝶形左压缩网络与 3 级桶形旋转器，利用 `dispatch` 连续前缀 `dis_fire` 不变量（SVA `g_sva_pfx` 逐拍核验）改由纯 FF `tb_oh_q` 单级 8:1 `u_enq_rot` 旋转 `bank_uop`/`bank_inst_word`（100% 脱离 `dis_fire`）、2 级 `bank_we[b] = |(enq_sel_rdy[b] & dis_fire)` + `rob_bank` 预译码 `bank_line_oh` 驱动 `fire_we[l]`，并以 2 级 `m_fire_oh` + 17 路无进位 `delta_oh` 选通纯 FF 预计算的 `cnt_norm_d[-8..+8]`；② 每条 `rob_entry` 预存 3-bit 镜像标志 `is_flush_q`/`is_alone_q`/`norm_ok0_q`（写回端 `rob_event_t.sets_flush` 1-bit 预归约，SVA 逐拍核验），`rob_bank` 1-bit 32:1 归约直出 `bank_flush`/`bank_alone`/`bank_norm_ok0`，且 `commit_valid[1..7]` 去 `single_commit` 依赖。Tier 2c DC（Wave 6 `rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` + 全 DRC, `0.667 ns`, `ULVT=0`）：WNS `−0.46 → −0.44 ns`（CPL `0.39 → 0.01 ns`）、TNS `−8,234.36 → −4,621.40 ns`（−43.9%）、DRC `1 → 0`、Area `36,176.65 → 37,668.55 µm²`（+4.12%）；`rd_onehot_q → rob2dis_stall` `0.39 → 0.33 ns`（13→6 级）、`dis2rob_dis_fire → uop_q` 核内延迟 `+0.62 → +0.26 ns`（−360 ps, 24→10 级，slack `−0.46 → −0.26 ns`）、`rob_commit_valid` `0.47 → 0.41 ns`。全门禁：`doc_lint=0`、`lint=0`、`fm_gate 82/82 PASS` 0 周期差、`tests/rob_w7e_eq/run.sh` 50k 拍四模式（`sim`/`-DSYNTHESIS`/`xinit`/`fault_inj`）全通。
 
 - 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D01/D02/D05/D07`）：`rob_entry_t` 保持零额外 FF 位宽（不增加 256 项表项面积与 `rd_onehot_q` 负载）；在 `rob_core` / `rob_trap_ctrl` 队头提交点结合已提交 0 级寄存器信号 `csr_status_privilege`/`mstatus.TVM`/`mstatus.TSR` 判定 `head_priv_illegal`（`MRET`/`SRET`/`SFENCE.VMA` 由 per-bank `itype` 判定；`INST_CSR` 在独占执行完成前已就绪的 `ROB_INST_WORD` SRAM 输出寄存器 `head_inst_word` 上经单一 12-bit 译码器 `rob_is_csr_word_illegal` 判定）；合法路径严格 0 周期影响，越权路径走 `SEL_ILLEGAL` 输出精确 `head_inst_word` 作为 `tval`，并以无 `committed_store_pending` 依赖的 `head_priv_illegal` 并入 `rob_commit_uop_illegal_inst[0]` 屏蔽架构寄存器提交与 `csr_wbuf`/`sfence` 副作用。
 

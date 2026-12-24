@@ -12,6 +12,9 @@ module rob_bank
   input  logic                       bank_we,
   input  logic [ROB_LINE_IDX_W-1:0]  bank_line,
   input  rob_entry_t                 bank_uop,
+  input  logic                       bank_fire_is_flush,
+  input  logic                       bank_fire_is_alone,
+  input  logic                       bank_fire_norm_ok0,
   // commit / read
   input  logic                       bank_clr,
   input  logic [ROB_LINE_NUM-1:0]    rd_onehot,
@@ -34,8 +37,11 @@ module rob_bank
   input  logic [LSU_STA_COUNT-1:0]   vio_bank_hit,
   input  logic [ROB_LINE_NUM-1:0]    vio_line_oh [LSU_STA_COUNT],
   input  logic [LSU_STA_COUNT-1:0]   vio_flag,
-  // read output (selected window entry of this bank)
-  output logic [ROB_ENTRY_W-1:0]     bank_bits
+  // read output (selected window entry of this bank + 1-bit fast commit/stall flags)
+  output logic [ROB_ENTRY_W-1:0]     bank_bits,
+  output logic                       bank_flush,
+  output logic                       bank_alone,
+  output logic                       bank_norm_ok0
 );
 
   localparam int NL    = ROB_LINE_NUM;
@@ -43,6 +49,13 @@ module rob_bank
   localparam int SLOTW = ROB_ENTRY_W;
 
   logic [SLOTW-1:0] slot_bits [NL];
+  logic [NL-1:0]    bank_line_oh;
+  logic [NL-1:0]    slot_is_flush, slot_is_alone, slot_norm_ok0;
+
+  // Pre-decode bank_line (pure FF from tail_tag_q) so late bank_we only gates a single AND2 per line
+  always_comb begin
+    for (int l = 0; l < NL; l++) bank_line_oh[l] = (bank_line == LW'(l));
+  end
 
   for (genvar l = 0; l < NL; l++) begin : g_line
     logic                     lt_h, gt_r, is_younger;
@@ -69,16 +82,24 @@ module rob_bank
 
     rob_entry u_entry (
       .clk(clk), .rst_n(rst_n), .flush(flush),
-      .fire_we(bank_we && (bank_line == LW'(l))), .fire_uop(bank_uop),
+      .fire_we(bank_we && bank_line_oh[l]), .fire_uop(bank_uop),
+      .fire_is_flush(bank_fire_is_flush), .fire_is_alone(bank_fire_is_alone),
+      .fire_norm_ok0(bank_fire_norm_ok0),
       .commit_clr(clr_commit), .branch_clr(clr_branch), .mark_last(mark),
       .wb_hit(wb_hit), .wb_ev(wb_ev),
       .vio_valid(vio_valid), .vio_idx_hit(vio_hit), .vio_flag(vio_flag),
-      .entry_uop(slot_uop)
+      .entry_uop(slot_uop),
+      .entry_is_flush(slot_is_flush[l]),
+      .entry_is_alone(slot_is_alone[l]),
+      .entry_norm_ok0(slot_norm_ok0[l])
     );
     assign slot_bits[l] = slot_uop;
   end
 
   ttg_onehot_mux #(.N(NL), .W(SLOTW)) u_rd_mux (.sel(rd_onehot), .data(slot_bits), .out(bank_bits));
+  assign bank_flush    = |(rd_onehot & slot_is_flush);
+  assign bank_alone    = |(rd_onehot & slot_is_alone);
+  assign bank_norm_ok0 = |(rd_onehot & slot_norm_ok0);
 
 endmodule
 

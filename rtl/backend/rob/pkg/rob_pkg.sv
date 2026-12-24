@@ -78,6 +78,7 @@ package rob_pkg;
     logic                     pf_store;
     logic                     sta_clr_load;  // STA port with fault: drop pf_load if the slot has pf_store (AMO)
     logic                     illegal;
+    logic                     sets_flush;    // pre-reduced pf_inst | pf_load | pf_store | illegal
     logic [4:0]               fflags;
     logic                     fs_off;
   } rob_event_t;
@@ -158,6 +159,7 @@ package rob_pkg;
     ev.pf_store = mem_port & wb.pf_store;
     ev.sta_clr_load = is_sta & has_pf;
     ev.illegal = wb.illegal;
+    ev.sets_flush = ev.pf_inst | ev.pf_load | ev.pf_store | ev.illegal;
     ev.fflags = wb.fflags;
     ev.fs_off = wb.fs_off;
     return ev;
