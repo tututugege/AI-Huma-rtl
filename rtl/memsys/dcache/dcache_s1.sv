@@ -362,11 +362,12 @@ module dcache_s1
   for (genvar i = 0; i < NSLOT; i++) begin : g_s1_rset
     if (i < NLD) begin : g_ld_rset
       // When !req_v[i] (!ld_req_valid[i] && !retry_first[i]), s1_rd_set[i] is only sampled when pf_sel[i]==1,
-      // so defaulting to pf_head_set decouples bank_arb/pf_sel from s1_rd_set[i] -> u_arr/{rd_valid_q, rd_pf_q}.
-      wire [SET_W-1:0] ff_set = use_pend[i] ? rty_va_q[i][OFF_W +: SET_W]
-                                            : slot_va_q[i][OFF_W +: SET_W];
-      assign s1_rd_set[i] = ld_req_valid[i] ? ld_req_va[i][OFF_W +: SET_W]
-                                            : (retry_first[i] ? ff_set : pf_head_set);
+      // so pre-selecting non_real_set (independent of ld_req_valid[i]) leaves a single 2:1 mux on ld_req_valid[i].
+      wire [SET_W-1:0] non_real_set = (!blocked[i] && (rty_valid_q[i] || retry_issue[i]))
+                                      ? (rty_valid_q[i] ? rty_va_q[i][OFF_W +: SET_W]
+                                                        : slot_va_q[i][OFF_W +: SET_W])
+                                      : pf_head_set;
+      assign s1_rd_set[i] = ld_req_valid[i] ? ld_req_va[i][OFF_W +: SET_W] : non_real_set;
 `ifndef SYNTHESIS
       assert property (@(posedge clk) disable iff (!rst_n)
         s1_rd_en[i] |-> (s1_rd_set[i] == (pf_sel[i] ? pf_head_set : req_va[i][OFF_W +: SET_W])));

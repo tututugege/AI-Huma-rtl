@@ -88,8 +88,8 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | --- | ---: | --- |
 | `dcache.sv` | 528 | 顶层：只做端口适配和连线 |
 | `dcache_pkg.sv` | 88 | 常量（端口数、地址域）、`line_word`、字节使能合并函数 `line_merge_n`（replay 编码用 `memcpu_pkg::REPLAY_*`，4 路树形 PLRU 用 `ttg_util_pkg::ttg_plru4_*`） |
-| `dcache_s1.sv` | 573 | 第一级：请求选择、8 路 `addr[5:3]` word-bank 授权（含真 1RW 填充读写双拍互斥与 SWB 抢占/store 反压）、VIPT 3-Color Tag Probe P0/P1、第一级到第二级寄存器（5 槽）、填充快照、隐藏重试寄存器 |
-| `dcache_arr.sv` | 409 | 真 1RW 阵列：8×4 颗 `256×64` Data SRAM + 6 颗 `256×80` 复制 Tag SRAM（共 **38 宏**）+ 256×4 控制位/PLRU 触发器，仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
+| `dcache_s1.sv` | 592 | 第一级：请求选择、8 路 `addr[5:3]` word-bank 授权（含真 1RW 填充读写双拍互斥与 SWB 抢占/store 反压）、VIPT 3-Color Tag Probe P0/P1、第一级到第二级寄存器（5 槽）、填充快照、隐藏重试寄存器 |
+| `dcache_arr.sv` | 434 | 真 1RW 阵列：8×4 颗 `256×64` Data SRAM + 6 颗 `256×80` 复制 Tag SRAM（共 **38 宏**）+ 256×4 控制位/PLRU 触发器（S2 纯 FF 直接查 `valid_q`/`pf_q`），仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
 | `dcache_swb.sv` | 437 | 4 项（`DCACHE_SWB_ENTRIES=4`）按 `(set,way)` 行合并 Load 优先 Store 写缓冲：S2 store 合并入队、空闲/抢占 bank 排空、S2 load 字节前递、S2 牺牲行驱逐合并与填充失效 |
 | `dcache_s2_ld.sv` | 154 | load 口第二级决策（纯组合） |
 | `dcache_s2_st.sv` | 109 | store 口第二级决策（纯组合） |
@@ -101,7 +101,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | `dcache_resp.sv` | 109 | 响应直通转发（`phase0` 已删除，代数等价于单拍组合发布） |
 | `dcache_cover.sv` | 149 | 仅仿真：29 条 `cover property`，统计各条路径有没有走到；没有硬件 |
 
-（`dcache_pf.sv` 486 行，见 [dcache_pf.md](dcache_pf.md)。）
+（`dcache_pf.sv` 511 行，见 [dcache_pf.md](dcache_pf.md)。）
 
 几个非平凡文件的说明：
 
@@ -181,6 +181,11 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-24（`rtl/w7a-dcache`，Wave 7 `W7-A` 严格 0 周期 S1/arr 与预取器去重时序切割）：
+  - **`dcache_arr.sv`（0 周期）**：移除 S1 侧 `rd_valid_q` / `rd_pf_q` 预寄存与 `20×8b` `pfc_clr` 前递比较器，改为在 S2 直接由纯 FF `rd_set[k]`（`slot_va_q`/`slot_addr_q`）经平衡 4 色 × 64:1 树读纯 FF `valid_q` / `pf_q`（store 槽 `rd_pf` 恒 0；附仿真 SVA 与旧 S1 锁存值逐拍等价核对）。彻底消除 `exu → lsu → dcache_s1 → u_arr/{rd_pf_q, rd_valid_q}` 晚期 256:1 mux 路径（Wave 6 Wall #5a，`1.0726 ns`），S2 内 `valid_q`/`pf_q` 读早于 Tag SRAM + 20b 比较且节省 40 颗触发器。
+  - **`dcache_s1.sv`（0 周期）**：在 `g_ld_rset` 中提取与 `ld_req_valid[i]` 无关的 `non_real_set`，将 `ld_req_valid[i] → s1_rd_set[i]` 压缩为单级 2:1 mux。
+  - **`dcache_pf.sv`（0 周期）**：见 `dcache_pf.md`（Wave 6 Wall #3 `head_taken → reqq` 去重解耦）。
+  - **实测结果**：`tests/w7a_dcache_eq/run.sh`（`tb_arr_pf_eq` 50k 拍 86,648 次校验 / 1,659 次同组 `pfc_clr` 碰撞 + `tb_pf_reqq_eq` 50k 拍 + `dcache_pf_eq` 100k×2 种子 sim/synth + 4/4 定向故障注入）全过，`tests/l1d_vipt_eq/run.sh --with-faults` 6/6 + 3/3 故障注入全过；`doc_lint` 0 错误、`lint.sh` 42 目录 + `lint_chip` + `lint_soc` 0 告警、8T `fm_gate`（FM+SVA+ASSERT+XINIT）**82/82 PASS 且 0 周期差**。12nm 商用工艺 Tier 2c DC（`ULVT=0`, `8C compile_ultra` 含 DRC, `0.667 ns`, `real` 38 宏, Wave 6 char `CHAR_TCL_MISSES=0`）：`dcache` WNS **`−0.47 → −0.45 ns`**（内部 CPL `0.11 ns`）、TNS **`−20,939.14 → −16,038.48 ns`（`+4,900.66 ns`, `−23.4%`）**、面积 **`256,479.8 → 256,309.9 µm²`（`−169.9 µm²`, `−0.07%`）**、`DRC=2/1`；Top-100 中 `u_pf` = **`0/100`**、`rd_pf`/`pf_q` = **`0/100`**、`rd_valid`/`valid_q` = **`0/100`**。
 - 2026-12-20（`rtl/w5d-dcache-pf`，Wave 5 `W5-D` 0 周期 S1/arr 关键路径解耦）：
   - **`dcache_s1.sv`（0 周期）**：① 提前因子化互斥优先级标志 `is_p3_probe` / `retry_first` / `is_new_ld`，用 3 项布尔式替换 `key[j] < key[i]` 数值比较器；② 利用数学恒等式 `fill_occupies_bank || swb_preempt_mask[0] || (∃j: req_v[j] && req_bank[j]==0)` 将 `pf_bank_busy` 与 `grant[0..3]` 解耦；③ 利用 `s1_rd_en[i]==0` 时 `s1_rd_set[i]` 为无关项，将 `g_ld_rset` 的 `s1_rd_set[i]` 简化为 `ld_req_valid[i] ? ld_req_va[i] : (retry_first[i] ? ff_set : pf_head_set)`（附仿真 SVA），彻底切断 `ld_req_va[0][3] → bank_arb → pf_sel[2] → s1_rd_set[2] → u_arr/{rd_valid_q, rd_pf_q}` 跨口路径。
   - **`dcache_arr.sv`（0 周期）**：将 `valid_q` / `pf_q` 256:1 读多路器显式拆分为 4 色 × 64:1 平衡两级树，并使 `pfc_clr` 掩码与 `pf_q` 读树并行计算后再做单级 `~pfc_clr` 屏蔽。

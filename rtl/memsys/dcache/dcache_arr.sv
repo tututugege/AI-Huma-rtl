@@ -87,36 +87,26 @@ module dcache_arr
     for (int s = 0; s < SETS; s++) set_any_valid[s] = |valid_q[s];
   end
 
-  // S1-registered per-slot valid/pf read (aligned with synchronous u_tag_sram read; eliminates 7x 256:1 muxes in S2).
-  // Balanced 4-color x 64:1 two-level tree with pfc_clr computed in parallel with pf_q read.
-  logic [WAYS-1:0] rd_valid_q [NSLOT];
-  logic [WAYS-1:0] rd_pf_q    [NSLOT];
-  logic [WAYS-1:0] rd_valid_d [NSLOT];
-  logic [WAYS-1:0] s1_pf_fwd  [NSLOT];
-  always_comb begin
-    for (int k = 0; k < NSLOT; k++) begin
-      logic [COLOR_W-1:0]    rc;
-      logic [PAGE_SET_W-1:0] rp;
-      logic [WAYS-1:0]       v_by_c [4];
-      logic [WAYS-1:0]       p_by_c [4];
-      logic [WAYS-1:0]       pfc_clr;
-      rc = s1_rd_set[k][SET_W-1:PAGE_SET_W];
-      rp = s1_rd_set[k][PAGE_SET_W-1:0];
-      for (int c = 0; c < 4; c++) begin
-        v_by_c[c] = valid_q[{2'(c), rp}];
-        p_by_c[c] = pf_q[{2'(c), rp}];
-      end
-      rd_valid_d[k] = v_by_c[rc];
-      pfc_clr       = '0;
-      for (int j = 0; j < NLD; j++) begin
-        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) pfc_clr[pfc_way[j]] = 1'b1;
-      end
-      s1_pf_fwd[k] = p_by_c[rc] & ~pfc_clr;
-    end
-  end
+  // S2 direct per-slot valid/pf read from pure-FF rd_set[k] (slot_va_q/slot_addr_q) and valid_q/pf_q.
+  // Eliminates late S1 exu->lsu->s1_rd_set -> 256:1 mux -> {rd_valid_q, rd_pf_q} walls (~410 ps cut)
+  // and 20x 8b pfc_clr comparators; balanced 4-color x 64:1 read in S2 arrives ~250 ps before Tag SRAM + 20b cmp.
   for (genvar k = 0; k < NSLOT; k++) begin : g_ctrl_rd
-    assign rd_valid[k] = rd_valid_q[k];
-    assign rd_pf[k]    = rd_pf_q[k];
+    wire [COLOR_W-1:0]    rc = rd_set[k][SET_W-1:PAGE_SET_W];
+    wire [PAGE_SET_W-1:0] rp = rd_set[k][PAGE_SET_W-1:0];
+    always_comb begin
+      logic [WAYS-1:0] v_by_c [4];
+      for (int c = 0; c < 4; c++) v_by_c[c] = valid_q[{2'(c), rp}];
+      rd_valid[k] = v_by_c[rc];
+    end
+    if (k < NLD) begin : g_ld_pf_rd
+      always_comb begin
+        logic [WAYS-1:0] p_by_c [4];
+        for (int c = 0; c < 4; c++) p_by_c[c] = pf_q[{2'(c), rp}];
+        rd_pf[k] = p_by_c[rc];
+      end
+    end else begin : g_st_pf_rd
+      assign rd_pf[k] = '0;
+    end
   end
   assign fs_valid = valid_q[fs_set];
   assign fs_dirty = dirty_q[fs_set];
@@ -169,10 +159,6 @@ module dcache_arr
       pf_q           <= '0;
       plru_q         <= '0;
       probe_snap_v_q <= '0;
-      for (int k = 0; k < NSLOT; k++) begin
-        rd_valid_q[k] <= '0;
-        rd_pf_q[k]    <= '0;
-      end
       for (int p = 0; p < PROBE_PORTS; p++) begin
         probe_snap_set_q[p] <= '0;
         probe_snap_wv_q[p]  <= '0;
@@ -197,12 +183,6 @@ module dcache_arr
       for (int p = 0; p < NPLRU; p++) begin
         if (plru_last[p]) plru_q[plru_set[p]] <= plru_val[p];
       end
-      for (int k = 0; k < NSLOT; k++) begin
-        if (s1_rd_en[k]) begin
-          rd_valid_q[k] <= rd_valid_d[k];
-          rd_pf_q[k]    <= s1_pf_fwd[k];
-        end
-      end
       probe_snap_v_q <= probe_rd_en;
       for (int p = 0; p < PROBE_PORTS; p++) begin
         if (probe_rd_en[p]) begin
@@ -215,11 +195,41 @@ module dcache_arr
 
 `ifndef SYNTHESIS
   logic [NSLOT-1:0] s1_rd_en_q;
-  always_ff @(posedge clk) s1_rd_en_q <= rst_n ? s1_rd_en : '0;
+  logic [WAYS-1:0]  dbg_rd_valid_q [NSLOT];
+  logic [WAYS-1:0]  dbg_rd_pf_q    [NSLOT];
+  logic [WAYS-1:0]  dbg_pfc_clr    [NSLOT];
+  always_comb begin
+    for (int k = 0; k < NSLOT; k++) begin
+      dbg_pfc_clr[k] = '0;
+      for (int j = 0; j < NLD; j++) begin
+        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) dbg_pfc_clr[k][pfc_way[j]] = 1'b1;
+      end
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      s1_rd_en_q <= '0;
+      for (int k = 0; k < NSLOT; k++) begin
+        dbg_rd_valid_q[k] <= '0;
+        dbg_rd_pf_q[k]    <= '0;
+      end
+    end else begin
+      s1_rd_en_q <= s1_rd_en;
+      for (int k = 0; k < NSLOT; k++) begin
+        if (s1_rd_en[k]) begin
+          dbg_rd_valid_q[k] <= valid_q[s1_rd_set[k]];
+          dbg_rd_pf_q[k]    <= pf_q[s1_rd_set[k]] & ~dbg_pfc_clr[k];
+        end
+      end
+    end
+  end
   for (genvar k = 0; k < NSLOT; k++) begin : g_sva_rv
     assert property (@(posedge clk) disable iff (!rst_n)
-      s1_rd_en_q[k] |-> (rd_valid_q[k] == valid_q[rd_set[k]] &&
-                         rd_pf_q[k]    == pf_q[rd_set[k]]));
+      s1_rd_en_q[k] |-> (rd_valid[k] == dbg_rd_valid_q[k]));
+    if (k < NLD) begin : g_sva_pf
+      assert property (@(posedge clk) disable iff (!rst_n)
+        s1_rd_en_q[k] |-> (rd_pf[k] == dbg_rd_pf_q[k]));
+    end
   end
   assert property (@(posedge clk) disable iff (!rst_n) !(fw_en && syn_inval_en));
 `endif

@@ -71,7 +71,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `dcache_pf.sv` | 486 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`/`xans_r_*_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]` 与五个子模块互联 |
+| `dcache_pf.sv` | 511 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`/`xans_r_*_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]`（并行 `head_taken=0/1` 去重解耦）与五个子模块互联 |
 | `dcache_pf_berti_hist.sv` | 374 | 历史表（按组全组去重）、`infl[16]`、`pfi[16]`（含 `LATEFIX` 与空槽优先分配）、`pfl[64]`、移位队列 `srchq[4]`；H1/H2 两级搜索；导出寄存 `lat_fb_q` 供 `tstride` 共享 |
 | `dcache_pf_berti_tab.sv` | 313 | 每 PC 增量表（不变）：T1a/T1b + T2 两级流水，触发读直接读寄存表 |
 | `dcache_pf_berti_gen.sv` | 165 | Berti 突发生成器：16 选 1 锦标赛树 + 1 拍 `gen_best_q` 输出寄存（Wave 4C W4-4），输出同页/跨页候选并接受顶层 `gen_ack` 握手（`xq`/`xans` 已上移至 `dcache_pf` 共享） |
@@ -121,6 +121,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 ## 10. 变更记录
 
+- 2026-12-24（`rtl/w7a-dcache`，Wave 7 `W7-A` 严格 0 周期 `reqq` 去重解耦）：将 `dcache_pf.sv` 第 4 段 `reqq` 去重与写使能拆分为纯 FF 并行预计算——并行计算 `eq_line[e] = (q_line_q[e] == push_r_line_q)`、`occ_t0`、`head_oh`、`tail_oh`（利用 `(h+1)+(c-1) ≡ h+c (mod 8)` 与 `head_taken` 无关）、`dup_t0` / `dup_t1`（仅屏蔽 `head_oh`）、`do_push_t0` / `do_push_t1`（利用 `do_push_t0 ⇒ do_push_t1` 单调性合成 `q_wr_en = wr_t0 | ({QD{head_taken}} & wr_t1)`）以及 `head_d` / `cnt_d`；晚到 `head_taken`（经 `u_dtlb → u_ptw → u_route → u_s1/pf_taken` 到达）仅过单级 2:1 选通/AO21 门，彻底消除 Wave 6 Wall #3（`17×` Top-100，`1.0671 ns` / 49 级），附 `head_taken |-> (q_cnt_q != 0)` SVA。实测：`tests/w7a_dcache_eq/run.sh`（`tb_pf_reqq_eq` 50k 拍 + `dcache_pf_eq` 100k×2 种子 + FI-1/FI-2 捕获）全过，`fm_gate` 82/82 PASS 0 周期差，12nm 商用工艺 Tier 2c DC（`CHAR_TCL_MISSES=0`）`dcache` Top-100 中 `u_pf` = **`0/100`**，TNS `−20,939.14 → −16,038.48 ns`（`−23.4%`）。
 - 2026-12-17（`rtl/pf-timely-berti`，**Timely-Berti** 统一预取器）：融合 `BertiHw + LATEFIX`、`dcache_pf_tstride`（32 项 `UniTab[32]` 无冒险 3 级流水、零除法器前导 1+8 项倒数 LUT `tSteps`、L1 Near/L2 Far 流式双生成器、无 `ts_locked` 互补优先仲裁）与纯 FF `ext_pf_r_q` 直推 L2 侧带（Berti `st==2` 与 Timely-Stride L2 Far 绕过 L1D MSHR 直入 `l2_cache` `ext_pf_q[16]`）；共享 `berti_hist` 延迟测量（1 拍寄存 `s2_pf_alloc → pfi_r_q` + `LATEFIX` + `lat_fb_q`）、`trnq[4]`、`reqq[8]` 与 `xq[8]/xans[8]`；新增 `tests/dcache_pf_eq/` 随机事件流对拍测试。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B）：`dcache_pf_berti_gen` 与 `dcache_pf` 随路携带 2-bit 虚拟页色 `vcolor = VA[13:12]`（同页候选取 `gen_vline_q[7:6]`、跨页候选经 `pf_xans_vcolor` 回填），经 `xans_q`、`push_r_vcolor_q` 与 `reqq` 队头 `head_vcolor` 送入 `dcache_s1` 预取探测与 `MSHR` 分配（2 bit/项，0 关键路径影响）。
 - 2026-12-12（`rtl/array-norm` 编码规范与 PPA 清理，同步 `trace-model` `DataPrefetcher.h`）：`dcache_pf_berti_hist.sv` 的 `srchq_q` 改为零移位 Ring Buffer，`hist_v_q`/`hptr_q` 改 packed，并将 `hist_q`（8×1344b）收敛为训练去重（`tset`）优先、搜索 H1（`sset`）共享的单一读口（`h1_go` 门控 `!trn_v || (sset == tset)`），将 1344-bit 组合读 mux 减半。

@@ -360,22 +360,45 @@ module dcache_pf
     end
   end
 
-  // ---------------- 4. reqq dedup + next state ----------------
-  logic [QW:0]   cnt_a;
-  logic [QW-1:0] head_a;
-  logic          dup, do_push;
+  // ---------------- 4. reqq dedup + next state (0-cycle late-head_taken decouple) ----------------
+  // Pre-compute pure-FF equality, occupancy for head_taken=0/1, do_push_t0/t1, write enables, and
+  // next head/cnt in parallel so late head_taken (dtlb->ptw->route->s1) traverses a single late gate/mux.
+  logic [QD-1:0] eq_line, occ_t0, head_oh, tail_oh, wr_t0, wr_t1, q_wr_en;
+  logic [QW-1:0] tail_idx, head_p1, head_d;
+  logic [QW:0]   cnt_d_t0, cnt_d_t1, cnt_d;
+  logic          dup_t0, dup_t1, do_push_t0, do_push_t1;
 
   always_comb begin
-    cnt_a  = q_cnt_q - (QW+1)'(head_taken);
-    head_a = q_head_q + QW'(head_taken);
-    dup    = 1'b0;
+    head_oh  = QD'(1) << q_head_q;
+    tail_idx = q_head_q + QW'(q_cnt_q); // invariant wrt head_taken: (h+1)+(c-1) == h+c (mod QD)
+    tail_oh  = QD'(1) << tail_idx;
     for (int e = 0; e < QD; e++) begin
-      logic [QW-1:0] pos;
-      pos = QW'(e) - head_a;
-      if (((QW+1)'(pos) < cnt_a) && (q_line_q[e] == push_r_line_q)) dup = 1'b1;
+      logic [QW-1:0] pos0;
+      pos0       = QW'(e) - q_head_q;
+      occ_t0[e]  = ((QW+1)'(pos0) < q_cnt_q);
+      eq_line[e] = (q_line_q[e] == push_r_line_q);
     end
-    do_push = push_r_v_q && !dup && (cnt_a != (QW+1)'(QD));
+    dup_t0     = |(occ_t0 & eq_line);
+    dup_t1     = |(occ_t0 & ~head_oh & eq_line);
+    do_push_t0 = push_r_v_q && !dup_t0 && (q_cnt_q != (QW+1)'(QD));
+    // Under head_taken==1, q_cnt_q in [1..QD] (SVA-checked), so cnt_a = q_cnt_q - 1 < QD always holds.
+    do_push_t1 = push_r_v_q && !dup_t1;
+    // Monotonicity: dup_t1 <= dup_t0 => do_push_t0 implies do_push_t1 => wr_t0 implies wr_t1.
+    wr_t0      = do_push_t0 ? tail_oh : '0;
+    wr_t1      = do_push_t1 ? tail_oh : '0;
+    q_wr_en    = wr_t0 | ({QD{head_taken}} & wr_t1);
+
+    head_p1    = q_head_q + QW'(1);
+    head_d     = head_taken ? head_p1 : q_head_q;
+    cnt_d_t0   = q_cnt_q + (QW+1)'(do_push_t0);
+    cnt_d_t1   = q_cnt_q - (QW+1)'(!do_push_t1);
+    cnt_d      = head_taken ? cnt_d_t1 : cnt_d_t0;
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) head_taken |-> (q_cnt_q != '0));
+  assert property (@(posedge clk) disable iff (!rst_n) q_cnt_q <= (QW+1)'(QD));
+`endif
 
   // ---------------- 5. train FIFO next state: pop 1, push up to 2 load events ----------------
   logic [NLD-1:0] ev_cand, ev0_oh, ev1_oh;
@@ -433,8 +456,8 @@ module dcache_pf
       ext_pf_r_line_q <= '0;
     end else begin
       cyc_q           <= cyc_q + 20'd1;
-      q_head_q        <= head_a;
-      q_cnt_q         <= cnt_a + (QW+1)'(do_push);
+      q_head_q        <= head_d;
+      q_cnt_q         <= cnt_d;
       trnq_n_q        <= trnq_n_d;
       for (int i = 0; i < TRNQ_N; i++) trnq_q[i] <= trnq_d[i];
       pfi_r_v_q       <= s2_pf_alloc_v;
@@ -476,9 +499,11 @@ module dcache_pf
         end
       end
     end
-    if (do_push) begin
-      q_line_q[QW'(head_a + QW'(cnt_a))]   <= push_r_line_q;
-      q_vcolor_q[QW'(head_a + QW'(cnt_a))] <= push_r_vcolor_q;
+    for (int e = 0; e < QD; e++) begin
+      if (q_wr_en[e]) begin
+        q_line_q[e]   <= push_r_line_q;
+        q_vcolor_q[e] <= push_r_vcolor_q;
+      end
     end
   end
 endmodule
