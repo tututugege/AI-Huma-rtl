@@ -204,52 +204,60 @@ module lp_l2
       else $error("lp_l2[%0d]: cross_line paddr_p1[28:3] != line+1", p);
 `endif
 
+    // W7-B: precompute dec_a_nocam in parallel with u_cam and mask once with !cand_v at the output.
+    lp_l2dec_t dec_a_nocam;
+    logic      pl2b_live, wcb_fwd_go;
     always_comb begin
-      dec_a[p]     = '0;
-      dec_a[p].act = L2_NONE;
-      pl2b_d[p]    = '0;
+      dec_a_nocam     = '0;
+      dec_a_nocam.act = L2_NONE;
+      pl2b_live       = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
+      wcb_fwd_go      = en && !cand_v && !wcb_partial && wcb_cover;
       if (pl12[p].v) begin
         if (pl12[p].tlb == PL12_TLB_PF) begin
-          dec_a[p].act = wbd_l2b[p] ? L2_WBP : L2_WBD;
+          dec_a_nocam.act = wbd_l2b[p] ? L2_WBP : L2_WBD;
         end else if (pl12[p].tlb == PL12_TLB_MISS) begin
-          dec_a[p].act   = L2_RDY;
-          dec_a[p].cause = RC_TLB;
+          dec_a_nocam.act   = L2_RDY;
+          dec_a_nocam.cause = RC_TLB;
         end else if (pl12[p].mmio) begin
-          dec_a[p].act = L2_MMW;
-        end else if (!cand_v) begin
-          if (wcb_partial) begin
-            dec_a[p].act   = L2_PARK;
-            dec_a[p].cause = RC_SBUF;
-            dec_a[p].blk   = wcb_blk;
-          end else if (wcb_cover) begin
-            pl2b_d[p].v        = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
-            pl2b_d[p].ldq      = pl12[p].ldq;
-            pl2b_d[p].epoch    = pl12[p].epoch;
-            pl2b_d[p].wcb_fwd  = 1'b1;
-            pl2b_d[p].wcb_slot = wcb_slot_idx;
-            pl2b_d[p].paddr    = pl12[p].paddr;
-            pl2b_d[p].func3    = pl12[p].func3;
-          end else if (pl12[p].dcblk) begin
-            dec_a[p].act    = L2_PARK;
-            dec_a[p].cause  = RC_DC;
-            dec_a[p].wait_c = replay_wait(REPLAY_CONFLICT);
-          end else if (pl12[p].bloom) begin
-            dec_a[p].act   = L2_RDY;
-            dec_a[p].cause = RC_DC;  // distinguish from PL12_TLB_MISS (which sets no_l1_spec)
-          end else begin
-            dec_a[p].act = L2_DCW;
-          end
+          dec_a_nocam.act = L2_MMW;
+        end else if (wcb_partial) begin
+          dec_a_nocam.act   = L2_PARK;
+          dec_a_nocam.cause = RC_SBUF;
+          dec_a_nocam.blk   = wcb_blk;
+        end else if (wcb_cover) begin
+          dec_a_nocam.act = L2_NONE;
+        end else if (pl12[p].dcblk) begin
+          dec_a_nocam.act    = L2_PARK;
+          dec_a_nocam.cause  = RC_DC;
+          dec_a_nocam.wait_c = replay_wait(REPLAY_CONFLICT);
+        end else if (pl12[p].bloom) begin
+          dec_a_nocam.act   = L2_RDY;
+          dec_a_nocam.cause = RC_DC;  // distinguish from PL12_TLB_MISS (which sets no_l1_spec)
         end else begin
-          // STLF candidate: latch into pl2b_q for next cycle's confirm
-          pl2b_d[p].v        = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
-          pl2b_d[p].ldq      = pl12[p].ldq;
-          pl2b_d[p].epoch    = pl12[p].epoch;
-          pl2b_d[p].cand     = ci;
-          pl2b_d[p].paddr    = pl12[p].paddr;
-          pl2b_d[p].paddr_p1 = pl12[p].paddr_p1;
-          pl2b_d[p].paddr_m1 = pl12[p].paddr_m1;
-          pl2b_d[p].func3    = pl12[p].func3;
+          dec_a_nocam.act = L2_DCW;
         end
+      end
+      dec_a[p] = cand_v ? '0 : dec_a_nocam;
+
+      pl2b_d[p] = '0;
+      if (cand_v) begin
+        // STLF candidate: latch into pl2b_q for next cycle's confirm
+        pl2b_d[p].v        = pl2b_live;
+        pl2b_d[p].ldq      = pl12[p].ldq;
+        pl2b_d[p].epoch    = pl12[p].epoch;
+        pl2b_d[p].cand     = ci;
+        pl2b_d[p].paddr    = pl12[p].paddr;
+        pl2b_d[p].paddr_p1 = pl12[p].paddr_p1;
+        pl2b_d[p].paddr_m1 = pl12[p].paddr_m1;
+        pl2b_d[p].func3    = pl12[p].func3;
+      end else if (wcb_fwd_go) begin
+        pl2b_d[p].v        = pl2b_live;
+        pl2b_d[p].ldq      = pl12[p].ldq;
+        pl2b_d[p].epoch    = pl12[p].epoch;
+        pl2b_d[p].wcb_fwd  = 1'b1;
+        pl2b_d[p].wcb_slot = wcb_slot_idx;
+        pl2b_d[p].paddr    = pl12[p].paddr;
+        pl2b_d[p].func3    = pl12[p].func3;
       end
     end
   end
