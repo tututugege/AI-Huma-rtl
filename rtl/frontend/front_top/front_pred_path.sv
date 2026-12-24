@@ -193,16 +193,96 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   assign checker_flush_address = checker_next_corrected;
 
   // Cut after the first predicted-taken lane, matching FrontControl::finish:
-  // pd_cut_valid[i] = hf_valid[i] && no valid taken lane below i (4-round prefix-OR).
+  // Wave 7 W7-D: speculate both carry=0 (a) and carry=1 (b) valid/taken/prefix-OR cones from pure FFs
+  // (inst_rd, ftq_pd_pred_dir, lh_data_q) so out_lane_valid only adds 1 MUX2+AND after carry_raw & base_eq.
+  function automatic logic kind_is_taken(input logic [KIND_W-1:0] k, input logic pred);
+    case (ptype_of_kind(k))
+      PREDECODE_BRANCH: return pred;
+      PREDECODE_JAL,
+      PREDECODE_JALR:   return 1'b1;
+      default:          return 1'b0;
+    endcase
+  endfunction
+
+  logic base_eq_f, carry_raw_f;
+  logic [FETCH_WIDTH-1:0] pd_cut_valid_a, pd_cut_valid_b;
+
   always_comb begin
-    logic [FETCH_WIDTH-1:0] tk_below;
-    tk_below     = (hf_valid & checker_dir_corrected) << 1;
-    tk_below     = tk_below | (tk_below << 1);
-    tk_below     = tk_below | (tk_below << 2);
-    tk_below     = tk_below | (tk_below << 4);
-    tk_below     = tk_below | (tk_below << 8);
-    pd_cut_valid = hf_valid & ~tk_below;
+    logic                   b0, b1, b2, b3, l0, l1, l2, l3;
+    logic                   asm_is_br, asm_is_j, comp_is_br, comp_is_j;
+    logic [FETCH_WIDTH-1:0] va, vb, tka, tkb, tba, tbb;
+
+    b0          = (inst_rd.base[15:0]  == ftq_pd_base_pc[15:0]);
+    b1          = (inst_rd.base[31:16] == ftq_pd_base_pc[31:16]);
+    b2          = (inst_rd.base[47:32] == ftq_pd_base_pc[47:32]);
+    b3          = (inst_rd.base[63:48] == ftq_pd_base_pc[63:48]);
+    base_eq_f   = (b0 && b1) && (b2 && b3);
+
+    l0          = (lh_pc_q[15:0]  == inst_rd.base[15:0]);
+    l1          = (lh_pc_q[31:16] == inst_rd.base[31:16]);
+    l2          = (lh_pc_q[47:32] == inst_rd.base[47:32]);
+    l3          = (lh_pc_q[63:48] == inst_rd.base[63:48]);
+    carry_raw_f = (RVC_ENABLE != 0) && lh_valid_q && inst_rd.valid[0] && ((l0 && l1) && (l2 && l3));
+
+    // asm_word[6:0] === lh_data_q[6:0]; comp_word[6:0] === inst_rd.pre_comp_word[6:0]
+    asm_is_br   = (lh_data_q[6:0] == OPCODE_BRANCH);
+    asm_is_j    = (lh_data_q[6:0] == OPCODE_JAL) || (lh_data_q[6:0] == OPCODE_JALR);
+    comp_is_br  = (inst_rd.pre_comp_word[6:0] == OPCODE_BRANCH);
+    comp_is_j   = (inst_rd.pre_comp_word[6:0] == OPCODE_JAL) || (inst_rd.pre_comp_word[6:0] == OPCODE_JALR);
+
+    for (int i = 0; i < FETCH_WIDTH; i++) begin
+      logic str_base, comp_base, comp_a, comp_b, str_a, str_b;
+      logic s1_tk, comp_tk, asm_tk;
+      str_base  = (RVC_ENABLE != 0) && inst_rd.pre_last_oh[i] && inst_rd.valid[0] &&
+                  !inst_rd.pre_rvc[i] && !inst_rd.pf[i];
+      comp_base = str_base && ftq_pd_pred_dir[i] && inst_rd.pre_up_ok;
+      comp_a    = comp_base && inst_rd.pre_sa[i];
+      comp_b    = comp_base && inst_rd.pre_sb[i];
+      str_a     = str_base && inst_rd.pre_sa[i] && !comp_a;
+      str_b     = str_base && inst_rd.pre_sb[i] && !comp_b;
+
+      va[i]     = ((RVC_ENABLE != 0) ? (inst_rd.valid[i] && inst_rd.pre_sa[i]) : inst_rd.valid[i]) && !str_a;
+      vb[i]     = ((RVC_ENABLE != 0) ? (inst_rd.valid[i] && (inst_rd.pre_sb[i] || (i == 0))) : inst_rd.valid[i]) &&
+                  !str_b;
+
+      s1_tk     = kind_is_taken(inst_rd.pre_kind[i], ftq_pd_pred_dir[i]);
+      comp_tk   = comp_is_j || (comp_is_br && ftq_pd_pred_dir[i]);
+      asm_tk    = asm_is_j  || (asm_is_br  && ftq_pd_pred_dir[0]);
+
+      tka[i]    = va[i] && (comp_a ? comp_tk : s1_tk);
+      tkb[i]    = vb[i] && ((i == 0) ? asm_tk : (comp_b ? comp_tk : s1_tk));
+    end
+
+    tba            = tka << 1;
+    tba            = tba | (tba << 1);
+    tba            = tba | (tba << 2);
+    tba            = tba | (tba << 4);
+    tba            = tba | (tba << 8);
+    pd_cut_valid_a = va & ~tba;
+
+    tbb            = tkb << 1;
+    tbb            = tbb | (tbb << 1);
+    tbb            = tbb | (tbb << 2);
+    tbb            = tbb | (tbb << 4);
+    tbb            = tbb | (tbb << 8);
+    pd_cut_valid_b = vb & ~tbb;
+
+    pd_cut_valid   = base_eq_f ? (carry_raw_f ? pd_cut_valid_b : pd_cut_valid_a) : '0;
   end
+
+`ifndef SYNTHESIS
+  logic [FETCH_WIDTH-1:0] pd_cut_valid_ref;
+  always_comb begin
+    logic [FETCH_WIDTH-1:0] tk_below_ref;
+    tk_below_ref     = (hf_valid & checker_dir_corrected) << 1;
+    tk_below_ref     = tk_below_ref | (tk_below_ref << 1);
+    tk_below_ref     = tk_below_ref | (tk_below_ref << 2);
+    tk_below_ref     = tk_below_ref | (tk_below_ref << 4);
+    tk_below_ref     = tk_below_ref | (tk_below_ref << 8);
+    pd_cut_valid_ref = hf_valid & ~tk_below_ref;
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) (pd_cut_valid === pd_cut_valid_ref));
+`endif
 
   front_pd_info u_pd (
     .clk, .rst_n, .checked(predecode_can_run), .flush(predecode_can_run && checker_flush_enable),

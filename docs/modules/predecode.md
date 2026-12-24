@@ -9,6 +9,14 @@ depth: 27 层 / 10,144 单元（predecode，单模块综合，2026-11-21，`SYNT
 
 # predecode 设计文档（预译码、头修正、预测检查）
 
+> **2026-12-24 Wave 7 `W7-D`（`front_head_fix.sv` / `predecode_checker.sv` / `front_pred_path.sv` 0 周期时序切割，破 Wall #4a）**：
+> - Wave 6 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `front_head_fix` 两条关键路径达 `1.08 ns`：① `head_q[base][2] → s1_pc[i] → per-slot calc_br_target(hi±1) → ptarget_o (+580 ps) → u_checker 64b mux + 64b cmp → fe2ftq_pd[flush] (+270 ps) / u_pd`；② `lh_pc_q → carry_raw → chain_raw → ptype_o → u_checker → 4 轮前缀或 → out_lane_valid[4] → u_ren`（`0.40 + 0.70 ns`）。
+> - **严格 0 周期逐位等价改写（外部端口零变更）**：
+>   1. `front_head_fix.sv`：共享**单份**纯 FF 43 位 `base_hi21_p1 = base[63:21]+1` 与 `base_hi21_m1 = base[63:21]-1`，全部 16 槽 `s1_tgt[i]`、`asm_tgt`（`slot_hw_off=-1`）与 `comp_tgt`（`slot_hw_off=+last_idx`，4 位 OR 树取自纯 FF `s1_last_oh`）统一走 22 位半字折叠加 `sum22 = base[20:1] + sext22(imm20_hw) + slot_hw_off` + 3 选 1 高位进位选择（且 `imm20_hw` 仅用纯 FF `inst[3]` 1-bit 选通，脱离 7 位操作码比较）；删除 36 个逐槽 43 位加减器、32 个 `s1_pc_p2/p4` 64 位加法器（复用 `base_hi6_p1`）与冗余 `u_s2_lpc`、`u_asm`；`carry_raw` 改由纯 FF `inst_e.base` 做 4×16b 平衡比较，并将 `valid_a/b`、`ptype_a/b`、`complete_a/b_oh`、`straddle_a/b_oh` 提前至纯 FF 侧投机计算、`carry_raw`/`base_eq` 仅在输出末级单级选通；
+>   2. `predecode_checker.sv`：`predecode_flush_enable` 改由与 `u_first_taken` 完全并行的 `seq_neq` 及逐槽分高低位（21b/43b）`lane_tgt_neq[i]` 经 1-bit 独热与或归约生成，彻底绕开 64 位 16:1 目标选通后的串行 64 位比较；
+>   3. `front_pred_path.sv`：`pd_cut_valid` / `out_lane_valid` 从纯 FF 投机并行计算 `carry=0`（`pd_cut_valid_a`）与 `carry=1`（`pd_cut_valid_b`）两路 4 轮前缀或截断，末级仅用 `carry_raw_f` / `base_eq_f` / `predecode_can_run` 单级 MUX2+AND 输出（附 `ifndef SYNTHESIS` 等价断言）。
+> - **验证与 Tier 2c DC（12nm `ULVT=0`/4C，`0.667 ns`，`real` SRAM，Wave 6 `front_top_char.tcl` `CHAR_TCL_MISSES=0`）**：`tests/w7d_headfix_eq/run.sh`（340 定向 2 MiB 跨界/极值 imm21/RVC + 200k 随机 + `-DSYNTHESIS` + 3/3 故障注入）与 `w5a_fe_eq` 全过；`doc_lint=0`、`lint=0`、8T `fm_gate 82/82 PASS`（0 周期差）；`front_top` WNS `−0.47 → −0.43 ns`（+40 ps）、TNS `−30,589.45 → −25,097.85 ns`（−18.0%）、面积 `1,093.5k → 1,092.7k µm²`（−786 µm²）、DRC `2 → 0`、`u_head_fix/ptarget_o` `0.63 → 0.57–0.58 ns`、`fe2ftq_pd[flush]` `0.90 → 0.85 ns`、`out_lane_valid[4]` `0.40 → 0.36 ns`、`u_pd/pd_ras_val_q` `1.08 → 1.00 ns`。
+
 > **2026-12-21 Wave 6 `W6-C`（`front_head_fix.sv` `base_eq` 末级因子化，0 周期）**：
 > - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `inst_fifo/head_q[base][36] → front_head_fix → front_top → ftq_ibuf → ibuf → idu → ren/u_pipe/s1_inst_q[3][imm]` 达 `1.10 ns`（`front_head_fix` 内 `base_eq` 后串联 9 级 `s2_v → s2_has_v → carry → chain → straddle → complete → keep → valid_o → ptype_o`，耗时 `310 ps`）；
 > - 将 64 位 `base_eq = (inst_e.base == pd_base_pc)`（拆分为 4×16b 平衡归约）彻底移至输出末级：先与 `base_eq` 并行算出 `carry_raw / chain_raw / straddle_raw_oh_raw / complete_oh_raw / straddle_oh_raw / keep_raw / valid_raw / ptype_raw / t_raw`，末级仅用单级与/选通门控 `valid_o / ptype_o / ptarget_o / carry / straddle / seq_next_o / group_end_pc`（`carry_low` 直取 `straddle_oh_raw`，因下游 `lh_new_valid` 已由 `straddle` 门控）。外部端口不变，严格 0 周期逐位等价。
