@@ -97,16 +97,166 @@ module lp_ldq
   logic [NLD-1:0] full_pv, rq_free_v;
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // 24 -> NLD free ReplayQueue slots from registered empty_w (guaranteed available by IQ_MEM credit flow)
-  lp_pickn #(.N(LQ), .K(NLD)) u_rq_free (.vec(empty_w), .onehot(rq_free_oh), .idx(rq_free_ix), .v(rq_free_v));
+  // W7-B2: 3x8 4-bit unary thermometer 24->4 picker on pure-FF empty_w (replaces 5-stage binary-adder ttg_pick_k +
+  // 24-way onehot_to_idx; packed vectors only, 0 ALWCOMBORDER).
+  if ((LQ == 24) && (NLD == 4)) begin : g_unary24x4
+    function automatic logic [3:0] unary4(input logic [3:0] x);
+      logic p01, p23, g01, g23;
+      p01 = x[0] | x[1];
+      p23 = x[2] | x[3];
+      g01 = x[0] & x[1];
+      g23 = x[2] & x[3];
+      return {g01 & g23, (g01 & p23) | (g23 & p01), g01 | g23 | (p01 & p23), p01 | p23};
+    endfunction
 
+    function automatic logic [3:0] unary_add4(input logic [3:0] a, input logic [3:0] b);
+      logic [3:0] c;
+      c[0] = a[0] | b[0];
+      c[1] = a[1] | b[1] | (a[0] & b[0]);
+      c[2] = a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]);
+      c[3] = a[3] | b[3] | (a[2] & b[0]) | (a[1] & b[1]) | (a[0] & b[2]);
+      return c;
+    endfunction
+
+    function automatic logic [3:0][3:0] nibble_oh4(input logic [3:0] n);
+      logic [3:0][3:0] oh;
+      logic            s01, c01, one02, two02;
+      s01   = n[0] ^ n[1];
+      c01   = n[0] & n[1];
+      one02 = (n[0] & !n[1] & !n[2]) | (!n[0] & n[1] & !n[2]) | (!n[0] & !n[1] & n[2]);
+      two02 = (n[0] & n[1] & !n[2]) | (n[0] & !n[1] & n[2]) | (!n[0] & n[1] & n[2]);
+      oh = '0;
+      oh[0][0] = n[0];
+      oh[0][1] = n[1] & !n[0];
+      oh[0][2] = n[2] & !n[1] & !n[0];
+      oh[0][3] = n[3] & !n[2] & !n[1] & !n[0];
+      oh[1][1] = n[1] & n[0];
+      oh[1][2] = n[2] & s01;
+      oh[1][3] = n[3] & one02;
+      oh[2][2] = n[2] & c01;
+      oh[2][3] = n[3] & two02;
+      oh[3][3] = n[3] & n[2] & n[1] & n[0];
+      return oh;
+    endfunction
+
+    logic [2:0][3:0]      gc, pre, pre_eq;
+    logic [3:0]           inc1, inc2;
+    logic [2:0][3:0][7:0] loc_oh;
+    logic [2:0][3:0][2:0] loc_ix;
+
+    always_comb begin
+      for (int g = 0; g < 3; g++) begin
+        logic [7:0]      x;
+        logic [3:0]      lo, hi, u_lo, u_hi;
+        logic [4:0]      lo_eq;
+        logic [3:0][3:0] lo_oh, hi_oh;
+        x     = empty_w[g * 8 +: 8];
+        lo    = x[3:0];
+        hi    = x[7:4];
+        u_lo  = unary4(lo);
+        u_hi  = unary4(hi);
+        gc[g] = unary_add4(u_lo, u_hi);
+        lo_oh = nibble_oh4(lo);
+        hi_oh = nibble_oh4(hi);
+
+        lo_eq[0] = !u_lo[0];
+        lo_eq[1] =  u_lo[0] && !u_lo[1];
+        lo_eq[2] =  u_lo[1] && !u_lo[2];
+        lo_eq[3] =  u_lo[2] && !u_lo[3];
+        lo_eq[4] =  u_lo[3];
+
+        for (int r = 0; r < 4; r++) begin
+          logic [3:0] hi_sel;
+          logic [7:0] grp_oh;
+          hi_sel = 4'b0000;
+          for (int c = 0; c <= r; c++) begin
+            hi_sel = hi_sel | ({4{lo_eq[c]}} & hi_oh[r - c]);
+          end
+          grp_oh       = {hi_sel, lo_oh[r]};
+          loc_oh[g][r] = grp_oh;
+          loc_ix[g][r] = {|(grp_oh & 8'hF0), |(grp_oh & 8'hCC), |(grp_oh & 8'hAA)};
+        end
+      end
+
+      // 1-stage prefix across 3 groups (g=0, 1, 2)
+      pre[0]    = 4'b0000;
+      pre[1]    = gc[0];
+      pre[2]    = unary_add4(gc[0], gc[1]);
+      inc1      = pre[2];
+      inc2      = unary_add4(pre[2], gc[2]);
+      rq_free_v = inc2;
+
+      for (int g = 0; g < 3; g++) begin
+        pre_eq[g][0] = !pre[g][0];
+        for (int c = 1; c < 4; c++) pre_eq[g][c] = pre[g][c - 1] && !pre[g][c];
+      end
+
+      for (int k = 0; k < 4; k++) begin
+        logic [2:0][7:0] goh;
+        logic [2:0][2:0] glo;
+        logic            ghit1, ghit2;
+        goh[0] = loc_oh[0][k];
+        glo[0] = loc_ix[0][k];
+        for (int g = 1; g < 3; g++) begin
+          logic [7:0] oh_g;
+          logic [2:0] ix_g;
+          oh_g = 8'd0;
+          ix_g = 3'd0;
+          for (int c = 0; c <= k; c++) begin
+            oh_g = oh_g | ({8{pre_eq[g][c]}} & loc_oh[g][k - c]);
+            ix_g = ix_g | ({3{pre_eq[g][c]}} & loc_ix[g][k - c]);
+          end
+          goh[g] = oh_g;
+          glo[g] = ix_g;
+        end
+        ghit1         = !pre[1][k] && inc1[k];
+        ghit2         = !pre[2][k] && inc2[k];
+        rq_free_oh[k] = {goh[2], goh[1], goh[0]};
+        rq_free_ix[k] = {ghit2, ghit1, (glo[0] | glo[1] | glo[2])};
+      end
+    end
+  end else begin : g_generic_free
+    lp_pickn #(.N(LQ), .K(NLD)) u_rq_free (.vec(empty_w), .onehot(rq_free_oh), .idx(rq_free_ix), .v(rq_free_v));
+  end
+
+  // Parallel one-hot rank selection per AGU port (eliminates serial nl = nl + 1 chain across ports 0..3)
   always_comb begin
-    logic [1:0] nl;
-    nl = 2'd0;
-    for (int p = 0; p < NLD; p++) begin
-      ag_rq[p]    = rq_free_ix[nl];
-      ag_rq_oh[p] = ag_acc[p] ? rq_free_oh[nl] : '0;
-      if (ag_acc[p]) nl = nl + 2'd1;
+    if (NLD == 4) begin
+      logic [2:0] r2_oh;
+      logic [3:0] r3_oh;
+      r2_oh = {ag_acc[0] & ag_acc[1], ag_acc[0] ^ ag_acc[1], !ag_acc[0] & !ag_acc[1]};
+      r3_oh = {
+        ag_acc[0] & ag_acc[1] & ag_acc[2],
+        (ag_acc[0] & ag_acc[1] & !ag_acc[2]) |
+        (ag_acc[0] & !ag_acc[1] & ag_acc[2]) |
+        (!ag_acc[0] & ag_acc[1] & ag_acc[2]),
+        (ag_acc[0] & !ag_acc[1] & !ag_acc[2]) |
+        (!ag_acc[0] & ag_acc[1] & !ag_acc[2]) |
+        (!ag_acc[0] & !ag_acc[1] & ag_acc[2]),
+        !ag_acc[0] & !ag_acc[1] & !ag_acc[2]
+      };
+      ag_rq[0]    = rq_free_ix[0];
+      ag_rq_oh[0] = ag_acc[0] ? rq_free_oh[0] : '0;
+      ag_rq[1]    = ag_acc[0] ? rq_free_ix[1] : rq_free_ix[0];
+      ag_rq_oh[1] = ag_acc[1] ? (ag_acc[0] ? rq_free_oh[1] : rq_free_oh[0]) : '0;
+      ag_rq[2]    = ({LQW{r2_oh[0]}} & rq_free_ix[0]) |
+                    ({LQW{r2_oh[1]}} & rq_free_ix[1]) |
+                    ({LQW{r2_oh[2]}} & rq_free_ix[2]);
+      ag_rq_oh[2] = ag_acc[2] ? (({LQ{r2_oh[0]}} & rq_free_oh[0]) |
+                                 ({LQ{r2_oh[1]}} & rq_free_oh[1]) |
+                                 ({LQ{r2_oh[2]}} & rq_free_oh[2])) : '0;
+      ag_rq[3]    = ({LQW{r3_oh[0]}} & rq_free_ix[0]) | ({LQW{r3_oh[1]}} & rq_free_ix[1]) |
+                    ({LQW{r3_oh[2]}} & rq_free_ix[2]) | ({LQW{r3_oh[3]}} & rq_free_ix[3]);
+      ag_rq_oh[3] = ag_acc[3] ? (({LQ{r3_oh[0]}} & rq_free_oh[0]) | ({LQ{r3_oh[1]}} & rq_free_oh[1]) |
+                                 ({LQ{r3_oh[2]}} & rq_free_oh[2]) | ({LQ{r3_oh[3]}} & rq_free_oh[3])) : '0;
+    end else begin
+      logic [1:0] nl;
+      nl = 2'd0;
+      for (int p = 0; p < NLD; p++) begin
+        ag_rq[p]    = rq_free_ix[nl];
+        ag_rq_oh[p] = ag_acc[p] ? rq_free_oh[nl] : '0;
+        if (ag_acc[p]) nl = nl + 2'd1;
+      end
     end
   end
 
@@ -116,6 +266,11 @@ module lp_ldq
   ttg_popcount #(.N(NLD), .CW(3))    u_dbg_acc  (.bits(ag_acc),  .count(dbg_n_acc));
   ttg_popcount #(.N(LQ),  .CW(RQCW)) u_dbg_free (.bits(empty_w), .count(dbg_n_free));
   assert property (@(posedge clk) disable iff (!rst_n) RQCW'(dbg_n_acc) <= dbg_n_free);
+  for (genvar p = 0; p < NLD; p++) begin : g_sva_ag_oh
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (l1[p].v && !l1[p].replay) |-> (ag_rq_oh[p] == (LQ'(1) << l1[p].ldq)))
+      else $error("[lp_ldq] W7-B2 ag_rq_oh[%0d]=%h != 1<<%0d", p, ag_rq_oh[p], l1[p].ldq);
+  end
 `endif
 
   ttg_first_set #(.N(LQ)) u_mi (.req(mmw_ok), .onehot(mi_oh), .any(mi_v));
@@ -161,8 +316,12 @@ module lp_ldq
       ag_s_e       = '0;
       ag_m_e       = '0;
       for (int p = 0; p < NLD; p++) begin
-        tl_tgt[p] = l1[p].v && l1[p].need_tlb && (l1[p].ldq == LQW'(e));
-        l1_tgt[p] = l1[p].v && (l1[p].ldq == LQW'(e));
+        // W7-B2: for non-replay loads (!l1[p].replay), l1[p].ldq == ag_rq[p], so direct ag_rq_oh[p][e] bypasses
+        // the ag_rq -> lp_l1 -> 5-bit comparator round-trip on tl_tgt/l1_tgt.
+        logic l1_match_p;
+        l1_match_p = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
+        tl_tgt[p]  = l1[p].v && l1[p].need_tlb && l1_match_p;
+        l1_tgt[p]  = l1[p].v && l1_match_p;
         if (ag_rq_oh[p][e]) begin
           ag_we_e = 1'b1;
           ag_s_e  = agl[p];

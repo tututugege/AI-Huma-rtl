@@ -298,6 +298,7 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
   dut->clk = 0;
   dut->win13 = 0;
   dut->head_q = 0;
+  dut->head_oh_q = 1ULL;
   dut->retry_busy = 0;
   dut->dcs_valid = 0;
   dut->dcs_req_id[0] = 0;
@@ -366,6 +367,7 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
     // Drive DUT inputs
     dut->win13 = win13;
     dut->head_q = head_q;
+    dut->head_oh_q = 1ULL << head_q;
     dut->retry_busy = retry_busy ? 1 : 0;
     dut->dcs_valid = dcs_valid ? 1 : 0;
     dut->dcs_req_id[0] = dcs_req_id;

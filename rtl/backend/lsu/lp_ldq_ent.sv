@@ -128,7 +128,7 @@ module lp_ldq_ent
   logic [19:0] pa_hi_q;   // paddr[31:12]
   logic [11:0] off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
   logic        pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to 32'h7fff_ffff (mmio=1)
-  logic        is_wb_q, is_rdy_q;
+  logic        is_empty_q, is_wb_q, is_rdy_q;
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [31:0]          ent_paddr;
@@ -165,7 +165,7 @@ module lp_ldq_ent
     q_o.no_l1_spec = f_q.no_l1_spec;
     q_o.res_raw    = f_q.res_raw;
   end
-  assign empty_w = (st_q == LS_EMPTY);
+  assign empty_w = is_empty_q;
 
   // ---- state chain P2 .. P3 ----
   lp_ld_st_t st1, st2, st3;
@@ -372,19 +372,21 @@ module lp_ldq_ent
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      st_q     <= LS_EMPTY;
-      is_wb_q  <= 1'b0;
-      is_rdy_q <= 1'b0;
+      st_q       <= LS_EMPTY;
+      is_empty_q <= 1'b1;
+      is_wb_q    <= 1'b0;
+      is_rdy_q   <= 1'b0;
     end else begin
-      st_q     <= st_d;
-      is_wb_q  <= (st_d == LS_WBP);
-      is_rdy_q <= (st_d == LS_RDY);
+      st_q       <= st_d;
+      is_empty_q <= (st_d == LS_EMPTY);
+      is_wb_q    <= (st_d == LS_WBP);
+      is_rdy_q   <= (st_d == LS_RDY);
     end
   end
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n)
-    (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
+    (is_empty_q == (st_q == LS_EMPTY)) && (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
     else $error("[lp_ldq_ent] state shadow FF mismatch");
   // W5-1 guards: decoupled rs_raw_we never hits mm_go/rpw_a, never clobbers PF VA, and l2a WBD/WBP always has pf_q
   assert property (@(posedge clk) disable iff (!rst_n)

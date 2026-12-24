@@ -100,7 +100,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 | --- | ---: | --- |
 | `lsu.sv` | 283 | 顶层端口打包/解包，实例化 `lp_core` |
 | `lp_pkg.sv` | 571 | 常量、9 态 `lp_ld_st_t`、`RC_*`、`lp_*_t` 类型与 `rel_tail`/`rel_ovl`/STLF 函数 |
-| `lp_core.sv` | 710 | 子模块互联、Bloom 预查、`ag_kill`/`rp_kill`、MMIO/重放状态接入 |
+| `lp_core.sv` | 722 | 子模块互联、Bloom 预查、`ag_kill`/`rp_kill`、MMIO/重放状态接入、`head_oh_q` 透传 |
 | `lp_ldmeta.sv` | 136 | 64 项 Dispatch→AGU 轻元数据（内部 `NDIS_LD=6` 写口、寄存 `meta_free_cnt_q`） |
 | `lp_rawq.sv` | 347 | 64 项侧挂 RAW 违例队列（纯 FF `pre_wr_port/oh` 解耦 `cam_unk`、`64→16\|s2_q\|16→1` 年龄树） |
 | `lp_l1.sv` | 488 | L1 槽形成、并行重放温度计/独热分配、DTLB 请求/响应（接收预存 `mmu_mmio`） |
@@ -109,18 +109,18 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 | `lp_l2.sv` | 287 | L2a STQ CAM + 4 项 `lp_wcb` 查表（`dec_a_nocam` 预计算 + 末级 `cand_v` 门控）+ L2b 寄存 STLF / WCB 前递确认 |
 | `lp_l3.sv` | 51 | L3 寄存器（L2 直接完成晚一拍写回） |
 | `lp_wake.sv` | 227 | 14 路唤醒（L1 256×2b 预测 + L3 + L2b/L2a + WBP `24→2`；纯 FF `l2_sw_base` 优先） |
-| `lp_wk.sv` | 111 | 单个停车 load 唤醒判断（24 实例） |
-| `lp_ldq.sv` | 230 | 24 项 `ReplayQueue` 阵列（`24→4` 分配、`LMW=6` DCache 响应匹配、MMIO 选择） |
-| `lp_ldq_ent.sv` | 372 | 单个 `ReplayQueue` 表项（预寄存 `is_wb_q`/`is_rdy_q`、首次 WB 释放、`RC_SBUF` 唤醒） |
+| `lp_wk.sv` | 118 | 单个停车 load 唤醒判断（24 实例；`ev_ret` 外提出 `stlf_confirm_pre_s` 并解耦 `o.res_set`） |
+| `lp_ldq.sv` | 389 | 24 项 `ReplayQueue` 阵列（3×8 4b 一元温度计 `24→4` 分配 + 非重放 `ag_rq_oh` 旁路、`LMW=6` DCache 响应匹配、MMIO 选择） |
+| `lp_ldq_ent.sv` | 485 | 单个 `ReplayQueue` 表项（预寄存 `is_empty_q`/`is_wb_q`/`is_rdy_q`、首次 WB 释放、`RC_SBUF` 唤醒） |
 | `lp_ms.sv` | 98 | 6 级 Kogge-Stone 前缀或 `has_older_unk[63:0]`、`sta_chk_q` 资格化、转接 `lp_mdp` |
 | `lp_mdp.sv` | 232 | 512 项 Store Sets（`ssit_ld` 512×10b + `ssit_st` 512×6b、`6R+4R` 查表、1 拍 `upd_*_q` 流水） |
 | `lp_stq.sv` | 93 | STQ 阵列（`s1_stq_oh` 预译码 + `tl_tgt_oh` 优先门控） |
 | `lp_stq_ent.sv` | 232 | 单个 STQ 表项（W4-5 提前算 `en_wbp_*`、去掉 `iss/rtype/rwait/wbi/mf/ml`） |
-| `lp_ptr.sv` | 308 | STQ 指针（`NDIS_ST=4`、纯 FF `commit_tag_q` 预取 `wbd_win`、并行 `stq_free_d`、`wcb_enq_pop` 退休） |
+| `lp_ptr.sv` | 311 | STQ 指针（`NDIS_ST=4`、纯 FF `head_oh_q` 2 级 `ev_ret`、`commit_tag_q` 预取 `wbd_win`、并行 `stq_free_d`、`wcb_enq_pop` 退休） |
 | `lp_rp.sv` | 217 | 重放寄存器（4 load `24→4`、1 STA `64→1`，预锁存 `srp_vaddr_q`，标量 `!flush && !mispred` 门控） |
 | `lp_out.sv` | 196 | 分派/ISU/ROB 视图（8×8 6b 一元温度计 Kogge-Stone `64→6` 空槽选择；`o_committed_store_pending = (ccount_q != 0) || wcb_any_valid`） |
-| `lp_drain.sv` | 71 | 排空封装：`lp_wcb` + MMIO store 发起 |
-| `lp_wcb.sv` | 417 | 4×64B 后提交 `Micro-WCB`（2b `vcolor` 隔离、6-FF 年龄矩阵、纯 `pcur` 入队、1 口 512b/64b 排空） |
+| `lp_drain.sv` | 72 | 排空封装：`lp_wcb` + MMIO store 发起 |
+| `lp_wcb.sv` | 440 | 4×64B 后提交 `Micro-WCB`（2b `vcolor` 隔离、6-FF 年龄矩阵、纯 FF `head_oh_q` 线旋转控制/标签提取、纯 `pcur` 入队、1 口 512b/64b 排空） |
 | `lp_wb.sv` | 396 | 写回仲裁（L3 > WBP `24→2` 分层 `4×WBGW + 4→1` > 预寄存 SC；STA 完成；LR/SC 更新） |
 | `lp_unc.sv` | 79 | 唯一未缓存 MMIO 状态机（导出 `unc_valid_q`） |
 | `lp_rsv.sv` | 79 | LR/SC 预约更新仲裁 |
@@ -183,7 +183,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
-- **2026-12-24（`rtl/w7b-lsu-cam`，Wave 7 W7-B）**：严格 0 周期突破 Wave 6 `core_tile` DC `u_lsu` 两道关键墙：① `lp_cam` 利用代数恒等式将晚到的 `spec_ok`（`lp_rawq/can_spec`）从 64 路叶子完全外提至根部——6 级 `cam_merge` 归约树（去除每级冗余 `idx_p1` 搬运）固定按 `spec_ok=1` 运行，与纯 FF 最年轻 `raw_unk` 查找及 `lp_rawq/can_spec` 三路并行，末级经 `use_unk = !spec_ok && root1.u` 单级归并，`lp_l2` 预计算 `dec_a_nocam` 末级单级门控 `cand_v`；② `lp_out` 将 `64→6` `lp_ldmeta` 空槽分配从 6 级二进制饱和加法 `ttg_pick_k` + 64 路 `ttg_onehot_to_idx` 替换为 8×8 6-bit 一元温度计 3 级 Kogge-Stone 前缀树 + 组内并行局部 3b 索引预计算（全部 packed 向量与独立级变量，零 `ALWCOMBORDER`）。验证：`w7b_lsu_cam_eq` 100k×2 + 4/4 FI PASS、`doc_lint=0`、`lint=0`、`fm_gate` 82/82 PASS（0 周期差）；Wave 6 `lsu_char` Tier-2c DC TNS `−15,775.96 → −12,516.38 ns`（**`+3,259.6 ns`**）、Area `194,915.7 µm²`、DRC `1/1/0`，`pl12_q[rawq_idx]→u_cam→u_ldq` 与 `u_out→lsu2dis_ldq_alloc_idx` 在 Top-100 均清零。
+- **2026-12-24（`rtl/w7b-lsu-cam`，Wave 7 W7-B + W7-B2）**：严格 0 周期突破 Wave 6 `core_tile` DC `u_lsu` 全部内部关键墙：① `lp_cam` 利用代数恒等式将晚到的 `spec_ok`（`lp_rawq/can_spec`）外提至根部（`use_unk = !spec_ok && root1.u` + 并行最年轻 `raw_unk` 查找），`lp_l2` 预计算 `dec_a_nocam` 末级单级门控 `cand_v`；② `lp_out` 将 `64→6` 替换为 8×8 6b 一元温度计 3 级 Kogge-Stone 前缀树 + 组内并行局部 3b 索引；③ `W7-B2` 斩断新暴露的 `1.10 ns` reg2reg 双顶路径：`lp_ptr` 预寄存 64b 独热 `head_oh_q` 供 `lp_wcb` 零译码线旋转提取控制/标签及 `ev_ret` 2 级生成，`lp_wk` 将晚到 `ev_ret` 外提出 `stlf_confirm_pre_s` 并彻底解耦 `o.res_set`/`f_q.result`（SVA 守护 `(ev_sta_w & ev_ret) == '0`），`lp_ldq_ent`/`lp_ldq` 预寄存 `is_empty_q` 并以 3×8 4b 一元温度计 `24→4` 选择器 + 非重放 `ag_rq_oh` 直连旁路取代 `u_rq_free` 5 级二进制加法树与 `l1.ldq` 5b 比较器回环。验证：`lp_wcb_eq` 200k×2 + `w7b_lsu_cam_eq` 100k×2 + 4/4 FI PASS、`doc_lint=0`、`lint=0`、`fm_gate` 82/82 PASS（0 周期差）；Wave 6 `lsu_char` Tier-2c DC TNS `−15,775.96 → −12,325.72 ns`（**`+3,450.2 ns` / `-21.9%`**）、Area `194,873.7 µm²`、DRC `1/1/1`，`pl12_q[rawq_idx]→u_cam→u_ldq`、`u_out→lsu2dis_ldq_alloc_idx`、`head_tag_q→u_wcb→f_q[result]` 与 `st_q→u_rq_free→f_q[result]` 在 Top-20 全部清零。
 - **2026-12-21（`rtl/w6a-lsu`，Wave 6A）**：严格 0 周期突破 Wave 5 `core_tile` DC `1.10 ns` 墙：① `lp_wb` 将 `u_st_hi`/`u_st_lo`（两路 64→4 Sklansky 3b 饱和加法树 + `st_hi_cnt`/`lo_k` 合并 + `U5345` fanout-75 + 64:1 `u_stamux`）替换为 16×8 一元温度计编码（4b `(>=1,>=2,>=3,>=4)`）4 级 Kogge-Stone 前缀树 + 组内并行 8:1 预 mux，并拆分 `sta_ctrl`（`rob_idx`/`rob_flag`/`pf`）与 `sta_vaddr` 选择扇出；② `lp_l1` 将 `ag[0].occ -> mmu_req_vaddr` 路径上的 3b 波纹加法与 `5×5×4` `tbl_port_oh` 查表替换为纯 FF 预计算的 `s_rank_r`/`p_rank_r` + 1-2 级 `s_ge`/`p_ge`/`prank` 直接比较；③ `lp_ldq_ent` 将 `tl_s` 优先级 mux 改为扁平独热 AND-OR 并把 `tl_pf` 解耦出 `ag_we`/`vaddr6` 以直连 `f_q.result` D 端 2:1 mux（消除 `INV4` 扇出拥塞与多级选择）。
 - **2026-12-21（`rtl/wave5-1ghz`，Wave 5C + `152ebd8`）**：`W5-1/1b`（`rs_raw_we` 与 `l2_ok` 解耦、`LS_PIPE` 分支门控 `l2_ok && !l2_is_b && f_q.pa_v` 修复 `s20` `!pa_v` 覆写、`wbd_l2a` 直取 `pl12_q`）、`W5-2/2b`（`lp_wb` 去死分支、`l3_data_q` 直存缺页 VA）、`W5-11`（`lp_stq_ent` 预选 `pa_hi`、`lp_cam` 4×16 分组去冗余比较）与 Bundle C `F6/F15` 瘦身（`lp_ldq_ent` `vaddr[63:39]` 暂存 `f_q.result`、`lp_stq_ent`/`lp_rawq`/`lp_l2` 压缩，端口重命名 `pl2b_o`）；`lsu` Tier-2c `190,291.7 µm²`（`−4.01%` / `−2,083 FF`）、TNS `+367.3 ns`、DRC `0/0/0`，`fm_gate` 78/78 0 差、Linux 26/26 全等。
 - **2026-12-19（`rtl/w4c-lsu-pf`，Wave 4C）**：W4-5（`lp_stq` `s1_stq_oh` 预译码 + `lp_stq_ent` `en_wbp_*` 提前计算，0 周期）；W4-6A（`lp_wake` 出站去冗余门控 + `l2_sw_base` 优先脱离 `wbd_l2b_ep`）；W4-6B（`lp_rawq` `64→16|s2_q|16→1` + 组胜者 `kill_exist`，0 周期）。

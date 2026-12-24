@@ -148,7 +148,7 @@ module lp_core
   logic [31:0]     mi_addr;
   logic [2:0]      mi_func3;
   logic [SQW-1:0]  head_q;
-  logic [SQ-1:0]   head_ge_q;
+  logic [SQ-1:0]   head_ge_q, head_oh_q;
   logic            head_flag_q;
   /* verilator lint_off UNUSEDSIGNAL */  // count_q is read by sva_lsu bind & ifndef SYNTHESIS SVA
   logic [CNTW-1:0] count_q;
@@ -554,7 +554,7 @@ module lp_core
     .cm_go(cm_go), .al_req(st_al_req), .al_v(al_v), .al_slot(al_slot),
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
     .done_q_vec(done_q_v), .wcb_enq_pop(wcb_enq_pop),
-    .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_flag_w(head_flag_q),
+    .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_oh_q(head_oh_q), .head_flag_w(head_flag_q),
     .tail_tag_w(tail_tag_q), .stq_free_w(stq_free_q),
     .count_w(count_q), .ccount_w(ccount_q),
     .alive_w(alive_w), .win13(win13), .alive_post(alive_post),
@@ -623,7 +623,7 @@ module lp_core
   end
 
   lp_drain u_drain (
-    .clk(clk), .rst_n(rst_n), .sq(sq), .d_elig(d_elig), .win13(win13), .head_q(head_q),
+    .clk(clk), .rst_n(rst_n), .sq(sq), .d_elig(d_elig), .win13(win13), .head_q(head_q), .head_oh_q(head_oh_q),
     .retry_busy(dcs_busy_in), .unc_busy(unc_valid_q), .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id),
     .dcs_replay(dcs_replay), .fill_v(fill_en), .fill_line(fill_line),
     .enq_pop(wcb_enq_pop), .dr_mmio(dr_mmio),
@@ -678,6 +678,9 @@ module lp_core
       else $error("[lp_core] W5-1b wbd_l2a[%0d] mismatch vs l2a_dec", p);
   end
   assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
+  // W7-B2 invariant: STA broadcast (ev_sta_w) fires >=2 cycles before commit/WCB retire (ev_ret)
+  assert property (@(posedge clk) disable iff (!rst_n) (ev_sta_w & ev_ret) == '0)
+    else $error("[lp_core] W7-B2 invariant violated: ev_sta_w & ev_ret = %h", ev_sta_w & ev_ret);
   // Registered replay invariants justifying rp_pipe = rp_v_q, srp_ok = srp_v_q, and srp_vaddr_q shadow register
   assert property (@(posedge clk) disable iff (!rst_n)
     !srp_v_q || (alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v && !sq[srp_stq_q].pf &&

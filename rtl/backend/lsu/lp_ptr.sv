@@ -37,6 +37,7 @@ module lp_ptr
   // state / views
   output logic [SQW-1:0]      head_w,
   output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_w (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
+  output logic [SQ-1:0]       head_oh_q,     // pure-FF one-hot head mask (1 << head_w) for 0-decode lp_wcb / ev_ret
   output logic                head_flag_w,
   output logic [CNTW-1:0]     tail_tag_w,    // pure FF {stq_tail_flag, stq_tail} for 0-level lp_out
   output logic [CNTW-1:0]     stq_free_w,    // pure FF (SQ - count_w) for 0-level lp_out
@@ -127,33 +128,31 @@ module lp_ptr
     assign al_v[s] = |hit;
   end
 
-  // ---- P14: up to NRET Done or WCB-enqueued stores at the head retire ----
-  logic [NRET-1:0] ret_ok;
+  // ---- P14: up to NRET Done or WCB-enqueued stores at the head retire (using pure-FF head_oh_q, 0 decode) ----
+  logic [NRET-1:0] ret_ok, ret_pfx;
   logic [CNTW-1:0] n_ret;
   logic [CNTW-1:0] head_tag_d;
   logic [SQ-1:0]   ev_ret_w;
   always_comb begin
     for (int k = 0; k < NRET; k++) begin
-      ret_ok[k] = ccount_w > CNTW'(k) && count_w > CNTW'(k) &&
-                  (done_q_vec[head_w + SQW'(k)] || wcb_enq_pop[k]);
+      logic [SQ-1:0] oh_k;
+      for (int j = 0; j < SQ; j++) oh_k[j] = head_oh_q[(j - k) & (SQ - 1)];
+      ret_ok[k] = (ccount_w > CNTW'(k)) && (count_w > CNTW'(k)) &&
+                  ((|(done_q_vec & oh_k)) || wcb_enq_pop[k]);
     end
-    n_ret    = '0;
-    ev_ret_w = '0;
-    if (ret_ok[0]) begin
-      n_ret = CNTW'(1);
-      ev_ret_w[head_w] = 1'b1;
-    end
-    if (ret_ok[0] && ret_ok[1]) begin
-      n_ret = CNTW'(2);
-      ev_ret_w[head_w + SQW'(1)] = 1'b1;
-    end
-    if (ret_ok[0] && ret_ok[1] && ret_ok[2]) begin
-      n_ret = CNTW'(3);
-      ev_ret_w[head_w + SQW'(2)] = 1'b1;
-    end
-    if (&ret_ok) begin
-      n_ret = CNTW'(4);
-      ev_ret_w[head_w + SQW'(3)] = 1'b1;
+    ret_pfx[0] = ret_ok[0];
+    ret_pfx[1] = ret_ok[0] && ret_ok[1];
+    ret_pfx[2] = ret_ok[0] && ret_ok[1] && ret_ok[2];
+    ret_pfx[3] = &ret_ok;
+    n_ret = ret_pfx[3] ? CNTW'(4) :
+            ret_pfx[2] ? CNTW'(3) :
+            ret_pfx[1] ? CNTW'(2) :
+            ret_pfx[0] ? CNTW'(1) : CNTW'(0);
+    for (int j = 0; j < SQ; j++) begin
+      ev_ret_w[j] = (head_oh_q[j]                   & ret_pfx[0]) |
+                    (head_oh_q[(j - 1) & (SQ - 1)]  & ret_pfx[1]) |
+                    (head_oh_q[(j - 2) & (SQ - 1)]  & ret_pfx[2]) |
+                    (head_oh_q[(j - 3) & (SQ - 1)]  & ret_pfx[3]);
     end
     head_tag_d = head_tag_q + n_ret;
   end
@@ -251,6 +250,7 @@ module lp_ptr
       tail_tag_q   <= '0;
       stq_free_q   <= CNTW'(SQ);
       head_ge_q    <= '1;
+      head_oh_q    <= SQ'(64'd1);
       alive_q      <= '0;
       cmt_q        <= '0;
     end else begin
@@ -259,12 +259,15 @@ module lp_ptr
       tail_tag_q   <= tail_tag_d;
       stq_free_q   <= stq_free_d;
       head_ge_q    <= SQ'(64'(-1) << head_d);
+      head_oh_q    <= SQ'(64'd1 << head_d);
       alive_q      <= alive_d;
       cmt_q        <= cmt_d;
     end
   end
 
 `ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) head_oh_q == SQ'(64'd1 << head_w))
+    else $error("[lp_ptr] head_oh_q=%h != 1<<%0d", head_oh_q, head_w);
   logic [NCM-1:0] sva_stq_bad;
   always_comb begin
     logic [SQW-1:0] exp_idx;

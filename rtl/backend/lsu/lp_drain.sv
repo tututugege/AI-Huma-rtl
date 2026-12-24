@@ -14,6 +14,7 @@ module lp_drain
   input  logic [SQ-1:0]          d_elig,
   input  logic [SQ-1:0]          win13,
   input  logic [SQW-1:0]         head_q,
+  input  logic [SQ-1:0]          head_oh_q,
   input  logic [NST_DC-1:0]      retry_busy,
   input  logic                   unc_busy,
   input  logic [NST_DC-1:0]      dcs_valid,
@@ -44,7 +45,7 @@ module lp_drain
 
   lp_wcb u_wcb (
     .clk(clk), .rst_n(rst_n),
-    .sq(sq), .win13(win13), .head_q(head_q),
+    .sq(sq), .win13(win13), .head_q(head_q), .head_oh_q(head_oh_q),
     .retry_busy(retry_busy),
     .dcs_valid(dcs_valid), .dcs_req_id(dcs_req_id), .dcs_replay(dcs_replay),
     .fill_v(fill_v), .fill_line(fill_line),

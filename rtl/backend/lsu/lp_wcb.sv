@@ -21,6 +21,7 @@ module lp_wcb
   input  lp_stq_t                sq [SQ],
   input  logic [SQ-1:0]          win13,
   input  logic [SQW-1:0]         head_q,
+  input  logic [SQ-1:0]          head_oh_q,
   // DCache store response, MSHR fill wake & hidden retry busy (NST_DC = 1)
   input  logic [NST_DC-1:0]      retry_busy,
   input  logic [NST_DC-1:0]      dcs_valid,
@@ -156,7 +157,9 @@ module lp_wcb
   end
 
   // ------------------------------------------------------------------ 3. Pure-FF Enqueue from STQ head (ENQ_W = 4)
-  // Extract head_q + 0..3 from registered sq[64] + win13[64]
+  // W7-B2: use pre-registered head_oh_q (wire-rotated per rank r=0..3) for control/tag extraction (eliminates
+  // 6->64 decode + BUFV8/CLKBUFV5 tree on head_q -> enq_pop); keep wide data path separate on head_q so it does
+  // not load head_oh_q.
   logic [WCB_ENQ_W-1:0]  rk_in_win, rk_done, rk_mmio, rk_lrsc;
   logic [LINEW-1:0]      rk_line   [WCB_ENQ_W];
   logic [1:0]            rk_vcolor [WCB_ENQ_W];
@@ -166,20 +169,40 @@ module lp_wcb
   logic [DST_STRB_W-1:0] rk_smask  [WCB_ENQ_W];
   logic [XLEN_BITS-1:0]  rk_rot_d  [WCB_ENQ_W];  // 8-byte rotated dword (replicated across all 8 dwords!)
 
+  logic [SQ-1:0]         sq_done_v, sq_mmio_v, sq_lrsc_v;
+  logic [LINEW-1:0]      sq_line_v   [SQ];
+  logic [1:0]            sq_vcolor_v [SQ];
+  always_comb begin
+    for (int j = 0; j < SQ; j++) begin
+      sq_done_v[j]   = sq[j].done;
+      sq_mmio_v[j]   = sq[j].mmio;
+      sq_lrsc_v[j]   = sq[j].lrsc;
+      sq_line_v[j]   = sq[j].paddr[31:6];
+      sq_vcolor_v[j] = sq[j].vaddr[13:12];
+    end
+  end
+
+  for (genvar r = 0; r < WCB_ENQ_W; r++) begin : g_rk_ctrl
+    logic [SQ-1:0] sel_oh;
+    for (genvar j = 0; j < SQ; j++) begin : g_rot
+      assign sel_oh[j] = head_oh_q[(j - r) & (SQ - 1)];
+    end
+    assign rk_in_win[r] = |(sel_oh & win13);
+    assign rk_done[r]   = |(sel_oh & sq_done_v);
+    assign rk_mmio[r]   = |(sel_oh & sq_mmio_v);
+    assign rk_lrsc[r]   = |(sel_oh & sq_lrsc_v);
+    ttg_onehot_mux #(.N(SQ), .W(LINEW)) u_rk_ln (.sel(sel_oh), .data(sq_line_v),   .out(rk_line[r]));
+    ttg_onehot_mux #(.N(SQ), .W(2))     u_rk_vc (.sel(sel_oh), .data(sq_vcolor_v), .out(rk_vcolor[r]));
+  end
+
   always_comb begin
     for (int r = 0; r < WCB_ENQ_W; r++) begin
       logic [SQW-1:0] j;
       logic [7:0]     wmask8;
-      j            = head_q + SQW'(r);
-      rk_in_win[r] = win13[j];
-      rk_done[r]   = sq[j].done;
-      rk_mmio[r]   = sq[j].mmio;
-      rk_lrsc[r]   = sq[j].lrsc;
-      rk_line[r]   = sq[j].paddr[31:6];
-      rk_vcolor[r] = sq[j].vaddr[13:12];
-      rk_off[r]    = sq[j].paddr[5:0];
-      rk_f3[r]     = sq[j].func3[1:0];
-      rk_data[r]   = sq[j].data;
+      j          = head_q + SQW'(r);
+      rk_off[r]  = sq[j].paddr[5:0];
+      rk_f3[r]   = sq[j].func3[1:0];
+      rk_data[r] = sq[j].data;
       case (rk_f3[r])
         2'b00:   wmask8 = 8'h01;
         2'b01:   wmask8 = 8'h03;
