@@ -119,6 +119,28 @@ if [ "$WITH_FAULTS" = "1" ]; then
   else
     echo "PASS FI-4 caught: $(grep -m1 -E 'FAIL|Assertion' "$OUT/f4.log" || tail -n 1 "$OUT/f4.log")"
   fi
+
+  echo "=== FI-5: drop lo_any carry-select in dcache_pf_tstride S2 (expect rc!=0) ==="
+  TS="$ROOT/rtl/memsys/dcache/dcache_pf_tstride.sv"
+  cp "$TS" "$OUT/ts_f5.sv"
+  sed -i 's/ts      = hi_ovf ? 6'\''(MAX_LA) : (lo_any ? ts_c1 : ts_c0);/ts      = hi_ovf ? 6'\''(MAX_LA) : ts_c0;/' "$OUT/ts_f5.sv"
+  d="$OUT/ts_f5_sim"; rm -rf "$d"; mkdir -p "$d"
+  verilator --cc --exe --build -j "$JOBS" -Wno-fatal -Wno-lint -Wno-style --x-initial unique --assert \
+    --top-module dcache_pf -Mdir "$d/obj" \
+    -CFLAGS "-std=c++2a -O2 -DXLEN=64 -DRVC=1 -I$TM_DIR/include -I$TM_DIR/back-end/include -I$TM_DIR/MemSubSystem/include" \
+    "$ROOT/rtl/common/ttg_cfg_pkg.sv" "$ROOT/rtl/common/ttg_util_pkg.sv" \
+    "$ROOT/rtl/common/ttg_first_set.sv" "$ROOT/rtl/common/ttg_onehot_to_idx.sv" \
+    "$ROOT/rtl/common/ttg_onehot_mux.sv" "$ROOT/rtl/common/ttg_pick_k.sv" \
+    "$ROOT/rtl/memsys/memcpu_pkg/memcpu_pkg.sv" "$ROOT/rtl/memsys/dcache/dcache_pkg.sv" \
+    "$ROOT/rtl/memsys/dcache/dcache_pf_berti_hist.sv" "$ROOT/rtl/memsys/dcache/dcache_pf_berti_tab.sv" \
+    "$ROOT/rtl/memsys/dcache/dcache_pf_berti_gen.sv" "$OUT/ts_f5.sv" \
+    "$ROOT/rtl/memsys/dcache/dcache_pf.sv" "$ROOT/tests/dcache_pf_eq/tb_dcache_pf_eq.cpp" \
+    > "$d/build.log" 2>&1 || { tail -40 "$d/build.log"; exit 2; }
+  if "$d/obj/Vdcache_pf" 100000 0x123456789abcdef0 > "$OUT/f5.log" 2>&1; then
+    echo "FAIL: FI-5 unexpectedly passed!"; exit 1
+  else
+    echo "PASS FI-5 caught: $(grep -m1 -E 'MISMATCH|FAIL|Assertion' "$OUT/f5.log" || tail -n 1 "$OUT/f5.log")"
+  fi
 fi
 
-echo "ALL W7-A UNIT EQ + 4/4 FAULT INJECTIONS PASSED"
+echo "ALL W7-A UNIT EQ + 5/5 FAULT INJECTIONS PASSED"

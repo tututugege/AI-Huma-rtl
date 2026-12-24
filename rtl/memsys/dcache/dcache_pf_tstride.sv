@@ -300,65 +300,69 @@ module dcache_pf_tstride
   end
 
   // =========================================================================
-  // Stage 2: Zero-Divider Analytical tSteps + Stride Offsets (pure FF p1_q)
-  // Parallel constant shift-add multiples of lat + one-hot leading-one shift-ceil (0-cycle exact)
+  // Stage 2: Zero-Divider Analytical tSteps + Stride Offsets (pure FF p1_q, 0-cycle exact)
+  // Decouples p1_q[per] -> p2_q[ts_off]:
+  //   1) Parallel leading-one prefix tree s2_e_oh (no ripple seen_hi chain).
+  //   2) Per-exponent b=2..11 selects 8b {hi_ovf, q6, lo_any} directly via wire bits m_b = per_ext[b -: 3]
+  //      in parallel with s2_e_oh (breaks s2_e_oh -> s2_m -> s2_prod -> s2_sh_cand serialization).
+  //   3) Carry-select clamp ts_c0/ts_c1 selects directly from precomputed pure-FF mult_s[2..32]
+  //      (eliminates the late 13-bit ts_hi + ts_lo adder at the end of Stage 2).
   // =========================================================================
-  logic [9:0]  s2_e_oh;
-  logic [2:0]  s2_m_cand [10];
-  logic [2:0]  s2_m;
-  logic [14:0] s2_p16, s2_p14, s2_p13, s2_p12, s2_p11, s2_p10, s2_p9;
-  logic [14:0] s2_prod;
-  logic [7:0]  s2_sh_cand [10]; // {hi_ovf, q6[5:0], lo_any}
-  logic [7:0]  s2_sh_sel;
+  logic [9:0]       s2_e_oh;
+  logic [11:0]      s2_per_ext;
+  logic [6:0][14:0] s2_p;       // packed 7 products for recip_lut = {16,14,13,12,11,10,9}
+  logic [6:0][16:2] s2_p_pad;
+  logic [7:0]       s2_sh_cand [10]; // {hi_ovf, q6[5:0], lo_any} per exponent b=2..11
+  logic [7:0]       s2_sh_sel;
 
-  always_comb begin
-    logic [12:0] per_ext;
-    logic [11:0] seen_hi;
-    logic [10:0] lat;
-    logic [12:0] lat3;
+  assign s2_per_ext = {p1_q.per[10:0], 1'b0};
 
-    per_ext = {p1_q.per, 1'b0};
-    seen_hi = 12'd0;
-    for (int b = 11; b >= 2; b--) begin
-      s2_e_oh[b - 2]   = p1_q.per[b] && !seen_hi[b];
-      if (b > 2) seen_hi[b - 1] = seen_hi[b] | p1_q.per[b];
-      s2_m_cand[b - 2] = per_ext[b -: 3];
+  // Parallel leading-one one-hot exponent (b=2..11, zero ripple chain)
+  for (genvar b = 2; b <= 11; b++) begin : g_s2_eoh
+    if (b == 11) begin : g_top
+      assign s2_e_oh[9] = p1_q.per[11];
+    end else begin : g_lo
+      assign s2_e_oh[b - 2] = p1_q.per[b] && !(|p1_q.per[11 : b + 1]);
     end
-
-    // Parallel constant shift-adds of p1_q.lat for recip_lut = {16,14,13,12,11,10,9,9}
-    lat    = p1_q.lat;
-    lat3   = {1'b0, lat, 1'b0} + {2'b0, lat};
-    s2_p16 = {lat, 4'b0};
-    s2_p14 = {lat, 4'b0} - {3'b0, lat, 1'b0};
-    s2_p13 = {lat, 4'b0} - {2'b0, lat3};
-    s2_p12 = {1'b0, lat, 3'b0} + {2'b0, lat, 2'b0};
-    s2_p11 = {1'b0, lat, 3'b0} + {2'b0, lat3};
-    s2_p10 = {1'b0, lat, 3'b0} + {3'b0, lat, 1'b0};
-    s2_p9  = {1'b0, lat, 3'b0} + {4'b0, lat};
   end
 
-  ttg_onehot_mux #(.N(10), .W(3)) u_s2_m (.sel(s2_e_oh), .data(s2_m_cand), .out(s2_m));
-
+  // Parallel constant shift-adds of pure-FF p1_q.lat (3-operand forms let DC use CSA+CPA)
   always_comb begin
-    case (s2_m)
-      3'd0:    s2_prod = s2_p16;
-      3'd1:    s2_prod = s2_p14;
-      3'd2:    s2_prod = s2_p13;
-      3'd3:    s2_prod = s2_p12;
-      3'd4:    s2_prod = s2_p11;
-      3'd5:    s2_prod = s2_p10;
-      default: s2_prod = s2_p9;
-    endcase
+    logic [10:0] lat;
+    lat     = p1_q.lat;
+    s2_p[0] = {lat, 4'b0};                                              // 16 * lat
+    s2_p[1] = {lat, 4'b0} - {3'b0, lat, 1'b0};                          // 14 * lat
+    s2_p[2] = {lat, 4'b0} - {3'b0, lat, 1'b0} - {4'b0, lat};            // 13 * lat
+    s2_p[3] = {1'b0, lat, 3'b0} + {2'b0, lat, 2'b0};                    // 12 * lat
+    s2_p[4] = {1'b0, lat, 3'b0} + {3'b0, lat, 1'b0} + {4'b0, lat};      // 11 * lat
+    s2_p[5] = {1'b0, lat, 3'b0} + {3'b0, lat, 1'b0};                    // 10 * lat
+    s2_p[6] = {1'b0, lat, 3'b0} + {4'b0, lat};                          //  9 * lat
+  end
+  for (genvar k = 0; k < 7; k++) begin : g_s2_pad
+    assign s2_p_pad[k] = {2'b0, s2_p[k][14:2]};
   end
 
-  // Zero-adder ceiling right shift per exponent b in 2..11 (exact match to (prod + (1<<b) - 1) >> b)
-  logic [16:2] s2_prod_pad;
-  assign s2_prod_pad = {2'b0, s2_prod[14:2]};
+  // Per-exponent shift-ceil tuple {hi_ovf, q6[5:0], lo_any} selected by wire bits m_b in parallel with s2_e_oh
   for (genvar b = 2; b <= 11; b++) begin : g_s2_sh
-    wire [5:0] q6     = s2_prod_pad[b +: 6];
-    wire       hi_ovf = (b <= 8) ? (|s2_prod[14 -: ((b <= 8) ? (9 - b) : 1)]) : 1'b0;
-    wire       lo_any = |s2_prod[b - 1 : 0];
-    assign s2_sh_cand[b - 2] = {hi_ovf, q6, lo_any};
+    wire [2:0] m_b = s2_per_ext[b -: 3];
+    logic [6:0][7:0] tup_k;
+    for (genvar k = 0; k < 7; k++) begin : g_k
+      wire [5:0] q6_k = s2_p_pad[k][b +: 6];
+      wire       hi_k = (b <= 8) ? (|s2_p[k][14 -: ((b <= 8) ? (9 - b) : 1)]) : 1'b0;
+      wire       lo_k = |s2_p[k][b - 1 : 0];
+      assign tup_k[k] = {hi_k, q6_k, lo_k};
+    end
+    always_comb begin
+      case (m_b)
+        3'd0:    s2_sh_cand[b - 2] = tup_k[0];
+        3'd1:    s2_sh_cand[b - 2] = tup_k[1];
+        3'd2:    s2_sh_cand[b - 2] = tup_k[2];
+        3'd3:    s2_sh_cand[b - 2] = tup_k[3];
+        3'd4:    s2_sh_cand[b - 2] = tup_k[4];
+        3'd5:    s2_sh_cand[b - 2] = tup_k[5];
+        default: s2_sh_cand[b - 2] = tup_k[6];
+      endcase
+    end
   end
 
   ttg_onehot_mux #(.N(10), .W(8)) u_s2_sh (.sel(s2_e_oh), .data(s2_sh_cand), .out(s2_sh_sel));
@@ -366,13 +370,13 @@ module dcache_pf_tstride
   pipe2_t next_p2;
   always_comb begin
     logic               hi_ovf, lo_any;
-    logic [5:0]         q6, ts;
-    logic [6:0]         q7;
+    logic [5:0]         q6, ts_c0, ts_c1, ts;
     logic [2:0]         pre_v;
     logic [3:0]         l2cap;
-    // Precompute signed multiples of p1_q.stride in parallel with s2_e_oh/s2_prod/s2_sh_sel (0-cycle exact)
-    logic signed [12:0] s1, s2, s3, s4, s5, s6, s7, s8, s16, s24, s32;
-    logic signed [12:0] ts_lo, ts_hi, ts_off_v;
+    // Precompute all 31 signed multiples mult_s[2..32] from pure-FF p1_q.stride (ready ~0.25ns, zero late adder!)
+    logic signed [12:0] s1, s2, s3, s4, s5, s7, s8, s9, s11, s13, s15, s16, s24, s32;
+    logic signed [12:0] mult_s [32];
+    logic signed [12:0] ts_off_v;
     logic signed [9:0]  pre_off_v;
     logic signed [10:0] l2_off_v;
 
@@ -381,57 +385,63 @@ module dcache_pf_tstride
     s3  = s2 + s1;
     s4  = s1 <<< 2;
     s5  = s4 + s1;
-    s6  = s4 + s2;
     s8  = s1 <<< 3;
     s7  = s8 - s1;
+    s9  = s8 + s1;
+    s11 = s8 + s3;
     s16 = s1 <<< 4;
-    s24 = s16 + s8;
+    s13 = s16 - s3;
+    s15 = s16 - s1;
+    s24 = s3 <<< 3;
     s32 = s1 <<< 5;
+
+    mult_s[0]  = 13'sd0;
+    mult_s[1]  = s1;
+    mult_s[2]  = s2;
+    mult_s[3]  = s3;
+    mult_s[4]  = s4;
+    mult_s[5]  = s5;
+    mult_s[6]  = s3 <<< 1;
+    mult_s[7]  = s7;
+    mult_s[8]  = s8;
+    mult_s[9]  = s9;
+    mult_s[10] = s5 <<< 1;
+    mult_s[11] = s11;
+    mult_s[12] = s3 <<< 2;
+    mult_s[13] = s13;
+    mult_s[14] = s7 <<< 1;
+    mult_s[15] = s15;
+    mult_s[16] = s16;
+    mult_s[17] = s16 + s1;
+    mult_s[18] = s9 <<< 1;
+    mult_s[19] = s16 + s3;
+    mult_s[20] = s5 <<< 2;
+    mult_s[21] = s16 + s5;
+    mult_s[22] = s11 <<< 1;
+    mult_s[23] = s24 - s1;
+    mult_s[24] = s24;
+    mult_s[25] = s24 + s1;
+    mult_s[26] = s13 <<< 1;
+    mult_s[27] = s24 + s3;
+    mult_s[28] = s7 <<< 2;
+    mult_s[29] = s32 - s3;
+    mult_s[30] = s15 <<< 1;
+    mult_s[31] = s32 - s1;
 
     next_p2 = '0;
     hi_ovf  = s2_sh_sel[7];
     q6      = s2_sh_sel[6:1];
     lo_any  = s2_sh_sel[0];
-    q7      = {1'b0, q6} + {6'b0, lo_any};
-    ts      = (hi_ovf || (q7 > 7'(MAX_LA))) ? 6'(MAX_LA) : (q7 < 7'd2) ? 6'd2 : q7[5:0];
-    pre_v   = ((ts - 6'd1) < 6'd4) ? (ts[2:0] - 3'd1) : 3'd4;
+    // Carry-select ceiling increment + clamp to [2..MAX_LA] (MAX_LA == 32)
+    ts_c0   = (q6 > 6'(MAX_LA)) ? 6'(MAX_LA) : (q6 < 6'd2) ? 6'd2 : q6;
+    ts_c1   = q6[5] ? 6'(MAX_LA) : (q6 == 6'd0) ? 6'd2 : (q6 + 6'd1);
+    ts      = hi_ovf ? 6'(MAX_LA) : (lo_any ? ts_c1 : ts_c0);
+    pre_v   = (ts < 6'd5) ? (ts[2:0] - 3'd1) : 3'd4;
     l2cap   = (ts < 6'd8) ? ts[3:0] : 4'd8;
 
-    case (ts[2:0])
-      3'd1:    ts_lo = s1;
-      3'd2:    ts_lo = s2;
-      3'd3:    ts_lo = s3;
-      3'd4:    ts_lo = s4;
-      3'd5:    ts_lo = s5;
-      3'd6:    ts_lo = s6;
-      3'd7:    ts_lo = s7;
-      default: ts_lo = 13'sd0;
-    endcase
-    case (ts[5:3])
-      3'd1:    ts_hi = s8;
-      3'd2:    ts_hi = s16;
-      3'd3:    ts_hi = s24;
-      3'd4:    ts_hi = s32;
-      default: ts_hi = 13'sd0;
-    endcase
-    ts_off_v = ts_hi + ts_lo;
-
-    case (pre_v)
-      3'd1:    pre_off_v = s1[9:0];
-      3'd2:    pre_off_v = s2[9:0];
-      3'd3:    pre_off_v = s3[9:0];
-      default: pre_off_v = s4[9:0];
-    endcase
-
-    case (l2cap)
-      4'd2:    l2_off_v = s2[10:0];
-      4'd3:    l2_off_v = s3[10:0];
-      4'd4:    l2_off_v = s4[10:0];
-      4'd5:    l2_off_v = s5[10:0];
-      4'd6:    l2_off_v = s6[10:0];
-      4'd7:    l2_off_v = s7[10:0];
-      default: l2_off_v = s8[10:0];
-    endcase
+    ts_off_v  = ts[5] ? s32 : mult_s[ts[4:0]];
+    pre_off_v = mult_s[{2'b0, pre_v}][9:0];
+    l2_off_v  = mult_s[{1'b0, l2cap}][10:0];
 
     if (p1_q.v && !(s1b_reset_hwm && (p1_q.idx == p1a_q.idx)) && !(s1a_alloc_new && (p1_q.idx == s1a_e))) begin
       next_p2 = '{
