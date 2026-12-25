@@ -64,12 +64,13 @@
 # 2026-12-18 regen_refs.sh: trace-model 398cea2 default; EXP-103 Timely-Berti combined with EXP-102 AFTB-4K
 # 2026-12-18 regen_refs.sh: trace-model 42dc21d default; combined EXP-104 (Smart-uFTB) + EXP-105 (Micro-WCB)
 # 2026-12-18 regen_refs.sh: trace-model f9254c9 default; Wave 3 integrated 1.0 GHz (W3-A+B+C+D)
-# 2026-12-19 regen_refs.sh: trace-model unknown default
-# 2026-12-20 regen_refs.sh: trace-model unknown default; wave3+wave3e+exp109+zicond
-# 2026-12-20 regen_refs.sh: trace-model unknown default; W4-B prf_bank_arb same-uop dedup
+# 2026-12-19 regen_refs.sh: trace-model 2c09e90 default
+# 2026-12-20 regen_refs.sh: trace-model 2c09e90 default; wave3+wave3e+exp109+zicond
+# 2026-12-20 regen_refs.sh: trace-model 2c09e90 default; W4-B prf_bank_arb same-uop dedup
 # 2026-12-20 regen_refs.sh: trace-model f1a598f default; Wave 4 integrated (W4-A+B+C+D)
 # 2026-12-20 regen_refs.sh: trace-model a135ed8 default; Wave 4E Rec-F (4B x 4R INT PRF + AGU5/STD2 dedup)
 # 2026-12-22 regen_refs.sh: trace-model ae34819 default; Wave 6 + FU Rewrite (ae34819)
+# 2026-12-25 regen_refs.sh: trace-model 2c09e90 default; batch2 (1f34415): Tier-1 ISA + RVA22/23 light + V-1 + MDP PMU
 1585 add/add.bin
 1529 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
@@ -94,10 +95,11 @@
 3839 directed/memspec_pf.bin
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
-27113 directed/priv_csr_trap.bin
+27104 directed/priv_csr_trap.bin
 40780 directed/priv_d09_wbuf_race.bin
-6191 directed/priv_irq_platform.bin
-29563 directed/rva23_light_test.bin
+6179 directed/priv_irq_platform.bin
+28647 directed/priv_isa_tier1.bin
+29568 directed/rva23_light_test.bin
 3762 directed/rvc_cross_page.bin
 2165 directed/sv39_edge.bin
 3970 directed/sv39_priv_itlb.bin
@@ -116,14 +118,14 @@
 2682 goldbach/goldbach.bin
 1520 if-else/if-else.bin
 1522 illegal-instruction-trap/illegal-instruction-trap.bin
-3653 interrupt-vectored/interrupt-vectored.bin
+3650 interrupt-vectored/interrupt-vectored.bin
 134192 itt-dispatch/itt-dispatch.bin
 1932 leap-year/leap-year.bin
 1876 load-store-aligned/load-store-aligned.bin
 2953 matrix-mul/matrix-mul.bin
 1970 max/max.bin
 1684 memory-boundary/memory-boundary.bin
-242370 memory-stress-small/memory-stress-small.bin
+242368 memory-stress-small/memory-stress-small.bin
 1964 mersenne/mersenne.bin
 2356 min3/min3.bin
 1356 mov-c/mov-c.bin
@@ -133,7 +135,7 @@
 397968 pf-stress/pf-stress.bin
 8148 prime/prime.bin
 4337 quick-sort/quick-sort.bin
-3221 recursion/recursion.bin
+3446 recursion/recursion.bin
 4973 select-sort/select-sort.bin
 1804 shift/shift.bin
 4228 shuixianhua/shuixianhua.bin
@@ -141,7 +143,7 @@
 1412 stlf-overlap-boundary/stlf-overlap-boundary.bin
 1529 sub-longlong/sub-longlong.bin
 1971 sum/sum.bin
-2073 supervisor-external-interrupt-vectored/supervisor-external-interrupt-vectored.bin
+2078 supervisor-external-interrupt-vectored/supervisor-external-interrupt-vectored.bin
 1828 supervisor-illegal-delegation/supervisor-illegal-delegation.bin
 2109 supervisor-trap-delegation/supervisor-trap-delegation.bin
 1319 switch/switch.bin
