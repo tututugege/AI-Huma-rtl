@@ -1,6 +1,7 @@
 // SVA checker bound to back_top (simulation/formal only; never included in synthesis).
 // Permanently locks down privileged architecture invariants (D06, D09, D14, D19, and precise traps).
 `default_nettype none
+`ifndef SYNTHESIS
 
 module sva_csr
   import ttg_cfg_pkg::*;
@@ -91,4 +92,5 @@ module sva_csr
 
 endmodule
 
+`endif
 `default_nettype wire

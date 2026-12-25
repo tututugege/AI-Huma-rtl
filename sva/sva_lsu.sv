@@ -1,5 +1,6 @@
 // SVA checker bound to lp_core (LSU pipeline; simulation/formal only)
 `default_nettype none
+`ifndef SYNTHESIS
 
 module sva_lsu
   import ttg_cfg_pkg::*;
@@ -48,4 +49,5 @@ module sva_lsu
 
 endmodule
 
+`endif
 `default_nettype wire

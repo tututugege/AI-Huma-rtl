@@ -35,6 +35,10 @@ for d in include libs/include back-end back-end/include axi-interconnect-kit/inc
 done
 
 FILES=(); while IFS= read -r f; do FILES+=("$ROOT/$f"); done < <(bash "$ROOT/scripts/rtl_files.sh" "$ROOT")
+SVA_FILES=()
+if [ "${SOC_SVA:-0}" = 1 ]; then
+  while IFS= read -r f; do SVA_FILES+=("$f"); done < <(find "$ROOT/sva" -name '*.sv' | sort)
+fi
 
 cd "$OUT"
 for s in axi-interconnect-kit/sim_ddr/SimDDR.cpp back-end/PhysMemory.cpp; do
@@ -51,7 +55,7 @@ verilator --cc --exe --build -j "$JOBS" --output-split 5000 --output-split-cfunc
   --top-module chip_top -Mdir obj \
   -CFLAGS "$COPT $DS3FLAGS -DXLEN=64 -std=c++2a -w $INC $FPINC" \
   -LDFLAGS "$GRP_BEG $OUT/SimDDR.o $OUT/PhysMemory.o $DS3LD $FPLD $GRP_END ${SOC_LDFLAGS:-${CHIP_LDFLAGS:-}}" \
-  "$ROOT/tb/soc/soc_tb.cpp" "${FPDPI[@]}" "${FILES[@]}" -o soc_tb > build.log 2>&1 || {
+  "$ROOT/tb/soc/soc_tb.cpp" "${FPDPI[@]}" "${FILES[@]}" ${SVA_FILES[@]+"${SVA_FILES[@]}"} -o soc_tb > build.log 2>&1 || {
     grep -E "error:|%Error" build.log | grep -v "Command Failed" | head -20
     echo "BUILD FAILED, see $OUT/build.log"
     exit 1

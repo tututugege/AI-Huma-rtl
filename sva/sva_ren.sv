@@ -1,12 +1,15 @@
 // SVA checker bound to ren_core (simulation/formal only; never included in synthesis)
 `default_nettype none
+`ifndef SYNTHESIS
 
 module sva_ren
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
 #(
   parameter int N = DECODE_WIDTH,
+  /* verilator lint_off UNUSEDPARAM */
   parameter int C = COMMIT_WIDTH
+  /* verilator lint_on UNUSEDPARAM */
 ) (
   input logic         clk,
   input logic         rst_n,
@@ -46,4 +49,5 @@ module sva_ren
 
 endmodule
 
+`endif
 `default_nettype wire

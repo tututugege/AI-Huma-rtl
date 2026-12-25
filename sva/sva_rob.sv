@@ -1,5 +1,6 @@
 // SVA checker bound to rob_core (simulation/formal only; never included in synthesis)
 `default_nettype none
+`ifndef SYNTHESIS
 
 module sva_rob
   import ttg_cfg_pkg::*;
@@ -62,4 +63,5 @@ module sva_rob
 
 endmodule
 
+`endif
 `default_nettype wire

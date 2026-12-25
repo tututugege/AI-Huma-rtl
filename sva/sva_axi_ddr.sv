@@ -1,5 +1,6 @@
 // SVA checker for external DDR AXI4 master interface on soc_top (simulation/formal only)
 `default_nettype none
+`ifndef SYNTHESIS
 
 module sva_axi_ddr (
   input logic         clk,
@@ -47,4 +48,5 @@ module sva_axi_ddr (
 
 endmodule
 
+`endif
 `default_nettype wire
