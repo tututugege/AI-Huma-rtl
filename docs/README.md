@@ -25,9 +25,9 @@ rtl 是 AI-Huma 的 `rv64gc` + `Sv39` SystemVerilog 实现（含全套自研可�
 ```bash
 # 需使用 Verilator 5.052+（若系统版本过旧，按本地 local.env 切换 PATH）
 make cfg                                               # 从 trace-model/include/config.h 生成 rtl/common/ttg_cfg_pkg.sv（不要手改）
-bash scripts/lint.sh && bash scripts/lint_chip.sh && bash scripts/lint_soc.sh
+bash scripts/lint.sh                                   # 全仓 42 目录 + lint_chip + lint_soc（双态）
 SOC_FM=1 CORE_OUT=$PWD/build/core_fm bash tb/core/build.sh
-bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate  # 78 个程序门禁，并报告与 trace-model 周期不同的个数
+bash scripts/fm_gate.sh $PWD/build/core_fm/obj/core_tb $PWD/build/gate  # 84 个程序门禁，并报告与 trace-model 周期不同的个数
 bash scripts/soc_gate.sh                               # 真实全片 SoC（chip_top）一键门禁（lint_soc + axi_unit + 6 项 soc_tb 测试）
 bash scripts/mul_check.sh && bash scripts/div_check.sh && bash scripts/fp_synth_check.sh
 make tracker                                           # 由 docs/modules/*.md 头部重新生成 05 进度表
