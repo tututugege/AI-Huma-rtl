@@ -85,19 +85,15 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic                           ready;
   logic                           ready_empty;
   logic [BACKEND_FETCH_WIDTH-1:0] fire;
-  logic [LANE_CNT_W-1:0]          incoming;
-  logic [HALF_CNT_W-1:0]          lo_cnt;
-  logic [HALF_RANK_W-1:0]         lo_rank [HALF_W];
-  logic [HALF_RANK_W-1:0]         hi_rank [HALF_W];
   logic [LANE_CNT_W-1:0]          lane_rank [BACKEND_FETCH_WIDTH];
   logic [BACKEND_FETCH_WIDTH-1:0] lane_is_last;
   logic [LANE_CNT_W-1:0]          push_cnt;
   logic                           queue_clear;
-  logic [DECODE_WIDTH:0]          ib_pop_oh;
   logic [IB_COUNT_W-1:0]          ib_count;
 
   // Unified FTQ-64 pointers & frontend feedback
-  logic [FTQ_IDX_WIDTH-1:0]       train_ptr, comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr_unused, s0_wr_idx;
+  logic [FTQ_IDX_WIDTH-1:0]       train_ptr, comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr, s0_wr_idx;
+  logic [FTQ_SIZE-1:0]            bpu_ptr_oh;
   logic                           ftq_full, ifu_empty, s2_empty, pd_at_s2_m1;
   logic                           train_active, train_force_evict, train_adv;
   logic [1:0]                     ifu_cnt_sat;
@@ -106,17 +102,25 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir;
 
   // Gate frontend writes against backend flush/mispred (matches FtqIbuf::seq early return)
-  logic mispred_eff, s0_wr_eff, s2_wr_eff, sc_patch_eff, s3_valid_eff, pd_fire_eff, trap_trunc_eff;
+  // Wave 7.5 W7.5-C: 1-gate raw decode s0_raw_sel[3:0] directly on top-level (s0.wr_en, s0.drop_tail_n) bypasses
+  // u_ptr completely; clamping min(drop_tail_n, ifu_cnt_sat) & s0_allow gating happen at t=0 on pure-FF bpu_ptr_oh.
+  logic       mispred_eff, s0_allow, s0_wr_eff, s2_wr_eff, sc_patch_eff, s3_valid_eff, pd_fire_eff, trap_trunc_eff;
+  logic [3:0] s0_raw_sel;
   assign mispred_eff    = br_redirect_mispred && !rob_bcast_flush && !rob_flush_now;
-  assign s0_wr_eff      = fe2ftq_s0.wr_en       && !rob_bcast_flush && !mispred_eff;
-  assign s2_wr_eff      = fe2ftq_s2.wr_en       && !rob_bcast_flush && !mispred_eff;
-  assign sc_patch_eff   = fe2ftq_s2.sc_patch_en && !rob_bcast_flush && !mispred_eff;
-  assign s3_valid_eff   = fe2ftq_s2.s3_valid    && !rob_bcast_flush && !mispred_eff;
-  assign pd_fire_eff    = fe2ftq_pd.fire        && !rob_bcast_flush && !mispred_eff;
+  assign s0_allow       = !rob_bcast_flush && !mispred_eff;
+  assign s0_wr_eff      = fe2ftq_s0.wr_en       && s0_allow;
+  assign s0_raw_sel[0]  = fe2ftq_s0.wr_en && !fe2ftq_s0.drop_tail_n[1] && !fe2ftq_s0.drop_tail_n[0];
+  assign s0_raw_sel[1]  = fe2ftq_s0.wr_en && !fe2ftq_s0.drop_tail_n[1] &&  fe2ftq_s0.drop_tail_n[0];
+  assign s0_raw_sel[2]  = fe2ftq_s0.wr_en &&  fe2ftq_s0.drop_tail_n[1] && !fe2ftq_s0.drop_tail_n[0];
+  assign s0_raw_sel[3]  = fe2ftq_s0.wr_en &&  fe2ftq_s0.drop_tail_n[1] &&  fe2ftq_s0.drop_tail_n[0];
+  assign s2_wr_eff      = fe2ftq_s2.wr_en       && s0_allow;
+  assign sc_patch_eff   = fe2ftq_s2.sc_patch_en && s0_allow;
+  assign s3_valid_eff   = fe2ftq_s2.s3_valid    && s0_allow;
+  assign pd_fire_eff    = fe2ftq_pd.fire        && s0_allow;
   assign trap_trunc_eff = rob_flush_now && !rob_bcast_flush && rob_commit_valid[0];
 
   logic unused_s2_base_bpu;
-  assign unused_s2_base_bpu = ^{fe2ftq_s2.base_pc, bpu_ptr_unused, rob_commit_uop_ftq_offset[1]};
+  assign unused_s2_base_bpu = ^{fe2ftq_s2.base_pc, rob_commit_uop_ftq_offset[1]};
   logic [FTQ_OFFSET_WIDTH-1:0] unused_cm_off_hi;
   always_comb begin
     unused_cm_off_hi = '0;
@@ -160,15 +164,17 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .front_valid (front2ftq_valid),
     .br_mispred  (br_redirect_mispred),
     .rob_flush   (rob_bcast_flush),
-    .ib_count, .idu_fire,
-    .ready, .ready_empty, .fire, .incoming, .lo_cnt, .lo_rank, .hi_rank,
-    .lane_rank, .lane_is_last, .push_cnt, .queue_clear, .pop_oh(ib_pop_oh)
+    .ib_count,
+    .ready, .ready_empty, .fire,
+    .lane_rank, .lane_is_last, .push_cnt, .queue_clear
   );
 
   ibuf u_ibuf (
-    .clk, .rst_n, .clear(queue_clear), .pop_oh(ib_pop_oh), .push_cnt, .incoming, .ready_empty,
+    .clk, .rst_n, .clear(queue_clear),
+    .idu_fire,
+    .push_cnt, .ready_empty,
     .front_valid(front2ftq_valid), .front_ftq_idx(front2ftq_ftq_idx),
-    .lo_cnt, .lo_rank, .hi_rank, .push_en(fire), .push_rank(lane_rank),
+    .push_en(fire), .push_rank(lane_rank),
     .push_entry, .count(ib_count), .issue_valid, .issue_entry
   );
 
@@ -190,8 +196,9 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .commit_trap_off (rob_commit_uop_ftq_offset[0]),
     .train_adv,
     .train_ptr, .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
-    .bpu_ptr         (bpu_ptr_unused),
+    .bpu_ptr,
     .s0_wr_idx,
+    .bpu_ptr_oh,
     .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty, .pd_at_s2_m1,
     .train_active, .train_force_evict
   );
@@ -203,6 +210,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .recover_idx    (br_redirect_ftq_idx),
     .s0_wr_en       (s0_wr_eff),
     .s0_idx         (s0_wr_idx),
+    .bpu_ptr, .bpu_ptr_oh, .ifu_cnt_sat, .s0_allow, .s0_raw_sel,
     .s0_addr        (fe2ftq_s0.addr),
     .s2_wr_en       (s2_wr_eff),
     .sc_patch_en    (sc_patch_eff),
@@ -244,8 +252,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
 
   ftq_bpu u_bpu (
     .clk,
-    .s0_wr_en        (s0_wr_eff),
-    .s0_idx          (s0_wr_idx),
+    .bpu_ptr, .bpu_ptr_oh, .ifu_cnt_sat, .s0_allow, .s0_raw_sel,
     .s2_wr_en        (s2_wr_eff),
     .s2_idx          (s2_ptr),
     .s2_blk_id       (fe2ftq_s2.blk_id),

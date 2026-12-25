@@ -4,9 +4,12 @@
 module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   import bpu_types_pkg::FTB_BLK_ID_W; (
   input  logic                          clk,
-  // S0 allocate write port (clears need_train_mask)
-  input  logic                          s0_wr_en,
-  input  logic [FTQ_IDX_WIDTH-1:0]      s0_idx,
+  // S0 allocate write port (Wave 7.5 W7.5-C: pure-FF bpu_ptr_oh + ifu_cnt_sat clamping at t=0 + 1-gate s0_raw_sel)
+  input  logic [FTQ_IDX_WIDTH-1:0]      bpu_ptr,
+  input  logic [FTQ_SIZE-1:0]           bpu_ptr_oh,
+  input  logic [1:0]                    ifu_cnt_sat,
+  input  logic                          s0_allow,
+  input  logic [3:0]                    s0_raw_sel,
   // S2 write port (at s2_idx) & S3 can_skip_mask write port (at s2_idx - 1)
   input  logic                          s2_wr_en,
   input  logic [FTQ_IDX_WIDTH-1:0]      s2_idx,
@@ -170,8 +173,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     input logic                           m_en,
     input logic [FTQ_IDX_WIDTH-1:0]       m_idx,
     input logic [BACKEND_FETCH_WIDTH-1:0] m_val,
-    input logic                           s0_en,
-    input logic [FTQ_IDX_WIDTH-1:0]       s0_i,
+    input logic                           s0_hit,
     input logic                           s3_en,
     input logic [FTQ_IDX_WIDTH-1:0]       s3_i,
     input logic [BACKEND_FETCH_WIDTH-1:0] s3_val,
@@ -187,7 +189,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     if (m_en) begin
       if (m_idx == idx) r = m_val;
     end else begin
-      if (s0_en && (s0_i == idx)) r = '0;
+      if (s0_hit) r = '0;
       if (s3_en && !(p_en && (p_i == s3_i)) && (s3_i == idx)) r = s3_val;
       if (p_en && (p_i == idx)) r = p_val;
       if (t_en && (t_i == idx)) r = t_val;
@@ -195,37 +197,134 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     return r;
   endfunction
 
-  // ---- 3. Mutually-exclusive per-entry writes (S0 / S2 / S3 / PD / Mispred / TrapTrunc / TrainDrain) ----
+  // ---- 3. Zero-decode S0 (pure-FF clamped s0_d_oh + 1-gate s0_raw_sel) + late pd_flush OR factoring ----
+  // For reg2reg s0_hit_idx(target), compare pure-FF bpu_m[k]==target in parallel with ifu_cnt_sat via s0_eff_en[3:0].
+  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
+  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
+  logic [3:0]               s0_eff_en;
+  assign oh_bpu_m[0] = bpu_ptr_oh;
+  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
+  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
+  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
+  always_comb begin
+    bpu_m[0] = bpu_ptr;
+    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
+    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
+    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
+
+    s0_d_oh[0]  = s0_allow ? oh_bpu_m[0] : '0;
+    s0_d_oh[1]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
+    s0_d_oh[2]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
+    s0_d_oh[3]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
+                            : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
+
+    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
+    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
+                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
+    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
+                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
+    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
+  end
+
+  function automatic logic s0_hit_idx(input logic [FTQ_IDX_WIDTH-1:0] target);
+    logic [3:0] eq;
+    for (int k = 0; k < 4; k++) eq[k] = (bpu_m[k] == target);
+    return |(s0_eff_en & eq);
+  endfunction
+
   logic [FTQ_IDX_WIDTH-1:0]       s3_idx, tr_p1;
-  logic [BACKEND_FETCH_WIDTH-1:0] pd_cskip, mispred_mask_val, pd_mask_val, trap_mask_val;
-  logic [BACKEND_FETCH_WIDTH-1:0] tr_cur_nxt, tr_p1_nxt;
-  assign s3_idx   = s2_idx - FTQ_IDX_WIDTH'(1);
-  assign tr_p1    = train_idx + FTQ_IDX_WIDTH'(1);
-  assign pd_cskip = pd_flush ? '0
-                  : ((s3_valid && (pd_idx == s3_idx)) ? s3_can_skip_mask : need_train_mask_q[pd_idx]);
+  logic [BACKEND_FETCH_WIDTH-1:0] pd_cskip_nofl, pd_mask_nofl, mispred_mask_val, trap_mask_val;
+  logic [BACKEND_FETCH_WIDTH-1:0] tr_cur_nofl, tr_p1_nofl, cur_pd_set, p1_pd_set, tmc_nofl, tmc_pd_set;
+  logic                           pd_flush_n;
+  logic                           s0_hit_tr_cur, s0_hit_tr_p1;
+
+  assign s3_idx           = s2_idx - FTQ_IDX_WIDTH'(1);
+  assign tr_p1            = train_idx + FTQ_IDX_WIDTH'(1);
+  // Factor late pd_flush to final OR gate: pd_br_mask & ~(pd_flush ? '0 : pd_cskip_nofl)
+  assign pd_flush_n       = pd_flush ? '0 : '1;
+  assign pd_cskip_nofl    = (s3_valid && (pd_idx == s3_idx)) ? s3_can_skip_mask : need_train_mask_q[pd_idx];
+  assign pd_mask_nofl     = pd_br_mask & ~pd_cskip_nofl;
   assign mispred_mask_val = (need_train_mask_q[mispred_idx] & lower_mask_of(mispred_off))
                           | (BACKEND_FETCH_WIDTH'(1) << mispred_off);
-  assign pd_mask_val      = pd_br_mask & ~pd_cskip;
   assign trap_mask_val    = need_train_mask_q[trap_idx] & lower_mask_of(trap_off);
+  assign s0_hit_tr_cur    = s0_hit_idx(train_idx);
+  assign s0_hit_tr_p1     = s0_hit_idx(tr_p1);
 
   always_comb begin
-    tr_cur_nxt = fwd_uncomm_mask(
+    tr_cur_nofl = fwd_uncomm_mask(
       train_idx, need_train_mask_q[train_idx],
       mispred_en, mispred_idx, mispred_mask_val,
-      s0_wr_en, s0_idx,
+      s0_hit_tr_cur,
       s3_valid, s3_idx, s3_can_skip_mask,
-      pd_fire, pd_idx, pd_mask_val,
+      pd_fire, pd_idx, pd_mask_nofl,
       trap_trunc_en, trap_idx, trap_mask_val
     );
-    tr_p1_nxt = fwd_uncomm_mask(
+    tr_p1_nofl = fwd_uncomm_mask(
       tr_p1, need_train_mask_q[tr_p1],
       mispred_en, mispred_idx, mispred_mask_val,
-      s0_wr_en, s0_idx,
+      s0_hit_tr_p1,
       s3_valid, s3_idx, s3_can_skip_mask,
-      pd_fire, pd_idx, pd_mask_val,
+      pd_fire, pd_idx, pd_mask_nofl,
       trap_trunc_en, trap_idx, trap_mask_val
     );
-    train_mask_cur_d = !train_active ? tr_cur_nxt : (train_adv ? tr_p1_nxt : tr_rem);
+    cur_pd_set = (!mispred_en && pd_fire && (pd_idx == train_idx) &&
+                  !(trap_trunc_en && (trap_idx == train_idx))) ? pd_br_mask : '0;
+    p1_pd_set  = (!mispred_en && pd_fire && (pd_idx == tr_p1) &&
+                  !(trap_trunc_en && (trap_idx == tr_p1))) ? pd_br_mask : '0;
+    tmc_nofl         = !train_active ? tr_cur_nofl : (train_adv ? tr_p1_nofl : tr_rem);
+    tmc_pd_set       = !train_active ? cur_pd_set  : (train_adv ? p1_pd_set  : '0);
+    train_mask_cur_d = tmc_nofl | ({BACKEND_FETCH_WIDTH{~pd_flush_n}} & tmc_pd_set);
+  end
+
+  // Per-entry next-state with zero-decode S0 clear + late pd_flush final OR
+  logic [BACKEND_FETCH_WIDTH-1:0] ntm_d [FTQ_SIZE];
+  logic [FTQ_OFFSET_WIDTH-1:0]    eo_d  [FTQ_SIZE];
+  logic [FTQ_SIZE-1:0]            et_d;
+
+  for (genvar j = 0; j < FTQ_SIZE; j++) begin : g_bpu_wr
+    logic tr_wr, misp_wr, trap_wr, pd_wr, pd_ntm_wr, s3_wr;
+    logic [3:0] s0_m_ntm, s0_m_eo, s0_m_et;
+    logic s0_clr_ntm, s0_clr_eo, s0_clr_et;
+    logic [BACKEND_FETCH_WIDTH-1:0] ntm_pre, ntm_no_pdfl, pd_set_j;
+    logic [FTQ_OFFSET_WIDTH-1:0]    eo_pre;
+    logic                           et_pre;
+
+    assign tr_wr     = train_active && (train_idx == FTQ_IDX_WIDTH'(j));
+    assign misp_wr   = mispred_en && (mispred_idx == FTQ_IDX_WIDTH'(j));
+    assign trap_wr   = !mispred_en && trap_trunc_en && (trap_idx == FTQ_IDX_WIDTH'(j));
+    assign pd_wr     = !mispred_en && pd_fire && (pd_idx == FTQ_IDX_WIDTH'(j));
+    assign pd_ntm_wr = pd_wr && !trap_wr;
+    assign s3_wr     = !mispred_en && s3_valid && (s3_idx == FTQ_IDX_WIDTH'(j)) && !pd_wr && !trap_wr;
+
+    for (genvar k = 0; k < 4; k++) begin : g_s0m
+      assign s0_m_ntm[k] = s0_d_oh[k][j] && !mispred_en && !trap_wr && !pd_wr && !s3_wr;
+      assign s0_m_eo[k]  = s0_d_oh[k][j] && !mispred_en && !pd_wr;
+      assign s0_m_et[k]  = s0_d_oh[k][j] && !mispred_en && !trap_wr && !pd_wr;
+    end
+    assign s0_clr_ntm = |(s0_raw_sel & s0_m_ntm);
+    assign s0_clr_eo  = |(s0_raw_sel & s0_m_eo);
+    assign s0_clr_et  = |(s0_raw_sel & s0_m_et);
+
+    always_comb begin
+      if (misp_wr)        ntm_pre = mispred_mask_val;
+      else if (trap_wr)   ntm_pre = trap_mask_val;
+      else if (pd_ntm_wr) ntm_pre = pd_mask_nofl;
+      else if (s3_wr)     ntm_pre = s3_can_skip_mask;
+      else if (tr_wr)     ntm_pre = train_force_evict ? '0 : tr_rem;
+      else                ntm_pre = need_train_mask_q[j];
+    end
+    assign ntm_no_pdfl = ntm_pre & ~{BACKEND_FETCH_WIDTH{s0_clr_ntm}};
+    assign pd_set_j    = pd_ntm_wr ? pd_br_mask : '0;
+    assign ntm_d[j]    = ntm_no_pdfl | ({BACKEND_FETCH_WIDTH{~pd_flush_n}} & pd_set_j);
+
+    assign eo_pre      = misp_wr ? mispred_off : (pd_wr ? pd_end_off : end_off_q[j]);
+    assign eo_d[j]     = eo_pre & ~{FTQ_OFFSET_WIDTH{s0_clr_eo}};
+
+    assign et_pre      = misp_wr ? mispred_taken
+                                 : (trap_wr ? 1'b0 : (pd_wr ? pd_end_taken : end_taken_q[j]));
+    assign et_d[j]     = et_pre & ~s0_clr_et;
   end
 
   always_ff @(posedge clk) begin
@@ -233,36 +332,10 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     if (pd_fire)  kind_q[pd_idx] <= pd_kind;
 
     train_mask_cur_q <= train_mask_cur_d;
-
-    // 1. In-place train_ptr drain (always on committed entry train_idx < comm_ptr)
-    //    tr_rem == '0 already implies '0, so train_adv ? '0 : tr_rem == train_force_evict ? '0 : tr_rem
-    if (train_active) begin
-      need_train_mask_q[train_idx] <= train_force_evict ? '0 : tr_rem;
-    end
-
-    // 2. Uncommitted writers (mutually exclusive with train_idx)
-    if (mispred_en) begin
-      need_train_mask_q[mispred_idx] <= mispred_mask_val;
-      end_off_q[mispred_idx]         <= mispred_off;
-      end_taken_q[mispred_idx]       <= mispred_taken;
-    end else begin
-      if (s0_wr_en) begin
-        need_train_mask_q[s0_idx] <= '0;
-        end_off_q[s0_idx]         <= '0;
-        end_taken_q[s0_idx]       <= 1'b0;
-      end
-      if (s3_valid && !(pd_fire && (pd_idx == s3_idx))) begin
-        need_train_mask_q[s3_idx] <= s3_can_skip_mask;
-      end
-      if (pd_fire) begin
-        need_train_mask_q[pd_idx] <= pd_mask_val;
-        end_off_q[pd_idx]         <= pd_end_off;
-        end_taken_q[pd_idx]       <= pd_end_taken;
-      end
-      if (trap_trunc_en) begin
-        need_train_mask_q[trap_idx] <= trap_mask_val;
-        end_taken_q[trap_idx]       <= 1'b0;
-      end
+    for (int j = 0; j < FTQ_SIZE; j++) begin
+      need_train_mask_q[j] <= ntm_d[j];
+      end_off_q[j]         <= eo_d[j];
+      end_taken_q[j]       <= et_d[j];
     end
   end
 
@@ -271,7 +344,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     !(train_active && (
       (mispred_en && (mispred_idx == train_idx)) ||
       (!mispred_en && (
-        (s0_wr_en && (s0_idx == train_idx)) ||
+        s0_hit_tr_cur ||
         (s3_valid && !(pd_fire && (pd_idx == s3_idx)) && (s3_idx == train_idx)) ||
         (pd_fire && (pd_idx == train_idx)) ||
         (trap_trunc_en && (trap_idx == train_idx))

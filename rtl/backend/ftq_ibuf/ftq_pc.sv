@@ -14,9 +14,14 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         flush,
   input  logic                         recover,
   input  logic [FTQ_IDX_WIDTH-1:0]     recover_idx,
-  // 1. S0 allocate write port (at s0_idx)
+  // 1. S0 allocate write port (Wave 7.5 W7.5-C: pure-FF bpu_ptr_oh + ifu_cnt_sat clamping at t=0 + 1-gate s0_raw_sel)
   input  logic                         s0_wr_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     s0_idx,
+  input  logic [FTQ_IDX_WIDTH-1:0]     bpu_ptr,
+  input  logic [FTQ_SIZE-1:0]          bpu_ptr_oh,
+  input  logic [1:0]                   ifu_cnt_sat,
+  input  logic                         s0_allow,
+  input  logic [3:0]                   s0_raw_sel,
   input  logic [XLEN_BITS-1:0]         s0_addr,
   // 2. BPU S2 fill / S3 in-place patch write port (mutually exclusive: s2_idx vs s2_idx-1)
   input  logic                         s2_wr_en,
@@ -161,74 +166,108 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign s2_wr_any = s2_wr_en || sc_patch_en;
   assign s2_wr_idx = sc_patch_en ? (s2_idx - FTQ_IDX_WIDTH'(1)) : s2_idx;
 
-  // Next-cycle pd_head cache update: compute stay / adv / rec / fl / zero in parallel so pd_fire is a late 2:1 mux.
+  // Wave 7.5 W7.5-C: zero-gate wire rotations of pure-FF bpu_ptr_oh + pure-FF clamped masks s0_d_oh[0..3] at t=0.
+  // For reg2reg s0_hit_idx(target), compare pure-FF bpu_m[k]==target in parallel with ifu_cnt_sat via s0_eff_en[3:0].
+  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
+  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
+  logic [3:0]               s0_eff_en;
+  assign oh_bpu_m[0] = bpu_ptr_oh;
+  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
+  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
+  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
   always_comb begin
-    /* verilator lint_off UNUSEDSIGNAL */
-    ftq_pc_ent_t pe_p1, pe_rec, pe_fl, pe_zero;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [FTQ_IDX_WIDTH-1:0]       pd_p1, rec_p1;
-    logic [XLEN_BITS-1:0]           stay_pc0, adv_pc0, rec_pc0, fl_pc0, zero_pc0;
-    logic [BACKEND_FETCH_WIDTH-1:0] stay_pred, adv_pred, rec_pred, fl_pred, zero_pred;
-    logic [XLEN_BITS-1:0]           stay_next, adv_next, rec_next, fl_next, zero_next;
+    bpu_m[0] = bpu_ptr;
+    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
+    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
+    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
 
-    pd_p1   = pd_idx + FTQ_IDX_WIDTH'(1);
-    rec_p1  = recover_idx + FTQ_IDX_WIDTH'(1);
-    pe_p1   = mem_q[pd_p1];
-    pe_rec  = mem_q[rec_p1];
-    pe_fl   = mem_q[ftq_head];
-    pe_zero = mem_q[0];
+    s0_d_oh[0]  = s0_allow ? oh_bpu_m[0] : '0;
+    s0_d_oh[1]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
+    s0_d_oh[2]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
+    s0_d_oh[3]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
+                            : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
 
-    // Candidate 1: stay at pd_idx (!flush && !recover && !pd_fire)
+    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
+    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
+                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
+    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
+                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
+    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
+  end
+
+  function automatic logic s0_hit_idx(input logic [FTQ_IDX_WIDTH-1:0] target);
+    logic [3:0] eq;
+    for (int k = 0; k < 4; k++) eq[k] = (bpu_m[k] == target);
+    return |(s0_eff_en & eq);
+  endfunction
+
+  // Shared head-cache read entries & S0-hit flags (split pd_head and ifu_head into separate always_comb blocks)
+  logic [FTQ_IDX_WIDTH-1:0] pd_p1, rec_p1;
+  /* verilator lint_off UNUSEDSIGNAL */
+  ftq_pc_ent_t              pe_p1, pe_rec, pe_fl, pe_zero;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [XLEN_BITS-1:0]     fl_pc0, zero_pc0;
+  logic                     s0_pd, s0_pdp1, s0_recp1, s0_ifu, s0_ifup1;
+
+  assign pd_p1    = pd_idx + FTQ_IDX_WIDTH'(1);
+  assign rec_p1   = recover_idx + FTQ_IDX_WIDTH'(1);
+  assign pe_p1    = mem_q[pd_p1];
+  assign pe_rec   = mem_q[rec_p1];
+  assign pe_fl    = mem_q[ftq_head];
+  assign pe_zero  = mem_q[0];
+  assign fl_pc0   = unpack_pc(pe_fl.pc0_va,   pe_fl.pc0_nc,   nc_pc0_hi_q);
+  assign zero_pc0 = unpack_pc(pe_zero.pc0_va, pe_zero.pc0_nc, nc_pc0_hi_q);
+  assign s0_pd    = s0_hit_idx(pd_idx);
+  assign s0_pdp1  = s0_hit_idx(pd_p1);
+  assign s0_recp1 = s0_hit_idx(rec_p1);
+  assign s0_ifu   = s0_hit_idx(ifu_ptr);
+  assign s0_ifup1 = s0_hit_idx(ifu_p1);
+
+  // Next-cycle pd_head cache update (late s2_next_pc/s2_pred_dir hoisted to final 2:1 mux)
+  always_comb begin
+    logic [FTQ_IDX_WIDTH-1:0]       pd_tgt_idx;
+    logic [XLEN_BITS-1:0]           stay_pc0, adv_pc0, rec_pc0;
+    logic [BACKEND_FETCH_WIDTH-1:0] stay_pred, adv_pred, rec_pred, fl_pred, zero_pred, pd_pred_no_s2;
+    logic [XLEN_BITS-1:0]           stay_next, adv_next, rec_next, fl_next, zero_next, pd_next_no_s2;
+    logic                           pd_sel_s2;
+
+    // Candidate 1: stay at pd_idx (!flush && !recover && !pd_fire; s2 hoisted to final mux)
     stay_pc0  = pd_head_pc0_q;
     stay_pred = pd_head_pred_dir_q;
     stay_next = pd_head_next_pc_q;
     if (mispred_en) begin
       if (mispred_idx == pd_idx) stay_next = mispred_target;
-    end else begin
-      if (s0_wr_en && (s0_idx == pd_idx)) begin
-        stay_pc0  = s0_addr;
-        stay_pred = '0;
-        stay_next = '0;
-      end
-      if (s2_wr_any && (s2_wr_idx == pd_idx)) begin
-        stay_pred = s2_pred_dir;
-        stay_next = s2_next_pc;
-      end
+    end else if (s0_pd) begin
+      stay_pc0  = s0_addr;
+      stay_pred = '0;
+      stay_next = '0;
     end
 
-    // Candidate 2: advance to pd_idx + 1 (!flush && !recover && pd_fire; pd_idx != pd_p1)
+    // Candidate 2: advance to pd_idx + 1 (!flush && !recover && pd_fire; s2 hoisted to final mux)
     adv_pc0  = unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
     adv_pred = pe_p1.pred_taken;
     adv_next = unpack_pc(pe_p1.next_va, pe_p1.next_nc, nc_next_hi_q);
     if (mispred_en) begin
       if (mispred_idx == pd_p1) adv_next = mispred_target;
-    end else begin
-      if (s0_wr_en && (s0_idx == pd_p1)) begin
-        adv_pc0  = s0_addr;
-        adv_pred = '0;
-        adv_next = '0;
-      end
-      if (s2_wr_any && (s2_wr_idx == pd_p1)) begin
-        adv_pred = s2_pred_dir;
-        adv_next = s2_next_pc;
-      end
+    end else if (s0_pdp1) begin
+      adv_pc0  = s0_addr;
+      adv_pred = '0;
+      adv_next = '0;
     end
 
-    // Candidate 3: recover to recover_idx + 1 (!flush && recover)
+    // Candidate 3: recover to recover_idx + 1 (!flush && recover; s2 hoisted to final mux)
     rec_pc0  = unpack_pc(pe_rec.pc0_va, pe_rec.pc0_nc, nc_pc0_hi_q);
     rec_pred = pe_rec.pred_taken;
     rec_next = unpack_pc(pe_rec.next_va, pe_rec.next_nc, nc_next_hi_q);
     if (mispred_en) begin
       if (mispred_idx == rec_p1) rec_next = mispred_target;
     end else begin
-      if (s0_wr_en && (s0_idx == rec_p1)) begin
+      if (s0_recp1) begin
         rec_pc0  = s0_addr;
         rec_pred = '0;
         rec_next = '0;
-      end
-      if (s2_wr_any && (s2_wr_idx == rec_p1)) begin
-        rec_pred = s2_pred_dir;
-        rec_next = s2_next_pc;
       end
       if (pd_fire && (pd_idx == rec_p1)) begin
         rec_pc0  = pd_pc0;
@@ -237,61 +276,66 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       end
     end
 
-    // Candidate 4: flush to ftq_head (comm_ptr; flush gates all writes)
-    fl_pc0  = unpack_pc(pe_fl.pc0_va, pe_fl.pc0_nc, nc_pc0_hi_q);
-    fl_pred = pe_fl.pred_taken;
-    fl_next = unpack_pc(pe_fl.next_va, pe_fl.next_nc, nc_next_hi_q);
-
-    // Candidate 5: reset to entry 0 (!rst_n)
-    zero_pc0  = unpack_pc(pe_zero.pc0_va, pe_zero.pc0_nc, nc_pc0_hi_q);
+    fl_pred   = pe_fl.pred_taken;
+    fl_next   = unpack_pc(pe_fl.next_va, pe_fl.next_nc, nc_next_hi_q);
     zero_pred = pe_zero.pred_taken;
     zero_next = unpack_pc(pe_zero.next_va, pe_zero.next_nc, nc_next_hi_q);
 
     if (!rst_n) begin
-      pd_head_pc0_d      = zero_pc0;
-      pd_head_pred_dir_d = zero_pred;
-      pd_head_next_pc_d  = zero_next;
+      pd_head_pc0_d = zero_pc0;
+      pd_pred_no_s2 = zero_pred;
+      pd_next_no_s2 = zero_next;
     end else if (flush) begin
-      pd_head_pc0_d      = fl_pc0;
-      pd_head_pred_dir_d = fl_pred;
-      pd_head_next_pc_d  = fl_next;
+      pd_head_pc0_d = fl_pc0;
+      pd_pred_no_s2 = fl_pred;
+      pd_next_no_s2 = fl_next;
     end else if (recover) begin
-      pd_head_pc0_d      = rec_pc0;
-      pd_head_pred_dir_d = rec_pred;
-      pd_head_next_pc_d  = rec_next;
+      pd_head_pc0_d = rec_pc0;
+      pd_pred_no_s2 = rec_pred;
+      pd_next_no_s2 = rec_next;
     end else if (pd_fire) begin
-      pd_head_pc0_d      = adv_pc0;
-      pd_head_pred_dir_d = adv_pred;
-      pd_head_next_pc_d  = adv_next;
+      pd_head_pc0_d = adv_pc0;
+      pd_pred_no_s2 = adv_pred;
+      pd_next_no_s2 = adv_next;
     end else begin
-      pd_head_pc0_d      = stay_pc0;
-      pd_head_pred_dir_d = stay_pred;
-      pd_head_next_pc_d  = stay_next;
+      pd_head_pc0_d = stay_pc0;
+      pd_pred_no_s2 = stay_pred;
+      pd_next_no_s2 = stay_next;
     end
 
-    // Next-cycle ifu_head_pc_q cache update (tracks mem_q[ifu_ptr].pc0 0-cycle exact; reuses ie1/pe_*)
-    begin
-      logic [XLEN_BITS-1:0] ifu_stay_pc, ifu_adv_pc, ifu_pdfl_pc, ifu_rec_pc;
-      ifu_stay_pc = ifu_head_pc_q;
-      ifu_adv_pc  = unpack_pc(ie1.pc0_va, ie1.pc0_nc, nc_pc0_hi_q);
-      ifu_pdfl_pc = unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
-      ifu_rec_pc  = unpack_pc(pe_rec.pc0_va, pe_rec.pc0_nc, nc_pc0_hi_q);
-      if (!mispred_en) begin
-        if (s0_wr_en && (s0_idx == ifu_ptr)) ifu_stay_pc = s0_addr;
-        if (pd_fire  && (pd_idx == ifu_ptr)) ifu_stay_pc = pd_pc0;
-        if (s0_wr_en && (s0_idx == ifu_p1))  ifu_adv_pc  = s0_addr;
-        if (pd_fire  && (pd_idx == ifu_p1))  ifu_adv_pc  = pd_pc0;
-        if (s0_wr_en && (s0_idx == pd_p1))   ifu_pdfl_pc = s0_addr;
-        if (s0_wr_en && (s0_idx == rec_p1))  ifu_rec_pc  = s0_addr;
-        if (pd_fire  && (pd_idx == rec_p1))  ifu_rec_pc  = pd_pc0;
-      end
-      if (!rst_n)                   ifu_head_pc_d = zero_pc0;
-      else if (flush)               ifu_head_pc_d = fl_pc0;
-      else if (recover)             ifu_head_pc_d = ifu_rec_pc;
-      else if (pd_fire && pd_flush) ifu_head_pc_d = ifu_pdfl_pc;
-      else if (ifu_pop)             ifu_head_pc_d = ifu_adv_pc;
-      else                          ifu_head_pc_d = ifu_stay_pc;
+    pd_tgt_idx         = recover ? rec_p1 : (pd_fire ? pd_p1 : pd_idx);
+    pd_sel_s2          = rst_n && !flush && !mispred_en && s2_wr_any && (s2_wr_idx == pd_tgt_idx) &&
+                         !(recover && pd_fire && (pd_idx == rec_p1));
+    pd_head_pred_dir_d = pd_sel_s2 ? s2_pred_dir : pd_pred_no_s2;
+    pd_head_next_pc_d  = pd_sel_s2 ? s2_next_pc  : pd_next_no_s2;
+  end
+
+  // Next-cycle ifu_head_pc_q cache update (late pd_flush strictly on final 2:1 mux, zero AND ahead of pd_flush!)
+  always_comb begin
+    logic [XLEN_BITS-1:0] ifu_stay_pc, ifu_adv_pc, ifu_pdfl_pc, ifu_rec_pc, ifu_no_pdfl, ifu_with_pdfl;
+    logic                 ifu_pdfl_en;
+    ifu_stay_pc = ifu_head_pc_q;
+    ifu_adv_pc  = unpack_pc(ie1.pc0_va, ie1.pc0_nc, nc_pc0_hi_q);
+    ifu_pdfl_pc = unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
+    ifu_rec_pc  = unpack_pc(pe_rec.pc0_va, pe_rec.pc0_nc, nc_pc0_hi_q);
+    if (!mispred_en) begin
+      if (s0_ifu)                           ifu_stay_pc = s0_addr;
+      if (pd_fire  && (pd_idx == ifu_ptr))  ifu_stay_pc = pd_pc0;
+      if (s0_ifup1)                         ifu_adv_pc  = s0_addr;
+      if (pd_fire  && (pd_idx == ifu_p1))   ifu_adv_pc  = pd_pc0;
+      if (s0_pdp1)                          ifu_pdfl_pc = s0_addr;
+      if (s0_recp1)                         ifu_rec_pc  = s0_addr;
+      if (pd_fire  && (pd_idx == rec_p1))   ifu_rec_pc  = pd_pc0;
     end
+    if (!rst_n)       ifu_no_pdfl = zero_pc0;
+    else if (flush)   ifu_no_pdfl = fl_pc0;
+    else if (recover) ifu_no_pdfl = ifu_rec_pc;
+    else if (ifu_pop) ifu_no_pdfl = ifu_adv_pc;
+    else              ifu_no_pdfl = ifu_stay_pc;
+
+    ifu_pdfl_en   = rst_n && !flush && !recover && pd_fire;
+    ifu_with_pdfl = ifu_pdfl_en ? ifu_pdfl_pc : ifu_no_pdfl;
+    ifu_head_pc_d = pd_flush ? ifu_with_pdfl : ifu_no_pdfl;
   end
 
   // ---- 1. EXU/PRF 4 random read ports ----
@@ -358,13 +402,56 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
   end
 
-  // ---- 4. Mutually-exclusive per-entry writes (S0 / S2 or S3 patch / PD / Mispred) ----
+  // ---- 4. Mutually-exclusive per-entry writes (zero-decode S0 via bpu_ptr_oh + s0_drop_en_oh) ----
   logic s0_nc, pd_pc0_nc, pd_next_nc, s2_next_nc, mispred_nc;
   assign s0_nc      = is_noncanon_pc(s0_addr);
   assign pd_pc0_nc  = is_noncanon_pc(pd_pc0);
   assign pd_next_nc = is_noncanon_pc(pd_next_pc);
   assign s2_next_nc = is_noncanon_pc(s2_next_pc);
   assign mispred_nc = is_noncanon_pc(mispred_target);
+
+  logic s0_hit_nc_pc0, s0_hit_nc_next;
+  assign s0_hit_nc_pc0  = s0_hit_idx(nc_pc0_idx_q);
+  assign s0_hit_nc_next = s0_hit_idx(nc_next_idx_q);
+
+  ftq_pc_ent_t mem_d [FTQ_SIZE];
+  for (genvar j = 0; j < FTQ_SIZE; j++) begin : g_mem_wr
+    logic                           misp_wr, pd_wr, s2_wr;
+    logic [3:0]                     s0_m_pc0, s0_m_next;
+    logic                           s0_hit_pc0, s0_hit_next;
+    logic [BACKEND_FETCH_WIDTH-1:0] pre_pred;
+    logic [VA_W-1:0]                pre_next_va;
+    logic                           pre_next_nc;
+
+    assign misp_wr = mispred_en && (mispred_idx == FTQ_IDX_WIDTH'(j));
+    assign pd_wr   = !mispred_en && pd_fire && (pd_idx == FTQ_IDX_WIDTH'(j));
+    assign s2_wr   = !mispred_en && s2_wr_any && (s2_wr_idx == FTQ_IDX_WIDTH'(j)) && !pd_wr;
+
+    for (genvar k = 0; k < 4; k++) begin : g_s0m
+      assign s0_m_pc0[k]  = s0_d_oh[k][j] && !mispred_en && !pd_wr;
+      assign s0_m_next[k] = s0_d_oh[k][j] && !mispred_en && !pd_wr && !s2_wr;
+    end
+    assign s0_hit_pc0  = |(s0_raw_sel & s0_m_pc0);
+    assign s0_hit_next = |(s0_raw_sel & s0_m_next);
+
+    assign mem_d[j].pc0_va     = s0_hit_pc0 ? s0_addr[VA_W:1]
+                                            : (pd_wr ? pd_pc0[VA_W:1] : mem_q[j].pc0_va);
+    assign mem_d[j].pc0_nc     = s0_hit_pc0 ? s0_nc
+                                            : (pd_wr ? pd_pc0_nc : mem_q[j].pc0_nc);
+    assign mem_d[j].carry      = (pd_wr ? pd_carry  : mem_q[j].carry)  & ~s0_hit_pc0;
+    assign mem_d[j].is_rvc     = (pd_wr ? pd_is_rvc : mem_q[j].is_rvc) & ~{BACKEND_FETCH_WIDTH{s0_hit_pc0}};
+
+    // s0_hit_next already includes !mispred_en && !pd_wr && !s2_wr: masking outside places s0_hit_next on final gate!
+    assign pre_pred            = s2_wr ? s2_pred_dir        : (pd_wr ? pd_pred_dir        : mem_q[j].pred_taken);
+    assign pre_next_va         = s2_wr ? s2_next_pc[VA_W:1]
+                                       : (misp_wr ? mispred_target[VA_W:1]
+                                                  : (pd_wr ? pd_next_pc[VA_W:1] : mem_q[j].next_va));
+    assign pre_next_nc         = s2_wr ? s2_next_nc
+                                       : (misp_wr ? mispred_nc : (pd_wr ? pd_next_nc : mem_q[j].next_nc));
+    assign mem_d[j].pred_taken = pre_pred    & ~{BACKEND_FETCH_WIDTH{s0_hit_next}};
+    assign mem_d[j].next_va    = pre_next_va & ~{VA_W{s0_hit_next}};
+    assign mem_d[j].next_nc    = pre_next_nc & ~s0_hit_next;
+  end
 
   always_ff @(posedge clk) begin
     if (!rst_n || flush) begin
@@ -394,15 +481,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       end else begin
         if (s0_wr_en) begin
           if (s0_nc) begin
-            if (!nc_pc0_v_q || (s0_idx == nc_pc0_idx_q)) begin
+            if (!nc_pc0_v_q || s0_hit_nc_pc0) begin
               nc_pc0_v_q   <= 1'b1;
               nc_pc0_idx_q <= s0_idx;
               nc_pc0_hi_q  <= {s0_addr[XLEN_BITS-1:VA_W+1], s0_addr[0]};
             end
-          end else if (nc_pc0_v_q && (s0_idx == nc_pc0_idx_q)) begin
+          end else if (nc_pc0_v_q && s0_hit_nc_pc0) begin
             nc_pc0_v_q <= 1'b0;
           end
-          if (nc_next_v_q && (s0_idx == nc_next_idx_q)) nc_next_v_q <= 1'b0;
+          if (nc_next_v_q && s0_hit_nc_next) nc_next_v_q <= 1'b0;
         end
         if (s2_wr_any) begin
           if (s2_next_nc) begin
@@ -438,36 +525,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       end
     end
 
-    if (mispred_en) begin
-      mem_q[mispred_idx].next_va <= mispred_target[VA_W:1];
-      mem_q[mispred_idx].next_nc <= mispred_nc;
-    end else begin
-      if (s0_wr_en) begin
-        mem_q[s0_idx] <= '{
-          pc0_va:     s0_addr[VA_W:1],
-          pc0_nc:     s0_nc,
-          carry:      1'b0,
-          pred_taken: '0,
-          is_rvc:     '0,
-          next_va:    '0,
-          next_nc:    1'b0
-        };
-      end
-      if (s2_wr_any) begin
-        mem_q[s2_wr_idx].pred_taken <= s2_pred_dir;
-        mem_q[s2_wr_idx].next_va    <= s2_next_pc[VA_W:1];
-        mem_q[s2_wr_idx].next_nc    <= s2_next_nc;
-      end
-      if (pd_fire) begin
-        mem_q[pd_idx].pc0_va     <= pd_pc0[VA_W:1];
-        mem_q[pd_idx].pc0_nc     <= pd_pc0_nc;
-        mem_q[pd_idx].carry      <= pd_carry;
-        mem_q[pd_idx].pred_taken <= pd_pred_dir;
-        mem_q[pd_idx].is_rvc     <= pd_is_rvc;
-        mem_q[pd_idx].next_va    <= pd_next_pc[VA_W:1];
-        mem_q[pd_idx].next_nc    <= pd_next_nc;
-      end
-    end
+    for (int j = 0; j < FTQ_SIZE; j++) mem_q[j] <= mem_d[j];
     pd_head_pc0_q      <= pd_head_pc0_d;
     pd_head_pred_dir_q <= pd_head_pred_dir_d;
     pd_head_next_pc_q  <= pd_head_next_pc_d;
@@ -495,6 +553,8 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       end
     end
   end
+  assert property (@(posedge clk) disable iff (!rst_n) (s0_wr_en === (s0_allow && (|s0_raw_sel))));
+  assert property (@(posedge clk) disable iff (!rst_n) !s0_wr_en || s0_hit_idx(s0_idx));
   assert property (@(posedge clk) !(s2_wr_en && sc_patch_en));
   assert property (@(posedge clk) !(s0_wr_en && s2_wr_any && (s0_idx == s2_wr_idx)));
   assert property (@(posedge clk) !(s0_wr_en && pd_fire   && (s0_idx == pd_idx)));

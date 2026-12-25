@@ -5,7 +5,7 @@
 // back_top).
 module idu
   import ttg_cfg_pkg::*;
-  import ftq_ibuf_pkg::ib_entry_t, ftq_ibuf_pkg::ftq_in_window;
+  import ftq_ibuf_pkg::ib_entry_t, ftq_ibuf_pkg::FTQ_PC_BANKS;
   import ren_pkg::ren_inst_t;
 (
   // ftq_ibuf issue group
@@ -23,24 +23,60 @@ module idu
 );
 
   // 8-bank FTQ dispatch window guard (Idu.cpp): stop the prefix at the first lane whose ftq_idx is outside the
-  // FTQ_PC_BANKS-entry window that starts at lane 0 (ftq_in_window)
-  logic [DECODE_WIDTH-1:0] raw_ok, lane_valid;
+  // FTQ_PC_BANKS-entry window that starts at lane 0 (Wave 7.5 W7.5-C: split 3b+3b parallel compare + shared base_hi+1
+  // + explicit 3-level balanced prefix AND tree; bit-exact with ftq_in_window).
+  localparam int FTQ_BANK_W = $clog2(FTQ_PC_BANKS);
+  localparam int FTQ_HI_W   = FTQ_IDX_WIDTH - FTQ_BANK_W;
+
+  logic [FTQ_BANK_W-1:0]   base_lo;
+  logic [FTQ_HI_W-1:0]     base_hi, base_hi_p1;
+  logic [DECODE_WIDTH-1:1] raw_ok;
+  logic [DECODE_WIDTH-1:0] p_ok, lane_valid;
+  logic                    fire_gate;
+
+  assign base_lo    = ibuf2idu_entry[0].ftq_idx[FTQ_BANK_W-1:0];
+  assign base_hi    = ibuf2idu_entry[0].ftq_idx[FTQ_IDX_WIDTH-1:FTQ_BANK_W];
+  assign base_hi_p1 = base_hi + FTQ_HI_W'(1);
+  assign fire_gate  = ren2dec_ready && !rob_bcast_flush && !dec_bcast_mispred;
+
   always_comb begin
-    raw_ok[0] = 1'b1;
-    for (int i = 1; i < DECODE_WIDTH; i++)
-      raw_ok[i] = !ibuf2idu_valid[i] || ftq_in_window(ibuf2idu_entry[i].ftq_idx, ibuf2idu_entry[0].ftq_idx);
-    for (int i = 0; i < DECODE_WIDTH; i++) begin
-      logic p;
-      p = 1'b1;
-      for (int j = 0; j <= i; j++) p = p && raw_ok[j];
-      lane_valid[i] = ibuf2idu_valid[i] && p;
+    for (int i = 1; i < DECODE_WIDTH; i++) begin
+      logic [FTQ_BANK_W-1:0] lo_i;
+      logic [FTQ_HI_W-1:0]   hi_i;
+      logic                  eq_hi, eq_hp1, lt_lo, win_ok;
+      lo_i      = ibuf2idu_entry[i].ftq_idx[FTQ_BANK_W-1:0];
+      hi_i      = ibuf2idu_entry[i].ftq_idx[FTQ_IDX_WIDTH-1:FTQ_BANK_W];
+      eq_hi     = (hi_i == base_hi);
+      eq_hp1    = (hi_i == base_hi_p1);
+      lt_lo     = (lo_i < base_lo);
+      win_ok    = lt_lo ? eq_hp1 : eq_hi;
+      raw_ok[i] = !ibuf2idu_valid[i] || win_ok;
     end
   end
 
+  logic g12, g34, g56, p4, g35, g36, g57;
+  assign g12 = raw_ok[1] && raw_ok[2];
+  assign g34 = raw_ok[3] && raw_ok[4];
+  assign g56 = raw_ok[5] && raw_ok[6];
+  assign p4  = g12 && g34;
+  assign g35 = g34 && raw_ok[5];
+  assign g36 = g34 && g56;
+  assign g57 = g56 && raw_ok[7];
+
+  assign p_ok[0] = 1'b1;
+  assign p_ok[1] = raw_ok[1];
+  assign p_ok[2] = g12;
+  assign p_ok[3] = g12 && raw_ok[3];
+  assign p_ok[4] = p4;
+  assign p_ok[5] = g12 && g35;
+  assign p_ok[6] = g12 && g36;
+  assign p_ok[7] = p4  && g57;
+
   // ---- decode lanes ----
   for (genvar i = 0; i < DECODE_WIDTH; i++) begin : g_lane
+    assign lane_valid[i]       = ibuf2idu_valid[i] && p_ok[i];
     assign dec2ren_valid[i]    = lane_valid[i];
-    assign idu_consume_fire[i] = lane_valid[i] && ren2dec_ready && !rob_bcast_flush && !dec_bcast_mispred;
+    assign idu_consume_fire[i] = lane_valid[i] && fire_gate;
 
     idu_decoder u_dec (
       .entry_inst(ibuf2idu_entry[i].inst),
@@ -79,6 +115,12 @@ module idu
       .uop_fp_cls(dec2ren_uop[i].fp_cls)
     );
   end
+
+`ifndef SYNTHESIS
+  if (DECODE_WIDTH != 8) begin : g_dw_check
+    $error("idu balanced 3-level prefix AND tree expects DECODE_WIDTH == 8");
+  end
+`endif
 
 endmodule
 

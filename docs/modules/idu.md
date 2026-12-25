@@ -3,8 +3,8 @@ module: idu
 area: backend
 rtl: rtl/backend/idu
 model: trace-model back-end/Idu.cpp、back-end/include/Idu.h（调度单元 `back.idu`，类 `Idu`，阶段 `comb_decode`、`comb_fire`）
-status: 整核周期与模型逐个相等（fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
-depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 2026-11-21 的 66 层 / 31,607 cells 降 −79.1%）；**28nm 历史工艺 DC (worst-case 角, `0.50ns`)：14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm²**；见第 6 节
+status: 整核周期与模型逐个相等（Wave 7.5 `W7.5-C`：`fm_gate.sh` 82/82 0-cycle diff，`lint` 0 告警，`w75c_ftq_ibuf_eq` 8/8 [含 4,096 穷举 `ftq_in_window` + 10k 随机 IDU + 200k 耦合对拍 + FI]）
+depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `ULVT=0`, `CHAR_TCL_MISSES=0`, DRC `0/0`, Hold `0`)**：同口径 A/B `759cfba` WNS `-0.567 ns` / CPL `0.28 ns` / TNS `-397.35 ns` / `810.88 µm²` → **`W7.5-C` WNS `-0.444 ns` (`+123 ps`) / CPL `0.17 ns` (`-110 ps`) / TNS `-389.62 ns` / `871.38 µm²`**；见第 6 节
 ---
 
 # idu 设计文档
@@ -55,9 +55,9 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `idu.sv` | 84 | 顶层：FTQ 窗口截断、8 路译码器、`consume_fire` |
+| `idu.sv` | 127 | 顶层：拆分 3b+3b 并行 FTQ 窗口截断（共享 `base_hi+1` + 显式 3 级平衡前缀与树）、8 路译码器、`consume_fire` |
 | `idu_decoder.sv` | 112 | 一个 lane：包装控制字和立即数，取指缺页时变 NOP，`c.mv` 规范化 |
-| `idu_ctrl_decode.sv` | 286 | 控制字：40 个互斥类别（一热）+ 常量表 ROM（`ROMW = 22` 位一行） |
+| `idu_ctrl_decode.sv` | 289 | 控制字：40 个互斥类别（一热）+ 常量表 ROM（`ROMW = 21` 位一行） |
 | `idu_imm_gen.sv` | 35 | 各种格式的立即数一热选择 |
 
 状态：无。
@@ -77,12 +77,13 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 
 ### 5.2 窗口截断与握手
 
-`raw_ok[0] = 1`；`raw_ok[i] = !valid[i] | ((ftq_idx[i] - ftq_idx[0]) 的高 3 位为 0)`；`lane_valid[i] = valid[i] & raw_ok[0..i] 全为 1`。`dec2ren_valid = lane_valid`；`consume_fire` 见第 1 节。冲刷或误预测那一拍什么都不消耗。
+`raw_ok[0] = 1`；`raw_ok[i]`（i = 1..7）采用拆分高低位并行比较（Wave 7.5 `W7.5-C`）：共享计算一次 `base_hi_p1 = ftq_idx[0][5:3] + 3'd1`，各 lane 并行做 3 位高域相等比较（`hi_i == base_hi` 与 `hi_i == base_hi_p1`）与 3 位低域大小比较（`lo_i < base_lo`），以 1 级 MUX2 得与 `ftq_in_window(ftq_idx[i], ftq_idx[0])` 逐位等价的 `win_ok[i]`，经显式 3 级平衡前缀与树（`O(log 8)`）生成 `lane_valid[i] = valid[i] & raw_ok[0..i]`。`dec2ren_valid = lane_valid`；`consume_fire` 见第 1 节。冲刷或误预测那一拍什么都不消耗。
 
 ## 6. 关键路径与深度
 
 | 日期 | 口径 | 结果 |
 | --- | --- | --- |
+| **2026-12-25** | **Wave 7.5 `W7.5-C` 12nm 商用工艺 Tier-2c DC（4C 标准 `compile_ultra`, `0.667 ns`, `ULVT=0`, `CHAR_TCL_MISSES=0`）** | 同口径 A/B vs `759cfba`：WNS **`-0.567 → -0.444 ns`（`+123 ps`）**，CPL **`0.28 → 0.17 ns`（`-110 ps`）**，TNS **`-397.35 → -389.62 ns`**，Area `810.88 → 871.38 µm²`，DRC **`0/0`**，Hold **`0`** |
 | 2026-11-25 | Yosys 门代理（`SYNTH_ABC="strash;balance;map"`），删除分支标签之后 | 19 层 / 6,595 单元 |
 | 2026-11-25 | 28nm 历史工艺 DC（worst-case 角，0.50 ns） | 14 级 / 0.37 ns（2.70 GHz）/ WNS 0.00 ns / 1,994.2 µm² |
 | 2026-11-21 | Yosys 门代理，EXP-052 之后 | 66 层 / 31,607 单元 |
@@ -100,9 +101,10 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 77/77（每条提交对比函数模型，含译码结果），周期对 `scripts/ref_cycles.txt` 逐个相等。
+- **门禁**：`eda_run_gate.sh`（`doc_lint=0`、`lint=0` 全 42 目录 + `lint_chip` + `lint_soc`、`fm_gate` **82/82 PASS, FAIL 0, 0 cycle diffs**，每条提交对比函数模型）。
+- **FTQ 窗口等价与故障注入**：`tests/w75c_ftq_ibuf_eq/run.sh 200000`（Part A 穷举 4,096 组 `(base, idx)` 对比 `ftq_in_window` + 10k 随机独立 `idu` + Part B 200k sim / 200k `-DSYNTHESIS` 耦合 `ftq_ibuf`+`idu` 对拍 + FI #3 破坏 `base_hi_p1` 必失败，**8/8 PASS**）。
 - **F/D 译码单测**：`tests/fp_decode/run.sh <工作目录>`：FP=1 配置下单独 verilate `idu_ctrl_decode`，随机指令（浮点操作码各 4000 条）加 funct5 × fmt 遍历，与 `check.py` 的参考比较。不在整核门禁里，需要手工运行；只覆盖浮点指令。
-- **Lint**：`scripts/lint_chip.sh` 0 告警。
+- **Lint**：`scripts/lint.sh` 0 告警。
 
 ## 9. 参数与开关速查
 
@@ -110,6 +112,7 @@ depth: **19 层 / 6,595 cells**（Yosys `strash;balance;map`，2026-11-25，较 
 
 ## 10. 变更记录
 
+- 2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`，严格 0 周期）：`idu.sv` 将 7 路 6 位模减 `ftq_in_window` + 串行前缀与改为共享 1 次 `base_hi_p1 = ftq_idx[0][5:3] + 1`、各 lane 并行 3b 高域相等 + 3b 低域比较 + 1 级 MUX2 + 显式 3 级平衡前缀与树（外部端口不变）；12nm 商用工艺 Tier-2c 4C 标准 DC（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）同口径 A/B vs `759cfba`：WNS **`-0.567 → -0.444 ns`（`+123 ps`）**、CPL **`0.28 → 0.17 ns`（`-110 ps`）**、TNS `-397.35 → -389.62 ns`、Area `810.88 → 871.38 µm²`、DRC `0/0`、Hold `0`；`w75c_ftq_ibuf_eq` **8/8 PASS**（含 4,096 穷举 + FI #3）、`eda_run_gate` `doc_lint=0`/`lint=0`/`fm_gate` **82/82 PASS（0 周期差）**。
 - 2026-11-29 清理 D：去重——FTQ 窗口检查改用 `ftq_ibuf_pkg::ftq_in_window`（与 `rob_core` 共用，同一判定）；`idu_ctrl_decode` 的 `T_*` 指令类型编号改为 `dis_pkg::INST_*` 的别名（数值相同），`FPC_*` 改为从 `dis_pkg` 导入，`uop_type` 宽度用 `dis_pkg::INST_TYPE_W`；`idu_decoder` 的 `c.mv` 规范化比较 `5'd3` 改为 `dis_pkg::INST_ADD`；`tests/fp_decode/run.sh` 加 `dis_pkg.sv`（周期不变）。
 - 2026-11-28 清理：删 ROM 的 `is_branch` 列（`ROMW` 22 → 21）、`idu_ctrl_decode` / `idu_decoder` 的 `is_branch` 输出和 `idu_decoder` 的 `entry_valid` 输入、`idu.sv` 的 `lane_is_branch`；F/D 写死（删 `HAS_FP`，`NUM_KNOWN_CSR = 24`）；`idu_decoder` 头注释去掉 `br_id / br_mask`（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`）：文档按现行 RTL 重写（第 1–9 节；旧正文描述的是 EXP-070 之前 / 删除分支标签之前的结构）。

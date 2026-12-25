@@ -9,26 +9,22 @@ module ftq_ibuf_ctrl import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                           br_mispred,    // back_br_redirect.mispred (registered in back_top)
   input  logic                           rob_flush,     // rob_bcast.flush of THIS cycle
   input  logic [IB_COUNT_W-1:0]          ib_count,
-  input  logic [DECODE_WIDTH-1:0]        idu_fire,
   output logic                           ready,
   output logic                           ready_empty,   // ready when ibuf is empty (ib_free == 64 >= 16, pure FF)
   output logic [BACKEND_FETCH_WIDTH-1:0] fire,
-  output logic [LANE_CNT_W-1:0]          incoming,
-  output logic [HALF_CNT_W-1:0]          lo_cnt,
-  output logic [HALF_RANK_W-1:0]         lo_rank [HALF_W],
-  output logic [HALF_RANK_W-1:0]         hi_rank [HALF_W],
   output logic [LANE_CNT_W-1:0]          lane_rank [BACKEND_FETCH_WIDTH],  // valid lanes below this one
   output logic [BACKEND_FETCH_WIDTH-1:0] lane_is_last,  // highest valid lane of the group
   output logic [LANE_CNT_W-1:0]          push_cnt,
-  output logic                           queue_clear,   // flush or mispredict: drop the whole InstructionBuffer
-  output logic [DECODE_WIDTH:0]          pop_oh         // one-hot count of leading ones in idu_fire (0..DECODE_WIDTH)
+  output logic                           queue_clear    // flush or mispredict: drop the whole InstructionBuffer
 );
 
   logic flush_prev_q;
   logic flush_prev_d;
 
   logic [HALF_W-1:0]     fv_lo, fv_hi;
-  logic [HALF_CNT_W-1:0] hi_cnt;
+  logic [HALF_CNT_W-1:0] lo_cnt, hi_cnt;
+  logic [LANE_CNT_W-1:0] incoming;
+  logic [HALF_RANK_W-1:0] lo_rank [HALF_W], hi_rank [HALF_W];
   logic [IB_COUNT_W-1:0] ib_free;
   logic                  ib_has_room;
 
@@ -70,13 +66,6 @@ module ftq_ibuf_ctrl import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     localparam logic [BACKEND_FETCH_WIDTH-1:0] ABOVE = ~BELOW & ~(BACKEND_FETCH_WIDTH'(64'd1) << i);
     assign lane_is_last[i] = front_valid[i] && ((front_valid & ABOVE) == '0);
   end
-
-  // One-hot leading-ones count of idu_fire (0..DECODE_WIDTH) directly drives speculative head_tag_q + k mux in ibuf.
-  assign pop_oh[0] = !idu_fire[0];
-  for (genvar k = 1; k < DECODE_WIDTH; k++) begin : g_pop_oh
-    assign pop_oh[k] = (&idu_fire[k-1:0]) && !idu_fire[k];
-  end
-  assign pop_oh[DECODE_WIDTH] = &idu_fire[DECODE_WIDTH-1:0];
 
   always_ff @(posedge clk) begin
     if (!rst_n) flush_prev_q <= 1'b0;

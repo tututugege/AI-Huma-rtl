@@ -3,11 +3,18 @@ module: ftq_ibuf
 area: backend
 rtl: rtl/backend/ftq_ibuf
 model: trace-model back-end/PreIduQueue.cpp、back-end/InstructionBuffer.cpp、back-end/include/PreIduQueue.h、back-end/include/InstructionBuffer.h、back-end/include/FTQ.h（调度单元 `back.pre`，类 `PreIduQueue`，阶段 `comb_accept_front`、`comb_commit_info`）
-status: 整核周期与模型逐个相等（EXP-109 `rtl/bpu-ftq-train`：整删 `ftq_meta.sv`，原地 `train_ptr` 位图排空；`fm_gate.sh` 78/78 0-cycle diff，`soc_gate.sh` 8/8，`exp109_ftq_brq_eq` 6/6）
-depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同口径 A/B `main` `64,038.2 µm²` (Noncomb `19,395.3 µm²`) / WNS `-0.24 ns` (reg2reg `-0.23 ns`) → **EXP-109 `60,545.1 µm²` (`-3,493.1 µm²`, `-5.5%`; Noncomb `16,562.9 µm²`, `-14.6%`) / WNS `-0.30 ns` (reg2reg `-0.29 ns`)**
+status: 整核周期与模型逐个相等（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`：`fm_gate.sh` 82/82 0-cycle diff，`lint` 42 dirs + chip + soc 0 告警，`w75c_ftq_ibuf_eq` 8/8 [200k sim + 200k `-DSYNTHESIS` + 6 FI]，`exp109_ftq_brq_eq` 6/6）
+depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `ULVT=0`, `CHAR_TCL_MISSES=0`, DRC `0/0`)：同口径 A/B `759cfba` `52,211.75 µm²` / WNS `-0.4463 ns` (reg2reg `-0.434 ns`, `1.046 ns`) / TNS `-5,987.89 ns` → **`W7.5-C` `48,794.04 µm²` (`-3,417.71 µm²`, `-6.5%`) / WNS `-0.4462 ns` (0 级 IO 下界) / reg2reg `-0.364 ns` (`0.972 ns`, `+70 ps`) / TNS `-5,871.24 ns` (`+116.65 ns`)**
 ---
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
+
+> **2026-12-25 Wave 7.5 `W7.5-C`（`ibuf` 8-Bank 预寄存一热读窗 + 1 门连续前缀弹出 + 无加法器写压紧 + 无 XOR 旁路一热归并 + `idu` 扁平窗判定 + `ftq_ptr`/`ftq_pc`/`ftq_bpu` `bpu_ptr_oh_q` 零门旋转与 `pd_flush` 末级因子化，严格 0 周期）**：
+> - 针对 Wave 6 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `ftq_ibuf`+`idu` 的双主墙及 `front2ftq_valid`/`fe2ftq_pd[flush]` 关键路径：
+>   1. **`ibuf` 8-Bank × 8-Line 一热读窗 + 预寄存空/有效标志（Wall 1 发射端 `0.60 ns`）**：将 `entry_q[64]` 组织为 8 Bank × 8 Line 并预寄存紧凑状态 `head_line_oh_q[8]`（8 FF）、`head_rot_oh_q[8]`（8 FF）、`is_empty_q`（1 FF）、`buf_valid_q[8]`（8 FF），以两级平坦 8:1 一热选路（`u_bpay`/`u_rpay`、`u_bftq`/`u_rftq`）替换 8 路 64:1 选路与 6 位加法器，同时将 `idu_consume_fire` 驱动寄存器压至 32 FF；
+>   2. **`ibuf` 1 门连续前缀弹出 + `mod 8` 不变性 + 无加法器写压紧 + 单调无 XOR 旁路（Wall 1 回环端 & `front2ftq_valid` 旁路/写口）**：利用 `idu.sv` 保证的 `idu_consume_fire[7:0]` 连续前缀 `11..100..0`（附 SVA），直接 1 门生成 `pop07_oh[7:0]` 与 `rot_oh[7:0]`，`head_tag_nxt[6:3]` 与 `head_line_oh_nxt` 共享 1 位 `line_adv` 并将晚到达 `idu_fire[7]` 置于末级 MUX2，`always_ff` 统一 `!rst_n || clear` 避免综合将 `rst_n` 折入 `idu_fire[7]`；写压紧改用纯 FF `dist_j = j - tail_w` 消除 `push_rank[i]` 上 16 组 6 位加法器；空旁路复用单调无 XOR 阈值树（`lo_ge`/`hi_ge`/`inc_ge`/`push_ge`）与一热归并 `u_hi_m`；
+>   3. **`ftq_ptr` + `ftq_pc` + `ftq_bpu` `bpu_ptr_oh_q` 零门旋转、`s0_raw_sel` 直达与 `pd_flush` 末级因子化（Wall 2 `0.75→1.07 ns` & `pd_flush` `0.90→1.07 ns`）**：`ftq_ptr` 维护纯 FF `bpu_ptr_oh_q[64]`（零门旋转得 `oh_bpu_m[0..3]`）；`ftq_ibuf` 直接对顶层 `(fe2ftq_s0.wr_en, drop_tail_n)` 做 1 门译码 `s0_raw_sel[3:0]` 绕过 `u_ptr` 往返，`ftq_pc`/`ftq_bpu` 在 `t=0` 按纯 FF `bpu_ptr_oh`/`ifu_cnt_sat`/`s0_allow` 预算出 `s0_d_oh[0..3]` 驱动逐项零译码 S0 写/清零（并将 `& ~s0_hit_next` 外移至 `mem_q/D` 末级门；reg2reg `s0_hit_idx` 与 `ifu_cnt_sat` 并行比较）；同时将晚到达 `fe2ftq_pd[flush]` 因子化至 `empty_blk_q`、`bpu/ifu/s2_ptr_q`、`bpu_ptr_oh_q`、`ifu_head_pc_q` 与 `need_train_mask_q`/`train_mask_cur_q` 末级门/MUX2。
+> - 顶层 `ftq_ibuf` 外部端口 100% 不变，严格 0 周期逐位等价（详见证第 6、8、10 节实测）。
 
 > **2026-12-21 Wave 6 `W6-C`（`ibuf.sv` 无 XOR 一热秩树 + 空旁路末级 MUX 合并，0 周期，保留空旁路）**：
 > - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `front2ftq_valid[10] → u_ctrl/hi_rank[4][2]（XNOR2+XOR2，130 ps）→ u_ibuf/hi_pay → bp_pay → is_empty → issue_entry[3]` 耗时 `380 ps`；
@@ -76,15 +83,15 @@ depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同�
  front2ftq ─► ftq_ibuf_ctrl（握手、序号、块尾、弹出数）─► ibuf（64 项环形缓冲，空时旁路）─► ibuf2idu
 ```
 
-| 文件 | 职责 |
-| --- | --- |
-| `ftq_ibuf.sv` | 顶层：端口适配、写请求门控、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
-| `ftq_ibuf_ctrl.sv` | 握手、高低 8 路并行块内序号、块尾、独热弹出计数 `pop_oh`、`flush_prev_q` |
-| `ftq_ibuf_pkg.sv` | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
-| `ibuf.sv` | 指令环形缓冲、高低 8+8 并行空旁路、推测 `head_tag_q + k` 独热选择 |
-| `ftq_ptr.sv` | 六个指针（新增 `train_ptr`、`train_active`、`train_force_evict`）、`rob_flush_now` 截断、非归零 `flush`；Wave 4 W4-1：从纯 FF `bpu_ptr_q`/`pd_ptr_q` 预计算 `bpu_m[0..3]`、`oh_bpu_m[0..3]` 与 5 路 `clr_pd_cand[0..4]`，并将 `comm_ptr_d` 的 `skip_empty` 与 `s0_drop_tail_n`/`s0_wr_en`/`pd_flush` 完全解耦 |
-| `ftq_pc.sv` | pc / 预测存储、`pd_head` 与 `ifu_head`（Wave 4 W4-10，1 项 64b 寄存缓存 `ifu_head_pc_q`，消除 `ftq_pc -> icache/fetch_address` 64:1 选路）单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口（取消综合期 8 路提交读窗） |
-| `ftq_bpu.sv` | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`、`ttg_first_set` 排空 |
+| 文件 | 行数 | 职责 |
+| --- | --- | --- |
+| `ftq_ibuf.sv` | 330 | 顶层：端口适配、写请求门控、`s0_raw_sel[3:0]` 1 门直译、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
+| `ftq_ibuf_ctrl.sv` | 86 | 握手、高低 8 路并行块内序号、块尾、`flush_prev_q`（`idu_consume_fire` 直接进 `ibuf`） |
+| `ftq_ibuf_pkg.sv` | 40 | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
+| `ibuf.sv` | 508 | 指令环形缓冲（8 Bank × 8 Line 一热读 + 纯 FF `head_line_oh_q`/`head_rot_oh_q`/`is_empty_q`/`buf_valid_q`）、无加法器写压紧、单调无 XOR 空旁路归并、1 门连续前缀 + `mod 8` 弹出选择 |
+| `ftq_ptr.sv` | 333 | 六个指针（`train_ptr`、`train_active`、`train_force_evict`）与纯 FF `bpu_ptr_oh_q[64]`、`rob_flush_now` 截断、非归零 `flush`；零门旋转 `oh_bpu_m[0..3]` 与 `pd_flush` 末级因子化 |
+| `ftq_pc.sv` | 583 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2）、`pd_head` 与 `ifu_head` 单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口 |
+| `ftq_bpu.sv` | 358 | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 清零、`pd_flush` 末级 OR 因子化）、`train_mask_cur_q` 缓存、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
 
@@ -105,7 +112,8 @@ depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同�
 - `ready = !br_redirect_mispred & !flush_prev_q & (组内有效数 <= ibuf 空闲数)`；`ready_empty = !br_redirect_mispred & !flush_prev_q`（`ibuf` 为空时 `ib_free = 64 >= 16`，无需等 `incoming` 即可判定）；`fire = front_valid & ready`；`flush_prev_q` 是上一拍的 `rob_bcast_flush`；
 - 高低 8 路并行序号：`front_valid[7:0]` 与 `front_valid[15:8]` 分别做 7 位以内 popcount 得 `lo_rank` / `hi_rank` 与 `lo_cnt` / `hi_cnt`，合并得 `incoming = lo_cnt + hi_cnt` 与 `lane_rank`；写入第 i 个有效 lane 到 `tail + lane_rank[i]`；
 - 发出：`ibuf` 非空时是 `entry_q[head + i]`（`i < count`）；为空时 `issue_valid[i] = ready_empty && (incoming > i)`、`ftq_idx` 直接旁路 `front2ftq_ftq_idx`（绕开 16:1 选路树），其余负载字段经高低 8+8 两级并行压紧并按 `lo_cnt` 归并输出（与原 16:1 独热旁路逐拍 0 周期等价）；
-- 弹出：`ftq_ibuf_ctrl` 直接从 `idu_consume_fire` 生成 9 位独热前导 1 计数 `pop_oh[0..8]`，`ibuf` 预先并行算出 `head_tag_q + 0..8` 后由 `pop_oh` 单级独热多路选出 `head_tag_d`；冲刷或误预测时清空（`queue_clear`）。
+- 弹出：`idu_consume_fire[7:0]` 直接进入 `ibuf`（经 SVA 断言始终为连续前缀 `11..100..0`），1 门生成 `pop07_oh[7:0]` 与 `rot_oh[7:0]`，`head_tag[6:3]` 与 `head_line_oh` 共享 `line_adv`、`head_tag[2:0]` 与 `head_rot_oh` 复用模 8 回绕，`is_empty`/`buf_valid` 仅 9 位走 `pop07_oh` + `idu_fire[7]` 末级 MUX2；`always_ff` 统一 `!rst_n || clear` 同步清零/置位；
+- 写压紧：`ibuf` 以纯 FF `dist_j = j - tail_w` 替代 16 组 6 位加法器 `tail_w + push_rank[i]`，在 16 项写窗内做 4 位比较驱动 `slot_hit[j]`。
 
 ### 5.3 读口（`ftq_pc`、`ftq_meta`、`ftq_bpu`）
 
@@ -119,6 +127,7 @@ depth: 12nm 商用工艺 9T DC (`dc-ultra`, `clk=0.50 ns`, 4C, `ULVT=0`)：同�
 
 | 日期 / 口径 | 结果 |
 | --- | --- |
+| **2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`）12nm 商用工艺 Tier-2c DC（4C 标准 `compile_ultra`, `0.667 ns`, `ULVT=0`, `CHAR_TCL_MISSES=0`）** | 同口径 A/B vs `759cfba`：总 WNS **`-0.4463 → -0.4462 ns`**（持平 0 级纯 FF IO 下界 `u_pc/pd_head_pc0_q_reg[39] -> ftq2fe[pd_base_pc][39]`），reg2reg **`1.046 (-0.434) → 0.972 ns (-0.364)`（`+70 ps`）**，TNS **`-5,987.89 → -5,871.24 ns`（`+116.65 ns`）**，Cell Area **`52,211.75 → 48,794.04 µm²`（`-3,417.71 µm²`, `-6.5%`）**，DRC **`0/0`**；18 路 `read_ddc` 核查 `W1-Launch (ibuf->valid)` `0.627 → 0.395 ns`（`+248 ps`）、`W1-Launch (ibuf->ftq_idx)` `0.565 → 0.555 ns`（受 `crit_range=none` 在 `-0.422 ns` 停优化限制）、`W2-PC (drop_tail->pc/mem)` `1.037 → 1.024 ns`、`W2-BPU (drop_tail->bpu)` `1.049 → 1.037 ns`、`PD-Flush` 全降 `2..6 ps`、`Bypass`/`Push` 全降 `11 ps`（注：setup-only DC 在未改动的 `u_bpu/id_q_reg` 上自动映射 `EDQV4` 带来 115 条 `-0.01 ns` hold，对应端口 `fe2ftq_s2[blk_id][8..9]` 有 `+560 ps` setup 余量） |
 | EXP-069，28nm 历史工艺 DC（`ftq_ibuf_bb`） | 243,191 µm²，reg2reg 1.72 GHz（统一 FTQ 之前） |
 | 2026-11-26（`rtl/area-opt`）DC | 约 211k µm²（`pre_idu_queue` 1,684,992 µm² 降 87.5%） |
 | 2026-11-18，Yosys 门代理（`SYNTH_ABC="strash;balance;map"`） | 39 层（当时的 `pre_idu_queue`） |
@@ -136,17 +145,23 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 
 ## 8. 验证
 
-- **门禁**：`scripts/fm_gate.sh` 78/78，周期对 `scripts/ref_cycles.txt` 逐个相等；Linux 26 窗 PT/UP 逐拍全等。
-- **模块等价测试**：`tests/ftq_ibuf_0cyc_eq/`（`ftq_pc` `pd_head` 缓存 + `ftq_ibuf_ctrl`/`ibuf` 空旁路与独热弹出，200k+ 拍随机对拍含 `-DSYNTHESIS` 与故障注入）。
-- **仿真断言**：`ftq_ptr` 里两条（FTQ 满时不分配、`comm_ptr` 不停在空块上、`FTQ_SIZE` 非 2 的幂展开期错误）；`ftq_pc` 逐拍断言 `pd_head_*_q === mem_q[pd_idx]`；`ibuf` 展开期检查 `IDU_INST_BUFFER_SIZE` 为 2 的幂。
-- **Lint**：`scripts/lint.sh` 0 告警。
-- **待补**：`ftq_ptr`（恢复、丢尾、空块跳过）与模型的独立随机对拍。
+- **门禁**：`eda_run_gate.sh`（`doc_lint=0`、`lint=0` 全 42 目录 + `lint_chip` + `lint_soc`、`fm_gate` **82/82 PASS, FAIL 0, 0 cycle diffs**，`8T core_tb` + `SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）。
+- **模块等价与故障注入测试**：
+  - `tests/w75c_ftq_ibuf_eq/run.sh 200000`：**8/8 PASS**（Part A 穷举 4,096 组 `ftq_in_window` + 10k 随机 IDU；Part B 200k 拍 `--assert --x-initial unique` 仿真 + 200k 拍 `-DSYNTHESIS` 耦合 `ftq_ibuf`+`idu` 全覆盖含全部 16 组 `(drop_tail_n, ifu_cnt_sat)` 与 9 组弹出前缀 `0..8`；6/6 故障注入在 `-DSYNTHESIS` 下均被黄金模型捕获）；
+  - `tests/exp109_ftq_brq_eq/run.sh 20000`：**6/6 PASS**（sim + `-DSYNTHESIS` + 4/4 FI）。
+- **仿真断言**：`ibuf` 逐拍断言 `idu_fire` 连续前缀、`is_empty_q`/`buf_valid_q`/`head_rot_oh_q`/`head_line_oh_q`/`buf_ftq`/`buf_pay`/`push_rank <= 15` 等价；`ftq_ptr` 逐拍断言 `bpu_ptr_oh_q === (1 << bpu_ptr_q)`、FTQ 满时不分配、`comm_ptr` 不停在空块上；`ftq_pc` 逐拍断言 `s0_wr_en === (s0_allow && |s0_raw_sel)`、`s0_hit_idx(s0_idx)`、`pd_head_*_q`/`ifu_head_pc_q` 缓存逐拍等价及非规范 round-trip；`ftq_bpu` 断言 `train_mask_cur_q === need_train_mask_q[train_idx]`。
+- **Lint**：`scripts/lint.sh` 0 告警（42 dirs + `lint_chip` + `lint_soc`）。
 
 ## 9. 参数与开关速查
 
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`，严格 0 周期双墙时序优化）：
+  1. **`ibuf.sv` + `ftq_ibuf_ctrl.sv`**：`entry_q[64]` 改 8 Bank × 8 Line 读（预寄存紧凑 `head_line_oh_q[8]` + `head_rot_oh_q[8]` + `is_empty_q` + `buf_valid_q[8]`，两级 8:1 一热选路取代 8 路 64:1 选路与 6 位加法器）；`idu_consume_fire[7:0]` 直入 `ibuf` 并利用连续前缀不变性（SVA 断言）1 门生成 `pop07_oh`/`rot_oh`、`head_tag[6:3]` 与 `head_line_oh` 共享 `line_adv` 并将 `idu_fire[7]` 放末级 MUX2、`always_ff` 统一 `!rst_n || clear`；写压紧改用纯 FF `dist_j = j - tail_w` 去 16 组 6 位加法器；空旁路复用单调无 XOR 阈值树与一热归并 `u_hi_m`；
+  2. **`ftq_ptr.sv` + `ftq_pc.sv` + `ftq_bpu.sv` + `ftq_ibuf.sv`**：`ftq_ptr` 新增纯 FF `bpu_ptr_oh_q[64]`（零门旋转 `oh_bpu_m[0..3]`）；`ftq_ibuf` 顶层 1 门译码 `s0_raw_sel[3:0]` 绕过 `u_ptr` 往返，`ftq_pc`/`ftq_bpu` 在 `t=0` 按纯 FF `bpu_ptr_oh`/`ifu_cnt_sat`/`s0_allow` 预钳位 `s0_d_oh[0..3]` 实现逐项零译码 S0 写/清零（`& ~s0_hit_next` 置末级门；`s0_hit_idx` 并行比较 `bpu_m[k]` 与 `ifu_cnt_sat`）；将晚到达 `fe2ftq_pd[flush]` 因子化至 `empty_blk_q`/`*_ptr_q`/`bpu_ptr_oh_q`/`ifu_head_pc_q`/`need_train_mask_q`/`train_mask_cur_q` 末级门/MUX2；外部端口 100% 不变；
+  - **实测验证**：12nm 商用工艺 Tier-2c 4C 标准 DC（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`, `SEC50=0`, `DC_COMPILE_SEC=1498s`）同口径 A/B vs `759cfba`：WNS **`-0.4463 → -0.4462 ns`**（0 级 IO 下界），reg2reg **`1.046 (-0.434) → 0.972 ns (-0.364)`（`+70 ps`）**，TNS **`-5,987.89 → -5,871.24 ns`（`+116.65 ns`）**，Area **`52,211.75 → 48,794.04 µm²`（`-3,417.71 µm²`, `-6.5%`）**，DRC **`0/0`**；`w75c_ftq_ibuf_eq` **8/8 PASS**（200k sim + 200k `-DSYNTHESIS` + 6 FI），`exp109_ftq_brq_eq` **6/6 PASS**，`eda_run_gate` `doc_lint=0`、`lint=0`、`fm_gate` **82/82 PASS（0 周期差）**。
 
 - 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序 + Bundle B `F4`）：
   1. **`ftq_bpu.sv`（`W5-3`）**：新增 16-FF `train_mask_cur_q` 缓存当前 `train_idx` 的 16 位训练位图（`!train_active` 时直接跟进 `need_train_mask_q[train_idx]` 与未提交写前递；`train_active && !train_adv` 原地更新为 `tr_rem`；`train_adv` 预装载 `need_train_mask_q[train_idx+1]` 并前递未提交写），写回 `need_train_mask_q[train_idx]` 简化为 `train_force_evict ? '0 : tr_rem`，彻底切断 `train_ptr_q -> 64:1 mux -> ttg_first_set -> 64×16 D-pin` 关键路径（附 SVA 断言 `train_mask_cur_q === need_train_mask_q[train_idx]` 及未提交写互斥）；
