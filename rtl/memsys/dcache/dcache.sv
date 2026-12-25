@@ -19,6 +19,9 @@ module dcache
   input  logic [3:0]           st_req_strb   [NST],
   input  logic [31:0]          st_req_id     [NST],
   input  logic [2:0]           icache_req,
+  // LSU load cancel (sampled on cpu_phase0 ticks)
+  input  logic                 ld_cancel_all,
+  input  logic [LD_SLOT_N-1:0] ld_cancel_slot,
   // AXI inputs
   input  logic                 mshr_req_accepted,
   input  logic [7:0]           mshr_req_accepted_id,
@@ -145,11 +148,17 @@ module dcache
     assign lu_way_w[NLD+i] = st_pw_way[i];
   end
 
+  logic                 ld_cancel_all_p0;
+  logic [LD_SLOT_N-1:0] ld_cancel_slot_p0;
+  assign ld_cancel_all_p0  = ld_cancel_all && cpu_phase0;
+  assign ld_cancel_slot_p0 = cpu_phase0 ? ld_cancel_slot : '0;
+
   dcache_s1 u_s1 (
     .clk(clk), .rst_n(rst_n),
     .ld_req_valid(ld_req_v), .ld_req_addr(ld_req_addr), .ld_req_id(ld_req_id),
     .st_req_valid(st_req_v), .st_req_addr(st_req_addr), .st_req_data(st_req_data),
     .st_req_strb(st_req_strb), .st_req_id(st_req_id), .icache_req(icache_req),
+    .ld_cancel_all(ld_cancel_all_p0), .ld_cancel_slot(ld_cancel_slot_p0),
     .blocked(pend_valid),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_id(fr_id), .fr_dirty(frf_dirty), .fr_data(frf_data),
     .s2_fill_valid(fill_valid),

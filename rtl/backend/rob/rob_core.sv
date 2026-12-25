@@ -26,6 +26,7 @@ module rob_core
   // rob2csr
   output logic                       rob2csr_commit,
   output logic                       rob2csr_interrupt_resp,
+  output logic [$clog2(ROB_BANK_NUM+1)-1:0] rob2csr_retire_cnt,
   // rob_commit
   output logic [ROB_BANK_NUM-1:0]    commit_valid,
   output rob_entry_t                 commit_uop [ROB_BANK_NUM],
@@ -59,6 +60,14 @@ module rob_core
   output logic [FTQ_OFFSET_WIDTH-1:0] ftq_req_ftq_offset
 );
 
+  localparam int RETIRE_W = $clog2(ROB_BANK_NUM + 1);
+
+`ifndef SYNTHESIS
+  if (RETIRE_W != 4) begin : g_retire_w_check
+    $error("rob_core: $clog2(ROB_BANK_NUM+1) must match spec/rob.io and csr_pkg::RETIRE_CNT_W (4)");
+  end
+`endif
+
   // pointers
   logic [ROB_LINE_IDX_W-1:0] enq_ptr, deq_ptr;
   logic                      enq_flag, full;
@@ -80,6 +89,9 @@ module rob_core
   logic                      recover;
   logic [ROB_BANK_NUM-1:0]   fire_bank;
   logic                      enq_any;
+  // retirement count for minstret/minstreth
+  logic [RETIRE_W-1:0]       commit_popcnt;
+  logic                      legacy_ebreak_halt;
 
   // Rob::comb_ready
   assign rob2dis_ready    = !full;
@@ -161,6 +173,17 @@ module rob_core
     .illegal_inst(bcast_illegal_inst), .breakpoint(bcast_breakpoint),
     .rob2csr_commit(rob2csr_commit), .trap_val_valid(bcast_trap_val_valid), .trap_val(bcast_trap_val), .pc(bcast_pc)
   );
+
+  // Count retired non-trapping, non-flushed instructions (0..ROB_BANK_NUM) for minstret/minstreth.
+  // Traps (exceptions + interrupts) only commit through single_commit and never retire;
+  // branch mispredicts already gate commit_valid to 0 in rob_commit_ctrl.
+  ttg_popcount #(.N(ROB_BANK_NUM), .CW(RETIRE_W)) u_retire_cnt (
+    .bits (commit_valid),
+    .count(commit_popcnt)
+  );
+  assign legacy_ebreak_halt = single_commit && !EBREAK_TRAP && (single_uop.itype == ITYPE_EBREAK);
+  assign rob2csr_retire_cnt = (bcast_exception || interrupt_fire || legacy_ebreak_halt)
+                            ? {RETIRE_W{1'b0}} : commit_popcnt;
 
 endmodule
 

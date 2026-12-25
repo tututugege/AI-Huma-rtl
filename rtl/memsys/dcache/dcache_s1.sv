@@ -4,6 +4,8 @@
 // one), grants banks (fill snapshot first, then load 0..3, store 0..3; a later request to a taken bank is
 // `replayed`) and owns the stage-1 -> stage-2 registers: 8 slots, the icache probe port, the fill snapshot `s2f`
 // and the hidden retry latches.  The payload of an invalid slot is don't-care, so it is rewritten every tick.
+// Cross-block coupling (D22 load cancel): for LSU loads (`req_id[31]==0`), `req_id[LD_SLOT_W-1:0]` encodes the
+// LSU `wait_dcache` ring slot index in `0..LD_SLOT_N-1`, where `LD_SLOT_N == LDQ_SIZE == (1 << LD_SLOT_W)`.
 module dcache_s1
   import dcache_pkg::*;
 (
@@ -19,6 +21,11 @@ module dcache_s1
   input  logic [3:0]           st_req_strb  [NST],
   input  logic [31:0]          st_req_id    [NST],
   input  logic [2:0]           icache_req,
+  // LSU load cancel (active on cpu_phase0 ticks):
+  //   ld_cancel_all  : ROB full flush — cancel every LSU load hidden retry
+  //   ld_cancel_slot : branch mispredict — per wait_dcache slot kill mask (preserves surviving older loads)
+  input  logic                 ld_cancel_all,
+  input  logic [LD_SLOT_N-1:0] ld_cancel_slot,
   // a response of this port is still waiting in the latch (dcache_resp): hidden retry must not be issued
   input  logic [NSLOT-1:0]     blocked,
   // fill request seen this tick (after the response forwarding merged pending stores into it)
@@ -51,6 +58,13 @@ module dcache_s1
   output logic [LINE_BITS-1:0] s2f_data,
   output logic                 same_fill                  // fill request is the line already in stage 2
 );
+
+`ifndef SYNTHESIS
+  // Elaboration-time guard: ld_cancel_slot[req_id[LD_SLOT_W-1:0]] requires exact power-of-two slot space
+  if (LD_SLOT_N != (1 << LD_SLOT_W)) begin : g_slot_cfg_chk
+    $error("dcache_s1: LD_SLOT_N (%0d) must equal 1 << LD_SLOT_W (%0d)", LD_SLOT_N, (1 << LD_SLOT_W));
+  end
+`endif
 
   // ------------------------------------------------------------------ state
   logic [NSLOT-1:0] slot_valid_q, slot_replayed_q;
@@ -85,6 +99,7 @@ module dcache_s1
 
   // ------------------------------------------------------------------ request selection per port
   logic [NSLOT-1:0] use_pend, use_new, req_v;
+  logic [NSLOT-1:0] slot_killed, rty_killed;
   logic [31:0]      req_addr [NSLOT];
   logic [31:0]      req_id   [NSLOT];
   logic [31:0]      req_data [NST];
@@ -93,6 +108,21 @@ module dcache_s1
   always_comb begin
     for (int i = 0; i < NSLOT; i++)
       retry_issue[i] = slot_valid_q[i] && slot_replayed_q[i] && !slot_id_q[i][31] && !rty_valid_q[i];
+  end
+
+  // Load cancel qualification (gated by valid_q to prevent X-propagation from unreset id payloads;
+  // route requests with id[31]==1 and committed store slots NLD..NSLOT-1 are never cancelled).
+  always_comb begin
+    slot_killed = '0;
+    rty_killed  = '0;
+    for (int i = 0; i < NLD; i++) begin
+      if (slot_valid_q[i] && !slot_id_q[i][31]) begin
+        slot_killed[i] = ld_cancel_all || ld_cancel_slot[slot_id_q[i][LD_SLOT_W-1:0]];
+      end
+      if (rty_valid_q[i] && !rty_id_q[i][31]) begin
+        rty_killed[i] = ld_cancel_all || ld_cancel_slot[rty_id_q[i][LD_SLOT_W-1:0]];
+      end
+    end
   end
 
   for (genvar i = 0; i < NSLOT; i++) begin : g_sel
@@ -108,9 +138,9 @@ module dcache_s1
       assign real_id   = st_req_id[i-NLD];
     end
     // hidden retry: pending latch first, else the retry issued from the slot this very tick (fed back through the slot
-    // regs)
-    assign use_pend[i] = !real_v && !blocked[i] && rty_valid_q[i];
-    assign use_new[i]  = !real_v && !blocked[i] && !use_pend[i] && retry_issue[i];
+    // regs); cancelled loads are suppressed here without feeding back into retry_issue/stage-2 (zero comb loop)
+    assign use_pend[i] = !real_v && !blocked[i] && rty_valid_q[i] && !rty_killed[i];
+    assign use_new[i]  = !real_v && !blocked[i] && !use_pend[i] && retry_issue[i] && !slot_killed[i];
     assign req_v[i]    = real_v || use_pend[i] || use_new[i];
     assign req_addr[i] = real_v ? real_addr : (use_pend[i] ? rty_addr_q[i] : slot_addr_q[i]);
     assign req_id[i]   = real_v ? real_id   : (use_pend[i] ? rty_id_q[i]   : slot_id_q[i]);
@@ -146,7 +176,7 @@ module dcache_s1
 
   // ------------------------------------------------------------------ next state
   logic [NSLOT-1:0] rty_set;          // a replayed request that could not be re-issued is parked in the latch
-  assign rty_set = retry_issue & ~use_new;
+  assign rty_set = retry_issue & ~use_new & ~slot_killed;
 
   logic                 s2f_valid_d, s2f_dirty_d;
   logic [MSHR_IDW-1:0]  s2f_id_d;
@@ -186,8 +216,8 @@ module dcache_s1
       slot_valid_q    <= req_v;
       slot_replayed_q <= req_v & ~grant;
       for (int i = 0; i < NSLOT; i++) begin
-        if (use_pend[i]) rty_valid_q[i] <= 1'b0;
-        else if (rty_set[i]) rty_valid_q[i] <= 1'b1;
+        if (use_pend[i] || rty_killed[i]) rty_valid_q[i] <= 1'b0;
+        else if (rty_set[i])              rty_valid_q[i] <= 1'b1;
       end
       icache_req_r_q  <= icache_req;
       s2f_valid_q     <= s2f_valid_d;

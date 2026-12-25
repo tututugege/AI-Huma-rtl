@@ -25,6 +25,8 @@ package dcache_pkg;
   localparam int WB_N      = DCACHE_WB_ENTRIES;
   localparam int WB_IDW    = DCACHE_WB_BITS;
   localparam int CNT_W     = DCACHE_MSHR_COUNT_BITS;       // 4: counts 0..8 (MSHR and WB have the same size)
+  localparam int LD_SLOT_N = LDQ_SIZE;                     // LSU wait_dcache ring size (for load cancel mask)
+  localparam int LD_SLOT_W = LDQ_IDX_WIDTH;                // wait_dcache slot index bits in load req_id[LD_SLOT_W-1:0]
 
   // ReplayType
   localparam logic [1:0] RP_HIT       = 2'd0;

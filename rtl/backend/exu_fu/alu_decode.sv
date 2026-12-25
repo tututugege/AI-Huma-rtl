@@ -66,7 +66,7 @@ module alu_decode
     bclr_s  = f3_sll && f7_bclr;
     bset_s  = f3_sll && f7_bset;
     binv_s  = f3_sll && f7_binv;
-    clmul_s = f3_sll && (func7 == F7_MINMAX);
+    clmul_s = f3_sll && mm_r;  // defense-in-depth: gate CLMUL by reg_form (matching clmulr/clmulh)
     unary_s = f3_sll && f7_rot && imm_form;
     // func3 = 5 chain: srl | sra(reg) | srai | ror | bext | rev8 | orc.b | minu | else srl
     sra_s      = f3_srl && (alt_r || (func7[5] && imm_form && !(f7_rot || f7_bclr || f7_binv || f7_bset)));

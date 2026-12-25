@@ -33,8 +33,17 @@ module axi_ic_haz
     logic [NM:0] a_pr;
     assign ln = line64(w_addr[w]);
     for (genvar m = 0; m < NR; m++) begin : g_m
-      assign a_m[m] = m_rd_valid[m] && line64(m_rd_addr[m]) == ln;
-      assign a_u[m] = up_v[m] && line64(up_addr[m]) == ln;
+      // Do not block DCache dirty writeback (MASTER_DCACHE_W) behind an un-dispatched ICache read (m==0)
+      // in m_rd_valid / up_rd_q; letting the writeback enter LLC first breaks the D21 fetch-vs-WB hazard
+      // edge and ensures the subsequent ICache read observes the updated line. Reads already in stg_q,
+      // LLC lookup/MSHR, or DDR AR/R remain protected by stage_rd_any / hz_* / pr_v below.
+      if ((w == MASTER_DCACHE_W) && (m == 0)) begin : g_wb_ic
+        assign a_m[m] = 1'b0;
+        assign a_u[m] = 1'b0;
+      end else begin : g_other
+        assign a_m[m] = m_rd_valid[m] && (line64(m_rd_addr[m]) == ln);
+        assign a_u[m] = up_v[m] && (line64(up_addr[m]) == ln);
+      end
     end
     for (genvar s = 0; s < NM; s++) begin : g_s
       // exact compare: a bypass MSHR keeps the unaligned request address as line_addr (C++ quirk) and never matches
