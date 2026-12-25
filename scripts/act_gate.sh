@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unified FM <-> Spike <-> RTL official RISC-V compliance regression harness (riscv-tests + optional ACT).
-# Runs all implemented RV64GC + Zba/Zbb/Zbc/Zbs + Sv39 suites (rv64mi, rv64si, rv64ui, rv64um, rv64ua,
+# Runs all implemented RV64GC + Zba/Zbb/Zbc/Zbs + Zicntr/Sstc + Sv39 suites (rv64mi, rv64si, rv64ui, rv64um, rv64ua,
 # rv64uf, rv64ud, rv64uc, rv64uzba, rv64uzbb, rv64uzbc, rv64uzbs) on:
 #   1) RTL core_tb with lockstep Function-Model difftest (SOC_TB_FM=1 SOC_TB_FM_STRICT=1) + SVA
 #   2) Native Spike ISA reference simulator (HTIF tohost ELF)
@@ -51,14 +51,12 @@ mkdir -p "$OUT/env_rtl" "$OUT/env_spike" "$OUT/bins" "$OUT/logs"
 # ---- Documented platform exclusion list (returns reason string if excluded, empty otherwise) ----
 skip_reason() {
   case "$1" in
-    rv64ui-ma_data|rv64mi-ma_addr|rv64mi-*-misaligned)
-      echo "A-1: aligned-only LSU (no Zicclsm / CAUSE_MISALIGNED_{LOAD,STORE})" ;;
+    rv64ui-ma_data)
+      echo "No Zicclsm: requires non-trapping hardware misaligned load/store (subtest gp=1 lh 1(s0) traps CAUSE_MISALIGNED_LOAD=4 on both RTL+FM and Spike; A-1 strict trap-on-misaligned verified by rv64mi-{ma_addr,*-misaligned})" ;;
     rv64mi-pmpaddr)
-      echo "A-3: PMP CSRs (pmpcfg*/pmpaddr*) not implemented" ;;
-    rv64mi-csr|rv64mi-zicntr|rv64mi-instret_overflow)
-      echo "A-3: Zicntr CSRs (cycle/instret/mcounteren/scounteren) not implemented (rv64si-csr runs)" ;;
+      echo "A-3: PMP CSRs (pmpcfg*/pmpaddr*, n_pmp=0) not implemented (subtest gp=1 csrw pmpcfg0, zero traps CAUSE_ILLEGAL_INSTRUCTION=2 on both RTL+FM and Spike)" ;;
     rv64mi-breakpoint)
-      echo "A-3: Sdtrig debug trigger CSRs (tcontrol/tselect/tdata*) not implemented" ;;
+      echo "A-3: Sdtrig debug trigger CSRs (tcontrol/tselect/tdata1/tdata2) not implemented (subtests gp=2..11; tcontrol/MCONTROL_* omitted from platform)" ;;
     *)
       echo "" ;;
   esac
@@ -310,34 +308,34 @@ CT="--target=riscv64 -march=rv64imafdc_zba_zbb_zbc_zbs_zicsr_zifencei -mabi=lp64
 "$RV_CC" $CT -c "$OUT/env_rtl/start_act.S" -o "$OUT/env_rtl/start.o"
 "$RV_CC" $CT -c "$OUT/env_spike/start.S" -o "$OUT/env_spike/start.o"
 
-# Precompiled minimal Sv39 DTB for Native Spike (1010 bytes; enables sv39 + 2 GiB @ 0x80000000 + CLINT + HTIF
+# Precompiled minimal Sv39 DTB for Native Spike (1022 bytes; enables sv39 + Zicntr/Sstc + 2 GiB @ 0x80000000 + CLINT + HTIF
 # without requiring dtc on compute nodes, avoiding Spike's --disable-dtb Bare-MMU fallback on sfence.vma).
 base64 -d > "$OUT/env_spike/spike_rv64.dtb" <<'DTB_B64'
-0A3+7QAAA/IAAAA4AAADQAAAACgAAAARAAAAEAAAAAAAAACyAAADCAAAAAAAAAAAAAAAAAAAAAAA
+0A3+7QAAA/4AAAA4AAADTAAAACgAAAARAAAAEAAAAAAAAACyAAADFAAAAAAAAAAAAAAAAAAAAAAA
 AAABAAAAAAAAAAMAAAAEAAAAAAAAAAIAAAADAAAABAAAAA8AAAACAAAAAwAAABYAAAAbdWNiYmFy
 LHNwaWtlLWJhcmUtZGV2AAAAAAAAAwAAABIAAAAmdWNiYmFyLHNwaWtlLWJhcmUAAAAAAAABY3B1
 cwAAAAAAAAADAAAABAAAAAAAAAABAAAAAwAAAAQAAAAPAAAAAAAAAAMAAAAEAAAALACYloAAAAAB
 Y3B1QDAAAAAAAAADAAAABAAAAD9jcHUAAAAAAwAAAAQAAABLAAAAAAAAAAMAAAAFAAAAT29rYXkA
-AAAAAAAAAwAAAAYAAAAbcmlzY3YAAAAAAAADAAAAGwAAAFZydjY0aW1hZmRjX3piYV96YmJfemJj
-X3picwAAAAAAAwAAAAsAAABgcmlzY3Ysc3YzOQAAAAAAAWludGVycnVwdC1jb250cm9sbGVyAAAA
-AAAAAAMAAAAEAAAAAAAAAAIAAAADAAAABAAAAGkAAAABAAAAAwAAAAAAAAB6AAAAAwAAAA8AAAAb
-cmlzY3YsY3B1LWludGMAAAAAAAMAAAAEAAAAjwAAAAEAAAACAAAAAgAAAAIAAAABbWVtb3J5QDgw
-MDAwMDAwAAAAAAMAAAAHAAAAP21lbW9yeQAAAAAAAwAAABAAAABLAAAAAIAAAAAAAAAAgAAAAAAA
-AAIAAAABc29jAAAAAAMAAAAEAAAAAAAAAAIAAAADAAAABAAAAA8AAAACAAAAAwAAACEAAAAbdWNi
-YmFyLHNwaWtlLWJhcmUtc29jAHNpbXBsZS1idXMAAAAAAAAAAwAAAAAAAACXAAAAAWNsaW50QDIw
-MDAwMDAAAAAAAAADAAAADQAAABtyaXNjdixjbGludDAAAAAAAAAAAwAAABAAAACeAAAAAQAAAAMA
-AAABAAAABwAAAAMAAAAQAAAASwAAAAACAAAAAAAAAAAMAAAAAAACAAAAAgAAAAFodGlmAAAAAAAA
-AAMAAAAKAAAAG3VjYixodGlmMAAAAAAAAAIAAAACAAAACSNhZGRyZXNzLWNlbGxzACNzaXplLWNl
-bGxzAGNvbXBhdGlibGUAbW9kZWwAdGltZWJhc2UtZnJlcXVlbmN5AGRldmljZV90eXBlAHJlZwBz
-dGF0dXMAcmlzY3YsaXNhAG1tdS10eXBlACNpbnRlcnJ1cHQtY2VsbHMAaW50ZXJydXB0LWNvbnRy
-b2xsZXIAcGhhbmRsZQByYW5nZXMAaW50ZXJydXB0cy1leHRlbmRlZAA=
+AAAAAAAAAwAAAAYAAAAbcmlzY3YAAAAAAAADAAAAJwAAAFZydjY0aW1hZmRjX3piYV96YmJfemJj
+X3pic196aWNudHJfc3N0YwAAAAAAAwAAAAsAAABgcmlzY3Ysc3YzOQAAAAAAAWludGVycnVwdC1j
+b250cm9sbGVyAAAAAAAAAAMAAAAEAAAAAAAAAAIAAAADAAAABAAAAGkAAAABAAAAAwAAAAAAAAB6
+AAAAAwAAAA8AAAAbcmlzY3YsY3B1LWludGMAAAAAAAMAAAAEAAAAjwAAAAEAAAACAAAAAgAAAAIA
+AAABbWVtb3J5QDgwMDAwMDAwAAAAAAMAAAAHAAAAP21lbW9yeQAAAAAAAwAAABAAAABLAAAAAIAA
+AAAAAAAAgAAAAAAAAAIAAAABc29jAAAAAAMAAAAEAAAAAAAAAAIAAAADAAAABAAAAA8AAAACAAAA
+AwAAACEAAAAbdWNiYmFyLHNwaWtlLWJhcmUtc29jAHNpbXBsZS1idXMAAAAAAAAAAwAAAAAAAACX
+AAAAAWNsaW50QDIwMDAwMDAAAAAAAAADAAAADQAAABtyaXNjdixjbGludDAAAAAAAAAAAwAAABAA
+AACeAAAAAQAAAAMAAAABAAAABwAAAAMAAAAQAAAASwAAAAACAAAAAAAAAAAMAAAAAAACAAAAAgAA
+AAFodGlmAAAAAAAAAAMAAAAKAAAAG3VjYixodGlmMAAAAAAAAAIAAAACAAAACSNhZGRyZXNzLWNl
+bGxzACNzaXplLWNlbGxzAGNvbXBhdGlibGUAbW9kZWwAdGltZWJhc2UtZnJlcXVlbmN5AGRldmlj
+ZV90eXBlAHJlZwBzdGF0dXMAcmlzY3YsaXNhAG1tdS10eXBlACNpbnRlcnJ1cHQtY2VsbHMAaW50
+ZXJydXB0LWNvbnRyb2xsZXIAcGhhbmRsZQByYW5nZXMAaW50ZXJydXB0cy1leHRlbmRlZAA=
 DTB_B64
 
 # Probe Spike ISA flag support if Spike is enabled
-SPIKE_ISA="rv64imafdc_zba_zbb_zbc_zbs"
+SPIKE_ISA="rv64imafdc_zba_zbb_zbc_zbs_zicntr_sstc"
 if [ "$SPIKE" != "none" ]; then
   if ! "$SPIKE" --isa="$SPIKE_ISA" --help >/dev/null 2>&1; then
-    SPIKE_ISA="rv64gc_zba_zbb_zbc_zbs"
+    SPIKE_ISA="rv64gc_zba_zbb_zbc_zbs_zicntr_sstc"
   fi
 fi
 
