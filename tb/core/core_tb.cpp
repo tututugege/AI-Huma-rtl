@@ -60,14 +60,50 @@ static uint64_t pmu_total[kPmuEv];
 constexpr int kUopEbreak = 10;  // the commit entry's `type` is the instruction type (rob_pkg ITYPE_EBREAK)
 constexpr int kUopMret   = 14;  // rob_pkg ITYPE_MRET (end of front-door checkpoint restore stub)
 
-size_t load_image(const char *path) {
+size_t load_image(const char *path, std::vector<uint64_t> *nonzero_page_offs = nullptr) {
   std::ifstream f(path, std::ios::binary);
   if (!f) { std::fprintf(stderr, "cannot open %s\n", path); std::exit(2); }
   f.seekg(0, std::ios::end);
   std::streamsize size = f.tellg();
   f.seekg(0, std::ios::beg);
   if (size < 0 || static_cast<uint64_t>(size) > RAM_SIZE) { std::fprintf(stderr, "image size %lld out of RAM_SIZE\n", (long long)size); std::exit(2); }
-  if (!f.read(reinterpret_cast<char *>(pmem_ram_ptr()), size)) { std::fprintf(stderr, "read failed\n"); std::exit(2); }
+  // Sparse load into mmap(MAP_NORESERVE) guest RAM: read in 1 MiB chunks and write ONLY non-zero 4 KiB pages
+  // so multi-GiB flat checkpoint images keep all-zero pages untouched/unmapped in host RSS.
+  constexpr size_t kPage = 4096;
+  constexpr size_t kChunk = 1u << 20;
+  std::vector<uint8_t> buf(kChunk);
+  auto *dst = reinterpret_cast<uint8_t *>(pmem_ram_ptr());
+  if (nonzero_page_offs) nonzero_page_offs->clear();
+  uint64_t off = 0;
+  uint64_t rem = static_cast<uint64_t>(size);
+  while (rem > 0) {
+    const size_t want = rem < kChunk ? static_cast<size_t>(rem) : kChunk;
+    if (!f.read(reinterpret_cast<char *>(buf.data()), static_cast<std::streamsize>(want))) {
+      std::fprintf(stderr, "read failed\n");
+      std::exit(2);
+    }
+    for (size_t p = 0; p < want; p += kPage) {
+      const size_t n = (want - p < kPage) ? (want - p) : kPage;
+      bool nz = false;
+      size_t i = 0;
+      for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        std::memcpy(&w, buf.data() + p + i, 8);
+        if (w != 0) { nz = true; break; }
+      }
+      if (!nz) {
+        for (; i < n; ++i) {
+          if (buf[p + i] != 0) { nz = true; break; }
+        }
+      }
+      if (nz) {
+        std::memcpy(dst + off + p, buf.data() + p, n);
+        if (nonzero_page_offs) nonzero_page_offs->push_back(off + p);
+      }
+    }
+    off += want;
+    rem -= want;
+  }
   // BackTop::load_image boot stub
   if (kXlen == 64) {   // BackTop::write_boot_stub: lui would sign-extend, so a1 = 0x83e00000 and t0 = 0x80000000 are built with addi + slli
     pmem_write(0x00, 0xf1402573);   // csrrs a0, mhartid, zero
@@ -235,7 +271,8 @@ int main(int argc, char **argv) {
   }
   if (!pmem_init()) { std::fprintf(stderr, "pmem_init failed\n"); return 2; }
   std::vector<uint32_t> stub_words;   // restore program, also handed to the function model (its boot window is not RAM)
-  const size_t image_bytes = load_image(argv[1]);
+  std::vector<uint64_t> nonzero_page_offs;
+  const size_t image_bytes = load_image(argv[1], &nonzero_page_offs);
   if (const char *stub = std::getenv("SOC_TB_STUB")) {   // checkpoint start: the restore program (function-model/tools/ckpt2stub.py) replaces the boot stub at 0x0
     std::ifstream sf(stub, std::ios::binary);
     std::vector<char> sb((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
@@ -263,10 +300,19 @@ int main(int argc, char **argv) {
   // Optional checkpoint warmup + ROI measurement (matches trace-model Rob.cpp): off unless SOC_TB_ROI_INSTS > 0
   const uint64_t roi_warmup = std::getenv("SOC_TB_WARMUP_INSTS") ? std::strtoull(std::getenv("SOC_TB_WARMUP_INSTS"), nullptr, 0) : 0;
   const uint64_t roi_target = std::getenv("SOC_TB_ROI_INSTS") ? std::strtoull(std::getenv("SOC_TB_ROI_INSTS"), nullptr, 0) : 0;
-  bool roi_front_door = (roi_target > 0) && (std::getenv("SOC_TB_STUB") != nullptr);
+  const bool has_stub = (std::getenv("SOC_TB_STUB") != nullptr);
+  bool roi_front_door = (roi_target > 0) && has_stub;
   bool roi_started = (roi_target > 0) && !roi_front_door && (roi_warmup == 0);
   bool roi_done = false;
   uint64_t roi_insts = 0, roi_cyc_base = 0;
+  // Checkpoint PMU interval alignment (matches trace-model Rob.cpp + PmuSample.cpp):
+  // when running with SOC_TB_STUB, defer PMU accumulation until the restore stub's MRET commits
+  // (plus SOC_TB_WARMUP_INSTS post-stub instructions if > 0). The MRET (or final warmup) commit cycle
+  // itself is counted as PMU cycle #1, matching trace-model's Rob::comb_redirect()->count_commit()
+  // running before BackTop::pmu_sample().
+  bool pmu_front_door = has_stub;
+  bool pmu_started = !has_stub && (roi_warmup == 0);
+  uint64_t pmu_warmup_insts = 0;
   long long prof_ns[16] = {0}, prof_n[16] = {0};
   const bool semihost = std::getenv("SOC_TB_SEMIHOST") != nullptr;
   const bool ebreak_trap = std::getenv("SOC_TB_EBREAK_TRAP") != nullptr;
@@ -309,11 +355,12 @@ int main(int argc, char **argv) {
     fm_pend.clear();
   };
   if (fm_on) fm.strict = std::getenv("SOC_TB_FM_STRICT") != nullptr;
-  if (fm_on) fm.init(RAM_SIZE, pmem_ram_ptr(), image_bytes, PMEM_SDRAM_SIZE, pmem_sdram_ptr());
+  if (fm_on) fm.init(RAM_SIZE, pmem_ram_ptr(), image_bytes, PMEM_SDRAM_SIZE, pmem_sdram_ptr(), &nonzero_page_offs);
   if (fm_on) fm.dut_mem = [](uint64_t a) { return pmem_read(a); };
   if (fm_on) fm.mmio_reads = &g_mmio_reads;
   if (fm_on) for (size_t k = 0; k < stub_words.size(); ++k) refcpu_set_io_word(fm.ctx, uint32_t(4 * k), stub_words[k]);
 #endif
+  { std::vector<uint64_t>().swap(nonzero_page_offs); }
 #ifdef SOC_TB_RVFI
   // Standard 8-wide RVFI retire-stream protocol checker (active whenever built with RVFI=1)
   struct RvfiChecker {
@@ -413,9 +460,9 @@ int main(int argc, char **argv) {
   const bool pmu_print = std::getenv("SOC_TB_PMU") != nullptr;
   const uint64_t pmu_iv = std::getenv("SOC_TB_PMU_IV") ? std::strtoull(std::getenv("SOC_TB_PMU_IV"), nullptr, 0) : 0;
   const bool fpr_active = fpr::on();
-  const bool pmu_active = pmu_print || (pmu_iv != 0) || fpr_active;
+  const bool pmu_active = pmu_print || (pmu_iv != 0);
   uint64_t pmu_last[kPmuEv] = {0}, pmu_next = pmu_iv;
-  (void)dbg_on; (void)ptw_env; (void)ptw_t0; (void)pmu_active; (void)pmu_last; (void)pmu_next; (void)fpr_active;
+  (void)dbg_on; (void)ptw_env; (void)ptw_t0; (void)pmu_active; (void)pmu_last; (void)pmu_next; (void)fpr_active; (void)pmu_front_door; (void)pmu_started; (void)pmu_warmup_insts;
   unsigned long long skipped_cycles = 0;
 long long eval_ns = 0, eval_n = 0, ev_ns[4] = {0}, ev_k = 0;
 #ifdef SOC_TB_TRACE
@@ -566,9 +613,9 @@ auto tick = [&](int phase) {
       if (rvfi_on && !compare_fail && !rvfi.check(top, cycles)) { compare_fail = 1; done = true; }
 #endif
 #ifndef SOC_TB_NO_PMU
-      if (__builtin_expect(fpr_active, 0)) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (the cycle number is the PMU cycle counter)
+      if (__builtin_expect(fpr_active, 0)) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (raw cycles from reset, matching trace-model ctx->perf.cycle - 1)
         auto *R = top->rootp;
-        fpr::set_raw_cycle(pmu_total[0]);
+        fpr::set_raw_cycle(cycles);
         if (R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__s2_wr_en)   // the S2 write into the FTQ (by name, not by struct bit position)
           fpr::pt(R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_s2_base_pc,
                   R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_front__DOT__u_front__DOT__u_pred_path__DOT__bpu_predict_next_fetch_address,
@@ -583,24 +630,20 @@ auto tick = [&](int phase) {
                   bits(kXlen + 5, 1), uint64_t(start32), (bits(kXlen + 6, 1) << 4) | bits(kXlen + 7, 4));
         }
       }
-      if (__builtin_expect(pmu_active, 0)) {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
-        const auto &bus = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc;
-        static_assert(sizeof(bus.m_storage) / sizeof(bus.m_storage[0]) == (kPmuEv * kPmuIncW + 31) / 32,
-                      "kPmuEv out of sync with pmu_ev_pkg::PMU_NUM_EV");
-        for (int e = 0; e < kPmuEv; ++e) pmu_total[e] += (bus[e >> 2] >> ((e & 3) * 8)) & 0xFFu;
-        if (pmu_iv && pmu_total[0] >= pmu_next) {
-          std::printf("PMU_IV %llu", (unsigned long long)pmu_total[0]);
-          for (int e = 0; e < kPmuEv; ++e) { std::printf(" %llu", (unsigned long long)(pmu_total[e] - pmu_last[e])); pmu_last[e] = pmu_total[e]; }
-          std::printf("\n");
-          pmu_next += pmu_iv;
-        }
-      }
 #endif  // SOC_TB_NO_PMU
       for (int i = 0; i < 8; ++i)
         if (ttg_getbit(top->rob_commit_valid, i)) {
           const bool is_flush_self = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_flush_self;
           if (!top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt && !is_flush_self) {
             ++committed;   // reference: commit_num skips interrupt / flush_self slots
+            if (pmu_front_door) {
+              if (top->rob_commit_uop_type[i] == kUopMret) {
+                pmu_front_door = false; pmu_warmup_insts = 0;
+                if (roi_warmup == 0) pmu_started = true;
+              }
+            } else if (!pmu_started) {
+              if (++pmu_warmup_insts >= roi_warmup) pmu_started = true;
+            }
             if (roi_target && !done) {
               if (roi_front_door) {
                 if (top->rob_commit_uop_type[i] == kUopMret) {
@@ -691,6 +734,20 @@ auto tick = [&](int phase) {
 #endif
           }
         }
+#ifndef SOC_TB_NO_PMU
+      if (__builtin_expect(pmu_active && pmu_started, 0)) {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
+        const auto &bus = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc;
+        static_assert(sizeof(bus.m_storage) / sizeof(bus.m_storage[0]) == (kPmuEv * kPmuIncW + 31) / 32,
+                      "kPmuEv out of sync with pmu_ev_pkg::PMU_NUM_EV");
+        for (int e = 0; e < kPmuEv; ++e) pmu_total[e] += (bus[e >> 2] >> ((e & 3) * 8)) & 0xFFu;
+        if (pmu_iv && pmu_total[0] >= pmu_next) {
+          std::printf("PMU_IV %llu", (unsigned long long)pmu_total[0]);
+          for (int e = 0; e < kPmuEv; ++e) { std::printf(" %llu", (unsigned long long)(pmu_total[e] - pmu_last[e])); pmu_last[e] = pmu_total[e]; }
+          std::printf("\n");
+          pmu_next += pmu_iv;
+        }
+      }
+#endif  // SOC_TB_NO_PMU
     }
 #ifdef SOC_TB_DEBUG
     if (std::getenv("SOC_TB_TICK") && cycles + 1 >= std::strtoull(std::getenv("SOC_TB_TICK"), nullptr, 0)) {

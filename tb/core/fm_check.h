@@ -5,7 +5,9 @@
 #include "refcpu_api.h"
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
+#include <vector>
 
 // A committed store (or non-LR AMO) as the RTL's store queue holds it (physical address, data, func3, unshifted byte-enable mask);
 // kind 0: RAM (the function model's memory is compared), 2: any device.
@@ -21,13 +23,51 @@ struct FmCheck {
 
   // ram: the testbench's physical memory (already holding the image and the boot stub at 0x0)
   // sync_ram_bytes: copy only the populated prefix into FM's sparse mmap backing (never touch all 62 GiB)
-  void init(uint64_t ram_bytes, const uint32_t *ram, size_t sync_ram_bytes, uint64_t sdram_bytes, const uint32_t *sdram) {
+  // nonzero_page_offs: optional sorted list of 4 KiB-aligned non-zero page offsets from sparse load_image(),
+  //                    avoiding even read faults on untouched zero pages in both DUT and FM RAM.
+  void init(uint64_t ram_bytes, const uint32_t *ram, size_t sync_ram_bytes, uint64_t sdram_bytes, const uint32_t *sdram,
+            const std::vector<uint64_t> *nonzero_page_offs = nullptr) {
     ctx = refcpu_init(0, ram_bytes);
     refcpu_set_uart_print(ctx, false);        // same configuration as trace-model's diff: no device side effects in the checker,
     refcpu_set_ref_only(ctx, true);           // device values come from the DUT (see commit())
     refcpu_set_device_effects(ctx, false);
     refcpu_set_interrupt_delivery(ctx, false);
-    if (ram != nullptr && sync_ram_bytes > 0) refcpu_sync_ram_from_dut(ctx, ram, sync_ram_bytes);
+    if (ram != nullptr && sync_ram_bytes > 0) {
+      uint32_t *fm_ram = refcpu_get_ram_ptr(ctx);
+      const size_t limit = static_cast<size_t>(refcpu_get_ram_size(ctx));
+      const size_t bytes = sync_ram_bytes < limit ? sync_ram_bytes : limit;
+      if (fm_ram != nullptr) {
+        constexpr size_t kPage = 4096;
+        auto *d = reinterpret_cast<uint8_t *>(fm_ram);
+        const auto *s = reinterpret_cast<const uint8_t *>(ram);
+        if (nonzero_page_offs != nullptr) {
+          for (uint64_t off : *nonzero_page_offs) {
+            if (off >= bytes) break;
+            const size_t n = (bytes - off < kPage) ? (bytes - off) : kPage;
+            std::memcpy(d + off, s + off, n);
+          }
+        } else {
+          for (size_t off = 0; off < bytes; off += kPage) {
+            const size_t n = (bytes - off < kPage) ? (bytes - off) : kPage;
+            bool nz = false;
+            size_t i = 0;
+            for (; i + 8 <= n; i += 8) {
+              uint64_t w;
+              std::memcpy(&w, s + off + i, 8);
+              if (w != 0) { nz = true; break; }
+            }
+            if (!nz) {
+              for (; i < n; ++i) {
+                if (s[off + i] != 0) { nz = true; break; }
+              }
+            }
+            if (nz) std::memcpy(d + off, s + off, n);
+          }
+        }
+      } else {
+        refcpu_sync_ram_from_dut(ctx, ram, sync_ram_bytes);
+      }
+    }
     (void)sdram_bytes; (void)sdram;
   }
 

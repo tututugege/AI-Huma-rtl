@@ -72,6 +72,7 @@
 # 2026-12-22 regen_refs.sh: trace-model ae34819 default; Wave 6 + FU Rewrite (ae34819)
 # 2026-12-25 regen_refs.sh: trace-model 2c09e90 default; batch2 (1f34415): Tier-1 ISA + RVA22/23 light + V-1 + MDP PMU
 # 2026-12-25 regen_refs.sh: trace-model 10d66bb default; PA36 64GiB (D22 PA>=64GiB in priv_csr_trap)
+# 2026-12-26 regen_refs.sh: trace-model 10d66bb default; infra-hygiene: add V-5 FM-clean directed/dcache_fwd_ld & directed/lsu_l2_wbp_pf (87 progs, TM 10d66bb)
 1585 add/add.bin
 1529 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
@@ -84,12 +85,14 @@
 2123 csr-alias-boundary/csr-alias-boundary.bin
 3942 dcache-conflict-writeback/dcache-conflict-writeback.bin
 1551 dcache-mshr-pressure/dcache-mshr-pressure.bin
+18112 directed/dcache_fwd_ld.bin
 2208 directed/fe_2taken_fdip.bin
 3366 directed/fe_ret_icache.bin
 1593 directed/fp_wb_conflict.bin
 6190 directed/irq_flush_race.bin
 11436 directed/l2tlb_pwc.bin
 13594 directed/llc_ddr_wb.bin
+18573 directed/lsu_l2_wbp_pf.bin
 3334 directed/lsu_wbp_stlf.bin
 2407 directed/memspec_addr.bin
 4637 directed/memspec_data.bin
