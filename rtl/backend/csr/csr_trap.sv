@@ -30,6 +30,7 @@ module csr_trap
   output logic [1:0]  privilege,
   output logic [XLEN_BITS-1:0] trap_pc,
   output logic [XLEN_BITS-1:0] epc,
+  output logic        tval_en,
   output logic        wr_en  [NREG],
   output logic [XLEN_BITS-1:0] wr_val [NREG]
 );
@@ -63,12 +64,10 @@ module csr_trap
   assign epc     = mret_act ? regs[R_MEPC] : regs[R_SEPC];
 
   // ---- trap value: fault-type causes and the breakpoint (its pc) record a value, interrupts and ecall write 0 ----
-  logic [XLEN_BITS-1:0] tval;
-  logic                 tval_en;
+  // Pass raw trap_val and tval_en to csr_regfile so tval_en folds directly into the R_MTVAL/R_STVAL D-pin mux.
   assign tval_en = ~(m_is_irq | s_is_irq)
                  & (page_fault_inst | page_fault_load | page_fault_store | misalign_load | misalign_store |
                     illegal_inst | breakpoint);
-  assign tval    = tval_en ? trap_val : '0;
 
   // ---- mstatus update per event ----
   logic [XLEN_BITS-1:0] mstatus_m_trap, mstatus_s_trap, mstatus_mret, mstatus_sret;
@@ -111,13 +110,13 @@ module csr_trap
     wr_en[R_MCAUSE]  = m_trap;
     wr_val[R_MCAUSE] = {m_is_irq, {(XLEN_BITS - 5){1'b0}}, m_code};
     wr_en[R_MTVAL]   = m_trap;
-    wr_val[R_MTVAL]  = tval;
+    wr_val[R_MTVAL]  = trap_val;
     wr_en[R_SEPC]    = s_trap_only;
     wr_val[R_SEPC]   = pc;
     wr_en[R_SCAUSE]  = s_trap_only;
     wr_val[R_SCAUSE] = {s_is_irq, {(XLEN_BITS - 5){1'b0}}, s_code};
     wr_en[R_STVAL]   = s_trap_only;
-    wr_val[R_STVAL]  = tval;
+    wr_val[R_STVAL]  = trap_val;
     wr_en[R_MSTATUS] = m_trap | s_trap_only | mret_act | sret_act;
     wr_val[R_MSTATUS] = ({XLEN_BITS{m_trap}} & mstatus_m_trap) | ({XLEN_BITS{s_trap_only}} & mstatus_s_trap)
                       | ({XLEN_BITS{mret_act}} & mstatus_mret) | ({XLEN_BITS{sret_act}} & mstatus_sret);

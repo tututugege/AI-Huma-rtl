@@ -131,6 +131,7 @@ module soc_top_async_l3 import ttg_cfg_pkg::*; import ttg_sram_pkg::*;
     .interrupt_inject_supervisor_external_irq_pending_valid,
     .interrupt_inject_timer_irq_pending,
     .interrupt_inject_timer_irq_pending_valid,
+    .clint_mtime(64'd0),
     .l2_arready, .l2_rvalid, .l2_rid, .l2_rdata,
     .l2_awready, .l2_wready, .l2_bvalid, .l2_bid, .l2_bresp,
     .l2_arvalid, .l2_arid, .l2_araddr, .l2_arlen, .l2_rready,

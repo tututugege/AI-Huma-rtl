@@ -288,6 +288,7 @@ public:
     update_timer_irq();
     update_external_irq();
   }
+  uint64_t timer_value() const { return effective_timer_value(); }
   bool timer_irq_level() const { return effective_timer_value() >= timer_cmp_; }
 
   bool consume_dma_write(uint32_t &paddr, size_t &size) {

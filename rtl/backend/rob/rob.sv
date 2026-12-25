@@ -32,8 +32,11 @@ module rob
   input  logic                      csr2rob_fs_off,
   input  logic [1:0]                csr_status_privilege,   // D01/D05/D07: committed privilege (0-level FF from u_csr)
   input  logic                      csr_status_mstatus_tvm, // D01/D07: committed mstatus.TVM (bit 20)
-  input  logic                      csr_status_mstatus_tw,  // WFI: committed mstatus.TW (bit 21)
+  input  logic                      csr_status_mstatus_tw,  // WFI/Zawrs: committed mstatus.TW (bit 21)
   input  logic                      csr_status_mstatus_tsr, // D05: committed mstatus.TSR (bit 22)
+  input  logic                      csr_status_menvcfg_stce,// Sstc: committed menvcfg.STCE (bit 63)
+  input  logic [2:0]                csr_status_mcounteren,  // Zicntr/Sstc: committed mcounteren[2:0]
+  input  logic [2:0]                csr_status_scounteren,  // Zicntr: committed scounteren[2:0]
   output logic                      rob2dis_stall,
   output logic                      rob2dis_empty,
   output logic                      rob2dis_ready,
@@ -44,6 +47,7 @@ module rob
   output logic [4:0]                rob2csr_fflags,
   output logic                      rob2csr_fs_dirty,
   output logic                      rob2csr_interrupt_resp,
+  output logic [3:0]                rob2csr_retire_cnt,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_valid,
   output logic [5:0]                rob_commit_uop_dest_areg [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_dest_fp,
@@ -165,6 +169,9 @@ module rob
     .csr_status_mstatus_tvm(csr_status_mstatus_tvm),
     .csr_status_mstatus_tw(csr_status_mstatus_tw),
     .csr_status_mstatus_tsr(csr_status_mstatus_tsr),
+    .csr_status_menvcfg_stce(csr_status_menvcfg_stce),
+    .csr_status_mcounteren(csr_status_mcounteren),
+    .csr_status_scounteren(csr_status_scounteren),
     .ftq_head(ftq_head),
     .ftq_resp_pc(ftq_rob_pc_resp_pc[0]), .ftq_resp_is_rvc(ftq_rob_pc_resp_is_rvc[0]),
     .dis_fire(dis2rob_dis_fire), .dis_rob_idx(dis_rob_idx), .dis_trap_val(dis_trap_val),
@@ -172,6 +179,7 @@ module rob
     .rob2dis_stall(rob2dis_stall), .rob2dis_empty(rob2dis_empty), .rob2dis_ready(rob2dis_ready),
     .rob2dis_enq_idx(rob2dis_enq_idx), .rob2dis_rob_flag(rob2dis_rob_flag), .rob2dis_free(rob2dis_free),
     .rob2csr_commit(rob2csr_commit), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt),
     .commit_valid(commit_valid), .commit_rob_idx(commit_rob_idx), .commit_uop(commit_uop),
     .head_priv_illegal(head_priv_illegal),
     .bcast_flush(rob_bcast_flush), .bcast_mret(rob_bcast_mret), .bcast_sret(rob_bcast_sret),

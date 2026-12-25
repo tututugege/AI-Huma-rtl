@@ -97,6 +97,8 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/rva23-light`）：将 `u_clint.mtime_o[63:0]`（64 位纯 FF 输出）贯通至 `u_core_tile.clint_mtime`，在全片 SoC 中为 `Zicntr` `time` CSR 与 `Sstc` `stimecmp` 提供实时片上计数器（不新增芯片外部引脚）。
+
 - 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为平级 `u_core_tile`（`core_tile #(.EXT_MMIO_EN(1'b1))`）+ `u_l2_l3_cdc` + `u_l3_subsys` + `u_l3_xbar_cdc`；保持共同复位源与对称复位互锁语义 100% 不变；`-DSYNTHESIS` 隔离观察性端口（顶层 0 根 `rob_commit_*`）；贯通静态 `DEFAULT_SRAM_CFG` 与 `dft_scan_en`（消除 `soc_crg` `unused_dft`）；删除死 `phase0` 线。
 - 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`（`L3_ASYNC_EN=1` 时合并 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时驱动 `u_crg` 与 `u_l3_subsys`，杜绝单边热复位），并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 

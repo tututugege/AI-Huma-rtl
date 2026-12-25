@@ -38,7 +38,8 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
                          T_ECALL = dis_pkg::INST_ECALL, T_EBREAK = dis_pkg::INST_EBREAK, T_WFI = dis_pkg::INST_WFI,
                          T_SFENCE_VMA = dis_pkg::INST_SFENCE_VMA, T_FENCE_I = dis_pkg::INST_FENCE_I,
                          T_MRET = dis_pkg::INST_MRET, T_SRET = dis_pkg::INST_SRET, T_MUL = dis_pkg::INST_MUL,
-                         T_DIV = dis_pkg::INST_DIV, T_AMO = dis_pkg::INST_AMO, T_FPOP = dis_pkg::INST_FPOP;
+                         T_DIV = dis_pkg::INST_DIV, T_AMO = dis_pkg::INST_AMO, T_FPOP = dis_pkg::INST_FPOP,
+                         T_WRS_NTO = dis_pkg::INST_WRS_NTO, T_SFENCE_INVAL = dis_pkg::INST_SFENCE_INVAL;
 
   // ---- major opcodes (Ref: include/RISCV.h enum_number_opcode) ----
   localparam logic [6:0] OPC_LUI = 7'b0110111, OPC_AUIPC = 7'b0010111, OPC_JAL = 7'b1101111,
@@ -52,26 +53,30 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
 
   // exact encodings (Ref: include/RISCV.h INST_*)
   localparam logic [31:0] INST_ECALL = 32'h00000073, INST_EBREAK = 32'h00100073, INST_MRET = 32'h30200073,
-                          INST_SRET = 32'h10200073, INST_WFI = 32'h10500073;
+                          INST_SRET = 32'h10200073, INST_WFI = 32'h10500073,
+                          INST_WRS_NTO = 32'h00d00073, INST_WRS_STO = 32'h01d00073,
+                          INST_SFENCE_W_INVAL = 32'h18000073, INST_SFENCE_INVAL_IR = 32'h18100073;
   localparam logic [4:0] AMO_LR = 5'b00010, AMO_SC = 5'b00011;   // funct7[6:2]
 
   // CSR addresses implemented by the reference CSR file (Ref: Exu/include/Csr.h enum_number_csr_code)
-  localparam int NUM_KNOWN_CSR = 28;   // 21 integer-core CSRs + fflags/frm/fcsr + 4 RO-0 Machine Info CSRs
-  localparam logic [11:0] KNOWN_CSR [28] = '{
+  localparam int NUM_KNOWN_CSR = 39;   // 21 base + 3 FP + 4 RO-0 Machine Info + 11 RVA22/23 (envcfg/sstc/zicntr)
+  localparam logic [11:0] KNOWN_CSR [39] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302, 12'h141,
     12'h105, 12'h142, 12'h140, 12'h143, 12'h100, 12'h104, 12'h144, 12'h180, 12'hf14, 12'h301,
     12'h001, 12'h002, 12'h003,
-    12'hf11, 12'hf12, 12'hf13, 12'hf15};
+    12'hf11, 12'hf12, 12'hf13, 12'hf15,
+    12'h30a, 12'h10a, 12'h14d, 12'h306, 12'h106, 12'h320, 12'hb00, 12'hb02, 12'hc00, 12'hc01, 12'hc02};
 
   // ---- classes (index into the one-hot `cls` and into ROM) ----
   localparam int CLS_LUI = 0, CLS_AUIPC = 1, CLS_JAL = 2, CLS_JALR = 3, CLS_BR = 4, CLS_LOAD = 5, CLS_STORE = 6,
                  CLS_OPIMM = 7, CLS_OP_ALU = 8, CLS_OP_MUL = 9, CLS_OP_DIV = 10, CLS_FENCE = 11, CLS_FENCE_I = 12,
                  CLS_CSR = 13, CLS_CSR_NOP = 14, CLS_ECALL = 15, CLS_EBREAK = 16, CLS_MRET = 17, CLS_WFI = 18,
-                 CLS_SRET = 19, CLS_SFENCE = 20, CLS_AMO = 21, CLS_AMO_LR = 22,
-                 CLS_OPIMM32 = 23, CLS_OP32_ALU = 24, CLS_OP32_MUL = 25, CLS_OP32_DIV = 26,
-                 CLS_FLOAD = 27, CLS_FSTORE = 28, CLS_FMA3 = 29, CLS_FP_FMA = 30, CLS_FP_FDIV = 31, CLS_FP_FSQRT = 32,
-                 CLS_FP_MISC2 = 33, CLS_FP_MISC1 = 34, CLS_FP_CMP = 35, CLS_FP_TOINT = 36, CLS_FP_I2F = 37,
-                 CLS_ILLEGAL = 38, NCLS = 39;
+                 CLS_SRET = 19, CLS_SFENCE = 20, CLS_SYS_NOP = 21, CLS_AMO = 22, CLS_AMO_LR = 23,
+                 CLS_OPIMM32 = 24, CLS_OP32_ALU = 25, CLS_OP32_MUL = 26, CLS_OP32_DIV = 27,
+                 CLS_FLOAD = 28, CLS_FSTORE = 29, CLS_FMA3 = 30, CLS_FP_FMA = 31, CLS_FP_FDIV = 32, CLS_FP_FSQRT = 33,
+                 CLS_FP_MISC2 = 34, CLS_FP_MISC1 = 35, CLS_FP_CMP = 36, CLS_FP_TOINT = 37, CLS_FP_I2F = 38,
+                 CLS_MOP = 39, CLS_WRS_NTO = 40, CLS_SFENCE_INVAL = 41,
+                 CLS_ILLEGAL = 42, NCLS = 43;
 
   // ---- ROM word: {type[4:0], dest_en, src1_en, src2_en, src1_is_pc, src2_is_imm, is_atomic, func3_zero,
   //                  src1_areg_zero, illegal, imm_sel[6:0]} ----
@@ -109,6 +114,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     CLS_WFI:      row(T_WFI,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_SRET:     row(T_SRET,       0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_SFENCE:   row(T_SFENCE_VMA, 0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_NONE),
+    CLS_SYS_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_AMO:      row(T_AMO,        1, 1, 1, 0, 1, 1, 0, 0, 0, IMM_NONE),
     CLS_AMO_LR:   row(T_AMO,        1, 1, 0, 0, 1, 1, 0, 0, 0, IMM_NONE),
     CLS_OPIMM32:  row(T_ADD,        1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
@@ -125,8 +131,11 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     CLS_FP_MISC1: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
     CLS_FP_CMP:   row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
     CLS_FP_TOINT: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_I2F:   row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_ILLEGAL:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 1, IMM_NONE)};
+    CLS_FP_I2F:       row(T_FPOP,         1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
+    CLS_MOP:          row(T_ADD,          1, 1, 0, 0, 1, 0, 1, 1, 0, IMM_NONE),
+    CLS_WRS_NTO:      row(T_WRS_NTO,      0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
+    CLS_SFENCE_INVAL: row(T_SFENCE_INVAL, 0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
+    CLS_ILLEGAL:      row(T_NOP,          0, 0, 0, 0, 1, 0, 0, 0, 1, IMM_NONE)};
 
   // ---- F/D side table: {dest_fp, src1_fp, src2_fp, src3_en, fp_cls[2:0]} per class (Ref: Idu::decode) ----
   localparam int FROMW = 7;
@@ -173,24 +182,30 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   // ---- SYSTEM opcode sub-decode ----
   logic [NUM_KNOWN_CSR-1:0] csr_hit;
   logic csr_known, csr_form, csr_imm_form, sys_csr, sys_plain, csr_illegal;
-  logic is_ecall, is_ebreak, is_mret, is_wfi, is_sret, is_sfence;
+  logic is_ecall, is_ebreak, is_mret, is_wfi, is_sret, is_sfence, is_wrs_nto, is_wrs_sto, is_sfence_inval, is_mop;
 
   for (genvar c = 0; c < NUM_KNOWN_CSR; c++) begin : g_csr_hit
     assign csr_hit[c] = (csr_idx == KNOWN_CSR[c]);
   end
 
-  assign csr_known    = |csr_hit;
-  assign csr_form     = funct3[0] | funct3[1];                 // csrrw/s/c(i); funct3 = 000/100 is non-CSR
-  assign csr_imm_form = funct3[2] & csr_form;                  // csrrwi/si/ci
-  assign csr_illegal  = 1'b1;   // the CSR_NOP class holds only unknown CSRs: illegal-instruction exception
-  assign sys_csr      = op_system & csr_form;
-  assign sys_plain    = op_system & ~csr_form;
-  assign is_ecall     = (inst == INST_ECALL);
-  assign is_ebreak    = (inst == INST_EBREAK);
-  assign is_mret      = (inst == INST_MRET);
-  assign is_wfi       = (inst == INST_WFI);
-  assign is_sret      = (inst == INST_SRET);
-  assign is_sfence    = (funct7 == 7'b0001001) & (funct3 == 3'b000) & (rd_idx == 5'd0);
+  assign csr_known       = |csr_hit;
+  assign csr_form        = funct3[0] | funct3[1];                 // csrrw/s/c(i); funct3 = 000/100 is non-CSR
+  assign csr_imm_form    = funct3[2] & csr_form;                  // csrrwi/si/ci
+  assign csr_illegal     = 1'b1;   // the CSR_NOP class holds only unknown CSRs: illegal-instruction exception
+  assign sys_csr         = op_system & csr_form;
+  assign sys_plain       = op_system & ~csr_form;
+  assign is_ecall        = (inst == INST_ECALL);
+  assign is_ebreak       = (inst == INST_EBREAK);
+  assign is_mret         = (inst == INST_MRET);
+  assign is_wfi          = (inst == INST_WFI);
+  assign is_sret         = (inst == INST_SRET);
+  assign is_wrs_nto      = (inst == INST_WRS_NTO);
+  assign is_wrs_sto      = (inst == INST_WRS_STO);
+  assign is_sfence       = ((funct7 == 7'b0001001) | (funct7 == 7'b0001011)) & (funct3 == 3'b000) & (rd_idx == 5'd0);
+  assign is_sfence_inval = (inst == INST_SFENCE_W_INVAL) | (inst == INST_SFENCE_INVAL_IR);
+  // Zimop: mop.r.0..31 (inst[31]=1, [29:28]=00, [25:22]=0111) & mop.rr.0..7 (inst[31]=1, [29:28]=00, [25]=1)
+  assign is_mop          = (funct3 == 3'b100) & inst[31] & (inst[29:28] == 2'b00) &
+                           (inst[25] | (inst[24:22] == 3'b111));
 
   // ---- class one-hot (mutually exclusive by construction; Ssstrict reserved-encoding rejection) ----
   logic [NCLS-1:0] cls;
@@ -245,10 +260,14 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign cls[CLS_MRET]     = sys_plain & is_mret;
   assign cls[CLS_WFI]      = sys_plain & is_wfi;
   assign cls[CLS_SRET]     = sys_plain & is_sret;
-  assign cls[CLS_SFENCE]   = sys_plain & is_sfence;
-  // Unknown SYSTEM (including funct3 == 4) falls through to CLS_ILLEGAL (no silent CLS_SYS_NOP).
-  assign cls[CLS_AMO]      = (opcode == OPC_AMO) & amo_w_ok & amo_rmw_ok;
-  assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & amo_w_ok & (amo_op == AMO_LR) & (rs2_idx == 5'd0);
+  assign cls[CLS_SFENCE]       = sys_plain & is_sfence;
+  assign cls[CLS_SYS_NOP]      = sys_plain & is_wrs_sto;
+  assign cls[CLS_MOP]          = sys_plain & is_mop;
+  assign cls[CLS_WRS_NTO]      = sys_plain & is_wrs_nto;
+  assign cls[CLS_SFENCE_INVAL] = sys_plain & is_sfence_inval;
+  // Unknown SYSTEM (including non-Zimop funct3 == 4) falls through to CLS_ILLEGAL.
+  assign cls[CLS_AMO]          = (opcode == OPC_AMO) & amo_w_ok & amo_rmw_ok;
+  assign cls[CLS_AMO_LR]       = (opcode == OPC_AMO) & amo_w_ok & (amo_op == AMO_LR) & (rs2_idx == 5'd0);
   // 32-bit ops in OP-IMM-32 / OP-32
   localparam bit RV64 = (XLEN_BITS == 64);
   assign opimm32_ok =
@@ -299,8 +318,8 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   always_comb begin
     {uop_type, rom_dest_en, src1_en, rom_src2_en, src1_is_pc, rom_src2_is_imm, is_atomic, rom_func3_zero,
      rom_src1_zero, rom_illegal, imm_sel} = rom_word;
-    // SYSTEM opcode overrides src2_is_imm with "CSR immediate form" and masks src2_en of csrrwi/si/ci
-    src2_is_imm = op_system ? csr_imm_form : rom_src2_is_imm;
+    // SYSTEM opcode overrides src2_is_imm with "CSR immediate form" (except Zimop CLS_MOP -> addi rd, x0, 0)
+    src2_is_imm = cls[CLS_MOP] ? 1'b1 : (op_system ? csr_imm_form : rom_src2_is_imm);
     is_word     = cls[CLS_OPIMM32] | cls[CLS_OP32_ALU] | cls[CLS_OP32_MUL] | cls[CLS_OP32_DIV];
     src2_en     = rom_src2_en & ~(op_system & csr_imm_form);
     func3       = rom_func3_zero ? 3'd0 : funct3;

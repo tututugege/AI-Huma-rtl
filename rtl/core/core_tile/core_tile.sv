@@ -38,6 +38,7 @@ module core_tile
   input  logic interrupt_inject_supervisor_external_irq_pending_valid,
   input  logic interrupt_inject_timer_irq_pending,
   input  logic interrupt_inject_timer_irq_pending_valid,
+  input  logic [63:0] clint_mtime,
   // ---- 256-bit AXI4 Master port (to u_l2_l3_cdc -> u_l3_subsys) ----
   input  logic         l2_arready,
   input  logic         l2_rvalid,

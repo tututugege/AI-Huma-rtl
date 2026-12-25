@@ -7,7 +7,8 @@
 package rob_pkg;
   import ttg_cfg_pkg::*;
   import dis_pkg::INST_CSR, dis_pkg::INST_EBREAK, dis_pkg::INST_ECALL, dis_pkg::INST_FENCE, dis_pkg::INST_FENCE_I,
-         dis_pkg::INST_MRET, dis_pkg::INST_SFENCE_VMA, dis_pkg::INST_SRET, dis_pkg::INST_TYPE_W, dis_pkg::INST_WFI,
+         dis_pkg::INST_MRET, dis_pkg::INST_SFENCE_INVAL, dis_pkg::INST_SFENCE_VMA, dis_pkg::INST_SRET,
+         dis_pkg::INST_TYPE_W, dis_pkg::INST_WFI, dis_pkg::INST_WRS_NTO,
          dis_pkg::UOP_BR, dis_pkg::UOP_JUMP, dis_pkg::UOP_TYPE_W;
 
   // ---- widths that the reference model derives in C++ but ttg_cfg_pkg does not export ----
@@ -105,38 +106,54 @@ package rob_pkg;
   endfunction
 
   function automatic logic rob_is_fence_inst(input rob_entry_t e);
-    return (e.itype == INST_FENCE) | (e.itype == INST_FENCE_I) | (e.itype == INST_SFENCE_VMA);
+    return (e.itype == INST_FENCE) | (e.itype == INST_FENCE_I) | (e.itype == INST_SFENCE_VMA) |
+           (e.itype == INST_SFENCE_INVAL);
   endfunction
 
   function automatic logic rob_is_wfi(input rob_entry_t e);
-    return e.itype == INST_WFI;
+    return (e.itype == INST_WFI) | (e.itype == INST_WRS_NTO);
   endfunction
 
   function automatic logic rob_is_complete(input rob_entry_t e);
     return e.pend_mask == '0;
   endfunction
 
-  // D05/D07 + WFI TW: ROB-head privilege/TVM/TW/TSR check for MRET/SRET/SFENCE.VMA/WFI (zero extra rob_entry_t bits).
+  // D05/D07 + WFI/Zawrs/Svinval: ROB-head privilege/TVM/TW/TSR check (zero extra rob_entry_t bits).
   function automatic logic rob_is_sys_priv_illegal(input rob_entry_t e, input logic [1:0] priv,
                                                    input logic tvm, input logic tw, input logic tsr);
-    logic mret_ill, sret_ill, sfence_ill, wfi_ill;
-    mret_ill   = (e.itype == INST_MRET) && (priv != 2'd3);
-    sret_ill   = (e.itype == INST_SRET) && ((priv == 2'd0) || ((priv == 2'd1) && tsr));
-    sfence_ill = (e.itype == INST_SFENCE_VMA) && ((priv == 2'd0) || ((priv == 2'd1) && tvm));
-    wfi_ill    = (e.itype == INST_WFI) && ((priv == 2'd0) || ((priv == 2'd1) && tw));
-    return mret_ill | sret_ill | sfence_ill | wfi_ill;
+    logic mret_ill, sret_ill, sfence_ill, sfence_inval_ill, wfi_ill, wrs_nto_ill;
+    mret_ill         = (e.itype == INST_MRET) && (priv != 2'd3);
+    sret_ill         = (e.itype == INST_SRET) && ((priv == 2'd0) || ((priv == 2'd1) && tsr));
+    sfence_ill       = (e.itype == INST_SFENCE_VMA) && ((priv == 2'd0) || ((priv == 2'd1) && tvm));
+    sfence_inval_ill = (e.itype == INST_SFENCE_INVAL) && (priv == 2'd0);
+    wfi_ill          = (e.itype == INST_WFI) && ((priv == 2'd0) || ((priv == 2'd1) && tw));
+    wrs_nto_ill      = (e.itype == INST_WRS_NTO) && (priv != 2'd3) && tw;
+    return mret_ill | sret_ill | sfence_ill | sfence_inval_ill | wfi_ill | wrs_nto_ill;
   endfunction
 
-  // D01/D02: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM output (zero ROB entry FFs).
+  // D01/D02 + Sstc/Zicntr: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM output (zero ROB FFs).
   function automatic logic rob_is_csr_word_illegal(input logic [31:0] inst_word, input logic [1:0] priv,
-                                                   input logic tvm);
-    logic [1:0] csr_min_priv;
-    logic       csr_we, csr_ro_we, is_satp;
+                                                   input logic tvm, input logic menvcfg_stce,
+                                                   input logic [2:0] mcounteren, input logic [2:0] scounteren);
+    logic [11:0] csr_addr;
+    logic [1:0]  csr_min_priv;
+    logic        csr_we, csr_ro_we, is_satp, is_stimecmp, is_cycle, is_time, is_instret;
+    logic        stimecmp_ill, is_cntr, cntr_en_s, cntr_en_u, cntr_ill;
+    csr_addr     = inst_word[31:20];
     csr_min_priv = inst_word[29:28];
     csr_we       = (inst_word[13:12] == 2'b01) || (|inst_word[19:15]);
     csr_ro_we    = (inst_word[31:30] == 2'b11) && csr_we;
-    is_satp      = (inst_word[31:20] == 12'h180);
-    return (priv < csr_min_priv) || csr_ro_we || (is_satp && (priv == 2'd1) && tvm);
+    is_satp      = (csr_addr == 12'h180);
+    is_stimecmp  = (csr_addr == 12'h14d);
+    is_cycle     = (csr_addr == 12'hc00);
+    is_time      = (csr_addr == 12'hc01);
+    is_instret   = (csr_addr == 12'hc02);
+    stimecmp_ill = is_stimecmp && (priv == 2'd1) && !(menvcfg_stce && mcounteren[1]);
+    is_cntr      = is_cycle | is_time | is_instret;
+    cntr_en_s    = (is_cycle & mcounteren[0]) | (is_time & mcounteren[1]) | (is_instret & mcounteren[2]);
+    cntr_en_u    = (is_cycle & scounteren[0]) | (is_time & scounteren[1]) | (is_instret & scounteren[2]);
+    cntr_ill     = is_cntr && (((priv == 2'd1) && !cntr_en_s) || ((priv == 2'd0) && !(cntr_en_s && cntr_en_u)));
+    return (priv < csr_min_priv) || csr_ro_we || (is_satp && (priv == 2'd1) && tvm) || stimecmp_ill || cntr_ill;
   endfunction
 
   // ---- write-back channel -> completion group (rob_cplt_mask_from_issue_port, util.h) ----

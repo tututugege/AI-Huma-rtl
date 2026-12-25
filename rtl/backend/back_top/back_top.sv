@@ -64,6 +64,7 @@ module back_top
   input  logic interrupt_inject_supervisor_external_irq_pending_valid,
   input  logic interrupt_inject_timer_irq_pending,
   input  logic interrupt_inject_timer_irq_pending_valid,
+  input  logic [63:0] clint_mtime,
   // ---- in: MemSubsystem -> LSU (peripheral)
   input  logic peripheral_resp_is_mmio,
   input  logic [XLEN_BITS-1:0] peripheral_resp_mmio_rdata,
@@ -392,11 +393,14 @@ module back_top
   logic [XLEN_BITS-1:0]          csr2exe_rdata, csr2front_epc, csr2front_trap_pc;
   logic                          csr2rob_interrupt_req, csr2rob_fs_off;
   logic [2:0]                    csr2exe_frm;
+  logic                          csr_status_menvcfg_stce;
+  logic [2:0]                    csr_status_mcounteren, csr_status_scounteren;
 
   logic [5:0]                    ftq_rob_pc_req_ftq_idx [1];
   logic [FTQ_OFFSET_WIDTH-1:0]   ftq_rob_pc_req_ftq_offset [1];
   logic                          rob2csr_commit, rob2csr_fs_dirty, rob2csr_interrupt_resp;
   logic [4:0]                    rob2csr_fflags;
+  logic [3:0]                    rob2csr_retire_cnt;
   logic                          rob2dis_empty, rob2dis_ready, rob2dis_rob_flag, rob2dis_stall;
   logic [ROB_IDX_WIDTH-1:0]      rob2dis_enq_idx;
   logic [ROB_IDX_WIDTH:0]        rob2dis_free;
@@ -728,6 +732,7 @@ module back_top
     .exe2csr_wdata(exe2csr_wdata), .exe2csr_we(exe2csr_we),
     .rob2csr_commit(rob2csr_commit), .rob2csr_fflags(rob2csr_fflags),
     .rob2csr_fs_dirty(rob2csr_fs_dirty), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt), .clint_mtime(clint_mtime),
     .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_breakpoint(rob_bcast_breakpoint), .rob_bcast_ecall(rob_bcast_ecall),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst), .rob_bcast_mret(rob_bcast_mret),
@@ -749,7 +754,10 @@ module back_top
     .csr2rob_interrupt_req(csr2rob_interrupt_req), .csr2rob_fs_off(csr2rob_fs_off),
     .csr2front_epc(csr2front_epc), .csr2front_trap_pc(csr2front_trap_pc),
     .csr_status_sstatus(csr_status_sstatus), .csr_status_mstatus(csr_status_mstatus),
-    .csr_status_satp(csr_status_satp), .csr_status_privilege(csr_status_privilege)
+    .csr_status_satp(csr_status_satp), .csr_status_privilege(csr_status_privilege),
+    .csr_status_menvcfg_stce(csr_status_menvcfg_stce),
+    .csr_status_mcounteren(csr_status_mcounteren),
+    .csr_status_scounteren(csr_status_scounteren)
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,
@@ -794,6 +802,9 @@ module back_top
     .csr_status_mstatus_tvm(csr_status_mstatus[csr_pkg::MSTATUS_TVM]),
     .csr_status_mstatus_tw(csr_status_mstatus[csr_pkg::MSTATUS_TW]),
     .csr_status_mstatus_tsr(csr_status_mstatus[csr_pkg::MSTATUS_TSR]),
+    .csr_status_menvcfg_stce(csr_status_menvcfg_stce),
+    .csr_status_mcounteren(csr_status_mcounteren),
+    .csr_status_scounteren(csr_status_scounteren),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
     .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),
     .dec_bcast_mispred(dec_bcast_mispred), .ren2rob_walking(ren2rob_walking),
@@ -806,6 +817,7 @@ module back_top
     .rob2dis_enq_idx(rob2dis_enq_idx), .rob2dis_free(rob2dis_free), .rob2dis_rob_flag(rob2dis_rob_flag),
     .rob2csr_commit(rob2csr_commit), .rob2csr_fflags(rob2csr_fflags),
     .rob2csr_fs_dirty(rob2csr_fs_dirty), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt),
     .rob_commit_valid(rob_commit_valid),
     .rob_commit_uop_dest_areg(rob_commit_uop_dest_areg),
     .rob_commit_uop_dest_fp(rob_commit_uop_dest_fp),

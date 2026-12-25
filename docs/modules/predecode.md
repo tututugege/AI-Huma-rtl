@@ -9,6 +9,9 @@ depth: 27 层 / 10,144 单元（predecode，单模块综合，2026-11-21，`SYNT
 
 # predecode 设计文档（预译码、头修正、预测检查）
 
+> **2026-12-25 RVA22/23 轻量标量扩展包（`rtl/rva23-light`：`rvc_expand.sv` 支持 `Zcb` + `Zcmop`）**：
+> - `rvc_expand.sv`（纯展开，位于 `inst_fifo` 写入侧、不触及 `decode_br_kind_fast` 与 `front_head_fix` 关键路径）新增 `Zcb`（Quadrant 0 `f3=4`: `c.lbu`/`c.lhu`/`c.lh`/`c.sb`/`c.sh`，保留编码 `h[12]==1` 及 `c.sh h[6]==1` 译为 0 触发非法指令；Quadrant 1 `f3=4, f2=3, h12=1`: `c.mul`→`mul`、`c.zext.b`→`andi 0xff`、`c.sext.b`→`sext.b`、`c.zext.h`→`zext.h`、`c.sext.h`→`sext.h`、`c.zext.w`→`add.uw rd',rd',x0`、`c.not`→`xori -1`，`h[4:2]=6/7` 保留译 0）与 `Zcmop`（Quadrant 1 `f3=3, imm6u==0, rd_f∈{1,3,5,7,9,11,13,15}` 展开为 `addi x0, x0, 0`，其余保留译 0）；与 `function-model/include/rvc.h` 全 65,536 半字逐位等价。
+
 > **2026-12-24 Wave 7 `W7-D`（`front_head_fix.sv` / `predecode_checker.sv` / `front_pred_path.sv` 0 周期时序切割，破 Wall #4a）**：
 > - Wave 6 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `front_head_fix` 两条关键路径达 `1.08 ns`：① `head_q[base][2] → s1_pc[i] → per-slot calc_br_target(hi±1) → ptarget_o (+580 ps) → u_checker 64b mux + 64b cmp → fe2ftq_pd[flush] (+270 ps) / u_pd`；② `lh_pc_q → carry_raw → chain_raw → ptype_o → u_checker → 4 轮前缀或 → out_lane_valid[4] → u_ren`（`0.40 + 0.70 ns`）。
 > - **严格 0 周期逐位等价改写（外部端口零变更）**：
@@ -76,7 +79,7 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `front_head_fix.sv` | 282 | 头修正：槽窗口、单份展开与分支译码（18 个 `predecode_lane`：16 槽 + 携带拼接 + 末槽完整指令）、起点扫描、FTQ pc 截断、携带、末槽、`seq_next_o` |
-| `rvc_expand.sv` | 148 | 16 位指令展开（只 rv64：含 c.addiw / c.subw / c.addw / c.ld / c.sd / c.ldsp / c.sdsp，开 FP 时含 c.fld / c.fsd 一族） |
+| `rvc_expand.sv` | 170 | 16 位指令展开（含 RV64C、Zcb 12 条、Zcmop `c.mop.{1..15}`；非法 16 位编码透传 `{16'h0, h}` 以保证异常 `mtval` 精确等于原始 16 位编码） |
 | `predecode_lane.sv` | 37 | 分支译码：`BR_*` 类别（条件分支、`rd = ra` 的 JAL = CALL、其他 JAL、`jalr x0, ra, 0` = RET、`rd = ra` 的 JALR = ICALL、其他 JALR）+ JAL 的 21 位 / 条件分支的 13 位立即数符号扩展后加 pc |
 | `predecode_checker.sv` | 49 | 检查器：第一个 taken 槽（`ttg_first_set` + 独热选择）决定修正后的下一地址 |
 | `front_pd_info.sv` | 124 | PDCKPT 信息：第一个 taken 槽的历史符号（至多 1 个，3 位）、一组 RAS 操作、`nb_pc` |
@@ -159,6 +162,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/rva23-light`，RVA22/23 轻量标量扩展包）：`rvc_expand.sv` 补齐 `Zcb` 12 条（`c.lbu/lhu/lh/sb/sh/zext.b/sext.b/zext.h/sext.h/zext.w/not/mul`）与 `Zcmop`（`c.mop.{1,3,5,7,9,11,13,15}` 展开为 `addi x0, x0, 0`），保留编码非法且所有非法 16 位半字改为输出 `{16'h0, h}`（`h[1:0] != 2'b11` 在 `predecode_lane` 与 `idu_ctrl_decode` 中均严格判非法，同时使 ROB/CSR 写入 `mtval = {48'd0, h}` 对齐 RISC-V 特权规范、Spike 与 `function-model`）；65,536 全半字枚举对照 `function-model/include/rvc.h` 0 差异（`valid=47759, errs=0`）；12nm PDK 9T DC A/B（`inst_fifo` 含 16 路 `rvc_expand`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, 0 `SEC-50`）：WNS `0.00 → 0.00 ns (MET)`、CPL `0.45 → 0.45 ns`（`Δ=0.00 ns`）、TNS `0.00 → 0.00 ns`、DRC `0/0`、Cell Area `8752.98 → 9074.54 µm²`（+3.67%）。
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`front_head_fix.sv` 与 `predecode_lane.sv` 收窄 PC / 分支目标计算位宽至 Sv39 有效位（低位加法 + 高位选 `原值 / +1`），缩短预译码与目标检查路径（0 周期变化）。
 - 2026-11-29 清理 F：（1）跨行 A / B 合并移到队列前的 `front_fetch_buf`，`front_head_fix` 直接用合并好的窗口（删第 1 步的 A / B 选择和 16 路高半字选择；`asm_word` 用 `half[0]`：携带要求槽 0 有效，而 `a_len ≥ 1`，槽 0 总是 A 槽）；（2）分支译码只留一份：`predecode_lane` 改为出 `BR_*` 类别 + 目标（去掉 `inst_valid`），检查器的 2 位类型由 `front_pkg::ptype_of_kind` 导出，`front_head_fix` 新增 `kind_o`（替代 `front_pred_path` 里对 `insts_o` 的 16 个 `front_slot_kind`），`front_pd_info` 的压栈 / 弹栈改看类别（`insts` 入口换成 `kind`）；删 `s2_ty / s2_tgt` 的截断清零（`valid_o` 已蕴含未截断）；（3）`rvc_expand` 删 rv32 分支和 `IS_RV64` 参数（周期不变）。
 - 2026-11-29 清理 E：改名 `PREDECODE_DIRECT_JUMP_NO_JAL` → `PREDECODE_BRANCH`（值仍为 1，trace-model `front-end/predecode.h` 同步改）；`front_head_fix` 的 `ptab_base_pc` → `pd_base_pc`、`ptab_pc` / `ptab_pc_o` → `pd_pc` / `pd_pc_o`、`use_pair` → `use_straddle`，`inst_fifo_entry_t.is_pair` → `is_straddle`；`front_pd_info` 的 `ptab_next` → `pd_next_pc`（只改名字，周期不变）。

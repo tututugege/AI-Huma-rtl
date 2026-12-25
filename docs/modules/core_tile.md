@@ -97,5 +97,6 @@ core_tile (纯 clk_core 物理分区)
 ## 10. 变更记录
 
 - 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下将 `u_core` 的 8 路标准 `rvfi_*` 观测端口透传至 `core_tile` 边界（默认与 `-DSYNTHESIS` 零改动）。
+- 2026-12-25（`rtl/rva23-light`）：`core_tile` / `core_top` / `back_top` 新增 64 位 `clint_mtime` 输入（接 `u_clint.mtime_o` 或仿真外设 `mtime`），进入 `csr` 即打 1 拍寄存为 `R_MTIME`，零外部时序风险。
 - 2026-12-17（`rtl/pf-timely-berti`）：`core_tile` 与 `core_tile_mem` 内部直连 `u_dcache` → `u_l2_subsys/u_l2` 的 27-bit 纯 FF 侧带 `ext_pf_valid`/`ext_pf_line`（不改变 `core_tile` 对外端口）。
 - 2026-12-15（`rtl/tapeout-hier`）：新建 `core_tile` 纯 `clk_core` 物理分区并退役 `mem_top`；隔离 `` `ifndef SYNTHESIS `` 观察端口；贯通静态安全 `sram_cfg` 与 `dft_scan_en`；清理全部过期 `TICKS=16 / phase0 / phase_last / cpu_en / phase_q` 胶水。

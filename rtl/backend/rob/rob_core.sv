@@ -36,6 +36,9 @@ module rob_core
   input  logic                       csr_status_mstatus_tvm,
   input  logic                       csr_status_mstatus_tw,
   input  logic                       csr_status_mstatus_tsr,
+  input  logic                       csr_status_menvcfg_stce,
+  input  logic [2:0]                 csr_status_mcounteren,
+  input  logic [2:0]                 csr_status_scounteren,
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]        ftq_resp_pc,
   input  logic                       ftq_resp_is_rvc,
@@ -57,6 +60,7 @@ module rob_core
   // rob2csr
   output logic                       rob2csr_commit,
   output logic                       rob2csr_interrupt_resp,
+  output logic [3:0]                 rob2csr_retire_cnt,
   // rob_commit (slot k = k-th oldest entry)
   output logic [ROB_BANK_NUM-1:0]    commit_valid,
   output logic [ROB_IDX_WIDTH-1:0]   commit_rob_idx [ROB_BANK_NUM],
@@ -251,7 +255,8 @@ module rob_core
     h_sys_priv_illegal = |(hb_oh_q & bank_sys_priv_illegal);
     h_is_csr           = |(hb_oh_q & bank_is_csr);
     h_csr_priv_illegal = head_inst_valid_q && h_is_csr &&
-                         rob_is_csr_word_illegal(head_inst_word, csr_status_privilege, csr_status_mstatus_tvm);
+                         rob_is_csr_word_illegal(head_inst_word, csr_status_privilege, csr_status_mstatus_tvm,
+                                                 csr_status_menvcfg_stce, csr_status_mcounteren, csr_status_scounteren);
     h_priv_illegal     = h_sys_priv_illegal || h_csr_priv_illegal;
     h_single_base      = |(hb_oh_q & bank_single_base);
     h_single_fbase     = |(hb_oh_q & bank_single_fbase);
@@ -529,12 +534,16 @@ module rob_core
   end
 
   // Compute one-hot commit count directly in parallel with commit_valid (single_commit & group_go are disjoint).
+  logic [3:0] n_cnt_raw;
   always_comb begin
     n_oh[0] = !single_commit && (!group_go || !ok[0]);
     n_oh[1] = single_commit || (group_go && ok[0] && !ok[1]);
     for (int j = 2; j < NB; j++) n_oh[j] = group_go && prefix[j-1] && !ok[j];
     n_oh[NB] = group_go && prefix[NB-1];
+    n_cnt_raw = 4'd0;
+    for (int j = 1; j <= NB; j++) if (n_oh[j]) n_cnt_raw = 4'(j);
   end
+  assign rob2csr_retire_cnt = (bcast_exception || bcast_flush_self) ? 4'd0 : n_cnt_raw;
 
   ttg_onehot_mux #(.N(NB + 1), .W(IW + 1)) u_head_sel (.sel(n_oh), .data(head_cand), .out(head_sel));
 

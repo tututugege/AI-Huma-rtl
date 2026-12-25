@@ -166,10 +166,10 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
 
   /* verilator lint_off UNUSEDSIGNAL */
   logic mtip_u, msip_u, meip_u, seip_u, uart_irq_u, uart_txd_u, sw_rst_u;
-  logic [63:0] core_ctl_u;
+  logic [63:0] core_ctl_u, mtime_u;
   /* verilator lint_on UNUSEDSIGNAL */
   soc_clint u_clint (
-    .clk, .rst_n, .rtc_tick(1'b0), .mtip(mtip_u), .msip(msip_u),
+    .clk, .rst_n, .rtc_tick(1'b0), .mtip(mtip_u), .msip(msip_u), .mtime_o(mtime_u),
     .s_arvalid(p_arvalid[0]), .s_arready(p_arready[0]), .s_araddr(p_araddr[0]),
     .s_rvalid(p_rvalid[0]), .s_rready(p_rready[0]), .s_rdata(p_rdata[0]), .s_rresp(p_rresp[0]),
     .s_awvalid(p_awvalid[0]), .s_awready(p_awready[0]), .s_awaddr(p_awaddr[0]),

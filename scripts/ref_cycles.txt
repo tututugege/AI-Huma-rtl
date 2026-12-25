@@ -97,6 +97,7 @@
 27113 directed/priv_csr_trap.bin
 40780 directed/priv_d09_wbuf_race.bin
 6191 directed/priv_irq_platform.bin
+29563 directed/rva23_light_test.bin
 3762 directed/rvc_cross_page.bin
 2165 directed/sv39_edge.bin
 3970 directed/sv39_priv_itlb.bin

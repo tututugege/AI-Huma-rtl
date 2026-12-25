@@ -168,8 +168,11 @@ struct FmCheck {
       return failed = true, false;
     }
     if (rd != 0 && !trapped && !fp_dest && after.gpr[rd] != rd_val) {   // a trapping instruction writes no register; the next commit pc checks the trap target
-      const uint32_t csr_no = info.instruction >> 20;   // fflags / frm / fcsr, mstatus / sstatus, misa: architectural state, compared
-      const bool arch_csr = (csr_no >= 1 && csr_no <= 3) || csr_no == 0x300 || csr_no == 0x100 || csr_no == 0x301;
+      const uint32_t csr_no = info.instruction >> 20;   // architectural CSRs strictly compared; mcycle/cycle/time/mip/sip adopt DUT platform value
+      const bool arch_csr = (csr_no >= 1 && csr_no <= 3) || csr_no == 0x300 || csr_no == 0x100 || csr_no == 0x301 ||
+                            csr_no == 0x30a || csr_no == 0x10a || csr_no == 0x14d ||
+                            csr_no == 0x306 || csr_no == 0x106 || csr_no == 0x320 ||
+                            csr_no == 0xb02 || csr_no == 0xc02;
       if (info.is_io || (info.is_csr && !arch_csr)) {   // device / counter values are the platform's, not the function model's: adopt the DUT's
         after.gpr[rd] = rd_val;
         refcpu_set_state(ctx, &after);
@@ -233,6 +236,22 @@ struct FmCheck {
       return failed = true, false;
     }
 #endif
+    // Extended RVA22/23 architectural CSRs (exclude mcycle [25] and mtime [27]: platform cycle-count dependent)
+    static constexpr Map kExtCsrs[] = {
+      {19, 0, "menvcfg",       ~0ull}, {20, 1, "senvcfg",       ~0ull}, {21, 2, "stimecmp", ~0ull},
+      {22, 3, "mcounteren",    ~0ull}, {23, 4, "scounteren",    ~0ull}, {24, 5, "mcountinhibit", ~0ull},
+      {26, 7, "minstret",      ~0ull},
+    };
+    for (const auto &m : kExtCsrs) {
+      const uint64_t rv = rtl_regs[m.rtl_idx] & m.mask;
+      const uint64_t fv = uint64_t(st.ext_csr[m.fm_idx]) & m.mask;
+      if (rv != fv) {
+        std::fprintf(stderr, "[FM] cycle %llu commit #%llu: csr %s rtl=%016llx fm=%016llx\n",
+                     (unsigned long long)cycle, (unsigned long long)steps, m.name,
+                     (unsigned long long)rv, (unsigned long long)fv);
+        return failed = true, false;
+      }
+    }
     ++csr_checks;
     return true;
   }

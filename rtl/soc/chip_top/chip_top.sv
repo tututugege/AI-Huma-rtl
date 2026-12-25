@@ -95,8 +95,9 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
     .dft_test_mode, .dft_scan_en, .sys_rst_n, .rst_sw_addr, .rtc_tick
   );
 
-  // ---- Interrupts from CLINT / PLIC ----
+  // ---- Interrupts & mtime from CLINT / PLIC ----
   logic clint_mtip, clint_msip, plic_meip, plic_seip, uart_irq;
+  logic [63:0] clint_mtime;
 
 `ifndef SYNTHESIS
   // Sim-only retirement wires from u_core_tile (stripped completely under SYNTHESIS; never chip pins)
@@ -239,6 +240,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
     .interrupt_inject_supervisor_external_irq_pending_valid(1'b1),
     .interrupt_inject_timer_irq_pending(clint_mtip),
     .interrupt_inject_timer_irq_pending_valid(1'b1),
+    .clint_mtime(clint_mtime),
     .l2_arready, .l2_rvalid, .l2_rid, .l2_rdata,
     .l2_awready, .l2_wready, .l2_bvalid, .l2_bid, .l2_bresp,
     .l2_arvalid, .l2_arid, .l2_araddr, .l2_arlen, .l2_rready,
@@ -559,7 +561,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   );
 
   soc_clint u_clint (
-    .clk(clk_core), .rst_n(sys_rst_n), .rtc_tick, .mtip(clint_mtip), .msip(clint_msip),
+    .clk(clk_core), .rst_n(sys_rst_n), .rtc_tick, .mtip(clint_mtip), .msip(clint_msip), .mtime_o(clint_mtime),
     .s_arvalid(p_arvalid[0]), .s_arready(p_arready[0]), .s_araddr(p_araddr[0]),
     .s_rvalid(p_rvalid[0]),   .s_rready(p_rready[0]),   .s_rdata(p_rdata[0]),   .s_rresp(p_rresp[0]),
     .s_awvalid(p_awvalid[0]), .s_awready(p_awready[0]), .s_awaddr(p_awaddr[0]),

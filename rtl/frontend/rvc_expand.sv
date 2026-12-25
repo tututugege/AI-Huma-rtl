@@ -2,7 +2,7 @@
 `default_nettype none
 
 // Expansion of a 16-bit compressed instruction into the equivalent 32-bit instruction.  An illegal / reserved
-// encoding gives 0 (all zero is an illegal 32-bit instruction: the back end raises the illegal-instruction exception).
+// 16-bit encoding (h[1:0] != 2'b11) passes {16'h0, h} so the back end raises illegal-instruction with exact mtval=h.
 // rv64 only (the rv32 encodings c.jal / c.flw / c.fsw / c.flwsp / c.fswsp are not decoded):
 // c.addiw/c.subw/c.addw/c.ld/c.sd/c.ldsp/c.sdsp.
 module rvc_expand import ttg_cfg_pkg::*; #(
@@ -65,7 +65,7 @@ module rvc_expand import ttg_cfg_pkg::*; #(
     bo    = {h[12], h[6:5], h[2], h[11:10], h[4:3], 1'b0};
     f2    = h[11:10];
     f     = h[6:5];
-    inst  = 32'h0;
+    inst  = (q == 2'd3) ? 32'h0 : {16'h0, h};
     case (q)
       2'd0: begin
         case (f3)
@@ -73,10 +73,19 @@ module rvc_expand import ttg_cfg_pkg::*; #(
           3'd1: if (FPEN) inst = enc_i(LOADFP, rdp, 3'd3, rs1p, {4'b0, h[6:5], h[12:10], 3'b0});
           3'd2: inst = enc_i(LOAD, rdp, 3'd2, rs1p, {5'b0, h[5], h[12:10], h[6], 2'b0});
           3'd3: inst = enc_i(LOAD, rdp, 3'd3, rs1p, {4'b0, h[6:5], h[12:10], 3'b0});        // c.ld
+          3'd4: begin                                                                        // Zcb: c.lbu/lhu/lh/sb/sh
+            case (h[12:10])
+              3'd0: inst = enc_i(LOAD,  rdp, 3'd4, rs1p, {10'b0, h[5], h[6]});              // c.lbu
+              3'd1: inst = enc_i(LOAD,  rdp, h[6] ? 3'd1 : 3'd5, rs1p, {10'b0, h[5], 1'b0});// c.lh / c.lhu
+              3'd2: inst = enc_s(STORE, 3'd0, rs1p, rdp, {10'b0, h[5], h[6]});              // c.sb
+              3'd3: if (!h[6]) inst = enc_s(STORE, 3'd1, rs1p, rdp, {10'b0, h[5], 1'b0});   // c.sh (h[6]==1 reserved)
+              default: inst = {16'h0, h};                                                    // 4..7 reserved
+            endcase
+          end
           3'd5: if (FPEN) inst = enc_s(STOREFP, 3'd3, rs1p, rdp, {4'b0, h[6:5], h[12:10], 3'b0});
           3'd6: inst = enc_s(STORE, 3'd2, rs1p, rdp, {5'b0, h[5], h[12:10], h[6], 2'b0});
           3'd7: inst = enc_s(STORE, 3'd3, rs1p, rdp, {4'b0, h[6:5], h[12:10], 3'b0});        // c.sd
-          default: inst = 32'h0;   // 100: reserved
+          default: inst = {16'h0, h};
         endcase
       end
       2'd1: begin
@@ -88,8 +97,9 @@ module rvc_expand import ttg_cfg_pkg::*; #(
             if (rd_f == 5'd2) begin   // c.addi16sp
               if ({h12, h[6:2]} != 6'd0)
                 inst = enc_i(OPIMM, 5'd2, 3'd0, 5'd2, {{2{h12}}, h12, h[4:3], h[5], h[2], h[6], 4'b0});
-            end else begin            // c.lui
+            end else begin            // c.lui / Zcmop (c.mop.1,3,5,7,9,11,13,15)
               if (imm6u != 6'd0) inst = {{14{h12}}, h12, h[6:2], rd_f, 7'h37};
+              else if (!rd_f[4] && rd_f[0]) inst = 32'h0000_0013;   // c.mop.N -> addi x0, x0, 0
             end
           end
           3'd4: begin
@@ -107,6 +117,18 @@ module rvc_expand import ttg_cfg_pkg::*; #(
                 endcase
               end else if (!f[1]) begin           // c.subw / c.addw
                 inst = enc_r(OPW, rs1p, 3'd0, rs1p, rdp, f[0] ? 7'h00 : 7'h20);
+              end else if (!f[0]) begin           // Zcb: c.mul rd', rs2'
+                inst = enc_r(OP, rs1p, 3'd0, rs1p, rdp, 7'h01);
+              end else begin                      // Zcb unary ops
+                case (h[4:2])
+                  3'd0: inst = enc_i(OPIMM, rs1p, 3'd7, rs1p, 12'h0ff);                     // c.zext.b
+                  3'd1: inst = enc_i(OPIMM, rs1p, 3'd1, rs1p, 12'h604);                     // c.sext.b
+                  3'd2: inst = enc_r(OPW,   rs1p, 3'd4, rs1p, 5'd0, 7'h04);                 // c.zext.h
+                  3'd3: inst = enc_i(OPIMM, rs1p, 3'd1, rs1p, 12'h605);                     // c.sext.h
+                  3'd4: inst = enc_r(OPW,   rs1p, 3'd0, rs1p, 5'd0, 7'h04);                 // c.zext.w -> add.uw
+                  3'd5: inst = enc_i(OPIMM, rs1p, 3'd4, rs1p, 12'hfff);                     // c.not
+                  default: inst = {16'h0, h};                                                // 6, 7 reserved
+                endcase
               end
             end
           end

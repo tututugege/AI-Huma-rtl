@@ -29,6 +29,8 @@ module csr
   input  logic        rob2csr_commit,
   input  logic [4:0]  rob2csr_fflags,       // F/D: exception flags of the instructions committing this cycle
   input  logic        rob2csr_fs_dirty,     // F/D: one of them makes mstatus.FS Dirty
+  input  logic [3:0]  rob2csr_retire_cnt,   // Zicntr: non-trapping committed instructions (0..8) for minstret
+  input  logic [63:0] clint_mtime,          // Zicntr/Sstc: live CLINT mtime (registered 1 cycle inside csr_regfile)
   input  logic        interrupt_inject_software_irq_pending_valid,
   input  logic        interrupt_inject_software_irq_pending,
   input  logic        interrupt_inject_external_irq_pending_valid,
@@ -46,7 +48,10 @@ module csr
   output logic [XLEN_BITS-1:0] csr_status_sstatus,
   output logic [XLEN_BITS-1:0] csr_status_mstatus,
   output logic [XLEN_BITS-1:0] csr_status_satp,
-  output logic [1:0]  csr_status_privilege
+  output logic [1:0]  csr_status_privilege,
+  output logic        csr_status_menvcfg_stce, // Sstc: 0-level FF menvcfg.STCE for ROB head check
+  output logic [2:0]  csr_status_mcounteren,   // Zicntr/Sstc: 0-level FF mcounteren[2:0] for ROB head check
+  output logic [2:0]  csr_status_scounteren    // Zicntr: 0-level FF scounteren[2:0] for ROB head check
 `ifdef RVFI
 `ifndef SYNTHESIS
   ,
@@ -69,6 +74,7 @@ module csr
   // ---- trap / xRET ----
   logic        trap_wr_en  [NREG];
   logic [XLEN_BITS-1:0] trap_wr_val [NREG];
+  logic        trap_tval_en;
   csr_trap u_trap (
     .clk(clk), .rst_n(rst_n), .regs(regs), .m_pending(m_pending), .s_pending(s_pending),
     .interrupt_resp(rob2csr_interrupt_resp), .mret(rob_bcast_mret), .sret(rob_bcast_sret),
@@ -78,7 +84,7 @@ module csr
     .illegal_inst(rob_bcast_illegal_inst), .breakpoint(rob_bcast_breakpoint),
     .trap_val(rob_bcast_trap_val), .pc(rob_bcast_pc),
     .privilege(privilege), .trap_pc(csr2front_trap_pc),
-    .epc(csr2front_epc), .wr_en(trap_wr_en), .wr_val(trap_wr_val));
+    .epc(csr2front_epc), .tval_en(trap_tval_en), .wr_en(trap_wr_en), .wr_val(trap_wr_val));
 
   // ---- CSR instruction: read at execute (effective view), staged write (RMW reads regs_raw, D12), commit ----
   logic [11:0] pending_idx;
@@ -93,9 +99,10 @@ module csr
     .commit_fire(commit_fire), .commit_wdata(commit_wdata));
 
   csr_regfile u_regfile (
-    .clk(clk), .rst_n(rst_n), .trap_wr_en(trap_wr_en), .trap_wr_val(trap_wr_val),
+    .clk(clk), .rst_n(rst_n), .trap_wr_en(trap_wr_en), .trap_wr_val(trap_wr_val), .tval_en(trap_tval_en),
     .commit_fire(commit_fire), .commit_idx(pending_idx), .commit_wdata(commit_wdata),
     .fflags_acc(rob2csr_fflags), .fs_dirty(rob2csr_fs_dirty),
+    .retire_cnt(rob2csr_retire_cnt), .clint_mtime(clint_mtime),
     .inj_software_valid(interrupt_inject_software_irq_pending_valid),
     .inj_software(interrupt_inject_software_irq_pending),
     .inj_external_valid(interrupt_inject_external_irq_pending_valid),
@@ -110,11 +117,14 @@ module csr
   assign csr2exe_frm          = regs[R_FCSR][7:5];
   assign csr_status_mstatus   = regs[R_MSTATUS];
   assign csr_status_sstatus   = regs[R_MSTATUS] & SSTATUS_MASK;
-  assign csr_status_satp      = regs[R_SATP];
-  assign csr_status_privilege = privilege;
+  assign csr_status_satp         = regs[R_SATP];
+  assign csr_status_privilege    = privilege;
+  assign csr_status_menvcfg_stce = regs[R_MENVCFG][MENVCFG_STCE];
+  assign csr_status_mcounteren   = regs[R_MCOUNTEREN][2:0];
+  assign csr_status_scounteren   = regs[R_SCOUNTEREN][2:0];
 `ifdef RVFI
 `ifndef SYNTHESIS
-  assign rvfi_csr_regs        = regs;
+  assign rvfi_csr_regs           = regs;
 `endif
 `endif
 

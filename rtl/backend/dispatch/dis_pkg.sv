@@ -74,7 +74,7 @@ package dis_pkg;
   typedef enum logic [INST_TYPE_W-1:0] {
     INST_NOP = 5'd0, INST_JAL, INST_JALR, INST_ADD, INST_BR, INST_LOAD, INST_STORE, INST_CSR,
     INST_FENCE, INST_ECALL, INST_EBREAK, INST_WFI, INST_SFENCE_VMA, INST_FENCE_I, INST_MRET,
-    INST_SRET, INST_MUL, INST_DIV, INST_AMO, INST_FPOP
+    INST_SRET, INST_MUL, INST_DIV, INST_AMO, INST_FPOP, INST_WRS_NTO, INST_SFENCE_INVAL
   } inst_type_e;
 
   typedef enum logic [UOP_TYPE_W-1:0] {
@@ -310,8 +310,10 @@ package dis_pkg;
       INST_SFENCE_VMA: d.int_op = UOP_SFENCE_VMA;
       INST_FENCE_I:    d.int_op = UOP_FENCE_I;
       INST_EBREAK:     d.int_op = UOP_EBREAK;
-      INST_WFI:        d.int_op = UOP_WFI;
-      INST_FPOP:       d.int_op = UOP_I2F;
+      INST_WFI:          d.int_op = UOP_WFI;
+      INST_WRS_NTO:      d.int_op = UOP_ADD;
+      INST_SFENCE_INVAL: d.int_op = UOP_FENCE;
+      INST_FPOP:         d.int_op = UOP_I2F;
       default:         d.int_op = UOP_ADD;
     endcase
     d.int_fixed_q0 = (d.int_op == UOP_CSR) || (d.int_op == UOP_DIV);

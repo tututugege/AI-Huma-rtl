@@ -25,7 +25,7 @@ depth: bootrom 27 / sram 23 / clint 26 / plic 72 / uart 20 / sysctrl 11 层（co
 支持 32/64 位字节选通读写，由 `soc_crg` 跨时钟域同步后的 `rtc_tick` 驱动 64 位 `mtime`：
 - AI-Huma Linux DTB 映射（`0x1FD0_E000`）：`+0x00 mtime`、`+0x08 mtimecmp`、`+0x10 msip`、`+0x18 rtc_cfg`（bit0 置 1 可切为核频计数）。
 - 标准 SiFive CLINT 映射（`0x0200_0000`）：`+0x0000 msip`、`+0x4000 mtimecmp`、`+0xBFF8 mtime`。
-- 输出：`mtip = (mtime_q >= mtimecmp_q)`、`msip = msip_q`。
+- 输出：`mtip = (mtime_q >= mtimecmp_q)`、`msip = msip_q`、`mtime_o = mtime_q`（64 位纯 FF 实时计数器直连 `core_tile.clint_mtime` 供 `Zicntr` `time` CSR 与 `Sstc` `stimecmp` 使用）。
 
 ### 1.3 `soc_plic`（`0x0C00_0000`, 64 MiB）
 

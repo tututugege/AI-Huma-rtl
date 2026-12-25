@@ -298,8 +298,8 @@ int main(int argc, char **argv) {
     }
     if (!compare_fail && !fm_pend.empty() && fm.strict) {
       auto &R = *top->rootp;
-      uint64_t csr_snap[19];
-      for (int k = 0; k < 19; ++k) csr_snap[k] = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs[k]);
+      uint64_t csr_snap[27];
+      for (int k = 0; k < 27; ++k) csr_snap[k] = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__regs[k]);
       if (!fm.check_csr_state(cyc, R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_csr__DOT__privilege, csr_snap)) {
         compare_fail = 1; done = true;
       }
@@ -713,6 +713,7 @@ auto tick = [&](int phase) {
       top->interrupt_inject_supervisor_external_irq_pending_valid = irq.supervisor_external_irq_pending_valid;
       top->interrupt_inject_timer_irq_pending = irq.timer_irq_pending;
       top->interrupt_inject_timer_irq_pending_valid = irq.timer_irq_pending_valid;
+      top->clint_mtime = periph.timer_value();
     }
     if (__builtin_expect(noop_on, 0) && phase == 5 && cycles == 1000) {   // probe: cost of eval() with nothing changed
       for (int k = 0; k < 3; ++k) {
@@ -733,6 +734,7 @@ auto tick = [&](int phase) {
   top->interrupt_inject_external_irq_pending = irq.external_irq_pending; top->interrupt_inject_external_irq_pending_valid = irq.external_irq_pending_valid;
   top->interrupt_inject_supervisor_external_irq_pending = irq.supervisor_external_irq_pending; top->interrupt_inject_supervisor_external_irq_pending_valid = irq.supervisor_external_irq_pending_valid;
   top->interrupt_inject_timer_irq_pending = irq.timer_irq_pending; top->interrupt_inject_timer_irq_pending_valid = irq.timer_irq_pending_valid;
+  top->clint_mtime = periph.timer_value();
   for (int c = 0; c < 3; ++c)
     for (int p = 0; p < kTicks; ++p) tick(p);
   top->rst_n = 1;

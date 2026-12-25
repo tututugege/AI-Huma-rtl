@@ -10,6 +10,7 @@ module soc_clint import soc_axi_pkg::*; (
   input  logic        rtc_tick,
   output logic        mtip,
   output logic        msip,
+  output logic [63:0] mtime_o,
   // 64-bit AXI4-Lite slave
   input  logic        s_arvalid,
   output logic        s_arready,
@@ -73,6 +74,7 @@ module soc_clint import soc_axi_pkg::*; (
   assign s_bresp   = AXI4_RESP_OKAY;
   assign mtip      = (mtime_q >= mtimecmp_q);
   assign msip      = msip_q;
+  assign mtime_o   = mtime_q;
 
   always_comb begin
     rvalid_d = rvalid_q;
