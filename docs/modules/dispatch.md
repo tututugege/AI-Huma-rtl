@@ -11,7 +11,12 @@ depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `
 
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160` 忙表扩容与均衡预译码）**：
 > - 随 `FPRF_NUM = 96 → 160`、`TAG_NUM = 352 → 416`（`PRF_IDX_WIDTH = 9` 不变、bit `[8]` 仍为 FP 域判定位），`dis_pkg::FP_IDX_W` 自动由 7 扩至 8 位、`dispatch_src_busy` 零填充位图 `FP_PAD_N` 自动扩至 256 位；
-> - `dispatch_busy_table.sv` 将 `busy_fp_q` 扩至 160 位，并将 FP 三路因子化预译码由 `3+2+3` 调整为均衡的 `FW0=3, FW1=3, FW2=2`（`8 + 8 + 3`，适配 160 项）。
+> - `dispatch_busy_table.sv` 将 `busy_fp_q` 扩至 160 位，并将 FP 三路因子化预译码由 `3+2+3` 调整为均衡的 `FW0=3, FW1=3, FW2=2`（`8 + 24` 共享 `d12`，适配 160 项并叠合 W8-D 到达时间分组 4-ary OR 树）。
+
+> **2026-12-25 Wave 8 `W8-D`（`dispatch_busy_table.sv` 0-cycle 3-level 到达时间分组 4-ary 唤醒归约树 + `d12` 预因子化 + 扇出-1 `dont_touch` 树干护栏，破除 22–27 级 RVT 菊花链）**：
+> - Wave 7 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `#09/#12/#59`（`1.029 ns`, 27–29 级）源于 `dispatch_busy_table.sv` 扁平 `|wk_hit`（35 路）与 3 输入 `d0 & d1 & d2` 被综合为 22 级 `V0P5` RVT `AOI21/OAI21` 串链（占 `860 ps`）；
+> - 改写为：在每个唤醒通道上预计算 32-bit（INT）/ 24-bit（FP160；原 FP96 为 12-bit）`d12 = d1 & d2`（由早到 `preg` 高位驱动，使每物理寄存器命中降为单级 2 输入 AND `d0 & d12`），并将 35 路 INT（及 26 路 FP）唤醒按真实到达时间显式组织为平衡 4-ary `early / mid / lsu_l2 / alu_late` 归约树（在扇出-1 的叶/中间节点线上标注 `(* dont_touch = "true" *)` 阻止综合器面积回收重新折叠为串行 `AOI21/OAI21` 链），将晚到 6 路 FAST ALU（`wk_hit[7..12]`）拆为两路 3 输入 NOR 置于 `busy_int_d` 末级与门。
+> - **12nm 商用工艺真实 DC A/B（`clk=0.667 ns`, `ULVT=0`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`）**：`u_core/u_busy_table` 内部延迟由 `860–950 ps`（22–27 级 RVT 串链）压至 **`290 ps`**（9 级 LVT，`-570+ ps`）；整块 `dispatch` WNS `-0.41 → -0.40 ns`（`+10 ps`）、TNS **`-1,906.71 → -1,793.68 ns`（`+113.03 ns`）**、违例路径 `7,107 → 6,930`、Cell Area **`24,513.32 → 24,505.29 µm²`（`-8.04 µm²`）**，DRC `1/1`（≤2 非关键 NIT）。外部端口 0 变化，经 Yosys CEC `w8d_busy_table` 穷举 `PROVED_UNSAT`（`fi_w8d_busy_table` `SAT_CEX`）、`isu_par_dis_eq` 4/4 与整核 `fm_gate 85/85`（`cycle_diffs=0`）验证。
 
 > **2026-12-25 RVA22/23 轻量标量扩展包（`rtl/rva23-light`：`dis_pkg.sv` 新增 `INST_WRS_NTO` / `INST_SFENCE_INVAL`）**：
 > - `dis_pkg::inst_type_e` 利用既有 5-bit 编码空闲位新增 `INST_WRS_NTO`（20，映射至 `UOP_ADD`）与 `INST_SFENCE_INVAL`（21，映射至 `UOP_FENCE`），`INST_TYPE_W = 5` 与全部寄存器结构体位宽零变化。

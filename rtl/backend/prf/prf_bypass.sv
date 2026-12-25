@@ -40,9 +40,9 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   logic [LSUB_N-1:0] lsu_en;
   logic [EXU_N-1:0]  fu_en;
   logic [W-1:0]      lsu_data;
-  logic [W-1:0]      early_data;
+  logic [W-1:0]      early_byp_data;
   logic [W-1:0]      non_fu_data;
-  logic              src_ok, use_fu, non_fu_en, wb_any, lsu_any;
+  logic              src_ok, use_fu, non_fu_en, wb_any, lsu_any, early_byp_sel;
 
   assign src_ok    = src_en && (src_preg != '0);
   assign use_fu    = |fu_sel;
@@ -65,8 +65,8 @@ module prf_bypass import ttg_cfg_pkg::*; #(
     assign rf_k_sel[k] = |k_b_sel;
   end
 
-  assign rf_k_en = (non_fu_en && !wb_any) ? rf_k_sel : '0;
-  assign wb_en   = non_fu_en ? wb_hits : '0;
+  assign rf_k_en = non_fu_en ? rf_k_sel : '0;
+  assign wb_en   = non_fu_en ? wb_hits  : '0;
 
   ttg_onehot_mux #(.N(K),   .W(W)) u_rf_data (.sel(rf_k_en), .data(bank_grp_data), .out(rf_data));
   ttg_onehot_mux #(.N(WBL), .W(W)) u_wb_data (.sel(wb_en),   .data(wb_result),     .out(wb_data));
@@ -86,10 +86,12 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   ttg_onehot_mux #(.N(EXU_N),  .W(W)) u_fu_data  (.sel(fu_en),  .data(fu_result),      .out(fu_data));
   ttg_onehot_mux #(.N(LSUB_N), .W(W)) u_lsu_data (.sel(lsu_en), .data(lsu_byp_result), .out(lsu_data));
 
-  // Clean 2-stage final bypass select: early_data (wb | rf) -> lsu_any mux -> use_fu (t=0 FF) mux.
-  assign early_data  = wb_data | rf_data;
-  assign non_fu_data = lsu_any ? lsu_data : early_data;
-  assign rdata       = use_fu  ? fu_data  : non_fu_data;
+  // W8-D: isolate early 11-way wb_data (0.22 ns) from late rf_data (0.75 ns) so DC never buries
+  // rf_data inside an 11-way wb_data AOI21/OAI21 ladder (Path #15/#24: 12g -> 6g). Priority: fu > lsu > wb > rf.
+  assign early_byp_sel  = lsu_any | wb_any;
+  assign early_byp_data = lsu_any ? lsu_data : wb_data;
+  assign non_fu_data    = early_byp_sel ? early_byp_data : rf_data;
+  assign rdata          = use_fu        ? fu_data        : non_fu_data;
 
 `ifndef SYNTHESIS
   always_comb begin
