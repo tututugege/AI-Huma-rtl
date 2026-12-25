@@ -58,7 +58,7 @@ module cec_lp_ldq_unary_picker
     .l1(l1), .tl_l(tl_l), .l1_launch_pre('0), .l1_tlb_ok('0),
     .rb_hi_valid(1'b0), .rb_hi_rob_idx('0), .rb_head_valid(1'b0), .rb_head_rob_idx('0),
     .stq_head_tag('0), .unc_busy(1'b0),
-    .head_tag('0), .ev_sta('0), .ev_data('0), .ev_ret('0), .ev_sc('0),
+    .head_tag('0), .ev_sta('0), .ev_data('0), .ret_pfx('0), .ev_sc('0),
     .stq_va_v('0), .stq_data_v('0), .stq_sc_ok('0), .alive_post('0),
     .sta_info(sta_i), .sdw(sdw), .fill_v(1'b0), .fill_line('0),
     .wcb_valid_q('0), .wcb_drain_hit_mask('0), .rp_pick('0),

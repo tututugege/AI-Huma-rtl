@@ -157,42 +157,44 @@ module lp_wcb
   end
 
   // ------------------------------------------------------------------ 3. Pure-FF Enqueue from STQ head (ENQ_W = 4)
-  // W7-B2: use pre-registered head_oh_q (wire-rotated per rank r=0..3) for control/tag extraction (eliminates
-  // 6->64 decode + BUFV8/CLKBUFV5 tree on head_q -> enq_pop); keep wide data path separate on head_q so it does
-  // not load head_oh_q.
+  // W8-C: 4 consecutive STQ head entries always occupy 4 distinct mod-4 banks (1 entry per 16-entry bank).
+  // Factoring head_oh_q into 4x16-bit bank_oh[b] cuts head_oh_q fanout 144->4, shrinks 4x64:1->4x16:1 tag/ctrl
+  // muxes (-2 tree levels, -75% area), and runs 30b PA line + 2b vcolor compares in bank domain before a 4:1
+  // 1-bit rotate by pure-FF head_q[1:0]. Wide data path stays separate on head_q.
+  localparam int BK_N = SQ / WCB_ENQ_W;  // 16 entries per mod-4 bank
+
+  logic [WCB_ENQ_W-1:0]  bk_in_win, bk_done, bk_mmio, bk_lrsc;
+  logic [LINEW-1:0]      bk_line   [WCB_ENQ_W];
+  logic [1:0]            bk_vcolor [WCB_ENQ_W];
   logic [WCB_ENQ_W-1:0]  rk_in_win, rk_done, rk_mmio, rk_lrsc;
-  logic [LINEW-1:0]      rk_line   [WCB_ENQ_W];
-  logic [1:0]            rk_vcolor [WCB_ENQ_W];
   logic [5:0]            rk_off    [WCB_ENQ_W];
   logic [1:0]            rk_f3     [WCB_ENQ_W];
   logic [XLEN_BITS-1:0]  rk_data   [WCB_ENQ_W];
   logic [DST_STRB_W-1:0] rk_smask  [WCB_ENQ_W];
   logic [XLEN_BITS-1:0]  rk_rot_d  [WCB_ENQ_W];  // 8-byte rotated dword (replicated across all 8 dwords!)
 
-  logic [SQ-1:0]         sq_done_v, sq_mmio_v, sq_lrsc_v;
-  logic [LINEW-1:0]      sq_line_v   [SQ];
-  logic [1:0]            sq_vcolor_v [SQ];
-  always_comb begin
-    for (int j = 0; j < SQ; j++) begin
-      sq_done_v[j]   = sq[j].done;
-      sq_mmio_v[j]   = sq[j].mmio;
-      sq_lrsc_v[j]   = sq[j].lrsc;
-      sq_line_v[j]   = sq[j].paddr[PA_BITS-1:6];
-      sq_vcolor_v[j] = sq[j].vaddr[13:12];
+  for (genvar b = 0; b < WCB_ENQ_W; b++) begin : g_bk_ctrl
+    logic [BK_N-1:0]  bank_oh;
+    logic [BK_N-1:0]  bk_win_v, bk_done_v, bk_mmio_v, bk_lrsc_v;
+    logic [LINEW-1:0] bk_line_v [BK_N];
+    logic [1:0]       bk_vc_v   [BK_N];
+    for (genvar g = 0; g < BK_N; g++) begin : g_ent
+      localparam int S = WCB_ENQ_W * g + b;
+      assign bank_oh[g]   = head_oh_q[S]                   | head_oh_q[(S - 1) & (SQ - 1)] |
+                            head_oh_q[(S - 2) & (SQ - 1)]  | head_oh_q[(S - 3) & (SQ - 1)];
+      assign bk_win_v[g]  = win13[S];
+      assign bk_done_v[g] = sq[S].done;
+      assign bk_mmio_v[g] = sq[S].mmio;
+      assign bk_lrsc_v[g] = sq[S].lrsc;
+      assign bk_line_v[g] = sq[S].paddr[PA_BITS-1:6];
+      assign bk_vc_v[g]   = sq[S].vaddr[13:12];
     end
-  end
-
-  for (genvar r = 0; r < WCB_ENQ_W; r++) begin : g_rk_ctrl
-    logic [SQ-1:0] sel_oh;
-    for (genvar j = 0; j < SQ; j++) begin : g_rot
-      assign sel_oh[j] = head_oh_q[(j - r) & (SQ - 1)];
-    end
-    assign rk_in_win[r] = |(sel_oh & win13);
-    assign rk_done[r]   = |(sel_oh & sq_done_v);
-    assign rk_mmio[r]   = |(sel_oh & sq_mmio_v);
-    assign rk_lrsc[r]   = |(sel_oh & sq_lrsc_v);
-    ttg_onehot_mux #(.N(SQ), .W(LINEW)) u_rk_ln (.sel(sel_oh), .data(sq_line_v),   .out(rk_line[r]));
-    ttg_onehot_mux #(.N(SQ), .W(2))     u_rk_vc (.sel(sel_oh), .data(sq_vcolor_v), .out(rk_vcolor[r]));
+    assign bk_in_win[b] = |(bank_oh & bk_win_v);
+    assign bk_done[b]   = |(bank_oh & bk_done_v);
+    assign bk_mmio[b]   = |(bank_oh & bk_mmio_v);
+    assign bk_lrsc[b]   = |(bank_oh & bk_lrsc_v);
+    ttg_onehot_mux #(.N(BK_N), .W(LINEW)) u_bk_ln (.sel(bank_oh), .data(bk_line_v), .out(bk_line[b]));
+    ttg_onehot_mux #(.N(BK_N), .W(2))     u_bk_vc (.sel(bank_oh), .data(bk_vc_v),   .out(bk_vcolor[b]));
   end
 
   always_comb begin
@@ -224,34 +226,68 @@ module lp_wcb
   logic            free_any;
   ttg_first_set #(.N(NWCB)) u_free_slot (.req(is_inv), .onehot(free_oh), .any(free_any));
 
-  // Precompute all 4x4 line/vcolor matches against pcur WCB and 6 pairwise rank matches in parallel
-  logic [NWCB-1:0]      hit_pcur_oh [WCB_ENQ_W];
+  // Precompute all 4x4 line/vcolor matches against pcur WCB and 6 unordered bank-pair matches in bank domain,
+  // then 4:1 rotate only 1-bit/4-bit flags to rank order by pure-FF head_q[1:0].
+  logic [NWCB-1:0]      bk_hit_pcur_oh [WCB_ENQ_W];
+  logic [WCB_ENQ_W-1:0] bk_hit_pcur_any, bk_hit_pcur_merge;
+  logic [WCB_ENQ_W-1:0] bk_pair_ln_eq  [WCB_ENQ_W];
+  logic [WCB_ENQ_W-1:0] bk_pair_vc_eq  [WCB_ENQ_W];
+  logic [NWCB-1:0]      hit_pcur_oh    [WCB_ENQ_W];
   logic [WCB_ENQ_W-1:0] hit_pcur_any, hit_pcur_merge;
-  logic [WCB_ENQ_W-1:0] pair_line_eq [WCB_ENQ_W];
-  logic [WCB_ENQ_W-1:0] pair_vc_eq   [WCB_ENQ_W];
+  logic [WCB_ENQ_W-1:0] pair_line_eq   [WCB_ENQ_W];
+  logic [WCB_ENQ_W-1:0] pair_vc_eq     [WCB_ENQ_W];
 
   always_comb begin
-    for (int r = 0; r < WCB_ENQ_W; r++) begin
+    for (int b = 0; b < WCB_ENQ_W; b++) begin
       logic [NWCB-1:0] can_m;
       for (int k = 0; k < NWCB; k++) begin
-        hit_pcur_oh[r][k] = !is_inv[k] && (line_q[k] == rk_line[r]);
-        can_m[k]          = hit_pcur_oh[r][k] && is_val[k] && !drain_issued[k] &&
-                            (vcolor_q[k] == rk_vcolor[r]) && !rk_lrsc[r];
+        bk_hit_pcur_oh[b][k] = !is_inv[k] && (line_q[k] == bk_line[b]);
+        can_m[k]             = bk_hit_pcur_oh[b][k] && is_val[k] && !drain_issued[k] &&
+                               (vcolor_q[k] == bk_vcolor[b]) && !bk_lrsc[b];
       end
-      hit_pcur_any[r]   = |hit_pcur_oh[r];
-      hit_pcur_merge[r] = |can_m;
+      bk_hit_pcur_any[b]   = |bk_hit_pcur_oh[b];
+      bk_hit_pcur_merge[b] = |can_m;
+      bk_pair_ln_eq[b][b]  = 1'b1;
+      bk_pair_vc_eq[b][b]  = 1'b1;
+    end
+    for (int x = 0; x < WCB_ENQ_W; x++) begin
+      for (int y = x + 1; y < WCB_ENQ_W; y++) begin
+        logic leq, veq;
+        leq = (bk_line[x]   == bk_line[y]);
+        veq = (bk_vcolor[x] == bk_vcolor[y]);
+        bk_pair_ln_eq[x][y] = leq;
+        bk_pair_ln_eq[y][x] = leq;
+        bk_pair_vc_eq[x][y] = veq;
+        bk_pair_vc_eq[y][x] = veq;
+      end
+    end
+    for (int r = 0; r < WCB_ENQ_W; r++) begin
+      logic [1:0] br;
+      br                = head_q[1:0] + 2'(r);
+      rk_in_win[r]      = bk_in_win[br];
+      rk_done[r]        = bk_done[br];
+      rk_mmio[r]        = bk_mmio[br];
+      rk_lrsc[r]        = bk_lrsc[br];
+      hit_pcur_oh[r]    = bk_hit_pcur_oh[br];
+      hit_pcur_any[r]   = bk_hit_pcur_any[br];
+      hit_pcur_merge[r] = bk_hit_pcur_merge[br];
       pair_line_eq[r]   = '0;
       pair_vc_eq[r]     = '0;
       for (int a = 0; a < r; a++) begin
-        pair_line_eq[r][a] = (rk_line[a] == rk_line[r]);
-        pair_vc_eq[r][a]   = (rk_vcolor[a] == rk_vcolor[r]);
+        logic [1:0] ba;
+        ba                = head_q[1:0] + 2'(a);
+        pair_line_eq[r][a] = bk_pair_ln_eq[ba][br];
+        pair_vc_eq[r][a]   = bk_pair_vc_eq[ba][br];
       end
     end
   end
 
   // 4-rank sequential control plan (MAX_ALLOC = 1, NO_DUP_LINE = 1, pure control bits only)
   logic [NWCB-1:0]      enq_tgt_oh [WCB_ENQ_W];
+  /* verilator lint_off UNUSEDSIGNAL */  // enq_alloc_rk is read by lp_wcb_formal & ifndef SYNTHESIS SVA
   logic [WCB_ENQ_W-1:0] enq_alloc_rk;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [WCB_ENQ_W-1:0] enq_alloc_bk;
   logic                 alloc_any;
   logic [LINEW-1:0]     alloc_line_val;
   logic [1:0]           alloc_vc_val;
@@ -300,10 +336,13 @@ module lp_wcb
     end
     alloc_any    = alloc_v;
     enq_alloc_rk = alloc_rk_oh;
+    for (int b = 0; b < WCB_ENQ_W; b++) begin
+      enq_alloc_bk[b] = alloc_rk_oh[2'(b) - head_q[1:0]];
+    end
   end
 
-  ttg_onehot_mux #(.N(WCB_ENQ_W), .W(LINEW)) u_al_ln (.sel(enq_alloc_rk), .data(rk_line),   .out(alloc_line_val));
-  ttg_onehot_mux #(.N(WCB_ENQ_W), .W(2))     u_al_vc (.sel(enq_alloc_rk), .data(rk_vcolor), .out(alloc_vc_val));
+  ttg_onehot_mux #(.N(WCB_ENQ_W), .W(LINEW)) u_al_ln (.sel(enq_alloc_bk), .data(bk_line),   .out(alloc_line_val));
+  ttg_onehot_mux #(.N(WCB_ENQ_W), .W(2))     u_al_vc (.sel(enq_alloc_bk), .data(bk_vcolor), .out(alloc_vc_val));
 
   // ------------------------------------------------------------------ 4. Next-state computation per WCB slot
   lp_wcb_st_t                st_d     [NWCB];
@@ -429,7 +468,7 @@ module lp_wcb
     end
   end
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(drain_oh));
-  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(enq_alloc_rk));
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(enq_alloc_bk));
   for (genvar r = 0; r < WCB_ENQ_W; r++) begin : g_sva_hit
     assert property (@(posedge clk) disable iff (!rst_n) $onehot0(hit_pcur_oh[r]));
   end

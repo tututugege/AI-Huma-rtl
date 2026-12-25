@@ -1,0 +1,613 @@
+// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (comb_lsu2exe_p: direct completions > STA / SC write-back > WBP loads,
+`default_nettype none
+
+// Write-back ports of the staged LSU (V2 decoupled WBP + 1-cycle pre-registered lowest-priority SC):
+//   Load port p carries, in priority order: L3 direct completion on port p (`wbd_v[p]`), then up to NWBP WBP loads
+//   (`wbp_vec`, lowest LDQ index first, parallel 64->NWBP pick), then at most one pre-registered SC result
+//   (`sc_req_v_q`). WBP wake-up reads `wp_acc` / `wp_oh` in parallel with `wb_go` and `wb_dest` / `wb_result`.
+//   STA completions: oldest NST stores with `wbp`.
+module ref_lp_wb
+  import ttg_cfg_pkg::*;
+  import lp_pkg::*;
+(
+  input  logic                clk,
+  input  logic                rst_n,
+  input  logic                flush,
+  input  logic                mispred,
+  input  logic [NLD-1:0]      wbd_v,
+  input  logic [LQW-1:0]      wbd_idx [NLD],
+  /* verilator lint_off UNUSEDSIGNAL */  // wbd_hasdata is checked by SVA only (W5-2 removes dead extract_data)
+  input  logic [NLD-1:0]      wbd_hasdata,
+  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic [XLEN_BITS-1:0]         wbd_data [NLD],
+  input  lp_ldq_t             ldq_q [LQ],
+  input  logic [XLEN_BITS-1:0]         ldq_res [LQ],
+  input  logic [LQ-1:0]       wbp_vec,
+  input  lp_stq_t             sq [SQ],
+  input  logic [SQ-1:0]       alive_w,
+  input  logic [SQ-1:0]       head_ge_q,
+  input  logic                rsv_valid,
+  input  logic [PA_BITS-1:0]  rsv_addr,
+  output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
+  output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
+  output logic [SQ-1:0]       sc_go,
+  output logic [NWBP-1:0]     wp_acc,              // accepted WBP picks (to lp_wake for direct one-hot wake-up)
+  output logic [LQ-1:0]       wp_oh [NWBP],
+  // load write-back ports
+  output logic [NLD-1:0]      wb_valid,
+  output logic [XLEN_BITS-1:0]         wb_diag [NLD],
+  output logic [XLEN_BITS-1:0]         wb_result [NLD],
+  output logic [PRFW-1:0]     wb_dest [NLD],
+  output logic [ROBW-1:0]     wb_rob [NLD],
+  output logic [NLD-1:0]      wb_rob_flag,
+  output logic [NLD-1:0]      wb_dest_en,
+  output logic [NLD-1:0]      wb_pf_load,
+  output logic [NLD-1:0]      wb_pf_store,
+  output logic [NLD-1:0]      wb_ma_load,
+  output logic [NLD-1:0]      wb_ma_store,
+  output logic [NLD-1:0]      wb_isw,              // the load is a word load (lw / lwu / flw): flw data is NaN-boxed
+  // STA write-back ports
+  output logic [NST-1:0]      sta_valid,
+  output logic [XLEN_BITS-1:0]         sta_vaddr [NST],
+  output logic [ROBW-1:0]     sta_rob [NST],
+  output logic [NST-1:0]      sta_rob_flag,
+  output logic [NST-1:0]      sta_pf,
+  output logic [NST-1:0]      sta_ma,
+  // LR/SC reservation effects (in order: direct LR arms, SC clears, WBP LR arms)
+  output logic                lr1_v,
+  output logic [PA_BITS-1:0]  lr1_addr,
+  output logic [ROBW-1:0]     lr1_rob_idx,
+  output logic                lr1_rob_flag,
+  output logic                sc_clr,
+  output logic                lr2_v,
+  output logic [PA_BITS-1:0]  lr2_addr,
+  output logic [ROBW-1:0]     lr2_rob_idx,
+  output logic                lr2_rob_flag
+);
+
+  localparam int NF_W = $clog2(NLD + 1);
+  localparam int WC_W = $clog2(NWBP + 1);
+
+  // ---- picks: SC / STA in age order via head_ge_q hi/lo split, free ports (~wbd_v), WBP loads (64->NWBP) ----
+  logic [SQ-1:0]  sc_vec, st_vec, sc_live, st_live, sc_hi, sc_lo, st_hi, st_lo;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [1:0]     fr_ix [NLD];
+  logic [LQW-1:0] wp_ix [NWBP];
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [SQ-1:0]  sc_hi_oh, sc_lo_oh, sc_oh_unrot;
+  logic           sc_hi_v, sc_lo_v, sc_any_v;
+  logic [SQW-1:0] sc_idx_unrot;
+  logic [SQ-1:0]  st_wb_go_vec;
+  logic [LQ-1:0]  wp_oh_w [NWBP];
+  logic [NWBP-1:0] wp_pv, wp_acc_w;
+  logic [NLD-1:0] free1;
+  logic [NF_W-1:0] nfree_l3;
+  logic [NLD-1:0] fr_oh [NLD];
+  logic [NLD-1:0] fr_pv;
+  logic [WC_W-1:0] wp_cnt;
+
+  // Parallel hi/lo split on registered head_ge_q (eliminates both 64-bit rotr64 and rotl64 barrel shifters)
+  always_comb begin
+    for (int j = 0; j < SQ; j++) begin
+      sc_vec[j] = sq[j].wbp && sq[j].lrsc;
+      st_vec[j] = sq[j].wbp && !sq[j].lrsc;
+    end
+    free1   = ~wbd_v;
+    sc_live = sc_vec & alive_w;
+    st_live = st_vec & alive_w;
+    sc_hi   = sc_live & head_ge_q;
+    sc_lo   = sc_live & ~head_ge_q;
+    st_hi   = st_live & head_ge_q;
+    st_lo   = st_live & ~head_ge_q;
+  end
+  ttg_first_set #(.N(SQ))       u_sc_hi (.req(sc_hi),  .onehot(sc_hi_oh), .any(sc_hi_v));
+  ttg_first_set #(.N(SQ))       u_sc_lo (.req(sc_lo),  .onehot(sc_lo_oh), .any(sc_lo_v));
+  assign sc_any_v    = sc_hi_v || sc_lo_v;
+  assign sc_oh_unrot = sc_hi_v ? sc_hi_oh : sc_lo_oh;
+  ttg_onehot_to_idx #(.N(SQ))   u_sc_ix (.onehot(sc_oh_unrot), .idx(sc_idx_unrot));
+  lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
+  ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
+  lp_pickn #(.N(LQ),  .K(NWBP)) u_wp    (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
+
+  // W6A: 16x8 unary thermometer-coded (4b >=1..>=4) Kogge-Stone STA picker + parallel group pre-mux.
+  // Concatenating st_ord = {st_lo, st_hi} eliminates st_hi_cnt / lo_k / hi-lo combine mux;
+  // splitting sta_ctrl (rob/flag/pf) from sta_vaddr removes the fanout-75 select buffer.
+  localparam int STGW     = 8;
+  localparam int STG_HALF = SQ / STGW;      // 8
+  localparam int STG      = 2 * STG_HALF;   // 16
+
+  function automatic logic [3:0] unary_add4(input logic [3:0] a, input logic [3:0] b);
+    logic [3:0] c;
+    c[0] = a[0] | b[0];
+    c[1] = a[1] | b[1] | (a[0] & b[0]);
+    c[2] = a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]);
+    c[3] = a[3] | b[3] | (a[2] & b[0]) | (a[1] & b[1]) | (a[0] & b[2]);
+    return c;
+  endfunction
+
+  function automatic logic [3:0] unary4(input logic [3:0] x);
+    logic p01, p23, g01, g23;
+    p01 = x[0] | x[1];
+    p23 = x[2] | x[3];
+    g01 = x[0] & x[1];
+    g23 = x[2] & x[3];
+    return {g01 & g23, (g01 & p23) | (g23 & p01), g01 | g23 | (p01 & p23), p01 | p23};
+  endfunction
+
+  function automatic logic unary_eq4(input logic [3:0] u, input int k);
+    case (k)
+      0:       return !u[0];
+      1:       return u[0] && !u[1];
+      2:       return u[1] && !u[2];
+      3:       return u[2] && !u[3];
+      default: return 1'b0;
+    endcase
+  endfunction
+
+  logic [3:0]                   st_gc      [STG];
+  logic [STG-1:0][NST-1:0][7:0] st_loc_oh;
+  logic [STG-1:0][3:0]          st_inc0, st_inc1, st_inc2, st_inc3, st_inc4;
+  logic [3:0]                   st_pre_in  [STG];
+  logic [3:0]                   st_pre_tot;
+
+  always_comb begin
+    logic [2*SQ-1:0] st_ord;
+    st_ord = {st_lo, st_hi};
+    for (int g = 0; g < STG; g++) begin
+      logic [7:0] x;
+      logic [3:0] lo, hi, u_lo, u_hi;
+      logic [3:0] lo_pre [4];
+      logic [3:0] hi_pre [4];
+      logic [3:0] lo_oh  [NST];
+      logic [3:0] hi_oh  [NST];
+      x    = st_ord[g*STGW +: STGW];
+      lo   = x[3:0];
+      hi   = x[7:4];
+      u_lo = unary4(lo);
+      u_hi = unary4(hi);
+      st_gc[g] = unary_add4(u_lo, u_hi);
+
+      lo_pre[0] = 4'b0000;
+      lo_pre[1] = {3'b000, lo[0]};
+      lo_pre[2] = {2'b00, lo[0] & lo[1], lo[0] | lo[1]};
+      lo_pre[3] = {1'b0, lo[0] & lo[1] & lo[2],
+                   (lo[0] & lo[1]) | (lo[0] & lo[2]) | (lo[1] & lo[2]),
+                   lo[0] | lo[1] | lo[2]};
+      hi_pre[0] = 4'b0000;
+      hi_pre[1] = {3'b000, hi[0]};
+      hi_pre[2] = {2'b00, hi[0] & hi[1], hi[0] | hi[1]};
+      hi_pre[3] = {1'b0, hi[0] & hi[1] & hi[2],
+                   (hi[0] & hi[1]) | (hi[0] & hi[2]) | (hi[1] & hi[2]),
+                   hi[0] | hi[1] | hi[2]};
+      for (int r = 0; r < NST; r++) begin
+        logic [3:0] hi_r;
+        hi_r = 4'b0000;
+        for (int b = 0; b < 4; b++) begin
+          lo_oh[r][b] = lo[b] && unary_eq4(lo_pre[b], r);
+          hi_oh[r][b] = hi[b] && unary_eq4(hi_pre[b], r);
+        end
+        for (int q = 0; q <= r; q++) begin
+          if (unary_eq4(u_lo, r - q)) hi_r = hi_r | hi_oh[q];
+        end
+        st_loc_oh[g][r] = {hi_r, lo_oh[r]};
+      end
+      st_inc0[g] = st_gc[g];
+    end
+    for (int g = 0; g < STG; g++) st_inc1[g] = (g >= 1) ? unary_add4(st_inc0[g - 1], st_inc0[g]) : st_inc0[g];
+    for (int g = 0; g < STG; g++) st_inc2[g] = (g >= 2) ? unary_add4(st_inc1[g - 2], st_inc1[g]) : st_inc1[g];
+    for (int g = 0; g < STG; g++) st_inc3[g] = (g >= 4) ? unary_add4(st_inc2[g - 4], st_inc2[g]) : st_inc2[g];
+    for (int g = 0; g < STG; g++) st_inc4[g] = (g >= 8) ? unary_add4(st_inc3[g - 8], st_inc3[g]) : st_inc3[g];
+    st_pre_in[0] = 4'b0000;
+    for (int g = 1; g < STG; g++) st_pre_in[g] = st_inc4[g - 1];
+    st_pre_tot = st_inc4[STG - 1];
+
+    st_wb_go_vec = '0;
+    for (int g = 0; g < STG_HALF; g++) begin
+      for (int b = 0; b < STGW; b++) begin
+        logic go_hi, go_lo;
+        go_hi = 1'b0;
+        go_lo = 1'b0;
+        for (int r = 0; r < NST; r++) begin
+          go_hi = go_hi | (st_loc_oh[g][r][b]            && !st_pre_in[g][NST - 1 - r]);
+          go_lo = go_lo | (st_loc_oh[g + STG_HALF][r][b] && !st_pre_in[g + STG_HALF][NST - 1 - r]);
+        end
+        st_wb_go_vec[g*STGW + b] = go_hi | go_lo;
+      end
+    end
+  end
+
+  // 1-cycle pre-registered SC request (decouples sq -> u_sc from WBP and wake-up)
+  logic           sc_req_v_q;
+  logic [SQW-1:0] sc_req_idx_q;
+  logic           sc_req_live, sc_fire;
+  assign sc_req_live = sc_req_v_q && alive_w[sc_req_idx_q] &&
+                       sq[sc_req_idx_q].wbp && sq[sc_req_idx_q].lrsc;
+  always_ff @(posedge clk) begin
+    if (!rst_n || flush || mispred) begin
+      sc_req_v_q   <= 1'b0;
+      sc_req_idx_q <= '0;
+    end else if (sc_req_live) begin
+      sc_req_v_q   <= !sc_fire;
+    end else begin
+      sc_req_v_q   <= sc_any_v;
+      sc_req_idx_q <= sc_idx_unrot;
+    end
+  end
+
+  always_comb begin
+    for (int m = 0; m < NWBP; m++) wp_acc_w[m] = wp_pv[m] && (nfree_l3 > NF_W'(m));
+  end
+  assign wp_acc = wp_acc_w;
+  assign wp_oh  = wp_oh_w;
+  ttg_popcount #(.N(NWBP), .CW(WC_W)) u_wpc (.bits(wp_acc_w), .count(wp_cnt));
+
+  // ---- W10B: parallel L3 (pure-FF) / WBP (hierarchical 4-group one-hot mux) / SC (pure-FF) payloads ----
+  typedef struct packed {
+    logic [XLEN_BITS-1:0] res;
+    logic [XLEN_BITS-1:0] vaddr;
+    logic [PA_BITS-1:0]   paddr;
+    logic [PRFW-1:0]      dest_preg;
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+    logic [2:0]           func3;
+    logic [OW-1:0]        raw_off;
+    logic                 res_raw;
+    logic                 pf;
+    logic                 ma;
+    logic                 lrsc;
+  } lp_wb_ent_t;
+  localparam int WBEW  = $bits(lp_wb_ent_t);
+  localparam int WBGRP = 4;
+  localparam int WBGW  = (LQ + WBGRP - 1) / WBGRP;   // 6 for LQ=24 (16 for LQ=64)
+
+  logic [WBEW-1:0] ldq_wb_v [LQ];
+  always_comb begin
+    for (int e = 0; e < LQ; e++) begin
+      lp_wb_ent_t ent_e;
+      ent_e = '{
+        res:       ldq_res[e],
+        vaddr:     ldq_q[e].vaddr,
+        paddr:     ldq_q[e].paddr,
+        dest_preg: ldq_q[e].dest_preg,
+        rob_idx:   ldq_q[e].rob_idx,
+        rob_flag:  ldq_q[e].rob_flag,
+        func3:     ldq_q[e].func3,
+        raw_off:   ldq_q[e].rwait[OW-1:0],
+        res_raw:   ldq_q[e].res_raw,
+        pf:        ldq_q[e].pf,
+        ma:        ldq_q[e].ma,
+        lrsc:      ldq_q[e].lrsc
+      };
+      ldq_wb_v[e] = WBEW'(ent_e);
+    end
+  end
+
+  // WBP payload selection: 4xWBGW + 4->1 one-hot mux directly from wp_oh_w (in parallel with fr_oh / wp_acc_w)
+  lp_wb_ent_t           wp_ent [NWBP];
+  logic [XLEN_BITS-1:0] wp_res [NWBP];
+  logic [PRFW-1:0]      wp_dest [NWBP];
+  logic [NWBP-1:0]      wp_dest_en, wp_isw;
+  for (genvar m = 0; m < NWBP; m++) begin : g_wp_mux
+    logic [WBEW-1:0] grp_out [WBGRP];
+    logic [WBEW-1:0] sel_bits;
+    for (genvar g = 0; g < WBGRP; g++) begin : g_sub
+      logic [WBGW-1:0] g_sel;
+      logic [WBEW-1:0] g_vec [WBGW];
+      always_comb begin
+        for (int i = 0; i < WBGW; i++) begin
+          if (g * WBGW + i < LQ) begin
+            g_sel[i] = wp_oh_w[m][g * WBGW + i];
+            g_vec[i] = ldq_wb_v[g * WBGW + i];
+          end else begin
+            g_sel[i] = 1'b0;
+            g_vec[i] = '0;
+          end
+        end
+      end
+      ttg_onehot_mux #(.N(WBGW), .W(WBEW)) u_sub (.sel(g_sel), .data(g_vec), .out(grp_out[g]));
+    end
+    always_comb begin
+      logic [XLEN_BITS-1:0] wp_val;
+      logic                 wp_fault;
+      sel_bits = '0;
+      for (int g = 0; g < WBGRP; g++) sel_bits = sel_bits | grp_out[g];
+      wp_ent[m]     = lp_wb_ent_t'(sel_bits);
+      wp_fault      = wp_ent[m].pf || wp_ent[m].ma;
+      wp_val        = wp_ent[m].res_raw
+                      ? extract_data(wp_ent[m].res, wp_ent[m].raw_off, wp_ent[m].func3)
+                      : wp_ent[m].res;
+      wp_res[m]     = wp_fault ? wp_ent[m].vaddr : wp_val;
+      wp_dest[m]    = wp_fault ? PRFW'(0) : wp_ent[m].dest_preg;
+      wp_dest_en[m] = !wp_fault && (wp_ent[m].dest_preg != '0);
+      wp_isw[m]     = (wp_ent[m].func3[1:0] == 2'd2);
+    end
+  end
+
+  // W5-2: L3 direct payload drops dead extract_data/res/raw_off/res_raw (wbd_hasdata==0 iff wbd_l2a==PL12_TLB_PF,
+  // where l3_ent.pf==1 selects vaddr). Uses hierarchical 4xWBGW + 4->1 one-hot mux directly from FF wbd_idx[p].
+  typedef struct packed {
+    logic [XLEN_BITS-1:0] vaddr;
+    logic [PA_BITS-1:0]   paddr;
+    logic [PRFW-1:0]      dest_preg;
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+    logic [2:0]           func3;
+    logic                 pf;
+    logic                 ma;
+    logic                 lrsc;
+  } lp_l3_ent_t;
+  localparam int L3EW = $bits(lp_l3_ent_t);
+
+  logic [L3EW-1:0] ldq_l3_v [LQ];
+  always_comb begin
+    for (int e = 0; e < LQ; e++) begin
+      lp_l3_ent_t ent_l3;
+      ent_l3 = '{
+        vaddr:     ldq_q[e].vaddr,
+        paddr:     ldq_q[e].paddr,
+        dest_preg: ldq_q[e].dest_preg,
+        rob_idx:   ldq_q[e].rob_idx,
+        rob_flag:  ldq_q[e].rob_flag,
+        func3:     ldq_q[e].func3,
+        pf:        ldq_q[e].pf,
+        ma:        ldq_q[e].ma,
+        lrsc:      ldq_q[e].lrsc
+      };
+      ldq_l3_v[e] = L3EW'(ent_l3);
+    end
+  end
+
+  lp_l3_ent_t           l3_ent [NLD];
+  logic [XLEN_BITS-1:0] l3_res [NLD];
+  logic [PRFW-1:0]      l3_dest [NLD];
+  logic [NLD-1:0]       l3_dest_en, l3_isw;
+  for (genvar p = 0; p < NLD; p++) begin : g_l3_mux
+    logic [LQ-1:0]   l3_oh;
+    logic [L3EW-1:0] grp_out [WBGRP];
+    logic [L3EW-1:0] sel_bits;
+    always_comb begin
+      l3_oh = '0;
+      l3_oh[wbd_idx[p]] = 1'b1;
+    end
+    for (genvar g = 0; g < WBGRP; g++) begin : g_sub
+      logic [WBGW-1:0] g_sel;
+      logic [L3EW-1:0] g_vec [WBGW];
+      always_comb begin
+        for (int i = 0; i < WBGW; i++) begin
+          if (g * WBGW + i < LQ) begin
+            g_sel[i] = l3_oh[g * WBGW + i];
+            g_vec[i] = ldq_l3_v[g * WBGW + i];
+          end else begin
+            g_sel[i] = 1'b0;
+            g_vec[i] = '0;
+          end
+        end
+      end
+      ttg_onehot_mux #(.N(WBGW), .W(L3EW)) u_sub (.sel(g_sel), .data(g_vec), .out(grp_out[g]));
+    end
+    always_comb begin
+      logic l3_fault;
+      sel_bits = '0;
+      for (int g = 0; g < WBGRP; g++) sel_bits = sel_bits | grp_out[g];
+      l3_ent[p]     = lp_l3_ent_t'(sel_bits);
+      l3_fault      = l3_ent[p].pf || l3_ent[p].ma;
+      // W5-2b: lp_core carries faulting vaddr in l3_data_q on wbd_l2a, so wbd_data[p] is already the final L3 result
+      // (zero l3_idx_q -> l3_pf / l3_vaddr mux on wb_result[p]!).
+      l3_res[p]     = wbd_data[p];
+      l3_dest[p]    = l3_fault ? PRFW'(0) : l3_ent[p].dest_preg;
+      l3_dest_en[p] = !l3_fault && (l3_ent[p].dest_preg != '0);
+      l3_isw[p]     = (l3_ent[p].func3[1:0] == 2'd2);
+    end
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (wbd_v[p] && !wbd_hasdata[p]) |-> ((l3_ent[p].pf || l3_ent[p].ma) && (wbd_data[p] == l3_ent[p].vaddr)))
+      else $error("[lp_wb] port %0d: !wbd_hasdata without l3_ent.pf/ma or vaddr mismatch", p);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (wbd_v[p] && (l3_ent[p].pf || l3_ent[p].ma)) |-> !wbd_hasdata[p])
+      else $error("[lp_wb] port %0d: l3_ent.pf/ma with wbd_hasdata=1", p);
+`endif
+  end
+
+  // SC payload (pure-FF sc_req_idx_q, runs at t=0 in parallel with u_wp)
+  logic [XLEN_BITS-1:0] sc_diag, sc_res;
+  logic [PRFW-1:0]      sc_dest;
+  logic [ROBW-1:0]      sc_rob;
+  logic                 sc_rob_flag, sc_dest_en, sc_pf, sc_ma;
+  always_comb begin
+    logic sc_fault;
+    sc_pf       = sq[sc_req_idx_q].pf;
+    sc_ma       = sq[sc_req_idx_q].ma;
+    sc_fault    = sc_pf || sc_ma;
+    sc_diag     = sq[sc_req_idx_q].vaddr;
+    sc_res      = sc_fault ? sq[sc_req_idx_q].vaddr
+                           : ((rsv_valid && rsv_addr == sq[sc_req_idx_q].paddr)
+                              ? XLEN_BITS'(0) : XLEN_BITS'(1));
+    sc_dest     = sc_fault ? PRFW'(0) : sq[sc_req_idx_q].dest_preg;
+    sc_rob      = sq[sc_req_idx_q].rob_idx;
+    sc_rob_flag = sq[sc_req_idx_q].rob_flag;
+    sc_dest_en  = !sc_fault && (sq[sc_req_idx_q].dest_preg != '0);
+  end
+
+  // ---- Final per-port selection: L3 direct > WBP[0..NWBP-1] > lowest-priority pre-registered SC ----
+  // W5-2: split wbd_v / wp_here / sc_port_oh buffering & flatten WP/SC OR-of-ANDs, leaving single 2:1 wbd_v mux at out
+  logic [NLD-1:0]  sc_port_oh, kind_sc;
+  logic [NWBP-1:0] wp_here_res  [NLD];
+  logic [NWBP-1:0] wp_here_diag [NLD];
+  logic [NWBP-1:0] wp_here_ctrl [NLD];
+  logic [NLD-1:0]  kind_sc_res, kind_sc_diag, kind_sc_ctrl;
+  always_comb begin
+    sc_fire    = 1'b0;
+    sc_port_oh = '0;
+    for (int p = 0; p < NLD; p++) begin
+      if (sc_req_live && (int'(wp_cnt) == p) && fr_pv[p]) begin
+        sc_fire    = 1'b1;
+        sc_port_oh = fr_oh[p];
+      end
+    end
+    kind_sc      = sc_fire ? sc_port_oh : '0;
+    kind_sc_res  = kind_sc;
+    kind_sc_diag = kind_sc;
+    kind_sc_ctrl = kind_sc;
+    for (int p = 0; p < NLD; p++) begin
+      logic [XLEN_BITS-1:0] wp_sc_diag, wp_sc_res;
+      logic [PRFW-1:0]      wp_sc_dest;
+      logic [ROBW-1:0]      wp_sc_rob;
+      logic                 wp_sc_rob_flag, wp_sc_dest_en, wp_sc_pf_ld, wp_sc_pf_st;
+      logic                 wp_sc_ma_ld, wp_sc_ma_st, wp_sc_isw;
+      for (int m = 0; m < NWBP; m++) begin
+        logic wh;
+        wh                 = wp_acc_w[m] && fr_oh[m][p];
+        wp_here_res[p][m]  = wh;
+        wp_here_diag[p][m] = wh;
+        wp_here_ctrl[p][m] = wh;
+      end
+      wp_sc_res      = ({XLEN_BITS{kind_sc_res[p]}}  & sc_res);
+      wp_sc_diag     = ({XLEN_BITS{kind_sc_diag[p]}} & sc_diag);
+      wp_sc_dest     = ({PRFW{kind_sc_ctrl[p]}}      & sc_dest);
+      wp_sc_rob      = ({ROBW{kind_sc_ctrl[p]}}      & sc_rob);
+      wp_sc_rob_flag = (kind_sc_ctrl[p] && sc_rob_flag);
+      wp_sc_dest_en  = (kind_sc_ctrl[p] && sc_dest_en);
+      wp_sc_pf_ld    = 1'b0;
+      wp_sc_pf_st    = (kind_sc_ctrl[p] && sc_pf);
+      wp_sc_ma_ld    = 1'b0;
+      wp_sc_ma_st    = (kind_sc_ctrl[p] && sc_ma);
+      wp_sc_isw      = 1'b0;
+      for (int m = 0; m < NWBP; m++) begin
+        wp_sc_res      = wp_sc_res      | ({XLEN_BITS{wp_here_res[p][m]}}  & wp_res[m]);
+        wp_sc_diag     = wp_sc_diag     | ({XLEN_BITS{wp_here_diag[p][m]}} & wp_ent[m].vaddr);
+        wp_sc_dest     = wp_sc_dest     | ({PRFW{wp_here_ctrl[p][m]}}      & wp_dest[m]);
+        wp_sc_rob      = wp_sc_rob      | ({ROBW{wp_here_ctrl[p][m]}}      & wp_ent[m].rob_idx);
+        wp_sc_rob_flag = wp_sc_rob_flag | (wp_here_ctrl[p][m] && wp_ent[m].rob_flag);
+        wp_sc_dest_en  = wp_sc_dest_en  | (wp_here_ctrl[p][m] && wp_dest_en[m]);
+        wp_sc_pf_ld    = wp_sc_pf_ld    | (wp_here_ctrl[p][m] && wp_ent[m].pf);
+        wp_sc_ma_ld    = wp_sc_ma_ld    | (wp_here_ctrl[p][m] && wp_ent[m].ma);
+        wp_sc_isw      = wp_sc_isw      | (wp_here_ctrl[p][m] && wp_isw[m]);
+      end
+      wb_valid[p]    = wbd_v[p] || (|wp_here_ctrl[p]) || kind_sc_ctrl[p];
+      wb_result[p]   = wbd_v[p] ? l3_res[p]          : wp_sc_res;
+      wb_diag[p]     = wbd_v[p] ? l3_ent[p].vaddr    : wp_sc_diag;
+      wb_dest[p]     = wbd_v[p] ? l3_dest[p]         : wp_sc_dest;
+      wb_rob[p]      = wbd_v[p] ? l3_ent[p].rob_idx  : wp_sc_rob;
+      wb_rob_flag[p] = wbd_v[p] ? l3_ent[p].rob_flag : wp_sc_rob_flag;
+      wb_dest_en[p]  = wbd_v[p] ? l3_dest_en[p]      : wp_sc_dest_en;
+      wb_pf_load[p]  = wbd_v[p] ? l3_ent[p].pf       : wp_sc_pf_ld;
+      wb_pf_store[p] = wbd_v[p] ? 1'b0               : wp_sc_pf_st;
+      wb_ma_load[p]  = wbd_v[p] ? l3_ent[p].ma       : wp_sc_ma_ld;
+      wb_ma_store[p] = wbd_v[p] ? 1'b0               : wp_sc_ma_st;
+      wb_isw[p]      = wbd_v[p] ? l3_isw[p]          : wp_sc_isw;
+    end
+  end
+`ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_wb_sel_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      $onehot0({wbd_v[p], wp_here_ctrl[p], kind_sc_ctrl[p]}))
+      else $error("[lp_wb] port %0d: non-onehot0 mux select", p);
+  end
+`endif
+
+  // ---- bookkeeping: direct one-hot wb_go (zero wp_ix -> decoder loop) and STQ completions ----
+  always_comb begin
+    wb_go = '0;
+    for (int p = 0; p < NLD; p++) if (wbd_v[p]) wb_go[wbd_idx[p]] = 1'b1;
+    for (int m = 0; m < NWBP; m++) if (wp_acc_w[m]) wb_go = wb_go | wp_oh_w[m];
+    wb_go_s = st_wb_go_vec;
+    sc_go = '0;
+    if (sc_fire) begin
+      wb_go_s[sc_req_idx_q] = 1'b1;
+      if (!sq[sc_req_idx_q].pf && !sq[sc_req_idx_q].ma) sc_go[sc_req_idx_q] = 1'b1;
+    end
+  end
+
+  // ---- LR/SC reservation ----
+  always_comb begin
+    lr1_v = 1'b0;
+    lr1_addr = '0;
+    lr1_rob_idx = '0;
+    lr1_rob_flag = 1'b0;
+    lr2_v = 1'b0;
+    lr2_addr = '0;
+    lr2_rob_idx = '0;
+    lr2_rob_flag = 1'b0;
+    sc_clr = |sc_go;
+    for (int p = 0; p < NLD; p++) begin
+      if (wbd_v[p] && l3_ent[p].lrsc && !l3_ent[p].pf && !l3_ent[p].ma) begin
+        lr1_v        = 1'b1;
+        lr1_addr     = l3_ent[p].paddr;
+        lr1_rob_idx  = l3_ent[p].rob_idx;
+        lr1_rob_flag = l3_ent[p].rob_flag;
+      end
+    end
+    for (int m = 0; m < NWBP; m++) begin
+      if (wp_acc_w[m] && wp_ent[m].lrsc && !wp_ent[m].pf && !wp_ent[m].ma) begin
+        lr2_v        = 1'b1;
+        lr2_addr     = wp_ent[m].paddr;
+        lr2_rob_idx  = wp_ent[m].rob_idx;
+        lr2_rob_flag = wp_ent[m].rob_flag;
+      end
+    end
+  end
+
+  // W6A: parallel 8:1 group pre-mux (in parallel with 4-stage Kogge-Stone prefix) + split ctrl/vaddr selects
+  typedef struct packed {
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic            pf;
+    logic            ma;
+  } lp_sta_ctrl_t;
+  localparam int STACW = $bits(lp_sta_ctrl_t);
+
+  lp_sta_ctrl_t [STG-1:0][NST-1:0]           g_sta_ctrl;
+  logic [STG-1:0][NST-1:0][XLEN_BITS-1:0]    g_sta_va;
+  always_comb begin
+    for (int g = 0; g < STG; g++) begin
+      int base_g;
+      base_g = ((g < STG_HALF) ? g : (g - STG_HALF)) * STGW;
+      for (int r = 0; r < NST; r++) begin
+        logic [STACW-1:0]     c_acc;
+        logic [XLEN_BITS-1:0] v_acc;
+        c_acc = '0;
+        v_acc = '0;
+        for (int b = 0; b < STGW; b++) begin
+          lp_sta_ctrl_t c_b;
+          c_b = '{rob_idx: sq[base_g + b].rob_idx,
+                  rob_flag: sq[base_g + b].rob_flag,
+                  pf: sq[base_g + b].pf,
+                  ma: sq[base_g + b].ma};
+          c_acc = c_acc | ({STACW{st_loc_oh[g][r][b]}}     & STACW'(c_b));
+          v_acc = v_acc | ({XLEN_BITS{st_loc_oh[g][r][b]}} & sq[base_g + b].vaddr);
+        end
+        g_sta_ctrl[g][r] = lp_sta_ctrl_t'(c_acc);
+        g_sta_va[g][r]   = v_acc;
+      end
+    end
+  end
+
+  always_comb begin
+    for (int m = 0; m < NST; m++) begin
+      logic [STACW-1:0]     c_out;
+      logic [XLEN_BITS-1:0] v_out;
+      lp_sta_ctrl_t         c_sel;
+      c_out = '0;
+      v_out = '0;
+      for (int g = 0; g < STG; g++) begin
+        for (int r = 0; r <= m; r++) begin
+          logic sel_c, sel_v;
+          sel_c = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
+          sel_v = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
+          c_out = c_out | ({STACW{sel_c}}     & STACW'(g_sta_ctrl[g][r]));
+          v_out = v_out | ({XLEN_BITS{sel_v}} & g_sta_va[g][r]);
+        end
+      end
+      c_sel          = lp_sta_ctrl_t'(c_out);
+      sta_valid[m]    = st_pre_tot[m];
+      sta_vaddr[m]    = v_out;
+      sta_rob[m]      = c_sel.rob_idx;
+      sta_rob_flag[m] = c_sel.rob_flag;
+      sta_pf[m]       = c_sel.pf;
+      sta_ma[m]       = c_sel.ma;
+    end
+  end
+
+endmodule
+
+`default_nettype wire

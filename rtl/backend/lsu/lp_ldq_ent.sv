@@ -49,7 +49,9 @@ module lp_ldq_ent
   /* verilator lint_on UNUSEDSIGNAL */
   // P8 DTLB result of the L1 slots
   input  logic [NLD-1:0]      tl_tgt,              // slot k targets this entry and asked the DTLB
+  /* verilator lint_off UNUSEDSIGNAL */  // paddr[11:0] checked in SVA only; synthesis uses tl.pa_ovf
   input  lp_tl_t              tl [NLD],
+  /* verilator lint_on UNUSEDSIGNAL */
   // P9 MMIO load issue
   input  logic                rb_hi_valid,
   input  logic [ROBW-1:0]     rb_hi_rob_idx,
@@ -72,7 +74,7 @@ module lp_ldq_ent
   input  logic [SQW:0]        head_tag,
   input  logic [SQ-1:0]       ev_sta,
   input  logic [SQ-1:0]       ev_data,
-  input  logic [SQ-1:0]       ev_ret,
+  input  logic [NRET-1:0]     ret_pfx,
   input  logic [SQ-1:0]       ev_sc,
   input  logic [SQ-1:0]       stq_va_v,
   input  logic [SQ-1:0]       stq_data_v,
@@ -239,9 +241,9 @@ module lp_ldq_ent
 
   // ---- P5 .. P11: WB free, AGU allocation, DTLB result, MMIO issue, flush / mispred ----
   lp_ld_st_t            st4, st5, st6, st8;
-  logic                 sp_we_eff, tl_hit, tl_pf, tl_ma, tl_mmio, kill;
-  logic [PA_BITS-1:0]   tl_pa;
-  logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
+  logic                 sp_we_eff, tl_hit, tl_pf, tl_ma, tl_mmio, tl_pa_ovf, kill;
+  logic [PPN_BITS-1:0]  tl_pa_hi;
+  logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v, tl_pa_ovf_v;
   logic [ROBW-1:0]      ridx7;
   logic                 rflg7;
   logic [EPW-1:0]       epoch_p1, epoch_nx;
@@ -252,19 +254,21 @@ module lp_ldq_ent
   assign epoch_p1  = f_q.epoch + EPW'(1);
 
   always_comb begin
-    tl_pa = '0;
+    tl_pa_hi = '0;
     for (int k = 0; k < NLD; k++) begin
-      tl_hit_v[k]  = tl[k].hit;
-      tl_pf_v[k]   = tl[k].pf;
-      tl_ma_v[k]   = tl[k].ma;
-      tl_mmio_v[k] = tl[k].mmio;
-      tl_pa        = tl_pa | ({PA_BITS{tl_tgt[k]}} & tl[k].paddr);
+      tl_hit_v[k]    = tl[k].hit;
+      tl_pf_v[k]     = tl[k].pf;
+      tl_ma_v[k]     = tl[k].ma;
+      tl_mmio_v[k]   = tl[k].mmio;
+      tl_pa_ovf_v[k] = tl[k].pa_ovf;
+      tl_pa_hi       = tl_pa_hi | ({PPN_BITS{tl_tgt[k]}} & tl[k].paddr[PA_BITS-1:12]);
     end
-    // W6A: flat one-hot AND-OR for DTLB hit/pf/ma/mmio (replaces 4-level priority loop on tl_s)
-    tl_hit  = |(tl_tgt & tl_hit_v);
-    tl_pf   = |(tl_tgt & tl_pf_v);
-    tl_ma   = |(tl_tgt & tl_ma_v);
-    tl_mmio = |(tl_tgt & tl_mmio_v);
+    // W6A / W8-C: flat one-hot AND-OR for DTLB hit/pf/ma/mmio/pa_ovf (eliminates 36b tl_pa==32'h7fff_ffff compare)
+    tl_hit    = |(tl_tgt & tl_hit_v);
+    tl_pf     = |(tl_tgt & tl_pf_v);
+    tl_ma     = |(tl_tgt & tl_ma_v);
+    tl_mmio   = |(tl_tgt & tl_mmio_v);
+    tl_pa_ovf = |(tl_tgt & tl_pa_ovf_v);
     st4     = wb_go ? LS_EMPTY : st3;
     st5     = ag_we ? LS_PIPE  : st4;
     pipe_st = (st_q == LS_PIPE);
@@ -301,7 +305,7 @@ module lp_ldq_ent
   lp_wk u_wk (
     .cause(f_q.rcause), .blk(f_q.blk),
     .l_voff(off_q), .l_paddr(ent_paddr),
-    .l_func3(f_q.func3), .ev_sta(ev_sta), .ev_data(ev_data), .ev_ret(ev_ret), .ev_sc(ev_sc),
+    .l_func3(f_q.func3), .ev_sta(ev_sta), .ev_data(ev_data), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
     .l_stq_tag({f_q.snap_flag, f_q.snap_idx}), .head_tag(head_tag),
     .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
     .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .o(ew)
@@ -361,12 +365,15 @@ module lp_ldq_ent
   end
 
   // Store Set confidence feedback: triggered when an MDP-blocked load resolves in L2b or RC_ADDR wake.
-  logic l2b_resolved, rc_resolved;
+  // W8-C: under SBY-proved (ev_sta & ev_ret)==0, STA-triggered feedback uses b_ret-free ew.sta_rdy/rc_set/wbp,
+  // disconnecting ret_pfx from lp_mdp/fb_v_q & fb_hit_q.
+  logic l2b_resolved, rc_resolved, rc_sta_resolved;
   always_comb begin
-    l2b_resolved = l2_ok && l2_is_b && f_q.mdp_blk && !(l2_dec.act == L2_PARK && l2_dec.cause == RC_ADDR);
-    rc_resolved  = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
-    fb_new_v     = l2b_resolved || (rc_resolved && ev_sta[f_q.blk]);
-    fb_new_hit   = l2b_resolved ? (l2_dec.act != L2_RDY) : !ew.rdy;
+    l2b_resolved    = l2_ok && l2_is_b && f_q.mdp_blk && !(l2_dec.act == L2_PARK && l2_dec.cause == RC_ADDR);
+    rc_resolved     = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
+    rc_sta_resolved = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.sta_rdy || ew.rc_set || ew.wbp);
+    fb_new_v        = l2b_resolved || rc_sta_resolved;
+    fb_new_hit      = l2b_resolved ? (l2_dec.act != L2_RDY) : (ew.rc_set || ew.wbp);
   end
 
   // ---- registers ----
@@ -410,11 +417,21 @@ module lp_ldq_ent
                    !(rpw_a && (f_q.rcause == 3'(RC_DATA)) && ew.res_set)))
     else $error("[lp_ldq_ent] f_q.result overwritten !pa_v st=%0d rs=%0d/%0d l2=%0d mm=%0d rpw=%0d rc=%0d",
                 st_q, rs_raw_we, rs_v, l2_ok, mm_go, rpw_a, f_q.rcause);
-  // Bundle C F6 guards: outside BARE va_hi_nz clamp (32'h7fff_ffff, mmio=1), VA is Sv39 canonical & offset matches
+  // Bundle C F6 / W8-C C3d guards: outside BARE va_hi_nz clamp (tl_pa_ovf), VA is Sv39 canonical & offset matches
+  logic [11:0] tl_pa_lo_sva;
+  always_comb begin
+    tl_pa_lo_sva = '0;
+    for (int k = 0; k < NLD; k++) tl_pa_lo_sva = tl_pa_lo_sva | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
-    (tl_hit && !(tl_mmio && (tl_pa == PA_BITS'(32'h7fff_ffff)))) |->
-      ((pf_va[XLEN_BITS-1:39] == {25{pf_va[38]}}) && (tl_pa[11:0] == pf_va[11:0])))
-    else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h", pf_va, tl_pa);
+    (tl_hit && !tl_pa_ovf) |->
+      ((pf_va[XLEN_BITS-1:39] == {25{pf_va[38]}}) && (tl_pa_lo_sva == pf_va[11:0])))
+    else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h ovf=%b",
+                pf_va, {tl_pa_hi, tl_pa_lo_sva}, tl_pa_ovf);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (tl_hit && tl_pa_ovf) |-> (tl_mmio && ({tl_pa_hi, tl_pa_lo_sva} == PA_BITS'(32'h7fff_ffff))))
+    else $error("[lp_ldq_ent] pa_ovf=1 without clamped PA: va=%h pa=%h mmio=%b",
+                pf_va, {tl_pa_hi, tl_pa_lo_sva}, tl_mmio);
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot0(tl_tgt))
     else $error("[lp_ldq_ent] tl_tgt not onehot0: %b", tl_tgt);
@@ -473,8 +490,8 @@ module lp_ldq_ent
     end
     if (tl_hit) begin
       f_q.pa_v  <= 1'b1;
-      pa_hi_q   <= tl_pa[PA_BITS-1:12];
-      pa_ovf_q  <= tl_mmio && (tl_pa == PA_BITS'(32'h7fff_ffff));
+      pa_hi_q   <= tl_pa_hi;
+      pa_ovf_q  <= tl_pa_ovf;
       f_q.mmio  <= tl_mmio;
     end
     f_q.result <= (tl_pf || tl_ma) ? pf_va : res_no_pf;

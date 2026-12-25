@@ -40,7 +40,7 @@ module lp_wk_w7b2_formal
   input  logic [2:0]           wk_l_func3,
   input  logic [SQ-1:0]        wk_ev_sta,
   input  logic [SQ-1:0]        wk_ev_data,
-  input  logic [SQ-1:0]        wk_ev_ret,
+  input  logic [NRET-1:0]      wk_ret_pfx,
   input  logic [SQ-1:0]        wk_ev_sc,
   input  logic [SQW:0]         wk_l_stq_tag,
   input  logic [SQW:0]         wk_head_tag,
@@ -120,6 +120,14 @@ module lp_wk_w7b2_formal
   // =========================================================================
   // Part 2: Exhaustive Equivalence of ACTUAL lp_wk.sv vs Pre-W7-B2 Reference
   // =========================================================================
+  logic [SQ-1:0] wk_ev_ret;
+  always_comb begin
+    wk_ev_ret = '0;
+    for (int k = 0; k < NRET; k++) begin
+      if (wk_ret_pfx[k]) wk_ev_ret[wk_head_tag[SQW-1:0] + SQW'(k)] = 1'b1;
+    end
+  end
+
   lp_wk_t dut_o, ref_o;
 
   lp_wk u_wk_dut (
@@ -130,7 +138,7 @@ module lp_wk_w7b2_formal
     .l_func3    (wk_l_func3),
     .ev_sta     (wk_ev_sta),
     .ev_data    (wk_ev_data),
-    .ev_ret     (wk_ev_ret),
+    .ret_pfx    (wk_ret_pfx),
     .ev_sc      (wk_ev_sc),
     .l_stq_tag  (wk_l_stq_tag),
     .head_tag   (wk_head_tag),
@@ -179,7 +187,7 @@ module lp_wk_w7b2_formal
           ref_o.rdy = 1'b1;
         end else if (b_sta) begin
           case (conf_ref)
-            CF_REPLAY: ref_o.rdy = 1'b1;
+            CF_REPLAY: begin ref_o.rdy = 1'b1; ref_o.sta_rdy = 1'b1; end
             CF_HOLD: begin ref_o.rc_set = 1'b1; ref_o.rc = 3'(RC_HOLD); end
             CF_DATA: begin ref_o.rc_set = 1'b1; ref_o.rc = 3'(RC_DATA); ref_o.wt_set = 1'b1; ref_o.wt = RWW'(off_a); end
             CF_FWD:  begin ref_o.wbp = 1'b1; ref_o.wt_set = 1'b1; ref_o.wt = RWW'(off_a); ref_o.res_set = 1'b1; ref_o.res = sel_sta.data; end
@@ -245,6 +253,7 @@ module lp_wk_w7b2_formal
       a_stq_cmt_has_wbd:  assert (!(alive_q && sq0.cmt) || sq0.wbd);
       a_stq_wbd_no_trp:   assert (!(alive_q && sq0.wbd) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf || sq0.ma)));
       a_stq_wbp_no_trp:   assert (!(alive_q && sq0.wbp) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf || sq0.ma)));
+      a_stq_wbp_no_wbd:   assert (!(alive_q && sq0.wbp) || (!sq0.wbd && !sq0.cmt));
       a_stq_trp_phase:    assert (!(alive_q && sq0.trp) || (sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.ma && !sq0.wbp && !sq0.wbd && !sq0.cmt && !srp_v_q));
       a_stq_srp_phase:    assert (!srp_v_q || (alive_q && sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.ma && !sq0.wbp && !sq0.wbd && !sq0.cmt));
       a_stq_pa_has_va:    assert (!(alive_q && sq0.pa_v) || sq0.va_v);
@@ -252,6 +261,14 @@ module lp_wk_w7b2_formal
       a_stq_ma_has_va:    assert (!(alive_q && sq0.ma)   || sq0.va_v);
       // MAIN THEOREM W7-B2: ev_sta_w & ev_ret == 0 ALWAYS!
       a_w7b2_mutex:       assert (!(ev_sta_q && ret_req));
+      // W8-C C5b SC immutability: once alive_q && wbp, until wb_go/flush_kill, entry stays alive/wbp and payload is immutable!
+      if ($past(rst_n && alive_q && sq0.wbp && !wb_go_req && !flush_kill)) begin
+        a_w8c_sc_live:    assert (alive_q && sq0.wbp && (sq0.lrsc == $past(sq0.lrsc)));
+        a_w8c_sc_immut:   assert ((sq0.pf == $past(sq0.pf)) && (sq0.ma == $past(sq0.ma)) &&
+                                  (sq0.dest_preg == $past(sq0.dest_preg)) &&
+                                  (sq0.rob_idx == $past(sq0.rob_idx)) && (sq0.rob_flag == $past(sq0.rob_flag)) &&
+                                  (sq0.vaddr == $past(sq0.vaddr)) && (sq0.paddr == $past(sq0.paddr)));
+      end
     end
   end
 `endif

@@ -223,6 +223,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）：`back_top.sv` 在 `u_dtlb` 与 `u_lsu` 之间连接 5-bit 内部线网 `mmu2lsu_resp_pa_ovf[LSU_AGU_COUNT]`（对外端口零改动）。
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`back_top.sv` 与 `exu.sv` 连接 `csr2rob_fs_off` 至 `u_dis`、`ftq_rob_pc_resp_is_rvc` 至 `u_rob`，以及 `lsu → exu → rob → csr` 的 `misalign_load` / `misalign_store` 异常线网（对外端口不变）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`ftq_{rob,prf}_pc_req_req_*` / `_resp_resp_*` → `ftq_{rob,prf}_pc_req_*` / `_resp_*`；`lsu2exe_{,sta_}wb_req_valid` / `_wb_req_uop_*` → `lsu2exe_{,sta_}wb_valid` / `_wb_uop_*`；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-29 清理 D：去重——`exu.sv` 不再经 `alu/bru/agu/sdu/mul/div_bank` 包装层（各只是一个 generate 循环），直接在 `g_alu` / `g_bru` / `g_agu` / `g_sdu` / `g_mul` / `g_div` 循环里实例化 `alu` / `bru` / `agu` / `sdu` / `mul_unit` / `div_unit`，MUL / DIV 直接接 `exu2fu_mc_*[MC_MUL/MC_DIV[i]]` 与 `fu_mc_*`（删中间数组 `mul_*` / `div_*` 与 `sdu_amo_op`；连线不变）；`exu.sv` 的 uop 位宽改用 `dis_pkg::UOP_TYPE_W`；`iss_rr_reg` 改用 `ttg_util_pkg::ttg_rob_younger`（与原 `isu_rob_younger` 同体）（周期不变）。

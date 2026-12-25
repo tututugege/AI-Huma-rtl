@@ -179,11 +179,10 @@ module lp_rawq
     logic [NST-1:0] ov32, ovl_raw, ovl_oh_raw;
     logic           ovl_any_raw, chk_en_raw;
     logic [SQW:0]   d_raw, lo_diff;
-    logic [SQW-1:0] spec_lo;
 
     for (genvar k = 0; k < NST; k++) begin : g_ov
-      assign ov32[k] = (rel32_pre_s(q_q[r].paddr, {1'b0, q_q[r].f3}, sta_chk_q[k].paddr,
-                                    sta_chk_q[k].paddr_p1, sta_chk_q[k].paddr_m1, sta_chk_q[k].func3) != 2'd0);
+      assign ov32[k] = rel32_ovl_pre_s(q_q[r].paddr, {1'b0, q_q[r].f3}, sta_chk_q[k].paddr,
+                                       sta_chk_q[k].paddr_p1, sta_chk_q[k].paddr_m1, sta_chk_q[k].func3);
     end
     // W4-6B: run ttg_first_set on pure-FF ovl_raw in parallel with l2a_reuse, then gate by !l2a_reuse[r]
     ttg_first_set #(.N(NST)) u_first (.req(ovl_raw), .onehot(ovl_oh_raw), .any(ovl_any_raw));
@@ -192,14 +191,15 @@ module lp_rawq
       d_raw         = {q_q[r].snap_flag, q_q[r].snap_idx} - head_tag;
       d_raw_hi[r]   = d_raw[SQW];
       lo_diff       = q_q[r].spec_lo_tag - head_tag;
-      spec_lo       = lo_diff[SQW] ? '0 : lo_diff[SQW-1:0];
       chk_en_raw    = q_q[r].v && !q_q[r].vio;
       kill_exist[r] = flush || (mispred && ttg_rob_younger(q_q[r].rob_idx, q_q[r].rob_flag,
                                                            dec_rob_idx, dec_rob_flag));
-      // sc_v[k] guarantees sc_rank[k] < count_q, so sc_rank[k] < older_r[r] iff sc_rank[k] < d_raw
+      // sc_v[k] guarantees sc_rank[k] < count_q, so sc_rank[k] < older_r[r] iff sc_rank[k] < d_raw.
+      // W8-C: hoist MSB sign/overflow bits lo_diff[SQW] and d_raw[SQW] out of 6-bit rank comparisons.
       for (int k = 0; k < NST; k++) begin
         ovl_raw[k] = chk_en_raw && sc_v[k] &&
-                     (CNTW'(sc_rank[k]) >= CNTW'(spec_lo)) && (CNTW'(sc_rank[k]) < CNTW'(d_raw)) && ov32[k];
+                     (lo_diff[SQW] || (sc_rank[k] >= lo_diff[SQW-1:0])) &&
+                     (d_raw[SQW]   || (sc_rank[k] <  d_raw[SQW-1:0])) && ov32[k];
       end
       vio_new[r]    = ovl_any_raw && !l2a_reuse[r];
       vio_k_oh[r]   = ovl_oh_raw & {NST{!l2a_reuse[r]}};
@@ -212,13 +212,14 @@ module lp_rawq
 
   always_comb begin
     for (int k = 0; k < NST; k++) begin
-      // W4-6B: kill_exist pushed to 16 group winners s2[0..15] (surviving entry always beats younger killed entry)
       for (int r = 0; r < RAWQ; r++) vio_k_hit[k][r] = vio_k_oh[r][k];
     end
   end
 
-  // ---- W4-6B: Rebalanced 64 -> 1 oldest-load age tournament tree (64->16 | FF s2_q | 16->1 | FF vio_req_q) ----
-  // Preserves exact 2-cycle delivery latency to ROB while cutting Stage 1 depth by 1 tournament level + kill_exist.
+  // ---- W8-C: t=0 pure-FF 4-entry pairwise age tournament (64->16 | FF s2_q | 16->1 | FF vio_req_q) ----
+  // Precomputes all 16x6 8-bit age comparisons once at t=0 (shared across all NST trees: 96 vs 144 comparators).
+  // Late vio_k_hit selects the 4-bit one-hot winner in 2 gates + 4:1 one-hot mux and gates s2_q.v with pure-FF
+  // kill_exist (100% unconditionally identical to serial pick_older + s2_kill, zero hold mux on s2_q payload).
   typedef struct packed {
     logic            v;
     logic [ROBW-1:0] age;
@@ -232,10 +233,28 @@ module lp_rawq
     else            return b;
   endfunction
 
+  logic [ROBW-1:0] ent_age [RAWQ];
+  logic [3:0]      grp_beaten_by [16][4];
+  always_comb begin
+    for (int r = 0; r < RAWQ; r++) ent_age[r] = q_q[r].rob_idx - rb_head_rob_idx;
+    for (int i = 0; i < 16; i++) begin
+      logic le01, le02, le03, le12, le13, le23;
+      le01 = (ent_age[4*i + 0] <= ent_age[4*i + 1]);
+      le02 = (ent_age[4*i + 0] <= ent_age[4*i + 2]);
+      le03 = (ent_age[4*i + 0] <= ent_age[4*i + 3]);
+      le12 = (ent_age[4*i + 1] <= ent_age[4*i + 2]);
+      le13 = (ent_age[4*i + 1] <= ent_age[4*i + 3]);
+      le23 = (ent_age[4*i + 2] <= ent_age[4*i + 3]);
+      grp_beaten_by[i][0] = {!le03, !le02, !le01,  1'b0};
+      grp_beaten_by[i][1] = {!le13, !le12,  1'b0,  le01};
+      grp_beaten_by[i][2] = {!le23,  1'b0,  le12,  le02};
+      grp_beaten_by[i][3] = { 1'b0,  le23,  le13,  le03};
+    end
+  end
+
   for (genvar k = 0; k < NST; k++) begin : g_tree
-    rq_age_t        s0 [64], s1 [32], s2 [16], s3 [8], s4 [4], s5 [2];
+    rq_age_t        s2 [16], s3 [8], s4 [4], s5 [2];
     rq_age_t [15:0] s2_q;
-    logic [15:0]    s2_kill;
     /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
     rq_age_t        s6;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -243,18 +262,23 @@ module lp_rawq
     lp_vio_req_t    vio_req_q;
 
     always_comb begin
-      for (int r = 0; r < RAWQ; r++) begin
-        s0[r] = '{
-          v:        vio_k_hit[k][r],
-          age:      q_q[r].rob_idx - rb_head_rob_idx,
-          rob_idx:  q_q[r].rob_idx,
-          rob_flag: q_q[r].rob_flag
-        };
-      end
-      for (int i = 0; i < 32; i++) s1[i] = pick_older(s0[2*i], s0[2*i+1]);
       for (int i = 0; i < 16; i++) begin
-        s2[i]      = pick_older(s1[2*i], s1[2*i+1]);
-        s2_kill[i] = flush || (mispred && ttg_rob_younger(s2[i].rob_idx, s2[i].rob_flag, dec_rob_idx, dec_rob_flag));
+        logic [3:0] v_i, win_i;
+        v_i = vio_k_hit[k][4*i +: 4];
+        for (int m = 0; m < 4; m++) begin
+          win_i[m] = v_i[m] && !(|(v_i & grp_beaten_by[i][m]));
+        end
+        s2[i].v        = |(win_i & ~kill_exist[4*i +: 4]);
+        s2[i].age      = ({ROBW{win_i[0]}} & ent_age[4*i + 0]) |
+                         ({ROBW{win_i[1]}} & ent_age[4*i + 1]) |
+                         ({ROBW{win_i[2]}} & ent_age[4*i + 2]) |
+                         ({ROBW{win_i[3]}} & ent_age[4*i + 3]);
+        s2[i].rob_idx  = ({ROBW{win_i[0]}} & q_q[4*i + 0].rob_idx) |
+                         ({ROBW{win_i[1]}} & q_q[4*i + 1].rob_idx) |
+                         ({ROBW{win_i[2]}} & q_q[4*i + 2].rob_idx) |
+                         ({ROBW{win_i[3]}} & q_q[4*i + 3].rob_idx);
+        s2[i].rob_flag = |(win_i & {q_q[4*i + 3].rob_flag, q_q[4*i + 2].rob_flag,
+                                    q_q[4*i + 1].rob_flag, q_q[4*i + 0].rob_flag});
       end
     end
 
@@ -263,12 +287,10 @@ module lp_rawq
         if (!rst_n) begin
           s2_q[i].v <= 1'b0;
         end else begin
-          s2_q[i].v <= s2[i].v && !s2_kill[i];
-          if (s2[i].v && !s2_kill[i]) begin
-            s2_q[i].age      <= s2[i].age;
-            s2_q[i].rob_idx  <= s2[i].rob_idx;
-            s2_q[i].rob_flag <= s2[i].rob_flag;
-          end
+          s2_q[i].v        <= s2[i].v;
+          s2_q[i].age      <= s2[i].age;
+          s2_q[i].rob_idx  <= s2[i].rob_idx;
+          s2_q[i].rob_flag <= s2[i].rob_flag;
         end
       end
     end

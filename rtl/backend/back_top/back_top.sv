@@ -425,6 +425,7 @@ module back_top
   logic [PA_ADJ_W-1:0]           mmu2lsu_resp_paddr_p1  [LSU_AGU_COUNT];
   logic [PA_ADJ_W-1:0]           mmu2lsu_resp_paddr_m1  [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_mmio;
+  logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_pa_ovf;
   logic [1:0]                    mmu2lsu_resp_result    [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_valid;
   logic                          dtlb_walk_next_v, dtlb_pf_page_set;
@@ -874,7 +875,7 @@ module back_top
     .ptw_walk_resp_vpn(ptw_walk_resp_vpn),
     .resp_valid(mmu2lsu_resp_valid), .resp_result(mmu2lsu_resp_result),
     .resp_paddr(mmu2lsu_resp_paddr), .resp_paddr_p1(mmu2lsu_resp_paddr_p1), .resp_paddr_m1(mmu2lsu_resp_paddr_m1),
-    .resp_mmio(mmu2lsu_resp_mmio),
+    .resp_mmio(mmu2lsu_resp_mmio), .resp_pa_ovf(mmu2lsu_resp_pa_ovf),
     .resp_entry_idx(mmu2lsu_resp_entry_idx),
     .ptw_walk_req_valid(ptw_walk_req_valid), .ptw_walk_req_vpn(ptw_walk_req_vpn),
     .ptw_walk_req_root_ppn(ptw_walk_req_root_ppn), .ptw_walk_resp_consumed(ptw_walk_resp_consumed),
@@ -893,7 +894,7 @@ module back_top
     .dis2lsu_stq_mdp(dis2lsu_stq_mdp),
     .mmu2lsu_resp_entry_idx(mmu2lsu_resp_entry_idx), .mmu2lsu_resp_paddr(mmu2lsu_resp_paddr),
     .mmu2lsu_resp_paddr_p1(mmu2lsu_resp_paddr_p1), .mmu2lsu_resp_paddr_m1(mmu2lsu_resp_paddr_m1),
-    .mmu2lsu_resp_mmio(mmu2lsu_resp_mmio),
+    .mmu2lsu_resp_mmio(mmu2lsu_resp_mmio), .mmu2lsu_resp_pa_ovf(mmu2lsu_resp_pa_ovf),
     .mmu2lsu_resp_result(mmu2lsu_resp_result), .mmu2lsu_resp_valid(mmu2lsu_resp_valid),
     .exe2lsu_agu(exe2lsu_agu),
     .rr_ld_ldq_idx(rr_ld_ldq_idx), .rr_ld_rob_idx(rr_ld_rob_idx), .rr_ld_rob_flag(rr_ld_rob_flag),

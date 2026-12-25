@@ -16,6 +16,7 @@ trap 'rm -rf "$OUT"' EXIT
 
 ROB_W=$(grep -E 'localparam int ROB_IDX_WIDTH =' "$ROOT/rtl/common/ttg_cfg_pkg.sv" | awk '{print $5}' | tr -d ';')
 PRF_W=$(grep -E 'localparam int PRF_IDX_WIDTH =' "$ROOT/rtl/common/ttg_cfg_pkg.sv" | awk '{print $5}' | tr -d ';')
+PA_W=$(grep -E 'localparam int PA_BITS =' "$ROOT/rtl/common/ttg_cfg_pkg.sv" | awk '{print $5}' | tr -d ';')
 
 run_one() {
   local mode="$1" wcb_sv="$2" tag="$3"
@@ -25,7 +26,7 @@ run_one() {
   if [ "$mode" = "sim" ]; then EXTRA+=(--assert); else EXTRA+=(-DSYNTHESIS); fi
   verilator --cc --exe --build -j "$JOBS" -Wno-fatal -Wno-lint -Wno-style "${EXTRA[@]}" \
     --top-module lp_wcb -Mdir "$d/obj" \
-    -CFLAGS "-O2 -std=c++17 -DROB_W=${ROB_W} -DPRF_W=${PRF_W}" \
+    -CFLAGS "-O2 -std=c++17 -DROB_W=${ROB_W} -DPRF_W=${PRF_W} -DPA_W=${PA_W}" \
     "$ROOT/rtl/common/ttg_cfg_pkg.sv" \
     "$ROOT/rtl/common/ttg_util_pkg.sv" \
     "$ROOT/rtl/memsys/memcpu_pkg/memcpu_pkg.sv" \
@@ -50,7 +51,7 @@ run_one synth "$WCB" good
 if [ "$WITH_FAULTS" = "1" ]; then
   echo "=== Fault-Injection 1: disable VIPT vcolor isolation check (expect rc!=0) ==="
   cp "$WCB" "$OUT/wcb_f1.sv"
-  sed -i 's/(vcolor_q\[k\] == rk_vcolor\[r\])/1'\''b1/' "$OUT/wcb_f1.sv"
+  sed -i 's/(vcolor_q\[k\] == bk_vcolor\[b\])/1'\''b1/' "$OUT/wcb_f1.sv"
   if run_one sim "$OUT/wcb_f1.sv" f1 > "$OUT/f1.log" 2>&1; then
     echo "FAIL: Fault-Injection 1 unexpectedly passed!"; exit 1
   else

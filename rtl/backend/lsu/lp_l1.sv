@@ -38,6 +38,7 @@ module lp_l1
   input  logic [PA_ADJ_W-1:0]      mmu_paddr_p1 [LSU_AGU_COUNT],
   input  logic [PA_ADJ_W-1:0]      mmu_paddr_m1 [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] mmu_mmio,
+  input  logic [LSU_AGU_COUNT-1:0] mmu_pa_ovf,
   input  logic [1:0]               mmu_result [LSU_AGU_COUNT],
   input  logic [5:0]               mmu_entry [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] mmu_req_valid,
@@ -322,8 +323,9 @@ module lp_l1
       tl_l[k].pf = l1[k].v && l1[k].need_tlb && !ma_k && mmu_l_valid[k] &&
                    (mmu_l_entry[k] == l1[k].ldq) && (mmu_l_result[k] == RES_FAULT);
       tl_l[k].ma = l1[k].v && ma_k;
-      tl_l[k].paddr = mmu_l_paddr[k];
-      tl_l[k].mmio = mmu_mmio[mmu_l_req_port[k]];
+      tl_l[k].paddr  = mmu_l_paddr[k];
+      tl_l[k].mmio   = mmu_mmio[mmu_l_req_port[k]];
+      tl_l[k].pa_ovf = mmu_pa_ovf[mmu_l_req_port[k]];
       if (l1[k].need_tlb) begin
         l_hit[k]      = !ma_k && r_hit;
         l_tlb[k]      = ma_k ? PL12_TLB_PF : (r_hit ? PL12_TLB_HIT : (r_pf ? PL12_TLB_PF : PL12_TLB_MISS));
@@ -490,8 +492,9 @@ module lp_l1
       tl_s[k].hit   = s1_v[k] && !ma_k && resp_ok && mmu_s_result[k] == RES_HIT;
       tl_s[k].pf    = s1_v[k] && !ma_k && resp_ok && mmu_s_result[k] == RES_FAULT;
       tl_s[k].ma    = s1_v[k] && ma_k;
-      tl_s[k].paddr = mmu_s_paddr[k];
-      tl_s[k].mmio  = mmu_mmio[mmu_s_req_port[k]];
+      tl_s[k].paddr  = mmu_s_paddr[k];
+      tl_s[k].mmio   = mmu_mmio[mmu_s_req_port[k]];
+      tl_s[k].pa_ovf = mmu_pa_ovf[mmu_s_req_port[k]];
       tl_s_p1[k]    = mmu_s_paddr_p1[k];
       tl_s_m1[k]    = mmu_s_paddr_m1[k];
       tl_s_miss[k]  = s1_v[k] && !(tl_s[k].hit || tl_s[k].pf || tl_s[k].ma);

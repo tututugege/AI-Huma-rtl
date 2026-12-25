@@ -30,7 +30,9 @@ module lp_stq_ent
   // P8 DTLB result of the STA slots
   input  logic [NST-1:0]      tl_tgt,
   input  logic [NST-1:0]      tl_miss,
+  /* verilator lint_off UNUSEDSIGNAL */  // paddr[11:0] checked in SVA only; synthesis uses tl.pa_ovf
   input  lp_tl_t              tl [NST],
+  /* verilator lint_on UNUSEDSIGNAL */
   // P10 allocation
   input  logic                al_v,
   /* verilator lint_off UNUSEDSIGNAL */  // only some fields are used
@@ -122,12 +124,11 @@ module lp_stq_ent
   lp_std_t std_s;
   lp_agu_st_t sta_s;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
+  logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v, tl_pa_ovf_v;
   logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
   logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
   logic [PPN_BITS-1:0]  tl_pa_hi_mux, pa_hi6, pa_hi8;
-  logic [11:0]          tl_pa_lo_mux;
-  logic                 tl_mmio_mux, pa_ovf6, pa_ovf8;
+  logic                 tl_mmio_mux, tl_pa_ovf_mux, pa_ovf6, pa_ovf8;
   logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
   logic [XLEN_BITS-1:39] va_ext6;
@@ -147,10 +148,11 @@ module lp_stq_ent
       sa_hit[k] = sta[k].v && sta[k].stq == SQW'(IDX) && sta[k].rob_idx == rob_idx_q &&
                   sta[k].rob_flag == rob_flag_q;
       if (sa_hit[k]) sta_s = sta[k];
-      tl_hit_v[k]  = tl[k].hit;
-      tl_pf_v[k]   = tl[k].pf;
-      tl_ma_v[k]   = tl[k].ma;
-      tl_mmio_v[k] = tl[k].mmio;
+      tl_hit_v[k]    = tl[k].hit;
+      tl_pf_v[k]     = tl[k].pf;
+      tl_ma_v[k]     = tl[k].ma;
+      tl_mmio_v[k]   = tl[k].mmio;
+      tl_pa_ovf_v[k] = tl[k].pa_ovf;
     end
     sd_acc = |sd_hit;
     sa_acc = sa_hit;
@@ -172,17 +174,16 @@ module lp_stq_ent
     pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
 
     // Pre-DTLB enables & tl_tgt-selected PPN (early from s1_stq_oh & local FF state)
-    can_wbp_hit  = data_v6 && !wbp6 && !wbd5;
-    can_wbp_pf   = !wbp6 && !wbd5;
-    en_wbp_hit   = tl_tgt & {NST{can_wbp_hit}};
-    en_wbp_pf    = tl_tgt & {NST{can_wbp_pf}};
-    tl_pa_hi_mux = '0;
-    tl_pa_lo_mux = '0;
+    can_wbp_hit   = data_v6 && !wbp6 && !wbd5;
+    can_wbp_pf    = !wbp6 && !wbd5;
+    en_wbp_hit    = tl_tgt & {NST{can_wbp_hit}};
+    en_wbp_pf     = tl_tgt & {NST{can_wbp_pf}};
+    tl_pa_hi_mux  = '0;
     for (int k = 0; k < NST; k++) begin
       tl_pa_hi_mux = tl_pa_hi_mux | ({PPN_BITS{tl_tgt[k]}} & tl[k].paddr[PA_BITS-1:12]);
-      tl_pa_lo_mux = tl_pa_lo_mux | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);
     end
-    tl_mmio_mux = |(tl_tgt & tl_mmio_v);
+    tl_mmio_mux   = |(tl_tgt & tl_mmio_v);
+    tl_pa_ovf_mux = |(tl_tgt & tl_pa_ovf_v);
 
     // Late DTLB 1-level AND-OR gating (tl_tgt is guaranteed onehot0 by lp_stq)
     tl_hit_sel  = tl_tgt & tl_hit_v;
@@ -193,9 +194,9 @@ module lp_stq_ent
 
     trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
     pa8     = pa6 | any_tl_hit;
-    pa_hi8  = any_tl_hit ? tl_pa_hi_mux : pa_hi6;
-    pa_ovf8 = any_tl_hit ? (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == PA_BITS'(32'h7fff_ffff))) : pa_ovf6;
-    mmio8   = any_tl_hit ? tl_mmio_mux  : mmio_q;
+    pa_hi8  = any_tl_hit ? tl_pa_hi_mux  : pa_hi6;
+    pa_ovf8 = any_tl_hit ? tl_pa_ovf_mux : pa_ovf6;
+    mmio8   = any_tl_hit ? tl_mmio_mux   : mmio_q;
     pf8     = pf_q | any_tl_pf;
     ma8     = ma_q | any_tl_ma;
     wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & (tl_pf_v | tl_ma_v)));
@@ -296,11 +297,22 @@ module lp_stq_ent
 
 `ifndef SYNTHESIS
   logic [XLEN_BITS-1:0] vaddr6;
+  logic [11:0]          tl_pa_lo_sva;
   assign vaddr6 = {va_ext6, va_hi6, voff6};
+  always_comb begin
+    tl_pa_lo_sva = '0;
+    for (int k = 0; k < NST; k++) tl_pa_lo_sva = tl_pa_lo_sva | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
-    (!al_v && any_tl_hit && !(tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == PA_BITS'(32'h7fff_ffff)))) |->
-      ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa_lo_mux == voff6)))
-    else $error("[lp_stq_ent %0d] F6 invariant violated on tl_hit: va=%h pa_lo=%h", IDX, vaddr6, tl_pa_lo_mux);
+    (!al_v && any_tl_hit && !tl_pa_ovf_mux) |->
+      ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa_lo_sva == voff6)))
+    else $error("[lp_stq_ent %0d] F6 invariant violated on tl_hit: va=%h pa_lo=%h ovf=%b",
+                IDX, vaddr6, tl_pa_lo_sva, tl_pa_ovf_mux);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!al_v && any_tl_hit && tl_pa_ovf_mux) |->
+      (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_sva} == PA_BITS'(32'h7fff_ffff))))
+    else $error("[lp_stq_ent %0d] pa_ovf=1 without clamped PA: va=%h pa=%h mmio=%b",
+                IDX, vaddr6, {tl_pa_hi_mux, tl_pa_lo_sva}, tl_mmio_mux);
   assert property (@(posedge clk) disable iff (!rst_n)
     (!al_v && sa_any) |-> !sta_s.func3[2])
     else $error("[lp_stq_ent %0d] F15 STA store func3[2] != 0", IDX);

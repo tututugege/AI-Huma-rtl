@@ -56,6 +56,7 @@ module lp_core
   input  logic [PA_ADJ_W-1:0]      mmu_paddr_p1 [LSU_AGU_COUNT],
   input  logic [PA_ADJ_W-1:0]      mmu_paddr_m1 [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] mmu_mmio,
+  input  logic [LSU_AGU_COUNT-1:0] mmu_pa_ovf,
   input  logic [1:0]               mmu_result [LSU_AGU_COUNT],
   input  logic [5:0]               mmu_entry [LSU_AGU_COUNT],
   // outputs
@@ -156,11 +157,13 @@ module lp_core
   logic [SQW-1:0]  head_q;
   logic [SQ-1:0]   head_ge_q, head_oh_q;
   logic            head_flag_q;
-  /* verilator lint_off UNUSEDSIGNAL */  // count_q is read by sva_lsu bind & ifndef SYNTHESIS SVA
+  /* verilator lint_off UNUSEDSIGNAL */  // count_q & ev_ret are read by sva_lsu bind / ifndef SYNTHESIS SVA
   logic [CNTW-1:0] count_q;
+  logic [SQ-1:0]   ev_ret;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [CNTW-1:0] ccount_q, tail_tag_q, stq_free_q;
-  logic [SQ-1:0]   alive_w, win13, alive_post, alive_fl, cm_go, al_v, ev_ret, done_q_v;
+  logic [SQ-1:0]   alive_w, win13, alive_post, alive_fl, cm_go, al_v, done_q_v;
+  logic [NRET-1:0] ret_pfx;
   logic [SQ*NDIS_ST-1:0] al_slot;
   logic [SQ-1:0]   trp_v, d_elig, sd_acc;
   lp_sta_info_t    vw [SQ];
@@ -336,7 +339,7 @@ module lp_core
     .rp_v(rp_v_q), .rp_ldq(rp_ldq_q), .rp_pipe(rp_pipe), .rp_kill(rp_kill), .rp_f(rp_f_q),
     .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(srp_vaddr_q),
     .mmu_valid(mmu_valid), .mmu_paddr(mmu_paddr), .mmu_paddr_p1(mmu_paddr_p1), .mmu_paddr_m1(mmu_paddr_m1),
-    .mmu_mmio(mmu_mmio), .mmu_result(mmu_result), .mmu_entry(mmu_entry),
+    .mmu_mmio(mmu_mmio), .mmu_pa_ovf(mmu_pa_ovf), .mmu_result(mmu_result), .mmu_entry(mmu_entry),
     .mmu_req_valid(mmu_req_valid), .mmu_req_vaddr(mmu_req_vaddr), .mmu_req_idx(mmu_req_idx), .mmu_req_st(mmu_req_st),
     .l1(l1), .l1_kill(l1_kill), .tl_l(tl_l), .l_tlb(l_tlb), .l_hit(l_hit), .l_paddr(l_paddr),
     .l_paddr_p1(l_paddr_p1), .l_paddr_m1(l_paddr_m1), .l_mmio(l_mmio), .rp_cons(rp_cons),
@@ -364,6 +367,7 @@ module lp_core
       sta_chk_d[k]          = '0;
       sta_chk_d[k].v        = s1_v[k] && tl_s[k].hit && !rb_flush && !(dec_mispred && !alive_fl[ix]);
       sta_chk_d[k].stq      = ix;
+      sta_chk_d[k].stq_oh   = SQ'(64'd1) << ix;
       sta_chk_d[k].rob_idx  = s1_replay[k] ? sq[srp_stq_q].rob_idx  : ags[k].rob_idx;
       sta_chk_d[k].rob_flag = s1_replay[k] ? sq[srp_stq_q].rob_flag : ags[k].rob_flag;
       sta_chk_d[k].paddr    = tl_s[k].paddr;
@@ -562,7 +566,8 @@ module lp_core
     .cm_go(cm_go), .al_req(st_al_req), .al_v(al_v), .al_slot(al_slot),
     .sq_rob_idx(sq_rob_idx), .sq_rob_flag(sq_rob_flag),
     .done_q_vec(done_q_v), .wcb_enq_pop(wcb_enq_pop),
-    .ev_ret(ev_ret), .head_w(head_q), .head_ge_q(head_ge_q), .head_oh_q(head_oh_q), .head_flag_w(head_flag_q),
+    .ev_ret(ev_ret), .ret_pfx_o(ret_pfx), .head_w(head_q), .head_ge_q(head_ge_q),
+    .head_oh_q(head_oh_q), .head_flag_w(head_flag_q),
     .tail_tag_w(tail_tag_q), .stq_free_w(stq_free_q),
     .count_w(count_q), .ccount_w(ccount_q),
     .alive_w(alive_w), .win13(win13), .alive_post(alive_post),
@@ -607,7 +612,7 @@ module lp_core
     .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
     .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag({head_flag_q, head_q}), .unc_busy(unc_valid_post_resp),
     .head_tag({head_flag_q, head_q}),
-    .ev_sta(ev_sta_w), .ev_data(ev_data_w), .ev_ret(ev_ret), .ev_sc(ev_sc),
+    .ev_sta(ev_sta_w), .ev_data(ev_data_w), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
     .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
     .alive_post(alive_w),
     .sta_info(sta_info_w), .sdw(sdw_w), .fill_v(fill_en), .fill_line(fill_line),
