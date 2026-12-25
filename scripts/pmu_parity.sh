@@ -4,8 +4,8 @@
 # Only the events of "RTL tier 1" (trace-model include/pmu_events.def) are compared; they must be equal.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-P=$1; SOC=${2:-$ROOT/build/core/obj/core_tb}; TM=${3:-$ROOT/../trace-model-pmu/build/simulator}
-DEF=${PMU_EVENTS_DEF:-$ROOT/../trace-model-pmu/include/pmu_events.def}
+P=$1; SOC=${2:-$ROOT/build/core/obj/core_tb}; TM=${3:-$ROOT/../trace-model/build/simulator}
+DEF=${PMU_EVENTS_DEF:-$ROOT/../trace-model/include/pmu_events.def}
 T1="CYCLES INSTRET COMMIT_LOAD COMMIT_STORE COMMIT_BRANCH COMMIT_JUMP CYC_COMMIT_ZERO CYC_COMMIT_FULL BR_MISPRED FLUSH_EXCEPTION FLUSH_OTHER SLOT_FIRE SLOT_KILLED SLOT_FE_EMPTY SLOT_FE_RECOV_MISPRED SLOT_FE_RECOV_FLUSH SLOT_BE CYC_RECOVERING"
 TMF=$(mktemp -d)
 PMU=1 PMU_OUT=$TMF/p PMU_PCPROF=0 "$TM" "$P" > $TMF/tm.log 2>&1 || true

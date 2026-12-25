@@ -54,7 +54,7 @@ constexpr int kTicks = CONFIG_AXI_SUBSYSTEM_FREQ_DIV;   // fast ticks per CPU cy
 static_assert(kTicks == 1, "core_tile requires AXI_SUBSYSTEM_FREQ_DIV == 1");
 constexpr int kInstStore = 6;   // InstType::STORE
 #include "fpr.h"   // alignment fingerprints (tb/soc/fpr.h, same hash as the trace-model): FPR=<bin cycles>, FPR_DUMP=<from>:<to>
-constexpr int kPmuEv = 51;           // pmu_ev_pkg::PMU_NUM_EV (gen_pmu_pkg.py)
+#include "pmu_ev_cfg.inc"            // kPmuEv / kPmuIncW generated from pmu_events.def (gen_pmu_pkg.py)
 static uint64_t pmu_total[kPmuEv];
 constexpr int kUopEbreak = 10;  // the commit entry's `type` is the instruction type (rob_pkg ITYPE_EBREAK)
 constexpr int kUopMret   = 14;  // rob_pkg ITYPE_MRET (end of front-door checkpoint restore stub)
@@ -490,6 +490,8 @@ auto tick = [&](int phase) {
       }
       if (__builtin_expect(pmu_active, 0)) {  // PMU event bus (EXP-013 tier 1): sum every lane; printed at the end, compared with the trace-model's PMU=1 totals
         const auto &bus = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__pmu_ev_inc;
+        static_assert(sizeof(bus.m_storage) / sizeof(bus.m_storage[0]) == (kPmuEv * kPmuIncW + 31) / 32,
+                      "kPmuEv out of sync with pmu_ev_pkg::PMU_NUM_EV");
         for (int e = 0; e < kPmuEv; ++e) pmu_total[e] += (bus[e >> 2] >> ((e & 3) * 8)) & 0xFFu;
         if (pmu_iv && pmu_total[0] >= pmu_next) {
           std::printf("PMU_IV %llu", (unsigned long long)pmu_total[0]);

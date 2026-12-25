@@ -30,7 +30,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 | 可编程计数器数 `NUM_HPM` | 8（参数，至多 29） | `pmu.sv` |
 | 提交宽度 `COMMIT_W` | 8（`pmu_ev_core` 参数，`core_top` 传 `COMMIT_WIDTH`） | `core_top.sv` |
 
-模型事件表（`include/pmu_events.def`，2026-11-28 核对）共 93 项，其中 27 项标了 `// model-only`（`SLOT_REN_NOPREG`、`SLOT_IDU_NOBRTAG`、17 个 `FEO_*` 前端交付拆分事件、8 个 `ISS_REF_*` / `ISS_LOST_*` 发射选择事件），排在第 67..93 项，生成器跳过它们（`gen_pmu_pkg.py`）；要求"带 RTL 通道的事件在表里排在前面，model-only 的只能排在表尾"（生成器有断言），所以 RTL 的 66 个 id 与模型的前 66 个 id 一致。
+模型事件表（`include/pmu_events.def`，2026-12-25 核对）共 99 项，其中 33 项标了 `// model-only`（`SLOT_REN_NOPREG`、`SLOT_IDU_NOBRTAG`、17 个 `FEO_*` 前端交付拆分事件、8 个 `ISS_REF_*` / `ISS_LOST_*` 发射选择事件、`SLOT_REN_ROBFULL`、`PRF_BANK_CANCEL`、`ZERO_IDIOM_ELIM` 与 3 个访存依赖事件 `MDP_VIOLATION`/`MDP_WAIT_CYCLES`/`MDP_FALSE_WAIT`），排在第 67..99 项，生成器跳过它们（`gen_pmu_pkg.py`）；要求"带 RTL 通道的事件在表里排在前面，model-only 的只能排在表尾"（生成器有断言），所以 RTL 的 66 个 id 与模型的前 66 个 id 一致。
 
 ## 3. 接口
 
@@ -59,7 +59,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 | `pmu_ev_core.sv` | 123 | tier 1 事件的产生；分派槽的自顶向下分类 |
 | `pmu.sv` | 155 | 计数器、CSR 译码与读写 |
 
-`scripts/gen_pmu_pkg.py` 同时写 `tests/pmu/pmu_ev_widths.inc`。该脚本的默认输入路径是 `../trace-model/include/pmu_events.def`（环境变量 `PMU_EVENTS_DEF` 可改）。
+`scripts/gen_pmu_pkg.py` 同时写 `tests/pmu/pmu_ev_widths.inc` 与 `tb/core/pmu_ev_cfg.inc`（供 `core_tb.cpp` 引用 `kPmuEv`、`kPmuIncW` 并带编译期宽度断言）。该脚本的默认输入路径是 `../trace-model/include/pmu_events.def`（环境变量 `PMU_EVENTS_DEF` 可改）。
 
 状态：`pmu_ev_core`：`recovering_q`、`recov_flush_q`（冲刷 / 误预测之后"重填中"的标志，各 1 位）；`pmu`：`cnt_q[2+NUM_HPM]`（64 位）、`hpm_event_q[NUM_HPM]`（8 位）、`inhibit_q`、`counteren_q`。
 
@@ -105,11 +105,11 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 ## 8. 验证
 
-- **事件总线对模型**：`scripts/pmu_parity.sh <prog.bin> [soc_tb] [trace-model simulator]`：RTL 测试平台（`SOC_TB_PMU=1`）与模型（`PMU=1`）逐事件总数对比 tier 1 的 18 个事件，必须相等。脚本默认的模型路径是 `../trace-model-pmu/...`（旧的 PMU 工作树）。
+- **事件总线对模型**：`scripts/pmu_parity.sh <prog.bin> [core_tb] [trace-model simulator]`：RTL 测试平台（`SOC_TB_PMU=1`）与模型（`PMU=1`）逐事件总数对比 tier 1 的 18 个事件，必须相等。
 - **时间序列对齐**：`scripts/align_check.sh` / `scripts/align_check.py`、`scripts/drill_pmu.sh`：每隔 `IV` 个周期的各事件增量对比；`scripts/linux_gate.sh` 在 Linux 全程里用它（tier 1，每个区间）。
-- **计数器块的随机测试**：`tests/pmu/run.sh`（Verilator 编 `pmu.sv`，`tests/pmu/pmu_tb.cpp` 与 C++ 参考实现逐周期比较 `csr_hit / csr_rdata / csr_illegal` 和最后的计数器；`PMU_TB_MUTATE=1` 故意破坏参考实现来检查测试本身能失败）。**这个测试目前过时**：`pmu_tb.cpp` 里 `NUM_EV = 52`，而 `pmu_ev_widths.inc`（生成）有 66 个宽度、`pmu` 的事件总线是 66 条通道，数组初始化项数不一致，`ev_inc` 的打包也按 52 条；需要把 `NUM_EV` 与生成的包对齐才能再用（本次没有运行，没有验证它现在能否编译）。
-- **整核门禁**：`scripts/fm_gate.sh`、`scripts/lint_chip.sh`（事件总线在 `core_top` 里，随整核编进去）。
-- **待补**：把 `pmu` 接进 CSR 单元之后，需要一个核内的软件可见测试（读 `cycle` / `instret`、写 `mhpmevent`）；`tests/pmu` 的 `NUM_EV` 对齐。
+- **计数器块的随机测试**：`tests/pmu/run.sh`（Verilator 编 `pmu.sv`，`tests/pmu/pmu_tb.cpp` 从生成的 `pmu_ev_widths.inc` 自动推导 `NUM_EV = 66` 并带 `static_assert` 校验总线字数，与 C++ 参考实现逐周期比较 `csr_hit / csr_rdata / csr_illegal` 和 30 万拍最终计数器；`PMU_TB_MUTATE=1` 故意破坏参考实现来检查测试本身能失败）。`tests/pmu/run.sh` 实测 PASS（`num_ev=66, cycles=300000, errors=0` + mutation detected）。
+- **整核门禁**：`scripts/fm_gate.sh`、`scripts/lint_chip.sh`（事件总线在 `core_top` 里，随整核编进去；`core_tb.cpp` 经 `tb/core/pmu_ev_cfg.inc` 自动同步 `kPmuEv = 66`）。
+- **待补**：把 `pmu` 接进 CSR 单元之后，需要一个核内的软件可见测试（读 `cycle` / `instret`、写 `mhpmevent`）。
 - **未核对（继承自旧文档）**：旧文档里"RTL tier 1 与模型逐事件相等"的具体数字；`scripts/pmu_parity.sh` 只比较 tier 1。
 
 ## 9. 参数与开关速查

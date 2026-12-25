@@ -75,6 +75,8 @@ struct Model {
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
   Vpmu dut;
+  static_assert(sizeof(dut.ev_inc.m_storage) / sizeof(dut.ev_inc.m_storage[0]) == (NUM_EV * INC_W + 31) / 32,
+                "pmu_ev_widths.inc out of sync with pmu_ev_pkg::PMU_NUM_EV");
   Model m;
   m.mutate = std::getenv("PMU_TB_MUTATE") != nullptr;
   std::mt19937_64 rng(12345);
@@ -93,7 +95,6 @@ int main(int argc, char **argv) {
       uint32_t v = (rng() % 3 == 0) ? (uint32_t)(rng() & ((1u << EV_W[e]) - 1)) : 0;
       if (e == 0) v = 1;
       inc[e] = (uint8_t)v;
-      for (int b = 0; b < INC_W; b++) dut.ev_inc[(e * INC_W + b) / 32] = 0;
     }
     // pack the bus (PMU_NUM_EV lanes of INC_W bits, lane 0 at the bottom)
     for (int w = 0; w < (NUM_EV * INC_W + 31) / 32; w++) dut.ev_inc[w] = 0;
@@ -121,6 +122,6 @@ int main(int argc, char **argv) {
     uint32_t exp = hi ? (uint32_t)(m.cnt[i] >> 32) : (uint32_t)m.cnt[i];
     if (dut.csr_rdata != exp) { std::printf("FINAL MISMATCH counter %d %s: dut %#x model %#x\n", i, hi ? "hi" : "lo", dut.csr_rdata, exp); errors++; }
   }
-  std::printf("PMU_TB %s cycles=%ld errors=%ld\n", errors ? "FAIL" : "PASS", cycles, errors);
+  std::printf("PMU_TB %s num_ev=%d cycles=%ld errors=%ld\n", errors ? "FAIL" : "PASS", NUM_EV, cycles, errors);
   return errors ? 1 : 0;
 }
