@@ -1,0 +1,29 @@
+[tasks]
+prove
+gap_check
+
+[options]
+prove: mode prove
+prove: depth 4
+gap_check: mode bmc
+gap_check: depth 6
+gap_check: expect fail
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove: read_slang --top lsu_lrsc_formal -DFORMAL -DSYNTHESIS ttg_cfg_pkg.sv ttg_util_pkg.sv memcpu_pkg.sv dis_pkg.sv lp_pkg.sv lsu_lrsc.sv lp_rsv.sv lsu_lrsc_formal.sv
+gap_check: read_slang --top lsu_lrsc_formal -DFORMAL -DSYNTHESIS -DCHECK_STORE_INVAL_GAP ttg_cfg_pkg.sv ttg_util_pkg.sv memcpu_pkg.sv dis_pkg.sv lp_pkg.sv lsu_lrsc.sv lp_rsv.sv lsu_lrsc_formal.sv
+prep -top lsu_lrsc_formal
+
+[files]
+../../../rtl/common/ttg_cfg_pkg.sv
+../../../rtl/common/ttg_util_pkg.sv
+../../../rtl/memsys/memcpu_pkg/memcpu_pkg.sv
+../../../rtl/backend/dispatch/dis_pkg.sv
+../../../rtl/backend/lsu/lp_pkg.sv
+../../../rtl/backend/lsu/lsu_lrsc.sv
+../../../rtl/backend/lsu/lp_rsv.sv
+lsu_lrsc_formal.sv
