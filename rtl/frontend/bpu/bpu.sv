@@ -184,6 +184,33 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .sram_cfg(sram_cfg)
   );
 
+  // Wave 8 C2a: pure-FF 256x10b shadow of u_rf_rec[*].ck.head + 16x10b stage-1 read reg (rf_head_b_q).
+  // Splits the 256:1 read mux across Cycle T-1 (next_rf_blk[7:4]) and Cycle T (pure-FF rf_blk[3:0]),
+  // removing 370 ps 256x140 SRAM CK->Q from u_spec/u_r1_ck (540 ps 1024b ring mux) recovery path!
+  logic [FTB_RF_REC_N-1:0][HR_PTR_W-1:0] rf_head_arr_q;
+  logic [15:0][HR_PTR_W-1:0]             rf_head_b_q;
+  logic [HR_PTR_W-1:0]                   rf_head_sel;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      rf_head_arr_q <= '0;
+    end else if (d_valid && !next_rf_valid) begin
+      rf_head_arr_q[blk_seq_q[FTB_RF_REC_W-1:0]] <= r1_q.ck.head;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      rf_head_b_q <= '0;
+    end else if (next_rf_valid) begin
+      for (int b = 0; b < 16; b++) begin
+        rf_head_b_q[b] <= rf_head_arr_q[{next_rf_blk[FTB_RF_REC_W-1:4], 4'(b)}];
+      end
+    end
+  end
+
+  assign rf_head_sel = rf_head_b_q[rf_blk[3:0]];
+
 `ifndef SYNTHESIS
   if (RF_BITS > 560) begin : g_rf_bits_err
     $error("bpu: bpu_rf_rec_t width %0d exceeds 560b (4 x 256x140 budget)", RF_BITS);
@@ -203,6 +230,12 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     if (rst_n && rf_valid && (!dbg_rf_v_q || (dbg_rf_id_q != rf_blk[FTB_RF_REC_W-1:0])))
       $error("bpu: u_rf_rec 1RW pre-launch mismatch v=%0b latched=%0h actual=%0h",
              dbg_rf_v_q, dbg_rf_id_q, rf_blk[FTB_RF_REC_W-1:0]);
+    if (rst_n && dbg_rf_v_q && (rf_head_b_q[dbg_rf_id_q[3:0]] !== rf_rc.ck.head))
+      $error("bpu: rf_head shadow mismatch id=%0h shadow=%0h sram=%0h",
+             dbg_rf_id_q, rf_head_b_q[dbg_rf_id_q[3:0]], rf_rc.ck.head);
+    if (rst_n && rf_valid && (rf_head_sel !== rf_rc.ck.head))
+      $error("bpu: rf_head_sel mismatch rf_blk=%0h shadow=%0h sram=%0h",
+             rf_blk[FTB_RF_REC_W-1:0], rf_head_sel, rf_rc.ck.head);
   end
 `endif
 
@@ -439,12 +472,18 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .d_valid, .s2_ovr, .sc_patch, .ovr, .squash_n, .hold_n(ctl_hold_n), .issue, .s0_go, .pd_restore, .rep_ok
   );
 
+  ck_t rf_ck_cmd;
+  always_comb begin
+    rf_ck_cmd        = unpack_ck_slim(rf_rc.ck);
+    rf_ck_cmd.h.head = rf_head_sel;
+  end
+
   bpu_cmd u_cmd (
     .refetch, .pd_restore, .rep_ok, .ovr, .sc_ovr(sc_patch),
     .r1_ck(r1_full.ck), .s3_ck(unpack_ck_slim(r_s3_q.blk.ck)),
     .issue, .pc(pc_q), .refetch_address, .g0, .fin, .sc_fin(unpack_s3_pred(r_s3_q.s3_fin)),
     .pd_ck, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
-    .rf_ck_rec(unpack_ck_slim(rf_rc.ck)), .rf_type, .rf_pc, .rf_is_rvc,
+    .rf_ck_rec(rf_ck_cmd), .rf_type, .rf_pc, .rf_is_rvc,
     .h_mode, .h_ck, .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val, .pc_d,
     .hr_mode, .hr_ck, .hr_push_n, .hr_push_bits, .rr_mode, .rr_ck, .rr_op, .rr_val
   );
@@ -562,7 +601,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
         r_s3_q.rec_id           <= r_s3_d.rec_id;
         r_s3_q.sc_pred_mask     <= r_s3_d.sc_pred_mask;
         r_s3_q.sc_low_conf_mask <= r_s3_d.sc_low_conf_mask;
-        r_s3_q.can_skip_mask    <= r_s3_d.can_skip_mask;
+        r_s3_q.s3_in_rng        <= r_s3_d.s3_in_rng;
+        r_s3_q.s3_final_dir     <= r_s3_d.s3_final_dir;
         r_s3_q.blk              <= r_s3_d.blk;
         r_s3_q.s3_fin           <= r_s3_d.s3_fin;
         r_s3_q.s3_pred_dir      <= r_s3_d.s3_pred_dir;
@@ -591,7 +631,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign s2_wr_req                  = d_valid;
   assign sc_patch_en                = sc_patch;
   assign s3_valid                   = r_s3_q.valid && !refetch;
-  assign s3_can_skip_mask           = r_s3_q.can_skip_mask;
+  assign s3_can_skip_mask           = bpu_s3_can_skip_mask(r_s3_q);
   assign s2_base_pc                 = r1_full.base;
   assign predict_next_fetch_address = sc_patch ? r_s3_q.s3_fin.next : fin.next;
   assign out_pred_dir               = sc_patch ? r_s3_q.s3_pred_dir : s2_pred_dir;

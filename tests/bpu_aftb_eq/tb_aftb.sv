@@ -67,7 +67,7 @@ module tb_aftb;
     .s2_bnd_o(), .s2_nslots_o(), .s2_in_rng_o(), .s2_win_o(),
     .s2_slot_off_o(), .s2_slot_ty_o(), .s2_slot_next_o(), .s2_slot_hbits_o(),
     .s2_slot3_ras_op_o(), .s2_slot3_ras_val_o(), .s2_slot3_rvc_o(), .s2_slot_is_bwd_o(),
-    .out_pred_dir(), .out_alt_pred(), .out_pcpn(), .out_blk_id()
+    .out_pred_dir(), .out_blk_id()
   );
 
   // ---- Golden Reference 1: Behavioral bpu_aftb (mirrors BpuFtb.h + BPU_pipe.h) ----
