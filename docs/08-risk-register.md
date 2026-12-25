@@ -19,7 +19,7 @@
 | # | 内容 | 等级 | 说明 |
 |---|---|---|---|
 | A-1 | **非对齐访存未按 RISC-V 规范上报 cause 4/6 异常** | 已关闭 | 2026-12-25 批次 2 三仓同步闭环：非对齐 Load/Store/AMO 统一上报 `cause=4/6` 异常（早于页错优先级、支持 `medeleg[4/6]` 与 `mtval`/`stval`=VA），覆盖 `priv_isa_tier1` T04 与全量门禁 |
-| A-2 | **物理地址限 32 位（4 GiB）**：`ptw_walk` 与 `trace-model`/`function-model` 统一对 `PA >= 4 GiB`（`pte[53:30] != 0`）上报 Page Fault（不再静默截断），暂不支持标准 Sv39 56-bit PA | 低 | 当前平台内存 ≤ 2 GiB，暂不影响（`PA36` 64 GiB 扩容分支待择机合入） |
+| A-2 | **物理地址限 32 位（4 GiB）** | 已关闭 | 2026-12-25 三仓同步合入 `PA36`（`PA_BITS=36`、`PPN_BITS=24`、`PA_LINE_BITS=30`、64 GiB 物理地址空间 / 62 GiB DDR `0x0_8000_0000..0xF_FFFF_FFFF`）：`ptw_walk` 与 `trace-model`/`function-model` 统一对 `PA >= 64 GiB`（`pte[53:34] != 0`）上报 Page Fault，`sv39_pa36` 高物理地址翻译与 `priv_csr_trap` D22 全通，解封 6 GiB 级 SPEC17 官方 `refrate`（如 `525.x264_r`） |
 | A-3 | **CSR 与特权级精简**：已实现 39 个 CSR 表项（28 核心 + RVA22/23 轻量扩展 11 项：`menvcfg`/`senvcfg`/`stimecmp`/`mcounteren`/`scounteren`/`mcountinhibit`/`mcycle`/`minstret`/`cycle`/`time`/`instret`，Priv v1.12 + `Sstc`/`Zicntr`），缺 `hpmcounter3..31` 软件暴露、PMP、Access Fault（cause 1/5/7）、Debug Module | 低 | 跑通 OpenSBI + Linux 5.15（识别 Priv v1.12 与 `sstc`），流片前按需补齐 PMP / Debug |
 | A-4 | **LLC 局部路径未充分压力覆盖（已补定向闭环）**：2026-12-25 新增 `programs/directed/l3_bypass_wr.S` 覆盖 4 slice × 高低 32B 拍旁路写/读（`l3_slice.sv` `L3_OP_BYPASS_WR` 32 命中、高 32B 拍 `L547` 16 命中、`L3_OP_BYPASS_RD` 707 命中，`l3_slice.sv` 翻转覆盖由 `70.43%` 升至 `80.18%`），`tests/l3_wave2_eq`（2500 ops 仿真及 `-DSYNTHESIS`）全通；`stall_lookup_on_table_busy` 仍主要靠断言与单模块随机台守护 | 低 | 旁路写/高半行拍与脏 RMW 已由定向测试及 `l3_wave2_eq` 实测覆盖 |
 | A-5 | **`core_tile_mem.sv` 外设 AXI 旁路读数据未寄存缺陷** | 已关闭 | 2026-12-25 批次 2 修复：`core_tile_mem.sv` 新增与 `ad_resp_valid[1]` 对齐的 1 拍寄存 `pa_rd_resp_data_q`（0 周期变化），并在 `l3_bypass_wr.S` 补齐 32/16/8-bit 低/高 32B 拍读回值自检通过 |

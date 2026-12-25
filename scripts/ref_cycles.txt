@@ -71,6 +71,7 @@
 # 2026-12-20 regen_refs.sh: trace-model a135ed8 default; Wave 4E Rec-F (4B x 4R INT PRF + AGU5/STD2 dedup)
 # 2026-12-22 regen_refs.sh: trace-model ae34819 default; Wave 6 + FU Rewrite (ae34819)
 # 2026-12-25 regen_refs.sh: trace-model 2c09e90 default; batch2 (1f34415): Tier-1 ISA + RVA22/23 light + V-1 + MDP PMU
+# 2026-12-25 regen_refs.sh: trace-model 10d66bb default; PA36 64GiB (D22 PA>=64GiB in priv_csr_trap)
 1585 add/add.bin
 1529 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
@@ -95,7 +96,7 @@
 3839 directed/memspec_pf.bin
 2077 directed/memspec_storeset.bin
 2233 directed/memspec_vio.bin
-27147 directed/priv_csr_trap.bin
+27132 directed/priv_csr_trap.bin
 40780 directed/priv_d09_wbuf_race.bin
 6179 directed/priv_irq_platform.bin
 28647 directed/priv_isa_tier1.bin
