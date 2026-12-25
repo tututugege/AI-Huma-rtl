@@ -39,18 +39,23 @@ module cec_prf_bank_arb
       pair_eq[k] = (req_preg[2*k] == req_preg[2*k + 1]);
   end
 
-  // Instantiate BOTH PRE_DEC=1 (Wave 7C production) and PRE_DEC=0
+  // Instantiate BOTH PRE_DEC=1 (Wave 8 production: PRE_PAIR_MASK=6'b111100) and PRE_DEC=0
   logic [NBANK*K*ROW_LO_N-1:0] d1_lo, d0_lo;
   logic [NBANK*K*ROW_HI_N-1:0] d1_hi, d0_hi;
   logic [NBANK*K-1:0]          d1_sel [NREQ], d0_sel [NREQ];
   logic [NREQ-1:0]             d1_ok, d0_ok;
 
-  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_dut_pre (
-    .req_valid(req_valid), .req_preg(req_preg), .req_bank_oh(req_bank_oh), .pair_eq(pair_eq),
+  prf_bank_arb #(
+    .NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N),
+    .PRE_DEC(1'b1), .PRE_PAIR_MASK({{(PAIR_N/2-2){1'b1}}, 2'b00})
+  ) u_dut_pre (
+    .req_valid(req_valid), .req_preg(req_preg), .req_bank_oh(req_bank_oh),
+    .pair_eq(pair_eq),
     .bank_rd_lo(d1_lo), .bank_rd_hi(d1_hi), .rd_sel(d1_sel), .req_ok(d1_ok)
   );
   prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b0)) u_dut_nopre (
-    .req_valid(req_valid), .req_preg(req_preg), .req_bank_oh(req_bank_oh), .pair_eq(pair_eq),
+    .req_valid(req_valid), .req_preg(req_preg), .req_bank_oh(req_bank_oh),
+    .pair_eq(pair_eq),
     .bank_rd_lo(d0_lo), .bank_rd_hi(d0_hi), .rd_sel(d0_sel), .req_ok(d0_ok)
   );
 

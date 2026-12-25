@@ -412,9 +412,18 @@ module prf
     );
   end
 
-  // ---- F/D: FP register file ----
+  // ---- F/D: FP register file (EXP-121: prune dead Port 15 fsrc3 read port; 11R -> 10R) ----
   localparam int FP_LANES = ISSUE_WIDTH - IQ_FP_PORT_BASE;
-  localparam int NRD      = 3 * FP_LANES + LSU_SDU_COUNT;
+  function automatic bit lane_has_fsrc3(int i);
+    return lane_is_fp(i) && isu_pkg::port_has(isu_pkg::MASK_FMA, i);
+  endfunction
+  function automatic int fp_rd_count();
+    int n = 0;
+    for (int q = 0; q < NIP; q++)
+      n += lane_is_fp(q) ? (lane_has_fsrc3(q) ? 3 : 2) : (lane_is_std(q) ? 1 : 0);
+    return n;
+  endfunction
+  localparam int NRD      = fp_rd_count();
   function automatic int wl_fpu_rank(int l);
     int n = 0;
     for (int k = 0; k < l; k++) n += int'(wl_fpu(k));
@@ -422,7 +431,8 @@ module prf
   endfunction
   function automatic int fp_rd_base(int i);
     int n = 0;
-    for (int q = 0; q < i; q++) n += lane_is_fp(q) ? 3 : (lane_is_std(q) ? 1 : 0);
+    for (int q = 0; q < i; q++)
+      n += lane_is_fp(q) ? (lane_has_fsrc3(q) ? 3 : 2) : (lane_is_std(q) ? 1 : 0);
     return n;
   endfunction
 
@@ -434,13 +444,17 @@ module prf
       localparam int B = fp_rd_base(i);
       assign fp_rd_en[B]     = iss2prf_uop[i].src1_en && iss2prf_uop[i].src1_fp;
       assign fp_rd_en[B+1]   = iss2prf_uop[i].src2_en && iss2prf_uop[i].src2_fp;
-      assign fp_rd_en[B+2]   = iss2prf_uop[i].src3_en;
       assign fp_rd_preg[B]   = iss2prf_uop[i].src1_preg;
       assign fp_rd_preg[B+1] = iss2prf_uop[i].src2_preg;
-      assign fp_rd_preg[B+2] = iss2prf_uop[i].src3_preg;
-      assign fsrc1[i]      = fp_rd_data[B];
-      assign fsrc2[i]      = fp_rd_data[B+1];
-      assign fsrc3[i]      = fp_rd_data[B+2];
+      assign fsrc1[i]        = fp_rd_data[B];
+      assign fsrc2[i]        = fp_rd_data[B+1];
+      if (lane_has_fsrc3(i)) begin : g_fsrc3
+        assign fp_rd_en[B+2]   = iss2prf_uop[i].src3_en;
+        assign fp_rd_preg[B+2] = iss2prf_uop[i].src3_preg;
+        assign fsrc3[i]        = fp_rd_data[B+2];
+      end else begin : g_no_fsrc3
+        assign fsrc3[i] = '0;
+      end
     end else if (lane_is_std(i)) begin : g_std_lane
       localparam int B = fp_rd_base(i);
       assign fp_rd_en[B]   = iss2prf_uop[i].src2_en && iss2prf_uop[i].src2_fp;
@@ -524,6 +538,12 @@ module prf
     for (int l = WB_FP_BASE; l < WL - 1; l++)
       if (wb_wen_q[l] && wb_dest_preg_q[l] < PRF_IDX_WIDTH'(FP_TAG_BASE))
         $error("prf: FP lane %0d wrote INT preg %0d", l, wb_dest_preg_q[l]);
+    for (int i = IQ_FP_PORT_BASE; i < NIP; i++) begin
+      if (!lane_has_fsrc3(i)) begin
+        assert (!(iss2prf_valid[i] && iss2prf_uop[i].src3_en))
+          else $error("prf: non-FMA FP port %0d issued uop with src3_en=1 (op=%0d)", i, iss2prf_uop[i].op);
+      end
+    end
     for (int r = 0; r < N_INT_RD; r++) begin
       assert (iss2prf_rf_req_valid[r] == rf_req_ref_chk[r])
         else $error("prf: W7-C pre-reg rf_req_valid[%0d]=%0b != ref=%0b",

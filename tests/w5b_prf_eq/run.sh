@@ -37,7 +37,7 @@ if [ "$DO_FAULT" = 1 ]; then
   NVEC=2000
   mut="$OUT/mut1"; rm -rf "$mut" && mkdir -p "$mut"
   cp "$ROOT/rtl/backend/prf"/*.sv "$mut/"
-  sed -i 's/assign lsu_en   = (src_ok && !use_fu) ? lsu_hits : '\''0;/assign lsu_en   = '\''0;/' "$mut/prf_bypass.sv"
+  sed -i 's/lsu_en\[i\]     = lsu_byp_valid\[i\] && lsu_tag_ok\[i\];/lsu_en[i]     = 1'\''b0;/' "$mut/prf_bypass.sv"
   if run_cfg fi_lsu "$mut" -DSYNTHESIS > "$OUT/fi1.log" 2>&1; then
     echo "ERROR: fi_lsu not caught!" >&2; exit 1
   fi
@@ -45,7 +45,7 @@ if [ "$DO_FAULT" = 1 ]; then
 
   mut="$OUT/mut1b"; rm -rf "$mut" && mkdir -p "$mut"
   cp "$ROOT/rtl/backend/prf"/*.sv "$mut/"
-  sed -i 's/assign fu_en    = src_ok ? fu_sel : '\''0;/assign fu_en    = '\''0;/' "$mut/prf_bypass.sv"
+  sed -i 's/assign fu_en   = src_ok ? fu_sel : '\''0;/assign fu_en   = '\''0;/' "$mut/prf_bypass.sv"
   if run_cfg fi_fu "$mut" -DSYNTHESIS > "$OUT/fi1b.log" 2>&1; then
     echo "ERROR: fi_fu not caught!" >&2; exit 1
   fi

@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
 
+> **2026-12-25 Wave 8 `W8-D`（`ftq_ptr.sv` 0-cycle `commit_trap_off` 代数因子化 + `flush_now` 末级 MUX 提升，破除 `#19` `660 ps` 路径）**：
+> - Wave 7 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `#19`（`1.028 ns`, 34 级：`u_rob/rd_onehot_q → commit_trap_off → ftq_ptr/empty_blk_q[23]`）在 `ftq_ptr` 内耗 `660 ps`（24 级），根因是 `commit_trap_off != '0` 串联 `+1 → comm_step1 → cm_span → 64×6b <` 比较器；
+> - 利用恒等式将 `[comm_ptr_q, commit_ftq_idx[0] + trap_nz)` 清零代数改写为在无 `commit_trap_off` 依赖下并行预算 `clr_fl0`（`[comm_ptr_q, F)`）与 `clr_fl1 = (&fl_span0) ? '0 : (clr_fl0 | (1 << F))`（显式覆盖 `F == comm_ptr_q - 1` 回绕使任意输入严格位精确），再由 `trap_nz = |commit_trap_off` 在单级 2:1 MUX 选出清零掩码与 `comm_ptr_fl`；同步将 `flush_now` 提升至 `clr_s0_eff`/`pd_flush` 之前的单一 MUX2（保留 `pd_flush` 在最末级 MUX2）。
+> - **12nm 商用工艺真实 DC A/B（`ftq_ibuf`, `clk=0.667 ns`, `ULVT=0`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`）**：`#19` `rob_commit_uop_ftq_offset[0] → u_ptr/empty_blk_q` 由 `1.05 ns`（slack `-0.43 ns`）降至 **`0.81 ns`（slack `-0.20 ns`, `-240 ps`）**；整块 `ftq_ibuf` WNS `-0.45 → -0.45 ns`（0 退化）、违例路径 `17,037 → 16,912`（`-125`）、Cell Area **`48,794.04 → 48,721.25 µm²`（`-72.78 µm²`）**、DRC `0/0`。外部端口 0 变化，经无约束 Yosys CEC `w8d_ftq_ptr` 穷举 `PROVED_UNSAT`（`fi_w8d_ftq_ptr` `SAT_CEX`）、`w75c_ftq_ibuf_eq` 8/8、`exp109_ftq_brq_eq` 6/6 与整核 `fm_gate 85/85`（`cycle_diffs=0`）验证。
+
 > **2026-12-25 Wave 7.5 `W7.5-C`（`ibuf` 8-Bank 预寄存一热读窗 + 1 门连续前缀弹出 + 无加法器写压紧 + 无 XOR 旁路一热归并 + `idu` 扁平窗判定 + `ftq_ptr`/`ftq_pc`/`ftq_bpu` `bpu_ptr_oh_q` 零门旋转与 `pd_flush` 末级因子化，严格 0 周期）**：
 > - 针对 Wave 6 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `ftq_ibuf`+`idu` 的双主墙及 `front2ftq_valid`/`fe2ftq_pd[flush]` 关键路径：
 >   1. **`ibuf` 8-Bank × 8-Line 一热读窗 + 预寄存空/有效标志（Wall 1 发射端 `0.60 ns`）**：将 `entry_q[64]` 组织为 8 Bank × 8 Line 并预寄存紧凑状态 `head_line_oh_q[8]`（8 FF）、`head_rot_oh_q[8]`（8 FF）、`is_empty_q`（1 FF）、`buf_valid_q[8]`（8 FF），以两级平坦 8:1 一热选路（`u_bpay`/`u_rpay`、`u_bftq`/`u_rftq`）替换 8 路 64:1 选路与 6 位加法器，同时将 `idu_consume_fire` 驱动寄存器压至 32 FF；

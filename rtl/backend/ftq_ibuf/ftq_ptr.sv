@@ -170,115 +170,95 @@ module ftq_ptr import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 `endif
 
   // Compute all next-state values assuming pd_flush==0, then factor late pd_flush to a single final gate/MUX2.
+  // Wave 8 W8-D (C10): factor |commit_trap_off completely out of comm_step1/cm_span/64x6b comparators by
+  // pre-computing clr_fl0 = [comm_ptr_q, commit_ftq_idx[0]) and clr_fl1 = (&fl_span0) ? '0 : (clr_fl0 | oh_f0),
+  // selecting via trap_nz at a single MUX2 and hoisting flush_now to the final MUX2 before clr_s0_eff/pd_flush.
   logic [W-1:0]        bpu_ptr_no_pdfl, ifu_ptr_no_pdfl, s2_ptr_no_pdfl;
   logic [FTQ_SIZE-1:0] bpu_oh_no_pdfl, eb_no_pdfl;
   logic                pd_flush_act;
   logic [FTQ_SIZE-1:0] clr_pd_mask;
 
   always_comb begin
-    logic [W-1:0]        recover_tail, disc_rec, disc_fl;
-    logic                last_cm_v, skip_empty, eb_at_comm1;
-    logic [W-1:0]        last_cm_idx, comm_step1, cm_span;
-    logic [FTQ_SIZE-1:0] eb_no_s0;
+    logic [W-1:0]        recover_tail, disc_rec, disc_fl, pd_ptr_norm;
+    logic                last_cm_v, skip_empty, eb_at_comm1, trap_nz, fl_wrap63, take_fl_or_rec;
+    logic [W-1:0]        last_cm_idx, comm_step1_norm, cm_span_norm, comm_ptr_norm;
+    logic [W-1:0]        fl_span0, comm_fl_t0, comm_fl_t1, comm_ptr_fl;
+    logic [FTQ_SIZE-1:0] eb_flush, eb_rec, eb_after_pd, eb_norm_pre, eb_fl_pre, eb_body_pre;
+    logic [FTQ_SIZE-1:0] clr_norm, oh_f0, clr_fl0, clr_fl1, clr_fl;
 
     train_ptr_d     = train_active && train_adv ? (train_ptr_q + W'(1)) : train_ptr_q;
-    comm_ptr_d      = comm_ptr_q;
-    pd_ptr_d        = pd_ptr_q;
-    s2_ptr_no_pdfl  = s2_ptr_q;
-    ifu_ptr_no_pdfl = ifu_ptr_q;
-    bpu_ptr_no_pdfl = bpu_ptr_q;
-    bpu_oh_no_pdfl  = bpu_ptr_oh_q;
-    eb_no_s0        = empty_blk_q;
-    eb_no_pdfl      = empty_blk_q;
-    last_cm_v       = 1'b0;
-    last_cm_idx     = '0;
-    comm_step1      = '0;
-    cm_span         = '0;
-    skip_empty      = 1'b0;
-    eb_at_comm1     = 1'b0;
-`ifndef SYNTHESIS
-    sva_check_skip  = 1'b0;
-    sva_comm_step1  = '0;
-    sva_eb_at_comm1 = 1'b0;
-`endif
+    recover_tail    = recover_idx + W'(1);
+    disc_rec        = bpu_ptr_q - recover_tail;
+    disc_fl         = bpu_ptr_q - comm_ptr_q;
+    pd_ptr_norm     = pd_ptr_q + W'(pd_fire);
 
-    recover_tail = recover_idx + W'(1);
-    disc_rec     = bpu_ptr_q - recover_tail;
-    disc_fl      = bpu_ptr_q - comm_ptr_q;
+    // 1. Flush & mispredict-recover empty_blk masks (pure FF inputs)
+    eb_flush = empty_blk_q;
+    eb_rec   = empty_blk_q;
+    for (int i = 0; i < FTQ_SIZE; i++) begin
+      if ((W'(i) - comm_ptr_q) < disc_fl)    eb_flush[i] = 1'b0;
+      if ((W'(i) - recover_tail) < disc_rec) eb_rec[i]   = 1'b0;
+    end
 
-    if (flush) begin
-      // Preserve [train_ptr .. comm_ptr-1] for in-place BPU training drain; discard >= comm_ptr
-      comm_ptr_d      = comm_ptr_q;
-      pd_ptr_d        = comm_ptr_q;
-      s2_ptr_no_pdfl  = comm_ptr_q;
-      ifu_ptr_no_pdfl = comm_ptr_q;
-      bpu_ptr_no_pdfl = comm_ptr_q;
-      bpu_oh_no_pdfl  = FTQ_SIZE'(1) << comm_ptr_q;
-      for (int i = 0; i < FTQ_SIZE; i++) begin
-        if ((W'(i) - comm_ptr_q) < disc_fl) eb_no_s0[i] = 1'b0;
-      end
-      eb_no_pdfl = eb_no_s0;
-    end else if (recover && !flush_now) begin
-      comm_ptr_d      = comm_ptr_q;
-      pd_ptr_d        = recover_tail;
-      s2_ptr_no_pdfl  = recover_tail;
-      ifu_ptr_no_pdfl = recover_tail;
-      bpu_ptr_no_pdfl = recover_tail;
-      bpu_oh_no_pdfl  = FTQ_SIZE'(1) << recover_tail;
-      for (int i = 0; i < FTQ_SIZE; i++) begin
-        if ((W'(i) - recover_tail) < disc_rec) eb_no_s0[i] = 1'b0;
-      end
-      eb_no_pdfl = eb_no_s0;
-    end else begin
-      // 1-3. Pointer updates (S0 allocate/drop, IFU pop, S2 fill, PD fire; pd_flush applied after)
-      pd_ptr_d        = pd_ptr_q + W'(pd_fire);
-      bpu_ptr_no_pdfl = bpu_after_s0;
-      bpu_oh_no_pdfl  = bpu_oh_after_s0;
-      ifu_ptr_no_pdfl = ifu_ptr_q + W'(s0_ifu_pop);
-      s2_ptr_no_pdfl  = s2_ptr_q  + W'(s2_wr_en);
+    // 2. Shared PD write into empty_blk (applies to both normal and flush_now paths)
+    eb_after_pd = empty_blk_q;
+    if (pd_fire) begin
+      eb_after_pd[pd_ptr_q] = pd_empty_blk;
+    end
 
-      if (pd_fire) begin
-        eb_no_s0[pd_ptr_q] = pd_empty_blk;
-      end
+    // 3a. flush_now commit retire (commit_trap_off factored out of adder & 64x6b comparators!)
+    trap_nz    = (commit_trap_off != '0);
+    fl_span0   = commit_ftq_idx[0] - comm_ptr_q;
+    fl_wrap63  = &fl_span0;
+    oh_f0      = FTQ_SIZE'(1) << commit_ftq_idx[0];
+    for (int i = 0; i < FTQ_SIZE; i++) begin
+      clr_fl0[i] = ((W'(i) - comm_ptr_q) < fl_span0);
+    end
+    clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);
+    clr_fl      = commit_valid[0] ? (trap_nz ? clr_fl1 : clr_fl0) : '0;
+    eb_fl_pre   = eb_after_pd & ~clr_fl;
+    comm_fl_t0  = commit_ftq_idx[0];
+    comm_fl_t1  = commit_ftq_idx[0] + W'(1);
+    comm_ptr_fl = commit_valid[0] ? (trap_nz ? comm_fl_t1 : comm_fl_t0) : comm_ptr_q;
 
-      // 4. ROB commit retire (decoupled from late s0_drop_tail_n / s0_wr_en / pd_flush!)
-      if (flush_now) begin
-        if (commit_valid[0]) begin
-          comm_step1 = (commit_trap_off != '0) ? (commit_ftq_idx[0] + W'(1)) : commit_ftq_idx[0];
-          cm_span    = comm_step1 - comm_ptr_q;
-          for (int i = 0; i < FTQ_SIZE; i++) begin
-            if ((W'(i) - comm_ptr_q) < cm_span) eb_no_s0[i] = 1'b0;
-          end
-          comm_ptr_d = comm_step1;
-        end
-        eb_no_pdfl = eb_no_s0 & ~clr_s0_eff;
-      end else begin
-        last_cm_v   = 1'b0;
-        last_cm_idx = comm_ptr_q;
-        for (int k = 0; k < COMMIT_WIDTH; k++) begin
-          if (commit_valid[k] && commit_is_last[k]) begin
-            last_cm_v   = 1'b1;
-            last_cm_idx = commit_ftq_idx[k];
-          end
-        end
-        comm_step1 = last_cm_v ? (last_cm_idx + W'(1)) : comm_ptr_q;
-        cm_span    = comm_step1 - comm_ptr_q;
-        for (int i = 0; i < FTQ_SIZE; i++) begin
-          if ((W'(i) - comm_ptr_q) < cm_span) eb_no_s0[i] = 1'b0;
-        end
-        // Retiring ROB tail comm_step1 (< pd_ptr_d) cannot alias S0/pd_flush speculative tail clears.
-        eb_at_comm1 = (pd_fire && (comm_step1 == pd_ptr_q)) ? pd_empty_blk : empty_blk_q[comm_step1];
-        skip_empty  = (comm_step1 != pd_ptr_d) && eb_at_comm1;
-        if (skip_empty) eb_no_s0[comm_step1] = 1'b0;
-        comm_ptr_d  = comm_step1 + W'(skip_empty);
-        eb_no_pdfl  = eb_no_s0 & ~clr_s0_eff;
-`ifndef SYNTHESIS
-        sva_check_skip  = (comm_step1 != pd_ptr_d);
-        sva_comm_step1  = comm_step1;
-        sva_eb_at_comm1 = eb_at_comm1;
-`endif
+    // 3b. Normal commit retire (decoupled from late s0_drop_tail_n / s0_wr_en / pd_flush!)
+    last_cm_v   = 1'b0;
+    last_cm_idx = comm_ptr_q;
+    for (int k = 0; k < COMMIT_WIDTH; k++) begin
+      if (commit_valid[k] && commit_is_last[k]) begin
+        last_cm_v   = 1'b1;
+        last_cm_idx = commit_ftq_idx[k];
       end
     end
+    comm_step1_norm = last_cm_v ? (last_cm_idx + W'(1)) : comm_ptr_q;
+    cm_span_norm    = comm_step1_norm - comm_ptr_q;
+    for (int i = 0; i < FTQ_SIZE; i++) begin
+      clr_norm[i] = ((W'(i) - comm_ptr_q) < cm_span_norm);
+    end
+    // Retiring ROB tail comm_step1 (< pd_ptr_norm) cannot alias S0/pd_flush speculative tail clears.
+    eb_at_comm1   = (pd_fire && (comm_step1_norm == pd_ptr_q)) ? pd_empty_blk : empty_blk_q[comm_step1_norm];
+    skip_empty    = (comm_step1_norm != pd_ptr_norm) && eb_at_comm1;
+    eb_norm_pre   = eb_after_pd & ~clr_norm;
+    if (skip_empty) eb_norm_pre[comm_step1_norm] = 1'b0;
+    comm_ptr_norm = comm_step1_norm + W'(skip_empty);
+
+    // 4. Final selection with flush_now hoisted to MUX2 ahead of clr_s0_eff / pd_flush
+    take_fl_or_rec  = flush || (recover && !flush_now);
+    eb_body_pre     = flush_now ? eb_fl_pre : eb_norm_pre;
+    eb_no_pdfl      = take_fl_or_rec ? (flush ? eb_flush : eb_rec) : (eb_body_pre & ~clr_s0_eff);
+    comm_ptr_d      = flush ? comm_ptr_q : (flush_now ? comm_ptr_fl : (recover ? comm_ptr_q : comm_ptr_norm));
+    pd_ptr_d        = flush ? comm_ptr_q : ((recover && !flush_now) ? recover_tail : pd_ptr_norm);
+    bpu_ptr_no_pdfl = flush ? comm_ptr_q : ((recover && !flush_now) ? recover_tail : bpu_after_s0);
+    bpu_oh_no_pdfl  = flush ? (FTQ_SIZE'(1) << comm_ptr_q)
+                            : ((recover && !flush_now) ? (FTQ_SIZE'(1) << recover_tail) : bpu_oh_after_s0);
+    ifu_ptr_no_pdfl = flush ? comm_ptr_q : ((recover && !flush_now) ? recover_tail : (ifu_ptr_q + W'(s0_ifu_pop)));
+    s2_ptr_no_pdfl  = flush ? comm_ptr_q : ((recover && !flush_now) ? recover_tail : (s2_ptr_q  + W'(s2_wr_en)));
+
+`ifndef SYNTHESIS
+    sva_check_skip  = !flush && !recover && !flush_now && (comm_step1_norm != pd_ptr_norm);
+    sva_comm_step1  = comm_step1_norm;
+    sva_eb_at_comm1 = eb_at_comm1;
+`endif
   end
 
   // Late pd_flush final MUX2 (zero gating ahead of pd_flush!)

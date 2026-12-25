@@ -107,6 +107,9 @@ alu|g2|smt|cec_alu|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_to_idx.
 fp_i2f_core|g2|smt|cec_fp_i2f_core|1|-|rtl/backend/exu_fu/fp_i2f_core.sv tests/cec/cec_fp_i2f_core.sv
 rob_w7e_comb|g2|smt|cec_rob_w7e_comb|1|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_mux.sv rtl/backend/rob/rob_wb_decode.sv rtl/backend/rob/rob_entry.sv rtl/backend/rob/rob_trap_ctrl.sv tests/cec/cec_rob_w7e_comb.sv
 ren_comb|g2|smt|cec_ren_comb|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_to_idx.sv rtl/common/ttg_onehot_mux.sv rtl/backend/ren/ren_last_write.sv rtl/backend/ren/ren_elim_sel.sv rtl/backend/ren/ren_dep_check.sv rtl/backend/ren/ren_handshake.sv tests/cec/cec_ren_comb.sv
+w8d_busy_table|g2|smt|cec_w8d_busy_table|1|-|rtl/backend/dispatch/dispatch_busy_table.sv tests/cec/cec_w8d_busy_table.sv
+w8d_wake_bus|g2|smt|cec_w8d_wake_bus|0|-|rtl/backend/isu/isu_wake_bus.sv tests/cec/cec_w8d_wake_bus.sv
+w8d_ftq_ptr|g2|smt|cec_w8d_ftq_ptr|1|-|rtl/common/ttg_onehot_mux.sv rtl/backend/ftq_ibuf/ftq_ptr.sv tests/cec/cec_w8d_ftq_ptr.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -127,6 +130,9 @@ fi_isu_iq_select@@@isu_iq_select_ld0@@@rtl/backend/isu/isu_iq_select.sv@@@assign
 fi_mul_core_cpa@@@mul_core_struct@@@rtl/backend/exu_fu/mul_core.sv@@@assign s1_d[b - 1] = pp[0] ^ {(gg[LV_CS][BW_CS-2:0] | pp[LV_CS][BW_CS-2:0]), 1'b1};@@@assign s1_d[b - 1] = pp[0] ^ {(gg[LV_CS][BW_CS-2:0] | pp[LV_CS][BW_CS-2:0]), 1'b0};@@@Flip Carry-Select CPA cin=1 LSB
 fi_div_core_qds@@@div_core_arith@@@rtl/backend/exu_fu/div_core.sv@@@3'd7: begin mm1 = -7'sd24; m0 = -7'sd9; m1 = 7'sd7; m2 = 7'sd23; end@@@3'd7: begin mm1 = -7'sd24; m0 = -7'sd9; m1 = 7'sd7; m2 = 7'sd19; end@@@Corrupt SRT-4 QDS table m2 threshold (idx=7)
 fi_fp_fma_cpa@@@fp_fma_cpa_lza@@@rtl/backend/exu_fu/fp_fma_core.sv@@@c1   = {gg[KS_LV][CW-2:0] | pp[KS_LV][CW-2:0], 1'b1};@@@c1   = {gg[KS_LV][CW-2:0] | pp[KS_LV][CW-2:0], 1'b0};@@@Flip 164-bit dual-output Kogge-Stone sum1 LSB
+fi_w8d_busy_table@@@w8d_busy_table@@@rtl/backend/dispatch/dispatch_busy_table.sv@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11]);@@@Drop wk_hit[12] in dispatch_busy_table 4-ary tree
+fi_w8d_wake_bus@@@w8d_wake_bus@@@rtl/backend/isu/isu_wake_bus.sv@@@assign wbp_or =  hit[N-2] | hit[N-1];@@@assign wbp_or =  hit[N-2];@@@Drop hit[N-1] in isu_wake_bus 4-ary tree
+fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);@@@clr_fl1     = clr_fl0 | oh_f0;@@@Drop wrap-63 guard in ftq_ptr flush_now clear mask
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then
