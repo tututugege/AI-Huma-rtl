@@ -2,9 +2,9 @@
 # linux_segments_cmp.sh <core_tb> <trace-model simulator> <ckpt-dir> <out-dir> [cycles-per-segment=4000000]
 # Linux check in parallel windows, RTL against the trace-model: every ckpt_special_sNN_*.gz in <ckpt-dir> (function-model `--mode special-ckpt`) is restored
 # on both the RTL SoC (ckpt2image.py + ckpt2stub.py, SOC_TB_STUB, per-commit function-model check) and the trace-model (`--mode ckpt --restore-stub`), both cold,
-# and run for the same number of cycles.  PASS per segment = no [FM] mismatch/reject line and the PT / UP fingerprints are equal (scripts/align_check.py; the
-# fingerprint cycles count from the end of the restore program on both sides).  The PMU intervals are NOT compared (PMU_CMP=1 does): they are cut by absolute cycle and the
-# restore program (running from the non-RAM boot window at 0x0) takes ~26k cycles on the RTL but ~18k on the model, so the intervals are shifted by ~8k cycles.
+# and run for the same number of cycles.  PASS per segment = no [FM] mismatch/reject line and the PT / UP fingerprints are equal (scripts/align_check.py).
+# PMU_CMP=1 also compares tier-1 PMU intervals starting from interval 0: both core_tb (SOC_TB_STUB) and trace-model (--restore-stub) defer PMU counting until the
+# restore stub's MRET commits, so PMU intervals align cleanly without skipping interval 0 (note: align_check.py ignores the last row, so PMU_CMP=1 requires at least 2 complete IV intervals).
 # Replaces the 140M-cycle run from reset as the quick Linux gate (each window needs a few minutes, windows run in parallel); the from-reset run stays the final gate.
 # The model stops at whichever comes first: MAX_INSTS committed post-stub instructions (`-c`, default 6,000,000 = 5M ckpt spacing + 1M overlap cushion; set MAX_INSTS=0 for pure cycle cap) or SIM_MAX_CYCLES (default 4,000,000 fallback cap for low-IPC tail windows). The RTL testbench uses the matching SOC_TB_ROI_INSTS + cycle cap.
 # env JOBS (default 2: the RTL testbench of build_soc64_linux.sh runs 8 threads), SEGS (list like "s03 s07", default all), MAX_INSTS (default 6000000; 0=cycle-only), IV (PMU interval, default 500000), BIN (fingerprint bin, default 1000),
@@ -30,10 +30,14 @@ one() {
   SOC_TB_STUB="$d/ck.stub" SOC_TB_FM=1 SOC_TB_SEMIHOST=1 SOC_TB_PMU=1 SOC_TB_PMU_IV=$IV SOC_TB_WARMUP_INSTS=0 SOC_TB_ROI_INSTS="${MAX_INSTS:-0}" FPR=$BIN perl -e 'alarm 14400; exec @ARGV' "$TB" "$d/ck.img" "$CYC" > "$d/rtl.out" 2> "$d/rtl.err"
   chk=$(grep -a -o '\[FM\] [0-9]* instructions checked' "$d/rtl.err" | grep -o '[0-9]*' | head -1); bad=$(grep -aE "^\[FM\].*(rtl=|rejects)" "$d/rtl.err" | wc -l | tr -d ' '); sva=$(grep -aE "(%Error:|Assertion failed)" "$d/rtl.err" | wc -l | tr -d ' ')
   if [ "${PMU_CMP:-0}" = 1 ]; then csv="$d/p_series.csv"; else csv=-; fi
-  al=$(python3 "$ROOT/scripts/align_check.py" "$d/tm.err" "$csv" "$d/rtl.out" "$d/rtl.err" "$DEF" --bin "$BIN" --skip 1 2>&1)
+  al=$(python3 "$ROOT/scripts/align_check.py" "$d/tm.err" "$csv" "$d/rtl.out" "$d/rtl.err" "$DEF" --bin "$BIN" --skip 0 2>&1)
   al_rc=$?
   echo "$al" > "$d/align.txt"; rm -f "$d/ck.img"
-  if { [ "$tm_rc" -eq 0 ] || [ "$tm_rc" -eq 3 ]; } && [ "$al_rc" -eq 0 ] && [ "${chk:-0}" -gt 100000 ] && [ "$bad" = 0 ] && [ "$sva" = 0 ] && ! echo "$al" | grep -q "first difference"; then echo "PASS $n checked=$chk"; else echo "FAIL $n tm_rc=$tm_rc align_rc=$al_rc checked=${chk:-none} mismatches=$bad sva=$sva: $(echo "$al" | grep -aE 'first difference|Error|Traceback' | head -1 | cut -c1-110)"; fi
+  pmu_ok=1
+  if [ "${PMU_CMP:-0}" = 1 ]; then
+    echo "$al" | grep -qE '^PMU series: [1-9][0-9]* intervals compared, tier-1 events equal$' || pmu_ok=0
+  fi
+  if { [ "$tm_rc" -eq 0 ] || [ "$tm_rc" -eq 3 ]; } && [ "$al_rc" -eq 0 ] && [ "$pmu_ok" -eq 1 ] && [ "${chk:-0}" -gt 100000 ] && [ "$bad" = 0 ] && [ "$sva" = 0 ] && ! echo "$al" | grep -q "first difference"; then echo "PASS $n checked=$chk"; else echo "FAIL $n tm_rc=$tm_rc align_rc=$al_rc pmu_ok=$pmu_ok checked=${chk:-none} mismatches=$bad sva=$sva: $(echo "$al" | grep -aE 'first difference|PMU series|Error|Traceback' | head -1 | cut -c1-110)"; fi
 }
 export -f one; export ROOT OUT TB TMS CYC MAX_INSTS IV BIN FM DEF PMU_CMP
 if [ -n "${SEGS:-}" ]; then for s in $SEGS; do ls "$CK"/ckpt_special_${s}_*.gz; done; else ls "$CK"/ckpt_special_s*.gz; fi | xargs -P "${JOBS:-2}" -I{} bash -c 'one {}' | sort | tee "$OUT/summary.txt"
