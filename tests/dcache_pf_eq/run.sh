@@ -41,6 +41,7 @@ for mode in $MODES; do
     "$ROOT/rtl/memsys/dcache/dcache_pf_berti_gen.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_pf_tstride.sv" \
     "$ROOT/rtl/memsys/dcache/dcache_pf.sv" \
+    "$TM_DIR/MemSubSystem/DataPrefetcher.cpp" \
     "$ROOT/tests/dcache_pf_eq/tb_dcache_pf_eq.cpp" \
     > "$OUT/$mode/build.log" 2>&1 || { tail -40 "$OUT/$mode/build.log"; exit 1; }
   echo "[$mode] run 1 (seed 0x123456789abcdef0)"

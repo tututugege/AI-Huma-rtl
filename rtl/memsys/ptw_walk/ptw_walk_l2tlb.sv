@@ -150,32 +150,32 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
   assign hit_perm  = stlb_hit ? stlb_hit_perm : sp_hit_perm;
   assign hit_level = stlb_hit ? PT_LVL_W'(0)  : sp_hit_lvl;
 
-  // ---- 3. Independent PWC lookup (L1 priority over L2) ----
+  // ---- 3. Independent PWC lookup (parallel 32-entry 1-hot CAM, L1 priority over L2) ----
+  // wr_pwc overwrites matching keys in place, guaranteeing at most one L1 and one L2 match (SVA-verified).
   wire [PT_VPN_PART_W-1:0] pwc_lk_vpn2 = pwc_lk_vpn[2 * PT_VPN_PART_W +: PT_VPN_PART_W];
   wire [PT_VPN_PART_W-1:0] pwc_lk_vpn1 = pwc_lk_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
-  logic                pwc_l1_hit, pwc_l2_hit;
+  logic [PT_PWC_N-1:0] pwc_l1_oh, pwc_l2_oh;
+  logic                pwc_l1_any, pwc_l2_any, pwc_l1_hit, pwc_l2_hit;
   logic [PT_PPN_W-1:0] pwc_l1_ppn, pwc_l2_ppn;
+
   always_comb begin
-    pwc_l1_hit = 1'b0;
-    pwc_l1_ppn = '0;
-    pwc_l2_hit = 1'b0;
-    pwc_l2_ppn = '0;
-    for (int i = PT_PWC_N - 1; i >= 0; i--) begin
-      if (pwc_lk_en && pwc_valid_q[i] && pwc_isl1_q[i] && (pwc_root_q[i] == pwc_lk_root) &&
-          (pwc_vpn2_q[i] == pwc_lk_vpn2) && (pwc_vpn1_q[i] == pwc_lk_vpn1)) begin
-        pwc_l1_hit = 1'b1;
-        pwc_l1_ppn = pwc_ppn_q[i];
-      end
-      if (pwc_lk_en && pwc_valid_q[i] && !pwc_isl1_q[i] && (pwc_root_q[i] == pwc_lk_root) &&
-          (pwc_vpn2_q[i] == pwc_lk_vpn2)) begin
-        pwc_l2_hit = 1'b1;
-        pwc_l2_ppn = pwc_ppn_q[i];
-      end
+    for (int i = 0; i < PT_PWC_N; i++) begin
+      logic base_match;
+      base_match   = pwc_valid_q[i] && (pwc_root_q[i] == pwc_lk_root) && (pwc_vpn2_q[i] == pwc_lk_vpn2);
+      pwc_l1_oh[i] = base_match &&  pwc_isl1_q[i] && (pwc_vpn1_q[i] == pwc_lk_vpn1);
+      pwc_l2_oh[i] = base_match && !pwc_isl1_q[i];
     end
   end
 
+  ttg_onehot_mux #(.N(PT_PWC_N), .W(PT_PPN_W)) u_pwc_l1_ppn (.sel(pwc_l1_oh), .data(pwc_ppn_q), .out(pwc_l1_ppn));
+  ttg_onehot_mux #(.N(PT_PWC_N), .W(PT_PPN_W)) u_pwc_l2_ppn (.sel(pwc_l2_oh), .data(pwc_ppn_q), .out(pwc_l2_ppn));
+
+  assign pwc_l1_any     = |pwc_l1_oh;
+  assign pwc_l2_any     = |pwc_l2_oh;
+  assign pwc_l1_hit     = pwc_lk_en && pwc_l1_any;
+  assign pwc_l2_hit     = pwc_lk_en && pwc_l2_any;
   assign hit_pwc        = pwc_l1_hit || pwc_l2_hit;
-  assign pwc_ppn        = pwc_l1_hit ? pwc_l1_ppn  : pwc_l2_ppn;
+  assign pwc_ppn        = pwc_lk_en ? (pwc_l1_any ? pwc_l1_ppn : pwc_l2_ppn) : '0;
   assign pwc_next_level = pwc_l1_hit ? PT_LVL_W'(0) : PT_LVL_W'(1);
 
   // ---- 4. STLB buffered write slot selection (pure FF wr_stlb_idx -> zero timing pressure) ----
@@ -225,28 +225,21 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
     wr_sp_slot = sp_has_match ? sp_match_slot : (sp_has_inv ? sp_inv_slot : sp_rr_q);
   end
 
-  wire                     wr_pwc_isl1 = (wr_level == PT_LVL_W'(1));
-  logic                    pwc_has_match, pwc_has_inv, pwc_evict;
-  logic [PT_PWC_IDX_W-1:0] pwc_match_slot, pwc_inv_slot, wr_pwc_slot;
+  wire                 wr_pwc_isl1 = (wr_level == PT_LVL_W'(1));
+  logic [PT_PWC_N-1:0] pwc_wr_match_vec, pwc_inv_oh, pwc_rr_oh, wr_pwc_oh;
+  logic                pwc_has_match, pwc_has_inv, pwc_evict;
   always_comb begin
-    pwc_has_match  = 1'b0;
-    pwc_match_slot = '0;
-    pwc_has_inv    = 1'b0;
-    pwc_inv_slot   = '0;
-    for (int i = PT_PWC_N - 1; i >= 0; i--) begin
-      if (pwc_valid_q[i] && (pwc_isl1_q[i] == wr_pwc_isl1) && (pwc_root_q[i] == wr_root) &&
-          (pwc_vpn2_q[i] == wr_vpn2) && (!wr_pwc_isl1 || (pwc_vpn1_q[i] == wr_vpn1))) begin
-        pwc_has_match  = 1'b1;
-        pwc_match_slot = PT_PWC_IDX_W'(i);
-      end
-      if (!pwc_valid_q[i]) begin
-        pwc_has_inv  = 1'b1;
-        pwc_inv_slot = PT_PWC_IDX_W'(i);
-      end
+    for (int i = 0; i < PT_PWC_N; i++) begin
+      pwc_wr_match_vec[i] = pwc_valid_q[i] && (pwc_isl1_q[i] == wr_pwc_isl1) &&
+                            (pwc_root_q[i] == wr_root) && (pwc_vpn2_q[i] == wr_vpn2) &&
+                            (!wr_pwc_isl1 || (pwc_vpn1_q[i] == wr_vpn1));
     end
-    pwc_evict   = !pwc_has_match && !pwc_has_inv;
-    wr_pwc_slot = pwc_has_match ? pwc_match_slot : (pwc_has_inv ? pwc_inv_slot : pwc_rr_q);
   end
+  ttg_first_set #(.N(PT_PWC_N)) u_pwc_inv (.req(~pwc_valid_q), .onehot(pwc_inv_oh), .any(pwc_has_inv));
+  assign pwc_has_match = |pwc_wr_match_vec;
+  assign pwc_evict     = !pwc_has_match && !pwc_has_inv;
+  assign pwc_rr_oh     = PT_PWC_N'(1) << pwc_rr_q;
+  assign wr_pwc_oh     = pwc_has_match ? pwc_wr_match_vec : (pwc_has_inv ? pwc_inv_oh : pwc_rr_oh);
 
   // ---- 6. 1RW SRAM banks for 4KB STLB (4x 512x66b -> 4x sm12_hsrf_512x72_wm) ----
   for (genvar w = 0; w < PT_STLB_WAYS; w++) begin : g_stlb_sram
@@ -311,7 +304,7 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
           if (sp_evict) sp_rr_q  <= sp_rr_q + PT_SP_IDX_W'(1);
         end
         if (wr_pwc) begin
-          pwc_valid_q[wr_pwc_slot] <= 1'b1;
+          pwc_valid_q <= pwc_valid_q | wr_pwc_oh;
           if (pwc_evict) pwc_rr_q  <= pwc_rr_q + PT_PWC_IDX_W'(1);
         end
       end
@@ -331,17 +324,24 @@ module ptw_walk_l2tlb import memcpu_pkg::*; import ttg_cfg_pkg::*;
         sp_perm_q[wr_sp_slot]   <= wr_perm;
       end
       if (wr_pwc) begin
-        pwc_isl1_q[wr_pwc_slot] <= wr_pwc_isl1;
-        pwc_root_q[wr_pwc_slot] <= wr_root;
-        pwc_vpn2_q[wr_pwc_slot] <= wr_vpn2;
-        pwc_vpn1_q[wr_pwc_slot] <= wr_pwc_isl1 ? wr_vpn1 : '0;
-        pwc_ppn_q[wr_pwc_slot]  <= wr_ppn;
+        for (int i = 0; i < PT_PWC_N; i++) begin
+          if (wr_pwc_oh[i]) begin
+            pwc_isl1_q[i] <= wr_pwc_isl1;
+            pwc_root_q[i] <= wr_root;
+            pwc_vpn2_q[i] <= wr_vpn2;
+            pwc_vpn1_q[i] <= wr_pwc_isl1 ? wr_vpn1 : '0;
+            pwc_ppn_q[i]  <= wr_ppn;
+          end
+        end
       end
     end
   end
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(lk_rd_en && wr_stlb));
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(pwc_l1_oh));
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(pwc_l2_oh));
+  assert property (@(posedge clk) disable iff (!rst_n) !wr_pwc || $onehot0(pwc_wr_match_vec));
 `endif
 
 endmodule

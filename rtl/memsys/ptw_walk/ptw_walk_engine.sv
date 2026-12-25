@@ -146,21 +146,35 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     end
   end
 
-  // ---- Step 2: select_walk_owner (PW_IDLE only) ----
+  // ---- Step 2: select_walk_owner (PW_IDLE only; pure-FF dtlb_q since new inserts have stlb_checked==0) ----
   wire idle = (state_q == PW_IDLE);
-  logic              dtlb_cand_v;
-  logic [SLOT_W-1:0] dtlb_cand_slot;
+  logic [NSLOTS-1:0]   dtlb_elig, dtlb_cand_oh;
+  logic                dtlb_cand_v;
+  logic [SLOT_W-1:0]   dtlb_cand_slot;
+  logic [PT_VPN_W-1:0] dtlb_cand_vpn;
+  logic [PT_PPN_W-1:0] dtlb_cand_root;
   always_comb begin
     logic [SLOT_W-1:0] s;
-    dtlb_cand_v    = 1'b0;
+    for (int i = 0; i < NSLOTS; i++) begin
+      dtlb_elig[i] = dtlb_q[i].valid && dtlb_q[i].stlb_checked && !dtlb_q[i].in_ptw && !dtlb_q[i].resp_ready;
+    end
+    dtlb_cand_v    = |dtlb_elig;
+    dtlb_cand_oh   = '0;
     dtlb_cand_slot = '0;
     s              = '0;
     for (int k = 0; k < NSLOTS; k++) begin
       s = SLOT_W'(dtlb_ptw_rr_q + SLOT_W'(k));
-      if (!dtlb_cand_v && dtlb_a[s].valid && dtlb_a[s].stlb_checked &&
-          !dtlb_a[s].in_ptw && !dtlb_a[s].resp_ready) begin
-        dtlb_cand_v    = 1'b1;
-        dtlb_cand_slot = s;
+      if ((dtlb_cand_oh == '0) && dtlb_elig[s]) begin
+        dtlb_cand_oh[s] = 1'b1;
+        dtlb_cand_slot  = s;
+      end
+    end
+    dtlb_cand_vpn  = '0;
+    dtlb_cand_root = '0;
+    for (int i = 0; i < NSLOTS; i++) begin
+      if (dtlb_cand_oh[i]) begin
+        dtlb_cand_vpn  = dtlb_cand_vpn  | dtlb_q[i].vpn;
+        dtlb_cand_root = dtlb_cand_root | dtlb_q[i].root;
       end
     end
   end
@@ -219,10 +233,11 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   wire [PT_VPN_W-1:0]       lk_vpn  = in_itlb_stlb_lk ? cur_vpn_q      : dtlb_q[dtlb_chk_slot].vpn;
   wire [PT_PPN_W-1:0]       lk_root = in_itlb_stlb_lk ? cur_root_q     : dtlb_q[dtlb_chk_slot].root;
 
-  // PWC lookup: used either by sel_dtlb (when starting DTLB PTW) or by in_itlb_stlb_lk (ITLB STLB miss)
+  // PWC lookup: sel_dtlb only fires when idle (state_q == PW_IDLE), while in_itlb_stlb_lk only fires
+  // when !idle (state_q == PW_STLB_LK). Selecting on pure-FF `idle` decouples PWC CAM from itlb_pending_a/sel_dtlb.
   wire                 pwc_lk_en   = sel_dtlb || in_itlb_stlb_lk;
-  wire [PT_VPN_W-1:0]  pwc_lk_vpn  = sel_dtlb ? dtlb_a[dtlb_cand_slot].vpn  : cur_vpn_q;
-  wire [PT_PPN_W-1:0]  pwc_lk_root = sel_dtlb ? dtlb_a[dtlb_cand_slot].root : cur_root_q;
+  wire [PT_VPN_W-1:0]  pwc_lk_vpn  = idle ? dtlb_cand_vpn  : cur_vpn_q;
+  wire [PT_PPN_W-1:0]  pwc_lk_root = idle ? dtlb_cand_root : cur_root_q;
 
   // ---- Step 5: read request, grant, PTE event ----
   logic [PT_VPN_PART_W-1:0] next_vpn_part;
@@ -260,15 +275,15 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     issue_walk_read = 1'b0;
     walk_read_addr  = '0;
     sel_vpn_part    = (l2_pwc_next_level == PT_LVL_W'(0))
-                      ? dtlb_a[dtlb_cand_slot].vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
-                      : dtlb_a[dtlb_cand_slot].vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+                      ? dtlb_cand_vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
+                      : dtlb_cand_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
     if (sel_dtlb) begin
       issue_walk_read = 1'b1;
       if (l2_hit_pwc) begin
         walk_read_addr = {l2_pwc_ppn, sel_vpn_part, PT_PTE_SHIFT'(0)};
       end else begin
-        walk_read_addr = {dtlb_a[dtlb_cand_slot].root,
-                          dtlb_a[dtlb_cand_slot].vpn[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W],
+        walk_read_addr = {dtlb_cand_root,
+                          dtlb_cand_vpn[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W],
                           PT_PTE_SHIFT'(0)};
       end
     end else if (state_q == PW_FIRST_REQ) begin
@@ -293,11 +308,12 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     end
   end
 
-  // PTE event
-  wire in_first_wait = (state_c == PW_FIRST_WAIT);
-  wire in_next_wait  = (state_c == PW_NEXT_WAIT);
+  // PTE event: grant_valid and event_valid never coincide (enforced by mem_route SVA and checked below);
+  // reading pure-FF state_q/req_id_q breaks the sel_dtlb -> u_l2tlb(PWC) -> state_b/c -> ev_wr_pwc double-pass loop.
+  wire in_first_wait = (state_q == PW_FIRST_WAIT);
+  wire in_next_wait  = (state_q == PW_NEXT_WAIT);
   wire in_wait       = in_first_wait || in_next_wait;
-  wire event_hit     = event_valid && in_wait && (event_req_id == req_id_c);
+  wire event_hit     = event_valid && in_wait && (event_req_id == req_id_q);
   logic                 pte_fault, pte_pointer, pte_leaf;
   logic [PT_LVL_W-1:0]  pte_level;
   logic [PT_PPN_W-1:0]  pte_ppn;
@@ -497,9 +513,9 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
         rr_q             <= 1'b1;
         dtlb_ptw_rr_q    <= SLOT_W'(dtlb_cand_slot + SLOT_W'(1));
         walk_dtlb_slot_q <= dtlb_cand_slot;
-        cur_vpn_q        <= dtlb_a[dtlb_cand_slot].vpn;
-        cur_root_q       <= dtlb_a[dtlb_cand_slot].root;
-        cur_stlb_idx_q   <= stlb_hash(dtlb_a[dtlb_cand_slot].vpn);
+        cur_vpn_q        <= dtlb_cand_vpn;
+        cur_root_q       <= dtlb_cand_root;
+        cur_stlb_idx_q   <= stlb_hash(dtlb_cand_vpn);
         if (l2_hit_pwc) begin
           next_ppn_q <= l2_pwc_ppn;
           level_q    <= l2_pwc_next_level;
@@ -542,6 +558,27 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   end
 
 `ifndef SYNTHESIS
+  logic              chk_dtlb_cand_v;
+  logic [SLOT_W-1:0] chk_dtlb_cand_slot;
+  always_comb begin
+    logic [SLOT_W-1:0] s;
+    chk_dtlb_cand_v    = 1'b0;
+    chk_dtlb_cand_slot = '0;
+    s                  = '0;
+    for (int k = 0; k < NSLOTS; k++) begin
+      s = SLOT_W'(dtlb_ptw_rr_q + SLOT_W'(k));
+      if (!chk_dtlb_cand_v && dtlb_a[s].valid && dtlb_a[s].stlb_checked &&
+          !dtlb_a[s].in_ptw && !dtlb_a[s].resp_ready) begin
+        chk_dtlb_cand_v    = 1'b1;
+        chk_dtlb_cand_slot = s;
+      end
+    end
+  end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (dtlb_cand_v == chk_dtlb_cand_v) && (!dtlb_cand_v || (dtlb_cand_slot == chk_dtlb_cand_slot)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !sel_dtlb || ((dtlb_cand_vpn == dtlb_a[dtlb_cand_slot].vpn) && (dtlb_cand_root == dtlb_a[dtlb_cand_slot].root)));
+  assert property (@(posedge clk) disable iff (!rst_n) !(grant_valid && event_valid));
   assert property (@(posedge clk) disable iff (!rst_n) !(in_itlb_stlb_lk && dtlb_chk_en));
   assert property (@(posedge clk) disable iff (!rst_n) !(lk_rd_en && stlb_wr_pend_q.valid));
 `endif

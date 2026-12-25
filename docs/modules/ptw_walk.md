@@ -3,8 +3,8 @@ module: ptw_walk
 area: memsys
 rtl: rtl/memsys/ptw_walk
 model: trace-model MemSubSystem/include/MemPtwBlock.h、include/PtwWalkPort.h（调度单元 `mem_subsystem.ptw_block`，类 `MemPtwBlock`，阶段 `comb_request`、`comb_feedback`；类全部写在头文件里）
-status: Wave 3E（2048 项 L2 STLB + 32 项 Sv39 PWC + DTLB 4 槽队列）+ Wave 3C W3b 已验证（`w3c_dcache_ptw_eq/tb_ptw_eq` 50k 拍 + 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
-depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` SRAM 4 宏 `512x72` 1RW 宏, `TEST1=0/RME=0`）：Wave 3E `ptw_walk` CPL **`0.89 ns` / WNS `−0.29 ns`（1.0 GHz MET）/ Macro 4×`512x72` 1RW 宏（`24,773.2 µm²`）/ Area `39,558.1 µm²` / 0 DRC**
+status: Wave 8 W8-A C8（`ptw_walk_engine` 纯 FF `dtlb_q` 选槽/`idle` 选 PWC/纯 FF `state_q` `event_hit` + `ptw_walk_l2tlb` 32 项并行 1-hot PWC 查/写）严格 0 周期已验证（Formal CEC `cec_w8a_ptw_walk` UNSAT + 2/2 FI SAT CEX；`tb_w8a_ptw_route_eq` 50k 拍 `sim`+`synth` 0 差 + 2/2 FI；`doc_lint=0`、`lint` 0 告警、`fm_gate` 85/85 PASS 0 周期差）
+depth: 12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` 8 宏, `0/0` DRC）：`ptw_walk` WNS **`−0.34 → −0.15 ns`（`+190 ps`）**、CPL **`0.80 → 0.75 ns`（`r2r` 到达 `0.92 → 0.75 ns`, `−170 ps`）**、Levels **`42 → 20`**、TNS **`−1,499.77 → −372.59 ns`（`−75.2%`）**、Comb Area **`9,588.3 → 8,650.2 µm²`（`−9.8%`）**、Total Area **`45,740.2 → 45,011.8 µm²`（`−1.6%`）**、**`0/0` DRC**（PWC 路径彻底退出 Top-10，落回 STLB SRAM 宏底板）
 ---
 
 # ptw_walk 设计文档
@@ -75,8 +75,8 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 | --- | --- | --- |
 | `ptw_walk.sv` | 98 | 顶层：连线（含 `sfence_flush`） |
 | `ptw_walk_client.sv` | 107 | 客户侧 |
-| `ptw_walk_engine.sv` | 554 | 状态机（DTLB 4 槽 `dtlb_q` + `PW_STLB_LK` 解耦查表拍 + `stlb_wr_pend_q`） |
-| `ptw_walk_l2tlb.sv` | 349 | 统一 L2 TLB（4 路 512×66b 1RW SRAM `4×512x72` 1RW 宏 + 3-bit PLRU + 8 项大页 CAM）+ 32 项 PWC |
+| `ptw_walk_engine.sv` | 588 | 状态机（DTLB 4 槽纯 FF `dtlb_q` 选槽 + `PW_STLB_LK` 解耦查表拍 + 纯 FF `state_q` `event_hit` + `stlb_wr_pend_q`） |
+| `ptw_walk_l2tlb.sv` | 349 | 统一 L2 TLB（4 路 512×74b 1RW SRAM + 3-bit PLRU + 8 项大页 CAM）+ 32 项并行 1-hot 查/写 PWC |
 | `ptw_walk_pte.sv` | 57 | PTE 判断（纯组合） |
 
 状态：每个客户的 `pending_q`、`inflight_q`、`resp_valid_q`、`vpn_q`（27 位）、`root_q`（20 位）、响应的 `fault_q`/`leaf_ppn_q`/`perm_q`/`level_q`；引擎的 `dtlb_q[4]`（`dtlb_resp_rr_q`/`dtlb_ptw_rr_q`）、`stlb_wr_pend_q`、`state_q`（6 个状态）、`owner_q`、`rr_q`、`next_ppn_q`、`req_id_q`、`level_q`；`ptw_walk_l2tlb` 内的 4 路 512×66b 1RW STLB SRAM（4 宏 `512x72` 1RW 宏）、`stlb_rd_q`、`stlb_valid_q`、`stlb_plru_q`、8 项大页 CAM + `sp_rr_q`、32 项 PWC + `pwc_rr_q`。
@@ -135,6 +135,10 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/w8a-dcache-ptw-route`，Wave 8 `W8-A` `C8` 严格 0 周期 `ptw_walk` 路径与 PWC 展平）：
+  - **`ptw_walk_engine.sv`（0 周期）**：① `dtlb_cand_slot`/`dtlb_cand_v` 及其对应的 `pwc_lk_{vpn,root}`、`walk_read_addr` 与 `cur_{vpn,root,stlb_idx}_q` 改为直接读纯 FF `dtlb_q[s]`（新插入槽 `stlb_checked` 恒为 0，附与 `dtlb_a` 逐拍等价 SVA），并以 4-bit 独热 `dtlb_cand_oh` 直驱多路选择；② 利用 `sel_dtlb` 仅在 `idle` 成立、`in_itlb_stlb_lk` 仅在 `!idle` 成立，将 `pwc_lk_{vpn,root}` 选择器改为纯 FF `idle ? dtlb_cand_* : cur_*_q`，彻底解耦 `itlb_pending_a`/`sel_dtlb` 与 32 项 PWC CAM；③ 利用 `mem_route` 严格保证的 `!(grant_valid && event_valid)` 互斥不变式（新增 SVA 核对），将 `in_first_wait`/`in_next_wait`/`event_hit` 改为直读纯 FF `state_q`/`req_id_q`，彻底斩断 `dtlb_q → u_l2tlb(PWC查表) → state_b/c → ev_wr_pwc → u_l2tlb(PWC写回)` 单拍双穿 `u_l2tlb` 回路。
+  - **`ptw_walk_l2tlb.sv`（0 周期）**：① 将 32 级串行逆序 PWC 查找环路替换为并行 32-bit 独热匹配 `pwc_l1_oh`/`pwc_l2_oh`（复用共享 `(root, vpn2)` 比较器，因 `wr_pwc` 原位覆盖保证每级至多单命中，附 `$onehot0` SVA）+ 双路并行 `ttg_onehot_mux`（并将 `pwc_lk_en` 门控后置至输出端）；② 将 32 级串行逆序 `wr_pwc_slot` 写入选槽环路替换为并行 `pwc_wr_match_vec` + `ttg_first_set(~pwc_valid_q)` + 独热 `wr_pwc_oh[32]` 直驱 `always_ff` 写使能，消去 5→32 译码。
+  - **实测结果**：Formal CEC（`tests/w8a_dcache_ptw_eq/run_cec.sh`）`cec_w8a_ptw_walk` `assume_ok=sat` / `trigger=unsat` + 2/2 1-bit FI（`fi_pwc_l1_l2_prio`、`fi_ptw_in_first_wait`）SAT CEX；`tb_w8a_ptw_route_eq` 50k 拍×(`sim`+`synth`) 0 差 + 2/2 FI；`doc_lint=0`、`lint` 0 告警、8T `fm_gate` **85/85 PASS 且 0 周期差**。12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `ULVT=0`, `real` 8 宏）：WNS **`−0.34 → −0.15 ns`（`+190 ps`）**、CPL **`0.80 → 0.75 ns`（`r2r` 到达 `0.92 → 0.75 ns`, `−170 ps`）**、Levels **`42 → 20`**、TNS **`−1,499.77 → −372.59 ns`（`−75.2%`）**、Comb Area **`9,588.3 → 8,650.2 µm²`（`−9.8%`）**、Total Area **`45,740.2 → 45,011.8 µm²`（`−1.6%`）**、**`0/0` DRC**（PWC 彻底退出 Top-10，新底板为 STLB SRAM 宏 `CLK→Q`）。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：① `memcpu_pkg` 切至 `PT_PPN_W = PT_PPN_IN_W = PPN_BITS = 24`、`PT_ADDR_W = PA_BITS = 36`；② `ptw_walk_pte.sv` 保留位越界判据由 `pte[53:30] != 0`（4 GiB）参数化为 `pte[53:10+PT_PPN_W] != 0`（`pte[53:34] != 0`，64 GiB），同步支持 `PA >= 4 GiB` 合法页表遍历及 `PA >= 64 GiB` 缺页（定向测试 `sv39_pa36.S` + `priv_csr_trap.c` D22）；③ `ptw_walk_l2tlb.sv` STLB 载荷扩至 `74b`（`{root(24), vpn[26:9](18), ppn(24), perm(8)}`），经 `ttg_sram_1rw` 在 12nm 商用工艺下组合映射为 `512×72_wm + 512×8_wm`（未来单宏规格 `512×74_wm` / `512×80_wm`）。
 - 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W3b，严格 0 周期）：① `ptw_walk_engine.sv` 在 `select_any` 时预寄存 `cur_vpn_q`、`cur_root_q` 与 `cur_stlb_idx_q`（带仿真 SVA 核对），非 IDLE 状态下的 `walk_read_addr` 与 `u_l2tlb` 查表/回填地址全部改由纯 FF 驱动（消除 `client_vpn_a` 假组合路径），且在 `sel_client` 2:1 选择之前并行预计算双客户 `vpn[7:0] ^ vpn[16:9]` 哈希索引；② `ptw_walk_l2tlb.sv` 将 STLB 1RW SRAM 地址口改由 `lk_rd_en ? lk_rd_idx : cur_stlb_idx` 直接选择（与 `wr_stlb_way`/`bank_we` 彻底解耦，带 `!(lk_rd_en && wr_stlb)` SVA），并在 `lk_rd_en` 时预寄存目标组的 4b `stlb_rd_valid_q` 与 3b `stlb_rd_plru_q`（`sfence_flush` 时同步清零，带 SVA），消除 `stlb_hit` 与 `wr_stlb_way` 上的 256:1 多路选择长链。
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `ptw_walk` / `ptw_walk_client` / `ptw_walk_engine` / `ptw_walk_l2tlb` 恒为 `1'b1` 的死 `cpu_en` 端口；贯通带默认值的 `sram_cfg` 端口至 STLB 4 颗 `ttg_sram_1rw`（0 周期变化）。

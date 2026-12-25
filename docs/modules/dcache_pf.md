@@ -3,8 +3,8 @@ module: dcache_pf
 area: memsys
 rtl: rtl/memsys/dcache/dcache_pf.sv
 model: trace-model MemSubSystem/include/DataPrefetcher.h（类 `DataPrefetcher`，`RealDcache` 的成员 `pf`，没有自己的调度单元；它的 `seq()` 由 `RealDcache::seq()` 调用）
-status: Wave 3C 时序墙消除（W16c 入口 `fill_r_*_q` 1 拍寄存 + `dcache_pf_tstride` S2 无乘法器移位表）已验证（`dcache_pf_eq` 400k 拍 0 差+2/2 故障注入，`lint` 0/0，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10）
-depth: 12nm 商用工艺 正式 Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `TEST1=0/RME=0`）：`dcache` 顶层引脚级 STA 证实 `u_s1/u_arr_tag → u_pf/u_hist` = **0 组合路径**（`u_s1 → fill_r_v_q` = `0.59 ns` MET、`s2f_line_q → fill_r_line_q` = `0.15 ns`）；独立 4C DC `dcache_pf_tstride` CPL **`0.85 ns` / Slack `−0.25 ns`**（`17,018.9 µm²`，消除原 `1.31 ns` 乘法器链）
+status: Wave 8 W8-A C1（`dcache_pf_berti_tab` T2 单级 16×16 两两锦标赛矩阵 + `t1_upd_oh_q`）严格 0 周期已验证（Formal CEC `cec_w8a_berti_tab_t2` UNSAT + 2/2 1-bit FI SAT CEX；`dcache_pf_eq` 400k 拍 0 差 + FI；`doc_lint=0`、`lint` 42 目录+`lint_chip`+`lint_soc` 0 告警、`fm_gate` 85/85 PASS 0 周期差）
+depth: 12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `real` 44 宏, `0/0` DRC）：`dcache` WNS **`−0.28 → −0.20 ns`（`+80 ps`）**、CPL **`0.87 → 0.78 ns`（`−90 ps`）**、Levels **`43 → 21`**、TNS **`−11,706.82 → −7,994.74 ns`（`−31.7%`）**；Top-20 中 `u_pf/u_tab` = **`0/20`**（由 `10/10` 清零，`t1_hit_dl_q → dl_q` 降至 `0.75 ns` / `−0.17 ns`）；`u_pf/u_tab` 面积 **`14,312.4 → 13,728.4 µm²`（`−4.1%`）**
 ---
 
 # dcache_pf 设计文档
@@ -73,7 +73,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 | --- | --- | --- |
 | `dcache_pf.sv` | 511 | 顶层：周期计数器、`trnq[4]`、1 拍寄存 `pfi_r_q`/`xans_r_*_q`、共享 `xq[8]`/`xans[8]`、三通道仲裁（L1 `reqq` / L2 `ext_pf_r_q` / 跨页 `xq`）、`reqq[8]`（并行 `head_taken=0/1` 去重解耦）与五个子模块互联 |
 | `dcache_pf_berti_hist.sv` | 374 | 历史表（按组全组去重）、`infl[16]`、`pfi[16]`（含 `LATEFIX` 与空槽优先分配）、`pfl[64]`、移位队列 `srchq[4]`；H1/H2 两级搜索；导出寄存 `lat_fb_q` 供 `tstride` 共享 |
-| `dcache_pf_berti_tab.sv` | 313 | 每 PC 增量表（不变）：T1a/T1b + T2 两级流水，触发读直接读寄存表 |
+| `dcache_pf_berti_tab.sv` | 318 | 每 PC 增量表：T1a/T1b + T2 两级流水（T2 采用单级 16×16 上三角两两锦标赛矩阵直出独热 `m0_oh`/`m1_oh` + 预寄存 `t1_upd_oh_q`），触发读直接读寄存表 |
 | `dcache_pf_berti_gen.sv` | 165 | Berti 突发生成器：16 选 1 锦标赛树 + 1 拍 `gen_best_q` 输出寄存（Wave 4C W4-4），输出同页/跨页候选并接受顶层 `gen_ack` 握手（`xq`/`xans` 已上移至 `dcache_pf` 共享） |
 | `dcache_pf_tstride.sv` | 744 | Timely-Stride 引擎：32 项 `UniTab[32]` 无冒险 3 级流水（S1a/S1b 查表/步长/Q4 周期 EWMA、S2 并行前缀 leading-one + 预选 8b 移位元组 + 31 项纯 FF `mult_s` 倍表无末尾加法器、S3 高水位判定）+ 2 项 L1 Near / 2 项 L2 Far 流式突发队列 |
 
@@ -84,7 +84,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 1. **事件入队**：按 load 口顺序取前 2 个"未命中或首次使用预取行"的访问（`ttg_first_set` 两次），压入 `trnq`（满了丢弃）；`trnq` 非空时每拍弹出队头 1 个，作为本拍的训练 / 触发事件。
 2. **历史与延迟**（`dcache_pf_berti_hist`）：需求未命中记入 `infl`（带时间戳）；需求填充命中 `infl` 时得到需求延迟，产生一次搜索；预取填充按 `pfi` 里的发出时间算出预取延迟存进 `pfl`；第一次用到预取行时用 `pfl` 里的延迟产生一次搜索。每个训练事件都按 `(pc, 虚拟行号)` 记进历史表（组内 FIFO 替换），同组已有同一条则不再记（保留最早的时间戳）。
 3. **搜索**：搜索队列头与它所在组的 16 路历史逐路比较：同 PC、时间差不小于测得的延迟（"及时"）、行号差非 0 且在 `-63..+63` 内的路有效；16 个增量去重（同值只留最低路）。`srch_stall`（寄存级占用）时本拍不搜索。结果打一拍（`srch_r_*_q`）后送增量表。
-4. **增量表更新**（`dcache_pf_berti_tab`）：T1 按 PC 查表（未命中按 LRU 选牺牲项），已有的增量槽并行加覆盖数；T2 插入最多 2 个没命中的新增量，位置先取无效槽，再取 `st == 0` 里覆盖数最低的槽（4 级二叉树选最小两个）；该 PC 满 `ROUND = 16` 次搜索时按覆盖数结算每槽的 `st` 并清计数。
+4. **增量表更新**（`dcache_pf_berti_tab`）：T1a 按 PC 查表（未命中按 LRU 选牺牲项）并读出对应行，T1b 并行增量匹配与 `pick_k(16, 2)` 选出至多 2 个未命中新增量并预寄存 16-bit 独热写使能 `t1_upd_oh_q`；T2 插入最多 2 个没命中的新增量，位置先取无效槽，再取 `st == 0` 里覆盖数最低的槽（单级 16×16 上三角 5-bit `cov` 两两锦标赛矩阵直接生成 16-bit 独热 `m0_oh`/`m1_oh`，与纯 FF 回合结算 `kept_dl`/`ins*_dl` 并行计算并在末尾做单级 3:1 选通）；该 PC 满 `ROUND = 16` 次搜索时按覆盖数结算每槽的 `st` 并清计数。
 5. **触发**：本拍弹出的训练事件按 PC 读增量表（读寄存的表，不经本拍更新），`st != 0` 的槽组成 `trig_mask`，非空则 `trig_go`。
 6. **生成**（`dcache_pf_berti_gen`）：`trig_go` 时装载新突发（`gen_left = DEG = 12`，覆盖旧突发）；否则每拍用锦标赛选出键最大的槽（键 = `{st == 1, 覆盖数}`，即进 L1 的优先、覆盖数高的优先，同键低号赢），目标行 = 触发行 + 增量。同页：直接拼触发时的物理页号，进 `reqq`（`st == 2` 的标为只进 LLC）；跨页：虚拟地址进 `xq`（与队内页号比较去重），之后由 LSU 翻译，结果回 `xans`。`xans` 有结果时优先进 `reqq`，本拍同页候选让路。用掉的槽从 `gen_mask` 清掉。
 7. **`reqq` 去重与写入**：`head_taken` 先弹出；候选与弹出后的各项逐项比行号，相同或已满则丢弃，否则写到 `head + cnt`。
@@ -121,6 +121,9 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/w8a-dcache-ptw-route`，Wave 8 `W8-A` `C1` 严格 0 周期 `dcache_pf_berti_tab` T2 锦标赛展平）：
+  - **`dcache_pf_berti_tab.sv`（0 周期）**：消除 Wave 7 整芯片 Top-100 中 54/100 路径的 `t1_hit_dl_q → dl_q` 40 级 4 层 `merge_min2` 二叉树墙：① 利用索引 `i < j` 严格破平的全序性，将 4 级串行 8 次 `cand_lt` 比较树替换为单级 16×16 上三角 5-bit `cov[i] <= cov[j]` 两两锦标赛矩阵（120 路并行比较），直接产出 16-bit 独热 `m0_oh`（`elig[i] && !(|lost_to[i])`）与 `m1_oh`（`elig[i] && !m0_oh[i] && !(|(lost_to[i] & ~m0_oh))`），消去 `s0/s1 == m` 译码比较器；② 将 `cand_lt(c_old, c_new={v:1, cov:1, idx:s0})` 化简为纯 FF `cov_eq0`/`cov_eq1` 与独热前缀 `s0_gt_mask` 的按位与或；③ 将 `ROUND=16` 回合结算前移为纯 FF `kept_dl`/`ins0_dl`/`ins1_dl` 与锦标赛并行计算，末尾仅留单级 3:1 选通；④ 在 T1b→T2 预寄存 16-bit 独热 `t1_upd_oh_q` 替代 `t1_upd_idx_q` 4→16 译码（附 `$onehot(t1_upd_oh_q)` SVA）。
+  - **实测结果**：Formal CEC（Yosys+slang+Bitwuzla，`tests/w8a_dcache_ptw_eq/run_cec.sh`）`cec_w8a_berti_tab_t2` 无条件 `assume_ok=sat` / `trigger=unsat` + 2/2 1-bit 故障注入（`fi_berti_tie`、`fi_berti_cold_cnew`）全部捕获 SAT CEX；`dcache_pf_eq` 100k×2 种子×(`sim`+`synth`) = 400k 拍 0 差 + 故障注入通过；`doc_lint=0`、`lint.sh` 42 目录+`lint_chip`+`lint_soc` 0 告警、8T `fm_gate` **85/85 PASS 且 0 周期差**。12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `ULVT=0`, `real` 44 宏）：`dcache` WNS **`−0.28 → −0.20 ns`（`+80 ps`）**、CPL **`0.87 → 0.78 ns`（`−90 ps`）**、Levels **`43 → 21`**、TNS **`−11,706.82 → −7,994.74 ns`（`−31.7%`）**、总面积 `278,578.3 → 280,518.4 µm²`（`+0.70%`；`u_pf/u_tab` 面积 **`14,312.4 → 13,728.4 µm²`, `−4.1%`**）、**`0/0` DRC**；Top-20 中 `u_pf/u_tab` = **`0/20`**（由 `10/10` 清零，`t1_hit_dl_q → dl_q` 降至 `0.75 ns` / `−0.17 ns`）。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`dcache_pf.sv` / `dcache_pf_berti_hist.sv` / `dcache_pf_berti_gen.sv` / `dcache_pf_tstride.sv` 随 `dcache_pkg` 全面参数化至 `LINE_W = PA_LINE_BITS = 30`、`TAG_W = PPN_BITS = 24`（`PA[35:6]` 与 24-bit 物理页号），支持 >4 GiB 物理页上的同页/跨页预取与 L2 直推侧带 `ext_pf_line[29:0]`。
 - 2026-12-24（`rtl/w7a-dcache`，Wave 7 `W7-A` 严格 0 周期 `reqq` 去重解耦 + `tstride` S2 展平）：
   - **`dcache_pf.sv`（0 周期）**：将第 4 段 `reqq` 去重与写使能拆分为纯 FF 并行预计算——并行计算 `eq_line[e] = (q_line_q[e] == push_r_line_q)`、`occ_t0`、`head_oh`、`tail_oh`（利用 `(h+1)+(c-1) ≡ h+c (mod 8)` 与 `head_taken` 无关）、`dup_t0` / `dup_t1`（仅屏蔽 `head_oh`）、`do_push_t0` / `do_push_t1`（利用 `do_push_t0 ⇒ do_push_t1` 单调性合成 `q_wr_en = wr_t0 | ({QD{head_taken}} & wr_t1)`）以及 `head_d` / `cnt_d`；晚到 `head_taken`（经 `u_dtlb → u_ptw → u_route → u_s1/pf_taken` 到达）仅过单级 2:1 选通/AO21 门，彻底消除 Wave 6 Wall #3（`17×` Top-100，`1.0671 ns` / 49 级），附 `head_taken |-> (q_cnt_q != 0)` SVA。

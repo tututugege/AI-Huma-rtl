@@ -24,6 +24,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               ic_pend_take,
   input  logic               ic_pend_set,
   input  logic [PA_BITS-1:0] ic_pend_set_addr,
+  input  logic [PA_BITS-1:0] icache_req_addr,
   input  logic               dirty_evict_valid,
   input  logic [FILL_LINE_W-1:0] dirty_evict_line,
   input  logic               ic_dirty_snoop,
@@ -81,7 +82,10 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   wire granted      = (owner_d != OWN_NONE);
   wire new_probe    = granted && !req_is_cont;
   wire start_dirty  = dirty_evict_valid && (dirty_evict_line == ptw_l2_start_addr[PA_BITS-1:6]);
-  wire ic_start_de  = dirty_evict_valid && (dirty_evict_line == route_addr_d[PA_BITS-1:6]);
+  // Dedicated ICache effective line decouples ic_dirty_evict_seen_q from PTW walk_read_addr -> route_addr_d
+  wire [FILL_LINE_W-1:0] ic_addr_eff_line =
+      ic_pend_valid_q ? ic_pend_addr_q[PA_BITS-1:6] : icache_req_addr[PA_BITS-1:6];
+  wire ic_start_de  = dirty_evict_valid && (dirty_evict_line == ic_addr_eff_line);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -245,7 +249,12 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   end
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, ptw_l2_start_addr[5:0]};
+  assign unused_ok = &{1'b0, ptw_l2_start_addr[5:0], icache_req_addr[5:0]};
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (new_probe && (owner_d == OWN_ICACHE)) |-> (ic_addr_eff_line == route_addr_d[PA_BITS-1:6]));
+`endif
 
 endmodule
 

@@ -29,9 +29,9 @@ struct Rng {
 
 bool g_model_ext_v = false;
 uint32_t g_model_ext_line = 0;
-void capture_model_ext(bool v, uint32_t addr) {
+void capture_model_ext(bool v, uint64_t addr) {
   g_model_ext_v = v;
-  g_model_ext_line = (addr >> 6) & pf::wmask(PF_LINE_BITS);
+  g_model_ext_line = uint32_t((addr >> 6) & pf::wmask(PF_LINE_BITS));
 }
 
 // Track recent in-flight demand misses & L1 prefetches so random stream exercises real LATEFIX & pf_hit paths!
@@ -230,7 +230,7 @@ int main(int argc, char **argv) {
     dut.fill_valid = fill_v ? 1 : 0;
     dut.fill_line = fill_ln;
     dut.fill_is_pf = fill_pf ? 1 : 0;
-    ref.fill_in = {fill_v, fill_ln << 6, fill_pf};
+    ref.fill_in = {fill_v, uint64_t(fill_ln) << 6, fill_pf};
 
     // 2d. Up to 4 load access events (mix of strided streams, irregular Berti, and pf_hits)
     uint8_t acc_v_m = 0, acc_miss_m = 0, acc_pfh_m = 0;
@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
       dut.acc_line[i] = pline;
       dut.acc_pc[i] = sg.pc;
       dut.acc_va[i] = va39;
-      ref.acc[i] = {true, pline << 6, is_miss, is_pfh, sg.pc, va64};
+      ref.acc[i] = {true, uint64_t(pline) << 6, is_miss, is_pfh, sg.pc, va64};
 
       if (is_miss) {
         for (auto &p : pending) {

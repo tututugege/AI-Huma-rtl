@@ -3,8 +3,8 @@ module: mem_route
 area: memsys
 rtl: rtl/memsys/mem_route
 model: trace-model MemSubSystem/MemRouteBlock.cpp、include/MemRouteBlock.h（调度单元 `mem_subsystem.mem_route_block`，类 `MemRouteBlock`，阶段 `comb_response`、`comb_request`）
-status: Wave 3C W13B（`dcache → ptw` 响应 `ptw_event_*_q` / `ptw_wakeup_walk_q` 1 拍纯 FF 寄存 + `!ptw_wakeup_walk_q` 门控）已验证（`lint` 0/0，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
-depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=none`）：CPL **`0.55 ns` / Slack `0.00 ns`（MET 1.50 GHz, TNS `0.00`）** / Area `873.8 µm²`；引脚级 STA 证实 `dcache_resp_* → {ptw_event_*, ptw_wakeup_walk}` = **0 组合路径**（纯 FF 输出 `0.073 ns`）
+status: Wave 8 W8-A C8（`mem_route_state` `ic_start_de` 改用专用 `ic_addr_eff_line`，切断 `u_ptw/walk_read_addr → route_addr_d → ic_dirty_evict_seen_q` 假路径）严格 0 周期已验证（Formal CEC `cec_w8a_mem_route_state` UNSAT + FI SAT CEX；`tb_w8a_ptw_route_eq` 50k 拍 `sim`+`synth` 0 差 + FI；`doc_lint=0`、`lint` 0 告警、`fm_gate` 85/85 PASS 0 周期差）
+depth: 12nm 商用工艺 4C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `mode=none`）：WNS **`0.00 ns`（MET 1.50 GHz, TNS `0.00`）** / Area `947.3 → 971.9 µm²` / **`0/0` DRC**；`ic_dirty_evict_seen_q` 与 `walk_req_addr` 组合路径完全清零
 ---
 
 # mem_route 设计文档
@@ -66,7 +66,7 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 | `mem_route.sv` | 198 | 顶层与直通路径 |
 | `mem_route_req.sv` | 217 | 请求侧（P3 探测仲裁 + PTW→L2 `ptw_axi_req` 发射） |
 | `mem_route_resp.sv` | 280 | 响应侧（LSU / ICache / PTW 分流与 PTW 缺失当拍零气泡发 L2） |
-| `mem_route_state.sv` | 252 | 状态寄存器（含 4-Color 探测与 `ptw_l2_*` / `ptw_event_*_q` / `ptw_wakeup_walk_q`） |
+| `mem_route_state.sv` | 261 | 状态寄存器（含 4-Color 探测、独立 `ic_addr_eff_line` 脏逐出比较与 `ptw_l2_*` / `ptw_event_*_q` / `ptw_wakeup_walk_q`） |
 
 状态（`mem_route_state`）：上一拍路由请求的主人 `issued_owner_q`（2 位）、它的 id `issued_id_q`（4 位）、它的地址 `issued_addr_q`（供 ICache 选 32 位半及 PTW 缺失直发 L2）、下一个路由 id `next_id_q`、被挤掉的 LSU 请求的有效位和 id `lsu_replay_valid_q`/`lsu_replay_id_q`（31 位），以及 PTW→L2 在途状态 `ptw_l2_busy_q` / `ptw_l2_sent_q` / `ptw_l2_addr_q` / `ptw_l2_req_id_q` / `ptw_l2_axi_id_q`（旧 L1D `ptw_wait_q` 已于 EXP-076 删除）。
 
@@ -124,6 +124,7 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/w8a-dcache-ptw-route`，Wave 8 `W8-A` `C8` 严格 0 周期解除 `ic_start_de` 假路径）：`mem_route_state.sv` 新增 `icache_req_addr` 端口（由 `mem_route.sv` `.*` 自动连接），将 `ic_start_de` 比较对象由混合后的 `route_addr_d[PA_BITS-1:6]` 改为专用 `ic_addr_eff_line = ic_pend_valid_q ? ic_pend_addr_q[PA_BITS-1:6] : icache_req_addr[PA_BITS-1:6]`（附 `(new_probe && owner_d == OWN_ICACHE) |-> (ic_addr_eff_line == route_addr_d[PA_BITS-1:6])` SVA 核对），彻底斩断 `u_ptw/walk_read_addr → route_addr_d → ic_dirty_evict_seen_q` 跨模块假关键路径（Wave 7 整芯片 #01 路径）。实测验证：Formal CEC `cec_w8a_mem_route_state` UNSAT + `fi_route_ic_pend` SAT CEX；`tb_w8a_ptw_route_eq` 50k 拍 `sim`+`synth` 0 差 + FI；`doc_lint=0`、`lint` 0 告警、8T `fm_gate` **85/85 PASS 且 0 周期差**；12nm 商用工艺 4C `compile_ultra`（`0.667 ns`, `ULVT=0`）：WNS **`0.00 ns` MET**、TNS **`0.00 ns`**、Area `947.3 → 971.9 µm²`、**`0/0` DRC**。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`memcpu_pkg` / `mem_route` / `mem_route_req` / `mem_route_resp` / `mem_route_state` 全部地址通道与 4-Color 探测/PTW→L2 在途地址寄存及 `FILL_LINE_W` 参数化至 `PA_BITS = 36`、`PA_LINE_BITS = 30`。
 - 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W13B，同步 `trace-model` `MemRouteBlock.h/.cpp`）：`mem_route_state.sv` 新增 1 拍寄存寄存器 `ptw_event_valid_q` / `ptw_event_data_q` / `ptw_event_req_id_q` / `ptw_wakeup_walk_q`，`ptw_event_*` 与 `ptw_wakeup_walk` 改为 100% 纯 FF 输出（仅对低频页表遍历响应引入 +1 拍），彻底切断 `dcache Tag SRAM / dcache_mshr / l2_cache → mem_route → ptw_walk` 跨模块关键路径；`mem_route_req.sv` 发起新 `OWN_WALK` 探测增加 `!ptw_wakeup_walk_q && !ptw_event_valid_q` 门控（`mem_route.sv` 带互斥 SVA 断言），防止已冲刷遍历的延迟唤醒或延迟 PTE 事件与新遍历同拍授权碰撞（消除 4-bit `RT_ID_W` 回绕别名隐患）。
 - 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B）：store 直通通道改为 `NST = DCACHE_STORE_PORTS = 1` × 512b 行数据（`DST_DATA_W`）+ 64b 字节使能（`ST_STRB_W = DST_STRB_W`），删除 `lsu_req_store_l2` / `dcache_req_store_l2`。
