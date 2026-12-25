@@ -23,7 +23,7 @@ module cec_lp_l2
   input  logic [SQ-1:0]         sq_sc_pass,
   input  logic [SQ-1:0]         sq_ss_v,
   input  logic [SQ*SSIDW-1:0]   sq_ssid_flat,
-  input  logic [SQ*32-1:0]      sq_paddr_flat,
+  input  logic [SQ*PA_BITS-1:0] sq_paddr_flat,
   input  logic [SQ*3-1:0]       sq_func3_flat,
   input  logic [SQ*64-1:0]      sq_data_flat,
   input  logic [SQW-1:0]        head_q,
@@ -56,8 +56,8 @@ module cec_lp_l2
       sq[j].sc_pass  = sq_sc_pass[j];
       sq[j].ss_v     = sq_ss_v[j];
       sq[j].ssid     = sq_ssid_flat[j*SSIDW +: SSIDW];
-      sq[j].paddr    = sq_paddr_flat[j*32 +: 32];
-      sq[j].vaddr    = {32'd0, sq_paddr_flat[j*32 +: 32]};  // F6 invariant: vaddr[11:0] == paddr[11:0]
+      sq[j].paddr    = sq_paddr_flat[j*PA_BITS +: PA_BITS];
+      sq[j].vaddr    = {{(XLEN_BITS-PA_BITS){1'b0}}, sq_paddr_flat[j*PA_BITS +: PA_BITS]};  // F6 invariant: vaddr[11:0] == paddr[11:0]
       sq[j].func3    = sq_func3_flat[j*3 +: 3];
       sq[j].data     = sq_data_flat[j*64 +: 64];
     end

@@ -17,8 +17,8 @@ module eq_top;
   // =========================================================================
   logic [11:0]      c_voff;
   logic [2:0]       c_func3;
-  logic [31:0]      c_paddr;
-  logic [28:0]      c_paddr_p1, c_paddr_m1;
+  logic [PA_BITS-1:0]  c_paddr;
+  logic [PA_ADJ_W-1:0] c_paddr_p1, c_paddr_m1;
   logic [SQW-1:0]   c_snap_idx, c_head;
   logic             c_snap_flag, c_head_flag;
   logic [SQ-1:0]    c_head_ge_q, c_alive_w;
@@ -210,12 +210,12 @@ module eq_top;
 
   // Directed corner cases for lp_cam covering all (spec_ok, root1.h, root1.u, lo_root.h, unk_lo_any, idx==63 wrap)
   task automatic run_cam_directed();
-    logic [31:0] base_pa;
-    base_pa     = 32'h8000_1040;
+    logic [PA_BITS-1:0] base_pa;
+    base_pa     = PA_BITS'(64'h0_8000_1040);
     c_paddr     = base_pa;
     c_voff      = base_pa[11:0];
-    c_paddr_p1  = base_pa[31:3] + 29'd1;
-    c_paddr_m1  = base_pa[31:3] - 29'd1;
+    c_paddr_p1  = base_pa[PA_BITS-1:3] + PA_ADJ_W'(1);
+    c_paddr_m1  = base_pa[PA_BITS-1:3] - PA_ADJ_W'(1);
     c_func3     = 3'b011;
     c_ld_ss_v   = 1'b1;
     c_ld_ssid   = 5'd7;
@@ -236,7 +236,7 @@ module eq_top;
         set_head(6'd50, 1'(hf));
         c_snap_idx = 6'd10; c_snap_flag = !1'(hf);
         c_alive_w[63] = 1'b1;
-        c_sq[63].va_v = 1'b1; c_sq[63].pa_v = 1'b1; c_sq[63].paddr = base_pa; c_sq[63].vaddr = {32'd0, base_pa}; c_sq[63].func3 = 3'b011;
+        c_sq[63].va_v = 1'b1; c_sq[63].pa_v = 1'b1; c_sq[63].paddr = base_pa; c_sq[63].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, base_pa}; c_sq[63].func3 = 3'b011;
         check_cam("D2_hit_hi_63"); cam_directed++;
 
         // Case D3: Unk in hi (idx=63 wrap!), NO hit1 -> spec_ok=0 must pick 63 & wrap lo_tag; spec_ok=1 sets unk=1
@@ -252,14 +252,14 @@ module eq_top;
         set_head(6'd50, 1'(hf));
         c_snap_idx = 6'd10; c_snap_flag = !1'(hf);
         c_alive_w[52] = 1'b1; c_sq[52].va_v = 1'b0;
-        c_alive_w[55] = 1'b1; c_sq[55].va_v = 1'b1; c_sq[55].pa_v = 1'b1; c_sq[55].paddr = base_pa; c_sq[55].vaddr = {32'd0, base_pa}; c_sq[55].func3 = 3'b011;
+        c_alive_w[55] = 1'b1; c_sq[55].va_v = 1'b1; c_sq[55].pa_v = 1'b1; c_sq[55].paddr = base_pa; c_sq[55].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, base_pa}; c_sq[55].func3 = 3'b011;
         check_cam("D4_older_unk_younger_hit"); cam_directed++;
 
         // Case D5: Hit in hi (idx=55), YOUNGER unk in lo (idx=3) -> spec_ok=0 picks 3 (lo!), spec_ok=1 picks 55 & unk=1!
         clear_sq();
         set_head(6'd50, 1'(hf));
         c_snap_idx = 6'd10; c_snap_flag = !1'(hf);
-        c_alive_w[55] = 1'b1; c_sq[55].va_v = 1'b1; c_sq[55].pa_v = 1'b1; c_sq[55].paddr = base_pa; c_sq[55].vaddr = {32'd0, base_pa}; c_sq[55].func3 = 3'b011;
+        c_alive_w[55] = 1'b1; c_sq[55].va_v = 1'b1; c_sq[55].pa_v = 1'b1; c_sq[55].paddr = base_pa; c_sq[55].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, base_pa}; c_sq[55].func3 = 3'b011;
         c_alive_w[3]  = 1'b1; c_sq[3].va_v  = 1'b0;
         check_cam("D5_hit_hi_unk_lo"); cam_directed++;
 
@@ -283,7 +283,7 @@ module eq_top;
         clear_sq();
         set_head(6'd50, 1'(hf));
         c_snap_idx = 6'd10; c_snap_flag = !1'(hf);
-        c_alive_w[4] = 1'b1; c_sq[4].va_v = 1'b1; c_sq[4].pa_v = 1'b1; c_sq[4].paddr = base_pa; c_sq[4].vaddr = {32'd0, base_pa}; c_sq[4].func3 = 3'b011;
+        c_alive_w[4] = 1'b1; c_sq[4].va_v = 1'b1; c_sq[4].pa_v = 1'b1; c_sq[4].paddr = base_pa; c_sq[4].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, base_pa}; c_sq[4].func3 = 3'b011;
         c_alive_w[8] = 1'b1; c_sq[8].va_v = 1'b0;
         check_cam("D8_hit_lo_unk_lo"); cam_directed++;
 
@@ -293,10 +293,10 @@ module eq_top;
         c_snap_idx = 6'd32; c_snap_flag = !1'(hf);
         c_alive_w = '1;
         for (int j = 0; j < SQ; j++) begin
-          c_sq[j].va_v = 1'b1; c_sq[j].pa_v = 1'b1; c_sq[j].paddr = 32'h9000_0000; c_sq[j].vaddr = 64'h9000_0000;
+          c_sq[j].va_v = 1'b1; c_sq[j].pa_v = 1'b1; c_sq[j].paddr = PA_BITS'(64'h0_9000_0000); c_sq[j].vaddr = 64'h9000_0000;
         end
         c_sq[63].va_v = 1'b0;
-        c_sq[0].paddr = base_pa; c_sq[0].vaddr = {32'd0, base_pa}; c_sq[0].func3 = 3'b011;
+        c_sq[0].paddr = base_pa; c_sq[0].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, base_pa}; c_sq[0].func3 = 3'b011;
         check_cam("D9_full_win_wrap"); cam_directed++;
 
         // Case D10: Suppressed unk at idx=63 must be ignored
@@ -360,7 +360,7 @@ module eq_top;
     rst_n = 1'b0;
     clear_sq();
     set_head(6'd0, 1'b0);
-    c_voff = '0; c_func3 = '0; c_paddr = '0; c_paddr_p1 = 29'd1; c_paddr_m1 = '1;
+    c_voff = '0; c_func3 = '0; c_paddr = '0; c_paddr_p1 = PA_ADJ_W'(1); c_paddr_m1 = '1;
     c_snap_idx = '0; c_snap_flag = 1'b0; c_spec_ok = 1'b0; c_ld_ss_v = 1'b0; c_ld_ssid = '0;
     o_meta_empty = '0; o_meta_free_cnt_q = '0; o_rq_empty = '0;
     o_tail_tag_q = '0; o_stq_free_q = '0; o_ccount_q = '0; o_wcb_any_valid = 1'b0;
@@ -383,8 +383,8 @@ module eq_top;
     // 2. Run NVEC random cycles covering lp_cam + lp_out + lp_l2 simultaneously
     for (int cyc = 0; cyc < NVEC; cyc++) begin
       logic [63:0] r0, r1, r2;
-      logic [31:0] hot_pa;
-      logic [19:0] hot_pg;
+      logic [PA_BITS-1:0]  hot_pa;
+      logic [PPN_BITS-1:0] hot_pg;
       logic [SQW-1:0] h_ix;
       logic           h_fl;
 
@@ -395,14 +395,14 @@ module eq_top;
       h_ix   = r0[5:0];
       h_fl   = r0[6];
       set_head(h_ix, h_fl);
-      hot_pg = (r0[11:8] == 4'd0) ? 20'hFFFFF : ((r0[11:8] == 4'd1) ? 20'h00000 : r0[31:12]);
+      hot_pg = (r0[11:8] == 4'd0) ? {PPN_BITS{1'b1}} : ((r0[11:8] == 4'd1) ? '0 : r0[12 +: PPN_BITS]);
       hot_pa = {hot_pg, r0[43:32]};
 
       // Populate STQ with dense mix of unknown-addr, partial-PA, full-PA, ss_match, suppress
       c_alive_w = (r1[2:0] == 3'd0) ? '1 : r1;
       for (int j = 0; j < SQ; j++) begin
         logic [63:0] rj;
-        logic [31:0] sj_pa;
+        logic [PA_BITS-1:0] sj_pa;
         rj = rng_next();
         c_sq[j] = '0;
         c_sq[j].suppress = (rj[3:0] == 4'd0);
@@ -417,20 +417,20 @@ module eq_top;
         // Bias addresses near hot_pa to heavily exercise byte-mask overlap & +/-1 DW boundaries
         case (rj[22:21])
           2'b00: sj_pa = {hot_pg, hot_pa[11:4], rj[26:23]};
-          2'b01: sj_pa = hot_pa + 32'(rj[26:23]) - 32'd8;
-          2'b10: sj_pa = {rj[63:44], hot_pa[11:4], rj[26:23]};
-          default: sj_pa = rj[63:32];
+          2'b01: sj_pa = hot_pa + PA_BITS'(rj[26:23]) - PA_BITS'(8);
+          2'b10: sj_pa = {rj[63 -: PPN_BITS], hot_pa[11:4], rj[26:23]};
+          default: sj_pa = rj[63 -: PA_BITS];
         endcase
         c_sq[j].paddr = sj_pa;
-        c_sq[j].vaddr = {32'd0, sj_pa};  // F6 invariant: vaddr[11:0] == paddr[11:0]
+        c_sq[j].vaddr = {{(XLEN_BITS-PA_BITS){1'b0}}, sj_pa};  // F6 invariant: vaddr[11:0] == paddr[11:0]
         c_sq[j].data  = rng_next();
       end
 
       // Drive standalone lp_cam
       c_paddr     = hot_pa;
       c_voff      = hot_pa[11:0];
-      c_paddr_p1  = hot_pa[31:3] + 29'd1;
-      c_paddr_m1  = hot_pa[31:3] - 29'd1;
+      c_paddr_p1  = hot_pa[PA_BITS-1:3] + PA_ADJ_W'(1);
+      c_paddr_m1  = hot_pa[PA_BITS-1:3] - PA_ADJ_W'(1);
       c_func3     = r2[2:0];
       c_snap_idx  = r2[8:3];
       c_snap_flag = r2[9];
@@ -466,13 +466,13 @@ module eq_top;
       for (int k = 0; k < NWCB; k++) begin
         logic [63:0] rk;
         rk = rng_next();
-        l2_wcb_line[k]  = (k == 0) ? hot_pa[31:6] : ((k == 1) ? (hot_pa[31:6] + LINEW'(1)) : rk[LINEW-1:0]);
+        l2_wcb_line[k]  = (k == 0) ? hot_pa[PA_BITS-1:6] : ((k == 1) ? (hot_pa[PA_BITS-1:6] + LINEW'(1)) : rk[LINEW-1:0]);
         l2_wcb_bmask[k] = rng_next();
         for (int w = 0; w < 8; w++) l2_wcb_data[k][w*64 +: 64] = rng_next();
       end
       for (int p = 0; p < NLD; p++) begin
         logic [63:0] rp;
-        logic [31:0] pa_p;
+        logic [PA_BITS-1:0] pa_p;
         rp = rng_next();
         pa_p = rp[0] ? hot_pa : {hot_pg, hot_pa[11:6], rp[6:1]};
         l2_pl12[p]           = '0;
@@ -485,8 +485,8 @@ module eq_top;
         l2_pl12[p].bloom     = rp[23];
         l2_pl12[p].paddr     = pa_p;
         l2_pl12[p].voff      = pa_p[11:0];
-        l2_pl12[p].paddr_p1  = pa_p[31:3] + 29'd1;
-        l2_pl12[p].paddr_m1  = pa_p[31:3] - 29'd1;
+        l2_pl12[p].paddr_p1  = pa_p[PA_BITS-1:3] + PA_ADJ_W'(1);
+        l2_pl12[p].paddr_m1  = pa_p[PA_BITS-1:3] - PA_ADJ_W'(1);
         l2_pl12[p].func3     = rp[26:24];
         l2_pl12[p].snap_idx  = rp[32:27];
         l2_pl12[p].snap_flag = rp[33];
