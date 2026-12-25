@@ -61,11 +61,11 @@ module dcache_resp
     pub_fill      = fill_valid || rel_event;
     pub_fill_line = fill_valid ? fill_line : '0;
     for (int i = 0; i < NLD; i++) begin
+      // Same-cycle fill-word data forwarding is pre-muxed in dcache_s2_ld; pass ld_data through with zero gates.
       pub_ld_data[i]   = ld_data[i];
       pub_ld_id[i]     = ld_id[i];
       pub_ld_replay[i] = ld_replay[i];
       if (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][31:OFF_W] == fr_line)) begin
-        pub_ld_data[i]   = line_word(fr_data, slot_addr[i][SB_OFF +: WORD_W]);
         pub_ld_replay[i] = REPLAY_HIT;
       end
     end
@@ -81,6 +81,12 @@ module dcache_resp
   for (genvar i = 0; i < NST; i++) begin : g_chk_st_fr
     assert property (@(posedge clk) disable iff (!rst_n)
       !(st_valid[i] && fr_valid && st_replay[i][1] && (slot_addr[NLD+i][31:OFF_W] == fr_line)));
+  end
+  // Verify dcache_s2_ld pre-forwarded the exact fill word whenever same-cycle fill-forward triggers.
+  for (genvar i = 0; i < NLD; i++) begin : g_chk_ld_fr_data
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][31:OFF_W] == fr_line))
+      |-> (ld_data[i] == line_word(fr_data, slot_addr[i][SB_OFF +: WORD_W])));
   end
   // coverage: load forwarding path
   logic fwd_ld, fwd_ld_full;
@@ -101,7 +107,7 @@ module dcache_resp
   logic unused_ok;
   always_comb begin
     unused_ok = clk ^ rst_n;
-    for (int i = 0; i < NLD; i++) unused_ok ^= ^slot_addr[i][SB_OFF-1:0];
+    for (int i = 0; i < NLD; i++) unused_ok ^= ^slot_addr[i][OFF_W-1:0];
     for (int i = 0; i < NST; i++) unused_ok ^= ^slot_addr[NLD+i];
   end
 

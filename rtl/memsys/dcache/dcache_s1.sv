@@ -243,8 +243,9 @@ module dcache_s1
   // Factor mutually-exclusive priority flags (is_p3_probe / retry_first / is_new_ld) ahead of req_bank comparison.
   logic [NSLOT-1:0]    grant;
   logic [NLD-1:0]      retry_first, is_p3_probe, is_new_ld, req_b0;
-  logic [WBANK_W-1:0]  req_bank [NLD];
-  logic [WBANK_W-1:0]  ff_bank  [NLD];
+  logic [WBANK_W-1:0]         req_bank    [NLD];
+  logic [WBANK_W-1:0]         ff_bank     [NLD];
+  logic [NLD-1:0][WBANKS-1:0] req_bank_oh;
   for (genvar i = 0; i < NLD; i++) begin : g_bank
     assign is_p3_probe[i] = (icache_req == 3'(i)) && ld_req_valid[i];
     assign retry_first[i] = use_pend[i] || use_new[i];
@@ -252,8 +253,10 @@ module dcache_s1
     assign ff_bank[i]     = use_pend[i] ? rty_va_q[i][SB_OFF +: WBANK_W]
                                         : slot_va_q[i][SB_OFF +: WBANK_W];
     assign req_bank[i]    = ld_req_valid[i] ? ld_req_va[i][SB_OFF +: WBANK_W] : ff_bank[i];
-    assign req_b0[i]      = ld_req_valid[i] ? (ld_req_va[i][SB_OFF +: WBANK_W] == '0)
-                                            : (retry_first[i] && (ff_bank[i] == '0));
+    assign req_bank_oh[i] = ld_req_valid[i] ? (WBANKS'(1) << ld_req_va[i][SB_OFF +: WBANK_W])
+                          : retry_first[i]  ? (WBANKS'(1) << ff_bank[i])
+                                            : '0;
+    assign req_b0[i]      = req_bank_oh[i][0];
   end
   for (genvar i = 0; i < NLD; i++) begin : g_grant_ld
     logic no_earlier_same_bank;
@@ -292,14 +295,30 @@ module dcache_s1
   end
   assign pf_taken = pf_go;
 
+  // Exact strict-total-order identity: if !fill_occupies_bank && !swb_preempt_mask[b], some granted load uses bank b
+  // iff at least one requesting load targets bank b (completely removes cross-port grant[] arbiter from u_swb!).
+  logic [WBANKS-1:0] any_req_bank;
+  always_comb begin
+    any_req_bank = '0;
+    for (int j = 0; j < NLD; j++) any_req_bank = any_req_bank | req_bank_oh[j];
+    for (int b = 0; b < WBANKS; b++) begin
+      s1_rd_bank_busy[b] = fill_occupies_bank ||
+                           (!swb_preempt_mask[b] &&
+                            (any_req_bank[b] || ((b == 0) && pf_head_valid && !(&req_v[NLD-1:0]))));
+    end
+  end
+`ifndef SYNTHESIS
+  logic [WBANKS-1:0] chk_s1_rd_bank_busy;
   always_comb begin
     for (int b = 0; b < WBANKS; b++) begin
-      s1_rd_bank_busy[b] = fill_occupies_bank || (pf_go && (b == 0));
+      chk_s1_rd_bank_busy[b] = fill_occupies_bank || (pf_go && (b == 0));
       for (int j = 0; j < NLD; j++) begin
-        if (grant[j] && (req_bank[j] == WBANK_W'(b))) s1_rd_bank_busy[b] = 1'b1;
+        if (grant[j] && (req_bank[j] == WBANK_W'(b))) chk_s1_rd_bank_busy[b] = 1'b1;
       end
     end
   end
+  assert property (@(posedge clk) disable iff (!rst_n) (s1_rd_bank_busy == chk_s1_rd_bank_busy));
+`endif
   for (genvar i = 0; i < NLD; i++) begin : g_prep
     assign perf_rep_d[i] = ld_req_valid[i] ? ld_req_replay[i] : 1'b1;
   end
@@ -430,7 +449,9 @@ module dcache_s1
     p0_free_for_new = !probe_p0_q.valid;
     p0_canceled     = !mshr_probe_need_mask[probe_p0_q.mshr_id] ||
                       ((probe_syn_q.state != SYN_IDLE) && (probe_syn_q.mshr_id == probe_p0_q.mshr_id));
-    port_free[0] = !s1_fs_en;
+    // Under probe_syn_q.state == SYN_IDLE && !s2f_valid_q (the only branch reading port_free),
+    // syn_blocks_banks == 0, same_fill == 0, and s2_fill_valid == 0, so s1_fs_en === fr_valid.
+    port_free[0] = !fr_valid;
     for (int p = 1; p < PROBE_PORTS; p++) port_free[p] = !s1_rd_en[NLD + p - 1];
     new_tried       = probe_p0_q.tried_mask;
     launched        = 2'd0;
@@ -508,6 +529,11 @@ module dcache_s1
     probe_inflight_d = next_inflight & mshr_valid_mask;
     if (probe_p0_d.valid) probe_inflight_d[probe_p0_d.mshr_id] = 1'b1;
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!s2f_valid_q && (probe_syn_q.state == SYN_IDLE)) |-> (s1_fs_en == fr_valid));
+`endif
 
   // ------------------------------------------------------------------ registers
   always_ff @(posedge clk) begin

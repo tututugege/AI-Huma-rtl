@@ -19,6 +19,7 @@ module dcache_s2_ld
   input  logic [LINE_W-1:0]    s2f_line,
   input  logic                 fr_valid,
   input  logic [LINE_W-1:0]    fr_line,
+  input  logic [LINE_BITS-1:0] fr_data,
   input  logic [31:0]          slot_addr   [NLD],
   input  logic [NLD-1:0]       retry_issue,
   input  logic [2:0]           icache_req_s2,
@@ -54,12 +55,12 @@ module dcache_s2_ld
   logic [NLD-1:0] cand_alloc, alloc_ok, pfc_raw;
 
   for (genvar i = 0; i < NLD; i++) begin : g_ld
-    logic [WAYS-1:0] hit_in;
-    logic            hit_any;
-    logic [DW-1:0]   merged_way_data [WAYS];
-    logic [DW-1:0]   hit_data;
-    logic            probe, normal;
-    logic [TAG_W-1:0] tag;
+    logic [WAYS-1:0]         hit_in, hit_sel;
+    logic                    hit_any;
+    logic [WAYS-1:0][DW-1:0] merged_way_data;
+    logic [DW-1:0]           hit_data, fr_word, cache_or_fwd;
+    logic                    probe, normal, sel_wb, fwd_pre, fwd_sel;
+    logic [TAG_W-1:0]        tag;
     assign tag = slot_addr[i][31 -: TAG_W];
     always_comb begin
       for (int w = 0; w < WAYS; w++) begin
@@ -71,17 +72,15 @@ module dcache_s2_ld
     // Non-critical 2-bit way index for PLRU / pfc_way (hit_in is strictly one-hot0 per set invariant)
     assign lu_way[i]    = {hit_in[3] | hit_in[2], hit_in[3] | hit_in[1]};
 
-    // Pre-merge per-way Data SRAM output with pure-FF SWB bypass bytes IN PARALLEL with 20-bit Tag compare,
-    // leaving only a single 4:1 one-hot mux driven directly by hit_in[3:0] (skips ttg_first_set + SWB wait!).
-    always_comb begin
-      for (int w = 0; w < WAYS; w++) begin
-        merged_way_data[w] = rd_data[(i * WAYS + w) * DW +: DW];
-        for (int b = 0; b < SBW; b++) begin
-          if (swb_byp_strb[i][w][b]) merged_way_data[w][8 * b +: 8] = swb_byp_data[i][w][8 * b +: 8];
-        end
+    // Pre-merge per-way Data SRAM output with pure-FF SWB bypass bytes IN PARALLEL with 20-bit Tag compare
+    // using per-way/per-byte continuous assigns (no 2D unpacked array inside always_comb -> Verilator 8T MTask safe).
+    for (genvar w = 0; w < WAYS; w++) begin : g_mw
+      for (genvar b = 0; b < SBW; b++) begin : g_mb
+        assign merged_way_data[w][8 * b +: 8] = swb_byp_strb[i][w][b]
+          ? swb_byp_data[i][w][8 * b +: 8]
+          : rd_data[(i * WAYS + w) * DW + 8 * b +: 8];
       end
     end
-    ttg_onehot_mux #(.N(WAYS), .W(DW)) u_hit_data (.sel(hit_in), .data(merged_way_data), .out(hit_data));
 
     logic dem, pfb, fill_same, wb_byp;
     assign normal = slot_valid[i] && slot_tlb_ok[i] && !slot_replayed[i] && !slot_pf[i];
@@ -97,6 +96,27 @@ module dcache_s2_ld
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
     assign acc_line[i]   = slot_addr[i][31:OFF_W];
     assign probe  = icache_req_s2 == 3'(i);
+
+    // Balanced S2 load data path:
+    //  1) 4x16b sliced 4:1 one-hot cache-hit mux (splits hit_sel fanout 64->16; 0 when !normal or !hit_any)
+    //  2) Early pure-FF same-cycle fill word (fr_word) OR'd in when fwd_pre && !hit_any (mutually exclusive with hit)
+    //  3) Single root 2:1 mux puts WB bypass (byp_data) directly at resp_data output (1 gate after u_wb/byp_data!)
+    assign hit_sel = hit_in & {WAYS{normal}};
+    for (genvar s = 0; s < 4; s++) begin : g_hit_sl
+      logic [15:0] sl_in [WAYS];
+      for (genvar w = 0; w < WAYS; w++) begin : g_hw
+        assign sl_in[w] = merged_way_data[w][s * 16 +: 16];
+      end
+      ttg_onehot_mux #(.N(WAYS), .W(16)) u_hit_data (
+        .sel(hit_sel), .data(sl_in), .out(hit_data[s * 16 +: 16])
+      );
+    end
+    assign fr_word      = line_word(fr_data, slot_addr[i][SB_OFF +: WORD_W]);
+    assign sel_wb       = normal && wb_byp;
+    assign fwd_pre      = normal && !probe && fr_valid && (slot_addr[i][31:OFF_W] == fr_line);
+    assign fwd_sel      = fwd_pre && !hit_any;
+    assign cache_or_fwd = hit_data | ({DW{fwd_sel}} & fr_word);
+    assign resp_data[i] = sel_wb ? byp_data[i] : cache_or_fwd;
     // miss without an MSHR entry yet (parallel prefix popcount vs free_in replaces 4-deep serial chain)
     assign cand_alloc[i] = normal && !wb_byp && !hit_any && !probe && !find_hit[i];
     if (i == 0) begin : g_rk0
@@ -114,16 +134,13 @@ module dcache_s2_ld
       resp_valid[i]  = slot_valid[i] && slot_tlb_ok[i] && !slot_pf[i] && !(slot_replayed[i] && retry_issue[i]);
       resp_retry[i]  = slot_replayed[i];
       resp_bconf[i]  = slot_replayed[i];
-      resp_data[i]   = '0;
       resp_replay[i] = REPLAY_CONFLICT;
       if (normal) begin
         resp_retry[i] = 1'b0;
         resp_bconf[i] = 1'b0;
         if (wb_byp) begin
-          resp_data[i]   = byp_data[i];
           resp_replay[i] = REPLAY_HIT;
         end else if (hit_any) begin
-          resp_data[i]   = hit_data;
           resp_replay[i] = REPLAY_HIT;
         end else if (probe) begin
           resp_retry[i]  = find_hit[i] || fill_same;

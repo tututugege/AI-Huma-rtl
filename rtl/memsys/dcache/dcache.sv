@@ -346,7 +346,7 @@ module dcache
 
   dcache_s2_ld u_ld (
     .slot_pf(slot_pf), .slot_perf_replay(slot_perf_replay), .slot_lsu(slot_lsu), .rd_pf(ld_rd_pf),
-    .s2f_valid(s2f_valid), .s2f_line(s2f_line), .fr_valid(fr_valid), .fr_line(fr_line),
+    .s2f_valid(s2f_valid), .s2f_line(s2f_line), .fr_valid(fr_valid), .fr_line(fr_line), .fr_data(fr_data),
     .pf_cand(pf_cand), .acc_valid(acc_valid), .acc_line(acc_line), .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),
     .pfc_en(pfc_en),
     .slot_valid(slot_valid[NLD-1:0]), .slot_tlb_ok(slot_tlb_ok), .slot_replayed(slot_replayed[NLD-1:0]),
