@@ -1,7 +1,7 @@
 // Ref: back-end/Dispatch.cpp  Dispatch::busy_table / busy_table_1 (comb_fire, seq)
 `default_nettype none
 
-// Per-physical-register busy bit split into INT (256 tags, 8-bit index) and FP (96 tags, 7-bit index)
+// Per-physical-register busy bit split into INT (256 tags, 8-bit index) and FP (160 tags, 8-bit index)
 // domains (OPT-D3b):
 //   - INT domain receives all 35 wake channels (MUL/DIV/ALU skip domain check), 8 set channels, cancel_int.
 //   - FP domain receives only 26 wake channels (drops 9 INT-only MUL/DIV/ALU channels), 8 set channels,
@@ -87,13 +87,13 @@ module dispatch_busy_table
 
   assign busy_int_d = dest_set_int | ((busy_int_q | cancel_int) & ~wake_clear_int);
 
-  // ---- FP domain: 96 tags, 3-way factored pre-decode (3 + 2 + 2: 8 + 4 + 3) ----
+  // ---- FP domain: 3-way factored pre-decode (160 tags -> 3 + 3 + 2: 8 + 8 + 3) ----
   localparam int FW0      = 3;
-  localparam int FW1      = 2;
-  localparam int FW2      = FP_IDX_W - FW0 - FW1;  // 2
+  localparam int FW1      = (FP_IDX_W >= 8) ? 3 : 2;
+  localparam int FW2      = FP_IDX_W - FW0 - FW1;  // 2 for FP_IDX_W=8
   localparam int FN0      = 1 << FW0;
   localparam int FN1      = 1 << FW1;
-  localparam int FN2_USED = ((FPRF_NUM - 1) >> (FW0 + FW1)) + 1;  // 3
+  localparam int FN2_USED = ((FPRF_NUM - 1) >> (FW0 + FW1)) + 1;  // 3 for FPRF_NUM=160
 
   logic [FPRF_NUM-1:0] busy_fp_d, wake_clear_fp, dest_set_fp;
   logic [NUM_WAKE_FP-1:0][FN0-1:0]      wkf_d0;

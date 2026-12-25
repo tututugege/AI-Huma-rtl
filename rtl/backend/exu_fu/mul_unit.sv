@@ -32,7 +32,8 @@ module mul_unit
   logic [XLEN_BITS-1:0] product;
   fu_uop_t     en_uop;
   /* verilator lint_off UNUSEDSIGNAL */
-  fu_uop_t     done_uop;
+  fu_uop_t     done_uop, unused_due_now_uop, unused_due_next_uop;
+  logic        unused_due_now_v, unused_due_next_v;
   /* verilator lint_on UNUSEDSIGNAL */
 
   mul_core u_core (
@@ -52,7 +53,9 @@ module mul_unit
   mul_pipe u_pipe (
     .clk(clk), .rst_n(rst_n), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
-    .en(en), .en_uop(en_uop), .complete(complete), .done_uop(done_uop)
+    .en(en), .en_uop(en_uop), .complete(complete), .done_uop(done_uop),
+    .due_now_v(unused_due_now_v), .due_now_uop(unused_due_now_uop),
+    .due_next_v(unused_due_next_v), .due_next_uop(unused_due_next_uop)
   );
 
 endmodule

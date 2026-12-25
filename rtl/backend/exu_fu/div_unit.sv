@@ -36,13 +36,17 @@ module div_unit
   logic       accept, run;
   logic       wb_next;     // the result is written next cycle (drives the early wake-up)
   logic [5:0] lat_m1;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic       unused_due_now_raw, unused_due_next_raw;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   exu_iter_ctl #(.CW(CW)) u_ctl (
     .clk(clk), .rst_n(rst_n), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
     .en(en), .en_rob_idx(rob_idx), .en_rob_flag(rob_flag),
     .lat_m1(lat_m1),
-    .accept(accept), .run(run), .complete(complete), .wb_next(wb_next), .wb_in2(wb_in2), .done_rob_flag(done_rob_flag)
+    .accept(accept), .run(run), .complete(complete), .wb_next(wb_next), .wb_in2(wb_in2),
+    .due_now_raw(unused_due_now_raw), .due_next_raw(unused_due_next_raw), .done_rob_flag(done_rob_flag)
   );
 
   div_core u_core (

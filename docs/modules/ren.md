@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160` + `128 = 2^7` `POW2=1` 浮点空闲表红利）**：
+> - 随 `FPRF_NUM = 96 → 160`（`FP_ARF_NUM = 32`），浮点可分配物理寄存器数恰好为 `160 - 32 = 128 = 2^7`、`FP_PTR_W = 8`；
+> - `ren_free_list.sv` 新增参数 `RING_NUM = NUM`（FP 实例传 `RING_NUM = 128`，`TAG_W = $clog2(NUM) = 8`、`RING_W = $clog2(RING_NUM) = 7`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8` 编码为 `{wrap, idx[6:0]}`，`NL = 16` 行，`POW2 = 1`），`ring_add`/`ring_diff` 退化为纯 8-bit 二进制加减，彻底消除原非 2 幂模运算并裁掉 32 项死环槽（净省 256 FF、bank 读 mux 由 `20:1 → 16:1`）；`ren_pkg::fp_ptr_add` 同步简化为纯 8-bit 二进制加（零模 160 减法器）；复位 `tail_q = free_count_q = 8'd128`，SBY 形式验证新增 `prove_fp_wrap_pow2` 证明。
+
 > **2026-12-21 Wave 6 `W6-C`（`ren_free_list.sv` 退休恢复 `ge_commit_base` 预计算，0 周期）**：
 > - Wave 5 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `rob/rd_onehot_q[1][27] → rob_bcast_interrupt (0.47 ns) → u_ren/alloc_commit_total (0.72 ns) → u_fp/u_fl/{head_commit_d, ring_diff, XOR3V2} → free_ge_q[6]/D` 达 `1.1025 ns`（`u_fp/u_fl` 内耗时 `380 ps`）；
 > - 在 `ren_free_list.sv`（INT 与 FP 共享，外部端口不变）内利用不变式 `0 <= free_commit_rec + alloc_commit_total < NUM`（INT: `223+4<256`，FP: `64+4<96`）提前由 `tail_d` 与 `head_commit_q` 计算无 `alloc_commit_total` 依赖的 `free_commit_base = ring_diff(tail_d, head_commit_q)` 及其温度计位图 `ge_commit_base[1..N+C]`；晚到的 `alloc_commit_total` 仅译码为 5-bit 独热码 `alloc_commit_oh[0..C]`，通过单级与或 `|(alloc_commit_oh & ge_commit_base[k +: C+1])` 直接得到 `free_ge_commit[k]`，彻底消除 `u_fp/u_fl` 内的模 96 加减与 `XOR3V2`。补齐 `a_fl_commit_base_ok` / `a_fl_commit_rec_eq` SVA 断言。
@@ -45,7 +49,7 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 | 退休宽度 | 8 | `COMMIT_WIDTH` |
 | 整数架构寄存器 | 32 个，外加 1 个 AMO 暂存（RAT 共 33 项） | `ARF_NUM = 32`，`ren_pkg::RAT_NUM = ARF_NUM + 1` |
 | 整数物理寄存器 | 256（标号 0..255；初始空闲 256 - 33 = 223 个） | `PRF_NUM = 256` |
-| 浮点架构 / 物理寄存器 | 32 / 96（标号从 256 起；初始空闲 96 - 32 = 64 个；总编号宽 9 位） | `FP_ARF_NUM = 32`、`FPRF_NUM = 96`、`FP_TAG_BASE = 256`、`PRF_IDX_WIDTH = 9` |
+| 浮点架构 / 物理寄存器 | 32 / 160（标号从 256 起；初始空闲 160 - 32 = 128 = 2^7 个；总编号宽 9 位） | `FP_ARF_NUM = 32`、`FPRF_NUM = 160`、`FP_TAG_BASE = 256`、`PRF_IDX_WIDTH = 9` |
 | 分支标签 | 32 个（标签 0 表示"不是分支"，不使用），每个标签一份恢复点 | `MAX_BR_NUM = 32`、`BR_TAG_WIDTH = 5` |
 | 移动消除 | 总是开（RTL 不读 `MOVE_ELIM`）；引用次数不设上限（一个物理寄存器最多被 `RAT_NUM = 33` 项引用，计数不会溢出） | 计数宽度 `ren_pkg::CNT_W = $clog2(RAT_NUM + 1) = 6`。`ttg_cfg_pkg` 里仍有 `MOVE_ELIM_MAX_REFS = 7`（从模型生成），RTL 不再使用（EXP-065 删除上限） |
 
@@ -102,7 +106,7 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 | `ren_last_write.sv` | 31 | "同一拍多个写者，编号大的赢"的优先选择，多处复用 |
 | `ren_fp.sv`、`ren_fp_dep.sv` | 198、42 | 浮点域 |
 
-状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 8 份静态分 bank 1D `mem_q[PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（8 份静态分 bank 1D `mem_q[32]`，共 256 项）。浮点域同样一套（RAT 32 项，环 `FPRF_NUM = 96` 个，指针显式回绕；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
+状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 8 份静态分 bank 1D `mem_q[PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（8 份静态分 bank 1D `mem_q[32]`，共 256 项）。浮点域同样一套（RAT 32 项，环 `RING_NUM = 128` 项 2 的幂 `POW2=1` + 8-bit 回绕指针 `{wrap, idx[6:0]}` + 8-bit 局部标签 `0..159`；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
 
 ## 5. 一拍内的数据流
 
@@ -170,7 +174,7 @@ EXP-084 Wave 5 12nm 商用工艺 1.5 GHz（`0.667 ns`, `dc-ultra-fast`）基线 
 RTL 与模型的实现差别（行为等价）：
 
 - 模型对每个 lane 顺序执行；RTL 把"同一拍多个写者，编号大的赢"写成 `ren_last_write` 的优先选择，把"空闲表前 k 项给第 k 个请求者"写成 `ren_alloc_sel` 的串联取最先；
-- 空闲表指针：整数域环大小 `PRF_NUM` 是 2 的幂，指针按位宽自然回绕；浮点域 `FPRF_NUM = 96` 不是，要显式回绕。物理寄存器号是 `PRF_IDX_WIDTH = 9` 位（FP 从 `FP_TAG_BASE = 256` 起），整数环位置是 `$clog2(PRF_NUM) = 8` 位（`ren_free_list` 的 `PW`）；`ren_log` 里只存 8 位低位加 1 位 `dest_fp`；
+- 空闲表指针：整数域环大小 `PRF_NUM = 256` 是 2 的幂，指针按 8-bit 自然回绕；浮点域 `FPRF_NUM = 160`、`FP_ARF_NUM = 32`，托管空闲标签数 `RING_NUM = 128 = 2^7`，采用 8-bit 回绕指针 `{wrap, idx[6:0]}`（`POW2 = 1`），同样按 8-bit 自然加减回绕、零模运算。物理寄存器号是 `PRF_IDX_WIDTH = 9` 位（FP 从 `FP_TAG_BASE = 256` 起），`ren_log` 里只存 8 位低位加 1 位 `dest_fp`；
 - 检查点是稀疏的：只有 `REN_CKPT_NUM = 4` 项，不是每个分支标签（`MAX_BR_NUM = 32`）一份；误预测命中检查点时 0 拍恢复，否则从最近检查点或架构 RAT 用 `ren_log` 前向 Walk（Walk 期间 `ren2rob_walking` 暂停 ROB 提交）。
 
 已发现、未改动的点：
@@ -193,6 +197,8 @@ RTL 与模型的实现差别（行为等价）：
 `DECODE_WIDTH`、`COMMIT_WIDTH`、`ARF_NUM`、`PRF_NUM`、`FPRF_NUM`、`FP_ARF_NUM`、`FP_TAG_BASE`、`MAX_BR_NUM`、`REN_CKPT_NUM`、`REN_CKPT_INTERVAL`（`MOVE_ELIM_MAX_REFS` 仍在包里但 RTL 不用）。`ttg_cfg_pkg.sv` 由 `make cfg`（`harness/tools/gen_cfg_pkg.py`，从 trace-model `include/config.h`）生成，不手改。
 
 ## 10. 变更记录
+
+- 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160` + `RING_NUM=128` `POW2=1` 浮点空闲表）：`ren_pkg.sv` 随 `FPRF_NUM = 160` 将 `FP_PTR_W` 扩至 8 位并新增 `FP_FL_NUM = 128`/`FP_FL_POW2 = 1`，`fp_ptr_add` 改为纯 8-bit 二进制加法；`ren_free_list.sv` 新增 `RING_NUM` 参数（`TAG_W = $clog2(NUM)`、`RING_W = $clog2(RING_NUM)`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8`），`ren_fp.sv` 以 `RING_NUM = 128` 实例化 `u_fl`，彻底消除模 160 运算并省去 32 项死槽（256 FF）；SBY `ren_free_list` 同步新增 `prove_fp_wrap_pow2` 形式证明。
 
 - 2026-12-20（`rtl/w5b-be-prf-dis-isu-ren`，Wave 5 `W5-B`：`W5-5`，纯 0-cycle）：① `ren_free_list.sv` 将 16 槽滑窗同拍回收写旁路 `win16_byp[0..15]` 提前至 `shift_raw` 之外仅按 `head_q`/`tail_q`（纯 FF）与 `bank_we`/`bank_wdata` 预计算（`win_taken` 直接以 `shift_oh` 经单级 9:1 mux 选出，`win_hold` 复用 `m=0..7` 旁路结果，消除 `sum_t/b_t/line_t/byp_t` 串在 `shift_raw` 后），并将 `free_ge_taken` 改为基于 `free_hold = free_count_q + reclaim_total`（带无回绕 SVA）的 `2*N` 位温度计 `ge_hold[1..2*N]` 直接经 `shift_oh` 单级选通（移除 `free_after_pop` 减法器、`free_taken` 加法器及 `N` 个比较器）；② `ren_inst_pipe.sv` 删除重复的 `s1_wr_oh` 译码逻辑，使 `wr_oh_q[i]` 共享 `s1_rd_oh[i]`（保持端口名满足 S8 `*_q` 规则与 `ren_core.sv` 只读边界，同使能/复位/D 输入由 DC CSE 合并 264 个重复 FF）；所有外部端口不变，0 周期变化。12nm 商用工艺 Tier 2c DC（`ULVT=0`，`ren_char.tcl`，`CHAR_TCL_MISSES=0`，对比 `w4d_rob_dc/ren`）：WNS `−0.47 → −0.48 ns`（输入到 FF `dec2ren_uop[4][src1_areg][3] → s1_inst_q`，1 级组合）、r2r `−0.45 → −0.43 ns`（`+20 ps`，原 `inst_q[dest_fp]/valid_q → u_fp/u_fl/win_tag_q` 路径消失，新关键路径移至 `cnt_old_preg_q → cnt_q`）、TNS `−4,081.45 → −3,788.65 ns`（`−292.8 ns / −7.17%`）、面积 `52,908.48 → 52,696.29 µm²`（`−212.18 µm² / −0.40%`，`Leaf 173,405 → 171,139`）、DRC `0/0`；`ren_free_list` 1M 拍、`w4d_rob_ren_eq`、`eq_ren` 100k + `fi_ge_hold`、`lint` 0、`fm_gate` 78/78（0 周期差）。
 - 2026-12-12（`rtl/ren-0cyc` v4，写侧 `tail_q` FF 预计算与 `rob_commit_valid` 端口负载压减，0 周期变化）：针对 Tier 2b `--pt-only` 下 `u_ren/rob_commit_valid[2]` 扇出增高对上游共享网 `commit_valid[2]` 造成的 `-5.9 ps` 负载扰动：① `ren_free_list` 写侧直接由 `tail_q` FF 导出各 bank 唯一回收序号偏移 `r_of_b = (b - tail_bank) mod NB` 与目标写行 `bank_wline[b] = (b < tail_bank) ? tail_next_line : tail_line`，从 `rob_commit_valid` 关键锥彻底移去 8× `ring_add` 模加法器与 8× 8:1 `u_wline` 行选 mux，并将 `reclaim_total` 晚加（`free_after_pop = free_count_q - shift_raw`，FP 下 `free_commit_rec` 常量折叠去 `rob_commit_valid`）；② `ren_ckpt_ctl` 复用 `head_norm_d` 并把 `commit_cnt` 提离 9-bit `tail - head` 减法链。`u_ren/rob_commit_valid[2]` 直接负载降至 1 门（`NAND4V2`），12nm 商用工艺 Tier 2c `ren` WNS `-0.65 → -0.57 ns`（+80 ps）、11 级、TNS `-5,433.59 ns`（-24.7%）、0 DRC；Tier 2b `--pt-only` `back_top` 全局 WNS `-0.61 → -0.61 ns`（`-0.6123 → -0.6126 ns`，仅 `-0.3 ps` 接缝抖动）、TNS `+2,584.44 ns`、`u_ren` 内部 reg2reg `-0.5953 → -0.5162 ns`（+79.1 ps）。

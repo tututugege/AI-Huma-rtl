@@ -119,18 +119,26 @@ package ren_pkg;
            !src1_is_pc && dest_en && (dest_areg != areg_t'(0));
   endfunction
 
-  // ---- F/D rename state: 32 architectural FP registers (no x0), tags FP_TAG_BASE .. +FPRF_NUM-1,
-  // a free list of FPRF_NUM - FP_ARF_NUM registers kept as a ring of FPRF_NUM slots (not a power of two) ----
-  localparam int FPN = FPRF_NUM;
-  localparam int FP_PTR_W = $clog2(FPN);
+  // ---- F/D rename state: 32 architectural FP registers (no x0), tags FP_TAG_BASE .. +FPRF_NUM-1.
+  // When FPRF_NUM - FP_ARF_NUM is a power of two (e.g., 160 - 32 = 128 = 2^7), the FP free list uses a
+  // power-of-two ring of FP_FL_NUM slots with (FP_FL_W + 1)-bit wrap pointers {wrap, idx} (zero modulo logic). ----
+  localparam int FPN        = FPRF_NUM;
+  localparam int FP_FL_NUM  = FPRF_NUM - FP_ARF_NUM;
+  localparam int FP_FL_W    = $clog2(FP_FL_NUM);
+  localparam bit FP_FL_POW2 = (FP_FL_NUM == (1 << FP_FL_W)) && (FP_FL_NUM < FPN);
+  localparam int FP_PTR_W   = FP_FL_POW2 ? (FP_FL_W + 1) : $clog2(FPN);
   typedef logic [FP_PTR_W-1:0] fp_ptr_t;
   typedef preg_t [FP_ARF_NUM-1:0] fp_rat_t;
 
-  // ring pointer arithmetic modulo FPRF_NUM (p + n, n <= FPRF_NUM)
+  // ring pointer arithmetic (free 2^FP_PTR_W binary wrap when FP_FL_POW2, else modulo FPRF_NUM)
   function automatic fp_ptr_t fp_ptr_add(input fp_ptr_t p, input fp_ptr_t n);
-    logic [FP_PTR_W:0] sum;
-    sum = {1'b0, p} + {1'b0, n};
-    return (sum >= (FP_PTR_W+1)'(FPN)) ? fp_ptr_t'(sum - (FP_PTR_W+1)'(FPN)) : fp_ptr_t'(sum);
+    if (FP_FL_POW2) begin
+      return p + n;
+    end else begin
+      logic [FP_PTR_W:0] sum;
+      sum = {1'b0, p} + {1'b0, n};
+      return (sum >= (FP_PTR_W+1)'(FPN)) ? fp_ptr_t'(sum - (FP_PTR_W+1)'(FPN)) : fp_ptr_t'(sum);
+    end
   endfunction
 
 endpackage

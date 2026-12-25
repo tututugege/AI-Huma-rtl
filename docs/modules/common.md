@@ -13,7 +13,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 整个 RTL 共用的东西（除 4.1 节的 SRAM 包装外都没有时钟、没有状态）：
 
-1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（**177 个 `localparam`**，`184` 行），`rtl/` 下 213 个文件引用它（`main @ d076033` `grep` 统计）；
+1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（**183 个 `localparam`**，`make cfg` 由 `trace-model/include/config.h` 自动生成），`rtl/` 下两百余文件引用它；
 2. `fp_pkg`：F / D 扩展共用的小常量和函数（FP 数据宽度、`flw` 的 NaN 装箱、`fdiv / fsqrt` 的延迟查表），11 个文件引用；
 3. 五个组合逻辑原语：`ttg_first_set`（找最低位的 1）、`ttg_onehot_mux`（独热选择的 AND-OR 多路选择）、`ttg_onehot_to_idx`（独热转下标）、`ttg_popcount`（数 1 的个数）、`ttg_pick_k`（并行找最低的 K 个 1），分别被 50 / 65 / 27 / 30 / 11 个其他文件使用（`main @ d076033` `grep -w` 统计，不含自身）；
 4. SRAM 包装 `ttg_sram_1rw` / `ttg_sram_1r1w` 和复位展宽 `ttg_rst_sweep`（4.1 节）；
@@ -60,7 +60,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ttg_cfg_pkg.sv` | 185 | 配置常量包（178 个 `localparam`，含 `PA_BITS=36`/`PPN_BITS=24`/`PA_LINE_BITS=30`，由 `make cfg` 生成） |
+| `ttg_cfg_pkg.sv` | 190 | 配置常量包（183 个 `localparam`，含 `PA_BITS=36`/`PPN_BITS=24`/`PA_LINE_BITS=30` 及 `FPRF_NUM=160` + 5 项 FP 分 bank 参数，由 `make cfg` 生成） |
 | `fp_pkg.sv` | 29 | F / D 共用常量与函数 |
 | `ttg_util_pkg.sv` | 27 | 共用小函数：ROB 年龄比较、4 路树形 PLRU |
 | `ttg_first_set.sv` | 27 | 找最低位的 1（统一 Kogge-Stone 前缀 OR 树，无 `SYNTHESIS` 分叉） |
@@ -128,6 +128,7 @@ depth 待测。从代码读出的、未综合验证的情形：
 
 ## 10. 变更记录
 - 2026-12-26（Wave 8 0-cycle L2 Tag 宏切换）：`ttg_sram_1rw.sv` 将 PA36 L2 Tag（`512×200, MASK_W=1`）从慢速 HS SRAM `1 × 512×256`（`23,064 µm²`, `t_CK2Q=0.520 ns`）切回现成 12nm HS RF 组合 **`1 × 512×168 + 1 × 512×72_wm`**（`18,477 µm²/bank`, `t_CK2Q=0.405 ns`），4 bank 严格 0 周期净省 `-18.35k µm²` 并挽回 `+115 ps` 1 拍访问裕量（未来 VMC 生成专用 `512×200` HS RF 后可进一步收为单宏）。
+- 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：经 `make cfg` 重新生成 `ttg_cfg_pkg.sv`（共 183 个 `localparam`）：`FPRF_NUM` `96 → 160`、`TAG_NUM` `352 → 416`（`PRF_IDX_WIDTH = 9` 保持不变），新增 `FPRF_RD_BANK_NUM = 2`、`FPRF_RD_BANK_PORTS = 4`、`FPRF_WR_BANK_NUM = 4`、`FPRF_WR_BANK_PORTS = 2`、`FPRF_FPU_WR_PORTS = 2`。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：① `harness/tools/gen_cfg_pkg.py` 与 `make cfg` 导出 `PA_BITS = 36`、`PPN_BITS = 24`、`PA_LINE_BITS = 30`、`RAM_SIZE = 62 GiB` 及 `ICACHE_TAG_BITS = DCACHE_TAG_BITS = 24`（`ttg_cfg_pkg.sv` 共 178 个 `localparam`）；② `ttg_sram_1rw.sv` 在 `` `ifdef SYNTH_SMIC12_SRAM `` 中新增 4 组 PA36 Tag SRAM 宽度可组合映射：L1D Tag `256×96 MASK_W=4` → `2 × 256×64_wm`（各承载 2 路×24b）；L2TLB STLB `512×74` → `512×72_wm + 512×8_wm`；L2 Tag `512×200` → `1 × 512×256`；L3 Tag `4096×336` → `2 × 4096×256_wm`。
 - 2026-12-15（`rtl/tapeout-hier`）：① `ttg_sram_pkg.sv` 新增打包结构体 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全静态默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}`；② `ttg_sram_1rw.sv` / `ttg_sram_1r1w.sv` 新增带默认值端口 `input sram_cfg_t sram_cfg = DEFAULT_SRAM_CFG`，在 `` `ifdef SYNTH_SMIC12_SRAM `` 宏例化中替换原写死的 `.RM/.RME/.TEST1` 字面量；③ 新增 `rtl/common/ttg_icg.sv` 统一时钟门控原语（负沿锁存 + AND，含 `te_i` DFT 旁路与 `!rst_n` 保钟）。
 - 2026-11-29 清理 D：新增 `ttg_util_pkg`（`ttg_rob_younger`、`ttg_plru4_touch` / `ttg_plru4_victim`），替换 ISU、EXU、PRF、LSU、DCache、PTW、LLC Bingo 里各自的副本；`scripts/rtl_files.sh` 改为先列 `rtl/common` 下的包，别的包可以 import 它（周期不变）。

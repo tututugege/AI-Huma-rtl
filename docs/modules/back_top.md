@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160 + ISS 预仲裁 2B×4R 浮点读 + 4B×2W_sh_2fpu` 顶层互联）**：
+> - **`iss_rr_reg.sv` 承担浮点 `10R → 2B×4R` ISS 预仲裁**：接收 `iss_src3_lsubyp`、9 路进入 `wb_fp_pipe` 的下拍有效 FP 写回标志/编号（`wb_fp_d_valid/preg[9]`）与 `exu_fdiv_byp_next_v/preg`，在 ISS 末级例化 `prf_fp_bank_arb` 并将 2D 独热字线 `rr_fp_bank_rd_lo/hi`（`2×4×8 + 2×4×10 = 144` FF）、`rr_fp_rd_sel`（`10×(4+1)` 编码或独热）、`rr_fp_rf_cancel[15:11]`（Port 13 恒 0，纯 FF 输出）与 `rr_fp_rf_req_valid[10]` 寄存至 RR 级，彻底移出 RR 关键路径；
+> - **`exu.sv` 汇聚纯 FF `exu_fpu_due_{now,next}_bank[4]` 与 `exu_fdiv_byp_next_v/preg`**：仅统计真实写回 FP 寄存器的 FPU/I2F 单元（`FMA`、`FMISC`、`I2F`、`FDIV`，不含 `AGU`），由纯寄存器直接算出本拍与下拍每写 bank（`dest_preg[1:0]`）FPU 写回个数（`0..2`）经 `back_top.sv` 送入 `u_lsu`，并将下拍存活 `FDIV` 旁路送入 `u_iss_rr`。
+
 > **2026-12-25 `rtl/rvfi-act-fuzz`（Wave 4 `ifdef RVFI` 8 路标准退休观测口，默认/综合严格 0 影响）**：
 > - 新增仅在 `` `ifdef RVFI `` 下编译与实例化的 `back_rvfi.sv`（`u_rvfi`），追踪 8 路（`NRET = COMMIT_WIDTH = 8`）提交窗口的 `rvfi_*` 退休流、阴影架构通用寄存器堆（精确重建 `rs1/2_rdata`、`JALR`/`BR` 下一 PC 与 `mem_addr`）、按 `rob_idx` 索引的 256 项 `insn`/`ld_data`/`st_data` 阴影表、按 FTQ 项索引捕获 `fe2ftq_pd.is_rvc`（以 `ftq2fe.pd_idx` 写入、提交时按 `rob_commit_uop_ftq_idx/offset` 读取，零改动 `ftq_ibuf`/`dispatch`）及 16 项架构 CSR 提交前后快照；通过 1 拍寄存观测级在 `u_prf`/`u_csr` 写回完成后同步输出完整 RVFI 信号；
 > - `back_top.sv` 仅在 `` `ifdef RVFI `` 下导出 `rvfi_*` 端口并接通 `u_prf`/`u_csr`/`u_rvfi`，默认与 `-DSYNTHESIS` 构建零改动。
@@ -96,8 +100,8 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 | `back_top.sv` | 817 | 装配 14 个实例；FLUSH_REG 寄存器块；`exe2iss_inflight_loads`；`lsu_byp_valid`；7 条无人读的输出接到具名悬空线（`nc_*`） |
 | `back_top_glue.sv` | 113 | 见 5.3、5.4、5.5（含 `rob_bcast_flush_self` 自重取重定向与提交屏蔽） |
 | `back_br_redirect.sv` | 69 | 分支重定向锁存：`dec_bcast_*` 与 `br_redirect_*`（重定向 pc、分支 pc、`is_rvc`），给 `ftq_ibuf` 与胶水 |
-| `iss_rr_reg.sv` | 76 | ISS→RR 一拍流水寄存器：`valid_q`（另直出 `rr_raw_valid` 供 `exe2iss_inflight_loads` 计数）、旁路选择 `src1/2_byp_q`、L1 推测掩码 `spec_mask_q`，按 `lsu2iss_cancel_valid` 取消 |
-| `exu.sv` | 381 | `exu_ctrl` + FU 的装配（见 5.6，透传 `lsu2exe_vio_req` / `exu2rob_vio`） |
+| `iss_rr_reg.sv` | 210 | ISS→RR 一拍流水寄存器：锁存 `valid_q`/`rr_raw_valid`、INT 预译码 `rr_rf_req_valid/bank_oh/pair_eq/std0_borrow`、旁路/推测掩码，并在 ISS 末级运行 `prf_fp_bank_arb`（`10R→2B×4R`）寄存浮点字线与 `rr_fp_rf_cancel_q[15:11]` |
+| `exu.sv` | 450 | `exu_ctrl` + FU 的装配（见 5.6，透传 `lsu2exe_vio_req`/`exu2rob_vio`，汇总纯 FF `exu_fpu_due_{now,next}_bank[4]` 及 `exu_fdiv_byp_next_v/preg`） |
 
 重要的接线（"从谁到谁"，以 `back_top.sv` 为准）：
 
@@ -223,6 +227,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：`iss_rr_reg.sv` 新增 `prf_fp_bank_arb` 实例与浮点读字线/`rd_sel`/`rr_fp_rf_cancel_q[15:11]`/`rr_fp_rf_req_valid`/`rr_src3_lsubyp` 寄存；`exu.sv` 导出纯 FF `exu_fpu_due_{now,next}_bank[4]`（仅统计 `FMA/FMISC/I2F/FDIV`，不含 `AGU`）与 `exu_fdiv_byp_next_v/preg`；`back_top.sv` 接通 `iss2prf_src3_lsubyp`、9 路 FP WB 预判线、`rr_fp_*` 至 `u_prf` 与 `exu_fpu_due_{now,next}_bank` 至 `u_lsu`。
 - 2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）：`back_top.sv` 在 `u_dtlb` 与 `u_lsu` 之间连接 5-bit 内部线网 `mmu2lsu_resp_pa_ovf[LSU_AGU_COUNT]`（对外端口零改动）。
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`back_top.sv` 与 `exu.sv` 连接 `csr2rob_fs_off` 至 `u_dis`、`ftq_rob_pc_resp_is_rvc` 至 `u_rob`，以及 `lsu → exu → rob → csr` 的 `misalign_load` / `misalign_store` 异常线网（对外端口不变）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`ftq_{rob,prf}_pc_req_req_*` / `_resp_resp_*` → `ftq_{rob,prf}_pc_req_*` / `_resp_*`；`lsu2exe_{,sta_}wb_req_valid` / `_wb_req_uop_*` → `lsu2exe_{,sta_}wb_valid` / `_wb_uop_*`；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。

@@ -4,8 +4,8 @@ package isu_pkg;
   import ttg_cfg_pkg::*;
 
   // ---- operation classes: UopType encoding, width and set type are dis_pkg's (uop_op_e, UOP_TYPE_W, uop_set_t)
-  // The FP write-port limit of the reference model (EXP-032, FP_WB_PORTS default): FP-unit writes per cycle
-  localparam int FP_WB_PORTS = 2;
+  // The FP write-port limit of the reference model (EXP-032 / EXP-121 4B x 2W_sh_2fpu): FP-unit writes per cycle
+  localparam int FP_WB_PORTS = FPRF_FPU_WR_PORTS;
   localparam int FP_COUNT_MAX = FP_FSQRT_D_LAT;              // longest FP latency (the countdown starts at latency - 1)
   localparam int FP_COUNT_W = $clog2(FP_COUNT_MAX);
   localparam int FP_PORT_SLOTS = FP_FMA_LAT + 1;             // private countdown slots per FP/I2F port

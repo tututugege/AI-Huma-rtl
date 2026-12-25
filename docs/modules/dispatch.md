@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `
 
 # dispatch 设计文档
 
+> **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160` 忙表扩容与均衡预译码）**：
+> - 随 `FPRF_NUM = 96 → 160`、`TAG_NUM = 352 → 416`（`PRF_IDX_WIDTH = 9` 不变、bit `[8]` 仍为 FP 域判定位），`dis_pkg::FP_IDX_W` 自动由 7 扩至 8 位、`dispatch_src_busy` 零填充位图 `FP_PAD_N` 自动扩至 256 位；
+> - `dispatch_busy_table.sv` 将 `busy_fp_q` 扩至 160 位，并将 FP 三路因子化预译码由 `3+2+3` 调整为均衡的 `FW0=3, FW1=3, FW2=2`（`8 + 8 + 3`，适配 160 项）。
+
 > **2026-12-25 RVA22/23 轻量标量扩展包（`rtl/rva23-light`：`dis_pkg.sv` 新增 `INST_WRS_NTO` / `INST_SFENCE_INVAL`）**：
 > - `dis_pkg::inst_type_e` 利用既有 5-bit 编码空闲位新增 `INST_WRS_NTO`（20，映射至 `UOP_ADD`）与 `INST_SFENCE_INVAL`（21，映射至 `UOP_FENCE`），`INST_TYPE_W = 5` 与全部寄存器结构体位宽零变化。
 
@@ -69,7 +73,7 @@ depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `
 | uop 种类 | 6 | `dis_pkg::K_NUM`：`K_INT/K_LD/K_STA/K_STD/K_BR/K_FP` |
 | STQ / LDQ 分配口 | 各 8 | `MAX_STQ_DISPATCH_WIDTH`、`MAX_LDQ_DISPATCH_WIDTH` |
 | STQ / LDQ 项数 | 各 64 | `STQ_SIZE`、`LDQ_SIZE` |
-| 忙表 | 352 位（每个物理寄存器标号一位；整数 0..255，FP 从 256 起） | `TAG_NUM = 352`（`PRF_NUM + FPRF_NUM`）、`FP_TAG_BASE = 256` |
+| 忙表 | 416 位（每个物理寄存器标号一位；整数 0..255，FP 从 256 起共 160 项） | `TAG_NUM = 416`（`PRF_NUM + FPRF_NUM`）、`FP_TAG_BASE = 256` |
 | 唤醒通道数 | `3*LSU_LDU_COUNT + 2 = 14` 路 LSU 唤醒（L1 推测 4 + L3 直发 4 + L2b STLF/L2a fallback 4 + WBP `64→2` one-hot 2）；加上 `iss_awake`（`MAX_WAKEUP_PORTS`）与 6 路 `iss_awake_cancel` 共同组成唤醒/取消输入 | `dis_pkg::NUM_LSU_WAKE = 3 * LSU_LDU_COUNT + 2`，`NUM_WAKE = MAX_WAKEUP_PORTS + NUM_LSU_WAKE` |
 | 完成组 | G0 = INT / BR / LD / FP，G1 = STA，G2 = STD | `dis_pkg::CPLT_G0/1/2` |
 
@@ -131,12 +135,12 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 | `dispatch_decompose.sv` | 75 | 复用 `dis_dec_t` 将一条指令拆成 uop |
 | `dispatch_lsu_alloc.sv` | 91 | LDQ / STQ 分配与前向独热口选择 |
 | `dispatch_src_busy.sv` | 67 | INT/FP 分域 busy 位计算（`busy_table | cancel` + 组内 RAW） |
-| `dispatch_busy_table.sv` | 163 | INT(256) / FP(96) 分域忙表（3 路因子化预译码） |
+| `dispatch_busy_table.sv` | 163 | INT(256) / FP(160) 分域忙表（3 路因子化预译码：`3+3+2`） |
 | `dispatch_iq_alloc.sv`、`dispatch_iq_req.sv` | 62、75 | 5 队列 1-bit 并行请求口号与 `fit`；22 活跃口数据选择（队头 `AMO.RMW` 直取 lane 0） |
 | `dispatch_fire_ctl.sv` | 50 | 哪些 lane 分派（`dis_fire`） |
 | `dispatch_lsu_req.sv` | 85 | 发给 LSU 的 4 ST / 6 LD 分配请求 |
 
-状态：`dispatch_disbuf` 的 `buf_q[16]`（`dis_inst_t`）、`head_q[3:0]`、`tail_q[3:0]`、`cnt_q[4:0]` 与预寄存 `ready_q`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_hi_q`/`tail_k_q`；忙表 `busy_int_q[256]` / `busy_fp_q[96]`；1-bit 分支/整数平局翻转 `br_tog_q` 与 1-bit load bank 平局翻转 `ld_tog_q`。其余都是组合逻辑。
+状态：`dispatch_disbuf` 的 `buf_q[16]`（`dis_inst_t`）、`head_q[3:0]`、`tail_q[3:0]`、`cnt_q[4:0]` 与预寄存 `ready_q`/`valid_q`/`head_oh_q`/`bank_hi_q`/`tail_hi_q`/`tail_k_q`；忙表 `busy_int_q[256]` / `busy_fp_q[160]`；1-bit 分支/整数平局翻转 `br_tog_q` 与 1-bit load bank 平局翻转 `ld_tog_q`。其余都是组合逻辑。
 
 输入环形缓冲 `dispatch_disbuf`：`ready_q = (cnt_q <= 8)` 为纯 FF 信号，允许每拍接纳至多 8 条稀疏 `ren2dis` 指令压紧写入 `tail_q..` 并同时从 `head_q` 连续弹走 `popcount(dis_fire)` 条；未 fire 指令留在环内且每拍动态查询 `busy_table | cancel` 刷新源忙位；`kill = rob_flush | dec_mispred` 清零指针与计数。
 
@@ -220,6 +224,8 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 `DECODE_WIDTH`、`MAX_IQ_DISPATCH_WIDTH`、`MAX_STQ_DISPATCH_WIDTH`、`MAX_LDQ_DISPATCH_WIDTH`、`STQ_SIZE`、`LDQ_SIZE`、`TAG_NUM`、`FPRF_NUM`（F/D 总是有）、`LSU_MDP_BITS`（`mdp`）。取消向量 `cancel_v` 总是生成（原 `LP_L2[3]` 条件已随 `LP_L2` 删除）。`ttg_cfg_pkg.sv` 由 `make cfg`（`harness/tools/gen_cfg_pkg.py`，从 trace-model `include/config.h`）生成，不手改。
 
 ## 10. 变更记录
+
+- 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160`）：`FPRF_NUM = 160` / `TAG_NUM = 416` / `FP_IDX_W = 8` 自动扩容 `busy_fp_q[160]` 与 `FP_PAD_N = 256`；`dispatch_busy_table.sv` 将 FP 三路因子化预译码调整为均衡 `FW0=3, FW1=3, FW2=2`（`8+8+3`），`PRF_IDX_WIDTH = 9`（bit `[8]` 域判）不变。
 
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`dispatch.sv` 新增 0 级纯 FF 输入 `csr2rob_fs_off`（来自 `u_csr`，因任何改写 `mstatus.FS` 的 `INST_CSR` 均独占发射并在提交时全局冲刷，进入 DisBuf 的非冲刷指令必见精确已提交 `FS`）。当 `csr2rob_fs_off == 1` 且遇到 FP load/store（`flw/fld/fsw/fsd` 含展开后的 `c.fld/c.fsd/c.fldsp/c.fsdsp`）时，在入 DisBuf 前直接转为 `INST_NOP` + `illegal_inst = 1`（零 LDQ/STQ 分配、零 DTLB/DCache/MMIO 访存，保证 `cause=2` 严格优先于非对齐与页错误；RVC 16-bit 原始编码恢复由 ROB 队头标量 `rob_trap_ctrl` 配合 `ftq_rob_pc_resp_is_rvc` 统一完成，零新增 FF，`dispatch_core` 关键路径零变化）。
 - 2026-12-20（`rtl/w5b-be-prf-dis-isu-ren`，Wave 5 `W5-B`：`W5-6`，纯 0-cycle）：① `dispatch_disbuf.sv` 切断 `we_lo`/`we_hi`（含晚到 `ren_valid`）对已占槽 `head_dec_q` 的耦合：以纯 FF `buf_win_dec[m] = buf_q[head_q + m].dec` 供 `m < cnt_q`，仅空尾槽 `m >= cnt_q` 选取经 `enq_rank` 压缩的 `tail_dec[m - cnt_q]`；并将扇出 ~232 的 `fire_oh` 9:1 mux 替换为基于单调前缀 `fire[0..7]` 的 3 级平衡 `MUX2` 树（`fire[7]` 仅在叶级 1 个 `MUX2` 进入）；② `dispatch_core.sv` 利用 `inst_valid` 严格左对齐不变量，将 `br_par`/`int_par`、`u_lsu_alloc` 与 `u_iq_alloc` 的前缀输入与 `valid_q` 解耦（仅在 `dispatch_fire_ctl` 与发射/提交掩码门控 `valid_q`），消除 `valid_q[0] → XOR/popcount → dis_fire[7]` 链；所有外部端口不变，0 周期变化。12nm 商用工艺 Tier 2c DC（`ULVT=0`，`dispatch_char.tcl`，`CHAR_TCL_MISSES=0`，对比 `dispatch_v3 @ 8a90296`）：WNS `−0.52 → −0.48 ns`（`+40 ps`，新关键路径为 `iss_awake_wake_preg[18][7] → busy_int_q[230]`）、r2r `−0.44 → −0.42 ns`（`+20 ps`，原 `valid_q[0] → head_dec_q[0][fs_need]` 路径消失）、TNS `−2,318.64 → −2,298.68 ns`（`−20.0 ns`）、面积 `24,793.15 → 25,065.94 µm²`（`+1.10%`，`4,462` FF 持平）、DRC `0/0`；`eq_dis` 100k 随机 + `fi_tail_dec` 注入通过，`lint` 0、`fm_gate` 78/78（0 周期差）。

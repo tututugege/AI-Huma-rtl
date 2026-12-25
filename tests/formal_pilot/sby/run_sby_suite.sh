@@ -62,8 +62,9 @@ wait_all() {
 run_bg "lp_cam_64_prove"        lp_cam.sby
 run_bg "lsu_lrsc_prove"         lsu_lrsc.sby prove
 run_bg "lsu_lrsc_gap_check"     lsu_lrsc.sby gap_check
-run_bg "ren_free_list_int_pow2" ren_free_list.sby prove_int_pow2
-run_bg "ren_free_list_fp_mod12" ren_free_list.sby prove_fp_mod12
+run_bg "ren_free_list_int_pow2"     ren_free_list.sby prove_int_pow2
+run_bg "ren_free_list_fp_mod12"     ren_free_list.sby prove_fp_mod12
+run_bg "ren_free_list_fp_wrap_pow2" ren_free_list.sby prove_fp_wrap_pow2
 run_bg "ren_rat_dep_prove"      ren_rat_dep.sby
 run_bg "lp_wcb_prove"           lp_wcb.sby
 run_bg "lp_wk_w7b2_prove"       lp_wk_w7b2.sby

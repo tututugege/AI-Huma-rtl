@@ -159,9 +159,16 @@ module ren_fp
   );
   assign shift_raw = walk_active ? walk_fp_cnt : (any_out ? shift_last : '0);
 
-  // FP domain of the free list: a ring of FPRF_NUM (96) slots holding local tags; head_commit advances on
-  // same-cycle alloc_commit_total while reclaimed tags enter tail 1 cycle later via fp_free_q
-  ren_free_list #(.NUM(FPN), .RESV(FP_ARF_NUM), .TAG_BASE(FP_TAG_BASE), .PORT_W(FP_PTR_W)) u_fl (
+  // FP domain of the free list: when FPRF_NUM - FP_ARF_NUM is a power of two (160 - 32 = 128 = 2^7),
+  // uses a 128-slot POW2=1 ring with 8-bit wrap pointers (zero modulo logic, saves 256 FFs);
+  // head_commit advances on same-cycle alloc_commit_total while reclaimed tags enter tail 1 cycle later via fp_free_q
+  ren_free_list #(
+    .NUM      (FPN),
+    .RESV     (FP_ARF_NUM),
+    .RING_NUM (FP_FL_POW2 ? FP_FL_NUM : FPN),
+    .TAG_BASE (FP_TAG_BASE),
+    .PORT_W   (FP_PTR_W)
+  ) u_fl (
     .clk(clk), .rst_n(rst_n), .shift_raw(shift_raw), .shift_en(walk_active | dis_ready), .walk_active(walk_active),
     .reclaim(fp_free_q), .reclaim_rank(free_rank),
     .reclaim_total(free_total), .alloc_commit_total(alloc_commit_total), .reclaim_preg(fp_reclaim_preg_q),

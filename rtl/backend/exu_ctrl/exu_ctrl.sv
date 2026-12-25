@@ -126,7 +126,10 @@ module exu_ctrl
   output logic [PRF_IDX_WIDTH-1:0] exu2fu_fp_dest_preg [N_FPU],
   output logic [N_FPU-1:0] exu2fu_fp_dest_en,
   output logic [ROB_IDX_WIDTH-1:0] exu2fu_fp_rob_idx [N_FPU],
-  output logic [N_FPU-1:0] exu2fu_fp_rob_flag
+  output logic [N_FPU-1:0] exu2fu_fp_rob_flag,
+  // Pure-FF registered slot occupancy for LAT=2 FP units (FMISC/I2F) -> exu_fpu_due_next_bank
+  output logic [N_FPU-1:0] exu2fu_fp_occ_fp,
+  output logic [1:0]       exu2fu_fp_occ_bank [N_FPU]
 );
   if (!xc_tables_match() || xc_fu_total() != TOTAL_FU_COUNT || xc_mc_count() != N_MC
       || xc_kind_count(XC_K_ALU) != ALU_NUM
@@ -250,6 +253,13 @@ module exu_ctrl
     .exu2fu_fp_fsrc1, .exu2fu_fp_fsrc2, .exu2fu_fp_fsrc3, .exu2fu_fp_dest_preg, .exu2fu_fp_dest_en,
     .exu2fu_fp_rob_idx, .exu2fu_fp_rob_flag
   );
+
+  for (genvar r = 0; r < N_FPU; r++) begin : g_fp_occ_due
+    localparam int FU = xc_fp_fu(r);
+    assign exu2fu_fp_occ_fp[r]   = fu_occ[FU] && fu_inst[FU].dest_en &&
+                                   (fu_inst[FU].dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    assign exu2fu_fp_occ_bank[r] = fu_inst[FU].dest_preg[1:0];
+  end
 
 `ifndef SYNTHESIS
   for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_chk_onehot
