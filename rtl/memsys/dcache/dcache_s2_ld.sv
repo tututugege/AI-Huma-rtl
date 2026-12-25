@@ -5,6 +5,7 @@
 // MSHR_HIT).  Replayed (bank-conflict) loads answer CONFLICT/retry, except the LSU ones whose hidden retry is
 // issued by dcache_s1 (no response).
 module dcache_s2_ld
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
@@ -20,7 +21,7 @@ module dcache_s2_ld
   input  logic                 fr_valid,
   input  logic [LINE_W-1:0]    fr_line,
   input  logic [LINE_BITS-1:0] fr_data,
-  input  logic [31:0]          slot_addr   [NLD],
+  input  logic [PA_BITS-1:0]   slot_addr   [NLD],
   input  logic [NLD-1:0]       retry_issue,
   input  logic [2:0]           icache_req_s2,
   input  logic [WAYS-1:0]      rd_valid    [NLD],
@@ -61,7 +62,7 @@ module dcache_s2_ld
     logic [DW-1:0]           hit_data, fr_word, cache_or_fwd;
     logic                    probe, normal, sel_wb, fwd_pre, fwd_sel;
     logic [TAG_W-1:0]        tag;
-    assign tag = slot_addr[i][31 -: TAG_W];
+    assign tag = slot_addr[i][PA_BITS-1 -: TAG_W];
     always_comb begin
       for (int w = 0; w < WAYS; w++) begin
         hit_in[w] = rd_valid[i][w] && (rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == tag);
@@ -88,13 +89,13 @@ module dcache_s2_ld
     // Suppress WB bypass when line is also active in MSHR (dirty synonym draining via WB while MSHR holds newer stores)
     assign wb_byp = byp_valid[i] && !find_hit[i];
     assign pfb    = |(hit_in & rd_pf[i]);
-    assign fill_same = (s2f_valid && s2f_line == slot_addr[i][31:OFF_W]) ||
-                       (fr_valid && fr_line == slot_addr[i][31:OFF_W]);
+    assign fill_same = (s2f_valid && s2f_line == slot_addr[i][PA_BITS-1:OFF_W]) ||
+                       (fr_valid && fr_line == slot_addr[i][PA_BITS-1:OFF_W]);
     assign pf_cand[i] = slot_valid[i] && slot_pf[i] && !byp_valid[i] && !hit_any && !fill_same && !find_hit[i];
     assign pfc_raw[i] = dem && !wb_byp && hit_any && pfb;
     assign acc_miss[i]   = dem && !wb_byp && !hit_any && !probe;
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
-    assign acc_line[i]   = slot_addr[i][31:OFF_W];
+    assign acc_line[i]   = slot_addr[i][PA_BITS-1:OFF_W];
     assign probe  = icache_req_s2 == 3'(i);
 
     // Balanced S2 load data path:
@@ -113,7 +114,7 @@ module dcache_s2_ld
     end
     assign fr_word      = line_word(fr_data, slot_addr[i][SB_OFF +: WORD_W]);
     assign sel_wb       = normal && wb_byp;
-    assign fwd_pre      = normal && !probe && fr_valid && (slot_addr[i][31:OFF_W] == fr_line);
+    assign fwd_pre      = normal && !probe && fr_valid && (slot_addr[i][PA_BITS-1:OFF_W] == fr_line);
     assign fwd_sel      = fwd_pre && !hit_any;
     assign cache_or_fwd = hit_data | ({DW{fwd_sel}} & fr_word);
     assign resp_data[i] = sel_wb ? byp_data[i] : cache_or_fwd;
@@ -160,7 +161,7 @@ module dcache_s2_ld
       logic dup_pfc;
       dup_pfc = 1'b0;
       for (int k = 0; k < i; k++) begin
-        if (pfc_raw[k] && (slot_addr[k][31:OFF_W] == slot_addr[i][31:OFF_W])) dup_pfc = 1'b1;
+        if (pfc_raw[k] && (slot_addr[k][PA_BITS-1:OFF_W] == slot_addr[i][PA_BITS-1:OFF_W])) dup_pfc = 1'b1;
       end
       pfc_en[i]     = pfc_raw[i] && !dup_pfc;
       acc_pf_hit[i] = pfc_en[i];

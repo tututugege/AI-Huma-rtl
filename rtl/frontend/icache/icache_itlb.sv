@@ -33,14 +33,14 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   input  logic [PERM_W-1:0] ptw_resp_leaf_perm,
   // 1 read-only CAM peek port (FDIP head; Block B is always same-page -> zero ITLB lookup!)
   input  logic [XLEN_BITS-1:0] peek_fdip_vaddr,
-  output logic        peek_fdip_ok,
-  output logic [31:0] peek_fdip_paddr,
-  output logic        ppn_valid,
-  output logic        page_fault,
-  output logic [PPN_W-1:0] ppn,
-  output logic        ptw_req_valid,
-  output logic [VPN_W-1:0] ptw_req_vpn,
-  output logic [21:0] ptw_req_root_ppn,
+  output logic                 peek_fdip_ok,
+  output logic [PA_BITS-1:0]   peek_fdip_paddr,
+  output logic                 ppn_valid,
+  output logic                 page_fault,
+  output logic [PPN_W-1:0]     ppn,
+  output logic                 ptw_req_valid,
+  output logic [VPN_W-1:0]     ptw_req_vpn,
+  output logic [PPN_W-1:0]     ptw_req_root_ppn,
   output logic        ptw_resp_consumed,
   output logic        ptw_flush
 );
@@ -89,7 +89,7 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
     l0_clear     = itlb_flush || !ctx_match;
     translate    = !itlb_flush && !refetch && mmu_req_valid;
     va_canon     = va_canonical({mmu_req_vtag, 12'b0});
-    bare_ppn     = (mmu_req_vtag[XLEN_BITS-13:PPN_W] != '0) ? 20'h7ffff : mmu_req_vtag[PPN_W-1:0];
+    bare_ppn     = (mmu_req_vtag[XLEN_BITS-13:PPN_W] != '0) ? PPN_W'(20'h7ffff) : mmu_req_vtag[PPN_W-1:0];
     for (int i = 0; i < L0_ENTRIES; i++) begin
       l0_hit_oh[i] = !l0_clear && l0_v_q[i] && (l0_vpn_q[i] == mmu_req_vtag[VPN_W-1:0]);
     end
@@ -119,10 +119,10 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   logic [L0_ENTRIES-1:0] pk_l0_oh;
   logic [PPN_W-1:0]      pk_l0_ppn;
   logic                  pk_l0_hit, pk_va_canon;
-  logic [31:0]           pk_id_pa;
+  logic [PA_BITS-1:0]    pk_id_pa;
   always_comb begin
     pk_va_canon = va_canonical(peek_fdip_vaddr);
-    pk_id_pa    = (peek_fdip_vaddr[XLEN_BITS-1:32] != '0) ? 32'h7fff_ffff : peek_fdip_vaddr[31:0];
+    pk_id_pa    = (peek_fdip_vaddr[XLEN_BITS-1:PA_BITS] != '0) ? PA_BITS'(32'h7fff_ffff) : peek_fdip_vaddr[PA_BITS-1:0];
     for (int i = 0; i < L0_ENTRIES; i++) begin
       pk_l0_oh[i] = !l0_clear && l0_v_q[i] && (l0_vpn_q[i] == peek_fdip_vaddr[12 +: VPN_W]);
     end
@@ -145,23 +145,23 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   end
 
   // ---------------------------------------------------------------- 64-entry L1 ITLB (queried only on L0 miss)
-  logic        lane_req_valid [1];
+  logic                 lane_req_valid [1];
   logic [XLEN_BITS-1:0] lane_req_vaddr [1];
-  logic        lane_resp_valid [1];
-  logic [1:0]  lane_resp_result [1];
-  logic [31:0] lane_resp_paddr [1];
+  logic                 lane_resp_valid [1];
+  logic [1:0]           lane_resp_result [1];
+  logic [PA_BITS-1:0]   lane_resp_paddr [1];
 
   assign lane_req_valid[0] = l1_req_valid;
   assign lane_req_vaddr[0] = {mmu_req_vtag, 12'b0};
 
   /* verilator lint_off UNUSEDSIGNAL */
-  logic             nc_walk_v;
-  logic [VPN_W-1:0] nc_walk_vpn;
-  logic [28:0]      nc_resp_paddr_p1 [1];
-  logic [28:0]      nc_resp_paddr_m1 [1];
-  logic             nc_resp_mmio [1];
-  logic             nc_peek_ok    [1];
-  logic [31:0]      nc_peek_paddr [1];
+  logic                nc_walk_v;
+  logic [VPN_W-1:0]    nc_walk_vpn;
+  logic [PA_ADJ_W-1:0] nc_resp_paddr_p1 [1];
+  logic [PA_ADJ_W-1:0] nc_resp_paddr_m1 [1];
+  logic                nc_resp_mmio [1];
+  logic                nc_peek_ok    [1];
+  logic [PA_BITS-1:0]  nc_peek_paddr [1];
   /* verilator lint_on UNUSEDSIGNAL */
 
   tlb_mmu_core #(.LANES(1), .FETCH(1'b1), .ENTRIES(ENTRIES), .NPEEK(0)) u_core (
@@ -244,7 +244,7 @@ module icache_itlb import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_p
   always_ff @(posedge clk) begin
     if (l0_install_ok) begin
       l0_vpn_q[l0_inst_slot] <= mmu_req_vtag[VPN_W-1:0];
-      l0_ppn_q[l0_inst_slot] <= lane_resp_paddr[0][31:12];
+      l0_ppn_q[l0_inst_slot] <= lane_resp_paddr[0][PA_BITS-1:12];
     end
     if (l0_install_fault) begin
       l0_fault_vtag_q <= mmu_req_vtag;

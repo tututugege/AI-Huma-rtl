@@ -37,13 +37,23 @@ constexpr uint64_t div_round_u64(uint64_t numerator, uint64_t denominator) {
 #define CONFIG_ORACLE_STEADY_FETCH_WIDTH
 
 // ============================================================
-// Global Limits
+// Global Limits & Physical Address Space
 // ============================================================
+
+#ifndef PA_BITS
+constexpr int PA_BITS = 36;
+#endif
+constexpr int PPN_BITS = PA_BITS - 12;
+constexpr int PA_LINE_BITS = PA_BITS - 6;
+constexpr uint64_t PADDR_LIMIT = (1ULL << PA_BITS);
+constexpr uint64_t PADDR_MASK = PADDR_LIMIT - 1ULL;
+constexpr uint64_t PPN_MASK = (1ULL << PPN_BITS) - 1ULL;
+constexpr uint64_t PA_LINE_MASK = (1ULL << PA_LINE_BITS) - 1ULL;
 
 constexpr uint64_t VIRTUAL_MEMORY_LENGTH =
     256ULL * 1024 * 1024; // 256M words = 1GB bytes
 constexpr uint64_t PHYSICAL_MEMORY_LENGTH =
-    512ULL * 1024 * 1024;                     // 512M words = 2GB bytes
+    (PADDR_LIMIT - 0x80000000ULL) / sizeof(uint32_t); // 62 GiB under PA36
 constexpr uint64_t RAM_SIZE = PHYSICAL_MEMORY_LENGTH * sizeof(uint32_t); // bytes
 constexpr uint64_t MAX_SIM_TIME = 1000000000000ULL; // 1T cycles (very large)
 

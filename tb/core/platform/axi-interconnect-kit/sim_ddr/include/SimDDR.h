@@ -61,21 +61,21 @@ public:
 
 private:
   enum Mode : uint8_t { None, Read, Write };
-  struct WrTxn { uint16_t beats, accepted, drained; uint8_t id; bool data_done; uint32_t addr = 0; };
+  struct WrTxn { uint16_t beats, accepted, drained; uint8_t id; bool data_done; uint64_t addr = 0; };
   struct RdTxn { uint32_t lat; uint8_t id, len, beat; bool in_data, complete;
 #ifdef SIM_DDR_DS3
     uint32_t tag;
 #endif
-    uint32_t addr = 0;
+    uint64_t addr = 0;
   };
   struct Resp { uint8_t id; uint32_t lat; };
 
   // write side: the data itself is not kept, only the beat count (SIM_DDR_DATA: the beats are kept and written to PhysMemory at drain)
 #ifdef SIM_DDR_DATA
-  struct WBeat { uint32_t addr; axi_data_t data; axi_strb_t strb; };
+  struct WBeat { uint64_t addr; axi_data_t data; axi_strb_t strb; };
   std::deque<WBeat> wbeats_;
-  static void do_memory_write(uint32_t addr, axi_data_t data, axi_strb_t wstrb);
-  static axi_data_t do_memory_read(uint32_t addr);
+  static void do_memory_write(uint64_t addr, axi_data_t data, axi_strb_t wstrb);
+  static axi_data_t do_memory_read(uint64_t addr);
 #endif
   std::deque<WrTxn> pend_;
   uint32_t fifo_, accept_cd_, drain_cd_;

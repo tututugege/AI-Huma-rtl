@@ -10,7 +10,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
   // LSU MMIO request / response (same handshake as peripheral_axi)
   input  logic                 req_is_mmio,
   input  logic                 req_wen,
-  input  logic [31:0]          req_addr,
+  input  logic [PA_BITS-1:0]   req_addr,
   input  logic [XLEN_BITS-1:0] req_wdata,
   input  logic [2:0]           req_func3,
   output logic                 resp_ready,
@@ -20,7 +20,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
   output logic                 m_arvalid,
   input  logic                 m_arready,
   output logic [3:0]           m_arid,
-  output logic [31:0]          m_araddr,
+  output logic [PA_BITS-1:0]   m_araddr,
   output logic [7:0]           m_arlen,
   output logic [2:0]           m_arsize,
   output logic [1:0]           m_arburst,
@@ -38,7 +38,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
   output logic                 m_awvalid,
   input  logic                 m_awready,
   output logic [3:0]           m_awid,
-  output logic [31:0]          m_awaddr,
+  output logic [PA_BITS-1:0]   m_awaddr,
   output logic [7:0]           m_awlen,
   output logic [2:0]           m_awsize,
   output logic [1:0]           m_awburst,
@@ -69,7 +69,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
   logic                  aw_done_q, aw_done_d;
   logic                  w_done_q, w_done_d;
   logic                  ar_done_q, ar_done_d;
-  logic [31:0]           addr_q, addr_d;
+  logic [PA_BITS-1:0]    addr_q, addr_d;
   logic [63:0]           wdata_q, wdata_d;
   logic [2:0]            func3_q, func3_d;
   logic                  resp_v_q, resp_v_d;
@@ -198,7 +198,7 @@ module mem_mmio_axi import ttg_cfg_pkg::*; (
       aw_done_q <= 1'b0;
       w_done_q  <= 1'b0;
       ar_done_q <= 1'b0;
-      addr_q    <= 32'd0;
+      addr_q    <= '0;
       wdata_q   <= 64'd0;
       func3_q   <= 3'd0;
       resp_v_q  <= 1'b0;

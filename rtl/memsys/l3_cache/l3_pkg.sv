@@ -2,7 +2,10 @@
 // Ref: axi-interconnect-kit/axi_interconnect/include/AXI_L3.h
 // Shared package for the 16 MiB 4-slice 16-way TRUE 6T 1RW Shared L3 (LLC).
 package l3_pkg;
+  import ttg_cfg_pkg::PA_BITS, ttg_cfg_pkg::PA_LINE_BITS;
+
   // Geometry (16 MiB = 4 slices x 4096 sets x 16 ways x 64 B)
+  localparam int L3_PA_W        = PA_BITS;
   localparam int L3_SLICES      = 4;
   localparam int L3_SLICE_W     = 2;
   localparam int L3_SETS        = 4096;
@@ -10,8 +13,8 @@ package l3_pkg;
   localparam int L3_WAYS        = 16;
   localparam int L3_WAY_W       = 4;
   localparam int L3_OFF_W       = 6;
-  localparam int L3_TAG_W       = 32 - L3_OFF_W - L3_SLICE_W - L3_SET_W; // 12
-  localparam int L3_LINE_W      = 26; // addr[31:6]
+  localparam int L3_TAG_W       = PA_BITS - L3_OFF_W - L3_SLICE_W - L3_SET_W; // 16 under PA36
+  localparam int L3_LINE_W      = PA_LINE_BITS; // addr[PA_BITS-1:6]
 
   // Per-slice microarchitecture depths
   localparam int L3_MSHR_N      = 8;
@@ -89,19 +92,19 @@ package l3_pkg;
   } l3_ev_st_e;
 
   typedef struct packed {
-    logic [31:0] addr;
-    logic [5:0]  up_id;
-    logic        len;
-    logic        is_bypass;
+    logic [PA_BITS-1:0] addr;
+    logic [5:0]         up_id;
+    logic               len;
+    logic               is_bypass;
   } l3_rd_req_t;
 
   typedef struct packed {
-    logic [31:0]  addr;
-    logic [5:0]   up_id;
-    logic         len;
-    logic         is_bypass;
-    logic [63:0]  strb;
-    logic [511:0] data;
+    logic [PA_BITS-1:0] addr;
+    logic [5:0]         up_id;
+    logic               len;
+    logic               is_bypass;
+    logic [63:0]        strb;
+    logic [511:0]       data;
   } l3_wr_req_t;
 
   typedef struct packed {
@@ -112,12 +115,12 @@ package l3_pkg;
   } l3_up_r_t;
 
   /* verilator lint_off UNUSEDSIGNAL */
-  // RAM cacheable address check (AXI_L3::is_ram_line_ok)
+  // RAM cacheable address check (AXI_L3::is_ram_line_ok): [0x4000_0000,0x5000_0000) or >= 0x8000_0000
   function automatic logic l3_ram_line_ok(input logic [L3_LINE_W-1:0] ln);
-    return ln[25] || (ln[25:22] == 4'h4);
+    return (|ln[L3_LINE_W-1:25]) || (ln[L3_LINE_W-1:22] == (L3_LINE_W - 22)'(4));
   endfunction
 
-  function automatic logic [L3_SET_W-1:0] l3_set_of(input logic [31:0] addr);
+  function automatic logic [L3_SET_W-1:0] l3_set_of(input logic [PA_BITS-1:0] addr);
     return addr[L3_OFF_W + L3_SLICE_W +: L3_SET_W];
   endfunction
 
@@ -126,11 +129,11 @@ package l3_pkg;
     return set_idx[6 +: L3_SLICE_W];
   endfunction
 
-  function automatic logic [L3_SLICE_W-1:0] l3_slice_of(input logic [31:0] addr);
+  function automatic logic [L3_SLICE_W-1:0] l3_slice_of(input logic [PA_BITS-1:0] addr);
     return addr[L3_OFF_W +: L3_SLICE_W] ^ l3_xor_of_set(l3_set_of(addr));
   endfunction
 
-  function automatic logic [L3_TAG_W-1:0] l3_tag_of(input logic [31:0] addr);
+  function automatic logic [L3_TAG_W-1:0] l3_tag_of(input logic [PA_BITS-1:0] addr);
     return addr[L3_OFF_W + L3_SLICE_W + L3_SET_W +: L3_TAG_W];
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */

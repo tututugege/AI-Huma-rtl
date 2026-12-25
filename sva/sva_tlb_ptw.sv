@@ -139,7 +139,7 @@ module sva_ptw
   input logic                       wr_stlb,
   input logic                       in_itlb_stlb_lk,
   input logic                       dtlb_chk_en,
-  // PTE classifier (Sv39 PA >= 4 GiB check)
+  // PTE classifier (Sv39 PA >= 2^PA_BITS check)
   input logic                       event_hit,
   input logic [XLEN_BITS-1:0]       event_data,
   input logic [PT_LVL_W-1:0]        pte_level,
@@ -240,7 +240,7 @@ module sva_ptw
       else $error("[SVA_PTW] DTLB walk slot %0d livelock (>=%0d cycles)", s, WATCHDOG_CYC);
   end
 
-  // ---- 4. Sv39 PTE invariant: valid leaf PTE never produces PA >= 4 GiB without fault ----
+  // ---- 4. Sv39 PTE invariant: valid leaf PTE never produces PA >= 2^PA_BITS without fault ----
   wire [63:0] pte64 = 64'(event_data);
 
   a_ptw_pte_class_oh: assert property (@(posedge clk) disable iff (!rst_n)
@@ -248,10 +248,10 @@ module sva_ptw
     else $error("[SVA_PTW] PTE classification not one-hot: f=%0b p=%0b l=%0b pte=%0h",
                 pte_fault, pte_pointer, pte_leaf, pte64);
 
-  a_ptw_sv39_pa_ge_4gib_fault: assert property (@(posedge clk) disable iff (!rst_n)
-    (event_hit && (pte64[63:30] != 34'd0)) |-> (pte_fault && !pte_leaf && !pte_pointer))
-    else $error("[SVA_PTW] Sv39 PTE with PA>=4GiB or reserved hi bits [63:30]=%0h did not fault!",
-                pte64[63:30]);
+  a_ptw_sv39_pa_oob_fault: assert property (@(posedge clk) disable iff (!rst_n)
+    (event_hit && (pte64[63:10+PPN_BITS] != '0)) |-> (pte_fault && !pte_leaf && !pte_pointer))
+    else $error("[SVA_PTW] Sv39 PTE with PA>=2^PA_BITS or reserved hi bits [63:%0d]=%0h did not fault!",
+                10 + PPN_BITS, pte64[63:10+PPN_BITS]);
 
   a_ptw_sv39_invalid_enc_fault: assert property (@(posedge clk) disable iff (!rst_n)
     (event_hit && (!pte64[0] || (!pte64[1] && pte64[2]))) |-> pte_fault)

@@ -12,12 +12,12 @@ module lp_rsv
   input  logic [ROBW-1:0]  cm_rob_idx [NCM],
   input  logic [NCM-1:0]   cm_rob_flag,
   input  logic             lr1_v,
-  input  logic [31:0]      lr1_addr,
+  input  logic [PA_BITS-1:0] lr1_addr,
   input  logic [ROBW-1:0]  lr1_rob_idx,
   input  logic             lr1_rob_flag,
   input  logic             sc_clr,
   input  logic             lr2_v,
-  input  logic [31:0]      lr2_addr,
+  input  logic [PA_BITS-1:0] lr2_addr,
   input  logic [ROBW-1:0]  lr2_rob_idx,
   input  logic             lr2_rob_flag,
   input  logic             pf_any,
@@ -27,7 +27,7 @@ module lp_rsv
   input  logic [ROBW-1:0]  dec_rob_idx,
   input  logic             dec_rob_flag,
   output logic             rsv_valid_q,
-  output logic [31:0]      rsv_addr_q
+  output logic [PA_BITS-1:0] rsv_addr_q
 );
 
   logic [ROBW-1:0] rsv_rob_idx_q;
@@ -35,7 +35,7 @@ module lp_rsv
   logic            rsv_spec_q;
   logic            cm_hit;
   logic            rv_i, rrf_i, rs_i;
-  logic [31:0]     ra_i;
+  logic [PA_BITS-1:0] ra_i;
   logic [ROBW-1:0] rri_i;
 
   always_comb begin

@@ -59,7 +59,7 @@ module cec_lp_wb_sta_picker
   logic [PRFW-1:0]      u_wb_dst [NLD];
   logic [ROBW-1:0]      u_wb_rob [NLD];
   logic                 u_lr1_v, u_lr1_rf, u_sc_clr, u_lr2_v, u_lr2_rf;
-  logic [31:0]          u_lr1_a, u_lr2_a;
+  logic [PA_BITS-1:0]   u_lr1_a, u_lr2_a;
   logic [ROBW-1:0]      u_lr1_r, u_lr2_r;
 
   lp_wb u_dut (
@@ -67,7 +67,7 @@ module cec_lp_wb_sta_picker
     .wbd_v('0), .wbd_idx(wbd_idx), .wbd_hasdata('0), .wbd_data(wbd_data),
     .ldq_q(ldq_q), .ldq_res(ldq_res), .wbp_vec('0),
     .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
-    .rsv_valid(1'b0), .rsv_addr(32'd0),
+    .rsv_valid(1'b0), .rsv_addr(PA_BITS'(0)),
     .wb_go(u_wb_go), .wb_go_s(u_wb_go_s), .sc_go(u_sc_go),
     .wp_acc(u_wp_acc), .wp_oh(u_wp_oh),
     .wb_valid(u_wb_v), .wb_diag(u_wb_diag), .wb_result(u_wb_res),

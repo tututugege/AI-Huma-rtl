@@ -4,7 +4,7 @@
 module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
   parameter int S_DATA_W   = 256,
   parameter int M_DATA_W   = 64,
-  parameter int ADDR_W     = 32,
+  parameter int ADDR_W     = AXI4_ADDR_W,
   parameter int ID_W       = 6,
   parameter int MAX_RD_OUT = 16
 ) (
@@ -161,7 +161,7 @@ module soc_axi_downsizer_rd import soc_axi_pkg::*; #(
 
     r_upd_en  = r_fire && !txn_done;
     r_upd_ent = cur;
-    r_upd_ent.addr = axi4_next_addr(cur.addr, cur.msize, cur.burst, cur.mlen);
+    r_upd_ent.addr = ADDR_W'(axi4_next_addr(AXI4_ADDR_W'(cur.addr), cur.msize, cur.burst, cur.mlen));
     if (beat_done) begin
       r_upd_ent.sub_cnt  = '0;
       r_upd_ent.wide_rem = cur.wide_rem - 8'd1;

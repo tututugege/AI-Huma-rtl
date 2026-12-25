@@ -5,18 +5,19 @@
 // -> I (page fault of a load or store clears) -> L (mispredict clears if speculative and younger than redirect ROB
 // ptr).
 module lsu_lrsc
+  import ttg_cfg_pkg::PA_BITS;
   import lp_pkg::*;
   import ttg_util_pkg::ttg_rob_younger;
 (
   input  logic             clk,
   input  logic             rst_n,
   output logic             valid_q,            // cur.lrsc_unit (SC verdict of this cycle uses these)
-  output logic [31:0]      addr_q,
+  output logic [PA_BITS-1:0] addr_q,
   output logic [ROBW-1:0]  rob_idx_q,
   output logic             rob_flag_q,
   output logic             spec_q,
   input  logic             valid_i,            // after comb_lsu2exe (SC consumed / LR armed)
-  input  logic [31:0]      addr_i,
+  input  logic [PA_BITS-1:0] addr_i,
   input  logic [ROBW-1:0]  rob_idx_i,
   input  logic             rob_flag_i,
   input  logic             spec_i,

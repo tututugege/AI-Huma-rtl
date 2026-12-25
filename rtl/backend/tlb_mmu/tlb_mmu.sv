@@ -33,14 +33,14 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   input  logic [VPN_W-1:0] pf_page_vpn,
   output logic [LSU_AGU_COUNT-1:0] resp_valid,
   output logic [1:0] resp_result [LSU_AGU_COUNT],
-  output logic [31:0] resp_paddr [LSU_AGU_COUNT],
-  output logic [28:0] resp_paddr_p1 [LSU_AGU_COUNT],
-  output logic [28:0] resp_paddr_m1 [LSU_AGU_COUNT],
+  output logic [PA_BITS-1:0] resp_paddr [LSU_AGU_COUNT],
+  output logic [PA_ADJ_W-1:0] resp_paddr_p1 [LSU_AGU_COUNT],
+  output logic [PA_ADJ_W-1:0] resp_paddr_m1 [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] resp_mmio,
   output logic [IDX_W-1:0] resp_entry_idx [LSU_AGU_COUNT],
   output logic ptw_walk_req_valid,
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
-  output logic [21:0] ptw_walk_req_root_ppn,
+  output logic [PPN_W-1:0] ptw_walk_req_root_ppn,
   output logic ptw_walk_resp_consumed,
   output logic ptw_walk_flush,
   output logic walk_next_v,
@@ -54,9 +54,9 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   logic [XLEN_BITS-1:0] lane_req_vaddr [LANES];
   logic        lane_resp_valid [LANES];
   logic [1:0]  lane_resp_result [LANES];
-  logic [31:0] lane_resp_paddr [LANES];
-  logic [28:0] lane_resp_paddr_p1 [LANES];
-  logic [28:0] lane_resp_paddr_m1 [LANES];
+  logic [PA_BITS-1:0]  lane_resp_paddr [LANES];
+  logic [PA_ADJ_W-1:0] lane_resp_paddr_p1 [LANES];
+  logic [PA_ADJ_W-1:0] lane_resp_paddr_m1 [LANES];
   logic        lane_resp_mmio [LANES];
   tlb_mmu_ptw_resp_t ptw_resp;
 
@@ -64,8 +64,8 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
                       ppn: ptw_walk_resp_leaf_ppn, perm: ptw_walk_resp_leaf_perm};
 
   /* verilator lint_off UNUSEDSIGNAL */
-  logic        nc_peek_ok    [1];
-  logic [31:0] nc_peek_paddr [1];
+  logic               nc_peek_ok    [1];
+  logic [PA_BITS-1:0] nc_peek_paddr [1];
   /* verilator lint_on UNUSEDSIGNAL */
 
   tlb_mmu_core #(.LANES(LANES), .FETCH(1'b0), .ENTRIES(DTLB_ENTRIES), .NPEEK(0)) u_core (

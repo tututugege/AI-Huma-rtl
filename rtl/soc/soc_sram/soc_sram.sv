@@ -18,8 +18,8 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
 `endif
   input  logic            s_arvalid,
   output logic            s_arready,
-  input  logic [ID_W-1:0] s_arid,
-  input  logic [31:0]     s_araddr,
+  input  logic [ID_W-1:0]        s_arid,
+  input  logic [AXI4_ADDR_W-1:0] s_araddr,
   input  logic [7:0]      s_arlen,
   input  logic [2:0]      s_arsize,
   input  logic [1:0]      s_arburst,
@@ -36,8 +36,8 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
   output logic            s_rlast,
   input  logic            s_awvalid,
   output logic            s_awready,
-  input  logic [ID_W-1:0] s_awid,
-  input  logic [31:0]     s_awaddr,
+  input  logic [ID_W-1:0]        s_awid,
+  input  logic [AXI4_ADDR_W-1:0] s_awaddr,
   input  logic [7:0]      s_awlen,
   input  logic [2:0]      s_awsize,
   input  logic [1:0]      s_awburst,
@@ -58,13 +58,13 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
 );
 
   localparam int AW    = $clog2(WORDS);
-  localparam int AR_PW = ID_W + 32 + 8 + 3 + 2;
+  localparam int AR_PW = ID_W + AXI4_ADDR_W + 8 + 3 + 2;
   localparam int W_PW  = 64 + 8 + 1;
 
   // Input skids decouple AW, W, and AR from internal 1RW SRAM arbitration
-  logic            ar_v, ar_r, aw_v, aw_r, w_v, w_r, w_last;
-  logic [ID_W-1:0] ar_id, aw_id;
-  logic [31:0]     ar_addr, aw_addr;
+  logic                   ar_v, ar_r, aw_v, aw_r, w_v, w_r, w_last;
+  logic [ID_W-1:0]        ar_id, aw_id;
+  logic [AXI4_ADDR_W-1:0] ar_addr, aw_addr;
   logic [7:0]      ar_len, aw_len, w_strb;
   logic [2:0]      ar_size, aw_size;
   logic [1:0]      ar_burst, aw_burst;
@@ -88,16 +88,16 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
 
   // Active Read & Write burst engines sharing 1RW SRAM macro (write beat has priority over read launch)
   logic            rd_act_q, rd_act_d, rd_v_q, rd_v_d, rd_last_q, rd_last_d;
-  logic [ID_W-1:0] rd_id_q, rd_id_d, rd_oid_q, rd_oid_d;
-  logic [31:0]     rd_addr_q, rd_addr_d;
+  logic [ID_W-1:0]        rd_id_q, rd_id_d, rd_oid_q, rd_oid_d;
+  logic [AXI4_ADDR_W-1:0] rd_addr_q, rd_addr_d;
   logic [7:0]      rd_len_q, rd_len_d, rd_rem_q, rd_rem_d;
   logic [2:0]      rd_size_q, rd_size_d;
   logic [1:0]      rd_burst_q, rd_burst_d;
   logic [63:0]     sram_rdata;
 
   logic            wr_act_q, wr_act_d, b_v_q, b_v_d;
-  logic [ID_W-1:0] wr_id_q, wr_id_d, b_id_q, b_id_d;
-  logic [31:0]     wr_addr_q, wr_addr_d;
+  logic [ID_W-1:0]        wr_id_q, wr_id_d, b_id_q, b_id_d;
+  logic [AXI4_ADDR_W-1:0] wr_addr_q, wr_addr_d;
   logic [7:0]      wr_len_q, wr_len_d;
   logic [2:0]      wr_size_q, wr_size_d;
   logic [1:0]      wr_burst_q, wr_burst_d;
@@ -213,10 +213,10 @@ module soc_sram import soc_axi_pkg::*; import ttg_sram_pkg::*; #(
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rd_act_q <= 1'b0; rd_v_q <= 1'b0; rd_last_q <= 1'b0;
-      rd_id_q <= '0; rd_oid_q <= '0; rd_addr_q <= 32'd0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
+      rd_id_q <= '0; rd_oid_q <= '0; rd_addr_q <= '0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
       rd_size_q <= 3'd0; rd_burst_q <= 2'd0;
       wr_act_q <= 1'b0; b_v_q <= 1'b0;
-      wr_id_q <= '0; b_id_q <= '0; wr_addr_q <= 32'd0; wr_len_q <= 8'd0;
+      wr_id_q <= '0; b_id_q <= '0; wr_addr_q <= '0; wr_len_q <= 8'd0;
       wr_size_q <= 3'd0; wr_burst_q <= 2'd0;
     end else begin
       rd_act_q <= rd_act_d; rd_v_q <= rd_v_d; rd_last_q <= rd_last_d;

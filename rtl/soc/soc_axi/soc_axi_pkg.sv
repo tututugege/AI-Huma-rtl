@@ -1,6 +1,9 @@
 // Ref: docs/modules/soc_axi.md  ARM IHI 0022E AXI4 constants and burst address helpers
 `default_nettype none
 package soc_axi_pkg;
+  import ttg_cfg_pkg::PA_BITS;
+
+  localparam int AXI4_ADDR_W = PA_BITS;
 
   // ---- AXI4 Burst types ----
   localparam logic [1:0] AXI4_BURST_FIXED = 2'b00;
@@ -20,26 +23,26 @@ package soc_axi_pkg;
 
   // ---- AXI4 next-beat address calculation (FIXED / INCR / WRAP) ----
   // ARM IHI 0022E Section A3.4.1: aligns unaligned start address to transfer size after beat 0.
-  function automatic logic [31:0] axi4_next_addr(
-    input logic [31:0] cur_addr,
-    input logic [2:0]  size,
-    input logic [1:0]  burst,
-    input logic [7:0]  len
+  function automatic logic [AXI4_ADDR_W-1:0] axi4_next_addr(
+    input logic [AXI4_ADDR_W-1:0] cur_addr,
+    input logic [2:0]             size,
+    input logic [1:0]             burst,
+    input logic [7:0]             len
   );
-    logic [31:0] step;
-    logic [31:0] aligned_cur;
-    logic [31:0] incr_addr;
-    logic [31:0] wrap_bytes;
-    logic [31:0] wrap_mask;
-    step        = 32'd1 << size;
-    aligned_cur = cur_addr & ~(step - 32'd1);
+    logic [AXI4_ADDR_W-1:0] step;
+    logic [AXI4_ADDR_W-1:0] aligned_cur;
+    logic [AXI4_ADDR_W-1:0] incr_addr;
+    logic [AXI4_ADDR_W-1:0] wrap_bytes;
+    logic [AXI4_ADDR_W-1:0] wrap_mask;
+    step        = AXI4_ADDR_W'(1) << size;
+    aligned_cur = cur_addr & ~(step - AXI4_ADDR_W'(1));
     incr_addr   = aligned_cur + step;
     if (burst == AXI4_BURST_FIXED) begin
       return cur_addr;
     end else if (burst == AXI4_BURST_WRAP) begin
       // WRAP bursts have len in {1, 3, 7, 15} => (len + 1) is a power of 2
-      wrap_bytes = (32'(len) + 32'd1) << size;
-      wrap_mask  = wrap_bytes - 32'd1;
+      wrap_bytes = (AXI4_ADDR_W'(len) + AXI4_ADDR_W'(1)) << size;
+      wrap_mask  = wrap_bytes - AXI4_ADDR_W'(1);
       return (aligned_cur & ~wrap_mask) | (incr_addr & wrap_mask);
     end else begin
       return incr_addr;

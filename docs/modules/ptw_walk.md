@@ -24,9 +24,9 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 遍历器自己不访问内存：它每拍最多发出一个"读这个地址"的请求，经 `mem_route` 借数据缓存的 P3 口（见 mem_route.md）去读；请求被接受时 `mem_route` 给"授权"（grant），PTE 回来时给"事件"（event），读没成功（冲突或等填充）时给"唤醒"（wakeup）让它重发。
 
 1. **客户侧**（每个 TLB 一份）：锁存请求（DTLB 侧为 `dtlb_q[DTLB_WALK_SLOTS]` 4 槽并发队列，ITLB 侧为单槽），维护"挂起 / 在途 / 响应有效"状态，将响应寄存后给 TLB；
-2. **统一 L2 TLB + Sv39 PWC**（`ptw_walk_l2tlb`）：**2048 项** 4 路组相联 4KB 页 STLB（**512 组 × 4 路**，66-bit 无损压缩 `{root(20), vpn[26:9](18), ppn(20), perm(8)}`，索引 `vpn[8:0] ^ vpn[17:9]`，3-bit 树 PLRU，**4 × `512x72` 1RW 宏**）+ 8 项大页 CAM（2MB/1GB，轮转替换）+ **32 项** Sv39 非叶页表项缓存 PWC（L2/L1 指针，轮转替换）；在 `sfence_flush`（`rob_bcast_fence`）时全清有效位；
+2. **统一 L2 TLB + Sv39 PWC**（`ptw_walk_l2tlb`）：**2048 项** 4 路组相联 4KB 页 STLB（**512 组 × 4 路**，PA36 下 74-bit 无损压缩 `{root(24), vpn[26:9](18), ppn(24), perm(8)}`，索引 `vpn[8:0] ^ vpn[17:9]`，3-bit 树 PLRU，`SYNTH_SMIC12_SRAM` 下每路组合 `512x72_wm + 512x8_wm`）+ 8 项大页 CAM（2MB/1GB，轮转替换）+ **32 项** Sv39 非叶页表项缓存 PWC（L2/L1 指针，轮转替换）；在 `sfence_flush`（`rob_bcast_fence`）时全清有效位；
 3. **遍历器状态机**：选客户 → 1 拍 `PW_STLB_LK` 查 STLB/SP/PWC（命中 STLB/SP 直接发布叶子、总延迟 2 拍；命中 PWC L1 跳至 0 级单次读、命中 PWC L2 跳至 1 级两次读；全缺失则从 2 级开始）→ 读页表项 → 发布结果并回填 STLB/PWC；
-4. **PTE 判断**：无效、`W` 无 `R`、保留位（`pte[63:54]` 及 32 位物理地址越界 `pte[53:30]`）、非叶 PTE 保留位（`D/A/U`，`pte[7]/pte[6]/pte[4]`）、未对齐的大页、级别 0 上还是指针，都是缺页；有 `R` 或 `X` 是叶子；其余是指向下一级的指针。
+4. **PTE 判断**：无效、`W` 无 `R`、保留位（`pte[63:54]` 及 `PA_BITS=36` 物理地址越界 `pte[53:34]`，即 `PA >= 64 GiB`）、非叶 PTE 保留位（`D/A/U`，`pte[7]/pte[6]/pte[4]`）、未对齐的大页、级别 0 上还是指针，都是缺页；有 `R` 或 `X` 是叶子；其余是指向下一级的指针。
 
 模型对应一个调度单元 `ptw_block`（`MemPtwBlock::comb_request`：TLB 的请求进、读请求出；`comb_feedback`：授权 / 事件 / 唤醒进、更新状态、消耗 TLB 的请求）。
 
@@ -37,8 +37,8 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 | 页表 | Sv39：3 级，每级 VPN 9 位，PTE 8 字节 | `PT_LEVELS = 3`、`PT_VPN_PART_W = 9`、`PT_PTE_SHIFT = 3` |
 | 客户 | 2：0 = DTLB，1 = ITLB | `PT_NCLIENT` |
 | VPN 宽度 | 27 | `PT_VPN_W` |
-| 根页号输入 | 22 位（TLB 给的 satp.ppn 低位） | `PT_PPN_IN_W` |
-| 能进入 32 位物理地址的页号 | 20 位（`ppn << 12` 超出 32 位的部分被丢弃） | `PT_PPN_W` |
+| 根页号输入 | `PPN_BITS = 24` 位（`satp.ppn` 低 24 位） | `PT_PPN_IN_W = PPN_BITS` |
+| 进入 36 位物理地址的页号 | `PPN_BITS = 24` 位（`PA[35:12]`，`64 GiB` 空间） | `PT_PPN_W = PPN_BITS` |
 | 权限位 | 8 位（pte[7:0]） | `PT_PERM_W` |
 | 叶子级别 | 2 位（0..2） | `PT_LVL_W` |
 | 读请求 id | 4 位（与 `mem_route` 的路由 id 同宽） | `PT_ID_W = RT_ID_W` |
@@ -135,6 +135,7 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：① `memcpu_pkg` 切至 `PT_PPN_W = PT_PPN_IN_W = PPN_BITS = 24`、`PT_ADDR_W = PA_BITS = 36`；② `ptw_walk_pte.sv` 保留位越界判据由 `pte[53:30] != 0`（4 GiB）参数化为 `pte[53:10+PT_PPN_W] != 0`（`pte[53:34] != 0`，64 GiB），同步支持 `PA >= 4 GiB` 合法页表遍历及 `PA >= 64 GiB` 缺页（定向测试 `sv39_pa36.S` + `priv_csr_trap.c` D22）；③ `ptw_walk_l2tlb.sv` STLB 载荷扩至 `74b`（`{root(24), vpn[26:9](18), ppn(24), perm(8)}`），经 `ttg_sram_1rw` 在 12nm 商用工艺下组合映射为 `512×72_wm + 512×8_wm`（未来单宏规格 `512×74_wm` / `512×80_wm`）。
 - 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W3b，严格 0 周期）：① `ptw_walk_engine.sv` 在 `select_any` 时预寄存 `cur_vpn_q`、`cur_root_q` 与 `cur_stlb_idx_q`（带仿真 SVA 核对），非 IDLE 状态下的 `walk_read_addr` 与 `u_l2tlb` 查表/回填地址全部改由纯 FF 驱动（消除 `client_vpn_a` 假组合路径），且在 `sel_client` 2:1 选择之前并行预计算双客户 `vpn[7:0] ^ vpn[16:9]` 哈希索引；② `ptw_walk_l2tlb.sv` 将 STLB 1RW SRAM 地址口改由 `lk_rd_en ? lk_rd_idx : cur_stlb_idx` 直接选择（与 `wr_stlb_way`/`bank_we` 彻底解耦，带 `!(lk_rd_en && wr_stlb)` SVA），并在 `lk_rd_en` 时预寄存目标组的 4b `stlb_rd_valid_q` 与 3b `stlb_rd_plru_q`（`sfence_flush` 时同步清零，带 SVA），消除 `stlb_hit` 与 `wr_stlb_way` 上的 256:1 多路选择长链。
 - 2026-12-15（`rtl/tapeout-hier`）：删除 `ptw_walk` / `ptw_walk_client` / `ptw_walk_engine` / `ptw_walk_l2tlb` 恒为 `1'b1` 的死 `cpu_en` 端口；贯通带默认值的 `sram_cfg` 端口至 STLB 4 颗 `ttg_sram_1rw`（0 周期变化）。
 - 2026-11-29 清理 E：改名 `ptw_state_e` 的 `PW_L1_REQ/WAIT` → `PW_FIRST_REQ/WAIT`、`PW_L2_REQ/WAIT` → `PW_NEXT_REQ/WAIT`，`ptw_walk_engine` 的 `l1_ppn_q` → `next_ppn_q`、`go_level0` → `go_next`、`in_l1_wait/in_l2_wait` → `in_first_wait/in_next_wait`（`l2_` 只指 L2 TLB）（只改名字，周期不变）。

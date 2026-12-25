@@ -24,12 +24,12 @@ module lsu_lrsc_formal
   input  logic [ROBW-1:0] cm_rob_idx [NCM],
   input  logic [NCM-1:0]  cm_rob_flag,
   input  logic            lr1_v,
-  input  logic [31:0]     lr1_addr,
+  input  logic [PA_BITS-1:0] lr1_addr,
   input  logic [ROBW-1:0] lr1_rob_idx,
   input  logic            lr1_rob_flag,
   input  logic            sc_clr,
   input  logic            lr2_v,
-  input  logic [31:0]     lr2_addr,
+  input  logic [PA_BITS-1:0] lr2_addr,
   input  logic [ROBW-1:0] lr2_rob_idx,
   input  logic            lr2_rob_flag,
   input  logic            pf_any,
@@ -40,11 +40,11 @@ module lsu_lrsc_formal
   input  logic            dec_rob_flag,
   // Auxiliary witness input for real store-invalidation gap check
   input  logic            st_cmt_v,
-  input  logic [31:0]     st_cmt_addr
+  input  logic [PA_BITS-1:0] st_cmt_addr
 );
 
-  logic        rsv_valid_q;
-  logic [31:0] rsv_addr_q;
+  logic               rsv_valid_q;
+  logic [PA_BITS-1:0] rsv_addr_q;
 
   lp_rsv u_dut (
     .clk          (clk),

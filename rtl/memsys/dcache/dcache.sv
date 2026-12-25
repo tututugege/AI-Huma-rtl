@@ -2,6 +2,7 @@
 // Ref: MemSubSystem/RealDcache.cpp RealDcache; MSHR.cpp MSHR; WriteBuffer.cpp WriteBuffer; MemSubsystem.cpp
 // DCache domain top (64 KiB 4-way VIPT Scheme B): port adaptation and wiring only (docs/modules/dcache.md).
 module dcache
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
   import ttg_sram_pkg::*;
 (
@@ -16,13 +17,13 @@ module dcache
   // routed LSU request
   input  logic                 ld_req_valid  [NLD],
   input  logic                 ld_req_tlb_ok [NLD],
-  input  logic [31:0]          ld_req_addr   [NLD],
+  input  logic [PA_BITS-1:0]   ld_req_addr   [NLD],
   input  logic [31:0]          ld_req_id     [NLD],
   input  logic                 ld_req_replay [NLD],
   input  logic [31:0]          ld_req_pc     [NLD],
   input  logic [38:0]          ld_req_va     [NLD],
   input  logic                  st_req_valid  [NST],
-  input  logic [31:0]           st_req_addr   [NST],
+  input  logic [PA_BITS-1:0]    st_req_addr   [NST],
   input  logic [1:0]            st_req_vcolor [NST],
   input  logic [LINE_BITS-1:0]  st_req_data   [NST],
   input  logic [LINE_BYTES-1:0] st_req_strb   [NST],
@@ -49,7 +50,7 @@ module dcache
   output logic                 ld_retry_busy  [NLD],
   output logic                 st_retry_busy  [NST],
   output logic                 mshr_fill,
-  output logic [31:0]          mshr_fill_addr,
+  output logic [PA_BITS-1:0]   mshr_fill_addr,
   // Dirty eviction snoop & WB state -> mem_route (PTW/ICache race protection)
   output logic                 dirty_evict_valid,
   output logic [LINE_W-1:0]    dirty_evict_line,
@@ -57,7 +58,7 @@ module dcache
   output logic [LINE_W-1:0]    wb_line_addr   [WB_N],
   // AXI outputs
   output logic                 mshr_req_valid,
-  output logic [31:0]          mshr_req_addr,
+  output logic [PA_BITS-1:0]   mshr_req_addr,
   output logic [MSHR_IDW-1:0]  mshr_req_id,
   output logic [11:0]          mshr_req_pc_hash,
   output logic                 mshr_resp_ready,
@@ -70,7 +71,7 @@ module dcache
   input  logic [NLD-1:0]       pf_xans_llc,
   input  logic [1:0]           pf_xans_vcolor [NLD],
   output logic                 wb_req_valid,
-  output logic [31:0]          wb_req_addr,
+  output logic [PA_BITS-1:0]   wb_req_addr,
   output logic [31:0]          wb_req_data    [WORDS],
   // Pure-FF direct-to-L2 prefetch sideband (Timely-Berti -> l2_cache ext_pf_q[16])
   output logic                 ext_pf_valid,
@@ -100,7 +101,8 @@ module dcache
   // ------------------------------------------------------------ stage-1 registers
   logic [NSLOT-1:0]     slot_valid, slot_replayed, slot_granted, retry_issue, pend_valid;
   logic [NLD-1:0]       slot_tlb_ok;
-  logic [31:0]          slot_addr [NSLOT], slot_id [NSLOT];
+  logic [PA_BITS-1:0]   slot_addr [NSLOT];
+  logic [31:0]          slot_id [NSLOT];
   logic [1:0]            slot_st_vcolor [NST];
   logic [LINE_BITS-1:0]  slot_data [NST];
   logic [LINE_BYTES-1:0] slot_strb [NST];
@@ -134,10 +136,10 @@ module dcache
   logic [SET_W-1:0]     ld_set      [NLD], st_set [NST];
   logic [WORD_W-1:0]    ld_word     [NLD];
   logic [LINE_W-1:0]    ld_line     [NLD], st_line [NST];
-  logic [31:0]          ld_addr     [NLD], st_addr [NST];
+  logic [PA_BITS-1:0]   ld_addr     [NLD], st_addr [NST];
   for (genvar i = 0; i < NLD; i++) begin : g_ldv
-    assign slot_line[i]   = slot_addr[i][31:OFF_W];
-    assign ld_line[i]     = slot_addr[i][31:OFF_W];
+    assign slot_line[i]   = slot_addr[i][PA_BITS-1:OFF_W];
+    assign ld_line[i]     = slot_addr[i][PA_BITS-1:OFF_W];
     assign ld_set[i]      = slot_va[i][OFF_W +: SET_W];
     assign slot_set[i]    = ld_set[i];
     assign slot_vcolor[i] = slot_va[i][13:12];
@@ -145,8 +147,8 @@ module dcache
     assign ld_addr[i]     = slot_addr[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_stv
-    assign slot_line[NLD+i]   = slot_addr[NLD+i][31:OFF_W];
-    assign st_line[i]         = slot_addr[NLD+i][31:OFF_W];
+    assign slot_line[NLD+i]   = slot_addr[NLD+i][PA_BITS-1:OFF_W];
+    assign st_line[i]         = slot_addr[NLD+i][PA_BITS-1:OFF_W];
     assign st_set[i]          = {slot_st_vcolor[i], slot_addr[NLD+i][OFF_W +: PAGE_SET_W]};
     assign slot_set[NLD+i]    = st_set[i];
     assign slot_vcolor[NLD+i] = slot_st_vcolor[i];

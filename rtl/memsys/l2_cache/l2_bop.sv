@@ -9,35 +9,37 @@
 module l2_bop
   import l2_pkg::*;
 (
-  input  logic        clk,
-  input  logic        rst_n,
-  input  logic        pop_head,
-  input  logic        fill_v,
-  input  logic        fill_pf,
-  input  logic [25:0] fill_line,
-  input  logic        trig_v,
-  input  logic [25:0] trig_line,
-  output logic        q_empty,
-  output logic [25:0] q_head_line
+  input  logic                 clk,
+  input  logic                 rst_n,
+  input  logic                 pop_head,
+  input  logic                 fill_v,
+  input  logic                 fill_pf,
+  input  logic [L2_LINE_W-1:0] fill_line,
+  input  logic                 trig_v,
+  input  logic [L2_LINE_W-1:0] trig_line,
+  output logic                 q_empty,
+  output logic [L2_LINE_W-1:0] q_head_line
 );
+  localparam int RR_VAL_W = L2_LINE_W + 1;
+  localparam int RR_TAG_W = RR_VAL_W - L2_BOP_RR_BITS;
   localparam logic [5:0] OFF_ROM [L2_BOP_OFFS] = '{
     6'd1,  6'd2,  6'd3,  6'd4,  6'd5,  6'd6,  6'd8,  6'd9,  6'd10, 6'd12,
     6'd15, 6'd16, 6'd18, 6'd20, 6'd24, 6'd25, 6'd27, 6'd30, 6'd32, 6'd36,
     6'd40, 6'd45, 6'd48, 6'd50, 6'd54, 6'd60
   };
 
-  // Stage 1 state (19b bijective RR tag: val[26:8], lossless since idx = val[7:0] ^ val[15:8])
-  logic [18:0]                   rr_tag_q [L2_BOP_RR_SZ];
+  // Stage 1 state (bijective RR tag: val[RR_VAL_W-1:8], lossless since idx = val[7:0] ^ val[15:8])
+  logic [RR_TAG_W-1:0]           rr_tag_q [L2_BOP_RR_SZ];
   logic [L2_BOP_RR_SZ-1:0]       rr_v_q;
   logic [4:0]                    s1_test_q, s1_test_d;
   logic [5:0]                    s1_off_q, s1_off_d;
 
   // Stage 1 -> Stage 2 pipeline registers (sync reset for 4-state X-safety)
-  logic        p1_v_q;
-  logic        p1_rr_hit_q;
-  logic [4:0]  p1_test_q;
-  logic        p1_cand_ok_q;
-  logic [25:0] p1_cand_ln_q;
+  logic                 p1_v_q;
+  logic                 p1_rr_hit_q;
+  logic [4:0]           p1_test_q;
+  logic                 p1_cand_ok_q;
+  logic [L2_LINE_W-1:0] p1_cand_ln_q;
 
   // Stage 2 state
   logic [L2_BOP_OFFS-1:0][4:0]   score_q;
@@ -50,24 +52,24 @@ module l2_bop
   // Stage 1: RR Fill + Probe & Parallel 6-bit Intra-Page Candidate Precompute
   // =========================================================================
   logic                      rr_we, rr_hit_arr, rr_hit;
-  logic [26:0]               rr_wval, probe_val;
+  logic [RR_VAL_W-1:0]       rr_wval, probe_val;
   logic [L2_BOP_RR_BITS-1:0] rr_widx, probe_idx;
   logic [6:0]                off_sum;
-  logic [25:0]               cand_ln_s1;
+  logic [L2_LINE_W-1:0]      cand_ln_s1;
   logic                      cand_ok_s1;
 
   always_comb begin
     rr_we      = fill_v && (fill_pf || !on_q);
-    rr_wval    = fill_pf ? ({1'b0, fill_line} - {21'b0, best_q}) : {1'b0, fill_line};
+    rr_wval    = fill_pf ? ({1'b0, fill_line} - {{(RR_VAL_W-6){1'b0}}, best_q}) : {1'b0, fill_line};
     rr_widx    = rr_wval[7:0] ^ rr_wval[15:8];
 
-    probe_val  = {1'b0, trig_line} - {21'b0, s1_off_q};
+    probe_val  = {1'b0, trig_line} - {{(RR_VAL_W-6){1'b0}}, s1_off_q};
     probe_idx  = probe_val[7:0] ^ probe_val[15:8];
-    rr_hit_arr = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val[26:8]);
-    rr_hit     = (rr_we && (rr_widx == probe_idx)) ? (rr_wval[26:8] == probe_val[26:8]) : rr_hit_arr;
+    rr_hit_arr = rr_v_q[probe_idx] && (rr_tag_q[probe_idx] == probe_val[RR_VAL_W-1:8]);
+    rr_hit     = (rr_we && (rr_widx == probe_idx)) ? (rr_wval[RR_VAL_W-1:8] == probe_val[RR_VAL_W-1:8]) : rr_hit_arr;
 
     off_sum    = {1'b0, trig_line[5:0]} + {1'b0, best_q};
-    cand_ln_s1 = {trig_line[25:6], off_sum[5:0]};
+    cand_ln_s1 = {trig_line[L2_LINE_W-1:6], off_sum[5:0]};
     cand_ok_s1 = trig_v && on_q && !off_sum[6] && l2_ram_line_ok(cand_ln_s1);
 
     s1_test_d  = trig_v ? ((s1_test_q == 5'(L2_BOP_OFFS - 1)) ? 5'd0 : (s1_test_q + 5'd1)) : s1_test_q;
@@ -143,10 +145,10 @@ module l2_bop
   // =========================================================================
   // Stage 2B: Deduplicated Candidate Queue (pure-FF inputs from Stage 1)
   // =========================================================================
-  logic [25:0] cand_lines [1];
+  logic [L2_LINE_W-1:0] cand_lines [1];
   assign cand_lines[0] = p1_cand_ln_q;
 
-  l2_pfq #(.N(L2_BOP_Q), .NCAND(1), .W(26)) u_q (
+  l2_pfq #(.N(L2_BOP_Q), .NCAND(1), .W(L2_LINE_W)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(p1_cand_ok_q), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );
@@ -155,7 +157,7 @@ module l2_bop
   // Sequential Registers
   // =========================================================================
   always_ff @(posedge clk) begin
-    if (rr_we) rr_tag_q[rr_widx] <= rr_wval[26:8];
+    if (rr_we) rr_tag_q[rr_widx] <= rr_wval[RR_VAL_W-1:8];
   end
 
   always_ff @(posedge clk) begin
@@ -167,7 +169,7 @@ module l2_bop
       p1_rr_hit_q  <= 1'b0;
       p1_test_q    <= 5'd0;
       p1_cand_ok_q <= 1'b0;
-      p1_cand_ln_q <= 26'd0;
+      p1_cand_ln_q <= '0;
       score_q      <= '0;
       step_q       <= 5'd0;
       round_q      <= 7'd0;

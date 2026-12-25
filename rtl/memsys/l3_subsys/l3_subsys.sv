@@ -6,6 +6,7 @@
 //   reset synchronizer and clk_uncore-domain ttg_rst_sweep so clk_core rst_sw_addr never crosses
 //   asynchronously into the 132 L3 SRAM macros.
 module l3_subsys
+  import ttg_cfg_pkg::PA_BITS;
   import ttg_sram_pkg::*;
 #(
   parameter bit L3_ASYNC_EN = 1'b0
@@ -27,14 +28,14 @@ module l3_subsys
   output logic                     l3_rst_n_o,
   output logic                     l3_init_done_o,
   // Upstream 256-bit AXI4 Slave port (facing axi4_async_bridge / L2)
-  input  logic         up_arvalid,
-  input  logic [5:0]   up_arid,
-  input  logic [31:0]  up_araddr,
-  input  logic [7:0]   up_arlen,
-  input  logic         up_rready,
-  input  logic         up_awvalid,
-  input  logic [5:0]   up_awid,
-  input  logic [31:0]  up_awaddr,
+  input  logic               up_arvalid,
+  input  logic [5:0]         up_arid,
+  input  logic [PA_BITS-1:0] up_araddr,
+  input  logic [7:0]         up_arlen,
+  input  logic               up_rready,
+  input  logic               up_awvalid,
+  input  logic [5:0]         up_awid,
+  input  logic [PA_BITS-1:0] up_awaddr,
   input  logic [7:0]   up_awlen,
   input  logic         up_wvalid,
   input  logic [255:0] up_wdata,
@@ -61,14 +62,14 @@ module l3_subsys
   input  logic         d_bvalid,
   input  logic [5:0]   d_bid,
   input  logic [1:0]   d_bresp,
-  output logic         d_arvalid,
-  output logic [5:0]   d_arid,
-  output logic [31:0]  d_araddr,
-  output logic [7:0]   d_arlen,
-  output logic         d_rready,
-  output logic         d_awvalid,
-  output logic [5:0]   d_awid,
-  output logic [31:0]  d_awaddr,
+  output logic               d_arvalid,
+  output logic [5:0]         d_arid,
+  output logic [PA_BITS-1:0] d_araddr,
+  output logic [7:0]         d_arlen,
+  output logic               d_rready,
+  output logic               d_awvalid,
+  output logic [5:0]         d_awid,
+  output logic [PA_BITS-1:0] d_awaddr,
   output logic [7:0]   d_awlen,
   output logic         d_wvalid,
   output logic [255:0] d_wdata,

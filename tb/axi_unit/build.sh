@@ -6,6 +6,7 @@ OUT=${AXI_UNIT_OUT:-$ROOT/build/axi_unit}; mkdir -p "$OUT"
 DDR_DATA_W=${DDR_DATA_W:-64}
 
 PKGS=(
+  "$ROOT/rtl/common/ttg_cfg_pkg.sv"
   "$ROOT/rtl/common/sram/ttg_sram_pkg.sv"
   "$ROOT/rtl/soc/soc_axi/soc_axi_pkg.sv"
   "$ROOT/rtl/soc/soc_pkg/soc_pkg.sv"
@@ -41,7 +42,7 @@ verilator --cc --exe --build -j 8 --assert -Wall -Wno-DECLFILENAME \
   -GDDR_DATA_W="$DDR_DATA_W" \
   --top-module axi_unit_top -Mdir obj \
   -CFLAGS "-O2 -std=c++20" \
-  "$ROOT/tb/axi_unit/axi_unit_tb.cpp" "${PKGS[@]}" "${SRCS[@]}" -o axi_unit_tb > build.log 2>&1 || {
+  "$ROOT/scripts/lint_pkg.vlt" "$ROOT/tb/axi_unit/axi_unit_tb.cpp" "${PKGS[@]}" "${SRCS[@]}" -o axi_unit_tb > build.log 2>&1 || {
     cat build.log | tail -40
     exit 1
   }

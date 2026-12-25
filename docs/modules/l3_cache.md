@@ -24,8 +24,8 @@ depth: 12nm 商用工艺 真实 DC（单实例 `l3_slice` 33 宏 + `set_multicyc
 | 项 | 值 | 来源 / 说明 |
 | --- | --- | --- |
 | 容量 / 相联度 / 行宽 | 16 MiB / 16 way / 64 B | `SLICES=4`, `SETS=4096`, `WAYS=16`（`l3_pkg.sv`） |
-| 地址划分 | `set = addr[19:8]`（12b）、`slice = addr[7:6] ^ set[7:6]`（2b）、`tag = addr[31:20]`（12b） | 零额外 Tag 位，可逆重构物理地址 |
-| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 272, MASK_W=1, INIT_SWEEP=1)` | 每路 17b `{v, d, pf, tag[11:0], rrpv[1:0]}`，**1 × `4096x272` 1RW 宏**（4 slice 共 4 宏）；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
+| 地址划分 | `set = addr[19:8]`（12b）、`slice = addr[7:6] ^ set[7:6]`（2b）、`tag = addr[35:20]`（`L3_TAG_W = 16`b） | 零额外 Tag 位，可逆重构 36 位物理地址 |
+| Tag+Meta SRAM（每 slice） | `ttg_sram_1rw(4096, 336, MASK_W=1, INIT_SWEEP=1)` | 每路 21b `{v, d, pf, tag[15:0], rrpv[1:0]}`，12nm 商用工艺下组合映射为 **2 × `4096×256` 1RW SRAM 宏**（未来单宏规格 `4096×336`）；由 `SRAM_SWEEP_CYCLES=4100` 完成复位清零 |
 | Data SRAM（每 slice） | 16 路 × `l3_data_sram(4096, 512)`（`MASK_W=1`, `.LS` 使能） | 每路 2 × `4096x256` 1RW 宏，共 **32 宏/slice**（4 slice 共 128 宏）；总计 **33 宏/slice × 4 = 132 宏**；宏口就地 tie-high `.WEM` |
 | MSHR / VQD（每 slice） | 8 MSHR（`pf_res=2`, `pf_max_inflight=4`, `max_waiters=4`）/ 8 VQD | 全局 32 MSHR / 32 VQD |
 | 队列深度（每 slice） | `rd_q=8`, `wr_q=8`, `pf_q=8`, `r_out_q=16` + 1 项出口 `rout_reg_q` | 固定硬件循环队列 + 满吞吐反向 Register Slice |
@@ -74,4 +74,5 @@ l3_cache (顶层：256b AXI4 从口/主口、无旁路 up_ar/aw/w 前向 Reg-Sli
 - `eda` 集群 Linux 26 窗对齐（每窗 400 万拍，共 1.04 亿拍 / 1.42 亿条指令）：**26/26 PASS**，0 FM mismatches，PT/UP 指纹全等；
 - 28nm 历史工艺 + PrimeTime Tier 1 PPA（`clk=0.50ns`）：`l3_slice`（4 MiB）1,056 颗真 1RW 宏、`17.583 mm²`、`PT_LINK_STATUS=1`；`l3_stream_pf`（重构优化后降 78%）`0.064 mm²`、`PT_LINK_STATUS=1`。
 - 2026-12-15（`rtl/tapeout-hier`）：`l3_cache` / `l3_slice` / `l3_data_sram` 新增带默认值的 `sram_cfg` 端口并贯通至全部 132 颗 Tag/Data 宏（0 周期变化）。
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`l3_pkg` / `l3_cache` / `l3_slice` / `l3_stream_pf` 全面参数化至 `L3_PA_W = PA_BITS = 36`、`L3_LINE_W = 30`、`L3_TAG_W = 16`（每路 21b Tag+Meta，16 路 = `4096×336` 经 `ttg_sram_1rw` 在 12nm 商用工艺下组合映射为 `2 × 4096×256` 1RW SRAM 宏）；`l3_ram_line_ok` 改为 `(|ln[L3_LINE_W-1:25]) || (ln[L3_LINE_W-1:22] == 4)` 支持 62 GiB DDR；`l3_stream_pf` 行地址与差值比较器同步扩至 30 位。
 - 2026-12-20（`rtl/bundle-a-memsys-slim`，Bundle A F13 纯 0 周期载荷瘦身）：`l3_stream_pf.sv` 移除 `ent_q[32]` 中 26-bit 冗余 `next_line` 字段（`-832` FF），Step A 改用 `pop_win_oh` 独热选路读出唯一获胜项后并行推导 `cand_line` 与 `a_next_ok`，Step B-S2 统一按 `s2_line_q ± e.ahead` 计算 `next_ok`（端口零变更，0 周期偏差）。验证：`memsys_pf_w1_eq` 200k 拍（`sim`+`-DSYNTHESIS`）0 差 + 故障注入捕获、`l3_wave2_eq` PASS、`fm_gate` 78/78 0 周期差、`soc_gate` 10/10 PASS。12nm 商用工艺 Tier 2c DC 同约束对比（4C, `ULVT=0`, `1.00 ns`, `CHAR_TCL_MISSES=0`）：WNS `0.00 → 0.00 ns`（MET）、TNS `0.00 → 0.00 ns`、Area `6,746.82 → 4,893.90 µm²`（**`-1,852.92 µm²` / `-27.5%`**）、Seq FF `2,311 → 1,479`（`-832`）、Leaf Cells `21,591 → 16,421`（`-5,170`）、`0/0` DRC。

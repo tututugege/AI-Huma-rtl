@@ -43,7 +43,7 @@ module soc_top import ttg_cfg_pkg::*; import ttg_sram_pkg::*; #(
   input  logic env_modeled,
   input  logic [XLEN_BITS-1:0] env_rdata,
   output logic env_rd_en,
-  output logic [31:0] env_rd_addr,
+  output logic [PA_BITS-1:0] env_rd_addr,
   output logic [2:0] env_rd_func3,
   input  logic d_arready,
   input  logic d_rvalid,
@@ -58,11 +58,11 @@ module soc_top import ttg_cfg_pkg::*; import ttg_sram_pkg::*; #(
   output logic d_bready,
   output logic d_arvalid,
   output logic [5:0] d_arid,
-  output logic [31:0] d_araddr,
+  output logic [PA_BITS-1:0] d_araddr,
   output logic [7:0] d_arlen,
   output logic d_awvalid,
   output logic [5:0] d_awid,
-  output logic [31:0] d_awaddr,
+  output logic [PA_BITS-1:0] d_awaddr,
   output logic [7:0] d_awlen,
   output logic d_wvalid,
   output logic [255:0] d_wdata,
@@ -165,7 +165,7 @@ module soc_top import ttg_cfg_pkg::*; import ttg_sram_pkg::*; #(
   logic        unused_mmio_wlast, unused_mmio_bready, unused_mmio_arlock, unused_mmio_awlock;
   logic [3:0]  unused_mmio_arid, unused_mmio_awid, unused_mmio_arcache, unused_mmio_awcache;
   logic [3:0]  unused_mmio_arqos, unused_mmio_awqos, unused_mmio_arregion, unused_mmio_awregion;
-  logic [31:0] unused_mmio_araddr, unused_mmio_awaddr;
+  logic [PA_BITS-1:0] unused_mmio_araddr, unused_mmio_awaddr;
   logic [7:0]  unused_mmio_arlen, unused_mmio_awlen, unused_mmio_wstrb;
   logic [2:0]  unused_mmio_arsize, unused_mmio_awsize, unused_mmio_arprot, unused_mmio_awprot;
   logic [1:0]  unused_mmio_arburst, unused_mmio_awburst;
@@ -181,27 +181,27 @@ module soc_top import ttg_cfg_pkg::*; import ttg_sram_pkg::*; #(
 
   // ---- CoreTile <-> CDC Bridge <-> Peer L3Subsys buses ----
   logic         l2_arvalid, l2_arready, l2_rvalid, l2_rready;
-  logic [5:0]   l2_arid, l2_rid;
-  logic [31:0]  l2_araddr;
-  logic [7:0]   l2_arlen;
-  logic [255:0] l2_rdata;
-  logic         l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
-  logic [5:0]   l2_awid, l2_bid;
-  logic [31:0]  l2_awaddr;
-  logic [7:0]   l2_awlen;
-  logic [255:0] l2_wdata;
-  logic [31:0]  l2_wstrb;
-  logic         l2_bvalid, l2_bready;
-  logic [1:0]   l2_bresp;
+  logic [5:0]         l2_arid, l2_rid;
+  logic [PA_BITS-1:0] l2_araddr;
+  logic [7:0]         l2_arlen;
+  logic [255:0]       l2_rdata;
+  logic               l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
+  logic [5:0]         l2_awid, l2_bid;
+  logic [PA_BITS-1:0] l2_awaddr;
+  logic [7:0]         l2_awlen;
+  logic [255:0]       l2_wdata;
+  logic [31:0]        l2_wstrb;
+  logic               l2_bvalid, l2_bready;
+  logic [1:0]         l2_bresp;
 
-  logic         l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
-  logic [5:0]   l3_up_arid, l3_up_rid;
-  logic [31:0]  l3_up_araddr;
-  logic [7:0]   l3_up_arlen;
-  logic [255:0] l3_up_rdata;
-  logic         l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
-  logic [5:0]   l3_up_awid, l3_up_bid;
-  logic [31:0]  l3_up_awaddr;
+  logic               l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
+  logic [5:0]         l3_up_arid, l3_up_rid;
+  logic [PA_BITS-1:0] l3_up_araddr;
+  logic [7:0]         l3_up_arlen;
+  logic [255:0]       l3_up_rdata;
+  logic               l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
+  logic [5:0]         l3_up_awid, l3_up_bid;
+  logic [PA_BITS-1:0] l3_up_awaddr;
   logic [7:0]   l3_up_awlen;
   logic [255:0] l3_up_wdata;
   logic [31:0]  l3_up_wstrb;
@@ -280,7 +280,7 @@ module soc_top import ttg_cfg_pkg::*; import ttg_sram_pkg::*; #(
   axi4_async_bridge #(
     .BYPASS      (!L3_ASYNC_EN),
     .ID_W        (6),
-    .ADDR_W      (32),
+    .ADDR_W      (PA_BITS),
     .DATA_W      (256),
     .FIFO_DEPTH  (L3_CDC_DEPTH),
     .SYNC_STAGES (2)

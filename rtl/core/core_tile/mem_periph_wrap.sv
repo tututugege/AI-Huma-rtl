@@ -10,7 +10,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
   input  logic                 rst_n,
   input  logic                 req_is_mmio,
   input  logic                 req_wen,
-  input  logic [31:0]          req_addr,
+  input  logic [PA_BITS-1:0]   req_addr,
   input  logic [XLEN_BITS-1:0] req_wdata,
   input  logic [2:0]           req_func3,
   input  logic                 env_modeled,
@@ -21,17 +21,17 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
   input  logic                 ax_pa_wr_acc,
   input  logic                 ax_pa_wr_rv,
   output logic                 pa_rd_valid,
-  output logic [31:0]          pa_rd_addr,
+  output logic [PA_BITS-1:0]   pa_rd_addr,
   output logic [PA_SIZE_W-1:0] pa_rd_size,
   output logic                 pa_rd_resp_ready,
   output logic                 pa_wr_valid,
-  output logic [31:0]          pa_wr_addr,
+  output logic [PA_BITS-1:0]   pa_wr_addr,
   output logic [PA_SIZE_W-1:0] pa_wr_size,
   output logic [3:0]           pa_wr_wstrb,
   output logic [31:0]          pa_wr_wdata,
   output logic                 pa_wr_resp_ready,
   output logic                 env_rd_en,
-  output logic [31:0]          env_rd_addr,
+  output logic [PA_BITS-1:0]   env_rd_addr,
   output logic [2:0]           env_rd_func3,
   output logic                 peripheral_resp_ready,
   output logic                 peripheral_resp_is_mmio,
@@ -40,7 +40,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
   output logic                 mmio_arvalid,
   input  logic                 mmio_arready,
   output logic [3:0]           mmio_arid,
-  output logic [31:0]          mmio_araddr,
+  output logic [PA_BITS-1:0]   mmio_araddr,
   output logic [7:0]           mmio_arlen,
   output logic [2:0]           mmio_arsize,
   output logic [1:0]           mmio_arburst,
@@ -58,7 +58,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
   output logic                 mmio_awvalid,
   input  logic                 mmio_awready,
   output logic [3:0]           mmio_awid,
-  output logic [31:0]          mmio_awaddr,
+  output logic [PA_BITS-1:0]   mmio_awaddr,
   output logic [7:0]           mmio_awlen,
   output logic [2:0]           mmio_awsize,
   output logic [1:0]           mmio_awburst,
@@ -97,7 +97,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
     );
     assign mmio_arvalid  = 1'b0;
     assign mmio_arid     = 4'd0;
-    assign mmio_araddr   = 32'd0;
+    assign mmio_araddr   = '0;
     assign mmio_arlen    = 8'd0;
     assign mmio_arsize   = 3'd0;
     assign mmio_arburst  = 2'd0;
@@ -109,7 +109,7 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
     assign mmio_rready   = 1'b0;
     assign mmio_awvalid  = 1'b0;
     assign mmio_awid     = 4'd0;
-    assign mmio_awaddr   = 32'd0;
+    assign mmio_awaddr   = '0;
     assign mmio_awlen    = 8'd0;
     assign mmio_awsize   = 3'd0;
     assign mmio_awburst  = 2'd0;
@@ -144,17 +144,17 @@ module mem_periph_wrap import ttg_cfg_pkg::*; import memcpu_pkg::*; #(
       .m_bvalid(mmio_bvalid), .m_bready(mmio_bready), .m_bid(mmio_bid), .m_bresp(mmio_bresp)
     );
     assign pa_rd_valid      = 1'b0;
-    assign pa_rd_addr       = 32'd0;
+    assign pa_rd_addr       = '0;
     assign pa_rd_size       = '0;
     assign pa_rd_resp_ready = 1'b0;
     assign pa_wr_valid      = 1'b0;
-    assign pa_wr_addr       = 32'd0;
+    assign pa_wr_addr       = '0;
     assign pa_wr_size       = '0;
     assign pa_wr_wstrb      = 4'd0;
     assign pa_wr_wdata      = 32'd0;
     assign pa_wr_resp_ready = 1'b0;
     assign env_rd_en        = 1'b0;
-    assign env_rd_addr      = 32'd0;
+    assign env_rd_addr      = '0;
     assign env_rd_func3     = 3'd0;
     logic unused_sim;
     assign unused_sim = &{1'b0, env_modeled, env_rdata, ax_pa_rd_acc, ax_pa_rd_rv,

@@ -57,15 +57,15 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic                    demand_dc_busy,
   output logic                    ctl_probe_inflight,
   output logic                    demand_miss_txv,
-  output logic [25:0]             demand_miss_line,
+  output logic [PA_LINE_BITS-1:0] demand_miss_line,
   output logic                    mem_req_valid,
-  output logic [31:0]             mem_req_addr,
+  output logic [PA_BITS-1:0]      mem_req_addr,
   output logic [7:0]              mem_req_total_size,
   output logic                    mem_req_bypass,
   output logic [IC_TXID_W-1:0]    mem_req_id,
   output logic                    mem_resp_ready,
   output logic                    dc_req_valid,
-  output logic [31:0]             dc_req_addr
+  output logic [PA_BITS-1:0]      dc_req_addr
 );
 
   ic_regs_t r_q, r_d;
@@ -83,7 +83,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   );
 
   logic p_dc_req_valid, p_step_done, p_step_hit, p_word_we, p_infl_d, p_done_d, p_hit_d;
-  logic [31:0] p_dc_req_addr;
+  logic [PA_BITS-1:0] p_dc_req_addr;
   logic [IC_WORD_IDX_W-1:0] p_word_d;
   icache_probe u_probe (
     .req_valid(r_q.req_valid), .ppn(r_q.ppn), .req_pg_idx(r_q.req_pc[11:IC_OFF_W]),
@@ -256,7 +256,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   end
 
   logic unc;
-  assign unc = ic_is_uncache(r_q.ppn[IC_TAG_W-1 -: 2]);
+  assign unc = ic_is_uncache(r_q.ppn[IC_TAG_W-1:18]);
 
   always_comb begin
     arr_rd_pc            = r_q.req_valid ? r_q.req_pc : pc;

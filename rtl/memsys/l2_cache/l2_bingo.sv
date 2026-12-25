@@ -13,25 +13,26 @@ module l2_bingo
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  input  logic        pop_head,
-  input  logic        pf_sent,
-  input  logic        trig_v,
-  input  logic        trig_pf,
-  input  logic [25:0] trig_line,
-  input  logic [11:0] trig_pch,
-  input  logic        evict_v,
-  input  logic [19:0] evict_reg,
-  output logic        q_empty,
-  output logic [25:0] q_head_line
+  input  logic                 pop_head,
+  input  logic                 pf_sent,
+  input  logic                 trig_v,
+  input  logic                 trig_pf,
+  input  logic [L2_LINE_W-1:0] trig_line,
+  input  logic [11:0]          trig_pch,
+  input  logic                 evict_v,
+  input  logic [L2_LINE_W-7:0] evict_reg,
+  output logic                 q_empty,
+  output logic [L2_LINE_W-1:0] q_head_line
 );
+  localparam int REG_W     = L2_LINE_W - 6;
   localparam int BQ_N      = L2_BG_Q;
   localparam int B_DEG     = L2_BG_DEG;
   localparam int B_THR_DEG = L2_BG_THR_DEG;
   localparam int B_TWIN    = L2_BG_TWIN;
   localparam int B_TMIN    = L2_BG_TMIN;
 
-  logic        pred_pend_v, pred_consume, cmt_empty, cmt_pop, pred_out_v;
-  logic [19:0] pred_pend_reg, pred_out_reg;
+  logic             pred_pend_v, pred_consume, cmt_empty, cmt_pop, pred_out_v;
+  logic [REG_W-1:0] pred_pend_reg, pred_out_reg;
   logic [17:0] pred_pend_key, cmt_head_key;
   logic [11:0] pred_pend_pch;
   logic [5:0]  pred_pend_off, cmt_head_off, pred_out_off;
@@ -71,13 +72,13 @@ module l2_bingo
     end
   end
 
-  logic        emit_v_q, emit_v_d;
-  logic [19:0] emit_reg_q, emit_reg_d;
-  logic [5:0]  emit_base_q, emit_base_d;
-  logic [63:0] emit_mask_q, emit_mask_d;
-  logic [4:0]  emit_left_q, emit_left_d;
-  logic        push_cand_q, push_cand_d;
-  logic [25:0] cand_line_q, cand_line_d;
+  logic                 emit_v_q, emit_v_d;
+  logic [REG_W-1:0]     emit_reg_q, emit_reg_d;
+  logic [5:0]           emit_base_q, emit_base_d;
+  logic [63:0]          emit_mask_q, emit_mask_d;
+  logic [4:0]           emit_left_q, emit_left_d;
+  logic                 push_cand_q, push_cand_d;
+  logic [L2_LINE_W-1:0] cand_line_q, cand_line_d;
 
   logic [5:0]  emit_pick_d, emit_pick_idx;
   logic [63:0] emit_pick_oh;
@@ -97,7 +98,7 @@ module l2_bingo
     emit_left_d = emit_left_q;
     probe_cnt_d = probe_cnt_q;
     push_cand_d = 1'b0;
-    cand_line_d = 26'd0;
+    cand_line_d = '0;
 
     if (emit_v_q && (emit_left_q != 5'd0) && emit_pick_any) begin
       cand_line_d = {emit_reg_q, emit_pick_idx};
@@ -126,9 +127,9 @@ module l2_bingo
     end
   end
 
-  logic [25:0] cand_lines [1];
+  logic [L2_LINE_W-1:0] cand_lines [1];
   assign cand_lines[0] = cand_line_q;
-  l2_pfq #(.N(BQ_N), .NCAND(1), .W(26)) u_q (
+  l2_pfq #(.N(BQ_N), .NCAND(1), .W(L2_LINE_W)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(push_cand_q), .cand_line(cand_lines), .cand_sel(1'b0),
     .empty(q_empty), .head(q_head_line)
   );
@@ -141,7 +142,7 @@ module l2_bingo
       probe_cnt_q  <= 3'd0;
       emit_v_q     <= 1'b0;
       push_cand_q  <= 1'b0;
-      cand_line_q  <= 26'd0;
+      cand_line_q  <= '0;
     end else begin
       win_sent_q   <= win_sent_d;
       win_useful_q <= win_useful_d;

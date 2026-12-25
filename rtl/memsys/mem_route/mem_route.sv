@@ -22,30 +22,30 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic        dcache_resp_mshr_fill,
   input  logic [FILL_LINE_W-1:0] dcache_resp_mshr_fill_line,
   // LSU requests
-  input  logic        lsu_req_load_valid        [NLD],
-  input  logic        lsu_req_load_tlb_ok       [NLD],
-  input  logic [31:0] lsu_req_load_addr         [NLD],
-  input  logic [LD_ID_W-1:0] lsu_req_load_req_id [NLD],
-  input  logic               lsu_req_load_replay [NLD],
-  input  logic [31:0]        lsu_req_load_pc     [NLD],
-  input  logic [38:0]        lsu_req_load_va     [NLD],
+  input  logic               lsu_req_load_valid        [NLD],
+  input  logic               lsu_req_load_tlb_ok       [NLD],
+  input  logic [PA_BITS-1:0] lsu_req_load_addr         [NLD],
+  input  logic [LD_ID_W-1:0] lsu_req_load_req_id       [NLD],
+  input  logic               lsu_req_load_replay       [NLD],
+  input  logic [31:0]        lsu_req_load_pc           [NLD],
+  input  logic [38:0]        lsu_req_load_va           [NLD],
   input  logic                 lsu_req_store_valid  [NST],
-  input  logic [31:0]          lsu_req_store_addr   [NST],
+  input  logic [PA_BITS-1:0]   lsu_req_store_addr   [NST],
   input  logic [1:0]           lsu_req_store_vcolor [NST],
   input  logic [ST_DATA_W-1:0] lsu_req_store_data   [NST],
   input  logic [ST_STRB_W-1:0] lsu_req_store_strb   [NST],
   input  logic [ST_ID_W-1:0]   lsu_req_store_req_id [NST],
   // ICache and PTW walk requests
-  input  logic        icache_req_valid,
-  input  logic [31:0] icache_req_addr,
-  input  logic        ptw_walk_req_valid,
-  input  logic [31:0] ptw_walk_req_addr,
+  input  logic               icache_req_valid,
+  input  logic [PA_BITS-1:0] icache_req_addr,
+  input  logic               ptw_walk_req_valid,
+  input  logic [PA_BITS-1:0] ptw_walk_req_addr,
   // Direct PTW -> L2 AXI master port (MASTER_PTW_R)
-  input  logic        ptw_axi_req_accepted,
-  input  logic        ptw_axi_resp_valid,
-  input  logic [511:0] ptw_axi_resp_data,
-  output logic        ptw_axi_req_valid,
-  output logic [31:0] ptw_axi_req_addr,
+  input  logic               ptw_axi_req_accepted,
+  input  logic               ptw_axi_resp_valid,
+  input  logic [511:0]       ptw_axi_resp_data,
+  output logic               ptw_axi_req_valid,
+  output logic [PA_BITS-1:0] ptw_axi_req_addr,
   output logic [3:0]  ptw_axi_req_id,
   output logic        ptw_axi_resp_ready,
   // outputs: response side
@@ -68,15 +68,15 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic [PT_ID_W-1:0] ptw_event_req_id,
   output logic        ptw_wakeup_walk,
   // outputs: request side
-  output logic        dcache_req_load_valid     [NLD],
-  output logic        dcache_req_load_tlb_ok    [NLD],
-  output logic [31:0] dcache_req_load_addr      [NLD],
-  output logic [31:0] dcache_req_load_req_id    [NLD],
-  output logic        dcache_req_load_replay    [NLD],
-  output logic [31:0] dcache_req_load_pc        [NLD],
-  output logic [38:0] dcache_req_load_va        [NLD],
+  output logic               dcache_req_load_valid     [NLD],
+  output logic               dcache_req_load_tlb_ok    [NLD],
+  output logic [PA_BITS-1:0] dcache_req_load_addr      [NLD],
+  output logic [31:0]        dcache_req_load_req_id    [NLD],
+  output logic               dcache_req_load_replay    [NLD],
+  output logic [31:0]        dcache_req_load_pc        [NLD],
+  output logic [38:0]        dcache_req_load_va        [NLD],
   output logic                 dcache_req_store_valid  [NST],
-  output logic [31:0]          dcache_req_store_addr   [NST],
+  output logic [PA_BITS-1:0]   dcache_req_store_addr   [NST],
   output logic [1:0]           dcache_req_store_vcolor [NST],
   output logic [ST_DATA_W-1:0] dcache_req_store_data   [NST],
   output logic [ST_STRB_W-1:0] dcache_req_store_strb   [NST],
@@ -88,7 +88,7 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   route_owner_e              issued_owner_q, probe_owner_q, owner_d;
   logic [RT_ID_W-1:0]        issued_id_q, next_id_q, probe_req_id_q, req_id_used;
-  logic [31:0]               issued_addr_q, route_addr_d, probe_addr_q, ic_pend_addr_q, ic_pend_set_addr;
+  logic [PA_BITS-1:0]        issued_addr_q, route_addr_d, probe_addr_q, ic_pend_addr_q, ic_pend_set_addr;
   logic                      lsu_replay_valid_q, lsu_replay_valid_d;
   logic [LD_ID_W-1:0]        lsu_replay_id_q, lsu_replay_id_d;
   logic                      probe_active_q, probe_cont_q, probe_cont_d, probe_resp_done;
@@ -98,7 +98,7 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   logic                      ic_dirty_evict_seen_q, ic_wait_wb_q, ic_dirty_snoop, ic_enter_wait_wb, ic_wb_done;
   logic                      ptw_l2_busy_q, ptw_l2_sent_q, ptw_l2_discard_q;
   logic                      ptw_dirty_evict_seen_q, ptw_wait_wb_q, ptw_l2_reissue_q;
-  logic [31:0]               ptw_l2_addr_q, ptw_l2_start_addr, resp_ptw_l2_start_addr;
+  logic [PA_BITS-1:0]        ptw_l2_addr_q, ptw_l2_start_addr, resp_ptw_l2_start_addr;
   logic [RT_ID_W-1:0]        ptw_l2_req_id_q, ptw_l2_start_id, resp_ptw_l2_start_id;
   logic [3:0]                ptw_l2_axi_id_q;
   logic                      ptw_l2_acc, ptw_l2_done, ptw_l2_cancel, ptw_l2_drop_stale;

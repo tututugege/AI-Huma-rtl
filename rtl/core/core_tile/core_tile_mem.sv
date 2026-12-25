@@ -18,7 +18,7 @@ module core_tile_mem
 `endif
   // ICache read master (core side)
   input  logic mem_req_valid,
-  input  logic [31:0] mem_req_addr,
+  input  logic [PA_BITS-1:0] mem_req_addr,
   input  logic [7:0] mem_req_total_size,
   input  logic mem_req_bypass,
   input  logic [3:0] mem_req_id,
@@ -31,14 +31,14 @@ module core_tile_mem
   output logic [31:0] mem_resp_data [ICACHE_WORD_NUM],
   // DCache MSHR read master / write buffer
   input  logic mshr_req_valid,
-  input  logic [31:0] mshr_req_addr,
+  input  logic [PA_BITS-1:0] mshr_req_addr,
   input  logic [3:0] mshr_req_id,
   input  logic [11:0] mshr_req_pc_hash,
   input  logic        ext_pf_valid,
-  input  logic [25:0] ext_pf_line,
+  input  logic [PA_LINE_BITS-1:0] ext_pf_line,
   input  logic mshr_resp_ready,
   input  logic wb_req_valid,
-  input  logic [31:0] wb_req_addr,
+  input  logic [PA_BITS-1:0] wb_req_addr,
   input  logic [31:0] wb_req_data [DCACHE_WORD_NUM],
   output logic mshr_req_accepted,
   output logic [3:0] mshr_req_accepted_id,
@@ -49,7 +49,7 @@ module core_tile_mem
   output logic wb_resp_valid,
   // PTW direct read master (MASTER_PTW_R = 2)
   input  logic ptw_axi_req_valid,
-  input  logic [31:0] ptw_axi_req_addr,
+  input  logic [PA_BITS-1:0] ptw_axi_req_addr,
   input  logic [3:0] ptw_axi_req_id,
   input  logic ptw_axi_resp_ready,
   output logic ptw_axi_req_accepted,
@@ -57,11 +57,11 @@ module core_tile_mem
   output logic [511:0] ptw_axi_resp_data,
   // Peripheral read / write masters
   input  logic pa_rd_valid,
-  input  logic [31:0] pa_rd_addr,
+  input  logic [PA_BITS-1:0] pa_rd_addr,
   input  logic [PA_SIZE_W-1:0] pa_rd_size,
   input  logic pa_rd_resp_ready,
   input  logic pa_wr_valid,
-  input  logic [31:0] pa_wr_addr,
+  input  logic [PA_BITS-1:0] pa_wr_addr,
   input  logic [PA_SIZE_W-1:0] pa_wr_size,
   input  logic [3:0] pa_wr_wstrb,
   input  logic [31:0] pa_wr_wdata,
@@ -81,14 +81,14 @@ module core_tile_mem
   input  logic         l2_bvalid,
   input  logic [5:0]   l2_bid,
   input  logic [1:0]   l2_bresp,
-  output logic         l2_arvalid,
-  output logic [5:0]   l2_arid,
-  output logic [31:0]  l2_araddr,
-  output logic [7:0]   l2_arlen,
-  output logic         l2_rready,
-  output logic         l2_awvalid,
-  output logic [5:0]   l2_awid,
-  output logic [31:0]  l2_awaddr,
+  output logic               l2_arvalid,
+  output logic [5:0]         l2_arid,
+  output logic [PA_BITS-1:0] l2_araddr,
+  output logic [7:0]         l2_arlen,
+  output logic               l2_rready,
+  output logic               l2_awvalid,
+  output logic [5:0]         l2_awid,
+  output logic [PA_BITS-1:0] l2_awaddr,
   output logic [7:0]   l2_awlen,
   output logic         l2_wvalid,
   output logic [255:0] l2_wdata,
@@ -116,12 +116,12 @@ module core_tile_mem
     assign mshr_resp_data[w] = ax_rd_resp_data[1][32*w +: 32];
   end
 
-  logic         m_rd_valid [4], m_rd_bypass [4], m_rd_resp_ready [4];
-  logic [31:0]  m_rd_addr [4];
-  logic [7:0]   m_rd_size [4];
-  logic [3:0]   m_rd_id [4];
-  logic         m_wr_valid [2], m_wr_bypass [2], m_wr_resp_ready [2];
-  logic [31:0]  m_wr_addr [2];
+  logic               m_rd_valid [4], m_rd_bypass [4], m_rd_resp_ready [4];
+  logic [PA_BITS-1:0] m_rd_addr [4];
+  logic [7:0]         m_rd_size [4];
+  logic [3:0]         m_rd_id [4];
+  logic               m_wr_valid [2], m_wr_bypass [2], m_wr_resp_ready [2];
+  logic [PA_BITS-1:0] m_wr_addr [2];
   logic [511:0] m_wr_data [2];
   logic [63:0]  m_wr_strb [2];
   logic [7:0]   m_wr_size [2];

@@ -4,17 +4,28 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sys/mman.h>
 #include <unordered_map>
 
 uint32_t *p_memory = nullptr;
 
 namespace {
 uint32_t *g_sdram_memory = nullptr;
-std::unordered_map<uint32_t, uint32_t> g_io_words;
+std::unordered_map<uint64_t, uint32_t> g_io_words;
 
-[[noreturn]] void pmem_fatal(const char *op, uint32_t addr, uint64_t size) {
+void *pmem_mmap_sparse(size_t bytes) {
+  int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+  flags |= MAP_NORESERVE;
+#endif
+  void *p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+  return (p == MAP_FAILED) ? nullptr : p;
+}
+
+[[noreturn]] void pmem_fatal(const char *op, uint64_t addr, uint64_t size) {
   std::fprintf(stderr,
-               "[PhysMemory] %s failed: addr=0x%08x size=%llu\n", op, addr,
+               "[PhysMemory] %s failed: addr=0x%09llx size=%llu\n", op,
+               static_cast<unsigned long long>(addr),
                static_cast<unsigned long long>(size));
   std::abort();
 }
@@ -34,15 +45,13 @@ bool pmem_init() {
     pmem_clear_all();
     return true;
   }
-  p_memory =
-      static_cast<uint32_t *>(std::calloc(PHYSICAL_MEMORY_LENGTH, sizeof(uint32_t)));
+  p_memory = static_cast<uint32_t *>(pmem_mmap_sparse(RAM_SIZE));
   if (p_memory == nullptr) {
     return false;
   }
-  g_sdram_memory = static_cast<uint32_t *>(
-      std::calloc(PMEM_SDRAM_SIZE / sizeof(uint32_t), sizeof(uint32_t)));
+  g_sdram_memory = static_cast<uint32_t *>(pmem_mmap_sparse(PMEM_SDRAM_SIZE));
   if (g_sdram_memory == nullptr) {
-    std::free(p_memory);
+    ::munmap(p_memory, RAM_SIZE);
     p_memory = nullptr;
     return false;
   }
@@ -52,11 +61,11 @@ bool pmem_init() {
 
 void pmem_release() {
   if (p_memory != nullptr) {
-    std::free(p_memory);
+    ::munmap(p_memory, RAM_SIZE);
     p_memory = nullptr;
   }
   if (g_sdram_memory != nullptr) {
-    std::free(g_sdram_memory);
+    ::munmap(g_sdram_memory, PMEM_SDRAM_SIZE);
     g_sdram_memory = nullptr;
   }
   g_io_words.clear();
@@ -64,59 +73,65 @@ void pmem_release() {
 
 void pmem_clear_all() {
   if (p_memory != nullptr) {
+#ifdef MADV_DONTNEED
+    ::madvise(p_memory, RAM_SIZE, MADV_DONTNEED);
+#else
     std::memset(p_memory, 0, RAM_SIZE);
+#endif
   }
   if (g_sdram_memory != nullptr) {
+#ifdef MADV_DONTNEED
+    ::madvise(g_sdram_memory, PMEM_SDRAM_SIZE, MADV_DONTNEED);
+#else
     std::memset(g_sdram_memory, 0, PMEM_SDRAM_SIZE);
+#endif
   }
   g_io_words.clear();
 }
 
 namespace {
-bool pmem_range_within(uint32_t paddr, uint32_t size, uint64_t base,
+bool pmem_range_within(uint64_t paddr, uint64_t size, uint64_t base,
                        uint64_t span) {
-  if (size == 0 || static_cast<uint64_t>(paddr) < base) {
+  if (size == 0 || paddr < base) {
     return false;
   }
-  const uint64_t end =
-      static_cast<uint64_t>(paddr) + static_cast<uint64_t>(size) - 1u;
-  return end < base + span;
+  return paddr <= base + span && size <= (base + span) - paddr;
 }
 
-bool pmem_is_ddr_addr(uint32_t paddr, uint32_t size) {
+bool pmem_is_ddr_addr(uint64_t paddr, uint64_t size) {
   return pmem_range_within(paddr, size, PMEM_RAM_BASE, RAM_SIZE);
 }
 } // namespace
 
-bool pmem_is_sdram_addr(uint32_t paddr, uint32_t size) {
+bool pmem_is_sdram_addr(uint64_t paddr, uint64_t size) {
   return pmem_range_within(paddr, size, PMEM_SDRAM_BASE, PMEM_SDRAM_SIZE);
 }
 
-bool pmem_is_ram_addr(uint32_t paddr, uint32_t size) {
+bool pmem_is_ram_addr(uint64_t paddr, uint64_t size) {
   return pmem_is_sdram_addr(paddr, size) || pmem_is_ddr_addr(paddr, size);
 }
 
-uint32_t pmem_read(uint32_t paddr) {
+uint32_t pmem_read(uint64_t paddr) {
   pmem_require_ready("read");
-  const uint32_t word_addr = paddr & ~0x3u;
-  if (pmem_is_sdram_addr(word_addr, 4u)) {
+  const uint64_t word_addr = paddr & ~0x3ull;
+  if (pmem_is_sdram_addr(word_addr, 4ull)) {
     return g_sdram_memory[(word_addr - PMEM_SDRAM_BASE) >> 2];
   }
-  if (pmem_is_ddr_addr(word_addr, 4u)) {
+  if (pmem_is_ddr_addr(word_addr, 4ull)) {
     return p_memory[(word_addr - PMEM_RAM_BASE) >> 2];
   }
   auto it = g_io_words.find(word_addr);
   return (it == g_io_words.end()) ? 0u : it->second;
 }
 
-void pmem_write(uint32_t paddr, uint32_t data) {
+void pmem_write(uint64_t paddr, uint32_t data) {
   pmem_require_ready("write");
-  const uint32_t word_addr = paddr & ~0x3u;
-  if (pmem_is_sdram_addr(word_addr, 4u)) {
+  const uint64_t word_addr = paddr & ~0x3ull;
+  if (pmem_is_sdram_addr(word_addr, 4ull)) {
     g_sdram_memory[(word_addr - PMEM_SDRAM_BASE) >> 2] = data;
     return;
   }
-  if (pmem_is_ddr_addr(word_addr, 4u)) {
+  if (pmem_is_ddr_addr(word_addr, 4ull)) {
     p_memory[(word_addr - PMEM_RAM_BASE) >> 2] = data;
     return;
   }
@@ -127,18 +142,15 @@ void pmem_write(uint32_t paddr, uint32_t data) {
   }
 }
 
-void pmem_memcpy_to_ram(uint32_t ram_paddr, const void *src, size_t len) {
+void pmem_memcpy_to_ram(uint64_t ram_paddr, const void *src, size_t len) {
   pmem_require_ready("memcpy_to_ram");
   if (len == 0) {
     return;
   }
-  if (len > UINT32_MAX) {
+  if (!pmem_is_ram_addr(ram_paddr, static_cast<uint64_t>(len))) {
     pmem_fatal("memcpy_to_ram", ram_paddr, len);
   }
-  if (!pmem_is_ram_addr(ram_paddr, static_cast<uint32_t>(len))) {
-    pmem_fatal("memcpy_to_ram", ram_paddr, len);
-  }
-  if (pmem_is_sdram_addr(ram_paddr, static_cast<uint32_t>(len))) {
+  if (pmem_is_sdram_addr(ram_paddr, static_cast<uint64_t>(len))) {
     const size_t off = static_cast<size_t>(ram_paddr - PMEM_SDRAM_BASE);
     std::memcpy(reinterpret_cast<uint8_t *>(g_sdram_memory) + off, src, len);
     return;
@@ -147,18 +159,15 @@ void pmem_memcpy_to_ram(uint32_t ram_paddr, const void *src, size_t len) {
   std::memcpy(reinterpret_cast<uint8_t *>(p_memory) + off, src, len);
 }
 
-void pmem_memcpy_from_ram(void *dst, uint32_t ram_paddr, size_t len) {
+void pmem_memcpy_from_ram(void *dst, uint64_t ram_paddr, size_t len) {
   pmem_require_ready("memcpy_from_ram");
   if (len == 0) {
     return;
   }
-  if (len > UINT32_MAX) {
+  if (!pmem_is_ram_addr(ram_paddr, static_cast<uint64_t>(len))) {
     pmem_fatal("memcpy_from_ram", ram_paddr, len);
   }
-  if (!pmem_is_ram_addr(ram_paddr, static_cast<uint32_t>(len))) {
-    pmem_fatal("memcpy_from_ram", ram_paddr, len);
-  }
-  if (pmem_is_sdram_addr(ram_paddr, static_cast<uint32_t>(len))) {
+  if (pmem_is_sdram_addr(ram_paddr, static_cast<uint64_t>(len))) {
     const size_t off = static_cast<size_t>(ram_paddr - PMEM_SDRAM_BASE);
     std::memcpy(dst, reinterpret_cast<const uint8_t *>(g_sdram_memory) + off,
                 len);

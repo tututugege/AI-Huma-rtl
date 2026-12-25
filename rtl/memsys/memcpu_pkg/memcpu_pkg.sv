@@ -11,7 +11,7 @@ package memcpu_pkg;
   localparam int ST_ID_W    = 6;                     // LSU store request id (WCB slot index)
   localparam int ST_DATA_W  = DST_DATA_W;            // 64B line store data width (512 bits)
   localparam int ST_STRB_W  = DST_STRB_W;            // 64B line store byte strobe width (64 bits)
-  localparam int FILL_LINE_W = 26;                   // mshr_fill_addr >> 6
+  localparam int FILL_LINE_W = PA_LINE_BITS;         // mshr_fill_addr >> 6
 
   // ---- route request ids {1, 0.., counter}; only the low RT_ID_W bits are kept: one route request is in flight
   //      (its response comes back the next cycle), so ids never alias inside the window where they are compared ----
@@ -42,8 +42,8 @@ package memcpu_pkg;
   localparam int PT_PTE_SHIFT = 3;     // log2 of the PTE size
   localparam int PT_LVL_W     = 2;     // leaf level 0 .. PT_LEVELS-1
   localparam int PT_VPN_W   = PT_LEVELS * PT_VPN_PART_W;
-  localparam int PT_PPN_IN_W = 22;                   // satp.ppn as sent by the TLBs
-  localparam int PT_PPN_W   = 20;                    // ppn bits that reach a 32-bit address ((ppn << 12) wraps)
+  localparam int PT_PPN_IN_W = PPN_BITS;             // satp.ppn as sent by the TLBs
+  localparam int PT_PPN_W   = PPN_BITS;              // ppn bits that reach a PA_BITS physical address
   localparam int PT_PERM_W  = 8;
   localparam int PT_ID_W    = RT_ID_W;
   localparam int PT_NCLIENT = 2;                     // 0 = DTLB, 1 = ITLB

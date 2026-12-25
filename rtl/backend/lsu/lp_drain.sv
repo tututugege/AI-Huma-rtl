@@ -25,7 +25,7 @@ module lp_drain
   output logic [WCB_ENQ_W-1:0]   enq_pop,
   output logic [SQ-1:0]          dr_mmio,
   output logic [NST_DC-1:0]      req_valid,
-  output logic [31:0]            req_addr    [NST_DC],
+  output logic [PA_BITS-1:0]     req_addr    [NST_DC],
   output logic [1:0]             req_vcolor  [NST_DC],
   output logic [DST_DATA_W-1:0]  req_data    [NST_DC],
   output logic [DST_STRB_W-1:0]  req_strb    [NST_DC],
@@ -37,7 +37,7 @@ module lp_drain
   output logic                   wcb_any_valid,
   output logic [NWCB-1:0]        wcb_drain_hit_mask,
   output logic                   st_set,
-  output logic [31:0]            st_addr,
+  output logic [PA_BITS-1:0]     st_addr,
   output logic [XLEN_BITS-1:0]   st_wdata,
   output logic [2:0]             st_func3,
   output logic [SQW-1:0]         st_idx

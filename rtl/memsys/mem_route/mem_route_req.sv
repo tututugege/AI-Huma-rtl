@@ -7,15 +7,15 @@
 module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      lsu_load_valid   [NLD],
   input  logic                      lsu_load_tlb_ok  [NLD],
-  input  logic [31:0]               lsu_load_addr    [NLD],
+  input  logic [PA_BITS-1:0]        lsu_load_addr    [NLD],
   input  logic [LD_ID_W-1:0]        lsu_load_req_id  [NLD],
   input  logic                      lsu_load_replay  [NLD],
   input  logic [31:0]               lsu_load_pc      [NLD],
   input  logic [38:0]               lsu_load_va      [NLD],
   input  logic                      icache_req_valid,
-  input  logic [31:0]               icache_req_addr,
+  input  logic [PA_BITS-1:0]        icache_req_addr,
   input  logic                      walk_req_valid,
-  input  logic [31:0]               walk_req_addr,
+  input  logic [PA_BITS-1:0]        walk_req_addr,
   input  route_owner_e              issued_owner_q,
   input  logic [RT_ID_W-1:0]        next_id_q,
   // Registered 4-color probe state (pure FF!)
@@ -23,12 +23,12 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      probe_cont_q,
   input  logic [1:0]                probe_next_step_q,
   input  route_owner_e              probe_owner_q,
-  input  logic [31:0]               probe_addr_q,
+  input  logic [PA_BITS-1:0]        probe_addr_q,
   input  logic [RT_ID_W-1:0]        probe_req_id_q,
   input  logic [1:0]                probe_c0_q,
   input  logic [1:0]                ic_hint_color_q,
   input  logic                      ic_pend_valid_q,
-  input  logic [31:0]               ic_pend_addr_q,
+  input  logic [PA_BITS-1:0]        ic_pend_addr_q,
   input  logic                      ic_wait_wb_q,
   input  logic                      ptw_wakeup_walk_q,
   input  logic                      ptw_event_valid_q,
@@ -39,7 +39,7 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      ptw_dirty_evict_seen_q,
   input  logic                      ptw_wait_wb_q,
   input  logic                      ptw_l2_reissue_q,
-  input  logic [31:0]               ptw_l2_addr_q,
+  input  logic [PA_BITS-1:0]        ptw_l2_addr_q,
   input  logic [3:0]                ptw_l2_axi_id_q,
   input  logic                      ptw_l2_acc,
   input  logic                      ptw_l2_done,
@@ -47,12 +47,12 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      ptw_l2_mark_discard,
   input  logic                      ptw_dirty_snoop,
   input  logic                      resp_ptw_l2_start,
-  input  logic [31:0]               resp_ptw_l2_start_addr,
+  input  logic [PA_BITS-1:0]        resp_ptw_l2_start_addr,
   input  logic [RT_ID_W-1:0]        resp_ptw_l2_start_id,
   // Outputs to DCache
   output logic                      dcache_load_valid  [NLD],
   output logic                      dcache_load_tlb_ok [NLD],
-  output logic [31:0]               dcache_load_addr   [NLD],
+  output logic [PA_BITS-1:0]        dcache_load_addr   [NLD],
   output logic [31:0]               dcache_load_req_id [NLD],
   output logic                      dcache_load_replay [NLD],
   output logic [31:0]               dcache_load_pc     [NLD],
@@ -60,24 +60,24 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic                      dcache_icache_probe,
   // Outputs to state & PTW
   output route_owner_e              owner_d,
-  output logic [31:0]               route_addr_d,
+  output logic [PA_BITS-1:0]        route_addr_d,
   output logic [RT_ID_W-1:0]        req_id_used,
   output logic                      req_is_cont,
   output logic [1:0]                req_c0,
   output logic [1:0]                req_step,
   output logic                      ic_pend_take,
   output logic                      ic_pend_set,
-  output logic [31:0]               ic_pend_set_addr,
+  output logic [PA_BITS-1:0]        ic_pend_set_addr,
   output logic                      grant_valid,
   output logic [RT_ID_W-1:0]        grant_req_id,
   output logic                      lsu_replay_valid_d,
   output logic [LD_ID_W-1:0]        lsu_replay_id_d,
   output logic                      ptw_l2_start,
-  output logic [31:0]               ptw_l2_start_addr,
+  output logic [PA_BITS-1:0]        ptw_l2_start_addr,
   output logic [RT_ID_W-1:0]        ptw_l2_start_id,
   // Direct PTW -> L2 AXI master port (MASTER_PTW_R)
   output logic                      ptw_axi_req_valid,
-  output logic [31:0]               ptw_axi_req_addr,
+  output logic [PA_BITS-1:0]        ptw_axi_req_addr,
   output logic [3:0]                ptw_axi_req_id,
   output logic                      ptw_axi_resp_ready
 );
@@ -87,14 +87,14 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   // ---- 100% pure-FF driven P3 arbitration (ZERO combinational dependency on dcache_resp!) ----
   always_comb begin
     owner_d          = OWN_NONE;
-    route_addr_d     = 32'd0;
+    route_addr_d     = '0;
     req_is_cont      = 1'b0;
     req_c0           = 2'd0;
     req_step         = 2'd0;
     req_id_used      = next_id_q;
     ic_pend_take     = 1'b0;
     ic_pend_set      = 1'b0;
-    ic_pend_set_addr = 32'd0;
+    ic_pend_set_addr = '0;
     req_ptw_l2_start = 1'b0;
 
     if (probe_cont_q) begin
@@ -180,14 +180,14 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   always_comb begin
     ptw_axi_req_valid  = 1'b0;
-    ptw_axi_req_addr   = 32'd0;
+    ptw_axi_req_addr   = '0;
     ptw_axi_req_id     = 4'd0;
     ptw_axi_resp_ready = 1'b0;
     if (l2_still_busy) begin
       if (!sent_now) begin
         if (!ptw_wait_wb_q && !ptw_l2_reissue_q && !ptw_dirty_evict_seen_q && !ptw_l2_discard_q) begin
           ptw_axi_req_valid = 1'b1;
-          ptw_axi_req_addr  = {ptw_l2_addr_q[31:6], 6'd0};
+          ptw_axi_req_addr  = {ptw_l2_addr_q[PA_BITS-1:6], 6'd0};
           ptw_axi_req_id    = ptw_l2_axi_id_q;
         end
       end else begin
@@ -199,12 +199,12 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       ptw_axi_resp_ready = 1'b1;
       if (ptw_l2_start) begin
         ptw_axi_req_valid = 1'b1;
-        ptw_axi_req_addr  = {ptw_l2_start_addr[31:6], 6'd0};
+        ptw_axi_req_addr  = {ptw_l2_start_addr[PA_BITS-1:6], 6'd0};
         ptw_axi_req_id    = ptw_l2_axi_id_q + 4'd1;
       end
     end else if (ptw_l2_start) begin
       ptw_axi_req_valid = 1'b1;
-      ptw_axi_req_addr  = {ptw_l2_start_addr[31:6], 6'd0};
+      ptw_axi_req_addr  = {ptw_l2_start_addr[PA_BITS-1:6], 6'd0};
       ptw_axi_req_id    = ptw_l2_axi_id_q;
     end
   end

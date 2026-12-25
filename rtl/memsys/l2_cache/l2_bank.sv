@@ -43,12 +43,12 @@ module l2_bank
   output logic                 ar_cand_v,
   output logic [1:0]           ar_cand_prio,
   output logic [L2_MSHR_W-1:0] ar_cand_slot,
-  output logic [31:0]          ar_cand_addr,
+  output logic [L2_PA_W-1:0]   ar_cand_addr,
   output logic                 ar_cand_len,
   output logic                 ar_cand_byp,
   output logic                 aw_cand_v,
   output logic [L2_VQD_W-1:0]  aw_cand_slot,
-  output logic [31:0]          aw_cand_addr,
+  output logic [L2_PA_W-1:0]   aw_cand_addr,
   output logic                 aw_cand_len,
   output logic                 aw_cand_byp,
   output logic                 dn_b_is_byp,
@@ -96,7 +96,7 @@ module l2_bank
     logic                 v;
     l2_op_e               kind;
     logic [1:0]           master;
-    logic [31:0]          addr;
+    logic [L2_PA_W-1:0]   addr;
     logic [7:0]           total_size;
     logic [3:0]           id;
     logic [11:0]          pc_hash;
@@ -128,7 +128,7 @@ module l2_bank
 
   typedef struct packed {
     l2_mshr_st_e          state;
-    logic [31:0]          addr;
+    logic [L2_PA_W-1:0]   addr;
     logic                 len;
     logic                 is_pf;
     logic                 pf_from_bingo;
@@ -142,20 +142,20 @@ module l2_bank
   } mshr_ctrl_t;
 
   typedef struct packed {
-    l2_vqd_st_e  state;
-    logic [31:0] addr;
-    logic        len;
-    logic [1:0]  master;
-    logic [3:0]  up_id;
-    logic        is_bypass;
+    l2_vqd_st_e         state;
+    logic [L2_PA_W-1:0] addr;
+    logic               len;
+    logic [1:0]         master;
+    logic [3:0]         up_id;
+    logic               is_bypass;
   } vqd_ctrl_t;
 
   typedef struct packed {
-    logic [1:0]  master;
-    logic [31:0] addr;
-    logic [7:0]  total_size;
-    logic [3:0]  id;
-    logic        is_bypass;
+    logic [1:0]         master;
+    logic [L2_PA_W-1:0] addr;
+    logic [7:0]         total_size;
+    logic [3:0]         id;
+    logic               is_bypass;
   } wr_ctrl_t;
 
   function automatic logic [L2_MSHR_N-1:0] first_set_oh6(input logic [L2_MSHR_N-1:0] v);
@@ -365,7 +365,7 @@ module l2_bank
       logic in_vqd, is_pure_pf, elig, just_hs;
       in_vqd = 1'b0;
       for (int v = 0; v < L2_VQD_N; v++) begin
-        if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == mshr_q[i].addr[31:6])) in_vqd = 1'b1;
+        if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[L2_PA_W-1:6] == mshr_q[i].addr[L2_PA_W-1:6])) in_vqd = 1'b1;
       end
       just_hs    = dn_ar_hs && (dn_ar_hs_slot == L2_MSHR_W'(i));
       is_pure_pf = mshr_q[i].is_pf && (mshr_q[i].waiter_cnt == 4'd0);
@@ -395,7 +395,7 @@ module l2_bank
       blk_mshr = 1'b0;
       for (int i = 0; i < L2_MSHR_N; i++) begin
         if ((mshr_q[i].state == MS_WAIT_R || mshr_q[i].state == MS_WAIT_REFILL) &&
-            (mshr_q[i].addr[31:6] == vqd_q[v].addr[31:6])) blk_mshr = 1'b1;
+            (mshr_q[i].addr[L2_PA_W-1:6] == vqd_q[v].addr[L2_PA_W-1:6])) blk_mshr = 1'b1;
       end
       just_wlast     = dn_w_last_hs && (dn_w_slot == L2_VQD_W'(v));
       vqd_aw_cand[v] = (vqd_q[v].state == VQ_WAIT_AW) && !just_wlast && !blk_mshr;
@@ -661,7 +661,7 @@ module l2_bank
               s3_trig_v      = 1'b1;
               s3_trig_pf     = |(s2_hit_oh & s2_way_pf_bingo_vec);
               s3_trig_bop_pf = !(|(s2_hit_oh & s2_way_pf_bingo_vec));
-              s3_trig_line   = s2_q.addr[31:6];
+              s3_trig_line   = s2_q.addr[L2_PA_W-1:6];
               s3_trig_pch    = s2_q.pc_hash;
             end
             s2_tag_wr_en   = 1'b1;
@@ -677,12 +677,12 @@ module l2_bank
               s3_trig_v      = 1'b1;
               s3_trig_pf     = 1'b0;
               s3_trig_bop_pf = 1'b0;
-              s3_trig_line   = s2_q.addr[31:6];
+              s3_trig_line   = s2_q.addr[L2_PA_W-1:6];
               s3_trig_pch    = s2_q.pc_hash;
             end
             s3_mshr_alloc_v               = 1'b1;
             s3_mshr_alloc_val.state       = MS_WAIT_AR;
-            s3_mshr_alloc_val.addr        = {s2_q.addr[31:6], 6'd0};
+            s3_mshr_alloc_val.addr        = {s2_q.addr[L2_PA_W-1:6], 6'd0};
             s3_mshr_alloc_val.len         = 1'b1;
             s3_mshr_alloc_val.is_ptw      = (s2_q.kind == OP_PTW_RD);
             s3_mshr_alloc_val.waiter_cnt  = 4'd1;
@@ -716,7 +716,7 @@ module l2_bank
             pf_bingo_sent                   = s2_q.from_bingo;
             s3_mshr_alloc_v                 = 1'b1;
             s3_mshr_alloc_val.state         = MS_WAIT_AR;
-            s3_mshr_alloc_val.addr          = {s2_q.addr[31:6], 6'd0};
+            s3_mshr_alloc_val.addr          = {s2_q.addr[L2_PA_W-1:6], 6'd0};
             s3_mshr_alloc_val.len           = 1'b1;
             s3_mshr_alloc_val.is_pf         = 1'b1;
             s3_mshr_alloc_val.pf_from_bingo = s2_q.from_bingo;
@@ -804,7 +804,7 @@ module l2_bank
                 s2_tag_wr_data = pack_srrip_insert_fast(s2_ways, s2_vic_oh, s2_add_r, ins_w);
                 pf_fill_v      = 1'b1;
                 pf_fill_pf     = pure_pf && !mshr_q[s2_q.mshr_slot].pf_from_bingo;
-                pf_fill_line   = mshr_q[s2_q.mshr_slot].addr[31:6];
+                pf_fill_line   = mshr_q[s2_q.mshr_slot].addr[L2_PA_W-1:6];
                 if (vic_v) begin
                   pf_evict_v    = 1'b1;
                   pf_evict_line = vic_line;
@@ -1057,46 +1057,46 @@ module l2_bank
       ref_ok_v[i] = tag_avail && (mshr_q[i].state == MS_WAIT_REFILL) && !mshr_q[i].stale_drop &&
                     !mshr_in_pipe_v[i] && rout_ok_i &&
                     (mshr_q[i].is_bypass ||
-                     (!in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6],
-                                    mshr_q[i].addr[31:6]) && vqd_has_1));
+                     (!in_pipe_q_fn(s2_q.v, s2_q.addr[L2_PA_W-1:6], s1_q.v, s1_q.addr[L2_PA_W-1:6],
+                                    mshr_q[i].addr[L2_PA_W-1:6]) && vqd_has_1));
     end
     c_ref_v    = |ref_ok_v;
     c_ref_oh   = first_set_oh6(ref_ok_v);
     c_ref_slot = oh6_to_mshr(c_ref_oh[L2_MSHR_N-1:1]);
 
     // Candidate 2: Write (wr_head_ctrl)
-    wln    = wr_head_ctrl.addr[31:6];
+    wln    = wr_head_ctrl.addr[L2_PA_W-1:6];
     wset   = l2_set_of(wr_head_ctrl.addr);
     in_vqd = 1'b0;
     for (int v = 0; v < L2_VQD_N; v++) begin
-      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == wln)) in_vqd = 1'b1;
+      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[L2_PA_W-1:6] == wln)) in_vqd = 1'b1;
     end
     for (int i = 0; i < L2_MSHR_N; i++) begin
-      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[31:6] == wln);
+      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[L2_PA_W-1:6] == wln);
     end
     ms_hit     = |ms_match;
     c_wr_ms_oh = first_set_oh6(ms_match);
     c_wr_stale = !wr_head_ctrl.is_bypass && |(c_wr_ms_oh & mshr_pure_pf_v);
     c_wr_v     = tag_avail && (wr_cnt_q != 3'd0) &&
-                 !in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], wln) &&
+                 !in_pipe_q_fn(s2_q.v, s2_q.addr[L2_PA_W-1:6], s1_q.v, s1_q.addr[L2_PA_W-1:6], wln) &&
                  (wr_head_ctrl.is_bypass ||
                   !evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, wset)) &&
                  !in_vqd && vqd_has_1 &&
                  (!ms_hit || c_wr_stale);
 
     // Candidate 3: PTW Read (ptw_head_e)
-    pln  = ptw_head_e.addr[31:6];
+    pln  = ptw_head_e.addr[L2_PA_W-1:6];
     pset = l2_set_of(ptw_head_e.addr);
-    haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], pln) ||
+    haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[L2_PA_W-1:6], s1_q.v, s1_q.addr[L2_PA_W-1:6], pln) ||
            evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, pset);
     for (int w = 0; w < L2_WRQ_N; w++) begin
-      if (wr_valid_q[w] && (wr_q_q[w].addr[31:6] == pln)) haz = 1'b1;
+      if (wr_valid_q[w] && (wr_q_q[w].addr[L2_PA_W-1:6] == pln)) haz = 1'b1;
     end
     for (int v = 0; v < L2_VQD_N; v++) begin
-      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == pln)) haz = 1'b1;
+      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[L2_PA_W-1:6] == pln)) haz = 1'b1;
     end
     for (int i = 0; i < L2_MSHR_N; i++) begin
-      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[31:6] == pln);
+      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[L2_PA_W-1:6] == pln);
     end
     ms_hit      = |ms_match;
     c_ptw_ms_oh = first_set_oh6(ms_match);
@@ -1105,18 +1105,18 @@ module l2_bank
                   (c_ptw_merge || (!ms_hit && mshr_ok_ptw && rout_has_1));
 
     // Candidate 4: Demand / Bypass Read (rd_head_e)
-    rln  = rd_head_e.addr[31:6];
+    rln  = rd_head_e.addr[L2_PA_W-1:6];
     rset = l2_set_of(rd_head_e.addr);
-    haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], rln) ||
+    haz  = in_pipe_q_fn(s2_q.v, s2_q.addr[L2_PA_W-1:6], s1_q.v, s1_q.addr[L2_PA_W-1:6], rln) ||
            evict_set_haz_q_fn(s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, rset);
     for (int w = 0; w < L2_WRQ_N; w++) begin
-      if (wr_valid_q[w] && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
+      if (wr_valid_q[w] && (wr_q_q[w].addr[L2_PA_W-1:6] == rln)) haz = 1'b1;
     end
     for (int v = 0; v < L2_VQD_N; v++) begin
-      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == rln)) haz = 1'b1;
+      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[L2_PA_W-1:6] == rln)) haz = 1'b1;
     end
     for (int i = 0; i < L2_MSHR_N; i++) begin
-      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[31:6] == rln);
+      ms_match[i] = mshr_active_v[i] && (mshr_q[i].addr[L2_PA_W-1:6] == rln);
     end
     ms_hit     = |ms_match;
     c_rd_ms_oh = first_set_oh6(ms_match);
@@ -1127,12 +1127,12 @@ module l2_bank
     // Candidate 5: Prefetch (pf_head_e, only when demand queues are empty)
     fln       = pf_head_e.line;
     fset      = l2_set_of({fln, 6'd0});
-    c_pf_drop = in_pipe_q_fn(s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], fln);
+    c_pf_drop = in_pipe_q_fn(s2_q.v, s2_q.addr[L2_PA_W-1:6], s1_q.v, s1_q.addr[L2_PA_W-1:6], fln);
     for (int v = 0; v < L2_VQD_N; v++) begin
-      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[31:6] == fln)) c_pf_drop = 1'b1;
+      if ((vqd_q[v].state != VQ_FREE) && (vqd_q[v].addr[L2_PA_W-1:6] == fln)) c_pf_drop = 1'b1;
     end
     for (int i = 0; i < L2_MSHR_N; i++) begin
-      if ((mshr_q[i].state != MS_FREE) && (mshr_q[i].addr[31:6] == fln)) c_pf_drop = 1'b1;
+      if ((mshr_q[i].state != MS_FREE) && (mshr_q[i].addr[L2_PA_W-1:6] == fln)) c_pf_drop = 1'b1;
     end
     c_pf_v = tag_avail && (pf_cnt_q != 4'd0) &&
              (ptw_cnt_q == 4'd0) && (rd_cnt_q == 4'd0) && (wr_cnt_q == 3'd0) &&
@@ -1142,9 +1142,9 @@ module l2_bank
 
   // One-hot Refill payload selection (eliminates c_ref_slot encode -> 6:1 mux roundtrip)
   typedef struct packed {
-    logic [31:0] addr;
-    logic [3:0]  waiter_cnt;
-    logic        is_bypass;
+    logic [L2_PA_W-1:0] addr;
+    logic [3:0]         waiter_cnt;
+    logic               is_bypass;
   } ref_sel_t;
   localparam int REF_SEL_BITS = $bits(ref_sel_t);
   logic [REF_SEL_BITS-1:0] ref_sel_arr [L2_MSHR_N];
@@ -1219,7 +1219,7 @@ module l2_bank
           s4_trig_v      = 1'b1;
           s4_trig_pf     = |(c_rd_ms_oh & mshr_pf_bingo_v);
           s4_trig_bop_pf = !(|(c_rd_ms_oh & mshr_pf_bingo_v));
-          s4_trig_line   = rd_head_e.addr[31:6];
+          s4_trig_line   = rd_head_e.addr[L2_PA_W-1:6];
           s4_trig_pch    = rd_head_e.pc_hash;
         end
       end else begin

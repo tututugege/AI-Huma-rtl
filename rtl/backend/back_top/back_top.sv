@@ -51,7 +51,7 @@ module back_top
   input  logic dcache2lsu_load_retry_busy [LSU_LDU_COUNT],
   input  logic dcache2lsu_store_retry_busy [DCACHE_STORE_PORTS],
   input  logic dcache2lsu_mshr_fill,
-  input  logic [25:0] dcache2lsu_mshr_fill_line,
+  input  logic [PA_LINE_BITS-1:0] dcache2lsu_mshr_fill_line,
   input  logic [1:0] dcache2lsu_store_resps_replay [DCACHE_STORE_PORTS],
   input  logic [31:0] dcache2lsu_store_resps_req_id [DCACHE_STORE_PORTS],
   input  logic dcache2lsu_store_resps_valid [DCACHE_STORE_PORTS],
@@ -74,7 +74,7 @@ module back_top
   input  logic ptw_walk_resp_fault,
   input  logic [LVL_W-1:0] ptw_walk_resp_leaf_level,
   input  logic [7:0] ptw_walk_resp_leaf_perm,
-  input  logic [19:0] ptw_walk_resp_leaf_ppn,
+  input  logic [PPN_W-1:0] ptw_walk_resp_leaf_ppn,
   input  logic ptw_walk_resp_valid,
   input  logic [VPN_W-1:0] ptw_walk_resp_vpn,
   // ---- out: to core_top / front end
@@ -101,7 +101,7 @@ module back_top
   // ---- out: PMU
   output logic [DECODE_WIDTH-1:0] dis2rob_dis_fire,
   // ---- out: LSU -> MemSubsystem
-  output logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
+  output logic [PA_BITS-1:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_replay [LSU_LDU_COUNT],
   output logic [31:0] lsu2dcache_load_ports_pc [LSU_LDU_COUNT],
   output logic [38:0] lsu2dcache_load_ports_va [LSU_LDU_COUNT],
@@ -110,20 +110,20 @@ module back_top
   input  logic [LSU_LDU_COUNT-1:0] pf_xq_llc,
   output logic [2:0] pf_xq_pop,
   output logic [LSU_LDU_COUNT-1:0] pf_xans_v,
-  output logic [25:0] pf_xans_line [LSU_LDU_COUNT],
+  output logic [PA_LINE_BITS-1:0] pf_xans_line [LSU_LDU_COUNT],
   output logic [LSU_LDU_COUNT-1:0] pf_xans_llc,
   output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
   output logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_tlb_ok [LSU_LDU_COUNT],
-  output logic [31:0] lsu2dcache_store_ports_addr [DCACHE_STORE_PORTS],
+  output logic [PA_BITS-1:0] lsu2dcache_store_ports_addr [DCACHE_STORE_PORTS],
   output logic [1:0] lsu2dcache_store_ports_vcolor [DCACHE_STORE_PORTS],
   output logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [DCACHE_STORE_PORTS],
   output logic [5:0] lsu2dcache_store_ports_req_id [DCACHE_STORE_PORTS],
   output logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [DCACHE_STORE_PORTS],
   output logic lsu2dcache_store_ports_valid [DCACHE_STORE_PORTS],
   output logic peripheral_req_is_mmio,
-  output logic [31:0] peripheral_req_mmio_addr,
+  output logic [PA_BITS-1:0] peripheral_req_mmio_addr,
   output logic [2:0] peripheral_req_mmio_func3,
   output logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata,
   output logic peripheral_req_wen,
@@ -131,7 +131,7 @@ module back_top
   output logic pmu_slot_valid [8],
   // ---- out: DTLB -> MemSubsystem PTW walk port
   output logic ptw_walk_flush,
-  output logic [21:0] ptw_walk_req_root_ppn,
+  output logic [PPN_W-1:0] ptw_walk_req_root_ppn,
   output logic ptw_walk_req_valid,
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
   output logic ptw_walk_resp_consumed,
@@ -421,9 +421,9 @@ module back_top
   /* verilator lint_on UNUSEDSIGNAL */
 
   logic [5:0]                    mmu2lsu_resp_entry_idx [LSU_AGU_COUNT];
-  logic [31:0]                   mmu2lsu_resp_paddr     [LSU_AGU_COUNT];
-  logic [28:0]                   mmu2lsu_resp_paddr_p1  [LSU_AGU_COUNT];
-  logic [28:0]                   mmu2lsu_resp_paddr_m1  [LSU_AGU_COUNT];
+  logic [PA_BITS-1:0]            mmu2lsu_resp_paddr     [LSU_AGU_COUNT];
+  logic [PA_ADJ_W-1:0]           mmu2lsu_resp_paddr_p1  [LSU_AGU_COUNT];
+  logic [PA_ADJ_W-1:0]           mmu2lsu_resp_paddr_m1  [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_mmio;
   logic [1:0]                    mmu2lsu_resp_result    [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_valid;

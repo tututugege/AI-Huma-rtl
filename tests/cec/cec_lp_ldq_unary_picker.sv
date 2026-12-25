@@ -42,7 +42,7 @@ module cec_lp_ldq_unary_picker
   lp_ldq_t              q_o   [LQ];
   logic [XLEN_BITS-1:0] res_v [LQ];
   logic                 mi_v;
-  logic [31:0]          mi_addr;
+  logic [PA_BITS-1:0]   mi_addr;
   logic [2:0]           mi_f3;
 
   lp_ldq u_dut (

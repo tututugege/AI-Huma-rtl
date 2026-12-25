@@ -60,6 +60,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
   end
 
 `ifdef SYNTH_SMIC12_SRAM
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: 12nm-PDK macro width padding (q_p/q_hi) & unmasked bit_wmask
   // Expand segment write mask to per-bit active-high WEM for 12nm PDK SFe 1RW macros
   logic [WIDTH-1:0] bit_wmask;
   always_comb begin
@@ -179,8 +180,8 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
 
-  end else if ((DEPTH == 512) && (WIDTH >= 256) && (MASK_W == 1)) begin : g_512x256
-    // L2 Data (512x512): 2x 12nm-PDK HS 1RW SRAM (1p11sassl01ms, LVT periphery)
+  end else if ((DEPTH == 512) && (WIDTH > 168) && (MASK_W == 1)) begin : g_512x256
+    // L2 Tag+Meta (512x200 under PA36: 1x) & L2 Data (512x512: 2x): 12nm-PDK HS 1RW SRAM (1p11sassl01ms, LVT periphery)
     localparam int NT = (WIDTH + 255) / 256;
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 256;
@@ -196,6 +197,27 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
     end
+
+  end else if ((DEPTH == 512) && (WIDTH > 72) && (WIDTH <= 80)) begin : g_512x72_8_wm
+    // L2TLB 4KB STLB (512x74 under PA36): 1x sm12_hsrf_512x72_wm + 1x sm12_hsrf_512x8_wm (80b >= 74b)
+    localparam int HI_W = WIDTH - 72;
+    logic [71:0] q_lo;
+    logic [7:0]  d_hi, wem_hi, q_hi;
+    always_comb begin
+      d_hi            = '0;
+      wem_hi          = '0;
+      d_hi[HI_W-1:0]  = wdata_i[72 +: HI_W];
+      wem_hi[HI_W-1:0] = bit_wmask[72 +: HI_W];
+    end
+    sm12_hsrf_512x72_wm u_macro_lo (
+      .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(wdata_i[71:0]), .WEM(bit_wmask[71:0]), .Q(q_lo),
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    sm12_hsrf_512x8_wm u_macro_hi (
+      .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_hi), .WEM(wem_hi), .Q(q_hi),
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    assign rdata = {q_hi[HI_W-1:0], q_lo};
 
   end else if (DEPTH == 512) begin : g_512x72_wm
     localparam int NT = (WIDTH + 71) / 72;
@@ -230,6 +252,25 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
       end
       sm12_hsrf_256x140 u_macro (
         .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_p), .Q(q_p),
+        .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+      );
+      assign rdata[LO +: SW] = q_p[SW-1:0];
+    end
+
+  end else if ((DEPTH == 256) && (WIDTH > 80) && (WIDTH <= 128)) begin : g_256x64_wm_2x
+    // L1D VIPT 24-bit Full-PPN Tag (256x96 under PA36, MASK_W=4): 2x sm12_hsrf_256x64_wm (128b >= 96b)
+    for (genvar t = 0; t < 2; t++) begin : g_t
+      localparam int LO = t * 64;
+      localparam int SW = ((LO + 64) <= WIDTH) ? 64 : (WIDTH - LO);
+      logic [63:0] d_p, wem_p, q_p;
+      always_comb begin
+        d_p   = '0;
+        wem_p = '0;
+        d_p[SW-1:0]   = wdata_i[LO +: SW];
+        wem_p[SW-1:0] = bit_wmask[LO +: SW];
+      end
+      sm12_hsrf_256x64_wm u_macro (
+        .CLK(clk), .ME(en_i), .WE(we_i), .ADR(addr_i), .D(d_p), .WEM(wem_p), .Q(q_p),
         .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
       );
       assign rdata[LO +: SW] = q_p[SW-1:0];
@@ -407,6 +448,7 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     end
     assign rdata = q_bk[bk_q];
   end
+  /* verilator lint_on UNUSEDSIGNAL */
 `else
   logic [WIDTH-1:0] mem_q [DEPTH];
   logic [WIDTH-1:0] rdata_q;

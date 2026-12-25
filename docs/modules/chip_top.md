@@ -35,7 +35,7 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 | `SLV_UART` (4) | `0x1000_0000 .. 0x1000_0FFF` | 4 KiB | `soc_uart` | 64b AXI4-Lite | 真可综合 NS16550A（16B TX/RX FIFO、真串口移位、PLIC IRQ 1） |
 | `SLV_SYSCTRL` (5) | `0x1F00_0000 .. 0x1F00_0FFF` | 4 KiB | `soc_sysctrl` | 64b AXI4-Lite | Chip ID `"HUMA"`、版本、`boot_mode`、软复位、scratchpad、uptime |
 | `SLV_SRAM` (6) | `0x3000_0000 .. 0x3000_FFFF` | 64 KiB | `soc_sram` | 64b Full-AXI4 | 片上 1RW SRAM（8192×64b），支持读写突发与 1 拍/字流式传输 |
-| `SLV_DDR` (0) | `0x8000_0000 .. 0xFFFF_FFFF` | 2 GiB | 外部 DDR 口 | Full-AXI4 (`DDR_DATA_W`) | 默认 64-bit（每 64B 缓存行 = 8 拍 INCR 突发），可选 128/256-bit |
+| `SLV_DDR` (0) | `0x0_8000_0000 .. 0xF_FFFF_FFFF` | `62 GiB`（`PA_BITS=36`） | 外部 DDR 口 | Full-AXI4 (`DDR_DATA_W`) | 默认 64-bit（每 64B 缓存行 = 8 拍 INCR 突发），可选 128/256-bit；`addr[35:31] >= ADDR_DDR_BASE[35:31]` 判为 DDR |
 | `SLV_ERR` (7) | 其余未映射空间 | — | `soc_axi_xbar` | Full-AXI4 DECERR | 完整吞吐多拍突发并返回 `DECERR (2'b11)` + 匹配 ID/`RLAST` |
 
 ## 3. 接口（芯片引脚级）
@@ -97,8 +97,8 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`soc_pkg` 定义 `SOC_ADDR_W = PA_BITS = 36`，`chip_top` 外部 `ddr_araddr`/`ddr_awaddr` 及内部 `l2_*`/`l3_up_*`/`m_*`/`c_*`/`mmio_*`/外设地址总线全部宽化至 `[PA_BITS-1:0]`；`soc_decode_slave` 判据更新为 `addr[SOC_ADDR_W-1:31] >= ADDR_DDR_BASE[SOC_ADDR_W-1:31]`（62 GiB DDR，高地址不混叠低 4 GiB 外设）。
 - 2026-12-25（`rtl/rva23-light`）：将 `u_clint.mtime_o[63:0]`（64 位纯 FF 输出）贯通至 `u_core_tile.clint_mtime`，在全片 SoC 中为 `Zicntr` `time` CSR 与 `Sstc` `stimecmp` 提供实时片上计数器（不新增芯片外部引脚）。
-
 - 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为平级 `u_core_tile`（`core_tile #(.EXT_MMIO_EN(1'b1))`）+ `u_l2_l3_cdc` + `u_l3_subsys` + `u_l3_xbar_cdc`；保持共同复位源与对称复位互锁语义 100% 不变；`-DSYNTHESIS` 隔离观察性端口（顶层 0 根 `rob_commit_*`）；贯通静态 `DEFAULT_SRAM_CFG` 与 `dft_scan_en`（消除 `soc_crg` `unused_dft`）；删除死 `phase0` 线。
 - 2026-12-13（`rtl/l3-async-cdc`）：新增参数 `L3_ASYNC_EN`（默认 `1'b0`）、`L3_CDC_DEPTH`（默认 `8`）及端口 `clk_uncore`、`rst_uncore_n`（`L3_ASYNC_EN=1` 时合并 `joint_por_rst_n = por_rst_n & rst_uncore_n` 同时驱动 `u_crg` 与 `u_l3_subsys`，杜绝单边热复位），并在 `u_mem` 下游 `d_*` 与 `u_xbar` 间例化 `u_l3_xbar_cdc`（`BYPASS = !L3_ASYNC_EN`），默认保持 100% 0-cycle 向后兼容（详见 [l3_async_cdc.md](l3_async_cdc.md)）。
 

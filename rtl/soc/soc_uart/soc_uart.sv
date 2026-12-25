@@ -13,16 +13,16 @@ module soc_uart import soc_axi_pkg::*; (
   output logic        uart_txd,
   output logic        irq_out,
   // 64-bit AXI4-Lite slave
-  input  logic        s_arvalid,
-  output logic        s_arready,
-  input  logic [31:0] s_araddr,
-  output logic        s_rvalid,
-  input  logic        s_rready,
-  output logic [63:0] s_rdata,
-  output logic [1:0]  s_rresp,
-  input  logic        s_awvalid,
-  output logic        s_awready,
-  input  logic [31:0] s_awaddr,
+  input  logic                   s_arvalid,
+  output logic                   s_arready,
+  input  logic [AXI4_ADDR_W-1:0] s_araddr,
+  output logic                   s_rvalid,
+  input  logic                   s_rready,
+  output logic [63:0]            s_rdata,
+  output logic [1:0]             s_rresp,
+  input  logic                   s_awvalid,
+  output logic                   s_awready,
+  input  logic [AXI4_ADDR_W-1:0] s_awaddr,
   input  logic        s_wvalid,
   output logic        s_wready,
   input  logic [63:0] s_wdata,
@@ -209,8 +209,8 @@ module soc_uart import soc_axi_pkg::*; (
     end
   end
 
-  logic [60:0] unused_addr;
-  assign unused_addr = {s_araddr[31:3], s_awaddr};
+  logic [2*AXI4_ADDR_W-4:0] unused_addr;
+  assign unused_addr = {s_araddr[AXI4_ADDR_W-1:3], s_awaddr};
 
 endmodule
 

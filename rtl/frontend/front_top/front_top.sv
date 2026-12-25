@@ -64,16 +64,16 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   output fe_ftq_pd_t               fe2ftq_pd,
   // ---- memory side outputs ----
   output logic        mem_req_valid,
-  output logic [31:0] mem_req_addr,
+  output logic [PA_BITS-1:0] mem_req_addr,
   output logic [7:0]  mem_req_total_size,
   output logic        mem_req_bypass,
   output logic [3:0]  mem_req_id,
   output logic        mem_resp_ready,
   output logic        dc_req_valid,
-  output logic [31:0] dc_req_addr,
+  output logic [PA_BITS-1:0] dc_req_addr,
   output logic        ptw_walk_req_valid,
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
-  output logic [21:0] ptw_walk_req_root_ppn,
+  output logic [PPN_W-1:0] ptw_walk_req_root_ppn,
   output logic        ptw_walk_resp_consumed,
   output logic        ptw_walk_flush
 );

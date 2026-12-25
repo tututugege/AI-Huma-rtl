@@ -36,7 +36,8 @@ package lp_pkg;
   localparam int RWW  = LSU_REPLAY_WAIT_CYCLES_WIDTH;   // replay countdown (memcpu_pkg::replay_wait)
   localparam int ROBW = ROB_IDX_WIDTH;
   localparam int PRFW = PRF_IDX_WIDTH;
-  localparam int LINEW = 32 - DCACHE_OFFSET_BITS;
+  localparam int PA_ADJ_W = PA_BITS - 3;
+  localparam int LINEW    = PA_BITS - DCACHE_OFFSET_BITS;
 
   // ReplayQueue entry state (allocated at L1 AGU, freed on first write-back)
   typedef enum logic [3:0] {
@@ -93,9 +94,9 @@ package lp_pkg;
     logic            mmio;
     logic            dcblk;
     logic            bloom;        // DCache launch suppressed by 256-bit STQ word bloom filter (first pass only)
-    logic [31:0]     paddr;        // RTL: carried so that L2 does not read the LDQ
-    logic [28:0]     paddr_p1;     // precomputed paddr[31:3] + 1 (eliminates 29b adders in lp_cam / lp_l2)
-    logic [28:0]     paddr_m1;     // precomputed paddr[31:3] - 1
+    logic [PA_BITS-1:0]  paddr;        // RTL: carried so that L2 does not read the LDQ
+    logic [PA_ADJ_W-1:0] paddr_p1;     // precomputed paddr[PA_BITS-1:3] + 1 (eliminates adders in lp_cam / lp_l2)
+    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1
     logic [11:0]     voff;
     logic [2:0]      func3;
     logic [SQW-1:0]  snap_idx;     // carried for L2a STQ CAM
@@ -122,9 +123,9 @@ package lp_pkg;
     logic [SQW-1:0]  cand;
     logic            wcb_fwd;
     logic [WCBW-1:0] wcb_slot;
-    logic [31:0]     paddr;
-    logic [28:0]     paddr_p1;
-    logic [28:0]     paddr_m1;
+    logic [PA_BITS-1:0]  paddr;
+    logic [PA_ADJ_W-1:0] paddr_p1;
+    logic [PA_ADJ_W-1:0] paddr_m1;
     logic [11:0]     voff;
     logic [2:0]      func3;
   } lp_pl2b_t;
@@ -140,7 +141,7 @@ package lp_pkg;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
     logic            pa_v;         // replay with a known physical address
-    logic [31:0]     paddr_reg;
+    logic [PA_BITS-1:0] paddr_reg;
     logic            mmio_reg;
     logic            lrsc;         // LR (new load: from the AGU, replay: from the entry)
     logic [EPW-1:0]  epoch;        // pre-launch RQ epoch (avoids 24:1 mux on epoch_nx)
@@ -163,7 +164,7 @@ package lp_pkg;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
     logic            pa_v;
-    logic [31:0]     paddr;
+    logic [PA_BITS-1:0] paddr;
     logic            mmio;
     logic            lrsc;
     logic [EPW-1:0]  epoch;
@@ -182,8 +183,8 @@ package lp_pkg;
   typedef struct packed {
     logic            hit;
     logic            pf;
-    logic            ma;
-    logic [31:0]     paddr;
+    logic               ma;
+    logic [PA_BITS-1:0] paddr;
     logic            mmio;
   } lp_tl_t;
 
@@ -250,7 +251,7 @@ package lp_pkg;
     logic            v;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [31:0]     paddr;
+    logic [PA_BITS-1:0] paddr;
     logic [2:0]      func3;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
@@ -277,15 +278,15 @@ package lp_pkg;
     logic [SSIDW-1:0] ssid;
   } lp_dis_st_t;
 
-  // 1-cycle registered post-DTLB 32-bit PA violation check entry (one per STA port, EXP-077)
+  // 1-cycle registered post-DTLB PA violation check entry (one per STA port, EXP-077)
   typedef struct packed {
     logic            v;
     logic [SQW-1:0]  stq;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [31:0]     paddr;
-    logic [28:0]     paddr_p1;     // precomputed paddr[31:3] + 1 from DTLB (zero 29b adders in lp_ent_ms)
-    logic [28:0]     paddr_m1;     // precomputed paddr[31:3] - 1 from DTLB
+    logic [PA_BITS-1:0]  paddr;
+    logic [PA_ADJ_W-1:0] paddr_p1;     // precomputed paddr[PA_BITS-1:3] + 1 from DTLB
+    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1 from DTLB
     logic [2:0]      func3;
     logic [MDPW-1:0] mdp;          // store PC hash index (for Store Set training on violation)
   } lp_sta_chk_t;
@@ -298,10 +299,10 @@ package lp_pkg;
     logic [11:0]     voff;
     logic [2:0]      func3;
     logic            pa_v;
-    logic [31:0]     paddr;
-    // precomputed paddr[31:3] + 1 before sta_info_q FF (eliminates 192x 29b adders in lp_wk)
-    logic [28:0]     paddr_p1;
-    logic [28:0]     paddr_m1;     // precomputed paddr[31:3] - 1 before sta_info_q FF
+    logic [PA_BITS-1:0]  paddr;
+    // precomputed paddr[PA_BITS-1:3] + 1 before sta_info_q FF (eliminates adders in lp_wk)
+    logic [PA_ADJ_W-1:0] paddr_p1;
+    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1 before sta_info_q FF
     logic            data_v;
     logic            hold_sc;      // lrsc && !sc_pass
     logic            suppress;
@@ -318,7 +319,7 @@ package lp_pkg;
     logic            va_v, pa_v, data_v, pf, mmio, lrsc, sc_pass, suppress;
     logic            trp, wbp, wbd, cmt, mmw, done;
     logic [XLEN_BITS-1:0] vaddr;
-    logic [31:0]     paddr;
+    logic [PA_BITS-1:0]   paddr;
     logic [XLEN_BITS-1:0] data;
     logic [2:0]      func3;
     logic [PRFW-1:0] dest_preg;
@@ -341,8 +342,8 @@ package lp_pkg;
     logic [2:0]      func3;
     logic [XLEN_BITS-1:0] vaddr;
     logic            pa_v;
-    logic [31:0]     paddr;
-    logic            mmio, pf, ma, lrsc;
+    logic [PA_BITS-1:0] paddr;
+    logic               mmio, pf, ma, lrsc;
     logic [XLEN_BITS-1:0] result;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
@@ -440,38 +441,40 @@ package lp_pkg;
   // STLF confirm result: 0 no address yet (stay), 1 replay, 2 hold, 3 data missing, 4 forward
   typedef enum logic [2:0] {CF_NOADDR = 3'd0, CF_REPLAY, CF_HOLD, CF_DATA, CF_FWD} lp_conf_t;
 
-  // Zero-29b-adder rel32 variants using pre-registered paddr[31:3] +/- 1 from store side (lp_wk) or load side (lp_l2)
-  function automatic logic [1:0] rel32_pre_s(input logic [31:0] lo, input logic [2:0] lf,
-                                             input logic [31:0] so, input logic [28:0] so_p1, input logic [28:0] so_m1,
-                                             input logic [2:0] sf);
-    logic [28:0] ul, us;
-    logic        eq0, s_is_l1, l_is_s1;
-    ul      = lo[31:3];
-    us      = so[31:3];
+  // Zero-adder PA range-compare variants using pre-registered paddr[PA_BITS-1:3] +/- 1
+  // (from store side in lp_wk or load side in lp_l2)
+  function automatic logic [1:0] rel32_pre_s(input logic [PA_BITS-1:0] lo, input logic [2:0] lf,
+                                             input logic [PA_BITS-1:0] so, input logic [PA_ADJ_W-1:0] so_p1,
+                                             input logic [PA_ADJ_W-1:0] so_m1, input logic [2:0] sf);
+    logic [PA_ADJ_W-1:0] ul, us;
+    logic                eq0, s_is_l1, l_is_s1;
+    ul      = lo[PA_BITS-1:3];
+    us      = so[PA_BITS-1:3];
     eq0     = (ul == us);
-    s_is_l1 = (ul == so_m1) && (us != 29'd0);
+    s_is_l1 = (ul == so_m1) && (us != '0);
     l_is_s1 = (ul == so_p1) && !(&us);
     return rel_tail(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
   endfunction
 
-  function automatic logic [1:0] rel32_pre_l(input logic [31:0] lo, input logic [28:0] lo_p1, input logic [28:0] lo_m1,
-                                             input logic [2:0] lf, input logic [31:0] so, input logic [2:0] sf);
-    logic [28:0] ul, us;
-    logic        eq0, s_is_l1, l_is_s1;
-    ul      = lo[31:3];
-    us      = so[31:3];
+  function automatic logic [1:0] rel32_pre_l(input logic [PA_BITS-1:0] lo, input logic [PA_ADJ_W-1:0] lo_p1,
+                                             input logic [PA_ADJ_W-1:0] lo_m1, input logic [2:0] lf,
+                                             input logic [PA_BITS-1:0] so, input logic [2:0] sf);
+    logic [PA_ADJ_W-1:0] ul, us;
+    logic                eq0, s_is_l1, l_is_s1;
+    ul      = lo[PA_BITS-1:3];
+    us      = so[PA_BITS-1:3];
     eq0     = (ul == us);
     s_is_l1 = (us == lo_p1) && !(&ul);
-    l_is_s1 = (us == lo_m1) && (ul != 29'd0);
+    l_is_s1 = (us == lo_m1) && (ul != '0);
     return rel_tail(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
   endfunction
 
-  function automatic lp_conf_t stlf_confirm_pre_s(input logic [11:0] lvoff, input logic [31:0] lpaddr, input logic [2:0]
-      lf,
-                                                  input logic alive, input logic s_suppress, input logic s_va_v,
-                                                  input logic [11:0] s_voff, input logic s_pa_v, input logic [31:0]
-                                                      s_paddr,
-                                                  input logic [28:0] s_paddr_p1, input logic [28:0] s_paddr_m1,
+  function automatic lp_conf_t stlf_confirm_pre_s(input logic [11:0] lvoff, input logic [PA_BITS-1:0] lpaddr,
+                                                  input logic [2:0] lf, input logic alive, input logic s_suppress,
+                                                  input logic s_va_v, input logic [11:0] s_voff, input logic s_pa_v,
+                                                  input logic [PA_BITS-1:0] s_paddr,
+                                                  input logic [PA_ADJ_W-1:0] s_paddr_p1,
+                                                  input logic [PA_ADJ_W-1:0] s_paddr_m1,
                                                   input logic [2:0] sf, input logic s_data_v, input logic s_hold_sc);
     logic [1:0] r;
     if (!alive || s_suppress) return CF_REPLAY;
@@ -488,11 +491,12 @@ package lp_pkg;
     return CF_FWD;
   endfunction
 
-  function automatic lp_conf_t stlf_confirm_pre_l(input logic [11:0] lvoff, input logic [31:0] lpaddr,
-                                                  input logic [28:0] lpaddr_p1, input logic [28:0] lpaddr_m1,
+  function automatic lp_conf_t stlf_confirm_pre_l(input logic [11:0] lvoff, input logic [PA_BITS-1:0] lpaddr,
+                                                  input logic [PA_ADJ_W-1:0] lpaddr_p1,
+                                                  input logic [PA_ADJ_W-1:0] lpaddr_m1,
                                                   input logic [2:0] lf, input logic alive, input logic s_suppress,
                                                   input logic s_va_v, input logic [11:0] s_voff, input logic s_pa_v,
-                                                  input logic [31:0] s_paddr, input logic [2:0] sf,
+                                                  input logic [PA_BITS-1:0] s_paddr, input logic [2:0] sf,
                                                   input logic s_data_v, input logic s_hold_sc);
     logic [1:0] r;
     if (!alive || s_suppress) return CF_REPLAY;
@@ -564,10 +568,10 @@ package lp_pkg;
   endfunction
 
   // MMIO = every address outside the cacheable windows (mmio_address_map.h simulator_is_mmio_addr)
-  function automatic logic is_mmio_addr(input logic [31:0] a);
+  function automatic logic is_mmio_addr(input logic [PA_BITS-1:0] a);
     logic cacheable;
-    cacheable = (a >= 32'(SIM_CACHE_ADDR_1_MIN) && a < 32'(SIM_CACHE_ADDR_1_MAX)) ||
-                (a >= 32'(SIM_CACHE_ADDR_2_MIN));   // DDR up to the end of the 32-bit space
+    cacheable = (a >= PA_BITS'(SIM_CACHE_ADDR_1_MIN) && a < PA_BITS'(SIM_CACHE_ADDR_1_MAX)) ||
+                (a >= PA_BITS'(SIM_CACHE_ADDR_2_MIN));   // DDR up to the end of the PA_BITS space
     return !cacheable;
   endfunction
 

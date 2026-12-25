@@ -13,7 +13,7 @@ module lp_cam_formal
 (
   input  logic [11:0]      voff,
   input  logic [2:0]       func3,
-  input  logic [31:0]      paddr,
+  input  logic [PA_BITS-1:0] paddr,
   input  logic [SQW-1:0]   snap_idx,
   input  logic             snap_flag,
   input  logic [SQW-1:0]   head,
@@ -26,11 +26,11 @@ module lp_cam_formal
 );
 
   // Preconditions guaranteed by lp_ptr & lp_l2 (verified by SVA in lp_ptr / lp_l2)
-  logic [28:0]    paddr_p1, paddr_m1;
-  logic [SQ-1:0]  head_ge_q, alive_w;
+  logic [PA_ADJ_W-1:0] paddr_p1, paddr_m1;
+  logic [SQ-1:0]       head_ge_q, alive_w;
 
-  assign paddr_p1 = paddr[31:3] + 29'd1;
-  assign paddr_m1 = paddr[31:3] - 29'd1;
+  assign paddr_p1 = paddr[PA_BITS-1:3] + PA_ADJ_W'(1);
+  assign paddr_m1 = paddr[PA_BITS-1:3] - PA_ADJ_W'(1);
 
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
@@ -69,17 +69,17 @@ module lp_cam_formal
     .lo_tag    (lo_tag)
   );
 
-  // Reference oracle: naive sequential cyclic oldest-to-youngest scan using 33-bit / 13-bit exact interval overlap
-  function automatic logic ovl32_exact(input logic [31:0] la, input logic [2:0] lf,
-                                       input logic [31:0] sa, input logic [2:0] sf);
-    logic [32:0] la33, sa33, lw33, sw33, le33, se33;
-    la33 = {1'b0, la};
-    sa33 = {1'b0, sa};
-    lw33 = {20'd0, ld_width13(lf)};
-    sw33 = {20'd0, ld_width13(sf)};
-    le33 = la33 + lw33;
-    se33 = sa33 + sw33;
-    return (la33 < se33) && (sa33 < le33);
+  // Reference oracle: naive sequential cyclic oldest-to-youngest scan using (PA_BITS+1)-bit / 13-bit exact interval overlap
+  function automatic logic ovl_pa_exact(input logic [PA_BITS-1:0] la, input logic [2:0] lf,
+                                        input logic [PA_BITS-1:0] sa, input logic [2:0] sf);
+    logic [PA_BITS:0] la_e, sa_e, lw_e, sw_e, le_e, se_e;
+    la_e = {1'b0, la};
+    sa_e = {1'b0, sa};
+    lw_e = (PA_BITS + 1)'(ld_width13(lf));
+    sw_e = (PA_BITS + 1)'(ld_width13(sf));
+    le_e = la_e + lw_e;
+    se_e = sa_e + sw_e;
+    return (la_e < se_e) && (sa_e < le_e);
   endfunction
 
   function automatic logic ovl12_exact(input logic [11:0] lo, input logic [2:0] lf,
@@ -140,10 +140,10 @@ module lp_cam_formal
     ref_lo_tag  = found_h ? ({head_flag, head} + best_rk + (SQW+1)'(1)) : {head_flag, head};
   end
 
-  // Full 32-bit PA / 12-bit VO exact leaf comparator verification on slot 0 (all 64 leaves are identical generate clones!)
+  // Full PA_BITS PA / 12-bit VO exact leaf comparator verification on slot 0 (all 64 leaves are identical generate clones!)
   logic leaf0_is_ss, leaf0_is_ov, leaf0_ref_hit1, leaf0_ref_unk;
   assign leaf0_is_ss    = ld_ss_v && sq[0].ss_v && (ld_ssid == sq[0].ssid);
-  assign leaf0_is_ov    = sq[0].pa_v ? ovl32_exact(paddr, func3, sq[0].paddr, sq[0].func3)
+  assign leaf0_is_ov    = sq[0].pa_v ? ovl_pa_exact(paddr, func3, sq[0].paddr, sq[0].func3)
                                      : ovl12_exact(voff, func3, sq[0].paddr[11:0], sq[0].func3);
   assign leaf0_ref_hit1 = !sq[0].suppress && (!sq[0].va_v ? leaf0_is_ss : leaf0_is_ov);
   assign leaf0_ref_unk  = !sq[0].suppress && !sq[0].va_v;
@@ -152,11 +152,11 @@ module lp_cam_formal
   // Protocol preconditions (guarded by SVA in lp_ptr & lp_l2):
   always_comb begin
     assume (count <= CNTW'(SQ));
-    // lp_l2 F6 invariant: voff == paddr[11:0], and no 4GiB/4KiB-boundary address wrap on slot 0 access
+    // lp_l2 F6 invariant: voff == paddr[11:0], and no 2^PA_BITS / 4KiB-boundary address wrap on slot 0 access
     assume (voff == paddr[11:0]);
-    assume (({1'b0, paddr} + {20'd0, ld_width13(func3)}) <= 33'h1_0000_0000);
+    assume (({1'b0, paddr} + (PA_BITS + 1)'(ld_width13(func3))) <= ((PA_BITS + 1)'(1) << PA_BITS));
     assume (({1'b0, voff}  + ld_width13(func3))          <= 13'h1000);
-    assume (({1'b0, sq[0].paddr}       + {20'd0, ld_width13(sq[0].func3)}) <= 33'h1_0000_0000);
+    assume (({1'b0, sq[0].paddr}       + (PA_BITS + 1)'(ld_width13(sq[0].func3))) <= ((PA_BITS + 1)'(1) << PA_BITS));
     assume (({1'b0, sq[0].paddr[11:0]} + ld_width13(sq[0].func3))          <= 13'h1000);
 
     // ---- Machine-Checked Exhaustive Formal Assertions ----

@@ -120,10 +120,11 @@ depth: 12nm 商用工艺 独立 4C Tier-2c DC（`0.667 ns`, `RVT+LVT`, `ULVT=0`,
 
 ## 9. 参数与开关速查
 
-`LSU_LDU_COUNT`、`DCACHE_STORE_PORTS`、`XLEN_BITS`、`DST_DATA_W`、`DST_STRB_W`（`ttg_cfg_pkg`）；`RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`P3`、`FILL_LINE_W = 26`（`memcpu_pkg`）。
+`LSU_LDU_COUNT`、`DCACHE_STORE_PORTS`、`XLEN_BITS`、`PA_BITS`、`PA_LINE_BITS`、`DST_DATA_W`、`DST_STRB_W`（`ttg_cfg_pkg`）；`RT_ID_W`、`LD_ID_W`、`ST_ID_W`、`P3`、`FILL_LINE_W = PA_LINE_BITS = 30`（`memcpu_pkg`）。
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`memcpu_pkg` / `mem_route` / `mem_route_req` / `mem_route_resp` / `mem_route_state` 全部地址通道与 4-Color 探测/PTW→L2 在途地址寄存及 `FILL_LINE_W` 参数化至 `PA_BITS = 36`、`PA_LINE_BITS = 30`。
 - 2026-12-18（`rtl/w3c-dcache-ptw-timing`，Wave 3C 时序墙消除 W13B，同步 `trace-model` `MemRouteBlock.h/.cpp`）：`mem_route_state.sv` 新增 1 拍寄存寄存器 `ptw_event_valid_q` / `ptw_event_data_q` / `ptw_event_req_id_q` / `ptw_wakeup_walk_q`，`ptw_event_*` 与 `ptw_wakeup_walk` 改为 100% 纯 FF 输出（仅对低频页表遍历响应引入 +1 拍），彻底切断 `dcache Tag SRAM / dcache_mshr / l2_cache → mem_route → ptw_walk` 跨模块关键路径；`mem_route_req.sv` 发起新 `OWN_WALK` 探测增加 `!ptw_wakeup_walk_q && !ptw_event_valid_q` 门控（`mem_route.sv` 带互斥 SVA 断言），防止已冲刷遍历的延迟唤醒或延迟 PTE 事件与新遍历同拍授权碰撞（消除 4-bit `RT_ID_W` 回绕别名隐患）。
 - 2026-12-18（`rtl/lsu-micro-wcb`，Opt-4B）：store 直通通道改为 `NST = DCACHE_STORE_PORTS = 1` × 512b 行数据（`DST_DATA_W`）+ 64b 字节使能（`ST_STRB_W = DST_STRB_W`），删除 `lsu_req_store_l2` / `dcache_req_store_l2`。
 

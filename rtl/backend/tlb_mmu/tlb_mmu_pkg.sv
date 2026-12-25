@@ -4,7 +4,7 @@ package tlb_mmu_pkg;
   import ttg_cfg_pkg::*;
 
   // Sv39: 3 levels of 9-bit VPNs, 16-bit ASID satp[59:44].
-  // Physical address is 32 bits in both: only ppn[19:0] of a PTE reaches it.
+  // Physical address is PA_BITS bits: ppn[PPN_BITS-1:0] of a PTE reaches it.
   localparam bit RV64 = (XLEN_BITS == 64);
   localparam int ASID_W = RV64 ? 16 : 9;
   localparam int LEVELS = RV64 ? 3 : 2;
@@ -12,7 +12,8 @@ package tlb_mmu_pkg;
   localparam int VPN_W = LEVELS * VPN_PART_W;  // vaddr[12 +: VPN_W]
   localparam int LVL_W = RV64 ? 2 : 1;         // leaf level: 0 = 4 KiB, 1 = 2/4 MiB, 2 = 1 GiB (Sv39)
   localparam int VLOW_W = 12 + VPN_PART_W * (LEVELS - 1);   // vaddr bits a leaf of the top level keeps (22 / 30)
-  localparam int PPN_W = 20;
+  localparam int PPN_W = PPN_BITS;
+  localparam int PA_ADJ_W = PA_BITS - 3;       // paddr[PA_BITS-1:3] (+/- 1 doubleword address)
   localparam int PERM_W = 8;           // PTE[7:0] = D A G U X W R V
   localparam int PERM_R = 1;
   localparam int PERM_W_BIT = 2;
@@ -50,10 +51,10 @@ package tlb_mmu_pkg;
   } tlb_mmu_xlat_t;
 
   // MMIO = every address outside the cacheable windows (matches lp_pkg::is_mmio_addr / mmio_address_map.h)
-  function automatic logic is_mmio_paddr(input logic [31:0] a);
+  function automatic logic is_mmio_paddr(input logic [PA_BITS-1:0] a);
     logic cacheable;
-    cacheable = (a >= 32'(SIM_CACHE_ADDR_1_MIN) && a < 32'(SIM_CACHE_ADDR_1_MAX)) ||
-                (a >= 32'(SIM_CACHE_ADDR_2_MIN));
+    cacheable = (a >= PA_BITS'(SIM_CACHE_ADDR_1_MIN) && a < PA_BITS'(SIM_CACHE_ADDR_1_MAX)) ||
+                (a >= PA_BITS'(SIM_CACHE_ADDR_2_MIN));
     return !cacheable;
   endfunction
 
@@ -69,20 +70,20 @@ package tlb_mmu_pkg;
     x.ppn_m1 = ppn - PPN_W'(1);
     if (RV64) begin
       if (level == LVL_W'(1)) begin
-        x.ppn_p1 = {ppn[19:9] + 11'd1, 9'd0};
-        x.ppn_m1 = {ppn[19:9] - 11'd1, 9'd0};
+        x.ppn_p1 = {ppn[PPN_W-1:9] + (PPN_W-9)'(1), 9'd0};
+        x.ppn_m1 = {ppn[PPN_W-1:9] - (PPN_W-9)'(1), 9'd0};
       end else if (level == LVL_W'(2)) begin
-        x.ppn_p1 = {ppn[19:18] + 2'd1, 18'd0};
-        x.ppn_m1 = {ppn[19:18] - 2'd1, 18'd0};
+        x.ppn_p1 = {ppn[PPN_W-1:18] + (PPN_W-18)'(1), 18'd0};
+        x.ppn_m1 = {ppn[PPN_W-1:18] - (PPN_W-18)'(1), 18'd0};
       end
-      // For 4K/2M pages paddr[31:28] == ppn[19:16]; for 1G superpages ppn[19:18]==2'b00 is always MMIO,
-      // 2'b01 is qualified by |vaddr[29:28] in tlb_mmu_lane, and 2'b1x is always cacheable.
-      if (level == LVL_W'(2)) x.is_mmio = (ppn[19:18] == 2'b00);
+      // For 4K/2M pages paddr[PA_BITS-1:28] == ppn[PPN_W-1:16]; for 1G superpages ppn[PPN_W-1:18]==0 is always MMIO,
+      // ppn[PPN_W-1:18]==1 is qualified by |vaddr[29:28] in tlb_mmu_lane, and >=2 is always cacheable DDR.
+      if (level == LVL_W'(2)) x.is_mmio = (ppn[PPN_W-1:18] == '0);
       else                    x.is_mmio = is_mmio_paddr({ppn, 12'd0});
     end else begin
       if (level == LVL_W'(1)) begin
-        x.ppn_p1 = {ppn[19:10] + 10'd1, 10'd0};
-        x.ppn_m1 = {ppn[19:10] - 10'd1, 10'd0};
+        x.ppn_p1 = {ppn[PPN_W-1:10] + (PPN_W-10)'(1), 10'd0};
+        x.ppn_m1 = {ppn[PPN_W-1:10] - (PPN_W-10)'(1), 10'd0};
       end
       x.is_mmio = is_mmio_paddr({ppn, 12'd0});
     end
@@ -187,23 +188,26 @@ package tlb_mmu_pkg;
     end
   endfunction
 
-  // 32-bit physical address: the offset below a leaf of level L is 12 + VPN_PART_W * L bits, from the virtual address
-  function automatic logic [31:0] compose_paddr(input logic [VLOW_W-1:0] vaddr_low, input logic [LVL_W-1:0] level,
-                                                input logic [PPN_W-1:0] ppn);
+  // PA_BITS physical address: the offset below a leaf of level L is 12 + VPN_PART_W * L bits, from the virtual address
+  function automatic logic [PA_BITS-1:0] compose_paddr(
+    input logic [VLOW_W-1:0] vaddr_low,
+    input logic [LVL_W-1:0]  level,
+    input logic [PPN_W-1:0]  ppn
+  );
     if (RV64) begin
       unique case (level)
-        LVL_W'(1): return {ppn[19:9],  vaddr_low[20:0]};
-        LVL_W'(2): return {ppn[19:18], vaddr_low[29:0]};
-        default:   return {ppn[19:0],  vaddr_low[11:0]};
+        LVL_W'(1): return {ppn[PPN_W-1:9],  vaddr_low[20:0]};
+        LVL_W'(2): return {ppn[PPN_W-1:18], vaddr_low[29:0]};
+        default:   return {ppn[PPN_W-1:0],  vaddr_low[11:0]};
       endcase
     end else begin
-      if (level == LVL_W'(1)) return {ppn[19:10], vaddr_low[21:0]};
-      else                    return {ppn[19:0],  vaddr_low[11:0]};
+      if (level == LVL_W'(1)) return {ppn[PPN_W-1:10], vaddr_low[21:0]};
+      else                    return {ppn[PPN_W-1:0],  vaddr_low[11:0]};
     end
   endfunction
 
-  // Compose paddr[31:3] +/- 1 without any post-CAM adder using precomputed ppn_adj and parallel va_adj/carry flags
-  function automatic logic [28:0] compose_paddr_adj(
+  // Compose paddr[PA_BITS-1:3] +/- 1 without any post-CAM adder (using precomputed ppn_adj & va_adj/carry)
+  function automatic logic [PA_ADJ_W-1:0] compose_paddr_adj(
     input logic [26:0]      va_adj,
     input logic [LVL_W-1:0] level,
     input logic [PPN_W-1:0] ppn,
@@ -212,13 +216,13 @@ package tlb_mmu_pkg;
   );
     if (RV64) begin
       case (level)
-        LVL_W'(1): return {c1 ? ppn_adj[19:9]  : ppn[19:9],  va_adj[17:0]};
-        LVL_W'(2): return {c2 ? ppn_adj[19:18] : ppn[19:18], va_adj[26:0]};
-        default:   return {c0 ? ppn_adj[19:0]  : ppn[19:0],  va_adj[8:0]};
+        LVL_W'(1): return {c1 ? ppn_adj[PPN_W-1:9]  : ppn[PPN_W-1:9],  va_adj[17:0]};
+        LVL_W'(2): return {c2 ? ppn_adj[PPN_W-1:18] : ppn[PPN_W-1:18], va_adj[26:0]};
+        default:   return {c0 ? ppn_adj[PPN_W-1:0]  : ppn[PPN_W-1:0],  va_adj[8:0]};
       endcase
     end else begin
-      if (level == LVL_W'(1)) return {c1 ? ppn_adj[19:10] : ppn[19:10], va_adj[18:0]};
-      else                    return {c0 ? ppn_adj[19:0]  : ppn[19:0],  va_adj[8:0]};
+      if (level == LVL_W'(1)) return {c1 ? ppn_adj[PPN_W-1:10] : ppn[PPN_W-1:10], va_adj[18:0]};
+      else                    return {c0 ? ppn_adj[PPN_W-1:0]  : ppn[PPN_W-1:0],  va_adj[8:0]};
     end
   endfunction
 

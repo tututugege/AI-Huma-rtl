@@ -16,13 +16,13 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic [FILL_LINE_W-1:0]    wb_line_addr [DCACHE_WB_ENTRIES],
   input  route_owner_e              issued_owner_q,
   input  logic [RT_ID_W-1:0]        issued_id_q,
-  input  logic [31:0]               issued_addr_q,
+  input  logic [PA_BITS-1:0]        issued_addr_q,
   input  logic                      lsu_replay_valid_q,
   input  logic [LD_ID_W-1:0]        lsu_replay_id_q,
   // 4-color probe & snoop registered state
   input  logic                      probe_active_q,
   input  route_owner_e              probe_owner_q,
-  input  logic [31:0]               probe_addr_q,
+  input  logic [PA_BITS-1:0]        probe_addr_q,
   input  logic [1:0]                probe_step_q,
   input  logic [1:0]                probe_c0_q,
   input  logic [1:0]                ic_hint_color_q,
@@ -35,7 +35,7 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      ptw_dirty_evict_seen_q,
   input  logic                      ptw_wait_wb_q,
   input  logic                      ptw_l2_reissue_q,
-  input  logic [31:0]               ptw_l2_addr_q,
+  input  logic [PA_BITS-1:0]        ptw_l2_addr_q,
   input  logic [RT_ID_W-1:0]        ptw_l2_req_id_q,
   input  logic                      ptw_axi_req_accepted,
   input  logic                      ptw_axi_resp_valid,
@@ -72,7 +72,7 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic                      ptw_wb_drained,
   output logic                      ptw_l2_mark_discard,
   output logic                      resp_ptw_l2_start,
-  output logic [31:0]               resp_ptw_l2_start_addr,
+  output logic [PA_BITS-1:0]        resp_ptw_l2_start_addr,
   output logic [RT_ID_W-1:0]        resp_ptw_l2_start_id
 );
 
@@ -120,10 +120,10 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   /* verilator lint_on UNUSEDSIGNAL */
   assign ic_word = issued_addr_q[2] ? (resp_data[P3] >> 32) : resp_data[P3];
 
-  wire probe_in_wb = wb_has_line(probe_addr_q[31:6]);
+  wire probe_in_wb = wb_has_line(probe_addr_q[PA_BITS-1:6]);
   assign ic_dirty_snoop =
       ((probe_active_q && (probe_owner_q == OWN_ICACHE)) || ic_wait_wb_q) &&
-      dirty_evict_valid && (dirty_evict_line == probe_addr_q[31:6]);
+      dirty_evict_valid && (dirty_evict_line == probe_addr_q[PA_BITS-1:6]);
   assign ic_wb_done = ic_wait_wb_q && !probe_in_wb;
 
   // ---- P3 4-color probe response handling ----
@@ -142,7 +142,7 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     ic_enter_wait_wb       = 1'b0;
     ptw_l2_mark_discard    = 1'b0;
     resp_ptw_l2_start      = 1'b0;
-    resp_ptw_l2_start_addr = 32'd0;
+    resp_ptw_l2_start_addr = '0;
     resp_ptw_l2_start_id   = '0;
 
     if (ic_wb_done) begin
@@ -241,8 +241,8 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       ptw_l2_acc    = !ptw_l2_sent_q && ptw_axi_req_accepted;
       sent_now      = ptw_l2_sent_q || ptw_l2_acc;
       discard_now   = ptw_l2_discard_q || ptw_l2_mark_discard;
-      ptw_dirty_hit = !discard_now && dirty_evict_valid && (dirty_evict_line == ptw_l2_addr_q[31:6]);
-      ptw_in_wb     = wb_has_line(ptw_l2_addr_q[31:6]);
+      ptw_dirty_hit = !discard_now && dirty_evict_valid && (dirty_evict_line == ptw_l2_addr_q[PA_BITS-1:6]);
+      ptw_in_wb     = wb_has_line(ptw_l2_addr_q[PA_BITS-1:6]);
       ptw_dirty_snoop = ptw_dirty_hit;
       need_reissue  = ptw_l2_reissue_q || ptw_dirty_evict_seen_q || ptw_dirty_hit;
 

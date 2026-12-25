@@ -89,6 +89,7 @@ PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`soc_top` 与 `sva/sva_axi_ddr.sv` 全部 DDR/MMIO 地址端口参数化至 `[PA_BITS-1:0]`（36 位 / 64 GiB 空间，62 GiB 稀疏 `mmap` DDR）；新增 >4 GiB + >=64 GiB 缺页定向测试 `programs/directed/sv39_pa36.S`（与 `tm-pa36` / `fm-pa36` 零差异逐拍对齐）。
 - 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下透传 `u_core_tile` 的 8 路标准 `rvfi_*` 观测端口至 `soc_top`，配套 `tb/core/build.sh` `RVFI=1` 构建选项、`core_tb.cpp` 退休流协议校验器与 `tests/rvfi_smoke/run.sh`（默认构建零改动）。
 - 2026-12-25（`rtl/rva23-light`）：`soc_top` 新增 64 位输入 `clint_mtime`（由 `core_tb` 从 `PeripheralModel` 驱动并透传至 `u_core_tile`），支持 `Zicntr` `time` 与 `Sstc` `stimecmp` 与模型逐拍一致。
 - 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为 `u_rst_sweep` + `u_core_tile`（`EXT_MMIO_EN=0`）+ `u_l2_l3_cdc` + `u_l3_subsys` 平级结构；删除死输出口 `phase0`；同步更新 `core_public.vlt`、`gen_soc_probe.py`、`core_tb.cpp`（移除 `phase_q` skipmask hack，保留 `clk_cpu` 供 `vcd_query.py` 兼容）。

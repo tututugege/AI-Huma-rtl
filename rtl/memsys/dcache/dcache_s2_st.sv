@@ -9,12 +9,13 @@
 // need a granted store in the bank of the fill that is in stage 2, which stage 1 never grants (notes section 4).
 // Replayed slots: CONFLICT (no retry field for stores), or no response when dcache_s1 issues the hidden retry.
 module dcache_s2_st
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
   input  logic [NST-1:0]       slot_valid,
   input  logic [NST-1:0]       slot_replayed,
-  input  logic [31:0]          slot_addr   [NST],
+  input  logic [PA_BITS-1:0]   slot_addr   [NST],
   input  logic [NST-1:0]       retry_issue,
   input  logic [WAYS-1:0]      rd_valid    [NST],
   input  logic [NST*WAYS*TAG_W-1:0] rd_tag,
@@ -46,7 +47,7 @@ module dcache_s2_st
     logic            hit_any, normal, to_fill;
     logic [1:0]      hit_way;
     logic [TAG_W-1:0] tag;
-    assign tag = slot_addr[i][31 -: TAG_W];
+    assign tag = slot_addr[i][PA_BITS-1 -: TAG_W];
     always_comb begin
       for (int w = 0; w < WAYS; w++) begin
         hit_in[w] = rd_valid[i][w] && (rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == tag);
@@ -61,7 +62,7 @@ module dcache_s2_st
     logic st_wb_mrg, st_wb_busy;
     assign normal       = slot_valid[i] && !slot_replayed[i];
     // Only take direct fill-snapshot merge when S1 is not blocked by SYN_EVICT (else fall through to MSHR merge)
-    assign to_fill      = normal && !syn_blocks_banks && fr_valid && (slot_addr[i][31:OFF_W] == fr_line);
+    assign to_fill      = normal && !syn_blocks_banks && fr_valid && (slot_addr[i][PA_BITS-1:OFF_W] == fr_line);
     // If line is in BOTH WB (dirty old synonym draining) and MSHR, merge into MSHR so younger bytes overlay WB!
     assign st_wb_mrg    = !find_hit[i] && wb_mrg_ok[i];
     assign st_wb_busy   = !find_hit[i] && wb_mrg_busy[i];

@@ -18,9 +18,9 @@ depth: 75 层（100,853 cells，compute-node Yosys `SYNTH_ABC="strash;balance;ma
                            │
                            ▼
                [Tier-1 System AXI4 Crossbar]  (256b, 1M x 2S, 16 读在途)
-                    ├── S0 (DDR, addr[31]==1) ──► soc_axi_downsizer (256b -> DDR_DATA_W)
+                    ├── S0 (DDR, |addr[PA_BITS-1:31]) ──► soc_axi_downsizer (256b -> DDR_DATA_W)
                     │                                   └──► soc_axi_reg_slice ──► chip_top DDR 引脚
-                    └── S1 (On-Chip, addr[31]==0) ──► soc_axi_downsizer (256b -> 64b)
+                    └── S1 (On-Chip, !|addr[PA_BITS-1:31]) ──► soc_axi_downsizer (256b -> 64b)
                                                             │ (M1)
   Core LSU MMIO (64b Full-AXI4, Device-nGnRnE) ─────────────┼── (M0)
                                                             ▼
@@ -91,6 +91,7 @@ depth: 75 层（100,853 cells，compute-node Yosys `SYNTH_ABC="strash;balance;ma
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`soc_axi_pkg` 定义 `AXI4_ADDR_W = ttg_cfg_pkg::PA_BITS = 36`，`axi4_next_addr`、`soc_axi_skid`/`reg_slice`/`downsizer`/`xbar`/`to_lite`/`checker` 与 `soc_xbar_sys`/`soc_xbar` 全部地址通道统一参数化至 `AXI4_ADDR_W`；`soc_xbar_sys` DDR 判据由 `addr[31]` 改为 `|addr[AXI4_ADDR_W-1:31]`，避免 `PA >= 4 GiB` 混叠低 4 GiB 外设；`tb/axi_unit` 新增 >4 GiB DDR（`0x1_8000_3000`、`0x8_0000_4000`）随机/定向测试。
 - 2026-11-29 清理 D：去重：`soc_axi_downsizer`（写侧）与 `soc_axi_downsizer_rd` 各有一份的 `calc_sub_max` / `calc_m_len` / `calc_m_size` 移入 `soc_axi_pkg`，改名 `axi4_ds_sub_max` / `axi4_ds_m_len` / `axi4_ds_m_size`，`M_OFF_W` 改为参数、`sub_max` 由调用处截到 `SUB_W`；`soc_clint` / `soc_sysctrl` 的 `apply_strb` 合为 `soc_axi_pkg::axi4_apply_strb`。函数体不变，新旧副本对拍（拆拍函数 4 组位宽全遍历、`apply_strb` 随机 100 万组）0 差（周期不变）。
 - 2026-11-28 清理：删 `soc_axi_skid` / `soc_axi_reg_slice` 只取过 0 的 `BYPASS` 参数与 `g_bypass` 分支（skid 主体不再包在 `g_skid` 里）、`soc_axi_pkg` 无引用的 `AXI4_RESP_EXOKAY` / `AXI4_CACHE_DEV_NGNRNE` 与不起作用的 `UNUSEDSIGNAL` 豁免，以及 `soc_axi_*` / `soc_xbar*` 里 `unused_*` 汇点外不起作用的豁免（周期不变）。
 - 2026-11-28（文档核对）：按 TEMPLATE 十节重排，文件表加行数，`soc_top` 门禁改为 77/77。

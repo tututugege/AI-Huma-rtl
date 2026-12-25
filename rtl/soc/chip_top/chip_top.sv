@@ -30,7 +30,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   output logic                    ddr_arvalid,
   input  logic                    ddr_arready,
   output logic [DDR_ID_W-1:0]     ddr_arid,
-  output logic [31:0]             ddr_araddr,
+  output logic [PA_BITS-1:0]      ddr_araddr,
   output logic [7:0]              ddr_arlen,
   output logic [2:0]              ddr_arsize,
   output logic [1:0]              ddr_arburst,
@@ -48,7 +48,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   output logic                    ddr_awvalid,
   input  logic                    ddr_awready,
   output logic [DDR_ID_W-1:0]     ddr_awid,
-  output logic [31:0]             ddr_awaddr,
+  output logic [PA_BITS-1:0]      ddr_awaddr,
   output logic [7:0]              ddr_awlen,
   output logic [2:0]              ddr_awsize,
   output logic [1:0]              ddr_awburst,
@@ -118,7 +118,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   logic [5:0]               rob_commit_uop_stq_idx [COMMIT_WIDTH];
   logic [4:0]               rob_commit_uop_type [COMMIT_WIDTH];
   logic                     env_rd_en;
-  logic [31:0]              env_rd_addr;
+  logic [PA_BITS-1:0]       env_rd_addr;
   logic [2:0]               env_rd_func3;
 `ifdef RVFI
   logic [COMMIT_WIDTH-1:0]                rvfi_valid, rvfi_trap, rvfi_halt, rvfi_intr;
@@ -171,58 +171,60 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   /* verilator lint_on UNUSEDSIGNAL */
 
   // ---- CoreTile L2 <-> u_l2_l3_cdc <-> u_l3_subsys <-> u_l3_xbar_cdc <-> u_xbar ----
-  logic         l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
-  logic [5:0]   l2_arid, l2_rid;
-  logic [31:0]  l2_araddr;
-  logic [7:0]   l2_arlen;
-  logic [255:0] l2_rdata;
-  logic         l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
-  logic [5:0]   l2_awid, l2_bid;
-  logic [31:0]  l2_awaddr;
-  logic [7:0]   l2_awlen;
-  logic [255:0] l2_wdata;
-  logic [31:0]  l2_wstrb;
-  logic         l2_bvalid, l2_bready;
-  logic [1:0]   l2_bresp;
+  logic               l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
+  logic [5:0]         l2_arid, l2_rid;
+  logic [PA_BITS-1:0] l2_araddr;
+  logic [7:0]         l2_arlen;
+  logic [255:0]       l2_rdata;
+  logic               l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
+  logic [5:0]         l2_awid, l2_bid;
+  logic [PA_BITS-1:0] l2_awaddr;
+  logic [7:0]         l2_awlen;
+  logic [255:0]       l2_wdata;
+  logic [31:0]        l2_wstrb;
+  logic               l2_bvalid, l2_bready;
+  logic [1:0]         l2_bresp;
 
-  logic         l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
-  logic [5:0]   l3_up_arid, l3_up_rid;
-  logic [31:0]  l3_up_araddr;
-  logic [7:0]   l3_up_arlen;
-  logic [255:0] l3_up_rdata;
-  logic         l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
-  logic [5:0]   l3_up_awid, l3_up_bid;
-  logic [31:0]  l3_up_awaddr;
-  logic [7:0]   l3_up_awlen;
-  logic [255:0] l3_up_wdata;
-  logic [31:0]  l3_up_wstrb;
-  logic         l3_up_bvalid, l3_up_bready;
-  logic [1:0]   l3_up_bresp;
+  logic               l3_up_arvalid, l3_up_arready, l3_up_rvalid, l3_up_rready, l3_up_rlast;
+  logic [5:0]         l3_up_arid, l3_up_rid;
+  logic [PA_BITS-1:0] l3_up_araddr;
+  logic [7:0]         l3_up_arlen;
+  logic [255:0]       l3_up_rdata;
+  logic               l3_up_awvalid, l3_up_awready, l3_up_wvalid, l3_up_wready, l3_up_wlast;
+  logic [5:0]         l3_up_awid, l3_up_bid;
+  logic [PA_BITS-1:0] l3_up_awaddr;
+  logic [7:0]         l3_up_awlen;
+  logic [255:0]       l3_up_wdata;
+  logic [31:0]        l3_up_wstrb;
+  logic               l3_up_bvalid, l3_up_bready;
+  logic [1:0]         l3_up_bresp;
 
-  logic         m_arvalid, m_arready, m_rvalid, m_rready, m_awvalid, m_awready, m_wvalid, m_wready, m_wlast;
-  logic         m_bvalid, m_bready, m_rlast;
-  logic [5:0]   m_arid, m_rid, m_awid, m_bid;
-  logic [31:0]  m_araddr, m_awaddr, m_wstrb;
-  logic [7:0]   m_arlen, m_awlen;
-  logic [255:0] m_rdata, m_wdata;
-  logic [1:0]   m_bresp;
+  logic               m_arvalid, m_arready, m_rvalid, m_rready, m_awvalid, m_awready, m_wvalid, m_wready, m_wlast;
+  logic               m_bvalid, m_bready, m_rlast;
+  logic [5:0]         m_arid, m_rid, m_awid, m_bid;
+  logic [PA_BITS-1:0] m_araddr, m_awaddr;
+  logic [31:0]        m_wstrb;
+  logic [7:0]         m_arlen, m_awlen;
+  logic [255:0]       m_rdata, m_wdata;
+  logic [1:0]         m_bresp;
 
-  logic         c_arvalid, c_arready, c_rvalid, c_rready, c_awvalid, c_awready, c_wvalid, c_wready, c_wlast;
-  logic         c_bvalid, c_bready;
-  logic [5:0]   c_arid, c_rid, c_awid, c_bid;
-  logic [31:0]  c_araddr, c_awaddr, c_wstrb;
-  logic [7:0]   c_arlen, c_awlen;
-  logic [255:0] c_rdata, c_wdata;
-  logic [1:0]   c_bresp;
+  logic               c_arvalid, c_arready, c_rvalid, c_rready, c_awvalid, c_awready, c_wvalid, c_wready, c_wlast;
+  logic               c_bvalid, c_bready;
+  logic [5:0]         c_arid, c_rid, c_awid, c_bid;
+  logic [PA_BITS-1:0] c_araddr, c_awaddr;
+  logic [31:0]        c_wstrb;
+  logic [7:0]         c_arlen, c_awlen;
+  logic [255:0]       c_rdata, c_wdata;
+  logic [1:0]         c_bresp;
 
   logic unused_l3_aux;
   assign unused_l3_aux = &{1'b0, l3_init_done, l2_rlast, m_rlast};
 
-  logic         mmio_arvalid, mmio_arready, mmio_rvalid, mmio_rready, mmio_rlast, mmio_arlock, mmio_awlock;
-  logic         mmio_awvalid, mmio_awready, mmio_wvalid, mmio_wready, mmio_wlast, mmio_bvalid, mmio_bready;
-  logic [3:0]   mmio_arid, mmio_rid, mmio_awid, mmio_bid, mmio_arcache, mmio_awcache;
-  logic [3:0]   mmio_arqos, mmio_awqos, mmio_arregion, mmio_awregion;
-  logic [31:0]  mmio_araddr, mmio_awaddr;
+  logic               mmio_arvalid, mmio_arready, mmio_rvalid, mmio_rready, mmio_rlast, mmio_arlock, mmio_awlock;
+  logic               mmio_awvalid, mmio_awready, mmio_wvalid, mmio_wready, mmio_wlast, mmio_bvalid, mmio_bready;
+  logic [3:0]         mmio_arid, mmio_rid, mmio_awid, mmio_bid, mmio_arcache, mmio_awcache;
+  logic [3:0]         mmio_arqos, mmio_awqos, mmio_arregion, mmio_awregion;
+  logic [PA_BITS-1:0] mmio_araddr, mmio_awaddr;
   logic [7:0]   mmio_arlen, mmio_awlen, mmio_wstrb;
   logic [2:0]   mmio_arsize, mmio_awsize, mmio_arprot, mmio_awprot;
   logic [1:0]   mmio_arburst, mmio_awburst, mmio_rresp, mmio_bresp;
@@ -294,7 +296,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   axi4_async_bridge #(
     .BYPASS      (!L3_ASYNC_EN),
     .ID_W        (6),
-    .ADDR_W      (32),
+    .ADDR_W      (PA_BITS),
     .DATA_W      (256),
     .FIFO_DEPTH  (L3_CDC_DEPTH),
     .SYNC_STAGES (2)
@@ -418,7 +420,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   axi4_async_bridge #(
     .BYPASS      (!L3_ASYNC_EN),
     .ID_W        (6),
-    .ADDR_W      (32),
+    .ADDR_W      (PA_BITS),
     .DATA_W      (256),
     .FIFO_DEPTH  (L3_CDC_DEPTH),
     .SYNC_STAGES (2)
@@ -481,7 +483,7 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   logic [1:0]         mem_arvalid, mem_arready, mem_rvalid, mem_rready, mem_rlast, mem_arlock, mem_awlock;
   logic [1:0]         mem_awvalid, mem_awready, mem_wvalid, mem_wready, mem_wlast, mem_bvalid, mem_bready;
   logic [OC_ID_W-1:0] mem_arid [2], mem_rid [2], mem_awid [2], mem_bid [2];
-  logic [31:0]        mem_araddr [2], mem_awaddr [2];
+  logic [PA_BITS-1:0] mem_araddr [2], mem_awaddr [2];
   logic [7:0]         mem_arlen [2], mem_awlen [2], mem_wstrb [2];
   logic [2:0]         mem_arsize [2], mem_awsize [2], mem_arprot [2], mem_awprot [2];
   logic [1:0]         mem_arburst [2], mem_awburst [2], mem_rresp [2], mem_bresp [2];
@@ -491,8 +493,8 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
 
   // ---- On-chip AXI4-Lite peripheral slaves: 0=CLINT, 1=PLIC, 2=UART, 3=SysCtrl ----
   logic [3:0]  p_arvalid, p_arready, p_rvalid, p_rready;
-  logic [3:0]  p_awvalid, p_awready, p_wvalid, p_wready, p_bvalid, p_bready;
-  logic [31:0] p_araddr [4], p_awaddr [4];
+  logic [3:0]         p_awvalid, p_awready, p_wvalid, p_wready, p_bvalid, p_bready;
+  logic [PA_BITS-1:0] p_araddr [4], p_awaddr [4];
   logic [63:0] p_rdata  [4], p_wdata  [4];
   logic [7:0]  p_wstrb  [4];
   logic [1:0]  p_rresp  [4], p_bresp  [4];

@@ -38,16 +38,16 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   input  logic                use_refill1,   // a lower port retired the walk with a refill: see view 1
   input  logic                retire,        // this port consumes the response of its walk
   output logic [1:0]          result,
-  output logic [31:0]         paddr,
-  output logic [28:0]         paddr_p1,
-  output logic [28:0]         paddr_m1,
+  output logic [PA_BITS-1:0]  paddr,
+  output logic [PA_ADJ_W-1:0] paddr_p1,
+  output logic [PA_ADJ_W-1:0] paddr_m1,
   output logic                mmio
 );
 
-  logic              noncanon, rf_tag_match, rm0, rf_hit, use_rf_xlat;
-  logic              tbl_perm_ok, va_hi_nz;
-  logic [VPN_W-1:0]  vpn;
-  logic [31:0]       bare_pa, pa_tbl, pa_rf;
+  logic               noncanon, rf_tag_match, rm0, rf_hit, use_rf_xlat;
+  logic               tbl_perm_ok, va_hi_nz;
+  logic [VPN_W-1:0]   vpn;
+  logic [PA_BITS-1:0] bare_pa, pa_tbl, pa_rf;
 
   always_comb begin
     vpn            = vaddr[12 +: VPN_W];
@@ -60,10 +60,10 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     walk_vpn_match = (walk_vpn == vpn);
     resp_perm_ok   = perm_ok(refill.xlat.perm, access_type, eff_priv, sum, mxr);
     tbl_perm_ok    = perm_ok(table_xlat.perm, access_type, eff_priv, sum, mxr);
-    va_hi_nz       = RV64 && ((64'(vaddr) >> 32) != 64'd0);
+    va_hi_nz       = RV64 && ((64'(vaddr) >> PA_BITS) != 64'd0);
 
     // Note: pa / pa_p1 / pa_m1 are decoupled from valid / perm_ok (downstream qualifies with resp_valid && RES_HIT).
-    bare_pa        = va_hi_nz ? 32'h7fffffff : vaddr[31:0];
+    bare_pa        = va_hi_nz ? PA_BITS'(32'h7fffffff) : vaddr[PA_BITS-1:0];
     pa_tbl         = bare ? bare_pa : compose_paddr(vaddr[VLOW_W-1:0], table_xlat.level, table_xlat.ppn);
     pa_rf          = bare ? bare_pa : compose_paddr(vaddr[VLOW_W-1:0], refill.xlat.level, refill.xlat.ppn);
     rf_hit         = rf_tag_match && (use_refill1 || refill0_valid);
@@ -80,14 +80,14 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   end
 
   if (HAS_ADJ) begin : g_adj
-    logic [28:0] va_p1, va_m1;
-    logic        va_c0, va_b0, va_c1, va_b1, va_c2, va_b2;
-    logic [28:0] pa_tbl_p1, pa_tbl_m1, pa_rf_p1, pa_rf_m1;
-    logic        bare_mmio, va_1g_hi, mmio_tbl, mmio_rf;
+    logic [PA_ADJ_W-1:0] va_p1, va_m1;
+    logic                va_c0, va_b0, va_c1, va_b1, va_c2, va_b2;
+    logic [PA_ADJ_W-1:0] pa_tbl_p1, pa_tbl_m1, pa_rf_p1, pa_rf_m1;
+    logic                bare_mmio, va_1g_hi, mmio_tbl, mmio_rf;
     always_comb begin
       // Computed in parallel with TLB CAM so paddr +/- 1 and mmio need only a final 2:1 mux after lookup
-      va_p1 = vaddr[31:3] + 29'd1;
-      va_m1 = vaddr[31:3] - 29'd1;
+      va_p1 = vaddr[PA_BITS-1:3] + PA_ADJ_W'(1);
+      va_m1 = vaddr[PA_BITS-1:3] - PA_ADJ_W'(1);
       va_c0 = &vaddr[11:3];
       va_b0 = (vaddr[11:3] == 9'd0);
       va_c1 = &vaddr[20:3];
@@ -97,8 +97,8 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       bare_mmio = is_mmio_paddr(bare_pa);
       va_1g_hi  = |vaddr[29:28];
       if (bare) begin
-        pa_tbl_p1 = va_hi_nz ? 29'h10000000 : va_p1;
-        pa_tbl_m1 = va_hi_nz ? 29'h0ffffffe : va_m1;
+        pa_tbl_p1 = va_hi_nz ? PA_ADJ_W'(29'h10000000) : va_p1;
+        pa_tbl_m1 = va_hi_nz ? PA_ADJ_W'(29'h0ffffffe) : va_m1;
         pa_rf_p1  = pa_tbl_p1;
         pa_rf_m1  = pa_tbl_m1;
         mmio_tbl  = bare_mmio;
@@ -113,9 +113,11 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         pa_rf_m1  = compose_paddr_adj(va_m1[26:0], refill.xlat.level, refill.xlat.ppn, refill.xlat.ppn_m1,
             va_b0, va_b1, va_b2);
         mmio_tbl  = table_xlat.is_mmio ||
-                    (RV64 && va_1g_hi && (table_xlat.level == LVL_W'(2)) && (table_xlat.ppn[19:18] == 2'b01));
+                    (RV64 && va_1g_hi && (table_xlat.level == LVL_W'(2)) &&
+                     (table_xlat.ppn[PPN_W-1:18] == (PPN_W-18)'(1)));
         mmio_rf   = refill.xlat.is_mmio ||
-                    (RV64 && va_1g_hi && (refill.xlat.level == LVL_W'(2)) && (refill.xlat.ppn[19:18] == 2'b01));
+                    (RV64 && va_1g_hi && (refill.xlat.level == LVL_W'(2)) &&
+                     (refill.xlat.ppn[PPN_W-1:18] == (PPN_W-18)'(1)));
       end
       paddr_p1 = use_rf_xlat ? pa_rf_p1 : pa_tbl_p1;
       paddr_m1 = use_rf_xlat ? pa_rf_m1 : pa_tbl_m1;

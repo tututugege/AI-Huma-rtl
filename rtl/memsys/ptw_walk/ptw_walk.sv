@@ -32,7 +32,7 @@ module ptw_walk import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_sram_pkg
   output logic [PT_PERM_W-1:0]    client_resp_leaf_perm  [PT_NCLIENT],
   output logic [PT_LVL_W-1:0]     client_resp_leaf_level [PT_NCLIENT],
   output logic                    issue_walk_read,
-  output logic [31:0]             walk_read_addr
+  output logic [PA_BITS-1:0]      walk_read_addr
 );
 
   // Client 1 (ITLB): standard 1-slot ptw_walk_client

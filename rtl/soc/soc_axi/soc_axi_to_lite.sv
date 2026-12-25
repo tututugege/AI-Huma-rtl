@@ -13,8 +13,8 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   // Full 64-bit AXI4 Slave
   input  logic              s_arvalid,
   output logic              s_arready,
-  input  logic [ID_W-1:0]   s_arid,
-  input  logic [31:0]       s_araddr,
+  input  logic [ID_W-1:0]        s_arid,
+  input  logic [AXI4_ADDR_W-1:0] s_araddr,
   input  logic [7:0]        s_arlen,
   input  logic [2:0]        s_arsize,
   input  logic [1:0]        s_arburst,
@@ -31,8 +31,8 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic              s_rlast,
   input  logic              s_awvalid,
   output logic              s_awready,
-  input  logic [ID_W-1:0]   s_awid,
-  input  logic [31:0]       s_awaddr,
+  input  logic [ID_W-1:0]        s_awid,
+  input  logic [AXI4_ADDR_W-1:0] s_awaddr,
   input  logic [7:0]        s_awlen,
   input  logic [2:0]        s_awsize,
   input  logic [1:0]        s_awburst,
@@ -51,16 +51,16 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic [ID_W-1:0]   s_bid,
   output logic [1:0]        s_bresp,
   // NP (4) 64-bit AXI4-Lite Master ports: 0=CLINT, 1=PLIC, 2=UART, 3=SysCtrl
-  output logic [NP-1:0]     p_arvalid,
-  input  logic [NP-1:0]     p_arready,
-  output logic [31:0]       p_araddr  [NP],
-  input  logic [NP-1:0]     p_rvalid,
-  output logic [NP-1:0]     p_rready,
-  input  logic [63:0]       p_rdata   [NP],
-  input  logic [1:0]        p_rresp   [NP],
-  output logic [NP-1:0]     p_awvalid,
-  input  logic [NP-1:0]     p_awready,
-  output logic [31:0]       p_awaddr  [NP],
+  output logic [NP-1:0]          p_arvalid,
+  input  logic [NP-1:0]          p_arready,
+  output logic [AXI4_ADDR_W-1:0] p_araddr  [NP],
+  input  logic [NP-1:0]          p_rvalid,
+  output logic [NP-1:0]          p_rready,
+  input  logic [63:0]            p_rdata   [NP],
+  input  logic [1:0]             p_rresp   [NP],
+  output logic [NP-1:0]          p_awvalid,
+  input  logic [NP-1:0]          p_awready,
+  output logic [AXI4_ADDR_W-1:0] p_awaddr  [NP],
   output logic [NP-1:0]     p_wvalid,
   input  logic [NP-1:0]     p_wready,
   output logic [63:0]       p_wdata   [NP],
@@ -71,7 +71,7 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
 );
 
   // Decode peripheral index: 0=CLINT, 1=PLIC, 2=UART, 3=SysCtrl, 4=DECERR
-  function automatic logic [2:0] dec_periph(input logic [31:0] addr);
+  function automatic logic [2:0] dec_periph(input logic [AXI4_ADDR_W-1:0] addr);
     logic [2:0] s;
     s = soc_decode_slave(addr);
     case (s)
@@ -92,8 +92,8 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   } rd_st_e;
 
   rd_st_e          rd_st_q, rd_st_d;
-  logic [ID_W-1:0] rd_id_q, rd_id_d;
-  logic [31:0]     rd_addr_q, rd_addr_d;
+  logic [ID_W-1:0]        rd_id_q, rd_id_d;
+  logic [AXI4_ADDR_W-1:0] rd_addr_q, rd_addr_d;
   logic [7:0]      rd_len_q, rd_len_d, rd_rem_q, rd_rem_d;
   logic [2:0]      rd_size_q, rd_size_d, rd_sel_q, rd_sel_d;
   logic [1:0]      rd_burst_q, rd_burst_d, rd_resp_q, rd_resp_d;
@@ -115,7 +115,7 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   end
 
   always_comb begin
-    logic [31:0] na;
+    logic [AXI4_ADDR_W-1:0] na;
     rd_st_d    = rd_st_q;
     rd_id_d    = rd_id_q;
     rd_addr_d  = rd_addr_q;
@@ -182,8 +182,8 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   } wr_st_e;
 
   wr_st_e          wr_st_q, wr_st_d;
-  logic [ID_W-1:0] wr_id_q, wr_id_d;
-  logic [31:0]     wr_addr_q, wr_addr_d;
+  logic [ID_W-1:0]        wr_id_q, wr_id_d;
+  logic [AXI4_ADDR_W-1:0] wr_addr_q, wr_addr_d;
   logic [7:0]      wr_len_q, wr_len_d;
   logic [2:0]      wr_size_q, wr_size_d, wr_sel_q, wr_sel_d;
   logic [1:0]      wr_burst_q, wr_burst_d, wr_resp_q, wr_resp_d;
@@ -258,7 +258,7 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
   end
 
   always_comb begin
-    logic [31:0] na;
+    logic [AXI4_ADDR_W-1:0] na;
     wr_id_d    = wr_id_q;
     wr_addr_d  = wr_addr_q;
     wr_len_d   = wr_len_q;
@@ -288,9 +288,9 @@ module soc_axi_to_lite import soc_axi_pkg::*; import soc_pkg::*; #(
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rd_st_q <= RD_IDLE; rd_id_q <= '0; rd_addr_q <= 32'd0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
+      rd_st_q <= RD_IDLE; rd_id_q <= '0; rd_addr_q <= '0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
       rd_size_q <= 3'd0; rd_burst_q <= 2'd0; rd_sel_q <= 3'd0; rd_data_q <= 64'd0; rd_resp_q <= 2'd0;
-      wr_st_q <= WR_IDLE; wr_id_q <= '0; wr_addr_q <= 32'd0; wr_len_q <= 8'd0;
+      wr_st_q <= WR_IDLE; wr_id_q <= '0; wr_addr_q <= '0; wr_len_q <= 8'd0;
       wr_size_q <= 3'd0; wr_burst_q <= 2'd0; wr_sel_q <= 3'd0; wr_resp_q <= 2'd0;
       wr_data_q <= 64'd0; wr_strb_q <= 8'd0; wr_last_q <= 1'b0; aw_done_q <= 1'b0; w_done_q <= 1'b0;
     end else begin

@@ -173,8 +173,8 @@ bind l2_bank sva_l2_bank u_sva_l2_bank (
   .s2_hit_vec        (s2_hit_vec),
   .mshr_state        ('{mshr_q[5].state, mshr_q[4].state, mshr_q[3].state,
                         mshr_q[2].state, mshr_q[1].state, mshr_q[0].state}),
-  .mshr_line         ({mshr_q[5].addr[31:6], mshr_q[4].addr[31:6], mshr_q[3].addr[31:6],
-                       mshr_q[2].addr[31:6], mshr_q[1].addr[31:6], mshr_q[0].addr[31:6]}),
+  .mshr_line         ({mshr_q[5].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[4].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[3].addr[ttg_cfg_pkg::PA_BITS-1:6],
+                       mshr_q[2].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[1].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[0].addr[ttg_cfg_pkg::PA_BITS-1:6]}),
   .mshr_stale_drop   ({mshr_q[5].stale_drop, mshr_q[4].stale_drop, mshr_q[3].stale_drop,
                        mshr_q[2].stale_drop, mshr_q[1].stale_drop, mshr_q[0].stale_drop}),
   .mshr_is_bypass    ({mshr_q[5].is_bypass, mshr_q[4].is_bypass, mshr_q[3].is_bypass,
@@ -209,8 +209,8 @@ bind l3_slice sva_l3_slice u_sva_l3_slice (
   .s3_hit_vec        (s3_hit_vec),
   .mshr_state        ('{mshr_q[7].state, mshr_q[6].state, mshr_q[5].state, mshr_q[4].state,
                         mshr_q[3].state, mshr_q[2].state, mshr_q[1].state, mshr_q[0].state}),
-  .mshr_line         ({mshr_q[7].addr[31:6], mshr_q[6].addr[31:6], mshr_q[5].addr[31:6], mshr_q[4].addr[31:6],
-                       mshr_q[3].addr[31:6], mshr_q[2].addr[31:6], mshr_q[1].addr[31:6], mshr_q[0].addr[31:6]}),
+  .mshr_line         ({mshr_q[7].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[6].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[5].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[4].addr[ttg_cfg_pkg::PA_BITS-1:6],
+                       mshr_q[3].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[2].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[1].addr[ttg_cfg_pkg::PA_BITS-1:6], mshr_q[0].addr[ttg_cfg_pkg::PA_BITS-1:6]}),
   .mshr_stale_drop   ({mshr_q[7].stale_drop, mshr_q[6].stale_drop, mshr_q[5].stale_drop, mshr_q[4].stale_drop,
                        mshr_q[3].stale_drop, mshr_q[2].stale_drop, mshr_q[1].stale_drop, mshr_q[0].stale_drop}),
   .mshr_is_bypass    ({mshr_q[7].is_bypass, mshr_q[6].is_bypass, mshr_q[5].is_bypass, mshr_q[4].is_bypass,
@@ -457,7 +457,7 @@ bind ptw_walk_engine sva_ptw u_sva_ptw (
 // =========================================================================
 bind l3_cache sva_axi_soc #(
   .DATA_W    (256),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (6),
   .MAX_OUT   (32),
   .HAS_RLAST (1'b1),
@@ -493,7 +493,7 @@ bind l3_cache sva_axi_soc #(
 
 bind soc_top sva_axi_soc #(
   .DATA_W    (256),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (6),
   .MAX_OUT   (32),
   .HAS_RLAST (1'b0),
@@ -529,7 +529,7 @@ bind soc_top sva_axi_soc #(
 
 bind chip_top sva_axi_soc #(
   .DATA_W    (DDR_DATA_W),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (DDR_ID_W),
   .MAX_OUT   (32),
   .HAS_RLAST (1'b1),
@@ -565,7 +565,7 @@ bind chip_top sva_axi_soc #(
 
 bind chip_top sva_axi_soc #(
   .DATA_W    (64),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (4),
   .MAX_OUT   (16),
   .HAS_RLAST (1'b1),
@@ -601,7 +601,7 @@ bind chip_top sva_axi_soc #(
 
 bind chip_top sva_axi_soc #(
   .DATA_W    (64),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (OC_ID_W),
   .MAX_OUT   (16),
   .HAS_RLAST (1'b1),
@@ -637,7 +637,7 @@ bind chip_top sva_axi_soc #(
 
 bind chip_top sva_axi_soc #(
   .DATA_W    (64),
-  .ADDR_W    (32),
+  .ADDR_W    (ttg_cfg_pkg::PA_BITS),
   .ID_W      (OC_ID_W),
   .MAX_OUT   (16),
   .HAS_RLAST (1'b1),

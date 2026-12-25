@@ -14,12 +14,12 @@ module lp_unc
   output logic                valid_q,
   output logic                is_load_q,
   output logic [SQW-1:0]      idx_q,             // LDQ index for a load, STQ index for a store
-  output logic [31:0]         addr_q,
+  output logic [PA_BITS-1:0]  addr_q,
   output logic [XLEN_BITS-1:0] wdata_q,
   output logic [2:0]          func3_q,
   output logic                valid_post_resp,   // after the response (value seen by the MMIO load issue)
   input  logic                ld_set,
-  input  logic [31:0]         ld_addr,
+  input  logic [PA_BITS-1:0]  ld_addr,
   input  logic [2:0]          ld_func3,
   input  logic [SQW-1:0]      ld_idx,
   input  logic                flush,
@@ -29,18 +29,18 @@ module lp_unc
   input  logic [SQ-1:0]       alive_flushed,     // inside the window after the rob-flush step
   input  logic [SQ-1:0]       alive_final,       // inside the window after the mispredict step
   input  logic                st_set,
-  input  logic [31:0]         st_addr,
+  input  logic [PA_BITS-1:0]  st_addr,
   input  logic [XLEN_BITS-1:0]         st_wdata,
   input  logic [2:0]          st_func3,
   input  logic [SQW-1:0]      st_idx
 );
 
-  logic        v2, is_load2, v_flush, v_kill, valid_pre_st;
-  logic [31:0] addr2;
-  logic [2:0]  func32;
-  logic [SQW-1:0] idx2;
-  logic        valid_d, is_load_d;               // next register values
-  logic [31:0] addr_d;
+  logic               v2, is_load2, v_flush, v_kill, valid_pre_st;
+  logic [PA_BITS-1:0] addr2;
+  logic [2:0]         func32;
+  logic [SQW-1:0]     idx2;
+  logic               valid_d, is_load_d;               // next register values
+  logic [PA_BITS-1:0] addr_d;
   logic [XLEN_BITS-1:0] wdata_d;
   logic [2:0]  func3_d;
 

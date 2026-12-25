@@ -9,7 +9,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               rst_n,
   // next-state inputs from combinational blocks
   input  route_owner_e       owner_d,
-  input  logic [31:0]        route_addr_d,
+  input  logic [PA_BITS-1:0] route_addr_d,
   input  logic [RT_ID_W-1:0] req_id_used,
   input  logic               req_is_cont,
   input  logic [1:0]         req_c0,
@@ -23,7 +23,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic [1:0]         ic_hint_next,
   input  logic               ic_pend_take,
   input  logic               ic_pend_set,
-  input  logic [31:0]        ic_pend_set_addr,
+  input  logic [PA_BITS-1:0] ic_pend_set_addr,
   input  logic               dirty_evict_valid,
   input  logic [FILL_LINE_W-1:0] dirty_evict_line,
   input  logic               ic_dirty_snoop,
@@ -34,7 +34,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic               ptw_l2_cancel,
   input  logic               ptw_l2_drop_stale,
   input  logic               ptw_l2_start,
-  input  logic [31:0]        ptw_l2_start_addr,
+  input  logic [PA_BITS-1:0] ptw_l2_start_addr,
   input  logic [RT_ID_W-1:0] ptw_l2_start_id,
   input  logic               ptw_dirty_snoop,
   input  logic               ptw_wb_drained,
@@ -46,7 +46,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   // current state
   output route_owner_e       issued_owner_q,
   output logic [RT_ID_W-1:0] issued_id_q,
-  output logic [31:0]        issued_addr_q,
+  output logic [PA_BITS-1:0] issued_addr_q,
   output logic [RT_ID_W-1:0] next_id_q,
   output logic               lsu_replay_valid_q,
   output logic [LD_ID_W-1:0] lsu_replay_id_q,
@@ -54,13 +54,13 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic               probe_cont_q,
   output logic [1:0]         probe_next_step_q,
   output route_owner_e       probe_owner_q,
-  output logic [31:0]        probe_addr_q,
+  output logic [PA_BITS-1:0] probe_addr_q,
   output logic [RT_ID_W-1:0] probe_req_id_q,
   output logic [1:0]         probe_step_q,
   output logic [1:0]         probe_c0_q,
   output logic [1:0]         ic_hint_color_q,
   output logic               ic_pend_valid_q,
-  output logic [31:0]        ic_pend_addr_q,
+  output logic [PA_BITS-1:0] ic_pend_addr_q,
   output logic               ic_dirty_evict_seen_q,
   output logic               ic_wait_wb_q,
   output logic               ptw_l2_busy_q,
@@ -69,7 +69,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic               ptw_dirty_evict_seen_q,
   output logic               ptw_wait_wb_q,
   output logic               ptw_l2_reissue_q,
-  output logic [31:0]        ptw_l2_addr_q,
+  output logic [PA_BITS-1:0] ptw_l2_addr_q,
   output logic [RT_ID_W-1:0] ptw_l2_req_id_q,
   output logic [3:0]         ptw_l2_axi_id_q,
   output logic               ptw_event_valid_q,
@@ -80,14 +80,14 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   wire granted      = (owner_d != OWN_NONE);
   wire new_probe    = granted && !req_is_cont;
-  wire start_dirty  = dirty_evict_valid && (dirty_evict_line == ptw_l2_start_addr[31:6]);
-  wire ic_start_de  = dirty_evict_valid && (dirty_evict_line == route_addr_d[31:6]);
+  wire start_dirty  = dirty_evict_valid && (dirty_evict_line == ptw_l2_start_addr[PA_BITS-1:6]);
+  wire ic_start_de  = dirty_evict_valid && (dirty_evict_line == route_addr_d[PA_BITS-1:6]);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       issued_owner_q         <= OWN_NONE;
       issued_id_q            <= '0;
-      issued_addr_q          <= 32'd0;
+      issued_addr_q          <= '0;
       next_id_q              <= '0;
       lsu_replay_valid_q     <= 1'b0;
       lsu_replay_id_q        <= '0;
@@ -95,13 +95,13 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       probe_cont_q           <= 1'b0;
       probe_next_step_q      <= 2'd0;
       probe_owner_q          <= OWN_NONE;
-      probe_addr_q           <= 32'd0;
+      probe_addr_q           <= '0;
       probe_req_id_q         <= '0;
       probe_step_q           <= 2'd0;
       probe_c0_q             <= 2'd0;
       ic_hint_color_q        <= 2'd0;
       ic_pend_valid_q        <= 1'b0;
-      ic_pend_addr_q         <= 32'd0;
+      ic_pend_addr_q         <= '0;
       ic_dirty_evict_seen_q  <= 1'b0;
       ic_wait_wb_q           <= 1'b0;
       ptw_l2_busy_q          <= 1'b0;
@@ -110,7 +110,7 @@ module mem_route_state import ttg_cfg_pkg::*; import memcpu_pkg::*; (
       ptw_dirty_evict_seen_q <= 1'b0;
       ptw_wait_wb_q          <= 1'b0;
       ptw_l2_reissue_q       <= 1'b0;
-      ptw_l2_addr_q          <= 32'd0;
+      ptw_l2_addr_q          <= '0;
       ptw_l2_req_id_q        <= '0;
       ptw_l2_axi_id_q        <= 4'd0;
       ptw_event_valid_q      <= 1'b0;

@@ -8,9 +8,9 @@ module cec_lp_cam
 (
   input  logic [11:0]      voff,
   input  logic [2:0]       func3,
-  input  logic [31:0]      paddr,
-  input  logic [28:0]      paddr_p1,
-  input  logic [28:0]      paddr_m1,
+  input  logic [PA_BITS-1:0]  paddr,
+  input  logic [PA_ADJ_W-1:0] paddr_p1,
+  input  logic [PA_ADJ_W-1:0] paddr_m1,
   input  logic [SQW-1:0]   snap_idx,
   input  logic             snap_flag,
   input  logic [SQW-1:0]   head,
@@ -23,7 +23,7 @@ module cec_lp_cam
   input  logic [SQ-1:0]    sq_pa_v,
   input  logic [SQ-1:0]    sq_ss_v,
   input  logic [SQ*SSIDW-1:0] sq_ssid_flat,
-  input  logic [SQ*32-1:0]    sq_paddr_flat,
+  input  logic [SQ*PA_BITS-1:0] sq_paddr_flat,
   input  logic [SQ*3-1:0]     sq_func3_flat,
   input  logic             spec_ok,
   input  logic             ld_ss_v,
@@ -41,7 +41,7 @@ module cec_lp_cam
       sq[j].pa_v     = sq_pa_v[j];
       sq[j].ss_v     = sq_ss_v[j];
       sq[j].ssid     = sq_ssid_flat[j*SSIDW +: SSIDW];
-      sq[j].paddr    = sq_paddr_flat[j*32 +: 32];
+      sq[j].paddr    = sq_paddr_flat[j*PA_BITS +: PA_BITS];
       sq[j].func3    = sq_func3_flat[j*3 +: 3];
     end
   end

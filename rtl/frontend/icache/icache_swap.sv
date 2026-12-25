@@ -55,7 +55,7 @@ module icache_swap import icache_pkg::*; (
   always_comb begin
     sw_req = r.state == IC_SWAP_REQ;  sw_wait = r.state == IC_SWAP_WAIT;
     wdc = r.state == IC_WAIT_DC;      cw = r.state == IC_CANCEL_WAIT;
-    unc = ic_is_uncache(r.ppn[IC_TAG_W-1 -: 2]);
+    unc = ic_is_uncache(r.ppn[IC_TAG_W-1:18]);
     accepted_sel   = mem_req_accepted && mem_req_accepted_id == r.miss_txid;
     ready_seen_now = sw_req && mem_req_ready && r.miss_txv;
     l2_stale_retry = r.probe_inflight && dc_resp_valid && dc_resp_l2_stale;

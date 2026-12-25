@@ -21,26 +21,26 @@ namespace sim_ddr {
 
 #ifdef SIM_DDR_DATA
 // functional data of the RTL closed-loop platform (same behaviour as the original SimDDR::do_memory_read / do_memory_write)
-void SimDDR::do_memory_write(uint32_t addr, axi_data_t data, axi_strb_t wstrb) {
+void SimDDR::do_memory_write(uint64_t addr, axi_data_t data, axi_strb_t wstrb) {
   if (pmem_ram_ptr() == nullptr) return;
   for (uint8_t byte = 0; byte < AXI_DATA_BYTES; ++byte) {
     if (!axi_compat::test_bit(wstrb, byte)) continue;
-    const uint32_t byte_addr = addr + byte;
-    const uint32_t word_addr = byte_addr & ~0x3u;
-    const uint32_t shift = (byte_addr & 0x3u) * 8u;
+    const uint64_t byte_addr = addr + byte;
+    const uint64_t word_addr = byte_addr & ~0x3ull;
+    const uint32_t shift = static_cast<uint32_t>(byte_addr & 0x3ull) * 8u;
     const uint32_t mask = 0xFFu << shift;
     const uint32_t nb = uint32_t(axi_compat::get_byte(data, byte));
     pmem_write(word_addr, (pmem_read(word_addr) & ~mask) | (nb << shift));
   }
 }
 
-axi_data_t SimDDR::do_memory_read(uint32_t addr) {
+axi_data_t SimDDR::do_memory_read(uint64_t addr) {
   axi_data_t data{};
   if (pmem_ram_ptr() == nullptr) { data = 0xDEADBEEF; return data; }
   for (uint8_t byte = 0; byte < AXI_DATA_BYTES; ++byte) {
-    const uint32_t byte_addr = addr + byte;
-    const uint32_t shift = (byte_addr & 0x3u) * 8u;
-    axi_compat::set_byte(data, byte, static_cast<uint8_t>((pmem_read(byte_addr & ~0x3u) >> shift) & 0xFFu));
+    const uint64_t byte_addr = addr + byte;
+    const uint32_t shift = static_cast<uint32_t>(byte_addr & 0x3ull) * 8u;
+    axi_compat::set_byte(data, byte, static_cast<uint8_t>((pmem_read(byte_addr & ~0x3ull) >> shift) & 0xFFu));
   }
   return data;
 }
@@ -126,7 +126,7 @@ void SimDDR::comb_outputs() {
     io.r.rvalid = true;
     io.r.rid = t.id;
 #ifdef SIM_DDR_DATA
-    io.r.rdata = do_memory_read(t.addr + uint32_t(t.beat) * AXI_DATA_BYTES);
+    io.r.rdata = do_memory_read(t.addr + uint64_t(t.beat) * AXI_DATA_BYTES);
 #endif
     io.r.rlast = t.beat == t.len;
   }
@@ -181,14 +181,14 @@ void SimDDR::seq() {
   for (Resp &r : resp_) r.lat++;
 
   if (io.aw.awvalid && io.aw.awready)
-    pend_.push_back({uint16_t(uint16_t(io.aw.awlen) + 1u), 0, 0, uint8_t(io.aw.awid), false, uint32_t(io.aw.awaddr)});
+    pend_.push_back({uint16_t(uint16_t(io.aw.awlen) + 1u), 0, 0, uint8_t(io.aw.awid), false, uint64_t(io.aw.awaddr)});
 
   if (io.w.wvalid && io.w.wready) {
     const int t = data_target();
     if (t >= 0) {
       fifo_++;
 #ifdef SIM_DDR_DATA
-      wbeats_.push_back({pend_[t].addr + uint32_t(pend_[t].accepted) * AXI_DATA_BYTES, io.w.wdata, io.w.wstrb});
+      wbeats_.push_back({pend_[t].addr + uint64_t(pend_[t].accepted) * AXI_DATA_BYTES, io.w.wdata, io.w.wstrb});
 #endif
       pend_[t].accepted++;
       accept_cd_ = SIM_DDR_WRITE_ACCEPT_GAP;
@@ -215,11 +215,11 @@ void SimDDR::seq() {
   if (io.ar.arvalid && io.ar.arready) {
 #ifdef SIM_DDR_DS3
     rd_.push_back({0, uint8_t(io.ar.arid), uint8_t(io.ar.arlen), 0, false, false,
-                   ds3_->d.add_read(uint32_t(io.ar.araddr), (uint32_t(io.ar.arlen) + 1u) * AXI_DATA_BYTES)});
+                   ds3_->d.add_read(uint64_t(io.ar.araddr), (uint32_t(io.ar.arlen) + 1u) * AXI_DATA_BYTES)});
 #else
     rd_.push_back({0, uint8_t(io.ar.arid), uint8_t(io.ar.arlen), 0, false, false});
 #endif
-    rd_.back().addr = uint32_t(io.ar.araddr);
+    rd_.back().addr = uint64_t(io.ar.araddr);
   }
   if (read_grant_ && io.r.rvalid && io.r.rready && sel_ >= 0) {
     RdTxn &t = rd_[sel_];

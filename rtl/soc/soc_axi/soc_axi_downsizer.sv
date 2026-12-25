@@ -6,7 +6,7 @@
 module soc_axi_downsizer import soc_axi_pkg::*; #(
   parameter int S_DATA_W   = 256,
   parameter int M_DATA_W   = 64,
-  parameter int ADDR_W     = 32,
+  parameter int ADDR_W     = AXI4_ADDR_W,
   parameter int ID_W       = 6,
   parameter int MAX_RD_OUT = 16,
   parameter int MAX_WR_OUT = 4
@@ -222,7 +222,7 @@ module soc_axi_downsizer import soc_axi_pkg::*; #(
       end else if (w_beat_fire) begin
         w_sub_d       = w_sub_last ? '0 : (w_sub_q + SUB_W'(1));
         w_addr_upd_d  = 1'b1;
-        w_head_addr_d = axi4_next_addr(w_cur_addr, wr_head.msize, wr_head.burst, wr_head.mlen);
+        w_head_addr_d = ADDR_W'(axi4_next_addr(AXI4_ADDR_W'(w_cur_addr), wr_head.msize, wr_head.burst, wr_head.mlen));
       end
 
       wr_tail_d = aw_fire ? ((wr_tail_q == WIDX_W'(MAX_WR_OUT - 1)) ? '0 : (wr_tail_q + WIDX_W'(1))) : wr_tail_q;

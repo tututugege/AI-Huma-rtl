@@ -46,9 +46,9 @@ module lp_l2
     logic [SQW-1:0]  cand;
     logic            wcb_fwd;
     logic [WCBW-1:0] wcb_slot;
-    logic [31:0]     paddr;
-    logic [28:0]     paddr_p1;
-    logic [28:0]     paddr_m1;
+    logic [PA_BITS-1:0]  paddr;
+    logic [PA_ADJ_W-1:0] paddr_p1;
+    logic [PA_ADJ_W-1:0] paddr_m1;
     logic [2:0]      func3;
   } lp_pl2b_int_t;
   lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
@@ -68,7 +68,7 @@ module lp_l2
     // ---- L2b: registered STLF confirm & Micro-WCB forwarding (zero CAM on this path) ----
     logic        s_supp, s_va, s_pa, s_dv, s_hold;
     logic [11:0] s_voff;
-    logic [31:0] s_paddr;
+    logic [PA_BITS-1:0] s_paddr;
     logic [XLEN_BITS-1:0] s_data, wcb_dw, fwd_raw;
     logic [2:0]  s_f3;
     lp_conf_t    conf;
@@ -164,8 +164,8 @@ module lp_l2
       hi_cnt     = off6[2:0] + w4[2:0];
       ld_mask_hi = (8'd1 << hi_cnt) - 8'd1;
       for (int k = 0; k < NWCB; k++) begin
-        wcb_m_lo[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr[31:6]);
-        wcb_m_hi[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr_p1[28:3]);
+        wcb_m_lo[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr[PA_BITS-1:6]);
+        wcb_m_hi[k]   = wcb_valid[k] && (wcb_line[k] == pl12[p].paddr_p1[PA_ADJ_W-1:3]);
         wcb_ov_lo[k]  = |(wcb_bmask[k] & ld_mask_lo);
         wcb_cov_lo[k] = ((wcb_bmask[k] & ld_mask_lo) == ld_mask_lo);
         wcb_ov_hi[k]  = |(wcb_bmask[k][7:0] & ld_mask_hi);
@@ -193,15 +193,15 @@ module lp_l2
     assign cand_v         = en && cv;
 
 `ifndef SYNTHESIS
-    // Guard lp_cam zero-adder invariant: on TLB hit, voff == paddr[11:0] and paddr_p1/m1 == paddr[31:3] +/- 1
+    // Guard lp_cam zero-adder invariant: on TLB hit, voff == paddr[11:0] and paddr_p1/m1 == paddr[PA_BITS-1:3] +/- 1
     assert property (@(posedge clk) disable iff (!rst_n)
       en |-> (pl12[p].voff == pl12[p].paddr[11:0]) &&
-             (pl12[p].paddr_p1 == (pl12[p].paddr[31:3] + 29'd1)) &&
-             (pl12[p].paddr_m1 == (pl12[p].paddr[31:3] - 29'd1)))
+             (pl12[p].paddr_p1 == (pl12[p].paddr[PA_BITS-1:3] + PA_ADJ_W'(1))) &&
+             (pl12[p].paddr_m1 == (pl12[p].paddr[PA_BITS-1:3] - PA_ADJ_W'(1))))
       else $error("lp_l2[%0d]: pl12 voff/paddr_p1/paddr_m1 invariant violated", p);
     assert property (@(posedge clk) disable iff (!rst_n)
-      (en && cross_line) |-> (pl12[p].paddr_p1[28:3] == (pl12[p].paddr[31:6] + LINEW'(1))))
-      else $error("lp_l2[%0d]: cross_line paddr_p1[28:3] != line+1", p);
+      (en && cross_line) |-> (pl12[p].paddr_p1[PA_ADJ_W-1:3] == (pl12[p].paddr[PA_BITS-1:6] + LINEW'(1))))
+      else $error("lp_l2[%0d]: cross_line paddr_p1[PA_ADJ_W-1:3] != line+1", p);
 `endif
 
     // W7-B: precompute dec_a_nocam in parallel with u_cam and mask once with !cand_v at the output.
@@ -273,7 +273,7 @@ module lp_l2
   always_ff @(posedge clk) begin
     if (rst_n) begin
       for (int j = 0; j < SQ; j++) begin
-        if (alive_w[j] && sq[j].va_v && !(sq[j].pa_v && sq[j].mmio && (sq[j].paddr == 32'h7fff_ffff))) begin
+        if (alive_w[j] && sq[j].va_v && !(sq[j].pa_v && sq[j].mmio && (sq[j].paddr == PA_BITS'(32'h7fff_ffff)))) begin
           assert (sq[j].vaddr[11:0] == sq[j].paddr[11:0])
             else $error("lp_l2: F6 violated on sq[%0d] voff=%h pa_lo=%h", j, sq[j].vaddr[11:0], sq[j].paddr[11:0]);
         end

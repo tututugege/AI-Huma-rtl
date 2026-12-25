@@ -13,16 +13,16 @@ module lp_l1b
   input  logic [NLD-1:0]      ag_bloom,        // W2: precomputed stq_bloom_q[ag[k].vaddr[10:3]] in parallel with lp_l1
   input  logic                l_hit [NLD],
   input  logic                l_mmio [NLD],
-  input  logic [31:0]         l_paddr [NLD],
-  input  logic [28:0]         l_paddr_p1 [NLD],
-  input  logic [28:0]         l_paddr_m1 [NLD],
+  input  logic [PA_BITS-1:0]  l_paddr [NLD],
+  input  logic [PA_ADJ_W-1:0] l_paddr_p1 [NLD],
+  input  logic [PA_ADJ_W-1:0] l_paddr_m1 [NLD],
   input  logic [1:0]          l_tlb [NLD],
   input  logic [NLD-1:0]      ld_retry_busy,
   input  logic [NLD-1:0]      l1_spec_w,       // L1 speculative wakeup fired (from lp_wake)
   output logic [NLD-1:0]      l1_launch_pre,   // W9b: pre-DTLB launch mask (paired with dcl_req_tlb_ok in lp_ldq)
   output logic [NLD-1:0]      dcl_req_valid,
   output logic [NLD-1:0]      dcl_req_tlb_ok,
-  output logic [31:0]         dcl_req_addr [NLD],
+  output logic [PA_BITS-1:0]  dcl_req_addr [NLD],
   output logic [30:0]         dcl_req_id_o [NLD],
   output lp_pl12_t            pl12_q [NLD]
 );
@@ -42,7 +42,7 @@ module lp_l1b
       l1_launch_pre[k]  = l1[k].v && !dcblk[k] && !bloom_hit[k];
       dcl_req_valid[k]  = ok8[k] && !dcblk[k] && !bloom_hit[k];
       dcl_req_tlb_ok[k] = tlb_ok_k;
-      dcl_req_addr[k]   = tlb_ok_k ? l_paddr[k] : 32'd0;
+      dcl_req_addr[k]   = tlb_ok_k ? l_paddr[k] : '0;
       ep_p1[k]          = l1[k].epoch + EPW'(1);
       dcl_req_id_o[k]   = 31'({ep_p1[k], LMW'(l1[k].ldq)});
     end

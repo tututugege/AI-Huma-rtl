@@ -14,22 +14,23 @@ module l2_bingo_pht
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  input  logic        pred_pend_v,
-  input  logic [19:0] pred_pend_reg,
-  input  logic [17:0] pred_pend_key,
-  input  logic [11:0] pred_pend_pch,
-  input  logic [5:0]  pred_pend_off,
-  input  logic        cmt_empty,
-  input  logic [17:0] cmt_head_key,
-  input  logic [5:0]  cmt_head_off,
-  input  logic [63:0] cmt_head_mask,
-  output logic        pred_consume,
-  output logic        cmt_pop,
-  output logic        pred_out_v,
-  output logic [19:0] pred_out_reg,
-  output logic [5:0]  pred_out_off,
-  output logic [63:0] pred_out_mask
+  input  logic                 pred_pend_v,
+  input  logic [L2_LINE_W-7:0] pred_pend_reg,
+  input  logic [17:0]          pred_pend_key,
+  input  logic [11:0]          pred_pend_pch,
+  input  logic [5:0]           pred_pend_off,
+  input  logic                 cmt_empty,
+  input  logic [17:0]          cmt_head_key,
+  input  logic [5:0]           cmt_head_off,
+  input  logic [63:0]          cmt_head_mask,
+  output logic                 pred_consume,
+  output logic                 cmt_pop,
+  output logic                 pred_out_v,
+  output logic [L2_LINE_W-7:0] pred_out_reg,
+  output logic [5:0]           pred_out_off,
+  output logic [63:0]          pred_out_mask
 );
+  localparam int REG_W      = L2_LINE_W - 6;
   localparam int PHTL_SETS  = L2_BG_PHTL_SETS;
   localparam int PHTS_SETS  = L2_BG_PHTS_SETS;
   localparam int PHT_WAYS   = L2_BG_PHT_WAYS;
@@ -52,8 +53,8 @@ module l2_bingo_pht
     return p11[6:0] ^ {3'b0, p11[10:7]};
   endfunction
 
-  fsm_t        fsm_q, fsm_d;
-  logic [19:0] pred_cur_reg_q, pred_cur_reg_d;
+  fsm_t             fsm_q, fsm_d;
+  logic [REG_W-1:0] pred_cur_reg_q, pred_cur_reg_d;
   logic [17:0] pred_cur_key_q, pred_cur_key_d;
   logic [11:0] pred_cur_pch_q, pred_cur_pch_d;
   logic [5:0]  pred_cur_off_q, pred_cur_off_d;
@@ -130,8 +131,8 @@ module l2_bingo_pht
   logic [1:0]  pred_l_way, pred_s_way;
   logic [63:0] pred_l_way_mask [PHT_WAYS], pred_s_way_mask [PHT_WAYS];
   logic [63:0] pred_l_mask, pred_s_mask, pred_s_rot, pred_raw_mask;
-  logic        pout_v_q;
-  logic [19:0] pout_reg_q;
+  logic             pout_v_q;
+  logic [REG_W-1:0] pout_reg_q;
   logic [5:0]  pout_off_q;
   logic [63:0] pout_raw_mask_q;
   logic [63:0] pout_hit_mask, pout_rot_mask;
@@ -298,7 +299,7 @@ module l2_bingo_pht
       phtl_v_q        <= '0;
       phts_v_q        <= '0;
       pout_v_q        <= 1'b0;
-      pout_reg_q      <= 20'd0;
+      pout_reg_q      <= '0;
       pout_off_q      <= 6'd0;
       pout_raw_mask_q <= 64'd0;
     end else begin

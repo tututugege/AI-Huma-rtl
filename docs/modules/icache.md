@@ -54,7 +54,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 | 项 | 值 | 来源 |
 | --- | --- | --- |
 | 路数 × 组数 | 4 × 256，每行 64 字节（Lo-32B / Hi-32B 分体，共 64 KiB） | `ICACHE_WAY_NUM`、`ICACHE_SET_NUM`、`ICACHE_LINE_SIZE`、`ICACHE_WORD_NUM` |
-| 标签 | 20 位（强制保留完整物理页号 `PA[31:12]` 以免 VIPT 别名歧义） | `ICACHE_TAG_BITS` |
+| 标签 | `ICACHE_TAG_BITS = 24` 位（强制保留完整物理页号 `PA[35:12]` 以免 VIPT 别名歧义） | `ICACHE_TAG_BITS`（`ttg_cfg_pkg`） |
 | 组索引 / 行内偏移 | 8 位虚拟索引（`VA[13:6]`）/ 6 位（`[5:0]`） | `ICACHE_INDEX_BITS`、`ICACHE_OFFSET_BITS` |
 | 取指组 | 16 个槽，每槽一个 32 位窗口（从该半字起的 4 个字节） | `FETCH_WIDTH = 16`、`RVC_ENABLE = 1` |
 | ITLB | 64 项（`tlb_mmu_core`，一个取指端口，`FETCH = 1`，F0 查询） | `ITLB_ENTRIES` |
@@ -83,7 +83,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 | 出 | `ic_inflight` | 在途取指数（0..2：F1 有效 + 登记槽有效），给 `inst_fifo_room` |
 | 出 | `read_complete`、`fetch_pc`、`inst_valid[16]`、`page_fault_inst[16]`、`fetch_half[16]`、`fetch_up16`、`fetch_single_word` | A 块取指组：每槽一个半字（无效 / 缺页槽为 NOP 低半 `0x0013`）；`fetch_up16` = 槽 15 之上的半字（槽 15 无效或缺页时 0）；`fetch_single_word` = 不缓存的单字取指 |
 | 出 | `b_hit`、`b_is_straddle`、`b_is_tail`、`b_a_len`、`b_actual_n`（4 位）、`b_half[16]` | B 块（同页下一行）：是否命中、是跨行续接还是只取尾半字、A 块槽数、有效槽数（`a_len + b_actual_n = 16`）、B 行 Lo 半的 16 个半字（不门控，只在 `b_hit` 时被读；B 的地址恒为 A 的下一行，不再输出） |
-| 出 | `mem_req_valid / addr / total_size / bypass / id`、`mem_resp_ready` | AXI 读请求（地址 32 位） |
+| 出 | `mem_req_valid / addr / total_size / bypass / id`、`mem_resp_ready` | AXI 读请求（地址 `PA_BITS = 36` 位） |
 | 出 | `dc_req_valid`、`dc_req_addr` | DCache 探针请求（一拍脉冲，没有 ready） |
 | 出 | `ptw_walk_req_valid / vpn / root_ppn`、`ptw_walk_resp_consumed`、`ptw_walk_flush` | ITLB 向页表遍历器的请求 |
 
@@ -233,6 +233,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`icache_pkg` / `icache` / `icache_ctl` / `icache_arr` / `icache_tag_bank` / `icache_itlb` / `icache_fdip` / `icache_probe` / `icache_swap` 全面参数化至 `PA_BITS = 36`、`ICACHE_TAG_BITS = 24`（`PA[35:12]`，纯 FF `icache_tag_bank` 每组 4×24 = 96b）；`ic_is_uncache` 改为 `ppn[IC_TAG_W-1:18] == '0`、`icache.sv` `f0_b_pa_ok` 改为 `|f0_ppn[IC_TAG_W-1:19]`、`icache_fdip.sv` 改为 `|pk_pa_line[PA_BITS-1:31]`，确保 `PA >= 4 GiB` 指令取指走可缓存路径且不混叠低 1 GiB MMIO。
 - 2026-12-18（Wave 3A `icache` >1.0 GHz 三面时序墙根治 W1 / W11 / W12，`rtl/w3a-icache-timing`，同步 `trace-model` `icache_module.cpp` / `icache_top.h` / `icache_top.cpp`）：
   1. **W11（`icache_ctl.sv`，`0-cycle`）**：移除 `idle_enter_swap` 与 `invalidate`（`u_k1`）对 `mem_resp_ready` 的组合依赖（`u_k1_a/u_k1_b` 接 `mem_resp_valid=0`，`mem_resp_ready = drop_resp || (!kill1 && !is_idle && swap_mem_resp_ready)` 纯寄存器驱动，附 SVA 证明 `is_idle && !kill1 && invalidate |-> k1_b_mrr == k1_a_mrr`），彻底切断 FTQ → `icache_arr/hit` → `mem_resp_ready → l2_cache` 组合链；
   2. **W1（`icache_ctl.sv` / `icache_kill.sv` / `icache.sv`）**：取消 `icache_kill` 的死探针发射（`ctl_dc_req_valid = !invalidate && !kill1 && n_dc_v`，`demand_dc_busy` 纯寄存器化；同时清理 `icache_kill.sv` 遗留的 `&& !accepted_now` 滞后补丁，使 `r_n.ifu_ready = (r_n.state == IC_IDLE)` 严格对齐 `icache_module.cpp`），并在 `icache.sv` 对 `dc_req_valid/dc_req_addr` 增加 1 拍输出寄存器 `dc_req_v_q/dc_req_addr_q` 与 1-bit `dc_chan_busy_q/dc_orphan` 孤儿探针防混叠护栏（附 SVA `!(dc_req_v_q && dc_req_v_d)` 与 `!(dc_chan_busy_q && dc_req_v_d)`，防止被取消的 demand 探针迟到 `dc_resp_miss` 错配给后续 FDIP 探针造成脏行失一致），彻底斩断 `invalidate` 与 `u_fdip` 到 `mem_route → dcache` 的跨模块路径；

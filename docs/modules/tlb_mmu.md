@@ -66,7 +66,7 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 | `LEVELS` / `VPN_PART_W` / `VPN_W` | 3 / 9 / 27 | 页表级数、每级 VPN 位数、`vaddr[12 +: 27]` |
 | `LVL_W` | 2 | 叶子级别：0 = 4 KiB，1 = 2 MiB，2 = 1 GiB |
 | `VLOW_W` | 30 | 最高级叶子保留的虚拟地址低位数（`12 + 9 × 2`） |
-| `PPN_W` | 20 | 物理地址是 32 位，PTE 里只有 `ppn[19:0]` 进得了物理地址 |
+| `PPN_W` | `PPN_BITS = 24` | 物理地址参数化为 `PA_BITS = 36` 位（64 GiB），PTE 中 `ppn[23:0]` 构成 `PA[35:12]` |
 | `PERM_W` | 8 | PTE 低 8 位 `D A G U X W R V` |
 | `IDX_W`（顶层参数） | 6 | 请求带的项号位宽：`max(LDQ_IDX_WIDTH, STQ_IDX_WIDTH)`，响应原样带回 |
 
@@ -83,11 +83,11 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 | 入 | `req_valid / req_vaddr / req_entry_idx / req_is_store [LSU_AGU_COUNT]` | 每个物理口一个请求；`req_is_store` 区分 load（访问类型 1）和 store（2），共用口按每个请求的类型走 |
 | 入 | `csr_status_satp [XLEN_BITS]`、`csr_status_privilege [1:0]`、`csr_status_mstatus_mxr / _sum / _mprv`、`csr_status_mstatus_mpp [1:0]` | 翻译上下文 |
 | 入 | `rob_bcast_fence`、`rob_bcast_flush`、`dec_bcast_mispred` | `fence` 清表；`cancel = rob_bcast_flush \|\| dec_bcast_mispred`。`back_top` 接的是 `rob_fence_q` 和 `rob_flush_q`（全局 flush 和 fence 晚一拍），误预测不晚 |
-| 入 | `ptw_walk_req_ready`、`ptw_walk_resp_valid / _fault / _vpn [27] / _leaf_ppn [20] / _leaf_perm [8] / _leaf_level [2]` | PTW 的 walk 端口：能否接受请求、响应（出错，或叶子的 ppn / perm / level） |
-| 出 | `resp_valid / resp_result [1:0] / resp_paddr [31:0] / resp_entry_idx [IDX_W]  [LSU_AGU_COUNT]` | 响应：`resp_valid = req_valid && translate`；`resp_result`：0 未命中（还在走遍历，请再试）、1 命中、2 缺页；`resp_entry_idx` 是请求的项号原样带回 |
-| 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [21:0]` | 遍历请求：页号和 `satp[21:0]`（根页表） |
+| 入 | `ptw_walk_req_ready`、`ptw_walk_resp_valid / _fault / _vpn [27] / _leaf_ppn [PPN_W] / _leaf_perm [8] / _leaf_level [2]` | PTW 的 walk 端口：能否接受请求、响应（出错，或叶子的 ppn / perm / level） |
+| 出 | `resp_valid / resp_result [1:0] / resp_paddr [PA_BITS-1:0] / resp_entry_idx [IDX_W]  [LSU_AGU_COUNT]` | 响应：`resp_valid = req_valid && translate`；`resp_result`：0 未命中（还在走遍历，请再试）、1 命中、2 缺页；`resp_entry_idx` 是请求的项号原样带回 |
+| 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [PPN_W-1:0]` | 遍历请求：页号和 `satp[PPN_W-1:0]`（根页表） |
 | 出 | `ptw_walk_resp_consumed`、`ptw_walk_flush` | 本拍消费了 PTW 的响应；本拍 fence 或 cancel，让 PTW 丢弃在途遍历 |
-| 出 | `resp_paddr_p1 / resp_paddr_m1 [28:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]` | 物理地址 `paddr[31:3] ± 1`（EXP-070）与 1-bit 预存 MMIO 标记（Wave 3D W9b），随翻译结果并行给出，LSU 不再做 29-bit 加法与 32-bit MMIO 区间比较 |
+| 出 | `resp_paddr_p1 / resp_paddr_m1 [PA_BITS-4:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]` | 物理地址 `paddr[PA_BITS-1:3] ± 1`（33 位，EXP-070）与 1-bit 预存 MMIO 标记（Wave 3D W9b，PA36 下检查 `ppn[PPN_W-1:18]` 避免高 4 GiB 物理页混叠 MMIO），随翻译结果并行给出 |
 | 入 / 出 | `pf_page_set`、`pf_page_vpn`（入）；`walk_next_v`、`walk_next_vpn`（出） | L1D 预取器跨页翻译：LSU 为预取候选发起遍历时记下页号 `pf_page_q`，该遍历以页故障结束时提前丢掉（`early_pf_drop`）；`walk_next_*` 是下一拍的在途遍历页号，给 LSU 判断（见文末"EXP-048 M3 补充"） |
 
 ## 4. 结构
@@ -212,6 +212,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- **2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）**：`tlb_mmu_pkg` / `tlb_mmu` / `tlb_mmu_core` / `tlb_mmu_lane` / `tlb_mmu_lookup` / `tlb_mmu_store` 全面参数化至 `PA_BITS = 36`、`PPN_W = PPN_BITS = 24`（`resp_paddr[35:0]`、`resp_paddr_p1/m1[32:0]`、`ptw_walk_req_root_ppn[23:0]`）；修复 `mk_xlat` 与 `tlb_mmu_lane` 1 GiB 大页 `is_mmio` 判据为高比特归约（`ppn[PPN_W-1:18] == '0 / 1`），防止 `PA >= 4 GiB` 被误判为 MMIO；直通模式 `vaddr[63:PA_BITS] != 0` 时返回 `36'h0_7fff_ffff`；同步修正 `back_top.sv` `ptw_walk_resp_leaf_ppn` 端口宽为 `[PPN_W-1:0]`。
 - **2026-12-20（`rtl/w4e-ipc-recovery`，代码 `8a90296`）**：Wave 4E 修复 Linux `s19` DTLB `fault_pending` 活锁（新增 `fault_hard_q`/`slot_is_pf_q`/`fp_age_q[0..3]` 共 32 FF + 0-cycle 解耦 `drain_refill`）；新增 `tests/tlb_mmu_dtlb_livelock`（5/5 PASS），12nm 商用工艺 DC WNS `0.00 ns` / CPL `0.61 ns` / `23,537.7 µm²` / 0 DRC，`fm_gate` 78/78 0 周期差，Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D06`）：`tlb_mmu_pkg::effective_priv` 增加 `privilege == 2'd3 (PRV_M)` 门控，确保 `mstatus.MPRV` 仅在 M 态对数据访存生效。
 

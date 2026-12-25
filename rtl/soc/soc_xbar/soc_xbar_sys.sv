@@ -15,7 +15,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   input  logic                    c_arvalid,
   output logic                    c_arready,
   input  logic [5:0]              c_arid,
-  input  logic [31:0]             c_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_araddr,
   input  logic [7:0]              c_arlen,
   output logic                    c_rvalid,
   input  logic                    c_rready,
@@ -24,7 +24,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   input  logic                    c_awvalid,
   output logic                    c_awready,
   input  logic [5:0]              c_awid,
-  input  logic [31:0]             c_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_awaddr,
   input  logic [7:0]              c_awlen,
   input  logic                    c_wvalid,
   output logic                    c_wready,
@@ -39,7 +39,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   output logic                    ddr_arvalid,
   input  logic                    ddr_arready,
   output logic [DDR_ID_W-1:0]     ddr_arid,
-  output logic [31:0]             ddr_araddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_araddr,
   output logic [7:0]              ddr_arlen,
   output logic [2:0]              ddr_arsize,
   output logic [1:0]              ddr_arburst,
@@ -57,7 +57,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   output logic                    ddr_awvalid,
   input  logic                    ddr_awready,
   output logic [DDR_ID_W-1:0]     ddr_awid,
-  output logic [31:0]             ddr_awaddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_awaddr,
   output logic [7:0]              ddr_awlen,
   output logic [2:0]              ddr_awsize,
   output logic [1:0]              ddr_awburst,
@@ -79,7 +79,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   output logic                    oc_arvalid,
   input  logic                    oc_arready,
   output logic [DDR_ID_W-1:0]     oc_arid,
-  output logic [31:0]             oc_araddr,
+  output logic [AXI4_ADDR_W-1:0]  oc_araddr,
   output logic [7:0]              oc_arlen,
   output logic [2:0]              oc_arsize,
   output logic [1:0]              oc_arburst,
@@ -97,7 +97,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   output logic                    oc_awvalid,
   input  logic                    oc_awready,
   output logic [DDR_ID_W-1:0]     oc_awid,
-  output logic [31:0]             oc_awaddr,
+  output logic [AXI4_ADDR_W-1:0]  oc_awaddr,
   output logic [7:0]              oc_awlen,
   output logic [2:0]              oc_awsize,
   output logic [1:0]              oc_awburst,
@@ -120,8 +120,9 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   // Core LLC 256-bit Register Slice (timing isolation + full AXI4 attribute normalization)
   logic         cr_arvalid, cr_arready, cr_rvalid, cr_rready, cr_rlast, cr_arlock, cr_awlock;
   logic         cr_awvalid, cr_awready, cr_wvalid, cr_wready, cr_wlast, cr_bvalid, cr_bready;
-  logic [5:0]   cr_arid, cr_rid, cr_awid, cr_bid;
-  logic [31:0]  cr_araddr, cr_awaddr, cr_wstrb;
+  logic [5:0]             cr_arid, cr_rid, cr_awid, cr_bid;
+  logic [AXI4_ADDR_W-1:0] cr_araddr, cr_awaddr;
+  logic [31:0]            cr_wstrb;
   logic [7:0]   cr_arlen, cr_awlen;
   logic [2:0]   cr_arsize, cr_awsize, cr_arprot, cr_awprot;
   logic [1:0]   cr_arburst, cr_awburst, cr_rresp, cr_bresp;
@@ -130,7 +131,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   logic [1:0]   c_rresp_unused;
   logic         c_rlast_unused;
 
-  soc_axi_reg_slice #(.DATA_W(256), .ADDR_W(32), .ID_W(6)) u_core_slice (
+  soc_axi_reg_slice #(.DATA_W(256), .ADDR_W(AXI4_ADDR_W), .ID_W(6)) u_core_slice (
     .clk, .rst_n,
     .s_arvalid(c_arvalid), .s_arready(c_arready), .s_arid(c_arid), .s_araddr(c_araddr),
     .s_arlen(c_arlen), .s_arsize(3'd5), .s_arburst(AXI4_BURST_INCR), .s_arlock(1'b0),
@@ -154,19 +155,20 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
     .m_bvalid(cr_bvalid), .m_bready(cr_bready), .m_bid(cr_bid), .m_bresp(cr_bresp)
   );
 
-  // System Xbar 1M x 2S (256-bit): S0 = DDR (addr[31]==1), S1 = On-Chip (addr[31]==0)
-  logic [0:0]          sm_arvalid, sm_arready, sm_rvalid, sm_rready, sm_rlast, sm_arlock, sm_awlock;
-  logic [0:0]          sm_awvalid, sm_awready, sm_wvalid, sm_wready, sm_wlast, sm_bvalid, sm_bready;
-  logic [1:0]          sm_ar_slv [1], sm_aw_slv [1], sm_arburst [1], sm_awburst [1], sm_rresp [1], sm_bresp [1];
-  logic [5:0]          sm_arid [1], sm_rid [1], sm_awid [1], sm_bid [1];
-  logic [31:0]         sm_araddr [1], sm_awaddr [1], sm_wstrb [1];
-  logic [7:0]          sm_arlen [1], sm_awlen [1];
-  logic [2:0]          sm_arsize [1], sm_awsize [1], sm_arprot [1], sm_awprot [1];
-  logic [3:0]          sm_arcache [1], sm_awcache [1], sm_arqos [1], sm_awqos [1], sm_arregion [1], sm_awregion [1];
-  logic [255:0]        sm_rdata [1], sm_wdata [1];
+  // System Xbar 1M x 2S (256-bit): S0 = DDR (|addr[AXI4_ADDR_W-1:31]), S1 = On-Chip (addr < 2 GiB)
+  logic [0:0]             sm_arvalid, sm_arready, sm_rvalid, sm_rready, sm_rlast, sm_arlock, sm_awlock;
+  logic [0:0]             sm_awvalid, sm_awready, sm_wvalid, sm_wready, sm_wlast, sm_bvalid, sm_bready;
+  logic [1:0]             sm_ar_slv [1], sm_aw_slv [1], sm_arburst [1], sm_awburst [1], sm_rresp [1], sm_bresp [1];
+  logic [5:0]             sm_arid [1], sm_rid [1], sm_awid [1], sm_bid [1];
+  logic [AXI4_ADDR_W-1:0] sm_araddr [1], sm_awaddr [1];
+  logic [31:0]            sm_wstrb [1];
+  logic [7:0]             sm_arlen [1], sm_awlen [1];
+  logic [2:0]             sm_arsize [1], sm_awsize [1], sm_arprot [1], sm_awprot [1];
+  logic [3:0]             sm_arcache [1], sm_awcache [1], sm_arqos [1], sm_awqos [1], sm_arregion [1], sm_awregion [1];
+  logic [255:0]           sm_rdata [1], sm_wdata [1];
 
   assign sm_arvalid[0] = cr_arvalid; assign cr_arready = sm_arready[0];
-  assign sm_ar_slv[0]  = cr_araddr[31] ? 2'd0 : 2'd1;
+  assign sm_ar_slv[0]  = (|cr_araddr[AXI4_ADDR_W-1:31]) ? 2'd0 : 2'd1;
   assign sm_arid[0]    = cr_arid;    assign sm_araddr[0]   = cr_araddr; assign sm_arlen[0]  = cr_arlen;
   assign sm_arsize[0]  = cr_arsize;  assign sm_arburst[0]  = cr_arburst; assign sm_arlock[0] = cr_arlock;
   assign sm_arcache[0] = cr_arcache; assign sm_arprot[0]   = cr_arprot; assign sm_arqos[0]  = cr_arqos;
@@ -174,7 +176,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   assign cr_rvalid     = sm_rvalid[0]; assign sm_rready[0] = cr_rready; assign cr_rid   = sm_rid[0];
   assign cr_rdata      = sm_rdata[0];  assign cr_rresp     = sm_rresp[0]; assign cr_rlast = sm_rlast[0];
   assign sm_awvalid[0] = cr_awvalid; assign cr_awready = sm_awready[0];
-  assign sm_aw_slv[0]  = cr_awaddr[31] ? 2'd0 : 2'd1;
+  assign sm_aw_slv[0]  = (|cr_awaddr[AXI4_ADDR_W-1:31]) ? 2'd0 : 2'd1;
   assign sm_awid[0]    = cr_awid;    assign sm_awaddr[0]   = cr_awaddr; assign sm_awlen[0]  = cr_awlen;
   assign sm_awsize[0]  = cr_awsize;  assign sm_awburst[0]  = cr_awburst; assign sm_awlock[0] = cr_awlock;
   assign sm_awcache[0] = cr_awcache; assign sm_awprot[0]   = cr_awprot; assign sm_awqos[0]  = cr_awqos;
@@ -186,16 +188,17 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
 
   logic [1:0]          ss_arvalid, ss_arready, ss_rvalid, ss_rready, ss_rlast, ss_arlock, ss_awlock;
   logic [1:0]          ss_awvalid, ss_awready, ss_wvalid, ss_wready, ss_wlast, ss_bvalid, ss_bready;
-  logic [DDR_ID_W-1:0] ss_arid [2], ss_rid [2], ss_awid [2], ss_bid [2];
-  logic [31:0]         ss_araddr [2], ss_awaddr [2], ss_wstrb [2];
-  logic [7:0]          ss_arlen [2], ss_awlen [2];
-  logic [2:0]          ss_arsize [2], ss_awsize [2], ss_arprot [2], ss_awprot [2];
-  logic [1:0]          ss_arburst [2], ss_awburst [2], ss_rresp [2], ss_bresp [2];
-  logic [3:0]          ss_arcache [2], ss_awcache [2], ss_arqos [2], ss_awqos [2], ss_arregion [2], ss_awregion [2];
-  logic [255:0]        ss_rdata [2], ss_wdata [2];
+  logic [DDR_ID_W-1:0]    ss_arid [2], ss_rid [2], ss_awid [2], ss_bid [2];
+  logic [AXI4_ADDR_W-1:0] ss_araddr [2], ss_awaddr [2];
+  logic [31:0]            ss_wstrb [2];
+  logic [7:0]             ss_arlen [2], ss_awlen [2];
+  logic [2:0]             ss_arsize [2], ss_awsize [2], ss_arprot [2], ss_awprot [2];
+  logic [1:0]             ss_arburst [2], ss_awburst [2], ss_rresp [2], ss_bresp [2];
+  logic [3:0]             ss_arcache [2], ss_awcache [2], ss_arqos [2], ss_awqos [2], ss_arregion [2], ss_awregion [2];
+  logic [255:0]           ss_rdata [2], ss_wdata [2];
 
   soc_axi_xbar #(
-    .NM(1), .NS(2), .DATA_W(256), .ADDR_W(32), .M_ID_W(6), .M_IDX_W(1),
+    .NM(1), .NS(2), .DATA_W(256), .ADDR_W(AXI4_ADDR_W), .M_ID_W(6), .M_IDX_W(1),
     .S_ID_W(DDR_ID_W), .SLV_W(2), .MAX_RD(16), .MAX_WR(4)
   ) u_sys_xbar (
     .clk, .rst_n,
@@ -226,7 +229,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   logic                    dd_arvalid, dd_arready, dd_rvalid, dd_rready, dd_rlast, dd_arlock, dd_awlock;
   logic                    dd_awvalid, dd_awready, dd_wvalid, dd_wready, dd_wlast, dd_bvalid, dd_bready;
   logic [DDR_ID_W-1:0]     dd_arid, dd_rid, dd_awid, dd_bid;
-  logic [31:0]             dd_araddr, dd_awaddr;
+  logic [AXI4_ADDR_W-1:0]  dd_araddr, dd_awaddr;
   logic [7:0]              dd_arlen, dd_awlen;
   logic [2:0]              dd_arsize, dd_awsize, dd_arprot, dd_awprot;
   logic [1:0]              dd_arburst, dd_awburst, dd_rresp, dd_bresp;
@@ -235,7 +238,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
   logic [DDR_DATA_W/8-1:0] dd_wstrb;
 
   soc_axi_downsizer #(
-    .S_DATA_W(256), .M_DATA_W(DDR_DATA_W), .ADDR_W(32), .ID_W(DDR_ID_W), .MAX_RD_OUT(16), .MAX_WR_OUT(4)
+    .S_DATA_W(256), .M_DATA_W(DDR_DATA_W), .ADDR_W(AXI4_ADDR_W), .ID_W(DDR_ID_W), .MAX_RD_OUT(16), .MAX_WR_OUT(4)
   ) u_ddr_down (
     .clk, .rst_n,
     .s_arvalid(ss_arvalid[0]), .s_arready(ss_arready[0]), .s_arid(ss_arid[0]), .s_araddr(ss_araddr[0]),
@@ -260,7 +263,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
     .m_bvalid(dd_bvalid), .m_bready(dd_bready), .m_bid(dd_bid), .m_bresp(dd_bresp)
   );
 
-  soc_axi_reg_slice #(.DATA_W(DDR_DATA_W), .ADDR_W(32), .ID_W(DDR_ID_W)) u_ddr_slice (
+  soc_axi_reg_slice #(.DATA_W(DDR_DATA_W), .ADDR_W(AXI4_ADDR_W), .ID_W(DDR_ID_W)) u_ddr_slice (
     .clk, .rst_n,
     .s_arvalid(dd_arvalid), .s_arready(dd_arready), .s_arid(dd_arid), .s_araddr(dd_araddr),
     .s_arlen(dd_arlen), .s_arsize(dd_arsize), .s_arburst(dd_arburst), .s_arlock(dd_arlock),
@@ -286,7 +289,7 @@ module soc_xbar_sys import soc_axi_pkg::*; #(
 
   // S1 (On-Chip): Downsizer (256b -> 64b) into Tier-2 On-Chip Xbar
   soc_axi_downsizer #(
-    .S_DATA_W(256), .M_DATA_W(64), .ADDR_W(32), .ID_W(DDR_ID_W), .MAX_RD_OUT(8), .MAX_WR_OUT(4)
+    .S_DATA_W(256), .M_DATA_W(64), .ADDR_W(AXI4_ADDR_W), .ID_W(DDR_ID_W), .MAX_RD_OUT(8), .MAX_WR_OUT(4)
   ) u_oc_down (
     .clk, .rst_n,
     .s_arvalid(ss_arvalid[1]), .s_arready(ss_arready[1]), .s_arid(ss_arid[1]), .s_araddr(ss_araddr[1]),

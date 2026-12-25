@@ -19,7 +19,7 @@ module lp_stq
   input  logic [SQ-1:0]         wb_go_s,
   input  logic [SQ-1:0]         sc_go,
   input  logic                  rsv_valid,
-  input  logic [31:0]           rsv_addr,
+  input  logic [PA_BITS-1:0]    rsv_addr,
   // P6 / P8 STD / STA / DTLB
   input  lp_std_t               sdw [NSD],
   input  lp_agu_st_t            ags [NST],

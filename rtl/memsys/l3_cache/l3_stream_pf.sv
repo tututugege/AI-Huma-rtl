@@ -81,14 +81,17 @@ module l3_stream_pf
     return (conf == 2'd1) ? 5'd4 : (conf == 2'd2) ? 5'd8 : 5'(L3_PF_MAX_DIST);
   endfunction
 
+  localparam int PG_W = L3_LINE_W - 6;
+  localparam int HI_W = L3_LINE_W - 5;
+
   function automatic logic check_next_ok(
     input logic                 in_rng,
     input logic [L3_LINE_W-1:0] nln,
-    input logic [19:0]          last_pg,
+    input logic [PG_W-1:0]      last_pg,
     input logic [1:0]           conf
   );
     logic page_ok;
-    page_ok = (conf >= 2'd2) || (nln[25:6] == last_pg);
+    page_ok = (conf >= 2'd2) || (nln[L3_LINE_W-1:6] == last_pg);
     return in_rng && page_ok && l3_ram_line_ok(nln);
   endfunction
 
@@ -165,7 +168,7 @@ module l3_stream_pf
     nxt_ext     = (win_dir > 2'sd0)
                   ? ({1'b0, win_last_ln} + {{(L3_LINE_W-4){1'b0}}, a_ahead})
                   : ({1'b0, win_last_ln} - {{(L3_LINE_W-4){1'b0}}, a_ahead});
-    a_next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], win_last_ln[25:6], win_conf);
+    a_next_ok   = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], win_last_ln[L3_LINE_W-1:6], win_conf);
   end
 
   // =========================================================================
@@ -221,7 +224,7 @@ module l3_stream_pf
     nxt_ext   = (e.dir > 2'sd0)
                 ? ({1'b0, s2_line_q} + {{(L3_LINE_W-4){1'b0}}, e.ahead})
                 : ({1'b0, s2_line_q} - {{(L3_LINE_W-4){1'b0}}, e.ahead});
-    e.next_ok = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], s2_line_q[25:6], e.conf);
+    e.next_ok = check_next_ok(!nxt_ext[L3_LINE_W], nxt_ext[L3_LINE_W-1:0], s2_line_q[L3_LINE_W-1:6], e.conf);
 
     tdist = target_dist_of(e.conf);
     if (cur_ahead < tdist) begin
@@ -244,7 +247,7 @@ module l3_stream_pf
   // =========================================================================
   // Step B - Stage S1 (Lookup): parallel narrow-delta CAM + S1->S2 hazard squash
   // =========================================================================
-  logic [20:0]              t_hi, t_hi_p1, t_hi_m1;
+  logic [HI_W-1:0]          t_hi, t_hi_p1, t_hi_m1;
   logic                     t_hi_nz, t_hi_nmax;
   logic [4:0]               t_lo;
   logic [L3_PF_ENTRIES-1:0] trn_match, trn_pos_v;
@@ -255,21 +258,21 @@ module l3_stream_pf
   logic                     s1_haz_same_ent, s1_haz_same_line;
 
   always_comb begin
-    t_hi      = trn_line_q[25:5];
+    t_hi      = trn_line_q[L3_LINE_W-1:5];
     t_lo      = trn_line_q[4:0];
-    t_hi_p1   = t_hi + 21'd1;
-    t_hi_m1   = t_hi - 21'd1;
+    t_hi_p1   = t_hi + HI_W'(1);
+    t_hi_m1   = t_hi - HI_W'(1);
     t_hi_nz   = |t_hi;
     t_hi_nmax = ~(&t_hi);
 
     for (int i = 0; i < L3_PF_ENTRIES; i++) begin
-      logic [20:0] e_hi;
-      logic [4:0]  e_lo, neg_mag;
-      logic [5:0]  dlo;
-      logic        hi_eq, hi_m1, hi_p1;
-      logic        pos_ok, neg_ok;
+      logic [HI_W-1:0] e_hi;
+      logic [4:0]      e_lo, neg_mag;
+      logic [5:0]      dlo;
+      logic            hi_eq, hi_m1, hi_p1;
+      logic            pos_ok, neg_ok;
 
-      e_hi    = ent_q[i].last_line[25:5];
+      e_hi    = ent_q[i].last_line[L3_LINE_W-1:5];
       e_lo    = ent_q[i].last_line[4:0];
       dlo     = {1'b0, t_lo} - {1'b0, e_lo};
       neg_mag = 5'd0 - dlo[4:0];
@@ -289,7 +292,7 @@ module l3_stream_pf
       if (!ent_q[i].v) begin
         trn_match[i] = 1'b0;
       end else if (ent_q[i].dir == 2'sd0) begin
-        trn_match[i] = (trn_line_q[25:6] == ent_q[i].last_line[25:6]) &&
+        trn_match[i] = (trn_line_q[L3_LINE_W-1:6] == ent_q[i].last_line[L3_LINE_W-1:6]) &&
                        ((pos_ok && (dlo[4:0] <= 5'd4)) || (neg_ok && (neg_mag <= 5'd4)));
       end else if (ent_q[i].dir > 2'sd0) begin
         trn_match[i] = pos_ok;

@@ -31,17 +31,17 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   input  logic pf_page_set,
   input  logic [VPN_W-1:0] pf_page_vpn,
   input  logic [XLEN_BITS-1:0] peek_vaddr [(NPEEK > 0) ? NPEEK : 1],
-  output logic        peek_ok    [(NPEEK > 0) ? NPEEK : 1],
-  output logic [31:0] peek_paddr [(NPEEK > 0) ? NPEEK : 1],
-  output logic        resp_valid [LANES],
-  output logic [1:0]  resp_result [LANES],
-  output logic [31:0] resp_paddr [LANES],
-  output logic [28:0] resp_paddr_p1 [LANES],
-  output logic [28:0] resp_paddr_m1 [LANES],
-  output logic        resp_mmio [LANES],
-  output logic        ptw_req_valid,
-  output logic [VPN_W-1:0] ptw_req_vpn,
-  output logic [21:0] ptw_req_root_ppn,
+  output logic                 peek_ok    [(NPEEK > 0) ? NPEEK : 1],
+  output logic [PA_BITS-1:0]   peek_paddr [(NPEEK > 0) ? NPEEK : 1],
+  output logic                 resp_valid [LANES],
+  output logic [1:0]           resp_result [LANES],
+  output logic [PA_BITS-1:0]   resp_paddr [LANES],
+  output logic [PA_ADJ_W-1:0]  resp_paddr_p1 [LANES],
+  output logic [PA_ADJ_W-1:0]  resp_paddr_m1 [LANES],
+  output logic                 resp_mmio [LANES],
+  output logic                 ptw_req_valid,
+  output logic [VPN_W-1:0]     ptw_req_vpn,
+  output logic [PPN_W-1:0]     ptw_req_root_ppn,
   output logic        ptw_resp_consumed,
   output logic        ptw_flush,
   output logic        walk_next_v,
@@ -189,7 +189,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       refill_end        = early_refill;
       ptw_req_valid     = walk_issue;
       ptw_req_vpn       = walk_q.vpn;
-      ptw_req_root_ppn  = walk_q.satp[21:0];
+      ptw_req_root_ppn  = walk_q.satp[PPN_W-1:0];
       ptw_resp_consumed = early_consume || a_consume;
       ptw_flush         = fence || cancel;
     end
@@ -288,7 +288,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     logic               issue_en;
     logic [SLOT_W-1:0]  issue_slot;
     logic [VPN_W-1:0]   issue_vpn;
-    logic [21:0]        issue_root;
+    logic [PPN_W-1:0]   issue_root;
     always_comb begin
       logic [SLOT_W-1:0] s;
       issue_en   = 1'b0;
@@ -303,7 +303,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
             issue_en   = 1'b1;
             issue_slot = s;
             issue_vpn  = walks_q[s].vpn;
-            issue_root = walks_q[s].satp[21:0];
+            issue_root = walks_q[s].satp[PPN_W-1:0];
           end
         end
       end
@@ -558,7 +558,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       /* verilator lint_off UNUSEDSIGNAL */  // peek only reads level, ppn, perm (not ppn_p1 / ppn_m1)
       tlb_mmu_xlat_t pk_tbl_xlat, pk_xlat;
       /* verilator lint_on UNUSEDSIGNAL */
-      logic [31:0]   pk_id_pa;
+      logic [PA_BITS-1:0] pk_id_pa;
 
       tlb_mmu_lookup #(.ENTRIES(ENTRIES), .HAS_ADJ(1'b0)) u_pk_lookup (
         .entry_asid_ok, .entry_level, .entry_vpn, .entry_xlat,
@@ -567,7 +567,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       );
 
       always_comb begin
-        pk_id_pa   = (RV64 && (peek_vaddr[p][XLEN_BITS-1:32] != '0)) ? 32'h7fff_ffff : peek_vaddr[p][31:0];
+        pk_id_pa   = (RV64 && (peek_vaddr[p][XLEN_BITS-1:PA_BITS] != '0))
+                     ? PA_BITS'(32'h7fff_ffff) : peek_vaddr[p][PA_BITS-1:0];
         pk_rf_hit  = refill_valid_end && !fence && tag_match(refill_end.tag, peek_vaddr[p][12 +: VPN_W], cur_asid);
         pk_hit     = pk_rf_hit || pk_tbl_hit;
         pk_xlat    = pk_rf_hit ? refill_end.xlat : pk_tbl_xlat;

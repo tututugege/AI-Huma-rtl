@@ -5,6 +5,7 @@
 // (MSHR_HIT / MSHR_FULL) in the same cycle that the MSHR presents the fill of that same line, the load
 // forwards the fill word and turns into REPLAY_HIT.
 module dcache_resp
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
@@ -24,7 +25,7 @@ module dcache_resp
   input  logic                 rel_event,               // LLC-only prefetch entry released (wakeup, address 0)
   input  logic [LINE_W-1:0]    fill_line,
   // the request each port is answering (stage-1 slot registers)
-  input  logic [31:0]          slot_addr  [NSLOT],
+  input  logic [PA_BITS-1:0]   slot_addr  [NSLOT],
   // fill request of this cycle from the MSHR
   input  logic                 fr_valid,
   input  logic [LINE_W-1:0]    fr_line,
@@ -65,7 +66,7 @@ module dcache_resp
       pub_ld_data[i]   = ld_data[i];
       pub_ld_id[i]     = ld_id[i];
       pub_ld_replay[i] = ld_replay[i];
-      if (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][31:OFF_W] == fr_line)) begin
+      if (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][PA_BITS-1:OFF_W] == fr_line)) begin
         pub_ld_replay[i] = REPLAY_HIT;
       end
     end
@@ -80,12 +81,12 @@ module dcache_resp
   // never st_replay[1]=1; thus frf_data/frf_dirty pass through identically to phase0 === 1'b1.
   for (genvar i = 0; i < NST; i++) begin : g_chk_st_fr
     assert property (@(posedge clk) disable iff (!rst_n)
-      !(st_valid[i] && fr_valid && st_replay[i][1] && (slot_addr[NLD+i][31:OFF_W] == fr_line)));
+      !(st_valid[i] && fr_valid && st_replay[i][1] && (slot_addr[NLD+i][PA_BITS-1:OFF_W] == fr_line)));
   end
   // Verify dcache_s2_ld pre-forwarded the exact fill word whenever same-cycle fill-forward triggers.
   for (genvar i = 0; i < NLD; i++) begin : g_chk_ld_fr_data
     assert property (@(posedge clk) disable iff (!rst_n)
-      (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][31:OFF_W] == fr_line))
+      (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][PA_BITS-1:OFF_W] == fr_line))
       |-> (ld_data[i] == line_word(fr_data, slot_addr[i][SB_OFF +: WORD_W])));
   end
   // coverage: load forwarding path
@@ -94,7 +95,7 @@ module dcache_resp
     fwd_ld = 1'b0;
     fwd_ld_full = 1'b0;
     for (int i = 0; i < NLD; i++) begin
-      if (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][31:OFF_W] == fr_line)) begin
+      if (ld_valid[i] && fr_valid && ld_replay[i][1] && (slot_addr[i][PA_BITS-1:OFF_W] == fr_line)) begin
         fwd_ld = 1'b1;
         if (ld_replay[i] == REPLAY_MSHR_FULL) fwd_ld_full = 1'b1;
       end

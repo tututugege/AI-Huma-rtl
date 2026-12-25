@@ -49,14 +49,14 @@ module core_tile
   input  logic         l2_bvalid,
   input  logic [5:0]   l2_bid,
   input  logic [1:0]   l2_bresp,
-  output logic         l2_arvalid,
-  output logic [5:0]   l2_arid,
-  output logic [31:0]  l2_araddr,
-  output logic [7:0]   l2_arlen,
-  output logic         l2_rready,
-  output logic         l2_awvalid,
-  output logic [5:0]   l2_awid,
-  output logic [31:0]  l2_awaddr,
+  output logic               l2_arvalid,
+  output logic [5:0]         l2_arid,
+  output logic [PA_BITS-1:0] l2_araddr,
+  output logic [7:0]         l2_arlen,
+  output logic               l2_rready,
+  output logic               l2_awvalid,
+  output logic [5:0]         l2_awid,
+  output logic [PA_BITS-1:0] l2_awaddr,
   output logic [7:0]   l2_awlen,
   output logic         l2_wvalid,
   output logic [255:0] l2_wdata,
@@ -91,8 +91,8 @@ module core_tile
   output logic [3:0]  mmio_awqos,
   output logic [3:0]  mmio_arregion,
   output logic [3:0]  mmio_awregion,
-  output logic [31:0] mmio_araddr,
-  output logic [31:0] mmio_awaddr,
+  output logic [PA_BITS-1:0] mmio_araddr,
+  output logic [PA_BITS-1:0] mmio_awaddr,
   output logic [7:0]  mmio_arlen,
   output logic [7:0]  mmio_awlen,
   output logic [7:0]  mmio_wstrb,
@@ -109,7 +109,7 @@ module core_tile
   input  logic                 env_modeled,
   input  logic [XLEN_BITS-1:0] env_rdata,
   output logic                 env_rd_en,
-  output logic [31:0]          env_rd_addr,
+  output logic [PA_BITS-1:0]   env_rd_addr,
   output logic [2:0]           env_rd_func3,
   // ---- Simulation-only retirement & redirect observation stream (stripped under SYNTHESIS) ----
   output logic [XLEN_BITS-1:0]     ftq_commit_info_resp_pc [COMMIT_WIDTH],
@@ -239,7 +239,7 @@ module core_tile
   logic                 env_modeled;
   logic [XLEN_BITS-1:0] env_rdata;
   logic                 env_rd_en;
-  logic [31:0]          env_rd_addr;
+  logic [PA_BITS-1:0]   env_rd_addr;
   logic [2:0]           env_rd_func3;
   assign env_modeled = 1'b0;
   assign env_rdata   = '0;
@@ -248,56 +248,57 @@ module core_tile
 `endif
 
   // ---- Internal core_top <-> local memory subsystem nets (probed via core_public.vlt in sim) ----
-  logic        mem_req_ready, mem_req_accepted, mem_resp_valid, mem_req_valid, mem_req_bypass, mem_resp_ready;
-  logic [3:0]  mem_req_accepted_id, mem_resp_id, mem_req_id;
-  logic [31:0] mem_req_addr, mem_resp_data [ICACHE_WORD_NUM], dc_resp_data, dc_req_addr;
-  logic [7:0]  mem_req_total_size;
-  logic        dc_resp_valid, dc_resp_retry, dc_resp_miss, dc_resp_l2_stale, dc_req_valid;
-  logic        itlb_walk_req_ready, itlb_walk_resp_valid, itlb_walk_resp_fault;
-  logic        itlb_walk_req_valid, itlb_walk_resp_consumed, itlb_walk_flush;
-  logic [VPN_W-1:0]  itlb_walk_resp_vpn, itlb_walk_req_vpn;
-  logic [PPN_W-1:0]  itlb_walk_resp_leaf_ppn;
-  logic [PERM_W-1:0] itlb_walk_resp_leaf_perm;
-  logic [LVL_W-1:0]  itlb_walk_resp_leaf_level;
-  logic [21:0]       itlb_walk_req_root_ppn;
-  logic        dtlb_walk_req_ready, dtlb_walk_resp_valid, dtlb_walk_resp_fault;
-  logic        dtlb_walk_req_valid, dtlb_walk_resp_consumed, dtlb_walk_flush;
-  logic [VPN_W-1:0]  dtlb_walk_resp_vpn, dtlb_walk_req_vpn;
-  logic [PPN_W-1:0]  dtlb_walk_resp_leaf_ppn;
-  logic [PERM_W-1:0] dtlb_walk_resp_leaf_perm;
-  logic [LVL_W-1:0]  dtlb_walk_resp_leaf_level;
-  logic [21:0]       dtlb_walk_req_root_ppn;
+  logic               mem_req_ready, mem_req_accepted, mem_resp_valid, mem_req_valid, mem_req_bypass, mem_resp_ready;
+  logic [3:0]         mem_req_accepted_id, mem_resp_id, mem_req_id;
+  logic [PA_BITS-1:0] mem_req_addr, dc_req_addr;
+  logic [31:0]        mem_resp_data [ICACHE_WORD_NUM], dc_resp_data;
+  logic [7:0]         mem_req_total_size;
+  logic               dc_resp_valid, dc_resp_retry, dc_resp_miss, dc_resp_l2_stale, dc_req_valid;
+  logic               itlb_walk_req_ready, itlb_walk_resp_valid, itlb_walk_resp_fault;
+  logic               itlb_walk_req_valid, itlb_walk_resp_consumed, itlb_walk_flush;
+  logic [VPN_W-1:0]   itlb_walk_resp_vpn, itlb_walk_req_vpn;
+  logic [PPN_W-1:0]   itlb_walk_resp_leaf_ppn;
+  logic [PERM_W-1:0]  itlb_walk_resp_leaf_perm;
+  logic [LVL_W-1:0]   itlb_walk_resp_leaf_level;
+  logic [PPN_BITS-1:0] itlb_walk_req_root_ppn;
+  logic               dtlb_walk_req_ready, dtlb_walk_resp_valid, dtlb_walk_resp_fault;
+  logic               dtlb_walk_req_valid, dtlb_walk_resp_consumed, dtlb_walk_flush;
+  logic [VPN_W-1:0]   dtlb_walk_resp_vpn, dtlb_walk_req_vpn;
+  logic [PPN_W-1:0]   dtlb_walk_resp_leaf_ppn;
+  logic [PERM_W-1:0]  dtlb_walk_resp_leaf_perm;
+  logic [LVL_W-1:0]   dtlb_walk_resp_leaf_level;
+  logic [PPN_BITS-1:0] dtlb_walk_req_root_ppn;
   logic [XLEN_BITS-1:0] dcache2lsu_load_resps_data [NLD_];
-  logic [1:0]  dcache2lsu_load_resps_replay [NLD_];
-  logic [31:0] dcache2lsu_load_resps_req_id [NLD_];
-  logic        dcache2lsu_load_resps_valid [NLD_];
-  logic        dcache2lsu_load_retry_busy [NLD_];
-  logic        dcache2lsu_store_retry_busy [NST_];
-  logic        dcache2lsu_mshr_fill;
-  logic [25:0] dcache2lsu_mshr_fill_line;
-  logic [1:0]  dcache2lsu_store_resps_replay [NST_];
-  logic [31:0] dcache2lsu_store_resps_req_id [NST_];
-  logic        dcache2lsu_store_resps_valid [NST_];
-  logic [31:0] lsu2dcache_load_ports_addr [NLD_];
-  logic [30:0] lsu2dcache_load_ports_req_id [NLD_];
-  logic        lsu2dcache_load_ports_replay [NLD_];
-  logic [31:0] lsu2dcache_load_ports_pc [NLD_];
-  logic [38:0] lsu2dcache_load_ports_va [NLD_];
-  logic [NLD_-1:0] pf_xq_v, pf_xq_llc, pf_xans_v, pf_xans_llc;
-  logic [1:0]  pf_xans_vcolor [NLD_];
-  logic [38:0] pf_xq_va [NLD_];
-  logic [2:0]  pf_xq_pop;
-  logic [25:0] pf_xans_line [NLD_];
-  logic        lsu2dcache_load_ports_valid [NLD_];
-  logic        lsu2dcache_load_ports_tlb_ok [NLD_];
-  logic [31:0]           lsu2dcache_store_ports_addr [NST_];
+  logic [1:0]         dcache2lsu_load_resps_replay [NLD_];
+  logic [31:0]        dcache2lsu_load_resps_req_id [NLD_];
+  logic               dcache2lsu_load_resps_valid [NLD_];
+  logic               dcache2lsu_load_retry_busy [NLD_];
+  logic               dcache2lsu_store_retry_busy [NST_];
+  logic               dcache2lsu_mshr_fill;
+  logic [PA_LINE_BITS-1:0] dcache2lsu_mshr_fill_line;
+  logic [1:0]         dcache2lsu_store_resps_replay [NST_];
+  logic [31:0]        dcache2lsu_store_resps_req_id [NST_];
+  logic               dcache2lsu_store_resps_valid [NST_];
+  logic [PA_BITS-1:0] lsu2dcache_load_ports_addr [NLD_];
+  logic [30:0]        lsu2dcache_load_ports_req_id [NLD_];
+  logic               lsu2dcache_load_ports_replay [NLD_];
+  logic [31:0]        lsu2dcache_load_ports_pc [NLD_];
+  logic [38:0]        lsu2dcache_load_ports_va [NLD_];
+  logic [NLD_-1:0]    pf_xq_v, pf_xq_llc, pf_xans_v, pf_xans_llc;
+  logic [1:0]         pf_xans_vcolor [NLD_];
+  logic [38:0]        pf_xq_va [NLD_];
+  logic [2:0]         pf_xq_pop;
+  logic [PA_LINE_BITS-1:0] pf_xans_line [NLD_];
+  logic               lsu2dcache_load_ports_valid [NLD_];
+  logic               lsu2dcache_load_ports_tlb_ok [NLD_];
+  logic [PA_BITS-1:0]    lsu2dcache_store_ports_addr [NST_];
   logic [1:0]            lsu2dcache_store_ports_vcolor [NST_];
   logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [NST_];
   logic [5:0]            lsu2dcache_store_ports_req_id [NST_];
   logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [NST_];
   logic                  lsu2dcache_store_ports_valid [NST_];
-  logic        peripheral_req_is_mmio, peripheral_req_wen;
-  logic [31:0] peripheral_req_mmio_addr;
+  logic               peripheral_req_is_mmio, peripheral_req_wen;
+  logic [PA_BITS-1:0] peripheral_req_mmio_addr;
   logic [2:0]  peripheral_req_mmio_func3;
   logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata;
   logic        peripheral_resp_is_mmio, peripheral_resp_ready;
@@ -315,13 +316,14 @@ module core_tile
   logic        rt_ptw_event_valid, rt_ptw_wakeup_walk, rt_ptw_grant_valid;
   logic [XLEN_BITS-1:0] rt_ptw_event_data;
   logic [PT_ID_W-1:0] rt_ptw_event_req_id, rt_ptw_grant_req_id;
-  logic        rt_dc_ld_valid [NLD_], rt_dc_ld_tlb_ok [NLD_];
-  logic [31:0] rt_dc_ld_addr [NLD_], rt_dc_ld_id [NLD_];
-  logic        rt_dc_ld_replay [NLD_];
-  logic [31:0] rt_dc_ld_pc [NLD_];
-  logic [38:0] rt_dc_ld_va [NLD_];
+  logic               rt_dc_ld_valid [NLD_], rt_dc_ld_tlb_ok [NLD_];
+  logic [PA_BITS-1:0] rt_dc_ld_addr [NLD_];
+  logic [31:0]        rt_dc_ld_id [NLD_];
+  logic               rt_dc_ld_replay [NLD_];
+  logic [31:0]        rt_dc_ld_pc [NLD_];
+  logic [38:0]        rt_dc_ld_va [NLD_];
   logic                  rt_dc_st_valid [NST_];
-  logic [31:0]           rt_dc_st_addr [NST_];
+  logic [PA_BITS-1:0]    rt_dc_st_addr [NST_];
   logic [1:0]            rt_dc_st_vcolor [NST_];
   logic [ST_DATA_W-1:0]  rt_dc_st_data [NST_];
   logic [ST_STRB_W-1:0]  rt_dc_st_strb [NST_];
@@ -336,18 +338,18 @@ module core_tile
   logic        dc_st_resp_valid [NST_];
   logic [1:0]  dc_st_resp_replay [NST_];
   logic [31:0] dc_st_resp_id [NST_];
-  logic        dc_mshr_fill;
-  logic [31:0] dc_mshr_fill_addr;
-  logic        dc_dirty_evict_valid;
+  logic               dc_mshr_fill;
+  logic [PA_BITS-1:0] dc_mshr_fill_addr;
+  logic               dc_dirty_evict_valid;
   logic [FILL_LINE_W-1:0] dc_dirty_evict_line;
   logic [DCACHE_WB_ENTRIES-1:0] dc_wb_valid_mask;
   logic [FILL_LINE_W-1:0] dc_wb_line_addr [DCACHE_WB_ENTRIES];
 
   // ptw_walk -> route, route <-> L2 (MASTER_PTW_R)
-  logic        pw_issue_walk_read;
-  logic [31:0] pw_walk_read_addr;
-  logic        ptw_axi_req_valid, ptw_axi_resp_ready, ptw_axi_req_accepted, ptw_axi_resp_valid;
-  logic [31:0] ptw_axi_req_addr;
+  logic               pw_issue_walk_read;
+  logic [PA_BITS-1:0] pw_walk_read_addr;
+  logic               ptw_axi_req_valid, ptw_axi_resp_ready, ptw_axi_req_accepted, ptw_axi_resp_valid;
+  logic [PA_BITS-1:0] ptw_axi_req_addr;
   logic [3:0]  ptw_axi_req_id;
   logic [511:0] ptw_axi_resp_data;
 
@@ -363,7 +365,7 @@ module core_tile
     .dcache_wb_line_addr(dc_wb_line_addr),
     .dcache_resp_store_valid(dc_st_resp_valid), .dcache_resp_store_req_id(dc_st_resp_id),
     .dcache_resp_store_replay(dc_st_resp_replay),
-    .dcache_resp_mshr_fill(dc_mshr_fill), .dcache_resp_mshr_fill_line(dc_mshr_fill_addr[31:6]),
+    .dcache_resp_mshr_fill(dc_mshr_fill), .dcache_resp_mshr_fill_line(dc_mshr_fill_addr[PA_BITS-1:6]),
     .lsu_req_load_valid(lsu2dcache_load_ports_valid),
     .lsu_req_load_tlb_ok(lsu2dcache_load_ports_tlb_ok),
     .lsu_req_load_addr(lsu2dcache_load_ports_addr),
@@ -460,12 +462,12 @@ module core_tile
   assign itlb_walk_resp_leaf_level = pw_c_resp_level[1];
 
   // ======================= dcache =======================
-  logic        mshr_req_valid, mshr_resp_ready, wb_req_valid;
-  logic [31:0] mshr_req_addr, wb_req_addr;
+  logic                    mshr_req_valid, mshr_resp_ready, wb_req_valid;
+  logic [PA_BITS-1:0]      mshr_req_addr, wb_req_addr;
   logic [dcache_pkg::MSHR_IDW-1:0] mshr_req_id;
-  logic [11:0] mshr_req_pc_hash;
-  logic        dc_ext_pf_valid;
-  logic [25:0] dc_ext_pf_line;
+  logic [11:0]             mshr_req_pc_hash;
+  logic                    dc_ext_pf_valid;
+  logic [PA_LINE_BITS-1:0] dc_ext_pf_line;
   logic [31:0] wb_req_data [DCACHE_WORD_NUM];
   logic [31:0] mshr_resp_data [DCACHE_WORD_NUM];
 
@@ -509,8 +511,9 @@ module core_tile
   );
 
   // ======================= peripheral_axi / external AXI4 MMIO + hold =======================
-  logic        pa_rd_valid, pa_rd_resp_ready, pa_wr_valid, pa_wr_resp_ready;
-  logic [31:0] pa_rd_addr, pa_wr_addr, pa_wr_wdata;
+  logic               pa_rd_valid, pa_rd_resp_ready, pa_wr_valid, pa_wr_resp_ready;
+  logic [PA_BITS-1:0] pa_rd_addr, pa_wr_addr;
+  logic [31:0]        pa_wr_wdata;
   logic [PA_SIZE_W-1:0] pa_rd_size, pa_wr_size;
   logic [3:0]  pa_wr_wstrb;
 

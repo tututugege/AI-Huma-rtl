@@ -12,16 +12,16 @@ module soc_clint import soc_axi_pkg::*; (
   output logic        msip,
   output logic [63:0] mtime_o,
   // 64-bit AXI4-Lite slave
-  input  logic        s_arvalid,
-  output logic        s_arready,
-  input  logic [31:0] s_araddr,
-  output logic        s_rvalid,
-  input  logic        s_rready,
-  output logic [63:0] s_rdata,
-  output logic [1:0]  s_rresp,
-  input  logic        s_awvalid,
-  output logic        s_awready,
-  input  logic [31:0] s_awaddr,
+  input  logic                   s_arvalid,
+  output logic                   s_arready,
+  input  logic [AXI4_ADDR_W-1:0] s_araddr,
+  output logic                   s_rvalid,
+  input  logic                   s_rready,
+  output logic [63:0]            s_rdata,
+  output logic [1:0]             s_rresp,
+  input  logic                   s_awvalid,
+  output logic                   s_awready,
+  input  logic [AXI4_ADDR_W-1:0] s_awaddr,
   input  logic        s_wvalid,
   output logic        s_wready,
   input  logic [63:0] s_wdata,
@@ -39,14 +39,14 @@ module soc_clint import soc_axi_pkg::*; (
   logic        rvalid_q, rvalid_d;
   logic [63:0] rdata_q, rdata_d;
   logic        bvalid_q, bvalid_d;
-  logic        aw_v_q, aw_v_d, w_v_q, w_v_d;
-  logic [31:3] aw_addr_q, aw_addr_d;
-  logic [63:0] w_data_q, w_data_d;
-  logic [7:0]  w_strb_q, w_strb_d;
+  logic                   aw_v_q, aw_v_d, w_v_q, w_v_d;
+  logic [AXI4_ADDR_W-1:3] aw_addr_q, aw_addr_d;
+  logic [63:0]            w_data_q, w_data_d;
+  logic [7:0]             w_strb_q, w_strb_d;
 
   // Decode register target: 0=none, 1=mtime, 2=mtimecmp, 3=msip, 4=rtc_cfg
-  function automatic logic [2:0] dec_reg(input logic [31:3] addr);
-    if (addr[31:12] == 20'h1FD0E) begin
+  function automatic logic [2:0] dec_reg(input logic [AXI4_ADDR_W-1:3] addr);
+    if (addr[AXI4_ADDR_W-1:12] == (AXI4_ADDR_W-12)'(20'h1FD0E)) begin
       case (addr[11:3])
         9'h000:  return 3'd1;   // mtime
         9'h001:  return 3'd2;   // mtimecmp
@@ -82,7 +82,7 @@ module soc_clint import soc_axi_pkg::*; (
     if (rvalid_q && s_rready) rvalid_d = 1'b0;
     if (s_arvalid && s_arready) begin
       rvalid_d = 1'b1;
-      case (dec_reg(s_araddr[31:3]))
+      case (dec_reg(s_araddr[AXI4_ADDR_W-1:3]))
         3'd1:    rdata_d = mtime_q;
         3'd2:    rdata_d = mtimecmp_q;
         3'd3:    rdata_d = {63'd0, msip_q};
@@ -93,8 +93,8 @@ module soc_clint import soc_axi_pkg::*; (
   end
 
   always_comb begin
-    logic        aw_fire, w_fire, wr_go;
-    logic [31:3] wr_addr;
+    logic                   aw_fire, w_fire, wr_go;
+    logic [AXI4_ADDR_W-1:3] wr_addr;
     logic [63:0] wr_data;
     logic [7:0]  wr_strb;
     aw_v_d      = aw_v_q;
@@ -111,11 +111,11 @@ module soc_clint import soc_axi_pkg::*; (
     if (bvalid_q && s_bready) bvalid_d = 1'b0;
     aw_fire = s_awvalid && s_awready;
     w_fire  = s_wvalid  && s_wready;
-    if (aw_fire) begin aw_v_d = 1'b1; aw_addr_d = s_awaddr[31:3]; end
+    if (aw_fire) begin aw_v_d = 1'b1; aw_addr_d = s_awaddr[AXI4_ADDR_W-1:3]; end
     if (w_fire)  begin w_v_d  = 1'b1; w_data_d  = s_wdata; w_strb_d = s_wstrb; end
 
     wr_go   = (aw_v_q || aw_fire) && (w_v_q || w_fire) && !bvalid_q;
-    wr_addr = aw_v_q ? aw_addr_q : s_awaddr[31:3];
+    wr_addr = aw_v_q ? aw_addr_q : s_awaddr[AXI4_ADDR_W-1:3];
     wr_data = w_v_q  ? w_data_q  : s_wdata;
     wr_strb = w_v_q  ? w_strb_q  : s_wstrb;
     if (wr_go) begin

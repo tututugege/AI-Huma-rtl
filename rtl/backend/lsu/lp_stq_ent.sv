@@ -21,7 +21,7 @@ module lp_stq_ent
   input  logic                wb_go,
   input  logic                sc_go,             // an SC (not faulting) is written back: verdict from the reservation
   input  logic                rsv_valid,
-  input  logic [31:0]         rsv_addr,
+  input  logic [PA_BITS-1:0]  rsv_addr,
   // P6 STD / STA
   input  lp_std_t             sdw [NSD],
   input  lp_agu_st_t          sta [NST],
@@ -57,9 +57,9 @@ module lp_stq_ent
   logic [MDPW-1:0]      mdp_q;
   logic [XLEN_BITS-1:39] va_ext_q;   // vaddr[63:39] (exact across fence/cancel tl_miss)
   logic [26:0]          va_hi_q;     // vaddr[38:12]
-  logic [19:0]          pa_hi_q;     // paddr[31:12]
+  logic [PPN_BITS-1:0]  pa_hi_q;     // paddr[PA_BITS-1:12]
   logic [11:0]          off_q;       // shared page offset: vaddr[11:0] == paddr[11:0]
-  logic                 pa_ovf_q;    // 1 when BARE-mode va_hi_nz clamped paddr to 32'h7fff_ffff (mmio=1)
+  logic                 pa_ovf_q;    // 1 when BARE-mode va_hi_nz clamped paddr to PA_BITS'(32'h7fff_ffff) (mmio=1)
   logic [XLEN_BITS-1:0] data_q;
   logic [1:0]           f3_q;        // func3[1:0] (store/AMO width; func3[2] is unused)
   logic [PRFW-1:0]      dest_preg_q;
@@ -67,7 +67,7 @@ module lp_stq_ent
   logic                 rob_flag_q;
 
   logic [XLEN_BITS-1:0] ent_vaddr;
-  logic [31:0]          ent_paddr;
+  logic [PA_BITS-1:0]   ent_paddr;
   assign ent_vaddr = {va_ext_q, va_hi_q, off_q};
   assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
 
@@ -125,7 +125,7 @@ module lp_stq_ent
   logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
   logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
   logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
-  logic [19:0]          tl_pa_hi_mux, pa_hi6, pa_hi8;
+  logic [PPN_BITS-1:0]  tl_pa_hi_mux, pa_hi6, pa_hi8;
   logic [11:0]          tl_pa_lo_mux;
   logic                 tl_mmio_mux, pa_ovf6, pa_ovf8;
   logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
@@ -168,10 +168,10 @@ module lp_stq_ent
     f3_6    = sa_any ? sta_s.func3[1:0]   : f3_q;
     lrsc6   = sa_any ? sta_s.sc           : lrsc_q;
     pa6     = sa_any ? 1'b0               : pa_v_q;
-    pa_hi6  = sa_any ? 20'd0              : pa_hi_q;
+    pa_hi6  = sa_any ? PPN_BITS'(0)       : pa_hi_q;
     pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
 
-    // Pre-DTLB enables & tl_tgt-selected 20-bit PPN (early from s1_stq_oh & local FF state)
+    // Pre-DTLB enables & tl_tgt-selected PPN (early from s1_stq_oh & local FF state)
     can_wbp_hit  = data_v6 && !wbp6 && !wbd5;
     can_wbp_pf   = !wbp6 && !wbd5;
     en_wbp_hit   = tl_tgt & {NST{can_wbp_hit}};
@@ -179,7 +179,7 @@ module lp_stq_ent
     tl_pa_hi_mux = '0;
     tl_pa_lo_mux = '0;
     for (int k = 0; k < NST; k++) begin
-      tl_pa_hi_mux = tl_pa_hi_mux | ({20{tl_tgt[k]}} & tl[k].paddr[31:12]);
+      tl_pa_hi_mux = tl_pa_hi_mux | ({PPN_BITS{tl_tgt[k]}} & tl[k].paddr[PA_BITS-1:12]);
       tl_pa_lo_mux = tl_pa_lo_mux | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);
     end
     tl_mmio_mux = |(tl_tgt & tl_mmio_v);
@@ -194,7 +194,7 @@ module lp_stq_ent
     trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
     pa8     = pa6 | any_tl_hit;
     pa_hi8  = any_tl_hit ? tl_pa_hi_mux : pa_hi6;
-    pa_ovf8 = any_tl_hit ? (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == 32'h7fff_ffff)) : pa_ovf6;
+    pa_ovf8 = any_tl_hit ? (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == PA_BITS'(32'h7fff_ffff))) : pa_ovf6;
     mmio8   = any_tl_hit ? tl_mmio_mux  : mmio_q;
     pf8     = pf_q | any_tl_pf;
     ma8     = ma_q | any_tl_ma;
@@ -298,7 +298,7 @@ module lp_stq_ent
   logic [XLEN_BITS-1:0] vaddr6;
   assign vaddr6 = {va_ext6, va_hi6, voff6};
   assert property (@(posedge clk) disable iff (!rst_n)
-    (!al_v && any_tl_hit && !(tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == 32'h7fff_ffff))) |->
+    (!al_v && any_tl_hit && !(tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == PA_BITS'(32'h7fff_ffff)))) |->
       ((vaddr6[XLEN_BITS-1:39] == {25{vaddr6[38]}}) && (tl_pa_lo_mux == voff6)))
     else $error("[lp_stq_ent %0d] F6 invariant violated on tl_hit: va=%h pa_lo=%h", IDX, vaddr6, tl_pa_lo_mux);
   assert property (@(posedge clk) disable iff (!rst_n)

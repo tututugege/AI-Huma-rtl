@@ -84,7 +84,7 @@ module lp_ldq
   output logic [LQ-1:0]       rdy9,
   output logic                mi_v,
   output logic [LQW-1:0]      mi_idx,
-  output logic [31:0]         mi_addr,
+  output logic [PA_BITS-1:0]  mi_addr,
   output logic [2:0]          mi_func3
 );
 

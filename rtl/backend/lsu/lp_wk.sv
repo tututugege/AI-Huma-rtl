@@ -13,7 +13,7 @@ module lp_wk
   input  logic [2:0]          cause,
   input  logic [SQW-1:0]      blk,
   input  logic [11:0]         l_voff,
-  input  logic [31:0]         l_paddr,
+  input  logic [PA_BITS-1:0]  l_paddr,
   input  logic [2:0]          l_func3,
   input  logic [SQ-1:0]       ev_sta,
   input  logic [SQ-1:0]       ev_data,

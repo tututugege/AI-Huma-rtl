@@ -3,6 +3,7 @@
 // Functional coverage points of the DCache domain (which of the C++ paths listed in docs/modules/dcache.md
 // section 5 the lock-step runs reach).  Simulation only (counted by `verilator --coverage-user`); no state.
 module dcache_cover
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
   import memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
@@ -12,7 +13,7 @@ module dcache_cover
   input  logic [CNT_W-1:0]     wb_free,
   input  logic [NSLOT-1:0]     slot_valid,
   input  logic [NSLOT-1:0]     slot_replayed,
-  input  logic [31:0]          slot_addr [NSLOT],
+  input  logic [PA_BITS-1:0]   slot_addr [NSLOT],
   input  logic [NSLOT-1:0]     retry_issue,
   input  logic [NSLOT-1:0]     pend_valid,
   input  logic                 s2f_valid,

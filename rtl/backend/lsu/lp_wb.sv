@@ -27,7 +27,7 @@ module lp_wb
   input  logic [SQ-1:0]       alive_w,
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                rsv_valid,
-  input  logic [31:0]         rsv_addr,
+  input  logic [PA_BITS-1:0]  rsv_addr,
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,
@@ -55,12 +55,12 @@ module lp_wb
   output logic [NST-1:0]      sta_ma,
   // LR/SC reservation effects (in order: direct LR arms, SC clears, WBP LR arms)
   output logic                lr1_v,
-  output logic [31:0]         lr1_addr,
+  output logic [PA_BITS-1:0]  lr1_addr,
   output logic [ROBW-1:0]     lr1_rob_idx,
   output logic                lr1_rob_flag,
   output logic                sc_clr,
   output logic                lr2_v,
-  output logic [31:0]         lr2_addr,
+  output logic [PA_BITS-1:0]  lr2_addr,
   output logic [ROBW-1:0]     lr2_rob_idx,
   output logic                lr2_rob_flag
 );
@@ -245,7 +245,7 @@ module lp_wb
   typedef struct packed {
     logic [XLEN_BITS-1:0] res;
     logic [XLEN_BITS-1:0] vaddr;
-    logic [31:0]          paddr;
+    logic [PA_BITS-1:0]   paddr;
     logic [PRFW-1:0]      dest_preg;
     logic [ROBW-1:0]      rob_idx;
     logic                 rob_flag;
@@ -327,7 +327,7 @@ module lp_wb
   // where l3_ent.pf==1 selects vaddr). Uses hierarchical 4xWBGW + 4->1 one-hot mux directly from FF wbd_idx[p].
   typedef struct packed {
     logic [XLEN_BITS-1:0] vaddr;
-    logic [31:0]          paddr;
+    logic [PA_BITS-1:0]   paddr;
     logic [PRFW-1:0]      dest_preg;
     logic [ROBW-1:0]      rob_idx;
     logic                 rob_flag;

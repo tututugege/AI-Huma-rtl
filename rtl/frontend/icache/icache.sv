@@ -60,16 +60,16 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   output logic [3:0]  b_actual_n,
   output logic [15:0] b_half [FETCH_WIDTH],
   output logic mem_req_valid,
-  output logic [31:0] mem_req_addr,
+  output logic [PA_BITS-1:0] mem_req_addr,
   output logic [7:0]  mem_req_total_size,
   output logic mem_req_bypass,
   output logic [3:0]  mem_req_id,
   output logic mem_resp_ready,
   output logic dc_req_valid,
-  output logic [31:0] dc_req_addr,
+  output logic [PA_BITS-1:0] dc_req_addr,
   output logic ptw_walk_req_valid,
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
-  output logic [21:0] ptw_walk_req_root_ppn,
+  output logic [PPN_W-1:0] ptw_walk_req_root_ppn,
   output logic ptw_walk_resp_consumed,
   output logic ptw_walk_flush
 );
@@ -90,9 +90,9 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   logic ppn_valid, page_fault, f0_resp_valid, f0_from_sram, f0_resp_pf, f0_resp_single;
   logic r_req_valid_o, demand_idle_req, demand_mem_req_step0, demand_dc_busy, ctl_probe_inflight, demand_miss_txv;
   logic dc_chan_busy_q, dc_chan_busy_d, dc_orphan;
-  logic [25:0] demand_miss_line;
+  logic [PA_LINE_BITS-1:0] demand_miss_line;
   logic ctl_mem_req_valid, ctl_mem_req_bypass, ctl_mem_resp_ready, ctl_dc_req_valid;
-  logic [31:0] ctl_mem_req_addr, ctl_dc_req_addr, fdip_req_addr, fdip_dc_req_addr, peek_fdip_paddr;
+  logic [PA_BITS-1:0] ctl_mem_req_addr, ctl_dc_req_addr, fdip_req_addr, fdip_dc_req_addr, peek_fdip_paddr;
   logic [7:0] ctl_mem_req_total_size;
   logic [3:0] ctl_mem_req_id, fdip_req_id;
   logic fdip_acc, fdip_rsp, fdip_rsp_raw, fdip_busy_req, fdip_probe_busy, fdip_fb_busy;
@@ -154,7 +154,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     f0_a_len     = f0_straddle ? 4'((7'd64 - {1'b0, f0_pc[5:0]}) >> 1) : 4'd0;
     f0_b_nwords  = f0_straddle ? (4'd0 - f0_a_len) : (f0_tail ? 4'd1 : 4'd0);
     f0_b_addr    = {arr_rd_pc[XLEN_BITS-1:12], arr_rd_pc[11:6] + 6'd1, 6'd0};
-    f0_b_pa_ok   = f0_ppn[IC_TAG_W-1];
+    f0_b_pa_ok   = |f0_ppn[IC_TAG_W-1:19];
     f0_b_en      = f0_from_sram && f0_b_need && f0_b_pa_ok;
     b_miss_en = f0_b_en && !arr_b_hit;
 
@@ -208,8 +208,8 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   // W1 & W12: 1-cycle registered icache -> mem_route DCache probe output channel (pure-FF dc_req_valid/dc_req_addr)
   // Plus 1-bit dc_chan_busy_q / dc_orphan coherence guard: blocks new demand/FDIP probe launch while a killed
   // demand probe is still draining in mem_route (prevents stale dc_resp_miss from aliasing onto a new probe!).
-  logic        dc_req_v_q, dc_req_v_d;
-  logic [31:0] dc_req_addr_q, dc_req_addr_d;
+  logic               dc_req_v_q, dc_req_v_d;
+  logic [PA_BITS-1:0] dc_req_addr_q, dc_req_addr_d;
 
   assign dc_orphan      = dc_chan_busy_q && !ctl_probe_inflight && !fdip_probe_busy;
   assign dc_chan_busy_d = dc_req_v_d ? 1'b1 : (dc_resp_valid ? 1'b0 : dc_chan_busy_q);
@@ -217,7 +217,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       dc_req_v_q     <= 1'b0;
-      dc_req_addr_q  <= 32'd0;
+      dc_req_addr_q  <= '0;
       dc_chan_busy_q <= 1'b0;
     end else begin
       dc_req_v_q     <= dc_req_v_d;
@@ -297,7 +297,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   assign ic_inflight       = {1'b0, f1_q.valid} + {1'b0, r_req_valid_o};
 
   logic unused_ic;
-  assign unused_ic = ^{f0_ppn[IC_TAG_W-2:0],
+  assign unused_ic = ^{f0_ppn[18:0],
                        arr_rd_pc[XLEN_BITS-1:IC_OFF_W], arr_rd_pc[IC_OFF_W-2:0]};
 
 endmodule

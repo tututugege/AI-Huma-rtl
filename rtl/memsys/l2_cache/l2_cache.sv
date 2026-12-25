@@ -19,8 +19,8 @@ module l2_cache
   input  sram_cfg_t                sram_cfg,
 `endif
   // Upstream 4 read master ports
-  input  logic         m_rd_valid      [L2_NR],
-  input  logic [31:0]  m_rd_addr       [L2_NR],
+  input  logic               m_rd_valid      [L2_NR],
+  input  logic [L2_PA_W-1:0] m_rd_addr       [L2_NR],
   input  logic [7:0]   m_rd_size       [L2_NR],
   input  logic [3:0]   m_rd_id         [L2_NR],
   input  logic         m_rd_bypass     [L2_NR],
@@ -38,8 +38,8 @@ module l2_cache
   output logic [3:0]   m_rd_resp_id    [L2_NR],
   output logic [511:0] m_rd_resp_data  [L2_NR],
   // Upstream 2 write master ports
-  input  logic         m_wr_valid      [L2_NW],
-  input  logic [31:0]  m_wr_addr       [L2_NW],
+  input  logic               m_wr_valid      [L2_NW],
+  input  logic [L2_PA_W-1:0] m_wr_addr       [L2_NW],
   input  logic [511:0] m_wr_data       [L2_NW],
   input  logic [63:0]  m_wr_strb       [L2_NW],
   input  logic [7:0]   m_wr_size       [L2_NW],
@@ -62,14 +62,14 @@ module l2_cache
   input  logic         d_bvalid,
   input  logic [5:0]   d_bid,
   input  logic [1:0]   d_bresp,
-  output logic         d_arvalid,
-  output logic [5:0]   d_arid,
-  output logic [31:0]  d_araddr,
-  output logic [7:0]   d_arlen,
-  output logic         d_rready,
-  output logic         d_awvalid,
-  output logic [5:0]   d_awid,
-  output logic [31:0]  d_awaddr,
+  output logic               d_arvalid,
+  output logic [5:0]         d_arid,
+  output logic [L2_PA_W-1:0] d_araddr,
+  output logic [7:0]         d_arlen,
+  output logic               d_rready,
+  output logic               d_awvalid,
+  output logic [5:0]         d_awid,
+  output logic [L2_PA_W-1:0] d_awaddr,
   output logic [7:0]   d_awlen,
   output logic         d_wvalid,
   output logic [255:0] d_wdata,
@@ -82,22 +82,22 @@ module l2_cache
   // Types & State Registers
   // =========================================================================
   typedef struct packed {
-    logic        v;
-    logic [31:0] addr;
-    logic [7:0]  total_size;
-    logic [3:0]  id;
-    logic        bypass;
-    logic [11:0] pc_hash;
+    logic               v;
+    logic [L2_PA_W-1:0] addr;
+    logic [7:0]         total_size;
+    logic [3:0]         id;
+    logic               bypass;
+    logic [11:0]        pc_hash;
   } up_rd_slot_t;
 
   typedef struct packed {
-    logic         v;
-    logic [31:0]  addr;
-    logic [7:0]   total_size;
-    logic [3:0]   id;
-    logic         bypass;
-    logic [511:0] wdata;
-    logic [63:0]  wstrb;
+    logic               v;
+    logic [L2_PA_W-1:0] addr;
+    logic [7:0]         total_size;
+    logic [3:0]         id;
+    logic               bypass;
+    logic [511:0]       wdata;
+    logic [63:0]        wstrb;
   } up_wr_slot_t;
 
   typedef struct packed {
@@ -119,7 +119,7 @@ module l2_cache
     logic                 v;
     logic [L2_BANK_W-1:0] bank;
     logic [L2_MSHR_W-1:0] slot;
-    logic [31:0]          addr;
+    logic [L2_PA_W-1:0]   addr;
     logic                 len;
     logic                 is_bypass;
   } dn_ar_t;
@@ -130,7 +130,7 @@ module l2_cache
     logic                 w_done;
     logic [L2_BANK_W-1:0] bank;
     logic [L2_VQD_W-1:0]  slot;
-    logic [31:0]          addr;
+    logic [L2_PA_W-1:0]   addr;
     logic                 len;
     logic                 beat;
     logic                 is_bypass;
@@ -203,12 +203,12 @@ module l2_cache
   logic                 bk_ar_cand_v     [L2_BANKS];
   logic [1:0]           bk_ar_cand_prio  [L2_BANKS];
   logic [L2_MSHR_W-1:0] bk_ar_cand_slot  [L2_BANKS];
-  logic [31:0]          bk_ar_cand_addr  [L2_BANKS];
+  logic [L2_PA_W-1:0]   bk_ar_cand_addr  [L2_BANKS];
   logic                 bk_ar_cand_len   [L2_BANKS];
   logic                 bk_ar_cand_byp   [L2_BANKS];
   logic                 bk_aw_cand_v     [L2_BANKS];
   logic [L2_VQD_W-1:0]  bk_aw_cand_slot  [L2_BANKS];
-  logic [31:0]          bk_aw_cand_addr  [L2_BANKS];
+  logic [L2_PA_W-1:0]   bk_aw_cand_addr  [L2_BANKS];
   logic                 bk_aw_cand_len   [L2_BANKS];
   logic                 bk_aw_cand_byp   [L2_BANKS];
   logic                 bk_dn_b_is_byp   [L2_BANKS];
@@ -316,15 +316,17 @@ module l2_cache
   // Downstream DDR/L3 AXI4 master outputs (Moore)
   assign d_arvalid = dn_ar_q.v;
   assign d_arid    = dn_ar_q.v ? {1'b0, dn_ar_q.bank, dn_ar_q.slot} : 6'd0;
-  assign d_araddr  = dn_ar_q.v ? ((dn_ar_q.is_bypass && !dn_ar_q.len) ? {dn_ar_q.addr[31:5], 5'd0} : dn_ar_q.addr)
-                               : 32'd0;
+  assign d_araddr  = dn_ar_q.v
+                     ? ((dn_ar_q.is_bypass && !dn_ar_q.len) ? {dn_ar_q.addr[L2_PA_W-1:5], 5'd0} : dn_ar_q.addr)
+                     : '0;
   assign d_arlen   = dn_ar_q.v ? {7'd0, dn_ar_q.len} : 8'd0;
   assign d_rready  = 1'b1;
 
   assign d_awvalid = dn_wr_q.act && !dn_wr_q.aw_done;
   assign d_awid    = d_awvalid ? {1'b0, dn_wr_q.bank, 1'b0, dn_wr_q.slot} : 6'd0;
-  assign d_awaddr  = d_awvalid ? ((dn_wr_q.is_bypass && !dn_wr_q.len) ? {dn_wr_q.addr[31:5], 5'd0} : dn_wr_q.addr)
-                               : 32'd0;
+  assign d_awaddr  = d_awvalid
+                     ? ((dn_wr_q.is_bypass && !dn_wr_q.len) ? {dn_wr_q.addr[L2_PA_W-1:5], 5'd0} : dn_wr_q.addr)
+                     : '0;
   assign d_awlen   = d_awvalid ? {7'd0, dn_wr_q.len} : 8'd0;
 
   assign d_wvalid  = dn_wr_q.act && dn_wr_q.aw_done && !dn_wr_q.w_done;
@@ -783,7 +785,7 @@ module l2_cache
     .trig_line   (ev_trig_line_q),
     .trig_pch    (ev_trig_pch_q),
     .evict_v     (ev_evict_v),
-    .evict_reg   (ev_evict_line[25:6]),
+    .evict_reg   (ev_evict_line[L2_LINE_W-1:6]),
     .q_empty     (bg_empty),
     .q_head_line (bg_head)
   );
@@ -840,7 +842,7 @@ module l2_cache
       if (up_wr_q[w].v) begin
         full_cacheable = !up_wr_q[w].bypass && (up_wr_q[w].total_size == 8'd63) &&
                          (up_wr_q[w].addr[5:0] == 6'd0) && (&up_wr_q[w].wstrb) &&
-                         l2_ram_line_ok(up_wr_q[w].addr[31:6]);
+                         l2_ram_line_ok(up_wr_q[w].addr[L2_PA_W-1:6]);
         wb         = l2_bank_of(up_wr_q[w].addr);
         can_push   = (wr_cnt_cur[wb] < 3'(L2_WRQ_N));
         can_post_b = !full_cacheable || (up_b_cnt_q[w] < 5'(L2_UP_BQ_N - 1));
@@ -869,10 +871,10 @@ module l2_cache
       if (up_rd_q[m_rr].v) begin
         wr_haz = 1'b0;
         for (int w = 0; w < L2_NW; w++) begin
-          if (up_wr_q[w].v && (up_wr_q[w].addr[31:6] == up_rd_q[m_rr].addr[31:6])) wr_haz = 1'b1;
+          if (up_wr_q[w].v && (up_wr_q[w].addr[L2_PA_W-1:6] == up_rd_q[m_rr].addr[L2_PA_W-1:6])) wr_haz = 1'b1;
         end
         cacheable = !up_rd_q[m_rr].bypass && (up_rd_q[m_rr].total_size == 8'd63) &&
-                    (up_rd_q[m_rr].addr[5:0] == 6'd0) && l2_ram_line_ok(up_rd_q[m_rr].addr[31:6]);
+                    (up_rd_q[m_rr].addr[5:0] == 6'd0) && l2_ram_line_ok(up_rd_q[m_rr].addr[L2_PA_W-1:6]);
         rb = l2_bank_of(up_rd_q[m_rr].addr);
         if (!wr_haz) begin
           if ((m_rr == 2'(L2_M_PTW_R)) && cacheable) begin

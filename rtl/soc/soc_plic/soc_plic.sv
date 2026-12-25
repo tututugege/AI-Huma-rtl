@@ -19,14 +19,14 @@ module soc_plic import soc_axi_pkg::*; import soc_pkg::*; (
   // 64-bit AXI4-Lite slave
   input  logic                    s_arvalid,
   output logic                    s_arready,
-  input  logic [31:0]             s_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  s_araddr,
   output logic                    s_rvalid,
   input  logic                    s_rready,
   output logic [63:0]             s_rdata,
   output logic [1:0]              s_rresp,
   input  logic                    s_awvalid,
   output logic                    s_awready,
-  input  logic [31:0]             s_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  s_awaddr,
   input  logic                    s_wvalid,
   output logic                    s_wready,
   input  logic [63:0]             s_wdata,
@@ -219,8 +219,8 @@ module soc_plic import soc_axi_pkg::*; import soc_pkg::*; (
     end
   end
 
-  logic [18:0] unused_addr;
-  assign unused_addr = {s_araddr[31:24], s_awaddr[31:24], s_awaddr[2:0]};
+  logic [2*(AXI4_ADDR_W-24)+3-1:0] unused_addr;
+  assign unused_addr = {s_araddr[AXI4_ADDR_W-1:24], s_awaddr[AXI4_ADDR_W-1:24], s_awaddr[2:0]};
 
 endmodule
 

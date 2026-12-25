@@ -13,7 +13,7 @@ module peripheral_axi_ctl import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   // LSU request
   input  logic        req_is_mmio,
   input  logic        req_wen,
-  input  logic [31:0] req_addr,
+  input  logic [PA_BITS-1:0] req_addr,
   input  logic [XLEN_BITS-1:0] req_wdata,
   input  logic [2:0]  req_func3,
   // environment
@@ -36,22 +36,22 @@ module peripheral_axi_ctl import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   output logic        resp_is_mmio,
   output logic [XLEN_BITS-1:0] resp_rdata,
   output logic        axi_rd_req_valid,
-  output logic [31:0] axi_rd_req_addr,
+  output logic [PA_BITS-1:0] axi_rd_req_addr,
   output logic [PA_SIZE_W-1:0] axi_rd_req_size,
   output logic        axi_rd_resp_ready,
   output logic        axi_wr_req_valid,
-  output logic [31:0] axi_wr_req_addr,
+  output logic [PA_BITS-1:0] axi_wr_req_addr,
   output logic [PA_SIZE_W-1:0] axi_wr_req_size,
   output logic [3:0]  axi_wr_req_wstrb,
   output logic [31:0] axi_wr_req_wdata,
   output logic        axi_wr_resp_ready,
   output logic        env_rd_en,
-  output logic [31:0] env_rd_addr,
+  output logic [PA_BITS-1:0] env_rd_addr,
   output logic [2:0]  env_rd_func3
 );
 
-  logic        busy_q, write_q, accepted_q, resp_valid_q;
-  logic [31:0] addr_q;
+  logic               busy_q, write_q, accepted_q, resp_valid_q;
+  logic [PA_BITS-1:0] addr_q;
   logic [XLEN_BITS-1:0] wdata_q, rdata_q;
   logic [2:0]  func3_q;
 
@@ -119,7 +119,7 @@ module peripheral_axi_ctl import memcpu_pkg::*; import ttg_cfg_pkg::*; (
       write_q      <= 1'b0;
       accepted_q   <= 1'b0;
       resp_valid_q <= 1'b0;
-      addr_q       <= 32'd0;
+      addr_q       <= '0;
       wdata_q      <= '0;
       rdata_q      <= '0;
       func3_q      <= 3'd0;

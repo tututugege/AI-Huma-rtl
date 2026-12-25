@@ -4,3 +4,4 @@ template <class T> static inline uint64_t ttg_getbit(const T &v, int i) { return
 template <size_t N> static inline uint64_t ttg_getbit(const VlWide<N> &v, int i) { return (v.at(i / 32) >> (i % 32)) & 1; }
 constexpr int kCfg_ROB_IDX_WIDTH = 8;
 constexpr int kCfg_PRF_IDX_WIDTH = 9;
+constexpr int kCfg_PA_BITS = 36;

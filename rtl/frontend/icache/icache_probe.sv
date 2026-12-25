@@ -6,7 +6,7 @@
 // the 16 words of the same line, one word at a time (request has no ready, it is a one-cycle pulse; the response
 // arrives in a later cycle and may ask for a retry).  If all 16 words hit, the probed line replaces the memory line
 // (self-modifying code).  An uncached fetch has nothing to probe: done immediately, no hit.
-module icache_probe import icache_pkg::*; (
+module icache_probe import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic                    req_valid,        // a request is registered (req_valid_r)
   input  logic [IC_TAG_W-1:0]     ppn,
   input  logic [5:0]              req_pg_idx,       // physical page line offset req_pc[11:6]
@@ -19,7 +19,7 @@ module icache_probe import icache_pkg::*; (
   input  logic                    dc_resp_retry,
   input  logic                    dc_resp_miss,
   output logic                    dc_req_valid,
-  output logic [31:0]             dc_req_addr,
+  output logic [PA_BITS-1:0]      dc_req_addr,
   output logic                    step_done,
   output logic                    step_hit,
   output logic                    word_we,          // probe_line[probe_word] <= dc_resp_data
@@ -32,7 +32,7 @@ module icache_probe import icache_pkg::*; (
   logic early_done, issue, take, got_miss, got_hit, last_word;
 
   always_comb begin
-    early_done = req_valid && ic_is_uncache(ppn[IC_TAG_W-1 -: 2]);
+    early_done = req_valid && ic_is_uncache(ppn[IC_TAG_W-1:18]);
     issue      = !early_done && !probe_done && !probe_inflight && !dc_probe_busy && req_valid;
     take       = !early_done && probe_inflight && dc_resp_valid;
     got_miss   = take && !dc_resp_retry && dc_resp_miss;

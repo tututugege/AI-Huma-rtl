@@ -3,9 +3,9 @@
 
 // Isolates all 5 AXI4 channels (AR, R, AW, W, B) with full-throughput skid buffers.
 // Breaks forward valid/payload and backward ready combinational paths at module/chip boundaries.
-module soc_axi_reg_slice #(
+module soc_axi_reg_slice import soc_axi_pkg::*; #(
   parameter int DATA_W = 64,
-  parameter int ADDR_W = 32,
+  parameter int ADDR_W = AXI4_ADDR_W,
   parameter int ID_W   = 6
 ) (
   input  logic                clk,

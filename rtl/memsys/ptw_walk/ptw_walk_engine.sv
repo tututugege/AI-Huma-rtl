@@ -45,7 +45,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   input  logic                    wakeup_walk,
   // read request towards the route block
   output logic                    issue_walk_read,
-  output logic [31:0]             walk_read_addr
+  output logic [PA_BITS-1:0]      walk_read_addr
 );
 
   localparam int NSLOTS = DTLB_WALK_SLOTS;
@@ -258,7 +258,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   always_comb begin
     logic [PT_VPN_PART_W-1:0] sel_vpn_part;
     issue_walk_read = 1'b0;
-    walk_read_addr  = 32'd0;
+    walk_read_addr  = '0;
     sel_vpn_part    = (l2_pwc_next_level == PT_LVL_W'(0))
                       ? dtlb_a[dtlb_cand_slot].vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
                       : dtlb_a[dtlb_cand_slot].vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
@@ -540,9 +540,6 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
       end
     end
   end
-
-  logic unused_root_hi;
-  assign unused_root_hi = ^dtlb_req_root_ppn[PT_PPN_IN_W-1:PT_PPN_W];
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(in_itlb_stlb_lk && dtlb_chk_en));

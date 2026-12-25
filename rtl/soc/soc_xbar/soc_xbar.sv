@@ -16,7 +16,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    c_arvalid,
   output logic                    c_arready,
   input  logic [5:0]              c_arid,
-  input  logic [31:0]             c_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_araddr,
   input  logic [7:0]              c_arlen,
   output logic                    c_rvalid,
   input  logic                    c_rready,
@@ -25,7 +25,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    c_awvalid,
   output logic                    c_awready,
   input  logic [5:0]              c_awid,
-  input  logic [31:0]             c_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_awaddr,
   input  logic [7:0]              c_awlen,
   input  logic                    c_wvalid,
   output logic                    c_wready,
@@ -40,7 +40,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    mmio_arvalid,
   output logic                    mmio_arready,
   input  logic [3:0]              mmio_arid,
-  input  logic [31:0]             mmio_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  mmio_araddr,
   input  logic [7:0]              mmio_arlen,
   input  logic [2:0]              mmio_arsize,
   input  logic [1:0]              mmio_arburst,
@@ -58,7 +58,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    mmio_awvalid,
   output logic                    mmio_awready,
   input  logic [3:0]              mmio_awid,
-  input  logic [31:0]             mmio_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  mmio_awaddr,
   input  logic [7:0]              mmio_awlen,
   input  logic [2:0]              mmio_awsize,
   input  logic [1:0]              mmio_awburst,
@@ -80,7 +80,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic                    ddr_arvalid,
   input  logic                    ddr_arready,
   output logic [DDR_ID_W-1:0]     ddr_arid,
-  output logic [31:0]             ddr_araddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_araddr,
   output logic [7:0]              ddr_arlen,
   output logic [2:0]              ddr_arsize,
   output logic [1:0]              ddr_arburst,
@@ -98,7 +98,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic                    ddr_awvalid,
   input  logic                    ddr_awready,
   output logic [DDR_ID_W-1:0]     ddr_awid,
-  output logic [31:0]             ddr_awaddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_awaddr,
   output logic [7:0]              ddr_awlen,
   output logic [2:0]              ddr_awsize,
   output logic [1:0]              ddr_awburst,
@@ -120,7 +120,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic [1:0]              mem_arvalid,
   input  logic [1:0]              mem_arready,
   output logic [OC_ID_W-1:0]      mem_arid     [2],
-  output logic [31:0]             mem_araddr   [2],
+  output logic [AXI4_ADDR_W-1:0]  mem_araddr   [2],
   output logic [7:0]              mem_arlen    [2],
   output logic [2:0]              mem_arsize   [2],
   output logic [1:0]              mem_arburst  [2],
@@ -138,7 +138,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic [1:0]              mem_awvalid,
   input  logic [1:0]              mem_awready,
   output logic [OC_ID_W-1:0]      mem_awid     [2],
-  output logic [31:0]             mem_awaddr   [2],
+  output logic [AXI4_ADDR_W-1:0]  mem_awaddr   [2],
   output logic [7:0]              mem_awlen    [2],
   output logic [2:0]              mem_awsize   [2],
   output logic [1:0]              mem_awburst  [2],
@@ -159,14 +159,14 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   // 4 AXI4-Lite Peripheral Slaves: 0=CLINT, 1=PLIC, 2=UART, 3=SysCtrl
   output logic [3:0]              p_arvalid,
   input  logic [3:0]              p_arready,
-  output logic [31:0]             p_araddr     [4],
+  output logic [AXI4_ADDR_W-1:0]  p_araddr     [4],
   input  logic [3:0]              p_rvalid,
   output logic [3:0]              p_rready,
   input  logic [63:0]             p_rdata      [4],
   input  logic [1:0]              p_rresp      [4],
   output logic [3:0]              p_awvalid,
   input  logic [3:0]              p_awready,
-  output logic [31:0]             p_awaddr     [4],
+  output logic [AXI4_ADDR_W-1:0]  p_awaddr     [4],
   output logic [3:0]              p_wvalid,
   input  logic [3:0]              p_wready,
   output logic [63:0]             p_wdata      [4],
@@ -176,7 +176,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic [1:0]              p_bresp      [4]
 );
 
-  function automatic logic [1:0] dec_oc(input logic [31:0] addr);
+  function automatic logic [1:0] dec_oc(input logic [AXI4_ADDR_W-1:0] addr);
     case (soc_decode_slave(addr))
       3'(SLV_BOOTROM): return 2'd0;
       3'(SLV_SRAM):    return 2'd1;
@@ -190,8 +190,8 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   logic [1:0]          oc_m_awvalid, oc_m_awready, oc_m_wvalid, oc_m_wready, oc_m_wlast, oc_m_bvalid, oc_m_bready;
   logic [1:0]          oc_m_ar_slv [2], oc_m_aw_slv [2], oc_m_arburst [2], oc_m_awburst [2];
   logic [1:0]          oc_m_rresp [2], oc_m_bresp [2];
-  logic [DDR_ID_W-1:0] oc_m_arid [2], oc_m_rid [2], oc_m_awid [2], oc_m_bid [2];
-  logic [31:0]         oc_m_araddr [2], oc_m_awaddr [2];
+  logic [DDR_ID_W-1:0]    oc_m_arid [2], oc_m_rid [2], oc_m_awid [2], oc_m_bid [2];
+  logic [AXI4_ADDR_W-1:0] oc_m_araddr [2], oc_m_awaddr [2];
   logic [7:0]          oc_m_arlen [2], oc_m_awlen [2], oc_m_wstrb [2];
   logic [2:0]          oc_m_arsize [2], oc_m_awsize [2], oc_m_arprot [2], oc_m_awprot [2];
   logic [3:0]          oc_m_arcache [2], oc_m_awcache [2], oc_m_arqos [2], oc_m_awqos [2];
@@ -248,8 +248,8 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   // Tier-2 Slave ports: 0=BootROM, 1=SRAM, 2=PeriphBridge
   logic [2:0]         oc_s_arvalid, oc_s_arready, oc_s_rvalid, oc_s_rready, oc_s_rlast, oc_s_arlock, oc_s_awlock;
   logic [2:0]         oc_s_awvalid, oc_s_awready, oc_s_wvalid, oc_s_wready, oc_s_wlast, oc_s_bvalid, oc_s_bready;
-  logic [OC_ID_W-1:0] oc_s_arid [3], oc_s_rid [3], oc_s_awid [3], oc_s_bid [3];
-  logic [31:0]        oc_s_araddr [3], oc_s_awaddr [3];
+  logic [OC_ID_W-1:0]     oc_s_arid [3], oc_s_rid [3], oc_s_awid [3], oc_s_bid [3];
+  logic [AXI4_ADDR_W-1:0] oc_s_araddr [3], oc_s_awaddr [3];
   logic [7:0]         oc_s_arlen [3], oc_s_awlen [3], oc_s_wstrb [3];
   logic [2:0]         oc_s_arsize [3], oc_s_awsize [3], oc_s_arprot [3], oc_s_awprot [3];
   logic [1:0]         oc_s_arburst [3], oc_s_awburst [3], oc_s_rresp [3], oc_s_bresp [3];
@@ -258,7 +258,7 @@ module soc_xbar import soc_axi_pkg::*; import soc_pkg::*; #(
   logic [63:0]        oc_s_rdata [3], oc_s_wdata [3];
 
   soc_axi_xbar #(
-    .NM(2), .NS(3), .DATA_W(64), .ADDR_W(32), .M_ID_W(DDR_ID_W), .M_IDX_W(1),
+    .NM(2), .NS(3), .DATA_W(64), .ADDR_W(AXI4_ADDR_W), .M_ID_W(DDR_ID_W), .M_IDX_W(1),
     .S_ID_W(OC_ID_W), .SLV_W(2), .MAX_RD(8), .MAX_WR(4)
   ) u_oc_xbar (
     .clk, .rst_n,

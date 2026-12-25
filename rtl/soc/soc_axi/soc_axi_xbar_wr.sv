@@ -10,7 +10,7 @@ module soc_axi_xbar_wr import soc_axi_pkg::*; #(
   parameter int NM      = 2,
   parameter int NS      = 2,
   parameter int DATA_W  = 64,
-  parameter int ADDR_W  = 32,
+  parameter int ADDR_W  = AXI4_ADDR_W,
   parameter int M_ID_W  = 6,
   parameter int M_IDX_W = (NM > 1) ? $clog2(NM) : 1,
   parameter int S_ID_W  = M_ID_W + M_IDX_W,

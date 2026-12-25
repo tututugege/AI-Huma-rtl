@@ -37,7 +37,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 | 结算 | 每项每 16 次搜索结算一次：覆盖数 `≥ 11` → 进 L1（`st = 1`），`≥ 6` → 只进 LLC（`st = 2`），其余不发（`st = 0`） | `ROUND = 16`、`HI_COV = 11`、`LO_COV = 6`（同上） |
 | 突发 | Berti 每次触发最多 12 个候选，每拍 1 个；Timely-Stride L1 Near `DEG_L1=4`（冷启最多 8，稳态 NOOVL 1 行/触发）、L2 Far `L2_MULT=2`（`MAX_LA=32`） | `DEG = 12`（`dcache_pf_berti_gen.sv`）；`UNIS = 32`、`DEG_L1 = 4`、`MAX_LA = 32`、`STRM_N = 2`（`dcache_pf_tstride.sv`） |
 | 跨页 VA 队列 / 翻译结果队列 | 8 / 8 项（L2 Far 跨页仅在 `xq_n_p < 6` 时入队，为 L1 Near 留余量） | `XQN = 8`、`XAN = 8`（`dcache_pf.sv`） |
-| 行号位数 | 26（物理地址 `[31:6]`） | `LINE_W`（`dcache_pkg`） |
+| 行号位数 | `PA_LINE_BITS = 30`（物理地址 `[35:6]`） | `LINE_W`（`dcache_pkg`） |
 | MSHR 保留 | 0：只要有空项就能分配 | `dcache.sv`：`pf_free = mshr_free - ld_alloc_cnt - st_alloc_cnt`，`pf_ok = pf_cand & (pf_free != 0)` |
 | 总开关 | RTL 无（固定开；原参数 `PF_EN` 2026-11-28 删除） | 模型：环境变量 `PF_ENABLE`（0 关闭） |
 
@@ -121,6 +121,7 @@ L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher�
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`dcache_pf.sv` / `dcache_pf_berti_hist.sv` / `dcache_pf_berti_gen.sv` / `dcache_pf_tstride.sv` 随 `dcache_pkg` 全面参数化至 `LINE_W = PA_LINE_BITS = 30`、`TAG_W = PPN_BITS = 24`（`PA[35:6]` 与 24-bit 物理页号），支持 >4 GiB 物理页上的同页/跨页预取与 L2 直推侧带 `ext_pf_line[29:0]`。
 - 2026-12-24（`rtl/w7a-dcache`，Wave 7 `W7-A` 严格 0 周期 `reqq` 去重解耦 + `tstride` S2 展平）：
   - **`dcache_pf.sv`（0 周期）**：将第 4 段 `reqq` 去重与写使能拆分为纯 FF 并行预计算——并行计算 `eq_line[e] = (q_line_q[e] == push_r_line_q)`、`occ_t0`、`head_oh`、`tail_oh`（利用 `(h+1)+(c-1) ≡ h+c (mod 8)` 与 `head_taken` 无关）、`dup_t0` / `dup_t1`（仅屏蔽 `head_oh`）、`do_push_t0` / `do_push_t1`（利用 `do_push_t0 ⇒ do_push_t1` 单调性合成 `q_wr_en = wr_t0 | ({QD{head_taken}} & wr_t1)`）以及 `head_d` / `cnt_d`；晚到 `head_taken`（经 `u_dtlb → u_ptw → u_route → u_s1/pf_taken` 到达）仅过单级 2:1 选通/AO21 门，彻底消除 Wave 6 Wall #3（`17×` Top-100，`1.0671 ns` / 49 级），附 `head_taken |-> (q_cnt_q != 0)` SVA。
   - **`dcache_pf_tstride.sv`（0 周期）**：重构 Stage 2（`p1_q → p2_q[ts_off]`）切断 6 级串行链：① `s2_e_oh` 由行波 `seen_hi` 改为并行前缀非零树；② 7 路 `p1_q.lat` 常量乘积（3 操作数 CSA+CPA）及其按位高/低位或（`hi_ovf`/`lo_any`）与 `s2_e_oh` 并行预计算，各指数位 `b=2..11` 直接用原生线位 `m_b = per_ext[b -: 3]` 预选 8b `{hi_ovf, q6, lo_any}` 后经单级 `u_s2_sh` 独热选择并进位选择 `ts_c0/ts_c1` 钳位；③ 将末尾 13b 加法器 `ts_hi + ts_lo` 替换为从纯 FF `p1_q.stride` 并行预计算的 31 项倍表 `mult_s[2..31]`/`s32` 单级多路选择（彻底消除 `p1_q[per] → p2_q[ts_off]` `1.05 ns` 头号 `reg2reg` 墙）。

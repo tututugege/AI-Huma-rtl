@@ -94,7 +94,7 @@ struct AXI4_AW_t {
   wire<8> awid; // Write transaction ID (Master output)
 
   // Address and control
-  wire<32> awaddr; // Write address (byte address)
+  wire<64> awaddr; // Write address (byte address, PA_BITS)
   wire<8> awlen;   // Burst length - 1 (0 = 1 beat, 255 = 256 beats)
   wire<3> awsize;  // Burst size (0=1B, 1=2B, 2=4B, 3=8B...)
   wire<2> awburst; // Burst type (0=FIXED, 1=INCR, 2=WRAP)
@@ -144,7 +144,7 @@ struct AXI4_AR_t {
   wire<8> arid; // Read transaction ID (Master output)
 
   // Address and control
-  wire<32> araddr; // Read address (byte address)
+  wire<64> araddr; // Read address (byte address, PA_BITS)
   wire<8> arlen;   // Burst length - 1 (0 = 1 beat, 255 = 256 beats)
   wire<3> arsize;  // Burst size (0=1B, 1=2B, 2=4B, 3=8B...)
   wire<2> arburst; // Burst type (0=FIXED, 1=INCR, 2=WRAP)

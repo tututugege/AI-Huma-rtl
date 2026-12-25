@@ -32,9 +32,7 @@ module ptw_walk_client import memcpu_pkg::*; (
   input  logic [PT_LVL_W-1:0]     pub_level
 );
 
-  /* verilator lint_off UNUSEDSIGNAL */  // root ppn bits [21:20] are shifted out of the 32-bit address
   wire [PT_PPN_IN_W-1:0] req_root_ppn_w = req_root_ppn;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   logic                 pending_q, inflight_q, resp_valid_q, fault_q;
   logic [PT_LVL_W-1:0]  level_q;

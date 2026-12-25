@@ -15,14 +15,14 @@ module l3_cache
   input  sram_cfg_t                sram_cfg,
 `endif
   // Upstream 256-bit AXI4 Slave port (facing l2_cache)
-  input  logic         up_arvalid,
-  input  logic [5:0]   up_arid,
-  input  logic [31:0]  up_araddr,
-  input  logic [7:0]   up_arlen,
-  input  logic         up_rready,
-  input  logic         up_awvalid,
-  input  logic [5:0]   up_awid,
-  input  logic [31:0]  up_awaddr,
+  input  logic               up_arvalid,
+  input  logic [5:0]         up_arid,
+  input  logic [L3_PA_W-1:0] up_araddr,
+  input  logic [7:0]         up_arlen,
+  input  logic               up_rready,
+  input  logic               up_awvalid,
+  input  logic [5:0]         up_awid,
+  input  logic [L3_PA_W-1:0] up_awaddr,
   input  logic [7:0]   up_awlen,
   input  logic         up_wvalid,
   input  logic [255:0] up_wdata,
@@ -49,14 +49,14 @@ module l3_cache
   input  logic         d_bvalid,
   input  logic [5:0]   d_bid,
   input  logic [1:0]   d_bresp,
-  output logic         d_arvalid,
-  output logic [5:0]   d_arid,
-  output logic [31:0]  d_araddr,
-  output logic [7:0]   d_arlen,
-  output logic         d_rready,
-  output logic         d_awvalid,
-  output logic [5:0]   d_awid,
-  output logic [31:0]  d_awaddr,
+  output logic               d_arvalid,
+  output logic [5:0]         d_arid,
+  output logic [L3_PA_W-1:0] d_araddr,
+  output logic [7:0]         d_arlen,
+  output logic               d_rready,
+  output logic               d_awvalid,
+  output logic [5:0]         d_awid,
+  output logic [L3_PA_W-1:0] d_awaddr,
   output logic [7:0]   d_awlen,
   output logic         d_wvalid,
   output logic [255:0] d_wdata,
@@ -69,16 +69,16 @@ module l3_cache
   // Top-Level Types & Registered State (Moore outputs read *_q only)
   // =========================================================================
   typedef struct packed {
-    logic [5:0]  id;
-    logic [31:0] addr;
-    logic        len;
-    logic        is_bypass;
+    logic [5:0]         id;
+    logic [L3_PA_W-1:0] addr;
+    logic               len;
+    logic               is_bypass;
   } up_ar_t;
 
   typedef struct packed {
-    logic [5:0]  id;
-    logic [31:0] addr;
-    logic        len;
+    logic [5:0]         id;
+    logic [L3_PA_W-1:0] addr;
+    logic               len;
   } up_aw_t;
 
   typedef struct packed {
@@ -95,7 +95,7 @@ module l3_cache
     logic                  v;
     logic [L3_SLICE_W-1:0] slice;
     logic [L3_MSHR_W-1:0]  slot;
-    logic [31:0]           addr;
+    logic [L3_PA_W-1:0]    addr;
     logic                  len;
     logic                  is_bypass;
   } dn_ar_t;
@@ -106,7 +106,7 @@ module l3_cache
     logic                  w_done;
     logic [L3_SLICE_W-1:0] slice;
     logic [L3_VQD_W-1:0]   slot;
-    logic [31:0]           addr;
+    logic [L3_PA_W-1:0]    addr;
     logic                  len;
     logic                  beat;
     logic                  is_bypass;
@@ -145,12 +145,12 @@ module l3_cache
   logic                 sl_ar_cand_v      [L3_SLICES];
   logic                 sl_ar_cand_is_dem [L3_SLICES];
   logic [L3_MSHR_W-1:0] sl_ar_cand_slot   [L3_SLICES];
-  logic [31:0]          sl_ar_cand_addr   [L3_SLICES];
+  logic [L3_PA_W-1:0]   sl_ar_cand_addr   [L3_SLICES];
   logic                 sl_ar_cand_len    [L3_SLICES];
   logic                 sl_ar_cand_byp    [L3_SLICES];
   logic                 sl_aw_cand_v      [L3_SLICES];
   logic [L3_VQD_W-1:0]  sl_aw_cand_slot   [L3_SLICES];
-  logic [31:0]          sl_aw_cand_addr   [L3_SLICES];
+  logic [L3_PA_W-1:0]   sl_aw_cand_addr   [L3_SLICES];
   logic                 sl_aw_cand_len    [L3_SLICES];
   logic                 sl_aw_cand_byp    [L3_SLICES];
   logic                 sl_dn_b_is_byp    [L3_SLICES];
@@ -194,15 +194,17 @@ module l3_cache
 
   assign d_arvalid  = dn_ar_q.v;
   assign d_arid     = dn_ar_q.v ? {dn_ar_q.slice, 1'b0, dn_ar_q.slot} : 6'd0;
-  assign d_araddr   = dn_ar_q.v ? ((dn_ar_q.is_bypass && !dn_ar_q.len) ? {dn_ar_q.addr[31:5], 5'd0} : dn_ar_q.addr)
-                                : 32'd0;
+  assign d_araddr   = dn_ar_q.v
+                      ? ((dn_ar_q.is_bypass && !dn_ar_q.len) ? {dn_ar_q.addr[L3_PA_W-1:5], 5'd0} : dn_ar_q.addr)
+                      : '0;
   assign d_arlen    = dn_ar_q.v ? {7'd0, dn_ar_q.len} : 8'd0;
   assign d_rready   = 1'b1;
 
   assign d_awvalid  = dn_wr_q.act && !dn_wr_q.aw_done;
   assign d_awid     = d_awvalid ? {dn_wr_q.slice, 1'b0, dn_wr_q.slot} : 6'd0;
-  assign d_awaddr   = d_awvalid ? ((dn_wr_q.is_bypass && !dn_wr_q.len) ? {dn_wr_q.addr[31:5], 5'd0} : dn_wr_q.addr)
-                                : 32'd0;
+  assign d_awaddr   = d_awvalid
+                      ? ((dn_wr_q.is_bypass && !dn_wr_q.len) ? {dn_wr_q.addr[L3_PA_W-1:5], 5'd0} : dn_wr_q.addr)
+                      : '0;
   assign d_awlen    = d_awvalid ? {7'd0, dn_wr_q.len} : 8'd0;
 
   assign d_wvalid   = dn_wr_q.act && dn_wr_q.aw_done && !dn_wr_q.w_done;
@@ -499,7 +501,7 @@ module l3_cache
 
     // 5.1 Sample incoming AR / AW / W beats (P0-3b: registered into *_q, NO same-cycle empty-queue bypass)
     ar_push_v    = up_arvalid && up_arready;
-    ar_cacheable = (up_arlen == 8'd1) && (up_araddr[5:0] == 6'd0) && l3_ram_line_ok(up_araddr[31:6]);
+    ar_cacheable = (up_arlen == 8'd1) && (up_araddr[5:0] == 6'd0) && l3_ram_line_ok(up_araddr[L3_PA_W-1:6]);
     ar_push_ent  = '{id: up_arid, addr: up_araddr, len: up_arlen[0], is_bypass: !ar_cacheable};
     up_ar_tail_d = ar_push_v ? (up_ar_tail_q + 3'd1) : up_ar_tail_q;
 
@@ -525,7 +527,7 @@ module l3_cache
         strb64 = aw_head.len ? {w_head1.strb, w_head0.strb} : {32'd0, w_head0.strb};
         wline  = aw_head.len ? {w_head1.data, w_head0.data} : {256'd0, w_head0.data};
         full_cacheable = aw_head.len && (aw_head.addr[5:0] == 6'd0) && (&strb64) &&
-                         l3_ram_line_ok(aw_head.addr[31:6]);
+                         l3_ram_line_ok(aw_head.addr[L3_PA_W-1:6]);
         can_push_wr = (sl_wr_cnt_p[ws] < 4'(L3_WRQ_N));
         can_post_b  = !full_cacheable || (up_b_cnt_s2 < 5'(L3_UP_BQ_N));
         if (can_push_wr && can_post_b) begin
@@ -559,7 +561,7 @@ module l3_cache
     if (up_ar_cnt_q != 4'd0) begin
       aw_haz = 1'b0;
       for (int i = 0; i < L3_UP_AWQ_N; i++) begin
-        if (aw_v_rem[i] && (up_aw_q[i].addr[31:6] == ar_head.addr[31:6])) aw_haz = 1'b1;
+        if (aw_v_rem[i] && (up_aw_q[i].addr[L3_PA_W-1:6] == ar_head.addr[L3_PA_W-1:6])) aw_haz = 1'b1;
       end
       rs = l3_slice_of(ar_head.addr);
       if (!aw_haz && (sl_rd_cnt_p[rs] < 4'(L3_RDQ_N))) begin

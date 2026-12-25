@@ -9,7 +9,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic                    demand_mem_req_step0,
   input  logic                    demand_dc_busy,
   input  logic                    demand_miss_txv,
-  input  logic [25:0]             demand_miss_line,
+  input  logic [PA_LINE_BITS-1:0] demand_miss_line,
   input  logic                    demand_tw_we,
   input  logic                    demand_idle_req,
   input  logic                    mem_req_accepted,
@@ -23,10 +23,10 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic                    fdip_probe_busy,
   output logic                    fdip_fb_busy,
   output logic                    fdip_dc_req_valid,
-  output logic [31:0]             fdip_dc_req_addr,
+  output logic [PA_BITS-1:0]      fdip_dc_req_addr,
   output logic [XLEN_BITS-1:0]    peek_vaddr,
   input  logic                    peek_ok,
-  input  logic [31:0]             peek_paddr,
+  input  logic [PA_BITS-1:0]      peek_paddr,
   output logic [IC_IDX_W-1:0]     arr_peek_index,
   output logic [IC_TAG_W-1:0]     arr_peek_tag,
   input  logic                    arr_peek_hit,
@@ -40,7 +40,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic                    fdip_rsp_raw,
   output logic                    fdip_busy_req,
   output logic                    fdip_req_valid,
-  output logic [31:0]             fdip_req_addr,
+  output logic [PA_BITS-1:0]      fdip_req_addr,
   output logic [IC_TXID_W-1:0]    fdip_req_id,
   output logic                    fdip_fill_we,
   output logic [IC_IDX_W-1:0]     fdip_fill_index,
@@ -60,7 +60,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     logic                 active;
     logic                 issued;
     logic                 canceled;
-    logic [31:0]          paddr;
+    logic [PA_BITS-1:0]   paddr;
     logic [IC_IDX_W-1:0]  index;
     logic [IC_TAG_W-1:0]  ptag;
   } fdip_slot_t;
@@ -74,15 +74,15 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   logic                 probe_v_q, probe_v_d;
   logic                 probe_retry_q, probe_retry_d, probe_retry_m;
   logic                 probe_cancel_q, probe_cancel_d, probe_cancel_m;
-  logic [31:0]          probe_pa_q, probe_pa_d;
+  logic [PA_BITS-1:0]   probe_pa_q, probe_pa_d;
   logic [IC_IDX_W-1:0]  probe_idx_q, probe_idx_d;
   // Stage P0 -> P1: 1-cycle L0 ITLB peek translation stage
   logic                 pk_v_q, pk_v_d;
-  logic [31:0]          pk_pa_q, pk_pa_d;
+  logic [PA_BITS-1:0]   pk_pa_q, pk_pa_d;
   logic [IC_IDX_W-1:0]  pk_idx_q, pk_idx_d;
   // Stage P1 -> P2 (W12): 1-cycle ICache tag-array pre-filter register before DCache probe launch
   logic                 pk_chk_v_q, pk_chk_v_d;
-  logic [31:0]          pk_chk_pa_q, pk_chk_pa_d;
+  logic [PA_BITS-1:0]   pk_chk_pa_q, pk_chk_pa_d;
   logic [IC_IDX_W-1:0]  pk_chk_idx_q, pk_chk_idx_d;
   logic                 fb_v_q, fb_v_d;
   logic [IC_IDX_W-1:0]  fb_idx_q, fb_idx_d;
@@ -99,14 +99,14 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   assign fdip_probe_busy = probe_v_q;
   assign fdip_fb_busy    = fb_v_q;
 
-  logic [31:0]         pk_pa_line;
+  logic [PA_BITS-1:0]  pk_pa_line;
   logic [IC_IDX_W-1:0] pk_vidx;
   assign peek_vaddr     = {{(XLEN_BITS - VA_BITS){q_va_q[qh_q][LINE_W-1]}}, q_va_q[qh_q], {IC_OFF_W{1'b0}}};
   assign pk_vidx        = q_va_q[qh_q][IC_IDX_W-1:0];
-  assign pk_pa_line     = {peek_paddr[31:IC_OFF_W], {IC_OFF_W{1'b0}}};
+  assign pk_pa_line     = {peek_paddr[PA_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}};
   // W12: pure-FF tag-peek port (no probe_v_q mux); drives Stage P1 pre-filter register pk_chk_v_q only.
   assign arr_peek_index = pk_idx_q;
-  assign arr_peek_tag   = pk_pa_q[31:12];
+  assign arr_peek_tag   = pk_pa_q[PA_BITS-1:12];
 
   // Stage 1a: fill buffer drain, fence cancel, AXI accept & resp into fill buffer
   always_comb begin
@@ -178,15 +178,15 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     qh_mid            = fence_i ? '0 : qh_q;
     qn_mid            = fence_i ? '0 : qn_q;
     fdip_dc_req_valid = 1'b0;
-    fdip_dc_req_addr  = 32'd0;
+    fdip_dc_req_addr  = '0;
     canc              = 1'b0;
     dup_pk_chk_pa     = 1'b0;
     free_v       = !slots_d[0].active || !slots_d[1].active;
     free_id      = !slots_d[0].active ? 1'b0 : 1'b1;
-    dup_probe_pa = (demand_miss_txv && (demand_miss_line == probe_pa_q[31:IC_OFF_W])) ||
+    dup_probe_pa = (demand_miss_txv && (demand_miss_line == probe_pa_q[PA_BITS-1:IC_OFF_W])) ||
                    (slots_d[0].active && (slots_d[0].paddr == probe_pa_q)) ||
                    (slots_d[1].active && (slots_d[1].paddr == probe_pa_q)) ||
-                   (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == probe_pa_q[31:IC_OFF_W]));
+                   (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == probe_pa_q[PA_BITS-1:IC_OFF_W]));
     if (probe_v_d) begin
       if (refetch || fence_i) probe_cancel_d = 1'b1;
       if (dc_resp_valid) begin
@@ -198,7 +198,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
                  !sending_v_d && !demand_mem_req_step0 && free_v && !dup_probe_pa) begin
           slots_d[free_id] = '{
             active: 1'b1, issued: 1'b0, canceled: 1'b0,
-            paddr: probe_pa_q, index: probe_idx_q, ptag: probe_pa_q[31:12]
+            paddr: probe_pa_q, index: probe_idx_q, ptag: probe_pa_q[PA_BITS-1:12]
           };
           sending_v_d  = 1'b1;
           sending_id_d = free_id;
@@ -206,10 +206,10 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       end
     end
     free_v        = !slots_d[0].active || !slots_d[1].active;
-    dup_pk_chk_pa = (demand_miss_txv && (demand_miss_line == pk_chk_pa_q[31:IC_OFF_W])) ||
+    dup_pk_chk_pa = (demand_miss_txv && (demand_miss_line == pk_chk_pa_q[PA_BITS-1:IC_OFF_W])) ||
                     (slots_d[0].active && (slots_d[0].paddr == pk_chk_pa_q)) ||
                     (slots_d[1].active && (slots_d[1].paddr == pk_chk_pa_q)) ||
-                    (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == pk_chk_pa_q[31:IC_OFF_W]));
+                    (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == pk_chk_pa_q[PA_BITS-1:IC_OFF_W]));
     if (refetch || fence_i) begin
       pk_v_d     = 1'b0;
       pk_chk_v_d = 1'b0;
@@ -240,7 +240,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     if (!refetch && !fence_i && (!pk_v_q || !pk_chk_v_q) && (qn_mid != '0)) begin
       qh_mid = qh_mid + FDIP_QP_W'(1);
       qn_mid = qn_mid - FDIP_QN_W'(1);
-      if (peek_ok && pk_pa_line[31]) begin
+      if (peek_ok && (|pk_pa_line[PA_BITS-1:31])) begin
         pk_v_d   = 1'b1;
         pk_pa_d  = pk_pa_line;
         pk_idx_d = pk_vidx;
@@ -297,9 +297,9 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       for (int s = 0; s < FDIP_N; s++) slots_q[s] <= '0;
       sending_v_q <= 1'b0; sending_id_q <= 1'b0;
       probe_v_q <= 1'b0; probe_retry_q <= 1'b0; probe_cancel_q <= 1'b0;
-      probe_pa_q <= 32'd0; probe_idx_q <= '0;
-      pk_v_q <= 1'b0; pk_pa_q <= 32'd0; pk_idx_q <= '0;
-      pk_chk_v_q <= 1'b0; pk_chk_pa_q <= 32'd0; pk_chk_idx_q <= '0;
+      probe_pa_q <= '0; probe_idx_q <= '0;
+      pk_v_q <= 1'b0; pk_pa_q <= '0; pk_idx_q <= '0;
+      pk_chk_v_q <= 1'b0; pk_chk_pa_q <= '0; pk_chk_idx_q <= '0;
       fb_v_q <= 1'b0; fb_idx_q <= '0; fb_tag_q <= '0; fb_line_q <= '0;
       for (int k = 0; k < FDIP_Q; k++) q_va_q[k] <= '0;
       qh_q <= '0; qn_q <= '0;

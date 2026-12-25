@@ -13,8 +13,8 @@ module soc_bootrom import soc_axi_pkg::*; #(
   input  logic            rst_n,
   input  logic            s_arvalid,
   output logic            s_arready,
-  input  logic [ID_W-1:0] s_arid,
-  input  logic [31:0]     s_araddr,
+  input  logic [ID_W-1:0]        s_arid,
+  input  logic [AXI4_ADDR_W-1:0] s_araddr,
   input  logic [7:0]      s_arlen,
   input  logic [2:0]      s_arsize,
   input  logic [1:0]      s_arburst,
@@ -31,8 +31,8 @@ module soc_bootrom import soc_axi_pkg::*; #(
   output logic            s_rlast,
   input  logic            s_awvalid,
   output logic            s_awready,
-  input  logic [ID_W-1:0] s_awid,
-  input  logic [31:0]     s_awaddr,
+  input  logic [ID_W-1:0]        s_awid,
+  input  logic [AXI4_ADDR_W-1:0] s_awaddr,
   input  logic [7:0]      s_awlen,
   input  logic [2:0]      s_awsize,
   input  logic [1:0]      s_awburst,
@@ -76,8 +76,8 @@ module soc_bootrom import soc_axi_pkg::*; #(
 
   // ---- Read Burst Engine (1 beat/cycle streaming) ----
   logic            rd_act_q, rd_act_d;
-  logic [ID_W-1:0] rd_id_q, rd_id_d;
-  logic [31:0]     rd_addr_q, rd_addr_d;
+  logic [ID_W-1:0]        rd_id_q, rd_id_d;
+  logic [AXI4_ADDR_W-1:0] rd_addr_q, rd_addr_d;
   logic [7:0]      rd_len_q, rd_len_d, rd_rem_q, rd_rem_d;
   logic [2:0]      rd_size_q, rd_size_d;
   logic [1:0]      rd_burst_q, rd_burst_d;
@@ -91,7 +91,7 @@ module soc_bootrom import soc_axi_pkg::*; #(
   assign s_rlast   = (rd_rem_q == 8'd0);
 
   always_comb begin
-    logic [31:0] na;
+    logic [AXI4_ADDR_W-1:0] na;
     rd_act_d   = rd_act_q;
     rd_id_d    = rd_id_q;
     rd_addr_d  = rd_addr_q;
@@ -152,7 +152,7 @@ module soc_bootrom import soc_axi_pkg::*; #(
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rd_act_q <= 1'b0; rd_id_q <= '0; rd_addr_q <= 32'd0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
+      rd_act_q <= 1'b0; rd_id_q <= '0; rd_addr_q <= '0; rd_len_q <= 8'd0; rd_rem_q <= 8'd0;
       rd_size_q <= 3'd0; rd_burst_q <= 2'd0; rd_data_q <= 64'd0;
       wr_st_q <= WR_IDLE; wr_id_q <= '0;
     end else begin

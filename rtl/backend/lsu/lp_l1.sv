@@ -34,9 +34,9 @@ module lp_l1
   // DTLB: one port per physical AGU (LSU_AGU_COUNT); a request is on the port of its AGU, a replay on the free port it
   // took
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
-  input  logic [31:0]              mmu_paddr [LSU_AGU_COUNT],
-  input  logic [28:0]              mmu_paddr_p1 [LSU_AGU_COUNT],
-  input  logic [28:0]              mmu_paddr_m1 [LSU_AGU_COUNT],
+  input  logic [PA_BITS-1:0]       mmu_paddr [LSU_AGU_COUNT],
+  input  logic [PA_ADJ_W-1:0]      mmu_paddr_p1 [LSU_AGU_COUNT],
+  input  logic [PA_ADJ_W-1:0]      mmu_paddr_m1 [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] mmu_mmio,
   input  logic [1:0]               mmu_result [LSU_AGU_COUNT],
   input  logic [5:0]               mmu_entry [LSU_AGU_COUNT],
@@ -50,9 +50,9 @@ module lp_l1
   output lp_tl_t              tl_l [NLD],       // writes into the LDQ entry
   output logic [1:0]          l_tlb [NLD],      // 0 hit, 1 miss, 2 page fault
   output logic                l_hit [NLD],      // physical address usable (hit or replay with a known address)
-  output logic [31:0]         l_paddr [NLD],
-  output logic [28:0]         l_paddr_p1 [NLD],
-  output logic [28:0]         l_paddr_m1 [NLD],
+  output logic [PA_BITS-1:0]  l_paddr [NLD],
+  output logic [PA_ADJ_W-1:0] l_paddr_p1 [NLD],
+  output logic [PA_ADJ_W-1:0] l_paddr_m1 [NLD],
   output logic                l_mmio [NLD],
   output logic [NRP-1:0]      rp_cons,          // replay register consumed this cycle
   // STA slots
@@ -60,8 +60,8 @@ module lp_l1
   output logic [NST-1:0]      s1_replay,
   output logic [SQW-1:0]      s1_stq [NST],
   output lp_tl_t              tl_s [NST],
-  output logic [28:0]         tl_s_p1 [NST],
-  output logic [28:0]         tl_s_m1 [NST],
+  output logic [PA_ADJ_W-1:0] tl_s_p1 [NST],
+  output logic [PA_ADJ_W-1:0] tl_s_m1 [NST],
   output logic [NST-1:0]      tl_s_miss,
   output logic                srp_cons,
   output logic                pf_any,           // a load or store page fault (clears the LR/SC reservation)
@@ -73,7 +73,7 @@ module lp_l1
   input  logic [26:0]         dtlb_walk_next_vpn,
   output logic [2:0]          pf_xq_pop,
   output logic [NLD-1:0]      pf_xans_v,
-  output logic [25:0]         pf_xans_line [NLD],
+  output logic [LINEW-1:0]    pf_xans_line [NLD],
   output logic [NLD-1:0]      pf_xans_llc,
   output logic [1:0]          pf_xans_vcolor [NLD],
   output logic                dtlb_pf_page_set,
@@ -86,15 +86,15 @@ module lp_l1
   logic [2:0]          mmu_l_req_port [NLD];
   logic [2:0]          mmu_s_req_port [NST];
   logic [NLD-1:0]      mmu_l_valid;
-  logic [31:0]         mmu_l_paddr [NLD];
-  logic [28:0]         mmu_l_paddr_p1 [NLD];
-  logic [28:0]         mmu_l_paddr_m1 [NLD];
+  logic [PA_BITS-1:0]  mmu_l_paddr [NLD];
+  logic [PA_ADJ_W-1:0] mmu_l_paddr_p1 [NLD];
+  logic [PA_ADJ_W-1:0] mmu_l_paddr_m1 [NLD];
   logic [1:0]          mmu_l_result [NLD];
   logic [LQW-1:0]      mmu_l_entry [NLD];
   logic [NST-1:0]      mmu_s_valid;
-  logic [31:0]         mmu_s_paddr [NST];
-  logic [28:0]         mmu_s_paddr_p1 [NST];
-  logic [28:0]         mmu_s_paddr_m1 [NST];
+  logic [PA_BITS-1:0]  mmu_s_paddr [NST];
+  logic [PA_ADJ_W-1:0] mmu_s_paddr_p1 [NST];
+  logic [PA_ADJ_W-1:0] mmu_s_paddr_m1 [NST];
   logic [1:0]          mmu_s_result [NST];
   logic [SQW-1:0]      mmu_s_entry [NST];
 
@@ -335,8 +335,8 @@ module lp_l1
         l_hit[k]      = 1'b1;
         l_tlb[k]      = PL12_TLB_HIT;
         l_paddr[k]    = l1[k].paddr_reg;
-        l_paddr_p1[k] = l1[k].paddr_reg[31:3] + 29'd1;
-        l_paddr_m1[k] = l1[k].paddr_reg[31:3] - 29'd1;
+        l_paddr_p1[k] = l1[k].paddr_reg[PA_BITS-1:3] + PA_ADJ_W'(1);
+        l_paddr_m1[k] = l1[k].paddr_reg[PA_BITS-1:3] - PA_ADJ_W'(1);
         l_mmio[k]     = l1[k].mmio_reg;
       end
     end
@@ -464,7 +464,7 @@ module lp_l1
     dtlb_pf_page_vpn = '0;
     for (int q = 0; q < NLD; q++) begin
       pf_xans_v[q]      = pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_HIT);
-      pf_xans_line[q]   = mmu_paddr[q][31:6];
+      pf_xans_line[q]   = mmu_paddr[q][PA_BITS-1:6];
       pf_xans_llc[q]    = pf_p_llc[q];
       pf_xans_vcolor[q] = pf_p_va[q][13:12];
       if (pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_MISS) &&

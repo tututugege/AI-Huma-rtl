@@ -30,14 +30,14 @@ depth: `axi4_async_bridge`（`BYPASS=0`）12nm 商用工艺 9T（RVT+LVT，`comp
 | `ttg_async_fifo` | `DEPTH` | `8` | FIFO 深度，必须为 2 的幂且 ≥ 2（默认 8 掩盖 2-FF 同步往返延迟，支持满带宽背靠背传输） |
 | `ttg_async_fifo` | `SYNC_STAGES` | `2` | 跨时钟域指针与对端复位同步级数（≥ 2） |
 | `axi4_async_bridge` | `BYPASS` | `1'b0` | `1` = 0 周期纯连线直通；`0` = 5 通道独立 `ttg_async_fifo` |
-| `axi4_async_bridge` | `ID_W` / `ADDR_W` / `DATA_W` | `6` / `32` / `256` | 匹配 `l2_cache ↔ l3_cache` 256-bit AXI4 端口 |
+| `axi4_async_bridge` | `ID_W` / `ADDR_W` / `DATA_W` | `6` / `PA_BITS (36)` / `256` | 匹配 `l2_cache ↔ l3_cache` 256-bit AXI4 端口（默认取 `ttg_cfg_pkg::PA_BITS`） |
 | `axi4_async_bridge` | `FIFO_DEPTH` / `SYNC_STAGES` | `8` / `2` | 透传至 5 路 `ttg_async_fifo` |
 | `l3_subsys` | `L3_ASYNC_EN` | `1'b0` | `0` = 透传外部 `clk`/`rst_n`/`rst_sw_addr`；`1` = `clk` 为 `clk_uncore`，内部例化 2-FF 复位同步 + `ttg_rst_sweep` |
 | `chip_top` / `soc_top` | `L3_ASYNC_EN` / `L3_CDC_DEPTH` | `1'b0` / `8` | 顶层一键切换单时钟直通 vs 真双时钟异步分区（平级 `u_core_tile` + `u_l2_l3_cdc` + `u_l3_subsys`） |
 
-5 通道载荷位宽（默认 `ID_W=6, ADDR_W=32, DATA_W=256`）：
-- AR（`s → m`）：`{arid[5:0], araddr[31:0], arlen[7:0]}` = **46 bit**
-- AW（`s → m`）：`{awid[5:0], awaddr[31:0], awlen[7:0]}` = **46 bit**
+5 通道载荷位宽（默认 `ID_W=6, ADDR_W=PA_BITS=36, DATA_W=256`）：
+- AR（`s → m`）：`{arid[5:0], araddr[35:0], arlen[7:0]}` = **50 bit**
+- AW（`s → m`）：`{awid[5:0], awaddr[35:0], awlen[7:0]}` = **50 bit**
 - W（`s → m`）：`{wdata[255:0], wstrb[31:0], wlast}` = **289 bit**
 - R（`m → s`）：`{rid[5:0], rdata[255:0], rlast}` = **263 bit**
 - B（`m → s`）：`{bid[5:0], bresp[1:0]}` = **8 bit**

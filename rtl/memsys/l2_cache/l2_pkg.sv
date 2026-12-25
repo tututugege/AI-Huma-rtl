@@ -3,7 +3,10 @@
 // Package for the 1 MiB 8-way 4-bank TRUE 6T 1RW Private L2 Cache (EXP-076).
 /* verilator lint_off UNUSEDSIGNAL */
 package l2_pkg;
-  // Geometry: 1 MiB = 4 banks x 512 sets x 8 ways x 64 B (zero padding on 512x72 1RW macros)
+  import ttg_cfg_pkg::PA_BITS, ttg_cfg_pkg::PA_LINE_BITS, ttg_cfg_pkg::PPN_BITS;
+
+  // Geometry: 1 MiB = 4 banks x 512 sets x 8 ways x 64 B
+  localparam int L2_PA_W     = PA_BITS;
   localparam int L2_BANKS    = 4;
   localparam int L2_BANK_W   = 2;
   localparam int L2_SETS     = 512;
@@ -11,8 +14,8 @@ package l2_pkg;
   localparam int L2_WAYS     = 8;
   localparam int L2_WAY_W    = 3;
   localparam int L2_OFF_W    = 6;
-  localparam int L2_LINE_W   = 26;
-  localparam int L2_TAG_W    = 32 - L2_OFF_W - L2_BANK_W - L2_SET_W; // 15 bits
+  localparam int L2_LINE_W   = PA_LINE_BITS;
+  localparam int L2_TAG_W    = PA_BITS - L2_OFF_W - L2_BANK_W - L2_SET_W; // 19 bits under PA36
 
   // Upstream master counts & IDs
   localparam int L2_NR           = 4;
@@ -115,22 +118,22 @@ package l2_pkg;
   } l2_ev_st_e;
 
   typedef struct packed {
-    logic [1:0]  master;
-    logic [31:0] addr;
-    logic [7:0]  total_size;
-    logic [3:0]  id;
-    logic        is_bypass;
-    logic [11:0] pc_hash;
+    logic [1:0]          master;
+    logic [PA_BITS-1:0]  addr;
+    logic [7:0]          total_size;
+    logic [3:0]          id;
+    logic                is_bypass;
+    logic [11:0]         pc_hash;
   } l2_rd_req_t;
 
   typedef struct packed {
-    logic [1:0]   master;
-    logic [31:0]  addr;
-    logic [7:0]   total_size;
-    logic [3:0]   id;
-    logic         is_bypass;
-    logic [511:0] wdata;
-    logic [63:0]  strb;
+    logic [1:0]          master;
+    logic [PA_BITS-1:0]  addr;
+    logic [7:0]          total_size;
+    logic [3:0]          id;
+    logic                is_bypass;
+    logic [511:0]        wdata;
+    logic [63:0]         strb;
   } l2_wr_req_t;
 
   typedef struct packed {
@@ -144,21 +147,21 @@ package l2_pkg;
     logic [511:0] data;
   } l2_rout_t;
 
-  // RAM cacheable address check (AXI_L2::is_ram_line_ok)
+  // RAM cacheable address check (AXI_L2::is_ram_line_ok): [0x4000_0000,0x5000_0000) or >= 0x8000_0000
   function automatic logic l2_ram_line_ok(input logic [L2_LINE_W-1:0] ln);
-    return ln[25] || (ln[25:22] == 4'h4);
+    return (|ln[L2_LINE_W-1:25]) || (ln[L2_LINE_W-1:22] == (L2_LINE_W - 22)'(4));
   endfunction
 
-  function automatic logic [L2_BANK_W-1:0] l2_bank_of(input logic [31:0] addr);
+  function automatic logic [L2_BANK_W-1:0] l2_bank_of(input logic [PA_BITS-1:0] addr);
     return addr[L2_OFF_W +: L2_BANK_W];
   endfunction
 
-  function automatic logic [L2_SET_W-1:0] l2_set_of(input logic [31:0] addr);
+  function automatic logic [L2_SET_W-1:0] l2_set_of(input logic [PA_BITS-1:0] addr);
     return addr[L2_OFF_W + L2_BANK_W +: L2_SET_W];
   endfunction
 
-  function automatic logic [L2_TAG_W-1:0] l2_tag_of(input logic [31:0] addr);
-    return addr[31 -: L2_TAG_W];
+  function automatic logic [L2_TAG_W-1:0] l2_tag_of(input logic [PA_BITS-1:0] addr);
+    return addr[PA_BITS-1 -: L2_TAG_W];
   endfunction
 
 endpackage

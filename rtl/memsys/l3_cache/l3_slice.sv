@@ -42,12 +42,12 @@ module l3_slice
   output logic                  ar_cand_v,
   output logic                  ar_cand_is_dem,
   output logic [L3_MSHR_W-1:0]  ar_cand_slot,
-  output logic [31:0]           ar_cand_addr,
+  output logic [L3_PA_W-1:0]    ar_cand_addr,
   output logic                  ar_cand_len,
   output logic                  ar_cand_byp,
   output logic                  aw_cand_v,
   output logic [L3_VQD_W-1:0]   aw_cand_slot,
-  output logic [31:0]           aw_cand_addr,
+  output logic [L3_PA_W-1:0]    aw_cand_addr,
   output logic                  aw_cand_len,
   output logic                  aw_cand_byp,
   output logic                  dn_b_is_byp,
@@ -78,7 +78,7 @@ module l3_slice
   typedef struct packed {
     logic                 v;
     l3_op_e               kind;
-    logic [31:0]          addr;
+    logic [L3_PA_W-1:0]   addr;
     logic [5:0]           up_id;
     logic                 len;
     logic [L3_MSHR_W-1:0] mshr_slot;
@@ -112,24 +112,24 @@ module l3_slice
   } dp_data_t;
 
   typedef struct packed {
-    l3_mshr_st_e state;
-    logic [31:0] addr;
-    logic        len;
-    logic        is_pf;
-    logic        is_bypass;
-    logic        stale_drop;
-    logic [1:0]  beats_done;
-    logic [2:0]  waiter_cnt;
+    l3_mshr_st_e        state;
+    logic [L3_PA_W-1:0] addr;
+    logic               len;
+    logic               is_pf;
+    logic               is_bypass;
+    logic               stale_drop;
+    logic [1:0]         beats_done;
+    logic [2:0]         waiter_cnt;
     logic [L3_WAIT_N-1:0][5:0] w_id;
     logic [L3_WAIT_N-1:0]      w_len;
   } mshr_ctrl_t;
 
   typedef struct packed {
-    l3_vqd_st_e  state;
-    logic [31:0] addr;
-    logic        len;
-    logic [5:0]  up_id;
-    logic        is_bypass;
+    l3_vqd_st_e         state;
+    logic [L3_PA_W-1:0] addr;
+    logic               len;
+    logic [5:0]         up_id;
+    logic               is_bypass;
   } vqd_ctrl_t;
 
   // Queues (zero-shift ring buffers for rd_q, wr_q, pf_q, and rout_q)
@@ -296,7 +296,8 @@ module l3_slice
       logic in_vqd, is_pure_pf, elig, just_hs;
       in_vqd = 1'b0;
       for (int v = 0; v < L3_VQD_N; v++) begin
-        if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == mshr_q[i].addr[31:6])) in_vqd = 1'b1;
+        if ((vqd_q[v].state != L3_VQ_FREE) &&
+            (vqd_q[v].addr[L3_PA_W-1:6] == mshr_q[i].addr[L3_PA_W-1:6])) in_vqd = 1'b1;
       end
       just_hs             = dn_ar_hs && (dn_ar_hs_slot == L3_MSHR_W'(i));
       is_pure_pf          = mshr_q[i].is_pf && (mshr_q[i].waiter_cnt == 3'd0);
@@ -331,7 +332,7 @@ module l3_slice
       blk_mshr = 1'b0;
       for (int i = 0; i < L3_MSHR_N; i++) begin
         if ((mshr_q[i].state == L3_MS_WAIT_R || mshr_q[i].state == L3_MS_WAIT_REFILL) &&
-            (mshr_q[i].addr[31:6] == vqd_q[v].addr[31:6])) blk_mshr = 1'b1;
+            (mshr_q[i].addr[L3_PA_W-1:6] == vqd_q[v].addr[L3_PA_W-1:6])) blk_mshr = 1'b1;
       end
       just_wlast     = dn_w_last_hs && (dn_w_slot == L3_VQD_W'(v));
       vqd_aw_cand[v] = (vqd_q[v].state == L3_VQ_WAIT_AW) && !just_wlast && !blk_mshr;
@@ -610,7 +611,7 @@ module l3_slice
       case (s3_q.kind)
         L3_OP_DEMAND_RD: begin
           pf_s3_trig_v    = 1'b1;
-          pf_s3_trig_line = s3_q.addr[31:6];
+          pf_s3_trig_line = s3_q.addr[L3_PA_W-1:6];
           pf_s3_trig_miss = !s3_hit_any;
           if (s3_hit_any) begin
             // HotTagSkip: skip redundant Tag SRAM write when line is already hot (rrpv==0 && pf==0)
@@ -628,7 +629,7 @@ module l3_slice
           end else begin
             s3_mshr_alloc_v              = 1'b1;
             s3_mshr_alloc_val.state      = L3_MS_WAIT_AR;
-            s3_mshr_alloc_val.addr       = {s3_q.addr[31:6], 6'd0};
+            s3_mshr_alloc_val.addr       = {s3_q.addr[L3_PA_W-1:6], 6'd0};
             s3_mshr_alloc_val.len        = 1'b1;
             s3_mshr_alloc_val.waiter_cnt = 3'd1;
             s3_mshr_alloc_val.w_id[0]    = s3_q.up_id;
@@ -660,7 +661,7 @@ module l3_slice
           if (!s3_hit_any) begin
             s3_mshr_alloc_v              = 1'b1;
             s3_mshr_alloc_val.state      = L3_MS_WAIT_AR;
-            s3_mshr_alloc_val.addr       = {s3_q.addr[31:6], 6'd0};
+            s3_mshr_alloc_val.addr       = {s3_q.addr[L3_PA_W-1:6], 6'd0};
             s3_mshr_alloc_val.len        = 1'b1;
             s3_mshr_alloc_val.is_pf      = 1'b1;
             s3_mshr_alloc_val.waiter_cnt = 3'd0;
@@ -940,8 +941,8 @@ module l3_slice
                                   s1_q.v, s1_q.kind, s1_q.mshr_slot, L3_MSHR_W'(i)) &&
              (avail_rout >= {2'b0, mshr_q[i].waiter_cnt}) &&
              (mshr_q[i].is_bypass ||
-              (!in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6],
-                             s1_q.v, s1_q.addr[31:6], mshr_q[i].addr[31:6]) &&
+              (!in_pipe_q_fn(s3_q.v, s3_q.addr[L3_PA_W-1:6], s2_q.v, s2_q.addr[L3_PA_W-1:6],
+                             s1_q.v, s1_q.addr[L3_PA_W-1:6], mshr_q[i].addr[L3_PA_W-1:6]) &&
                (avail_vqd >= 4'd1)));
       if (ok_i) begin
         c_ref_v    = 1'b1;
@@ -950,15 +951,15 @@ module l3_slice
     end
 
     // Candidate 2: Write (wr_q ring head)
-    wln    = wr_q_q[wr_head_q].addr[31:6];
+    wln    = wr_q_q[wr_head_q].addr[L3_PA_W-1:6];
     wset   = l3_set_of(wr_q_q[wr_head_q].addr);
     in_vqd = 1'b0;
     for (int v = 0; v < L3_VQD_N; v++) begin
-      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == wln)) in_vqd = 1'b1;
+      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[L3_PA_W-1:6] == wln)) in_vqd = 1'b1;
     end
     ms_hit = 1'b0; ms_idx = '0;
     for (int i = L3_MSHR_N - 1; i >= 0; i--) begin
-      if ((mshr_q[i].state != L3_MS_FREE) && !mshr_q[i].stale_drop && (mshr_q[i].addr[31:6] == wln)) begin
+      if ((mshr_q[i].state != L3_MS_FREE) && !mshr_q[i].stale_drop && (mshr_q[i].addr[L3_PA_W-1:6] == wln)) begin
         ms_hit = 1'b1;
         ms_idx = L3_MSHR_W'(i);
       end
@@ -966,7 +967,8 @@ module l3_slice
     c_wr_ms_idx = ms_idx;
     c_wr_stale  = ms_hit && !wr_q_q[wr_head_q].is_bypass && mshr_q[ms_idx].is_pf && (mshr_q[ms_idx].waiter_cnt == 3'd0);
     c_wr_v      = tag_avail && (wr_cnt_q != 4'd0) &&
-                  !in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], wln) &&
+                  !in_pipe_q_fn(s3_q.v, s3_q.addr[L3_PA_W-1:6], s2_q.v, s2_q.addr[L3_PA_W-1:6],
+                                s1_q.v, s1_q.addr[L3_PA_W-1:6], wln) &&
                   (wr_q_q[wr_head_q].is_bypass ||
                    !evict_set_haz_q_fn(s3_q.v, s3_q.kind, s3_set, s2_q.v, s2_q.kind, s2_set,
                                        s1_q.v, s1_q.kind, s1_set, wset)) &&
@@ -974,19 +976,20 @@ module l3_slice
                   (!ms_hit || c_wr_stale);
 
     // Candidate 3: Demand / Bypass Read (rd_q[0])
-    rln  = rd_q_q[rd_head_q].addr[31:6];
+    rln  = rd_q_q[rd_head_q].addr[L3_PA_W-1:6];
     rset = l3_set_of(rd_q_q[rd_head_q].addr);
-    haz  = in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], rln) ||
+    haz  = in_pipe_q_fn(s3_q.v, s3_q.addr[L3_PA_W-1:6], s2_q.v, s2_q.addr[L3_PA_W-1:6],
+                        s1_q.v, s1_q.addr[L3_PA_W-1:6], rln) ||
            evict_set_haz_q_fn(s3_q.v, s3_q.kind, s3_set, s2_q.v, s2_q.kind, s2_set, s1_q.v, s1_q.kind, s1_set, rset);
     for (int w = 0; w < L3_WRQ_N; w++) begin
-      if (wr_v_q[w] && (wr_q_q[w].addr[31:6] == rln)) haz = 1'b1;
+      if (wr_v_q[w] && (wr_q_q[w].addr[L3_PA_W-1:6] == rln)) haz = 1'b1;
     end
     for (int v = 0; v < L3_VQD_N; v++) begin
-      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == rln)) haz = 1'b1;
+      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[L3_PA_W-1:6] == rln)) haz = 1'b1;
     end
     ms_hit = 1'b0; ms_idx = '0;
     for (int i = L3_MSHR_N - 1; i >= 0; i--) begin
-      if ((mshr_q[i].state != L3_MS_FREE) && !mshr_q[i].stale_drop && (mshr_q[i].addr[31:6] == rln)) begin
+      if ((mshr_q[i].state != L3_MS_FREE) && !mshr_q[i].stale_drop && (mshr_q[i].addr[L3_PA_W-1:6] == rln)) begin
         ms_hit = 1'b1;
         ms_idx = L3_MSHR_W'(i);
       end
@@ -1002,12 +1005,13 @@ module l3_slice
     // Candidate 4: Hardware Stream Prefetch (pf_q[0], only when rd_q & wr_q are empty)
     pln       = pf_q_q[pf_head_q];
     pset      = l3_set_of({pln, 6'd0});
-    c_pf_drop = in_pipe_q_fn(s3_q.v, s3_q.addr[31:6], s2_q.v, s2_q.addr[31:6], s1_q.v, s1_q.addr[31:6], pln);
+    c_pf_drop = in_pipe_q_fn(s3_q.v, s3_q.addr[L3_PA_W-1:6], s2_q.v, s2_q.addr[L3_PA_W-1:6],
+                             s1_q.v, s1_q.addr[L3_PA_W-1:6], pln);
     for (int v = 0; v < L3_VQD_N; v++) begin
-      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[31:6] == pln)) c_pf_drop = 1'b1;
+      if ((vqd_q[v].state != L3_VQ_FREE) && (vqd_q[v].addr[L3_PA_W-1:6] == pln)) c_pf_drop = 1'b1;
     end
     for (int i = 0; i < L3_MSHR_N; i++) begin
-      if ((mshr_q[i].state != L3_MS_FREE) && (mshr_q[i].addr[31:6] == pln)) c_pf_drop = 1'b1;
+      if ((mshr_q[i].state != L3_MS_FREE) && (mshr_q[i].addr[L3_PA_W-1:6] == pln)) c_pf_drop = 1'b1;
     end
     c_pf_v = tag_avail && (pf_cnt_q != 4'd0) && (rd_cnt_q == 4'd0) && (wr_cnt_q == 4'd0) &&
              (c_pf_drop || (!evict_set_haz_q_fn(s3_q.v, s3_q.kind, s3_set, s2_q.v, s2_q.kind, s2_set,
@@ -1056,7 +1060,7 @@ module l3_slice
     end else if (win_rd) begin
       if (c_rd_merge) begin
         pf_s4_trig_v    = 1'b1;
-        pf_s4_trig_line = rd_q_q[rd_head_q].addr[31:6];
+        pf_s4_trig_line = rd_q_q[rd_head_q].addr[L3_PA_W-1:6];
       end else begin
         s1_d     = '{v: 1'b1, kind: (rd_q_q[rd_head_q].is_bypass ? L3_OP_BYPASS_RD : L3_OP_DEMAND_RD),
                      addr: rd_q_q[rd_head_q].addr, up_id: rd_q_q[rd_head_q].up_id, len: rd_q_q[rd_head_q].len,

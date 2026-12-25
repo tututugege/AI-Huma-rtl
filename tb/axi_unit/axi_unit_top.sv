@@ -12,7 +12,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    c_arvalid,
   output logic                    c_arready,
   input  logic [5:0]              c_arid,
-  input  logic [31:0]             c_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_araddr,
   input  logic [7:0]              c_arlen,
   output logic                    c_rvalid,
   input  logic                    c_rready,
@@ -21,7 +21,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    c_awvalid,
   output logic                    c_awready,
   input  logic [5:0]              c_awid,
-  input  logic [31:0]             c_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  c_awaddr,
   input  logic [7:0]              c_awlen,
   input  logic                    c_wvalid,
   output logic                    c_wready,
@@ -36,7 +36,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    mmio_arvalid,
   output logic                    mmio_arready,
   input  logic [3:0]              mmio_arid,
-  input  logic [31:0]             mmio_araddr,
+  input  logic [AXI4_ADDR_W-1:0]  mmio_araddr,
   input  logic [7:0]              mmio_arlen,
   input  logic [2:0]              mmio_arsize,
   input  logic [1:0]              mmio_arburst,
@@ -54,7 +54,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   input  logic                    mmio_awvalid,
   output logic                    mmio_awready,
   input  logic [3:0]              mmio_awid,
-  input  logic [31:0]             mmio_awaddr,
+  input  logic [AXI4_ADDR_W-1:0]  mmio_awaddr,
   input  logic [7:0]              mmio_awlen,
   input  logic [2:0]              mmio_awsize,
   input  logic [1:0]              mmio_awburst,
@@ -76,7 +76,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic                    ddr_arvalid,
   input  logic                    ddr_arready,
   output logic [DDR_ID_W-1:0]     ddr_arid,
-  output logic [31:0]             ddr_araddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_araddr,
   output logic [7:0]              ddr_arlen,
   output logic [2:0]              ddr_arsize,
   output logic [1:0]              ddr_arburst,
@@ -94,7 +94,7 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   output logic                    ddr_awvalid,
   input  logic                    ddr_awready,
   output logic [DDR_ID_W-1:0]     ddr_awid,
-  output logic [31:0]             ddr_awaddr,
+  output logic [AXI4_ADDR_W-1:0]  ddr_awaddr,
   output logic [7:0]              ddr_awlen,
   output logic [2:0]              ddr_awsize,
   output logic [1:0]              ddr_awburst,
@@ -116,8 +116,8 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
 
   logic [1:0]         mem_arvalid, mem_arready, mem_rvalid, mem_rready, mem_rlast, mem_arlock, mem_awlock;
   logic [1:0]         mem_awvalid, mem_awready, mem_wvalid, mem_wready, mem_wlast, mem_bvalid, mem_bready;
-  logic [OC_ID_W-1:0] mem_arid [2], mem_rid [2], mem_awid [2], mem_bid [2];
-  logic [31:0]        mem_araddr [2], mem_awaddr [2];
+  logic [OC_ID_W-1:0]     mem_arid [2], mem_rid [2], mem_awid [2], mem_bid [2];
+  logic [AXI4_ADDR_W-1:0] mem_araddr [2], mem_awaddr [2];
   logic [7:0]         mem_arlen [2], mem_awlen [2], mem_wstrb [2];
   logic [2:0]         mem_arsize [2], mem_awsize [2], mem_arprot [2], mem_awprot [2];
   logic [1:0]         mem_arburst [2], mem_awburst [2], mem_rresp [2], mem_bresp [2];
@@ -126,8 +126,8 @@ module axi_unit_top import soc_axi_pkg::*; import soc_pkg::*; #(
   logic [63:0]        mem_rdata [2], mem_wdata [2];
 
   logic [3:0]  p_arvalid, p_arready, p_rvalid, p_rready;
-  logic [3:0]  p_awvalid, p_awready, p_wvalid, p_wready, p_bvalid, p_bready;
-  logic [31:0] p_araddr [4], p_awaddr [4];
+  logic [3:0]             p_awvalid, p_awready, p_wvalid, p_wready, p_bvalid, p_bready;
+  logic [AXI4_ADDR_W-1:0] p_araddr [4], p_awaddr [4];
   logic [63:0] p_rdata [4], p_wdata [4];
   logic [7:0]  p_wstrb [4];
   logic [1:0]  p_rresp [4], p_bresp [4];

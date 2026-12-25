@@ -21,9 +21,9 @@ package dcache_pkg;
   localparam int SETS        = DCACHE_SETS_NUM;              // 256
   localparam int COLOR_W     = DCACHE_COLOR_BITS;            // 2 (VA[13:12])
   localparam int PAGE_SET_W  = SET_W - COLOR_W;              // 6 (PA[11:6])
-  localparam int TAG_W       = DCACHE_TAG_BITS;              // 20 (PA[31:12])
+  localparam int TAG_W       = DCACHE_TAG_BITS;              // PPN_BITS (24: PA[35:12])
   localparam int OFF_W       = DCACHE_OFFSET_BITS;           // 6
-  localparam int LINE_W      = 32 - OFF_W;                   // 26 (PA[31:6] = {tag[19:0], set[5:0]})
+  localparam int LINE_W      = PA_BITS - OFF_W;              // 30 (PA[35:6] = {tag[23:0], set[5:0]})
   localparam int PROBE_PORTS = (NST >= 2) ? 3 : (1 + NST);   // {u_tag_fs_sram, u_tag_st_sram[0]} = 2 when NST=1
   localparam int WBANKS      = DWORDS;                       // 8 doubleword (64-bit) 1RW banks: addr[5:3]
   localparam int WBANK_W     = WORD_W;                       // 3-bit word-bank index

@@ -10,7 +10,7 @@
 //   6. Exact BID match against outstanding AWIDs (no orphan R or B)
 module soc_axi_checker import soc_axi_pkg::*; #(
   parameter int    DATA_W  = 64,
-  parameter int    ADDR_W  = 32,
+  parameter int    ADDR_W  = AXI4_ADDR_W,
   parameter int    ID_W    = 6,
   parameter int    MAX_OUT = 32
 `ifndef SYNTHESIS
@@ -112,19 +112,19 @@ module soc_axi_checker import soc_axi_pkg::*; #(
     input logic [ADDR_W-1:0] addr, input logic [7:0] len, input logic [2:0] size, input logic [1:0] burst
   );
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [31:0] bytes_total, start_aligned, end_byte;
+    logic [ADDR_W-1:0] bytes_total, start_aligned, end_byte;
     /* verilator lint_on UNUSEDSIGNAL */
     if (int'(size) > MAX_SIZE) return 1'b0;
     if (burst == 2'b11)        return 1'b0;
     if (burst == AXI4_BURST_WRAP) begin
       if (!(len == 8'd1 || len == 8'd3 || len == 8'd7 || len == 8'd15)) return 1'b0;
-      if ((addr & ((32'd1 << size) - 32'd1)) != 32'd0)                  return 1'b0;
+      if ((addr & ((ADDR_W'(1) << size) - ADDR_W'(1))) != '0)           return 1'b0;
     end
     if (burst == AXI4_BURST_INCR) begin
-      bytes_total   = (32'(len) + 32'd1) << size;
-      start_aligned = addr & ~((32'd1 << size) - 32'd1);
-      end_byte      = start_aligned + bytes_total - 32'd1;
-      if (start_aligned[31:12] != end_byte[31:12]) return 1'b0;
+      bytes_total   = (ADDR_W'(len) + ADDR_W'(1)) << size;
+      start_aligned = addr & ~((ADDR_W'(1) << size) - ADDR_W'(1));
+      end_byte      = start_aligned + bytes_total - ADDR_W'(1);
+      if (start_aligned[ADDR_W-1:12] != end_byte[ADDR_W-1:12]) return 1'b0;
     end
     return 1'b1;
   endfunction

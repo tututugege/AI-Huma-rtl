@@ -52,9 +52,9 @@ module lp_core
   input  logic [NST_DC-1:0]   st_retry_busy,
   // MMU
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
-  input  logic [31:0]              mmu_paddr [LSU_AGU_COUNT],
-  input  logic [28:0]              mmu_paddr_p1 [LSU_AGU_COUNT],
-  input  logic [28:0]              mmu_paddr_m1 [LSU_AGU_COUNT],
+  input  logic [PA_BITS-1:0]       mmu_paddr [LSU_AGU_COUNT],
+  input  logic [PA_ADJ_W-1:0]      mmu_paddr_p1 [LSU_AGU_COUNT],
+  input  logic [PA_ADJ_W-1:0]      mmu_paddr_m1 [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] mmu_mmio,
   input  logic [1:0]               mmu_result [LSU_AGU_COUNT],
   input  logic [5:0]               mmu_entry [LSU_AGU_COUNT],
@@ -94,19 +94,19 @@ module lp_core
   output logic [NST-1:0]      sta_ma,
   output logic                per_is_mmio,
   output logic                per_wen,
-  output logic [31:0]         per_addr,
+  output logic [PA_BITS-1:0]  per_addr,
   output logic [XLEN_BITS-1:0]         per_wdata,
   output logic [2:0]          per_func3,
   input  logic                periph_ready,
   output logic [NLD-1:0]      dcl_req_valid,
   output logic [NLD-1:0]      dcl_req_tlb_ok,
   output logic [NLD-1:0]      dcl_req_replay,
-  output logic [31:0]         dcl_req_addr [NLD],
-  output logic [31:0]         dcl_req_pc   [NLD],
-  output logic [38:0]         dcl_req_va   [NLD],
-  output logic [30:0]         dcl_req_id_o [NLD],
+  output logic [PA_BITS-1:0]    dcl_req_addr [NLD],
+  output logic [31:0]           dcl_req_pc   [NLD],
+  output logic [38:0]           dcl_req_va   [NLD],
+  output logic [30:0]           dcl_req_id_o [NLD],
   output logic [NST_DC-1:0]     dcs_req_valid,
-  output logic [31:0]           dcs_req_addr   [NST_DC],
+  output logic [PA_BITS-1:0]    dcs_req_addr   [NST_DC],
   output logic [1:0]            dcs_req_vcolor [NST_DC],
   output logic [DST_DATA_W-1:0] dcs_req_data   [NST_DC],
   output logic [DST_STRB_W-1:0] dcs_req_strb   [NST_DC],
@@ -122,7 +122,7 @@ module lp_core
   input  logic [26:0]         dtlb_walk_next_vpn,
   output logic [2:0]          pf_xq_pop,
   output logic [NLD-1:0]      pf_xans_v,
-  output logic [25:0]         pf_xans_line [NLD],
+  output logic [LINEW-1:0]    pf_xans_line [NLD],
   output logic [NLD-1:0]      pf_xans_llc,
   output logic [1:0]          pf_xans_vcolor [NLD],
   output logic                dtlb_pf_page_set,
@@ -151,7 +151,7 @@ module lp_core
   logic [NLD-1:0]  ag_acc;
   logic            mi_v;
   logic [LQW-1:0]  mi_idx;
-  logic [31:0]     mi_addr;
+  logic [PA_BITS-1:0] mi_addr;
   logic [2:0]      mi_func3;
   logic [SQW-1:0]  head_q;
   logic [SQ-1:0]   head_ge_q, head_oh_q;
@@ -177,11 +177,11 @@ module lp_core
   // ------------------------------------------------------------------ uncached unit, reservation
   logic            unc_valid_q, unc_is_load_q, unc_valid_post_resp;
   logic [SQW-1:0]  unc_idx_q;
-  logic [31:0]     unc_addr_q;
+  logic [PA_BITS-1:0] unc_addr_q;
   logic [XLEN_BITS-1:0] unc_wdata_q;
   logic [2:0]      unc_func3_q;
   logic            rsv_valid_q;
-  logic [31:0]     rsv_addr_q;
+  logic [PA_BITS-1:0] rsv_addr_q;
   logic            resp_fire;
   assign resp_fire = periph_is_mmio && unc_valid_q;
 
@@ -269,7 +269,7 @@ module lp_core
   logic [LQ-1:0]   wb_go;
   logic [SQ-1:0]   wb_go_s, sc_go;
   logic            lr1_v, sc_clr, lr2_v;
-  logic [31:0]     lr1_addr, lr2_addr;
+  logic [PA_BITS-1:0] lr1_addr, lr2_addr;
   logic [ROBW-1:0] lr1_rob_idx, lr2_rob_idx;
   logic            lr1_rob_flag, lr2_rob_flag;
 
@@ -294,9 +294,9 @@ module lp_core
   lp_tl_t          tl_l [NLD], tl_s [NST];
   logic [1:0]      l_tlb [NLD];
   logic            l_hit [NLD], l_mmio [NLD];
-  logic [31:0]     l_paddr [NLD];
-  logic [28:0]     l_paddr_p1 [NLD], l_paddr_m1 [NLD];
-  logic [28:0]     tl_s_p1 [NST], tl_s_m1 [NST];
+  logic [PA_BITS-1:0]  l_paddr [NLD];
+  logic [PA_ADJ_W-1:0] l_paddr_p1 [NLD], l_paddr_m1 [NLD];
+  logic [PA_ADJ_W-1:0] tl_s_p1 [NST], tl_s_m1 [NST];
   logic [NRP-1:0]       rp_cons, rp_pipe, rp_kill;
   logic [NLD-1:0]       ag_kill, l1_kill, ag_bloom;
   lp_rp_ent_t           rp_f_q [NRP];
@@ -485,8 +485,8 @@ module lp_core
       sta_info[k].stq      = s1_stq[k];
       sta_info[k].pa_v     = tl_s[k].hit ? 1'b1          : vw[s1_stq[k]].pa_v;
       sta_info[k].paddr    = tl_s[k].hit ? tl_s[k].paddr : vw[s1_stq[k]].paddr;
-      sta_info[k].paddr_p1 = tl_s[k].hit ? tl_s_p1[k]    : 29'd1;
-      sta_info[k].paddr_m1 = tl_s[k].hit ? tl_s_m1[k]    : 29'h1fff_ffff;
+      sta_info[k].paddr_p1 = tl_s[k].hit ? tl_s_p1[k]    : PA_ADJ_W'(1);
+      sta_info[k].paddr_m1 = tl_s[k].hit ? tl_s_m1[k]    : {PA_ADJ_W{1'b1}};
       if (sta_info[k].v) ev_sta[s1_stq[k]] = 1'b1;
     end
   end
@@ -621,7 +621,7 @@ module lp_core
   // ------------------------------------------------------------------ store drain (P13), uncached unit, reservation
   logic [NST_DC-1:0] dcs_busy_in;
   logic              st_set;
-  logic [31:0] st_addr;  logic [XLEN_BITS-1:0] st_wdata;
+  logic [PA_BITS-1:0] st_addr;  logic [XLEN_BITS-1:0] st_wdata;
   logic [2:0]        st_func3;
   logic [SQW-1:0]    st_idx;
   logic [SQ-1:0]     st_mmw;

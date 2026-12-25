@@ -111,12 +111,12 @@ public:
     update_timer_irq();
   }
 
-  static bool is_modeled_mmio(uint32_t paddr) {
-    const auto in_range = [](uint32_t addr, uint32_t base, uint32_t size) {
-      if (addr < base) {
+  static bool is_modeled_mmio(uint64_t paddr) {
+    const auto in_range = [](uint64_t addr, uint32_t base, uint32_t size) {
+      if (addr < static_cast<uint64_t>(base)) {
         return false;
       }
-      return static_cast<uint64_t>(addr - base) < static_cast<uint64_t>(size);
+      return (addr - static_cast<uint64_t>(base)) < static_cast<uint64_t>(size);
     };
     return in_range(paddr, BOOT_IO_BASE, BOOT_IO_SIZE) ||
            in_range(paddr, UART_ADDR_BASE, UART_MMIO_SIZE) ||
@@ -125,7 +125,7 @@ public:
            in_range(paddr, OCSDC_ADDR_BASE, OCSDC_MMIO_SIZE);
   }
 
-  uint32_t read_load(uint32_t paddr, uint8_t func3) const {
+  uint32_t read_load(uint64_t paddr, uint8_t func3) const {
     if (memory == nullptr || !is_modeled_mmio(paddr)) {
       return 0;
     }
@@ -145,12 +145,12 @@ public:
     uint32_t data = 0;
     if (paddr >= XPS_INTC_ADDR_BASE &&
                paddr < (XPS_INTC_ADDR_BASE + XPS_INTC_MMIO_SIZE)) {
-      data = xps_intc_read_reg(paddr - XPS_INTC_ADDR_BASE);
+      data = xps_intc_read_reg(static_cast<uint32_t>(paddr - XPS_INTC_ADDR_BASE));
     } else if (paddr >= OCSDC_ADDR_BASE &&
                paddr < (OCSDC_ADDR_BASE + OCSDC_MMIO_SIZE)) {
-      data = ocsdc_read_reg(paddr - OCSDC_ADDR_BASE);
+      data = ocsdc_read_reg(static_cast<uint32_t>(paddr - OCSDC_ADDR_BASE));
     } else {
-      const uint32_t shift = (paddr & 0x3u) * 8u;
+      const uint32_t shift = static_cast<uint32_t>(paddr & 0x3u) * 8u;
       data = pmem_read(paddr) >> shift;
     }
 
@@ -176,7 +176,7 @@ public:
     return data;
   }
 
-  void on_commit_store(uint32_t paddr, uint32_t data, uint8_t func3) {
+  void on_commit_store(uint64_t paddr, uint32_t data, uint8_t func3) {
     if (csr_interrupt_inject == nullptr || memory == nullptr ||
         !is_modeled_mmio(paddr)) {
       return;
@@ -213,8 +213,8 @@ public:
 
     if (paddr >= XPS_INTC_ADDR_BASE &&
         paddr < (XPS_INTC_ADDR_BASE + XPS_INTC_MMIO_SIZE)) {
-      const uint32_t reg_off = paddr - XPS_INTC_ADDR_BASE;
-      const uint32_t shift = (paddr & 0x3u) * 8u;
+      const uint32_t reg_off = static_cast<uint32_t>(paddr - XPS_INTC_ADDR_BASE);
+      const uint32_t shift = static_cast<uint32_t>(paddr & 0x3u) * 8u;
       const uint32_t store_data = mask_store_data(data, func3);
       const uint32_t mask = mask_store_mask(func3) << shift;
       const uint32_t wdata = store_data << shift;
@@ -225,8 +225,8 @@ public:
     }
 
     if (paddr >= OCSDC_ADDR_BASE && paddr < (OCSDC_ADDR_BASE + OCSDC_MMIO_SIZE)) {
-      const uint32_t reg_off = paddr - OCSDC_ADDR_BASE;
-      const uint32_t shift = (paddr & 0x3u) * 8u;
+      const uint32_t reg_off = static_cast<uint32_t>(paddr - OCSDC_ADDR_BASE);
+      const uint32_t shift = static_cast<uint32_t>(paddr & 0x3u) * 8u;
       const uint32_t store_data = mask_store_data(data, func3);
       const uint32_t mask = mask_store_mask(func3) << shift;
       const uint32_t wdata = store_data << shift;
@@ -237,7 +237,7 @@ public:
       return;
     }
 
-    const uint32_t shift = (paddr & 0x3u) * 8u;
+    const uint32_t shift = static_cast<uint32_t>(paddr & 0x3u) * 8u;
     const uint32_t store_data = mask_store_data(data, func3);
     const uint32_t mask = mask_store_mask(func3) << shift;
     const uint32_t wdata = store_data << shift;

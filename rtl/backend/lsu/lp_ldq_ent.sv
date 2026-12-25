@@ -124,14 +124,14 @@ module lp_ldq_ent
 
   lp_ld_st_t   st_q;
   lp_ldq_int_t f_q;
-  logic [26:0] va_hi_q;   // vaddr[38:12]
-  logic [19:0] pa_hi_q;   // paddr[31:12]
-  logic [11:0] off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
-  logic        pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to 32'h7fff_ffff (mmio=1)
-  logic        is_empty_q, is_wb_q, is_rdy_q;
+  logic [26:0]         va_hi_q;   // vaddr[38:12]
+  logic [PPN_BITS-1:0] pa_hi_q;   // paddr[PA_BITS-1:12]
+  logic [11:0]         off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
+  logic                pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to PA_BITS'(32'h7fff_ffff) (mmio=1)
+  logic                is_empty_q, is_wb_q, is_rdy_q;
 
   logic [XLEN_BITS-1:0] ent_vaddr;
-  logic [31:0]          ent_paddr;
+  logic [PA_BITS-1:0]   ent_paddr;
   // Preserve raw vaddr[63:39] in f_q.result[63:39] while !pa_v (cancelled/fenced/replayed loads) or pf/ma (fault VA)
   assign ent_vaddr = {(!f_q.pa_v || f_q.pf || f_q.ma) ? f_q.result[XLEN_BITS-1:39] : {25{va_hi_q[26]}}, va_hi_q, off_q};
   assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
@@ -240,7 +240,7 @@ module lp_ldq_ent
   // ---- P5 .. P11: WB free, AGU allocation, DTLB result, MMIO issue, flush / mispred ----
   lp_ld_st_t            st4, st5, st6, st8;
   logic                 sp_we_eff, tl_hit, tl_pf, tl_ma, tl_mmio, kill;
-  logic [31:0]          tl_pa;
+  logic [PA_BITS-1:0]   tl_pa;
   logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
   logic [ROBW-1:0]      ridx7;
   logic                 rflg7;
@@ -258,7 +258,7 @@ module lp_ldq_ent
       tl_pf_v[k]   = tl[k].pf;
       tl_ma_v[k]   = tl[k].ma;
       tl_mmio_v[k] = tl[k].mmio;
-      tl_pa        = tl_pa | ({32{tl_tgt[k]}} & tl[k].paddr);
+      tl_pa        = tl_pa | ({PA_BITS{tl_tgt[k]}} & tl[k].paddr);
     end
     // W6A: flat one-hot AND-OR for DTLB hit/pf/ma/mmio (replaces 4-level priority loop on tl_s)
     tl_hit  = |(tl_tgt & tl_hit_v);
@@ -412,7 +412,7 @@ module lp_ldq_ent
                 st_q, rs_raw_we, rs_v, l2_ok, mm_go, rpw_a, f_q.rcause);
   // Bundle C F6 guards: outside BARE va_hi_nz clamp (32'h7fff_ffff, mmio=1), VA is Sv39 canonical & offset matches
   assert property (@(posedge clk) disable iff (!rst_n)
-    (tl_hit && !(tl_mmio && (tl_pa == 32'h7fff_ffff))) |->
+    (tl_hit && !(tl_mmio && (tl_pa == PA_BITS'(32'h7fff_ffff)))) |->
       ((pf_va[XLEN_BITS-1:39] == {25{pf_va[38]}}) && (tl_pa[11:0] == pf_va[11:0])))
     else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h", pf_va, tl_pa);
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -473,8 +473,8 @@ module lp_ldq_ent
     end
     if (tl_hit) begin
       f_q.pa_v  <= 1'b1;
-      pa_hi_q   <= tl_pa[31:12];
-      pa_ovf_q  <= tl_mmio && (tl_pa == 32'h7fff_ffff);
+      pa_hi_q   <= tl_pa[PA_BITS-1:12];
+      pa_ovf_q  <= tl_mmio && (tl_pa == PA_BITS'(32'h7fff_ffff));
       f_q.mmio  <= tl_mmio;
     end
     f_q.result <= (tl_pf || tl_ma) ? pf_va : res_no_pf;

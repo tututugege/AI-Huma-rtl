@@ -4,6 +4,7 @@
 `ifndef SYNTHESIS
 
 module sva_dcache_vipt
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
 (
   input logic                      clk,
@@ -12,7 +13,7 @@ module sva_dcache_vipt
   input logic [NSLOT-1:0]          slot_valid,
   input logic [NLD-1:0]            slot_tlb_ok,
   input logic [NSLOT-1:0]          slot_replayed,
-  input logic [31:0]               st_addr         [NST],
+  input logic [PA_BITS-1:0]        st_addr         [NST],
   input logic [WAYS-1:0]           ld_lu_way_oh    [NLD],
   input logic [WAYS-1:0]           st_rd_valid     [NST],
   input logic [NST*WAYS*TAG_W-1:0] st_rd_tag,
@@ -85,7 +86,7 @@ module sva_dcache_vipt
     always_comb begin
       for (int w = 0; w < WAYS; w++) begin
         st_hit_oh[i][w] = st_rd_valid[i][w] &&
-                          (st_rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == st_addr[i][31 -: TAG_W]);
+                          (st_rd_tag[(i * WAYS + w) * TAG_W +: TAG_W] == st_addr[i][PA_BITS-1 -: TAG_W]);
       end
     end
     a_dc_st_tag_oh0: assert property (@(posedge clk) disable iff (!rst_n)

@@ -5,7 +5,7 @@
 module axi4_async_bridge #(
   parameter bit BYPASS      = 1'b0,
   parameter int ID_W        = 6,
-  parameter int ADDR_W      = 32,
+  parameter int ADDR_W      = ttg_cfg_pkg::PA_BITS,
   parameter int DATA_W      = 256,
   parameter int FIFO_DEPTH  = 8,
   parameter int SYNC_STAGES = 2

@@ -54,7 +54,7 @@ module lp_rawq
     logic            v;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [31:0]     paddr;     // when vio==1, low MDPW bits store vio_smdp (paddr is never read once vio==1)
+    logic [PA_BITS-1:0] paddr;     // when vio==1, low MDPW bits store vio_smdp (paddr is never read once vio==1)
     logic [1:0]      f3;        // func3[1:0] only (rel32_pre_s ignores sign bit func3[2])
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
@@ -117,7 +117,7 @@ module lp_rawq
   typedef struct packed {
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [31:0]     paddr;
+    logic [PA_BITS-1:0] paddr;
     logic [2:0]      func3;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;

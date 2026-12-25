@@ -2,15 +2,15 @@
 `default_nettype none
 
 // Classify the PTE read at `level` (Sv39: 2, 1, 0): fault (invalid / W without R / Sv39 reserved bits / a
-// misaligned superpage / a pointer at level 0), next-level pointer, or leaf.  Only ppn[19:0] reaches the 32-bit
-// physical address; perm = pte[7:0].
+// misaligned superpage / a pointer at level 0), next-level pointer, or leaf.  Only ppn[PT_PPN_W-1:0] reaches
+// the PA_BITS physical address; perm = pte[7:0].
 module ptw_walk_pte import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   input  logic [XLEN_BITS-1:0] pte,
   input  logic [PT_LVL_W-1:0]  level,
   output logic                 fault,
   output logic                 pointer,   // next-level table pointer
   output logic                 leaf,
-  output logic [PT_PPN_W-1:0]  ppn,       // pte[29:10]
+  output logic [PT_PPN_W-1:0]  ppn,       // pte[10 +: PT_PPN_W]
   output logic [PT_PERM_W-1:0] perm       // pte[7:0]
 );
 
@@ -19,9 +19,9 @@ module ptw_walk_pte import memcpu_pkg::*; import ttg_cfg_pkg::*; (
   wire r = pte_w[1];
   wire w = pte_w[2];
   wire x = pte_w[3];
-  // Sv39: bits 63:54 are reserved (Svnapot / Svpbmt not implemented), and bits 53:30 exceed the
-  // 32-bit physical address space (PA >= 4 GiB) -> fault (aligned with function-model).
-  wire rsvd_hi       = (pte_w[63:30] != 34'd0);
+  // Sv39: bits 63:54 are reserved (Svnapot / Svpbmt not implemented), and bits 53:(10+PT_PPN_W) exceed the
+  // PA_BITS physical address space (PA >= 2^PA_BITS) -> fault (aligned with function-model).
+  wire rsvd_hi       = (pte_w[63:10+PT_PPN_W] != '0);
   wire non_leaf_rsvd = pte_w[7] || pte_w[6] || pte_w[4];  // D / A / U reserved on non-leaf PTE
   wire reserved      = !v || (!r && w) || rsvd_hi;
   wire is_leaf_enc   = r || x;
@@ -51,7 +51,7 @@ module ptw_walk_pte import memcpu_pkg::*; import ttg_cfg_pkg::*; (
     end
   end
 
-  assign ppn  = pte_w[29:10];
+  assign ppn  = pte_w[10 +: PT_PPN_W];
   assign perm = pte_w[7:0];
 
 endmodule

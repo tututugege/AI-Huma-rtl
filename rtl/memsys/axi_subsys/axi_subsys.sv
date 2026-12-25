@@ -3,20 +3,20 @@
 // AXI memory hierarchy wrapper: connects the 4R/2W core masters to the 1 MiB 4-bank TRUE 6T 1RW
 // Private L2 (l2_cache) and cascades its 256-bit AXI4 master into the 16 MiB 4-slice TRUE 6T 1RW
 // Shared L3 (l3_cache), whose 256-bit AXI4 master drives DDR.
-module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
+module axi_subsys import ttg_cfg_pkg::PA_BITS; import ttg_sram_pkg::SRAM_SWEEP_AW; (
   input  logic clk,
   input  logic rst_n,
   input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
   input  logic phase0,
   input  logic m_rd_valid [4],
-  input  logic [31:0] m_rd_addr [4],
+  input  logic [PA_BITS-1:0] m_rd_addr [4],
   input  logic [7:0] m_rd_size [4],
   input  logic [3:0] m_rd_id [4],
   input  logic m_rd_bypass [4],
   input  logic m_rd_resp_ready [4],
   input  logic [11:0] m_rd_dcache_pc_hash,
   input  logic m_wr_valid [2],
-  input  logic [31:0] m_wr_addr [2],
+  input  logic [PA_BITS-1:0] m_wr_addr [2],
   input  logic [511:0] m_wr_data [2],
   input  logic [63:0] m_wr_strb [2],
   input  logic [7:0] m_wr_size [2],
@@ -51,11 +51,11 @@ module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
   output logic m_wr1_req_ready,
   output logic d_arvalid,
   output logic [5:0] d_arid,
-  output logic [31:0] d_araddr,
+  output logic [PA_BITS-1:0] d_araddr,
   output logic [7:0] d_arlen,
   output logic d_awvalid,
   output logic [5:0] d_awid,
-  output logic [31:0] d_awaddr,
+  output logic [PA_BITS-1:0] d_awaddr,
   output logic [7:0] d_awlen,
   output logic d_wvalid,
   output logic [255:0] d_wdata,
@@ -66,14 +66,14 @@ module axi_subsys import ttg_sram_pkg::SRAM_SWEEP_AW; (
   logic l2_wr_req_ready [2];
 
   // L2 -> L3 256-bit AXI4 internal channel
-  logic         l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
-  logic [5:0]   l2_arid, l2_rid;
-  logic [31:0]  l2_araddr;
-  logic [7:0]   l2_arlen;
-  logic [255:0] l2_rdata;
-  logic         l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
-  logic [5:0]   l2_awid, l2_bid;
-  logic [31:0]  l2_awaddr;
+  logic               l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
+  logic [5:0]         l2_arid, l2_rid;
+  logic [PA_BITS-1:0] l2_araddr;
+  logic [7:0]         l2_arlen;
+  logic [255:0]       l2_rdata;
+  logic               l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast;
+  logic [5:0]         l2_awid, l2_bid;
+  logic [PA_BITS-1:0] l2_awaddr;
   logic [7:0]   l2_awlen;
   logic [255:0] l2_wdata;
   logic [31:0]  l2_wstrb;

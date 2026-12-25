@@ -32,6 +32,7 @@ FIXED = {}
 # Model-only or legacy constants present in trace-model/include/config.h but unused in RTL (real SoC MMIO map lives in soc_pkg.sv).
 SIM_ONLY = {
     'PHYSICAL_MEMORY_LENGTH', 'RAM_SIZE', 'MAX_SIM_TIME', 'CSR_NUM',
+    'PADDR_LIMIT', 'PADDR_MASK', 'PPN_MASK', 'PA_LINE_MASK',
     'FETCH_BYTES', 'ICACHE_TAG_MASK',
     'DCACHE_INDEX_BITS', 'DCACHE_WB_COUNT_BITS', 'DCACHE_WAY_BITS', 'DCACHE_BANK_NUM', 'DCACHE_BANK_BITS',
     'MAX_BR_NUM', 'MAX_BR_PER_CYCLE', 'OP_MASK_FPQ', 'MAX_UOPS_PER_INST', 'PC_ALU_NUM',

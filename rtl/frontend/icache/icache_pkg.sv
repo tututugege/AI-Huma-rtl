@@ -56,14 +56,14 @@ package icache_pkg;
     ppn: '0, replace_idx: '0
   };
 
-  // non-cacheable fetch: physical address below 0x40000000 (CONFIG_ICACHE_MMIO_UNCACHE_LIMIT) <=> ppn[19:18]==0
-  function automatic logic ic_is_uncache(input logic [1:0] ppn_hi);
-    return ppn_hi == 2'b00;
+  // non-cacheable fetch: physical address below 0x40000000 (CONFIG_ICACHE_MMIO_UNCACHE_LIMIT) <=> ppn[IC_TAG_W-1:18]==0
+  function automatic logic ic_is_uncache(input logic [IC_TAG_W-19:0] ppn_hi);
+    return ppn_hi == '0;
   endfunction
 
   // icache_req_mem_addr(): one word for an uncached request, otherwise the line base
-  function automatic logic [31:0] ic_req_mem_addr(input logic [IC_TAG_W-1:0] ppn, input logic [11:0] pc_low);
-    return ic_is_uncache(ppn[IC_TAG_W-1 -: 2]) ? {ppn, pc_low} : {ppn, pc_low[11:IC_OFF_W], {IC_OFF_W{1'b0}}};
+  function automatic logic [PA_BITS-1:0] ic_req_mem_addr(input logic [IC_TAG_W-1:0] ppn, input logic [11:0] pc_low);
+    return ic_is_uncache(ppn[IC_TAG_W-1:18]) ? {ppn, pc_low} : {ppn, pc_low[11:IC_OFF_W], {IC_OFF_W{1'b0}}};
   endfunction
 
   // F0 -> F1 2-stage pipeline descriptor (Serial Tag-then-Data Lo/Hi 1RW ICache)
@@ -82,8 +82,8 @@ package icache_pkg;
   } ic_f1_t;
 
   // DCache probe address of word `word` of the line being fetched (uses 6-bit page-line offset [11:6])
-  function automatic logic [31:0] ic_probe_addr(input logic [IC_TAG_W-1:0] ppn, input logic [5:0] pg_idx,
-                                                input logic [IC_WORD_IDX_W-1:0] word);
+  function automatic logic [PA_BITS-1:0] ic_probe_addr(input logic [IC_TAG_W-1:0] ppn, input logic [5:0] pg_idx,
+                                                       input logic [IC_WORD_IDX_W-1:0] word);
     return {ppn, pg_idx, word, 2'b00};
   endfunction
 

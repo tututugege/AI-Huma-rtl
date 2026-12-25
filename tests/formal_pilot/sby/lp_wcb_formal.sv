@@ -55,7 +55,7 @@ module lp_wcb_formal
 
   logic [WCB_ENQ_W-1:0]   enq_pop;
   logic [NST_DC-1:0]      req_valid;
-  logic [31:0]            req_addr   [NST_DC];
+  logic [PA_BITS-1:0]     req_addr   [NST_DC];
   logic [1:0]             req_vcolor [NST_DC];
   logic [DST_DATA_W-1:0]  req_data   [NST_DC];
   logic [DST_STRB_W-1:0]  req_strb   [NST_DC];

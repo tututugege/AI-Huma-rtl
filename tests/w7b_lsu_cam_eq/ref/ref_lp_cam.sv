@@ -14,9 +14,9 @@ module ref_lp_cam
   input  logic [11:0]         voff,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [2:0]          func3,
-  input  logic [31:0]         paddr,
-  input  logic [28:0]         paddr_p1,  // precomputed paddr[31:3] + 1 (eliminates all 29b & 9b adders in lp_cam)
-  input  logic [28:0]         paddr_m1,  // precomputed paddr[31:3] - 1
+  input  logic [PA_BITS-1:0]  paddr,
+  input  logic [PA_ADJ_W-1:0] paddr_p1,  // precomputed paddr[PA_BITS-1:3] + 1
+  input  logic [PA_ADJ_W-1:0] paddr_m1,  // precomputed paddr[PA_BITS-1:3] - 1
   input  logic [SQW-1:0]      snap_idx,
   input  logic                snap_flag,
   input  logic [SQW-1:0]      head,
@@ -88,21 +88,21 @@ module ref_lp_cam
   logic [14:0] l_m_pa;
   logic        pa_not_max, pa_not_zero, va_not_max, va_not_zero;
   assign l_m_pa      = byte_mask15(paddr[2:0], func3);
-  assign pa_not_max  = !(&paddr[31:3]);
-  assign pa_not_zero = (paddr[31:3] != 29'd0);
+  assign pa_not_max  = !(&paddr[PA_BITS-1:3]);
+  assign pa_not_zero = (paddr[PA_BITS-1:3] != '0);
   assign va_not_max  = !(&voff[11:3]);
   assign va_not_zero = (voff[11:3] != 9'd0);
 
   for (genvar b = 0; b < 4; b++) begin : g_bank
-    logic [19:0] pa_hi_b;
-    logic [28:0] pa_p1_b, pa_m1_b;
+    logic [PPN_BITS-1:0] pa_hi_b;
+    logic [PA_ADJ_W-1:0] pa_p1_b, pa_m1_b;
     logic [8:0]  vo_b;
     logic [14:0] l_m_b;
     logic        pa_nm_b, pa_nz_b, va_nm_b, va_nz_b;
     logic        ld_ss_v_b, spec_ok_b;
     logic [SSIDW-1:0] ld_ssid_b;
 
-    assign pa_hi_b   = paddr[31:12];
+    assign pa_hi_b   = paddr[PA_BITS-1:12];
     assign pa_p1_b   = paddr_p1;
     assign pa_m1_b   = paddr_m1;
     assign vo_b      = voff[11:3];
@@ -126,9 +126,9 @@ module ref_lp_cam
       assign s_l1_lo = (sq[J].paddr[11:3] == pa_p1_b[8:0]);
       assign l_s1_lo = (sq[J].paddr[11:3] == pa_m1_b[8:0]);
 
-      assign eq0_f   = eq0_lo  && (sq[J].paddr[31:12] == pa_hi_b);
-      assign s_l1_f  = s_l1_lo && (sq[J].paddr[31:12] == pa_p1_b[28:9]) && pa_nm_b;
-      assign l_s1_f  = l_s1_lo && (sq[J].paddr[31:12] == pa_m1_b[28:9]) && pa_nz_b;
+      assign eq0_f   = eq0_lo  && (sq[J].paddr[PA_BITS-1:12] == pa_hi_b);
+      assign s_l1_f  = s_l1_lo && (sq[J].paddr[PA_BITS-1:12] == pa_p1_b[PA_ADJ_W-1:9]) && pa_nm_b;
+      assign l_s1_f  = l_s1_lo && (sq[J].paddr[PA_BITS-1:12] == pa_m1_b[PA_ADJ_W-1:9]) && pa_nz_b;
       assign s_l1_p  = s_l1_lo && va_nm_b;
       assign l_s1_p  = l_s1_lo && va_nz_b;
 

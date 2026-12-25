@@ -7,6 +7,7 @@
 // - 3-stage pure-registered 3-Color Tag Probe (P0 pre-arb/empty-set skip -> P1 burst read on idle
 //   {fs, st0, st1} Tag SRAMs -> P2 compare in dcache_s2_fill) + independent pure-FF SYN_EVICT_S1/S2 FSM.
 module dcache_s1
+  import ttg_cfg_pkg::PA_BITS;
   import dcache_pkg::*;
 (
   input  logic                 clk,
@@ -14,13 +15,13 @@ module dcache_s1
   // routed LSU request of this tick
   input  logic [NLD-1:0]       ld_req_valid,
   input  logic [NLD-1:0]       ld_req_tlb_ok,
-  input  logic [31:0]          ld_req_addr  [NLD],
+  input  logic [PA_BITS-1:0]   ld_req_addr  [NLD],
   input  logic [31:0]          ld_req_id    [NLD],
   input  logic                 ld_req_replay [NLD],
   input  logic [31:0]          ld_req_pc     [NLD],
   input  logic [38:0]          ld_req_va     [NLD],
   input  logic [NST-1:0]        st_req_valid,
-  input  logic [31:0]           st_req_addr   [NST],
+  input  logic [PA_BITS-1:0]    st_req_addr   [NST],
   input  logic [1:0]            st_req_vcolor [NST],
   input  logic [LINE_BITS-1:0]  st_req_data   [NST],
   input  logic [LINE_BYTES-1:0] st_req_strb   [NST],
@@ -64,7 +65,7 @@ module dcache_s1
   output logic [NSLOT-1:0]      slot_valid,
   output logic [NLD-1:0]        slot_tlb_ok,
   output logic [NSLOT-1:0]      slot_replayed,
-  output logic [31:0]           slot_addr     [NSLOT],
+  output logic [PA_BITS-1:0]    slot_addr     [NSLOT],
   output logic [31:0]           slot_id       [NSLOT],
   output logic [1:0]            slot_st_vcolor [NST],
   output logic [LINE_BITS-1:0]  slot_data     [NST],
@@ -114,7 +115,7 @@ module dcache_s1
   // ------------------------------------------------------------------ state
   logic [NSLOT-1:0] slot_valid_q, slot_replayed_q;
   logic [NLD-1:0]   slot_tlb_ok_q;
-  logic [31:0]      slot_addr_q [NSLOT];
+  logic [PA_BITS-1:0] slot_addr_q [NSLOT];
   logic [31:0]      slot_id_q   [NSLOT];
   logic [1:0]            slot_st_vcolor_q [NST];
   logic [LINE_BITS-1:0]  slot_data_q [NST];
@@ -130,7 +131,7 @@ module dcache_s1
   logic [LINE_BITS-1:0] s2f_data_q;
   // hidden retry latches (one per port)
   logic [NSLOT-1:0] rty_valid_q;
-  logic [31:0]      rty_addr_q [NSLOT];
+  logic [PA_BITS-1:0] rty_addr_q [NSLOT];
   logic [31:0]      rty_id_q   [NSLOT];
   logic [31:0]      rty_pc_q   [NLD];
   logic [38:0]      rty_va_q   [NLD];
@@ -171,7 +172,7 @@ module dcache_s1
   // ------------------------------------------------------------------ request selection per port
   logic [NSLOT-1:0] use_pend, use_new, req_v;
   logic [NLD-1:0]   pf_sel, perf_rep_d, req_tlb_ok;
-  logic [31:0]      req_addr [NSLOT];
+  logic [PA_BITS-1:0] req_addr [NSLOT];
   logic [31:0]      req_id   [NSLOT];
   logic [1:0]            req_st_vcolor [NST];
   logic [LINE_BITS-1:0]  req_data [NST];
@@ -191,7 +192,8 @@ module dcache_s1
 
   for (genvar i = 0; i < NSLOT; i++) begin : g_sel
     logic real_v;
-    logic [31:0] real_addr, real_id;
+    logic [PA_BITS-1:0] real_addr;
+    logic [31:0] real_id;
     if (i < NLD) begin : g_ld
       assign real_v    = ld_req_valid[i];
       assign real_addr = ld_req_addr[i];

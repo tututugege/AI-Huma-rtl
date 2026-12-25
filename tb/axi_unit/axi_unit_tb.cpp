@@ -21,14 +21,14 @@
 
 namespace {
 
-constexpr uint32_t DDR_BASE  = 0x80000000u;
-constexpr uint32_t DDR_BYTES = 65536u;
-constexpr uint32_t SRAM_BASE = 0x30000000u;
-constexpr uint32_t SRAM_BYTES = 65536u;
+constexpr uint64_t DDR_BASE  = 0x80000000ULL;
+constexpr uint64_t DDR_BYTES = 65536ULL;
+constexpr uint64_t SRAM_BASE = 0x30000000ULL;
+constexpr uint64_t SRAM_BYTES = 65536ULL;
 
 struct DdrRdTxn {
   uint8_t  id;
-  uint32_t addr;
+  uint64_t addr;
   uint8_t  len;
   uint8_t  size;
   uint8_t  burst;
@@ -38,7 +38,7 @@ struct DdrRdTxn {
 
 struct DdrWrTxn {
   uint8_t  id;
-  uint32_t addr;
+  uint64_t addr;
   uint8_t  len;
   uint8_t  size;
   uint8_t  burst;
@@ -46,14 +46,14 @@ struct DdrWrTxn {
   bool     done;
 };
 
-uint32_t next_addr(uint32_t cur, uint8_t size, uint8_t burst, uint8_t len) {
-  uint32_t step = 1u << size;
-  uint32_t aligned = cur & ~(step - 1u);
-  uint32_t incr = aligned + step;
+uint64_t next_addr(uint64_t cur, uint8_t size, uint8_t burst, uint8_t len) {
+  uint64_t step = 1ULL << size;
+  uint64_t aligned = cur & ~(step - 1ULL);
+  uint64_t incr = aligned + step;
   if (burst == 0) return cur;
   if (burst == 2) {
-    uint32_t wb = (uint32_t(len) + 1u) << size;
-    uint32_t wm = wb - 1u;
+    uint64_t wb = (uint64_t(len) + 1ULL) << size;
+    uint64_t wm = wb - 1ULL;
     return (aligned & ~wm) | (incr & wm);
   }
   return incr;
@@ -80,15 +80,15 @@ struct RandAxiDdrSlave {
     for (uint32_t i = 0; i < DDR_BYTES; ++i) mem[i] = uint8_t((i * 37u + 0x5Au) & 0xFFu);
   }
 
-  uint64_t read64(uint32_t addr) const {
-    uint32_t off = (addr - DDR_BASE) & (DDR_BYTES - 1u) & ~7u;
+  uint64_t read64(uint64_t addr) const {
+    uint64_t off = (addr - DDR_BASE) & (DDR_BYTES - 1ULL) & ~7ULL;
     uint64_t v = 0;
     std::memcpy(&v, &mem[off], 8);
     return v;
   }
 
-  void write64(uint32_t addr, uint64_t data, uint8_t strb) {
-    uint32_t off = (addr - DDR_BASE) & (DDR_BYTES - 1u) & ~7u;
+  void write64(uint64_t addr, uint64_t data, uint8_t strb) {
+    uint64_t off = (addr - DDR_BASE) & (DDR_BYTES - 1ULL) & ~7ULL;
     for (int b = 0; b < 8; ++b) {
       if (strb & (1u << b)) mem[off + b] = uint8_t((data >> (8 * b)) & 0xFFu);
     }
@@ -414,7 +414,7 @@ int main(int argc, char **argv) {
   // TEST 3: LLC 256-bit Write & Read to On-Chip SRAM (via 256b->64b Downsizer!)
   //         AND DDR 256-bit Write & Read (via 256b->64b DDR Downsizer!)
   // =========================================================================
-  auto run_llc_write = [&](uint8_t id, uint32_t addr, uint8_t len, uint32_t seed) {
+  auto run_llc_write = [&](uint8_t id, uint64_t addr, uint8_t len, uint32_t seed) {
     bool aw_s = false, b_g = false;
     int w_i = 0;
     for (int cyc = 0; cyc < 500 && !b_g; ++cyc) {
@@ -438,7 +438,7 @@ int main(int argc, char **argv) {
     }
     assert(b_g);
   };
-  auto run_llc_read_check = [&](uint8_t id, uint32_t addr, uint8_t len, uint32_t seed) {
+  auto run_llc_read_check = [&](uint8_t id, uint64_t addr, uint8_t len, uint32_t seed) {
     bool ar_s = false;
     int got = 0;
     for (int cyc = 0; cyc < 500 && got <= len; ++cyc) {
@@ -466,7 +466,12 @@ int main(int argc, char **argv) {
   run_llc_read_check(4, SRAM_BASE + 0x1000, 1, 0xAA000000u);
   run_llc_write(5, DDR_BASE + 0x2000, 1, 0xBB000000u);   // 64B cacheline write to DDR (8x64b beats)!
   run_llc_read_check(6, DDR_BASE + 0x2000, 1, 0xBB000000u);
-  std::printf("[AXI_UNIT] T3 (LLC 256b->64b cacheline write+read on BOTH SRAM & DDR): PASS\n");
+  // PA36 high-PA (>4 GiB) DDR routing check (must route to DDR and NOT alias on-chip SRAM/peripherals)
+  run_llc_write(7, 0x180003000ULL, 1, 0xCC000000u);
+  run_llc_read_check(8, 0x180003000ULL, 1, 0xCC000000u);
+  run_llc_write(9, 0x800004000ULL, 1, 0xDD000000u);
+  run_llc_read_check(10, 0x800004000ULL, 1, 0xDD000000u);
+  std::printf("[AXI_UNIT] T3 (LLC 256b->64b cacheline write+read on SRAM, DDR, & PA36 >4GiB DDR): PASS\n");
 
   // =========================================================================
   // TEST 4: BootROM Burst Read + Write SLVERR, Periph Burst (SysCtrl), Unmapped DECERR

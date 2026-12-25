@@ -33,7 +33,7 @@ module lp_wcb
   output logic [WCB_ENQ_W-1:0]   enq_pop,
   // DCache 64B line-write store port (NST_DC = 1)
   output logic [NST_DC-1:0]      req_valid,
-  output logic [31:0]            req_addr    [NST_DC],
+  output logic [PA_BITS-1:0]     req_addr    [NST_DC],
   output logic [1:0]             req_vcolor  [NST_DC],
   output logic [DST_DATA_W-1:0]  req_data    [NST_DC],
   output logic [DST_STRB_W-1:0]  req_strb    [NST_DC],
@@ -177,7 +177,7 @@ module lp_wcb
       sq_done_v[j]   = sq[j].done;
       sq_mmio_v[j]   = sq[j].mmio;
       sq_lrsc_v[j]   = sq[j].lrsc;
-      sq_line_v[j]   = sq[j].paddr[31:6];
+      sq_line_v[j]   = sq[j].paddr[PA_BITS-1:6];
       sq_vcolor_v[j] = sq[j].vaddr[13:12];
     end
   end

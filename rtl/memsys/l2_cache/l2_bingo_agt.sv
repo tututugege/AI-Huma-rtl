@@ -12,25 +12,26 @@
 module l2_bingo_agt
   import l2_pkg::*;
 (
-  input  logic        clk,
-  input  logic        rst_n,
-  input  logic        trig_v,
-  input  logic [25:0] trig_line,
-  input  logic [11:0] trig_pch,
-  input  logic        evict_v,
-  input  logic [19:0] evict_reg,
-  input  logic        pred_consume,
-  input  logic        cmt_pop,
-  output logic        pred_pend_v_q,
-  output logic [19:0] pred_pend_reg_q,
-  output logic [17:0] pred_pend_key_q,
-  output logic [11:0] pred_pend_pch_q,
-  output logic [5:0]  pred_pend_off_q,
-  output logic        cmt_empty,
-  output logic [17:0] cmt_head_key,
-  output logic [5:0]  cmt_head_off,
-  output logic [63:0] cmt_head_mask
+  input  logic                 clk,
+  input  logic                 rst_n,
+  input  logic                 trig_v,
+  input  logic [L2_LINE_W-1:0] trig_line,
+  input  logic [11:0]          trig_pch,
+  input  logic                 evict_v,
+  input  logic [L2_LINE_W-7:0] evict_reg,
+  input  logic                 pred_consume,
+  input  logic                 cmt_pop,
+  output logic                 pred_pend_v_q,
+  output logic [L2_LINE_W-7:0] pred_pend_reg_q,
+  output logic [17:0]          pred_pend_key_q,
+  output logic [11:0]          pred_pend_pch_q,
+  output logic [5:0]           pred_pend_off_q,
+  output logic                 cmt_empty,
+  output logic [17:0]          cmt_head_key,
+  output logic [5:0]           cmt_head_off,
+  output logic [63:0]          cmt_head_mask
 );
+  localparam int REG_W  = L2_LINE_W - 6;
   localparam int FT_N   = L2_BG_FT_N;
   localparam int AGT_N  = L2_BG_AGT_N;
   localparam int CMTQ_N = L2_BG_CMTQ_N;
@@ -66,23 +67,23 @@ module l2_bingo_agt
 
   // P0-2: 1-cycle registered eviction input (sync reset for 4-state X-safety)
   logic             evict_v_q;
-  logic [19:0]      evict_reg_q;
+  logic [REG_W-1:0] evict_reg_q;
 
   logic [FT_N-1:0]  ft_v_q, ft_v_d;
-  logic [19:0]      ft_reg_q [FT_N], ft_reg_d [FT_N];
+  logic [REG_W-1:0] ft_reg_q [FT_N], ft_reg_d [FT_N];
   logic [17:0]      ft_key_q [FT_N], ft_key_d [FT_N];
   logic [5:0]       ft_off_q [FT_N], ft_off_d [FT_N];
   logic [4:0]       ft_ptr_q, ft_ptr_d;
 
   logic [AGT_N-1:0] agt_v_q, agt_v_ev, agt_v_d;
-  logic [19:0]      agt_reg_q [AGT_N], agt_reg_d [AGT_N];
+  logic [REG_W-1:0] agt_reg_q [AGT_N], agt_reg_d [AGT_N];
   logic [17:0]      agt_key_q [AGT_N], agt_key_d [AGT_N];
   logic [5:0]       agt_off_q [AGT_N], agt_off_d [AGT_N];
   logic [63:0]      agt_mask_q [AGT_N], agt_mask_d [AGT_N];
   logic [30:0]      agt_plru_q, agt_plru_d;
 
   logic             pred_pend_v_d;
-  logic [19:0]      pred_pend_reg_d;
+  logic [REG_W-1:0] pred_pend_reg_d;
   logic [17:0]      pred_pend_key_d;
   logic [11:0]      pred_pend_pch_d;
   logic [5:0]       pred_pend_off_d;
@@ -123,7 +124,7 @@ module l2_bingo_agt
   // Track 2: Flat 1-hot Trigger CAM (parallel evict_q > a_match & ft_off != toff)
   // Track 3: Pure-FF promotion victim a_vict from pre-evict ~agt_v_q
   // =========================================================================
-  logic [19:0]      treg;
+  logic [REG_W-1:0] treg;
   logic [5:0]       toff;
   logic [17:0]      tkey;
   logic             ev_blocks_trig;
@@ -136,7 +137,7 @@ module l2_bingo_agt
   logic [63:0]      ft_off_mask [FT_N];
   logic [63:0]      f_hit_off_mask, toff_mask, prom_mask;
 
-  assign treg           = trig_line[25:6];
+  assign treg           = trig_line[L2_LINE_W-1:6];
   assign toff           = trig_line[5:0];
   assign tkey           = {trig_pch, toff};
   assign ev_blocks_trig = evict_v_q && (treg == evict_reg_q);
@@ -283,7 +284,7 @@ module l2_bingo_agt
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       evict_v_q     <= 1'b0;
-      evict_reg_q   <= 20'd0;
+      evict_reg_q   <= '0;
       ft_v_q        <= '0;
       ft_ptr_q      <= 5'd0;
       agt_v_q       <= '0;
@@ -339,7 +340,7 @@ module l2_bingo_agt
   end
   // Synchronous reset safety on registered eviction input
   assert property (@(posedge clk) disable iff (!rst_n)
-    sva_post_rst_q |-> (!evict_v_q && (evict_reg_q == 20'd0)));
+    sva_post_rst_q |-> (!evict_v_q && (evict_reg_q == '0)));
   // Unique regions in AGT & FT (1-hot CAM matches) and strict AGT/FT disjointness
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(ev_match));
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(a_match_raw));

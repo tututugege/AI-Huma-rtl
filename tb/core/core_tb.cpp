@@ -60,12 +60,13 @@ static uint64_t pmu_total[kPmuEv];
 constexpr int kUopEbreak = 10;  // the commit entry's `type` is the instruction type (rob_pkg ITYPE_EBREAK)
 constexpr int kUopMret   = 14;  // rob_pkg ITYPE_MRET (end of front-door checkpoint restore stub)
 
-void load_image(const char *path) {
+size_t load_image(const char *path) {
   std::ifstream f(path, std::ios::binary);
   if (!f) { std::fprintf(stderr, "cannot open %s\n", path); std::exit(2); }
   f.seekg(0, std::ios::end);
   std::streamsize size = f.tellg();
   f.seekg(0, std::ios::beg);
+  if (size < 0 || static_cast<uint64_t>(size) > RAM_SIZE) { std::fprintf(stderr, "image size %lld out of RAM_SIZE\n", (long long)size); std::exit(2); }
   if (!f.read(reinterpret_cast<char *>(pmem_ram_ptr()), size)) { std::fprintf(stderr, "read failed\n"); std::exit(2); }
   // BackTop::load_image boot stub
   if (kXlen == 64) {   // BackTop::write_boot_stub: lui would sign-extend, so a1 = 0x83e00000 and t0 = 0x80000000 are built with addi + slli
@@ -86,6 +87,7 @@ void load_image(const char *path) {
   pmem_write(UART_ADDR_BASE + 0x00u, (0x01u | 0xc0u) << 16);
   pmem_write(UART_ADDR_BASE + 0x04u, 0x00000003u | (kLsr << 8) | (kMsr << 16));
   pmem_write(UART_ADDR_BASE + 0x08u, 0);
+  return (static_cast<size_t>(size) + 3u) & ~size_t(3);
 }
 
 #ifdef SOC_TB_PROBE
@@ -183,7 +185,7 @@ uint64_t extend_load(uint64_t raw, uint8_t func3) {
 }
 // a load from the modeled MMIO (the platform's PeripheralModel is word based): ld = two word reads, as the trace-model does
 uint64_t g_mmio_reads = 0;   // device reads served (FmCheck: every committed device load needs one)
-uint64_t read_mmio(PeripheralModel &periph, uint32_t addr, uint8_t func3) {
+uint64_t read_mmio(PeripheralModel &periph, uint64_t addr, uint8_t func3) {
   ++g_mmio_reads;
   if (func3 == 3 && kXlen == 64) return uint64_t(uint32_t(periph.read_load(addr, 2))) | (uint64_t(uint32_t(periph.read_load(addr + 4, 2))) << 32);
   if (func3 == 6) return uint64_t(uint32_t(periph.read_load(addr, 2)));
@@ -233,7 +235,7 @@ int main(int argc, char **argv) {
   }
   if (!pmem_init()) { std::fprintf(stderr, "pmem_init failed\n"); return 2; }
   std::vector<uint32_t> stub_words;   // restore program, also handed to the function model (its boot window is not RAM)
-  load_image(argv[1]);
+  const size_t image_bytes = load_image(argv[1]);
   if (const char *stub = std::getenv("SOC_TB_STUB")) {   // checkpoint start: the restore program (function-model/tools/ckpt2stub.py) replaces the boot stub at 0x0
     std::ifstream sf(stub, std::ios::binary);
     std::vector<char> sb((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
@@ -307,8 +309,8 @@ int main(int argc, char **argv) {
     fm_pend.clear();
   };
   if (fm_on) fm.strict = std::getenv("SOC_TB_FM_STRICT") != nullptr;
-  if (fm_on) fm.init(uint32_t(RAM_SIZE), pmem_ram_ptr(), uint32_t(PMEM_SDRAM_SIZE), pmem_sdram_ptr());
-  if (fm_on) fm.dut_mem = [](uint32_t a) { return pmem_read(a); };
+  if (fm_on) fm.init(RAM_SIZE, pmem_ram_ptr(), image_bytes, PMEM_SDRAM_SIZE, pmem_sdram_ptr());
+  if (fm_on) fm.dut_mem = [](uint64_t a) { return pmem_read(a); };
   if (fm_on) fm.mmio_reads = &g_mmio_reads;
   if (fm_on) for (size_t k = 0; k < stub_words.size(); ++k) refcpu_set_io_word(fm.ctx, uint32_t(4 * k), stub_words[k]);
 #endif
@@ -406,7 +408,7 @@ int main(int argc, char **argv) {
   const uint64_t ptw_t0 = ptw_env ? std::strtoull(ptw_env, nullptr, 0) : 0;
   const bool commit_log = std::getenv("SOC_TB_COMMIT") != nullptr;
   const char *stlog_env = std::getenv("SOC_TB_STLOG");
-  const uint32_t stlog_want = stlog_env ? (uint32_t(std::strtoul(stlog_env, nullptr, 16)) & ~7u) : 0;
+  const uint64_t stlog_want = stlog_env ? (uint64_t(std::strtoull(stlog_env, nullptr, 16)) & ~7ull) : 0;
   const bool noop_on = std::getenv("SOC_TB_NOOP") != nullptr;
   const bool pmu_print = std::getenv("SOC_TB_PMU") != nullptr;
   const uint64_t pmu_iv = std::getenv("SOC_TB_PMU_IV") ? std::strtoull(std::getenv("SOC_TB_PMU_IV"), nullptr, 0) : 0;
@@ -441,10 +443,10 @@ auto tick = [&](int phase) {
     EVAL();
     {   // peripheral environment: region decode + same-cycle read data (combinational inputs of peripheral_axi)
       auto *Rt = top->rootp;
-      const uint32_t pa = Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_addr;
+      const uint64_t pa = uint64_t(Rt->soc_top__DOT__u_core_tile__DOT__peripheral_req_mmio_addr);
       top->env_modeled = PeripheralModel::is_modeled_mmio(pa) ? 1 : 0;
       if (top->env_modeled != env_modeled_prev) EVAL();   // env_rd_en depends on env_modeled: let it settle before reading it (a stale rd_en returned 0 for a read whose address and request arrived in the same cycle)
-      top->env_rdata = top->env_rd_en ? read_mmio(periph, top->env_rd_addr, top->env_rd_func3) : 0;
+      top->env_rdata = top->env_rd_en ? read_mmio(periph, uint64_t(top->env_rd_addr), top->env_rd_func3) : 0;
       if (top->env_rdata != env_rdata_prev) EVAL();   // an eval with unchanged inputs is a no-op
       env_modeled_prev = top->env_modeled; env_rdata_prev = top->env_rdata;
     }
@@ -545,7 +547,7 @@ auto tick = [&](int phase) {
       if (const char *si = std::getenv("SOC_TB_STQ")) {
         const auto &fld = R->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[std::atoi(si)];
         auto bit = [&](int k) { return (int)((fld[k / 32] >> (k % 32)) & 1u); };
-        constexpr int kBase = 1 + kCfg_ROB_IDX_WIDTH + kCfg_PRF_IDX_WIDTH + 3 + kXlen + 32 + kXlen;  // = done bit (LSB first: rob_flag rob_idx dest func3 data paddr vaddr)
+        constexpr int kBase = 1 + kCfg_ROB_IDX_WIDTH + kCfg_PRF_IDX_WIDTH + 3 + kXlen + kCfg_PA_BITS + kXlen;  // = done bit (LSB first: rob_flag rob_idx dest func3 data paddr vaddr)
         std::fprintf(stderr, " Q[%s]: va=%d pa=%d dv=%d pf=%d wbp=%d wbd=%d cmt=%d mmw=%d done=%d", si, bit(kBase + 13), bit(kBase + 12), bit(kBase + 11), bit(kBase + 10), bit(kBase + 4), bit(kBase + 3), bit(kBase + 2), bit(kBase + 1), bit(kBase));
       }
       std::fprintf(stderr, "\n");
@@ -659,17 +661,17 @@ auto tick = [&](int phase) {
             const auto &fld = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
             auto bits = [&](int lo, int w) { uint64_t v = 0; for (int b = 0; b < w; ++b) { int k = lo + b; v |= uint64_t((fld[k / 32] >> (k % 32)) & 1u) << b; } return v; };
             constexpr int kRobFlag = 0, kRobIdx = kRobFlag + 1, kDest = kRobIdx + kCfg_ROB_IDX_WIDTH,
-                          kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;
+                          kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + kCfg_PA_BITS, kDone = kVaddr + kXlen;
             // flags above done (LSB first): done mmw cmt wbd wbp trp suppress sc_pass lrsc mmio pf data_v pa_v va_v
             constexpr int kSuppress = kDone + 6, kDataV = kDone + 11, kPaV = kDone + 12;
             const bool st_valid = !bits(kSuppress, 1) && bits(kPaV, 1) && bits(kDataV, 1);
-            const uint32_t pa_ = uint32_t(bits(kPaddr, 32));
+            const uint64_t pa_ = bits(kPaddr, kCfg_PA_BITS);
             const uint64_t d_  = bits(kData, kXlen);
             const uint8_t  f3_ = uint8_t(bits(kFunc3, 3));
             const uint8_t  strb_ = (kXlen == 64 && (f3_ & 3) == 3) ? 0xFFu : uint8_t((1u << (1u << (f3_ & 3))) - 1u);
             if (__builtin_expect(stlog_env != nullptr, 0)) {   // debug: every committed store into the 8-byte word of this physical address
-              if ((pa_ & ~7u) == stlog_want && !bits(kSuppress, 1))
-                std::fprintf(stderr, "[STLOG] cyc %llu pc=%llx pa=%08x f3=%u data=%llx%s\n", (unsigned long long)cycles + 1, (unsigned long long)top->ftq_commit_info_resp_pc[i], pa_, unsigned(f3_), (unsigned long long)d_, is_amo_store ? " AMO" : "");
+              if ((pa_ & ~7ull) == stlog_want && !bits(kSuppress, 1))
+                std::fprintf(stderr, "[STLOG] cyc %llu pc=%llx pa=%09llx f3=%u data=%llx%s\n", (unsigned long long)cycles + 1, (unsigned long long)top->ftq_commit_info_resp_pc[i], (unsigned long long)pa_, unsigned(f3_), (unsigned long long)d_, is_amo_store ? " AMO" : "");
             }
             if (st_valid) {
               if (kXlen == 64 && (f3_ & 3) == 3) { periph.on_commit_store(pa_, uint32_t(d_), 2); periph.on_commit_store(pa_ + 4, uint32_t(d_ >> 32), 2); }   // sd / amo*.d = two word stores (as the model)
@@ -684,7 +686,7 @@ auto tick = [&](int phase) {
               q.data   = d_;
               q.f3     = f3_;
               q.strb   = strb_;
-              q.kind   = (pa_ >= 0x80000000u && uint64_t(pa_) < 0x80000000ull + uint64_t(RAM_SIZE)) ? 0 : 2;
+              q.kind   = (pa_ >= PMEM_RAM_BASE && pa_ < PMEM_RAM_BASE + RAM_SIZE) ? 0 : 2;
             }
 #endif
           }

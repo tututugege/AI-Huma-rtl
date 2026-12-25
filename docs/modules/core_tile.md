@@ -96,6 +96,7 @@ core_tile (纯 clk_core 物理分区)
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`core_tile` / `core_tile_mem` / `mem_periph_wrap` / `mem_mmio_axi` 全部物理地址口及 `ext_pf_line[PA_LINE_BITS-1:0]` 参数化至 `PA_BITS = 36`（`PPN_BITS = 24`、`PA_LINE_BITS = 30`）。
 - 2026-12-25（`rtl/batch2-merge`，修复 A-5）：`core_tile_mem.sv` 为通道 1 外设旁路读响应新增 1 拍寄存 `pa_rd_resp_data_q`（与 `u_adapt` 的 `ad_resp_valid[1]` 精确对齐），解决 `u_l2` 在 T 拍弹空 `ext_r_q` 后 T+1 拍 `pa_rd_resp_data` 恒读为 0 的缺陷；0 周期变化。
 - 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下将 `u_core` 的 8 路标准 `rvfi_*` 观测端口透传至 `core_tile` 边界（默认与 `-DSYNTHESIS` 零改动）。
 - 2026-12-25（`rtl/rva23-light`）：`core_tile` / `core_top` / `back_top` 新增 64 位 `clint_mtime` 输入（接 `u_clint.mtime_o` 或仿真外设 `mtime`），进入 `csr` 即打 1 拍寄存为 `R_MTIME`，零外部时序风险。

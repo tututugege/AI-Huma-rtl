@@ -10,10 +10,10 @@ struct SimMmioRange {
   uint32_t size;
 };
 
-static_assert(RAM_SIZE <= 0x80000000ull,
-              "RAM window must fit in the 32-bit physical address space");
-static_assert(PMEM_RAM_BASE + RAM_SIZE == 0x100000000ull,
-              "DDR window must cover [0x80000000, 0x100000000)");
+static_assert(RAM_SIZE <= PADDR_LIMIT - PMEM_RAM_BASE,
+              "RAM window must fit in the configured PA_BITS physical address space");
+static_assert(PMEM_RAM_BASE + RAM_SIZE == PADDR_LIMIT,
+              "DDR window must cover [0x80000000, 2^PA_BITS)");
 static_assert(PMEM_SDRAM_BASE + PMEM_SDRAM_SIZE == 0x50000000ull,
               "SDRAM window must cover [0x40000000, 0x50000000)");
 
@@ -25,18 +25,18 @@ inline constexpr SimMmioRange kCheckpointMmioRanges[] = {
     {OCSDC_ADDR_BASE, OCSDC_MMIO_SIZE},
 };
 
-static constexpr bool simulator_addr_in_range(uint32_t addr,
+static constexpr bool simulator_addr_in_range(uint64_t addr,
                                               const SimMmioRange &range) {
   const auto start = static_cast<uint64_t>(range.base);
   const auto end = start + static_cast<uint64_t>(range.size);
-  const auto value = static_cast<uint64_t>(addr);
-  return value >= start && value < end;
+  return addr >= start && addr < end;
 }
 
 
-static inline bool simulator_is_cache_addr(uint32_t addr) {
-  return (addr >= SIM_CACHE_ADDR_1_MIN && addr < SIM_CACHE_ADDR_1_MAX) || addr >= SIM_CACHE_ADDR_2_MIN;
+static inline bool simulator_is_cache_addr(uint64_t addr) {
+  return (addr >= SIM_CACHE_ADDR_1_MIN && addr < SIM_CACHE_ADDR_1_MAX) ||
+         (addr >= SIM_CACHE_ADDR_2_MIN && addr < PADDR_LIMIT);
 }
 
 
-static inline bool simulator_is_mmio_addr(uint32_t addr) { return !simulator_is_cache_addr(addr); }
+static inline bool simulator_is_mmio_addr(uint64_t addr) { return !simulator_is_cache_addr(addr); }

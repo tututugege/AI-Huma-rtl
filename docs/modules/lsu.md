@@ -31,7 +31,7 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C comp
 
 | 名字 | 值 | 含义 |
 | --- | --- | --- |
-| `XLEN_BITS` | 64 | 数据字宽；物理地址在 LSU 内 32 位 |
+| `XLEN_BITS` | 64 | 数据字宽；物理地址在 LSU 内参数化为 `PA_BITS = 36` 位（64 GiB） |
 | `LDQ_SIZE` / `STQ_SIZE` | 64 / 64 | `lp_ldmeta` / STQ 项数（下标宽 6） |
 | `LSU_RQ_SIZE` / `LSU_RAWQ_SIZE` | 24 / 64 | 物理 `ReplayQueue[24]`（`LQW = 5`）与侧挂 `RawQueue[64]`（`RAWQW = 6`） |
 | `LSU_LDU_COUNT`（`NLD`） | 4 | load 流水线数 = DCache load 口数 = `LSU_LOAD_WB_WIDTH` |
@@ -46,7 +46,7 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C comp
 | `NRET` / `EPW` / `RWW` | 4 / 4 / 3 | STQ 每拍退休上限；请求代号宽；重放倒计时宽 |
 | `LSU_REPLAY_WAIT_CYCLES`（`memcpu_pkg::replay_wait`） | 4 | MSHR_HIT / MSHR_FULL 等待拍数 |
 | `LSU_MDP_BITS` / `LSU_MDP_SSID_BITS` / `LSU_MDP_CONF_BITS` | 9 / 5 / 4 | Store Sets：`ssit_ld`（512×10b）与 `ssit_st`（512×6b），无周期清表 |
-| `DCACHE_OFFSET_BITS` / `LINEW` | 6 / 26 | 缓存行 64 B；行号 `paddr[31:6]` |
+| `DCACHE_OFFSET_BITS` / `LINEW` | 6 / `PA_LINE_BITS = 30` | 缓存行 64 B；行号 `paddr[35:6]` |
 | `DST_DATA_W` / `DST_STRB_W` | 512 / 64 | DCache 64B 整行 store 数据与字节使能位宽 |
 | `NWBP` / `NWK` | 2 / 14 | WBP 并行写回/唤醒带宽；`NWK = 3 * NLD + NWBP` |
 
@@ -187,6 +187,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
+- **2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）**：`lp_pkg` / `lsu` / `lp_core` / `lp_l1` / `lp_l1b` / `lp_l2` / `lp_cam` / `lp_ldq` / `lp_ldq_ent` / `lp_rawq` / `lp_stq` / `lp_stq_ent` / `lp_wcb` / `lp_wk` / `lp_ms` / `lp_unc` / `lp_rsv` / `lsu_lrsc` 全面参数化至 `PA_BITS = 36`、`PA_ADJ_W = 33`、`LINEW = 30`（`PA[35:6]`）；`lp_ldq_ent` / `lp_stq_ent` / `lp_rawq` / `lp_wcb` / `lsu_lrsc` 全部地址路径、STLF/RAW 违例比较与 MMIO 边界断言统一使用 `PA_BITS`（零硬编码 `32`）。
 - **2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）**：新增轻量 Load/Store/AMO 地址非对齐异常检测（`cause=4/6`，对齐 OpenSBI trap-and-emulate 与 Spike）：`lp_l1.sv` 在 AGU 到达侧对 `vaddr[2:0]` 与 `func3[1:0]` 做 3 门自然对齐检查（`lh/sh`: `va[0]`、`lw/flw/sw/fsw/lr.w/sc.w/amo*.w`: `|va[1:0]`、`ld/fld/sd/fsd/lr.d/sc.d/amo*.d`: `|va[2:0]`），非对齐时门控 DTLB 请求并复用现有 `PL12_TLB_PF` / `wbp` 故障完成路径（零 DTLB/DCache/MMIO 副作用）；`lp_ldq_ent` / `lp_stq_ent` 各增 1-bit `ma` 标志（`lp_stq_t` 放于高位 MSB，不改变 `core_tb.cpp` 低位解包偏移），经 `lp_wb` / `lp_core` / `lsu` 新增 `lsu2exe_wb_uop_misalign_load` / `lsu2exe_wb_uop_misalign_store` / `lsu2exe_sta_wb_uop_misalign_store` 输出送往 EXU→ROB→CSR。
 - **2026-12-24（`rtl/w7b-lsu-cam`，Wave 7 W7-B + W7-B2）**：严格 0 周期突破 Wave 6 `core_tile` DC `u_lsu` 全部内部关键墙：① `lp_cam` 利用代数恒等式将晚到的 `spec_ok`（`lp_rawq/can_spec`）外提至根部（`use_unk = !spec_ok && root1.u` + 并行最年轻 `raw_unk` 查找），`lp_l2` 预计算 `dec_a_nocam` 末级单级门控 `cand_v`；② `lp_out` 将 `64→6` 替换为 8×8 6b 一元温度计 3 级 Kogge-Stone 前缀树 + 组内并行局部 3b 索引；③ `W7-B2` 斩断新暴露的 `1.10 ns` reg2reg 双顶路径：`lp_ptr` 预寄存 64b 独热 `head_oh_q` 供 `lp_wcb` 零译码线旋转提取控制/标签及 `ev_ret` 2 级生成，`lp_wk` 将晚到 `ev_ret` 外提出 `stlf_confirm_pre_s` 并彻底解耦 `o.res_set`/`f_q.result`（SVA 守护 `(ev_sta_w & ev_ret) == '0`），`lp_ldq_ent`/`lp_ldq` 预寄存 `is_empty_q` 并以 3×8 4b 一元温度计 `24→4` 选择器 + 非重放 `ag_rq_oh` 直连旁路取代 `u_rq_free` 5 级二进制加法树与 `l1.ldq` 5b 比较器回环。验证：`lp_wcb_eq` 200k×2 + `w7b_lsu_cam_eq` 100k×2 + 4/4 FI PASS、`doc_lint=0`、`lint=0`、`fm_gate` 82/82 PASS（0 周期差）；Wave 6 `lsu_char` Tier-2c DC TNS `−15,775.96 → −12,325.72 ns`（**`+3,450.2 ns` / `-21.9%`**）、Area `194,873.7 µm²`、DRC `1/1/1`，`pl12_q[rawq_idx]→u_cam→u_ldq`、`u_out→lsu2dis_ldq_alloc_idx`、`head_tag_q→u_wcb→f_q[result]` 与 `st_q→u_rq_free→f_q[result]` 在 Top-20 全部清零。
 - **2026-12-21（`rtl/w6a-lsu`，Wave 6A）**：严格 0 周期突破 Wave 5 `core_tile` DC `1.10 ns` 墙：① `lp_wb` 将 `u_st_hi`/`u_st_lo`（两路 64→4 Sklansky 3b 饱和加法树 + `st_hi_cnt`/`lo_k` 合并 + `U5345` fanout-75 + 64:1 `u_stamux`）替换为 16×8 一元温度计编码（4b `(>=1,>=2,>=3,>=4)`）4 级 Kogge-Stone 前缀树 + 组内并行 8:1 预 mux，并拆分 `sta_ctrl`（`rob_idx`/`rob_flag`/`pf`）与 `sta_vaddr` 选择扇出；② `lp_l1` 将 `ag[0].occ -> mmu_req_vaddr` 路径上的 3b 波纹加法与 `5×5×4` `tbl_port_oh` 查表替换为纯 FF 预计算的 `s_rank_r`/`p_rank_r` + 1-2 级 `s_ge`/`p_ge`/`prank` 直接比较；③ `lp_ldq_ent` 将 `tl_s` 优先级 mux 改为扁平独热 AND-OR 并把 `tl_pf` 解耦出 `ag_we`/`vaddr6` 以直连 `f_q.result` D 端 2:1 mux（消除 `INV4` 扇出拥塞与多级选择）。
