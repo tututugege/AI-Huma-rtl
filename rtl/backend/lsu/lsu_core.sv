@@ -77,6 +77,8 @@ module lsu_core
   output logic [31:0] dcl_req_addr [NLD],
   output logic [RIW+GENW-1:0] dcl_req_id_o [NLD],
   output logic [NLD-1:0] dcl_req_valid,
+  output logic dcl_cancel_all,
+  output logic [RN-1:0] dcl_cancel_slot,
   output logic [31:0] dcs_req_addr [NST],
   output logic [31:0] dcs_req_data [NST],
   output logic [SQW-1:0] dcs_req_id_o [NST],
@@ -353,12 +355,12 @@ module lsu_core
     .op(fin_o5));
   lsu_flush_ring_ld u_fl_wdc  (.flush(rb_flush), .mispred(dec_mispred), .ring_idx(wdc_v2.idx), .ld_empty(ld_empty),
     .op(wdc_o2));
+  assign dcl_cancel_all  = rb_flush;
+  assign dcl_cancel_slot = dec_mispred ? (wdc_v2.valid & wdc_o2.kill_slot) : '0;
   lsu_flush_ring_st u_fl_wmst  (.flush(rb_flush), .mispred(dec_mispred), .ring_idx(wmst_v2.idx),
-    .stq_head(stq_head_q),
-    .stq_count(count_fl), .op(wmst_o2));
+    .stq_head(stq_head_q), .stq_count(count_fl), .op(wmst_o2));
   lsu_flush_ring_st u_fl_mdone (.flush(rb_flush), .mispred(dec_mispred), .ring_idx(mdone_v3.idx),
-    .stq_head(stq_head_q),
-    .stq_count(count_fl), .op(mdone_o3));
+    .stq_head(stq_head_q), .stq_count(count_fl), .op(mdone_o3));
 
   lsu_unc u_unc (
     .clk(clk), .rst_n(rst_n), .valid_post_resp(unc_valid_resp), .valid_q(unc_valid_q), .is_load_q(unc_is_load_q),

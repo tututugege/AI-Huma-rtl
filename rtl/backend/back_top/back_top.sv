@@ -74,6 +74,8 @@ module back_top import ttg_cfg_pkg::*; (
   output logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
   output logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT],
+  output logic lsu2dcache_load_cancel_all,
+  output logic [LDQ_SIZE-1:0] lsu2dcache_load_cancel_slot,
   output logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT],
   output logic [31:0] lsu2dcache_store_ports_data [LSU_STA_COUNT],
   output logic [5:0] lsu2dcache_store_ports_req_id [LSU_STA_COUNT],
@@ -379,6 +381,7 @@ module back_top import ttg_cfg_pkg::*; (
   logic [0:0] ftq_rob_pc_req_req_valid;
   logic rob2csr_commit;
   logic rob2csr_interrupt_resp;
+  logic [3:0] rob2csr_retire_cnt;
   logic rob2dis_empty;
   logic [6:0] rob2dis_enq_idx;
   logic rob2dis_ready;
@@ -1080,6 +1083,7 @@ module back_top import ttg_cfg_pkg::*; (
     // inputs from rob
     .rob2csr_commit(rob2csr_commit),
     .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt),
     .rob_bcast_breakpoint(rob_bcast_breakpoint),
     .rob_bcast_ecall(rob_bcast_ecall),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst),
@@ -1170,6 +1174,7 @@ module back_top import ttg_cfg_pkg::*; (
     .rob2dis_rob_flag(rob2dis_rob_flag),
     .rob2csr_commit(rob2csr_commit),
     .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt),
     .rob_commit_commit_entry_valid(rob_commit_commit_entry_valid),
     .rob_commit_commit_entry_uop_diag_val(rob_commit_commit_entry_uop_diag_val),
     .rob_commit_commit_entry_uop_dest_areg(rob_commit_commit_entry_uop_dest_areg),
@@ -1388,6 +1393,8 @@ module back_top import ttg_cfg_pkg::*; (
     .lsu2dcache_load_ports_valid(lsu2dcache_load_ports_valid),
     .lsu2dcache_load_ports_addr(lsu2dcache_load_ports_addr),
     .lsu2dcache_load_ports_req_id(lsu2dcache_load_ports_req_id),
+    .lsu2dcache_load_cancel_all(lsu2dcache_load_cancel_all),
+    .lsu2dcache_load_cancel_slot(lsu2dcache_load_cancel_slot),
     .lsu2dcache_store_ports_valid(lsu2dcache_store_ports_valid),
     .lsu2dcache_store_ports_addr(lsu2dcache_store_ports_addr),
     .lsu2dcache_store_ports_data(lsu2dcache_store_ports_data),

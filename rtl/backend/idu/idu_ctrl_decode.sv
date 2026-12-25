@@ -43,12 +43,13 @@ module idu_ctrl_decode (
                           INST_SRET = 32'h10200073, INST_WFI = 32'h10500073;
   localparam logic [4:0] AMO_LR = 5'b00010, AMO_SC = 5'b00011;   // funct7[6:2]
 
-  // CSR addresses implemented by the CSR file (21 core + 10 standard RO-0 CSRs = 31 entries)
-  localparam int NUM_KNOWN_CSR = 31;
+  // CSR addresses implemented by the CSR file (21 core + 10 standard RO-0 + 4 machine counters = 35 entries)
+  localparam int NUM_KNOWN_CSR = 35;
   localparam logic [11:0] KNOWN_CSR [NUM_KNOWN_CSR] = '{
     12'h305, 12'h341, 12'h342, 12'h304, 12'h344, 12'h343, 12'h340, 12'h300, 12'h303, 12'h302, 12'h141,
     12'h105, 12'h142, 12'h140, 12'h143, 12'h100, 12'h104, 12'h144, 12'h180, 12'hf14, 12'h301,
-    12'hf11, 12'hf12, 12'hf13, 12'hf15, 12'h310, 12'h30a, 12'h31a, 12'h10a, 12'h306, 12'h106};
+    12'hf11, 12'hf12, 12'hf13, 12'hf15, 12'h310, 12'h30a, 12'h31a, 12'h10a, 12'h306, 12'h106,
+    12'hb00, 12'hb80, 12'hb02, 12'hb82};
   // fflags / frm / fcsr: executed by the function model, no timing effect here; every other CSR outside KNOWN_CSR traps
   localparam logic [11:0] CSR_FFLAGS = 12'h001, CSR_FCSR = 12'h003;
 
@@ -105,8 +106,8 @@ module idu_ctrl_decode (
   logic [6:0]  opcode;
   logic [2:0]  funct3;
   logic [6:0]  funct7;
-  logic [4:0]  rd_idx, rs1_idx;
-  logic [11:0] csr_idx;
+  logic [4:0]  rd_idx, rs1_idx, rs2_idx;
+  logic [11:0] imm12, csr_idx;
   logic [4:0]  amo_op;
 
   always_comb begin
@@ -115,6 +116,8 @@ module idu_ctrl_decode (
     funct7  = inst[31:25];
     rd_idx  = inst[11:7];
     rs1_idx = inst[19:15];
+    rs2_idx = inst[24:20];
+    imm12   = inst[31:20];
     csr_idx = inst[31:20];
     amo_op  = inst[31:27];
   end
@@ -122,6 +125,61 @@ module idu_ctrl_decode (
   logic op_system, fp_unary_f7;
   assign op_system   = (opcode == OPC_SYSTEM);
   assign fp_unary_f7 = (funct7 == 7'h60) | (funct7 == 7'h68) | (funct7 == 7'h2C) | (funct7 == 7'h70);  // no rs2 operand
+
+  // ---- OP-IMM (0x13), OP (0x33), AMO (0x2F) sub-decode legality (G07) ----
+  // Supported RV32 integer/bitmanip/atomic ISA: RV32IMAB (Zba/Zbb/Zbs) + Zbc + Zbkb(pack/packh).
+  logic opimm_f1_ok, opimm_f5_ok, opimm_ok;
+  logic op_alu_ok;
+  logic amo_w_ok, amo_rmw_or_sc_ok;
+
+  always_comb begin
+    // 0x13 funct3=1: SLLI (f7=0x00), Zbs BSETI/BCLRI/BINVI (f7=0x14/0x24/0x34),
+    //                Zbb unary CLZ/CTZ/CPOP/SEXT.B/SEXT.H (imm12=0x600/0x601/0x602/0x604/0x605)
+    opimm_f1_ok = (funct7 == 7'h00) | (funct7 == 7'h14) | (funct7 == 7'h24) | (funct7 == 7'h34)
+                | (imm12 == 12'h600) | (imm12 == 12'h601) | (imm12 == 12'h602)
+                | (imm12 == 12'h604) | (imm12 == 12'h605);
+    // 0x13 funct3=5: SRLI/SRAI (f7=0x00/0x20), Zbs BEXTI (f7=0x24), Zbb RORI (f7=0x30),
+    //                Zbb ORC.B (imm12=0x287), Zbb REV8 (imm12=0x698, RV32)
+    opimm_f5_ok = (funct7 == 7'h00) | (funct7 == 7'h20) | (funct7 == 7'h24) | (funct7 == 7'h30)
+                | (imm12 == 12'h287) | (imm12 == 12'h698);
+    // All other funct3 (ADDI/SLTI/SLTIU/XORI/ORI/ANDI) accept any 12-bit immediate
+    opimm_ok    = ((funct3 != 3'b001) & (funct3 != 3'b101))
+                | ((funct3 == 3'b001) & opimm_f1_ok)
+                | ((funct3 == 3'b101) & opimm_f5_ok);
+
+    // 0x33 non-M (funct7 != 7'h01): exact (funct7, funct3) set implemented by alu_decode
+    op_alu_ok = 1'b0;
+    case (funct7)
+      7'h00:   op_alu_ok = 1'b1;                                                   // RV32I ALU (f3=0..7)
+      7'h04:   op_alu_ok = (funct3 == 3'd4) | (funct3 == 3'd7);                    // Zbb/Zbkb PACK(ZEXT.H)/PACKH
+      7'h05:   op_alu_ok = (funct3 != 3'd0);                                       // Zbc CLMUL*(1..3), Zbb MIN/MAX*
+      7'h10:   op_alu_ok = (funct3 == 3'd2) | (funct3 == 3'd4) | (funct3 == 3'd6); // Zba SH1ADD/SH2ADD/SH3ADD
+      7'h14:   op_alu_ok = (funct3 == 3'd1);                                       // Zbs BSET
+      // RV32I SUB(0)/SRA(5), Zbb XNOR(4)/ORN(6)/ANDN(7)
+      7'h20:   op_alu_ok = (funct3 == 3'd0) | (funct3 >= 3'd4);
+      7'h24:   op_alu_ok = (funct3 == 3'd1) | (funct3 == 3'd5);                    // Zbs BCLR/BEXT
+      7'h30:   op_alu_ok = (funct3 == 3'd1) | (funct3 == 3'd5);                    // Zbb ROL/ROR
+      7'h34:   op_alu_ok = (funct3 == 3'd1);                                       // Zbs BINV
+      default: op_alu_ok = 1'b0;
+    endcase
+
+    // 0x2F RV32A: funct3 must be 3'b010 (.W); amo_op must be one of the 11 standard RV32A ops; LR.W requires rs2 == 0
+    amo_w_ok         = (funct3 == 3'b010);
+    amo_rmw_or_sc_ok = 1'b0;
+    case (amo_op)
+      5'b00000, // AMOADD.W
+      5'b00001, // AMOSWAP.W
+      5'b00011, // SC.W
+      5'b00100, // AMOXOR.W
+      5'b01000, // AMOOR.W
+      5'b01100, // AMOAND.W
+      5'b10000, // AMOMIN.W
+      5'b10100, // AMOMAX.W
+      5'b11000, // AMOMINU.W
+      5'b11100: amo_rmw_or_sc_ok = 1'b1; // AMOMAXU.W
+      default:  amo_rmw_or_sc_ok = 1'b0;
+    endcase
+  end
 
   // ---- SYSTEM opcode sub-decode ----
   logic [NUM_KNOWN_CSR-1:0] csr_hit;
@@ -167,8 +225,8 @@ module idu_ctrl_decode (
                               (funct3 == 3'b100) | (funct3 == 3'b101));
   assign cls[CLS_STORE]    = (opcode == OPC_STORE) &
                              ((funct3 == 3'b000) | (funct3 == 3'b001) | (funct3 == 3'b010));
-  assign cls[CLS_OPIMM]    = (opcode == OPC_OPIMM);
-  assign cls[CLS_OP_ALU]   = (opcode == OPC_OP) & (funct7 != 7'd1);
+  assign cls[CLS_OPIMM]    = (opcode == OPC_OPIMM) & opimm_ok;
+  assign cls[CLS_OP_ALU]   = (opcode == OPC_OP) & op_alu_ok;
   assign cls[CLS_OP_MUL]   = (opcode == OPC_OP) & (funct7 == 7'd1) & ~funct3[2];
   assign cls[CLS_OP_DIV]   = (opcode == OPC_OP) & (funct7 == 7'd1) & funct3[2];
   assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 == 3'b000);
@@ -182,11 +240,11 @@ module idu_ctrl_decode (
   assign cls[CLS_SRET]     = sys_plain & sret_ok;
   assign cls[CLS_SFENCE]   = sys_plain & sfence_ok;
   assign cls[CLS_SYS_NOP]  = sys_plain & ~(is_ecall | is_ebreak | mret_ok | is_wfi | sret_ok | sfence_ok);
-  assign cls[CLS_AMO]      = (opcode == OPC_AMO) & (amo_op != AMO_LR);
-  assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & (amo_op == AMO_LR);
+  assign cls[CLS_AMO]      = (opcode == OPC_AMO) & amo_w_ok & amo_rmw_or_sc_ok;
+  assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & amo_w_ok & (amo_op == AMO_LR) & (rs2_idx == 5'd0);
   assign cls[CLS_FP_UNARY] = (opcode == OPC_FP) & fp_unary_f7;
   assign cls[CLS_FP]       = (opcode == OPC_FP) & ~fp_unary_f7;
-  assign cls[CLS_ILLEGAL]  = ~|cls[NCLS-2:0];   // opcode not listed above
+  assign cls[CLS_ILLEGAL]  = ~|cls[NCLS-2:0];   // opcode or sub-encoding not listed above
 
   // ---- table lookup ----
   logic [ROMW-1:0] rom_word;
@@ -209,7 +267,7 @@ module idu_ctrl_decode (
     dest_areg    = amo_rd_x0_rename ? 6'd32 : {1'b0, rd_idx};
     dest_en      = rom_dest_en & (dest_areg != 6'd0);
     src1_areg    = rom_src1_zero ? 6'd0 : {1'b0, rs1_idx};
-    src2_areg    = {1'b0, inst[24:20]};
+    src2_areg    = {1'b0, rs2_idx};
     illegal_inst = rom_illegal | (cls[CLS_CSR_NOP] & csr_illegal);
   end
 
