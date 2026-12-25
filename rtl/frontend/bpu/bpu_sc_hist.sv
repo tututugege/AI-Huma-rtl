@@ -81,11 +81,14 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     sc_scalar_ck_t s;
     logic [3:0]    bwt, act, clr, inc;
     logic [7:0]    p1, p2, p3, p4;
-    logic [2:0]    inc_cnt;
 
+    // Wave 8: direct bit-decoded act[3:0] + Pair-A/Pair-B parallel MUX3 tree for imli (no 4b popcount adder!)
+    act[0] = |bh.n;
+    act[1] = bh.n[2] || bh.n[1];
+    act[2] = bh.n[2] || (bh.n[1] && bh.n[0]);
+    act[3] = bh.n[2];
     for (int i = 0; i < 4; i++) begin
       bwt[i] = bh.dirs[i] && bh.bwd[i];
-      act[i] = (3'(i) < bh.n);
       clr[i] = act[i] && bh.bwd[i] && !bh.dirs[i];
       inc[i] = act[i] && bh.bwd[i] &&  bh.dirs[i];
     end
@@ -120,22 +123,27 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     p4 = (cur.imli >= 8'd252) ? 8'd255 : (cur.imli + 8'd4);
 
     begin
-      logic       after_c1, after_c2, after_c3;
-      logic [2:0] inc_after;
-      logic [7:0] imli_no_clr;
-      after_c3  = !clr[3];
-      after_c2  = !(clr[3] | clr[2]);
-      after_c1  = !(clr[3] | clr[2] | clr[1]);
-      inc_cnt   = {2'd0, inc[0]} + {2'd0, inc[1]} + {2'd0, inc[2]} + {2'd0, inc[3]};
-      inc_after = {2'd0, (inc[1] && after_c1)} + {2'd0, (inc[2] && after_c2)} + {2'd0, (inc[3] && after_c3)};
-      case (inc_cnt)
-        3'd1:    imli_no_clr = p1;
-        3'd2:    imli_no_clr = p2;
-        3'd3:    imli_no_clr = p3;
-        3'd4:    imli_no_clr = p4;
-        default: imli_no_clr = cur.imli;
-      endcase
-      s.imli = (|clr) ? {5'd0, inc_after} : imli_no_clr;
+      logic       a0, a1, b0, b1, any_clr;
+      logic       e1, e2, e3;
+      logic [1:0] inc_after;
+      logic [7:0] q0, q1, q2, imli_no_clr;
+      a0 = !inc[1] && !inc[0];
+      a1 =  inc[1] ^   inc[0];
+      b0 = !inc[3] && !inc[2];
+      b1 =  inc[3] ^   inc[2];
+      q0 = a0 ? cur.imli : (a1 ? p1 : p2);
+      q1 = a0 ? p1       : (a1 ? p2 : p3);
+      q2 = a0 ? p2       : (a1 ? p3 : p4);
+      imli_no_clr = b0 ? q0 : (b1 ? q1 : q2);
+
+      // When |clr == 1, at least one slot cleared so at most 3 slots after it can increment (inc_after in 0..3).
+      // inc[1] and clr[1] are mutually exclusive, so !clr[1] is redundant in e1.
+      any_clr   = |clr;
+      e1        = inc[1] && !clr[2] && !clr[3];
+      e2        = inc[2] && !clr[3];
+      e3        = inc[3];
+      inc_after = { (e1 && e2) || (e1 && e3) || (e2 && e3), e1 ^ e2 ^ e3 };
+      s.imli    = { ({6{!any_clr}} & imli_no_clr[7:2]), (any_clr ? inc_after : imli_no_clr[1:0]) };
     end
     return s;
   endfunction
@@ -213,9 +221,9 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     lht_s0          = spec_lht_q;
     lht_s0[s0_idx]  = push_lht_blk(spec_lht_q[s0_idx], s0_blk_hist);
 
-    // Final flat selection: late s2_sc_next only traverses a single 2:1 mux at spec_sc_q/D!
+    // Final flat selection: mutually exclusive use_s0 placed at outer 2:1 mux for critical S0 path (#100)!
     begin
-      sc_scalar_ck_t                           non_s2_sc, early_sc;
+      sc_scalar_ck_t                           non_s0_sc, early_sc;
       logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] other_lht;
       logic                                    use_s0, use_s2_ovr;
       if (refetch) begin
@@ -230,9 +238,9 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       end
       use_s0     = !refetch && !ovr && issue;
       use_s2_ovr = !refetch &&  ovr && !sc_ovr;
-      non_s2_sc  = use_s0 ? s0_sc_next : early_sc;
-      spec_sc_d  = use_s2_ovr ? s2_sc_next : non_s2_sc;
-      spec_lht_d = use_s0 ? lht_s0     : other_lht;
+      non_s0_sc  = use_s2_ovr ? s2_sc_next : early_sc;
+      spec_sc_d  = use_s0     ? s0_sc_next : non_s0_sc;
+      spec_lht_d = use_s0     ? lht_s0     : other_lht;
     end
   end
 

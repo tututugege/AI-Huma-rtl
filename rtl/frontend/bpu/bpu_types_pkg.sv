@@ -340,7 +340,8 @@ package bpu_types_pkg;
     logic [FTB_BLK_ID_W-1:0] rec_id;
     logic [FTB_SLOTS-1:0]    sc_pred_mask;
     logic [FTB_SLOTS-1:0]    sc_low_conf_mask;
-    logic [NLANE-1:0]        can_skip_mask;
+    logic [FTB_SLOTS-1:0]    s3_in_rng;
+    logic [FTB_SLOTS-1:0]    s3_final_dir;
     s3_slim_blk_t            blk;
     s3_pred_t                s3_fin;
     logic [NLANE-1:0]        s3_pred_dir;
@@ -408,6 +409,65 @@ package bpu_types_pkg;
 
   function automatic logic ftb_ent_payload_eq(input ftb_ent_t a, input ftb_ent_t b);
     return (a == b);
+  endfunction
+
+  // Wave 8 C2c: pure-FF S3 strict per-slot saturation mask (EXP-109), relocated from 49-level S2 chain
+  // (100% bit-exact to original S2 s3_cskip_c; consumes only registered r_s3_q fields).
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [NLANE-1:0] bpu_s3_can_skip_mask(input s3_blk_t s3);
+  /* verilator lint_on UNUSEDSIGNAL */
+    logic [NLANE-1:0]     mask;
+    logic [FTB_SLOTS-1:0] skip_v;
+    logic [3:0]           sl_off [FTB_SLOTS];
+    logic                 eff_ah_v, itt_sat;
+
+    mask     = '0;
+    skip_v   = '0;
+    eff_ah_v = s3.blk.ah_v || s3.s2_ah_self0;
+    itt_sat  = !eff_ah_v || (s3.s2_ah_meta.itt.hit && (s3.s2_ah_meta.itt.conf == 2'd3) &&
+                             s3.s2_ah_meta.itt.u_mask[s3.s2_ah_meta.itt.hit_k]);
+
+    for (int k = 0; k < FTB_SLOTS; k++) begin
+      logic [1:0] sl_ctr;
+      logic [2:0] sl_ty;
+      logic       is_cond, pdir, ftb_sat, ex_sat, bt_sat, sc_sat, skip_k;
+      /* verilator lint_off UNUSEDSIGNAL */
+      ex_tage_slot_meta_t am_s;
+      /* verilator lint_on UNUSEDSIGNAL */
+
+      sl_off[k] = (k < 3) ? s3.s2_meta.ent.pay.cs[k].offset : s3.s2_meta.ent.pay.ts.offset;
+      sl_ctr    = (k < 3) ? s3.s2_meta.ent.pay.cs[k].ctr    : s3.s2_meta.ent.pay.ts.ctr;
+      sl_ty     = (k < 3) ? BR_DIRECT                       : s3.s2_meta.ent.pay.ts.br_type;
+      is_cond   = s3.s3_in_rng[k] && (sl_ty == BR_DIRECT);
+      pdir      = s3.s3_final_dir[k];
+      am_s      = s3.s2_ah_meta.ex_tage[k];
+
+      ftb_sat = pdir ? (sl_ctr == 2'd3) : (sl_ctr == 2'd0);
+      ex_sat  = !eff_ah_v || (
+                  (am_s.pred == pdir) &&
+                  ((am_s.pcpn >= 4'(EX_TN)) ||
+                   ((pdir ? (am_s.prov_cnt == 3'd7) : (am_s.prov_cnt == 3'd0)) &&
+                    ((pdir == am_s.alt) || (am_s.prov_u == 2'd3))))
+                );
+      bt_sat  = !s3.bt_meta.s[k].hit ||
+                (pdir ? (s3.bt_meta.s[k].prov_cnt == 3'd7) : (s3.bt_meta.s[k].prov_cnt == 3'd0));
+      sc_sat  = !s3.sc_low_conf_mask[k] && (s3.sc_pred_mask[k] == pdir);
+
+      if (!s3.bt_meta.valid || !s3.s3_in_rng[k]) skip_k = 1'b0;
+      else if (is_cond)
+        skip_k = ftb_sat && ex_sat && bt_sat && sc_sat && !s3.lp_upd.t[k].valid;
+      else if (ftb_br_ind(sl_ty))                skip_k = (sl_ctr == 2'd3) && itt_sat;
+      else                                       skip_k = (sl_ctr == 2'd3);
+
+      skip_v[k] = skip_k;
+    end
+
+    for (int lane = 0; lane < NLANE; lane++) begin
+      logic [FTB_SLOTS-1:0] hit_l;
+      for (int k = 0; k < FTB_SLOTS; k++) hit_l[k] = skip_v[k] && (sl_off[k] == 4'(lane));
+      mask[lane] = |hit_l;
+    end
+    return mask;
   endfunction
 
   // ---- 2-Ahead ExTAGE / ITT index & tag hash: one core, per-table shift (ExTAGE 11, ITT 10) ----

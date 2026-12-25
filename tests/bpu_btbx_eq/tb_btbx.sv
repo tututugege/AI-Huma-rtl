@@ -95,8 +95,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   ah_dir_itt_t             e_s0_ah_dir_itt;
   pred_t                   e_g0, e_fin;
   ftb1_lookup_meta_t       e_s2_ftb1_meta;
-  logic [NLANE-1:0]        e_out_pred_dir, e_out_alt_pred;
-  logic [PCPN_W-1:0]       e_out_pcpn [NLANE];
+  logic [NLANE-1:0]        e_out_pred_dir;
 
   bpu_eval u_eval (
     .refetch(e_refetch),
@@ -109,7 +108,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     .ah_src_v(e_ah_src_v), .ah_hit(e_ah_hit), .s0_ah_dir_itt(e_s0_ah_dir_itt), .g0(e_g0), .s0_ah_meta(e_s0_ah_meta),
     .s0_aftb_hit(), .s0_aftb_used(), .s0_aftb_way(), .s0_aftb_inv_v(), .s0_aftb_inv_way(),
     .fin(e_fin), .fin_diff(e_fin_diff), .s2_ah_self0(e_s2_ah_self0), .s2_ftb1_meta(e_s2_ftb1_meta), .s2_ah_meta(e_s2_ah_meta),
-    .out_pred_dir(e_out_pred_dir), .out_alt_pred(e_out_alt_pred), .out_pcpn(e_out_pcpn), .out_blk_id(e_out_blk_id)
+    .out_pred_dir(e_out_pred_dir), .out_blk_id(e_out_blk_id)
   );
 
   // ---- Independent 4-slot architectural uFTB golden reference (mirrors BPU_pipe.h 4-slot FtbEnt!) ----
@@ -662,7 +661,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       t_upd_en   = 1'b1;
       t_upd_base = sv39_canon(64'h0000_0000_8000_0000 + (64'(i) << 6));
       t_upd_br   = '{offset: 4'd2, carried: 1'b0, is_rvc: 1'b0, br_type: BR_JAL,
-                     actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                     actual_dir: 1'b1, pred_dir: 1'b0,
                      target: sv39_canon(({25'd0, 18'(18'h10 + 18'(i)), 20'h12345, 1'b0}))};
       #1;
       if (!t_upd_new_ent.pay.ts.is_far || (t_upd_new_ent.pay.ts.far_idx !== 4'(i)))
@@ -676,7 +675,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     t_upd_en   = 1'b1;
     t_upd_base = sv39_canon(64'h0000_0000_8000_1000);
     t_upd_br   = '{offset: 4'd4, carried: 1'b0, is_rvc: 1'b1, br_type: BR_CALL,
-                   actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                   actual_dir: 1'b1, pred_dir: 1'b0,
                    target: sv39_canon({25'd0, 18'h17, 20'h54321, 1'b0})};
     #1;
     if (!t_upd_new_ent.pay.ts.is_far || (t_upd_new_ent.pay.ts.far_idx !== 4'd7))
@@ -689,7 +688,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
       t_upd_en   = 1'b1;
       t_upd_base = sv39_canon(64'h0000_0000_8000_2000 + (64'(e) << 6));
       t_upd_br   = '{offset: 4'd1, carried: 1'b0, is_rvc: 1'b0, br_type: BR_JAL,
-                     actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                     actual_dir: 1'b1, pred_dir: 1'b0,
                      target: sv39_canon({25'd0, 18'(18'h20 + 18'(e)), 20'habcde, 1'b0})};
       #1;
       if (t_upd_new_ent.pay.ts.far_idx !== 4'(e))
@@ -705,7 +704,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     // Slot 0: bpc = base - 2 = 0x8000_fffe, tgt = bpc - 4096 = 0x8000_effe (off12 = -2048 = 12'h800)
     t_upd_en = 1'b1;
     t_upd_br = '{offset: 4'd0, carried: 1'b1, is_rvc: 1'b0, br_type: BR_DIRECT,
-                 actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                 actual_dir: 1'b1, pred_dir: 1'b0,
                  target: 64'h0000_0000_8000_effe};
     #1;
     if (!t_upd_new_ent.pay.carried || !t_upd_new_ent.pay.cs[0].valid || (t_upd_new_ent.pay.cs[0].off12 !== 12'h800))
@@ -713,7 +712,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     @(posedge clk); #1;
     // Slot 1: bpc = base + 4 = 0x8001_0004, tgt = bpc + 4094 = 0x8001_1002 (off12 = +2047 = 12'h7ff)
     t_upd_br = '{offset: 4'd2, carried: 1'b0, is_rvc: 1'b0, br_type: BR_DIRECT,
-                 actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                 actual_dir: 1'b1, pred_dir: 1'b0,
                  target: 64'h0000_0000_8001_1002};
     #1;
     if (!t_upd_new_ent.pay.carried || !t_upd_new_ent.pay.cs[1].valid || (t_upd_new_ent.pay.cs[1].off12 !== 12'h7ff))
@@ -721,7 +720,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     @(posedge clk); #1;
     // Slot 2: bpc = base + 8, tgt = bpc + 4096 (overflow -> off12 = 0)
     t_upd_br = '{offset: 4'd4, carried: 1'b0, is_rvc: 1'b0, br_type: BR_DIRECT,
-                 actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                 actual_dir: 1'b1, pred_dir: 1'b0,
                  target: 64'h0000_0000_8001_1008};
     #1;
     if (!t_upd_new_ent.pay.cs[2].valid || (t_upd_new_ent.pay.cs[2].off12 !== 12'h000))
@@ -729,7 +728,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     @(posedge clk); #1;
     // Slot 3 (tail): BR_DIRECT at off=6, tgt = base + 0x20 (+10 hw from bpc=base+12)
     t_upd_br = '{offset: 4'd6, carried: 1'b0, is_rvc: 1'b0, br_type: BR_DIRECT,
-                 actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                 actual_dir: 1'b1, pred_dir: 1'b0,
                  target: 64'h0000_0000_8001_0020};
     #1;
     if (!t_upd_new_ent.pay.ts.valid || (t_upd_new_ent.pay.ts.br_type !== BR_DIRECT) || (t_upd_sl_idx !== 2'd3))
@@ -737,7 +736,7 @@ module tb_btbx import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     @(posedge clk); #1;
     // Now send unconditional BR_JAL at off=2 (clears alias in cs[1] -> frees cs[1] -> RESCUES slot3 BR_DIRECT into cs[1]!)
     t_upd_br = '{offset: 4'd2, carried: 1'b0, is_rvc: 1'b1, br_type: BR_JAL,
-                 actual_dir: 1'b1, pred_dir: 1'b0, alt_pred: 1'b0, pcpn: 3'd4,
+                 actual_dir: 1'b1, pred_dir: 1'b0,
                  target: 64'h0000_0000_8001_0100};
     #1;
     if (!t_upd_new_ent.pay.ts.valid || (t_upd_new_ent.pay.ts.br_type !== BR_JAL) || (t_upd_new_ent.pay.ts.offset !== 4'd2))

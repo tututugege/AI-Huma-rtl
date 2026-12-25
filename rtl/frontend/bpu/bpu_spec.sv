@@ -195,8 +195,10 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   bpu_hist_vec #(.MAX_SYM(1)) u_n1_ck (.h(spec_n1_ck0), .sym_n(4'd1),
                      .d(pack_sym(1'b1, h_push_bits)), .h_next(spec_n1_ck1));
 
-  bpu_hist_vec #(.MAX_SYM(1)) u_q1 (.h(spec_q), .sym_n({3'd0, g0_h_en}),
-                     .d(pack_sym(g0_h_en, g0_h_bits)), .h_next(spec_q1));
+  // Wave 8 C2b: hardwire u_q1 sym_n=1 and hoist late g0_h_en directly to the final spec_d mux
+  // (invariant: issue==1 => !refetch && h_mode!=M_CK => spec_early===spec_q, SVA-checked below).
+  bpu_hist_vec #(.MAX_SYM(1)) u_q1 (.h(spec_q), .sym_n(4'd1),
+                     .d(pack_sym(1'b1, g0_h_bits)), .h_next(spec_q1));
 
   bpu_hist_vec #(.MAX_SYM(1)) u_r1_ck (.h(base_rck), .sym_n({3'd0, hr_push_n}),
                      .d(pack_sym(hr_push_n, hr_push_bits)), .h_next(spec_r1_ck));
@@ -210,11 +212,11 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     spec_r1_ar  = arch_to_hist(a_reg);
   end
 
-  // Wave 4 W4-2: flatten spec_d so late spec_n1_ck1 (u_eval -> h_push_bits -> u_n1_ck) only hits 1 final 2:1 mux!
+  // Wave 4 W4-2 + Wave 8 C2b: flatten spec_d so late spec_n1_ck1 & use_q1 (g0_h_en) only hit 1 final mux!
   logic  use_n1_ck1, use_q1;
   hist_t spec_early;
   assign use_n1_ck1 = !refetch && !issue && (h_mode == M_CK) && h_push_en;
-  assign use_q1     = !refetch &&  issue;
+  assign use_q1     = !refetch &&  issue && g0_h_en;
   assign spec_early = refetch ? ((hr_mode == M_CK) ? spec_r1_ck : spec_r1_ar)
                               : ((h_mode == M_CK) ? spec_n1_ck0 : spec_q);
   assign spec_d     = use_n1_ck1 ? spec_n1_ck1 : (use_q1 ? spec_q1 : spec_early);
@@ -370,6 +372,10 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       nos_q        <= nos_d;
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(issue && (refetch || (h_mode == M_CK))));
+`endif
 
   logic unused_ok;
   assign unused_ok = ^{r_ck.top, rr_ck.top, s_d1.o, s_q1.o, r_val, rr_val, g0_r_val};

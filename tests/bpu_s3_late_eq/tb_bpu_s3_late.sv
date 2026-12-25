@@ -986,17 +986,21 @@ module tb_bpu_s3_late
           if (k < 3) begin
             le_ftb_ent.pay.cs[k].valid  = le_in_rng[k];
             le_ftb_ent.pay.cs[k].offset = le_off[k];
+            le_ftb_ent.pay.cs[k].ctr    = r2[52 + k*2 +: 2];
           end else begin
             le_ftb_ent.pay.ts.valid   = le_in_rng[k];
             le_ftb_ent.pay.ts.offset  = le_off[k];
             le_ftb_ent.pay.ts.br_type = le_ty[k];
+            le_ftb_ent.pay.ts.ctr     = r2[58 +: 2];
           end
           le_ah_meta.ex_tage[k].pcpn     = {1'b0, r3[36 + k*3 -: 3]};
           le_ah_meta.ex_tage[k].pred     = r3[48 + k];
           le_ah_meta.ex_tage[k].alt      = r3[52 + k];
           le_ah_meta.ex_tage[k].prov_cnt = r3[56 + k] ? 3'd3 : 3'd7;
+          le_ah_meta.ex_tage[k].prov_u   = r2[60 +: 2];
           le_ah_meta.ex_tage[k].base_cnt = r3[61:60];
         end
+        le_ftb1_meta = '{hit: le_ftb_hit, way: 2'd0, ent: le_ftb_hit ? le_ftb_ent : '0};
         // Build consistent S2 winner (le_s2_win, le_s2_fin) from le_ah_meta.pred
         begin
           logic [3:0] s2_tk;
@@ -1125,9 +1129,10 @@ module tb_bpu_s3_late
           if (exp_exit) n_lp_exit++;
         end
 
-        // Check bpu_s2_late_eval s3_ovr exact disagree invariant
+        // Check bpu_s2_late_eval s3_ovr exact disagree invariant & S3 bpu_s3_can_skip_mask
         begin
           logic exp_dis;
+          logic [NLANE-1:0] got_cskip, exp_cskip;
           exp_dis = pred_differs(unpack_s3_pred(le_r_s3_d.s3_fin), le_s2_fin);
           if (le_r_s3_d.s3_ovr && !exp_dis) begin
             $display("FAIL [s2_late_eval] cyc=%0d s3_ovr=1 but pred_differs=0", cyc);
@@ -1135,6 +1140,39 @@ module tb_bpu_s3_late
           end
           if (le_ftb_hit && bt_s2_pre.valid && sc_s2_pre.valid && !le_r_s3_d.s3_ovr && exp_dis) begin
             $display("FAIL [s2_late_eval] cyc=%0d s3_ovr=0 but pred_differs=1", cyc);
+            nerr++;
+          end
+          got_cskip = bpu_s3_can_skip_mask(le_r_s3_d);
+          exp_cskip = '0;
+          if (le_ftb_hit && bt_s2_pre.valid && sc_s2_pre.valid) begin
+            logic eff_ah;
+            eff_ah = le_r1.ah_v || le_self0;
+            for (int k = 0; k < FTB_SLOTS; k++) begin
+              logic [1:0] sc_c;
+              logic       pd_c, fs_c, es_c, bs_c, ss_c, is_c, sk_c;
+              ex_tage_slot_meta_t am_c;
+              sc_c = (k < 3) ? le_ftb_ent.pay.cs[k].ctr : le_ftb_ent.pay.ts.ctr;
+              pd_c = le_r_s3_d.s3_final_dir[k];
+              am_c = le_ah_meta.ex_tage[k];
+              fs_c = pd_c ? (sc_c == 2'd3) : (sc_c == 2'd0);
+              es_c = !eff_ah || ((am_c.pred == pd_c) &&
+                     ((am_c.pcpn >= 4'(EX_TN)) ||
+                      ((pd_c ? (am_c.prov_cnt == 3'd7) : (am_c.prov_cnt == 3'd0)) &&
+                       ((pd_c == am_c.alt) || (am_c.prov_u == 2'd3)))));
+              bs_c = !le_r_s3_d.bt_meta.s[k].hit ||
+                     (pd_c ? (le_r_s3_d.bt_meta.s[k].prov_cnt == 3'd7) : (le_r_s3_d.bt_meta.s[k].prov_cnt == 3'd0));
+              ss_c = !le_r_s3_d.sc_low_conf_mask[k] && (le_r_s3_d.sc_pred_mask[k] == pd_c);
+              is_c = !eff_ah || (le_ah_meta.itt.hit && (le_ah_meta.itt.conf == 2'd3) &&
+                                 le_ah_meta.itt.u_mask[le_ah_meta.itt.hit_k]);
+              if (!le_in_rng[k])             sk_c = 1'b0;
+              else if (le_ty[k] == BR_DIRECT) sk_c = fs_c && es_c && bs_c && ss_c && !le_r_s3_d.lp_upd.t[k].valid;
+              else if (ftb_br_ind(le_ty[k])) sk_c = (sc_c == 2'd3) && is_c;
+              else                           sk_c = (sc_c == 2'd3);
+              if (sk_c) exp_cskip[le_off[k]] = 1'b1;
+            end
+          end
+          if (got_cskip !== exp_cskip) begin
+            $display("FAIL [s3_can_skip_mask] cyc=%0d got=%04h exp=%04h", cyc, got_cskip, exp_cskip);
             nerr++;
           end
           if (le_r_s3_d.s3_ovr) n_s3_ovr++;
