@@ -87,7 +87,7 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 | 出 | `resp_valid / resp_result [1:0] / resp_paddr [PA_BITS-1:0] / resp_entry_idx [IDX_W]  [LSU_AGU_COUNT]` | 响应：`resp_valid = req_valid && translate`；`resp_result`：0 未命中（还在走遍历，请再试）、1 命中、2 缺页；`resp_entry_idx` 是请求的项号原样带回 |
 | 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [PPN_W-1:0]` | 遍历请求：页号和 `satp[PPN_W-1:0]`（根页表） |
 | 出 | `ptw_walk_resp_consumed`、`ptw_walk_flush` | 本拍消费了 PTW 的响应；本拍 fence 或 cancel，让 PTW 丢弃在途遍历 |
-| 出 | `resp_paddr_p1 / resp_paddr_m1 [PA_BITS-4:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]` | 物理地址 `paddr[PA_BITS-1:3] ± 1`（33 位，EXP-070）与 1-bit 预存 MMIO 标记（Wave 3D W9b，PA36 下检查 `ppn[PPN_W-1:18]` 避免高 4 GiB 物理页混叠 MMIO），随翻译结果并行给出 |
+| 出 | `resp_paddr_p1 / resp_paddr_m1 [PA_BITS-4:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]`、`resp_pa_ovf [LSU_AGU_COUNT]` | 物理地址 `paddr[PA_BITS-1:3] ± 1`（33 位，EXP-070）、1-bit 预存 MMIO 标记（Wave 3D W9b）与 1-bit 直通高位越界钳位标记 `dtlb_bare && RV64 && (req_vaddr[63:PA_BITS] != '0)`（Wave 8 W8-C `C3d`，在 `tlb_mmu` 顶层生成，零改动 `tlb_mmu_core` 端口，消除 LSU 88 个 36-bit 比较器） |
 | 入 / 出 | `pf_page_set`、`pf_page_vpn`（入）；`walk_next_v`、`walk_next_vpn`（出） | L1D 预取器跨页翻译：LSU 为预取候选发起遍历时记下页号 `pf_page_q`，该遍历以页故障结束时提前丢掉（`early_pf_drop`）；`walk_next_*` 是下一拍的在途遍历页号，给 LSU 判断（见文末"EXP-048 M3 补充"） |
 
 ## 4. 结构
@@ -212,6 +212,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- **2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）**：`tlb_mmu.sv` 新增 1-bit/口输出 `resp_pa_ovf[LSU_AGU_COUNT] = dtlb_bare && RV64 && (req_vaddr[i][XLEN_BITS-1:PA_BITS] != '0)`（不改 `tlb_mmu_core.sv` 端口，零影响前端 ITLB；附 SVA 逐拍核验 `resp_pa_ovf` 与 `32'h7fff_ffff` 钳位及页内偏移重构恒等），消除 LSU LDQ/STQ 88 个 36-bit 比较器。验证：`w8c_lsu_eq` C3d 4/4 定向（含 PA36 正常/高位非零/直通与 Sv39 命中 `0x7fff_ffff`）+ `doc_lint=0` + `lint=0` + `fm_gate` **85/85 PASS（`cycle_diffs=0`）**；12nm 商用工艺 Tier 1（Yosys + PrimeTime CCS STA，`clk=0.667 ns`，`mode=none`）A/B：`tlb_mmu` CPL `1.11 → 1.05 ns`（**`-60 ps`**）、TNS `-1,063.5 → -645.4 ns`（**`-39.3%`**）、Area `26,950.7 → 26,961.6 µm²`（`+0.04%`，0 额外 FF）。
 - **2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）**：`tlb_mmu_pkg` / `tlb_mmu` / `tlb_mmu_core` / `tlb_mmu_lane` / `tlb_mmu_lookup` / `tlb_mmu_store` 全面参数化至 `PA_BITS = 36`、`PPN_W = PPN_BITS = 24`（`resp_paddr[35:0]`、`resp_paddr_p1/m1[32:0]`、`ptw_walk_req_root_ppn[23:0]`）；修复 `mk_xlat` 与 `tlb_mmu_lane` 1 GiB 大页 `is_mmio` 判据为高比特归约（`ppn[PPN_W-1:18] == '0 / 1`），防止 `PA >= 4 GiB` 被误判为 MMIO；直通模式 `vaddr[63:PA_BITS] != 0` 时返回 `36'h0_7fff_ffff`；同步修正 `back_top.sv` `ptw_walk_resp_leaf_ppn` 端口宽为 `[PPN_W-1:0]`。
 - **2026-12-20（`rtl/w4e-ipc-recovery`，代码 `8a90296`）**：Wave 4E 修复 Linux `s19` DTLB `fault_pending` 活锁（新增 `fault_hard_q`/`slot_is_pf_q`/`fp_age_q[0..3]` 共 32 FF + 0-cycle 解耦 `drain_refill`）；新增 `tests/tlb_mmu_dtlb_livelock`（5/5 PASS），12nm 商用工艺 DC WNS `0.00 ns` / CPL `0.61 ns` / `23,537.7 µm²` / 0 DRC，`fm_gate` 78/78 0 周期差，Linux 26/26 窗 PT/UP 100% 全等。
 - 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D06`）：`tlb_mmu_pkg::effective_priv` 增加 `privilege == 2'd3 (PRV_M)` 门控，确保 `mstatus.MPRV` 仅在 M 态对数据访存生效。

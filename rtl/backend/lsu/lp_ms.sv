@@ -37,14 +37,27 @@ module lp_ms
   output lp_dis_st_t          dis_stw [NDIS]
 );
 
-  logic [SQ-1:0]    unk_vec, unk_hi, unk_lo, hi_pre, lo_pre, hi_lt, lo_lt;
+  logic [SQ-1:0]    unk_vec, unk_hi, unk_lo, hi_pre, lo_pre, hi_lt, lo_lt, sq_qual;
+  logic [ROBW:0]    sq_rob_tag [SQ];
+  logic [ROBW:0]    sc_rob_tag [NST];
   logic             unk_hi_any, unk_lo_any;
   logic [NDIS-1:0]  ld_ss_v, st_ss_v;
   logic [SSIDW-1:0] ld_ssid [NDIS], st_ssid [NDIS];
 
+  // W8-C: use pre-registered 64b one-hot sta_chk_q[k].stq_oh (zero 6->64 decode into sq[] mux)
+  for (genvar k = 0; k < NST; k++) begin : g_sc_mux
+    ttg_onehot_mux #(.N(SQ), .W(ROBW + 1)) u_sc_rob (
+      .sel(sta_chk_q[k].stq_oh), .data(sq_rob_tag), .out(sc_rob_tag[k])
+    );
+  end
+
   // Ref: RealLsu::lsu2exe (RawQueue release scan & sta_chk qualification)
   always_comb begin
-    for (int j = 0; j < SQ; j++) unk_vec[j] = alive_w[j] && !sq[j].pa_v && !sq[j].pf && !sq[j].ma && !sq[j].suppress;
+    for (int j = 0; j < SQ; j++) begin
+      unk_vec[j]    = alive_w[j] && !sq[j].pa_v && !sq[j].pf && !sq[j].ma && !sq[j].suppress;
+      sq_qual[j]    = alive_w[j] && sq[j].pa_v && !sq[j].suppress && !sq[j].pf && !sq[j].ma;
+      sq_rob_tag[j] = {sq[j].rob_flag, sq[j].rob_idx};
+    end
     unk_hi = unk_vec & head_ge_q;
     unk_lo = unk_vec & ~head_ge_q;
 
@@ -65,13 +78,9 @@ module lp_ms
     end
 
     for (int k = 0; k < NST; k++) begin
-      logic [SQW-1:0] stq_ix;
-      stq_ix     = sta_chk_q[k].stq;
-      sc_v[k]    = sta_chk_q[k].v && alive_w[stq_ix] &&
-                   (sq[stq_ix].rob_idx == sta_chk_q[k].rob_idx) &&
-                   (sq[stq_ix].rob_flag == sta_chk_q[k].rob_flag) &&
-                   sq[stq_ix].pa_v && !sq[stq_ix].suppress && !sq[stq_ix].pf && !sq[stq_ix].ma;
-      sc_rank[k] = stq_ix - head_q;
+      sc_v[k]    = sta_chk_q[k].v && (|(sta_chk_q[k].stq_oh & sq_qual)) &&
+                   (sc_rob_tag[k] == {sta_chk_q[k].rob_flag, sta_chk_q[k].rob_idx});
+      sc_rank[k] = sta_chk_q[k].stq - head_q;
     end
     for (int i = 0; i < NDIS; i++) begin
       dis_ldw[i]      = dis_ld[i];
@@ -82,6 +91,14 @@ module lp_ms
       dis_stw[i].ssid = st_ssid[i];
     end
   end
+
+`ifndef SYNTHESIS
+  for (genvar k = 0; k < NST; k++) begin : g_sc_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      sta_chk_q[k].v |-> (sta_chk_q[k].stq_oh == (SQ'(64'd1) << sta_chk_q[k].stq)))
+      else $error("[lp_ms] W8-C sta_chk_q[%0d].stq_oh=%h != 1<<%0d", k, sta_chk_q[k].stq_oh, sta_chk_q[k].stq);
+  end
+`endif
 
   lp_mdp u_mdp (
     .clk(clk), .rst_n(rst_n), .dis_ld(dis_ld), .dis_st(dis_st),

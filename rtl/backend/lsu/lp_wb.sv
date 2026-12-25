@@ -216,23 +216,100 @@ module lp_wb
     end
   end
 
-  // 1-cycle pre-registered SC request (decouples sq -> u_sc from WBP and wake-up)
-  logic           sc_req_v_q;
-  logic [SQW-1:0] sc_req_idx_q;
-  logic           sc_req_live, sc_fire;
-  assign sc_req_live = sc_req_v_q && alive_w[sc_req_idx_q] &&
-                       sq[sc_req_idx_q].wbp && sq[sc_req_idx_q].lrsc;
-  always_ff @(posedge clk) begin
-    if (!rst_n || flush || mispred) begin
-      sc_req_v_q   <= 1'b0;
-      sc_req_idx_q <= '0;
-    end else if (sc_req_live) begin
-      sc_req_v_q   <= !sc_fire;
-    end else begin
-      sc_req_v_q   <= sc_any_v;
-      sc_req_idx_q <= sc_idx_unrot;
+  // 1-cycle pre-registered SC request & immutable payload (W8-C C5b: eliminates Cycle-T 123b 64:1 sq[sc_req_idx_q] mux)
+  typedef struct packed {
+    logic                 pf;
+    logic                 ma;
+    logic [PRFW-1:0]      dest_preg;
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+    logic [XLEN_BITS-1:0] vaddr;
+    logic [PA_BITS-1:0]   paddr;
+  } lp_sc_ent_t;
+  localparam int SCEW = $bits(lp_sc_ent_t);
+
+  logic [SCEW-1:0]      sq_sc_v [SQ];
+  logic [SCEW-1:0]      sc_sel_bits;
+  lp_sc_ent_t           sc_d_ent;
+  always_comb begin
+    for (int j = 0; j < SQ; j++) begin
+      lp_sc_ent_t e_j;
+      e_j = '{
+        pf:        sq[j].pf,
+        ma:        sq[j].ma,
+        dest_preg: sq[j].dest_preg,
+        rob_idx:   sq[j].rob_idx,
+        rob_flag:  sq[j].rob_flag,
+        vaddr:     sq[j].vaddr,
+        paddr:     sq[j].paddr
+      };
+      sq_sc_v[j] = SCEW'(e_j);
     end
   end
+  ttg_onehot_mux #(.N(SQ), .W(SCEW)) u_sc_mux (.sel(sc_oh_unrot), .data(sq_sc_v), .out(sc_sel_bits));
+  assign sc_d_ent = lp_sc_ent_t'(sc_sel_bits);
+
+  logic                 sc_req_v_q;
+  logic [SQW-1:0]       sc_req_idx_q;
+  logic                 sc_pf_q, sc_ma_q, sc_dest_en_q, sc_rob_flag_q;
+  logic [PRFW-1:0]      sc_dest_q;
+  logic [ROBW-1:0]      sc_rob_q;
+  logic [XLEN_BITS-1:0] sc_vaddr_q;
+  logic [PA_BITS-1:0]   sc_paddr_q;
+  logic                 sc_req_live, sc_fire, sc_d_fault;
+
+  assign sc_d_fault  = sc_d_ent.pf || sc_d_ent.ma;
+  assign sc_req_live = sc_req_v_q;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n || flush || mispred) begin
+      sc_req_v_q <= 1'b0;
+    end else if (sc_req_live) begin
+      sc_req_v_q <= !sc_fire;
+    end else begin
+      sc_req_v_q <= sc_any_v;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      sc_req_idx_q  <= '0;
+      sc_pf_q       <= 1'b0;
+      sc_ma_q       <= 1'b0;
+      sc_dest_en_q  <= 1'b0;
+      sc_dest_q     <= '0;
+      sc_rob_q      <= '0;
+      sc_rob_flag_q <= 1'b0;
+      sc_vaddr_q    <= '0;
+      sc_paddr_q    <= '0;
+    end else if (!sc_req_live && sc_any_v) begin
+      sc_req_idx_q  <= sc_idx_unrot;
+      sc_pf_q       <= sc_d_ent.pf;
+      sc_ma_q       <= sc_d_ent.ma;
+      sc_dest_en_q  <= !sc_d_fault && (sc_d_ent.dest_preg != '0);
+      sc_dest_q     <= sc_d_fault ? PRFW'(0) : sc_d_ent.dest_preg;
+      sc_rob_q      <= sc_d_ent.rob_idx;
+      sc_rob_flag_q <= sc_d_ent.rob_flag;
+      sc_vaddr_q    <= sc_d_ent.vaddr;
+      sc_paddr_q    <= sc_d_ent.paddr;
+    end
+  end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    sc_req_v_q |-> (alive_w[sc_req_idx_q] && sq[sc_req_idx_q].wbp && sq[sc_req_idx_q].lrsc &&
+                    (sc_pf_q == sq[sc_req_idx_q].pf) &&
+                    (sc_ma_q == sq[sc_req_idx_q].ma) &&
+                    (sc_dest_q == ((sq[sc_req_idx_q].pf || sq[sc_req_idx_q].ma)
+                                   ? PRFW'(0) : sq[sc_req_idx_q].dest_preg)) &&
+                    (sc_dest_en_q == (!(sq[sc_req_idx_q].pf || sq[sc_req_idx_q].ma) &&
+                                      (sq[sc_req_idx_q].dest_preg != '0))) &&
+                    (sc_rob_q == sq[sc_req_idx_q].rob_idx) &&
+                    (sc_rob_flag_q == sq[sc_req_idx_q].rob_flag) &&
+                    (sc_vaddr_q == sq[sc_req_idx_q].vaddr) &&
+                    (sc_paddr_q == sq[sc_req_idx_q].paddr)))
+    else $error("[lp_wb] W8-C sc_*_q mismatch vs sq[%0d]", sc_req_idx_q);
+`endif
 
   always_comb begin
     for (int m = 0; m < NWBP; m++) wp_acc_w[m] = wp_pv[m] && (nfree_l3 > NF_W'(m));
@@ -408,24 +485,22 @@ module lp_wb
 `endif
   end
 
-  // SC payload (pure-FF sc_req_idx_q, runs at t=0 in parallel with u_wp)
+  // SC payload (W8-C C5b: pure-FF pre-registered payload, zero 64:1 sq[] mux on Cycle T)
   logic [XLEN_BITS-1:0] sc_diag, sc_res;
   logic [PRFW-1:0]      sc_dest;
   logic [ROBW-1:0]      sc_rob;
   logic                 sc_rob_flag, sc_dest_en, sc_pf, sc_ma;
   always_comb begin
-    logic sc_fault;
-    sc_pf       = sq[sc_req_idx_q].pf;
-    sc_ma       = sq[sc_req_idx_q].ma;
-    sc_fault    = sc_pf || sc_ma;
-    sc_diag     = sq[sc_req_idx_q].vaddr;
-    sc_res      = sc_fault ? sq[sc_req_idx_q].vaddr
-                           : ((rsv_valid && rsv_addr == sq[sc_req_idx_q].paddr)
-                              ? XLEN_BITS'(0) : XLEN_BITS'(1));
-    sc_dest     = sc_fault ? PRFW'(0) : sq[sc_req_idx_q].dest_preg;
-    sc_rob      = sq[sc_req_idx_q].rob_idx;
-    sc_rob_flag = sq[sc_req_idx_q].rob_flag;
-    sc_dest_en  = !sc_fault && (sq[sc_req_idx_q].dest_preg != '0);
+    sc_pf       = sc_pf_q;
+    sc_ma       = sc_ma_q;
+    sc_diag     = sc_vaddr_q;
+    sc_res      = (sc_pf_q || sc_ma_q) ? sc_vaddr_q
+                                       : ((rsv_valid && (rsv_addr == sc_paddr_q))
+                                          ? XLEN_BITS'(0) : XLEN_BITS'(1));
+    sc_dest     = sc_dest_q;
+    sc_rob      = sc_rob_q;
+    sc_rob_flag = sc_rob_flag_q;
+    sc_dest_en  = sc_dest_en_q;
   end
 
   // ---- Final per-port selection: L3 direct > WBP[0..NWBP-1] > lowest-priority pre-registered SC ----
@@ -514,7 +589,7 @@ module lp_wb
     sc_go = '0;
     if (sc_fire) begin
       wb_go_s[sc_req_idx_q] = 1'b1;
-      if (!sq[sc_req_idx_q].pf && !sq[sc_req_idx_q].ma) sc_go[sc_req_idx_q] = 1'b1;
+      if (!sc_pf_q && !sc_ma_q) sc_go[sc_req_idx_q] = 1'b1;
     end
   end
 
@@ -528,7 +603,7 @@ module lp_wb
     lr2_addr = '0;
     lr2_rob_idx = '0;
     lr2_rob_flag = 1'b0;
-    sc_clr = |sc_go;
+    sc_clr = sc_fire && !sc_pf_q && !sc_ma_q;
     for (int p = 0; p < NLD; p++) begin
       if (wbd_v[p] && l3_ent[p].lrsc && !l3_ent[p].pf && !l3_ent[p].ma) begin
         lr1_v        = 1'b1;

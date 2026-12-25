@@ -76,6 +76,7 @@ package lp_pkg;
   // outcome of the wake-up of a parked load (RC_ADDR / RC_HOLD / RC_DATA), see lp_wk
   typedef struct packed {
     logic            rdy;          // -> RDY
+    logic            sta_rdy;      // -> RDY specifically from RC_ADDR + b_sta (decoupled from late ret_pfx for lp_mdp)
     logic            wbp;          // -> WBP (forwarded result in res)
     logic            rc_set;       // park cause changes to rc
     logic [2:0]      rc;
@@ -186,6 +187,7 @@ package lp_pkg;
     logic               ma;
     logic [PA_BITS-1:0] paddr;
     logic            mmio;
+    logic            pa_ovf;
   } lp_tl_t;
 
   typedef struct packed {   // load AGU arrival (port i); ldq indexes lp_ldmeta[64]
@@ -282,6 +284,7 @@ package lp_pkg;
   typedef struct packed {
     logic            v;
     logic [SQW-1:0]  stq;
+    logic [SQ-1:0]   stq_oh;       // pre-decoded 1 << stq (cuts 6->64 decode in lp_ms sc_v)
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic [PA_BITS-1:0]  paddr;
@@ -454,6 +457,20 @@ package lp_pkg;
     s_is_l1 = (ul == so_m1) && (us != '0);
     l_is_s1 = (ul == so_p1) && !(&us);
     return rel_tail(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
+  endfunction
+
+  // Overlap-only fast variant of rel32_pre_s (equivalent to rel32_pre_s(...) != 2'd0, skips unused cov logic)
+  function automatic logic rel32_ovl_pre_s(input logic [PA_BITS-1:0] lo, input logic [2:0] lf,
+                                           input logic [PA_BITS-1:0] so, input logic [PA_ADJ_W-1:0] so_p1,
+                                           input logic [PA_ADJ_W-1:0] so_m1, input logic [2:0] sf);
+    logic [PA_ADJ_W-1:0] ul, us;
+    logic                eq0, s_is_l1, l_is_s1;
+    ul      = lo[PA_BITS-1:3];
+    us      = so[PA_BITS-1:3];
+    eq0     = (ul == us);
+    s_is_l1 = (ul == so_m1) && (us != '0);
+    l_is_s1 = (ul == so_p1) && !(&us);
+    return rel_ovl(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
   endfunction
 
   function automatic logic [1:0] rel32_pre_l(input logic [PA_BITS-1:0] lo, input logic [PA_ADJ_W-1:0] lo_p1,

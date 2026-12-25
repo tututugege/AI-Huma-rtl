@@ -37,6 +37,7 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   output logic [PA_ADJ_W-1:0] resp_paddr_p1 [LSU_AGU_COUNT],
   output logic [PA_ADJ_W-1:0] resp_paddr_m1 [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] resp_mmio,
+  output logic [LSU_AGU_COUNT-1:0] resp_pa_ovf,
   output logic [IDX_W-1:0] resp_entry_idx [LSU_AGU_COUNT],
   output logic ptw_walk_req_valid,
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
@@ -84,6 +85,12 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
     .walk_next_v, .walk_next_vpn
   );
 
+  logic [1:0]  dtlb_eff_priv;
+  logic        dtlb_bare;
+  assign dtlb_eff_priv = effective_priv(ACC_LOAD, csr_status_privilege,
+                                        csr_status_mstatus_mprv, csr_status_mstatus_mpp);
+  assign dtlb_bare     = (dtlb_eff_priv == 2'd3) || !satp_on(csr_status_satp);
+
   for (genvar i = 0; i < LANES; i++) begin : g_port
     assign lane_req_valid[i] = req_valid[i];
     assign lane_req_is_store[i] = req_is_store[i];
@@ -94,8 +101,29 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
     assign resp_paddr_p1[i] = lane_resp_paddr_p1[i];
     assign resp_paddr_m1[i] = lane_resp_paddr_m1[i];
     assign resp_mmio[i] = lane_resp_mmio[i];
+    assign resp_pa_ovf[i] = dtlb_bare && RV64 && ((64'(req_vaddr[i]) >> PA_BITS) != 64'd0);
     assign resp_entry_idx[i] = req_entry_idx[i];
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int i = 0; i < LANES; i++) begin
+        if (resp_valid[i] && (resp_result[i] == RES_HIT)) begin
+          if (resp_pa_ovf[i] && !(resp_mmio[i] && (resp_paddr[i] == PA_BITS'(32'h7fff_ffff))))
+            $error("tlb_mmu: lane %0d resp_pa_ovf=1 without clamped PA (mmio=%b pa=%h)",
+                   i, resp_mmio[i], resp_paddr[i]);
+          if (!resp_pa_ovf[i] && (resp_paddr[i][11:0] != req_vaddr[i][11:0]))
+            $error("tlb_mmu: lane %0d resp_pa_ovf=0 with mismatched offset (va=%h pa=%h)",
+                   i, req_vaddr[i], resp_paddr[i]);
+          if ({resp_paddr[i][PA_BITS-1:12], resp_pa_ovf[i] ? 12'hfff : req_vaddr[i][11:0]} != resp_paddr[i])
+            $error("tlb_mmu: lane %0d pa_ovf reconstruction mismatch (va=%h pa=%h ovf=%b)",
+                   i, req_vaddr[i], resp_paddr[i], resp_pa_ovf[i]);
+        end
+      end
+    end
+  end
+`endif
 
 endmodule
 

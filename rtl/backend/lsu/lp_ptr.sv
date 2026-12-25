@@ -34,6 +34,7 @@ module lp_ptr
   input  logic [SQ-1:0]       done_q_vec,    // done bits as registered
   input  logic [NRET-1:0]     wcb_enq_pop,   // ranks 0..NRET-1 accepted into lp_wcb this cycle
   output logic [SQ-1:0]       ev_ret,
+  output logic [NRET-1:0]     ret_pfx_o,     // 4-bit retire prefix for head_w + 0..3 (direct to lp_ldq/lp_wk)
   // state / views
   output logic [SQW-1:0]      head_w,
   output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_w (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
@@ -156,19 +157,28 @@ module lp_ptr
     end
     head_tag_d = head_tag_q + n_ret;
   end
-  assign ev_ret = ev_ret_w;
+  assign ev_ret    = ev_ret_w;
+  assign ret_pfx_o = ret_pfx;
 
-  // ---- P11 + 3-way parallel tail_tag_d / stq_free_d (norm / flush / mispred decoupled) ----
-  logic [CNTW-1:0] ccount_d_ok, ccount_d, keep_tag;
-  logic [CNTW-1:0] tail_tag_hit, tail_tag_exc, tail_tag_d;
-  logic [CNTW-1:0] stq_free_ret, free_if_cmt_base, free_if_cmt_ok, free_if_cmt;
+  // ---- P11 + 3-way parallel tail_tag_d / stq_free_d (W8-C: first_ok=0/1 parallel + zero first_ix subtractor) ----
+  logic [CNTW-1:0] ccount_d_ok;
+  logic [CNTW-1:0] keep_tag_0, keep_tag_1, tail_tag_hit, tail_exc_0, tail_exc_1, tail_tag_exc, tail_tag_d;
+  logic [CNTW-1:0] stq_free_ret, free_if_cmt_base, free_if_cmt_ok;
   logic [CNTW-1:0] free_norm_cand [NDIS_ST+1];
-  logic [CNTW-1:0] stq_free_norm, stq_free_flush, stq_free_hit, stq_free_exc, stq_free_d;
+  logic [CNTW-1:0] stq_free_norm, free_flush_0, free_flush_1;
+  logic [CNTW-1:0] stq_free_hit_hi, stq_free_hit_lo, stq_free_hit;
+  logic [CNTW-1:0] free_exc_0, free_exc_1, stq_free_exc, stq_free_d;
+  logic [CNTW:0]   base_hi, base_lo;
   logic [SQ-1:0]   hit_slot, cmt_mask, uncmt_hit_slot;
   logic [SQ-1:0]   hi_hit, lo_hit, hi_oh, lo_oh;
-  logic [SQW-1:0]  hi_ix, lo_ix, first_ix;
+  logic [SQW-1:0]  hi_ix, lo_ix;
   logic            any_hi, any_lo, any_hit;
-  logic            cmt_gt_cnt, hit_lt_cnt, hit_lt_cmt, use_hit_m;
+  logic            cmt_gt_cnt_0, cmt_gt_cnt_1;
+  logic            cnt_wrap, cmt0_wrap, cmt1_wrap;
+  logic            hi_lt_cnt, lo_lt_cnt, hit_lt_cnt;
+  logic            hi_lt_cmt0, lo_lt_cmt0, hit_lt_cmt_0;
+  logic            hi_lt_cmt1, lo_lt_cmt1, hit_lt_cmt_1;
+  logic            use_hit_m_0, use_hit_m_1;
 
   assign cmt_mask = cmt_q | cm_go;
   for (genvar s = 0; s < SQ; s++) begin : g_hit
@@ -186,8 +196,7 @@ module lp_ptr
   ttg_first_set #(.N(SQ)) u_flo (.req(lo_hit), .onehot(lo_oh), .any(any_lo));
   ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
   ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
-  assign any_hit  = any_hi || any_lo;
-  assign first_ix = (any_hi ? hi_ix : lo_ix) - head_w;
+  assign any_hit = any_hi || any_lo;
 
   // Path 1 (norm): 100% independent of rob_commit / flush / mispred; 1-level onehot mux after al_oh
   assign stq_free_ret = stq_free_q + n_ret;
@@ -198,29 +207,50 @@ module lp_ptr
     .sel(al_oh), .data(free_norm_cand), .out(stq_free_norm)
   );
 
-  // Path 2 (flush): speculative in parallel with first_ok (eliminates serial 7-bit adder chain)
+  // Path 2 (flush): parallel first_ok=0 (pure FF/n_ret) vs first_ok=1 (depends only on n_m_raw)
   assign ccount_d_ok      = ccount_w + n_m_raw;
-  assign ccount_d         = first_ok ? ccount_d_ok : ccount_w;
-  assign cmt_gt_cnt       = (ccount_d > count_w);
-  assign keep_tag         = cmt_gt_cnt ? tail_tag_q : commit_tag_d;
+  assign cmt_gt_cnt_0     = (ccount_w > count_w);
+  assign cmt_gt_cnt_1     = (ccount_d_ok > count_w);
+  assign keep_tag_0       = cmt_gt_cnt_0 ? tail_tag_q : commit_tag_q;
+  assign keep_tag_1       = cmt_gt_cnt_1 ? tail_tag_q : commit_tag_if_ok;
   assign free_if_cmt_base = (CNTW'(SQ) - ccount_w) + n_ret;
   assign free_if_cmt_ok   = free_if_cmt_base - n_m_raw;
-  assign free_if_cmt      = first_ok ? free_if_cmt_ok : free_if_cmt_base;
-  assign stq_free_flush   = cmt_gt_cnt ? stq_free_ret : free_if_cmt;
+  assign free_flush_0     = cmt_gt_cnt_0 ? stq_free_ret : free_if_cmt_base;
+  assign free_flush_1     = cmt_gt_cnt_1 ? stq_free_ret : free_if_cmt_ok;
 
-  // Path 3 (mispred): direct cut from pure-FF head_tag_q + first_ix; hit_lt_cnt independent of rob_commit
-  assign tail_tag_hit = head_tag_q + CNTW'(first_ix);
-  assign stq_free_hit = (CNTW'(SQ) + n_ret) - CNTW'(first_ix);
-  assign hit_lt_cnt   = (CNTW'(first_ix) < count_w);
-  assign hit_lt_cmt   = (CNTW'(first_ix) < ccount_d);
-  assign use_hit_m    = any_hit && hit_lt_cnt && (!flush || hit_lt_cmt);
+  // Path 3 (mispred): direct hi_ix/lo_ix parallel arithmetic (eliminates serial first_ix subtractor & any_hi mux)
+  // hi_ix >= head_w => first_ix = hi_ix - head_w; lo_ix < head_w => first_ix = 64 + lo_ix - head_w.
+  assign tail_tag_hit    = any_hi ? {head_tag_q[SQW], hi_ix} : {!head_tag_q[SQW], lo_ix};
+  assign base_lo         = (CNTW + 1)'(head_w) + (CNTW + 1)'(n_ret);
+  assign base_hi         = (CNTW + 1)'(SQ) + base_lo;
+  assign stq_free_hit_hi = CNTW'(base_hi - (CNTW + 1)'(hi_ix));
+  assign stq_free_hit_lo = CNTW'(base_lo - (CNTW + 1)'(lo_ix));
+  assign stq_free_hit    = any_hi ? stq_free_hit_hi : stq_free_hit_lo;
 
-  assign tail_tag_exc = (mispred && use_hit_m) ? tail_tag_hit :
-                        flush                  ? keep_tag     :
-                                                 tail_tag_q;
-  assign stq_free_exc = (mispred && use_hit_m) ? stq_free_hit   :
-                        flush                  ? stq_free_flush :
-                                                 stq_free_ret;
+  assign cnt_wrap     = (tail_tag_q[SQW]       != head_tag_q[SQW]);
+  assign cmt0_wrap    = (commit_tag_q[SQW]     != head_tag_q[SQW]);
+  assign cmt1_wrap    = (commit_tag_if_ok[SQW] != head_tag_q[SQW]);
+  assign hi_lt_cnt    = count_w[SQW]     || cnt_wrap  || (hi_ix < tail_tag_q[SQW-1:0]);
+  assign lo_lt_cnt    = count_w[SQW]     || (cnt_wrap  && (lo_ix < tail_tag_q[SQW-1:0]));
+  assign hit_lt_cnt   = any_hi ? hi_lt_cnt : lo_lt_cnt;
+  assign hi_lt_cmt0   = ccount_w[SQW]    || cmt0_wrap || (hi_ix < commit_tag_q[SQW-1:0]);
+  assign lo_lt_cmt0   = ccount_w[SQW]    || (cmt0_wrap && (lo_ix < commit_tag_q[SQW-1:0]));
+  assign hit_lt_cmt_0 = any_hi ? hi_lt_cmt0 : lo_lt_cmt0;
+  assign hi_lt_cmt1   = ccount_d_ok[SQW] || cmt1_wrap || (hi_ix < commit_tag_if_ok[SQW-1:0]);
+  assign lo_lt_cmt1   = ccount_d_ok[SQW] || (cmt1_wrap && (lo_ix < commit_tag_if_ok[SQW-1:0]));
+  assign hit_lt_cmt_1 = any_hi ? hi_lt_cmt1 : lo_lt_cmt1;
+
+  assign use_hit_m_0  = any_hit && hit_lt_cnt && (!flush || hit_lt_cmt_0);
+  assign use_hit_m_1  = any_hit && hit_lt_cnt && (!flush || hit_lt_cmt_1);
+
+  assign tail_exc_0   = (mispred && use_hit_m_0) ? tail_tag_hit : (flush ? keep_tag_0   : tail_tag_q);
+  assign tail_exc_1   = (mispred && use_hit_m_1) ? tail_tag_hit : (flush ? keep_tag_1   : tail_tag_q);
+  assign free_exc_0   = (mispred && use_hit_m_0) ? stq_free_hit : (flush ? free_flush_0 : stq_free_ret);
+  assign free_exc_1   = (mispred && use_hit_m_1) ? stq_free_hit : (flush ? free_flush_1 : stq_free_ret);
+
+  // Late first_ok selects at final 2:1 mux
+  assign tail_tag_exc = first_ok ? tail_exc_1 : tail_exc_0;
+  assign stq_free_exc = first_ok ? free_exc_1 : free_exc_0;
   assign tail_tag_d   = (flush || mispred) ? tail_tag_exc : tail_tag_al;
   assign stq_free_d   = (flush || mispred) ? stq_free_exc : stq_free_norm;
 

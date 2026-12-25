@@ -48,7 +48,7 @@ struct StqEnt {
   bool done = false;
   bool mmio = false;
   bool lrsc = false;
-  uint32_t paddr = 0;
+  uint64_t paddr = 0;
   uint64_t vaddr = 0;
   uint64_t data = 0;
   uint8_t func3 = 0;
@@ -76,7 +76,7 @@ struct RefWcb {
   struct Out {
     uint8_t enq_pop = 0;
     bool req_valid = false;
-    uint32_t req_addr = 0;
+    uint64_t req_addr = 0;
     uint8_t req_vcolor = 0;
     uint8_t req_data[64] = {};
     uint64_t req_strb = 0;
@@ -154,7 +154,7 @@ struct RefWcb {
     }
     if (pick >= 0) {
       o.req_valid = true;
-      o.req_addr = e[pick].line << 6;
+      o.req_addr = static_cast<uint64_t>(e[pick].line) << 6;
       o.req_vcolor = e[pick].vcolor;
       std::memcpy(o.req_data, e[pick].data, 64);
       o.req_strb = e[pick].bmask;
@@ -187,7 +187,7 @@ struct RefWcb {
       const StqEnt &sc = sq[j];
       if (sc.done) continue;
       if (sc.mmio) break;
-      const uint32_t line = sc.paddr >> 6;
+      const uint32_t line = static_cast<uint32_t>(sc.paddr >> 6);
       const uint8_t vc = static_cast<uint8_t>((sc.vaddr >> 12) & 3u);
       int hit = -1;
       for (int k = 0; k < NWCB; ++k) {
@@ -244,12 +244,15 @@ static void pack_stq(VlWide<N> &dst, const StqEnt &s) {
   (void)kDest;
 }
 
-// Use exact compile-time config constants passed via -DROB_W=... -DPRF_W=...
+// Use exact compile-time config constants passed via -DROB_W=... -DPRF_W=... -DPA_W=...
 #ifndef ROB_W
 #define ROB_W 8
 #endif
 #ifndef PRF_W
 #define PRF_W 8
+#endif
+#ifndef PA_W
+#define PA_W 36
 #endif
 
 template <size_t N>
@@ -266,13 +269,13 @@ static void pack_stq_cfg(VlWide<N> &dst, const StqEnt &s) {
   constexpr int kFunc3   = kDest + PRF_W;
   constexpr int kData    = kFunc3 + 3;
   constexpr int kPaddr   = kData + 64;
-  constexpr int kVaddr   = kPaddr + 32;
+  constexpr int kVaddr   = kPaddr + PA_W;
   constexpr int kDone    = kVaddr + 64;
   constexpr int kLrsc    = kDone + 8;
   constexpr int kMmio    = kDone + 9;
   set_bits(kFunc3, 3, s.func3);
   set_bits(kData,  64, s.data);
-  set_bits(kPaddr, 32, s.paddr);
+  set_bits(kPaddr, PA_W, s.paddr);
   set_bits(kVaddr, 64, s.vaddr);
   set_bits(kDone,  1, s.done ? 1 : 0);
   set_bits(kLrsc,  1, s.lrsc ? 1 : 0);
@@ -325,7 +328,8 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
     int n_cmt = static_cast<int>(rng.u32(hot_stress ? 6 : 8));
     uint64_t win13 = 0;
     uint32_t line_pool[6];
-    for (int p = 0; p < 6; ++p) line_pool[p] = hot_stress ? (0x2000000u + p) : (0x2000000u + rng.u32(16));
+    constexpr uint32_t kLineHi = (PA_W > 32) ? (0x24000000u) : (0x02000000u);
+    for (int p = 0; p < 6; ++p) line_pool[p] = hot_stress ? (kLineHi + p) : (kLineHi + rng.u32(16));
 
     for (int r = 0; r < n_cmt && r < 6; ++r) {
       uint32_t j = (head_q + r) & 63u;
@@ -340,7 +344,7 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
       uint32_t align = 1u << f3;
       uint32_t off = (rng.u32(64) / align) * align;
       if (off + align > 64) off = 64 - align;
-      s.paddr = (ln << 6) | off;
+      s.paddr = (static_cast<uint64_t>(ln) << 6) | off;
       uint32_t vc = rng.u32(hot_stress ? 4 : 2);
       s.vaddr = (static_cast<uint64_t>(vc) << 12) | (s.paddr & 0xFFFu);
       s.data = rng.next();
@@ -410,11 +414,11 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
       err = true;
     }
     if (exp.req_valid) {
-      if (dut->req_addr[0] != exp.req_addr || dut->req_vcolor[0] != exp.req_vcolor ||
+      if (static_cast<uint64_t>(dut->req_addr[0]) != exp.req_addr || dut->req_vcolor[0] != exp.req_vcolor ||
           dut->req_strb[0] != exp.req_strb || dut->req_id[0] != exp.req_id ||
           !cmp_data512(dut->req_data[0], exp.req_data, exp.req_strb)) {
-        std::fprintf(stderr, "FAIL seed=%llu cyc=%d req payload mismatch addr=%x/%x vc=%d/%d strb=%llx/%llx id=%d/%d\n",
-                     (unsigned long long)seed, cyc, dut->req_addr[0], exp.req_addr,
+        std::fprintf(stderr, "FAIL seed=%llu cyc=%d req payload mismatch addr=%llx/%llx vc=%d/%d strb=%llx/%llx id=%d/%d\n",
+                     (unsigned long long)seed, cyc, (unsigned long long)dut->req_addr[0], (unsigned long long)exp.req_addr,
                      dut->req_vcolor[0], exp.req_vcolor,
                      (unsigned long long)dut->req_strb[0], (unsigned long long)exp.req_strb,
                      dut->req_id[0], exp.req_id);
@@ -445,7 +449,7 @@ static int run_stream(uint64_t seed, int cycles, bool hot_stress) {
     if (exp.req_valid) {
       inflight_v = true;
       inflight_id = exp.req_id;
-      inflight_line = exp.req_addr >> 6;
+      inflight_line = static_cast<uint32_t>(exp.req_addr >> 6);
     }
 
     // Also check L2b data retention invariant: if slot k freed on r_hit this cycle, its data_q must stay intact next cycle!
