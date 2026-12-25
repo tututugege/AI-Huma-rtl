@@ -53,6 +53,7 @@ namespace {
 constexpr int kTicks = CONFIG_AXI_SUBSYSTEM_FREQ_DIV;   // fast ticks per CPU cycle (platform config.h = trace-model config.h = rtl ttg_cfg_pkg)
 static_assert(kTicks == 1, "core_tile requires AXI_SUBSYSTEM_FREQ_DIV == 1");
 constexpr int kInstStore = 6;   // InstType::STORE
+constexpr int kInstAmo   = 18;  // InstType::AMO
 #include "fpr.h"   // alignment fingerprints (tb/soc/fpr.h, same hash as the trace-model): FPR=<bin cycles>, FPR_DUMP=<from>:<to>
 #include "pmu_ev_cfg.inc"            // kPmuEv / kPmuIncW generated from pmu_events.def (gen_pmu_pkg.py)
 static uint64_t pmu_total[kPmuEv];
@@ -647,9 +648,13 @@ auto tick = [&](int phase) {
                                 (ebreak_trap && pmem_read(epc - 4) != 0x01e01013u);
             if (!marker) done = true;
           }
-          // SimCpu::commit_sync: a committing store applies its device effect (PeripheralModel::on_commit_store) from the STQ entry
-          if (top->rob_commit_uop_type[i] == kInstStore && !ttg_getbit(top->rob_commit_uop_page_fault_store, i)) {
-            // lp_pkg::lp_stq_t (packed, first field = MSB): ss_v ssid mdp va_v pa_v data_v pf mmio lrsc sc_pass suppress trp wbp wbd cmt mmw done
+          // SimCpu::commit_sync: a committing store (or non-LR AMO) applies its device effect and feeds FM store compare
+          const bool is_plain_store = (top->rob_commit_uop_type[i] == kInstStore);
+          const bool is_amo_store   = (top->rob_commit_uop_type[i] == kInstAmo) &&
+                                      ((top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_rob__DOT__rob_commit_uop_func7[i] >> 2) != 2);
+          const bool is_exc_commit  = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_exception;
+          if ((is_plain_store || is_amo_store) && !is_exc_commit && !ttg_getbit(top->rob_commit_uop_page_fault_store, i)) {
+            // lp_pkg::lp_stq_t (packed, first field = MSB): ma ss_v ssid mdp va_v pa_v data_v pf mmio lrsc sc_pass suppress trp wbp wbd cmt mmw done
             // vaddr paddr data func3 dest_preg rob_idx rob_flag
             const auto &fld = top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_lsu__DOT__u_core__DOT__sq[top->rob_commit_uop_stq_idx[i]];
             auto bits = [&](int lo, int w) { uint64_t v = 0; for (int b = 0; b < w; ++b) { int k = lo + b; v |= uint64_t((fld[k / 32] >> (k % 32)) & 1u) << b; } return v; };
@@ -657,21 +662,31 @@ auto tick = [&](int phase) {
                           kFunc3 = kDest + kCfg_PRF_IDX_WIDTH, kData = kFunc3 + 3, kPaddr = kData + kXlen, kVaddr = kPaddr + 32, kDone = kVaddr + kXlen;
             // flags above done (LSB first): done mmw cmt wbd wbp trp suppress sc_pass lrsc mmio pf data_v pa_v va_v
             constexpr int kSuppress = kDone + 6, kDataV = kDone + 11, kPaV = kDone + 12;
+            const bool st_valid = !bits(kSuppress, 1) && bits(kPaV, 1) && bits(kDataV, 1);
+            const uint32_t pa_ = uint32_t(bits(kPaddr, 32));
+            const uint64_t d_  = bits(kData, kXlen);
+            const uint8_t  f3_ = uint8_t(bits(kFunc3, 3));
+            const uint8_t  strb_ = (kXlen == 64 && (f3_ & 3) == 3) ? 0xFFu : uint8_t((1u << (1u << (f3_ & 3))) - 1u);
             if (__builtin_expect(stlog_env != nullptr, 0)) {   // debug: every committed store into the 8-byte word of this physical address
-              const uint32_t pa_ = uint32_t(bits(kPaddr, 32));
               if ((pa_ & ~7u) == stlog_want && !bits(kSuppress, 1))
-                std::fprintf(stderr, "[STLOG] cyc %llu pc=%llx pa=%08x f3=%u data=%llx\n", (unsigned long long)cycles + 1, (unsigned long long)top->ftq_commit_info_resp_pc[i], pa_, unsigned(bits(kFunc3, 3)), (unsigned long long)bits(kData, kXlen));
+                std::fprintf(stderr, "[STLOG] cyc %llu pc=%llx pa=%08x f3=%u data=%llx%s\n", (unsigned long long)cycles + 1, (unsigned long long)top->ftq_commit_info_resp_pc[i], pa_, unsigned(f3_), (unsigned long long)d_, is_amo_store ? " AMO" : "");
             }
-            if (!bits(kSuppress, 1) && bits(kPaV, 1) && bits(kDataV, 1)) { const uint32_t pa_ = uint32_t(bits(kPaddr, 32)); const uint64_t d_ = bits(kData, kXlen); const uint8_t f3_ = uint8_t(bits(kFunc3, 3));
-              if (kXlen == 64 && (f3_ & 3) == 3) { periph.on_commit_store(pa_, uint32_t(d_), 2); periph.on_commit_store(pa_ + 4, uint32_t(d_ >> 32), 2); }   // sd = two word stores (as the model)
+            if (st_valid) {
+              if (kXlen == 64 && (f3_ & 3) == 3) { periph.on_commit_store(pa_, uint32_t(d_), 2); periph.on_commit_store(pa_ + 4, uint32_t(d_ >> 32), 2); }   // sd / amo*.d = two word stores (as the model)
               else periph.on_commit_store(pa_, uint32_t(d_), f3_);
-#ifdef SOC_TB_FM
-              if (fm_on && !done && !fm_pend.empty() && !fm_pend.back().irq) {
-                auto &q = fm_pend.back().st; q.v = true; q.pa = pa_; q.data = d_; q.f3 = f3_;
-                q.kind = (pa_ >= 0x80000000u && uint64_t(pa_) < 0x80000000ull + uint64_t(RAM_SIZE)) ? 0 : 2;
-              }
-#endif
             }
+#ifdef SOC_TB_FM
+            if (fm_on && !done && !fm_pend.empty() && !fm_pend.back().irq && (st_valid || is_amo_store)) {
+              auto &q = fm_pend.back().st;
+              q.is_amo = is_amo_store;
+              q.v      = st_valid;
+              q.pa     = pa_;
+              q.data   = d_;
+              q.f3     = f3_;
+              q.strb   = strb_;
+              q.kind   = (pa_ >= 0x80000000u && uint64_t(pa_) < 0x80000000ull + uint64_t(RAM_SIZE)) ? 0 : 2;
+            }
+#endif
           }
         }
     }
@@ -774,7 +789,7 @@ auto tick = [&](int phase) {
   if (prof_on) std::fprintf(stderr, "eval: n=%lld total=%.2f s  by-index(ns/eval): %.0f %.0f %.0f %.0f\n", eval_n, eval_ns / 1e9, ev_ns[0]*4.0/eval_n, ev_ns[1]*4.0/eval_n, ev_ns[2]*4.0/eval_n, ev_ns[3]*4.0/eval_n);
   if (prof_on) for (int i = 0; i < 16; ++i) if (prof_n[i]) std::fprintf(stderr, "tick %2d: n=%lld avg=%.1f us\n", i, prof_n[i], prof_ns[i] / 1000.0 / prof_n[i]);
 #ifdef SOC_TB_FM
-  if (fm_on) { fm_flush(cycles); std::fprintf(stderr, "[FM] %llu instructions checked against the function model (%llu device/counter values adopted, %llu interrupts, %llu stores [%llu MMIO] and %llu device loads checked%s)%s\n", (unsigned long long)fm.steps, (unsigned long long)fm.synced_io, (unsigned long long)fm.irqs, (unsigned long long)fm.stores_checked, (unsigned long long)fm.mmio_stores_checked, (unsigned long long)fm.io_loads, fm.strict ? ", strict CSR on" : "", fm.failed ? "  ** MISMATCH **" : ""); }
+  if (fm_on) { fm_flush(cycles); std::fprintf(stderr, "[FM] %llu instructions checked against the function model (%llu device/counter values adopted, %llu interrupts, %llu stores [%llu MMIO, %llu AMO] and %llu device loads checked%s)%s\n", (unsigned long long)fm.steps, (unsigned long long)fm.synced_io, (unsigned long long)fm.irqs, (unsigned long long)fm.stores_checked, (unsigned long long)fm.mmio_stores_checked, (unsigned long long)fm.amo_stores_checked, (unsigned long long)fm.io_loads, fm.strict ? ", strict CSR on" : "", fm.failed ? "  ** MISMATCH **" : ""); }
 #endif
 #ifdef SOC_TB_RVFI
   if (rvfi_on) {

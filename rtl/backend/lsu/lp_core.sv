@@ -82,6 +82,8 @@ module lp_core
   output logic [NLD-1:0]      wb_dest_en,
   output logic [NLD-1:0]      wb_pf_load,
   output logic [NLD-1:0]      wb_pf_store,
+  output logic [NLD-1:0]      wb_ma_load,
+  output logic [NLD-1:0]      wb_ma_store,
   output logic [NLD-1:0]      wb_isw,
   output lp_vio_req_t         o_vio_req [NST],
   output logic [NST-1:0]      sta_valid,
@@ -89,6 +91,7 @@ module lp_core
   output logic [ROBW-1:0]     sta_rob [NST],
   output logic [NST-1:0]      sta_rob_flag,
   output logic [NST-1:0]      sta_pf,
+  output logic [NST-1:0]      sta_ma,
   output logic                per_is_mmio,
   output logic                per_wen,
   output logic [31:0]         per_addr,
@@ -281,8 +284,9 @@ module lp_core
     .sc_go(sc_go), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
     .wb_rob(wb_rob), .wb_rob_flag(wb_rob_flag), .wb_dest_en(wb_dest_en), .wb_pf_load(wb_pf_load),
-    .wb_pf_store(wb_pf_store), .wb_isw(wb_isw),
-    .sta_valid(sta_valid), .sta_vaddr(sta_vaddr), .sta_rob(sta_rob), .sta_rob_flag(sta_rob_flag), .sta_pf(sta_pf),
+    .wb_pf_store(wb_pf_store), .wb_ma_load(wb_ma_load), .wb_ma_store(wb_ma_store), .wb_isw(wb_isw),
+    .sta_valid(sta_valid), .sta_vaddr(sta_vaddr), .sta_rob(sta_rob), .sta_rob_flag(sta_rob_flag),
+    .sta_pf(sta_pf), .sta_ma(sta_ma),
     .lr1_v(lr1_v), .lr1_addr(lr1_addr), .lr1_rob_idx(lr1_rob_idx), .lr1_rob_flag(lr1_rob_flag), .sc_clr(sc_clr),
     .lr2_v(lr2_v), .lr2_addr(lr2_addr), .lr2_rob_idx(lr2_rob_idx), .lr2_rob_flag(lr2_rob_flag));
 
@@ -477,7 +481,7 @@ module lp_core
     ev_sta = '0;
     for (int k = 0; k < NST; k++) begin
       sta_info[k]          = vw[s1_stq[k]];
-      sta_info[k].v        = s1_v[k] && (!s1_replay[k] || tl_s[k].hit || tl_s[k].pf);
+      sta_info[k].v        = s1_v[k] && (!s1_replay[k] || tl_s[k].hit || tl_s[k].pf || tl_s[k].ma);
       sta_info[k].stq      = s1_stq[k];
       sta_info[k].pa_v     = tl_s[k].hit ? 1'b1          : vw[s1_stq[k]].pa_v;
       sta_info[k].paddr    = tl_s[k].hit ? tl_s[k].paddr : vw[s1_stq[k]].paddr;
@@ -687,8 +691,8 @@ module lp_core
     else $error("[lp_core] W7-B2 invariant violated: ev_sta_w & ev_ret = %h", ev_sta_w & ev_ret);
   // Registered replay invariants justifying rp_pipe = rp_v_q, srp_ok = srp_v_q, and srp_vaddr_q shadow register
   assert property (@(posedge clk) disable iff (!rst_n)
-    !srp_v_q || (alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v && !sq[srp_stq_q].pf &&
-                 (srp_vaddr_q == sq[srp_stq_q].vaddr)));
+    !srp_v_q || (alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v &&
+                 !sq[srp_stq_q].pf && !sq[srp_stq_q].ma && (srp_vaddr_q == sq[srp_stq_q].vaddr)));
   always_ff @(posedge clk) begin
     if (rst_n) begin
       for (int r = 0; r < NRP; r++) begin

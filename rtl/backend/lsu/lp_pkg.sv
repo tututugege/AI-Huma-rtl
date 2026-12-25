@@ -182,6 +182,7 @@ package lp_pkg;
   typedef struct packed {
     logic            hit;
     logic            pf;
+    logic            ma;
     logic [31:0]     paddr;
     logic            mmio;
   } lp_tl_t;
@@ -310,6 +311,7 @@ package lp_pkg;
   // STQ entry registers (read ports: CAM, L2 confirm, write-back, Micro-WCB enqueue)
   // NOTE: core_tb.cpp unpacks va_v..rob_flag from LSB; keep new fields at the MSB (above va_v).
   typedef struct packed {
+    logic            ma;           // address-misaligned fault (cause=6; above va_v so core_tb bit offsets stay fixed)
     logic            ss_v;         // Store Set valid read at dispatch
     logic [SSIDW-1:0] ssid;
     logic [MDPW-1:0] mdp;          // Store Set index of the store PC
@@ -340,7 +342,7 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] vaddr;
     logic            pa_v;
     logic [31:0]     paddr;
-    logic            mmio, pf, lrsc;
+    logic            mmio, pf, ma, lrsc;
     logic [XLEN_BITS-1:0] result;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
@@ -548,6 +550,16 @@ package lp_pkg;
       2'b01:   return h;
       2'b10:   return (XW == 64) ? w : data;
       default: return (XW == 64) ? data : '0;
+    endcase
+  endfunction
+
+  // Natural alignment check for loads/stores/AMOs (func3[1:0]: 0=1B, 1=2B, 2=4B, 3=8B)
+  function automatic logic is_addr_misaligned(input logic [2:0] va_lo, input logic [1:0] f3_lo);
+    case (f3_lo)
+      2'b01:   return va_lo[0];
+      2'b10:   return |va_lo[1:0];
+      2'b11:   return |va_lo[2:0];
+      default: return 1'b0;
     endcase
   endfunction
 

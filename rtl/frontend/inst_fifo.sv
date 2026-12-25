@@ -110,7 +110,8 @@ module inst_fifo import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     end
     rvc_expand u_exp (.h(wr_entry.half[i]), .inst(ex));
     assign w_rvc[i]  = (RVC_ENABLE != 0) && w_v[i] && (wr_entry.half[i][1:0] != 2'b11);
-    assign w_inst[i] = w_rvc[i] ? ex : w_win[i];
+    // Preserve original 16-bit RVC encoding on illegal RVC (ex==0) so mtval/stval reports it verbatim.
+    assign w_inst[i] = w_rvc[i] ? ((ex != 32'd0) ? ex : {16'h0000, wr_entry.half[i]}) : w_win[i];
     assign w_kind[i] = decode_br_kind_fast(wr_entry.half[i], w_v[i]);
   end
 

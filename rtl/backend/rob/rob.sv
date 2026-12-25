@@ -24,6 +24,7 @@ module rob
   input  logic                      lsu2rob_committed_store_pending,
   input  logic [FTQ_IDX_WIDTH-1:0]  ftq_head,
   input  logic [XLEN_BITS-1:0]      ftq_rob_pc_resp_pc [1],
+  input  logic [0:0]                ftq_rob_pc_resp_is_rvc,
   input  logic [DECODE_WIDTH-1:0]   dis2rob_dis_fire,
   input  dis_rob_uop_t              dis2rob_uop [DECODE_WIDTH],
   input  xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH],
@@ -58,6 +59,8 @@ module rob
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_page_fault_inst,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_page_fault_load,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_page_fault_store,
+  output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_misalign_load,
+  output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_misalign_store,
   output logic [COMMIT_WIDTH-1:0]   rob_commit_uop_illegal_inst,
   output logic [4:0]                rob_commit_uop_type [COMMIT_WIDTH],
   output logic                      rob_bcast_flush,
@@ -71,6 +74,8 @@ module rob
   output logic                      rob_bcast_page_fault_inst,
   output logic                      rob_bcast_page_fault_load,
   output logic                      rob_bcast_page_fault_store,
+  output logic                      rob_bcast_misalign_load,
+  output logic                      rob_bcast_misalign_store,
   output logic                      rob_bcast_illegal_inst,
   output logic                      rob_bcast_interrupt,
   output logic                      rob_bcast_flush_self,
@@ -109,6 +114,8 @@ module rob
       pf_inst_hi:   dis2rob_uop[b].pf_inst_hi,
       pf_load:      1'b0,
       pf_store:     1'b0,
+      ma_load:      1'b0,
+      ma_store:     1'b0,
       illegal_inst: dis2rob_uop[b].illegal_inst,
       fs_need:      dis2rob_uop[b].fs_need,
       fflags:       '0,
@@ -125,6 +132,8 @@ module rob
       pf_inst:    1'b0,
       pf_load:    exu2rob[p].page_fault_load,
       pf_store:   exu2rob[p].page_fault_store,
+      ma_load:    exu2rob[p].misalign_load,
+      ma_store:   exu2rob[p].misalign_store,
       illegal:    exu2rob[p].illegal,
       fflags:     exu2rob[p].fflags,
       fs_off:     csr2rob_fs_off,
@@ -157,7 +166,7 @@ module rob
     .csr_status_mstatus_tw(csr_status_mstatus_tw),
     .csr_status_mstatus_tsr(csr_status_mstatus_tsr),
     .ftq_head(ftq_head),
-    .ftq_resp_pc(ftq_rob_pc_resp_pc[0]),
+    .ftq_resp_pc(ftq_rob_pc_resp_pc[0]), .ftq_resp_is_rvc(ftq_rob_pc_resp_is_rvc[0]),
     .dis_fire(dis2rob_dis_fire), .dis_rob_idx(dis_rob_idx), .dis_trap_val(dis_trap_val),
     .dis_uop(dis_uop), .wb(wb), .vio_req(vio_req),
     .rob2dis_stall(rob2dis_stall), .rob2dis_empty(rob2dis_empty), .rob2dis_ready(rob2dis_ready),
@@ -170,6 +179,7 @@ module rob
     .bcast_exception(rob_bcast_exception), .bcast_fence(rob_bcast_fence),
     .bcast_fence_i(rob_bcast_fence_i), .bcast_page_fault_inst(rob_bcast_page_fault_inst),
     .bcast_page_fault_load(rob_bcast_page_fault_load), .bcast_page_fault_store(rob_bcast_page_fault_store),
+    .bcast_misalign_load(rob_bcast_misalign_load), .bcast_misalign_store(rob_bcast_misalign_store),
     .bcast_illegal_inst(rob_bcast_illegal_inst), .bcast_interrupt(rob_bcast_interrupt),
     .bcast_flush_self(rob_bcast_flush_self),
     .bcast_trap_val(rob_bcast_trap_val), .bcast_pc(rob_bcast_pc),
@@ -208,6 +218,8 @@ module rob
     assign rob_commit_uop_page_fault_inst[b]  = commit_uop[b].pf_inst;
     assign rob_commit_uop_page_fault_load[b]  = commit_uop[b].pf_load;
     assign rob_commit_uop_page_fault_store[b] = commit_uop[b].pf_store;
+    assign rob_commit_uop_misalign_load[b]    = commit_uop[b].ma_load;
+    assign rob_commit_uop_misalign_store[b]   = commit_uop[b].ma_store;
     assign rob_commit_uop_illegal_inst[b]     = commit_uop[b].illegal_inst |
                                                 ((b == 0) ? head_priv_illegal : 1'b0);
     assign rob_commit_uop_type[b]             = commit_uop[b].itype;

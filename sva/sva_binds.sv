@@ -80,6 +80,8 @@ bind back_top sva_csr u_sva_csr (
   .rob_bcast_page_fault_inst  (rob_bcast_page_fault_inst),
   .rob_bcast_page_fault_load  (rob_bcast_page_fault_load),
   .rob_bcast_page_fault_store (rob_bcast_page_fault_store),
+  .rob_bcast_misalign_load    (rob_bcast_misalign_load),
+  .rob_bcast_misalign_store   (rob_bcast_misalign_store),
   .rob_bcast_breakpoint       (rob_bcast_breakpoint),
   .rob2csr_commit             (rob2csr_commit),
   .rob2csr_interrupt_resp     (rob2csr_interrupt_resp),

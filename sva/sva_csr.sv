@@ -16,6 +16,8 @@ module sva_csr
   input logic                     rob_bcast_page_fault_inst,
   input logic                     rob_bcast_page_fault_load,
   input logic                     rob_bcast_page_fault_store,
+  input logic                     rob_bcast_misalign_load,
+  input logic                     rob_bcast_misalign_store,
   input logic                     rob_bcast_breakpoint,
   input logic                     rob2csr_commit,
   input logic                     rob2csr_interrupt_resp,
@@ -64,7 +66,8 @@ module sva_csr
   // ---- D19: M-mode synchronous exceptions must NEVER delegate to S-mode ----
   logic sync_exc_any;
   assign sync_exc_any = rob_bcast_ecall | rob_bcast_illegal_inst | rob_bcast_page_fault_inst
-                      | rob_bcast_page_fault_load | rob_bcast_page_fault_store | rob_bcast_breakpoint;
+                      | rob_bcast_page_fault_load | rob_bcast_page_fault_store
+                      | rob_bcast_misalign_load | rob_bcast_misalign_store | rob_bcast_breakpoint;
 
   a_csr_d19_mmode_no_s_deleg: assert property (@(posedge clk) disable iff (!rst_n)
     ((csr_status_privilege == PRV_M) && sync_exc_any && !m_irq_any && !s_irq_any) |-> !s_trap_only)

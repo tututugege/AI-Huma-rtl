@@ -37,7 +37,8 @@ module rob_core
   input  logic                       csr_status_mstatus_tw,
   input  logic                       csr_status_mstatus_tsr,
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
-  input  logic [ROB_XLEN-1:0]            ftq_resp_pc,
+  input  logic [ROB_XLEN-1:0]        ftq_resp_pc,
+  input  logic                       ftq_resp_is_rvc,
   input  logic [ROB_BANK_NUM-1:0]    dis_fire,
   /* verilator lint_off UNUSEDSIGNAL */ // waiver: enqueue derives bank/line from tail_tag_q + fire_en; checked by SVA
   input  logic [ROB_IDX_WIDTH-1:0]   dis_rob_idx [ROB_BANK_NUM],
@@ -73,6 +74,8 @@ module rob_core
   output logic                       bcast_page_fault_inst,
   output logic                       bcast_page_fault_load,
   output logic                       bcast_page_fault_store,
+  output logic                       bcast_misalign_load,
+  output logic                       bcast_misalign_store,
   output logic                       bcast_illegal_inst,
   output logic                       bcast_interrupt,
   output logic                       bcast_flush_self,
@@ -435,7 +438,8 @@ module rob_core
       logic [IW-1:0] off_p;
       off_p = wb[ROB_WB_LD_BASE + k].rob_idx - head_w;
       trap_cand_v[1 + k]   = wb[ROB_WB_LD_BASE + k].valid &&
-                             (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store) &&
+                             (wb_ev[ROB_WB_LD_BASE + k].pf_load || wb_ev[ROB_WB_LD_BASE + k].pf_store ||
+                              wb_ev[ROB_WB_LD_BASE + k].ma_load || wb_ev[ROB_WB_LD_BASE + k].ma_store) &&
                              (!dec_mispred || (off_p <= br_off));
       trap_cand_off[1 + k] = off_p;
       trap_cand_idx[1 + k] = wb[ROB_WB_LD_BASE + k].rob_idx;
@@ -446,7 +450,8 @@ module rob_core
       off_p = wb[ROB_WB_STA_BASE + k].rob_idx - head_w;
       trap_cand_v[1 + LSU_LOAD_WB_WIDTH + k] =
         wb[ROB_WB_STA_BASE + k].valid &&
-        (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store) &&
+        (wb_ev[ROB_WB_STA_BASE + k].pf_load || wb_ev[ROB_WB_STA_BASE + k].pf_store ||
+         wb_ev[ROB_WB_STA_BASE + k].ma_load || wb_ev[ROB_WB_STA_BASE + k].ma_store) &&
         (!dec_mispred || (off_p <= br_off));
       trap_cand_off[1 + LSU_LOAD_WB_WIDTH + k] = off_p;
       trap_cand_idx[1 + LSU_LOAD_WB_WIDTH + k] = wb[ROB_WB_STA_BASE + k].rob_idx;
@@ -487,13 +492,15 @@ module rob_core
   rob_trap_ctrl u_trap (
     .flush_act(flush_w), .interrupt_fire(interrupt_fire),
     .head_priv_illegal(h_priv_illegal),
-    .single_uop(w_uop[0]), .ftq_resp_pc(ftq_resp_pc),
+    .single_uop(w_uop[0]), .ftq_resp_pc(ftq_resp_pc), .ftq_resp_is_rvc(ftq_resp_is_rvc),
     .oldest_trap_val((trap_v_q && (trap_idx_q == head_w)) ? trap_val_q : '0),
     .head_inst_word(head_inst_word),
     .flush(bcast_flush), .exception(bcast_exception), .mret(bcast_mret), .sret(bcast_sret), .ecall(bcast_ecall),
     .fence(bcast_fence), .fence_i(bcast_fence_i),
     .page_fault_inst(bcast_page_fault_inst), .page_fault_load(bcast_page_fault_load),
-    .page_fault_store(bcast_page_fault_store), .illegal_inst(bcast_illegal_inst), .breakpoint(bcast_breakpoint),
+    .page_fault_store(bcast_page_fault_store),
+    .misalign_load(bcast_misalign_load), .misalign_store(bcast_misalign_store),
+    .illegal_inst(bcast_illegal_inst), .breakpoint(bcast_breakpoint),
     .flush_self(bcast_flush_self),
     .rob2csr_commit(rob2csr_commit), .trap_val(bcast_trap_val), .pc(bcast_pc)
   );

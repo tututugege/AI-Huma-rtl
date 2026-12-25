@@ -7,13 +7,13 @@
 #include <cstdio>
 #include <functional>
 
-// A committed store as the RTL's store queue holds it (physical address, data, func3); kind 0: RAM (the function model's memory is compared),
-// 2: any device (only the address is compared: the model keeps no readable copy of a device store)
-struct StoreChk { bool v = false; uint32_t pa = 0; uint64_t data = 0; uint8_t f3 = 0; uint8_t kind = 2; };
+// A committed store (or non-LR AMO) as the RTL's store queue holds it (physical address, data, func3, unshifted byte-enable mask);
+// kind 0: RAM (the function model's memory is compared), 2: any device.
+struct StoreChk { bool v = false; bool is_amo = false; uint32_t pa = 0; uint64_t data = 0; uint8_t f3 = 0; uint8_t strb = 0; uint8_t kind = 2; };
 
 struct FmCheck {
   RefCpuContext *ctx = nullptr;
-  uint64_t steps = 0, synced_io = 0, irqs = 0, forced_pf = 0, io_loads = 0, stores_checked = 0, mmio_stores_checked = 0, csr_checks = 0;
+  uint64_t steps = 0, synced_io = 0, irqs = 0, forced_pf = 0, io_loads = 0, stores_checked = 0, mmio_stores_checked = 0, amo_stores_checked = 0, csr_checks = 0;
   const uint64_t *mmio_reads = nullptr;   // number of device reads the testbench's peripheral model has served (every committed device load must have had one)
   bool strict = false;                    // SOC_TB_FM_STRICT=1: also check MMIO store data and architectural CSR/privilege state
   bool failed = false;
@@ -103,7 +103,64 @@ struct FmCheck {
                      (unsigned long long)dut_pc, ins, st->kind == 0 ? "RAM" : "MMIO", st->pa, sz, (unsigned long long)(st->data & mask), (unsigned long long)fmv);
         return failed = true, false;
       }
+      if (strict) {
+        const uint32_t exp_fm_strb = (sz == 8) ? 0xFFu : (uint32_t(st->strb) << ((st->pa & 3u) * 8u));
+        if (!after.store || after.store_strb != exp_fm_strb) {
+          std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: store strobe rtl=%02x(exp_fm=%08x) fm_store=%d fm_strb=%08x pa=%08x\n",
+                       (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                       unsigned(st->strb), exp_fm_strb, int(after.store), after.store_strb, st->pa);
+          return failed = true, false;
+        }
+      }
       ++stores_checked;
+    } else if (st && !trapped && opc == 0x2f && f5 != 2) {   // V-12: AMO / SC store writeback address, data, and byte-enable comparison
+      const uint32_t ins = info.instruction;
+      if (!st->is_amo || st->v != after.store) {
+        std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: AMO store-valid mismatch rtl(is_amo=%d,v=%d) fm(store=%d)\n",
+                     (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                     int(st->is_amo), int(st->v), int(after.store));
+        return failed = true, false;
+      }
+      if (after.store) {
+        if (st->pa != after.store_addr) {
+          std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: AMO store address rtl=%08x fm=%08x\n",
+                       (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                       st->pa, after.store_addr);
+          return failed = true, false;
+        }
+        const uint32_t fm_strb = after.store_strb & 0xFFu;
+        if (uint32_t(st->strb) != fm_strb) {
+          std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: AMO store strb rtl=%02x fm=%02x pa=%08x\n",
+                       (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                       unsigned(st->strb), fm_strb, st->pa);
+          return failed = true, false;
+        }
+        const unsigned sz = 1u << (st->f3 & 3);
+        const uint64_t mask = (sz == 8) ? ~0ull : 0xFFFFFFFFull;
+        const uint64_t rtl_d = st->data & mask;
+        const uint64_t fm_d  = uint64_t(after.store_data) & mask;
+        if (rtl_d != fm_d) {
+          std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: AMO(%s) store pa=%08x size=%u data rtl=%016llx fm=%016llx\n",
+                       (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                       st->kind == 0 ? "RAM" : "MMIO", st->pa, sz, (unsigned long long)rtl_d, (unsigned long long)fm_d);
+          return failed = true, false;
+        }
+        if (st->kind == 0) {
+          const uint64_t mem_v = (sz == 8)
+            ? (uint64_t(refcpu_load_word(ctx, st->pa)) | (uint64_t(refcpu_load_word(ctx, st->pa + 4)) << 32))
+            : uint64_t(refcpu_load_word(ctx, st->pa));
+          if (rtl_d != (mem_v & mask)) {
+            std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: AMO RAM post-store pa=%08x rtl=%016llx fm_mem=%016llx\n",
+                         (unsigned long long)cycle, (unsigned long long)steps, (unsigned long long)dut_pc, ins,
+                         st->pa, (unsigned long long)rtl_d, (unsigned long long)(mem_v & mask));
+            return failed = true, false;
+          }
+        } else {
+          ++mmio_stores_checked;
+        }
+        ++amo_stores_checked;
+        ++stores_checked;
+      }
     }
     if (mmio_reads && !trapped && info.is_io && (info.instruction & 0x7f) == 0x03 && ++io_loads > *mmio_reads) {   // a device load the RTL completed without any request reaching the peripheral model
       std::fprintf(stderr, "[FM] cycle %llu commit #%llu pc=%llx inst=%08x: device load #%llu committed but only %llu device reads were served (the RTL returned %llx)\n", (unsigned long long)cycle,

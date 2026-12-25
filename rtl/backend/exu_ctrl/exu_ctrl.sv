@@ -49,6 +49,8 @@ module exu_ctrl
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_load,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_w,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_store,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_load,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_store,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_valid,
   input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_valid,
   input  logic [XLEN_BITS-1:0] lsu2exe_sta_wb_uop_diag_val [LSU_STA_COUNT],
@@ -56,6 +58,7 @@ module exu_ctrl
   input  logic [ROB_IDX_WIDTH-1:0] lsu2exe_sta_wb_uop_rob_idx [LSU_STA_COUNT],
   input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_uop_rob_flag,
   input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_uop_page_fault_store,
+  input  logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_uop_misalign_store,
   input  xc_vio_req_t lsu2exe_vio_req [LSU_STA_COUNT],
   output logic exe2csr_we,
   output logic [CSR_IDX_WIDTH-1:0] exe2csr_idx,
@@ -149,6 +152,8 @@ module exu_ctrl
       dest_en:          lsu2exe_wb_uop_dest_en[i],
       page_fault_load:  lsu2exe_wb_uop_page_fault_load[i],
       page_fault_store: lsu2exe_wb_uop_page_fault_store[i],
+      misalign_load:    lsu2exe_wb_uop_misalign_load[i],
+      misalign_store:   lsu2exe_wb_uop_misalign_store[i],
       is_w:             lsu2exe_wb_uop_is_w[i]
     };
   end
@@ -163,6 +168,8 @@ module exu_ctrl
       dest_en:          1'b0,
       page_fault_load:  1'b0,
       page_fault_store: lsu2exe_sta_wb_uop_page_fault_store[i],
+      misalign_load:    1'b0,
+      misalign_store:   lsu2exe_sta_wb_uop_misalign_store[i],
       is_w:             1'b0
     };
   end

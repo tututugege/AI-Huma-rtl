@@ -312,6 +312,8 @@ package exu_ctrl_pkg;
     logic                     dest_en;
     logic                     page_fault_load;
     logic                     page_fault_store;
+    logic                     misalign_load;
+    logic                     misalign_store;
     logic                     is_w;            // word load (flw data is NaN-boxed)
   } xc_lsu_wb_t;
 
@@ -342,6 +344,8 @@ package exu_ctrl_pkg;
     logic [XLEN_BITS-1:0]     result;
     logic                     page_fault_load;
     logic                     page_fault_store;
+    logic                     misalign_load;
+    logic                     misalign_store;
     logic [FFLAGS_W-1:0]      fflags;
     logic                     illegal;
   } xc_rob_wb_t;

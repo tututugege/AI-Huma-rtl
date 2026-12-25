@@ -21,6 +21,8 @@ module csr_trap
   input  logic        page_fault_inst,
   input  logic        page_fault_load,
   input  logic        page_fault_store,
+  input  logic        misalign_load,
+  input  logic        misalign_store,
   input  logic        illegal_inst,
   input  logic        breakpoint,
   input  logic [XLEN_BITS-1:0] trap_val,
@@ -41,7 +43,8 @@ module csr_trap
   csr_trap_class u_class (
     .privilege(privilege_q), .medeleg(regs[R_MEDELEG]), .m_pending(m_pending), .s_pending(s_pending),
     .interrupt_resp(interrupt_resp), .ecall(ecall), .page_fault_inst(page_fault_inst),
-    .page_fault_load(page_fault_load), .page_fault_store(page_fault_store), .illegal_inst(illegal_inst),
+    .page_fault_load(page_fault_load), .page_fault_store(page_fault_store),
+    .misalign_load(misalign_load), .misalign_store(misalign_store), .illegal_inst(illegal_inst),
     .breakpoint(breakpoint),
     .m_trap(m_trap), .s_trap(s_trap_raw), .m_is_irq(m_is_irq), .s_is_irq(s_is_irq),
     .m_code(m_code), .s_code(s_code));
@@ -63,7 +66,8 @@ module csr_trap
   logic [XLEN_BITS-1:0] tval;
   logic                 tval_en;
   assign tval_en = ~(m_is_irq | s_is_irq)
-                 & (page_fault_inst | page_fault_load | page_fault_store | illegal_inst | breakpoint);
+                 & (page_fault_inst | page_fault_load | page_fault_store | misalign_load | misalign_store |
+                    illegal_inst | breakpoint);
   assign tval    = tval_en ? trap_val : '0;
 
   // ---- mstatus update per event ----

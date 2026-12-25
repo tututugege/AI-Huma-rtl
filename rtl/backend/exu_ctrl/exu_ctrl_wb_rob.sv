@@ -38,6 +38,8 @@ module exu_ctrl_wb_rob
       logic [XLEN_BITS-1:0]     in_result, result_q;
       logic                     in_pf_load, pf_load_q;
       logic                     in_pf_store, pf_store_q;
+      logic                     in_ma_load, ma_load_q;
+      logic                     in_ma_store, ma_store_q;
       logic                     v_q;
 
       assign in_rob_idx    = IS_LD ? ld_wb[I].rob_idx          : sta_wb[I].rob_idx;
@@ -45,6 +47,8 @@ module exu_ctrl_wb_rob
       assign in_result     = IS_LD ? ld_wb[I].result           : sta_wb[I].result;
       assign in_pf_load    = IS_LD && ld_wb[I].page_fault_load;
       assign in_pf_store   = IS_LD ? ld_wb[I].page_fault_store : sta_wb[I].page_fault_store;
+      assign in_ma_load    = IS_LD && ld_wb[I].misalign_load;
+      assign in_ma_store   = IS_LD ? ld_wb[I].misalign_store   : sta_wb[I].misalign_store;
       assign in_dropped    = flush || xc_killed(mispred, in_rob_idx, in_rob_flag, kill_rob_idx, kill_rob_flag);
       assign in_v          = (IS_LD ? ld_wb[I].valid : sta_wb[I].valid) && !in_dropped;
 
@@ -56,6 +60,8 @@ module exu_ctrl_wb_rob
           result_q     <= '0;
           pf_load_q    <= 1'b0;
           pf_store_q   <= 1'b0;
+          ma_load_q    <= 1'b0;
+          ma_store_q   <= 1'b0;
         end else begin
           v_q <= in_v;
           if (in_v) begin
@@ -64,6 +70,8 @@ module exu_ctrl_wb_rob
             result_q     <= in_result;
             pf_load_q    <= in_pf_load;
             pf_store_q   <= in_pf_store;
+            ma_load_q    <= in_ma_load;
+            ma_store_q   <= in_ma_store;
           end
         end
       end
@@ -76,6 +84,8 @@ module exu_ctrl_wb_rob
         result:           result_q,
         page_fault_load:  pf_load_q,
         page_fault_store: pf_store_q,
+        misalign_load:    ma_load_q,
+        misalign_store:   ma_store_q,
         fflags:           '0,
         illegal:          1'b0
       };
@@ -87,6 +97,8 @@ module exu_ctrl_wb_rob
         result:           '0,
         page_fault_load:  1'b0,
         page_fault_store: 1'b0,
+        misalign_load:    1'b0,
+        misalign_store:   1'b0,
         fflags:           win[P].fflags,
         illegal:          win[P].illegal
       };

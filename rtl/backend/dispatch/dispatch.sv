@@ -16,6 +16,7 @@ module dispatch
   input  ren_out_uop_t                  ren2dis_uop [DECODE_WIDTH],
   input  logic [DECODE_WIDTH-1:0]       ren2dis_uop_is_rvc, // unused since EXP-092 single-uop JAL/JALR
   /* verilator lint_on UNUSEDSIGNAL */
+  input  logic                          csr2rob_fs_off,     // 0-level FF from u_csr: mstatus.FS == Off
   input  logic [LSU_MDP_BITS-1:0]       ren2dis_uop_mdp [DECODE_WIDTH],
   input  logic [31:0]                   ren2dis_uop_pc [DECODE_WIDTH],
   input  logic                          rob2dis_ready,
@@ -77,8 +78,20 @@ module dispatch
 
   always_comb begin
     for (int i = 0; i < NUM_SLOTS; i++) begin
-      inst_type_e itype_i;
-      itype_i = inst_type_e'(ren2dis_uop[i].inst_type);
+      inst_type_e  itype_raw, itype_i;
+      logic        fp_mem_fs_off;
+      logic        dest_en_i, src1_en_i, src2_en_i, dest_fp_i, src2_fp_i, illegal_i;
+      itype_raw     = inst_type_e'(ren2dis_uop[i].inst_type);
+      fp_mem_fs_off = csr2rob_fs_off &&
+                      (((itype_raw == INST_LOAD)  && ren2dis_uop[i].dest_fp) ||
+                       ((itype_raw == INST_STORE) && ren2dis_uop[i].src2_fp));
+      itype_i       = fp_mem_fs_off ? INST_NOP : itype_raw;
+      dest_en_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].dest_en;
+      src1_en_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].src1_en;
+      src2_en_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].src2_en;
+      dest_fp_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].dest_fp;
+      src2_fp_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].src2_fp;
+      illegal_i     = fp_mem_fs_off ? 1'b1 : ren2dis_uop[i].illegal_inst;
       ren_inst[i] = '{
         diag_val:        ren2dis_uop[i].diag_val[31:0],
         dest_areg:       ren2dis_uop[i].dest_areg,
@@ -87,17 +100,17 @@ module dispatch
         src1_preg:       ren2dis_uop[i].src1_preg,
         src2_preg:       ren2dis_uop[i].src2_preg,
         src3_preg:       ren2dis_uop[i].src3_preg,
-        dest_fp:         ren2dis_uop[i].dest_fp,
+        dest_fp:         dest_fp_i,
         src1_fp:         ren2dis_uop[i].src1_fp,
-        src2_fp:         ren2dis_uop[i].src2_fp,
+        src2_fp:         src2_fp_i,
         src3_en:         ren2dis_uop[i].src3_en,
         ftq_idx:         ren2dis_uop[i].ftq_idx,
         ftq_offset:      ren2dis_uop[i].ftq_offset,
         ftq_is_last:     ren2dis_uop[i].ftq_is_last,
         itype:           itype_i,
-        dest_en:         ren2dis_uop[i].dest_en,
-        src1_en:         ren2dis_uop[i].src1_en,
-        src2_en:         ren2dis_uop[i].src2_en,
+        dest_en:         dest_en_i,
+        src1_en:         src1_en_i,
+        src2_en:         src2_en_i,
         is_atomic:       ren2dis_uop[i].is_atomic,
         src1_is_pc:      ren2dis_uop[i].src1_is_pc,
         src2_is_imm:     ren2dis_uop[i].src2_is_imm,
@@ -108,14 +121,14 @@ module dispatch
         csr_idx:         ren2dis_uop[i].csr_idx,
         page_fault_inst: ren2dis_uop[i].page_fault_inst,
         pf_inst_hi:      ren2dis_uop[i].pf_inst_hi,
-        illegal_inst:    ren2dis_uop[i].illegal_inst,
+        illegal_inst:    illegal_i,
         mdp:             ren2dis_uop_mdp[i],
         pc:              ren2dis_uop_pc[i],
         dec:             dis_predecode(
                            itype_i, ren2dis_uop[i].func7[6:2], ren2dis_uop[i].fp_cls,
-                           ren2dis_uop[i].me_elim, ren2dis_uop[i].dest_en, ren2dis_uop[i].dest_areg,
-                           ren2dis_uop[i].dest_fp, ren2dis_uop[i].src1_en, ren2dis_uop[i].src2_en,
-                           ren2dis_uop[i].src2_fp, ren2dis_uop[i].csr_idx
+                           ren2dis_uop[i].me_elim, dest_en_i, ren2dis_uop[i].dest_areg,
+                           dest_fp_i, src1_en_i, src2_en_i,
+                           src2_fp_i, ren2dis_uop[i].csr_idx
                          )
       };
     end

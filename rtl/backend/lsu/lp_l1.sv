@@ -294,33 +294,43 @@ module lp_l1
     end
   end
 
+  // ---- AGU natural alignment check (cause=4 load / cause=6 store/AMO before DTLB translation) ----
+  logic [NLD-1:0] l_ma;
+  logic [NST-1:0] s_ma;
+  always_comb begin
+    for (int k = 0; k < NLD; k++) l_ma[k] = ag_acc[k] && is_addr_misaligned(ag[k].vaddr[2:0], ag[k].func3[1:0]);
+    for (int k = 0; k < NST; k++) s_ma[k] = sa_acc[k] && is_addr_misaligned(sa[k].vaddr[2:0], sa[k].func3[1:0]);
+  end
+
   // ---- DTLB responses of the load slots (W9b: direct pre-stored mmu_mmio, zero 32b range compare) ----
   always_comb begin
     for (int k = 0; k < NLD; k++) begin
-      logic resp_ok, r_hit, r_pf;
+      logic resp_ok, r_hit, r_pf, ma_k;
       mmu_l_valid[k]    = mmu_valid[mmu_l_req_port[k]];
       mmu_l_paddr[k]    = mmu_paddr[mmu_l_req_port[k]];
       mmu_l_paddr_p1[k] = mmu_paddr_p1[mmu_l_req_port[k]];
       mmu_l_paddr_m1[k] = mmu_paddr_m1[mmu_l_req_port[k]];
       mmu_l_result[k]   = mmu_result[mmu_l_req_port[k]];
       mmu_l_entry[k]    = LQW'(mmu_entry[mmu_l_req_port[k]]);
+      ma_k    = !l1[k].replay && l_ma[k];
       resp_ok = mmu_l_valid[k] && mmu_l_entry[k] == l1[k].ldq;
-      r_hit = resp_ok && mmu_l_result[k] == RES_HIT;
-      r_pf = resp_ok && mmu_l_result[k] == RES_FAULT;
+      r_hit   = resp_ok && mmu_l_result[k] == RES_HIT;
+      r_pf    = resp_ok && mmu_l_result[k] == RES_FAULT;
       tl_l[k] = '0;
-      tl_l[k].hit = l1[k].v && l1[k].need_tlb && r_hit;
+      tl_l[k].hit = l1[k].v && l1[k].need_tlb && !ma_k && r_hit;
       // W6A: compute tl_l[k].pf directly from mmu_l_result[k] to avoid sharing l_tlb[k][1] fanout-22 buffer
-      tl_l[k].pf = l1[k].v && l1[k].need_tlb && mmu_l_valid[k] &&
+      tl_l[k].pf = l1[k].v && l1[k].need_tlb && !ma_k && mmu_l_valid[k] &&
                    (mmu_l_entry[k] == l1[k].ldq) && (mmu_l_result[k] == RES_FAULT);
+      tl_l[k].ma = l1[k].v && ma_k;
       tl_l[k].paddr = mmu_l_paddr[k];
       tl_l[k].mmio = mmu_mmio[mmu_l_req_port[k]];
       if (l1[k].need_tlb) begin
-        l_hit[k]      = r_hit;
-        l_tlb[k]      = r_hit ? PL12_TLB_HIT : (r_pf ? PL12_TLB_PF : PL12_TLB_MISS);
+        l_hit[k]      = !ma_k && r_hit;
+        l_tlb[k]      = ma_k ? PL12_TLB_PF : (r_hit ? PL12_TLB_HIT : (r_pf ? PL12_TLB_PF : PL12_TLB_MISS));
         l_paddr[k]    = mmu_l_paddr[k];
         l_paddr_p1[k] = mmu_l_paddr_p1[k];
         l_paddr_m1[k] = mmu_l_paddr_m1[k];
-        l_mmio[k]     = r_hit && tl_l[k].mmio;
+        l_mmio[k]     = !ma_k && r_hit && tl_l[k].mmio;
       end else begin
         l_hit[k]      = 1'b1;
         l_tlb[k]      = PL12_TLB_HIT;
@@ -383,10 +393,10 @@ module lp_l1
       lsu_mmu_va[q]  = '0;
       lsu_mmu_idx[q] = '0;
       lsu_mmu_st[q]  = 1'b0;
-      if (q < NLD && ag_acc[q])                                       lsu_mmu_v[q] = 1'b1;
-      for (int k = 0; k < NST; k++) if (sa_acc[k] && st_phys(k) == q) lsu_mmu_v[q] = 1'b1;
-      if (q < NLD && (|port_r_oh[q]))                                 lsu_mmu_v[q] = 1'b1;
-      if (srp_req && srp_phys == 3'(q))                               lsu_mmu_v[q] = 1'b1;
+      if (q < NLD && ag_acc[q] && !l_ma[q])                                       lsu_mmu_v[q] = 1'b1;
+      for (int k = 0; k < NST; k++) if (sa_acc[k] && !s_ma[k] && st_phys(k) == q) lsu_mmu_v[q] = 1'b1;
+      if (q < NLD && (|port_r_oh[q]))                                             lsu_mmu_v[q] = 1'b1;
+      if (srp_req && srp_phys == 3'(q))                                           lsu_mmu_v[q] = 1'b1;
 
       if (q < NLD && ag[q].occ) begin
         lsu_mmu_va[q]  = ag[q].vaddr;
@@ -467,30 +477,32 @@ module lp_l1
 
   always_comb begin
     for (int k = 0; k < NST; k++) begin
-      logic resp_ok;
+      logic resp_ok, ma_k;
       mmu_s_valid[k]    = mmu_valid[mmu_s_req_port[k]];
       mmu_s_paddr[k]    = mmu_paddr[mmu_s_req_port[k]];
       mmu_s_paddr_p1[k] = mmu_paddr_p1[mmu_s_req_port[k]];
       mmu_s_paddr_m1[k] = mmu_paddr_m1[mmu_s_req_port[k]];
       mmu_s_result[k]   = mmu_result[mmu_s_req_port[k]];
       mmu_s_entry[k]    = SQW'(mmu_entry[mmu_s_req_port[k]]);
+      ma_k    = !s1_replay[k] && s_ma[k];
       resp_ok = mmu_s_valid[k] && mmu_s_entry[k] == s1_stq[k];
       tl_s[k] = '0;
-      tl_s[k].hit   = s1_v[k] && resp_ok && mmu_s_result[k] == RES_HIT;
-      tl_s[k].pf    = s1_v[k] && resp_ok && mmu_s_result[k] == RES_FAULT;
+      tl_s[k].hit   = s1_v[k] && !ma_k && resp_ok && mmu_s_result[k] == RES_HIT;
+      tl_s[k].pf    = s1_v[k] && !ma_k && resp_ok && mmu_s_result[k] == RES_FAULT;
+      tl_s[k].ma    = s1_v[k] && ma_k;
       tl_s[k].paddr = mmu_s_paddr[k];
       tl_s[k].mmio  = mmu_mmio[mmu_s_req_port[k]];
       tl_s_p1[k]    = mmu_s_paddr_p1[k];
       tl_s_m1[k]    = mmu_s_paddr_m1[k];
-      tl_s_miss[k]  = s1_v[k] && !(tl_s[k].hit || tl_s[k].pf);
+      tl_s_miss[k]  = s1_v[k] && !(tl_s[k].hit || tl_s[k].pf || tl_s[k].ma);
     end
   end
 
   logic [NLD-1:0] pf_l;
   logic [NST-1:0] pf_s;
   always_comb begin
-    for (int k = 0; k < NLD; k++) pf_l[k] = tl_l[k].pf;
-    for (int k = 0; k < NST; k++) pf_s[k] = tl_s[k].pf;
+    for (int k = 0; k < NLD; k++) pf_l[k] = tl_l[k].pf || tl_l[k].ma;
+    for (int k = 0; k < NST; k++) pf_s[k] = tl_s[k].pf || tl_s[k].ma;
   end
   assign pf_any = (|pf_l) | (|pf_s);
 

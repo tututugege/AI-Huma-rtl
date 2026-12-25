@@ -51,7 +51,7 @@ module lp_stq_ent
   // W5-11 + Bundle C F6/F15: dedup vaddr[11:0] == paddr[11:0] into shared off_q (12b) and drop dead store func3[2]
   // (1b) -> -12 FFs/ent net (including +1b pa_ovf_q). Keeps va_ext_q[24:0] (vaddr[63:39]) so cancelled/fenced
   // (tl_s_miss=1) non-canonical Sv39 stores and BARE va_hi_nz stores remain 100% lossless without core_bare or F9.
-  logic                 ss_v_q, va_v_q, pa_v_q, data_v_q, pf_q, mmio_q, lrsc_q, sc_pass_q, suppress_q;
+  logic                 ss_v_q, va_v_q, pa_v_q, data_v_q, pf_q, ma_q, mmio_q, lrsc_q, sc_pass_q, suppress_q;
   logic                 trp_q, wbp_q, wbd_q, cmt_q, mmw_q, done_q;
   logic [SSIDW-1:0]     ssid_q;
   logic [MDPW-1:0]      mdp_q;
@@ -72,6 +72,7 @@ module lp_stq_ent
   assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
 
   always_comb begin
+    q_o.ma        = ma_q;
     q_o.ss_v      = ss_v_q;
     q_o.ssid      = ssid_q;
     q_o.mdp       = mdp_q;
@@ -121,13 +122,13 @@ module lp_stq_ent
   lp_std_t std_s;
   lp_agu_st_t sta_s;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_mmio_v;
+  logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
   logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
-  logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_miss;
+  logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
   logic [19:0]          tl_pa_hi_mux, pa_hi6, pa_hi8;
   logic [11:0]          tl_pa_lo_mux;
   logic                 tl_mmio_mux, pa_ovf6, pa_ovf8;
-  logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, sa_any;
+  logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
   logic [XLEN_BITS-1:39] va_ext6;
   logic [26:0]          va_hi6;
@@ -148,6 +149,7 @@ module lp_stq_ent
       if (sa_hit[k]) sta_s = sta[k];
       tl_hit_v[k]  = tl[k].hit;
       tl_pf_v[k]   = tl[k].pf;
+      tl_ma_v[k]   = tl[k].ma;
       tl_mmio_v[k] = tl[k].mmio;
     end
     sd_acc = |sd_hit;
@@ -186,6 +188,7 @@ module lp_stq_ent
     tl_hit_sel  = tl_tgt & tl_hit_v;
     any_tl_hit  = |tl_hit_sel;
     any_tl_pf   = |(tl_tgt & tl_pf_v);
+    any_tl_ma   = |(tl_tgt & tl_ma_v);
     any_tl_miss = |(tl_tgt & tl_miss);
 
     trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
@@ -194,7 +197,8 @@ module lp_stq_ent
     pa_ovf8 = any_tl_hit ? (tl_mmio_mux && ({tl_pa_hi_mux, tl_pa_lo_mux} == 32'h7fff_ffff)) : pa_ovf6;
     mmio8   = any_tl_hit ? tl_mmio_mux  : mmio_q;
     pf8     = pf_q | any_tl_pf;
-    wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & tl_pf_v));
+    ma8     = ma_q | any_tl_ma;
+    wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & (tl_pf_v | tl_ma_v)));
   end
 
   // Pre-DTLB view: lp_core overlays tl_s[k].hit / paddr / paddr_p1 / paddr_m1 directly (cuts u_dtlb -> u_stq/vw 64:1
@@ -251,6 +255,7 @@ module lp_stq_ent
       pa_v_q      <= 1'b0;
       data_v_q    <= 1'b0;
       pf_q        <= 1'b0;
+      ma_q        <= 1'b0;
       mmio_q      <= 1'b0;
       lrsc_q      <= 1'b0;
       sc_pass_q   <= 1'b0;
@@ -273,6 +278,7 @@ module lp_stq_ent
       pa_v_q     <= pa8;
       data_v_q   <= data_v6;
       pf_q       <= pf8;
+      ma_q       <= ma8;
       mmio_q     <= mmio8;
       lrsc_q     <= lrsc6;
       sc_pass_q  <= sc_pass5;
@@ -302,8 +308,8 @@ module lp_stq_ent
     al_v |-> !al_d.func3[2])
     else $error("[lp_stq_ent %0d] F15 alloc store func3[2] != 0", IDX);
   assert property (@(posedge clk) disable iff (!rst_n)
-    !al_v && any_tl_pf |-> !any_tl_hit)
-    else $error("[lp_stq_ent %0d] F6 tl_pf collided with tl_hit", IDX);
+    !al_v && (any_tl_pf || any_tl_ma) |-> !any_tl_hit)
+    else $error("[lp_stq_ent %0d] F6 tl_pf/ma collided with tl_hit", IDX);
 `endif
 
 endmodule

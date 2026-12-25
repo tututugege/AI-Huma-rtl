@@ -90,6 +90,7 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`inst_fifo.sv` 新增队首预取寄存器，消除从 16 项阵列做 16:1 宽读（371 位/项）后再进入预译码的组合串链（0 周期变化）。
 - 2026-11-29 清理 F：A/B 跨行合并移到队列前（`front_fetch_buf`），条目从 `raw_a` + `raw_b` 两组半字（+`a_len`、`b_actual_n`、`up16_a`、`up16_b`、`b_ok`）改为一个合并好的窗口 `half[16]` + `up16` + `tail_ok`，`base_a / valid_a / pf_a / single_word_a` 改名 `base / valid / pf / single_word`，条目 652 → 371 位（16 项共省 4,496 个触发器）（周期不变）。
 - 2026-11-29 清理 E：改名 `inst_fifo_entry_t.is_pair` → `is_straddle`（同页跨行 B 块，不是旧的 2-taken 双块）（只改名字，周期不变）。
+- 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`inst_fifo.sv` 写侧 RVC 展开遇到非法压缩编码（`ex == 32'd0`）时改为保留原始 16-bit 编码 `{16'h0000, wr_entry.half[i]}`（因低 2 位非 `2'b11`，后端 `idu_ctrl_decode` 自动归类 `CLS_ILLEGAL` 且无损送入 `ROB_INST_WORD` 供 `mtval`/`stval` 报告，不改 `ftq_ibuf` 任何位宽）。
 - 2026-11-29 清理 C：删 EXP-051 2-taken 双块残留（EXP-070 起不再产生）：`inst_fifo_entry_t.base_b`（64 位）删除，唯一读者 `front_head_fix` 的 `pair_discontinuity` 恒为 0（跨行 B 块恒为 A 的下一行），条目 716 → 652 位（周期不变）。
 - 2026-11-28 清理：删 `front_fifo` 的死功能（`drop_tail` 恒 0、`BYPASS` 恒 0、`FULL_AT` 恒等于深度、`next_rdata` / `head_fresh`（`fresh_v_q` / `fresh_slot_q`）无读者），把剩下的队列并入 `inst_fifo.sv`；删 `inst_fifo` 无读者的 `rd_valid` 输出与 `front_pkg::INST_FIFO_FULL_AT`（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`）：文档按现行 RTL 重写（第 1–9 节；旧正文描述的是 EXP-070 之前 / 删除分支标签之前的结构）。

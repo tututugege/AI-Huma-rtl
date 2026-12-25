@@ -67,11 +67,11 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   localparam int CLS_LUI = 0, CLS_AUIPC = 1, CLS_JAL = 2, CLS_JALR = 3, CLS_BR = 4, CLS_LOAD = 5, CLS_STORE = 6,
                  CLS_OPIMM = 7, CLS_OP_ALU = 8, CLS_OP_MUL = 9, CLS_OP_DIV = 10, CLS_FENCE = 11, CLS_FENCE_I = 12,
                  CLS_CSR = 13, CLS_CSR_NOP = 14, CLS_ECALL = 15, CLS_EBREAK = 16, CLS_MRET = 17, CLS_WFI = 18,
-                 CLS_SRET = 19, CLS_SFENCE = 20, CLS_SYS_NOP = 21, CLS_AMO = 22, CLS_AMO_LR = 23,
-                 CLS_OPIMM32 = 24, CLS_OP32_ALU = 25, CLS_OP32_MUL = 26, CLS_OP32_DIV = 27,
-                 CLS_FLOAD = 28, CLS_FSTORE = 29, CLS_FMA3 = 30, CLS_FP_FMA = 31, CLS_FP_FDIV = 32, CLS_FP_FSQRT = 33,
-                 CLS_FP_MISC2 = 34, CLS_FP_MISC1 = 35, CLS_FP_CMP = 36, CLS_FP_TOINT = 37, CLS_FP_I2F = 38,
-                 CLS_ILLEGAL = 39, NCLS = 40;
+                 CLS_SRET = 19, CLS_SFENCE = 20, CLS_AMO = 21, CLS_AMO_LR = 22,
+                 CLS_OPIMM32 = 23, CLS_OP32_ALU = 24, CLS_OP32_MUL = 25, CLS_OP32_DIV = 26,
+                 CLS_FLOAD = 27, CLS_FSTORE = 28, CLS_FMA3 = 29, CLS_FP_FMA = 30, CLS_FP_FDIV = 31, CLS_FP_FSQRT = 32,
+                 CLS_FP_MISC2 = 33, CLS_FP_MISC1 = 34, CLS_FP_CMP = 35, CLS_FP_TOINT = 36, CLS_FP_I2F = 37,
+                 CLS_ILLEGAL = 38, NCLS = 39;
 
   // ---- ROM word: {type[4:0], dest_en, src1_en, src2_en, src1_is_pc, src2_is_imm, is_atomic, func3_zero,
   //                  src1_areg_zero, illegal, imm_sel[6:0]} ----
@@ -109,7 +109,6 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     CLS_WFI:      row(T_WFI,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_SRET:     row(T_SRET,       0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_SFENCE:   row(T_SFENCE_VMA, 0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_SYS_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_AMO:      row(T_AMO,        1, 1, 1, 0, 1, 1, 0, 0, 0, IMM_NONE),
     CLS_AMO_LR:   row(T_AMO,        1, 1, 0, 0, 1, 1, 0, 0, 0, IMM_NONE),
     CLS_OPIMM32:  row(T_ADD,        1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
@@ -153,7 +152,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   logic [6:0]  opcode;
   logic [2:0]  funct3;
   logic [6:0]  funct7;
-  logic [4:0]  rd_idx, rs1_idx;
+  logic [4:0]  rd_idx, rs1_idx, rs2_idx;
   logic [11:0] csr_idx;
   logic [4:0]  amo_op;
 
@@ -163,6 +162,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     funct7  = inst[31:25];
     rd_idx  = inst[11:7];
     rs1_idx = inst[19:15];
+    rs2_idx = inst[24:20];
     csr_idx = inst[31:20];
     amo_op  = inst[31:27];
   end
@@ -192,23 +192,51 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign is_sret      = (inst == INST_SRET);
   assign is_sfence    = (funct7 == 7'b0001001) & (funct3 == 3'b000) & (rd_idx == 5'd0);
 
-  // ---- class one-hot (mutually exclusive by construction; SYSTEM encodings differ in funct7/imm) ----
+  // ---- class one-hot (mutually exclusive by construction; Ssstrict reserved-encoding rejection) ----
   logic [NCLS-1:0] cls;
+  logic [5:0]      f7hi;
+  assign f7hi = funct7[6:1];
+
+  logic opimm_ok, op_clmul, op_alu_ok, amo_w_ok, amo_rmw_ok, opimm32_ok, op32_alu_ok;
+  assign opimm_ok =
+      (funct3[1] | ~funct3[0]) |                                                   // addi/slti/sltiu/xori/ori/andi
+      ((funct3 == 3'd1) & (
+        (f7hi == 6'h00) | (f7hi == 6'h0a) | (f7hi == 6'h12) | (f7hi == 6'h1a) |    // slli/bseti/bclri/binvi
+        ((funct7 == 7'h30) & ((rs2_idx == 5'd0) | (rs2_idx == 5'd1) | (rs2_idx == 5'd2) |
+                              (rs2_idx == 5'd4) | (rs2_idx == 5'd5))))) |          // clz/ctz/cpop/sext.b/sext.h
+      ((funct3 == 3'd5) & (
+        (f7hi == 6'h00) | (f7hi == 6'h10) | (f7hi == 6'h18) | (f7hi == 6'h12) |    // srli/srai/rori/bexti
+        ((funct7 == 7'h35) & (rs2_idx == 5'd24)) |                                 // rev8 (rv64)
+        ((funct7 == 7'h14) & (rs2_idx == 5'd7))));                                 // orc.b (bit 25 must be 0)
+
+  assign op_clmul = (opcode == OPC_OP) & (funct7 == 7'h05) & ~funct3[2] & (funct3[1:0] != 2'd0);
+  assign op_alu_ok =
+      (funct7 == 7'h00) |
+      ((funct7 == 7'h20) & ((funct3 == 3'd0) | funct3[2])) |                       // sub/xnor/sra/orn/andn
+      ((funct7 == 7'h10) & ((funct3 == 3'd2) | (funct3 == 3'd4) | (funct3 == 3'd6))) | // sh1/2/3add
+      ((funct7 == 7'h05) & funct3[2]) |                                            // min/minu/max/maxu
+      ((funct7 == 7'h04) & ((funct3 == 3'd4) | (funct3 == 3'd7))) |                // pack/packh
+      ((funct7 == 7'h07) & ((funct3 == 3'd5) | (funct3 == 3'd7))) |                // czero.eqz/nez
+      ((funct7 == 7'h30) & ((funct3 == 3'd1) | (funct3 == 3'd5))) |                // rol/ror
+      ((funct7 == 7'h14) & (funct3 == 3'd1)) |                                     // bset
+      ((funct7 == 7'h24) & ((funct3 == 3'd1) | (funct3 == 3'd5))) |                // bclr/bext
+      ((funct7 == 7'h34) & (funct3 == 3'd1));                                      // binv
+
+  assign amo_w_ok   = (funct3 == 3'd2) | (funct3 == 3'd3);
+  assign amo_rmw_ok = (amo_op[1:0] == 2'b00) | (amo_op == 5'd1) | (amo_op == AMO_SC);
 
   assign cls[CLS_LUI]      = (opcode == OPC_LUI);
   assign cls[CLS_AUIPC]    = (opcode == OPC_AUIPC);
   assign cls[CLS_JAL]      = (opcode == OPC_JAL);
-  assign cls[CLS_JALR]     = (opcode == OPC_JALR);
-  assign cls[CLS_BR]       = (opcode == OPC_BRANCH);
-  assign cls[CLS_LOAD]     = (opcode == OPC_LOAD);
-  assign cls[CLS_STORE]    = (opcode == OPC_STORE);
-  assign cls[CLS_OPIMM]    = (opcode == OPC_OPIMM);
-  logic op_clmul;
-  assign op_clmul          = (opcode == OPC_OP) & (funct7 == 7'h05) & ~funct3[2] & (funct3[1:0] != 2'd0);
-  assign cls[CLS_OP_ALU]   = (opcode == OPC_OP) & (funct7 != 7'd1) & ~op_clmul;
+  assign cls[CLS_JALR]     = (opcode == OPC_JALR)   & (funct3 == 3'd0);
+  assign cls[CLS_BR]       = (opcode == OPC_BRANCH) & (funct3[2] | ~funct3[1]);    // funct3 in {0,1,4,5,6,7}
+  assign cls[CLS_LOAD]     = (opcode == OPC_LOAD)   & (funct3 != 3'd7);
+  assign cls[CLS_STORE]    = (opcode == OPC_STORE)  & ~funct3[2];                  // funct3 in {0,1,2,3}
+  assign cls[CLS_OPIMM]    = (opcode == OPC_OPIMM)  & opimm_ok;
+  assign cls[CLS_OP_ALU]   = (opcode == OPC_OP) & op_alu_ok;
   assign cls[CLS_OP_MUL]   = (opcode == OPC_OP) & (((funct7 == 7'd1) & ~funct3[2]) | op_clmul);
   assign cls[CLS_OP_DIV]   = (opcode == OPC_OP) & (funct7 == 7'd1) & funct3[2];
-  assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 != 3'b001);
+  assign cls[CLS_FENCE]    = (opcode == OPC_FENCE) & (funct3 == 3'b000);
   assign cls[CLS_FENCE_I]  = (opcode == OPC_FENCE) & (funct3 == 3'b001);
   assign cls[CLS_CSR]      = sys_csr & csr_known;
   assign cls[CLS_CSR_NOP]  = sys_csr & ~csr_known;
@@ -218,16 +246,19 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign cls[CLS_WFI]      = sys_plain & is_wfi;
   assign cls[CLS_SRET]     = sys_plain & is_sret;
   assign cls[CLS_SFENCE]   = sys_plain & is_sfence;
-  assign cls[CLS_SYS_NOP]  = sys_plain & ~(is_ecall | is_ebreak | is_mret | is_wfi | is_sret | is_sfence);
-  assign cls[CLS_AMO]      = (opcode == OPC_AMO) & (amo_op != AMO_LR);
-  assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & (amo_op == AMO_LR);
+  // Unknown SYSTEM (including funct3 == 4) falls through to CLS_ILLEGAL (no silent CLS_SYS_NOP).
+  assign cls[CLS_AMO]      = (opcode == OPC_AMO) & amo_w_ok & amo_rmw_ok;
+  assign cls[CLS_AMO_LR]   = (opcode == OPC_AMO) & amo_w_ok & (amo_op == AMO_LR) & (rs2_idx == 5'd0);
   // 32-bit ops in OP-IMM-32 / OP-32
   localparam bit RV64 = (XLEN_BITS == 64);
-  assign cls[CLS_OPIMM32]  = RV64 & (opcode == OPC_OPIMM32);
-  logic op32_alu_ok;
+  assign opimm32_ok =
+      (funct3 == 3'd0) |
+      ((funct3 == 3'd1) & ((funct7 == 7'h00) | (f7hi == 6'h02) | ((funct7 == 7'h30) & (rs2_idx <= 5'd2)))) |
+      ((funct3 == 3'd5) & ((funct7 == 7'h00) | (funct7 == 7'h20) | (funct7 == 7'h30)));
+  assign cls[CLS_OPIMM32]  = RV64 & (opcode == OPC_OPIMM32) & opimm32_ok;
   assign op32_alu_ok = ((funct7 == 7'h00) & ((funct3 == 3'd0) | (funct3 == 3'd1) | (funct3 == 3'd5))) |
                        ((funct7 == 7'h20) & ((funct3 == 3'd0) | (funct3 == 3'd5))) |
-                       ((funct7 == 7'h04) & ((funct3 == 3'd0) | ((funct3 == 3'd4) & (inst[24:20] == 5'd0)))) |
+                       ((funct7 == 7'h04) & ((funct3 == 3'd0) | (funct3 == 3'd4))) |
                        ((funct7 == 7'h10) & ((funct3 == 3'd2) | (funct3 == 3'd4) | (funct3 == 3'd6))) |
                        ((funct7 == 7'h30) & ((funct3 == 3'd1) | (funct3 == 3'd5)));
   assign cls[CLS_OP32_ALU] = RV64 & (opcode == OPC_OP32) & op32_alu_ok;

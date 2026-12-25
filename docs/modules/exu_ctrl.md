@@ -171,6 +171,7 @@ RTL 与模型保持一致的细节：
 
 ## 10. 变更记录
 - 2026-12-25（`rtl/w75b-alu-byp`，Wave 7.5 W7.5-B，严格 0-cycle）：`exu_ctrl_slot.sv` 删除冗余 `fu_match_q`/`valid_q` 与 `slot_q` 保持 mux（Port 0..3 `src1_rdata` 及 Port 6..12 操作数零门直入 `slot_q/D`，加 SVA 护航）；`exu_ctrl_csr_req.sv` 输出无 kill 门控的 `re_occ`；`exu_ctrl_wb_prf.sv` 与 `exu_ctrl.sv` 将 `exe2prf[0..5].result` 改为无 `flush`/`mispred` 门控的单级末级 2:1 `other_any ? other_res : fu_alu_result[p]`（带 `always_ff` 有效写回逐位等价 SVA），同步删除 `exu_ctrl_port_arb` 在 INT 口上的死结果树；`doc_lint=0`、`lint=0`（42 目录 + `lint_chip` + `lint_soc`）、8T `fm_gate` 82/82 PASS（0 周期差）；12nm Tier-2c `exu`（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）：WNS `−0.51 → −0.47 ns`、r2r `−0.45 → −0.44 ns`、TNS `−3675.57 → −3459.41 ns`、面积 `55,804 → 54,795 µm²`（−1.81%）、DRC `0/0/0`。
+- 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`exu_ctrl_pkg`（`xc_lsu_wb_t`/`xc_rob_wb_t`）、`exu_ctrl.sv`、`exu_ctrl_wb_rob.sv` 透传并 1 拍寄存 `misalign_load` / `misalign_store` 完成故障位至 ROB。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`exu_ctrl_wb_rob` 新增 `clk` / `rst_n`（`exu_ctrl.sv` 接入），对 7 路 LSU→ROB 完成报告（`ROB_WB_LD_BASE` 4 路 load/SC + `ROB_WB_STA_BASE` 3 路 STA）统一增加 1 拍流水级寄存器（在进/出两端均用 `flush` 与 `xc_killed` 过滤误预测年轻指令），同步对齐 `trace-model` `Exu::seq()` / `Exu::exec()`，彻底切断 `u_lsu → lp_wb → exu_ctrl_wb_rob → rob_core/trap_val_q` 关键路径（旁路 `lsu2exe → exu_ctrl_wb_prf → prf` 与唤醒 `lsu2iss` 保持 0 额外延迟）。
 - 2026-11-29：`exu_ctrl_fu_in` 每个 FU 按种类取结果的写法从运行时 `case (KIND)` 改成 generate 分支：原来不属于本种类的那几个分支也会被展开，它们用本种类的序号去索引别的种类的数组，常量下标越界（不可达，但综合 / lint 工具会报）；现在只展开本种类那一支（周期不变）。
 

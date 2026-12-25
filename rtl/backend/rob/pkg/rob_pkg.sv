@@ -41,6 +41,8 @@ package rob_pkg;
     logic                      pf_inst_hi;
     logic                      pf_load;
     logic                      pf_store;
+    logic                      ma_load;
+    logic                      ma_store;
     logic                      illegal_inst;
     logic                      fs_need;     // F/D: needs mstatus.FS != Off (FP instruction, FP load / store, FP CSR)
     logic [4:0]                fflags;      // F/D: exception flags, accrued into fcsr at commit
@@ -64,6 +66,8 @@ package rob_pkg;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
+    logic                     ma_load;
+    logic                     ma_store;
     logic                     illegal;     // F/D: found illegal at execute (reserved encoding / rounding mode)
     logic [4:0]               fflags;
     logic                     fs_off;      // mstatus.FS == Off now (committed state)
@@ -76,9 +80,11 @@ package rob_pkg;
     logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
-    logic                     sta_clr_load;  // STA port with fault: drop pf_load if the slot has pf_store (AMO)
+    logic                     ma_load;
+    logic                     ma_store;
+    logic                     sta_clr_load;  // STA fault: drop pf_load/ma_load on AMO pf_store/ma_store
     logic                     illegal;
-    logic                     sets_flush;    // pre-reduced pf_inst | pf_load | pf_store | illegal
+    logic                     sets_flush;    // pre-reduced pf_inst|pf_load|pf_store|ma_load|ma_store|illegal
     logic [4:0]               fflags;
     logic                     fs_off;
   } rob_event_t;
@@ -89,7 +95,7 @@ package rob_pkg;
   endfunction
 
   function automatic logic rob_is_exception(input rob_entry_t e);
-    return rob_is_page_fault(e) | e.illegal_inst | (e.itype == INST_ECALL);
+    return rob_is_page_fault(e) | e.ma_load | e.ma_store | e.illegal_inst | (e.itype == INST_ECALL);
   endfunction
 
   function automatic logic rob_is_flush_inst(input rob_entry_t e);
@@ -149,17 +155,20 @@ package rob_pkg;
   function automatic rob_event_t rob_make_event(input rob_wb_t wb, input logic is_ld, input logic is_sta,
                                                 input logic [CPLT_W-1:0] cplt_bit);
     rob_event_t ev;
-    logic has_pf;
+    logic has_mem_fault;
     logic mem_port;
-    has_pf = wb.pf_inst | wb.pf_load | wb.pf_store;
+    has_mem_fault = wb.pf_inst | wb.pf_load | wb.pf_store | wb.ma_load | wb.ma_store;
     mem_port = is_ld | is_sta;
-    ev.cplt_bit = cplt_bit;
+    // Faulting AMO RMW load never wakes dest_preg, so its dependent STD (G2) cannot issue; clear G2 as well.
+    ev.cplt_bit = cplt_bit | ((is_ld & (wb.pf_load | wb.ma_load)) ? CPLT_G2 : '0);
     ev.pf_inst = mem_port & wb.pf_inst;
     ev.pf_load = mem_port & wb.pf_load;
     ev.pf_store = mem_port & wb.pf_store;
-    ev.sta_clr_load = is_sta & has_pf;
+    ev.ma_load = mem_port & wb.ma_load;
+    ev.ma_store = mem_port & wb.ma_store;
+    ev.sta_clr_load = is_sta & has_mem_fault;
     ev.illegal = wb.illegal;
-    ev.sets_flush = ev.pf_inst | ev.pf_load | ev.pf_store | ev.illegal;
+    ev.sets_flush = ev.pf_inst | ev.pf_load | ev.pf_store | ev.ma_load | ev.ma_store | ev.illegal;
     ev.fflags = wb.fflags;
     ev.fs_off = wb.fs_off;
     return ev;
@@ -172,11 +181,16 @@ package rob_pkg;
     nxt.pf_inst = cur.pf_inst | ev.pf_inst;
     nxt.pf_load = cur.pf_load | ev.pf_load;
     nxt.pf_store = cur.pf_store | ev.pf_store;
+    nxt.ma_load = cur.ma_load | ev.ma_load;
+    nxt.ma_store = cur.ma_store | ev.ma_store;
     // F/D: the FS = Off check is made when the instruction completes, against the committed mstatus (CSR writes and
     // traps flush the younger instructions, so a stale FS can only be seen by instructions that are discarded)
     nxt.illegal_inst = cur.illegal_inst | ev.illegal | (cur.fs_need & ev.fs_off);
     nxt.fflags = cur.fflags | ev.fflags;
-    if (ev.sta_clr_load && nxt.pf_store) nxt.pf_load = 1'b0;
+    if (ev.sta_clr_load && (nxt.pf_store || nxt.ma_store)) begin
+      nxt.pf_load = 1'b0;
+      nxt.ma_load = 1'b0;
+    end
     return nxt;
   endfunction
 

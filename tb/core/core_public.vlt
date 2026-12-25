@@ -6,6 +6,7 @@ public_flat_rd -module "core_tile" -var "peripheral_req_mmio_addr"
 // the reference counts a commit slot only when rob_bcast.interrupt / flush_self is 0 (Ren.cpp: commit_num)
 public_flat_rd -module "back_top" -var "rob_bcast_interrupt"
 public_flat_rd -module "back_top" -var "rob_bcast_flush_self"
+public_flat_rd -module "back_top" -var "rob_bcast_exception"
 // committed-store info for the platform device model
 public_flat_rd -module "lp_core" -var "sq"
 // function-model check: the destination register of each committed instruction and the physical register file
@@ -13,6 +14,7 @@ public_flat_rd -module "ren" -var "ren_commit_dest_preg"
 public_flat_rd -module "prf_regfile" -var "reg_file_q"
 public_flat_rd -module "prf_fp" -var "reg_file_q"
 public_flat_rd -module "rob" -var "rob_commit_uop_dest_fp"
+public_flat_rd -module "rob" -var "rob_commit_uop_func7"
 // ... and the cause / privilege of an interrupt the core has just taken
 public_flat_rd -module "csr" -var "regs"
 public_flat_rd -module "csr" -var "privilege"

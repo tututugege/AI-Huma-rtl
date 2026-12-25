@@ -102,7 +102,7 @@ module lp_ldq_ent
     logic [PRFW-1:0]      dest_preg;
     logic [2:0]           func3;
     logic                 pa_v;
-    logic                 mmio, pf, lrsc;
+    logic                 mmio, pf, ma, lrsc;
     logic [XLEN_BITS-1:0] result;
     logic [SQW-1:0]       snap_idx;
     logic                 snap_flag;
@@ -132,8 +132,8 @@ module lp_ldq_ent
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [31:0]          ent_paddr;
-  // Preserve raw vaddr[63:39] in f_q.result[63:39] while !pa_v (cancelled/fenced/replayed loads) or pf (fault VA)
-  assign ent_vaddr = {(!f_q.pa_v || f_q.pf) ? f_q.result[XLEN_BITS-1:39] : {25{va_hi_q[26]}}, va_hi_q, off_q};
+  // Preserve raw vaddr[63:39] in f_q.result[63:39] while !pa_v (cancelled/fenced/replayed loads) or pf/ma (fault VA)
+  assign ent_vaddr = {(!f_q.pa_v || f_q.pf || f_q.ma) ? f_q.result[XLEN_BITS-1:39] : {25{va_hi_q[26]}}, va_hi_q, off_q};
   assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
 
   always_comb begin
@@ -146,6 +146,7 @@ module lp_ldq_ent
     q_o.paddr      = ent_paddr;
     q_o.mmio       = f_q.mmio;
     q_o.pf         = f_q.pf;
+    q_o.ma         = f_q.ma;
     q_o.lrsc       = f_q.lrsc;
     q_o.result     = f_q.result;
     q_o.snap_idx   = f_q.snap_idx;
@@ -190,7 +191,7 @@ module lp_ldq_ent
     rs_ok  = rs_v && (st2 == LS_DCW) && (f_q.epoch == rs_ep);
     // W5-1: decouple f_q.result/res_raw WE from l2_dec (64-entry lp_cam); gate LS_PIPE by pure-FF
     // (l2_ok && !l2_is_b && f_q.pa_v) so stale dcache responses on L1 (!pa_v, l2_v==0) never clobber F6 VA.
-    rs_raw_we = rs_v && rs_hit && rs_busy && f_q.pa_v && !f_q.pf && (f_q.epoch == rs_ep) &&
+    rs_raw_we = rs_v && rs_hit && rs_busy && f_q.pa_v && !f_q.pf && !f_q.ma && (f_q.epoch == rs_ep) &&
                 ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
     st3    = st2;
@@ -238,9 +239,9 @@ module lp_ldq_ent
 
   // ---- P5 .. P11: WB free, AGU allocation, DTLB result, MMIO issue, flush / mispred ----
   lp_ld_st_t            st4, st5, st6, st8;
-  logic                 sp_we_eff, tl_hit, tl_pf, tl_mmio, kill;
+  logic                 sp_we_eff, tl_hit, tl_pf, tl_ma, tl_mmio, kill;
   logic [31:0]          tl_pa;
-  logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_mmio_v;
+  logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v;
   logic [ROBW-1:0]      ridx7;
   logic                 rflg7;
   logic [EPW-1:0]       epoch_p1, epoch_nx;
@@ -255,12 +256,14 @@ module lp_ldq_ent
     for (int k = 0; k < NLD; k++) begin
       tl_hit_v[k]  = tl[k].hit;
       tl_pf_v[k]   = tl[k].pf;
+      tl_ma_v[k]   = tl[k].ma;
       tl_mmio_v[k] = tl[k].mmio;
       tl_pa        = tl_pa | ({32{tl_tgt[k]}} & tl[k].paddr);
     end
-    // W6A: flat one-hot AND-OR for DTLB hit/pf/mmio (replaces 4-level priority loop on tl_s)
+    // W6A: flat one-hot AND-OR for DTLB hit/pf/ma/mmio (replaces 4-level priority loop on tl_s)
     tl_hit  = |(tl_tgt & tl_hit_v);
     tl_pf   = |(tl_tgt & tl_pf_v);
+    tl_ma   = |(tl_tgt & tl_ma_v);
     tl_mmio = |(tl_tgt & tl_mmio_v);
     st4     = wb_go ? LS_EMPTY : st3;
     st5     = ag_we ? LS_PIPE  : st4;
@@ -393,13 +396,13 @@ module lp_ldq_ent
     !(rs_raw_we && (mm_go && st_q == LS_MMR)) && !(rs_raw_we && rpw_a))
     else $error("[lp_ldq_ent] rs_raw_we collided with mm_go or rpw_a");
   assert property (@(posedge clk) disable iff (!rst_n)
-    (l2_ok && !l2_is_b && (l2_dec.act == L2_WBD || l2_dec.act == L2_WBP)) |-> f_q.pf)
-    else $error("[lp_ldq_ent] l2a WBD/WBP without f_q.pf");
+    (l2_ok && !l2_is_b && (l2_dec.act == L2_WBD || l2_dec.act == L2_WBP)) |-> (f_q.pf || f_q.ma))
+    else $error("[lp_ldq_ent] l2a WBD/WBP without f_q.pf/ma");
   assert property (@(posedge clk) disable iff (!rst_n)
-    !(rs_ok && rs_hit && rs_busy && f_q.pf))
+    !(rs_ok && rs_hit && rs_busy && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] rs_ok hit+busy on faulting entry");
   assert property (@(posedge clk) disable iff (!rst_n)
-    !((st_q == LS_WBP || st_q == LS_WB3) && f_q.res_raw && f_q.pf))
+    !((st_q == LS_WBP || st_q == LS_WB3) && f_q.res_raw && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] res_raw set on faulting WB entry");
   // W5-1 guard: f_q.result holds raw vaddr[63:39] while !pa_v, so no data write may fire before pa_v
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -436,6 +439,7 @@ module lp_ldq_ent
       pa_ovf_q       <= 1'b0;
       f_q.mmio       <= 1'b0;
       f_q.pf         <= 1'b0;
+      f_q.ma         <= 1'b0;
       f_q.lrsc       <= ag_s.lr;
       f_q.snap_idx   <= ag_s.snap_idx;
       f_q.snap_flag  <= ag_s.snap_flag;
@@ -473,9 +477,13 @@ module lp_ldq_ent
       pa_ovf_q  <= tl_mmio && (tl_pa == 32'h7fff_ffff);
       f_q.mmio  <= tl_mmio;
     end
-    f_q.result <= tl_pf ? pf_va : res_no_pf;
+    f_q.result <= (tl_pf || tl_ma) ? pf_va : res_no_pf;
     if (tl_pf) begin
       f_q.pf      <= 1'b1;
+      f_q.res_raw <= 1'b0;
+    end
+    if (tl_ma) begin
+      f_q.ma      <= 1'b1;
       f_q.res_raw <= 1'b0;
     end
   end

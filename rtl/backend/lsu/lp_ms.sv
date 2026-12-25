@@ -44,7 +44,7 @@ module lp_ms
 
   // Ref: RealLsu::lsu2exe (RawQueue release scan & sta_chk qualification)
   always_comb begin
-    for (int j = 0; j < SQ; j++) unk_vec[j] = alive_w[j] && !sq[j].pa_v && !sq[j].pf && !sq[j].suppress;
+    for (int j = 0; j < SQ; j++) unk_vec[j] = alive_w[j] && !sq[j].pa_v && !sq[j].pf && !sq[j].ma && !sq[j].suppress;
     unk_hi = unk_vec & head_ge_q;
     unk_lo = unk_vec & ~head_ge_q;
 
@@ -70,7 +70,7 @@ module lp_ms
       sc_v[k]    = sta_chk_q[k].v && alive_w[stq_ix] &&
                    (sq[stq_ix].rob_idx == sta_chk_q[k].rob_idx) &&
                    (sq[stq_ix].rob_flag == sta_chk_q[k].rob_flag) &&
-                   sq[stq_ix].pa_v && !sq[stq_ix].suppress && !sq[stq_ix].pf;
+                   sq[stq_ix].pa_v && !sq[stq_ix].suppress && !sq[stq_ix].pf && !sq[stq_ix].ma;
       sc_rank[k] = stq_ix - head_q;
     end
     for (int i = 0; i < NDIS; i++) begin

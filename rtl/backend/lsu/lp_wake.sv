@@ -60,7 +60,7 @@ module lp_wake
   always_comb begin
     for (int e = 0; e < LQ; e++) begin
       // W4-6A: drop redundant flush/mispred gating on outbound WBP wakeup (squashed consumers are killed in IQ)
-      wbp_meta_v[e].elig      = !ldq_q[e].pf && (ldq_q[e].dest_preg != '0);
+      wbp_meta_v[e].elig      = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != '0);
       wbp_meta_v[e].dest_preg = ldq_q[e].dest_preg;
     end
   end
@@ -101,7 +101,7 @@ module lp_wake
       // [NLD..2*NLD-1]: L3 register direct write-back wakeup (unless already woken speculatively at L1/L2)
       l3_ldq = wbw_idx[p];
       wk_valid[NLD + p] = wbw_v[p] && !l3_sw_q[p] &&
-                          !ldq_q[l3_ldq].pf && (ldq_q[l3_ldq].dest_preg != '0);
+                          !ldq_q[l3_ldq].pf && !ldq_q[l3_ldq].ma && (ldq_q[l3_ldq].dest_preg != '0);
       wk_preg[NLD + p]  = ldq_q[l3_ldq].dest_preg;
 
       // [2*NLD..3*NLD-1]: W4-6A pure-FF L2a fallback priority > L2b confirmed STLF wakeup
