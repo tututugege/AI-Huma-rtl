@@ -6,12 +6,12 @@
 # fingerprint cycles count from the end of the restore program on both sides).  The PMU intervals are NOT compared (PMU_CMP=1 does): they are cut by absolute cycle and the
 # restore program (running from the non-RAM boot window at 0x0) takes ~26k cycles on the RTL but ~18k on the model, so the intervals are shifted by ~8k cycles.
 # Replaces the 140M-cycle run from reset as the quick Linux gate (each window needs a few minutes, windows run in parallel); the from-reset run stays the final gate.
-# The model stops at SIM_MAX_CYCLES (its `-c` is an instruction count in the ckpt mode, set high), so both sides run the same number of cycles.
-# env JOBS (default 2: the RTL testbench of build_soc64_linux.sh runs 4 threads), SEGS (list like "s03 s07", default all), IV (PMU interval, default 500000), BIN (fingerprint bin, default 1000),
+# The model stops at whichever comes first: MAX_INSTS committed post-stub instructions (`-c`, default 6,000,000 = 5M ckpt spacing + 1M overlap cushion; set MAX_INSTS=0 for pure cycle cap) or SIM_MAX_CYCLES (default 4,000,000 fallback cap for low-IPC tail windows). The RTL testbench uses the matching SOC_TB_ROI_INSTS + cycle cap.
+# env JOBS (default 2: the RTL testbench of build_soc64_linux.sh runs 8 threads), SEGS (list like "s03 s07", default all), MAX_INSTS (default 6000000; 0=cycle-only), IV (PMU interval, default 500000), BIN (fingerprint bin, default 1000),
 #     TM_ENV (extra trace-model environment, default empty: the model default = the RTL configuration).
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); . "$ROOT/scripts/env.sh"
-TB=$1; TMS=$2; CK=$3; OUT=$4; CYC=${5:-4000000}; IV=${IV:-500000}; BIN=${BIN:-1000}; mkdir -p "$OUT"
+TB=$1; TMS=$2; CK=$3; OUT=$4; CYC=${5:-4000000}; MAX_INSTS=${MAX_INSTS:-6000000}; IV=${IV:-500000}; BIN=${BIN:-1000}; mkdir -p "$OUT"
 FM=$AI_HUMA_ROOT/function-model
 if [ -n "${PMU_EVENTS_DEF:-}" ]; then
   DEF="$PMU_EVENTS_DEF"
@@ -24,9 +24,10 @@ one() {
   ck=$1; n=$(basename "$ck" .gz | sed 's/ckpt_special_//'); d=$OUT/$n; mkdir -p "$d"
   python3 "$ROOT/tools/ckpt2image.py" "$ck" "$d/ck.img" > /dev/null 2>&1 && python3 "$FM/tools/ckpt2stub.py" "$ck" "$d/ck.stub" > "$d/stub.log" 2>&1 \
     || { echo "FAIL $n (restore files)"; return; }
-  env ${TM_ENV:-} SIM_MAX_CYCLES=$CYC FPR=$BIN PMU=1 PMU_OUT="$d/p" PMU_INTERVAL=$IV PMU_PCPROF=0 "$TMS" --mode ckpt -w 0 --restore-stub "$d/ck.stub" -c 1000000000 "$ck" > "$d/tm.out" 2> "$d/tm.err"
+  if [ "${MAX_INSTS:-0}" -gt 0 ]; then tm_c="$MAX_INSTS"; else tm_c="1000000000"; fi
+  env ${TM_ENV:-} SIM_MAX_CYCLES=$CYC FPR=$BIN PMU=1 PMU_OUT="$d/p" PMU_INTERVAL=$IV PMU_PCPROF=0 "$TMS" --mode ckpt -w 0 --restore-stub "$d/ck.stub" -c "$tm_c" "$ck" > "$d/tm.out" 2> "$d/tm.err"
   tm_rc=$?
-  SOC_TB_STUB="$d/ck.stub" SOC_TB_FM=1 SOC_TB_SEMIHOST=1 SOC_TB_PMU=1 SOC_TB_PMU_IV=$IV FPR=$BIN perl -e 'alarm 14400; exec @ARGV' "$TB" "$d/ck.img" "$CYC" > "$d/rtl.out" 2> "$d/rtl.err"
+  SOC_TB_STUB="$d/ck.stub" SOC_TB_FM=1 SOC_TB_SEMIHOST=1 SOC_TB_PMU=1 SOC_TB_PMU_IV=$IV SOC_TB_WARMUP_INSTS=0 SOC_TB_ROI_INSTS="${MAX_INSTS:-0}" FPR=$BIN perl -e 'alarm 14400; exec @ARGV' "$TB" "$d/ck.img" "$CYC" > "$d/rtl.out" 2> "$d/rtl.err"
   chk=$(grep -a -o '\[FM\] [0-9]* instructions checked' "$d/rtl.err" | grep -o '[0-9]*' | head -1); bad=$(grep -aE "^\[FM\].*(rtl=|rejects)" "$d/rtl.err" | wc -l | tr -d ' '); sva=$(grep -aE "(%Error:|Assertion failed)" "$d/rtl.err" | wc -l | tr -d ' ')
   if [ "${PMU_CMP:-0}" = 1 ]; then csv="$d/p_series.csv"; else csv=-; fi
   al=$(python3 "$ROOT/scripts/align_check.py" "$d/tm.err" "$csv" "$d/rtl.out" "$d/rtl.err" "$DEF" --bin "$BIN" --skip 1 2>&1)
@@ -34,6 +35,6 @@ one() {
   echo "$al" > "$d/align.txt"; rm -f "$d/ck.img"
   if { [ "$tm_rc" -eq 0 ] || [ "$tm_rc" -eq 3 ]; } && [ "$al_rc" -eq 0 ] && [ "${chk:-0}" -gt 100000 ] && [ "$bad" = 0 ] && [ "$sva" = 0 ] && ! echo "$al" | grep -q "first difference"; then echo "PASS $n checked=$chk"; else echo "FAIL $n tm_rc=$tm_rc align_rc=$al_rc checked=${chk:-none} mismatches=$bad sva=$sva: $(echo "$al" | grep -aE 'first difference|Error|Traceback' | head -1 | cut -c1-110)"; fi
 }
-export -f one; export ROOT OUT TB TMS CYC IV BIN FM DEF PMU_CMP
+export -f one; export ROOT OUT TB TMS CYC MAX_INSTS IV BIN FM DEF PMU_CMP
 if [ -n "${SEGS:-}" ]; then for s in $SEGS; do ls "$CK"/ckpt_special_${s}_*.gz; done; else ls "$CK"/ckpt_special_s*.gz; fi | xargs -P "${JOBS:-2}" -I{} bash -c 'one {}' | sort | tee "$OUT/summary.txt"
 echo "== $(grep -c '^PASS' "$OUT/summary.txt") PASS, $(grep -c '^FAIL' "$OUT/summary.txt") FAIL"
