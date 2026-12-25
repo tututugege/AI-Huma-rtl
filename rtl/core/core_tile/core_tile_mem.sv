@@ -250,11 +250,18 @@ module core_tile_mem
   );
 
   logic [511:0] ic_resp_data_q;
+  logic [31:0]  pa_rd_resp_data_q;
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      ic_resp_data_q <= 512'd0;
-    end else if (raw_resp_valid[0] && !raw_resp_ready[0]) begin
-      ic_resp_data_q <= ax_rd_resp_data[0];
+      ic_resp_data_q    <= 512'd0;
+      pa_rd_resp_data_q <= 32'd0;
+    end else begin
+      if (raw_resp_valid[0] && !raw_resp_ready[0]) begin
+        ic_resp_data_q <= ax_rd_resp_data[0];
+      end
+      if (raw_resp_valid[1] && !(raw_accepted[1] && (raw_resp_id[1] == raw_accepted_id[1]))) begin
+        pa_rd_resp_data_q <= ax_rd_resp_data[3][31:0];
+      end
     end
   end
 
@@ -278,7 +285,7 @@ module core_tile_mem
   assign ptw_axi_resp_data    = ax_rd_resp_data[2];
   assign pa_rd_accepted       = ad_accepted[1];
   assign pa_rd_resp_valid     = ad_resp_valid[1];
-  assign pa_rd_resp_data      = ax_rd_resp_data[3][31:0];
+  assign pa_rd_resp_data      = pa_rd_resp_data_q;
   assign pa_wr_accepted       = ad_accepted[2];
   assign pa_wr_resp_valid     = ad_resp_valid[2];
 

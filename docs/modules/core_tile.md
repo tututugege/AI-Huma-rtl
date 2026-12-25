@@ -61,7 +61,7 @@ core_tile (纯 clk_core 物理分区)
 | 文件 | 职责 |
 | --- | --- |
 | `rtl/core/core_tile/core_tile.sv` | 477 | 纯 `clk_core` 域物理分区顶层，集成 `u_core` + 本地存储/外设/私有 L2 子系统 |
-| `rtl/core/core_tile/core_tile_mem.sv` | 296 | 4R/2W 主口适配 + `l2_cache` + `axi_cpu_port_adapter` + `ic_resp_data_q` 封装 |
+| `rtl/core/core_tile/core_tile_mem.sv` | 303 | 4R/2W 主口适配 + `l2_cache` + `axi_cpu_port_adapter` + `ic_resp_data_q`/`pa_rd_resp_data_q` 封装 |
 | `rtl/core/core_tile/mem_periph_wrap.sv` | 179 | `EXT_MMIO_EN` 选择仿真 `peripheral_axi` 或真实 64-bit `mem_mmio_axi` + 1 拍响应保持寄存 |
 | `rtl/core/core_tile/mem_mmio_axi.sv` | 234 | 64-bit Full-AXI4 Device-nGnRnE 单拍 MMIO 主口（绕开 LLC） |
 
@@ -96,6 +96,7 @@ core_tile (纯 clk_core 物理分区)
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/batch2-merge`，修复 A-5）：`core_tile_mem.sv` 为通道 1 外设旁路读响应新增 1 拍寄存 `pa_rd_resp_data_q`（与 `u_adapt` 的 `ad_resp_valid[1]` 精确对齐），解决 `u_l2` 在 T 拍弹空 `ext_r_q` 后 T+1 拍 `pa_rd_resp_data` 恒读为 0 的缺陷；0 周期变化。
 - 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下将 `u_core` 的 8 路标准 `rvfi_*` 观测端口透传至 `core_tile` 边界（默认与 `-DSYNTHESIS` 零改动）。
 - 2026-12-25（`rtl/rva23-light`）：`core_tile` / `core_top` / `back_top` 新增 64 位 `clint_mtime` 输入（接 `u_clint.mtime_o` 或仿真外设 `mtime`），进入 `csr` 即打 1 拍寄存为 `R_MTIME`，零外部时序风险。
 - 2026-12-17（`rtl/pf-timely-berti`）：`core_tile` 与 `core_tile_mem` 内部直连 `u_dcache` → `u_l2_subsys/u_l2` 的 27-bit 纯 FF 侧带 `ext_pf_valid`/`ext_pf_line`（不改变 `core_tile` 对外端口）。
