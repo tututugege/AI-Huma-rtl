@@ -174,14 +174,36 @@ module ttg_sram_1rw import ttg_sram_pkg::*; #(
     assign rdata = q_p[WIDTH-1:0];
 
   end else if ((DEPTH == 512) && (WIDTH == 168) && (MASK_W == 1)) begin : g_512x168
-    // L2 Tag+Meta: single 12nm-PDK HS 1RW RF (1p11sasrl128s, LVT periphery)
+    // L2 Tag+Meta (PA32): single 12nm-PDK HS 1RW RF (1p11sasrl128s, LVT periphery)
     sm12_hsrf_512x168 u_macro (
       .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i), .Q(rdata),
       .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
     );
 
-  end else if ((DEPTH == 512) && (WIDTH > 168) && (MASK_W == 1)) begin : g_512x256
-    // L2 Tag+Meta (512x200 under PA36: 1x) & L2 Data (512x512: 2x): 12nm-PDK HS 1RW SRAM (1p11sassl01ms, LVT periphery)
+  end else if ((DEPTH == 512) && (WIDTH > 168) && (WIDTH <= 240) && (MASK_W == 1)) begin : g_512x168_72
+    // L2 Tag+Meta (512x200 under PA36, 1-cycle path): 1x sm12_hsrf_512x168 + 1x sm12_hsrf_512x72_wm (240b >= 200b)
+    // Saves -18.35k um^2 (-19.9%) and recovers +115 ps t_CK2Q (0.520 -> 0.405 ns) vs sm12_hssram_512x256.
+    localparam int HI_W = WIDTH - 168;
+    logic [167:0] q_lo;
+    logic [71:0]  d_hi, wem_hi, q_hi;
+    always_comb begin
+      d_hi           = '0;
+      wem_hi         = '0;
+      d_hi[HI_W-1:0] = wdata_i[168 +: HI_W];
+      wem_hi[HI_W-1:0] = {HI_W{1'b1}};
+    end
+    sm12_hsrf_512x168 u_macro_lo (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(wdata_i[167:0]), .Q(q_lo),
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    sm12_hsrf_512x72_wm u_macro_hi (
+      .CLK(clk), .ME(en_i), .WE(we_i && wmask_i[0]), .ADR(addr_i), .D(d_hi), .WEM(wem_hi), .Q(q_hi),
+      .TEST1(sram_cfg.test1), .TEST_RNM(1'b0), .RME(sram_cfg.rme), .RM(sram_cfg.rm), .LS(1'b0), .BC1(1'b0), .BC2(1'b0)
+    );
+    assign rdata = {q_hi[HI_W-1:0], q_lo};
+
+  end else if ((DEPTH == 512) && (WIDTH > 240) && (MASK_W == 1)) begin : g_512x256
+    // L2 Data (512x512: 2x): 12nm-PDK HS 1RW SRAM (1p11sassl01ms, LVT periphery)
     localparam int NT = (WIDTH + 255) / 256;
     for (genvar t = 0; t < NT; t++) begin : g_t
       localparam int LO = t * 256;

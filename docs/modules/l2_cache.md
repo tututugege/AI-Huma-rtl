@@ -30,8 +30,8 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 76 宏, `ULVT
 | --- | --- | --- |
 | 容量 / 相联度 / 行宽 | 1 MiB / 8 way / 64 B | `BANKS=4`, `SETS=512`, `WAYS=8`（`l2_pkg.sv`） |
 | 地址划分 | `bank = addr[7:6]`、`set = addr[16:8]`（9b）、`tag = addr[35:17]`（`L2_TAG_W = 19`b） | `PA_BITS = 36` 参数化 |
-| Tag+Meta SRAM（每 bank） | `ttg_sram_1rw(512, 200, MASK_W=1, INIT_SWEEP=1)` | 每路 25b `{v,d,pf,pf_bingo,tag[18:0],rrpv[1:0]}`，12nm 商用工艺下映射为 **1 × `512×256` 1RW SRAM 宏**（4 bank 共 4 宏，未来单宏规格 `512×200`） |
-| Data SRAM（每 bank） | 8 路 × `ttg_sram_1rw(512, 512, MASK_W=1, INIT_SWEEP=0)` | 每路 2 × `512x256` 1RW 宏，共 **16 宏/bank**（4 bank 共 64 宏）；总计 `l2_bank` 68 宏 + Bingo PHT 8 宏（`4 × 256x140` 1RW 宏 + `4 × 128x136` 1RW 宏）= **76 宏** |
+| Tag+Meta SRAM（每 bank） | `ttg_sram_1rw(512, 200, MASK_W=1, INIT_SWEEP=1)` | 每路 25b `{v,d,pf,pf_bingo,tag[18:0],rrpv[1:0]}`，12nm 商用工艺下映射为 **1 × `512×168` + 1 × `512×72_wm` 1RW HS RF 宏**（4 bank 共 8 宏，相比临时 `512×256` HS SRAM 省 `−18.35k µm²` 并快 `+115 ps` 1 拍 `t_CK2Q`；未来 VMC 单宏规格 `512×200` HS RF） |
+| Data SRAM（每 bank） | 8 路 × `ttg_sram_1rw(512, 512, MASK_W=1, INIT_SWEEP=0)` | 每路 2 × `512x256` 1RW 宏，共 **16 宏/bank**（4 bank 共 64 宏）；总计 `l2_bank` 72 宏 + Bingo PHT 8 宏（`4 × 256x140` 1RW 宏 + `4 × 128x136` 1RW 宏）= **80 宏** |
 | MSHR / VQD（每 bank） | 6 MSHR（`ptw_res=1`, `pf_res=1`, `pf_max_inflight=4`）/ 4 VQD | 全局 24 MSHR / 16 VQD |
 | 队列深度（每 bank / 外部预取 / 上游响应） | `ptw_q=8`、`rd_q=8`、`wr_q=4`、`pf_q=8`、`r_out_q=16`、`ext_pf_q=16`；上游响应 `ic_{dem,pf}_q=2×8`、`dc_r_q=16×516b`、`ptw_r_q=2×516b`、`ext_r_q=2×36b`（4b id + 32b data） | 固定硬件循环队列（`ext_pf_q` 复用 `l2_pfq #(.N(16))` 接收 `dcache_pf` 直推 L2 预取，仲裁优先级 `ext_pf_q > BOP > Bingo`；`m=2` PTW 与 `m=3` 外设 MMIO 均至多 1 个在途读，且 `m=3` 响应宽度严格为 32b） |
 | 延迟参数 | `tag_lat = 2`（S0→S1→S2），`data_lat = 3`（3 级返回流水） | 对齐 `AXI_L2Config` |

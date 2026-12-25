@@ -71,7 +71,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 | `ttg_async_fifo.sv` | 153 | 异步 FIFO 原语（Gray 码指针 CDC，供 `axi4_async_bridge` 等使用） |
 | `ttg_icg.sv` | 30 | 统一集成时钟门控原语（负沿锁存 + AND，带 `te_i` = `dft_scan_en` 旁路与 `!rst_n` 复位期间保钟） |
 | `sram/ttg_sram_pkg.sv` | 25 | `SRAM_SWEEP_CYCLES = 4100`、`SRAM_SWEEP_AW = 13`、打包配置 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}` |
-| `sram/ttg_sram_1rw.sv` | 490 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 12nm 商用工艺 LVT 映射，含 PA36 宽 Tag 拼宏：`256x96`→`2×256x64_wm`、`512x74`→`512x72_wm+512x8_wm`、`512x200`→`512x256`、`4096x336`→`2×4096x256_wm`） |
+| `sram/ttg_sram_1rw.sv` | 513 | 单口同步 SRAM 包装（`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 12nm 商用工艺 LVT 映射，含 PA36 宽 Tag 拼宏：`256x96`→`2×256x64_wm`、`512x74`→`512x72_wm+512x8_wm`、`512x200`→`512x168+512x72_wm` HS RF、`4096x336`→`2×4096x256_wm`） |
 | `sram/ttg_sram_1r1w.sv` | 254 | 伪双口同步 SRAM 包装（固定写优先、`rst_sw_addr` 4-state 安全扫零、单写口 `bit_mask`、`SYNTH_SMIC12_SRAM` 真 2P 1R1W RF 映射） |
 | `sram/ttg_rst_sweep.sv` | 31 | 复位展宽：外部复位释放后再保持 `SRAM_SWEEP_CYCLES` 拍，广播 4-state 安全 `sw_addr_o` 并输出 `init_done` |
 
@@ -127,6 +127,7 @@ depth 待测。从代码读出的、未综合验证的情形：
 生成器参数：`gen_cfg.sh` 的 `-DXLEN=64 -DRVC=1 -DFP=1` 以及追加的 `-D<macro>=<val>`；`SIM_SRC`（模型目录）；`lint_chip.sh` 的 `CFG`。模型侧 `config.h` 的 `CFG_*` 宏（`CFG_AGU_SHARED`、`CFG_INT_CLUSTERS`、`CFG_INT_IQ_SIZE`、`CFG_INT_IQ_ENQ_WIDTH`、`CFG_MEM_IQ_SIZE`、`CFG_MEM_IQ_ENQ_WIDTH`、`CFG_FPRF_NUM`、`CFG_FP_IQ_SIZE`、`CFG_PRF_NUM`、`CFG_ROB_NUM` 等）。
 
 ## 10. 变更记录
+- 2026-12-26（Wave 8 0-cycle L2 Tag 宏切换）：`ttg_sram_1rw.sv` 将 PA36 L2 Tag（`512×200, MASK_W=1`）从慢速 HS SRAM `1 × 512×256`（`23,064 µm²`, `t_CK2Q=0.520 ns`）切回现成 12nm HS RF 组合 **`1 × 512×168 + 1 × 512×72_wm`**（`18,477 µm²/bank`, `t_CK2Q=0.405 ns`），4 bank 严格 0 周期净省 `-18.35k µm²` 并挽回 `+115 ps` 1 拍访问裕量（未来 VMC 生成专用 `512×200` HS RF 后可进一步收为单宏）。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：① `harness/tools/gen_cfg_pkg.py` 与 `make cfg` 导出 `PA_BITS = 36`、`PPN_BITS = 24`、`PA_LINE_BITS = 30`、`RAM_SIZE = 62 GiB` 及 `ICACHE_TAG_BITS = DCACHE_TAG_BITS = 24`（`ttg_cfg_pkg.sv` 共 178 个 `localparam`）；② `ttg_sram_1rw.sv` 在 `` `ifdef SYNTH_SMIC12_SRAM `` 中新增 4 组 PA36 Tag SRAM 宽度可组合映射：L1D Tag `256×96 MASK_W=4` → `2 × 256×64_wm`（各承载 2 路×24b）；L2TLB STLB `512×74` → `512×72_wm + 512×8_wm`；L2 Tag `512×200` → `1 × 512×256`；L3 Tag `4096×336` → `2 × 4096×256_wm`。
 - 2026-12-15（`rtl/tapeout-hier`）：① `ttg_sram_pkg.sv` 新增打包结构体 `sram_cfg_t`（`rm[3:0]`、`rme`、`test1`）与安全静态默认常量 `DEFAULT_SRAM_CFG = '{rm: 4'b0010, rme: 1'b0, test1: 1'b0}`；② `ttg_sram_1rw.sv` / `ttg_sram_1r1w.sv` 新增带默认值端口 `input sram_cfg_t sram_cfg = DEFAULT_SRAM_CFG`，在 `` `ifdef SYNTH_SMIC12_SRAM `` 宏例化中替换原写死的 `.RM/.RME/.TEST1` 字面量；③ 新增 `rtl/common/ttg_icg.sv` 统一时钟门控原语（负沿锁存 + AND，含 `te_i` DFT 旁路与 `!rst_n` 保钟）。
 - 2026-11-29 清理 D：新增 `ttg_util_pkg`（`ttg_rob_younger`、`ttg_plru4_touch` / `ttg_plru4_victim`），替换 ISU、EXU、PRF、LSU、DCache、PTW、LLC Bingo 里各自的副本；`scripts/rtl_files.sh` 改为先列 `rtl/common` 下的包，别的包可以 import 它（周期不变）。
