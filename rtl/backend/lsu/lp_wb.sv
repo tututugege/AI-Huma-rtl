@@ -28,6 +28,8 @@ module lp_wb
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                rsv_valid,
   input  logic [PA_BITS-1:0]  rsv_addr,
+  // EXP-121: pure-FF FPU FP writes completing this cycle per write bank (for bank-aware WBP 2-pick)
+  input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank = '0,
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,
@@ -72,7 +74,6 @@ module lp_wb
   logic [SQ-1:0]  sc_vec, st_vec, sc_live, st_live, sc_hi, sc_lo, st_hi, st_lo;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [1:0]     fr_ix [NLD];
-  logic [LQW-1:0] wp_ix [NWBP];
   /* verilator lint_on UNUSEDSIGNAL */
   logic [SQ-1:0]  sc_hi_oh, sc_lo_oh, sc_oh_unrot;
   logic           sc_hi_v, sc_lo_v, sc_any_v;
@@ -107,7 +108,57 @@ module lp_wb
   ttg_onehot_to_idx #(.N(SQ))   u_sc_ix (.onehot(sc_oh_unrot), .idx(sc_idx_unrot));
   lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
-  lp_pickn #(.N(LQ),  .K(NWBP)) u_wp    (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
+
+  // EXP-121 4B x 2W_sh_2fpu bank-aware WBP 2-pick: enforce per-bank FP cap (2 - fpu_due_now_bank[b] - l3_fp_cnt[b])
+  logic [2:0]                       l3_fp_cnt [FPRF_WR_BANK_NUM];
+  logic [FPRF_WR_BANK_NUM-1:0][1:0] fp_b_rem;
+  logic [LQ-1:0]                    wbp_is_fp;
+  logic [1:0]                       wbp_bank [LQ];
+  logic [LQ-1:0]                    wbp_elig0, wbp_elig1;
+  logic [LQ-1:0]                    wp_oh0, wp_oh1;
+  logic                             wp_pv0, wp_pv1;
+  logic [FPRF_WR_BANK_NUM-1:0]      wp0_fp_bank;
+  always_comb begin
+    logic [1:0] bp;
+    logic [2:0] used_b;
+    bp     = 2'd0;
+    used_b = 3'd0;
+    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) l3_fp_cnt[b] = 3'd0;
+    for (int p = 0; p < NLD; p++) begin
+      if (wbd_v[p] && !ldq_q[wbd_idx[p]].pf && !ldq_q[wbd_idx[p]].ma &&
+          (ldq_q[wbd_idx[p]].dest_preg >= PRFW'(FP_TAG_BASE))) begin
+        bp            = ldq_q[wbd_idx[p]].dest_preg[1:0];
+        l3_fp_cnt[bp] = l3_fp_cnt[bp] + 3'd1;
+      end
+    end
+    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+      used_b      = {1'b0, fpu_due_now_bank[b]} + l3_fp_cnt[b];
+      fp_b_rem[b] = (used_b >= 3'(FPRF_WR_BANK_PORTS)) ? 2'd0 : 2'(3'(FPRF_WR_BANK_PORTS) - used_b);
+    end
+    for (int e = 0; e < LQ; e++) begin
+      wbp_is_fp[e] = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
+      wbp_bank[e]  = ldq_q[e].dest_preg[1:0];
+      wbp_elig0[e] = wbp_vec[e] && (!wbp_is_fp[e] || (fp_b_rem[wbp_bank[e]] != 2'd0));
+    end
+  end
+  ttg_first_set #(.N(LQ)) u_wp0 (.req(wbp_elig0), .onehot(wp_oh0), .any(wp_pv0));
+  always_comb begin
+    logic [FPRF_WR_BANK_NUM-1:0] b_ok1;
+    wp0_fp_bank = '0;
+    for (int e = 0; e < LQ; e++) begin
+      if (wp_oh0[e] && wbp_is_fp[e]) wp0_fp_bank[wbp_bank[e]] = 1'b1;
+    end
+    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+      b_ok1[b] = (fp_b_rem[b] >= 2'd2) || ((fp_b_rem[b] == 2'd1) && !wp0_fp_bank[b]);
+    end
+    for (int e = 0; e < LQ; e++) begin
+      wbp_elig1[e] = wbp_elig0[e] && !wp_oh0[e] && (!wbp_is_fp[e] || b_ok1[wbp_bank[e]]);
+    end
+  end
+  ttg_first_set #(.N(LQ)) u_wp1 (.req(wbp_elig1), .onehot(wp_oh1), .any(wp_pv1));
+  assign wp_oh_w[0] = wp_oh0;
+  assign wp_oh_w[1] = wp_oh1;
+  assign wp_pv      = {wp_pv1, wp_pv0};
 
   // W6A: 16x8 unary thermometer-coded (4b >=1..>=4) Kogge-Stone STA picker + parallel group pre-mux.
   // Concatenating st_ord = {st_lo, st_hi} eliminates st_hi_cnt / lo_k / hi-lo combine mux;
@@ -502,6 +553,26 @@ module lp_wb
     assert property (@(posedge clk) disable iff (!rst_n)
       $onehot0({wbd_v[p], wp_here_ctrl[p], kind_sc_ctrl[p]}))
       else $error("[lp_wb] port %0d: non-onehot0 mux select", p);
+  end
+  for (genvar b = 0; b < FPRF_WR_BANK_NUM; b++) begin : g_fp_wr_bank_sva
+    logic [2:0] dbg_wb_fp_b;
+    always_comb begin
+      dbg_wb_fp_b = 3'd0;
+      for (int p = 0; p < NLD; p++) begin
+        if (wb_valid[p] && wb_dest_en[p] && !wb_pf_load[p] && !wb_ma_load[p] &&
+            (wb_dest[p] >= PRFW'(FP_TAG_BASE)) && (wb_dest[p][1:0] == 2'(b))) begin
+          dbg_wb_fp_b = dbg_wb_fp_b + 3'd1;
+        end
+      end
+    end
+    assert property (@(posedge clk) disable iff (!rst_n)
+      ({1'b0, fpu_due_now_bank[b]} + l3_fp_cnt[b]) <= 3'(FPRF_WR_BANK_PORTS))
+      else $error("[lp_wb] bank %0d: fpu_due_now=%0d + l3_fp=%0d > %0d",
+                  b, fpu_due_now_bank[b], l3_fp_cnt[b], FPRF_WR_BANK_PORTS);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      ({1'b0, fpu_due_now_bank[b]} + dbg_wb_fp_b) <= 3'(FPRF_WR_BANK_PORTS))
+      else $error("[lp_wb] bank %0d: fpu_due_now=%0d + total_ld_fp=%0d > %0d",
+                  b, fpu_due_now_bank[b], dbg_wb_fp_b, FPRF_WR_BANK_PORTS);
   end
 `endif
 

@@ -24,6 +24,7 @@ module lp_ldq
   input  lp_l2dec_t           l2a_dec [NLD],
   input  lp_pl2b_t            pl2b [NLD],
   input  lp_l2dec_t           l2b_dec [NLD],
+  input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data = '0,
   input  logic [NLD-1:0]      dcl_valid,
   input  logic [31:0]         dcl_req_id [NLD],
   input  logic [XLEN_BITS-1:0] dcl_data [NLD],
@@ -289,6 +290,7 @@ module lp_ldq
     logic                 l2_v, l2_is_b, rs_v, rs_hit_e, rs_busy_e, ag_we_e;
     logic [EPW-1:0]       l2_ep, rs_ep;
     lp_l2dec_t            l2_dec_e;
+    logic [XLEN_BITS-1:0] l2_fwd_data_e;
     logic [1:0]           rs_rep_e;
     logic [XLEN_BITS-1:0] rs_raw_e;
     logic [NLD-1:0]       tl_tgt, l1_tgt;
@@ -302,6 +304,7 @@ module lp_ldq
       l2_is_b      = 1'b0;
       l2_ep        = '0;
       l2_dec_e     = '0;
+      l2_fwd_data_e = '0;
       rs_v         = 1'b0;
       rs_ep        = '0;
       rs_hit_e     = 1'b0;
@@ -340,10 +343,11 @@ module lp_ldq
           end
         end
         if (pl2b[p].v && (pl2b[p].ldq == LQW'(e)) && (pl2b[p].epoch == q_o[e].epoch)) begin
-          l2_v     = 1'b1;
-          l2_is_b  = 1'b1;
-          l2_ep    = pl2b[p].epoch;
-          l2_dec_e = l2b_dec[p];
+          l2_v          = 1'b1;
+          l2_is_b       = 1'b1;
+          l2_ep         = pl2b[p].epoch;
+          l2_dec_e      = l2b_dec[p];
+          l2_fwd_data_e = l2b_fwd_data[p];
         end
         // dcl_req_id carries {epoch[3:0], 6'(rq_idx)} using LMW = LDQ_IDX_WIDTH = 6
         if (dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] == LMW'(e)) &&
@@ -362,7 +366,7 @@ module lp_ldq
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),
-      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e),
+      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e), .l2_fwd_data(l2_fwd_data_e),
       .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e), .rs_raw(rs_raw_e), .rs_busy(rs_busy_e),
       .wb_go(wb_go[e]), .pipe_st(pipe_st[e]),
       .dcw_st(dcw_st[e]), .wb3_st(wb3_st[e]), .wbp_st(wbp_st[e]),

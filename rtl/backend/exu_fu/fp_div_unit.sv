@@ -42,12 +42,18 @@ module fp_div_unit
   output logic [ROB_IDX_WIDTH-1:0]   done_rob_idx,
   output logic                       done_rob_flag,
   output logic [PRF_IDX_WIDTH-1:0]   done_dest_preg,
-  output logic                       done_dest_en
+  output logic                       done_dest_en,
+  // EXP-121: FDIV next-cycle live bypass & pure-FF bank write accounting
+  output logic                       wb_next,
+  output logic                       due_now_fp,
+  output logic [1:0]                 due_now_bank,
+  output logic                       due_next_fp,
+  output logic [1:0]                 due_next_bank
 );
 
-  logic accept;
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: run used when SYNTH_FPU=1; wb_next/wb_in2 unused by FDIV
-  logic run, unused_wb_next, unused_wb_in2;
+  logic accept, due_now_raw, due_next_raw;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: run used when SYNTH_FPU=1; wb_in2 unused by FDIV
+  logic run, unused_wb_in2;
   /* verilator lint_on UNUSEDSIGNAL */
 
   exu_iter_ctl #(.CW(FP_LAT_W)) u_ctl (
@@ -55,8 +61,8 @@ module fp_div_unit
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
     .en(en), .en_rob_idx(rob_idx), .en_rob_flag(rob_flag),
     .lat_m1(FP_LAT_W'(fp_div_latency(func7) - 1)),
-    .accept(accept), .run(run), .complete(complete), .wb_next(unused_wb_next), .wb_in2(unused_wb_in2),
-        .done_rob_flag(done_rob_flag)
+    .accept(accept), .run(run), .complete(complete), .wb_next(wb_next), .wb_in2(unused_wb_in2),
+    .due_now_raw(due_now_raw), .due_next_raw(due_next_raw), .done_rob_flag(done_rob_flag)
   );
 
   if (!SYNTH_FPU) begin : g_dpi
@@ -101,6 +107,10 @@ module fp_div_unit
     done_rob_idx   = rob_idx_q;
     done_dest_preg = dest_preg_q;
     done_dest_en   = dest_en_q;
+    due_now_fp     = due_now_raw && dest_en_q && (dest_preg_q >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_now_bank   = dest_preg_q[1:0];
+    due_next_fp    = due_next_raw && dest_en_q && (dest_preg_q >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_next_bank  = dest_preg_q[1:0];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) begin

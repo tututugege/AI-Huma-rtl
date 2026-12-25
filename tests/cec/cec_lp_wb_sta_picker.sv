@@ -67,7 +67,7 @@ module cec_lp_wb_sta_picker
     .wbd_v('0), .wbd_idx(wbd_idx), .wbd_hasdata('0), .wbd_data(wbd_data),
     .ldq_q(ldq_q), .ldq_res(ldq_res), .wbp_vec('0),
     .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
-    .rsv_valid(1'b0), .rsv_addr(PA_BITS'(0)),
+    .rsv_valid(1'b0), .rsv_addr(PA_BITS'(0)), .fpu_due_now_bank('0),
     .wb_go(u_wb_go), .wb_go_s(u_wb_go_s), .sc_go(u_sc_go),
     .wp_acc(u_wp_acc), .wp_oh(u_wp_oh),
     .wb_valid(u_wb_v), .wb_diag(u_wb_diag), .wb_result(u_wb_res),

@@ -1,6 +1,7 @@
 [tasks]
 prove_int_pow2
 prove_fp_mod12
+prove_fp_wrap_pow2
 
 [options]
 mode prove
@@ -13,6 +14,7 @@ smtbmc bitwuzla
 plugin -i slang
 prove_int_pow2: read_slang --top ren_free_list_formal -G N=4 -G C=4 -G NUM=16 -G RESV=4 -DFORMAL -DSYNTHESIS ttg_cfg_pkg.sv dis_pkg.sv ren_pkg.sv ttg_onehot_mux.sv ttg_popcount.sv ren_rank.sv ren_free_list.sv ren_free_list_formal.sv
 prove_fp_mod12: read_slang --top ren_free_list_formal -G N=4 -G C=4 -G NUM=12 -G RESV=4 -DFORMAL -DSYNTHESIS ttg_cfg_pkg.sv dis_pkg.sv ren_pkg.sv ttg_onehot_mux.sv ttg_popcount.sv ren_rank.sv ren_free_list.sv ren_free_list_formal.sv
+prove_fp_wrap_pow2: read_slang --top ren_free_list_formal -G N=4 -G C=4 -G NUM=12 -G RESV=4 -G RING_NUM=8 -DFORMAL -DSYNTHESIS ttg_cfg_pkg.sv dis_pkg.sv ren_pkg.sv ttg_onehot_mux.sv ttg_popcount.sv ren_rank.sv ren_free_list.sv ren_free_list_formal.sv
 prep -top ren_free_list_formal
 
 [files]

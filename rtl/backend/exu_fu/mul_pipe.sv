@@ -22,7 +22,12 @@ module mul_pipe
   input  logic                     en,
   input  UOP_T                     en_uop,
   output logic                     complete,
-  output UOP_T                     done_uop
+  output UOP_T                     done_uop,
+  // Pure-FF un-killed pipeline occupancy for EXP-121 4B x 2W_sh_2fpu EXU->LSU bank write accounting
+  output logic                     due_now_v,
+  output UOP_T                     due_now_uop,
+  output logic                     due_next_v,
+  output UOP_T                     due_next_uop
 );
 
   localparam int STAGES = DEPTH - 1;
@@ -47,12 +52,23 @@ module mul_pipe
     complete = surv[STAGES-1];
     done_uop = uop_q[STAGES-1];
 
+    due_now_v    = valid_q[STAGES-1];
+    due_now_uop  = uop_q[STAGES-1];
+
     valid_d[0] = en;
     uop_d[0]   = en_uop;
     for (int s = 1; s < STAGES; s++) begin
       valid_d[s] = surv[s-1];
       uop_d[s]   = uop_q[s-1];
     end
+  end
+
+  if (STAGES >= 2) begin : g_due_next
+    assign due_next_v   = valid_q[STAGES-2];
+    assign due_next_uop = uop_q[STAGES-2];
+  end else begin : g_due_next0
+    assign due_next_v   = 1'b0;
+    assign due_next_uop = '0;
   end
 
   always_ff @(posedge clk) begin

@@ -46,7 +46,12 @@ module fp_pipe_unit
   output logic [ROB_IDX_WIDTH-1:0]   done_rob_idx,
   output logic                       done_rob_flag,
   output logic [PRF_IDX_WIDTH-1:0]   done_dest_preg,
-  output logic                       done_dest_en
+  output logic                       done_dest_en,
+  // Pure-FF un-killed FP writeback due flags & write bank (EXP-121 4B x 2W_sh_2fpu)
+  output logic                       due_now_fp,
+  output logic [1:0]                 due_now_bank,
+  output logic                       due_next_fp,
+  output logic [1:0]                 due_next_bank
 );
 
   logic [63:0] res;
@@ -54,8 +59,9 @@ module fp_pipe_unit
   logic        bad;
   fp_uop_t     en_uop;
   /* verilator lint_off UNUSEDSIGNAL */
-  fp_uop_t     done_uop;
+  fp_uop_t     done_uop, due_now_uop, due_next_uop;
   /* verilator lint_on UNUSEDSIGNAL */
+  logic        due_now_v, due_next_v;
 
   if (!SYNTH_FPU) begin : g_dpi
     fp_core u_core (
@@ -133,12 +139,20 @@ module fp_pipe_unit
     done_rob_flag  = done_uop.rob_flag;
     done_dest_preg = done_uop.dest_preg;
     done_dest_en   = done_uop.dest_en;
+    due_now_fp     = due_now_v && due_now_uop.dest_en &&
+                     (due_now_uop.dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_now_bank   = due_now_uop.dest_preg[1:0];
+    due_next_fp    = due_next_v && due_next_uop.dest_en &&
+                     (due_next_uop.dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_next_bank  = due_next_uop.dest_preg[1:0];
   end
 
   mul_pipe #(.DEPTH(LAT), .UOP_T(fp_uop_t)) u_pipe (
     .clk(clk), .rst_n(rst_n), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
-    .en(en), .en_uop(en_uop), .complete(complete), .done_uop(done_uop)
+    .en(en), .en_uop(en_uop), .complete(complete), .done_uop(done_uop),
+    .due_now_v(due_now_v), .due_now_uop(due_now_uop),
+    .due_next_v(due_next_v), .due_next_uop(due_next_uop)
   );
 
 endmodule

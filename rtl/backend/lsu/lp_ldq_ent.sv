@@ -24,6 +24,7 @@ module lp_ldq_ent
   input  logic                l2_is_b,             // decision comes from L2b (STLF confirm), not L2a
   input  logic [EPW-1:0]      l2_ep,
   input  lp_l2dec_t           l2_dec,
+  input  logic [XLEN_BITS-1:0] l2_fwd_data = '0,   // EXP-121: L2b forward data on FP-bank L2_WBP defer
   // P3b DCache response that targets this entry
   input  logic                rs_v,
   input  logic [EPW-1:0]      rs_ep,
@@ -218,6 +219,10 @@ module lp_ldq_ent
       res_pre = mm_data;
       raw_pre = 1'b0;
     end
+    if (l2_ok && l2_is_b && (l2_dec.act == L2_WBP)) begin
+      res_pre = l2_fwd_data;
+      raw_pre = 1'b0;
+    end
     if (rs_raw_we) begin
       wt3 = RWW'(off_q[OW-1:0]);
     end
@@ -398,6 +403,9 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (l2_ok && !l2_is_b && (l2_dec.act == L2_WBD || l2_dec.act == L2_WBP)) |-> (f_q.pf || f_q.ma))
     else $error("[lp_ldq_ent] l2a WBD/WBP without f_q.pf/ma");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (l2_ok && l2_is_b && (l2_dec.act == L2_WBP)) |-> (f_q.pa_v && !f_q.pf && !f_q.ma))
+    else $error("[lp_ldq_ent] l2b FP-bank WBP defer on invalid/faulting entry");
   assert property (@(posedge clk) disable iff (!rst_n)
     !(rs_ok && rs_hit && rs_busy && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] rs_ok hit+busy on faulting entry");

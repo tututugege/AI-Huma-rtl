@@ -22,6 +22,8 @@ module exu_iter_ctl
   output logic                     complete,
   output logic                     wb_next,
   output logic                     wb_in2,
+  output logic                     due_now_raw,
+  output logic                     due_next_raw,
   output logic                     done_rob_flag
 );
 
@@ -39,6 +41,8 @@ module exu_iter_ctl
     finished      = (cnt_q == '0);
     complete      = live && finished;
     wb_next       = live && (cnt_q == CW'(1));
+    due_now_raw   = busy_q && finished;
+    due_next_raw  = busy_q && (cnt_q == CW'(1));
     accept        = en && !live;
     wb_in2        = live && (cnt_q == CW'(2));
     run           = live && !finished;

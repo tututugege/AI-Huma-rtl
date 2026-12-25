@@ -12,10 +12,11 @@ module ren_free_list_formal
   import ttg_cfg_pkg::*;
   import ren_pkg::*;
 #(
-  parameter int N    = 8,
-  parameter int C    = 8,
-  parameter int NUM  = 32,   // 32 (POW2=1 INT ring) or 24 (POW2=0 non-power-of-2 FP ring!)
-  parameter int RESV = 8
+  parameter int N        = 8,
+  parameter int C        = 8,
+  parameter int NUM      = 32,   // 32 (POW2=1 INT), 24 (POW2=0 mod-24), or 12/RING_NUM=8 (FP160 WRAP_RING POW2=1)
+  parameter int RESV     = 8,
+  parameter int RING_NUM = NUM
 ) (
   input  logic                      clk,
   input  logic                      rst_n,
@@ -31,23 +32,26 @@ module ren_free_list_formal
   input  logic [PRF_IDX_WIDTH-1:0]  ckpt_head
 );
 
-  localparam int CW   = $clog2(C + 1);
-  localparam int SW   = $clog2(N + 1);
-  localparam int PW   = $clog2(NUM);
-  localparam int NL   = NUM / N;
-  localparam bit POW2 = (NUM == (1 << PW));
+  localparam int CW        = $clog2(C + 1);
+  localparam int SW        = $clog2(N + 1);
+  localparam int TAG_W     = $clog2(NUM);
+  localparam int RING_W    = $clog2(RING_NUM);
+  localparam bit WRAP_RING = (RING_NUM < NUM);
+  localparam int PW        = WRAP_RING ? (RING_W + 1) : RING_W;
+  localparam int NL        = RING_NUM / N;
+  localparam bit POW2      = (RING_NUM == (1 << RING_W));
   typedef logic [PW-1:0] ptr_t;
 
   function automatic ptr_t ring_add(input ptr_t p, input ptr_t n);
     logic [PW:0] sum;
     sum = {1'b0, p} + {1'b0, n};
     if (POW2) return sum[PW-1:0];
-    return (sum >= (PW+1)'(NUM)) ? ptr_t'(sum - (PW+1)'(NUM)) : ptr_t'(sum);
+    return (sum >= (PW+1)'(RING_NUM)) ? ptr_t'(sum - (PW+1)'(RING_NUM)) : ptr_t'(sum);
   endfunction
 
   function automatic ptr_t ring_diff(input ptr_t t, input ptr_t h);
     if (POW2) return t - h;
-    return (t >= h) ? (t - h) : ptr_t'(t + ptr_t'(NUM) - h);
+    return (t >= h) ? (t - h) : ptr_t'(t + ptr_t'(RING_NUM) - h);
   endfunction
 
   logic [CW-1:0] reclaim_rank [C];
@@ -68,6 +72,7 @@ module ren_free_list_formal
     .C        (C),
     .NUM      (NUM),
     .RESV     (RESV),
+    .RING_NUM (RING_NUM),
     .TAG_BASE (0),
     .PORT_W   (PRF_IDX_WIDTH)
   ) u_dut (
@@ -96,16 +101,18 @@ module ren_free_list_formal
   always_ff @(posedge clk) f_past_valid <= 1'b1;
 
   // Flat reference memory (synchronized identically to banks, for proving sliding window equivalence!)
-  logic [PW-1:0] ref_mem [NUM];
+  logic [TAG_W-1:0] ref_mem [RING_NUM];
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      for (int i = 0; i < NUM; i++) begin
-        ref_mem[i] <= (i < (NUM - RESV)) ? PW'(RESV + i) : '0;
+      for (int i = 0; i < RING_NUM; i++) begin
+        ref_mem[i] <= (i < (NUM - RESV)) ? TAG_W'(RESV + i) : '0;
       end
     end else begin
       for (int k = 0; k < C; k++) begin
         if (reclaim[k]) begin
-          ref_mem[ring_add(u_dut.tail_q, ptr_t'(reclaim_rank[k]))] <= reclaim_preg[k][PW-1:0];
+          ptr_t wp;
+          wp = ring_add(u_dut.tail_q, ptr_t'(reclaim_rank[k]));
+          ref_mem[wp[RING_W-1:0]] <= reclaim_preg[k][TAG_W-1:0];
         end
       end
     end
@@ -129,17 +136,23 @@ module ren_free_list_formal
     end
     // Non-power-of-2 ring pointer bounds
     if (!POW2) begin
-      assume (ref_ckpt_head < ptr_t'(NUM));
+      assume (ref_ckpt_head < ptr_t'(RING_NUM));
     end
     // Handshake: never pop more than free_count; win_dirty_q guarantees shift_raw==0 on refill cycle
     assume (flush || mispred || walk_active || !shift_en || ({1'b0, shift_raw} <= {1'b0, u_dut.free_count_q}));
     assume (!u_dut.win_dirty_q || flush || mispred || walk_active || !shift_en || (shift_raw == '0));
-    // Ring never overflows NUM (RESV >= 1 arch regs are never in the free list)
-    assume (({1'b0, u_dut.free_count_q} + (PW+1)'(reclaim_total)) < (PW+1)'(NUM));
+    // Ring never overflows RING_NUM (WRAP_RING allows full == RING_NUM; non-wrap requires < RING_NUM)
+    if (WRAP_RING) begin
+      assume (({1'b0, u_dut.free_count_q} + (PW+1)'(reclaim_total)) <= (PW+1)'(RING_NUM));
+      assume (({1'b0, ring_diff(u_dut.tail_q, u_dut.head_commit_q)} + (PW+1)'(reclaim_total)) <= (PW+1)'(RING_NUM));
+      assume (!mispred || !ckpt_hit || (ring_diff(ref_tail_d, ref_ckpt_head) <= ptr_t'(RING_NUM)));
+    end else begin
+      assume (({1'b0, u_dut.free_count_q} + (PW+1)'(reclaim_total)) < (PW+1)'(RING_NUM));
+      assume (({1'b0, ring_diff(u_dut.tail_q, u_dut.head_commit_q)} + (PW+1)'(reclaim_total)) < (PW+1)'(RING_NUM));
+    end
     // On walk_active, shift_raw <= free_count (walk replays live ROB entries <= NUM - RESV)
     assume (!walk_active || ({1'b0, shift_raw} <= {1'b0, u_dut.free_count_q}));
     // Head-commit pointer never overtakes tail (in-flight allocs <= NUM - RESV)
-    assume (({1'b0, ring_diff(u_dut.tail_q, u_dut.head_commit_q)} + (PW+1)'(reclaim_total)) < (PW+1)'(NUM));
     assume ((PW+1)'(alloc_commit_total) <= {1'b0, ring_diff(ref_tail_d, u_dut.head_commit_q)});
   end
 
@@ -160,8 +173,8 @@ module ren_free_list_formal
   always_ff @(posedge clk) begin
     if (rst_n) begin
       if (!POW2) begin
-        a_fl_ptrs_in_range: assert (u_dut.head_q < ptr_t'(NUM) && u_dut.tail_q < ptr_t'(NUM) &&
-                                    u_dut.head_commit_q < ptr_t'(NUM));
+        a_fl_ptrs_in_range: assert (u_dut.head_q < ptr_t'(RING_NUM) && u_dut.tail_q < ptr_t'(RING_NUM) &&
+                                    u_dut.head_commit_q < ptr_t'(RING_NUM));
       end
       a_fl_freecnt_eq:    assert (u_dut.free_count_q == ref_free);
       a_fl_commit_rec_eq: assert (u_dut.free_commit_rec == ref_free_cmt_d);
@@ -170,7 +183,9 @@ module ren_free_list_formal
         assert (u_dut.free_ge_q[k] == (ref_free >= ptr_t'(k)));
       end
       for (int k = 0; k < N; k++) begin
-        assert (u_dut.win_dirty_q || (u_dut.win_tag_q[k] == ref_mem[ring_add(u_dut.head_q, ptr_t'(k))]));
+        ptr_t rp;
+        rp = ring_add(u_dut.head_q, ptr_t'(k));
+        assert (u_dut.win_dirty_q || (u_dut.win_tag_q[k] == ref_mem[rp[RING_W-1:0]]));
       end
       // Exact 1-cycle recovery theorems
       if (f_past_valid && p_rst_n) begin

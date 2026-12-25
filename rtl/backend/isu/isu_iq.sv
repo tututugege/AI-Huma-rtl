@@ -82,6 +82,7 @@ module isu_iq
   output logic [ALU_NUM-1:0]       grant_src2_byp    [NP],
   output logic [NP-1:0]            grant_src1_lsubyp,
   output logic [NP-1:0]            grant_src2_lsubyp,
+  output logic [NP-1:0]            grant_src3_lsubyp,
   output logic [NP-1:0]            grant_src1_wbbyp,
   output logic [NP-1:0]            grant_src2_wbbyp,
   output logic [NP-1:0]            grant_rf_park,
@@ -102,7 +103,7 @@ module isu_iq
   /* verilator lint_off UNUSEDSIGNAL */ // waiver: slot_rr_ret used only by `ifndef SYNTHESIS RR-count SVA
   logic [SIZE-1:0] slot_rr_ret;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [SIZE-1:0] slot_lsubyp1, slot_lsubyp2, slot_wbbyp1, slot_wbbyp2, slot_rf_park;
+  logic [SIZE-1:0] slot_lsubyp1, slot_lsubyp2, slot_lsubyp3, slot_wbbyp1, slot_wbbyp2, slot_rf_park;
   isu_uop_t        slot_uop  [SIZE];
   logic [ALU_NUM-1:0] slot_byp1 [SIZE];
   logic [ALU_NUM-1:0] slot_byp2 [SIZE];
@@ -337,7 +338,7 @@ module isu_iq
     assign slot_fw_ok = '0;
   end
 
-  localparam int BYPW = 2 * ALU_NUM + LSU_LDU_COUNT + 5;
+  localparam int BYPW = 2 * ALU_NUM + LSU_LDU_COUNT + 6;
   localparam int FPCW = 2 + WB_NCLS;
   localparam int FWW  = 1 + INT_W;
   logic [UW-1:0]   slot_bits [SIZE];
@@ -350,7 +351,8 @@ module isu_iq
     logic sf1;
     assign sf1              = |(slot_fp_cls[i][10:4] & fp_free1_cls);
     assign slot_bits[i]     = slot_uop[i];
-    assign slot_byp_bits[i] = {slot_wbbyp2[i], slot_wbbyp1[i], slot_rf_park[i], slot_lsubyp2[i], slot_lsubyp1[i],
+    assign slot_byp_bits[i] = {slot_lsubyp3[i], slot_wbbyp2[i], slot_wbbyp1[i], slot_rf_park[i],
+                               slot_lsubyp2[i], slot_lsubyp1[i],
                                slot_spec_t1[i], slot_byp2[i], slot_byp1[i]};
     assign slot_fpc_bits[i] = {sf1, slot_fpw[i], slot_fp_cls[i]};
     assign slot_fw_bits[i]  = {slot_fw_ok[i], slot_uop[i].dest_preg[INT_W-1:0]};
@@ -425,6 +427,7 @@ module isu_iq
     assign grant_rf_park[p]     = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 2];
     assign grant_src1_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 3];
     assign grant_src2_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 4];
+    assign grant_src3_lsubyp[p] = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 5];
     assign port_cn            = HAS_CANCEL ? (|(sel_onehot[p] & slot_cn)) : 1'b0;
     assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn &&
                                 !((QID == IQ_STD) && (p > 0) && std0_amo_s1);
@@ -658,7 +661,7 @@ module isu_iq
   localparam bit IMM_SEXT_Q   = IS_MEM_Q;
 
   isu_iq_store #(
-    .SIZE(SIZE), .DW(DW), .NP(NP), .HAS_RF_PARK(QID != IQ_FP),
+    .SIZE(SIZE), .DW(DW), .NP(NP), .HAS_RF_PARK(1'b1),
     .HAS_DEST(HAS_DEST_Q), .HAS_SRC2(HAS_SRC2), .HAS_SRC3(HAS_SRC3),
     .HAS_FTQ(HAS_FTQ_Q), .HAS_STQ(HAS_STQ_Q), .HAS_LDQ(HAS_LDQ_Q),
     .HAS_CSR(HAS_CSR_Q), .HAS_ATOMIC(HAS_ATOMIC_Q), .HAS_FUNC7(HAS_FUNC7_Q),
@@ -693,12 +696,12 @@ module isu_iq
     .slot_cn(slot_cn),
     .slot_uop(slot_uop),
     .slot_byp1(slot_byp1), .slot_byp2(slot_byp2),
-    .slot_lsubyp1(slot_lsubyp1), .slot_lsubyp2(slot_lsubyp2),
+    .slot_lsubyp1(slot_lsubyp1), .slot_lsubyp2(slot_lsubyp2), .slot_lsubyp3(slot_lsubyp3),
     .slot_wbbyp1(slot_wbbyp1), .slot_wbbyp2(slot_wbbyp2), .slot_rf_park(slot_rf_park),
     .slot_spec_t1(slot_spec_t1));
 
   // ---- registered occupancy & capped ready_num (1-cycle grant_free_q, NP-bit RR-park count, 1-cycle flush_br_q) ----
-  localparam bit HAS_RF_PARK_Q = (QID != IQ_FP);
+  localparam bit HAS_RF_PARK_Q = 1'b1;
   localparam int DW_CW = $clog2(DW + 1);
   localparam int NP_CW = $clog2(NP + 1);
   logic [DW_CW-1:0]         enq_cnt;

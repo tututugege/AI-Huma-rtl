@@ -9,6 +9,13 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C comp
 
 # lsu 设计文档
 
+> **2026-12-26 `rtl/fp160-banked`（EXP-121 `4B×2W_sh_2fpu` 共享分 bank 浮点写口流控）**：
+> - `lsu.sv` / `lp_core.sv` / `lp_wb.sv` 新增纯 FF 输入 `fpu_due_now_bank[4]` 与 `fpu_due_next_bank[4]`（每 bank `0..2`，来自 `exu` 真实写回 FP 的 FMA/FMISC/I2F/FDIV）；
+> - **L3 准入每 bank 浮点写配额（`lp_core.sv`，面向下拍写回，不改动 `lp_l2.sv` 端口以保持 `cec_lp_l2` 100% 证明不变）**：对非故障浮点 load（`!pf && !ma && dest_preg[8]`，写 bank `b = dest_preg[1:0]`），按 `bcap_next[b] = max(0, 2 - fpu_due_next_bank[b])` 以 `L2b (p=0..3) > L2a DCache hit (p=0..3)` 优先级核放进 L3，超额项延后至 `L_WBP`：
+>   - L2b 超额延后：`wbd_l2b_ep[p]` 清 0（抑制 L2b 唤醒，并释放口 `p` 供 L2a `PL12_TLB_PF` 或 `rs_dir[p]` 使用），将 `fwd_data[p]` 传入 `lp_ldq` / `lp_ldq_ent` 在 `l2_ok && l2_is_b && l2_dec.act == L2_WBP` 时锁存进 `f_q.result`（`res_raw <= 0`）；
+>   - L2a DCache 命中超额延后：置 `rs_busy_eff[p]` 并屏蔽 `wbd_v_eff[p]`，复用既有 `rs_raw_we` + `st3 = LS_WBP` 锁存与 `lp_wake` L1/L2a 推测取消；
+> - **WBP 排空每 bank 浮点写配额（`lp_wb.sv`，面向本拍写回）**：L3 寄存项无条件发射并扣减本拍各 bank 余量 `b_rem[b] = max(0, max(0, 2 - fpu_due_now_bank[b]) - l3_cnt[b])`；两级 `ttg_first_set` 从 `wbp_vec` 择优取最多 `NWBP = 2` 项（非故障浮点项受 `b_rem[b]` 门控，第 0 路选出浮点项时实时扣减第 1 路同 bank 资格），与 `trace-model` `LsuPipeWriteback.cpp` 逐拍位精确一致。
+
 > **2026-12-24 `rtl/w7c-prf-exu`（Wave 7 W7-C：Wall #5b RR 级 `lp_ldmeta` 预读 + `lp_wake` 预测器并行索引，0 周期变化）**：
 > - `lsu` / `lp_core` / `lp_ldmeta`（`USE_RR_PRE=1`）新增 RR 级纯 FF 输入 `rr_ld_ldq_idx / rob_idx / rob_flag [NLD]`（来自 `u_iss_rr` 口 `6..9`）：提前 1 拍在 RR 级完成 64:1 `meta_q` 读出与 9-bit ROB 号比对，锁存为 `pre_meta_q[NLD]`（`pc/mdp/ss_v/ssid`）与 `pre_match_q[NLD]`（附 SVA 逐拍比对原 64:1 读出恒等）；EX 级 `ag_acc[p] = agl[p].v && pre_match_q[p]`（1 级门）且 `ag_meta[p]` 为纯 FF，彻底移除 EX 级 `u_ldmeta` 64:1 MUX 与 9-bit 比较器；
 > - `lp_wake` 新增纯 FF 输入 `ag_pc8[NLD]`，将 256:1 `l1_hit_pred_q` 预测器索引由 `l1[p].pc8` 改为直连 `ag_pc8[p]`（重放路径 `l1[p].replay` 恒短路为 1，0 周期等价），使 `l1_hit_pred_q` 与 `lp_l1` 完全并行。
@@ -71,7 +78,7 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C comp
 | 入 | `dcache2lsu_load_resps_valid / _req_id / _data / _replay [LSU_LDU_COUNT]` | DCache load 响应（`req_id[31]==1` 属路由块，LSU 忽略） |
 | 入 | `dcache2lsu_store_resps_valid / _req_id / _replay [DCACHE_STORE_PORTS]` | DCache 64B 整行 store 响应（`req_id` 为 WCB 槽号） |
 | 入 | `dcache2lsu_mshr_fill / _fill_line`、`dcache2lsu_load_retry_busy`、`store_retry_busy` | MSHR 填充唤醒与各口隐藏重试忙位 |
-| 入 | `peripheral_resp_is_mmio / _ready / _mmio_rdata` | 外设响应与就绪 |
+| 入 | `fpu_due_now_bank[4]`、`fpu_due_next_bank[4]`（各 2-bit） | 来自 `exu` 的纯 FF 本拍 / 下拍各写 bank FPU 浮点写回计数（`0..2`，用于 L3 准入与 WBP 排空配额） |
 | 出 | `lsu2dis_stq_tail / _tail_flag / _stq_free [6:0] / _ldq_free [6:0]`、`lsu2dis_ldq_alloc_valid / _idx [DECODE_WIDTH]` | STQ / `lp_ldmeta` 空闲与分配槽视图（纯 FF 输出） |
 | 出 | `lsu2rob_committed_store_pending` | `(ccount_q != '0) || wcb_any_valid` |
 | 出 | `lsu2iss_wake_valid / _wake_preg [NWK]`、`lsu2iss_cancel_valid / _cancel_preg [NLD]`、`lsu2iss_rq_active [5:0]` | 14 路消费者唤醒、取消及 `ReplayQueue[24]` 占用信用 |
@@ -187,6 +194,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
+- **2026-12-26（`rtl/fp160-banked`，EXP-121 `4B×2W_sh_2fpu`）**：`lsu.sv`/`lp_core.sv`/`lp_ldq.sv`/`lp_ldq_ent.sv`/`lp_wb.sv` 接入纯 FF `fpu_due_{now,next}_bank[4]`，在 `lp_core.sv` 实现 L2b 优先于 L2a DCache 命中的 L3 每 bank 浮点写配额准入（保持 `lp_l2.sv` 端口不变以兼容 `cec_lp_l2`，超额 L2b 将 `fwd_data` 锁入 `lp_ldq_ent` `f_q.result` 并抑制 L2b 唤醒，超额 L2a 复用 `rs_raw_we` 与 L1/L2a 取消路径）与 `lp_wb.sv` 两级 bank 感知 `ttg_first_set` WBP 排空仲裁（`cec_lp_wb_sta_picker.sv` 同步接入零默认端口）。
 - **2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）**：`lp_pkg` / `lsu` / `lp_core` / `lp_l1` / `lp_l1b` / `lp_l2` / `lp_cam` / `lp_ldq` / `lp_ldq_ent` / `lp_rawq` / `lp_stq` / `lp_stq_ent` / `lp_wcb` / `lp_wk` / `lp_ms` / `lp_unc` / `lp_rsv` / `lsu_lrsc` 全面参数化至 `PA_BITS = 36`、`PA_ADJ_W = 33`、`LINEW = 30`（`PA[35:6]`）；`lp_ldq_ent` / `lp_stq_ent` / `lp_rawq` / `lp_wcb` / `lsu_lrsc` 全部地址路径、STLF/RAW 违例比较与 MMIO 边界断言统一使用 `PA_BITS`（零硬编码 `32`）。
 - **2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）**：新增轻量 Load/Store/AMO 地址非对齐异常检测（`cause=4/6`，对齐 OpenSBI trap-and-emulate 与 Spike）：`lp_l1.sv` 在 AGU 到达侧对 `vaddr[2:0]` 与 `func3[1:0]` 做 3 门自然对齐检查（`lh/sh`: `va[0]`、`lw/flw/sw/fsw/lr.w/sc.w/amo*.w`: `|va[1:0]`、`ld/fld/sd/fsd/lr.d/sc.d/amo*.d`: `|va[2:0]`），非对齐时门控 DTLB 请求并复用现有 `PL12_TLB_PF` / `wbp` 故障完成路径（零 DTLB/DCache/MMIO 副作用）；`lp_ldq_ent` / `lp_stq_ent` 各增 1-bit `ma` 标志（`lp_stq_t` 放于高位 MSB，不改变 `core_tb.cpp` 低位解包偏移），经 `lp_wb` / `lp_core` / `lsu` 新增 `lsu2exe_wb_uop_misalign_load` / `lsu2exe_wb_uop_misalign_store` / `lsu2exe_sta_wb_uop_misalign_store` 输出送往 EXU→ROB→CSR。
 - **2026-12-24（`rtl/w7b-lsu-cam`，Wave 7 W7-B + W7-B2）**：严格 0 周期突破 Wave 6 `core_tile` DC `u_lsu` 全部内部关键墙：① `lp_cam` 利用代数恒等式将晚到的 `spec_ok`（`lp_rawq/can_spec`）外提至根部（`use_unk = !spec_ok && root1.u` + 并行最年轻 `raw_unk` 查找），`lp_l2` 预计算 `dec_a_nocam` 末级单级门控 `cand_v`；② `lp_out` 将 `64→6` 替换为 8×8 6b 一元温度计 3 级 Kogge-Stone 前缀树 + 组内并行局部 3b 索引；③ `W7-B2` 斩断新暴露的 `1.10 ns` reg2reg 双顶路径：`lp_ptr` 预寄存 64b 独热 `head_oh_q` 供 `lp_wcb` 零译码线旋转提取控制/标签及 `ev_ret` 2 级生成，`lp_wk` 将晚到 `ev_ret` 外提出 `stlf_confirm_pre_s` 并彻底解耦 `o.res_set`/`f_q.result`（SVA 守护 `(ev_sta_w & ev_ret) == '0`），`lp_ldq_ent`/`lp_ldq` 预寄存 `is_empty_q` 并以 3×8 4b 一元温度计 `24→4` 选择器 + 非重放 `ag_rq_oh` 直连旁路取代 `u_rq_free` 5 级二进制加法树与 `l1.ldq` 5b 比较器回环。验证：`lp_wcb_eq` 200k×2 + `w7b_lsu_cam_eq` 100k×2 + 4/4 FI PASS、`doc_lint=0`、`lint=0`、`fm_gate` 82/82 PASS（0 周期差）；Wave 6 `lsu_char` Tier-2c DC TNS `−15,775.96 → −12,325.72 ns`（**`+3,450.2 ns` / `-21.9%`**）、Area `194,873.7 µm²`、DRC `1/1/1`，`pl12_q[rawq_idx]→u_cam→u_ldq`、`u_out→lsu2dis_ldq_alloc_idx`、`head_tag_q→u_wcb→f_q[result]` 与 `st_q→u_rq_free→f_q[result]` 在 Top-20 全部清零。

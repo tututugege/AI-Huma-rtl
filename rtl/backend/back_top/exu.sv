@@ -8,6 +8,7 @@ module exu
   import exu_fu_pkg::*;
   import exu_ctrl_pkg::*;
   import fp_pkg::*;
+  import ttg_util_pkg::ttg_rob_younger;
 (
   input  logic clk,
   input  logic rst_n,
@@ -64,7 +65,12 @@ module exu
   output logic [FTQ_OFFSET_WIDTH-1:0] exu2id_ftq_offset,
   output logic [XLEN_BITS-1:0] exu2id_br_pc,
   output logic exu2id_br_is_rvc,
-  output logic exu2id_br_taken
+  output logic exu2id_br_taken,
+  // EXP-121: pure-FF FPU bank writeback due counts (to LSU) & next-cycle FDIV live bypass (to iss_rr_reg)
+  output logic [1:0]               exu_fpu_due_now_bank  [FPRF_WR_BANK_NUM],
+  output logic [1:0]               exu_fpu_due_next_bank [FPRF_WR_BANK_NUM],
+  output logic                     exu_fdiv_byp_next_v,
+  output logic [PRF_IDX_WIDTH-1:0] exu_fdiv_byp_next_preg
 );
 
   // ---- functional-unit side of exu_ctrl
@@ -140,6 +146,10 @@ module exu
   logic [N_FPU-1:0] exu2fu_fp_dest_en;
   logic [ROB_IDX_WIDTH-1:0] exu2fu_fp_rob_idx [N_FPU];
   logic [N_FPU-1:0] exu2fu_fp_rob_flag;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: only LAT=2 FP units (FMISC/I2F) consume exu2fu_fp_occ_*
+  logic [N_FPU-1:0] exu2fu_fp_occ_fp;
+  logic [1:0]       exu2fu_fp_occ_bank [N_FPU];
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // ---- exu_ctrl: slots, port arbitration, write-back / bypass / ROB / LSU / CSR / branch outputs
   exu_ctrl u_ctrl (
@@ -261,7 +271,9 @@ module exu
     .exu2fu_fp_dest_preg(exu2fu_fp_dest_preg),
     .exu2fu_fp_dest_en(exu2fu_fp_dest_en),
     .exu2fu_fp_rob_idx(exu2fu_fp_rob_idx),
-    .exu2fu_fp_rob_flag(exu2fu_fp_rob_flag)
+    .exu2fu_fp_rob_flag(exu2fu_fp_rob_flag),
+    .exu2fu_fp_occ_fp(exu2fu_fp_occ_fp),
+    .exu2fu_fp_occ_bank(exu2fu_fp_occ_bank)
   );
 
   // ---- single-cycle FUs (combinational, no ready/consume), one instance per unit ----
@@ -346,12 +358,19 @@ module exu
   assign exe2iss_div_wake_valid = !rob_bcast_flush && div_wake_valid[0];
   assign exe2iss_div_wake_preg  = div_wake_preg[0];
 
+  logic [N_FPU-1:0]         fp_due_now_v, fp_due_next_v;
+  logic [1:0]               fp_due_now_b  [N_FPU];
+  logic [1:0]               fp_due_next_b [N_FPU];
+  logic [N_FPU-1:0]         fp_fdiv_byp_v;
+  logic [PRF_IDX_WIDTH-1:0] fp_fdiv_byp_p [N_FPU];
+
   for (genvar r = 0; r < N_FPU; r++) begin : g_unit
     localparam int KIND = xc_fu_kind(xc_fp_fu(r));
     logic [63:0] fresult;
     assign fu_fp_result[r] = XLEN_BITS'(fresult);
     assign fu_fp_fresult[r] = fresult;
     if (KIND == XC_K_FDIV) begin : g_div
+      logic fdiv_wb_next, fdiv_next_killed;
       fp_div_unit u_fp (
         .clk(clk), .rst_n(rst_n), .en(exu2fu_fp_en[r]),
         .flush_all(exu2fu_flush_all), .flush_br(exu2fu_flush_br),
@@ -364,11 +383,25 @@ module exu
         .complete(fu_fp_complete[r]), .fresult(fresult),
         .fflags(fu_fp_fflags[r]), .illegal(fu_fp_illegal[r]),
         .done_rob_idx(fu_fp_rob_idx[r]), .done_rob_flag(fu_fp_rob_flag[r]),
-        .done_dest_preg(fu_fp_dest_preg[r]), .done_dest_en(fu_fp_dest_en[r])
+        .done_dest_preg(fu_fp_dest_preg[r]), .done_dest_en(fu_fp_dest_en[r]),
+        .wb_next(fdiv_wb_next),
+        .due_now_fp(fp_due_now_v[r]), .due_now_bank(fp_due_now_b[r]),
+        .due_next_fp(fp_due_next_v[r]), .due_next_bank(fp_due_next_b[r])
       );
+      assign fdiv_next_killed = exu2id_mispred && !rob_bcast_flush &&
+                                ttg_rob_younger(fu_fp_rob_idx[r], fu_fp_rob_flag[r],
+                                                exu2id_redirect_rob_idx, exu2id_redirect_rob_flag);
+      assign fp_fdiv_byp_v[r] = fdiv_wb_next && !fdiv_next_killed && fu_fp_dest_en[r] &&
+                                (fu_fp_dest_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+      assign fp_fdiv_byp_p[r] = fu_fp_dest_preg[r];
     end else begin : g_pipe
+      localparam int U_LAT = (KIND == XC_K_FMA) ? FP_FMA_LAT : (KIND == XC_K_FMISC) ? FP_MISC_LAT : FP_I2F_LAT;
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: LAT=2 units use slot exu2fu_fp_occ_* instead of pipe due_next
+      logic pipe_due_next_v;
+      logic [1:0] pipe_due_next_b;
+      /* verilator lint_on UNUSEDSIGNAL */
       fp_pipe_unit #(
-        .LAT((KIND == XC_K_FMA) ? FP_FMA_LAT : (KIND == XC_K_FMISC) ? FP_MISC_LAT : FP_I2F_LAT),
+        .LAT(U_LAT),
         .MODE((KIND == XC_K_FMA) ? 0 : (KIND == XC_K_FMISC) ? 1 : 2)
       ) u_fp (
         .clk(clk), .rst_n(rst_n), .en(exu2fu_fp_en[r]),
@@ -382,10 +415,47 @@ module exu
         .complete(fu_fp_complete[r]), .fresult(fresult),
         .fflags(fu_fp_fflags[r]), .illegal(fu_fp_illegal[r]),
         .done_rob_idx(fu_fp_rob_idx[r]), .done_rob_flag(fu_fp_rob_flag[r]),
-        .done_dest_preg(fu_fp_dest_preg[r]), .done_dest_en(fu_fp_dest_en[r])
+        .done_dest_preg(fu_fp_dest_preg[r]), .done_dest_en(fu_fp_dest_en[r]),
+        .due_now_fp(fp_due_now_v[r]), .due_now_bank(fp_due_now_b[r]),
+        .due_next_fp(pipe_due_next_v), .due_next_bank(pipe_due_next_b)
       );
+      assign fp_due_next_v[r] = (U_LAT == 2) ? exu2fu_fp_occ_fp[r]   : pipe_due_next_v;
+      assign fp_due_next_b[r] = (U_LAT == 2) ? exu2fu_fp_occ_bank[r] : pipe_due_next_b;
+      assign fp_fdiv_byp_v[r] = 1'b0;
+      assign fp_fdiv_byp_p[r] = '0;
     end
   end
+
+  // Aggregate pure-FF per-write-bank FPU due counts (only real FP-writeback FUs: FMA/FMISC/I2F/FDIV, NO AGU!)
+  always_comb begin
+    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+      logic [3:0] cn_now, cn_nxt;
+      cn_now = '0;
+      cn_nxt = '0;
+      for (int r = 0; r < N_FPU; r++) begin
+        if (fp_due_now_v[r]  && (fp_due_now_b[r]  == 2'(b))) cn_now = cn_now + 4'd1;
+        if (fp_due_next_v[r] && (fp_due_next_b[r] == 2'(b))) cn_nxt = cn_nxt + 4'd1;
+      end
+      exu_fpu_due_now_bank[b]  = (cn_now >= 4'd2) ? 2'd2 : cn_now[1:0];
+      exu_fpu_due_next_bank[b] = (cn_nxt >= 4'd2) ? 2'd2 : cn_nxt[1:0];
+    end
+    exu_fdiv_byp_next_v    = |fp_fdiv_byp_v;
+    exu_fdiv_byp_next_preg = '0;
+    for (int r = 0; r < N_FPU; r++) begin
+      if (fp_fdiv_byp_v[r]) exu_fdiv_byp_next_preg = exu_fdiv_byp_next_preg | fp_fdiv_byp_p[r];
+    end
+  end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) if (rst_n) begin
+    assert ($countones(fp_due_now_v) <= FPRF_FPU_WR_PORTS)
+      else $error("[exu] pure-FF fp_due_now_v count=%0d > FPRF_FPU_WR_PORTS=%0d",
+                  $countones(fp_due_now_v), FPRF_FPU_WR_PORTS);
+    assert ($countones(fp_due_next_v) <= FPRF_FPU_WR_PORTS)
+      else $error("[exu] pure-FF fp_due_next_v count=%0d > FPRF_FPU_WR_PORTS=%0d",
+                  $countones(fp_due_next_v), FPRF_FPU_WR_PORTS);
+  end
+`endif
 
 endmodule
 

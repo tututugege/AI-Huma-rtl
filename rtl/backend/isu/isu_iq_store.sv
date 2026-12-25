@@ -99,6 +99,7 @@ module isu_iq_store
   output logic [ALU_NUM-1:0]       slot_byp2    [SIZE],
   output logic [SIZE-1:0]          slot_lsubyp1,
   output logic [SIZE-1:0]          slot_lsubyp2,
+  output logic [SIZE-1:0]          slot_lsubyp3,
   output logic [SIZE-1:0]          slot_wbbyp1,
   output logic [SIZE-1:0]          slot_wbbyp2,
   output logic [SIZE-1:0]          slot_rf_park,
@@ -903,21 +904,32 @@ module isu_iq_store
     /* verilator lint_off UNUSEDSIGNAL */  // waiver: rf_rr_d unused when HAS_RF_PARK == 0 (IQ_FP)
     logic [NP-1:0] rf_rr_d;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic s1_lsubyp, s2_lsubyp, need_rf_park;
+    logic s1_lsubyp, s2_lsubyp, s3_lsubyp, need_rf_park;
 
     for (genvar p = 0; p < NP; p++) begin : g_gp
       assign grant_port_oh[p] = granted_by_port[p][i];
     end
     assign s1_lsubyp = |spec1_t1_q;
     assign s2_lsubyp = HAS_SRC2 ? (|spec2_t1_v) : 1'b0;
-    if (HAS_RF_PARK) begin : g_rf_park
-      logic s1_rf, s2_rf, s1_int_ok, s2_int_ok, wb_s1_slow, wb_s2_slow;
+    assign s3_lsubyp = HAS_SRC3 ? (|spec3_t1_v) : 1'b0;
+    if (HAS_RF_PARK && IS_FP_CFG) begin : g_rf_park_fp
+      // EXP-121 2B x 4R banked FP PRF: IQ_FP parks whenever any enabled FP source is not L1-LSU bypassed
+      logic s1_fp_rf, s2_fp_rf, s3_fp_rf;
+      assign s1_fp_rf       = uop.src1_en && uop.src1_fp && !s1_lsubyp;
+      assign s2_fp_rf       = uop.src2_en && uop.src2_fp && !s2_lsubyp;
+      assign s3_fp_rf       = uop.src3_en && !s3_lsubyp;
+      assign need_rf_park   = s1_fp_rf || s2_fp_rf || s3_fp_rf;
+      assign slot_wbbyp1[i] = 1'b0;
+      assign slot_wbbyp2[i] = 1'b0;
+    end else if (HAS_RF_PARK) begin : g_rf_park
+      logic s1_rf, s2_rf, s2_fp_rf, s1_int_ok, s2_int_ok, wb_s1_slow, wb_s2_slow;
       logic wbbyp1_q, wbbyp1_d, wbbyp2_q, wbbyp2_d;
       assign s1_int_ok = uop.src1_en && (uop.src1_preg != '0) && (uop.src1_preg < PRF_IDX_WIDTH'(PRF_NUM));
       assign s2_int_ok = HAS_SRC2 && uop.src2_en && (uop.src2_preg != '0) && (uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM));
       assign s1_rf = s1_int_ok && !(|slot_byp1[i]) && !s1_lsubyp;
       assign s2_rf = s2_int_ok && !(|slot_byp2[i]) && !s2_lsubyp;
-      assign need_rf_park = s1_rf || s2_rf;
+      assign s2_fp_rf = IS_STD_CFG && uop.src2_en && uop.src2_fp && !s2_lsubyp;
+      assign need_rf_park = s1_rf || s2_rf || s2_fp_rf;
       always_comb begin
         wb_s1_slow = 1'b0;
         wb_s2_slow = 1'b0;
@@ -1083,6 +1095,7 @@ module isu_iq_store
     assign slot_spec_t1[i] = spec_t1_w;
     assign slot_lsubyp1[i] = s1_lsubyp;
     assign slot_lsubyp2[i] = s2_lsubyp;
+    assign slot_lsubyp3[i] = s3_lsubyp;
     assign slot_rf_park[i] = need_rf_park;
 
 `ifndef SYNTHESIS

@@ -49,7 +49,7 @@ module cec_lp_ldq_unary_picker
     .clk(clk), .rst_n(rst_n), .flush(1'b0), .mispred(1'b0),
     .dec_rob_idx('0), .dec_rob_flag(1'b0),
     .mm_go(1'b0), .mm_idx('0), .mm_data('0),
-    .pl12(pl12), .l2a_dec(l2a_dec), .pl2b(pl2b), .l2b_dec(l2b_dec),
+    .pl12(pl12), .l2a_dec(l2a_dec), .pl2b(pl2b), .l2b_dec(l2b_dec), .l2b_fwd_data('0),
     .dcl_valid('0), .dcl_req_id(dcl_id), .dcl_data(dcl_d), .dcl_replay(dcl_rep),
     .rs_busy('0), .wb_go('0),
     .cam_en('0), .cam_unk('0), .cam_mdp_blk('0), .l2a_rawq_slot(rawq_s),

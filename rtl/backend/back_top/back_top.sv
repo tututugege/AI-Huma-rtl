@@ -4,6 +4,7 @@
 
 module back_top
   import ttg_cfg_pkg::*;
+  import ttg_util_pkg::ttg_rob_younger;
   import front_pkg::ftq_fe_view_t;
   import front_pkg::fe_ftq_s0_t;
   import front_pkg::fe_ftq_s2_t;
@@ -321,6 +322,7 @@ module back_top
   logic [ALU_NUM-1:0]            iss2prf_src2_byp  [ISSUE_WIDTH];
   logic [ISSUE_WIDTH-1:0]        iss2prf_src1_lsubyp;
   logic [ISSUE_WIDTH-1:0]        iss2prf_src2_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        iss2prf_src3_lsubyp;
   logic [ISSUE_WIDTH-1:0]        iss2prf_src1_wbbyp;
   logic [ISSUE_WIDTH-1:0]        iss2prf_src2_wbbyp;
   logic [LSU_LDU_COUNT-1:0]      iss2prf_spec_mask [ISSUE_WIDTH];
@@ -330,7 +332,14 @@ module back_top
   logic [PRF_IDX_WIDTH-1:0]      iss_awake_cancel_preg [ALU_NUM];
 
   // ---- iss_rr_reg -> prf ----
-  localparam int N_INT_RD = 2 * ALU_NUM + LSU_AGU_COUNT + LSU_SDU_COUNT;
+  localparam int N_INT_RD   = 2 * ALU_NUM + LSU_AGU_COUNT + LSU_SDU_COUNT;
+  localparam int N_FP_RD    = 10;
+  localparam int FP_WB_D_N  = 9;
+  localparam int FP_W       = $clog2(FPRF_NUM);
+  localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
+  localparam int FP_RD_LO_N = 8;
+  localparam int FP_RD_HI_N = ((FPRF_NUM / FPRF_RD_BANK_NUM) + FP_RD_LO_N - 1) / FP_RD_LO_N;
+
   logic [ISSUE_WIDTH-1:0]        rr_raw_valid;
   logic [ISSUE_WIDTH-1:0]        rr_valid;
   isu_uop_t                      rr_uop       [ISSUE_WIDTH];
@@ -338,12 +347,24 @@ module back_top
   logic [ALU_NUM-1:0]            rr_src2_byp  [ISSUE_WIDTH];
   logic [ISSUE_WIDTH-1:0]        rr_src1_lsubyp;
   logic [ISSUE_WIDTH-1:0]        rr_src2_lsubyp;
+  logic [ISSUE_WIDTH-1:0]        rr_src3_lsubyp;
   logic [ISSUE_WIDTH-1:0]        rr_src1_wbbyp;
   logic [ISSUE_WIDTH-1:0]        rr_src2_wbbyp;
   logic [N_INT_RD-1:0]           rr_rf_req_valid;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
   logic [ALU_NUM-1:0]            rr_pair_eq;
   logic                          rr_std0_borrow;
+  logic [FP_WB_D_N-1:0]          wb_fp_d_valid;
+  logic [FP_W-1:0]               wb_fp_d_preg [FP_WB_D_N];
+  logic [FP_RD_TOT*FP_RD_LO_N-1:0]       rr_fp_bank_rd_lo;
+  logic [FP_RD_TOT*FP_RD_HI_N-1:0]       rr_fp_bank_rd_hi;
+  logic [FP_RD_TOT-1:0]                  rr_fp_rd_sel [N_FP_RD];
+  logic [ISSUE_WIDTH-1:IQ_STD_PORT_BASE] rr_fp_rf_cancel;
+  logic [N_FP_RD-1:0]                    rr_fp_rf_req_valid;
+  logic [1:0]                    exu_fpu_due_now_bank  [FPRF_WR_BANK_NUM];
+  logic [1:0]                    exu_fpu_due_next_bank [FPRF_WR_BANK_NUM];
+  logic                          exu_fdiv_byp_next_v;
+  logic [PRF_IDX_WIDTH-1:0]      exu_fdiv_byp_next_preg;
   logic [LDQ_IDX_WIDTH-1:0]      rr_ld_ldq_idx  [LSU_LDU_COUNT];
   logic [ROB_IDX_WIDTH-1:0]      rr_ld_rob_idx  [LSU_LDU_COUNT];
   logic [LSU_LDU_COUNT-1:0]      rr_ld_rob_flag;
@@ -620,11 +641,29 @@ module back_top
     .iss2prf_valid(iss2prf_valid), .iss2prf_uop(iss2prf_uop),
     .iss2prf_src1_byp(iss2prf_src1_byp), .iss2prf_src2_byp(iss2prf_src2_byp),
     .iss2prf_src1_lsubyp(iss2prf_src1_lsubyp), .iss2prf_src2_lsubyp(iss2prf_src2_lsubyp),
+    .iss2prf_src3_lsubyp(iss2prf_src3_lsubyp),
     .iss2prf_src1_wbbyp(iss2prf_src1_wbbyp), .iss2prf_src2_wbbyp(iss2prf_src2_wbbyp),
     .iss2prf_spec_mask(iss2prf_spec_mask),
     .iss_awake_wake_valid(iss_awake_wake_valid), .iss_awake_wake_preg(iss_awake_wake_preg),
     .iss_awake_cancel_valid(iss_awake_cancel_valid), .iss_awake_cancel_preg(iss_awake_cancel_preg)
   );
+
+  // EXP-121: next-cycle FP WB-stage tags (5 FPU/I2F ports + 4 LSU LD ports) for ISS pre-arbitrated 2B x 4R FP read
+  localparam int FP_WB_WL [FP_WB_D_N] = '{
+    IQ_ALU_PORT_BASE + 2, IQ_ALU_PORT_BASE + 3,
+    WB_FP_BASE + 0, WB_FP_BASE + 1, WB_FP_BASE + 2,
+    WB_LD_BASE + 0, WB_LD_BASE + 1, WB_LD_BASE + 2, WB_LD_BASE + 3
+  };
+  for (genvar k = 0; k < FP_WB_D_N; k++) begin : g_wb_fp_d
+    localparam int L = FP_WB_WL[k];
+    logic killed;
+    assign killed           = dec_bcast_mispred &&
+                              ttg_rob_younger(exe2prf[L].rob_idx, exe2prf[L].rob_flag,
+                                              dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag);
+    assign wb_fp_d_valid[k] = !rob_flush_q && exe2prf[L].valid && exe2prf[L].dest_en && !killed &&
+                              (exe2prf[L].dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    assign wb_fp_d_preg[k]  = exe2prf[L].dest_preg[FP_W-1:0];
+  end
 
   // ================= iss_rr_reg
   iss_rr_reg u_iss_rr (
@@ -635,14 +674,21 @@ module back_top
     .iss_valid(iss2prf_valid), .iss_uop(iss2prf_uop),
     .iss_src1_byp(iss2prf_src1_byp), .iss_src2_byp(iss2prf_src2_byp),
     .iss_src1_lsubyp(iss2prf_src1_lsubyp), .iss_src2_lsubyp(iss2prf_src2_lsubyp),
+    .iss_src3_lsubyp(iss2prf_src3_lsubyp),
     .iss_src1_wbbyp(iss2prf_src1_wbbyp), .iss_src2_wbbyp(iss2prf_src2_wbbyp),
     .iss_spec_mask(iss2prf_spec_mask),
+    .wb_fp_d_valid(wb_fp_d_valid), .wb_fp_d_preg(wb_fp_d_preg),
+    .fdiv_byp_next_v(exu_fdiv_byp_next_v), .fdiv_byp_next_preg(exu_fdiv_byp_next_preg),
     .rr_raw_valid(rr_raw_valid), .rr_valid(rr_valid), .rr_uop(rr_uop),
     .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp),
     .rr_src1_lsubyp(rr_src1_lsubyp), .rr_src2_lsubyp(rr_src2_lsubyp),
+    .rr_src3_lsubyp(rr_src3_lsubyp),
     .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
     .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
-    .rr_pair_eq(rr_pair_eq), .rr_std0_borrow(rr_std0_borrow)
+    .rr_pair_eq(rr_pair_eq), .rr_std0_borrow(rr_std0_borrow),
+    .rr_fp_bank_rd_lo(rr_fp_bank_rd_lo), .rr_fp_bank_rd_hi(rr_fp_bank_rd_hi),
+    .rr_fp_rd_sel(rr_fp_rd_sel), .rr_fp_rf_cancel(rr_fp_rf_cancel),
+    .rr_fp_rf_req_valid(rr_fp_rf_req_valid)
   );
 
   // ================= prf
@@ -658,9 +704,13 @@ module back_top
     .iss2prf_valid(rr_valid), .iss2prf_uop(rr_uop),
     .iss2prf_src1_byp(rr_src1_byp), .iss2prf_src2_byp(rr_src2_byp),
     .iss2prf_src1_lsubyp(rr_src1_lsubyp), .iss2prf_src2_lsubyp(rr_src2_lsubyp),
+    .iss2prf_src3_lsubyp(rr_src3_lsubyp),
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
     .iss2prf_pair_eq(rr_pair_eq), .iss2prf_std0_borrow(rr_std0_borrow),
+    .iss2prf_fp_bank_rd_lo(rr_fp_bank_rd_lo), .iss2prf_fp_bank_rd_hi(rr_fp_bank_rd_hi),
+    .iss2prf_fp_rd_sel(rr_fp_rd_sel), .iss2prf_fp_rf_cancel(rr_fp_rf_cancel),
+    .iss2prf_fp_rf_req_valid(rr_fp_rf_req_valid),
     .ftq_prf_pc_resp_next_pc(ftq_prf_pc_resp_next_pc),
     .ftq_prf_pc_resp_pc(ftq_prf_pc_resp_pc),
     .ftq_prf_pc_resp_pred_taken(ftq_prf_pc_resp_pred_taken),
@@ -722,7 +772,9 @@ module back_top
     .exu2id_mispred(exu2id_mispred), .exu2id_redirect_pc(exu2id_redirect_pc),
     .exu2id_redirect_rob_idx(exu2id_redirect_rob_idx), .exu2id_redirect_rob_flag(exu2id_redirect_rob_flag),
     .exu2id_ftq_idx(exu2id_ftq_idx), .exu2id_ftq_offset(exu2id_ftq_offset),
-    .exu2id_br_pc(exu2id_br_pc), .exu2id_br_is_rvc(exu2id_br_is_rvc), .exu2id_br_taken(exu2id_br_taken)
+    .exu2id_br_pc(exu2id_br_pc), .exu2id_br_is_rvc(exu2id_br_is_rvc), .exu2id_br_taken(exu2id_br_taken),
+    .exu_fpu_due_now_bank(exu_fpu_due_now_bank), .exu_fpu_due_next_bank(exu_fpu_due_next_bank),
+    .exu_fdiv_byp_next_v(exu_fdiv_byp_next_v), .exu_fdiv_byp_next_preg(exu_fdiv_byp_next_preg)
   );
 
   // ================= csr
@@ -902,6 +954,8 @@ module back_top
     .exe2lsu_sdu_req_uop_rob_idx(exe2lsu_sdu_req_uop_rob_idx),
     .exe2lsu_sdu_req_uop_stq_idx(exe2lsu_sdu_req_uop_stq_idx),
     .exe2lsu_sdu_req_valid(exe2lsu_sdu_req_valid),
+    .exu_fpu_due_now_bank(exu_fpu_due_now_bank),
+    .exu_fpu_due_next_bank(exu_fpu_due_next_bank),
     .rob_commit_uop_amo_op(rob_commit_uop_amo_op),
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
