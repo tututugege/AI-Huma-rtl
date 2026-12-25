@@ -45,6 +45,12 @@ module csr
   output logic [XLEN_BITS-1:0] csr_status_mstatus,
   output logic [XLEN_BITS-1:0] csr_status_satp,
   output logic [1:0]  csr_status_privilege
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  output logic [XLEN_BITS-1:0] rvfi_csr_regs [NREG]
+`endif
+`endif
 );
 
   logic [XLEN_BITS-1:0] regs     [NREG];   // effective view (mip.SEIP == seip_sw | seip_ext_q)
@@ -103,6 +109,11 @@ module csr
   assign csr_status_sstatus   = regs[R_MSTATUS] & SSTATUS_MASK;
   assign csr_status_satp      = regs[R_SATP];
   assign csr_status_privilege = privilege;
+`ifdef RVFI
+`ifndef SYNTHESIS
+  assign rvfi_csr_regs        = regs;
+`endif
+`endif
 
 endmodule
 

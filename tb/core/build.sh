@@ -86,6 +86,10 @@ elif [ "${SOC_COV:-0}" = 1 ]; then
   VERIF_VOPT+=(--coverage-line --coverage-user)
   VERIF_CFLAGS="$VERIF_CFLAGS -DSOC_TB_COV"
 fi
+if [ "${RVFI:-${SOC_RVFI:-0}}" = 1 ]; then
+  VERIF_VOPT+=(-DRVFI)
+  VERIF_CFLAGS="$VERIF_CFLAGS -DSOC_TB_RVFI"
+fi
 
 SOC_PROBE=${SOC_PROBE:-0}
 if [ -n "${DEBUG:-}" ] || [[ " $COPT " == *" -DSOC_TB_PROBE "* ]]; then

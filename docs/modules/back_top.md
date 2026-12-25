@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-25 `rtl/rvfi-act-fuzz`（Wave 4 `ifdef RVFI` 8 路标准退休观测口，默认/综合严格 0 影响）**：
+> - 新增仅在 `` `ifdef RVFI `` 下编译与实例化的 `back_rvfi.sv`（`u_rvfi`），追踪 8 路（`NRET = COMMIT_WIDTH = 8`）提交窗口的 `rvfi_*` 退休流、阴影架构通用寄存器堆（精确重建 `rs1/2_rdata`、`JALR`/`BR` 下一 PC 与 `mem_addr`）、按 `rob_idx` 索引的 256 项 `insn`/`ld_data`/`st_data` 阴影表、按 FTQ 项索引捕获 `fe2ftq_pd.is_rvc`（以 `ftq2fe.pd_idx` 写入、提交时按 `rob_commit_uop_ftq_idx/offset` 读取，零改动 `ftq_ibuf`/`dispatch`）及 16 项架构 CSR 提交前后快照；通过 1 拍寄存观测级在 `u_prf`/`u_csr` 写回完成后同步输出完整 RVFI 信号；
+> - `back_top.sv` 仅在 `` `ifdef RVFI `` 下导出 `rvfi_*` 端口并接通 `u_prf`/`u_csr`/`u_rvfi`，默认与 `-DSYNTHESIS` 构建零改动。
+
 > **2026-12-24 `rtl/w7c-prf-exu`（Wave 7 W7-C：`iss_rr_reg` 预寄存 `rf_req_valid/bank_oh/pair_eq` + RR 级 `lp_ldmeta` 预读连线，0 周期变化）**：
 > - `iss_rr_reg` 在 ISS→RR 寄存器边界预寄存 `rr_rf_req_valid[19]`、`rr_bank_oh[19][4]`、`rr_pair_eq[5:2]`（口 0..3；较晚的口 4/5 仍由 `u_bank_arb` 从纯 FF 直接比较以避免拉长 ISS→RR 边界）与 `rr_std0_borrow`（均为纯 FF 输出，0 组合深度直驱 `u_prf/u_bank_arb` 与 `u_prf/u_bypass`，消除 `u_prf` 入口 6 层 `rf_req_valid` 与同 uop 8-bit 比较器）；
 > - `back_top.sv` 将 `u_iss_rr` 纯 FF 的 4 路 load AGU 元数据索引 `rr_uop[6..9].{ldq_idx, rob_idx, rob_flag}` 接入 `u_lsu`（`rr_ld_*`），使 `lp_ldmeta` 提前 1 拍在 RR 级读出 `meta_q` 并锁存，彻底旁路 EX 级 `u_ldmeta` 64:1 MUX 关键路径。

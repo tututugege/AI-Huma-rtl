@@ -119,7 +119,7 @@ def main():
     ap.add_argument("--out", required=True, help="Output directory")
     ap.add_argument("--seeds", type=int, default=100, help="Number of seeds to run")
     ap.add_argument("--start-seed", type=int, default=1)
-    ap.add_argument("--profile", default="all", choices=["all", "mixed", "alu_fp", "lsu_stlf", "fe_rvc", "priv_trap"])
+    ap.add_argument("--profile", default="all", choices=["all", "mixed", "alu_fp", "lsu_stlf", "fe_rvc", "priv_trap", "priv_adversarial"])
     ap.add_argument("--steps", type=int, default=120, help="Random steps per program")
     ap.add_argument("--max-cycles", type=int, default=60000)
     ap.add_argument("--jobs", type=int, default=16)
@@ -129,7 +129,7 @@ def main():
         ap.error("must provide either --tb or --spike-fm")
 
     os.makedirs(args.out, exist_ok=True)
-    profiles = ["mixed", "alu_fp", "lsu_stlf", "fe_rvc", "priv_trap"] if args.profile == "all" else [args.profile]
+    profiles = ["mixed", "alu_fp", "lsu_stlf", "fe_rvc", "priv_trap", "priv_adversarial"] if args.profile == "all" else [args.profile]
     tasks = []
     for i in range(args.seeds):
         seed = args.start_seed + i

@@ -27,6 +27,15 @@ module prf_regfile import ttg_cfg_pkg::*; #(
   input  logic [NBANK*BANK_NRD*ROW_LO_N-1:0]  bank_rd_lo,
   input  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi,
   output logic [NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  /* verilator lint_off UNUSEDSIGNAL */
+  input  logic [PRF_IDX_WIDTH-1:0]            rvfi_rd_preg  [COMMIT_WIDTH],
+  /* verilator lint_on UNUSEDSIGNAL */
+  output logic [XLEN_BITS-1:0]                rvfi_rd_rdata [COMMIT_WIDTH]
+`endif
+`endif
 );
 
   localparam int INT_W   = $clog2(NREG);
@@ -95,6 +104,19 @@ module prf_regfile import ttg_cfg_pkg::*; #(
       else if (|lane_hits) reg_file_q[p] <= wdata;
     end
   end
+
+`ifdef RVFI
+`ifndef SYNTHESIS
+  always_comb begin
+    for (int k = 0; k < COMMIT_WIDTH; k++) begin
+      if (rvfi_rd_preg[k] < PRF_IDX_WIDTH'(NREG))
+        rvfi_rd_rdata[k] = reg_file_q[rvfi_rd_preg[k][INT_W-1:0]];
+      else
+        rvfi_rd_rdata[k] = '0;
+    end
+  end
+`endif
+`endif
 
 endmodule
 

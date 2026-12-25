@@ -150,6 +150,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下于 `csr.sv` 暴露只读观测端口 `rvfi_csr_regs[NREG]` 供 `back_rvfi` 采集架构 CSR 提交前后值（默认与 `-DSYNTHESIS` 构建零改动）。
 - 2026-12-15（`rtl/priv-spec-fix`，特权合规加固 Wave 2，`D01`～`D19`）：① `csr_pkg.sv` 对齐原生 Spike 金标准掩码（`MSTATUS_WMASK=0x007E79AA`、`SSTATUS_MASK=0x3000C6122`、`SSTATUS_WMASK=0x000C6122`、`MEDELEG_WMASK=0xB3FE`、`MIP_WMASK=0x222`、`TVEC_WMASK=~2`、`EPC_WMASK`、`R_MISA/R_MHARTID` 只读 `'0`）；② `csr_regfile.sv` 拆分 `seip_ext_q` 与 `regs_q[R_MIP][9]`（`seip_sw`），读口/中断见逻辑或、RMW 口 `u_read_pending` 仅见 `seip_sw`（D12），并加 `mstatus.MPP==2'b10 → 2'b00` WARL 过滤（D14）；③ `csr.sv` + `csr_wbuf.sv` 新增 `rob_bcast_flush` 输入，将 `drop` 扩展为 `rob_bcast_flush & ~rob2csr_commit` 彻底清除任何冲刷拍的暂存写（D09）；④ `csr_irq.sv` / `csr_trap_class.sv` / `csr_trap.sv` / `csr_trap_target.sv` 修复未委托 S 中断交 M 态（D16）、严格中断优先级 `11>3>7>9>1>5`（D17）、M 态 `ECALL` 恒 11（D18）、M 态同步异常永不委托（D19）、`MRET/SRET` 清 `MPRV`（D06）及非向量 `tvec & ~3`（D15）；⑤ 新增永久断言 `sva/sva_csr.sv` 与三仓核验脚本 `scripts/check_csr_consistency.py`。
 
 - 2026-11-28 清理：删 `FP_EN`（F/D 总是有，`NENT_MAX` 并入 `NENT = 24`）、输出 `csr2exe_rdata_vld` / `csr2front_epc_vld` / `csr2front_trap_pc_vld` 与输入 `exe2csr_re`（`back_top` 无人读）、`csr_trap` 的 `trap_taken` / `xret_taken` 输出口（`trap_taken` 改内部线）、ROB 侧宏 `TTG_NO_EBREAK_TRAP`；删不抑制任何告警的 lint 豁免（`csr_cause_sel.sv` 1 处，以去掉豁免后整树 lint 普通 / `-DSYNTHESIS` 均无新告警为准）（周期不变）。

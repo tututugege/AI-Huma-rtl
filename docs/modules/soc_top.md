@@ -89,6 +89,7 @@ PMU 事件总线（`core_top` 里的 `pmu_ev_inc`）**没有**出现在 `soc_top
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下透传 `u_core_tile` 的 8 路标准 `rvfi_*` 观测端口至 `soc_top`，配套 `tb/core/build.sh` `RVFI=1` 构建选项、`core_tb.cpp` 退休流协议校验器与 `tests/rvfi_smoke/run.sh`（默认构建零改动）。
 - 2026-12-15（`rtl/tapeout-hier`）：退役 `mem_top`，重组为 `u_rst_sweep` + `u_core_tile`（`EXT_MMIO_EN=0`）+ `u_l2_l3_cdc` + `u_l3_subsys` 平级结构；删除死输出口 `phase0`；同步更新 `core_public.vlt`、`gen_soc_probe.py`、`core_tb.cpp`（移除 `phase_q` skipmask hack，保留 `clk_cpu` 供 `vcd_query.py` 兼容）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。
 - 2026-11-28 清理：删参数 `PF_EN`（默认 1、没人覆盖；注释写的 h1 实为 Berti），`mem_top` 实例不再传它（周期不变）。

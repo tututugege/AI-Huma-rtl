@@ -126,6 +126,7 @@ RTL 里注释和代码不一致、值得清理的地方（只记录，没有改�
 
 ## 10. 变更记录
 
+- 2026-12-25（`rtl/rvfi-act-fuzz`，Wave 4 `ifdef RVFI` 8 路标准退休观测口）：在 `core_top` 对外端口新增严格以 `` `ifdef RVFI `` 包裹的 8 路标准 RISC-V Formal Interface（`NRET = COMMIT_WIDTH = 8`：`rvfi_valid`/`order`/`insn`/`trap`/`halt`/`intr`/`mode`/`ixl`/`rs1/2_addr/rdata`/`rd_addr/wdata`/`pc_rdata/wdata`/`mem_addr/rmask/wmask/rdata/wdata` 及 16 项架构 CSR `rvfi_csr_*_{rmask,wmask,rdata,wdata}`），直连 `u_back` 的 `back_rvfi` 观察模块；默认与 `-DSYNTHESIS` 构建未定义 `RVFI` 时逐字节零改动、综合面积/时序严格 0 影响。
 - 2026-12-15（`rtl/tapeout-hier`）：`core_top` 迁入 `core_tile`（薄逻辑封装，无硬物理阻隔）；将纯观察性 `rob_commit_*` 等退休诊断输出用 `` `ifndef SYNTHESIS `` 隔离（`rob_bcast_fence` 保留驱动 `u_ptw`），内部功能逻辑 100% 不变；新增带默认值 `sram_cfg` 端口并贯通至 `u_front` / `u_back`。
 - 2026-11-29 清理 E（前端）：`core_front2back` 输出 `back_valid / back_inst / back_page_fault / back_pf_inst_hi / back_ftq_idx` 改名为它们所接的 `front2ftq_valid / front2ftq_inst / front2ftq_page_fault_inst / front2ftq_pf_inst_hi / front2ftq_ftq_idx`（`core_front` 改为同名隐式连接）；对齐指纹读点 `bpu_ptab_base_pc` → `bpu_s2_base_pc`（只改名字，周期不变）。
 - 2026-11-29 清理 E：改名 `rob_commit_commit_entry_*` → `rob_commit_*`（如 `rob_commit_valid`、`rob_commit_uop_type`）；`peripheral_req_mmio_fun3` → `peripheral_req_mmio_func3`（只改名字，周期不变）。

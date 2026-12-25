@@ -266,6 +266,7 @@ int main(int argc, char **argv) {
   uint64_t roi_insts = 0, roi_cyc_base = 0;
   long long prof_ns[16] = {0}, prof_n[16] = {0};
   const bool semihost = std::getenv("SOC_TB_SEMIHOST") != nullptr;
+  const bool ebreak_trap = std::getenv("SOC_TB_EBREAK_TRAP") != nullptr;
 #ifdef SOC_TB_FM
   FmCheck fm;   // SOC_TB_FM=1: every committed instruction is also executed by the function model and compared
   const bool fm_on = std::getenv("SOC_TB_FM") != nullptr;
@@ -309,6 +310,94 @@ int main(int argc, char **argv) {
   if (fm_on) fm.dut_mem = [](uint32_t a) { return pmem_read(a); };
   if (fm_on) fm.mmio_reads = &g_mmio_reads;
   if (fm_on) for (size_t k = 0; k < stub_words.size(); ++k) refcpu_set_io_word(fm.ctx, uint32_t(4 * k), stub_words[k]);
+#endif
+#ifdef SOC_TB_RVFI
+  // Standard 8-wide RVFI retire-stream protocol checker (active whenever built with RVFI=1)
+  struct RvfiChecker {
+    uint64_t expected_order = 0;
+    uint64_t prev_pc_wdata = 0;
+    uint64_t traps = 0, intrs = 0, mem_ops = 0, errors = 0;
+    bool has_prev = false;
+
+    static inline uint64_t lane_u64(const VlWide<16> &w, int k) {
+      return (uint64_t(w[2 * k + 1]) << 32) | uint64_t(w[2 * k]);
+    }
+
+    bool check(Vsoc_top *t, uint64_t cyc) {
+      const uint8_t valid = uint8_t(t->rvfi_valid);
+      if (!valid) return true;
+      bool seen_zero = false;
+      for (int k = 0; k < 8; ++k) {
+        const bool v = (valid >> k) & 1u;
+        if (!v) { seen_zero = true; continue; }
+        if (seen_zero) {
+          std::fprintf(stderr, "[RVFI] ERROR cyc=%llu lane=%d non-contiguous rvfi_valid=0x%02x\n",
+                       (unsigned long long)cyc, k, unsigned(valid));
+          ++errors; return false;
+        }
+        const uint64_t order     = lane_u64(t->rvfi_order, k);
+        const uint32_t insn      = t->rvfi_insn[k];
+        const bool     trap      = (t->rvfi_trap >> k) & 1u;
+        const bool     halt      = (t->rvfi_halt >> k) & 1u;
+        const bool     intr      = (t->rvfi_intr >> k) & 1u;
+        const uint8_t  mode      = (t->rvfi_mode >> (2 * k)) & 3u;
+        const uint8_t  ixl       = (t->rvfi_ixl >> (2 * k)) & 3u;
+        const uint8_t  rs1_addr  = (t->rvfi_rs1_addr >> (5 * k)) & 0x1fu;
+        const uint8_t  rs2_addr  = (t->rvfi_rs2_addr >> (5 * k)) & 0x1fu;
+        const uint64_t rs1_rdata = lane_u64(t->rvfi_rs1_rdata, k);
+        const uint64_t rs2_rdata = lane_u64(t->rvfi_rs2_rdata, k);
+        const uint8_t  rd_addr   = (t->rvfi_rd_addr >> (5 * k)) & 0x1fu;
+        const uint64_t rd_wdata  = lane_u64(t->rvfi_rd_wdata, k);
+        const uint64_t pc_rdata  = lane_u64(t->rvfi_pc_rdata, k);
+        const uint64_t pc_wdata  = lane_u64(t->rvfi_pc_wdata, k);
+        const uint64_t mem_addr  = lane_u64(t->rvfi_mem_addr, k);
+        const uint8_t  mem_rmask = (t->rvfi_mem_rmask >> (8 * k)) & 0xffu;
+        const uint8_t  mem_wmask = (t->rvfi_mem_wmask >> (8 * k)) & 0xffu;
+        const uint64_t misa_w    = lane_u64(t->rvfi_csr_misa_wdata, k);
+        const uint64_t mcause_r  = lane_u64(t->rvfi_csr_mcause_rdata, k);
+        const uint64_t scause_r  = lane_u64(t->rvfi_csr_scause_rdata, k);
+
+        auto fail = [&](const char *msg) {
+          std::fprintf(stderr,
+                       "[RVFI] ERROR cyc=%llu order=%llu lane=%d pc=%016llx->%016llx insn=%08x trap=%d intr=%d mode=%u: %s\n",
+                       (unsigned long long)cyc, (unsigned long long)order, k,
+                       (unsigned long long)pc_rdata, (unsigned long long)pc_wdata, insn,
+                       int(trap), int(intr), unsigned(mode), msg);
+          ++errors;
+          return false;
+        };
+
+        if (order != expected_order) return fail("rvfi_order non-monotonic");
+        if (halt)                    return fail("rvfi_halt asserted");
+        if (ixl != 2u)               return fail("rvfi_ixl != 2 (RV64)");
+        if (mode == 2u)              return fail("rvfi_mode == 2 (reserved)");
+        if ((misa_w >> 62) != 2ull)  return fail("rvfi_csr_misa MXL != 2");
+        if (rs1_addr == 0 && rs1_rdata != 0) return fail("rs1_addr==0 && rs1_rdata!=0");
+        if (rs2_addr == 0 && rs2_rdata != 0) return fail("rs2_addr==0 && rs2_rdata!=0");
+        if (rd_addr  == 0 && rd_wdata  != 0) return fail("rd_addr==0 && rd_wdata!=0");
+        if (trap && (rd_addr != 0 || rd_wdata != 0 || mem_rmask != 0 || mem_wmask != 0))
+          return fail("trapping insn has non-zero rd or mem mask");
+        if ((mem_rmask | mem_wmask) && (mem_addr & 7ull))
+          return fail("rvfi_mem_addr not 8-byte aligned");
+        if (has_prev && !intr && pc_rdata != prev_pc_wdata) {
+          std::fprintf(stderr, "[RVFI] pc discontinuity: prev_pc_wdata=%016llx != pc_rdata=%016llx\n",
+                       (unsigned long long)prev_pc_wdata, (unsigned long long)pc_rdata);
+          return fail("pc_wdata != next pc_rdata");
+        }
+        if (intr && !(mcause_r >> 63) && !(scause_r >> 63))
+          return fail("rvfi_intr asserted without interrupt MSB in mcause/scause");
+
+        if (trap) ++traps;
+        if (intr) ++intrs;
+        if (mem_rmask | mem_wmask) ++mem_ops;
+        prev_pc_wdata = pc_wdata;
+        has_prev = true;
+        ++expected_order;
+      }
+      return true;
+    }
+  } rvfi;
+  const bool rvfi_on = (std::getenv("SOC_TB_RVFI") == nullptr) || (std::strcmp(std::getenv("SOC_TB_RVFI"), "0") != 0);
 #endif
   const bool prof_on = std::getenv("SOC_TB_PROF") != nullptr;
   const bool dbg_on = std::getenv("SOC_TB_DBG") != nullptr;
@@ -470,6 +559,9 @@ auto tick = [&](int phase) {
 #endif
       if (fm_on && !fm_pend.empty()) fm_flush(cycles);   // commits of the previous cycle: their register values are visible now
 #endif
+#ifdef SOC_TB_RVFI
+      if (rvfi_on && !compare_fail && !rvfi.check(top, cycles)) { compare_fail = 1; done = true; }
+#endif
 #ifndef SOC_TB_NO_PMU
       if (__builtin_expect(fpr_active, 0)) {   // alignment fingerprints: S2 FTQ writes and predictor-table updates of this cycle (the cycle number is the PMU cycle counter)
         auto *R = top->rootp;
@@ -527,7 +619,8 @@ auto tick = [&](int phase) {
           if (is_flush_self) { /* RAW violator refetched from own pc without committing */ }
           else if (fm_on && !done && top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__rob_bcast_interrupt) fm_pend.push_back({0, 0, 0, true});
           else if (fm_on && !done && (top->rob_commit_uop_type[i] != kUopEbreak ||
-                                      (semihost && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) == 0x01f01013u && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) + 4) == 0x40705013u))) {   // the semihosting marker ebreak is a breakpoint exception: the function model executes it too
+                                      (semihost && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) == 0x01f01013u && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) + 4) == 0x40705013u) ||
+                                      (ebreak_trap && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) != 0x01e01013u))) {   // semihost marker or SOC_TB_EBREAK_TRAP non-exit ebreak: real breakpoint exception
             const bool de = ttg_getbit(top->rob_commit_uop_dest_en, i);
             fm_pend.push_back({top->ftq_commit_info_resp_pc[i], (de && top->rob_commit_uop_dest_areg[i] < 32) ? top->rob_commit_uop_dest_areg[i] : 0u,   // areg 32 = AMO with rd == x0 (pseudo destination)
                                
@@ -548,10 +641,10 @@ auto tick = [&](int phase) {
           if (__builtin_expect(commit_log, 0)) std::fprintf(stderr, "[cyc %llu] commit[%d] type=%d pc=%llx\n", (unsigned long long)cycles + 1, i,
                                                          top->rob_commit_uop_type[i], (unsigned long long)top->ftq_commit_info_resp_pc[i]);
           if (top->rob_commit_uop_type[i] == kUopEbreak) {
-            // SOC_TB_SEMIHOST: the ebreak of the semihosting marker sequence (slli x0,x0,0x1f; ebreak; srai x0,x0,7) is a breakpoint
-            // exception for the core (the RTL always traps on EBREAK), not the end of the program; same rule as the function model.
+            // SOC_TB_SEMIHOST: semihosting marker sequence; SOC_TB_EBREAK_TRAP: normal ebreak traps, only `slli x0,x0,0x1e; ebreak` exits.
             const uint32_t epc = uint32_t(top->ftq_commit_info_resp_pc[i]);
-            const bool marker = semihost && pmem_read(epc - 4) == 0x01f01013u && pmem_read(epc + 4) == 0x40705013u;
+            const bool marker = (semihost && pmem_read(epc - 4) == 0x01f01013u && pmem_read(epc + 4) == 0x40705013u) ||
+                                (ebreak_trap && pmem_read(epc - 4) != 0x01e01013u);
             if (!marker) done = true;
           }
           // SimCpu::commit_sync: a committing store applies its device effect (PeripheralModel::on_commit_store) from the STQ entry
@@ -682,6 +775,21 @@ auto tick = [&](int phase) {
   if (prof_on) for (int i = 0; i < 16; ++i) if (prof_n[i]) std::fprintf(stderr, "tick %2d: n=%lld avg=%.1f us\n", i, prof_n[i], prof_ns[i] / 1000.0 / prof_n[i]);
 #ifdef SOC_TB_FM
   if (fm_on) { fm_flush(cycles); std::fprintf(stderr, "[FM] %llu instructions checked against the function model (%llu device/counter values adopted, %llu interrupts, %llu stores [%llu MMIO] and %llu device loads checked%s)%s\n", (unsigned long long)fm.steps, (unsigned long long)fm.synced_io, (unsigned long long)fm.irqs, (unsigned long long)fm.stores_checked, (unsigned long long)fm.mmio_stores_checked, (unsigned long long)fm.io_loads, fm.strict ? ", strict CSR on" : "", fm.failed ? "  ** MISMATCH **" : ""); }
+#endif
+#ifdef SOC_TB_RVFI
+  if (rvfi_on) {
+    top->eval();
+    if (!compare_fail && !rvfi.check(top, cycles)) compare_fail = 1;
+    if (!compare_fail && rvfi.expected_order != committed) {
+      std::fprintf(stderr, "[RVFI] ERROR retire count mismatch: rvfi=%llu != committed=%llu\n",
+                   (unsigned long long)rvfi.expected_order, (unsigned long long)committed);
+      ++rvfi.errors; compare_fail = 1;
+    }
+    std::fprintf(stderr, "[RVFI] %llu instructions checked (%llu traps, %llu intrs, %llu mem ops, %llu protocol errors)%s\n",
+                 (unsigned long long)rvfi.expected_order, (unsigned long long)rvfi.traps,
+                 (unsigned long long)rvfi.intrs, (unsigned long long)rvfi.mem_ops,
+                 (unsigned long long)rvfi.errors, rvfi.errors ? "  ** FAIL **" : "");
+  }
 #endif
   if (std::getenv("SOC_TB_NOSKIP") == nullptr) std::fprintf(stderr, "idle-skipped cycles: %llu of %llu\n", skipped_cycles, (unsigned long long)cycles);
 #ifdef SOC_TB_COV

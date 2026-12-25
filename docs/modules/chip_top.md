@@ -9,6 +9,9 @@ depth: soc_xbar 75 层（100,853 cells）；全部片上外设 ≤72 层（compu
 
 # chip_top 设计文档（SoC + Real AXI4）
 
+> **2026-12-25 `rtl/rvfi-act-fuzz`（Wave 4 `ifdef RVFI` 8 路标准退休观测口透传，默认/综合严格 0 影响）**：
+> - `chip_top.sv` 仅在 `` `ifdef RVFI `` 且 `` `ifndef SYNTHESIS `` 下接收 `u_core_tile` 导出的 8 路 `rvfi_*` 观测信号（归并至 `unused_rvfi` 防悬空，不向流片芯片引脚暴露仿真口），默认与 `-DSYNTHESIS` 构建零改动。
+
 ## 1. 职责
 
 面向未来流片与 FPGA 原型的真实芯片顶层。采用真物理两级平级结构：`u_core_tile`（纯 `clk_core` 物理分区 `core_tile #(.EXT_MMIO_EN(1'b1))`，见 [core_tile.md](core_tile.md)）+ `u_l2_l3_cdc` + 平级 `u_l3_subsys`（`clk_uncore` 域共享 L3，见 [l3_async_cdc.md](l3_async_cdc.md)）+ `u_l3_xbar_cdc`，并在外层接入全套真实可综合片上基础设施：

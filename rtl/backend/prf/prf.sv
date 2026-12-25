@@ -50,6 +50,13 @@ module prf
   output logic [ISSUE_WIDTH-1:0]        prf2exe_valid,
   output xc_inst_t                      prf2exe_uop [ISSUE_WIDTH],
   output logic [CSR_IDX_WIDTH-1:0]      prf2exe_csr_idx
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  input  logic [PRF_IDX_WIDTH-1:0]      rvfi_rd_preg  [COMMIT_WIDTH],
+  output logic [XLEN_BITS-1:0]          rvfi_rd_rdata [COMMIT_WIDTH]
+`endif
+`endif
 );
 
   localparam int NIP = ISSUE_WIDTH;
@@ -350,6 +357,13 @@ module prf
     .bank_rd_lo   (bank_rd_lo),
     .bank_rd_hi   (bank_rd_hi),
     .bank_rd_data (bank_rd_data)
+`ifdef RVFI
+`ifndef SYNTHESIS
+    ,
+    .rvfi_rd_preg  (rvfi_rd_preg),
+    .rvfi_rd_rdata (rvfi_rd_rdata)
+`endif
+`endif
   );
 
   for (genvar bk = 0; bk < BANK_TOT; bk++) begin : g_bflat

@@ -119,6 +119,49 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
   logic                     env_rd_en;
   logic [31:0]              env_rd_addr;
   logic [2:0]               env_rd_func3;
+`ifdef RVFI
+  logic [COMMIT_WIDTH-1:0]                rvfi_valid, rvfi_trap, rvfi_halt, rvfi_intr;
+  logic [COMMIT_WIDTH*64-1:0]             rvfi_order;
+  logic [COMMIT_WIDTH*32-1:0]             rvfi_insn;
+  logic [COMMIT_WIDTH*2-1:0]              rvfi_mode, rvfi_ixl;
+  logic [COMMIT_WIDTH*5-1:0]              rvfi_rs1_addr, rvfi_rs2_addr, rvfi_rd_addr;
+  logic [COMMIT_WIDTH*(XLEN_BITS/8)-1:0]  rvfi_mem_rmask, rvfi_mem_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_rs1_rdata, rvfi_rs2_rdata, rvfi_rd_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_pc_rdata, rvfi_pc_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_mem_addr, rvfi_mem_rdata, rvfi_mem_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_rmask, rvfi_csr_mstatus_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_rdata, rvfi_csr_mstatus_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_rmask, rvfi_csr_misa_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_rdata, rvfi_csr_misa_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_rmask, rvfi_csr_medeleg_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_rdata, rvfi_csr_medeleg_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_rmask, rvfi_csr_mideleg_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_rdata, rvfi_csr_mideleg_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_rmask, rvfi_csr_mie_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_rdata, rvfi_csr_mie_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_rmask, rvfi_csr_mtvec_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_rdata, rvfi_csr_mtvec_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_rmask, rvfi_csr_mepc_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_rdata, rvfi_csr_mepc_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_rmask, rvfi_csr_mcause_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_rdata, rvfi_csr_mcause_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_rmask, rvfi_csr_mtval_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_rdata, rvfi_csr_mtval_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_rmask, rvfi_csr_mip_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_rdata, rvfi_csr_mip_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_rmask, rvfi_csr_stvec_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_rdata, rvfi_csr_stvec_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_rmask, rvfi_csr_sepc_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_rdata, rvfi_csr_sepc_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_rmask, rvfi_csr_scause_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_rdata, rvfi_csr_scause_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_rmask, rvfi_csr_stval_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_rdata, rvfi_csr_stval_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_rmask, rvfi_csr_satp_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_rdata, rvfi_csr_satp_wdata;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_rmask, rvfi_csr_fcsr_wmask;
+  logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_rdata, rvfi_csr_fcsr_wdata;
+`endif
   /* verilator lint_on UNUSEDSIGNAL */
 `endif
 
@@ -219,6 +262,29 @@ module chip_top import ttg_cfg_pkg::*; import soc_pkg::*; import ttg_sram_pkg::*
     .rob_commit_uop_page_fault_inst, .rob_commit_uop_page_fault_load, .rob_commit_uop_page_fault_store,
     .rob_commit_uop_rob_flag, .rob_commit_uop_rob_idx, .rob_commit_uop_stq_flag, .rob_commit_uop_stq_idx,
     .rob_commit_uop_type, .rob_commit_valid
+`ifdef RVFI
+    ,
+    .rvfi_valid, .rvfi_order, .rvfi_insn, .rvfi_trap, .rvfi_halt, .rvfi_intr, .rvfi_mode, .rvfi_ixl,
+    .rvfi_rs1_addr, .rvfi_rs2_addr, .rvfi_rs1_rdata, .rvfi_rs2_rdata, .rvfi_rd_addr, .rvfi_rd_wdata,
+    .rvfi_pc_rdata, .rvfi_pc_wdata, .rvfi_mem_addr, .rvfi_mem_rmask, .rvfi_mem_wmask,
+    .rvfi_mem_rdata, .rvfi_mem_wdata,
+    .rvfi_csr_mstatus_rmask, .rvfi_csr_mstatus_wmask, .rvfi_csr_mstatus_rdata, .rvfi_csr_mstatus_wdata,
+    .rvfi_csr_misa_rmask, .rvfi_csr_misa_wmask, .rvfi_csr_misa_rdata, .rvfi_csr_misa_wdata,
+    .rvfi_csr_medeleg_rmask, .rvfi_csr_medeleg_wmask, .rvfi_csr_medeleg_rdata, .rvfi_csr_medeleg_wdata,
+    .rvfi_csr_mideleg_rmask, .rvfi_csr_mideleg_wmask, .rvfi_csr_mideleg_rdata, .rvfi_csr_mideleg_wdata,
+    .rvfi_csr_mie_rmask, .rvfi_csr_mie_wmask, .rvfi_csr_mie_rdata, .rvfi_csr_mie_wdata,
+    .rvfi_csr_mtvec_rmask, .rvfi_csr_mtvec_wmask, .rvfi_csr_mtvec_rdata, .rvfi_csr_mtvec_wdata,
+    .rvfi_csr_mepc_rmask, .rvfi_csr_mepc_wmask, .rvfi_csr_mepc_rdata, .rvfi_csr_mepc_wdata,
+    .rvfi_csr_mcause_rmask, .rvfi_csr_mcause_wmask, .rvfi_csr_mcause_rdata, .rvfi_csr_mcause_wdata,
+    .rvfi_csr_mtval_rmask, .rvfi_csr_mtval_wmask, .rvfi_csr_mtval_rdata, .rvfi_csr_mtval_wdata,
+    .rvfi_csr_mip_rmask, .rvfi_csr_mip_wmask, .rvfi_csr_mip_rdata, .rvfi_csr_mip_wdata,
+    .rvfi_csr_stvec_rmask, .rvfi_csr_stvec_wmask, .rvfi_csr_stvec_rdata, .rvfi_csr_stvec_wdata,
+    .rvfi_csr_sepc_rmask, .rvfi_csr_sepc_wmask, .rvfi_csr_sepc_rdata, .rvfi_csr_sepc_wdata,
+    .rvfi_csr_scause_rmask, .rvfi_csr_scause_wmask, .rvfi_csr_scause_rdata, .rvfi_csr_scause_wdata,
+    .rvfi_csr_stval_rmask, .rvfi_csr_stval_wmask, .rvfi_csr_stval_rdata, .rvfi_csr_stval_wdata,
+    .rvfi_csr_satp_rmask, .rvfi_csr_satp_wmask, .rvfi_csr_satp_rdata, .rvfi_csr_satp_wdata,
+    .rvfi_csr_fcsr_rmask, .rvfi_csr_fcsr_wmask, .rvfi_csr_fcsr_rdata, .rvfi_csr_fcsr_wdata
+`endif
 `endif
   );
 

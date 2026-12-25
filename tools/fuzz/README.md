@@ -2,12 +2,13 @@
 
 针对乱序 RV64GC 核的零依赖随机程序压力生成器 + 并行运行器 + 自动二分缩减器。
 
-## 5 种测试 Profile
+## 6 种测试 Profile
 - `alu_fp`：ALU/Zba/Zbb、移动消除链、MUL/DIV、F/D 写回口冲突风暴
 - `lsu_stlf`：窄地址多宽度 STLF 重叠、WBP 写缓冲背压、AMO/LR-SC、同 set 冲突
 - `fe_rvc`：RVC 16b/32b 混排、高密度前向分支、有界短循环、JAL/RET、fence.i
 - `priv_trap`：CSR 读写、受控 `ecall` / 非法指令异常、`sfence.vma`
-- `mixed`：上述所有组合（`--profile all` 轮询全部 5 种）
+- `priv_adversarial`：M/S/U 特权级快速切换（`ecall`/`mret`/`sret`）、随机 `medeleg`/`mideleg`/`mstatus`/`mie`/`mtvec`/`stvec`（Direct/Vectored）CSR RMW 突发、`sfence.vma`、`lr/sc`、`wfi`、2B/4B 非法编码与逐拍扫频异步定时器/外部（XPS_INTC+UART）/软件中断注入
+- `mixed`：上述基础微架构组合（`--profile all` 轮询全部 6 种）
 
 ## 用法
 

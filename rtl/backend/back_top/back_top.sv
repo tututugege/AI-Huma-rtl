@@ -156,6 +156,97 @@ module back_top
   output logic [5:0] rob_commit_uop_stq_idx [COMMIT_WIDTH],
   output logic [4:0] rob_commit_uop_type [COMMIT_WIDTH],
   output logic [COMMIT_WIDTH-1:0] rob_commit_valid
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  // ---- out: 8-wide standard RVFI observation interface (purely observational, off by default) ----
+  output logic [COMMIT_WIDTH-1:0]                rvfi_valid,
+  output logic [COMMIT_WIDTH*64-1:0]             rvfi_order,
+  output logic [COMMIT_WIDTH*32-1:0]             rvfi_insn,
+  output logic [COMMIT_WIDTH-1:0]                rvfi_trap,
+  output logic [COMMIT_WIDTH-1:0]                rvfi_halt,
+  output logic [COMMIT_WIDTH-1:0]                rvfi_intr,
+  output logic [COMMIT_WIDTH*2-1:0]              rvfi_mode,
+  output logic [COMMIT_WIDTH*2-1:0]              rvfi_ixl,
+  output logic [COMMIT_WIDTH*5-1:0]              rvfi_rs1_addr,
+  output logic [COMMIT_WIDTH*5-1:0]              rvfi_rs2_addr,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_rs1_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_rs2_rdata,
+  output logic [COMMIT_WIDTH*5-1:0]              rvfi_rd_addr,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_rd_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_pc_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_pc_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_mem_addr,
+  output logic [COMMIT_WIDTH*(XLEN_BITS/8)-1:0]  rvfi_mem_rmask,
+  output logic [COMMIT_WIDTH*(XLEN_BITS/8)-1:0]  rvfi_mem_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_mem_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_mem_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mstatus_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_misa_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_medeleg_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mideleg_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mie_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtvec_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mepc_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mcause_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mtval_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_mip_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stvec_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_sepc_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_scause_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_stval_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_satp_wdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_rmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_wmask,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_rdata,
+  output logic [COMMIT_WIDTH*XLEN_BITS-1:0]      rvfi_csr_fcsr_wdata
+`endif
+`endif
 );
 
   // FLUSH_REG delayed flush / fence broadcasts
@@ -381,6 +472,14 @@ module back_top
   logic [DECODE_WIDTH-1:0]       nc_lsu2dis_ldq_alloc_valid;
   /* verilator lint_on UNUSEDSIGNAL */
 
+`ifdef RVFI
+`ifndef SYNTHESIS
+  logic [PRF_IDX_WIDTH-1:0]      rvfi_rd_preg  [COMMIT_WIDTH];
+  logic [XLEN_BITS-1:0]          rvfi_rd_rdata [COMMIT_WIDTH];
+  logic [XLEN_BITS-1:0]          rvfi_csr_regs [csr_pkg::NREG];
+`endif
+`endif
+
   // ================= ftq_ibuf: FTQ + InstructionBuffer
   ftq_ibuf u_ftq_ibuf (
     .clk(clk), .rst_n(rst_n),
@@ -562,6 +661,12 @@ module back_top
     .prf_awake_wake_valid(prf_awake_wake_valid), .prf_awake_wake_preg(prf_awake_wake_preg),
     .prf2iss_rf_cancel(prf2iss_rf_cancel),
     .prf2exe_valid(prf2exe_valid), .prf2exe_uop(prf2exe_uop), .prf2exe_csr_idx(prf2exe_csr_idx)
+`ifdef RVFI
+`ifndef SYNTHESIS
+    ,
+    .rvfi_rd_preg(rvfi_rd_preg), .rvfi_rd_rdata(rvfi_rd_rdata)
+`endif
+`endif
   );
 
   // ================= exu
@@ -634,6 +739,12 @@ module back_top
     .csr2front_epc(csr2front_epc), .csr2front_trap_pc(csr2front_trap_pc),
     .csr_status_sstatus(csr_status_sstatus), .csr_status_mstatus(csr_status_mstatus),
     .csr_status_satp(csr_status_satp), .csr_status_privilege(csr_status_privilege)
+`ifdef RVFI
+`ifndef SYNTHESIS
+    ,
+    .rvfi_csr_regs(rvfi_csr_regs)
+`endif
+`endif
   );
 
   // ================= FLUSH_REG
@@ -854,6 +965,52 @@ module back_top
     .csr_status_mstatus_mprv(csr_status_mstatus_mprv), .csr_status_mstatus_mpp(csr_status_mstatus_mpp),
     .rob_commit_uop_amo_op(rob_commit_uop_amo_op)
   );
+
+`ifdef RVFI
+`ifndef SYNTHESIS
+  // ================= RVFI 8-wide standard retire observation block (purely observational)
+  back_rvfi u_rvfi (
+    .clk(clk), .rst_n(rst_n),
+    .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
+    .pd_fire(fe2ftq_pd.fire && !rob_flush_q && !dec_bcast_mispred),
+    .pd_idx(ftq2fe.pd_idx), .pd_is_rvc(fe2ftq_pd.is_rvc),
+    .rob_commit_uop_ftq_idx(rob_commit_uop_ftq_idx), .rob_commit_uop_ftq_offset(rob_commit_uop_ftq_offset),
+    .lsu2exe_wb_valid(lsu2exe_wb_valid), .lsu2exe_wb_uop_rob_idx(lsu2exe_wb_uop_rob_idx),
+    .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),
+    .exe2lsu_sdu_req_valid(exe2lsu_sdu_req_valid), .exe2lsu_sdu_req_uop_rob_idx(exe2lsu_sdu_req_uop_rob_idx),
+    .exe2lsu_sdu_req_uop_result(exe2lsu_sdu_req_uop_result),
+    .rob_commit_valid(rob_commit_valid), .rob_commit_uop_rob_idx(rob_commit_uop_rob_idx),
+    .rob_commit_uop_dest_areg(rob_commit_uop_dest_areg), .rob_commit_uop_dest_en(rob_commit_uop_dest_en),
+    .rob_commit_uop_dest_fp(rob_commit_uop_dest_fp), .ren_commit_dest_preg(ren_commit_dest_preg),
+    .ftq_commit_info_resp_pc(ftq_commit_info_resp_pc),
+    .rob_bcast_exception(rob_bcast_exception), .rob_bcast_interrupt(rob_bcast_interrupt),
+    .rob_bcast_flush_self(rob_bcast_flush_self), .rob_bcast_mret(rob_bcast_mret), .rob_bcast_sret(rob_bcast_sret),
+    .csr_status_privilege(csr_status_privilege), .csr2front_trap_pc(csr2front_trap_pc),
+    .csr2front_epc(csr2front_epc), .csr_regs(rvfi_csr_regs),
+    .rvfi_rd_preg(rvfi_rd_preg), .rvfi_rd_rdata(rvfi_rd_rdata),
+    .rvfi_valid, .rvfi_order, .rvfi_insn, .rvfi_trap, .rvfi_halt, .rvfi_intr, .rvfi_mode, .rvfi_ixl,
+    .rvfi_rs1_addr, .rvfi_rs2_addr, .rvfi_rs1_rdata, .rvfi_rs2_rdata, .rvfi_rd_addr, .rvfi_rd_wdata,
+    .rvfi_pc_rdata, .rvfi_pc_wdata, .rvfi_mem_addr, .rvfi_mem_rmask, .rvfi_mem_wmask,
+    .rvfi_mem_rdata, .rvfi_mem_wdata,
+    .rvfi_csr_mstatus_rmask, .rvfi_csr_mstatus_wmask, .rvfi_csr_mstatus_rdata, .rvfi_csr_mstatus_wdata,
+    .rvfi_csr_misa_rmask, .rvfi_csr_misa_wmask, .rvfi_csr_misa_rdata, .rvfi_csr_misa_wdata,
+    .rvfi_csr_medeleg_rmask, .rvfi_csr_medeleg_wmask, .rvfi_csr_medeleg_rdata, .rvfi_csr_medeleg_wdata,
+    .rvfi_csr_mideleg_rmask, .rvfi_csr_mideleg_wmask, .rvfi_csr_mideleg_rdata, .rvfi_csr_mideleg_wdata,
+    .rvfi_csr_mie_rmask, .rvfi_csr_mie_wmask, .rvfi_csr_mie_rdata, .rvfi_csr_mie_wdata,
+    .rvfi_csr_mtvec_rmask, .rvfi_csr_mtvec_wmask, .rvfi_csr_mtvec_rdata, .rvfi_csr_mtvec_wdata,
+    .rvfi_csr_mepc_rmask, .rvfi_csr_mepc_wmask, .rvfi_csr_mepc_rdata, .rvfi_csr_mepc_wdata,
+    .rvfi_csr_mcause_rmask, .rvfi_csr_mcause_wmask, .rvfi_csr_mcause_rdata, .rvfi_csr_mcause_wdata,
+    .rvfi_csr_mtval_rmask, .rvfi_csr_mtval_wmask, .rvfi_csr_mtval_rdata, .rvfi_csr_mtval_wdata,
+    .rvfi_csr_mip_rmask, .rvfi_csr_mip_wmask, .rvfi_csr_mip_rdata, .rvfi_csr_mip_wdata,
+    .rvfi_csr_stvec_rmask, .rvfi_csr_stvec_wmask, .rvfi_csr_stvec_rdata, .rvfi_csr_stvec_wdata,
+    .rvfi_csr_sepc_rmask, .rvfi_csr_sepc_wmask, .rvfi_csr_sepc_rdata, .rvfi_csr_sepc_wdata,
+    .rvfi_csr_scause_rmask, .rvfi_csr_scause_wmask, .rvfi_csr_scause_rdata, .rvfi_csr_scause_wdata,
+    .rvfi_csr_stval_rmask, .rvfi_csr_stval_wmask, .rvfi_csr_stval_rdata, .rvfi_csr_stval_wdata,
+    .rvfi_csr_satp_rmask, .rvfi_csr_satp_wmask, .rvfi_csr_satp_rdata, .rvfi_csr_satp_wdata,
+    .rvfi_csr_fcsr_rmask, .rvfi_csr_fcsr_wmask, .rvfi_csr_fcsr_rdata, .rvfi_csr_fcsr_wdata
+  );
+`endif
+`endif
 
 endmodule
 
