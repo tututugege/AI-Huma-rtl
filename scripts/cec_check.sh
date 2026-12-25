@@ -117,7 +117,7 @@ EOF
 # Production RTL under $RTL_ROOT/rtl/ is NEVER modified!
 # ---------------------------------------------------------------------------
 read -r -d '' FI_CASES <<'EOF' || true
-fi_alu_carry@@@alu@@@rtl/backend/exu_fu/alu.sv@@@gg[0][0] = (add_a[0] & add_b[0]) | (pp[0][0] & ctl.sub);@@@gg[0][0] = (add_a[0] & add_b[0]);@@@Drop Kogge-Stone sub carry-in bit 0
+fi_alu_carry@@@alu@@@rtl/backend/exu_fu/alu.sv@@@assign {add_cout, add_res} = {1'b0, add_a} + {1'b0, add_b} + (XLEN_BITS + 1)'(ctl.sub);@@@assign {add_cout, add_res} = {1'b0, add_a} + {1'b0, add_b};@@@Drop ALU sub carry-in bit 0
 fi_lp_cam_spec@@@lp_cam@@@rtl/backend/lsu/lp_cam.sv@@@use_unk   = !spec_ok && root1.u;@@@use_unk   = !spec_ok && root1.h;@@@Corrupt spec_ok root-merge predicate
 fi_front_head_fix@@@front_head_fix@@@rtl/frontend/front_head_fix.sv@@@hi_sel    = sum22[21] ? hi_m1 : (sum22[20] ? hi_p1 : hi0);@@@hi_sel    = sum22[20] ? hi_p1 : hi0;@@@Drop negative 2MiB carry wrap (hi_m1)
 fi_ttg_popcount@@@ttg_popcount_24@@@rtl/common/ttg_popcount.sv@@@(a & b) | (a & c) | (b & c)@@@(a & b) | (a & c)@@@Drop 1 carry minterm (b & c) in Wallace 3:2 CSA

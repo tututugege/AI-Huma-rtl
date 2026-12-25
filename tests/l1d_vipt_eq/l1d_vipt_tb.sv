@@ -296,7 +296,7 @@ module l1d_vipt_tb;
 
   lp_wcb u_wcb (
     .clk(clk), .rst_n(rst_n),
-    .sq(wcb_sq), .win13(wcb_win13), .head_q(wcb_head_q),
+    .sq(wcb_sq), .win13(wcb_win13), .head_q(wcb_head_q), .head_oh_q(SQ'(1) << wcb_head_q),
     .retry_busy(wcb_retry_busy),
     .dcs_valid(wcb_dcs_v), .dcs_req_id(wcb_dcs_id), .dcs_replay(wcb_dcs_rep),
     .fill_v(1'b0), .fill_line('0),

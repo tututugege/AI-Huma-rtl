@@ -49,7 +49,6 @@ bash tests/sva_fi/run.sh
 ## 示例命令
 
 ```bash
-export PATH="$HOME/rv64spec/verilator_src/bin:$PATH"
 cd rtl
 
 # 构建全开验证版 core_tb（挂载全部 11 个 SVA 模块）

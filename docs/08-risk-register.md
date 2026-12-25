@@ -10,8 +10,8 @@
 | V-2 | **AMO 写回数据未进 `fm_check.h` store 对比**：`SOC_TB_FM_STRICT=1` 已覆盖 RAM/MMIO store 与 18 架构 CSR，但 `0x2f` AMO 写回结果仍依赖后续 load 间接校验 | 中 | 登记在 TODO |
 | V-3 | **中断与页错为被动跟随**：`fm_check.h` 按 RTL 触发的 `mcause`/`force_pf` 同步 FM，RTL 若漏报中断/页错可能逃逸 | 中 | 由定向测试（`irq_flush_race`、`sv39_edge`、`sv39_priv_itlb`）与 Fuzzer 覆盖 |
 | V-4 | **LR/SC 遇异步中断的保留位分歧（原 R-7）** | 已关闭 | 2026-12-21 ISA 合规包 C 已三仓同步修复：`lsu_lrsc` 接入晚一拍 `rob_bcast_flush`/`rob_bcast_exception`（异常/中断无条件清保留、推测 `LR` 遇任何冲刷清保留），`function-model` `exception()`（`MTrap \|\| STrap`）同步清 `reserve_valid`（保留 `mret` 检查点恢复路径），新增 `D23` 进 `fm_gate` |
-| V-5 | **长程与极罕见覆盖死角**：① BPU TAGE `reset_cnt[23]` 需数百万次更新（短测试未触发）；② `dcache_resp.sv` `fwd_st`/`fwd_st_full`/`fwd_ld_full` 与 `lp_ldq_ent.sv` `L2_WBP` 仍为 0 命中；③ 尚未在集群跑全量 `--coverage-toggle`（`SOC_COV=all`）与 26 窗 Linux 下 `SOC_SVA=1` | 中 | 已建 `rtl/sva/` 与 `tools/fuzz/`，待上集群长跑与补洞 |
-| V-6 | **形式化验证（CEC / FPV）尚未接入**：EXP-062~065 大量组合逻辑改写缺少 Yosys `equiv_*` / Formality 形式等价（此前 `isu_fp_gate` 跨类写回 Bug 即由手改重结合引入） | **高** | 登记在 TODO：优先为组合降深度模块建立 Yosys CEC |
+| V-5 | **长程与极罕见覆盖死角**：① BPU TAGE `reset_cnt[23]` 需数百万次更新（短测试未触发）；② `dcache_resp.sv` `fwd_st`/`fwd_st_full`/`fwd_ld_full` 与 `lp_ldq_ent.sv` `L2_WBP` 待定向补洞及全量 `--coverage-toggle`（`SOC_COV=all`）归档（2026-12-25 已补齐 6 份新 SVA 模块至 11 份 / 164 断言，并在 26 窗 Linux `146.6M` 指令与 `chip_top` `soc_gate` 全开 `SOC_SVA=1` 零违例） | 低 | 11 份 SVA 与 26 窗 Linux `SOC_SVA=1` 已闭环，剩余极罕见 toggle/覆盖死角由 `SOC_COV=all` 专项收尾 |
+| V-6 | **形式化验证（CEC / FPV）尚未接入** | 已关闭 | 2026-12-25 合入零商业许可 `scripts/cec_check.sh`（Yosys + `slang.so` + Bitwuzla/ABC，**33/33 穷举等价 + 10/10 故障注入**覆盖全核 `` `ifdef SYNTHESIS `` 与 Wave 1–7.5 组合重写）及 Tier-F1 直跑生产 RTL 的 `tests/formal_pilot/sby/run_sby_suite.sh`（**11/11 无界 k-归纳** + 60/60 SMT）；顺带检出 `LR; SW; SC` 同核提交清保留的 FM vs RTL/TM 细微差异（待批次 2 三仓对齐） |
 | V-7 | **门级后仿（GLS）与 RTL-vs-Gate LEC 未做**：已跑 28nm 历史工艺 DC 综合，但尚未对综合网表做门级仿真与形式等价 | 中 | 待整核 DC 综合收敛后补齐 |
 
 ## 2. 架构功能与硬件限制

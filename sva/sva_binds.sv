@@ -292,7 +292,7 @@ bind ftq_ibuf sva_ftq u_sva_ftq (
   .mispred_eff      (mispred_eff),
   .rob_bcast_flush  (rob_bcast_flush),
   .ib_count         (ib_count),
-  .ib_pop_oh        (ib_pop_oh),
+  .ib_pop_oh        ({idu_fire[7], u_ibuf.pop07_oh[7] & ~idu_fire[7], u_ibuf.pop07_oh[6:0]}),
   .push_cnt         (push_cnt),
   .queue_clear      (queue_clear),
   .idu_consume_fire (idu_consume_fire),
