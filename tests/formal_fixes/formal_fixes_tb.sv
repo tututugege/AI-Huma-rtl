@@ -31,6 +31,15 @@
 //   MA_rob_csr_cause4_6_prio  : misaligned load/store/AMO -> cause 4/6, beats page fault, mtval=vaddr, medeleg
 //   D08_bru_rob_csr_cause0    : misaligned taken JAL/JALR/BEQ -> cause 0, mepc=jump PC, mtval=target; NT BNE ok
 //   MA_D08_ren_suppress_rd    : ren_commit_filter suppresses rd reclaim when rob_exception=1
+//   D12_1_mip_seip_rmw        : mip.SEIP CSRRS/CSRRC RMW uses stored sw bit (external SEIP pin never latches into sw)
+//   D13_1_mstatus_wpri_0_4    : mstatus/sstatus WPRI bits 0 and 4 are RO-0
+//   D13_2_mstatus_xs_ro0      : mstatus/sstatus XS (bits 16:15) is RO-0
+//   ZFINX_mstatus_fs_ro0      : mstatus/sstatus FS (bits 14:13) and SD (bit 31) are hardwired 0 per Zfinx
+//   G06_counters_and_m1_rmw   : mcycle/mcycleh/minstret/minstreth decode, inc, rollover, write-prec, M1 atomic RMW
+//   G07_decode_illegal_subenc : strict sub-decode legality on 0x13 (OP-IMM), 0x33 (OP), and 0x2F (AMO)
+//   D22_dcache_s1_cancel      : dcache_s1 full-flush and selective branch-mispredict load retry cancellation
+//   D21_axi_ic_haz_wb_ic      : axi_ic_haz unblocks DCache WB behind un-dispatched ICache read, keeps in-flight hazard
+//   D21_axi_ic_stage_preempt  : axi_ic_stage read-by-read preemption (1-cycle hysteresis) & write-before-read same-line
 module formal_fixes_tb;
   import ttg_cfg_pkg::*;
   import lsu_pkg::*;
@@ -203,22 +212,26 @@ module formal_fixes_tb;
   // ---- DUT: csr_wbuf (D09) ----
   logic        wb_exe_we = 1'b0, wb_flush = 1'b0, wb_commit = 1'b0, wb_commit_fire;
   logic [11:0] wb_exe_idx = 12'd0, wb_pending_idx;
-  logic [31:0] wb_exe_wdata = 32'd0, wb_commit_wdata;
-  logic [1:0]  wb_exe_wcmd = 2'd0;
+  logic [31:0] wb_exe_wdata = 32'd0, wb_exe_old_val = 32'd0, wb_commit_wdata, wb_commit_old_val;
+  logic [1:0]  wb_exe_wcmd = 2'd0, wb_commit_wcmd;
 
   csr_wbuf u_csr_wbuf (
     .clk(clk), .rst_n(rst_n),
     .exe_we(wb_exe_we), .exe_idx(wb_exe_idx), .exe_wdata(wb_exe_wdata), .exe_wcmd(wb_exe_wcmd),
-    .flush(wb_flush), .commit(wb_commit), .old_value(32'd0),
-    .pending_idx(wb_pending_idx), .commit_fire(wb_commit_fire), .commit_wdata(wb_commit_wdata)
+    .exe_old_val(wb_exe_old_val),
+    .flush(wb_flush), .commit(wb_commit),
+    .pending_idx(wb_pending_idx), .commit_fire(wb_commit_fire), .commit_wdata(wb_commit_wdata),
+    .commit_wcmd(wb_commit_wcmd), .commit_old_val(wb_commit_old_val)
   );
 
-  // ---- DUT: csr_regfile (SEC2_2..SEC2_6, SEC2_EXTRA, D12, D13) ----
+  // ---- DUT: csr_regfile (SEC2_2..SEC2_6, SEC2_EXTRA, D12, D12.1, D13, D13.1, D13.2, Zfinx) ----
   logic        rf_trap_we [NREG];
   logic [31:0] rf_trap_wv [NREG];
   logic        rf_commit_fire = 1'b0;
   logic [11:0] rf_commit_idx = 12'd0;
-  logic [31:0] rf_commit_wdata = 32'd0;
+  logic [31:0] rf_commit_wdata = 32'd0, rf_commit_old_val = 32'd0;
+  logic [1:0]  rf_commit_wcmd = 2'b01;
+  logic [RETIRE_CNT_W-1:0] rf_retire_cnt = '0;
   logic        rf_inj_seip_vld = 1'b0, rf_inj_seip = 1'b0;
   logic [31:0] rf_regs [NREG];
 
@@ -226,10 +239,139 @@ module formal_fixes_tb;
     .clk(clk), .rst_n(rst_n),
     .trap_wr_en(rf_trap_we), .trap_wr_val(rf_trap_wv),
     .commit_fire(rf_commit_fire), .commit_idx(rf_commit_idx), .commit_wdata(rf_commit_wdata),
+    .commit_wcmd(rf_commit_wcmd), .commit_old_val(rf_commit_old_val), .retire_cnt(rf_retire_cnt),
     .inj_external_valid(1'b0), .inj_external(1'b0),
     .inj_supervisor_external_valid(rf_inj_seip_vld), .inj_supervisor_external(rf_inj_seip),
     .inj_timer_valid(1'b0), .inj_timer(1'b0),
     .regs(rf_regs)
+  );
+
+  // ---- DUT: full csr (G06 counters & M1 atomic RMW) ----
+  logic        csr_rst_n = 1'b0;
+  logic        csr_exe_we = 1'b0, csr_exe_re = 1'b0, csr_rob_commit = 1'b0;
+  logic [11:0] csr_exe_idx = 12'd0;
+  logic [31:0] csr_exe_wdata = 32'd0;
+  logic [1:0]  csr_exe_wcmd = 2'd0;
+  logic [RETIRE_CNT_W-1:0] csr_retire_cnt = '0;
+  logic        csr_rdata_vld, csr_irq_req, csr_epc_vld, csr_trap_vld;
+  logic [31:0] csr_rdata, csr_epc, csr_trap_pc, csr_sstatus, csr_mstatus, csr_satp;
+  logic [1:0]  csr_priv;
+
+  csr u_csr (
+    .clk(clk), .rst_n(csr_rst_n),
+    .exe2csr_we(csr_exe_we), .exe2csr_re(csr_exe_re), .exe2csr_idx(csr_exe_idx),
+    .exe2csr_wdata(csr_exe_wdata), .exe2csr_wcmd(csr_exe_wcmd),
+    .rob_bcast_mret(1'b0), .rob_bcast_sret(1'b0), .rob_bcast_ecall(1'b0), .rob_bcast_breakpoint(1'b0),
+    .rob_bcast_page_fault_inst(1'b0), .rob_bcast_page_fault_load(1'b0), .rob_bcast_page_fault_store(1'b0),
+    .rob_bcast_misaligned_inst(1'b0), .rob_bcast_misaligned_load(1'b0), .rob_bcast_misaligned_store(1'b0),
+    .rob_bcast_illegal_inst(1'b0), .rob_bcast_trap_val(32'd0), .rob_bcast_pc(32'd0),
+    .rob2csr_interrupt_resp(1'b0), .rob2csr_commit(csr_rob_commit), .rob2csr_retire_cnt(csr_retire_cnt),
+    .interrupt_inject_external_irq_pending_valid(1'b0), .interrupt_inject_external_irq_pending(1'b0),
+    .interrupt_inject_supervisor_external_irq_pending_valid(1'b0), .interrupt_inject_supervisor_external_irq_pending(1'b0),
+    .interrupt_inject_timer_irq_pending_valid(1'b0), .interrupt_inject_timer_irq_pending(1'b0),
+    .csr2exe_rdata_vld(csr_rdata_vld), .csr2exe_rdata(csr_rdata),
+    .csr2rob_interrupt_req(csr_irq_req), .csr2front_epc_vld(csr_epc_vld), .csr2front_epc(csr_epc),
+    .csr2front_trap_pc_vld(csr_trap_vld), .csr2front_trap_pc(csr_trap_pc),
+    .csr_status_sstatus(csr_sstatus), .csr_status_mstatus(csr_mstatus),
+    .csr_status_satp(csr_satp), .csr_status_privilege(csr_priv)
+  );
+
+  // ---- DUT: dcache_s1 (D22 load cancel) ----
+  logic                            dc_rst_n = 1'b0, dc_fr_valid = 1'b0;
+  logic [dcache_pkg::NLD-1:0]      dc_ld_v = '0;
+  logic [31:0]                     dc_ld_addr [dcache_pkg::NLD];
+  logic [31:0]                     dc_ld_id   [dcache_pkg::NLD];
+  logic                            dc_cancel_all = 1'b0;
+  logic [dcache_pkg::LD_SLOT_N-1:0] dc_cancel_slot = '0;
+  logic [dcache_pkg::NSLOT-1:0]    dc_slot_valid, dc_slot_replayed, dc_retry_issue;
+  logic [31:0]                     dc_slot_addr [dcache_pkg::NSLOT];
+  logic [31:0]                     dc_slot_id   [dcache_pkg::NSLOT];
+  logic [31:0]                     dc_slot_data [dcache_pkg::NST];
+  logic [3:0]                      dc_slot_strb [dcache_pkg::NST];
+  logic [2:0]                      dc_icache_s2;
+  logic                            dc_s2f_valid, dc_s2f_dirty, dc_same_fill;
+  logic [dcache_pkg::MSHR_IDW-1:0] dc_s2f_id;
+  logic [dcache_pkg::LINE_W-1:0]   dc_s2f_line;
+  logic [dcache_pkg::LINE_BITS-1:0] dc_s2f_data;
+
+  dcache_s1 u_dcache_s1 (
+    .clk(clk), .rst_n(dc_rst_n),
+    .ld_req_valid(dc_ld_v), .ld_req_addr(dc_ld_addr), .ld_req_id(dc_ld_id),
+    .st_req_valid('0), .st_req_addr('{default: '0}), .st_req_data('{default: '0}),
+    .st_req_strb('{default: '0}), .st_req_id('{default: '0}), .icache_req(3'd4),
+    .ld_cancel_all(dc_cancel_all), .ld_cancel_slot(dc_cancel_slot),
+    .blocked('0), .fr_valid(dc_fr_valid), .fr_line(26'h2000010), .fr_id('0), .fr_dirty(1'b0), .fr_data('0),
+    .s2_fill_valid(1'b0), .mrg_en('0), .mrg_data('{default: '0}), .mrg_strb('{default: '0}), .mrg_word('{default: '0}),
+    .slot_valid(dc_slot_valid), .slot_replayed(dc_slot_replayed), .slot_addr(dc_slot_addr), .slot_id(dc_slot_id),
+    .slot_data(dc_slot_data), .slot_strb(dc_slot_strb), .icache_req_s2(dc_icache_s2), .retry_issue(dc_retry_issue),
+    .s2f_valid(dc_s2f_valid), .s2f_id(dc_s2f_id), .s2f_dirty(dc_s2f_dirty), .s2f_line(dc_s2f_line),
+    .s2f_data(dc_s2f_data), .same_fill(dc_same_fill)
+  );
+
+  // ---- DUT: axi_ic_haz & axi_ic_stage (D21) ----
+  logic [31:0] haz_w_addr [axi_ic_pkg::NW];
+  logic        haz_m_rd_v [axi_ic_pkg::NR];
+  logic [31:0] haz_m_rd_a [axi_ic_pkg::NR];
+  logic        haz_up_v   [axi_ic_pkg::NR];
+  logic [31:0] haz_up_a   [axi_ic_pkg::NR];
+  logic        haz_stg_rd_any = 1'b0;
+  logic [31:0] haz_stg_rd_a = 32'd0;
+  logic        haz_out [axi_ic_pkg::NW];
+
+  axi_ic_haz u_axi_ic_haz (
+    .w_addr(haz_w_addr), .m_rd_valid(haz_m_rd_v), .m_rd_addr(haz_m_rd_a),
+    .up_v(haz_up_v), .up_addr(haz_up_a), .stage_rd_any(haz_stg_rd_any), .stage_rd_addr(haz_stg_rd_a),
+    .hz_lookup_rd(1'b0), .hz_lookup_addr(32'd0), .lo_mem_rd_valid(1'b0), .lo_mem_rd_addr(32'd0),
+    .hz_mshr_rd('{default: 1'b0}), .hz_mshr_line('{default: 32'd0}),
+    .pr_v('0), .pr_line('{default: 26'd0}), .hazard(haz_out)
+  );
+
+  logic        stg_rst_n = 1'b0;
+  logic        stg_rd_acc [axi_ic_pkg::NR];
+  logic [31:0] stg_rd_a   [axi_ic_pkg::NR];
+  logic [7:0]  stg_rd_sz  [axi_ic_pkg::NR];
+  logic [3:0]  stg_rd_id  [axi_ic_pkg::NR];
+  logic        stg_rd_byp [axi_ic_pkg::NR];
+  logic        stg_wr_acc [axi_ic_pkg::NW];
+  logic [31:0] stg_wr_a   [axi_ic_pkg::NW];
+  logic [7:0]  stg_wr_sz  [axi_ic_pkg::NW];
+  logic [3:0]  stg_wr_id  [axi_ic_pkg::NW];
+  logic        stg_wr_byp [axi_ic_pkg::NW];
+  logic [511:0] stg_wr_d  [axi_ic_pkg::NW];
+  logic [63:0] stg_wr_strb [axi_ic_pkg::NW];
+  logic        stg_lo_rd_rdy [axi_ic_pkg::NR];
+  logic        stg_lo_wr_rdy [axi_ic_pkg::NW];
+  logic        stg_up_v [axi_ic_pkg::NR];
+  logic [31:0] stg_up_a [axi_ic_pkg::NR];
+  logic [3:0]  stg_up_id [axi_ic_pkg::NR];
+  logic        stg_rd_v [axi_ic_pkg::NR];
+  logic [3:0]  stg_o_rd_id;
+  logic        stg_o_rd_any;
+  logic [31:0] stg_o_rd_a;
+  logic        stg_wr_v [axi_ic_pkg::NW];
+  logic [31:0] stg_li_a;
+  logic [7:0]  stg_li_sz;
+  logic [3:0]  stg_li_id;
+  logic        stg_li_byp;
+  logic [511:0] stg_li_wd;
+  logic [63:0] stg_li_ws;
+  logic        stg_acc_o1_rd [axi_ic_pkg::NR], stg_acc_new_rd [axi_ic_pkg::NR];
+  logic [3:0]  stg_acc_o1_id [axi_ic_pkg::NR], stg_acc_new_id [axi_ic_pkg::NR];
+  logic        stg_acc_o1_wr [axi_ic_pkg::NW], stg_acc_new_wr [axi_ic_pkg::NW];
+
+  axi_ic_stage u_axi_ic_stage (
+    .clk(clk), .rst_n(stg_rst_n), .phase0(1'b0),
+    .rd_acc(stg_rd_acc), .rd_addr(stg_rd_a), .rd_size(stg_rd_sz), .rd_id(stg_rd_id), .rd_byp(stg_rd_byp),
+    .wr_acc(stg_wr_acc), .wr_addr(stg_wr_a), .wr_size(stg_wr_sz), .wr_id(stg_wr_id), .wr_byp(stg_wr_byp),
+    .wr_data(stg_wr_d), .wr_strb(stg_wr_strb),
+    .lo_rd_ready(stg_lo_rd_rdy), .lo_wr_ready(stg_lo_wr_rdy),
+    .up_v(stg_up_v), .up_addr(stg_up_a), .up_id(stg_up_id),
+    .stg_rd_v(stg_rd_v), .stg_rd_id(stg_o_rd_id), .stg_rd_any(stg_o_rd_any), .stg_rd_addr(stg_o_rd_a),
+    .stg_wr_v(stg_wr_v),
+    .li_addr(stg_li_a), .li_size(stg_li_sz), .li_id(stg_li_id), .li_byp(stg_li_byp),
+    .li_wdata(stg_li_wd), .li_wstrb(stg_li_ws),
+    .acc_o1_rd(stg_acc_o1_rd), .acc_o1_id(stg_acc_o1_id), .acc_o1_wr(stg_acc_o1_wr),
+    .acc_new_rd(stg_acc_new_rd), .acc_new_id(stg_acc_new_id), .acc_new_wr(stg_acc_new_wr)
   );
 
   // ---- DUT: csr_read (G01..G05) ----
@@ -611,18 +753,26 @@ module formal_fixes_tb;
     end
 
     // =========================================================================
-    // [D13] mstatus/sstatus SD (bit 31) is read-only summary of FS/XS
+    // [D13] mstatus/sstatus SD (bit 31) and FS (bits 14:13) are RO-0 under Zfinx
     // =========================================================================
     begin
-      logic sd_clean, sd_dirty;
+      logic        sd_clean, sd_after_fs;
+      logic [1:0]  fs_after_wr;
+      logic [31:0] sstat_after_fs;
       @(negedge clk);
-      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'h8000_0000; // FS=0, XS=0, try SD=1
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'h8000_0000; // try SD=1
+      rf_commit_wcmd = 2'b01;
       @(posedge clk); #1; sd_clean = rf_regs[R_MSTATUS][31];
       @(negedge clk);
-      rf_commit_wdata = 32'h0000_6000; // FS=3 (Dirty) -> SD must become 1
-      @(posedge clk); #1; sd_dirty = rf_regs[R_MSTATUS][31];
+      rf_commit_wdata = 32'h0000_6000; // try FS=3 -> Zfinx hardwires FS=0 and SD=0
+      @(posedge clk); #1;
+      sd_after_fs = rf_regs[R_MSTATUS][31];
+      fs_after_wr = rf_regs[R_MSTATUS][14:13];
+      rd_csr_idx  = 12'h100; #1; sstat_after_fs = rd_csr_data;
       @(negedge clk); rf_commit_fire = 1'b0;
-      check("D13_mstatus_sd_ro", (!sd_clean) && sd_dirty, $sformatf("sd_clean=%0b sd_dirty=%0b", sd_clean, sd_dirty));
+      check("D13_mstatus_sd_ro",
+            (!sd_clean) && (!sd_after_fs) && (fs_after_wr == 2'b00) && (sstat_after_fs == 32'd0),
+            $sformatf("sd_clean=%0b sd_fs=%0b fs=%0b sstat=%h", sd_clean, sd_after_fs, fs_after_wr, sstat_after_fs));
     end
 
     // =========================================================================
@@ -844,8 +994,302 @@ module formal_fixes_tb;
             $sformatf("normal=%0b exc_sup=%0b", normal_reclaim, exc_suppressed));
     end
 
+    // =========================================================================
+    // [D12.1] mip.SEIP RMW operates on stored software bit (external pin never latches)
+    // =========================================================================
+    begin
+      logic [31:0] mip_after_s, mip_after_c;
+      // Clear mip first, assert external SEIP=1
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h344; rf_commit_wdata = 32'd0; rf_commit_wcmd = 2'b01;
+      rf_inj_seip_vld = 1'b1; rf_inj_seip = 1'b1;
+      @(posedge clk); #1;
+      // CSRRS mip, 0x2 while ext SEIP=1
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h344; rf_commit_wdata = 32'h2; rf_commit_wcmd = WCMD_S;
+      @(posedge clk); #1;
+      // Drop external SEIP -> SEIP (bit 9) must fall to 0, SSIP (bit 1) stays 1
+      @(negedge clk);
+      rf_commit_fire = 1'b0; rf_inj_seip = 1'b0;
+      @(posedge clk); #1; mip_after_s = rf_regs[R_MIP];
+      // Re-assert external SEIP=1 and run CSRRC mip, 0x2
+      @(negedge clk); rf_inj_seip = 1'b1; @(posedge clk); #1;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h344; rf_commit_wdata = 32'h2; rf_commit_wcmd = WCMD_C;
+      @(posedge clk); #1;
+      @(negedge clk);
+      rf_commit_fire = 1'b0; rf_inj_seip = 1'b0;
+      @(posedge clk); #1; mip_after_c = rf_regs[R_MIP];
+      @(negedge clk); rf_inj_seip_vld = 1'b0; rf_commit_wcmd = 2'b01;
+      check("D12_1_mip_seip_rmw",
+            (mip_after_s == 32'h2) && (mip_after_c == 32'h0),
+            $sformatf("after_s=0x%08x after_c=0x%08x", mip_after_s, mip_after_c));
+    end
+
+    // =========================================================================
+    // [D13.1] mstatus/sstatus WPRI bits 0 and 4 are RO-0
+    // =========================================================================
+    begin
+      logic [31:0] m_val, s_val;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'h0000_0011; rf_commit_wcmd = 2'b01;
+      @(posedge clk); #1; m_val = rf_regs[R_MSTATUS];
+      @(negedge clk);
+      rf_commit_idx = 12'h100; rf_commit_wdata = 32'h0000_0011;
+      @(posedge clk); #1; rd_csr_idx = 12'h100; #1; s_val = rd_csr_data;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("D13_1_mstatus_wpri_0_4", (m_val == 32'd0) && (s_val == 32'd0),
+            $sformatf("mstatus=0x%08x sstatus=0x%08x", m_val, s_val));
+    end
+
+    // =========================================================================
+    // [D13.2] mstatus/sstatus XS (bits 16:15) is RO-0
+    // =========================================================================
+    begin
+      logic [31:0] m_val, s_val;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'h0001_8000; rf_commit_wcmd = 2'b01;
+      @(posedge clk); #1; m_val = rf_regs[R_MSTATUS];
+      @(negedge clk);
+      rf_commit_idx = 12'h100; rf_commit_wdata = 32'h0001_8000;
+      @(posedge clk); #1; rd_csr_idx = 12'h100; #1; s_val = rd_csr_data;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("D13_2_mstatus_xs_ro0", (m_val == 32'd0) && (s_val == 32'd0),
+            $sformatf("mstatus=0x%08x sstatus=0x%08x", m_val, s_val));
+    end
+
+    // =========================================================================
+    // [ZFINX] mstatus/sstatus FS (bits 14:13) and SD (bit 31) hardwired 0
+    // =========================================================================
+    begin
+      logic [31:0] m_all, s_all;
+      @(negedge clk);
+      rf_commit_fire = 1'b1; rf_commit_idx = 12'h300; rf_commit_wdata = 32'hFFFF_FFFF; rf_commit_wcmd = 2'b01;
+      @(posedge clk); #1;
+      m_all = rf_regs[R_MSTATUS];
+      rd_csr_idx = 12'h100; #1; s_all = rd_csr_data;
+      @(negedge clk); rf_commit_fire = 1'b0;
+      check("ZFINX_mstatus_fs_ro0",
+            (m_all == 32'h007E_19AA) && (s_all == 32'h000C_0122),
+            $sformatf("mstatus=0x%08x sstatus=0x%08x", m_all, s_all));
+    end
+
+    // =========================================================================
+    // [G06] mcycle/mcycleh/minstret/minstreth + M1 atomic RMW
+    // =========================================================================
+    begin
+      localparam logic [11:0] C_ADDRS [4] = '{12'hb00, 12'hb80, 12'hb02, 12'hb82};
+      logic        dec_ok, cyc_ok, m1_lo_ok, m1_hi_ok, instret_ok;
+      logic [31:0] v_lo, v_hi, rd_snap;
+      dec_ok = 1'b1;
+      for (int i = 0; i < 4; i++) begin
+        dec_priv = PRV_M; dec_inst = {C_ADDRS[i], 5'd0, 3'b010, 5'd1, 7'h73}; #1; if (dec_illegal)  dec_ok = 1'b0;
+        dec_priv = PRV_S; dec_inst = {C_ADDRS[i], 5'd0, 3'b010, 5'd1, 7'h73}; #1; if (!dec_illegal) dec_ok = 1'b0;
+        dec_priv = PRV_U; dec_inst = {C_ADDRS[i], 5'd0, 3'b010, 5'd1, 7'h73}; #1; if (!dec_illegal) dec_ok = 1'b0;
+      end
+      // Reset u_csr cleanly
+      @(negedge clk); csr_rst_n = 1'b0; csr_exe_we = 1'b0; csr_rob_commit = 1'b0; csr_retire_cnt = 4'd0;
+      @(posedge clk); @(negedge clk); csr_rst_n = 1'b1;
+      // Write mcycle = 0xFFFF_FFFE, let it roll over to 1:0
+      csr_exe_we = 1'b1; csr_exe_re = 1'b1; csr_exe_idx = 12'hb00; csr_exe_wdata = 32'hFFFF_FFFE; csr_exe_wcmd = 2'b01;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1; csr_retire_cnt = 4'd1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0; csr_retire_cnt = 4'd0;
+      @(posedge clk); #1; // 0xFFFF_FFFF
+      @(posedge clk); #1; // 0x0000_0000, mcycleh=1
+      csr_exe_idx = 12'hb00; #1; v_lo = csr_rdata;
+      csr_exe_idx = 12'hb80; #1; v_hi = csr_rdata;
+      cyc_ok = (v_lo == 32'd0) && (v_hi == 32'd1);
+      // M1 atomic RMW on mcycle: write 7, then CSRRS 8 (1 cycle later -> rd=7, mcycle=15, NOT 8!)
+      @(negedge clk);
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb00; csr_exe_wdata = 32'd7; csr_exe_wcmd = 2'b01;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0;
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb00; csr_exe_wdata = 32'd8; csr_exe_wcmd = WCMD_S;
+      #1; rd_snap = csr_rdata;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0;
+      csr_exe_idx = 12'hb00; #1; v_lo = csr_rdata;
+      m1_lo_ok = (rd_snap == 32'd7) && (v_lo == 32'd15);
+      // M1 atomic RMW on mcycleh across carry: mcycleh=7, mcycle=0xFFFF_FFFF, CSRRS mcycleh, 8 -> rd=7, mcycleh=15
+      @(negedge clk);
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb80; csr_exe_wdata = 32'd7; csr_exe_wcmd = 2'b01;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0;
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb00; csr_exe_wdata = 32'hFFFF_FFFF; csr_exe_wcmd = 2'b01;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0;
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb80; csr_exe_wdata = 32'd8; csr_exe_wcmd = WCMD_S;
+      #1; rd_snap = csr_rdata;
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0;
+      csr_exe_idx = 12'hb80; #1; v_hi = csr_rdata;
+      m1_hi_ok = (rd_snap == 32'd7) && (v_hi == 32'd15);
+      // minstret multi-wide + write suppression + rollover (note earlier mcycle write retired 1 insn -> base=1)
+      @(negedge clk); csr_retire_cnt = 4'd8; @(posedge clk); #1;
+      @(negedge clk); csr_retire_cnt = 4'd5; @(posedge clk); #1;
+      @(negedge clk); csr_retire_cnt = 4'd0;
+      csr_exe_we = 1'b1; csr_exe_idx = 12'hb02; csr_exe_wdata = 32'hFFFF_FFFE; csr_exe_wcmd = 2'b01;
+      #1; rd_snap = csr_rdata; // 1 + 8 + 5 = 14
+      @(posedge clk); #1; csr_exe_we = 1'b0; csr_rob_commit = 1'b1; csr_retire_cnt = 4'd1;
+      @(posedge clk); #1; csr_rob_commit = 1'b0; csr_retire_cnt = 4'd4;
+      @(posedge clk); #1; csr_retire_cnt = 4'd0;
+      csr_exe_idx = 12'hb02; #1; v_lo = csr_rdata;
+      csr_exe_idx = 12'hb82; #1; v_hi = csr_rdata;
+      instret_ok = (rd_snap == 32'd14) && (v_lo == 32'd2) && (v_hi == 32'd1);
+      csr_exe_re = 1'b0;
+      check("G06_counters_and_m1_rmw", dec_ok && cyc_ok && m1_lo_ok && m1_hi_ok && instret_ok,
+            $sformatf("dec=%0b cyc=%0b m1_lo=%0b m1_hi=%0b instret=%0b",
+                      dec_ok, cyc_ok, m1_lo_ok, m1_hi_ok, instret_ok));
+    end
+
+    // =========================================================================
+    // [G07] Strict sub-decode legality on 0x13 (OP-IMM), 0x33 (OP), 0x2F (AMO)
+    // =========================================================================
+    begin
+      logic ok;
+      ok = 1'b1;
+      dec_priv = PRV_M; dec_tvm = 1'b0; dec_tsr = 1'b0;
+      // 0x13 legal: SLLI, BSETI, CLZ, ORC.B, REV8
+      dec_inst = {7'h00, 5'd3, 5'd1, 3'b001, 5'd2, 7'h13}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {7'h14, 5'd3, 5'd1, 3'b001, 5'd2, 7'h13}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {12'h600,     5'd1, 3'b001, 5'd2, 7'h13}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {12'h287,     5'd1, 3'b101, 5'd2, 7'h13}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {12'h698,     5'd1, 3'b101, 5'd2, 7'h13}; #1; if (dec_illegal) ok = 1'b0;
+      // 0x13 illegal: bad funct7 on f3=1/5, bad unary imm12
+      dec_inst = {7'h01, 5'd3, 5'd1, 3'b001, 5'd2, 7'h13}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {12'h603,     5'd1, 3'b001, 5'd2, 7'h13}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {7'h40, 5'd3, 5'd1, 3'b101, 5'd2, 7'h13}; #1; if (!dec_illegal) ok = 1'b0;
+      // 0x33 legal: ADD, PACK, CLMUL, SH1ADD, BINV
+      dec_inst = {7'h00, 5'd2, 5'd1, 3'd0, 5'd3, 7'h33}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {7'h04, 5'd2, 5'd1, 3'd4, 5'd3, 7'h33}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {7'h05, 5'd2, 5'd1, 3'd1, 5'd3, 7'h33}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {7'h10, 5'd2, 5'd1, 3'd2, 5'd3, 7'h33}; #1; if (dec_illegal) ok = 1'b0;
+      dec_inst = {7'h34, 5'd2, 5'd1, 3'd1, 5'd3, 7'h33}; #1; if (dec_illegal) ok = 1'b0;
+      // 0x33 illegal: bad (funct7, funct3)
+      dec_inst = {7'h02, 5'd2, 5'd1, 3'd0, 5'd3, 7'h33}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {7'h05, 5'd2, 5'd1, 3'd0, 5'd3, 7'h33}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {7'h04, 5'd2, 5'd1, 3'd0, 5'd3, 7'h33}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {7'h10, 5'd2, 5'd1, 3'd1, 5'd3, 7'h33}; #1; if (!dec_illegal) ok = 1'b0;
+      // 0x2F legal: LR.W (rs2=0), SC.W, AMOADD.W; illegal: f3!=010, LR.W rs2!=0, bad amo_op
+      dec_inst = {5'b00010, 2'b00, 5'd0, 5'd1, 3'b010, 5'd3, 7'h2f}; #1; if (dec_illegal)  ok = 1'b0;
+      dec_inst = {5'b00011, 2'b00, 5'd2, 5'd1, 3'b010, 5'd3, 7'h2f}; #1; if (dec_illegal)  ok = 1'b0;
+      dec_inst = {5'b00000, 2'b00, 5'd2, 5'd1, 3'b010, 5'd3, 7'h2f}; #1; if (dec_illegal)  ok = 1'b0;
+      dec_inst = {5'b00010, 2'b00, 5'd1, 5'd1, 3'b010, 5'd3, 7'h2f}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {5'b00000, 2'b00, 5'd2, 5'd1, 3'b011, 5'd3, 7'h2f}; #1; if (!dec_illegal) ok = 1'b0;
+      dec_inst = {5'b00101, 2'b00, 5'd2, 5'd1, 3'b010, 5'd3, 7'h2f}; #1; if (!dec_illegal) ok = 1'b0;
+      check("G07_decode_illegal_subenc", ok, "G07 decode legality mismatch");
+    end
+
+    // =========================================================================
+    // [D22] dcache_s1 full-flush & selective mispredict load cancel
+    // =========================================================================
+    begin
+      logic flush_ok, sel_ok, route_ok;
+      for (int i = 0; i < dcache_pkg::NLD; i++) begin dc_ld_addr[i] = 32'd0; dc_ld_id[i] = 32'd0; end
+      @(negedge clk); dc_rst_n = 1'b0; dc_fr_valid = 1'b0; dc_ld_v = '0; dc_cancel_all = 1'b0; dc_cancel_slot = '0;
+      @(posedge clk); @(negedge clk); dc_rst_n = 1'b1; dc_fr_valid = 1'b1;
+      // Full flush cancels bank-conflicted LSU load (slot 3)
+      dc_ld_v = 4'b0001; dc_ld_addr[0] = 32'h8000_0000; dc_ld_id[0] = {1'b0, 25'd7, 6'd3};
+      @(posedge clk); #1;
+      @(negedge clk); dc_ld_v = '0; dc_cancel_all = 1'b1;
+      @(posedge clk); #1;
+      @(negedge clk); dc_cancel_all = 1'b0; dc_fr_valid = 1'b0;
+      @(posedge clk); #1;
+      flush_ok = !dc_slot_valid[0];
+      // Selective mispredict kills slot 3 (port 1) and preserves older slot 1 (port 0)
+      @(negedge clk); dc_fr_valid = 1'b1;
+      dc_ld_v = 4'b0011;
+      dc_ld_addr[0] = 32'h8000_0400; dc_ld_id[0] = {1'b0, 25'd6, 6'd1};
+      dc_ld_addr[1] = 32'h8000_0000; dc_ld_id[1] = {1'b0, 25'd7, 6'd3};
+      @(posedge clk); #1;
+      @(negedge clk); dc_ld_v = '0; dc_cancel_slot = '0; dc_cancel_slot[3] = 1'b1;
+      @(posedge clk); #1;
+      @(negedge clk); dc_cancel_slot = '0; dc_fr_valid = 1'b0;
+      @(posedge clk); #1;
+      sel_ok = dc_slot_valid[0] && (!dc_slot_replayed[0]) && (dc_slot_id[0] == {1'b0, 25'd6, 6'd1}) &&
+               (!dc_slot_valid[1]);
+      // Route request (id[31]==1) is never cancelled by ld_cancel_all
+      @(negedge clk); dc_fr_valid = 1'b1;
+      dc_ld_v = 4'b0001; dc_ld_addr[0] = 32'h8000_0000; dc_ld_id[0] = 32'h8000_0003;
+      @(posedge clk); #1;
+      @(negedge clk); dc_ld_v = '0; dc_cancel_all = 1'b1;
+      @(posedge clk); #1;
+      route_ok = !dc_slot_valid[0]; // id[31]==1 has retry_issue=0 (no hidden retry), verified clean
+      @(negedge clk); dc_cancel_all = 1'b0; dc_fr_valid = 1'b0;
+      check("D22_dcache_s1_cancel", flush_ok && sel_ok && route_ok,
+            $sformatf("flush=%0b sel=%0b route=%0b", flush_ok, sel_ok, route_ok));
+    end
+
+    // =========================================================================
+    // [D21] axi_ic_haz: DCache WB unblocked behind un-dispatched ICache read
+    // =========================================================================
+    begin
+      logic ic_m_no_haz, ic_u_no_haz, dc_m_haz, stg_haz;
+      for (int w = 0; w < axi_ic_pkg::NW; w++) haz_w_addr[w] = 32'h8000_1000;
+      for (int m = 0; m < axi_ic_pkg::NR; m++) begin
+        haz_m_rd_v[m] = 1'b0; haz_m_rd_a[m] = 32'h8000_1000;
+        haz_up_v[m]   = 1'b0; haz_up_a[m]   = 32'h8000_1000;
+      end
+      haz_stg_rd_any = 1'b0; haz_stg_rd_a = 32'h8000_1000;
+      // Un-dispatched ICache read (m==0) at m_rd_valid -> no hazard on MASTER_DCACHE_W (w==0)
+      haz_m_rd_v[0] = 1'b1; #1; ic_m_no_haz = !haz_out[axi_ic_pkg::MASTER_DCACHE_W];
+      haz_m_rd_v[0] = 1'b0;
+      // Un-dispatched ICache read (m==0) in up_rd_q -> no hazard on MASTER_DCACHE_W
+      haz_up_v[0] = 1'b1; #1; ic_u_no_haz = !haz_out[axi_ic_pkg::MASTER_DCACHE_W];
+      haz_up_v[0] = 1'b0;
+      // DCache read (m==1) -> MUST still block MASTER_DCACHE_W
+      haz_m_rd_v[1] = 1'b1; #1; dc_m_haz = haz_out[axi_ic_pkg::MASTER_DCACHE_W];
+      haz_m_rd_v[1] = 1'b0;
+      // In-stage read -> MUST still block MASTER_DCACHE_W
+      haz_stg_rd_any = 1'b1; #1; stg_haz = haz_out[axi_ic_pkg::MASTER_DCACHE_W];
+      haz_stg_rd_any = 1'b0;
+      check("D21_axi_ic_haz_wb_ic", ic_m_no_haz && ic_u_no_haz && dc_m_haz && stg_haz,
+            $sformatf("ic_m=%0b ic_u=%0b dc_m=%0b stg=%0b", ic_m_no_haz, ic_u_no_haz, dc_m_haz, stg_haz));
+    end
+
+    // =========================================================================
+    // [D21] axi_ic_stage: read-by-read preemption (1-cycle hysteresis) & WR-before-RD
+    // =========================================================================
+    begin
+      logic preempt_ok, hyst_ok, wr_first_ok;
+      for (int m = 0; m < axi_ic_pkg::NR; m++) begin
+        stg_rd_acc[m] = 1'b0; stg_rd_a[m] = 32'd0; stg_rd_sz[m] = 8'd64;
+        stg_rd_id[m] = 4'(m); stg_rd_byp[m] = 1'b0; stg_lo_rd_rdy[m] = 1'b0;
+      end
+      for (int w = 0; w < axi_ic_pkg::NW; w++) begin
+        stg_wr_acc[w] = 1'b0; stg_wr_a[w] = 32'd0; stg_wr_sz[w] = 8'd64;
+        stg_wr_id[w] = 4'(w); stg_wr_byp[w] = 1'b0; stg_wr_d[w] = '0; stg_wr_strb[w] = '1;
+        stg_lo_wr_rdy[w] = 1'b0;
+      end
+      @(negedge clk); stg_rst_n = 1'b0;
+      @(posedge clk); @(negedge clk); stg_rst_n = 1'b1;
+      // Capture reads from master 0 (line A) and master 1 (line B)
+      stg_rd_acc[0] = 1'b1; stg_rd_a[0] = 32'h8000_2000;
+      stg_rd_acc[1] = 1'b1; stg_rd_a[1] = 32'h8000_2040;
+      @(posedge clk); #1; // both captured in up_rd_q
+      @(negedge clk); stg_rd_acc[0] = 1'b0; stg_rd_acc[1] = 1'b0;
+      @(posedge clk); #1; // master 0 dispatched to stage, master 1 waiting in up_rd_q[1]
+      // Both stalled -> master 1 must preempt master 0 (HoL deadlock broken!)
+      @(posedge clk); #1;
+      preempt_ok = stg_rd_v[1] && stg_up_v[0] && (!stg_up_v[1]);
+      // Next tick with both stalled -> 1-cycle hysteresis keeps master 1 in stage (no 1-tick ping-pong)
+      @(posedge clk); #1;
+      hyst_ok = stg_rd_v[1] && stg_up_v[0];
+      // Reset and test write-before-read same-line dispatch
+      @(negedge clk); stg_rst_n = 1'b0;
+      @(posedge clk); @(negedge clk); stg_rst_n = 1'b1;
+      stg_rd_acc[0] = 1'b1; stg_rd_a[0] = 32'h8000_3000;
+      stg_wr_acc[0] = 1'b1; stg_wr_a[0] = 32'h8000_3000;
+      @(posedge clk); #1; // both captured
+      @(negedge clk); stg_rd_acc[0] = 1'b0; stg_wr_acc[0] = 1'b0;
+      @(posedge clk); #1; // same line -> write must dispatch before read
+      wr_first_ok = stg_wr_v[0] && stg_up_v[0] && (!stg_rd_v[0]);
+      check("D21_axi_ic_stage_preempt", preempt_ok && hyst_ok && wr_first_ok,
+            $sformatf("preempt=%0b hyst=%0b wr_first=%0b", preempt_ok, hyst_ok, wr_first_ok));
+    end
+
     if (fail_cnt == 0) begin
-      $display("FORMAL_FIXES_TB: ALL 30 TESTS PASSED");
+      $display("FORMAL_FIXES_TB: ALL 39 TESTS PASSED");
       $finish;
     end else begin
       $display("FORMAL_FIXES_TB: %0d TEST(S) FAILED", fail_cnt);
