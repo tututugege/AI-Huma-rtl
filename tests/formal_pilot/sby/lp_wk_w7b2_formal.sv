@@ -223,8 +223,12 @@ module lp_wk_w7b2_formal
     assume (!(|tl_tgt) || sa_any0 || srp_fire_req);
     for (int k = 0; k < NST; k++) begin
       assume (!(tl_in[k].hit && tl_in[k].pf));
+      assume (!(tl_in[k].hit && tl_in[k].ma));
+      assume (!(tl_in[k].pf  && tl_in[k].ma));
       assume (!(tl_in[k].hit && tl_miss[k]));
       assume (!(tl_in[k].pf  && tl_miss[k]));
+      assume (!(tl_in[k].ma  && tl_miss[k]));
+      assume (!(tl_in[k].ma  && srp_fire_req));
     end
 
     // ---- Part 2 assumption: the proved W7-B2 invariant (ev_sta & ev_ret == 0)! ----
@@ -239,12 +243,13 @@ module lp_wk_w7b2_formal
       // Inductive phase invariants
       a_stq_evsta_no_wbd: assert (!ev_sta_q || (!sq0.wbd && !sq0.cmt));
       a_stq_cmt_has_wbd:  assert (!(alive_q && sq0.cmt) || sq0.wbd);
-      a_stq_wbd_no_trp:   assert (!(alive_q && sq0.wbd) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf)));
-      a_stq_wbp_no_trp:   assert (!(alive_q && sq0.wbp) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf)));
-      a_stq_trp_phase:    assert (!(alive_q && sq0.trp) || (sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.wbp && !sq0.wbd && !sq0.cmt && !srp_v_q));
-      a_stq_srp_phase:    assert (!srp_v_q || (alive_q && sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.wbp && !sq0.wbd && !sq0.cmt));
+      a_stq_wbd_no_trp:   assert (!(alive_q && sq0.wbd) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf || sq0.ma)));
+      a_stq_wbp_no_trp:   assert (!(alive_q && sq0.wbp) || (!sq0.trp && sq0.va_v && (sq0.pa_v || sq0.pf || sq0.ma)));
+      a_stq_trp_phase:    assert (!(alive_q && sq0.trp) || (sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.ma && !sq0.wbp && !sq0.wbd && !sq0.cmt && !srp_v_q));
+      a_stq_srp_phase:    assert (!srp_v_q || (alive_q && sq0.va_v && !sq0.pa_v && !sq0.pf && !sq0.ma && !sq0.wbp && !sq0.wbd && !sq0.cmt));
       a_stq_pa_has_va:    assert (!(alive_q && sq0.pa_v) || sq0.va_v);
       a_stq_pf_has_va:    assert (!(alive_q && sq0.pf)   || sq0.va_v);
+      a_stq_ma_has_va:    assert (!(alive_q && sq0.ma)   || sq0.va_v);
       // MAIN THEOREM W7-B2: ev_sta_w & ev_ret == 0 ALWAYS!
       a_w7b2_mutex:       assert (!(ev_sta_q && ret_req));
     end
