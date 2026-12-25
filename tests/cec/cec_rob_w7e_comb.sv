@@ -21,6 +21,7 @@ module cec_rob_w7e_comb
   input  logic                tc_priv_ill,
   input  rob_entry_t          tc_uop,
   input  logic [ROB_XLEN-1:0] tc_pc,
+  input  logic                tc_is_rvc,
   input  logic [ROB_XLEN-1:0] tc_oldest_tv,
   input  logic [31:0]         tc_inst_word,
 
@@ -62,27 +63,44 @@ module cec_rob_w7e_comb
   // =========================================================================
   // Part 1: rob_trap_ctrl vs clean sequential if/else-if priority chain
   // =========================================================================
-  logic                d_fl, d_ex, d_mr, d_sr, d_ec, d_fn, d_fi, d_pfi, d_pfl, d_pfs, d_il, d_bp, d_fs, d_csr;
+  logic                d_fl, d_ex, d_mr, d_sr, d_ec, d_fn, d_fi, d_pfi, d_pfl, d_pfs, d_mal, d_mas, d_il, d_bp, d_fs, d_csr;
   logic [ROB_XLEN-1:0] d_tv, d_pc;
 
   rob_trap_ctrl u_tc_dut (
     .flush_act(tc_flush_act), .interrupt_fire(tc_int_fire), .head_priv_illegal(tc_priv_ill),
-    .single_uop(tc_uop), .ftq_resp_pc(tc_pc), .oldest_trap_val(tc_oldest_tv), .head_inst_word(tc_inst_word),
+    .single_uop(tc_uop), .ftq_resp_pc(tc_pc), .ftq_resp_is_rvc(tc_is_rvc),
+    .oldest_trap_val(tc_oldest_tv), .head_inst_word(tc_inst_word),
     .flush(d_fl), .exception(d_ex), .mret(d_mr), .sret(d_sr), .ecall(d_ec), .fence(d_fn), .fence_i(d_fi),
     .page_fault_inst(d_pfi), .page_fault_load(d_pfl), .page_fault_store(d_pfs),
+    .misalign_load(d_mal), .misalign_store(d_mas),
     .illegal_inst(d_il), .breakpoint(d_bp), .flush_self(d_fs), .rob2csr_commit(d_csr),
     .trap_val(d_tv), .pc(d_pc)
   );
 
-  logic                r_fl, r_ex, r_mr, r_sr, r_ec, r_fn, r_fi, r_pfi, r_pfl, r_pfs, r_il, r_bp, r_fs, r_csr;
+  logic                r_fl, r_ex, r_mr, r_sr, r_ec, r_fn, r_fi, r_pfi, r_pfl, r_pfs, r_mal, r_mas, r_il, r_bp, r_fs, r_csr;
   logic [ROB_XLEN-1:0] r_tv, r_pc;
+  logic [31:0]         r_ill_word;
 
   always_comb begin
+    if (tc_is_rvc && (tc_inst_word[6:0] == 7'h07)) begin
+      if (tc_inst_word[19:15] == 5'd2)
+        r_ill_word = {16'h0000, 3'b001, tc_inst_word[25], tc_inst_word[11:7], tc_inst_word[24:23], tc_inst_word[28:26], 2'b10};
+      else
+        r_ill_word = {16'h0000, 3'b001, tc_inst_word[25:23], tc_inst_word[17:15], tc_inst_word[27:26], tc_inst_word[9:7], 2'b00};
+    end else if (tc_is_rvc && (tc_inst_word[6:0] == 7'h27)) begin
+      if (tc_inst_word[19:15] == 5'd2)
+        r_ill_word = {16'h0000, 3'b101, tc_inst_word[25], tc_inst_word[11:10], tc_inst_word[28:26], tc_inst_word[24:20], 2'b10};
+      else
+        r_ill_word = {16'h0000, 3'b101, tc_inst_word[25], tc_inst_word[11:10], tc_inst_word[17:15], tc_inst_word[27:26], tc_inst_word[22:20], 2'b00};
+    end else begin
+      r_ill_word = tc_inst_word;
+    end
+
     r_fl  = tc_flush_act;
     r_ex  = tc_flush_act && (rob_is_exception(tc_uop) || tc_priv_ill || tc_int_fire || (tc_uop.itype == INST_EBREAK));
     r_mr  = 1'b0; r_sr  = 1'b0; r_ec  = 1'b0; r_fn  = 1'b0; r_fi  = 1'b0;
-    r_pfi = 1'b0; r_pfl = 1'b0; r_pfs = 1'b0; r_il  = 1'b0; r_bp  = 1'b0;
-    r_fs  = 1'b0; r_csr = 1'b0;
+    r_pfi = 1'b0; r_pfl = 1'b0; r_pfs = 1'b0; r_mal = 1'b0; r_mas = 1'b0;
+    r_il  = 1'b0; r_bp  = 1'b0; r_fs  = 1'b0; r_csr = 1'b0;
     r_tv  = tc_oldest_tv;
     r_pc  = tc_pc;
 
@@ -95,16 +113,20 @@ module cec_rob_w7e_comb
         r_mr = 1'b1;
       end else if ((tc_uop.itype == INST_SRET) && !tc_priv_ill) begin
         r_sr = 1'b1;
-      end else if (tc_uop.pf_store) begin
-        r_pfs = 1'b1;
-      end else if (tc_uop.pf_load) begin
-        r_pfl = 1'b1;
       end else if (tc_uop.pf_inst) begin
         r_pfi = 1'b1;
         r_tv  = tc_uop.pf_inst_hi ? (tc_pc + ROB_XLEN'(2)) : tc_pc;
       end else if (tc_uop.illegal_inst || tc_priv_ill) begin
         r_il = 1'b1;
-        r_tv = {{(ROB_XLEN-32){1'b0}}, tc_inst_word};
+        r_tv = {{(ROB_XLEN-32){1'b0}}, r_ill_word};
+      end else if (tc_uop.ma_store) begin
+        r_mas = 1'b1;
+      end else if (tc_uop.ma_load) begin
+        r_mal = 1'b1;
+      end else if (tc_uop.pf_store) begin
+        r_pfs = 1'b1;
+      end else if (tc_uop.pf_load) begin
+        r_pfl = 1'b1;
       end else if ((tc_uop.itype == INST_CSR) && !tc_priv_ill) begin
         r_csr = 1'b1;
       end else if ((tc_uop.itype == INST_SFENCE_VMA) && !tc_priv_ill) begin
@@ -123,8 +145,9 @@ module cec_rob_w7e_comb
   logic p1_fail;
   assign p1_fail = (d_fl != r_fl) || (d_ex != r_ex) || (d_mr != r_mr) || (d_sr != r_sr) ||
                    (d_ec != r_ec) || (d_fn != r_fn) || (d_fi != r_fi) || (d_pfi != r_pfi) ||
-                   (d_pfl != r_pfl) || (d_pfs != r_pfs) || (d_il != r_il) || (d_bp != r_bp) ||
-                   (d_fs != r_fs) || (d_csr != r_csr) || (d_tv != r_tv) || (d_pc != r_pc);
+                   (d_pfl != r_pfl) || (d_pfs != r_pfs) || (d_mal != r_mal) || (d_mas != r_mas) ||
+                   (d_il != r_il) || (d_bp != r_bp) || (d_fs != r_fs) || (d_csr != r_csr) ||
+                   (d_tv != r_tv) || (d_pc != r_pc);
 
   // =========================================================================
   // Part 2: rob_entry W7-E 3-bit mirror inductive proof (real rob_entry.sv + rob_wb_decode.sv)
