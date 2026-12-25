@@ -24,7 +24,7 @@ module exu_ctrl_slot
 
   localparam logic [31:0] ALU_OPS = 32'(xc_kind_mask(XC_K_ALU));
 
-  logic [ISSUE_WIDTH-1:0]   valid_q, valid_d, port_load, port_live;
+  logic [ISSUE_WIDTH-1:0]   port_load, port_unkilled;
   xc_inst_t                 slot_q [ISSUE_WIDTH];
   xc_inst_t                 slot_d [ISSUE_WIDTH];
   alu_ctl_t                 alu_ctl_q [ALU_NUM];
@@ -35,30 +35,36 @@ module exu_ctrl_slot
     logic     slot_killed;
     xc_inst_t inst_in;
     always_comb begin
-      slot_killed  = xc_killed(mispred, slot_q[p].rob_idx, slot_q[p].rob_flag, kill_rob_idx, kill_rob_flag);
-      port_live[p] = valid_q[p] && !flush && !slot_killed;
-      port_load[p] = !flush && iss_valid[p] &&
-                     !xc_killed(mispred, iss_inst[p].rob_idx, iss_inst[p].rob_flag, kill_rob_idx, kill_rob_flag);
-      valid_d[p]   = port_load[p];
-      // RR-stage operand pre-selection for ALU ops: resolve src1_is_pc / src2_is_imm before slot_q
-      // so EX-stage alu.sv starts directly from registered opa/opb FFs (0 cycle change).
-      inst_in      = iss_inst[p];
+      slot_killed      = xc_killed(mispred, slot_q[p].rob_idx, slot_q[p].rob_flag, kill_rob_idx, kill_rob_flag);
+      port_unkilled[p] = !flush && !slot_killed;
+      port_load[p]     = !flush && iss_valid[p] &&
+                         !xc_killed(mispred, iss_inst[p].rob_idx, iss_inst[p].rob_flag, kill_rob_idx, kill_rob_flag);
+      // RR-stage operand pre-selection for ALU ops: resolve src1_is_pc (Port 4/5 only per ISU) and
+      // src2_is_imm before slot_q; omit the dead hold-mux when !port_load since fu_occ_q clears to 0
+      // on the next cycle (0-gate direct D-pin capture for Port 0..3 src1_rdata and Port 6..12 operands).
+      inst_in = iss_inst[p];
       if ((p < ALU_NUM) && ALU_OPS[iss_inst[p].op]) begin
-        inst_in.src1_rdata = iss_inst[p].src1_is_pc  ? iss_inst[p].pc : iss_inst[p].src1_rdata;
+        if (p >= IQ_BR_PORT_BASE) begin
+          inst_in.src1_rdata = iss_inst[p].src1_is_pc ? iss_inst[p].pc : iss_inst[p].src1_rdata;
+        end
         inst_in.src2_rdata = iss_inst[p].src2_is_imm ? XLEN_BITS'($signed(iss_inst[p].imm)) : iss_inst[p].src2_rdata;
       end
-      slot_d[p]    = port_load[p] ? inst_in : slot_q[p];
+      slot_d[p] = inst_in;
     end
 
     always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        valid_q[p] <= 1'b0;
-        slot_q[p]  <= '0;
-      end else begin
-        valid_q[p] <= valid_d[p];
-        slot_q[p]  <= slot_d[p];
+      if (!rst_n) slot_q[p] <= '0;
+      else        slot_q[p] <= slot_d[p];
+    end
+
+`ifndef SYNTHESIS
+    if (p < IQ_BR_PORT_BASE) begin : g_chk_nopc
+      always_ff @(posedge clk) if (rst_n && port_load[p] && ALU_OPS[iss_inst[p].op]) begin
+        assert (!iss_inst[p].src1_is_pc)
+          else $error("exu_ctrl_slot: port %0d received src1_is_pc=1 (only Port 4/5 allow PC-ALU)", p);
       end
     end
+`endif
   end
 
   // RR-stage ALU control pre-decode registered alongside slot_q
@@ -77,27 +83,22 @@ module exu_ctrl_slot
     end
   end
 
-  logic [N_FU-1:0]          fu_match_q, fu_match_d, fu_occ_q, fu_occ_d;
+  // fu_occ_q[f] = registered (port_load[PORT] && in_match), strictly equivalent to (valid_q[PORT] && fu_match_q[f])
+  logic [N_FU-1:0] fu_occ_q, fu_occ_d;
   for (genvar f = 0; f < N_FU; f++) begin : g_fu
     localparam int PORT = xc_fu_port(f);
     localparam logic [31:0] KIND_OPS = 32'(xc_kind_mask(xc_fu_kind(f)));
     logic in_match;
     always_comb begin
-      in_match      = KIND_OPS[iss_inst[PORT].op];
-      fu_match_d[f] = port_load[PORT] ? in_match : fu_match_q[f];
-      fu_occ_d[f]   = port_load[PORT] && in_match;
-      fu_en[f]      = port_live[PORT] && fu_match_q[f];
-      fu_occ[f]     = fu_occ_q[f];
-      fu_inst[f]    = slot_q[PORT];
+      in_match    = KIND_OPS[iss_inst[PORT].op];
+      fu_occ_d[f] = port_load[PORT] && in_match;
+      fu_en[f]    = fu_occ_q[f] && port_unkilled[PORT];
+      fu_occ[f]   = fu_occ_q[f];
+      fu_inst[f]  = slot_q[PORT];
     end
     always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        fu_match_q[f] <= 1'b0;
-        fu_occ_q[f]   <= 1'b0;
-      end else begin
-        fu_match_q[f] <= fu_match_d[f];
-        fu_occ_q[f]   <= fu_occ_d[f];
-      end
+      if (!rst_n) fu_occ_q[f] <= 1'b0;
+      else        fu_occ_q[f] <= fu_occ_d[f];
     end
   end
 

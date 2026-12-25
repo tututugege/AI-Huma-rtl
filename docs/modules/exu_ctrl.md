@@ -9,6 +9,10 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 # exu_ctrl 设计文档
 
+> **2026-12-25 `rtl/w75b-alu-byp`（Wave 7.5 W7.5-B，严格 0-cycle：`EX → PRF Bypass → EX` 收发两端消墙）**：
+> - **`exu_ctrl_slot.sv`**：① 删除冗余 `fu_match_q`（数学恒等 `fu_occ_q[f] === valid_q[PORT] && fu_match_q[f]`，改以 `fu_en[f] = fu_occ_q[f] && !flush && !slot_killed` 省 27 FF）；② 去除 `slot_q[p]` 上无效的 `port_load[p] ? inst_in : slot_q[p]` 保持回环 mux（`port_load == 0` 时下拍 `valid_q == 0` 且 `fu_occ_q == 0`，`slot_q` 全位无关），并利用 ISU 静态约束（仅 Port 4/5 允许 `src1_is_pc = 1`，带 SVA 校验）令 Port 0..3 `src1_rdata` 与 Port 6..12 `src1/src2_rdata` 零门直入 `slot_q/D`，双向削减 `prf2exe_uop -> slot_q` 接收延迟与大量保持 mux 面积。
+> - **`exu_ctrl_wb_prf.sv` + `exu_ctrl.sv`**：将 INT 写回/旁路通道 `exe2prf[0..5].result` 从 `exu_ctrl_port_arb` 的 `port_live` 门控 `ttg_onehot_mux` 中解耦，改为以非 ALU 源（`fu_mc_complete`/`fu_fp_complete`/`fu_occ[BRU/CSR]` 纯寄存器/多周期信号，优先级 MUL/DIV/I2F > CSR/BRU > ALU）驱动单级末级 2:1 mux `other_any ? other_res : fu_alu_result[p]`，彻底消除 `rob_bcast_flush`/`dec_bcast_redirect_rob_idx` 对 `exe2prf[0..5].result` 的串行门控与多级仲裁 mux，并加 SVA 对有效写回逐位校验与原仲裁等价（零 `exu` 外部端口改动）。
+
 > **2026-12-21 `rtl/w6b-exu`（Wave 6 W6-B，严格 0-cycle：`exu_ctrl_slot` 预寄存 `fu_occ_q` / `fu_match_q`）**：
 > - **`exu_ctrl_slot.sv`**：Wave 5 `core_tile` DC Top-100 出现 `slot_q_reg[6,9][op][1] -> fu_occ -> exe2lsu_agu[i].raw -> lsu/u_core/u_l1` 与 `dtlb/slot_is_pf_q` 路径。将每 FU 的 `KIND_OPS[op]` 译码前移至 RR 拍进 `slot_q` 前预寄存为 `fu_match_q[f]`，并同步生成 `fu_occ_q[f] <= port_load[PORT] && KIND_OPS[iss_inst[PORT].op]`；EX 拍 `fu_occ[f]` 直接从 FF 输出，`fu_en[f] = port_live[PORT] && fu_match_q[f]`，切断 `slot_q[6,9][op][1]` 扇出与两级译码门延迟（0-cycle，零端口改动）。
 
@@ -166,6 +170,7 @@ RTL 与模型保持一致的细节：
 `ISSUE_WIDTH`、`TOTAL_FU_COUNT`、`ALU_NUM`、`BRU_NUM`、`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`LSU_SDU_COUNT`、`LSU_AGU_COUNT`、`LSU_LOAD_WB_WIDTH`、`IQ_*_PORT_BASE`、`FPRF_NUM`（F/D 总是有，`ttg_cfg_pkg`）；`N_MC`、`N_FPU`、`CSR_FU`、`CSR_PORT`（`exu_ctrl_pkg`）；口能力表 `issue_port_cap()`（`dis_pkg`，手写）。没有运行时开关。
 
 ## 10. 变更记录
+- 2026-12-25（`rtl/w75b-alu-byp`，Wave 7.5 W7.5-B，严格 0-cycle）：`exu_ctrl_slot.sv` 删除冗余 `fu_match_q`/`valid_q` 与 `slot_q` 保持 mux（Port 0..3 `src1_rdata` 及 Port 6..12 操作数零门直入 `slot_q/D`，加 SVA 护航）；`exu_ctrl_csr_req.sv` 输出无 kill 门控的 `re_occ`；`exu_ctrl_wb_prf.sv` 与 `exu_ctrl.sv` 将 `exe2prf[0..5].result` 改为无 `flush`/`mispred` 门控的单级末级 2:1 `other_any ? other_res : fu_alu_result[p]`（带 `always_ff` 有效写回逐位等价 SVA），同步删除 `exu_ctrl_port_arb` 在 INT 口上的死结果树；`doc_lint=0`、`lint=0`（42 目录 + `lint_chip` + `lint_soc`）、8T `fm_gate` 82/82 PASS（0 周期差）；12nm Tier-2c `exu`（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）：WNS `−0.51 → −0.47 ns`、r2r `−0.45 → −0.44 ns`、TNS `−3675.57 → −3459.41 ns`、面积 `55,804 → 54,795 µm²`（−1.81%）、DRC `0/0/0`。
 - 2026-12-02（`rtl/be-timing-w1`，后端时序 Wave 1a）：`exu_ctrl_wb_rob` 新增 `clk` / `rst_n`（`exu_ctrl.sv` 接入），对 7 路 LSU→ROB 完成报告（`ROB_WB_LD_BASE` 4 路 load/SC + `ROB_WB_STA_BASE` 3 路 STA）统一增加 1 拍流水级寄存器（在进/出两端均用 `flush` 与 `xc_killed` 过滤误预测年轻指令），同步对齐 `trace-model` `Exu::seq()` / `Exu::exec()`，彻底切断 `u_lsu → lp_wb → exu_ctrl_wb_rob → rob_core/trap_val_q` 关键路径（旁路 `lsu2exe → exu_ctrl_wb_prf → prf` 与唤醒 `lsu2iss` 保持 0 额外延迟）。
 - 2026-11-29：`exu_ctrl_fu_in` 每个 FU 按种类取结果的写法从运行时 `case (KIND)` 改成 generate 分支：原来不属于本种类的那几个分支也会被展开，它们用本种类的序号去索引别的种类的数组，常量下标越界（不可达，但综合 / lint 工具会报）；现在只展开本种类那一支（周期不变）。
 

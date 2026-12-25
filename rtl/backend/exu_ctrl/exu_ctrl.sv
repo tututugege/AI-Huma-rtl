@@ -172,9 +172,12 @@ module exu_ctrl
   alu_ctl_t                 alu_ctl [ALU_NUM];
   xc_done_t                 fu_done [N_FU];
   logic [CSR_IDX_WIDTH-1:0] csr_slot_idx;
-  logic                     csr_re;       // the CSR instruction reads (its result goes to the PRF)
-  logic [ISSUE_WIDTH-1:0]   win_valid;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: csr_re / win_is_csr used in SVA equivalence check under !SYNTHESIS
+  logic                     csr_re;
   logic [ALU_NUM-1:0]       win_is_csr;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic                     csr_re_occ;
+  logic [ISSUE_WIDTH-1:0]   win_valid;
   xc_done_t                 win [ISSUE_WIDTH];
 
   exu_ctrl_slot u_slot (
@@ -196,10 +199,11 @@ module exu_ctrl
     .csr_en(fu_en[CSR_FU]), .func3(fu_inst[CSR_FU].func3), .imm(fu_inst[CSR_FU].imm),
     .dest_preg(fu_inst[CSR_FU].dest_preg), .src2_is_imm(fu_inst[CSR_FU].src2_is_imm),
     .src1_rdata(fu_inst[CSR_FU].src1_rdata), .csr_idx(csr_slot_idx),
-    .we(exe2csr_we), .re(csr_re), .idx(exe2csr_idx), .wdata(exe2csr_wdata), .wcmd(exe2csr_wcmd)
+    .we(exe2csr_we), .re(csr_re), .re_occ(csr_re_occ), .idx(exe2csr_idx), .wdata(exe2csr_wdata), .wcmd(exe2csr_wcmd)
   );
   exu_ctrl_wb_prf u_wb_prf (
-    .win_valid, .win, .win_is_csr, .csr_re(csr_re), .csr_rdata(csr2exe_rdata), .ld_wb, .wb(exe2prf)
+    .win_valid, .win, .csr_re_occ(csr_re_occ), .csr_rdata(csr2exe_rdata),
+    .fu_occ, .fu_res, .fu_alu_result, .ld_wb, .wb(exe2prf)
   );
   exu_ctrl_wb_rob u_wb_rob (
     .clk, .rst_n,
@@ -251,6 +255,14 @@ module exu_ctrl
       end
       assert property (@(posedge clk) disable iff (!rst_n) $onehot0(cvec))
         else $error("exu_ctrl: multiple FUs completed simultaneously on port %0d", p);
+    end
+  end
+  for (genvar l = 0; l < ALU_NUM; l++) begin : g_chk_wb_fast
+    localparam int P = IQ_ALU_PORT_BASE + l;
+    always_ff @(posedge clk) if (rst_n && exe2prf[l].valid) begin
+      assert (exe2prf[l].result === ((win_is_csr[P] && csr_re) ? csr2exe_rdata : win[P].result))
+        else $error("exu_ctrl: W7.5-B INT lane %0d fast result=%h != ref=%h",
+                    l, exe2prf[l].result, (win_is_csr[P] && csr_re) ? csr2exe_rdata : win[P].result);
     end
   end
 `endif

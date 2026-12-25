@@ -16,6 +16,7 @@ module exu_ctrl_csr_req
   input  logic [CSR_IDX_WIDTH-1:0] csr_idx,
   output logic                     we,
   output logic                     re,
+  output logic                     re_occ,
   output logic [CSR_IDX_WIDTH-1:0] idx,
   output logic [XLEN_BITS-1:0]              wdata,
   output logic [1:0]               wcmd
@@ -29,8 +30,9 @@ module exu_ctrl_csr_req
     csrrw_family = (func3 == 3'b001) || (func3 == 3'b101);
     src_is_zero  = (imm == 32'd0);
     rd_is_zero   = (dest_preg == '0);
-    we    = csr_en && (csrrw_family || !src_is_zero);
-    re    = csr_en && (!csrrw_family || !rd_is_zero);
+    we     = csr_en && (csrrw_family || !src_is_zero);
+    re_occ = !csrrw_family || !rd_is_zero;
+    re     = csr_en && re_occ;
     idx   = csr_en ? csr_idx : '0;
     wdata = src2_is_imm ? XLEN_BITS'(imm) : src1_rdata;   // zimm: zero-extended
     wcmd  = func3[1:0];
