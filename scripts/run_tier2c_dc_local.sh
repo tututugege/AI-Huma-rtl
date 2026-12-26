@@ -32,6 +32,9 @@ CRIT_RANGE=""
 PREFIX=""
 SINGLE_LVT="0"
 FAST_ULTRA="0"
+GATE_CLOCK="${DC_GATE_CLOCK:-0}"
+ICG_MIN_WIDTH="${DC_ICG_MIN_WIDTH:-4}"
+ICG_MAX_FANOUT="${DC_ICG_MAX_FANOUT:-32}"
 ALLOW_CHAR_WARN="0"
 
 usage() {
@@ -51,6 +54,7 @@ Usage: $(basename "$0") [options]
   --prefix <str>          Optional unique sub-design prefix before writing .ddc (prevents Tier 2b collisions)
   --single-lvt            Use LVT-only target_library for faster critical-path screening
   --fast                  Use compile_ultra -no_boundary_optimization -no_design_rule (3x-5x faster inner loop)
+  --gate-clock            Enable Auto-ICG (set_clock_gating_style + compile_ultra -gate_clock; or env DC_GATE_CLOCK=1)
   --allow-char-warn       Do not abort on unmatched ports in char.tcl (NOT recommended)
 EOF
 }
@@ -71,6 +75,7 @@ while [ $# -gt 0 ]; do
     --prefix)          PREFIX="$2"; shift 2 ;;
     --single-lvt)      SINGLE_LVT="1"; shift ;;
     --fast)            FAST_ULTRA="1"; shift ;;
+    --gate-clock)      GATE_CLOCK="1"; shift ;;
     --allow-char-warn) ALLOW_CHAR_WARN="1"; shift ;;
     -h|--help)         usage; exit 0 ;;
     *) echo "ERROR: Unknown argument: $1" >&2; usage >&2; exit 1 ;;
@@ -143,6 +148,13 @@ EXTRACT_PATHS_TCL="$SCRIPT_DIR/extract_paths.tcl"
 COMPILE_LINE="compile_ultra"
 if [ "$FAST_ULTRA" = "1" ]; then
   COMPILE_LINE="compile_ultra -no_boundary_optimization -no_design_rule"
+fi
+ICG_STYLE_TCL=""
+ICG_REPORT_TCL=""
+if [ "$GATE_CLOCK" = "1" ]; then
+  ICG_STYLE_TCL="set_clock_gating_style -sequential_cell latch -positive_edge_logic integrated -control_point before -minimum_bitwidth $ICG_MIN_WIDTH -max_fanout $ICG_MAX_FANOUT"
+  COMPILE_LINE="$COMPILE_LINE -gate_clock"
+  ICG_REPORT_TCL="report_clock_gating -gating_elements > \"$OUT/clock_gating.rpt\""
 fi
 
 cat > "$WORK/run.tcl" <<TCL
@@ -241,6 +253,7 @@ if {\$crit_r ne ""} {
   puts "TIER2C_CRIT_RANGE=\$crit_r"
 }
 
+$ICG_STYLE_TCL
 set t_c0 [clock seconds]
 $COMPILE_LINE
 set t_comp [expr {[clock seconds] - \$t_c0}]
@@ -262,6 +275,7 @@ write -format ddc -hierarchy -output "$OUT/\${out_label}.ddc"
 write -format verilog -hierarchy -output "$OUT/\${out_label}.v"
 report_qor > "$OUT/qor.rpt"
 report_area -hierarchy > "$OUT/area.rpt"
+$ICG_REPORT_TCL
 report_timing -delay_type max -max_paths 30 -input_pins -nets -transition_time -capacitance -nosplit > "$OUT/timing_max.rpt"
 report_timing -delay_type max -from [all_registers -clock_pins] -to [all_registers -data_pins] -max_paths 20 -input_pins -nosplit > "$OUT/timing_reg2reg.rpt"
 
@@ -280,7 +294,7 @@ TCL
 ALIB_SEED="${SMIC12_ALIB_SEED:-}"
 [ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
 
-echo "[$(date +%T)] $(hostname -s) Tier2c START label=${CLUSTER_NAME:-${DESIGN:-$CELLS}} cores=$CORES lvt_only=$SINGLE_LVT fast=$FAST_ULTRA crit_range=${CRIT_RANGE:-none}"
+echo "[$(date +%T)] $(hostname -s) Tier2c START label=${CLUSTER_NAME:-${DESIGN:-$CELLS}} cores=$CORES lvt_only=$SINGLE_LVT fast=$FAST_ULTRA gate_clock=$GATE_CLOCK crit_range=${CRIT_RANGE:-none}"
 t0=$(date +%s)
 (cd "$WORK" && dc_shell -f "$WORK/run.tcl") > "$OUT/dc.log" 2>&1
 rc=$?
@@ -307,7 +321,7 @@ if [ $rc -ne 0 ] || [ ! -s "$OUT/qor.rpt" ] || [ "${dc_link:-0}" != "1" ]; then
 fi
 
 {
-  echo "TIER2C_DONE wall=$((t1-t0))s cores=$CORES single_lvt=$SINGLE_LVT crit_range=${CRIT_RANGE:-none} char_misses=$char_misses"
+  echo "TIER2C_DONE wall=$((t1-t0))s cores=$CORES single_lvt=$SINGLE_LVT gate_clock=$GATE_CLOCK crit_range=${CRIT_RANGE:-none} char_misses=$char_misses"
   grep -E "TIER2C_TARGET_DESIGN|TIER2C_OUT_LABEL|DC_LINK_STATUS|DC_ELAB_SEC|DC_COMPILE_SEC|DC_TOTAL_SEC|Elapsed time|Memory usage" "$OUT/dc.log" || true
   grep -E "Critical Path|Total Negative|Leaf Cell|Combinational Area|Noncombinational Area|Macro/Black Box|Cell Area:" "$OUT/qor.rpt" || true
 } >> "$OUT/timing_summary.txt"

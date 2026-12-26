@@ -28,6 +28,7 @@ CLUSTER_NAME=""
 CRIT_RANGE=""
 PREFIX=""
 SINGLE_LVT="0"
+GATE_CLOCK="${DC_GATE_CLOCK:-0}"
 PT_ONLY="0"
 declare -a REPLACES=()
 RTL_ROOT=""
@@ -56,6 +57,7 @@ Usage: $(basename "$0") [options]
   --crit-range <ns>           Tier 2c: optional set_critical_range for large clusters
   --prefix <str>              Tier 2c: unique sub-design prefix before writing .ddc
   --single-lvt                Tier 2c: LVT-only screening for critical path
+  --gate-clock                Tier 2a/2c: enable Auto-ICG (compile_ultra -gate_clock; or env DC_GATE_CLOCK=1)
   --rtl-root <path>           RTL root containing rtl/ and optional files.f
   --host <compute-node>       Dispatch command to remote compute node via ssh
   -h, --help                  Show this help message
@@ -84,6 +86,7 @@ while [ $# -gt 0 ]; do
     --crit-range) CRIT_RANGE="$2"; shift 2 ;;
     --prefix)     PREFIX="$2"; shift 2 ;;
     --single-lvt) SINGLE_LVT="1"; shift ;;
+    --gate-clock) GATE_CLOCK="1"; shift ;;
     --rtl-root)   RTL_ROOT="$2"; shift 2 ;;
     --host)       HOST="$2"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
@@ -136,6 +139,7 @@ if [ -n "$HOST" ] && [ "$CUR_HOST" != "$HOST" ]; then
   [ -n "$CRIT_RANGE" ] && CMD_ARGS+=(--crit-range "$CRIT_RANGE")
   [ -n "$PREFIX" ] && CMD_ARGS+=(--prefix "$PREFIX")
   [ "$SINGLE_LVT" = "1" ] && CMD_ARGS+=(--single-lvt)
+  [ "$GATE_CLOCK" = "1" ] && CMD_ARGS+=(--gate-clock)
   QARGS=$(printf '%q ' "${CMD_ARGS[@]}")
   exec ssh -o ConnectTimeout=5 -o BatchMode=yes "$HOST" "bash $NFS_EVAL_ROOT/scripts/fast_ppa.sh $QARGS"
 fi
@@ -204,6 +208,7 @@ case "$TIER" in
   2a)
     ensure_files_f
     T2A_SH="$(find_script run_tier2_dc_fast.sh)"
+    export DC_GATE_CLOCK="$GATE_CLOCK"
     exec bash "$T2A_SH" "$MOD" "$SRAM_MODE" "$EFFORT" "$CLK_NS" "$UNC_NS" "$IO_NS" "$OUT_DIR" "$CORES" "$RTL_ROOT"
     ;;
   2b)
@@ -238,6 +243,7 @@ case "$TIER" in
     [ -n "$CRIT_RANGE" ] && T2C_ARGS+=(--crit-range "$CRIT_RANGE")
     [ -n "$PREFIX" ] && T2C_ARGS+=(--prefix "$PREFIX")
     [ "$SINGLE_LVT" = "1" ] && T2C_ARGS+=(--single-lvt)
+    [ "$GATE_CLOCK" = "1" ] && T2C_ARGS+=(--gate-clock)
     exec bash "$T2C_SH" "${T2C_ARGS[@]}"
     ;;
   *)

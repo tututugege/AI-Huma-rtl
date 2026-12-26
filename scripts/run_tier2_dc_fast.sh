@@ -69,6 +69,9 @@ else
 fi
 
 PRE_COMPILE_TCL="${PRE_COMPILE_TCL:-}"
+GATE_CLOCK="${DC_GATE_CLOCK:-0}"
+ICG_MIN_WIDTH="${DC_ICG_MIN_WIDTH:-4}"
+ICG_MAX_FANOUT="${DC_ICG_MAX_FANOUT:-32}"
 RETIME_AFTER=0
 if [ "$EFFORT" = "dc-ultra" ]; then
   COMPILE_CLK="$CLK_NS"
@@ -93,6 +96,14 @@ elif [ "$EFFORT" = "dc-low-relax" ]; then
 else
   echo "ERROR: unknown effort_mode $EFFORT" >&2
   exit 1
+fi
+
+ICG_STYLE_TCL=""
+ICG_REPORT_TCL=""
+if [ "$GATE_CLOCK" = "1" ] && [[ "$COMPILE_CMD" == compile_ultra* ]]; then
+  ICG_STYLE_TCL="set_clock_gating_style -sequential_cell latch -positive_edge_logic integrated -control_point before -minimum_bitwidth $ICG_MIN_WIDTH -max_fanout $ICG_MAX_FANOUT"
+  COMPILE_CMD="$COMPILE_CMD -gate_clock"
+  ICG_REPORT_TCL="report_clock_gating -gating_elements > $OUT/clock_gating.rpt"
 fi
 
 RETIME_CMD=""
@@ -151,6 +162,7 @@ proc apply_sdc {per unc io} {
 }
 
 apply_sdc $COMPILE_CLK $UNC_NS $IO_NS
+$ICG_STYLE_TCL
 $PRE_COMPILE_TCL
 
 set t_c0 [clock seconds]
@@ -163,6 +175,7 @@ $RETIME_CMD
 write -format ddc -hierarchy -output $OUT/$M.ddc
 report_qor > $OUT/qor.rpt
 report_area -hierarchy > $OUT/area.rpt
+$ICG_REPORT_TCL
 report_timing -delay_type max -max_paths 10 -input_pins -nets -nosplit > $OUT/timing_max.rpt
 report_timing -delay_type max -from [all_registers -clock_pins] -to [all_registers -data_pins] -max_paths 10 -input_pins -nosplit > $OUT/timing_reg2reg.rpt
 
@@ -173,7 +186,7 @@ TCL
 
 ALIB_SEED="${SMIC12_ALIB_SEED:-}"
 [ -n "$ALIB_SEED" ] && [ -d "$ALIB_SEED" ] && cp -r "$ALIB_SEED" "$WORK/alib-52"
-echo "[$(date +%T)] $(hostname -s) Tier2a(12nm-PDK) START $M ($EFFORT mode=$SRAM_MODE clk=${CLK_NS}ns ulvt=$SMIC12_ULVT cores=$CORES)"
+echo "[$(date +%T)] $(hostname -s) Tier2a(12nm-PDK) START $M ($EFFORT mode=$SRAM_MODE clk=${CLK_NS}ns ulvt=$SMIC12_ULVT gate_clock=$GATE_CLOCK cores=$CORES)"
 t0=$(date +%s)
 (cd "$WORK" && dc_shell -f "$WORK/run.tcl") > "$OUT/dc.log" 2>&1
 rc=$?
