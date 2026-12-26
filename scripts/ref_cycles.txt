@@ -112,7 +112,7 @@
 3970 directed/sv39_priv_itlb.bin
 40699 directed/zfa_zfhmin_test.bin
 1895 directed/zicond_test.bin
-44588 directed/zihpm_sscofpmf_test.bin
+46878 directed/zihpm_sscofpmf_test.bin
 2060 div/div.bin
 1181 dummy/dummy.bin
 1570 fact/fact.bin
