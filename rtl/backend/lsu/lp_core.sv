@@ -420,17 +420,18 @@ module lp_core
   always_comb begin
     for (int k = 0; k < NST; k++) begin
       logic [SQW-1:0] ix;
+      logic [2:0]     st_f3;
       ix                    = s1_stq[k];
+      st_f3                 = s1_replay[k] ? sq[srp_stq_q].func3    : ags[k].func3;
       sta_chk_d[k]          = '0;
-      sta_chk_d[k].v        = s1_v[k] && tl_s[k].hit && !rb_flush && !(dec_mispred && !alive_fl[ix]);
+      sta_chk_d[k].v        = s1_v[k] && tl_s[k].hit && !tl_s[k].mmio &&
+                              !rb_flush && !(dec_mispred && !alive_fl[ix]);
       sta_chk_d[k].stq      = ix;
       sta_chk_d[k].stq_oh   = SQ'(64'd1) << ix;
       sta_chk_d[k].rob_idx  = s1_replay[k] ? sq[srp_stq_q].rob_idx  : ags[k].rob_idx;
       sta_chk_d[k].rob_flag = s1_replay[k] ? sq[srp_stq_q].rob_flag : ags[k].rob_flag;
-      sta_chk_d[k].paddr    = tl_s[k].paddr;
-      sta_chk_d[k].paddr_p1 = tl_s_p1[k];
-      sta_chk_d[k].paddr_m1 = tl_s_m1[k];
-      sta_chk_d[k].func3    = s1_replay[k] ? sq[srp_stq_q].func3    : ags[k].func3;
+      sta_chk_d[k].pa_h     = s3b_rawq_hash18(tl_s[k].paddr);
+      sta_chk_d[k].bmask    = byte_mask8(tl_s[k].paddr[2:0], st_f3);
       sta_chk_d[k].mdp      = sq[ix].mdp;
     end
   end
@@ -440,6 +441,16 @@ module lp_core
       else        sta_chk_q[k] <= sta_chk_d[k];
     end
   end
+`ifndef SYNTHESIS
+  for (genvar k = 0; k < NST; k++) begin : g_s3b_st_align_sva
+    logic [2:0] st_f3_sva;
+    assign st_f3_sva = s1_replay[k] ? sq[srp_stq_q].func3 : ags[k].func3;
+    assert property (@(posedge clk) disable iff (!rst_n)
+      sta_chk_d[k].v |-> !is_addr_misaligned(tl_s[k].paddr[2:0], st_f3_sva[1:0]))
+      else $error("[lp_core] S3b natural-alignment violated on sta_chk[%0d] pa=%h f3=%b",
+                  k, tl_s[k].paddr, st_f3_sva);
+  end
+`endif
 
   lp_ms u_ms (
     .clk(clk), .rst_n(rst_n), .sq(sq), .alive_w(alive_w), .head_q(head_q), .head_ge_q(head_ge_q),

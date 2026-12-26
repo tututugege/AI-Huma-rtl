@@ -382,7 +382,7 @@ module lp_ldq_ent
     rc_resolved     = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.rdy || ew.rc_set || ew.wbp);
     rc_sta_resolved = rpw_a && (f_q.rcause == 3'(RC_ADDR)) && f_q.mdp_blk && (ew.sta_rdy || ew.rc_set || ew.wbp);
     fb_new_v        = l2b_resolved || rc_sta_resolved;
-    fb_new_hit      = l2b_resolved ? (l2_dec.act != L2_RDY) : (ew.rc_set || ew.wbp);
+    fb_new_hit      = l2b_resolved ? !l2_dec.fb_false : (ew.rc_set || ew.wbp);
   end
 
   // ---- registers ----

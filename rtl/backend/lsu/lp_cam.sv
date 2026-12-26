@@ -1,55 +1,41 @@
-// Ref: back-end/Lsu/LsuPipeInternal.h  stq_cam (L2 STQ CAM with Store Sets selective blocking, EXP-077)
+// Ref: back-end/Lsu/LsuPipeInternal.h  stq_cam_s3 (S3a Two-Level Partial-Address STQ CAM + Store Sets, EXP-077)
 `default_nettype none
 
-// L2 STLF CAM of one load slot: 64 parallel comparators over purely registered STQ state; result = the youngest older
-// store that may conflict (full 32-bit physical address compare whenever sq[j].pa_v, else 12-bit page offset; unknown-
-// address store blocks iff !spec_ok or both load and store match the same Store Set ID).
-// Zero-adder byte-mask overlap (using precomputed paddr_p1/paddr_m1 on both 32b and 12b paths).
-// W7-B: algebraic factoring of late `spec_ok` (from lp_rawq/can_spec) out to the root! The 6-level binary reduction
-// tree runs purely with spec_ok=1 (zero spec_ok dependency) in parallel with a lightweight youngest-raw_unk finder and
-// lp_rawq/can_spec; root merges with `use_unk = !spec_ok && root1.u` in 1-2 gates (strictly 0-cycle bit-exact).
+// L2a Stage-1 STLF CAM of one load slot: 64 parallel comparators over purely registered STQ state.
+// S3a: compares 9-bit page offset VA[11:3] + 6-bit XOR-folded PPN hash (15b total for sq[j].pa_v==1; 9b + cross-8B
+// byte-mask overlap for !sq[j].pa_v) + 8b/15b byte-mask overlap. Drops 24b PPN (64x24 wires/port), paddr_p1,
+// paddr_m1[32:9], and c1 (load is guaranteed naturally aligned on en = TLB_HIT && !mmio, guarded by SVA in lp_l2).
+// Stage-2 full 24-bit PPN verification runs on the single selected candidate in lp_l2 L2b (stlf_confirm_pre_l);
+// any rare Stage-1 hash collision parks cleanly in RC_HOLD until the colliding store retires (zero missed forwarding,
+// zero ROB deadlock).
+// W7-B: algebraic factoring of late `spec_ok` (from lp_rawq/can_spec) out to the root (1-2 gates).
 module lp_cam
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 (
-  /* verilator lint_off UNUSEDSIGNAL */  // voff[2:0] shares paddr[2:0] (F6 invariant, guarded in lp_l2)
-  input  logic [11:0]         voff,
+  input  logic [11:0]             voff,       // load page offset paddr[11:0] == vaddr[11:0]
+  input  logic [2:0]              func3,
+  input  logic [S3A_PPN_HW-1:0]   l_ppn_h,    // S3a: 6-bit XOR-folded load PPN
+  input  logic [8:0]              paddr_m1_lo,// precomputed paddr[11:3] - 1 (for !pa_v misaligned store cm check)
+  input  logic [SQW-1:0]          snap_idx,
+  input  logic                    snap_flag,
+  input  logic [SQW-1:0]          head,
+  input  logic [SQ-1:0]           head_ge_q,
+  input  logic                    head_flag,
+  input  logic [SQ-1:0]           alive_w,
+  /* verilator lint_off UNUSEDSIGNAL */  // only low 12b offset / func3 / Store Set / valid flags of sq are read
+  input  lp_stq_t                 sq [SQ],
   /* verilator lint_on UNUSEDSIGNAL */
-  input  logic [2:0]          func3,
-  input  logic [PA_BITS-1:0]  paddr,
-  input  logic [PA_ADJ_W-1:0] paddr_p1,  // precomputed paddr[PA_BITS-1:3] + 1
-  input  logic [PA_ADJ_W-1:0] paddr_m1,  // precomputed paddr[PA_BITS-1:3] - 1
-  input  logic [SQW-1:0]      snap_idx,
-  input  logic                snap_flag,
-  input  logic [SQW-1:0]      head,
-  input  logic [SQ-1:0]       head_ge_q,
-  input  logic                head_flag,
-  input  logic [SQ-1:0]       alive_w,
-  /* verilator lint_off UNUSEDSIGNAL */  // only address / Store Set fields of sq are read
-  input  lp_stq_t             sq [SQ],
-  /* verilator lint_on UNUSEDSIGNAL */
-  input  logic                spec_ok,   // memory speculation: !lrsc && (owns_rawq || rawq_free)
-  input  logic                ld_ss_v,   // load Store Set active
-  input  logic [SSIDW-1:0]    ld_ssid,   // load Store Set ID
-  output logic                cand_v,
-  output logic [SQW-1:0]      cand,
-  output logic                unk,       // an older store younger than the candidate was passed with an unknown address
-  output logic                mdp_blk,   // candidate is an unknown-address store blocked by Store Set
-  output logic [SQW:0]        lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
+  input  logic [S3A_PPN_HW-1:0]   sq_ppn_h [SQ], // S3a: shared 6b XOR-folded STQ PPNs (computed once in lp_l2)
+  input  logic                    spec_ok,   // memory speculation: !lrsc && (owns_rawq || rawq_free)
+  input  logic                    ld_ss_v,   // load Store Set active
+  input  logic [SSIDW-1:0]        ld_ssid,   // load Store Set ID
+  output logic                    cand_v,
+  output logic [SQW-1:0]          cand,
+  output logic                    unk,       // an older store younger than cand was passed with unknown address
+  output logic                    mdp_blk,   // candidate is an unknown-address store blocked by Store Set
+  output logic [SQW:0]            lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
 );
-
-  /* verilator lint_off UNUSEDSIGNAL */  // f3[2] (sign) does not change access width
-  function automatic logic [14:0] byte_mask15(input logic [2:0] off3, input logic [2:0] f3);
-    logic [7:0] wmask;
-    case (f3[1:0])
-      2'b00:   wmask = 8'h01;
-      2'b01:   wmask = 8'h03;
-      2'b10:   wmask = 8'h0F;
-      default: wmask = 8'hFF;
-    endcase
-    return 15'(wmask) << off3;
-  endfunction
-  /* verilator lint_on UNUSEDSIGNAL */
 
   // Compact tree node: idx_p1 is computed once at the root (cuts 7b/node across 126 internal merge nodes).
   typedef struct packed {
@@ -74,7 +60,7 @@ module lp_cam
   logic [SQ-1:0] hit1_hi, hit1_lo, unk_hi, unk_lo;
 
   // Unrotated split around registered head_ge_q & alive_w (eliminates serial dst_t -> older -> end_sum chain).
-  // Ref: lsu_pipe_detail::stq_cam
+  // Ref: lsu_pipe_detail::stq_cam_s3
   always_comb begin
     wrap     = (snap_flag != head_flag);
     ge_snap  = (snap_idx >= head);
@@ -84,65 +70,46 @@ module lp_cam
     mask_lo = alive_w & ~head_ge_q & (full_win ? '1 : (wrap ? lt_snap : '0));
   end
 
-  // W5-11 + F6: split 64 comparators into 4x16 balanced fanout banks for pl12_q[paddr], and share
-  // sq[j].paddr[11:0] == sq[j].vaddr[11:0] (guarded by SVA in lp_l2) to eliminate 64x byte_mask15 & [11:3] compares.
+  // W5-11 + F6 + S3a: 4x16 balanced fanout banks; 15-bit partial address compare (9b VA[11:3] + 6b XOR-PPN).
   // W7-B: spec_ok is completely absent from all 64 leaf comparators.
-  logic [14:0] l_m_pa;
-  logic        pa_not_max, pa_not_zero, va_not_max, va_not_zero;
-  assign l_m_pa      = byte_mask15(paddr[2:0], func3);
-  assign pa_not_max  = !(&paddr[PA_BITS-1:3]);
-  assign pa_not_zero = (paddr[PA_BITS-1:3] != '0);
-  assign va_not_max  = !(&voff[11:3]);
+  logic [7:0] l_m8;
+  logic       va_not_zero;
+  assign l_m8        = byte_mask8(voff[2:0], func3);
   assign va_not_zero = (voff[11:3] != 9'd0);
 
   for (genvar b = 0; b < 4; b++) begin : g_bank
-    logic [PPN_BITS-1:0] pa_hi_b;
-    logic [PA_ADJ_W-1:0] pa_p1_b, pa_m1_b;
-    logic [8:0]          vo_b;
-    logic [14:0]         l_m_b;
-    logic                pa_nm_b, pa_nz_b, va_nm_b, va_nz_b;
-    logic                ld_ss_v_b;
-    logic [SSIDW-1:0]    ld_ssid_b;
+    logic [8:0]              vo_b, pa_m1_lo_b;
+    logic [S3A_PPN_HW-1:0]   l_ppn_h_b;
+    logic [7:0]              l_m_b;
+    logic                    va_nz_b;
+    logic                    ld_ss_v_b;
+    logic [SSIDW-1:0]        ld_ssid_b;
 
-    assign pa_hi_b   = paddr[PA_BITS-1:12];
-    assign pa_p1_b   = paddr_p1;
-    assign pa_m1_b   = paddr_m1;
-    assign vo_b      = voff[11:3];
-    assign l_m_b     = l_m_pa;
-    assign pa_nm_b   = pa_not_max;
-    assign pa_nz_b   = pa_not_zero;
-    assign va_nm_b   = va_not_max;
-    assign va_nz_b   = va_not_zero;
-    assign ld_ss_v_b = ld_ss_v;
-    assign ld_ssid_b = ld_ssid;
+    assign vo_b       = voff[11:3];
+    assign pa_m1_lo_b = paddr_m1_lo;
+    assign l_ppn_h_b  = l_ppn_h;
+    assign l_m_b      = l_m8;
+    assign va_nz_b    = va_not_zero;
+    assign ld_ss_v_b  = ld_ss_v;
+    assign ld_ssid_b  = ld_ssid;
 
     for (genvar i = 0; i < 16; i++) begin : g_cmp
       localparam int J = b * 16 + i;
-      logic        eq0_lo, eq0_f, s_l1_lo, s_l1_f, l_s1_lo, l_s1_f;
-      logic        s_l1_p, l_s1_p, c0, c1, cm, ov_full, ov_part;
+      logic        eq0_lo, l_s1_p, c0, cm, ppn_h_eq, ov_s1;
       logic [14:0] s_m;
       logic        ss_match;
 
-      assign eq0_lo  = (sq[J].paddr[11:3] == vo_b);
-      assign s_l1_lo = (sq[J].paddr[11:3] == pa_p1_b[8:0]);
-      assign l_s1_lo = (sq[J].paddr[11:3] == pa_m1_b[8:0]);
+      assign eq0_lo   = (sq[J].paddr[11:3] == vo_b);
+      assign l_s1_p   = (sq[J].paddr[11:3] == pa_m1_lo_b) && va_nz_b;
+      assign ppn_h_eq = (sq_ppn_h[J] == l_ppn_h_b);
 
-      assign eq0_f   = eq0_lo  && (sq[J].paddr[PA_BITS-1:12] == pa_hi_b);
-      assign s_l1_f  = s_l1_lo && (sq[J].paddr[PA_BITS-1:12] == pa_p1_b[PA_ADJ_W-1:9]) && pa_nm_b;
-      assign l_s1_f  = l_s1_lo && (sq[J].paddr[PA_BITS-1:12] == pa_m1_b[PA_ADJ_W-1:9]) && pa_nz_b;
-      assign s_l1_p  = s_l1_lo && va_nm_b;
-      assign l_s1_p  = l_s1_lo && va_nz_b;
-
-      assign s_m     = byte_mask15(sq[J].paddr[2:0], sq[J].func3);
-      assign c0      = |(l_m_b[7:0]  & s_m[7:0]);
-      assign c1      = |(l_m_b[14:8] & s_m[6:0]);
-      assign cm      = |(l_m_b[6:0]  & s_m[14:8]);
-      assign ov_full = (eq0_f  && c0) || (s_l1_f && c1) || (l_s1_f && cm);
-      assign ov_part = (eq0_lo && c0) || (s_l1_p && c1) || (l_s1_p && cm);
+      assign s_m      = byte_mask15(sq[J].paddr[2:0], sq[J].func3);
+      assign c0       = |(l_m_b & s_m[7:0]);
+      assign cm       = |(l_m_b[6:0] & s_m[14:8]);
+      assign ov_s1    = (eq0_lo && c0 && (!sq[J].pa_v || ppn_h_eq)) || (l_s1_p && cm);
 
       assign ss_match    = ld_ss_v_b && sq[J].ss_v && (ld_ssid_b == sq[J].ssid);
-      assign raw_hit1[J] = !sq[J].suppress &&
-                           (!sq[J].va_v ? ss_match : (sq[J].pa_v ? ov_full : ov_part));
+      assign raw_hit1[J] = !sq[J].suppress && (!sq[J].va_v ? ss_match : ov_s1);
       assign raw_unk[J]  = !sq[J].suppress && !sq[J].va_v;
     end
   end

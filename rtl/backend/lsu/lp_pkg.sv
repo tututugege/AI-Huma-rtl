@@ -38,6 +38,8 @@ package lp_pkg;
   localparam int PRFW = PRF_IDX_WIDTH;
   localparam int PA_ADJ_W = PA_BITS - 3;
   localparam int LINEW    = PA_BITS - DCACHE_OFFSET_BITS;
+  localparam int S3A_PPN_HW  = 6;  // S3a: lp_cam Stage-1 XOR-folded PPN hash width (9b VA[11:3] + 6b = 15b)
+  localparam int S3B_RAWQ_HW = 18; // S3b: lp_rawq compressed PA hash width (9b PA[11:3] + 9b rotated XOR-PPN)
 
   // ReplayQueue entry state (allocated at L1 AGU, freed on first write-back)
   typedef enum logic [3:0] {
@@ -71,6 +73,7 @@ package lp_pkg;
     lp_rc_t          cause;
     logic [SQW-1:0]  blk;
     logic [RWW-1:0]  wait_c;
+    logic            fb_false;     // S3a: L2b confirm returned CF_REPLAY (false wait for MDP confidence feedback)
   } lp_l2dec_t;
 
   // outcome of the wake-up of a parked load (RC_ADDR / RC_HOLD / RC_DATA), see lp_wk
@@ -248,13 +251,13 @@ package lp_pkg;
     logic [SSIDW-1:0] ssid;
   } lp_ldmeta_t;
 
-  // Sidecar RAW violation check entry (lp_rawq[64]: allocated at L2a on speculative load)
+  // Sidecar RAW violation check entry (lp_rawq[64]: allocated at L2a on speculative load, S3b 18b PA hash + 8b mask)
   typedef struct packed {
     logic            v;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [PA_BITS-1:0] paddr;
-    logic [2:0]      func3;
+    logic [S3B_RAWQ_HW-1:0] pa_h;
+    logic [7:0]      bmask;
     logic [SQW-1:0]  snap_idx;
     logic            snap_flag;
     logic [SQW:0]    spec_lo_tag;
@@ -280,17 +283,15 @@ package lp_pkg;
     logic [SSIDW-1:0] ssid;
   } lp_dis_st_t;
 
-  // 1-cycle registered post-DTLB PA violation check entry (one per STA port, EXP-077)
+  // 1-cycle registered post-DTLB hashed-PA violation check entry (one per STA port, S3b compressed)
   typedef struct packed {
     logic            v;
     logic [SQW-1:0]  stq;
     logic [SQ-1:0]   stq_oh;       // pre-decoded 1 << stq (cuts 6->64 decode in lp_ms sc_v)
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
-    logic [PA_BITS-1:0]  paddr;
-    logic [PA_ADJ_W-1:0] paddr_p1;     // precomputed paddr[PA_BITS-1:3] + 1 from DTLB
-    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1 from DTLB
-    logic [2:0]      func3;
+    logic [S3B_RAWQ_HW-1:0] pa_h;  // S3b: {s3b_ppn_h9_rot(PA[35:12]), PA[11:3]}
+    logic [7:0]      bmask;        // S3b: pre-decoded 8-bit byte mask inside 8B doubleword
     logic [MDPW-1:0] mdp;          // store PC hash index (for Store Set training on violation)
   } lp_sta_chk_t;
 
@@ -598,6 +599,51 @@ package lp_pkg;
       default: return (XW == 64) ? data : '0;
     endcase
   endfunction
+
+  // S3a: 6-bit XOR fold of 24-bit PPN (matches trace-model s3a_ppn_h6)
+  function automatic logic [S3A_PPN_HW-1:0] s3a_ppn_h6(input logic [PPN_BITS-1:0] ppn);
+    return ppn[5:0] ^ ppn[11:6] ^ ppn[17:12] ^ ppn[23:18];
+  endfunction
+
+  // S3b: 9-bit rotated XOR fold of 24-bit PPN (breaks 2^9+1 stride collisions; matches trace-model s3b_ppn_h9_rot)
+  function automatic logic [8:0] s3b_ppn_h9_rot(input logic [PPN_BITS-1:0] ppn);
+    logic [8:0] c0, c1, c2;
+    c0 = ppn[8:0];
+    c1 = {ppn[14:9], ppn[17:15]};
+    c2 = {ppn[20:18], 3'b000, ppn[23:21]};
+    return c0 ^ c1 ^ c2;
+  endfunction
+
+  // S3b: 18-bit compressed PA hash = {9b rotated XOR-PPN, 9b PA[11:3]} (matches trace-model s3b_rawq_hash18)
+  /* verilator lint_off UNUSEDSIGNAL */  // paddr[2:0] handled separately by byte_mask8
+  function automatic logic [S3B_RAWQ_HW-1:0] s3b_rawq_hash18(input logic [PA_BITS-1:0] paddr);
+    return {s3b_ppn_h9_rot(paddr[PA_BITS-1:12]), paddr[11:3]};
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  /* verilator lint_off UNUSEDSIGNAL */  // f3[2] (sign) does not change access width
+  function automatic logic [7:0] byte_mask8(input logic [2:0] off3, input logic [2:0] f3);
+    logic [7:0] wmask;
+    case (f3[1:0])
+      2'b00:   wmask = 8'h01;
+      2'b01:   wmask = 8'h03;
+      2'b10:   wmask = 8'h0F;
+      default: wmask = 8'hFF;
+    endcase
+    return wmask << off3;
+  endfunction
+
+  function automatic logic [14:0] byte_mask15(input logic [2:0] off3, input logic [2:0] f3);
+    logic [7:0] wmask;
+    case (f3[1:0])
+      2'b00:   wmask = 8'h01;
+      2'b01:   wmask = 8'h03;
+      2'b10:   wmask = 8'h0F;
+      default: wmask = 8'hFF;
+    endcase
+    return 15'(wmask) << off3;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // Natural alignment check for loads/stores/AMOs (func3[1:0]: 0=1B, 1=2B, 2=4B, 3=8B)
   function automatic logic is_addr_misaligned(input logic [2:0] va_lo, input logic [1:0] f3_lo);

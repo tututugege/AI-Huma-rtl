@@ -4,8 +4,8 @@
 // 64-entry decoupled sidecar RAW violation check queue:
 //   - Allocates at L2a (64->4 lp_pickn on ~v_vec, or reuses owned slot on replay) when load passes an
 //     unknown-address older store (cam_unk). Exports fast saturated-popcount can_spec[NLD] to lp_l2 before CAM.
-//   - Runs pure FF->FF post-DTLB 32-bit PA overlap check against registered sta_chk_q[NST] (skipping L2a-reused
-//     slots). Splits the 64->1 8-bit age tournament tree across two pipeline registers as
+//   - Runs pure FF->FF post-DTLB 18-bit hashed-PA + 8-bit byte-mask overlap check against registered sta_chk_q[NST]
+//     (skipping L2a-reused slots). Splits the 64->1 8-bit age tournament tree across two pipeline registers as
 //     (64->8 | FF s3_q | 8->1 | FF vio_req_q -> exu_ctrl -> ROB flush_self; W10A pure-FF output).
 //   - Releases non-violated entries directly via lp_ms prefix-OR has_older_unk[snap_idx], violated entries
 //     once lp_mdp consumes their training bit (!mdp_trn_keep[r]), and kills on flush / younger mispredict.
@@ -27,7 +27,7 @@ module lp_rawq
   input  logic [SQ-1:0]       has_older_unk,
   input  logic [NST-1:0]      sc_v,
   input  logic [SQW-1:0]      sc_rank [NST],
-  /* verilator lint_off UNUSEDSIGNAL */  // only paddr / paddr_p1 / paddr_m1 / func3 / mdp read from sta_chk_q
+  /* verilator lint_off UNUSEDSIGNAL */  // only pa_h / bmask / mdp read from sta_chk_q
   input  lp_sta_chk_t         sta_chk_q [NST],
   /* verilator lint_on UNUSEDSIGNAL */
   // Registered L2a / RQ views & L2a CAM outcomes
@@ -49,18 +49,19 @@ module lp_rawq
   output lp_vio_req_t         vio_req [NST]
 );
 
-  // Bundle C F15: overlay vio_smdp[MDPW-1:0] onto paddr[MDPW-1:0] when vio==1 (-9b/ent), drop dead func3[2] (-1b/ent).
+  // S3b + Bundle C F15: compress 36b PA + 2b f3 -> 18b rotated PA hash ({s3b_ppn_h9_rot, PA[11:3]}) + 8b byte mask
+  // (-12 FFs/ent x 64 = -768 FFs, plus -237 FFs in sta_chk_q; overlays vio_smdp on pa_h[MDPW-1:0] when vio==1).
   typedef struct packed {
-    logic            v;
-    logic [ROBW-1:0] rob_idx;
-    logic            rob_flag;
-    logic [PA_BITS-1:0] paddr;     // when vio==1, low MDPW bits store vio_smdp (paddr is never read once vio==1)
-    logic [1:0]      f3;        // func3[1:0] only (rel32_pre_s ignores sign bit func3[2])
-    logic [SQW-1:0]  snap_idx;
-    logic            snap_flag;
-    logic [SQW:0]    spec_lo_tag;
-    logic [MDPW-1:0] mdp;
-    logic            vio;
+    logic                   v;
+    logic [ROBW-1:0]        rob_idx;
+    logic                   rob_flag;
+    logic [S3B_RAWQ_HW-1:0] pa_h;     // when vio==1, low MDPW bits store vio_smdp (pa_h is never read once vio==1)
+    logic [7:0]             bmask;    // pre-decoded 8-bit byte mask inside 8B doubleword
+    logic [SQW-1:0]         snap_idx;
+    logic                   snap_flag;
+    logic [SQW:0]           spec_lo_tag;
+    logic [MDPW-1:0]        mdp;
+    logic                   vio;
   } rawq_ent_t;
 
   rawq_ent_t [RAWQ-1:0] q_q, q_d;
@@ -69,14 +70,14 @@ module lp_rawq
     assign rawq_o[r].v           = q_q[r].v;
     assign rawq_o[r].rob_idx     = q_q[r].rob_idx;
     assign rawq_o[r].rob_flag    = q_q[r].rob_flag;
-    assign rawq_o[r].paddr       = q_q[r].paddr;
-    assign rawq_o[r].func3       = {1'b0, q_q[r].f3};
+    assign rawq_o[r].pa_h        = q_q[r].pa_h;
+    assign rawq_o[r].bmask       = q_q[r].bmask;
     assign rawq_o[r].snap_idx    = q_q[r].snap_idx;
     assign rawq_o[r].snap_flag   = q_q[r].snap_flag;
     assign rawq_o[r].spec_lo_tag = q_q[r].spec_lo_tag;
     assign rawq_o[r].mdp         = q_q[r].mdp;
     assign rawq_o[r].vio         = q_q[r].vio;
-    assign rawq_o[r].vio_smdp    = q_q[r].paddr[MDPW-1:0];
+    assign rawq_o[r].vio_smdp    = q_q[r].pa_h[MDPW-1:0];
     assign v_vec[r]              = q_q[r].v;
     assign rawq_v_o[r]           = q_q[r].v;
   end
@@ -115,14 +116,14 @@ module lp_rawq
   logic [RAWQ-1:0]  slot_oh [NLD];
   logic [RAWQ-1:0]  l2a_reuse;
   typedef struct packed {
-    logic [ROBW-1:0] rob_idx;
-    logic            rob_flag;
-    logic [PA_BITS-1:0] paddr;
-    logic [2:0]      func3;
-    logic [SQW-1:0]  snap_idx;
-    logic            snap_flag;
-    logic [SQW:0]    spec_lo_tag;
-    logic [MDPW-1:0] mdp;
+    logic [ROBW-1:0]        rob_idx;
+    logic                   rob_flag;
+    logic [S3B_RAWQ_HW-1:0] pa_h;
+    logic [7:0]             bmask;
+    logic [SQW-1:0]         snap_idx;
+    logic                   snap_flag;
+    logic [SQW:0]           spec_lo_tag;
+    logic [MDPW-1:0]        mdp;
   } rawq_wr_t;
   rawq_wr_t port_din [NLD];
 
@@ -159,8 +160,8 @@ module lp_rawq
       port_din[p] = '{
         rob_idx:     pl12[p].rob_idx,
         rob_flag:    pl12[p].rob_flag,
-        paddr:       pl12[p].paddr,
-        func3:       pl12[p].func3,
+        pa_h:        s3b_rawq_hash18(pl12[p].paddr),
+        bmask:       byte_mask8(pl12[p].paddr[2:0], pl12[p].func3),
         snap_idx:    pl12[p].snap_idx,
         snap_flag:   pl12[p].snap_flag,
         spec_lo_tag: cam_lo_tag[p],
@@ -169,20 +170,19 @@ module lp_rawq
     end
   end
 
-  // ---- Pure FF -> FF 64-entry post-DTLB 32-bit PA violation check + existing-entry kill ----
+  // ---- Pure FF -> FF 64-entry post-DTLB 18-bit hashed-PA + 8-bit byte-mask violation check ----
   logic [RAWQ-1:0]  d_raw_hi, kill_exist;
   logic [MDPW-1:0]  vio_smdp_e [RAWQ];
   logic [RAWQ-1:0]  vio_k_hit [NST];
   logic [NST-1:0]   vio_k_oh [RAWQ];
 
   for (genvar r = 0; r < RAWQ; r++) begin : g_chk
-    logic [NST-1:0] ov32, ovl_raw, ovl_oh_raw;
+    logic [NST-1:0] ov_h, ovl_raw, ovl_oh_raw;
     logic           ovl_any_raw, chk_en_raw;
     logic [SQW:0]   d_raw, lo_diff;
 
     for (genvar k = 0; k < NST; k++) begin : g_ov
-      assign ov32[k] = rel32_ovl_pre_s(q_q[r].paddr, {1'b0, q_q[r].f3}, sta_chk_q[k].paddr,
-                                       sta_chk_q[k].paddr_p1, sta_chk_q[k].paddr_m1, sta_chk_q[k].func3);
+      assign ov_h[k] = (q_q[r].pa_h == sta_chk_q[k].pa_h) && |(q_q[r].bmask & sta_chk_q[k].bmask);
     end
     // W4-6B: run ttg_first_set on pure-FF ovl_raw in parallel with l2a_reuse, then gate by !l2a_reuse[r]
     ttg_first_set #(.N(NST)) u_first (.req(ovl_raw), .onehot(ovl_oh_raw), .any(ovl_any_raw));
@@ -199,7 +199,7 @@ module lp_rawq
       for (int k = 0; k < NST; k++) begin
         ovl_raw[k] = chk_en_raw && sc_v[k] &&
                      (lo_diff[SQW] || (sc_rank[k] >= lo_diff[SQW-1:0])) &&
-                     (d_raw[SQW]   || (sc_rank[k] <  d_raw[SQW-1:0])) && ov32[k];
+                     (d_raw[SQW]   || (sc_rank[k] <  d_raw[SQW-1:0])) && ov_h[k];
       end
       vio_new[r]    = ovl_any_raw && !l2a_reuse[r];
       vio_k_oh[r]   = ovl_oh_raw & {NST{!l2a_reuse[r]}};
@@ -358,16 +358,16 @@ module lp_rawq
       if (pre_wr_r) begin
         next_ent.rob_idx     = din_r.rob_idx;
         next_ent.rob_flag    = din_r.rob_flag;
-        next_ent.paddr       = din_r.paddr;
-        next_ent.f3          = din_r.func3[1:0];
+        next_ent.pa_h        = din_r.pa_h;
+        next_ent.bmask       = din_r.bmask;
         next_ent.snap_idx    = din_r.snap_idx;
         next_ent.snap_flag   = din_r.snap_flag;
         next_ent.spec_lo_tag = din_r.spec_lo_tag;
         next_ent.mdp         = din_r.mdp;
         next_ent.vio         = 1'b0;
       end else if (vio_new[r]) begin
-        next_ent.vio              = 1'b1;
-        next_ent.paddr[MDPW-1:0]  = vio_smdp_e[r];
+        next_ent.vio             = 1'b1;
+        next_ent.pa_h[MDPW-1:0]  = vio_smdp_e[r];
       end
     end
 
@@ -378,6 +378,15 @@ module lp_rawq
 
     assign q_d[r] = next_ent;
   end
+
+`ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_s3b_align_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      l2a_cam_fire[p] |-> !is_addr_misaligned(pl12[p].paddr[2:0], pl12[p].func3[1:0]))
+      else $error("lp_rawq: S3b natural-alignment violated on load port %0d pa=%h f3=%b",
+                  p, pl12[p].paddr, pl12[p].func3);
+  end
+`endif
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
