@@ -69,7 +69,7 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 | 入 | `rob_bcast_flush`、`rob_flush_now` | 延后全局冲刷（保留 `[train_ptr .. comm_ptr-1]`）与当拍异常/中断/`flush_self` 截断 |
 | 入 | `rob_commit_{valid, uop_ftq_idx, uop_ftq_offset, uop_ftq_is_last}[8]` | 退休（驱动 `comm_ptr` 与 `rob_flush_now` 截断） |
 | 入 | `ftq_prf_pc_req_{ftq_idx, ftq_offset}[4]`、`ftq_rob_pc_req_{ftq_idx, ftq_offset}[1]`、`ftq_dis_req_{ftq_idx, ftq_offset}[8]` | 读请求 |
-| 出 | `ftq2fe`（`ftq_fe_view_t`） | 给前端的寄存视图（`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_set_idx`、`pd_*` 等） |
+| 出 | `ftq2fe`（`ftq_fe_view_t`） | 给前端的寄存视图（`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_pc_lo`、`pd_*` 等） |
 | 出 | `ftq2front_ready`、`ftq2front_fire[16]` | 前端握手 |
 | 出 | `ibuf2idu_valid[8]`、`ibuf2idu_entry[8]`（`ib_entry_t`） | 发给 IDU |
 | 出 | `ftq_prf_pc_resp_*`（pc、预测方向、`is_rvc`、`next_pc`）、`ftq_rob_pc_resp_*`（pc、`is_rvc`） | 读响应 |
@@ -162,6 +162,8 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-26（S4a `rtl/s4a-icache-tag`）：`ftq_pc` / `ftq_ibuf` / `ftq_fe_view_t` 将原未用的 6 位 `ifu_next_set_idx`（`ie1.pc0_va[10:5]`）扩展为 9 位 `ifu_next_pc_lo`（`ie1.pc0_va[12:4]` = `pc0[13:5]`），供 `icache` 同步 1RW Tag SRAM F0 预发读（零额外逻辑）。
 
 - 2026-12-26（`rtl/s5-mbff-va`，严格 0 周期 Sv39 VA 解压提纯）：经审计 `ftq_pc` 主表 `mem_q[64]` 已于 Wave 5 F4 完成 `38b+1b nc` + 双 26b 侧寄存器压缩，且 `pd_head_pc0_q[39..63] -> ftq2fe[pd_base_pc]` 位于 0 级 IO 边界（不可插组合解压逻辑）。本改动保持 `pd_head_pc0_q`/`pd_head_next_pc_q`/`ifu_head_pc_q` 为纯 64-bit FF 零时序退化，并将三条 head 缓存更新候选树中重复的 10 处 26-bit `unpack_pc(...)` 提升至各候选 mux 之后合并为 3 处统一解压（收窄候选选择宽度并简化组合锥），外部端口与每拍行为严格 0 周期等价。**实测验证**：`doc_lint=0`、`lint=0`、`w75c_ftq_ibuf_eq` 8/8 PASS、`fm_gate` 87/87 PASS（0 周期差）；12nm 商用工艺 Tier-2c 4C 标准 `compile_ultra`（`0.667 ns`, `ULVT=0`, `CHAR_TCL_MISSES=0`）：Cell Area **`48,721.25 → 48,345.98 µm²`（`−375.27 µm²`, `−0.77%`）**、WNS `−0.45 → −0.45 ns`、**reg2reg WNS `−0.40 → −0.37 ns`（`+30 ps`）**、TNS `−6,173.66 → −6,081.13 ns`（`+92.53 ns`）、DRC `0/0`；叠加 Auto-ICG（`-gate_clock`）面积降至 `45,052.80 µm²`（`−7.53%`）、WNS `−0.44 ns`、功耗 `79.95 → 11.14 mW`（`−86.1%`）、DRC `0/0`。
 

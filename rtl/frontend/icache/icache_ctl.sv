@@ -26,6 +26,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic [IC_WORD_W-1:0]    dc_resp_data,
   input  logic                    dc_probe_busy,
   input  logic                    fdip_fb_busy,
+  input  logic                    tag_rdy,
   input  logic                    hit,
   input  logic                    has_invalid,
   input  logic [IC_WAY_W-1:0]     first_invalid,
@@ -51,6 +52,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic                    resp_single_word,
   output logic [IC_LINE_W-1:0]    resp_line,
   output logic                    icache_ready,
+  output logic                    is_idle_o,
   output logic                    r_req_valid_o,
   output logic                    demand_idle_req,
   output logic                    demand_mem_req_step0,
@@ -109,7 +111,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
   logic idle_resp_valid, idle_resp_pf, idle_req_ready, idle_fast_fire;
   logic [XLEN_BITS-1:0] idle_resp_pc;
   icache_idle u_idle (
-    .r(r_q), .req_valid_in, .pc, .ppn_valid, .page_fault, .ppn, .hit,
+    .r(r_q), .req_valid_in, .pc, .ppn_valid, .page_fault, .ppn, .tag_rdy, .hit,
     .r_n(idle_r_n), .resp_valid(idle_resp_valid), .resp_pc(idle_resp_pc),
     .resp_page_fault(idle_resp_pf), .req_ready(idle_req_ready), .fast_fire(idle_fast_fire)
   );
@@ -263,7 +265,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     arr_rd_en            = !refetch && (req_valid_in || r_q.req_valid);
     arr_data_rd_en       = !kill1 && is_idle && (req_valid_in || r_q.req_valid);
     arr_rd_index         = arr_rd_pc[IC_OFF_W +: IC_IDX_W];
-    arr_cmp_valid        = is_idle && !kill1 && ppn_valid && !page_fault && (r_q.req_valid || req_valid_in);
+    arr_cmp_valid        = is_idle && !kill1 && ppn_valid && !page_fault && (r_q.req_valid || req_valid_in) && tag_rdy;
     inv_all              = fence_i;
     tw_we                = !kill1 && swap_tw_we;
     tw_index             = r_q.req_pc[IC_OFF_W +: IC_IDX_W];
@@ -277,6 +279,7 @@ module icache_ctl import ttg_cfg_pkg::*; import icache_pkg::*; (
     resp_page_fault      = is_idle && idle_resp_pf;
     resp_single_word     = !is_idle && swap_single;
     resp_line            = swap_resp_line;
+    is_idle_o            = is_idle;
     r_req_valid_o        = r_q.req_valid;
     demand_idle_req      = is_idle && r_q.req_valid;
     icache_ready         = !(itlb_flush || fence_i) && r_q.ifu_ready &&

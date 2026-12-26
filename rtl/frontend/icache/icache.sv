@@ -17,6 +17,8 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   input  logic invalidate,
   input  logic req_valid,
   input  logic [XLEN_BITS-1:0] fetch_address,
+  input  logic                 pre_rd_valid,
+  input  logic [IC_IDX_W:0]    pre_rd_pc_lo,
   input  logic                 fdip_s2_en,
   input  logic [XLEN_BITS-1:0] fdip_s2_va,
   input  logic                 fdip_s2_clear,
@@ -88,7 +90,9 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   logic [IC_LINE_W/2-1:0] lo_rdata, hi_rdata;
   logic [XLEN_BITS-13:0] mmu_req_vtag;
   logic ppn_valid, page_fault, f0_resp_valid, f0_from_sram, f0_resp_pf, f0_resp_single;
-  logic r_req_valid_o, demand_idle_req, demand_mem_req_step0, demand_dc_busy, ctl_probe_inflight, demand_miss_txv;
+  logic ctl_is_idle, r_req_valid_o, demand_idle_req, demand_mem_req_step0;
+  logic demand_dc_busy, ctl_probe_inflight, demand_miss_txv;
+  logic arr_dem_tag_rdy;
   logic dc_chan_busy_q, dc_chan_busy_d, dc_orphan;
   logic [PA_LINE_BITS-1:0] demand_miss_line;
   logic ctl_mem_req_valid, ctl_mem_req_bypass, ctl_mem_resp_ready, ctl_dc_req_valid;
@@ -97,7 +101,9 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   logic [3:0] ctl_mem_req_id, fdip_req_id;
   logic fdip_acc, fdip_rsp, fdip_rsp_raw, fdip_busy_req, fdip_probe_busy, fdip_fb_busy;
   logic fdip_dc_req_valid, fdip_req_valid, fdip_fill_we, arr_fdip_peek_hit, peek_fdip_ok, b_miss_en;
-  logic [IC_IDX_W-1:0] fdip_peek_index, fdip_fill_index;
+  logic fdip_peek_rd_req, arr_fdip_peek_rd_gnt, fdip_peek_cmp_en;
+  logic fdip_fb_rd_req, arr_fdip_fb_rd_gnt, fdip_fb_cmp_en, arr_fdip_fb_hit;
+  logic [IC_IDX_W-1:0] fdip_peek_rd_index, fdip_peek_index, fdip_fill_index;
   logic [IC_TAG_W-1:0] fdip_peek_tag, fdip_fill_tag;
 
   icache_ctl u_ctl (
@@ -111,13 +117,14 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .dc_resp_valid, .dc_resp_retry, .dc_resp_miss, .dc_resp_l2_stale, .dc_resp_data,
     .dc_probe_busy(fdip_probe_busy || dc_orphan),
     .fdip_fb_busy,
+    .tag_rdy(arr_dem_tag_rdy),
     .hit(arr_hit), .has_invalid(arr_has_invalid), .first_invalid(arr_first_invalid), .repl_way(arr_repl_way),
     .arr_rd_en, .arr_data_rd_en, .arr_rd_index, .arr_rd_pc, .arr_cmp_valid,
     .tw_we, .tw_index, .tw_way, .tw_tag, .tw_line, .inv_all,
     .mmu_req_valid, .mmu_req_vtag,
     .resp_valid(f0_resp_valid), .f0_from_sram, .resp_pc(f0_pc), .resp_ppn(f0_ppn),
     .resp_page_fault(f0_resp_pf), .resp_single_word(f0_resp_single), .resp_line(f0_byp_line),
-    .icache_ready, .r_req_valid_o, .demand_idle_req,
+    .icache_ready, .is_idle_o(ctl_is_idle), .r_req_valid_o, .demand_idle_req,
     .demand_mem_req_step0, .demand_dc_busy, .ctl_probe_inflight, .demand_miss_txv, .demand_miss_line,
     .mem_req_valid(ctl_mem_req_valid), .mem_req_addr(ctl_mem_req_addr),
     .mem_req_total_size(ctl_mem_req_total_size), .mem_req_bypass(ctl_mem_req_bypass),
@@ -129,13 +136,18 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
   assign arr_rd_b_need = arr_rd_pc[5] && (arr_rd_pc[11:6] != 6'h3f);
 
   icache_arr u_arr (
-    .clk, .rst_n, .rst_sw_addr, .sram_cfg, .rd_en(arr_rd_en), .data_rd_en(arr_data_rd_en), .rd_index(arr_rd_index),
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg,
+    .is_idle(ctl_is_idle), .kill1(refetch || fence_i), .req_valid_reg(r_req_valid_o),
+    .rd_en(arr_rd_en), .data_rd_en(arr_data_rd_en), .rd_index(arr_rd_index),
     .rd_pc_hi(arr_rd_pc[5]), .rd_b_need(arr_rd_b_need), .cmp_valid(arr_cmp_valid), .cmp_tag(ppn),
+    .pre_rd_valid, .pre_rd_pc_lo, .dem_tag_rdy(arr_dem_tag_rdy),
     .hit(arr_hit), .b_hit(arr_b_hit), .has_invalid(arr_has_invalid),
     .first_invalid(arr_first_invalid), .repl_way(arr_repl_way),
     .lo_rdata, .hi_rdata,
-    .fdip_peek_index, .fdip_peek_tag, .fdip_peek_hit(arr_fdip_peek_hit),
+    .fdip_peek_rd_req, .fdip_peek_rd_index, .fdip_peek_rd_gnt(arr_fdip_peek_rd_gnt),
+    .fdip_peek_cmp_en, .fdip_peek_index, .fdip_peek_tag, .fdip_peek_hit(arr_fdip_peek_hit),
     .we(tw_we), .w_index(tw_index), .w_way(tw_way), .w_tag(tw_tag), .w_line(tw_line), .inv_all,
+    .fdip_fb_rd_req, .fdip_fb_rd_gnt(arr_fdip_fb_rd_gnt), .fdip_fb_cmp_en, .fdip_fb_hit(arr_fdip_fb_hit),
     .fdip_we(fdip_fill_we), .fdip_w_index(fdip_fill_index), .fdip_w_tag(fdip_fill_tag), .fdip_w_line(fdip_fill_line)
   );
 
@@ -197,7 +209,11 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
     .dc_resp_valid, .dc_resp_retry, .dc_resp_miss,
     .fdip_probe_busy, .fdip_fb_busy, .fdip_dc_req_valid, .fdip_dc_req_addr,
     .peek_vaddr(peek_fdip_vaddr), .peek_ok(peek_fdip_ok), .peek_paddr(peek_fdip_paddr),
+    .arr_peek_rd_req(fdip_peek_rd_req), .arr_peek_rd_index(fdip_peek_rd_index), .arr_peek_rd_gnt(arr_fdip_peek_rd_gnt),
+    .arr_peek_cmp_en(fdip_peek_cmp_en),
     .arr_peek_index(fdip_peek_index), .arr_peek_tag(fdip_peek_tag), .arr_peek_hit(arr_fdip_peek_hit),
+    .arr_fb_rd_req(fdip_fb_rd_req), .arr_fb_rd_gnt(arr_fdip_fb_rd_gnt),
+    .arr_fb_cmp_en(fdip_fb_cmp_en), .arr_fb_hit(arr_fdip_fb_hit),
     .b_miss_en(b_miss_en_q), .b_miss_va(b_miss_va_q),
     .s2_en(fdip_s2_en), .s2_va(fdip_s2_va), .s2_clear(fdip_s2_clear),
     .fdip_acc, .fdip_rsp, .fdip_rsp_raw, .fdip_busy_req,

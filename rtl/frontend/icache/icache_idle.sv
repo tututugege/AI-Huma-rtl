@@ -9,6 +9,7 @@ module icache_idle import ttg_cfg_pkg::*; import icache_pkg::*; (
   input  logic                    ppn_valid,
   input  logic                    page_fault,
   input  logic [IC_TAG_W-1:0]     ppn,
+  input  logic                    tag_rdy,        // S4a: synchronous 1RW Tag SRAM output matches demand row(s)
   input  logic                    hit,            // includes "translation valid and no fault"
   output ic_regs_t                r_n,            // only state/ppn/miss/probe fields change here
   output logic                    resp_valid,
@@ -30,14 +31,14 @@ module icache_idle import ttg_cfg_pkg::*; import icache_pkg::*; (
   always_comb begin
     fast      = !r.req_valid && req_valid_in && ppn_valid;
     regp      = r.req_valid && ppn_valid;
-    answer    = (fast || regp) && (page_fault || hit);
-    miss_reg  = regp && !page_fault && !hit;
+    answer    = (fast || regp) && (page_fault || (tag_rdy && hit));
+    miss_reg  = regp && !page_fault && tag_rdy && !hit;
     alloc_id  = r.miss_txv ? r.miss_txid : free_id;
     no_txid   = !r.miss_txv && !free_any;
     resp_valid      = answer;
     resp_pc         = fast ? pc : r.req_pc;
     resp_page_fault = answer && page_fault;
-    req_ready       = !r.req_valid || (ppn_valid && (page_fault || hit));
+    req_ready       = !r.req_valid || (ppn_valid && (page_fault || (tag_rdy && hit)));
     fast_fire       = fast && answer;
   end
 

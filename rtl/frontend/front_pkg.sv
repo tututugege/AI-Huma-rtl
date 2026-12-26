@@ -69,7 +69,7 @@ package front_pkg;
     logic                     s2_empty;        // pd_ptr == s2_ptr
     logic                     pd_at_s2_m1;     // pd_ptr == (s2_ptr - 1) for S3 patch hazard block
     logic [XLEN_BITS-1:0]     ifu_addr;        // entry[ifu_ptr].pc0
-    logic [5:0]               ifu_next_set_idx; // entry[ifu_ptr+1].pc0[11:6] (L1I SRAM pre-launch)
+    logic [8:0]               ifu_next_pc_lo;  // entry[ifu_ptr+1].pc0[13:5] (L1I Tag SRAM pre-launch)
     logic [FTQ_IDX_WIDTH-1:0] pd_idx;          // pd_ptr
     logic [XLEN_BITS-1:0]     pd_base_pc;      // entry[pd_ptr].pc0
     logic [FETCH_WIDTH-1:0]   pd_pred_dir;     // entry[pd_ptr].pred_taken

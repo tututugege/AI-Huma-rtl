@@ -1,4 +1,4 @@
-// Ref: front-end/icache/icache_top.cpp  ICacheTop (S2 FDIP + 1-entry fill buffer for strict 1RW ICache)
+// Ref: front-end/icache/icache_top.cpp  ICacheTop (S2 FDIP + 3-stage 1RW fill buffer + defer peek)
 `default_nettype none
 
 module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
@@ -27,9 +27,19 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   output logic [XLEN_BITS-1:0]    peek_vaddr,
   input  logic                    peek_ok,
   input  logic [PA_BITS-1:0]      peek_paddr,
+  // S4a: 1RW Tag SRAM P0 read request/grant (defer on conflict) & P1 compare
+  output logic                    arr_peek_rd_req,
+  output logic [IC_IDX_W-1:0]     arr_peek_rd_index,
+  input  logic                    arr_peek_rd_gnt,
+  output logic                    arr_peek_cmp_en,
   output logic [IC_IDX_W-1:0]     arr_peek_index,
   output logic [IC_TAG_W-1:0]     arr_peek_tag,
   input  logic                    arr_peek_hit,
+  // S4a: 3-stage 1RW Fill Buffer Tag check (FB_RD -> FB_CMP -> FB_WR)
+  output logic                    arr_fb_rd_req,
+  input  logic                    arr_fb_rd_gnt,
+  output logic                    arr_fb_cmp_en,
+  input  logic                    arr_fb_hit,
   input  logic                    b_miss_en,
   input  logic [XLEN_BITS-1:0]    b_miss_va,
   input  logic                    s2_en,
@@ -56,6 +66,13 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   localparam int LINE_W    = VA_BITS - IC_OFF_W; // 33 bits: va[38:6]
   localparam logic [IC_TXID_W-1:0] FDIP_TX_BASE = 4'd8;
 
+  typedef enum logic [1:0] {
+    FB_IDLE = 2'd0,
+    FB_RD   = 2'd1,
+    FB_CMP  = 2'd2,
+    FB_WR   = 2'd3
+  } fb_state_e;
+
   typedef struct packed {
     logic                 active;
     logic                 issued;
@@ -76,59 +93,65 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   logic                 probe_cancel_q, probe_cancel_d, probe_cancel_m;
   logic [PA_BITS-1:0]   probe_pa_q, probe_pa_d;
   logic [IC_IDX_W-1:0]  probe_idx_q, probe_idx_d;
-  // Stage P0 -> P1: 1-cycle L0 ITLB peek translation stage
+  // Stage P0 -> P1: 1-cycle L0 ITLB peek translation + 1RW Tag SRAM read stage
   logic                 pk_v_q, pk_v_d;
+  logic                 pk_checked_q, pk_checked_d;
   logic [PA_BITS-1:0]   pk_pa_q, pk_pa_d;
   logic [IC_IDX_W-1:0]  pk_idx_q, pk_idx_d;
   // Stage P1 -> P2 (W12): 1-cycle ICache tag-array pre-filter register before DCache probe launch
   logic                 pk_chk_v_q, pk_chk_v_d;
   logic [PA_BITS-1:0]   pk_chk_pa_q, pk_chk_pa_d;
   logic [IC_IDX_W-1:0]  pk_chk_idx_q, pk_chk_idx_d;
-  logic                 fb_v_q, fb_v_d;
+  fb_state_e            fb_state_q, fb_state_d;
+  logic                 fb_v;
   logic [IC_IDX_W-1:0]  fb_idx_q, fb_idx_d;
   logic [IC_TAG_W-1:0]  fb_tag_q, fb_tag_d;
   logic [IC_LINE_W-1:0] fb_line_q, fb_line_d;
 
+  assign fb_v            = (fb_state_q != FB_IDLE);
   assign fdip_acc        = mem_req_accepted && (mem_req_accepted_id >= FDIP_TX_BASE) &&
                            (mem_req_accepted_id < FDIP_TX_BASE + IC_TXID_W'(FDIP_N));
   assign fdip_rsp_raw    = mem_resp_valid && (mem_resp_id >= FDIP_TX_BASE) &&
                            (mem_resp_id < FDIP_TX_BASE + IC_TXID_W'(FDIP_N));
   assign fdip_rsp        = fdip_rsp_raw && slots_q[mem_resp_id[0]].active &&
-                           slots_q[mem_resp_id[0]].issued && !fb_v_q;
+                           slots_q[mem_resp_id[0]].issued && !fb_v;
   assign fdip_busy_req   = sending_v_q && !fdip_acc;
   assign fdip_probe_busy = probe_v_q;
-  assign fdip_fb_busy    = fb_v_q;
+  assign fdip_fb_busy    = fb_v;
 
   logic [PA_BITS-1:0]  pk_pa_line;
   logic [IC_IDX_W-1:0] pk_vidx;
-  assign peek_vaddr     = {{(XLEN_BITS - VA_BITS){q_va_q[qh_q][LINE_W-1]}}, q_va_q[qh_q], {IC_OFF_W{1'b0}}};
-  assign pk_vidx        = q_va_q[qh_q][IC_IDX_W-1:0];
-  assign pk_pa_line     = {peek_paddr[PA_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}};
-  // W12: pure-FF tag-peek port (no probe_v_q mux); drives Stage P1 pre-filter register pk_chk_v_q only.
-  assign arr_peek_index = pk_idx_q;
-  assign arr_peek_tag   = pk_pa_q[PA_BITS-1:12];
+  assign peek_vaddr        = {{(XLEN_BITS - VA_BITS){q_va_q[qh_q][LINE_W-1]}}, q_va_q[qh_q], {IC_OFF_W{1'b0}}};
+  assign pk_vidx           = q_va_q[qh_q][IC_IDX_W-1:0];
+  assign pk_pa_line        = {peek_paddr[PA_BITS-1:IC_OFF_W], {IC_OFF_W{1'b0}}};
+  assign arr_peek_rd_req   = !refetch && !fence_i && (!pk_v_q || !pk_chk_v_q) && (qn_q != '0);
+  assign arr_peek_rd_index = pk_vidx;
+  assign arr_peek_cmp_en   = !refetch && !fence_i && pk_v_q && !pk_checked_q;
+  assign arr_peek_index    = pk_idx_q;
+  assign arr_peek_tag      = pk_pa_q[PA_BITS-1:12];
+  assign arr_fb_rd_req     = (fb_state_q == FB_RD)  && !fence_i && !demand_tw_we && !demand_idle_req;
+  assign arr_fb_cmp_en     = (fb_state_q == FB_CMP) && !fence_i && !demand_tw_we;
 
-  // Stage 1a: fill buffer drain, fence cancel, AXI accept & resp into fill buffer
+  // Stage 1a: 3-stage 1RW fill buffer FSM (FB_RD -> FB_CMP -> FB_WR), fence cancel, AXI accept & resp
   always_comb begin
-    logic fb_drain, acc_s, rsp_s;
+    logic acc_s, rsp_s;
     for (int s = 0; s < FDIP_N; s++) slots_m[s] = slots_q[s];
     sending_v_m    = sending_v_q;
     sending_id_m   = sending_id_q;
     probe_retry_m  = probe_retry_q;
     probe_cancel_m = probe_cancel_q;
-    fb_v_d         = fb_v_q;
-    fb_idx_d       = fb_idx_q;
-    fb_tag_d       = fb_tag_q;
-    fb_line_d      = fb_line_q;
+    fb_state_d      = fb_state_q;
+    fb_idx_d        = fb_idx_q;
+    fb_tag_d        = fb_tag_q;
+    fb_line_d       = fb_line_q;
     fdip_fill_we    = 1'b0;
     fdip_fill_index = fb_idx_q;
     fdip_fill_tag   = fb_tag_q;
     fdip_fill_line  = fb_line_q;
-    fb_drain       = fb_v_q && !fence_i && !demand_tw_we && !demand_idle_req;
-    acc_s          = mem_req_accepted_id[0];
-    rsp_s          = mem_resp_id[0];
+    acc_s           = mem_req_accepted_id[0];
+    rsp_s           = mem_resp_id[0];
     if (fence_i) begin
-      fb_v_d         = 1'b0;
+      fb_state_d     = FB_IDLE;
       probe_retry_m  = 1'b0;
       if (probe_v_q) probe_cancel_m = 1'b1;
       for (int s = 0; s < FDIP_N; s++) begin
@@ -137,9 +160,18 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
           else                                                                slots_m[s].active   = 1'b0;
         end
       end
-    end else if (fb_drain) begin
-      fdip_fill_we = 1'b1;
-      fb_v_d       = 1'b0;
+    end else if (fb_state_q == FB_RD) begin
+      if (arr_fb_rd_gnt) fb_state_d = FB_CMP;
+    end else if (fb_state_q == FB_CMP) begin
+      if (demand_tw_we) fb_state_d = FB_RD;
+      else              fb_state_d = arr_fb_hit ? FB_IDLE : FB_WR;
+    end else if (fb_state_q == FB_WR) begin
+      if (demand_tw_we) begin
+        fb_state_d = FB_RD;
+      end else if (!demand_idle_req) begin
+        fdip_fill_we = 1'b1;
+        fb_state_d   = FB_IDLE;
+      end
     end
     if (fdip_acc) begin
       slots_m[acc_s].issued = 1'b1;
@@ -147,17 +179,17 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     end
     if (fdip_rsp) begin
       if (slots_m[rsp_s].active && !slots_m[rsp_s].canceled && !fence_i) begin
-        fb_v_d    = 1'b1;
-        fb_idx_d  = slots_m[rsp_s].index;
-        fb_tag_d  = slots_m[rsp_s].ptag;
-        fb_line_d = mem_resp_line;
+        fb_state_d = FB_RD;
+        fb_idx_d   = slots_m[rsp_s].index;
+        fb_tag_d   = slots_m[rsp_s].ptag;
+        fb_line_d  = mem_resp_line;
       end
       slots_m[rsp_s] = '0;
       if (sending_v_m && (sending_id_m == rsp_s)) sending_v_m = 1'b0;
     end
   end
 
-  // Stage 1b: 1-beat DCache probe completion & decoupled P2/P1/P0 probe launch pipeline
+  // Stage 1b: 1-beat DCache probe completion & decoupled P2/P1/P0 probe launch pipeline (with 1RW defer peek)
   always_comb begin
     logic free_v, free_id, dup_probe_pa, dup_pk_chk_pa, canc;
     for (int s = 0; s < FDIP_N; s++) slots_d[s] = slots_m[s];
@@ -169,6 +201,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     probe_pa_d        = probe_pa_q;
     probe_idx_d       = probe_idx_q;
     pk_v_d            = pk_v_q;
+    pk_checked_d      = pk_checked_q;
     pk_pa_d           = pk_pa_q;
     pk_idx_d          = pk_idx_q;
     pk_chk_v_d        = pk_chk_v_q;
@@ -186,7 +219,7 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     dup_probe_pa = (demand_miss_txv && (demand_miss_line == probe_pa_q[PA_BITS-1:IC_OFF_W])) ||
                    (slots_d[0].active && (slots_d[0].paddr == probe_pa_q)) ||
                    (slots_d[1].active && (slots_d[1].paddr == probe_pa_q)) ||
-                   (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == probe_pa_q[PA_BITS-1:IC_OFF_W]));
+                   (fb_v && ({fb_tag_q, fb_idx_q[5:0]} == probe_pa_q[PA_BITS-1:IC_OFF_W]));
     if (probe_v_d) begin
       if (refetch || fence_i) probe_cancel_d = 1'b1;
       if (dc_resp_valid) begin
@@ -209,10 +242,11 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     dup_pk_chk_pa = (demand_miss_txv && (demand_miss_line == pk_chk_pa_q[PA_BITS-1:IC_OFF_W])) ||
                     (slots_d[0].active && (slots_d[0].paddr == pk_chk_pa_q)) ||
                     (slots_d[1].active && (slots_d[1].paddr == pk_chk_pa_q)) ||
-                    (fb_v_q && ({fb_tag_q, fb_idx_q[5:0]} == pk_chk_pa_q[PA_BITS-1:IC_OFF_W]));
+                    (fb_v && ({fb_tag_q, fb_idx_q[5:0]} == pk_chk_pa_q[PA_BITS-1:IC_OFF_W]));
     if (refetch || fence_i) begin
-      pk_v_d     = 1'b0;
-      pk_chk_v_d = 1'b0;
+      pk_v_d       = 1'b0;
+      pk_checked_d = 1'b0;
+      pk_chk_v_d   = 1'b0;
     end
     // Stage P2: launch DCache probe from tag-filtered pk_chk_*_q (zero arr_peek_hit path!)
     if (refetch || fence_i || demand_dc_busy) begin
@@ -227,23 +261,40 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
         fdip_dc_req_valid = 1'b1; fdip_dc_req_addr = pk_chk_pa_q;
       end
     end
-    // Stage P1: 1-cycle tag-array pre-filter (pk_v_q -> pk_chk_v_q), mutually exclusive with Stage P2 via !pk_chk_v_q.
-    // Unconditionally forward pk_pa_q/pk_idx_q so arr_peek_hit only fans out to 1-bit pk_chk_v_d (cuts W12).
-    if (!refetch && !fence_i && !pk_chk_v_q && pk_v_q) begin
-      pk_v_d       = 1'b0;
-      pk_chk_pa_d  = pk_pa_q;
-      pk_chk_idx_d = pk_idx_q;
-      if (!arr_peek_hit) pk_chk_v_d = 1'b1;
+    // Stage P1: compare 1RW Tag SRAM output from previous cycle's P0 read (pk_v_q -> pk_chk_v_q).
+    // Unconditionally forward pk_pa_q/pk_idx_q when !pk_chk_v_q so arr_peek_hit only fans out to 1-bit flags.
+    if (!refetch && !fence_i && pk_v_q) begin
+      if (!pk_chk_v_q) begin
+        pk_chk_pa_d  = pk_pa_q;
+        pk_chk_idx_d = pk_idx_q;
+      end
+      if (!pk_checked_q) begin
+        if (arr_peek_hit) begin
+          pk_v_d       = 1'b0;
+          pk_checked_d = 1'b0;
+        end else if (!pk_chk_v_q) begin
+          pk_v_d       = 1'b0;
+          pk_checked_d = 1'b0;
+          pk_chk_v_d   = 1'b1;
+        end else begin
+          pk_v_d       = 1'b1;
+          pk_checked_d = 1'b1;
+        end
+      end else if (!pk_chk_v_q) begin
+        pk_v_d       = 1'b0;
+        pk_checked_d = 1'b0;
+        pk_chk_v_d   = 1'b1;
+      end
     end
-    // Stage P0: 1-pop/cycle VA queue + L0 ITLB translate (pure-FF (!pk_v_q || !pk_chk_v_q) gate enables 1 line/cyc
-    // hit-scan streaming through P0->P1 while completely severing the u_arr -> q_va_q combinational loop!)
-    if (!refetch && !fence_i && (!pk_v_q || !pk_chk_v_q) && (qn_mid != '0)) begin
+    // Stage P0: 1-pop/cycle VA queue + L0 ITLB translate + 1RW Tag SRAM read (defers 1 cycle on bank conflict!)
+    if (arr_peek_rd_gnt) begin
       qh_mid = qh_mid + FDIP_QP_W'(1);
       qn_mid = qn_mid - FDIP_QN_W'(1);
       if (peek_ok && (|pk_pa_line[PA_BITS-1:31])) begin
-        pk_v_d   = 1'b1;
-        pk_pa_d  = pk_pa_line;
-        pk_idx_d = pk_vidx;
+        pk_v_d       = 1'b1;
+        pk_checked_d = 1'b0;
+        pk_pa_d      = pk_pa_line;
+        pk_idx_d     = pk_vidx;
       end
     end
   end
@@ -298,9 +349,9 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       sending_v_q <= 1'b0; sending_id_q <= 1'b0;
       probe_v_q <= 1'b0; probe_retry_q <= 1'b0; probe_cancel_q <= 1'b0;
       probe_pa_q <= '0; probe_idx_q <= '0;
-      pk_v_q <= 1'b0; pk_pa_q <= '0; pk_idx_q <= '0;
+      pk_v_q <= 1'b0; pk_checked_q <= 1'b0; pk_pa_q <= '0; pk_idx_q <= '0;
       pk_chk_v_q <= 1'b0; pk_chk_pa_q <= '0; pk_chk_idx_q <= '0;
-      fb_v_q <= 1'b0; fb_idx_q <= '0; fb_tag_q <= '0; fb_line_q <= '0;
+      fb_state_q <= FB_IDLE; fb_idx_q <= '0; fb_tag_q <= '0; fb_line_q <= '0;
       for (int k = 0; k < FDIP_Q; k++) q_va_q[k] <= '0;
       qh_q <= '0; qn_q <= '0;
     end else begin
@@ -308,9 +359,9 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       sending_v_q <= sending_v_d; sending_id_q <= sending_id_d;
       probe_v_q <= probe_v_d; probe_retry_q <= probe_retry_d; probe_cancel_q <= probe_cancel_d;
       probe_pa_q <= probe_pa_d; probe_idx_q <= probe_idx_d;
-      pk_v_q <= pk_v_d; pk_pa_q <= pk_pa_d; pk_idx_q <= pk_idx_d;
+      pk_v_q <= pk_v_d; pk_checked_q <= pk_checked_d; pk_pa_q <= pk_pa_d; pk_idx_q <= pk_idx_d;
       pk_chk_v_q <= pk_chk_v_d; pk_chk_pa_q <= pk_chk_pa_d; pk_chk_idx_q <= pk_chk_idx_d;
-      fb_v_q <= fb_v_d; fb_idx_q <= fb_idx_d; fb_tag_q <= fb_tag_d; fb_line_q <= fb_line_d;
+      fb_state_q <= fb_state_d; fb_idx_q <= fb_idx_d; fb_tag_q <= fb_tag_d; fb_line_q <= fb_line_d;
       for (int k = 0; k < FDIP_Q; k++) q_va_q[k] <= q_va_d[k];
       qh_q <= qh_d; qn_q <= qn_d;
     end

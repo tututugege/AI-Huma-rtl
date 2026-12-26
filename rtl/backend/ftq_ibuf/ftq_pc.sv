@@ -46,7 +46,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         ifu_pop,
   input  logic [FTQ_IDX_WIDTH-1:0]     ifu_ptr,
   output logic [XLEN_BITS-1:0]         ifu_addr,
-  output logic [5:0]                   ifu_next_set_idx,
+  output logic [8:0]                   ifu_next_pc_lo,
   output logic [XLEN_BITS-1:0]         pd_base_pc,
   output logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir,
   output logic [XLEN_BITS-1:0]         pd_out_next_pc,
@@ -154,7 +154,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     ifu_p1           = ifu_ptr + FTQ_IDX_WIDTH'(1);
     ie1              = mem_q[ifu_p1];
     ifu_addr         = ifu_head_pc_q;
-    ifu_next_set_idx = ie1.pc0_va[10:5]; // == pc0[11:6]
+    ifu_next_pc_lo   = ie1.pc0_va[12:4]; // == pc0[13:5]
     pd_base_pc       = pd_head_pc0_q;
     pd_out_pred_dir  = pd_head_pred_dir_q;
     pd_out_next_pc   = pd_head_next_pc_q;

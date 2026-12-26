@@ -38,7 +38,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 | 入 | `be_refetch`、`be_refetch_address` | 后端重定向（寄存后的 back2front） |
 | 入 | `be_rf_valid / _blk / _type / _pc / _is_rvc`、`be_next_rf_blk` | 后端误预测带回的修复信息（块号，BPU 用内部 `u_rf_rec` 恢复） |
 | 入 | `itlb_flush`、`fence_i`、`fifo_read_enable` | SFENCE.VMA、FENCE.I、后端本拍收取指组 |
-| 入 | `ftq2fe`（`ftq_fe_view_t`） | 统一 FTQ 的寄存视图：`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_set_idx`、`pd_idx / pd_base_pc / pd_pred_dir / pd_next_pc` |
+| 入 | `ftq2fe`（`ftq_fe_view_t`） | 统一 FTQ 的寄存视图：`ftq_full`、`ifu_empty`、`ifu_cnt_sat`、`s2_empty`、`pd_at_s2_m1`、`ifu_addr`、`ifu_next_pc_lo`（`pc0[13:5]`）、`pd_idx / pd_base_pc / pd_pred_dir / pd_next_pc` |
 | 入 | `csr_status_*` | satp、特权级、mxr、sum、mprv、mpp，给 ITLB |
 | 入 | `upd_valid`、`base_pc`、`actual_dir`、`upd_is_rvc`、`br_type`、`target`、`pred_dir`、`alt_pred`、`pcpn`、`blk_id`（各 `[NCOMMIT]`） | 提交流的 BPU 训练包 |
 | 入 | `mem_*`、`dc_*`、`ptw_walk_*` | I-Cache 的存储侧响应 |
@@ -91,7 +91,7 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 - PMU 前端分类（`FrontControl::finish` 的 `g_pmu_front.feo_*`）：RTL 前端里没有，RTL 只有一级事件（见 [pmu.md](pmu.md)）；
 - 模型的 `ReadData` 快照、`front_state` 的 `d` 值、`*_full / *_empty` 锁存：RTL 由计数直接算；
 - `front.in.reset`（模型只在 `FrontTop::init()` 一拍有效）：RTL 用 `rst_n`；
-- `ftq2fe.ifu_next_set_idx` 在顶层没有用（接 `unused_ok`）；
+- `ftq2fe.ifu_next_pc_lo`（原未用 6 位 `ifu_next_set_idx` 扩展至 9 位 `pc0[13:5]`）在 `front_top` 与纯 FF `bpu_fetch_address[13:5]`、`ftq2fe.ifu_addr[13:5]` 三选一，驱动 `u_icache.pre_rd_valid/pre_rd_pc_lo` 实现同步 1RW Tag SRAM F0 预发读；
 - 携带寄存器在后端重定向或复位时清；预译码冲刷时除非冲刷的那组自己产生了新的携带且续在其后，否则也等于被清（`lh_new_valid` 含 `!checker_flush_enable || corrected == lh_new_pc`）。
 
 ## 8. 验证
@@ -106,6 +106,8 @@ depth: Tier 1（Yosys + PrimeTime，clk=0.65 ns，compute-node，2026-11-28）64
 无开关。常量：`RVC_ENABLE`、`FETCH_WIDTH`、`FETCH_BYTES`、`SLOT_BYTES`、`COMMIT_WIDTH`、`INSTRUCTION_FIFO_SIZE`、`FTQ_SIZE`（`ttg_cfg_pkg`）；`INST_FIFO_DEPTH`、`KIND_W`（`front_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-26（S4a `rtl/s4a-icache-tag`）：`ftq2fe.ifu_next_set_idx[5:0]` 扩展为 `ifu_next_pc_lo[8:0]`（`pc0[13:5]`），在 `front_top.sv` 以纯 FF 三选一驱动 `u_icache.pre_rd_valid/pre_rd_pc_lo` 供同步 1RW Tag SRAM 预发读（详见 [icache.md](icache.md)）。
 
 - 2026-12-24（Wave 7 `W7-D` `rtl/w7d-fe-headfix`，0 周期时序，详见 [predecode.md](predecode.md)）：`front_head_fix.sv` 共享单份纯 FF `base[63:21]±1` + 22 位半字折叠目标加法（含 `asm_tgt`、`comp_tgt` 与 1-bit `inst[3]` 立即数选通）、复用 `base_hi6_p1` 消除 32×64b `s1_pc_p2/p4` 加法器、并将 `carry=0/1` 投机计算前移至纯 FF；`predecode_checker.sv` 并行逐槽目标比较生成 `predecode_flush_enable`；`front_pred_path.sv` 并行投机计算 `carry=0/1` 两路 `pd_cut_valid_a/b`，压缩 `head_q[base] → ptarget_o → fe2ftq_pd[flush]` 与 `lh_pc_q → out_lane_valid` 两条 1.08 ns 墙（外部端口不变，严格 0 周期逐位等价）。**实测（12nm 商用工艺 Tier 2c DC `ULVT=0`/4C，`0.667 ns`，`real` SRAM，Wave 6 `front_top_char.tcl` `CHAR_TCL_MISSES=0`）**：vs Wave 6 `front_top`，WNS `−0.47 → −0.43 ns`（**+40 ps**，`u_head_fix` 退出首屏 WNS），TNS `−30,589.45 → −25,097.85 ns`（**−5,491.60 ns / −18.0%**），违规路径 `104,527 → 86,122`（−18,405），面积 `1,093,523.76 → 1,092,737.71 µm²`（**−786.05 µm²**，Comb `−1,184.85 µm²`、Leaf `−8,765`），DRC `2 → 0`；`u_head_fix/ptarget_o` 到达 `0.63 → 0.57–0.58 ns`（`fe2ftq_pd[flush]` `0.90 → 0.85 ns`、`out_lane_valid[4]` `0.40 → 0.36 ns`、`u_pd/pd_ras_val_q` `1.08 → 1.00 ns`，`crit_range=none` 下 `u_head_fix` 达 `−0.42 ns` 后 DC 保留 V0P5/V1 单元）；`w7d_headfix_eq`（340 定向 + 200k 随机 + `-DSYNTHESIS` + 3/3 FI）与 `w5a_fe_eq` 全过，`doc_lint=0`、`lint=0`、8T `fm_gate 82/82 PASS`（0 周期差）。
 

@@ -98,7 +98,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic                           train_active, train_force_evict, train_adv;
   logic [1:0]                     ifu_cnt_sat;
   logic [XLEN_BITS-1:0]           ifu_addr, pd_base_pc, pd_out_next_pc;
-  logic [5:0]                     ifu_next_set_idx;
+  logic [8:0]                     ifu_next_pc_lo;
   logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir;
 
   // Gate frontend writes against backend flush/mispred (matches FtqIbuf::seq early return)
@@ -229,7 +229,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .mispred_idx    (br_redirect_ftq_idx),
     .mispred_target (br_redirect_pc),
     .ifu_pop        (fe2ftq_s0.ifu_pop),
-    .ifu_ptr, .ifu_addr, .ifu_next_set_idx,
+    .ifu_ptr, .ifu_addr, .ifu_next_pc_lo,
     .pd_base_pc, .pd_out_pred_dir, .pd_out_next_pc,
     .ftq_head       (comm_ptr),
     .prf_idx(ftq_prf_pc_req_ftq_idx), .prf_off(ftq_prf_pc_req_ftq_offset),
@@ -297,7 +297,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     ftq2fe.s2_empty        = s2_empty;
     ftq2fe.pd_at_s2_m1     = pd_at_s2_m1;
     ftq2fe.ifu_addr        = ifu_addr;
-    ftq2fe.ifu_next_set_idx = ifu_next_set_idx;
+    ftq2fe.ifu_next_pc_lo  = ifu_next_pc_lo;
     ftq2fe.pd_idx          = pd_ptr;
     ftq2fe.pd_base_pc      = pd_base_pc;
     ftq2fe.pd_pred_dir     = pd_out_pred_dir;

@@ -122,6 +122,17 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
   logic [15:0]          ic_fetch_half [FETCH_WIDTH], b_half [FETCH_WIDTH], ic_fetch_up16;
   inst_fifo_entry_t     inst_rd;
 
+  // S4a: pure-FF 3-way select for F0 synchronous 1RW Tag SRAM pre-launch (zero late BPU/PD signals!)
+  logic       ic_pre_use_bpu, ic_pre_rd_valid;
+  logic [8:0] ic_pre_rd_pc_lo;
+  always_comb begin
+    ic_pre_use_bpu  = (!ifu_rd_en && ftq2fe.ifu_empty) || (ifu_rd_en && (ftq2fe.ifu_cnt_sat == 2'd1));
+    ic_pre_rd_valid = !global_refetch && (!ic_pre_use_bpu || !ftq2fe.ftq_full);
+    ic_pre_rd_pc_lo = ic_pre_use_bpu ? bpu_fetch_address[13:5]
+                    : (ifu_rd_en     ? ftq2fe.ifu_next_pc_lo
+                                     : ftq2fe.ifu_addr[13:5]);
+  end
+
   icache u_icache (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .refetch         (global_refetch),
@@ -129,6 +140,8 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     .invalidate      (do_predecode_flush),
     .req_valid       (ifu_rd_valid),
     .fetch_address   (ifu_rd_address),
+    .pre_rd_valid    (ic_pre_rd_valid),
+    .pre_rd_pc_lo    (ic_pre_rd_pc_lo),
     .fdip_s2_en, .fdip_s2_va, .fdip_s2_clear,
     .csr_status_satp, .csr_status_privilege, .csr_status_mstatus_mxr, .csr_status_mstatus_sum,
     .csr_status_mstatus_mprv, .csr_status_mstatus_mpp,
@@ -197,9 +210,6 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     fe2ftq_s0.drop_tail_n = s0_drop_tail_n;
     fe2ftq_s0.ifu_pop     = ifu_rd_valid;
   end
-
-  logic unused_ok;
-  assign unused_ok = ^ftq2fe.ifu_next_set_idx;
 
 endmodule
 
