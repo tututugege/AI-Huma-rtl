@@ -24,7 +24,11 @@ module lp_ldq
   input  lp_l2dec_t           l2a_dec [NLD],
   input  lp_pl2b_t            pl2b [NLD],
   input  lp_l2dec_t           l2b_dec [NLD],
+`ifdef VERILATOR
   input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data = '0,
+`else
+  input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data,
+`endif
   input  logic [NLD-1:0]      dcl_valid,
   input  logic [31:0]         dcl_req_id [NLD],
   input  logic [XLEN_BITS-1:0] dcl_data [NLD],

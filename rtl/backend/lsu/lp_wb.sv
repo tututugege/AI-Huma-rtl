@@ -29,7 +29,11 @@ module lp_wb
   input  logic                rsv_valid,
   input  logic [PA_BITS-1:0]  rsv_addr,
   // EXP-121: pure-FF FPU FP writes completing this cycle per write bank (for bank-aware WBP 2-pick)
+`ifdef VERILATOR
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank = '0,
+`else
+  input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank,
+`endif
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,

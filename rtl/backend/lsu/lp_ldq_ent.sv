@@ -24,7 +24,11 @@ module lp_ldq_ent
   input  logic                l2_is_b,             // decision comes from L2b (STLF confirm), not L2a
   input  logic [EPW-1:0]      l2_ep,
   input  lp_l2dec_t           l2_dec,
+`ifdef VERILATOR
   input  logic [XLEN_BITS-1:0] l2_fwd_data = '0,   // EXP-121: L2b forward data on FP-bank L2_WBP defer
+`else
+  input  logic [XLEN_BITS-1:0] l2_fwd_data,        // EXP-121: L2b forward data on FP-bank L2_WBP defer
+`endif
   // P3b DCache response that targets this entry
   input  logic                rs_v,
   input  logic [EPW-1:0]      rs_ep,

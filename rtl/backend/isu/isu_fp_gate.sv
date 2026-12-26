@@ -19,8 +19,13 @@ module isu_fp_gate
   input  logic [LSU_LDU_COUNT-1:0] cand_spec_mask [NC],
   input  logic [WB_NCLS-1:0] cand_cls_1h [NC], // pre-decoded one-hot completion class of the candidate
   input  logic [NC-1:0] cand_f1,        // pre-evaluated per-slot free1 (eff_busy[lat-1] < 2), parallel with u_read
+`ifdef VERILATOR
   input  logic [NC-1:0] cand_rf_park = '0, // FP ports only (p >= IQ_FP_PORT_BASE): RF-parked FP write reservation
   input  logic [NC-1:0] rf_cancel    = '0, // FP ports only: T+1 sequential release (NEVER enters eff_busy/gate_ok)
+`else
+  input  logic [NC-1:0] cand_rf_park,      // FP ports only (p >= IQ_FP_PORT_BASE): RF-parked FP write reservation
+  input  logic [NC-1:0] rf_cancel,         // FP ports only: T+1 sequential release (NEVER enters eff_busy/gate_ok)
+`endif
   output logic [6:0]    fp_free1_cls,   // registered per-class (4..10) eff_busy[lat-1] < 2 (ready at layer 1)
   output logic [NC-1:0] gate_ok         // candidate may issue (not an FP write, or a port is free in its cycle)
 );

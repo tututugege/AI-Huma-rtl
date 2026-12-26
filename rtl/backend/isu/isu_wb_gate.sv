@@ -23,8 +23,13 @@ module isu_wb_gate
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [ISSUE_WIDTH-1:0]   reserve,          // the port's pick is granted (after every gate)
   input  logic [LSU_LDU_COUNT-1:0] reserve_spec_mask [ISSUE_WIDTH],
+`ifdef VERILATOR
   input  logic [ISSUE_WIDTH-1:0]   reserve_rf_park = '0,
   input  logic [ISSUE_WIDTH-1:0]   rf_cancel       = '0,
+`else
+  input  logic [ISSUE_WIDTH-1:0]   reserve_rf_park,
+  input  logic [ISSUE_WIDTH-1:0]   rf_cancel,
+`endif
   /* verilator lint_on UNUSEDSIGNAL */
   // per port and class: that class's completion cycle is free (registered only)
   output logic [WB_NCLS-1:0]     cls_free [ISSUE_WIDTH]
