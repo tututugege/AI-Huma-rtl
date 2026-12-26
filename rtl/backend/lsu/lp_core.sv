@@ -332,11 +332,13 @@ module lp_core
   logic [LQ-1:0]   wbp_sel;
   // Purely registered WBP bits (MMIO response writes back next cycle; decouples lp_unc -> lp_wb)
   assign wbp_sel   = wbp_st;
-  lp_wb u_wb (
+  lp_stq_nc_t      sq_nc;
+
+  lp_wb #(.USE_EXT_SIDECAR(1'b1)) u_wb (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .wbd_v(wbw_v), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
     .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
-    .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p),
+    .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p), .sq_nc(sq_nc),
     .wb_go(wb_go), .wb_go_s(wb_go_s),
     .sc_go(sc_go), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
@@ -358,7 +360,7 @@ module lp_core
   logic [NLD-1:0]       ag_kill, l1_kill, ag_bloom;
   lp_rp_ent_t           rp_f_q [NRP];
   logic [XLEN_BITS-1:0] srp_vaddr_q;
-  logic [XLEN_BITS-1:0] sq_vaddr [SQ];
+  logic [40:0]          sq_va41 [SQ];
   logic [EPW-1:0]       ag_epoch [NLD];
   logic [NLD-1:0]       ag_ss_v;
   logic [SSIDW-1:0]     ag_ssid [NLD];
@@ -380,7 +382,7 @@ module lp_core
       rp_kill[r] = rb_flush || (dec_mispred && ttg_rob_younger(rp_f_q[r].rob_idx, rp_f_q[r].rob_flag,
                                                                dec_rob_idx, dec_rob_flag));
     end
-    for (int j = 0; j < SQ; j++) sq_vaddr[j] = sq[j].vaddr;
+    for (int j = 0; j < SQ; j++) sq_va41[j] = sq[j].vaddr[40:0];
     // Registered replay invariants (guarded by SVA below): eliminates 64:1 pipe_st/sq muxes before lp_l1 -> mmu_req
     rp_pipe = rp_v_q;
     srp_ok  = srp_v_q;
@@ -631,15 +633,16 @@ module lp_core
   logic fill_en;
   assign fill_en = fill_valid;
 
-  lp_stq u_stq (
+  lp_stq #(.USE_EXT_SIDECAR(1'b1)) u_stq (
     .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush_now),
+    .stq_head(head_q), .alive_w(alive_w),
     .win13(win13), .cm_go(cm_go),
     .mm_done(resp_fire && !unc_is_load_q), .mm_idx(unc_idx_q),
     .wb_go_s(wb_go_s), .sc_go(sc_go), .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q),
     .sdw(sdw), .ags(ags), .s1_v(s1_v), .s1_stq(s1_stq), .tl_s_miss(tl_s_miss), .tl_s(tl_s),
     .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw_act),
     .dr_mmio(dr_mmio), .srp_take(srp_take),
-    .sq(sq), .vw(vw), .trp_v(trp_v),
+    .sq(sq), .sq_nc(sq_nc), .vw(vw), .trp_v(trp_v),
     .d_elig(d_elig), .sd_acc(sd_acc), .sa_acc(sa_acc));
 
   logic [SQ-1:0] stq_va_v, stq_data_v, stq_sc_ok;
@@ -730,7 +733,8 @@ module lp_core
 
   lp_rp u_rp (.clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred), .rdy9(rdy9),
               .rp_kill(rp_kill), .rp_cons(rp_cons), .srp_cons(srp_cons),
-              .trp_v(trp_v), .alive_w(alive_w), .alive_fl(alive_fl), .ldq_q(ldq_q), .sq_vaddr(sq_vaddr),
+              .trp_v(trp_v), .alive_w(alive_w), .alive_fl(alive_fl), .ldq_q(ldq_q),
+              .sq_va41(sq_va41), .sq_nc(sq_nc),
               .rp_v_q(rp_v_q), .rp_ldq_q(rp_ldq_q), .rp_f_q(rp_f_q), .rp_pick(rp_pick),
               .srp_v_q(srp_v_q), .srp_stq_q(srp_stq_q), .srp_vaddr_q(srp_vaddr_q),
               .srp_take(srp_take));
@@ -751,7 +755,8 @@ module lp_core
   // Registered replay invariants justifying rp_pipe = rp_v_q, srp_ok = srp_v_q, and srp_vaddr_q shadow register
   assert property (@(posedge clk) disable iff (!rst_n)
     !srp_v_q || (alive_w[srp_stq_q] && sq[srp_stq_q].va_v && !sq[srp_stq_q].pa_v &&
-                 !sq[srp_stq_q].pf && !sq[srp_stq_q].ma && (srp_vaddr_q == sq[srp_stq_q].vaddr)));
+                 !sq[srp_stq_q].pf && !sq[srp_stq_q].ma &&
+                 (srp_vaddr_q == stq_unpack_va(sq[srp_stq_q].vaddr[40:0], srp_stq_q, sq_nc))));
   always_ff @(posedge clk) begin
     if (rst_n) begin
       for (int r = 0; r < NRP; r++) begin

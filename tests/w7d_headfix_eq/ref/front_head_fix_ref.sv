@@ -69,7 +69,7 @@ module front_head_fix_ref import ttg_cfg_pkg::*; import front_pkg::*; import bpu
   assign s1_last_oh = inst_e.pre_last_oh;
   assign s1_has_v   = s1_v[0];
   assign s1_up_ok   = inst_e.pre_up_ok;
-  assign s1_seq     = inst_e.pre_seq;
+  assign s1_seq     = {inst_e.pre_seq_carry ? base_hi_p1 : inst_e.base[XLEN_BITS-1:6], inst_e.pre_seq_lo};
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(XLEN_BITS)) u_s1_lpc2 (.sel(s1_last_oh), .data(s1_pc_p2), .out(s1_last_pc_p2));
 
   // ---- Step 2: Pure-FF pre-decoded inst/rvc/kind/sa/sb + lightweight target adder ----

@@ -22,7 +22,8 @@ module lp_rp
   input  logic [SQ-1:0]       alive_w,
   input  logic [SQ-1:0]       alive_fl,
   input  lp_ldq_t             ldq_q [LQ],
-  input  logic [XLEN_BITS-1:0] sq_vaddr [SQ],
+  input  logic [40:0]         sq_va41 [SQ],
+  input  lp_stq_nc_t          sq_nc,
   output logic [NRP-1:0]      rp_v_q,
   output logic [LQW-1:0]      rp_ldq_q [NRP],
   output lp_rp_ent_t          rp_f_q [NRP],
@@ -178,6 +179,7 @@ module lp_rp
   // uses registered alive_w instead of alive_post). Rotates via prefix_or_ge (no 64-bit barrel shifter).
   logic [SQ-1:0]  trp_vec, trp_hi, trp_oh_hi, trp_oh_lo, trp_oh, trp_ge_q, trp_ge_d, trp_hi_ge, trp_lo_ge;
   logic [SQW-1:0]       trp_ix, srp_new;
+  logic [40:0]          trp_va41;
   logic [XLEN_BITS-1:0] trp_vaddr;
   logic                 trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
   always_comb begin
@@ -191,11 +193,12 @@ module lp_rp
     trp_hi_ge    = SQ'(prefix_or_ge(63'(trp_hi[SQ-2:0]), trp_oh_hi[SQ-1]));
     trp_lo_ge    = SQ'(prefix_or_ge(63'(trp_vec[SQ-2:0]), trp_oh_lo[SQ-1]));
     trp_ge_d     = srp_take_any ? (trp_any_hi ? trp_hi_ge : trp_lo_ge) : trp_ge_q;
+    trp_vaddr    = stq_unpack_va(trp_va41, trp_ix, sq_nc);
   end
   ttg_first_set #(.N(SQ)) u_trp_hi (.req(trp_hi),  .onehot(trp_oh_hi), .any(trp_any_hi));
   ttg_first_set #(.N(SQ)) u_trp_lo (.req(trp_vec), .onehot(trp_oh_lo), .any(trp_any_lo));
   ttg_onehot_to_idx #(.N(SQ)) u_trpi (.onehot(trp_oh), .idx(trp_ix));
-  ttg_onehot_mux #(.N(SQ), .W(XLEN_BITS)) u_trp_va (.sel(trp_oh), .data(sq_vaddr), .out(trp_vaddr));
+  ttg_onehot_mux #(.N(SQ), .W(41)) u_trp_va (.sel(trp_oh), .data(sq_va41), .out(trp_va41));
   assign srp_take = srp_take_any ? trp_oh : '0;
 
   always_ff @(posedge clk) begin

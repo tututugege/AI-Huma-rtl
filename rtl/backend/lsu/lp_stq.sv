@@ -6,10 +6,14 @@
 module lp_stq
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-(
+#(
+  parameter bit USE_EXT_SIDECAR = 1'b1
+) (
   input  logic                  clk,
   input  logic                  rst_n,
   input  logic                  rb_flush,
+  input  logic [SQW-1:0]        stq_head,
+  input  logic [SQ-1:0]         alive_w,
   input  logic [SQ-1:0]         win13,
   input  logic [SQ-1:0]         cm_go,
   // P2 MMIO store response
@@ -36,6 +40,7 @@ module lp_stq
   input  logic [SQ-1:0]         srp_take,
   // views
   output lp_stq_t               sq [SQ],
+  output lp_stq_nc_t            sq_nc,
   output lp_sta_info_t          vw [SQ],
   output logic [SQ-1:0]         trp_v,
   output logic [SQ-1:0]         d_elig,
@@ -56,6 +61,66 @@ module lp_stq
     end
   end
 
+  // Track 5B: 1-entry oldest-wins non-canonical Sv39 VA sidecar for STQ[64] (flat parallel 4-way oldest pick)
+  lp_stq_nc_t nc_q, nc_d;
+  assign sq_nc = nc_q;
+
+  always_comb begin
+    logic [NST:0]          cand_v;
+    logic [SQW-1:0]        cand_idx [NST+1];
+    logic [XLEN_BITS-1:39] cand_ext [NST+1];
+    logic [SQW-1:0]        cand_age [NST+1];
+    logic [NST:0]          win_oh;
+    logic                  old_overwritten;
+
+    old_overwritten = 1'b0;
+    for (int p = 0; p < NST; p++) begin
+      if (sa_acc[p] && (ags[p].stq == nc_q.idx)) old_overwritten = 1'b1;
+    end
+    cand_v[0]   = nc_q.v && !al_v[nc_q.idx] && alive_w[nc_q.idx] && !old_overwritten;
+    cand_idx[0] = nc_q.idx;
+    cand_ext[0] = nc_q.ext;
+    cand_age[0] = nc_q.idx - stq_head;
+
+    for (int p = 0; p < NST; p++) begin
+      logic [XLEN_BITS-1:39] p_ext;
+      p_ext           = ags[p].vaddr[XLEN_BITS-1:39];
+      cand_v[p + 1]   = sa_acc[p] && (p_ext != {25{ags[p].vaddr[38]}});
+      cand_idx[p + 1] = ags[p].stq;
+      cand_ext[p + 1] = p_ext;
+      cand_age[p + 1] = ags[p].stq - stq_head;
+    end
+
+    for (int i = 0; i <= NST; i++) begin
+      logic beaten;
+      beaten = 1'b0;
+      for (int j = 0; j <= NST; j++) begin
+        if (j != i) begin
+          if (cand_v[j] && ((cand_age[j] < cand_age[i]) || ((cand_age[j] == cand_age[i]) && (j > i))))
+            beaten = 1'b1;
+        end
+      end
+      win_oh[i] = cand_v[i] & !beaten;
+    end
+
+    nc_d = '0;
+    for (int i = 0; i <= NST; i++) begin
+      if (win_oh[i]) begin
+        nc_d.v   = 1'b1;
+        nc_d.idx = cand_idx[i];
+        nc_d.ext = cand_ext[i];
+      end
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      nc_q <= '0;
+    end else begin
+      nc_q <= nc_d;
+    end
+  end
+
   for (genvar j = 0; j < SQ; j++) begin : g_e
     logic [NST-1:0] tl_tgt, tl_tgt_oh;
     lp_dis_st_t     al_d;
@@ -73,7 +138,7 @@ module lp_stq
       for (int i = 0; i < NDIS_ST; i++) if (al_slot[j * NDIS_ST + i]) al_d = dis_st[i];
     end
 
-    lp_stq_ent #(.IDX(j)) u_ent (
+    lp_stq_ent #(.IDX(j), .USE_EXT_SIDECAR(USE_EXT_SIDECAR)) u_ent (
       .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush),
       .cm_go(cm_go[j]), .mm_done(mm_done && mm_idx == SQW'(j)),
       .wb_go(wb_go_s[j]), .sc_go(sc_go[j]), .rsv_valid(rsv_valid), .rsv_addr(rsv_addr),
@@ -87,6 +152,51 @@ module lp_stq
       .trp_v(trp_v[j])
     );
   end
+
+`ifndef SYNTHESIS
+  // Track 5B SVA: verify exact 64b VA reconstruction for every alive STQ entry (while <= STQ_NC_N non-canon active)
+  logic [XLEN_BITS-1:39] dbg_ext_q [SQ];
+  always_ff @(posedge clk) begin
+    for (int j = 0; j < SQ; j++) begin
+      if (al_v[j]) begin
+        dbg_ext_q[j] <= '0;
+      end else begin
+        for (int p = 0; p < NST; p++) begin
+          if (sa_acc_e[j][p]) dbg_ext_q[j] <= ags[p].vaddr[XLEN_BITS-1:39];
+        end
+      end
+    end
+  end
+  logic dbg_va_ok;
+  always_comb begin
+    logic           has_nc;
+    logic [SQW-1:0] oldest_nc_idx, oldest_nc_age, j_age;
+    has_nc        = 1'b0;
+    oldest_nc_idx = '0;
+    oldest_nc_age = '1;
+    j_age         = '0;
+    dbg_va_ok     = 1'b1;
+    for (int j = 0; j < SQ; j++) begin
+      if (alive_w[j] && sq[j].va_v && sq[j].vaddr[39]) begin
+        j_age = SQW'(j) - stq_head;
+        if (!has_nc || (j_age < oldest_nc_age)) begin
+          has_nc        = 1'b1;
+          oldest_nc_idx = SQW'(j);
+          oldest_nc_age = j_age;
+        end
+      end
+    end
+    if (USE_EXT_SIDECAR) begin
+      for (int j = 0; j < SQ; j++) begin
+        if (alive_w[j] && sq[j].va_v && (!sq[j].vaddr[39] || (has_nc && (SQW'(j) == oldest_nc_idx)))) begin
+          if (stq_unpack_va(sq[j].vaddr[40:0], SQW'(j), nc_q) !== {dbg_ext_q[j], sq[j].vaddr[38:0]})
+            dbg_va_ok = 1'b0;
+        end
+      end
+    end
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) dbg_va_ok);
+`endif
 
 endmodule
 

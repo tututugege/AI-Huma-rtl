@@ -312,6 +312,31 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] data;
   } lp_sta_info_t;
 
+  // Track 5B: 1-entry oldest-wins non-canonical Sv39 VA sidecar for STQ[64] (replaces 64x25b va_ext_q = 1,600 FFs
+  // with 64x2b flags + 1x32b sidecar = 160 FFs, net -1,440 FFs; 100% lossless mtval/stval + BARE va_hi_nz:
+  // any non-canonical store in STQ is guaranteed to trap in both Sv39 and PA36-Bare if it reaches ROB head).
+  typedef struct packed {
+    logic                  v;
+    logic [SQW-1:0]        idx;
+    logic [XLEN_BITS-1:39] ext;
+  } lp_stq_nc_t;
+
+  function automatic logic [XLEN_BITS-1:0] stq_unpack_va(
+    input logic [40:0]    va41,
+    input logic [SQW-1:0] stq_idx,
+    input lp_stq_nc_t     nc
+  );
+    logic [38:0]           va39;
+    logic                  va_nc, va_hi_nz, hit;
+    logic [XLEN_BITS-1:39] ext;
+    va39     = va41[38:0];
+    va_nc    = va41[39];
+    va_hi_nz = va41[40];
+    hit      = nc.v && (nc.idx == stq_idx);
+    ext      = !va_nc ? {25{va39[38]}} : (hit ? nc.ext : {24'd0, va_hi_nz});
+    return {ext, va39};
+  endfunction
+
   // STQ entry registers (read ports: CAM, L2 confirm, write-back, Micro-WCB enqueue)
   // NOTE: core_tb.cpp unpacks va_v..rob_flag from LSB; keep new fields at the MSB (above va_v).
   typedef struct packed {

@@ -8,7 +8,8 @@ module lp_stq_ent
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 #(
-  parameter int IDX = 0
+  parameter int IDX = 0,
+  parameter bit USE_EXT_SIDECAR = 1'b0
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -50,14 +51,13 @@ module lp_stq_ent
   output logic                trp_v              // STA DTLB retry pending (after P8)
 );
 
-  // W5-11 + Bundle C F6/F15: dedup vaddr[11:0] == paddr[11:0] into shared off_q (12b) and drop dead store func3[2]
-  // (1b) -> -12 FFs/ent net (including +1b pa_ovf_q). Keeps va_ext_q[24:0] (vaddr[63:39]) so cancelled/fenced
-  // (tl_s_miss=1) non-canonical Sv39 stores and BARE va_hi_nz stores remain 100% lossless without core_bare or F9.
+  // W5-11 + Bundle C F6/F15 + Track 5B: dedup vaddr[11:0]==paddr[11:0] into shared off_q (12b) and drop dead store
+  // func3[2] (1b). When USE_EXT_SIDECAR=1 (set in lp_stq), drops 25b va_ext_q (-1,600 FFs across STQ[64]) in favor of
+  // 2b (va_nc_q, va_hi_nz_q) carried in q_o.vaddr[40:39] + shared 4-entry age-preserving sidecar in lp_stq.
   logic                 ss_v_q, va_v_q, pa_v_q, data_v_q, pf_q, ma_q, mmio_q, lrsc_q, sc_pass_q, suppress_q;
   logic                 trp_q, wbp_q, wbd_q, cmt_q, mmw_q, done_q;
   logic [SSIDW-1:0]     ssid_q;
   logic [MDPW-1:0]      mdp_q;
-  logic [XLEN_BITS-1:39] va_ext_q;   // vaddr[63:39] (exact across fence/cancel tl_miss)
   logic [26:0]          va_hi_q;     // vaddr[38:12]
   logic [PPN_BITS-1:0]  pa_hi_q;     // paddr[PA_BITS-1:12]
   logic [11:0]          off_q;       // shared page offset: vaddr[11:0] == paddr[11:0]
@@ -70,7 +70,6 @@ module lp_stq_ent
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [PA_BITS-1:0]   ent_paddr;
-  assign ent_vaddr = {va_ext_q, va_hi_q, off_q};
   assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
 
   always_comb begin
@@ -131,7 +130,6 @@ module lp_stq_ent
   logic                 tl_mmio_mux, tl_pa_ovf_mux, pa_ovf6, pa_ovf8;
   logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
-  logic [XLEN_BITS-1:39] va_ext6;
   logic [26:0]          va_hi6;
   logic [11:0]          voff6;
   logic [1:0]           f3_6;
@@ -164,7 +162,6 @@ module lp_stq_ent
     data6   = sd_acc ? std_s.data : data_q;
     wbp6    = wbp5 | (sd_acc && pa_v_q && !wbp5 && !wbd5);
     va6     = va_v_q | sa_any;
-    va_ext6 = sa_any ? sta_s.vaddr[XLEN_BITS-1:39] : va_ext_q;
     va_hi6  = sa_any ? sta_s.vaddr[38:12] : va_hi_q;
     voff6   = sa_any ? sta_s.vaddr[11:0]  : off_q;
     f3_6    = sa_any ? sta_s.func3[1:0]   : f3_q;
@@ -261,7 +258,6 @@ module lp_stq_ent
       lrsc_q      <= 1'b0;
       sc_pass_q   <= 1'b0;
       suppress_q  <= 1'b0;
-      va_ext_q    <= '0;
       va_hi_q     <= '0;
       pa_hi_q     <= '0;
       off_q       <= '0;
@@ -284,7 +280,6 @@ module lp_stq_ent
       lrsc_q     <= lrsc6;
       sc_pass_q  <= sc_pass5;
       suppress_q <= sup5;
-      va_ext_q   <= va_ext6;
       va_hi_q    <= va_hi6;
       pa_hi_q    <= pa_hi8;
       off_q      <= voff6;
@@ -295,10 +290,36 @@ module lp_stq_ent
     end
   end
 
+  if (USE_EXT_SIDECAR) begin : g_va_sc
+    logic va_nc_q, va_hi_nz_q;
+    always_ff @(posedge clk) begin
+      if (al_v) begin
+        va_nc_q    <= 1'b0;
+        va_hi_nz_q <= 1'b0;
+      end else if (sa_any) begin
+        va_nc_q    <= (sta_s.vaddr[XLEN_BITS-1:39] != {25{sta_s.vaddr[38]}});
+        va_hi_nz_q <= (sta_s.vaddr[XLEN_BITS-1:39] != 25'd0);
+      end
+    end
+    assign ent_vaddr = {23'd0, va_hi_nz_q, va_nc_q, va_hi_q, off_q};
+  end else begin : g_va_full
+    logic [XLEN_BITS-1:39] va_ext_q;
+    always_ff @(posedge clk) begin
+      if (al_v)        va_ext_q <= '0;
+      else if (sa_any) va_ext_q <= sta_s.vaddr[XLEN_BITS-1:39];
+    end
+    assign ent_vaddr = {va_ext_q, va_hi_q, off_q};
+  end
+
 `ifndef SYNTHESIS
-  logic [XLEN_BITS-1:0] vaddr6;
-  logic [11:0]          tl_pa_lo_sva;
-  assign vaddr6 = {va_ext6, va_hi6, voff6};
+  logic [XLEN_BITS-1:39] dbg_va_ext_q;
+  logic [XLEN_BITS-1:0]  vaddr6;
+  logic [11:0]           tl_pa_lo_sva;
+  always_ff @(posedge clk) begin
+    if (al_v)        dbg_va_ext_q <= '0;
+    else if (sa_any) dbg_va_ext_q <= sta_s.vaddr[XLEN_BITS-1:39];
+  end
+  assign vaddr6 = {sa_any ? sta_s.vaddr[XLEN_BITS-1:39] : dbg_va_ext_q, va_hi6, voff6};
   always_comb begin
     tl_pa_lo_sva = '0;
     for (int k = 0; k < NST; k++) tl_pa_lo_sva = tl_pa_lo_sva | ({12{tl_tgt[k]}} & tl[k].paddr[11:0]);

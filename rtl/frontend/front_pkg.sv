@@ -54,7 +54,8 @@ package front_pkg;
     logic [FETCH_WIDTH-1:0][KIND_W-1:0] pre_kind;      // branch kind (BR_*) of pre_inst[i]
     logic [FETCH_WIDTH-1:0]             pre_last_oh;   // one-hot last valid slot
     logic                               pre_up_ok;     // valid[0] && !single_word && (last_pc_p2[5:0]!=0 || tail_ok)
-    logic [XLEN_BITS-1:0]               pre_seq;       // sequential next PC (without straddler completion)
+    logic                               pre_seq_carry; // 1 iff sequential next PC[63:6] == base[63:6] + 1
+    logic [5:0]                         pre_seq_lo;    // sequential next PC[5:0] (ICACHE_OFFSET_BITS = 6)
     logic [31:0]                        pre_comp_word; // {up16, half[last]}
     logic [KIND_W-1:0]                  pre_comp_kind; // branch kind of pre_comp_word
   } inst_fifo_entry_t;

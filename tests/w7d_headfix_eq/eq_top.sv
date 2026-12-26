@@ -285,7 +285,7 @@ module eq_top;
     end
     if (d_carry)    cov_carry++;
     if (d_straddle) cov_straddle++;
-    if (d_seq !== f_rd_entry.pre_seq) cov_complete++;
+    if (d_seq !== {f_rd_entry.pre_seq_carry ? (f_rd_entry.base[XLEN_BITS-1:6] + (XLEN_BITS - 6)'(1)) : f_rd_entry.base[XLEN_BITS-1:6], f_rd_entry.pre_seq_lo}) cov_complete++;
     if (d_flush)    cov_flush++;
     if (f_rd_entry.base !== pd_base_pc) cov_base_neq++;
     if (|d_pf_hi)   cov_pf_hi++;

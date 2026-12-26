@@ -23,7 +23,7 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 | --- | --- | --- |
 | 深度 | 4 | `INSTRUCTION_FIFO_SIZE`（`ttg_cfg_pkg`）→ `INST_FIFO_DEPTH`（`front_pkg`，EXP-089 Wave 10 由 16 缩至 4） |
 | "满"阈值 | 4 | 等于深度（`full = count >= INST_FIFO_DEPTH`） |
-| 条目 `inst_fifo_entry_t` | 按字段相加 371 位（没有用 `$bits` 在综合里核对） | `front_pkg` |
+| 条目 `inst_fifo_entry_t` | 含写侧预译码字段；`pre_seq` 压缩为 `pre_seq_carry`(1b)+`pre_seq_lo`(6b)，`mem_q[4].base` 压缩为 Sv39 `38b+1b nc` + 共享 26b 侧寄存器（`head_q.base` 保持纯 64b FF 直出） | `front_pkg` / `inst_fifo.sv` |
 | 清空来源 | 全局 refetch（`global_refetch`，含预译码冲刷） | `front_fetch_buf.sv` |
 
 条目字段（`front_pkg::inst_fifo_entry_t`）：`is_straddle` 1、`single_word` 1、`tail_ok` 1、`base` 64、`valid` 16、`pf` 16、`half` 16×16、`up16` 16。写入前 `front_fetch_buf` 已把 A 块（本次取指）和 B 块（同页下一行从半字 0 起，跨行 2-Fetch）合并成一个窗口：槽 `[0, a_len)` 取 A，槽 `[a_len, a_len + b_n)` 取 B（`is_straddle`，B 未命中时这些槽无效）；`valid` 是前缀；无效 / 缺页槽的 `half` 是 NOP 的低半 `0x0013`；`up16` 是最后一个有效槽之上的半字（缺页组为 0）；`tail_ok` = `pc[5:0] == 32` 且 B 命中（槽 15 之上的半字是真的，`up16` = B 的半字 0）；`single_word` = 非缓存的单字回答。槽 i 的 32 位窗口在 `front_head_fix` 里拼：槽 i+1 有效时 `{half[i+1], half[i]}`，否则 `{0, half[i]}`。
@@ -44,7 +44,7 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `inst_fifo.sv` | 99 | 指令队列：读写指针、计数、队首预取输出寄存器（消除 16:1 宽读直连预译码）、溢出断言（仿真） |
+| `inst_fifo.sv` | 391 | 指令队列：读写指针、计数、写侧 RVC/预译码（`pre_seq` 7b 紧凑编码 + `w_lo7` 7b 选路）、4 项 `mem_q` Sv39 规范 VA 压缩（`38b+1b nc` + 共享 26b 最老非规范高位侧寄存器）、队首纯 64b FF 预取输出寄存器、溢出与 64b 无损重建断言（仿真） |
 
 状态：读指针、写指针、计数、队首预取输出寄存器（复位清零）；`INST_FIFO_DEPTH × $bits(inst_fifo_entry_t)` 的存储（不复位，只有读写指针之间的项会被当作有效数据读）。
 
@@ -82,6 +82,11 @@ depth: 13 层（2026-11-18，测的是已删除的 fetch_addr_fifo；inst_fifo �
 `INSTRUCTION_FIFO_SIZE`（`ttg_cfg_pkg`）；`INST_FIFO_DEPTH`（`front_pkg`）。`inst_fifo` 无参数。
 
 ## 10. 变更记录
+
+- 2026-12-26（`rtl/s5-mbff-va`，严格 0 周期 Sv39 规范 VA 位宽裁剪）：
+  1. `front_pkg.sv` + `inst_fifo.sv` + `front_head_fix.sv`：将 `inst_fifo_entry_t.pre_seq[63:0]` 压缩为 `pre_seq_carry`（1b）+ `pre_seq_lo`（6b）（`w_pc_p2[16][64b] → w_lo7[16][7b]` 且 `ttg_onehot_mux` 由 64b 缩至 7b），在 `front_head_fix.sv` 中复用既有 `base_hi6_p1` 精确重建 64-bit `s1_seq = {pre_seq_carry ? base_hi6_p1 : base[63:6], pre_seq_lo}`（5 项共净省 `−285` FF，全 64 位地址严格位精确）；
+  2. `inst_fifo.sv`：`mem_q[4]` 内部剥离 64-bit `base` 改存 Sv39 `38b`（`base[38:1]`）+ `1b nc` 并配 1 组 26b（`{base[63:39], base[0]}`）最老非规范高位侧寄存器 `nc_hi_q`（净省 `−71` FF，合计净省 **`−356` FF**），同时保持 `head_q.base` 为纯 64-bit FF 直出至 `front_head_fix`（零时序惩罚），非规范取指 PC 的 64-bit `sepc`/`stval` 100% 无损保留（附 SVA 逐拍核验 `pre_seq` 与 `head_q.base` 64b 恒等）；同步更新 `tests/w7d_headfix_eq`（340 定向 + 200k×2 + 3/3 FI 全过）；
+  3. **实测验证**：`doc_lint=0`、`lint=0`（42 目录 + `lint_chip` + `lint_soc`）、`fm_gate` **87/87 PASS（0 周期差，含 `sv39_edge`/`sv39_pa36`/`sv39_priv_itlb`）**；12nm 商用工艺 4C 标准 `compile_ultra` A/B（`0.667 ns`, `ULVT=0`）：`5,462 → 5,106` FF（`−356`, `−6.52%`），总面积 **`9,113.47 → 8,439.03 µm²`（`−674.44 µm²`, `−7.40%`）**（Comb `−11.55%`、Noncomb `−3.69%`），WNS `0.00 ns MET`，DRC `0/0`，功耗 `27.69 → 25.25 mW`（`−8.81%`）。
 
 - 2026-12-21（Wave 5 `W5-A` `rtl/w5a-fe-ftq-bpu`，0 周期时序）：`inst_fifo.sv` 写入侧 `w_kind[i]` 改由直译 `wr_entry.half[i]` 的轻量函数 `decode_br_kind_fast` 生成（完全绕开 `rvc_expand` 与跨槽 `half[i+1]` 依赖；`BR_RET` 仅在 32b `JALR` `rd==0` 时延后至 `front_head_fix.sv` 由纯 FF `pre_inst[i]` 完成，RVC `C.JR ra` 仍当场直出 `BR_RET`），`pre_comp_kind` 同步移至 `front_head_fix.sv` 由纯 FF `pre_comp_word` 解码，不改 `front_pkg.sv` 结构体位宽。`front_top_r2` `paths_top.json` 中 `pre_kind` 命中归 0；`w5a_fe_eq`（sim/synth + 4/4 FI）、`lint` 0 警告、8T `fm_gate 78/78 PASS`（0 周期差）。
 

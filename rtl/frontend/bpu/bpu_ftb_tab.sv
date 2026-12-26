@@ -182,28 +182,32 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
   // 2-cycle predecode false-branch slot clear FSM (block-level carried cleared when off==0 or !s_any)
-  logic                 clr_rd_fire, clr_wr_fire, clr_hit_c;
-  logic [SET_W-1:0]     clr_rd_set;
-  logic [BK_W-1:0]      clr_t1_bk;
-  logic [SET_BITS-1:0]  raw_clr_rd;
-  logic                 clr_pend_v_q, clr_pend_v_d, clr_t1_v_q, clr_t1_v_d;
-  logic [XLEN_BITS-1:0] clr_pend_base_q, clr_pend_base_d, clr_pend_pc_q, clr_pend_pc_d;
-  logic [XLEN_BITS-1:0] clr_t1_base_q, clr_t1_pc_q;
-  logic                 clr_rd_fire_q;
-  set_t                 clr_hold_set_q;
+  // Track 5B: Sv39 38b FTB_VA_BITS for internal false-branch clear regs (-104 FFs, never reaches mtval/stval)
+  logic                   clr_rd_fire, clr_wr_fire, clr_hit_c;
+  logic [SET_W-1:0]       clr_rd_set;
+  logic [BK_W-1:0]        clr_t1_bk;
+  logic [SET_BITS-1:0]    raw_clr_rd;
+  logic                   clr_pend_v_q, clr_pend_v_d, clr_t1_v_q, clr_t1_v_d;
+  logic [FTB_VA_BITS-1:0] clr_pend_base_q, clr_pend_base_d, clr_pend_pc_q, clr_pend_pc_d;
+  logic [FTB_VA_BITS-1:0] clr_t1_base_q, clr_t1_pc_q;
+  logic                   clr_rd_fire_q;
+  set_t                   clr_hold_set_q;
 
   always_comb begin
-    set_t             clr_set_eff;
-    logic             s_any;
-    ftb_clr_pos_t     cp;
-    logic [TAG_W-1:0] t1_tg;
-    ftb_ent_t         c_ent;
+    set_t                 clr_set_eff;
+    logic                 s_any;
+    ftb_clr_pos_t         cp;
+    logic [TAG_W-1:0]     t1_tg;
+    ftb_ent_t             c_ent;
+    logic [XLEN_BITS-1:0] clr_t1_base_64, clr_t1_pc_64;
 
+    clr_t1_base_64 = sv39_unpack(clr_t1_base_q);
+    clr_t1_pc_64   = sv39_unpack(clr_t1_pc_q);
     clr_set_eff = clr_rd_fire_q ? unpack_set(raw_clr_rd) : clr_hold_set_q;
-    t1_tg       = TAG_W'(ftb_tag_hash(clr_t1_base_q, SET_W, TAG_W));
-    clr_wr_set  = SET_W'(ftb_set_hash(clr_t1_base_q, SET_W));
+    t1_tg       = TAG_W'(ftb_tag_hash(clr_t1_base_64, SET_W, TAG_W));
+    clr_wr_set  = SET_W'(ftb_set_hash(clr_t1_base_64, SET_W));
     clr_t1_bk   = (NB > 1) ? clr_wr_set[BK_W-1:0] : BK_W'(0);
-    cp          = ftb_clr_pos(clr_t1_pc_q, clr_t1_base_q);
+    cp          = ftb_clr_pos(clr_t1_pc_64, clr_t1_base_64);
     clr_hit_c   = 1'b0; s_any = 1'b0; clr_wr_way = '0; clr_wr_ent = '0; c_ent = '0;
     if (clr_t1_v_q && cp.vok) begin
       for (int w = 0; w < WAYS; w++) begin
@@ -245,7 +249,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     clr_t1_v_d   = clr_t1_v_q && clr_hit_c && !clr_wr_fire;
     clr_rd_fire  = 1'b0;
     clr_consumed = 1'b0;
-    cbase        = clr_pend_v_q ? clr_pend_base_q : clr_base;
+    cbase        = clr_pend_v_q ? sv39_unpack(clr_pend_base_q) : clr_base;
     cset         = SET_W'(ftb_set_hash(cbase, SET_W));
     cbk          = (NB > 1) ? cset[BK_W-1:0] : BK_W'(0);
     clr_rd_set   = cset;
@@ -256,7 +260,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     end
     clr_pend_v_d = 1'b0; clr_pend_base_d = clr_pend_base_q; clr_pend_pc_d = clr_pend_pc_q;
     if (clr_en && !(clr_consumed && !clr_pend_v_q)) begin
-      clr_pend_v_d = 1'b1; clr_pend_base_d = clr_base; clr_pend_pc_d = clr_pc;
+      clr_pend_v_d = 1'b1; clr_pend_base_d = sv39_pack(clr_base); clr_pend_pc_d = sv39_pack(clr_pc);
     end else if (clr_pend_v_q && !clr_consumed) begin
       clr_pend_v_d = 1'b1;
     end
@@ -320,8 +324,8 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       clr_pend_v_q <= clr_pend_v_d; clr_pend_base_q <= clr_pend_base_d; clr_pend_pc_q <= clr_pend_pc_d;
       clr_t1_v_q <= clr_t1_v_d; clr_rd_fire_q <= clr_rd_fire;
       if (clr_rd_fire) begin
-        clr_t1_base_q <= clr_pend_v_q ? clr_pend_base_q : clr_base;
-        clr_t1_pc_q   <= clr_pend_v_q ? clr_pend_pc_q   : clr_pc;
+        clr_t1_base_q <= clr_pend_v_q ? clr_pend_base_q : sv39_pack(clr_base);
+        clr_t1_pc_q   <= clr_pend_v_q ? clr_pend_pc_q   : sv39_pack(clr_pc);
       end
       if (clr_rd_fire_q) clr_hold_set_q <= unpack_set(raw_clr_rd);
     end
