@@ -781,7 +781,8 @@ module tb_bpu_s3_late
   s3_blk_t                 le_r_s3_d, le_r_s3_q;
 
   bpu_s2_late_eval u_dut_le (
-    .d_valid(le_d_valid), .refetch(le_refetch), .blk_seq_q(le_seq), .r1_q(le_r1),
+    .d_valid(le_d_valid), .refetch(le_refetch), .blk_seq_q(le_seq), .epoch_q('0),
+    .s2_use_r0_aat(1'b0), .s2_r0_aat('0), .r1_q(le_r1),
     .s2_ftb_hit(le_ftb_hit), .s2_ftb_ent(le_ftb_ent), .s2_ah_self0(le_self0),
     .s2_ftb1_meta(le_ftb1_meta), .s2_ah_meta(le_ah_meta),
     .s2_out_taken(le_s2_fin.taken),
@@ -804,10 +805,11 @@ module tb_bpu_s3_late
 
   bpu_ctl u_dut_ctl (
     .refetch(ctl_refetch), .refetch_pd(ctl_rf_pd), .rep_ok_in(ctl_rep_in),
+    .rf_wb_conflict(1'b0),
     .pd_valid(ctl_pd_v), .pd_flush(ctl_pd_fl), .pdq_have(ctl_pdq_h), .icache_read_ready(ctl_ic_rdy),
     .r0(ctl_r0), .r1(ctl_r1), .fin_diff(ctl_fin_diff), .sc_ovr(ctl_sc_ovr),
     .d_valid(ctl_d_valid), .s2_ovr(ctl_s2_ovr), .sc_patch(ctl_sc_patch), .ovr(ctl_ovr),
-    .squash_n(ctl_sq_n), .hold_n(ctl_hold_n), .issue(ctl_issue), .s0_go(ctl_s0_go),
+    .squash_n(ctl_sq_n), .hold_n(ctl_hold_n), .issue(ctl_issue), .rf_s0_go(), .s0_go(ctl_s0_go),
     .pd_restore(ctl_pd_rest), .rep_ok(ctl_rep_ok)
   );
 

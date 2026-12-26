@@ -305,6 +305,7 @@ bind bpu sva_bpu u_sva_bpu (
   .clk               (clk),
   .rst_n             (rst_n),
   .refetch           (refetch),
+  .rf_s0_go          (rf_s0_go),
   .icache_read_valid (icache_read_valid),
   .s2_wr_req         (s2_wr_req),
   .sc_patch_en       (sc_patch_en),

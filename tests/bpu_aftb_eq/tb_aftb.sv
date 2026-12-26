@@ -28,7 +28,7 @@ module tb_aftb;
 
   bpu_aftb u_aftb (
     .clk, .rst_n, .rst_sw_addr,
-    .rd_en, .rd_key_base, .rd_set_o,
+    .rd_en, .rd_yield_en(1'b0), .rd_key_base, .rd_set_o, .aftb_yield_o(),
     .enq_i
   );
 
@@ -53,15 +53,15 @@ module tb_aftb;
     .refetch(e_refetch),
     .s0_base(e_s0_base), .s0_bnd(e_s0_bnd), .spec_ex_fh(e_spec_ex_fh), .prev_base_q(e_prev_base),
     .s0_ras_nonempty(e_s0_ras_ne), .s0_ras_top(e_s0_ras_top),
-    .ah_a1_raw_q(e_ah_a1_raw), .ah_aftb_a1_q(e_ah_aftb_a1),
+    .ah_a1_raw_q(e_ah_a1_raw), .ah_aftb_a1_q(e_ah_aftb_a1), .ah_a1_hold_b1_q(1'b0), .s0_aat_src('0),
     .ftb0_hit(e_ftb0_hit), .ftb0_pay(e_ftb0_pay),
     .ftb0_pre(make_ftb0_pre(e_s0_base[12:1], e_ftb0_pay)),
     .far_hi(e_far_hi), .ah_use_alt(e_ah_use_alt),
     .r1_q('0), .r1_ah_meta_q('0), .self0_v_q(1'b0), .self0_raw_q('0),
     .s2_ftb_hit(1'b0), .s2_ftb_way(2'd0), .s2_ftb_ent('0), .blk_seq_q('0),
     .ah_src_v(e_ah_src_v), .ah_hit(e_ah_hit), .s0_ah_dir_itt(e_s0_ah_dir_itt),
-    .g0(e_g0), .s0_blk_hist(e_s0_blk_hist), .s0_ah_meta(e_s0_ah_meta),
-    .s0_aftb_hit(e_aftb_hit), .s0_aftb_used(e_aftb_used), .s0_aftb_way(e_aftb_way),
+    .g0(e_g0), .g0_r_fold(), .s0_blk_hist(e_s0_blk_hist), .s0_ah_meta(e_s0_ah_meta),
+    .s0_aftb_hit(e_aftb_hit), .s0_aftb_used(e_aftb_used), .s0_aat_used(), .s0_aftb_way(e_aftb_way),
     .s0_aftb_inv_v(e_aftb_inv_v), .s0_aftb_inv_way(e_aftb_inv_way),
     .fin(), .fin_diff(), .s2_blk_hist(), .s2_ah_self0(), .s2_ftb1_meta(), .s2_ah_meta(),
     .s2_bnd_o(), .s2_nslots_o(), .s2_in_rng_o(), .s2_win_o(),
@@ -462,7 +462,8 @@ module tb_aftb;
       e_spec_ex_fh  = '0;
       e_ah_use_alt  = rand64(rng);
       e_ah_a1_raw   = '0;
-      e_ah_a1_raw.valid    = (r0[12:11] != 2'b00);
+      e_ah_a1_raw.valid      = (r0[12:11] != 2'b00);
+      e_ah_a1_raw.aftb_valid = 1'b1;
       e_ah_a1_raw.key_base = sv39_pack(canon_pc(rand64(rng)));
       e_ah_a1_raw.path_bit = r0[13];
       e_far_hi = '0;

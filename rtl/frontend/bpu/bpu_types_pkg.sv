@@ -332,7 +332,7 @@ package bpu_types_pkg;
     logic [LP_ITER_W-1:0]  next_iter;
   } lp_s2_slot_out_t;
 
-  // S2-late -> S3 pure-FF block record (drives S3 patch, single-port u_rec write, & pure-FF LoopPredHw apply_s3)
+  // S2-late -> S3 pure-FF block record (S3 patch, 1RW u_rec write, S4 u_rf_rec wrbuf, pure-FF LoopPredHw)
   typedef struct packed {
     logic                    valid;
     logic                    s3_ovr;
@@ -340,6 +340,7 @@ package bpu_types_pkg;
     logic                    s2_out_taken;
     logic                    s2_ah_self0;
     logic [FTB_BLK_ID_W-1:0] rec_id;
+    logic [EPOCH_W-1:0]      epoch;
     logic [FTB_SLOTS-1:0]    sc_pred_mask;
     logic [FTB_SLOTS-1:0]    sc_low_conf_mask;
     logic [FTB_SLOTS-1:0]    s3_in_rng;
@@ -352,7 +353,44 @@ package bpu_types_pkg;
     ah_pred_meta_t           s2_ah_meta;
     bt_meta_t                bt_meta;
     lp_s2_upd_t              lp_upd;
+    logic                    use_r0_aat;
+    aat_pred_t               r0_aat;
   } s3_blk_t;
+
+  // Slim S2->S3 AAT-Lite pipeline types (Wall #1 timing cut: splits Stage 1+2 in S2 from Stage 3 in S3!)
+  // Compresses 3b cnt + 2b useful -> 1b ge4 + 1b weak_uz, folded to S1a EX_TAGE_SLOTS=2 (533b total!)
+  typedef struct packed {
+    logic [EX_TAGE_WAYS-1:0][EX_TN-1:0]                    sup_mask_w;
+    logic [EX_TN-1:0][EX_TAGE_WAYS-1:0][EX_TAGE_TAG_W-1:0] tag;
+    logic [EX_TN-1:0][EX_TAGE_WAYS-1:0]                    ge4;
+    logic [EX_TN-1:0][EX_TAGE_WAYS-1:0]                    weak_uz;
+  } aat_ex_slot_raw_t;
+
+  typedef struct packed {
+    logic                   valid;
+    logic [FTB_TAG_W-1:0]   tag;
+    logic [FTB_VA_BITS-1:0] target;
+  } aat_itt_ent_t;
+
+  typedef struct packed {
+    logic                                 path_bit;
+    aat_ex_slot_raw_t [EX_TAGE_SLOTS-1:0] ex_tage_raw;
+    aat_itt_ent_t     [NITT-1:0]          itt_raw;
+  } aat_s3_ah_t; // 533 bits (S1a Folded 2-Slot)
+
+  typedef struct packed {
+    logic [FTB_VA_BITS-1:0] key_base;
+    aat_s3_ah_t             ah;
+  } aat_s2_ah_t; // 571 bits
+
+  typedef struct packed {
+    logic                                valid;
+    logic [FTB_VA_BITS-1:0]              alt_pc;
+    logic [3:0]                          alt_ua_idx;
+    logic [EX_TN-1:0][EX_TAGE_TAG_W-1:0] alt_ex_tag;
+    logic [NITT-1:0][FTB_TAG_W-1:0]      alt_itt_tag;
+    btbx_pay_t                           alt_pay;
+  } aat_s3_req_t; // 243 bits
 
   // Single-port 2-bank 1RW u_rec[512] record: 885b <= 7 x 140b = 980b (14 x sm12_hsrf_256x140)
   typedef struct packed {
@@ -373,14 +411,21 @@ package bpu_types_pkg;
     bt_meta_t                            bt_meta;
   } ftb_rec_t;
 
+  // 256-entry 1RW u_rf_rec record: 463b live + 75b aat_pred_t = 538b <= 560b (4 x sm12_hsrf_256x140, 0 extra macros!)
+  // Written from 1-entry S4 pure-FF write buffer r_s4_rf_q (replaces 64x320b rf_win_q via C2a+ 28b {head, r} shadow!)
   typedef struct packed {
-    logic valid; logic [FTB_BLK_ID_W-1:0] id; logic [EPOCH_W-1:0] epoch;
-    logic [FTB_VA_BITS-1:0] base; ck_slim_t ck;
+    logic                    valid;
+    logic [FTB_BLK_ID_W-1:0] id;
+    logic [EPOCH_W-1:0]      epoch;
+    logic [FTB_VA_BITS-1:0]  base;
+    ck_rf_t                  ck;
+    aat_pred_t               aat;
   } bpu_rf_rec_t;
 
   typedef struct packed { ex_tage_raw_t ex_tage_raw; ftb_itt_raw_t itt_raw; } ftb_ah_raw_t;
   typedef struct packed {
-    logic valid; logic [FTB_VA_BITS-1:0] key_base; ex_fh0_t key_ex_fh; logic path_bit; ftb_ah_raw_t raw;
+    logic valid; logic aftb_valid; logic [FTB_VA_BITS-1:0] key_base;
+    ex_fh0_t key_ex_fh; logic path_bit; ftb_ah_raw_t raw;
   } ftb_ah_pipe_t;
   typedef struct packed {
     logic [$clog2(FTB_S1_SETS)-1:0] set_idx;
@@ -768,6 +813,99 @@ package bpu_types_pkg;
       end
     end
     return m;
+  endfunction
+
+  // Slim S1->S2->S3 AAT-Lite packing & Stage-3 tag-precomputed selectors (zero redundant tag XORs in S3!)
+  function automatic aat_s2_ah_t pack_aat_s2_ah(input ftb_ah_pipe_t p);
+    aat_s2_ah_t r;
+    r.key_base    = p.key_base;
+    r.ah.path_bit = p.path_bit;
+    for (int s = 0; s < EX_TAGE_SLOTS; s++) begin
+      r.ah.ex_tage_raw[s].sup_mask_w = p.raw.ex_tage_raw[s].sup_mask_w;
+      r.ah.ex_tage_raw[s].tag        = p.raw.ex_tage_raw[s].tag;
+      for (int t = 0; t < EX_TN; t++) begin
+        for (int w = 0; w < EX_TAGE_WAYS; w++) begin
+          logic [2:0] c;
+          c = p.raw.ex_tage_raw[s].cnt[t][w];
+          r.ah.ex_tage_raw[s].ge4[t][w]     = c[2];
+          r.ah.ex_tage_raw[s].weak_uz[t][w] = ((c == 3'd3) || (c == 3'd4)) &&
+                                              (p.raw.ex_tage_raw[s].useful[t][w] == 2'd0);
+        end
+      end
+    end
+    for (int k = 0; k < NITT; k++) begin
+      r.ah.itt_raw[k].valid  = p.raw.itt_raw[k].valid;
+      r.ah.itt_raw[k].tag    = p.raw.itt_raw[k].tag;
+      r.ah.itt_raw[k].target = p.raw.itt_raw[k].target;
+    end
+    return r;
+  endfunction
+
+  // Direct 1-bit ExTAGE direction for AAT-Lite Stage 3 (flat 2-level p_oh/a_oh for EX_TN=6; no 4b pcpn encode!)
+  // Supports S1a Folded 2-Slot via compile-time constant tag_msb_inv (0 for logical slots 0..1, 1 for 2..3).
+  function automatic logic aat_ex_tage_dir(
+    input logic [EX_TN-1:0][EX_TAGE_TAG_W-1:0] alt_tag,
+    input logic                                ua_le,
+    input aat_ex_slot_raw_t                    r,
+    input logic                                bp,
+    input logic                                tag_msb_inv
+  );
+    logic [EX_TN-1:0] h0, h1, hit, p_oh, a_oh, t_ge4, t_wuz;
+    logic             h54_any, h54_one, h32_any, h32_one;
+    logic             any_p, any_a, prov_dir, alt_dir, use_alt;
+
+    for (int t = 0; t < EX_TN; t++) begin
+      logic [EX_TAGE_TAG_W-1:0] exp_tag;
+      exp_tag  = {alt_tag[t][EX_TAGE_TAG_W-1] ^ tag_msb_inv, alt_tag[t][EX_TAGE_TAG_W-2:0]};
+      h0[t]    = !r.sup_mask_w[0][t] && (r.tag[t][0] == exp_tag);
+      h1[t]    = !r.sup_mask_w[1][t] && (r.tag[t][1] == exp_tag);
+      hit[t]   = h0[t] || h1[t];
+      t_ge4[t] = h0[t] ? r.ge4[t][0]     : r.ge4[t][1];
+      t_wuz[t] = h0[t] ? r.weak_uz[t][0] : r.weak_uz[t][1];
+    end
+
+    h54_any = hit[5] | hit[4];
+    h54_one = hit[5] ^ hit[4];
+    h32_any = hit[3] | hit[2];
+    h32_one = hit[3] ^ hit[2];
+
+    p_oh[5] = hit[5];
+    p_oh[4] = hit[4] & ~hit[5];
+    p_oh[3] = hit[3] & ~h54_any;
+    p_oh[2] = hit[2] & ~h54_any & ~hit[3];
+    p_oh[1] = hit[1] & ~h54_any & ~h32_any;
+    p_oh[0] = hit[0] & ~h54_any & ~h32_any & ~hit[1];
+
+    a_oh[5] = 1'b0;
+    a_oh[4] = hit[4] & hit[5];
+    a_oh[3] = hit[3] & h54_one;
+    a_oh[2] = hit[2] & ((h54_one & ~hit[3]) | (~h54_any & hit[3]));
+    a_oh[1] = hit[1] & ((h54_one & ~h32_any) | (~h54_any & h32_one));
+    a_oh[0] = hit[0] & ((h54_one & ~h32_any & ~hit[1]) |
+                        (~h54_any & h32_one & ~hit[1]) |
+                        (~h54_any & ~h32_any & hit[1]));
+
+    any_p    = h54_any | h32_any | hit[1] | hit[0];
+    any_a    = |a_oh;
+    prov_dir = |(p_oh & t_ge4);
+    alt_dir  = any_a ? (|(a_oh & t_ge4)) : bp;
+    use_alt  = ua_le && (|(p_oh & t_wuz));
+    return any_p ? (use_alt ? alt_dir : prov_dir) : bp;
+  endfunction
+
+  function automatic ftb_itt_sel_t aat_itt_select(
+    input logic [NITT-1:0][FTB_TAG_W-1:0] alt_tag,
+    input aat_itt_ent_t [NITT-1:0]        r
+  );
+    ftb_itt_sel_t res;
+    res = '0;
+    for (int k = 0; k < NITT; k++) begin
+      if (r[k].valid && (r[k].tag == alt_tag[k])) begin
+        res.hit    = 1'b1;
+        res.target = sv39_unpack(r[k].target);
+      end
+    end
+    return res;
   endfunction
 
   // T0 precomputation helper (shared by bpu_ftb_brq T0 and unit testbenches):

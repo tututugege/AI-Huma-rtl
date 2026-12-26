@@ -19,9 +19,12 @@ module bpu_aftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  sram_cfg_t                sram_cfg,
 `endif
   // A0 synchronous 1RW read (Prediction Always Wins; HOLD_RD0=1 holds set across stall/write cycles)
+  // EXP-122: rd_yield_en (pure-FF sc_patch) yields 1-bank u_aftb read port to drain WrBuf when non-empty.
   input  logic                     rd_en,
+  input  logic                     rd_yield_en,
   input  logic [XLEN_BITS-1:0]     rd_key_base,
   output aftb_set_t                rd_set_o,
+  output logic                     aftb_yield_o,
   // S2 FastFill enqueue (registered internally by 1 cycle into enq_q to cut S2 bpu_eval -> bpu_aftb)
   input  aftb_enq_t                enq_i
 );
@@ -90,15 +93,18 @@ module bpu_aftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   wb_e_t [WRBUF-1:0] wb_q, wb_d;
   logic [WB_CW-1:0]  wb_n_q, wb_n_d;
 
-  logic             do_sram_wr;
+  logic             aftb_yield, sram_rd_en, do_sram_wr;
   logic [SET_W-1:0] wb_wr_set;
   logic [WAY_W-1:0] wb_wr_way;
   ftb_ent_t         wb_wr_ent;
 
-  assign do_sram_wr = !rd_en && (wb_n_q != '0);
-  assign wb_wr_set  = wb_q[0].set;
-  assign wb_wr_way  = wb_q[0].way;
-  assign wb_wr_ent  = wb_q[0].ent;
+  assign aftb_yield   = rd_en && rd_yield_en && (wb_n_q != '0);
+  assign aftb_yield_o = aftb_yield;
+  assign sram_rd_en   = rd_en && !aftb_yield;
+  assign do_sram_wr   = !sram_rd_en && (wb_n_q != '0);
+  assign wb_wr_set    = wb_q[0].set;
+  assign wb_wr_way    = wb_q[0].way;
+  assign wb_wr_ent    = wb_q[0].ent;
 
   always_comb begin
     logic coalesced;
@@ -168,7 +174,7 @@ module bpu_aftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   ) u_mem (
     .bank_ce('0), .bank_read('0),
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .rd0_en(rd_en), .rd0_addr(rd_set), .rd0_data(sram_rdata),
+    .rd0_en(sram_rd_en), .rd0_addr(rd_set), .rd0_data(sram_rdata),
     .clr_rd_en(1'b0), .clr_rd_addr('0), .clr_rd_data(unused_clr_rd),
     .wr_en(do_sram_wr), .wr_addr(wb_wr_set), .wr_data({WAYS{STORED_W'(wb_wr_ent)}}), .wr_wmask(WAYS'(1) << wb_wr_way),
     .rst_wr_en(1'b0), .rst_wr_addr('0), .rst_wr_data('0), .rst_wr_wmask('0)

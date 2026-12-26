@@ -171,6 +171,7 @@ module sva_bpu
   input logic                    clk,
   input logic                    rst_n,
   input logic                    refetch,
+  input logic                    rf_s0_go,
   input logic                    icache_read_valid,
   input logic                    s2_wr_req,
   input logic                    sc_patch_en,
@@ -221,9 +222,9 @@ module sva_bpu
     else $error("[SVA_BPU] sc_patch_en and s2_ovr simultaneously asserted");
 
   a_bpu_refetch_quiesce: assert property (@(posedge clk) disable iff (!rst_n)
-    refetch |-> (!s2_wr_req && !sc_patch_en && !override_valid && !icache_read_valid))
-    else $error("[SVA_BPU] BPU output active during refetch (s2=%0b sc=%0b ovr=%0b ic=%0b)",
-                s2_wr_req, sc_patch_en, override_valid, icache_read_valid);
+    refetch |-> (!s2_wr_req && !sc_patch_en && !override_valid && (icache_read_valid == rf_s0_go)))
+    else $error("[SVA_BPU] BPU output active during refetch (s2=%0b sc=%0b ovr=%0b ic=%0b rf_s0_go=%0b)",
+                s2_wr_req, sc_patch_en, override_valid, icache_read_valid, rf_s0_go);
 
   a_bpu_ovr_no_issue: assert property (@(posedge clk) disable iff (!rst_n)
     override_valid |-> !icache_read_valid)
@@ -243,12 +244,12 @@ module sva_bpu
     else $error("[SVA_BPU] s2_ovr fired without d_valid or during sc_patch_en");
 
   a_bpu_s3_ovr_no_late_rd: assert property (@(posedge clk) disable iff (!rst_n)
-    !(s3_ovr_ff && s0_late_rd))
+    !(!refetch && s3_ovr_ff && s0_late_rd))
     else $error("[SVA_BPU] s0_late_rd asserted while s3_ovr_ff=1");
 
   a_bpu_refetch_flushes_pipe: assert property (@(posedge clk) disable iff (!rst_n)
-    refetch |=> (!r0_valid && !r1_valid))
-    else $error("[SVA_BPU] refetch failed to flush r0/r1 pipeline stages");
+    refetch |=> ((r0_valid == $past(rf_s0_go)) && !r1_valid))
+    else $error("[SVA_BPU] refetch failed to flush r0/r1 pipeline stages (r0=%0b r1=%0b)", r0_valid, r1_valid);
 
   a_bpu_ovr_flushes_pipe: assert property (@(posedge clk) disable iff (!rst_n)
     override_valid |=> (!r0_valid && !r1_valid))
@@ -262,6 +263,7 @@ module sva_bpu
   c_bpu_sc_patch:   cover property (@(posedge clk) disable iff (!rst_n) sc_patch_en);
   c_bpu_pd_restore: cover property (@(posedge clk) disable iff (!rst_n) pd_restore);
   c_bpu_rep_ok:     cover property (@(posedge clk) disable iff (!rst_n) rep_ok);
+  c_bpu_rf_s0_go:   cover property (@(posedge clk) disable iff (!rst_n) rf_s0_go);
 
 endmodule
 

@@ -12,10 +12,12 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   input  ck_t                  s3_ck,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic                 issue,
+  input  logic                 rf_s0_go,
   input  logic [XLEN_BITS-1:0] pc,
   input  logic [XLEN_BITS-1:0] refetch_address,
   /* verilator lint_off UNUSEDSIGNAL */
   input  pred_t                g0,
+  input  pred_t                g0_rf,
   input  pred_t                fin,
   input  pred_t                sc_fin,
   input  ck_t                  pd_ck,
@@ -83,10 +85,11 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   end
 
   always_comb begin
-    if (refetch)    pc_d = refetch_address;
-    else if (ovr)   pc_d = sc_ovr ? sc_fin.next : fin.next;
-    else if (issue) pc_d = g0.next;
-    else            pc_d = pc;
+    if (rf_s0_go)     pc_d = g0_rf.next;
+    else if (refetch) pc_d = refetch_address;
+    else if (ovr)     pc_d = sc_ovr ? sc_fin.next : fin.next;
+    else if (issue)   pc_d = g0.next;
+    else              pc_d = pc;
   end
 
   // Decouple rep_ok from hr_ck/rr_ck/payload: u_r1_ck and s_d1_ck run in parallel with rep_ok;

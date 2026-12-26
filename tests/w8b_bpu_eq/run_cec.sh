@@ -141,7 +141,7 @@ EOF
 
 echo "=== Wave 8 W8-B Formal CEC (Yosys + slang + Bitwuzla) ==="
 run_one proof cec_w8b_c2c     cec_w8b_c2c     0 "rtl/frontend/bpu/bpu_s2_late_eval.sv tests/w8b_bpu_eq/cec_w8b_comb.sv"
-run_one proof cec_w8b_c2b     cec_w8b_c2b     1 "rtl/frontend/bpu/bpu_hist_vec.sv rtl/frontend/bpu/bpu_spec.sv tests/w8b_bpu_eq/cec_w8b_comb.sv"
+run_one proof cec_w8b_c2b     cec_w8b_c2b     1 "rtl/frontend/bpu/bpu_hist_vec.sv rtl/frontend/bpu/bpu_hist_vec_rf.sv rtl/frontend/bpu/bpu_spec.sv tests/w8b_bpu_eq/cec_w8b_comb.sv"
 run_one proof cec_w8b_sc_hist cec_w8b_sc_hist 1 "rtl/frontend/bpu/bpu_sc_hist.sv tests/w8b_bpu_eq/cec_w8b_comb.sv"
 
 echo "=== Wave 8 W8-B Formal 1-bit Fault Injection (4/4 SAT CEX required) ==="
@@ -155,7 +155,7 @@ run_one fi fi_c2c_after  cec_w8b_c2c     0 "rtl/frontend/bpu/bpu_s2_late_eval.sv
   "after_win = |(s3_slot_tk_pre & off_gt[k]);" \
   "after_win = |(s3_slot_tk_pre & off_bef[k]);"
 
-run_one fi fi_c2b_hoist  cec_w8b_c2b     1 "rtl/frontend/bpu/bpu_hist_vec.sv rtl/frontend/bpu/bpu_spec.sv tests/w8b_bpu_eq/cec_w8b_comb.sv" \
+run_one fi fi_c2b_hoist  cec_w8b_c2b     1 "rtl/frontend/bpu/bpu_hist_vec.sv rtl/frontend/bpu/bpu_hist_vec_rf.sv rtl/frontend/bpu/bpu_spec.sv tests/w8b_bpu_eq/cec_w8b_comb.sv" \
   "rtl/frontend/bpu/bpu_spec.sv" \
   "assign use_q1     = !refetch &&  issue && g0_h_en;" \
   "assign use_q1     = !refetch &&  issue;"

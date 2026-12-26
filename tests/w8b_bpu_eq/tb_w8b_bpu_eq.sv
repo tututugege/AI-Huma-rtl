@@ -142,7 +142,8 @@ module tb_w8b_bpu_eq
   s3_blk_t                 le_out;
 
   bpu_s2_late_eval u_c2c_dut (
-    .d_valid(le_d_v), .refetch(le_ref), .blk_seq_q(le_seq), .r1_q(le_r1),
+    .d_valid(le_d_v), .refetch(le_ref), .blk_seq_q(le_seq), .epoch_q('0),
+    .s2_use_r0_aat(1'b0), .s2_r0_aat('0), .r1_q(le_r1),
     .s2_ftb_hit(le_hit), .s2_ftb_ent(le_ent), .s2_ah_self0(le_self0),
     .s2_ftb1_meta(le_fmeta), .s2_ah_meta(le_ameta), .s2_out_taken(le_s2_tk),
     .s2_bnd(le_bnd), .s2_nslots(le_nslots), .s2_in_rng(le_in_rng), .s2_win(le_s2_win),
@@ -333,11 +334,20 @@ module tb_w8b_bpu_eq
     .arch_ras_op(sp_arch_rop), .arch_ras_val(sp_arch_rval),
     .h_mode(sp_h_mode), .h_ck(sp_h_ck), .h_push_en(sp_h_pen), .h_push_bits(sp_h_pbits),
     .r_mode(sp_r_mode), .r_ck(sp_r_ck), .r_op(sp_r_op), .r_val(sp_r_val),
-    .spec_sc_ck(sp_sc_ck_in), .spec_ck(sp_spec_ck),
+    .spec_sc_ck(sp_sc_ck_in), .rf_post_sc_ck('0), .spec_ck(sp_spec_ck),
     .spec_ras_nonempty(sp_ras_ne), .spec_ras_top(sp_ras_top),
     .spec_ex_fh(sp_ex_fh), .spec_sc_fh(sp_sc_fh), .spec_bt_fh(sp_bt_fh),
-    .refetch(sp_ref), .issue(sp_iss), .ck_write_slot_q(sp_ck_wslot),
+    .spec_ring_o(),
+    .rf_post_ck(), .rf_post_ras_nonempty(), .rf_post_ras_top(),
+    .rf_post_ex_fh(), .rf_post_sc_fh(), .rf_post_bt_fh(),
+    .rf_ck_ras_ne(), .rf_ck_ras_fold(), .rf_ar_ras_ne(), .rf_ar_ras_fold(),
+    .rf_ck_ex_fh0(), .rf_ar_ex_fh0(),
+    .refetch(sp_ref), .issue(sp_iss), .rf_s0_go(1'b0), .ck_write_slot_q(sp_ck_wslot),
     .g0_h_en(sp_g0_en), .g0_h_bits(sp_g0_bits), .g0_r_op(sp_g0_rop), .g0_r_val(sp_g0_rval),
+    .g0_r_fold(fold3_u32(sp_g0_rval[32:1])),
+    .rf_g0_ck_h_en(1'b0), .rf_g0_ck_h_bits('0), .rf_g0_ar_h_en(1'b0), .rf_g0_ar_h_bits('0),
+    .rf_g0_r_op('0), .rf_g0_r_val('0), .rf_g0_r_fold('0),
+    .rf_s0_tosr('0), .rf_s0_cnt('0), .rf_s0_rop('0), .rf_s0_rval('0),
     .hr_mode(sp_hr_mode), .hr_ck(sp_hr_ck), .hr_push_n(sp_hr_pn), .hr_push_bits(sp_hr_pbits),
     .rr_mode(sp_rr_mode), .rr_ck(sp_rr_ck), .rr_op(sp_rr_op), .rr_val(sp_rr_val)
   );
@@ -417,7 +427,8 @@ module tb_w8b_bpu_eq
     .refetch(sh_ref), .pd_restore(sh_pd_r), .rep_ok(sh_rep_ok),
     .pd_sc_ck(sh_pd_ck), .rf_sc_ck(sh_rf_ck), .rf_rec_base(sh_rf_base),
     .rf_type(sh_rf_ty), .rf_pc(sh_rf_pc), .rf_is_rvc(sh_rf_rvc), .refetch_address(sh_ref_addr),
-    .ovr(sh_ovr), .sc_ovr(sh_sc_ovr), .issue(sh_iss), .s0_base(sh_s0_base), .s0_blk_hist(sh_s0_bh),
+    .ovr(sh_ovr), .sc_ovr(sh_sc_ovr), .issue(sh_iss), .rf_s0_go(1'b0),
+    .s0_base(sh_s0_base), .s0_blk_hist(sh_s0_bh), .rf_s0_blk_hist_ck('0), .rf_s0_blk_hist_ar('0),
     .r0_valid(sh_r0_v), .r0_base(sh_r0_base), .r0_s0_blk_lht(sh_r0_lht),
     .r1_valid(sh_r1_v), .r1_base(sh_r1_base), .r1_s0_blk_lht(sh_r1_lht),
     .r1_sc_ck(sh_r1_ck), .s2_blk_hist(sh_s2_bh),
@@ -425,7 +436,8 @@ module tb_w8b_bpu_eq
     .train_valid(sh_tr_v), .train_pc(sh_tr_pc), .train_br_type(sh_tr_ty),
     .train_actual_dir(sh_tr_dir), .train_target(sh_tr_tgt),
     .t0_pop_cond(sh_t0_cond), .t0_pop_base(sh_t0_base), .t0_pop_dir(sh_t0_dir),
-    .spec_sc_ck(sh_spec_ck_o), .s0_blk_lht(sh_s0_lht_o)
+    .spec_sc_ck(sh_spec_ck_o), .s0_blk_lht(sh_s0_lht_o),
+    .rf_post_sc_ck(), .rf_post_s0_blk_lht()
   );
 
   sc_scalar_ck_t ref_sc_q, ref_arch_sc_q;

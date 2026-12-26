@@ -23,8 +23,11 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                    ovr,
   input  logic                    sc_ovr,
   input  logic                    issue,
+  input  logic                    rf_s0_go,
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  sc_blk_hist_t            s0_blk_hist,
+  input  sc_blk_hist_t            rf_s0_blk_hist_ck,
+  input  sc_blk_hist_t            rf_s0_blk_hist_ar,
   // Stage registers for 3-point O(1) blk_lht undo and override restore
   input  logic                    r0_valid,
   input  logic [XLEN_BITS-1:0]    r0_base,
@@ -47,9 +50,11 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   input  logic                    t0_pop_cond,
   input  logic [FTB_VA_BITS-1:0]  t0_pop_base,
   input  logic                    t0_pop_dir,
-  // Registered S0 views (pure FF!)
+  // Registered S0 views (pure FF!) + post-restore view for EXP-118 win64_wbp (rf_s0_go)
   output sc_scalar_ck_t           spec_sc_ck,
-  output logic [SC_BLKLHT_B-1:0]  s0_blk_lht
+  output logic [SC_BLKLHT_B-1:0]  s0_blk_lht,
+  output sc_scalar_ck_t           rf_post_sc_ck,
+  output logic [SC_BLKLHT_B-1:0]  rf_post_s0_blk_lht
 );
 
   sc_scalar_ck_t                                spec_sc_q, spec_sc_d;
@@ -177,31 +182,63 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
   // ---- Speculative updates (refetch / ovr / issue / hold) ----
-  logic [SC_BLKLHT_W-1:0] s0_idx, r0_idx, r1_idx, s3_idx, rf_idx;
-  assign s0_idx = blk_lht_idx(32'(s0_base >> SLOT_SHIFT));
-  assign r0_idx = blk_lht_idx(32'(r0_base >> SLOT_SHIFT));
-  assign r1_idx = blk_lht_idx(32'(r1_base >> SLOT_SHIFT));
-  assign s3_idx = blk_lht_idx(32'(s3_base >> SLOT_SHIFT));
-  assign rf_idx = blk_lht_idx(rf_rec_base[31:0]);
+  logic [SC_BLKLHT_W-1:0] s0_idx, r0_idx, r1_idx, s3_idx, rf_idx, rf_s0_idx;
+  assign s0_idx    = blk_lht_idx(32'(s0_base >> SLOT_SHIFT));
+  assign r0_idx    = blk_lht_idx(32'(r0_base >> SLOT_SHIFT));
+  assign r1_idx    = blk_lht_idx(32'(r1_base >> SLOT_SHIFT));
+  assign s3_idx    = blk_lht_idx(32'(s3_base >> SLOT_SHIFT));
+  assign rf_idx    = blk_lht_idx(rf_rec_base[31:0]);
+  assign rf_s0_idx = blk_lht_idx(32'(refetch_address >> SLOT_SHIFT));
 
   // Precompute parallel refetch paths (M_CK vs M_ARCH) and parallel S2/S3 override scalar pushes (Wave 4 W4-2)
+  // E1-V2.3: zero 64:1 read mux on late u_rf_rec rf_idx — pre-read arch_lht_q[rf_s0_idx] at t=0.05ns, compute
+  // push_lht_blk for both no_rep & yes_rep in parallel, and apply flat per-entry updates (-370 ps off spec_lht_q!).
   logic          rf_is_cond, rf_tk, rf_bwd;
-  sc_scalar_ck_t rf_sc_rep, s2_sc_next, s3_sc_next, s0_sc_next;
-  logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] lht_rf_rep, lht_ovr, lht_s0;
+  sc_scalar_ck_t rf_sc_rep, rf_sc_post, rf_sc_s0_pd, rf_sc_s0_ck, rf_sc_s0_ar, rf_sc_s0_next;
+  sc_scalar_ck_t s2_sc_next, s3_sc_next, s0_sc_next;
+  logic [SC_BLKLHT_B-1:0]                  rf_post_s0_lht;
+  logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] rf_lht_fin, lht_ovr, lht_s0;
 
   always_comb begin
     logic [XLEN_BITS-1:0]   rf_pc_next;
     logic [SC_BLKLHT_W-1:0] ob_idx;
     logic [SC_BLKLHT_B-1:0] s2_lht_val, s3_lht_val, ob_lht_val;
+    logic                   rf_do_rep, rf_idx_eq_s0;
+    logic [SC_BLKLHT_B-1:0] arch_s0_lht, arch_s0_lht_rep;
+    logic [SC_BLKLHT_B-1:0] rf_s0_lht_ar, rf_s0_lht_no_rep_ck, rf_s0_lht_yes_rep_ck, rf_s0_lht_ck, rf_s0_lht_fin;
 
-    rf_pc_next = rf_pc + (rf_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
-    rf_is_cond = (rf_type == BR_DIRECT);
-    rf_tk      = (refetch_address != rf_pc_next);
-    rf_bwd     = (refetch_address < rf_pc);
+    rf_pc_next   = rf_pc + (rf_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
+    rf_is_cond   = (rf_type == BR_DIRECT);
+    rf_tk        = (refetch_address != rf_pc_next);
+    rf_bwd       = (refetch_address < rf_pc);
+    rf_do_rep    = !pd_restore && rep_ok && rf_is_cond;
+    rf_idx_eq_s0 = (rf_idx == rf_s0_idx);
 
-    rf_sc_rep  = rf_is_cond ? push_scalar_one(rf_sc_ck, rf_tk, rf_bwd) : rf_sc_ck;
-    lht_rf_rep = arch_lht_q;
-    if (rf_is_cond) lht_rf_rep[rf_idx] = {arch_lht_q[rf_idx][SC_BLKLHT_B-2:0], rf_tk};
+    // E1-V2.4: decoupled CK/AR hist_rf_ck & hist_rf_ar -> ZERO rep_ok before push_scalar_blk & push_lht_blk!
+    rf_sc_rep     = rf_is_cond ? push_scalar_one(rf_sc_ck, rf_tk, rf_bwd) : rf_sc_ck;
+    rf_sc_post    = pd_restore ? pd_sc_ck : (rep_ok ? rf_sc_rep : arch_sc_q);
+    rf_sc_s0_pd   = push_scalar_blk(pd_sc_ck,  rf_s0_blk_hist_ar);
+    rf_sc_s0_ck   = push_scalar_blk(rf_sc_rep, rf_s0_blk_hist_ck);
+    rf_sc_s0_ar   = push_scalar_blk(arch_sc_q, rf_s0_blk_hist_ar);
+    rf_sc_s0_next = pd_restore ? rf_sc_s0_pd : (rep_ok ? rf_sc_s0_ck : rf_sc_s0_ar);
+
+    arch_s0_lht          = arch_lht_q[rf_s0_idx];
+    arch_s0_lht_rep      = {arch_s0_lht[SC_BLKLHT_B-2:0], rf_tk};
+    rf_post_s0_lht       = (rf_do_rep && rf_idx_eq_s0) ? arch_s0_lht_rep : arch_s0_lht;
+    rf_s0_lht_ar         = push_lht_blk(arch_s0_lht,     rf_s0_blk_hist_ar);
+    rf_s0_lht_no_rep_ck  = push_lht_blk(arch_s0_lht,     rf_s0_blk_hist_ck);
+    rf_s0_lht_yes_rep_ck = push_lht_blk(arch_s0_lht_rep, rf_s0_blk_hist_ck);
+    rf_s0_lht_ck         = (rf_is_cond && rf_idx_eq_s0) ? rf_s0_lht_yes_rep_ck : rf_s0_lht_no_rep_ck;
+    rf_s0_lht_fin        = (pd_restore || !rep_ok) ? rf_s0_lht_ar : rf_s0_lht_ck;
+
+    for (int i = 0; i < SC_BLKLHT_N; i++) begin
+      logic hit_s0_i, hit_rf_i;
+      hit_s0_i = rf_s0_go  && (rf_s0_idx == SC_BLKLHT_W'(i));
+      hit_rf_i = rf_do_rep && (rf_idx    == SC_BLKLHT_W'(i));
+      if (hit_s0_i)      rf_lht_fin[i] = rf_s0_lht_fin;
+      else if (hit_rf_i) rf_lht_fin[i] = {arch_lht_q[i][SC_BLKLHT_B-2:0], rf_tk};
+      else               rf_lht_fin[i] = arch_lht_q[i];
+    end
 
     // Parallel S2 & S3 scalar/LHT pushes (no sc_ovr mux before push_scalar_blk!)
     s2_sc_next = push_scalar_blk(r1_sc_ck, s2_blk_hist);
@@ -227,8 +264,8 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       logic [SC_BLKLHT_N-1:0][SC_BLKLHT_B-1:0] other_lht;
       logic                                    use_s0, use_s2_ovr;
       if (refetch) begin
-        early_sc  = pd_restore ? pd_sc_ck   : (rep_ok ? rf_sc_rep  : arch_sc_q);
-        other_lht = pd_restore ? arch_lht_q : (rep_ok ? lht_rf_rep : arch_lht_q);
+        early_sc  = rf_s0_go ? rf_sc_s0_next : rf_sc_post;
+        other_lht = rf_lht_fin;
       end else if (ovr) begin
         early_sc  = s3_sc_next;
         other_lht = lht_ovr;
@@ -258,8 +295,10 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     end
   end
 
-  assign spec_sc_ck = spec_sc_q;
-  assign s0_blk_lht = spec_lht_q[s0_idx];
+  assign spec_sc_ck         = spec_sc_q;
+  assign s0_blk_lht         = spec_lht_q[s0_idx];
+  assign rf_post_sc_ck      = rf_sc_post;
+  assign rf_post_s0_blk_lht = rf_post_s0_lht;
 
   logic unused_hi;
   assign unused_hi = ^{rf_rec_base[FTB_VA_BITS-1:32], t0_pop_base[FTB_VA_BITS-1:32],

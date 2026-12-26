@@ -12,6 +12,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  logic [XLEN_BITS-1:0]    s0_ras_top,
   input  ftb_ah_pipe_t            ah_a1_raw_q,
   input  aftb_set_t               ah_aftb_a1_q,
+  input  logic                    ah_a1_hold_b1_q,
+  input  aat_pred_t               s0_aat_src,
   input  logic                    ftb0_hit,
   input  uftb_pay_t               ftb0_pay,
   input  ftb0_pre_t               ftb0_pre,
@@ -33,10 +35,12 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   output logic                    ah_hit,
   output ah_dir_itt_t             s0_ah_dir_itt,
   output pred_t                   g0,
+  output logic [HSYM_W-1:0]       g0_r_fold,
   output sc_blk_hist_t            s0_blk_hist,
   output ah_pred_meta_t           s0_ah_meta,
   output logic                    s0_aftb_hit,
   output logic                    s0_aftb_used,
+  output logic                    s0_aat_used,
   output logic [AFTB_WAY_W-1:0]   s0_aftb_way,
   output logic                    s0_aftb_inv_v,
   output logic [AFTB_WAY_W-1:0]   s0_aftb_inv_way,
@@ -71,7 +75,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     ah_tage_slot_sel_t sl_sel;
     ftb_itt_sel_t      s0_itt;
 
-    ah_src_v  = !refetch && ah_a1_raw_q.valid;
+    ah_src_v  = !refetch && ah_a1_raw_q.valid && !ah_a1_hold_b1_q;
     s0_ex_ix  = make_ah_ex_tage_index(sv39_unpack(ah_a1_raw_q.key_base), s0_base, ah_a1_raw_q.key_ex_fh,
                                       spec_ex_fh, prev_base_q, 1'b0);
     s0_itt_ix = make_ah_itt_index(sv39_unpack(ah_a1_raw_q.key_base), s0_base, ah_a1_raw_q.key_ex_fh,
@@ -131,11 +135,11 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     .sel(aftb_oh), .data(aftb_pay_arr), .out(aftb_pay_bits)
   );
   assign aftb_pay        = btbx_pay_t'(aftb_pay_bits);
-  assign aftb_hit        = ah_src_v && aftb_hit_raw;
+  assign aftb_hit        = ah_src_v && ah_a1_raw_q.aftb_valid && aftb_hit_raw;
   assign s0_aftb_hit     = aftb_hit;
   // AFTB_PRIO=1: full 4-slot AFTB wins over Compact 2-Slot uFTB whenever AFTB hits
   assign s0_aftb_used    = aftb_hit;
-  assign s0_aftb_inv_v   = ah_src_v && aftb_inv_v_raw;
+  assign s0_aftb_inv_v   = ah_src_v && ah_a1_raw_q.aftb_valid && aftb_inv_v_raw;
   always_comb begin
     aftb_way_raw     = '0;
     aftb_inv_way_raw = '0;
@@ -175,11 +179,16 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     logic [XLEN_BITS-1:0]   s0_ras_m2_rvc, s0_ras_m2_32;
     logic [XLEN_BITS-1:0]   s0_ras_rvc      [NLANE];
     logic [XLEN_BITS-1:0]   s0_ras_32       [NLANE];
+    logic [HSYM_W-1:0]      s0_ras_m2_rvc_f, s0_ras_m2_32_f;
+    logic [HSYM_W-1:0]      s0_ras_rvc_f    [NLANE];
+    logic [HSYM_W-1:0]      s0_ras_32_f     [NLANE];
+    logic [HSYM_W-1:0]      u_s1_rfold, a_s3_rfold, aat_rfold;
     logic [HSYM_W-1:0]      s0_hsym_tgt_ras, s0_hsym_tgt_itt;
     logic [XLEN_BITS-1:0]   s0_pc_off [NLANE];
     logic [FTB_SLOTS-1:0]   s0_ah_p0, s0_ah_p1;
-    pred_t                  g0_u, g0_a;
-    sc_blk_hist_t           hist_u, hist_a;
+    logic                   aat_hit;
+    pred_t                  g0_u, g0_a, g0_aat;
+    sc_blk_hist_t           hist_u, hist_a, hist_aat;
 
     // Wave 6 W6-D: bypass 64b block_bnd adder/cmp/zero-detect for s0_bnd_nz and s0_nslots
     // (cuts pc_q[34] -> u_eval -> s0_blk_hist -> spec_sc_q[imli] critical path).
@@ -207,6 +216,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s0_pc_him1_m2   = s0_hsym_pc_m2 ^ s0_hsym_hi_m1;
     s0_ras_m2_rvc   = s0_base;
     s0_ras_m2_32    = s0_base + XLEN_BITS'(2);
+    s0_ras_m2_rvc_f = fold3_u32(s0_ras_m2_rvc[32:1]);
+    s0_ras_m2_32_f  = fold3_u32(s0_ras_m2_32[32:1]);
     s0_bhi18_0      = s0_base_va[FTB_VA_BITS-1:20];
     s0_bhi18_p1     = s0_bhi18_0 + 18'd1;
     s0_bhi18_m1     = s0_bhi18_0 - 18'd1;
@@ -230,6 +241,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       s0_off_wrap[i]    = ({1'b0, s0_base_va[19:0]} + 21'(i)) >= 21'h100000;
       s0_ras_rvc[i]     = s0_base + XLEN_BITS'(i * SLOT_BYTES + 2);
       s0_ras_32[i]      = s0_base + XLEN_BITS'(i * SLOT_BYTES + 4);
+      s0_ras_rvc_f[i]   = fold3_u32(s0_ras_rvc[i][32:1]);
+      s0_ras_32_f[i]    = fold3_u32(s0_ras_32[i][32:1]);
     end
     s0_hsym_tgt_ras = fold3_u32(32'(s0_ras_top >> SLOT_SHIFT));
     s0_hsym_tgt_itt = fold3_u32(s0_ah_dir_itt.itt_tgt[31:0]);
@@ -331,6 +344,9 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       u_s1_rop    = ftb_br_call(ftb0_pay.s1.br_type) ? 2'd1 : ((ftb0_pay.s1.br_type == BR_RET) ? 2'd2 : 2'd0);
       u_s1_rval   = u_is_car1 ? (ftb0_pay.s1.is_rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
                               : (ftb0_pay.s1.is_rvc ? s0_ras_rvc[ftb0_pay.s1.offset] : s0_ras_32[ftb0_pay.s1.offset]);
+      u_s1_rfold  = u_is_car1 ? (ftb0_pay.s1.is_rvc ? s0_ras_m2_rvc_f : s0_ras_m2_32_f)
+                              : (ftb0_pay.s1.is_rvc ? s0_ras_rvc_f[ftb0_pay.s1.offset]
+                                                    : s0_ras_32_f[ftb0_pay.s1.offset]);
 
       // 2-slot order via 1-bit ftb0_pre.s1_before_s0
       u_ord_tk    = ftb0_pre.s1_before_s0 ? {u_tk[0],   u_tk[1]}   : {u_tk[1],   u_tk[0]};
@@ -448,6 +464,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         a_s3_rop      = ftb_br_call(tk.br_type) ? 2'd1 : ((tk.br_type == BR_RET) ? 2'd2 : 2'd0);
         a_s3_rval     = is_car_3 ? (tk.is_rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
                                  : (tk.is_rvc ? s0_ras_rvc[tk.offset] : s0_ras_32[tk.offset]);
+        a_s3_rfold    = is_car_3 ? (tk.is_rvc ? s0_ras_m2_rvc_f : s0_ras_m2_32_f)
+                                 : (tk.is_rvc ? s0_ras_rvc_f[tk.offset] : s0_ras_32_f[tk.offset]);
         a_s3_rvc      = tk.is_rvc;
         a0_r3[3]      = resolve_ah_dir(s0_ah_dir_itt.s[3], tk.ctr);
         dir_3         = ah_src_v ? a0_r3[3][0] : tk.ctr[1];
@@ -529,9 +547,59 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       end
     end
 
-    // Single final 2:1 mux controlled by pure-FF early-arriving aftb_hit (AFTB_PRIO=1: AFTB > Compact uFTB!)
-    g0          = aftb_hit ? g0_a   : g0_u;
-    s0_blk_hist = aftb_hit ? hist_a : hist_u;
+    // ---- Path AAT: Pure-FF 75-bit Seznec AaT/AaN prediction for cold B0 (!ah_src_v) ----
+    begin
+      logic aat_is_car, aat_use_ras;
+      aat_hit     = !ah_src_v && s0_aat_src.valid && (s0_aat_src.base_tag == aat_base_tag(s0_base));
+      aat_is_car  = (s0_aat_src.slot == 4'd0) && s0_aat_src.carried;
+      aat_use_ras = (s0_aat_src.ty == BR_RET) && s0_ras_nonempty;
+      hist_aat    = s0_aat_src.blk_hist;
+      g0_aat         = '0;
+      g0_aat.hit     = 1'b1;
+      g0_aat.taken   = s0_aat_src.taken;
+      g0_aat.slot    = s0_aat_src.slot;
+      g0_aat.ty      = s0_aat_src.ty;
+      g0_aat.rvc     = s0_aat_src.rvc;
+      g0_aat.carried = s0_aat_src.carried;
+      aat_rfold      = '0;
+      if (!s0_aat_src.taken) begin
+        g0_aat.next = s0_bnd;
+      end else if (aat_use_ras) begin
+        g0_aat.next   = s0_ras_top;
+        g0_aat.hbits  = s0_aat_src.pc_hbits ^ s0_hsym_tgt_ras;
+        g0_aat.ras_op = 2'd2;
+      end else begin
+        g0_aat.next    = sv39_unpack(s0_aat_src.next);
+        g0_aat.hbits   = s0_aat_src.hbits;
+        g0_aat.ras_op  = ftb_br_call(s0_aat_src.ty) ? 2'd1 : ((s0_aat_src.ty == BR_RET) ? 2'd2 : 2'd0);
+        g0_aat.ras_val = ftb_br_call(s0_aat_src.ty)
+                         ? (aat_is_car ? (s0_aat_src.rvc ? s0_ras_m2_rvc : s0_ras_m2_32)
+                                       : (s0_aat_src.rvc ? s0_ras_rvc[s0_aat_src.slot] : s0_ras_32[s0_aat_src.slot]))
+                         : '0;
+        aat_rfold      = ftb_br_call(s0_aat_src.ty)
+                         ? (aat_is_car ? (s0_aat_src.rvc ? s0_ras_m2_rvc_f : s0_ras_m2_32_f)
+                                       : (s0_aat_src.rvc ? s0_ras_rvc_f[s0_aat_src.slot]
+                                                         : s0_ras_32_f[s0_aat_src.slot]))
+                         : '0;
+      end
+    end
+
+    // Single final mux: aftb_hit & aat_hit are mutually exclusive and both arrive much earlier than u_ftb0/Path U;
+    // placing Path U (g0_u / hist_u) at the outer 2:1 mux guarantees 0 ps added delay on normal S0 critical path!
+    begin
+      logic         use_non_u;
+      pred_t        g0_non_u;
+      sc_blk_hist_t hist_non_u;
+      logic [HSYM_W-1:0] rfold_non_u;
+      use_non_u   = aftb_hit || aat_hit;
+      g0_non_u    = aftb_hit ? g0_a       : g0_aat;
+      hist_non_u  = aftb_hit ? hist_a     : hist_aat;
+      rfold_non_u = aftb_hit ? a_s3_rfold : aat_rfold;
+      g0          = use_non_u ? g0_non_u    : g0_u;
+      s0_blk_hist = use_non_u ? hist_non_u  : hist_u;
+      g0_r_fold   = use_non_u ? rfold_non_u : u_s1_rfold;
+    end
+    s0_aat_used = aat_hit;
     ah_hit      = g0.hit && ah_src_v;
   end
 
@@ -598,6 +666,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   logic [FTB_SLOTS-1:0] s2_slot_is_bwd;
 
   always_comb begin
+    logic                   s2_bnd_nz, s2_car_ok;
     logic [5:0]             s2_diff6;
     logic [FTB_VA_BITS-1:0] s2_base_va;
     logic [11:0]            s2_base_lo;
@@ -619,9 +688,12 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     logic [HSYM_W-1:0]      s2_hsym_tgt_ras, s2_hsym_tgt_itt;
     pred_t                  s2_ft_pred;
 
+    // Wave 6 W6-D fast nslots/bnd_nz applied to S2 (cuts ~150 ps off s2_in_rng -> bpu_aat_s2 & bpu_s2_late_eval!)
     s2_bnd          = block_bnd(r1_q.base);
-    s2_diff6        = s2_bnd[5:0] - r1_q.base[5:0];
-    s2_nslots       = (s2_bnd != '0) ? 5'((s2_diff6 + 6'd1) >> 1) : 5'd0;
+    s2_bnd_nz       = (r1_q.base[XLEN_BITS-1:5] != {(XLEN_BITS-5){1'b1}});
+    s2_diff6        = (&r1_q.base[11:5]) ? (6'd0 - r1_q.base[5:0]) : 6'd32;
+    s2_nslots       = s2_bnd_nz ? ((&r1_q.base[11:5]) ? 5'((s2_diff6 + 6'd1) >> 1) : 5'd16) : 5'd0;
+    s2_car_ok       = s2_bnd_nz && (|r1_q.base[XLEN_BITS-1:1]);
     s2_base_va      = sv39_pack(r1_q.base);
     s2_base_lo      = s2_base_va[11:0];
     s2_base_hi      = s2_base_va[FTB_VA_BITS-1:12];
@@ -677,9 +749,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
       ck           = s2_ftb_ent.pay.cs[k];
       is_car_k     = (ck.offset == 4'd0) && s2_ftb_ent.pay.carried;
-      s2_in_rng[k] = ck.valid &&
-                     (is_car_k ? ((s2_bnd != '0) && (|r1_q.base[XLEN_BITS-1:1]))
-                               : ({1'b0, ck.offset} < s2_nslots));
+      s2_in_rng[k] = ck.valid && (is_car_k ? s2_car_ok : ({1'b0, ck.offset} < s2_nslots));
 
       slot_delta = is_car_k ? 14'h3fff : {10'd0, ck.offset};
       sum14      = {2'b00, s2_base_lo} + {{2{ck.off12[11]}}, ck.off12} + slot_delta;
@@ -717,9 +787,7 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
       tk           = s2_ftb_ent.pay.ts;
       is_car_3     = (tk.offset == 4'd0) && s2_ftb_ent.pay.carried;
-      s2_in_rng[3] = tk.valid &&
-                     (is_car_3 ? ((s2_bnd != '0) && (|r1_q.base[XLEN_BITS-1:1]))
-                               : ({1'b0, tk.offset} < s2_nslots));
+      s2_in_rng[3] = tk.valid && (is_car_3 ? s2_car_ok : ({1'b0, tk.offset} < s2_nslots));
 
       use_far_3      = tk.is_far && far_hi.valid[tk.far_idx];
       hi18_3         = use_far_3 ? far_hi.hi18[tk.far_idx] : s2_base_va[FTB_VA_BITS-1:20];

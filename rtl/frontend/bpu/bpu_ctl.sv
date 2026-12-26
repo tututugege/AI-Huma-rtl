@@ -5,6 +5,7 @@ module bpu_ctl import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   input  logic       refetch,
   input  logic       refetch_pd,
   input  logic       rep_ok_in,          // internal rec_q[256] matched rf_blk / epoch / pc
+  input  logic       rf_wb_conflict,     // EXP-118 wbp: u_ftb1 WB bank == refetch_address bank
   input  logic       pd_valid,
   input  logic       pd_flush,
   input  logic       pdq_have,
@@ -22,6 +23,7 @@ module bpu_ctl import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
   output logic [1:0] squash_n,
   output logic [1:0] hold_n,
   output logic       issue,
+  output logic       rf_s0_go,
   output logic       s0_go,
   output logic       pd_restore,
   output logic       rep_ok
@@ -40,10 +42,11 @@ module bpu_ctl import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     hold_n[0] = sc_patch ? (r1.valid ^ r0.valid) : (r0.valid && r0.sq);
   end
 
-  // 2A+2B: no same-cycle refetch S0 issue; S2/S3 override recovers in the same cycle (no S0 issue)
+  // EXP-118 full_wbp (C2a+ 28b): same-cycle refetch S0 issue whenever !refetch_pd & !rf_wb_conflict & ready
   always_comb begin
-    issue = !refetch && !ovr && icache_read_ready;
-    s0_go = issue;
+    issue    = !refetch && !ovr && icache_read_ready;
+    rf_s0_go = refetch && !refetch_pd && !rf_wb_conflict && icache_read_ready;
+    s0_go    = issue || rf_s0_go;
   end
 
   // Refetch priority: pd_restore > backend repair > arch rollback

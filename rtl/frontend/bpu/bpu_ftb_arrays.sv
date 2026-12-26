@@ -12,9 +12,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  sram_cfg_t                sram_cfg,
 `endif
   input  logic                     refetch,
-  // S0 uFTB + A0 2-Ahead 1RW SRAM read launch (per-way Skew-TAGE bank requests + AFTB 4K 8w)
+  // S0 uFTB (pure-FF pc_q ONLY: Wall #2A cut!) + S0 SRAMs (s0_base) + A0 2-Ahead 1RW SRAM read launch
+  input  logic [XLEN_BITS-1:0]     s0_uftb_base,
   input  logic [XLEN_BITS-1:0]     s0_base,
   input  logic                     ah_rd_en,
+  input  logic                     aftb_rd_yield_en,
   input  logic [XLEN_BITS-1:0]     ah_rd_key_base,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req0,
   input  logic [EX_TN*BPU_AH_TAGE_BANKS-1:0] ah_bank_req1,
@@ -29,7 +31,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output far_hi_state_t            far_hi,
   output ftb_ah_raw_t              ah_sram_raw,
   output aftb_set_t                ah_aftb_sram_raw,
+  output logic                     aftb_yield_o,
   output logic [63:0]              ah_use_alt,
+  // Registered u_ftb1 FtbWrBuf status for EXP-118 win64_wbp same-bank check
+  output logic                     ftb1_wb_v_o,
+  output logic [$clog2(BPU_FTB1_BANKS)-1:0] ftb1_wb_bk_o,
   // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 8m 1RW reads; S1 matches/pre-reduces -> S2 FF
   input  logic                     s0_ftb_read,
   input  logic                     s0_late_rd,
@@ -339,7 +345,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   bpu_uftb u_ftb0 (
     .clk, .rst_n,
-    .rd_w18(s0_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay), .rd_pre(ftb0_pre),
+    .rd_w18(s0_uftb_base[UFTB_W_BITS:1]), .rd_hit(ftb0_hit), .rd_pay(ftb0_pay), .rd_pre(ftb0_pre),
     .rd_touch_en(uftb_rd_touch_en), .rd_ah_cold(uftb_rd_ah_cold), .rd_aftb_hit(uftb_rd_aftb_hit),
     .wr_en(uftb_wr_en_q), .wr_w18(uftb_wr_w18_q),
     .wr_pay(uftb_wr_pay_q), .wr_has_taken(uftb_wr_has_taken_q),
@@ -347,10 +353,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .clr_en(uftb_clr_en_q), .clr_w18(uftb_clr_w18_q), .clr_off(uftb_clr_off_q)
   );
 
-  // ---- 1b. 3-Block Ahead FTB (AFTB-4K 8-Way 1-Bank 1RW: 512x8w -> 12x 512x72_wm, HOLD_RD0=1, PAW) ----
+  // ---- 1b. 3-Block Ahead FTB (AFTB-4K 8w 1RW: 12x 512x72_wm, HOLD_RD0=1, PAW + sc_patch drain) ----
   bpu_aftb u_aftb (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .rd_en(ah_rd_en), .rd_key_base(ah_rd_key_base), .rd_set_o(ah_aftb_sram_raw),
+    .rd_en(ah_rd_en), .rd_yield_en(aftb_rd_yield_en), .rd_key_base(ah_rd_key_base),
+    .rd_set_o(ah_aftb_sram_raw), .aftb_yield_o(aftb_yield_o),
     .enq_i(aftb_enq_i)
   );
 
@@ -382,6 +389,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .rd_bank_mask(ftb1_rd_mask),
     .upd_slot_valid(ftb1_sl_v_raw), .upd_slot_idx(ftb1_sl_idx), .upd_slot_ctr(ftb1_sl_ctr),
     .upd_any_v(ftb1_any_v), .upd_new_ent_o(ftb1_new_ent),
+    .wb_v_o(ftb1_wb_v_o), .wb_bk_o(ftb1_wb_bk_o),
     .clr_en(clr_en), .clr_base(clr_base), .clr_pc(clr_pc)
   );
 
@@ -443,6 +451,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   logic unused_arr;
   assign unused_arr = ^{ftb1_sl_v, ah_rd_ex_ix.w,
+                        s0_uftb_base[XLEN_BITS-1:UFTB_W_BITS+1], s0_uftb_base[0],
                         ff_base[XLEN_BITS-1:UFTB_W_BITS+1], ff_base[0], ff_ent.valid, ff_ent.tag,
                         ftb1_new_ent.valid, ftb1_new_ent.tag, upd_ftb1_meta.ent.valid, upd_ftb1_meta.ent.tag};
 

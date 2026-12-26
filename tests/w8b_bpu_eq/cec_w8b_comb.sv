@@ -70,7 +70,7 @@ module cec_w8b_c2c
   end
 
   bpu_s2_late_eval u_dut (
-    .d_valid, .refetch, .blk_seq_q, .r1_q,
+    .d_valid, .refetch, .blk_seq_q, .epoch_q('0), .s2_use_r0_aat(1'b0), .s2_r0_aat('0), .r1_q,
     .s2_ftb_hit, .s2_ftb_ent, .s2_ah_self0, .s2_ftb1_meta, .s2_ah_meta, .s2_out_taken,
     .s2_bnd, .s2_nslots, .s2_in_rng, .s2_win,
     .s2_slot_off, .s2_slot_ty, .s2_slot_next, .s2_slot_hbits,
@@ -260,11 +260,19 @@ module cec_w8b_c2b
     .arch_taken_valid, .arch_hsym, .arch_ras_op, .arch_ras_val,
     .h_mode, .h_ck, .h_push_en, .h_push_bits,
     .r_mode, .r_ck, .r_op, .r_val,
-    .spec_sc_ck,
+    .spec_sc_ck, .rf_post_sc_ck('0),
     .spec_ck(spec_ck_o), .spec_ras_nonempty(spec_ras_nonempty_o), .spec_ras_top(spec_ras_top_o),
     .spec_ex_fh(spec_ex_fh_o), .spec_sc_fh(spec_sc_fh_o), .spec_bt_fh(spec_bt_fh_o),
-    .refetch, .issue, .ck_write_slot_q,
-    .g0_h_en, .g0_h_bits, .g0_r_op, .g0_r_val,
+    .spec_ring_o(),
+    .rf_post_ck(), .rf_post_ras_nonempty(), .rf_post_ras_top(),
+    .rf_post_ex_fh(), .rf_post_sc_fh(), .rf_post_bt_fh(),
+    .rf_ck_ras_ne(), .rf_ck_ras_fold(), .rf_ar_ras_ne(), .rf_ar_ras_fold(),
+    .rf_ck_ex_fh0(), .rf_ar_ex_fh0(),
+    .refetch, .issue, .rf_s0_go(1'b0), .ck_write_slot_q,
+    .g0_h_en, .g0_h_bits, .g0_r_op, .g0_r_val, .g0_r_fold(fold3_u32(g0_r_val[32:1])),
+    .rf_g0_ck_h_en(1'b0), .rf_g0_ck_h_bits('0), .rf_g0_ar_h_en(1'b0), .rf_g0_ar_h_bits('0),
+    .rf_g0_r_op('0), .rf_g0_r_val('0), .rf_g0_r_fold('0),
+    .rf_s0_tosr('0), .rf_s0_cnt('0), .rf_s0_rop('0), .rf_s0_rval('0),
     .hr_mode, .hr_ck, .hr_push_n, .hr_push_bits,
     .rr_mode, .rr_ck, .rr_op, .rr_val
   );
@@ -348,13 +356,15 @@ module cec_w8b_sc_hist
     .clk, .rst_n,
     .refetch, .pd_restore, .rep_ok, .pd_sc_ck, .rf_sc_ck,
     .rf_rec_base, .rf_type, .rf_pc, .rf_is_rvc, .refetch_address,
-    .ovr, .sc_ovr, .issue, .s0_base, .s0_blk_hist,
+    .ovr, .sc_ovr, .issue, .rf_s0_go(1'b0), .s0_base, .s0_blk_hist,
+    .rf_s0_blk_hist_ck('0), .rf_s0_blk_hist_ar('0),
     .r0_valid, .r0_base, .r0_s0_blk_lht,
     .r1_valid, .r1_base, .r1_s0_blk_lht, .r1_sc_ck, .s2_blk_hist,
     .s3_base, .s3_s0_blk_lht, .s3_sc_ck, .s3_blk_hist,
     .train_valid, .train_pc, .train_br_type, .train_actual_dir, .train_target,
     .t0_pop_cond, .t0_pop_base, .t0_pop_dir,
-    .spec_sc_ck(spec_sc_ck_o), .s0_blk_lht(s0_blk_lht_o)
+    .spec_sc_ck(spec_sc_ck_o), .s0_blk_lht(s0_blk_lht_o),
+    .rf_post_sc_ck(), .rf_post_s0_blk_lht()
   );
 
   // Verbatim sequential push_scalar_one specification

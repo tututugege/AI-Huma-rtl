@@ -10,6 +10,9 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   input  logic                    d_valid,
   input  logic                    refetch,
   input  logic [FTB_BLK_ID_W-1:0] blk_seq_q,
+  input  logic [EPOCH_W-1:0]      epoch_q,
+  input  logic                    s2_use_r0_aat,
+  input  aat_pred_t               s2_r0_aat,
   /* verilator lint_off UNUSEDSIGNAL */
   input  blk_t                    r1_q,
   /* verilator lint_on UNUSEDSIGNAL */
@@ -343,6 +346,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     r_s3_d.s2_out_taken     = s2_out_taken;
     r_s3_d.s2_ah_self0      = s2_ah_self0;
     r_s3_d.rec_id           = blk_seq_q;
+    r_s3_d.epoch            = epoch_q;
     r_s3_d.sc_pred_mask     = sc_pm;
     r_s3_d.sc_low_conf_mask = sc_lm;
     r_s3_d.s3_in_rng        = s2_in_rng;
@@ -364,6 +368,8 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     r_s3_d.s2_ah_meta       = s2_ah_meta;
     r_s3_d.bt_meta          = bt_m;
     r_s3_d.lp_upd           = lp_upd_c;
+    r_s3_d.use_r0_aat       = s2_use_r0_aat;
+    r_s3_d.r0_aat           = s2_r0_aat;
   end
 
   logic unused_ok;

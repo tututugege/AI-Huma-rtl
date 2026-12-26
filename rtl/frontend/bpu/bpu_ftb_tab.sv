@@ -40,6 +40,9 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic [1:0]              upd_slot_ctr,
   output logic                    upd_any_v,
   output ftb_ent_t                upd_new_ent_o,
+  // Registered FtbWrBuf status exported for EXP-118 win64_wbp same-bank check (pure FF!)
+  output logic                    wb_v_o,
+  output logic [(NB>1?$clog2(NB):1)-1:0] wb_bk_o,
   // Rare predecode false-branch slot clear (2-cycle idle-bank read -> single-way write)
   input  logic                    clr_en,
   input  logic [XLEN_BITS-1:0]    clr_base,
@@ -55,6 +58,20 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   localparam int WRB_DATA_W = WAY_W + STORED_W;
 
   typedef ftb_ent_t [WAYS-1:0] set_t;
+
+  // EXP-118 bk54: 0-gate wire permutation moving set[5:4] -> [1:0] (bank = set[5:4] for NB=4, SET_W>=6)
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [BK_W-1:0] bk_of_set(input logic [SET_W-1:0] s);
+    if ((NB == 4) && (SET_W >= 6)) return s[5:4];
+    else if (NB > 1)               return s[BK_W-1:0];
+    else                           return BK_W'(0);
+  endfunction
+
+  function automatic logic [SET_W-1:0] remap_set(input logic [SET_W-1:0] s);
+    if ((NB == 4) && (SET_W >= 6)) return {s[SET_W-1:6], s[3:0], s[5:4]};
+    else                           return s;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   function automatic set_t unpack_set(input logic [SET_BITS-1:0] raw);
     set_t s;
@@ -163,9 +180,12 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   ftb_ent_t         wb_e_q, wb_e_d, wr_ent;
   logic [NB-1:0]    busy_after_wr;
 
+  assign wb_v_o  = wb_v_q;
+  assign wb_bk_o = bk_of_set(wb_s_q);
+
   always_comb begin
     logic [BK_W-1:0] obk;
-    obk = (NB > 1) ? wb_s_q[BK_W-1:0] : BK_W'(0);
+    obk = bk_of_set(wb_s_q);
     do_ftb_wr = wb_v_q && !rd_bank_mask[obk];
     wr_set = wb_s_q;
     wr_way = wb_w_q;
@@ -206,7 +226,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     clr_set_eff = clr_rd_fire_q ? unpack_set(raw_clr_rd) : clr_hold_set_q;
     t1_tg       = TAG_W'(ftb_tag_hash(clr_t1_base_64, SET_W, TAG_W));
     clr_wr_set  = SET_W'(ftb_set_hash(clr_t1_base_64, SET_W));
-    clr_t1_bk   = (NB > 1) ? clr_wr_set[BK_W-1:0] : BK_W'(0);
+    clr_t1_bk   = bk_of_set(clr_wr_set);
     cp          = ftb_clr_pos(clr_t1_pc_64, clr_t1_base_64);
     clr_hit_c   = 1'b0; s_any = 1'b0; clr_wr_way = '0; clr_wr_ent = '0; c_ent = '0;
     if (clr_t1_v_q && cp.vok) begin
@@ -251,7 +271,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     clr_consumed = 1'b0;
     cbase        = clr_pend_v_q ? sv39_unpack(clr_pend_base_q) : clr_base;
     cset         = SET_W'(ftb_set_hash(cbase, SET_W));
-    cbk          = (NB > 1) ? cset[BK_W-1:0] : BK_W'(0);
+    cbk          = bk_of_set(cset);
     clr_rd_set   = cset;
     if (!clr_t1_v_d && (clr_pend_v_q || clr_en)) begin
       if (!busy_after_wr[cbk] && !(clr_wr_fire && (cbk == clr_t1_bk))) begin
@@ -284,9 +304,9 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   ) u_mem (
     .bank_ce('0), .bank_read('0),
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
-    .rd0_en(rd_en), .rd0_addr(rd_set0), .rd0_data(raw_rd0),
-    .clr_rd_en(clr_rd_fire), .clr_rd_addr(clr_rd_set), .clr_rd_data(raw_clr_rd),
-    .wr_en(sram_wr_en), .wr_addr(sram_wr_addr), .wr_data(sram_wr_data), .wr_wmask(sram_wr_wmask),
+    .rd0_en(rd_en), .rd0_addr(remap_set(rd_set0)), .rd0_data(raw_rd0),
+    .clr_rd_en(clr_rd_fire), .clr_rd_addr(remap_set(clr_rd_set)), .clr_rd_data(raw_clr_rd),
+    .wr_en(sram_wr_en), .wr_addr(remap_set(sram_wr_addr)), .wr_data(sram_wr_data), .wr_wmask(sram_wr_wmask),
     .rst_wr_en(1'b0), .rst_wr_addr('0), .rst_wr_data('0), .rst_wr_wmask('0)
   );
 

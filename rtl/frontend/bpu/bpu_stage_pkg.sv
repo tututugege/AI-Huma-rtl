@@ -51,12 +51,27 @@ package bpu_stage_pkg;
   localparam int FTB_VA_BITS       = 38; // stores pc[38:1]; sign-extended bit 38 to [63:39], bit 0 = 0
 
   /* verilator lint_off UNUSEDSIGNAL */
+  // EXP-118 bk54: 0-gate wire permutation {set[10:6], set[3:0], set[5:4]} -> bank = set[5:4]
+  function automatic logic [$clog2(BPU_FTB1_BANKS)-1:0] ftb1_bank_of_set(
+    input logic [$clog2(BPU_FTB1_SETS)-1:0] set_idx
+  );
+    return ($clog2(BPU_FTB1_BANKS))'(set_idx >> 4);
+  endfunction
+
   function automatic logic [$clog2(BPU_FTB1_BANKS)-1:0] s2_bank_of_w(input logic [31:0] w);
-    return ($clog2(BPU_FTB1_BANKS))'(w ^ (w >> $clog2(BPU_FTB1_SETS)));
+    logic [$clog2(BPU_FTB1_SETS)-1:0] s;
+    s = ($clog2(BPU_FTB1_SETS))'(w ^ (w >> $clog2(BPU_FTB1_SETS)));
+    return ftb1_bank_of_set(s);
   endfunction
 
   function automatic logic [$clog2(BPU_FTB1_BANKS)-1:0] s2_bank_of_pc(input logic [XLEN_BITS-1:0] pc);
     return s2_bank_of_w(32'(pc >> SLOT_SHIFT));
+  endfunction
+
+  function automatic logic [11:0] aat_base_tag(input logic [XLEN_BITS-1:0] pc);
+    logic [31:0] w;
+    w = 32'(pc >> SLOT_SHIFT);
+    return 12'(w ^ (w >> 12) ^ (w >> 24));
   endfunction
 
   function automatic logic [FTB_VA_BITS-1:0] sv39_pack(input logic [XLEN_BITS-1:0] pc);
@@ -313,14 +328,111 @@ package bpu_stage_pkg;
     logic [FTB_VA_BITS-1:0] itt_tgt;
   } ah_dir_itt_t;
 
+  // ---- RAS pointers (defined ahead of ck_rf_t) ----
+  typedef struct packed {
+    logic [RASQ_W-1:0]    tosr;
+    logic [RASQ_W-1:0]    tosw;
+    logic [RAS_CNT_W-1:0] cnt;
+  } rptr_t;
+
+  // Compact 78-bit pre-evaluated B0 redirect-recovery prediction (EXP-122 AAT-Lite, Seznec RR-2825 §6):
+  //   valid(1) + base_tag(12) + taken(1) + next(38) + slot(4) + ty(3) + rvc(1) + carried(1)
+  //   + hbits(3) + pc_hbits(3) + blk_hist(11) = 78 bits (fits in existing 4 x 256x140 u_rf_rec: 541b <= 560b!).
+  typedef struct packed {
+    logic                   valid;
+    logic [11:0]            base_tag;
+    logic                   taken;
+    logic [FTB_VA_BITS-1:0] next;
+    logic [UB_SLOT_W-1:0]   slot;
+    logic [2:0]             ty;
+    logic                   rvc;
+    logic                   carried;
+    logic [HSYM_W-1:0]      hbits;
+    logic [HSYM_W-1:0]      pc_hbits;
+    sc_blk_hist_t           blk_hist;
+  } aat_pred_t;
+
+  // E1-V2.2 16x2w pure-FF cold-B0 AAT cache entry for rf_s0_go (taken implicitly 1; pre-stores 3b pc_hbits!)
+  typedef struct packed {
+    logic                   valid;
+    logic [11:0]            base_tag;
+    logic [FTB_VA_BITS-1:0] next;
+    logic [UB_SLOT_W-1:0]   slot;
+    logic [2:0]             ty;
+    logic                   rvc;
+    logic                   carried;
+    logic [HSYM_W-1:0]      hbits;
+    logic [HSYM_W-1:0]      pc_hbits;
+    sc_blk_hist_t           blk_hist;
+  } rf_cache_ent_t; // 77 bits
+
+  localparam int RF_CACHE_SETS  = 16;
+  localparam int RF_CACHE_WAYS  = 2;
+  localparam int RF_CACHE_SET_W = $clog2(RF_CACHE_SETS);
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [RF_CACHE_SET_W-1:0] rf_cache_set_idx(input logic [XLEN_BITS-1:0] pc);
+    logic [31:0] w;
+    w = 32'(pc >> SLOT_SHIFT);
+    return RF_CACHE_SET_W'(w ^ (w >> RF_CACHE_SET_W));
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic rf_cache_ent_t pack_rf_cache_ent(input aat_pred_t a);
+    rf_cache_ent_t e;
+    e.valid    = a.valid;
+    e.base_tag = a.base_tag;
+    e.next     = a.next;
+    e.slot     = a.slot;
+    e.ty       = a.ty;
+    e.rvc      = a.rvc;
+    e.carried  = a.carried;
+    e.hbits    = a.hbits;
+    e.pc_hbits = a.pc_hbits;
+    e.blk_hist = a.blk_hist;
+    return e;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  function automatic aat_pred_t unpack_rf_cache_ent(input rf_cache_ent_t e);
+    aat_pred_t a;
+    a.valid    = e.valid;
+    a.base_tag = e.base_tag;
+    a.taken    = 1'b1;
+    a.next     = e.next;
+    a.slot     = e.slot;
+    a.ty       = e.ty;
+    a.rvc      = e.rvc;
+    a.carried  = e.carried;
+    a.hbits    = e.hbits;
+    a.pc_hbits = e.pc_hbits;
+    a.blk_hist = e.blk_hist;
+    return a;
+  endfunction
+
+  // Slim u_rf_rec checkpoint omitting dead 38b r.top (406b; frees 97b in 560b 4x256x140 budget for 75b aat_pred_t)
+  typedef struct packed {
+    logic [HR_PTR_W-1:0] head;
+    ex_fh0_t             ex_fh0;
+    ex_fh_tag_t          ex_fh_tag;
+    sc_fh_t              sc_fh;
+    bt_fh_t              bt_fh;
+    rptr_t               r;
+    sc_scalar_ck_t       sc;
+  } ck_rf_t;
+
   // ---- Block registers of S1 / S2 stages (single-block 1-Taken) ----
   typedef struct packed {
     logic                   valid;
     logic                   sq;
     logic                   ah_v;
     logic                   ah_hit;
+    logic                   ah_aftb_v;
+    logic                   s0_uftb_hit;
     logic                   s0_aftb_hit;
     logic                   s0_aftb_used;
+    logic                   s0_aat_used;
     logic [AFTB_WAY_W-1:0]  s0_aftb_way;
     logic                   s0_aftb_inv_v;
     logic [AFTB_WAY_W-1:0]  s0_aftb_inv_way;
@@ -482,12 +594,59 @@ package bpu_stage_pkg;
     return r;
   endfunction
 
-  // ---- RAS ----
-  typedef struct packed {
-    logic [RASQ_W-1:0]    tosr;
-    logic [RASQ_W-1:0]    tosw;
-    logic [RAS_CNT_W-1:0] cnt;
-  } rptr_t;
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic ck_rf_t pack_ck_rf(input ck_slim_t c);
+    ck_rf_t r;
+    r.head      = c.head;
+    r.ex_fh0    = c.ex_fh0;
+    r.ex_fh_tag = c.ex_fh_tag;
+    r.sc_fh     = c.sc_fh;
+    r.bt_fh     = c.bt_fh;
+    r.r         = '{tosr: c.r.tosr, tosw: c.r.tosw, cnt: c.r.cnt};
+    r.sc        = c.sc;
+    return r;
+  endfunction
+
+  function automatic ck_t unpack_ck_rf(input ck_rf_t c);
+    ck_t    r;
+    ex_fh_t fh;
+    fh        = unpack_ex_fh_tag(c.ex_fh_tag);
+    fh[0]     = c.ex_fh0;
+    r.h.head  = c.head;
+    r.h.ex_fh = fh;
+    r.h.sc_fh = c.sc_fh;
+    r.h.bt_fh = c.bt_fh;
+    r.r       = '{tosr: c.r.tosr, tosw: c.r.tosw, cnt: c.r.cnt, top: '0};
+    r.sc      = c.sc;
+    return r;
+  endfunction
+
+  function automatic aat_pred_t make_aat_pred(
+    input logic [XLEN_BITS-1:0] base,
+    input pred_t                o,
+    input sc_blk_hist_t         bh
+  );
+    aat_pred_t            p;
+    logic                 is_car;
+    logic [XLEN_BITS-1:0] bpc;
+    p          = '0;
+    p.valid    = 1'b1;
+    p.base_tag = aat_base_tag(base);
+    p.taken    = o.taken;
+    p.next     = o.taken ? sv39_pack(o.next) : '0;
+    p.slot     = o.slot;
+    p.ty       = o.ty;
+    p.rvc      = o.rvc;
+    p.carried  = o.carried;
+    p.hbits    = o.taken ? o.hbits : '0;
+    is_car     = (o.slot == 4'd0) && o.carried;
+    bpc        = is_car ? (base - XLEN_BITS'(SLOT_BYTES))
+                        : (base + XLEN_BITS'({o.slot, 1'b0}));
+    p.pc_hbits = o.taken ? hsym_pc_part(bpc) : '0;
+    p.blk_hist = bh;
+    return p;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // RAS write overlay of one cycle: every path of bpu_spec applies at most one RAS op, so at most one push
   typedef struct packed {
