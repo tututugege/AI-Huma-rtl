@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-26 `rtl/s6a-prf96-rtl`（S6a RV64+Sv39 位分段窄值 INT PRF 顶层互联与 `FLUSH_REG` 头保护）**：
+> - `back_top.sv` 在 `FLUSH_REG` 时钟块中伴随 `rob_flush_q` 增设 12 FF 寄存器：`rob_flush_keep_head_q`（`rob_bcast_flush && !rob_bcast_exception && !rob_bcast_interrupt && !rob_bcast_flush_self`）、`rob_flush_head_idx_q`、`rob_flush_head_flag_q`（保护正常提交的队头冲刷类宽值指令如 `CSR` 读），以及抗活锁标志 `rob_hi_ovf_seen_q` / `rob_hi_ovf_flush_q`（记录本窗口是否发生过 `prf2rob_hi_ovf_vio.valid` 并在 `rob_bcast_flush && rob_bcast_flush_self` 时输出至 `u_ren.rob_bcast_hi_ovf_flush` 触发 1 指令串行重放，零影响 LSU RAW `flush_self`）；
+> - 接通纯 FF 跨模块连线：`u_prf.prf2ren_hi_{low,ge} → u_ren`、`u_ren.ren2prf_reclaim_{valid,preg} → u_prf`、`u_rob.rob_bcast_head_tag_{idx,flag} → u_prf`、`u_prf.prf2rob_hi_ovf_vio → u_rob`（零组合环，全核对外端口不变）。
+
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160 + ISS 预仲裁 2B×4R 浮点读 + 4B×2W_sh_2fpu` 顶层互联）**：
 > - **`iss_rr_reg.sv` 承担浮点 `10R → 2B×4R` ISS 预仲裁**：接收 `iss_src3_lsubyp`、9 路进入 `wb_fp_pipe` 的下拍有效 FP 写回标志/编号（`wb_fp_d_valid/preg[9]`）与 `exu_fdiv_byp_next_v/preg`，在 ISS 末级例化 `prf_fp_bank_arb` 并将 2D 独热字线 `rr_fp_bank_rd_lo/hi`（`2×4×8 + 2×4×10 = 144` FF）、`rr_fp_rd_sel`（`10×(4+1)` 编码或独热）、`rr_fp_rf_cancel[15:11]`（Port 13 恒 0，纯 FF 输出）与 `rr_fp_rf_req_valid[10]` 寄存至 RR 级，彻底移出 RR 关键路径；
 > - **`exu.sv` 汇聚纯 FF `exu_fpu_due_{now,next}_bank[4]` 与 `exu_fdiv_byp_next_v/preg`**：仅统计真实写回 FP 寄存器的 FPU/I2F 单元（`FMA`、`FMISC`、`I2F`、`FDIV`，不含 `AGU`），由纯寄存器直接算出本拍与下拍每写 bank（`dest_preg[1:0]`）FPU 写回个数（`0..2`）经 `back_top.sv` 送入 `u_lsu`，并将下拍存活 `FDIV` 旁路送入 `u_iss_rr`。
@@ -227,6 +231,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`back_top.sv` 在 `FLUSH_REG` 新增 10 FF `rob_flush_{keep_head,head_idx,head_flag}_q` 保护正常提交的冲刷类队头指令 `Hi` 槽，并互联 `u_prf <-> u_ren`（`prf2ren_hi_{low,ge}`、`ren2prf_reclaim_{valid,preg}`）与 `u_prf <-> u_rob`（`rob_bcast_head_tag_{idx,flag}`、`prf2rob_hi_ovf_vio`），对外端口不变。
 - 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` + `Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`back_top.sv` 与 `exu.sv` 透传 4-bit `lsu2exe_wb_uop_is_h`（`u_lsu → u_exu / u_prf`）支持 `flh` 16-bit NaN-boxing；`back_top.sv` 接入 `core_top` → `u_csr` 的 20 路 `hpm_ev_inc[20]` 事件总线，并将 `csr` → `rob` 的 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `hpmcounter3..10`）。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：`iss_rr_reg.sv` 新增 `prf_fp_bank_arb` 实例与浮点读字线/`rd_sel`/`rr_fp_rf_cancel_q[15:11]`/`rr_fp_rf_req_valid`/`rr_src3_lsubyp` 寄存；`exu.sv` 导出纯 FF `exu_fpu_due_{now,next}_bank[4]`（仅统计 `FMA/FMISC/I2F/FDIV`，不含 `AGU`）与 `exu_fdiv_byp_next_v/preg`；`back_top.sv` 接通 `iss2prf_src3_lsubyp`、9 路 FP WB 预判线、`rr_fp_*` 至 `u_prf` 与 `exu_fpu_due_{now,next}_bank` 至 `u_lsu`。
 - 2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）：`back_top.sv` 在 `u_dtlb` 与 `u_lsu` 之间连接 5-bit 内部线网 `mmu2lsu_resp_pa_ovf[LSU_AGU_COUNT]`（对外端口零改动）。

@@ -23,6 +23,7 @@ module ren_ckpt_ctl
   input  logic [ROB_IDX_WIDTH-1:0] dec_redirect_rob_idx,
   // RenLog / handshake interface
   output logic                     walk_active,
+  output logic                     log_empty,        // pure-FF (ren_head_tag_q == ren_tail_tag_q) for S6a throttle
   output logic [N-1:0]             log_prefix_ok,    // monotonic: lanes 0..i fit in RenLog (and not walking)
   output logic [ROB_IDX_WIDTH-1:0] lane_rob_idx [N], // ROB index for each lane (valid prefix)
   output logic [ROB_LINE_NUM-1:0]  rd_base_oh,       // pre-decoded one-hot line select for A-path (no commit dep)
@@ -55,6 +56,7 @@ module ren_ckpt_ctl
   logic [ICW-1:0] ren_tail_tag_q, ren_tail_tag_d;
   logic [IW-1:0]  ren_rob_head, ren_rob_tail;
   logic [N:1]     log_ge_q, log_ge_d;
+  logic           log_empty_q, log_empty_d;
   logic [N:0]     log_ge;
   logic [NK-1:0]  ckpt_valid_q;
   logic [IW-1:0]  ckpt_rob_idx_q [NK];
@@ -74,6 +76,7 @@ module ren_ckpt_ctl
   assign ckpt_count   = ckpt_tail_tag_q - ckpt_head_tag_q;
 
   assign walk_active = walk_active_q;
+  assign log_empty   = log_empty_q;
 
   // ---- RenLog free space (pre-registered log_ge_q) & per-lane ROB indices (shared popcounts) ----
   logic [CW-1:0]  val_before [N];
@@ -315,10 +318,12 @@ module ren_ckpt_ctl
     assign rd_bank_adv[b] = norm_cmt_en & (|b_slot_hit);
   end
 
-  // ---- next head/tail tags & pre-registered log_ge_q (commit_valid & dis_ready both pushed late) ----
+  // ---- next head/tail tags & pre-registered log_ge_q / log_empty_q (commit_valid & dis_ready both pushed late) ----
   logic [ICW-1:0] free_taken_base, free_hold_base, free_mis_d;
-  logic [N:1]     log_ge_taken_c [C+1], log_ge_hold_c [C+1];
+  logic [N:0]     log_ge_taken_c [C+1], log_ge_hold_c [C+1];
+  logic [N:0]     log_ge_taken_p, log_ge_hold_p;
   logic [N:1]     log_ge_taken, log_ge_hold, log_ge_mis;
+  logic           log_empty_taken, log_empty_hold;
 
   assign free_taken_base = ICW'(ROB_NUM) - (tail_taken_cand - ren_head_tag_q);
   assign free_hold_base  = ICW'(ROB_NUM) - (ren_tail_tag_q  - ren_head_tag_q);
@@ -328,13 +333,19 @@ module ren_ckpt_ctl
     logic [ICW-1:0] ft_j, fh_j;
     assign ft_j = free_taken_base + ICW'(j);
     assign fh_j = free_hold_base  + ICW'(j);
+    assign log_ge_taken_c[j][0] = (ft_j == ICW'(ROB_NUM));
+    assign log_ge_hold_c[j][0]  = (fh_j == ICW'(ROB_NUM));
     for (genvar k = 1; k <= N; k++) begin : g_k
       assign log_ge_taken_c[j][k] = (ft_j >= ICW'(k));
       assign log_ge_hold_c[j][k]  = (fh_j >= ICW'(k));
     end
   end
-  ttg_onehot_mux #(.N(C + 1), .W(N)) u_lge_taken (.sel(cmt_n_oh), .data(log_ge_taken_c), .out(log_ge_taken));
-  ttg_onehot_mux #(.N(C + 1), .W(N)) u_lge_hold  (.sel(cmt_n_oh), .data(log_ge_hold_c),  .out(log_ge_hold));
+  ttg_onehot_mux #(.N(C + 1), .W(N + 1)) u_lge_taken (.sel(cmt_n_oh), .data(log_ge_taken_c), .out(log_ge_taken_p));
+  ttg_onehot_mux #(.N(C + 1), .W(N + 1)) u_lge_hold  (.sel(cmt_n_oh), .data(log_ge_hold_c),  .out(log_ge_hold_p));
+  assign log_empty_taken = log_ge_taken_p[0];
+  assign log_ge_taken    = log_ge_taken_p[N:1];
+  assign log_empty_hold  = log_ge_hold_p[0];
+  assign log_ge_hold     = log_ge_hold_p[N:1];
 
   always_comb begin
     for (int k = 1; k <= N; k++) begin
@@ -345,18 +356,22 @@ module ren_ckpt_ctl
       ren_head_tag_d = '0;
       ren_tail_tag_d = '0;
       log_ge_d       = '1;
+      log_empty_d    = 1'b1;
     end else if (mispred) begin
       ren_head_tag_d = ren_head_tag_q;
       ren_tail_tag_d = ren_head_tag_q + {1'b0, br_age} + ICW'(1);
       log_ge_d       = log_ge_mis;
+      log_empty_d    = 1'b0;
     end else if (walk_active_q) begin
       ren_head_tag_d = head_norm_d;
       ren_tail_tag_d = ren_tail_tag_q;
       log_ge_d       = log_ge_hold;
+      log_empty_d    = log_empty_hold;
     end else begin
       ren_head_tag_d = head_norm_d;
       ren_tail_tag_d = normal_tail_tag_d;
-      log_ge_d       = dis_ready ? log_ge_taken : log_ge_hold;
+      log_ge_d       = dis_ready ? log_ge_taken    : log_ge_hold;
+      log_empty_d    = dis_ready ? log_empty_taken : log_empty_hold;
     end
   end
 
@@ -366,6 +381,7 @@ module ren_ckpt_ctl
       ren_head_tag_q  <= '0;
       ren_tail_tag_q  <= '0;
       log_ge_q        <= '1;
+      log_empty_q     <= 1'b1;
       ckpt_valid_q    <= '0;
       ckpt_head_tag_q <= '0;
       ckpt_tail_tag_q <= '0;
@@ -380,6 +396,7 @@ module ren_ckpt_ctl
       ren_head_tag_q  <= ren_head_tag_d;
       ren_tail_tag_q  <= ren_tail_tag_d;
       log_ge_q        <= log_ge_d;
+      log_empty_q     <= log_empty_d;
       ckpt_valid_q    <= mis_ckpt_valid;
       ckpt_head_tag_q <= ckpt_rd_hit ? ckpt_head_tag_q : '0;
       ckpt_tail_tag_q <= mis_ckpt_tail_tag;
@@ -390,6 +407,7 @@ module ren_ckpt_ctl
       ren_head_tag_q  <= ren_head_tag_d;
       ren_tail_tag_q  <= ren_tail_tag_d;
       log_ge_q        <= log_ge_d;
+      log_empty_q     <= log_empty_d;
       ckpt_head_tag_q <= ckpt_head_tag_after_ret;
       ckpt_valid_q    <= ckpt_valid_q & ~retire_slot_mask;
       walk_ptr_q      <= walk_ptr_q + IW'(walk_step);
@@ -399,6 +417,7 @@ module ren_ckpt_ctl
       ren_head_tag_q  <= ren_head_tag_d;
       ren_tail_tag_q  <= ren_tail_tag_d;
       log_ge_q        <= log_ge_d;
+      log_empty_q     <= log_empty_d;
       ckpt_head_tag_q <= ckpt_head_tag_after_ret;
       ckpt_tail_tag_q <= ckpt_tail_tag_q + KCW'(ckpt_wr_en);
       ckpt_valid_q    <= (ckpt_valid_q & ~retire_slot_mask) | (ckpt_wr_en ? (NK'(1) << ckpt_wr_slot) : '0);
@@ -429,6 +448,10 @@ module ren_ckpt_ctl
   a_ctl_cmt_therm: assert property (@(posedge clk) disable iff (!rst_n)
     (commit_valid & (commit_valid >> 1)) == (commit_valid >> 1))
     else $error("[REN_CTL] commit_valid=%b is not a thermometer prefix", commit_valid);
+
+  a_ctl_log_empty_eq: assert property (@(posedge clk) disable iff (!rst_n)
+    log_empty_q == (ren_head_tag_q == ren_tail_tag_q))
+    else $error("[REN_CTL] log_empty_q=%b != (head==tail)", log_empty_q);
 
   for (genvar k = 1; k <= N; k++) begin : g_sva_lge
     a_ctl_log_ge_eq: assert property (@(posedge clk) disable iff (!rst_n)

@@ -8,6 +8,7 @@ module prf
   import isu_pkg::isu_uop_t;
   import exu_ctrl_pkg::xc_inst_t;
   import exu_ctrl_pkg::xc_prf_wb_t;
+  import exu_ctrl_pkg::xc_vio_req_t;
 (
   input  logic                          clk,
   input  logic                          rst_n,
@@ -15,6 +16,13 @@ module prf
   input  logic [ROB_IDX_WIDTH-1:0]      dec_bcast_redirect_rob_idx,
   input  logic                          dec_bcast_redirect_rob_flag,
   input  logic                          rob_bcast_flush,
+  input  logic                          rob_flush_keep_head,
+  input  logic [ROB_IDX_WIDTH-1:0]      rob_flush_head_idx,
+  input  logic                          rob_flush_head_flag,
+  input  logic [ROB_IDX_WIDTH-1:0]      rob_head_tag_idx,
+  input  logic                          rob_head_tag_flag,
+  input  logic [COMMIT_WIDTH-1:0]       ren2prf_reclaim_valid,
+  input  logic [PRF_IDX_WIDTH-1:0]      ren2prf_reclaim_preg [COMMIT_WIDTH],
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: FP ports and AGU src2 do not read INT PRF; src3_lsubyp used in SVA
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_raw_valid,
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_src1_lsubyp,
@@ -57,6 +65,9 @@ module prf
   output logic [LSU_LOAD_WB_WIDTH-1:0]  prf_awake_wake_valid,
   output logic [PRF_IDX_WIDTH-1:0]      prf_awake_wake_preg [LSU_LOAD_WB_WIDTH],
   output logic [ISSUE_WIDTH-1:0]        prf2iss_rf_cancel,
+  output logic                          prf2ren_hi_low,
+  output logic [DECODE_WIDTH:1]         prf2ren_hi_ge,
+  output xc_vio_req_t                   prf2rob_hi_ovf_vio,
   output logic [ISSUE_WIDTH-1:0]        prf2exe_valid,
   output xc_inst_t                      prf2exe_uop [ISSUE_WIDTH],
   output logic [CSR_IDX_WIDTH-1:0]      prf2exe_csr_idx
@@ -77,7 +88,7 @@ module prf
   logic [XLEN_BITS-1:0]      exe_result    [WL];
   logic [XLEN_BITS-1:0]      exe_fresult   [WL];
   logic [ROB_IDX_WIDTH-1:0]  exe_rob_idx   [WL];
-  logic [WL-1:0]             wb_wen_q, wb_int_wen_q;
+  logic [WL-1:0]             wb_wen_q, wb_int_wen_q, wb_is_wide_q;
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: only [WB_LD_BASE +: LSU_LOAD_WB_WIDTH] can be loads
   logic [WL-1:0]             wb_is_load_q;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -159,13 +170,7 @@ module prf
     m[WL - 1] = 1'b1;
     return m;
   endfunction
-  function automatic logic [WL-1:0] wb_ld_rob_mask();
-    logic [WL-1:0] m = '0;
-    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) m[WB_LD_BASE + k] = 1'b1;
-    return m;
-  endfunction
   localparam logic [WL-1:0] WB_INT_RES_MASK = wb_int_res_mask();
-  localparam logic [WL-1:0] WB_LD_ROB_MASK  = wb_ld_rob_mask();
 
   for (genvar l = 0; l < WL; l++) begin : g_wl
     assign exe_valid_vec[l]    = exe2prf[l].valid;
@@ -251,11 +256,11 @@ module prf
     assign int_exu_res[k] = exe2prf[WB_ALU_BASE + k].result;
   end
 
-  // ---- write-back stage (F14b/c: prune dead wb_result_q[10..11] and non-LD wb_rob_idx/flag_q) ----
+  // ---- write-back stage (F14b/c + S6a: pre-register wb_is_wide_q & INT rob_idx/flag on WB_INT_RES_MASK) ----
   prf_wb_pipe #(
     .LANES       (WL),
     .HAS_INT_RES (WB_INT_RES_MASK),
-    .HAS_LD_ROB  (WB_LD_ROB_MASK)
+    .HAS_LD_ROB  (WB_INT_RES_MASK)
   ) u_wb_pipe (
     .clk, .rst_n,
     .flush            (rob_bcast_flush),
@@ -271,23 +276,30 @@ module prf
     .exe_fresult      (exe_fresult),
     .exe_rob_idx      (exe_rob_idx),
     .exe_rob_flag     (exe_rob_flag_vec),
-    .wb_wen_q, .wb_int_wen_q, .wb_is_load_q, .wb_dest_preg_q,
+    .wb_wen_q, .wb_int_wen_q, .wb_is_wide(wb_is_wide_q), .wb_is_load_q, .wb_dest_preg_q,
     .wb_result(wb_result_q), .wb_rob_idx(wb_rob_idx_q), .wb_rob_flag(wb_rob_flag_q)
   );
 
   // ---- register file + write ports (only INT-writing lanes: ALU + LD + last FP port) ----
   localparam int INT_WL = WB_FP_BASE + 1;
-  logic [INT_WL-1:0]        int_wb_wen;
+  logic [INT_WL-1:0]        int_wb_wen, int_wb_is_wide, int_wb_rob_flag;
   logic [PRF_IDX_WIDTH-1:0] int_wb_dest_preg [INT_WL];
   logic [XLEN_BITS-1:0]     int_wb_result    [INT_WL];
+  logic [ROB_IDX_WIDTH-1:0] int_wb_rob_idx   [INT_WL];
   for (genvar l = 0; l < WB_FP_BASE; l++) begin : g_int_wb_lo
     assign int_wb_wen[l]       = wb_int_wen_q[l];
+    assign int_wb_is_wide[l]   = wb_is_wide_q[l];
     assign int_wb_dest_preg[l] = wb_dest_preg_q[l];
     assign int_wb_result[l]    = wb_result_q[l];
+    assign int_wb_rob_idx[l]   = wb_rob_idx_q[l];
+    assign int_wb_rob_flag[l]  = wb_rob_flag_q[l];
   end
   assign int_wb_wen[WB_FP_BASE]       = wb_int_wen_q[WL - 1];
+  assign int_wb_is_wide[WB_FP_BASE]   = wb_is_wide_q[WL - 1];
   assign int_wb_dest_preg[WB_FP_BASE] = wb_dest_preg_q[WL - 1];
   assign int_wb_result[WB_FP_BASE]    = wb_result_q[WL - 1];
+  assign int_wb_rob_idx[WB_FP_BASE]   = wb_rob_idx_q[WL - 1];
+  assign int_wb_rob_flag[WB_FP_BASE]  = wb_rob_flag_q[WL - 1];
 
   // ---- 4-Bank x 4R/bank INT PRF arbitration, banked read, and bypass ----
   logic [INT_WL-1:0]       int_wb_hits  [N_INT_RD];
@@ -335,6 +347,15 @@ module prf
     .req_ok      (rf_req_ok)
   );
 
+  logic                     hi_ovf_valid;
+  logic [ROB_IDX_WIDTH-1:0] hi_ovf_rob_idx;
+  logic                     hi_ovf_rob_flag;
+  assign prf2rob_hi_ovf_vio = '{
+    valid:    hi_ovf_valid,
+    rob_idx:  hi_ovf_rob_idx,
+    rob_flag: hi_ovf_rob_flag
+  };
+
   prf_regfile #(
     .LANES        (INT_WL),
     .NREG         (PRF_NUM),
@@ -343,12 +364,31 @@ module prf
     .PRE_IN_RANGE (1'b1)
   ) u_regfile (
     .clk, .rst_n,
-    .wb_wen       (int_wb_wen),
-    .wb_dest_preg (int_wb_dest_preg),
-    .wb_result    (int_wb_result),
-    .bank_rd_lo   (bank_rd_lo),
-    .bank_rd_hi   (bank_rd_hi),
-    .bank_rd_data (bank_rd_data)
+    .rob_flush_q                (rob_bcast_flush),
+    .rob_flush_keep_head_q      (rob_flush_keep_head),
+    .rob_flush_head_idx_q       (rob_flush_head_idx),
+    .rob_flush_head_flag_q      (rob_flush_head_flag),
+    .rob_head_idx_q             (rob_head_tag_idx),
+    .rob_head_flag_q            (rob_head_tag_flag),
+    .dec_bcast_mispred          (dec_bcast_mispred),
+    .dec_bcast_redirect_rob_idx (dec_bcast_redirect_rob_idx),
+    .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
+    .reclaim_valid              (ren2prf_reclaim_valid),
+    .reclaim_preg               (ren2prf_reclaim_preg),
+    .wb_wen                     (int_wb_wen),
+    .wb_is_wide                 (int_wb_is_wide),
+    .wb_dest_preg               (int_wb_dest_preg),
+    .wb_result                  (int_wb_result),
+    .wb_rob_idx                 (int_wb_rob_idx),
+    .wb_rob_flag                (int_wb_rob_flag),
+    .bank_rd_lo                 (bank_rd_lo),
+    .bank_rd_hi                 (bank_rd_hi),
+    .bank_rd_data               (bank_rd_data),
+    .hi_low_q                   (prf2ren_hi_low),
+    .hi_ge_q                    (prf2ren_hi_ge),
+    .hi_ovf_valid               (hi_ovf_valid),
+    .hi_ovf_rob_idx             (hi_ovf_rob_idx),
+    .hi_ovf_rob_flag            (hi_ovf_rob_flag)
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,

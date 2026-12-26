@@ -9,6 +9,20 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 # prf 设计文档
 
+> **2026-12-26 `rtl/s6a-prf96-rtl`（S6a：RV64+Sv39 位分段窄值 INT PRF `256×40b Lo + 4B×20 Local + 12 Shared = 92×24b Hi` 整核默认落地）**：
+> - **为什么选用混合 `4B×20 Local + 12 Shared = 92×24b`（而非平铺 `1×96` 共享池）**：
+>   - 12nm 实测预研对比显示：平铺 `1×96` 共享池需 `7b hi_idx` 与 `16 × 96:1 × 24b` 读多路器，不仅把组合面积优势腰斩（Yosys 12nm Comb 仅 `-5.2k µm²` vs 基线 `52.9k`），还将给 `RR` 路径引入 `~+120–180 ps` 退化；
+>   - 混合 `4B×20 Local + 12 Shared = 92×24b` 使每个 bank 可达槽位数恰好为 `L + S = 20 + 12 = 32 > 31` 架构 GPR（**数学严格零死锁**、`5b hi_idx`、`46b` Lo+Meta 窄阵列、`2 × (4:1→4:1) → 3:1` 平衡 32:1 Hi 读多路器与原 16:1 同深），12nm Yosys Comb 降至 `40.8k µm²`（`-12.0k µm²`，优于原 `4×16` 原型的 `41.3k`）同时保留 92 槽总容量与 12 槽单 bank 突发溢出缓冲；
+> - **零瓶颈正式写路径（v2 消除原型 `reg2reg -0.30 ns` 与 v1 `RR -0.60 ns` 抢占）**：
+>   - `prf_wb_pipe.sv` 在锁存 `exe_result` 的同时预计算并寄存 11-bit `wb_is_wide_q`（纯 25-bit 符号扩展比较 `res[63:40] != {24{res[39]}}`，零依赖 `flush`/`mispred`），并将 `HAS_LD_ROB` 扩展至全部 11 路整数写通道（`WB_INT_RES_MASK`）输出 `wb_rob_idx_q/flag_q`；
+>   - `prf_regfile.sv` 在 WB 级采用**零 XOR 单调温度计 `pick2`**（每 bank 最多 `PRF_HI_BWR_PORTS = 2` 路本地宽写 + 溢出共享池 `PRF_HI_SWR_PORTS = 2` 路/拍，严格低口优先）与**并行 LSB+MSB `ttg_first_set`**（`0-XOR` 选空闲槽）；极少数溢出通道经 **1 级并行两两年龄矩阵**（基于纯 FF `wb_rob_tag` 预计算，取代 4 级串行锦标赛树）输出最老 `prf2rob_hi_ovf_vio` 触发 ROB `flush_self` 重放，零 WB 反压；
+>   - **精确生命周期与 SVA 守恒**：提交晋升由 ROB 原始纯 FF `rob_head_tag_idx/flag` 驱动；误预测（`dec_bcast_mispred`）与全局冲刷（`rob_flush_q`，按 `rob_flush_keep_head` 保留提交态冲刷头指令）即时回收推测槽；架构旧映射 `old_dest_preg` 由 `ren` 纯 FF `ren2prf_reclaim_valid/preg`（经 `ren_arch_cnt` 兼容 move elimination）回收；内置 `ifndef SYNTHESIS` SVA 逐拍核验 `popcount(all_free) + live_hi == 92`、`hi_idx` 双射唯一性、无双重释放、无 `p0` 写宽；
+>   - **零死锁解耦 Rename 节流**：`prf_regfile.sv` 直接从纯 FF `loc_free_q[0..3]` 与 `sh_free_q` 计算 `min_b(loc_free_cnt[b]) + sh_free_cnt` 并寄存输出 `prf2ren_hi_low`（`< 8`）与 `prf2ren_hi_ge[8:1]` 至 `ren`（彻底斩断 WB/reclaim/mispred 到 `hi_ge_q` 的跨路径耦合；后端非空且 `hi_low` 时暂停整数目的重命名，后端空时放行 `min_reach_free >= 1` 条，100% 对齐 `trace-model` `Exu::comb_hi_state / seq`）；
+> - **12nm 商用工艺真实 DC（4C 标准 `compile_ultra` + DRC，`0.667 ns`，`ULVT=0`，`CHAR_TCL_MISSES=0`，对比归档 `prf_fp160_base` `107,464.63 µm²`）**：
+>   - 总面积 **`107,464.63 → 101,268.82 µm²`**（**`-6,195.81 µm²` / `-5.77%`**；INT 侧 `81,700.88 → 75,714.40 µm²` **`-7.33%`**，其中 `u_fp` `25,763.75 → 25,554.42 µm²`）、FF **`27,633 → 26,286`**（**`-1,347` FF**）、时钟引脚电容 **`16.3489 → 15.8673 pF`**（`-2.95%`）、总功耗 **`145.25 → 137.44 mW`**（**`-7.81 mW` / `-5.38%`**，INT 侧 `-8.17%`）；
+>   - 时序与 DRC：**`RR` 路径 `iss2prf_rf_req_valid → prf2exe_uop` 严格 `-0.46 → -0.46 ns`（`1.04 ns`，`0 ps` 退化，Lo bit 2 与 Hi bit 62 同拍到达！）**、整块 WNS **`-0.65 → -0.62 ns`（`+30 ps` 改善，仍位于未改动 `exe2prf[1]` EXU 旁路，CPL `0.25 ns` / 4 级）**、`prf2rob_hi_ovf_vio` `-0.45 ns`、`hi_ge_q` `-0.41 ns`（RVT 最小尺寸省面积）、`hi_meta_q` `-0.37 ns`、`hi_recl` `-0.24 ns`、`rfq→exe` `-0.12 ns`、**DRC `0 / 0`**；
+>   - **验证**：`doc_lint` 0 错、`lint.sh`（42 目录+`lint_chip`+`lint_soc`）0 告警、`tests/s6a_prf_eq`（100,005 拍 `sim+--assert` SVA + 100,005 拍 `-DSYNTHESIS` + 4/4 FI）PASS、`tests/w5b_prf_eq`（50k×2）PASS、整核 8T `core_tb`（`FM+PMU+SVA+ASSERT+XINIT`）`fm_gate` **92/92 PASS 且 0 周期差**（含新增 `s6a_wide_stress` 4,969 拍零活锁）；225 切片宽值敏感 SPEC06/17 实测（vs `main@38e8803`）估算全集 **SPEC06 `-0.038%` / SPEC17 `-0.008%`**。
+
 > **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 `std0_borrow` 借口与 `STD0` AMO `src1` 读口复用）**：
 > - `AMO.RMW` 迁移至 LSU `lp_amo` 后，`STD0` 不再读 `src1`；`iss_rr_reg.sv`、`back_top.sv`、`prf.sv` 彻底删除 `rr_std0_borrow` / `iss2prf_std0_borrow` / `std0_borrow_s1` 全部端口、寄存器、旁路复用与 SVA；`R_STD1`（请求者 18）直连 `STD1`（口 12）的 `src2`，`STD0`/`STD1` `src1_rdata` 恒为 0。
 
@@ -74,7 +88,7 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 | 项 | 值（常量） |
 | --- | --- |
-| 整数物理寄存器 | `PRF_NUM = 256`，每个 `XLEN_BITS = 64` 位 |
+| 整数物理寄存器 | `PRF_NUM = 256` 位分段存储：`256 × 40b` Lo + `256 × 6b` Hi 元数据（`{hi_valid, hi_idx[4:0]}`）+ 混合 Hi 池 `4B × 20 Local + 12 Shared = 92 × 24b`（`PRF_LO_BITS=40`, `PRF_HI_LOCAL_NUM=20`, `PRF_HI_SHARED_NUM=12`, `PRF_HI_REACH_NUM=32`, `PRF_HI_POOL_NUM=92`, `PRF_HI_BWR_PORTS=2`, `PRF_HI_SWR_PORTS=2`, `PRF_HI_THRESH=8`） |
 | 浮点物理寄存器 | `FPRF_NUM = 160`，每个 `FW = FLEN = 64` 位；浮点寄存器的编号从 `FP_TAG_BASE = 256` 起，和整数寄存器共用一个编号空间 `TAG_NUM = 416`，编号宽 `PRF_IDX_WIDTH = 9` |
 | 写回通道数 | `WB_LANES = 13`（`ttg_cfg_pkg`，由模型 `config.h` 的 `WB_*` 生成）：通道 `WB_ALU_BASE = 0`..5 是 ALU 口 0..5，`WB_LD_BASE = 6`..9 是 4 路 load 写回（含 SC），`WB_FP_BASE = 10`..12 是浮点口 13..15。STA / STD / BR 口不写寄存器，没有通道。由于仅末浮点口 15 允许 FP→INT 写回（通道 `12 = WB_LANES - 1`），整数寄存器堆写口 `INT_WL = WB_FP_BASE + 1 = 11`（通道 0..9 + 通道 12）；浮点寄存器堆为 `4-Bank × 2W/bank` 共享写口（`FPRF_WR_BANK_NUM = 4`、`FPRF_WR_BANK_PORTS = 2`、`FPRF_FPU_WR_PORTS = 2`，由 4 路 FP load + 2 路压缩 FPU 写回按 `fp_idx[1:0]` 压缩，见 5.1） |
 | 发射通道数（读侧） | `NIP = ISSUE_WIDTH = 16`：与 16 个物理发射口一一对应 |
@@ -96,7 +110,8 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 | 入 | `exe2prf [WB_LANES]`（`xc_prf_wb_t`：`valid`、`dest_preg`、`result`、`fresult`、`dest_en`、`rob_idx / rob_flag`、`op` 等） | 写回总线（按通道编号），进写回级；其中 ALU 通道 0..5 同拍也作 EXU 级旁路源（由 `src*_byp` 独热选），FDIV 通道作浮点 EXU 级旁路源 |
 | 入 | `lsu_byp_valid / dest_preg / result / is_w / is_h [LSU_LOAD_WB_WIDTH]` | LSU 的 load 写回请求作旁路源（`back_top.sv` 里由 `lsu2exe_wb_uop_*` 生成），总是开（无开关）；`is_w` / `is_h` 供 `fp_load_data` 完成 `flw` / `flh` NaN-boxing |
 | 入 | `ftq_prf_pc_resp_{pc, pred_taken, is_rvc, next_pc} [FTQ_PRF_PC_PORT_NUM]` | FTQ 的回答 |
-| 入 | `dec_bcast_{mispred, redirect_rob_idx, redirect_rob_flag}`、`rob_bcast_flush` | 误预测（按 ROB 号杀掉更年轻的写回）、全局 flush（经 `rob_flush_q` 晚一拍，docs/FLUSH_REG.md） |
+| 入 | `dec_bcast_{mispred, redirect_rob_idx, redirect_rob_flag}`、`rob_bcast_flush`、`rob_flush_keep_head`、`rob_flush_head_{idx,flag}`、`rob_head_tag_{idx,flag}`、`ren2prf_reclaim_{valid,preg}` | 误预测、全局 flush（经 `FLUSH_REG` 晚一拍及 `keep_head`/头标签）、ROB 提交头标签（晋升非推测 Hi 槽）、`ren` 纯 FF 架构旧 `old_dest_preg` 回收（回收 Hi 槽） |
+| 出 | `prf2ren_hi_low`、`prf2ren_hi_ge[DECODE_WIDTH:1]`、`prf2rob_hi_ovf_vio` | 纯 FF Hi 池可达空闲槽节流反馈至 `ren`，及 WB 级 Hi 池溢出最老指令 `flush_self` 违例请求至 `rob` |
 | 出 | `prf2exe_valid`、`prf2exe_uop`（`xc_inst_t`）`[ISSUE_WIDTH]` | 发射结果透传，加上读出的 `src1_rdata`、`src2_rdata`、`fsrc1..3`，以及口 0、2、13、14 的 `pc`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc`（其他口为 0） |
 | 出 | `prf2exe_csr_idx` | 口 0 的 `csr_idx` |
 | 出 | `ftq_prf_pc_req_{ftq_idx, ftq_offset} [FTQ_PRF_PC_PORT_NUM]` | 向 FTQ 要 pc（没有 valid：FTQ 每拍都读，口只在需要 pc 时用回答） |
@@ -117,14 +132,14 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `prf.sv` | 836 | 顶层：端口适配、按口需求生成 19 路整数逻辑读请求与旁路实例、接入 `prf_bank_arb`（`4B×4R=16`）、筛选 `INT_WL = 11` 路写回整数侧、浮点 10 逻辑读口（裁去口 15 `fsrc3`）与 `4B×2W` 写回压缩、合并 INT/FP `prf2iss_rf_cancel`、pc 口接线 |
-| `prf_wb_pipe.sv` | 95 | `WB_LANES = 13` 通道写回级寄存器 |
-| `prf_regfile.sv` | 123 | 整数寄存器堆：4 个 64 项 bank × 4 读口（`BANK_TOT = 16` 个 `64:1` 读口），11 路窄写口内部 `2×(4→16)` 分解预译码写入 |
-| `prf_bypass.sv` | 112 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较（`wb_data` 与 `rf_data` 隔离），物理 bank 读口 `RF_N = 16` 路独热选择 |
+| `prf.sv` | 850 | 顶层：端口适配、按口需求生成 19 路整数逻辑读请求与旁路实例、接入 `prf_bank_arb`（`4B×4R=16`）、筛选 `INT_WL = 11` 路写回整数侧、浮点 10 逻辑读口（裁去口 15 `fsrc3`）与 `4B×2W` 写回压缩、合并 INT/FP `prf2iss_rf_cancel`、pc 口接线 |
+| `prf_wb_pipe.sv` | 108 | `WB_LANES = 13` 通道写回级寄存器（含 11-bit 预寄存宽值判别 `wb_is_wide_q` 与全 11 路整数 `wb_rob_idx_q/flag_q`） |
+| `prf_regfile.sv` | 788 | S6a 位分段整数寄存器堆：`256×46b`（40b Lo + 6b Hi meta）4B×4R 主阵列 + `4B×20 Local + 12 Shared = 92×24b` 混合 Hi 池、零 XOR 温度计 `pick2` + 并行 LSB/MSB `ttg_first_set`、`2×(4:1→4:1)→3:1` 平衡 32:1 读多路器、提交晋升/误预测冲刷/`ren` 回收、纯 FF 解耦 `hi_low_q/hi_ge_q`、1 级并行两两年龄矩阵最老溢出选择及完整守恒 SVA |
+| `prf_bypass.sv` | 110 | 一个读口的旁路选择：EXU 级 6 路按独热直选（无比较），写回级 `INT_WL = 11` 路和 LSU 4 路按编号比较（`wb_data` 与 `rf_data` 隔离），物理 bank 读口 `RF_N = 16` 路独热选择 |
 | `prf_fp.sv` | 182 | 浮点寄存器堆（`160 × 64` 平铺 `reg_file_q`）：`2B×4R` 分 bank 读（直收 `iss_rr_reg` 寄存 `8×10` 2D 独热字线）、`4B×2W` 分 bank 写（`8×5` 因子化译码、`2:1` 写 mux/FF）、同写 bank 2 路 WB 旁路 + 5 路实时旁路（`FDIV` + 4 `lsu_byp`） |
 | `prf_fp_bank_arb.sv` | 277 | 浮点 `10R → 2B×4R` 预仲裁器（例化于 `iss_rr_reg`）：7 比较器同 uop 去重 + 零 XOR/XNOR 单调温度计 Sklansky 前缀树（`K=4`，`FP0` 永不取消）+ `8×10` 2D 行字线预译码 |
 | `prf_awake.sv` | 31 | load 唤醒（直连 `WB_LD_BASE +: LSU_LOAD_WB_WIDTH`） |
-| `prf_bank_arb.sv` | 422 | 4-Bank × 4R/bank 整数 PRF 仲裁器（`K==3/4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树 + 17 比较器分区去重（6 ALU 同 uop + 10 AGU 组内 + 1 STD 组内）+ 直连 `req_ok`） |
+| `prf_bank_arb.sv` | 579 | 4-Bank × 4R/bank 整数 PRF 仲裁器（`K==3/4` 零 XOR/XNOR 单调温度计 Sklansky 前缀树 + 17 比较器分区去重（6 ALU 同 uop + 10 AGU 组内 + 1 STD 组内）+ 直连 `req_ok`） |
 
 状态：整数寄存器堆 `reg_file_q[PRF_NUM]`（256 项，复位全 0）；浮点寄存器堆 `reg_file_q[FPRF_NUM]`（160 项）；写回级每通道 `wb_wen_q`、`wb_is_load_q`、`wb_dest_preg_q`（`PRF_IDX_WIDTH = 9` 位）、`wb_result_q`（64 位）、`wb_rob_idx_q / wb_rob_flag_q` 和浮点的 `wb_fres_q`（64 位）。
 
@@ -197,10 +212,11 @@ RTL 与模型保持一致的细节：
 
 ## 9. 参数与开关速查
 
-`PRF_NUM`、`FPRF_NUM`、`FPRF_RD_BANK_NUM`、`FPRF_RD_BANK_PORTS`、`FPRF_WR_BANK_NUM`、`FPRF_WR_BANK_PORTS`、`FPRF_FPU_WR_PORTS`、`FP_TAG_BASE`、`TAG_NUM`、`PRF_IDX_WIDTH`、`ISSUE_WIDTH`、`TOTAL_FU_COUNT`、`LSU_LOAD_WB_WIDTH`、`LSU_SDU_COUNT`、`FTQ_PRF_PC_PORT_NUM`、`LSU_AGU_SHARED`、`IQ_*_PORT_BASE`、`ALU_NUM`、`BRU_NUM`（`ttg_cfg_pkg`）；`FW`、`FLEN`（`fp_pkg`）。没有开关（F/D 与 LSU 旁路总是开）。
+`PRF_NUM`、`PRF_LO_BITS`、`PRF_HI_LOCAL_NUM`、`PRF_HI_SHARED_NUM`、`PRF_HI_REACH_NUM`、`PRF_HI_POOL_NUM`、`PRF_HI_BWR_PORTS`、`PRF_HI_SWR_PORTS`、`PRF_HI_THRESH`、`FPRF_NUM`、`FPRF_RD_BANK_NUM`、`FPRF_RD_BANK_PORTS`、`FPRF_WR_BANK_NUM`、`FPRF_WR_BANK_PORTS`、`FPRF_FPU_WR_PORTS`、`FP_TAG_BASE`、`TAG_NUM`、`PRF_IDX_WIDTH`、`ISSUE_WIDTH`、`TOTAL_FU_COUNT`、`LSU_LOAD_WB_WIDTH`、`LSU_SDU_COUNT`、`FTQ_PRF_PC_PORT_NUM`、`LSU_AGU_SHARED`、`IQ_*_PORT_BASE`、`ALU_NUM`、`BRU_NUM`（`ttg_cfg_pkg`）；`FW`、`FLEN`（`fp_pkg`）。没有开关（F/D 与 LSU 旁路总是开）。
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF `256×40b Lo + 4B×20 Local + 12 Shared = 92×24b Hi`）：`prf_wb_pipe.sv` 预寄存 11-bit `wb_is_wide_q` 并为全 11 路整数通道保留 `wb_rob_idx/flag_q`；`prf_regfile.sv` 正式落地混合 `4B×20+12=92×24b` Hi 池（每 bank 可达 `32 > 31` 零死锁、`5b hi_idx`、零 XOR 温度计 `pick2` + 并行 LSB/MSB `ttg_first_set`、`2×(4:1→4:1)→3:1` 读多路器、提交晋升/误预测/冲刷/`ren` 回收、1 级并行两两年龄矩阵最老溢出 `flush_self`、基于纯 FF `loc_free_q/sh_free_q` 的解耦 `hi_low_q/hi_ge_q` 节流与 `popcount(free)+live==92` 守恒 SVA）；`prf.sv` 接入 `ren`/`rob`/`back_top` 闭环信号，与 `trace-model` `exp/s6a-prf96-rtl` 逐拍对齐（`lint` 42 目录 0、`s6a_prf_eq` 100k+4FI、`fm_gate` 92/92 0 周期差；12nm 4C Tier 2c DC `CHAR_TCL_MISSES=0`：`107,464.63 → 101,268.82 µm²` `-5.77%`、`-1,347` FF、`-7.81 mW`、`RR -0.46→-0.46 ns` `0 ps`、WNS `-0.65→-0.62 ns`、DRC `0/0`）。
 - 2026-12-26（`rtl/lp-amo`，Candidate 2）：删除 `iss_rr_reg`/`back_top`/`prf` 中的 `std0_borrow`（`STD0` AMO `src1` 借用 `STD1` 读口多路器、取消条件与断言），`R_STD1` 纯直连口 12 `src2`。
 - 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展）：`prf.sv` 新增 `lsu_byp_is_h[LSU_LOAD_WB_WIDTH]` 接入 `fp_load_data` 支持 `flh` 旁路 16-bit NaN-boxing，并将 F14a `ld_box_q[4]` 扩展为 `ld_box_w_q[4]` + `ld_box_h_q[4]`（+4 FF）以无损还原 `flh`（高 48 位全 1）与 `flw`（高 32 位全 1）经 `EXP-121` 4B×2W 写回至 `prf_fp`。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 旗舰 `FPRF=160 + 11R→10R + ISS 预仲裁 2B×4R + 4B×2W_sh_2fpu`）：① 随 `make cfg` 将 `FPRF_NUM` 扩至 160、`TAG_NUM = 416`（`PRF_IDX_WIDTH = 9` 不变），裁去口 15 死口 `fsrc3`（`NRD: 11 → 10`，增 `!uop[15].src3_en` SVA）；② 新增 `prf_fp_bank_arb.sv`（`10R → 2B×4R`，7 比较器同 uop 去重 + 零 XOR 温度计 Sklansky 前缀树 `K=4` + `8×10` 2D 独热字线）并于 `iss_rr_reg` 内在 ISS 末级预仲裁寄存，使 RR 级从纯 FF 字线与纯 FF `prf2iss_rf_cancel[15:11]` 启动（`FP0` 恒不取消，`STD0/1` 干净相或 INT/FP cancel）；③ `prf.sv` 按写 bank `fp_idx[1:0]` 过滤 FP load（`>= FP_TAG_BASE`）与 2 路压缩 FPU 写回并经 `ttg_pick_k(6,2)` 压为 `4B×2W`；`prf_fp.sv` 保留平铺 `reg_file_q[160]`，改为 `2B×4R` 分 bank 读 + `4B×2W` 分 bank 写（`8×5` 译码、`2:1` 写 mux/FF）+ 同写 bank 2 路 WB 旁路（`60 → 20` 比较器）与 `fu_hits > wb_hits > rf_data` 优先级；新增 `tests/fp160_banked_eq/` 随机等价与故障注入测试及全套 SVA 断言。

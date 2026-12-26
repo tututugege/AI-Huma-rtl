@@ -17,7 +17,9 @@ module rob_core
   import ttg_sram_pkg::*;
   import rob_pkg::*;
   import ftq_ibuf_pkg::FTQ_PC_BANKS;
-(
+#(
+  parameter int NVIO = LSU_STA_COUNT
+) (
   input  logic                       clk,
   input  logic                       rst_n,
   input  logic [SRAM_SWEEP_AW-1:0]   rst_sw_addr,
@@ -49,7 +51,7 @@ module rob_core
   input  logic [ROB_XLEN-1:0]        dis_trap_val [ROB_BANK_NUM],
   input  rob_entry_t                 dis_uop [ROB_BANK_NUM],
   input  rob_wb_t                    wb [ROB_WB_WIDTH],
-  input  rob_vio_t                   vio_req [LSU_STA_COUNT],
+  input  rob_vio_t                   vio_req [NVIO],
   // rob2dis
   output logic                       rob2dis_stall,
   output logic                       rob2dis_empty,
@@ -87,6 +89,8 @@ module rob_core
   output logic [ROB_XLEN-1:0]            bcast_pc,
   output logic [ROB_IDX_WIDTH-1:0]   bcast_head_rob_idx,
   output logic                       bcast_head_valid,
+  output logic [ROB_IDX_WIDTH-1:0]   bcast_head_tag_idx,
+  output logic                       bcast_head_tag_flag,
   output logic [ROB_IDX_WIDTH-1:0]   bcast_head_incomplete_rob_idx,
   output logic                       bcast_head_incomplete_valid,
   // ftq_pc_req
@@ -164,9 +168,9 @@ module rob_core
   rob_event_t      wb_ev       [ROB_WB_WIDTH];
   logic [NB-1:0]   wb_bank_oh  [ROB_WB_WIDTH];
   logic [NL-1:0]   wb_line_oh  [ROB_WB_WIDTH];
-  logic [NB-1:0]   vio_bank_oh [LSU_STA_COUNT];
-  logic [NL-1:0]   vio_line_oh [LSU_STA_COUNT];
-  logic [LSU_STA_COUNT-1:0] vio_valid, vio_flag;
+  logic [NB-1:0]   vio_bank_oh [NVIO];
+  logic [NL-1:0]   vio_line_oh [NVIO];
+  logic [NVIO-1:0] vio_valid, vio_flag;
 
   rob_wb_decode u_wb_decode (.wb(wb), .wb_ev(wb_ev));
 
@@ -175,7 +179,7 @@ module rob_core
       for (int b = 0; b < NB; b++) wb_bank_oh[p][b] = wb[p].valid && (wb[p].rob_idx[BW-1:0] == BW'(b));
       for (int l = 0; l < NL; l++) wb_line_oh[p][l] = (wb[p].rob_idx[IW-1:BW] == LW'(l));
     end
-    for (int v = 0; v < LSU_STA_COUNT; v++) begin
+    for (int v = 0; v < NVIO; v++) begin
       vio_valid[v] = vio_req[v].valid;
       vio_flag[v]  = vio_req[v].rob_flag;
       for (int b = 0; b < NB; b++) vio_bank_oh[v][b] = (vio_req[v].rob_idx[BW-1:0] == BW'(b));
@@ -284,6 +288,8 @@ module rob_core
   );
   assign bcast_head_incomplete_valid   = head_incomplete_valid_q;
   assign bcast_head_incomplete_rob_idx = head_incomplete_rob_idx_q;
+  assign bcast_head_tag_idx  = head_w;
+  assign bcast_head_tag_flag = hflag_w;
   always_comb begin
     rob2dis_stall      = |(bank_in & bank_flush);
     ftq_req_ftq_idx    = w_uop[0].ftq_idx;
@@ -389,15 +395,15 @@ module rob_core
 
   // ---- storage (8 dedicated rob_bank modules, each holding 32 rob_entry + local 32:1 one-hot read mux) ----
   for (genvar b = 0; b < NB; b++) begin : g_bank
-    logic [ROB_WB_WIDTH-1:0]  wb_bhit;
-    logic [LSU_STA_COUNT-1:0] vio_bhit;
+    logic [ROB_WB_WIDTH-1:0] wb_bhit;
+    logic [NVIO-1:0]         vio_bhit;
     for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
       assign wb_bhit[p] = wb_bank_oh[p][b];
     end
-    for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
+    for (genvar v = 0; v < NVIO; v++) begin : g_vioh
       assign vio_bhit[v] = vio_bank_oh[v][b];
     end
-    rob_bank u_bank (
+    rob_bank #(.NVIO(NVIO)) u_bank (
       .clk(clk), .rst_n(rst_n), .flush(flush_w),
       .bank_we(bank_we[b]), .bank_line(bank_line[b]), .bank_uop(bank_uop[b]),
       .bank_fire_is_flush(bank_fire_is_flush[b]), .bank_fire_is_alone(bank_fire_is_alone[b]),

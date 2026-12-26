@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-26 `rtl/s6a-prf96-rtl`（S6a RV64+Sv39 位分段窄值 INT PRF 保守 Rename 节流与 `Hi` 槽回收连线）**：
+> - `ren_ckpt_ctl.sv` 新增 0 级纯 FF 输出 `log_empty`（`log_empty_q == (ren_head_tag_q == ren_tail_tag_q)`，并行随 `log_ge_*_c` 预计算，不增加 `dis_ready`/`commit_valid` 组合深度，附 SVA `a_ctl_log_empty_eq`）；
+> - `ren_core.sv` / `ren.sv` 新增纯 FF 输入 `prf2ren_hi_low`、`prf2ren_hi_ge[DECODE_WIDTH:1]` 与 `rob_bcast_hi_ovf_flush`，在 `u_alloc` 前叠加 1 级门 `hi_ge = !prf2ren_hi_low ? '1 : (log_empty ? prf2ren_hi_ge : '0)`、`int_free_ge = free_ge & {hi_ge, 1'b1}`（当 `Hi` 池可达余量 `< PRF_HI_THRESH = 8` 且后端非空时保守暂停整数目的分配，后端为空时放行最多 `min_reach_free >= 1` 条，数学零死锁）；并增设 1-FF 抗活锁锁存器 `hi_replay_1_q`（在 `rob_bcast_hi_ovf_flush` 置 1、于首条提交或常规冲刷清 0，置 1 期间将 `ren_log_ok` 门控为 `{7'b0, log_empty}` 串行发射 1 条队头指令至空后端，数学消除慢速宽写回指令如 `divu` 被年轻指令持续抢占 `Hi` 槽导致的 `flush_self` 活锁）；同步导出纯 FF `ren2prf_reclaim_valid = free_q` 与 `ren2prf_reclaim_preg = reclaim_preg_q` 驱动 `u_prf` 架构态 `Hi` 槽回收；
+> - **12nm 商用工艺真实 DC（4C 标准 `compile_ultra` + DRC，`0.667 ns`，`ULVT=0`，`CHAR_TCL_MISSES=0`，对比 `lp_amo_dc/out_ren_new` `51,026.42 µm²`）**：面积 **`51,026.42 → 51,118.28 µm²`**（**`+91.86 µm²` / `+0.18%`**，Leaf `162,232 → 160,772`）、WNS **`-0.42 → -0.42 ns`（`0 ps`）**、reg2reg **`-0.38 → -0.38 ns`（`0 ps`）**、CPL `0.03 → 0.02 ns`、TNS **`-3,318.83 → -3,153.28 ns`（`+165.55 ns` 改善）**、新增 `prf2ren_hi_*` 最差输入路径 `-0.36 ns`（快于 WNS `60 ps`）、DRC `1/1` 与基线一致（数据路径 0）。
+
 > **2026-12-26 `rtl/lp-amo`（Candidate 2 删除伪寄存器 `areg=32`：`RAT_NUM 33→32`、`AREG_IDX_WIDTH 6→5`、`CNT_W 6→5`）**：
 > - 随着 `AMO.RMW` 迁移至 LSU Post-STQ `lp_amo` 引擎，IDU 不再为 `rd == x0` 生成伪寄存器 `areg=32`；`make cfg` 同步 `AREG_IDX_WIDTH = 5`、`ren_pkg::RAT_NUM = ARF_NUM = 32`（整数初始空闲物理寄存器 `256 - 32 = 224`），整数 RAT/ArchRAT/Checkpoints/S1 独热译码均由 33 项缩至标准 32 项（5→32 译码、`ren_log` 每项缩 1-bit）；
 > - `ren_arch_cnt.sv` 对 `p == 0` 跳过计数与回收（`x0` 永久绑定 `p0`，其余任意非零物理寄存器至多被 `x1..x31` 中 31 项引用），将 `CNT_W` 由 6-bit 缩至 `$clog2(RAT_NUM) = 5` 位（净省 256+ FF），并加 SVA 校验 `cnt_q` 永不上溢/下溢与 `p0` 永不回收；
@@ -91,8 +96,8 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `ren_pkg.sv` | 138 | 结构体、move 形状判断 `ren_is_move_shape`、复位值函数 |
-| `ren.sv` | 52 | 顶层：端口适配 |
-| `ren_core.sv` | 345 | 连接各子块；整数域的握手与输出拼装 |
+| `ren.sv` | 67 | 顶层：端口适配 |
+| `ren_core.sv` | 378 | 连接各子块；整数域的握手、S6a Hi 节流/单指令抗活锁重放与输出拼装 |
 | `ren_inst_pipe.sv` | 178 | 输入寄存器、S1 预译码级与 `elim_q` 预寄存（含 7 路后缀 `u_elim_suf[1..7]` 并行预选，消除 `fire → u_elim_hold` 串行链） |
 | `ren_alloc_sel.sv` | 52 | 分配：直读预寄存 `free_ge`（`free_count >= k`），每路前缀 `ttg_popcount` 并发输出 `alloc_valid`、`prefix_ok`、`need_after` 与 `alloc_reg`（整数域与浮点域共用） |
 | `ren_handshake.sv` | 54 | 单调前缀 `int_prefix_ok & fp_prefix_ok & log_prefix_ok` 一步生成 `blocked`、`first_blocked`（one-hot）、`out_valid` 与 `fire`（`dis_ready` 提出 8 位归约至 `s2_take_new` 末级 2 门） |
@@ -104,7 +109,7 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 | `ren_rank.sv` | 27 | 选中的退休槽的序号和总数（空闲表写偏移） |
 | `ren_free_list.sv` | 350 | 空闲表（8 bank 1R1W 环，3 指针 + 预寄存 `win_tag_q[0..7]` / `win_dirty_q` / `free_count_q` / `free_ge_q[0..8]`；写侧由 `tail_q` FF 直接导出各 bank 偏移 `r_of_b` 与写行 `bank_wline[b]`，移去 `rob_commit_valid` 锥上 8× `ring_add` 与 8:1 行 mux；晚到 `shift_en = walk_active | dis_ready` 因子化至 `win_tag_q`/`head_q`/`free_count_q`/`free_ge_q` 末级 2:1 mux，`reclaim_total` 晚加，一份给整数域、一份给浮点域） |
 | `ren_ckpt.sv` | 49 | 稀疏检查点存储（`REN_CKPT_NUM = 4` 项，直接按 `rd_slot_oh` 一热读出） |
-| `ren_ckpt_ctl.sv` | 388 | 检查点 FIFO 控制、预寄存 `log_ge_q[0..8]`（`commit_cnt` 提离 9-bit 减法 + `dis_ready` 下推至末级 2:1 mux）与 `slot_ptr_q[0..3]`、无减法循环年龄比较、一热 `ckpt_rd_slot_oh` 与 `ren_log` 预译码读地址 `rd_base_oh` |
+| `ren_ckpt_ctl.sv` | 497 | 检查点 FIFO 控制、预寄存 `log_ge_q[0..8]`（`commit_cnt` 提离 9-bit 减法 + `dis_ready` 下推至末级 2:1 mux）、0 级纯 FF `log_empty_q` 与 `slot_ptr_q[0..3]`、无减法循环年龄比较、一热 `ckpt_rd_slot_oh` 与 `ren_log` 预译码读地址 `rd_base_oh` |
 | `ren_log.sv` | 139 | 本地按 ROB 号索引的重命名日志（`ROB_NUM = 256` 项，8 bank × `ROB_LINE_NUM = 32` 行，1R1W），直收 `rd_base_oh` / `rd_use_next` 省去 5→32 译码与 `+1` 链，写侧 `dis_ready`（`wr_en`）仅门控末级 `bank_we` |
 | `ren_last_write.sv` | 31 | "同一拍多个写者，编号大的赢"的优先选择，多处复用 |
 | `ren_fp.sv`、`ren_fp_dep.sv` | 198、42 | 浮点域 |
@@ -201,6 +206,7 @@ RTL 与模型的实现差别（行为等价）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`ren_ckpt_ctl.sv` 新增纯 FF 输出 `log_empty`（附 SVA）；`ren_core.sv` / `ren.sv` 新增纯 FF 输入 `prf2ren_hi_low`/`prf2ren_hi_ge[DECODE_WIDTH:1]`/`rob_bcast_hi_ovf_flush` 实现零死锁保守 Rename 节流（`int_free_ge = free_ge & {hi_ge, 1'b1}`）与 1-FF `hi_replay_1_q` 抗活锁串行重放，并导出纯 FF `ren2prf_reclaim_valid`/`ren2prf_reclaim_preg`（直出 `free_q`/`reclaim_preg_q`）驱动 `u_prf` 架构态 `Hi` 槽回收（12nm 4C Tier 2c DC `CHAR_TCL_MISSES=0`：`51,026.42 → 51,118.28 µm²` `+0.18%`，WNS/r2r `0 ps`，TNS `+165.55 ns` 改善）。
 - 2026-12-26（`rtl/lp-amo`，Candidate 2 删伪寄存器 `areg=32`）：`ren_pkg.sv` 改为 `RAT_NUM = ARF_NUM = 32`、`CNT_W = $clog2(RAT_NUM) = 5`（随 `make cfg` `AREG_IDX_WIDTH = 5`）；`ren_arch_cnt.sv` 跳过 `p == 0` 计数与回收并加无溢出 SVA，缩减整数 RAT/ArchRAT/Checkpoint/S1 独热译码与 `ren_log` 位宽。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160` + `RING_NUM=128` `POW2=1` 浮点空闲表）：`ren_pkg.sv` 随 `FPRF_NUM = 160` 将 `FP_PTR_W` 扩至 8 位并新增 `FP_FL_NUM = 128`/`FP_FL_POW2 = 1`，`fp_ptr_add` 改为纯 8-bit 二进制加法；`ren_free_list.sv` 新增 `RING_NUM` 参数（`TAG_W = $clog2(NUM)`、`RING_W = $clog2(RING_NUM)`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8`），`ren_fp.sv` 以 `RING_NUM = 128` 实例化 `u_fl`，彻底消除模 160 运算并省去 32 项死槽（256 FF）；SBY `ren_free_list` 同步新增 `prove_fp_wrap_pow2` 形式证明。
 

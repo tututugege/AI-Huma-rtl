@@ -94,6 +94,7 @@ module eq_top
     .exe_rob_flag   (exe_rob_flag),
     .wb_wen_q       (wb_wen_q),
     .wb_int_wen_q   (wb_int_wen_q),
+    .wb_is_wide     (),
     .wb_is_load_q   (wb_is_load_q),
     .wb_dest_preg_q (wb_dest_preg_q),
     .wb_result      (wb_result),

@@ -4,7 +4,9 @@
 module rob_bank
   import ttg_cfg_pkg::*;
   import rob_pkg::*;
-(
+#(
+  parameter int NVIO = LSU_STA_COUNT
+) (
   input  logic                       clk,
   input  logic                       rst_n,
   input  logic                       flush,
@@ -33,10 +35,10 @@ module rob_bank
   input  logic [ROB_WB_WIDTH-1:0]    wb_bank_hit,
   input  logic [ROB_LINE_NUM-1:0]    wb_line_oh [ROB_WB_WIDTH],
   input  rob_event_t                 wb_ev [ROB_WB_WIDTH],
-  input  logic [LSU_STA_COUNT-1:0]   vio_valid,
-  input  logic [LSU_STA_COUNT-1:0]   vio_bank_hit,
-  input  logic [ROB_LINE_NUM-1:0]    vio_line_oh [LSU_STA_COUNT],
-  input  logic [LSU_STA_COUNT-1:0]   vio_flag,
+  input  logic [NVIO-1:0]            vio_valid,
+  input  logic [NVIO-1:0]            vio_bank_hit,
+  input  logic [ROB_LINE_NUM-1:0]    vio_line_oh [NVIO],
+  input  logic [NVIO-1:0]            vio_flag,
   // read output (selected window entry of this bank + 1-bit fast commit/stall flags)
   output logic [ROB_ENTRY_W-1:0]     bank_bits,
   output logic                       bank_flush,
@@ -61,7 +63,7 @@ module rob_bank
     logic                     lt_h, gt_r, is_younger;
     logic                     clr_commit, clr_branch, mark;
     logic [ROB_WB_WIDTH-1:0]  wb_hit;
-    logic [LSU_STA_COUNT-1:0] vio_hit;
+    logic [NVIO-1:0]          vio_hit;
     rob_entry_t               slot_uop;
 
     // committed: window slot (b - head) mod 8 of the line that this bank reads
@@ -76,11 +78,11 @@ module rob_bank
     for (genvar p = 0; p < ROB_WB_WIDTH; p++) begin : g_wbh
       assign wb_hit[p] = wb_bank_hit[p] && wb_line_oh[p][l];
     end
-    for (genvar v = 0; v < LSU_STA_COUNT; v++) begin : g_vioh
+    for (genvar v = 0; v < NVIO; v++) begin : g_vioh
       assign vio_hit[v] = vio_bank_hit[v] && vio_line_oh[v][l];
     end
 
-    rob_entry u_entry (
+    rob_entry #(.NVIO(NVIO)) u_entry (
       .clk(clk), .rst_n(rst_n), .flush(flush),
       .fire_we(bank_we && bank_line_oh[l]), .fire_uop(bank_uop),
       .fire_is_flush(bank_fire_is_flush), .fire_is_alone(bank_fire_is_alone),

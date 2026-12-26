@@ -9,6 +9,11 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 
 # rob 设计文档
 
+> **2026-12-26 `rtl/s6a-prf96-rtl`（S6a 位分段窄值 INT PRF `flush_self` 溢出安全网与 `head_tag` 导出）**：
+> - `rob_entry.sv` / `rob_bank.sv` / `rob_core.sv` 参数化 `NVIO`（`rob.sv` 例化 `NVIO = LSU_STA_COUNT + 1 = 4`），新增第 4 路违例输入 `prf2rob_hi_ovf_vio`（`xc_vio_req_t`），复用既有 W10A `vio_valid` 暂停提交 1 拍并置位 `flush_self` 路径，实现 S6a 突发宽写回溢出零死锁重取重执；
+> - `rob_trap_ctrl.sv` 将 `SEL_FLUSH_SELF` 优先级提至 `SEL_CSR`/`SEL_SFENCE`/`SEL_FENCE_I` 之前（严格对齐 `Rob::single_actions()`），确保宽值 `CSR` 指令溢出时走 `flush_self` 自重取而不提交截断 `rd`；
+> - `rob_core.sv` / `rob.sv` 导出 0 级纯 FF `rob_bcast_head_tag_idx`（原始 `head_tag_q[IW-1:0]`，不经 `nonempty_q` 清零）与 `rob_bcast_head_tag_flag`（`head_tag_q[IW]`），供 `u_prf` 完成提交态 `Hi` 槽晋升与 `FLUSH_REG` 头指令保护。
+
 > **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 3 处 ROB AMO 故障特判 + `dest_areg` 6→5 bit）**：
 > - `AMO.RMW` 改为 2-uop `STA+STD`（零 LDQ、故障统一以 `pf_store`/`ma_store` 由 `lp_amo` 走 load WB 口报告）后，彻底删除 `rob_pkg.sv` 中原 3-uop AMO 故障特判：① 删除 `rob_event_t.sta_clr_load`（STA 故障覆盖撤销 `pf_load`/`ma_load`）；② 删除 load 故障自动补全 `CPLT_G2`（原防死锁 hack）；③ 保留正常的 `oldest_trap_val` 仲裁（不再依赖 `STA > LD` AMO 覆盖语义）；
 > - 随 `AREG_IDX_WIDTH = 5`，`rob_entry_t.dest_areg` 自动缩为 5-bit（256 槽净省 256 FF）。
@@ -226,6 +231,7 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`rob_entry`/`rob_bank`/`rob_core` 参数化 `NVIO`（`rob.sv` 扩至 `LSU_STA_COUNT + 1 = 4` 并新增 `prf2rob_hi_ovf_vio` 输入），`rob_trap_ctrl.sv` 将 `SEL_FLUSH_SELF` 优先级提至 `SEL_CSR` 前对齐 `Rob.cpp`，`rob_core`/`rob` 导出纯 FF `rob_bcast_head_tag_{idx,flag}` 供 `u_prf` 提交晋升 `Hi` 槽。
 - 2026-12-26（`rtl/lp-amo`，Candidate 2）：删除 `rob_pkg.sv` 中 `sta_clr_load` 与 load 故障自动补全 `CPLT_G2` 两处 3-uop AMO 特判；`rob_entry_t.dest_areg` 随 `AREG_IDX_WIDTH = 5` 缩减 1-bit（256 槽净省 256 FF）。
 - 2026-12-26（`rtl/zfa-zihpm`，`Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`rob` / `rob_core` / `rob_pkg` 将 0 级纯 FF 输入 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `cycle/time/instret/hpmcounter3..10`），`rob_is_csr_word_illegal` 扩展 `0xC00..0xC1F` 区间检查（`cntr_idx < 11` 按位门控，`11..31` 在 S/U 态恒非法）。
 - 2026-12-25（`rtl/rva23-light`，RVA22/23 轻量标量扩展包）：`rob` / `rob_core` / `rob_pkg` 新增 0 级纯 FF 输入 `csr_status_{menvcfg_stce, mcounteren[2:0], scounteren[2:0]}` 与单级 OR 归约输出 `rob2csr_retire_cnt[3:0]`（由已有独热 `n_oh[1..8]` 经 `!(bcast_exception || bcast_flush_self)` 门控直出，零加法器，驱动 `minstret`）；`rob_is_sys_priv_illegal` 增加 `INST_WRS_NTO`（S/U 且 `TW=1` 非法）与 `INST_SFENCE_INVAL`（仅 U 态非法，对齐 Svinval 规范与 Spike），`rob_is_csr_word_illegal` 增加 `stimecmp`（S 态 `!(STCE && mcounteren.TM)` 非法）及 `cycle/time/instret`（S/U 按 `mcounteren`/`scounteren` 门控且写恒非法）。12nm 商用工艺 9T Tier-2c DC A/B（`rob_char.tcl`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`, 0 `SEC-50`）：WNS `-0.44 → -0.44 ns`（`Δ=0.00 ns`）、CPL `0.01 → 0.01 ns`、内部 `reg2reg` `-0.35 → -0.33 ns`（`+20 ps` 改善）、DRC `0/0`、Cell Area `37,668.55 → 37,564.92 µm²`（−103.6 µm²）。

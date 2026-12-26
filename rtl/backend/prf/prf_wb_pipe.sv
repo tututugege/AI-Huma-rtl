@@ -25,6 +25,7 @@ module prf_wb_pipe import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [LANES-1:0]         wb_wen_q,
   output logic [LANES-1:0]         wb_int_wen_q,
+  output logic [LANES-1:0]         wb_is_wide,
   output logic [LANES-1:0]         wb_is_load_q,
   output logic [PRF_IDX_WIDTH-1:0] wb_dest_preg_q [LANES],
   output logic [XLEN_BITS-1:0]     wb_result      [LANES],
@@ -58,16 +59,28 @@ module prf_wb_pipe import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
     end
   end
 
+  localparam int HI_W = XLEN_BITS - PRF_LO_BITS;
+
   for (genvar i = 0; i < LANES; i++) begin : g_lane_pay
     if (HAS_INT_RES[i]) begin : g_res
-      logic [XLEN_BITS-1:0] res_q;
+      logic [XLEN_BITS-1:0] res_d, res_q;
+      logic                 wide_d, wide_q;
+      assign res_d  = exe_use_fres[i] ? exe_fresult[i] : exe_result[i];
+      assign wide_d = (res_d[XLEN_BITS-1:PRF_LO_BITS] != {HI_W{res_d[PRF_LO_BITS-1]}});
       always_ff @(posedge clk) begin
-        if (!rst_n) res_q <= '0;
-        else        res_q <= exe_use_fres[i] ? exe_fresult[i] : exe_result[i];
+        if (!rst_n) begin
+          res_q  <= '0;
+          wide_q <= 1'b0;
+        end else begin
+          res_q  <= res_d;
+          wide_q <= wide_d;
+        end
       end
-      assign wb_result[i] = res_q;
+      assign wb_result[i]  = res_q;
+      assign wb_is_wide[i] = wide_q;
     end else begin : g_no_res
-      assign wb_result[i] = '0;
+      assign wb_result[i]  = '0;
+      assign wb_is_wide[i] = 1'b0;
     end
 
     if (HAS_LD_ROB[i]) begin : g_rob

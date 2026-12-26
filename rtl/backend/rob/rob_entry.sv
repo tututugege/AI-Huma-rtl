@@ -4,7 +4,9 @@
 module rob_entry
   import ttg_cfg_pkg::*;
   import rob_pkg::*;
-(
+#(
+  parameter int NVIO = LSU_STA_COUNT
+) (
   input  logic                      clk,
   input  logic                      rst_n,
   input  logic                      flush,            // Rob::comb_flush
@@ -18,9 +20,9 @@ module rob_entry
   input  logic                      mark_last,        // Rob::comb_branch: redirecting branch, set ftq_is_last
   input  logic [ROB_WB_WIDTH-1:0]   wb_hit,           // pre-decoded bank*line match per write-back port
   input  rob_event_t                wb_ev [ROB_WB_WIDTH],
-  input  logic [LSU_STA_COUNT-1:0]  vio_valid,        // late valid bit per RAW violation port
-  input  logic [LSU_STA_COUNT-1:0]  vio_idx_hit,      // pre-decoded bank*line match per RAW violation port
-  input  logic [LSU_STA_COUNT-1:0]  vio_flag,         // rob_flag per RAW violation port
+  input  logic [NVIO-1:0]           vio_valid,        // late valid bit per RAW / S6a Hi-ovf violation port
+  input  logic [NVIO-1:0]           vio_idx_hit,      // pre-decoded bank*line match per violation port
+  input  logic [NVIO-1:0]           vio_flag,         // rob_flag per violation port
   output rob_entry_t                entry_uop,
   output logic                      entry_is_flush,
   output logic                      entry_is_alone,
@@ -35,7 +37,7 @@ module rob_entry
 
   // Ref: Rob::comb_complete / comb_branch / comb_fire (uop payload + 3-bit pre-decoded commit/stall mirrors)
   always_comb begin
-    logic [LSU_STA_COUNT-1:0] vio_pre_hit;
+    logic [NVIO-1:0]          vio_pre_hit;
     logic                     vio_hit_any;
     logic                     wb_sets_flush;
     logic                     is_flush_wb, is_alone_wb;
@@ -49,7 +51,7 @@ module rob_entry
         wb_sets_flush = wb_sets_flush | wb_ev[p].sets_flush | (uop_q.fs_need & wb_ev[p].fs_off);
       end
     end
-    for (int v = 0; v < LSU_STA_COUNT; v++) begin
+    for (int v = 0; v < NVIO; v++) begin
       vio_pre_hit[v] = vio_idx_hit[v] && valid_q && (vio_flag[v] == uop_q.rob_flag);
     end
     vio_hit_any = |(vio_valid & vio_pre_hit);

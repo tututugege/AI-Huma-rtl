@@ -27,13 +27,26 @@ module ren_core
   input  logic                     rob_interrupt,
   // rob_commit (only valid/exception/type; rename fields live in local ren_log)
   input  ren_commit_t              commit [C],
+  // S6a PRF Hi-pool throttle (pure-FF inputs from u_prf)
+`ifdef VERILATOR
+  input  logic                     prf2ren_hi_low = 1'b0,
+  input  logic [N:1]               prf2ren_hi_ge  = '1,
+  input  logic                     rob_hi_ovf_flush = 1'b0,
+`else
+  input  logic                     prf2ren_hi_low,
+  input  logic [N:1]               prf2ren_hi_ge,
+  input  logic                     rob_hi_ovf_flush,
+`endif
   // ren2dec / ren2dis / ren2rob
   output logic                     ren2dec_ready,
   output logic                     ren2rob_walking,
   output logic [N-1:0]             ren2dis_valid,
   output ren_out_uop_t             ren2dis_uop [N],
   // commit-side dest_preg from local ren_log (for soc_tb difftest probe)
-  output preg_t                    commit_dest_preg [C]
+  output preg_t                    commit_dest_preg [C],
+  // S6a PRF architectural old_dest_preg reclaim (pure-FF outputs from free_q / reclaim_preg_q)
+  output logic [C-1:0]             ren2prf_reclaim_valid,
+  output preg_t                    ren2prf_reclaim_preg [C]
 );
 
   localparam int NR = 3 * N;
@@ -45,7 +58,10 @@ module ren_core
   logic [N-1:0] elim;                           // move elimination: renamed away (registered in u_pipe)
   ren_inst_t    inst [N];
   preg_t        window [N], alloc_reg [N], free_count, head;
-  logic [N:0]   free_ge;
+  logic [N:0]   free_ge, int_free_ge;
+  logic [N:1]   hi_ge;
+  logic         log_empty, hi_replay_1_q;
+  logic [N-1:0] ren_log_ok;
   logic [SW-1:0] need_after [N], shift_last, shift_raw;
   // rename
   areg_t        rd_areg [NR];
@@ -163,7 +179,7 @@ module ren_core
     .is_branch(is_branch),
     .commit_valid(c_valid), .flush(rob_flush), .mispred(dec_mispred),
     .dec_redirect_rob_idx(dec_redirect_rob_idx),
-    .walk_active(walk_active), .log_prefix_ok(log_prefix_ok), .lane_rob_idx(lane_rob_idx),
+    .walk_active(walk_active), .log_empty(log_empty), .log_prefix_ok(log_prefix_ok), .lane_rob_idx(lane_rob_idx),
     .rd_base_oh(log_rd_base_oh), .rd_use_next(log_rd_use_next),
     .rd_cur_base_oh(log_rd_cur_base_oh), .rd_cur_use_next(log_rd_cur_use_next),
     .rd_bank_adv(log_rd_bank_adv), .rd_base_bank(log_rd_base_bank),
@@ -182,15 +198,27 @@ module ren_core
 
   ttg_popcount #(.N(N)) u_walk_int_pc (.bits(walk_int_alloc), .count(walk_int_cnt));
 
-  // ---- allocation (comb_alloc) ----
+  // ---- allocation (comb_alloc): S6a conservative Hi-pool throttle + livelock-free 1-uop post-ovf replay ----
+  always_ff @(posedge clk) begin
+    if (!rst_n)
+      hi_replay_1_q <= 1'b0;
+    else if (rob_hi_ovf_flush)
+      hi_replay_1_q <= 1'b1;
+    else if (rob_flush || ((|c_valid) && !rob_interrupt))
+      hi_replay_1_q <= 1'b0;
+  end
+
+  assign hi_ge       = !prf2ren_hi_low ? {N{1'b1}} : (log_empty ? prf2ren_hi_ge : '0);
+  assign int_free_ge = free_ge & {hi_ge, 1'b1};
+  assign ren_log_ok  = hi_replay_1_q ? {{(N-1){1'b0}}, log_empty} : log_prefix_ok;
   ren_alloc_sel u_alloc (
-    .req(alloc_req), .window(window), .free_ge(free_ge), .alloc_valid(alloc_valid),
+    .req(alloc_req), .window(window), .free_ge(int_free_ge), .alloc_valid(alloc_valid),
     .prefix_ok(int_prefix_ok), .need_after(need_after), .alloc_reg(alloc_reg)
   );
 
   ren_handshake u_hs (
     .inst_valid(inst_valid), .int_prefix_ok(int_prefix_ok), .fp_prefix_ok(fp_prefix_ok),
-    .log_prefix_ok(log_prefix_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
+    .log_prefix_ok(ren_log_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
     .flush(rob_flush), .mispred(dec_mispred), .out_valid(ren2dis_valid), .fire(fire),
     .first_blocked(first_blocked), .s2_take_new(s2_take_new), .ren2dec_ready(ren2dec_ready)
   );
@@ -280,6 +308,8 @@ module ren_core
       reclaim_preg_q <= cnt_old_preg_q;
     end
   end
+  assign ren2prf_reclaim_valid = free_q;
+  assign ren2prf_reclaim_preg  = reclaim_preg_q;
   ren_rank u_free_rank (.sel(free_q), .rank(free_rank), .total(free_total));
 
   ren_rat #(.PRE_OH(1'b1)) u_rat (

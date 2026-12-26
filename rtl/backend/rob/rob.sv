@@ -29,6 +29,11 @@ module rob
   input  dis_rob_uop_t              dis2rob_uop [DECODE_WIDTH],
   input  xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH],
   input  xc_vio_req_t               exu2rob_vio [LSU_STA_COUNT],
+`ifdef VERILATOR
+  input  xc_vio_req_t               prf2rob_hi_ovf_vio = '0,
+`else
+  input  xc_vio_req_t               prf2rob_hi_ovf_vio,
+`endif
   input  logic                      csr2rob_fs_off,
   input  logic [1:0]                csr_status_privilege,   // D01/D05/D07: committed privilege (0-level FF from u_csr)
   input  logic                      csr_status_mstatus_tvm, // D01/D07: committed mstatus.TVM (bit 20)
@@ -87,17 +92,20 @@ module rob
   output logic [XLEN_BITS-1:0]      rob_bcast_pc,
   output logic [ROB_IDX_WIDTH-1:0]  rob_bcast_head_rob_idx,
   output logic                      rob_bcast_head_valid,
+  output logic [ROB_IDX_WIDTH-1:0]  rob_bcast_head_tag_idx,
+  output logic                      rob_bcast_head_tag_flag,
   output logic [ROB_IDX_WIDTH-1:0]  rob_bcast_head_incomplete_rob_idx,
   output logic                      rob_bcast_head_incomplete_valid,
   output logic [5:0]                ftq_rob_pc_req_ftq_idx [1],
   output logic [FTQ_OFFSET_WIDTH-1:0] ftq_rob_pc_req_ftq_offset [1]
 );
 
+  localparam int NVIO = LSU_STA_COUNT + 1;
   rob_entry_t               dis_uop      [ROB_BANK_NUM];
   logic [ROB_IDX_WIDTH-1:0] dis_rob_idx  [ROB_BANK_NUM];
   logic [XLEN_BITS-1:0]     dis_trap_val [ROB_BANK_NUM];
   rob_wb_t                  wb           [ROB_WB_WIDTH];
-  rob_vio_t                 vio_req      [LSU_STA_COUNT];
+  rob_vio_t                 vio_req      [NVIO];
 
   for (genvar b = 0; b < ROB_BANK_NUM; b++) begin : g_dispatch
     assign dis_rob_idx[b]  = dis2rob_uop[b].rob_idx;
@@ -152,6 +160,11 @@ module rob
       rob_flag: exu2rob_vio[v].rob_flag
     };
   end
+  assign vio_req[LSU_STA_COUNT] = '{
+    valid:    prf2rob_hi_ovf_vio.valid,
+    rob_idx:  prf2rob_hi_ovf_vio.rob_idx,
+    rob_flag: prf2rob_hi_ovf_vio.rob_flag
+  };
 
   logic [ROB_BANK_NUM-1:0]  commit_valid;
   logic [ROB_IDX_WIDTH-1:0] commit_rob_idx [ROB_BANK_NUM];
@@ -161,7 +174,7 @@ module rob
   logic dec_mispred_eff;
   assign dec_mispred_eff = dec_bcast_mispred && !flush_pend;
 
-  rob_core u_core (
+  rob_core #(.NVIO(NVIO)) u_core (
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .dec_mispred(dec_mispred_eff), .ren_walking(ren2rob_walking), .dec_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .interrupt_req(csr2rob_interrupt_req), .committed_store_pending(lsu2rob_committed_store_pending),
@@ -192,6 +205,7 @@ module rob
     .bcast_flush_self(rob_bcast_flush_self),
     .bcast_trap_val(rob_bcast_trap_val), .bcast_pc(rob_bcast_pc),
     .bcast_head_rob_idx(rob_bcast_head_rob_idx), .bcast_head_valid(rob_bcast_head_valid),
+    .bcast_head_tag_idx(rob_bcast_head_tag_idx), .bcast_head_tag_flag(rob_bcast_head_tag_flag),
     .bcast_head_incomplete_rob_idx(rob_bcast_head_incomplete_rob_idx),
     .bcast_head_incomplete_valid(rob_bcast_head_incomplete_valid),
     .ftq_req_ftq_idx(ftq_rob_pc_req_ftq_idx[0]),

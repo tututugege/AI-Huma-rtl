@@ -35,11 +35,12 @@ module rob_trap_ctrl
   output logic [ROB_XLEN-1:0]   pc                  // meaningful only while flush
 );
 
-  // priority order of the C++ if / else-if chain (index 0 wins; Table 3.7: PF_INST > ILLEGAL > MA_ST/LD > PF_ST/LD)
+  // priority order of the C++ if / else-if chain (index 0 wins; Table 3.7: PF_INST > ILLEGAL > MA_ST/LD > PF_ST/LD;
+  // FLUSH_SELF ahead of CSR/SFENCE/FENCE_I so a wide CSR overflowing S6a Hi pool replays instead of committing).
   localparam int SEL_INT = 0, SEL_ECALL = 1, SEL_MRET = 2, SEL_SRET = 3;
   localparam int SEL_PF_INST = 4, SEL_ILLEGAL = 5, SEL_MA_STORE = 6, SEL_MA_LOAD = 7;
-  localparam int SEL_PF_STORE = 8, SEL_PF_LOAD = 9, SEL_CSR = 10, SEL_SFENCE = 11, SEL_FENCE_I = 12;
-  localparam int SEL_BP = 13, SEL_FLUSH_SELF = 14, SEL_NUM = 15;
+  localparam int SEL_PF_STORE = 8, SEL_PF_LOAD = 9, SEL_BP = 10, SEL_FLUSH_SELF = 11;
+  localparam int SEL_CSR = 12, SEL_SFENCE = 13, SEL_FENCE_I = 14, SEL_NUM = 15;
 
   logic [SEL_NUM-1:0]  cand, raw_sel, sel;
   /* verilator lint_off UNUSEDSIGNAL */
