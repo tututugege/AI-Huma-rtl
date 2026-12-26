@@ -48,12 +48,13 @@ module eq_top
   logic [FW-1:0]                    dut_rd_data    [NRD];
 
   prf_fp_bank_arb u_arb (
-    .req_valid  (arb_req_valid),
-    .req_preg   (arb_req_preg),
-    .bank_rd_lo (dut_bank_rd_lo),
-    .bank_rd_hi (dut_bank_rd_hi),
-    .rd_sel     (dut_rd_sel),
-    .req_ok     (dut_req_ok)
+    .req_valid     (arb_req_valid),
+    .dup_req_valid (arb_req_valid),
+    .req_preg      (arb_req_preg),
+    .bank_rd_lo    (dut_bank_rd_lo),
+    .bank_rd_hi    (dut_bank_rd_hi),
+    .rd_sel        (dut_rd_sel),
+    .req_ok        (dut_req_ok)
   );
 
   prf_fp u_fp (

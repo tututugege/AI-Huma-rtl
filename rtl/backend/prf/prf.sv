@@ -9,6 +9,7 @@ module prf
   import exu_ctrl_pkg::xc_inst_t;
   import exu_ctrl_pkg::xc_prf_wb_t;
   import exu_ctrl_pkg::xc_vio_req_t;
+  import ttg_util_pkg::ttg_rob_younger;
 (
   input  logic                          clk,
   input  logic                          rst_n,
@@ -23,7 +24,7 @@ module prf
   input  logic                          rob_head_tag_flag,
   input  logic [COMMIT_WIDTH-1:0]       ren2prf_reclaim_valid,
   input  logic [PRF_IDX_WIDTH-1:0]      ren2prf_reclaim_preg [COMMIT_WIDTH],
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: FP ports and AGU src2 do not read INT PRF; src3_lsubyp used in SVA
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: non-FP skips src3_lsubyp; INT pre-folded into rf_req_valid
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_raw_valid,
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_src1_lsubyp,
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_src2_lsubyp,
@@ -40,14 +41,10 @@ module prf
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: pair_eq[1:0] unused (PRE_PAIR_MASK=6'b111100 skips late p4/p5)
   input  logic [ALU_NUM-1:0]            iss2prf_pair_eq,
   /* verilator lint_on UNUSEDSIGNAL */
-  // EXP-121: registered ISS pre-arbitrated 2B x 4R FP PRF wordlines, selects & pure-FF cancels
-  input  logic [FPRF_RD_BANK_NUM*FPRF_RD_BANK_PORTS*8-1:0]  iss2prf_fp_bank_rd_lo,
-  input  logic [FPRF_RD_BANK_NUM*FPRF_RD_BANK_PORTS*(((FPRF_NUM/FPRF_RD_BANK_NUM)+7)/8)-1:0] iss2prf_fp_bank_rd_hi,
-  input  logic [FPRF_RD_BANK_NUM*FPRF_RD_BANK_PORTS-1:0]    iss2prf_fp_rd_sel       [10],
-  // waiver: Port 13 cancel is const 0 (SVA-checked); fp_rf_req_valid is SVA oracle
-  /* verilator lint_off UNUSEDSIGNAL */
-  input  logic [ISSUE_WIDTH-1:IQ_STD_PORT_BASE]             iss2prf_fp_rf_cancel,
-  input  logic [9:0]                                        iss2prf_fp_rf_req_valid,
+  // Pure-FF next-cycle FDIV live bypass from u_exu (pre-decoded into pure-FF fp_byp_mask_q)
+  input  logic                          exu2prf_fdiv_byp_next_v,
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bit [8] is always 1 when exu2prf_fdiv_byp_next_v
+  input  logic [PRF_IDX_WIDTH-1:0]      exu2prf_fdiv_byp_next_preg,
   /* verilator lint_on UNUSEDSIGNAL */
   input  xc_prf_wb_t                    exe2prf          [WB_LANES],
   // LSU write-back requests of this cycle as a bypass source (speculative L2 load wake-up)
@@ -402,15 +399,20 @@ module prf
     assign bank_rd_flat[bk] = bank_rd_data[bk * XLEN_BITS +: XLEN_BITS];
   end
 
+  // waiver: Port 13 (FP0) cancel is const 0 (K=4 >= 3, SVA-checked)
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [ISSUE_WIDTH-1:IQ_STD_PORT_BASE] fp_rf_cancel;
+  /* verilator lint_on UNUSEDSIGNAL */
+
   for (genvar p = 0; p < NIP; p++) begin : g_rf_cn
     if (p == IQ_FP_PORT_BASE) begin : g_fp0
       // K=4 >= 3: FP0 (r=0..2) can NEVER fail 2B x 4R bank arbitration
       assign prf2iss_rf_cancel[p] = 1'b0;
     end else if (lane_is_fp(p)) begin : g_fp
-      assign prf2iss_rf_cancel[p] = !rob_bcast_flush && iss2prf_fp_rf_cancel[p];
+      assign prf2iss_rf_cancel[p] = !rob_bcast_flush && fp_rf_cancel[p];
     end else if (lane_is_std(p)) begin : g_std
       localparam int RS2 = int_rd_idx(1, p);
-      assign prf2iss_rf_cancel[p] = !rob_bcast_flush && (!rf_req_ok[RS2] || iss2prf_fp_rf_cancel[p]);
+      assign prf2iss_rf_cancel[p] = !rob_bcast_flush && (!rf_req_ok[RS2] || fp_rf_cancel[p]);
     end else if (int_rd_need(0, p) && int_rd_need(1, p)) begin : g_both
       localparam int R0 = int_rd_idx(0, p);
       localparam int R1 = int_rd_idx(1, p);
@@ -706,61 +708,262 @@ module prf
 `endif
   end
 
-`ifndef SYNTHESIS
-  // EXP-121 FP PRF invariants: Port 15 no fsrc3, FP0 never cancels, <=2 FPU / <=4 LD FP writes,
-  // and ISS pre-arbitrated fp_rf_req_valid equivalence oracle against live RR bypass state.
-  logic [NRD-1:0] fp_rf_req_ref_chk;
-  always_comb begin
-    logic [NRD-1:0] raw_v_fp, lsubyp_fp;
-    raw_v_fp[0]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-    raw_v_fp[1]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-    raw_v_fp[2]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-    raw_v_fp[3]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-    raw_v_fp[4]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-    raw_v_fp[5]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-    raw_v_fp[6]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
-    raw_v_fp[7]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
-    raw_v_fp[8]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 0];
-    raw_v_fp[9]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 1];
-    lsubyp_fp[0] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 0];
-    lsubyp_fp[1] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 0];
-    lsubyp_fp[2] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 0];
-    lsubyp_fp[3] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 1];
-    lsubyp_fp[4] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 1];
-    lsubyp_fp[5] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 1];
-    lsubyp_fp[6] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 2];
-    lsubyp_fp[7] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 2];
-    lsubyp_fp[8] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 0];
-    lsubyp_fp[9] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 1];
-    for (int r = 0; r < NRD; r++) begin
-      logic wb_hit_r, fdiv_hit_r, in_fp_r;
-      in_fp_r    = (fp_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (fp_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
-      wb_hit_r   = 1'b0;
-      for (int k = 0; k < FPL; k++) begin
-        if (fw_fp_wen[k] && (fw_dest[k] == fp_rd_preg[r])) wb_hit_r = 1'b1;
-      end
-      fdiv_hit_r = exe2prf[FDIV_LANE].valid && exe2prf[FDIV_LANE].dest_en &&
-                   (exe2prf[FDIV_LANE].op == dis_pkg::UOP_FDIV) &&
-                   (exe2prf[FDIV_LANE].dest_preg == fp_rd_preg[r]);
-      fp_rf_req_ref_chk[r] = raw_v_fp[r] && fp_rd_en[r] && in_fp_r && !wb_hit_r && !lsubyp_fp[r] && !fdiv_hit_r;
+  // ---- RR-stage 10R -> 2B x 4R FP PRF bank arbitration (pure-FF fp_byp_mask_q at t=0, zero CAM) ----
+  localparam int FP_WB_D_N  = 9;
+  localparam int FP_BYP_D_N = FP_WB_D_N + 1;  // 9 FP-capable WB lanes + 1 next-cycle FDIV bypass
+  localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
+  localparam int FP_RD_LO_N = 8;
+  localparam int FP_RD_HI_N = ((FPRF_NUM / FPRF_RD_BANK_NUM) + FP_RD_LO_N - 1) / FP_RD_LO_N;
+  localparam int BM_LO_W    = 4;
+  localparam int BM_LO_N    = 1 << BM_LO_W;
+  localparam int BM_HI_W    = FP_W - BM_LO_W;
+  localparam int BM_HI_N    = (FPRF_NUM + BM_LO_N - 1) / BM_LO_N;  // 160 / 16 = 10
+  localparam int FP_WB_WL [FP_WB_D_N] = '{
+    WB_ALU_BASE + 2, WB_ALU_BASE + 3,
+    WB_FP_BASE + 0, WB_FP_BASE + 1, WB_FP_BASE + 2,
+    WB_LD_BASE + 0, WB_LD_BASE + 1, WB_LD_BASE + 2, WB_LD_BASE + 3
+  };
+
+  // Pre-decode next-cycle FP WB + FDIV bypass tags into a 160-bit pure-FF bitmap (16 x 10 factored decode).
+  // Eliminates 100x 8-bit RR comparators (~100 ps off FP RR / STD FP / prf2iss_rf_cancel[15:11]).
+  logic [FP_BYP_D_N-1:0]            fp_byp_d_en;
+  logic [FP_W-1:0]                  fp_byp_d_preg [FP_BYP_D_N];
+  logic [BM_LO_N-1:0]               fp_byp_dec_lo [FP_BYP_D_N];
+  logic [BM_HI_N-1:0]               fp_byp_dec_hi [FP_BYP_D_N];
+  logic [FPRF_NUM-1:0]              fp_byp_mask_d, fp_byp_mask_q;
+
+  for (genvar k = 0; k < FP_WB_D_N; k++) begin : g_fp_byp_wb
+    localparam int L = FP_WB_WL[k];
+    logic wb_killed;
+    assign wb_killed        = dec_bcast_mispred &&
+                              ttg_rob_younger(exe2prf[L].rob_idx, exe2prf[L].rob_flag,
+                                              dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag);
+    assign fp_byp_d_en[k]   = !rob_bcast_flush && exe2prf[L].valid && exe2prf[L].dest_en && !wb_killed &&
+                              exe2prf[L].dest_preg[PRF_IDX_WIDTH-1];
+    assign fp_byp_d_preg[k] = exe2prf[L].dest_preg[FP_W-1:0];
+  end
+  assign fp_byp_d_en[FP_WB_D_N]   = !rob_bcast_flush && exu2prf_fdiv_byp_next_v;
+  assign fp_byp_d_preg[FP_WB_D_N] = exu2prf_fdiv_byp_next_preg[FP_W-1:0];
+
+  for (genvar k = 0; k < FP_BYP_D_N; k++) begin : g_fp_byp_dec
+    for (genvar d = 0; d < BM_LO_N; d++) begin : g_lo
+      assign fp_byp_dec_lo[k][d] = (fp_byp_d_preg[k][BM_LO_W-1:0] == BM_LO_W'(d));
+    end
+    for (genvar h = 0; h < BM_HI_N; h++) begin : g_hi
+      assign fp_byp_dec_hi[k][h] = fp_byp_d_en[k] && (fp_byp_d_preg[k][BM_LO_W +: BM_HI_W] == BM_HI_W'(h));
     end
   end
-  always_ff @(posedge clk) if (rst_n) begin
+  for (genvar p = 0; p < FPRF_NUM; p++) begin : g_fp_bmask
+    localparam int P_LO = p & (BM_LO_N - 1);
+    localparam int P_HI = p >> BM_LO_W;
+    logic [FP_BYP_D_N-1:0] p_hits;
+    for (genvar k = 0; k < FP_BYP_D_N; k++) begin : g_pk
+      assign p_hits[k] = fp_byp_dec_hi[k][P_HI] & fp_byp_dec_lo[k][P_LO];
+    end
+    assign fp_byp_mask_d[p] = |p_hits;
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) fp_byp_mask_q <= '0;
+    else        fp_byp_mask_q <= fp_byp_mask_d;
+  end
+
+  logic [NRD-1:0]                  fp_raw_v, fp_lsubyp, fp_base_valid, fp_byp_hit, fp_rf_req_valid;
+  logic [FP_W-1:0]                 fp_rd_preg_lo [NRD];
+  logic [FP_RD_TOT*FP_RD_LO_N-1:0] fp_bank_rd_lo;
+  logic [FP_RD_TOT*FP_RD_HI_N-1:0] fp_bank_rd_hi;
+  logic [FP_RD_TOT-1:0]            fp_rd_sel [NRD];
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: fp_req_ok[3:0] are const 1 (K=4)
+  logic [NRD-1:0]                  fp_req_ok;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  assign fp_raw_v[0]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+  assign fp_raw_v[1]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+  assign fp_raw_v[2]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+  assign fp_raw_v[3]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+  assign fp_raw_v[4]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+  assign fp_raw_v[5]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+  assign fp_raw_v[6]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
+  assign fp_raw_v[7]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
+  assign fp_raw_v[8]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 0];
+  assign fp_raw_v[9]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 1];
+
+  assign fp_lsubyp[0] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 0];
+  assign fp_lsubyp[1] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 0];
+  assign fp_lsubyp[2] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 0];
+  assign fp_lsubyp[3] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 1];
+  assign fp_lsubyp[4] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 1];
+  assign fp_lsubyp[5] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 1];
+  assign fp_lsubyp[6] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 2];
+  assign fp_lsubyp[7] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 2];
+  assign fp_lsubyp[8] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 0];
+  assign fp_lsubyp[9] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 1];
+
+  for (genvar r = 0; r < NRD; r++) begin : g_fp_req
+    logic                  in_fp_r;
+    logic [BM_HI_N-1:0]    bmask_row;
+    logic [(1<<BM_HI_W)-1:0] bmask_row_pad;
+    assign fp_rd_preg_lo[r] = fp_rd_preg[r][FP_W-1:0];
+    assign in_fp_r          = (fp_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                              (fp_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
+    assign fp_base_valid[r] = fp_raw_v[r] && fp_rd_en[r] && in_fp_r && !fp_lsubyp[r];
+    for (genvar h = 0; h < BM_HI_N; h++) begin : g_bmh
+      logic [BM_LO_N-1:0] row_slice;
+      assign row_slice    = fp_byp_mask_q[h * BM_LO_N +: BM_LO_N];
+      assign bmask_row[h] = row_slice[fp_rd_preg_lo[r][BM_LO_W-1:0]];
+    end
+    assign bmask_row_pad      = {{((1 << BM_HI_W) - BM_HI_N){1'b0}}, bmask_row};
+    assign fp_byp_hit[r]      = bmask_row_pad[fp_rd_preg_lo[r][BM_LO_W +: BM_HI_W]];
+    assign fp_rf_req_valid[r] = fp_base_valid[r] && !fp_byp_hit[r];
+  end
+
+  prf_fp_bank_arb #(
+    .NREQ  (NRD),
+    .NBANK (FPRF_RD_BANK_NUM),
+    .K     (FPRF_RD_BANK_PORTS),
+    .FP_N  (FPRF_NUM)
+  ) u_fp_bank_arb (
+    .req_valid     (fp_rf_req_valid),
+    .dup_req_valid (fp_base_valid),
+    .req_preg      (fp_rd_preg_lo),
+    .bank_rd_lo    (fp_bank_rd_lo),
+    .bank_rd_hi    (fp_bank_rd_hi),
+    .rd_sel        (fp_rd_sel),
+    .req_ok        (fp_req_ok)
+  );
+
+  assign fp_rf_cancel[IQ_STD_PORT_BASE + 0] = !fp_req_ok[8];
+  assign fp_rf_cancel[IQ_STD_PORT_BASE + 1] = !fp_req_ok[9];
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 0]  = 1'b0;  // K=4 >= 3: FP0 (r=0..2) never cancels
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 1]  = !fp_req_ok[4] || !fp_req_ok[5];
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 2]  = !fp_req_ok[6] || !fp_req_ok[7];
+
+`ifndef SYNTHESIS
+  // EXP-121 FP PRF invariants: Port 15 no fsrc3, FP0 never cancels, <=2 FPU / <=4 LD FP writes,
+  // independent RR fp_rf_req_valid & iss2prf_fdiv_byp equivalence oracles against live RR/EX state.
+  function automatic logic fp_fdiv_byp_oracle();
+    return exe2prf[FDIV_LANE].valid && exe2prf[FDIV_LANE].dest_en &&
+           (exe2prf[FDIV_LANE].op == dis_pkg::UOP_FDIV) &&
+           (exe2prf[FDIV_LANE].dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+  endfunction
+
+  function automatic logic [NRD-1:0] fp_rf_req_oracle();
+    logic [NRD-1:0]           ref_raw_v, ref_rd_en, ref_lsubyp, req_ref;
+    logic [PRF_IDX_WIDTH-1:0] ref_rd_preg [NRD];
+    logic                     fdiv_v;
+    ref_raw_v[0]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+    ref_raw_v[1]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+    ref_raw_v[2]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
+    ref_raw_v[3]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+    ref_raw_v[4]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+    ref_raw_v[5]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
+    ref_raw_v[6]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
+    ref_raw_v[7]   = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
+    ref_raw_v[8]   = iss2prf_raw_valid[IQ_STD_PORT_BASE + 0];
+    ref_raw_v[9]   = iss2prf_raw_valid[IQ_STD_PORT_BASE + 1];
+    ref_rd_en[0]   = iss2prf_uop[IQ_FP_PORT_BASE + 0].src1_en && iss2prf_uop[IQ_FP_PORT_BASE + 0].src1_fp;
+    ref_rd_en[1]   = iss2prf_uop[IQ_FP_PORT_BASE + 0].src2_en && iss2prf_uop[IQ_FP_PORT_BASE + 0].src2_fp;
+    ref_rd_en[2]   = iss2prf_uop[IQ_FP_PORT_BASE + 0].src3_en;
+    ref_rd_en[3]   = iss2prf_uop[IQ_FP_PORT_BASE + 1].src1_en && iss2prf_uop[IQ_FP_PORT_BASE + 1].src1_fp;
+    ref_rd_en[4]   = iss2prf_uop[IQ_FP_PORT_BASE + 1].src2_en && iss2prf_uop[IQ_FP_PORT_BASE + 1].src2_fp;
+    ref_rd_en[5]   = iss2prf_uop[IQ_FP_PORT_BASE + 1].src3_en;
+    ref_rd_en[6]   = iss2prf_uop[IQ_FP_PORT_BASE + 2].src1_en && iss2prf_uop[IQ_FP_PORT_BASE + 2].src1_fp;
+    ref_rd_en[7]   = iss2prf_uop[IQ_FP_PORT_BASE + 2].src2_en && iss2prf_uop[IQ_FP_PORT_BASE + 2].src2_fp;
+    ref_rd_en[8]   = iss2prf_uop[IQ_STD_PORT_BASE + 0].src2_en && iss2prf_uop[IQ_STD_PORT_BASE + 0].src2_fp;
+    ref_rd_en[9]   = iss2prf_uop[IQ_STD_PORT_BASE + 1].src2_en && iss2prf_uop[IQ_STD_PORT_BASE + 1].src2_fp;
+    ref_rd_preg[0] = iss2prf_uop[IQ_FP_PORT_BASE + 0].src1_preg;
+    ref_rd_preg[1] = iss2prf_uop[IQ_FP_PORT_BASE + 0].src2_preg;
+    ref_rd_preg[2] = iss2prf_uop[IQ_FP_PORT_BASE + 0].src3_preg;
+    ref_rd_preg[3] = iss2prf_uop[IQ_FP_PORT_BASE + 1].src1_preg;
+    ref_rd_preg[4] = iss2prf_uop[IQ_FP_PORT_BASE + 1].src2_preg;
+    ref_rd_preg[5] = iss2prf_uop[IQ_FP_PORT_BASE + 1].src3_preg;
+    ref_rd_preg[6] = iss2prf_uop[IQ_FP_PORT_BASE + 2].src1_preg;
+    ref_rd_preg[7] = iss2prf_uop[IQ_FP_PORT_BASE + 2].src2_preg;
+    ref_rd_preg[8] = iss2prf_uop[IQ_STD_PORT_BASE + 0].src2_preg;
+    ref_rd_preg[9] = iss2prf_uop[IQ_STD_PORT_BASE + 1].src2_preg;
+    ref_lsubyp[0]  = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 0];
+    ref_lsubyp[1]  = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 0];
+    ref_lsubyp[2]  = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 0];
+    ref_lsubyp[3]  = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 1];
+    ref_lsubyp[4]  = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 1];
+    ref_lsubyp[5]  = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 1];
+    ref_lsubyp[6]  = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 2];
+    ref_lsubyp[7]  = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 2];
+    ref_lsubyp[8]  = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 0];
+    ref_lsubyp[9]  = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 1];
+    fdiv_v         = fp_fdiv_byp_oracle();
+    for (int r = 0; r < NRD; r++) begin
+      logic wb_hit_r, fdiv_hit_r, in_fp_r;
+      in_fp_r    = (ref_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (ref_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
+      wb_hit_r   = 1'b0;
+      for (int k = 0; k < FPL; k++) begin
+        if (fw_fp_wen[k] && (fw_dest[k] == ref_rd_preg[r])) wb_hit_r = 1'b1;
+      end
+      fdiv_hit_r = fdiv_v && (exe2prf[FDIV_LANE].dest_preg == ref_rd_preg[r]);
+      req_ref[r] = ref_raw_v[r] && ref_rd_en[r] && in_fp_r && !wb_hit_r && !ref_lsubyp[r] && !fdiv_hit_r;
+    end
+    return req_ref;
+  endfunction
+
+  logic            fdiv_byp_v_chk_q;
+  logic [FP_W-1:0] fdiv_byp_p_chk_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      fdiv_byp_v_chk_q <= 1'b0;
+      fdiv_byp_p_chk_q <= '0;
+    end else begin
+      fdiv_byp_v_chk_q <= !rob_bcast_flush && exu2prf_fdiv_byp_next_v;
+      fdiv_byp_p_chk_q <= exu2prf_fdiv_byp_next_preg[FP_W-1:0];
+    end
+  end
+
+  function automatic logic [FPRF_NUM-1:0] fp_byp_mask_oracle();
+    logic [FPRF_NUM-1:0] m;
+    logic                fdiv_v;
+    m      = '0;
+    fdiv_v = fp_fdiv_byp_oracle();
+    for (int k = 0; k < FPL; k++) begin
+      if (fw_fp_wen[k]) m[fw_dest[k][FP_W-1:0]] = 1'b1;
+    end
+    if (fdiv_v && (exe2prf[FDIV_LANE].dest_preg < PRF_IDX_WIDTH'(TAG_NUM)))
+      m[exe2prf[FDIV_LANE].dest_preg[FP_W-1:0]] = 1'b1;
+    return m;
+  endfunction
+
+  always_ff @(posedge clk) if (rst_n) begin : g_fp_sva_chk
     assert (!(iss2prf_raw_valid[IQ_FP_PORT_BASE + 2] && iss2prf_uop[IQ_FP_PORT_BASE + 2].src3_en))
       else $error("[prf] Port 15 (FP2 = FDIV|FMISC) asserted src3_en!");
-    assert (!iss2prf_fp_rf_cancel[IQ_FP_PORT_BASE])
+    assert (!fp_rf_cancel[IQ_FP_PORT_BASE])
       else $error("[prf] FP0 (Port 13) must never fail 2B x 4R bank arb!");
     assert (fpu_writes <= FPRF_FPU_WR_PORTS)
       else $error("[prf] fpu_writes=%0d > FPRF_FPU_WR_PORTS=%0d", fpu_writes, FPRF_FPU_WR_PORTS);
     assert ($countones(fw_fp_wen[NLD-1:0]) <= LSU_LOAD_WB_WIDTH)
       else $error("[prf] ld_fp_writes > LSU_LOAD_WB_WIDTH");
+    for (int l = 0; l < WB_LD_BASE; l++) begin
+      if (!wl_fpu(l)) begin
+        assert (!(wb_wen_q[l] && (wb_dest_preg_q[l] >= PRF_IDX_WIDTH'(FP_TAG_BASE))))
+          else $error("[prf] non-FP ALU lane %0d wrote FP preg %0d", l, wb_dest_preg_q[l]);
+      end
+    end
+    if (!rob_bcast_flush) begin
+      assert (fdiv_byp_v_chk_q == fp_fdiv_byp_oracle())
+        else $error("[prf] fdiv_byp_v_chk_q=%0b != live exe2prf[FDIV_LANE] ref=%0b",
+                    fdiv_byp_v_chk_q, fp_fdiv_byp_oracle());
+      if (fp_fdiv_byp_oracle()) begin
+        assert (fdiv_byp_p_chk_q == exe2prf[FDIV_LANE].dest_preg[FP_W-1:0])
+          else $error("[prf] fdiv_byp_p_chk_q=%0d != live exe2prf[FDIV_LANE] preg=%0d",
+                      fdiv_byp_p_chk_q, exe2prf[FDIV_LANE].dest_preg[FP_W-1:0]);
+      end
+      assert (fp_byp_mask_q == fp_byp_mask_oracle())
+        else $error("[prf] fp_byp_mask_q=%h != live oracle=%h", fp_byp_mask_q, fp_byp_mask_oracle());
+    end
     for (int r = 0; r < NRD; r++) begin
-      assert ($onehot0(iss2prf_fp_rd_sel[r]))
-        else $error("[prf] non-onehot0 fp_rd_sel[%0d]=%b", r, iss2prf_fp_rd_sel[r]);
+      assert ($onehot0(fp_rd_sel[r]))
+        else $error("[prf] non-onehot0 fp_rd_sel[%0d]=%b", r, fp_rd_sel[r]);
       if (!rob_bcast_flush) begin
-        assert (iss2prf_fp_rf_req_valid[r] == fp_rf_req_ref_chk[r])
-          else $error("[prf] EXP-121 ISS pre-arb fp_rf_req_valid[%0d]=%0b != RR ref=%0b (preg=%0d)",
-                      r, iss2prf_fp_rf_req_valid[r], fp_rf_req_ref_chk[r], fp_rd_preg[r]);
+        assert (fp_rf_req_valid[r] == fp_rf_req_oracle()[r])
+          else $error("[prf] EXP-121 RR fp_rf_req_valid[%0d]=%0b != RR ref=%0b (preg=%0d)",
+                      r, fp_rf_req_valid[r], fp_rf_req_oracle()[r], fp_rd_preg[r]);
       end
     end
   end
@@ -778,9 +981,9 @@ module prf
     .wr_wen        (fp_wr_wen),
     .wr_row        (fp_wr_row),
     .wr_data       (fp_wr_data),
-    .bank_rd_lo    (iss2prf_fp_bank_rd_lo),
-    .bank_rd_hi    (iss2prf_fp_bank_rd_hi),
-    .rd_sel        (iss2prf_fp_rd_sel),
+    .bank_rd_lo    (fp_bank_rd_lo),
+    .bank_rd_hi    (fp_bank_rd_hi),
+    .rd_sel        (fp_rd_sel),
     .byp_wen       (fp_byp_wen),
     .byp_dest_preg (fp_byp_preg),
     .byp_fresult   (fp_byp_fres),

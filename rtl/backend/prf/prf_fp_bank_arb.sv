@@ -1,9 +1,9 @@
-// Ref: back-end/Exu/Exu.cpp  Exu::ready (EXP-121 flagship ISS pre-arbitrated 2-Bank x 4R/bank FP PRF bank arbiter)
+// Ref: back-end/Exu/Exu.cpp  Exu::ready (EXP-121 flagship RR-stage 2-Bank x 4R/bank FP PRF bank arbiter)
 `default_nettype none
 
 // Pure combinational same-uop dedup + per-bank top-4 arbiter for banked FP PRF (10R -> 2B x 4R).
-// Instantiated at the end of ISS inside iss_rr_reg so registered 2D row wordlines (8x10 per bank) and
-// pure-FF prf2iss_rf_cancel[15:11] launch at t=0 in RR (0 paths > 0.667 ns).
+// Instantiated inside prf (RR stage, t=0 launch from pure FFs in u_iss_rr/u_wb_pipe, parallel to INT u_bank_arb)
+// so ISS->RR (u_isu -> u_iss_rr) carries zero FP bank-arb/CAM delay.
 // Fixed static priority order (lowest index = highest priority, exact match to Exu::ready()):
 //   0..2 : FP0 (Port 13) src1, src2, src3  (uop_grp 0, 3 same-uop comps; r < 4 -> NEVER cancels!)
 //   3..5 : FP1 (Port 14) src1, src2, src3  (uop_grp 1, 3 same-uop comps; r=3 always ok)
@@ -26,6 +26,11 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
   parameter int ROW_HI_N = (ROW_N + ROW_LO_N - 1) / ROW_LO_N
 ) (
   input  logic [NREQ-1:0]             req_valid,
+  // Pure-FF pre-bypass valid for same-uop dedup: when req_valid[r]==1 & preg[j]==preg[r], WB/FDIV
+  // bypass hits match identically on j and r, so dup_cmp runs at t=0 in parallel with bypass CAM.
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper non-leader bits (STD0/1, last src) unused
+  input  logic [NREQ-1:0]             dup_req_valid,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [FP_W-1:0]             req_preg   [NREQ],
   output logic [NBANK*K*ROW_LO_N-1:0] bank_rd_lo,
   output logic [NBANK*K*ROW_HI_N-1:0] bank_rd_hi,
@@ -81,7 +86,7 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
 
     if (NJ > 0) begin : g_dup
       for (genvar m = 0; m < NJ; m++) begin : g_cmp
-        assign dup_cmp[OFF + m] = req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+        assign dup_cmp[OFF + m] = dup_req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
       end
       assign no_dup[r] = !(|dup_cmp[OFF +: NJ]);
     end else begin : g_nodup
@@ -100,7 +105,10 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
     logic [NP-1:K-1] pfull_hi [NBANK];
 
     for (genvar b = 0; b < NBANK; b++) begin : g_bank
-      logic [NREQ-1:0] b_req, is_unique;
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: r=0,3 (NJ=0, r<K) use uniq_pre_r directly
+      logic [NREQ-1:0] b_req;
+      /* verilator lint_on UNUSEDSIGNAL */
+      logic [NREQ-1:0] is_unique;
       logic [NP-1:0]   p1 [STAGES + 1];
       logic [NP-1:0]   p2 [STAGES + 1];
       logic [NP-1:0]   p3 [STAGES + 1];
@@ -108,8 +116,11 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
       logic [NREQ-1:0] grant_oh [K];
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
-        assign is_unique[r] = b_req[r] && no_dup[r];
+        logic b_hit_r, uniq_pre_r;
+        assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        assign uniq_pre_r   = b_hit_r && no_dup[r];
+        assign b_req[r]     = req_valid[r] && b_hit_r;
+        assign is_unique[r] = req_valid[r] && uniq_pre_r;
       end
       assign b_req_hi[b] = b_req[NREQ-1:K];
 
@@ -157,11 +168,24 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
 
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
-        ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
-          .sel  (grant_oh[k]),
-          .data (row_2d_oh),
-          .out  (rd_2d_oh)
-        );
+        if (NREQ == 10) begin : g_addr10
+          // Arrival-ordered balanced row mux: r=8..9 (STD0/1, latest from Sklansky prefix tree) sit at
+          // the final OR level (2 gates) while earlier r=0..7 fold into two fanout-1 dont_touch chunks.
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch_early, ch_mid;
+          logic [ROW_2D_W-1:0] g [10];
+          for (genvar j = 0; j < 10; j++) begin : g_c01
+            assign g[j] = row_2d_oh[j] & {ROW_2D_W{grant_oh[k][j]}};
+          end
+          assign ch_early = (g[0] | g[1]) | (g[2] | g[3]);
+          assign ch_mid   = (g[4] | g[5]) | (g[6] | g[7]);
+          assign rd_2d_oh = (ch_early | ch_mid) | (g[8] | g[9]);
+        end else begin : g_addr_gen
+          ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
+            .sel  (grant_oh[k]),
+            .data (row_2d_oh),
+            .out  (rd_2d_oh)
+          );
+        end
         assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
         assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
       end
@@ -218,15 +242,21 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
     end
   end else begin : g_gen
     for (genvar b = 0; b < NBANK; b++) begin : g_bank
-      logic [NREQ-1:0] b_req, is_unique;
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: r=0,3 (NJ=0, r<K) use uniq_pre_r directly
+      logic [NREQ-1:0] b_req;
+      /* verilator lint_on UNUSEDSIGNAL */
+      logic [NREQ-1:0] is_unique;
       logic [NREQ-1:0] grant_oh [K];
       /* verilator lint_off UNUSEDSIGNAL */
       logic [K-1:0]    grant_v;
       /* verilator lint_on UNUSEDSIGNAL */
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        assign b_req[r]     = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
-        assign is_unique[r] = b_req[r] && no_dup[r];
+        logic b_hit_r, uniq_pre_r;
+        assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+        assign uniq_pre_r   = b_hit_r && no_dup[r];
+        assign b_req[r]     = req_valid[r] && b_hit_r;
+        assign is_unique[r] = req_valid[r] && uniq_pre_r;
       end
 
       ttg_pick_k #(.N(NREQ), .K(K)) u_pick (
@@ -237,11 +267,24 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
 
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
-        ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
-          .sel  (grant_oh[k]),
-          .data (row_2d_oh),
-          .out  (rd_2d_oh)
-        );
+        if (NREQ == 10) begin : g_addr10
+          // Arrival-ordered balanced row mux: r=8..9 (STD0/1, latest from Sklansky prefix tree) sit at
+          // the final OR level (2 gates) while earlier r=0..7 fold into two fanout-1 dont_touch chunks.
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch_early, ch_mid;
+          logic [ROW_2D_W-1:0] g [10];
+          for (genvar j = 0; j < 10; j++) begin : g_c01
+            assign g[j] = row_2d_oh[j] & {ROW_2D_W{grant_oh[k][j]}};
+          end
+          assign ch_early = (g[0] | g[1]) | (g[2] | g[3]);
+          assign ch_mid   = (g[4] | g[5]) | (g[6] | g[7]);
+          assign rd_2d_oh = (ch_early | ch_mid) | (g[8] | g[9]);
+        end else begin : g_addr_gen
+          ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
+            .sel  (grant_oh[k]),
+            .data (row_2d_oh),
+            .out  (rd_2d_oh)
+          );
+        end
         assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
         assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
       end

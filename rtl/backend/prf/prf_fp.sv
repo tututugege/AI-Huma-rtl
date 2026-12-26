@@ -3,8 +3,8 @@
 
 // Banked FP physical register file (FPRF_NUM = 160 x 64b):
 //   - Flat reg_file_q[FPRF_NUM] preserved for TB probes (core_public.vlt / core_tb.cpp).
-//   - Read side (2-Bank x 4R/bank = 8 physical 80:1 muxes, bank = fp_idx[0]): starts at t=0 directly from
-//     iss_rr_reg registered 2D one-hot wordlines (8 x 10 per bank), zero arbiter delay in RR!
+//   - Read side (2-Bank x 4R/bank = 8 physical 80:1 muxes, bank = fp_idx[0]): driven by RR-stage
+//     prf_fp_bank_arb 2D one-hot wordlines (8 x 10 per bank), launching at t=0 from pure FFs in prf.
 //   - Write side (4-Bank x 2W/bank = 8 banked write lanes, bank = fp_idx[1:0], 40 regs/bank): each FF sees
 //     only a 2:1 write mux with factored 8 x 5 row pre-decode (saves write area & improves write timing).
 //   - Bypass: per-write-bank 2-lane WB bypass (20x 6-bit comparators total vs 60x 9-bit) + 5-lane live bypass
@@ -169,12 +169,12 @@ module prf_fp
     end
     ttg_onehot_mux #(.N(BYP_NUM), .W(FW)) u_fu (.sel(fu_hits), .data(byp_fresult), .out(fu_data));
 
-    always_comb begin
-      if (!rd_en[r])     rd_data[r] = '0;
-      else if (|fu_hits) rd_data[r] = fu_data;
-      else if (|wb_hits) rd_data[r] = wb_data;
-      else               rd_data[r] = rf_data;
-    end
+    // Isolate late rf_data behind a single final 2:1 mux (early !rd_en/fu/wb resolved in parallel)
+    logic          byp_hit;
+    logic [FW-1:0] byp_data;
+    assign byp_hit    = !rd_en[r] || (|fu_hits) || (|wb_hits);
+    assign byp_data   = !rd_en[r] ? '0 : ((|fu_hits) ? fu_data : wb_data);
+    assign rd_data[r] = byp_hit ? byp_data : rf_data;
   end
 
 endmodule

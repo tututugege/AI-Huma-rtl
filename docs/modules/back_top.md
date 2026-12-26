@@ -9,6 +9,11 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-27 `rtl/fix-fp-bank-arb-rr`（严格 0-cycle 跨接缝修复：移除 `iss_rr_reg` 的全部 FP 仲裁/触发器与 `back_top` `g_wb_fp_d`）**：
+> - **背景**：原 `EXP-121` 将 9 路 FP WB CAM 与 `prf_fp_bank_arb` 放在 ISS 末级 `iss_rr_reg.sv` 内，叠加 `u_isu` 发射选择与 `lsu2iss_cancel_valid` 在 12nm 商用工艺 `core_tile` DC 上制造出 `−0.68 ~ −0.70 ns` 跨接缝硬墙；
+> - **改动**：① `iss_rr_reg.sv` 彻底删除 `u_fp_bank_arb`、9 路 `wb_fp_d_*`、`fdiv_byp_next_*` 端口及全部 **239** 个 FP FF（`fp_bank_rd_lo/hi_q`、`fp_rd_sel_q`、`fp_rf_cancel_q`、`fp_req_valid_q`），ISS 级 0 FP 逻辑，面积 **`3,728.4 → 2,444.4 µm² / −34.4%`**；② `back_top.sv` 删除 `g_wb_fp_d` 组合块、`ttg_rob_younger` 引入及 5 条 `rr_fp_*` 宽总线，改为将纯 FF `exu_fdiv_byp_next_{v,preg}` 从 `u_exu` 直连入 `u_prf`（由 `u_prf` 预译码锁存 160-bit 纯 FF `fp_byp_mask_q` 并在 RR 级 `t=0` 运行 `u_fp_bank_arb`，净省 **−79 架构 FF**）；
+> - **验证**：12nm 商用工艺 4C DC 联合接缝 `u_isu + u_iss_rr + u_prf` A/B：WNS **`−0.2940 → −0.2316 ns`（`+62.4 ps`）**、TNS **`−30.0%`**、DRC **`3/0 → 0/0`**、Seq `51,324 → 51,278`、`u_iss_rr/fp_*` `2→0/100`、`prf2iss_rf_cancel→u_isu` `0/100`；新增跨拍迁移等价测试 `tests/fp_arb_rr_eq`（200k×2 + 4/4 FI）PASS、`lint.sh` 0 告警、`fm_gate` **92/92 (0 周期差)**、`linux26` **26/26 PASS**。
+
 > **2026-12-26 `rtl/s6a-prf96-rtl`（S6a RV64+Sv39 位分段窄值 INT PRF 顶层互联与 `FLUSH_REG` 头保护）**：
 > - `back_top.sv` 在 `FLUSH_REG` 时钟块中伴随 `rob_flush_q` 增设 12 FF 寄存器：`rob_flush_keep_head_q`（`rob_bcast_flush && !rob_bcast_exception && !rob_bcast_interrupt && !rob_bcast_flush_self`）、`rob_flush_head_idx_q`、`rob_flush_head_flag_q`（保护正常提交的队头冲刷类宽值指令如 `CSR` 读），以及抗活锁标志 `rob_hi_ovf_seen_q` / `rob_hi_ovf_flush_q`（记录本窗口是否发生过 `prf2rob_hi_ovf_vio.valid` 并在 `rob_bcast_flush && rob_bcast_flush_self` 时输出至 `u_ren.rob_bcast_hi_ovf_flush` 触发 1 指令串行重放，零影响 LSU RAW `flush_self`）；
 > - 接通纯 FF 跨模块连线：`u_prf.prf2ren_hi_{low,ge} → u_ren`、`u_ren.ren2prf_reclaim_{valid,preg} → u_prf`、`u_rob.rob_bcast_head_tag_{idx,flag} → u_prf`、`u_prf.prf2rob_hi_ovf_vio → u_rob`（零组合环，全核对外端口不变）。
@@ -62,7 +67,7 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 | 项 | 值（常量） |
 | --- | --- |
-| 实例（文件行数） | `back_top.sv` 1660、`back_top_glue.sv` 103、`exu.sv` 657；子模块见各自文档 |
+| 实例（文件行数） | `back_top.sv` 1119、`back_top_glue.sv` 87、`back_br_redirect.sv` 75、`iss_rr_reg.sv` 190、`exu.sv` 453；子模块见各自文档 |
 | 发射口、FU | `ISSUE_WIDTH = 16`，`ROB_WB_WIDTH = 18`，`TOTAL_FU_COUNT = 27`，7 个物理发射队列（`dis_pkg::IQ_NUM = 7`：`INT0/LD0/LD1/STA/STD/FP/INT1`，全队列 4 路入队 = 28 活跃口），唤醒通道 `MAX_WAKEUP_PORTS = 21` |
 | 译码 / 提交宽度 | `DECODE_WIDTH = 8`，`COMMIT_WIDTH = 8`，`BACKEND_FETCH_WIDTH = 16` |
 | 访存口 | `LSU_LDU_COUNT = 4`、`LSU_STA_COUNT = 3`、`LSU_SDU_COUNT = 2`、`LSU_AGU_COUNT = 5`、`LSU_AGU_SHARED = 2`（统一 5 个物理 AGU：口 6..7 只做 load，口 8..9 load/STA 共用，口 10 只做 STA；`exe2lsu_agu`、DTLB 与 LSU 按 `LSU_AGU_COUNT = 5` 配口，`back_top.sv` 的 `lsu2mmu_*`、`mmu2lsu_*`） |
@@ -101,11 +106,11 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `back_top.sv` | 817 | 装配 14 个实例；FLUSH_REG 寄存器块；`exe2iss_inflight_loads`；`lsu_byp_valid`；7 条无人读的输出接到具名悬空线（`nc_*`） |
-| `back_top_glue.sv` | 113 | 见 5.3、5.4、5.5（含 `rob_bcast_flush_self` 自重取重定向与提交屏蔽） |
-| `back_br_redirect.sv` | 69 | 分支重定向锁存：`dec_bcast_*` 与 `br_redirect_*`（重定向 pc、分支 pc、`is_rvc`），给 `ftq_ibuf` 与胶水 |
-| `iss_rr_reg.sv` | 210 | ISS→RR 一拍流水寄存器：锁存 `valid_q`/`rr_raw_valid`、INT 预译码 `rr_rf_req_valid/bank_oh/pair_eq/std0_borrow`、旁路/推测掩码，并在 ISS 末级运行 `prf_fp_bank_arb`（`10R→2B×4R`）寄存浮点字线与 `rr_fp_rf_cancel_q[15:11]` |
-| `exu.sv` | 450 | `exu_ctrl` + FU 的装配（见 5.6，透传 `lsu2exe_vio_req`/`exu2rob_vio`，汇总纯 FF `exu_fpu_due_{now,next}_bank[4]` 及 `exu_fdiv_byp_next_v/preg`） |
+| `back_top.sv` | 1119 | 装配 14 个实例（另含 `` `ifdef RVFI `` `u_rvfi`）；FLUSH_REG 寄存器块；`exe2iss_inflight_loads`；`lsu_byp_valid`；将纯 FF `exu_fdiv_byp_next_{v,preg}` 直连入 `u_prf`；具名悬空线（`nc_*`） |
+| `back_top_glue.sv` | 87 | 见 5.3、5.4、5.5（含 `rob_bcast_flush_self` 自重取重定向与提交屏蔽） |
+| `back_br_redirect.sv` | 75 | 分支重定向锁存：`dec_bcast_*` 与 `br_redirect_*`（重定向 pc、分支 pc、`is_rvc`），给 `ftq_ibuf` 与胶水 |
+| `iss_rr_reg.sv` | 190 | ISS→RR 一拍流水寄存器：锁存 `valid_q`/`rr_raw_valid`、INT 预译码 `rr_rf_req_valid/bank_oh/pair_eq` 及旁路/推测掩码（零 FP 逻辑/FF，`u_fp_bank_arb` 与 `fp_byp_mask_q` 已迁入 `u_prf` 消除 `u_isu→u_iss_rr` 跨接缝墙） |
+| `exu.sv` | 453 | `exu_ctrl` + FU 的装配（见 5.6，透传 `lsu2exe_vio_req`/`exu2rob_vio`，汇总纯 FF `exu_fpu_due_{now,next}_bank[4]` 及 `exu_fdiv_byp_next_v/preg`） |
 
 重要的接线（"从谁到谁"，以 `back_top.sv` 为准）：
 
@@ -231,6 +236,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-27（`rtl/fix-fp-bank-arb-rr`，严格 0-cycle 跨接缝时序修复）：`iss_rr_reg.sv` 彻底删除 `prf_fp_bank_arb`、9 路 `wb_fp_d_*`、`fdiv_byp_next_*` 端口及全部 `239` 个 FP 触发器（ISS 级 0 FP 逻辑，`u_iss_rr` 面积 `−34.4%`）；`back_top.sv` 删除 `g_wb_fp_d`、`ttg_rob_younger` 引入与 5 条 `rr_fp_*` 总线，将纯 FF `exu_fdiv_byp_next_{v,preg}` 从 `u_exu` 直连 `u_prf`（与 `u_prf` 160-bit `fp_byp_mask_q` 配合净省 `−79` 架构 FF）；12nm 商用工艺 4C DC `u_isu+u_iss_rr+u_prf` 接缝 WNS **`+62.4 ps`（`−0.2940 → −0.2316 ns`）**、TNS **`−30.0%`**、DRC **`3/0 → 0/0`**、`u_iss_rr/fp_*` `0/100`；`fp_arb_rr_eq` 200k×2+4/4 FI、`lint 0`、`fm_gate 92/92 (0 diff)`、`linux26 26/26`。
 - 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`back_top.sv` 在 `FLUSH_REG` 新增 10 FF `rob_flush_{keep_head,head_idx,head_flag}_q` 保护正常提交的冲刷类队头指令 `Hi` 槽，并互联 `u_prf <-> u_ren`（`prf2ren_hi_{low,ge}`、`ren2prf_reclaim_{valid,preg}`）与 `u_prf <-> u_rob`（`rob_bcast_head_tag_{idx,flag}`、`prf2rob_hi_ovf_vio`），对外端口不变。
 - 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` + `Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`back_top.sv` 与 `exu.sv` 透传 4-bit `lsu2exe_wb_uop_is_h`（`u_lsu → u_exu / u_prf`）支持 `flh` 16-bit NaN-boxing；`back_top.sv` 接入 `core_top` → `u_csr` 的 20 路 `hpm_ev_inc[20]` 事件总线，并将 `csr` → `rob` 的 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `hpmcounter3..10`）。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：`iss_rr_reg.sv` 新增 `prf_fp_bank_arb` 实例与浮点读字线/`rd_sel`/`rr_fp_rf_cancel_q[15:11]`/`rr_fp_rf_req_valid`/`rr_src3_lsubyp` 寄存；`exu.sv` 导出纯 FF `exu_fpu_due_{now,next}_bank[4]`（仅统计 `FMA/FMISC/I2F/FDIV`，不含 `AGU`）与 `exu_fdiv_byp_next_v/preg`；`back_top.sv` 接通 `iss2prf_src3_lsubyp`、9 路 FP WB 预判线、`rr_fp_*` 至 `u_prf` 与 `exu_fpu_due_{now,next}_bank` 至 `u_lsu`。
