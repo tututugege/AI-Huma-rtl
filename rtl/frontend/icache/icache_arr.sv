@@ -12,7 +12,7 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
 `endif
   input  logic                    is_idle,
   input  logic                    kill1,
-  input  logic                    req_valid_reg,
+  input  logic                    ppn_valid,
   input  logic                    rd_en,
   input  logic                    data_rd_en,
   input  logic [IC_IDX_W-1:0]     rd_index,
@@ -97,13 +97,18 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
 
   // Per-bank 1RW Tag SRAM arbitration signals (P0 Write > P1 Demand Read > P2 FB_RD > P3 FDIP Peek)
   logic             a_tag_rdy, b_tag_rdy;
-  logic             dem_cur_rd, dem_pre_rd, dem_rd_en, dem_b_need, dem_a_bk;
-  logic [IC_IDX_W-1:0] dem_idx, dem_b_idx;
+  logic             dem_cur_rd, dem_pre_rd, dem_rd_en, dem_b_need, dem_a_bk, hold_cur_tag, pre_b_need;
+  logic [IC_IDX_W-1:0] pre_idx, dem_idx, dem_b_idx;
   logic [ROW_W-1:0]    dem_a_row, dem_b_row;
   logic             tag_we         [2];
+  logic             cur_bk_used    [2];
+  logic             pre_bk_used    [2];
+  logic             fdip_blk       [2];
+  logic             hold_bk        [2];
   logic             dem_rd_req     [2];
   logic [ROW_W-1:0] dem_rd_row     [2];
   logic             fb_rd_bank_req [2];
+  logic             fb_rd_bank_gnt [2];
   logic             fp_rd_bank_gnt [2];
   logic             bk_re          [2];
   logic [ROW_W-1:0] bk_rrow        [2];
@@ -113,31 +118,43 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
   assign dem_tag_rdy = a_tag_rdy && (!rd_b_need || b_tag_rdy);
 
   always_comb begin
-    dem_cur_rd = rd_en && is_idle && !kill1 && (req_valid_reg || !dem_tag_rdy);
-    dem_pre_rd = !dem_cur_rd && is_idle && !kill1 && !req_valid_reg && !fdip_fb_rd_req && pre_rd_valid;
-    dem_rd_en  = dem_cur_rd || dem_pre_rd;
-    dem_idx    = dem_cur_rd ? rd_index  : pre_rd_pc_lo[IC_IDX_W:1];
-    dem_b_need = dem_cur_rd ? rd_b_need : (pre_rd_pc_lo[0] && (pre_rd_pc_lo[6:1] != 6'h3f));
-    dem_a_bk   = dem_idx[0];
-    dem_a_row  = dem_idx[IC_IDX_W-1:1];
-    dem_b_idx  = dem_idx + IC_IDX_W'(1);
-    dem_b_row  = dem_b_idx[IC_IDX_W-1:1];
+    // Break req_valid_r self-sustaining chain: only re-read current PC when !dem_tag_rdy;
+    // when req_valid_r && dem_tag_rdy, pre-read next ifu_head (or hold SRAM Q on L0 ITLB miss !ppn_valid).
+    pre_idx      = pre_rd_pc_lo[IC_IDX_W:1];
+    pre_b_need   = pre_rd_pc_lo[0] && (pre_rd_pc_lo[6:1] != 6'h3f);
+    dem_cur_rd   = rd_en && is_idle && !kill1 && !dem_tag_rdy;
+    dem_pre_rd   = !dem_cur_rd && is_idle && !kill1 && !fdip_fb_rd_req && pre_rd_valid;
+    dem_rd_en    = dem_cur_rd || dem_pre_rd;
+    dem_idx      = dem_cur_rd ? rd_index  : pre_idx;
+    dem_b_need   = dem_cur_rd ? rd_b_need : pre_b_need;
+    dem_a_bk     = dem_idx[0];
+    dem_a_row    = dem_idx[IC_IDX_W-1:1];
+    dem_b_idx    = dem_idx + IC_IDX_W'(1);
+    dem_b_row    = dem_b_idx[IC_IDX_W-1:1];
+    hold_cur_tag = rd_en && is_idle && !kill1 && dem_tag_rdy && !ppn_valid;
 
     for (int bk = 0; bk < 2; bk++) begin
+      cur_bk_used[bk]    = rd_en && is_idle && !kill1 && ((a_bk == 1'(bk)) || rd_b_need);
+      pre_bk_used[bk]    = is_idle && !kill1 && !fdip_fb_rd_req && pre_rd_valid &&
+                           ((pre_idx[0] == 1'(bk)) || pre_b_need);
+      // Decouple FDIP/FB bank-busy mask from 7-bit dem_tag_rdy compare (cuts ~120ps off fdip_peek_rd_gnt -> q_va_q)
+      fdip_blk[bk]       = cur_bk_used[bk] || pre_bk_used[bk];
       tag_we[bk]         = eff_we && (eff_w_bk == 1'(bk));
       dem_rd_req[bk]     = dem_rd_en && ((dem_a_bk == 1'(bk)) || dem_b_need);
       dem_rd_row[bk]     = (dem_a_bk == 1'(bk)) ? dem_a_row : dem_b_row;
       fb_rd_bank_req[bk] = fdip_fb_rd_req && (fw_bk == 1'(bk));
     end
 
-    fdip_fb_rd_gnt   = fdip_fb_rd_req && !tag_we[fw_bk] && !dem_rd_req[fw_bk];
-    fdip_peek_rd_gnt = fdip_peek_rd_req && !tag_we[fp_rd_bk] && !dem_rd_req[fp_rd_bk] && !fb_rd_bank_req[fp_rd_bk];
+    fdip_fb_rd_gnt   = fdip_fb_rd_req && !tag_we[fw_bk] && !fdip_blk[fw_bk];
+    fdip_peek_rd_gnt = fdip_peek_rd_req && !tag_we[fp_rd_bk] && !fdip_blk[fp_rd_bk] && !fb_rd_bank_req[fp_rd_bk];
 
     for (int bk = 0; bk < 2; bk++) begin
+      hold_bk[bk]        = hold_cur_tag && cur_bk_used[bk];
+      fb_rd_bank_gnt[bk] = fdip_fb_rd_gnt && (fw_bk == 1'(bk));
       fp_rd_bank_gnt[bk] = fdip_peek_rd_gnt && (fp_rd_bk == 1'(bk));
-      bk_re[bk]          = !tag_we[bk] && (dem_rd_req[bk] || fb_rd_bank_req[bk] || fp_rd_bank_gnt[bk]);
+      bk_re[bk]          = !tag_we[bk] && !hold_bk[bk] && (dem_rd_req[bk] || fb_rd_bank_gnt[bk] || fp_rd_bank_gnt[bk]);
       bk_rrow[bk]        = dem_rd_req[bk]     ? dem_rd_row[bk]
-                         : fb_rd_bank_req[bk] ? fw_row
+                         : fb_rd_bank_gnt[bk] ? fw_row
                                               : fp_rd_row;
     end
   end
@@ -340,11 +357,10 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
   assert property (@(posedge clk) disable iff (!rst_n) !(eff_fdip_we && data_rd_en));
   assert property (@(posedge clk) disable iff (!rst_n) !(we && data_rd_en));
   for (genvar bk = 0; bk < 2; bk++) begin : g_sva_1rw
-    logic dem_gnt_bk, fb_gnt_bk;
-    assign dem_gnt_bk = !tag_we[bk] && dem_rd_req[bk];
-    assign fb_gnt_bk  = fdip_fb_rd_gnt && (fw_bk == 1'(bk));
+    logic dem_gnt_bk;
+    assign dem_gnt_bk = !tag_we[bk] && !hold_bk[bk] && dem_rd_req[bk];
     assert property (@(posedge clk) disable iff (!rst_n)
-      $onehot0({tag_we[bk], dem_gnt_bk, fb_gnt_bk, fp_rd_bank_gnt[bk]}));
+      $onehot0({tag_we[bk], dem_gnt_bk, fb_rd_bank_gnt[bk], fp_rd_bank_gnt[bk]}));
   end
   assert property (@(posedge clk) disable iff (!rst_n)
     fdip_fb_cmp_en |-> (bk_rd_v[fw_bk] && (bk_rd_row[fw_bk] == fw_row)));

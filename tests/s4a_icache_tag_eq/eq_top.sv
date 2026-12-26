@@ -18,7 +18,7 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
   );
 
   // ---- Shared DUT stimuli ----
-  logic                    is_idle, kill1, req_valid_reg, rd_en, data_rd_en, rd_pc_hi, rd_b_need;
+  logic                    is_idle, kill1, req_valid_reg, ppn_valid, rd_en, data_rd_en, rd_pc_hi, rd_b_need;
   logic                    cmp_valid, pre_rd_valid, inv_all, we;
   logic [IC_IDX_W-1:0]     rd_index, w_index;
   logic [IC_TAG_W-1:0]     cmp_tag, w_tag;
@@ -54,7 +54,7 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
 
   icache_arr u_arr (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg(DEFAULT_SRAM_CFG),
-    .is_idle, .kill1, .req_valid_reg,
+    .is_idle, .kill1, .ppn_valid,
     .rd_en, .data_rd_en, .rd_index, .rd_pc_hi, .rd_b_need, .cmp_valid, .cmp_tag,
     .pre_rd_valid, .pre_rd_pc_lo, .dem_tag_rdy,
     .hit, .b_hit, .has_invalid, .first_invalid, .repl_way, .lo_rdata, .hi_rdata,
@@ -131,10 +131,10 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
   logic                 g_check_lo = 1'b0, g_check_hi = 1'b0;
   int unsigned errs = 0;
   int unsigned cov_defer = 0, cov_par_peek = 0, cov_we_par = 0, cov_self_heal = 0;
-  int unsigned cov_fence = 0, cov_fb_wr = 0, cov_fb_dup = 0, cov_fb_abort = 0;
+  int unsigned cov_fence = 0, cov_fb_wr = 0, cov_fb_dup = 0, cov_fb_abort = 0, cov_l0_hold = 0;
 
   task automatic clear_inputs();
-    is_idle = 1'b1; kill1 = 1'b0; req_valid_reg = 1'b0; rd_en = 1'b0; data_rd_en = 1'b0;
+    is_idle = 1'b1; kill1 = 1'b0; req_valid_reg = 1'b0; ppn_valid = 1'b1; rd_en = 1'b0; data_rd_en = 1'b0;
     rd_index = '0; rd_pc_hi = 1'b0; rd_b_need = 1'b0; cmp_valid = 1'b0; cmp_tag = '0;
     pre_rd_valid = 1'b0; pre_rd_pc_lo = '0; inv_all = 1'b0;
     we = 1'b0; w_index = '0; w_way = '0; w_tag = '0; w_line = '0;
@@ -177,10 +177,10 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
     logic [IC_WAY_W-1:0] g_eff_w_way, g_fw_way;
     logic [IC_TAG_W-1:0] g_eff_w_tag;
     logic [IC_LINE_W-1:0] g_eff_w_line;
-    logic                g_tag_we [2], g_dem_req [2], g_fb_req [2];
+    logic                g_tag_we [2], g_cur_bk [2], g_pre_bk [2], g_fdip_blk [2], g_hold_bk [2], g_dem_req [2], g_fb_req [2];
     logic [6:0]          g_dem_row [2];
-    logic                g_dem_cur, g_dem_pre, g_dem_en, g_dem_bn;
-    logic [IC_IDX_W-1:0] g_dem_idx, g_dem_bidx;
+    logic                g_dem_cur, g_dem_pre, g_dem_en, g_dem_bn, g_pre_bn, g_hold_cur;
+    logic [IC_IDX_W-1:0] g_pre_idx, g_dem_idx, g_dem_bidx;
     logic                g_fb_gnt, g_fp_gnt;
     logic                n_bk_v [2];
     logic [6:0]          n_bk_r [2];
@@ -231,21 +231,28 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
     g_eff_w_tag  = we ? w_tag   : fdip_fill_tag;
     g_eff_w_line = we ? w_line  : fdip_fill_line;
 
-    g_dem_cur  = rd_en && is_idle && !kill1 && (req_valid_reg || !g_dem_rdy);
-    g_dem_pre  = !g_dem_cur && is_idle && !kill1 && !req_valid_reg && !fdip_fb_rd_req && pre_rd_valid;
+    g_pre_idx  = pre_rd_pc_lo[8:1];
+    g_pre_bn   = pre_rd_pc_lo[0] && (pre_rd_pc_lo[6:1] != 6'h3f);
+    g_dem_cur  = rd_en && is_idle && !kill1 && !g_dem_rdy;
+    g_dem_pre  = !g_dem_cur && is_idle && !kill1 && !fdip_fb_rd_req && pre_rd_valid;
     g_dem_en   = g_dem_cur || g_dem_pre;
-    g_dem_idx  = g_dem_cur ? rd_index  : pre_rd_pc_lo[8:1];
-    g_dem_bn   = g_dem_cur ? rd_b_need : (pre_rd_pc_lo[0] && (pre_rd_pc_lo[6:1] != 6'h3f));
+    g_dem_idx  = g_dem_cur ? rd_index  : g_pre_idx;
+    g_dem_bn   = g_dem_cur ? rd_b_need : g_pre_bn;
     g_dem_bidx = g_dem_idx + 8'd1;
+    g_hold_cur = rd_en && is_idle && !kill1 && g_dem_rdy && !ppn_valid;
     for (int bk = 0; bk < 2; bk++) begin
-      g_tag_we[bk]  = g_eff_we && (g_eff_w_idx[0] == 1'(bk));
-      g_dem_req[bk] = g_dem_en && ((g_dem_idx[0] == 1'(bk)) || g_dem_bn);
-      g_dem_row[bk] = (g_dem_idx[0] == 1'(bk)) ? g_dem_idx[7:1] : g_dem_bidx[7:1];
-      g_fb_req[bk]  = fdip_fb_rd_req && (fdip_fill_index[0] == 1'(bk));
+      g_cur_bk[bk]   = rd_en && is_idle && !kill1 && ((rd_index[0] == 1'(bk)) || rd_b_need);
+      g_pre_bk[bk]   = is_idle && !kill1 && !fdip_fb_rd_req && pre_rd_valid && ((g_pre_idx[0] == 1'(bk)) || g_pre_bn);
+      g_fdip_blk[bk] = g_cur_bk[bk] || g_pre_bk[bk];
+      g_hold_bk[bk]  = g_hold_cur && g_cur_bk[bk];
+      g_tag_we[bk]   = g_eff_we && (g_eff_w_idx[0] == 1'(bk));
+      g_dem_req[bk]  = g_dem_en && ((g_dem_idx[0] == 1'(bk)) || g_dem_bn);
+      g_dem_row[bk]  = (g_dem_idx[0] == 1'(bk)) ? g_dem_idx[7:1] : g_dem_bidx[7:1];
+      g_fb_req[bk]   = fdip_fb_rd_req && (fdip_fill_index[0] == 1'(bk));
     end
-    g_fb_gnt = fdip_fb_rd_req && !g_tag_we[fdip_fill_index[0]] && !g_dem_req[fdip_fill_index[0]];
+    g_fb_gnt = fdip_fb_rd_req && !g_tag_we[fdip_fill_index[0]] && !g_fdip_blk[fdip_fill_index[0]];
     g_fp_gnt = fdip_peek_rd_req && !g_tag_we[fdip_peek_rd_index[0]] &&
-               !g_dem_req[fdip_peek_rd_index[0]] && !g_fb_req[fdip_peek_rd_index[0]];
+               !g_fdip_blk[fdip_peek_rd_index[0]] && !g_fb_req[fdip_peek_rd_index[0]];
 
     if (dem_tag_rdy !== g_dem_rdy) begin $display("FAIL cyc=%0d dem_tag_rdy dut=%b exp=%b", cyc, dem_tag_rdy, g_dem_rdy); errs++; end
     if (hit !== g_hit) begin $display("FAIL cyc=%0d hit dut=%b exp=%b", cyc, hit, g_hit); errs++; end
@@ -266,15 +273,31 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
       errs++;
     end
 
-    // Compute next-cycle golden state BEFORE posedge
+    // Compute next-cycle golden state BEFORE posedge (matches icache_tag_bank ME=0 Q-hold)
     for (int bk = 0; bk < 2; bk++) begin
-      logic re_bk;
+      logic re_bk, fb_gnt_bk, fp_gnt_bk;
       logic [6:0] rrow_bk;
-      re_bk   = !g_tag_we[bk] && (g_dem_req[bk] || g_fb_req[bk] || (g_fp_gnt && (fdip_peek_rd_index[0] == 1'(bk))));
-      rrow_bk = g_dem_req[bk] ? g_dem_row[bk] : (g_fb_req[bk] ? fdip_fill_index[7:1] : fdip_peek_rd_index[7:1]);
-      n_bk_v[bk] = re_bk;
-      n_bk_r[bk] = re_bk ? rrow_bk : g_bk_r[bk];
-      for (int w = 0; w < IC_WAYS; w++) n_bk_t[bk][w] = re_bk ? g_tag[{rrow_bk, 1'(bk)}][w] : g_bk_t[bk][w];
+      fb_gnt_bk = g_fb_gnt && (fdip_fill_index[0] == 1'(bk));
+      fp_gnt_bk = g_fp_gnt && (fdip_peek_rd_index[0] == 1'(bk));
+      re_bk     = !g_tag_we[bk] && !g_hold_bk[bk] && (g_dem_req[bk] || fb_gnt_bk || fp_gnt_bk);
+      rrow_bk   = g_dem_req[bk] ? g_dem_row[bk] : (fb_gnt_bk ? fdip_fill_index[7:1] : fdip_peek_rd_index[7:1]);
+      if (inv_all) begin
+        n_bk_v[bk] = 1'b0;
+        n_bk_r[bk] = '0;
+        for (int w = 0; w < IC_WAYS; w++) n_bk_t[bk][w] = g_bk_t[bk][w];
+      end else if (g_tag_we[bk]) begin
+        n_bk_v[bk] = 1'b0;
+        n_bk_r[bk] = g_bk_r[bk];
+        for (int w = 0; w < IC_WAYS; w++) n_bk_t[bk][w] = g_bk_t[bk][w];
+      end else if (re_bk) begin
+        n_bk_v[bk] = 1'b1;
+        n_bk_r[bk] = rrow_bk;
+        for (int w = 0; w < IC_WAYS; w++) n_bk_t[bk][w] = g_tag[{rrow_bk, 1'(bk)}][w];
+      end else begin
+        n_bk_v[bk] = g_bk_v[bk];
+        n_bk_r[bk] = g_bk_r[bk];
+        for (int w = 0; w < IC_WAYS; w++) n_bk_t[bk][w] = g_bk_t[bk][w];
+      end
     end
     n_lo_q = g_lo_q;
     n_hi_q = g_hi_q;
@@ -293,6 +316,7 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
     if (g_eff_fdip_we) cov_fb_wr++;
     if (fdip_fb_cmp_en && fdip_fb_hit) cov_fb_dup++;
     if ((fdip_fb_cmp_en || fdip_fill_we) && we) cov_fb_abort++;
+    if (g_hold_cur) cov_l0_hold++;
 
     @(posedge clk);
     #1;
@@ -368,32 +392,72 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
     step_and_check(3, 1'b0);
 
     // Cycle 4: Demand reads set 0x04 (dem_tag_rdy MUST be 1, hit MUST be 1!), and pre-reads odd bank 1 (set 0x05, pc5=0).
-    // FDIP queue head is STILL set 0x04 (even bank 0, OPPOSITE to pre-read bank 1!) -> MUST GRANT IN PARALLEL!
+    // FDIP queue head is STILL set 0x04 (bank 0, protected by cur_bk_used[0] for L0-miss Q-hold!) -> MUST DEFER!
     clear_inputs();
     is_idle = 1'b1; rd_en = 1'b1; data_rd_en = 1'b1; rd_index = 8'h04; cmp_valid = 1'b1; cmp_tag = 24'h112233;
     pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h05, 1'b0};
     peek_ok = 1'b1; peek_paddr = {24'h112233, 12'h100};
     #1;
     if (!dem_tag_rdy || !hit) begin $display("FAIL D1b: F0 pre-launch hit failed!"); errs++; end
-    if (fdip_peek_rd_gnt !== 1'b1) begin $display("FAIL D1c: opposite-bank fdip_peek should grant!"); errs++; end
+    if (fdip_peek_rd_gnt !== 1'b0) begin $display("FAIL D1c_cur: fdip_peek on cur_bk_used bank 0 must defer!"); errs++; end
     step_and_check(4, 1'b0);
 
-    // Cycle 5: Verify Data SRAM output from cycle 4, Demand reads set 0x05, AND FDIP P1 compares set 0x04 (MUST HIT!)
-    // Also pre-read straddle (set 0x04, pc5=1 -> BOTH banks!)
+    // Cycle 5: Demand reads set 0x05 (odd bank 1) and pre-reads odd bank 1 (set 0x05, pc5=0);
+    // bank 0 is free (neither cur_bk_used nor dem_rd_req) -> FDIP queue head set 0x04 (bank 0) MUST GRANT IN PARALLEL!
     clear_inputs();
     is_idle = 1'b1; rd_en = 1'b1; data_rd_en = 1'b1; rd_index = 8'h05; cmp_valid = 1'b1; cmp_tag = 24'h112233;
-    pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h04, 1'b1};
+    pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h05, 1'b0};
+    peek_ok = 1'b1; peek_paddr = {24'h112233, 12'h100};
     #1;
-    if (!fdip_peek_cmp_en || !fdip_peek_hit) begin $display("FAIL D1d: FDIP P1 tag hit failed!"); errs++; end
+    if (!dem_tag_rdy || !hit) begin $display("FAIL D1c_hit: set 0x05 F0 hit failed!"); errs++; end
+    if (fdip_peek_rd_gnt !== 1'b1) begin $display("FAIL D1c: opposite-bank fdip_peek should grant!"); errs++; end
     step_and_check(5, 1'b1);
 
-    // Cycle 6: Verify straddle A+B hit (set 0x04 + set 0x05 BOTH ready in 0 cycles!)
+    // Cycle 6: Verify FDIP P1 compares set 0x04 (MUST HIT!) & pre-read straddle (set 0x04, pc5=1 -> BOTH banks!)
+    clear_inputs();
+    is_idle = 1'b1; pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h04, 1'b1};
+    #1;
+    if (!fdip_peek_cmp_en || !fdip_peek_hit) begin $display("FAIL D1d: FDIP P1 tag hit failed!"); errs++; end
+    step_and_check(6, 1'b1);
+
+    // Cycle 7: Verify straddle A+B hit (set 0x04 + set 0x05 BOTH ready in 0 cycles!)
     clear_inputs();
     is_idle = 1'b1; rd_en = 1'b1; data_rd_en = 1'b1; rd_index = 8'h04; rd_pc_hi = 1'b1; rd_b_need = 1'b1;
     cmp_valid = 1'b1; cmp_tag = 24'h112233;
     #1;
     if (!dem_tag_rdy || !hit || !b_hit) begin $display("FAIL D1e: F0 straddle A+B hit failed!"); errs++; end
-    step_and_check(6, 1'b1);
+    step_and_check(7, 1'b0);
+
+    // ---- Directed Test D5: L0 ITLB miss (!ppn_valid) holds Tag SRAM Q across same-bank pre_rd ----
+    $display("=== D5: L0 ITLB miss (!ppn_valid) Q-hold & chain-break pre-read ===");
+    // Cycle 8: Pre-read set 0x04 (bank 0)
+    clear_inputs();
+    is_idle = 1'b1; pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h04, 1'b0};
+    step_and_check(8, 1'b0);
+    // Cycle 9: Demand fetches set 0x04 with dem_tag_rdy=1, but L0 ITLB misses (ppn_valid=0) while pre_rd targets set 0x06 (same bank 0!).
+    // hold_cur_tag MUST hold bank 0 Q at set 0x04 (ME=0) instead of overwriting with set 0x06!
+    clear_inputs();
+    is_idle = 1'b1; rd_en = 1'b1; ppn_valid = 1'b0; rd_index = 8'h04; cmp_valid = 1'b0;
+    pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h06, 1'b0};
+    #1;
+    if (!dem_tag_rdy) begin $display("FAIL D5a: expected dem_tag_rdy=1 on cycle 9!"); errs++; end
+    step_and_check(9, 1'b0);
+    // Cycle 10: L0 ITLB now hits (ppn_valid=1) on registered set 0x04 -> dem_tag_rdy MUST STILL BE 1 (0 extra bubble!),
+    // AND pre-read MUST advance to set 0x05 (breaking the req_valid_reg chain!)
+    clear_inputs();
+    is_idle = 1'b1; req_valid_reg = 1'b1; rd_en = 1'b1; data_rd_en = 1'b1; ppn_valid = 1'b1;
+    rd_index = 8'h04; cmp_valid = 1'b1; cmp_tag = 24'h112233;
+    pre_rd_valid = 1'b1; pre_rd_pc_lo = {8'h05, 1'b0};
+    #1;
+    if (!dem_tag_rdy || !hit) begin $display("FAIL D5b: L0 ITLB miss Q-hold failed on cycle 10!"); errs++; end
+    step_and_check(10, 1'b0);
+    // Cycle 11: Next demand fetch set 0x05 MUST have dem_tag_rdy=1 immediately (chain broken!)
+    clear_inputs();
+    is_idle = 1'b1; rd_en = 1'b1; data_rd_en = 1'b1; ppn_valid = 1'b1;
+    rd_index = 8'h05; cmp_valid = 1'b1; cmp_tag = 24'h112233;
+    #1;
+    if (!dem_tag_rdy || !hit) begin $display("FAIL D5c: req_valid_reg chain-break pre-read failed on cycle 11!"); errs++; end
+    step_and_check(11, 1'b1);
 
     // ---- Directed Test D2: Same-bank write -> dem_tag_rdy==0 -> 1-cycle self-heal ----
     $display("=== D2: Refill write conflict & 1-cycle dem_tag_rdy self-heal ===");
@@ -513,6 +577,7 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
         end else begin
           is_idle       = ((r0 & 32'h1F) != 32'h03);
           req_valid_reg = is_idle && !fdip_fb_busy && ((r1 & 32'h7) == 32'h0);
+          ppn_valid     = ((r2 & 32'hF) != 0);
           rd_en         = !refetch && (do_dem || req_valid_reg);
           rd_index      = (r1[10]) ? last_pre_idx : 8'(r1[4:0]);
           rd_pc_hi      = (r1[10]) ? last_pre_pc5 : r1[11];
@@ -522,9 +587,9 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
           cmp_tag       = 24'(24'h80000 + {21'd0, r1[14:12]});
           pre_rd_valid  = !kill1 && ((r2 & 32'h7) != 0);
           pre_rd_pc_lo  = {8'(r2[4:0]), r2[5]};
-          // Only assert cmp_valid when dem_tag_rdy is ready (matches icache_ctl.sv!)
+          // Only assert cmp_valid when ppn_valid && dem_tag_rdy (matches icache_ctl.sv!)
           #1;
-          cmp_valid = is_idle && !kill1 && rd_en && dem_tag_rdy && ((r2 & 32'hF) != 0);
+          cmp_valid = is_idle && !kill1 && rd_en && ppn_valid && dem_tag_rdy;
         end
 
         // Drive realistic FDIP traffic (S2 enqueues, L0 ITLB peeks, DCache probe responses, AXI accepts/resps)
@@ -562,18 +627,18 @@ module s4a_icache_tag_eq_top import ttg_cfg_pkg::*; import icache_pkg::*; import
       end
     end
 
-    $display("COV defer=%0d par_peek=%0d we_par=%0d self_heal=%0d fence=%0d fb_wr=%0d fb_dup=%0d fb_abort=%0d",
-             cov_defer, cov_par_peek, cov_we_par, cov_self_heal, cov_fence, cov_fb_wr, cov_fb_dup, cov_fb_abort);
+    $display("COV defer=%0d par_peek=%0d we_par=%0d self_heal=%0d fence=%0d fb_wr=%0d fb_dup=%0d fb_abort=%0d l0_hold=%0d",
+             cov_defer, cov_par_peek, cov_we_par, cov_self_heal, cov_fence, cov_fb_wr, cov_fb_dup, cov_fb_abort, cov_l0_hold);
     if (errs != 0) begin
       $display("FAIL s4a_icache_tag_eq: %0d errors", errs);
       $fatal(1);
     end
     if (cov_defer == 0 || cov_par_peek == 0 || cov_we_par == 0 || cov_self_heal == 0 ||
-        cov_fence == 0 || cov_fb_wr == 0) begin
+        cov_fence == 0 || cov_fb_wr == 0 || cov_l0_hold == 0) begin
       $display("FAIL s4a_icache_tag_eq: missing coverage!");
       $fatal(1);
     end
-    $display("PASS s4a_icache_tag_eq (D1-D4 + 100,000 random cycles, 0 errors, all SVAs clean)");
+    $display("PASS s4a_icache_tag_eq (D1-D5 + 100,000 random cycles, 0 errors, all SVAs clean)");
     $finish;
   end
 

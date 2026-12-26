@@ -137,7 +137,7 @@ module icache import ttg_cfg_pkg::*; import icache_pkg::*; import tlb_mmu_pkg::*
 
   icache_arr u_arr (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .is_idle(ctl_is_idle), .kill1(refetch || fence_i), .req_valid_reg(r_req_valid_o),
+    .is_idle(ctl_is_idle), .kill1(refetch || fence_i), .ppn_valid(ppn_valid),
     .rd_en(arr_rd_en), .data_rd_en(arr_data_rd_en), .rd_index(arr_rd_index),
     .rd_pc_hi(arr_rd_pc[5]), .rd_b_need(arr_rd_b_need), .cmp_valid(arr_cmp_valid), .cmp_tag(ppn),
     .pre_rd_valid, .pre_rd_pc_lo, .dem_tag_rdy(arr_dem_tag_rdy),

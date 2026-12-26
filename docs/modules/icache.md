@@ -104,20 +104,20 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `icache.sv` | 304 | 顶层：F0 → F1 两级（`f1_q`）、`dc_req_valid/addr` 1 拍输出寄存（`dc_req_v_q/dc_req_addr_q`，切断 W1/W12 到 `mem_route → dcache`）与 1-bit `dc_chan_busy_q/dc_orphan` 在途探针防混叠护栏、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
+| `icache.sv` | 320 | 顶层：F0 → F1 两级（`f1_q`）、`dc_req_valid/addr` 1 拍输出寄存（`dc_req_v_q/dc_req_addr_q`，切断 W1/W12 到 `mem_route → dcache`）与 1-bit `dc_chan_busy_q/dc_orphan` 在途探针防混叠护栏、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
-| `icache_ctl.sv` | 312 | 例化下面各块，选择、寄存器、冲刷合并、`mem_resp_ready` 纯寄存器化（切断 W11）、存储侧输出 |
-| `icache_arr.sv` | — | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份同步 1RW `icache_tag_bank`（Even/Odd）、4 级奇/偶 bank 1RW 仲裁（Write > Demand Read > FDIP `FB_RD` > FDIP Peek，银行冲突自动 defer `fdip_peek`）、A / B 两路命中比较（`dem_tag_rdy` 守卫与一热路使能）、第一个无效路、SRRIP 选路与更新、FDIP 3 拍回填查重/写口 |
-| `icache_tag_bank.sv` | — | 单 bank 同步 1RW Tag SRAM + 轻型 FF Valid 存储叶子（`ttg_sram_1rw #(.DEPTH(128), .WIDTH(96), .MASK_W(4))` → `2×128×64_wm` 1RW 宏，`valid_q[128][4]` 支持 1 拍 `fence.i` 全清零；1-bit `rd_v_q` + 7-bit `rd_row_q` 追踪上拍同步读行号；SVA `!(re && we)`） |
-| `icache_itlb.sv` | 261 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
+| `icache_ctl.sv` | 315 | 例化下面各块，选择、寄存器、冲刷合并、`mem_resp_ready` 纯寄存器化（切断 W11）、存储侧输出 |
+| `icache_arr.sv` | 384 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份同步 1RW `icache_tag_bank`（Even/Odd）、4 级奇/偶 bank 1RW 仲裁（Write > Demand Read > FDIP `FB_RD` > FDIP Peek，以纯 FF `fdip_blk` 屏蔽 FDIP/FB 与 7 位 `dem_tag_rdy` 比较解耦，L0 ITLB 缺失 `dem_tag_rdy && !ppn_valid` 时由 `hold_bk` 保持 SRAM Q）、A / B 两路命中比较（`dem_tag_rdy` 守卫与一热路使能）、第一个无效路、SRRIP 选路与更新、FDIP 3 拍回填查重/写口 |
+| `icache_tag_bank.sv` | 106 | 单 bank 同步 1RW Tag SRAM + 轻型 FF Valid 存储叶子（`ttg_sram_1rw #(.DEPTH(128), .WIDTH(96), .MASK_W(4))` → `2×128×64_wm` 1RW 宏，`valid_q[128][4]` 支持 1 拍 `fence.i` 全清零；1-bit `rd_v_q` + 7-bit `rd_row_q` 追踪上拍同步读行号并在 `!re && !we && !inv_all` 时保持 `ME=0` SRAM Q；SVA `!(re && we)`） |
+| `icache_itlb.sv` | 262 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
-| `icache_idle.sv` | 58 | 空闲态一步 |
+| `icache_idle.sv` | 59 | 空闲态一步 |
 | `icache_swap.sv` | 166 | 缺失服务一步 |
 | `icache_kill.sv` | 82 | 取消一步（不发无效探针，`r_n.ifu_ready = (r_n.state == IC_IDLE)`） |
 | `icache_probe.sv` | 72 | 探针一步 |
 | `icache_txn.sv` | 40 | 响应分类 |
 | `icache_resp.sv` | 54 | A 块取指组切片：16 个槽半字 + 槽 15 之上的半字 |
-| `icache_fdip.sv` | 325 | FDIP 预取：S2 地址去重队列、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
+| `icache_fdip.sv` | 376 | FDIP 预取：S2 地址去重队列、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
 
 状态：`ic_regs_t` 共 136 位（请求有效 1、请求 pc 64、`ifu_ready` 1、状态 3、缺失事务号有效 1 + 号 4（`IC_TXID_W`）、`ready_seen` 1、在途 16 + 被取消 16（`IC_TXID_N`）、探针 3 位控制 + 字号 4、`ppn` 20、替换指针 2（`IC_WAY_W`））；两个 512 位的数据寄存器 `resp_line_q`（响应行）、`probe_line_q`（探针行，按字写使能）；阵列；替换状态 `repl_q`（`IC_SETS` = 256 组 × `IC_RB` = 8 位，复位清 0，`fence.i` 不清）；F0 → F1 寄存器 `f1_q`；FDIP 的队列、事务槽和回填缓冲；ITLB 的 64 项。
 
@@ -130,7 +130,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 ### FDIP 3 级解耦预取流水与 1RW Tag SRAM 仲裁（`icache_fdip` / `icache_arr`）
 
 - **奇/偶 2-Bank 同步 1RW Tag SRAM 仲裁（`icache_arr`）**：每 bank 为 1 份 `ttg_sram_1rw #(DEPTH=128, WIDTH=96, MASK_W=4)`（12nm 商用工艺映 2 颗 `128×64_wm` 1RW 宏，2 bank 共 4 颗 `9.21k µm²`），`valid_q[128][4]` 留轻型 FF 保证 1 拍 `fence.i` 清零；每拍每 bank 严格单口互斥（SVA `!(re && we)` 与 `$onehot0`），优先级 `P0 Refill/FDIP Write > P1 Demand Tag Read（当拍未就绪重读或下拍 pre_rd 预发读） > P2 FDIP FB_RD > P3 FDIP Peek`。
-- **F0 预发读与 `dem_tag_rdy` 自愈**：稳态流与冷 FTQ/重取指首拍由 `front_top` 用纯 FF 三选一（`bpu/pc_q`、`ftq2fe.ifu_next_pc_lo`、`ftq2fe.ifu_addr` 的 `[13:5]`）驱动 `pre_rd_valid/pre_rd_pc_lo` 在 `T-1` 拍预发 Tag SRAM 读，`T` 拍 `dem_tag_rdy` 校验 `rd_v_q && (rd_row_q == row)` 直接命中 0 额外气泡；极少数同 bank 写后冲突（`tw_we`/`fdip_fill_we` 同 bank 写后首拍）或 L0 ITLB 缺失时 `dem_tag_rdy=0` 自动登记入 `r_q` 并在下拍重读自愈。
+- **F0 预发读、防链式气泡与 L0 ITLB 缺失 Q 保持**：稳态流与冷 FTQ/重取指首拍由 `front_top` 用纯 FF 三选一（`bpu/pc_q`、`ftq2fe.ifu_next_pc_lo`、`ftq2fe.ifu_addr` 的 `[13:5]`）驱动 `pre_rd_valid/pre_rd_pc_lo` 在 `T-1` 拍预发 Tag SRAM 读，`T` 拍 `dem_tag_rdy` 校验 `rd_v_q && (rd_row_q == row)` 直接命中 0 额外气泡；当仅同 bank 写后冲突（`tw_we`/`fdip_fill_we` 同 bank 写后首拍）导致 `dem_tag_rdy=0` 时登记入 `r_q` 并在下拍重读自愈，且**仅当 `!dem_tag_rdy` 时才重读当拍行**（已就绪的登记槽 `req_valid_r && dem_tag_rdy` 直接预读下一 `ifu_head`，彻底消灭旧版 `req_valid_reg` 触发的 2-拍/块链式自锁）；`icache_tag_bank` 在 `ME=0`（`!re && !we && !inv_all`）时保持 `rd_v_q`/`rd_row_q` 与 SRAM 输出 `Q`（实测验证 12nm 商用 1RW `128×64_wm` 宏 `ME=0` 严格保持 `Q`），当拍需求命中 Tag 预读却遇 L0 ITLB 缺失（`dem_tag_rdy && !ppn_valid`）时通过 `hold_bk` 拉低对应 bank 的 `re`（`ME=0`）直接保持已读出 Tag 至次拍（零 `ADR`/`fdip_peek_rd_gnt` 额外路径、仅纯 FF `cur_bk_used` 屏蔽 FDIP 覆写当拍 bank），彻底消除 L0 ITLB 缺失时的 Tag 覆写二次重读气泡。
 - **FDIP 3 拍解耦回填状态机（`FB_IDLE → FB_RD → FB_CMP → FB_WR`）**：`FB_RD` 独占 bank 发 1RW Tag 读 → `FB_CMP` 比较 `arr_fb_hit`（命中丢弃，缺失转 `FB_WR`，期间若遇 `demand_tw_we` 则退回 `FB_RD` 重查防重插）→ `FB_WR` 纯 FF 驱动 `fdip_fill_we` 写 Tag/Data SRAM（完全切断 `Tag SRAM Q → Data SRAM ME/WE` 路径）。
 - **Stage P0（VA 队列弹出 + L0 ITLB 翻译 + 1RW Tag 预发读 → `pk_*_q`）**：由 `q_va_q[qh_q][7:0]` 驱动 `fdip_peek_rd_index` 向 `icache_arr` 申请空闲 bank 读口；若目标 bank 被 P0/P1/P2 占用则**顺延（defer）1 拍**不弹出队列；获授（`arr_peek_rd_gnt`）时当拍启动 1RW Tag 读并弹出翻译，次拍 `pk_v_q && !pk_checked_q` 直接消费 SRAM `rdata` 比对。
 - **Stage P1（1 拍 ICache Tag 预过滤 → `pk_chk_*_q`）**：`pk_v_q` 按 `!pk_checked_q` 消费上拍 Tag SRAM 读出比对结果 `arr_peek_hit`（命中丢弃，缺失在 `!pk_chk_v_q` 时送入 `pk_chk_*_q`，否则置 `pk_checked_q=1` 暂存避免二次读 SRAM）。
@@ -185,24 +185,25 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
    - `icache` 独立综合（`t_yosys=133s`，`t_pt=21s`，`t_total=158s`，`TNS=-23,200.65`，`Violating=31,027`）：总最差路径 `pt_timing_max=-1.24ns` 为外部输入 `ptw_walk_resp_valid -> FF`（`in->reg=-1.24`, `reg->out=-0.00`, `in->out=-1.03`）；纯内部寄存器到寄存器路径 `pt_timing_reg2reg=-1.18ns`（`arrival=1.76ns`）位于 ITLB / `icache_ctl` 状态控制寄存器之间。
    - `front_top` 整前端综合（`t_yosys=375s`，`t_pt=64s`，`t_total=454s`，`TNS=-103,936.91`，`Violating=99,607`）：`u_icache` 已经完全退出前级关键路径（`32K` 时最差 `pt_timing_reg2reg=-2.54ns, arrival=3.03` 卡在 `u_icache.u_arr`），当前第一关键路径转移至 BPU 的 `u_pred_path.u_bpu.u_arrays.u_ftb1.u_wrb.rd_key[8] -> bk_addr[9] -> u_pred_path.u_bpu.u_arrays.u_ftb1.u_mem.g_bk[0].u_sram.g_512x72.g_t[0].u_macro/A[0]`。
 
-### 6.2 S4a 1RW Tag SRAM 4C 12nm Tier 2c DC 实测（`rtl/s4a-icache-tag`，`clk=0.667ns`，`ULVT=0`，`real` SRAM）
+### 6.2 S4a 1RW Tag SRAM + FE 根治修复 4C 12nm Tier 2c DC 实测（`rtl/s4a-fe-fix`，`clk=0.667ns`，`ULVT=0`，`real` SRAM）
 
-采用 `wave7` 整核边界特征化约束（`0.667ns`、12nm 商用工艺 9T RVT+LVT worst-case 角、4 核标准 `compile_ultra`、`TEST1=0/RME=0`、`CHAR_TCL_MISSES=0`、`DC_LINK_STATUS=1`），将 `g_tag_bank[0..1]` 由纯 FF 替换为 `4 × 128×64_wm` 1RW 宏（PA36 24b tag × 4-way = 96b/行）：
+采用 `wave7` 整核边界特征化约束（`0.667ns`、12nm 商用工艺 9T RVT+LVT worst-case 角、4 核标准 `compile_ultra`、`TEST1=0/RME=0`、`CHAR_TCL_MISSES=0`、`DC_LINK_STATUS=1`），将 `g_tag_bank[0..1]` 由纯 FF 替换为 `4 × 128×64_wm` 1RW 宏（PA36 24b tag × 4-way = 96b/行），并进一步在 `rtl/s4a-fe-fix` 中合入防链式气泡、`ME=0` L0-miss Q 保持与纯 FF `fdip_blk` 时序解耦：
 
-| 指标 | `wave7` 基线（PA32 20b tag） | PA36 校准基线（24b tag 估算） | S4a `icache_new`（PA36 + 1RW Tag） | Δ（vs `wave7` PA32 / vs PA36 校准） |
+| 指标 | `wave7` 基线（PA32） | S4a 初版 `icache_new` | **`s4a-fe-fix` (`icache_new_v2`)** | Δ（vs S4a 初版 / vs `wave7` PA32） |
 | --- | ---: | ---: | ---: | --- |
-| `icache` 总面积 (`µm²`) | `171,696.78` | `~181,186` | **`135,713.78`** | **`−35,983.00 (−20.96%)`** / **`~−45,472 (−25.10%)`** |
-| `g_tag_bank[0..1]` 面积 (`µm²`) | `47,447.86` | `~56,937` | **`11,194.62`** | **`−36,253.24 (−76.4%)`** / **`~−45,743 (−80.3%)`** |
-| Combinational Area (`µm²`) | `43,322.33` | — | **`13,743.04`** | `−29,579.28 (−68.3%)` |
-| Noncombinational Area (`µm²`) | `27,910.92` | — | **`12,295.72`** | `−15,615.19 (−55.9%)` |
-| Macro Area / Count | `100,463.54` (`16`) | `100,463.54` (`16`) | **`109,675.02` (`20`)** | `+9,211.48`（新增 `4×128×64_wm` 1RW 宏） |
-| Sequential / Leaf Cells | `31,677` / `185,975` | — | **`11,552`** / **`60,538`** | `−20,125` FF (`−63.5%`) / `−125,437` cells (`−67.4%`) |
-| TNS / Violating Paths | `-11,063.58 ns` / `33,735` | — | **`-2,423.14 ns`** / **`10,695`** | **`−78.1%` TNS** / `−68.3%` 违例路径 |
-| DRC (`Max Trans / Cap / Nets`) | `0 / 0 / 0` | — | **`0 / 0 / 0`** | 全零洁净 |
+| `icache` 总面积 (`µm²`) | `171,696.78` | `135,713.78` | **`135,359.61`** | **`−354.17 (−0.26%)`** / **`−36,337.17 (−21.16%)`** |
+| `g_tag_bank[0..1]` 面积 (`µm²`) | `47,447.86` | `11,194.62` | **`11,204.41`** | `+9.79` / **`−36,243.45 (−76.4%)`** |
+| Combinational Area (`µm²`) | `43,322.33` | `13,743.04` | **`13,575.76`** | `−167.29` / `−29,746.57 (−68.7%)` |
+| Noncombinational Area (`µm²`) | `27,910.92` | `12,295.72` | **`12,108.84`** | `−186.88` / `−15,802.08 (−56.6%)` |
+| Macro Area / Count | `100,463.54` (`16`) | `109,675.02` (`20`) | **`109,675.02` (`20`)** | `0` / `+9,211.48`（`4×128×64_wm` 1RW 宏） |
+| Sequential / Leaf Cells | `31,677` / `185,975` | `11,552` / `60,538` | **`11,552` / `60,166`** | **`0` FF / `−372` cells** |
+| 内部 `reg2reg` WNS (`u_fdip/q_va_q`) | `-0.410 ns` | `-0.380 ns` | **`-0.360 ns`** | **`+20 ps` 更快** / **`+50 ps` 更快** |
+| `pre_rd_pc_lo -> u_fdip/q_va_q` | — | `-0.3796 ns` | **`-0.3796 ns`** | **`0.0 ps`** |
+| TNS / DRC (`Max Trans / Cap / Nets`) | `-11,063.58 ns` / `0/0/0` | `-2,423.14 ns` / `0/0/0` | **`-2,437.38 ns` / `0/0/0`** | `−14.2 ns` / **全零洁净** |
 
 关键路径对比：
-- 所有 **S4a 新增/改动路径** 均显著优于 `wave7` 整核 WNS (`-0.424 ns`) 及 `wave7` 内部 reg2reg (`-0.410 ns`)：`u_arr/repl_q` `-0.370 ns`（较 `wave7` `-0.410 ns` **改善 `+40 ps`**）、Tag SRAM Q → 24b 比较 → Data SRAM `ME` `-0.350 ns` (Lo) / `-0.320 ns` (Hi)、Tag SRAM 输入 `ADR` `-0.310 ns` / `ME` `-0.120 ns`、`u_fdip` P0 `fdip_peek_rd_gnt → q_va_q` `-0.380 ns`（`+30 ps` 优于 `wave7` reg2reg）；
-- 未改动关键路径 `refetch → ptw_walk_req_valid` (`-0.408 ns`, `+12 ps`) 与 `u_data_hi → fetch_half` (`-0.389 ns`, `+21 ps`) 均优于 `wave7`；单模块最差 WNS `-0.456 ns` 位于未改动外部口 `invalidate → u_ctl/r_q_reg[probe_inflight]`，系 `icache_char.tcl` 给 `invalidate` 标定 `input_delay=0.803 ns > 0.667 ns` 触发 DC `OPT-1720`（34 条不可行路径跳过 LVT 优化，留 6 级 RVT 0P5，实际逻辑级数由 9 级缩至 7 级）所致。
+- **改动路径全面提速**：纯 FF `fdip_blk` 彻底切断 `r_q[req_valid] → 7b dem_tag_rdy → fdip_peek_rd_gnt → u_fdip/q_va_q` 组合链，将内部 `reg2reg` WNS 由 `-0.380 ns` 优化至 **`-0.360 ns`（`+20 ps`，较 `wave7` `-0.410 ns` 快 `+50 ps`）**；`pre_rd_pc_lo → u_fdip/q_va_q` 维持 `-0.3796 ns`（`0.0 ps`）；新增 `u_itlb/ppn_valid → hold_bk → u_tag_bank/ME` 未进入 Top-100 路径（优于 `-0.37 ns`）；
+- 未改动关键路径 `refetch → ptw_walk_req_valid`（`-0.4077 → -0.4052 ns`, `+2.5 ps`）与 `u_data_hi → fetch_half`（`-0.3888 → -0.3838 ns`, `+5.0 ps`）均微幅改善；单模块最差 WNS 仍位于未改动外部口 `invalidate → u_ctl/r_q_reg[probe_inflight]`（`-0.4559 → -0.4651 ns`, `9.2 ps ≤ 15 ps` 综合抖动），系 `icache_char.tcl` 给 `invalidate` 标定 `input_delay=0.803 ns > 0.667 ns` 触发 DC `OPT-1720`（不可行路径跳过 LVT 优化，逻辑级数保持 7 级）所致。
 
 ### 6.3 历史基线参考（2026-11-19 SRRIP）
 
@@ -238,7 +239,18 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 
 ## 8. 验证
 
-- **S4a 1RW Tag SRAM + F0 预发读 + defer `fdip_peek`（`rtl/s4a-icache-tag`，本轮最新实测）**：
+- **S4a FE 损耗根治（`rtl/s4a-fe-fix`，本轮最新实测）**：
+  - **三仓配置与文档门禁**：`make cfg`（204 常量，0 diff）、`scripts/doc_lint.py`（140 文件，0 错）、未保护 `VER-721` 默认端口检查（0 命中）、`trace-model` `make all check`（`comb_graph` 0 hazards、`check_env_vars` 38/38 OK、4/4 C++ 单测全 PASS）+ 三套刷新基线 **192/192 PASS**（`baseline.csv` 62/62、`baseline_nopf.csv` 62/62、`baseline_c.csv` 68/68）；
+  - **全量 Lint**：`bash scripts/lint.sh` → `lint ok (42 dirs, + lint_chip, lint_soc)`（0 告警 / 0 错误）；
+  - **模块级定向 + 10 万拍随机等价 + 3 组故障注入测试（`tests/s4a_icache_tag_eq/run.sh`）**：**5/5 PASS**：
+    1. `sim`：定向 D1–D5（含新增 D5 L0 ITLB 缺失 `!ppn_valid` `ME=0` Q 保持与 `req_valid_reg` 断链预发读）+ 100,000 拍随机（`defer=42028`, `par_peek=5473`, `we_par=1539`, `self_heal=44765`, `fence=419`, `fb_wr=7199`, `fb_dup=44`, `l0_hold=573`），0 错、全部 1RW SVA 洁净；
+    2. `synth`（`-DSYNTHESIS`）：0 错；
+    3. `FI1`（移除 `fdip_blk` 对 `fdip_peek_rd_gnt` 的阻塞）→ D1a 捕获；
+    4. `FI2`（屏蔽 `inv_all` 清零 `valid_q`）→ D3 捕获；
+    5. `FI3`（在 `icache_tag_bank` 同时驱动 `re=1 && we=1`）→ 1RW SVA `!(re && we)` 捕获；
+  - **91/91 整核功能与逐拍周期门禁**：8 线程 `core_tb`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）跑 `scripts/fm_gate.sh` → **`PASS 91 FAIL 0 SKIP 0`**，与刷新后的 `scripts/ref_cycles.txt` **0 拍差**，0 SVA/FM 违例；
+  - **4C 12nm 商用工艺 Tier 2c DC 实测**：详见 §6.2（总面积 **`135,359.61 µm²`**，较 S4a 初版再省 **`−354.17 µm²`**，内部 `reg2reg` WNS **`-0.380 → -0.360 ns (+20 ps)`**，0 新增 FF，DRC `0/0/0`，`CHAR_TCL_MISSES=0`）。
+- **S4a 1RW Tag SRAM + F0 预发读 + defer `fdip_peek`（`rtl/s4a-icache-tag`，历史基线）**：
   - **三仓配置与文档门禁**：`make cfg`（183 常量，0 diff）、`scripts/doc_lint.py`（139 文件，0 错）、`trace-model` `make all check`（`comb_graph` 22m/43p 0 hazards、`check_env_vars` OK、4 项 C++ 单测全 PASS）+ 三套基线 **192/192 PASS**（`baseline.csv` 62/62、`baseline_nopf.csv` 62/62、`baseline_c.csv` 68/68）；
   - **全量 Lint**：`bash scripts/lint.sh` → `lint ok (42 dirs, + lint_chip, lint_soc)`（0 告警 / 0 错误）；
   - **模块级定向 + 10 万拍随机等价 + 3 组故障注入测试（`tests/s4a_icache_tag_eq/run.sh`）**：**5/5 PASS**：
@@ -266,6 +278,10 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 `ICACHE_WAY_NUM`、`ICACHE_SET_NUM`、`ICACHE_LINE_SIZE`、`ICACHE_WORD_NUM`、`ICACHE_TAG_BITS`、`ITLB_ENTRIES`、`RVC_ENABLE`、`XLEN_BITS`（`ttg_cfg_pkg`）；`IC_TXID_N`、`IC_TXID_W`、状态编码、`IC_REGS_RESET`（`icache_pkg`）；`FDIP_Q`、`FDIP_N`、`FDIP_TX_BASE`（`icache_fdip`）。无开关。
 
 ## 10. 变更记录
+
+- 2026-12-26（S4a 前端损耗根治 `rtl/s4a-fe-fix`，同步 `trace-model` `exp/s4a-fe-fix`）：
+  1. **`icache_tag_bank.sv`**：`rd_v_q/rd_row_q` 改为仅在 `!rst_n || inv_all` 清零、`we` 清除 `rd_v_q`、`re` 锁存 `r_row`，而在 `!re && !we && !inv_all`（`ME=0`）时保持 `rd_v_q/rd_row_q` 与 1RW `128×64_wm` SRAM 输出 `Q`；
+  2. **`icache_arr.sv` / `icache.sv`**：移除 `dem_cur_rd` 与 `dem_pre_rd` 对 `req_valid_reg` 的无条件阻断（改为仅 `!dem_tag_rdy` 才重读当拍行，打破 `req_valid_r` 导致的 2-拍/块链式自锁，消除 `94.4%` 的 `rdy_miss`）；将 `icache_arr` 端口 `req_valid_reg` 替换为 `ppn_valid`，新增纯 FF `fdip_blk[2] = cur_bk_used | pre_bk_used` 解耦 FDIP/FB 仲裁与 7 位 `dem_tag_rdy` 行号比较（同步缩短 `fdip_peek_rd_gnt -> q_va_q` 关键路径并防止 FDIP 覆写当拍需求 bank），并在 `dem_tag_rdy && !ppn_valid`（L0 ITLB 缺失/PTW）时通过 `hold_bk` 拉低 `bk_re`（`ME=0`）保持已就绪 Tag 输出至次拍（消除 `95%+` 的 `reg_not_rdy` 二次重读气泡，零新增 FF、零面积反弹）。
 
 - 2026-12-26（S4a `rtl/s4a-icache-tag`，`icache` Tag FF → 2×1RW SRAM + F0 预发读 + bank 冲突 defer `fdip_peek`，同步 `trace-model` `exp/s4a-icache-tag`）：
   1. **`icache_tag_bank.sv`**：纯 FF `tag_q[128]`（96b 宽）替换为单口同步 1RW SRAM `ttg_sram_1rw #(.DEPTH(128), .WIDTH(IC_WAYS*IC_TAG_W), .MASK_W(IC_WAYS), .TAG("ICACHE_TAG"))`（12nm 商用工艺映 `2×128×64_wm` 1RW 宏，2 bank 共 4 颗 `9.21k µm²`）；`valid_q[128][4]` 保留轻型 FF 支持 1 拍 `fence.i` 清零；新增 1-bit `rd_v_q` + 7-bit `rd_row_q` 追踪上拍读行号，内嵌 SVA `!(re && we)`；

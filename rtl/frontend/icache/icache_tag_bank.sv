@@ -68,13 +68,16 @@ module icache_tag_bank import ttg_sram_pkg::*; #(
     .sram_cfg    (sram_cfg)
   );
 
+  // Hold rd_v_q/rd_row_q and SRAM Q when !re && !we && !inv_all (ME=0 holds Q in sm12_hsrf_128x64_wm).
   always_ff @(posedge clk) begin
-    if (!rst_n) begin
+    if (!rst_n || inv_all) begin
       rd_v_q   <= 1'b0;
       rd_row_q <= '0;
-    end else begin
-      rd_v_q <= re && !we;
-      if (re && !we) rd_row_q <= r_row;
+    end else if (we) begin
+      rd_v_q   <= 1'b0;
+    end else if (re) begin
+      rd_v_q   <= 1'b1;
+      rd_row_q <= r_row;
     end
   end
 

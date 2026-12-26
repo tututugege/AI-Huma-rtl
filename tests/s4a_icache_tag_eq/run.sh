@@ -63,8 +63,8 @@ run_case sim 0 "${SRCS[@]}"
 echo "=== [2/5] Clean -DSYNTHESIS build ==="
 run_case synth 0 -DSYNTHESIS "${SRCS[@]}"
 
-echo "=== [3/5] FI1: drop dem_rd_req from fdip_peek_rd_gnt (must fail) ==="
-sed 's/!dem_rd_req\[fp_rd_bk\] && /1'\''b1 \&\& /' "$ROOT/rtl/frontend/icache/icache_arr.sv" > "$OUT/mut/icache_arr_fi1.sv"
+echo "=== [3/5] FI1: drop fdip_blk from fdip_peek_rd_gnt (must fail) ==="
+sed 's/!fdip_blk\[fp_rd_bk\] && /1'\''b1 \&\& /' "$ROOT/rtl/frontend/icache/icache_arr.sv" > "$OUT/mut/icache_arr_fi1.sv"
 SRCS_FI1=("${SRCS[@]/$ROOT\/rtl\/frontend\/icache\/icache_arr.sv/$OUT/mut/icache_arr_fi1.sv}")
 run_case fi1_no_defer 1 "${SRCS_FI1[@]}"
 
