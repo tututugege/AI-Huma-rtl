@@ -76,9 +76,10 @@ module dcache
   output logic                 wb_req_valid,
   output logic [PA_BITS-1:0]   wb_req_addr,
   output logic [31:0]          wb_req_data    [WORDS],
-  // Pure-FF direct-to-L2 prefetch sideband (Timely-Berti -> l2_cache ext_pf_q[16])
+  // Pure-FF direct-to-L2 prefetch sideband (Timely-Berti -> l2_cache ext_pf_q[32])
   output logic                 ext_pf_valid,
-  output logic [LINE_W-1:0]    ext_pf_line
+  output logic [LINE_W-1:0]    ext_pf_line,
+  input  logic                 ext_pf_near_full
 );
 
   // boundary 1-bit arrays <-> packed vectors
@@ -407,11 +408,11 @@ module dcache
   assign s2_pf_alloc_v = |(pf_ok & ~slot_pf_llc);
   ttg_onehot_mux #(.N(NLD), .W(LINE_W)) u_pf_alloc_ln (.sel(slot_pf), .data(ld_line), .out(s2_pf_alloc_line));
   dcache_pf u_pf (
-    .clk(clk), .rst_n(rst_n),
+    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
     .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc), .head_vcolor(pf_head_vcolor),
     .head_taken(pf_taken),
     .s2_pf_alloc_v(s2_pf_alloc_v), .s2_pf_alloc_line(s2_pf_alloc_line),
-    .ext_pf_valid(ext_pf_valid), .ext_pf_line(ext_pf_line),
+    .ext_pf_valid(ext_pf_valid), .ext_pf_line(ext_pf_line), .ext_pf_near_full(ext_pf_near_full),
     .fill_valid(fill_valid), .fill_line(s2f_line), .fill_is_pf(s2f_pf),
     .acc_valid(acc_valid), .acc_line(acc_line), .acc_pc(slot_pc), .acc_va(slot_va),
     .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),

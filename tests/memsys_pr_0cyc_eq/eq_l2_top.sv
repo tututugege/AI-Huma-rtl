@@ -104,6 +104,7 @@ module eq_l2_top
     .m_rd_dcache_pc_hash,
     .ext_pf_valid    (1'b0),
     .ext_pf_line     ('0),
+    .ext_pf_near_full(),
     .m_rd_req_ready  (d_rd_req_ready),
     .m_rd_accepted   (d_rd_accepted),
     .m_rd_accepted_id(d_rd_accepted_id),

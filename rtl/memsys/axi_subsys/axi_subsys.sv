@@ -77,7 +77,7 @@ module axi_subsys import ttg_cfg_pkg::PA_BITS; import ttg_sram_pkg::SRAM_SWEEP_A
   logic [7:0]   l2_awlen;
   logic [255:0] l2_wdata;
   logic [31:0]  l2_wstrb;
-  logic         l2_bvalid, l2_bready;
+  logic         l2_bvalid, l2_bready, l2_ext_pf_near_full;
   logic [1:0]   l2_bresp;
 
   l2_cache u_l2 (
@@ -87,6 +87,7 @@ module axi_subsys import ttg_cfg_pkg::PA_BITS; import ttg_sram_pkg::SRAM_SWEEP_A
     .m_rd_dcache_pc_hash,
     .ext_pf_valid    (1'b0),
     .ext_pf_line     ('0),
+    .ext_pf_near_full(l2_ext_pf_near_full),
     .m_rd_req_ready  (l2_rd_req_ready),
     .m_rd_accepted, .m_rd_accepted_id, .m_rd_acc_new, .m_rd_acc_new_id,
     .m_rd_resp_valid, .m_rd_resp_id, .m_rd_resp_data,
@@ -156,7 +157,8 @@ module axi_subsys import ttg_cfg_pkg::PA_BITS; import ttg_sram_pkg::SRAM_SWEEP_A
   assign m_wr1_req_ready = l2_wr_req_ready[1];
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, phase0, l2_rlast, l2_rd_req_ready[1], l2_rd_req_ready[2], l2_wr_req_ready[0]};
+  assign unused_ok = &{1'b0, phase0, l2_rlast, l2_ext_pf_near_full,
+                       l2_rd_req_ready[1], l2_rd_req_ready[2], l2_wr_req_ready[0]};
 endmodule
 
 `default_nettype wire

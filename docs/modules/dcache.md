@@ -62,7 +62,8 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | 出 | `mshr_fill`、`mshr_fill_addr` | 有一行填进了缓存（或释放了一个只进 LLC 的预取项），用来唤醒等待的 load / store |
 | 出 | `mshr_req_valid/addr/id`、`mshr_resp_ready` | AXI 读请求（地址对齐到行，id = MSHR 项号） |
 | 出 | `wb_req_valid/addr/data[16]` | AXI 写请求（整行） |
-| 出 | `ext_pf_valid`、`ext_pf_line` | Timely-Berti 纯 FF 直推 L2 预取侧带（绕过 L1D MSHR，经 `core_tile` → `core_tile_mem` 连 `l2_cache`） |
+| 出 | `ext_pf_valid`、`ext_pf_line` | Timely-Berti 纯 FF 直推 L2 预取侧带（绕过 L1D MSHR，经 `core_tile` → `core_tile_mem` 连 `l2_cache` `ext_pf_q[32]`） |
+| 入 | `ext_pf_near_full` | 来自 `l2_cache` `ext_pf_q[32]` 的纯 FF 近满背压信号（`cnt >= 28`），经 `core_tile` 透传至 `u_pf` |
 
 响应里的 `replay` 用白话说：HIT = 本次访问完成；CONFLICT = 这次没做成（bank 冲突，或 store 遇到正在写出的 WB 头项），请重发；MSHR_HIT = 缺失，该行已经在（或刚刚被）登记到 MSHR，等 `mshr_fill` 后重发；MSHR_FULL = 缺失且 MSHR 没有空项，等有空项时重发。store 在已登记 MSHR 时直接返回 HIT（它的数据合并进了 MSHR 项，见 5.4）。
 
@@ -182,6 +183,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/pf-setassoc-rtl`，L1/L2 预取升级包）：`dcache.sv` 新增输入端口 `ext_pf_near_full`（来自 `l2_cache` `ext_pf_q[32]` 近满背压 `cnt >= 28`，经 `core_tile` 连入）并向 `u_pf` 透传 `rst_sw_addr`、`sram_cfg` 与 `ext_pf_near_full`（支撑 `u_pf/u_hist` 内新增 2 颗 `64×64b` 1RW RF，总宏数 `44 → 46`）；详见 `dcache_pf.md`。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`dcache_pkg` / `dcache` / `dcache_s1` / `dcache_arr` / `dcache_s2_ld` / `dcache_s2_st` / `dcache_s2_fill` / `dcache_mshr` / `dcache_wb` / `dcache_wb_find` / `dcache_pf*` 全面参数化至 `PA_BITS = 36`、`DCACHE_TAG_BITS = 24`（`PA[35:12]`）、`LINE_W = PA_LINE_BITS = 30`（`PA[35:6]`）；`dcache_arr` 6 份复制 Tag SRAM 由 `256×80` 扩宽至 `256×96`（`MASK_W = 4`，每路 24b Tag），在 `` `ifdef SYNTH_SMIC12_SRAM `` 下通过 `ttg_sram_1rw.sv` 组合映射为 `2 × 256×64` 1RW SRAM 宏（未来单宏规格 `256×96`）。
 - 2026-12-26（`rtl/zfa-zihpm`，`Zihpm` L1D HPM 事件输出，零 CMO）：`dcache_s2_ld.sv` 导出 `dem_hit[NLD-1:0]`，`dcache.sv` 新增 1 拍寄存输出 `pmu_dc_ld_hit_q[2:0]`（`popcount(dem_hit)`）与 `pmu_dc_ld_miss_q[2:0]`（`popcount(acc_miss)`），接至 `core_tile` → `core_top` → `pmu_ev_core` 事件 41/42。
 - 2026-12-25（`rtl/w75a-dcache-wb`，Wave 7.5 `W7.5-A` 严格 0 周期 `dcache_wb` + S2→LSU 旁路 + `dcache_s1` 内部时序墙切割）：

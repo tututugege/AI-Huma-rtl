@@ -3,7 +3,8 @@
 // Package for the 1 MiB 8-way 4-bank TRUE 6T 1RW Private L2 Cache (EXP-076).
 /* verilator lint_off UNUSEDSIGNAL */
 package l2_pkg;
-  import ttg_cfg_pkg::PA_BITS, ttg_cfg_pkg::PA_LINE_BITS, ttg_cfg_pkg::PPN_BITS;
+  import ttg_cfg_pkg::PA_BITS, ttg_cfg_pkg::PA_LINE_BITS, ttg_cfg_pkg::PPN_BITS,
+         ttg_cfg_pkg::L2_EXT_PF_Q_DEPTH, ttg_cfg_pkg::L2_EXT_PF_BP_THR;
 
   // Geometry: 1 MiB = 4 banks x 512 sets x 8 ways x 64 B
   localparam int L2_PA_W     = PA_BITS;
@@ -54,7 +55,8 @@ package l2_pkg;
   localparam int L2_BOP_RR_BITS  = 8;
   localparam int L2_BOP_RR_SZ    = 256;
   localparam int L2_BOP_Q        = 8;
-  localparam int L2_EXT_PF_Q     = 16;
+  localparam int L2_EXT_PF_Q     = L2_EXT_PF_Q_DEPTH;
+  localparam int L2_EXT_PF_BP    = L2_EXT_PF_BP_THR;
 
   localparam int L2_BG_FT_N      = 32;
   localparam int L2_BG_AGT_N     = 32;

@@ -1,10 +1,13 @@
 `default_nettype none
-// Ref: MemSubSystem/include/DataPrefetcher.h  TimelyStrideHw (Timely-Berti unified prefetcher)
-// 32-entry UniTab[32] with hazard-free 3-stage pipeline:
-//   S1: PC CAM + stride/period EWMA + UniTab metadata commit + 1-bit ts_locked gate
-//   S2: zero-divider leading-one exponent + 3-bit mantissa 8-entry reciprocal LUT (tSteps) + stride offsets
-//   S3: L1 Near / L2 Far NOOVL high-water-mark check + streaming burst launch (2-entry L1 + 2-entry L2 queues)
+// Ref: MemSubSystem/include/TimelyStrideHw.h  TimelyStrideHw (16x4w set-assoc UniTab[64], 3b Tree-PLRU, QOPT)
+// 16-set x 4-way UniTab (64 entries, 27-bit tag, invertible RVC XOR hash) with hazard-free 4-stage pipeline:
+//   S1a: 4-way PC lookup + 3-bit Tree-PLRU alloc/touch -> p1a_q
+//   S1b: One-hot payload read + stride match + Q4 period EWMA -> p1_q
+//   S2:  Zero-divider leading-one exponent + 3-bit mantissa 8-entry reciprocal LUT (tSteps 2..64) + stride offsets
+//   S3:  L1 Near / L2 Far (L2_MULT=3) NOOVL high-water-mark check + streaming burst launch (2 L1 + 2 L2 queues)
 module dcache_pf_tstride
+  import ttg_cfg_pkg::PF_TS_SETS, ttg_cfg_pkg::PF_TS_WAYS, ttg_cfg_pkg::PF_TS_MAX_LA, ttg_cfg_pkg::PF_TS_L2_MULT;
+  import ttg_util_pkg::ttg_plru4_touch, ttg_util_pkg::ttg_plru4_victim;
   import dcache_pkg::*;
 (
   input  logic                 clk,
@@ -34,11 +37,14 @@ module dcache_pf_tstride
   output logic [38:0]          ts_l2_xp_va,
   input  logic                 ts_l2_ack
 );
-  localparam int UNIS   = 32;
-  localparam int IDXW   = 5;
-  localparam int DEG_L1 = 4;
-  localparam int MAX_LA = 32;
-  localparam int STRM_N = 2;
+  localparam int TS_SETS = PF_TS_SETS;    // 16
+  localparam int TS_WAYS = PF_TS_WAYS;    // 4
+  localparam int UNIS    = TS_SETS * TS_WAYS; // 64
+  localparam int IDXW    = 6;
+  localparam int DEG_L1  = 4;
+  localparam int MAX_LA  = PF_TS_MAX_LA;  // 64
+  localparam int L2_MULT = PF_TS_L2_MULT; // 3
+  localparam int STRM_N  = 2;
 
   typedef struct packed {
     logic              v;
@@ -68,7 +74,7 @@ module dcache_pf_tstride
     logic [LINE_W-1:0]  pline;
     logic               vaneg;
     logic signed [7:0]  stride;
-    logic signed [12:0] ts_off;
+    logic signed [13:0] ts_off;       // signed 14-bit: [-4096..+4096] for MAX_LA=64, |stride|<=64
     logic [2:0]         pre;
     logic signed [9:0]  pre_off;
     logic [3:0]         l2_cap_j;
@@ -85,10 +91,14 @@ module dcache_pf_tstride
     logic [5:0]        left;
   } stream_e_t;
 
-  // ---------------- UniTab[32] state (pure FF, ~760 B) ----------------
+  function automatic logic [3:0] ts_set(input logic [8:1] pc8);
+    return pc8[4:1] ^ pc8[8:5];
+  endfunction
+
+  // ---------------- UniTab[16x4] state (pure FF, 27-bit tag, 3-bit Tree-PLRU) ----------------
   logic [UNIS-1:0]   u_v_q;
-  logic [31:0]       u_pc_q         [UNIS];
-  logic [IDXW-1:0]   u_lru_q        [UNIS];
+  logic [26:0]       u_tag_q        [UNIS];
+  logic [2:0]        u_plru_q       [TS_SETS];
   logic [31:0]       u_last_vline_q [UNIS];
   logic signed [7:0] u_stride_q     [UNIS];
   logic [2:0]        u_conf_q       [UNIS];
@@ -130,42 +140,46 @@ module dcache_pf_tstride
   end
 
   // =========================================================================
-  // Stage 1a: UniTab[32] PC CAM + alloc/LRU commit -> p1a_q (W5-D 1-cycle cut)
+  // Stage 1a: UniTab 16x4w PC tag lookup + Tree-PLRU alloc/touch -> p1a_q
   // On miss (s1a_alloc_new), initializes UniTab[s1a_e] immediately (p1a_q.v=0).
   // On hit, passes registered one-hot idx_oh to Stage 1b with zero back-to-back hazard.
   // =========================================================================
-  logic [UNIS-1:0] s1a_hit_vec, s1a_hit_oh, s1a_inv_oh, s1a_lru_vec, s1a_lru_oh;
-  logic            s1a_hit_any, s1a_inv_any, s1_lru_any_unused;
-  logic [IDXW-1:0] s1a_hit_idx, s1a_inv_idx, s1a_lru_idx, s1a_e, s1a_old_lru, s1a_cur_lru;
-  logic            s1a_alloc_new;
-  pipe1a_t         next_p1a;
+  logic [3:0]         s1a_set;
+  logic [26:0]        s1a_tag;
+  logic [TS_WAYS-1:0] s1a_hit_vec, s1a_hit_oh, s1a_inv_vec, s1a_inv_oh;
+  logic               s1a_hit_any, s1a_inv_any;
+  logic [1:0]         s1a_hit_way, s1a_inv_way, s1a_vic_way, s1a_way;
+  logic [IDXW-1:0]    s1a_e;
+  logic               s1a_alloc_new;
+  pipe1a_t            next_p1a;
+
+  assign s1a_set = ts_set(trn_pc[8:1]);
+  assign s1a_tag = trn_pc[31:5];
 
   always_comb begin
-    for (int i = 0; i < UNIS; i++) begin
-      s1a_hit_vec[i] = u_v_q[i] && (u_pc_q[i] == trn_pc);
-      s1a_lru_vec[i] = (u_lru_q[i] == IDXW'(UNIS - 1));
+    for (int w = 0; w < TS_WAYS; w++) begin
+      logic [IDXW-1:0] idx;
+      idx            = {s1a_set, 2'(w)};
+      s1a_hit_vec[w] = u_v_q[idx] && (u_tag_q[idx] == s1a_tag);
+      s1a_inv_vec[w] = !u_v_q[idx];
     end
   end
-  ttg_first_set #(.N(UNIS)) u_s1_hit (.req(s1a_hit_vec), .onehot(s1a_hit_oh), .any(s1a_hit_any));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_hit_i (.onehot(s1a_hit_oh), .idx(s1a_hit_idx));
-  ttg_first_set #(.N(UNIS)) u_s1_inv (.req(~u_v_q), .onehot(s1a_inv_oh), .any(s1a_inv_any));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_inv_i (.onehot(s1a_inv_oh), .idx(s1a_inv_idx));
-  ttg_first_set #(.N(UNIS)) u_s1_lru (.req(s1a_lru_vec), .onehot(s1a_lru_oh), .any(s1_lru_any_unused));
-  ttg_onehot_to_idx #(.N(UNIS), .IDXW(IDXW)) u_s1_lru_i (.onehot(s1a_lru_oh), .idx(s1a_lru_idx));
-  ttg_onehot_mux #(.N(UNIS), .W(IDXW)) u_m_lru (.sel(s1a_hit_oh), .data(u_lru_q), .out(s1a_cur_lru));
+  ttg_first_set #(.N(TS_WAYS)) u_s1_hit (.req(s1a_hit_vec), .onehot(s1a_hit_oh), .any(s1a_hit_any));
+  ttg_onehot_to_idx #(.N(TS_WAYS), .IDXW(2)) u_s1_hit_i (.onehot(s1a_hit_oh), .idx(s1a_hit_way));
+  ttg_first_set #(.N(TS_WAYS)) u_s1_inv (.req(s1a_inv_vec), .onehot(s1a_inv_oh), .any(s1a_inv_any));
+  ttg_onehot_to_idx #(.N(TS_WAYS), .IDXW(2)) u_s1_inv_i (.onehot(s1a_inv_oh), .idx(s1a_inv_way));
 
   always_comb begin
-    logic [IDXW-1:0] vic_idx;
-    vic_idx       = s1a_inv_any ? s1a_inv_idx : (|s1a_lru_vec ? s1a_lru_idx : 5'd0);
-    s1a_e         = s1a_hit_any ? s1a_hit_idx : vic_idx;
-    s1a_old_lru   = s1a_hit_any ? s1a_cur_lru : IDXW'(UNIS - 1);
+    s1a_vic_way   = s1a_inv_any ? s1a_inv_way : ttg_plru4_victim(u_plru_q[s1a_set]);
+    s1a_way       = s1a_hit_any ? s1a_hit_way : s1a_vic_way;
+    s1a_e         = {s1a_set, s1a_way};
     s1a_alloc_new = trn_v && !s1a_hit_any;
     next_p1a      = '0;
     if (trn_v && s1a_hit_any) begin
       next_p1a = '{
         v:      1'b1,
-        idx:    s1a_hit_idx,
-        idx_oh: s1a_hit_oh,
+        idx:    {s1a_set, s1a_hit_way},
+        idx_oh: UNIS'(1) << {s1a_set, s1a_hit_way},
         vline:  trn_vline,
         pline:  trn_pline,
         vaneg:  trn_vaneg,
@@ -175,7 +189,7 @@ module dcache_pf_tstride
   end
 
 `ifndef SYNTHESIS
-  // S1a allocates only invalid or LRU-31 slots; p1a_q.idx became valid with LRU=0 on the previous cycle.
+  // Under 3b Tree-PLRU, touching p1a_q.idx sets plru[0]=~way[1], so next-cycle victim can never equal p1a_q.idx.
   assert property (@(posedge clk) disable iff (!rst_n) !(s1a_alloc_new && p1a_q.v && (s1a_e == p1a_q.idx)));
 `endif
 
@@ -300,24 +314,20 @@ module dcache_pf_tstride
   end
 
   // =========================================================================
-  // Stage 2: Zero-Divider Analytical tSteps + Stride Offsets (pure FF p1_q, 0-cycle exact)
-  // Decouples p1_q[per] -> p2_q[ts_off]:
-  //   1) Parallel leading-one prefix tree s2_e_oh (no ripple seen_hi chain).
-  //   2) Per-exponent b=2..11 selects 8b {hi_ovf, q6, lo_any} directly via wire bits m_b = per_ext[b -: 3]
-  //      in parallel with s2_e_oh (breaks s2_e_oh -> s2_m -> s2_prod -> s2_sh_cand serialization).
-  //   3) Carry-select clamp ts_c0/ts_c1 selects directly from precomputed pure-FF mult_s[2..32]
-  //      (eliminates the late 13-bit ts_hi + ts_lo adder at the end of Stage 2).
+  // Stage 2: Zero-Divider Analytical tSteps [2..64] + Stride Offsets (pure FF p1_q, 0-cycle exact)
+  //   1) Parallel leading-one prefix tree s2_e_oh.
+  //   2) Per-exponent b=2..11 selects 9b {hi_ovf, q7[6:0], lo_any} directly via wire bits m_b.
+  //   3) Carry-select clamp ts_c0/ts_c1 selects from pure-FF mult_s[0..31] / mult_s_hi[0..31] / s64.
   // =========================================================================
   logic [9:0]       s2_e_oh;
   logic [11:0]      s2_per_ext;
-  logic [6:0][14:0] s2_p;       // packed 7 products for recip_lut = {16,14,13,12,11,10,9}
-  logic [6:0][16:2] s2_p_pad;
-  logic [7:0]       s2_sh_cand [10]; // {hi_ovf, q6[5:0], lo_any} per exponent b=2..11
-  logic [7:0]       s2_sh_sel;
+  logic [6:0][14:0] s2_p;            // packed 7 products for recip_lut = {16,14,13,12,11,10,9}
+  logic [6:0][17:2] s2_p_pad;
+  logic [8:0]       s2_sh_cand [10]; // {hi_ovf, q7[6:0], lo_any} per exponent b=2..11
+  logic [8:0]       s2_sh_sel;
 
   assign s2_per_ext = {p1_q.per[10:0], 1'b0};
 
-  // Parallel leading-one one-hot exponent (b=2..11, zero ripple chain)
   for (genvar b = 2; b <= 11; b++) begin : g_s2_eoh
     if (b == 11) begin : g_top
       assign s2_e_oh[9] = p1_q.per[11];
@@ -326,7 +336,6 @@ module dcache_pf_tstride
     end
   end
 
-  // Parallel constant shift-adds of pure-FF p1_q.lat (3-operand forms let DC use CSA+CPA)
   always_comb begin
     logic [10:0] lat;
     lat     = p1_q.lat;
@@ -339,18 +348,17 @@ module dcache_pf_tstride
     s2_p[6] = {1'b0, lat, 3'b0} + {4'b0, lat};                          //  9 * lat
   end
   for (genvar k = 0; k < 7; k++) begin : g_s2_pad
-    assign s2_p_pad[k] = {2'b0, s2_p[k][14:2]};
+    assign s2_p_pad[k] = {3'b0, s2_p[k][14:2]};
   end
 
-  // Per-exponent shift-ceil tuple {hi_ovf, q6[5:0], lo_any} selected by wire bits m_b in parallel with s2_e_oh
   for (genvar b = 2; b <= 11; b++) begin : g_s2_sh
     wire [2:0] m_b = s2_per_ext[b -: 3];
-    logic [6:0][7:0] tup_k;
+    logic [6:0][8:0] tup_k;
     for (genvar k = 0; k < 7; k++) begin : g_k
-      wire [5:0] q6_k = s2_p_pad[k][b +: 6];
-      wire       hi_k = (b <= 8) ? (|s2_p[k][14 -: ((b <= 8) ? (9 - b) : 1)]) : 1'b0;
+      wire [6:0] q7_k = s2_p_pad[k][b +: 7];
+      wire       hi_k = (b <= 7) ? (|s2_p[k][14 -: ((b <= 7) ? (8 - b) : 1)]) : 1'b0;
       wire       lo_k = |s2_p[k][b - 1 : 0];
-      assign tup_k[k] = {hi_k, q6_k, lo_k};
+      assign tup_k[k] = {hi_k, q7_k, lo_k};
     end
     always_comb begin
       case (m_b)
@@ -365,22 +373,23 @@ module dcache_pf_tstride
     end
   end
 
-  ttg_onehot_mux #(.N(10), .W(8)) u_s2_sh (.sel(s2_e_oh), .data(s2_sh_cand), .out(s2_sh_sel));
+  ttg_onehot_mux #(.N(10), .W(9)) u_s2_sh (.sel(s2_e_oh), .data(s2_sh_cand), .out(s2_sh_sel));
 
   pipe2_t next_p2;
   always_comb begin
     logic               hi_ovf, lo_any;
-    logic [5:0]         q6, ts_c0, ts_c1, ts;
+    logic [6:0]         q7, ts_c0, ts_c1, ts;
     logic [2:0]         pre_v;
     logic [3:0]         l2cap;
-    // Precompute all 31 signed multiples mult_s[2..32] from pure-FF p1_q.stride (ready ~0.25ns, zero late adder!)
-    logic signed [12:0] s1, s2, s3, s4, s5, s7, s8, s9, s11, s13, s15, s16, s24, s32;
-    logic signed [12:0] mult_s [32];
-    logic signed [12:0] ts_off_v;
+    // Precompute all signed multiples mult_s[0..31], mult_s_hi[0..31] (32..63), and s64 from pure-FF p1_q.stride
+    logic signed [13:0] s1, s2, s3, s4, s5, s7, s8, s9, s11, s13, s15, s16, s24, s32, s64;
+    logic signed [13:0] mult_s    [32];
+    logic signed [13:0] mult_s_hi [32];
+    logic signed [13:0] ts_off_v;
     logic signed [9:0]  pre_off_v;
     logic signed [10:0] l2_off_v;
 
-    s1  = {{5{p1_q.stride[7]}}, p1_q.stride};
+    s1  = {{6{p1_q.stride[7]}}, p1_q.stride};
     s2  = s1 <<< 1;
     s3  = s2 + s1;
     s4  = s1 <<< 2;
@@ -394,8 +403,9 @@ module dcache_pf_tstride
     s15 = s16 - s1;
     s24 = s3 <<< 3;
     s32 = s1 <<< 5;
+    s64 = s1 <<< 6;
 
-    mult_s[0]  = 13'sd0;
+    mult_s[0]  = 14'sd0;
     mult_s[1]  = s1;
     mult_s[2]  = s2;
     mult_s[3]  = s3;
@@ -428,18 +438,20 @@ module dcache_pf_tstride
     mult_s[30] = s15 <<< 1;
     mult_s[31] = s32 - s1;
 
-    next_p2 = '0;
-    hi_ovf  = s2_sh_sel[7];
-    q6      = s2_sh_sel[6:1];
-    lo_any  = s2_sh_sel[0];
-    // Carry-select ceiling increment + clamp to [2..MAX_LA] (MAX_LA == 32)
-    ts_c0   = (q6 > 6'(MAX_LA)) ? 6'(MAX_LA) : (q6 < 6'd2) ? 6'd2 : q6;
-    ts_c1   = q6[5] ? 6'(MAX_LA) : (q6 == 6'd0) ? 6'd2 : (q6 + 6'd1);
-    ts      = hi_ovf ? 6'(MAX_LA) : (lo_any ? ts_c1 : ts_c0);
-    pre_v   = (ts < 6'd5) ? (ts[2:0] - 3'd1) : 3'd4;
-    l2cap   = (ts < 6'd8) ? ts[3:0] : 4'd8;
+    for (int k = 0; k < 32; k++) mult_s_hi[k] = s32 + mult_s[k];
 
-    ts_off_v  = ts[5] ? s32 : mult_s[ts[4:0]];
+    next_p2 = '0;
+    hi_ovf  = s2_sh_sel[8];
+    q7      = s2_sh_sel[7:1];
+    lo_any  = s2_sh_sel[0];
+    // Carry-select ceiling increment + clamp to [2..MAX_LA] (MAX_LA == 64)
+    ts_c0   = (q7 > 7'(MAX_LA)) ? 7'(MAX_LA) : (q7 < 7'd2) ? 7'd2 : q7;
+    ts_c1   = q7[6] ? 7'(MAX_LA) : (q7 == 7'd0) ? 7'd2 : (q7 + 7'd1);
+    ts      = hi_ovf ? 7'(MAX_LA) : (lo_any ? ts_c1 : ts_c0);
+    pre_v   = (ts < 7'd5) ? (ts[2:0] - 3'd1) : 3'd4;
+    l2cap   = (ts < 7'd8) ? ts[3:0] : 4'd8;
+
+    ts_off_v  = ts[6] ? s64 : (ts[5] ? mult_s_hi[ts[4:0]] : mult_s[ts[4:0]]);
     pre_off_v = mult_s[{2'b0, pre_v}][9:0];
     l2_off_v  = mult_s[{1'b0, l2cap}][10:0];
 
@@ -461,14 +473,14 @@ module dcache_pf_tstride
   end
 
   // =========================================================================
-  // Stage 3: High-Water-Mark (NOOVL) Check + L1 Near / L2 Far Launch
+  // Stage 3: High-Water-Mark (NOOVL) Check + L1 Near / L2 Far (L2_MULT=3) Launch
   // =========================================================================
-  logic      s3_act, l1_launch, l2_launch, s3_upd_l1_hwm, s3_upd_l2_hwm;
+  logic        s3_act, l1_launch, l2_launch, s3_upd_l1_hwm, s3_upd_l2_hwm;
   logic [31:0] s3_new_l1_hwm, s3_new_l2_hwm;
-  stream_e_t l1_new, l2_new;
+  stream_e_t   l1_new, l2_new;
 
   always_comb begin
-    logic signed [31:0] s32, win_lim, d_hi, f_hi;
+    logic signed [31:0] s32, ts_off32, win_lim, d_hi, f_hi;
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [31:0] d_lo, f_lo;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -487,12 +499,13 @@ module dcache_pf_tstride
     l2_new        = '0;
 
     s32      = {{24{p2_q.stride[7]}}, p2_q.stride};
+    ts_off32 = {{18{p2_q.ts_off[13]}}, p2_q.ts_off};
     s_neg    = p2_q.stride[7];
     abs_s    = s_neg ? (8'd0 - p2_q.stride) : p2_q.stride;
     win_lim  = $signed({19'd0, abs_s, 5'd0}); // 32 * |s|
-    base1    = p2_q.vline + {{19{p2_q.ts_off[12]}}, p2_q.ts_off};
+    base1    = p2_q.vline + ts_off32;
     end1     = base1 + (s32 <<< 1) + s32;     // base1 + 3*s (DEG_L1=4)
-    hi2      = end1  + {{19{p2_q.ts_off[12]}}, p2_q.ts_off};
+    hi2      = end1  + ((L2_MULT == 3) ? (ts_off32 <<< 1) : ts_off32);
     hi2_cold = end1  + {{21{p2_q.l2_cold_off[10]}}, p2_q.l2_cold_off};
     lo1      = base1 - s32;
 
@@ -551,10 +564,15 @@ module dcache_pf_tstride
   // Latency Feedback Clamping & Stream Next-State
   // =========================================================================
   logic [10:0] lat_fb_c, lat_avg_d;
+  logic [3:0]  fb_set;
+  logic [26:0] fb_tag;
+  assign fb_set = ts_set(lat_fb_pc[8:1]);
+  assign fb_tag = lat_fb_pc[31:5];
+
   always_comb begin
     logic [11:0] na_raw;
-    lat_fb_c = (lat_fb_lat < 12'd4) ? 11'd4 : (lat_fb_lat > 12'd1024) ? 11'd1024 : lat_fb_lat[10:0];
-    na_raw   = {1'b0, lat_avg_q} - {4'b0, lat_avg_q[10:3]} + {4'b0, lat_fb_c[10:3]};
+    lat_fb_c  = (lat_fb_lat < 12'd4) ? 11'd4 : (lat_fb_lat > 12'd1024) ? 11'd1024 : lat_fb_lat[10:0];
+    na_raw    = {1'b0, lat_avg_q} - {4'b0, lat_avg_q[10:3]} + {4'b0, lat_fb_c[10:3]};
     lat_avg_d = (na_raw < 12'd8) ? 11'd8 : na_raw[10:0];
   end
 
@@ -646,19 +664,19 @@ module dcache_pf_tstride
       l1_cnt_q     <= 2'd0;
       l2_head_q    <= 1'b0;
       l2_cnt_q     <= 2'd0;
-      for (int i = 0; i < UNIS; i++) begin
-        u_lru_q[i] <= IDXW'(i);
-      end
+      for (int s = 0; s < TS_SETS; s++) u_plru_q[s] <= 3'd0;
     end else begin
-      // 1. Latency feedback EWMA (from registered lat_fb)
+      // 1. Latency feedback EWMA (4-way set-assoc tag compare)
       if (lat_fb_v) begin
         lat_avg_q <= lat_avg_d;
-        for (int i = 0; i < UNIS; i++) begin
-          if (u_v_q[i] && (u_pc_q[i] == lat_fb_pc)) begin
-            if (u_lat_ewma_q[i] == 11'd0) begin
-              u_lat_ewma_q[i] <= lat_fb_c;
+        for (int w = 0; w < TS_WAYS; w++) begin
+          if (u_v_q[{fb_set, 2'(w)}] && (u_tag_q[{fb_set, 2'(w)}] == fb_tag)) begin
+            if (u_lat_ewma_q[{fb_set, 2'(w)}] == 11'd0) begin
+              u_lat_ewma_q[{fb_set, 2'(w)}] <= lat_fb_c;
             end else begin
-              u_lat_ewma_q[i] <= u_lat_ewma_q[i] - {2'b0, u_lat_ewma_q[i][10:2]} + {2'b0, lat_fb_c[10:2]};
+              u_lat_ewma_q[{fb_set, 2'(w)}] <= u_lat_ewma_q[{fb_set, 2'(w)}]
+                                             - {2'b0, u_lat_ewma_q[{fb_set, 2'(w)}][10:2]}
+                                             + {2'b0, lat_fb_c[10:2]};
             end
           end
         end
@@ -700,17 +718,12 @@ module dcache_pf_tstride
         end
       end
 
-      // 4. Stage 1a LRU & alloc commit (overrides lat_ewma/hwm/S1b on s1a_alloc_new)
+      // 4. Stage 1a Tree-PLRU & alloc commit (overrides lat_ewma/hwm/S1b on s1a_alloc_new)
       if (trn_v) begin
-        for (int i = 0; i < UNIS; i++) begin
-          if (u_v_q[i] && (IDXW'(i) != s1a_e) && (u_lru_q[i] < s1a_old_lru)) begin
-            u_lru_q[i] <= u_lru_q[i] + IDXW'(1);
-          end
-        end
-        u_lru_q[s1a_e] <= '0;
+        u_plru_q[s1a_set] <= ttg_plru4_touch(u_plru_q[s1a_set], s1a_way);
         if (s1a_alloc_new) begin
           u_v_q[s1a_e]          <= 1'b1;
-          u_pc_q[s1a_e]         <= trn_pc;
+          u_tag_q[s1a_e]        <= s1a_tag;
           u_last_vline_q[s1a_e] <= trn_vline;
           u_stride_q[s1a_e]     <= 8'sd0;
           u_conf_q[s1a_e]       <= 3'd0;
@@ -738,7 +751,7 @@ module dcache_pf_tstride
   end
 
   logic unused_ts;
-  assign unused_ts = &{1'b0, s1_lru_any_unused};
+  assign unused_ts = &{1'b0, trn_pc[0], lat_fb_pc[0]};
 endmodule
 
 `default_nettype wire

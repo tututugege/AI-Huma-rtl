@@ -271,7 +271,8 @@ module l1d_vipt_tb;
     .wb_req_addr(wb_req_addr),
     .wb_req_data(wb_req_data),
     .ext_pf_valid(),
-    .ext_pf_line()
+    .ext_pf_line(),
+    .ext_pf_near_full(1'b0)
   );
 
   // =========================================================================

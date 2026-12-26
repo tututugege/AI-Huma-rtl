@@ -1,53 +1,64 @@
 `default_nettype none
-// Ref: MemSubSystem/include/DataPrefetcher.h  Timely-Berti (BertiHw + LATEFIX + TimelyStrideHw + ext_pf)
+// Ref: MemSubSystem/include/DataPrefetcher.h  Timely-Berti (BertiHw + LATEFIX + TimelyStrideHw + QOPT + ext_pf)
 // Unified L1D/L2 data prefetcher:
-//   - Shared berti_hist latency measurement (1-cycle registered s2_pf_alloc -> pfi_r_q, LATEFIX, lat_fb_q)
-//   - Hardware Berti (8x16 dedup history, 16x16 PC delta table, 16->1 tournament burst generator)
-//   - Hardware Timely-Stride (32-entry UniTab[32], 3-stage hazard-free, zero divider, L1 Near + L2 Far streams)
-//   - Shared trnq[4], xq[8]/xans[8] (LSU idle DTLB ports), L1 reqq[8], and pure-FF ext_pf_r_q -> l2_cache
+//   - Shared berti_hist latency measurement + S4b 2-bank 1RW RF 8x16 history (2w/cyc scan, last_rec dedup)
+//   - Separate 16x4w set-assoc Berti PC delta table (DDELTAS=8, 3b Tree-PLRU) + 8->1 tournament burst gen
+//   - Separate 16x4w set-assoc Timely-Stride (UniTab[64], 3b Tree-PLRU, MAX_LA=64, L2_MULT=3, L1 Near + L2 Far)
+//   - Shared trnq[4], QOPT xq[16] (L2 stall at >=14) / xans[8], L1 reqq[8], and ext_pf_r_q <-> ext_pf_near_full
 module dcache_pf
+  import ttg_cfg_pkg::PF_BERTI_DDELTAS, ttg_cfg_pkg::PF_XQ_N, ttg_cfg_pkg::PF_XQ_L2_LIM;
   import dcache_pkg::*;
+  import ttg_sram_pkg::*;
 (
-  input  logic                 clk,
-  input  logic                 rst_n,
+  input  logic                     clk,
+  input  logic                     rst_n,
+  input  logic [SRAM_SWEEP_AW-1:0] rst_sw_addr,
+`ifdef VERILATOR
+  input  sram_cfg_t                sram_cfg = DEFAULT_SRAM_CFG,
+`else
+  input  sram_cfg_t                sram_cfg,
+`endif
   // FIFO head (L1 probe candidate -> dcache_s1)
-  output logic                 head_valid,
-  output logic [LINE_W-1:0]    head_line,
-  output logic                 head_llc,
-  output logic [1:0]           head_vcolor,
-  input  logic                 head_taken,
+  output logic                     head_valid,
+  output logic [LINE_W-1:0]        head_line,
+  output logic                     head_llc,
+  output logic [1:0]               head_vcolor,
+  input  logic                     head_taken,
   // S2 real L1 prefetch MSHR allocation (!no_fill) -> registered into pfi_r_q
-  input  logic                 s2_pf_alloc_v,
-  input  logic [LINE_W-1:0]    s2_pf_alloc_line,
-  // Pure-FF direct-to-L2 prefetch sideband (Berti st==2 & Timely-Stride L2 Far -> l2_cache ext_pf_q[16])
-  output logic                 ext_pf_valid,
-  output logic [LINE_W-1:0]    ext_pf_line,
+  input  logic                     s2_pf_alloc_v,
+  input  logic [LINE_W-1:0]        s2_pf_alloc_line,
+  // Pure-FF direct-to-L2 prefetch sideband (Berti st==2 & Timely-Stride L2 Far -> l2_cache ext_pf_q[32])
+  output logic                     ext_pf_valid,
+  output logic [LINE_W-1:0]        ext_pf_line,
+  input  logic                     ext_pf_near_full,
   // cache fill event (dcache_s2_fill)
-  input  logic                 fill_valid,
-  input  logic [LINE_W-1:0]    fill_line,
-  input  logic                 fill_is_pf,
+  input  logic                     fill_valid,
+  input  logic [LINE_W-1:0]        fill_line,
+  input  logic                     fill_is_pf,
   // access events of this cycle (dcache_s2_ld)
-  input  logic [NLD-1:0]       acc_valid,
-  input  logic [LINE_W-1:0]    acc_line   [NLD],
-  input  logic [31:0]          acc_pc     [NLD],
-  input  logic [38:0]          acc_va     [NLD],
-  input  logic [NLD-1:0]       acc_miss,
-  input  logic [NLD-1:0]       acc_pf_hit,
+  input  logic [NLD-1:0]           acc_valid,
+  input  logic [LINE_W-1:0]        acc_line   [NLD],
+  input  logic [31:0]              acc_pc     [NLD],
+  input  logic [38:0]              acc_va     [NLD],
+  input  logic [NLD-1:0]           acc_miss,
+  input  logic [NLD-1:0]           acc_pf_hit,
   // cross-page DTLB translation interface (<-> LSU lp_l1)
-  output logic [NLD-1:0]       pf_xq_v,
-  output logic [38:0]          pf_xq_va   [NLD],
-  output logic [NLD-1:0]       pf_xq_llc,
-  input  logic [2:0]           pf_xq_pop,
-  input  logic [NLD-1:0]       pf_xans_v,
-  input  logic [LINE_W-1:0]    pf_xans_line   [NLD],
-  input  logic [NLD-1:0]       pf_xans_llc,
-  input  logic [1:0]           pf_xans_vcolor [NLD]
+  output logic [NLD-1:0]           pf_xq_v,
+  output logic [38:0]              pf_xq_va   [NLD],
+  output logic [NLD-1:0]           pf_xq_llc,
+  input  logic [2:0]               pf_xq_pop,
+  input  logic [NLD-1:0]           pf_xans_v,
+  input  logic [LINE_W-1:0]        pf_xans_line   [NLD],
+  input  logic [NLD-1:0]           pf_xans_llc,
+  input  logic [1:0]               pf_xans_vcolor [NLD]
 );
-  localparam int QD     = 8;
-  localparam int QW     = 3;
-  localparam int TRNQ_N = 4;
-  localparam int XQN    = 8;
-  localparam int XAN    = 8;
+  localparam int QD        = 8;
+  localparam int QW        = 3;
+  localparam int TRNQ_N    = 4;
+  localparam int XQN       = PF_XQ_N;          // 16
+  localparam int XQ_L2_LIM = PF_XQ_L2_LIM;     // 14
+  localparam int XAN       = 8;
+  localparam int DDELTAS   = PF_BERTI_DDELTAS; // 8
 
   typedef struct packed {
     logic [31:0]       pc;
@@ -68,7 +79,7 @@ module dcache_pf
 
   logic [38:0]       xq_va_q  [XQN];
   logic [XQN-1:0]    xq_llc_q;
-  logic [3:0]        xq_cnt_q;
+  logic [4:0]        xq_cnt_q;
 
   logic [LINE_W-1:0] xa_line_q   [XAN];
   logic [XAN-1:0]    xa_llc_q;
@@ -102,7 +113,7 @@ module dcache_pf
   // Expose up to NLD head entries of shared xq_q to LSU DTLB ports
   always_comb begin
     for (int i = 0; i < NLD; i++) begin
-      pf_xq_v[i]   = (4'(i) < xq_cnt_q);
+      pf_xq_v[i]   = (5'(i) < xq_cnt_q);
       pf_xq_va[i]  = xq_va_q[i];
       pf_xq_llc[i] = xq_llc_q[i];
     end
@@ -111,10 +122,12 @@ module dcache_pf
   // ---------------- Submodules: Berti (hist + tab + gen) + Timely-Stride (tstride) ----------------
   logic               srch_v, srch_r_v_q, tab_busy, trig_go;
   logic [31:0]        srch_pc, srch_r_pc_q;
-  logic [15:0]        srch_uniq, srch_r_uniq_q, trig_mask;
-  logic signed [6:0]  srch_d [16], srch_r_d_q [16], trig_d [16];
-  logic [1:0]         trig_st  [16];
-  logic [4:0]         trig_cov [16];
+  logic [15:0]        srch_uniq, srch_r_uniq_q;
+  logic signed [6:0]  srch_d [16], srch_r_d_q [16];
+  logic [DDELTAS-1:0] trig_mask;
+  logic signed [6:0]  trig_d   [DDELTAS];
+  logic [1:0]         trig_st  [DDELTAS];
+  logic [4:0]         trig_cov [DDELTAS];
   logic               lat_fb_v;
   logic [31:0]        lat_fb_pc;
   logic [11:0]        lat_fb_lat;
@@ -138,7 +151,7 @@ module dcache_pf
   assign trn_pop = (trnq_n_q != 3'd0);
 
   dcache_pf_berti_hist u_hist (
-    .clk, .rst_n, .cyc_q,
+    .clk, .rst_n, .rst_sw_addr, .sram_cfg, .cyc_q,
     .pfi_en(pfi_r_v_q), .pfi_pline(pfi_r_line_q),
     .fill_valid(fill_r_v_q), .fill_pline(fill_r_line_q), .fill_is_pf(fill_r_is_pf_q),
     .trn_v(trn_pop), .trn_miss(trnq_q[0].miss), .trn_pc(trnq_q[0].pc),
@@ -219,14 +232,14 @@ module dcache_pf
   logic [LINE_W-1:0] next_push_line, next_ext_line;
   logic [1:0]        next_push_vcolor;
   logic [38:0]       xq_push_va;
-  logic [3:0]        xq_n_p;
+  logic [4:0]        xq_n_p;
 
-  assign xq_n_p = (xq_cnt_q > {1'b0, pf_xq_pop}) ? (xq_cnt_q - {1'b0, pf_xq_pop}) : 4'd0;
+  assign xq_n_p = (xq_cnt_q > {2'b0, pf_xq_pop}) ? (xq_cnt_q - {2'b0, pf_xq_pop}) : 5'd0;
 
   always_comb begin
     logic ts_l1_sp_win, gen_l1_sp_win;
     logic ts_l2_sp_win, gen_l2_sp_win;
-    logic ts_l1_xp_win, gen_xp_win, ts_l2_xp_win, ts_l2_xp_drop;
+    logic ts_l1_xp_win, gen_xp_win, ts_l2_xp_win;
 
     // Channel A: L1 reqq (xans[!llc] > ts_l1[sp] > gen[sp & !llc])
     next_push_v      = 1'b0;
@@ -250,7 +263,7 @@ module dcache_pf
       gen_l1_sp_win    = 1'b1;
     end
 
-    // Channel B: L2 direct ext_pf (xans[llc] > ts_l2[sp] > gen[sp & llc])
+    // Channel B: L2 direct ext_pf (xans[llc] > ts_l2[sp] > gen[sp & llc], gated by !ext_pf_near_full)
     next_ext_v    = 1'b0;
     next_ext_line = '0;
     ts_l2_sp_win  = 1'b0;
@@ -258,24 +271,23 @@ module dcache_pf
     if (xa_pop && xa_p_llc[0]) begin
       next_ext_v    = 1'b1;
       next_ext_line = xa_p_line[0];
-    end else if (ts_l2_v && ts_l2_same_page) begin
+    end else if (!ext_pf_near_full && ts_l2_v && ts_l2_same_page) begin
       next_ext_v    = 1'b1;
       next_ext_line = ts_l2_sp_line;
       ts_l2_sp_win  = 1'b1;
-    end else if (gen_v && gen_same_page && gen_llc) begin
+    end else if (!ext_pf_near_full && gen_v && gen_same_page && gen_llc) begin
       next_ext_v    = 1'b1;
       next_ext_line = gen_sp_line;
       gen_l2_sp_win = 1'b1;
     end
 
-    // Channel C: Cross-page xq (ts_l1[xp] > gen[xp] > ts_l2[xp, drop if xq_n_p >= 6])
-    xq_push_v     = 1'b0;
-    xq_push_va    = '0;
-    xq_push_llc   = 1'b0;
-    ts_l1_xp_win  = 1'b0;
-    gen_xp_win    = 1'b0;
-    ts_l2_xp_win  = 1'b0;
-    ts_l2_xp_drop = 1'b0;
+    // Channel C: Cross-page xq (ts_l1[xp] > gen[xp] > ts_l2[xp, stall without drop if xq_n_p >= XQ_L2_LIM])
+    xq_push_v    = 1'b0;
+    xq_push_va   = '0;
+    xq_push_llc  = 1'b0;
+    ts_l1_xp_win = 1'b0;
+    gen_xp_win   = 1'b0;
+    ts_l2_xp_win = 1'b0;
     if (ts_l1_v && !ts_l1_same_page) begin
       xq_push_v    = 1'b1;
       xq_push_va   = ts_l1_xp_va;
@@ -287,24 +299,22 @@ module dcache_pf
       xq_push_llc = gen_llc;
       gen_xp_win  = 1'b1;
     end else if (ts_l2_v && !ts_l2_same_page) begin
-      if (xq_n_p < 4'd6) begin
+      if (xq_n_p < 5'(XQ_L2_LIM)) begin
         xq_push_v    = 1'b1;
         xq_push_va   = ts_l2_xp_va;
         xq_push_llc  = 1'b1;
         ts_l2_xp_win = 1'b1;
-      end else begin
-        ts_l2_xp_drop = 1'b1;
       end
     end
 
     ts_l1_ack  = ts_l1_sp_win || ts_l1_xp_win;
-    ts_l2_ack  = ts_l2_sp_win || ts_l2_xp_win || ts_l2_xp_drop;
+    ts_l2_ack  = ts_l2_sp_win || ts_l2_xp_win;
     gen_ack    = gen_l1_sp_win || gen_l2_sp_win || gen_xp_win;
     xq_src_l1  = ts_l1_xp_win;
     xq_src_gen = gen_xp_win;
   end
 
-  // ---------------- 3. Shared xq next state: parallel 27-bit page-tag pre-compare + 6-bit dedup ----------------
+  // ---------------- 3. Shared xq[16] next state: parallel 27-bit page-tag pre-compare + 6-bit dedup ----------------
   logic [XQN-1:0] xq_m_gp1, xq_m_gm1, xq_m_l1, xq_m_l2;
   always_comb begin
     for (int i = 0; i < XQN; i++) begin
@@ -317,27 +327,27 @@ module dcache_pf
 
   logic [38:0]    xq_d_va [XQN];
   logic [XQN-1:0] xq_d_llc;
-  logic [3:0]     xq_d_cnt;
+  logic [4:0]     xq_d_cnt;
 
   always_comb begin
     logic [38:0]    xp_va [XQN];
     logic [XQN-1:0] xp_llc, xp_gp1, xp_gm1, xp_l1, xp_l2;
     logic           dup;
     for (int i = 0; i < XQN; i++) begin
-      logic [3:0] src;
-      src       = 4'(i) + {1'b0, pf_xq_pop};
-      xp_va[i]  = (src < 4'(XQN)) ? xq_va_q[src[2:0]]  : 39'd0;
-      xp_llc[i] = (src < 4'(XQN)) ? xq_llc_q[src[2:0]] : 1'b0;
-      xp_gp1[i] = (src < 4'(XQN)) ? xq_m_gp1[src[2:0]] : 1'b0;
-      xp_gm1[i] = (src < 4'(XQN)) ? xq_m_gm1[src[2:0]] : 1'b0;
-      xp_l1[i]  = (src < 4'(XQN)) ? xq_m_l1[src[2:0]]  : 1'b0;
-      xp_l2[i]  = (src < 4'(XQN)) ? xq_m_l2[src[2:0]]  : 1'b0;
+      logic [4:0] src;
+      src       = 5'(i) + {2'b0, pf_xq_pop};
+      xp_va[i]  = (src < 5'(XQN)) ? xq_va_q[src[3:0]]  : 39'd0;
+      xp_llc[i] = (src < 5'(XQN)) ? xq_llc_q[src[3:0]] : 1'b0;
+      xp_gp1[i] = (src < 5'(XQN)) ? xq_m_gp1[src[3:0]] : 1'b0;
+      xp_gm1[i] = (src < 5'(XQN)) ? xq_m_gm1[src[3:0]] : 1'b0;
+      xp_l1[i]  = (src < 5'(XQN)) ? xq_m_l1[src[3:0]]  : 1'b0;
+      xp_l2[i]  = (src < 5'(XQN)) ? xq_m_l2[src[3:0]]  : 1'b0;
     end
     dup = 1'b0;
     for (int i = 0; i < XQN; i++) begin
       logic pg_m;
       pg_m = xq_src_l1 ? xp_l1[i] : xq_src_gen ? (gen_xp_neg ? xp_gm1[i] : xp_gp1[i]) : xp_l2[i];
-      if ((4'(i) < xq_n_p) && pg_m && (xp_va[i][11:6] == xq_push_va[11:6])) dup = 1'b1;
+      if ((5'(i) < xq_n_p) && pg_m && (xp_va[i][11:6] == xq_push_va[11:6])) dup = 1'b1;
     end
     for (int i = 0; i < XQN; i++) begin
       xq_d_va[i]  = xp_va[i];
@@ -345,7 +355,7 @@ module dcache_pf
     end
     xq_d_cnt = xq_n_p;
     if (xq_push_v && !dup) begin
-      if (xq_n_p == 4'(XQN)) begin
+      if (xq_n_p == 5'(XQN)) begin
         for (int i = 0; i < XQN - 1; i++) begin
           xq_d_va[i]  = xp_va[i + 1];
           xq_d_llc[i] = xp_llc[i + 1];
@@ -353,16 +363,14 @@ module dcache_pf
         xq_d_va[XQN - 1]  = xq_push_va;
         xq_d_llc[XQN - 1] = xq_push_llc;
       end else begin
-        xq_d_va[xq_n_p[2:0]]  = xq_push_va;
-        xq_d_llc[xq_n_p[2:0]] = xq_push_llc;
-        xq_d_cnt              = xq_n_p + 4'd1;
+        xq_d_va[xq_n_p[3:0]]  = xq_push_va;
+        xq_d_llc[xq_n_p[3:0]] = xq_push_llc;
+        xq_d_cnt              = xq_n_p + 5'd1;
       end
     end
   end
 
   // ---------------- 4. reqq dedup + next state (0-cycle late-head_taken decouple) ----------------
-  // Pre-compute pure-FF equality, occupancy for head_taken=0/1, do_push_t0/t1, write enables, and
-  // next head/cnt in parallel so late head_taken (dtlb->ptw->route->s1) traverses a single late gate/mux.
   logic [QD-1:0] eq_line, occ_t0, head_oh, tail_oh, wr_t0, wr_t1, q_wr_en;
   logic [QW-1:0] tail_idx, head_p1, head_d;
   logic [QW:0]   cnt_d_t0, cnt_d_t1, cnt_d;
@@ -370,7 +378,7 @@ module dcache_pf
 
   always_comb begin
     head_oh  = QD'(1) << q_head_q;
-    tail_idx = q_head_q + QW'(q_cnt_q); // invariant wrt head_taken: (h+1)+(c-1) == h+c (mod QD)
+    tail_idx = q_head_q + QW'(q_cnt_q);
     tail_oh  = QD'(1) << tail_idx;
     for (int e = 0; e < QD; e++) begin
       logic [QW-1:0] pos0;
@@ -381,9 +389,7 @@ module dcache_pf
     dup_t0     = |(occ_t0 & eq_line);
     dup_t1     = |(occ_t0 & ~head_oh & eq_line);
     do_push_t0 = push_r_v_q && !dup_t0 && (q_cnt_q != (QW+1)'(QD));
-    // Under head_taken==1, q_cnt_q in [1..QD] (SVA-checked), so cnt_a = q_cnt_q - 1 < QD always holds.
     do_push_t1 = push_r_v_q && !dup_t1;
-    // Monotonicity: dup_t1 <= dup_t0 => do_push_t0 implies do_push_t1 => wr_t0 implies wr_t1.
     wr_t0      = do_push_t0 ? tail_oh : '0;
     wr_t1      = do_push_t1 ? tail_oh : '0;
     q_wr_en    = wr_t0 | ({QD{head_taken}} & wr_t1);

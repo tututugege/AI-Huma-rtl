@@ -1,7 +1,11 @@
 // Cycle-by-cycle RTL-vs-C++ equivalence test for Timely-Berti (dcache_pf.sv vs DataPrefetcher.h).
-// Covers: Berti hist/tab/gen + LATEFIX (s2_pf_alloc -> pfi_r_q & late demand fill) + TimelyStrideHw
-// (UniTab[32], 3-stage pipeline, zero-divider tSteps, NOOVL HWM, L1 Near & L2 Far streams, ts_locked) +
-// shared xq[8]/xans[8] cross-page DTLB channel + pure-FF ext_pf sideband.
+// Covers:
+//   - S4b 2-bank 1RW RF berti_hist (2w/cyc pipelined scan, write-priority, last_rec dedup, 1RW SVA)
+//   - Separate 16x4w set-assoc berti_tab (DDELTAS=8, 3b Tree-PLRU, invertible RVC XOR hash) + 8->1 berti_gen
+//   - Separate 16x4w set-assoc TimelyStrideHw (UniTab[64], 3b Tree-PLRU, MAX_LA=64, L2_MULT=3, L1 Near + L2 Far)
+//   - QOPT xq[16] (L2 backpressure stall at >=14) / xans[8], L1 reqq[8], ext_pf <-> ext_pf_near_full backpressure
+//   - 2 distinct fault-injection modes: EQ_FAULT_INJ=1 (head_valid flip), EQ_FAULT_INJ=2 (ext_pf_near_full desync)
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +38,9 @@ void capture_model_ext(bool v, uint64_t addr) {
   g_model_ext_line = uint32_t((addr >> 6) & pf::wmask(PF_LINE_BITS));
 }
 
+bool g_cur_ext_bp = false;
+bool query_model_ext_full() { return g_cur_ext_bp; }
+
 // Track recent in-flight demand misses & L1 prefetches so random stream exercises real LATEFIX & pf_hit paths!
 struct TrackLine {
   bool valid = false;
@@ -48,15 +55,17 @@ struct TrackLine {
 
 int main(int argc, char **argv) {
   Verilated::commandArgs(argc, argv);
-  int ncyc = (argc > 1) ? std::atoi(argv[1]) : 100000;
+  int ncyc = (argc > 1) ? std::atoi(argv[1]) : 200000;
   uint64_t seed = (argc > 2) ? std::strtoull(argv[2], nullptr, 0) : 0x123456789abcdef0ull;
-  bool fault_inj = (std::getenv("EQ_FAULT_INJ") != nullptr);
+  int fault_inj = 0;
+  if (const char *fi = std::getenv("EQ_FAULT_INJ")) fault_inj = std::atoi(fi);
 
   // Force clean default Timely-Berti config
   setenv("PF_ENABLE", "1", 1);
   setenv("PF_KIND", "4", 1);
 
   g_l2_ext_pf_in = capture_model_ext;
+  g_l2_ext_pf_full = query_model_ext_full;
   g_pf_xq = PfXQ{};
   g_pf_xans_n = 0;
 
@@ -66,9 +75,11 @@ int main(int argc, char **argv) {
   // Reset RTL for 4 cycles
   dut.clk = 0;
   dut.rst_n = 0;
+  dut.rst_sw_addr = 0;
   dut.head_taken = 0;
   dut.s2_pf_alloc_v = 0;
   dut.s2_pf_alloc_line = 0;
+  dut.ext_pf_near_full = 0;
   dut.fill_valid = 0;
   dut.fill_line = 0;
   dut.fill_is_pf = 0;
@@ -94,7 +105,8 @@ int main(int argc, char **argv) {
 
   Rng rng{seed};
 
-  // Synthetic workload generators: 12 strided PCs (+1, +2, -1, +3, +7, -4, etc.) + 8 irregular Berti PCs
+  // Synthetic workload generators: 48 strided PCs (incl. large/negative strides & 2B RVC PCs to stress 16x4w PLRU
+  // evictions & MAX_LA=64 * stride=+/-64!) + 32 irregular Berti PCs (80 PCs > 64 entries -> heavy set conflicts!)
   struct StreamGen {
     uint32_t pc;
     uint32_t vline;
@@ -103,17 +115,22 @@ int main(int argc, char **argv) {
     bool regular;
     int step_idx;
   };
-  StreamGen streams[20];
-  const int32_t strides[12] = {1, 2, -1, 3, 1, -2, 4, 1, -1, 8, 5, -3};
-  for (int i = 0; i < 12; i++) {
-    streams[i] = {0x80001000u + uint32_t(i * 16), 0x100000u + uint32_t(i * 4096), strides[i], (i & 1) != 0, true, 0};
+  constexpr int NSTRM = 80;
+  StreamGen streams[NSTRM];
+  const int32_t strides[16] = {1, 2, -1, 3, 64, -64, 4, 1, -1, 8, 5, -3, 31, -17, 16, -32};
+  for (int i = 0; i < 48; i++) {
+    // Mix 2-byte aligned RVC PCs & colliding set hashes (same pc[4:1]^pc[8:5] across >4 ways)
+    const uint32_t pc = 0x80001000u + uint32_t((i & 15) * 2) + uint32_t((i >> 4) * 0x200u);
+    streams[i] = {pc, 0x100000u + uint32_t(i * 4096), strides[i & 15], (i & 1) != 0, true, 0};
   }
-  for (int i = 0; i < 8; i++) {
-    streams[12 + i] = {0x80002000u + uint32_t(i * 20), 0x200000u + uint32_t(i * 2048), 0, (i & 1) != 0, false, 0};
+  for (int i = 0; i < 32; i++) {
+    const uint32_t pc = 0x80004000u + uint32_t((i & 7) * 2) + uint32_t((i >> 3) * 0x200u);
+    streams[48 + i] = {pc, 0x200000u + uint32_t(i * 2048), 0, (i & 1) != 0, false, 0};
   }
 
   TrackLine pending[32];
-  uint64_t cnt_head_taken = 0, cnt_ext_pf = 0, cnt_xq_pop = 0, cnt_xans = 0, cnt_late = 0, cnt_pf_hit = 0;
+  uint64_t cnt_head_taken = 0, cnt_ext_pf = 0, cnt_ext_bp = 0;
+  uint64_t cnt_xq_pop = 0, cnt_xans = 0, cnt_late = 0, cnt_pf_hit = 0, cnt_xq_hi = 0;
 
   for (int cyc = 0; cyc < ncyc; cyc++) {
     sim_time = cyc;
@@ -128,7 +145,7 @@ int main(int argc, char **argv) {
     const uint8_t ref_hvc = ref_hv ? ref.head_vcolor() : 0u;
 
     bool dut_hv = dut.head_valid != 0;
-    if (fault_inj && cyc == 5000) dut_hv = !dut_hv;
+    if (fault_inj == 1 && cyc == 5000) dut_hv = !dut_hv;
 
     if (dut_hv != ref_hv ||
         (ref_hv && (dut.head_line != ref_hl || (dut.head_llc != 0) != ref_hllc || dut.head_vcolor != ref_hvc))) {
@@ -139,6 +156,7 @@ int main(int argc, char **argv) {
     }
 
     // Compare pf_xq_v / pf_xq_va / pf_xq_llc (exposed head entries BEFORE LSU pop)
+    if (g_pf_xq.n >= PF_XQ_L2_LIM) cnt_xq_hi++;
     for (int i = 0; i < LSU_LDU_COUNT; i++) {
       const bool ref_xv = (i < g_pf_xq.n);
       const bool dut_xv = ((dut.pf_xq_v >> i) & 1) != 0;
@@ -157,7 +175,13 @@ int main(int argc, char **argv) {
     const uint32_t dut_ext_ln_pre = dut.ext_pf_line;
 
     // 2. Drive random cycle inputs (identical to both RTL and REF)
-    // 2a. head_taken & s2_pf_alloc
+    // 2a. ext_pf_near_full backpressure from L2 (25% active in bursts to exercise QOPT Channel B backpressure)
+    const bool ext_bp = ((cyc & 63) < 16) ? (rng.u32(100) < 60) : (rng.u32(100) < 15);
+    g_cur_ext_bp = ext_bp;
+    dut.ext_pf_near_full = (fault_inj == 2 && cyc >= 2000) ? (ext_bp ? 0 : 1) : (ext_bp ? 1 : 0);
+    if (ext_bp) cnt_ext_bp++;
+
+    // 2b. head_taken & s2_pf_alloc
     const bool take_head = ref_hv && (rng.u32(100) < 75);
     dut.head_taken = take_head ? 1 : 0;
     ref.head_taken = take_head;
@@ -168,7 +192,6 @@ int main(int argc, char **argv) {
     if (take_head && rng.u32(100) < 80) {
       s2_alloc_v = true;
       s2_alloc_ln = ref_hl;
-      // Track in pending[] so it later fills (as prefetch OR as late demand fill!)
       for (auto &p : pending) {
         if (!p.valid) {
           p = {true, true, s2_alloc_ln, s2_alloc_ln, 0, false, int(10 + rng.u32(160))};
@@ -181,9 +204,10 @@ int main(int argc, char **argv) {
     ref.s2_pf_alloc_v = s2_alloc_v;
     ref.s2_pf_alloc_line = s2_alloc_ln;
 
-    // 2b. LSU cross-page DTLB pop & answer (simulates LsuPipeTranslate comb_translate before pf.seq)
+    // 2c. LSU cross-page DTLB pop & answer (vary drain rate so xq[16] hits >= 14 L2 backpressure & full 16!)
     const int avail_xq = std::min(g_pf_xq.n, LSU_LDU_COUNT);
-    const int xq_pop = (avail_xq > 0) ? int(rng.u32(uint32_t(avail_xq + 1))) : 0;
+    const int xq_pop = ((cyc & 127) < 40) ? 0
+                       : ((avail_xq > 0) ? int(rng.u32(uint32_t(avail_xq + 1))) : 0);
     dut.pf_xq_pop = uint8_t(xq_pop);
     uint8_t xans_v_mask = 0;
     uint8_t xans_llc_mask = 0;
@@ -208,7 +232,7 @@ int main(int argc, char **argv) {
     dut.pf_xans_v = xans_v_mask;
     dut.pf_xans_llc = xans_llc_mask;
 
-    // 2c. Cache fill event (from pending[] or random)
+    // 2d. Cache fill event (from pending[])
     bool fill_v = false, fill_pf = false;
     uint32_t fill_ln = 0;
     for (auto &p : pending) {
@@ -217,7 +241,6 @@ int main(int argc, char **argv) {
       if (!fill_v && p.eta == 0) {
         fill_v = true;
         fill_ln = p.pline;
-        // 30% of prefetches turn into LATE demand fills (exercises LATEFIX!)
         if (p.is_pf && rng.u32(100) < 30) {
           fill_pf = false;
           cnt_late++;
@@ -232,13 +255,15 @@ int main(int argc, char **argv) {
     dut.fill_is_pf = fill_pf ? 1 : 0;
     ref.fill_in = {fill_v, uint64_t(fill_ln) << 6, fill_pf};
 
-    // 2d. Up to 4 load access events (mix of strided streams, irregular Berti, and pf_hits)
+    // 2e. Up to 4 load access events (mix of strided streams, irregular Berti, and pf_hits)
     uint8_t acc_v_m = 0, acc_miss_m = 0, acc_pfh_m = 0;
+    // Focus on a rotating 24-stream active working set so PCs both train deeply AND evict across 16x4w!
+    const int base_strm = ((cyc >> 10) * 11) % NSTRM;
     for (int i = 0; i < LSU_LDU_COUNT; i++) {
       dut.acc_line[i] = 0; dut.acc_pc[i] = 0; dut.acc_va[i] = 0;
       ref.acc[i] = PfAccess{};
-      if (rng.u32(100) >= 35) continue;
-      StreamGen &sg = streams[rng.u32(20)];
+      if (rng.u32(100) >= 40) continue;
+      StreamGen &sg = streams[(base_strm + int(rng.u32(24))) % NSTRM];
       int32_t step = sg.stride;
       if (sg.regular) {
         uint32_t r = rng.u32(100);
@@ -247,7 +272,7 @@ int main(int argc, char **argv) {
         else if (r < 85) step = 3 * sg.stride;
         else if (r < 89) step = 4 * sg.stride;
         else if (r < 93) step = -sg.stride;      // OoO straggler
-        else if (r < 96) step = 0;               // duplicate line
+        else if (r < 96) step = 0;               // duplicate line (exercises last_rec dedup!)
         else step = int32_t(rng.u32(21)) - 10;   // occasional phase break
       } else {
         const int32_t pat[4] = {1, 5, -2, 11};
@@ -272,7 +297,7 @@ int main(int argc, char **argv) {
       if (is_miss) {
         for (auto &p : pending) {
           if (!p.valid) {
-            p = {true, false, pline, sg.vline, sg.pc, sg.vaneg, int(8 + rng.u32(140))};
+            p = {true, false, pline, sg.vline, sg.pc, sg.vaneg, int(8 + rng.u32(300))};
             break;
           }
         }
@@ -299,9 +324,10 @@ int main(int argc, char **argv) {
     if (g_model_ext_v) cnt_ext_pf++;
   }
 
-  std::printf("PASS dcache_pf_eq: %d cycles, 0 mismatches (head_taken=%llu ext_pf=%llu xq_pop=%llu xans=%llu late=%llu pf_hit=%llu)\n",
+  std::printf("PASS dcache_pf_eq: %d cycles, 0 mismatches (head_taken=%llu ext_pf=%llu ext_bp=%llu xq_pop=%llu xq_hi=%llu xans=%llu late=%llu pf_hit=%llu)\n",
               ncyc, (unsigned long long)cnt_head_taken, (unsigned long long)cnt_ext_pf,
-              (unsigned long long)cnt_xq_pop, (unsigned long long)cnt_xans,
+              (unsigned long long)cnt_ext_bp, (unsigned long long)cnt_xq_pop,
+              (unsigned long long)cnt_xq_hi, (unsigned long long)cnt_xans,
               (unsigned long long)cnt_late, (unsigned long long)cnt_pf_hit);
   return 0;
 }

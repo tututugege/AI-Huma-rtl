@@ -29,6 +29,7 @@ module l2_cache
   // Pure-FF external direct-to-L2 prefetch sideband (from dcache_pf ext_pf_r_q)
   input  logic                 ext_pf_valid,
   input  logic [L2_LINE_W-1:0] ext_pf_line,
+  output logic                 ext_pf_near_full,
   output logic         m_rd_req_ready  [L2_NR],
   output logic         m_rd_accepted   [L2_NR],
   output logic [3:0]   m_rd_accepted_id[L2_NR],
@@ -668,8 +669,11 @@ module l2_cache
   end
 
   // =========================================================================
-  // Step 5: Embedded L2 Prefetchers (BOP > Bingo -> Target Bank pf_q)
+  // Step 5: Embedded L2 Prefetchers (ext_pf[32] > 1-FF Fair BOP<->Bingo RR -> Target Bank pf_q)
   // =========================================================================
+  localparam int EXT_IW = $clog2(L2_EXT_PF_Q);
+  localparam int EXT_CW = $clog2(L2_EXT_PF_Q + 1);
+
   logic                 ev_trig_v, ev_trig_pf, ev_fill_v, ev_fill_pf, ev_evict_v, ev_bingo_sent;
   logic [L2_LINE_W-1:0] ev_trig_line, ev_fill_line, ev_evict_line;
   logic [11:0]          ev_trig_pch;
@@ -677,8 +681,21 @@ module l2_cache
   logic                 ev_trig_v_q, ev_trig_pf_q, ev_fill_v_q, ev_fill_pf_q, ev_bingo_sent_q;
   logic [L2_LINE_W-1:0] ev_trig_line_q, ev_fill_line_q;
   logic [11:0]          ev_trig_pch_q;
+  logic                 bop_bingo_rr_q, bop_bingo_rr_d;
   logic                 ext_empty, ext_pop, bop_empty, bop_pop, bg_empty, bg_pop;
   logic [L2_LINE_W-1:0] ext_head, bop_head, bg_head;
+
+  // 32-entry deduplicated external L2 prefetch ring buffer (pure-FF ext_pf_near_full backpressure at >= 28)
+  logic [L2_LINE_W-1:0]   ext_q_line_q [L2_EXT_PF_Q];
+  logic [L2_EXT_PF_Q-1:0] ext_q_valid_q, ext_valid_p, ext_valid_d;
+  logic [EXT_IW-1:0]      ext_head_q, ext_head_p, ext_head_d;
+  logic [EXT_IW-1:0]      ext_tail_q, ext_tail_d;
+  logic [EXT_CW-1:0]      ext_cnt_q, ext_cnt_p, ext_cnt_d;
+  logic                   ext_dup, ext_push;
+
+  assign ext_empty        = (ext_cnt_q == '0);
+  assign ext_head         = ext_q_line_q[ext_head_q];
+  assign ext_pf_near_full = (ext_cnt_q >= EXT_CW'(L2_EXT_PF_BP));
 
   // Fold per-bank events: all banks' Step 3 triggers (0..3) beat Step 4 triggers (0..3), matching AXI_L2::seq
   always_comb begin
@@ -716,53 +733,103 @@ module l2_cache
 
   always_comb begin
     logic [L2_BANK_W-1:0] ext_bk, bop_bk, bg_bk;
-    ext_pop = 1'b0;
-    bop_pop = 1'b0;
-    bg_pop  = 1'b0;
+    logic                 bop_can, bg_can;
+    ext_pop        = 1'b0;
+    bop_pop        = 1'b0;
+    bg_pop         = 1'b0;
+    bop_bingo_rr_d = bop_bingo_rr_q;
     for (int b = 0; b < L2_BANKS; b++) begin
       bk_pf_push_v[b]   = 1'b0;
       bk_pf_push_req[b] = '0;
     end
-    ext_bk = ext_head[L2_BANK_W-1:0];
-    bop_bk = bop_head[L2_BANK_W-1:0];
-    bg_bk  = bg_head[L2_BANK_W-1:0];
+    ext_bk  = ext_head[L2_BANK_W-1:0];
+    bop_bk  = bop_head[L2_BANK_W-1:0];
+    bg_bk   = bg_head[L2_BANK_W-1:0];
+    bop_can = !bop_empty && bk_pf_has_room[bop_bk];
+    bg_can  = !bg_empty && (!l2_ram_line_ok(bg_head) || bk_pf_has_room[bg_bk]);
+
     if (!ext_empty) begin
       if (bk_pf_has_room[ext_bk]) begin
         bk_pf_push_v[ext_bk]   = 1'b1;
         bk_pf_push_req[ext_bk] = '{line: ext_head, from_bingo: 1'b0};
         ext_pop                = 1'b1;
       end
-    end else if (!bop_empty) begin
-      if (bk_pf_has_room[bop_bk]) begin
+    end else if (bop_bingo_rr_q) begin
+      if (bg_can) begin
+        bg_pop         = 1'b1;
+        bop_bingo_rr_d = 1'b0;
+        if (l2_ram_line_ok(bg_head)) begin
+          bk_pf_push_v[bg_bk]   = 1'b1;
+          bk_pf_push_req[bg_bk] = '{line: bg_head, from_bingo: 1'b1};
+        end
+      end else if (bop_can) begin
         bk_pf_push_v[bop_bk]   = 1'b1;
         bk_pf_push_req[bop_bk] = '{line: bop_head, from_bingo: 1'b0};
         bop_pop                = 1'b1;
+        bop_bingo_rr_d         = 1'b1;
       end
-    end else if (!bg_empty) begin
-      if (l2_ram_line_ok(bg_head)) begin
-        if (bk_pf_has_room[bg_bk]) begin
+    end else begin
+      if (bop_can) begin
+        bk_pf_push_v[bop_bk]   = 1'b1;
+        bk_pf_push_req[bop_bk] = '{line: bop_head, from_bingo: 1'b0};
+        bop_pop                = 1'b1;
+        bop_bingo_rr_d         = 1'b1;
+      end else if (bg_can) begin
+        bg_pop         = 1'b1;
+        bop_bingo_rr_d = 1'b0;
+        if (l2_ram_line_ok(bg_head)) begin
           bk_pf_push_v[bg_bk]   = 1'b1;
           bk_pf_push_req[bg_bk] = '{line: bg_head, from_bingo: 1'b1};
-          bg_pop                = 1'b1;
         end
-      end else begin
-        bg_pop = 1'b1;
       end
     end
   end
 
-  logic [L2_LINE_W-1:0] ext_pf_cand [1];
-  assign ext_pf_cand[0] = ext_pf_line;
+  always_comb begin
+    ext_valid_p = ext_pop ? (ext_q_valid_q & ~(L2_EXT_PF_Q'(1) << ext_head_q)) : ext_q_valid_q;
+    ext_head_p  = ext_pop ? (ext_head_q + EXT_IW'(1)) : ext_head_q;
+    ext_cnt_p   = ext_pop ? (ext_cnt_q - EXT_CW'(1)) : ext_cnt_q;
 
-  l2_pfq #(.N(L2_EXT_PF_Q), .NCAND(1), .W(L2_LINE_W)) u_ext_pfq (
-    .clk, .rst_n,
-    .pop       (ext_pop),
-    .push_v    (ext_pf_valid && l2_ram_line_ok(ext_pf_line)),
-    .cand_line (ext_pf_cand),
-    .cand_sel  (1'b0),
-    .empty     (ext_empty),
-    .head      (ext_head)
-  );
+    ext_dup = 1'b0;
+    for (int i = 0; i < L2_EXT_PF_Q; i++) begin
+      if (ext_valid_p[i] && (ext_q_line_q[i] == ext_pf_line)) ext_dup = 1'b1;
+    end
+    ext_push = ext_pf_valid && l2_ram_line_ok(ext_pf_line) && !ext_dup;
+
+    ext_head_d  = ext_head_p;
+    ext_tail_d  = ext_tail_q;
+    ext_valid_d = ext_valid_p;
+    ext_cnt_d   = ext_cnt_p;
+    if (ext_push) begin
+      ext_tail_d = ext_tail_q + EXT_IW'(1);
+      if (ext_cnt_p == EXT_CW'(L2_EXT_PF_Q)) begin
+        ext_head_d = ext_head_p + EXT_IW'(1);
+      end else begin
+        ext_valid_d = ext_valid_p | (L2_EXT_PF_Q'(1) << ext_tail_q);
+        ext_cnt_d   = ext_cnt_p + EXT_CW'(1);
+      end
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      bop_bingo_rr_q <= 1'b0;
+      ext_q_valid_q  <= '0;
+      ext_head_q     <= '0;
+      ext_tail_q     <= '0;
+      ext_cnt_q      <= '0;
+    end else begin
+      bop_bingo_rr_q <= bop_bingo_rr_d;
+      ext_q_valid_q  <= ext_valid_d;
+      ext_head_q     <= ext_head_d;
+      ext_tail_q     <= ext_tail_d;
+      ext_cnt_q      <= ext_cnt_d;
+    end
+  end
+
+  always_ff @(posedge clk) begin
+    if (ext_push) ext_q_line_q[ext_tail_q] <= ext_pf_line;
+  end
 
   l2_bop u_bop (
     .clk, .rst_n,

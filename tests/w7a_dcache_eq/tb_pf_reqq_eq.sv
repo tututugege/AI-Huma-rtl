@@ -30,10 +30,10 @@ module tb_pf_reqq_eq;
   logic [1:0]           pf_xans_vcolor [NLD];
 
   dcache_pf dut (
-    .clk, .rst_n,
+    .clk, .rst_n, .rst_sw_addr('0),
     .head_valid, .head_line, .head_llc, .head_vcolor, .head_taken,
     .s2_pf_alloc_v, .s2_pf_alloc_line,
-    .ext_pf_valid, .ext_pf_line,
+    .ext_pf_valid, .ext_pf_line, .ext_pf_near_full(1'b0),
     .fill_valid, .fill_line, .fill_is_pf,
     .acc_valid, .acc_line, .acc_pc, .acc_va, .acc_miss, .acc_pf_hit,
     .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop,
