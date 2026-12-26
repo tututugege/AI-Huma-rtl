@@ -18,7 +18,7 @@ module idu_imm_gen (
     imm_b   = {{20{inst[31]}}, inst[7], inst[30:25], inst[11:8], 1'b0};
     imm_s   = {{20{inst[31]}}, inst[31:25], inst[11:7]};
     imm_csr = {27'd0, inst[19:15]};
-    imm_fp  = {15'd0, inst[6:2], inst[31:20]};   // which FP opcode, and funct7 | rs2 (the FP units decode them)
+    imm_fp  = {10'd0, inst[19:15], inst[6:2], inst[31:20]};   // rs1 (fli), op5, funct7 | rs2 (FP units decode)
     imm_cand[0] = imm_u;
     imm_cand[1] = imm_j;
     imm_cand[2] = imm_i;

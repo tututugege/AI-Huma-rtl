@@ -46,12 +46,16 @@ def parse_fm(fm_dir: Path) -> dict:
     out["MIE_WMASK"] = parse_int(extract_one(exec_cpp, r"kMieBits\s*=\s*([0-9a-fA-Fx]+u?)", "FM kMieBits"))
     out["MIDELEG_WMASK"] = parse_int(extract_one(exec_cpp, r"kSBits\s*=\s*([0-9a-fA-Fx]+u?)", "FM kSBits"))
     out["MIP_WMASK"] = parse_int(extract_one(exec_cpp, r"kMipWriteMask\s*=\s*([0-9a-fA-Fx]+u?)", "FM kMipWriteMask"))
+    out["SIP_WMASK"] = 0x2002 if re.search(r"kSipWriteMask\s*=\s*static_cast<uint32_t>\(MIP_SSIP\s*\|\s*MIP_LCOFIP\)", exec_cpp) else -1
     out["MEDELEG_WMASK"] = parse_int(extract_one(exec_cpp, r"kMedelegMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "FM kMedelegMask"))
     out["MENVCFG_WMASK"] = parse_int(extract_one(xlen_h, r"kMenvcfgWmask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "FM kMenvcfgWmask"))
     out["SENVCFG_WMASK"] = parse_int(extract_one(xlen_h, r"kSenvcfgWmask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "FM kSenvcfgWmask"))
     out["MCOUNTEREN_WMASK"] = parse_int(extract_one(xlen_h, r"kCounterenWmask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "FM kCounterenWmask"))
     out["SCOUNTEREN_WMASK"] = out["MCOUNTEREN_WMASK"]
     out["MCOUNTINHIBIT_WMASK"] = parse_int(extract_one(xlen_h, r"kMcountinhibitWmask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "FM kMcountinhibitWmask"))
+    out["HPM_NUM"] = parse_int(extract_one(xlen_h, r"kHpmNum\s*=\s*(\d+)\s*;", "FM kHpmNum"))
+    out["MHPMEVENT_WMASK"] = parse_int(extract_one(xlen_h, r"kMhpmeventWmask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "FM kMhpmeventWmask"))
+    out["SCOUNTOVF_RO"] = bool(re.search(r"\(\(csr_addr\s*>>\s*10\)\s*&\s*3u?\)\s*==\s*3u?", exec_cpp)) and bool(re.search(r"csr_addr\s*==\s*number_scountovf", exec_cpp))
     out["STIMECMP_RW"] = bool(re.search(r"csr_addr\s*==\s*number_stimecmp", exec_cpp))
     out["MCYCLE_RW"] = bool(re.search(r"csr_addr\s*==\s*number_mcycle", exec_cpp))
     out["MINSTRET_RW"] = bool(re.search(r"csr_addr\s*==\s*number_minstret", exec_cpp))
@@ -76,12 +80,16 @@ def parse_tm(tm_dir: Path) -> dict:
     out["MIE_WMASK"] = parse_int(extract_one(csr_cpp, r"kMieMask\s*=\s*([0-9a-fA-Fx]+u?)", "TM kMieMask"))
     out["MIDELEG_WMASK"] = parse_int(extract_one(csr_cpp, r"kDelegBits\s*=\s*([0-9a-fA-Fx]+u?)", "TM kDelegBits"))
     out["MIP_WMASK"] = parse_int(extract_one(csr_cpp, r"kMipWriteMask\s*=\s*([0-9a-fA-Fx]+u?)", "TM kMipWriteMask"))
+    out["SIP_WMASK"] = parse_int(extract_one(csr_cpp, r"kSipWriteMask\s*=\s*([0-9a-fA-Fx]+u?)", "TM kSipWriteMask"))
     out["MEDELEG_WMASK"] = parse_int(extract_one(csr_cpp, r"kMedelegWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kMedelegWriteMask"))
     out["MENVCFG_WMASK"] = parse_int(extract_one(csr_cpp, r"kMenvcfgWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kMenvcfgWriteMask"))
     out["SENVCFG_WMASK"] = parse_int(extract_one(csr_cpp, r"kSenvcfgWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kSenvcfgWriteMask"))
     out["MCOUNTEREN_WMASK"] = parse_int(extract_one(csr_cpp, r"kCounterenWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kCounterenWriteMask"))
     out["SCOUNTEREN_WMASK"] = out["MCOUNTEREN_WMASK"]
     out["MCOUNTINHIBIT_WMASK"] = parse_int(extract_one(csr_cpp, r"kMcountinhibitWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)", "TM kMcountinhibitWriteMask"))
+    cfg_h = (tm_dir / "include/config.h").read_text()
+    out["HPM_NUM"] = parse_int(extract_one(cfg_h, r"constexpr\s+int\s+HPM_NUM\s*=\s*(\d+)\s*;", "TM HPM_NUM"))
+    out["MHPMEVENT_WMASK"] = parse_int(extract_one(csr_cpp, r"kMhpmeventWriteMask\s*=\s*([0-9a-fA-Fx]+u?l*)\s*;", "TM kMhpmeventWriteMask"))
     inst_dec = (tm_dir / "bridge/InstDecode.cpp").read_text()
     csr_h = (tm_dir / "include/Csr.h").read_text()
     out["STIMECMP_RW"] = bool(re.search(r"case\s+number_stimecmp\s*:", inst_dec)) and bool(re.search(r"case\s+number_stimecmp\s*:", csr_h))
@@ -89,6 +97,7 @@ def parse_tm(tm_dir: Path) -> dict:
     out["MINSTRET_RW"] = bool(re.search(r"case\s+number_minstret\s*:", inst_dec)) and bool(re.search(r"case\s+number_minstret\s*:", csr_h))
     out["MISA_RO"] = bool(re.search(r"csr_idx\s*==\s*number_mhartid\s*\|\|\s*csr_idx\s*==\s*number_misa\)\s*return;", csr_cpp))
     out["MHARTID_RO"] = out["MISA_RO"] and bool(re.search(r"\(\(csr_addr\s*>>\s*10\)\s*&\s*3u?\)\s*==\s*3u?", rob_cpp))
+    out["SCOUNTOVF_RO"] = out["MHARTID_RO"] and bool(re.search(r"csr_idx\s*==\s*number_scountovf\b", csr_cpp)) and bool(re.search(r"case\s+number_scountovf\s*:", inst_dec))
     for name in ("mvendorid", "marchid", "mimpid", "mconfigptr", "cycle", "time", "instret"):
         out[f"{name.upper()}_RO"] = (
             out["MHARTID_RO"]
@@ -111,12 +120,19 @@ def parse_rtl(rtl_dir: Path) -> dict:
     out["MIE_WMASK"] = parse_int(extract_one(pkg, r"MIE_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MIE_WMASK"))
     out["MIDELEG_WMASK"] = parse_int(extract_one(pkg, r"DELEG_MASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL DELEG_MASK"))
     out["MIP_WMASK"] = parse_int(extract_one(pkg, r"MIP_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MIP_WMASK"))
+    out["SIP_WMASK"] = parse_int(extract_one(pkg, r"SIP_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL SIP_WMASK"))
     out["MEDELEG_WMASK"] = parse_int(extract_one(pkg, r"MEDELEG_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MEDELEG_WMASK"))
     out["MENVCFG_WMASK"] = parse_int(extract_one(pkg, r"MENVCFG_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MENVCFG_WMASK"))
     out["SENVCFG_WMASK"] = parse_int(extract_one(pkg, r"SENVCFG_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL SENVCFG_WMASK"))
     out["MCOUNTEREN_WMASK"] = parse_int(extract_one(pkg, r"COUNTEREN_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL COUNTEREN_WMASK"))
     out["SCOUNTEREN_WMASK"] = out["MCOUNTEREN_WMASK"]
     out["MCOUNTINHIBIT_WMASK"] = parse_int(extract_one(pkg, r"MCOUNTINHIBIT_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MCOUNTINHIBIT_WMASK"))
+    cfg_sv = (rtl_dir / "rtl/common/ttg_cfg_pkg.sv").read_text()
+    hpm_sv = (rtl_dir / "rtl/backend/csr/csr_hpm.sv").read_text()
+    rob_pkg_sv = (rtl_dir / "rtl/backend/rob/pkg/rob_pkg.sv").read_text()
+    out["HPM_NUM"] = parse_int(extract_one(cfg_sv, r"localparam\s+int\s+HPM_NUM\s*=\s*(\d+)\s*;", "RTL HPM_NUM"))
+    out["MHPMEVENT_WMASK"] = parse_int(extract_one(pkg, r"MHPMEVENT_WMASK\s*=\s*XLEN_BITS'\(([^)]+)\)", "RTL MHPMEVENT_WMASK"))
+    out["SCOUNTOVF_RO"] = bool(re.search(r"CSR_SCOUNTOVF", hpm_sv)) and bool(re.search(r"12'hda0", pkg, re.IGNORECASE)) and bool(re.search(r"inst_word\[31:30\]\s*==\s*2'b11", rob_pkg_sv))
 
     addrs = [t.strip() for t in extract_one(pkg, r"ENT_ADDR\s*\[NENT\]\s*=\s*'\{([^}]+)\}", "RTL ENT_ADDR").split(",")]
     wmasks = [t.strip() for t in extract_one(pkg, r"ENT_WMASK\s*\[NENT\]\s*=\s*'\{([^}]+)\}", "RTL ENT_WMASK").split(",")]

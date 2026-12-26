@@ -30,7 +30,7 @@ module exu_ctrl_wb_prf
         valid:     ld_wb[K].valid,
         dest_preg: ld_wb[K].dest_preg,
         result:    ld_wb[K].result,
-        fresult:   fp_load_data(ld_wb[K].result, ld_wb[K].is_w),
+        fresult:   fp_load_data(ld_wb[K].result, ld_wb[K].is_w, ld_wb[K].is_h),
         rob_idx:   ld_wb[K].rob_idx,
         rob_flag:  ld_wb[K].rob_flag,
         dest_en:   ld_wb[K].dest_en,

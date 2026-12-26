@@ -315,6 +315,7 @@ package exu_ctrl_pkg;
     logic                     misalign_load;
     logic                     misalign_store;
     logic                     is_w;            // word load (flw data is NaN-boxed)
+    logic                     is_h;            // halfword load (flh data is NaN-boxed)
   } xc_lsu_wb_t;
 
   // One RAW violation notification from LSU RawQueue to ROB (1-cycle registered in exu_ctrl_wb_rob)

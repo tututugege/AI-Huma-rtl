@@ -227,6 +227,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` + `Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`back_top.sv` 与 `exu.sv` 透传 4-bit `lsu2exe_wb_uop_is_h`（`u_lsu → u_exu / u_prf`）支持 `flh` 16-bit NaN-boxing；`back_top.sv` 接入 `core_top` → `u_csr` 的 20 路 `hpm_ev_inc[20]` 事件总线，并将 `csr` → `rob` 的 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `hpmcounter3..10`）。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：`iss_rr_reg.sv` 新增 `prf_fp_bank_arb` 实例与浮点读字线/`rd_sel`/`rr_fp_rf_cancel_q[15:11]`/`rr_fp_rf_req_valid`/`rr_src3_lsubyp` 寄存；`exu.sv` 导出纯 FF `exu_fpu_due_{now,next}_bank[4]`（仅统计 `FMA/FMISC/I2F/FDIV`，不含 `AGU`）与 `exu_fdiv_byp_next_v/preg`；`back_top.sv` 接通 `iss2prf_src3_lsubyp`、9 路 FP WB 预判线、`rr_fp_*` 至 `u_prf` 与 `exu_fpu_due_{now,next}_bank` 至 `u_lsu`。
 - 2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）：`back_top.sv` 在 `u_dtlb` 与 `u_lsu` 之间连接 5-bit 内部线网 `mmu2lsu_resp_pa_ovf[LSU_AGU_COUNT]`（对外端口零改动）。
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`back_top.sv` 与 `exu.sv` 连接 `csr2rob_fs_off` 至 `u_dis`、`ftq_rob_pc_resp_is_rvc` 至 `u_rob`，以及 `lsu → exu → rob → csr` 的 `misalign_load` / `misalign_store` 异常线网（对外端口不变）。

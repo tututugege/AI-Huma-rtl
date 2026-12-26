@@ -203,7 +203,7 @@ module eq_top
   logic [NWBP-1:0]      d_wp_acc, r_wp_acc;
   logic [LQ-1:0]        d_wp_oh [NWBP], r_wp_oh [NWBP];
   logic [NLD-1:0]       d_wb_v, r_wb_v, d_wb_rf, r_wb_rf, d_wb_de, r_wb_de;
-  logic [NLD-1:0]       d_wb_pfl, r_wb_pfl, d_wb_pfs, r_wb_pfs, d_wb_mal, r_wb_mal, d_wb_mas, r_wb_mas, d_wb_isw, r_wb_isw;
+  logic [NLD-1:0]       d_wb_pfl, r_wb_pfl, d_wb_pfs, r_wb_pfs, d_wb_mal, r_wb_mal, d_wb_mas, r_wb_mas, d_wb_isw, r_wb_isw, d_wb_ish;
   logic [XLEN_BITS-1:0] d_wb_diag [NLD], r_wb_diag [NLD], d_wb_res [NLD], r_wb_res [NLD];
   logic [PRFW-1:0]      d_wb_dst [NLD], r_wb_dst [NLD];
   logic [ROBW-1:0]      d_wb_rob [NLD], r_wb_rob [NLD];
@@ -226,7 +226,7 @@ module eq_top
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
     .wb_dest(d_wb_dst), .wb_rob(d_wb_rob), .wb_rob_flag(d_wb_rf),
     .wb_dest_en(d_wb_de), .wb_pf_load(d_wb_pfl), .wb_pf_store(d_wb_pfs),
-    .wb_ma_load(d_wb_mal), .wb_ma_store(d_wb_mas), .wb_isw(d_wb_isw),
+    .wb_ma_load(d_wb_mal), .wb_ma_store(d_wb_mas), .wb_isw(d_wb_isw), .wb_ish(d_wb_ish),
     .sta_valid(d_sta_v), .sta_vaddr(d_sta_va), .sta_rob(d_sta_rob),
     .sta_rob_flag(d_sta_rf), .sta_pf(d_sta_pf), .sta_ma(d_sta_ma),
     .lr1_v(d_lr1_v), .lr1_addr(d_lr1_a), .lr1_rob_idx(d_lr1_r), .lr1_rob_flag(d_lr1_rf),

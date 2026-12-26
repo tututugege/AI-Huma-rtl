@@ -9,6 +9,9 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 
 # idu 设计文档
 
+> **2026-12-26 `rtl/zfa-zihpm`（`Zfa` + `Zfhmin` + `Zihpm` + `Sscofpmf` 译码扩展，零 CMO）**：
+> - `csr_known` 扩展范围识别覆盖 `mhpmevent3..31`（`0x323..0x33F`）、`mhpmcounter3..31`（`0xB03..0xB1F`）、`hpmcounter3..31`（`0xC03..0xC1F`）与 `scountovf`（`0xDA0`），用区间比较取代逐项列举以保持零深度膨胀；保持 `MISC-MEM funct3=2` 非法。
+
 ## 1. 职责
 
 译码单元（IDU）：把指令缓冲（`ftq_ibuf` 的 `ibuf`）发来的最老 8 条指令译成 uop 字段，交给重命名。它是纯组合的 8 路译码器，没有时钟和状态：
@@ -28,7 +31,7 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 | lane 数 | 8 | `DECODE_WIDTH` |
 | 指令字宽度 | 32（压缩指令在前端 `front_head_fix` 里已展开） | `ib_entry_t.inst` |
 | FTQ 窗口 | 一组内 `ftq_idx` 差 < 8 | `ftq_ibuf_pkg::FTQ_PC_BANKS = 8`（`ftq_pc` 的 bank 数），判定函数 `ftq_in_window`（与 `rob_core` 共用） |
-| 译码类别 | 43 类（含"非法"） | `idu_ctrl_decode` 的 `NCLS = 43`（新增 `CLS_MOP`、`CLS_WRS_NTO`、`CLS_SFENCE_INVAL`） |
+| 译码类别 | 44 类（含"非法"） | `idu_ctrl_decode` 的 `NCLS = 44`（新增 `CLS_FP_FLI` 支持 `Zfa` 无源寄存器浮点常量加载 `fli.{s,d}`） |
 | 常量表 ROM 行宽 | 21 位 | `ROMW` |
 | F/D | 总是开 | 无开关 |
 | 已知 CSR | 39 个 | `NUM_KNOWN_CSR`（原 28 个 + `menvcfg`/`senvcfg`/`stimecmp`/`mcounteren`/`scounteren`/`mcountinhibit`/`mcycle`/`minstret`/`cycle`/`time`/`instret`）；不在表里的 CSR 访问译成 NOP 并标为非法指令（`CLS_CSR_NOP`，`csr_illegal` 恒为 1） |
@@ -112,6 +115,7 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/zfa-zfhmin`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展）：① `idu_ctrl_decode.sv` 扩充 `NCLS = 44`（新增 `CLS_FP_FLI`：`src1_en=0, dest_fp=1, fp_cls=FPC_I2F`，译码 `fli.{s,d}` 无虚假整数源依赖）；`fp_width_ok` 放通 `funct3 == 3'd1`（`flh`/`fsh`）；`OP-FP` 在 `fmt == 2'b10`（H）严格仅放通 `Zfhmin` 子集（`fcvt.h.{s,d}`→`CLS_FP_MISC1`、`fmv.x.h`→`CLS_FP_TOINT`、`fmv.h.x`→`CLS_FP_I2F`），`fli.h`/`fclass.h`/`fadd.h` 等完整 `Zfh` 指令保持非法陷入；② `idu_imm_gen.sv` 将 `imm_fp` 扩展为 `{10'd0, inst[19:15], inst[6:2], inst[31:20]}`，把 `rs1` 常量表下标透传经 32-bit `IQ_INT1` 送至 `fp_i2f_core`（不影响 `IQ_FP` 8-bit `FP_IMM_PACK`）。
 - 2026-12-25（`rtl/rva23-light`，仅改 `idu_ctrl_decode.sv`，不触碰 `idu.sv`）：`KNOWN_CSR` 扩至 39 个（含 `menvcfg`/`senvcfg`/`stimecmp`/`Zicntr`）；新增 `Zimop`（`CLS_MOP` 译为 `T_ADD` `addi rd, x0, 0`，由 `ren` 零周期移动消除）、`Zawrs`（`wrs.nto` → `CLS_WRS_NTO`，`wrs.sto` → `CLS_SYS_NOP`）、`Svinval`（`sinval.vma` 复用 `CLS_SFENCE`，`sfence.w.inval`/`sfence.inval.ir` → `CLS_SFENCE_INVAL`）；未定义 `SYSTEM` 编码（含非 MOP `funct3==4` 与未定义 `funct3==0`）统一落入 `CLS_ILLEGAL`。12nm 商用工艺 9T Tier-2c DC A/B（`idu_char.tcl`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`, 0 `SEC-50`）：WNS `-0.57 → -0.48 ns`（`+90 ps` 改善）、CPL `0.28 → 0.19 ns`、DRC `0/0`、Cell Area `810.88 → 1057.38 µm²`。
 - 2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`，严格 0 周期）：`idu.sv` 将 7 路 6 位模减 `ftq_in_window` + 串行前缀与改为共享 1 次 `base_hi_p1 = ftq_idx[0][5:3] + 1`、各 lane 并行 3b 高域相等 + 3b 低域比较 + 1 级 MUX2 + 显式 3 级平衡前缀与树（外部端口不变）；12nm 商用工艺 Tier-2c 4C 标准 DC（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）同口径 A/B vs `759cfba`：WNS **`-0.567 → -0.444 ns`（`+123 ps`）**、CPL **`0.28 → 0.17 ns`（`-110 ps`）**、TNS `-397.35 → -389.62 ns`、Area `810.88 → 871.38 µm²`、DRC `0/0`、Hold `0`；`w75c_ftq_ibuf_eq` **8/8 PASS**（含 4,096 穷举 + FI #3）、`eda_run_gate` `doc_lint=0`/`lint=0`/`fm_gate` **82/82 PASS（0 周期差）**。
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：收紧 `idu_ctrl_decode.sv` 全量保留编码非法指令译码（`Ssstrict` 对齐 Spike）：① `JALR` 要求 `funct3==0`、`BRANCH` 禁止 `funct3∈{2,3}`、`LOAD` 禁止 `funct3==7`、`STORE` 禁止 `funct3>=4`、`FENCE` 仅允许 `funct3∈{0,1}`；② 未定义 `SYSTEM` `funct3==4` 及未知 `funct3==0` 均落入 `CLS_ILLEGAL`；③ `AMO` 译码期检查 `funct3∈{2,3}`、合法 `amo_op` 及 `LR` 必有 `rs2==0`，在访存/TLB 前精确触发非法指令；④ `OP`、`OP-IMM`（含 `orc.b` 校验 bit 25=0）、`OP-IMM-32` 严格校验合法 `funct7`/`funct3`/`rs2` 组合，`OP-32` 放通 `packw`（`funct7=0x04, funct3=4`, 任意 `rs2`，与 FM/`alu.sv`/Spike `zbkb` 对齐）。不触碰 `idu.sv` 顶层包装。12nm 商用工艺 Tier 2c DC（Wave 6 `idu_char.tcl`, `CHAR_TCL_MISSES=0`, `ULVT=0`, 4C 标准 `compile_ultra`, `DC_COMPILE_SEC=121`, 0 `SEC-50`）：WNS `−0.47 → −0.47 ns`（0.0 ps 零退化）、CPL `0.23 → 0.19 ns`（−40 ps）、Levels `11 → 8`、TNS `−399.63 → −400.72 ns`、DRC `0/0 → 0/0`、Area `693.83 → 1055.15 µm²`（+361.32 µm²，8 路完整非法编码校验逻辑）。

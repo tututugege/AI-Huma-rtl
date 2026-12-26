@@ -4,6 +4,7 @@
 `default_nettype none
 package fp_arith_pkg;
 
+  localparam logic [15:0] CANON_NAN16 = 16'h7e00;
   localparam logic [31:0] CANON_NAN32 = 32'h7fc0_0000;
   localparam logic [63:0] CANON_NAN64 = 64'h7ff8_0000_0000_0000;
 
@@ -24,6 +25,14 @@ package fp_arith_pkg;
   endfunction
 
   // NaN-boxing helpers
+  function automatic logic [63:0] fp_nanbox16(input logic [15:0] v);
+    return {48'hffff_ffff_ffff, v};
+  endfunction
+
+  function automatic logic [15:0] fp_unbox16(input logic [63:0] v);
+    return (&v[63:16]) ? v[15:0] : CANON_NAN16;
+  endfunction
+
   function automatic logic [63:0] fp_nanbox32(input logic [31:0] v);
     return {32'hffff_ffff, v};
   endfunction

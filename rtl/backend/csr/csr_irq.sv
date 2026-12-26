@@ -22,17 +22,19 @@ module csr_irq
   assign m_enable = (privilege != PRV_M) || mstatus[MSTATUS_MIE];
   assign s_enable = (privilege == PRV_U) || ((privilege == PRV_S) && mstatus[MSTATUS_SIE]);
 
-  // Strict RISC-V Priv §3.1.9 index order (index 0 = highest priority)
-  assign m_pending[0] = mip[MIP_MEIP] & mie[MIP_MEIP] & m_enable;
-  assign m_pending[1] = mip[MIP_MSIP] & mie[MIP_MSIP] & m_enable;
-  assign m_pending[2] = mip[MIP_MTIP] & mie[MIP_MTIP] & m_enable;
-  assign m_pending[3] = mip[MIP_SEIP] & mie[MIP_SEIP] & ~mideleg[MIP_SEIP] & m_enable;
-  assign m_pending[4] = mip[MIP_SSIP] & mie[MIP_SSIP] & ~mideleg[MIP_SSIP] & m_enable;
-  assign m_pending[5] = mip[MIP_STIP] & mie[MIP_STIP] & ~mideleg[MIP_STIP] & m_enable;
+  // Strict RISC-V Priv §3.1.9 + Sscofpmf index order (index 0 = highest priority)
+  assign m_pending[0] = mip[MIP_MEIP]   & mie[MIP_MEIP]   & m_enable;
+  assign m_pending[1] = mip[MIP_MSIP]   & mie[MIP_MSIP]   & m_enable;
+  assign m_pending[2] = mip[MIP_MTIP]   & mie[MIP_MTIP]   & m_enable;
+  assign m_pending[3] = mip[MIP_SEIP]   & mie[MIP_SEIP]   & ~mideleg[MIP_SEIP]   & m_enable;
+  assign m_pending[4] = mip[MIP_SSIP]   & mie[MIP_SSIP]   & ~mideleg[MIP_SSIP]   & m_enable;
+  assign m_pending[5] = mip[MIP_STIP]   & mie[MIP_STIP]   & ~mideleg[MIP_STIP]   & m_enable;
+  assign m_pending[6] = mip[MIP_LCOFIP] & mie[MIP_LCOFIP] & ~mideleg[MIP_LCOFIP] & m_enable;
 
-  assign s_pending[0] = mip[MIP_SEIP] & mie[MIP_SEIP] & mideleg[MIP_SEIP] & s_enable;
-  assign s_pending[1] = mip[MIP_SSIP] & mie[MIP_SSIP] & mideleg[MIP_SSIP] & s_enable;
-  assign s_pending[2] = mip[MIP_STIP] & mie[MIP_STIP] & mideleg[MIP_STIP] & s_enable;
+  assign s_pending[0] = mip[MIP_SEIP]   & mie[MIP_SEIP]   & mideleg[MIP_SEIP]   & s_enable;
+  assign s_pending[1] = mip[MIP_SSIP]   & mie[MIP_SSIP]   & mideleg[MIP_SSIP]   & s_enable;
+  assign s_pending[2] = mip[MIP_STIP]   & mie[MIP_STIP]   & mideleg[MIP_STIP]   & s_enable;
+  assign s_pending[3] = mip[MIP_LCOFIP] & mie[MIP_LCOFIP] & mideleg[MIP_LCOFIP] & s_enable;
 
   assign interrupt_req = (|m_pending) | (|s_pending);
 

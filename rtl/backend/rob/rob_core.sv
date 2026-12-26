@@ -37,8 +37,8 @@ module rob_core
   input  logic                       csr_status_mstatus_tw,
   input  logic                       csr_status_mstatus_tsr,
   input  logic                       csr_status_menvcfg_stce,
-  input  logic [2:0]                 csr_status_mcounteren,
-  input  logic [2:0]                 csr_status_scounteren,
+  input  logic [2+HPM_NUM:0]         csr_status_mcounteren,
+  input  logic [2+HPM_NUM:0]         csr_status_scounteren,
   input  logic [FTQ_IDX_WIDTH-1:0]   ftq_head,         // oldest live FTQ index (8-bank commit window guard)
   input  logic [ROB_XLEN-1:0]        ftq_resp_pc,
   input  logic                       ftq_resp_is_rvc,

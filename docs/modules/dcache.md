@@ -54,6 +54,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | 入 | `ld_req_valid/addr/id/replay [NLD]` | （旧端口名对照）load 请求：地址、32 位请求 id（第 31 位是"路由块的请求"标记，见 mem_route.md）、`replay` 为 LSU 重发标志（重发的请求和隐藏重试不参与预取训练，`slot_perf_replay`，见 dcache_pf.md） |
 | 入 | `st_req_valid/addr/vcolor/data/strb/id [NST]` | store 请求（`NST = 1`）：64B 对齐物理行地址、2b VIPT 虚拟色、512b 行数据、64b 字节使能、32b id（来自 `lp_wcb` 槽号） |
 | 入 | `icache_req [2:0]` | 本拍哪个 load 口上是 ICache 的探测（`NLD` 表示没有） |
+| 出 | `pmu_dc_ld_hit_q [2:0]`、`pmu_dc_ld_miss_q [2:0]` | 1 拍寄存后的本拍需求 load 命中/缺失个数（供 `pmu_ev_core` 事件 41/42 与 `Zihpm` HPM 计数，零 S2 关键路径影响） |
 | 入 | `mshr_req_accepted/_id`、`mshr_resp_valid/_id/_data[16]` | AXI 读主口：请求被接受、整行返回 |
 | 入 | `wb_req_accepted`、`wb_resp_valid` | AXI 写主口：请求被接受、写响应 |
 | 出 | `ld_resp_valid/data/id/retry/replay [NLD]`、`st_resp_valid/replay/id [NST]` | 响应。`replay` 四种：HIT（0）、CONFLICT（1）、MSHR_HIT（2）、MSHR_FULL（3） |
@@ -182,6 +183,7 @@ depth: 123 层（子模块拆测最深 `dcache_mshr` 123 层，其余 `s1`/`s2_*
 ## 10. 变更记录
 
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`dcache_pkg` / `dcache` / `dcache_s1` / `dcache_arr` / `dcache_s2_ld` / `dcache_s2_st` / `dcache_s2_fill` / `dcache_mshr` / `dcache_wb` / `dcache_wb_find` / `dcache_pf*` 全面参数化至 `PA_BITS = 36`、`DCACHE_TAG_BITS = 24`（`PA[35:12]`）、`LINE_W = PA_LINE_BITS = 30`（`PA[35:6]`）；`dcache_arr` 6 份复制 Tag SRAM 由 `256×80` 扩宽至 `256×96`（`MASK_W = 4`，每路 24b Tag），在 `` `ifdef SYNTH_SMIC12_SRAM `` 下通过 `ttg_sram_1rw.sv` 组合映射为 `2 × 256×64` 1RW SRAM 宏（未来单宏规格 `256×96`）。
+- 2026-12-26（`rtl/zfa-zihpm`，`Zihpm` L1D HPM 事件输出，零 CMO）：`dcache_s2_ld.sv` 导出 `dem_hit[NLD-1:0]`，`dcache.sv` 新增 1 拍寄存输出 `pmu_dc_ld_hit_q[2:0]`（`popcount(dem_hit)`）与 `pmu_dc_ld_miss_q[2:0]`（`popcount(acc_miss)`），接至 `core_tile` → `core_top` → `pmu_ev_core` 事件 41/42。
 - 2026-12-25（`rtl/w75a-dcache-wb`，Wave 7.5 `W7.5-A` 严格 0 周期 `dcache_wb` + S2→LSU 旁路 + `dcache_s1` 内部时序墙切割）：
   - **`dcache_wb.sv` / `dcache_wb_find.sv`（0 周期）**：① 以纯 FF 8×8 严格年轻矩阵 `younger_q`（对角恒 0，56 FF，带 SVA 逐拍核对环序与 `$onehot0(byp_oh/mrg_oh)`）替代 `lt_head_q` / `lt_head_a` 与双 `ttg_first_set` 串行优先级树，将最年轻命中选择压为单级年龄过滤 `raw_m[e] && !(|(raw_m & y_mask))`；② `hit = |raw_m` 彻底与年龄仲裁解耦（缩短 `byp_hit -> ld_resp_retry/replay/u_pf`）；③ load 旁路按项并行用 3 位 `byp_word`（`line_word`）提取 64b 字，再经 4×16b 切片 `ttg_onehot_mux` 由 `byp_oh` 在根部选择。
   - **`dcache_s2_ld.sv` / `dcache_resp.sv` / `dcache.sv`（0 周期）**：① 将每路 SWB 字节合并改写为按路按字节连续 `assign`（打包 `merged_way_data`，避免 `always_comb` 读 2D 非打包数组，确保 Verilator 8T MTask 安全）；② 4×16b 切片 4:1 `ttg_onehot_mux` 输出 `hit_data`（拆分 `hit_sel` 扇出 64→16），并行计算 `fr_word = line_word(fr_data, slot_addr[i][5:3])` 并经 `cache_or_fwd = hit_data | ({DW{fwd_sel}} & fr_word)` 合入，根部仅留单级 2:1 `resp_data[i] = sel_wb ? byp_data[i] : cache_or_fwd` 将 WB 旁路推至输出口前 1 门；③ `dcache_resp` 对 `pub_ld_data` 零门直通（保留 `pub_ld_replay = REPLAY_HIT` 并附仿真 SVA 逐拍校验 `ld_data == line_word(fr_data, ...)`），消除 `u_arr/u_tag_sram -> u_ld/resp_replay[1] -> u_resp/fwd_en -> 8:1 line_word` 长尾。

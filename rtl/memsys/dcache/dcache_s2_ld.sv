@@ -50,6 +50,7 @@ module dcache_s2_ld
   output logic [LINE_W-1:0]    acc_line    [NLD],
   output logic [NLD-1:0]       acc_miss,
   output logic [NLD-1:0]       acc_pf_hit,
+  output logic [NLD-1:0]       dem_hit,                 // Zihpm PMU: demand LSU L1D load hits
   output logic [NLD-1:0]       pfc_en                   // first use of a prefetched line: clear its pf bit
 );
 
@@ -93,6 +94,7 @@ module dcache_s2_ld
                        (fr_valid && fr_line == slot_addr[i][PA_BITS-1:OFF_W]);
     assign pf_cand[i] = slot_valid[i] && slot_pf[i] && !byp_valid[i] && !hit_any && !fill_same && !find_hit[i];
     assign pfc_raw[i] = dem && !wb_byp && hit_any && pfb;
+    assign dem_hit[i] = dem && !wb_byp && hit_any;
     assign acc_miss[i]   = dem && !wb_byp && !hit_any && !probe;
     assign acc_valid[i]  = acc_pf_hit[i] || acc_miss[i];
     assign acc_line[i]   = slot_addr[i][PA_BITS-1:OFF_W];

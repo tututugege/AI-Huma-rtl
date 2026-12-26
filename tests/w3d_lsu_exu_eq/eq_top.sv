@@ -177,7 +177,7 @@ module eq_top;
   logic [NWBP-1:0]      dut_wp_acc, ref_wp_acc;
   logic [LQ-1:0]        dut_wp_oh [NWBP], ref_wp_oh [NWBP];
   logic [NLD-1:0]       dut_wb_v, ref_wb_v, dut_wb_rf, ref_wb_rf, dut_wb_de, ref_wb_de;
-  logic [NLD-1:0]       dut_wb_pfl, ref_wb_pfl, dut_wb_pfs, ref_wb_pfs, dut_wb_isw, ref_wb_isw;
+  logic [NLD-1:0]       dut_wb_pfl, ref_wb_pfl, dut_wb_pfs, ref_wb_pfs, dut_wb_isw, ref_wb_isw, dut_wb_ish, ref_wb_ish;
   logic [XLEN_BITS-1:0] dut_wb_diag [NLD], ref_wb_diag [NLD], dut_wb_res [NLD], ref_wb_res [NLD];
   logic [PRFW-1:0]      dut_wb_dest [NLD], ref_wb_dest [NLD];
   logic [ROBW-1:0]      dut_wb_rob [NLD], ref_wb_rob [NLD];
@@ -199,7 +199,7 @@ module eq_top;
     .wp_acc(dut_wp_acc), .wp_oh(dut_wp_oh),
     .wb_valid(dut_wb_v), .wb_diag(dut_wb_diag), .wb_result(dut_wb_res),
     .wb_dest(dut_wb_dest), .wb_rob(dut_wb_rob), .wb_rob_flag(dut_wb_rf),
-    .wb_dest_en(dut_wb_de), .wb_pf_load(dut_wb_pfl), .wb_pf_store(dut_wb_pfs), .wb_isw(dut_wb_isw),
+    .wb_dest_en(dut_wb_de), .wb_pf_load(dut_wb_pfl), .wb_pf_store(dut_wb_pfs), .wb_isw(dut_wb_isw), .wb_ish(dut_wb_ish),
     .sta_valid(dut_sta_v), .sta_vaddr(dut_sta_va), .sta_rob(dut_sta_rob),
     .sta_rob_flag(dut_sta_rf), .sta_pf(dut_sta_pf),
     .lr1_v(dut_lr1_v), .lr1_addr(dut_lr1_a), .lr1_rob_idx(dut_lr1_rob), .lr1_rob_flag(dut_lr1_rf),
@@ -216,7 +216,7 @@ module eq_top;
     .wp_acc(ref_wp_acc), .wp_oh(ref_wp_oh),
     .wb_valid(ref_wb_v), .wb_diag(ref_wb_diag), .wb_result(ref_wb_res),
     .wb_dest(ref_wb_dest), .wb_rob(ref_wb_rob), .wb_rob_flag(ref_wb_rf),
-    .wb_dest_en(ref_wb_de), .wb_pf_load(ref_wb_pfl), .wb_pf_store(ref_wb_pfs), .wb_isw(ref_wb_isw),
+    .wb_dest_en(ref_wb_de), .wb_pf_load(ref_wb_pfl), .wb_pf_store(ref_wb_pfs), .wb_isw(ref_wb_isw), .wb_ish(ref_wb_ish),
     .sta_valid(ref_sta_v), .sta_vaddr(ref_sta_va), .sta_rob(ref_sta_rob),
     .sta_rob_flag(ref_sta_rf), .sta_pf(ref_sta_pf),
     .lr1_v(ref_lr1_v), .lr1_addr(ref_lr1_a), .lr1_rob_idx(ref_lr1_rob), .lr1_rob_flag(ref_lr1_rf),
@@ -769,7 +769,7 @@ module eq_top;
       if (dut_wb_go !== ref_wb_go || dut_wb_go_s !== ref_wb_go_s || dut_sc_go !== ref_sc_go ||
           dut_wp_acc !== ref_wp_acc || dut_wb_v !== ref_wb_v || dut_wb_rf !== ref_wb_rf ||
           dut_wb_de !== ref_wb_de || dut_wb_pfl !== ref_wb_pfl || dut_wb_pfs !== ref_wb_pfs ||
-          dut_wb_isw !== ref_wb_isw || dut_sta_v !== ref_sta_v || dut_sta_rf !== ref_sta_rf ||
+          dut_wb_isw !== ref_wb_isw || dut_wb_ish !== ref_wb_ish || dut_sta_v !== ref_sta_v || dut_sta_rf !== ref_sta_rf ||
           dut_sta_pf !== ref_sta_pf || dut_lr1_v !== ref_lr1_v || dut_lr1_a !== ref_lr1_a ||
           dut_lr1_rob !== ref_lr1_rob || dut_lr1_rf !== ref_lr1_rf || dut_sc_clr !== ref_sc_clr ||
           dut_lr2_v !== ref_lr2_v || dut_lr2_a !== ref_lr2_a ||

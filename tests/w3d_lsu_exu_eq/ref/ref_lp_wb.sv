@@ -42,6 +42,7 @@ module ref_lp_wb
   output logic [NLD-1:0]      wb_pf_load,
   output logic [NLD-1:0]      wb_pf_store,
   output logic [NLD-1:0]      wb_isw,              // the load is a word load (lw / lwu / flw): flw data is NaN-boxed
+  output logic [NLD-1:0]      wb_ish,              // the load is a halfword load (lh / lhu / flh): flh data is NaN-boxed
   // STA write-back ports
   output logic [NST-1:0]      sta_valid,
   output logic [XLEN_BITS-1:0]         sta_vaddr [NST],
@@ -202,9 +203,11 @@ module ref_lp_wb
       wb_pf_load[p] = 1'b0;
       wb_pf_store[p] = 1'b0;
       wb_isw[p] = 1'b0;
+      wb_ish[p] = 1'b0;
       if (ld_v[p]) begin
         wb_diag[p] = ldq_q[ld_i[p]].vaddr;
         wb_isw[p] = (ldq_q[ld_i[p]].func3[1:0] == 2'd2);
+        wb_ish[p] = (ldq_q[ld_i[p]].func3[1:0] == 2'd1);
         wb_result[p] = ldq_q[ld_i[p]].pf ? ldq_q[ld_i[p]].vaddr : ld_res[p];
         // a faulting load does not write its destination (architecturally rd is unchanged; like the SC fault below)
         wb_dest[p] = ldq_q[ld_i[p]].pf ? PRFW'(0) : ldq_q[ld_i[p]].dest_preg;

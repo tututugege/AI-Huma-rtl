@@ -22,7 +22,10 @@ module pmu_ev_core
   input  logic                                 exception,
   input  logic                                 branch_mispred,  // branch-resolution broadcast
   input  logic                                 dispatch_flush,  // ROB flush as received by dispatch, one cycle later
-  output logic [PMU_NUM_EV*PMU_INC_W-1:0]      ev_inc
+  input  logic [2:0]                           dc_ld_hit_q,     // 1-cycle registered L1D demand load hits (0..4)
+  input  logic [2:0]                           dc_ld_miss_q,    // 1-cycle registered L1D demand load misses (0..4)
+  output logic [PMU_NUM_EV*PMU_INC_W-1:0]      ev_inc,
+  output logic [3:0]                           hpm_ev_inc [20]  // 20-event architectural Zihpm/Sscofpmf bus
 );
 
   // instruction types (ren_pkg / rob_pkg ITYPE_*)
@@ -116,6 +119,28 @@ module pmu_ev_core
     ev_inc[PMU_EV_BR_MISPRED * PMU_INC_W +: PMU_INC_W]         = PMU_INC_W'(branch_mispred);
     ev_inc[PMU_EV_FLUSH_EXCEPTION * PMU_INC_W +: PMU_INC_W]    = PMU_INC_W'(flush && exception);
     ev_inc[PMU_EV_FLUSH_OTHER * PMU_INC_W +: PMU_INC_W]        = PMU_INC_W'(flush && !exception);
+
+    // 20-event Zihpm/Sscofpmf bus (matches BackTop::hpm_sample; commit events exclude trapping instruction)
+    hpm_ev_inc[0]  = 4'd1;                                                    // sel 1  : CYCLES
+    hpm_ev_inc[1]  = exception ? 4'd0 : 4'(n_retire);                         // sel 2  : INSTRET
+    hpm_ev_inc[2]  = exception ? 4'd0 : 4'(n_load);                           // sel 3  : COMMIT_LOAD
+    hpm_ev_inc[3]  = exception ? 4'd0 : 4'(n_store);                          // sel 4  : COMMIT_STORE
+    hpm_ev_inc[4]  = exception ? 4'd0 : 4'(n_branch);                         // sel 5  : COMMIT_BRANCH
+    hpm_ev_inc[5]  = exception ? 4'd0 : 4'(n_jump);                           // sel 6  : COMMIT_JUMP
+    hpm_ev_inc[6]  = 4'((n_retire == CW'(0)) || exception);                   // sel 11 : CYC_COMMIT_ZERO
+    hpm_ev_inc[7]  = 4'((n_retire == CW'(COMMIT_W)) && !exception);           // sel 12 : CYC_COMMIT_FULL
+    hpm_ev_inc[8]  = 4'(n_fire);                                              // sel 13 : SLOT_FIRE
+    hpm_ev_inc[9]  = 4'(n_killed);                                            // sel 14 : SLOT_KILLED
+    hpm_ev_inc[10] = 4'(n_empty);                                             // sel 15 : SLOT_FE_EMPTY
+    hpm_ev_inc[11] = (recov_now && !recov_by_flush) ? 4'(n_empty) : 4'd0;     // sel 16 : SLOT_FE_RECOV_MISPRED
+    hpm_ev_inc[12] = (recov_now &&  recov_by_flush) ? 4'(n_empty) : 4'd0;     // sel 17 : SLOT_FE_RECOV_FLUSH
+    hpm_ev_inc[13] = 4'(n_blocked);                                           // sel 21 : SLOT_BE
+    hpm_ev_inc[14] = 4'(branch_mispred);                                      // sel 32 : BR_MISPRED
+    hpm_ev_inc[15] = 4'(flush && exception);                                  // sel 33 : FLUSH_EXCEPTION
+    hpm_ev_inc[16] = 4'(flush && !exception);                                 // sel 34 : FLUSH_OTHER
+    hpm_ev_inc[17] = 4'(recovering_q);                                        // sel 35 : CYC_RECOVERING
+    hpm_ev_inc[18] = {1'b0, dc_ld_hit_q};                                     // sel 42 : DC_LD_HIT
+    hpm_ev_inc[19] = {1'b0, dc_ld_miss_q};                                    // sel 43 : DC_LD_MISS
   end
 
 endmodule

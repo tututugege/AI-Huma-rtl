@@ -71,18 +71,20 @@ package csr_pkg;
   localparam logic [XLEN_BITS-1:0] MSTATUS_WMASK       = XLEN_BITS'(64'h00000000007E79AA);
   localparam logic [XLEN_BITS-1:0] SSTATUS_MASK        = XLEN_BITS'(64'h00000003000C6122);  // sstatus read (SD derived)
   localparam logic [XLEN_BITS-1:0] SSTATUS_WMASK       = XLEN_BITS'(64'h00000000000C6122);  // UXL read-only
-  // Interrupt CSRs per the privileged spec (no N extension):
-  //   mie holds SSI/MSI/STI/MTI/SEI/MEI (0xAAA), mip SW-writable bits are SSI/STI/SEI (0x222, D11),
-  //   mideleg holds SSI/STI/SEI (0x222), sie/sip masked by mideleg (ENT_DELEG), sip writes SSIP (0x2).
-  localparam logic [XLEN_BITS-1:0] MIE_WMASK           = XLEN_BITS'(32'h00000AAA);
-  localparam logic [XLEN_BITS-1:0] MIP_WMASK           = XLEN_BITS'(32'h00000222);  // D11: MSIP/MTIP/MEIP RO to SW
-  localparam logic [XLEN_BITS-1:0] DELEG_MASK          = XLEN_BITS'(32'h00000222);  // mideleg, and the sie view
-  localparam logic [XLEN_BITS-1:0] SIP_WMASK           = XLEN_BITS'(32'h00000002);  // SSIP
+  // Interrupt CSRs per the privileged spec + Sscofpmf (no N extension):
+  //   mie holds SSI/MSI/STI/MTI/SEI/MEI/LCOFI (0x2AAA), mip SW-writable bits are SSI/STI/SEI/LCOFI (0x2222, D11),
+  //   mideleg holds SSI/STI/SEI/LCOFI (0x2222), sie/sip masked by mideleg (ENT_DELEG), sip writes SSIP|LCOFIP (0x2002).
+  localparam logic [XLEN_BITS-1:0] MIE_WMASK           = XLEN_BITS'(32'h00002AAA);
+  localparam logic [XLEN_BITS-1:0] MIP_WMASK           = XLEN_BITS'(32'h00002222);  // D11 + Sscofpmf LCOFIP(13)
+  localparam logic [XLEN_BITS-1:0] DELEG_MASK          = XLEN_BITS'(32'h00002222);  // mideleg, and the sie view
+  localparam logic [XLEN_BITS-1:0] SIP_WMASK           = XLEN_BITS'(32'h00002002);  // SSIP(1) | LCOFIP(13)
   localparam logic [XLEN_BITS-1:0] MEDELEG_WMASK       = XLEN_BITS'(64'h000000000000B3FE);  // D10: Spike WARL mask
   localparam logic [XLEN_BITS-1:0] MENVCFG_WMASK       = XLEN_BITS'(64'h8000000000000001);  // Sstc STCE(63) | FIOM(0)
   localparam logic [XLEN_BITS-1:0] SENVCFG_WMASK       = XLEN_BITS'(64'h0000000000000001);  // FIOM(0)
-  localparam logic [XLEN_BITS-1:0] COUNTEREN_WMASK     = XLEN_BITS'(64'h0000000000000007);  // Zicntr: IR|TM|CY
-  localparam logic [XLEN_BITS-1:0] MCOUNTINHIBIT_WMASK = XLEN_BITS'(64'h0000000000000005);  // Zicntr: IR(2)|CY(0)
+  localparam logic [XLEN_BITS-1:0] COUNTEREN_WMASK     = XLEN_BITS'(64'h00000000000007FF);  // Zicntr+8 HPM [10:0]
+  localparam logic [XLEN_BITS-1:0] MCOUNTINHIBIT_WMASK = XLEN_BITS'(64'h00000000000007FD);  // bit 1 RO-0
+  // Sscofpmf: OF(63)|MINH(62)|SINH(61)|UINH(60)|EV_SEL[7:0]
+  localparam logic [XLEN_BITS-1:0] MHPMEVENT_WMASK     = XLEN_BITS'(64'hF0000000000000FF);
   localparam logic [XLEN_BITS-1:0] TVEC_WMASK          = ~XLEN_BITS'(2);                    // D15: MODE 2->0, 3->1
   localparam logic [XLEN_BITS-1:0] EPC_WMASK           = (RVC_ENABLE != 0) ? ~XLEN_BITS'(1) : ~XLEN_BITS'(3);  // D04
   localparam logic [XLEN_BITS-1:0] ZERO_MASK           = '0;                                // D02/D03: RO CSRs
@@ -125,6 +127,15 @@ package csr_pkg;
   };
   localparam int MSTATUS_FS   = 13;   // [14:13]
   localparam int MENVCFG_STCE = 63;   // Sstc enable bit in menvcfg
+
+  // ---- Zihpm / Sscofpmf CSR addresses & 20-event hardware HPM bus ----
+  localparam logic [11:0] CSR_SCOUNTOVF = 12'hda0;
+  localparam int HPM_EV_NUM = 20;
+  localparam logic [7:0] HPM_EV_SEL [HPM_EV_NUM] = '{
+    8'd1,  8'd2,  8'd3,  8'd4,  8'd5,  8'd6,
+    8'd11, 8'd12, 8'd13, 8'd14, 8'd15, 8'd16, 8'd17, 8'd21,
+    8'd32, 8'd33, 8'd34, 8'd35, 8'd42, 8'd43
+  };
   // entries that are additionally masked by mideleg (sie, sip)
   localparam logic ENT_DELEG [NENT] = '{
     1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0,
@@ -157,15 +168,16 @@ package csr_pkg;
   localparam int MSTATUS_TW   = 21;  // WFI timeout wait
   localparam int MSTATUS_TSR  = 22;  // D05
 
-  // ---- interrupt kinds: bit positions in mip/mie; D16/D17 priority order MEI>MSI>MTI>SEI>SSI>STI ----
-  localparam int NIRQ_M = 6;  // M-mode: MEI(11), MSI(3), MTI(7), undelegated SEI(9), SSI(1), STI(5)
-  localparam int NIRQ_S = 3;  // S-mode: delegated SEI(9), SSI(1), STI(5)
-  localparam int MIP_SSIP = 1;
-  localparam int MIP_MSIP = 3;
-  localparam int MIP_STIP = 5;
-  localparam int MIP_MTIP = 7;
-  localparam int MIP_SEIP = 9;
-  localparam int MIP_MEIP = 11;
+  // ---- interrupt kinds: bit positions in mip/mie; D16/D17 + Sscofpmf priority MEI>MSI>MTI>SEI>SSI>STI>LCOFI ----
+  localparam int NIRQ_M = 7;  // M-mode: MEI(11), MSI(3), MTI(7), undelegated SEI(9), SSI(1), STI(5), LCOFI(13)
+  localparam int NIRQ_S = 4;  // S-mode: delegated SEI(9), SSI(1), STI(5), LCOFI(13)
+  localparam int MIP_SSIP   = 1;
+  localparam int MIP_MSIP   = 3;
+  localparam int MIP_STIP   = 5;
+  localparam int MIP_MTIP   = 7;
+  localparam int MIP_SEIP   = 9;
+  localparam int MIP_MEIP   = 11;
+  localparam int MIP_LCOFIP = 13;
 
   // ---- medeleg bits ----
   localparam int MEDELEG_ILLEGAL = 2;

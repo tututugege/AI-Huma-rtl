@@ -20,9 +20,10 @@ module csr_regfile
   // F/D: exception flags accrued by the committing instructions, and "an instruction made FS Dirty"
   input  logic [4:0]  fflags_acc,
   input  logic        fs_dirty,
-  // Zicntr + Sstc: non-trapping retire count (0..8) for minstret & CLINT live mtime
+  // Zicntr + Sstc + Sscofpmf: non-trapping retire count (0..8), CLINT live mtime, HPM overflow pulse
   input  logic [3:0]  retire_cnt,
   input  logic [63:0] clint_mtime,
+  input  logic        lcofi_pulse,
   // interrupt inject (peripheral model / CLINT / PLIC)
   input  logic        inj_software_valid,
   input  logic        inj_software,
@@ -170,8 +171,8 @@ module csr_regfile
       end
 
       if (r == R_MIP) begin : g_mip
-        // D12 + Sstc: seip_ext_q separate; writing menvcfg.STCE=1 clears sw stip (regs_q[R_MIP][MIP_STIP])
-        assign regs_we = trap_wr_en[r] | commit_hit | menvcfg_stce_set |
+        // D12 + Sstc + Sscofpmf: seip_ext_q separate; STCE=1 clears sw stip; lcofi_pulse latches LCOFIP(13)
+        assign regs_we = trap_wr_en[r] | commit_hit | menvcfg_stce_set | lcofi_pulse |
                          inj_software_valid | inj_external_valid | inj_timer_valid;
         always_comb begin
           regs_d[r] = merged;
@@ -179,6 +180,7 @@ module csr_regfile
           if (inj_software_valid) regs_d[r][MIP_MSIP] = inj_software;
           if (inj_external_valid) regs_d[r][MIP_MEIP] = inj_external;
           if (inj_timer_valid)    regs_d[r][MIP_MTIP] = inj_timer;
+          if (lcofi_pulse)        regs_d[r][MIP_LCOFIP] = 1'b1;
         end
       end else if (r == R_MCYCLE) begin : g_mcycle
         assign regs_we   = commit_hit | !regs_q[R_MCOUNTINHIBIT][0];

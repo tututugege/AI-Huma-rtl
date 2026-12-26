@@ -57,6 +57,8 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   input  logic [1:0] dcache2lsu_store_resps_replay [DCACHE_STORE_PORTS],
   input  logic [31:0] dcache2lsu_store_resps_req_id [DCACHE_STORE_PORTS],
   input  logic dcache2lsu_store_resps_valid [DCACHE_STORE_PORTS],
+  input  logic [2:0] pmu_dc_ld_hit_q,
+  input  logic [2:0] pmu_dc_ld_miss_q,
   input  logic interrupt_inject_software_irq_pending,
   input  logic interrupt_inject_software_irq_pending_valid,
   input  logic interrupt_inject_external_irq_pending,
@@ -281,6 +283,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
   /* verilator lint_off UNUSEDSIGNAL */  // read by the testbench only
   logic [pmu_ev_pkg::PMU_NUM_EV*pmu_ev_pkg::PMU_INC_W-1:0] pmu_ev_inc;
   /* verilator lint_on UNUSEDSIGNAL */
+  logic [3:0] hpm_ev_inc [csr_pkg::HPM_EV_NUM];
 
   // ---- nets between the glue blocks and the back end ----
   logic        out_rf_valid;
@@ -308,8 +311,8 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .commit_valid(rob_commit_valid), .commit_type(rob_commit_uop_type),
     .interrupt(rob_bcast_interrupt || rob_bcast_flush_self), .flush(rob_bcast_flush), .exception(rob_bcast_exception),
     .branch_mispred(pmu_branch_mispred), .dispatch_flush(pmu_dispatch_flush), .slot_valid(pmu_slot_valid_vec),
-        .slot_fire(dis2rob_dis_fire),
-    .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc));
+    .slot_fire(dis2rob_dis_fire), .dc_ld_hit_q(pmu_dc_ld_hit_q), .dc_ld_miss_q(pmu_dc_ld_miss_q),
+    .clk(clk), .rst_n(rst_n), .ev_inc(pmu_ev_inc), .hpm_ev_inc(hpm_ev_inc));
 
   // ---- back end (explicitly sink diagnostic/debug outputs unused at core_top; no PINMISSING waiver) ----
   logic [XLEN_BITS-1:0]           unused_csr_sstatus;
@@ -349,6 +352,7 @@ module core_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; i
     .dcache2lsu_store_resps_replay(dcache2lsu_store_resps_replay),
     .dcache2lsu_store_resps_req_id(dcache2lsu_store_resps_req_id),
     .dcache2lsu_store_resps_valid(dcache2lsu_store_resps_valid),
+    .hpm_ev_inc(hpm_ev_inc),
     .interrupt_inject_software_irq_pending(interrupt_inject_software_irq_pending),
     .interrupt_inject_software_irq_pending_valid(interrupt_inject_software_irq_pending_valid),
     .interrupt_inject_external_irq_pending(interrupt_inject_external_irq_pending),

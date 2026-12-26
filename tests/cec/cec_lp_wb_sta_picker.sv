@@ -54,7 +54,7 @@ module cec_lp_wb_sta_picker
   logic [LQ-1:0]        u_wb_go, u_wp_oh [NWBP];
   logic [SQ-1:0]        u_wb_go_s, u_sc_go;
   logic [NWBP-1:0]      u_wp_acc;
-  logic [NLD-1:0]       u_wb_v, u_wb_rf, u_wb_de, u_wb_pfl, u_wb_pfs, u_wb_isw;
+  logic [NLD-1:0]       u_wb_v, u_wb_rf, u_wb_de, u_wb_pfl, u_wb_pfs, u_wb_isw, u_wb_ish;
   logic [XLEN_BITS-1:0] u_wb_diag [NLD], u_wb_res [NLD];
   logic [PRFW-1:0]      u_wb_dst [NLD];
   logic [ROBW-1:0]      u_wb_rob [NLD];
@@ -72,7 +72,7 @@ module cec_lp_wb_sta_picker
     .wp_acc(u_wp_acc), .wp_oh(u_wp_oh),
     .wb_valid(u_wb_v), .wb_diag(u_wb_diag), .wb_result(u_wb_res),
     .wb_dest(u_wb_dst), .wb_rob(u_wb_rob), .wb_rob_flag(u_wb_rf),
-    .wb_dest_en(u_wb_de), .wb_pf_load(u_wb_pfl), .wb_pf_store(u_wb_pfs), .wb_isw(u_wb_isw),
+    .wb_dest_en(u_wb_de), .wb_pf_load(u_wb_pfl), .wb_pf_store(u_wb_pfs), .wb_isw(u_wb_isw), .wb_ish(u_wb_ish),
     .sta_valid(d_sta_v), .sta_vaddr(d_sta_va), .sta_rob(d_sta_rob),
     .sta_rob_flag(d_sta_rf), .sta_pf(d_sta_pf),
     .lr1_v(u_lr1_v), .lr1_addr(u_lr1_a), .lr1_rob_idx(u_lr1_r), .lr1_rob_flag(u_lr1_rf),

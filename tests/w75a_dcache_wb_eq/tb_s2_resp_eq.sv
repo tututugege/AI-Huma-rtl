@@ -75,7 +75,7 @@ module tb_s2_resp_eq;
     .resp_replay(s2ld_replay), .mreq_en(dut_mreq_en), .lu_en(dut_lu_en),
     .lu_way(dut_lu_way), .lu_way_oh(dut_lu_way_oh), .cand_out(dut_cand_out),
     .byp_and_hit(dut_byp_and_hit), .pf_cand(dut_pf_cand), .acc_valid(dut_acc_valid),
-    .acc_line(dut_acc_line), .acc_miss(dut_acc_miss), .acc_pf_hit(dut_acc_pf_hit), .pfc_en(dut_pfc_en)
+    .acc_line(dut_acc_line), .acc_miss(dut_acc_miss), .acc_pf_hit(dut_acc_pf_hit), .dem_hit(), .pfc_en(dut_pfc_en)
   );
 
   dcache_resp u_resp (

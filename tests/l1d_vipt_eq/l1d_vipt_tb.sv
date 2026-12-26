@@ -233,6 +233,8 @@ module l1d_vipt_tb;
     .st_req_strb(mr_dc_st_strb),
     .st_req_id(mr_dc_st_id32),
     .icache_req(mr_dc_ic_probe ? 3'd3 : 3'd7),
+    .pmu_dc_ld_hit_q(),
+    .pmu_dc_ld_miss_q(),
     .mshr_req_accepted(mshr_req_accepted),
     .mshr_req_accepted_id(mshr_req_accepted_id),
     .mshr_resp_valid(mshr_resp_valid),

@@ -54,6 +54,7 @@ package ttg_cfg_pkg;
   localparam int LSU_MDP_CONF_BITS = 4;
   localparam int LSU_WCB_ENTRIES = 4;
   localparam int LSU_WCB_ENQ_W = 4;
+  localparam int HPM_NUM = 8;
   localparam int ROB_BANK_NUM = 8;
   localparam int ROB_NUM = 256;
   localparam int ROB_LINE_NUM = 32;

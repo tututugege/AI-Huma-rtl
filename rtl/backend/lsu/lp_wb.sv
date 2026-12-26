@@ -51,7 +51,8 @@ module lp_wb
   output logic [NLD-1:0]      wb_pf_store,
   output logic [NLD-1:0]      wb_ma_load,
   output logic [NLD-1:0]      wb_ma_store,
-  output logic [NLD-1:0]      wb_isw,              // the load is a word load (lw / lwu / flw): flw data is NaN-boxed
+  output logic [NLD-1:0]      wb_isw,              // word load (lw / lwu / flw): flw data is NaN-boxed
+  output logic [NLD-1:0]      wb_ish,              // halfword load (lh / lhu / flh): flh data is NaN-boxed
   // STA write-back ports
   output logic [NST-1:0]      sta_valid,
   output logic [XLEN_BITS-1:0]         sta_vaddr [NST],
@@ -418,7 +419,7 @@ module lp_wb
   lp_wb_ent_t           wp_ent [NWBP];
   logic [XLEN_BITS-1:0] wp_res [NWBP];
   logic [PRFW-1:0]      wp_dest [NWBP];
-  logic [NWBP-1:0]      wp_dest_en, wp_isw;
+  logic [NWBP-1:0]      wp_dest_en, wp_isw, wp_ish;
   for (genvar m = 0; m < NWBP; m++) begin : g_wp_mux
     logic [WBEW-1:0] grp_out [WBGRP];
     logic [WBEW-1:0] sel_bits;
@@ -452,6 +453,7 @@ module lp_wb
       wp_dest[m]    = wp_fault ? PRFW'(0) : wp_ent[m].dest_preg;
       wp_dest_en[m] = !wp_fault && (wp_ent[m].dest_preg != '0);
       wp_isw[m]     = (wp_ent[m].func3[1:0] == 2'd2);
+      wp_ish[m]     = (wp_ent[m].func3[1:0] == 2'd1);
     end
   end
 
@@ -492,7 +494,7 @@ module lp_wb
   lp_l3_ent_t           l3_ent [NLD];
   logic [XLEN_BITS-1:0] l3_res [NLD];
   logic [PRFW-1:0]      l3_dest [NLD];
-  logic [NLD-1:0]       l3_dest_en, l3_isw;
+  logic [NLD-1:0]       l3_dest_en, l3_isw, l3_ish;
   for (genvar p = 0; p < NLD; p++) begin : g_l3_mux
     logic [LQ-1:0]   l3_oh;
     logic [L3EW-1:0] grp_out [WBGRP];
@@ -529,6 +531,7 @@ module lp_wb
       l3_dest[p]    = l3_fault ? PRFW'(0) : l3_ent[p].dest_preg;
       l3_dest_en[p] = !l3_fault && (l3_ent[p].dest_preg != '0);
       l3_isw[p]     = (l3_ent[p].func3[1:0] == 2'd2);
+      l3_ish[p]     = (l3_ent[p].func3[1:0] == 2'd1);
     end
 `ifndef SYNTHESIS
     assert property (@(posedge clk) disable iff (!rst_n)
@@ -583,7 +586,7 @@ module lp_wb
       logic [PRFW-1:0]      wp_sc_dest;
       logic [ROBW-1:0]      wp_sc_rob;
       logic                 wp_sc_rob_flag, wp_sc_dest_en, wp_sc_pf_ld, wp_sc_pf_st;
-      logic                 wp_sc_ma_ld, wp_sc_ma_st, wp_sc_isw;
+      logic                 wp_sc_ma_ld, wp_sc_ma_st, wp_sc_isw, wp_sc_ish;
       for (int m = 0; m < NWBP; m++) begin
         logic wh;
         wh                 = wp_acc_w[m] && fr_oh[m][p];
@@ -602,6 +605,7 @@ module lp_wb
       wp_sc_ma_ld    = 1'b0;
       wp_sc_ma_st    = (kind_sc_ctrl[p] && sc_ma);
       wp_sc_isw      = 1'b0;
+      wp_sc_ish      = 1'b0;
       for (int m = 0; m < NWBP; m++) begin
         wp_sc_res      = wp_sc_res      | ({XLEN_BITS{wp_here_res[p][m]}}  & wp_res[m]);
         wp_sc_diag     = wp_sc_diag     | ({XLEN_BITS{wp_here_diag[p][m]}} & wp_ent[m].vaddr);
@@ -612,6 +616,7 @@ module lp_wb
         wp_sc_pf_ld    = wp_sc_pf_ld    | (wp_here_ctrl[p][m] && wp_ent[m].pf);
         wp_sc_ma_ld    = wp_sc_ma_ld    | (wp_here_ctrl[p][m] && wp_ent[m].ma);
         wp_sc_isw      = wp_sc_isw      | (wp_here_ctrl[p][m] && wp_isw[m]);
+        wp_sc_ish      = wp_sc_ish      | (wp_here_ctrl[p][m] && wp_ish[m]);
       end
       wb_valid[p]    = wbd_v[p] || (|wp_here_ctrl[p]) || kind_sc_ctrl[p];
       wb_result[p]   = wbd_v[p] ? l3_res[p]          : wp_sc_res;
@@ -625,6 +630,7 @@ module lp_wb
       wb_ma_load[p]  = wbd_v[p] ? l3_ent[p].ma       : wp_sc_ma_ld;
       wb_ma_store[p] = wbd_v[p] ? 1'b0               : wp_sc_ma_st;
       wb_isw[p]      = wbd_v[p] ? l3_isw[p]          : wp_sc_isw;
+      wb_ish[p]      = wbd_v[p] ? l3_ish[p]          : wp_sc_ish;
     end
   end
 `ifndef SYNTHESIS

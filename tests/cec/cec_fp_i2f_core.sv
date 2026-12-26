@@ -43,16 +43,21 @@ module cec_fp_i2f_core
 
   always_comb begin
     logic [6:0]  funct7;
-    logic [4:0]  funct5, rs2;
+    logic [4:0]  funct5, rs2, rs1_imm;
     logic [1:0]  fmt;
-    logic        is_d, is_long, is_signed, sign, is_fmv;
+    logic        is_d, is_long, is_signed, sign, is_fmv, is_fli;
     logic [2:0]  rm;
     logic [63:0] val_ext, mag, norm;
     logic [5:0]  lz;
     logic        found;
+    logic [9:0]  fli_e;
+    logic [7:0]  fli_es;
+    logic [1:0]  fli_m2;
+    logic [10:0] fli_ed;
 
     funct7    = imm[11:5];
     rs2       = imm[4:0];
+    rs1_imm   = imm[21:17];
     fmt       = funct7[1:0];
     funct5    = funct7[6:2];
     is_d      = (fmt == 2'd1);
@@ -81,23 +86,34 @@ module cec_fp_i2f_core
     norm = mag << lz;
 
     is_fmv  = 1'b0;
+    is_fli  = 1'b0;
     ref_ill = 1'b0;
-    if (fmt > 2'd1) begin
+    if (fmt > 2'd2) begin
       ref_ill = 1'b1;
     end else if (funct5 == 5'h1e) begin
-      is_fmv = 1'b1;
-      if (rs2 != 5'd0 || func3 != 3'd0) ref_ill = 1'b1;
+      if (func3 != 3'd0) ref_ill = 1'b1;
+      else if (rs2 == 5'd0) is_fmv = 1'b1;
+      else if (rs2 == 5'd1 && fmt <= 2'd1) begin is_fmv = 1'b1; is_fli = 1'b1; end
+      else ref_ill = 1'b1;
     end else if (funct5 == 5'h1a) begin
-      if (rs2 > 5'd3 || !fp_rm_valid(rm)) ref_ill = 1'b1;
+      if (fmt == 2'd2 || rs2 > 5'd3 || !fp_rm_valid(rm)) ref_ill = 1'b1;
     end else begin
       ref_ill = 1'b1;
     end
 
+    fli_e  = u_dut.FLI_LUT[rs1_imm];
+    fli_es = fli_e[9:2];
+    fli_m2 = fli_e[1:0];
+    fli_ed = (rs1_imm == 5'd1) ? 11'd1 : (rs1_imm >= 5'd30) ? 11'h7ff : ({3'd0, fli_es} + 11'd896);
+
     ref_res = 64'd0;
     ref_flg = 5'd0;
     if (!ref_ill) begin
-      if (is_fmv) begin
-        ref_res = is_d ? int_src : fp_nanbox32(int_src[31:0]);
+      if (is_fli) begin
+        ref_res = is_d ? {(rs1_imm == 5'd0), fli_ed, fli_m2, 50'd0}
+                       : fp_nanbox32({(rs1_imm == 5'd0), fli_es, fli_m2, 21'd0});
+      end else if (is_fmv) begin
+        ref_res = (fmt == 2'd1) ? int_src : (fmt == 2'd2) ? fp_nanbox16(int_src[15:0]) : fp_nanbox32(int_src[31:0]);
       end else if (mag == 64'd0) begin
         ref_res = is_d ? 64'd0 : fp_nanbox32(32'd0);
       end else if (is_d) begin

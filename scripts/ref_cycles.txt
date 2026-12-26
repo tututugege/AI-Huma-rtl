@@ -74,6 +74,7 @@
 # 2026-12-25 regen_refs.sh: trace-model 10d66bb default; PA36 64GiB (D22 PA>=64GiB in priv_csr_trap)
 # 2026-12-26 regen_refs.sh: trace-model 10d66bb default; infra-hygiene: add V-5 FM-clean directed/dcache_fwd_ld & directed/lsu_l2_wbp_pf (87 progs, TM 10d66bb)
 # 2026-12-26 regen_refs.sh: trace-model a0c8da6 default; EXP-121 FPRF=160 + 2Bx4R + 4Bx2W_sh_2fpu (87 progs)
+# 2026-12-26 rtl/zfa-zihpm: Zfa+Zfhmin + Zihpm(HPM_NUM=8)+Sscofpmf (89 progs, zero CMO)
 1585 add/add.bin
 1529 add-longlong/add-longlong.bin
 2164 atomic-boundary/atomic-boundary.bin
@@ -103,13 +104,15 @@
 27132 directed/priv_csr_trap.bin
 40780 directed/priv_d09_wbuf_race.bin
 6179 directed/priv_irq_platform.bin
-28647 directed/priv_isa_tier1.bin
-29568 directed/rva23_light_test.bin
+28615 directed/priv_isa_tier1.bin
+29625 directed/rva23_light_test.bin
 3762 directed/rvc_cross_page.bin
 2165 directed/sv39_edge.bin
 5272 directed/sv39_pa36.bin
 3970 directed/sv39_priv_itlb.bin
+40699 directed/zfa_zfhmin_test.bin
 1895 directed/zicond_test.bin
+44588 directed/zihpm_sscofpmf_test.bin
 2060 div/div.bin
 1181 dummy/dummy.bin
 1570 fact/fact.bin

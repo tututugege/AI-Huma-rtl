@@ -297,6 +297,7 @@ module core_tile
   logic [5:0]            lsu2dcache_store_ports_req_id [NST_];
   logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [NST_];
   logic                  lsu2dcache_store_ports_valid [NST_];
+  logic [2:0]            pmu_dc_ld_hit_q, pmu_dc_ld_miss_q;
   logic               peripheral_req_is_mmio, peripheral_req_wen;
   logic [PA_BITS-1:0] peripheral_req_mmio_addr;
   logic [2:0]  peripheral_req_mmio_func3;
@@ -492,6 +493,7 @@ module core_tile
     .st_req_valid(rt_dc_st_valid), .st_req_addr(rt_dc_st_addr), .st_req_vcolor(rt_dc_st_vcolor),
     .st_req_data(rt_dc_st_data), .st_req_strb(rt_dc_st_strb), .st_req_id(rt_dc_st_id32),
     .icache_req(dc_icache_req),
+    .pmu_dc_ld_hit_q(pmu_dc_ld_hit_q), .pmu_dc_ld_miss_q(pmu_dc_ld_miss_q),
     .mshr_req_accepted(ax_mshr_acc), .mshr_req_accepted_id({4'b0, ax_mshr_acc_id}),
     .mshr_resp_valid(ax_mshr_rv), .mshr_resp_id({4'b0, ax_mshr_rid}),
     .mshr_resp_data(mshr_resp_data),

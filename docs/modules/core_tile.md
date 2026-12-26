@@ -96,6 +96,7 @@ core_tile (纯 clk_core 物理分区)
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/zfa-zihpm`，`Zihpm` 内部互联，零 CMO）：`core_tile.sv` 内部将 `u_dcache` 的 1 拍寄存输出 `pmu_dc_ld_hit_q[2:0]` / `pmu_dc_ld_miss_q[2:0]` 直连 `u_core`（不改变 `core_tile` 对外端口）。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`core_tile` / `core_tile_mem` / `mem_periph_wrap` / `mem_mmio_axi` 全部物理地址口及 `ext_pf_line[PA_LINE_BITS-1:0]` 参数化至 `PA_BITS = 36`（`PPN_BITS = 24`、`PA_LINE_BITS = 30`）。
 - 2026-12-25（`rtl/batch2-merge`，修复 A-5）：`core_tile_mem.sv` 为通道 1 外设旁路读响应新增 1 拍寄存 `pa_rd_resp_data_q`（与 `u_adapt` 的 `ad_resp_valid[1]` 精确对齐），解决 `u_l2` 在 T 拍弹空 `ext_r_q` 后 T+1 拍 `pa_rd_resp_data` 恒读为 0 的缺陷；0 周期变化。
 - 2026-12-25（`rtl/rvfi-act-fuzz`）：在 `` `ifdef RVFI `` 下将 `u_core` 的 8 路标准 `rvfi_*` 观测端口透传至 `core_tile` 边界（默认与 `-DSYNTHESIS` 零改动）。

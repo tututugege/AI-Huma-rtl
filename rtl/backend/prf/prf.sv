@@ -48,6 +48,7 @@ module prf
   input  logic [PRF_IDX_WIDTH-1:0]      lsu_byp_dest_preg [LSU_LOAD_WB_WIDTH],
   input  logic [XLEN_BITS-1:0]          lsu_byp_result    [LSU_LOAD_WB_WIDTH],
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_w,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_h,
   input  logic [XLEN_BITS-1:0]          ftq_prf_pc_resp_pc [FTQ_PRF_PC_PORT_NUM],
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_pred_taken,
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_is_rvc,
@@ -494,7 +495,7 @@ module prf
   for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_lsu_fres
     assign fp_byp_wen[1 + k]  = lsu_byp_fp_v[k];
     assign fp_byp_preg[1 + k] = lsu_byp_dest_preg[k];
-    assign fp_byp_fres[1 + k] = fp_load_data(lsu_byp_result[k], lsu_byp_is_w[k]);
+    assign fp_byp_fres[1 + k] = fp_load_data(lsu_byp_result[k], lsu_byp_is_w[k], lsu_byp_is_h[k]);
   end
 `ifndef SYNTHESIS
   int fpu_writes;
@@ -593,21 +594,26 @@ module prf
   localparam int NU  = isu_pkg::port_count(isu_pkg::MASK_FPD);
   localparam int NC  = (isu_pkg::FP_WB_PORTS > NU) ? NU : isu_pkg::FP_WB_PORTS;
   localparam int FPL = NLD + NC;
-  // F14a: replace 256-FF ld_fres_q[4] with 4-FF ld_box_q[4] + 32b upper NaN-box mux off wb_result_q[WB_LD_BASE+k]
+  // F14a: replace 256-FF ld_fres_q[4] with 8-FF ld_box_w_q/ld_box_h_q + upper NaN-box mux off wb_result_q[WB_LD_BASE+k]
   // F14b: lanes 2,3,12 (WB_INT_RES_MASK[l]==1) share wb_result_q[l] instead of duplicating u_fres_q[K]
-  logic [NLD-1:0]           ld_box_q;
+  logic [NLD-1:0]           ld_box_w_q, ld_box_h_q;
   logic [FW-1:0]            u_fres_val [NU];
   logic [NU-1:0]            u_w;
   logic [PRF_IDX_WIDTH-1:0] u_dest     [NU];
   for (genvar k = 0; k < NLD; k++) begin : g_ldq
-    logic ld_box_d;
-    assign ld_box_d = (exe2prf[WB_LD_BASE + k].fresult[FW-1:32] != exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32]);
-    always_ff @(posedge clk) ld_box_q[k] <= !rst_n ? 1'b0 : ld_box_d;
+    logic ld_box_w_d, ld_box_h_d;
+    assign ld_box_w_d = (exe2prf[WB_LD_BASE + k].fresult[FW-1:32] != exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32]);
+    assign ld_box_h_d = (exe2prf[WB_LD_BASE + k].fresult[31:16]   != exe2prf[WB_LD_BASE + k].result[31:16]);
+    always_ff @(posedge clk) begin
+      ld_box_w_q[k] <= !rst_n ? 1'b0 : ld_box_w_d;
+      ld_box_h_q[k] <= !rst_n ? 1'b0 : ld_box_h_d;
+    end
 `ifndef SYNTHESIS
     always_ff @(posedge clk) if (rst_n && exe2prf[WB_LD_BASE + k].valid && exe2prf[WB_LD_BASE + k].dest_en) begin
       assert (exe2prf[WB_LD_BASE + k].fresult ==
-              (ld_box_d ? {32'hFFFF_FFFF, exe2prf[WB_LD_BASE + k].result[31:0]}
-                        : exe2prf[WB_LD_BASE + k].result))
+              {ld_box_w_d ? 32'hFFFF_FFFF : exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32],
+               ld_box_h_d ? 16'hFFFF      : exe2prf[WB_LD_BASE + k].result[31:16],
+               exe2prf[WB_LD_BASE + k].result[15:0]})
         else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h",
                     k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult);
     end
@@ -633,8 +639,9 @@ module prf
   for (genvar k = 0; k < NLD; k++) begin : g_ldw
     assign fw_wen[k]  = wb_wen_q[WB_LD_BASE + k];
     assign fw_dest[k] = wb_dest_preg_q[WB_LD_BASE + k];
-    assign fw_fres[k] = {ld_box_q[k] ? 32'hFFFF_FFFF : wb_result_q[WB_LD_BASE + k][XLEN_BITS-1:32],
-                         wb_result_q[WB_LD_BASE + k][31:0]};
+    assign fw_fres[k] = {ld_box_w_q[k] ? 32'hFFFF_FFFF : wb_result_q[WB_LD_BASE + k][XLEN_BITS-1:32],
+                         ld_box_h_q[k] ? 16'hFFFF      : wb_result_q[WB_LD_BASE + k][31:16],
+                         wb_result_q[WB_LD_BASE + k][15:0]};
   end
   logic [NU-1:0] u_left [NC+1];
   assign u_left[0] = u_w;

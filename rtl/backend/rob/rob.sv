@@ -35,8 +35,8 @@ module rob
   input  logic                      csr_status_mstatus_tw,  // WFI/Zawrs: committed mstatus.TW (bit 21)
   input  logic                      csr_status_mstatus_tsr, // D05: committed mstatus.TSR (bit 22)
   input  logic                      csr_status_menvcfg_stce,// Sstc: committed menvcfg.STCE (bit 63)
-  input  logic [2:0]                csr_status_mcounteren,  // Zicntr/Sstc: committed mcounteren[2:0]
-  input  logic [2:0]                csr_status_scounteren,  // Zicntr: committed scounteren[2:0]
+  input  logic [2+HPM_NUM:0]        csr_status_mcounteren,  // Zicntr+Zihpm: committed mcounteren[10:0]
+  input  logic [2+HPM_NUM:0]        csr_status_scounteren,  // Zicntr+Zihpm: committed scounteren[10:0]
   output logic                      rob2dis_stall,
   output logic                      rob2dis_empty,
   output logic                      rob2dis_ready,

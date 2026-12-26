@@ -81,7 +81,7 @@ module eq_top
   logic [31:0]          wb_rsv_addr;
   logic [NWBP-1:0]      wb_wp_acc;
   logic [LQ-1:0]        wb_wp_oh [NWBP];
-  logic [NLD-1:0]       wb_valid, wb_rob_flag, wb_dest_en, wb_pf_ld, wb_pf_st, wb_isw;
+  logic [NLD-1:0]       wb_valid, wb_rob_flag, wb_dest_en, wb_pf_ld, wb_pf_st, wb_isw, wb_ish;
   logic [XLEN_BITS-1:0] wb_diag [NLD], wb_result [NLD];
   logic [PRFW-1:0]      wb_dest [NLD];
   logic [ROBW-1:0]      wb_rob [NLD];
@@ -102,7 +102,7 @@ module eq_top
     .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
     .wb_rob(wb_rob), .wb_rob_flag(wb_rob_flag), .wb_dest_en(wb_dest_en),
-    .wb_pf_load(wb_pf_ld), .wb_pf_store(wb_pf_st), .wb_isw(wb_isw),
+    .wb_pf_load(wb_pf_ld), .wb_pf_store(wb_pf_st), .wb_isw(wb_isw), .wb_ish(wb_ish),
     .sta_valid(wb_sta_v), .sta_vaddr(wb_sta_va), .sta_rob(wb_sta_rob),
     .sta_rob_flag(wb_sta_rf), .sta_pf(wb_sta_pf),
     .lr1_v(wb_lr1_v), .lr1_addr(wb_lr1_a), .lr1_rob_idx(wb_lr1_r), .lr1_rob_flag(wb_lr1_rf),

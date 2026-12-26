@@ -14,6 +14,25 @@ uint32_t fp_dpi_flags(uint32_t op5, uint32_t f3, uint32_t f7rs2, uint64_t a, uin
 static uint64_t rng = 0x9e3779b97f4a7c15ULL;
 static uint64_t nxt() { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 
+static uint64_t gen_fp16() {
+  static const uint16_t c16[] = {
+    0x0000u, 0x8000u, // +0, -0
+    0x0001u, 0x8001u, // min subnormal
+    0x03ffu, 0x83ffu, // max subnormal
+    0x0400u, 0x8400u, // min normal
+    0x3800u, 0xb800u, // +0.5, -0.5
+    0x3c00u, 0xbc00u, // +1.0, -1.0
+    0x7bffu, 0xfbffu, // max finite (65504)
+    0x7c00u, 0xfc00u, // +inf, -inf
+    0x7c01u, 0xfc01u, // sNaN
+    0x7e00u, 0xfe01u  // qNaN
+  };
+  uint64_t r = nxt();
+  uint16_t v = ((r & 3) == 0) ? c16[(r >> 2) % (sizeof(c16) / sizeof(c16[0]))] : (uint16_t)nxt();
+  // 10% unboxed NaN-boxing test
+  return ((r & 15) == 15) ? (((uint64_t)(nxt() & 0xffffffffffffULL) << 16) | v) : (0xffffffffffff0000ULL | v);
+}
+
 static uint64_t gen_fp64(bool is_d) {
   static const uint64_t c64[] = {
     0x0000000000000000ULL, 0x8000000000000000ULL, // +0, -0
@@ -24,12 +43,20 @@ static uint64_t gen_fp64(bool is_d) {
     0x380fffffe0000000ULL, 0x380ffffff0000000ULL, // float tininess-after-rounding boundary!
     0x3810000000000000ULL, 0x47efffffe0000000ULL, // float min normal, max finite
     0x47effffff0000000ULL, 0x47f0000000000000ULL, // float overflow boundary
+    0x3e60000000000000ULL, 0x3e70000000000000ULL, // f16 subnormal min (2^-25, 2^-24)
+    0x3f0ffc0000000000ULL, 0x3f0ffe0000000000ULL, // f16 tininess-after-rounding boundary!
+    0x3f0ffe0000000001ULL, 0x3f10000000000000ULL, // f16 tininess+1, min normal (2^-14)
+    0x40effc0000000000ULL, 0x40effe0000000000ULL, // f16 max finite (65504), 65520 (OF in RNE/RMM, NX in RTZ/RDN)
+    0x40effff000000000ULL, 0x40f0000000000000ULL, // f16 overflow boundary (65536)
     0x3fdfffffffffffffULL, 0x3fe0000000000000ULL, // <0.5, 0.5
     0x3fe0000000000001ULL, 0x3ff0000000000000ULL, // >0.5, 1.0
     0xbfe0000000000000ULL, 0xbff0000000000000ULL, // -0.5, -1.0
     0x41dfffffffc00000ULL, 0x41e0000000000000ULL, // INT32_MAX, 2^31
-    0xc1e0000000000000ULL, 0xc1e0000000200000ULL, // -2^31, -2^31-1
-    0x41efffffffe00000ULL, 0x41f0000000000000ULL, // UINT32_MAX, 2^32
+    0xc1e0000000000000ULL, 0xc1e0000000100000ULL, // -2^31, -2^31-0.5 (fcvtmod in-range!)
+    0xc1e0000000200000ULL, 0x41efffffffe00000ULL, // -2^31-1, UINT32_MAX
+    0x41f0000000000000ULL, 0x432fffffffffffffULL, // 2^32, 2^52-1
+    0x4330000000000000ULL, 0x4330000000000001ULL, // 2^52 (fround/fcvtmod boundary), 2^52+1
+    0x4520000000000001ULL, 0x4530000000000000ULL, // 2^83 + 2^31, 2^84 (fcvtmod wrap zero boundary)
     0x43dfffffffffffffULL, 0x43e0000000000000ULL, // ~2^63-1, 2^63
     0xc3e0000000000000ULL, 0xc3e0000000000001ULL, // -2^63, <-2^63
     0x43efffffffffffffULL, 0x43f0000000000000ULL, // ~2^64-1, 2^64
@@ -41,8 +68,12 @@ static uint64_t gen_fp64(bool is_d) {
   static const uint32_t c32[] = {
     0x00000000u, 0x80000000u, 0x00000001u, 0x80000001u,
     0x007fffffu, 0x807fffffu, 0x00800000u, 0x80800000u,
+    0x33000000u, 0x33800000u, 0x387fe000u, 0x387ff000u, // f16 subnormal & tininess boundaries
+    0x387ff001u, 0x38800000u, 0x477fe000u, 0x477ff000u, // f16 min normal, max finite, 65520
+    0x477fff00u, 0x47800000u,                           // f16 overflow boundary
     0x3effffffu, 0x3f000000u, 0x3f000001u, 0x3f800000u,
-    0xbf000000u, 0xbf800000u, 0x4effffffu, 0x4f000000u,
+    0xbf000000u, 0xbf800000u, 0x4affffffu, 0x4b000000u, // 2^23-1, 2^23 (fround.s boundary)
+    0x4effffffu, 0x4f000000u,
     0xcf000000u, 0xcf000001u, 0x4f7fffffu, 0x4f800000u,
     0x5effffffu, 0x5f000000u, 0xdf000000u, 0xdf000001u,
     0x5f7fffffu, 0x5f800000u, 0x7f7fffffu, 0xff7fffffu,
@@ -56,9 +87,18 @@ static uint64_t gen_fp64(bool is_d) {
       uint64_t e = (860 + ((r >> 8) % 300)) & 0x7ffULL;
       return ((r & 16) ? (1ULL << 63) : 0) | (e << 52) | (nxt() & ((1ULL << 52) - 1));
     }
+    if ((r & 7) == 2) { // bias near f16 / fround / fcvtmod exponent range (2^-30 .. 2^90)
+      uint64_t e = (993 + ((r >> 8) % 120)) & 0x7ffULL;
+      return ((r & 16) ? (1ULL << 63) : 0) | (e << 52) | (nxt() & ((1ULL << 52) - 1));
+    }
     return nxt();
   } else {
-    uint32_t v = ((r & 3) == 0) ? c32[(r >> 2) % (sizeof(c32) / sizeof(c32[0]))] : (uint32_t)nxt();
+    uint32_t v;
+    if ((r & 3) == 0) v = c32[(r >> 2) % (sizeof(c32) / sizeof(c32[0]))];
+    else if ((r & 7) == 2) { // bias near f16 / fround.s exponent range (2^-30 .. 2^30)
+      uint32_t e = (97 + ((r >> 8) % 60)) & 0xffu;
+      v = ((r & 16) ? (1u << 31) : 0) | (e << 23) | ((uint32_t)nxt() & 0x7fffffu);
+    } else v = (uint32_t)nxt();
     // 10% unboxed NaN-boxing test
     return ((r & 15) == 15) ? (((uint64_t)(uint32_t)nxt() << 32) | v) : (0xffffffff00000000ULL | v);
   }
@@ -84,34 +124,43 @@ int main() {
     }
   };
 
-  // 1. FMISC: fsgnj(0x04), fmin/fmax(0x05), fcmp(0x14), fmv.x/fclass(0x1c)
+  // 1. FMISC: fsgnj(0x04), fmin/fmax/fminm/fmaxm(0x05), fcmp/fleq/fltq(0x14), fmv.x.{w,d,h}/fclass(0x1c) + fmt=2 illegal checks
   const uint32_t misc_f5[] = {0x04, 0x05, 0x14, 0x1c};
-  for (int i = 0; i < 400000; i++) {
+  for (int i = 0; i < 600000; i++) {
     uint32_t f5  = misc_f5[nxt() & 3];
-    uint32_t fmt = nxt() & 1;
+    uint32_t fmt = (nxt() % 3); // 0=S, 1=D, 2=H (tests fmv.x.h legal + all other H illegal!)
     uint32_t rs2 = (f5 == 0x1c) ? ((nxt() & 7) == 0 ? (nxt() & 31) : 0) : (nxt() & 31);
     uint32_t f3  = nxt() & 7;
     uint32_t f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
-    uint64_t a = gen_fp64(fmt == 1), b = gen_fp64(fmt == 1);
+    uint64_t a = (fmt == 2) ? gen_fp16() : gen_fp64(fmt == 1);
+    uint64_t b = (fmt == 2) ? gen_fp16() : gen_fp64(fmt == 1);
     top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.fsrc1 = a; top.fsrc2 = b; top.int_src = 0; top.frm = 0;
     top.eval();
     check("FMISC", 0x14, f3, f7rs2, a, b, 0, 0, top.misc_res, top.misc_flg, top.misc_bad);
     n_misc++;
   }
 
-  // 2. I2F (2-stage pipelined): fcvt.{s,d}.{w,wu,l,lu}(0x1a), fmv.{w,d}.x(0x1e)
-  struct I2fExp { uint32_t f3, f7rs2, frm; uint64_t xi; bool v; };
+  // 2. I2F (2-stage pipelined): fcvt.{s,d}.{w,wu,l,lu}(0x1a), fmv.{w,d,h}.x(0x1e,rs2=0), fli.{s,d}(0x1e,rs2=1) + illegal fli.h
+  struct I2fExp { uint32_t f3, f7rs2_full, frm; uint64_t xi; bool v; };
   I2fExp i2f_prev = {};
-  for (int i = 0; i <= 300000; i++) {
-    uint32_t f5 = 0, fmt = 0, rs2 = 0, f3 = 0, frm = 0, f7rs2 = 0;
+  for (int i = 0; i <= 400000; i++) {
+    uint32_t f5 = 0, fmt = 0, rs2 = 0, rs1 = 0, f3 = 0, frm = 0, f7rs2 = 0, f7rs2_full = 0;
     uint64_t xi = 0;
-    if (i < 300000) {
-      f5  = (nxt() & 3) ? 0x1a : 0x1e;
-      fmt = nxt() & 1;
-      rs2 = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 31) : 0) : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
-      f3  = (f5 == 0x1e) ? ((nxt() & 7) == 0 ? (nxt() & 7) : 0) : (nxt() & 7);
+    if (i < 400000) {
+      f5  = (nxt() & 1) ? 0x1a : 0x1e;
+      fmt = (nxt() % 3); // 0=S, 1=D, 2=H (tests fmv.h.x legal + fli.h & fcvt.h.int illegal)
+      rs1 = nxt() & 31;
+      if (f5 == 0x1e) {
+        uint32_t rsel = nxt() & 7;
+        rs2 = (rsel < 3) ? 0 : (rsel < 6) ? 1 : (nxt() & 31);
+        f3  = ((nxt() & 7) == 0) ? (nxt() & 7) : 0;
+      } else {
+        rs2 = ((nxt() & 7) == 0) ? (nxt() & 31) : (nxt() & 3);
+        f3  = nxt() & 7;
+      }
       frm = nxt() & 7;
       f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
+      f7rs2_full = (rs1 << 12) | f7rs2;
       xi = nxt();
       if ((i & 7) == 0) xi = 0;
       else if ((i & 7) == 1) xi = (1ULL << 63);
@@ -119,33 +168,48 @@ int main() {
       else if ((i & 7) == 3) xi = (1ULL << 31);
       else if ((i & 7) == 4) xi = 0x7fffffffULL;
     }
-    top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.int_src = xi; top.frm = frm; top.fsrc1 = 0; top.fsrc2 = 0;
+    top.func3 = f3; top.imm = (rs1 << 17) | (0x14u << 12) | f7rs2; top.int_src = xi; top.frm = frm; top.fsrc1 = 0; top.fsrc2 = 0;
     top.clk = 0; top.eval();
     if (i2f_prev.v) {
-      check("I2F", 0x14, i2f_prev.f3, i2f_prev.f7rs2, 0, 0, i2f_prev.xi, i2f_prev.frm,
+      check("I2F", 0x14, i2f_prev.f3, i2f_prev.f7rs2_full, 0, 0, i2f_prev.xi, i2f_prev.frm,
             top.i2f_res, top.i2f_flg, top.i2f_bad);
       n_i2f++;
     }
     top.clk = 1; top.eval();
-    i2f_prev = {f3, f7rs2, frm, xi, i < 300000};
+    i2f_prev = {f3, f7rs2_full, frm, xi, i < 400000};
   }
 
-  // 3. FCVT (2-stage pipelined): fcvt.s.d / fcvt.d.s (0x08), fcvt.{w,wu,l,lu}.{s,d} (0x18)
+  // 3. FCVT (2-stage pipelined): fcvt.{s,d,h}.{s,d,h}, fround/froundnx.{s,d} (0x08), fcvt.{w,wu,l,lu}.{s,d} & fcvtmod.w.d (0x18)
   struct FcvtExp { uint32_t f3, f7rs2, frm; uint64_t a; bool v; };
   FcvtExp fcvt_prev = {};
-  for (int i = 0; i <= 500000; i++) {
+  for (int i = 0; i <= 1000000; i++) {
     uint32_t f5 = 0, fmt = 0, rs2 = 0, f3 = 0, frm = 0, f7rs2 = 0;
     uint64_t a = 0;
-    if (i < 500000) {
+    if (i < 1000000) {
       f5  = (nxt() & 1) ? 0x08 : 0x18;
-      fmt = nxt() & 1;
-      rs2 = (f5 == 0x08) ? ((nxt() & 7) == 0 ? (nxt() & 31) : (fmt == 1 ? 0 : 1))
-                         : ((nxt() & 7) == 0 ? (nxt() & 31) : (nxt() & 3));
-      f3  = nxt() & 7;
+      fmt = (nxt() % 3); // 0=S, 1=D, 2=H
+      if (f5 == 0x08) {
+        if ((nxt() & 7) == 0) {
+          rs2 = nxt() & 31; // random/illegal rs2
+        } else if (fmt == 2) {
+          rs2 = nxt() & 1; // fcvt.h.s (0) / fcvt.h.d (1)
+        } else {
+          static const uint32_t rs2_s[] = {1, 2, 4, 5};
+          static const uint32_t rs2_d[] = {0, 2, 4, 5};
+          rs2 = (fmt == 0) ? rs2_s[nxt() & 3] : rs2_d[nxt() & 3];
+        }
+      } else {
+        uint32_t sel = nxt() & 7;
+        rs2 = (sel == 0) ? (nxt() & 31) : (sel < 3 && fmt == 1) ? 8 : (nxt() & 3);
+      }
+      f3  = (f5 == 0x18 && rs2 == 8 && (nxt() & 1)) ? 1 : (nxt() & 7);
       frm = nxt() & 7;
       f7rs2 = ((f5 << 2) | fmt) << 5 | rs2;
-      bool src_is_d = (f5 == 0x08) ? (fmt == 0) : (fmt == 1);
-      a = gen_fp64(src_is_d);
+      if (f5 == 0x08 && rs2 == 2) a = gen_fp16();
+      else {
+        bool src_is_d = (f5 == 0x08) ? (rs2 == 1 || (fmt == 1 && (rs2 == 4 || rs2 == 5))) : (fmt == 1);
+        a = gen_fp64(src_is_d);
+      }
     }
     top.func3 = f3; top.imm = (0x14u << 12) | f7rs2; top.fsrc1 = a; top.fsrc2 = 0; top.int_src = 0; top.frm = frm;
     top.clk = 0; top.eval();
@@ -155,7 +219,7 @@ int main() {
       n_fcvt++;
     }
     top.clk = 1; top.eval();
-    fcvt_prev = {f3, f7rs2, frm, a, i < 500000};
+    fcvt_prev = {f3, f7rs2, frm, a, i < 1000000};
   }
 
   // 4. FMA (6-stage pipelined): fmadd/fmsub/fnmsub/fnmadd (op5=0x10..0x13) + fadd/fsub/fmul (op5=0x14, f5=0..2)

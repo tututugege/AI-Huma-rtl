@@ -45,7 +45,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 ## 3. 接口
 
 - `ttg_cfg_pkg`：只有 `localparam`（`int`，少数 `longint unsigned`：`RAM_SIZE`、`MAX_SIM_TIME`、`UART_ADDR_MASK`、`SIM_CACHE_ADDR_2_MIN`）。常量的分组（按文件里的出现顺序）：核宽度（`XLEN_BITS`、取指 / 译码 / 提交宽度）、ICache / DCache 几何、寄存器堆（`PRF_NUM`、`FPRF_NUM`、`TAG_NUM`）、ROB / 队列大小、功能单元掩码（`OP_MASK_*`）和延迟、发射口与发射队列（`ISSUE_WIDTH`、`IQ_*`……）、LSU、TLB、各种位宽（`*_IDX_WIDTH`）、MMIO 地址（`UART_*`、`TIMER_*`、`XPS_INTC_*`……）、前端 FIFO 深度、FP 延迟。数值见文件；其他模块文档引用具体常量时写常量名。
-- `fp_pkg`：`FLEN`（64）、`FW`（FP 数据总线位宽 = `FLEN`；F/D 总是有，2026-11-28 删了开关 `FP_EN`）、`FFLAGS_W`（5）、函数 `fp_load_data(d, is_w)`（`is_w` 时返回 `{32'hFFFF_FFFF, d[31:0]}`，即 NaN 装箱，否则整个字）、`FP_LAT_MAX`、`FP_LAT_W`、函数 `fp_div_latency(func7)`（`func7[0]` 是 D 格式、`func7[6:2] == 5'h0b` 是 `fsqrt`，返回 `FP_FDIV_S_LAT / FP_FSQRT_S_LAT / FP_FDIV_D_LAT / FP_FSQRT_D_LAT`）。
+- `fp_pkg`：`FLEN`（64）、`FW`（FP 数据总线位宽 = `FLEN`；F/D 总是有，2026-11-28 删了开关 `FP_EN`）、`FFLAGS_W`（5）、函数 `fp_load_data(d, is_w, is_h)`（`is_h` 时返回 `{48'hFFFF_FFFF_FFFF, d[15:0]}` 即 `flh` NaN 装箱，`is_w` 时返回 `{32'hFFFF_FFFF, d[31:0]}` 即 `flw` NaN 装箱，否则整个 64 位字 `fld`）、`FP_LAT_MAX`、`FP_LAT_W`、函数 `fp_div_latency(func7)`（`func7[0]` 是 D 格式、`func7[6:2] == 5'h0b` 是 `fsqrt`，返回 `FP_FDIV_S_LAT / FP_FSQRT_S_LAT / FP_FDIV_D_LAT / FP_FSQRT_D_LAT`）。
 - 原语端口：
 
 | 模块 | 参数 | 端口 | 行为 |
@@ -127,6 +127,7 @@ depth 待测。从代码读出的、未综合验证的情形：
 生成器参数：`gen_cfg.sh` 的 `-DXLEN=64 -DRVC=1 -DFP=1` 以及追加的 `-D<macro>=<val>`；`SIM_SRC`（模型目录）；`lint_chip.sh` 的 `CFG`。模型侧 `config.h` 的 `CFG_*` 宏（`CFG_AGU_SHARED`、`CFG_INT_CLUSTERS`、`CFG_INT_IQ_SIZE`、`CFG_INT_IQ_ENQ_WIDTH`、`CFG_MEM_IQ_SIZE`、`CFG_MEM_IQ_ENQ_WIDTH`、`CFG_FPRF_NUM`、`CFG_FP_IQ_SIZE`、`CFG_PRF_NUM`、`CFG_ROB_NUM` 等）。
 
 ## 10. 变更记录
+- 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` + `Zihpm(N=8)` + `Sscofpmf`）：① `fp_pkg.sv` 的 `fp_load_data(d, is_w, is_h)` 新增 1-bit `is_h` 参数支持 `Zfhmin` 半精度浮点加载 `flh` 的 16-bit NaN-boxing（`{48'hFFFF_FFFF_FFFF, d[15:0]}`），保持 `flw`/`fld` 原有行为；② 经 `make cfg` 重新生成 `ttg_cfg_pkg.sv`（共 184 个 `localparam`），新增 `HPM_NUM = 8`。
 - 2026-12-26（Wave 8 0-cycle L2 Tag 宏切换）：`ttg_sram_1rw.sv` 将 PA36 L2 Tag（`512×200, MASK_W=1`）从慢速 HS SRAM `1 × 512×256`（`23,064 µm²`, `t_CK2Q=0.520 ns`）切回现成 12nm HS RF 组合 **`1 × 512×168 + 1 × 512×72_wm`**（`18,477 µm²/bank`, `t_CK2Q=0.405 ns`），4 bank 严格 0 周期净省 `-18.35k µm²` 并挽回 `+115 ps` 1 拍访问裕量（未来 VMC 生成专用 `512×200` HS RF 后可进一步收为单宏）。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160 + 2B×4R + 4B×2W_sh_2fpu`）：经 `make cfg` 重新生成 `ttg_cfg_pkg.sv`（共 183 个 `localparam`）：`FPRF_NUM` `96 → 160`、`TAG_NUM` `352 → 416`（`PRF_IDX_WIDTH = 9` 保持不变），新增 `FPRF_RD_BANK_NUM = 2`、`FPRF_RD_BANK_PORTS = 4`、`FPRF_WR_BANK_NUM = 4`、`FPRF_WR_BANK_PORTS = 2`、`FPRF_FPU_WR_PORTS = 2`。
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：① `harness/tools/gen_cfg_pkg.py` 与 `make cfg` 导出 `PA_BITS = 36`、`PPN_BITS = 24`、`PA_LINE_BITS = 30`、`RAM_SIZE = 62 GiB` 及 `ICACHE_TAG_BITS = DCACHE_TAG_BITS = 24`（`ttg_cfg_pkg.sv` 共 178 个 `localparam`）；② `ttg_sram_1rw.sv` 在 `` `ifdef SYNTH_SMIC12_SRAM `` 中新增 4 组 PA36 Tag SRAM 宽度可组合映射：L1D Tag `256×96 MASK_W=4` → `2 × 256×64_wm`（各承载 2 路×24b）；L2TLB STLB `512×74` → `512×72_wm + 512×8_wm`；L2 Tag `512×200` → `1 × 512×256`；L3 Tag `4096×336` → `2 × 4096×256_wm`。

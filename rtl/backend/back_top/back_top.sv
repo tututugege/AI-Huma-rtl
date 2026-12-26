@@ -56,6 +56,8 @@ module back_top
   input  logic [1:0] dcache2lsu_store_resps_replay [DCACHE_STORE_PORTS],
   input  logic [31:0] dcache2lsu_store_resps_req_id [DCACHE_STORE_PORTS],
   input  logic dcache2lsu_store_resps_valid [DCACHE_STORE_PORTS],
+  // ---- in: PMU 20-event bus (core_top u_pmu_ev -> u_csr)
+  input  logic [3:0] hpm_ev_inc [csr_pkg::HPM_EV_NUM],
   // ---- in: interrupt injection (MemSubsystem -> Csr)
   input  logic interrupt_inject_software_irq_pending,
   input  logic interrupt_inject_software_irq_pending_valid,
@@ -415,7 +417,7 @@ module back_top
   logic                          csr2rob_interrupt_req, csr2rob_fs_off;
   logic [2:0]                    csr2exe_frm;
   logic                          csr_status_menvcfg_stce;
-  logic [2:0]                    csr_status_mcounteren, csr_status_scounteren;
+  logic [2+HPM_NUM:0]            csr_status_mcounteren, csr_status_scounteren;
 
   logic [5:0]                    ftq_rob_pc_req_ftq_idx [1];
   logic [FTQ_OFFSET_WIDTH-1:0]   ftq_rob_pc_req_ftq_offset [1];
@@ -471,6 +473,7 @@ module back_top
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_misalign_load;
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_misalign_store;
   logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_is_w;
+  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2exe_wb_uop_is_h;
   xc_vio_req_t                   lsu2exe_vio_req [LSU_STA_COUNT];
   xc_vio_req_t                   exu2rob_vio [LSU_STA_COUNT];
   logic [LSU_RQ_IDX_WIDTH:0]     lsu2iss_rq_active;
@@ -696,7 +699,7 @@ module back_top
   prf u_prf (
     .clk(clk), .rst_n(rst_n),
     .lsu_byp_valid(lsu_byp_valid), .lsu_byp_dest_preg(lsu2exe_wb_uop_dest_preg),
-    .lsu_byp_result(lsu2exe_wb_uop_result), .lsu_byp_is_w(lsu2exe_wb_uop_is_w),
+    .lsu_byp_result(lsu2exe_wb_uop_result), .lsu_byp_is_w(lsu2exe_wb_uop_is_w), .lsu_byp_is_h(lsu2exe_wb_uop_is_h),
     .exe2prf(exe2prf),
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
@@ -752,6 +755,7 @@ module back_top
     .lsu2exe_wb_uop_misalign_load(lsu2exe_wb_uop_misalign_load),
     .lsu2exe_wb_uop_misalign_store(lsu2exe_wb_uop_misalign_store),
     .lsu2exe_wb_uop_is_w(lsu2exe_wb_uop_is_w),
+    .lsu2exe_wb_uop_is_h(lsu2exe_wb_uop_is_h),
     .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),
     .lsu2exe_wb_uop_rob_idx(lsu2exe_wb_uop_rob_idx),
     .lsu2exe_wb_uop_rob_flag(lsu2exe_wb_uop_rob_flag),
@@ -785,7 +789,7 @@ module back_top
     .exe2csr_wdata(exe2csr_wdata), .exe2csr_we(exe2csr_we),
     .rob2csr_commit(rob2csr_commit), .rob2csr_fflags(rob2csr_fflags),
     .rob2csr_fs_dirty(rob2csr_fs_dirty), .rob2csr_interrupt_resp(rob2csr_interrupt_resp),
-    .rob2csr_retire_cnt(rob2csr_retire_cnt), .clint_mtime(clint_mtime),
+    .rob2csr_retire_cnt(rob2csr_retire_cnt), .clint_mtime(clint_mtime), .hpm_ev_inc(hpm_ev_inc),
     .rob_bcast_flush(rob_bcast_flush),
     .rob_bcast_breakpoint(rob_bcast_breakpoint), .rob_bcast_ecall(rob_bcast_ecall),
     .rob_bcast_illegal_inst(rob_bcast_illegal_inst), .rob_bcast_mret(rob_bcast_mret),
@@ -1002,6 +1006,7 @@ module back_top
     .lsu2exe_wb_uop_misalign_load(lsu2exe_wb_uop_misalign_load),
     .lsu2exe_wb_uop_misalign_store(lsu2exe_wb_uop_misalign_store),
     .lsu2exe_wb_uop_is_w(lsu2exe_wb_uop_is_w),
+    .lsu2exe_wb_uop_is_h(lsu2exe_wb_uop_is_h),
     .lsu2exe_vio_req(lsu2exe_vio_req),
     .lsu2exe_sta_wb_valid(lsu2exe_sta_wb_valid),
     .lsu2exe_sta_wb_uop_diag_val(lsu2exe_sta_wb_uop_diag_val),

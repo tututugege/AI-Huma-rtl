@@ -9,8 +9,8 @@ module fp_core
   import ttg_cfg_pkg::*;
 (
   input  logic [2:0]            func3,        // rounding mode / funct3
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: only imm[16:0] carry instruction bits
-  input  logic [31:0]           imm,          // {.., inst[6:2], inst[31:20]}
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: only imm[21:0] carry instruction bits (rs1, op5, funct7, rs2)
+  input  logic [31:0]           imm,          // {.., rs1[4:0], inst[6:2], inst[31:20]}
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [XLEN_BITS-1:0]  int_src,      // integer rs1 (fmv.w.x, fcvt.*.w, ...)
   input  logic [63:0]           fsrc1,
@@ -38,7 +38,7 @@ module fp_core
   logic [63:0] xi;
   always_comb begin
     op5   = {27'd0, imm[16:12]};
-    f7rs2 = {20'd0, imm[11:0]};
+    f7rs2 = {15'd0, imm[21:17], imm[11:0]};
     rm    = {29'd0, func3};
     fr    = {29'd0, frm};
     xi    = 64'(int_src);
@@ -50,7 +50,7 @@ module fp_core
   // DPI-only behavioral model; synthesis must use the real FPU (SYNTH_FPU=1, default).
   // Refuse elaboration under SYNTHESIS so a zero-output placeholder can never be taped out.
   logic unused_synth;
-  assign unused_synth = ^{func3, imm[16:0], int_src, fsrc1, fsrc2, fsrc3, frm};
+  assign unused_synth = ^{func3, imm[21:0], int_src, fsrc1, fsrc2, fsrc3, frm};
   assign result       = {64{unused_synth & 1'b0}};
   assign fflags       = 5'd0;
   assign illegal      = 1'b0;

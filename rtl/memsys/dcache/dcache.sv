@@ -29,6 +29,9 @@ module dcache
   input  logic [LINE_BYTES-1:0] st_req_strb   [NST],
   input  logic [31:0]           st_req_id     [NST],
   input  logic [2:0]           icache_req,
+  // Zihpm PMU 1-cycle registered L1D demand load hit/miss counts (0..4)
+  output logic [2:0]           pmu_dc_ld_hit_q,
+  output logic [2:0]           pmu_dc_ld_miss_q,
   // AXI inputs
   input  logic                 mshr_req_accepted,
   input  logic [7:0]           mshr_req_accepted_id,
@@ -213,7 +216,7 @@ module dcache
   /* verilator lint_on UNUSEDSIGNAL */
   logic [NLD-1:0]       ld_cand_alloc;
   logic [NST-1:0]       st_cand_alloc;
-  logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, pfc_en;
+  logic [NLD-1:0]       pf_cand, pf_ok, acc_valid, acc_miss, acc_pf_hit, ld_dem_hit, pfc_en;
   logic [LINE_W-1:0]    acc_line [NLD];
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic [NLD-1:0]       ld_byp_and_hit;
@@ -350,7 +353,7 @@ module dcache
     .slot_pf(slot_pf), .slot_perf_replay(slot_perf_replay), .slot_lsu(slot_lsu), .rd_pf(ld_rd_pf),
     .s2f_valid(s2f_valid), .s2f_line(s2f_line), .fr_valid(fr_valid), .fr_line(fr_line), .fr_data(fr_data),
     .pf_cand(pf_cand), .acc_valid(acc_valid), .acc_line(acc_line), .acc_miss(acc_miss), .acc_pf_hit(acc_pf_hit),
-    .pfc_en(pfc_en),
+    .dem_hit(ld_dem_hit), .pfc_en(pfc_en),
     .slot_valid(slot_valid[NLD-1:0]), .slot_tlb_ok(slot_tlb_ok), .slot_replayed(slot_replayed[NLD-1:0]),
     .slot_addr(ld_addr), .retry_issue(retry_issue[NLD-1:0]), .icache_req_s2(icache_req_s2),
     .rd_valid(ld_rd_valid), .rd_tag(ld_rd_tag), .rd_data(ld_rd_data),
@@ -502,6 +505,20 @@ module dcache
     .pub_fill(mshr_fill), .pub_fill_line(pub_fill_line)
   );
   assign mshr_fill_addr = {pub_fill_line, {OFF_W{1'b0}}};
+
+  // 1-cycle registered L1D demand load hit/miss counts for Zihpm/Sscofpmf PMU
+  logic [2:0] dc_ld_hit_d, dc_ld_miss_d;
+  ttg_popcount #(.N(NLD)) u_pmu_dc_hit  (.bits(ld_dem_hit), .count(dc_ld_hit_d));
+  ttg_popcount #(.N(NLD)) u_pmu_dc_miss (.bits(acc_miss),   .count(dc_ld_miss_d));
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      pmu_dc_ld_hit_q  <= 3'd0;
+      pmu_dc_ld_miss_q <= 3'd0;
+    end else begin
+      pmu_dc_ld_hit_q  <= dc_ld_hit_d;
+      pmu_dc_ld_miss_q <= dc_ld_miss_d;
+    end
+  end
 
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n)

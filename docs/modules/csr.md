@@ -9,6 +9,13 @@ depth: 29 层（csr，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 # csr 设计文档
 
+> **2026-12-26 `rtl/zfa-zihpm`（`Zihpm(N=8)` + `Sscofpmf`，零 CMO）**：
+> - **`Zihpm`（`HPM_NUM = 8` 个物理 64 位计数器 `3..10`，`11..31` WARL-0）+ `Sscofpmf`（`scountovf` + `LCOFI` IRQ #13）**：
+>   - 新增独立子模块 `csr_hpm.sv`，实现 `hpm_ev_q[8]`（`mhpmevent3..10` 掩码 `0xF000_0000_0000_00FF`：`OF[63] | MINH[62] | SINH[61] | UINH[60] | sel[7:0]`）与 `hpm_cnt_q[8]`（`mhpmcounter3..10` 与只读视图 `hpmcounter3..10`），`11..31` 固定读 0、写忽略；`scountovf`（`0xDA0` 只读）在 M 态返回 `OF` 位图、在 S 态按 `mcounteren` 屏蔽；
+>   - **低深度增量器与溢出检测**：`csr_hpm` 复用 `inc60_csel`（低 4 位加法 + 高 60 位 8×8b 进位选择），64 位无符号溢出由 `(&hpm_cnt_q[i][63:4]) && lo_sum[4]` 判定；当 `OF==0` 且本拍非写 `mhpmevent[k]` 时置位 `OF=1` 并经 `lcofi_pulse` 置位 `mip[13]`（`MIP_LCOFIP`）；
+>   - 扩宽中断/计数掩码：`MCOUNTEREN_WMASK = SCOUNTEREN_WMASK = 64'h7FF`（bits 0..10）、`MCOUNTINHIBIT_WMASK = 64'h7FD`（bits 0, 2..10）、`MIE_WMASK = 64'h2AAA`、`DELEG_MASK = MIP_WMASK = 64'h2222`、`SIP_WMASK = 64'h2002`（保持 `MENVCFG_WMASK = 64'h8000_0000_0000_0001` 与 `SENVCFG_WMASK = 64'h1`）；`csr_irq` 扩展至 `NIRQ_M = 7` / `NIRQ_S = 4`，将 `LCOFI`（#13）排在 M/S 中断优先级最末位；
+>   - `csr.sv` 新增 20 事件 PMU 增量输入 `hpm_ev_inc[20]`（由 `core_top` `u_pmu_ev` 经 `back_top` 接入，零跨模块回环）及 11 位 `csr_status_{mcounteren,scounteren}`。
+
 ## 1. 职责
 
 CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的判断、陷入和 xRET 的状态机。做五件事：

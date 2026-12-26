@@ -48,6 +48,7 @@ module exu_ctrl
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_dest_en,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_load,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_w,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_h,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_page_fault_store,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_load,
   input  logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_store,
@@ -157,7 +158,8 @@ module exu_ctrl
       page_fault_store: lsu2exe_wb_uop_page_fault_store[i],
       misalign_load:    lsu2exe_wb_uop_misalign_load[i],
       misalign_store:   lsu2exe_wb_uop_misalign_store[i],
-      is_w:             lsu2exe_wb_uop_is_w[i]
+      is_w:             lsu2exe_wb_uop_is_w[i],
+      is_h:             lsu2exe_wb_uop_is_h[i]
     };
   end
   for (genvar i = 0; i < LSU_STA_COUNT; i++) begin : g_sta_wb
@@ -173,7 +175,8 @@ module exu_ctrl
       page_fault_store: lsu2exe_sta_wb_uop_page_fault_store[i],
       misalign_load:    1'b0,
       misalign_store:   lsu2exe_sta_wb_uop_misalign_store[i],
-      is_w:             1'b0
+      is_w:             1'b0,
+      is_h:             1'b0
     };
   end
 

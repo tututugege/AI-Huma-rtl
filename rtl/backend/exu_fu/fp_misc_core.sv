@@ -1,5 +1,5 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::FMISC (operation class); arithmetic checked against SoftFloat.
-// Synthesizable RV64FD FMISC core: fsgnj*, fmin/fmax, feq/flt/fle, fclass, fmv.x.w/d.
+// Synthesizable RV64FD+Zfa+Zfhmin FMISC: fsgnj*, fmin/fmax/fminm/fmaxm, feq/flt/fle/fleq/fltq, fclass, fmv.x.{w,d,h}.
 // Combinational; bit-exact against Berkeley SoftFloat (verified by scripts/fp_synth_check.sh).
 `default_nettype none
 module fp_misc_core
@@ -20,7 +20,7 @@ module fp_misc_core
   logic [6:0] funct7;
   logic [4:0] funct5, rs2;
   logic [1:0] fmt;
-  logic       is_d;
+  logic       is_d, is_h;
 
   logic [31:0] a32, b32;
   logic        sa, sb;
@@ -38,6 +38,7 @@ module fp_misc_core
     fmt    = funct7[1:0];
     funct5 = funct7[6:2];
     is_d   = (fmt == 2'd1);
+    is_h   = (fmt == 2'd2);
 
     a32 = fp_unbox32(fsrc1);
     b32 = fp_unbox32(fsrc2);
@@ -91,8 +92,15 @@ module fp_misc_core
     fflags  = 5'd0;
     illegal = 1'b0;
 
-    if (fmt > 2'd1) begin
+    if (fmt > 2'd2) begin
       illegal = 1'b1;
+    end else if (is_h) begin
+      // Zfhmin: only FMV.X.H (funct5=5'h1c, rs2=0, func3=0); raw low 16 bits sign-extended without NaN-unboxing
+      if (funct5 == 5'h1c && rs2 == 5'd0 && func3 == 3'd0) begin
+        result = {{48{fsrc1[15]}}, fsrc1[15:0]};
+      end else begin
+        illegal = 1'b1;
+      end
     end else begin
       case (funct5)
         // FSGNJ / FSGNJN / FSGNJX
@@ -106,14 +114,14 @@ module fp_misc_core
           end
         end
 
-        // FMIN / FMAX (IEEE 754-2008 / RISC-V: -0.0 < +0.0, sNaN sets NV, NaN returns other)
+        // FMIN/FMAX (func3=0,1: NaN returns other) + Zfa FMINM/FMAXM (func3=2,3: any NaN returns canonical qNaN)
         5'h05: begin
-          if (func3 > 3'd1) begin
+          if (func3 > 3'd3) begin
             illegal = 1'b1;
           end else begin
             logic pick_b;
             fflags[FLG_NV] = a_snan || b_snan;
-            if (a_nan && b_nan) begin
+            if ((a_nan && b_nan) || (func3[1] && (a_nan || b_nan))) begin
               result = is_d ? CANON_NAN64 : fp_nanbox32(CANON_NAN32);
             end else if (a_nan) begin
               result = is_d ? fsrc2 : fp_nanbox32(b32);
@@ -121,10 +129,10 @@ module fp_misc_core
               result = is_d ? fsrc1 : fp_nanbox32(a32);
             end else begin
               if (a_zero && b_zero) begin
-                // min: -0.0 wins (sa|sb); max: +0.0 wins (sa&sb)
-                pick_b = (func3 == 3'd0) ? (sb && !sa) : (!sb && sa);
+                // min/minm: -0.0 wins (sa|sb); max/maxm: +0.0 wins (sa&sb)
+                pick_b = !func3[0] ? (sb && !sa) : (!sb && sa);
               end else begin
-                pick_b = (func3 == 3'd0) ? (!a_lt_b && !a_eq_b) : a_lt_b;
+                pick_b = !func3[0] ? (!a_lt_b && !a_eq_b) : a_lt_b;
               end
               result = pick_b ? (is_d ? fsrc2 : fp_nanbox32(b32))
                               : (is_d ? fsrc1 : fp_nanbox32(a32));
@@ -132,20 +140,20 @@ module fp_misc_core
           end
         end
 
-        // FEQ (func3=2) / FLT (func3=1) / FLE (func3=0)
+        // FEQ (2) / FLT (1) / FLE (0) + Zfa FLEQ (4) / FLTQ (5)
         5'h14: begin
-          if (func3 > 3'd2) begin
+          if (func3 == 3'd3 || func3 >= 3'd6) begin
             illegal = 1'b1;
           end else begin
             logic cmp_res;
             if (func3 == 3'd2) begin
               fflags[FLG_NV] = a_snan || b_snan;
               cmp_res        = !(a_nan || b_nan) && a_eq_b;
-            end else if (func3 == 3'd1) begin
-              fflags[FLG_NV] = a_nan || b_nan;
+            end else if (func3 == 3'd1 || func3 == 3'd5) begin
+              fflags[FLG_NV] = func3[2] ? (a_snan || b_snan) : (a_nan || b_nan);
               cmp_res        = !(a_nan || b_nan) && a_lt_b;
             end else begin
-              fflags[FLG_NV] = a_nan || b_nan;
+              fflags[FLG_NV] = func3[2] ? (a_snan || b_snan) : (a_nan || b_nan);
               cmp_res        = !(a_nan || b_nan) && (a_lt_b || a_eq_b);
             end
             result = {63'd0, cmp_res};

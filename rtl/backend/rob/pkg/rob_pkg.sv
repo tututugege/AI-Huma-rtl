@@ -131,27 +131,27 @@ package rob_pkg;
     return mret_ill | sret_ill | sfence_ill | sfence_inval_ill | wfi_ill | wrs_nto_ill;
   endfunction
 
-  // D01/D02 + Sstc/Zicntr: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM output (zero ROB FFs).
+  // D01/D02 + Sstc/Zicntr/Zihpm/Sscofpmf: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM.
   function automatic logic rob_is_csr_word_illegal(input logic [31:0] inst_word, input logic [1:0] priv,
                                                    input logic tvm, input logic menvcfg_stce,
-                                                   input logic [2:0] mcounteren, input logic [2:0] scounteren);
+                                                   input logic [2+HPM_NUM:0] mcounteren,
+                                                   input logic [2+HPM_NUM:0] scounteren);
     logic [11:0] csr_addr;
     logic [1:0]  csr_min_priv;
-    logic        csr_we, csr_ro_we, is_satp, is_stimecmp, is_cycle, is_time, is_instret;
-    logic        stimecmp_ill, is_cntr, cntr_en_s, cntr_en_u, cntr_ill;
+    logic [4:0]  cntr_idx;
+    logic        csr_we, csr_ro_we, is_satp, is_stimecmp, is_cntr;
+    logic        stimecmp_ill, cntr_en_s, cntr_en_u, cntr_ill;
     csr_addr     = inst_word[31:20];
     csr_min_priv = inst_word[29:28];
     csr_we       = (inst_word[13:12] == 2'b01) || (|inst_word[19:15]);
     csr_ro_we    = (inst_word[31:30] == 2'b11) && csr_we;
     is_satp      = (csr_addr == 12'h180);
     is_stimecmp  = (csr_addr == 12'h14d);
-    is_cycle     = (csr_addr == 12'hc00);
-    is_time      = (csr_addr == 12'hc01);
-    is_instret   = (csr_addr == 12'hc02);
     stimecmp_ill = is_stimecmp && (priv == 2'd1) && !(menvcfg_stce && mcounteren[1]);
-    is_cntr      = is_cycle | is_time | is_instret;
-    cntr_en_s    = (is_cycle & mcounteren[0]) | (is_time & mcounteren[1]) | (is_instret & mcounteren[2]);
-    cntr_en_u    = (is_cycle & scounteren[0]) | (is_time & scounteren[1]) | (is_instret & scounteren[2]);
+    is_cntr      = (csr_addr[11:5] == 7'b1100_000);   // 0xC00..0xC1F: cycle/time/instret/hpmcounter3..31
+    cntr_idx     = csr_addr[4:0];
+    cntr_en_s    = (cntr_idx < 5'(3 + HPM_NUM)) ? mcounteren[cntr_idx[3:0]] : 1'b0;
+    cntr_en_u    = (cntr_idx < 5'(3 + HPM_NUM)) ? scounteren[cntr_idx[3:0]] : 1'b0;
     cntr_ill     = is_cntr && (((priv == 2'd1) && !cntr_en_s) || ((priv == 2'd0) && !(cntr_en_s && cntr_en_u)));
     return (priv < csr_min_priv) || csr_ro_we || (is_satp && (priv == 2'd1) && tvm) || stimecmp_ill || cntr_ill;
   endfunction

@@ -61,11 +61,11 @@ module csr_trap_class
                 | (page_fault_load & d_pfl) | (page_fault_store & d_pfs)
                 | (illegal_inst & d_ill) | (breakpoint & d_bp);
 
-  // D16/D17/D18: strict RISC-V Priv §3.1.9 cause priority (index 0 = highest priority).
-  // M-mode IRQs: MEI(11) > MSI(3) > MTI(7) > undelegated SEI(9) > SSI(1) > STI(5); M-ecall is unconditionally 11.
-  // S-mode IRQs: delegated SEI(9) > SSI(1) > STI(5).
-  localparam int NM = 16;
-  localparam int NS = 12;
+  // D16/D17/D18 + Sscofpmf: strict RISC-V Priv §3.1.9 cause priority (index 0 = highest priority).
+  // M-mode IRQs: MEI(11)>MSI(3)>MTI(7)>undelegated SEI(9)>SSI(1)>STI(5)>LCOFI(13); M-ecall is 11.
+  // S-mode IRQs: delegated SEI(9) > SSI(1) > STI(5) > LCOFI(13).
+  localparam int NM = 17;
+  localparam int NS = 13;
   logic [NM-1:0] m_cond;
   logic [NS-1:0] s_cond;
   logic [3:0]    m_codes [NM];
@@ -78,34 +78,36 @@ module csr_trap_class
     m_cond[3]  = m_pending[3] & interrupt_resp;  // undelegated SEI (9)
     m_cond[4]  = m_pending[4] & interrupt_resp;  // undelegated SSI (1)
     m_cond[5]  = m_pending[5] & interrupt_resp;  // undelegated STI (5)
-    m_cond[6]  = ecall_m;                        // M-mode ECALL (11, D18)
-    m_cond[7]  = ecall_u & ~d_u;                 // U-mode ECALL (8)
-    m_cond[8]  = ecall_s & ~d_s;                 // S-mode ECALL (9)
-    m_cond[9]  = page_fault_inst  & ~d_pfi;      // Inst PF (12)
-    m_cond[10] = misalign_load    & ~d_mal;      // Load misaligned (4)
-    m_cond[11] = misalign_store   & ~d_mas;      // Store/AMO misaligned (6)
-    m_cond[12] = page_fault_load  & ~d_pfl;      // Load PF (13)
-    m_cond[13] = page_fault_store & ~d_pfs;      // Store PF (15)
-    m_cond[14] = breakpoint       & ~d_bp;       // Breakpoint (3)
-    m_cond[15] = illegal_inst     & ~d_ill;      // Illegal inst (2)
+    m_cond[6]  = m_pending[6] & interrupt_resp;  // undelegated LCOFI (13)
+    m_cond[7]  = ecall_m;                        // M-mode ECALL (11, D18)
+    m_cond[8]  = ecall_u & ~d_u;                 // U-mode ECALL (8)
+    m_cond[9]  = ecall_s & ~d_s;                 // S-mode ECALL (9)
+    m_cond[10] = page_fault_inst  & ~d_pfi;      // Inst PF (12)
+    m_cond[11] = misalign_load    & ~d_mal;      // Load misaligned (4)
+    m_cond[12] = misalign_store   & ~d_mas;      // Store/AMO misaligned (6)
+    m_cond[13] = page_fault_load  & ~d_pfl;      // Load PF (13)
+    m_cond[14] = page_fault_store & ~d_pfs;      // Store PF (15)
+    m_cond[15] = breakpoint       & ~d_bp;       // Breakpoint (3)
+    m_cond[16] = illegal_inst     & ~d_ill;      // Illegal inst (2)
 
     s_cond[0]  = s_pending[0] & interrupt_resp;  // delegated SEI (9)
     s_cond[1]  = s_pending[1] & interrupt_resp;  // delegated SSI (1)
     s_cond[2]  = s_pending[2] & interrupt_resp;  // delegated STI (5)
-    s_cond[3]  = ecall_s & d_s;                  // S-mode ECALL (9)
-    s_cond[4]  = ecall_u & d_u;                  // U-mode ECALL (8)
-    s_cond[5]  = page_fault_inst  & d_pfi;       // Inst PF (12)
-    s_cond[6]  = misalign_load    & d_mal;       // Load misaligned (4)
-    s_cond[7]  = misalign_store   & d_mas;       // Store/AMO misaligned (6)
-    s_cond[8]  = page_fault_load  & d_pfl;       // Load PF (13)
-    s_cond[9]  = page_fault_store & d_pfs;       // Store PF (15)
-    s_cond[10] = breakpoint       & d_bp;        // Breakpoint (3)
-    s_cond[11] = illegal_inst     & d_ill;       // Illegal inst (2)
+    s_cond[3]  = s_pending[3] & interrupt_resp;  // delegated LCOFI (13)
+    s_cond[4]  = ecall_s & d_s;                  // S-mode ECALL (9)
+    s_cond[5]  = ecall_u & d_u;                  // U-mode ECALL (8)
+    s_cond[6]  = page_fault_inst  & d_pfi;       // Inst PF (12)
+    s_cond[7]  = misalign_load    & d_mal;       // Load misaligned (4)
+    s_cond[8]  = misalign_store   & d_mas;       // Store/AMO misaligned (6)
+    s_cond[9]  = page_fault_load  & d_pfl;       // Load PF (13)
+    s_cond[10] = page_fault_store & d_pfs;       // Store PF (15)
+    s_cond[11] = breakpoint       & d_bp;        // Breakpoint (3)
+    s_cond[12] = illegal_inst     & d_ill;       // Illegal inst (2)
   end
 
-  assign m_codes = '{4'd11, 4'd3, 4'd7, 4'd9, 4'd1, 4'd5, 4'd11, 4'd8,
+  assign m_codes = '{4'd11, 4'd3, 4'd7, 4'd9, 4'd1, 4'd5, 4'd13, 4'd11, 4'd8,
                      4'd9, 4'd12, 4'd4, 4'd6, 4'd13, 4'd15, 4'd3, 4'd2};
-  assign s_codes = '{4'd9,  4'd1, 4'd5, 4'd9, 4'd8, 4'd12, 4'd4, 4'd6, 4'd13, 4'd15, 4'd3, 4'd2};
+  assign s_codes = '{4'd9,  4'd1, 4'd5, 4'd13, 4'd9, 4'd8, 4'd12, 4'd4, 4'd6, 4'd13, 4'd15, 4'd3, 4'd2};
 
   csr_cause_sel #(.N(NM)) u_m_cause (.cond(m_cond), .code(m_codes), .cause_code(m_code));
   csr_cause_sel #(.N(NS)) u_s_cause (.cond(s_cond), .code(s_codes), .cause_code(s_code));

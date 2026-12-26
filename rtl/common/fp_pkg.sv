@@ -7,10 +7,11 @@ package fp_pkg;
   localparam int FW = FLEN;                      // width of the FP data buses
   localparam int FFLAGS_W = 5;                   // NV DZ OF UF NX
 
-  // rv32: only flw exists (32-bit data). rv64: flw (word load) is boxed, fld returns the whole 64-bit data word.
-  function automatic logic [FW-1:0] fp_load_data(input logic [XLEN_BITS-1:0] d, input logic is_w);
-    if (!is_w) return FW'(d);
-    else                          return FW'({32'hFFFF_FFFF, d[31:0]});
+  // rv64: flh (halfword) boxes upper 48 bits, flw (word) boxes upper 32 bits, fld returns full 64-bit word.
+  function automatic logic [FW-1:0] fp_load_data(input logic [XLEN_BITS-1:0] d, input logic is_w, input logic is_h);
+    return FW'({(is_w | is_h) ? 32'hFFFF_FFFF : d[63:32],
+                is_h          ? 16'hFFFF      : d[31:16],
+                d[15:0]});
   endfunction
 
   // model latency (cycles) of fdiv / fsqrt (S or D) from funct7: [1:0] = fmt (1 = D), [6:2] = funct5 (0x0b = fsqrt)

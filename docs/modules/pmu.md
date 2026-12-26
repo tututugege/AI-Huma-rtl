@@ -9,6 +9,9 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 # pmu 设计文档
 
+> **2026-12-26 `rtl/zfa-zihpm`（20 事件硬件 PMU 接入 `Zihpm` + `Sscofpmf` CSR）**：
+> - `pmu_ev_core.sv` 新增 `dc_ld_hit_q[2:0]`（来自 `dcache` 1 拍寄存的 `PMU_EV_DC_LD_HIT = 41`）与 `dc_ld_miss_q[2:0]`（`PMU_EV_DC_LD_MISS = 42`）输入，打包输出 `hpm_ev_inc[20]` 供 `core_top → back_top → csr/csr_hpm`（提交类事件在 `exception` 拍清零以对齐 `minstret` 语义）；保留独立 `pmu.sv` 供单测兼容。
+
 ## 1. 职责
 
 性能监测单元（EXP-013）。分三块：

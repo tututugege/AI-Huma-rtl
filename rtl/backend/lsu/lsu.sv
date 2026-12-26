@@ -96,6 +96,7 @@ module lsu
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_load,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_misalign_store,
   output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_w,         // word load: flw data is NaN-boxed
+  output logic [LSU_LOAD_WB_WIDTH-1:0] lsu2exe_wb_uop_is_h,         // halfword load: flh data is NaN-boxed
   output xc_vio_req_t lsu2exe_vio_req [LSU_STA_COUNT],
   output logic [LSU_STA_COUNT-1:0] lsu2exe_sta_wb_valid,
   output logic [XLEN_BITS-1:0] lsu2exe_sta_wb_uop_diag_val [LSU_STA_COUNT],
@@ -257,6 +258,7 @@ module lsu
     .wb_ma_load(lsu2exe_wb_uop_misalign_load),
     .wb_ma_store(lsu2exe_wb_uop_misalign_store),
     .wb_isw(lsu2exe_wb_uop_is_w),
+    .wb_ish(lsu2exe_wb_uop_is_h),
     .o_vio_req(vio_req_w),
     .sta_valid(lsu2exe_sta_wb_valid), .sta_vaddr(sta_vaddr_w),
     .sta_rob(lsu2exe_sta_wb_uop_rob_idx), .sta_rob_flag(lsu2exe_sta_wb_uop_rob_flag),

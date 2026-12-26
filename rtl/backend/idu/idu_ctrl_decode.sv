@@ -75,8 +75,8 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
                  CLS_OPIMM32 = 24, CLS_OP32_ALU = 25, CLS_OP32_MUL = 26, CLS_OP32_DIV = 27,
                  CLS_FLOAD = 28, CLS_FSTORE = 29, CLS_FMA3 = 30, CLS_FP_FMA = 31, CLS_FP_FDIV = 32, CLS_FP_FSQRT = 33,
                  CLS_FP_MISC2 = 34, CLS_FP_MISC1 = 35, CLS_FP_CMP = 36, CLS_FP_TOINT = 37, CLS_FP_I2F = 38,
-                 CLS_MOP = 39, CLS_WRS_NTO = 40, CLS_SFENCE_INVAL = 41,
-                 CLS_ILLEGAL = 42, NCLS = 43;
+                 CLS_FP_FLI = 39, CLS_MOP = 40, CLS_WRS_NTO = 41, CLS_SFENCE_INVAL = 42,
+                 CLS_ILLEGAL = 43, NCLS = 44;
 
   // ---- ROM word: {type[4:0], dest_en, src1_en, src2_en, src1_is_pc, src2_is_imm, is_atomic, func3_zero,
   //                  src1_areg_zero, illegal, imm_sel[6:0]} ----
@@ -132,6 +132,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     CLS_FP_CMP:   row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
     CLS_FP_TOINT: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
     CLS_FP_I2F:       row(T_FPOP,         1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
+    CLS_FP_FLI:       row(T_FPOP,         1, 0, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
     CLS_MOP:          row(T_ADD,          1, 1, 0, 0, 1, 0, 1, 1, 0, IMM_NONE),
     CLS_WRS_NTO:      row(T_WRS_NTO,      0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
     CLS_SFENCE_INVAL: row(T_SFENCE_INVAL, 0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
@@ -155,6 +156,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     CLS_FP_CMP:   frow(0, 1, 1, 0, FPC_MISC),
     CLS_FP_TOINT: frow(0, 1, 0, 0, FPC_MISC),
     CLS_FP_I2F:   frow(1, 0, 0, 0, FPC_I2F),
+    CLS_FP_FLI:   frow(1, 0, 0, 0, FPC_I2F),
     default:      frow(0, 0, 0, 0, FPC_NONE)};
 
   // ---- instruction fields ----
@@ -181,14 +183,21 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
 
   // ---- SYSTEM opcode sub-decode ----
   logic [NUM_KNOWN_CSR-1:0] csr_hit;
-  logic csr_known, csr_form, csr_imm_form, sys_csr, sys_plain, csr_illegal;
+  logic csr_hpm_known, csr_known, csr_form, csr_imm_form, sys_csr, sys_plain, csr_illegal;
   logic is_ecall, is_ebreak, is_mret, is_wfi, is_sret, is_sfence, is_wrs_nto, is_wrs_sto, is_sfence_inval, is_mop;
 
   for (genvar c = 0; c < NUM_KNOWN_CSR; c++) begin : g_csr_hit
     assign csr_hit[c] = (csr_idx == KNOWN_CSR[c]);
   end
 
-  assign csr_known       = |csr_hit;
+  // Zihpm + Sscofpmf: mhpmevent3..31 (0x323..0x33F), mhpmcounter3..31 (0xB03..0xB1F),
+  //                   hpmcounter3..31 (0xC03..0xC1F), scountovf (0xDA0)
+  assign csr_hpm_known =
+      ((csr_idx[11:5] == 7'b0011_001) & (csr_idx[4:0] >= 5'd3)) |
+      ((csr_idx[11:5] == 7'b1011_000) & (csr_idx[4:0] >= 5'd3)) |
+      ((csr_idx[11:5] == 7'b1100_000) & (csr_idx[4:0] >= 5'd3)) |
+      (csr_idx == 12'hda0);
+  assign csr_known       = (|csr_hit) | csr_hpm_known;
   assign csr_form        = funct3[0] | funct3[1];                 // csrrw/s/c(i); funct3 = 000/100 is non-CSR
   assign csr_imm_form    = funct3[2] & csr_form;                  // csrrwi/si/ci
   assign csr_illegal     = 1'b1;   // the CSR_NOP class holds only unknown CSRs: illegal-instruction exception
@@ -283,13 +292,15 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign cls[CLS_OP32_ALU] = RV64 & (opcode == OPC_OP32) & op32_alu_ok;
   assign cls[CLS_OP32_MUL] = RV64 & (opcode == OPC_OP32) & (funct7 == 7'd1) & (funct3 == 3'd0);
   assign cls[CLS_OP32_DIV] = RV64 & (opcode == OPC_OP32) & (funct7 == 7'd1) & funct3[2];
-  // F/D (Ref: Idu::decode): fmt = funct7[1:0] (0 = S, 1 = D, rest reserved); the class comes from funct5 = funct7[6:2]
-  logic fmt_ok, fp_width_ok, op_fp;
+  // F/D + Zfa + Zfhmin (Ref: InstDecode.cpp): fmt = funct7[1:0] (0=S, 1=D, 2=H Zfhmin subset); class from funct5
+  logic fmt_ok, fmt_h, fp_width_ok, op_fp, op_fp_h;
   logic [4:0] f5;
   assign f5          = funct7[6:2];
   assign fmt_ok      = ~funct7[1];
-  assign fp_width_ok = (funct3 == 3'd2) | (funct3 == 3'd3);   // flw / fld / fsw / fsd
+  assign fmt_h       = (funct7[1:0] == 2'b10);
+  assign fp_width_ok = (funct3 == 3'd1) | (funct3 == 3'd2) | (funct3 == 3'd3);   // flh / flw / fld / fsh / fsw / fsd
   assign op_fp       = (opcode == OPC_OP_FP) & fmt_ok;
+  assign op_fp_h     = (opcode == OPC_OP_FP) & fmt_h;
   assign cls[CLS_FLOAD]    = (opcode == OPC_LOAD_FP) & fp_width_ok;
   assign cls[CLS_FSTORE]   = (opcode == OPC_STORE_FP) & fp_width_ok;
   assign cls[CLS_FMA3]     = ((opcode == OPC_FMADD) | (opcode == OPC_FMSUB) | (opcode == OPC_FNMSUB) |
@@ -297,11 +308,14 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign cls[CLS_FP_FMA]   = op_fp & (f5 <= 5'd2);                              // fadd fsub fmul
   assign cls[CLS_FP_FDIV]  = op_fp & (f5 == 5'd3);
   assign cls[CLS_FP_FSQRT] = op_fp & (f5 == 5'h0b);
-  assign cls[CLS_FP_MISC2] = op_fp & ((f5 == 5'd4) | (f5 == 5'd5));             // fsgnj*, fmin / fmax
-  assign cls[CLS_FP_MISC1] = op_fp & (f5 == 5'd8);                              // fcvt.s.d / fcvt.d.s
-  assign cls[CLS_FP_CMP]   = op_fp & (f5 == 5'h14);                             // feq / flt / fle
-  assign cls[CLS_FP_TOINT] = op_fp & ((f5 == 5'h18) | (f5 == 5'h1c));           // fcvt.int.fmt, fmv.x.*, fclass
-  assign cls[CLS_FP_I2F]   = op_fp & ((f5 == 5'h1a) | (f5 == 5'h1e));           // fcvt.fmt.int, fmv.*.x
+  assign cls[CLS_FP_MISC2] = op_fp & ((f5 == 5'd4) | (f5 == 5'd5));             // fsgnj*, fmin/fmax/fminm/fmaxm
+  assign cls[CLS_FP_MISC1] = (op_fp | op_fp_h) & (f5 == 5'd8);                  // fcvt.{s,d,h}.*, fround/froundnx
+  assign cls[CLS_FP_CMP]   = op_fp & (f5 == 5'h14);                             // feq/flt/fle/fleq/fltq
+  assign cls[CLS_FP_TOINT] = (op_fp & ((f5 == 5'h18) | (f5 == 5'h1c))) |        // fcvt.int/mod, fmv.x, fclass
+                             (op_fp_h & (f5 == 5'h1c));                         // Zfhmin: fmv.x.h (fclass.h ill)
+  assign cls[CLS_FP_I2F]   = (op_fp & ((f5 == 5'h1a) | ((f5 == 5'h1e) & (rs2_idx != 5'd1)))) |
+                             (op_fp_h & (f5 == 5'h1e) & (rs2_idx == 5'd0));     // fcvt.fmt.int, fmv.{w,d,h}.x
+  assign cls[CLS_FP_FLI]   = op_fp & (f5 == 5'h1e) & (rs2_idx == 5'd1);         // Zfa: fli.{s,d} (no rs1)
   assign cls[CLS_ILLEGAL]  = ~|cls[NCLS-2:0];   // opcode not listed above
 
   // ---- table lookup ----
