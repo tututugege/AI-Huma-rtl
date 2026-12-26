@@ -17,9 +17,9 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   output logic        is_word,           // rv64 OP-IMM-32 / OP-32: 32-bit operation, result sign-extended
   output logic        is_atomic,
   output logic [2:0]  func3,
-  output logic [5:0]  dest_areg,
-  output logic [5:0]  src1_areg,
-  output logic [5:0]  src2_areg,
+  output logic [AREG_IDX_WIDTH-1:0] dest_areg,
+  output logic [AREG_IDX_WIDTH-1:0] src1_areg,
+  output logic [AREG_IDX_WIDTH-1:0] src2_areg,
   output logic        illegal_inst,
   output logic [6:0]  imm_sel,           // one-hot (or none): U, J, I, B, S, CSR-rs1-field, F/D instruction bits
   // F/D
@@ -326,9 +326,7 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   ttg_onehot_mux #(.N(NCLS), .W(ROMW)) u_rom_mux (.sel(cls), .data(ROM), .out(rom_word));
   ttg_onehot_mux #(.N(NCLS), .W(FROMW)) u_from_mux (.sel(cls), .data(FROM), .out(from_word));
 
-  // ---- outputs (Ref: tail of Idu::decode: AMO rd==0 rename, dest_areg==0 kills dest_en, load/store flags) ----
-  logic amo_rd_x0_rename;
-
+  // ---- outputs (Ref: tail of Idu::decode: dest_areg==0 kills dest_en, load/store flags) ----
   always_comb begin
     {uop_type, rom_dest_en, src1_en, rom_src2_en, src1_is_pc, rom_src2_is_imm, is_atomic, rom_func3_zero,
      rom_src1_zero, rom_illegal, imm_sel} = rom_word;
@@ -337,14 +335,12 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
     is_word     = cls[CLS_OPIMM32] | cls[CLS_OP32_ALU] | cls[CLS_OP32_MUL] | cls[CLS_OP32_DIV];
     src2_en     = rom_src2_en & ~(op_system & csr_imm_form);
     func3       = rom_func3_zero ? 3'd0 : funct3;
-    // AMO (not LR/SC) with rd == x0 writes pseudo areg 32 (keeps dest_en); everything else keeps rd
-    amo_rd_x0_rename = cls[CLS_AMO] & (rd_idx == 5'd0) & (amo_op != AMO_SC);
-    dest_areg    = amo_rd_x0_rename ? 6'd32 : {1'b0, rd_idx};
+    dest_areg    = rd_idx;
     {dest_fp, src1_fp, src2_fp, src3_en, fp_cls} = from_word;
     src3_areg    = inst[31:27] & {5{src3_en}};
-    dest_en      = rom_dest_en & ((dest_areg != 6'd0) | dest_fp);   // x0 is not written, f0 is a register
-    src1_areg    = rom_src1_zero ? 6'd0 : {1'b0, rs1_idx};
-    src2_areg    = {1'b0, inst[24:20]};
+    dest_en      = rom_dest_en & ((dest_areg != '0) | dest_fp);   // x0 is not written, f0 is a register
+    src1_areg    = rom_src1_zero ? '0 : rs1_idx;
+    src2_areg    = inst[24:20];
     illegal_inst = rom_illegal | (cls[CLS_CSR_NOP] & csr_illegal);
   end
 

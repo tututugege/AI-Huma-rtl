@@ -72,7 +72,7 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 每个 lane：先看 `page_fault_inst`；有缺页则类型为 NOP，所有使能为 0，`diag_val = 指令字`，`page_fault_inst = 1`；否则按 `idu_ctrl_decode` 译码。几个规则（模型 `Idu::decode` 末尾）：
 
 - 目的寄存器号是 x0（且不是浮点）则 `dest_en = 0`；f0 是真寄存器；
-- 读改写 AMO（不是 LR 和 SC）且 rd = x0 时，目的寄存器号改成 32（整数 RAT 的第 33 项，见 ren.md），保持 `dest_en`；
+- `AMO.RMW`（非 LR/SC）不再改写 `rd == x0` 为伪寄存器 `areg=32`（`AREG_IDX_WIDTH = 5`、`RAT_NUM = 32`），`rd == x0` 直接置 `dest_en = 0`、`dest_areg = 5'd0`（由 LSU `lp_amo` 在读改写后自动跳过 PRF 写回）；
 - `func7` 取指令字 [31:25]，`csr_idx` 取 [31:20]；
 - `src3` 只在 FP 融合乘加有，`src3_en` 同时表示"第三个源是浮点"；
 - rv64：OP-IMM-32、OP-32 类的 `is_word = 1`；其中 `OP-32` 严格校验 RV64IM + Zba/Zbb 合法编码（`op32_alu_ok` 与 `MUL` 要求 `funct3 == 0`），非法编码落入 `CLS_ILLEGAL`（避免错误路径上被当作合法 ALU 改写目的寄存器）；
@@ -115,6 +115,7 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/lp-amo`，Candidate 2 Post-STQ `lp_amo` 清理）：`idu_ctrl_decode.sv` 删除 `amo_rd_x0_rename` 伪寄存器 `areg=32` 特判，`dest_areg`/`src1_areg`/`src2_areg` 缩为 `[AREG_IDX_WIDTH-1:0]`（5-bit）；`idu_decoder.sv` 同步对齐 5-bit 零常量，彻底取消整数 RAT 第 33 项。
 - 2026-12-26（`rtl/zfa-zfhmin`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展）：① `idu_ctrl_decode.sv` 扩充 `NCLS = 44`（新增 `CLS_FP_FLI`：`src1_en=0, dest_fp=1, fp_cls=FPC_I2F`，译码 `fli.{s,d}` 无虚假整数源依赖）；`fp_width_ok` 放通 `funct3 == 3'd1`（`flh`/`fsh`）；`OP-FP` 在 `fmt == 2'b10`（H）严格仅放通 `Zfhmin` 子集（`fcvt.h.{s,d}`→`CLS_FP_MISC1`、`fmv.x.h`→`CLS_FP_TOINT`、`fmv.h.x`→`CLS_FP_I2F`），`fli.h`/`fclass.h`/`fadd.h` 等完整 `Zfh` 指令保持非法陷入；② `idu_imm_gen.sv` 将 `imm_fp` 扩展为 `{10'd0, inst[19:15], inst[6:2], inst[31:20]}`，把 `rs1` 常量表下标透传经 32-bit `IQ_INT1` 送至 `fp_i2f_core`（不影响 `IQ_FP` 8-bit `FP_IMM_PACK`）。
 - 2026-12-25（`rtl/rva23-light`，仅改 `idu_ctrl_decode.sv`，不触碰 `idu.sv`）：`KNOWN_CSR` 扩至 39 个（含 `menvcfg`/`senvcfg`/`stimecmp`/`Zicntr`）；新增 `Zimop`（`CLS_MOP` 译为 `T_ADD` `addi rd, x0, 0`，由 `ren` 零周期移动消除）、`Zawrs`（`wrs.nto` → `CLS_WRS_NTO`，`wrs.sto` → `CLS_SYS_NOP`）、`Svinval`（`sinval.vma` 复用 `CLS_SFENCE`，`sfence.w.inval`/`sfence.inval.ir` → `CLS_SFENCE_INVAL`）；未定义 `SYSTEM` 编码（含非 MOP `funct3==4` 与未定义 `funct3==0`）统一落入 `CLS_ILLEGAL`。12nm 商用工艺 9T Tier-2c DC A/B（`idu_char.tcl`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`, 0 `SEC-50`）：WNS `-0.57 → -0.48 ns`（`+90 ps` 改善）、CPL `0.28 → 0.19 ns`、DRC `0/0`、Cell Area `810.88 → 1057.38 µm²`。
 - 2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`，严格 0 周期）：`idu.sv` 将 7 路 6 位模减 `ftq_in_window` + 串行前缀与改为共享 1 次 `base_hi_p1 = ftq_idx[0][5:3] + 1`、各 lane 并行 3b 高域相等 + 3b 低域比较 + 1 级 MUX2 + 显式 3 级平衡前缀与树（外部端口不变）；12nm 商用工艺 Tier-2c 4C 标准 DC（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）同口径 A/B vs `759cfba`：WNS **`-0.567 → -0.444 ns`（`+123 ps`）**、CPL **`0.28 → 0.17 ns`（`-110 ps`）**、TNS `-397.35 → -389.62 ns`、Area `810.88 → 871.38 µm²`、DRC `0/0`、Hold `0`；`w75c_ftq_ibuf_eq` **8/8 PASS**（含 4,096 穷举 + FI #3）、`eda_run_gate` `doc_lint=0`/`lint=0`/`fm_gate` **82/82 PASS（0 周期差）**。

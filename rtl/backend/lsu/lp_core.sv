@@ -29,6 +29,8 @@ module lp_core
   // dispatch, EXU
   input  lp_dis_ld_t          dis_ld [NDIS],
   input  lp_dis_st_t          dis_st [NDIS],
+  input  logic                dis_amo_rmw,
+  input  logic [4:0]          dis_amo_op,
   input  lp_std_t             sdw [NSD],
   input  lp_agu_ld_t          agl [NLD],
   input  lp_agu_st_t          ags [NST],
@@ -132,6 +134,14 @@ module lp_core
   output logic [1:0]          pf_xans_vcolor [NLD],
   output logic                dtlb_pf_page_set,
   output logic [26:0]         dtlb_pf_page_vpn
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  output logic                rvfi_amo_wr_v,
+  output logic [ROBW-1:0]     rvfi_amo_rob_idx,
+  output logic [XLEN_BITS-1:0] rvfi_amo_wdata
+`endif
+`endif
 );
   // ------------------------------------------------------------------ registers outside the queues
   lp_pl12_t        pl12_q [NLD];
@@ -181,8 +191,8 @@ module lp_core
   logic                   wcb_any_valid;
   logic [NWCB-1:0]        wcb_drain_hit_mask;
 
-  // ------------------------------------------------------------------ uncached unit, reservation
-  logic            unc_valid_q, unc_is_load_q, unc_valid_post_resp;
+  // ------------------------------------------------------------------ uncached unit, reservation, lp_amo
+  logic            unc_valid_q, unc_is_load_q, unc_is_amo_q, unc_valid_post_resp;
   logic [SQW-1:0]  unc_idx_q;
   logic [PA_BITS-1:0] unc_addr_q;
   logic [XLEN_BITS-1:0] unc_wdata_q;
@@ -191,6 +201,23 @@ module lp_core
   logic [PA_BITS-1:0] rsv_addr_q;
   logic            resp_fire;
   assign resp_fire = periph_is_mmio && unc_valid_q;
+
+  logic [SQ-1:0]        amo_stq_mask;
+  logic                 amo_stq_wr_v;
+  logic [XLEN_BITS-1:0] amo_stq_wr_data;
+  logic                 amo_want_dcl0, amo_dc_fire;
+  logic [PA_BITS-1:0]   amo_dc_addr;
+  logic [38:0]          amo_dc_va;
+  logic [30:0]          amo_dc_id;
+  logic                 amo_mmio_set;
+  logic [PA_BITS-1:0]   amo_mmio_addr;
+  logic [2:0]           amo_mmio_func3;
+  logic [SQW-1:0]       amo_mmio_idx;
+  logic                 amo_wb_v, amo_wb_fire, amo_wb_pf, amo_wb_ma, amo_wb_dest_en, amo_wb_rob_flag;
+  logic [SQW-1:0]       amo_wb_stq;
+  logic [PRFW-1:0]      amo_wb_dest;
+  logic [ROBW-1:0]      amo_wb_rob;
+  logic [XLEN_BITS-1:0] amo_wb_vaddr, amo_wb_old;
 
   // ------------------------------------------------------------------ L2a / L2b and DCache responses (P3)
   lp_pl2b_t        pl2b_q [NLD];
@@ -340,6 +367,10 @@ module lp_core
     .wbd_v(wbw_v), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
     .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
     .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p), .sq_nc(sq_nc),
+    .amo_wb_v(amo_wb_v), .amo_wb_stq(amo_wb_stq), .amo_wb_pf(amo_wb_pf), .amo_wb_ma(amo_wb_ma),
+    .amo_wb_dest_en(amo_wb_dest_en), .amo_wb_dest(amo_wb_dest), .amo_wb_rob(amo_wb_rob),
+    .amo_wb_rob_flag(amo_wb_rob_flag), .amo_wb_vaddr(amo_wb_vaddr), .amo_wb_old(amo_wb_old),
+    .amo_wb_fire(amo_wb_fire),
     .wb_go(wb_go), .wb_go_s(wb_go_s),
     .sc_go(sc_go), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
@@ -395,6 +426,7 @@ module lp_core
     .sa(ags), .sa_acc(sa_acc),
     .rp_v(rp_v_q), .rp_ldq(rp_ldq_q), .rp_pipe(rp_pipe), .rp_kill(rp_kill), .rp_f(rp_f_q),
     .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok), .srp_vaddr(srp_vaddr_q),
+    .amo_want_dcl0(amo_want_dcl0),
     .mmu_valid(mmu_valid), .mmu_paddr(mmu_paddr), .mmu_paddr_p1(mmu_paddr_p1), .mmu_paddr_m1(mmu_paddr_m1),
     .mmu_mmio(mmu_mmio), .mmu_pa_ovf(mmu_pa_ovf), .mmu_result(mmu_result), .mmu_entry(mmu_entry),
     .mmu_req_valid(mmu_req_valid), .mmu_req_vaddr(mmu_req_vaddr), .mmu_req_idx(mmu_req_idx), .mmu_req_st(mmu_req_st),
@@ -529,19 +561,38 @@ module lp_core
     for (int k = 0; k < NLD; k++) ag_bloom[k] = stq_bloom_q[agl[k].vaddr[10:3]];
   end
 
+  logic [NLD-1:0]      l1b_dcl_req_valid, l1b_dcl_req_tlb_ok;
+  logic [PA_BITS-1:0]  l1b_dcl_req_addr [NLD];
+  logic [30:0]         l1b_dcl_req_id_o [NLD];
+
   lp_l1b u_l1b (.clk(clk),
                 .l1(l1), .l1_kill(l1_kill), .ag_bloom(ag_bloom),
                 .l_hit(l_hit), .l_mmio(l_mmio), .l_paddr(l_paddr),
                 .l_paddr_p1(l_paddr_p1), .l_paddr_m1(l_paddr_m1), .l_tlb(l_tlb),
                 .ld_retry_busy(ld_retry_busy),
                 .l1_spec_w(l1_spec_w),
-                .l1_launch_pre(l1_launch_pre), .dcl_req_valid(dcl_req_valid), .dcl_req_tlb_ok(dcl_req_tlb_ok),
-                .dcl_req_addr(dcl_req_addr), .dcl_req_id_o(dcl_req_id_o), .pl12_q(pl12_q));
+                .l1_launch_pre(l1_launch_pre), .dcl_req_valid(l1b_dcl_req_valid),
+                .dcl_req_tlb_ok(l1b_dcl_req_tlb_ok), .dcl_req_addr(l1b_dcl_req_addr),
+                .dcl_req_id_o(l1b_dcl_req_id_o), .pl12_q(pl12_q));
 
-  for (genvar k = 0; k < NLD; k++) begin : g_rpl  // EXP-009/048: replay flag, load PC, and Sv39 VA for Berti
-    assign dcl_req_replay[k] = dcl_req_valid[k] && l1[k].replay && (ldq_q[l1[k].ldq].rtype != REPLAY_HIT);
+  // Port 0 shares idle DCache load slot with 1-entry Post-STQ lp_amo engine (pure-FF amo_dc_fire mux)
+  assign dcl_req_valid[0]  = amo_dc_fire ? 1'b1        : l1b_dcl_req_valid[0];
+  assign dcl_req_tlb_ok[0] = amo_dc_fire ? 1'b1        : l1b_dcl_req_tlb_ok[0];
+  assign dcl_req_replay[0] = amo_dc_fire ? 1'b1
+                             : (l1b_dcl_req_valid[0] && l1[0].replay && (ldq_q[l1[0].ldq].rtype != REPLAY_HIT));
+  assign dcl_req_addr[0]   = amo_dc_fire ? amo_dc_addr : l1b_dcl_req_addr[0];
+  assign dcl_req_pc[0]     = amo_dc_fire ? 32'd0       : (l1[0].replay ? ldq_q[l1[0].ldq].pc : ag_meta[0].pc);
+  assign dcl_req_va[0]     = amo_dc_fire ? amo_dc_va   : l1[0].vaddr[38:0];
+  assign dcl_req_id_o[0]   = amo_dc_fire ? amo_dc_id   : l1b_dcl_req_id_o[0];
+
+  for (genvar k = 1; k < NLD; k++) begin : g_rpl  // EXP-009/048: replay flag, load PC, and Sv39 VA for Berti
+    assign dcl_req_valid[k]  = l1b_dcl_req_valid[k];
+    assign dcl_req_tlb_ok[k] = l1b_dcl_req_tlb_ok[k];
+    assign dcl_req_replay[k] = l1b_dcl_req_valid[k] && l1[k].replay && (ldq_q[l1[k].ldq].rtype != REPLAY_HIT);
+    assign dcl_req_addr[k]   = l1b_dcl_req_addr[k];
     assign dcl_req_pc[k]     = l1[k].replay ? ldq_q[l1[k].ldq].pc : ag_meta[k].pc;
     assign dcl_req_va[k]     = l1[k].vaddr[38:0];
+    assign dcl_req_id_o[k]   = l1b_dcl_req_id_o[k];
   end
 
   // ------------------------------------------------------------------ STA events broadcast to the wake-up (P13)
@@ -654,6 +705,7 @@ module lp_core
     .sdw(sdw), .ags(ags), .s1_v(s1_v), .s1_stq(s1_stq), .tl_s_miss(tl_s_miss), .tl_s(tl_s),
     .al_v(al_v), .al_slot(al_slot), .dis_st(dis_stw_act),
     .dr_mmio(dr_mmio), .srp_take(srp_take),
+    .amo_stq_mask(amo_stq_mask), .amo_stq_wr_v(amo_stq_wr_v), .amo_stq_wr_data(amo_stq_wr_data),
     .sq(sq), .sq_nc(sq_nc), .vw(vw), .trp_v(trp_v),
     .d_elig(d_elig), .sd_acc(sd_acc), .sa_acc(sa_acc));
 
@@ -669,7 +721,7 @@ module lp_core
   lp_ldq u_ldq (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
-    .mm_go(resp_fire && unc_is_load_q), .mm_idx(unc_idx_q[LQW-1:0]), .mm_data(periph_rdata),
+    .mm_go(resp_fire && unc_is_load_q && !unc_is_amo_q), .mm_idx(unc_idx_q[LQW-1:0]), .mm_data(periph_rdata),
     .pl12(pl12_q), .l2a_dec(l2a_dec_eff), .pl2b(pl2b_q), .l2b_dec(l2b_dec_eff), .l2b_fwd_data(fwd_data_p),
     .dcl_valid(dcl_valid), .dcl_req_id(dcl_req_id), .dcl_data(dcl_data),
     .dcl_replay(dcl_replay), .rs_busy(rs_busy_eff),
@@ -677,7 +729,7 @@ module lp_core
     .cam_en(cam_en), .cam_unk(cam_unk), .cam_mdp_blk(cam_mdp_blk), .l2a_rawq_slot(l2a_rawq_slot),
     .fb_new_v(fb_new_v), .fb_new_hit(fb_new_hit),
     .agl(agl), .ag_acc(ag_acc), .ag_meta(ag_meta), .ag_rq(ag_rq),
-    .l1(l1), .tl_l(tl_l), .l1_launch_pre(l1_launch_pre), .l1_tlb_ok(dcl_req_tlb_ok),
+    .l1(l1), .tl_l(tl_l), .l1_launch_pre(l1_launch_pre), .l1_tlb_ok(l1b_dcl_req_tlb_ok),
     .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
     .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag({head_flag_q, head_q}), .unc_busy(unc_valid_post_resp),
     .head_tag({head_flag_q, head_q}),
@@ -715,11 +767,51 @@ module lp_core
     .wcb_any_valid(wcb_any_valid), .wcb_drain_hit_mask(wcb_drain_hit_mask),
     .st_set(st_set), .st_addr(st_addr), .st_wdata(st_wdata), .st_func3(st_func3), .st_idx(st_idx));
 
+  lp_amo #(.USE_EXT_SIDECAR(1'b1)) u_amo (
+    .clk(clk), .rst_n(rst_n),
+    .rb_flush(rb_flush), .rb_head_valid(rb_head_valid), .rb_head_rob_idx(rb_head_rob_idx),
+    .dis_amo_rmw(dis_amo_rmw), .dis_amo_op(dis_amo_op),
+    .dis_st0_v(dis_st[0].v), .dis_st0_rob_idx(dis_st[0].rob_idx), .dis_st0_rob_flag(dis_st[0].rob_flag),
+    .stq_tail(tail_tag_q[SQW-1:0]),
+    .sq(sq), .sq_nc(sq_nc), .head_q(head_q), .wcb_any_valid(wcb_any_valid),
+    .sdw(sdw),
+    .agl0_occ(agl[0].occ), .ld_retry_busy0(ld_retry_busy[0]),
+    .dcl_valid0(dcl_valid[0]), .dcl_req_id0_is_pf(dcl_req_id[0][31]),
+    .dcl_req_id0_idx(dcl_req_id[0][LMW-1:0]), .dcl_req_id0_ep(dcl_req_id[0][LMW +: EPW]),
+    .dcl_data0(dcl_data[0]), .dcl_replay0(dcl_replay[0]),
+    .fill_valid(fill_en), .fill_line(fill_line),
+    .unc_valid_post_resp(unc_valid_post_resp),
+    .mmio_amo_resp(resp_fire && unc_is_load_q && unc_is_amo_q), .periph_rdata(periph_rdata),
+    .amo_wb_fire(amo_wb_fire),
+    .amo_stq_mask(amo_stq_mask), .amo_stq_wr_v(amo_stq_wr_v), .amo_stq_wr_data(amo_stq_wr_data),
+    .amo_want_dcl0(amo_want_dcl0), .amo_dc_fire(amo_dc_fire),
+    .amo_dc_addr(amo_dc_addr), .amo_dc_va(amo_dc_va), .amo_dc_id(amo_dc_id),
+    .amo_mmio_set(amo_mmio_set), .amo_mmio_addr(amo_mmio_addr),
+    .amo_mmio_func3(amo_mmio_func3), .amo_mmio_idx(amo_mmio_idx),
+    .amo_wb_v(amo_wb_v), .amo_wb_stq(amo_wb_stq), .amo_wb_pf(amo_wb_pf), .amo_wb_ma(amo_wb_ma),
+    .amo_wb_dest_en(amo_wb_dest_en), .amo_wb_dest(amo_wb_dest),
+    .amo_wb_rob(amo_wb_rob), .amo_wb_rob_flag(amo_wb_rob_flag),
+    .amo_wb_vaddr(amo_wb_vaddr), .amo_wb_old(amo_wb_old)
+  );
+
+`ifdef RVFI
+`ifndef SYNTHESIS
+  assign rvfi_amo_wr_v    = amo_stq_wr_v;
+  assign rvfi_amo_rob_idx = amo_wb_rob;
+  assign rvfi_amo_wdata   = amo_stq_wr_data;
+`endif
+`endif
+
   lp_unc u_unc (
     .clk(clk), .rst_n(rst_n), .resp_fire(resp_fire), .valid_q(unc_valid_q), .is_load_q(unc_is_load_q),
+    .is_amo_q(unc_is_amo_q),
     .idx_q(unc_idx_q), .addr_q(unc_addr_q), .wdata_q(unc_wdata_q), .func3_q(unc_func3_q),
     .valid_post_resp(unc_valid_post_resp),
-    .ld_set(mi_v && !unc_valid_post_resp), .ld_addr(mi_addr), .ld_func3(mi_func3), .ld_idx(SQW'(mi_idx)),
+    .ld_set((mi_v || amo_mmio_set) && !unc_valid_post_resp),
+    .ld_is_amo(amo_mmio_set),
+    .ld_addr(amo_mmio_set ? amo_mmio_addr : mi_addr),
+    .ld_func3(amo_mmio_set ? amo_mmio_func3 : mi_func3),
+    .ld_idx(amo_mmio_set ? amo_mmio_idx : SQW'(mi_idx)),
     .flush(rb_flush), .mispred(dec_mispred), .ld_empty(kill_cur),
     .st_mmw(st_mmw), .alive_flushed(alive_flushed),
     .alive_final(alive_fl), .st_set(st_set), .st_addr(st_addr), .st_wdata(st_wdata), .st_func3(st_func3),
@@ -727,7 +819,8 @@ module lp_core
 
   // Registered MMIO output (breaks rob_commit -> u_ptr -> u_stq -> u_drain -> u_unc -> per_addr critical path)
   logic unc_send;
-  assign unc_send    = periph_ready && unc_valid_post_resp && !(unc_is_load_q && (rb_flush || dec_mispred));
+  assign unc_send    = periph_ready && unc_valid_post_resp &&
+                       !(unc_is_load_q && (rb_flush || (dec_mispred && !unc_is_amo_q)));
   assign per_is_mmio = unc_send;
   assign per_wen     = unc_send && !unc_is_load_q;
   assign per_addr    = unc_addr_q;
@@ -783,6 +876,16 @@ module lp_core
   assert property (@(posedge clk) disable iff (!rst_n)
     (o_stq_tail == (head_q + SQW'(count_q))) &&
     (o_stq_tail_flag == ((((CNTW+1)'(head_q) + (CNTW+1)'(count_q)) >= (CNTW+1)'(SQ)) ? !head_flag_q : head_flag_q)));
+  // lp_amo structural safety invariants (Candidate 2)
+  assert property (@(posedge clk) disable iff (!rst_n) !(amo_dc_fire && l1b_dcl_req_valid[0]))
+    else $error("[lp_core] lp_amo collided with l1b_dcl_req_valid[0]");
+  assert property (@(posedge clk) disable iff (!rst_n) !(mi_v && amo_mmio_set))
+    else $error("[lp_core] lp_amo MMIO read collided with normal MMIO load");
+  assert property (@(posedge clk) disable iff (!rst_n) !(amo_mmio_set && st_set))
+    else $error("[lp_core] lp_amo MMIO read collided with MMIO store drain");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(dec_mispred && (amo_stq_mask != '0) && ttg_rob_younger(amo_wb_rob, amo_wb_rob_flag, dec_rob_idx, dec_rob_flag)))
+    else $error("[lp_core] active lp_amo younger than mispred redirect");
   always_ff @(posedge clk) begin
     if (rst_n) begin
       for (int i = NDIS_LD; i < NDIS; i++) begin

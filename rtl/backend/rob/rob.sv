@@ -212,7 +212,7 @@ module rob
 
   for (genvar b = 0; b < ROB_BANK_NUM; b++) begin : g_commit
     assign rob_commit_valid[b]                = commit_valid[b];
-    assign rob_commit_uop_dest_areg[b]        = commit_uop[b].dest_areg;
+    assign rob_commit_uop_dest_areg[b]        = 6'(commit_uop[b].dest_areg);
     assign rob_commit_uop_dest_fp[b]          = commit_uop[b].dest_fp;
     assign rob_commit_uop_ftq_idx[b]          = commit_uop[b].ftq_idx;
     assign rob_commit_uop_ftq_offset[b]       = commit_uop[b].ftq_offset;

@@ -38,6 +38,18 @@ module lp_wb
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank,
   input  lp_stq_nc_t                       sq_nc,
 `endif
+  // Post-STQ lp_amo writeback (shares lowest-priority SC load WB slot; mutually exclusive with sc_req_live)
+  input  logic                amo_wb_v,
+  input  logic [SQW-1:0]      amo_wb_stq,
+  input  logic                amo_wb_pf,
+  input  logic                amo_wb_ma,
+  input  logic                amo_wb_dest_en,
+  input  logic [PRFW-1:0]     amo_wb_dest,
+  input  logic [ROBW-1:0]     amo_wb_rob,
+  input  logic                amo_wb_rob_flag,
+  input  logic [XLEN_BITS-1:0] amo_wb_vaddr,
+  input  logic [XLEN_BITS-1:0] amo_wb_old,
+  output logic                amo_wb_fire,
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,
@@ -560,25 +572,28 @@ module lp_wb
 `endif
   end
 
-  // SC payload (W8-C C5b: pure-FF pre-registered payload, zero 64:1 sq[] mux on Cycle T)
+  // SC / lp_amo shared lowest-priority payload (mutually exclusive; pure FF inputs)
   logic [XLEN_BITS-1:0] sc_diag, sc_res;
   logic [PRFW-1:0]      sc_dest;
   logic [ROBW-1:0]      sc_rob;
   logic                 sc_rob_flag, sc_dest_en, sc_pf, sc_ma;
+  logic                 sc_amo_live, sc_amo_fire;
+  assign sc_amo_live = sc_req_live || amo_wb_v;
   always_comb begin
-    sc_pf       = sc_pf_q;
-    sc_ma       = sc_ma_q;
-    sc_diag     = sc_vaddr_q;
-    sc_res      = (sc_pf_q || sc_ma_q) ? sc_vaddr_q
-                                       : ((rsv_valid && (rsv_addr == sc_paddr_q))
-                                          ? XLEN_BITS'(0) : XLEN_BITS'(1));
-    sc_dest     = sc_dest_q;
-    sc_rob      = sc_rob_q;
-    sc_rob_flag = sc_rob_flag_q;
-    sc_dest_en  = sc_dest_en_q;
+    sc_pf       = amo_wb_v ? amo_wb_pf       : sc_pf_q;
+    sc_ma       = amo_wb_v ? amo_wb_ma       : sc_ma_q;
+    sc_diag     = amo_wb_v ? amo_wb_vaddr    : sc_vaddr_q;
+    sc_res      = amo_wb_v ? ((amo_wb_pf || amo_wb_ma) ? amo_wb_vaddr : amo_wb_old)
+                           : ((sc_pf_q || sc_ma_q) ? sc_vaddr_q
+                              : ((rsv_valid && (rsv_addr == sc_paddr_q))
+                                 ? XLEN_BITS'(0) : XLEN_BITS'(1)));
+    sc_dest     = amo_wb_v ? amo_wb_dest     : sc_dest_q;
+    sc_rob      = amo_wb_v ? amo_wb_rob      : sc_rob_q;
+    sc_rob_flag = amo_wb_v ? amo_wb_rob_flag : sc_rob_flag_q;
+    sc_dest_en  = amo_wb_v ? amo_wb_dest_en  : sc_dest_en_q;
   end
 
-  // ---- Final per-port selection: L3 direct > WBP[0..NWBP-1] > lowest-priority pre-registered SC ----
+  // ---- Final per-port selection: L3 direct > WBP[0..NWBP-1] > lowest-priority pre-registered SC / lp_amo ----
   // W5-2: split wbd_v / wp_here / sc_port_oh buffering & flatten WP/SC OR-of-ANDs, leaving single 2:1 wbd_v mux at out
   logic [NLD-1:0]  sc_port_oh, kind_sc;
   logic [NWBP-1:0] wp_here_res  [NLD];
@@ -586,15 +601,17 @@ module lp_wb
   logic [NWBP-1:0] wp_here_ctrl [NLD];
   logic [NLD-1:0]  kind_sc_res, kind_sc_diag, kind_sc_ctrl;
   always_comb begin
-    sc_fire    = 1'b0;
-    sc_port_oh = '0;
+    sc_amo_fire = 1'b0;
+    sc_port_oh  = '0;
     for (int p = 0; p < NLD; p++) begin
-      if (sc_req_live && (int'(wp_cnt) == p) && fr_pv[p]) begin
-        sc_fire    = 1'b1;
-        sc_port_oh = fr_oh[p];
+      if (sc_amo_live && (int'(wp_cnt) == p) && fr_pv[p]) begin
+        sc_amo_fire = 1'b1;
+        sc_port_oh  = fr_oh[p];
       end
     end
-    kind_sc      = sc_fire ? sc_port_oh : '0;
+    sc_fire      = sc_amo_fire && sc_req_live;
+    amo_wb_fire  = sc_amo_fire && amo_wb_v;
+    kind_sc      = sc_amo_fire ? sc_port_oh : '0;
     kind_sc_res  = kind_sc;
     kind_sc_diag = kind_sc;
     kind_sc_ctrl = kind_sc;
@@ -651,6 +668,8 @@ module lp_wb
     end
   end
 `ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(sc_req_live && amo_wb_v))
+    else $error("[lp_wb] sc_req_live and amo_wb_v simultaneously active");
   for (genvar p = 0; p < NLD; p++) begin : g_wb_sel_sva
     assert property (@(posedge clk) disable iff (!rst_n)
       $onehot0({wbd_v[p], wp_here_ctrl[p], kind_sc_ctrl[p]}))
@@ -688,6 +707,9 @@ module lp_wb
     if (sc_fire) begin
       wb_go_s[sc_req_idx_q] = 1'b1;
       if (!sc_pf_q && !sc_ma_q) sc_go[sc_req_idx_q] = 1'b1;
+    end
+    if (amo_wb_fire) begin
+      wb_go_s[amo_wb_stq] = 1'b1;
     end
   end
 

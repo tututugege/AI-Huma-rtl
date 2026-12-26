@@ -44,6 +44,7 @@ module eq_top
     .tl_s_miss(st_tl_miss), .tl_s(st_tl),
     .al_v(st_al_v), .al_slot(st_al_slot), .dis_st(st_dis_st),
     .dr_mmio(st_dr_mmio), .srp_take(st_srp_take),
+    .amo_stq_mask('0), .amo_stq_wr_v(1'b0), .amo_stq_wr_data('0),
     .sq(d_sq), .vw(d_vw), .trp_v(d_trp_v), .d_elig(d_d_elig), .sd_acc(d_sd_acc), .sa_acc(d_sa_acc)
   );
   ref_lp_stq u_ref_stq (

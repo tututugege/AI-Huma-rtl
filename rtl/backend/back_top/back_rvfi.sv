@@ -30,6 +30,9 @@ module back_rvfi
   input  logic [LSU_SDU_COUNT-1:0]               exe2lsu_sdu_req_valid,
   input  logic [ROB_IDX_WIDTH-1:0]               exe2lsu_sdu_req_uop_rob_idx [LSU_SDU_COUNT],
   input  logic [XLEN_BITS-1:0]                   exe2lsu_sdu_req_uop_result  [LSU_SDU_COUNT],
+  input  logic                                   amo_stq_wr_v,
+  input  logic [ROB_IDX_WIDTH-1:0]               amo_stq_rob_idx,
+  input  logic [XLEN_BITS-1:0]                   amo_stq_wdata,
   // ROB commit & broadcast inputs (cycle T)
   input  logic [COMMIT_WIDTH-1:0]                rob_commit_valid,
   input  logic [ROB_IDX_WIDTH-1:0]               rob_commit_uop_rob_idx   [COMMIT_WIDTH],
@@ -241,6 +244,9 @@ module back_rvfi
         if (exe2lsu_sdu_req_valid[p]) begin
           sh_st_data_q[exe2lsu_sdu_req_uop_rob_idx[p]] <= exe2lsu_sdu_req_uop_result[p];
         end
+      end
+      if (amo_stq_wr_v) begin
+        sh_st_data_q[amo_stq_rob_idx] <= amo_stq_wdata;
       end
 
       // Capture retirement packet for cycle T+1 output

@@ -67,9 +67,17 @@ package dis_pkg;
   localparam logic [CPLT_MASK_W-1:0] CPLT_G1 = 3'b010;      // BR / STA completions
   localparam logic [CPLT_MASK_W-1:0] CPLT_G2 = 3'b100;      // STD completions
 
-  localparam logic [4:0] AMO_SWAP = 5'b00001;               // amo_op of amo*
-  localparam logic [4:0] AMO_LR = 5'b00010;
-  localparam logic [4:0] AMO_SC = 5'b00011;
+  localparam logic [4:0] AMO_ADD  = 5'b00000;               // amo_op = funct7[6:2] (types.h AmoOp)
+  localparam logic [4:0] AMO_SWAP = 5'b00001;
+  localparam logic [4:0] AMO_LR   = 5'b00010;
+  localparam logic [4:0] AMO_SC   = 5'b00011;
+  localparam logic [4:0] AMO_XOR  = 5'b00100;
+  localparam logic [4:0] AMO_OR   = 5'b01000;
+  localparam logic [4:0] AMO_AND  = 5'b01100;
+  localparam logic [4:0] AMO_MIN  = 5'b10000;
+  localparam logic [4:0] AMO_MAX  = 5'b10100;
+  localparam logic [4:0] AMO_MINU = 5'b11000;
+  localparam logic [4:0] AMO_MAXU = 5'b11100;
 
   typedef enum logic [INST_TYPE_W-1:0] {
     INST_NOP = 5'd0, INST_JAL, INST_JALR, INST_ADD, INST_BR, INST_LOAD, INST_STORE, INST_CSR,
@@ -112,7 +120,7 @@ package dis_pkg;
 
   // Static instruction classification (is_load/is_store/is_CSR/decompose routing in the C++).
   typedef struct packed {
-    logic is_load;     // LOAD or any AMO except SC: needs an LDQ entry
+    logic is_load;     // LOAD or AMO.LR: needs an LDQ entry (AMO.RMW runs post-STQ in LSU lp_amo)
     logic is_store;    // STORE or any AMO except LR: needs an STQ entry (and an STA + STD uop)
     logic is_amo;
     logic is_amo_sc;
@@ -127,10 +135,8 @@ package dis_pkg;
     logic                   is_csr_like;
     logic                   is_wfi;
     logic                   is_amo_rmw;
-    logic                   is_amo_swap;
     logic                   is_amo_lr;
     logic                   is_plain_st;
-    logic                   std_clr_src1;
     logic                   has_int;
     logic                   is_int_steer;
     logic                   int_fixed_q0;
@@ -258,7 +264,7 @@ package dis_pkg;
     logic fpop;
     c.is_amo    = (t == INST_AMO);
     c.is_amo_sc = c.is_amo && (amo_op == AMO_SC);
-    c.is_load   = (t == INST_LOAD) || (c.is_amo && (amo_op != AMO_SC));
+    c.is_load   = (t == INST_LOAD) || (c.is_amo && (amo_op == AMO_LR));
     c.is_store  = (t == INST_STORE) || (c.is_amo && (amo_op != AMO_LR));
     c.to_br     = (t == INST_BR) || (t == INST_JAL) || (t == INST_JALR);
     fpop        = (t == INST_FPOP);
@@ -294,10 +300,8 @@ package dis_pkg;
     d.is_csr_like  = dis_is_csr_like(t);
     d.is_wfi       = (t == INST_WFI);
     d.is_amo_lr    = (amo_op == AMO_LR);
-    d.is_amo_swap  = (amo_op == AMO_SWAP);
     d.is_amo_rmw   = d.cls.is_amo && !d.is_amo_lr && !d.cls.is_amo_sc;
     d.is_plain_st  = (t == INST_STORE);
-    d.std_clr_src1 = d.is_plain_st || d.cls.is_amo_sc;
     d.has_int      = d.cls.to_int && !me_elim;
     case (t)
       INST_MUL:        d.int_op = UOP_MUL;
@@ -338,7 +342,7 @@ package dis_pkg;
     if (d.has_int || d.cls.to_br || d.cls.is_load || d.cls.to_fp) d.expect_mask = d.expect_mask | CPLT_G0;
     if (d.cls.is_store) d.expect_mask = d.expect_mask | CPLT_G1;
     if (d.cls.is_store) d.expect_mask = d.expect_mask | CPLT_G2;
-    if (d.cls.is_amo_sc) d.expect_mask = CPLT_G0 | CPLT_G2;
+    if (d.cls.is_amo && !d.is_amo_lr) d.expect_mask = CPLT_G0 | CPLT_G2;
     return d;
   endfunction
 

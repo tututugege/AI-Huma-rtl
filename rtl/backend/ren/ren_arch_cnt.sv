@@ -46,7 +46,8 @@ module ren_arch_cnt
       port_preg[C + k] = old_preg[k];
     end
     for (int i = 0; i < NP; i++) begin
-      port_valid[i] = port_en[i] && (port_preg[i] < preg_t'(PRF_NUM));
+      // p == 0 is permanently owned by x0 and never reclaimed; skip tracking it so cnt_q[p!=0] <= 31 fits in 5b
+      port_valid[i] = port_en[i] && (port_preg[i] != '0) && (port_preg[i] < preg_t'(PRF_NUM));
       eq[i][i]      = 1'b1;
       for (int j = i + 1; j < NP; j++) begin
         eq[i][j] = (port_preg[i] == port_preg[j]);
@@ -72,10 +73,11 @@ module ren_arch_cnt
     ttg_popcount #(.N(C)) u_dec (.bits(dec_hit), .count(n_dec));
     // cnt_q[p] + n_inc - n_dec == 0  <=>  (n_dec >= n_inc) & (cnt_q[p] == n_dec - n_inc)
     assign net_dec = n_dec - n_inc;
-    assign free[k] = reclaim[k] & (n_dec >= n_inc) & (cnt_q[old_preg[k][IW-1:0]] == cnt_t'(net_dec));
+    assign free[k] = reclaim[k] & (old_preg[k] != '0) & (n_dec >= n_inc) &
+                     (cnt_q[old_preg[k][IW-1:0]] == cnt_t'(net_dec));
 `ifndef SYNTHESIS
     assert property (@(posedge clk) disable iff (!rst_n)
-      reclaim[k] |-> ((AW'(cnt_q[old_preg[k][IW-1:0]]) + AW'(n_inc)) >= AW'(n_dec)))
+      (reclaim[k] && (old_preg[k] != '0)) |-> ((AW'(cnt_q[old_preg[k][IW-1:0]]) + AW'(n_inc)) >= AW'(n_dec)))
       else $error("[ren_arch_cnt] underflow on slot %0d old_preg=%0d cnt=%0d inc=%0d dec=%0d",
                   k, old_preg[k], cnt_q[old_preg[k][IW-1:0]], n_inc, n_dec);
     assert property (@(posedge clk) disable iff (!rst_n)
@@ -111,6 +113,12 @@ module ren_arch_cnt
     end
     assign upd_en[i]  = port_valid[i] && !dup_older && (n_inc != n_dec);
     assign upd_val[i] = cnt_t'(AW'(cnt_q[port_preg[i][IW-1:0]]) + AW'(n_inc) - AW'(n_dec));
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n)
+      upd_en[i] |-> ((AW'(cnt_q[port_preg[i][IW-1:0]]) + AW'(n_inc) - AW'(n_dec)) < AW'(RAT_NUM)))
+      else $error("[ren_arch_cnt] overflow on port %0d preg=%0d cnt=%0d inc=%0d dec=%0d",
+                  i, port_preg[i], cnt_q[port_preg[i][IW-1:0]], n_inc, n_dec);
+`endif
     for (genvar d = 0; d < LO_N; d++) begin : g_dlo
       assign dec_lo[i][d] = upd_en[i] & (port_preg[i][LO_W-1:0] == LO_W'(d));
     end

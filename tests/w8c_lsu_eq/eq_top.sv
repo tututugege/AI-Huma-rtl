@@ -221,6 +221,9 @@ module eq_top
     .sq(wb_sq), .alive_w(wb_alive), .head_ge_q(wb_head_ge),
     .rsv_valid(wb_rsv_v), .rsv_addr(wb_rsv_addr),
     .fpu_due_now_bank(wb_fpu_due_now_bank),
+    .amo_wb_v(1'b0), .amo_wb_stq('0), .amo_wb_pf(1'b0), .amo_wb_ma(1'b0),
+    .amo_wb_dest_en(1'b0), .amo_wb_dest('0), .amo_wb_rob('0), .amo_wb_rob_flag(1'b0),
+    .amo_wb_vaddr('0), .amo_wb_old('0),
     .wb_go(d_wb_go), .wb_go_s(d_wb_go_s), .sc_go(d_sc_go),
     .wp_acc(d_wp_acc), .wp_oh(d_wp_oh),
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
@@ -337,7 +340,9 @@ module eq_top
   lp_stq_ent #(.IDX(3)) u_dut_stent (
     .clk, .rst_n, .rb_flush(1'b0), .cm_go(1'b0), .mm_done(1'b0),
     .wb_go(1'b0), .sc_go(1'b0), .rsv_valid(1'b0), .rsv_addr('0),
-    .sdw(st_sdw), .sta(st_sta), .sd_acc(st_sd_acc), .sa_acc(st_sa_acc),
+    .sdw(st_sdw), .sta(st_sta),
+    .amo_mask(1'b0), .amo_wr_v(1'b0), .amo_wr_data('0),
+    .sd_acc(st_sd_acc), .sa_acc(st_sa_acc),
     .tl_tgt(st_tl_tgt), .tl_miss('0), .tl(st_tl),
     .al_v(st_al_v), .al_d(st_al_d), .win13(1'b0), .dr_mmio(1'b0), .d_elig(st_d_elig),
     .srp_take(1'b0), .q_o(st_q_o), .vw(st_vw), .trp_v(st_trp_v)

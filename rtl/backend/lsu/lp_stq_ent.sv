@@ -23,9 +23,12 @@ module lp_stq_ent
   input  logic                sc_go,             // an SC (not faulting) is written back: verdict from the reservation
   input  logic                rsv_valid,
   input  logic [PA_BITS-1:0]  rsv_addr,
-  // P6 STD / STA
+  // P6 STD / STA + lp_amo mask / post-ALU data write
   input  lp_std_t             sdw [NSD],
   input  lp_agu_st_t          sta [NST],
+  input  logic                amo_mask,          // active lp_amo entry: suppress raw STD capture and normal wbp
+  input  logic                amo_wr_v,          // lp_amo AMO_COMP writes post-ALU new_val into data_q/data_v_q
+  input  logic [XLEN_BITS-1:0] amo_wr_data,
   output logic                sd_acc,
   output logic [NST-1:0]      sa_acc,
   // P8 DTLB result of the STA slots
@@ -138,7 +141,7 @@ module lp_stq_ent
     std_s = '0;
     sta_s = '0;
     for (int k = 0; k < NSD; k++) begin
-      sd_hit[k] = sdw[k].v && sdw[k].stq == SQW'(IDX) && sdw[k].rob_idx == rob_idx_q &&
+      sd_hit[k] = !amo_mask && sdw[k].v && sdw[k].stq == SQW'(IDX) && sdw[k].rob_idx == rob_idx_q &&
                   sdw[k].rob_flag == rob_flag_q;
       if (sd_hit[k]) std_s = sdw[k];
     end
@@ -158,9 +161,9 @@ module lp_stq_ent
   end
 
   always_comb begin
-    data_v6 = data_v_q | sd_acc;
-    data6   = sd_acc ? std_s.data : data_q;
-    wbp6    = wbp5 | (sd_acc && pa_v_q && !wbp5 && !wbd5);
+    data_v6 = data_v_q | sd_acc | amo_wr_v;
+    data6   = amo_wr_v ? amo_wr_data : (sd_acc ? std_s.data : data_q);
+    wbp6    = wbp5 | (!amo_mask && sd_acc && pa_v_q && !wbp5 && !wbd5);
     va6     = va_v_q | sa_any;
     va_hi6  = sa_any ? sta_s.vaddr[38:12] : va_hi_q;
     voff6   = sa_any ? sta_s.vaddr[11:0]  : off_q;
@@ -171,8 +174,8 @@ module lp_stq_ent
     pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
 
     // Pre-DTLB enables & tl_tgt-selected PPN (early from s1_stq_oh & local FF state)
-    can_wbp_hit   = data_v6 && !wbp6 && !wbd5;
-    can_wbp_pf    = !wbp6 && !wbd5;
+    can_wbp_hit   = !amo_mask && data_v6 && !wbp6 && !wbd5;
+    can_wbp_pf    = !amo_mask && !wbp6 && !wbd5;
     en_wbp_hit    = tl_tgt & {NST{can_wbp_hit}};
     en_wbp_pf     = tl_tgt & {NST{can_wbp_pf}};
     tl_pa_hi_mux  = '0;

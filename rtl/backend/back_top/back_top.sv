@@ -315,6 +315,8 @@ module back_top
   logic [DECODE_WIDTH-1:0]       dis2lsu_rob_flag;
   logic [ROB_IDX_WIDTH-1:0]      dis2lsu_rob_idx [DECODE_WIDTH];
   logic [LSU_MDP_BITS-1:0]       dis2lsu_stq_mdp [DECODE_WIDTH];
+  logic                          dis2lsu_amo_rmw;
+  logic [4:0]                    dis2lsu_amo_op;
 
   // ---- isu -> prf / dispatch ----
   logic [IQ_READY_NUM_WIDTH-1:0] iss2dis_ready_num [dis_pkg::IQ_NUM];
@@ -355,7 +357,6 @@ module back_top
   logic [N_INT_RD-1:0]           rr_rf_req_valid;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
   logic [ALU_NUM-1:0]            rr_pair_eq;
-  logic                          rr_std0_borrow;
   logic [FP_WB_D_N-1:0]          wb_fp_d_valid;
   logic [FP_W-1:0]               wb_fp_d_preg [FP_WB_D_N];
   logic [FP_RD_TOT*FP_RD_LO_N-1:0]       rr_fp_bank_rd_lo;
@@ -511,6 +512,9 @@ module back_top
   logic [PRF_IDX_WIDTH-1:0]      rvfi_rd_preg  [COMMIT_WIDTH];
   logic [XLEN_BITS-1:0]          rvfi_rd_rdata [COMMIT_WIDTH];
   logic [XLEN_BITS-1:0]          rvfi_csr_regs [csr_pkg::NREG];
+  logic                          rvfi_amo_wr_v;
+  logic [ROB_IDX_WIDTH-1:0]      rvfi_amo_rob_idx;
+  logic [XLEN_BITS-1:0]          rvfi_amo_wdata;
 `endif
 `endif
 
@@ -617,6 +621,7 @@ module back_top
     .dis2iss_req_valid(dis2iss_req_valid), .dis2iss_req_uop(dis2iss_req_uop),
     .dis2lsu_alloc_req(dis2lsu_alloc_req), .dis2lsu_rob_idx(dis2lsu_rob_idx), .dis2lsu_rob_flag(dis2lsu_rob_flag),
     .dis2lsu_stq_mdp(dis2lsu_stq_mdp),
+    .dis2lsu_amo_rmw(dis2lsu_amo_rmw), .dis2lsu_amo_op(dis2lsu_amo_op),
     .dis2lsu_ldq_alloc_req(dis2lsu_ldq_alloc_req), .dis2lsu_ldq_idx(dis2lsu_ldq_idx),
     .dis2lsu_ldq_rob_idx(dis2lsu_ldq_rob_idx), .dis2lsu_ldq_rob_flag(dis2lsu_ldq_rob_flag),
     .dis2lsu_ldq_mdp(dis2lsu_ldq_mdp), .dis2lsu_ldq_pc(dis2lsu_ldq_pc)
@@ -689,7 +694,7 @@ module back_top
     .rr_src3_lsubyp(rr_src3_lsubyp),
     .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
     .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
-    .rr_pair_eq(rr_pair_eq), .rr_std0_borrow(rr_std0_borrow),
+    .rr_pair_eq(rr_pair_eq),
     .rr_fp_bank_rd_lo(rr_fp_bank_rd_lo), .rr_fp_bank_rd_hi(rr_fp_bank_rd_hi),
     .rr_fp_rd_sel(rr_fp_rd_sel), .rr_fp_rf_cancel(rr_fp_rf_cancel),
     .rr_fp_rf_req_valid(rr_fp_rf_req_valid)
@@ -711,7 +716,7 @@ module back_top
     .iss2prf_src3_lsubyp(rr_src3_lsubyp),
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
-    .iss2prf_pair_eq(rr_pair_eq), .iss2prf_std0_borrow(rr_std0_borrow),
+    .iss2prf_pair_eq(rr_pair_eq),
     .iss2prf_fp_bank_rd_lo(rr_fp_bank_rd_lo), .iss2prf_fp_bank_rd_hi(rr_fp_bank_rd_hi),
     .iss2prf_fp_rd_sel(rr_fp_rd_sel), .iss2prf_fp_rf_cancel(rr_fp_rf_cancel),
     .iss2prf_fp_rf_req_valid(rr_fp_rf_req_valid),
@@ -948,6 +953,7 @@ module back_top
     .dis2lsu_ldq_mdp(dis2lsu_ldq_mdp), .dis2lsu_ldq_pc(dis2lsu_ldq_pc),
     .dis2lsu_ldq_rob_idx(dis2lsu_ldq_rob_idx), .dis2lsu_rob_flag(dis2lsu_rob_flag), .dis2lsu_rob_idx(dis2lsu_rob_idx),
     .dis2lsu_stq_mdp(dis2lsu_stq_mdp),
+    .dis2lsu_amo_rmw(dis2lsu_amo_rmw), .dis2lsu_amo_op(dis2lsu_amo_op),
     .mmu2lsu_resp_entry_idx(mmu2lsu_resp_entry_idx), .mmu2lsu_resp_paddr(mmu2lsu_resp_paddr),
     .mmu2lsu_resp_paddr_p1(mmu2lsu_resp_paddr_p1), .mmu2lsu_resp_paddr_m1(mmu2lsu_resp_paddr_m1),
     .mmu2lsu_resp_mmio(mmu2lsu_resp_mmio), .mmu2lsu_resp_pa_ovf(mmu2lsu_resp_pa_ovf),
@@ -1034,6 +1040,12 @@ module back_top
     .lsu2dcache_store_ports_req_id(lsu2dcache_store_ports_req_id),
     .lsu2mmu_req_valid(lsu2mmu_req_valid), .lsu2mmu_req_vaddr(lsu2mmu_req_vaddr),
     .lsu2mmu_req_entry_idx(lsu2mmu_req_entry_idx), .lsu2mmu_req_is_store(lsu2mmu_req_is_store)
+`ifdef RVFI
+`ifndef SYNTHESIS
+    ,
+    .rvfi_amo_wr_v(rvfi_amo_wr_v), .rvfi_amo_rob_idx(rvfi_amo_rob_idx), .rvfi_amo_wdata(rvfi_amo_wdata)
+`endif
+`endif
   );
 
   // ================= glue
@@ -1070,6 +1082,7 @@ module back_top
     .lsu2exe_wb_uop_result(lsu2exe_wb_uop_result),
     .exe2lsu_sdu_req_valid(exe2lsu_sdu_req_valid), .exe2lsu_sdu_req_uop_rob_idx(exe2lsu_sdu_req_uop_rob_idx),
     .exe2lsu_sdu_req_uop_result(exe2lsu_sdu_req_uop_result),
+    .amo_stq_wr_v(rvfi_amo_wr_v), .amo_stq_rob_idx(rvfi_amo_rob_idx), .amo_stq_wdata(rvfi_amo_wdata),
     .rob_commit_valid(rob_commit_valid), .rob_commit_uop_rob_idx(rob_commit_uop_rob_idx),
     .rob_commit_uop_dest_areg(rob_commit_uop_dest_areg), .rob_commit_uop_dest_en(rob_commit_uop_dest_en),
     .rob_commit_uop_dest_fp(rob_commit_uop_dest_fp), .ren_commit_dest_preg(ren_commit_dest_preg),

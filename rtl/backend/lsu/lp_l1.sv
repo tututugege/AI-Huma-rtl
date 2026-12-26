@@ -31,6 +31,7 @@ module lp_l1
   input  logic [SQW-1:0]      srp_stq,
   input  logic                srp_ok,           // the srp store is alive, has an address, no translation and no fault
   input  logic [XLEN_BITS-1:0]         srp_vaddr,
+  input  logic                amo_want_dcl0,    // lp_amo wants idle DCache load slot 0 (blocks replays from slot 0)
   // DTLB: one port per physical AGU (LSU_AGU_COUNT); a request is on the port of its AGU, a replay on the free port it
   // took
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
@@ -170,7 +171,7 @@ module lp_l1
     for (int i = 0; i < NLD; i++) used_new[i] = ag[i].occ;
     for (int k = 0; k < NST; k++) if (sa[k].occ) used_new[st_phys(k)] = 1'b1;
     free_l = ~used_new[NLD-1:0];
-    for (int i = 0; i < NLD; i++) free_s[i] = !ag[i].occ;
+    for (int i = 0; i < NLD; i++) free_s[i] = !ag[i].occ && !((i == 0) && amo_want_dcl0);
 
     s_ge   = unary_ge4(free_s);
     p_ge   = unary_ge4(free_l);

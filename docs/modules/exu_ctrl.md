@@ -9,6 +9,9 @@ depth: 17 层（rtl/be-wake-byp-opt，20,037 单元，已删除 31 路 `exe2prf_
 
 # exu_ctrl 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 `SDU` AMO 控制/数据通道与 `slot_q[11..12].src1_rdata`）**：
+> - `exu_ctrl.sv`、`exu_ctrl_fu_out.sv`、`exu.sv` 彻底删除 `exu2fu_sdu_{is_atomic, func7, amo_w, src1_rdata}` 端口与连线，仅保留 `exu2fu_sdu_src2_rdata`（SDU 纯直通 store 数据），减少 `exu_ctrl_slot` 与 `exu_ctrl_fu_out` 冗余寄存器与连线。
+
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `4B×2W_sh_2fpu` 纯 FF `FMISC`/`I2F` `due_next` 导出）**：
 > - `exu_ctrl.sv` 直接从 `exu_ctrl_slot` 已寄存的 `fu_occ` 与 `slot_q` 导出 5 路纯 FF 信号 `fp_slot_due_next_v[4:0]` / `fp_slot_due_next_bank[4:0]`（覆盖 2 拍 `I2F` 口 2/3 与 `FMISC` 口 13/14/15 中 `dest_en && dest_preg[8]` 的 FP 写回指令），零新增触发器、不受当前拍 `flush`/`mispred` 门控，供 `exu.sv` 汇总 `exu_fpu_due_next_bank[4]` 给 `lsu`。
 
@@ -173,6 +176,7 @@ RTL 与模型保持一致的细节：
 `ISSUE_WIDTH`、`TOTAL_FU_COUNT`、`ALU_NUM`、`BRU_NUM`、`LSU_LDU_COUNT`、`LSU_STA_COUNT`、`LSU_SDU_COUNT`、`LSU_AGU_COUNT`、`LSU_LOAD_WB_WIDTH`、`IQ_*_PORT_BASE`、`FPRF_NUM`（F/D 总是有，`ttg_cfg_pkg`）；`N_MC`、`N_FPU`、`CSR_FU`、`CSR_PORT`（`exu_ctrl_pkg`）；口能力表 `issue_port_cap()`（`dis_pkg`，手写）。没有运行时开关。
 
 ## 10. 变更记录
+- 2026-12-26（`rtl/lp-amo`，Candidate 2）：`exu_ctrl.sv` / `exu_ctrl_fu_out.sv` / `exu.sv` 删除 `exu2fu_sdu_{is_atomic, func7, amo_w, src1_rdata}`，SDU 仅透传 `src2_rdata`。
 - 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展）：`exu_ctrl_pkg.sv`（`xc_lsu_wb_t.is_h`）、`exu_ctrl.sv`（新增 4-bit 端口 `lsu2exe_wb_uop_is_h`）与 `exu_ctrl_wb_prf.sv` 透传半精度加载标识 `is_h` 至 `fp_pkg::fp_load_data(result, is_w, is_h)` 完成 `flh` 16-bit NaN-boxing。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `4B×2W_sh_2fpu`）：`exu_ctrl.sv` 导出纯 FF 5 路 `fp_slot_due_next_v/bank`（`I2F` 口 2/3 + `FMISC` 口 13/14/15 的寄存 `fu_occ && slot_q.dest_en && slot_q.dest_preg[8]`）供 `exu.sv` 汇总 `exu_fpu_due_next_bank[4]`。
 - 2026-12-25（`rtl/w75b-alu-byp`，Wave 7.5 W7.5-B，严格 0-cycle）：`exu_ctrl_slot.sv` 删除冗余 `fu_match_q`/`valid_q` 与 `slot_q` 保持 mux（Port 0..3 `src1_rdata` 及 Port 6..12 操作数零门直入 `slot_q/D`，加 SVA 护航）；`exu_ctrl_csr_req.sv` 输出无 kill 门控的 `re_occ`；`exu_ctrl_wb_prf.sv` 与 `exu_ctrl.sv` 将 `exe2prf[0..5].result` 改为无 `flush`/`mispred` 门控的单级末级 2:1 `other_any ? other_res : fu_alu_result[p]`（带 `always_ff` 有效写回逐位等价 SVA），同步删除 `exu_ctrl_port_arb` 在 INT 口上的死结果树；`doc_lint=0`、`lint=0`（42 目录 + `lint_chip` + `lint_soc`）、8T `fm_gate` 82/82 PASS（0 周期差）；12nm Tier-2c `exu`（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）：WNS `−0.51 → −0.47 ns`、r2r `−0.45 → −0.44 ns`、TNS `−3675.57 → −3459.41 ns`、面积 `55,804 → 54,795 µm²`（−1.81%）、DRC `0/0/0`。

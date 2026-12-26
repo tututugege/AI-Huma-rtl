@@ -83,7 +83,6 @@ package rob_pkg;
     logic                     pf_store;
     logic                     ma_load;
     logic                     ma_store;
-    logic                     sta_clr_load;  // STA fault: drop pf_load/ma_load on AMO pf_store/ma_store
     logic                     illegal;
     logic                     sets_flush;    // pre-reduced pf_inst|pf_load|pf_store|ma_load|ma_store|illegal
     logic [4:0]               fflags;
@@ -172,18 +171,14 @@ package rob_pkg;
   function automatic rob_event_t rob_make_event(input rob_wb_t wb, input logic is_ld, input logic is_sta,
                                                 input logic [CPLT_W-1:0] cplt_bit);
     rob_event_t ev;
-    logic has_mem_fault;
     logic mem_port;
-    has_mem_fault = wb.pf_inst | wb.pf_load | wb.pf_store | wb.ma_load | wb.ma_store;
     mem_port = is_ld | is_sta;
-    // Faulting AMO RMW load never wakes dest_preg, so its dependent STD (G2) cannot issue; clear G2 as well.
-    ev.cplt_bit = cplt_bit | ((is_ld & (wb.pf_load | wb.ma_load)) ? CPLT_G2 : '0);
+    ev.cplt_bit = cplt_bit;
     ev.pf_inst = mem_port & wb.pf_inst;
     ev.pf_load = mem_port & wb.pf_load;
     ev.pf_store = mem_port & wb.pf_store;
     ev.ma_load = mem_port & wb.ma_load;
     ev.ma_store = mem_port & wb.ma_store;
-    ev.sta_clr_load = is_sta & has_mem_fault;
     ev.illegal = wb.illegal;
     ev.sets_flush = ev.pf_inst | ev.pf_load | ev.pf_store | ev.ma_load | ev.ma_store | ev.illegal;
     ev.fflags = wb.fflags;
@@ -204,10 +199,6 @@ package rob_pkg;
     // traps flush the younger instructions, so a stale FS can only be seen by instructions that are discarded)
     nxt.illegal_inst = cur.illegal_inst | ev.illegal | (cur.fs_need & ev.fs_off);
     nxt.fflags = cur.fflags | ev.fflags;
-    if (ev.sta_clr_load && (nxt.pf_store || nxt.ma_store)) begin
-      nxt.pf_load = 1'b0;
-      nxt.ma_load = 1'b0;
-    end
     return nxt;
   endfunction
 

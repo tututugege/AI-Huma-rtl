@@ -30,6 +30,8 @@ module lsu
   input  logic [ROB_IDX_WIDTH-1:0] dis2lsu_rob_idx [DECODE_WIDTH],
   input  logic [DECODE_WIDTH-1:0] dis2lsu_rob_flag,
   input  logic [LSU_MDP_BITS-1:0] dis2lsu_stq_mdp [DECODE_WIDTH],
+  input  logic                    dis2lsu_amo_rmw,
+  input  logic [4:0]              dis2lsu_amo_op,
   input  logic [DECODE_WIDTH-1:0] dis2lsu_ldq_alloc_req,
   input  logic [5:0] dis2lsu_ldq_idx [DECODE_WIDTH],
   input  logic [ROB_IDX_WIDTH-1:0] dis2lsu_ldq_rob_idx [DECODE_WIDTH],
@@ -139,6 +141,14 @@ module lsu
   output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
   output logic dtlb_pf_page_set,
   output logic [26:0] dtlb_pf_page_vpn
+`ifdef RVFI
+`ifndef SYNTHESIS
+  ,
+  output logic                    rvfi_amo_wr_v,
+  output logic [ROB_IDX_WIDTH-1:0] rvfi_amo_rob_idx,
+  output logic [XLEN_BITS-1:0]    rvfi_amo_wdata
+`endif
+`endif
 );
 
   // ---- struct packing of the flat ports ----
@@ -230,7 +240,8 @@ module lsu
     .rb_head_rob_idx(rob_bcast_head_rob_idx), .rb_hi_valid(rob_bcast_head_incomplete_valid),
     .rb_hi_rob_idx(rob_bcast_head_incomplete_rob_idx), .dec_mispred(dec_bcast_mispred),
     .dec_rob_idx(dec_bcast_redirect_rob_idx), .dec_rob_flag(dec_bcast_redirect_rob_flag),
-    .dis_ld(dis_ld), .dis_st(dis_st), .sdw(std_w), .agl(agl), .ags(ags),
+    .dis_ld(dis_ld), .dis_st(dis_st), .dis_amo_rmw(dis2lsu_amo_rmw), .dis_amo_op(dis2lsu_amo_op),
+    .sdw(std_w), .agl(agl), .ags(ags),
     .rr_ld_ldq_idx(rr_ld_ldq_idx), .rr_ld_rob_idx(rr_ld_rob_idx), .rr_ld_rob_flag(rr_ld_rob_flag),
     .fpu_due_now_bank(exu_fpu_due_now_bank), .fpu_due_next_bank(exu_fpu_due_next_bank),
     .periph_is_mmio(peripheral_resp_is_mmio), .periph_rdata(peripheral_resp_mmio_rdata),
@@ -276,7 +287,14 @@ module lsu
     .dcs_req_id_o(lsu2dcache_store_ports_req_id),
     .mmu_req_valid(lsu2mmu_req_valid), .mmu_req_vaddr(lsu2mmu_req_vaddr), .mmu_req_idx(lsu2mmu_req_entry_idx),
     .mmu_req_st(lsu2mmu_req_is_store), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn);
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn
+`ifdef RVFI
+`ifndef SYNTHESIS
+    ,
+    .rvfi_amo_wr_v(rvfi_amo_wr_v), .rvfi_amo_rob_idx(rvfi_amo_rob_idx), .rvfi_amo_wdata(rvfi_amo_wdata)
+`endif
+`endif
+  );
 
   for (genvar i = 0; i < NLD; i++) begin : g_dcl
     assign lsu2dcache_load_ports_valid[i] = dcl_req_valid_w[i];

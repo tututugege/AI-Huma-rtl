@@ -38,6 +38,10 @@ module lp_stq
   // P13 / P14
   input  logic [SQ-1:0]         dr_mmio,
   input  logic [SQ-1:0]         srp_take,
+  // lp_amo active STQ entry mask & post-ALU store-data writeback
+  input  logic [SQ-1:0]         amo_stq_mask,
+  input  logic                  amo_stq_wr_v,
+  input  logic [XLEN_BITS-1:0]  amo_stq_wr_data,
   // views
   output lp_stq_t               sq [SQ],
   output lp_stq_nc_t            sq_nc,
@@ -142,7 +146,9 @@ module lp_stq
       .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush),
       .cm_go(cm_go[j]), .mm_done(mm_done && mm_idx == SQW'(j)),
       .wb_go(wb_go_s[j]), .sc_go(sc_go[j]), .rsv_valid(rsv_valid), .rsv_addr(rsv_addr),
-      .sdw(sdw), .sta(ags), .sd_acc(sd_acc[j]), .sa_acc(sa_acc_e[j]),
+      .sdw(sdw), .sta(ags),
+      .amo_mask(amo_stq_mask[j]), .amo_wr_v(amo_stq_wr_v && amo_stq_mask[j]), .amo_wr_data(amo_stq_wr_data),
+      .sd_acc(sd_acc[j]), .sa_acc(sa_acc_e[j]),
       .tl_tgt(tl_tgt_oh), .tl_miss(tl_s_miss), .tl(tl_s),
       .al_v(al_v[j]), .al_d(al_d),
       .win13(win13[j]), .dr_mmio(dr_mmio[j]),

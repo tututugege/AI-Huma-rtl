@@ -32,7 +32,6 @@ module prf
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: pair_eq[1:0] unused (PRE_PAIR_MASK=6'b111100 skips late p4/p5)
   input  logic [ALU_NUM-1:0]            iss2prf_pair_eq,
   /* verilator lint_on UNUSEDSIGNAL */
-  input  logic                          iss2prf_std0_borrow,
   // EXP-121: registered ISS pre-arbitrated 2B x 4R FP PRF wordlines, selects & pure-FF cancels
   input  logic [FPRF_RD_BANK_NUM*FPRF_RD_BANK_PORTS*8-1:0]  iss2prf_fp_bank_rd_lo,
   input  logic [FPRF_RD_BANK_NUM*FPRF_RD_BANK_PORTS*(((FPRF_NUM/FPRF_RD_BANK_NUM)+7)/8)-1:0] iss2prf_fp_bank_rd_hi,
@@ -184,11 +183,6 @@ module prf
   assign prf2exe_valid   = iss2prf_valid & ~prf2iss_rf_cancel;
   assign prf2exe_csr_idx = iss2prf_uop[IQ_ALU_PORT_BASE].csr_idx;
 
-  // STD0 AMO RMW src1 borrows STD1's INT read port + prf_bypass (pure FF pre-registered in iss_rr_reg)
-  localparam int R_STD1 = int_rd_idx(1, IQ_STD_PORT_BASE + 1);
-  logic std0_borrow_s1;
-  assign std0_borrow_s1 = iss2prf_std0_borrow;
-
   for (genvar i = 0; i < NIP; i++) begin : g_lane
     if (int_rd_need(0, i)) begin : g_own_s1
       localparam int R0 = int_rd_idx(0, i);
@@ -200,32 +194,19 @@ module prf
       assign int_rd_wbbyp[R0]  = iss2prf_src1_wbbyp[i];
       assign src1_rdata[i]     = int_rdata[R0];
       assign lane_src1[i]      = src1_rdata[i];
-    end else if (i == IQ_STD_PORT_BASE) begin : g_std0_s1
-      assign src1_rdata[i]   = std0_borrow_s1 ? int_rdata[R_STD1] : '0;
-      assign lane_src1[i]    = src1_rdata[i];
     end else begin : g_no_s1
       assign src1_rdata[i]   = '0;
       assign lane_src1[i]    = '0;
     end
     if (int_rd_need(1, i)) begin : g_own_s2
       localparam int R1 = int_rd_idx(1, i);
-      if (i == IQ_STD_PORT_BASE + 1) begin : g_std1_share
-        assign int_rd_raw_v[R1]  = std0_borrow_s1 ? 1'b1 : iss2prf_raw_valid[i];
-        assign int_rd_en[R1]     = std0_borrow_s1 ? 1'b1 : iss2prf_uop[i].src2_en;
-        assign int_rd_preg[R1]   = std0_borrow_s1 ? iss2prf_uop[IQ_STD_PORT_BASE].src1_preg : iss2prf_uop[i].src2_preg;
-        assign int_rd_byp[R1]    = std0_borrow_s1 ? iss2prf_src1_byp[IQ_STD_PORT_BASE]      : iss2prf_src2_byp[i];
-        assign int_rd_lsubyp[R1] = std0_borrow_s1 ? iss2prf_src1_lsubyp[IQ_STD_PORT_BASE]   : iss2prf_src2_lsubyp[i];
-        assign int_rd_wbbyp[R1]  = std0_borrow_s1 ? iss2prf_src1_wbbyp[IQ_STD_PORT_BASE]    : iss2prf_src2_wbbyp[i];
-        assign src2_rdata[i]     = int_rdata[R1];
-      end else begin : g_std_other
-        assign int_rd_raw_v[R1]  = iss2prf_raw_valid[i];
-        assign int_rd_en[R1]     = iss2prf_uop[i].src2_en;
-        assign int_rd_preg[R1]   = iss2prf_uop[i].src2_preg;
-        assign int_rd_byp[R1]    = iss2prf_src2_byp[i];
-        assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
-        assign int_rd_wbbyp[R1]  = iss2prf_src2_wbbyp[i];
-        assign src2_rdata[i]     = int_rdata[R1];
-      end
+      assign int_rd_raw_v[R1]  = iss2prf_raw_valid[i];
+      assign int_rd_en[R1]     = iss2prf_uop[i].src2_en;
+      assign int_rd_preg[R1]   = iss2prf_uop[i].src2_preg;
+      assign int_rd_byp[R1]    = iss2prf_src2_byp[i];
+      assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
+      assign int_rd_wbbyp[R1]  = iss2prf_src2_wbbyp[i];
+      assign src2_rdata[i]     = int_rdata[R1];
     end else begin : g_no_s2
       assign src2_rdata[i]   = '0;
     end
@@ -387,14 +368,9 @@ module prf
       assign prf2iss_rf_cancel[p] = 1'b0;
     end else if (lane_is_fp(p)) begin : g_fp
       assign prf2iss_rf_cancel[p] = !rob_bcast_flush && iss2prf_fp_rf_cancel[p];
-    end else if (p == IQ_STD_PORT_BASE) begin : g_std0
+    end else if (lane_is_std(p)) begin : g_std
       localparam int RS2 = int_rd_idx(1, p);
-      assign prf2iss_rf_cancel[p] = !rob_bcast_flush &&
-                                    (!rf_req_ok[RS2] || (std0_borrow_s1 && !rf_req_ok[R_STD1]) ||
-                                     iss2prf_fp_rf_cancel[p]);
-    end else if (p == IQ_STD_PORT_BASE + 1) begin : g_std1
-      assign prf2iss_rf_cancel[p] = !rob_bcast_flush &&
-                                    ((!std0_borrow_s1 && !rf_req_ok[R_STD1]) || iss2prf_fp_rf_cancel[p]);
+      assign prf2iss_rf_cancel[p] = !rob_bcast_flush && (!rf_req_ok[RS2] || iss2prf_fp_rf_cancel[p]);
     end else if (int_rd_need(0, p) && int_rd_need(1, p)) begin : g_both
       localparam int R0 = int_rd_idx(0, p);
       localparam int R1 = int_rd_idx(1, p);
@@ -529,28 +505,19 @@ module prf
     end
     for (int p = 0; p < IQ_FP_PORT_BASE; p++) begin
       if (int_rd_need(0, p)) int_rd_live_chk[int_rd_idx(0, p)] = iss2prf_valid[p];
-      if (int_rd_need(1, p)) begin
-        if (p == IQ_STD_PORT_BASE + 1)
-          int_rd_live_chk[R_STD1] = std0_borrow_s1 ? iss2prf_valid[IQ_STD_PORT_BASE] : iss2prf_valid[p];
-        else
-          int_rd_live_chk[int_rd_idx(1, p)] = iss2prf_valid[p];
-      end
+      if (int_rd_need(1, p)) int_rd_live_chk[int_rd_idx(1, p)] = iss2prf_valid[p];
     end
   end
   always_ff @(posedge clk) if (rst_n) begin
-    assert (iss2prf_std0_borrow == (iss2prf_raw_valid[IQ_STD_PORT_BASE] && iss2prf_uop[IQ_STD_PORT_BASE].src1_en))
-      else $error("prf: W7-C pre-reg std0_borrow mismatch");
     for (int k = 0; k < ALU_NUM; k++) begin
       if (PRE_PAIR_MASK[k] && rf_req_valid[2*k] && rf_req_valid[2*k + 1]) begin
         assert (iss2prf_pair_eq[k] == (int_rd_preg_lo[2*k] == int_rd_preg_lo[2*k + 1]))
           else $error("prf: W7-C pre-reg pair_eq[%0d]=%0b mismatch", k, iss2prf_pair_eq[k]);
       end
     end
-    if (std0_borrow_s1 && iss2prf_raw_valid[IQ_STD_PORT_BASE + 1])
-      $error("prf: STD0 AMO src1 borrow collided with active STD1");
-    for (int i = IQ_STD_PORT_BASE + 1; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++)
+    for (int i = IQ_STD_PORT_BASE; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++)
       if (iss2prf_valid[i] && (iss2prf_uop[i].is_atomic || iss2prf_uop[i].src1_en))
-        $error("prf: non-STD0 port %0d issued AMO or src1_en uop", i);
+        $error("prf: STD port %0d issued AMO or src1_en uop", i);
     for (int l = WB_FP_BASE; l < WL - 1; l++)
       if (wb_wen_q[l] && wb_dest_preg_q[l] < PRF_IDX_WIDTH'(FP_TAG_BASE))
         $error("prf: FP lane %0d wrote INT preg %0d", l, wb_dest_preg_q[l]);

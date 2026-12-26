@@ -3,8 +3,8 @@
 
 // Splits one instruction into its micro-ops using pre-decoded static attributes (dis_dec_t).
 // Every instruction yields at most one uop of each kind (INT, LD, STA, STD, BR, FP):
-//   STORE -> STA+STD     JAL/JALR -> single-uop BR(jump)     AMO.LR -> LD     AMO.SC -> STA+STD
-//   AMO.rmw -> LD+STA+STD     BR -> BR     LOAD -> LD     everything else -> one INT uop
+//   STORE -> STA+STD     JAL/JALR -> single-uop BR(jump)     AMO.LR -> LD     AMO.SC / AMO.rmw -> STA+STD
+//   BR -> BR     LOAD -> LD     everything else -> one INT uop
 module dispatch_decompose
   import ttg_cfg_pkg::*;
   import dis_pkg::*;
@@ -22,7 +22,7 @@ module dispatch_decompose
     uop_k[K_INT].op = dec.int_op;
   end
 
-  // ---- K_LD: LOAD, AMO.LR, load half of AMO.rmw ----
+  // ---- K_LD: LOAD, AMO.LR ----
   always_comb begin
     uop_k[K_LD]    = base;
     uop_k[K_LD].op = UOP_LOAD;
@@ -34,23 +34,18 @@ module dispatch_decompose
     uop_k[K_STA]         = base;
     uop_k[K_STA].op      = UOP_STA;
     uop_k[K_STA].src2_en = 1'b0;                           // address uses src1 only
-    if (dec.cls.is_amo) uop_k[K_STA].dest_en = dec.cls.is_amo_sc;  // SC returns its 0/1 on the STA writeback
+    if (!dec.cls.is_amo) uop_k[K_STA].dest_en = 1'b0;      // AMO.SC & AMO.RMW keep dest_en/dest_preg for lp_wb
   end
 
-  // ---- K_STD: data half of STORE / AMO.SC / AMO.rmw ----
+  // ---- K_STD: data half of STORE / AMO.SC / AMO.rmw (pure single-src2, zero src1 dependency) ----
   always_comb begin
-    uop_k[K_STD]    = base;
-    uop_k[K_STD].op = UOP_STD;
-    if (dec.cls.is_amo) begin
-      uop_k[K_STD].is_atomic = 1'b1;
-      uop_k[K_STD].dest_en   = 1'b0;
-    end
-    if (dec.std_clr_src1) uop_k[K_STD].src1_en = 1'b0;
-    if (dec.is_plain_st)  uop_k[K_STD].src2_en = 1'b1;
-    if (dec.is_amo_rmw) begin   // data uop waits for the loaded old value (not for SWAP)
-      uop_k[K_STD].src1_preg = base.dest_preg;
-      uop_k[K_STD].src1_busy = !dec.is_amo_swap;
-    end
+    uop_k[K_STD]           = base;
+    uop_k[K_STD].op        = UOP_STD;
+    uop_k[K_STD].is_atomic = 1'b0;
+    uop_k[K_STD].dest_en   = 1'b0;
+    uop_k[K_STD].src1_en   = 1'b0;
+    uop_k[K_STD].src1_busy = 1'b0;
+    uop_k[K_STD].src2_en   = 1'b1;
   end
 
   // ---- K_BR: conditional branch or single-uop JAL/JALR (keeps dest_en for link value pc + ilen) ----

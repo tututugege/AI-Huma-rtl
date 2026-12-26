@@ -5,18 +5,7 @@ package exu_fu_pkg;
 
   import ttg_cfg_pkg::*;
 
-  // (uop types: dis_pkg::uop_op_e / UOP_TYPE_W, the one definition of base_types.h enum UopType)
-
-  // ---- AMO operations = funct7[6:2] (back-end/include/types.h namespace AmoOp) ----
-  localparam int AMO_W = 5;
-  localparam logic [AMO_W-1:0] AMO_ADD  = AMO_W'(5'b00000);
-  localparam logic [AMO_W-1:0] AMO_XOR  = AMO_W'(5'b00100);
-  localparam logic [AMO_W-1:0] AMO_OR   = AMO_W'(5'b01000);
-  localparam logic [AMO_W-1:0] AMO_AND  = AMO_W'(5'b01100);
-  localparam logic [AMO_W-1:0] AMO_MIN  = AMO_W'(5'b10000);
-  localparam logic [AMO_W-1:0] AMO_MAX  = AMO_W'(5'b10100);
-  localparam logic [AMO_W-1:0] AMO_MINU = AMO_W'(5'b11000);
-  localparam logic [AMO_W-1:0] AMO_MAXU = AMO_W'(5'b11100);
+  // (uop types: dis_pkg::uop_op_e / UOP_TYPE_W; AMO funct7[6:2]: dis_pkg::AMO_*)
 
   // ---- number of instances of the FU kinds that ttg_cfg_pkg does not export (count of ports in
   //      GLOBAL_ISSUE_PORT_CONFIG whose support_mask has OP_MASK_MUL / OP_MASK_DIV: config.h:371-398) ----

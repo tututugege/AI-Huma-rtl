@@ -6,14 +6,14 @@ package ren_pkg;
 
   // InstType encodings and width: dis_pkg (inst_type_e, INST_TYPE_W), the one definition of types.h InstType
   import dis_pkg::INST_TYPE_W, dis_pkg::INST_ADD;
-  // architectural registers 0..ARF_NUM-1 plus one extra RAT entry (index ARF_NUM)
-  localparam int RAT_NUM = ARF_NUM + 1;
+  // standard 32 architectural integer registers 0..ARF_NUM-1 (no pseudo entry)
+  localparam int RAT_NUM = ARF_NUM;
 
   typedef logic [PRF_IDX_WIDTH-1:0] preg_t;
   typedef logic [AREG_IDX_WIDTH-1:0] areg_t;
-  // move elimination: arch_cnt[p] = number of arch_RAT entries naming p (at most RAT_NUM = 33 -> 6 bits, never
-  // overflows)
-  localparam int CNT_W = $clog2(RAT_NUM + 1);
+  // move elimination: arch_cnt[p] = number of arch_RAT entries naming p; p==0 is skipped (x0 permanently owns p0),
+  // so any non-zero preg is named by at most RAT_NUM-1 = 31 entries -> 5 bits never overflows
+  localparam int CNT_W = $clog2(RAT_NUM);
   typedef logic [CNT_W-1:0] cnt_t;
   typedef preg_t [RAT_NUM-1:0] rat_t;
 

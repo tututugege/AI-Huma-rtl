@@ -132,7 +132,7 @@ package ttg_cfg_pkg;
   localparam int IQ_READY_NUM_WIDTH = 7;
   localparam int IQ_LD_READY_NUM_WIDTH = 5;
   localparam int LSU_REPLAY_WAIT_CYCLES = 4;
-  localparam int AREG_IDX_WIDTH = 6;
+  localparam int AREG_IDX_WIDTH = 5;
   localparam int PRF_IDX_WIDTH = 9;
   localparam int ROB_IDX_WIDTH = 8;
   localparam int STQ_IDX_WIDTH = 6;

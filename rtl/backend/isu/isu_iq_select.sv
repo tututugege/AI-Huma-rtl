@@ -6,8 +6,8 @@
 //     100% parallel zero-collision select: O = oldest(N) || L = first_low(N) || H = first_high(N),
 //     p0 = O, p1 = has_two ? (O == L ? H : L) : 0 (has_two = l_v && !|(l_oh & h_oh)).
 //     IQ_LD0/LD1 apply pre-select per-bank ld_budget (0..2) and local ld_head_bypass -> port 0.
-//   - IQ_STD(24) (NP=2): pure parallel dual-ended select (p0 = first_low, p1 = first_high with PORT_NO_AMO
-//     in port_ok[1]), 1-gate same-slot kill (AMO src1_en mutex is applied in isu_iq).
+//   - IQ_STD(24) (NP=2): pure parallel dual-ended select (p0 = first_low, p1 = first_high),
+//     1-gate same-slot kill (both ports are symmetric; AMO.RMW runs post-STQ in LSU lp_amo).
 //   - IQ_INT0 / IQ_INT1 / IQ_FP: unchanged port-by-port select (BR-capable Port 4/5 oldest BR, fallback ALU).
 module isu_iq_select
   import ttg_cfg_pkg::*;
@@ -82,7 +82,7 @@ module isu_iq_select
     assign unused_mem = (^port_ok[1]) ^ h_v_unused;
     /* verilator lint_on UNUSEDSIGNAL */
   end else if (QID == IQ_STD && NP == 2) begin : g_std_dual
-    // IQ_STD(24): pure parallel dual-ended select (p0 = low->high, p1 = high->low with PORT_NO_AMO in port_ok[1])
+    // IQ_STD(24): pure parallel dual-ended select (p0 = low->high, p1 = high->low)
     logic [SIZE-1:0] cand0, cand1, cand1_rev;
     logic [SIZE-1:0] oh0, oh1_rev, oh1;
     logic            v0, v1, same_slot;

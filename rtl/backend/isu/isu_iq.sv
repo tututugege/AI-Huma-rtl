@@ -12,6 +12,7 @@ module isu_iq
   parameter int QID       = 0,   // issue queue number (its ports: isu_pkg iq_port)
   parameter bit AGE_EN    = 1'b0,   // the oldest-on-first-port select (isu_iq_select)
   parameter bit CAP_READY = 1'b1,   // 1: cap ready_num at DW (INT/STD/FP); 0: full 0..SIZE (LD0/LD1/STA)
+  parameter bit HAS_SRC1  = (QID != IQ_STD),
   parameter bit HAS_SRC2  = 1'b1,
   parameter bit HAS_SRC3  = 1'b0,
   parameter bit HAS_CANCEL = 1'b0,
@@ -244,17 +245,15 @@ module isu_iq
   for (genvar p = 0; p < NP; p++) begin : g_pok
     localparam int PP = iq_port(QID, p);
     localparam op_set_t PCAP = port_cap(PP);
-    // Only Port 4/5 (BRU ports) take src1_is_pc; only STD0 takes AMOs; only the last FP port writes INT PRF.
+    // Only Port 4/5 (BRU ports) take src1_is_pc; only the last FP port writes INT PRF.
     localparam bit PORT_NO_PC = (PP >= IQ_ALU_PORT_BASE) && (PP < IQ_ALU_PORT_BASE + ALU_NUM) &&
                                 ((PCAP & MASK_BR) == '0);
-    localparam bit PORT_NO_AMO = (PP > IQ_STD_PORT_BASE) && (PP < IQ_STD_PORT_BASE + LSU_SDU_COUNT);
     localparam bit PORT_NO_F2I = (PP >= IQ_FP_PORT_BASE) && (PP < ISSUE_WIDTH - 1);
     logic [DW-1:0]   enq_cap;
     logic [SIZE-1:0] slot_cap_q;
     for (genvar w = 0; w < DW; w++) begin : g_ecap
       assign enq_cap[w] = |(enq_op_oh[w] & PCAP) &&
                           !(PORT_NO_PC && enq_uop[w].src1_is_pc) &&
-                          !(PORT_NO_AMO && enq_uop[w].is_atomic) &&
                           !(PORT_NO_F2I && enq_uop[w].dest_en && !enq_uop[w].dest_fp);
     end
     for (genvar i = 0; i < SIZE; i++) begin : g_scap
@@ -358,18 +357,6 @@ module isu_iq
     assign slot_fw_bits[i]  = {slot_fw_ok[i], slot_uop[i].dest_preg[INT_W-1:0]};
   end
 
-  // IQ_STD: STD0 AMO RMW (src1_en=1) borrows STD1's single INT read port in PRF, so block STD1 on that cycle.
-  logic std0_amo_s1;
-  if (QID == IQ_STD) begin : g_std0_amo
-    logic [SIZE-1:0] slot_s1en;
-    for (genvar i = 0; i < SIZE; i++) begin : g_s1
-      assign slot_s1en[i] = slot_uop[i].src1_en;
-    end
-    assign std0_amo_s1 = |(sel_onehot[0] & slot_s1en);
-  end else begin : g_nostd0_amo
-    assign std0_amo_s1 = 1'b0;
-  end
-
   logic [SIZE-1:0] granted_by_port [NP];
   for (genvar p = 0; p < NP; p++) begin : g_port
     localparam int PP = iq_port(QID, p);
@@ -429,8 +416,7 @@ module isu_iq
     assign grant_src2_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 4];
     assign grant_src3_lsubyp[p] = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 5];
     assign port_cn            = HAS_CANCEL ? (|(sel_onehot[p] & slot_cn)) : 1'b0;
-    assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn &&
-                                !((QID == IQ_STD) && (p > 0) && std0_amo_s1);
+    assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn;
     assign grant_valid[p]     = cand_valid[p] && gate_ok[p];
     assign granted_by_port[p] = sel_onehot[p] & {SIZE{grant_valid[p]}};
   end
@@ -475,7 +461,7 @@ module isu_iq
   for (genvar w = 0; w < DW; w++) begin : g_enq
     logic [LSU_LDU_COUNT-1:0] h1_l1_eq, h2_l1_eq, h3_l1_eq;
     logic [LSU_LDU_COUNT-1:0] h1_l2_eq, h2_l2_eq, h3_l2_eq;
-    localparam bit HAS_SRC1_W = !((QID == IQ_STD) && (w > 0)); // IQ_STD: only lane 0 (serializing AMO.RMW) uses src1
+    localparam bit HAS_SRC1_W = HAS_SRC1; // IQ_STD has HAS_SRC1=0 across all lanes (AMO.RMW runs post-STQ in LSU)
     assign enq_uop[w] = enq[w].uop;
 
     for (genvar k = 0; k < LSU_LDU_COUNT; k++) begin : g_el_eq
@@ -651,8 +637,8 @@ module isu_iq
   localparam bit HAS_STQ_Q    = IS_MEM_Q || (QID == IQ_STD);
   localparam bit HAS_LDQ_Q    = IS_LD_Q;
   localparam bit HAS_CSR_Q    = (QID == IQ_INT0);
-  localparam bit HAS_ATOMIC_Q = IS_MEM_Q || (QID == IQ_STD);
-  localparam bit HAS_FUNC7_Q  = 1'b1;
+  localparam bit HAS_ATOMIC_Q = IS_MEM_Q;
+  localparam bit HAS_FUNC7_Q  = !IS_LD_Q && (QID != IQ_STD);
   localparam bit HAS_ALU_FL_Q = (QID == IQ_INT0) || (QID == IQ_INT1);
   localparam bit HAS_FP_FL_Q  = (QID == IQ_INT1) || IS_MEM_Q || (QID == IQ_STD) || (QID == IQ_FP);
   localparam int IMM_W_Q      = ((QID == IQ_INT0) || (QID == IQ_INT1)) ? 32
@@ -662,7 +648,7 @@ module isu_iq
 
   isu_iq_store #(
     .SIZE(SIZE), .DW(DW), .NP(NP), .HAS_RF_PARK(1'b1),
-    .HAS_DEST(HAS_DEST_Q), .HAS_SRC2(HAS_SRC2), .HAS_SRC3(HAS_SRC3),
+    .HAS_DEST(HAS_DEST_Q), .HAS_SRC1(HAS_SRC1), .HAS_SRC2(HAS_SRC2), .HAS_SRC3(HAS_SRC3),
     .HAS_FTQ(HAS_FTQ_Q), .HAS_STQ(HAS_STQ_Q), .HAS_LDQ(HAS_LDQ_Q),
     .HAS_CSR(HAS_CSR_Q), .HAS_ATOMIC(HAS_ATOMIC_Q), .HAS_FUNC7(HAS_FUNC7_Q),
     .HAS_ALU_FL(HAS_ALU_FL_Q), .HAS_FP_FL(HAS_FP_FL_Q),

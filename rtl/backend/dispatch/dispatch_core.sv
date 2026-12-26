@@ -44,6 +44,8 @@ module dispatch_core
   output logic [ROB_IDX_WIDTH-1:0]      st_rob_idx  [STQ_PORTS],
   output logic [STQ_PORTS-1:0]          st_rob_flag,
   output logic [LSU_MDP_BITS-1:0]       st_mdp      [STQ_PORTS],
+  output logic                          st_amo_rmw,
+  output logic [4:0]                    st_amo_op,
   output logic [LDQ_PORTS-1:0]          ld_req,
   output logic [LDQ_IDX_WIDTH-1:0]      ld_idx      [LDQ_PORTS],
   output logic [ROB_IDX_WIDTH-1:0]      ld_rob_idx  [LDQ_PORTS],
@@ -72,9 +74,6 @@ module dispatch_core
   logic [NUM_SLOTS-1:0] is_store;
   logic [NUM_SLOTS-1:0] is_csr_like;
   logic [NUM_SLOTS-1:0] is_amo;
-  /* verilator lint_off UNUSEDSIGNAL */  // used by SVA AMO.RMW lane-0 exclusivity check
-  logic [NUM_SLOTS-1:0] is_amo_rmw;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic [NUM_SLOTS-1:0] is_wfi;
 
   always_comb begin
@@ -83,7 +82,6 @@ module dispatch_core
       is_store[i]    = inst_q[i].dec.cls.is_store;
       is_csr_like[i] = inst_q[i].dec.is_csr_like;
       is_amo[i]      = inst_q[i].dec.cls.is_amo;
-      is_amo_rmw[i]  = inst_q[i].dec.is_amo_rmw;
       is_wfi[i]      = inst_q[i].dec.is_wfi;
     end
   end
@@ -306,6 +304,10 @@ module dispatch_core
       inst_pc[i]  = inst_q[i].pc;
     end
   end
+  // AMO.RMW fires exclusively on lane 0 (st_req[0] == 1); pass scalar rmw/op to LSU lp_amo
+  assign st_amo_rmw = dis_fire[0] && inst_q[0].dec.is_amo_rmw;
+  assign st_amo_op  = inst_q[0].func7[6:2];
+
   dispatch_lsu_req u_lsu_req (
     .fire(dis_fire), .st_owner_raw(st_owner_raw), .ld_owner_raw(ld_owner_raw),
     .ldq_alloc_idx(ldq_alloc_idx), .res(res), .mdp(inst_mdp), .pc(inst_pc),
@@ -414,9 +416,9 @@ module dispatch_core
           assert (!inst_valid[i] || inst_valid[i-1])
             else $error("[dispatch_core] non-left-aligned inst_valid=%b", inst_valid);
         end
-        if (dis_fire[i] && is_amo_rmw[i]) begin
-          assert (i == 0 && dis_fire == NUM_SLOTS'(1))
-            else $error("[dispatch_core] AMO.RMW lane %0d fired with dis_fire=%b", i, dis_fire);
+        if (dis_fire[i] && inst_q[i].dec.is_amo_rmw) begin
+          assert (i == 0 && dis_fire == NUM_SLOTS'(1) && st_req == STQ_PORTS'(1))
+            else $error("[dispatch_core] AMO.RMW lane %0d fired with dis_fire=%b st_req=%b", i, dis_fire, st_req);
         end
         // OPT-D3b domain invariants
         if (inst_valid[i] && inst_q[i].src3_en) begin

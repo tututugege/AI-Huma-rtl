@@ -9,6 +9,9 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 
 # exu_fu 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 `sdu.sv` 内 `HAS_AMO` AMO ALU，迁至 LSU `lp_amo`）**：
+> - `sdu.sv` 删除参数 `HAS_AMO` 及 `is_atomic`/`amo_op`/`amo_w`/`src1_rdata` 端口与 64-bit AMO ALU，两路 SDU（口 11/12）均简化为 0 门纯线透传 `result = src2_rdata`（AMO 运算统一迁至 LSU 1 项 Post-STQ 引擎 `lp_amo.sv` 的独立 1 拍 `AMO_COMP` 级）。
+
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `4B×2W_sh_2fpu` 纯 FF `due_now`/`due_next` 与 `FDIV` `wb_next` 导出）**：
 > - `mul_pipe.sv` 导出纯 FF `due_now_v`/`due_now_uop`（`valid_q[STAGES-1]`）与 `due_next_v`/`due_next_uop`（`STAGES >= 2` 时取 `valid_q[STAGES-2]`，否则 0）；`fp_pipe_unit.sv` 透传纯 FF `due_now_fp/bank` 与 `due_next_fp/bank`（仅计 `dest_en && dest_preg[8]`）；
 > - `exu_iter_ctl.sv` 导出纯 FF `due_now_raw`（`busy_q && cnt_q == 0`）与 `due_next_raw`（`busy_q && cnt_q == 1`）；`fp_div_unit.sv` 透传纯 FF `due_now_fp/bank`、`due_next_fp/bank` 及下拍完成旁路信号 `wb_next`/`wb_next_uop`（供 `exu.sv` 生成 `exu_fdiv_byp_next_v/preg` 与 `exu_fpu_due_{now,next}_bank`）。
@@ -84,7 +87,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | ALU | 6（`ALU_NUM`） | `g_alu[i].u_alu` → `alu` | 单周期 | 0..5 |
 | BRU | 2（`BRU_NUM`） | `g_bru[i].u_bru` → `bru` | 单周期 | 4、5（与 ALU 共享） |
 | AGU | 5（`LSU_AGU_COUNT`；2 仅 load、2 共享、1 仅 STA） | `g_agu[i].u_agu` → `agu` | 单周期 | 6..10 |
-| SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu #(.HAS_AMO(i==0))` | 单周期 | 11（`HAS_AMO=1`）、12（`HAS_AMO=0` 纯直通） |
+| SDU | 2（`LSU_SDU_COUNT`） | `g_sdu[i].u_sdu` → `sdu` | 单周期（纯直通） | 11、12 |
 | MUL | 2（`exu_fu_pkg::MUL_NUM`） | `g_mul[i].u_mul` → `mul_unit`（`mul_core` + `mul_pipe`） | 流水线，3 拍 | 0、2 |
 | DIV | 1（`exu_fu_pkg::DIV_NUM`） | `g_div[i].u_div` → `div_unit`（`exu_iter_ctl` + `div_core`） | 迭代，变延迟 3..33 拍（1× Radix-4 Early-out） | 1 |
 | FMA、FMISC、I2F | 2、3、2 | `fp_pipe_unit`（`mul_pipe` + `fp_core`） | 流水线，6、2、2 拍 | 13、14；13、14、15；2、3 |
@@ -103,7 +106,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | ALU | `op`、`func3`、`func7`、`src1_is_pc`、`src2_is_imm`、`is_word`、`pc`、`imm`、`src1_rdata`、`src2_rdata` | `result` |
 | BRU | `op`、`func3`、`src1_en`、`src1_rdata`、`src2_rdata`、`pc`、`imm`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc` | `br_taken`、`mispred`、`diag_val`（跳转目标或下一条顺序 pc） |
 | AGU | `src1_rdata`、`imm` | `result` = `src1 + 符号扩展的 imm`，`XLEN` 位 |
-| SDU | `is_atomic`、`amo_op`（`func7[6:2]`）、`amo_w`、`src1_rdata`、`src2_rdata` | `result`：普通 store 取 `src2`，AMO 按 `amo_op` 把 `src1`（旧值）和 `src2` 合并 |
+| SDU | `src2_rdata` | `result = src2_rdata`（0 门纯直通，AMO 运算迁至 LSU `lp_amo`） |
 | MUL、DIV | `en`、`flush_all`、`flush_br`、`flush_rob_idx/flag`、`func3[1:0]`、`is_word`、`src1_rdata`、`src2_rdata`、`rob_idx`、`dest_preg`、`dest_en` | `complete`、`result`、`done_rob_idx`、`done_dest_preg`、`done_dest_en`、`done_rob_flag`（DIV 另输出 `wb_in2`、`wake_valid`、`wake_preg`） |
 | 浮点 | 同上再加 `func7`（FDIV）、`imm`、`src1_rdata`（整数源）、`fsrc1..3`、`frm` | 同上，`result` 换成 64 位 `fresult`，再加 `fflags`、`illegal` |
 
@@ -126,7 +129,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | `alu_shift.sv`、`alu_clmul.sv`、`alu_bitcnt.sv` | — | 漏斗移位器、无进位乘法、clz / ctz / cpop / sext / rev8 / orc.b |
 | `bru.sv` | — | 分支：条件、目标、误预测判定 |
 | `agu.sv` | — | 地址加法（5 个实例） |
-| `sdu.sv` | — | 存储数据 / AMO（参数 `HAS_AMO`：`STD0` 含 AMO ALU，`STD1` 纯直通） |
+| `sdu.sv` | — | 存储数据直通（`result = src2_rdata`，已删除 `HAS_AMO` ALU） |
 | `mul_unit.sv` | — | 乘法 FU：乘法器 + 移位寄存器 |
 | `mul_core.sv` | — | 乘法器，跨 3 拍 |
 | `mul_pipe.sv` | — | 固定延迟无反压的 `STAGES = DEPTH - 1` 拍移位寄存器（MUL 和浮点流水 FU 共用） |
@@ -218,6 +221,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 `ALU_NUM`、`BRU_NUM`、`LSU_AGU_COUNT`、`LSU_SDU_COUNT`、`MUL_MAX_LATENCY`、`DIV_MAX_LATENCY`、`FP_FMA_LAT`、`FP_MISC_LAT`、`FP_I2F_LAT`、`FP_FDIV_S_LAT`、`FP_FSQRT_S_LAT`、`FP_FDIV_D_LAT`、`FP_FSQRT_D_LAT`、`FPRF_NUM`（`ttg_cfg_pkg`）；`MUL_NUM`、`DIV_NUM`（`exu_fu_pkg`）；`mul_core` 的 `STRUCT`（由 `SYNTHESIS` 决定，`mul_pipe` 的 `DEPTH`、`UOP_T`、`div_core` 的 `LAT` 是实例化参数）；`SYNTHESIS`（`fp_core` 和 `mul_core` 的两套实现）。
 
 ## 10. 变更记录
+- 2026-12-26（`rtl/lp-amo`，Candidate 2）：`sdu.sv` 删除 `HAS_AMO` 参数、AMO 端口与 64-bit AMO ALU，口 11/12 均为纯直通 `result = src2_rdata`（AMO 运算迁入 `rtl/backend/lsu/lp_amo.sv`）。
 - 2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展，严格保持既有 `FP_MISC_LAT=2` / `FP_I2F_LAT=2` 与 0 周期影响）：① `fp_arith_pkg.sv` 新增 `CANON_NAN16 = 16'h7e00`、`fp_nanbox16` / `fp_unbox16`；② `fp_misc_core.sv` 新增 `Zfa` `fminm/fmaxm.{s,d}`（`funct5=5'h05, func3=2/3`，任一操作数 NaN 返回规范 qNaN，仅 sNaN 置 NV）、`fleq/fltq.{s,d}`（`funct5=5'h14, func3=4/5`，静默比较，仅 sNaN 置 NV）与 `Zfhmin` `fmv.x.h`（`funct5=5'h1c, fmt=2, rs2=0, func3=0`，不解箱直接符号扩展低 16 位；`fclass.h` 非法）；③ `fp_fcvt_core.sv` 在既有 2 拍流水内新增 `Zfhmin` `fcvt.{s,d}.h`（S0 10-bit CLZ 精确升宽直出）、`fcvt.h.{s,d}`（S0 14-bit 紧凑次正规移位 + S1 共享舍入/溢下溢/舍入后微小判断）与 `Zfa` `fround/froundnx.{s,d}`（`funct5=5'h08, rs2=4/5`）、`fcvtmod.w.d`（`funct5=5'h18, fmt=1, rs2=8, func3==1` 静态 RTZ 校验，模 `2^32` 截断回绕 + 符号扩展，NaN/Inf/超范围仅置 NV 否则按小数置 NX），并由 `fround`/`fcvtmod`/`fcvt.int` 共享单一 6-bit 移位量（`51 - exp[5:0]`）、单份 64-bit 右移器及 3 级门温度计掩码；④ `fp_i2f_core.sv` 在 S0 新增 `Zfa` `fli.{s,d}`（10-bit 32 项精简常量 LUT，以 `imm[21:17]` 索引，预打包入 `data_d`，零增 S1 关键路径）与 `Zfhmin` `fmv.h.x`（16-bit NaN-boxing；`fli.h` 非法）；⑤ `fp_core.sv` / `tb/fp_dpi/fp_dpi.cpp` / `tb/fp_synth/fp_synth_check.cpp` 同步支持全部 23 条指令。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `4B×2W_sh_2fpu`）：`mul_pipe.sv`、`fp_pipe_unit.sv`、`exu_iter_ctl.sv` 与 `fp_div_unit.sv` 导出纯 FF `due_now`/`due_next`（无当前拍 `flush`/`mispred` 门控）及 `fp_div_unit` `wb_next` 载荷，供 `exu.sv` 向 `lsu` 提供 `exu_fpu_due_{now,next}_bank[4]` 与向 `iss_rr_reg` 提供 `exu_fdiv_byp_next_v/preg`。
 - 2026-12-25（`rtl/w75b-alu-byp`，Wave 7.5 W7.5-B，严格 0-cycle）：`exu_fu_pkg.sv` 在 RR 拍预译码 `add_sh_lo[3:0]`/`add_sh_hi[3:0]`、`add_hi`/`add_w`、`cmp_signed` 与 `non_add_sel[6:0]` 并让 `slt`/`sltu`/`min*`/`max*` 复用 `ctl.sub`；`alu.sv` 改为平坦单级 `add_a`、共享 `add_cout` 比较、8×8 `bit_mask`、7:1 `u_non_add` + 末级 2:1 `add_res` 与并行高半字 `w_res` 符号扩展；`alu_bitcnt.sv` 改为无 `cnt_x` 前置 mux 的并行 32b `clz`/`ctz` 与 8×8b CSA + 4:2 CSA `cpop`/`cpopw`；新增等价与故障注入测试 `tests/w75b_alu_eq/`（250,002 ALU 向量 + 20,000 控制周期 + 4 项 FI 全过，`alu_zicond_eq` 200,002 向量 + 3 项 FI 全过）；12nm Tier-2c `exu`（`ULVT=0`, `0.667 ns`, `CHAR_TCL_MISSES=0`）：`alu_ctl_q[add_sh] -> exe2prf` 最差 `0.97 → 0.74–0.78 ns`（−190~230 ps），整块 `exu` WNS `−0.51 → −0.47 ns`、r2r `−0.45 → −0.44 ns`、TNS `−3675.57 → −3459.41 ns`、面积 `55,804 → 54,795 µm²`（−1.81%）、DRC `0/0/0`。

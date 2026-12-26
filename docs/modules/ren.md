@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2 删除伪寄存器 `areg=32`：`RAT_NUM 33→32`、`AREG_IDX_WIDTH 6→5`、`CNT_W 6→5`）**：
+> - 随着 `AMO.RMW` 迁移至 LSU Post-STQ `lp_amo` 引擎，IDU 不再为 `rd == x0` 生成伪寄存器 `areg=32`；`make cfg` 同步 `AREG_IDX_WIDTH = 5`、`ren_pkg::RAT_NUM = ARF_NUM = 32`（整数初始空闲物理寄存器 `256 - 32 = 224`），整数 RAT/ArchRAT/Checkpoints/S1 独热译码均由 33 项缩至标准 32 项（5→32 译码、`ren_log` 每项缩 1-bit）；
+> - `ren_arch_cnt.sv` 对 `p == 0` 跳过计数与回收（`x0` 永久绑定 `p0`，其余任意非零物理寄存器至多被 `x1..x31` 中 31 项引用），将 `CNT_W` 由 6-bit 缩至 `$clog2(RAT_NUM) = 5` 位（净省 256+ FF），并加 SVA 校验 `cnt_q` 永不上溢/下溢与 `p0` 永不回收；
+> - **12nm 商用工艺真实 DC（4C 标准 `compile_ultra` + DRC，`0.667 ns`，`ULVT=0`）**：`u_cnt`（`ren_arch_cnt`）面积 **`14,316.55 → 12,083.33 µm²`**（**`-2,233.22 µm²` / `-15.60%`**），`u_rat` `4,403 → 4,249 µm²`（`-154 µm²`），`u_log` `12,958 → 12,459 µm²`（`-498 µm²`）；整块 `ren`（含 `EXP-121 FPRF=160`）面积 **`51,026.42 µm²`**（较 `wave7` `52,962 µm²` **`-1,935.81 µm²` / `-3.66%`**、较 `w5b` `52,696 µm²` **`-1,669.87 µm²` / `-3.17%`**）、**reg2reg WNS `-0.43 → -0.38 ns`（`+50 ps`，彻底消除 `u_cnt` 原 #1 关键路径）**、整体 WNS **`-0.42 ns`**（平 `wave7` / `+60 ps` vs `w5b`）、TNS **`-3,318.83 ns`**（`+1,951 ns` vs `wave7`）、数据/信号路径 DRC `0`（仅 1 条非关键 `rst_n` 端口 `-0.02 ns`）。
+
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160` + `128 = 2^7` `POW2=1` 浮点空闲表红利）**：
 > - 随 `FPRF_NUM = 96 → 160`（`FP_ARF_NUM = 32`），浮点可分配物理寄存器数恰好为 `160 - 32 = 128 = 2^7`、`FP_PTR_W = 8`；
 > - `ren_free_list.sv` 新增参数 `RING_NUM = NUM`（FP 实例传 `RING_NUM = 128`，`TAG_W = $clog2(NUM) = 8`、`RING_W = $clog2(RING_NUM) = 7`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8` 编码为 `{wrap, idx[6:0]}`，`NL = 16` 行，`POW2 = 1`），`ring_add`/`ring_diff` 退化为纯 8-bit 二进制加减，彻底消除原非 2 幂模运算并裁掉 32 项死环槽（净省 256 FF、bank 读 mux 由 `20:1 → 16:1`）；`ren_pkg::fp_ptr_add` 同步简化为纯 8-bit 二进制加（零模 160 减法器）；复位 `tail_q = free_count_q = 8'd128`，SBY 形式验证新增 `prove_fp_wrap_pow2` 证明。
@@ -30,7 +35,7 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 ## 1. 职责
 
-重命名（rename）：把译码出来的指令里的架构寄存器号换成物理寄存器号，并维护恢复所需的全部状态。分两个寄存器域，整数（x0..x31 加一个 AMO 暂存寄存器）和浮点（f0..f31，F/D），每个域各有：推测 RAT（寄存器别名表，当前最新映射）、架构 RAT（已提交的映射）、空闲表、每个分支标签一份的恢复点。每拍：
+重命名（rename）：把译码出来的指令里的架构寄存器号换成物理寄存器号，并维护恢复所需的全部状态。分两个寄存器域，整数（标准 x0..x31，32 项）和浮点（f0..f31，F/D），每个域各有：推测 RAT（寄存器别名表，当前最新映射）、架构 RAT（已提交的映射）、空闲表、每个分支标签一份的恢复点。每拍：
 
 1. 从空闲表给需要目的寄存器的指令分配物理寄存器（按序，不够就卡住自己和更年轻的指令）；
 2. 查源寄存器和旧目的寄存器的映射；同一组里比自己老的指令写了同一个架构寄存器，就取那条指令的新目的寄存器（最近的老写者优先）；
@@ -47,13 +52,11 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 | --- | --- | --- |
 | lane 数 | 8 | `DECODE_WIDTH` |
 | 退休宽度 | 8 | `COMMIT_WIDTH` |
-| 整数架构寄存器 | 32 个，外加 1 个 AMO 暂存（RAT 共 33 项） | `ARF_NUM = 32`，`ren_pkg::RAT_NUM = ARF_NUM + 1` |
-| 整数物理寄存器 | 256（标号 0..255；初始空闲 256 - 33 = 223 个） | `PRF_NUM = 256` |
+| 整数架构寄存器 | 32 个（标准 x0..x31，已删除 AMO 伪寄存器 `areg=32`） | `ARF_NUM = 32`，`ren_pkg::RAT_NUM = ARF_NUM`、`AREG_IDX_WIDTH = 5` |
+| 整数物理寄存器 | 256（标号 0..255；初始空闲 256 - 32 = 224 个） | `PRF_NUM = 256` |
 | 浮点架构 / 物理寄存器 | 32 / 160（标号从 256 起；初始空闲 160 - 32 = 128 = 2^7 个；总编号宽 9 位） | `FP_ARF_NUM = 32`、`FPRF_NUM = 160`、`FP_TAG_BASE = 256`、`PRF_IDX_WIDTH = 9` |
 | 分支标签 | 32 个（标签 0 表示"不是分支"，不使用），每个标签一份恢复点 | `MAX_BR_NUM = 32`、`BR_TAG_WIDTH = 5` |
-| 移动消除 | 总是开（RTL 不读 `MOVE_ELIM`）；引用次数不设上限（一个物理寄存器最多被 `RAT_NUM = 33` 项引用，计数不会溢出） | 计数宽度 `ren_pkg::CNT_W = $clog2(RAT_NUM + 1) = 6`。`ttg_cfg_pkg` 里仍有 `MOVE_ELIM_MAX_REFS = 7`（从模型生成），RTL 不再使用（EXP-065 删除上限） |
-
-AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号改成 32（`idu_ctrl_decode.sv` 输出段，对应模型 `Idu::decode` 末尾），所以 RAT 要多一项。
+| 移动消除 | 总是开（RTL 不读 `MOVE_ELIM`）；`p == 0` 跳过计数，任意非零物理寄存器最多被 `x1..x31` 中 31 项引用，计数不会溢出 | 计数宽度 `ren_pkg::CNT_W = $clog2(RAT_NUM) = 5`。`ttg_cfg_pkg` 里仍有 `MOVE_ELIM_MAX_REFS = 7`（从模型生成），RTL 不再使用（EXP-065 删除上限） |
 
 ## 3. 接口
 
@@ -106,7 +109,7 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 | `ren_last_write.sv` | 31 | "同一拍多个写者，编号大的赢"的优先选择，多处复用 |
 | `ren_fp.sv`、`ren_fp_dep.sv` | 198、42 | 浮点域 |
 
-状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 8 份静态分 bank 1D `mem_q[PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 6 位计数器（复位时前 33 个为 1）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（8 份静态分 bank 1D `mem_q[32]`，共 256 项）。浮点域同样一套（RAT 32 项，环 `RING_NUM = 128` 项 2 的幂 `POW2=1` + 8-bit 回绕指针 `{wrap, idx[6:0]}` + 8-bit 局部标签 `0..159`；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
+状态（整数域）：输入寄存器（8 lane）；推测 RAT 和架构 RAT（各 `RAT_NUM = 32` 项 × `$clog2(PRF_NUM) = 8` 位，只存整数域号）；空闲表 8 份静态分 bank 1D `mem_q[PRF_NUM/8]`、三指针 `head` / `head_commit` / `tail` 与预寄存读窗/余量 `win_tag_q[8]` / `win_dirty_q` / `free_count_q` / `free_ge_q[9]`；`arch_cnt` `PRF_NUM = 256` 个 5 位计数器（复位时 `p1..p31` 为 1、`p0` 跳过计数永不回收）；检查点表 `entry_q[REN_CKPT_NUM]`（4 项）与控制态 `slot_ptr_q[4]` / `log_ge_q[9]`；重命名日志 `ren_log`（8 份静态分 bank 1D `mem_q[32]`，共 256 项）。浮点域同样一套（RAT 32 项，环 `RING_NUM = 128` 项 2 的幂 `POW2=1` + 8-bit 回绕指针 `{wrap, idx[6:0]}` + 8-bit 局部标签 `0..159`；含独立预寄存 `win_tag_q[8]` / `free_count_q` / `free_ge_q[9]`；没有移动消除，没有计数器）。
 
 ## 5. 一拍内的数据流
 
@@ -114,7 +117,7 @@ AMO 暂存寄存器：IDU 把"丢弃结果的读改写 AMO"的目的寄存器号
 
 1. **移动消除与零习语消除**（`ren_elim_sel`，对应模型 `elim_refs_ok`）：move/zero-idiom 形状（`addi rd, rs, 0`，含 IDU 规范化后的 `c.mv` / `add rd, x0, rs2` / `c.li rd, 0` / `lui rd, 0`，`rd != x0`，`rs` 允许为 `x0` 映射至 `p0`）分两种情形：
    - **组内 1-hop 生产链消除**：本组里比自己老的有效整数指令写了 `src1_areg` 时，取最近老写者 `j`；若 `j` 未被消除，则允许消除，目的物理寄存器直接取旁路后的 `src1_preg`；若 `j` 本身被消除则不消除（只允许 1 跳）；
-   - **无更老写者**：本组里没有更老的整数写者时总是消除（引用数没有上限，`arch_cnt` 是 6 位，最多 33 个引用，不会溢出）。判定只用 S1 预译码的 `raw_hit_src1`，不读推测 RAT。
+   - **无更老写者**：本组里没有更老的整数写者时总是消除（引用数没有上限，`arch_cnt` 是 5 位，非零物理寄存器最多被 `x1..x31` 中 31 项引用，不会溢出）。判定只用 S1 预译码的 `raw_hit_src1`，不读推测 RAT。
    RTL 复用公共原语库（`ttg_first_set`、`ttg_onehot_to_idx`、`ttg_onehot_mux`、`ttg_popcount`）将 7 级组内旁路链改写为 3 级 Kogge-Stone 并行指针跳跃网络（`st_const / st_cval / st_inv / st_ptr`），（EXP-065 起不再有 33 路 `spec_rat` 计数）。
 2. **分配与预寄存空闲表窗**（`ren_free_list` + `ren_alloc_sel`）：`ren_free_list` 预寄存队首 8 项 `win_tag_q[0..7]`、余量 `free_count_q` 与门槛位图 `free_ge_q[0..8]`（`free_count >= k`），S2 读窗与余量判定均直接从 FF 起步（0 拍前移）。常规分配拍并行预读 `head_q + 8..15` 并与 `win_tag_q[0..7]` 拼成 16 项滑窗按 `shift_amt`（0..8）移位，同时在移位后叠加同拍 `bank_we` 回收写旁路（保证空/近空队列同拍回收严格精确）；`flush`/`mispred`/`walk_active` 置位 `win_dirty_q`（该周期 `kill=1` 或 `walk_active=1` 使次拍 S2 `valid_q == 0` 且 `shift_amt == 0`），次拍无阻塞从已寄存 `head_q` 刷新 `win_tag_q[0..7]`。`ren_alloc_sel` 用每路前缀 `ttg_popcount` 并发算出 `alloc_reg`、`alloc_valid`、`prefix_ok`（`free_ge[need_i]`）与 `need_after`。
 3. **按序卡住**（`ren_handshake`）：`int_prefix_ok`、`fp_prefix_ok`、`log_prefix_ok` 均单调不增，三者逐位与即得 `unblocked` / `blocked`，`first_blocked[k] = blocked[k] & ~blocked[k-1]` 单门生成一热首个阻塞位（替代原 `ttg_first_set` + 二进制减 1 链）。`ren_rat` 将全局 `dis_ready`（`fire_en = walk_active | dis_ready`）提出 `ren_last_write` 至末级 2:1 mux，保护 `back_top` 跨边界 `dis2ren_ready` 路径。
@@ -198,6 +201,7 @@ RTL 与模型的实现差别（行为等价）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/lp-amo`，Candidate 2 删伪寄存器 `areg=32`）：`ren_pkg.sv` 改为 `RAT_NUM = ARF_NUM = 32`、`CNT_W = $clog2(RAT_NUM) = 5`（随 `make cfg` `AREG_IDX_WIDTH = 5`）；`ren_arch_cnt.sv` 跳过 `p == 0` 计数与回收并加无溢出 SVA，缩减整数 RAT/ArchRAT/Checkpoint/S1 独热译码与 `ren_log` 位宽。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160` + `RING_NUM=128` `POW2=1` 浮点空闲表）：`ren_pkg.sv` 随 `FPRF_NUM = 160` 将 `FP_PTR_W` 扩至 8 位并新增 `FP_FL_NUM = 128`/`FP_FL_POW2 = 1`，`fp_ptr_add` 改为纯 8-bit 二进制加法；`ren_free_list.sv` 新增 `RING_NUM` 参数（`TAG_W = $clog2(NUM)`、`RING_W = $clog2(RING_NUM)`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8`），`ren_fp.sv` 以 `RING_NUM = 128` 实例化 `u_fl`，彻底消除模 160 运算并省去 32 项死槽（256 FF）；SBY `ren_free_list` 同步新增 `prove_fp_wrap_pow2` 形式证明。
 
 - 2026-12-20（`rtl/w5b-be-prf-dis-isu-ren`，Wave 5 `W5-B`：`W5-5`，纯 0-cycle）：① `ren_free_list.sv` 将 16 槽滑窗同拍回收写旁路 `win16_byp[0..15]` 提前至 `shift_raw` 之外仅按 `head_q`/`tail_q`（纯 FF）与 `bank_we`/`bank_wdata` 预计算（`win_taken` 直接以 `shift_oh` 经单级 9:1 mux 选出，`win_hold` 复用 `m=0..7` 旁路结果，消除 `sum_t/b_t/line_t/byp_t` 串在 `shift_raw` 后），并将 `free_ge_taken` 改为基于 `free_hold = free_count_q + reclaim_total`（带无回绕 SVA）的 `2*N` 位温度计 `ge_hold[1..2*N]` 直接经 `shift_oh` 单级选通（移除 `free_after_pop` 减法器、`free_taken` 加法器及 `N` 个比较器）；② `ren_inst_pipe.sv` 删除重复的 `s1_wr_oh` 译码逻辑，使 `wr_oh_q[i]` 共享 `s1_rd_oh[i]`（保持端口名满足 S8 `*_q` 规则与 `ren_core.sv` 只读边界，同使能/复位/D 输入由 DC CSE 合并 264 个重复 FF）；所有外部端口不变，0 周期变化。12nm 商用工艺 Tier 2c DC（`ULVT=0`，`ren_char.tcl`，`CHAR_TCL_MISSES=0`，对比 `w4d_rob_dc/ren`）：WNS `−0.47 → −0.48 ns`（输入到 FF `dec2ren_uop[4][src1_areg][3] → s1_inst_q`，1 级组合）、r2r `−0.45 → −0.43 ns`（`+20 ps`，原 `inst_q[dest_fp]/valid_q → u_fp/u_fl/win_tag_q` 路径消失，新关键路径移至 `cnt_old_preg_q → cnt_q`）、TNS `−4,081.45 → −3,788.65 ns`（`−292.8 ns / −7.17%`）、面积 `52,908.48 → 52,696.29 µm²`（`−212.18 µm² / −0.40%`，`Leaf 173,405 → 171,139`）、DRC `0/0`；`ren_free_list` 1M 拍、`w4d_rob_ren_eq`、`eq_ren` 100k + `fi_ge_hold`、`lint` 0、`fm_gate` 78/78（0 周期差）。

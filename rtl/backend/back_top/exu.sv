@@ -118,10 +118,6 @@ module exu
   logic [XLEN_BITS-1:0] exu2fu_bru_ftq_next_pc [BRU_NUM];
   logic [XLEN_BITS-1:0] exu2fu_agu_src1_rdata [LSU_AGU_COUNT];
   logic [31:0] exu2fu_agu_imm [LSU_AGU_COUNT];
-  logic exu2fu_sdu_is_atomic [LSU_SDU_COUNT];
-  logic [6:0] exu2fu_sdu_func7 [LSU_SDU_COUNT];
-  logic exu2fu_sdu_amo_w [LSU_SDU_COUNT];
-  logic [XLEN_BITS-1:0] exu2fu_sdu_src1_rdata [LSU_SDU_COUNT];
   logic [XLEN_BITS-1:0] exu2fu_sdu_src2_rdata [LSU_SDU_COUNT];
   logic [N_MC-1:0] exu2fu_mc_en;
   logic [2:0] exu2fu_mc_func3 [N_MC];
@@ -247,10 +243,6 @@ module exu
     .exu2fu_bru_ftq_next_pc(exu2fu_bru_ftq_next_pc),
     .exu2fu_agu_src1_rdata(exu2fu_agu_src1_rdata),
     .exu2fu_agu_imm(exu2fu_agu_imm),
-    .exu2fu_sdu_is_atomic(exu2fu_sdu_is_atomic),
-    .exu2fu_sdu_func7(exu2fu_sdu_func7),
-    .exu2fu_sdu_amo_w(exu2fu_sdu_amo_w),
-    .exu2fu_sdu_src1_rdata(exu2fu_sdu_src1_rdata),
     .exu2fu_sdu_src2_rdata(exu2fu_sdu_src2_rdata),
     .exu2fu_mc_en(exu2fu_mc_en),
     .exu2fu_mc_func3(exu2fu_mc_func3),
@@ -304,11 +296,8 @@ module exu
   end
 
   for (genvar i = 0; i < LSU_SDU_COUNT; i++) begin : g_sdu
-    sdu #(.HAS_AMO(i == 0)) u_sdu (
-      .is_atomic(exu2fu_sdu_is_atomic[i]),
-      .amo_op(exu2fu_sdu_func7[i][6:2]),   // Fu.h SduUnit reads func7 >> 2
-      .amo_w(exu2fu_sdu_amo_w[i]),
-      .src1_rdata(exu2fu_sdu_src1_rdata[i]), .src2_rdata(exu2fu_sdu_src2_rdata[i]),
+    sdu u_sdu (
+      .src2_rdata(exu2fu_sdu_src2_rdata[i]),
       .result(fu_sdu_result[i])
     );
   end

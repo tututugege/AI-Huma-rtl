@@ -9,6 +9,10 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 
 # rob 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 3 处 ROB AMO 故障特判 + `dest_areg` 6→5 bit）**：
+> - `AMO.RMW` 改为 2-uop `STA+STD`（零 LDQ、故障统一以 `pf_store`/`ma_store` 由 `lp_amo` 走 load WB 口报告）后，彻底删除 `rob_pkg.sv` 中原 3-uop AMO 故障特判：① 删除 `rob_event_t.sta_clr_load`（STA 故障覆盖撤销 `pf_load`/`ma_load`）；② 删除 load 故障自动补全 `CPLT_G2`（原防死锁 hack）；③ 保留正常的 `oldest_trap_val` 仲裁（不再依赖 `STA > LD` AMO 覆盖语义）；
+> - 随 `AREG_IDX_WIDTH = 5`，`rob_entry_t.dest_areg` 自动缩为 5-bit（256 槽净省 256 FF）。
+
 > **2026-12-25 RVA22/23 轻量标量扩展包（`rtl/rva23-light`：`Sstc`/`Zicntr`/`Zawrs`/`Svinval` 队头权限检查 + `rob2csr_retire_cnt`）**：
 > - `rob.sv` / `rob_core.sv` 新增 0 级纯 FF 输入 `csr_status_menvcfg_stce`、`csr_status_mcounteren[2:0]`、`csr_status_scounteren[2:0]`，及 4-bit 输出 `rob2csr_retire_cnt[3:0]`（由既有独热 `n_oh[1..8]` 经 1 级或门编为 4-bit 并由 `!(bcast_exception || bcast_flush_self)` 门控，供 `csr` `minstret` 精确多发计数）；
 > - `rob_pkg::rob_is_csr_word_illegal()` 扩展 `stimecmp`（`0x14D` S 态需 `menvcfg.STCE && mcounteren.TM`）与 `cycle`/`time`/`instret`（`0xC00..0xC02` S 态需 `mcounteren[bit]`、U 态需 `mcounteren[bit] && scounteren[bit]`）校验（零新增 `rob_entry_t` FF）；
@@ -145,7 +149,7 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 每个槽拿 21 个写回口的事件逐个比较 `rob_idx == 本槽编号`，命中则按口序（0 到 20）依次应用，后面的口覆盖前面的（对应模型 `for i < ISSUE_WIDTH`）：
 
 - 完成位：`pend_mask &= ~cplt_bit`（load 首次写回即置完成位）；
-- 访存口（load 口和 STA 口）：`diag_val` 写成地址；有缺页则 `diag_val` 改成 `result`（缺页时 `result` 里放的是 tval），并累计 `pf_load` / `pf_store`；STA 口缺页而槽里已有 `pf_store` 时撤销 `pf_load`（AMO）；
+- 访存口（load 口和 STA 口）：`diag_val` 写成地址；有缺页/非对齐则记录 `oldest_trap_val`，并累计 `pf_load` / `pf_store` / `ma_load` / `ma_store`（`AMO.RMW` 不再发 LD uop，故障统一以 `pf_store`/`ma_store` 报告，已删除原 `sta_clr_load` 与 `CPLT_G2` 自动补全 hack）；
 - 分支（`op` 是 JUMP 或 BR）：写 `mispred`、`br_taken`、`diag_val`；
 - 其他标志只累积：`illegal_inst`（含 F/D：写回时 mstatus.FS 为 Off 而这条指令需要 FP）、`fflags`；RAW 违例标志 `flush_self` 由独立输入 `vio_req[LSU_STA_COUNT]`（按 `rob_idx` 与 `rob_flag` 精确匹配）置位，退休到队头时触发 `bcast_flush` + `bcast_flush_self` 从本指令 PC 重取（不提交该 load）。
 
@@ -222,6 +226,7 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/lp-amo`，Candidate 2）：删除 `rob_pkg.sv` 中 `sta_clr_load` 与 load 故障自动补全 `CPLT_G2` 两处 3-uop AMO 特判；`rob_entry_t.dest_areg` 随 `AREG_IDX_WIDTH = 5` 缩减 1-bit（256 槽净省 256 FF）。
 - 2026-12-26（`rtl/zfa-zihpm`，`Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`rob` / `rob_core` / `rob_pkg` 将 0 级纯 FF 输入 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `cycle/time/instret/hpmcounter3..10`），`rob_is_csr_word_illegal` 扩展 `0xC00..0xC1F` 区间检查（`cntr_idx < 11` 按位门控，`11..31` 在 S/U 态恒非法）。
 - 2026-12-25（`rtl/rva23-light`，RVA22/23 轻量标量扩展包）：`rob` / `rob_core` / `rob_pkg` 新增 0 级纯 FF 输入 `csr_status_{menvcfg_stce, mcounteren[2:0], scounteren[2:0]}` 与单级 OR 归约输出 `rob2csr_retire_cnt[3:0]`（由已有独热 `n_oh[1..8]` 经 `!(bcast_exception || bcast_flush_self)` 门控直出，零加法器，驱动 `minstret`）；`rob_is_sys_priv_illegal` 增加 `INST_WRS_NTO`（S/U 且 `TW=1` 非法）与 `INST_SFENCE_INVAL`（仅 U 态非法，对齐 Svinval 规范与 Spike），`rob_is_csr_word_illegal` 增加 `stimecmp`（S 态 `!(STCE && mcounteren.TM)` 非法）及 `cycle/time/instret`（S/U 按 `mcounteren`/`scounteren` 门控且写恒非法）。12nm 商用工艺 9T Tier-2c DC A/B（`rob_char.tcl`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, `CHAR_TCL_MISSES=0`, 0 `SEC-50`）：WNS `-0.44 → -0.44 ns`（`Δ=0.00 ns`）、CPL `0.01 → 0.01 ns`、内部 `reg2reg` `-0.35 → -0.33 ns`（`+20 ps` 改善）、DRC `0/0`、Cell Area `37,668.55 → 37,564.92 µm²`（−103.6 µm²）。
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`rob_entry_t` / `rob_wb_t` / `rob_event_t` 新增 `ma_load` / `ma_store` 2-bit（与 `pf_load`/`pf_store` 共用 `oldest_trap_val` 故障 VA 追踪器；AMO RMW 写回时 STA 的 `ma_store`/`pf_store` 覆盖 LD 的 `ma_load`/`pf_load`，且当 `is_ld` 发生 `pf_load`/`ma_load` 时同步补全 `CPLT_G2` 避免依赖该 load 数据的 AMO `UOP_STD` 永不发射导致 ROB 死锁）；`rob` / `rob_core` / `rob_trap_ctrl` 接入 1-bit `ftq_rob_pc_resp_is_rvc` 并在标量 `SEL_ILLEGAL` 路径上将 `FS==0` 触发非法的压缩浮点访存（`c.fld`/`c.fsd`/`c.fldsp`/`c.fsdsp`）无损恢复为原始 16-bit 编码输出至 `mtval`/`stval`；`rob_trap_ctrl.sv` 调整精确异常优先级为 `SEL_PF_INST > SEL_ILLEGAL > SEL_MA_STORE > SEL_MA_LOAD > SEL_PF_STORE > SEL_PF_LOAD`（对齐 RISC-V Spec §3.1.9 与 Spike），并由 `rob` 广播 `rob_bcast_misalign_load` / `rob_bcast_misalign_store` 至 `csr`。

@@ -51,7 +51,6 @@ module iss_rr_reg
   output logic [N_INT_RD-1:0]         rr_rf_req_valid,
   output logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh,
   output logic [ALU_NUM-1:0]          rr_pair_eq,
-  output logic                        rr_std0_borrow,
   // Registered ISS pre-arbitrated 2B x 4R FP PRF read wordlines, selects & pure-FF cancels
   output logic [FP_RD_TOT*FP_RD_LO_N-1:0]       rr_fp_bank_rd_lo,
   output logic [FP_RD_TOT*FP_RD_HI_N-1:0]       rr_fp_bank_rd_hi,
@@ -97,7 +96,6 @@ module iss_rr_reg
   logic [N_INT_RD-1:0]                      rf_req_valid_q, rf_req_valid_d;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0]    bank_oh_q, bank_oh_d;
   logic [ALU_NUM-1:0]                       pair_eq_q, pair_eq_d;
-  logic                                     std0_borrow_q, std0_borrow_d;
 
   // EXP-121: ISS pre-arbitrated 2B x 4R FP PRF read outputs registered into RR
   logic [N_FP_RD-1:0]                       fp_req_valid_d, fp_req_valid_q;
@@ -134,7 +132,6 @@ module iss_rr_reg
     rr_rf_req_valid    = rf_req_valid_q;
     rr_bank_oh         = bank_oh_q;
     rr_pair_eq         = pair_eq_q;
-    rr_std0_borrow     = std0_borrow_q;
     rr_fp_bank_rd_lo   = fp_bank_rd_lo_q;
     rr_fp_bank_rd_hi   = fp_bank_rd_hi_q;
     rr_fp_rd_sel       = fp_rd_sel_q;
@@ -170,25 +167,19 @@ module iss_rr_reg
     assign bank_oh_d[R]      = valid_d[P] ? dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]) : bank_oh_q[R];
   end
 
-  // Requestors 2*ALU_NUM+LSU_AGU_COUNT .. +1: STD0 (src2) & STD1 (src2 or STD0 AMO src1)
+  // Requestors 2*ALU_NUM+LSU_AGU_COUNT .. +1: STD0 (src2) & STD1 (src2)
   localparam int P_STD0 = IQ_STD_PORT_BASE;
   localparam int P_STD1 = IQ_STD_PORT_BASE + 1;
   localparam int R_STD0 = 2 * ALU_NUM + LSU_AGU_COUNT;
   localparam int R_STD1 = R_STD0 + 1;
-  assign std0_borrow_d          = valid_d[P_STD0] && iss_uop[P_STD0].src1_en;
   assign rf_req_valid_d[R_STD0] = rf_req_qual(valid_d[P_STD0], iss_uop[P_STD0].src2_en, iss_uop[P_STD0].src2_preg,
                                               iss_src2_byp[P_STD0], iss_src2_lsubyp[P_STD0], iss_src2_wbbyp[P_STD0]);
   assign bank_oh_d[R_STD0]      = valid_d[P_STD0]
                                 ? dec_bank_oh(iss_uop[P_STD0].src2_preg[BANK_W-1:0]) : bank_oh_q[R_STD0];
-  assign rf_req_valid_d[R_STD1] = std0_borrow_d
-                                ? rf_req_qual(1'b1, 1'b1, iss_uop[P_STD0].src1_preg,
-                                              iss_src1_byp[P_STD0], iss_src1_lsubyp[P_STD0], iss_src1_wbbyp[P_STD0])
-                                : rf_req_qual(valid_d[P_STD1], iss_uop[P_STD1].src2_en, iss_uop[P_STD1].src2_preg,
+  assign rf_req_valid_d[R_STD1] = rf_req_qual(valid_d[P_STD1], iss_uop[P_STD1].src2_en, iss_uop[P_STD1].src2_preg,
                                               iss_src2_byp[P_STD1], iss_src2_lsubyp[P_STD1], iss_src2_wbbyp[P_STD1]);
-  assign bank_oh_d[R_STD1]      = std0_borrow_d
-                                ? dec_bank_oh(iss_uop[P_STD0].src1_preg[BANK_W-1:0])
-                                : (valid_d[P_STD1]
-                                   ? dec_bank_oh(iss_uop[P_STD1].src2_preg[BANK_W-1:0]) : bank_oh_q[R_STD1]);
+  assign bank_oh_d[R_STD1]      = valid_d[P_STD1]
+                                ? dec_bank_oh(iss_uop[P_STD1].src2_preg[BANK_W-1:0]) : bank_oh_q[R_STD1];
 
   // ---- EXP-121: ISS pre-arbitrated 10R -> 2B x 4R FP PRF read arbitration ----
   // Priority: 0..2 FP0 (Port 13), 3..5 FP1 (Port 14), 6..7 FP2 (Port 15, no fsrc3), 8 STD0, 9 STD1
@@ -280,7 +271,6 @@ module iss_rr_reg
       src2_wbbyp_q    <= '0;
       rf_req_valid_q  <= '0;
       pair_eq_q       <= '0;
-      std0_borrow_q   <= 1'b0;
       fp_req_valid_q  <= '0;
       fp_bank_rd_lo_q <= '0;
       fp_bank_rd_hi_q <= '0;
@@ -298,7 +288,6 @@ module iss_rr_reg
       rf_req_valid_q  <= rf_req_valid_d;
       bank_oh_q       <= bank_oh_d;
       pair_eq_q       <= pair_eq_d;
-      std0_borrow_q   <= std0_borrow_d;
       fp_req_valid_q  <= fp_req_valid_d;
       fp_bank_rd_lo_q <= fp_bank_rd_lo_d;
       fp_bank_rd_hi_q <= fp_bank_rd_hi_d;

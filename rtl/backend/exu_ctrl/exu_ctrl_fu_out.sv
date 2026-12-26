@@ -27,10 +27,6 @@ module exu_ctrl_fu_out
   output logic [XLEN_BITS-1:0] exu2fu_bru_ftq_next_pc [BRU_NUM],
   output logic [XLEN_BITS-1:0] exu2fu_agu_src1_rdata [LSU_AGU_COUNT],
   output logic [31:0] exu2fu_agu_imm [LSU_AGU_COUNT],
-  output logic exu2fu_sdu_is_atomic [LSU_SDU_COUNT],
-  output logic [6:0] exu2fu_sdu_func7 [LSU_SDU_COUNT],
-  output logic exu2fu_sdu_amo_w [LSU_SDU_COUNT],
-  output logic [XLEN_BITS-1:0] exu2fu_sdu_src1_rdata [LSU_SDU_COUNT],
   output logic [XLEN_BITS-1:0] exu2fu_sdu_src2_rdata [LSU_SDU_COUNT],
   output logic [N_MC-1:0] exu2fu_mc_en,
   output logic [2:0] exu2fu_mc_func3 [N_MC],
@@ -86,10 +82,6 @@ module exu_ctrl_fu_out
 
   for (genvar i = 0; i < N_SDU; i++) begin : g_sdu_out
     localparam int FU = xc_kind_fu(XC_K_STD, i);
-    assign exu2fu_sdu_is_atomic[i]  = fu_inst[FU].is_atomic;
-    assign exu2fu_sdu_func7[i]      = fu_inst[FU].func7;
-    assign exu2fu_sdu_amo_w[i]      = (fu_inst[FU].func3 == 3'd2);   // amo*.w (else .d)
-    assign exu2fu_sdu_src1_rdata[i] = fu_inst[FU].src1_rdata;
     assign exu2fu_sdu_src2_rdata[i] = fu_inst[FU].src2_rdata;
   end
 

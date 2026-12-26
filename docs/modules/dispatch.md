@@ -9,6 +9,12 @@ depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `
 
 # dispatch 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2：`AMO.RMW` 3-uop→2-uop `STA+STD` + 删 `IQ_STD src1` 依赖 + lane 0 导出 `dis2lsu_amo_{rmw,op}`）**：
+> - `AMO.RMW`（`amoadd..amomaxu`）由原 3-uop `K_LD + K_STA + K_STD` 精简为 **2-uop `K_STA + K_STD`**（`MAX_UOPS_PER_INST = 2`，零 LDQ 分配；`LR` 仍为 1-uop `K_LD`，`SC` 仍为 2-uop `K_STA + K_STD`）；
+> - `dis_pkg.sv`：`dis_classify` 对 `AMO.RMW` 不再置 `is_load`/`to_ld`，`expect_mask` 对所有非 LR 的 AMO 统一为 `CPLT_G0 | CPLT_G2`（`K_STA` 保留 `dest_en` 透传给 STQ，结果由 LSU `lp_amo` 走 load WB `CPLT_G0` 回写）；删除死字段 `is_amo_swap` / `std_clr_src1`；
+> - `dispatch_decompose.sv`：`K_STD` 始终置 `src1_en = 0, src1_busy = 0, dest_en = 0`，不再写 `src1_preg = base.dest_preg` 或置 `is_atomic`；
+> - `dispatch_core.sv` / `dispatch.sv`：因 AMO 严格在 lane 0 独占分派，新增标量输出 `dis2lsu_amo_rmw`（1b）与 `dis2lsu_amo_op`（5b）直连 LSU `lp_amo` 触发 Post-STQ 状态机（附 lane 0 独占 SVA）。
+
 > **2026-12-26 `rtl/fp160-banked`（EXP-121 `FPRF=160` 忙表扩容与均衡预译码）**：
 > - 随 `FPRF_NUM = 96 → 160`、`TAG_NUM = 352 → 416`（`PRF_IDX_WIDTH = 9` 不变、bit `[8]` 仍为 FP 域判定位），`dis_pkg::FP_IDX_W` 自动由 7 扩至 8 位、`dispatch_src_busy` 零填充位图 `FP_PAD_N` 自动扩至 256 位；
 > - `dispatch_busy_table.sv` 将 `busy_fp_q` 扩至 160 位，并将 FP 三路因子化预译码由 `3+2+3` 调整为均衡的 `FW0=3, FW1=3, FW2=2`（`8 + 24` 共享 `d12`，适配 160 项并叠合 W8-D 到达时间分组 4-ary OR 树）。
@@ -156,7 +162,7 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 - `rob_idx = rob2dis_enq_idx + 本 lane 前面的有效 lane 数`，`rob_flag = rob_flag ^ 进位`。有效 lane 指寄存器里有指令的（不看能不能 fire，与模型的 `rob_k++` 一致）；
 - store：`stq_idx = stq_tail + 前面的 store 类 lane 数`；load 记下"它前面最后一个 store"的 STQ 位置（用于判断 store→load 顺序），也是 `stq_tail + 前面的 store 数`；
 - load：取 LSU 给的第 k 个空闲 LDQ 项（k = 前面的 load 类 lane 数）；store 和 load 能不能分到，只比 `秩 < 空闲数`（`stq_free`、`ldq_free`）；
-- load 类 = LOAD 和除 SC 外的 AMO；store 类 = STORE 和除 LR 外的 AMO。
+- load 类 = LOAD 和 AMO.LR（`AMO.RMW` 不再分 LDQ）；store 类 = STORE 和除 LR 外的 AMO。
 
 ### 5.2 busy 位
 
@@ -164,8 +170,8 @@ uop 种类到队列的映射（`dispatch_core.sv` 里的 `has_iq`；模型 `rout
 
 ### 5.3 拆分与入队
 
-- 每个 lane 用 `dispatch_decompose`（复用 `dispatch_inst_stage` 预寄存的静态译码 `dis_dec_t`）得到它每种 uop 和 `expect_mask`；STORE：STA 只用 src1，STD 只用 src2；AMO：LD 不用 src2，STA 的 `dest_en` 只在 SC 时为 1（SC 的 0 / 1 结果走 STA 的写回），STD 标 `is_atomic`、读改写的 STD 的数据源是 load 的目的寄存器（SWAP 不用等它）；JAL / JALR 为单 uop `K_BR`（`UOP_JUMP`），保留 `dest_en` 写回链接值；
-- `expect_mask`：有 INT / BR / LD / FP uop 则含 G0，有 STA 则含 G1，有 STD 则含 G2；SC 固定为 G0 | G2；
+- 每个 lane 用 `dispatch_decompose`（复用 `dispatch_disbuf` 预寄存的静态译码 `dis_dec_t`）得到它每种 uop 和 `expect_mask`；STORE：STA 只用 src1，STD 只用 src2；AMO：LR 仅 `K_LD`；SC 与 `AMO.RMW` 均拆为 2-uop `K_STA + K_STD`（`K_STA` 保留 `base.dest_en` 写入 STQ `dest_preg`，`K_STD` 仅传原始 `src2` 且 `src1_en = 0`、`dest_en = 0`）；JAL / JALR 为单 uop `K_BR`（`UOP_JUMP`），保留 `dest_en` 写回链接值；
+- `expect_mask`：有 INT / BR / LD / FP uop 则含 G0，有 STA 则含 G1，有 STD 则含 G2；所有非 LR 的 AMO（SC 与 RMW）固定为 `G0 | G2`（`G0` 由 `lp_wb` SC/AMO load WB 完成，`G2` 由 STD 完成）；
 - `dispatch_iq_alloc`：7 个物理队列每条指令向单个队列至多发送 1 个 uop（彻底消除 `AMO.RMW` 双 uop 特判）；`IQ_INT`/`IQ_INT1`/`IQ_FP` 用 1-bit 并行 3-bit `ttg_popcount` 算秩，`IQ_LD0`/`IQ_LD1` 直接消费 `dispatch_core` 的 O(1) 闭式 `ld_sub_rank`，`IQ_STA`/`IQ_STD` 直接复用 `dispatch_lsu_alloc` 的 `st_rank`；各队列按 `rank < min(ready_num[q], EW_Q)`（`EW_Q = 4`）并行判 `fit`；
 - `dispatch_iq_req`：7 队列 × 4 活跃口 = 28 个口（零死口、零 `AMO.RMW` 特例旁路），`req_uop` 仅用 `inst_valid` 与 `used_pos` 选通、`fire` 仅门控 `req_valid`。
 
@@ -230,6 +236,7 @@ RTL 与模型保持一致的细节（读模型时容易误判）：
 
 ## 10. 变更记录
 
+- 2026-12-26（`rtl/lp-amo`，Candidate 2）：`AMO.RMW` 由 3-uop `LD+STA+STD` 精简为 2-uop `STA+STD`（`MAX_UOPS_PER_INST=2`、`AREG_IDX_WIDTH=5`）；`dis_pkg` 删 `is_amo_swap`/`std_clr_src1`，`AMO.RMW` 不再分 LDQ 且 `expect_mask = G0 | G2`；`dispatch_decompose` 彻底删除 `K_STD` `src1` 覆写与 `is_atomic` 传递；`dispatch_core`/`dispatch` 新增 lane-0 标量 `dis2lsu_amo_rmw` / `dis2lsu_amo_op` 送往 LSU `lp_amo`。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160`）：`FPRF_NUM = 160` / `TAG_NUM = 416` / `FP_IDX_W = 8` 自动扩容 `busy_fp_q[160]` 与 `FP_PAD_N = 256`；`dispatch_busy_table.sv` 将 FP 三路因子化预译码调整为均衡 `FW0=3, FW1=3, FW2=2`（`8+8+3`），`PRF_IDX_WIDTH = 9`（bit `[8]` 域判）不变。
 
 - 2026-12-25（`rtl/isa-tier1`，ISA Tier-1 合规加固）：`dispatch.sv` 新增 0 级纯 FF 输入 `csr2rob_fs_off`（来自 `u_csr`，因任何改写 `mstatus.FS` 的 `INST_CSR` 均独占发射并在提交时全局冲刷，进入 DisBuf 的非冲刷指令必见精确已提交 `FS`）。当 `csr2rob_fs_off == 1` 且遇到 FP load/store（`flw/fld/fsw/fsd` 含展开后的 `c.fld/c.fsd/c.fldsp/c.fsdsp`）时，在入 DisBuf 前直接转为 `INST_NOP` + `illegal_inst = 1`（零 LDQ/STQ 分配、零 DTLB/DCache/MMIO 访存，保证 `cause=2` 严格优先于非对齐与页错误；RVC 16-bit 原始编码恢复由 ROB 队头标量 `rob_trap_ctrl` 配合 `ftq_rob_pc_resp_is_rvc` 统一完成，零新增 FF，`dispatch_core` 关键路径零变化）。

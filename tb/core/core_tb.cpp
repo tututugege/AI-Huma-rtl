@@ -668,7 +668,7 @@ auto tick = [&](int phase) {
                                       (semihost && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) == 0x01f01013u && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) + 4) == 0x40705013u) ||
                                       (ebreak_trap && pmem_read(uint32_t(top->ftq_commit_info_resp_pc[i]) - 4) != 0x01e01013u))) {   // semihost marker or SOC_TB_EBREAK_TRAP non-exit ebreak: real breakpoint exception
             const bool de = ttg_getbit(top->rob_commit_uop_dest_en, i);
-            fm_pend.push_back({top->ftq_commit_info_resp_pc[i], (de && top->rob_commit_uop_dest_areg[i] < 32) ? top->rob_commit_uop_dest_areg[i] : 0u,   // areg 32 = AMO with rd == x0 (pseudo destination)
+            fm_pend.push_back({top->ftq_commit_info_resp_pc[i], de ? top->rob_commit_uop_dest_areg[i] : 0u,
                                
                                top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_ren__DOT__ren_commit_dest_preg[i], false});
             {   // a page fault the RTL takes (its TLB / walker may still see a stale PTE until sfence.vma): the model takes the same one

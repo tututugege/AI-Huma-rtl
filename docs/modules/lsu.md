@@ -9,6 +9,18 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `4C comp
 
 # lsu 设计文档
 
+> **2026-12-26 `rtl/lp-amo`（Candidate 2：1 项 Post-STQ `lp_amo.sv` 引擎 + 独立 1 拍 `amo_alu`，零修改 `dcache/`）**：
+> - 新增 `rtl/backend/lsu/lp_amo.sv`（纯 1 项 6 态状态机 `AMO_IDLE / AMO_WAIT / AMO_RD / AMO_RD_WAIT / AMO_COMP / AMO_WB`），在 LSU 内部闭环完成全部 `AMO.RMW`（`amoadd..amomaxu`，`.w`/`.d`）：
+>   - **输入**：来自 `dispatch` lane 0 独占分派的 `dis2lsu_amo_rmw`（1b）与 `dis2lsu_amo_op`（5b），与 STQ 尾槽绑定（`amo_stq_q`），期间通过 `amo_stq_mask[SQ]` 屏蔽 `lp_stq_ent` 的常规 `sd_acc`（改由 `lp_amo` 锁存原始 `rs2` 至 `amo_rs2_q`）与 `wbp`（不走常规 STA 完成通道）；支持 `USE_EXT_SIDECAR=1` 并通过 `stq_unpack_va(sq_a.vaddr[40:0], amo_stq_q, sq_nc)` 完整还原 64-bit 规范/非规范 Sv39 虚址；
+>   - **异常/对齐检查**：若 `sq[amo_stq_q]` 出现 `pf` 或 `ma`（DTLB 页错或非对齐 `cause=6/15`），直接转 `AMO_WB` 报告 `pf_store`/`ma_store`（零访存、不改内存）；
+>   - **RAM vs MMIO 读阶段（`AMO_RD` → `AMO_RD_WAIT`）**：待 `sq.pa_v && amo_rs2_v_q && (head_q == amo_stq_q) && !wcb_any_valid`（保证更老已提交 store 全部排空）后发起读：
+>     - 可缓存 RAM：借用空闲 `dcl_req[0]`（通过 `lp_l1.sv` 将 `free_s[0]` 门控为 `!ag[0].occ && !amo_want_dcl0` 避让重放，零修改 `dcache/`），发 `valid=1, tlb_ok=1, replay=1`（不污染 Berti 预取器）、VIPT `va = amo_vaddr_q[38:0]`、`req_id = {epoch, 6'd63}`（`63 >= LQ`，`lp_ldq` 自动忽略），重放等待复现 `replay_wait`/MSHR fill 唤醒；
+>     - 非缓存 MMIO：当 AMO 成为 ROB 队首（`rb_head_valid && rb_head_rob_idx == amo_rob_q`）且 `lp_unc` 空闲时借用 `lp_unc`（`lp_unc.sv` 新增 1-bit `is_amo_q`，免疫年轻分支误预测，且不驱动 `lp_ldq` `mm_go`）；
+>   - **1 拍独立运算级（`AMO_COMP`）**：纯组合 64-bit `amo_alu(amo_op_q, amo_is_w_q, amo_old_q, amo_rs2_q)` 将 `new_val` 写回 `sq[amo_stq_q].data` 并置 `data_v = 1`（不置 `ev_data`，零修改 STQ 打包偏移以兼容 `core_tb.cpp`；`` `ifdef RVFI `` 下同步送至 `back_rvfi.sv`）；
+>   - **写回完成（`AMO_WB`）**：复用 `lp_wb.sv` 最低优先级 `sc_req_live` load WB 槽（与 SC 100% 互斥，带 SVA 断言），返回 `old_val`（`dest_preg == 0` 时 `dest_en = 0` 跳过 PRF 写回）、置 `wb_go_s[amo_stq_q] = 1`（`sq.wbd <= 1`），且**不**清除 `lp_rsv`（与 `function-model` 对齐：`AMO.RMW` 不破坏 LR/SC 预约）；ROB 提交后由常规 `lp_wcb` / `lp_unc` 写回内存，保证异常/异步中断冲刷前绝不修改内存！
+>   - **完整 `!SYNTHESIS` SVA**：守护 1 项独占、`!(sc_req_live && amo_wb_v)`、`!(amo_dc_fire && l1b_dcl_req_valid[0])`、`!(amo_mmio_set && (mi_v || st_set))`、冲刷即回 `AMO_IDLE` 且内存零修改；
+>   - **12nm 商用工艺真实 DC（4C 标准 `compile_ultra` + DRC，`0.667 ns`，`ULVT=0`，`CHAR_TCL_MISSES=0`）**：`u_core/u_amo`（`lp_amo`）仅占 **`269` FF / `1,241` 标准单元（`~550–600 µm²`）**，`u_core/u_stq` 仅增 **`+13.8 µm²`**（`26,808.95 → 26,822.74 µm²` vs `7cdb0cb`），整块 `lsu` `199,830.61 µm²`、`44,390` FF、CPL `0.77 ns` / WNS `-0.78 ns`（`u_amo`/`amo_wb` 在 Top-100 `timing_max` 与 Top-50 `timing_reg2reg` 中均 **`0` 路径**；顶路径为未改动 `EXP-121` `u_l3 → u_wb/wp_oh → lsu2iss_wake_preg[13]`，较 `7cdb0cb` `s3_lsu_dc` CPL `0.79 ns` 短 `20 ps`）、DRC **`0/0`**；整核 `fm_gate 87/87 + amo_lp_corner`（0 周期差）、`act_gate 174/174`、Linux `26/26`、CEC `36+13`、SBY `12/12` 全通。
+
 > **2026-12-26 `rtl/s3-cam`（S3：LSU 两级部分地址 STQ CAM + 18b 旋转哈希 RAWQ 压缩）**：
 > - **`S3a`（`lp_cam.sv`、`lp_l2.sv`、`lp_pkg.sv`、`lp_ldq_ent.sv`）**：将 L2a 64 项 STQ CAM 从全 36-bit PA 比较（3×33b + 15b 字节掩码）重构为两级部分地址过滤：
 >   - **Stage 1（L2a `lp_cam`）**：共享计算 64 项 STQ `sq_ppn_h[J] = s3a_ppn_h6(sq[J].paddr[35:12])`（6-bit XOR 折叠，4 口共享）与 load 侧 `l_ppn_h`；`lp_cam` 彻底移除 `paddr[35:12]`（24b PPN×64×4）、`paddr_p1`、`paddr_m1[32:9]` 与 `c1`（因 `en = TLB_HIT && !mmio` 保证 load 自然对齐，SVA 守护），每项仅比对 **15-bit**（`9b VA[11:3] + 6b XOR-PPN`）+ 8b/15b 字节掩码（对未翻译 `!pa_v` store 保持 `9b + l_s1_p && cm` 零漏报）；
@@ -80,7 +92,7 @@ depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `4C comp
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
-| 入 | `dis2lsu_alloc_req / _rob_idx / _rob_flag / _stq_mdp [DECODE_WIDTH]` | store 分配（下标由 `lsu2dis_stq_tail` 决定） |
+| 入 | `dis2lsu_alloc_req / _rob_idx / _rob_flag / _stq_mdp [DECODE_WIDTH]`、`dis2lsu_amo_rmw`、`dis2lsu_amo_op [4:0]` | store 分配（下标由 `lsu2dis_stq_tail` 决定）与 lane 0 独占 `AMO.RMW` 启动信息 |
 | 入 | `dis2lsu_ldq_alloc_req / _ldq_idx / _rob_idx / _rob_flag / _mdp / _pc [DECODE_WIDTH]` | load 分配（`mdp` 由 `ftq_ibuf` 算好传入） |
 | 入 | `exe2lsu_agu [LSU_AGU_COUNT]`（`xc_agu_req_t`） | 5 路共享 AGU 请求（按 `op == UOP_STA` 区分 load/STA） |
 | 入 | `exe2lsu_sdu_req_valid / _uop_* [LSU_SDU_COUNT]` | 2 路 STD store 数据 |
@@ -115,10 +127,10 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
    ├ lp_wake / lp_wb   14 路唤醒 + L1 命中预测器；写回仲裁（L3 > WBP 24→2 > 预寄存 SC）
    ├ lp_rp             load 重放槽×4 (24→4) + STA 重放槽×1 (64→1, 预锁存 srp_vaddr_q)
    ├ lp_ms / lp_mdp    Kogge-Stone has_older_unk[63:0] + 512 项 Store Sets
-   └ lp_unc / lp_rsv / lp_out   未缓存单元 / LR-SC (lsu_lrsc) / 分派·ISU·ROB 视图
+   └ lp_unc / lp_rsv / lp_amo / lp_out   未缓存单元 / LR-SC (lsu_lrsc) / 1 项 Post-STQ AMO 引擎 / 分派·ISU·ROB 视图
 ```
 
-共 28 个 `.sv` 文件（合计 7,902 行）：
+共 29 个 `.sv` 文件：
 
 | 文件 | 行数 | 职责 |
 | --- | ---: | --- |
@@ -145,8 +157,9 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 | `lp_out.sv` | 196 | 分派/ISU/ROB 视图（8×8 6b 一元温度计 Kogge-Stone `64→6` 空槽选择；`o_committed_store_pending = (ccount_q != 0) || wcb_any_valid`） |
 | `lp_drain.sv` | 72 | 排空封装：`lp_wcb` + MMIO store 发起 |
 | `lp_wcb.sv` | 479 | 4×64B 后提交 `Micro-WCB`（PA36 + `2b vcolor` 隔离、4-bank `16:1` 独热 mux、6-FF 年龄矩阵、纯 FF `head_oh_q` 线旋转控制/标签提取、纯 `pcur` 入队、1 口 512b/64b 排空） |
-| `lp_wb.sv` | 785 | 写回仲裁（L3 > EXP-121 分 bank WBP `24→2` 分层 `4×WBGW + 4→1` > 预锁存 SC；`USE_EXT_SIDECAR=1` 时 SC 64:1 与 STA 3 路 64:1 mux 分别收窄至 41b/47b 并在出口单次 `stq_unpack_va` 还原 64b `mtval`/`stval`；STA 完成；LR/SC 更新） |
-| `lp_unc.sv` | 79 | 唯一未缓存 MMIO 状态机（导出 `unc_valid_q`） |
+| `lp_wb.sv` | 813 | 写回仲裁（L3 > EXP-121 分 bank WBP `24→2` 分层 `4×WBGW + 4→1` > 预锁存 SC/`lp_amo`；`USE_EXT_SIDECAR=1` 时 SC 64:1 与 STA 3 路 64:1 mux 分别收窄至 41b/47b 并在出口单次 `stq_unpack_va` 还原 64b `mtval`/`stval`；STA 完成；LR/SC 更新） |
+| `lp_unc.sv` | 85 | 唯一未缓存 MMIO 状态机（导出 `unc_valid_q` 与 `unc_is_amo_q`） |
+| `lp_amo.sv` | 355 | 1 项 Post-STQ `AMO.RMW` 引擎（6 态 FSM + 64-bit `amo_alu` + `USE_EXT_SIDECAR` `stq_unpack_va` + 借口 `dcl_req[0]` / `lp_unc` / `lp_wb` + SVA） |
 | `lp_rsv.sv` | 82 | LR/SC 预约更新仲裁 |
 | `lp_pickn.sv` | 23 | 最低 K 位选择基元（内部 `ttg_pick_k`） |
 | `lsu_lrsc.sv` | 49 | LR/SC 预约寄存器（PA36、含推测位 `spec_q`） |
@@ -185,7 +198,11 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 | **Wave 3D `lsu`（8C Tier-2c）** | `W2+W9b`（预查 Bloom/Kill + `mmu_mmio` + 晚 `tlb_ok` 推 D 端）、`W10A`（`vio_req_q` + ROB 门控）、`W10B`（`is_wb_q` + 分层 WBP mux）、`W10C`（`is_rdy_q` + 标量门控） | `199,062.5 µm²`（`+0.07%`）/ TNS `−23,626.6 ns`（`+708.9 ns`）；`lp_l1+lp_l1b` 独立 4C CPL `0.54 ns` WNS `0.00 ns`、`lp_rawq` `vio_req_q→vio_req` `0.05 ns`、`lp_wb` CPL `0.54 ns` |
 | **Wave 4C（W4-5 + W4-6A/B）** | `lp_stq` `s1_stq_oh` + `en_wbp_*` 预计算；`lp_wake` 去出站冗余门控 + `l2_sw_base` 优先；`lp_rawq` `64→16\|s2_q\|16→1` + 组胜者 `kill_exist` | 消除 Store AGU→DTLB→`wbp` 尾段、`wbd_l2b_ep`（`~390 ps`）与 `f_q[epoch]→s3_q` 39 级瓶颈 |
 | **Wave 5C（W5-1/2/11 + F6/F15）** | `lp_ldq_ent`/`lp_core` 解耦 `rs_raw_we` 与 `l2_ok`（`LS_PIPE` 门控 `l2_ok && !l2_is_b && f_q.pa_v`）、`wbd_l2a` 直送缺页 VA、`lp_wb` 去死分支；`lp_stq_ent`/`lp_cam` 预选 `pa_hi` + 4×16 分组；Bundle C `F6/F15` 瘦身 | `190,291.7 µm²`（`−4.01%`）/ `42,532` FF（`−2,083`）/ TNS `−13,183.5 ns`（`+367.3 ns`）/ DRC `0/0/0`；`u_cam → f_q[result]` 清零、`l3_data_q → wb` `0.14 ns MET` |
+<<<<<<< HEAD
 | **S3 Partial-CAM（`rtl/s3-cam`，4C Tier-2c + PT CCS STA）** | `S3a`：`lp_cam` 15b 部分地址（`9b VA[11:3] + 6b XOR-PPN`）+ L2b 24b PPN 复核与 Stage-1 重撞 `RC_HOLD` 保护；`S3b`：`lp_rawq` + `sta_chk_q` 压缩至 18b 旋转哈希 + 8b 字节掩码 | **`174,559.4 µm²`**（vs `w7b_dc_r2` PA32 `194,873.7` **`−20,314.2 µm² / −10.42%`**，comb `−13.61%`，Leaf `−56,797`，DRC **`0/0/0`**）；`u_l2` `28,736.6 → 19,381.7 µm²`（**`−32.55%`**）、`4×u_cam` `18,672.4 → 8,455.0 µm²`（**`−54.72%`**）、`u_rawq` vs `wave7` `29,800.7 → 18,117.4 µm²`（**`−39.20%`**，`−768 FF` vs PA36，`sta_chk_q` `−231 FF`）；PT CCS STA `u_rawq→s2_q` 深度 **`40–41 → 26` 级（`−35%`，21/26 门留 RVT）**，`u_cam→pl2b` 75% RVT 且 `paddr[35:12]` 清零（整模块 `WNS −0.763 ns` 受 `main` `EXP-121` `u_l3→lp_wb` 出站主导） |
+=======
+| **`rtl/lp-amo`（4C Tier-2c）** | 新增 1 项 Post-STQ `lp_amo`（`269` FF / `1,241` 单元，`~550–600 µm²`），复用空闲 `dcl_req[0]` / `lp_unc` / `lp_wb` SC 口，零修改 `dcache/` | `199,830.6 µm²` / `44,390` FF（含 `PA36+W8-C+EXP-121`；`u_stq` 仅 `+13.8 µm²` vs `7cdb0cb`）/ CPL `0.77 ns`（WNS `−0.78 ns`，0 条 `u_amo` 进 Top-100/Top-50）/ DRC `0/0/0` |
+>>>>>>> 6e510c6 (feat(lsu/backend): post-STQ lp_amo 2-uop AMO.RMW, drop IQ_STD src1 & RAT_NUM 33->32)
 
 （`lsu_char.tcl` 残留的 W3a 前 `lsu2mmu_req_vaddr` `1.00 ns` 外延随 `back_top` 集成时与 `tlb_mmu` W3a 同步消除。）
 
@@ -210,6 +227,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
+- **2026-12-26（`rtl/lp-amo`，Candidate 2 Post-STQ `lp_amo` 引擎）**：新增 `lp_amo.sv`（1 项 6 态 FSM + 独立 1 拍 `amo_alu` + `USE_EXT_SIDECAR=1` `stq_unpack_va` 兼容 S5b Sv39 裁剪 + `!SYNTHESIS` SVA），经 `lsu.sv` / `lp_core.sv` / `lp_l1.sv` / `lp_stq.sv` / `lp_stq_ent.sv` / `lp_unc.sv` / `lp_wb.sv` 闭环实现 RAM+MMIO `AMO.RMW`（复用空闲 `dcl_req[0]` 与 `lp_unc`、复用 `lp_wb` 最低优先级 SC 写回口、不破坏 `lp_rsv`、零改动 `dcache/`）。
 - **2026-12-26（`rtl/s3-cam`，S3 LSU 两级部分地址 STQ CAM + 18b 旋转哈希 RAWQ 压缩）**：`lp_pkg`/`lp_cam`/`lp_l2`/`lp_ldq_ent` 实现 `S3a`（共享 6b XOR-PPN `sq_ppn_h[64]`，`lp_cam` 缩减为 `9b VA[11:3] + 6b XOR-PPN` 共 15b + 8b/15b 字节掩码并移除 `24b` PPN/`paddr_p1`/`c1`；L2b 复核完整 24b PPN，Stage-1 假别名重撞保守停入 `RC_HOLD` 防 ROB 死锁与隐藏老真命中漏转发，非重撞 MDP 误等待仍即时 `L2_RDY`，`fb_false` 对齐 Store Sets 反馈）；`lp_pkg`/`lp_core`/`lp_rawq` 实现 `S3b`（`lp_rawq[64]` 与 `sta_chk_q[NST]` 压缩为 18b 旋转哈希 `{s3b_ppn_h9_rot(PA[35:12]), PA[11:3]}` + 8b 预译码字节掩码，`sta_chk_d.v` 增 `!tl_s.mmio` 门控 + 自然对齐 SVA 保障零假阴性）。验证：SPEC06-INT GCC15+Zicond 446/446 **`−0.04%`**（`18.00 → 17.99`，S3a 假别名 `0.0047%` / S3b RAWQ 误报 `0.00010%` / 0 失败 / 0 死锁 / 0 假阴性）；`lint.sh` 0 告警；`tests/s3_lsu_cam_eq` 100k+40k + 3/3 FI PASS；`fm_gate` **88/88 PASS**（含 `directed/lsu_s3_alias.bin`，与 `exp/s3-cam` 0 周期差、与 `main` 87/87 0 周期差）；4C 12nm Tier-2c DC（`SMIC12_ULVT=0`，`CHAR_TCL_MISSES=0`）：`lsu` **`174,559.4 µm²`**（vs `w7b_dc_r2` PA32 `−20,314.2 µm² / −10.42%`，DRC **`0/0/0`**），`u_l2` `−32.55%`（`4×u_cam` `−54.72%`），`u_rawq` vs `wave7` `−39.20%`（`−768 FF` vs PA36，PT CCS STA 逻辑深度 `40–41 → 26` 级）。
 - **2026-12-26（`rtl/zfa-zihpm`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展，零 CMO）**：`lp_wb.sv`、`lp_core.sv`、`lsu.sv` 与既有 `wb_isw` 并行新增 1-bit/口 `wb_ish` / `lsu2exe_wb_uop_is_h`（`func3[1:0] == 2'd1`，零额外寄存器、零关键路径增量），供 `exu_ctrl_wb_prf` 与 `prf` 完成 `flh` 的 16-bit NaN-boxing；`flh`/`fsh` 复用既有 2-byte 自然对齐检查（`va[0]`）、STLF/WCB 前递与 2-byte 写选通逻辑。
 - **2026-12-26（`rtl/s5-mbff-va`，严格 0 周期 Sv39 STQ 规范 VA 位宽裁剪）**：在保持 `$bits(lp_stq_t)` 外部位宽完全不变（兼容 `core_tb.cpp` 及全部 `tests/*_eq`）的前提下，通过 `USE_EXT_SIDECAR=1`（独立模块默认 `0`）为 64 项 STQ 实现无损 Sv39 规范 VA 压缩：① `lp_stq_ent.sv` 裁剪 `64×25b` `va_ext_q[63:39]`（`−1,600` FF），仅增 2b `va_nc_q`/`va_hi_nz_q`（`+128` FF）编码在 `vaddr[40:39]`（`vaddr[63:41]` 恒 `0`），完整保留 Sv39 非规范检测与 Bare 模式 `va[63:39]!=0` 标志；② `lp_stq.sv` 新增 1 项扁平并行 4 路最老胜出非规范高位侧表 `nc_q`（`+32` FF；因任何非规范 store 在 Sv39 与 PA36-Bare 模式下到达 ROB 队头必触发异常，仅保留最老非规范项即严格保证提交头部 64-bit `mtval`/`stval` 100% 架构无损，净省 **`−1,440` FF**，附 SVA 逐拍比对全部规范项及最老非规范项 64-bit 恒等）；③ `lp_rp.sv` 与 `lp_wb.sv` 分别将 STA 重放 `u_trp_va` 64:1 mux、SC 预锁存 `u_sc_mux` 64:1 mux 及 3 路 STA 写回 `g_sta_va` 64:1 mux 由 64b 收窄至 41b/47b，仅在 5 个读出口各做一次单比较器 `stq_unpack_va` 还原 64-bit 地址（零 `lp_stq_ent` 侧面积反弹）。**实测验证**：`doc_lint=0`、`lint=0`、`w8c_lsu_eq` 2/2 PASS、`fm_gate` **87/87 PASS（0 周期差，含 `sv39_edge`/`sv39_pa36`/`sv39_priv_itlb`/`priv_csr_trap`）**；12nm 商用工艺 4C 标准 `compile_ultra` A/B（`0.667 ns`, `ULVT=0`, DRC 均 `0/0`）：`lp_stq` `12,992 → 11,552` FF（`−1,440`, `−11.08%`）、面积 **`27,652.44 → 26,613.36 µm²`（`−1,039.08 µm²`, `−3.76%`）**、WNS `0.00 ns MET`、功耗 `64.56 → 58.99 mW`（`−8.63%`）；`lp_wb` 面积 **`14,743.04 → 12,670.63 µm²`（`−2,072.41 µm²`, `−14.06%`）**、WNS `−0.51 → −0.50 ns`（`+10 ps`）、功耗 `7.17 → 6.49 mW`（`−9.42%`）；`lp_rp` 面积 **`6,829.14 → 6,467.09 µm²`（`−362.05 µm²`, `−5.30%`）**、WNS `−0.02 → −0.01 ns`（`+10 ps`）、TNS `−8.77 → −1.93 ns`（`−78.0%`）、功耗 `6.73 → 6.49 mW`（`−3.52%`）；三模块合计直测净省 **`−3,473.54 µm²`**。
