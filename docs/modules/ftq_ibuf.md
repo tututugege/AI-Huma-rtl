@@ -95,7 +95,7 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 | `ftq_ibuf_pkg.sv` | 40 | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
 | `ibuf.sv` | 508 | 指令环形缓冲（8 Bank × 8 Line 一热读 + 纯 FF `head_line_oh_q`/`head_rot_oh_q`/`is_empty_q`/`buf_valid_q`）、无加法器写压紧、单调无 XOR 空旁路归并、1 门连续前缀 + `mod 8` 弹出选择 |
 | `ftq_ptr.sv` | 333 | 六个指针（`train_ptr`、`train_active`、`train_force_evict`）与纯 FF `bpu_ptr_oh_q[64]`、`rob_flush_now` 截断、非归零 `flush`；零门旋转 `oh_bpu_m[0..3]` 与 `pd_flush` 末级因子化 |
-| `ftq_pc.sv` | 583 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2）、`pd_head` 与 `ifu_head` 单项寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口 |
+| `ftq_pc.sv` | 532 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2；`pd_head_pc0`/`pd_head_next_pc`/`ifu_head_pc` 候选树提取统一单次 `unpack_pc`）、`pd_head` 与 `ifu_head` 单项纯 64b FF 寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口 |
 | `ftq_bpu.sv` | 358 | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 清零、`pd_flush` 末级 OR 因子化）、`train_mask_cur_q` 缓存、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
@@ -162,6 +162,8 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-26（`rtl/s5-mbff-va`，严格 0 周期 Sv39 VA 解压提纯）：经审计 `ftq_pc` 主表 `mem_q[64]` 已于 Wave 5 F4 完成 `38b+1b nc` + 双 26b 侧寄存器压缩，且 `pd_head_pc0_q[39..63] -> ftq2fe[pd_base_pc]` 位于 0 级 IO 边界（不可插组合解压逻辑）。本改动保持 `pd_head_pc0_q`/`pd_head_next_pc_q`/`ifu_head_pc_q` 为纯 64-bit FF 零时序退化，并将三条 head 缓存更新候选树中重复的 10 处 26-bit `unpack_pc(...)` 提升至各候选 mux 之后合并为 3 处统一解压（收窄候选选择宽度并简化组合锥），外部端口与每拍行为严格 0 周期等价。**实测验证**：`doc_lint=0`、`lint=0`、`w75c_ftq_ibuf_eq` 8/8 PASS、`fm_gate` 87/87 PASS（0 周期差）；12nm 商用工艺 Tier-2c 4C 标准 `compile_ultra`（`0.667 ns`, `ULVT=0`, `CHAR_TCL_MISSES=0`）：Cell Area **`48,721.25 → 48,345.98 µm²`（`−375.27 µm²`, `−0.77%`）**、WNS `−0.45 → −0.45 ns`、**reg2reg WNS `−0.40 → −0.37 ns`（`+30 ps`）**、TNS `−6,173.66 → −6,081.13 ns`（`+92.53 ns`）、DRC `0/0`；叠加 Auto-ICG（`-gate_clock`）面积降至 `45,052.80 µm²`（`−7.53%`）、WNS `−0.44 ns`、功耗 `79.95 → 11.14 mW`（`−86.1%`）、DRC `0/0`。
 
 - 2026-12-25（Wave 7.5 `W7.5-C` `rtl/w75c-ftq-ibuf`，严格 0 周期双墙时序优化）：
   1. **`ibuf.sv` + `ftq_ibuf_ctrl.sv`**：`entry_q[64]` 改 8 Bank × 8 Line 读（预寄存紧凑 `head_line_oh_q[8]` + `head_rot_oh_q[8]` + `is_empty_q` + `buf_valid_q[8]`，两级 8:1 一热选路取代 8 路 64:1 选路与 6 位加法器）；`idu_consume_fire[7:0]` 直入 `ibuf` 并利用连续前缀不变性（SVA 断言）1 门生成 `pop07_oh`/`rot_oh`、`head_tag[6:3]` 与 `head_line_oh` 共享 `line_adv` 并将 `idu_fire[7]` 放末级 MUX2、`always_ff` 统一 `!rst_n || clear`；写压紧改用纯 FF `dist_j = j - tail_w` 去 16 组 6 位加法器；空旁路复用单调无 XOR 阈值树与一热归并 `u_hi_m`；

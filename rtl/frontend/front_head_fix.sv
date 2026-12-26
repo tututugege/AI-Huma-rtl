@@ -70,7 +70,7 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign s1_last_oh = inst_e.pre_last_oh;
   assign s1_has_v   = s1_v[0];
   assign s1_up_ok   = inst_e.pre_up_ok;
-  assign s1_seq     = inst_e.pre_seq;
+  assign s1_seq     = {inst_e.pre_seq_carry ? base_hi6_p1 : inst_e.base[XLEN_BITS-1:6], inst_e.pre_seq_lo};
 
   // One-hot -> 4-bit binary index of the last valid slot (pure FF OR-tree; used by folded comp_tgt).
   assign last_idx[0] = |(s1_last_oh & 16'b1010_1010_1010_1010);

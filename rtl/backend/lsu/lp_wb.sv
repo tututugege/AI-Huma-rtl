@@ -9,7 +9,9 @@
 module lp_wb
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-(
+#(
+  parameter bit USE_EXT_SIDECAR = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -31,8 +33,10 @@ module lp_wb
   // EXP-121: pure-FF FPU FP writes completing this cycle per write bank (for bank-aware WBP 2-pick)
 `ifdef VERILATOR
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank = '0,
+  input  lp_stq_nc_t                       sq_nc = '0,
 `else
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank,
+  input  lp_stq_nc_t                       sq_nc,
 `endif
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
@@ -273,20 +277,23 @@ module lp_wb
   end
 
   // 1-cycle pre-registered SC request & immutable payload (W8-C C5b: eliminates Cycle-T 123b 64:1 sq[sc_req_idx_q] mux)
+  // Track 5B: when USE_EXT_SIDECAR=1, mux compact 41b va41 across 64 entries and unpack once via 4-entry sq_nc sidecar.
+  localparam int SC_VA_W = USE_EXT_SIDECAR ? 41 : XLEN_BITS;
   typedef struct packed {
-    logic                 pf;
-    logic                 ma;
-    logic [PRFW-1:0]      dest_preg;
-    logic [ROBW-1:0]      rob_idx;
-    logic                 rob_flag;
-    logic [XLEN_BITS-1:0] vaddr;
-    logic [PA_BITS-1:0]   paddr;
+    logic               pf;
+    logic               ma;
+    logic [PRFW-1:0]    dest_preg;
+    logic [ROBW-1:0]    rob_idx;
+    logic               rob_flag;
+    logic [SC_VA_W-1:0] vaddr;
+    logic [PA_BITS-1:0] paddr;
   } lp_sc_ent_t;
   localparam int SCEW = $bits(lp_sc_ent_t);
 
   logic [SCEW-1:0]      sq_sc_v [SQ];
   logic [SCEW-1:0]      sc_sel_bits;
   lp_sc_ent_t           sc_d_ent;
+  logic [XLEN_BITS-1:0] sc_d_vaddr;
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
       lp_sc_ent_t e_j;
@@ -296,7 +303,7 @@ module lp_wb
         dest_preg: sq[j].dest_preg,
         rob_idx:   sq[j].rob_idx,
         rob_flag:  sq[j].rob_flag,
-        vaddr:     sq[j].vaddr,
+        vaddr:     sq[j].vaddr[SC_VA_W-1:0],
         paddr:     sq[j].paddr
       };
       sq_sc_v[j] = SCEW'(e_j);
@@ -304,6 +311,13 @@ module lp_wb
   end
   ttg_onehot_mux #(.N(SQ), .W(SCEW)) u_sc_mux (.sel(sc_oh_unrot), .data(sq_sc_v), .out(sc_sel_bits));
   assign sc_d_ent = lp_sc_ent_t'(sc_sel_bits);
+  if (USE_EXT_SIDECAR) begin : g_sc_va_sc
+    assign sc_d_vaddr = stq_unpack_va(sc_d_ent.vaddr[40:0], sc_idx_unrot, sq_nc);
+  end else begin : g_sc_va_full
+    logic unused_sq_nc_sc;
+    assign unused_sq_nc_sc = ^sq_nc;
+    assign sc_d_vaddr = sc_d_ent.vaddr;
+  end
 
   logic                 sc_req_v_q;
   logic [SQW-1:0]       sc_req_idx_q;
@@ -346,12 +360,15 @@ module lp_wb
       sc_dest_q     <= sc_d_fault ? PRFW'(0) : sc_d_ent.dest_preg;
       sc_rob_q      <= sc_d_ent.rob_idx;
       sc_rob_flag_q <= sc_d_ent.rob_flag;
-      sc_vaddr_q    <= sc_d_ent.vaddr;
+      sc_vaddr_q    <= sc_d_vaddr;
       sc_paddr_q    <= sc_d_ent.paddr;
     end
   end
 
 `ifndef SYNTHESIS
+  logic [XLEN_BITS-1:0] sva_sc_vaddr;
+  assign sva_sc_vaddr = USE_EXT_SIDECAR ? stq_unpack_va(sq[sc_req_idx_q].vaddr[40:0], sc_req_idx_q, sq_nc)
+                                        : sq[sc_req_idx_q].vaddr;
   assert property (@(posedge clk) disable iff (!rst_n)
     sc_req_v_q |-> (alive_w[sc_req_idx_q] && sq[sc_req_idx_q].wbp && sq[sc_req_idx_q].lrsc &&
                     (sc_pf_q == sq[sc_req_idx_q].pf) &&
@@ -362,7 +379,7 @@ module lp_wb
                                       (sq[sc_req_idx_q].dest_preg != '0))) &&
                     (sc_rob_q == sq[sc_req_idx_q].rob_idx) &&
                     (sc_rob_flag_q == sq[sc_req_idx_q].rob_flag) &&
-                    (sc_vaddr_q == sq[sc_req_idx_q].vaddr) &&
+                    (sc_vaddr_q == sva_sc_vaddr) &&
                     (sc_paddr_q == sq[sc_req_idx_q].paddr)))
     else $error("[lp_wb] W8-C sc_*_q mismatch vs sq[%0d]", sc_req_idx_q);
 `endif
@@ -703,7 +720,8 @@ module lp_wb
     end
   end
 
-  // W6A: parallel 8:1 group pre-mux (in parallel with 4-stage Kogge-Stone prefix) + split ctrl/vaddr selects
+  // W6A + Track 5B: parallel 8:1 group pre-mux + split ctrl/vaddr selects (47b {idx, va41} when USE_EXT_SIDECAR=1)
+  localparam int STAVW = USE_EXT_SIDECAR ? (SQW + 41) : XLEN_BITS;
   typedef struct packed {
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
@@ -712,25 +730,28 @@ module lp_wb
   } lp_sta_ctrl_t;
   localparam int STACW = $bits(lp_sta_ctrl_t);
 
-  lp_sta_ctrl_t [STG-1:0][NST-1:0]           g_sta_ctrl;
-  logic [STG-1:0][NST-1:0][XLEN_BITS-1:0]    g_sta_va;
+  lp_sta_ctrl_t [STG-1:0][NST-1:0]         g_sta_ctrl;
+  logic [STG-1:0][NST-1:0][STAVW-1:0]      g_sta_va;
   always_comb begin
     for (int g = 0; g < STG; g++) begin
       int base_g;
       base_g = ((g < STG_HALF) ? g : (g - STG_HALF)) * STGW;
       for (int r = 0; r < NST; r++) begin
-        logic [STACW-1:0]     c_acc;
-        logic [XLEN_BITS-1:0] v_acc;
+        logic [STACW-1:0] c_acc;
+        logic [STAVW-1:0] v_acc;
         c_acc = '0;
         v_acc = '0;
         for (int b = 0; b < STGW; b++) begin
-          lp_sta_ctrl_t c_b;
+          lp_sta_ctrl_t     c_b;
+          logic [STAVW-1:0] v_b;
           c_b = '{rob_idx: sq[base_g + b].rob_idx,
                   rob_flag: sq[base_g + b].rob_flag,
                   pf: sq[base_g + b].pf,
                   ma: sq[base_g + b].ma};
-          c_acc = c_acc | ({STACW{st_loc_oh[g][r][b]}}     & STACW'(c_b));
-          v_acc = v_acc | ({XLEN_BITS{st_loc_oh[g][r][b]}} & sq[base_g + b].vaddr);
+          v_b = USE_EXT_SIDECAR ? STAVW'({SQW'(base_g + b), sq[base_g + b].vaddr[40:0]})
+                                : STAVW'(sq[base_g + b].vaddr);
+          c_acc = c_acc | ({STACW{st_loc_oh[g][r][b]}} & STACW'(c_b));
+          v_acc = v_acc | ({STAVW{st_loc_oh[g][r][b]}} & v_b);
         end
         g_sta_ctrl[g][r] = lp_sta_ctrl_t'(c_acc);
         g_sta_va[g][r]   = v_acc;
@@ -740,9 +761,9 @@ module lp_wb
 
   always_comb begin
     for (int m = 0; m < NST; m++) begin
-      logic [STACW-1:0]     c_out;
-      logic [XLEN_BITS-1:0] v_out;
-      lp_sta_ctrl_t         c_sel;
+      logic [STACW-1:0] c_out;
+      logic [STAVW-1:0] v_out;
+      lp_sta_ctrl_t     c_sel;
       c_out = '0;
       v_out = '0;
       for (int g = 0; g < STG; g++) begin
@@ -750,13 +771,14 @@ module lp_wb
           logic sel_c, sel_v;
           sel_c = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
           sel_v = unary_eq4(st_pre_in[g], m - r) && st_gc[g][r];
-          c_out = c_out | ({STACW{sel_c}}     & STACW'(g_sta_ctrl[g][r]));
-          v_out = v_out | ({XLEN_BITS{sel_v}} & g_sta_va[g][r]);
+          c_out = c_out | ({STACW{sel_c}} & STACW'(g_sta_ctrl[g][r]));
+          v_out = v_out | ({STAVW{sel_v}} & g_sta_va[g][r]);
         end
       end
-      c_sel          = lp_sta_ctrl_t'(c_out);
+      c_sel           = lp_sta_ctrl_t'(c_out);
       sta_valid[m]    = st_pre_tot[m];
-      sta_vaddr[m]    = v_out;
+      sta_vaddr[m]    = USE_EXT_SIDECAR ? stq_unpack_va(v_out[40:0], v_out[41 +: SQW], sq_nc)
+                                        : XLEN_BITS'(v_out);
       sta_rob[m]      = c_sel.rob_idx;
       sta_rob_flag[m] = c_sel.rob_flag;
       sta_pf[m]       = c_sel.pf;

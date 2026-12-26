@@ -208,7 +208,6 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   /* verilator lint_off UNUSEDSIGNAL */
   ftq_pc_ent_t              pe_p1, pe_rec, pe_fl, pe_zero;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [XLEN_BITS-1:0]     fl_pc0, zero_pc0;
   logic                     s0_pd, s0_pdp1, s0_recp1, s0_ifu, s0_ifup1;
 
   assign pd_p1    = pd_idx + FTQ_IDX_WIDTH'(1);
@@ -217,122 +216,72 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign pe_rec   = mem_q[rec_p1];
   assign pe_fl    = mem_q[ftq_head];
   assign pe_zero  = mem_q[0];
-  assign fl_pc0   = unpack_pc(pe_fl.pc0_va,   pe_fl.pc0_nc,   nc_pc0_hi_q);
-  assign zero_pc0 = unpack_pc(pe_zero.pc0_va, pe_zero.pc0_nc, nc_pc0_hi_q);
   assign s0_pd    = s0_hit_idx(pd_idx);
   assign s0_pdp1  = s0_hit_idx(pd_p1);
   assign s0_recp1 = s0_hit_idx(rec_p1);
   assign s0_ifu   = s0_hit_idx(ifu_ptr);
   assign s0_ifup1 = s0_hit_idx(ifu_p1);
 
+  // Track 5B: hoist unpack_pc out of pd_head / ifu_head mem_q candidate muxes (select compact 38b+1b VA first,
+  // unpack once before D-pin; keeps pd_head_pc0_q/pd_head_next_pc_q/ifu_head_pc_q pure-FF outputs for 0 WNS impact).
   // Next-cycle pd_head cache update (late s2_next_pc/s2_pred_dir hoisted to final 2:1 mux)
   always_comb begin
     logic [FTQ_IDX_WIDTH-1:0]       pd_tgt_idx;
-    logic [XLEN_BITS-1:0]           stay_pc0, adv_pc0, rec_pc0;
-    logic [BACKEND_FETCH_WIDTH-1:0] stay_pred, adv_pred, rec_pred, fl_pred, zero_pred, pd_pred_no_s2;
-    logic [XLEN_BITS-1:0]           stay_next, adv_next, rec_next, fl_next, zero_next, pd_next_no_s2;
-    logic                           pd_sel_s2;
+    logic [VA_W-1:0]                pd_mem_pc0_va, pd_mem_next_va;
+    logic                           pd_mem_pc0_nc, pd_mem_next_nc;
+    logic [XLEN_BITS-1:0]           pd_mem_pc0, pd_mem_next, pd_next_no_s2;
+    logic [BACKEND_FETCH_WIDTH-1:0] pd_mem_pred, pd_pred_base, pd_pred_no_s2;
+    logic                           pd_stay, pd_sel_s0, pd_sel_pd, pd_sel_misp, pd_sel_s2;
 
-    // Candidate 1: stay at pd_idx (!flush && !recover && !pd_fire; s2 hoisted to final mux)
-    stay_pc0  = pd_head_pc0_q;
-    stay_pred = pd_head_pred_dir_q;
-    stay_next = pd_head_next_pc_q;
-    if (mispred_en) begin
-      if (mispred_idx == pd_idx) stay_next = mispred_target;
-    end else if (s0_pd) begin
-      stay_pc0  = s0_addr;
-      stay_pred = '0;
-      stay_next = '0;
-    end
+    pd_mem_pc0_va  = !rst_n ? pe_zero.pc0_va  : (flush ? pe_fl.pc0_va  : (recover ? pe_rec.pc0_va  : pe_p1.pc0_va));
+    pd_mem_pc0_nc  = !rst_n ? pe_zero.pc0_nc  : (flush ? pe_fl.pc0_nc  : (recover ? pe_rec.pc0_nc  : pe_p1.pc0_nc));
+    pd_mem_next_va = !rst_n ? pe_zero.next_va : (flush ? pe_fl.next_va : (recover ? pe_rec.next_va : pe_p1.next_va));
+    pd_mem_next_nc = !rst_n ? pe_zero.next_nc : (flush ? pe_fl.next_nc : (recover ? pe_rec.next_nc : pe_p1.next_nc));
+    pd_mem_pred    = !rst_n ? pe_zero.pred_taken
+                            : (flush ? pe_fl.pred_taken : (recover ? pe_rec.pred_taken : pe_p1.pred_taken));
 
-    // Candidate 2: advance to pd_idx + 1 (!flush && !recover && pd_fire; s2 hoisted to final mux)
-    adv_pc0  = unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
-    adv_pred = pe_p1.pred_taken;
-    adv_next = unpack_pc(pe_p1.next_va, pe_p1.next_nc, nc_next_hi_q);
-    if (mispred_en) begin
-      if (mispred_idx == pd_p1) adv_next = mispred_target;
-    end else if (s0_pdp1) begin
-      adv_pc0  = s0_addr;
-      adv_pred = '0;
-      adv_next = '0;
-    end
+    pd_mem_pc0     = unpack_pc(pd_mem_pc0_va,  pd_mem_pc0_nc,  nc_pc0_hi_q);
+    pd_mem_next    = unpack_pc(pd_mem_next_va, pd_mem_next_nc, nc_next_hi_q);
 
-    // Candidate 3: recover to recover_idx + 1 (!flush && recover; s2 hoisted to final mux)
-    rec_pc0  = unpack_pc(pe_rec.pc0_va, pe_rec.pc0_nc, nc_pc0_hi_q);
-    rec_pred = pe_rec.pred_taken;
-    rec_next = unpack_pc(pe_rec.next_va, pe_rec.next_nc, nc_next_hi_q);
-    if (mispred_en) begin
-      if (mispred_idx == rec_p1) rec_next = mispred_target;
-    end else begin
-      if (s0_recp1) begin
-        rec_pc0  = s0_addr;
-        rec_pred = '0;
-        rec_next = '0;
-      end
-      if (pd_fire && (pd_idx == rec_p1)) begin
-        rec_pc0  = pd_pc0;
-        rec_pred = pd_pred_dir;
-        rec_next = pd_next_pc;
-      end
-    end
+    pd_tgt_idx     = recover ? rec_p1 : (pd_fire ? pd_p1 : pd_idx);
+    pd_stay        = rst_n && !flush && !recover && !pd_fire;
+    pd_sel_s0      = rst_n && !flush && !mispred_en && (recover ? s0_recp1 : (pd_fire ? s0_pdp1 : s0_pd));
+    pd_sel_pd      = rst_n && !flush && !mispred_en && recover && pd_fire && (pd_idx == rec_p1);
+    pd_sel_misp    = rst_n && !flush &&  mispred_en && (mispred_idx == pd_tgt_idx);
 
-    fl_pred   = pe_fl.pred_taken;
-    fl_next   = unpack_pc(pe_fl.next_va, pe_fl.next_nc, nc_next_hi_q);
-    zero_pred = pe_zero.pred_taken;
-    zero_next = unpack_pc(pe_zero.next_va, pe_zero.next_nc, nc_next_hi_q);
+    pd_head_pc0_d  = pd_sel_pd ? pd_pc0
+                               : (pd_sel_s0 ? s0_addr : (pd_stay ? pd_head_pc0_q : pd_mem_pc0));
+    pd_pred_base   = pd_stay ? pd_head_pred_dir_q : pd_mem_pred;
+    pd_pred_no_s2  = pd_sel_pd ? pd_pred_dir : (pd_sel_s0 ? '0 : pd_pred_base);
+    pd_next_no_s2  = pd_sel_misp ? mispred_target
+                                 : (pd_sel_pd ? pd_next_pc
+                                              : (pd_sel_s0 ? '0 : (pd_stay ? pd_head_next_pc_q : pd_mem_next)));
 
-    if (!rst_n) begin
-      pd_head_pc0_d = zero_pc0;
-      pd_pred_no_s2 = zero_pred;
-      pd_next_no_s2 = zero_next;
-    end else if (flush) begin
-      pd_head_pc0_d = fl_pc0;
-      pd_pred_no_s2 = fl_pred;
-      pd_next_no_s2 = fl_next;
-    end else if (recover) begin
-      pd_head_pc0_d = rec_pc0;
-      pd_pred_no_s2 = rec_pred;
-      pd_next_no_s2 = rec_next;
-    end else if (pd_fire) begin
-      pd_head_pc0_d = adv_pc0;
-      pd_pred_no_s2 = adv_pred;
-      pd_next_no_s2 = adv_next;
-    end else begin
-      pd_head_pc0_d = stay_pc0;
-      pd_pred_no_s2 = stay_pred;
-      pd_next_no_s2 = stay_next;
-    end
-
-    pd_tgt_idx         = recover ? rec_p1 : (pd_fire ? pd_p1 : pd_idx);
-    pd_sel_s2          = rst_n && !flush && !mispred_en && s2_wr_any && (s2_wr_idx == pd_tgt_idx) &&
-                         !(recover && pd_fire && (pd_idx == rec_p1));
+    pd_sel_s2          = rst_n && !flush && !mispred_en && s2_wr_any && (s2_wr_idx == pd_tgt_idx) && !pd_sel_pd;
     pd_head_pred_dir_d = pd_sel_s2 ? s2_pred_dir : pd_pred_no_s2;
     pd_head_next_pc_d  = pd_sel_s2 ? s2_next_pc  : pd_next_no_s2;
   end
 
   // Next-cycle ifu_head_pc_q cache update (late pd_flush strictly on final 2:1 mux, zero AND ahead of pd_flush!)
   always_comb begin
-    logic [XLEN_BITS-1:0] ifu_stay_pc, ifu_adv_pc, ifu_pdfl_pc, ifu_rec_pc, ifu_no_pdfl, ifu_with_pdfl;
-    logic                 ifu_pdfl_en;
-    ifu_stay_pc = ifu_head_pc_q;
-    ifu_adv_pc  = unpack_pc(ie1.pc0_va, ie1.pc0_nc, nc_pc0_hi_q);
-    ifu_pdfl_pc = unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
-    ifu_rec_pc  = unpack_pc(pe_rec.pc0_va, pe_rec.pc0_nc, nc_pc0_hi_q);
-    if (!mispred_en) begin
-      if (s0_ifu)                           ifu_stay_pc = s0_addr;
-      if (pd_fire  && (pd_idx == ifu_ptr))  ifu_stay_pc = pd_pc0;
-      if (s0_ifup1)                         ifu_adv_pc  = s0_addr;
-      if (pd_fire  && (pd_idx == ifu_p1))   ifu_adv_pc  = pd_pc0;
-      if (s0_pdp1)                          ifu_pdfl_pc = s0_addr;
-      if (s0_recp1)                         ifu_rec_pc  = s0_addr;
-      if (pd_fire  && (pd_idx == rec_p1))   ifu_rec_pc  = pd_pc0;
-    end
-    if (!rst_n)       ifu_no_pdfl = zero_pc0;
-    else if (flush)   ifu_no_pdfl = fl_pc0;
-    else if (recover) ifu_no_pdfl = ifu_rec_pc;
-    else if (ifu_pop) ifu_no_pdfl = ifu_adv_pc;
-    else              ifu_no_pdfl = ifu_stay_pc;
+    logic [VA_W-1:0]      ifu_mem_va;
+    logic                 ifu_mem_nc;
+    logic [XLEN_BITS-1:0] ifu_mem_pc, ifu_pdfl_pc, ifu_no_pdfl, ifu_with_pdfl;
+    logic                 ifu_stay, ifu_sel_s0, ifu_sel_pd, ifu_pdfl_en;
 
+    ifu_mem_va    = !rst_n ? pe_zero.pc0_va : (flush ? pe_fl.pc0_va : (recover ? pe_rec.pc0_va : ie1.pc0_va));
+    ifu_mem_nc    = !rst_n ? pe_zero.pc0_nc : (flush ? pe_fl.pc0_nc : (recover ? pe_rec.pc0_nc : ie1.pc0_nc));
+    ifu_mem_pc    = unpack_pc(ifu_mem_va, ifu_mem_nc, nc_pc0_hi_q);
+
+    ifu_stay      = rst_n && !flush && !recover && !ifu_pop;
+    ifu_sel_s0    = rst_n && !flush && !mispred_en && (recover ? s0_recp1 : (ifu_pop ? s0_ifup1 : s0_ifu));
+    ifu_sel_pd    = rst_n && !flush && !mispred_en && pd_fire &&
+                    (recover ? (pd_idx == rec_p1) : (ifu_pop ? (pd_idx == ifu_p1) : (pd_idx == ifu_ptr)));
+
+    ifu_no_pdfl   = ifu_sel_pd ? pd_pc0
+                               : (ifu_sel_s0 ? s0_addr : (ifu_stay ? ifu_head_pc_q : ifu_mem_pc));
+
+    ifu_pdfl_pc   = (!mispred_en && s0_pdp1) ? s0_addr : unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
     ifu_pdfl_en   = rst_n && !flush && !recover && pd_fire;
     ifu_with_pdfl = ifu_pdfl_en ? ifu_pdfl_pc : ifu_no_pdfl;
     ifu_head_pc_d = pd_flush ? ifu_with_pdfl : ifu_no_pdfl;
