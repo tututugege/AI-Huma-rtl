@@ -196,6 +196,7 @@ module eq_top
   logic [LQ-1:0]        wb_wbp_vec;
   lp_stq_t              wb_sq [SQ];
   logic [SQ-1:0]        wb_alive, wb_head_ge;
+  logic [FPRF_WR_BANK_NUM-1:0][1:0] wb_fpu_due_now_bank;
 
   logic [LQ-1:0]        d_wb_go, r_wb_go;
   logic [SQ-1:0]        d_wb_go_s, r_wb_go_s, d_sc_go, r_sc_go;
@@ -219,6 +220,7 @@ module eq_top
     .ldq_q(wb_ldq), .ldq_res(wb_ldq_res), .wbp_vec(wb_wbp_vec),
     .sq(wb_sq), .alive_w(wb_alive), .head_ge_q(wb_head_ge),
     .rsv_valid(wb_rsv_v), .rsv_addr(wb_rsv_addr),
+    .fpu_due_now_bank(wb_fpu_due_now_bank),
     .wb_go(d_wb_go), .wb_go_s(d_wb_go_s), .sc_go(d_sc_go),
     .wp_acc(d_wp_acc), .wp_oh(d_wp_oh),
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
@@ -237,6 +239,7 @@ module eq_top
     .ldq_q(wb_ldq), .ldq_res(wb_ldq_res), .wbp_vec(wb_wbp_vec),
     .sq(wb_sq), .alive_w(wb_alive), .head_ge_q(wb_head_ge),
     .rsv_valid(wb_rsv_v), .rsv_addr(wb_rsv_addr),
+    .fpu_due_now_bank(wb_fpu_due_now_bank),
     .wb_go(r_wb_go), .wb_go_s(r_wb_go_s), .sc_go(r_sc_go),
     .wp_acc(r_wp_acc), .wp_oh(r_wp_oh),
     .wb_valid(r_wb_v), .wb_diag(r_wb_diag), .wb_result(r_wb_res),
@@ -367,6 +370,7 @@ module eq_top
 
     wb_flush = 0; wb_mispred = 0; wb_rsv_v = 0; wb_rsv_addr = '0;
     wb_wbd_v = '0; wb_wbd_hd = '1; wb_wbp_vec = '0; wb_alive = '0; wb_head_ge = '1;
+    wb_fpu_due_now_bank = '0;
     for (int p = 0; p < NLD; p++) begin wb_wbd_idx[p] = '0; wb_wbd_data[p] = '0; end
     for (int e = 0; e < LQ; e++) begin wb_ldq[e] = '0; wb_ldq_res[e] = '0; end
     for (int j = 0; j < SQ; j++) wb_sq[j] = '0;
@@ -687,6 +691,27 @@ module eq_top
         wb_wbd_hd[p]   = !wb_ldq[wb_wbd_idx[p]].pf && !wb_ldq[wb_wbd_idx[p]].ma;
         wb_wbd_data[p] = wb_wbd_hd[p] ? next_rng() : wb_ldq[wb_wbd_idx[p]].vaddr;
       end
+      // Enforce EXP-121 lp_core FP write-bank invariant: fpu_due_now_bank[b] + l3_fp_cnt[b] <= FPRF_WR_BANK_PORTS
+      begin
+        automatic int fp_used [FPRF_WR_BANK_NUM];
+        for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+          automatic logic [1:0] raw_due = r3[48 + b*2 +: 2];
+          wb_fpu_due_now_bank[b] = (raw_due == 2'd3) ? 2'd2 : raw_due;
+          fp_used[b] = int'(wb_fpu_due_now_bank[b]);
+        end
+        for (int p = 0; p < NLD; p++) begin
+          if (wb_wbd_v[p]) begin
+            automatic lp_ldq_t e_cur = wb_ldq[wb_wbd_idx[p]];
+            if (!e_cur.pf && !e_cur.ma && (e_cur.dest_preg >= PRFW'(FP_TAG_BASE))) begin
+              automatic int bk = int'(e_cur.dest_preg[1:0]);
+              if (fp_used[bk] >= FPRF_WR_BANK_PORTS)
+                wb_wbd_v[p] = 1'b0;
+              else
+                fp_used[bk]++;
+            end
+          end
+        end
+      end
       // Populate new STQ entries only on slots not currently holding a pending SC (wbp && lrsc)
       for (int j = 0; j < SQ; j++) begin
         if (!(wb_alive[j] && wb_sq[j].wbp && wb_sq[j].lrsc)) begin
@@ -699,7 +724,8 @@ module eq_top
           wb_sq[j].ma       = !wb_sq[j].pf && (rq[12:10] == 3'd0);
           wb_sq[j].vaddr    = rq;
           wb_sq[j].paddr    = {28'h8_0000_03, rq[20:13]};
-          wb_sq[j].dest_preg = (rq[22:21] == 2'd0) ? PRFW'(0) : rq[23 +: PRFW];
+          // RISC-V SC always writes an INT GPR (< FP_TAG_BASE)
+          wb_sq[j].dest_preg = (rq[22:21] == 2'd0) ? PRFW'(0) : {1'b0, rq[23 +: PRFW-1]};
           wb_sq[j].rob_idx  = rq[39:32];
           wb_sq[j].rob_flag = rq[40];
         end

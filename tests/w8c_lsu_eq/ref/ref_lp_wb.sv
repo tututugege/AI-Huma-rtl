@@ -28,6 +28,7 @@ module ref_lp_wb
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                rsv_valid,
   input  logic [PA_BITS-1:0]  rsv_addr,
+  input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank = '0,
   output logic [LQ-1:0]       wb_go,               // RQ entries written back this cycle (freed)
   output logic [SQ-1:0]       wb_go_s,             // STQ entries whose STA / SC completion is sent
   output logic [SQ-1:0]       sc_go,
@@ -107,7 +108,40 @@ module ref_lp_wb
   ttg_onehot_to_idx #(.N(SQ))   u_sc_ix (.onehot(sc_oh_unrot), .idx(sc_idx_unrot));
   lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
-  lp_pickn #(.N(LQ),  .K(NWBP)) u_wp    (.vec(wbp_vec), .onehot(wp_oh_w), .idx(wp_ix), .v(wp_pv));
+  // Golden behavioral EXP-121 4B x 2W_sh_2fpu bank-aware WBP 2-pick (mirrors LsuPipeWriteback.cpp)
+  always_comb begin
+    int used_b [FPRF_WR_BANK_NUM];
+    int picked, bk;
+    bit is_fp;
+    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) used_b[b] = int'(fpu_due_now_bank[b]);
+    for (int p = 0; p < NLD; p++) begin
+      if (wbd_v[p] && !ldq_q[wbd_idx[p]].pf && !ldq_q[wbd_idx[p]].ma &&
+          (ldq_q[wbd_idx[p]].dest_preg >= PRFW'(FP_TAG_BASE))) begin
+        used_b[int'(ldq_q[wbd_idx[p]].dest_preg[1:0])]++;
+      end
+    end
+    for (int k = 0; k < NWBP; k++) begin
+      wp_oh_w[k] = '0;
+      wp_ix[k]   = '0;
+      wp_pv[k]   = 1'b0;
+    end
+    picked = 0;
+    is_fp  = 1'b0;
+    bk     = 0;
+    for (int e = 0; e < LQ; e++) begin
+      if (wbp_vec[e] && (picked < NWBP)) begin
+        is_fp = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
+        bk    = int'(ldq_q[e].dest_preg[1:0]);
+        if (!is_fp || (used_b[bk] < FPRF_WR_BANK_PORTS)) begin
+          wp_oh_w[picked][e] = 1'b1;
+          wp_ix[picked]      = LQW'(e);
+          wp_pv[picked]      = 1'b1;
+          if (is_fp) used_b[bk]++;
+          picked++;
+        end
+      end
+    end
+  end
 
   // W6A: 16x8 unary thermometer-coded (4b >=1..>=4) Kogge-Stone STA picker + parallel group pre-mux.
   // Concatenating st_ord = {st_lo, st_hi} eliminates st_hi_cnt / lo_k / hi-lo combine mux;
