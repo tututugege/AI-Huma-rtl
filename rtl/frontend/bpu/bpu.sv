@@ -327,10 +327,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       ah_rd_itt_ix.idx = ah_itt_idx(s0_base, spec_ex_fh[0]);
     end
   end
+  localparam int AH_TAGE_BK_W = (BPU_AH_TAGE_BANKS > 1) ? $clog2(BPU_AH_TAGE_BANKS) : 1;
   for (genvar t = 0; t < EX_TN; t++) begin : g_ahead_table
     for (genvar b = 0; b < BPU_AH_TAGE_BANKS; b++) begin : g_read_bank
-      assign ah_bank_req0[t * BPU_AH_TAGE_BANKS + b] = ah_rd_en_eff && (ah_rd_ex_ix.idx[t][1:0]  == 2'(b));
-      assign ah_bank_req1[t * BPU_AH_TAGE_BANKS + b] = ah_rd_en_eff && (ah_rd_ex_ix.idx1[t][1:0] == 2'(b));
+      assign ah_bank_req0[t * BPU_AH_TAGE_BANKS + b] =
+          ah_rd_en_eff && (ah_rd_ex_ix.idx[t][AH_TAGE_BK_W-1:0]  == AH_TAGE_BK_W'(b));
+      assign ah_bank_req1[t * BPU_AH_TAGE_BANKS + b] =
+          ah_rd_en_eff && (ah_rd_ex_ix.idx1[t][AH_TAGE_BK_W-1:0] == AH_TAGE_BK_W'(b));
     end
   end
 

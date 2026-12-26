@@ -129,9 +129,13 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     upd_ex_fh_full   = unpack_ex_fh_tag(upd_ex_fh_tag);
     upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
     upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
-    tr_idx_u         = train_idx;
+    tr_idx_u          = train_idx;
     upd_ah_ex_ix.idx  = tr_idx_u;
     upd_ah_ex_ix.idx1 = ah_ex_tage_idx1(ah_kbase, tr_idx_u);
+    // S1a Folded 2-Slot: logical slots 2..3 invert tag MSB bit[10] to prevent aliasing with slots 0..1
+    for (int t = 0; t < EX_TN; t++) begin
+      upd_ah_ex_ix.tag[t][EX_TAGE_TAG_W-1] = upd_ah_ex_ix.tag[t][EX_TAGE_TAG_W-1] ^ ftb1_sl_idx[1];
+    end
     for (int k = 0; k < NITT; k++) begin
       upd_ah_itt_ix.idx[k] = FTB_ITT_IDX_W'(tr_idx_u[ITT_EX_MAP[k]]) ^
                              FTB_ITT_IDX_W'((ah_blk_w(ah_kbase) >> 10) ^ (ah_blk_w(ah_kbase) >> 11));
@@ -187,12 +191,12 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
 
   // Register committed ExTAGE, ITT, and BackTAGE updates (T1 -> T2)
   typedef struct packed {
-    ex_tage_ix_t        ix;
-    logic [FTB_SLOT_W-1:0] slot;
-    logic               dir;
-    logic [1:0]         ctr;
-    logic               meta_valid;
-    ex_tage_slot_meta_t meta;
+    ex_tage_ix_t               ix;
+    logic [EX_TAGE_SLOT_W-1:0] slot;
+    logic                      dir;
+    logic [1:0]                ctr;
+    logic                      meta_valid;
+    ex_tage_slot_meta_t        meta;
   } tage_update_t;
   tage_update_t tage_update_q;
   logic         tage_update_v_q;
@@ -201,7 +205,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     tage_update_v_q <= rst_n && ah_tage_upd_en;
     if (ah_tage_upd_en) begin
       tage_update_q.ix         <= upd_ah_ex_ix;
-      tage_update_q.slot       <= ftb1_sl_idx ^ FTB_SLOT_W'(upd_ah_v && upd_ah_meta.path_bit);
+      tage_update_q.slot       <= ftb1_sl_idx[EX_TAGE_SLOT_W-1:0] ^ EX_TAGE_SLOT_W'(upd_ah_v && upd_ah_meta.path_bit);
       tage_update_q.dir        <= upd_br.actual_dir;
       tage_update_q.ctr        <= ftb1_sl_ctr;
       tage_update_q.meta_valid <= s2_slot_meta_ok;
@@ -243,7 +247,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     end
   end
 
-  // ---- Per-way write-wins 1RW bank arbitration for Skew-TAGE (4B/way) & ITT (2B) ----
+  // ---- Per-way write-wins 1RW bank arbitration for Skew-TAGE (2B/way) & ITT (2B) ----
+  localparam int AH_TAGE_BK_W = (BPU_AH_TAGE_BANKS > 1) ? $clog2(BPU_AH_TAGE_BANKS) : 1;
   logic [EX_TN-1:0]                   ah_tage_wr_w0, ah_tage_wr_w1;
   logic [EX_TN-1:0]                   ah_tage_sup0, ah_tage_sup1;
   logic [NITT-1:0]                    ah_itt_wr_mask, ah_itt_sup;
@@ -261,9 +266,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     req1_k      = '0;
     for (int k = 0; k < EX_TN; k++) begin
       if (ah_tage_wr_w0[k])
-        busy_w0[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx[k][1:0])] = 1'b1;
+        busy_w0[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx[k][AH_TAGE_BK_W-1:0])] = 1'b1;
       if (ah_tage_wr_w1[k])
-        busy_w1[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx1[k][1:0])] = 1'b1;
+        busy_w1[k * BPU_AH_TAGE_BANKS + int'(tage_update_q.ix.idx1[k][AH_TAGE_BK_W-1:0])] = 1'b1;
     end
     for (int k = 0; k < NITT; k++)
       if (ah_itt_wr_mask[k]) ah_itt_busy[k][itt_update_q.ix.idx[k][0]] = 1'b1;
@@ -380,7 +385,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .clr_en(clr_en), .clr_base(clr_base), .clr_pc(clr_pc)
   );
 
-  // ---- 3. Skewed 2-Way 6-table 2-Ahead ExBlockTage (per-way 4-Bank 512x64b 1RW -> 48 x 512x72_wm) ----
+  // ---- 3. Skewed 2-Way 6-table 2-Ahead ExBlockTage (S1a: Folded 2-Slot + 2-Bank 1024x32b 1RW -> 24 x 1024x32_wm) ----
   bpu_ftb_ex_tage u_ah_ex_tage (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
     .ah_bank_req0, .ah_bank_req1, .rd_en(ah_rd_en),

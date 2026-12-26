@@ -18,12 +18,14 @@ package bpu_types_pkg;
   localparam int FTB_S1_TAG_W  = BPU_FTB1_TAGB;  // 13
   localparam int FTB_FAR_N     = BPU_FAR_HI_N;   // 16 x 18b shared FarHi FF pool
   localparam int FTB_FAR_W     = $clog2(FTB_FAR_N); // 4
-  localparam int EX_TAGE_N     = 4096;
-  localparam int EX_TAGE_WAYS  = 2;
-  localparam int EX_TAGE_SETS  = EX_TAGE_N / EX_TAGE_WAYS;  // 2048 sets x 2 ways (4-Bank 512x128b)
-  localparam int EX_TAGE_IDX_W = $clog2(EX_TAGE_SETS);      // 11
-  localparam int EX_TAGE_TAG_W = 11;
-  localparam int EX_TAGE_URST  = 11;
+  localparam int EX_TAGE_N      = 4096;
+  localparam int EX_TAGE_WAYS   = 2;
+  localparam int EX_TAGE_SETS   = EX_TAGE_N / EX_TAGE_WAYS;  // 2048 sets x 2 ways (S1a: 2-Bank 1024x32b)
+  localparam int EX_TAGE_IDX_W  = $clog2(EX_TAGE_SETS);      // 11
+  localparam int EX_TAGE_SLOTS  = BPU_EX_TAGE_SLOTS;         // 2 physical folded slots (32b/row)
+  localparam int EX_TAGE_SLOT_W = $clog2(EX_TAGE_SLOTS);     // 1
+  localparam int EX_TAGE_TAG_W  = 11;
+  localparam int EX_TAGE_URST   = 11;
   localparam int FTB_ITT_N     = 512;
   localparam int FTB_ITT_IDX_W = $clog2(FTB_ITT_N);         // 9
   localparam int FTB_REC_N     = 512;
@@ -140,7 +142,7 @@ package bpu_types_pkg;
     logic [EX_TN-1:0][EX_TAGE_WAYS-1:0][1:0] useful;
   } ex_tage_slot_raw_t;
 
-  typedef ex_tage_slot_raw_t [FTB_SLOTS-1:0] ex_tage_raw_t;
+  typedef ex_tage_slot_raw_t [EX_TAGE_SLOTS-1:0] ex_tage_raw_t;
 
   typedef struct packed {
     logic [NITT-1:0][FTB_ITT_IDX_W-1:0] idx;
@@ -688,7 +690,8 @@ package bpu_types_pkg;
 
   function automatic ah_tage_slot_sel_t ah_ex_tage_select_slot(input ex_tage_ix_t ix,
                                                                input ex_tage_slot_raw_t r,
-                                                               input logic [63:0] use_alt_vec);
+                                                               input logic [63:0] use_alt_vec,
+                                                               input logic tag_msb_inv);
     ah_tage_slot_sel_t res;
     logic [EX_TN-1:0]  h0, h1, hit, p_oh, a_oh, t_way, t_ge4, t_ualt;
     logic [2:0]        t_cnt [EX_TN];
@@ -701,8 +704,10 @@ package bpu_types_pkg;
     res   = '0;
     ua_le = (use_alt_vec[{ix.w[5:2], 2'b00} +: 4] <= FTB_USE_ALT_THR);
     for (int t = 0; t < EX_TN; t++) begin
-      h0[t]     = !r.sup_mask_w[0][t] && (r.tag[t][0] == ix.tag[t]);
-      h1[t]     = !r.sup_mask_w[1][t] && (r.tag[t][1] == ix.tag[t]);
+      logic [EX_TAGE_TAG_W-1:0] exp_tag;
+      exp_tag   = {ix.tag[t][EX_TAGE_TAG_W-1] ^ tag_msb_inv, ix.tag[t][EX_TAGE_TAG_W-2:0]};
+      h0[t]     = !r.sup_mask_w[0][t] && (r.tag[t][0] == exp_tag);
+      h1[t]     = !r.sup_mask_w[1][t] && (r.tag[t][1] == exp_tag);
       hit[t]    = h0[t] || h1[t];
       t_way[t]  = h0[t] ? 1'b0 : 1'b1;
       t_cnt[t]  = h0[t] ? r.cnt[t][0] : r.cnt[t][1];

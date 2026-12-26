@@ -90,10 +90,14 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       s0_ah_meta.path_bit = ah_a1_raw_q.path_bit;
       s0_ah_dir_itt.valid = 1'b1;
       for (int k = 0; k < FTB_SLOTS; k++) begin
-        sl_sel                 = ah_ex_tage_select_slot(s0_ex_ix,
-                           ah_a1_raw_q.raw.ex_tage_raw[k ^ int'(ah_a1_raw_q.path_bit)], ah_use_alt);
-        s0_ah_dir_itt.s[k]     = sl_sel.st;
-        s0_ah_meta.ex_tage[k]  = sl_sel.meta;
+        sl_sel = ah_ex_tage_select_slot(
+          s0_ex_ix,
+          ah_a1_raw_q.raw.ex_tage_raw[(((k & 1) != 0) ? 1'b1 : 1'b0) ^ ah_a1_raw_q.path_bit],
+          ah_use_alt,
+          (k >= EX_TAGE_SLOTS) ? 1'b1 : 1'b0
+        );
+        s0_ah_dir_itt.s[k]    = sl_sel.st;
+        s0_ah_meta.ex_tage[k] = sl_sel.meta;
       end
       s0_itt                = ftb_itt_select(s0_itt_ix, ah_a1_raw_q.raw.itt_raw);
       s0_ah_dir_itt.itt_hit = s0_itt.hit;
@@ -559,7 +563,12 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     if (s2_ah_self0) begin
       self0_di.valid = 1'b1;
       for (int k = 0; k < FTB_SLOTS; k++) begin
-        sl_sel                = ah_ex_tage_select_slot(s0_rf_ex_ix, self0_raw_q.ex_tage_raw[k], ah_use_alt);
+        sl_sel = ah_ex_tage_select_slot(
+          s0_rf_ex_ix,
+          self0_raw_q.ex_tage_raw[((k & 1) != 0) ? 1'b1 : 1'b0],
+          ah_use_alt,
+          (k >= EX_TAGE_SLOTS) ? 1'b1 : 1'b0
+        );
         self0_di.s[k]         = sl_sel.st;
         self0_meta.ex_tage[k] = sl_sel.meta;
       end

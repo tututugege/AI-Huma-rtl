@@ -45,7 +45,7 @@ package bpu_stage_pkg;
 
   // ---- Deep-Macro Multi-Bank 1RW geometry & 38-bit Sv39 VA target compression ----
   // BPU_FTB1_BANKS (4) is exported from trace-model/include/config.h via ttg_cfg_pkg
-  localparam int BPU_AH_TAGE_BANKS = 4;  // 4-Bank 1RW (512-deep x 128b -> 48 x 512x72 macros across 6 tables)
+  localparam int BPU_AH_TAGE_BANKS = BPU_EX_TAGE_BANKS; // 2-Bank 1RW (1024x32b -> 24 x 1024x32_wm macros)
   localparam int BPU_ITT_BANKS     = 2;  // 2-Bank 1RW (256-deep x 52b  ->  8 x 256x64 macros across 4 tables)
   localparam int BPU_WRB_N         = 8;  // 8-entry FF WRBypass CAM+Mem
   localparam int FTB_VA_BITS       = 38; // stores pc[38:1]; sign-extended bit 38 to [63:39], bit 0 = 0
