@@ -26,11 +26,13 @@ module lp_cam_formal
 );
 
   // Preconditions guaranteed by lp_ptr & lp_l2 (verified by SVA in lp_ptr / lp_l2)
-  logic [PA_ADJ_W-1:0] paddr_p1, paddr_m1;
-  logic [SQ-1:0]       head_ge_q, alive_w;
+  logic [S3A_PPN_HW-1:0] l_ppn_h;
+  logic [8:0]            paddr_m1_lo;
+  logic [S3A_PPN_HW-1:0] sq_ppn_h [SQ];
+  logic [SQ-1:0]         head_ge_q, alive_w;
 
-  assign paddr_p1 = paddr[PA_BITS-1:3] + PA_ADJ_W'(1);
-  assign paddr_m1 = paddr[PA_BITS-1:3] - PA_ADJ_W'(1);
+  assign l_ppn_h     = s3a_ppn_h6(paddr[PA_BITS-1:12]);
+  assign paddr_m1_lo = paddr[11:3] - 9'd1;
 
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
@@ -38,6 +40,7 @@ module lp_cam_formal
       rk           = SQW'(j) - head;
       head_ge_q[j] = (SQW'(j) >= head);
       alive_w[j]   = ({1'b0, rk} < count);
+      sq_ppn_h[j]  = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
     end
   end
 
@@ -47,26 +50,26 @@ module lp_cam_formal
   logic [SQW:0]   lo_tag;
 
   lp_cam u_dut (
-    .voff      (voff),
-    .func3     (func3),
-    .paddr     (paddr),
-    .paddr_p1  (paddr_p1),
-    .paddr_m1  (paddr_m1),
-    .snap_idx  (snap_idx),
-    .snap_flag (snap_flag),
-    .head      (head),
-    .head_ge_q (head_ge_q),
-    .head_flag (head_flag),
-    .alive_w   (alive_w),
-    .sq        (sq),
-    .spec_ok   (spec_ok),
-    .ld_ss_v   (ld_ss_v),
-    .ld_ssid   (ld_ssid),
-    .cand_v    (cand_v),
-    .cand      (cand),
-    .unk       (unk),
-    .mdp_blk   (mdp_blk),
-    .lo_tag    (lo_tag)
+    .voff        (voff),
+    .func3       (func3),
+    .l_ppn_h     (l_ppn_h),
+    .paddr_m1_lo (paddr_m1_lo),
+    .snap_idx    (snap_idx),
+    .snap_flag   (snap_flag),
+    .head        (head),
+    .head_ge_q   (head_ge_q),
+    .head_flag   (head_flag),
+    .alive_w     (alive_w),
+    .sq          (sq),
+    .sq_ppn_h    (sq_ppn_h),
+    .spec_ok     (spec_ok),
+    .ld_ss_v     (ld_ss_v),
+    .ld_ssid     (ld_ssid),
+    .cand_v      (cand_v),
+    .cand        (cand),
+    .unk         (unk),
+    .mdp_blk     (mdp_blk),
+    .lo_tag      (lo_tag)
   );
 
   // Reference oracle: naive sequential cyclic oldest-to-youngest scan using (PA_BITS+1)-bit / 13-bit exact interval overlap
@@ -140,28 +143,38 @@ module lp_cam_formal
     ref_lo_tag  = found_h ? ({head_flag, head} + best_rk + (SQW+1)'(1)) : {head_flag, head};
   end
 
-  // Full PA_BITS PA / 12-bit VO exact leaf comparator verification on slot 0 (all 64 leaves are identical generate clones!)
-  logic leaf0_is_ss, leaf0_is_ov, leaf0_ref_hit1, leaf0_ref_unk;
+  // S3a 15-bit partial-address leaf verification + ZERO FALSE NEGATIVE theorem on slot 0 (all 64 leaves are identical!)
+  logic leaf0_is_ss, leaf0_exact_ov, leaf0_s1_ov, leaf0_ref_hit1, leaf0_ref_unk;
+  logic [7:0]  leaf0_lm8;
+  logic [14:0] leaf0_sm15;
+  assign leaf0_lm8      = byte_mask8(voff[2:0], func3);
+  assign leaf0_sm15     = byte_mask15(sq[0].paddr[2:0], sq[0].func3);
   assign leaf0_is_ss    = ld_ss_v && sq[0].ss_v && (ld_ssid == sq[0].ssid);
-  assign leaf0_is_ov    = sq[0].pa_v ? ovl_pa_exact(paddr, func3, sq[0].paddr, sq[0].func3)
+  assign leaf0_exact_ov = sq[0].pa_v ? ovl_pa_exact(paddr, func3, sq[0].paddr, sq[0].func3)
                                      : ovl12_exact(voff, func3, sq[0].paddr[11:0], sq[0].func3);
-  assign leaf0_ref_hit1 = !sq[0].suppress && (!sq[0].va_v ? leaf0_is_ss : leaf0_is_ov);
+  assign leaf0_s1_ov    = ((sq[0].paddr[11:3] == voff[11:3]) && (|(leaf0_lm8 & leaf0_sm15[7:0])) &&
+                           (!sq[0].pa_v || (sq_ppn_h[0] == l_ppn_h))) ||
+                          ((sq[0].paddr[11:3] == paddr_m1_lo) && (voff[11:3] != 9'd0) &&
+                           (|(leaf0_lm8[6:0] & leaf0_sm15[14:8])));
+  assign leaf0_ref_hit1 = !sq[0].suppress && (!sq[0].va_v ? leaf0_is_ss : leaf0_s1_ov);
   assign leaf0_ref_unk  = !sq[0].suppress && !sq[0].va_v;
 
 `ifdef FORMAL
   // Protocol preconditions (guarded by SVA in lp_ptr & lp_l2):
   always_comb begin
     assume (count <= CNTW'(SQ));
-    // lp_l2 F6 invariant: voff == paddr[11:0], and no 2^PA_BITS / 4KiB-boundary address wrap on slot 0 access
+    // lp_l2 F6 + S3a natural-alignment invariant (guarded by SVA in lp_l2)
     assume (voff == paddr[11:0]);
+    assume (!is_addr_misaligned(voff[2:0], func3[1:0]));
     assume (({1'b0, paddr} + (PA_BITS + 1)'(ld_width13(func3))) <= ((PA_BITS + 1)'(1) << PA_BITS));
     assume (({1'b0, voff}  + ld_width13(func3))          <= 13'h1000);
     assume (({1'b0, sq[0].paddr}       + (PA_BITS + 1)'(ld_width13(sq[0].func3))) <= ((PA_BITS + 1)'(1) << PA_BITS));
     assume (({1'b0, sq[0].paddr[11:0]} + ld_width13(sq[0].func3))          <= 13'h1000);
 
     // ---- Machine-Checked Exhaustive Formal Assertions ----
-    a_cam_leaf0_hit1: assert (u_dut.raw_hit1[0] == leaf0_ref_hit1);
-    a_cam_leaf0_unk:  assert (u_dut.raw_unk[0]  == leaf0_ref_unk);
+    a_cam_leaf0_hit1:    assert (u_dut.raw_hit1[0] == leaf0_ref_hit1);
+    a_cam_leaf0_zero_fn: assert (!(!sq[0].suppress && sq[0].va_v && leaf0_exact_ov) || u_dut.raw_hit1[0]);
+    a_cam_leaf0_unk:     assert (u_dut.raw_unk[0]  == leaf0_ref_unk);
     a_cam_cand_v:     assert (cand_v  == ref_cand_v);
     a_cam_cand:       assert (!ref_cand_v || (cand == ref_cand));
     a_cam_unk:        assert (unk     == ref_unk);

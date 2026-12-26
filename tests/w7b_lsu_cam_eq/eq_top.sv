@@ -32,21 +32,28 @@ module eq_top;
   logic             dut_mdp,    ref_mdp;
   logic [SQW:0]     dut_lotag,  ref_lotag;
 
+  logic [S3A_PPN_HW-1:0] c_l_ppn_h;
+  logic [8:0]            c_paddr_m1_lo;
+  logic [S3A_PPN_HW-1:0] c_sq_ppn_h [SQ];
+  assign c_l_ppn_h     = s3a_ppn_h6(c_paddr[PA_BITS-1:12]);
+  assign c_paddr_m1_lo = c_paddr_m1[8:0];
+  always_comb begin
+    for (int j = 0; j < SQ; j++) c_sq_ppn_h[j] = s3a_ppn_h6(c_sq[j].paddr[PA_BITS-1:12]);
+  end
+
   lp_cam u_dut_cam (
-    .voff(c_voff), .func3(c_func3), .paddr(c_paddr),
-    .paddr_p1(c_paddr_p1), .paddr_m1(c_paddr_m1),
+    .voff(c_voff), .func3(c_func3), .l_ppn_h(c_l_ppn_h), .paddr_m1_lo(c_paddr_m1_lo),
     .snap_idx(c_snap_idx), .snap_flag(c_snap_flag),
     .head(c_head), .head_ge_q(c_head_ge_q), .head_flag(c_head_flag),
-    .alive_w(c_alive_w), .sq(c_sq),
+    .alive_w(c_alive_w), .sq(c_sq), .sq_ppn_h(c_sq_ppn_h),
     .spec_ok(c_spec_ok), .ld_ss_v(c_ld_ss_v), .ld_ssid(c_ld_ssid),
     .cand_v(dut_cand_v), .cand(dut_cand), .unk(dut_unk), .mdp_blk(dut_mdp), .lo_tag(dut_lotag)
   );
   ref_lp_cam u_ref_cam (
-    .voff(c_voff), .func3(c_func3), .paddr(c_paddr),
-    .paddr_p1(c_paddr_p1), .paddr_m1(c_paddr_m1),
+    .voff(c_voff), .func3(c_func3), .l_ppn_h(c_l_ppn_h), .paddr_m1_lo(c_paddr_m1_lo),
     .snap_idx(c_snap_idx), .snap_flag(c_snap_flag),
     .head(c_head), .head_ge_q(c_head_ge_q), .head_flag(c_head_flag),
-    .alive_w(c_alive_w), .sq(c_sq),
+    .alive_w(c_alive_w), .sq(c_sq), .sq_ppn_h(c_sq_ppn_h),
     .spec_ok(c_spec_ok), .ld_ss_v(c_ld_ss_v), .ld_ssid(c_ld_ssid),
     .cand_v(ref_cand_v), .cand(ref_cand), .unk(ref_unk), .mdp_blk(ref_mdp), .lo_tag(ref_lotag)
   );
@@ -473,8 +480,16 @@ module eq_top;
       for (int p = 0; p < NLD; p++) begin
         logic [63:0] rp;
         logic [PA_BITS-1:0] pa_p;
+        logic [2:0] f3_p;
         rp = rng_next();
+        f3_p = rp[26:24];
         pa_p = rp[0] ? hot_pa : {hot_pg, hot_pa[11:6], rp[6:1]};
+        case (f3_p[1:0])
+          2'b01: pa_p[0]   = 1'b0;
+          2'b10: pa_p[1:0] = 2'b00;
+          2'b11: pa_p[2:0] = 3'b000;
+          default: ;
+        endcase
         l2_pl12[p]           = '0;
         l2_pl12[p].v         = rp[7];
         l2_pl12[p].ldq       = LQW'(rp[12:8] % LQ);
@@ -487,7 +502,7 @@ module eq_top;
         l2_pl12[p].voff      = pa_p[11:0];
         l2_pl12[p].paddr_p1  = pa_p[PA_BITS-1:3] + PA_ADJ_W'(1);
         l2_pl12[p].paddr_m1  = pa_p[PA_BITS-1:3] - PA_ADJ_W'(1);
-        l2_pl12[p].func3     = rp[26:24];
+        l2_pl12[p].func3     = f3_p;
         l2_pl12[p].snap_idx  = rp[32:27];
         l2_pl12[p].snap_flag = rp[33];
         l2_pl12[p].ss_v      = rp[34];

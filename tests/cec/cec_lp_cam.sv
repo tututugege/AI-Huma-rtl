@@ -32,6 +32,12 @@ module cec_lp_cam
 );
   (* keep *) logic assume_ok;
   lp_stq_t sq [SQ];
+  logic [S3A_PPN_HW-1:0] l_ppn_h;
+  logic [8:0]            paddr_m1_lo;
+  logic [S3A_PPN_HW-1:0] sq_ppn_h [SQ];
+
+  assign l_ppn_h     = s3a_ppn_h6(paddr[PA_BITS-1:12]);
+  assign paddr_m1_lo = paddr_m1[8:0];
 
   always_comb begin
     for (int j = 0; j < SQ; j++) begin
@@ -43,6 +49,7 @@ module cec_lp_cam
       sq[j].ssid     = sq_ssid_flat[j*SSIDW +: SSIDW];
       sq[j].paddr    = sq_paddr_flat[j*PA_BITS +: PA_BITS];
       sq[j].func3    = sq_func3_flat[j*3 +: 3];
+      sq_ppn_h[j]    = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
     end
   end
 
@@ -53,19 +60,19 @@ module cec_lp_cam
   logic [SQW:0]   d_lotag,  r_lotag;
 
   lp_cam u_dut (
-    .voff(voff), .func3(func3), .paddr(paddr), .paddr_p1(paddr_p1), .paddr_m1(paddr_m1),
+    .voff(voff), .func3(func3), .l_ppn_h(l_ppn_h), .paddr_m1_lo(paddr_m1_lo),
     .snap_idx(snap_idx), .snap_flag(snap_flag),
     .head(head), .head_ge_q(head_ge_q), .head_flag(head_flag),
-    .alive_w(alive_w), .sq(sq),
+    .alive_w(alive_w), .sq(sq), .sq_ppn_h(sq_ppn_h),
     .spec_ok(spec_ok), .ld_ss_v(ld_ss_v), .ld_ssid(ld_ssid),
     .cand_v(d_cand_v), .cand(d_cand), .unk(d_unk), .mdp_blk(d_mdp), .lo_tag(d_lotag)
   );
 
   ref_lp_cam u_ref (
-    .voff(voff), .func3(func3), .paddr(paddr), .paddr_p1(paddr_p1), .paddr_m1(paddr_m1),
+    .voff(voff), .func3(func3), .l_ppn_h(l_ppn_h), .paddr_m1_lo(paddr_m1_lo),
     .snap_idx(snap_idx), .snap_flag(snap_flag),
     .head(head), .head_ge_q(head_ge_q), .head_flag(head_flag),
-    .alive_w(alive_w), .sq(sq),
+    .alive_w(alive_w), .sq(sq), .sq_ppn_h(sq_ppn_h),
     .spec_ok(spec_ok), .ld_ss_v(ld_ss_v), .ld_ssid(ld_ssid),
     .cand_v(r_cand_v), .cand(r_cand), .unk(r_unk), .mdp_blk(r_mdp), .lo_tag(r_lotag)
   );

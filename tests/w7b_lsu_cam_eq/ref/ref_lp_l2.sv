@@ -53,6 +53,14 @@ module ref_lp_l2
   } lp_pl2b_int_t;
   lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
 
+  // S3a: shared 6-bit XOR-folded PPN hashes over all 64 STQ entries
+  logic [S3A_PPN_HW-1:0] sq_ppn_h [SQ];
+  always_comb begin
+    for (int j = 0; j < SQ; j++) begin
+      sq_ppn_h[j] = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
+    end
+  end
+
   for (genvar p = 0; p < NLD; p++) begin : g_port
     assign pl2b_o[p].v        = pl2b_int_q[p].v;
     assign pl2b_o[p].ldq      = pl2b_int_q[p].ldq;
@@ -103,6 +111,23 @@ module ref_lp_l2
     assign fwd_off     = pl2b_o[p].wcb_fwd ? pl2b_o[p].paddr[OW-1:0] : off;
     assign fwd_data[p] = extract_data(fwd_raw, fwd_off, pl2b_o[p].func3);
 
+    // S3a Stage-2 alias guard: match production lp_l2 L2b CF_REPLAY -> RC_HOLD / fb_false spec
+    logic        l2b_s1_ovl, l2b_ppn_hold;
+    always_comb begin
+      logic [7:0]  lb8;
+      logic [14:0] sb15;
+      logic        s1_eq0, s1_ls1, s1_c0, s1_cm, s1_heq;
+      lb8    = byte_mask8(pl2b_o[p].paddr[2:0], pl2b_o[p].func3);
+      sb15   = byte_mask15(s_paddr[2:0], s_f3);
+      s1_eq0 = (s_paddr[11:3] == pl2b_o[p].paddr[11:3]);
+      s1_ls1 = (s_paddr[11:3] == pl2b_o[p].paddr_m1[8:0]) && (pl2b_o[p].paddr[11:3] != 9'd0);
+      s1_c0  = |(lb8 & sb15[7:0]);
+      s1_cm  = |(lb8[6:0] & sb15[14:8]);
+      s1_heq = (s3a_ppn_h6(s_paddr[PA_BITS-1:12]) == s3a_ppn_h6(pl2b_o[p].paddr[PA_BITS-1:12]));
+      l2b_s1_ovl   = (s1_eq0 && s1_c0 && s1_heq) || (s1_ls1 && s1_cm);
+      l2b_ppn_hold = alive_w[pl2b_o[p].cand] && !s_supp && s_va && s_pa && l2b_s1_ovl;
+    end
+
     always_comb begin
       dec_b[p]     = '0;
       dec_b[p].act = L2_NONE;
@@ -111,7 +136,16 @@ module ref_lp_l2
           dec_b[p].act = L2_WBD;
         end else begin
           case (conf)
-            CF_REPLAY: dec_b[p].act = L2_RDY;
+            CF_REPLAY: begin
+              dec_b[p].fb_false = 1'b1;
+              if (l2b_ppn_hold) begin
+                dec_b[p].act   = L2_PARK;
+                dec_b[p].cause = RC_HOLD;
+                dec_b[p].blk   = pl2b_o[p].cand;
+              end else begin
+                dec_b[p].act = L2_RDY;
+              end
+            end
             CF_NOADDR: begin
               dec_b[p].act   = L2_PARK;
               dec_b[p].cause = RC_ADDR;
@@ -179,10 +213,12 @@ module ref_lp_l2
 
     assign en = pl12[p].v && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
     ref_lp_cam u_cam (
-      .voff(pl12[p].paddr[11:0]), .func3(pl12[p].func3), .paddr(pl12[p].paddr),
-      .paddr_p1(pl12[p].paddr_p1), .paddr_m1(pl12[p].paddr_m1),
+      .voff(pl12[p].paddr[11:0]), .func3(pl12[p].func3),
+      .l_ppn_h(s3a_ppn_h6(pl12[p].paddr[PA_BITS-1:12])),
+      .paddr_m1_lo(pl12[p].paddr_m1[8:0]),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
-      .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w), .sq(sq),
+      .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w),
+      .sq(sq), .sq_ppn_h(sq_ppn_h),
       .spec_ok(can_spec[p]), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
       .cand_v(cv), .cand(ci), .unk(cu), .mdp_blk(cmb), .lo_tag(clt)
     );

@@ -213,6 +213,9 @@ module eq_top
   logic                 d_lr1_v, r_lr1_v, d_lr1_rf, r_lr1_rf, d_sc_clr, r_sc_clr, d_lr2_v, r_lr2_v, d_lr2_rf, r_lr2_rf;
   logic [PA_BITS-1:0]   d_lr1_a, r_lr1_a, d_lr2_a, r_lr2_a;
   logic [ROBW-1:0]      d_lr1_r, r_lr1_r, d_lr2_r, r_lr2_r;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic                 unused_amo_wb_fire;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   lp_wb u_dut_wb (
     .clk, .rst_n, .flush(wb_flush), .mispred(wb_mispred),
@@ -223,7 +226,7 @@ module eq_top
     .fpu_due_now_bank(wb_fpu_due_now_bank),
     .amo_wb_v(1'b0), .amo_wb_stq('0), .amo_wb_pf(1'b0), .amo_wb_ma(1'b0),
     .amo_wb_dest_en(1'b0), .amo_wb_dest('0), .amo_wb_rob('0), .amo_wb_rob_flag(1'b0),
-    .amo_wb_vaddr('0), .amo_wb_old('0),
+    .amo_wb_vaddr('0), .amo_wb_old('0), .amo_wb_fire(unused_amo_wb_fire),
     .wb_go(d_wb_go), .wb_go_s(d_wb_go_s), .sc_go(d_sc_go),
     .wp_acc(d_wp_acc), .wp_oh(d_wp_oh),
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
@@ -515,26 +518,44 @@ module eq_top
         logic [63:0] rk;
         logic [SQW-1:0] ix;
         logic [PA_BITS-1:0] pa_k;
+        logic [2:0] f3_k;
+        logic [3:0] lo_k;
         rk = next_rng();
         // Bias ix into [head+8, head+39] so sc_rank routinely overlaps [lo_diff, d_raw)
         ix = rq_head_tag[SQW-1:0] + SQW'(6'd8 + {1'b0, rk[4:0]});
-        // Compact 16-byte PA window so multiple RAWQ entries in the same 4-entry group violate together!
-        pa_k = {32'h8_0000_010, rk[9:6]};
+        f3_k = {1'b0, rk[26:25]};
+        lo_k = rk[9:6];
+        case (f3_k[1:0])
+          2'd1: lo_k[0]   = 1'b0;
+          2'd2: lo_k[1:0] = 2'b00;
+          2'd3: lo_k[2:0] = 3'b000;
+          default: ;
+        endcase
+        // Compact 16-byte naturally aligned PA window so multiple RAWQ entries in the same 4-entry group violate together!
+        pa_k = {32'h8_0000_010, lo_k};
         ms_sta_chk[k].v        = (rk[14:12] != 3'd0);
         ms_sta_chk[k].stq      = ix;
         ms_sta_chk[k].stq_oh   = SQ'(64'd1) << ix;
         ms_sta_chk[k].rob_idx  = (rk[16:15] != 2'd0) ? ms_sq[ix].rob_idx  : rk[23:16];
         ms_sta_chk[k].rob_flag = (rk[16:15] != 2'd0) ? ms_sq[ix].rob_flag : rk[24];
-        ms_sta_chk[k].paddr    = pa_k;
-        ms_sta_chk[k].paddr_p1 = pa_k[PA_BITS-1:3] + PA_ADJ_W'(1);
-        ms_sta_chk[k].paddr_m1 = pa_k[PA_BITS-1:3] - PA_ADJ_W'(1);
-        ms_sta_chk[k].func3    = {1'b0, rk[26:25]};
+        ms_sta_chk[k].pa_h     = s3b_rawq_hash18(pa_k);
+        ms_sta_chk[k].bmask    = byte_mask8(pa_k[2:0], f3_k);
         ms_sta_chk[k].mdp      = rk[27 +: MDPW];
       end
       for (int p = 0; p < NLD; p++) begin
         logic [63:0] rp;
         logic [SQW:0] snap_t, lo_t;
+        logic [2:0] f3_p;
+        logic [3:0] lo_p;
         rp = next_rng();
+        f3_p = rp[38:36];
+        lo_p = rp[31:28];
+        case (f3_p[1:0])
+          2'd1: lo_p[0]   = 1'b0;
+          2'd2: lo_p[1:0] = 2'b00;
+          2'd3: lo_p[2:0] = 3'b000;
+          default: ;
+        endcase
         rq_pl12[p].v         = (rp[1:0] != 2'd0);
         rq_pl12[p].ldq       = LQW'(int'(rp[5:1]) % LQ);
         rq_pl12[p].epoch     = (rp[7:6] != 2'd0) ? rq_ldq[rq_pl12[p].ldq].epoch : rp[10:7];
@@ -544,8 +565,8 @@ module eq_top
         // Deliberately reuse small rob_idx subset periodically to stress age ties in grp_beaten_by!
         rq_pl12[p].rob_idx   = rp[18] ? {5'd0, rp[21:19]} : rp[26:19];
         rq_pl12[p].rob_flag  = rp[27];
-        rq_pl12[p].paddr     = {32'h8_0000_010, rp[31:28]};
-        rq_pl12[p].func3     = rp[38:36];
+        rq_pl12[p].paddr     = {32'h8_0000_010, lo_p};
+        rq_pl12[p].func3     = f3_p;
         snap_t               = rq_head_tag + (SQW + 1)'(7'd36 + {2'b00, rp[43:39]});
         lo_t                 = rq_head_tag + (SQW + 1)'({4'd0, rp[34:32]});
         rq_pl12[p].snap_idx  = snap_t[SQW-1:0];
