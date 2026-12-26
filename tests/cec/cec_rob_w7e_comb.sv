@@ -36,9 +36,9 @@ module cec_rob_w7e_comb
   input  logic                      re_mark_last,
   input  logic [ROB_WB_WIDTH-1:0]   re_wb_hit,
   input  rob_wb_t                   re_wb [ROB_WB_WIDTH],
-  input  logic [LSU_STA_COUNT-1:0]  re_vio_valid,
-  input  logic [LSU_STA_COUNT-1:0]  re_vio_hit,
-  input  logic [LSU_STA_COUNT-1:0]  re_vio_flag,
+  input  logic [LSU_STA_COUNT:0]    re_vio_valid,
+  input  logic [LSU_STA_COUNT:0]    re_vio_hit,
+  input  logic [LSU_STA_COUNT:0]    re_vio_flag,
 
   // ---- 3. rob_core W7-E enqueue / delta / br_wrap inputs ----
   input  logic                      rc_mispred,
@@ -127,17 +127,17 @@ module cec_rob_w7e_comb
         r_pfs = 1'b1;
       end else if (tc_uop.pf_load) begin
         r_pfl = 1'b1;
+      end else if (tc_uop.itype == INST_EBREAK) begin
+        r_bp = 1'b1;
+        r_tv = tc_pc;
+      end else if (tc_uop.flush_self) begin
+        r_fs = 1'b1;
       end else if ((tc_uop.itype == INST_CSR) && !tc_priv_ill) begin
         r_csr = 1'b1;
       end else if ((tc_uop.itype == INST_SFENCE_VMA) && !tc_priv_ill) begin
         r_fn = 1'b1;
       end else if (tc_uop.itype == INST_FENCE_I) begin
         r_fi = 1'b1;
-      end else if (tc_uop.itype == INST_EBREAK) begin
-        r_bp = 1'b1;
-        r_tv = tc_pc;
-      end else if (tc_uop.flush_self) begin
-        r_fs = 1'b1;
       end
     end
   end
@@ -165,7 +165,7 @@ module cec_rob_w7e_comb
   rob_entry_t re_uop_o;
   logic       re_fl_o, re_al_o, re_ok0_o;
 
-  rob_entry u_re_dut (
+  rob_entry #(.NVIO(LSU_STA_COUNT + 1)) u_re_dut (
     .clk(clk), .rst_n(rst_n), .flush(re_flush),
     .fire_we(re_fire_we), .fire_uop(re_fire_uop),
     .fire_is_flush(re_fire_fl), .fire_is_alone(re_fire_al), .fire_norm_ok0(re_fire_ok0),
