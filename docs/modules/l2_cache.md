@@ -2,9 +2,9 @@
 module: l2_cache
 area: memsys
 rtl: rtl/memsys/l2_cache
-model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L2.cpp、include/AXI_L2.h（类 `AXI_L2`）
-status: Bundle A `d076033` + Timely-Berti 整核已验证（`F1` 上游响应缓冲特化 + `F8` `l2_bop` 27b→19b 无损双射压缩，`l2_bank.sv` 零改动；`lint` 0/0，`f1_l2_cache_eq` 100k + 2/2 FI，`l2_pf_pipe_eq` 200k + FI，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10，Linux 26/26 窗 PT/UP 逐拍全等）
-depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 76 宏, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`)：Bundle A `l2_cache`（8C）WNS `−0.5303 → −0.4593 ns`（`+71 ps`）/ reg2reg `−0.41 → −0.41 ns` / TNS `−16,435 → −13,711 ns`（`−16.6%`）/ Area `1,795,005.61 → 1,783,886.24 µm²`（`−11,119.37 µm²`）/ Seq `120,368 → 114,052`（`−6,316` 实硅 FF）；`l2_bop`（4C）WNS `−0.3220 → −0.3181 ns` / Area `11,864.88 → 8,624.57 µm²`（`−27.3%`）/ `0/0` DRC
+model: trace-model axi-interconnect-kit/axi_interconnect/AXI_L2.cpp、include/AXI_L2.h（类 `AXI_L2`）、MemSubSystem/include/PmpHw.h（类 `PmpHw`）
+status: S4c `PMP-6.75K-Tagged` 整核已验证（替换 `u_bingo` 原 50k PHT，`l2_cache.sv`/`l2_bank.sv`/`l2_bop.sv` 零改动；`doc_lint` 0 错，`lint` 42 dirs+chip+soc 0 告警，`l2_pf_pipe_eq` 150k×2 + 4/4 FI，`fm_gate` 87/87 PASS 0 周期差 0 FM/SVA，SPEC06 12 基准逐拍对齐 G0 446/446 `−0.037%` / SPEC17 `+0.029%`）
+depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 7 宏, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`)：`l2_bingo`（4C, PMP-6.75K-Tagged）WNS `−0.42 → −0.39 ns`（`+30 ps`）/ reg2reg `−0.42 → −0.22 ns`（`+200 ps`, `u_pht` 退出 Top-100）/ TNS `−3,171.75 → −240.90 ns`（`−92.4%`）/ Area `61,980.05 → 33,014.91 µm²`（**`−28,965.14 µm²` / `−46.7%`**，`u_pht` `49,961.57 → 20,469.47 µm²` `−59.0%`）/ Seq `10,011 → 6,837`（`−3,174` FF）/ `0/0` DRC；历史 `l2_cache`（8C, Bundle A）`1,783.9k µm²`、`l2_bop`（4C）`8,624.57 µm²`
 ---
 
 # l2_cache 设计文档
@@ -21,7 +21,7 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 76 宏, `ULVT
    - `m_wr[0]` = L1D WB（64B 全行写回，进 `wr_q` 当拍发 posted B 响应）；
    - `m_wr[1]` = 外设/非缓存写。
 2. **4-bank 独立真 6T 1RW 串行 Tag→Data 流水线**：按 `addr[7:6]` 交织，每 bank 512 set × 8 way × 64B = 256 KiB，Tag/Meta 与 Data 全部使用真 6T 1RW SRAM（`ttg_sram_1rw`，零伪 1R1W），`tag_lat = 2`、`data_lat = 3`，SRRIP 替换，NINE 包容关系，6 MSHR + 4 VQD / bank。
-3. **内置 L2 预取器**：BOP（26 偏移，256 项 RR 表）+ Bingo 4KB 空间预取器（复用 `axi_llc_bingo` 架构，仅由 `MASTER_DCACHE_R` 触发，BOP 严格优先于 Bingo）。
+3. **内置 L2 预取器**：BOP（26 偏移，256 项 RR 表）+ MICRO'22 *PMP* 4KB 模式合并空间预取器（`l2_bingo` 外接口无缝替换，内部 `u_pht` 升级为 `PMP-6.75K-Tagged`：OPT `64×64×5b` + PPT `128×2w×(8b tag + 32×4b)`，仅由 `MASTER_DCACHE_R` 触发，BOP 严格优先于 PMP）。
 4. **下游双通道**：256-bit AXI4 主口（连 L3 或 SimDDR，AR 优先级 PTW > Demand/Bypass > Prefetch，AW+W 轮询各 bank VQD）+ 独立 MMIO 旁路通道（匹配 `kAxiMmioRanges`）。
 
 ## 2. 配置
@@ -31,7 +31,8 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 76 宏, `ULVT
 | 容量 / 相联度 / 行宽 | 1 MiB / 8 way / 64 B | `BANKS=4`, `SETS=512`, `WAYS=8`（`l2_pkg.sv`） |
 | 地址划分 | `bank = addr[7:6]`、`set = addr[16:8]`（9b）、`tag = addr[35:17]`（`L2_TAG_W = 19`b） | `PA_BITS = 36` 参数化 |
 | Tag+Meta SRAM（每 bank） | `ttg_sram_1rw(512, 200, MASK_W=1, INIT_SWEEP=1)` | 每路 25b `{v,d,pf,pf_bingo,tag[18:0],rrpv[1:0]}`，12nm 商用工艺下映射为 **1 × `512×168` + 1 × `512×72_wm` 1RW HS RF 宏**（4 bank 共 8 宏，相比临时 `512×256` HS SRAM 省 `−18.35k µm²` 并快 `+115 ps` 1 拍 `t_CK2Q`；未来 VMC 单宏规格 `512×200` HS RF） |
-| Data SRAM（每 bank） | 8 路 × `ttg_sram_1rw(512, 512, MASK_W=1, INIT_SWEEP=0)` | 每路 2 × `512x256` 1RW 宏，共 **16 宏/bank**（4 bank 共 64 宏）；总计 `l2_bank` 72 宏 + Bingo PHT 8 宏（`4 × 256x140` 1RW 宏 + `4 × 128x136` 1RW 宏）= **80 宏** |
+| Data SRAM（每 bank） | 8 路 × `ttg_sram_1rw(512, 512, MASK_W=1, INIT_SWEEP=0)` | 每路 2 × `512x256` 1RW 宏，共 **16 宏/bank**（4 bank 共 64 宏）；总计 `l2_bank` 72 宏 + `u_bingo` PMP 7 宏（OPT `5 × 64x64_wm` + PPT `2 × 128x136`，`17.68k µm²` 替换原 Bingo PHT 8 宏 `42.33k µm²`）= **79 宏** |
+| L2 空间预取器（S4c `PMP-6.75K-Tagged`） | `FT=32`, `AGT=32`, `CMTQ=4`, `OPT=64×64×5b`, `PPT=128×2w×(8b+32×4b)`, `Q=16` | 参数由 `trace-model/include/config.h` → `ttg_cfg_pkg.sv` 统一导出（`L2_PMP_*`）；全 1RW HS RF 宏（零 VMC 依赖，100% 同步 1RW 5 态 FSM 零冲突） |
 | MSHR / VQD（每 bank） | 6 MSHR（`ptw_res=1`, `pf_res=1`, `pf_max_inflight=4`）/ 4 VQD | 全局 24 MSHR / 16 VQD |
 | 队列深度（每 bank / 外部预取 / 上游响应） | `ptw_q=8`、`rd_q=8`、`wr_q=4`、`pf_q=8`、`r_out_q=16`、`ext_pf_q=16`；上游响应 `ic_{dem,pf}_q=2×8`、`dc_r_q=16×516b`、`ptw_r_q=2×516b`、`ext_r_q=2×36b`（4b id + 32b data） | 固定硬件循环队列（`ext_pf_q` 复用 `l2_pfq #(.N(16))` 接收 `dcache_pf` 直推 L2 预取，仲裁优先级 `ext_pf_q > BOP > Bingo`；`m=2` PTW 与 `m=3` 外设 MMIO 均至多 1 个在途读，且 `m=3` 响应宽度严格为 32b） |
 | 延迟参数 | `tag_lat = 2`（S0→S1→S2），`data_lat = 3`（3 级返回流水） | 对齐 `AXI_L2Config` |
@@ -74,13 +75,24 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns (`compile_ultra`, `real` 76 宏, `ULVT
   - **F8（`l2_bop.sv` `rr_tag_q` 27b→19b 无损双射压缩）**：因 `idx = val[7:0] ^ val[15:8]` 在给定 `val[15:8]` 时对 `val[7:0]` 严格构成数学双射，对任意 27-bit `rr_wval`/`probe_val` 恒有 `(rr_widx == probe_idx) && (rr_wval[26:8] == probe_val[26:8]) <=> (rr_wval == probe_val)`；`rr_tag_q[256]` 由 27b 缩至 19b（`[26:8]`，保留 bit 26 确保对全部 $2^{26}$ 行地址含下溢边界与 `BopHw.h` 无条件逐位等价），净减 `2,048` FF 并将比较器由 27b 缩为 19b。
   - **`l2_bank.sv` 保持未改动**：候选 F11 已于 `d076033` 回退（独立 `l2_bank` Tier 2c DC WNS `−0.46 → −0.51 ns` 触发 Codex G3 阻断），`l2_bank.sv` 与合入前基线逐字节一致。
 
+- **S4c：MICRO'22 *PMP*（`PMP-6.75K-Tagged`）替换 L2 `u_bingo` PHT（`rtl/s4c-l2-pmp`，对齐 `PmpHw.h`）**：
+  - **外接口零变更**：保持 `l2_bingo` 模块名、`u_bingo` 实例名、全部外部端口与 `l2_pfq`/`u_agt` 外部连线不变（零改动 `l2_cache.sv`/`l2_bank.sv`/`l2_bop.sv`），直接复用 `l2_bingo_char.tcl` 约束（`CHAR_TCL_MISSES=0`）。
+  - **1RW 物理宏精确映射（零 VMC 依赖，宏面积 `42.33k → 17.68k µm²`，`−24.65k µm²`）**：
+    1. **OPT（Offset Pattern Table）**：`64 × 320b`（64 个 6-bit 触发偏移行 × 64 个 5-bit 相对偏移饱和计数器，`max = 31`），经 `ttg_sram_1rw #(.DEPTH(64), .WIDTH(320), .MASK_W(1), .INIT_SWEEP(1))` 精确映射至 **`5 × 64x64_wm` 1RW HS RF 宏**（`9,070.26 µm²`，0 bit 填充浪费）；复位清零复用 `INIT_SWEEP=1`（`64 ≤ SRAM_SWEEP_CYCLES`），零 `opt_v_q` FF。
+    2. **PPT（PC Pattern Table）**：`128 × 2w × 136b`（`idx = pch[6:0] ^ {2'b0, pch[11:7]}`、`tag = pch[11:4]`、`32` 个 2-line 粗化 4-bit 相对偏移计数器，`max = 15`），每路经 `ttg_sram_1rw #(.DEPTH(128), .WIDTH(136), .MASK_W(1), .INIT_SWEEP(1))` 精确映射至 **`2 × 128x136` 1RW HS RF 宏**（`8,607.11 µm²`，0 bit 填充浪费）。
+    3. **无 valid FF 数组恒等化简**：由于 `INIT_SWEEP=1` 将全表清零且每次提交恒设 `coarse_mask[0]=1`（`cnt[0]` 永不归零：`0→1`, `1..14→2..15`, `15→7+1=8`），路有效位与 `cap_ppt_q[w][3:0] != 4'd0` 数学严格等价（带影数组 SVA 断言），免去 `256` 个 valid FF 及读选通；`128×1b` `ppt_lru_q` 复位清扫并在 `ST_IDLE` 发读同拍锁存 `rd_ppt_lru_q`，彻底消除 `ST_CMT` 的 128:1 LRU 读 mux。
+  - **严格 1RW 5 态 FSM 仲裁与无桶形移位预测流水**：
+    1. 沿用 5 态 FSM（`ST_IDLE → ST_PRED_RD → ST_PRED → ST_IDLE` / `ST_IDLE → ST_CMT_RD → ST_CMT → ST_IDLE`，预测严格优先于提交）：仅 `ST_IDLE` 发起 1RW 读（`re=1, we=0`），仅 `ST_CMT` 发起 1RW 写（`re=0, we=1`），`*_RD` 拍锁存输出至纯 FF `cap_opt_q`（320b）/ `cap_ppt_q[0..1]`（272b），构造性保证 `!(opt_rd_en && opt_wr_en)` 与 `!(ppt_rd_en && ppt_wr_en[w])`（带仿真 SVA）。
+    2. **无除法器双表频率融合 + 零桶形移位预测路径**：`ST_PRED` 用纯移位/加比较器（`p0_x3 = {p0,1'b0}+p0`）按相对偏移 `d = 1..63` 并算 `rel_pred[62:0]`；因 OPT 与 PPT 均存相对偏移，`pout_rot_mask` 恒等于 `{1'b0, rel_pred}` 且 `pout_base = off + 1`，直接将 Stage 1 与 Stage 2 的两颗 64-bit 桶形移位器全部消元（Stage 2 仅需 63-bit `ttg_popcount < 47` 密度过滤，与 `PmpHw.h` 逐拍逐位等价）。
+    3. `l2_bingo_agt` 消除 `ft_key_q`/`agt_key_q`/`cmt_q_key_q` 与 `*_off_q` 的 6-bit 重复寄存（内部仅存 12-bit `*_pch_q` 并在 `cmt_head_key` 端口拼接 `{cmt_q_pch_q[0], cmt_q_off_q[0]}` 保持对外端口 0 变更，净省 408 FF）。
+
 ## 4. 结构
 
 ```
-l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AXI4 主口、MMIO 旁路、BOP+Bingo)
+l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AXI4 主口、MMIO 旁路、BOP+PMP)
   ├ l2_bank [0..3] (独立 256 KiB 真 1RW 银行：ptw_q/rd_q/wr_q/pf_q/r_out_q、S0 信用仲裁、S1/S2、data_pipe、6 MSHR、4 VQD、SRRIP、1RW SRAMs)
   ├ l2_bop         (26 偏移 BOP 学习器 + 256 项 RR 表 + 8 项 bop_q)
-  └ l2_bingo       (Bingo 4KB 空间预取器：AGT/FT/PHT + 节流 + 16 项 bingo_q)
+  └ l2_bingo       (MICRO'22 PMP-6.75K-Tagged 4KB 空间预取器，保持 l2_bingo 接口：AGT/FT + OPT/PPT 1RW 5态FSM + 节流 + 16 项 pfq)
 ```
 
 ## 5. 验证结果
@@ -91,7 +103,14 @@ l2_cache (顶层：4R/2W Moore 入口/出口、ICache HoL 避免、下游 DDR AX
   - 全套门禁：`doc_lint` 105 文件 0 错（rc=0）、`lint` 41 dirs + `lint_chip` + `lint_soc` 0 告警（rc=0）、`fm_gate`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）78/78 PASS 0 周期差（rc=0）、Linux 26/26 窗 PT/UP 逐拍全等（rc=0）。
   - 12nm 商用工艺 RVT+LVT（`ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra` + 全 DRC, 17 实宏 2-cycle MCP）：Tier 2c（`BANK_ID=0`, `CHAR_TCL_MISSES=0`）WNS `-0.6826 → -0.5774 ns`（**+105.2 ps**）、CPL `0.47 → 0.37 ns`（`-0.10 ns`）、18→14 级、内部 `reg2reg` `-0.53 → -0.33 ns`（+200 ps）、TNS `-25.9%`（`+599.51 ns`）、Area `419,834.37 → 419,843.80 µm²`（`+9.43 µm²` / `+0.002%`，Comb `-163.50 µm²` / Noncomb `+172.94 µm²`，Leaf Cells `-1,076`）；Tier 2b `--pt-only`（历史 `mem_top` 4×`g_bank[0..3]` 各自保留独立 `BANK_ID=0,1,2,3` 专用网表逐实例替换，196 MCP）：`l2_bank` **退出 Top-100（`97 → 0`）**，原 `#1` `g_bank → u_bop` `-0.6855 → -0.58 ns`（+105 ps）、全局 WNS `-0.6855 → -0.6827 ns`（`+2.8 ps`）、CPL `1.2921 → 1.2921 ns`、TNS `-12.5%`（`+15,145.47 ns`）；`mem_top` 已于 `rtl/tapeout-hier` 退役，现实例化于 `core_tile/core_tile_mem`。
 
+- 2026-12-26（`rtl/s4c-l2-pmp`，MICRO'22 *PMP* `PMP-6.75K-Tagged` 替换 `u_bingo` PHT）：
+  - `tests/l2_pf_pipe_eq/run.sh 150000`（`l2_bop` + `l2_bingo` PMP-6.75K-Tagged 逐拍对拍 `BopHw.h` / `PmpHw.h`，覆盖 PA36 高位、OPT/PPT 饱和折半、2 路 tag 冲突与 LRU 替换、`dskip=140`、`tskip=278`）：`sim`（`--assert --x-initial unique`）与 `-DSYNTHESIS` 双构建各 **150,000 拍 0 不一致**，0 SVA 违例；**4/4 故障注入**（BOP 页边界、PMP `pout_base_q`、PMP `ppt_halve` 饱和折半、PMP OPT 1RW `re&&we` SVA）全部精准捕获。
+  - 全套门禁：`doc_lint` 139 文件 0 错（rc=0）；`lint.sh`（42 dirs + `lint_chip` + `lint_soc`）0 告警/0 错误（rc=0）；`trace-model` `make check` PASS、`baseline 62/62` / `PF=0 62/62` / `baseline_c 68/68` 全 PASS、SPEC06-INT 12 基准逐拍对齐 G0 446/446（0 拍差，`−0.037%` S06 / `+0.029%` S17）；`fm_gate.sh`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）**87/87 PASS、0 周期差、0 FM/SVA 错误**。
+  - 12nm 商用工艺 RVT+LVT 4C Tier 2c DC（`0.667 ns`, `ULVT=0`, 标准 `compile_ultra`, `real` 7 宏, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`，同 `l2_bingo_char.tcl` 对比归档 `61,980.05 µm²`）：总面积 **`33,014.91 µm²`**（**`−28,965.14 µm²` / `−46.7%`**；`u_pht` `49,961.57 → 20,469.47 µm²` **`−59.0%`**，宏 `42,330.10 → 17,677.37 µm²` `−58.2%`，Comb `10,833.00 → 9,078.27 µm²`，Noncomb `8,816.95 → 6,259.27 µm²`，Seq FF `10,011 → 6,837` `−3,174` FF）；WNS **`−0.42 → −0.39 ns`**（`+30 ps`，边界 `evict_reg` 输入延迟），内部 `reg2reg` **`−0.42 → −0.22 ns`**（`+200 ps`，`u_pht` 退出 Top-100 路径），TNS **`−3,171.75 → −240.90 ns`**（`−92.4%`），DRC **`0/0`**。
+
 ## 6. 变更记录
+
+- 2026-12-26（`rtl/s4c-l2-pmp`，S4c MICRO'22 `PMP-6.75K-Tagged` 替换 L2 `u_bingo` PHT，同步 `trace-model` `PmpHw.h` / `config.h`）：保持 `l2_bingo` 外部端口与 `l2_cache`/`l2_bank`/`l2_bop` 零改动；`config.h` → `make cfg` 导出 `L2_PMP_*` 参数至 `ttg_cfg_pkg.sv`；`l2_bingo_pht.sv` 替换为 OPT `64×64×5b`（`5 × 64x64_wm` 1RW）+ PPT `128×2w×136b`（`2 × 128x136` 1RW）5 态 1RW FSM、无 valid FF 数组恒等化简（`cnt[0] != 0` 带影数组 SVA）、预读 1b LRU 及零桶形移位相对预测流水；`l2_bingo_agt.sv` 去除 408 个重复 `off` FF；12nm 4C Tier 2c DC 净省 **`−28,965.14 µm²`（`−46.7%`）**、reg2reg **`+200 ps`**、`0/0` DRC、`fm_gate` 87/87 0 拍差。
 
 - 2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）：`l2_pkg` / `l2_cache` / `l2_bank` / `l2_bop` / `l2_bingo` / `l2_bingo_agt` / `l2_pfq` 全面参数化至 `L2_PA_W = PA_BITS = 36`、`L2_LINE_W = 30`、`L2_TAG_W = 19`（每路 25b Tag+Meta，8 路 = `512×200` 经 `ttg_sram_1rw` 映射至 `1 × 512×256` 1RW SRAM 宏）；`l2_ram_line_ok` 改为 `(|ln[L2_LINE_W-1:25]) || (ln[L2_LINE_W-1:22] == 4)` 支持 `[0x0_8000_0000, 0x10_0000_0000)` 62 GiB DDR；`l2_bop` `rr_tag_q` 保持 `[L2_LINE_W:8]`（23b）无损双射压缩，`l2_bingo` 区域标签扩至 24b。
 - 2026-12-04（EXP-084 核心时序收敛 Wave 5，0 周期变化）：`l2_bank` 复用 Wave 4 `l3_slice` 方案——`tag_pipe_t` 随路携带 `ref_wcnt`/`ref_need_vqd`（切断 `s1_q/s2_q → mshr_q[psl]` 查表）、新增寄存态 `dp_rout_cnt_q`（带 SVA）、并将 `wr_q`/`ptw_q`/`rd_q`/`pf_q` 4 条队列全部改为零移位环形缓冲（`head_q`/`tail_q`/`valid_q` 位图）。12nm 商用工艺 1.5 GHz（`0.667 ns`, `dc-ultra-fast`, `real` 17 宏 + 2-cycle MCP）DC：`l2_bank` WNS **`−0.16 → −0.14 ns`**（CPL `0.76 → 0.75 ns`, TNS **`−1,405 → −944` (−33%)**, `423.5k µm²`）。

@@ -46,7 +46,7 @@ package l2_pkg;
   localparam int L2_UP_EXT_DW    = 32; // Peripheral MMIO (m=3): 32-bit word response (core_tile_mem [31:0])
   localparam int L2_UP_BQ_N      = 16;
 
-  // BOP & Bingo 4KB prefetcher parameters (matching Bop.h & BingoHw.h)
+  // BOP & MICRO'22 PMP-6.75K-Tagged 4KB spatial prefetcher parameters (matching BopHw.h & PmpHw.h)
   localparam int L2_BOP_OFFS     = 26;
   localparam int L2_BOP_ROUNDS   = 100;
   localparam int L2_BOP_SCORE_MX = 31;
@@ -59,9 +59,13 @@ package l2_pkg;
   localparam int L2_BG_FT_N      = 32;
   localparam int L2_BG_AGT_N     = 32;
   localparam int L2_BG_CMTQ_N    = 4;
-  localparam int L2_BG_PHTL_SETS = 256;
-  localparam int L2_BG_PHTS_SETS = 128;
-  localparam int L2_BG_PHT_WAYS  = 4;
+  localparam int L2_PMP_OPT_N    = ttg_cfg_pkg::L2_PMP_OPT_N;
+  localparam int L2_PMP_OPT_CBITS = ttg_cfg_pkg::L2_PMP_OPT_CBITS;
+  localparam int L2_PMP_PPT_SETS = ttg_cfg_pkg::L2_PMP_PPT_SETS;
+  localparam int L2_PMP_PPT_WAYS = ttg_cfg_pkg::L2_PMP_PPT_WAYS;
+  localparam int L2_PMP_PPT_TAGB = ttg_cfg_pkg::L2_PMP_PPT_TAGB;
+  localparam int L2_PMP_PPT_BLKS = ttg_cfg_pkg::L2_PMP_PPT_BLKS;
+  localparam int L2_PMP_PPT_CBITS = ttg_cfg_pkg::L2_PMP_PPT_CBITS;
   localparam int L2_BG_Q         = 16;
   localparam int L2_BG_DEG       = 16;
   localparam int L2_BG_THR_DEG   = 2;

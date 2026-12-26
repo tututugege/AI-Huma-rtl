@@ -1,5 +1,5 @@
 `default_nettype none
-// Ref: MemSubSystem/include/BingoHw.h (EXP-058 / EXP-076 / Wave 1B P0-2 L2 Bingo)
+// Ref: MemSubSystem/include/PmpHw.h (S4c MICRO'22 PMP-6.75K-Tagged / Wave 1B P0-2 L2 Spatial Prefetcher)
 // Filter Table (32 FIFO) + Accumulation Table (32 31b tree-PLRU) + 4-entry commit FIFO + pending latch.
 // P0-2 timing cuts:
 // - 1-cycle registered eviction input (evict_v_q / evict_reg_q, sync reset) severs l2_bank -> u_agt path.
@@ -9,6 +9,8 @@
 //   and use direct balanced ttg_onehot_mux + per-slot agt_mask_d updates.
 // - Pure-FF a_vict (~agt_v_q) decouples u_ainv_fs from ev_match while post-evict agt_v_ev[a_vict] prevents
 //   double-commit on a_vict == ev_idx.
+// S4c deduplication: store 12b pch alongside 6b off (reconstruct 18b key = {pch, off} on outputs), saving 426 FFs
+// with 100% port & cycle-exact compatibility.
 module l2_bingo_agt
   import l2_pkg::*;
 (
@@ -71,13 +73,13 @@ module l2_bingo_agt
 
   logic [FT_N-1:0]  ft_v_q, ft_v_d;
   logic [REG_W-1:0] ft_reg_q [FT_N], ft_reg_d [FT_N];
-  logic [17:0]      ft_key_q [FT_N], ft_key_d [FT_N];
+  logic [11:0]      ft_pch_q [FT_N], ft_pch_d [FT_N];
   logic [5:0]       ft_off_q [FT_N], ft_off_d [FT_N];
   logic [4:0]       ft_ptr_q, ft_ptr_d;
 
   logic [AGT_N-1:0] agt_v_q, agt_v_ev, agt_v_d;
   logic [REG_W-1:0] agt_reg_q [AGT_N], agt_reg_d [AGT_N];
-  logic [17:0]      agt_key_q [AGT_N], agt_key_d [AGT_N];
+  logic [11:0]      agt_pch_q [AGT_N], agt_pch_d [AGT_N];
   logic [5:0]       agt_off_q [AGT_N], agt_off_d [AGT_N];
   logic [63:0]      agt_mask_q [AGT_N], agt_mask_d [AGT_N];
   logic [30:0]      agt_plru_q, agt_plru_d;
@@ -88,21 +90,21 @@ module l2_bingo_agt
   logic [11:0]      pred_pend_pch_d;
   logic [5:0]       pred_pend_off_d;
 
-  logic [17:0]      cmt_q_key_q [CMTQ_N], cmt_p_key [CMTQ_N], cmt_q_key_d [CMTQ_N];
+  logic [11:0]      cmt_q_pch_q [CMTQ_N], cmt_p_pch [CMTQ_N], cmt_q_pch_d [CMTQ_N];
   logic [5:0]       cmt_q_off_q [CMTQ_N], cmt_p_off [CMTQ_N], cmt_q_off_d [CMTQ_N];
   logic [63:0]      cmt_q_mask_q [CMTQ_N], cmt_p_mask [CMTQ_N], cmt_q_mask_d [CMTQ_N];
   logic [2:0]       cmt_cnt_q, cmt_p_cnt, cmt_cnt_d;
 
-  assign cmt_empty     = (cmt_cnt_q == 3'd0);
-  assign cmt_head_key  = cmt_q_key_q[0];
-  assign cmt_head_off  = cmt_q_off_q[0];
-  assign cmt_head_mask = cmt_q_mask_q[0];
+  assign cmt_empty       = (cmt_cnt_q == 3'd0);
+  assign cmt_head_key    = {cmt_q_pch_q[0], cmt_q_off_q[0]};
+  assign cmt_head_off    = cmt_q_off_q[0];
+  assign cmt_head_mask   = cmt_q_mask_q[0];
 
   // =========================================================================
   // Track 1: Eviction CAM on registered evict_v_q / evict_reg_q (pure FF, 1-hot)
   // =========================================================================
   logic             ev_cmt_v, ev_any;
-  logic [17:0]      ev_cmt_key;
+  logic [11:0]      ev_cmt_pch;
   logic [5:0]       ev_cmt_off;
   logic [63:0]      ev_cmt_mask;
   logic [AGT_N-1:0] ev_match;
@@ -115,7 +117,7 @@ module l2_bingo_agt
   assign ev_any   = |ev_match;
   assign agt_v_ev = agt_v_q & ~ev_match;
 
-  ttg_onehot_mux #(.N(AGT_N), .W(18)) u_ev_key_mux  (.sel(ev_match), .data(agt_key_q),  .out(ev_cmt_key));
+  ttg_onehot_mux #(.N(AGT_N), .W(12)) u_ev_pch_mux  (.sel(ev_match), .data(agt_pch_q),  .out(ev_cmt_pch));
   ttg_onehot_mux #(.N(AGT_N), .W(6))  u_ev_off_mux  (.sel(ev_match), .data(agt_off_q),  .out(ev_cmt_off));
   ttg_onehot_mux #(.N(AGT_N), .W(64)) u_ev_mask_mux (.sel(ev_match), .data(agt_mask_q), .out(ev_cmt_mask));
   assign ev_cmt_v = ev_any && ((ev_cmt_mask & ~(64'd1 << ev_cmt_off)) != 64'd0);
@@ -126,20 +128,18 @@ module l2_bingo_agt
   // =========================================================================
   logic [REG_W-1:0] treg;
   logic [5:0]       toff;
-  logic [17:0]      tkey;
   logic             ev_blocks_trig;
   logic [AGT_N-1:0] a_match_raw, a_hit_slot, a_inv_oh, a_vict_oh;
   logic [FT_N-1:0]  f_match_raw, f_prom_match_raw;
   logic             a_hit_raw, f_hit_raw, f_prom_hit_raw, a_hit, f_hit, a_inv_any;
   logic [4:0]       a_idx, a_inv_idx, a_plru_vict, a_vict;
-  logic [17:0]      f_hit_key;
+  logic [11:0]      f_hit_pch;
   logic [5:0]       f_hit_off;
   logic [63:0]      ft_off_mask [FT_N];
   logic [63:0]      f_hit_off_mask, toff_mask, prom_mask;
 
   assign treg           = trig_line[L2_LINE_W-1:6];
   assign toff           = trig_line[5:0];
-  assign tkey           = {trig_pch, toff};
   assign ev_blocks_trig = evict_v_q && (treg == evict_reg_q);
   assign toff_mask      = 64'd1 << toff;
 
@@ -162,7 +162,7 @@ module l2_bingo_agt
   assign f_hit          = trig_v && f_hit_raw;
 
   ttg_onehot_to_idx #(.N(AGT_N), .IDXW(5)) u_a_idx      (.onehot(a_match_raw), .idx(a_idx));
-  ttg_onehot_mux    #(.N(FT_N),  .W(18))   u_f_key_mux  (.sel(f_match_raw),    .data(ft_key_q),    .out(f_hit_key));
+  ttg_onehot_mux    #(.N(FT_N),  .W(12))   u_f_pch_mux  (.sel(f_match_raw),    .data(ft_pch_q),    .out(f_hit_pch));
   ttg_onehot_mux    #(.N(FT_N),  .W(6))    u_f_off_mux  (.sel(f_match_raw),    .data(ft_off_q),    .out(f_hit_off));
   ttg_onehot_mux    #(.N(FT_N),  .W(64))   u_f_mask_mux (
     .sel(f_match_raw), .data(ft_off_mask), .out(f_hit_off_mask)
@@ -176,7 +176,7 @@ module l2_bingo_agt
   assign a_vict_oh   = a_inv_any ? a_inv_oh  : (32'd1 << a_plru_vict);
 
   logic        pr_cmt_v, do_promote, do_trigger;
-  logic [17:0] pr_cmt_key;
+  logic [11:0] pr_cmt_pch;
   logic [5:0]  pr_cmt_off;
   logic [63:0] pr_cmt_mask;
 
@@ -191,12 +191,12 @@ module l2_bingo_agt
     agt_plru_d = agt_plru_q;
     for (int i = 0; i < FT_N; i++) begin
       ft_reg_d[i] = ft_reg_q[i];
-      ft_key_d[i] = ft_key_q[i];
+      ft_pch_d[i] = ft_pch_q[i];
       ft_off_d[i] = ft_off_q[i];
     end
     for (int i = 0; i < AGT_N; i++) begin
       agt_reg_d[i]  = agt_reg_q[i];
-      agt_key_d[i]  = agt_key_q[i];
+      agt_pch_d[i]  = agt_pch_q[i];
       agt_off_d[i]  = agt_off_q[i];
       agt_mask_d[i] = agt_mask_q[i];
       if (a_hit_slot[i]) begin
@@ -204,14 +204,14 @@ module l2_bingo_agt
       end else if (do_promote && a_vict_oh[i]) begin
         agt_v_d[i]    = 1'b1;
         agt_reg_d[i]  = treg;
-        agt_key_d[i]  = f_hit_key;
+        agt_pch_d[i]  = f_hit_pch;
         agt_off_d[i]  = f_hit_off;
         agt_mask_d[i] = prom_mask;
       end
     end
 
     // Double-commit guard: post-evict agt_v_ev[a_vict] suppresses pr_cmt_v if a_vict == ev_idx
-    pr_cmt_key  = agt_key_q[a_vict];
+    pr_cmt_pch  = agt_pch_q[a_vict];
     pr_cmt_off  = agt_off_q[a_vict];
     pr_cmt_mask = agt_mask_q[a_vict];
     pr_cmt_v    = do_promote && agt_v_ev[a_vict] && ((pr_cmt_mask & ~(64'd1 << pr_cmt_off)) != 64'd0);
@@ -230,12 +230,12 @@ module l2_bingo_agt
     end else if (do_trigger) begin
       ft_v_d[ft_ptr_q]   = 1'b1;
       ft_reg_d[ft_ptr_q] = treg;
-      ft_key_d[ft_ptr_q] = tkey;
+      ft_pch_d[ft_ptr_q] = trig_pch;
       ft_off_d[ft_ptr_q] = toff;
       ft_ptr_d           = ft_ptr_q + 5'd1;
       pred_pend_v_d      = 1'b1;
       pred_pend_reg_d    = treg;
-      pred_pend_key_d    = tkey;
+      pred_pend_key_d    = {trig_pch, toff};
       pred_pend_pch_d    = trig_pch;
       pred_pend_off_d    = toff;
     end
@@ -248,7 +248,7 @@ module l2_bingo_agt
     logic       do_ev_push, do_pr_push, pr_has_room;
 
     for (int i = 0; i < CMTQ_N; i++) begin
-      cmt_p_key[i]  = (cmt_pop && (i + 1 < CMTQ_N)) ? cmt_q_key_q[i + 1]  : cmt_q_key_q[i];
+      cmt_p_pch[i]  = (cmt_pop && (i + 1 < CMTQ_N)) ? cmt_q_pch_q[i + 1]  : cmt_q_pch_q[i];
       cmt_p_off[i]  = (cmt_pop && (i + 1 < CMTQ_N)) ? cmt_q_off_q[i + 1]  : cmt_q_off_q[i];
       cmt_p_mask[i] = (cmt_pop && (i + 1 < CMTQ_N)) ? cmt_q_mask_q[i + 1] : cmt_q_mask_q[i];
     end
@@ -262,15 +262,15 @@ module l2_bingo_agt
     do_pr_push  = pr_cmt_v && pr_has_room;
 
     for (int i = 0; i < CMTQ_N; i++) begin
-      cmt_q_key_d[i]  = cmt_p_key[i];
+      cmt_q_pch_d[i]  = cmt_p_pch[i];
       cmt_q_off_d[i]  = cmt_p_off[i];
       cmt_q_mask_d[i] = cmt_p_mask[i];
       if (do_ev_push && (cmt_p_cnt[1:0] == 2'(i))) begin
-        cmt_q_key_d[i]  = ev_cmt_key;
+        cmt_q_pch_d[i]  = ev_cmt_pch;
         cmt_q_off_d[i]  = ev_cmt_off;
         cmt_q_mask_d[i] = ev_cmt_mask;
       end else if (do_pr_push && (pr_slot == 2'(i))) begin
-        cmt_q_key_d[i]  = pr_cmt_key;
+        cmt_q_pch_d[i]  = pr_cmt_pch;
         cmt_q_off_d[i]  = pr_cmt_off;
         cmt_q_mask_d[i] = pr_cmt_mask;
       end
@@ -310,17 +310,17 @@ module l2_bingo_agt
     pred_pend_off_q <= pred_pend_off_d;
     for (int i = 0; i < FT_N; i++) begin
       ft_reg_q[i] <= ft_reg_d[i];
-      ft_key_q[i] <= ft_key_d[i];
+      ft_pch_q[i] <= ft_pch_d[i];
       ft_off_q[i] <= ft_off_d[i];
     end
     for (int i = 0; i < AGT_N; i++) begin
       agt_reg_q[i]  <= agt_reg_d[i];
-      agt_key_q[i]  <= agt_key_d[i];
+      agt_pch_q[i]  <= agt_pch_d[i];
       agt_off_q[i]  <= agt_off_d[i];
       agt_mask_q[i] <= agt_mask_d[i];
     end
     for (int i = 0; i < CMTQ_N; i++) begin
-      cmt_q_key_q[i]  <= cmt_q_key_d[i];
+      cmt_q_pch_q[i]  <= cmt_q_pch_d[i];
       cmt_q_off_q[i]  <= cmt_q_off_d[i];
       cmt_q_mask_q[i] <= cmt_q_mask_d[i];
     end

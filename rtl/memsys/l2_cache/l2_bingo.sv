@@ -1,6 +1,6 @@
 `default_nettype none
-// Ref: MemSubSystem/include/BingoHw.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (EXP-076)
-// Hardware-faithful Private L2 Bingo 4KB Spatial Prefetcher top.
+// Ref: MemSubSystem/include/PmpHw.h + axi-interconnect-kit/axi_interconnect/AXI_L2.cpp (S4c MICRO'22 PMP-6.75K-Tagged)
+// Hardware-faithful Private L2 4KB Pattern Merging Spatial Prefetcher top (preserves l2_bingo external interface).
 module l2_bingo
   import l2_pkg::*;
   import ttg_sram_pkg::*;
