@@ -7,8 +7,8 @@
 package rob_pkg;
   import ttg_cfg_pkg::*;
   import dis_pkg::INST_CSR, dis_pkg::INST_EBREAK, dis_pkg::INST_ECALL, dis_pkg::INST_FENCE, dis_pkg::INST_FENCE_I,
-         dis_pkg::INST_MRET, dis_pkg::INST_SFENCE_INVAL, dis_pkg::INST_SFENCE_VMA, dis_pkg::INST_SRET,
-         dis_pkg::INST_TYPE_W, dis_pkg::INST_WFI, dis_pkg::INST_WRS_NTO,
+         dis_pkg::INST_FPOP, dis_pkg::INST_MRET, dis_pkg::INST_SFENCE_INVAL, dis_pkg::INST_SFENCE_VMA,
+         dis_pkg::INST_SRET, dis_pkg::INST_TYPE_W, dis_pkg::INST_WFI, dis_pkg::INST_WRS_NTO,
          dis_pkg::UOP_BR, dis_pkg::UOP_JUMP, dis_pkg::UOP_TYPE_W;
 
   // ---- widths that the reference model derives in C++ but ttg_cfg_pkg does not export ----
@@ -153,6 +153,78 @@ package rob_pkg;
     cntr_en_u    = (cntr_idx < 5'(3 + HPM_NUM)) ? scounteren[cntr_idx[3:0]] : 1'b0;
     cntr_ill     = is_cntr && (((priv == 2'd1) && !cntr_en_s) || ((priv == 2'd0) && !(cntr_en_s && cntr_en_u)));
     return (priv < csr_min_priv) || csr_ro_we || (is_satp && (priv == 2'd1) && tvm) || stimecmp_ill || cntr_ill;
+  endfunction
+
+  // Wave 9 A6: exact static-illegal & dynamic-rm (rm==7) classifiers for INST_FPOP words,
+  // matching fp_{fma,misc,fcvt,i2f,div}_core so ROB needs only 2x1-entry oldest-alive sidecars (82 FFs vs 8,192 FFs).
+  function automatic logic rob_is_fp_word_static_illegal(input logic [31:0] inst_word);
+    logic [6:0] op;
+    logic [4:0] f5, rs2;
+    logic [1:0] fmt;
+    logic [2:0] f3;
+    logic       rm_bad_static;
+    op            = inst_word[6:0];
+    f5            = inst_word[31:27];
+    fmt           = inst_word[26:25];
+    rs2           = inst_word[24:20];
+    f3            = inst_word[14:12];
+    rm_bad_static = (f3 == 3'd5) || (f3 == 3'd6);
+    if ((op == 7'h43) || (op == 7'h47) || (op == 7'h4b) || (op == 7'h4f)) begin
+      return (fmt > 2'd1) || rm_bad_static;
+    end
+    if (op != 7'h53) return 1'b1;
+    if (fmt > 2'd2)  return 1'b1;
+    case (f5)
+      5'h00, 5'h01, 5'h02, 5'h03: return (fmt > 2'd1) || rm_bad_static;
+      5'h0b: return (fmt > 2'd1) || (rs2 != 5'd0) || rm_bad_static;
+      5'h04: return (fmt > 2'd1) || (f3 > 3'd2);
+      5'h05: return (fmt > 2'd1) || (f3 > 3'd3);
+      5'h08: begin
+        if (rm_bad_static) return 1'b1;
+        if (fmt == 2'd2)   return (rs2 > 5'd1);
+        if ((rs2 == 5'd2) || (rs2 == 5'd4) || (rs2 == 5'd5)) return 1'b0;
+        if (fmt == 2'd1)   return (rs2 != 5'd0);
+        return (rs2 != 5'd1);
+      end
+      5'h14: return (fmt > 2'd1) || (f3 == 3'd3) || (f3 >= 3'd6);
+      5'h18: begin
+        if (fmt == 2'd2) return 1'b1;
+        if ((fmt == 2'd1) && (rs2 == 5'd8)) return (f3 != 3'd1);
+        return (rs2 > 5'd3) || rm_bad_static;
+      end
+      5'h1a: return (fmt == 2'd2) || (rs2 > 5'd3) || rm_bad_static;
+      5'h1c: begin
+        if (fmt == 2'd2) return (rs2 != 5'd0) || (f3 != 3'd0);
+        return (rs2 != 5'd0) || (f3 > 3'd1);
+      end
+      5'h1e: begin
+        if (f3 != 3'd0) return 1'b1;
+        if (rs2 == 5'd0) return 1'b0;
+        if ((rs2 == 5'd1) && (fmt <= 2'd1)) return 1'b0;
+        return 1'b1;
+      end
+      default: return 1'b1;
+    endcase
+  endfunction
+
+  function automatic logic rob_is_fp_word_dyn_rm(input logic [31:0] inst_word);
+    logic [6:0] op;
+    logic [4:0] f5, rs2;
+    logic [1:0] fmt;
+    logic [2:0] f3;
+    op  = inst_word[6:0];
+    f5  = inst_word[31:27];
+    fmt = inst_word[26:25];
+    rs2 = inst_word[24:20];
+    f3  = inst_word[14:12];
+    if (f3 != 3'd7) return 1'b0;
+    if ((op == 7'h43) || (op == 7'h47) || (op == 7'h4b) || (op == 7'h4f)) return (fmt <= 2'd1);
+    if (op != 7'h53) return 1'b0;
+    case (f5)
+      5'h00, 5'h01, 5'h02, 5'h03, 5'h0b, 5'h08, 5'h1a: return (fmt <= 2'd2);
+      5'h18: return (fmt <= 2'd1) && !((fmt == 2'd1) && (rs2 == 5'd8));
+      default: return 1'b0;
+    endcase
   endfunction
 
   // ---- write-back channel -> completion group (rob_cplt_mask_from_issue_port, util.h) ----

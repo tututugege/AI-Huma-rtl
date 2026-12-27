@@ -9,6 +9,12 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 
 # rob 设计文档
 
+> **2026-12-27 `rtl/w9-area-rob-ren-bpu`（Wave 9 `A6`：双 1 项最老存活指令字侧车取代 `8×32×32b` `g_inst_sram` FF 阵列，严格 0-cycle）**：
+> - `rob_core.sv` 删除 `8 × ttg_sram_1r1w(32×32)`（`g_inst_sram[0..7]`，`8,192` FF / `~14.0k µm²`，占整块 ROB 面积 36%）并同步从 `u_enq_rot` 8 路旋转多路器移除 32-bit `dis_trap_val`（`ENQW: SLOTW+35 → SLOTW+3`），改由仅 **82 FF** 的双 1 项最老存活侧车寄存器（`gflush_q[41b]` + `fpdyn_q[41b]`）在分派端并行捕获：
+>   1. `gflush_q`（必冲刷类）：捕获最老存活的译码非法（`dis_uop.illegal_inst`）、`INST_CSR`、特权非法系统指令（`rob_is_sys_priv_illegal`）、`FS=Off` 浮点指令（`fs_need && wb[0].fs_off`）及静态保留编码浮点指令（`rob_pkg::rob_is_fp_word_static_illegal`）；由 ROB 按序提交与分支误预测单调截断性质保证最老必冲刷项必先到达队头并冲刷全 ROB，年轻项永不可能先到达队头；
+>   2. `fpdyn_q`（动态舍入模式类）：捕获最老存活的 `INST_FPOP && rob_is_fp_word_dyn_rm(inst)`（`rm==3'b111`）；当已提交 `fcsr.frm >= 5` 时最老动态舍入 FP 指令必触发执行期非法并冲刷 ROB（不会正常退休），当 `fcsr.frm < 5` 时动态舍入永不陷入且正常退休时释放槽位；
+> - 保持 `head_inst_valid_q` 1 拍门控逻辑不变以确保严格 0-cycle 周期等价；`ifndef SYNTHESIS` 下内建 `256×32b` `sva_inst_shadow` 影子数组，每拍断言凡队头查阅 `head_inst_word`（`illegal_inst`/`sys_priv_illegal`/`is_csr`）均与完整 256 项影子数组逐位全等。
+
 > **2026-12-26 `rtl/s6a-prf96-rtl`（S6a 位分段窄值 INT PRF `flush_self` 溢出安全网与 `head_tag` 导出）**：
 > - `rob_entry.sv` / `rob_bank.sv` / `rob_core.sv` 参数化 `NVIO`（`rob.sv` 例化 `NVIO = LSU_STA_COUNT + 1 = 4`），新增第 4 路违例输入 `prf2rob_hi_ovf_vio`（`xc_vio_req_t`），复用既有 W10A `vio_valid` 暂停提交 1 拍并置位 `flush_self` 路径，实现 S6a 突发宽写回溢出零死锁重取重执；
 > - `rob_trap_ctrl.sv` 将 `SEL_FLUSH_SELF` 优先级提至 `SEL_CSR`/`SEL_SFENCE`/`SEL_FENCE_I` 之前（严格对齐 `Rob::single_actions()`），确保宽值 `CSR` 指令溢出时走 `flush_self` 自重取而不提交截断 `rd`；
@@ -231,6 +237,7 @@ RTL 里有、模型里没有的（模型从 trace / 函数模型取得这些，R
 
 ## 10. 变更记录
 
+- 2026-12-27（`rtl/w9-area-rob-ren-bpu`，Wave 9 `A6` 严格 0-cycle 面积瘦身）：`rob_core.sv` / `rob_pkg.sv` 删除 `8×32×32b` `g_inst_sram` FF 阵列（`8,192` FF）并移除 `u_enq_rot` 中 32-bit `dis_trap_val`，改用 82-FF 双 1 项最老存活侧车（`gflush_q` + `fpdyn_q`）配合 `rob_is_fp_word_static_illegal`/`rob_is_fp_word_dyn_rm`（保持 `head_inst_valid_q` 严格 0-cycle 并内置 `sva_inst_shadow` 逐拍等价断言）。
 - 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`rob_entry`/`rob_bank`/`rob_core` 参数化 `NVIO`（`rob.sv` 扩至 `LSU_STA_COUNT + 1 = 4` 并新增 `prf2rob_hi_ovf_vio` 输入），`rob_trap_ctrl.sv` 将 `SEL_FLUSH_SELF` 优先级提至 `SEL_CSR` 前对齐 `Rob.cpp`，`rob_core`/`rob` 导出纯 FF `rob_bcast_head_tag_{idx,flag}` 供 `u_prf` 提交晋升 `Hi` 槽。
 - 2026-12-26（`rtl/lp-amo`，Candidate 2）：删除 `rob_pkg.sv` 中 `sta_clr_load` 与 load 故障自动补全 `CPLT_G2` 两处 3-uop AMO 特判；`rob_entry_t.dest_areg` 随 `AREG_IDX_WIDTH = 5` 缩减 1-bit（256 槽净省 256 FF）。
 - 2026-12-26（`rtl/zfa-zihpm`，`Zihpm(N=8)` + `Sscofpmf`，零 CMO）：`rob` / `rob_core` / `rob_pkg` 将 0 级纯 FF 输入 `csr_status_{mcounteren,scounteren}` 扩宽至 11-bit（覆盖 `cycle/time/instret/hpmcounter3..10`），`rob_is_csr_word_illegal` 扩展 `0xC00..0xC1F` 区间检查（`cntr_idx < 11` 按位门控，`11..31` 在 S/U 态恒非法）。

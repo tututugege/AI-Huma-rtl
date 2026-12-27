@@ -123,12 +123,19 @@ module rob_core
   logic [NL-1:0] rd_onehot_q [NB]; // one-hot line of bank b that holds a window slot
   logic [NB-1:0] hb_oh_q;          // one-hot head bank
   logic [NB-1:0] tb_oh_q;          // one-hot tail bank (decouples enqueue rotation from dis_fire)
-  // unified oldest-trap tval register (pf_load / pf_store vaddr or illegal instruction word)
+  // unified oldest-trap tval register (pf_load / pf_store vaddr)
   logic          trap_v_q, trap_v_d;
   logic [IW-1:0] trap_idx_q, trap_idx_d;
   logic [ROB_XLEN-1:0] trap_val_q, trap_val_d;
-  logic          head_inst_valid_q;   // ROB_INST_WORD SRAM read at head_w has settled
-  logic [31:0]   head_inst_word;      // ROB_INST_WORD SRAM output at head_w
+  // Wave 9 A6: dual 1-entry oldest-alive instruction-word sidecars (82 FFs, replaces 8x32x32b g_inst_sram)
+  logic          gflush_v_q, gflush_v_d;
+  logic [IW-1:0] gflush_idx_q, gflush_idx_d;
+  logic [31:0]   gflush_word_q, gflush_word_d;
+  logic          fpdyn_v_q, fpdyn_v_d;
+  logic [IW-1:0] fpdyn_idx_q, fpdyn_idx_d;
+  logic [31:0]   fpdyn_word_q, fpdyn_word_d;
+  logic          head_inst_valid_q;   // 1-cycle head-settle flag (preserved for strict 0-cycle timing)
+  logic [31:0]   head_inst_word;      // 32-bit instruction word at head_w from sidecar
   logic          head_incomplete_valid_q;   // W4-8B: 1-cycle registered head_incomplete broadcast
   logic [IW-1:0] head_incomplete_rob_idx_q;
   // next state
@@ -309,9 +316,7 @@ module rob_core
   // Dispatch guarantees a contiguous left-aligned prefix fire mask (fire_en[i] -> fire_en[0..i-1], SVA-checked),
   // so lane i always maps to bank (tail_w + i) mod 8 regardless of dis_fire.  Data rotation is driven purely by
   // registered tb_oh_q, while late dis_fire drives only 2-gate bank_we[b] and 2-gate one-hot m_fire_oh[0..8].
-  localparam int ENQW = SLOTW + 32 + 3;
-  logic [31:0]      bank_inst_word [NB];
-  logic [31:0]      bank_inst_rd   [NB];
+  localparam int ENQW = SLOTW + 3;
   logic [LW-1:0]    tail_line_w, tail_line_p1;
   logic [NB-1:0]    enq_sel     [NB];
   logic [NB-1:0]    enq_sel_rdy [NB];
@@ -326,7 +331,7 @@ module rob_core
     assign dis_is_flush = rob_is_flush_inst(dis_uop[i]);
     assign dis_is_alone = dis_is_flush || rob_is_fence_inst(dis_uop[i]) || rob_is_wfi(dis_uop[i]);
     assign dis_norm_ok0 = rob_is_complete(dis_uop[i]) && !dis_is_alone;
-    assign dis_enq_d[i] = {dis_uop[i], dis_trap_val[i][31:0], dis_is_flush, dis_is_alone, dis_norm_ok0};
+    assign dis_enq_d[i] = {dis_uop[i], dis_is_flush, dis_is_alone, dis_norm_ok0};
   end
 
   for (genvar b = 0; b < NB; b++) begin : g_enq_rot
@@ -340,8 +345,7 @@ module rob_core
     assign bank_we[b]            = |(enq_sel_rdy[b] & dis_fire);
     assign bank_line[b]          = (b == NB - 1) ? tail_line_w :
                                    ((BW'(b) < tail_w[BW-1:0]) ? tail_line_p1 : tail_line_w);
-    assign bank_uop[b]           = bank_enq_d[b][ENQW-1:35];
-    assign bank_inst_word[b]     = bank_enq_d[b][34:3];
+    assign bank_uop[b]           = bank_enq_d[b][ENQW-1:3];
     assign bank_fire_is_flush[b] = bank_enq_d[b][2];
     assign bank_fire_is_alone[b] = bank_enq_d[b][1];
     assign bank_fire_norm_ok0[b] = bank_enq_d[b][0];
@@ -354,27 +358,75 @@ module rob_core
     m_fire_oh[NB] = ready_q && dis_fire[NB-1];
   end
 
-  // 8 x (32 x 32b) strict sync 1R1W SRAM storing 32-bit instruction words for illegal-instruction mtval
-  // (covers decode-time, FS=Off, and execute-time FP illegal exceptions with 0 ROB entry FF overhead).
-  for (genvar b = 0; b < NB; b++) begin : g_inst_sram
-    ttg_sram_1r1w #(
-      .DEPTH      (NL),
-      .WIDTH      (32),
-      .MASK_W     (1),
-      .TAG        ("ROB_INST_WORD")
-    ) u_inst_sram (
-      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
-      .re   (hb_oh_q[b]),
-      .raddr(head_w[IW-1:BW]),
-      .rdata(bank_inst_rd[b]),
-      .we   (bank_we[b]),
-      .waddr(bank_line[b]),
-      .wdata(bank_inst_word[b]),
-      .wmask(1'b1),
-      .sram_cfg(sram_cfg)
-    );
+  // Wave 9 A6: Dual 1-entry oldest-alive instruction-word sidecars (82 FFs, replaces 8x32x32b g_inst_sram).
+  //   1) gflush_q: oldest alive guaranteed-flush/trap inst (illegal, CSR, sys priv illegal, FS=Off FP, static-bad FP)
+  //   2) fpdyn_q : oldest alive dynamic-rm (rm==7) FP inst (guaranteed trap whenever committed fcsr.frm >= 5)
+  logic [NB-1:0] need_gflush, need_fpdyn, gf_oh, fd_oh, fpdyn_cmt_hit;
+  logic          gf_any, fd_any;
+  logic [IW-1:0] dis_idx_cand [NB], gf_idx, fd_idx, gflush_off, fpdyn_off;
+  logic [31:0]   dis_word32   [NB], gf_word, fd_word;
+  logic          gflush_killed, gflush_alive, fpdyn_killed, fpdyn_retiring, fpdyn_alive;
+
+  always_comb begin
+    for (int i = 0; i < NB; i++) begin
+      logic lane_fire, lane_is_fpop, lane_fp_stat_ill, lane_fp_dyn_rm, lane_sys_ill;
+      lane_fire        = ready_q && dis_fire[i];
+      lane_is_fpop     = (dis_uop[i].itype == dis_pkg::INST_FPOP);
+      lane_fp_stat_ill = lane_is_fpop && rob_is_fp_word_static_illegal(dis_trap_val[i][31:0]);
+      lane_fp_dyn_rm   = lane_is_fpop && rob_is_fp_word_dyn_rm(dis_trap_val[i][31:0]);
+      lane_sys_ill     = rob_is_sys_priv_illegal(dis_uop[i], csr_status_privilege,
+                                                 csr_status_mstatus_tvm, csr_status_mstatus_tw,
+                                                 csr_status_mstatus_tsr);
+      need_gflush[i]   = lane_fire && (dis_uop[i].illegal_inst ||
+                                       (dis_uop[i].itype == dis_pkg::INST_CSR) ||
+                                       lane_sys_ill ||
+                                       (dis_uop[i].fs_need && wb[0].fs_off) ||
+                                       lane_fp_stat_ill);
+      need_fpdyn[i]    = lane_fire && lane_fp_dyn_rm && !need_gflush[i];
+      dis_idx_cand[i]  = tail_w + IW'(i);
+      dis_word32[i]    = dis_trap_val[i][31:0];
+    end
   end
-  ttg_onehot_mux #(.N(NB), .W(32)) u_head_inst_mux (.sel(hb_oh_q), .data(bank_inst_rd), .out(head_inst_word));
+
+  ttg_first_set  #(.N(NB))         u_gf_fs   (.req(need_gflush), .onehot(gf_oh), .any(gf_any));
+  ttg_onehot_mux #(.N(NB), .W(IW)) u_gf_idx  (.sel(gf_oh), .data(dis_idx_cand), .out(gf_idx));
+  ttg_onehot_mux #(.N(NB), .W(32)) u_gf_word (.sel(gf_oh), .data(dis_word32),   .out(gf_word));
+
+  ttg_first_set  #(.N(NB))         u_fd_fs   (.req(need_fpdyn), .onehot(fd_oh), .any(fd_any));
+  ttg_onehot_mux #(.N(NB), .W(IW)) u_fd_idx  (.sel(fd_oh), .data(dis_idx_cand), .out(fd_idx));
+  ttg_onehot_mux #(.N(NB), .W(32)) u_fd_word (.sel(fd_oh), .data(dis_word32),   .out(fd_word));
+
+  assign gflush_off     = gflush_idx_q - head_w;
+  assign fpdyn_off      = fpdyn_idx_q  - head_w;
+  assign gflush_killed  = dec_mispred && (gflush_off > br_off);
+  assign gflush_alive   = gflush_v_q && !gflush_killed;
+  always_comb begin
+    for (int k = 0; k < NB; k++) fpdyn_cmt_hit[k] = (fpdyn_off == IW'(k));
+  end
+  assign fpdyn_killed   = dec_mispred && (fpdyn_off > br_off);
+  assign fpdyn_retiring = |(commit_valid & fpdyn_cmt_hit);
+  assign fpdyn_alive    = fpdyn_v_q && !fpdyn_killed && !fpdyn_retiring;
+
+  always_comb begin
+    if (flush_w) begin
+      gflush_v_d    = 1'b0;
+      gflush_idx_d  = '0;
+      gflush_word_d = '0;
+      fpdyn_v_d     = 1'b0;
+      fpdyn_idx_d   = '0;
+      fpdyn_word_d  = '0;
+    end else begin
+      gflush_v_d    = gflush_alive ? 1'b1          : gf_any;
+      gflush_idx_d  = gflush_alive ? gflush_idx_q  : gf_idx;
+      gflush_word_d = gflush_alive ? gflush_word_q : gf_word;
+      fpdyn_v_d     = fpdyn_alive  ? 1'b1          : fd_any;
+      fpdyn_idx_d   = fpdyn_alive  ? fpdyn_idx_q   : fd_idx;
+      fpdyn_word_d  = fpdyn_alive  ? fpdyn_word_q  : fd_word;
+    end
+  end
+
+  assign head_inst_word = (gflush_v_q && (gflush_idx_q == head_w)) ? gflush_word_q :
+                          (fpdyn_v_q  && (fpdyn_idx_q  == head_w)) ? fpdyn_word_q  : 32'd0;
 
   // ---- branch recovery (Rob::comb_branch): ring-geometry younger mask (no per-entry subtractors) ----
   assign br_off  = dec_redirect_rob_idx - head_w;
@@ -656,6 +708,12 @@ module rob_core
       trap_v_q          <= 1'b0;
       trap_idx_q        <= '0;
       trap_val_q        <= '0;
+      gflush_v_q        <= 1'b0;
+      gflush_idx_q      <= '0;
+      gflush_word_q     <= '0;
+      fpdyn_v_q         <= 1'b0;
+      fpdyn_idx_q       <= '0;
+      fpdyn_word_q      <= '0;
       head_inst_valid_q <= 1'b0;
       head_incomplete_valid_q   <= 1'b0;
       head_incomplete_rob_idx_q <= '0;
@@ -673,6 +731,12 @@ module rob_core
       trap_v_q          <= trap_v_d;
       trap_idx_q        <= trap_idx_d;
       trap_val_q        <= trap_val_d;
+      gflush_v_q        <= gflush_v_d;
+      gflush_idx_q      <= gflush_idx_d;
+      gflush_word_q     <= gflush_word_d;
+      fpdyn_v_q         <= fpdyn_v_d;
+      fpdyn_idx_q       <= fpdyn_idx_d;
+      fpdyn_word_q      <= fpdyn_word_d;
       head_inst_valid_q <= nonempty && !flush_w && !commit_valid[0];
       if (flush_w || dec_mispred) begin
         head_incomplete_valid_q   <= 1'b0;
@@ -710,12 +774,30 @@ module rob_core
       sva_fire_en[i] |-> (dis_rob_idx[i] == (tail_w + IW'(i))));
   end
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(trap_win_oh) && ((|trap_win_oh) == trap_win_v));
+
+  // Wave 9 A6 SVA shadow array: verifies head_inst_word matches full 256x32b instruction history whenever read.
+  logic [31:0] sva_inst_shadow_q [ROB_NUM];
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      for (int e = 0; e < ROB_NUM; e++) sva_inst_shadow_q[e] <= 32'd0;
+    end else begin
+      for (int i = 0; i < NB; i++) begin
+        if (sva_fire_en[i]) sva_inst_shadow_q[tail_w + IW'(i)] <= dis_trap_val[i][31:0];
+      end
+    end
+  end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (nonempty_q && head_inst_valid_q && (w_uop[0].illegal_inst || h_sys_priv_illegal || h_is_csr)) |->
+    (head_inst_word == sva_inst_shadow_q[head_w]))
+    else $error("[rob_core A6] head_inst_word mismatch head=%0d got=%08x exp=%08x gf=(%b,%0d) fd=(%b,%0d)",
+                head_w, head_inst_word, sva_inst_shadow_q[head_w],
+                gflush_v_q, gflush_idx_q, fpdyn_v_q, fpdyn_idx_q);
 `endif
 
   // lint sink (Verilator ignores unused_* names)
   logic unused_ok;
   always_comb begin
-    unused_ok = 1'b0;
+    unused_ok = (^rst_sw_addr) ^ (^sram_cfg);
     for (int i = 0; i < NB; i++) unused_ok = unused_ok ^ (^dis_trap_val[i][ROB_XLEN-1:32]);
   end
 
