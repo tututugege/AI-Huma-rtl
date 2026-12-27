@@ -9,6 +9,12 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 
 # exu_fu 设计文档
 
+> **2026-12-27 `rtl/w9-div-l2mshr-t6t7`（Wave 9 `T6`，严格 0-cycle：`div_core.sv` 写回旁路三重串行 64–70b CPA 消墙）**：
+> - **`div_core.sv`**：原末拍结果解析存在 3 级串行 64–70b 进位传播加法器与 64b 桶形移位器（`ks_add_rw(ws_q, wc_q)` → `+ dvs_q` → `>> lz_b_q` → `ks_neg_w(raw_res)`，Wave 8 `#241` `49` 级 / `1.224 ns`）。改为全并行结构（零周期变化、零端口变化）：
+>   1. **商通路并行预取反**：与 `w_fin = ks_add_rw(ws_q, wc_q)` 并行计算 `q_neg = ks_neg_w(q_q)`、`qm_neg = ks_neg_w(qm_q)` 并由纯 FF `neg_q_q` 预选 `quo_pos_sel` / `quo_neg_sel`，晚到符号位 `w_neg = w_fin[RW-1]` 仅驱动末级 2:1 mux（消除商通路 CPA #2 与 CPA #3）；
+>   2. **余数通路并行 `3:2 CSA` + 移位前预取反**：与 `w_fin` 并行计算 `w_fin_neg = -(ws_q + wc_q)`（`3:2 CSA(~ws_q, ~wc_q, 70'd2)` + 70b KS CPA）与 `w_plus_signed = neg_r_q ? -(ws_q + wc_q + dvs_ext) : (ws_q + wc_q + dvs_ext)`（`3:2 CSA` + 70b KS CPA），利用完成拍 `w_adj` 恒为 $2^{\text{lz\_b\_q}}$ 整数倍且 $0 \le w_{\text{adj}} < 2^{64}$ 的数学性质，直接对有符号 70b 候选执行算术右移 `W'($signed(w_sel) >>> lz_b_q)`，完全消除移位后的 64b `ks_neg_w` CPA #3 与串联 `+ dvs_q` CPA #2。
+> - **验证与 12nm 商用工艺 4C DC A/B（`0.667 ns`, `ULVT=0`, 标准 `compile_ultra` + DRC）**：`tests/w9_div_l2mshr_eq`（509,872 ops × 2 `sim`/`-DSYNTHESIS` + 2/2 故障注入）、`cec_check` 36/36（含升级版 `cec_div_core_arith` L1–L6 SMT 完备证明）+ 13/13 FI、`SBY` 12/12、`lint` 42 dirs+chip+soc 0 告警、8T `fm_gate` **92/92 PASS（0 周期差）**、`linux26` **26/26 PASS（`PMU_CMP=1`, `SVA=1`, 0 差）**。独立 `div_core`：CPL **`0.77 → 0.59 ns`（`−180 ps`）**、WNS **`−0.18 → −0.01 ns`（`+170 ps`）**、TNS **`−18.84 → −0.22 ns`（`−98.8%`）**、r2r `0.67 → 0.61 ns`、面积 `2,823.83 → 3,250.47 µm²`（`+426.6 µm²`）、`0/0` DRC；整块 `exu`：CPL **`0.82 → 0.71 ns`（`−110 ps`）**、WNS **`−0.24 → −0.11 ns`（`+130 ps`）**、TNS **`−1,013.79 → −411.72 ns`（`−59.4%`）**、`g_div[0].u_div/u_core` 彻底退出 Top-25、面积 `55,762.47 → 56,849.97 µm²`（`+1.95%`）、`0/0` DRC。
+
 > **2026-12-26 `rtl/lp-amo`（Candidate 2 删除 `sdu.sv` 内 `HAS_AMO` AMO ALU，迁至 LSU `lp_amo`）**：
 > - `sdu.sv` 删除参数 `HAS_AMO` 及 `is_atomic`/`amo_op`/`amo_w`/`src1_rdata` 端口与 64-bit AMO ALU，两路 SDU（口 11/12）均简化为 0 门纯线透传 `result = src2_rdata`（AMO 运算统一迁至 LSU 1 项 Post-STQ 引擎 `lp_amo.sv` 的独立 1 拍 `AMO_COMP` 级）。
 

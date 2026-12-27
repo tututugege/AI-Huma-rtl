@@ -46,6 +46,24 @@ foreach df [glob -nocomplain -directory $SRAM_DB_DIR *.db] {
 }
 set link_library [concat * $target_library [list dw_foundation.sldb] $sram_libs]
 
+# Independent DesignWare license retry loop (NEVER combine -checkout DesignWare with get_license -> UI-31)
+set _lic_tries [expr {[info exists ::env(EXTRACT_CHAR_LIC_TRIES)] ? int($::env(EXTRACT_CHAR_LIC_TRIES)) : 120}]
+set _has_dw 0
+for {set _try 0} {$_try < $_lic_tries} {incr _try} {
+  if {!$_has_dw && [get_license DesignWare]} {
+    set _has_dw 1
+    break
+  }
+  puts "EXTRACT_CHAR: WAIT_LICENSE DesignWare try=$_try/$_lic_tries sleeping 30s..."
+  sh sleep 30
+}
+if {!$_has_dw} {
+  puts "ERROR: extract_char.tcl failed to acquire DesignWare license after $_lic_tries retries"
+  exit 9
+}
+puts "EXTRACT_CHAR: LICENSE_DESIGNWARE=1"
+set_app_var synlib_wait_for_design_license [list "DesignWare"]
+
 puts "EXTRACT_CHAR: reading $NIGHTLY_DDC (top=$TOP_DESIGN)"
 read_ddc $NIGHTLY_DDC
 current_design $TOP_DESIGN

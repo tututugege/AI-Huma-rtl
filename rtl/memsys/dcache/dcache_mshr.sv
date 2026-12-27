@@ -147,13 +147,15 @@ module dcache_mshr
   assign nofill_a_base = nofill_q & ~rel_nf;
 
   // Parallel MSHR / pipe_req find (replaces 7x16 serial chain; bit-exact equivalent)
+  logic [MSHR_N-1:0] find_line_eq [NSLOT];
   logic [MSHR_N-1:0] find_mshr_m [NSLOT];
   logic [NSLOT-1:0]  find_pipe_raw [NSLOT], find_pipe_oh [NSLOT];
   logic [NSLOT-1:0]  find_hit_mshr, find_hit_pipe;
   for (genvar k = 0; k < NSLOT; k++) begin : g_find_k
     always_comb begin
       for (int e = 0; e < MSHR_N; e++) begin
-        find_mshr_m[k][e] = find_en[k] && valid_a[e] && (line_q[e] == find_line[k]);
+        find_line_eq[k][e] = (line_q[e] == find_line[k]);
+        find_mshr_m[k][e]  = find_en[k] && valid_a[e] && find_line_eq[k][e];
       end
       find_hit_mshr[k] = |find_mshr_m[k];
       for (int p = 0; p < NSLOT; p++) begin
@@ -227,18 +229,58 @@ module dcache_mshr
     end
   end
 
-  // ---------------------------------------------------------------- A3: Pure-FF AXI AR & R-ready (comb_outputs_axi)
-  logic [MSHR_N-1:0] send_in, send_dem_oh, send_any_oh, send_oh;
-  logic              send_dem_any, send_any;
-  assign send_in = valid_a & ~issued_a & ~syn_wait_a & ~discard_a & ~de_seen_a;
-  ttg_first_set #(.N(MSHR_N)) u_send_dem (.req(send_in & ~pf_a), .onehot(send_dem_oh), .any(send_dem_any));
-  ttg_first_set #(.N(MSHR_N)) u_send_any (.req(send_in),         .onehot(send_any_oh), .any(send_any));
-  assign send_oh = send_dem_any ? send_dem_oh : send_any_oh;
-  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line (.sel(send_oh), .data(line_q),    .out(ax_req_line));
-  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc   (.sel(send_oh), .data(pc_hash_q), .out(ax_req_pc_hash));
-  ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id (.onehot(send_oh), .idx(ax_req_id));
-  assign ax_req_valid  = send_any;
-  assign ax_resp_ready = ax_resp_valid
+  // ---------------------------------------------------------------- A3: Decoupled AXI AR & R-ready (Wave 9 T7)
+  // Sever l2_cache/dc_r_q -> ax_resp_* -> send_in -> ax_req_* boomerang AND decouple ax_req_accepted
+  // from 16b priority encoders & 16:1 muxes via parallel top-2 (best1, best2) pre-selection.
+  // Invariants (SVA): rel_nf[e] |-> issued_q[e]; discard_spec_q[e] |-> (syn_wait_wb_q[e] | dirty_evict_seen_q[e]).
+  logic [MSHR_N-1:0]   send_base, dem_prom_raw, send_dem_mask, send_pf_mask;
+  logic [MSHR_N-1:0]   dem1_oh, dem2_oh, pf1_oh, pf2_oh, best1_oh, best2_oh;
+  logic                dem1_v, dem2_v, pf1_v, pf2_v, best1_v, best2_v;
+  logic [LINE_W-1:0]   best1_line, best2_line;
+  logic [11:0]         best1_pc, best2_pc;
+  logic [MSHR_IDW-1:0] best1_id, best2_id;
+  logic                acc_hits_best1;
+
+  assign send_base = valid_q & ~issued_q & ~syn_wait_wb_q & ~discard_spec_q & ~dirty_evict_seen_q;
+  always_comb begin
+    for (int e = 0; e < MSHR_N; e++) begin
+      logic hit_d;
+      hit_d = 1'b0;
+      for (int k = 0; k < NSLOT; k++) begin
+        if (find_en[k] && !find_pf[k] && find_line_eq[k][e]) hit_d = 1'b1;
+      end
+      dem_prom_raw[e] = pf_q[e] && hit_d;
+    end
+  end
+  assign send_dem_mask = send_base & (~pf_q | dem_prom_raw);
+  assign send_pf_mask  = send_base & ( pf_q & ~dem_prom_raw);
+
+  ttg_first_set #(.N(MSHR_N)) u_send_dem1 (.req(send_dem_mask),            .onehot(dem1_oh), .any(dem1_v));
+  ttg_first_set #(.N(MSHR_N)) u_send_dem2 (.req(send_dem_mask & ~dem1_oh), .onehot(dem2_oh), .any(dem2_v));
+  ttg_first_set #(.N(MSHR_N)) u_send_pf1  (.req(send_pf_mask),             .onehot(pf1_oh),  .any(pf1_v));
+  ttg_first_set #(.N(MSHR_N)) u_send_pf2  (.req(send_pf_mask & ~pf1_oh),   .onehot(pf2_oh),  .any(pf2_v));
+
+  assign best1_v  = dem1_v || pf1_v;
+  assign best1_oh = dem1_v ? dem1_oh : pf1_oh;
+  assign best2_v  = dem2_v || (dem1_v ? pf1_v : pf2_v);
+  assign best2_oh = dem2_v ? dem2_oh : (dem1_v ? pf1_oh : pf2_oh);
+
+  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line1 (.sel(best1_oh), .data(line_q),    .out(best1_line));
+  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc1   (.sel(best1_oh), .data(pc_hash_q), .out(best1_pc));
+  ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id1 (.onehot(best1_oh), .idx(best1_id));
+
+  ttg_onehot_mux #(.N(MSHR_N), .W(LINE_W)) u_ax_line2 (.sel(best2_oh), .data(line_q),    .out(best2_line));
+  ttg_onehot_mux #(.N(MSHR_N), .W(12))     u_ax_pc2   (.sel(best2_oh), .data(pc_hash_q), .out(best2_pc));
+  ttg_onehot_to_idx #(.N(MSHR_N), .IDXW(MSHR_IDW)) u_ax_id2 (.onehot(best2_oh), .idx(best2_id));
+
+  assign acc_hits_best1 = ax_req_accepted && best1_v &&
+                          (ax_req_accepted_id[7:MSHR_IDW] == '0) &&
+                          (ax_req_accepted_id[MSHR_IDW-1:0] == best1_id);
+  assign ax_req_valid   = acc_hits_best1 ? best2_v    : best1_v;
+  assign ax_req_line    = acc_hits_best1 ? best2_line : best1_line;
+  assign ax_req_pc_hash = acc_hits_best1 ? best2_pc   : best1_pc;
+  assign ax_req_id      = acc_hits_best1 ? best2_id   : best1_id;
+  assign ax_resp_ready  = ax_resp_valid
       ? (id_in_range && valid_q[resp_idx] && issued_q[resp_idx] && (discard_spec_q[resp_idx] || !hold_valid_q))
       : !hold_valid_q;
 
@@ -567,6 +609,20 @@ module dcache_mshr
   assert property (@(posedge clk) disable iff (!rst_n)
     free == (((CNT_W'($countones(valid_a)) + CNT_W'(n_pipe)) >= CNT_W'(MSHR_N))
              ? '0 : (CNT_W'(MSHR_N) - CNT_W'($countones(valid_a)) - CNT_W'(n_pipe))));
+  // Wave 9 T7 SVA invariants: discard_spec implies syn_wait/dirty_evict; decoupled ax_req matches original send_in
+  logic [MSHR_N-1:0] _sva_send_in_ref, _sva_dem_oh_ref, _sva_any_oh_ref, _sva_send_oh_ref;
+  logic              _sva_dem_any_ref, _sva_any_ref;
+  assign _sva_send_in_ref = valid_a & ~issued_a & ~syn_wait_a & ~discard_a & ~de_seen_a;
+  ttg_first_set #(.N(MSHR_N)) u_sva_sdem (
+    .req(_sva_send_in_ref & ~pf_a), .onehot(_sva_dem_oh_ref), .any(_sva_dem_any_ref)
+  );
+  ttg_first_set #(.N(MSHR_N)) u_sva_sany (.req(_sva_send_in_ref),         .onehot(_sva_any_oh_ref), .any(_sva_any_ref));
+  assign _sva_send_oh_ref = _sva_dem_any_ref ? _sva_dem_oh_ref : _sva_any_oh_ref;
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (discard_spec_q & ~(syn_wait_wb_q | dirty_evict_seen_q)) == '0);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (ax_req_valid == _sva_any_ref) &&
+    ((acc_hits_best1 ? best2_oh : best1_oh) == _sva_send_oh_ref));
 `endif
 
 endmodule

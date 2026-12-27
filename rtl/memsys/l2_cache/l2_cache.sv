@@ -163,6 +163,10 @@ module l2_cache
   up_r_ent_t     dc_r_q [L2_UP_RQ_N];
   logic [3:0]    dc_r_head_q, dc_r_tail_q;
   logic [4:0]    dc_r_cnt_q;
+  logic          dc_r_head_v_q, dc_r_head_v_d, dc_r_head_we;
+  logic [3:0]    dc_r_head_id_q;
+  logic [511:0]  dc_r_head_data_q;
+  up_r_ent_t     dc_r_head_ent_next;
   logic          dc_r_push_v;
   up_r_ent_t     dc_r_push_ent;
 
@@ -254,6 +258,7 @@ module l2_cache
   // =========================================================================
   always_ff @(posedge clk) begin
     if (dc_r_push_v)  dc_r_q[dc_r_tail_q]   <= dc_r_push_ent;
+    if (dc_r_head_we) dc_r_head_data_q      <= dc_r_head_ent_next.data;
     if (ptw_r_push_v) ptw_r_q[ptw_r_tail_q] <= ptw_r_push_ent;
     if (ext_r_push_v) ext_r_q[ext_r_tail_q] <= ext_r_push_ent;
   end
@@ -285,11 +290,10 @@ module l2_cache
       assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? ic_head.id   : 4'd0;
       assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? ic_head.data : 512'd0;
     end else if (m == L2_M_DCACHE_R) begin : g_dc_out
-      up_r_ent_t dc_head;
-      assign dc_head            = dc_r_q[dc_r_head_q];
-      assign m_rd_resp_valid[m] = (dc_r_cnt_q != 5'd0);
-      assign m_rd_resp_id[m]    = m_rd_resp_valid[m] ? dc_head.id   : 4'd0;
-      assign m_rd_resp_data[m]  = m_rd_resp_valid[m] ? dc_head.data : 512'd0;
+      // Wave 9 T7: 1-entry registered head mirror (0-gate pure-FF valid/id outputs; eliminates 16:1 mux)
+      assign m_rd_resp_valid[m] = dc_r_head_v_q;
+      assign m_rd_resp_id[m]    = dc_r_head_id_q;
+      assign m_rd_resp_data[m]  = dc_r_head_v_q ? dc_r_head_data_q : 512'd0;
     end else if (m == L2_M_PTW_R) begin : g_ptw_out
       up_r_ent_t ptw_head;
       assign ptw_head           = ptw_r_q[ptw_r_head_q];
@@ -379,7 +383,7 @@ module l2_cache
     logic [1:0]           m_dst;
     logic                 ic_pop, ic_dem_pop, ic_pf_pop;
     logic [3:0]           ic_dem_cnt_p, ic_pf_cnt_p;
-    logic                 dc_pop, ptw_pop, ext_pop_r;
+    logic                 dc_pop, dc_head_load_p, ptw_pop, ext_pop_r;
     logic [4:0]           dc_r_cnt_p;
 
     b     = '0;
@@ -396,7 +400,7 @@ module l2_cache
     ic_pf_head_d  = ic_pf_pop  ? (ic_pf_head_q  + 3'd1) : ic_pf_head_q;
     ic_pf_cnt_p   = ic_pf_pop  ? (ic_pf_cnt_q   - 4'd1) : ic_pf_cnt_q;
 
-    dc_pop       = (dc_r_cnt_q != 5'd0) && m_rd_resp_ready[L2_M_DCACHE_R];
+    dc_pop       = dc_r_head_v_q && m_rd_resp_ready[L2_M_DCACHE_R];
     dc_r_head_d  = dc_pop ? (dc_r_head_q + 4'd1) : dc_r_head_q;
     dc_r_cnt_p   = dc_pop ? (dc_r_cnt_q  - 5'd1) : dc_r_cnt_q;
 
@@ -465,8 +469,12 @@ module l2_cache
     ic_dem_tail_d = ic_dem_tail_q + {2'd0, ic_dem_push_v};
     ic_pf_cnt_d   = ic_pf_cnt_p + {3'd0, ic_pf_push_v};
     ic_pf_tail_d  = ic_pf_tail_q + {2'd0, ic_pf_push_v};
-    dc_r_cnt_d    = dc_r_cnt_p + {4'd0, dc_r_push_v};
-    dc_r_tail_d   = dc_r_tail_q + {3'd0, dc_r_push_v};
+    dc_r_cnt_d         = dc_r_cnt_p + {4'd0, dc_r_push_v};
+    dc_r_tail_d        = dc_r_tail_q + {3'd0, dc_r_push_v};
+    dc_r_head_v_d      = (dc_r_cnt_d != 5'd0);
+    dc_head_load_p     = !dc_r_head_v_q || ((dc_r_cnt_q == 5'd1) && dc_pop);
+    dc_r_head_we       = (dc_head_load_p && dc_r_push_v) || (dc_pop && (dc_r_cnt_q > 5'd1));
+    dc_r_head_ent_next = dc_head_load_p ? dc_r_push_ent : dc_r_q[dc_r_head_q + 4'd1];
     ptw_r_cnt_d   = ptw_r_cnt_p + {1'b0, ptw_r_push_v};
     ptw_r_tail_d  = ptw_r_push_v ? ~ptw_r_tail_q : ptw_r_tail_q;
     ext_r_cnt_d   = ext_r_cnt_p + {1'b0, ext_r_push_v};
@@ -1011,6 +1019,8 @@ module l2_cache
       dc_r_head_q      <= 4'd0;
       dc_r_tail_q      <= 4'd0;
       dc_r_cnt_q       <= 5'd0;
+      dc_r_head_v_q    <= 1'b0;
+      dc_r_head_id_q   <= 4'd0;
       ptw_r_head_q     <= 1'b0;
       ptw_r_tail_q     <= 1'b0;
       ptw_r_cnt_q      <= 2'd0;
@@ -1056,6 +1066,9 @@ module l2_cache
       dc_r_head_q      <= dc_r_head_d;
       dc_r_tail_q      <= dc_r_tail_d;
       dc_r_cnt_q       <= dc_r_cnt_d;
+      dc_r_head_v_q    <= dc_r_head_v_d;
+      if (!dc_r_head_v_d)     dc_r_head_id_q <= 4'd0;
+      else if (dc_r_head_we)  dc_r_head_id_q <= dc_r_head_ent_next.id;
       ptw_r_head_q     <= ptw_r_head_d;
       ptw_r_tail_q     <= ptw_r_tail_d;
       ptw_r_cnt_q      <= ptw_r_cnt_d;
@@ -1116,6 +1129,14 @@ module l2_cache
   end
   // F1 SVA guards: per-master specialized up_r buffers never overflow and m=3 MMIO read fits in 32b
   assert property (@(posedge clk) disable iff (!rst_n) dc_r_cnt_d  <= 5'(L2_UP_RQ_N));
+  // Wave 9 T7 SVA guards: registered dc_r head mirror exactly tracks dc_r_q[dc_r_head_q]
+  assert property (@(posedge clk) disable iff (!rst_n)
+    dc_r_head_v_q == (dc_r_cnt_q != 5'd0));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    dc_r_head_v_q |-> ((dc_r_head_id_q == dc_r_q[dc_r_head_q].id) &&
+                       (dc_r_head_data_q == dc_r_q[dc_r_head_q].data)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !dc_r_head_v_q |-> (dc_r_head_id_q == 4'd0));
   assert property (@(posedge clk) disable iff (!rst_n) ptw_r_cnt_d <= 2'(L2_UP_PTW_RQ_N));
   assert property (@(posedge clk) disable iff (!rst_n) ext_r_cnt_d <= 2'(L2_UP_EXT_RQ_N));
   assert property (@(posedge clk) disable iff (!rst_n)

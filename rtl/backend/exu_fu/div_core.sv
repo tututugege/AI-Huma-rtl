@@ -271,19 +271,52 @@ module div_core
     end
   end
 
-  // ---- result resolution: single final CPA + sign fix-up ----
-  logic [RW-1:0] w_fin, w_adj;
-  logic [W-1:0]  quo_u, rem_u, raw_res, neg_res, fin_res;
-  logic          do_neg;
+  // ---- result resolution: parallel CSA+CPA & speculative pre-negation (Wave 9 T6, 0-cycle) ----
+  // Cuts 2 serial 64-70b CPAs from writeback bypass path:
+  //   - Quotient : parallel ks_neg_w(q_q)/ks_neg_w(qm_q) selected by pure-FF neg_q_q before w_neg arrives.
+  //   - Remainder: parallel 3:2 CSA + 70b CPA for w_fin, -w_fin, and +/- (w_fin + dvs_q), exploiting that
+  //     at completion 0 <= w_adj < 2^64 and w_adj[lz_b_q-1:0] == 0 so W'($signed(-w_adj) >>> lz_b_q) == -rem_u.
+  logic [RW-1:0] w_fin, w_fin_neg, w_plus_signed, w_fin_signed, w_sel;
+  logic [RW-1:0] dvs_ext, k2, nf_s, nf_c, p_x0, p_x1, p_x2, p_s1, p_c1, p_s2, p_c2;
+  logic [W-1:0]  q_neg, qm_neg, quo_pos_sel, quo_neg_sel, quo_fin, rem_fin, fin_res;
+  logic          w_neg;
   always_comb begin
-    w_fin   = ks_add_rw(ws_q, wc_q);
-    w_adj   = w_fin[RW-1] ? (w_fin + {6'd0, dvs_q}) : w_fin;
-    quo_u   = w_fin[RW-1] ? qm_q : q_q;
-    rem_u   = W'(w_adj >> lz_b_q);
-    raw_res = is_rem_q ? rem_u : quo_u;
-    do_neg  = is_rem_q ? neg_r_q : neg_q_q;
-    neg_res = ks_neg_w(raw_res);
-    fin_res = do_neg ? neg_res : raw_res;
+    dvs_ext = {6'd0, dvs_q};
+    k2      = neg_r_q ? RW'(2) : '0;
+
+    // 1) Parallel 70-bit CPA #1: w_fin = ws_q + wc_q (provides sign bit w_neg & positive w_fin)
+    w_fin = ks_add_rw(ws_q, wc_q);
+    w_neg = w_fin[RW-1];
+
+    // 2) Parallel 70-bit CPA #2: -w_fin = ~ws_q + ~wc_q + 2
+    nf_s      = (~ws_q) ^ (~wc_q) ^ RW'(2);
+    nf_c      = (((~ws_q) & (~wc_q)) | ((~ws_q) & RW'(2)) | ((~wc_q) & RW'(2))) << 1;
+    w_fin_neg = ks_add_rw(nf_s, nf_c);
+
+    // 3) Parallel 70-bit CPA #3: neg_r_q ? -(ws_q + wc_q + dvs_ext) : (ws_q + wc_q + dvs_ext)
+    p_x0          = neg_r_q ? ~ws_q    : ws_q;
+    p_x1          = neg_r_q ? ~wc_q    : wc_q;
+    p_x2          = neg_r_q ? ~dvs_ext : dvs_ext;
+    p_s1          = p_x0 ^ p_x1 ^ p_x2;
+    p_c1          = (((p_x0 & p_x1) | (p_x0 & p_x2) | (p_x1 & p_x2)) << 1) | {{(RW-1){1'b0}}, neg_r_q};
+    p_s2          = p_s1 ^ p_c1 ^ k2;
+    p_c2          = ((p_s1 & p_c1) | (p_s1 & k2) | (p_c1 & k2)) << 1;
+    w_plus_signed = ks_add_rw(p_s2, p_c2);
+
+    // 4) Quotient path: parallel speculative negation of q_q & qm_q (done before w_neg arrives)
+    q_neg       = ks_neg_w(q_q);
+    qm_neg      = ks_neg_w(qm_q);
+    quo_pos_sel = neg_q_q ? q_neg  : q_q;
+    quo_neg_sel = neg_q_q ? qm_neg : qm_q;
+    quo_fin     = w_neg   ? quo_neg_sel : quo_pos_sel;
+
+    // 5) Remainder path: select pre-signed 70b remainder, then arithmetic right shift by lz_b_q
+    w_fin_signed = neg_r_q ? w_fin_neg : w_fin;
+    w_sel        = w_neg   ? w_plus_signed : w_fin_signed;
+    rem_fin      = W'($signed(w_sel) >>> lz_b_q);
+
+    // 6) Final select & *W sign extension
+    fin_res = is_rem_q ? rem_fin : quo_fin;
     result  = word_q ? {{(W - HW){fin_res[HW-1]}}, fin_res[HW-1:0]} : fin_res;
   end
 

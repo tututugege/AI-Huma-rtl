@@ -41,15 +41,38 @@ module cec_div_core_arith
     .lat_m1(dut_lat), .result(dut_res)
   );
 
-  // ---- L1: ks_neg_w(x) == -x on a_in_w, b_in_w, and raw_res ----
+  // ---- L1: ks_neg_w(x) == -x on a_in_w, b_in_w, q_q, and qm_q ----
   logic l1_fail;
   assign l1_fail = (u_dut.a_neg_v != (64'd0 - u_dut.a_in_w)) ||
                    (u_dut.b_neg_v != (64'd0 - u_dut.b_in_w)) ||
-                   (u_dut.neg_res != (64'd0 - u_dut.raw_res));
+                   (u_dut.q_neg   != (64'd0 - u_dut.q_q))    ||
+                   (u_dut.qm_neg  != (64'd0 - u_dut.qm_q));
 
-  // ---- L2: ks_add_rw(ws_q, wc_q) == ws_q + wc_q ----
+  // ---- L2: Parallel 70-bit CSA+CPA exactness (w_fin, -w_fin, +/-(w_fin + dvs_q)) ----
   logic l2_fail;
-  assign l2_fail = (u_dut.w_fin != (u_dut.ws_q + u_dut.wc_q));
+  logic [RW-1:0] w_sum_ref, w_plus_ref, w_adj_ref;
+  assign w_sum_ref  = u_dut.ws_q + u_dut.wc_q;
+  assign w_plus_ref = w_sum_ref + {6'd0, u_dut.dvs_q};
+  assign w_adj_ref  = w_sum_ref[RW-1] ? w_plus_ref : w_sum_ref;
+  assign l2_fail = (u_dut.w_fin != w_sum_ref) ||
+                   (u_dut.w_fin_neg != (70'd0 - w_sum_ref)) ||
+                   (u_dut.w_plus_signed != (u_dut.neg_r_q ? (70'd0 - w_plus_ref) : w_plus_ref));
+
+  // ---- L6: Wave 9 T6 exact result equivalence vs serial reference under completion invariant ----
+  // At completion: 0 <= w_adj_ref < 2^64 (top 6 bits == 0) and trailing lz_b_q bits of w_adj_ref == 0.
+  logic l6_fail;
+  always_comb begin
+    logic [W-1:0] quo_ref, rem_ref, raw_ref, fin_ref, res_ref;
+    logic         do_neg_ref, rem_inv_ok;
+    quo_ref    = w_sum_ref[RW-1] ? u_dut.qm_q : u_dut.q_q;
+    rem_ref    = W'(w_adj_ref >> u_dut.lz_b_q);
+    raw_ref    = u_dut.is_rem_q ? rem_ref : quo_ref;
+    do_neg_ref = u_dut.is_rem_q ? u_dut.neg_r_q : u_dut.neg_q_q;
+    fin_ref    = do_neg_ref ? (64'd0 - raw_ref) : raw_ref;
+    res_ref    = u_dut.word_q ? {{(W - HW){fin_ref[HW-1]}}, fin_ref[HW-1:0]} : fin_ref;
+    rem_inv_ok = (w_adj_ref[RW-1:W] == '0) && (({6'd0, rem_ref} << u_dut.lz_b_q) == w_adj_ref);
+    l6_fail    = rem_inv_ok && (dut_res != res_ref);
+  end
 
   // ---- L3: Parallel clz64(~x) power-of-2 correction == exact clz64(mag) ----
   logic l3_fail;
@@ -114,7 +137,7 @@ module cec_div_core_arith
   end
 
   assign assume_ok = 1'b1;
-  assign trigger   = l1_fail || l2_fail || l3_fail || l4_fail || l5_fail;
+  assign trigger   = l1_fail || l2_fail || l3_fail || l4_fail || l5_fail || l6_fail;
 endmodule
 
 `default_nettype wire
