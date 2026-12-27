@@ -624,10 +624,10 @@ module tb_bpu_s3_late
   endtask
 
   // =========================================================================
-  // 4. DUT: bpu_loop_hw (64e 16x4 + direct-indexed 64e overlay + pure-FF S3 apply & T1 commit)
+  // 4. DUT: bpu_loop_hw (64e 16x4 + direct-indexed 64e overlay + S1 tag pre-match + pure-FF S3 apply & T1 commit)
   // =========================================================================
-  logic                 lp_refetch, lp_s2_car, lp_s3_v;
-  logic [XLEN_BITS-1:0] lp_s2_base;
+  logic                 lp_refetch, lp_s1_valid, lp_s2_car, lp_s3_v;
+  logic [XLEN_BITS-1:0] lp_s1_base, lp_s2_base;
   logic [FTB_SLOTS-1:0] lp_s2_cond_v;
   logic [3:0]           lp_s2_off [FTB_SLOTS];
   lp_s2_slot_out_t      lp_s2_out [FTB_SLOTS];
@@ -637,6 +637,7 @@ module tb_bpu_s3_late
 
   bpu_loop_hw u_dut_lp (
     .clk, .rst_n, .refetch(lp_refetch),
+    .s1_valid(lp_s1_valid), .s1_base(lp_s1_base),
     .s2_base(lp_s2_base), .s2_sl_cond_v(lp_s2_cond_v), .s2_sl_off(lp_s2_off), .s2_sl_carried(lp_s2_car),
     .s2_lp_o(lp_s2_out),
     .s3_upd_v(lp_s3_v), .s3_upd_i(lp_s3_upd),
@@ -831,7 +832,7 @@ module tb_bpu_s3_late
     sc_s0_fh = '0; sc_s0_ck = '0; sc_s0_lht = '0; sc_upd_req = '0;
     bt_s0_rd = 1'b0; bt_s1_v = 1'b0; bt_s0_base = '0; bt_s1_base = '0;
     bt_s0_fh = '0; bt_s1_fh = '0; bt_upd = '0;
-    lp_refetch = 1'b0; lp_s2_car = 1'b0; lp_s3_v = 1'b0; lp_s2_base = '0;
+    lp_refetch = 1'b0; lp_s1_valid = 1'b0; lp_s1_base = '0; lp_s2_car = 1'b0; lp_s3_v = 1'b0; lp_s2_base = '0;
     lp_s2_cond_v = '0; lp_s3_upd = '0; lp_cm_v = 1'b0; lp_cm_adir = 1'b0; lp_cm_pdir = 1'b0; lp_cm_pc = '0;
     for (int k = 0; k < FTB_SLOTS; k++) lp_s2_off[k] = '0;
     le_d_valid = 1'b0; le_refetch = 1'b0; le_ftb_hit = 1'b0; le_self0 = 1'b0; le_sl3_rvc = 1'b0;
@@ -859,6 +860,10 @@ module tb_bpu_s3_late
     begin
       logic [XLEN_BITS-1:0] hot_pc [16];
       for (int i = 0; i < 16; i++) hot_pc[i] = 64'h0000_0000_8000_1000 + XLEN_BITS'(i * 32);
+      // Prime 1 cycle of S1 tag pre-match for cyc=0 (lp_s2_base = hot_pc[0])
+      lp_s1_valid = 1'b1;
+      lp_s1_base  = hot_pc[0];
+      tick();
 
       for (int cyc = 0; cyc < NCYC; cyc++) begin
         longint unsigned r0, r1, r2, r3;
@@ -930,9 +935,11 @@ module tb_bpu_s3_late
           bt_upd.m.useful   = bt_s2_pre.valid ? bt_s2_pre.s[bt_upd.slot].useful : r2[15:0];
         end
 
-        // LoopPredHw: drive hot periodic loop commits + random stress + refetch
+        // LoopPredHw: drive hot periodic loop commits + random stress + refetch (S1 base pipelined 1 cycle -> S2!)
         lp_refetch   = (r1[35:31] == 5'd0);
-        lp_s2_base   = hot_pc[r1[39:36]];
+        lp_s1_valid  = 1'b1;
+        lp_s2_base   = lp_s1_base;
+        lp_s1_base   = ((cyc + 1) < 2000) ? hot_pc[0] : hot_pc[r1[39:36]];
         lp_s2_car    = r1[40];
         lp_s2_cond_v = r1[44:41];
         for (int k = 0; k < FTB_SLOTS; k++) lp_s2_off[k] = 4'((r1[48:45] + 4'(k * 3)) & 4'hf);
@@ -947,7 +954,6 @@ module tb_bpu_s3_late
           lp_cm_pc   = hot_pc[0];
           lp_cm_adir = ((cyc % 6) != 5);
           lp_cm_pdir = 1'b1;
-          lp_s2_base = hot_pc[0];
           lp_s2_car  = 1'b0;
           lp_s2_cond_v = 4'b0001;
           lp_s2_off[0] = 4'd0;

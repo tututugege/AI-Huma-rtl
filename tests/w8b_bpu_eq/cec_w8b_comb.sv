@@ -81,24 +81,28 @@ module cec_w8b_c2c
   );
   assign dut_cskip = bpu_s3_can_skip_mask(dut_s3);
 
-  // Verbatim pre-W8B reference for after_win -> final_dir / lp_upd / can_skip_mask
-  // (reusing u_dut's t=0 pre-folded SC verdict LUTs so Bitwuzla focuses on W8-B C2c!)
+  // Verbatim pre-W8B/W9 reference for after_win -> final_dir / lp_upd / s3_blk_hist / can_skip_mask
+  // (reusing u_dut's t=0 pre-folded SC verdict LUTs so Bitwuzla focuses on W8-B C2c & W9 s3_blk_hist!)
   logic [FTB_SLOTS-1:0] ref_final_dir;
   lp_s2_upd_t           ref_lp_upd;
+  sc_blk_hist_t         ref_s3_bh;
   logic [NLANE-1:0]     ref_cskip;
 
   always_comb begin
-    logic eff_ah_v, s2_late_ok;
+    logic eff_ah_v, s2_late_ok, s3_found_r;
     logic [FTB_SLOTS-1:0] is_cond, pre_lp_dir, cand_dir, s3_tk_pre, s3_win_r;
     logic [FTB_SLOTS-1:0] off_bef [FTB_SLOTS];
     logic [FTB_SLOTS-1:0] off_gt  [FTB_SLOTS];
+    logic [FTB_SLOTS-1:0] off_leq [FTB_SLOTS];
 
     eff_ah_v   = r1_q.ah_v || s2_ah_self0;
     s2_late_ok = s2_ftb_hit && s2_bt_pre.valid && s2_sc_pre.valid;
     for (int k = 0; k < FTB_SLOTS; k++) begin
-      is_cond[k] = s2_in_rng[k] && (s2_slot_ty[k] == BR_DIRECT);
-      off_bef[k] = '0;
-      off_gt[k]  = '0;
+      is_cond[k]    = s2_in_rng[k] && (s2_slot_ty[k] == BR_DIRECT);
+      off_bef[k]    = '0;
+      off_gt[k]     = '0;
+      off_leq[k]    = '0;
+      off_leq[k][k] = 1'b1;
     end
     for (int j = 0; j < FTB_SLOTS; j++) begin
       for (int k = j + 1; k < FTB_SLOTS; k++) begin
@@ -109,6 +113,8 @@ module cec_w8b_c2c
         off_bef[j][k] = !lt_jk && !eq_jk;
         off_gt[k][j]  =  lt_jk;
         off_gt[j][k]  = !lt_jk && !eq_jk;
+        off_leq[j][k] =  lt_jk || eq_jk;
+        off_leq[k][j] = !lt_jk;
       end
     end
 
@@ -171,6 +177,27 @@ module cec_w8b_c2c
       end
     end
 
+    // Original s3_win + off_leq s3_blk_hist loop
+    s3_found_r = |s3_win_r;
+    begin
+      logic [FTB_SLOTS-1:0] elig_r, pre_m_r;
+      logic [1:0]           rk_r;
+      for (int k = 0; k < FTB_SLOTS; k++)
+        elig_r[k] = is_cond[k] && (!s3_found_r || (|(s3_win_r & off_leq[k])));
+      ref_s3_bh = '0;
+      pre_m_r   = '0;
+      rk_r      = 2'd0;
+      for (int k = 0; k < FTB_SLOTS; k++) begin
+        pre_m_r = elig_r & off_bef[k];
+        rk_r    = {1'b0, pre_m_r[0]} + {1'b0, pre_m_r[1]} + {1'b0, pre_m_r[2]} + {1'b0, pre_m_r[3]};
+        if (elig_r[k]) begin
+          ref_s3_bh.dirs[rk_r] = s3_tk_pre[k];
+          ref_s3_bh.bwd[rk_r]  = s2_slot_is_bwd[k];
+        end
+      end
+      ref_s3_bh.n = {2'b00, elig_r[0]} + {2'b00, elig_r[1]} + {2'b00, elig_r[2]} + {2'b00, elig_r[3]};
+    end
+
     // Original S2 s3_cskip_c loop
     ref_cskip = '0;
     if (s2_late_ok) begin
@@ -205,7 +232,8 @@ module cec_w8b_c2c
   assign assume_ok = 1'b1;
   assign trigger   = (dut_cskip != ref_cskip) ||
                      (dut_s3.s3_final_dir != ref_final_dir) ||
-                     (dut_s3.lp_upd != ref_lp_upd);
+                     (dut_s3.lp_upd != ref_lp_upd) ||
+                     (dut_s3.s3_blk_hist != ref_s3_bh);
 endmodule
 
 module cec_w8b_c2b

@@ -155,6 +155,11 @@ run_one fi fi_c2c_after  cec_w8b_c2c     0 "rtl/frontend/bpu/bpu_s2_late_eval.sv
   "after_win = |(s3_slot_tk_pre & off_gt[k]);" \
   "after_win = |(s3_slot_tk_pre & off_bef[k]);"
 
+run_one fi fi_c2c_s3bh   cec_w8b_c2c     0 "rtl/frontend/bpu/bpu_s2_late_eval.sv tests/w8b_bpu_eq/cec_w8b_comb.sv" \
+  "rtl/frontend/bpu/bpu_s2_late_eval.sv" \
+  "s3_bh_c.dirs[r] = |(rk_hit[r] & ~after_win_v & s3_slot_tk_pre);" \
+  "s3_bh_c.dirs[r] = |(rk_hit[r] & s3_slot_tk_pre);"
+
 run_one fi fi_c2b_hoist  cec_w8b_c2b     1 "rtl/frontend/bpu/bpu_hist_vec.sv rtl/frontend/bpu/bpu_hist_vec_rf.sv rtl/frontend/bpu/bpu_spec.sv tests/w8b_bpu_eq/cec_w8b_comb.sv" \
   "rtl/frontend/bpu/bpu_spec.sv" \
   "assign use_q1     = !refetch &&  issue && g0_h_en;" \
@@ -165,4 +170,4 @@ run_one fi fi_sc_imli    cec_w8b_sc_hist 1 "rtl/frontend/bpu/bpu_sc_hist.sv test
   "e1        = inc[1] && !clr[2] && !clr[3];" \
   "e1        = inc[1] && !clr[2];"
 
-echo "=== ALL W8-B FORMAL CEC PROOFS (3/3) & FI (4/4) PASSED ==="
+echo "=== ALL W8-B FORMAL CEC PROOFS (3/3) & FI (5/5) PASSED ==="

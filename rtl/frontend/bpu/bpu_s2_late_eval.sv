@@ -131,11 +131,12 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   always_comb begin
     logic              eff_ah_v, s2_late_ok, s2_found, s3_found, ovr_s3;
     logic [FTB_SLOTS-1:0] is_cond_in_rng, pre_lp_dir, cand_dir, final_dir, s3_slot_tk_pre, s3_slot_tk, s3_win;
+    logic [FTB_SLOTS-1:0] after_win_v;
     logic [FTB_SLOTS-1:0] sc_pm, sc_lm, slot_diff_s2;
     logic [FTB_SLOTS-1:0] pair_diff [FTB_SLOTS];
     logic [FTB_SLOTS-1:0] off_bef   [FTB_SLOTS];
     logic [FTB_SLOTS-1:0] off_gt    [FTB_SLOTS];
-    logic [FTB_SLOTS-1:0] off_leq   [FTB_SLOTS];
+    logic [FTB_SLOTS-1:0] rk_hit    [FTB_SLOTS];
     bt_meta_t             bt_m;
     pred_t                s3_fin_c;
     logic [NLANE-1:0]     s3_pdir_c;
@@ -150,8 +151,6 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     for (int k = 0; k < FTB_SLOTS; k++) begin
       off_bef[k]    = '0;
       off_gt[k]     = '0;
-      off_leq[k]    = '0;
-      off_leq[k][k] = 1'b1;
       for (int j = 0; j < FTB_SLOTS; j++) begin
         if (k == j) begin
           pair_diff[k][j] = 1'b0;
@@ -172,8 +171,6 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
         off_bef[j][k] = !lt_jk && !eq_jk;
         off_gt[k][j]  =  lt_jk;
         off_gt[j][k]  = !lt_jk && !eq_jk;
-        off_leq[j][k] =  lt_jk || eq_jk;
-        off_leq[k][j] = !lt_jk;
       end
     end
 
@@ -264,12 +261,14 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
 
     // Gate post-winner slots back to pre_lp_dir & pack pure-FF S3 lp_upd_c (exact match to BpuFtb::s2_late_eval!)
     // Wave 8 C2c: algebraic identity |(s3_win & off_gt[k]) === |(s3_slot_tk_pre & off_gt[k]) removes s3_win from
-    // after_win -> final_dir / lp_upd critical chain!
-    final_dir = '0;
-    lp_upd_c  = '0;
+    // after_win -> final_dir / lp_upd / s3_blk_hist critical chain!
+    final_dir   = '0;
+    lp_upd_c    = '0;
+    after_win_v = '0;
     for (int k = 0; k < FTB_SLOTS; k++) begin
       logic after_win;
       after_win = |(s3_slot_tk_pre & off_gt[k]);
+      after_win_v[k] = after_win;
       if (s2_late_ok && s2_in_rng[k]) begin
         if (!is_cond_in_rng[k]) begin
           final_dir[k] = 1'b1;
@@ -317,22 +316,30 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       end
     end
 
-    // Pre-decoded off_bef/off_leq sc_blk_hist (0 4b comparators after s3_win!)
+    // Wave 9 Track 6 (#7): static t=0 conditional rank matrix + direct !after_win_v eligibility!
+    // Proof:
+    //   1) off_leq[k][j] === !off_gt[k][j] => elig[k] === is_cond_in_rng[k] && !after_win_v[k] (0 s3_win dep!)
+    //   2) elig[k]==1 => every j with off_bef[k][j]==1 satisfies off[j]<=off[k]<=off[win] => after_win_v[j]==0
+    //      => (elig & off_bef[k]) === (is_cond_in_rng & off_bef[k])!
+    //   Thus rk[k] depends ONLY on static FTB slot offsets (ready at t=0.12 ns); s3_bh_c.{dirs,bwd} is a flat
+    //   4-way masked OR cutting 16 gate levels (310 ps) -> 3 gate levels (~90 ps)!
     begin
-      logic [FTB_SLOTS-1:0] elig, pre_m;
-      logic [1:0]           rk;
-      for (int k = 0; k < FTB_SLOTS; k++)
-        elig[k] = is_cond_in_rng[k] && (!s3_found || (|(s3_win & off_leq[k])));
-      s3_bh_c = '0;
-      pre_m   = '0;
-      rk      = 2'd0;
+      logic [FTB_SLOTS-1:0] elig;
+      for (int r = 0; r < FTB_SLOTS; r++) rk_hit[r] = '0;
       for (int k = 0; k < FTB_SLOTS; k++) begin
-        pre_m = elig & off_bef[k];
-        rk    = {1'b0, pre_m[0]} + {1'b0, pre_m[1]} + {1'b0, pre_m[2]} + {1'b0, pre_m[3]};
-        if (elig[k]) begin
-          s3_bh_c.dirs[rk] = s3_slot_tk_pre[k];
-          s3_bh_c.bwd[rk]  = s2_slot_is_bwd[k];
+        logic [FTB_SLOTS-1:0] pre_s;
+        logic [1:0]           rk_s;
+        pre_s = is_cond_in_rng & off_bef[k];
+        rk_s  = {1'b0, pre_s[0]} + {1'b0, pre_s[1]} + {1'b0, pre_s[2]} + {1'b0, pre_s[3]};
+        for (int r = 0; r < FTB_SLOTS; r++) begin
+          rk_hit[r][k] = is_cond_in_rng[k] && (rk_s == 2'(r));
         end
+        elig[k] = is_cond_in_rng[k] && !after_win_v[k];
+      end
+      s3_bh_c = '0;
+      for (int r = 0; r < FTB_SLOTS; r++) begin
+        s3_bh_c.dirs[r] = |(rk_hit[r] & ~after_win_v & s3_slot_tk_pre);
+        s3_bh_c.bwd[r]  = |(rk_hit[r] & ~after_win_v & s2_slot_is_bwd);
       end
       s3_bh_c.n = {2'b00, elig[0]} + {2'b00, elig[1]} + {2'b00, elig[2]} + {2'b00, elig[3]};
     end

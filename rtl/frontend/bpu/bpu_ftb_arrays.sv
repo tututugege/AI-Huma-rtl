@@ -437,9 +437,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .upd_req_i(sc_upd_req)
   );
 
-  // ---- 7. Bounded LoopPredHw (64e 16x4 FF + direct-indexed 64e overlay, 0 CAM, pure-FF S3 apply & T1 commit) ----
+  // ---- 7. Bounded LoopPredHw (64e 16x4 FF + direct-indexed 64e overlay, S1 tag pre-match + S2 4-slot lookup) ----
   bpu_loop_hw u_loop (
     .clk, .rst_n, .refetch,
+    .s1_valid, .s1_base,
     .s2_base, .s2_sl_cond_v(s2_lp_cond_v), .s2_sl_off(s2_lp_off), .s2_sl_carried(s2_lp_carried),
     .s2_lp_o,
     .s3_upd_v(s3_loop_upd_v), .s3_upd_i(s3_loop_upd),
