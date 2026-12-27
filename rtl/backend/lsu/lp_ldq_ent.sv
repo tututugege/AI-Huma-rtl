@@ -196,9 +196,10 @@ module lp_ldq_ent
       endcase
     end
     rs_ok  = rs_v && (st2 == LS_DCW) && (f_q.epoch == rs_ep);
-    // W5-1: decouple f_q.result/res_raw WE from l2_dec (64-entry lp_cam); gate LS_PIPE by pure-FF
-    // (l2_ok && !l2_is_b && f_q.pa_v) so stale dcache responses on L1 (!pa_v, l2_v==0) never clobber F6 VA.
-    rs_raw_we = rs_v && rs_hit && rs_busy && f_q.pa_v && !f_q.pf && !f_q.ma && (f_q.epoch == rs_ep) &&
+    // Wave 9 T2: drop && rs_busy from rs_raw_we (frees 1,536 f_q[result] D-pins from late fp_bused -> rs_busy_eff).
+    // When rs_busy==0 & st2==LS_DCW, entry transitions to LS_WB3 (reads l3_data_q) and never reads f_q.result again;
+    // when st_q==LS_PIPE & l2_dec.act!=L2_DCW, subsequent WBP paths always overwrite f_q.result/res_raw/rwait.
+    rs_raw_we = rs_v && rs_hit && f_q.pa_v && !f_q.pf && !f_q.ma && (f_q.epoch == rs_ep) &&
                 ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
     st3    = st2;
@@ -420,6 +421,9 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     !(rs_ok && rs_hit && rs_busy && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] rs_ok hit+busy on faulting entry");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (rs_raw_we && !rs_busy && (st_q == LS_DCW)) |-> (st3 == LS_WB3))
+    else $error("[lp_ldq_ent] T2 rs_raw_we !rs_busy on LS_DCW did not transition to LS_WB3");
   assert property (@(posedge clk) disable iff (!rst_n)
     !((st_q == LS_WBP || st_q == LS_WB3) && f_q.res_raw && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] res_raw set on faulting WB entry");

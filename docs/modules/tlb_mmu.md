@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 
 # tlb_mmu 设计文档
 
+> - **2026-12-27 `rtl/w9-lsu-dtlb-t1t5`（Wave 9 `T3`：彻底消除 `lp_l1 ↔ dtlb` `slot_is_pf_q` 58 级组合回旋镖）**：
+>   - **根因**：原 EXP-048 M3 在 `u_dtlb` 算出 `walk_next_v / walk_next_vpn` 后送回 `lp_l1`，由 `lp_l1` 做 4×27-bit 比较生成 `dtlb_pf_page_set / dtlb_pf_page_vpn` 再送回 `u_dtlb/u_core/slot_is_pf_q`，在 `core_tile` DC 上形成 58 级 LVT 回旋镖并拖累 `csr_status_satp` 出站；
+>   - **改动（`tlb_mmu.sv`、`tlb_mmu_core.sv`，严格 0 周期，零改动 `icache_itlb.sv`）**：`tlb_mmu` 删除 `pf_page_set`/`pf_page_vpn`/`walk_next_v`/`walk_next_vpn` 4 个回环端口，改为正向输入 `req_is_pf [LSU_AGU_COUNT]`；`tlb_mmu_core` 新增参数 `FWD_REQ_IS_PF`（默认 `0` 保持 ITLB 及旧单测兼容，`tlb_mmu` 置 `1` 并通过既有低位连入 `req_is_pf`），在 `t=0` 与 64 项 CAM 并行完成 5 口同 VPN 预取标记 `lane_pf_tag[l]`，再以单级 `|(alloc_oh & lane_pf_tag)` 生成 `slot_is_pf_q` 与 `pf_page_v_q`/`pf_page_q`（在同拍 demand + prefetch 命中同页的边界下亦严格 100% 位精确等价）。
+
 > - **Wave 4E DTLB `fault_pending` 跨类型硬缺页与槽位防抢占加固**：
 >   - **根因**：在 Linux `s19`（未映射用户栈自动扩展页 `PTE = 0`）中，年轻投机 LOAD 在 lane 0..3 先占槽并触发硬缺页（`ptw_resp.fault = 1`），`fault_pending` 槽沿用 `LOAD` 上下文，导致 ROB 队首 STORE（lane 4）被 `same_ctx` 拒配并在同拍被 lane 0 新缺失立即驱逐，形成周期性活锁；另并发 `pf_x_` 预取会覆盖单页 `pf_page_q` 留下孤立 `fault_pending` 槽。
 >   - **改动（`tlb_mmu_core.sv` `g_multi_walk`，端口与 ITLB 零改动，仅增 32 FF）**：
@@ -80,7 +84,7 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 
 | 方向 | 信号组 | 含义 |
 | --- | --- | --- |
-| 入 | `req_valid / req_vaddr / req_entry_idx / req_is_store [LSU_AGU_COUNT]` | 每个物理口一个请求；`req_is_store` 区分 load（访问类型 1）和 store（2），共用口按每个请求的类型走 |
+| 入 | `req_valid / req_vaddr / req_entry_idx / req_is_store / req_is_pf [LSU_AGU_COUNT]` | 每个物理口一个请求；`req_is_store` 区分 load 和 store；`req_is_pf` 正向标明该口为 Berti 跨页预取翻译请求（Wave 9 `T3`，取代原 `pf_page_* / walk_next_*` 回环） |
 | 入 | `csr_status_satp [XLEN_BITS]`、`csr_status_privilege [1:0]`、`csr_status_mstatus_mxr / _sum / _mprv`、`csr_status_mstatus_mpp [1:0]` | 翻译上下文 |
 | 入 | `rob_bcast_fence`、`rob_bcast_flush`、`dec_bcast_mispred` | `fence` 清表；`cancel = rob_bcast_flush \|\| dec_bcast_mispred`。`back_top` 接的是 `rob_fence_q` 和 `rob_flush_q`（全局 flush 和 fence 晚一拍），误预测不晚 |
 | 入 | `ptw_walk_req_ready`、`ptw_walk_resp_valid / _fault / _vpn [27] / _leaf_ppn [PPN_W] / _leaf_perm [8] / _leaf_level [2]` | PTW 的 walk 端口：能否接受请求、响应（出错，或叶子的 ppn / perm / level） |
@@ -88,7 +92,7 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 | 出 | `ptw_walk_req_valid / _req_vpn [27] / _req_root_ppn [PPN_W-1:0]` | 遍历请求：页号和 `satp[PPN_W-1:0]`（根页表） |
 | 出 | `ptw_walk_resp_consumed`、`ptw_walk_flush` | 本拍消费了 PTW 的响应；本拍 fence 或 cancel，让 PTW 丢弃在途遍历 |
 | 出 | `resp_paddr_p1 / resp_paddr_m1 [PA_BITS-4:0] [LSU_AGU_COUNT]`、`resp_mmio [LSU_AGU_COUNT]`、`resp_pa_ovf [LSU_AGU_COUNT]` | 物理地址 `paddr[PA_BITS-1:3] ± 1`（33 位，EXP-070）、1-bit 预存 MMIO 标记（Wave 3D W9b）与 1-bit 直通高位越界钳位标记 `dtlb_bare && RV64 && (req_vaddr[63:PA_BITS] != '0)`（Wave 8 W8-C `C3d`，在 `tlb_mmu` 顶层生成，零改动 `tlb_mmu_core` 端口，消除 LSU 88 个 36-bit 比较器） |
-| 入 / 出 | `pf_page_set`、`pf_page_vpn`（入）；`walk_next_v`、`walk_next_vpn`（出） | L1D 预取器跨页翻译：LSU 为预取候选发起遍历时记下页号 `pf_page_q`，该遍历以页故障结束时提前丢掉（`early_pf_drop`）；`walk_next_*` 是下一拍的在途遍历页号，给 LSU 判断（见文末"EXP-048 M3 补充"） |
+| 入 / 出 | （旧）`pf_page_set`、`pf_page_vpn` / `walk_next_v`、`walk_next_vpn`（Wave 9 `T3` 已自 `tlb_mmu` 顶层移除，改由正向 `req_is_pf[LSU_AGU_COUNT]` 传入 `tlb_mmu_core` `FWD_REQ_IS_PF=1`；`icache_itlb` 仍以 `FWD_REQ_IS_PF=0` 保持兼容） | L1D 预取器跨页翻译：当 LSU 在空闲 load 口上为预取候选发起翻译时，随请求同步传入 1-bit `req_is_pf`；`tlb_mmu_core` 在 `t=0` 与 64 项 CAM 并行预计算同 VPN 预取标记 `lane_pf_tag[l]` 并由 `alloc_oh` 直接生成 `slot_is_pf_d` 与 `pf_page_d`，零跨模块组合回环（见文末"EXP-048 M3 补充"） |
 
 ## 4. 结构
 
@@ -212,6 +216,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- **2026-12-27（`rtl/w9-lsu-dtlb-t1t5`，Wave 9 Track 1 `T3` 严格 0 周期消除 `lp_l1 <-> dtlb` 回环）**：`tlb_mmu.sv` 移除 `pf_page_{set,vpn}` 与 `walk_next_{v,vpn}` 回环端口，改为正向输入 5-bit `req_is_pf[LSU_AGU_COUNT]` 并以 `FWD_REQ_IS_PF=1` 实例化 `tlb_mmu_core.sv`（`icache_itlb.sv` 保持 `FWD_REQ_IS_PF=0` 零改动）；`tlb_mmu_core.sv` 在 `t=0` 与 64 项 CAM 并行预计算同 VPN 跨口预取聚合标记 `lane_pf_tag[l]`（覆盖同拍 demand+prefetch 同页角落，100% 逐位等价）并由 `alloc_oh` 直接驱动 `slot_is_pf_d`/`pf_page_d`。验证：`tests/w9_lsu_dtlb_eq`（50k×2 闭环 + 同 VPN 角落 + FI3）、`tests/tlb_mmu_dtlb_livelock`（5/5，参数化至 PA36）、`doc_lint=0`、`lint=0`、`fm_gate` **92/92 PASS（0 周期差）**、`linux26`（`PMU_CMP=1, SVA=1`）**26/26 PASS**；12nm 商用工艺 4C DC A/B（`0.667 ns`, `ULVT=0`, `0 VER-721`）：`tlb_mmu` REG2REG WNS **`−0.01 → 0.00 ns`（MET）**、CPL `0.61 → 0.59 ns`、逻辑深度 **`36 → 29` 级（`−7` 级）**、TNS **`−2.95 → 0.00 ns`（387 → 0 违例）**；IO WNS **`−0.01 → 0.00 ns`（MET）**、深度 **`32 → 16` 级（`−16` 级）**、TNS **`−2.60 → 0.00 ns`（437 → 0 违例）**；面积 `25,482.1 → 25,454.9 µm²`（**`−27.2 µm²`**，FF `8,648` 零增），DRC **`0/0`**。
 - **2026-12-25（`rtl/w8c-lsu-dtlb`，Wave 8 W8-C `C3d`）**：`tlb_mmu.sv` 新增 1-bit/口输出 `resp_pa_ovf[LSU_AGU_COUNT] = dtlb_bare && RV64 && (req_vaddr[i][XLEN_BITS-1:PA_BITS] != '0)`（不改 `tlb_mmu_core.sv` 端口，零影响前端 ITLB；附 SVA 逐拍核验 `resp_pa_ovf` 与 `32'h7fff_ffff` 钳位及页内偏移重构恒等），消除 LSU LDQ/STQ 88 个 36-bit 比较器。验证：`w8c_lsu_eq` C3d 4/4 定向（含 PA36 正常/高位非零/直通与 Sv39 命中 `0x7fff_ffff`）+ `doc_lint=0` + `lint=0` + `fm_gate` **85/85 PASS（`cycle_diffs=0`）**；12nm 商用工艺 Tier 1（Yosys + PrimeTime CCS STA，`clk=0.667 ns`，`mode=none`）A/B：`tlb_mmu` CPL `1.11 → 1.05 ns`（**`-60 ps`**）、TNS `-1,063.5 → -645.4 ns`（**`-39.3%`**）、Area `26,950.7 → 26,961.6 µm²`（`+0.04%`，0 额外 FF）。
 - **2026-12-25（`rtl/pa36`，36 位物理地址空间扩展）**：`tlb_mmu_pkg` / `tlb_mmu` / `tlb_mmu_core` / `tlb_mmu_lane` / `tlb_mmu_lookup` / `tlb_mmu_store` 全面参数化至 `PA_BITS = 36`、`PPN_W = PPN_BITS = 24`（`resp_paddr[35:0]`、`resp_paddr_p1/m1[32:0]`、`ptw_walk_req_root_ppn[23:0]`）；修复 `mk_xlat` 与 `tlb_mmu_lane` 1 GiB 大页 `is_mmio` 判据为高比特归约（`ppn[PPN_W-1:18] == '0 / 1`），防止 `PA >= 4 GiB` 被误判为 MMIO；直通模式 `vaddr[63:PA_BITS] != 0` 时返回 `36'h0_7fff_ffff`；同步修正 `back_top.sv` `ptw_walk_resp_leaf_ppn` 端口宽为 `[PPN_W-1:0]`。
 - **2026-12-20（`rtl/w4e-ipc-recovery`，代码 `8a90296`）**：Wave 4E 修复 Linux `s19` DTLB `fault_pending` 活锁（新增 `fault_hard_q`/`slot_is_pf_q`/`fp_age_q[0..3]` 共 32 FF + 0-cycle 解耦 `drain_refill`）；新增 `tests/tlb_mmu_dtlb_livelock`（5/5 PASS），12nm 商用工艺 DC WNS `0.00 ns` / CPL `0.61 ns` / `23,537.7 µm²` / 0 DRC，`fm_gate` 78/78 0 周期差，Linux 26/26 窗 PT/UP 100% 全等。
@@ -231,4 +236,4 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## EXP-048 M3 补充：预取跨页页表遍历丢弃
 
-DTLB（`FETCH=0`）新增 `pf_page_set` / `pf_page_vpn` 与 `walk_next_v` / `walk_next_vpn`。当 LSU 在空闲 load 口上为预取跨页候选触发新的页表遍历时记录 `pf_page_q`；若该遍历以页故障结束，下拍由 `early_pf_drop` 直接静默回收该遍历状态而不向任何指令报错（对应 `TlbMmu.cpp:287`）。
+Wave 9 `T3` 起，DTLB（`FETCH=0`）由 LSU 正向传入 5-bit `req_is_pf[LSU_AGU_COUNT]`（取代原 `pf_page_{set,vpn}` 与 `walk_next_{v,vpn}` 回环）。当 LSU 在空闲 load 口上为预取跨页候选触发新的页表遍历时，`tlb_mmu_core`（`FWD_REQ_IS_PF=1`）利用 `t=0` 预计算的同 VPN 预取聚合标记直接置位 `slot_is_pf_q` 与 `pf_page_q`；若该遍历以页故障结束，下拍由 `early_pf_drop` 直接静默回收该遍历状态而不向任何指令报错（对应 `TlbMmu.cpp:287`）。

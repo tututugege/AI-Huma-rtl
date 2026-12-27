@@ -129,18 +129,15 @@ module lsu
   output logic [XLEN_BITS-1:0] lsu2mmu_req_vaddr [LSU_AGU_COUNT],
   output logic [5:0] lsu2mmu_req_entry_idx [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] lsu2mmu_req_is_store,
+  output logic [LSU_AGU_COUNT-1:0] lsu2mmu_req_is_pf,
   input  logic [LSU_LDU_COUNT-1:0] pf_xq_v,
   input  logic [38:0] pf_xq_va [LSU_LDU_COUNT],
   input  logic [LSU_LDU_COUNT-1:0] pf_xq_llc,
-  input  logic dtlb_walk_next_v,
-  input  logic [26:0] dtlb_walk_next_vpn,
   output logic [2:0] pf_xq_pop,
   output logic [LSU_LDU_COUNT-1:0] pf_xans_v,
   output logic [PA_LINE_BITS-1:0] pf_xans_line [LSU_LDU_COUNT],
   output logic [LSU_LDU_COUNT-1:0] pf_xans_llc,
-  output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
-  output logic dtlb_pf_page_set,
-  output logic [26:0] dtlb_pf_page_vpn
+  output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT]
 `ifdef RVFI
 `ifndef SYNTHESIS
   ,
@@ -286,8 +283,9 @@ module lsu
     .dcs_req_strb(lsu2dcache_store_ports_strb),
     .dcs_req_id_o(lsu2dcache_store_ports_req_id),
     .mmu_req_valid(lsu2mmu_req_valid), .mmu_req_vaddr(lsu2mmu_req_vaddr), .mmu_req_idx(lsu2mmu_req_entry_idx),
-    .mmu_req_st(lsu2mmu_req_is_store), .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn
+    .mmu_req_st(lsu2mmu_req_is_store), .mmu_req_is_pf(lsu2mmu_req_is_pf),
+    .pf_xq_v, .pf_xq_va, .pf_xq_llc,
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,

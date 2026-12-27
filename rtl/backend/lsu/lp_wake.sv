@@ -11,7 +11,9 @@ module lp_wake
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import ttg_util_pkg::ttg_rob_younger;
-(
+#(
+  parameter bit USE_PRE_META = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -30,6 +32,19 @@ module lp_wake
   input  logic [NLD-1:0]      wbd_l2b_ep,            // confirmed L2b STLF completion with matching epoch
   input  logic [NLD-1:0]      wbw_v,                 // write-back requests of this cycle (L3)
   input  logic [LQW-1:0]      wbw_idx [NLD],
+`ifdef VERILATOR
+  input  logic [PRFW-1:0]     pl2b_dest [NLD] = '{default: '0},
+  input  logic [ROBW-1:0]     pl2b_rob_idx [NLD] = '{default: '0},
+  input  logic [NLD-1:0]      pl2b_rob_flag = '0,
+  input  logic [PRFW-1:0]     l3_dest [NLD] = '{default: '0},
+  input  logic [NLD-1:0]      l3_dest_en = '0,
+`else
+  input  logic [PRFW-1:0]     pl2b_dest [NLD],
+  input  logic [ROBW-1:0]     pl2b_rob_idx [NLD],
+  input  logic [NLD-1:0]      pl2b_rob_flag,
+  input  logic [PRFW-1:0]     l3_dest [NLD],
+  input  logic [NLD-1:0]      l3_dest_en,
+`endif
   input  logic [NWBP-1:0]     wp_acc,                // V2 WBP accepted picks (from lp_wb)
   input  logic [LQ-1:0]       wp_oh [NWBP],
   output logic [NLD-1:0]      l1_spec_w,
@@ -39,6 +54,14 @@ module lp_wake
   output logic [NLD-1:0]      cn_valid,
   output logic [PRFW-1:0]     cn_preg [NLD]
 );
+
+  if (!USE_PRE_META) begin : g_unused_pre_meta
+    logic unused_pm;
+    always_comb begin
+      unused_pm = (^pl2b_rob_flag) ^ (^l3_dest_en);
+      for (int p = 0; p < NLD; p++) unused_pm = unused_pm ^ (^pl2b_dest[p]) ^ (^pl2b_rob_idx[p]) ^ (^l3_dest[p]);
+    end
+  end
 
   // 256 x 2-bit saturating PC-indexed L1D hit confidence predictor (packed: 0 $mem_v2, reset 2'd2, wake iff >= 2)
   logic [255:0][1:0] l1_hit_pred_q;
@@ -85,8 +108,10 @@ module lp_wake
 
     for (int p = 0; p < NLD; p++) begin
       logic            l2a_alive_p, l1_pred_ok, l1_sw_out, l2_sw_base, l2b_dest_nz;
+      logic            l2a_rflag, l2b_rflag;
       logic [LQW-1:0]  l2a_ldq, l2b_ldq, l3_ldq;
       logic [PRFW-1:0] l2a_preg, l2b_preg;
+      logic [ROBW-1:0] l2a_ridx, l2b_ridx;
 
       // [0..NLD-1]: f7st L1 speculative wakeup from registered AGU/RP slot
       // W7-C: index l1_hit_pred_q directly by pure-FF ag_pc8[p] in parallel with lp_l1 (replay short-circuits to 1)
@@ -98,36 +123,39 @@ module lp_wake
       wk_valid[p] = l1_sw_out;
       wk_preg[p]  = l1[p].dest;
 
-      // [NLD..2*NLD-1]: L3 register direct write-back wakeup (unless already woken speculatively at L1/L2)
+      // [NLD..2*NLD-1]: L3 register direct write-back wakeup (Wave 9 T8: pure-FF l3_dest/l3_dest_en when USE_PRE_META)
       l3_ldq = wbw_idx[p];
       wk_valid[NLD + p] = wbw_v[p] && !l3_sw_q[p] &&
-                          !ldq_q[l3_ldq].pf && !ldq_q[l3_ldq].ma && (ldq_q[l3_ldq].dest_preg != '0);
-      wk_preg[NLD + p]  = ldq_q[l3_ldq].dest_preg;
+                          (USE_PRE_META
+                           ? l3_dest_en[p]
+                           : (!ldq_q[l3_ldq].pf && !ldq_q[l3_ldq].ma && (ldq_q[l3_ldq].dest_preg != '0)));
+      wk_preg[NLD + p]  = USE_PRE_META ? l3_dest[p] : ldq_q[l3_ldq].dest_preg;
 
       // [2*NLD..3*NLD-1]: W4-6A pure-FF L2a fallback priority > L2b confirmed STLF wakeup
-      // (decouples wk_preg[2*NLD + p] completely from late wbd_l2b_ep; rare collision wakes via L3 next cycle)
+      // Wave 9 T8: pure-FF pl12.{spec_preg,rob_idx,rob_flag} & pl2b_{dest,rob_idx,rob_flag} (zero 24:1 ldq_q mux!)
       l2a_ldq     = pl12[p].ldq;
       l2b_ldq     = pl2b_idx[p];
-      l2a_preg    = ldq_q[l2a_ldq].dest_preg;
-      l2b_preg    = ldq_q[l2b_ldq].dest_preg;
+      l2a_preg    = USE_PRE_META ? pl12[p].spec_preg : ldq_q[l2a_ldq].dest_preg;
+      l2a_ridx    = USE_PRE_META ? pl12[p].rob_idx   : ldq_q[l2a_ldq].rob_idx;
+      l2a_rflag   = USE_PRE_META ? pl12[p].rob_flag  : ldq_q[l2a_ldq].rob_flag;
+      l2b_preg    = USE_PRE_META ? pl2b_dest[p]      : ldq_q[l2b_ldq].dest_preg;
+      l2b_ridx    = USE_PRE_META ? pl2b_rob_idx[p]   : ldq_q[l2b_ldq].rob_idx;
+      l2b_rflag   = USE_PRE_META ? pl2b_rob_flag[p]  : ldq_q[l2b_ldq].rob_flag;
       l2b_dest_nz = (l2b_preg != '0);
       l2a_alive_p = pl12[p].v && pipe_st[l2a_ldq] && (pl12[p].epoch == ldq_q[l2a_ldq].epoch);
 
       l1_eff_w[p] = pl12[p].v && pl12[p].spec_w && !flush &&
-                    !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
+                    !(mispred && ttg_rob_younger(l2a_ridx, l2a_rflag, dec_rob_idx, dec_rob_flag));
 
       l2_sw_base  = !pl12[p].spec_w && l2a_alive_p &&
                     (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio && !pl12[p].dcblk && !pl12[p].bloom &&
                     (l2a_preg != '0);
 
       l2_sw_w[p]  = l2_sw_base && !flush &&
-                    !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
+                    !(mispred && ttg_rob_younger(l2a_ridx, l2a_rflag, dec_rob_idx, dec_rob_flag));
 
       l2b_w[p]    = !l2_sw_base && wbd_l2b_ep[p] && l2b_dest_nz && !flush &&
-                    !(mispred && ttg_rob_younger(ldq_q[l2b_ldq].rob_idx, ldq_q[l2b_ldq].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
+                    !(mispred && ttg_rob_younger(l2b_ridx, l2b_rflag, dec_rob_idx, dec_rob_flag));
 
       wk_valid[2*NLD + p] = l2_sw_base || (wbd_l2b_ep[p] && l2b_dest_nz);
       wk_preg[2*NLD + p]  = l2_sw_base ? l2a_preg : l2b_preg;
@@ -141,8 +169,7 @@ module lp_wake
       train_en[p] = pl12[p].v && !pl12[p].replay && !pl12[p].dcblk &&
                     pipe_st[l2a_ldq] && (ldq_q[l2a_ldq].epoch == pl12[p].epoch) &&
                     (l2a_preg != '0) && !flush &&
-                    !(mispred && ttg_rob_younger(ldq_q[l2a_ldq].rob_idx, ldq_q[l2a_ldq].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
+                    !(mispred && ttg_rob_younger(l2a_ridx, l2a_rflag, dec_rob_idx, dec_rob_flag));
     end
 
     // [3*NLD..NWK-1]: V2 decoupled WBP wakeup
@@ -223,6 +250,28 @@ module lp_wake
   always_comb begin
     for (int p = 0; p < NLD; p++) cn_preg[p] = cn_preg_q[p];
   end
+
+`ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_t8_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (USE_PRE_META && pl12[p].v && pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_q[pl12[p].ldq].epoch)) |->
+        ((pl12[p].spec_preg == ldq_q[pl12[p].ldq].dest_preg) &&
+         (pl12[p].rob_idx   == ldq_q[pl12[p].ldq].rob_idx) &&
+         (pl12[p].rob_flag  == ldq_q[pl12[p].ldq].rob_flag)))
+      else $error("[lp_wake] T8 pl12[%0d] metadata mismatch vs ldq_q", p);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (USE_PRE_META && wbd_l2b_ep[p]) |->
+        ((pl2b_dest[p]     == ldq_q[pl2b_idx[p]].dest_preg) &&
+         (pl2b_rob_idx[p]  == ldq_q[pl2b_idx[p]].rob_idx) &&
+         (pl2b_rob_flag[p] == ldq_q[pl2b_idx[p]].rob_flag)))
+      else $error("[lp_wake] T8 pl2b[%0d] metadata mismatch vs ldq_q", p);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (USE_PRE_META && wbw_v[p]) |->
+        ((l3_dest_en[p] == (!ldq_q[wbw_idx[p]].pf && !ldq_q[wbw_idx[p]].ma && (ldq_q[wbw_idx[p]].dest_preg != '0))) &&
+         (!l3_dest_en[p] || (l3_dest[p] == ldq_q[wbw_idx[p]].dest_preg))))
+      else $error("[lp_wake] T8 l3[%0d] metadata mismatch vs ldq_q", p);
+  end
+`endif
 
 endmodule
 

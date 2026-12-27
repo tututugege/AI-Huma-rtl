@@ -27,6 +27,13 @@ module lp_rp
   output logic [NRP-1:0]      rp_v_q,
   output logic [LQW-1:0]      rp_ldq_q [NRP],
   output lp_rp_ent_t          rp_f_q [NRP],
+  // Wave 9 T4: pure-FF pre-registered replay ranks (cuts 19-level rp_f[pa_v] rank chain in lp_l1)
+  output logic [NRP-1:0]      rp_need_q,
+  output logic [2:0]          rp_s_rank_q  [NRP],
+  output logic [2:0]          rp_p_rank_q  [NRP],
+  output logic [2:0]          rp_np_rank_q [NRP],
+  output logic [NRP-1:0]      rp_s_rank_oh_q [NRP],
+  output logic [NRP-1:0]      rp_p_rank_oh_q [NRP],
   output logic [LQ-1:0]       rp_pick,
   output logic                srp_v_q,
   output logic [SQW-1:0]      srp_stq_q,
@@ -159,13 +166,59 @@ module lp_rp
     rp_ge_d         = rp_any_take ? rp_ge_new : rp_ge_q;
   end
 
+  // Wave 9 T4: pre-compute next-cycle pure-FF replay ranks from rp_v_d and rp_need_d
+  logic [NRP-1:0] rp_v_d, rp_need_d;
+  logic [2:0]     rp_s_rank_d  [NRP];
+  logic [2:0]     rp_p_rank_d  [NRP];
+  logic [2:0]     rp_np_rank_d [NRP];
+  logic [NRP-1:0] rp_s_rank_oh_d [NRP];
+  logic [NRP-1:0] rp_p_rank_oh_d [NRP];
+  always_comb begin
+    logic [2:0] sr, npr, pr;
+    rp_v_d = rp_v_c | rp_take;
+    sr     = 3'd0;
+    npr    = 3'd0;
+    pr     = 3'd0;
+    for (int r = 0; r < NRP; r++) begin
+      logic pa_v_nx;
+      pa_v_nx        = rp_take[r] ? rp_new_f[r].pa_v : rp_f_q[r].pa_v;
+      rp_need_d[r]   = rp_v_d[r] && !pa_v_nx;
+      rp_s_rank_d[r] = sr;
+      rp_p_rank_d[r] = pr;
+      rp_np_rank_d[r]= npr;
+      rp_s_rank_oh_d[r] = (NRP'(1) << sr[1:0]);
+      rp_p_rank_oh_d[r] = rp_need_d[r] ? (NRP'(1) << pr[1:0]) : '0;
+      if (rp_v_d[r]) begin
+        sr = sr + 3'd1;
+        if (rp_need_d[r]) pr  = pr  + 3'd1;
+        else              npr = npr + 3'd1;
+      end
+    end
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rp_v_q   <= '0;
-      rp_ge_q  <= '1;
+      rp_v_q    <= '0;
+      rp_ge_q   <= '1;
+      rp_need_q <= '0;
+      for (int r = 0; r < NRP; r++) begin
+        rp_s_rank_q[r]    <= '0;
+        rp_p_rank_q[r]    <= '0;
+        rp_np_rank_q[r]   <= '0;
+        rp_s_rank_oh_q[r] <= '0;
+        rp_p_rank_oh_q[r] <= '0;
+      end
     end else begin
-      rp_v_q   <= rp_v_c | rp_take;
-      rp_ge_q  <= rp_ge_d;
+      rp_v_q    <= rp_v_d;
+      rp_ge_q   <= rp_ge_d;
+      rp_need_q <= rp_need_d;
+      for (int r = 0; r < NRP; r++) begin
+        rp_s_rank_q[r]    <= rp_s_rank_d[r];
+        rp_p_rank_q[r]    <= rp_p_rank_d[r];
+        rp_np_rank_q[r]   <= rp_np_rank_d[r];
+        rp_s_rank_oh_q[r] <= rp_s_rank_oh_d[r];
+        rp_p_rank_oh_q[r] <= rp_p_rank_oh_d[r];
+      end
     end
     for (int r = 0; r < NRP; r++) begin
       if (rp_take[r]) begin
@@ -181,15 +234,17 @@ module lp_rp
   logic [SQW-1:0]       trp_ix, srp_new;
   logic [40:0]          trp_va41;
   logic [XLEN_BITS-1:0] trp_vaddr;
-  logic                 trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_take_any;
+  logic                 trp_any, trp_any_hi, trp_any_lo, srp_v_c, srp_v_nofl, srp_take_any;
   always_comb begin
     srp_v_c      = srp_v_q && !srp_cons && alive_fl[srp_stq_q];
+    // Wave 9 T5b: under !flush && !mispred, alive_fl === alive_w (pure FF); severs cmt_mask -> trp_ge_q!
+    srp_v_nofl   = srp_v_q && !srp_cons && alive_w[srp_stq_q];
     trp_vec      = trp_v & alive_w;
     trp_hi       = trp_vec & trp_ge_q;
     trp_any      = trp_any_hi || trp_any_lo;
     trp_oh       = trp_any_hi ? trp_oh_hi : trp_oh_lo;
     srp_new      = trp_ix;
-    srp_take_any = !flush && !mispred && !srp_v_c && trp_any;
+    srp_take_any = !flush && !mispred && !srp_v_nofl && trp_any;
     trp_hi_ge    = SQ'(prefix_or_ge(63'(trp_hi[SQ-2:0]), trp_oh_hi[SQ-1]));
     trp_lo_ge    = SQ'(prefix_or_ge(63'(trp_vec[SQ-2:0]), trp_oh_lo[SQ-1]));
     trp_ge_d     = srp_take_any ? (trp_any_hi ? trp_hi_ge : trp_lo_ge) : trp_ge_q;
@@ -214,6 +269,43 @@ module lp_rp
       srp_vaddr_q <= trp_vaddr;
     end
   end
+
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!flush && !mispred) |-> (alive_fl == alive_w))
+    else $error("[lp_rp] T5b invariant violated: alive_fl != alive_w under !flush && !mispred");
+  logic [NRP-1:0] sva_exp_need;
+  logic [2:0]     sva_exp_sr  [NRP];
+  logic [2:0]     sva_exp_pr  [NRP];
+  logic [2:0]     sva_exp_npr [NRP];
+  always_comb begin
+    logic [2:0] sr_c, pr_c, npr_c;
+    sr_c  = 3'd0;
+    pr_c  = 3'd0;
+    npr_c = 3'd0;
+    for (int r = 0; r < NRP; r++) begin
+      sva_exp_need[r] = rp_v_q[r] && !rp_f_q[r].pa_v;
+      sva_exp_sr[r]   = sr_c;
+      sva_exp_pr[r]   = pr_c;
+      sva_exp_npr[r]  = npr_c;
+      if (rp_v_q[r]) begin
+        sr_c = sr_c + 3'd1;
+        if (sva_exp_need[r]) pr_c  = pr_c  + 3'd1;
+        else                 npr_c = npr_c + 3'd1;
+      end
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int r = 0; r < NRP; r++) begin
+        assert (rp_need_q[r] == sva_exp_need[r]) else $error("[lp_rp] T4 rp_need_q[%0d] mismatch", r);
+        assert (rp_s_rank_q[r] == sva_exp_sr[r]) else $error("[lp_rp] T4 rp_s_rank_q[%0d] mismatch", r);
+        assert (rp_p_rank_q[r] == sva_exp_pr[r]) else $error("[lp_rp] T4 rp_p_rank_q[%0d] mismatch", r);
+        assert (rp_np_rank_q[r] == sva_exp_npr[r]) else $error("[lp_rp] T4 rp_np_rank_q[%0d] mismatch", r);
+      end
+    end
+  end
+`endif
 
 endmodule
 

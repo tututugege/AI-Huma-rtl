@@ -13,6 +13,7 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   input  logic [XLEN_BITS-1:0] req_vaddr [LSU_AGU_COUNT],
   input  logic [IDX_W-1:0] req_entry_idx [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] req_is_store,
+  input  logic [LSU_AGU_COUNT-1:0] req_is_pf,
   input  logic [XLEN_BITS-1:0] csr_status_satp,
   input  logic [1:0] csr_status_privilege,
   input  logic csr_status_mstatus_mxr,
@@ -29,8 +30,6 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   input  logic [PPN_W-1:0] ptw_walk_resp_leaf_ppn,
   input  logic [PERM_W-1:0] ptw_walk_resp_leaf_perm,
   input  logic [LVL_W-1:0] ptw_walk_resp_leaf_level,
-  input  logic pf_page_set,
-  input  logic [VPN_W-1:0] pf_page_vpn,
   output logic [LSU_AGU_COUNT-1:0] resp_valid,
   output logic [1:0] resp_result [LSU_AGU_COUNT],
   output logic [PA_BITS-1:0] resp_paddr [LSU_AGU_COUNT],
@@ -43,9 +42,7 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   output logic [VPN_W-1:0] ptw_walk_req_vpn,
   output logic [PPN_W-1:0] ptw_walk_req_root_ppn,
   output logic ptw_walk_resp_consumed,
-  output logic ptw_walk_flush,
-  output logic walk_next_v,
-  output logic [VPN_W-1:0] walk_next_vpn
+  output logic ptw_walk_flush
 );
 
   localparam int LANES = LSU_AGU_COUNT;
@@ -67,22 +64,24 @@ module tlb_mmu import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic               nc_peek_ok    [1];
   logic [PA_BITS-1:0] nc_peek_paddr [1];
+  logic               nc_walk_v;
+  logic [VPN_W-1:0]   nc_walk_vpn;
   /* verilator lint_on UNUSEDSIGNAL */
 
-  tlb_mmu_core #(.LANES(LANES), .FETCH(1'b0), .ENTRIES(DTLB_ENTRIES), .NPEEK(0)) u_core (
+  tlb_mmu_core #(.LANES(LANES), .FETCH(1'b0), .ENTRIES(DTLB_ENTRIES), .NPEEK(0), .FWD_REQ_IS_PF(1'b1)) u_core (
     .clk, .rst_n,
     .fence(rob_bcast_fence), .cancel(rob_bcast_flush || dec_bcast_mispred),
     .satp(csr_status_satp), .privilege(csr_status_privilege), .mxr(csr_status_mstatus_mxr),
     .sum(csr_status_mstatus_sum), .mprv(csr_status_mstatus_mprv), .mpp(csr_status_mstatus_mpp),
     .req_valid(lane_req_valid), .req_vaddr(lane_req_vaddr), .req_is_store(lane_req_is_store),
     .ptw_req_ready(ptw_walk_req_ready), .ptw_resp_valid(ptw_walk_resp_valid), .ptw_resp,
-    .pf_page_set, .pf_page_vpn,
+    .pf_page_set(1'b0), .pf_page_vpn({{(VPN_W-LANES){1'b0}}, req_is_pf}),
     .peek_vaddr('{default: '0}), .peek_ok(nc_peek_ok), .peek_paddr(nc_peek_paddr),
     .resp_valid(lane_resp_valid), .resp_result(lane_resp_result), .resp_paddr(lane_resp_paddr),
     .resp_paddr_p1(lane_resp_paddr_p1), .resp_paddr_m1(lane_resp_paddr_m1), .resp_mmio(lane_resp_mmio),
     .ptw_req_valid(ptw_walk_req_valid), .ptw_req_vpn(ptw_walk_req_vpn), .ptw_req_root_ppn(ptw_walk_req_root_ppn),
     .ptw_resp_consumed(ptw_walk_resp_consumed), .ptw_flush(ptw_walk_flush),
-    .walk_next_v, .walk_next_vpn
+    .walk_next_v(nc_walk_v), .walk_next_vpn(nc_walk_vpn)
   );
 
   logic [1:0]  dtlb_eff_priv;

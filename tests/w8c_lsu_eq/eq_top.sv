@@ -279,7 +279,8 @@ module eq_top
 
   tlb_mmu u_dut_dtlb (
     .clk, .rst_n,
-    .req_valid(tm_req_v), .req_vaddr(tm_req_va), .req_entry_idx(tm_req_idx), .req_is_store(tm_req_st),
+    .req_valid(tm_req_v), .req_vaddr(tm_req_va), .req_entry_idx(tm_req_idx),
+    .req_is_store(tm_req_st), .req_is_pf('0),
     .csr_status_satp(tm_satp), .csr_status_privilege(tm_priv),
     .csr_status_mstatus_mxr(tm_mxr), .csr_status_mstatus_sum(tm_sum),
     .csr_status_mstatus_mprv(tm_mprv), .csr_status_mstatus_mpp(tm_mpp),
@@ -287,13 +288,12 @@ module eq_top
     .ptw_walk_req_ready(1'b1), .ptw_walk_resp_valid(tm_ptw_v), .ptw_walk_resp_fault(tm_ptw_fault),
     .ptw_walk_resp_vpn(tm_ptw_vpn), .ptw_walk_resp_leaf_ppn(tm_ptw_ppn),
     .ptw_walk_resp_leaf_perm(tm_ptw_perm), .ptw_walk_resp_leaf_level(tm_ptw_lvl),
-    .pf_page_set(1'b0), .pf_page_vpn('0),
     .resp_valid(tm_resp_v), .resp_result(tm_resp_res), .resp_paddr(tm_resp_pa),
     .resp_paddr_p1(tm_resp_p1), .resp_paddr_m1(tm_resp_m1),
     .resp_mmio(tm_resp_mmio), .resp_pa_ovf(tm_resp_ovf), .resp_entry_idx(tm_resp_idx),
     .ptw_walk_req_valid(tm_ptw_req_v), .ptw_walk_req_vpn(tm_ptw_req_vpn),
     .ptw_walk_req_root_ppn(tm_ptw_req_root), .ptw_walk_resp_consumed(tm_ptw_cons),
-    .ptw_walk_flush(tm_ptw_fl), .walk_next_v(tm_walk_v), .walk_next_vpn(tm_walk_vpn)
+    .ptw_walk_flush(tm_ptw_fl)
   );
 
   logic         ld_ag_we, st_al_v;

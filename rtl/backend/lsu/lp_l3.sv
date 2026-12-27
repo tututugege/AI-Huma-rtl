@@ -15,34 +15,51 @@ module lp_l3
   input  logic [LQW-1:0]      wbd_idx [NLD],
   input  logic [NLD-1:0]      wbd_hasdata,
   input  logic [XLEN_BITS-1:0]         wbd_data [NLD],
+  input  logic [NLD-1:0]      wbd_is_fp,
+  input  logic [PRFW-1:0]     wbd_dest [NLD],
+  input  logic [NLD-1:0]      wbd_dest_en,
   input  logic [LQ-1:0]       wb3_st,
   output logic [NLD-1:0]      wbw_v,
   output logic [LQW-1:0]      wbw_idx [NLD],
   output logic [NLD-1:0]      wbw_hd,
-  output logic [XLEN_BITS-1:0]         wbw_data [NLD]
+  output logic [XLEN_BITS-1:0]         wbw_data [NLD],
+  output logic [NLD-1:0]      wbw_is_fp,
+  output logic [1:0]          wbw_fp_bank [NLD],
+  output logic [PRFW-1:0]     wbw_dest [NLD],
+  output logic [NLD-1:0]      wbw_dest_en
 );
 
   logic [NLD-1:0]  l3_v_q;
   logic [LQW-1:0]  l3_idx_q [NLD];
   logic [NLD-1:0]  l3_hd_q;
   logic [XLEN_BITS-1:0]     l3_data_q [NLD];
+  logic [NLD-1:0]  l3_is_fp_q;
+  logic [PRFW-1:0] l3_dest_q [NLD];
+  logic [NLD-1:0]  l3_dest_en_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n) l3_v_q <= '0;
     else        l3_v_q <= wbd_v;
     for (int p = 0; p < NLD; p++) begin
-      l3_idx_q[p] <= wbd_idx[p];
+      l3_idx_q[p]  <= wbd_idx[p];
       l3_data_q[p] <= wbd_data[p];
+      l3_dest_q[p] <= wbd_dest[p];
     end
-    l3_hd_q <= wbd_hasdata;
+    l3_hd_q      <= wbd_hasdata;
+    l3_is_fp_q   <= wbd_is_fp;
+    l3_dest_en_q <= wbd_dest_en;
   end
 
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      wbw_v[p]    = l3_v_q[p] && wb3_st[l3_idx_q[p]];
-      wbw_idx[p]  = l3_idx_q[p];
-      wbw_hd[p]   = l3_hd_q[p];
-      wbw_data[p] = l3_data_q[p];
+      wbw_v[p]       = l3_v_q[p] && wb3_st[l3_idx_q[p]];
+      wbw_idx[p]     = l3_idx_q[p];
+      wbw_hd[p]      = l3_hd_q[p];
+      wbw_data[p]    = l3_data_q[p];
+      wbw_is_fp[p]   = l3_is_fp_q[p];
+      wbw_fp_bank[p] = l3_dest_q[p][1:0];
+      wbw_dest[p]    = l3_dest_q[p];
+      wbw_dest_en[p] = l3_dest_en_q[p];
     end
   end
 

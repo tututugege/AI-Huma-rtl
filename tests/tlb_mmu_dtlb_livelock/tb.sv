@@ -28,15 +28,15 @@ module tb import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; ();
   logic [VPN_W-1:0] pf_page_vpn;
   logic [XLEN_BITS-1:0] peek_vaddr [1];
   logic peek_ok [1];
-  logic [31:0] peek_paddr [1];
+  logic [PA_BITS-1:0] peek_paddr [1];
   logic resp_valid [5];
   logic [1:0] resp_result [5];
-  logic [31:0] resp_paddr [5];
-  logic [28:0] resp_paddr_p1 [5], resp_paddr_m1 [5];
+  logic [PA_BITS-1:0] resp_paddr [5];
+  logic [PA_ADJ_W-1:0] resp_paddr_p1 [5], resp_paddr_m1 [5];
   logic resp_mmio [5];
   logic ptw_req_valid, ptw_resp_consumed, ptw_flush, walk_next_v;
   logic [VPN_W-1:0] ptw_req_vpn, walk_next_vpn;
-  logic [21:0] ptw_req_root_ppn;
+  logic [PPN_W-1:0] ptw_req_root_ppn;
 
   tlb_mmu_core #(.LANES(5), .FETCH(1'b0), .ENTRIES(64), .NPEEK(0)) dut (
     .clk, .rst_n, .fence, .cancel, .satp, .privilege, .mxr, .sum, .mprv, .mpp,

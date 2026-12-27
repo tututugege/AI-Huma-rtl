@@ -10,7 +10,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   parameter int LANES = 8,
   parameter bit FETCH = 1'b0,
   parameter int ENTRIES = 64,
-  parameter int NPEEK = 0
+  parameter int NPEEK = 0,
+  parameter bit FWD_REQ_IS_PF = 1'b0
 ) (
   input  logic clk,
   input  logic rst_n,
@@ -505,6 +506,39 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       ptw_flush         = fence || cancel;
     end
 
+    // Wave 9 T3: when FWD_REQ_IS_PF=1, pf_page_vpn[LANES-1:0] carries forward req_is_pf[0..LANES-1] from lp_l1.
+    // Pre-compute same-VPN prefetch tag per lane at t=0 in parallel with 64-entry CAM (10 tiny 27b comparators),
+    // eliminating the 58-level dtlb -> lp_l1 -> dtlb combinational boomerang into slot_is_pf_q!
+    logic [LANES-1:0] fwd_is_pf, lane_pf_tag;
+    logic             alloc_is_pf, eff_pf_set;
+    logic [VPN_W-1:0] eff_pf_vpn;
+
+    if (FWD_REQ_IS_PF) begin : g_fwd_pf
+      /* verilator lint_off UNUSEDSIGNAL */
+      logic unused_pf_legacy;
+      assign unused_pf_legacy = pf_page_set ^ (^pf_page_vpn[VPN_W-1:LANES]);
+      /* verilator lint_on UNUSEDSIGNAL */
+      assign fwd_is_pf = pf_page_vpn[LANES-1:0];
+      always_comb begin
+        for (int l = 0; l < LANES; l++) begin
+          lane_pf_tag[l] = fwd_is_pf[l];
+          for (int q = 0; q < LANES; q++) begin
+            if ((q != l) && fwd_is_pf[q] && (req_vaddr[q][12 +: VPN_W] == req_vaddr[l][12 +: VPN_W]))
+              lane_pf_tag[l] = 1'b1;
+          end
+        end
+      end
+      assign alloc_is_pf = new_alloc_v && |(alloc_oh & lane_pf_tag);
+      assign eff_pf_set  = alloc_is_pf;
+      assign eff_pf_vpn  = new_alloc_vpn;
+    end else begin : g_leg_pf
+      assign fwd_is_pf   = '0;
+      assign lane_pf_tag = '0;
+      assign alloc_is_pf = pf_page_set && (pf_page_vpn == new_alloc_vpn);
+      assign eff_pf_set  = pf_page_set;
+      assign eff_pf_vpn  = pf_page_vpn;
+    end
+
     assign walk_next_v   = new_alloc_v;
     assign walk_next_vpn = new_alloc_vpn;
 
@@ -530,15 +564,15 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         end else begin
           for (int i = 0; i < NSLOTS; i++) begin
             if (new_alloc_v && (SLOT_W'(i) == alloc_dst))
-              slot_is_pf_q[i] <= pf_page_set && (pf_page_vpn == new_alloc_vpn);
+              slot_is_pf_q[i] <= alloc_is_pf;
             else if (drain_clear[i] || fp_consumed_slot[i])
               slot_is_pf_q[i] <= 1'b0;
           end
         end
         rr_issue_q <= rr_issue_d;
-        if (pf_page_set) begin
+        if (eff_pf_set) begin
           pf_page_v_q <= 1'b1;
-          pf_page_q   <= pf_page_vpn;
+          pf_page_q   <= eff_pf_vpn;
         end else if (pf_page_drop) begin
           pf_page_v_q <= 1'b0;
         end

@@ -8,7 +8,9 @@ module lp_l1
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import tlb_mmu_pkg::RES_MISS, tlb_mmu_pkg::RES_HIT, tlb_mmu_pkg::RES_FAULT;
-(
+#(
+  parameter bit USE_PRE_RP_RANK = 1'b0
+) (
   // new arrivals
   input  lp_agu_ld_t          ag [NLD],
   input  logic [NLD-1:0]      ag_acc,
@@ -27,6 +29,21 @@ module lp_l1
   input  logic [NRP-1:0]      rp_pipe,          // the entry of rp[r] is still PIPE
   input  logic [NRP-1:0]      rp_kill,          // precomputed flush/mispred kill of rp_f[r]
   input  lp_rp_ent_t          rp_f [NRP],       // pre-registered immutable LDQ fields of rp[r]
+`ifdef VERILATOR
+  input  logic [NRP-1:0]      rp_need_pre = '0,
+  input  logic [2:0]          rp_s_rank_pre  [NRP] = '{default: '0},
+  input  logic [2:0]          rp_p_rank_pre  [NRP] = '{default: '0},
+  input  logic [2:0]          rp_np_rank_pre [NRP] = '{default: '0},
+  input  logic [NRP-1:0]      rp_s_rank_oh_pre [NRP] = '{default: '0},
+  input  logic [NRP-1:0]      rp_p_rank_oh_pre [NRP] = '{default: '0},
+`else
+  input  logic [NRP-1:0]      rp_need_pre,
+  input  logic [2:0]          rp_s_rank_pre  [NRP],
+  input  logic [2:0]          rp_p_rank_pre  [NRP],
+  input  logic [2:0]          rp_np_rank_pre [NRP],
+  input  logic [NRP-1:0]      rp_s_rank_oh_pre [NRP],
+  input  logic [NRP-1:0]      rp_p_rank_oh_pre [NRP],
+`endif
   input  logic                srp_v,
   input  logic [SQW-1:0]      srp_stq,
   input  logic                srp_ok,           // the srp store is alive, has an address, no translation and no fault
@@ -46,6 +63,7 @@ module lp_l1
   output logic [XLEN_BITS-1:0]     mmu_req_vaddr [LSU_AGU_COUNT],
   output logic [5:0]               mmu_req_idx [LSU_AGU_COUNT],
   output logic [LSU_AGU_COUNT-1:0] mmu_req_st,       // the request is a store address (the port type is per request)
+  output logic [LSU_AGU_COUNT-1:0] mmu_req_is_pf,    // Wave 9 T3: forward prefetch-translation tag (replaces boomerang)
   // load slots
   output lp_l1in_t            l1 [NLD],
   output logic [NLD-1:0]      l1_kill,          // precomputed flush/mispred kill of slot k
@@ -71,15 +89,11 @@ module lp_l1
   input  logic [NLD-1:0]      pf_xq_v,
   input  logic [38:0]         pf_xq_va [NLD],
   input  logic [NLD-1:0]      pf_xq_llc,
-  input  logic                dtlb_walk_next_v,
-  input  logic [26:0]         dtlb_walk_next_vpn,
   output logic [2:0]          pf_xq_pop,
   output logic [NLD-1:0]      pf_xans_v,
   output logic [LINEW-1:0]    pf_xans_line [NLD],
   output logic [NLD-1:0]      pf_xans_llc,
-  output logic [1:0]          pf_xans_vcolor [NLD],
-  output logic                dtlb_pf_page_set,
-  output logic [26:0]         dtlb_pf_page_vpn
+  output logic [1:0]          pf_xans_vcolor [NLD]
 );
 
   // Slot-level view of the DTLB responses: slot k reads the response of its DTLB port (its tag).  The requests are
@@ -116,32 +130,47 @@ module lp_l1
     return (k < NS) ? NLD + k : NL + NM - 1 - (k - NS);
   endfunction
 
-  // ---- W6A: Direct FF-rank DTLB port & load-slot replay allocation (eliminates 3b adders & 5x5x4 table mux) ----
-  // For each replay r, s_rank_r[r] = count{k<r : rp_v[k] && rp_pipe[k]}, np_rank_r[r] = count{k<r : rp_v[k] &&
-  // rp_pipe[k] && !rp_need[k]}, and p_rank_r[r] = count{k<r : rp_v[k] && rp_pipe[k] && rp_need[k]} depend only on
-  // pure FFs. For port-needing replays (rp_need[r]==1), no earlier port-needing replay can have been skipped on
-  // p_left==0, so s_used == s_rank_r[r] and free_l[q] && prank[q]==p_rank_r[r] already guarantees nf > p_rank_r[r]
-  // (zero dependency on nf on the critical port_r_oh -> mmu_req_vaddr path!). For !rp_need[r], earlier port-needing
-  // replays consume min(p_rank_r[r], nf) slots, so s_used == np_rank_r[r] + min(p_rank_r[r], nf).
+  // ---- Wave 9 T4: Pure-FF pre-registered replay ranks + flat 4-input LUT port_r_oh / picked ----
   logic [NRP-1:0] rp_need;
   logic [2:0]     s_rank_r  [NRP];
   logic [2:0]     np_rank_r [NRP];
   logic [2:0]     p_rank_r  [NRP];
+  logic [NRP-1:0] s_rank_oh_r [NRP];
+  logic [NRP-1:0] p_rank_oh_r [NRP];
 
-  always_comb begin
-    logic [2:0] sr, npr, pr;
-    sr  = 3'd0;
-    npr = 3'd0;
-    pr  = 3'd0;
-    for (int r = 0; r < NRP; r++) begin
-      rp_need[r]   = rp_pipe[r] && !rp_f[r].pa_v;
-      s_rank_r[r]  = sr;
-      np_rank_r[r] = npr;
-      p_rank_r[r]  = pr;
-      if (rp_v[r] && rp_pipe[r]) begin
-        sr = sr + 3'd1;
-        if (rp_need[r]) pr  = pr  + 3'd1;
-        else            npr = npr + 3'd1;
+  if (USE_PRE_RP_RANK) begin : g_pre_rank
+    always_comb begin
+      rp_need = rp_need_pre;
+      for (int r = 0; r < NRP; r++) begin
+        s_rank_r[r]    = rp_s_rank_pre[r];
+        np_rank_r[r]   = rp_np_rank_pre[r];
+        p_rank_r[r]    = rp_p_rank_pre[r];
+        s_rank_oh_r[r] = rp_s_rank_oh_pre[r];
+        p_rank_oh_r[r] = rp_p_rank_oh_pre[r];
+      end
+    end
+  end else begin : g_comb_rank
+    logic unused_pre_rp;
+    always_comb begin
+      logic [2:0] sr, npr, pr;
+      unused_pre_rp = ^rp_need_pre;
+      sr  = 3'd0;
+      npr = 3'd0;
+      pr  = 3'd0;
+      for (int r = 0; r < NRP; r++) begin
+        unused_pre_rp  = unused_pre_rp ^ (^rp_s_rank_pre[r]) ^ (^rp_p_rank_pre[r]) ^ (^rp_np_rank_pre[r]) ^
+                         (^rp_s_rank_oh_pre[r]) ^ (^rp_p_rank_oh_pre[r]);
+        rp_need[r]     = rp_pipe[r] && !rp_f[r].pa_v;
+        s_rank_r[r]    = sr;
+        np_rank_r[r]   = npr;
+        p_rank_r[r]    = pr;
+        s_rank_oh_r[r] = (NRP'(1) << sr[1:0]);
+        p_rank_oh_r[r] = (rp_v[r] && rp_pipe[r] && rp_need[r]) ? (NRP'(1) << pr[1:0]) : '0;
+        if (rp_v[r] && rp_pipe[r]) begin
+          sr = sr + 3'd1;
+          if (rp_need[r]) pr  = pr  + 3'd1;
+          else            npr = npr + 3'd1;
+        end
       end
     end
   end
@@ -159,7 +188,9 @@ module lp_l1
   logic [NLD-1:0] free_l, free_s;
   logic [3:0]     s_ge, p_ge;
   logic [2:0]     nf_cnt;
-  logic [1:0]     srank [NLD], prank [NLD];
+  logic [1:0]     srank [NLD];
+  logic [NLD-1:0] prank_oh [NLD];
+  logic [NRP-1:0] rp_s_ok;
   logic [2:0]     port_of [NLD];
   logic [2:0]     s_used_r [NRP];
   logic [NRP-1:0] slot_r_oh [NLD];
@@ -180,19 +211,32 @@ module lp_l1
     srank[1] = 2'(free_s[0]);
     srank[2] = 2'(free_s[0]) + 2'(free_s[1]);
     srank[3] = 2'(free_s[0]) + 2'(free_s[1]) + 2'(free_s[2]);
-    prank[0] = 2'd0;
-    prank[1] = 2'(free_l[0]);
-    prank[2] = 2'(free_l[0]) + 2'(free_l[1]);
-    prank[3] = 2'(free_l[0]) + 2'(free_l[1]) + 2'(free_l[2]);
+
+    // Flat 4-input LUT one-hot prank_oh[q] = free_l[q] ? (1 << prank[q]) : 0
+    prank_oh[0] = {3'b000, free_l[0]};
+    prank_oh[1] = {2'b00, free_l[1] & free_l[0], free_l[1] & !free_l[0]};
+    prank_oh[2] = {1'b0,
+                   free_l[2] &  free_l[0] &  free_l[1],
+                   free_l[2] & (free_l[0] ^  free_l[1]),
+                   free_l[2] & !free_l[0] & !free_l[1]};
+    prank_oh[3] = {free_l[3] &  free_l[0] &  free_l[1] &  free_l[2],
+                   free_l[3] & ((free_l[0] & free_l[1] & !free_l[2]) |
+                                (free_l[0] & !free_l[1] & free_l[2]) |
+                                (!free_l[0] & free_l[1] & free_l[2])),
+                   free_l[3] & ((free_l[0] & !free_l[1] & !free_l[2]) |
+                                (!free_l[0] & free_l[1] & !free_l[2]) |
+                                (!free_l[0] & !free_l[1] & free_l[2])),
+                   free_l[3] & !free_l[0] & !free_l[1] & !free_l[2]};
 
     for (int j = 0; j < NLD; j++) begin
       port_of[j] = '0;
-      for (int q = 0; q < NLD; q++) if (free_l[q] && (prank[q] == 2'(j))) port_of[j] = 3'(q);
+      for (int q = 0; q < NLD; q++) if (prank_oh[q][j]) port_of[j] = 3'(q);
     end
 
     for (int r = 0; r < NRP; r++) begin
       logic [2:0] p_used_b;
       logic       s_ok_r, p_ok_r;
+      rp_s_ok[r]  = |(s_rank_oh_r[r] & s_ge);
       p_used_b    = (p_rank_r[r] < nf_cnt) ? p_rank_r[r] : nf_cnt;
       s_used_r[r] = rp_need[r] ? s_rank_r[r] : (np_rank_r[r] + p_used_b);
       s_ok_r      = s_ge[s_used_r[r][1:0]];
@@ -215,8 +259,7 @@ module lp_l1
     for (int q = 0; q < NLD; q++) begin
       port_r_oh[q] = '0;
       for (int r = 0; r < NRP; r++) begin
-        port_r_oh[q][r] = rp_v[r] && rp_pipe[r] && rp_need[r] &&
-                          free_l[q] && s_ge[s_rank_r[r][1:0]] && (prank[q] == p_rank_r[r][1:0]);
+        port_r_oh[q][r] = rp_s_ok[r] && |(p_rank_oh_r[r] & prank_oh[q]);
       end
       picked[q] = |port_r_oh[q];
     end
@@ -380,101 +423,131 @@ module lp_l1
     end
   end
 
-  // ---- DTLB requests, built per port: new AGU / replay, then free load ports serve Berti cross-page xq ----
-  logic [NPH-1:0]           lsu_mmu_v;
-  logic [XLEN_BITS-1:0]     lsu_mmu_va  [NPH];
-  logic [5:0]               lsu_mmu_idx [NPH];
-  logic [NPH-1:0]           lsu_mmu_st;
-  logic [NLD-1:0]           pf_p_en, pf_p_llc;
-  logic [38:0]              pf_p_va [NLD];
+  // ---- Wave 9 T3+T4: Parallel pf_p_en one-hot rank + decoupled STA port q=4 + flat DTLB request mux ----
+  logic [NLD-1:0] pf_free, xq_ok, pf_p_en, pf_p_llc;
+  logic [NLD-1:0] pf_oh [NLD];
+  logic [38:0]    pf_p_va [NLD];
 
-  // Decouple mmu_req_vaddr / idx / st selection from late ag_acc / sa_acc / srp_ok:
-  // port data muxes depend only on registered ag.occ / sa.occ / replay / srp_cons; acceptance gates lsu_mmu_v only.
-  always_comb begin
-    for (int q = 0; q < NPH; q++) begin
-      lsu_mmu_v[q]   = 1'b0;
-      lsu_mmu_va[q]  = '0;
-      lsu_mmu_idx[q] = '0;
-      lsu_mmu_st[q]  = 1'b0;
-      if (q < NLD && ag_acc[q] && !l_ma[q])                                       lsu_mmu_v[q] = 1'b1;
-      for (int k = 0; k < NST; k++) if (sa_acc[k] && !s_ma[k] && st_phys(k) == q) lsu_mmu_v[q] = 1'b1;
-      if (q < NLD && (|port_r_oh[q]))                                             lsu_mmu_v[q] = 1'b1;
-      if (srp_req && srp_phys == 3'(q))                                           lsu_mmu_v[q] = 1'b1;
-
-      if (q < NLD && ag[q].occ) begin
-        lsu_mmu_va[q]  = ag[q].vaddr;
-        lsu_mmu_idx[q] = 6'(ag_rq[q]);
-        lsu_mmu_st[q]  = 1'b0;
-      end else begin
-        logic sa_occ_cur;
-        sa_occ_cur = 1'b0;
-        for (int k = 0; k < NST; k++) begin
-          if (sa[k].occ && st_phys(k) == q) begin
-            sa_occ_cur     = 1'b1;
-            lsu_mmu_va[q]  = sa[k].vaddr;
-            lsu_mmu_idx[q] = 6'(sa[k].stq);
-            lsu_mmu_st[q]  = 1'b1;
-          end
-        end
-        if (!sa_occ_cur) begin
-          if (q < NLD && (|port_r_oh[q])) begin
-            for (int r = 0; r < NRP; r++) begin
-              lsu_mmu_va[q]  = lsu_mmu_va[q]  | ({XLEN_BITS{port_r_oh[q][r]}} & rp_f[r].vaddr);
-              lsu_mmu_idx[q] = lsu_mmu_idx[q] | ({6{port_r_oh[q][r]}}         & 6'(rp_ldq[r]));
-            end
-            lsu_mmu_st[q] = 1'b0;
-          end else if (srp_cons && srp_phys == 3'(q)) begin
-            lsu_mmu_va[q]  = srp_vaddr;
-            lsu_mmu_idx[q] = 6'(srp_stq);
-            lsu_mmu_st[q]  = 1'b1;
-          end
-        end
-      end
-    end
+  assign xq_ok[0] = pf_xq_v[0];
+  for (genvar k = 1; k < NLD; k++) begin : g_xq_ok
+    assign xq_ok[k] = xq_ok[k - 1] && pf_xq_v[k];
   end
 
   always_comb begin
-    logic [2:0] j;
-    j = 3'd0;
-    pf_p_en = '0; pf_p_llc = '0;
-    for (int q = 0; q < NLD; q++) pf_p_va[q] = '0;
     for (int q = 0; q < NLD; q++) begin
-      if (!used_new[q] && !picked[q] && !(srp_req && srp_phys == 3'(q)) && (j < 3'(NLD)) && pf_xq_v[j[1:0]]) begin
-        pf_p_en[q]  = 1'b1;
-        pf_p_va[q]  = pf_xq_va[j[1:0]];
-        pf_p_llc[q] = pf_xq_llc[j[1:0]];
-        j = j + 3'd1;
+      pf_free[q] = free_l[q] && !picked[q] && !(srp_req && (srp_phys == 3'(q)));
+    end
+
+    if (NLD == 4) begin
+      pf_oh[0] = {3'b000, pf_free[0] & xq_ok[0]};
+      pf_oh[1] = {2'b00,
+                  pf_free[1] &  pf_free[0] & xq_ok[1],
+                  pf_free[1] & !pf_free[0] & xq_ok[0]};
+      pf_oh[2] = {1'b0,
+                  pf_free[2] &  pf_free[0] &  pf_free[1] & xq_ok[2],
+                  pf_free[2] & (pf_free[0] ^  pf_free[1]) & xq_ok[1],
+                  pf_free[2] & !pf_free[0] & !pf_free[1] & xq_ok[0]};
+      pf_oh[3] = {pf_free[3] &  pf_free[0] &  pf_free[1] &  pf_free[2] & xq_ok[3],
+                  pf_free[3] & ((pf_free[0] & pf_free[1] & !pf_free[2]) |
+                                (pf_free[0] & !pf_free[1] & pf_free[2]) |
+                                (!pf_free[0] & pf_free[1] & pf_free[2])) & xq_ok[2],
+                  pf_free[3] & ((pf_free[0] & !pf_free[1] & !pf_free[2]) |
+                                (!pf_free[0] & pf_free[1] & !pf_free[2]) |
+                                (!pf_free[0] & !pf_free[1] & pf_free[2])) & xq_ok[1],
+                  pf_free[3] & !pf_free[0] & !pf_free[1] & !pf_free[2] & xq_ok[0]};
+    end else begin
+      logic [2:0] jj;
+      jj = 3'd0;
+      for (int q = 0; q < NLD; q++) begin
+        pf_oh[q] = '0;
+        if (pf_free[q] && (jj < 3'(NLD)) && xq_ok[jj[1:0]]) begin
+          pf_oh[q][jj[1:0]] = 1'b1;
+          jj = jj + 3'd1;
+        end
       end
     end
-    pf_xq_pop = j;
+
+    pf_xq_pop = 3'd0;
+    for (int q = 0; q < NLD; q++) begin
+      pf_p_en[q]  = |pf_oh[q];
+      pf_p_llc[q] = |(pf_oh[q] & pf_xq_llc);
+      pf_p_va[q]  = '0;
+      for (int k = 0; k < NLD; k++) begin
+        pf_p_va[q] = pf_p_va[q] | ({39{pf_oh[q][k]}} & pf_xq_va[k]);
+      end
+      pf_xq_pop = pf_xq_pop + 3'(pf_p_en[q]);
+    end
+
     for (int q = 0; q < NPH; q++) begin
-      if (q < NLD && pf_p_en[q]) begin
-        mmu_req_valid[q] = 1'b1;
-        mmu_req_vaddr[q] = {{(XLEN_BITS-39){pf_p_va[q][38]}}, pf_p_va[q]};
-        mmu_req_idx[q]   = 6'd0;
-        mmu_req_st[q]    = 1'b0;
+      if (q >= NLD) begin
+        // Dedicated STA port(s) (q=4 for NLD=4, NS=1): completely decoupled from load picked[0..3]!
+        logic [NST-1:0] sa_hit_p;
+        logic           sa_occ_p, sa_acc_p;
+        logic [XLEN_BITS-1:0] sa_va_p;
+        logic [5:0]     sa_idx_p;
+        sa_hit_p = '0;
+        sa_acc_p = 1'b0;
+        sa_va_p  = '0;
+        sa_idx_p = '0;
+        for (int k = 0; k < NST; k++) begin
+          if (st_phys(k) == q) begin
+            sa_hit_p[k] = sa[k].occ;
+            sa_acc_p    = sa_acc_p || (sa_acc[k] && !s_ma[k]);
+            sa_va_p     = sa[k].vaddr;
+            sa_idx_p    = 6'(sa[k].stq);
+          end
+        end
+        sa_occ_p         = |sa_hit_p;
+        mmu_req_valid[q] = sa_occ_p ? sa_acc_p : (srp_req && (srp_phys == 3'(q)));
+        mmu_req_vaddr[q] = sa_occ_p ? sa_va_p  : srp_vaddr;
+        mmu_req_idx[q]   = sa_occ_p ? sa_idx_p : 6'(srp_stq);
+        mmu_req_st[q]    = 1'b1;
+        mmu_req_is_pf[q] = 1'b0;
       end else begin
-        mmu_req_valid[q] = lsu_mmu_v[q];
-        mmu_req_vaddr[q] = lsu_mmu_va[q];
-        mmu_req_idx[q]   = lsu_mmu_idx[q];
-        mmu_req_st[q]    = lsu_mmu_st[q];
+        logic           sa_occ_p, sa_acc_p, sel_srp_p;
+        logic [XLEN_BITS-1:0] sa_va_p, rp_va_p, pf_va64_p, idle_va_p;
+        logic [5:0]     sa_idx_p, rp_idx_p, idle_idx_p;
+        sa_occ_p = 1'b0;
+        sa_acc_p = 1'b0;
+        sa_va_p  = '0;
+        sa_idx_p = '0;
+        for (int k = 0; k < NST; k++) begin
+          if (st_phys(k) == q) begin
+            if (sa[k].occ) begin
+              sa_occ_p = 1'b1;
+              sa_va_p  = sa[k].vaddr;
+              sa_idx_p = 6'(sa[k].stq);
+            end
+            if (sa_acc[k] && !s_ma[k]) sa_acc_p = 1'b1;
+          end
+        end
+        rp_va_p  = '0;
+        rp_idx_p = '0;
+        for (int r = 0; r < NRP; r++) begin
+          rp_va_p  = rp_va_p  | ({XLEN_BITS{port_r_oh[q][r]}} & rp_f[r].vaddr);
+          rp_idx_p = rp_idx_p | ({6{port_r_oh[q][r]}}         & 6'(rp_ldq[r]));
+        end
+        sel_srp_p  = srp_cons && !pf_p_en[q] && (srp_phys == 3'(q));
+        pf_va64_p  = {{(XLEN_BITS-39){pf_p_va[q][38]}}, pf_p_va[q]};
+        idle_va_p  = rp_va_p  | ({XLEN_BITS{sel_srp_p}} & srp_vaddr)   | ({XLEN_BITS{pf_p_en[q]}} & pf_va64_p);
+        idle_idx_p = rp_idx_p | ({6{sel_srp_p}}         & 6'(srp_stq));
+
+        mmu_req_valid[q] = (ag_acc[q] && !l_ma[q]) || sa_acc_p || picked[q] ||
+                           (srp_req && (srp_phys == 3'(q))) || pf_p_en[q];
+        mmu_req_vaddr[q] = ag[q].occ ? ag[q].vaddr   : (sa_occ_p ? sa_va_p  : idle_va_p);
+        mmu_req_idx[q]   = ag[q].occ ? 6'(ag_rq[q])  : (sa_occ_p ? sa_idx_p : idle_idx_p);
+        mmu_req_st[q]    = ag[q].occ ? 1'b0          : (sa_occ_p ? 1'b1     : sel_srp_p);
+        mmu_req_is_pf[q] = pf_p_en[q];
       end
     end
   end
 
   always_comb begin
-    dtlb_pf_page_set = 1'b0;
-    dtlb_pf_page_vpn = '0;
     for (int q = 0; q < NLD; q++) begin
       pf_xans_v[q]      = pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_HIT);
       pf_xans_line[q]   = mmu_paddr[q][PA_BITS-1:6];
       pf_xans_llc[q]    = pf_p_llc[q];
       pf_xans_vcolor[q] = pf_p_va[q][13:12];
-      if (pf_p_en[q] && mmu_valid[q] && (mmu_result[q] == RES_MISS) &&
-          dtlb_walk_next_v && (dtlb_walk_next_vpn == pf_p_va[q][38:12])) begin
-        dtlb_pf_page_set = 1'b1;
-        dtlb_pf_page_vpn = pf_p_va[q][38:12];
-      end
     end
   end
 

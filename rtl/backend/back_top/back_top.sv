@@ -449,8 +449,7 @@ module back_top
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_pa_ovf;
   logic [1:0]                    mmu2lsu_resp_result    [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      mmu2lsu_resp_valid;
-  logic                          dtlb_walk_next_v, dtlb_pf_page_set;
-  logic [26:0]                   dtlb_walk_next_vpn, dtlb_pf_page_vpn;
+  logic [LSU_AGU_COUNT-1:0]      lsu2mmu_req_is_pf;
 
   logic [5:0]                    lsu2dis_ldq_alloc_idx [DECODE_WIDTH];
   logic [6:0]                    lsu2dis_ldq_free, lsu2dis_stq_free;
@@ -927,6 +926,7 @@ module back_top
     .dec_bcast_mispred(dec_bcast_mispred),
     .req_entry_idx(lsu2mmu_req_entry_idx), .req_vaddr(lsu2mmu_req_vaddr),
     .req_valid(lsu2mmu_req_valid), .req_is_store(lsu2mmu_req_is_store),
+    .req_is_pf(lsu2mmu_req_is_pf),
     .rob_bcast_fence(rob_fence_q), .rob_bcast_flush(rob_flush_q),
     .ptw_walk_req_ready(ptw_walk_req_ready), .ptw_walk_resp_fault(ptw_walk_resp_fault),
     .ptw_walk_resp_leaf_level(ptw_walk_resp_leaf_level), .ptw_walk_resp_leaf_perm(ptw_walk_resp_leaf_perm),
@@ -938,9 +938,7 @@ module back_top
     .resp_entry_idx(mmu2lsu_resp_entry_idx),
     .ptw_walk_req_valid(ptw_walk_req_valid), .ptw_walk_req_vpn(ptw_walk_req_vpn),
     .ptw_walk_req_root_ppn(ptw_walk_req_root_ppn), .ptw_walk_resp_consumed(ptw_walk_resp_consumed),
-    .ptw_walk_flush(ptw_walk_flush),
-    .pf_page_set(dtlb_pf_page_set), .pf_page_vpn(dtlb_pf_page_vpn),
-    .walk_next_v(dtlb_walk_next_v), .walk_next_vpn(dtlb_walk_next_vpn)
+    .ptw_walk_flush(ptw_walk_flush)
   );
 
   // ================= lsu
@@ -1026,8 +1024,8 @@ module back_top
     .lsu2dcache_load_ports_tlb_ok(lsu2dcache_load_ports_tlb_ok),
     .lsu2dcache_load_ports_replay(lsu2dcache_load_ports_replay),
     .lsu2dcache_load_ports_pc(lsu2dcache_load_ports_pc), .lsu2dcache_load_ports_va(lsu2dcache_load_ports_va),
-    .pf_xq_v, .pf_xq_va, .pf_xq_llc, .dtlb_walk_next_v, .dtlb_walk_next_vpn,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .dtlb_pf_page_set, .dtlb_pf_page_vpn,
+    .pf_xq_v, .pf_xq_va, .pf_xq_llc,
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor,
     .lsu2dcache_load_ports_addr(lsu2dcache_load_ports_addr),
     .lsu2dcache_load_ports_req_id(lsu2dcache_load_ports_req_id),
     .lsu2dcache_store_ports_valid(lsu2dcache_store_ports_valid),
@@ -1037,7 +1035,8 @@ module back_top
     .lsu2dcache_store_ports_strb(lsu2dcache_store_ports_strb),
     .lsu2dcache_store_ports_req_id(lsu2dcache_store_ports_req_id),
     .lsu2mmu_req_valid(lsu2mmu_req_valid), .lsu2mmu_req_vaddr(lsu2mmu_req_vaddr),
-    .lsu2mmu_req_entry_idx(lsu2mmu_req_entry_idx), .lsu2mmu_req_is_store(lsu2mmu_req_is_store)
+    .lsu2mmu_req_entry_idx(lsu2mmu_req_entry_idx), .lsu2mmu_req_is_store(lsu2mmu_req_is_store),
+    .lsu2mmu_req_is_pf(lsu2mmu_req_is_pf)
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,
