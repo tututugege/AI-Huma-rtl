@@ -38,27 +38,21 @@ module isu_fp_gate
   logic [DEPTH-1:0][CNT_W-1:0] busy_q, eff_busy;
   logic [NC-1:0]               req;
   logic [DEPTH-1:0]            lat_1h [NC];
-  logic [NC-1:0]               spec_v_q, cancel_k, rf_v_q, rf_rel_k;
+  logic [NC-1:0]               spec_v_q, cancel_k, rf_v_q, rf_rel_k, any_rel_k;
   logic [LSU_LDU_COUNT-1:0]    spec_mask_q [NC];
-  logic [DEPTH-1:0]            spec_lat_q [NC];
-  logic [10:8]                 fp_free2_cls;   // per shared class (8..10): eff_busy[lat-1] == 0
+  logic [DEPTH-1:1]            spec_lat_q [NC];
+  logic [10:8]                 fp_free2_cls;   // per shared class (8..10): busy_q[lat-1] == 0
+
+  // Pure-FF eff_busy (zero combinational cancel_valid or rf_cancel into fp_free1_cls/fp_free2_cls/gate_ok);
+  // both LSU L1-spec cancel_valid and FP rf_cancel release busy_q sequentially at the T+1 clock edge.
+  assign eff_busy = busy_q;
 
   always_comb begin
     for (int k = 0; k < NC; k++) begin
-      cancel_k[k] = spec_v_q[k] && (|(spec_mask_q[k] & cancel_valid));
-      // Guard by !cancel_k[k] so simultaneous LSU+RF cancel never double-decrements busy_q
-      rf_rel_k[k] = rf_v_q[k] && rf_cancel[k] && !cancel_k[k];
+      cancel_k[k]  = spec_v_q[k] && (|(spec_mask_q[k] & cancel_valid));
+      rf_rel_k[k]  = rf_v_q[k] && rf_cancel[k];
+      any_rel_k[k] = cancel_k[k] || rf_rel_k[k];
     end
-  end
-  // eff_busy[d] = busy_q[d] minus the cancelled speculative reservations of cycle d (counted mod 2^CNT_W)
-  for (genvar d = 0; d < DEPTH; d++) begin : g_eff
-    logic [NC-1:0]    hit_d;
-    logic [CNT_W-1:0] cn_d;
-    for (genvar k = 0; k < NC; k++) begin : g_hit
-      assign hit_d[k] = cancel_k[k] && spec_lat_q[k][d];
-    end
-    ttg_popcount #(.N(NC), .CW(CNT_W)) u_cn (.bits(hit_d), .count(cn_d));
-    assign eff_busy[d] = busy_q[d] - cn_d;
   end
 
   assign req = cand_valid & cand_fpw;
@@ -127,28 +121,28 @@ module isu_fp_gate
   end
 
   // Shift down by 1 every cycle, adding reservations targeting (d + 2) cycles from now into next busy_q[d],
-  // then subtracting T+1 sequential FP rf_cancel releases (matches Isu::issue() greedy reserve then
-  // Isu::calc_latency_next() wb_rf_q release, completely decoupled from gate_ok[k] and eff_busy[d]!).
+  // then subtracting T+1 sequential LSU/RF cancel releases (matches Isu::issue() greedy reserve then
+  // Isu::calc_latency_next() wb_spec_q/wb_rf_q release, completely decoupled from gate_ok[k] and eff_busy[d]!).
   for (genvar d = 0; d < DEPTH; d++) begin : g_shift
     if (d + 1 < DEPTH) begin : g_mid
-      logic [NC-1:0]    lat_req, rf_hit_d;
+      logic [NC-1:0]    lat_req, rel_hit_d;
       logic             any_req, two_req;
-      logic [CNT_W-1:0] rf_cn_d, next_busy_pre, next_busy;
+      logic [CNT_W-1:0] rel_cn_d, next_busy_pre, next_busy;
       for (genvar k = 0; k < NC; k++) begin : g_lr
-        assign lat_req[k]  = req[k] & lat_1h[k][d + 1];
-        assign rf_hit_d[k] = rf_rel_k[k] & spec_lat_q[k][d + 1];
+        assign lat_req[k]   = req[k] & lat_1h[k][d + 1];
+        assign rel_hit_d[k] = any_rel_k[k] & spec_lat_q[k][d + 1];
       end
-      ttg_popcount #(.N(NC), .CW(CNT_W)) u_rf_cn (.bits(rf_hit_d), .count(rf_cn_d));
+      ttg_popcount #(.N(NC), .CW(CNT_W)) u_rel_cn (.bits(rel_hit_d), .count(rel_cn_d));
       always_comb begin
         any_req = |lat_req;
         two_req = 1'b0;
         for (int a = 0; a < NC; a++)
           for (int b = a + 1; b < NC; b++)
             two_req = two_req | (lat_req[a] & lat_req[b]);
-        if (eff_busy[d + 1] == '0)             next_busy_pre = two_req ? CNT_W'(2) : (any_req ? CNT_W'(1) : '0);
-        else if (eff_busy[d + 1] == CNT_W'(1)) next_busy_pre = any_req ? CNT_W'(2) : CNT_W'(1);
-        else                                   next_busy_pre = eff_busy[d + 1];
-        next_busy = next_busy_pre - rf_cn_d;
+        if (busy_q[d + 1] == '0)             next_busy_pre = two_req ? CNT_W'(2) : (any_req ? CNT_W'(1) : '0);
+        else if (busy_q[d + 1] == CNT_W'(1)) next_busy_pre = any_req ? CNT_W'(2) : CNT_W'(1);
+        else                                 next_busy_pre = busy_q[d + 1];
+        next_busy = next_busy_pre - rel_cn_d;
       end
       always_ff @(posedge clk) begin
         if (!rst_n || flush_all) busy_q[d] <= '0;
@@ -175,7 +169,7 @@ module isu_fp_gate
         spec_v_q[k]    <= req[k] && gate_ok[k] && (|cand_spec_mask[k]);
         rf_v_q[k]      <= req[k] && gate_ok[k] && cand_rf_park[k];
         spec_mask_q[k] <= cand_spec_mask[k];
-        spec_lat_q[k]  <= {1'b0, lat_1h[k][DEPTH - 1 : 1]};
+        spec_lat_q[k]  <= {1'b0, lat_1h[k][DEPTH - 1 : 2]};
       end
     end
   end

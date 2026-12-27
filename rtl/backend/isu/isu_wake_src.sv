@@ -40,9 +40,11 @@ module isu_wake_src
   // Per-ALU-lane registered EXU bypass wake-up (MUL on lanes 0,2) for wakeup-driven bypass masks
   output logic [ALU_NUM-1:0]           slow_exu_valid,
   output logic [$clog2(PRF_NUM)-1:0]   slow_exu_preg [ALU_NUM],
-  // Uncompacted FP wake-up slots (bypass u_compact when building isu's internal slow wake-up bitmaps)
-  output logic [FP_REQ_UNITS*FP_PORT_SLOTS-1:0] fp_raw_valid,
-  output logic [PRF_IDX_WIDTH-1:0]              fp_raw_preg [FP_REQ_UNITS*FP_PORT_SLOTS]
+  // T-1 pre-decoded pure-FF delayed wakeup bitmaps (strictly 0-cycle):
+  //   woken_det_int: MUL (2) + FP_LAST INT (2) -> PRF_NUM (256b)
+  //   woken_det_fp:  all FP_REQ_UNITS (6 compacted channels) -> FPRF_NUM (160b)
+  output logic [PRF_NUM-1:0]           woken_det_int,
+  output logic [FPRF_NUM-1:0]          woken_det_fp
 );
 
   // ---- load channels: straight from the PRF ----
@@ -168,62 +170,100 @@ module isu_wake_src
   if (FP_REQ_UNITS + 1 > FPW_CH) begin : g_fpw_chk
     $error("isu_wake_src: direct per-port FPW requires FP_REQ_UNITS + 1 <= FPW_CH");
   end
+  if (MUL_DELAYED == 0 || MUL_DEPTH < 2) begin : g_mul_det_chk
+    $error("isu_wake_src: T-1 pre-decoded woken_det_int requires MUL_DELAYED=1 && MUL_DEPTH>=2");
+  end
 `endif
+  localparam int DET_FP_CH     = FP_REQ_UNITS + 1;
+  logic [FPW_CH-1:0]            fpw_valid;
+  logic [PRF_IDX_WIDTH-1:0]     fpw_preg [FPW_CH];
+  logic [DET_FP_CH-1:0]         det_fp_early_ok, det_fp_rf_park, det_fp_rf_cn, det_fp_ok;
+  logic [PRF_IDX_WIDTH-1:0]     det_fp_preg [DET_FP_CH];
+`ifndef SYNTHESIS
   localparam int FP_TOT_SLOTS  = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [FP_TOT_SLOTS-1:0]      fp_slot_valid;
   logic [PRF_IDX_WIDTH-1:0]     fp_slot_preg [FP_TOT_SLOTS];
-  logic [FPW_CH-1:0]            fpw_valid;
-  logic [PRF_IDX_WIDTH-1:0]     fpw_preg [FPW_CH];
+`endif
 
   for (genvar r = 0; r < FP_REQ_UNITS; r++) begin : g_fp_port
-    logic [FP_PORT_SLOTS-1:0] p_wv;
+    logic [FP_PORT_SLOTS-1:0] p_wv, p_due, p_due_early_ok, p_due_rf_park;
     logic [PRF_IDX_WIDTH-1:0] p_wp [FP_PORT_SLOTS];
     isu_wake_iter #(.SLOTS(FP_PORT_SLOTS), .CW(FP_COUNT_W), .CN_W(FP_CN_W)) u_fp (
       .clk(clk), .rst_n(rst_n), .req_valid(fp_req_valid[r]), .req_preg(fp_req_preg[r]),
       .req_rob_idx(fp_req_rob_idx[r]), .req_rob_flag(fp_req_rob_flag[r]),
       .req_countdown(fp_req_count[r]), .req_spec_mask(fp_req_spec_mask[r]), .cn_port_mask(fp_cn_mask[r]),
       .flush_all(flush_all), .flush_br(flush_br), .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
-      .wake_valid(p_wv), .wake_preg(p_wp));
+      .wake_valid(p_wv), .wake_preg(p_wp),
+      .due_mask(p_due), .due_early_ok(p_due_early_ok), .due_rf_park(p_due_rf_park));
+`ifndef SYNTHESIS
     for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
       assign fp_slot_valid[r * FP_PORT_SLOTS + s] = p_wv[s];
       assign fp_slot_preg[r * FP_PORT_SLOTS + s]  = p_wp[s];
     end
+`endif
     if (r < FP_REQ_UNITS - 1) begin : g_fpw_1
       assign fpw_valid[r] = |p_wv;
       ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_fpw_mux (
         .sel(p_wv), .data(p_wp), .out(fpw_preg[r]));
+      // T-1 compacted lookahead (pure-FF p_due -> preg mux; late rf_cancel kept out of address path)
+      ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_due_mux (
+        .sel(p_due), .data(p_wp), .out(det_fp_preg[r]));
+      assign det_fp_early_ok[r] = |p_due_early_ok;
+      assign det_fp_rf_park[r]  = |(p_due & p_due_rf_park);
+      assign det_fp_rf_cn[r]    = fp_cn_mask[r][FP_CN_W-1];
 `ifndef SYNTHESIS
       always_ff @(posedge clk) if (rst_n) begin
         assert ($onehot0(p_wv))
           else $error("[isu_wake_src] FP port %0d had multiple simultaneous wakes: %b", r, p_wv);
+        assert ($onehot0(p_due))
+          else $error("[isu_wake_src] FP port %0d had multiple simultaneous due slots: %b", r, p_due);
+        for (int s = 0; s < FP_PORT_SLOTS; s++) begin
+          if (p_wv[s])
+            assert (p_wp[s] >= PRF_IDX_WIDTH'(FP_TAG_BASE))
+              else $error("[isu_wake_src] non-last FP port %0d slot %0d woke int preg %0d", r, s, p_wp[s]);
+        end
       end
 `endif
     end else begin : g_fpw_2
       logic [FP_PORT_SLOTS-1:0] last_pick [2];
       logic [1:0]               last_v;
+      logic [FP_PORT_SLOTS-1:0] due_pick [2];
+      /* verilator lint_off UNUSEDSIGNAL */  // waiver: due_pick_v superseded by per-slot due_early_ok mask
+      logic [1:0]               due_pick_v;
+      /* verilator lint_on UNUSEDSIGNAL */
       ttg_pick_k #(.N(FP_PORT_SLOTS), .K(2)) u_fpw_pick (
         .req(p_wv), .pick_oh(last_pick), .valid(last_v));
+      ttg_pick_k #(.N(FP_PORT_SLOTS), .K(2)) u_due_pick (
+        .req(p_due), .pick_oh(due_pick), .valid(due_pick_v));
       for (genvar k = 0; k < 2; k++) begin : g_k
         assign fpw_valid[r + k] = last_v[k];
         ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_fpw_mux (
           .sel(last_pick[k]), .data(p_wp), .out(fpw_preg[r + k]));
+        ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(PRF_IDX_WIDTH)) u_due_mux (
+          .sel(due_pick[k]), .data(p_wp), .out(det_fp_preg[r + k]));
+        assign det_fp_early_ok[r + k] = |(due_pick[k] & p_due_early_ok);
+        assign det_fp_rf_park[r + k]  = |(due_pick[k] & p_due_rf_park);
+        assign det_fp_rf_cn[r + k]    = fp_cn_mask[r][FP_CN_W-1];
       end
 `ifndef SYNTHESIS
       always_ff @(posedge clk) if (rst_n) begin
         assert ($countones(p_wv) <= 2)
           else $error("[isu_wake_src] FP_LAST port %0d had >2 simultaneous wakes: %b", r, p_wv);
+        assert ($countones(p_due) <= 2)
+          else $error("[isu_wake_src] FP_LAST port %0d had >2 simultaneous due slots: %b", r, p_due);
       end
 `endif
     end
+  end
+
+  for (genvar c = 0; c < DET_FP_CH; c++) begin : g_det_fp_ok
+    assign det_fp_ok[c] = det_fp_early_ok[c] && !(det_fp_rf_park[c] && det_fp_rf_cn[c]);
   end
 
   for (genvar c = FP_REQ_UNITS + 1; c < FPW_CH; c++) begin : g_fpw_tie
     assign fpw_valid[c] = 1'b0;
     assign fpw_preg[c]  = '0;
   end
-
-  assign fp_raw_valid = fp_slot_valid;
-  assign fp_raw_preg  = fp_slot_preg;
 
   for (genvar c = 0; c < FPW_CH; c++) begin : g_ch
     assign wake_valid[FP_WAKE_BASE + c] = fpw_valid[c];
@@ -234,6 +274,8 @@ module isu_wake_src
   localparam int INT_W = $clog2(PRF_NUM);
   logic [MUL_UNITS-1:0]     mul_wake_valid, mul_wake_lane, mul_req_lane;
   logic [PRF_IDX_WIDTH-1:0] mul_wake_preg [MUL_UNITS];
+  logic [MUL_UNITS-1:0]     mul_due_early_ok, mul_due_rf_hit;
+  logic [PRF_IDX_WIDTH-1:0] mul_due_preg [MUL_UNITS];
   for (genvar r = 0; r < MUL_UNITS; r++) begin : g_mlane
     assign mul_req_lane[r] = 1'(r);
   end
@@ -243,7 +285,8 @@ module isu_wake_src
     .req_rob_idx(mul_req_rob_idx), .req_rob_flag(mul_req_rob_flag),
     .req_lane(mul_req_lane), .req_spec_mask(mul_req_spec_mask), .cn_port_mask(mul_cn_mask),
     .flush_all(flush_all), .flush_br(flush_br), .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
-    .wake_valid(mul_wake_valid), .wake_preg(mul_wake_preg), .wake_lane(mul_wake_lane));
+    .wake_valid(mul_wake_valid), .wake_preg(mul_wake_preg), .wake_lane(mul_wake_lane),
+    .due_early_ok(mul_due_early_ok), .due_rf_hit(mul_due_rf_hit), .due_preg(mul_due_preg));
 
   for (genvar k = 0; k < MUL_UNITS; k++) begin : g_mul_out
     assign wake_valid[MUL_WAKE_BASE + k] = mul_wake_valid[k];
@@ -252,6 +295,158 @@ module isu_wake_src
   // Single variable-latency DIV on Port 1: woken dynamically by EXU one cycle before completion
   assign wake_valid[DIV_WAKE_BASE] = exe_div_wake_valid;
   assign wake_preg[DIV_WAKE_BASE]  = exe_div_wake_preg;
+
+  // ---- T-1 pre-decoded registered delayed wakeup bitmaps (Cut 2, strictly 0-cycle) ----
+  // Pure-FF 3-way factored address decode (d0 & d12) runs from t=0; late rf_cancel-dependent due_ok
+  // enters only at the final 2-input AND + balanced root OR before the register D pin.
+  localparam int DW0 = PRF_IDX_WIDTH / 3;
+  localparam int DW1 = (PRF_IDX_WIDTH - DW0) / 2;
+  localparam int DW2 = PRF_IDX_WIDTH - DW0 - DW1;
+  localparam int DN0 = 1 << DW0;
+  localparam int DN1 = 1 << DW1;
+
+  // FP deterministic bitmap: DET_FP_CH (6) -> FPRF_NUM (160)
+  localparam int FP_HI_MIN  = FP_TAG_BASE >> (DW0 + DW1);
+  localparam int FP_HI_MAX  = (FP_TAG_BASE + FPRF_NUM - 1) >> (DW0 + DW1);
+  localparam int FP_N2_USED = FP_HI_MAX - FP_HI_MIN + 1;
+  localparam int FP_N12     = DN1 * FP_N2_USED;
+
+  logic [DET_FP_CH-1:0][DN0-1:0]        fp_d0;
+  logic [DET_FP_CH-1:0][DN1-1:0]        fp_d1;
+  logic [DET_FP_CH-1:0][FP_N2_USED-1:0] fp_d2;
+  logic [DET_FP_CH-1:0][FP_N12-1:0]     fp_d12;
+  logic [FPRF_NUM-1:0]                  woken_det_fp_d, woken_det_fp_q;
+
+  for (genvar c = 0; c < DET_FP_CH; c++) begin : g_dfp_dec
+    for (genvar j = 0; j < DN0; j++) begin : g_d0
+      assign fp_d0[c][j] = (det_fp_preg[c][DW0-1:0] == DW0'(j));
+    end
+    for (genvar j = 0; j < DN1; j++) begin : g_d1
+      assign fp_d1[c][j] = (det_fp_preg[c][DW0 +: DW1] == DW1'(j));
+    end
+    for (genvar h = 0; h < FP_N2_USED; h++) begin : g_d2
+      assign fp_d2[c][h] = (det_fp_preg[c][DW0+DW1 +: DW2] == DW2'(FP_HI_MIN + h));
+    end
+    for (genvar h = 0; h < FP_N2_USED; h++) begin : g_d12_h
+      for (genvar j = 0; j < DN1; j++) begin : g_d12_j
+        assign fp_d12[c][h * DN1 + j] = fp_d1[c][j] & fp_d2[c][h];
+      end
+    end
+  end
+  for (genvar t = 0; t < FPRF_NUM; t++) begin : g_dfp_tag
+    localparam logic [PRF_IDX_WIDTH-1:0] TAG_IDX = PRF_IDX_WIDTH'(FP_TAG_BASE + t);
+    localparam int P0  = int'(TAG_IDX[DW0-1:0]);
+    localparam int P1  = int'(TAG_IDX[DW0 +: DW1]);
+    localparam int P2  = int'(TAG_IDX[DW0+DW1 +: DW2]) - FP_HI_MIN;
+    localparam int P12 = P2 * DN1 + P1;
+    logic [DET_FP_CH-1:0] tag_eq, hit;
+    for (genvar c = 0; c < DET_FP_CH; c++) begin : g_h
+      assign tag_eq[c] = fp_d0[c][P0] & fp_d12[c][P12];
+      assign hit[c]    = det_fp_ok[c] & tag_eq[c];
+    end
+    if (DET_FP_CH == 6) begin : g_or6
+      // Channels [0..1] are INT1 I2F ports (late INT rf_cancel[2..3]): place directly at root OR
+      assign woken_det_fp_d[t] = ((hit[2] | hit[3]) | (hit[4] | hit[5])) | (hit[0] | hit[1]);
+    end else begin : g_orn
+      assign woken_det_fp_d[t] = |hit;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) woken_det_fp_q <= '0;
+    else        woken_det_fp_q <= woken_det_fp_d;
+  end
+  assign woken_det_fp = woken_det_fp_q;
+
+  // INT deterministic bitmap: MUL_UNITS (2) + FP_LAST (2) = 4 -> PRF_NUM (256)
+  localparam int DET_INT_CH  = MUL_UNITS + 2;
+  localparam int INT_HI_MIN  = 0;
+  localparam int INT_HI_MAX  = (PRF_NUM - 1) >> (DW0 + DW1);
+  localparam int INT_N2_USED = INT_HI_MAX - INT_HI_MIN + 1;
+  localparam int INT_N12     = DN1 * INT_N2_USED;
+
+  logic [DET_INT_CH-1:0]                 det_int_ok;
+  logic [PRF_IDX_WIDTH-1:0]              det_int_preg [DET_INT_CH];
+  logic [DET_INT_CH-1:0][DN0-1:0]        int_d0;
+  logic [DET_INT_CH-1:0][DN1-1:0]        int_d1;
+  logic [DET_INT_CH-1:0][INT_N2_USED-1:0] int_d2;
+  logic [DET_INT_CH-1:0][INT_N12-1:0]    int_d12;
+  logic [PRF_NUM-1:0]                    woken_det_int_d, woken_det_int_q;
+
+  for (genvar k = 0; k < MUL_UNITS; k++) begin : g_di_mul
+    assign det_int_ok[k]   = mul_due_early_ok[k] && !mul_due_rf_hit[k];
+    assign det_int_preg[k] = mul_due_preg[k];
+  end
+  for (genvar k = 0; k < 2; k++) begin : g_di_fpl
+    assign det_int_ok[MUL_UNITS + k]   = det_fp_ok[FP_REQ_UNITS - 1 + k];
+    assign det_int_preg[MUL_UNITS + k] = det_fp_preg[FP_REQ_UNITS - 1 + k];
+  end
+  for (genvar c = 0; c < DET_INT_CH; c++) begin : g_dint_dec
+    for (genvar j = 0; j < DN0; j++) begin : g_d0
+      assign int_d0[c][j] = (det_int_preg[c][DW0-1:0] == DW0'(j));
+    end
+    for (genvar j = 0; j < DN1; j++) begin : g_d1
+      assign int_d1[c][j] = (det_int_preg[c][DW0 +: DW1] == DW1'(j));
+    end
+    for (genvar h = 0; h < INT_N2_USED; h++) begin : g_d2
+      assign int_d2[c][h] = (det_int_preg[c][DW0+DW1 +: DW2] == DW2'(INT_HI_MIN + h));
+    end
+    for (genvar h = 0; h < INT_N2_USED; h++) begin : g_d12_h
+      for (genvar j = 0; j < DN1; j++) begin : g_d12_j
+        assign int_d12[c][h * DN1 + j] = int_d1[c][j] & int_d2[c][h];
+      end
+    end
+  end
+  for (genvar t = 0; t < PRF_NUM; t++) begin : g_dint_tag
+    localparam logic [PRF_IDX_WIDTH-1:0] TAG_IDX = PRF_IDX_WIDTH'(t);
+    localparam int P0  = int'(TAG_IDX[DW0-1:0]);
+    localparam int P1  = int'(TAG_IDX[DW0 +: DW1]);
+    localparam int P2  = int'(TAG_IDX[DW0+DW1 +: DW2]) - INT_HI_MIN;
+    localparam int P12 = P2 * DN1 + P1;
+    logic [DET_INT_CH-1:0] tag_eq, hit;
+    for (genvar c = 0; c < DET_INT_CH; c++) begin : g_h
+      assign tag_eq[c] = int_d0[c][P0] & int_d12[c][P12];
+      assign hit[c]    = det_int_ok[c] & tag_eq[c];
+    end
+    if (DET_INT_CH == 4) begin : g_or4
+      assign woken_det_int_d[t] = (hit[0] | hit[1]) | (hit[2] | hit[3]);
+    end else begin : g_orn
+      assign woken_det_int_d[t] = |hit;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) woken_det_int_q <= '0;
+    else        woken_det_int_q <= woken_det_int_d;
+  end
+  assign woken_det_int = woken_det_int_q;
+
+`ifndef SYNTHESIS
+  localparam int FP_IDX_W = $clog2(FPRF_NUM);
+  logic [FPRF_NUM-1:0] exp_det_fp;
+  logic [PRF_NUM-1:0]  exp_det_int;
+  always_comb begin
+    exp_det_fp  = '0;
+    exp_det_int = '0;
+    for (int s = 0; s < FP_TOT_SLOTS; s++) begin
+      if (fp_slot_valid[s]) begin
+        if (fp_slot_preg[s] >= PRF_IDX_WIDTH'(FP_TAG_BASE) &&
+            fp_slot_preg[s] < PRF_IDX_WIDTH'(FP_TAG_BASE + FPRF_NUM))
+          exp_det_fp[FP_IDX_W'(int'(fp_slot_preg[s]) - FP_TAG_BASE)] = 1'b1;
+        if (fp_slot_preg[s] < PRF_IDX_WIDTH'(PRF_NUM))
+          exp_det_int[fp_slot_preg[s][INT_W-1:0]] = 1'b1;
+      end
+    end
+    for (int k = 0; k < MUL_UNITS; k++) begin
+      if (mul_wake_valid[k] && (mul_wake_preg[k] < PRF_IDX_WIDTH'(PRF_NUM)))
+        exp_det_int[mul_wake_preg[k][INT_W-1:0]] = 1'b1;
+    end
+  end
+  always_ff @(posedge clk) if (rst_n) begin
+    assert (woken_det_fp_q == exp_det_fp)
+      else $error("[isu_wake_src] woken_det_fp_q mismatch: got=%h exp=%h", woken_det_fp_q, exp_det_fp);
+    assert (woken_det_int_q == exp_det_int)
+      else $error("[isu_wake_src] woken_det_int_q mismatch: got=%h exp=%h", woken_det_int_q, exp_det_int);
+  end
+`endif
 
   // Map MUL (ports 0, 2) delayed wake-ups onto ALU write-back lanes; DIV reads wb_result_q in RR (no slow EXU bypass)
   always_comb begin

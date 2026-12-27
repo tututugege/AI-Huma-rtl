@@ -51,22 +51,22 @@ module isu_wb_gate
     assign busy[0] = 1'b0;
     assign busy[M] = 1'b0;
     if (M >= 2) begin : g_q
-      logic [M-1:1]             busy_q, eff_busy_cur, busy_after_rf, set_d;
+      logic [M-1:1]             busy_q, busy_after_rel, set_d;
       /* verilator lint_off UNUSEDSIGNAL */  // waiver: bits [1:0] are shifted out on cycle advance
       logic [M:0]               busy_next_src;
       /* verilator lint_on UNUSEDSIGNAL */
-      logic                     spec_v_q, spec_cancel, rf_v_q, rf_rel, has_multi_cls;
+      logic                     spec_v_q, spec_cancel, rf_v_q, rf_rel, any_rel, has_multi_cls;
       logic [LSU_LDU_COUNT-1:0] spec_mask_q;
       logic [M-1:1]             spec_bit_q;
       always_comb begin
-        // Only cancel combinationally on early registered LSU L1-spec cancel_valid (decoupled from rf_cancel);
-        // FP ports (p >= IQ_FP_PORT_BASE) release RF-cancelled reservations sequentially at the T+1 clock edge.
-        spec_cancel   = spec_v_q && (|(spec_mask_q & cancel_valid));
-        eff_busy_cur  = spec_cancel ? (busy_q & ~spec_bit_q) : busy_q;
-        rf_rel        = (p >= IQ_FP_PORT_BASE) && rf_v_q && rf_cancel[p] && !spec_cancel;
-        busy_after_rf = rf_rel ? (eff_busy_cur & ~spec_bit_q) : eff_busy_cur;
-        busy_next_src = {1'b0, busy_after_rf, 1'b0};
-        has_multi_cls = 1'b0;
+        // Pure-FF cls_free (zero combinational cancel_valid or rf_cancel into IQ u_select):
+        // both LSU L1-spec cancel_valid and FP rf_cancel release busy_q sequentially at the T+1 clock edge.
+        spec_cancel    = spec_v_q && (|(spec_mask_q & cancel_valid));
+        rf_rel         = (p >= IQ_FP_PORT_BASE) && rf_v_q && rf_cancel[p];
+        any_rel        = spec_cancel || rf_rel;
+        busy_after_rel = any_rel ? (busy_q & ~spec_bit_q) : busy_q;
+        busy_next_src  = {1'b0, busy_after_rel, 1'b0};
+        has_multi_cls  = 1'b0;
         for (int c = 1; c < WB_NCLS; c++) begin
           if (port_serves_cls(p, c) && (wb_cls_off(c) >= 2))
             has_multi_cls = has_multi_cls | cls_1h[p][c];
@@ -89,7 +89,7 @@ module isu_wb_gate
           spec_mask_q <= '0;
           spec_bit_q  <= '0;
         end else begin
-          // shift down by one (post-T+1 RF release), plus this cycle's grant
+          // shift down by one (post-T+1 cancel release), plus this cycle's grant
           busy_q      <= busy_next_src[M:2] | set_d;
           spec_v_q    <= reserve[p] && (|reserve_spec_mask[p]) && has_multi_cls;
           rf_v_q      <= (p >= IQ_FP_PORT_BASE) && reserve[p] && reserve_rf_park[p] && has_multi_cls;
@@ -97,7 +97,7 @@ module isu_wb_gate
           spec_bit_q  <= set_d;
         end
       end
-      assign busy[M-1:1] = eff_busy_cur;
+      assign busy[M-1:1] = busy_q;
     end
   end
 

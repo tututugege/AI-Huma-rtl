@@ -79,11 +79,12 @@
 # 2026-12-26 regen_refs.sh: trace-model unknown default; s4a-fe-fix (break req_valid_r chain + L0 ITLB miss Q-hold)
 # 2026-12-26 regen_refs.sh: trace-model unknown default; s4a-fe-fix (chain-break + L0-miss Q-hold + fdip_blk)
 # 2026-12-26 regen_refs.sh: trace-model unknown default; Batch-C (S4a-FE-Fix+S1a+E1-V2.4+S6a)
+# 2026-12-27 regen_refs.sh: trace-model unknown default; isu-cut12-a
 1588 add/add.bin
 1513 add-longlong/add-longlong.bin
 2171 atomic-boundary/atomic-boundary.bin
 209973 big/coremark.bin
-76919 big/dhrystone.bin
+77678 big/dhrystone.bin
 1786 bit/bit.bin
 2245 bitmanip-boundary/bitmanip-boundary.bin
 4739 bubble-sort/bubble-sort.bin
@@ -128,7 +129,7 @@
 1796 fd-fcvt/fd-fcvt.bin
 1867 fd-fdiv/fd-fdiv.bin
 1684 fd-fsqrt/fd-fsqrt.bin
-29083 fd-matmul/fd-matmul.bin
+29060 fd-matmul/fd-matmul.bin
 1723 fence-i-self-modify/fence-i-self-modify.bin
 1511 fib/fib.bin
 2729 goldbach/goldbach.bin

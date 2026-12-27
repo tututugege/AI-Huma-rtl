@@ -87,11 +87,10 @@ module isu
   logic [$clog2(PRF_NUM)-1:0] fast_prev_preg_q   [FAST_UNITS];
   logic [MUL_UNITS-1:0]       mul_prev_valid_q;
   logic [PRF_IDX_WIDTH-1:0]   mul_prev_preg_q    [MUL_UNITS];
-  localparam int FP_RAW_N = FP_REQ_UNITS * FP_PORT_SLOTS;
   logic [ALU_NUM-1:0]         slow_exu_valid;
   logic [$clog2(PRF_NUM)-1:0] slow_exu_preg [ALU_NUM];
-  logic [FP_RAW_N-1:0]        fp_raw_valid;
-  logic [PRF_IDX_WIDTH-1:0]   fp_raw_preg [FP_RAW_N];
+  logic [PRF_NUM-1:0]         woken_det_int;
+  logic [FPRF_NUM-1:0]        woken_det_fp;
 
   // Split IQ_MEM ReplayQueue[LSU_RQ_SIZE] admission credit flow:
   //   Pre-select static per-bank split purely from registered demand + 1-bit ld_bgt_tog_q
@@ -174,29 +173,29 @@ module isu
     .fast_cancel_raw(fast_cancel_raw),
     .fast_cancel_valid(fast_cancel_valid), .fast_cancel_preg(fast_cancel_preg),
     .slow_exu_valid(slow_exu_valid), .slow_exu_preg(slow_exu_preg),
-    .fp_raw_valid(fp_raw_valid), .fp_raw_preg(fp_raw_preg));
+    .woken_det_int(woken_det_int), .woken_det_fp(woken_det_fp));
 
   // ---- Domain-split slow (early) wake-up bitmaps + direct 8-ch LSU L1/L2 CAM + 8-bit fast ALU wake-ups ----
-  // Late LSU L1 [0..LDU-1] and L2a/L2b [2*LDU..3*LDU-1] bypass u_wake_int/u_wake_fp and match directly inside IQ
-  // slots/enq (reusing existing slot L1/L2 comparators, zero added tag comparators); early L3 [LDU..2*LDU-1] and
-  // WBP [3*LDU..3*LDU+1] stay in the centralized slow bitmaps (preserving shared lsu->dis net port load).
-  localparam int LSU_L3_N      = LSU_LDU_COUNT;
-  localparam int LSU_WBP_N     = 2;
-  localparam int FP_TAGS       = FPRF_NUM;
-  localparam int INT_W         = $clog2(PRF_NUM);
-  localparam int FP_INT_RAW_N  = FP_PORT_SLOTS;
-  localparam int SLOW_INT_N    = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_L3_N + LSU_WBP_N;
-  localparam int SLOW_FP_N     = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_L3_N + LSU_WBP_N;
+  // Cut 2 (strictly 0-cycle): internal MUL (2) + FP (35) delayed wakeups are pre-decoded at T-1 into pure-FF
+  // woken_det_int[255:0] and woken_det_fp[159:0]; combinational u_wake_int (N=11) and u_wake_fp (N=10) decode
+  // ONLY external prf_awake / DIV / LSU L3 / LSU WBP channels and merge via a single OR2 at the output.
+  localparam int LSU_L3_N       = LSU_LDU_COUNT;
+  localparam int LSU_WBP_N      = 2;
+  localparam int FP_TAGS        = FPRF_NUM;
+  localparam int INT_W          = $clog2(PRF_NUM);
+  localparam int EXT_SLOW_INT_N = LSU_LOAD_WB_WIDTH + DIV_UNITS + LSU_L3_N + LSU_WBP_N;
+  localparam int EXT_SLOW_FP_N  = LSU_LOAD_WB_WIDTH + LSU_L3_N + LSU_WBP_N;
+  localparam int SLOW_INT_ENQ_N = EXT_SLOW_INT_N + MUL_UNITS + 1;
 
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fast_out
     assign fast_wake_valid[k] = wake_valid[FAST_WAKE_BASE + k];
     assign fast_wake_preg[k]  = wake_preg[FAST_WAKE_BASE + k][INT_W-1:0];
   end
 
-  logic [SLOW_INT_N-1:0]    slow_int_valid;
-  logic [PRF_IDX_WIDTH-1:0] slow_int_preg [SLOW_INT_N];
-  logic [PRF_NUM-1:0]       woken_slow_int;
-  logic [FP_TAGS-1:0]       woken_slow_fp;
+  logic [EXT_SLOW_INT_N-1:0] ext_slow_int_valid;
+  logic [PRF_IDX_WIDTH-1:0]  ext_slow_int_preg [EXT_SLOW_INT_N];
+  logic [PRF_NUM-1:0]        woken_ext_int, woken_slow_int;
+  logic [FP_TAGS-1:0]        woken_ext_fp, woken_slow_fp;
 
   // Only ALU lanes 0..3 have delayed MUL/DIV EXU bypass wake-ups (lanes 4..5 are plain ALU)
   logic [3:0]       slow_exu_v4;
@@ -212,66 +211,63 @@ module isu
   end
 
   for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_si_ld
-    assign slow_int_valid[k] = wake_valid[LD_WAKE_BASE + k];
-    assign slow_int_preg[k]  = wake_preg[LD_WAKE_BASE + k];
-  end
-  for (genvar k = 0; k < MUL_UNITS; k++) begin : g_si_mul
-    localparam int B = LSU_LOAD_WB_WIDTH;
-    assign slow_int_valid[B + k] = wake_valid[MUL_WAKE_BASE + k];
-    assign slow_int_preg[B + k]  = wake_preg[MUL_WAKE_BASE + k];
+    assign ext_slow_int_valid[k] = wake_valid[LD_WAKE_BASE + k];
+    assign ext_slow_int_preg[k]  = wake_preg[LD_WAKE_BASE + k];
   end
   for (genvar k = 0; k < DIV_UNITS; k++) begin : g_si_div
-    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS;
-    assign slow_int_valid[B + k] = wake_valid[DIV_WAKE_BASE + k];
-    assign slow_int_preg[B + k]  = wake_preg[DIV_WAKE_BASE + k];
-  end
-  // Only the last FP port (ISSUE_WIDTH - 1) can write an integer preg via FP countdown slots
-  // (EXP-079 PORT_NO_F2I + I2F-only int ports); the other 28 FP_RAW slots are omitted from u_wake_int.
-  for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_si_fp_p
-    if (port_has(MASK_FPD, p)) begin : g_fpd
-      localparam int R = port_rank(MASK_FPD, p);
-      if (p == (ISSUE_WIDTH - 1)) begin : g_fp_last
-        localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS;
-        for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
-          assign slow_int_valid[B + s] = fp_raw_valid[R * FP_PORT_SLOTS + s];
-          assign slow_int_preg[B + s]  = fp_raw_preg[R * FP_PORT_SLOTS + s];
-        end
-      end else begin : g_no_int_wb
-`ifndef SYNTHESIS
-        always_ff @(posedge clk) begin
-          if (rst_n) begin
-            for (int s = 0; s < FP_PORT_SLOTS; s++) begin
-              if (fp_raw_valid[R * FP_PORT_SLOTS + s])
-                assert (fp_raw_preg[R * FP_PORT_SLOTS + s] >= PRF_IDX_WIDTH'(FP_TAG_BASE))
-                  else $error("[isu] non-last FP_RAW slot %0d (port %0d) woke int preg %0d",
-                              R * FP_PORT_SLOTS + s, p, fp_raw_preg[R * FP_PORT_SLOTS + s]);
-            end
-          end
-        end
-`endif
-      end
-    end
+    localparam int B = LSU_LOAD_WB_WIDTH;
+    assign ext_slow_int_valid[B + k] = wake_valid[DIV_WAKE_BASE + k];
+    assign ext_slow_int_preg[B + k]  = wake_preg[DIV_WAKE_BASE + k];
   end
   for (genvar k = 0; k < LSU_L3_N; k++) begin : g_si_l3
-    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N;
-    assign slow_int_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
-    assign slow_int_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
+    localparam int B = LSU_LOAD_WB_WIDTH + DIV_UNITS;
+    assign ext_slow_int_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
+    assign ext_slow_int_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
   end
   for (genvar k = 0; k < LSU_WBP_N; k++) begin : g_si_wbp
-    localparam int B = LSU_LOAD_WB_WIDTH + MUL_UNITS + DIV_UNITS + FP_INT_RAW_N + LSU_L3_N;
-    assign slow_int_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
-    assign slow_int_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
+    localparam int B = LSU_LOAD_WB_WIDTH + DIV_UNITS + LSU_L3_N;
+    assign ext_slow_int_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
+    assign ext_slow_int_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
   end
-  isu_wake_bus #(.N(SLOW_INT_N), .BASE(0), .TAGS(PRF_NUM)) u_wake_int (
-    .wake_valid(slow_int_valid), .wake_preg(slow_int_preg), .woken(woken_slow_int));
+  isu_wake_bus #(.N(EXT_SLOW_INT_N), .BASE(0), .TAGS(PRF_NUM)) u_wake_int (
+    .wake_valid(ext_slow_int_valid), .wake_preg(ext_slow_int_preg), .woken(woken_ext_int));
+  assign woken_slow_int = woken_det_int | woken_ext_int;
 
-  // Domain-qualified 8-bit slow INT channels for direct enq_wake CAM in isu_iq (avoids 256:1 mux on late dis2iss preg)
-  logic [SLOW_INT_N-1:0] slow_int_enq_v;
-  logic [INT_W-1:0]      slow_int_enq_p [SLOW_INT_N];
-  for (genvar k = 0; k < SLOW_INT_N; k++) begin : g_si_enq
-    assign slow_int_enq_v[k] = slow_int_valid[k] && (slow_int_preg[k] < PRF_IDX_WIDTH'(PRF_NUM));
-    assign slow_int_enq_p[k] = slow_int_preg[k][INT_W-1:0];
+  // Compact FP_LAST INT wakeup (at most 1 F2I/FCMP/FCLASS per cycle on FP_LAST's 2 FPW channels)
+  localparam int FP_LAST_WAKE_BASE = FP_WAKE_BASE + FP_REQ_UNITS - 1;
+  logic [1:0]               fp_last_int_v;
+  logic                     fp_int_enq_valid;
+  logic [INT_W-1:0]         fp_int_enq_preg;
+  for (genvar k = 0; k < 2; k++) begin : g_fpl_int
+    assign fp_last_int_v[k] = wake_valid[FP_LAST_WAKE_BASE + k] &&
+                              (wake_preg[FP_LAST_WAKE_BASE + k] < PRF_IDX_WIDTH'(PRF_NUM));
   end
+  assign fp_int_enq_valid = |fp_last_int_v;
+  assign fp_int_enq_preg  = fp_last_int_v[0] ? wake_preg[FP_LAST_WAKE_BASE][INT_W-1:0]
+                                             : wake_preg[FP_LAST_WAKE_BASE + 1][INT_W-1:0];
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) if (rst_n) begin
+    assert ($onehot0(fp_last_int_v))
+      else $error("[isu] FP_LAST had multiple simultaneous INT wakeups: %b", fp_last_int_v);
+  end
+`endif
+
+  // Domain-qualified 8-bit slow INT channels (14 ch) for direct enq_wake CAM in isu_iq
+  // (avoids 256:1 mux on late dis2iss preg)
+  logic [SLOW_INT_ENQ_N-1:0] slow_int_enq_v;
+  logic [INT_W-1:0]          slow_int_enq_p [SLOW_INT_ENQ_N];
+  for (genvar k = 0; k < EXT_SLOW_INT_N; k++) begin : g_si_enq_ext
+    assign slow_int_enq_v[k] = ext_slow_int_valid[k] && (ext_slow_int_preg[k] < PRF_IDX_WIDTH'(PRF_NUM));
+    assign slow_int_enq_p[k] = ext_slow_int_preg[k][INT_W-1:0];
+  end
+  for (genvar k = 0; k < MUL_UNITS; k++) begin : g_si_enq_mul
+    localparam int B = EXT_SLOW_INT_N;
+    assign slow_int_enq_v[B + k] = wake_valid[MUL_WAKE_BASE + k] &&
+                                   (wake_preg[MUL_WAKE_BASE + k] < PRF_IDX_WIDTH'(PRF_NUM));
+    assign slow_int_enq_p[B + k] = wake_preg[MUL_WAKE_BASE + k][INT_W-1:0];
+  end
+  assign slow_int_enq_v[EXT_SLOW_INT_N + MUL_UNITS] = fp_int_enq_valid;
+  assign slow_int_enq_p[EXT_SLOW_INT_N + MUL_UNITS] = fp_int_enq_preg;
 
   // Domain-qualified direct LSU L1/L2 wake valid masks (exact match to u_wake_int / u_wake_fp tag ranges).
   // Qualifying lsu_l2_wb_valid into lsu_l2_int_v / lsu_l2_fp_v at ISU top also isolates the shared lsu->dis
@@ -293,65 +289,37 @@ module isu
   //   IQ slots reuse byp_q (fast_prev + mul_prev), spec_t1_q (lsu_l1_prev), and lsu_l2_wake_preg[3:0]
   //   with lsu_l2_wb_valid[3:0]; only 2 slow 8-bit channels (div + compacted FP_LAST INT WB) are added.
   logic [FAST_UNITS-1:0]    fast_prev_eff_valid;
-  logic [FP_PORT_SLOTS-1:0] fp_last_int_v, fp_last_int_oh;
-  logic [INT_W-1:0]         fp_last_int_p [FP_PORT_SLOTS];
-  logic                     fp_int_wb_valid;
-  logic [INT_W-1:0]         fp_int_wb_preg;
   logic [1:0]               wb_slow_valid;
   logic [INT_W-1:0]         wb_slow_preg [2];
 
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fp_eff
     assign fast_prev_eff_valid[k] = fast_prev_valid_q[k] && !fast_cancel_raw[k];
   end
-  for (genvar p = 0; p < ISSUE_WIDTH; p++) begin : g_wn_fp_p
-    if (port_has(MASK_FPD, p) && (p == (ISSUE_WIDTH - 1))) begin : g_wn_fp_last
-      localparam int R = port_rank(MASK_FPD, p);
-      for (genvar s = 0; s < FP_PORT_SLOTS; s++) begin : g_s
-        assign fp_last_int_v[s] = fp_raw_valid[R * FP_PORT_SLOTS + s] &&
-                                  (fp_raw_preg[R * FP_PORT_SLOTS + s] != '0) &&
-                                  (fp_raw_preg[R * FP_PORT_SLOTS + s] < PRF_IDX_WIDTH'(PRF_NUM));
-        assign fp_last_int_p[s] = fp_raw_preg[R * FP_PORT_SLOTS + s][INT_W-1:0];
-      end
-    end
-  end
-  ttg_first_set  #(.N(FP_PORT_SLOTS))            u_fpi_sel (.req(fp_last_int_v), .onehot(fp_last_int_oh),
-                                                            .any(fp_int_wb_valid));
-  ttg_onehot_mux #(.N(FP_PORT_SLOTS), .W(INT_W)) u_fpi_mux (.sel(fp_last_int_oh), .data(fp_last_int_p),
-                                                            .out(fp_int_wb_preg));
   assign wb_slow_valid[0] = wake_valid[DIV_WAKE_BASE] && (wake_preg[DIV_WAKE_BASE] != '0) &&
                             (wake_preg[DIV_WAKE_BASE] < PRF_IDX_WIDTH'(PRF_NUM));
   assign wb_slow_preg[0]  = wake_preg[DIV_WAKE_BASE][INT_W-1:0];
-  assign wb_slow_valid[1] = fp_int_wb_valid;
-  assign wb_slow_preg[1]  = fp_int_wb_preg;
-`ifndef SYNTHESIS
-  always_ff @(posedge clk) if (rst_n) begin
-    assert ($onehot0(fp_last_int_v))
-      else $error("[isu] FP_LAST had multiple simultaneous INT wakeups: %b", fp_last_int_v);
-  end
-`endif
+  assign wb_slow_valid[1] = fp_int_enq_valid && (fp_int_enq_preg != '0);
+  assign wb_slow_preg[1]  = fp_int_enq_preg;
 
-  logic [SLOW_FP_N-1:0]     slow_fp_valid;
-  logic [PRF_IDX_WIDTH-1:0] slow_fp_preg [SLOW_FP_N];
+  logic [EXT_SLOW_FP_N-1:0] ext_slow_fp_valid;
+  logic [PRF_IDX_WIDTH-1:0] ext_slow_fp_preg [EXT_SLOW_FP_N];
   for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_sf_ld
-    assign slow_fp_valid[k] = wake_valid[LD_WAKE_BASE + k];
-    assign slow_fp_preg[k]  = wake_preg[LD_WAKE_BASE + k];
-  end
-  for (genvar k = 0; k < FP_RAW_N; k++) begin : g_sf_fp
-    assign slow_fp_valid[LSU_LOAD_WB_WIDTH + k] = fp_raw_valid[k];
-    assign slow_fp_preg[LSU_LOAD_WB_WIDTH + k]  = fp_raw_preg[k];
+    assign ext_slow_fp_valid[k] = wake_valid[LD_WAKE_BASE + k];
+    assign ext_slow_fp_preg[k]  = wake_preg[LD_WAKE_BASE + k];
   end
   for (genvar k = 0; k < LSU_L3_N; k++) begin : g_sf_l3
-    localparam int B = LSU_LOAD_WB_WIDTH + FP_RAW_N;
-    assign slow_fp_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
-    assign slow_fp_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
+    localparam int B = LSU_LOAD_WB_WIDTH;
+    assign ext_slow_fp_valid[B + k] = lsu2iss_wake_valid[LSU_LDU_COUNT + k];
+    assign ext_slow_fp_preg[B + k]  = lsu2iss_wake_preg[LSU_LDU_COUNT + k];
   end
   for (genvar k = 0; k < LSU_WBP_N; k++) begin : g_sf_wbp
-    localparam int B = LSU_LOAD_WB_WIDTH + FP_RAW_N + LSU_L3_N;
-    assign slow_fp_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
-    assign slow_fp_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
+    localparam int B = LSU_LOAD_WB_WIDTH + LSU_L3_N;
+    assign ext_slow_fp_valid[B + k] = lsu2iss_wake_valid[3*LSU_LDU_COUNT + k];
+    assign ext_slow_fp_preg[B + k]  = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k];
   end
-  isu_wake_bus #(.N(SLOW_FP_N), .BASE(FP_TAG_BASE), .TAGS(FP_TAGS)) u_wake_fp (
-    .wake_valid(slow_fp_valid), .wake_preg(slow_fp_preg), .woken(woken_slow_fp));
+  isu_wake_bus #(.N(EXT_SLOW_FP_N), .BASE(FP_TAG_BASE), .TAGS(FP_TAGS)) u_wake_fp (
+    .wake_valid(ext_slow_fp_valid), .wake_preg(ext_slow_fp_preg), .woken(woken_ext_fp));
+  assign woken_slow_fp = woken_det_fp | woken_ext_fp;
 
   assign iss_awake_wake_valid = wake_valid;
   assign iss_awake_wake_preg  = wake_preg;
@@ -398,18 +366,19 @@ module isu
     .fp_free1_cls(fp_free1_cls), .gate_ok(c_ok));
 
   // ---- iterative FU occupancy (DIV on port 1, FDIV on port ISSUE_WIDTH - 1) ----
-  logic                     div_busy_q, div_busy_d, div_busy_eff;
+  logic                     div_busy_q, div_busy_d;
   logic                     div_rf_park_q, div_rf_park_d;
   logic [LSU_LDU_COUNT-1:0] div_spec_mask_q, div_spec_mask_d;
   logic [ROB_IDX_WIDTH-1:0] div_rob_idx_q, div_rob_idx_d;
   logic                     div_rob_flag_q, div_rob_flag_d;
-  logic                     div_iss, div_keep;
+  logic                     div_iss, div_keep, div_spec_cn;
   always_comb begin
-    // Decouple div_busy_eff (feeds iss_cls_free[1] -> IQ_INT0 select) from late prf2iss_rf_cancel[1];
-    // div_keep still clears div_busy_q at the clock edge on (div_rf_park_q && prf2iss_rf_cancel[1]).
-    div_busy_eff    = div_busy_q && !(|(div_spec_mask_q & lsu2iss_cancel_valid));
+    // Pure-FF div_busy_q feeds iss_cls_free[1][2..3] (zero combinational cancel into IQ_INT0 select);
+    // both L1-spec cancel_valid and RR rf_cancel[1] clear div_busy_q at the T+1 clock edge.
+    div_spec_cn     = |(div_spec_mask_q & lsu2iss_cancel_valid);
     div_iss         = grant_valid[1] && (grant_uop[1].op == op_t'(dis_pkg::UOP_DIV));
-    div_keep        = div_busy_eff && !(div_rf_park_q && prf2iss_rf_cancel[1]) && !exe2iss_div_wb_in2 &&
+    div_keep        = div_busy_q && !div_spec_cn && !(div_rf_park_q && prf2iss_rf_cancel[1]) &&
+                      !exe2iss_div_wb_in2 &&
                       !(flush_br && ttg_rob_younger(div_rob_idx_q, div_rob_flag_q,
                                                     dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag));
     div_busy_d      = rob_bcast_flush ? 1'b0 : (div_iss || div_keep);
@@ -435,25 +404,27 @@ module isu
   end
 
   localparam int FP_LAST = ISSUE_WIDTH - 1;
-  logic                     fdiv_iss, fdiv_keep;
+  logic                     fdiv_busy_q, fdiv_busy_d;
+  logic                     fdiv_iss, fdiv_keep, fdiv_spec_cn;
   logic                     fdiv_rf_park_q, fdiv_rf_park_d;
-  logic [FP_COUNT_W:0]      fdiv_cnt_q, fdiv_cnt_eff, fdiv_cnt_d, fdiv_lat;
+  logic [FP_COUNT_W:0]      fdiv_cnt_q, fdiv_cnt_d, fdiv_lat;
   logic [LSU_LDU_COUNT-1:0] fdiv_spec_mask_q, fdiv_spec_mask_d;
   logic [ROB_IDX_WIDTH-1:0] fdiv_rob_idx_q, fdiv_rob_idx_d;
   logic                     fdiv_rob_flag_q, fdiv_rob_flag_d;
   always_comb begin
-    // Decouple fdiv_cnt_eff from late prf2iss_rf_cancel[FP_LAST] (same as div_busy_eff);
-    // fdiv_keep clears fdiv_cnt_q at clock edge on (fdiv_rf_park_q && prf2iss_rf_cancel[FP_LAST]).
-    fdiv_cnt_eff     = (|(fdiv_spec_mask_q & lsu2iss_cancel_valid)) ? '0 : fdiv_cnt_q;
+    // Pure-FF fdiv_busy_q feeds iss_cls_free[FP_LAST][4..7] (zero combinational cancel into IQ_FP select);
+    // both L1-spec cancel_valid and RR rf_cancel[FP_LAST] clear fdiv_cnt_q / fdiv_busy_q at the T+1 clock edge.
+    fdiv_spec_cn     = |(fdiv_spec_mask_q & lsu2iss_cancel_valid);
     fdiv_iss         = grant_valid[FP_LAST] && (grant_uop[FP_LAST].op == op_t'(dis_pkg::UOP_FDIV));
     fdiv_lat         = fp_latency(op_t'(dis_pkg::UOP_FDIV), grant_uop[FP_LAST].func7);
-    fdiv_keep        = (fdiv_cnt_eff > (FP_COUNT_W+1)'(1)) &&
+    fdiv_keep        = (fdiv_cnt_q > (FP_COUNT_W+1)'(1)) && !fdiv_spec_cn &&
                        !(fdiv_rf_park_q && prf2iss_rf_cancel[FP_LAST]) &&
                        !(flush_br && ttg_rob_younger(fdiv_rob_idx_q, fdiv_rob_flag_q,
                                                      dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag));
     fdiv_cnt_d       = rob_bcast_flush ? '0
                      : fdiv_iss        ? fdiv_lat
-                     : fdiv_keep       ? (fdiv_cnt_eff - (FP_COUNT_W+1)'(1)) : '0;
+                     : fdiv_keep       ? (fdiv_cnt_q - (FP_COUNT_W+1)'(1)) : '0;
+    fdiv_busy_d      = rob_bcast_flush ? 1'b0 : (fdiv_iss || fdiv_keep);
     fdiv_rf_park_d   = rob_bcast_flush ? 1'b0 : (fdiv_iss ? grant_rf_park_all[FP_LAST] : 1'b0);
     fdiv_spec_mask_d = rob_bcast_flush ? '0 : (fdiv_iss ? grant_spec_mask_all[FP_LAST] : '0);
     fdiv_rob_idx_d   = rob_bcast_flush ? '0
@@ -465,12 +436,14 @@ module isu
   end
   always_ff @(posedge clk) begin
     if (!rst_n) begin
+      fdiv_busy_q      <= 1'b0;
       fdiv_cnt_q       <= '0;
       fdiv_rf_park_q   <= 1'b0;
       fdiv_spec_mask_q <= '0;
       fdiv_rob_idx_q   <= '0;
       fdiv_rob_flag_q  <= 1'b0;
     end else begin
+      fdiv_busy_q      <= fdiv_busy_d;
       fdiv_cnt_q       <= fdiv_cnt_d;
       fdiv_rf_park_q   <= fdiv_rf_park_d;
       fdiv_spec_mask_q <= fdiv_spec_mask_d;
@@ -479,11 +452,13 @@ module isu
     end
   end
 `ifndef SYNTHESIS
-  always_ff @(posedge clk) if (rst_n && (fdiv_cnt_eff != '0) && fdiv_iss) $error("isu: FDIV re-issued while busy");
+  always_ff @(posedge clk) if (rst_n && fdiv_busy_q && fdiv_iss) $error("isu: FDIV re-issued while busy");
+  always_ff @(posedge clk) if (rst_n && (fdiv_busy_q != (fdiv_cnt_q != '0)))
+    $error("isu: fdiv_busy_q=%0b mismatch fdiv_cnt_q=%0d", fdiv_busy_q, fdiv_cnt_q);
 `endif
 
 `ifndef SYNTHESIS
-  always_ff @(posedge clk) if (rst_n && div_busy_eff && div_iss) $error("isu: DIV re-issued while busy");
+  always_ff @(posedge clk) if (rst_n && div_busy_q && div_iss) $error("isu: DIV re-issued while busy");
 `endif
 
   logic [WB_NCLS-1:0] iss_cls_free [ISSUE_WIDTH];
@@ -492,9 +467,9 @@ module isu
       if (p == 1 && c == 0) begin : g_div_alu
         assign iss_cls_free[p][c] = wb_cls_free[p][c] && !exe2iss_div_wb_in2;
       end else if (p == 1 && (c == 2 || c == 3)) begin : g_div_busy
-        assign iss_cls_free[p][c] = wb_cls_free[p][c] && !div_busy_eff;
+        assign iss_cls_free[p][c] = wb_cls_free[p][c] && !div_busy_q;
       end else if ((p == ISSUE_WIDTH - 1) && (c >= 4 && c <= 7)) begin : g_fdiv_busy
-        assign iss_cls_free[p][c] = wb_cls_free[p][c] && (fdiv_cnt_eff == '0);
+        assign iss_cls_free[p][c] = wb_cls_free[p][c] && !fdiv_busy_q;
       end else begin : g_pass
         assign iss_cls_free[p][c] = wb_cls_free[p][c];
       end
@@ -681,7 +656,7 @@ module isu
              .SRC1_DOM((q == IQ_FP) ? 1 : 0),
              .SRC2_DOM((q == IQ_FP) ? 1 : ((q == IQ_STD) ? 2 : 0)),
              .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N),
-             .SLOW_INT_N(SLOW_INT_N)) u_iq (
+             .SLOW_INT_N(SLOW_INT_ENQ_N)) u_iq (
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
       .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
       .slow_int_enq_v(slow_int_enq_v), .slow_int_enq_p(slow_int_enq_p),

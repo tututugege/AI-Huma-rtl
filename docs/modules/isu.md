@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `ULVT=0`, Tier 2
 
 # isu 设计文档
 
+> **2026-12-27 `rtl/isu-cut12`（Cut ① `u_wb_gate`/`u_gate`/`div_busy_q`/`fdiv_busy_q` 纯 FF `T+1` 取消释放 + Cut ② `T-1` 预译码寄存慢唤醒位图 `woken_det_int_q[255:0]` / `woken_det_fp_q[159:0]`）**：
+> 1. **Cut ①（破除 `u_wb_gate` / `fdiv_spec_mask_q` → `cls_free` → `IQ select` `0.83–0.84 ns` 墙）**：`isu_wb_gate.sv`、`isu_fp_gate.sv` 与 `isu.sv`（`div_busy_q`、`fdiv_cnt_q` + 1-bit `fdiv_busy_q`）将 LSU L1 推测取消（`lsu2iss_cancel_valid`）统一改为时钟沿 `T+1` 顺序释放（与既有 `rf_cancel` 完全一致），使 `cls_free`、`fp_free1_cls`、`div_busy_q`、`fdiv_busy_q` 全部成为 `t=0` 纯 FF；同步更新 `trace-model` `back-end/Isu.cpp`（移除 `div_busy_eff_`/`fdiv_cnt_eff_`，将 `wb_spec_q` 释放移至 `calc_latency_next()`），保 100% 逐拍一致；
+> 2. **Cut ②（严格 0-cycle，破除 `u_wake_int`/`u_wake_fp` 内部 `370–390 ps` 慢唤醒译码墙）**：`isu_wake_iter.sv` 与 `isu_wake_mul.sv`（`DEPTH >= 2`）在 `T-1` 拍导出纯 FF `due_mask`/`due_preg` 与剥离晚到 `rf_cancel` 的 `due_early_ok`/`due_rf_park`，由 `isu_wake_src.sv` 在 `T-1` 拍按口压紧（FP `6` 路、INT `2 MUL + 2 FP_LAST = 4` 路）完成 3-way 预译码并将晚到 `rf_cancel` 置于末级 AND+OR 寄存为纯 FF `woken_det_int_q[255:0]` 与 `woken_det_fp_q[159:0]`（附逐拍黄金 SVA 断言）；`isu.sv` 中组合 `u_wake_int`（`20 → 11` 路）与 `u_wake_fp`（`45 → 10` 路）仅处理外部 `prf_awake`/DIV/`LSU L3`/`WBP` 通道，出口单级 OR2 合并纯 FF 位图，且 `slow_int_enq` 同步压紧 `FP_LAST` 整数唤醒（`20 → 14` 路）。
+
 > **2026-12-26 `rtl/lp-amo`（Candidate 2 彻底删除 `IQ_STD` `src1` 全栈 + `PORT_NO_AMO` + `std0_amo_s1` + `IQ_LD/STD` 死字段）**：
 > - `AMO.RMW` 迁至 LSU `lp_amo` 后，`IQ_STD`（`g_iq[4]`）全部 uop（普通 store / SC / AMO.RMW STD）均为纯单源 `src2`（零 `src1` 依赖、零 AMO 运算）；
 > - `isu_iq.sv` 与 `isu_iq_store.sv` 新增 `HAS_SRC1 = (QID != IQ_STD)`，彻底裁剪 `IQ_STD` 24 项的 `f_src1_en` / `f_src1_preg` / `wait1_q` / `byp1_q` / `spec1_t1_q` / `wbbyp1_q` / 唤醒 CAM / 取消比较 / 旁路读出，并删去 `IQ_STD` 的 `f_is_atomic` / `f_func7` / `f_func3` 与 `IQ_LD0/LD1` 的冗余 5-bit `f_func7`（`f_is_atomic` 已唯一编码 `AMO.LR`）；

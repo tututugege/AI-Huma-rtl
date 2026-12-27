@@ -24,7 +24,12 @@ module isu_wake_iter
   input  logic [ROB_IDX_WIDTH-1:0] flush_rob_idx,
   input  logic                     flush_rob_flag,
   output logic [SLOTS-1:0]         wake_valid,
-  output logic [PRF_IDX_WIDTH-1:0] wake_preg [SLOTS]
+  output logic [PRF_IDX_WIDTH-1:0] wake_preg [SLOTS],
+  // T-1 lookahead signals for pre-decoded registered wakeup bitmap (strictly 0-cycle):
+  // due_mask/due_rf_park/wake_preg (= preg_q) are pure FF; due_early_ok excludes late rf_cancel.
+  output logic [SLOTS-1:0]         due_mask,
+  output logic [SLOTS-1:0]         due_early_ok,
+  output logic [SLOTS-1:0]         due_rf_park
 );
 
   localparam int RPW = 1 + ROB_IDX_WIDTH;
@@ -50,18 +55,23 @@ module isu_wake_iter
     logic [RPW-1:0]           rptr_q, rptr_d;
     logic [CN_W-1:0]          spec_mask_q, spec_mask_d;
     logic                     counting;
-    logic                     old_killed, spec_cancelled;
+    logic                     old_killed, lsu_cancelled, rf_cancelled, spec_cancelled;
+    logic                     slot_due, slot_early_ok;
 
     assign counting       = valid_q && (count_q != '0);
     assign slot_free[j]   = !counting;
     assign old_killed     = flush_br && ttg_rob_younger(rptr_q[ROB_IDX_WIDTH-1:0], rptr_q[ROB_IDX_WIDTH],
                                                         flush_rob_idx, flush_rob_flag);
-    assign spec_cancelled = |(spec_mask_q & cn_port_mask);
+    assign lsu_cancelled  = |(spec_mask_q[CN_W-2:0] & cn_port_mask[CN_W-2:0]);
+    assign rf_cancelled   = spec_mask_q[CN_W-1] && cn_port_mask[CN_W-1];
+    assign spec_cancelled = lsu_cancelled || rf_cancelled;
+    assign slot_due       = counting && (count_q == CW'(1));
+    assign slot_early_ok  = slot_due && !old_killed && !lsu_cancelled && !flush_all;
 
     always_comb begin
       valid_d     = (req_valid && !req_killed && !flush_all && alloc_slot[j]) ||
                     (counting && !old_killed && !spec_cancelled && !flush_all);
-      wake_v_d    = counting && (count_q == CW'(1)) && !old_killed && !spec_cancelled && !flush_all;
+      wake_v_d    = slot_early_ok && !rf_cancelled;
       count_d     = slot_free[j] ? req_countdown : (count_q - CW'(1));
       preg_d      = slot_free[j] ? req_preg : preg_q;
       rptr_d      = slot_free[j] ? {req_rob_flag, req_rob_idx} : rptr_q;
@@ -86,8 +96,11 @@ module isu_wake_iter
       end
     end
 
-    assign wake_valid[j] = wake_v_q;
-    assign wake_preg[j]  = preg_q;
+    assign wake_valid[j]   = wake_v_q;
+    assign wake_preg[j]    = preg_q;
+    assign due_mask[j]     = slot_due;
+    assign due_early_ok[j] = slot_early_ok;
+    assign due_rf_park[j]  = spec_mask_q[CN_W-1];
   end
 
 `ifndef SYNTHESIS

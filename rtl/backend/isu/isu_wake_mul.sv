@@ -25,7 +25,11 @@ module isu_wake_mul
   input  logic                     flush_rob_flag,
   output logic [SLOTS-1:0]         wake_valid,
   output logic [PRF_IDX_WIDTH-1:0] wake_preg [SLOTS],
-  output logic [SLOTS-1:0]         wake_lane
+  output logic [SLOTS-1:0]         wake_lane,
+  // T-1 lookahead signals for pre-decoded registered wakeup bitmap (DEPTH >= 2, strictly 0-cycle)
+  output logic [SLOTS-1:0]         due_early_ok,
+  output logic [SLOTS-1:0]         due_rf_hit,
+  output logic [PRF_IDX_WIDTH-1:0] due_preg [SLOTS]
 );
 
   localparam int RPW = 1 + ROB_IDX_WIDTH;
@@ -51,29 +55,45 @@ module isu_wake_mul
     for (genvar j = 0; j < SLOTS; j++) begin : g_slot
       logic          valid_q, valid_d;
       logic [DW-1:0] bits_q;
-      logic          enter_valid;
       logic [DW-1:0] enter_bits;
       logic          killed;
 
       if (s == 0) begin : g_first
         logic [NREQ-1:0] hit;
+        logic            enter_valid;
         for (genvar r = 0; r < NREQ; r++) begin : g_hit
           assign hit[r] = alloc_slot[r][j];
         end
         ttg_onehot_mux #(.N(NREQ), .W(DW)) u_new (.sel(hit), .data(req_bits), .out(enter_bits));
         assign enter_valid = |hit;
+        always_comb begin
+          killed  = flush_br && ttg_rob_younger(enter_bits[ROB_IDX_WIDTH-1:0], enter_bits[ROB_IDX_WIDTH],
+                                                flush_rob_idx, flush_rob_flag);
+          valid_d = enter_valid && !flush_all && !killed;
+        end
       end else begin : g_shift
-        logic [CN_W-1:0] prev_spec;
-        assign prev_spec   = stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
-        assign enter_valid = stage_valid[s - 1][j] && !(|(prev_spec & cn_port_mask));
-        assign enter_bits  = {stage_bits[(s - 1) * SLOTS + j][DW - 1], {CN_W{1'b0}},
-                              stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH - 1 : 0]};
-      end
-
-      always_comb begin
-        killed  = flush_br && ttg_rob_younger(enter_bits[ROB_IDX_WIDTH-1:0], enter_bits[ROB_IDX_WIDTH],
-                                              flush_rob_idx, flush_rob_flag);
-        valid_d = enter_valid && !flush_all && !killed;
+        logic [CN_W-1:0]               prev_spec;
+        logic [LSU_LDU_COUNT-1:0]      prev_spec_lsu;
+        logic [CN_W-LSU_LDU_COUNT-1:0] prev_spec_rf;
+        logic                          lsu_cn, rf_cn_hit, early_ok;
+        assign prev_spec     = stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
+        assign prev_spec_lsu = prev_spec[LSU_LDU_COUNT-1:0];
+        assign prev_spec_rf  = prev_spec[CN_W-1:LSU_LDU_COUNT];
+        assign lsu_cn        = |(prev_spec_lsu & cn_port_mask[LSU_LDU_COUNT-1:0]);
+        assign rf_cn_hit     = |(prev_spec_rf  & cn_port_mask[CN_W-1:LSU_LDU_COUNT]);
+        assign enter_bits    = {stage_bits[(s - 1) * SLOTS + j][DW - 1], {CN_W{1'b0}},
+                                stage_bits[(s - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH - 1 : 0]};
+        always_comb begin
+          killed   = flush_br && ttg_rob_younger(enter_bits[ROB_IDX_WIDTH-1:0], enter_bits[ROB_IDX_WIDTH],
+                                                 flush_rob_idx, flush_rob_flag);
+          early_ok = stage_valid[s - 1][j] && !lsu_cn && !flush_all && !killed;
+          valid_d  = early_ok && !rf_cn_hit;
+        end
+        if (s == DEPTH - 1) begin : g_due
+          assign due_early_ok[j] = early_ok;
+          assign due_rf_hit[j]   = rf_cn_hit;
+          assign due_preg[j]     = stage_bits[(s - 1) * SLOTS + j][RPW +: PRF_IDX_WIDTH];
+        end
       end
 
       always_ff @(posedge clk) begin
@@ -90,12 +110,23 @@ module isu_wake_mul
     end
   end
 
-  for (genvar j = 0; j < SLOTS; j++) begin : g_out
-    logic [CN_W-1:0] last_spec;
-    assign last_spec     = stage_bits[(DEPTH - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
-    assign wake_valid[j] = stage_valid[DEPTH - 1][j] && !(|(last_spec & cn_port_mask));
-    assign wake_lane[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][DW-1];
-    assign wake_preg[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][RPW +: PRF_IDX_WIDTH];
+  if (DEPTH >= 2) begin : g_out_reg
+    for (genvar j = 0; j < SLOTS; j++) begin : g_out
+      assign wake_valid[j] = stage_valid[DEPTH - 1][j];
+      assign wake_lane[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][DW-1];
+      assign wake_preg[j]  = stage_bits[(DEPTH - 1) * SLOTS + j][RPW +: PRF_IDX_WIDTH];
+    end
+  end else begin : g_out_d1
+    for (genvar j = 0; j < SLOTS; j++) begin : g_out
+      logic [CN_W-1:0] last_spec;
+      assign last_spec       = stage_bits[(DEPTH - 1) * SLOTS + j][RPW + PRF_IDX_WIDTH +: CN_W];
+      assign wake_valid[j]   = stage_valid[DEPTH - 1][j] && !(|(last_spec & cn_port_mask));
+      assign wake_lane[j]    = stage_bits[(DEPTH - 1) * SLOTS + j][DW-1];
+      assign wake_preg[j]    = stage_bits[(DEPTH - 1) * SLOTS + j][RPW +: PRF_IDX_WIDTH];
+      assign due_early_ok[j] = 1'b0;
+      assign due_rf_hit[j]   = 1'b0;
+      assign due_preg[j]     = '0;
+    end
   end
 
 endmodule
