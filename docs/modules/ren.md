@@ -9,6 +9,12 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-27 `rtl/w9-area-rob-ren-bpu`（Wave 9 `A9`：`ren_arch_cnt.sv` 逐项 2D 直接增量 + 槽位窄读多路器，严格 0-cycle）**：
+> - `ren_arch_cnt.sv` 彻底消除原 `16 × 256:1 × 5b` 端口读多路器（`g_port`）、`256 × 16:1 × 5b` 写回独热交叉开关（`g_wr/u_wval`）及 `120` 路 9-bit 全连接 `eq` 矩阵：
+>   1. 写侧改为 2D 预译码（`d_lo/d_hi` + `o_lo/o_hi`）驱动每项 `p = 1..255` 直接局部累加 `cnt_q[p] + popcount(inc_p) - popcount(dec_p)`（`we[p] = (n_inc_p != n_dec_p)`；`p == 0` 恒定 `5'd1`，省去 5 FF 及全部更新逻辑）；
+>   2. 读侧 `free[0..7]` 仅保留下三角 `64` 路 8-bit 比较（`j <= k`）并按 `net_dec ∈ [0..k+1]` 上界逐槽裁剪 `256:1` 读多路器位宽（`k=0` 2b、`k=1..2` 3b、`k=3..6` 4b、`k=7` 5b，总读多路器位宽由 `24×5=120b` 压至 `29b`，`−75.8%`）；
+> - 保持外部端口与每拍 `free[0..7]`/`cnt_q[0..255]` 逐位完全等价（严格 0-cycle），由 Yosys 形式 CEC 穷举证明与 `ren_0cyc_eq` + `w9_ren_a9_eq` 对拍验证。
+
 > **2026-12-26 `rtl/s6a-prf96-rtl`（S6a RV64+Sv39 位分段窄值 INT PRF 保守 Rename 节流与 `Hi` 槽回收连线）**：
 > - `ren_ckpt_ctl.sv` 新增 0 级纯 FF 输出 `log_empty`（`log_empty_q == (ren_head_tag_q == ren_tail_tag_q)`，并行随 `log_ge_*_c` 预计算，不增加 `dis_ready`/`commit_valid` 组合深度，附 SVA `a_ctl_log_empty_eq`）；
 > - `ren_core.sv` / `ren.sv` 新增纯 FF 输入 `prf2ren_hi_low`、`prf2ren_hi_ge[DECODE_WIDTH:1]` 与 `rob_bcast_hi_ovf_flush`，在 `u_alloc` 前叠加 1 级门 `hi_ge = !prf2ren_hi_low ? '1 : (log_empty ? prf2ren_hi_ge : '0)`、`int_free_ge = free_ge & {hi_ge, 1'b1}`（当 `Hi` 池可达余量 `< PRF_HI_THRESH = 8` 且后端非空时保守暂停整数目的分配，后端为空时放行最多 `min_reach_free >= 1` 条，数学零死锁）；并增设 1-FF 抗活锁锁存器 `hi_replay_1_q`（在 `rob_bcast_hi_ovf_flush` 置 1、于首条提交或常规冲刷清 0，置 1 期间将 `ren_log_ok` 门控为 `{7'b0, log_empty}` 串行发射 1 条队头指令至空后端，数学消除慢速宽写回指令如 `divu` 被年轻指令持续抢占 `Hi` 槽导致的 `flush_self` 活锁）；同步导出纯 FF `ren2prf_reclaim_valid = free_q` 与 `ren2prf_reclaim_preg = reclaim_preg_q` 驱动 `u_prf` 架构态 `Hi` 槽回收；
@@ -206,6 +212,7 @@ RTL 与模型的实现差别（行为等价）：
 
 ## 10. 变更记录
 
+- 2026-12-27（`rtl/w9-area-rob-ren-bpu`，Wave 9 `A9` 严格 0-cycle 面积瘦身）：`ren_arch_cnt.sv` 删除 `16 × 256:1 × 5b` `g_port` 读多路器与 `256 × 16:1 × 5b` 写多路器，改为 2D 预译码逐项 `p = 1..255` 直接 `cnt_q[p] + n_inc - n_dec`（`p=0` 恒定 `1`）及按 `k+1` 上界裁剪的 `29b` 槽位读多路器（`120b → 29b`）。
 - 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`ren_ckpt_ctl.sv` 新增纯 FF 输出 `log_empty`（附 SVA）；`ren_core.sv` / `ren.sv` 新增纯 FF 输入 `prf2ren_hi_low`/`prf2ren_hi_ge[DECODE_WIDTH:1]`/`rob_bcast_hi_ovf_flush` 实现零死锁保守 Rename 节流（`int_free_ge = free_ge & {hi_ge, 1'b1}`）与 1-FF `hi_replay_1_q` 抗活锁串行重放，并导出纯 FF `ren2prf_reclaim_valid`/`ren2prf_reclaim_preg`（直出 `free_q`/`reclaim_preg_q`）驱动 `u_prf` 架构态 `Hi` 槽回收（12nm 4C Tier 2c DC `CHAR_TCL_MISSES=0`：`51,026.42 → 51,118.28 µm²` `+0.18%`，WNS/r2r `0 ps`，TNS `+165.55 ns` 改善）。
 - 2026-12-26（`rtl/lp-amo`，Candidate 2 删伪寄存器 `areg=32`）：`ren_pkg.sv` 改为 `RAT_NUM = ARF_NUM = 32`、`CNT_W = $clog2(RAT_NUM) = 5`（随 `make cfg` `AREG_IDX_WIDTH = 5`）；`ren_arch_cnt.sv` 跳过 `p == 0` 计数与回收并加无溢出 SVA，缩减整数 RAT/ArchRAT/Checkpoint/S1 独热译码与 `ren_log` 位宽。
 - 2026-12-26（`rtl/fp160-banked`，EXP-121 `FPRF=160` + `RING_NUM=128` `POW2=1` 浮点空闲表）：`ren_pkg.sv` 随 `FPRF_NUM = 160` 将 `FP_PTR_W` 扩至 8 位并新增 `FP_FL_NUM = 128`/`FP_FL_POW2 = 1`，`fp_ptr_add` 改为纯 8-bit 二进制加法；`ren_free_list.sv` 新增 `RING_NUM` 参数（`TAG_W = $clog2(NUM)`、`RING_W = $clog2(RING_NUM)`、`WRAP_RING = (RING_NUM < NUM)`、`PW = 8`），`ren_fp.sv` 以 `RING_NUM = 128` 实例化 `u_fl`，彻底消除模 160 运算并省去 32 项死槽（256 FF）；SBY `ren_free_list` 同步新增 `prove_fp_wrap_pow2` 形式证明。
