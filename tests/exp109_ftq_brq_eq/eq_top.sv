@@ -168,6 +168,8 @@ module eq_top;
   logic [63:0]     ref_t1_pc, ref_t1_target;
   logic            ref_t1_act_dir, ref_t1_pred_dir;
   logic [2:0]      ref_t1_br_type;
+  logic [3:0]      a2_gen = 4'd0;
+  logic [9:0]      pend_s3_id = 10'd0;
 
   function automatic logic [63:0] ref_slot_pc(input int idx, input int off);
     logic [4:0] step;
@@ -321,10 +323,10 @@ module eq_top;
           fe2ftq_s2.s3_valid = 1'b1;
           fe2ftq_s2.s3_can_skip_mask = 16'(next_rng());
           rec_wr_en   = 1'b1;
-          rec_wr_addr = FTB_REC_W'(blk_seq - 10'd1);
+          rec_wr_addr = pend_s3_id[FTB_REC_W-1:0];
           rec_wr_data = '0;
           rec_wr_data.valid = 1'b1;
-          rec_wr_data.id    = blk_seq - 10'd1;
+          rec_wr_data.id    = pend_s3_id;
           rec_wr_data.base  = sv39_pack(pend_s3_base);
         end
         pend_s3_v = 1'b0;
@@ -335,11 +337,13 @@ module eq_top;
           fe2ftq_s2.base_pc  = ref_pc0[ref_s2_ptr];
           fe2ftq_s2.pred_dir = 16'(next_rng());
           fe2ftq_s2.next_pc  = ref_pc0[ref_s2_ptr] + 64'd32;
-          fe2ftq_s2.blk_id   = blk_seq;
+          fe2ftq_s2.blk_id   = {a2_gen, ref_s2_ptr};
           pend_s3_v    = 1'b1;
+          pend_s3_id   = {a2_gen, ref_s2_ptr};
           pend_s3_base = ref_pc0[ref_s2_ptr];
-          blk_seq      = blk_seq + 10'd1;
+          if (ref_s2_ptr == 6'd63) a2_gen = a2_gen + 4'd1;
         end
+        if (do_flush || do_mispred) a2_gen = a2_gen + 4'd1;
 
         do_pd = !do_flush && !do_mispred && (pd_cnt > 0) && ((next_rng() & 3) != 0);
         do_pd_flush = do_pd && ((next_rng() & 15) == 0);
@@ -369,7 +373,10 @@ module eq_top;
           fe2ftq_pd.end_off   = eo;
           fe2ftq_pd.end_taken = et;
           fe2ftq_pd.pred_dir  = et ? (16'd1 << eo) : 16'd0;
-          if (do_pd_flush) pend_s3_v = 1'b0;
+          if (do_pd_flush) begin
+            pend_s3_v = 1'b0;
+            a2_gen    = a2_gen + 4'd1;
+          end
         end
 
         do_cm = !do_flush && !do_flush_now && !do_mispred && (cm_avail > 0) && ((next_rng() & 1) != 0);
@@ -499,8 +506,8 @@ module eq_top;
           if (rec_wr_en) ref_rec[rec_wr_addr] = rec_wr_data;
           need_rd_g = (ref_brq_n > 0);
           nrid_g    = need_rd_g ? ref_brq[ref_brq_h].blk_id[FTB_REC_W-1:0] : '0;
-          rd_conf_g = rec_wr_en && (nrid_g[0] == rec_wr_addr[0]);
-          ref_rd_v  = need_rd_g && !rd_conf_g;
+          rd_conf_g = 1'b0;
+          ref_rd_v  = need_rd_g;
         end
 
         // 2. Golden ftq_ibuf step

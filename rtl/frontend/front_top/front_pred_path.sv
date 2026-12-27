@@ -20,7 +20,8 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   input  logic                s2_sc_patch_en,
   input  logic                predecode_can_run,
   input  logic                refetch_pd,
-  // Unified FTQ-64 registered pd_ptr prediction view (from ftq_ibuf)
+  // Unified FTQ-64 registered s2_ptr & pd_ptr prediction view (from ftq_ibuf)
+  input  logic [FTQ_IDX_WIDTH-1:0] ftq_s2_idx,
   input  logic [FTQ_IDX_WIDTH-1:0] ftq_pd_idx,
   input  logic [XLEN_BITS-1:0]     ftq_pd_base_pc,
   input  logic [FETCH_WIDTH-1:0]   ftq_pd_pred_dir,
@@ -96,6 +97,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .refetch_address,
     .refetch_pd,
     .icache_read_ready          (bpu_icache_read_ready),
+    .ftq_s2_idx                 (ftq_s2_idx),
     .rf_valid, .rf_blk, .next_rf_valid, .next_rf_blk, .rf_type, .rf_pc, .rf_is_rvc,
     .pd_valid, .pd_flush, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
     .pd_nb_valid, .pd_nb_pc,

@@ -187,6 +187,7 @@ module front_top import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*; 
     .next_rf_valid(be_next_rf_valid), .next_rf_blk(be_next_rf_blk), .rf_type(be_rf_type),
     .rf_pc(be_rf_pc), .rf_is_rvc(be_rf_is_rvc),
     .bpu_icache_read_ready, .s2_wr_en, .s2_sc_patch_en, .predecode_can_run,
+    .ftq_s2_idx      (ftq2fe.s2_idx),
     .ftq_pd_idx      (ftq2fe.pd_idx),
     .ftq_pd_base_pc  (ftq2fe.pd_base_pc),
     .ftq_pd_pred_dir (ftq2fe.pd_pred_dir),

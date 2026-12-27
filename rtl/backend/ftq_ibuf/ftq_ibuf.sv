@@ -298,6 +298,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     ftq2fe.pd_at_s2_m1     = pd_at_s2_m1;
     ftq2fe.ifu_addr        = ifu_addr;
     ftq2fe.ifu_next_pc_lo  = ifu_next_pc_lo;
+    ftq2fe.s2_idx          = s2_ptr;
     ftq2fe.pd_idx          = pd_ptr;
     ftq2fe.pd_base_pc      = pd_base_pc;
     ftq2fe.pd_pred_dir     = pd_out_pred_dir;

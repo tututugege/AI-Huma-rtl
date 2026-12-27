@@ -1,4 +1,4 @@
-// Ref: front-end/BPU/BPU_pipe.h  FTB_BRQ (4-entry 1-lane T0 buffer + 2-bank 1RW u_rec + T0->T1 training register)
+// Ref: front-end/BPU/BPU_pipe.h  FTB_BRQ (A2: 1-entry T0 reg + 64-entry ftq_idx true-1R1W u_rec + T0->T1 reg)
 `default_nettype none
 
 module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*;
@@ -11,7 +11,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 `else
   input  sram_cfg_t                sram_cfg,
 `endif
-  // S3 ftb_rec single write port
+  // S3 ftb_rec single write port (indexed by ftq_idx[5:0])
   input  logic                    rec_wr_en,
   input  logic [FTB_REC_W-1:0]    rec_wr_addr,
   input  ftb_rec_t                rec_wr_data,
@@ -50,9 +50,6 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic                    t0_pop_dir
 );
 
-  localparam int BRQ_N    = 4;
-  localparam int PTR_W    = $clog2(BRQ_N);
-  localparam int CNT_W    = $clog2(BRQ_N + 1);
   localparam int REC_BITS = $bits(ftb_rec_t);
 
   typedef struct packed {
@@ -65,69 +62,33 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [FTB_VA_BITS-1:0]  target;
   } brq_ent_t;
 
-  // 4-entry 1-lane T0 buffer (absorbs 2-bank 1RW u_rec bank conflicts; 0 8-lane prefix/muxes)
-  brq_ent_t [BRQ_N-1:0] brq_q;
-  logic [PTR_W-1:0]     head_q, head_d, tail_idx;
-  logic [CNT_W-1:0]     cnt_q, cnt_d, base_cnt;
-  logic                 enq_req, enq_fire, do_pop;
+  // A2: 1-entry T0 pipeline reg + 64-entry true-1R1W u_rec (14 x sm12_2prf_64x64_wm, zero bank conflicts!)
+  logic                t0_v_q;
+  brq_ent_t            t0_ent_q;
+  logic                enq_req, do_pop;
+  logic [REC_BITS-1:0] rec_rd_raw;
 
-  logic [FTB_REC_W-1:0] next_rec_id;
-  logic [REC_BITS-1:0]  rec_rd_raw;
-  logic [REC_BITS-1:0]  bk_rdata [2];
-  logic                 head_rd_v_q, head_rd_v_d;
-  logic                 head_rd_bk_q, head_rd_bk_d;
-  logic                 need_rd, rd_bk, wr_bk, rd_conflict, rd_fire;
+  assign enq_req = train_valid && (train_br_type != BR_NONCTL);
+  assign do_pop  = t0_v_q;
 
-  assign enq_req  = train_valid && (train_br_type != BR_NONCTL);
-  assign do_pop   = (cnt_q != '0) && head_rd_v_q;
-  assign head_d   = head_q + PTR_W'(do_pop);
-  assign base_cnt = cnt_q - CNT_W'(do_pop);
-  assign enq_fire = enq_req && (base_cnt < CNT_W'(BRQ_N));
-  assign tail_idx = head_d + PTR_W'(base_cnt);
-  assign cnt_d    = base_cnt + CNT_W'(enq_fire);
-
-  // Next cycle's u_rec pre-read address
-  always_comb begin
-    if (!do_pop && (cnt_q != '0))
-      next_rec_id = brq_q[head_q].blk_id[FTB_REC_W-1:0];
-    else if (do_pop && (cnt_q > CNT_W'(1)))
-      next_rec_id = brq_q[head_q + PTR_W'(1)].blk_id[FTB_REC_W-1:0];
-    else
-      next_rec_id = train_blk_id[FTB_REC_W-1:0];
-  end
-  assign need_rd      = (cnt_d != '0);
-  assign rd_bk        = next_rec_id[0];
-  assign wr_bk        = rec_wr_addr[0];
-  assign rd_conflict  = rec_wr_en && (rd_bk == wr_bk);
-  assign rd_fire      = need_rd && !rd_conflict;
-  assign head_rd_v_d  = rd_fire;
-  assign head_rd_bk_d = rd_bk;
-
-  // Even/odd 2-bank pure single-port 1RW SRAM (2 x 256 x REC_BITS), write-priority on S3 rec_wr_en.
-  for (genvar b = 0; b < 2; b++) begin : g_rec_bk
-    logic                 bk_we, bk_re, bk_en;
-    logic [FTB_REC_W-2:0] bk_addr;
-    assign bk_we   = rec_wr_en && (wr_bk == 1'(b));
-    assign bk_re   = rd_fire && (rd_bk == 1'(b));
-    assign bk_en   = bk_we || bk_re;
-    assign bk_addr = bk_we ? rec_wr_addr[FTB_REC_W-1:1] : next_rec_id[FTB_REC_W-1:1];
-    ttg_sram_1rw #(
-      .DEPTH      (FTB_REC_N / 2),
-      .WIDTH      (REC_BITS),
-      .MASK_W     (1),
-      .TAG        ("BPU_FTB_REC")
-    ) u_rec_bk (
-      .clk  (clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr),
-      .en   (bk_en),
-      .we   (bk_we),
-      .addr (bk_addr),
-      .wdata(REC_BITS'(rec_wr_data)),
-      .wmask(1'b1),
-      .rdata(bk_rdata[b]),
-      .sram_cfg(sram_cfg)
-    );
-  end
-  assign rec_rd_raw = head_rd_bk_q ? bk_rdata[1] : bk_rdata[0];
+  ttg_sram_1r1w #(
+    .DEPTH      (FTB_REC_N),
+    .WIDTH      (REC_BITS),
+    .MASK_W     (1),
+    .TAG        ("BPU_FTB_REC")
+  ) u_rec (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .rst_sw_addr(rst_sw_addr),
+    .re         (enq_req),
+    .raddr      (train_blk_id[FTB_REC_W-1:0]),
+    .rdata      (rec_rd_raw),
+    .we         (rec_wr_en),
+    .waddr      (rec_wr_addr),
+    .wdata      (REC_BITS'(rec_wr_data)),
+    .wmask      (1'b1),
+    .sram_cfg   (sram_cfg)
+  );
 
   // ---- Stage T0 decode -> Stage T1 pipeline registers ----
   logic                 carried, in_blk, t1_v_d;
@@ -148,7 +109,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     logic [FTB_VA_BITS-1:0] q_pc_p1;
     logic [10:0]            diff11;
     logic                   same_page, in_page_rng;
-    q_head      = brq_q[head_q];
+    q_head      = t0_ent_q;
     rc          = ftb_rec_t'(rec_rd_raw);
     q_pc_p1     = q_head.pc + FTB_VA_BITS'(1);
     carried     = (rc.base == q_pc_p1) &&
@@ -205,19 +166,13 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      head_q         <= '0;
-      cnt_q          <= '0;
-      head_rd_v_q    <= 1'b0;
-      head_rd_bk_q   <= 1'b0;
+      t0_v_q         <= 1'b0;
       train_t1_v_q   <= 1'b0;
       train_t1_br_q  <= '0;
       train_t1_pre_q <= '0;
       train_t1_pc_q  <= '0;
     end else begin
-      head_q       <= head_d;
-      cnt_q        <= cnt_d;
-      head_rd_v_q  <= head_rd_v_d;
-      head_rd_bk_q <= head_rd_bk_d;
+      t0_v_q       <= enq_req;
       train_t1_v_q <= t1_v_d;
       if (do_pop) begin
         train_t1_br_q  <= t1_br_d;
@@ -225,25 +180,27 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
         train_t1_pc_q  <= q_head.pc;
       end
     end
-    if (rst_n && enq_fire) brq_q[tail_idx] <= enq_ent;
-    if (!rst_n)            train_t1_rc_q <= '0;
-    else if (do_pop)       train_t1_rc_q <= rc;
+    if (rst_n && enq_req) t0_ent_q      <= enq_ent;
+    if (!rst_n)           train_t1_rc_q <= '0;
+    else if (do_pop)      train_t1_rc_q <= rc;
   end
 
 `ifndef SYNTHESIS
-  if (REC_BITS > 980) begin : g_rec_bits_err
-    $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 980b (7 x 256x140 budget)", REC_BITS);
+  if (REC_BITS > 896) begin : g_rec_bits_err
+    $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 896b (14 x 2prf_64x64_wm budget)", REC_BITS);
   end
   logic [FTB_REC_W-1:0] dbg_rec_id_q;
   always_ff @(posedge clk) begin
-    if (!rst_n)        dbg_rec_id_q <= '0;
-    else if (rd_fire)  dbg_rec_id_q <= next_rec_id;
+    if (!rst_n)       dbg_rec_id_q <= '0;
+    else if (enq_req) dbg_rec_id_q <= train_blk_id[FTB_REC_W-1:0];
   end
   always_ff @(posedge clk) begin
     if (rst_n && do_pop && (dbg_rec_id_q != q_head.blk_id[FTB_REC_W-1:0]))
       $error("bpu_ftb_brq: u_rec pre-launch mismatch latched=%0h actual=%0h",
              dbg_rec_id_q, q_head.blk_id[FTB_REC_W-1:0]);
   end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(rec_wr_en && enq_req && (rec_wr_addr == train_blk_id[FTB_REC_W-1:0])));
 `endif
 
 endmodule

@@ -8,7 +8,7 @@
 //   2 cycles with 0 extra read latency: data_lat=3).
 // - Decoupled S0 arbitration: reads registered *_q state only with conservative credits & evict_set_haz_q,
 //   evaluates all 5 candidates in parallel with flat 5:1 priority mux; BYPASS_RD refill routed via S0->S1->S2.
-// - 16-entry ring-buffer r_out_q with single-level parallel waiter write; registered *_cnt_q & AR/AW exported.
+// - 8-entry ring-buffer r_out_q with single-level parallel waiter write; registered *_cnt_q & AR/AW exported.
 module l2_bank
   import l2_pkg::*;
   import ttg_sram_pkg::*;
@@ -218,10 +218,15 @@ module l2_bank
   logic [3:0]            pf_cnt_q;
   logic [L2_PFQ_N-1:0]   pf_valid_q;
 
-  l2_rout_t              rout_q_q [L2_ROUT_N];
-  logic [3:0]            rout_head_q, rout_tail_q;
-  logic [L2_ROUT_N-1:0]  rout_head_oh_q;
-  logic [4:0]            rout_cnt_q;
+  // A3: 8-entry r_out_q ring buffer per bank (0.00% IPC delta; -16,576 FFs across 4 banks)
+  localparam int BANK_ROUT_N  = (L2_ROUT_N >= 8) ? 8 : L2_ROUT_N;
+  localparam int BANK_ROUT_W  = $clog2(BANK_ROUT_N);
+  localparam int BANK_ROUT_CW = $clog2(BANK_ROUT_N + 1);
+
+  l2_rout_t                  rout_q_q [BANK_ROUT_N];
+  logic [BANK_ROUT_W-1:0]    rout_head_q, rout_tail_q;
+  logic [BANK_ROUT_N-1:0]    rout_head_oh_q;
+  logic [BANK_ROUT_CW-1:0]   rout_cnt_q;
 
   // Pipelines, registered 1-entry tag_wr_q, 2-cycle Data read-hold & 3-cycle dirty eviction
   tag_pipe_t                  s1_q, s2_q;
@@ -257,18 +262,18 @@ module l2_bank
   localparam int WR_CTRL_BITS = $bits(wr_ctrl_t);
   localparam int PF_REQ_BITS  = $bits(l2_pf_req_t);
 
-  logic [ROUT_BITS-1:0] rout_q_bits [L2_ROUT_N];
+  logic [ROUT_BITS-1:0] rout_q_bits [BANK_ROUT_N];
   logic [ROUT_BITS-1:0] rout_head_bits;
-  for (genvar i = 0; i < L2_ROUT_N; i++) begin : g_rout_bits
+  for (genvar i = 0; i < BANK_ROUT_N; i++) begin : g_rout_bits
     assign rout_q_bits[i] = rout_q_q[i];
   end
-  ttg_onehot_mux #(.N(L2_ROUT_N), .W(ROUT_BITS)) u_rout_head_mux (
+  ttg_onehot_mux #(.N(BANK_ROUT_N), .W(ROUT_BITS)) u_rout_head_mux (
     .sel  (rout_head_oh_q),
     .data (rout_q_bits),
     .out  (rout_head_bits)
   );
 
-  assign rout_valid    = (rout_cnt_q != 5'd0);
+  assign rout_valid    = (rout_cnt_q != '0);
   assign rout_head     = l2_rout_t'(rout_head_bits);
   assign wr_q_cnt_p    = wr_cnt_q;
   assign ptw_q_cnt_p   = ptw_cnt_q;
@@ -868,36 +873,36 @@ module l2_bank
   // =========================================================================
   // Ring-Buffer r_out_q Next State (Step 1 pop + dp2_q + Step 3 refill waiters)
   // =========================================================================
-  l2_rout_t             rout_d [L2_ROUT_N];
-  logic [3:0]           rout_head_d, rout_tail_d;
-  logic [L2_ROUT_N-1:0] rout_head_oh_d;
-  logic [4:0]           rout_cnt_d;
+  l2_rout_t                rout_d [BANK_ROUT_N];
+  logic [BANK_ROUT_W-1:0]  rout_head_d, rout_tail_d;
+  logic [BANK_ROUT_N-1:0]  rout_head_oh_d;
+  logic [BANK_ROUT_CW-1:0] rout_cnt_d;
 
   always_comb begin
-    logic         do_pop;
-    logic [3:0]   base_ref;
-    logic [4:0]   push_cnt;
-    logic [511:0] dp2_data_eff;
+    logic                    do_pop;
+    logic [BANK_ROUT_W-1:0]  base_ref;
+    logic [BANK_ROUT_CW-1:0] push_cnt;
+    logic [511:0]            dp2_data_eff;
 
-    do_pop       = egress_pop && (rout_cnt_q != 5'd0);
-    base_ref     = rout_tail_q + {3'd0, dp2_q.v};
-    push_cnt     = {4'd0, dp2_q.v} + (s3_refill_push_v ? {1'b0, s3_refill_wcnt} : 5'd0);
+    do_pop       = egress_pop && (rout_cnt_q != '0);
+    base_ref     = rout_tail_q + BANK_ROUT_W'(dp2_q.v);
+    push_cnt     = BANK_ROUT_CW'(dp2_q.v) + (s3_refill_push_v ? BANK_ROUT_CW'(s3_refill_wcnt) : '0);
     dp2_data_eff = dp2_q.is_bypass ? (dp2_q.data >> {dp2_q.addr_off, 3'b000}) : dp2_q.data;
 
-    rout_head_d    = do_pop ? (rout_head_q + 4'd1) : rout_head_q;
-    rout_head_oh_d = do_pop ? {rout_head_oh_q[L2_ROUT_N-2:0], rout_head_oh_q[L2_ROUT_N-1]} : rout_head_oh_q;
-    rout_tail_d    = rout_tail_q + push_cnt[3:0];
-    rout_cnt_d     = rout_cnt_q - {4'd0, do_pop} + push_cnt;
+    rout_head_d    = do_pop ? (rout_head_q + BANK_ROUT_W'(1)) : rout_head_q;
+    rout_head_oh_d = do_pop ? {rout_head_oh_q[BANK_ROUT_N-2:0], rout_head_oh_q[BANK_ROUT_N-1]} : rout_head_oh_q;
+    rout_tail_d    = rout_tail_q + push_cnt[BANK_ROUT_W-1:0];
+    rout_cnt_d     = rout_cnt_q - BANK_ROUT_CW'(do_pop) + push_cnt;
 
-    for (int i = 0; i < L2_ROUT_N; i++) begin
-      logic [3:0] rel;
+    for (int i = 0; i < BANK_ROUT_N; i++) begin
+      logic [BANK_ROUT_W-1:0] rel;
       rout_d[i] = rout_q_q[i];
-      rel       = 4'(i) - base_ref;
-      if (dp2_q.v && (4'(i) == rout_tail_q)) begin
+      rel       = BANK_ROUT_W'(i) - base_ref;
+      if (dp2_q.v && (BANK_ROUT_W'(i) == rout_tail_q)) begin
         rout_d[i] = '{master: dp2_q.master, id: dp2_q.id, data: dp2_data_eff};
-      end else if (s3_refill_push_v && (rel < s3_refill_wcnt)) begin
-        rout_d[i] = '{master: s3_refill_wmaster[rel[2:0]],
-                      id: s3_refill_wid[rel[2:0]],
+      end else if (s3_refill_push_v && (4'(rel) < s3_refill_wcnt)) begin
+        rout_d[i] = '{master: s3_refill_wmaster[rel],
+                      id: s3_refill_wid[rel],
                       data: s3_refill_data};
       end
     end
@@ -982,7 +987,7 @@ module l2_bank
     free_vqd_c  = {2'd0, fv_lo} + {2'd0, fv_hi};
 
     // Balanced 2-level 5-bit adder tree for used_rout_c
-    rout_base_c = rout_cnt_q + {3'd0, dp_rout_cnt_q};
+    rout_base_c = 5'(rout_cnt_q) + {3'd0, dp_rout_cnt_q};
     tp_rout_c   = s1_rout + s2_rout;
     used_rout_c = rout_base_c + tp_rout_c;
 
@@ -991,7 +996,7 @@ module l2_bank
     mshr_ok_rd  = (free_mshr_c >= (tp_mshr_c + 4'(1 + L2_PTW_RES)));
     mshr_ok_pf  = (free_mshr_c >= (tp_mshr_c + 4'(1 + L2_PF_RES + L2_PTW_RES)));
     vqd_has_1   = (free_vqd_c  > tp_vqd_c);
-    rout_has_1  = !used_rout_c[4];
+    rout_has_1  = (used_rout_c < 5'(BANK_ROUT_N));
     pf_inf_ok   = ((inf_pf_c + tp_pf_c) < 4'(L2_PF_MAX_INF));
   end
 
@@ -1052,7 +1057,7 @@ module l2_bank
     for (int i = 0; i < L2_MSHR_N; i++) begin
       logic [4:0] rout_lim_i;
       logic       rout_ok_i;
-      rout_lim_i  = 5'(L2_ROUT_N) - {1'b0, mshr_q[i].waiter_cnt};
+      rout_lim_i  = 5'(BANK_ROUT_N) - {1'b0, mshr_q[i].waiter_cnt};
       rout_ok_i   = (mshr_q[i].waiter_cnt == 4'd0) || (used_rout_c <= rout_lim_i);
       ref_ok_v[i] = tag_avail && (mshr_q[i].state == MS_WAIT_REFILL) && !mshr_q[i].stale_drop &&
                     !mshr_in_pipe_v[i] && rout_ok_i &&
@@ -1622,10 +1627,10 @@ module l2_bank
       pf_tail_q       <= 3'd0;
       pf_cnt_q        <= 4'd0;
       pf_valid_q      <= '0;
-      rout_head_q     <= 4'd0;
-      rout_head_oh_q  <= {{(L2_ROUT_N-1){1'b0}}, 1'b1};
-      rout_tail_q     <= 4'd0;
-      rout_cnt_q      <= 5'd0;
+      rout_head_q     <= '0;
+      rout_head_oh_q  <= {{(BANK_ROUT_N-1){1'b0}}, 1'b1};
+      rout_tail_q     <= '0;
+      rout_cnt_q      <= '0;
       s1_q            <= '0;
       s2_q            <= '0;
       s1_hold_v_q     <= 1'b0;
@@ -1706,7 +1711,9 @@ module l2_bank
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot(pf_head_oh_q) && (pf_head_oh_q == (L2_PFQ_N'(1) << pf_head_q)));
   assert property (@(posedge clk) disable iff (!rst_n)
-    $onehot(rout_head_oh_q) && (rout_head_oh_q == (L2_ROUT_N'(1) << rout_head_q)));
+    $onehot(rout_head_oh_q) && (rout_head_oh_q == (BANK_ROUT_N'(1) << rout_head_q)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    rout_cnt_q <= BANK_ROUT_CW'(BANK_ROUT_N));
   assert property (@(posedge clk) disable iff (!rst_n)
     (rd_cnt_q != 4'd0) |-> (rd_front_q == rd_q_q[rd_head_q]));
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -1745,7 +1752,7 @@ module l2_bank
     for (int i = 0; i < L2_RDQ_N;  i++) rd_q_q[i]      <= rd_d[i];
     for (int i = 0; i < L2_WRQ_N;  i++) wr_q_q[i]      <= wr_d[i];
     for (int i = 0; i < L2_PFQ_N;  i++) pf_q_q[i]      <= pf_d[i];
-    for (int i = 0; i < L2_ROUT_N; i++) rout_q_q[i]    <= rout_d[i];
+    for (int i = 0; i < BANK_ROUT_N; i++) rout_q_q[i] <= rout_d[i];
     for (int i = 0; i < L2_MSHR_N; i++) mshr_data_q[i] <= mshr_data_d[i];
     for (int i = 0; i < L2_VQD_N;  i++) begin
       vqd_wdata_q[i] <= vqd_wdata_d[i];

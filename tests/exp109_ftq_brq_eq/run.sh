@@ -19,6 +19,7 @@ COMMON_SRCS=(
   "$ROOT/rtl/common/ttg_cfg_pkg.sv"
   "$ROOT/rtl/common/sram/ttg_sram_pkg.sv"
   "$ROOT/rtl/common/sram/ttg_sram_1rw.sv"
+  "$ROOT/rtl/common/sram/ttg_sram_1r1w.sv"
   "$ROOT/rtl/common/ttg_popcount.sv"
   "$ROOT/rtl/common/ttg_onehot_mux.sv"
   "$ROOT/rtl/common/ttg_first_set.sv"
@@ -89,9 +90,9 @@ M3="$BUILD/mut3"; rm -rf "$M3" && cp -a "$FTQ" "$M3"
 sed -i 's/need_train_mask_q\[trap_idx\] & lower_mask_of(trap_off)/need_train_mask_q[trap_idx]/' "$M3/ftq_bpu.sv"
 run_case mut3 10000 "--assert --x-initial unique" "$M3" "$BRQ" 1
 
-echo "=== [6/6] FAULT_INJ_BRQ_CONFLICT ==="
+echo "=== [6/6] FAULT_INJ_BRQ_RADDR ==="
 M4="$BUILD/bpu_ftb_brq_mut.sv"; cp "$BRQ" "$M4"
-sed -i 's/assign rd_conflict  = rec_wr_en && (rd_bk == wr_bk);/assign rd_conflict  = 1'\''b0;/' "$M4"
+sed -i 's/\.raddr      (train_blk_id\[FTB_REC_W-1:0\])/\.raddr      (FTB_REC_W'\''(0))/' "$M4"
 run_case mut4 10000 "--assert --x-initial unique" "$FTQ" "$M4" 1
 
 echo "ALL 6/6 EXP-109 EQ & FAULT-INJECTION CASES PASSED!"

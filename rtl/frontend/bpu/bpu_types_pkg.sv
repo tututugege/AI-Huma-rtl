@@ -28,10 +28,10 @@ package bpu_types_pkg;
   localparam int EX_TAGE_URST   = 11;
   localparam int FTB_ITT_N     = 512;
   localparam int FTB_ITT_IDX_W = $clog2(FTB_ITT_N);         // 9
-  localparam int FTB_REC_N     = 512;
-  localparam int FTB_REC_W     = 9;
-  localparam int FTB_RF_REC_N  = 256;
-  localparam int FTB_RF_REC_W  = 8;
+  localparam int FTB_REC_N     = FTQ_SIZE;                  // 64 (A2: direct ftq_idx[5:0] 1R1W 2prf_64x64_wm)
+  localparam int FTB_REC_W     = FTQ_IDX_WIDTH;             // 6
+  localparam int FTB_RF_REC_N  = FTQ_SIZE;                  // 64 (A2: direct ftq_idx[5:0] 1RW hsrf_64x64_wm)
+  localparam int FTB_RF_REC_W  = FTQ_IDX_WIDTH;             // 6
   localparam int FTB_BLK_ID_W  = T_IDX_W;
   localparam logic [3:0] FTB_USE_ALT_INIT = 4'd7;
   localparam logic [3:0] FTB_USE_ALT_THR  = 4'd8;
