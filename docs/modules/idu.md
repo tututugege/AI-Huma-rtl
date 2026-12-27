@@ -34,7 +34,7 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 | 译码类别 | 44 类（含"非法"） | `idu_ctrl_decode` 的 `NCLS = 44`（新增 `CLS_FP_FLI` 支持 `Zfa` 无源寄存器浮点常量加载 `fli.{s,d}`） |
 | 常量表 ROM 行宽 | 21 位 | `ROMW` |
 | F/D | 总是开 | 无开关 |
-| 已知 CSR | 39 个 | `NUM_KNOWN_CSR`（原 28 个 + `menvcfg`/`senvcfg`/`stimecmp`/`mcounteren`/`scounteren`/`mcountinhibit`/`mcycle`/`minstret`/`cycle`/`time`/`instret`）；不在表里的 CSR 访问译成 NOP 并标为非法指令（`CLS_CSR_NOP`，`csr_illegal` 恒为 1） |
+| 已知 CSR | 基础 39 个 + `Zihpm`/`Sscofpmf` 区间译码 | `NUM_KNOWN_CSR = 39`（原 28 个 + 11 个轻量扩展）叠加区间译码覆盖 `mhpmevent3..31`（`0x323..0x33F`）、`mhpmcounter3..31`（`0xB03..0xB1F`）、`hpmcounter3..31`（`0xC03..0xC1F`）与 `scountovf`（`0xDA0`）；其余未知 CSR 访问译成 NOP 并标为非法指令（`CLS_CSR_NOP`，`csr_illegal` 恒为 1） |
 
 ## 3. 接口
 

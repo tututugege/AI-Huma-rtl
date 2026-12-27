@@ -3,7 +3,7 @@ module: csr
 area: backend
 rtl: rtl/backend/csr
 model: trace-model Csr.cpp、include/Csr.h（类 `Csr`，全局 `csr_state()`）。它不是调度单元：没有 comb 阶段，只有时钟沿的 `seq`；状态视图、读口和"本拍提交的陷入 / xRET 目标"（`trap_out`）都是寄存器的函数
-status: 整核周期与模型逐个相等（fm_gate.sh 77/77，周期对 scripts/ref_cycles.txt）
+status: 整核周期与模型逐个相等（Batch A `Zihpm(N=8)+Sscofpmf` 已合入；`fm_gate.sh` 92/92 0 周期差，`check_csr_consistency` 32/32 PASS，`zihpm_sscofpmf_test` 7/7 三仓一致）
 depth: 29 层（csr，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;map"`，生成门代理，见第 6 节）
 ---
 
@@ -30,12 +30,12 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 
 ## 2. 配置（`csr_pkg` / `ttg_cfg_pkg`，现行默认）
 
-- 存储的寄存器 `NREG = 28`（`csr_pkg::R_*`）：原有 19 个寄存器（`mtvec`..`fcsr`）+ RVA22/23 轻量扩展包新增 9 个寄存位：`menvcfg`（`0x30A`，仅 STCE bit63 | FIOM bit0）、`senvcfg`（`0x10A`，FIOM bit0）、`stimecmp`（`0x14D`，64b）、`mcounteren`（`0x306`，`[2:0]`）、`scounteren`（`0x106`，`[2:0]`）、`mcountinhibit`（`0x320`，IR bit2 | CY bit0）、`mcycle`（`0xB00`，64b）、`minstret`（`0xB02`，64b）以及 1 拍寄存的 `mtime` 镜像 `R_MTIME`（用于 `time` CSR `0xC01` 只读视图与纯 FF-to-FF `stip_hw_q` 比较）。`sstatus`、`sie`、`sip` 是视图，不存储。模型 `CSR_NUM = 30`；
-- CSR 号表 `NENT = 39`（`ENT_ADDR`）：原 28 项 + 新增 11 项（`menvcfg`/`senvcfg`/`stimecmp`/`mcounteren`/`scounteren`/`mcountinhibit`/`mcycle`/`minstret` 及 U 态只读别名 `cycle=0xC00`/`time=0xC01`/`instret=0xC02`，只读别名 `ENT_WMASK = ZERO_MASK`）；
+- 存储的寄存器 `NREG = 28`（`csr_pkg::R_*`）+ 独立子模块 `csr_hpm.sv`（`HPM_NUM = 8` 组 `mhpmevent3..10` / `mhpmcounter3..10`）：原有 19 个寄存器（`mtvec`..`fcsr`）+ RVA22/23 轻量扩展包新增 9 个寄存位：`menvcfg`（`0x30A`，仅 STCE bit63 | FIOM bit0）、`senvcfg`（`0x10A`，FIOM bit0）、`stimecmp`（`0x14D`，64b）、`mcounteren`（`0x306`，`[10:0]`，掩码 `0x7FF`）、`scounteren`（`0x106`，`[10:0]`，掩码 `0x7FF`）、`mcountinhibit`（`0x320`，bits 0, 2..10，掩码 `0x7FD`）、`mcycle`（`0xB00`，64b）、`minstret`（`0xB02`，64b）以及 1 拍寄存的 `mtime` 镜像 `R_MTIME`（用于 `time` CSR `0xC01` 只读视图与纯 FF-to-FF `stip_hw_q` 比较）。`sstatus`、`sie`、`sip`、`scountovf`、`hpmcounter3..10` 是视图，不单独存表；
+- 基础 CSR 号表 `NENT = 39`（`ENT_ADDR`）+ `csr_hpm.sv` 区间译码（`mhpmevent3..31` / `mhpmcounter3..31` / `hpmcounter3..31` / `scountovf`，其中 `3..10` 为物理计数器、`11..31` WARL-0）；
 - **Sstc（`stimecmp` / `menvcfg.STCE`）与零时序退化比较器**：`clint_mtime[63:0]` 进 `csr_regfile` 后立即打 1 拍进入 `regs_q[R_MTIME]`，再在 `csr_regfile` 内以纯 FF-to-FF 比较 `stip_hw_q <= (regs_q[R_MTIME] >= regs_q[R_STIMECMP])`（0 边界组合延迟，不增加 `csr_irq → csr2rob_interrupt_req` 延迟）。当 `menvcfg.STCE == 1` 时，`regs[R_MIP][MIP_STIP]` 由 `stip_hw_q` 驱动、`mip` 写掩码屏蔽 bit5（对软件只读），且写 `menvcfg.STCE = 1` 同步清零软件位 `regs_q[R_MIP][MIP_STIP]`（100% 对齐 Spike/Sstc 规范）；
-- **Zicntr（`mcycle`/`minstret`）拆分进位选择增量器**：`mcycle` 每拍在 `!mcountinhibit[0]` 且无提交写时加 1（纯 FF-to-FF）；`minstret` 接收 ROB 输出的 4-bit `rob2csr_retire_cnt`（`0..8`），采用低 4 位加法 + 纯 FF 预计算高 60 位 `+1` 进位选择（`minstret_hi_p1`）实现 0 拍延迟更新，确保 `rob2csr_retire_cnt → minstret_q` 仅 4b 加 + MUX2 深度（避免 64b 进位链拖累 `csr` 时序）；提交写 `mcycle`/`minstret` 覆盖当拍自增；
+- **Zicntr（`mcycle`/`minstret`）与 `Zihpm(N=8)+Sscofpmf` 拆分进位选择增量器**：`mcycle` 每拍在 `!mcountinhibit[0]` 且无提交写时加 1（纯 FF-to-FF）；`minstret` 接收 ROB 输出的 4-bit `rob2csr_retire_cnt`（`0..8`），采用低 4 位加法 + 纯 FF 预计算高 60 位 `+1` 进位选择（`minstret_hi_p1`）实现 0 拍延迟更新，确保 `rob2csr_retire_cnt → minstret_q` 仅 4b 加 + MUX2 深度（避免 64b 进位链拖累 `csr` 时序）；提交写 `mcycle`/`minstret` 覆盖当拍自增；`csr_hpm.sv` 对 8 个物理事件计数器复用低 4 位加法 + 8×8b 进位选择增量器并生成 `OF` 位与 `LCOFI`（`mip[13]`）脉冲；
 - 复位值：`misa = 0x8000000000141103`（`MXL = 2`，A、B、I、M、S、U）加 F、D（`0x28`，F/D 总是有）加 C（`RVC_ENABLE`，`0x4`）；`mstatus = 0xA00000000`（`UXL = SXL = 2`）；特权级 M；其他 0；
-- `mstatus` 写掩码 `0x007E79AA`（剔除只读 `XS[16:15]` 及 N 扩展遗留 `UPIE/UIE`，对齐原生 Spike），`sstatus` 读掩码 `0x3000C6122`（叠加派生 SD 位后为 `0x80000002000C6122`）、写掩码 `0x000C6122`；`mie` 写掩码 `0xAAA`、`mip` 写掩码收紧为 `0x222`（D11，`MSIP/MTIP/MEIP` 对软件只读）、`mideleg` 和 `sie` 视图 `0x222`，`sip` 只能写 `SSIP`（`0x2`）；`medeleg` 写掩码 `0x000000000000B3FE`（D10）；`misa` / `mhartid` 写掩码 `'0`（D02/D03）；`mepc` / `sepc` 写掩码按 `RVC_ENABLE` 清 bit0 或 `[1:0]`（D04）；`mtvec` / `stvec` 写掩码 `~64'd2`（D15，`MODE 2→0, 3→1`）；写 `mstatus` 时 `MPP == 2'b10` 强制回退 `2'b00 (U)`（D14）；
+- `mstatus` 写掩码 `0x007E79AA`（剔除只读 `XS[16:15]` 及 N 扩展遗留 `UPIE/UIE`，对齐原生 Spike），`sstatus` 读掩码 `0x3000C6122`（叠加派生 SD 位后为 `0x80000002000C6122`）、写掩码 `0x000C6122`；`mie` 写掩码 `0x2AAA`、`mip` 写掩码 `0x2222`（含 `LCOFIP` bit13，`MSIP/MTIP/MEIP` 对软件只读）、`mideleg` 和 `sie` 视图 `0x2222`，`sip` 写掩码 `0x2002`（`SSIP` + `LCOFIP`）；`medeleg` 写掩码 `0x000000000000B3FE`（D10）；`misa` / `mhartid` 写掩码 `'0`（D02/D03）；`mepc` / `sepc` 写掩码按 `RVC_ENABLE` 清 bit0 或 `[1:0]`（D04）；`mtvec` / `stvec` 写掩码 `~64'd2`（D15，`MODE 2→0, 3→1`）；写 `mstatus` 时 `MPP == 2'b10` 强制回退 `2'b00 (U)`（D14）；
 - `satp`：只实现 Bare（0）和 Sv39（8），写其他模式无效；
 - 中断（D12/D16/D17）：三类（软件、定时器、外部），`mip` 中 M 级位 3、7、11，S 级位 1、5、9。`mip.SEIP` 在 `csr_regfile` 中拆分为软件写位 `regs_q[R_MIP][9]`（`seip_sw`）与外部线寄存位 `seip_ext_q`（`inj_supervisor_external` 更新）：对外读口（`csr2exe_rdata`）与中断判定（`csr_irq`）看到逻辑或 `seip_sw | seip_ext_q`，而 `csr_wbuf` 的 `csrrs`/`csrrc` 读改写基值口（`u_read_pending`）仅读 `seip_sw`（避免外部线拉高时 `csrrs mip, SSIP` 错误锁存 `seip_sw`；外部线拉低不擦除 `seip_sw`）。未委托（`mideleg[bit]==0`）的 S 级中断交 M 态处理；严格中断优先级 `MEI(11) > MSI(3) > MTI(7) > SEI(9) > SSI(1) > STI(5)`。
 
@@ -132,7 +132,7 @@ CSR 文件（控制和状态寄存器）、当前特权级、待处理中断的�
 - **未知 CSR 号**：模型遇到未知号或 `time / timeh` 直接中止；RTL 读 0、写没有命中项即无效；
 - **cause 优先级**：模型 M 级里 `ebreak` 断点在"非法指令"之前，RTL 的 `csr_trap_class` 把非法指令排在断点前面（S 级同样）；同一条指令不会同时带这两个标志，所以实际无差别，本文没有从 ROB 一侧证明不会同时出现；
 - **断点异常总是开**：ROB 把 `ebreak` 报成断点异常（cause 3，`mtval = pc`，`rob_trap_ctrl`），没有开关；
-- **PMU**：`csr_pkg::ENT_ADDR` 里没有计数器 CSR；`core_top.sv` 的注释说 PMU 计数器还没有接到 CSR。
+- **PMU / HPM CSR**：Batch A 已通过 `csr_hpm.sv` 将 `core_top` `u_pmu_ev` 的 20 个硬件性能事件增量经 `back_top` 接入 CSR，实现 `Zihpm(N=8)`（`mhpmevent3..10`/`mhpmcounter3..10`/`hpmcounter3..10`）与 `Sscofpmf`（`scountovf` + `LCOFI` #13），`11..31` 保持 WARL-0；独立外挂模块 `pmu.sv` 仅保留作单模块随机对照与 PMU 离线分析参考。
 
 RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 

@@ -10,7 +10,7 @@ depth: 12nm 商用工艺 1.5 GHz (`0.667 ns`, `ULVT=0`, `real` SRAM, `TEST1=0/RM
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
 
 > **2026-12-26 批次 C 合批（`S1a` + `E1-V2.4`：`u_ah_ex_tage` Folded 2-Slot 2-Bank WW `24×1024×32_wm` + EXP-118 `bk54 + full_wbp` + EXP-122 流水化 `AAT-Lite` S2→S3→S4 + `16×2w rf_b0_cache`）**：
-> - **`S1a`（`u_ah_ex_tage` Folded 2-Slot + 2-Bank 逐表 Write-Wins）**：主 3-block ahead 方向预测器由 `48 × 512×72_wm`（`301.63k µm²`）重构为 **Folded 2-Slot（`BPU_EX_TAGE_SLOTS = 2`）+ 2-Bank Write-Wins（`BPU_EX_TAGE_BANKS = 2`）**，精确映射 **`24 × sm12_hssram_1024x32_wm`**（单块净省 **`−149.86k µm² / −49.7%`**，`bpu` `126 → 102` 宏、`core_tile` `279 → 255` 宏、全片 `423 → 399` 宏）；4 逻辑槽映射到 2 物理槽 `phys_sl = (k & 1) ^ path_bit` + 槽 2/3 翻转 `tag[10]`（编译期常数，0 额外逻辑级数），`bpu_aat_s3`/`pack_aat_s2_ah` 同步收紧为 2 物理槽（`aat_s3_ah_t` `869b → 533b`，`bpu.sv` 额外再省 `−672` FF + `−816` FF），`bpu.sv` 全部 `ah_bank_req0/1`（含 `rf_ck`/`rf_ar` 并行路径）参数化为 `AH_TAGE_BK_W = 1`。
+> - **`S1a`（`u_ah_ex_tage` Folded 2-Slot + 2-Bank 逐表 Write-Wins）**：主 3-block ahead 方向预测器由 `48 × 512×72_wm`（`301.63k µm²`）重构为 **Folded 2-Slot（`BPU_EX_TAGE_SLOTS = 2`）+ 2-Bank Write-Wins（`BPU_EX_TAGE_BANKS = 2`）**，精确映射 **`24 × 1024×32_wm`** 1RW SRAM（单块净省 **`−149.86k µm² / −49.7%`**，`bpu` `126 → 102` 宏、`core_tile` `279 → 255` 宏、全片 `423 → 399` 宏）；4 逻辑槽映射到 2 物理槽 `phys_sl = (k & 1) ^ path_bit` + 槽 2/3 翻转 `tag[10]`（编译期常数，0 额外逻辑级数），`bpu_aat_s3`/`pack_aat_s2_ah` 同步收紧为 2 物理槽（`aat_s3_ah_t` `869b → 533b`，`bpu.sv` 额外再省 `−672` FF + `−816` FF），`bpu.sv` 全部 `ah_bank_req0/1`（含 `rf_ck`/`rf_ar` 并行路径）参数化为 `AH_TAGE_BK_W = 1`。
 > - **`E1-V2.4` 4 刀时序重构 + FF 瘦身（WNS `−0.3483 ns` 反超 `W8-B −0.3599 ns` `+11.6 ps`、DRC `0/0`、+0 宏）**：
 >   - **刀 #1**：拆 `bpu_aat_s2.sv`（S2 复用 `s2_in_rng`/`s2_slot_hbits` + 8 路 AFTB 匹配 + tag 预计算，锁 `243b aat_s3_q` + `533b s3_ah_m1_q`）与 `bpu_aat_s3.sv`（S3 直算 1b `aat_ex_tage_dir` [支持 `S1a` `tag_msb_inv`] + 1 级 `a_before` `a_win` + 独热 OR-mux 直出 `78b s3_aat_pred` 含 `3b pc_hbits`），经 1 项 S4 写缓冲 `541b r_s4_rf_q` 写 `u_rf_rec`；
 >   - **刀 #2**：`u_ftb0` 物理断开 `refetch_address` 恒由 `pc_q`/`issue` 驱动，`rf_s0_go=1` 仅查 `u_rf_rec.aat > 16×2w rf_b0_cache_q > block_bnd`；
@@ -160,7 +160,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 
 ## 6. 关键路径与深度（面积与综合实测）
 
-在 `eda` 集群上使用 `main` 合入的 `EXP-071` 四层快速 PPA 工具链（`fast_ppa.sh`，28nm 历史工艺 LVT + 真实 `TEM5N28HPCPLVTA` 1RW SRAM 宏，`clk=0.65 ns`、`unc=0.05 ns`、`io=0.12 ns`）实测，并与 `main`（`6c42731`）基线同口径对比：
+在 `eda` 集群上使用 `main` 合入的 `EXP-071` 四层快速 PPA 工具链（`fast_ppa.sh`，28nm 历史工艺 LVT + 真实 28nm 1RW SRAM 宏，`clk=0.65 ns`、`unc=0.05 ns`、`io=0.12 ns`）实测，并与 `main`（`6c42731`）基线同口径对比：
 
 ### 6.1 Tier 0-elab（`yosys-slang` 仅展开层次）
 

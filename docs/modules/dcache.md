@@ -3,7 +3,7 @@ module: dcache
 area: memsys
 rtl: rtl/memsys/dcache（除 dcache_pf.sv，它有自己的文档 dcache_pf.md）
 model: trace-model MemSubSystem/RealDcache.cpp、WriteBuffer.cpp、MSHR.cpp、DcacheConfig.cpp 及对应头文件（三个调度单元 `mem_subsystem.dcache_`（类 `RealDcache`，阶段 `comb_stage2`、`comb_stage1`）、`mem_subsystem.wb_`（`WriteBuffer`）、`mem_subsystem.mshr_`（`MSHR`），后两者各有 `comb_axi_to_dcache`、`comb_dcache_to_axi`）
-status: Wave 3C 时序墙消除（W5A SWB 预寄存 + W5B Tag→Data/WB 解耦 + W13A MSHR 解耦 + W16c fill_r_q/tstride 移位表）已验证（`lint` 0/0，`w3c_dcache_ptw_eq` 5/5 故障注入，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`dcache_pf_eq` 400k + 2/2 故障注入，`fm_gate` 78/78 0 周期差 0 SVA，`soc_gate` 10/10 PASS）
+status: PA36 24-bit Tag（`2×256×64_wm × 6 = 12` 颗 Tag 宏，共 44 颗真 1RW 宏）+ Wave 3C 时序墙消除已验证（`lint` 0/0，`w3c_dcache_ptw_eq` 5/5 故障注入，`l1d_vipt_eq` 6/6 + 3/3 故障注入，`dcache_pf_eq` 400k + 2/2 故障注入，`fm_gate` 92/92 0 周期差 0 SVA，`soc_gate` 8/8 PASS）
 depth: 12nm 商用工艺 正式 Tier-2c DC（worst-case 角, `RVT+LVT`, `8C compile_ultra` 含 DRC, `0.667 ns`, `real` SRAM, `ULVT=0`, `TEST1=0/RME=0`, `CHAR_TCL_MISSES=0`）：`dcache` **`256,491.6 µm²`（`−328.3 µm²`）/ `38` 宏 / WNS `−0.74 ns`（受外部 char `ld_req_addr[3]` 输入延迟限制）/ TNS `−22,970.9`（较基线 `−25,816.9` 改善 `+2,846 ns`）**；独立 4C DC：`dcache_swb` CPL **`0.54 ns` / Slack `0.00 ns`**（`6,810.0 µm²`）、`dcache_mshr` CPL **`0.69 ns` / Slack `−0.09 ns`**（`24,620.9 µm²`）；引脚级 STA 证实 `u_tag_fs_sram → data_sram/{WEM,ADR,D}` = 0 路径、`mshr_req_accepted → ld_resp` = 0 路径、`u_swb → u_wb/data_q` = `0.60 ns`（MET）
 ---
 
@@ -31,7 +31,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | --- | --- | --- |
 | 组数 / 路数 / 行大小 | 256 组 × 4 路 × 64 字节 = 64 KiB | `DCACHE_SETS_NUM`、`DCACHE_WAYS_NUM`、`DCACHE_LINE_SIZE` |
 | 地址划分（VIPT 方案 B） | 行内偏移 `[5:0]`，组号 `VA[13:6]`（8 位 = `{vcolor[1:0], PA[11:6]}`），tag `PA[35:12]`（`DCACHE_TAG_BITS = 24` 位全 PPN） | `DCACHE_OFFSET_BITS`、`DCACHE_SET_BITS`、`DCACHE_COLOR_BITS`、`DCACHE_TAG_BITS` |
-| bank | 8 个双字交错 1RW bank，bank 号 = 双字偏移 = `VA[5:3]`（`WBANKS = 8`，`WBANK_W = 3`）；每个 bank 覆盖全部 256 组（`SETS = 256`）的 64 位数据字，映射为 `8 × 4 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`256x64` 1RW 宏）；Tag 阵列按请求口复制为 6 份（4 Load + 1 Store + 1 填充快照）`ttg_sram_1rw(256, 80, MASK_W=4)`（`256x80` 1RW 宏，共 **38 颗** 真 6T 1RW 宏，较旧 40 颗省 **2 颗** `256×80` 宏）；3-Color Tag Probe 复用 `{u_tag_fs_sram, u_tag_st_sram[0]}`（`PROBE_PORTS = 2`，Load Tag SRAM 零 mux）；`DC_ST_NOBANK=1`：Store 不读 1RW Data SRAM、不参与 8-bank 冲突仲裁且不置位 `s1_rd_bank_busy`（仅需 `!fill_occupies_bank && !st_swb_full`） | EXP-076 / VIPT 方案 B / Opt-4B，`dcache_pkg` |
+| bank | 8 个双字交错 1RW bank，bank 号 = 双字偏移 = `VA[5:3]`（`WBANKS = 8`，`WBANK_W = 3`）；每个 bank 覆盖全部 256 组（`SETS = 256`）的 64 位数据字，映射为 `8 × 4 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`256x64` 1RW 宏）；Tag 阵列按请求口复制为 6 份（4 Load + 1 Store + 1 填充快照）`ttg_sram_1rw(256, 96, MASK_W=4)`（PA36 24b Tag × 4 路 = 96b，宽 Tag 拼宏映射为 `2×256×64_wm × 6 = 12` 颗 Tag 宏，含 32 颗 Data 共 **44 颗** 真 6T 1RW 宏）；3-Color Tag Probe 复用 `{u_tag_fs_sram, u_tag_st_sram[0]}`（`PROBE_PORTS = 2`，Load Tag SRAM 零 mux）；`DC_ST_NOBANK=1`：Store 不读 1RW Data SRAM、不参与 8-bank 冲突仲裁且不置位 `s1_rd_bank_busy`（仅需 `!fill_occupies_bank && !st_swb_full`） | EXP-076 / VIPT 方案 B / PA36，`dcache_pkg` |
 | SWB（写合并缓冲） | 4 项按 `(set, way)` 行合并的 Load 优先 Store Write-Coalescing Buffer（`dcache_swb.sv`，`SWB_N = DCACHE_SWB_ENTRIES = 4`，`NST = 1`）；S2 store 命中直接将 512b 行数据 + 64b 字节使能合入 SWB，空闲 bank 免费回填 1RW Data SRAM；`used_q + s2_st_cnt > SWB_N - NST`（>3）时提前抢占 1RW bank 排空，并在抢占后仍超限时反压 S1 store（Load 永不被 SWB 反压）；支持 S2 Load/ICache 探针按字节前递及 S2 脏牺牲行驱逐按字节合并 | EXP-076 / Opt-4B，`dcache_swb.sv` |
 | 数据字 | Load 字宽 `DW = XLEN_BITS = 64`（行内 `DWORDS = 8` 个 64 位字）；Store 口直接收 LSU Micro-WCB 的 64B 行写（`LINE_BITS = 512` 位数据 + `LINE_BYTES = 64` 位字节使能）；AXI 一侧为 16 个 32 位字（`WORDS = DCACHE_WORD_NUM = 16`） | `dcache_pkg` |
 | 替换 | 每组 3 位树形 PLRU（4 路），牺牲路 = 第一个无效路，否则按 PLRU | `ttg_util_pkg::ttg_plru4_touch`（`dcache_arr`）、`ttg_plru4_victim`（`dcache_s2_fill.sv`） |
@@ -75,7 +75,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
  dcache_s1 ─ 每口选一个请求（真实请求 / 隐藏重试 / 预取探测）、bank 授权、
    │         第一级到第二级的寄存器（7 个槽、探测口号、填充快照 s2f、隐藏重试寄存器）
    │
-   ├─► dcache_arr ─ 8 word-bank × 4 路真 1RW Data SRAM（32 颗 `256x64` 1RW 宏）+ 6 份复制真 1RW Tag SRAM（6 颗 `256x80` 1RW 宏：4L+1S+1F）+ valid/dirty/pf/PLRU 触发器
+   ├─► dcache_arr ─ 8 word-bank × 4 路真 1RW Data SRAM（32 颗 `256x64` 1RW 宏）+ 6 份复制真 1RW Tag SRAM（PA36 24b Tag：`2×256×64_wm × 6 = 12` 颗 1RW 宏，共 44 宏：4L+1S+1F）+ valid/dirty/pf/PLRU 触发器
    ├─► dcache_swb ─ 4 项按 (set,way) 行合并写缓冲：S2 store 入队/合并、空闲 bank 写 1RW Data SRAM、S2 load 字节前递、脏牺牲行字节合并
    ├─► dcache_wb  ─ WB 8 项环：load 转发、store 合并、追加驱逐行、AXI 写请求
    ├─► dcache_mshr ─ MSHR 16 项 + AXI 响应暂存：查找、分配 / 合并（dcache_mshr_alloc）、填充请求、AXI 读请求
@@ -91,7 +91,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 | `dcache.sv` | 528 | 顶层：只做端口适配和连线 |
 | `dcache_pkg.sv` | 88 | 常量（端口数、地址域）、`line_word`、字节使能合并函数 `line_merge_n`（replay 编码用 `memcpu_pkg::REPLAY_*`，4 路树形 PLRU 用 `ttg_util_pkg::ttg_plru4_*`） |
 | `dcache_s1.sv` | 618 | 第一级：请求选择、8 路 `addr[5:3]` word-bank 授权（含真 1RW 填充读写双拍互斥与 SWB 抢占/store 反压）、VIPT 3-Color Tag Probe P0/P1、第一级到第二级寄存器（5 槽）、填充快照、隐藏重试寄存器 |
-| `dcache_arr.sv` | 434 | 真 1RW 阵列：8×4 颗 `256×64` Data SRAM + 6 颗 `256×80` 复制 Tag SRAM（共 **38 宏**）+ 256×4 控制位/PLRU 触发器（S2 纯 FF 直接查 `valid_q`/`pf_q`），仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
+| `dcache_arr.sv` | 434 | 真 1RW 阵列：8×4 颗 `256×64` Data SRAM + 6 份 PA36 96b 复制 Tag SRAM（`2×256×64_wm × 6 = 12` 颗 Tag 宏，共 **44 宏**）+ 256×4 控制位/PLRU 触发器（S2 纯 FF 直接查 `valid_q`/`pf_q`），仿真 SVA 检查每颗 1RW SRAM 严格 `!(re && we)` 与同拍同 bank 唯一读口 |
 | `dcache_swb.sv` | 437 | 4 项（`DCACHE_SWB_ENTRIES=4`）按 `(set,way)` 行合并 Load 优先 Store 写缓冲：S2 store 合并入队、空闲/抢占 bank 排空、S2 load 字节前递、S2 牺牲行驱逐合并与填充失效 |
 | `dcache_s2_ld.sv` | 171 | load 口第二级决策（纯组合） |
 | `dcache_s2_st.sv` | 109 | store 口第二级决策（纯组合） |
@@ -108,7 +108,7 @@ L1 数据缓存，加上它旁边的两个小结构：缺失状态寄存器 MSHR
 几个非平凡文件的说明：
 
 - **dcache_s1**：每个口先选"这拍谁来占用"：真实请求优先；没有真实请求时，用隐藏重试寄存器里的请求，再没有就重发第二级刚判成 bank 冲突的那个请求。然后按 8 路双字 bank（`addr[5:3]`，预取探测固定 bank 0）授权：优先级是 填充（牺牲读拍 `fr_valid` 及真 1RW 填充写拍 `s2_fill_valid` 均独占全部 8 bank，并把同拍新 `fill_snap` 延后 1 拍以保 Tag/Data 真 1RW `!(re && we)`）> SWB 抢占 bank（仅当 `used_q + s2_st_cnt > SWB_N - NST` 时由寄存态 `swb_q` 驱动，零 S2 组合路径）> load 0..3；单 store 口不参与 8-bank 冲突仲裁（`DC_ST_NOBANK=1`，仅需 `!fill_occupies_bank && !st_swb_full`）。预取探测取第一个空闲的 load 口，条件是 bank 0 未被占用。
-- **dcache_arr**：全面采用真 6T 1RW `ttg_sram_1rw`（`INIT_SWEEP=1`）：① **Data**：`8 word-bank × 4 路 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`256x64` 1RW 宏）；每 bank 每拍在「填充牺牲读 `s1_fs_en` / 单一 load 读 `s1_rd_en` / 填充整行写 `fw_en` / SWB 单字排空写 `swb_wr_en[b]`」四者间严格互斥（store 与预取探测仅查 Tag 不读 Data 省功耗）；② **Tag**：**6 份复制**（4 Load + 1 Store + 1 Fill Snapshot）`ttg_sram_1rw(256, 80, MASK_W=4)`（`256x80` 1RW 宏，**共 38 宏**），每份存 4 路 × 20b 全 PPN tag，填充写 `fw_en` 广播全部 6 份（因 `s2_fill_valid` 独占全部 8 bank，`s1_rd_en == 0` 且 `s1_fs_en == 0`，严格互斥）；③ **控制位**：256×4 `valid_q/dirty_q/pf_q` 与 256×3 `plru_q` 保持同步复位触发器。
+- **dcache_arr**：全面采用真 6T 1RW `ttg_sram_1rw`（`INIT_SWEEP=1`）：① **Data**：`8 word-bank × 4 路 = 32` 颗 `ttg_sram_1rw(256, 64, MASK_W=8)`（`256x64` 1RW 宏）；每 bank 每拍在「填充牺牲读 `s1_fs_en` / 单一 load 读 `s1_rd_en` / 填充整行写 `fw_en` / SWB 单字排空写 `swb_wr_en[b]`」四者间严格互斥（store 与预取探测仅查 Tag 不读 Data 省功耗）；② **Tag**：**6 份复制**（4 Load + 1 Store + 1 Fill Snapshot）`ttg_sram_1rw(256, 96, MASK_W=4)`（PA36 宽 Tag 拼宏映射为 `2×256×64_wm × 6 = 12` 颗 1RW 宏，**共 44 宏**），每份存 4 路 × 24b 全 PPN tag，填充写 `fw_en` 广播全部 6 份（因 `s2_fill_valid` 独占全部 8 bank，`s1_rd_en == 0` 且 `s1_fs_en == 0`，严格互斥）；③ **控制位**：256×4 `valid_q/dirty_q/pf_q` 与 256×3 `plru_q` 保持同步复位触发器。
 - **dcache_swb**：**4 项**（`SWB_N = 4`）按 `(set_idx[7:0], way_idx[1:0])` 唯一索引的写合并缓冲（每项含 `valid`、`set_idx`、`way_idx`、`way_oh`、`bank_mask[7:0]`、`data[511:0]`、`strb[63:0]`）。每拍顺序：① 读寄存态 `pick_oh_q` / `preempt_want_c_q`（Wave 3C W5A）驱动 `preempt_mask`、`st_swb_full` 与空闲 bank 排空写口；② S2 Load 命中（含 ICache 探针）按 4 路并行预输出 `ld_byp_data/strb`，S2 脏牺牲行驱逐按纯 FF 独热 `ev_hit_oh` 合并；③ `fill_valid` 时按 `fill_clear_oh` 失效匹配项；④ 单 store 口直接按 512b/64b 字节合并入队。
 - **dcache_mshr**：每项存 `valid`、`issued`（读请求已被 AXI 接受）、行地址、已合并的 store 数据 / 字节使能 / dirty、`pf`（预取项）、`nofill`（只进 LLC 的预取项）；另有一个 AXI 响应暂存槽（`hold_*`，只有一个）以及一级 **S2→S3 miss-only 流水寄存器（`pipe_*_q`，Wave 6）**。每拍顺序：① 读 `valid_q`/`pipe_*_q` 处理 AXI 侧（接受标记、响应入暂存槽）、`free`（保守扣除 `popcount(pipe_valid_q)`，无地址比较器）、`find_hit`（同时查 MSHR 主表与 `pipe_*_q`，并支持 demand 命中 `pipe_*_q` 时当拍提升预取项）与 `fr_valid`（若 `pipe_*_q` 中有同行在途请求则暂缓 1 拍释放填充，待 `pipe_*_q` 合并进 MSHR 后下拍完整写出）；② 填充确认释放项；③ 用寄存态 `pipe_*_q` 驱动 `dcache_mshr_alloc` 与 512b store 字节合并，同时将本拍 S2 缺失请求（`req_*`）打入 `pipe_*_q`，彻底切断 S2 Tag SRAM → `u_hit` → `mreq_en` → `u_alloc` → `mdata_q` 长路径；④ AXI 读请求与 ready 由寄存态直接驱动。
 - **dcache_wb**：8 项环（`head`、`count`），`send` 表示有写请求在途；B 响应弹出队头；维护 8×8 纯 FF 严格年轻年龄矩阵 `younger_q`（56 颗触发器，替代 `lt_head_q`），`dcache_wb_find` 用 1 级年龄矩阵过滤直接生成 `idx_oh` 并将 `hit = |raw_m` 与年龄仲裁解耦；load 旁路按项并行用 3 位 `byp_word`（`line_word`）提取 64 位字再经 4×16 位切片 8:1 独热多路器由 `byp_oh` 在根部选择；store 合并到同行最年轻项（若它是队头且有写在途则报 busy）；被驱逐的脏行追加到队尾；AXI 写请求就是队头（含这拍的合并和追加）。

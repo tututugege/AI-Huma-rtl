@@ -269,7 +269,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 26. EXP-077 LSU Store Sets + Post-DTLB 32 位 PA 检查与 12nm 商用工艺 9T 默认工艺切换（2026-12-01）
 
-> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm 历史工艺 切换为 **12nm 商用工艺 9T（2026 Q2 PDK，12nm worst-case 角，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$12nm 商用工艺_DB_DIR/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 `BUFV1_90S9T20L` / `BUFV8_90S9T20L`，PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/pdk12_{main_base,storeset}/`。
+> **综合条件（新默认工艺）**：自本节起全项目默认综合工艺由 28nm 历史工艺 切换为 **12nm 商用工艺 9T（2026 Q2 PDK，12nm worst-case 角，`RVT + LVT`，`clk = 0.50 ns`、`unc = 0.03 ns`、`io = 0.05 ns`）**；DC/PT `.db` 目录 `$PDK_DB_DIR/`，Tier 1 Yosys/ABC 使用剥离 CCS 波形的 NLDM `.lib` 与 12nm 商用工艺 LVT 缓冲器单元（1×/8×），PrimeTime STA 直接链接原版完整 CCS `.db`（全部 `PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）。原始报告目录：`$CLUSTER_DATA_DIR/fast_ppa_eval/pdk12_{main_base,storeset}/`。
 
 ### 26.1 12nm 商用工艺 Tier 1（`Yosys 12nm 商用工艺 LVT + PrimeTime CCS STA`）同工艺新旧对照
 
@@ -283,7 +283,7 @@ bash scripts/fast_ppa.sh --tier 2b --mod front_top --bpu-ddc ... --icache-ddc ..
 
 ## 27. EXP-079 PRF 读写端口 Phase 1 裁剪（12nm 商用工艺 9T Tier 1 对照，2026-12-02）
 
-> **综合条件**：同 EXP-077 默认 12nm 商用工艺 9T PDK（worst-case 角, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, `BUFV8_90S9T20L`），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{pdk12_base_3b54312,pdk12_prf_p1}/`（`compute-node`）。
+> **综合条件**：同 EXP-077 默认 12nm 商用工艺 9T PDK（worst-case 角, `RVT + LVT`, `clk = 0.50 ns`, `unc = 0.03 ns`, `io = 0.05 ns`, 12nm LVT 8× 缓冲器），全部 `PT_LINK_STATUS=1`。基线为 `rtl` `main`（`3b54312`），测试为 **EXP-079 Option A**（`STD` 口 `3→2`、`IQ_STD` `16→24`、`AMO` 绑定 `STD0`、`FP→INT` 限末口 `17`，整数读口 `27R→24R`、整数写口与 WB 旁路 `13W→11W`、浮点读口 `12R→11R`）。原始报告位于 `$CLUSTER_DATA_DIR/fast_ppa_eval/{pdk12_base_3b54312,pdk12_prf_p1}/`（`compute-node`）。
 
 ### 27.1 12nm 商用工艺 Tier 1（`Yosys 12nm 商用工艺 LVT + PrimeTime CCS STA`）同工艺新旧对照
 

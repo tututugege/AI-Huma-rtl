@@ -59,7 +59,7 @@ depth: 10 层（`peripheral_axi`，单模块综合，2026-11-18，`SYNTH_ABC="st
 | `peripheral_axi_ctl.sv` | 142 | 状态机 |
 | `peripheral_axi_fmt.sv` | 41 | 与访问大小有关的格式化 |
 
-状态：`busy_q`（AXI 访问进行中）、`write_q`、`accepted_q`（请求已被接受，等响应）、`resp_valid_q`（响应这一拍有效）、`addr_q`（32 位）、`wdata_q`、`rdata_q`（各 64 位）、`func3_q`。
+状态：`busy_q`（AXI 访问进行中）、`write_q`、`accepted_q`（请求已被接受，等响应）、`resp_valid_q`（响应这一拍有效）、`addr_q`（`[PA_BITS-1:0]`，36 位）、`wdata_q`、`rdata_q`（各 64 位）、`func3_q`。
 
 ## 5. 一拍内的数据流
 

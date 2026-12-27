@@ -3,7 +3,7 @@ module: prf
 area: backend
 rtl: rtl/backend/prf
 model: 当前 trace-model 里没有对应的调度单元：模型没有寄存器堆（操作数值是 trace 的事实），`Prf.cpp` 已不存在。唯一有对应的时序行为是 back-end/Exu/Exu.cpp 的 `Exu::load_wake` 和 `LoadWake` 写回寄存器（RTL 的 `prf_awake`）；FTQ pc 读口对应 `Exu::seq` 里的 `needs_ftq_pc`
-status: 整核周期与模型逐个相等（`rtl/w4e-ipc-recovery` `74d41ff` 已合入 `main`：`4B×4R=16R/11W` 整数 PRF + 17 比较器组内去重；`fm_gate` 78/78 PASS 0 周期偏差，`soc_gate` PASS，Linux 26/26 窗全等）
+status: 整核周期与模型逐个相等（`S6a` 混合 `256×40b Lo + 92×24b Hi` INT PRF + `EXP-121` `FPRF=160 (2B×4R / 4B×2W)` + `2026-12-27` `ISS→RR` `u_fp_bank_arb` 0-cycle 修复；`fm_gate` 92/92 PASS 0 周期差，`linux26` 26/26 PASS，`tests/fp_arb_rr_eq` & `s6a_prf_eq` 全绿）
 depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线）；现行 `4B×4R` Rec-F 12nm 商用工艺 Tier 2c DC（`ULVT=0`, `prf_char_clean.tcl`, `CHAR_TCL_MISSES=0`）：0 DRC，面积 `88,619.91 µm²`（`u_regfile` 保留层级，对比 W4-B `108,574.16 µm²`），见第 10 节
 ---
 
@@ -122,7 +122,7 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 | 入 | `ftq_prf_pc_resp_{pc, pred_taken, is_rvc, next_pc} [FTQ_PRF_PC_PORT_NUM]` | FTQ 的回答 |
 | 入 | `dec_bcast_{mispred, redirect_rob_idx, redirect_rob_flag}`、`rob_bcast_flush`、`rob_flush_keep_head`、`rob_flush_head_{idx,flag}`、`rob_head_tag_{idx,flag}`、`ren2prf_reclaim_{valid,preg}` | 误预测、全局 flush（经 `FLUSH_REG` 晚一拍及 `keep_head`/头标签）、ROB 提交头标签（晋升非推测 Hi 槽）、`ren` 纯 FF 架构旧 `old_dest_preg` 回收（回收 Hi 槽） |
 | 出 | `prf2ren_hi_low`、`prf2ren_hi_ge[DECODE_WIDTH:1]`、`prf2rob_hi_ovf_vio` | 纯 FF Hi 池可达空闲槽节流反馈至 `ren`，及 WB 级 Hi 池溢出最老指令 `flush_self` 违例请求至 `rob` |
-| 出 | `prf2exe_valid`、`prf2exe_uop`（`xc_inst_t`）`[ISSUE_WIDTH]` | 发射结果透传，加上读出的 `src1_rdata`、`src2_rdata`、`fsrc1..3`，以及口 0、2、13、14 的 `pc`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc`（其他口为 0） |
+| 出 | `prf2exe_valid`、`prf2exe_uop`（`xc_inst_t`）`[ISSUE_WIDTH]` | 发射结果透传，加上读出的 `src1_rdata`、`src2_rdata`、`fsrc1..3`，以及口 4、5 的 `pc`、`ftq_pred_taken`、`ftq_is_rvc`、`ftq_next_pc`（其他口为 0） |
 | 出 | `prf2exe_csr_idx` | 口 0 的 `csr_idx` |
 | 出 | `ftq_prf_pc_req_{ftq_idx, ftq_offset} [FTQ_PRF_PC_PORT_NUM]` | 向 FTQ 要 pc（没有 valid：FTQ 每拍都读，口只在需要 pc 时用回答） |
 | 出 | `prf_awake_wake_valid / _preg [LSU_LOAD_WB_WIDTH]` | load 晚唤醒 |
@@ -130,7 +130,7 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 ## 4. 结构
 
 ```
- exe2prf ─► prf_wb_pipe（13 通道写回级）─► int_wb_*（INT_WL = 11 路窄口直连）─► prf_regfile（256 × 64，4B×4R，内部 2×(4→16) 预译码）
+ exe2prf ─► prf_wb_pipe（13 通道写回级）─► int_wb_*（INT_WL = 11 路窄口直连）─► prf_regfile（S6a 混合 256×40b Lo + 92×24b Hi，4B×4R）
  dec_bcast / flush ─┘                 ├─► prf_fp（浮点：160 × 64，2B×4R 读、4B×2W 写、10 个逻辑读口含同写 bank WB 旁路与 5 路实时旁路）
                                       ├─► 各整数读口的写回级旁路比较（11 路）
                                       └─► prf_awake ─► prf_awake_wake_*
@@ -165,7 +165,7 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 2. `prf_bypass`：`!src_en` 或 `src_preg == 0` 读 0；否则如果写回级某条通道（`wb_wen_q && wb_dest_preg_q == src_preg`）或 LSU 写回请求的目的寄存器等于 `src_preg`，取它的值；`src*_byp` 独热位为 1 时直接取对应 ALU 通道（`exe2prf[WB_ALU_BASE + k]`）的结果，不做编号比较。优先顺序：EXU 独热 > LSU > 写回级 > 寄存器堆（`prf_bypass.sv` 末段）。一个寄存器只有一个生产者在飞，所以最多一个命中，不排优先级。
 3. 5 个物理 AGU 口（6..10）各有自己的 `src1` 读口，没有借用（EXP-072 删除了原来共用口的读口借用）。
 4. 浮点：浮点口的三个源和 store-data 口的数据源读 `prf_fp`（旁路规则同上，旁路源多了 `lsu_byp` 的 `fp_load_data`，即 `flw` 的 NaN-boxing）；store-data 口的 `src2_rdata` 在 `src2_fp` 为 1 时换成浮点读出值的低 `XLEN` 位。
-5. FTQ pc：口 0、2 和分支口 13、14 每拍把自己的 `ftq_idx / ftq_offset` 送 FTQ（不带 valid）；FTQ 的回答按口号直连回对应发射口，其他口的 pc 字段接 0。
+5. FTQ pc：口 4、5 每拍把自己的 `ftq_idx / ftq_offset` 送 FTQ（不带 valid）；FTQ 的回答按口号直连回对应发射口，其他口的 pc 字段接 0。
 
 ### 5.3 唤醒
 
@@ -178,7 +178,7 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 | 路径 | 内容 |
 | --- | --- |
 | ISU 发射 → 读 → 槽 | ISU 授予 → 被选中 uop 的 `src_preg`（`iss2prf`）→ 整数寄存器堆按编号读（256 选 1）并行 `prf_bypass` 里的 15 个编号比较（写回级 `INT_WL = 11` 路 + LSU 4 路）和 6 路 EXU 级独热直选 → 独热选择 → `prf2exe_*_rdata` → `exu_ctrl` 槽的寄存器 |
-| 写回级 → 写回 / 唤醒 | 每个整数寄存器（256 个）对 `INT_WL = 11` 个写口、每个浮点寄存器（96 个）对 6 个写口（EXP-046 前都是 21 个）比较 `wb_dest_preg_q` 生成写使能；唤醒槽的前缀计数 |
+| 写回级 → 写回 / 唤醒 | 每个整数寄存器（`256×40b Lo` + `92×24b Hi` 混合池）对 `INT_WL = 11` 个写口、每个浮点寄存器（`FPRF=160`，`4B×2W` 分 bank 写）对对应写 bank 的 2 个写口比较 `wb_dest_preg_q` 生成写使能；唤醒槽的前缀计数 |
 | FTQ pc | `iss2prf` 的 `ftq_idx / ftq_offset` → FTQ（模块外）→ 回答 → 发射口 pc；FTQ 的回答直接穿过 PRF |
 
 本分支和深度有关的改动：`41e5893` 让共用 AGU 的 STA 口借用 load 口的 `src1` 读口（读口个数减少，读口输入多一个二选一）；全局 flush 晚一拍（`803692f`）使 `rob_bcast_flush` 来自寄存器。

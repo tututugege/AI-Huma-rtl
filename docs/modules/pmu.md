@@ -103,7 +103,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 
 - 模型的事件向量（`PmuVec`，`uint16_t v[PMU_NUM]`）与 RTL 的事件总线含义相同；模型另有 RTL 不实现的分析层（每 PC 的画像、直方图、时间序列、`PMU_INTERVAL`、`PMU_PCPROF`，`Pmu.h` 的第二层）和 19 个 model-only 事件；
 - 模型在后端采样（`BackTop::pmu_sample`，`SimCpu::cycle` 在所有组合阶段之后调），RTL 在 `core_top` 里用 `pmu_ev_core` 即时产生；
-- 模型没有 CSR 侧（模型源码里搜不到 `mcountinhibit`、`mhpmcounter`、`mcycle` 这些 CSR），所以 `pmu.sv` 的 CSR 行为没有模型参照，只有 `tests/pmu` 里自带的 C++ 参考实现；
+- Batch A（`Zihpm(N=8)+Sscofpmf`）已在 `csr_hpm.sv` 中实现核内软件可见的 CSR 侧（`mcycle`/`minstret`/`mcountinhibit`/`mcounteren`/`scounteren`/`mhpmevent3..10`/`mhpmcounter3..10`/`hpmcounter3..10`/`scountovf` + `LCOFI` #13）并与 `function-model` / `trace-model` 三仓同步；本目录下独立外挂模块 `pmu.sv` 仅保留作单模块随机对照（`tests/pmu`）；
 - tier 1 以外的事件 RTL 上恒为 0，由 `pmu_events.def` 里的 `// model-only` 标记（只有表尾的 19 项）和文件头的 tier 1 列表区分，但"有 id 却没接线"的 48 条在生成的包里看不出来。
 
 ## 8. 验证
@@ -112,7 +112,7 @@ depth: 90 层（pmu，单模块综合，2026-11-18，`SYNTH_ABC="strash;balance;
 - **时间序列对齐**：`scripts/align_check.sh` / `scripts/align_check.py`、`scripts/drill_pmu.sh`：每隔 `IV` 个周期的各事件增量对比；`scripts/linux_gate.sh` 在 Linux 全程里用它（tier 1，每个区间）。
 - **计数器块的随机测试**：`tests/pmu/run.sh`（Verilator 编 `pmu.sv`，`tests/pmu/pmu_tb.cpp` 从生成的 `pmu_ev_widths.inc` 自动推导 `NUM_EV = 66` 并带 `static_assert` 校验总线字数，与 C++ 参考实现逐周期比较 `csr_hit / csr_rdata / csr_illegal` 和 30 万拍最终计数器；`PMU_TB_MUTATE=1` 故意破坏参考实现来检查测试本身能失败）。`tests/pmu/run.sh` 实测 PASS（`num_ev=66, cycles=300000, errors=0` + mutation detected）。
 - **整核门禁**：`scripts/fm_gate.sh`、`scripts/lint_chip.sh`（事件总线在 `core_top` 里，随整核编进去；`core_tb.cpp` 经 `tb/core/pmu_ev_cfg.inc` 自动同步 `kPmuEv = 66`）。
-- **待补**：把 `pmu` 接进 CSR 单元之后，需要一个核内的软件可见测试（读 `cycle` / `instret`、写 `mhpmevent`）。
+- **核内软件可见测试（已闭环）**：Batch A 已在 `csr_hpm.sv` 接入 `Zihpm(N=8)+Sscofpmf` 核内 CSR 并新增三仓一致定向测试 `zihpm_sscofpmf_test`（7/7 PASS，覆盖 `cycle`/`instret`/`mhpmevent`/`mhpmcounter`/`scountovf`/`LCOFI` 及 `T07_SPEC_REWIND`）。
 - **未核对（继承自旧文档）**：旧文档里"RTL tier 1 与模型逐事件相等"的具体数字；`scripts/pmu_parity.sh` 只比较 tier 1。
 
 ## 9. 参数与开关速查

@@ -3,14 +3,14 @@ module: icache
 area: frontend
 rtl: rtl/frontend/icache
 model: trace-model-fe-2ahead front-end/icache/icache_top.h、icache_top.cpp、icache_module.cpp、include/icache_module.h、front-end/front_top.cpp（F0 → F1 两级 ICache 流水、64 KiB `256×4` Lo/Hi 2 级流水、1 项 FDIP fill buffer）；ITLB 是 back-end 的 `TlbMmu`（`Kind::ITLB`）
-status: 已实现并完成 77/77 fm_gate 与 Tier 0-elab / Tier 1 PPA 验证（64 KiB `256×4` Lo-32B/Hi-32B 2 级串联 Tag-then-Data VIPT，`rtl/fe-2ahead`）
+status: 已实现并完成 Batch B/C 验证（64 KiB `256×4` Lo-32B/Hi-32B 2 级串联 VIPT + `S4a` 偶/奇 2-Bank 1RW 同步 Tag SRAM `icache_tag_bank.sv` + `S4a-FE-Fix` 链锁/切拍修复；`fm_gate` 92/92 0 周期差，12nm 商用工艺 DC `0/0/0` DRC）
 depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node): icache 77 层 / Total 490,495.9 / WNS -1.24ns (Fmax_T1 0.529 GHz, pt_timing_reg2reg -1.18ns / 0.546 GHz)；front_top 64 层 / Total 2,682,267.5 / WNS -1.82ns (Fmax_T1 0.405 GHz，瓶颈已移出 u_icache)
 ---
 
 # icache 设计文档（64 KiB 2 级 VIPT 指令缓存 + Lo/Hi 分体 + 单口 `1024×32` 宏）
 
 > **2026-11-28 64 KiB（`256×4`）Lo-32B/Hi-32B 2 级串联 Tag-then-Data 升级（`rtl/fe-2ahead`）**：
-> - **容量与宏重构（64 KiB，`16 × 1024×32` 1RW 宏）**：由 `8 ways × 64 sets`（`4-Bank 16×512b` 填满 `256 × 64×64`，`1,476.4k µm²`）改为 **`4 ways × 256 sets × 64B`**，按 **Lo-32B / Hi-32B** 垂直切分为两套独立单口 `ttg_sram_1rw #(DEPTH=1024, WIDTH=256)`（共 **`16 × TEM5N28HPCPLVTA1024X32M4SWSO`**，仅 `213.7k µm²`，`-85.5%` 宏面积且容量翻倍），彻底消灭 `4.00×` 深度 padding 与 8 路 512b Data Mux。
+> - **容量与宏重构（64 KiB，`16 × 1024×32` 1RW 宏）**：由 `8 ways × 64 sets`（`4-Bank 16×512b` 填满 `256 × 64×64`，`1,476.4k µm²`）改为 **`4 ways × 256 sets × 64B`**，按 **Lo-32B / Hi-32B** 垂直切分为两套独立单口 `ttg_sram_1rw #(DEPTH=1024, WIDTH=256)`（历史 28nm 工艺为 `16 × 1024×32` 1RW SRAM 宏，仅 `213.7k µm²`，`-85.5%` 宏面积且容量翻倍；现行 12nm 商用工艺见第 2 节与 `S4a`），彻底消灭 `4.00×` 深度 padding 与 8 路 512b Data Mux。
 > - **2 级串联流水（`F0 → F1`）彻底斩断 92 级组合环**：
 >   - **F0（ITLB + Even/Odd 2-Bank Tag + `hit_way` → 启动 1RW Data SRAM）**：仅用寄存 `ifu_addr` / `r_q.req_pc` 查 64 项 ITLB 与按 `idx[0]` 分奇偶 2-Bank FF 的 Tag/Valid（Block A 与同页下一行 Block B 奇偶永反、0 冲突，并行完成 4 路比对与 `arr_b_hit`），选定单路 `{hit_way, idx}`（和 `rd_pc[5]` 时 `Lo` 读 Block B）直接送入 `u_data_lo`/`u_data_hi`（取消 `fast_fire` 组合反推 `next_rd_index` 与 `ic_next_b_idx`）。
 >   - **F1（Data SRAM 读出 + 半字切片拼接 → `inst_fifo`）**：锁存 `ic_f1_t` 与旁路行，直接从 `lo_rdata` / `hi_rdata` 经 `u_resp`（A 块）切出指令槽、B 块取 `lo_rdata` 的半字，推入 `inst_fifo`。
@@ -45,7 +45,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 4. 响应重取指（`refetch`）、FENCE.I（作废全部有效位）、SFENCE.VMA（`itlb_flush`）、预译码冲刷（`invalidate`，同拍的第二步）：取消在途请求和在途缺失；
 5. 请求在途时记账 AXI 事务号：被取消的缺失的迟到响应要丢掉。
 
-现行结构（2026-11-28，`rtl/fe-2ahead`）是两级流水：**F0** 用寄存的取指地址查 ITLB 和按 `idx[0]` 分奇偶两组的触发器标签 / 有效位，选出命中路后启动数据 SRAM 读；**F1** 拿到 Lo / Hi 两半的数据，由 `icache_resp`（A 块）切出取指组，B 块直接取 `lo_rdata` 的 16 个半字（2026-11-29 清理 F 之前是第二个 `icache_resp` `u_resp_b`）。B 块是同页下一行（取指块跨 64 字节行但不跨 4 KiB 页时，`b_is_straddle` / `b_is_tail`）。另有 `icache_fdip`：接 BPU S2 确认的下一取指地址（`fdip_s2_*`，前端已打一拍），8 项去重队列（`FDIP_Q = 8`）、2 个 AXI 预取事务（`FDIP_N = 2`，事务号从 `FDIP_TX_BASE = 8` 起）和 1 项回填缓冲 `fb_v_q`（只在需求侧不写阵列时写入，保证阵列单口）。
+现行结构（含 Batch B `S4a` + Batch C `S4a-FE-Fix`）是两级流水：**F0** 用寄存的取指地址查 ITLB（8 项 L0 + 64 项 L1）与按 `idx[0]` 分偶/奇 2-Bank 的同步 1RW Tag SRAM（`icache_tag_bank.sv`，`4 × 128×64_wm` 1RW 宏，配合轻型 FF `valid_q` 支持 1 拍 `fence.i` 全清零与 F0 预发），选出命中路后启动数据 SRAM 读；**F1** 拿到 Lo / Hi 两半的数据，由 `icache_resp`（A 块）切出取指组，B 块直接取 `lo_rdata` 的 16 个半字（2026-11-29 清理 F 之前是第二个 `icache_resp` `u_resp_b`）。B 块是同页下一行（取指块跨 64 字节行但不跨 4 KiB 页时，`b_is_straddle` / `b_is_tail`）。另有 `icache_fdip`：接 BPU S2 确认的下一取指地址（`fdip_s2_*`，前端已打一拍），8 项去重队列（`FDIP_Q = 8`）、2 个 AXI 预取事务（`FDIP_N = 2`，事务号从 `FDIP_TX_BASE = 8` 起）和 1 项回填缓冲 `fb_v_q`（只在需求侧不写阵列时写入，保证阵列单口）。
 
 模型里是一个调度单元 `front.core.icache`（`ICacheTop`）：`comb_fetch` 做取指步 N，`comb_invalidate` 做预译码冲刷的第二步 K；时序更新在 `seq`。RTL 的模块边界是为综合划的，模型里没有对应的类（`icache_module.cpp` 的 `ICache` 是它的状态机）。
 
@@ -166,10 +166,10 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 
 ### 6.1 `rtl/fe-2ahead` 64 KiB (`256×4`) Lo-32B/Hi-32B 2 级串联 VIPT + 1-entry FDIP fill buffer（当前实测，`compute-node`，`clk=0.65ns`）
 
-相比早期的"单拍 ITLB → 8 路全读异步阵列 → 512-bit 选中 → 取指队列"单拍大环，本轮改造将阵列拆分为 **Lo-32B / Hi-32B 2 级串联 Tag-then-Data (`F0→F1`) VIPT**，采用 **16× `TEM5N28HPCPLVTA1024X32M4SWSO` 严格 `1RW` 宏**，并加入 **1 项 FDIP fill buffer (`fb_v`)**，彻底消除了组合反馈环（`OPT-150`）与窄深拼宏造成的 4× 面积膨胀，同时让 `u_icache` 彻底退出 `front_top` 第一关键路径。
+相比早期的"单拍 ITLB → 8 路全读异步阵列 → 512-bit 选中 → 取指队列"单拍大环，本轮改造将阵列拆分为 **Lo-32B / Hi-32B 2 级串联 Tag-then-Data (`F0→F1`) VIPT**，历史 28nm 工艺采用 **16× `1024×32` 严格 `1RW` SRAM 宏**，并加入 **1 项 FDIP fill buffer (`fb_v`)**，彻底消除了组合反馈环（`OPT-150`）与窄深拼宏造成的 4× 面积膨胀，同时让 `u_icache` 彻底退出 `front_top` 第一关键路径。
 
 1. **Tier 0-elab 快速宏估算（`Fallback=0`）**：
-   - `icache`：`Time=0.46s`，`Macros=16`（`16× TEM5N28HPCPLVTA1024X32M4SWSO`），`MacroArea=213,657.9`，`SRAM_ns=0.356`。
+   - `icache`：`Time=0.46s`，`Macros=16`（`16× 1024×32` 28nm 1RW SRAM 宏），`MacroArea=213,657.9`，`SRAM_ns=0.356`。
    - `front_top`：`Time=4.85s`，`Macros=117`（`16× 1024×32`、`8× 256×64`、`6× 256×72`、`87× 512×72`），`MacroArea=1,657,805.9`，`SRAM_ns=0.359`。
 2. **Tier 1 Yosys+PrimeTime STA 实测（`PT_LINK_STATUS=1`、`mem_v2=0`、`fb_bb=0`、`unmapped_std=0`）**：
 
@@ -304,7 +304,7 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 - 2026-11-28 清理：删 `icache.sv` / `icache_fdip.sv` / `icache_kill.sv` 里不起作用的 `UNUSEDSIGNAL` 豁免（`unused_*` 汇点本就不报）；第 0 节提到的 `front_fifo.next_rdata` 已随 `front_fifo` 删除（周期不变）。
 - 2026-11-28（`rtl/fe-2ahead`，文档核对）：补 `icache_fdip.sv` 与 B 块 / FDIP 端口、文件行数、`ic_regs_t` 136 位、`repl_q` 256 × 8、组索引 `[13:6]`、SRAM 复位清零；删掉已不存在的 `FE_RFAST` 位 2、`FE_PAIR` / `ICacheCompactKernel.h` 的说法；门禁改为对 `scripts/ref_cycles.txt`。
 - 本轮（`rtl/fe-2ahead`）：升级为 **64 KiB（`256 sets × 4 ways × 64B`）Lo-32B / Hi-32B 2 级串联 Tag-then-Data (`F0→F1`) VIPT ICache**：
-  - 配置与生成：`trace-model-fe-2ahead/include/config.h` 改为 `ICACHE_WAY_NUM=4`、`ICACHE_INDEX_BITS=8`、`ICACHE_SET_NUM=256`、`ICACHE_TAG_BITS=20`，F0 → F1 两级流水是模型唯一实现（原 `FE_ICACHE_PIPE` 开关 2026-11-28 删除）；`gen_cfg.sh` 重生成 `ttg_cfg_pkg.sv`；`ttg_sram_1rw.sv` 新增 `DEPTH == 1024`（`TEM5N28HPCPLVTA1024X32M4SWSO`）硬宏映射。
+  - 配置与生成：`trace-model-fe-2ahead/include/config.h` 改为 `ICACHE_WAY_NUM=4`、`ICACHE_INDEX_BITS=8`、`ICACHE_SET_NUM=256`、`ICACHE_TAG_BITS=20`，F0 → F1 两级流水是模型唯一实现（原 `FE_ICACHE_PIPE` 开关 2026-11-28 删除）；`gen_cfg.sh` 重生成 `ttg_cfg_pkg.sv`；`ttg_sram_1rw.sv` 新增 `DEPTH == 1024`（28nm `1024×32` 1RW SRAM）硬宏映射。
   - RTL 实现：`icache_pkg.sv`、`icache_probe.sv`、`icache_idle.sv`、`icache_ctl.sv`、`icache_fdip.sv`、`icache_arr.sv`、`icache.sv` 及 `front_fetch_buf.sv` / `front_top.sv` 改为 strict 1RW Lo/Hi 两级取指流水与 1 项 FDIP fill buffer（`fb_v`），消除组合环（`OPT-150`）与 `4×` 拼宏面积开销。
   - 验证结果：`fm_gate` 77/77 PASS（0 diffs, SVA clean）；`lint_chip` 0 告警；`compute-node` Tier 1 `icache` 面积 `490,495.9`（`-71.4%` vs `main` 32K Tier 2a），`WNS -1.24ns`（`0.529 GHz`）；`front_top` 面积 `2,682,267.5`（`-38.7%` vs `main`），`WNS -1.82ns`（`0.405 GHz`，`+33.2%` vs `main`），关键路径已由 `u_icache` 退至 BPU `u_ftb1.u_wrb -> bk_addr[9]`。
 - 2026-12-14（`rtl/l1d-vipt-rtl`，64 KiB VIPT L1D 方案 B；历史记录，`mem_top.sv` 后于 2026-12-15 迁入 `core_tile.sv`）：`icache_pkg.sv`（`ic_regs_t` 新增 1-bit `stale_reissue`）、`icache_swap.sv`、`icache_ctl.sv`、`icache.sv`、`front_top.sv` 及当时的 `mem_top.sv` 新增 `dc_resp_l2_stale`（经 1 拍寄存后送入 `icache`）。当 `mem_route` 在 4-Color 探测期间窥探到指令行脏驱逐并等 WB 排空后置 `dc_resp_l2_stale=1` 时，`icache_swap` 在 `IC_SWAP_REQ`/`IC_SWAP_WAIT`/`IC_WAIT_DC` 取消或丢弃过期并行 L2 回填、退回 `IC_IDLE`（保留 `req_valid_r=1`，`IC_CANCEL_WAIT` 期间设 `stale_reissue=1` 阻止提前置 `req_ready`），待 WB 完成后重新向 L2 发起干净取指。

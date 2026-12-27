@@ -13,7 +13,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 整个 RTL 共用的东西（除 4.1 节的 SRAM 包装外都没有时钟、没有状态）：
 
-1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（**183 个 `localparam`**，`make cfg` 由 `trace-model/include/config.h` 自动生成），`rtl/` 下两百余文件引用它；
+1. `ttg_cfg_pkg`：核的全部尺寸 / 宽度常量（**212 个常量**，`make cfg` 由 `trace-model/include/config.h` 自动生成），`rtl/` 下两百余文件引用它；
 2. `fp_pkg`：F / D 扩展共用的小常量和函数（FP 数据宽度、`flw` 的 NaN 装箱、`fdiv / fsqrt` 的延迟查表），11 个文件引用；
 3. 五个组合逻辑原语：`ttg_first_set`（找最低位的 1）、`ttg_onehot_mux`（独热选择的 AND-OR 多路选择）、`ttg_onehot_to_idx`（独热转下标）、`ttg_popcount`（数 1 的个数）、`ttg_pick_k`（并行找最低的 K 个 1），分别被 50 / 65 / 27 / 30 / 11 个其他文件使用（`main @ d076033` `grep -w` 统计，不含自身）；
 4. SRAM 包装 `ttg_sram_1rw` / `ttg_sram_1r1w` 和复位展宽 `ttg_rst_sweep`（4.1 节）；
@@ -60,7 +60,7 @@ depth: 待测（第 6 节只有从代码读出的估计）
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ttg_cfg_pkg.sv` | 190 | 配置常量包（183 个 `localparam`，含 `PA_BITS=36`/`PPN_BITS=24`/`PA_LINE_BITS=30` 及 `FPRF_NUM=160` + 5 项 FP 分 bank 参数，由 `make cfg` 生成） |
+| `ttg_cfg_pkg.sv` | 221 | 配置常量包（212 个常量，含 `PA_BITS=36`/`PPN_BITS=24`/`PA_LINE_BITS=30`、`FPRF_NUM=160` 及 Batch A–C 全量配置参数，由 `make cfg` 生成） |
 | `fp_pkg.sv` | 29 | F / D 共用常量与函数 |
 | `ttg_util_pkg.sv` | 27 | 共用小函数：ROB 年龄比较、4 路树形 PLRU |
 | `ttg_first_set.sv` | 27 | 找最低位的 1（统一 Kogge-Stone 前缀 OR 树，无 `SYNTHESIS` 分叉） |

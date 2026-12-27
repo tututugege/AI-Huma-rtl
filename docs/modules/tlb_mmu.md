@@ -178,7 +178,7 @@ walk 在途（`active && req_sent`）且 PTW 的响应对着 walk 的页（`resp
 - 模型 `TlbMmu` 按口序依次服务请求，用 `walk_next_ / refill_ / port_` 传递一个口留给下一个口的状态；RTL 并行计算，口间依赖用 A、B 两次 first-set 表达（第 5.4 节）。两者的行为在 EXP-042 时用 `tests/tlb_par` 逐拍比较过（该测试已在 64d5dbb 删除，见第 8 节）；
 - `peek_translate`（前端 FE_IPF 的无副作用翻译）和 `warm_install`（快速预热回放装载 TLB 状态）：模型的仿真辅助，RTL 没有；
 - 表项内容：模型 `TlbEntry` 在 fence 后整项清零，RTL 只清 valid，无效项的内容不可观察；
-- 模型 `ppn` 是 44 位，`compose_paddr` 取 32 位；RTL 的表项和 PTW 响应只存 `ppn[19:0]`（`PPN_W = 20`），物理地址相同；
+- 模型 `ppn` 是 44 位，`compose_paddr` 按 PA36 取 36 位；RTL 的表项和 PTW 响应存 `ppn[23:0]`（`PPN_W = PPN_BITS = 24`，PA36），物理地址相同；
 - 权限不符时的 `resp_paddr`：模型给 0；RTL 的 `tlb_mmu_lane.port_result` 在命中表项或回填的分支里先合成 `paddr` 再判权限，所以权限缺页的口的 `resp_paddr` 是合成值而不是 0。LSU 只在 `resp_result == 命中` 时读 `resp_paddr`（`lp_l1` 的 `tl_l / tl_s`），所以不可观察；
 - 模型的 `Resp.valid` 对无效请求口为 0，fence / cancel 拍整个响应为 0；RTL 的 `resp_valid = req_valid && translate`，其余字段在 `resp_valid = 0` 时不关心。
 
