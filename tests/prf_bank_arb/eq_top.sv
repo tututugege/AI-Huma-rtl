@@ -23,6 +23,7 @@ module eq_top import ttg_cfg_pkg::*; #(
   logic [PAIR_N/2-1:0]           pair_eq;
   logic [NBANK*K*ROW_LO_N-1:0]   bank_rd_lo_flat;
   logic [NBANK*K*ROW_HI_N-1:0]   bank_rd_hi_flat;
+  logic [NBANK*K*NREQ-1:0]       bank_rd_grant_flat;
   logic [ROW_LO_N-1:0]           bank_rd_lo [NBANK][K];
   logic [ROW_HI_N-1:0]           bank_rd_hi [NBANK][K];
   logic [NBANK*K-1:0]            rd_sel     [NREQ];
@@ -41,10 +42,11 @@ module eq_top import ttg_cfg_pkg::*; #(
     .req_preg    (req_preg),
     .req_bank_oh (req_bank_oh),
     .pair_eq     (pair_eq),
-    .bank_rd_lo  (bank_rd_lo_flat),
-    .bank_rd_hi  (bank_rd_hi_flat),
-    .rd_sel      (rd_sel),
-    .req_ok      (req_ok)
+    .bank_rd_lo    (bank_rd_lo_flat),
+    .bank_rd_hi    (bank_rd_hi_flat),
+    .bank_rd_grant (bank_rd_grant_flat),
+    .rd_sel        (rd_sel),
+    .req_ok        (req_ok)
   );
 
   for (genvar b = 0; b < NBANK; b++) begin : g_unp_b

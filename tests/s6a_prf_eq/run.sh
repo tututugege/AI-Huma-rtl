@@ -73,5 +73,14 @@ if [ "$DO_FAULT" = 1 ]; then
   fi
   echo "[fi_reclaim] caught (rc!=0)"
 
-  echo "ALL 4 S6A_PRF_EQ FAULT INJECTIONS PASSED!"
+  # FI-5: break PRE_HI_SEL pre-decoded h1_oh8 in prf_regfile
+  mut="$OUT/mut5"; rm -rf "$mut" && mkdir -p "$mut"
+  cp "$ROOT/rtl/backend/prf"/*.sv "$mut/"
+  sed -i 's/assign rm_h1_8\[i\] = rm_v && (rm\[4:2\] == 3'\''(i));/assign rm_h1_8[i] = rm_v \&\& (rm[4:2] == 3'\''(i ^ 1));/' "$mut/prf_regfile.sv"
+  if run_cfg fi_pre_hi_sel "$mut" --assert > "$OUT/fi5.log" 2>&1; then
+    echo "ERROR: fi_pre_hi_sel not caught!" >&2; exit 1
+  fi
+  echo "[fi_pre_hi_sel] caught (rc!=0)"
+
+  echo "ALL 5 S6A_PRF_EQ FAULT INJECTIONS PASSED!"
 fi

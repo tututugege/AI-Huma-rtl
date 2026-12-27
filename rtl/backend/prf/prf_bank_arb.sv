@@ -38,6 +38,7 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [NBANK*K*ROW_LO_N-1:0] bank_rd_lo,
   output logic [NBANK*K*ROW_HI_N-1:0] bank_rd_hi,
+  output logic [NBANK*K*NREQ-1:0]     bank_rd_grant,
   output logic [NBANK*K-1:0]          rd_sel     [NREQ],
   output logic [NREQ-1:0]             req_ok
 );
@@ -442,6 +443,7 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         end
         assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
         assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
+        assign bank_rd_grant[(b * K + k) * NREQ +: NREQ]      = grant_oh[k];
       end
 
       for (genvar r = 0; r < NREQ; r++) begin : g_sel
@@ -546,6 +548,7 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         end
         assign bank_rd_lo[(b * K + k) * ROW_LO_N +: ROW_LO_N] = rd_2d_oh[ROW_LO_N-1:0];
         assign bank_rd_hi[(b * K + k) * ROW_HI_N +: ROW_HI_N] = rd_2d_oh[ROW_LO_N +: ROW_HI_N];
+        assign bank_rd_grant[(b * K + k) * NREQ +: NREQ]      = grant_oh[k];
       end
 
       for (genvar r = 0; r < NREQ; r++) begin : g_sel

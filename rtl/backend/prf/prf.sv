@@ -303,6 +303,7 @@ module prf
   logic [N_INT_RD-1:0]     rf_req_valid, rf_req_ok;
   logic [BANK_TOT*ROW_LO_N-1:0]  bank_rd_lo;
   logic [BANK_TOT*ROW_HI_N-1:0]  bank_rd_hi;
+  logic [BANK_TOT*N_INT_RD-1:0]  bank_rd_grant;
   logic [BANK_TOT*XLEN_BITS-1:0] bank_rd_data;
   logic [XLEN_BITS-1:0]          bank_rd_flat [BANK_TOT];
   logic [BANK_TOT-1:0]     rf_rd_sel    [N_INT_RD];
@@ -338,10 +339,11 @@ module prf
     .req_preg    (int_rd_preg_lo),
     .req_bank_oh (iss2prf_bank_oh),
     .pair_eq     (iss2prf_pair_eq),
-    .bank_rd_lo  (bank_rd_lo),
-    .bank_rd_hi  (bank_rd_hi),
-    .rd_sel      (rf_rd_sel),
-    .req_ok      (rf_req_ok)
+    .bank_rd_lo    (bank_rd_lo),
+    .bank_rd_hi    (bank_rd_hi),
+    .bank_rd_grant (bank_rd_grant),
+    .rd_sel        (rf_rd_sel),
+    .req_ok        (rf_req_ok)
   );
 
   logic                     hi_ovf_valid;
@@ -358,7 +360,9 @@ module prf
     .NREG         (PRF_NUM),
     .NBANK        (PRF_BANK_NUM),
     .BANK_NRD     (PRF_BANK_RD_PORTS),
-    .PRE_IN_RANGE (1'b1)
+    .PRE_IN_RANGE (1'b1),
+    .PRE_HI_SEL   (1'b1),
+    .NREQ         (N_INT_RD)
   ) u_regfile (
     .clk, .rst_n,
     .rob_flush_q                (rob_bcast_flush),
@@ -380,6 +384,8 @@ module prf
     .wb_rob_flag                (int_wb_rob_flag),
     .bank_rd_lo                 (bank_rd_lo),
     .bank_rd_hi                 (bank_rd_hi),
+    .req_preg                   (int_rd_preg_lo),
+    .bank_rd_grant              (bank_rd_grant),
     .bank_rd_data               (bank_rd_data),
     .hi_low_q                   (prf2ren_hi_low),
     .hi_ge_q                    (prf2ren_hi_ge),

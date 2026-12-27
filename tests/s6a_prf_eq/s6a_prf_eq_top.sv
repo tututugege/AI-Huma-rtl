@@ -47,11 +47,16 @@ module s6a_prf_eq_top import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younge
   logic [XLEN_BITS-1:0]               wb_result_q    [LANES];
   logic [ROB_IDX_WIDTH-1:0]           wb_rob_idx_q   [LANES];
 
-  // Read ports (4 banks x 4 rd)
-  logic [NBANK*BANK_NRD*ROW_LO_N-1:0] bank_rd_lo;
-  logic [NBANK*BANK_NRD*ROW_HI_N-1:0] bank_rd_hi;
+  // Read ports (4 banks x 4 rd) — exercises production PRE_HI_SEL=1 (19 requestors + bank_rd_grant)
+  localparam int NREQ_T = 19;
+  localparam int INT_W  = $clog2(NREG);
+  localparam int BANK_W = $clog2(NBANK);
+  logic [NBANK*BANK_NRD*ROW_LO_N-1:0]  bank_rd_lo;
+  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi;
+  logic [INT_W-1:0]                    req_preg [NREQ_T];
+  logic [NBANK*BANK_NRD*NREQ_T-1:0]    bank_rd_grant;
   logic [NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data;
-  logic [ROW_W-1:0]                   rd_row [NBANK][BANK_NRD];
+  logic [ROW_W-1:0]                    rd_row [NBANK][BANK_NRD];
 
   logic                               hi_low_q;
   logic [DECODE_WIDTH:1]              hi_ge_q;
@@ -85,7 +90,9 @@ module s6a_prf_eq_top import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younge
     .NREG         (NREG),
     .NBANK        (NBANK),
     .BANK_NRD     (BANK_NRD),
-    .PRE_IN_RANGE (1'b1)
+    .PRE_IN_RANGE (1'b1),
+    .PRE_HI_SEL   (1'b1),
+    .NREQ         (NREQ_T)
   ) u_rf (
     .clk, .rst_n,
     .rob_flush_q, .rob_flush_keep_head_q,
@@ -99,7 +106,9 @@ module s6a_prf_eq_top import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younge
     .wb_result    (wb_result_q),
     .wb_rob_idx   (wb_rob_idx_q),
     .wb_rob_flag  (wb_rob_flag_q),
-    .bank_rd_lo, .bank_rd_hi, .bank_rd_data,
+    .bank_rd_lo, .bank_rd_hi,
+    .req_preg, .bank_rd_grant,
+    .bank_rd_data,
     .hi_low_q, .hi_ge_q,
     .hi_ovf_valid, .hi_ovf_rob_idx, .hi_ovf_rob_flag
   );
@@ -109,7 +118,12 @@ module s6a_prf_eq_top import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younge
       localparam int BK = b * BANK_NRD + k;
       assign bank_rd_lo[BK * ROW_LO_N +: ROW_LO_N] = ROW_LO_N'(1) << rd_row[b][k][ROW_LO_W-1:0];
       assign bank_rd_hi[BK * ROW_HI_N +: ROW_HI_N] = ROW_HI_N'(1) << rd_row[b][k][ROW_LO_W +: ROW_HI_W];
+      assign req_preg[BK]                          = {rd_row[b][k], BANK_W'(b)};
+      assign bank_rd_grant[BK * NREQ_T +: NREQ_T]  = NREQ_T'(1) << BK;
     end
+  end
+  for (genvar r = NBANK * BANK_NRD; r < NREQ_T; r++) begin : g_rd_pad
+    assign req_preg[r] = '0;
   end
 
   // ---- Golden Reference Model (SSA backend + exact hybrid Hi pool) ----
