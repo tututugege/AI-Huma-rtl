@@ -83,6 +83,7 @@ module dispatch
       inst_type_e  itype_raw, itype_i;
       logic        fp_mem_fs_off;
       logic        dest_en_i, src1_en_i, src2_en_i, dest_fp_i, src2_fp_i, illegal_i;
+      dis_dec_t    dec_raw, dec_i;
       itype_raw     = inst_type_e'(ren2dis_uop[i].inst_type);
       fp_mem_fs_off = csr2rob_fs_off &&
                       (((itype_raw == INST_LOAD)  && ren2dis_uop[i].dest_fp) ||
@@ -94,6 +95,27 @@ module dispatch
       dest_fp_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].dest_fp;
       src2_fp_i     = fp_mem_fs_off ? 1'b0 : ren2dis_uop[i].src2_fp;
       illegal_i     = fp_mem_fs_off ? 1'b1 : ren2dis_uop[i].illegal_inst;
+      // H5c: predecode directly from early itype_raw in parallel with fp_mem_fs_off,
+      // then apply the 1-gate FS=Off FP-mem -> INST_NOP override on the few affected bits.
+      dec_raw = dis_predecode(
+        itype_raw, ren2dis_uop[i].func7[6:2], ren2dis_uop[i].fp_cls,
+        ren2dis_uop[i].me_elim, ren2dis_uop[i].dest_en, ren2dis_uop[i].dest_areg,
+        ren2dis_uop[i].dest_fp, ren2dis_uop[i].src1_en, ren2dis_uop[i].src2_en,
+        ren2dis_uop[i].src2_fp, ren2dis_uop[i].csr_idx
+      );
+      dec_i              = dec_raw;
+      dec_i.cls.is_load  = dec_raw.cls.is_load  && !fp_mem_fs_off;
+      dec_i.cls.is_store = dec_raw.cls.is_store && !fp_mem_fs_off;
+      dec_i.cls.to_int   = dec_raw.cls.to_int   ||  fp_mem_fs_off;
+      dec_i.is_plain_st  = dec_raw.is_plain_st  && !fp_mem_fs_off;
+      dec_i.has_int      = (dec_raw.cls.to_int  ||  fp_mem_fs_off) && !ren2dis_uop[i].me_elim;
+      dec_i.is_int_steer = (dec_raw.is_int_steer || (fp_mem_fs_off && !ren2dis_uop[i].me_elim));
+      dec_i.br_src1_en   = dec_raw.br_src1_en   && !fp_mem_fs_off;
+      dec_i.br_src2_en   = dec_raw.br_src2_en   && !fp_mem_fs_off;
+      dec_i.dest_written = dec_raw.dest_written && !fp_mem_fs_off;
+      dec_i.busy_set_en  = dec_raw.busy_set_en  && !fp_mem_fs_off;
+      dec_i.fs_need      = dec_raw.fs_need      && !fp_mem_fs_off;
+      dec_i.expect_mask  = fp_mem_fs_off ? (ren2dis_uop[i].me_elim ? '0 : CPLT_G0) : dec_raw.expect_mask;
       ren_inst[i] = '{
         diag_val:        ren2dis_uop[i].diag_val[31:0],
         dest_areg:       ren2dis_uop[i].dest_areg,
@@ -126,12 +148,7 @@ module dispatch
         illegal_inst:    illegal_i,
         mdp:             ren2dis_uop_mdp[i],
         pc:              ren2dis_uop_pc[i],
-        dec:             dis_predecode(
-                           itype_i, ren2dis_uop[i].func7[6:2], ren2dis_uop[i].fp_cls,
-                           ren2dis_uop[i].me_elim, dest_en_i, ren2dis_uop[i].dest_areg,
-                           dest_fp_i, src1_en_i, src2_en_i,
-                           src2_fp_i, ren2dis_uop[i].csr_idx
-                         )
+        dec:             dec_i
       };
     end
     for (int k = 0; k < LDQ_ACTIVE; k++) begin

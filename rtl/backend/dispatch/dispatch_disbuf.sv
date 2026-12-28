@@ -37,6 +37,8 @@ module dispatch_disbuf
   localparam int N_CW   = $clog2(NUM_SLOTS + 1);    // 4 bits (0..8)
   localparam int INST_W = $bits(dis_inst_t);
   localparam int DEC_W  = $bits(dis_dec_t);
+  // H5a: narrow hot fields bypassed around 2-stage bank_hi_q+head_oh_q via flat 16:1 head_16_oh_q mux
+  localparam int FAST_W = 4 * PRF_IDX_WIDTH + LSU_MDP_BITS;
 
 `ifndef SYNTHESIS
   if (DEPTH != 2 * NUM_SLOTS) begin : g_depth_chk
@@ -54,6 +56,7 @@ module dispatch_disbuf
   logic                    ready_q, ready_d;
   logic [NUM_SLOTS-1:0]    valid_d;
   logic [NUM_SLOTS-1:0]    head_oh_q, head_oh_d;
+  logic [DEPTH-1:0]        head_16_oh_q, head_16_oh_d;
   logic [NUM_SLOTS-1:0]    bank_hi_q, bank_hi_d;
   logic [NUM_SLOTS-1:0]    tail_hi_q, tail_hi_d;
   logic [BNK_W-1:0]        tail_k_q [NUM_SLOTS];
@@ -61,28 +64,44 @@ module dispatch_disbuf
 
   assign dis2ren_ready = ready_q;
 
-  // ---- banked readout of wide payload: 8 x 2:1 (bank_hi_q) + 8 x 8:1 rotate (head_oh_q) ----
-  logic [INST_W-1:0] bank_rd [NUM_SLOTS];
+  // ---- banked readout of wide payload + flat 16:1 head_16_oh_q mux for hot preg/mdp fields ----
+  logic [INST_W-1:0] bank_rd  [NUM_SLOTS];
+  logic [FAST_W-1:0] buf_fast [DEPTH];
   always_comb begin
     for (int b = 0; b < NUM_SLOTS; b++) begin
       bank_rd[b] = bank_hi_q[b] ? buf_q[NUM_SLOTS + b] : buf_q[b];
+    end
+    for (int e = 0; e < DEPTH; e++) begin
+      buf_fast[e] = {buf_q[e].dest_preg, buf_q[e].src1_preg, buf_q[e].src2_preg,
+                     buf_q[e].src3_preg, buf_q[e].mdp};
     end
   end
 
   for (genvar i = 0; i < NUM_SLOTS; i++) begin : g_rd_lane
     logic [INST_W-1:0] rot_in [NUM_SLOTS];
     logic [INST_W-1:0] lane_bits;
+    logic [FAST_W-1:0] fast_in [DEPTH];
+    logic [FAST_W-1:0] fast_bits;
     dis_inst_t         lane_raw;
     for (genvar h = 0; h < NUM_SLOTS; h++) begin : g_rot
       localparam int B_IDX = (h + i) & (NUM_SLOTS - 1);
       assign rot_in[h] = bank_rd[B_IDX];
     end
+    for (genvar h = 0; h < DEPTH; h++) begin : g_fast_rot
+      localparam int E_IDX = (h + i) & (DEPTH - 1);
+      assign fast_in[h] = buf_fast[E_IDX];
+    end
     ttg_onehot_mux #(.N(NUM_SLOTS), .W(INST_W)) u_rd_rot (
       .sel(head_oh_q), .data(rot_in), .out(lane_bits)
+    );
+    ttg_onehot_mux #(.N(DEPTH), .W(FAST_W)) u_rd_fast (
+      .sel(head_16_oh_q), .data(fast_in), .out(fast_bits)
     );
     always_comb begin
       lane_raw     = dis_inst_t'(lane_bits);
       head_inst[i] = lane_raw;
+      {head_inst[i].dest_preg, head_inst[i].src1_preg, head_inst[i].src2_preg,
+       head_inst[i].src3_preg, head_inst[i].mdp} = fast_bits;
       head_inst[i].dec = head_dec_q[i];
     end
   end
@@ -138,6 +157,9 @@ module dispatch_disbuf
       bank_hi_d[b] = head_d[PTR_W-1] ^ (BNK_W'(b) < head_d[BNK_W-1:0]);
       tail_hi_d[b] = tail_d[PTR_W-1] ^ (BNK_W'(b) < tail_d[BNK_W-1:0]);
       tail_k_d[b]  = BNK_W'(b) - tail_d[BNK_W-1:0];
+    end
+    for (int e = 0; e < DEPTH; e++) begin
+      head_16_oh_d[e] = (head_d == PTR_W'(e));
     end
   end
 
@@ -212,8 +234,9 @@ module dispatch_disbuf
       cnt_q     <= '0;
       ready_q   <= 1'b1;
       valid_q   <= '0;
-      head_oh_q <= {{(NUM_SLOTS-1){1'b0}}, 1'b1};
-      bank_hi_q <= '0;
+      head_oh_q    <= {{(NUM_SLOTS-1){1'b0}}, 1'b1};
+      head_16_oh_q <= {{(DEPTH-1){1'b0}}, 1'b1};
+      bank_hi_q    <= '0;
       tail_hi_q <= '0;
       for (int b = 0; b < NUM_SLOTS; b++) tail_k_q[b]   <= BNK_W'(b);
       for (int i = 0; i < NUM_SLOTS; i++) head_dec_q[i] <= '0;
@@ -224,8 +247,9 @@ module dispatch_disbuf
       cnt_q     <= cnt_d;
       ready_q   <= ready_d;
       valid_q   <= valid_d;
-      head_oh_q <= head_oh_d;
-      bank_hi_q <= bank_hi_d;
+      head_oh_q    <= head_oh_d;
+      head_16_oh_q <= head_16_oh_d;
+      bank_hi_q    <= bank_hi_d;
       tail_hi_q <= tail_hi_d;
       for (int b = 0; b < NUM_SLOTS; b++) begin
         tail_k_q[b] <= tail_k_d[b];
@@ -249,6 +273,8 @@ module dispatch_disbuf
         else $error("[dispatch_disbuf] ready_q=%b mismatch cnt_q=%0d", ready_q, cnt_q);
       assert ($onehot(head_oh_q))
         else $error("[dispatch_disbuf] head_oh_q=%b not onehot", head_oh_q);
+      assert ($onehot(head_16_oh_q) && head_16_oh_q[head_q])
+        else $error("[dispatch_disbuf] head_16_oh_q=%b mismatch head_q=%0d", head_16_oh_q, head_q);
       assert (CNT_W'(pop_n) <= cnt_q)
         else $error("[dispatch_disbuf] pop_n=%0d > cnt_q=%0d", pop_n, cnt_q);
       if (!kill) begin

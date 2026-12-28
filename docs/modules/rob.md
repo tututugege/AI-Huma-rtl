@@ -9,6 +9,10 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 
 # rob 设计文档
 
+> **2026-12-28 `rtl/w10-h-dis-rob`（Wave 10 Hidden-Wall Group C `H5b`：将连续前缀 `dis_fire` 提离 Wave 9 A6 `u_gf_fs` / `u_fd_fs` 与 80-bit 侧车数据通路，严格 0-cycle）**：
+> - `rob_core.sv` 利用 `dispatch` 保证 `dis_fire[7:0]` 恒为连续左对齐前缀（`g_sva_pfx` 逐拍核验）的不变量，将 `u_gf_fs` / `u_fd_fs`（`ttg_first_set`）与 `u_gf_{idx,word}` / `u_fd_{idx,word}`（8:1 `ttg_onehot_mux`）改由无 `dis_fire` 依赖的 `need_gflush_raw` / `need_fpdyn_raw` 驱动，仅在末端以 2 级与或 `gf_any = ready_q && |(gf_oh & dis_fire)` / `fd_any = ready_q && |(fd_oh & dis_fire)` 门控 2 个有效位寄存器 `gflush_v_q` / `fpdyn_v_q`（80-bit `gflush_{idx,word}_q` 与 `fpdyn_{idx,word}_q` 100% 脱离 `dis_fire` 锥，当 `gflush_v_q==0`/`fpdyn_v_q==0` 时数据域不被外部读取）。全端口不变。
+> - **验证与 4C 12nm DC A/B（`clk=0.667 ns`, `ULVT=0`, `--gate-clock`, Wave 9 `rob_char.tcl`, `0/0` DRC, `0` `VER-721`）**：`w9_rob_a6_eq` 5/5 + `cec_w10_h5b_rob_a6` `PROVED_UNSAT` + `fm_gate` 92/92（0 周期差）+ `act_gate` 174/174；`dis_fire → gflush_{word,idx}_q / fpdyn_word_q` 由 `−0.2057 / −0.2052 / −0.2566 ns` 彻底降为 `NO_PATH`、`dis_fire → fpdyn_v_q` `−0.1795 → −0.0594 ns`（`+120.1 ps`）、`dis_fire → gflush_v_q` `−0.0861 → −0.0600 ns`（`+26.1 ps`）、`rob` TNS `−1,789.42 → −1,726.39 ns`（`+63.03 ns`）、违例路径 `9,537 → 8,374`（`−1,163`, `−12.2%`）、面积 `22,578.91 → 22,655.79 µm²`（`+0.34%`, 0 DRC）。
+
 > **2026-12-27 `rtl/w9-area-rob-ren-bpu`（Wave 9 `A6`：双 1 项最老存活指令字侧车取代 `8×32×32b` `g_inst_sram` FF 阵列，严格 0-cycle）**：
 > - `rob_core.sv` 删除 `8 × ttg_sram_1r1w(32×32)`（`g_inst_sram[0..7]`，`8,192` FF / `~14.0k µm²`，占整块 ROB 面积 36%）并同步从 `u_enq_rot` 8 路旋转多路器移除 32-bit `dis_trap_val`（`ENQW: SLOTW+35 → SLOTW+3`），改由仅 **82 FF** 的双 1 项最老存活侧车寄存器（`gflush_q[41b]` + `fpdyn_q[41b]`）在分派端并行捕获：
 >   1. `gflush_q`（必冲刷类）：捕获最老存活的译码非法（`dis_uop.illegal_inst`）、`INST_CSR`、特权非法系统指令（`rob_is_sys_priv_illegal`）、`FS=Off` 浮点指令（`fs_need && wb[0].fs_off`）及静态保留编码浮点指令（`rob_pkg::rob_is_fp_word_static_illegal`）；由 ROB 按序提交与分支误预测单调截断性质保证最老必冲刷项必先到达队头并冲刷全 ROB，年轻项永不可能先到达队头；
