@@ -1,0 +1,22 @@
+[options]
+mode prove
+depth 3
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --top sby_bpu_pdq_w10 -DSYNTHESIS \
+  ttg_cfg_pkg.sv ttg_sram_pkg.sv ttg_sram_1r1w.sv \
+  bpu_pkg.sv bpu_stage_pkg.sv bpu_pdq.sv sby_bpu_pdq_w10.sv
+prep -top sby_bpu_pdq_w10
+
+[files]
+../../rtl/common/ttg_cfg_pkg.sv
+../../rtl/common/sram/ttg_sram_pkg.sv
+../../rtl/common/sram/ttg_sram_1r1w.sv
+../../rtl/frontend/bpu/bpu_pkg.sv
+../../rtl/frontend/bpu/bpu_stage_pkg.sv
+../../rtl/frontend/bpu/bpu_pdq.sv
+sby_bpu_pdq_w10.sv
