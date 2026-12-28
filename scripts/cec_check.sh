@@ -110,6 +110,9 @@ ren_comb|g2|smt|cec_ren_comb|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_oneh
 w8d_busy_table|g2|smt|cec_w8d_busy_table|1|-|rtl/backend/dispatch/dispatch_busy_table.sv tests/cec/cec_w8d_busy_table.sv
 w8d_wake_bus|g2|smt|cec_w8d_wake_bus|0|-|rtl/backend/isu/isu_wake_bus.sv tests/cec/cec_w8d_wake_bus.sv
 w8d_ftq_ptr|g2|smt|cec_w8d_ftq_ptr|1|-|rtl/common/ttg_onehot_mux.sv rtl/backend/ftq_ibuf/ftq_ptr.sv tests/cec/cec_w8d_ftq_ptr.sv
+w10_l2_pfq_8|g2|smt|cec_w10_l2_pfq|1|N=8,NCAND=1,W=30|rtl/common/ttg_onehot_mux.sv rtl/memsys/l2_cache/l2_pfq.sv tests/cec/cec_w10_l2_pfq.sv
+w10_l2_pfq_16|g2|smt|cec_w10_l2_pfq|1|N=16,NCAND=1,W=30|rtl/common/ttg_onehot_mux.sv rtl/memsys/l2_cache/l2_pfq.sv tests/cec/cec_w10_l2_pfq.sv
+w10_l2_h4a_step62|g2|smt|cec_w10_l2_h4a_step62|1|-|rtl/memsys/l2_cache/l2_cache.sv tests/cec/cec_w10_l2_h4a_step62.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -133,6 +136,8 @@ fi_fp_fma_cpa@@@fp_fma_cpa_lza@@@rtl/backend/exu_fu/fp_fma_core.sv@@@c1   = {gg[
 fi_w8d_busy_table@@@w8d_busy_table@@@rtl/backend/dispatch/dispatch_busy_table.sv@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11]);@@@Drop wk_hit[12] in dispatch_busy_table 4-ary tree
 fi_w8d_wake_bus@@@w8d_wake_bus@@@rtl/backend/isu/isu_wake_bus.sv@@@assign wbp_or =  hit[N-2] | hit[N-1];@@@assign wbp_or =  hit[N-2];@@@Drop hit[N-1] in isu_wake_bus 4-ary tree
 fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);@@@clr_fl1     = clr_fl0 | oh_f0;@@@Drop wrap-63 guard in ftq_ptr flush_now clear mask
+fi_w10_l2_pfq_dup@@@w10_l2_pfq_16@@@rtl/memsys/l2_cache/l2_pfq.sv@@@dup_pop[c]    = |(eq_raw & ~head_oh_q);@@@dup_pop[c]    = |eq_raw;@@@Drop ~head_oh_q mask in l2_pfq dup_pop
+fi_w10_l2_h4a_prefix@@@w10_l2_h4a_step62@@@rtl/memsys/l2_cache/l2_cache.sv@@@p3_le1 = (!w0 && !w1) || (!w0 && !w2) || (!w1 && !w2);@@@p3_le1 = (!w0 && !w1) || (!w0 && !w2);@@@Drop (!w1 && !w2) minterm in Step 6.2 parallel prefix
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then

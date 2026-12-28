@@ -451,13 +451,17 @@ module l2_cache
             bk_egress_pop[b] = 1'b1;
           end
         end else if (m_dst == 2'(L2_M_PTW_R)) begin
-          if (!ptw_r_push_v && (ptw_r_cnt_p < 2'(L2_UP_PTW_RQ_N))) begin
+          // Wave 10 H3: pure-FF ptw_r_cnt_q < 2 severs m_rd_resp_ready[2] -> bk_egress_pop -> l2_bank/rout_cnt_q
+          // (mem_route allows max 1 outstanding PTW read; SVA in g_f1_bp_sva guards ptw_r_cnt_q < 2).
+          if (!ptw_r_push_v && (ptw_r_cnt_q < 2'(L2_UP_PTW_RQ_N))) begin
             ptw_r_push_v     = 1'b1;
             ptw_r_push_ent   = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data};
             bk_egress_pop[b] = 1'b1;
           end
         end else begin
-          if (!ext_r_push_v && (ext_r_cnt_p < 2'(L2_UP_EXT_RQ_N))) begin
+          // Wave 10 H3: pure-FF ext_r_cnt_q < 2 severs m_rd_resp_ready[3] -> bk_egress_pop -> l2_bank/rout_cnt_q
+          // (peripheral_axi allows max 1 outstanding read; SVA in g_f1_bp_sva guards ext_r_cnt_q < 2).
+          if (!ext_r_push_v && (ext_r_cnt_q < 2'(L2_UP_EXT_RQ_N))) begin
             ext_r_push_v     = 1'b1;
             ext_r_push_ent   = '{id: bk_rout_head[b].id, data: bk_rout_head[b].data[L2_UP_EXT_DW-1:0]};
             bk_egress_pop[b] = 1'b1;
@@ -879,21 +883,17 @@ module l2_cache
 
   always_comb begin
     logic [2:0]           wr_cnt_cur  [L2_BANKS];
-    logic [3:0]           ptw_cnt_cur [L2_BANKS];
-    logic [3:0]           rd_cnt_cur  [L2_BANKS];
     logic                 full_cacheable, can_push, can_post_b;
-    logic [L2_BANK_W-1:0] wb, rb;
+    logic [L2_BANK_W-1:0] wb;
     logic [1:0]           m_rr;
-    logic                 wr_haz, cacheable, same_cyc, can_acc;
+    logic                 same_cyc, can_acc;
 
     full_cacheable = 1'b0; can_push = 1'b0; can_post_b = 1'b0;
-    wb = '0; rb = '0; m_rr = 2'd0;
-    wr_haz = 1'b0; cacheable = 1'b0; same_cyc = 1'b0; can_acc = 1'b0;
+    wb = '0; m_rr = 2'd0;
+    same_cyc = 1'b0; can_acc = 1'b0;
 
     for (int b = 0; b < L2_BANKS; b++) begin
       wr_cnt_cur[b]    = bk_wr_cnt_p[b];
-      ptw_cnt_cur[b]   = bk_ptw_cnt_p[b];
-      rd_cnt_cur[b]    = bk_rd_cnt_p[b];
       bk_wr_push_v[b]  = '0;
       bk_ptw_push_v[b] = 1'b0;
       bk_ptw_push_req[b] = '0;
@@ -941,34 +941,87 @@ module l2_cache
 
     // 6.2 Dispatch captured up_rd_q -> target bank ptw_q / rd_q (RR, RAW check vs start-of-cycle up_wr_q)
     // Wave 3B (W16b): check pure-FF up_wr_q[w].v (strictly conservative, decouples Step 6.1 -> Step 6.2)
-    for (int k = 0; k < L2_NR; k++) begin
-      m_rr = up_rd_rr_q + 2'(k);
-      if (up_rd_q[m_rr].v) begin
-        wr_haz = 1'b0;
+    // Wave 10 H4a: hoist fixed-master RAW/cacheable/bank checks off up_rd_rr_q, dispatch PTW directly,
+    // rotate only 16 1-bit want flags by up_rd_rr_q, and compute bk_rd_push_v via parallel 4-bit prefix
+    // against pure-FF bk_rd_cnt_p thresholds (strictly 0-cycle bit-exact).
+    begin
+      logic [L2_NR-1:0]     m_wr_haz, m_cacheable, m_elig, m_is_ptw;
+      logic [L2_BANK_W-1:0] m_rb       [L2_NR];
+      l2_rd_req_t           m_req_rd   [L2_NR];
+      logic [L2_BANKS-1:0]  m_want_rd  [L2_NR];
+      l2_rd_req_t           k_req_rd   [L2_NR];
+      logic                 ptw_go;
+      logic [L2_BANK_W-1:0] ptw_rb;
+
+      // 6.2a Fixed-master parallel precompute (pure FF, zero up_rd_rr_q dependency)
+      for (int m = 0; m < L2_NR; m++) begin
+        m_wr_haz[m] = 1'b0;
         for (int w = 0; w < L2_NW; w++) begin
-          if (up_wr_q[w].v && (up_wr_q[w].addr[L2_PA_W-1:6] == up_rd_q[m_rr].addr[L2_PA_W-1:6])) wr_haz = 1'b1;
+          if (up_wr_q[w].v && (up_wr_q[w].addr[L2_PA_W-1:6] == up_rd_q[m].addr[L2_PA_W-1:6]))
+            m_wr_haz[m] = 1'b1;
         end
-        cacheable = !up_rd_q[m_rr].bypass && (up_rd_q[m_rr].total_size == 8'd63) &&
-                    (up_rd_q[m_rr].addr[5:0] == 6'd0) && l2_ram_line_ok(up_rd_q[m_rr].addr[L2_PA_W-1:6]);
-        rb = l2_bank_of(up_rd_q[m_rr].addr);
-        if (!wr_haz) begin
-          if ((m_rr == 2'(L2_M_PTW_R)) && cacheable) begin
-            if (ptw_cnt_cur[rb] < 4'(L2_RDQ_N)) begin
-              bk_ptw_push_v[rb]   = 1'b1;
-              bk_ptw_push_req[rb] = '{master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
-                                      id: up_rd_q[m_rr].id, is_bypass: 1'b0, pc_hash: up_rd_q[m_rr].pc_hash};
-              ptw_cnt_cur[rb] = ptw_cnt_cur[rb] + 4'd1;
-              up_rd_d[m_rr].v = 1'b0;
-            end
-          end else if (rd_cnt_cur[rb] < 4'(L2_RDQ_N)) begin
-            bk_rd_push_v[rb][k]         = 1'b1;
-            bk_rd_push_req[{rb, 2'(k)}] = '{
-              master: m_rr, addr: up_rd_q[m_rr].addr, total_size: up_rd_q[m_rr].total_size,
-              id: up_rd_q[m_rr].id, is_bypass: !cacheable, pc_hash: up_rd_q[m_rr].pc_hash
-            };
-            rd_cnt_cur[rb]  = rd_cnt_cur[rb] + 4'd1;
-            up_rd_d[m_rr].v = 1'b0;
-          end
+        m_cacheable[m] = !up_rd_q[m].bypass && (up_rd_q[m].total_size == 8'd63) &&
+                         (up_rd_q[m].addr[5:0] == 6'd0) && l2_ram_line_ok(up_rd_q[m].addr[L2_PA_W-1:6]);
+        m_rb[m]        = l2_bank_of(up_rd_q[m].addr);
+        m_elig[m]      = up_rd_q[m].v && !m_wr_haz[m];
+        m_is_ptw[m]    = (m == L2_M_PTW_R) && m_cacheable[m];
+        m_req_rd[m]    = '{master: 2'(m), addr: up_rd_q[m].addr, total_size: up_rd_q[m].total_size,
+                           id: up_rd_q[m].id, is_bypass: !m_cacheable[m], pc_hash: up_rd_q[m].pc_hash};
+        for (int b = 0; b < L2_BANKS; b++) begin
+          m_want_rd[m][b] = m_elig[m] && !m_is_ptw[m] && (m_rb[m] == L2_BANK_W'(b));
+        end
+      end
+
+      // 6.2b Direct PTW dispatch (only m == L2_M_PTW_R can push to ptw_q; zero up_rd_rr_q dependency)
+      ptw_rb = m_rb[L2_M_PTW_R];
+      ptw_go = m_elig[L2_M_PTW_R] && m_is_ptw[L2_M_PTW_R] && (bk_ptw_cnt_p[ptw_rb] < 4'(L2_RDQ_N));
+      if (ptw_go) begin
+        bk_ptw_push_v[ptw_rb]   = 1'b1;
+        bk_ptw_push_req[ptw_rb] = '{master: 2'(L2_M_PTW_R), addr: up_rd_q[L2_M_PTW_R].addr,
+                                    total_size: up_rd_q[L2_M_PTW_R].total_size, id: up_rd_q[L2_M_PTW_R].id,
+                                    is_bypass: 1'b0, pc_hash: up_rd_q[L2_M_PTW_R].pc_hash};
+        up_rd_d[L2_M_PTW_R].v   = 1'b0;
+      end
+
+      // 6.2c Rotate 4 request payloads directly from pure FFs (broadcast across banks; l2_bank gates by rd_push_v)
+      for (int k = 0; k < L2_NR; k++) begin
+        m_rr = up_rd_rr_q + 2'(k);
+        k_req_rd[k] = m_req_rd[m_rr];
+      end
+
+      // 6.2d Per-bank 4-bit parallel monotone prefix against pure-FF bk_rd_cnt_p thresholds
+      for (int b = 0; b < L2_BANKS; b++) begin
+        logic free_ge1, free_ge2, free_ge3, free_ge4;
+        logic w0, w1, w2, w3;
+        logic p3_eq0, p3_le1, p3_le2;
+        free_ge1 = (bk_rd_cnt_p[b] <= 4'(L2_RDQ_N - 1));
+        free_ge2 = (bk_rd_cnt_p[b] <= 4'(L2_RDQ_N - 2));
+        free_ge3 = (bk_rd_cnt_p[b] <= 4'(L2_RDQ_N - 3));
+        free_ge4 = (bk_rd_cnt_p[b] <= 4'(L2_RDQ_N - 4));
+
+        w0 = m_want_rd[up_rd_rr_q + 2'd0][b];
+        w1 = m_want_rd[up_rd_rr_q + 2'd1][b];
+        w2 = m_want_rd[up_rd_rr_q + 2'd2][b];
+        w3 = m_want_rd[up_rd_rr_q + 2'd3][b];
+
+        p3_eq0 = !w0 && !w1 && !w2;
+        p3_le1 = (!w0 && !w1) || (!w0 && !w2) || (!w1 && !w2);
+        p3_le2 = !(w0 && w1 && w2);
+
+        bk_rd_push_v[b][0] = w0 && free_ge1;
+        bk_rd_push_v[b][1] = w1 && (w0 ? free_ge2 : free_ge1);
+        bk_rd_push_v[b][2] = w2 && (free_ge3 || (free_ge2 && !(w0 && w1)) || (free_ge1 && !w0 && !w1));
+        bk_rd_push_v[b][3] = w3 && (free_ge4 || (free_ge3 && p3_le2) || (free_ge2 && p3_le1) || (free_ge1 && p3_eq0));
+
+        for (int k = 0; k < L2_NR; k++) begin
+          bk_rd_push_req[b * L2_NR + k] = k_req_rd[k];
+        end
+      end
+
+      for (int k = 0; k < L2_NR; k++) begin
+        m_rr = up_rd_rr_q + 2'(k);
+        if (bk_rd_push_v[0][k] || bk_rd_push_v[1][k] || bk_rd_push_v[2][k] || bk_rd_push_v[3][k]) begin
+          up_rd_d[m_rr].v = 1'b0;
         end
       end
     end
@@ -1146,12 +1199,13 @@ module l2_cache
   assert property (@(posedge clk) disable iff (!rst_n)
     m_rd_valid[3] |-> (m_rd_size[3] < 8'(L2_UP_EXT_DW / 8)));
   for (genvar b = 0; b < L2_BANKS; b++) begin : g_f1_bp_sva
+    // Wave 10 H3 strengthened SVA: pure-FF ptw_r_cnt_q / ext_r_cnt_q < 2 whenever bk_rout_v holds m=2/3
     assert property (@(posedge clk) disable iff (!rst_n)
       !(bk_rout_v[b] && (bk_rout_head[b].master == 2'(L2_M_PTW_R)) &&
-        (ptw_r_cnt_p >= 2'(L2_UP_PTW_RQ_N))));
+        (ptw_r_cnt_q >= 2'(L2_UP_PTW_RQ_N))));
     assert property (@(posedge clk) disable iff (!rst_n)
       !(bk_rout_v[b] && (bk_rout_head[b].master == 2'd3) &&
-        (ext_r_cnt_p >= 2'(L2_UP_EXT_RQ_N))));
+        (ext_r_cnt_q >= 2'(L2_UP_EXT_RQ_N))));
   end
 `endif
 
