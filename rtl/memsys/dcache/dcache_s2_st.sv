@@ -23,7 +23,7 @@ module dcache_s2_st
   input  logic [NST-1:0]       wb_mrg_busy,
   input  logic [NST-1:0]           find_hit,
   input  logic [NST-1:0]           find_st_dirty,
-  input  logic [CNT_W-1:0]         free_in,                 // free MSHR entries at start of stage 2 (store is priority 0)
+  input  logic [CNT_W-1:0]         free_in,                 // free MSHR entries at S2 start (store is priority 0)
   input  logic [ST_POOL_CNT_W-1:0] st_pool_free_in,         // A7: free store-merge pool entries at start of stage 2
   // fill request of this tick (before forwarding; only valid/line are used)
   input  logic                 syn_blocks_banks,

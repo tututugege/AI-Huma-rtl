@@ -68,22 +68,24 @@ module tb_mshr_a7_eq;
   logic [PA_BITS-1:0]        st_slot_addr [NST];
   logic [WAYS-1:0]           st_rd_valid [NST];
   logic [NST*WAYS*TAG_W-1:0] st_rd_tag = '0;
-  logic [NLD-1:0]            ld_cand = '0;
   logic [NST-1:0]            st_resp_valid, st_mreq_en, st_pw_en, st_lu_en, st_mrg_en, st_cand_out;
   logic [1:0]                st_resp_replay [NST], st_pw_way [NST];
+  logic [UTAG_W-1:0]         zero_utag [NSLOT];
+  always_comb for (int k = 0; k < NSLOT; k++) zero_utag[k] = '0;
 
   dcache_mshr u_mshr (
     .clk, .rst_n,
     .ax_req_accepted, .ax_req_accepted_id, .ax_resp_valid, .ax_resp_id, .ax_resp_data,
-    .find_en, .find_pf, .find_line, .find_vcolor,
-    .req_valid, .req_pf, .req_nofill, .req_line, .req_vcolor, .req_pc_hash,
+    .find_en, .find_pf, .find_line, .find_vcolor, .find_utag(zero_utag), .find_utag_v('0),
+    .req_valid, .req_pf, .req_nofill, .req_line, .req_vcolor, .req_utag(zero_utag), .req_utag_v('0), .req_pc_hash,
     .req_data, .req_strb,
     .fill_done, .fill_id,
     .probe_valid, .probe_id, .probe_done_in, .probe_syn_dirty,
     .dirty_evict_valid, .dirty_evict_line, .wb_has_mask,
+    .p3_find_en(1'b0), .p3_find_line('0),
     .free(mshr_free), .st_pool_free(st_pool_free), .find_hit(find_hit), .find_st_dirty(find_st_dirty),
-    .release_event(release_event),
-    .fr_valid, .fr_pf, .fr_id, .fr_line, .fr_vcolor, .fr_dirty, .fr_data,
+    .p3_find_hit(), .release_event(release_event),
+    .fr_valid, .fr_pf, .fr_id, .fr_line, .fr_vcolor, .fr_utag(), .fr_utag_v(), .fr_dirty, .fr_data,
     .mshr_valid_mask, .mshr_probe_need_mask, .mshr_line_addr, .mshr_vcolor,
     .ax_req_valid, .ax_req_line, .ax_req_id, .ax_req_pc_hash, .ax_resp_ready
   );
@@ -93,7 +95,7 @@ module tb_mshr_a7_eq;
     .retry_issue('0), .rd_valid(st_rd_valid), .rd_tag(st_rd_tag),
     .wb_mrg_ok('0), .wb_mrg_busy('0),
     .find_hit(find_hit[NSLOT-1:NLD]), .find_st_dirty(find_st_dirty),
-    .free_in(mshr_free), .st_pool_free_in(st_pool_free), .ld_cand(ld_cand),
+    .free_in(mshr_free), .st_pool_free_in(st_pool_free),
     .syn_blocks_banks(1'b0), .fr_valid(1'b0), .fr_line('0),
     .resp_valid(st_resp_valid), .resp_replay(st_resp_replay),
     .mreq_en(st_mreq_en), .pw_en(st_pw_en), .pw_way(st_pw_way),
@@ -212,7 +214,6 @@ module tb_mshr_a7_eq;
       find_en       = '0;
       find_pf       = '0;
       st_slot_valid = '0;
-      ld_cand       = '0;
       for (int i = 0; i < NLD; i++) begin
         if (r0[4 + i]) begin
           find_en[i]     = 1'b1;
@@ -233,8 +234,9 @@ module tb_mshr_a7_eq;
 
       #1; // Let Phase A (find_hit, find_st_dirty, mshr_free, st_pool_free) & dcache_s2_st settle!
 
-      // Compute load allocations (skip any line matching s2f_v to mirror Stage 2 fill bypass)
-      free_left = int'(mshr_free);
+      // Compute load allocations AFTER store priority-0 (A1-v2: dcache_s2_st allocates first)
+      free_left = int'(mshr_free) - (st_cand_out[0] ? 1 : 0);
+      if (free_left < 0) free_left = 0;
       req_valid  = '0;
       req_pf     = '0;
       req_nofill = '0;
@@ -243,7 +245,6 @@ module tb_mshr_a7_eq;
           if (find_hit[i]) begin
             // Merge into existing MSHR
           end else if (free_left > 0) begin
-            ld_cand[i]    = 1'b1;
             req_valid[i]  = 1'b1;
             req_line[i]   = find_line[i];
             req_vcolor[i] = 2'd0;
@@ -253,7 +254,7 @@ module tb_mshr_a7_eq;
         end
       end
 
-      #1; // Let dcache_s2_st recompute with final ld_cand!
+      #1; // Let req_valid settle
 
       // Check store decision from dcache_s2_st (skip line matching s2f_v/fr_valid)
       if (st_slot_valid[0] && !(s2f_v && (find_line[NLD] == s2f_line)) && !(fr_valid && (find_line[NLD] == fr_line))) begin
