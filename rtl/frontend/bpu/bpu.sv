@@ -703,11 +703,14 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   // ---- Control, speculative history/RAS, SC hist, PDCKPT ----
   logic [1:0]           h_mode, r_mode, r_op, hr_mode, rr_mode, rr_op;
-  hist_ck_t             h_ck, hr_ck;
+  hist_ck_t             h_ck, h_ck_eff, hr_ck;
   logic                 h_push_en, hr_push_n;
   logic [HSYM_W-1:0]    h_push_bits, hr_push_bits;
   ras_ck_t              r_ck, rr_ck;
   logic [XLEN_BITS-1:0] r_val, rr_val;
+  // Wave 10 Track 4: pre-registered 10b pure-FF h_ck.head (t=0.05ns) + pure-FF s3_ovr_ff decouples
+  // refetch_BAR completely out of u_spec/u_n1_ck & u_cmd.ob_ck (0-cycle, SVA-verified every cycle).
+  logic [HR_PTR_W-1:0]  ob_head_q, ob_head_d;
 
   bpu_ctl u_ctl (
     .refetch, .refetch_pd, .rep_ok_in, .rf_wb_conflict,
@@ -718,7 +721,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   );
 
   bpu_cmd u_cmd (
-    .refetch, .pd_restore, .rep_ok, .ovr, .sc_ovr(sc_patch),
+    .refetch, .pd_restore, .rep_ok, .ovr, .sc_ovr(s3_ovr_ff),
     .r1_ck(r1_full.ck), .s3_ck(unpack_ck_slim(r_s3_q.blk.ck)),
     .issue, .rf_s0_go, .pc(pc_q), .refetch_address, .g0, .g0_rf, .fin, .sc_fin(unpack_s3_pred(r_s3_q.s3_fin)),
     .pd_ck, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
@@ -734,12 +737,14 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       s3_ck_write_slot_q[j] <= ck_write_slot_q[j];
     end
   end
-  assign eff_ck_write_slot = sc_patch ? s3_ck_write_slot_q : ck_write_slot_q;
+  assign eff_ck_write_slot = s3_ovr_ff ? s3_ck_write_slot_q : ck_write_slot_q;
+  assign ob_head_d         = (r_s3_d.valid && r_s3_d.s3_ovr) ? r1_q.ck.head : r0_q.ck.head;
+  assign h_ck_eff          = '{head: ob_head_q, ex_fh: h_ck.ex_fh, sc_fh: h_ck.sc_fh, bt_fh: h_ck.bt_fh};
 
   bpu_spec u_spec (
     .ck_write_slot_q(eff_ck_write_slot),
     .clk, .rst_n, .arch_taken_valid, .arch_hsym, .arch_ras_op, .arch_ras_val,
-    .h_mode, .h_ck, .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val,
+    .h_mode, .h_ck(h_ck_eff), .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val,
     .spec_sc_ck, .rf_post_sc_ck,
     .spec_ck, .spec_ras_nonempty, .spec_ras_top, .spec_ex_fh, .spec_sc_fh, .spec_bt_fh,
     .spec_ring_o(spec_ring),
@@ -906,6 +911,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       pc_q <= '0; prev_base_q <= '0; r0_q <= '0; r1_q <= '0; r_s3_q <= '0;
+      ob_head_q <= '0;
       epoch_q <= '0; a2_gen_q <= '0;
       ah_key_q.valid <= 1'b0; ah_key_q.aftb_valid <= 1'b0;
       ah_a1_raw_q.valid <= 1'b0; ah_a1_raw_q.aftb_valid <= 1'b0;
@@ -924,6 +930,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       self0_v_q <= 1'b0;
     end else begin
       pc_q <= pc_d; prev_base_q <= prev_base_d; r0_q <= r0_d; r1_q <= r1_d;
+      ob_head_q <= ob_head_d;
       r_s3_q.valid <= r_s3_d.valid;
       if (r_s3_d.valid) begin
         r_s3_q.s3_ovr           <= r_s3_d.s3_ovr;
@@ -1040,12 +1047,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assert property (@(posedge clk) disable iff (!rst_n) !(sc_patch_en && s2_ovr));
   assert property (@(posedge clk) disable iff (!rst_n) !(!refetch && s3_ovr_ff && s0_late_rd));
   assert property (@(posedge clk) disable iff (!rst_n) !(rf_s0_go && pd_restore));
+  assert property (@(posedge clk) disable iff (!rst_n) (ob_head_q === h_ck.head));
 `endif
 
   logic unused_ok;
   assign unused_ok = ^{upd_pc, next_rf_blk[FTB_BLK_ID_W-1:FTB_RF_REC_W],
                        r_s4_rf_q.id[FTB_BLK_ID_W-1:FTB_RF_REC_W],
-                       rf_sram_rc.ck.head, rf_sram_rc.ck.r.tosr};
+                       rf_sram_rc.ck.head, rf_sram_rc.ck.r.tosr, h_ck.head};
 
 endmodule
 `default_nettype wire

@@ -29,6 +29,10 @@ module bpu_aat_s3 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
     logic [XLEN_BITS-1:0]   alt_pc_off       [NLANE];
     logic [HSYM_W-1:0]      alt_hsym_pc_m2;
     logic [HSYM_W-1:0]      alt_hsym_pc_off  [NLANE];
+    logic [HSYM_W-1:0]      alt_pc_hi0_m2, alt_pc_hip1_m2, alt_pc_him1_m2;
+    logic [HSYM_W-1:0]      alt_pc_hi0_off   [NLANE];
+    logic [HSYM_W-1:0]      alt_pc_hip1_off  [NLANE];
+    logic [HSYM_W-1:0]      alt_pc_him1_off  [NLANE];
     logic [HSYM_W-1:0]      alt_hsym_tgt_ras, alt_hsym_tgt_itt;
     ftb_itt_sel_t           alt_itt;
     btbx_pay_t              alt_pay;
@@ -70,38 +74,60 @@ module bpu_aat_s3 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
     alt_hsym_s3_hi = fold3_hi12(alt_base_va[31:20]);
     alt_pc_m2      = alt_pc - XLEN_BITS'(SLOT_BYTES);
     alt_hsym_pc_m2 = hsym_pc_part(alt_pc_m2);
+    alt_pc_hi0_m2  = alt_hsym_pc_m2 ^ alt_hsym_hi_0;
+    alt_pc_hip1_m2 = alt_hsym_pc_m2 ^ alt_hsym_hi_p1;
+    alt_pc_him1_m2 = alt_hsym_pc_m2 ^ alt_hsym_hi_m1;
     for (int i = 0; i < NLANE; i++) begin
       alt_pc_off[i]      = alt_pc + XLEN_BITS'(i * SLOT_BYTES);
       alt_hsym_pc_off[i] = hsym_pc_part(alt_pc_off[i]);
+      alt_pc_hi0_off[i]  = alt_hsym_pc_off[i] ^ alt_hsym_hi_0;
+      alt_pc_hip1_off[i] = alt_hsym_pc_off[i] ^ alt_hsym_hi_p1;
+      alt_pc_him1_off[i] = alt_hsym_pc_off[i] ^ alt_hsym_hi_m1;
     end
     alt_hsym_tgt_ras = fold3_u32(ob_ras_top[31:0]);
     alt_hsym_tgt_itt = fold3_u32(32'(alt_itt.target >> SLOT_SHIFT));
 
+    // Wave 10 Track 4: 3:2 CSA + 6b/8b split carry-select sum14 & parallel pre-XOR a_hb[0..2]
+    // (cuts 3-operand 14b ripple adder + post-sum14 XOR3 off aat_s3_q -> u_spec/spec_q critical path!)
     for (int k = 0; k < 3; k++) begin
       btbx_cond_slot_t        ck;
       logic                   is_car_k, dir_k;
-      logic [13:0]            slot_delta, sum14;
+      logic [13:0]            op_a, op_b, slot_delta, csa_s, csa_c, sum14;
+      logic [6:0]             lo7;
+      logic [7:0]             hi0, hi1, hi_fin;
       logic [25:0]            hi_sel;
       logic [FTB_VA_BITS-1:0] tgt_va_k;
-      logic [HSYM_W-1:0]      f_lo_a, f_lo_b, hsym_pc_k, f_hi_pc;
+      logic [HSYM_W-1:0]      hsym_pc_k, pc_hi0_k, pc_hip1_k, pc_him1_k;
+      logic [HSYM_W-1:0]      f_lo05, f_hi0, f_hi1;
 
       ck           = alt_pay.cs[k];
       is_car_k     = (ck.offset == 4'd0) && alt_pay.carried;
       a_car[k]     = is_car_k;
       a_in_rng[k]  = ck.valid && (is_car_k ? alt_car_ok : ({1'b0, ck.offset} < alt_nslots));
+      op_a         = {2'b00, alt_base_lo};
+      op_b         = {{2{ck.off12[11]}}, ck.off12};
       slot_delta   = is_car_k ? 14'h3fff : {10'd0, ck.offset};
-      sum14        = {2'b00, alt_base_lo} + {{2{ck.off12[11]}}, ck.off12} + slot_delta;
+      csa_s        = op_a ^ op_b ^ slot_delta;
+      csa_c        = {((op_a[12:0] & op_b[12:0]) | (op_b[12:0] & slot_delta[12:0]) |
+                       (slot_delta[12:0] & op_a[12:0])), 1'b0};
+      lo7          = {1'b0, csa_s[5:0]} + {1'b0, csa_c[5:0]};
+      hi0          = csa_s[13:6] + csa_c[13:6];
+      hi1          = csa_s[13:6] + csa_c[13:6] + 8'd1;
+      hi_fin       = lo7[6] ? hi1 : hi0;
+      sum14        = {hi_fin, lo7[5:0]};
       hi_sel       = sum14[13] ? alt_base_hi_m1 : (sum14[12] ? alt_base_hi_p1 : alt_base_hi);
       tgt_va_k     = {hi_sel, sum14[11:0]};
       hsym_pc_k    = is_car_k ? alt_hsym_pc_m2 : alt_hsym_pc_off[ck.offset];
-      f_lo_a       = sum14[2:0] ^ sum14[5:3];
-      f_lo_b       = sum14[8:6] ^ sum14[11:9];
-      f_hi_pc      = hsym_pc_k ^
-                     (sum14[13] ? alt_hsym_hi_m1 : (sum14[12] ? alt_hsym_hi_p1 : alt_hsym_hi_0));
+      pc_hi0_k     = is_car_k ? alt_pc_hi0_m2  : alt_pc_hi0_off[ck.offset];
+      pc_hip1_k    = is_car_k ? alt_pc_hip1_m2 : alt_pc_hip1_off[ck.offset];
+      pc_him1_k    = is_car_k ? alt_pc_him1_m2 : alt_pc_him1_off[ck.offset];
+      f_lo05       = lo7[2:0] ^ lo7[5:3];
+      f_hi0        = hi0[2:0] ^ hi0[5:3] ^ (hi0[7] ? pc_him1_k : (hi0[6] ? pc_hip1_k : pc_hi0_k));
+      f_hi1        = hi1[2:0] ^ hi1[5:3] ^ (hi1[7] ? pc_him1_k : (hi1[6] ? pc_hip1_k : pc_hi0_k));
       a_off[k]     = ck.offset;
       a_ty[k]      = BR_DIRECT;
       a_next_va[k] = tgt_va_k;
-      a_hb[k]      = f_lo_a ^ f_lo_b ^ f_hi_pc;
+      a_hb[k]      = f_lo05 ^ (lo7[6] ? f_hi1 : f_hi0);
       a_pc_hb[k]   = hsym_pc_k;
       a_cond[k]    = a_in_rng[k];
       a_bwd[k]     = (hi_sel[25] == (is_car_k ? alt_pc_m2[38] : alt_pc_off[ck.offset][38]))
