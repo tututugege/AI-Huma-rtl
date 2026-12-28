@@ -118,6 +118,9 @@ w10_h5b_rob_a6|g2|smt|cec_w10_h5b_rob_a6|0|-|rtl/common/ttg_first_set.sv rtl/com
 w10_icache_fdip|g2|smt|cec_w10_icache_fdip|1|-|rtl/frontend/icache/icache_fdip.sv tests/cec/cec_w10_icache_fdip.sv
 w10_idu_decoder|g2|smt|cec_w10_idu_decoder|0|-|rtl/common/ttg_onehot_mux.sv rtl/backend/idu/idu_ctrl_decode.sv rtl/backend/idu/idu_imm_gen.sv rtl/backend/idu/idu_decoder.sv tests/cec/cec_w10_idu_decoder.sv
 w10_ftq_bpu|g2|smt|cec_w10_ftq_bpu|1|-|rtl/common/ttg_first_set.sv rtl/backend/ftq_ibuf/ftq_bpu.sv tests/cec/cec_w10_ftq_bpu.sv
+w10_l2_pfq_8|g2|smt|cec_w10_l2_pfq|1|N=8,NCAND=1,W=30|rtl/common/ttg_onehot_mux.sv rtl/memsys/l2_cache/l2_pfq.sv tests/cec/cec_w10_l2_pfq.sv
+w10_l2_pfq_16|g2|smt|cec_w10_l2_pfq|1|N=16,NCAND=1,W=30|rtl/common/ttg_onehot_mux.sv rtl/memsys/l2_cache/l2_pfq.sv tests/cec/cec_w10_l2_pfq.sv
+w10_l2_h4a_step62|g2|smt|cec_w10_l2_h4a_step62|1|-|rtl/memsys/l2_cache/l2_cache.sv tests/cec/cec_w10_l2_h4a_step62.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -148,6 +151,8 @@ fi_w10_h5c_steer@@@w10_h5c_predecode@@@rtl/backend/dispatch/dis_pkg.sv@@@d.int_f
 fi_w10_icache_fdip@@@w10_icache_fdip@@@rtl/frontend/icache/icache_fdip.sv@@@eq_s2_b1[k] = (FDIP_QP_W'(k) == widx_bm) ? bm_eq_s2 : eq_s2_c[k];@@@eq_s2_b1[k] = eq_s2_c[k];@@@Drop b_miss_en overwrite of eq_s2_b1 in icache_fdip parallel dedup
 fi_w10_idu_decoder@@@w10_idu_decoder@@@rtl/backend/idu/idu_decoder.sv@@@(|entry_inst[24:20])              &@@@1'b1                              &@@@Drop rs2 != x0 guard in idu_decoder raw c_mv_canon
 fi_w10_ftq_bpu@@@w10_ftq_bpu@@@rtl/backend/ftq_ibuf/ftq_bpu.sv@@@assign pdfl_v_d         = pd_ntm_en_global && !pd_flush_n;@@@assign pdfl_v_d         = 1'b0;@@@Disable deferred pd_flush patch register in ftq_bpu
+fi_w10_l2_pfq_dup@@@w10_l2_pfq_16@@@rtl/memsys/l2_cache/l2_pfq.sv@@@dup_pop[c]    = |(eq_raw & ~head_oh_q);@@@dup_pop[c]    = |eq_raw;@@@Drop ~head_oh_q mask in l2_pfq dup_pop
+fi_w10_l2_h4a_prefix@@@w10_l2_h4a_step62@@@rtl/memsys/l2_cache/l2_cache.sv@@@p3_le1 = (!w0 && !w1) || (!w0 && !w2) || (!w1 && !w2);@@@p3_le1 = (!w0 && !w1) || (!w0 && !w2);@@@Drop (!w1 && !w2) minterm in Step 6.2 parallel prefix
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then
