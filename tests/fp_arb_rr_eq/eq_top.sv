@@ -306,6 +306,13 @@ module eq_top
 
     // 2. Drive exe2prf[WB_LANES] (respecting architectural invariants: <=2 FPU FP writes, <=2/write-bank, unique tags)
     for (int l = 0; l < WB_LANES; l++) exe2prf[l] = '0;
+    lsu_byp_valid = '0;
+    lsu_byp_is_w  = '0;
+    lsu_byp_is_h  = '0;
+    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
+      lsu_byp_dest_preg[k] = '0;
+      lsu_byp_result[k]    = '0;
+    end
     for (int p = 0; p < FPRF_NUM; p++) used_wb_fp_tag[p] = 1'b0;
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) bank_wr_cnt[b] = 0;
     fpu_wr_cnt = 0;
@@ -354,11 +361,17 @@ module eq_top
           int fb   = fpid & (FPRF_WR_BANK_NUM - 1);
           if (!used_wb_fp_tag[fpid] && (bank_wr_cnt[fb] < FPRF_WR_BANK_PORTS)) begin
             logic [FW-1:0] val = next_rng();
+            logic          bw  = is_ld ? r1[21] : 1'b0;
+            logic          bh  = is_ld ? r1[22] : 1'b0;
             exe2prf[L].valid     = 1'b1;
             exe2prf[L].dest_en   = 1'b1;
             exe2prf[L].dest_preg = PRF_IDX_WIDTH'(FP_TAG_BASE + fpid);
             exe2prf[L].result    = val;
-            exe2prf[L].fresult   = val;
+            exe2prf[L].fresult   = is_ld ? fp_load_data(val, bw, bh) : val;
+            if (is_ld) begin
+              lsu_byp_is_w[L - WB_LD_BASE] = bw;
+              lsu_byp_is_h[L - WB_LD_BASE] = bh;
+            end
             exe2prf[L].rob_idx   = r1[19:12];
             exe2prf[L].rob_flag  = r1[20];
             exe2prf[L].op        = is_ld ? dis_pkg::UOP_LOAD : dis_pkg::UOP_FMISC;
@@ -388,14 +401,7 @@ module eq_top
     exu_fdiv_byp_next_v    = next_fdiv_v || (rob_flush_q && r2[25]);
     exu_fdiv_byp_next_preg = next_fdiv_preg;
 
-    // 4. Drive LSU live bypass for cycle T (matching any RR-stage lsubyp)
-    lsu_byp_valid = '0;
-    lsu_byp_is_w  = '0;
-    lsu_byp_is_h  = '0;
-    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
-      lsu_byp_dest_preg[k] = '0;
-      lsu_byp_result[k]    = '0;
-    end
+    // 4. lsu_byp_valid/preg/result cleared above (lsu_byp_is_w/h driven with exe2prf[WB_LD_BASE+k])
 
     // 5. Drive ISS-stage uops (Ports 11..15) targeting bank conflicts, WB hits, FDIV hits, LSU hits, same-uop dups
     iss_valid       = '0;

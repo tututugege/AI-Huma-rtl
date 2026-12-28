@@ -39,7 +39,7 @@ module cec_prf_bank_arb
       pair_eq[k] = (req_preg[2*k] == req_preg[2*k + 1]);
   end
 
-  // Instantiate BOTH PRE_DEC=1 (Wave 8 production: PRE_PAIR_MASK=6'b111100) and PRE_DEC=0
+  // Instantiate BOTH PRE_DEC=1 (Wave 10 production: PRE_PAIR_MASK=6'b111111) and PRE_DEC=0
   logic [NBANK*K*ROW_LO_N-1:0] d1_lo, d0_lo;
   logic [NBANK*K*ROW_HI_N-1:0] d1_hi, d0_hi;
   logic [NBANK*K*NREQ-1:0]     d1_grant, d0_grant;
@@ -48,7 +48,7 @@ module cec_prf_bank_arb
 
   prf_bank_arb #(
     .NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N),
-    .PRE_DEC(1'b1), .PRE_PAIR_MASK({{(PAIR_N/2-2){1'b1}}, 2'b00})
+    .PRE_DEC(1'b1), .PRE_PAIR_MASK({(PAIR_N/2){1'b1}})
   ) u_dut_pre (
     .req_valid(req_valid), .req_preg(req_preg), .req_bank_oh(req_bank_oh),
     .pair_eq(pair_eq),

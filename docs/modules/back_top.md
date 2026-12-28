@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-28 `rtl/w10-prf-rr`（Wave 10 Track 3：`iss_rr_reg` 补全口 4/5 `pair_eq_q[1:0]` 预寄存，严格 0-cycle）**：
+> - `iss_rr_reg.sv` 取消 `g_pair` 中 `k >= 2` 限制，对全部 6 个 ALU/BRU 发射口（含 Port 4 `k=0`、Port 5 `k=1`）统一预寄存 `pair_eq_q[5:0]`（仅 `+2` FF，`u_iss_rr` 面积 `2,450.79 → 2,475.00 µm²` / `+24.21 µm²`），配合 `u_prf` 开启 `PRE_PAIR_MASK = 6'h3f` 消除 `u_bank_arb` 入口晚到 6-bit 比较器，对外端口零改动；
+> - 联合三模块接缝 `u_isu + u_iss_rr + u_prf` 12nm 商用工艺 9T 4C DC A/B（`0.667 ns`, `ULVT=0`, `VER-721=0`）：WNS **`−0.1898 → −0.1657 ns`（`+24.1 ps`）**、TNS **`−6,028.41 → −4,354.95 ns`（`−27.8%`）**、总面积 **`219,839.71 → 219,740.90 µm²`（`−98.81 µm²`）**、口 4/5 `pair_eq` Top-100 由 `26/100 → 0/100`、`ISS→RR`（含 `pair_eq_q`）为 **`0/100`** 零回归；8T `core_tb` `fm_gate` **92/92 PASS（0 周期差）**。
+
 > **2026-12-27 `rtl/w9-lsu-dtlb-t1t5`（Wave 9 `T3`：`u_lsu → u_dtlb` 正向 `lsu2mmu_req_is_pf` 替换回环连线）**：
 > - `back_top.sv` 删除 `u_dtlb ↔ u_lsu` 间的 `dtlb_walk_next_v`、`dtlb_walk_next_vpn`、`dtlb_pf_page_set`、`dtlb_pf_page_vpn` 4 条组合回环线网，改为单向传递 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`（`u_lsu.lsu2mmu_req_is_pf → u_dtlb.req_is_pf`），对外端口零改动。
 

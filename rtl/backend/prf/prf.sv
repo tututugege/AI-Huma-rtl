@@ -38,9 +38,7 @@ module prf
   input  logic [ALU_NUM-1:0]            iss2prf_src2_byp    [ISSUE_WIDTH],
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0] iss2prf_rf_req_valid,
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0][PRF_BANK_NUM-1:0] iss2prf_bank_oh,
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: pair_eq[1:0] unused (PRE_PAIR_MASK=6'b111100 skips late p4/p5)
   input  logic [ALU_NUM-1:0]            iss2prf_pair_eq,
-  /* verilator lint_on UNUSEDSIGNAL */
   // Pure-FF next-cycle FDIV live bypass from u_exu (pre-decoded into pure-FF fp_byp_mask_q)
   input  logic                          exu2prf_fdiv_byp_next_v,
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bit [8] is always 1 when exu2prf_fdiv_byp_next_v
@@ -299,14 +297,15 @@ module prf
   assign int_wb_rob_flag[WB_FP_BASE]  = wb_rob_flag_q[WL - 1];
 
   // ---- 4-Bank x 4R/bank INT PRF arbitration, banked read, and bypass ----
-  logic [INT_WL-1:0]       int_wb_hits  [N_INT_RD];
-  logic [N_INT_RD-1:0]     rf_req_valid, rf_req_ok;
-  logic [BANK_TOT*ROW_LO_N-1:0]  bank_rd_lo;
-  logic [BANK_TOT*ROW_HI_N-1:0]  bank_rd_hi;
-  logic [BANK_TOT*N_INT_RD-1:0]  bank_rd_grant;
-  logic [BANK_TOT*XLEN_BITS-1:0] bank_rd_data;
-  logic [XLEN_BITS-1:0]          bank_rd_flat [BANK_TOT];
-  logic [BANK_TOT-1:0]     rf_rd_sel    [N_INT_RD];
+  localparam int N_RD_GRP = 4;
+  logic [INT_WL-1:0]                      int_wb_hits  [N_INT_RD];
+  logic [N_INT_RD-1:0]                    rf_req_valid, rf_req_ok;
+  logic [BANK_TOT*ROW_LO_N-1:0]           bank_rd_lo;
+  logic [BANK_TOT*ROW_HI_N-1:0]           bank_rd_hi;
+  logic [BANK_TOT*N_INT_RD-1:0]           bank_rd_grant;
+  logic [N_RD_GRP*BANK_TOT*XLEN_BITS-1:0] bank_rd_data;
+  logic [XLEN_BITS-1:0]                   bank_rd_flat [N_RD_GRP][BANK_TOT];
+  logic [BANK_TOT-1:0]                    rf_rd_sel    [N_INT_RD];
 
   // Domain-split LSU bypass valid mask for FP (INT bypass uses raw lsu_byp_valid + src_preg < PRF_NUM)
   logic [LSU_LOAD_WB_WIDTH-1:0] lsu_byp_fp_v;
@@ -325,7 +324,7 @@ module prf
     assign rf_req_valid[r]   = iss2prf_rf_req_valid[r];
   end
 
-  localparam logic [ALU_NUM-1:0] PRE_PAIR_MASK = {{(ALU_NUM-2){1'b1}}, 2'b00};
+  localparam logic [ALU_NUM-1:0] PRE_PAIR_MASK = {ALU_NUM{1'b1}};
   prf_bank_arb #(
     .NREQ          (N_INT_RD),
     .NBANK         (PRF_BANK_NUM),
@@ -362,7 +361,8 @@ module prf
     .BANK_NRD     (PRF_BANK_RD_PORTS),
     .PRE_IN_RANGE (1'b1),
     .PRE_HI_SEL   (1'b1),
-    .NREQ         (N_INT_RD)
+    .NREQ         (N_INT_RD),
+    .N_RD_GRP     (N_RD_GRP)
   ) u_regfile (
     .clk, .rst_n,
     .rob_flush_q                (rob_bcast_flush),
@@ -401,8 +401,10 @@ module prf
 `endif
   );
 
-  for (genvar bk = 0; bk < BANK_TOT; bk++) begin : g_bflat
-    assign bank_rd_flat[bk] = bank_rd_data[bk * XLEN_BITS +: XLEN_BITS];
+  for (genvar g = 0; g < N_RD_GRP; g++) begin : g_bflat_g
+    for (genvar bk = 0; bk < BANK_TOT; bk++) begin : g_bflat
+      assign bank_rd_flat[g][bk] = bank_rd_data[(g * BANK_TOT + bk) * XLEN_BITS +: XLEN_BITS];
+    end
   end
 
   // waiver: Port 13 (FP0) cancel is const 0 (K=4 >= 3, SVA-checked)
@@ -429,8 +431,9 @@ module prf
     end
   end
 
-  // Balanced INT bypass groups (4 groups x <=5 ports) for lsu_byp_result / lsu_byp_preg / lsu_byp_int_v
+  // Balanced INT bypass groups (4 groups x <=5 ports, fo=4-5 per replicated u_regfile readout group)
   for (genvar r = 0; r < N_INT_RD; r++) begin : g_rd
+    localparam int RD_GRP = r / 5;
     prf_bypass #(
       .WBL   (INT_WL),
       .EXU_N (ALU_NUM),
@@ -441,7 +444,7 @@ module prf
       .src_en         (int_rd_en[r]),
       .src_preg       (int_rd_preg[r]),
       .rf_sel         (rf_rd_sel[r]),
-      .rf_bank_data   (bank_rd_flat),
+      .rf_bank_data   (bank_rd_flat[RD_GRP]),
       .wb_hits        (int_wb_hits[r]),
       .wb_result      (int_wb_result),
       .fu_sel         (int_rd_byp[r]),
@@ -617,8 +620,9 @@ module prf
   logic [PRF_IDX_WIDTH-1:0] u_dest     [NU];
   for (genvar k = 0; k < NLD; k++) begin : g_ldq
     logic ld_box_w_d, ld_box_h_d;
-    assign ld_box_w_d = (exe2prf[WB_LD_BASE + k].fresult[FW-1:32] != exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32]);
-    assign ld_box_h_d = (exe2prf[WB_LD_BASE + k].fresult[31:16]   != exe2prf[WB_LD_BASE + k].result[31:16]);
+    // W10-T3 (#21): direct 1-bit NaN-box flags from LSU bypass (0-cycle equivalent to 32b/16b compare, +150 ps)
+    assign ld_box_w_d = lsu_byp_is_w[k] | lsu_byp_is_h[k];
+    assign ld_box_h_d = lsu_byp_is_h[k];
     always_ff @(posedge clk) begin
       ld_box_w_q[k] <= !rst_n ? 1'b0 : ld_box_w_d;
       ld_box_h_q[k] <= !rst_n ? 1'b0 : ld_box_h_d;
@@ -629,8 +633,9 @@ module prf
               {ld_box_w_d ? 32'hFFFF_FFFF : exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32],
                ld_box_h_d ? 16'hFFFF      : exe2prf[WB_LD_BASE + k].result[31:16],
                exe2prf[WB_LD_BASE + k].result[15:0]})
-        else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h",
-                    k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult);
+        else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h is_w=%0b is_h=%0b",
+                    k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult,
+                    lsu_byp_is_w[k], lsu_byp_is_h[k]);
     end
 `endif
   end

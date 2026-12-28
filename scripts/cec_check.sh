@@ -99,6 +99,7 @@ lp_l2|g2|smt|cec_lp_l2|1|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_to_
 lp_wb_sta_picker|g2|abc|cec_lp_wb_sta_picker|1|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_to_idx.sv rtl/common/ttg_onehot_mux.sv rtl/common/ttg_popcount.sv rtl/common/ttg_pick_k.sv rtl/backend/lsu/lp_pickn.sv rtl/backend/lsu/lp_wb.sv tests/cec/cec_lp_wb_sta_picker.sv
 lp_ldq_unary_picker|g2|smt|cec_lp_ldq_unary_picker|1|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_to_idx.sv rtl/common/ttg_onehot_mux.sv rtl/common/ttg_pick_k.sv rtl/backend/lsu/lp_pickn.sv rtl/backend/lsu/lp_wk.sv rtl/backend/lsu/lp_ldq_ent.sv rtl/backend/lsu/lp_ldq.sv tests/cec/cec_lp_ldq_unary_picker.sv
 prf_bank_arb|g2|abc|cec_prf_bank_arb|0|-|rtl/common/ttg_onehot_mux.sv rtl/common/ttg_pick_k.sv rtl/backend/prf/prf_bank_arb.sv tests/cec/cec_prf_bank_arb.sv
+w10_prf_comb|g2|smt|cec_w10_prf|0|-|rtl/common/fp_pkg.sv rtl/common/ttg_onehot_mux.sv rtl/backend/prf/prf_bypass.sv tests/cec/cec_w10_prf.sv
 isu_iq_select_ld0|g2|smt|cec_isu_iq_select|0|QID=1|rtl/common/ttg_first_set.sv rtl/backend/isu/isu_iq_select.sv tests/isu_iq_select/isu_iq_select_ref.sv tests/cec/cec_isu_iq_select.sv
 isu_iq_select_sta|g2|smt|cec_isu_iq_select|0|QID=3|rtl/common/ttg_first_set.sv rtl/backend/isu/isu_iq_select.sv tests/isu_iq_select/isu_iq_select_ref.sv tests/cec/cec_isu_iq_select.sv
 isu_iq_select_std|g2|smt|cec_isu_iq_select|0|QID=4|rtl/common/ttg_first_set.sv rtl/backend/isu/isu_iq_select.sv tests/isu_iq_select/isu_iq_select_ref.sv tests/cec/cec_isu_iq_select.sv
@@ -126,6 +127,7 @@ fi_front_head_fix@@@front_head_fix@@@rtl/frontend/front_head_fix.sv@@@hi_sel    
 fi_ttg_popcount@@@ttg_popcount_24@@@rtl/common/ttg_popcount.sv@@@(a & b) | (a & c) | (b & c)@@@(a & b) | (a & c)@@@Drop 1 carry minterm (b & c) in Wallace 3:2 CSA
 fi_lp_out_unary@@@lp_out@@@rtl/backend/lsu/lp_out.sv@@@c[5] = a[5] | b[5] | (a[4] & b[0]) | (a[3] & b[1]) | (a[2] & b[2]) | (a[1] & b[3]) | (a[0] & b[4]);@@@c[5] = a[5] | b[5] | (a[4] & b[0]) | (a[3] & b[1]) | (a[2] & b[2]) | (a[1] & b[3]);@@@Drop (a[0] & b[4]) term in unary_add6
 fi_prf_bank_arb@@@prf_bank_arb@@@rtl/backend/prf/prf_bank_arb.sv@@@| (a2_tot & tp2[TAIL_ST][r])@@@/* FI: dropped a2_tot & tp2 */@@@Drop split-prefix carry term in p4_fin
+fi_w10_prf_bypass@@@w10_prf_comb@@@rtl/backend/prf/prf_bypass.sv@@@assign any_byp       = use_fu  | lsu_any  | wb_any;@@@assign any_byp       = use_fu  | lsu_any;@@@Drop wb_any from parallel any_byp root select
 fi_isu_iq_select@@@isu_iq_select_ld0@@@rtl/backend/isu/isu_iq_select.sv@@@assign p1_oh   = o_eq_l ? h_oh_g : l_oh_g;@@@assign p1_oh   = l_oh_g;@@@Break O==L fallback collision avoidance
 fi_mul_core_cpa@@@mul_core_struct@@@rtl/backend/exu_fu/mul_core.sv@@@assign s1_d[b - 1] = pp[0] ^ {(gg[LV_CS][BW_CS-2:0] | pp[LV_CS][BW_CS-2:0]), 1'b1};@@@assign s1_d[b - 1] = pp[0] ^ {(gg[LV_CS][BW_CS-2:0] | pp[LV_CS][BW_CS-2:0]), 1'b0};@@@Flip Carry-Select CPA cin=1 LSB
 fi_div_core_qds@@@div_core_arith@@@rtl/backend/exu_fu/div_core.sv@@@3'd7: begin mm1 = -7'sd24; m0 = -7'sd9; m1 = 7'sd7; m2 = 7'sd23; end@@@3'd7: begin mm1 = -7'sd24; m0 = -7'sd9; m1 = 7'sd7; m2 = 7'sd19; end@@@Corrupt SRT-4 QDS table m2 threshold (idx=7)
