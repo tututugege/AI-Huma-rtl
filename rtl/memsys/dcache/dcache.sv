@@ -236,13 +236,15 @@ module dcache
   end
 
   // ------------------------------------------------------------ MSHR / WB / fill request
-  logic [CNT_W-1:0]     mshr_free;
+  logic [CNT_W-1:0]         mshr_free;
+  logic [ST_POOL_CNT_W-1:0] mshr_st_pool_free;
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic [CNT_W-1:0]     wb_free;
   /* verilator lint_on UNUSEDSIGNAL */
   logic                 wb_has_room;
   logic [NSLOT-1:0]     mshr_find_hit;
   logic                 p3_mshr_find_hit, p3_wb_byp_hit;
+  logic [NST-1:0]       mshr_find_st_dirty;
   logic                 fr_valid, fr_dirty, frf_dirty;
   logic [MSHR_IDW-1:0]  fr_id;
   logic [LINE_W-1:0]    fr_line;
@@ -493,7 +495,8 @@ module dcache
     .slot_valid(slot_valid[NSLOT-1:NLD]), .slot_replayed(slot_replayed[NSLOT-1:NLD]), .slot_addr(st_addr),
     .retry_issue(retry_issue[NSLOT-1:NLD]),
     .rd_valid(st_rd_valid), .rd_tag(st_rd_tag), .wb_mrg_ok(wb_mrg_ok), .wb_mrg_busy(wb_mrg_busy),
-    .find_hit(mshr_find_hit[NSLOT-1:NLD]), .free_in(mshr_free),
+    .find_hit(mshr_find_hit[NSLOT-1:NLD]), .find_st_dirty(mshr_find_st_dirty),
+    .free_in(mshr_free), .st_pool_free_in(mshr_st_pool_free),
     .syn_blocks_banks(syn_blocks_banks),
     .fr_valid(fr_valid), .fr_line(fr_line),
     .resp_valid(s2st_valid), .resp_replay(s2st_replay), .mreq_en(st_mreq), .pw_en(st_pw), .pw_way(st_pw_way),
@@ -578,7 +581,8 @@ module dcache
     .dirty_evict_valid(dirty_evict_valid), .dirty_evict_line(dirty_evict_line),
     .wb_has_mask(wb_has_mask),
     .p3_find_en(p3_lookup_en), .p3_find_line(p3_lookup_line),
-    .free(mshr_free), .find_hit(mshr_find_hit), .p3_find_hit(p3_mshr_find_hit),
+    .free(mshr_free), .st_pool_free(mshr_st_pool_free), .find_hit(mshr_find_hit),
+    .find_st_dirty(mshr_find_st_dirty), .p3_find_hit(p3_mshr_find_hit),
     .release_event(rel_event),
     .fr_valid(fr_valid), .fr_pf(fr_pf), .fr_id(fr_id), .fr_line(fr_line), .fr_vcolor(fr_vcolor),
     .fr_utag(fr_utag), .fr_utag_v(fr_utag_v),

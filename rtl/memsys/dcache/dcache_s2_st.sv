@@ -21,8 +21,10 @@ module dcache_s2_st
   input  logic [NST*WAYS*TAG_W-1:0] rd_tag,
   input  logic [NST-1:0]       wb_mrg_ok,
   input  logic [NST-1:0]       wb_mrg_busy,
-  input  logic [NST-1:0]       find_hit,
-  input  logic [CNT_W-1:0]     free_in,                 // free MSHR entries at start of stage 2 (store is priority 0)
+  input  logic [NST-1:0]           find_hit,
+  input  logic [NST-1:0]           find_st_dirty,
+  input  logic [CNT_W-1:0]         free_in,                 // free MSHR entries at start of stage 2 (store is priority 0)
+  input  logic [ST_POOL_CNT_W-1:0] st_pool_free_in,         // A7: free store-merge pool entries at start of stage 2
   // fill request of this tick (before forwarding; only valid/line are used)
   input  logic                 syn_blocks_banks,
   input  logic                 fr_valid,
@@ -37,7 +39,7 @@ module dcache_s2_st
   output logic [NST-1:0]       cand_out                 // store MSHR allocation candidates
 );
 
-  logic [NST-1:0]   cand_alloc, alloc_ok;
+  logic [NST-1:0]   cand_alloc, alloc_ok, st_pool_ok, mrg_hit_ok;
 
   assign cand_out = cand_alloc;
 
@@ -66,7 +68,21 @@ module dcache_s2_st
     assign st_wb_mrg    = !find_hit[i] && wb_mrg_ok[i];
     assign st_wb_busy   = !find_hit[i] && wb_mrg_busy[i];
     // miss path: store has MSHR priority 0 (decoupled from loads -> breaks u_ld -> u_st -> u_swb!)
-    assign cand_alloc[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy && !find_hit[i];
+    // WB merge / existing entry (needs store pool if !find_st_dirty) / new MSHR+pool alloc
+    if (i == 0) begin : g_sp0
+      assign st_pool_ok[0] = (st_pool_free_in != '0);
+    end else begin : g_spn
+      logic [i-1:0] prev_need_sp;
+      logic [$clog2(i + 1)-1:0] sp_rank_i;
+      for (genvar j = 0; j < i; j++) begin : g_sp_prev
+        assign prev_need_sp[j] = cand_alloc[j] || (mrg_hit_ok[j] && !find_st_dirty[j]);
+      end
+      ttg_popcount #(.N(i)) u_sp_rk (.bits(prev_need_sp), .count(sp_rank_i));
+      assign st_pool_ok[i] = (ST_POOL_CNT_W'(sp_rank_i) < st_pool_free_in);
+    end
+    assign mrg_hit_ok[i] = find_hit[i] && (find_st_dirty[i] || st_pool_ok[i]);
+    // Gate cand_alloc with st_pool_ok so a store rejected by a full store pool does NOT block load/pf MSHR alloc
+    assign cand_alloc[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy && !find_hit[i] && st_pool_ok[i];
     if (i == 0) begin : g_rk0
       assign alloc_ok[0] = cand_alloc[0] && (free_in != '0);
     end else begin : g_rkn
@@ -80,7 +96,7 @@ module dcache_s2_st
     assign pw_way[i] = hit_way;
     assign lu_en[i]  = pw_en[i];
     assign mreq_en[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy &&
-                        (find_hit[i] || alloc_ok[i]);
+                        (mrg_hit_ok[i] || alloc_ok[i]);
 
     always_comb begin
       resp_valid[i]  = slot_valid[i] && !(slot_replayed[i] && retry_issue[i]);
@@ -94,7 +110,7 @@ module dcache_s2_st
           resp_replay[i] = REPLAY_HIT;
         end else if (st_wb_busy) begin
           resp_replay[i] = REPLAY_CONFLICT;
-        end else if (find_hit[i] || alloc_ok[i]) begin
+        end else if (mrg_hit_ok[i] || alloc_ok[i]) begin
           resp_replay[i] = REPLAY_HIT;
         end else begin
           resp_replay[i] = REPLAY_MSHR_FULL;

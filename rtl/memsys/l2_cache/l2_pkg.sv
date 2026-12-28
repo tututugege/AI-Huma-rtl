@@ -4,7 +4,8 @@
 /* verilator lint_off UNUSEDSIGNAL */
 package l2_pkg;
   import ttg_cfg_pkg::PA_BITS, ttg_cfg_pkg::PA_LINE_BITS, ttg_cfg_pkg::PPN_BITS,
-         ttg_cfg_pkg::L2_EXT_PF_Q_DEPTH, ttg_cfg_pkg::L2_EXT_PF_BP_THR;
+         ttg_cfg_pkg::L2_EXT_PF_Q_DEPTH, ttg_cfg_pkg::L2_EXT_PF_BP_THR,
+         ttg_cfg_pkg::L2_UP_DC_RQ_DEPTH, ttg_cfg_pkg::L2_UP_IC_RQ_DEPTH;
 
   // Geometry: 1 MiB = 4 banks x 512 sets x 8 ways x 64 B
   localparam int L2_PA_W     = PA_BITS;
@@ -41,7 +42,8 @@ package l2_pkg;
   localparam int L2_WRQ_N        = 4;
   localparam int L2_PFQ_N        = 8;
   localparam int L2_ROUT_N       = 16;
-  localparam int L2_UP_RQ_N      = 16; // DCache (m=1): max 16 MSHRs in flight
+  localparam int L2_UP_RQ_N      = L2_UP_DC_RQ_DEPTH; // A3b: DCache (m=1) 4-entry 516b read response FIFO
+  localparam int L2_IC_RQ_N      = L2_UP_IC_RQ_DEPTH; // A3b: ICache (m=0) 4-entry demand + 4-entry pf FIFOs
   localparam int L2_UP_PTW_RQ_N  = 2;  // PTW (m=2): max 1 outstanding AXI read
   localparam int L2_UP_EXT_RQ_N  = 2;  // Peripheral MMIO (m=3): max 1 outstanding AXI read
   localparam int L2_UP_EXT_DW    = 32; // Peripheral MMIO (m=3): 32-bit word response (core_tile_mem [31:0])
