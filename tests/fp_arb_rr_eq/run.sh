@@ -80,5 +80,14 @@ if [ "$DO_FAULT" = 1 ]; then
   fi
   echo "[fi_drop_bmask] caught (rc!=0)"
 
-  echo "ALL 4 FP_ARB_RR_EQ FAULT INJECTIONS PASSED!"
+  # FI-5: drop lsu_byp_is_w[k] from ld_box_w_d in prf.sv (#21)
+  mut="$OUT/mut5"; rm -rf "$mut" && mkdir -p "$mut"
+  cp "$ROOT/rtl/backend/prf"/*.sv "$mut/"
+  sed -i 's/assign ld_box_w_d = lsu_byp_is_w\[k\] | lsu_byp_is_h\[k\];/assign ld_box_w_d = lsu_byp_is_h[k];/' "$mut/prf.sv"
+  if run_cfg fi_ld_box_w "$ROOT/rtl/backend/back_top" "$mut" -DSYNTHESIS > "$OUT/fi5.log" 2>&1; then
+    echo "ERROR: fi_ld_box_w not caught!" >&2; exit 1
+  fi
+  echo "[fi_ld_box_w] caught (rc!=0)"
+
+  echo "ALL 5 FP_ARB_RR_EQ FAULT INJECTIONS PASSED!"
 fi

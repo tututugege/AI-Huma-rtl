@@ -21,6 +21,7 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
   parameter bit PRE_IN_RANGE = 1'b0,
   parameter bit PRE_HI_SEL   = 1'b0,
   parameter int NREQ         = 19,
+  parameter int N_RD_GRP     = 1,
   parameter int LO_W         = PRF_LO_BITS,
   parameter int HI_LOCAL     = PRF_HI_LOCAL_NUM,
   parameter int HI_SHARED    = PRF_HI_SHARED_NUM,
@@ -60,9 +61,9 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
   input  logic [NBANK*BANK_NRD*ROW_HI_N-1:0]  bank_rd_hi,
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: used only when PRE_HI_SEL == 1
   input  logic [$clog2(NREG)-1:0]             req_preg [NREQ],
-  input  logic [NBANK*BANK_NRD*NREQ-1:0]      bank_rd_grant,
+  input  logic [NBANK*BANK_NRD*NREQ-1:0]               bank_rd_grant,
   /* verilator lint_on UNUSEDSIGNAL */
-  output logic [NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data,
+  output logic [N_RD_GRP*NBANK*BANK_NRD*XLEN_BITS-1:0] bank_rd_data,
   output logic                                hi_low_q,
   output logic [DECODE_WIDTH:1]               hi_ge_q,
   output logic                                hi_ovf_valid,
@@ -605,38 +606,73 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
 
     for (genvar k = 0; k < BANK_NRD; k++) begin : g_rd
       localparam int BK = b * BANK_NRD + k;
-      logic [LO_W-1:0] rd_lo;
-      logic [HI_W-1:0] rd_hi_final;
 
       if (PRE_HI_SEL) begin : g_rd_pre
-        logic [LO_W-1:0]     grp_lo [ROW_HI_N];
         logic [NREQ-1:0]     bk_grant;
         logic [HI_SEL_W-1:0] rd_hi_sel;
         logic                rd_hi_valid;
         logic [3:0]          h0_oh;
         logic [7:0]          h1_oh8;
         logic [HI_W-1:0]     hgrp8 [8];
-        logic [HI_W-1:0]     hi_pool_out;
-        logic                sext_one;
+        logic [HI_W-1:0]     hhp0_n, hhp1_n, hhp2_n, hhp3_n, hhq0, hhq1;
+        logic                rd_lo_sign;
+        logic                sext_one_n;
+        (* dont_touch = "true" *) logic [LO_W-1:0] lo_half0_n, lo_half1_n;
+        (* dont_touch = "true" *) logic [HI_W-1:0] hi_pool_n;
 
-        // 40-bit Lo-only 8:1 -> 8:1 banked read
-        for (genvar hi = 0; hi < ROW_HI_N; hi++) begin : g_hi
-          logic [LO_W-1:0] grp_in [ROW_LO_N];
-          for (genvar lo = 0; lo < ROW_LO_N; lo++) begin : g_lo
-            localparam int PID = (hi * ROW_LO_N + lo) * NBANK + b;
-            assign grp_in[lo] = reg_file_q[PID];
+        // W10-T3: balanced 2-level inverting AOI22/OAI22 -> NOR2 readout reduction (eliminates slow
+        // OR4V1 stacking) feeding N_RD_GRP replicated final NAND2 output drivers (fo=16 -> 4-5).
+        if ((ROW_LO_N == 8) && (ROW_HI_N == 8)) begin : g_lo_bal8
+          logic [ROW_LO_N-1:0] lo_sel;
+          logic [ROW_HI_N-1:0] hi_sel_n;
+          logic [LO_W-1:0]     grp_lo_n [ROW_HI_N];
+          logic [LO_W-1:0]     hp0, hp1, hp2, hp3;
+          assign lo_sel   = bank_rd_lo[BK * ROW_LO_N +: ROW_LO_N];
+          assign hi_sel_n = ~bank_rd_hi[BK * ROW_HI_N +: ROW_HI_N];
+          for (genvar hi = 0; hi < ROW_HI_N; hi++) begin : g_hi
+            logic [LO_W-1:0] grp_in [ROW_LO_N];
+            logic [LO_W-1:0] lp0_n, lp1_n, lp2_n, lp3_n, lq0, lq1;
+            for (genvar lo = 0; lo < ROW_LO_N; lo++) begin : g_lo
+              localparam int PID = (hi * ROW_LO_N + lo) * NBANK + b;
+              assign grp_in[lo] = reg_file_q[PID];
+            end
+            assign lp0_n = ~((grp_in[0] & {LO_W{lo_sel[0]}}) | (grp_in[1] & {LO_W{lo_sel[1]}}));
+            assign lp1_n = ~((grp_in[2] & {LO_W{lo_sel[2]}}) | (grp_in[3] & {LO_W{lo_sel[3]}}));
+            assign lp2_n = ~((grp_in[4] & {LO_W{lo_sel[4]}}) | (grp_in[5] & {LO_W{lo_sel[5]}}));
+            assign lp3_n = ~((grp_in[6] & {LO_W{lo_sel[6]}}) | (grp_in[7] & {LO_W{lo_sel[7]}}));
+            assign lq0   = ~(lp0_n & lp1_n);
+            assign lq1   = ~(lp2_n & lp3_n);
+            assign grp_lo_n[hi] = ~(lq0 | lq1);
           end
-          ttg_onehot_mux #(.N(ROW_LO_N), .W(LO_W)) u_lo (
-            .sel  (bank_rd_lo[BK * ROW_LO_N +: ROW_LO_N]),
-            .data (grp_in),
-            .out  (grp_lo[hi])
+          assign hp0        = ~((grp_lo_n[0] | {LO_W{hi_sel_n[0]}}) & (grp_lo_n[1] | {LO_W{hi_sel_n[1]}}));
+          assign hp1        = ~((grp_lo_n[2] | {LO_W{hi_sel_n[2]}}) & (grp_lo_n[3] | {LO_W{hi_sel_n[3]}}));
+          assign hp2        = ~((grp_lo_n[4] | {LO_W{hi_sel_n[4]}}) & (grp_lo_n[5] | {LO_W{hi_sel_n[5]}}));
+          assign hp3        = ~((grp_lo_n[6] | {LO_W{hi_sel_n[6]}}) & (grp_lo_n[7] | {LO_W{hi_sel_n[7]}}));
+          assign lo_half0_n = ~(hp0 | hp1);
+          assign lo_half1_n = ~(hp2 | hp3);
+        end else begin : g_lo_gen
+          logic [LO_W-1:0] grp_lo [ROW_HI_N];
+          logic [LO_W-1:0] rd_lo_g0;
+          for (genvar hi = 0; hi < ROW_HI_N; hi++) begin : g_hi
+            logic [LO_W-1:0] grp_in [ROW_LO_N];
+            for (genvar lo = 0; lo < ROW_LO_N; lo++) begin : g_lo
+              localparam int PID = (hi * ROW_LO_N + lo) * NBANK + b;
+              assign grp_in[lo] = reg_file_q[PID];
+            end
+            ttg_onehot_mux #(.N(ROW_LO_N), .W(LO_W)) u_lo (
+              .sel  (bank_rd_lo[BK * ROW_LO_N +: ROW_LO_N]),
+              .data (grp_in),
+              .out  (grp_lo[hi])
+            );
+          end
+          ttg_onehot_mux #(.N(ROW_HI_N), .W(LO_W)) u_hi (
+            .sel  (bank_rd_hi[BK * ROW_HI_N +: ROW_HI_N]),
+            .data (grp_lo),
+            .out  (rd_lo_g0)
           );
+          assign lo_half0_n = ~rd_lo_g0;
+          assign lo_half1_n = '1;
         end
-        ttg_onehot_mux #(.N(ROW_HI_N), .W(LO_W)) u_hi (
-          .sel  (bank_rd_hi[BK * ROW_HI_N +: ROW_HI_N]),
-          .data (grp_lo),
-          .out  (rd_lo)
-        );
 
         // Balanced 4-chunk 19:1 pre-decoded Hi select mux (runs in parallel with u_bank_arb g_addr19)
         assign bk_grant = bank_rd_grant[BK * NREQ +: NREQ];
@@ -668,7 +704,8 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
         assign h1_oh8      = rd_hi_sel[11:4];
         assign rd_hi_valid = rd_hi_sel[12];
 
-        // Flat 1-stage 4:1 (h0_oh) -> 8:1 (h1_oh8) 24-bit Hi read; h1_oh8==0 when !rd_hi_valid -> hi_pool_out==0
+        // Flat 4:1 (h0_oh) -> balanced 2-level AOI22/NAND2/NOR2 8:1 (h1_oh8) 24-bit Hi read;
+        // h1_oh8==0 when !rd_hi_valid -> hi_pool_n=='1. Final NAND2 fuses sign-ext per consumer group.
         for (genvar q = 0; q < 8; q++) begin : g_hq
           logic [HI_W-1:0] hin [4];
           for (genvar i = 0; i < 4; i++) begin : g_in
@@ -676,10 +713,25 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
           end
           ttg_onehot_mux #(.N(4), .W(HI_W)) u_h0 (.sel(h0_oh), .data(hin), .out(hgrp8[q]));
         end
-        ttg_onehot_mux #(.N(8), .W(HI_W)) u_h1 (.sel(h1_oh8), .data(hgrp8), .out(hi_pool_out));
+        assign hhp0_n    = ~((hgrp8[0] & {HI_W{h1_oh8[0]}}) | (hgrp8[1] & {HI_W{h1_oh8[1]}}));
+        assign hhp1_n    = ~((hgrp8[2] & {HI_W{h1_oh8[2]}}) | (hgrp8[3] & {HI_W{h1_oh8[3]}}));
+        assign hhp2_n    = ~((hgrp8[4] & {HI_W{h1_oh8[4]}}) | (hgrp8[5] & {HI_W{h1_oh8[5]}}));
+        assign hhp3_n    = ~((hgrp8[6] & {HI_W{h1_oh8[6]}}) | (hgrp8[7] & {HI_W{h1_oh8[7]}}));
+        assign hhq0      = ~(hhp0_n & hhp1_n);
+        assign hhq1      = ~(hhp2_n & hhp3_n);
+        assign hi_pool_n = ~(hhq0 | hhq1);
 
-        assign sext_one    = !rd_hi_valid && rd_lo[LO_W-1];
-        assign rd_hi_final = hi_pool_out | {HI_W{sext_one}};
+        assign rd_lo_sign = ~(lo_half0_n[LO_W-1] & lo_half1_n[LO_W-1]);
+        assign sext_one_n = ~(!rd_hi_valid && rd_lo_sign);
+
+        for (genvar g = 0; g < N_RD_GRP; g++) begin : g_rd_grp
+          localparam int G_OFF = (g * NBANK * BANK_NRD + BK) * XLEN_BITS;
+          (* dont_touch = "true" *) logic [LO_W-1:0] rd_lo_g;
+          (* dont_touch = "true" *) logic [HI_W-1:0] rd_hi_g;
+          assign rd_lo_g = ~(lo_half0_n & lo_half1_n);
+          assign rd_hi_g = ~(hi_pool_n  & {HI_W{sext_one_n}});
+          assign bank_rd_data[G_OFF +: XLEN_BITS] = {rd_hi_g, rd_lo_g};
+        end
 
 `ifndef SYNTHESIS
         // SVA equivalence oracle: PRE_HI_SEL must match 64:1 hi_meta_q lookup on every active bank read port
@@ -723,6 +775,8 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
         end
 `endif
       end else begin : g_rd_legacy
+        logic [LO_W-1:0]     rd_lo;
+        logic [HI_W-1:0]     rd_hi_final;
         logic [ENTRY_W-1:0]  grp_data [ROW_HI_N];
         logic [ENTRY_W-1:0]  rd_entry;
         logic                rd_hi_valid;
@@ -771,9 +825,11 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
 
         assign rd_hi_final = !rd_hi_valid ? {HI_W{rd_lo[LO_W-1]}} :
                              rd_hi_idx[4] ? half_out[1] : half_out[0];
+        for (genvar g = 0; g < N_RD_GRP; g++) begin : g_rd_grp_leg
+          localparam int G_OFF = (g * NBANK * BANK_NRD + BK) * XLEN_BITS;
+          assign bank_rd_data[G_OFF +: XLEN_BITS] = {rd_hi_final, rd_lo};
+        end
       end
-
-      assign bank_rd_data[BK * XLEN_BITS +: XLEN_BITS] = {rd_hi_final, rd_lo};
     end
   end
 

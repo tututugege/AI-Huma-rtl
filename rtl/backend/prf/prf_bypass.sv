@@ -33,16 +33,16 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   logic [W-1:0]      bank_grp_data [K];
   logic [K-1:0]      rf_k_sel, rf_k_en;
   logic [WBL-1:0]    wb_en;
-  logic [W-1:0]      rf_data;
+  (* dont_touch = "true" *) logic [W-1:0] rf_data;
   logic [W-1:0]      wb_data;
   logic [W-1:0]      fu_data;
   logic [LSUB_N-1:0] lsu_tag_ok;
   logic [LSUB_N-1:0] lsu_en;
   logic [EXU_N-1:0]  fu_en;
   logic [W-1:0]      lsu_data;
-  logic [W-1:0]      early_byp_data;
-  logic [W-1:0]      non_fu_data;
-  logic              src_ok, use_fu, non_fu_en, wb_any, lsu_any, early_byp_sel;
+  logic [W-1:0]      early_fw_data;
+  (* dont_touch = "true" *) logic [W-1:0] byp_data;
+  logic              src_ok, use_fu, non_fu_en, wb_any, lsu_any, any_byp;
 
   assign src_ok    = src_en && (src_preg != '0);
   assign use_fu    = |fu_sel;
@@ -86,12 +86,13 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   ttg_onehot_mux #(.N(EXU_N),  .W(W)) u_fu_data  (.sel(fu_en),  .data(fu_result),      .out(fu_data));
   ttg_onehot_mux #(.N(LSUB_N), .W(W)) u_lsu_data (.sel(lsu_en), .data(lsu_byp_result), .out(lsu_data));
 
-  // W8-D: isolate early 11-way wb_data (0.22 ns) from late rf_data (0.75 ns) so DC never buries
-  // rf_data inside an 11-way wb_data AOI21/OAI21 ladder (Path #15/#24: 12g -> 6g). Priority: fu > lsu > wb > rf.
-  assign early_byp_sel  = lsu_any | wb_any;
-  assign early_byp_data = lsu_any ? lsu_data : wb_data;
-  assign non_fu_data    = early_byp_sel ? early_byp_data : rf_data;
-  assign rdata          = use_fu        ? fu_data        : non_fu_data;
+  // W10-T3: parallelize bypass reduction (fu + wb + lsu) with late rf_data behind dont_touch barriers,
+  // merging at a single root 2:1 mux. Since lsu_en is gated by non_fu_en (!use_fu), use_fu and lsu_any
+  // are strictly mutually exclusive, so early (fu > wb) resolves ahead of lsu_data. Priority: fu > lsu > wb > rf.
+  assign early_fw_data = use_fu  ? fu_data  : wb_data;
+  assign byp_data      = lsu_any ? lsu_data : early_fw_data;
+  assign any_byp       = use_fu  | lsu_any  | wb_any;
+  assign rdata         = any_byp ? byp_data : rf_data;
 
 `ifndef SYNTHESIS
   always_comb begin

@@ -104,8 +104,8 @@ module iss_rr_reg
   end
 
   // Requestors 0..2*ALU_NUM-1: Port 4, Port 5, Port 0..3 (src1, src2)
-  // Note: pair_eq_q[0..1] (ports 4..5, late 0.98 ns ISS arrival) stay 0 here and compare pure FFs inside u_bank_arb
-  // (PRE_PAIR_MASK = 6'b111100) to avoid adding an 8b comparator onto the ISS->RR critical boundary.
+  // W10-T3: pre-register pair_eq[5:0] for ALL 6 ALU/BRU ports (including Port 4/5 k=0..1, +2 FFs)
+  // so u_prf/u_bank_arb runs with PRE_PAIR_MASK = 6'h3f (zero late 6-bit row compare at RR entry).
   for (genvar k = 0; k < ALU_NUM; k++) begin : g_pair
     localparam int P = pair_port(k);
     assign rf_req_valid_d[2*k]     = rf_req_qual(valid_d[P], iss_uop[P].src1_en, iss_uop[P].src1_preg,
@@ -114,12 +114,8 @@ module iss_rr_reg
                                                  iss_src2_byp[P], iss_src2_lsubyp[P], iss_src2_wbbyp[P]);
     assign bank_oh_d[2*k]          = valid_d[P] ? dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]) : bank_oh_q[2*k];
     assign bank_oh_d[2*k + 1]      = valid_d[P] ? dec_bank_oh(iss_uop[P].src2_preg[BANK_W-1:0]) : bank_oh_q[2*k + 1];
-    if (k >= 2) begin : g_peq
-      assign pair_eq_d[k] = valid_d[P] ? (iss_uop[P].src1_preg[INT_W-1:0] == iss_uop[P].src2_preg[INT_W-1:0])
-                                       : pair_eq_q[k];
-    end else begin : g_no_peq
-      assign pair_eq_d[k] = 1'b0;
-    end
+    assign pair_eq_d[k]            = valid_d[P] ? (iss_uop[P].src1_preg[INT_W-1:0] == iss_uop[P].src2_preg[INT_W-1:0])
+                                                : pair_eq_q[k];
   end
 
   // Requestors 2*ALU_NUM .. 2*ALU_NUM+LSU_AGU_COUNT-1: AGU Port 6..10 (src1)
