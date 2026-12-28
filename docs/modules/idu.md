@@ -59,8 +59,8 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
 | `idu.sv` | 127 | 顶层：拆分 3b+3b 并行 FTQ 窗口截断（共享 `base_hi+1` + 显式 3 级平衡前缀与树）、8 路译码器、`consume_fire` |
-| `idu_decoder.sv` | 112 | 一个 lane：包装控制字和立即数，取指缺页时变 NOP，`c.mv` 规范化 |
-| `idu_ctrl_decode.sv` | 289 | 控制字：40 个互斥类别（一热）+ 常量表 ROM（`ROMW = 21` 位一行） |
+| `idu_decoder.sv` | 115 | 一个 lane：包装控制字和立即数，取指缺页时变 NOP；直接由原始 `entry_inst` 并行译出 `c_mv_canon`（脱离 44 路 `u_rom_mux`），并删除 `uop_imm` 上恒冗余的 `~c_mv_canon` 门控 |
+| `idu_ctrl_decode.sv` | 355 | 控制字：44 个互斥类别（一热）+ 瘦身 10 位常量表 ROM（仅覆盖非非法/非 CSR_NOP 类别），`imm_sel`/`rom_src1_zero`/`rom_func3_zero`/`rom_src2_is_imm` 直接由对应类别生成（脱离 44 路 `u_rom_mux` 与 `CLS_ILLEGAL`） |
 | `idu_imm_gen.sv` | 35 | 各种格式的立即数一热选择 |
 
 状态：无。
@@ -114,6 +114,11 @@ depth: **12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `
 无开关。常量：`DECODE_WIDTH`、`FTQ_IDX_WIDTH`、`FPRF_NUM`（F/D 类别）、`XLEN_BITS`（rv64 的 *W 类）、`CSR_IDX_WIDTH`（`ttg_cfg_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-28（Wave 10 Hidden Wall H2a `rtl/w10-h-fe`，严格 0 周期纯 RTL 时序切口）：
+  1. **`idu_decoder.sv`**：针对 Wave 9 `core_tile` 中 `ibuf2idu_entry[*][inst] → idu → dec2ren_uop[*][imm/src1_areg]`（`1.00 ns` / `-0.4200 ns`，`idu` 内 `310–320 ps` / 16 级）的隐藏墙，将 `c_mv_canon` 改为直接从原始 `entry_inst` 译出（脱离 44 路 `u_rom_mux` 串行链），删去 `uop_imm` 上恒冗余的 `~c_mv_canon` 门控（`OPC_OP` 的 `raw_imm_sel` 恒 0，直接消除 `rd → c_mv_canon → uop_imm` 路径并保持 `decoded_en` 位于最末级 AND 门）；`uop_src1_areg` 同步由原始 `entry_inst[24:20]` 旁路 `c_mv_canon`；
+  2. **`idu_ctrl_decode.sv`**：保持全部外部端口与语义逐位不变，将 `imm_sel[6:0]`（其中 `imm_sel[6]` 扁平化 `op_fp_imm_ok`）、`rom_src1_zero`（`CLS_LUI | CLS_MOP`）、`rom_func3_zero` 与 `rom_src2_is_imm`（反演 16 类非立即数指令，脱离 43 输入 NOR `CLS_ILLEGAL`）移出 `u_rom_mux`，将 `u_rom_mux` 瘦身为 10 位宽（零 `CLS_ILLEGAL` 依赖）。
+  - **验证与 4C 12nm DC A/B（`0.667 ns`, `ULVT=0`, `--gate-clock`, `CHAR_TCL_MISSES=0`, `--crit-range 0.35`, `0/0/0` DRC）**：Bitwuzla CEC `w10_idu_decoder` `319 ms PROVED_UNSAT`（`fi_w10_idu_decoder` `349 ms FI_CAUGHT_SAT_CEX`）、`fp_decode` 29,536/29,536、`w9_rob_a6_eq` 5/5、`w75c_ftq_ibuf_eq` 8/8、`lint.sh` 0 告警、8T `core_tb` `fm_gate` **92/92（0 拍差）** + `act_gate` **174/174**；同口径 DC A/B vs `eee98e6`：Cell Area **`1,232.50 → 910.41 µm² (-322.09 µm² / -26.1%)`**、Leaf Cells `5,252 → 4,474 (-778)`、`inst[10](rd) → imm[*]` **`-0.2729 → -0.1579 ns (+115.0 ps，9→3 pts，较 Wave 9 -0.4200 ns 改善 +262 ps)`**、`inst[*] → src1_areg[*]` **`-0.3048 → -0.2994 ns (15→11 pts，较 Wave 9 -0.4200 ns 改善 +121 ps)`**、Top-100 中 `inst → *` 由 **`24 → 5`**（`inst → imm` `12 → 2`）、DRC `0/0/0`、Hold `0`。
 
 - 2026-12-26（`rtl/lp-amo`，Candidate 2 Post-STQ `lp_amo` 清理）：`idu_ctrl_decode.sv` 删除 `amo_rd_x0_rename` 伪寄存器 `areg=32` 特判，`dest_areg`/`src1_areg`/`src2_areg` 缩为 `[AREG_IDX_WIDTH-1:0]`（5-bit）；`idu_decoder.sv` 同步对齐 5-bit 零常量，彻底取消整数 RAT 第 33 项。
 - 2026-12-26（`rtl/zfa-zfhmin`，RVA23 `Zfa` + `Zfhmin` 标量浮点扩展）：① `idu_ctrl_decode.sv` 扩充 `NCLS = 44`（新增 `CLS_FP_FLI`：`src1_en=0, dest_fp=1, fp_cls=FPC_I2F`，译码 `fli.{s,d}` 无虚假整数源依赖）；`fp_width_ok` 放通 `funct3 == 3'd1`（`flh`/`fsh`）；`OP-FP` 在 `fmt == 2'b10`（H）严格仅放通 `Zfhmin` 子集（`fcvt.h.{s,d}`→`CLS_FP_MISC1`、`fmv.x.h`→`CLS_FP_TOINT`、`fmv.h.x`→`CLS_FP_I2F`），`fli.h`/`fclass.h`/`fadd.h` 等完整 `Zfh` 指令保持非法陷入；② `idu_imm_gen.sv` 将 `imm_fp` 扩展为 `{10'd0, inst[19:15], inst[6:2], inst[31:20]}`，把 `rs1` 常量表下标透传经 32-bit `IQ_INT1` 送至 `fp_i2f_core`（不影响 `IQ_FP` 8-bit `FP_IMM_PACK`）。

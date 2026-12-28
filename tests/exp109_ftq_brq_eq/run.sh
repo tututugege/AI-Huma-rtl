@@ -87,7 +87,7 @@ run_case mut2 10000 "--assert --x-initial unique" "$M2" "$BRQ" 1
 
 echo "=== [5/6] FAULT_INJ_TRAP_TRUNC ==="
 M3="$BUILD/mut3"; rm -rf "$M3" && cp -a "$FTQ" "$M3"
-sed -i 's/need_train_mask_q\[trap_idx\] & lower_mask_of(trap_off)/need_train_mask_q[trap_idx]/' "$M3/ftq_bpu.sv"
+sed -i 's/ntm_eff\[trap_idx\] & lower_mask_of(trap_off)/ntm_eff[trap_idx]/' "$M3/ftq_bpu.sv"
 run_case mut3 10000 "--assert --x-initial unique" "$M3" "$BRQ" 1
 
 echo "=== [6/6] FAULT_INJ_BRQ_RADDR ==="

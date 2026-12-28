@@ -138,8 +138,8 @@ M6="$BUILD/mut6"; rm -rf "$M6" && cp -a "$FTQ" "$M6"
 python3 - "$M6/ftq_bpu.sv" << 'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
-old = "assign ntm_d[j]    = ntm_no_pdfl | ({BACKEND_FETCH_WIDTH{~pd_flush_n}} & pd_set_j);"
-new = "assign ntm_d[j]    = ntm_no_pdfl; // FI6"
+old = "assign pdfl_v_d         = pd_ntm_en_global && !pd_flush_n;"
+new = "assign pdfl_v_d         = 1'b0; // FI6"
 assert old in s; open(p, "w").write(s.replace(old, new, 1))
 PY
 run_case fi6 10000 "-DSYNTHESIS --x-initial unique" "$M6" "$IDU" 1

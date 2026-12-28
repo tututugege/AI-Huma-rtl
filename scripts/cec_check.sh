@@ -115,6 +115,9 @@ w10_h5a_dis_read|g2|smt|cec_w10_h5a_dis_read|1|-|rtl/common/ttg_onehot_mux.sv rt
 w10_h5b_dis_alloc|g2|smt|cec_w10_h5b_dis_alloc|0|-|rtl/common/ttg_onehot_mux.sv rtl/backend/dispatch/dispatch_lsu_alloc.sv rtl/backend/dispatch/dispatch_iq_alloc.sv rtl/backend/dispatch/dispatch_fire_ctl.sv tests/cec/cec_w10_h5b_dis_alloc.sv
 w10_h5c_predecode|g2|smt|cec_w10_h5c_predecode|0|-|rtl/backend/dispatch/dis_pkg.sv tests/cec/cec_w10_h5c_predecode.sv
 w10_h5b_rob_a6|g2|smt|cec_w10_h5b_rob_a6|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_mux.sv tests/cec/cec_w10_h5b_rob_a6.sv
+w10_icache_fdip|g2|smt|cec_w10_icache_fdip|1|-|rtl/frontend/icache/icache_fdip.sv tests/cec/cec_w10_icache_fdip.sv
+w10_idu_decoder|g2|smt|cec_w10_idu_decoder|0|-|rtl/common/ttg_onehot_mux.sv rtl/backend/idu/idu_ctrl_decode.sv rtl/backend/idu/idu_imm_gen.sv rtl/backend/idu/idu_decoder.sv tests/cec/cec_w10_idu_decoder.sv
+w10_ftq_bpu|g2|smt|cec_w10_ftq_bpu|1|-|rtl/common/ttg_first_set.sv rtl/backend/ftq_ibuf/ftq_bpu.sv tests/cec/cec_w10_ftq_bpu.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -142,6 +145,9 @@ fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = f
 fi_w10_h5a_src_busy@@@w10_h5a_dis_read@@@rtl/backend/dispatch/dispatch_src_busy.sv@@@oh[INT_GRPS + g] = d23_fp[g >> 2] & d01[g & 3];@@@oh[INT_GRPS + g] = 1'b0;@@@Break FP domain lookup in dispatch_src_busy 2-stage 16x16 mux
 fi_w10_h5b_lsu_cap@@@w10_h5b_dis_alloc@@@rtl/backend/dispatch/dispatch_lsu_alloc.sv@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE+1:1] & {1'b1, ~ld_ge[LDQ_ACTIVE:1]}));@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE:1] & ~ld_ge[LDQ_ACTIVE:1]));@@@Drop LDQ_ACTIVE=6 cap in monotone dispatch_lsu_alloc
 fi_w10_h5c_steer@@@w10_h5c_predecode@@@rtl/backend/dispatch/dis_pkg.sv@@@d.int_fixed_q0 = (t == INST_CSR) || (t == INST_DIV);@@@d.int_fixed_q0 = (t == INST_CSR);@@@Drop INST_DIV from flattened int_fixed_q0 in dis_predecode
+fi_w10_icache_fdip@@@w10_icache_fdip@@@rtl/frontend/icache/icache_fdip.sv@@@eq_s2_b1[k] = (FDIP_QP_W'(k) == widx_bm) ? bm_eq_s2 : eq_s2_c[k];@@@eq_s2_b1[k] = eq_s2_c[k];@@@Drop b_miss_en overwrite of eq_s2_b1 in icache_fdip parallel dedup
+fi_w10_idu_decoder@@@w10_idu_decoder@@@rtl/backend/idu/idu_decoder.sv@@@(|entry_inst[24:20])              &@@@1'b1                              &@@@Drop rs2 != x0 guard in idu_decoder raw c_mv_canon
+fi_w10_ftq_bpu@@@w10_ftq_bpu@@@rtl/backend/ftq_ibuf/ftq_bpu.sv@@@assign pdfl_v_d         = pd_ntm_en_global && !pd_flush_n;@@@assign pdfl_v_d         = 1'b0;@@@Disable deferred pd_flush patch register in ftq_bpu
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then

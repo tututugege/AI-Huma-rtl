@@ -66,7 +66,7 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
   logic [IC_SETS-1:0][IC_RB-1:0] repl_q;
 
   logic [IC_IDX_W-1:0] b_idx;
-  logic                a_bk, fp_bk, fp_rd_bk, fw_bk, eff_w_bk;
+  logic                a_bk, fp_bk, fp_rd_bk, fw_bk;
   logic [ROW_W-1:0]    a_row, b_row, fp_row, fp_rd_row, fw_row, eff_w_row;
 
   assign b_idx     = rd_index + IC_IDX_W'(1);
@@ -139,7 +139,9 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
                            ((pre_idx[0] == 1'(bk)) || pre_b_need);
       // Decouple FDIP/FB bank-busy mask from 7-bit dem_tag_rdy compare (cuts ~120ps off fdip_peek_rd_gnt -> q_va_q)
       fdip_blk[bk]       = cur_bk_used[bk] || pre_bk_used[bk];
-      tag_we[bk]         = eff_we && (eff_w_bk == 1'(bk));
+      // H1: Drive tag_we[bk] directly via 1-bit `we` mux (bypassing eff_fdip_we -> eff_we -> 8-bit eff_w_index)
+      tag_we[bk]         = we ? (w_index[0] == 1'(bk))
+                              : (fdip_we && !inv_all && (fdip_w_index[0] == 1'(bk)));
       dem_rd_req[bk]     = dem_rd_en && ((dem_a_bk == 1'(bk)) || dem_b_need);
       dem_rd_row[bk]     = (dem_a_bk == 1'(bk)) ? dem_a_row : dem_b_row;
       fb_rd_bank_req[bk] = fdip_fb_rd_req && (fw_bk == 1'(bk));
@@ -282,12 +284,11 @@ module icache_arr import icache_pkg::*; import ttg_sram_pkg::*; (
     fdip_w_way    = ff_inv_any ? ff_inv_idx : fdip_repl_way;
     nrow_fdip     = srrip_fill_row(fdip_rrow, fdip_w_way);
 
-    eff_we      = we || eff_fdip_we;
+    eff_we      = we || (fdip_we && !inv_all);
     eff_w_index = we ? w_index : fdip_w_index;
     eff_w_way   = we ? w_way   : fdip_w_way;
     eff_w_tag   = we ? w_tag   : fdip_w_tag;
     eff_w_line  = we ? w_line  : fdip_w_line;
-    eff_w_bk    = eff_w_index[0];
     eff_w_row   = eff_w_index[IC_IDX_W-1:1];
   end
 

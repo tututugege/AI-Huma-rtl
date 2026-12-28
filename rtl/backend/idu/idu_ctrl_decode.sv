@@ -78,65 +78,62 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
                  CLS_FP_FLI = 39, CLS_MOP = 40, CLS_WRS_NTO = 41, CLS_SFENCE_INVAL = 42,
                  CLS_ILLEGAL = 43, NCLS = 44;
 
-  // ---- ROM word: {type[4:0], dest_en, src1_en, src2_en, src1_is_pc, src2_is_imm, is_atomic, func3_zero,
-  //                  src1_areg_zero, illegal, imm_sel[6:0]} ----
-  localparam int ROMW = 21;
-  localparam logic [6:0] IMM_NONE = 7'b0000000, IMM_U = 7'b0000001, IMM_J = 7'b0000010, IMM_I = 7'b0000100,
-                         IMM_B = 7'b0001000, IMM_S = 7'b0010000, IMM_CSR = 7'b0100000,
-                         IMM_FP = 7'b1000000;   // OP-FP / fused multiply-add: imm = {inst[6:2], inst[31:20]}
+  // ---- ROM word: {type[4:0], dest_en, src1_en, src2_en, src1_is_pc, is_atomic} ----
+  // H2a: imm_sel, func3_zero, src1_zero, src2_is_imm, illegal are computed directly off class bits
+  // (bypassing the 44-way u_rom_mux and 43-input NOR CLS_ILLEGAL).
+  localparam int ROMW = 10;
+  localparam int NROM = NCLS - 1; // excludes CLS_ILLEGAL (all-zero in these 10 bits)
 
-  //                                   type  dst s1 s2 s1pc s2imm atom f3z s1z ill imm
+  //                                   type  dst s1 s2 s1pc atom
   function automatic logic [ROMW-1:0] row(input logic [4:0] ty, input logic dst, input logic s1,
-      input logic s2, input logic s1pc, input logic s2imm, input logic atom, input logic f3z,
-      input logic s1z, input logic ill, input logic [6:0] imm);
-    return {ty, dst, s1, s2, s1pc, s2imm, atom, f3z, s1z, ill, imm};
+      input logic s2, input logic s1pc, input logic atom);
+    return {ty, dst, s1, s2, s1pc, atom};
   endfunction
 
-  localparam logic [ROMW-1:0] ROM [NCLS] = '{
-    CLS_LUI:      row(T_ADD,        1, 1, 0, 0, 1, 0, 1, 1, 0, IMM_U),
-    CLS_AUIPC:    row(T_ADD,        1, 0, 0, 1, 1, 0, 1, 0, 0, IMM_U),
-    CLS_JAL:      row(T_JAL,        1, 0, 0, 1, 1, 0, 1, 0, 0, IMM_J),
-    CLS_JALR:     row(T_JALR,       1, 1, 0, 1, 1, 0, 1, 0, 0, IMM_I),
-    CLS_BR:       row(T_BR,         0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_B),
-    CLS_LOAD:     row(T_LOAD,       1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
-    CLS_STORE:    row(T_STORE,      0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_S),
-    CLS_OPIMM:    row(T_ADD,        1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
-    CLS_OP_ALU:   row(T_ADD,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_OP_MUL:   row(T_MUL,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_OP_DIV:   row(T_DIV,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_FENCE:    row(T_FENCE,      0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_FENCE_I:  row(T_FENCE_I,    0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_CSR:      row(T_CSR,        1, 1, 1, 0, 1, 0, 0, 0, 0, IMM_CSR),
-    CLS_CSR_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_ECALL:    row(T_ECALL,      0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_EBREAK:   row(T_EBREAK,     0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_MRET:     row(T_MRET,       0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_WFI:      row(T_WFI,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_SRET:     row(T_SRET,       0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_SFENCE:   row(T_SFENCE_VMA, 0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_SYS_NOP:  row(T_NOP,        0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_AMO:      row(T_AMO,        1, 1, 1, 0, 1, 1, 0, 0, 0, IMM_NONE),
-    CLS_AMO_LR:   row(T_AMO,        1, 1, 0, 0, 1, 1, 0, 0, 0, IMM_NONE),
-    CLS_OPIMM32:  row(T_ADD,        1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
-    CLS_OP32_ALU: row(T_ADD,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_OP32_MUL: row(T_MUL,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_OP32_DIV: row(T_DIV,        1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_NONE),
-    CLS_FLOAD:    row(T_LOAD,       1, 1, 0, 0, 1, 0, 0, 0, 0, IMM_I),
-    CLS_FSTORE:   row(T_STORE,      0, 1, 1, 0, 1, 0, 0, 0, 0, IMM_S),
-    CLS_FMA3:     row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_FMA:   row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_FDIV:  row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_FSQRT: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_MISC2: row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_MISC1: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_CMP:   row(T_FPOP,       1, 1, 1, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_TOINT: row(T_FPOP,       1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_I2F:       row(T_FPOP,         1, 1, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_FP_FLI:       row(T_FPOP,         1, 0, 0, 0, 0, 0, 0, 0, 0, IMM_FP),
-    CLS_MOP:          row(T_ADD,          1, 1, 0, 0, 1, 0, 1, 1, 0, IMM_NONE),
-    CLS_WRS_NTO:      row(T_WRS_NTO,      0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_SFENCE_INVAL: row(T_SFENCE_INVAL, 0, 0, 0, 0, 1, 0, 0, 0, 0, IMM_NONE),
-    CLS_ILLEGAL:      row(T_NOP,          0, 0, 0, 0, 1, 0, 0, 0, 1, IMM_NONE)};
+  localparam logic [ROMW-1:0] ROM [NROM] = '{
+    CLS_LUI:          row(T_ADD,          1, 1, 0, 0, 0),
+    CLS_AUIPC:        row(T_ADD,          1, 0, 0, 1, 0),
+    CLS_JAL:          row(T_JAL,          1, 0, 0, 1, 0),
+    CLS_JALR:         row(T_JALR,         1, 1, 0, 1, 0),
+    CLS_BR:           row(T_BR,           0, 1, 1, 0, 0),
+    CLS_LOAD:         row(T_LOAD,         1, 1, 0, 0, 0),
+    CLS_STORE:        row(T_STORE,        0, 1, 1, 0, 0),
+    CLS_OPIMM:        row(T_ADD,          1, 1, 0, 0, 0),
+    CLS_OP_ALU:       row(T_ADD,          1, 1, 1, 0, 0),
+    CLS_OP_MUL:       row(T_MUL,          1, 1, 1, 0, 0),
+    CLS_OP_DIV:       row(T_DIV,          1, 1, 1, 0, 0),
+    CLS_FENCE:        row(T_FENCE,        0, 0, 0, 0, 0),
+    CLS_FENCE_I:      row(T_FENCE_I,      0, 0, 0, 0, 0),
+    CLS_CSR:          row(T_CSR,          1, 1, 1, 0, 0),
+    CLS_CSR_NOP:      row(T_NOP,          0, 0, 0, 0, 0),
+    CLS_ECALL:        row(T_ECALL,        0, 0, 0, 0, 0),
+    CLS_EBREAK:       row(T_EBREAK,       0, 0, 0, 0, 0),
+    CLS_MRET:         row(T_MRET,         0, 0, 0, 0, 0),
+    CLS_WFI:          row(T_WFI,          0, 0, 0, 0, 0),
+    CLS_SRET:         row(T_SRET,         0, 0, 0, 0, 0),
+    CLS_SFENCE:       row(T_SFENCE_VMA,   0, 1, 1, 0, 0),
+    CLS_SYS_NOP:      row(T_NOP,          0, 0, 0, 0, 0),
+    CLS_AMO:          row(T_AMO,          1, 1, 1, 0, 1),
+    CLS_AMO_LR:       row(T_AMO,          1, 1, 0, 0, 1),
+    CLS_OPIMM32:      row(T_ADD,          1, 1, 0, 0, 0),
+    CLS_OP32_ALU:     row(T_ADD,          1, 1, 1, 0, 0),
+    CLS_OP32_MUL:     row(T_MUL,          1, 1, 1, 0, 0),
+    CLS_OP32_DIV:     row(T_DIV,          1, 1, 1, 0, 0),
+    CLS_FLOAD:        row(T_LOAD,         1, 1, 0, 0, 0),
+    CLS_FSTORE:       row(T_STORE,        0, 1, 1, 0, 0),
+    CLS_FMA3:         row(T_FPOP,         1, 1, 1, 0, 0),
+    CLS_FP_FMA:       row(T_FPOP,         1, 1, 1, 0, 0),
+    CLS_FP_FDIV:      row(T_FPOP,         1, 1, 1, 0, 0),
+    CLS_FP_FSQRT:     row(T_FPOP,         1, 1, 0, 0, 0),
+    CLS_FP_MISC2:     row(T_FPOP,         1, 1, 1, 0, 0),
+    CLS_FP_MISC1:     row(T_FPOP,         1, 1, 0, 0, 0),
+    CLS_FP_CMP:       row(T_FPOP,         1, 1, 1, 0, 0),
+    CLS_FP_TOINT:     row(T_FPOP,         1, 1, 0, 0, 0),
+    CLS_FP_I2F:       row(T_FPOP,         1, 1, 0, 0, 0),
+    CLS_FP_FLI:       row(T_FPOP,         1, 0, 0, 0, 0),
+    CLS_MOP:          row(T_ADD,          1, 1, 0, 0, 0),
+    CLS_WRS_NTO:      row(T_WRS_NTO,      0, 0, 0, 0, 0),
+    CLS_SFENCE_INVAL: row(T_SFENCE_INVAL, 0, 0, 0, 0, 0)};
 
   // ---- F/D side table: {dest_fp, src1_fp, src2_fp, src3_en, fp_cls[2:0]} per class (Ref: Idu::decode) ----
   localparam int FROMW = 7;
@@ -319,17 +316,36 @@ module idu_ctrl_decode import ttg_cfg_pkg::*;
   assign cls[CLS_ILLEGAL]  = ~|cls[NCLS-2:0];   // opcode not listed above
 
   // ---- table lookup ----
+  logic            op_fp_imm_ok;
   logic [ROMW-1:0] rom_word;
   logic [FROMW-1:0] from_word;
   logic rom_dest_en, rom_src2_en, rom_src2_is_imm, rom_func3_zero, rom_src1_zero, rom_illegal;
 
-  ttg_onehot_mux #(.N(NCLS), .W(ROMW)) u_rom_mux (.sel(cls), .data(ROM), .out(rom_word));
+  assign op_fp_imm_ok =
+      (op_fp & ((f5 <= 5'd5) | (f5 == 5'd8) | (f5 == 5'h0b) | (f5 == 5'h14) |
+                (f5 == 5'h18) | (f5 == 5'h1a) | (f5 == 5'h1c) | (f5 == 5'h1e))) |
+      (op_fp_h & ((f5 == 5'd8) | (f5 == 5'h1c) | ((f5 == 5'h1e) & (rs2_idx == 5'd0))));
+
+  ttg_onehot_mux #(.N(NROM), .W(ROMW)) u_rom_mux (.sel(cls[NROM-1:0]), .data(ROM), .out(rom_word));
   ttg_onehot_mux #(.N(NCLS), .W(FROMW)) u_from_mux (.sel(cls), .data(FROM), .out(from_word));
 
   // ---- outputs (Ref: tail of Idu::decode: dest_areg==0 kills dest_en, load/store flags) ----
   always_comb begin
-    {uop_type, rom_dest_en, src1_en, rom_src2_en, src1_is_pc, rom_src2_is_imm, is_atomic, rom_func3_zero,
-     rom_src1_zero, rom_illegal, imm_sel} = rom_word;
+    {uop_type, rom_dest_en, src1_en, rom_src2_en, src1_is_pc, is_atomic} = rom_word;
+    // H2a: Direct low-depth decode of imm_sel, src1_zero, func3_zero, src2_is_imm (off u_rom_mux & CLS_ILLEGAL)
+    imm_sel[0]     = cls[CLS_LUI] | cls[CLS_AUIPC];
+    imm_sel[1]     = cls[CLS_JAL];
+    imm_sel[2]     = cls[CLS_JALR] | cls[CLS_LOAD] | cls[CLS_OPIMM] | cls[CLS_OPIMM32] | cls[CLS_FLOAD];
+    imm_sel[3]     = cls[CLS_BR];
+    imm_sel[4]     = cls[CLS_STORE] | cls[CLS_FSTORE];
+    imm_sel[5]     = cls[CLS_CSR];
+    imm_sel[6]     = cls[CLS_FMA3] | op_fp_imm_ok;
+    rom_src1_zero  = cls[CLS_LUI] | cls[CLS_MOP];
+    rom_func3_zero = cls[CLS_LUI] | cls[CLS_AUIPC] | cls[CLS_JAL] | cls[CLS_JALR] | cls[CLS_MOP];
+    rom_src2_is_imm = ~(cls[CLS_OP_ALU] | cls[CLS_OP_MUL] | cls[CLS_OP_DIV] |
+                        cls[CLS_OP32_ALU] | cls[CLS_OP32_MUL] | cls[CLS_OP32_DIV] |
+                        cls[CLS_FMA3] | op_fp_imm_ok);
+    rom_illegal    = cls[CLS_ILLEGAL];
     // SYSTEM opcode overrides src2_is_imm with "CSR immediate form" (except Zimop CLS_MOP -> addi rd, x0, 0)
     src2_is_imm = cls[CLS_MOP] ? 1'b1 : (op_system ? csr_imm_form : rom_src2_is_imm);
     is_word     = cls[CLS_OPIMM32] | cls[CLS_OP32_ALU] | cls[CLS_OP32_MUL] | cls[CLS_OP32_DIV];
