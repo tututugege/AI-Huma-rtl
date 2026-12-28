@@ -85,9 +85,9 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   fdip_slot_t           slots_q [FDIP_N], slots_d [FDIP_N], slots_m [FDIP_N];
   logic                 sending_v_q, sending_v_d, sending_v_m;
   logic                 sending_id_q, sending_id_d, sending_id_m;
-  logic [LINE_W-1:0]    q_va_q [FDIP_Q], q_va_d [FDIP_Q], q_mid [FDIP_Q];
-  logic [FDIP_QP_W-1:0] qh_q, qh_d, qh_mid;
-  logic [FDIP_QN_W-1:0] qn_q, qn_d, qn_mid;
+  logic [LINE_W-1:0]    q_va_q [FDIP_Q], q_va_d [FDIP_Q];
+  logic [FDIP_QP_W-1:0] qh_q, qh_d;
+  logic [FDIP_QN_W-1:0] qn_q, qn_d;
   logic                 probe_v_q, probe_v_d;
   logic                 probe_retry_q, probe_retry_d, probe_retry_m;
   logic                 probe_cancel_q, probe_cancel_d, probe_cancel_m;
@@ -207,9 +207,6 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
     pk_chk_v_d        = pk_chk_v_q;
     pk_chk_pa_d       = pk_chk_pa_q;
     pk_chk_idx_d      = pk_chk_idx_q;
-    for (int k = 0; k < FDIP_Q; k++) q_mid[k] = q_va_q[k];
-    qh_mid            = fence_i ? '0 : qh_q;
-    qn_mid            = fence_i ? '0 : qn_q;
     fdip_dc_req_valid = 1'b0;
     fdip_dc_req_addr  = '0;
     canc              = 1'b0;
@@ -287,9 +284,8 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
       end
     end
     // Stage P0: 1-pop/cycle VA queue + L0 ITLB translate + 1RW Tag SRAM read (defers 1 cycle on bank conflict!)
+    // Queue head/count update is speculated in Stage 2 (g=0/1) to push late 1-bit arr_peek_rd_gnt to root mux.
     if (arr_peek_rd_gnt) begin
-      qh_mid = qh_mid + FDIP_QP_W'(1);
-      qn_mid = qn_mid - FDIP_QN_W'(1);
       if (peek_ok && (|pk_pa_line[PA_BITS-1:31])) begin
         pk_v_d       = 1'b1;
         pk_checked_d = 1'b0;
@@ -300,47 +296,94 @@ module icache_fdip import ttg_cfg_pkg::*; import icache_pkg::*; (
   end
 
   // Stage 2: AXI req outputs & clock-edge queue enqueues (straddle Block B miss -> S2 clear & S2 next PC)
-  always_comb begin
-    logic [LINE_W-1:0]    q_tmp [FDIP_Q];
-    logic [FDIP_QP_W-1:0] qh_tmp, idx_tmp;
-    logic [FDIP_QN_W-1:0] qn_tmp;
-    logic                 dup_tmp;
-    logic [LINE_W-1:0]    lva_bm, lva_s2;
+  // H1: Precompute pure-FF line-VA comparisons once, evaluate b_miss_en & s2_en dedup in parallel for
+  // arr_peek_rd_gnt = 0/1 (zero serial Step A -> Step C chain, zero 33-bit data mux duplication),
+  // then late-select control bits with 1-bit arr_peek_rd_gnt at root.
+  logic [LINE_W-1:0]    lva_bm, lva_s2;
+  logic [FDIP_Q-1:0]    eq_bm_c, eq_s2_c;
+  logic                 bm_eq_s2;
+  logic [FDIP_QP_W-1:0] qh_spec [2];
+  logic [FDIP_QN_W-1:0] qn_spec [2];
+  logic [FDIP_Q-1:0]    w_bm_spec [2], w_s2_spec [2];
 
+  assign lva_bm   = b_miss_va[VA_BITS-1:IC_OFF_W];
+  assign lva_s2   = s2_va[VA_BITS-1:IC_OFF_W];
+  assign bm_eq_s2 = (lva_bm == lva_s2);
+  for (genvar k = 0; k < FDIP_Q; k++) begin : g_q_eq
+    assign eq_bm_c[k] = (q_va_q[k] == lva_bm);
+    assign eq_s2_c[k] = (q_va_q[k] == lva_s2);
+  end
+
+  for (genvar g = 0; g < 2; g++) begin : g_fdip_spec
+    always_comb begin
+      logic [FDIP_QP_W-1:0] qh0, qh_b1, qh_mid0, qh_mid1, qh_end01, qh_end11;
+      logic [FDIP_QP_W-1:0] widx_bm, widx_s2_b0, widx_s2_b1;
+      logic [FDIP_QN_W-1:0] qn0, qn_b1, qn_mid0, qn_mid1, qn_end01, qn_end11;
+      logic [FDIP_Q-1:0]    valid0, valid_b1, eq_s2_b1, oh_wbm, oh_ws2_b0, oh_ws2_b1;
+      logic                 full0, dup_bm, dup_s2_b0, dup_s2_b1, dup_s2, bm_push, s2_push;
+
+      qh0   = (fence_i ? '0 : qh_q) + FDIP_QP_W'(g);
+      qn0   = (fence_i ? '0 : qn_q) - FDIP_QN_W'(g);
+      full0 = (qn0 >= FDIP_QN_W'(FDIP_Q));
+      // Identity: (qh0 + 1) + (qn0 - 1)[2:0] == qh0 + qn0[2:0] for all qn0
+      widx_bm = qh0 + FDIP_QP_W'(qn0[FDIP_QP_W-1:0]);
+      qh_b1   = full0 ? (qh0 + FDIP_QP_W'(1)) : qh0;
+      qn_b1   = full0 ? qn0                   : (qn0 + FDIP_QN_W'(1));
+
+      for (int k = 0; k < FDIP_Q; k++) begin
+        logic [FDIP_QP_W-1:0] d0, d1;
+        d0          = FDIP_QP_W'(k) - qh0;
+        d1          = FDIP_QP_W'(k) - qh_b1;
+        valid0[k]   = ({1'b0, d0} < qn0);
+        valid_b1[k] = ({1'b0, d1} < qn_b1);
+        eq_s2_b1[k] = (FDIP_QP_W'(k) == widx_bm) ? bm_eq_s2 : eq_s2_c[k];
+      end
+
+      // Parallel dedup for b_miss_en and s2_en (bm_push = 0 vs 1)
+      dup_bm    = |(valid0   & eq_bm_c);
+      dup_s2_b0 = |(valid0   & eq_s2_c);
+      dup_s2_b1 = |(valid_b1 & eq_s2_b1);
+      bm_push   = b_miss_en && !dup_bm;
+      dup_s2    = s2_clear ? 1'b0 : (bm_push ? dup_s2_b1 : dup_s2_b0);
+      s2_push   = s2_en && !dup_s2;
+
+      // Pure-FF precomputed next-states for all 4 (bm_push, s2_push) outcomes
+      qh_mid0    = s2_clear ? '0 : qh0;
+      qn_mid0    = s2_clear ? '0 : qn0;
+      qh_mid1    = s2_clear ? '0 : qh_b1;
+      qn_mid1    = s2_clear ? '0 : qn_b1;
+
+      widx_s2_b0 = qh_mid0 + FDIP_QP_W'(qn_mid0[FDIP_QP_W-1:0]);
+      qh_end01   = (qn_mid0 >= FDIP_QN_W'(FDIP_Q)) ? (qh_mid0 + FDIP_QP_W'(1)) : qh_mid0;
+      qn_end01   = (qn_mid0 >= FDIP_QN_W'(FDIP_Q)) ? qn_mid0                   : (qn_mid0 + FDIP_QN_W'(1));
+
+      widx_s2_b1 = qh_mid1 + FDIP_QP_W'(qn_mid1[FDIP_QP_W-1:0]);
+      qh_end11   = (qn_mid1 >= FDIP_QN_W'(FDIP_Q)) ? (qh_mid1 + FDIP_QP_W'(1)) : qh_mid1;
+      qn_end11   = (qn_mid1 >= FDIP_QN_W'(FDIP_Q)) ? qn_mid1                   : (qn_mid1 + FDIP_QN_W'(1));
+
+      oh_wbm    = FDIP_Q'(1) << widx_bm;
+      oh_ws2_b0 = FDIP_Q'(1) << widx_s2_b0;
+      oh_ws2_b1 = FDIP_Q'(1) << widx_s2_b1;
+
+      qh_spec[g]   = s2_push ? (bm_push ? qh_end11 : qh_end01) : (bm_push ? qh_mid1 : qh_mid0);
+      qn_spec[g]   = s2_push ? (bm_push ? qn_end11 : qn_end01) : (bm_push ? qn_mid1 : qn_mid0);
+      w_s2_spec[g] = s2_push ? (bm_push ? oh_ws2_b1 : oh_ws2_b0) : '0;
+      w_bm_spec[g] = bm_push ? (oh_wbm & ~w_s2_spec[g]) : '0;
+    end
+  end
+
+  always_comb begin
     fdip_req_valid = sending_v_d;
     fdip_req_addr  = slots_d[sending_id_d].paddr;
     fdip_req_id    = FDIP_TX_BASE + IC_TXID_W'(sending_id_d);
-    for (int k = 0; k < FDIP_Q; k++) q_tmp[k] = q_mid[k];
-    qh_tmp = qh_mid; qn_tmp = qn_mid;
-    lva_bm = b_miss_va[VA_BITS-1:IC_OFF_W];
-    lva_s2 = s2_va[VA_BITS-1:IC_OFF_W];
-    dup_tmp = 1'b0; idx_tmp = '0;
-    if (b_miss_en) begin
-      for (int k = 0; k < FDIP_Q; k++) begin
-        idx_tmp = FDIP_QP_W'(k) - qh_tmp;
-        if ((FDIP_QN_W'(idx_tmp) < qn_tmp) && (q_tmp[k] == lva_bm)) dup_tmp = 1'b1;
-      end
-      if (!dup_tmp) begin
-        if (qn_tmp >= FDIP_QN_W'(FDIP_Q)) begin qh_tmp = qh_tmp + FDIP_QP_W'(1); qn_tmp = qn_tmp - FDIP_QN_W'(1); end
-        q_tmp[qh_tmp + FDIP_QP_W'(qn_tmp[FDIP_QP_W-1:0])] = lva_bm;
-        qn_tmp = qn_tmp + FDIP_QN_W'(1);
-      end
+    qh_d = arr_peek_rd_gnt ? qh_spec[1] : qh_spec[0];
+    qn_d = arr_peek_rd_gnt ? qn_spec[1] : qn_spec[0];
+    for (int k = 0; k < FDIP_Q; k++) begin
+      logic sel_bm, sel_s2;
+      sel_bm    = arr_peek_rd_gnt ? w_bm_spec[1][k] : w_bm_spec[0][k];
+      sel_s2    = arr_peek_rd_gnt ? w_s2_spec[1][k] : w_s2_spec[0][k];
+      q_va_d[k] = sel_s2 ? lva_s2 : (sel_bm ? lva_bm : q_va_q[k]);
     end
-    if (s2_clear) begin qh_tmp = '0; qn_tmp = '0; end
-    if (s2_en) begin
-      dup_tmp = 1'b0;
-      for (int k = 0; k < FDIP_Q; k++) begin
-        idx_tmp = FDIP_QP_W'(k) - qh_tmp;
-        if ((FDIP_QN_W'(idx_tmp) < qn_tmp) && (q_tmp[k] == lva_s2)) dup_tmp = 1'b1;
-      end
-      if (!dup_tmp) begin
-        if (qn_tmp >= FDIP_QN_W'(FDIP_Q)) begin qh_tmp = qh_tmp + FDIP_QP_W'(1); qn_tmp = qn_tmp - FDIP_QN_W'(1); end
-        q_tmp[qh_tmp + FDIP_QP_W'(qn_tmp[FDIP_QP_W-1:0])] = lva_s2;
-        qn_tmp = qn_tmp + FDIP_QN_W'(1);
-      end
-    end
-    for (int k = 0; k < FDIP_Q; k++) q_va_d[k] = q_tmp[k];
-    qh_d = qh_tmp; qn_d = qn_tmp;
   end
 
   always_ff @(posedge clk) begin

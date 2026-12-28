@@ -110,6 +110,9 @@ ren_comb|g2|smt|cec_ren_comb|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_oneh
 w8d_busy_table|g2|smt|cec_w8d_busy_table|1|-|rtl/backend/dispatch/dispatch_busy_table.sv tests/cec/cec_w8d_busy_table.sv
 w8d_wake_bus|g2|smt|cec_w8d_wake_bus|0|-|rtl/backend/isu/isu_wake_bus.sv tests/cec/cec_w8d_wake_bus.sv
 w8d_ftq_ptr|g2|smt|cec_w8d_ftq_ptr|1|-|rtl/common/ttg_onehot_mux.sv rtl/backend/ftq_ibuf/ftq_ptr.sv tests/cec/cec_w8d_ftq_ptr.sv
+w10_icache_fdip|g2|smt|cec_w10_icache_fdip|1|-|rtl/frontend/icache/icache_fdip.sv tests/cec/cec_w10_icache_fdip.sv
+w10_idu_decoder|g2|smt|cec_w10_idu_decoder|0|-|rtl/common/ttg_onehot_mux.sv rtl/backend/idu/idu_ctrl_decode.sv rtl/backend/idu/idu_imm_gen.sv rtl/backend/idu/idu_decoder.sv tests/cec/cec_w10_idu_decoder.sv
+w10_ftq_bpu|g2|smt|cec_w10_ftq_bpu|1|-|rtl/common/ttg_first_set.sv rtl/backend/ftq_ibuf/ftq_bpu.sv tests/cec/cec_w10_ftq_bpu.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -133,6 +136,9 @@ fi_fp_fma_cpa@@@fp_fma_cpa_lza@@@rtl/backend/exu_fu/fp_fma_core.sv@@@c1   = {gg[
 fi_w8d_busy_table@@@w8d_busy_table@@@rtl/backend/dispatch/dispatch_busy_table.sv@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11]);@@@Drop wk_hit[12] in dispatch_busy_table 4-ary tree
 fi_w8d_wake_bus@@@w8d_wake_bus@@@rtl/backend/isu/isu_wake_bus.sv@@@assign wbp_or =  hit[N-2] | hit[N-1];@@@assign wbp_or =  hit[N-2];@@@Drop hit[N-1] in isu_wake_bus 4-ary tree
 fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);@@@clr_fl1     = clr_fl0 | oh_f0;@@@Drop wrap-63 guard in ftq_ptr flush_now clear mask
+fi_w10_icache_fdip@@@w10_icache_fdip@@@rtl/frontend/icache/icache_fdip.sv@@@eq_s2_b1[k] = (FDIP_QP_W'(k) == widx_bm) ? bm_eq_s2 : eq_s2_c[k];@@@eq_s2_b1[k] = eq_s2_c[k];@@@Drop b_miss_en overwrite of eq_s2_b1 in icache_fdip parallel dedup
+fi_w10_idu_decoder@@@w10_idu_decoder@@@rtl/backend/idu/idu_decoder.sv@@@(|entry_inst[24:20])              &@@@1'b1                              &@@@Drop rs2 != x0 guard in idu_decoder raw c_mv_canon
+fi_w10_ftq_bpu@@@w10_ftq_bpu@@@rtl/backend/ftq_ibuf/ftq_bpu.sv@@@assign pdfl_v_d         = pd_ntm_en_global && !pd_flush_n;@@@assign pdfl_v_d         = 1'b0;@@@Disable deferred pd_flush patch register in ftq_bpu
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then

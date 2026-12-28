@@ -65,15 +65,19 @@ module idu_decoder import ttg_cfg_pkg::*; (
     .src3_areg(raw_src3_areg), .fp_cls(raw_fp_cls)
   );
 
+  // H2a: raw_imm_sel is driven directly off class bits (bypassing u_rom_mux & CLS_ILLEGAL) so each imm bit
+  // only depends on the subset of formats that can drive it (e.g. imm[31:5] never waits for 39-CSR compare).
   idu_imm_gen u_imm (.inst(entry_inst[31:2]), .imm_sel(raw_imm_sel), .imm(raw_imm));
 
   // Ref: Idu::comb_decode (page_fault -> NOP with diag_val = inst ; else decode())
-  // Canonicalize `add rd, x0, rs2` (including every expanded `c.mv rd, rs2`) into `addi rd, rs2, 0`
-  // so move elimination sees RVC moves without extra decoding in ren.
-  assign c_mv_canon = (raw_type == dis_pkg::INST_ADD) & ~raw_src2_is_imm & ~raw_is_word & (raw_func3 == 3'd0) &
-                      (entry_inst[31:25] == 7'd0) & raw_src1_en & raw_src2_en &
-                      (raw_src1_areg == '0) & (raw_src2_areg != '0) &
-                      raw_dest_en & (raw_dest_areg != '0);
+  // H2a: Canonicalize `add rd, x0, rs2` (including every expanded `c.mv rd, rs2`) into `addi rd, rs2, 0`
+  // directly from raw entry_inst bits in parallel with u_ctrl (off 44-class u_rom_mux).
+  assign c_mv_canon = (entry_inst[6:0]   == 7'b0110011) &
+                      (entry_inst[14:12] == 3'd0)       &
+                      (entry_inst[31:25] == 7'd0)       &
+                      (entry_inst[19:15] == 5'd0)       &
+                      (|entry_inst[24:20])              &
+                      (|entry_inst[11:7]);
 
   always_comb begin
     decoded_en                  = ~entry_page_fault_inst;
@@ -93,11 +97,12 @@ module idu_decoder import ttg_cfg_pkg::*; (
     uop_is_word                 = raw_is_word & decoded_en;
     uop_func3                   = raw_func3 & {3{decoded_en}};
     uop_func7                   = entry_inst[31:25] & {7{decoded_en}};
-    uop_imm                     = raw_imm & {32{decoded_en & ~c_mv_canon}};
+    // OPC_OP (incl. c_mv_canon) always has raw_imm_sel == 0, so ~c_mv_canon is redundant here.
+    uop_imm                     = raw_imm & {32{decoded_en}};
     uop_csr_idx                 = entry_inst[31:20] & {CSR_IDX_WIDTH{decoded_en}};
     uop_dest_areg               = raw_dest_areg & {AREG_IDX_WIDTH{decoded_en}};
-    uop_src1_areg               = (c_mv_canon ? raw_src2_areg : raw_src1_areg) & {AREG_IDX_WIDTH{decoded_en}};
-    uop_src2_areg               = (c_mv_canon ? '0            : raw_src2_areg) & {AREG_IDX_WIDTH{decoded_en}};
+    uop_src1_areg               = (c_mv_canon ? entry_inst[24:20] : raw_src1_areg) & {AREG_IDX_WIDTH{decoded_en}};
+    uop_src2_areg               = (c_mv_canon ? '0                : raw_src2_areg) & {AREG_IDX_WIDTH{decoded_en}};
     uop_illegal_inst            = raw_illegal_inst & decoded_en;
     uop_dest_fp                 = raw_dest_fp & decoded_en;
     uop_src1_fp                 = raw_src1_fp & decoded_en;

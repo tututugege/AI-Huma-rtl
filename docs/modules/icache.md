@@ -107,7 +107,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 | `icache.sv` | 320 | 顶层：F0 → F1 两级（`f1_q`）、`dc_req_valid/addr` 1 拍输出寄存（`dc_req_v_q/dc_req_addr_q`，切断 W1/W12 到 `mem_route → dcache`）与 1-bit `dc_chan_busy_q/dc_orphan` 在途探针防混叠护栏、A 块响应与 B 块半字、连线、`ptw_walk_flush` 在复位后第一拍也置位 |
 | `icache_pkg.sv` | 95 | 参数、`ic_regs_t`（控制寄存器）、复位值、状态编码、地址函数 |
 | `icache_ctl.sv` | 315 | 例化下面各块，选择、寄存器、冲刷合并、`mem_resp_ready` 纯寄存器化（切断 W11）、存储侧输出 |
-| `icache_arr.sv` | 384 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份同步 1RW `icache_tag_bank`（Even/Odd）、4 级奇/偶 bank 1RW 仲裁（Write > Demand Read > FDIP `FB_RD` > FDIP Peek，以纯 FF `fdip_blk` 屏蔽 FDIP/FB 与 7 位 `dem_tag_rdy` 比较解耦，L0 ITLB 缺失 `dem_tag_rdy && !ppn_valid` 时由 `hold_bk` 保持 SRAM Q）、A / B 两路命中比较（`dem_tag_rdy` 守卫与一热路使能）、第一个无效路、SRRIP 选路与更新、FDIP 3 拍回填查重/写口 |
+| `icache_arr.sv` | 384 | 阵列控制：Lo / Hi 数据 SRAM（`ttg_sram_1rw` ×8）、例化 2 份同步 1RW `icache_tag_bank`（Even/Odd）、4 级奇/偶 bank 1RW 仲裁（Write > Demand Read > FDIP `FB_RD` > FDIP Peek，直接由 `we`/`w_index[0]` 与 `fdip_we`/`fdip_w_index[0]` 2:1 选出 `tag_we[bk]` 绕开 8 位 `eff_w_index` 选路，并以纯 FF `fdip_blk` 解耦 7 位 `dem_tag_rdy`，L0 ITLB 缺失 `dem_tag_rdy && !ppn_valid` 时由 `hold_bk` 保持 SRAM Q）、A / B 两路命中比较（`dem_tag_rdy` 守卫与一热路使能）、第一个无效路、SRRIP 选路与更新、FDIP 3 拍回填查重/写口 |
 | `icache_tag_bank.sv` | 106 | 单 bank 同步 1RW Tag SRAM + 轻型 FF Valid 存储叶子（`ttg_sram_1rw #(.DEPTH(128), .WIDTH(96), .MASK_W(4))` → `2×128×64_wm` 1RW 宏，`valid_q[128][4]` 支持 1 拍 `fence.i` 全清零；1-bit `rd_v_q` + 7-bit `rd_row_q` 追踪上拍同步读行号并在 `!re && !we && !inv_all` 时保持 `ME=0` SRAM Q；SVA `!(re && we)`） |
 | `icache_itlb.sv` | 262 | `tlb_mmu_core(LANES=1, FETCH=1, NPEEK=0)` + 8 项 PLRU L0 ITLB（取指与 FDIP peek 共享 L0，彻底删除 64 项 L1 peek CAM/mux）+ PTW 响应打一拍寄存 |
 | `icache_slot.sv` | 50 | 单项请求槽 `req_valid / req_pc / ifu_ready`、ITLB 请求 |
@@ -117,7 +117,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 | `icache_probe.sv` | 72 | 探针一步 |
 | `icache_txn.sv` | 40 | 响应分类 |
 | `icache_resp.sv` | 54 | A 块取指组切片：16 个槽半字 + 槽 15 之上的半字 |
-| `icache_fdip.sv` | 376 | FDIP 预取：S2 地址去重队列、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
+| `icache_fdip.sv` | 405 | FDIP 预取：S2 地址去重队列（纯 FF 预比对 `eq_bm_c`/`eq_s2_c`/`bm_eq_s2` + 2 路推测控制 `arr_peek_rd_gnt = 0/1` 并行求解 `{qh, qn, w_bm, w_s2}` 后由 1-bit `arr_peek_rd_gnt` 末级选路）、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
 
 状态：`ic_regs_t` 共 136 位（请求有效 1、请求 pc 64、`ifu_ready` 1、状态 3、缺失事务号有效 1 + 号 4（`IC_TXID_W`）、`ready_seen` 1、在途 16 + 被取消 16（`IC_TXID_N`）、探针 3 位控制 + 字号 4、`ppn` 20、替换指针 2（`IC_WAY_W`））；两个 512 位的数据寄存器 `resp_line_q`（响应行）、`probe_line_q`（探针行，按字写使能）；阵列；替换状态 `repl_q`（`IC_SETS` = 256 组 × `IC_RB` = 8 位，复位清 0，`fence.i` 不清）；F0 → F1 寄存器 `f1_q`；FDIP 的队列、事务槽和回填缓冲；ITLB 的 64 项。
 
@@ -278,6 +278,11 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 `ICACHE_WAY_NUM`、`ICACHE_SET_NUM`、`ICACHE_LINE_SIZE`、`ICACHE_WORD_NUM`、`ICACHE_TAG_BITS`、`ITLB_ENTRIES`、`RVC_ENABLE`、`XLEN_BITS`（`ttg_cfg_pkg`）；`IC_TXID_N`、`IC_TXID_W`、状态编码、`IC_REGS_RESET`（`icache_pkg`）；`FDIP_Q`、`FDIP_N`、`FDIP_TX_BASE`（`icache_fdip`）。无开关。
 
 ## 10. 变更记录
+
+- 2026-12-28（Wave 10 Hidden Wall H1 `rtl/w10-h-fe`，严格 0 周期纯 RTL 时序切口）：
+  1. **`icache_fdip.sv`**：针对 Wave 9 `core_tile` 中晚到达 1-bit `arr_peek_rd_gnt`（`0.43 ns`）串行穿过 Stage 2 两级 8 项去重循环与写选路（`+590 ps` → `1.02 ns` / `-0.4200 ns`）的隐藏墙，从纯 FF 输入（`q_va_q`/`b_miss_va_q`/`fdip_s2_va_q`）一次预比对 `eq_bm_c[0..7]`、`eq_s2_c[0..7]` 与 `bm_eq_s2`，并在 `g=0/1` 内将 `b_miss_en` 与 `s2_en` 去重完全并行展开（以显式 3-bit 模减 `{1'b0, d0} < qn0` 预算 4 路 `(bm_push, s2_push)` 纯 FF 控制次态，零 33-bit 数据通路复制），在根部由 1-bit `arr_peek_rd_gnt` 末级 2:1 选路后驱动单级 3:1 数据选路写入 `q_va_d[0..7]`；
+  2. **`icache_arr.sv`**：将 `tag_we[bk]` 改写为直接按 1-bit `we` 选择 `w_index[0] == bk` 与 `fdip_we && !inv_all && (fdip_w_index[0] == bk)`（绕开 `eff_fdip_we → eff_we → eff_w_index` 串行链），缩短 `tw_we → fdip_peek_rd_gnt`。
+  - **验证与 4C 12nm DC A/B（`0.667 ns`, `ULVT=0`, `--gate-clock`, `real` SRAM, `CHAR_TCL_MISSES=0`, `--crit-range 0.25`, `0/0/0` DRC）**：Bitwuzla CEC `w10_icache_fdip` `720 ms PROVED_UNSAT`（`fi_w10_icache_fdip` `480 ms FI_CAUGHT_SAT_CEX`）、`s4a_icache_tag_eq` 5/5、`lint.sh` 0 告警、8T `core_tb` `fm_gate` **92/92（0 拍差）** + `act_gate` **174/174**；同口径 DC A/B vs `eee98e6`：`pre_rd → u_fdip/q_va_q` **`-0.3781 → -0.1528 ns (+225.3 ps)`**、`miss_txid → u_fdip/q_va_q` **`-0.3327 → -0.1302 ns (+202.5 ps，较 Wave 9 -0.4200 ns 改善 +290 ps)`**、`u_fdip/clk_gate` **`-0.3690 → -0.1956 ns (+173.4 ps)`**、整块内部 `reg2reg` WNS **`-0.3699 → -0.2855 ns (+84.4 ps)`**、`q_va_q` Top-100 命中 **`57 → 0`**、TNS **`-1,578.43 → -1,280.21 ns (+298.22 ns)`**、违例路径 **`7,458 → 5,567 (-1,891 / -25.4%)`**、Comb Area `11,506.20 → 11,462.34 µm² (-43.86 µm²)`、Total Area `131,823.66 → 131,857.61 µm² (+0.03%)`、DRC `0/0/0`。
 
 - 2026-12-26（S4a 前端损耗根治 `rtl/s4a-fe-fix`，同步 `trace-model` `exp/s4a-fe-fix`）：
   1. **`icache_tag_bank.sv`**：`rd_v_q/rd_row_q` 改为仅在 `!rst_n || inv_all` 清零、`we` 清除 `rd_v_q`、`re` 锁存 `r_row`，而在 `!re && !we && !inv_all`（`ME=0`）时保持 `rd_v_q/rd_row_q` 与 1RW `128×64_wm` SRAM 输出 `Q`；
