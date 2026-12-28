@@ -154,11 +154,12 @@ module dcache_s2_fill
     syn_after_s2         = probe_syn;
     p2_clear_inflight    = '0;
     syn_inval_en         = 1'b0;
-    syn_inval_set        = '0;
-    syn_inval_way        = 2'd0;
+    // Drive set/way unconditionally from pure-FF probe_syn (breaks u_tag_fs_sram -> set-compare in u_swb & u_arr!)
+    syn_inval_set        = probe_syn.syn_set;
+    syn_inval_way        = probe_syn.syn_way;
     syn_evict_swb_en     = 1'b0;
-    syn_evict_swb_set    = '0;
-    syn_evict_swb_way    = 2'd0;
+    syn_evict_swb_set    = probe_syn.syn_set;
+    syn_evict_swb_way    = probe_syn.syn_way;
     syn_evict_valid      = 1'b0;
     probe_resp_valid     = 1'b0;
     probe_resp_id        = '0;

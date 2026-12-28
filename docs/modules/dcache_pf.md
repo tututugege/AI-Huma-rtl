@@ -9,6 +9,8 @@ depth: 12nm 商用工艺 4C `compile_ultra`（独立 `dcache_pf`, `0.667 ns`, `R
 
 # dcache_pf 设计文档
 
+> **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 15-bit `utag` 透传）**：新增输入 `eff_asid[15:0]` 与 `pf_xans_utag[NLD]`（15-bit）/ `pf_xans_utag_v[NLD]`；同页 Berti/Timely-Stride 候选按 `dcache_utag_hash15(target_va, eff_asid)` 生成 15-bit `utag`，跨页候选沿 `xans_r_q → xa_q → push_r_q → reqq` 透传并在队头输出 `head_utag` / `head_utag_v` 供 `dcache_s1` 写入 MSHR 填充。
+
 ## 1. 职责
 
 L1 数据缓存的统一预取器 **Timely-Berti（Unified Far-Berti Prefetcher）**，将硬件 **Berti（2-bank 1RW RF 16 路历史表 + `16×4w` 组相联 `DDELTAS=8` 增量表 + 复用 LSU 空闲 DTLB 口跨页翻译）** 与轻量无除法器 **Timely-Stride（`16×4w` 组相联 `UniTab` + L1 Near / L2 Far 双窗口高水位流式生成器）** 融合在单一模块内，实现零状态重复与 6× PC 比较器缩减（`48/96 → 8/16`）：

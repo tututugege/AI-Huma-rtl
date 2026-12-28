@@ -4,10 +4,12 @@
 // Response side: demuxes DCache P3 4-color probe responses (ICache + PTW lookup-only coherence probe),
 // tracks dirty-eviction snoops + WB drain for speculative parallel L2 reads, and delivers PTW -> L2 PTEs.
 module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
-  input  logic                      resp_valid   [NLD],
-  input  logic [31:0]               resp_req_id  [NLD],
-  input  logic [XLEN_BITS-1:0]      resp_data    [NLD],
-  input  logic [1:0]                resp_replay  [NLD],
+  input  logic                      resp_valid     [NLD],
+  input  logic [31:0]               resp_req_id    [NLD],
+  input  logic [XLEN_BITS-1:0]      resp_data      [NLD],
+  input  logic [1:0]                resp_replay    [NLD],
+  input  logic                      p3_wb_byp,
+  input  logic [XLEN_BITS-1:0]      p3_wb_data,
   input  logic                      resp3_retry,
   input  logic                      resp3_bconf,
   input  logic                      dirty_evict_valid,
@@ -41,10 +43,10 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic                      ptw_axi_resp_valid,
   input  logic [511:0]              ptw_axi_resp_data,
   // LSU view of the load responses
-  output logic                      lsu_valid    [NLD],
-  output logic [31:0]               lsu_req_id   [NLD],
-  output logic [XLEN_BITS-1:0]      lsu_data     [NLD],
-  output logic [1:0]                lsu_replay   [NLD],
+  output logic                      lsu_valid     [NLD],
+  output logic [31:0]               lsu_req_id    [NLD],
+  output logic [XLEN_BITS-1:0]      lsu_data      [NLD],
+  output logic [1:0]                lsu_replay    [NLD],
   // ICache response
   output logic                      ic_valid,
   output logic                      ic_retry,
@@ -103,22 +105,25 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   // ---- LSU view: route responses vanish; displaced P3 LSU request gets CONFLICT ----
   for (genvar p = 0; p < NLD; p++) begin : g_lsu
     if (p == P3) begin : g_shared
-      assign lsu_valid[p]  = own_resp ? lsu_replay_valid_q : (resp_valid[p] && !route_resp[p]);
-      assign lsu_req_id[p] = own_resp ? {1'b0, lsu_replay_id_q} : resp_req_id[p];
-      assign lsu_data[p]   = own_resp ? '0 : resp_data[p];
-      assign lsu_replay[p] = own_resp ? REPLAY_CONFLICT : resp_replay[p];
+      assign lsu_valid[p]     = own_resp ? lsu_replay_valid_q : (resp_valid[p] && !route_resp[p]);
+      assign lsu_req_id[p]    = own_resp ? {1'b0, lsu_replay_id_q} : resp_req_id[p];
+      assign lsu_data[p]      = own_resp ? '0 : resp_data[p];
+      assign lsu_replay[p]    = own_resp ? REPLAY_CONFLICT : resp_replay[p];
     end else begin : g_plain
-      assign lsu_valid[p]  = resp_valid[p] && !route_resp[p];
-      assign lsu_req_id[p] = resp_req_id[p];
-      assign lsu_data[p]   = resp_data[p];
-      assign lsu_replay[p] = resp_replay[p];
+      assign lsu_valid[p]     = resp_valid[p] && !route_resp[p];
+      assign lsu_req_id[p]    = resp_req_id[p];
+      assign lsu_data[p]      = resp_data[p];
+      assign lsu_replay[p]    = resp_replay[p];
     end
   end
+
+  // P3 probe WB bypass mux sits ONLY on the ICache/PTW path (0 ps on all 4 LSU load data ports!)
+  wire [XLEN_BITS-1:0] p3_probe_data = p3_wb_byp ? p3_wb_data : resp_data[P3];
 
   /* verilator lint_off UNUSEDSIGNAL */
   logic [XLEN_BITS-1:0] ic_word;
   /* verilator lint_on UNUSEDSIGNAL */
-  assign ic_word = issued_addr_q[2] ? (resp_data[P3] >> 32) : resp_data[P3];
+  assign ic_word = issued_addr_q[2] ? (p3_probe_data >> 32) : p3_probe_data;
 
   wire probe_in_wb = wb_has_line(probe_addr_q[PA_BITS-1:6]);
   assign ic_dirty_snoop =
@@ -269,7 +274,7 @@ module mem_route_resp import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   // ---- PTW feedback ----
   assign ptw_event_valid  = ptw_l2_deliver || (owner_walk && is_hit);
-  assign ptw_event_data   = ptw_l2_deliver ? ptw_l2_pte : resp_data[P3];
+  assign ptw_event_data   = ptw_l2_deliver ? ptw_l2_pte : p3_probe_data;
   assign ptw_event_req_id = ptw_l2_deliver ? ptw_l2_req_id_q : issued_id_q;
 
   logic unused_ok;

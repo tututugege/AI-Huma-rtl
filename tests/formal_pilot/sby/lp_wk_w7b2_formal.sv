@@ -48,7 +48,7 @@ module lp_wk_w7b2_formal
   input  logic [SQ-1:0]        wk_stq_data_v,
   input  logic [SQ-1:0]        wk_stq_sc_ok,
   input  logic [SQ-1:0]        wk_alive_post,
-  input  lp_sta_info_t         wk_sta_info [NST],
+  input  lp_sta_info_t         wk_sta_info [NSTA_EV],
   input  lp_std_t              wk_sdw [NSD]
 );
 
@@ -172,7 +172,7 @@ module lp_wk_w7b2_formal
     blk_rank  = wk_blk - wk_head_tag[SQW-1:0];
     blk_older = ({1'b0, blk_rank} < older_n);
     sel_sta   = '0;
-    for (int k = 0; k < NST; k++) begin
+    for (int k = 0; k < NSTA_EV; k++) begin
       if (wk_sta_info[k].v && (wk_sta_info[k].stq == wk_blk)) sel_sta = wk_sta_info[k];
     end
     conf_ref = stlf_confirm_pre_s(wk_l_voff, wk_l_paddr, wk_l_func3,
@@ -229,7 +229,8 @@ module lp_wk_w7b2_formal
     assume (!ret_req || (alive_q && sq0.cmt));                 // lp_ptr P14 gates ev_ret on ccount_w (cmt_q)!
     assume (!flush_kill || (alive_q && !sq0.cmt && !cm_go_req));
     assume (!srp_take_req || (alive_q && trp_v0 && !srp_v_q && !ret_req && !flush_kill));
-    // DTLB response only when STA/srp active; tl_tgt onehot0; hit/pf/miss mutually exclusive
+    // DTLB response only when STA/srp active; tl_tgt onehot0; hit/pf/miss mutually exclusive;
+    // Scheme A: misaligned STA sets ma_q on C1 (sa_any0) and traps on C2 without ever producing tl_miss!
     assume ($onehot0(tl_tgt));
     assume (!(|tl_tgt) || sa_any0 || srp_fire_req);
     for (int k = 0; k < NST; k++) begin
@@ -240,7 +241,9 @@ module lp_wk_w7b2_formal
       assume (!(tl_in[k].pf  && tl_miss[k]));
       assume (!(tl_in[k].ma  && tl_miss[k]));
       assume (!(tl_in[k].ma  && srp_fire_req));
+      assume (!(sa_acc0[k] && is_addr_misaligned(sta_in[k].vaddr[2:0], sta_in[k].func3[1:0]) && any_tl_miss0));
     end
+    assume (!(sq0.ma && any_tl_miss0));
 
     // ---- Part 2 assumption: the proved W7-B2 invariant (ev_sta & ev_ret == 0)! ----
     assume ((wk_ev_sta & wk_ev_ret) == '0);

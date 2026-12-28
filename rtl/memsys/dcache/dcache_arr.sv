@@ -22,8 +22,10 @@ module dcache_arr
   input  logic [NSLOT-1:0]     s1_rd_en,                  // Tag SRAM read launch (all granted slots + pf)
   input  logic [SET_W-1:0]     s1_rd_set     [NSLOT],
   input  logic [NLD-1:0]       s1_ld_data_re,             // Data SRAM read launch (demand/retry loads only)
+  input  logic [SET_W-1:0]     s1_ld_data_set[NLD],       // blocked-free & pf-free Data SRAM load set
   input  logic [WBANK_W-1:0]   s1_rd_wbank   [NLD],
   input  logic                 s1_fs_en,
+  input  logic                 s1_fs_utag_re,             // s2f_valid_d read on u_utag_sram[0] (excl. w/ writes)
   input  logic [SET_W-1:0]     s1_fs_set,
   // VIPT Scheme B 3-Color Burst Tag Probe (reuses idle u_tag_fs_sram & u_tag_st_sram[0..1]; 0 touch on Load Tag SRAMs)
   input  logic [PROBE_PORTS-1:0] probe_rd_en,
@@ -33,13 +35,17 @@ module dcache_arr
   output logic [SET_W-1:0]       probe_snap_set [PROBE_PORTS],
   output logic [WAYS-1:0]        probe_snap_way_valid [PROBE_PORTS],
   output logic [WAYS*TAG_W-1:0]  probe_snap_tag [PROBE_PORTS],
-  // S2 slot read outputs (control FFs + Tag SRAM + Data SRAM)
+  // S2 slot read outputs (control FFs + Tag SRAM + Data SRAM) + C3 live pf_q check
   input  logic [SET_W-1:0]     rd_set        [NSLOT],
+  input  logic [SET_W-1:0]     s3_set        [NLD],       // A1-v2: C3 load set for live pf_q / pfc / PLRU
   input  logic [WBANK_W-1:0]   ld_rd_wbank   [NLD],
   output logic [WAYS-1:0]      rd_valid      [NSLOT],
   output logic [WAYS-1:0]      rd_pf         [NSLOT],
+  output logic [WAYS-1:0]      s3_live_pf    [NLD],
   output logic [NSLOT*WAYS*TAG_W-1:0] rd_tag,
   output logic [NLD*WAYS*DW-1:0]      rd_data,
+  output logic [WAYS-1:0]             ld_rd_uvalid [NLD],
+  output logic [NLD*WAYS*UTAG_W-1:0]  ld_rd_utag,
   // S2 fill snapshot outputs (whole set, 4 ways x 512b)
   input  logic [SET_W-1:0]     fs_set,
   output logic [WAYS-1:0]      fs_valid,
@@ -65,15 +71,20 @@ module dcache_arr
   input  logic                 syn_inval_en,
   input  logic [SET_W-1:0]     syn_inval_set,
   input  logic [1:0]           syn_inval_way,
-  // Line fill write (broadcast to all 6 Tag SRAMs + all 8 word-banks of fw_way)
+  // Line fill write (broadcast to all 6 Tag SRAMs + 4 uTag SRAMs + all 8 word-banks of fw_way)
   input  logic                 fw_en,
   input  logic [SET_W-1:0]     fw_set,
   input  logic [1:0]           fw_way,
   input  logic [WAYS-1:0]      fw_way_oh,
   input  logic [TAG_W-1:0]     fw_tag,
+  input  logic [UTAG_W-1:0]    fw_utag,
+  input  logic                 fw_utag_v,
   input  logic                 fw_dirty,
   input  logic                 fw_pf,
-  input  logic [LINE_BITS-1:0] fw_data
+  input  logic [LINE_BITS-1:0] fw_data,
+  // A1 Scheme A: 1RW u_utag_sram repair write (mutually exclusive with fw_en, syn_inval_en, load/fs reads)
+  input  logic                 utag_rep_fire,
+  input  utag_rep_t            utag_rep
 );
 
   // ------------------------------------------------------------------ control FFs (256 sets x 4 ways, packed)
@@ -108,11 +119,20 @@ module dcache_arr
       assign rd_pf[k] = '0;
     end
   end
+  for (genvar k = 0; k < NLD; k++) begin : g_s3_pf_rd
+    wire [COLOR_W-1:0]    sc = s3_set[k][SET_W-1:PAGE_SET_W];
+    wire [PAGE_SET_W-1:0] sp = s3_set[k][PAGE_SET_W-1:0];
+    always_comb begin
+      logic [WAYS-1:0] p_by_c [4];
+      for (int c = 0; c < 4; c++) p_by_c[c] = pf_q[{2'(c), sp}];
+      s3_live_pf[k] = p_by_c[sc];
+    end
+  end
   assign fs_valid = valid_q[fs_set];
   assign fs_dirty = dirty_q[fs_set];
   assign fs_plru  = plru_q[fs_set];
 
-  // Targeted <=8-port same-set merged PLRU update (slot order 0..NSLOT-1 then fw_en, matching Dcache_Write)
+  // Targeted <=8-port same-set merged PLRU update (C3 loads 0..NLD-1, C2 store, then fw_en)
   localparam int NPLRU = NSLOT + 1;
   logic [NPLRU-1:0] plru_en, plru_last;
   logic [SET_W-1:0] plru_set [NPLRU];
@@ -121,7 +141,7 @@ module dcache_arr
   always_comb begin
     for (int k = 0; k < NSLOT; k++) begin
       plru_en[k]  = lu_en[k];
-      plru_set[k] = rd_set[k];
+      plru_set[k] = (k < NLD) ? s3_set[k < NLD ? k : 0] : rd_set[k];
       plru_way[k] = lu_way[k];
     end
     plru_en[NSLOT]  = fw_en;
@@ -165,7 +185,7 @@ module dcache_arr
       end
     end else begin
       for (int k = 0; k < NLD; k++) begin
-        if (pfc_en[k]) pf_q[rd_set[k]][pfc_way[k]] <= 1'b0;
+        if (pfc_en[k]) pf_q[s3_set[k]][pfc_way[k]] <= 1'b0;
       end
       for (int p = 0; p < NST; p++) begin
         if (st_dirty_en[p]) dirty_q[st_dirty_set[p]][st_dirty_way[p]] <= 1'b1;
@@ -202,7 +222,7 @@ module dcache_arr
     for (int k = 0; k < NSLOT; k++) begin
       dbg_pfc_clr[k] = '0;
       for (int j = 0; j < NLD; j++) begin
-        if (pfc_en[j] && (rd_set[j] == s1_rd_set[k])) dbg_pfc_clr[k][pfc_way[j]] = 1'b1;
+        if (pfc_en[j] && (s3_set[j] == s1_rd_set[k])) dbg_pfc_clr[k][pfc_way[j]] = 1'b1;
       end
     end
   end
@@ -359,7 +379,7 @@ module dcache_arr
       for (int i = 0; i < NLD; i++) begin
         if (s1_ld_data_re[i] && (s1_rd_wbank[i] == WBANK_W'(b))) begin
           ld_re_b   = 1'b1;
-          ld_rset_b = ld_rset_b | s1_rd_set[i];
+          ld_rset_b = ld_rset_b | s1_ld_data_set[i];
 `ifndef SYNTHESIS
           ld_hit_b_dbg[i] = 1'b1;
 `endif
@@ -373,6 +393,10 @@ module dcache_arr
     // At most one load may read word-bank b per cycle; fill read and load read never overlap
     assert property (@(posedge clk) disable iff (!rst_n) ((ld_hit_b_dbg & (ld_hit_b_dbg - NLD'(1))) == '0));
     assert property (@(posedge clk) disable iff (!rst_n) !(s1_fs_en && ld_re_b));
+    for (genvar i = 0; i < NLD; i++) begin : g_chk_dset
+      assert property (@(posedge clk) disable iff (!rst_n)
+        s1_ld_data_re[i] |-> (s1_ld_data_set[i] == s1_rd_set[i]));
+    end
 `endif
 
     for (genvar w = 0; w < WAYS; w++) begin : g_dway
@@ -429,6 +453,131 @@ module dcache_arr
       assign rd_data[(i * WAYS + w) * DW +: DW] = dbank_rdata[{wb, 2'(w)}];
     end
   end
+
+  // ------------------------------------------------------------------ 4 replicated TRUE 1RW uTag SRAMs (256 x 64)
+  // Each 16-bit lane stores {uvalid, utag[14:0]} (exact 16b/way = 64b/set, MASK_W=4 -> 1 write-mask bit per way).
+  // u_utag_sram[0] doubles as the fill-snapshot reader on s1_fs_utag_re (== s2f_valid_d) so fw_en atomically
+  // enforces the Zen utag_install_unique invariant with ZERO 5th macro and ZERO extra ports!
+  logic [63:0]        ut_rdata_vec [NLD];
+  logic [WAYS-1:0]    fs_uvalid;
+  logic [UTAG_W-1:0]  fs_utag [WAYS];
+  logic [WAYS-1:0]    fw_utag_dup, ut_wmask;
+  logic [63:0]        ut_wdata;
+  logic               ut_we;
+  logic [SET_W-1:0]   ut_waddr;
+
+  always_comb begin
+    for (int w = 0; w < WAYS; w++) begin
+      fs_uvalid[w]   = ut_rdata_vec[0][w * 16 + UTAG_W];
+      fs_utag[w]     = ut_rdata_vec[0][w * 16 +: UTAG_W];
+      fw_utag_dup[w] = fw_utag_v && !fw_way_oh[w] && fs_uvalid[w] && (fs_utag[w] == fw_utag);
+    end
+    ut_we    = fw_en || syn_inval_en || utag_rep_fire;
+    ut_waddr = fw_en ? fw_set : (syn_inval_en ? syn_inval_set : utag_rep.set_idx);
+    ut_wmask = '0;
+    ut_wdata = 64'd0;
+    if (fw_en) begin
+      ut_wmask = fw_way_oh | fw_utag_dup;
+      for (int w = 0; w < WAYS; w++) begin
+        if (fw_way_oh[w]) ut_wdata[w * 16 +: 16] = {fw_utag_v, fw_utag};
+      end
+    end else if (syn_inval_en) begin
+      ut_wmask = WAYS'(1) << syn_inval_way;
+      ut_wdata = 64'd0;
+    end else if (utag_rep_fire && utag_rep.valid) begin
+      ut_wmask = utag_rep.way_oh | utag_rep.clr_oh;
+      for (int w = 0; w < WAYS; w++) begin
+        if (utag_rep.way_oh[w]) ut_wdata[w * 16 +: 16] = {1'b1, utag_rep.utag};
+      end
+    end
+  end
+
+  for (genvar i = 0; i < NLD; i++) begin : g_utag_ld
+    logic             u_re, u_en;
+    logic [SET_W-1:0] u_addr;
+    logic [63:0]      u_rdata;
+
+    if (i == 0) begin : g_u0
+      assign u_re   = s1_rd_en[0] || s1_fs_utag_re;
+      assign u_addr = ut_we ? ut_waddr : (s1_fs_utag_re ? s1_fs_set : s1_rd_set[0]);
+    end else begin : g_un
+      assign u_re   = s1_rd_en[i];
+      assign u_addr = ut_we ? ut_waddr : s1_rd_set[i];
+    end
+    assign u_en = u_re || ut_we;
+
+    ttg_sram_1rw #(
+      .DEPTH     (SETS),
+      .WIDTH     (64),
+      .MASK_W    (WAYS),
+      .INIT_SWEEP(1'b1),
+      .TAG       ("DCACHE_UTAG")
+    ) u_utag_sram (
+      .clk  (clk),
+      .rst_n(rst_n),
+      .rst_sw_addr(rst_sw_addr),
+      .en   (u_en),
+      .we   (ut_we),
+      .addr (u_addr),
+      .wdata(ut_wdata),
+      .wmask(ut_wmask),
+      .rdata(u_rdata),
+      .sram_cfg(sram_cfg)
+    );
+
+    assign ut_rdata_vec[i] = u_rdata;
+    for (genvar w = 0; w < WAYS; w++) begin : g_uw
+      assign ld_rd_uvalid[i][w]                        = u_rdata[w * 16 + UTAG_W];
+      assign ld_rd_utag[(i * WAYS + w) * UTAG_W +: UTAG_W] = u_rdata[w * 16 +: UTAG_W];
+    end
+
+`ifndef SYNTHESIS
+    // Strict TRUE 1RW invariant !(re && we) on all 4 u_utag_sram macros
+    assert property (@(posedge clk) disable iff (!rst_n) !(u_re && ut_we))
+      else $error("[dcache_arr] u_utag_sram[%0d] 1RW violation! u_re=%b ut_we=%b", i, u_re, ut_we);
+`endif
+  end
+
+`ifndef SYNTHESIS
+  // Pairwise write-source exclusion & full 256x4 shadow mirror verifying Zen utag uniqueness invariant every cycle
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0({fw_en, syn_inval_en, utag_rep_fire}))
+    else $error("[dcache_arr] overlapping u_utag_sram write sources: fw=%b syn=%b rep=%b",
+                fw_en, syn_inval_en, utag_rep_fire);
+  assert property (@(posedge clk) disable iff (!rst_n) !(s1_rd_en[0] && s1_fs_utag_re))
+    else $error("[dcache_arr] s1_rd_en[0] collided with s1_fs_utag_re");
+
+  logic [SETS-1:0][WAYS-1:0]         dbg_uvalid_q;
+  logic [UTAG_W-1:0]                 dbg_utag_q [SETS][WAYS];
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      dbg_uvalid_q <= '0;
+      for (int s = 0; s < SETS; s++) for (int w = 0; w < WAYS; w++) dbg_utag_q[s][w] <= '0;
+    end else if (ut_we) begin
+      for (int w = 0; w < WAYS; w++) begin
+        if (ut_wmask[w]) begin
+          dbg_uvalid_q[ut_waddr][w] <= ut_wdata[w * 16 + UTAG_W];
+          dbg_utag_q[ut_waddr][w]   <= ut_wdata[w * 16 +: UTAG_W];
+        end
+      end
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      for (int s = 0; s < SETS; s++) begin
+        for (int w1 = 0; w1 < WAYS; w1++) begin
+          if (dbg_uvalid_q[s][w1]) begin
+            for (int w2 = w1 + 1; w2 < WAYS; w2++) begin
+              if (dbg_uvalid_q[s][w2] && (dbg_utag_q[s][w1] == dbg_utag_q[s][w2])) begin
+                $error("[dcache_arr] Zen utag uniqueness invariant violated! set=%0d w1=%0d w2=%0d utag=%0h",
+                       s, w1, w2, dbg_utag_q[s][w1]);
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+`endif
 
 endmodule
 `default_nettype wire

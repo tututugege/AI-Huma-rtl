@@ -10,7 +10,9 @@ module ref_lp_cam
 (
   input  logic [11:0]             voff,
   input  logic [2:0]              func3,
+  input  logic                    ld_pa_v,
   input  logic [S3A_PPN_HW-1:0]   l_ppn_h,
+  input  logic [S3A_PPN_HW-1:0]   l_va_h6,
   input  logic [8:0]              paddr_m1_lo,
   input  logic [SQW-1:0]          snap_idx,
   input  logic                    snap_flag,
@@ -22,6 +24,8 @@ module ref_lp_cam
   input  lp_stq_t                 sq [SQ],
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [S3A_PPN_HW-1:0]   sq_ppn_h [SQ],
+  input  logic [S3A_PPN_HW-1:0]   sq_va_h6 [SQ],
+  input  logic [S3A_PPN_H5W-1:0]  sq_ppn_h5 [SQ],
   input  logic                    spec_ok,   // memory speculation: !lrsc && (owns_rawq || rawq_free)
   input  logic                    ld_ss_v,   // load Store Set active
   input  logic [SSIDW-1:0]        ld_ssid,   // load Store Set ID
@@ -29,7 +33,9 @@ module ref_lp_cam
   output logic [SQW-1:0]          cand,
   output logic                    unk,       // an older store younger than the candidate was passed with an unknown address
   output logic                    mdp_blk,   // candidate is an unknown-address store blocked by Store Set
-  output logic [SQW:0]            lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
+  output logic [SQW:0]            lo_tag,    // 7-bit STQ tag lower bound for post-DTLB violation check
+  output logic                    syn_nopa,  // A1-v2: older store passed via va_h6 mismatch has !pa_v
+  output logic [31:0]             syn_ppnh5_mask // A1-v2: 32b PPN-hash5 mask of va_h6-skipped stores
 );
 
   typedef struct packed {
@@ -52,7 +58,7 @@ module ref_lp_cam
 
   logic            wrap, ge_snap, full_win;
   logic [SQ-1:0]   lt_snap;
-  logic [SQ-1:0]   mask_hi, mask_lo, raw_hit, raw_unk;
+  logic [SQ-1:0]   mask_hi, mask_lo, raw_hit, raw_unk, raw_syn_skip;
   logic [SQ-1:0]   hit_hi, hit_lo, unk_hi, unk_lo;
 
   // Unrotated split around registered head_ge_q & alive_w (eliminates serial dst_t -> older -> end_sum chain).
@@ -74,7 +80,8 @@ module ref_lp_cam
 
   for (genvar b = 0; b < 4; b++) begin : g_bank
     logic [8:0]            vo_b, pa_m1_lo_b;
-    logic [S3A_PPN_HW-1:0] l_ppn_h_b;
+    logic                  ld_pa_v_b;
+    logic [S3A_PPN_HW-1:0] l_ppn_h_b, l_va_h6_b;
     logic [7:0]            l_m_b;
     logic                  va_nz_b;
     logic                  ld_ss_v_b, spec_ok_b;
@@ -82,7 +89,9 @@ module ref_lp_cam
 
     assign vo_b       = voff[11:3];
     assign pa_m1_lo_b = paddr_m1_lo;
+    assign ld_pa_v_b  = ld_pa_v;
     assign l_ppn_h_b  = l_ppn_h;
+    assign l_va_h6_b  = l_va_h6;
     assign l_m_b      = l_m8;
     assign va_nz_b    = va_not_zero;
     assign ld_ss_v_b  = ld_ss_v;
@@ -91,23 +100,40 @@ module ref_lp_cam
 
     for (genvar i = 0; i < 16; i++) begin : g_cmp
       localparam int J = b * 16 + i;
-      logic        eq0_lo, l_s1_p, c0, cm, ppn_h_eq, ov_s1;
+      logic        eq0_lo, l_s1_p, c0, cm, ppn_h_eq, va_h_eq, ov_off, hi_match, ov_s1;
       logic [14:0] s_m;
       logic        ss_match, blk_unk;
 
-      assign eq0_lo   = (sq[J].paddr[11:3] == vo_b);
-      assign l_s1_p   = (sq[J].paddr[11:3] == pa_m1_lo_b) && va_nz_b;
+      assign eq0_lo   = (sq[J].vaddr[11:3] == vo_b);
+      assign l_s1_p   = (sq[J].vaddr[11:3] == pa_m1_lo_b) && va_nz_b;
       assign ppn_h_eq = (sq_ppn_h[J] == l_ppn_h_b);
+      assign va_h_eq  = (sq_va_h6[J] == l_va_h6_b);
 
-      assign s_m      = byte_mask15(sq[J].paddr[2:0], sq[J].func3);
+      assign s_m      = byte_mask15(sq[J].vaddr[2:0], sq[J].func3);
       assign c0       = |(l_m_b & s_m[7:0]);
       assign cm       = |(l_m_b[6:0] & s_m[14:8]);
-      assign ov_s1    = (eq0_lo && c0 && (!sq[J].pa_v || ppn_h_eq)) || (l_s1_p && cm);
+      assign hi_match = ld_pa_v_b ? (!sq[J].pa_v || ppn_h_eq) : va_h_eq;
+      assign ov_s1    = (eq0_lo && c0 && hi_match) || (l_s1_p && cm);
 
-      assign ss_match   = ld_ss_v_b && sq[J].ss_v && (ld_ssid_b == sq[J].ssid);
-      assign blk_unk    = !spec_ok_b || ss_match;
-      assign raw_hit[J] = !sq[J].suppress && (!sq[J].va_v ? blk_unk : ov_s1);
-      assign raw_unk[J] = !sq[J].suppress && !sq[J].va_v;
+      assign ss_match        = ld_ss_v_b && sq[J].ss_v && (ld_ssid_b == sq[J].ssid);
+      assign blk_unk         = !spec_ok_b || ss_match;
+      assign raw_hit[J]      = !sq[J].suppress && (!sq[J].va_v ? blk_unk : ov_s1);
+      assign raw_unk[J]      = !sq[J].suppress && !sq[J].va_v;
+      assign raw_syn_skip[J] = !ld_pa_v_b && !sq[J].suppress && sq[J].va_v &&
+                               (eq0_lo && c0) && !va_h_eq && !(l_s1_p && cm);
+    end
+  end
+
+  always_comb begin
+    logic [SQ-1:0] older_mask;
+    older_mask     = mask_hi | mask_lo;
+    syn_nopa       = 1'b0;
+    syn_ppnh5_mask = 32'd0;
+    for (int j = 0; j < SQ; j++) begin
+      if (older_mask[j] && raw_syn_skip[j]) begin
+        if (!sq[j].pa_v) syn_nopa = 1'b1;
+        else             syn_ppnh5_mask[sq_ppn_h5[j]] = 1'b1;
+      end
     end
   end
 

@@ -111,9 +111,10 @@ module lp_rp
       ldq_rp_v[e].ssid      = ldq_q[e].ssid;
       ldq_rp_v[e].dest_preg  = ldq_q[e].dest_preg;
       ldq_rp_v[e].rob_idx    = ldq_q[e].rob_idx;
-      ldq_rp_v[e].rob_flag   = ldq_q[e].rob_flag;
-      ldq_rp_v[e].no_l1_spec = ldq_q[e].no_l1_spec;
-      ldq_rp_v[e].mdp        = ldq_q[e].mdp;
+      ldq_rp_v[e].rob_flag      = ldq_q[e].rob_flag;
+      ldq_rp_v[e].no_l1_spec    = ldq_q[e].no_l1_spec;
+      ldq_rp_v[e].utag_replayed = ldq_q[e].utag_replayed;
+      ldq_rp_v[e].mdp           = ldq_q[e].mdp;
       ldq_rp_v[e].rawq_v     = ldq_q[e].rawq_v;
       ldq_rp_v[e].rawq_idx   = ldq_q[e].rawq_idx;
     end

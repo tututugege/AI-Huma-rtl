@@ -15,10 +15,18 @@ module dcache_wb
   input  logic                 rst_n,
   input  logic                 ax_req_accepted,
   input  logic                 ax_resp_valid,
-  // load bypass lookups (granted load slots)
+  // load bypass lookups (A1-v2 pure-FF C3 s2s3_q) + 1-cycle LSU wb_fwd_q sideband (WB + fr_word)
   input  logic [NLD-1:0]       byp_en,
-  input  logic [LINE_W-1:0]    byp_line  [NLD],
-  input  logic [WORD_W-1:0]    byp_word  [NLD],
+  input  logic [LINE_W-1:0]    byp_line       [NLD],
+  input  logic [WORD_W-1:0]    byp_word       [NLD],
+  input  logic [NLD-1:0]       wb_fwd_en,
+  input  logic [NLD-1:0]       wb_fwd_from_fr,
+  input  logic [31:0]          wb_fwd_id_in   [NLD],
+  input  logic [LINE_BITS-1:0] fr_data,
+  // Cycle-2 pure-FF P3 ICache/PTW coherent probe WB bypass lookup
+  input  logic                 p3_byp_en,
+  input  logic [LINE_W-1:0]    p3_byp_line,
+  input  logic [WORD_W-1:0]    p3_byp_word,
   // store merge (granted store slots, 64B line-write interface)
   input  logic [NST-1:0]        mrg_en,
   input  logic [LINE_W-1:0]     mrg_line  [NST],
@@ -33,7 +41,11 @@ module dcache_wb
   output logic [WB_N-1:0]      wb_valid_mask,
   output logic [LINE_W-1:0]    wb_line_addr [WB_N],
   output logic [NLD-1:0]       byp_hit,
-  output logic [DW-1:0]          byp_data  [NLD],
+  output logic                 p3_byp_hit,
+  output logic [DW-1:0]        p3_byp_data,
+  output logic [NLD-1:0]       wb_fwd_valid,
+  output logic [31:0]          wb_fwd_id   [NLD],
+  output logic [DW-1:0]        wb_fwd_data [NLD],
   output logic [NST-1:0]       mrg_ok,
   output logic [NST-1:0]       mrg_busy,
   // AXI write master outputs (after the whole tick; write response ready is constant 1)
@@ -74,6 +86,7 @@ module dcache_wb
   logic [WB_IDW-1:0] byp_idx [NLD];
   logic [WB_N-1:0]   byp_oh  [NLD];
   logic [NLD-1:0]    byp_found;
+  logic [DW-1:0]     byp_data [NLD];
   logic [WB_IDW-1:0] mrg_idx [NST];
   logic [WB_N-1:0]   mrg_oh  [NST];
   logic [NST-1:0]    mrg_found;
@@ -98,6 +111,49 @@ module dcache_wb
       ttg_onehot_mux #(.N(WB_N), .W(16)) u_byp_mux (.sel(byp_oh[i]), .data(sl_word), .out(byp_data[i][s * 16 +: 16]));
     end
   end
+  // Dedicated pure-FF Cycle-2 P3 ICache/PTW probe lookup
+  logic [WB_IDW-1:0] p3_idx;
+  logic [WB_N-1:0]   p3_oh;
+  logic              p3_found;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [WB_IDW-1:0] unused_p3_idx;
+  /* verilator lint_on UNUSEDSIGNAL */
+  dcache_wb_find u_find_p3 (.ent_line(line_q), .ent_valid(valid_a), .younger(younger_q), .line(p3_byp_line),
+                            .hit(p3_found), .idx_oh(p3_oh), .idx(p3_idx));
+  assign unused_p3_idx = p3_idx;
+  assign p3_byp_hit    = p3_byp_en && p3_found;
+  logic [DW-1:0] p3_ent_word [WB_N];
+  for (genvar e = 0; e < WB_N; e++) begin : g_p3_ew
+    assign p3_ent_word[e] = line_word(data_q[e], p3_byp_word);
+  end
+  for (genvar s = 0; s < 4; s++) begin : g_p3_sl
+    logic [15:0] sl_word [WB_N];
+    for (genvar e = 0; e < WB_N; e++) begin : g_p3_se
+      assign sl_word[e] = p3_ent_word[e][s * 16 +: 16];
+    end
+    ttg_onehot_mux #(.N(WB_N), .W(16)) u_p3_mux (.sel(p3_oh), .data(sl_word), .out(p3_byp_data[s * 16 +: 16]));
+  end
+
+  // A1-v2: 1-cycle registered LSU WB / fr_word forward sideband (off 3c fast load data path)
+  logic [NLD-1:0] wb_fwd_v_q;
+  logic [31:0]    wb_fwd_id_q   [NLD];
+  logic [DW-1:0]  wb_fwd_data_q [NLD];
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      wb_fwd_v_q <= '0;
+    end else begin
+      wb_fwd_v_q <= wb_fwd_en;
+    end
+    for (int i = 0; i < NLD; i++) begin
+      if (wb_fwd_en[i]) begin
+        wb_fwd_id_q[i]   <= wb_fwd_id_in[i];
+        wb_fwd_data_q[i] <= wb_fwd_from_fr[i] ? line_word(fr_data, byp_word[i]) : byp_data[i];
+      end
+    end
+  end
+  assign wb_fwd_valid = wb_fwd_v_q;
+  assign wb_fwd_id    = wb_fwd_id_q;
+  assign wb_fwd_data  = wb_fwd_data_q;
   for (genvar i = 0; i < NST; i++) begin : g_mrg
     dcache_wb_find u_find (.ent_line(line_q), .ent_valid(valid_a), .younger(younger_q), .line(mrg_line[i]),
                            .hit(mrg_found[i]), .idx_oh(mrg_oh[i]), .idx(mrg_idx[i]));

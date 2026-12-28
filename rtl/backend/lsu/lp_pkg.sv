@@ -8,6 +8,7 @@ package lp_pkg;
   // wakeup channels: [0..NLD-1] L1 spec, [NLD..2*NLD-1] L3, [2*NLD..3*NLD-1] L2b/L2a, [3*NLD..NWK-1] WBP
   localparam int NWK  = 3 * NLD + NWBP;
   localparam int NST  = LSU_STA_COUNT;      // STA ports (AGU + DTLB)
+  localparam int NSTA_EV = 2 * NST;         // A1 Scheme A: NST C1 VA-arrival + NST C2 PA-resolve STA broadcast views
   localparam int NSD  = LSU_SDU_COUNT;      // STD ports
   localparam int MDPW = LSU_MDP_BITS;       // Store Set index width (PC hash)
   localparam int SSIDW = LSU_MDP_SSID_BITS; // Store Set ID width
@@ -38,8 +39,25 @@ package lp_pkg;
   localparam int PRFW = PRF_IDX_WIDTH;
   localparam int PA_ADJ_W = PA_BITS - 3;
   localparam int LINEW    = PA_BITS - DCACHE_OFFSET_BITS;
-  localparam int S3A_PPN_HW  = 6;  // S3a: lp_cam Stage-1 XOR-folded PPN hash width (9b VA[11:3] + 6b = 15b)
+  localparam int S3A_PPN_HW  = 6;  // S3a: lp_cam Stage-1 XOR-folded PPN/VA hash width (9b VA[11:3] + 6b = 15b)
+  localparam int S3A_PPN_H5W = 5;  // A1-v2: 5-bit PPN hash -> 32-bit Sv39 synonym guard mask
   localparam int S3B_RAWQ_HW = 18; // S3b: lp_rawq compressed PA hash width (9b PA[11:3] + 9b rotated XOR-PPN)
+  localparam int UTAGW       = DCACHE_UTAG_BITS; // A1-v2: 15-bit ASID-mixed linear-address micro-tag
+
+  // A1-v2: 15-bit ASID-mixed micro-tag hash (bit-exact with dcache_pkg::dcache_utag_hash & PfStats.h)
+  function automatic logic [UTAGW-1:0] lp_utag_hash(
+    input logic [38:14] vpn_hi,
+    input logic [15:0]  eff_asid
+  );
+    return vpn_hi[28:14] ^ {5'b0, vpn_hi[38:29]} ^ eff_asid[14:0] ^ {eff_asid[15], 14'b0};
+  endfunction
+
+  function automatic logic [UTAGW-1:0] lp_utag_hash10(
+    input logic [38:14] vpn_hi,
+    input logic [15:0]  eff_asid
+  );
+    return lp_utag_hash(vpn_hi, eff_asid);
+  endfunction
 
   // ReplayQueue entry state (allocated at L1 AGU, freed on first write-back)
   typedef enum logic [3:0] {
@@ -74,7 +92,48 @@ package lp_pkg;
     logic [SQW-1:0]  blk;
     logic [RWW-1:0]  wait_c;
     logic            fb_false;     // S3a: L2b confirm returned CF_REPLAY (false wait for MDP confidence feedback)
+    logic            fb_skip;      // A1-v2: L2b aborted on C2 DTLB pf/miss/mmio (skip MDP feedback)
   } lp_l2dec_t;
+
+  // A1-v2: Cycle 2 -> Cycle 3 sidecar for non-L3 loads (utag miss / bank conflict / dcblk)
+  // Pre-registers one-hot ldq_oh, C2 DTLB outcome, and 8-bit lane mask at FF D-pins (ZERO 24:1 ldq_q mux in C3!)
+  typedef struct packed {
+    logic                 v;
+    logic [LQW-1:0]       ldq;
+    logic [LQ-1:0]        ldq_oh;
+    logic [EPW-1:0]       epoch;
+    logic                 from_dcblk;
+    logic                 pf;
+    logic                 pa_v;
+    logic                 mmio;
+    logic [PA_BITS-1:0]   paddr;
+    logic [7:0]           bmask8;
+    logic                 syn_nopa;
+    logic [31:0]          syn_ppnh5_mask;
+  } lp_s3pend_t;
+
+  // A1-v2: 1-entry shadow of WCB line drained at C2->C3 (guards C3 WCB lookup vs C2 drain race)
+  typedef struct packed {
+    logic                  v;
+    logic [LINEW-1:0]      line;
+    logic [DST_STRB_W-1:0] bmask;
+  } lp_wcb_prev_t;
+
+  // A1-v2: Cycle-3 pure-FF override action for one ReplayQueue entry (from lp_l3 / s3_pend / dcache_s3_ld)
+  typedef struct packed {
+    logic                  en;
+    lp_ld_st_t             st;
+    logic                  set_park;
+    lp_rc_t                rcause;
+    logic [SQW-1:0]        blk;
+    logic [RWW-1:0]        rwait;
+    logic                  set_rtype;
+    logic [1:0]            rtype;
+    logic                  set_utag_rep;
+    logic                  set_no_l1_spec;
+    logic                  set_res;
+    logic [XLEN_BITS-1:0]  res;
+  } lp_c3_act_t;
 
   // outcome of the wake-up of a parked load (RC_ADDR / RC_HOLD / RC_DATA), see lp_wk
   typedef struct packed {
@@ -89,19 +148,19 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] res;
   } lp_wk_t;
 
-  // L1/L2 pipeline register (one per load port)
+  // L1/L2 pipeline register (one per load port; A1 Scheme A: carries vaddr/phys for pure-FF Cycle-2 DTLB)
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
     logic [EPW-1:0]  epoch;
-    logic [1:0]      tlb;
-    logic            mmio;
+    logic            need_tlb;     // 1 = needs Cycle-2 DTLB translation on port `phys`
+    logic [2:0]      phys;         // pre-assigned physical DTLB port [0..LSU_AGU_COUNT-1]
+    logic [XLEN_BITS-1:0] vaddr;   // full VA for pure-FF Cycle-2 DTLB & L2a CAM
+    logic            pa_v;         // 1 = replay load already had PA at C1 (enables S3a PPN-hash in L2a CAM)
+    logic [PA_BITS-1:0] paddr_reg; // registered PA when pa_v == 1
+    logic            mmio_reg;     // registered MMIO bit when pa_v == 1
+    logic            ma;           // misaligned load (traps cause=4 in C2 without DTLB)
     logic            dcblk;
-    logic            bloom;        // DCache launch suppressed by 256-bit STQ word bloom filter (first pass only)
-    logic [PA_BITS-1:0]  paddr;        // RTL: carried so that L2 does not read the LDQ
-    logic [PA_ADJ_W-1:0] paddr_p1;     // precomputed paddr[PA_BITS-1:3] + 1 (eliminates adders in lp_cam / lp_l2)
-    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1
-    logic [11:0]     voff;
     logic [2:0]      func3;
     logic [SQW-1:0]  snap_idx;     // carried for L2a STQ CAM
     logic            snap_flag;
@@ -118,6 +177,19 @@ package lp_pkg;
     logic            rawq_v;
     logic [RAWQW-1:0] rawq_idx;
   } lp_pl12_t;
+
+  // A1 Scheme A: STA L1 -> L2 pipeline register (moves STA DTLB translation to Cycle 2 in sync with 5-port DTLB)
+  typedef struct packed {
+    logic            v;
+    logic [SQW-1:0]  stq;
+    logic [2:0]      phys;
+    logic            replay;
+    logic [XLEN_BITS-1:0] vaddr;
+    logic            ma;
+    logic [2:0]      func3;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+  } lp_ps12_t;
 
   // L2a -> L2b pipeline register (STLF confirm + Micro-WCB forwarding)
   typedef struct packed {
@@ -139,6 +211,9 @@ package lp_pkg;
     logic            v;
     logic            replay;
     logic            need_tlb;
+    logic [2:0]      phys;         // A1 Scheme A: pre-assigned physical DTLB port for Cycle-2 lookup
+    logic            ma;           // A1 Scheme A: misaligned load detected at C1 AGU
+    logic            utag_replayed;// A1 Scheme A: 1 after utag way-mispredict replay -> bypass utag on retry
     logic [LQW-1:0]  ldq;
     logic [XLEN_BITS-1:0] vaddr;
     logic [2:0]      func3;
@@ -178,6 +253,7 @@ package lp_pkg;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
     logic            no_l1_spec;
+    logic            utag_replayed;
     logic [MDPW-1:0] mdp;
     logic            rawq_v;
     logic [RAWQW-1:0] rawq_idx;
@@ -390,6 +466,8 @@ package lp_pkg;
     logic [31:0]     pc;
     // parked on doomed polling replay (RC_TLB / MSHR miss): skip L1 spec wake until filled
     logic            no_l1_spec;
+    // A1 Scheme A: 1 after a utag way-mispredict replay -> bypass utag on retry (zero livelock)
+    logic            utag_replayed;
     // 1 = result holds unextracted raw 64b data (offset in rwait[OW-1:0], extracted in lp_wb)
     logic            res_raw;
   } lp_ldq_t;
@@ -603,6 +681,11 @@ package lp_pkg;
   // S3a: 6-bit XOR fold of 24-bit PPN (matches trace-model s3a_ppn_h6)
   function automatic logic [S3A_PPN_HW-1:0] s3a_ppn_h6(input logic [PPN_BITS-1:0] ppn);
     return ppn[5:0] ^ ppn[11:6] ^ ppn[17:12] ^ ppn[23:18];
+  endfunction
+
+  // A1-v2: 5-bit XOR fold of 24-bit PPN for 32-bit Sv39 synonym guard mask (matches trace-model s3a_ppn_h5)
+  function automatic logic [S3A_PPN_H5W-1:0] s3a_ppn_h5(input logic [PPN_BITS-1:0] ppn);
+    return ppn[4:0] ^ ppn[9:5] ^ ppn[14:10] ^ ppn[19:15] ^ {1'b0, ppn[23:20]};
   endfunction
 
   // S3b: 9-bit rotated XOR fold of 24-bit PPN (breaks 2^9+1 stride collisions; matches trace-model s3b_ppn_h9_rot)

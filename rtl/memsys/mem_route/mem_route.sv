@@ -6,10 +6,22 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic clk,
   input  logic rst_n,
   // DCache response
-  input  logic        dcache_resp_load_valid    [NLD],
-  input  logic [31:0] dcache_resp_load_req_id   [NLD],
+  input  logic        dcache_resp_load_valid     [NLD],
+  input  logic [31:0] dcache_resp_load_req_id    [NLD],
   input  logic [XLEN_BITS-1:0] dcache_resp_load_data [NLD],
-  input  logic [1:0]  dcache_resp_load_replay   [NLD],
+  input  logic [1:0]  dcache_resp_load_replay       [NLD],
+  input  logic        dcache_resp_s3_valid          [NLD],
+  input  logic [31:0] dcache_resp_s3_req_id         [NLD],
+  input  logic [1:0]  dcache_resp_s3_replay         [NLD],
+  input  logic        dcache_resp_s3_verify_fail    [NLD],
+  input  logic        dcache_resp_s3_utag_misp      [NLD],
+  input  logic        dcache_resp_s3_wb_fwd         [NLD],
+  input  logic        dcache_resp_s3_tlb_cancel     [NLD],
+  input  logic        dcache_wb_fwd_valid           [NLD],
+  input  logic [31:0] dcache_wb_fwd_id           [NLD],
+  input  logic [XLEN_BITS-1:0] dcache_wb_fwd_data [NLD],
+  input  logic        dcache_p3_wb_byp,
+  input  logic [XLEN_BITS-1:0] dcache_p3_wb_data,
   input  logic        dcache_resp_load3_retry,
   input  logic        dcache_resp_load3_bconf,
   input  logic        dcache_dirty_evict_valid,
@@ -23,15 +35,20 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic [FILL_LINE_W-1:0] dcache_resp_mshr_fill_line,
   // LSU requests
   input  logic               lsu_req_load_valid        [NLD],
-  input  logic               lsu_req_load_tlb_ok       [NLD],
+  input  logic               lsu_req_load_pa_known     [NLD],
   input  logic [PA_BITS-1:0] lsu_req_load_addr         [NLD],
   input  logic [LD_ID_W-1:0] lsu_req_load_req_id       [NLD],
   input  logic               lsu_req_load_replay       [NLD],
   input  logic [31:0]        lsu_req_load_pc           [NLD],
   input  logic [38:0]        lsu_req_load_va           [NLD],
+  input  logic [DCACHE_UTAG_BITS-1:0] lsu_req_load_utag [NLD],
+  input  logic               lsu_req_load_utag_v       [NLD],
+  input  logic               lsu_req_load_utag_byp     [NLD],
   input  logic                 lsu_req_store_valid  [NST],
   input  logic [PA_BITS-1:0]   lsu_req_store_addr   [NST],
   input  logic [1:0]           lsu_req_store_vcolor [NST],
+  input  logic [DCACHE_UTAG_BITS-1:0] lsu_req_store_utag [NST],
+  input  logic                 lsu_req_store_utag_v [NST],
   input  logic [ST_DATA_W-1:0] lsu_req_store_data   [NST],
   input  logic [ST_STRB_W-1:0] lsu_req_store_strb   [NST],
   input  logic [ST_ID_W-1:0]   lsu_req_store_req_id [NST],
@@ -52,7 +69,17 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic        lsu_resp_load_valid       [NLD],
   output logic [31:0] lsu_resp_load_req_id      [NLD],
   output logic [XLEN_BITS-1:0] lsu_resp_load_data [NLD],
-  output logic [1:0]  lsu_resp_load_replay      [NLD],
+  output logic [1:0]  lsu_resp_load_replay          [NLD],
+  output logic        lsu_resp_s3_valid             [NLD],
+  output logic [31:0] lsu_resp_s3_req_id            [NLD],
+  output logic [1:0]  lsu_resp_s3_replay            [NLD],
+  output logic        lsu_resp_s3_verify_fail       [NLD],
+  output logic        lsu_resp_s3_utag_misp         [NLD],
+  output logic        lsu_resp_s3_wb_fwd            [NLD],
+  output logic        lsu_resp_s3_tlb_cancel        [NLD],
+  output logic        lsu_wb_fwd_valid              [NLD],
+  output logic [31:0] lsu_wb_fwd_id             [NLD],
+  output logic [XLEN_BITS-1:0] lsu_wb_fwd_data  [NLD],
   output logic        lsu_resp_store_valid      [NST],
   output logic [31:0] lsu_resp_store_req_id     [NST],
   output logic [1:0]  lsu_resp_store_replay     [NST],
@@ -69,15 +96,20 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   output logic        ptw_wakeup_walk,
   // outputs: request side
   output logic               dcache_req_load_valid     [NLD],
-  output logic               dcache_req_load_tlb_ok    [NLD],
+  output logic               dcache_req_load_pa_known  [NLD],
   output logic [PA_BITS-1:0] dcache_req_load_addr      [NLD],
   output logic [31:0]        dcache_req_load_req_id    [NLD],
   output logic               dcache_req_load_replay    [NLD],
   output logic [31:0]        dcache_req_load_pc        [NLD],
   output logic [38:0]        dcache_req_load_va        [NLD],
+  output logic [DCACHE_UTAG_BITS-1:0] dcache_req_load_utag [NLD],
+  output logic               dcache_req_load_utag_v    [NLD],
+  output logic               dcache_req_load_utag_byp  [NLD],
   output logic                 dcache_req_store_valid  [NST],
   output logic [PA_BITS-1:0]   dcache_req_store_addr   [NST],
   output logic [1:0]           dcache_req_store_vcolor [NST],
+  output logic [DCACHE_UTAG_BITS-1:0] dcache_req_store_utag [NST],
+  output logic                 dcache_req_store_utag_v [NST],
   output logic [ST_DATA_W-1:0] dcache_req_store_data   [NST],
   output logic [ST_STRB_W-1:0] dcache_req_store_strb   [NST],
   output logic [ST_ID_W-1:0]   dcache_req_store_req_id [NST],
@@ -126,6 +158,8 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     .resp_req_id       (dcache_resp_load_req_id),
     .resp_data         (dcache_resp_load_data),
     .resp_replay       (dcache_resp_load_replay),
+    .p3_wb_byp         (dcache_p3_wb_byp),
+    .p3_wb_data        (dcache_p3_wb_data),
     .resp3_retry       (dcache_resp_load3_retry),
     .resp3_bconf       (dcache_resp_load3_bconf),
     .dirty_evict_valid (dcache_dirty_evict_valid),
@@ -150,28 +184,46 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
 
   mem_route_req u_req (
     .lsu_load_valid      (lsu_req_load_valid),
-    .lsu_load_tlb_ok     (lsu_req_load_tlb_ok),
+    .lsu_load_pa_known   (lsu_req_load_pa_known),
     .lsu_load_addr       (lsu_req_load_addr),
     .lsu_load_req_id     (lsu_req_load_req_id),
     .lsu_load_replay     (lsu_req_load_replay),
     .lsu_load_pc         (lsu_req_load_pc),
     .lsu_load_va         (lsu_req_load_va),
+    .lsu_load_utag       (lsu_req_load_utag),
+    .lsu_load_utag_v     (lsu_req_load_utag_v),
+    .lsu_load_utag_byp   (lsu_req_load_utag_byp),
     .walk_req_valid      (ptw_walk_req_valid),
     .walk_req_addr       (ptw_walk_req_addr),
     .dcache_load_valid   (dcache_req_load_valid),
-    .dcache_load_tlb_ok  (dcache_req_load_tlb_ok),
+    .dcache_load_pa_known(dcache_req_load_pa_known),
     .dcache_load_addr    (dcache_req_load_addr),
     .dcache_load_req_id  (dcache_req_load_req_id),
     .dcache_load_replay  (dcache_req_load_replay),
     .dcache_load_pc      (dcache_req_load_pc),
     .dcache_load_va      (dcache_req_load_va),
+    .dcache_load_utag    (dcache_req_load_utag),
+    .dcache_load_utag_v  (dcache_req_load_utag_v),
+    .dcache_load_utag_byp(dcache_req_load_utag_byp),
     .dcache_icache_probe (dcache_req_icache_probe),
     .grant_valid         (ptw_grant_valid),
     .grant_req_id        (ptw_grant_req_id),
     .*
   );
 
-  // pass-through paths: store responses, MSHR fill notification, store requests
+  // pass-through paths: C3 s3_resps (hide route IDs), WB forward sideband, store responses, MSHR fill, store requests
+  for (genvar p = 0; p < NLD; p++) begin : g_wbf
+    assign lsu_resp_s3_valid[p]       = dcache_resp_s3_valid[p] && !dcache_resp_s3_req_id[p][31];
+    assign lsu_resp_s3_req_id[p]      = dcache_resp_s3_req_id[p];
+    assign lsu_resp_s3_replay[p]      = dcache_resp_s3_replay[p];
+    assign lsu_resp_s3_verify_fail[p] = dcache_resp_s3_verify_fail[p];
+    assign lsu_resp_s3_utag_misp[p]   = dcache_resp_s3_utag_misp[p];
+    assign lsu_resp_s3_wb_fwd[p]      = dcache_resp_s3_wb_fwd[p];
+    assign lsu_resp_s3_tlb_cancel[p]  = dcache_resp_s3_tlb_cancel[p];
+    assign lsu_wb_fwd_valid[p]        = dcache_wb_fwd_valid[p];
+    assign lsu_wb_fwd_id[p]           = dcache_wb_fwd_id[p];
+    assign lsu_wb_fwd_data[p]         = dcache_wb_fwd_data[p];
+  end
   for (genvar s = 0; s < NST; s++) begin : g_store
     assign lsu_resp_store_valid[s]    = dcache_resp_store_valid[s];
     assign lsu_resp_store_req_id[s]   = dcache_resp_store_req_id[s];
@@ -179,6 +231,8 @@ module mem_route import ttg_cfg_pkg::*; import memcpu_pkg::*; (
     assign dcache_req_store_valid[s]  = lsu_req_store_valid[s];
     assign dcache_req_store_addr[s]   = lsu_req_store_addr[s];
     assign dcache_req_store_vcolor[s] = lsu_req_store_vcolor[s];
+    assign dcache_req_store_utag[s]   = lsu_req_store_utag[s];
+    assign dcache_req_store_utag_v[s] = lsu_req_store_utag_v[s];
     assign dcache_req_store_data[s]   = lsu_req_store_data[s];
     assign dcache_req_store_strb[s]   = lsu_req_store_strb[s];
     assign dcache_req_store_req_id[s] = lsu_req_store_req_id[s];

@@ -13,6 +13,7 @@ module lp_wcb_formal
 (
   input  logic                   clk,
   input  logic                   rst_n,
+  input  logic [15:0]            eff_asid,
   // Lightweight STQ head window inputs (only the 4 head ranks are inspected by lp_wcb!)
   input  logic [SQW-1:0]         head_q,
   input  logic [WCB_ENQ_W-1:0]   rk_win,
@@ -60,15 +61,19 @@ module lp_wcb_formal
   logic [DST_DATA_W-1:0]  req_data   [NST_DC];
   logic [DST_STRB_W-1:0]  req_strb   [NST_DC];
   logic [SQW-1:0]         req_id     [NST_DC];
+  logic [UTAGW-1:0]       req_utag   [NST_DC];
+  logic [NST_DC-1:0]      req_utag_v;
   logic [NWCB-1:0]        wcb_valid, wcb_drain_hit_mask;
   logic [LINEW-1:0]       wcb_line   [NWCB];
   logic [DST_STRB_W-1:0]  wcb_bmask  [NWCB];
   logic [DST_DATA_W-1:0]  wcb_data   [NWCB];
   logic                   wcb_any_valid;
+  lp_wcb_prev_t           wcb_drain_prev;
 
   lp_wcb u_dut (
     .clk                (clk),
     .rst_n              (rst_n),
+    .eff_asid           (eff_asid),
     .sq                 (sq),
     .win13              (win13),
     .head_q             (SQW'(0)),
@@ -86,12 +91,15 @@ module lp_wcb_formal
     .req_data           (req_data),
     .req_strb           (req_strb),
     .req_id             (req_id),
+    .req_utag           (req_utag),
+    .req_utag_v         (req_utag_v),
     .wcb_valid          (wcb_valid),
     .wcb_line           (wcb_line),
     .wcb_bmask          (wcb_bmask),
     .wcb_data           (wcb_data),
     .wcb_any_valid      (wcb_any_valid),
-    .wcb_drain_hit_mask (wcb_drain_hit_mask)
+    .wcb_drain_hit_mask (wcb_drain_hit_mask),
+    .wcb_drain_prev     (wcb_drain_prev)
   );
 
 `ifdef FORMAL

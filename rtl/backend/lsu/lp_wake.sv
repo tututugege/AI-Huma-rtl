@@ -27,11 +27,17 @@ module lp_wake
   input  logic [LQW-1:0]      pl2b_idx [NLD],
   input  logic [LQ-1:0]       pipe_st,
   input  lp_ldq_t             ldq_q [LQ],
-  input  logic [NLD-1:0]      wbd_v,                 // direct completions decided at L2 (L2a PF or L2b STLF or DC HIT)
+  input  logic [NLD-1:0]      wbd_v,                 // direct completions decided at L2 (L2a MA or L2b STLF or DC HIT)
+  input  logic [NLD-1:0]      wbd_from_dc,           // A1-v2: 1 = speculative 3c DCache load (ZERO DTLB!)
+  input  logic [NLD-1:0]      wbd_fp_defer,          // A1-v2: 1 = FP bank throttled in C2 -> cancels C2 spec wake
   input  logic [LQW-1:0]      wbd_idx [NLD],
   input  logic [NLD-1:0]      wbd_l2b_ep,            // confirmed L2b STLF completion with matching epoch
-  input  logic [NLD-1:0]      wbw_v,                 // write-back requests of this cycle (L3)
+  input  logic [NLD-1:0]      wbw_v,                 // write-back requests of this cycle (L3, after C3 verify)
   input  logic [LQW-1:0]      wbw_idx [NLD],
+  input  logic [NLD-1:0]      c3_s3_fail,            // A1-v2: Cycle-3 late-verify fail -> fire C3 cancel[p]
+  input  logic [NLD-1:0]      l3_from_dc,            // A1-v2: pure-FF l3[p].from_dc
+  input  logic [ROBW-1:0]     l3_rob_idx [NLD],      // A1-v2: pure-FF l3[p].rob_idx
+  input  logic [NLD-1:0]      l3_rob_flag,           // A1-v2: pure-FF l3[p].rob_flag
 `ifdef VERILATOR
   input  logic [PRFW-1:0]     pl2b_dest [NLD] = '{default: '0},
   input  logic [ROBW-1:0]     pl2b_rob_idx [NLD] = '{default: '0},
@@ -148,7 +154,7 @@ module lp_wake
                     !(mispred && ttg_rob_younger(l2a_ridx, l2a_rflag, dec_rob_idx, dec_rob_flag));
 
       l2_sw_base  = !pl12[p].spec_w && l2a_alive_p &&
-                    (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio && !pl12[p].dcblk && !pl12[p].bloom &&
+                    !pl12[p].ma && !pl12[p].dcblk &&
                     (l2a_preg != '0);
 
       l2_sw_w[p]  = l2_sw_base && !flush &&
@@ -160,13 +166,13 @@ module lp_wake
       wk_valid[2*NLD + p] = l2_sw_base || (wbd_l2b_ep[p] && l2b_dest_nz);
       wk_preg[2*NLD + p]  = l2_sw_base ? l2a_preg : l2b_preg;
 
-      // Cancel / L3 sw tracking for L1 or L2a speculative wakeups (require PL12_TLB_HIT for direct hit!)
+      // Cancel / L3 sw tracking for L1 or L2a speculative wakeups (A1-v2: ZERO DTLB in C2; C3 handles late fail!)
       spec_trk[p]      = l1_eff_w[p] || l2_sw_w[p];
       spec_preg_trk[p] = l1_eff_w[p] ? pl12[p].spec_preg : l2a_preg;
-      hit_direct[p]    = wbd_v[p] && (wbd_idx[p] == l2a_ldq) && (pl12[p].tlb == PL12_TLB_HIT);
+      hit_direct[p]    = wbd_v[p] && wbd_from_dc[p] && !wbd_fp_defer[p] && (wbd_idx[p] == l2a_ldq);
 
       // Train L1D hit confidence predictor (+1 on direct hit, -1 on non-direct)
-      train_en[p] = pl12[p].v && !pl12[p].replay && !pl12[p].dcblk &&
+      train_en[p] = pl12[p].v && !pl12[p].replay && !pl12[p].dcblk && !pl12[p].ma &&
                     pipe_st[l2a_ldq] && (ldq_q[l2a_ldq].epoch == pl12[p].epoch) &&
                     (l2a_preg != '0) && !flush &&
                     !(mispred && ttg_rob_younger(l2a_ridx, l2a_rflag, dec_rob_idx, dec_rob_flag));
@@ -241,15 +247,31 @@ module lp_wake
     for (int p = 0; p < NLD; p++) begin
       cn_q[p]      <= rst_n && spec_trk[p] && !hit_direct[p];
       cn_preg_q[p] <= spec_preg_trk[p];
-      l3_sw_q[p]   <= rst_n && ((spec_trk[p] && hit_direct[p]) || l2b_w[p]);
+      l3_sw_q[p]   <= rst_n && !wbd_fp_defer[p] && ((spec_trk[p] && hit_direct[p]) || l2b_w[p]);
+    end
+  end
+
+  // A1-v2: Cycle-3 late-verify cancel merges cleanly onto idle port p (mutually exclusive with C2 cn_q[p]!)
+  logic [NLD-1:0] c3_cn_v;
+  always_comb begin
+    for (int p = 0; p < NLD; p++) begin
+      logic [PRFW-1:0] c3_preg_p;
+      c3_preg_p  = USE_PRE_META ? l3_dest[p] : ldq_q[wbw_idx[p]].dest_preg;
+      c3_cn_v[p] = c3_s3_fail[p] && l3_from_dc[p] && l3_sw_q[p] && (c3_preg_p != '0) && !flush &&
+                   !(mispred && ttg_rob_younger(l3_rob_idx[p], l3_rob_flag[p], dec_rob_idx, dec_rob_flag));
+      cn_valid[p] = cn_q[p] || c3_cn_v[p];
+      cn_preg[p]  = c3_cn_v[p] ? c3_preg_p : cn_preg_q[p];
     end
   end
 
   assign l2_spec_w = l2_sw_w;
-  assign cn_valid  = cn_q;
-  always_comb begin
-    for (int p = 0; p < NLD; p++) cn_preg[p] = cn_preg_q[p];
+
+`ifndef SYNTHESIS
+  for (genvar p = 0; p < NLD; p++) begin : g_c3_cn_sva
+    assert property (@(posedge clk) disable iff (!rst_n) !(cn_q[p] && c3_cn_v[p]))
+      else $error("[lp_wake] A1-v2 port %0d: C2 cn_q and C3 s3_fail cancel collided!", p);
   end
+`endif
 
 `ifndef SYNTHESIS
   for (genvar p = 0; p < NLD; p++) begin : g_t8_sva

@@ -1,22 +1,22 @@
-// Ref: back-end/Lsu/LsuPipeInternal.h  stq_cam_s3 (S3a Two-Level Partial-Address STQ CAM + Store Sets, EXP-077)
+// Ref: back-end/Lsu/LsuPipeInternal.h  stq_cam_s3 (A1-v2: va_h6 filter + 32b Sv39 synonym guard, ZERO DTLB!)
 `default_nettype none
 
 // L2a Stage-1 STLF CAM of one load slot: 64 parallel comparators over purely registered STQ state.
-// S3a: compares 9-bit page offset VA[11:3] + 6-bit XOR-folded PPN hash (15b total for sq[j].pa_v==1; 9b + cross-8B
-// byte-mask overlap for !sq[j].pa_v) + 8b/15b byte-mask overlap. Drops 24b PPN (64x24 wires/port), paddr_p1,
-// paddr_m1[32:9], and c1 (load is guaranteed naturally aligned on en = TLB_HIT && !mmio, guarded by SVA in lp_l2).
-// Stage-2 full 24-bit PPN verification runs on the single selected candidate in lp_l2 L2b (stlf_confirm_pre_l);
-// any rare Stage-1 hash collision parks cleanly in RC_HOLD until the colliding store retires (zero missed forwarding,
-// zero ROB deadlock).
-// W7-B: algebraic factoring of late `spec_ok` (from lp_rawq/can_spec) out to the root (1-2 gates).
+// - When ld_pa_v == 1 (known-PA replay): compares 9b VA[11:3] + 6b XOR-PPN (15b) + byte-mask overlap (exact S3a).
+// - When ld_pa_v == 0 (pass 1, ZERO DTLB!): compares 9b VA[11:3] + 6b XOR-VA[35:12] (`va_h6`) + byte-mask overlap
+//   to eliminate 4K false-alias CF_REPLAY, while simultaneously collecting `syn_nopa` (1b) + `syn_ppnh5_mask` (32b
+//   bitmask of `s3a_ppn_h5(sq.paddr[35:12])` over all older same-4K diff-va_h6 stores) for 100% Sv39 synonym safety
+//   verified in Cycle 3!
 module lp_cam
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 (
   input  logic [11:0]             voff,       // load page offset paddr[11:0] == vaddr[11:0]
   input  logic [2:0]              func3,
-  input  logic [S3A_PPN_HW-1:0]   l_ppn_h,    // S3a: 6-bit XOR-folded load PPN
-  input  logic [8:0]              paddr_m1_lo,// precomputed paddr[11:3] - 1 (for !pa_v misaligned store cm check)
+  input  logic                    ld_pa_v,    // 0 on pass 1 (pure-FF VA), 1 on replay with known PA
+  input  logic [S3A_PPN_HW-1:0]   l_ppn_h,    // S3a: 6-bit XOR-folded load PPN (used when ld_pa_v == 1)
+  input  logic [S3A_PPN_HW-1:0]   l_va_h6,    // A1-v2: 6-bit XOR-folded load VA[35:12] (used when ld_pa_v == 0)
+  input  logic [8:0]              paddr_m1_lo,// precomputed vaddr[11:3] - 1 (for misaligned store cm check)
   input  logic [SQW-1:0]          snap_idx,
   input  logic                    snap_flag,
   input  logic [SQW-1:0]          head,
@@ -26,7 +26,9 @@ module lp_cam
   /* verilator lint_off UNUSEDSIGNAL */  // only low 12b offset / func3 / Store Set / valid flags of sq are read
   input  lp_stq_t                 sq [SQ],
   /* verilator lint_on UNUSEDSIGNAL */
-  input  logic [S3A_PPN_HW-1:0]   sq_ppn_h [SQ], // S3a: shared 6b XOR-folded STQ PPNs (computed once in lp_l2)
+  input  logic [S3A_PPN_HW-1:0]   sq_ppn_h  [SQ], // shared 6b XOR-folded STQ PPNs
+  input  logic [S3A_PPN_HW-1:0]   sq_va_h6  [SQ], // shared 6b XOR-folded STQ VA[35:12]
+  input  logic [S3A_PPN_H5W-1:0]  sq_ppn_h5 [SQ], // shared 5b XOR-folded STQ PPNs for 32b synonym mask
   input  logic                    spec_ok,   // memory speculation: !lrsc && (owns_rawq || rawq_free)
   input  logic                    ld_ss_v,   // load Store Set active
   input  logic [SSIDW-1:0]        ld_ssid,   // load Store Set ID
@@ -34,7 +36,9 @@ module lp_cam
   output logic [SQW-1:0]          cand,
   output logic                    unk,       // an older store younger than cand was passed with unknown address
   output logic                    mdp_blk,   // candidate is an unknown-address store blocked by Store Set
-  output logic [SQW:0]            lo_tag     // 7-bit STQ tag lower bound for post-DTLB violation check
+  output logic [SQW:0]            lo_tag,    // 7-bit STQ tag lower bound for post-DTLB violation check
+  output logic                    syn_nopa,  // A1-v2: older 4K-offset diff-va_h6 store had !pa_v -> C3 replay
+  output logic [31:0]             syn_ppnh5_mask // A1-v2: 32-bit PPN-hash5 mask of older 4K-offset diff-va_h6 stores
 );
 
   // Compact tree node: idx_p1 is computed once at the root (cuts 7b/node across 126 internal merge nodes).
@@ -56,11 +60,9 @@ module lp_cam
 
   logic          wrap, ge_snap, full_win;
   logic [SQ-1:0] lt_snap;
-  logic [SQ-1:0] mask_hi, mask_lo, raw_hit1, raw_unk;
+  logic [SQ-1:0] mask_hi, mask_lo, older_m, raw_hit1, raw_unk, syn_cand;
   logic [SQ-1:0] hit1_hi, hit1_lo, unk_hi, unk_lo;
 
-  // Unrotated split around registered head_ge_q & alive_w (eliminates serial dst_t -> older -> end_sum chain).
-  // Ref: lsu_pipe_detail::stq_cam_s3
   always_comb begin
     wrap     = (snap_flag != head_flag);
     ge_snap  = (snap_idx >= head);
@@ -68,10 +70,9 @@ module lp_cam
     for (int j = 0; j < SQ; j++) lt_snap[j] = (SQW'(j) < snap_idx);
     mask_hi = alive_w & head_ge_q  & ((wrap || full_win) ? '1 : lt_snap);
     mask_lo = alive_w & ~head_ge_q & (full_win ? '1 : (wrap ? lt_snap : '0));
+    older_m = mask_hi | mask_lo;
   end
 
-  // W5-11 + F6 + S3a: 4x16 balanced fanout banks; 15-bit partial address compare (9b VA[11:3] + 6b XOR-PPN).
-  // W7-B: spec_ok is completely absent from all 64 leaf comparators.
   logic [7:0] l_m8;
   logic       va_not_zero;
   assign l_m8        = byte_mask8(voff[2:0], func3);
@@ -79,7 +80,8 @@ module lp_cam
 
   for (genvar b = 0; b < 4; b++) begin : g_bank
     logic [8:0]              vo_b, pa_m1_lo_b;
-    logic [S3A_PPN_HW-1:0]   l_ppn_h_b;
+    logic                    ld_pa_v_b;
+    logic [S3A_PPN_HW-1:0]   l_ppn_h_b, l_va_h6_b;
     logic [7:0]              l_m_b;
     logic                    va_nz_b;
     logic                    ld_ss_v_b;
@@ -87,7 +89,9 @@ module lp_cam
 
     assign vo_b       = voff[11:3];
     assign pa_m1_lo_b = paddr_m1_lo;
+    assign ld_pa_v_b  = ld_pa_v;
     assign l_ppn_h_b  = l_ppn_h;
+    assign l_va_h6_b  = l_va_h6;
     assign l_m_b      = l_m8;
     assign va_nz_b    = va_not_zero;
     assign ld_ss_v_b  = ld_ss_v;
@@ -95,22 +99,42 @@ module lp_cam
 
     for (genvar i = 0; i < 16; i++) begin : g_cmp
       localparam int J = b * 16 + i;
-      logic        eq0_lo, l_s1_p, c0, cm, ppn_h_eq, ov_s1;
+      logic        eq0_lo, l_s1_p, c0, cm, ppn_h_eq, va_h_eq, ov_s1, eq0_c0, ls1_cm;
       logic [14:0] s_m;
       logic        ss_match;
 
       assign eq0_lo   = (sq[J].paddr[11:3] == vo_b);
       assign l_s1_p   = (sq[J].paddr[11:3] == pa_m1_lo_b) && va_nz_b;
       assign ppn_h_eq = (sq_ppn_h[J] == l_ppn_h_b);
+      assign va_h_eq  = (sq_va_h6[J] == l_va_h6_b);
 
       assign s_m      = byte_mask15(sq[J].paddr[2:0], sq[J].func3);
       assign c0       = |(l_m_b & s_m[7:0]);
       assign cm       = |(l_m_b[6:0] & s_m[14:8]);
-      assign ov_s1    = (eq0_lo && c0 && (!sq[J].pa_v || ppn_h_eq)) || (l_s1_p && cm);
+      assign eq0_c0   = eq0_lo && c0;
+      assign ls1_cm   = l_s1_p && cm;
+
+      // ld_pa_v==1: exact S3a; ld_pa_v==0: filter by 6b va_h6 + collect Sv39 synonym guard mask
+      assign ov_s1 = ld_pa_v_b
+                     ? ((eq0_c0 && (!sq[J].pa_v || ppn_h_eq)) || ls1_cm)
+                     : ((eq0_c0 && va_h_eq)                   || ls1_cm);
+      assign syn_cand[J] = !ld_pa_v_b && older_m[J] && !sq[J].suppress && sq[J].va_v &&
+                           eq0_c0 && !va_h_eq && !ls1_cm;
 
       assign ss_match    = ld_ss_v_b && sq[J].ss_v && (ld_ssid_b == sq[J].ssid);
       assign raw_hit1[J] = !sq[J].suppress && (!sq[J].va_v ? ss_match : ov_s1);
       assign raw_unk[J]  = !sq[J].suppress && !sq[J].va_v;
+    end
+  end
+
+  always_comb begin
+    syn_nopa       = 1'b0;
+    syn_ppnh5_mask = 32'd0;
+    for (int j = 0; j < SQ; j++) begin
+      if (syn_cand[j]) begin
+        if (!sq[j].pa_v) syn_nopa = 1'b1;
+        else             syn_ppnh5_mask[sq_ppn_h5[j]] = 1'b1;
+      end
     end
   end
 

@@ -1,10 +1,11 @@
-// Ref: back-end/Lsu/RealLsuPipe.cpp  RealLsu (PL3 register, comb_lsu2exe_p step 1)
+// Ref: back-end/Lsu/LsuPipeWriteback.cpp  RealLsu (PL3 register + A1-v2 Cycle-3 extract_data & verify metadata)
 `default_nettype none
 
-// L3 register of the staged LSU (always present; it was bit 0 of the removed LP_L2 switch).
-// The direct completion decided at L2 (forward / page fault / DCache hit)
-// is registered; the write-back port allocation, the LDQ free and the reservation update run one cycle later from
-// registers only.  A load killed in between is dropped by the state check (its LDQ entry is no longer WB3).
+// L3 register of the staged LSU (Wave 9 T1/T8 + A1-v2):
+//   - Pre-registers `l3_is_fp_q`, `l3_dest_q`, `l3_dest_en_q`, `l3_rob_idx_q`, `l3_rob_flag_q` (Wave 9 T1/T8).
+//   - Latches raw 64b DCache word (`l3_raw_q`/`l3_off_q`/`l3_f3_q`) and runs `extract_data` in Cycle 3 Track 1.
+//   - Carries A1-v2 Cycle-3 late-verify metadata (`from_dc`, `fp_defer`, `epoch`, `syn_nopa`, `syn_ppnh5_mask`)
+//     for parallel Track-2 verification in lp_core.
 module lp_l3
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
@@ -12,54 +13,124 @@ module lp_l3
   input  logic                clk,
   input  logic                rst_n,
   input  logic [NLD-1:0]      wbd_v,
-  input  logic [LQW-1:0]      wbd_idx [NLD],
+  input  logic [LQW-1:0]      wbd_idx      [NLD],
+  input  logic [EPW-1:0]      wbd_ep       [NLD],
   input  logic [NLD-1:0]      wbd_hasdata,
-  input  logic [XLEN_BITS-1:0]         wbd_data [NLD],
+  input  logic [NLD-1:0]      wbd_raw,          // 1 = raw 64b DCache word, extract_data runs in Cycle 3
+  input  logic [OW-1:0]       wbd_off      [NLD],
+  input  logic [2:0]          wbd_f3       [NLD],
+  input  logic [XLEN_BITS-1:0] wbd_data    [NLD],
   input  logic [NLD-1:0]      wbd_is_fp,
-  input  logic [PRFW-1:0]     wbd_dest [NLD],
+  input  logic [PRFW-1:0]     wbd_dest     [NLD],
   input  logic [NLD-1:0]      wbd_dest_en,
+  input  logic [ROBW-1:0]     wbd_rob_idx  [NLD],
+  input  logic [NLD-1:0]      wbd_rob_flag,
+  input  logic [NLD-1:0]      wbd_from_dc,      // A1-v2: 1 = speculative 3c DCache load requiring C3 verify
+  input  logic [NLD-1:0]      wbd_fp_defer,     // A1-v2: 1 = FP bank throttled in C2 -> L_WBP if C3 verify passes
+  input  logic [LQ-1:0]       wbd_idx_oh   [NLD],
+  input  logic [NLD-1:0]      wbd_pf,
+  input  logic [NLD-1:0]      wbd_pa_v,
+  input  logic [NLD-1:0]      wbd_mmio,
+  input  logic [PA_BITS-1:0]  wbd_paddr    [NLD],
+  input  logic [7:0]          wbd_bmask8   [NLD],
+  input  logic [NLD-1:0]      wbd_syn_nopa,
+  input  logic [31:0]         wbd_syn_mask [NLD],
   input  logic [LQ-1:0]       wb3_st,
   output logic [NLD-1:0]      wbw_v,
-  output logic [LQW-1:0]      wbw_idx [NLD],
+  output logic [LQW-1:0]      wbw_idx      [NLD],
+  output logic [LQ-1:0]       wbw_idx_oh   [NLD],
+  output logic [EPW-1:0]      wbw_ep       [NLD],
   output logic [NLD-1:0]      wbw_hd,
-  output logic [XLEN_BITS-1:0]         wbw_data [NLD],
+  output logic [XLEN_BITS-1:0] wbw_data    [NLD],
   output logic [NLD-1:0]      wbw_is_fp,
-  output logic [1:0]          wbw_fp_bank [NLD],
-  output logic [PRFW-1:0]     wbw_dest [NLD],
-  output logic [NLD-1:0]      wbw_dest_en
+  output logic [1:0]          wbw_fp_bank  [NLD],
+  output logic [PRFW-1:0]     wbw_dest     [NLD],
+  output logic [NLD-1:0]      wbw_dest_en,
+  output logic [ROBW-1:0]     wbw_rob_idx  [NLD],
+  output logic [NLD-1:0]      wbw_rob_flag,
+  output logic [NLD-1:0]      wbw_from_dc,
+  output logic [NLD-1:0]      wbw_fp_defer,
+  output logic [NLD-1:0]      wbw_pf,
+  output logic [NLD-1:0]      wbw_pa_v,
+  output logic [NLD-1:0]      wbw_mmio,
+  output logic [PA_BITS-1:0]  wbw_paddr    [NLD],
+  output logic [7:0]          wbw_bmask8   [NLD],
+  output logic [NLD-1:0]      wbw_syn_nopa,
+  output logic [31:0]         wbw_syn_mask [NLD]
 );
 
-  logic [NLD-1:0]  l3_v_q;
-  logic [LQW-1:0]  l3_idx_q [NLD];
-  logic [NLD-1:0]  l3_hd_q;
-  logic [XLEN_BITS-1:0]     l3_data_q [NLD];
-  logic [NLD-1:0]  l3_is_fp_q;
-  logic [PRFW-1:0] l3_dest_q [NLD];
-  logic [NLD-1:0]  l3_dest_en_q;
+  logic [NLD-1:0]       l3_v_q, l3_hd_q, l3_raw_q;
+  logic [NLD-1:0]       l3_is_fp_q, l3_dest_en_q, l3_rob_flag_q;
+  logic [NLD-1:0]       l3_from_dc_q, l3_fp_defer_q, l3_pf_q, l3_pa_v_q, l3_mmio_q, l3_syn_nopa_q;
+  logic [LQW-1:0]       l3_idx_q      [NLD];
+  logic [LQ-1:0]        l3_idx_oh_q   [NLD];
+  logic [EPW-1:0]       l3_ep_q       [NLD];
+  logic [OW-1:0]        l3_off_q      [NLD];
+  logic [2:0]           l3_f3_q       [NLD];
+  logic [XLEN_BITS-1:0] l3_data_q     [NLD];
+  logic [PRFW-1:0]      l3_dest_q     [NLD];
+  logic [ROBW-1:0]      l3_rob_idx_q  [NLD];
+  logic [PA_BITS-1:0]   l3_paddr_q    [NLD];
+  logic [7:0]           l3_bmask8_q   [NLD];
+  logic [31:0]          l3_syn_mask_q [NLD];
 
   always_ff @(posedge clk) begin
-    if (!rst_n) l3_v_q <= '0;
-    else        l3_v_q <= wbd_v;
-    for (int p = 0; p < NLD; p++) begin
-      l3_idx_q[p]  <= wbd_idx[p];
-      l3_data_q[p] <= wbd_data[p];
-      l3_dest_q[p] <= wbd_dest[p];
+    if (!rst_n) begin
+      l3_v_q        <= '0;
+      l3_from_dc_q  <= '0;
+      l3_fp_defer_q <= '0;
+    end else begin
+      l3_v_q        <= wbd_v;
+      l3_from_dc_q  <= wbd_from_dc;
+      l3_fp_defer_q <= wbd_fp_defer;
     end
-    l3_hd_q      <= wbd_hasdata;
-    l3_is_fp_q   <= wbd_is_fp;
-    l3_dest_en_q <= wbd_dest_en;
+    for (int p = 0; p < NLD; p++) begin
+      l3_idx_q[p]      <= wbd_idx[p];
+      l3_idx_oh_q[p]   <= wbd_idx_oh[p];
+      l3_ep_q[p]       <= wbd_ep[p];
+      l3_off_q[p]      <= wbd_off[p];
+      l3_f3_q[p]       <= wbd_f3[p];
+      l3_data_q[p]     <= wbd_data[p];
+      l3_dest_q[p]     <= wbd_dest[p];
+      l3_rob_idx_q[p]  <= wbd_rob_idx[p];
+      l3_paddr_q[p]    <= wbd_paddr[p];
+      l3_bmask8_q[p]   <= wbd_bmask8[p];
+      l3_syn_mask_q[p] <= wbd_syn_mask[p];
+    end
+    l3_hd_q       <= wbd_hasdata;
+    l3_raw_q      <= wbd_raw;
+    l3_is_fp_q    <= wbd_is_fp;
+    l3_dest_en_q  <= wbd_dest_en;
+    l3_rob_flag_q <= wbd_rob_flag;
+    l3_pf_q       <= wbd_pf;
+    l3_pa_v_q     <= wbd_pa_v;
+    l3_mmio_q     <= wbd_mmio;
+    l3_syn_nopa_q <= wbd_syn_nopa;
   end
 
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      wbw_v[p]       = l3_v_q[p] && wb3_st[l3_idx_q[p]];
-      wbw_idx[p]     = l3_idx_q[p];
-      wbw_hd[p]      = l3_hd_q[p];
-      wbw_data[p]    = l3_data_q[p];
-      wbw_is_fp[p]   = l3_is_fp_q[p];
-      wbw_fp_bank[p] = l3_dest_q[p][1:0];
-      wbw_dest[p]    = l3_dest_q[p];
-      wbw_dest_en[p] = l3_dest_en_q[p];
+      wbw_v[p]        = l3_v_q[p] && |(l3_idx_oh_q[p] & wb3_st);
+      wbw_idx[p]      = l3_idx_q[p];
+      wbw_idx_oh[p]   = l3_idx_oh_q[p];
+      wbw_ep[p]       = l3_ep_q[p];
+      wbw_hd[p]       = l3_hd_q[p];
+      wbw_data[p]     = l3_raw_q[p] ? extract_data(l3_data_q[p], l3_off_q[p], l3_f3_q[p]) : l3_data_q[p];
+      wbw_is_fp[p]    = l3_is_fp_q[p];
+      wbw_fp_bank[p]  = l3_dest_q[p][1:0];
+      wbw_dest[p]     = l3_dest_q[p];
+      wbw_dest_en[p]  = l3_dest_en_q[p];
+      wbw_rob_idx[p]  = l3_rob_idx_q[p];
+      wbw_rob_flag[p] = l3_rob_flag_q[p];
+      wbw_from_dc[p]  = l3_from_dc_q[p];
+      wbw_fp_defer[p] = l3_fp_defer_q[p];
+      wbw_pf[p]       = l3_pf_q[p];
+      wbw_pa_v[p]     = l3_pa_v_q[p];
+      wbw_mmio[p]     = l3_mmio_q[p];
+      wbw_paddr[p]    = l3_paddr_q[p];
+      wbw_bmask8[p]   = l3_bmask8_q[p];
+      wbw_syn_nopa[p] = l3_syn_nopa_q[p];
+      wbw_syn_mask[p] = l3_syn_mask_q[p];
     end
   end
 

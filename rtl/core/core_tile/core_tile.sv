@@ -272,6 +272,16 @@ module core_tile
   logic [1:0]         dcache2lsu_load_resps_replay [NLD_];
   logic [31:0]        dcache2lsu_load_resps_req_id [NLD_];
   logic               dcache2lsu_load_resps_valid [NLD_];
+  logic               dcache2lsu_s3_resps_valid [NLD_];
+  logic [31:0]        dcache2lsu_s3_resps_req_id [NLD_];
+  logic [1:0]         dcache2lsu_s3_resps_replay [NLD_];
+  logic               dcache2lsu_s3_resps_verify_fail [NLD_];
+  logic               dcache2lsu_s3_resps_utag_misp [NLD_];
+  logic               dcache2lsu_s3_resps_wb_fwd [NLD_];
+  logic               dcache2lsu_s3_resps_tlb_cancel [NLD_];
+  logic               dcache2lsu_wb_fwd_valid [NLD_];
+  logic [31:0]        dcache2lsu_wb_fwd_req_id [NLD_];
+  logic [XLEN_BITS-1:0] dcache2lsu_wb_fwd_data [NLD_];
   logic               dcache2lsu_load_retry_busy [NLD_];
   logic               dcache2lsu_store_retry_busy [NST_];
   logic               dcache2lsu_mshr_fill;
@@ -284,19 +294,32 @@ module core_tile
   logic               lsu2dcache_load_ports_replay [NLD_];
   logic [31:0]        lsu2dcache_load_ports_pc [NLD_];
   logic [38:0]        lsu2dcache_load_ports_va [NLD_];
-  logic [NLD_-1:0]    pf_xq_v, pf_xq_llc, pf_xans_v, pf_xans_llc;
+  logic [DCACHE_UTAG_BITS-1:0] lsu2dcache_load_ports_utag [NLD_];
+  logic               lsu2dcache_load_ports_utag_v [NLD_];
+  logic               lsu2dcache_load_ports_utag_byp [NLD_];
+  logic [NLD_-1:0]    pf_xq_v, pf_xq_llc, pf_xans_v, pf_xans_llc, pf_xans_utag_v;
   logic [1:0]         pf_xans_vcolor [NLD_];
+  logic [DCACHE_UTAG_BITS-1:0] pf_xans_utag [NLD_];
   logic [38:0]        pf_xq_va [NLD_];
   logic [2:0]         pf_xq_pop;
   logic [PA_LINE_BITS-1:0] pf_xans_line [NLD_];
   logic               lsu2dcache_load_ports_valid [NLD_];
-  logic               lsu2dcache_load_ports_tlb_ok [NLD_];
+  logic               lsu2dcache_load_ports_pa_known [NLD_];
   logic [PA_BITS-1:0]    lsu2dcache_store_ports_addr [NST_];
   logic [1:0]            lsu2dcache_store_ports_vcolor [NST_];
+  logic [DCACHE_UTAG_BITS-1:0] lsu2dcache_store_ports_utag [NST_];
+  logic                  lsu2dcache_store_ports_utag_v [NST_];
   logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [NST_];
   logic [5:0]            lsu2dcache_store_ports_req_id [NST_];
   logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [NST_];
   logic                  lsu2dcache_store_ports_valid [NST_];
+  logic                  dtlb2dc_ok [NLD_];
+  logic [NLD_-1:0]       dtlb2dc_ok_vec;
+  logic [PA_BITS-1:0]    dtlb2dc_pa [NLD_];
+  logic [15:0]           dtlb2dc_eff_asid;
+  for (genvar d = 0; d < NLD_; d++) begin : g_dtlb2dc_ok
+    assign dtlb2dc_ok_vec[d] = dtlb2dc_ok[d];
+  end
   logic [2:0]            pmu_dc_ld_hit_q, pmu_dc_ld_miss_q;
   logic               peripheral_req_is_mmio, peripheral_req_wen;
   logic [PA_BITS-1:0] peripheral_req_mmio_addr;
@@ -317,15 +340,19 @@ module core_tile
   logic        rt_ptw_event_valid, rt_ptw_wakeup_walk, rt_ptw_grant_valid;
   logic [XLEN_BITS-1:0] rt_ptw_event_data;
   logic [PT_ID_W-1:0] rt_ptw_event_req_id, rt_ptw_grant_req_id;
-  logic               rt_dc_ld_valid [NLD_], rt_dc_ld_tlb_ok [NLD_];
+  logic               rt_dc_ld_valid [NLD_], rt_dc_ld_pa_known [NLD_];
   logic [PA_BITS-1:0] rt_dc_ld_addr [NLD_];
   logic [31:0]        rt_dc_ld_id [NLD_];
   logic               rt_dc_ld_replay [NLD_];
   logic [31:0]        rt_dc_ld_pc [NLD_];
   logic [38:0]        rt_dc_ld_va [NLD_];
+  logic [DCACHE_UTAG_BITS-1:0] rt_dc_ld_utag [NLD_];
+  logic               rt_dc_ld_utag_v [NLD_], rt_dc_ld_utag_byp [NLD_];
   logic                  rt_dc_st_valid [NST_];
   logic [PA_BITS-1:0]    rt_dc_st_addr [NST_];
   logic [1:0]            rt_dc_st_vcolor [NST_];
+  logic [DCACHE_UTAG_BITS-1:0] rt_dc_st_utag [NST_];
+  logic                  rt_dc_st_utag_v [NST_];
   logic [ST_DATA_W-1:0]  rt_dc_st_data [NST_];
   logic [ST_STRB_W-1:0]  rt_dc_st_strb [NST_];
   logic [ST_ID_W-1:0]    rt_dc_st_id [NST_];
@@ -336,6 +363,15 @@ module core_tile
   logic [XLEN_BITS-1:0] dc_ld_resp_data [NLD_];
   logic [31:0] dc_ld_resp_id [NLD_];
   logic [1:0]  dc_ld_resp_replay [NLD_];
+  logic        dc_s3_resp_valid [NLD_], dc_s3_resp_verify_fail [NLD_], dc_s3_resp_utag_misp [NLD_];
+  logic        dc_s3_resp_wb_fwd [NLD_], dc_s3_resp_tlb_cancel [NLD_];
+  logic [31:0] dc_s3_resp_id [NLD_];
+  logic [1:0]  dc_s3_resp_replay [NLD_];
+  logic        dc_wb_fwd_valid [NLD_];
+  logic [31:0] dc_wb_fwd_id [NLD_];
+  logic [XLEN_BITS-1:0] dc_wb_fwd_data [NLD_];
+  logic        dc_p3_wb_byp;
+  logic [XLEN_BITS-1:0] dc_p3_wb_data;
   logic        dc_st_resp_valid [NST_];
   logic [1:0]  dc_st_resp_replay [NST_];
   logic [31:0] dc_st_resp_id [NST_];
@@ -358,6 +394,12 @@ module core_tile
     .clk, .rst_n,
     .dcache_resp_load_valid(dc_ld_resp_valid), .dcache_resp_load_req_id(dc_ld_resp_id),
     .dcache_resp_load_data(dc_ld_resp_data), .dcache_resp_load_replay(dc_ld_resp_replay),
+    .dcache_resp_s3_valid(dc_s3_resp_valid), .dcache_resp_s3_req_id(dc_s3_resp_id),
+    .dcache_resp_s3_replay(dc_s3_resp_replay), .dcache_resp_s3_verify_fail(dc_s3_resp_verify_fail),
+    .dcache_resp_s3_utag_misp(dc_s3_resp_utag_misp), .dcache_resp_s3_wb_fwd(dc_s3_resp_wb_fwd),
+    .dcache_resp_s3_tlb_cancel(dc_s3_resp_tlb_cancel),
+    .dcache_wb_fwd_valid(dc_wb_fwd_valid), .dcache_wb_fwd_id(dc_wb_fwd_id), .dcache_wb_fwd_data(dc_wb_fwd_data),
+    .dcache_p3_wb_byp(dc_p3_wb_byp), .dcache_p3_wb_data(dc_p3_wb_data),
     .dcache_resp_load3_retry(dc_ld_resp_retry[NLD_-1]),
     .dcache_resp_load3_bconf(dc_ld_resp_bconf[NLD_-1]),
     .dcache_dirty_evict_valid(dc_dirty_evict_valid),
@@ -368,12 +410,15 @@ module core_tile
     .dcache_resp_store_replay(dc_st_resp_replay),
     .dcache_resp_mshr_fill(dc_mshr_fill), .dcache_resp_mshr_fill_line(dc_mshr_fill_addr[PA_BITS-1:6]),
     .lsu_req_load_valid(lsu2dcache_load_ports_valid),
-    .lsu_req_load_tlb_ok(lsu2dcache_load_ports_tlb_ok),
+    .lsu_req_load_pa_known(lsu2dcache_load_ports_pa_known),
     .lsu_req_load_addr(lsu2dcache_load_ports_addr),
     .lsu_req_load_req_id(lsu2dcache_load_ports_req_id), .lsu_req_load_replay(lsu2dcache_load_ports_replay),
     .lsu_req_load_pc(lsu2dcache_load_ports_pc), .lsu_req_load_va(lsu2dcache_load_ports_va),
+    .lsu_req_load_utag(lsu2dcache_load_ports_utag), .lsu_req_load_utag_v(lsu2dcache_load_ports_utag_v),
+    .lsu_req_load_utag_byp(lsu2dcache_load_ports_utag_byp),
     .lsu_req_store_valid(lsu2dcache_store_ports_valid), .lsu_req_store_addr(lsu2dcache_store_ports_addr),
     .lsu_req_store_vcolor(lsu2dcache_store_ports_vcolor),
+    .lsu_req_store_utag(lsu2dcache_store_ports_utag), .lsu_req_store_utag_v(lsu2dcache_store_ports_utag_v),
     .lsu_req_store_data(lsu2dcache_store_ports_data), .lsu_req_store_strb(lsu2dcache_store_ports_strb),
     .lsu_req_store_req_id(lsu2dcache_store_ports_req_id),
     .icache_req_valid(dc_req_valid), .icache_req_addr(dc_req_addr),
@@ -382,6 +427,12 @@ module core_tile
     .ptw_axi_req_valid, .ptw_axi_req_addr, .ptw_axi_req_id, .ptw_axi_resp_ready,
     .lsu_resp_load_valid(dcache2lsu_load_resps_valid), .lsu_resp_load_req_id(dcache2lsu_load_resps_req_id),
     .lsu_resp_load_data(dcache2lsu_load_resps_data), .lsu_resp_load_replay(dcache2lsu_load_resps_replay),
+    .lsu_resp_s3_valid(dcache2lsu_s3_resps_valid), .lsu_resp_s3_req_id(dcache2lsu_s3_resps_req_id),
+    .lsu_resp_s3_replay(dcache2lsu_s3_resps_replay), .lsu_resp_s3_verify_fail(dcache2lsu_s3_resps_verify_fail),
+    .lsu_resp_s3_utag_misp(dcache2lsu_s3_resps_utag_misp), .lsu_resp_s3_wb_fwd(dcache2lsu_s3_resps_wb_fwd),
+    .lsu_resp_s3_tlb_cancel(dcache2lsu_s3_resps_tlb_cancel),
+    .lsu_wb_fwd_valid(dcache2lsu_wb_fwd_valid), .lsu_wb_fwd_id(dcache2lsu_wb_fwd_req_id),
+    .lsu_wb_fwd_data(dcache2lsu_wb_fwd_data),
     .lsu_resp_store_valid(dcache2lsu_store_resps_valid), .lsu_resp_store_req_id(dcache2lsu_store_resps_req_id),
     .lsu_resp_store_replay(dcache2lsu_store_resps_replay),
     .lsu_resp_mshr_fill(dcache2lsu_mshr_fill), .lsu_resp_mshr_fill_line(dcache2lsu_mshr_fill_line),
@@ -390,11 +441,14 @@ module core_tile
     .icache_resp_data(rt_icache_resp_data),
     .ptw_event_valid(rt_ptw_event_valid), .ptw_event_data(rt_ptw_event_data), .ptw_event_req_id(rt_ptw_event_req_id),
     .ptw_wakeup_walk(rt_ptw_wakeup_walk),
-    .dcache_req_load_valid(rt_dc_ld_valid), .dcache_req_load_tlb_ok(rt_dc_ld_tlb_ok),
+    .dcache_req_load_valid(rt_dc_ld_valid), .dcache_req_load_pa_known(rt_dc_ld_pa_known),
     .dcache_req_load_addr(rt_dc_ld_addr), .dcache_req_load_req_id(rt_dc_ld_id),
     .dcache_req_load_replay(rt_dc_ld_replay), .dcache_req_load_pc(rt_dc_ld_pc), .dcache_req_load_va(rt_dc_ld_va),
+    .dcache_req_load_utag(rt_dc_ld_utag), .dcache_req_load_utag_v(rt_dc_ld_utag_v),
+    .dcache_req_load_utag_byp(rt_dc_ld_utag_byp),
     .dcache_req_store_valid(rt_dc_st_valid), .dcache_req_store_addr(rt_dc_st_addr),
     .dcache_req_store_vcolor(rt_dc_st_vcolor),
+    .dcache_req_store_utag(rt_dc_st_utag), .dcache_req_store_utag_v(rt_dc_st_utag_v),
     .dcache_req_store_data(rt_dc_st_data), .dcache_req_store_strb(rt_dc_st_strb),
     .dcache_req_store_req_id(rt_dc_st_id),
     .dcache_req_icache_probe(rt_dc_icache_probe),
@@ -487,10 +541,14 @@ module core_tile
 
   dcache u_dcache (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .ld_req_valid(rt_dc_ld_valid), .ld_req_tlb_ok(rt_dc_ld_tlb_ok), .ld_req_addr(rt_dc_ld_addr),
+    .ld_req_valid(rt_dc_ld_valid), .ld_req_pa_known(rt_dc_ld_pa_known), .ld_req_addr(rt_dc_ld_addr),
     .ld_req_id(rt_dc_ld_id), .ld_req_replay(rt_dc_ld_replay), .ld_req_pc(rt_dc_ld_pc), .ld_req_va(rt_dc_ld_va),
+    .ld_req_utag(rt_dc_ld_utag), .ld_req_utag_v(rt_dc_ld_utag_v), .ld_req_utag_byp(rt_dc_ld_utag_byp),
+    .dtlb2dc_ok(dtlb2dc_ok_vec), .dtlb2dc_pa(dtlb2dc_pa), .dtlb2dc_eff_asid(dtlb2dc_eff_asid),
     .pf_xq_v, .pf_xq_va, .pf_xq_llc, .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor,
+    .pf_xans_utag, .pf_xans_utag_v,
     .st_req_valid(rt_dc_st_valid), .st_req_addr(rt_dc_st_addr), .st_req_vcolor(rt_dc_st_vcolor),
+    .st_req_utag(rt_dc_st_utag), .st_req_utag_v(rt_dc_st_utag_v),
     .st_req_data(rt_dc_st_data), .st_req_strb(rt_dc_st_strb), .st_req_id(rt_dc_st_id32),
     .icache_req(dc_icache_req),
     .pmu_dc_ld_hit_q(pmu_dc_ld_hit_q), .pmu_dc_ld_miss_q(pmu_dc_ld_miss_q),
@@ -500,6 +558,11 @@ module core_tile
     .wb_req_accepted(ax_wb_acc), .wb_resp_valid(ax_wb_rv),
     .ld_resp_valid(dc_ld_resp_valid), .ld_resp_data(dc_ld_resp_data), .ld_resp_id(dc_ld_resp_id),
     .ld_resp_retry(dc_ld_resp_retry), .ld_resp_bconf(dc_ld_resp_bconf), .ld_resp_replay(dc_ld_resp_replay),
+    .s3_resp_valid(dc_s3_resp_valid), .s3_resp_id(dc_s3_resp_id), .s3_resp_replay(dc_s3_resp_replay),
+    .s3_resp_verify_fail(dc_s3_resp_verify_fail), .s3_resp_utag_misp(dc_s3_resp_utag_misp),
+    .s3_resp_wb_fwd(dc_s3_resp_wb_fwd), .s3_resp_tlb_cancel(dc_s3_resp_tlb_cancel),
+    .wb_fwd_valid(dc_wb_fwd_valid), .wb_fwd_id(dc_wb_fwd_id), .wb_fwd_data(dc_wb_fwd_data),
+    .p3_wb_byp(dc_p3_wb_byp), .p3_wb_data(dc_p3_wb_data),
     .ld_retry_busy(dcache2lsu_load_retry_busy), .st_retry_busy(dcache2lsu_store_retry_busy),
     .st_resp_valid(dc_st_resp_valid), .st_resp_replay(dc_st_resp_replay), .st_resp_id(dc_st_resp_id),
     .mshr_fill(dc_mshr_fill), .mshr_fill_addr(dc_mshr_fill_addr),

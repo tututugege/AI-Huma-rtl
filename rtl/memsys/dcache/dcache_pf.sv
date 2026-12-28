@@ -23,7 +23,11 @@ module dcache_pf
   output logic [LINE_W-1:0]        head_line,
   output logic                     head_llc,
   output logic [1:0]               head_vcolor,
+  output logic [UTAG_W-1:0]        head_utag,
+  output logic                     head_utag_v,
   input  logic                     head_taken,
+  // A1 Scheme A: effective Sv39 ASID (0 in bare/M-mode) for same-page utag hash
+  input  logic [15:0]              eff_asid,
   // S2 real L1 prefetch MSHR allocation (!no_fill) -> registered into pfi_r_q
   input  logic                     s2_pf_alloc_v,
   input  logic [LINE_W-1:0]        s2_pf_alloc_line,
@@ -50,7 +54,9 @@ module dcache_pf
   input  logic [NLD-1:0]           pf_xans_v,
   input  logic [LINE_W-1:0]        pf_xans_line   [NLD],
   input  logic [NLD-1:0]           pf_xans_llc,
-  input  logic [1:0]               pf_xans_vcolor [NLD]
+  input  logic [1:0]               pf_xans_vcolor [NLD],
+  input  logic [UTAG_W-1:0]        pf_xans_utag   [NLD],
+  input  logic [NLD-1:0]           pf_xans_utag_v
 );
   localparam int QD        = 8;
   localparam int QW        = 3;
@@ -72,6 +78,8 @@ module dcache_pf
   logic [19:0]       cyc_q;
   logic [LINE_W-1:0] q_line_q   [QD];
   logic [1:0]        q_vcolor_q [QD];
+  logic [UTAG_W-1:0] q_utag_q   [QD];
+  logic [QD-1:0]     q_utag_v_q;
   logic [QW-1:0]     q_head_q;
   logic [QW:0]       q_cnt_q;
   trn_e_t            trnq_q [TRNQ_N];
@@ -84,6 +92,8 @@ module dcache_pf
   logic [LINE_W-1:0] xa_line_q   [XAN];
   logic [XAN-1:0]    xa_llc_q;
   logic [1:0]        xa_vcolor_q [XAN];
+  logic [UTAG_W-1:0] xa_utag_q   [XAN];
+  logic [XAN-1:0]    xa_utag_v_q;
   logic [3:0]        xa_cnt_q;
 
   // W4-4: 1-cycle input register for late pf_xans_* from LSU DTLB
@@ -91,6 +101,8 @@ module dcache_pf
   logic [LINE_W-1:0] xans_r_line_q   [NLD];
   logic [NLD-1:0]    xans_r_llc_q;
   logic [1:0]        xans_r_vcolor_q [NLD];
+  logic [UTAG_W-1:0] xans_r_utag_q   [NLD];
+  logic [NLD-1:0]    xans_r_utag_v_q;
 
   logic              pfi_r_v_q;
   logic [LINE_W-1:0] pfi_r_line_q;
@@ -100,6 +112,8 @@ module dcache_pf
   logic              push_r_v_q;
   logic [LINE_W-1:0] push_r_line_q;
   logic [1:0]        push_r_vcolor_q;
+  logic [UTAG_W-1:0] push_r_utag_q;
+  logic              push_r_utag_v_q;
   logic              ext_pf_r_v_q;
   logic [LINE_W-1:0] ext_pf_r_line_q;
 
@@ -107,6 +121,8 @@ module dcache_pf
   assign head_line    = q_line_q[q_head_q];
   assign head_llc     = 1'b0; // All L2-only prefetches route via ext_pf directly to l2_cache
   assign head_vcolor  = q_vcolor_q[q_head_q];
+  assign head_utag    = q_utag_q[q_head_q];
+  assign head_utag_v  = q_utag_v_q[q_head_q];
   assign ext_pf_valid = ext_pf_r_v_q;
   assign ext_pf_line  = ext_pf_r_line_q;
 
@@ -203,6 +219,8 @@ module dcache_pf
   logic [LINE_W-1:0] xa_p_line   [XAN];
   logic [XAN-1:0]    xa_p_llc;
   logic [1:0]        xa_p_vcolor [XAN];
+  logic [UTAG_W-1:0] xa_p_utag   [XAN];
+  logic [XAN-1:0]    xa_p_utag_v;
   logic [3:0]        xa_p_cnt;
   logic              xa_pop;
 
@@ -212,6 +230,8 @@ module dcache_pf
       xa_p_line[i]   = xa_line_q[i];
       xa_p_llc[i]    = xa_llc_q[i];
       xa_p_vcolor[i] = xa_vcolor_q[i];
+      xa_p_utag[i]   = xa_utag_q[i];
+      xa_p_utag_v[i] = xa_utag_v_q[i];
     end
     n = xa_cnt_q;
     for (int q = 0; q < NLD; q++) begin
@@ -219,6 +239,8 @@ module dcache_pf
         xa_p_line[n[2:0]]   = xans_r_line_q[q];
         xa_p_llc[n[2:0]]    = xans_r_llc_q[q];
         xa_p_vcolor[n[2:0]] = xans_r_vcolor_q[q];
+        xa_p_utag[n[2:0]]   = xans_r_utag_q[q];
+        xa_p_utag_v[n[2:0]] = xans_r_utag_v_q[q];
         n = n + 4'd1;
       end
     end
@@ -227,10 +249,11 @@ module dcache_pf
   end
 
   // ---------------- 2. Unified 3-channel arbitration (L1 reqq, L2 ext_pf, cross-page xq) ----------------
-  logic              next_push_v, next_ext_v, xq_push_v, xq_push_llc;
+  logic              next_push_v, next_push_utag_v, next_ext_v, xq_push_v, xq_push_llc;
   logic              xq_src_l1, xq_src_gen;
   logic [LINE_W-1:0] next_push_line, next_ext_line;
   logic [1:0]        next_push_vcolor;
+  logic [UTAG_W-1:0] next_push_utag;
   logic [38:0]       xq_push_va;
   logic [4:0]        xq_n_p;
 
@@ -245,21 +268,29 @@ module dcache_pf
     next_push_v      = 1'b0;
     next_push_line   = '0;
     next_push_vcolor = 2'd0;
+    next_push_utag   = '0;
+    next_push_utag_v = 1'b0;
     ts_l1_sp_win     = 1'b0;
     gen_l1_sp_win    = 1'b0;
     if (xa_pop && !xa_p_llc[0]) begin
       next_push_v      = 1'b1;
       next_push_line   = xa_p_line[0];
       next_push_vcolor = xa_p_vcolor[0];
+      next_push_utag   = xa_p_utag[0];
+      next_push_utag_v = xa_p_utag_v[0];
     end else if (ts_l1_v && ts_l1_same_page) begin
       next_push_v      = 1'b1;
       next_push_line   = ts_l1_sp_line;
       next_push_vcolor = ts_l1_vcolor;
+      next_push_utag   = dcache_utag_hash10(ts_l1_xp_va[38:14], eff_asid);
+      next_push_utag_v = 1'b1;
       ts_l1_sp_win     = 1'b1;
     end else if (gen_v && gen_same_page && !gen_llc) begin
       next_push_v      = 1'b1;
       next_push_line   = gen_sp_line;
       next_push_vcolor = gen_vcolor;
+      next_push_utag   = dcache_utag_hash10(gen_xp_va[38:14], eff_asid);
+      next_push_utag_v = 1'b1;
       gen_l1_sp_win    = 1'b1;
     end
 
@@ -450,6 +481,7 @@ module dcache_pf
       xq_cnt_q        <= '0;
       xa_cnt_q        <= '0;
       xans_r_v_q      <= '0;
+      xans_r_utag_v_q <= '0;
       pfi_r_v_q       <= 1'b0;
       pfi_r_line_q    <= '0;
       fill_r_v_q      <= 1'b0;
@@ -458,8 +490,12 @@ module dcache_pf
       push_r_v_q      <= 1'b0;
       push_r_line_q   <= '0;
       push_r_vcolor_q <= 2'd0;
+      push_r_utag_q   <= '0;
+      push_r_utag_v_q <= 1'b0;
       ext_pf_r_v_q    <= 1'b0;
       ext_pf_r_line_q <= '0;
+      xa_utag_v_q     <= '0;
+      q_utag_v_q      <= '0;
     end else begin
       cyc_q           <= cyc_q + 20'd1;
       q_head_q        <= head_d;
@@ -470,9 +506,11 @@ module dcache_pf
       pfi_r_line_q    <= s2_pf_alloc_line;
       xans_r_v_q      <= pf_xans_v;
       xans_r_llc_q    <= pf_xans_llc;
+      xans_r_utag_v_q <= pf_xans_utag_v;
       for (int q = 0; q < NLD; q++) begin
         xans_r_line_q[q]   <= pf_xans_line[q];
         xans_r_vcolor_q[q] <= pf_xans_vcolor[q];
+        xans_r_utag_q[q]   <= pf_xans_utag[q];
       end
       fill_r_v_q      <= fill_valid;
       fill_r_line_q   <= fill_line;
@@ -480,6 +518,8 @@ module dcache_pf
       push_r_v_q      <= next_push_v;
       push_r_line_q   <= next_push_line;
       push_r_vcolor_q <= next_push_vcolor;
+      push_r_utag_q   <= next_push_utag;
+      push_r_utag_v_q <= next_push_utag_v;
       ext_pf_r_v_q    <= next_ext_v;
       ext_pf_r_line_q <= next_ext_line;
 
@@ -495,6 +535,8 @@ module dcache_pf
           xa_line_q[i]   <= xa_p_line[i + 1];
           xa_llc_q[i]    <= xa_p_llc[i + 1];
           xa_vcolor_q[i] <= xa_p_vcolor[i + 1];
+          xa_utag_q[i]   <= xa_p_utag[i + 1];
+          xa_utag_v_q[i] <= xa_p_utag_v[i + 1];
         end
       end else begin
         xa_cnt_q <= xa_p_cnt;
@@ -502,6 +544,8 @@ module dcache_pf
           xa_line_q[i]   <= xa_p_line[i];
           xa_llc_q[i]    <= xa_p_llc[i];
           xa_vcolor_q[i] <= xa_p_vcolor[i];
+          xa_utag_q[i]   <= xa_p_utag[i];
+          xa_utag_v_q[i] <= xa_p_utag_v[i];
         end
       end
     end
@@ -509,6 +553,8 @@ module dcache_pf
       if (q_wr_en[e]) begin
         q_line_q[e]   <= push_r_line_q;
         q_vcolor_q[e] <= push_r_vcolor_q;
+        q_utag_q[e]   <= push_r_utag_q;
+        q_utag_v_q[e] <= push_r_utag_v_q;
       end
     end
   end

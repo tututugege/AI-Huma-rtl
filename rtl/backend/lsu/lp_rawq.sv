@@ -33,6 +33,9 @@ module lp_rawq
   // Registered L2a / RQ views & L2a CAM outcomes
   /* verilator lint_off UNUSEDSIGNAL */  // only relevant L2a / RQ fields read
   input  lp_pl12_t            pl12 [NLD],
+  input  logic [1:0]          l2_tlb [NLD],
+  input  logic [NLD-1:0]      l2_mmio,
+  input  logic [PA_BITS-1:0]  l2_paddr [NLD],
   input  logic [LQ-1:0]       pipe_st,
   input  lp_ldq_t             ldq_q [LQ],
   /* verilator lint_on UNUSEDSIGNAL */
@@ -137,7 +140,8 @@ module lp_rawq
       l_ix             = pl12[p].ldq;
       r_ix             = pl12[p].rawq_idx;
       alive_p          = pl12[p].v && pipe_st[l_ix] && (pl12[p].epoch == ldq_q[l_ix].epoch);
-      l2a_cam_fire[p]  = alive_p && (pl12[p].tlb == PL12_TLB_HIT) && !pl12[p].mmio;
+      // A1-v2: ZERO DTLB in l2a_cam_fire/owns_rawq/l2a_reuse; DTLB gates ONLY 1-bit next_v_r at FF D-pin!
+      l2a_cam_fire[p]  = alive_p && !pl12[p].ma;
       owns_raw         = pl12[p].rawq_v && q_q[r_ix].v &&
                          (q_q[r_ix].rob_idx  == pl12[p].rob_idx) &&
                          (q_q[r_ix].rob_flag == pl12[p].rob_flag);
@@ -160,8 +164,8 @@ module lp_rawq
       port_din[p] = '{
         rob_idx:     pl12[p].rob_idx,
         rob_flag:    pl12[p].rob_flag,
-        pa_h:        s3b_rawq_hash18(pl12[p].paddr),
-        bmask:       byte_mask8(pl12[p].paddr[2:0], pl12[p].func3),
+        pa_h:        s3b_rawq_hash18(l2_paddr[p]),
+        bmask:       byte_mask8(pl12[p].vaddr[2:0], pl12[p].func3),
         snap_idx:    pl12[p].snap_idx,
         snap_flag:   pl12[p].snap_flag,
         spec_lo_tag: cam_lo_tag[p],
@@ -320,14 +324,13 @@ module lp_rawq
   end
 
   // ---- Per-entry pure-FF pre-write payload mux + decoupled 1-bit valid update ----
-  // pre_wr_port[p] is 100% pure FF (no cam_unk dependency). When pre_wr_r == 1, either the slot is free
-  // (!q_q[r].v) or owned by port p (owns_rawq[p] && !owns_vio[p] && !port_kill[p]), so if cam_unk[p] == 0
-  // then next_v_r == 0 (invalid slot payload is unobservable). Thus cam_unk only drives 1-bit next_ent.v
-  // (2 gates), completely eliminating cam_unk fanout across the 65-bit payload & spec_lo_tag muxes.
-  logic [NLD-1:0] pre_wr_port;
+  // pre_wr_port[p] is 100% pure FF (no cam_unk or DTLB dependency). DTLB (tlb_ok_ff_d) and cam_unk only drive
+  // 1-bit next_ent.v at the FF D-pin (plus 2-XOR s3b_rawq_hash18 on l2_paddr -> pa_h D-pin).
+  logic [NLD-1:0] pre_wr_port, tlb_ok_ff_d;
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
       pre_wr_port[p] = l2a_cam_fire[p] && !owns_vio[p] && !port_kill[p];
+      tlb_ok_ff_d[p] = (l2_tlb[p] == PL12_TLB_HIT) && !l2_mmio[p];
     end
   end
 
@@ -351,7 +354,7 @@ module lp_rawq
       keep_base_r = !kill_exist[r] && q_q[r].v &&
                     (q_q[r].vio ? mdp_trn_keep[r]
                                 : (vio_new[r] || (d_raw_hi[r] ? unk_any : has_older_unk[q_q[r].snap_idx])));
-      next_v_r    = pre_wr_r ? |(pre_wr_oh & cam_unk) : keep_base_r;
+      next_v_r    = pre_wr_r ? |(pre_wr_oh & cam_unk & tlb_ok_ff_d) : keep_base_r;
 
       next_ent   = q_q[r];
       next_ent.v = next_v_r;
@@ -382,9 +385,9 @@ module lp_rawq
 `ifndef SYNTHESIS
   for (genvar p = 0; p < NLD; p++) begin : g_s3b_align_sva
     assert property (@(posedge clk) disable iff (!rst_n)
-      l2a_cam_fire[p] |-> !is_addr_misaligned(pl12[p].paddr[2:0], pl12[p].func3[1:0]))
+      (l2a_cam_fire[p] && tlb_ok_ff_d[p]) |-> !is_addr_misaligned(l2_paddr[p][2:0], pl12[p].func3[1:0]))
       else $error("lp_rawq: S3b natural-alignment violated on load port %0d pa=%h f3=%b",
-                  p, pl12[p].paddr, pl12[p].func3);
+                  p, l2_paddr[p], pl12[p].func3);
   end
 `endif
 

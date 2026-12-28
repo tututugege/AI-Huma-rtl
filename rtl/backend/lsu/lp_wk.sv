@@ -26,7 +26,7 @@ module lp_wk
   input  logic [SQ-1:0]       stq_data_v,
   input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
-  input  lp_sta_info_t        sta_info [NST],
+  input  lp_sta_info_t        sta_info [NSTA_EV],
   input  lp_std_t             sdw [NSD],
   output lp_wk_t              o
 );
@@ -55,7 +55,7 @@ module lp_wk
     b_ret     = |(blk_ret_oh & ret_pfx);
     // Mux the single matching STA broadcast view first (1 copy of stlf_confirm_pre_s per LDQ entry, zero 29b adders!)
     sel_sta = '0;
-    for (int k = 0; k < NST; k++) begin
+    for (int k = 0; k < NSTA_EV; k++) begin
       if (sta_info[k].v && (sta_info[k].stq == blk)) sel_sta = sta_info[k];
     end
     // Pure-FF alive_post[blk] (late b_ret always forces CF_REPLAY -> handled explicitly outside stlf_confirm_pre_s)

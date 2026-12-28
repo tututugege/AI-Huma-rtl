@@ -34,6 +34,7 @@ package ttg_cfg_pkg;
   localparam int DCACHE_STORE_PORTS = 1;
   localparam int DCACHE_SWB_ENTRIES = 4;
   localparam int DCACHE_SET_BITS = 8;
+  localparam int DCACHE_UTAG_BITS = 15;
   localparam int ARF_NUM = 32;
   localparam int PRF_NUM = 256;
   localparam int PRF_BANK_NUM = 4;

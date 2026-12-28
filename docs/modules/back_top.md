@@ -9,6 +9,8 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 顶层连线，叠加 Wave 9 `T3`）**：保留 Wave 9 `T3` 正向 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`；`back_top.sv` 由纯 FF CSR 生成 `eff_asid = ((csr_status_privilege != 2'd3) && (csr_status_satp[63:60] == 4'd8)) ? csr_status_satp[59:44] : 16'd0` 接入 `u_lsu`，并随 `dtlb2dc_ok[NLD]` / `dtlb2dc_pa[NLD]` / `dtlb2dc_eff_asid`、`lsu2dcache_load_ports_{pa_known,utag[14:0],utag_v,utag_byp}`、`lsu2dcache_store_ports_{utag[14:0],utag_v}`、`dcache2lsu_s3_resps_{valid,req_id,replay,verify_fail,utag_misp}`、`dcache2lsu_wb_fwd_*` 与 `pf_xans_{utag[14:0],utag_v}` 贯通至 `core_top` / `core_tile`（移除旧 C1 `lsu2dcache_load_ports_tlb_ok` 与 C2 `utag_misp`）。
+>
 > **2026-12-27 `rtl/w9-lsu-dtlb-t1t5`（Wave 9 `T3`：`u_lsu → u_dtlb` 正向 `lsu2mmu_req_is_pf` 替换回环连线）**：
 > - `back_top.sv` 删除 `u_dtlb ↔ u_lsu` 间的 `dtlb_walk_next_v`、`dtlb_walk_next_vpn`、`dtlb_pf_page_set`、`dtlb_pf_page_vpn` 4 条组合回环线网，改为单向传递 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`（`u_lsu.lsu2mmu_req_is_pf → u_dtlb.req_is_pf`），对外端口零改动。
 
@@ -239,6 +241,7 @@ RTL 与模型保持一致的细节（读模型时容易误判为 bug）：
 
 ## 10. 变更记录
 
+- 2026-12-28（`rtl/a1-l1d-utag-v2`，A1-v2 15-bit `utag` + Cycle-3 纯 FF 晚核验顶层连线）：在 Wave 9 `T3` 之上由纯 FF CSR 生成 `eff_asid`（M 态或非 Sv39 Bare 恒 0）接入 `u_lsu`，透传 `dtlb2dc_{ok,pa,eff_asid}`、15-bit `utag` 端口、`dcache2lsu_s3_resps_*` 与 `dcache2lsu_wb_fwd_*` 至 `core_top` / `core_tile`（移除 C1 `*_tlb_ok`）；经 `doc_lint=0`、`lint=0`/`0 VER-721`、`a1_utag_eq` 5/5+5/5 FI、`SBY` 12/12、`CEC` 36/36+13/13 FI、`fm_gate` **92/92（0 周期差）**、`act_gate` **174/174**、`linux26`（`PMU_CMP=1, SVA=1`）**26/26 PASS** 及 4C 12nm DC 验证。
 - 2026-12-27（`rtl/w9-lsu-dtlb-t1t5`，Wave 9 Track 1 `T3` 严格 0 周期跨接缝去回环）：`back_top.sv` 删除 `u_lsu <-> u_dtlb` 间 4 条组合回环线（`dtlb_walk_next_{v,vpn}`、`dtlb_pf_page_{set,vpn}`），替换为正向 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`（对外端口零改动）；经 `doc_lint=0`、`lint=0`、`fm_gate` **92/92 PASS（0 周期差）**、`linux26`（`PMU_CMP=1, SVA=1`）**26/26 PASS** 及 12nm 商用工艺 4C DC A/B 验证（`tlb_mmu` WNS `0.00 ns MET` / 0 违例、`lsu` REG2REG `+130 ps` / IO `+150 ps`）。
 - 2026-12-27（`rtl/fix-fp-bank-arb-rr`，严格 0-cycle 跨接缝时序修复）：`iss_rr_reg.sv` 彻底删除 `prf_fp_bank_arb`、9 路 `wb_fp_d_*`、`fdiv_byp_next_*` 端口及全部 `239` 个 FP 触发器（ISS 级 0 FP 逻辑，`u_iss_rr` 面积 `−34.4%`）；`back_top.sv` 删除 `g_wb_fp_d`、`ttg_rob_younger` 引入与 5 条 `rr_fp_*` 总线，将纯 FF `exu_fdiv_byp_next_{v,preg}` 从 `u_exu` 直连 `u_prf`（与 `u_prf` 160-bit `fp_byp_mask_q` 配合净省 `−79` 架构 FF）；12nm 商用工艺 4C DC `u_isu+u_iss_rr+u_prf` 接缝 WNS **`+62.4 ps`（`−0.2940 → −0.2316 ns`）**、TNS **`−30.0%`**、DRC **`3/0 → 0/0`**、`u_iss_rr/fp_*` `0/100`；`fp_arb_rr_eq` 200k×2+4/4 FI、`lint 0`、`fm_gate 92/92 (0 diff)`、`linux26 26/26`。
 - 2026-12-26（`rtl/s6a-prf96-rtl`，S6a 位分段窄值 INT PRF）：`back_top.sv` 在 `FLUSH_REG` 新增 10 FF `rob_flush_{keep_head,head_idx,head_flag}_q` 保护正常提交的冲刷类队头指令 `Hi` 槽，并互联 `u_prf <-> u_ren`（`prf2ren_hi_{low,ge}`、`ren2prf_reclaim_{valid,preg}`）与 `u_prf <-> u_rob`（`rob_bcast_head_tag_{idx,flag}`、`prf2rob_hi_ovf_vio`），对外端口不变。

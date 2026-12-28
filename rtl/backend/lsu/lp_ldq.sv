@@ -33,6 +33,10 @@ module lp_ldq
   input  logic [31:0]         dcl_req_id [NLD],
   input  logic [XLEN_BITS-1:0] dcl_data [NLD],
   input  logic [1:0]          dcl_replay [NLD],
+  input  lp_c3_act_t          c3_act [LQ],
+  input  logic [NLD-1:0]      dcl_wbf_valid,
+  input  logic [31:0]         dcl_wbf_req_id [NLD],
+  input  logic [XLEN_BITS-1:0] dcl_wbf_data [NLD],
   input  logic [NLD-1:0]      rs_busy,
   // P5 write-back
   input  logic [LQ-1:0]       wb_go,
@@ -51,7 +55,6 @@ module lp_ldq
   input  lp_l1in_t            l1 [NLD],
   input  lp_tl_t              tl_l [NLD],
   input  logic [NLD-1:0]      l1_launch_pre,
-  input  logic [NLD-1:0]      l1_tlb_ok,
   // P9 MMIO issue
   input  logic                rb_hi_valid,
   input  logic [ROBW-1:0]     rb_hi_rob_idx,
@@ -69,7 +72,7 @@ module lp_ldq
   input  logic [SQ-1:0]       stq_data_v,
   input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
-  input  lp_sta_info_t        sta_info [NST],
+  input  lp_sta_info_t        sta_info [NSTA_EV],
   input  lp_std_t             sdw [NSD],
   input  logic                fill_v,
   input  logic [LINEW-1:0]    fill_line,
@@ -83,6 +86,7 @@ module lp_ldq
   output logic [XLEN_BITS-1:0] res_v [LQ],
   output logic [LQ-1:0]       pipe_st,
   output logic [LQ-1:0]       dcw_st,
+  output logic [LQ-1:0]       rpw_st,
   output logic [LQ-1:0]       wb3_st,
   output logic [LQ-1:0]       wbp_st,
   output logic [LQ-1:0]       kill_cur,
@@ -292,11 +296,12 @@ module lp_ldq
 
   for (genvar e = 0; e < LQ; e++) begin : g_e
     logic                 l2_v, l2_is_b, rs_v, rs_hit_e, rs_busy_e, ag_we_e;
-    logic [EPW-1:0]       l2_ep, rs_ep;
+    logic                 wbf_v;
+    logic [EPW-1:0]       l2_ep, rs_ep, wbf_ep;
     lp_l2dec_t            l2_dec_e;
     logic [XLEN_BITS-1:0] l2_fwd_data_e;
     logic [1:0]           rs_rep_e;
-    logic [XLEN_BITS-1:0] rs_raw_e;
+    logic [XLEN_BITS-1:0] rs_raw_e, wbf_raw_e;
     logic [NLD-1:0]       tl_tgt, l1_tgt;
     logic                 sp_we, sp_unk, sp_mdp_blk;
     logic [RAWQW-1:0]     sp_rawq_slot;
@@ -304,31 +309,34 @@ module lp_ldq
     lp_ldmeta_t           ag_m_e;
 
     always_comb begin
-      l2_v         = 1'b0;
-      l2_is_b      = 1'b0;
-      l2_ep        = '0;
-      l2_dec_e     = '0;
-      l2_fwd_data_e = '0;
-      rs_v         = 1'b0;
-      rs_ep        = '0;
-      rs_hit_e     = 1'b0;
-      rs_busy_e    = 1'b0;
-      rs_rep_e     = '0;
-      rs_raw_e     = '0;
-      sp_we        = 1'b0;
-      sp_unk       = 1'b0;
-      sp_mdp_blk   = 1'b0;
-      sp_rawq_slot = '0;
-      ag_we_e      = 1'b0;
-      ag_s_e       = '0;
-      ag_m_e       = '0;
+      l2_v           = 1'b0;
+      l2_is_b        = 1'b0;
+      l2_ep          = '0;
+      l2_dec_e       = '0;
+      l2_fwd_data_e  = '0;
+      rs_v           = 1'b0;
+      rs_ep          = '0;
+      rs_hit_e       = 1'b0;
+      rs_busy_e      = 1'b0;
+      rs_rep_e       = '0;
+      rs_raw_e       = '0;
+      wbf_v          = 1'b0;
+      wbf_ep         = '0;
+      wbf_raw_e      = '0;
+      sp_we          = 1'b0;
+      sp_unk         = 1'b0;
+      sp_mdp_blk     = 1'b0;
+      sp_rawq_slot   = '0;
+      ag_we_e        = 1'b0;
+      ag_s_e         = '0;
+      ag_m_e         = '0;
       for (int p = 0; p < NLD; p++) begin
-        // W7-B2: for non-replay loads (!l1[p].replay), l1[p].ldq == ag_rq[p], so direct ag_rq_oh[p][e] bypasses
-        // the ag_rq -> lp_l1 -> 5-bit comparator round-trip on tl_tgt/l1_tgt.
-        logic l1_match_p;
-        l1_match_p = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
-        tl_tgt[p]  = l1[p].v && l1[p].need_tlb && l1_match_p;
-        l1_tgt[p]  = l1[p].v && l1_match_p;
+        logic l1_match_p, pl12_live_p;
+        l1_match_p  = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
+        pl12_live_p = pl12[p].v && (pl12[p].ldq == LQW'(e)) && pipe_st[e] && (pl12[p].epoch == q_o[e].epoch);
+        // A1-v2: DTLB updates happen in Cycle 2 on registered pl12[p], decoupled from Cycle-1 l1[p]
+        tl_tgt[p]   = pl12_live_p && (pl12[p].need_tlb || pl12[p].ma);
+        l1_tgt[p]   = l1[p].v && l1_match_p;
         if (ag_rq_oh[p][e]) begin
           ag_we_e = 1'b1;
           ag_s_e  = agl[p];
@@ -356,12 +364,18 @@ module lp_ldq
         // dcl_req_id carries {epoch[3:0], 6'(rq_idx)} using LMW = LDQ_IDX_WIDTH = 6
         if (dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] == LMW'(e)) &&
             (dcl_req_id[p][LMW +: EPW] == q_o[e].epoch)) begin
-          rs_v      = 1'b1;
-          rs_ep     = dcl_req_id[p][LMW +: EPW];
-          rs_hit_e  = (dcl_replay[p] == REPLAY_HIT);
-          rs_rep_e  = dcl_replay[p];
-          rs_raw_e  = dcl_data[p];
-          rs_busy_e = rs_busy[p];
+          rs_v           = 1'b1;
+          rs_ep          = dcl_req_id[p][LMW +: EPW];
+          rs_hit_e       = (dcl_replay[p] == REPLAY_HIT);
+          rs_rep_e       = dcl_replay[p];
+          rs_raw_e       = dcl_data[p];
+          rs_busy_e      = rs_busy[p];
+        end
+        if (dcl_wbf_valid[p] && !dcl_wbf_req_id[p][31] && (dcl_wbf_req_id[p][LMW-1:0] == LMW'(e)) &&
+            (dcl_wbf_req_id[p][LMW +: EPW] == q_o[e].epoch)) begin
+          wbf_v     = 1'b1;
+          wbf_ep    = dcl_wbf_req_id[p][LMW +: EPW];
+          wbf_raw_e = dcl_wbf_data[p];
         end
       end
     end
@@ -371,9 +385,11 @@ module lp_ldq
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),
       .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e), .l2_fwd_data(l2_fwd_data_e),
-      .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e), .rs_raw(rs_raw_e), .rs_busy(rs_busy_e),
+      .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e),
+      .rs_raw(rs_raw_e), .rs_busy(rs_busy_e), .c3_act(c3_act[e]),
+      .wbf_v(wbf_v), .wbf_ep(wbf_ep), .wbf_raw(wbf_raw_e),
       .wb_go(wb_go[e]), .pipe_st(pipe_st[e]),
-      .dcw_st(dcw_st[e]), .wb3_st(wb3_st[e]), .wbp_st(wbp_st[e]),
+      .dcw_st(dcw_st[e]), .rpw_st(rpw_st[e]), .wb3_st(wb3_st[e]), .wbp_st(wbp_st[e]),
       .res_v(res_v[e]),
       .sp_we(sp_we), .sp_unk(sp_unk), .sp_mdp_blk(sp_mdp_blk), .sp_rawq_slot(sp_rawq_slot),
       .fb_new_v(fb_new_v[e]), .fb_new_hit(fb_new_hit[e]),
@@ -382,7 +398,7 @@ module lp_ldq
       .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
       .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag(stq_head_tag), .unc_busy(unc_busy),
       .mmw_ok(mmw_ok[e]), .mi_pick(mi_oh[e]),
-      .l1_tgt(l1_tgt), .l1_launch_pre(l1_launch_pre), .l1_tlb_ok(l1_tlb_ok), .kill_cur(kill_cur[e]),
+      .l1_tgt(l1_tgt), .l1_launch_pre(l1_launch_pre), .kill_cur(kill_cur[e]),
       .head_tag(head_tag), .ev_sta(ev_sta), .ev_data(ev_data), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
       .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
       .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),

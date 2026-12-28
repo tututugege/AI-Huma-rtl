@@ -46,6 +46,20 @@ module lp_amo
   input  logic [EPW-1:0]        dcl_req_id0_ep,
   input  logic [XLEN_BITS-1:0]  dcl_data0,
   input  logic [1:0]            dcl_replay0,
+  // A1-v2: Cycle-3 pure-FF PA verification sideband on port 0
+  input  logic                  dcl_s3_valid0,
+  input  logic                  dcl_s3_id0_is_pf,
+  input  logic [LMW-1:0]        dcl_s3_id0_idx,
+  input  logic [EPW-1:0]        dcl_s3_id0_ep,
+  input  logic [1:0]            dcl_s3_replay0,
+  input  logic                  dcl_s3_verify_fail0,
+  input  logic                  dcl_s3_wb_fwd0,
+  // A1-v2: Cycle-4 registered WriteBuffer / fr_word forwarding sideband on port 0
+  input  logic                  dcl_wbf_valid0,
+  input  logic                  dcl_wbf_id0_is_pf,
+  input  logic [LMW-1:0]        dcl_wbf_id0_idx,
+  input  logic [EPW-1:0]        dcl_wbf_id0_ep,
+  input  logic [XLEN_BITS-1:0]  dcl_wbf_data0,
   input  logic                  fill_valid,
   input  logic [LINEW-1:0]      fill_line,
   // Uncached MMIO unit handshake
@@ -106,6 +120,7 @@ module lp_amo
   logic                 amo_rs2_v_q;
   logic [XLEN_BITS-1:0] amo_rs2_q;
   logic [XLEN_BITS-1:0] amo_old_q;
+  logic [XLEN_BITS-1:0] amo_c2_data_q;
   logic [EPW-1:0]       amo_ep_q;
   logic [RWW-1:0]       amo_rwait_q;
   logic [1:0]           amo_rtype_q;
@@ -137,8 +152,8 @@ module lp_amo
 
   // ---- DCache load port 0 launch & response matching ----
   logic [EPW-1:0]       amo_ep_next;
-  logic                 dcl_resp_hit, dcl_resp_ok, dcl_resp_rep;
-  logic [XLEN_BITS-1:0] dcl_old_val, mmio_old_val;
+  logic                 dcl_resp_hit, dcl_resp_ok, dcl_resp_rep, dcl_s3_hit, dcl_wbf_hit;
+  logic [XLEN_BITS-1:0] dcl_s3_old_val, dcl_wbf_old_val, mmio_old_val;
   logic                 fill_hit_w, fill_full_w;
 
   assign amo_want_dcl0 = (amo_st_q == AMO_RD) && !amo_mmio_q && (amo_rwait_q == '0);
@@ -148,12 +163,17 @@ module lp_amo
   assign amo_dc_va     = amo_vaddr_q[38:0];
   assign amo_dc_id     = 31'({amo_ep_next, LMW'(63)});
 
-  assign dcl_resp_hit  = (amo_st_q == AMO_RD_WAIT) && !amo_mmio_q && dcl_valid0 && !dcl_req_id0_is_pf &&
-                         (dcl_req_id0_idx == LMW'(63)) && (dcl_req_id0_ep == amo_ep_q);
-  assign dcl_resp_ok   = dcl_resp_hit && (dcl_replay0 == REPLAY_HIT);
-  assign dcl_resp_rep  = dcl_resp_hit && (dcl_replay0 != REPLAY_HIT);
-  assign dcl_old_val   = extract_data(dcl_data0, amo_paddr_q[OW-1:0], amo_is_w_q ? 3'd2 : 3'd3);
-  assign mmio_old_val  = amo_is_w_q ? {{32{periph_rdata[31]}}, periph_rdata[31:0]} : periph_rdata;
+  assign dcl_resp_hit    = (amo_st_q == AMO_RD_WAIT) && !amo_mmio_q && dcl_valid0 && !dcl_req_id0_is_pf &&
+                           (dcl_req_id0_idx == LMW'(63)) && (dcl_req_id0_ep == amo_ep_q);
+  assign dcl_resp_ok     = dcl_resp_hit && (dcl_replay0 == REPLAY_HIT);
+  assign dcl_resp_rep    = dcl_resp_hit && (dcl_replay0 != REPLAY_HIT);
+  assign dcl_s3_hit      = (amo_st_q == AMO_RD_WAIT) && !amo_mmio_q && dcl_s3_valid0 && !dcl_s3_id0_is_pf &&
+                           (dcl_s3_id0_idx == LMW'(63)) && (dcl_s3_id0_ep == amo_ep_q);
+  assign dcl_wbf_hit     = (amo_st_q == AMO_RD_WAIT) && !amo_mmio_q && dcl_wbf_valid0 && !dcl_wbf_id0_is_pf &&
+                           (dcl_wbf_id0_idx == LMW'(63)) && (dcl_wbf_id0_ep == amo_ep_q);
+  assign dcl_s3_old_val  = extract_data(amo_c2_data_q, amo_paddr_q[OW-1:0], amo_is_w_q ? 3'd2 : 3'd3);
+  assign dcl_wbf_old_val = extract_data(dcl_wbf_data0, amo_paddr_q[OW-1:0], amo_is_w_q ? 3'd2 : 3'd3);
+  assign mmio_old_val    = amo_is_w_q ? {{32{periph_rdata[31]}}, periph_rdata[31:0]} : periph_rdata;
 
   assign fill_hit_w    = fill_valid && (amo_rtype_q == REPLAY_MSHR_HIT) &&
                          (amo_paddr_q[PA_BITS-1:DCACHE_OFFSET_BITS] == fill_line);
@@ -226,6 +246,7 @@ module lp_amo
       amo_rs2_v_q    <= 1'b0;
       amo_rs2_q      <= '0;
       amo_old_q      <= '0;
+      amo_c2_data_q  <= '0;
       amo_ep_q       <= '0;
       amo_rwait_q    <= '0;
       amo_rtype_q    <= 2'd0;
@@ -294,12 +315,25 @@ module lp_amo
         AMO_RD_WAIT: begin
           if (!amo_mmio_q) begin
             if (dcl_resp_ok) begin
-              amo_old_q <= dcl_old_val;
-              amo_st_q  <= AMO_COMP;
+              // A1-v2: latch raw Cycle-2 word; Cycle-3 dcl_s3_hit confirms PA hit before AMO_COMP
+              amo_c2_data_q <= dcl_data0;
             end else if (dcl_resp_rep) begin
               amo_rtype_q <= dcl_replay0;
               amo_rwait_q <= replay_wait(dcl_replay0);
               amo_st_q    <= AMO_RD;
+            end
+            if (dcl_s3_hit) begin
+              if (!dcl_s3_verify_fail0) begin
+                amo_old_q <= dcl_s3_old_val;
+                amo_st_q  <= AMO_COMP;
+              end else if (!dcl_s3_wb_fwd0) begin
+                amo_rtype_q <= dcl_s3_replay0;
+                amo_rwait_q <= replay_wait(dcl_s3_replay0);
+                amo_st_q    <= AMO_RD;
+              end
+            end else if (dcl_wbf_hit) begin
+              amo_old_q <= dcl_wbf_old_val;
+              amo_st_q  <= AMO_COMP;
             end
           end else if (mmio_amo_resp) begin
             amo_old_q <= mmio_old_val;

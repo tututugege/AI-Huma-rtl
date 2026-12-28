@@ -9,6 +9,7 @@ module lsu
 (
   input  logic clk,
   input  logic rst_n,
+  input  logic [15:0] eff_asid,
   input  logic [COMMIT_WIDTH-1:0] rob_commit_valid,
   input  logic [4:0] rob_commit_uop_type [COMMIT_WIDTH],
   input  logic [4:0] rob_commit_uop_amo_op [COMMIT_WIDTH],
@@ -56,6 +57,16 @@ module lsu
   input  logic [31:0] dcache2lsu_load_resps_req_id [LSU_LDU_COUNT],
   input  logic [XLEN_BITS-1:0] dcache2lsu_load_resps_data [LSU_LDU_COUNT],
   input  logic [1:0] dcache2lsu_load_resps_replay [LSU_LDU_COUNT],
+  input  logic dcache2lsu_s3_resps_valid [LSU_LDU_COUNT],
+  input  logic [31:0] dcache2lsu_s3_resps_req_id [LSU_LDU_COUNT],
+  input  logic [1:0] dcache2lsu_s3_resps_replay [LSU_LDU_COUNT],
+  input  logic dcache2lsu_s3_resps_verify_fail [LSU_LDU_COUNT],
+  input  logic dcache2lsu_s3_resps_utag_misp [LSU_LDU_COUNT],
+  input  logic dcache2lsu_s3_resps_wb_fwd [LSU_LDU_COUNT],
+  input  logic dcache2lsu_s3_resps_tlb_cancel [LSU_LDU_COUNT],
+  input  logic dcache2lsu_wb_fwd_valid [LSU_LDU_COUNT],
+  input  logic [31:0] dcache2lsu_wb_fwd_req_id [LSU_LDU_COUNT],
+  input  logic [XLEN_BITS-1:0] dcache2lsu_wb_fwd_data [LSU_LDU_COUNT],
   input  logic dcache2lsu_store_resps_valid [DCACHE_STORE_PORTS],
   input  logic [31:0] dcache2lsu_store_resps_req_id [DCACHE_STORE_PORTS],
   input  logic [1:0] dcache2lsu_store_resps_replay [DCACHE_STORE_PORTS],
@@ -113,18 +124,26 @@ module lsu
   output logic [XLEN_BITS-1:0] peripheral_req_mmio_wdata,
   output logic [2:0] peripheral_req_mmio_func3,
   output logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT],
-  output logic lsu2dcache_load_ports_tlb_ok [LSU_LDU_COUNT],
+  output logic lsu2dcache_load_ports_pa_known [LSU_LDU_COUNT],
   output logic [PA_BITS-1:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT],
   output logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT],
   output logic lsu2dcache_load_ports_replay [LSU_LDU_COUNT],
   output logic [31:0] lsu2dcache_load_ports_pc [LSU_LDU_COUNT],
   output logic [38:0] lsu2dcache_load_ports_va [LSU_LDU_COUNT],
+  output logic [UTAGW-1:0] lsu2dcache_load_ports_utag [LSU_LDU_COUNT],
+  output logic lsu2dcache_load_ports_utag_v [LSU_LDU_COUNT],
+  output logic lsu2dcache_load_ports_utag_byp [LSU_LDU_COUNT],
   output logic lsu2dcache_store_ports_valid [DCACHE_STORE_PORTS],
   output logic [PA_BITS-1:0] lsu2dcache_store_ports_addr [DCACHE_STORE_PORTS],
   output logic [1:0] lsu2dcache_store_ports_vcolor [DCACHE_STORE_PORTS],
   output logic [DST_DATA_W-1:0] lsu2dcache_store_ports_data [DCACHE_STORE_PORTS],
   output logic [DST_STRB_W-1:0] lsu2dcache_store_ports_strb [DCACHE_STORE_PORTS],
   output logic [5:0] lsu2dcache_store_ports_req_id [DCACHE_STORE_PORTS],
+  output logic [UTAGW-1:0] lsu2dcache_store_ports_utag [DCACHE_STORE_PORTS],
+  output logic lsu2dcache_store_ports_utag_v [DCACHE_STORE_PORTS],
+  output logic dtlb2dc_ok [LSU_LDU_COUNT],
+  output logic [PA_BITS-1:0] dtlb2dc_pa [LSU_LDU_COUNT],
+  output logic [15:0] dtlb2dc_eff_asid,
   output logic [LSU_AGU_COUNT-1:0] lsu2mmu_req_valid,
   output logic [XLEN_BITS-1:0] lsu2mmu_req_vaddr [LSU_AGU_COUNT],
   output logic [5:0] lsu2mmu_req_entry_idx [LSU_AGU_COUNT],
@@ -137,7 +156,9 @@ module lsu
   output logic [LSU_LDU_COUNT-1:0] pf_xans_v,
   output logic [PA_LINE_BITS-1:0] pf_xans_line [LSU_LDU_COUNT],
   output logic [LSU_LDU_COUNT-1:0] pf_xans_llc,
-  output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT]
+  output logic [1:0] pf_xans_vcolor [LSU_LDU_COUNT],
+  output logic [UTAGW-1:0] pf_xans_utag [LSU_LDU_COUNT],
+  output logic [LSU_LDU_COUNT-1:0] pf_xans_utag_v
 `ifdef RVFI
 `ifndef SYNTHESIS
   ,
@@ -155,7 +176,8 @@ module lsu
   lp_agu_ld_t   agl [NLD];
   lp_agu_st_t   ags [NST];
   logic [NCM-1:0] cm_valid_w;
-  logic [NLD-1:0] dcl_valid_w, ld_rbusy_w;
+  logic [NLD-1:0] dcl_valid_w, dcl_wbf_valid_w, ld_rbusy_w;
+  logic [NLD-1:0] dcl_s3_valid_w, dcl_s3_verify_fail_w, dcl_s3_utag_misp_w, dcl_s3_wb_fwd_w, dcl_s3_tlb_cancel_w;
   logic [NST_DC-1:0] dcs_valid_w, st_rbusy_w;
 
   always_comb begin
@@ -196,9 +218,15 @@ module lsu
       agl[i].func3    = exe2lsu_agu[i].func3;
       agl[i].snap_idx = exe2lsu_agu[i].stq_idx;
       agl[i].snap_flag = exe2lsu_agu[i].stq_flag;
-      agl[i].lr       = exe2lsu_agu[i].is_atomic && (exe2lsu_agu[i].amo_op == AMO_LR);
-      dcl_valid_w[i]  = dcache2lsu_load_resps_valid[i];
-      ld_rbusy_w[i]   = dcache2lsu_load_retry_busy[i];
+      agl[i].lr               = exe2lsu_agu[i].is_atomic && (exe2lsu_agu[i].amo_op == AMO_LR);
+      dcl_valid_w[i]          = dcache2lsu_load_resps_valid[i];
+      dcl_s3_valid_w[i]       = dcache2lsu_s3_resps_valid[i];
+      dcl_s3_verify_fail_w[i] = dcache2lsu_s3_resps_verify_fail[i];
+      dcl_s3_utag_misp_w[i]   = dcache2lsu_s3_resps_utag_misp[i];
+      dcl_s3_wb_fwd_w[i]      = dcache2lsu_s3_resps_wb_fwd[i];
+      dcl_s3_tlb_cancel_w[i]  = dcache2lsu_s3_resps_tlb_cancel[i];
+      dcl_wbf_valid_w[i]      = dcache2lsu_wb_fwd_valid[i];
+      ld_rbusy_w[i]           = dcache2lsu_load_retry_busy[i];
     end
     for (int k = 0; k < NST; k++) begin
       logic [2:0] p;
@@ -223,12 +251,13 @@ module lsu
   end
 
   logic [XLEN_BITS-1:0] sta_vaddr_w [NST];
-  logic [NLD-1:0] dcl_req_valid_w, dcl_req_tlb_ok_w, dcl_req_replay_w;
-  logic [NST_DC-1:0] dcs_req_valid_w;
+  logic [NLD-1:0] dcl_req_valid_w, dcl_req_pa_known_w, dcl_req_replay_w;
+  logic [NLD-1:0] dcl_req_utag_v_w, dcl_req_utag_byp_w, dtlb2dc_ok_w;
+  logic [NST_DC-1:0] dcs_req_valid_w, dcs_req_utag_v_w;
   lp_vio_req_t    vio_req_w [NST];
 
   lp_core u_core (
-    .clk(clk), .rst_n(rst_n),
+    .clk(clk), .rst_n(rst_n), .eff_asid(eff_asid),
     .cm_valid(cm_valid_w), .cm_type(rob_commit_uop_type), .cm_amo_op(rob_commit_uop_amo_op),
     .cm_stq_idx(rob_commit_uop_stq_idx),
     .cm_rob_idx(rob_commit_uop_rob_idx), .cm_rob_flag(rob_commit_uop_rob_flag),
@@ -244,7 +273,13 @@ module lsu
     .periph_is_mmio(peripheral_resp_is_mmio), .periph_rdata(peripheral_resp_mmio_rdata),
     .periph_ready(peripheral_resp_ready),
     .dcl_valid(dcl_valid_w), .dcl_req_id(dcache2lsu_load_resps_req_id), .dcl_data(dcache2lsu_load_resps_data),
-    .dcl_replay(dcache2lsu_load_resps_replay), .dcs_valid(dcs_valid_w), .dcs_req_id(dcache2lsu_store_resps_req_id),
+    .dcl_replay(dcache2lsu_load_resps_replay),
+    .dcl_s3_valid(dcl_s3_valid_w), .dcl_s3_req_id(dcache2lsu_s3_resps_req_id),
+    .dcl_s3_replay(dcache2lsu_s3_resps_replay), .dcl_s3_verify_fail(dcl_s3_verify_fail_w),
+    .dcl_s3_utag_misp(dcl_s3_utag_misp_w), .dcl_s3_wb_fwd(dcl_s3_wb_fwd_w),
+    .dcl_s3_tlb_cancel(dcl_s3_tlb_cancel_w),
+    .dcl_wbf_valid(dcl_wbf_valid_w), .dcl_wbf_req_id(dcache2lsu_wb_fwd_req_id), .dcl_wbf_data(dcache2lsu_wb_fwd_data),
+    .dcs_valid(dcs_valid_w), .dcs_req_id(dcache2lsu_store_resps_req_id),
     .dcs_replay(dcache2lsu_store_resps_replay), .fill_valid(dcache2lsu_mshr_fill),
     .fill_line(dcache2lsu_mshr_fill_line), .ld_retry_busy(ld_rbusy_w), .st_retry_busy(st_rbusy_w),
     .mmu_valid(mmu2lsu_resp_valid), .mmu_paddr(mmu2lsu_resp_paddr),
@@ -274,18 +309,21 @@ module lsu
     .sta_ma(lsu2exe_sta_wb_uop_misalign_store),
     .per_is_mmio(peripheral_req_is_mmio), .per_wen(peripheral_req_wen), .per_addr(peripheral_req_mmio_addr),
     .per_wdata(peripheral_req_mmio_wdata), .per_func3(peripheral_req_mmio_func3),
-    .dcl_req_valid(dcl_req_valid_w), .dcl_req_tlb_ok(dcl_req_tlb_ok_w), .dcl_req_replay(dcl_req_replay_w),
+    .dcl_req_valid(dcl_req_valid_w), .dcl_req_pa_known(dcl_req_pa_known_w), .dcl_req_replay(dcl_req_replay_w),
     .dcl_req_addr(lsu2dcache_load_ports_addr),
     .dcl_req_pc(lsu2dcache_load_ports_pc), .dcl_req_va(lsu2dcache_load_ports_va),
     .dcl_req_id_o(lsu2dcache_load_ports_req_id),
+    .dcl_req_utag(lsu2dcache_load_ports_utag), .dcl_req_utag_v(dcl_req_utag_v_w), .dcl_req_utag_byp(dcl_req_utag_byp_w),
     .dcs_req_valid(dcs_req_valid_w), .dcs_req_addr(lsu2dcache_store_ports_addr),
     .dcs_req_vcolor(lsu2dcache_store_ports_vcolor), .dcs_req_data(lsu2dcache_store_ports_data),
     .dcs_req_strb(lsu2dcache_store_ports_strb),
     .dcs_req_id_o(lsu2dcache_store_ports_req_id),
+    .dcs_req_utag(lsu2dcache_store_ports_utag), .dcs_req_utag_v(dcs_req_utag_v_w),
+    .dtlb2dc_ok(dtlb2dc_ok_w), .dtlb2dc_pa(dtlb2dc_pa), .dtlb2dc_eff_asid(dtlb2dc_eff_asid),
     .mmu_req_valid(lsu2mmu_req_valid), .mmu_req_vaddr(lsu2mmu_req_vaddr), .mmu_req_idx(lsu2mmu_req_entry_idx),
     .mmu_req_st(lsu2mmu_req_is_store), .mmu_req_is_pf(lsu2mmu_req_is_pf),
     .pf_xq_v, .pf_xq_va, .pf_xq_llc,
-    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor
+    .pf_xq_pop, .pf_xans_v, .pf_xans_line, .pf_xans_llc, .pf_xans_vcolor, .pf_xans_utag, .pf_xans_utag_v
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,
@@ -295,12 +333,16 @@ module lsu
   );
 
   for (genvar i = 0; i < NLD; i++) begin : g_dcl
-    assign lsu2dcache_load_ports_valid[i] = dcl_req_valid_w[i];
-    assign lsu2dcache_load_ports_tlb_ok[i] = dcl_req_tlb_ok_w[i];
-    assign lsu2dcache_load_ports_replay[i] = dcl_req_replay_w[i];
+    assign lsu2dcache_load_ports_valid[i]    = dcl_req_valid_w[i];
+    assign lsu2dcache_load_ports_pa_known[i] = dcl_req_pa_known_w[i];
+    assign lsu2dcache_load_ports_replay[i]   = dcl_req_replay_w[i];
+    assign lsu2dcache_load_ports_utag_v[i]   = dcl_req_utag_v_w[i];
+    assign lsu2dcache_load_ports_utag_byp[i] = dcl_req_utag_byp_w[i];
+    assign dtlb2dc_ok[i]                     = dtlb2dc_ok_w[i];
   end
   for (genvar i = 0; i < NST_DC; i++) begin : g_dcs_req
-    assign lsu2dcache_store_ports_valid[i] = dcs_req_valid_w[i];
+    assign lsu2dcache_store_ports_valid[i]  = dcs_req_valid_w[i];
+    assign lsu2dcache_store_ports_utag_v[i] = dcs_req_utag_v_w[i];
   end
   for (genvar i = 0; i < NST; i++) begin : g_dcs
     assign lsu2exe_sta_wb_uop_diag_val[i] = sta_vaddr_w[i];

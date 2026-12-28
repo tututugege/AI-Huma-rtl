@@ -5,13 +5,16 @@
 // with zero combinational dependency on dcache_resp. Launches speculative parallel MASTER_PTW_R L2 reads
 // on PTW step 0 with pure-FF AXI AR gating.
 module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
-  input  logic                      lsu_load_valid   [NLD],
-  input  logic                      lsu_load_tlb_ok  [NLD],
-  input  logic [PA_BITS-1:0]        lsu_load_addr    [NLD],
-  input  logic [LD_ID_W-1:0]        lsu_load_req_id  [NLD],
-  input  logic                      lsu_load_replay  [NLD],
-  input  logic [31:0]               lsu_load_pc      [NLD],
-  input  logic [38:0]               lsu_load_va      [NLD],
+  input  logic                      lsu_load_valid    [NLD],
+  input  logic                      lsu_load_pa_known [NLD],
+  input  logic [PA_BITS-1:0]        lsu_load_addr     [NLD],
+  input  logic [LD_ID_W-1:0]        lsu_load_req_id   [NLD],
+  input  logic                      lsu_load_replay   [NLD],
+  input  logic [31:0]               lsu_load_pc       [NLD],
+  input  logic [38:0]               lsu_load_va       [NLD],
+  input  logic [DCACHE_UTAG_BITS-1:0] lsu_load_utag   [NLD],
+  input  logic                      lsu_load_utag_v   [NLD],
+  input  logic                      lsu_load_utag_byp [NLD],
   input  logic                      icache_req_valid,
   input  logic [PA_BITS-1:0]        icache_req_addr,
   input  logic                      walk_req_valid,
@@ -50,13 +53,16 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   input  logic [PA_BITS-1:0]        resp_ptw_l2_start_addr,
   input  logic [RT_ID_W-1:0]        resp_ptw_l2_start_id,
   // Outputs to DCache
-  output logic                      dcache_load_valid  [NLD],
-  output logic                      dcache_load_tlb_ok [NLD],
-  output logic [PA_BITS-1:0]        dcache_load_addr   [NLD],
-  output logic [31:0]               dcache_load_req_id [NLD],
-  output logic                      dcache_load_replay [NLD],
-  output logic [31:0]               dcache_load_pc     [NLD],
-  output logic [38:0]               dcache_load_va     [NLD],
+  output logic                      dcache_load_valid    [NLD],
+  output logic                      dcache_load_pa_known [NLD],
+  output logic [PA_BITS-1:0]        dcache_load_addr     [NLD],
+  output logic [31:0]               dcache_load_req_id   [NLD],
+  output logic                      dcache_load_replay   [NLD],
+  output logic [31:0]               dcache_load_pc       [NLD],
+  output logic [38:0]               dcache_load_va       [NLD],
+  output logic [DCACHE_UTAG_BITS-1:0] dcache_load_utag   [NLD],
+  output logic                      dcache_load_utag_v   [NLD],
+  output logic                      dcache_load_utag_byp [NLD],
   output logic                      dcache_icache_probe,
   // Outputs to state & PTW
   output route_owner_e              owner_d,
@@ -150,21 +156,28 @@ module mem_route_req import ttg_cfg_pkg::*; import memcpu_pkg::*; (
   // ---- DCache load ports: pass-through, port P3 replaced by the route probe ----
   for (genvar p = 0; p < NLD; p++) begin : g_port
     if (p == P3) begin : g_shared
-      assign dcache_load_valid[p]  = granted ? 1'b1 : lsu_load_valid[p];
-      assign dcache_load_tlb_ok[p] = granted ? 1'b1 : lsu_load_tlb_ok[p];
-      assign dcache_load_addr[p]   = granted ? route_addr_d : lsu_load_addr[p];
-      assign dcache_load_req_id[p] = granted ? {1'b1, {(31 - RT_ID_W){1'b0}}, req_id_used} : {1'b0, lsu_load_req_id[p]};
-      assign dcache_load_replay[p] = granted ? 1'b0 : lsu_load_replay[p];
-      assign dcache_load_pc[p]     = granted ? 32'd0 : lsu_load_pc[p];
-      assign dcache_load_va[p]     = granted ? {25'd0, cur_color, route_addr_d[11:0]} : lsu_load_va[p];
+      assign dcache_load_valid[p]    = granted ? 1'b1 : lsu_load_valid[p];
+      assign dcache_load_pa_known[p] = granted ? 1'b1 : lsu_load_pa_known[p];
+      assign dcache_load_addr[p]     = granted ? route_addr_d : lsu_load_addr[p];
+      assign dcache_load_req_id[p]   = granted
+        ? {1'b1, {(31 - RT_ID_W){1'b0}}, req_id_used} : {1'b0, lsu_load_req_id[p]};
+      assign dcache_load_replay[p]   = granted ? 1'b0 : lsu_load_replay[p];
+      assign dcache_load_pc[p]       = granted ? 32'd0 : lsu_load_pc[p];
+      assign dcache_load_va[p]       = granted ? {25'd0, cur_color, route_addr_d[11:0]} : lsu_load_va[p];
+      assign dcache_load_utag[p]     = granted ? '0   : lsu_load_utag[p];
+      assign dcache_load_utag_v[p]   = granted ? 1'b0 : lsu_load_utag_v[p];
+      assign dcache_load_utag_byp[p] = granted ? 1'b1 : lsu_load_utag_byp[p];
     end else begin : g_lsu_only
-      assign dcache_load_valid[p]  = lsu_load_valid[p];
-      assign dcache_load_tlb_ok[p] = lsu_load_tlb_ok[p];
-      assign dcache_load_addr[p]   = lsu_load_addr[p];
-      assign dcache_load_req_id[p] = {1'b0, lsu_load_req_id[p]};
-      assign dcache_load_replay[p] = lsu_load_replay[p];
-      assign dcache_load_pc[p]     = lsu_load_pc[p];
-      assign dcache_load_va[p]     = lsu_load_va[p];
+      assign dcache_load_valid[p]    = lsu_load_valid[p];
+      assign dcache_load_pa_known[p] = lsu_load_pa_known[p];
+      assign dcache_load_addr[p]     = lsu_load_addr[p];
+      assign dcache_load_req_id[p]   = {1'b0, lsu_load_req_id[p]};
+      assign dcache_load_replay[p]   = lsu_load_replay[p];
+      assign dcache_load_pc[p]       = lsu_load_pc[p];
+      assign dcache_load_va[p]       = lsu_load_va[p];
+      assign dcache_load_utag[p]     = lsu_load_utag[p];
+      assign dcache_load_utag_v[p]   = lsu_load_utag_v[p];
+      assign dcache_load_utag_byp[p] = lsu_load_utag_byp[p];
     end
   end
 

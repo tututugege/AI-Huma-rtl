@@ -22,6 +22,7 @@ package dcache_pkg;
   localparam int COLOR_W     = DCACHE_COLOR_BITS;            // 2 (VA[13:12])
   localparam int PAGE_SET_W  = SET_W - COLOR_W;              // 6 (PA[11:6])
   localparam int TAG_W       = DCACHE_TAG_BITS;              // PPN_BITS (24: PA[35:12])
+  localparam int UTAG_W      = DCACHE_UTAG_BITS;             // 15 (A1-v2 ASID-mixed linear micro-tag, 16b/way)
   localparam int OFF_W       = DCACHE_OFFSET_BITS;           // 6
   localparam int LINE_W      = PA_BITS - OFF_W;              // 30 (PA[35:6] = {tag[23:0], set[5:0]})
   localparam int PROBE_PORTS = (NST >= 2) ? 3 : (1 + NST);   // {u_tag_fs_sram, u_tag_st_sram[0]} = 2 when NST=1
@@ -34,6 +35,31 @@ package dcache_pkg;
   localparam int WB_N        = DCACHE_WB_ENTRIES;
   localparam int WB_IDW      = DCACHE_WB_BITS;
   localparam int CNT_W       = DCACHE_MSHR_COUNT_BITS;       // free counts 0..MSHR_N (16) and 0..WB_N
+
+  // A1 Scheme A: 1-entry 1RW u_utag_sram repair queue payload (zero extra SRAM ports)
+  typedef struct packed {
+    logic                valid;
+    logic [SET_W-1:0]    set_idx;
+    logic [WAYS-1:0]     way_oh;
+    logic [WAYS-1:0]     clr_oh;
+    logic [UTAG_W-1:0]   utag;
+  } utag_rep_t;
+
+  // A1-v2: 15-bit ASID-mixed linear-address micro-tag hash (matches PfStats.h dcache_utag_hash)
+  // Folds Sv39 VA[38:14] (25b) + 16b eff_asid into 15b so {uvalid, utag[14:0]} fills all 16b/way in 256x64 SRAM.
+  function automatic logic [UTAG_W-1:0] dcache_utag_hash(
+    input logic [38:14] vpn_hi,
+    input logic [15:0]  eff_asid
+  );
+    return vpn_hi[28:14] ^ {5'b0, vpn_hi[38:29]} ^ eff_asid[14:0] ^ {eff_asid[15], 14'b0};
+  endfunction
+
+  function automatic logic [UTAG_W-1:0] dcache_utag_hash10(
+    input logic [38:14] vpn_hi,
+    input logic [15:0]  eff_asid
+  );
+    return dcache_utag_hash(vpn_hi, eff_asid);
+  endfunction
 
   // VIPT Scheme B 3-Stage Probe & Pure-FF Synonym Evict FSM types
   typedef enum logic [1:0] {

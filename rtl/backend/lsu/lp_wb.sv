@@ -11,7 +11,8 @@ module lp_wb
   import lp_pkg::*;
 #(
   parameter bit USE_EXT_SIDECAR = 1'b0,
-  parameter bit USE_PRE_L3_FP   = 1'b0
+  parameter bit USE_PRE_L3_FP   = 1'b0,
+  parameter bit USE_WBD_BUSY    = 1'b0
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -39,6 +40,7 @@ module lp_wb
   input  logic [1:0]                       l3_fp_bank [NLD] = '{default: '0},
   input  logic [PRFW-1:0]                  l3_dest_in [NLD] = '{default: '0},
   input  logic [NLD-1:0]                   l3_dest_en_in = '0,
+  input  logic [NLD-1:0]                   wbd_busy = '0,
 `else
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank,
   input  lp_stq_nc_t                       sq_nc,
@@ -46,6 +48,7 @@ module lp_wb
   input  logic [1:0]                       l3_fp_bank [NLD],
   input  logic [PRFW-1:0]                  l3_dest_in [NLD],
   input  logic [NLD-1:0]                   l3_dest_en_in,
+  input  logic [NLD-1:0]                   wbd_busy,
 `endif
   // Post-STQ lp_amo writeback (shares lowest-priority SC load WB slot; mutually exclusive with sc_req_live)
   input  logic                amo_wb_v,
@@ -123,7 +126,7 @@ module lp_wb
       sc_vec[j] = sq[j].wbp && sq[j].lrsc;
       st_vec[j] = sq[j].wbp && !sq[j].lrsc;
     end
-    free1   = ~wbd_v;
+    free1   = USE_WBD_BUSY ? ~wbd_busy : ~wbd_v;
     sc_live = sc_vec & alive_w;
     st_live = st_vec & alive_w;
     sc_hi   = sc_live & head_ge_q;
@@ -157,6 +160,11 @@ module lp_wb
   logic [NCLS-1:0]              elig0, elig2_cap, win0, win1_from1, win1_from2;
   logic [LQ-1:0]                wp_oh0, wp_oh1;
   logic                         wp_pv0, wp_pv1;
+
+  if (!USE_WBD_BUSY) begin : g_unused_wbd_busy
+    logic unused_wbd_busy;
+    assign unused_wbd_busy = ^wbd_busy;
+  end
 
   if (!USE_PRE_L3_FP) begin : g_unused_pre_l3
     logic unused_pre_l3;

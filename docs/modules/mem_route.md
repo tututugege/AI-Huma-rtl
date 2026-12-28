@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 4C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `
 
 # mem_route 设计文档
 
+> **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 15-bit `utag` 端口适配 + Cycle-3 `s3_resps` 透传 + P3 专用 WB 旁路）**：
+> - `mem_route_req.sv` 移除 C1 `*_tlb_ok`，透传 LSU `pa_known`/`utag[14:0]`/`utag_v`/`utag_byp` 与 Store `utag[14:0]`/`utag_v`；P3 ICache/PTW 探针固定置 `pa_known = 1, utag_v = 0, utag_byp = 1`；
+> - `mem_route_resp.sv` 透传 Cycle-3 `dcache_resp_s3_{valid,id,replay,verify_fail,utag_misp}`（屏蔽 `id[31]==1` 路由包）与 1 拍寄存 `wb_fwd_*` 侧带至 LSU，并仅在 ICache/PTW 路径上以 `p3_wb_byp ? p3_wb_data : resp_data[P3]` 合成 P3 探针 1 拍 WB 旁路（对全部 4 个 LSU `lsu_data[0..3]` 口保持 `0 ps` 附加延迟）。
+
 ## 1. 职责
 
 数据缓存只有 4 个 load 口，而要访问它的有三方：LSU、ICache（取指缺失时"探测"一下数据缓存里有没有这行，见 icache.md）、页表遍历器（PTW）。`mem_route` 把后两者的 L1D 一致性探测请求塞进数据缓存的**最后一个 load 口**（`P3 = NLD - 1`），并把 PTW 的 L1D 缺失请求直接路由至私有 L2 的专用读主口（`MASTER_PTW_R = 2`）：

@@ -20,7 +20,8 @@ module lp_rsv
   input  logic [PA_BITS-1:0] lr2_addr,
   input  logic [ROBW-1:0]  lr2_rob_idx,
   input  logic             lr2_rob_flag,
-  input  logic             pf_any,
+  input  logic             pf_ld_any,
+  input  logic             pf_st_any,
   input  logic             rb_flush,
   input  logic             rb_exception,
   input  logic             mispred,
@@ -44,11 +45,11 @@ module lp_rsv
       if (cm_valid[i] && cm_rob_idx[i] == rsv_rob_idx_q && cm_rob_flag[i] == rsv_rob_flag_q)
         cm_hit = 1'b1;
     end
-    rv_i  = rsv_valid_q;
+    rv_i  = pf_ld_any ? 1'b0 : rsv_valid_q;
     ra_i  = rsv_addr_q;
     rri_i = rsv_rob_idx_q;
     rrf_i = rsv_rob_flag_q;
-    rs_i  = rsv_spec_q && !cm_hit;
+    rs_i  = pf_ld_any ? 1'b0 : (rsv_spec_q && !cm_hit);
     if (lr1_v) begin
       rv_i  = 1'b1;
       ra_i  = lr1_addr;
@@ -73,7 +74,7 @@ module lp_rsv
     .valid_q(rsv_valid_q), .addr_q(rsv_addr_q),
     .rob_idx_q(rsv_rob_idx_q), .rob_flag_q(rsv_rob_flag_q), .spec_q(rsv_spec_q),
     .valid_i(rv_i), .addr_i(ra_i), .rob_idx_i(rri_i), .rob_flag_i(rrf_i), .spec_i(rs_i),
-    .pf_clear(pf_any), .flush_clear(rb_flush), .exc_clear(rb_exception),
+    .pf_clear(pf_st_any), .flush_clear(rb_flush), .exc_clear(rb_exception),
     .mispred(mispred), .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag)
   );
 

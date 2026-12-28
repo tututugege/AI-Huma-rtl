@@ -131,7 +131,7 @@ module lp_stq_ent
   logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
   logic [PPN_BITS-1:0]  tl_pa_hi_mux, pa_hi6, pa_hi8;
   logic                 tl_mmio_mux, tl_pa_ovf_mux, pa_ovf6, pa_ovf8;
-  logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
+  logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma6, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
   logic [26:0]          va_hi6;
   logic [11:0]          voff6;
@@ -172,8 +172,9 @@ module lp_stq_ent
     pa6     = sa_any ? 1'b0               : pa_v_q;
     pa_hi6  = sa_any ? PPN_BITS'(0)       : pa_hi_q;
     pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
+    ma6     = sa_any ? is_addr_misaligned(sta_s.vaddr[2:0], sta_s.func3[1:0]) : ma_q;
 
-    // Pre-DTLB enables & tl_tgt-selected PPN (early from s1_stq_oh & local FF state)
+    // Pre-DTLB enables & tl_tgt-selected PPN (early from s2_stq_oh & local FF state)
     can_wbp_hit   = !amo_mask && data_v6 && !wbp6 && !wbd5;
     can_wbp_pf    = !amo_mask && !wbp6 && !wbd5;
     en_wbp_hit    = tl_tgt & {NST{can_wbp_hit}};
@@ -198,7 +199,7 @@ module lp_stq_ent
     pa_ovf8 = any_tl_hit ? tl_pa_ovf_mux : pa_ovf6;
     mmio8   = any_tl_hit ? tl_mmio_mux   : mmio_q;
     pf8     = pf_q | any_tl_pf;
-    ma8     = ma_q | any_tl_ma;
+    ma8     = ma6 | any_tl_ma;
     wbp8    = wbp6 | (|(en_wbp_hit & tl_hit_v)) | (|(en_wbp_pf & (tl_pf_v | tl_ma_v)));
   end
 
@@ -220,8 +221,9 @@ module lp_stq_ent
   // ---- P13 drain view (MMIO head eligibility) ----
   always_comb begin
     d_elig = win13 && cmt_q && !done_q && !mmw_q;
-    // OPT-D1a: lp_rp masks trp_v with alive_w, and (al_v & alive_w)==0 (SVA in lp_core); drop redundant !al_v
-    trp_v  = trp_q && !sa_any;
+    // OPT-D1a + A1-v2: an STQ entry receives STA at most once in its lifetime, so trp_q && sa_any is always 0
+    // (SVA-verified below). Pure-FF trp_v cuts exe2lsu_agu -> sa_acc -> trp_v -> u_rp/srp_vaddr_q (~600 ps!).
+    trp_v  = trp_q;
   end
 
   // ---- registers ----
@@ -348,6 +350,10 @@ module lp_stq_ent
     else $error("[lp_stq_ent %0d] F6 tl_pf/ma collided with tl_hit", IDX);
 `endif
 
+`ifndef SYNTHESIS
+  assert property (@(posedge clk) disable iff (!rst_n) !(trp_q && sa_any))
+    else $error("[lp_stq_ent] trp_q && sa_any both 1 on entry %0d", IDX);
+`endif
 endmodule
 
 `default_nettype wire

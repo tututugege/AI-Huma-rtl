@@ -22,8 +22,7 @@ module dcache_s2_st
   input  logic [NST-1:0]       wb_mrg_ok,
   input  logic [NST-1:0]       wb_mrg_busy,
   input  logic [NST-1:0]       find_hit,
-  input  logic [CNT_W-1:0]     free_in,                 // total free MSHR entries at start of stage 2
-  input  logic [NLD-1:0]       ld_cand,                 // load MSHR allocation candidates (parallel prefix)
+  input  logic [CNT_W-1:0]     free_in,                 // free MSHR entries at start of stage 2 (store is priority 0)
   // fill request of this tick (before forwarding; only valid/line are used)
   input  logic                 syn_blocks_banks,
   input  logic                 fr_valid,
@@ -66,15 +65,13 @@ module dcache_s2_st
     // If line is in BOTH WB (dirty old synonym draining) and MSHR, merge into MSHR so younger bytes overlay WB!
     assign st_wb_mrg    = !find_hit[i] && wb_mrg_ok[i];
     assign st_wb_busy   = !find_hit[i] && wb_mrg_busy[i];
-    // miss path: first of WB merge / existing entry / parallel prefix allocation check
+    // miss path: store has MSHR priority 0 (decoupled from loads -> breaks u_ld -> u_st -> u_swb!)
     assign cand_alloc[i] = normal && !to_fill && !hit_any && !st_wb_mrg && !st_wb_busy && !find_hit[i];
     if (i == 0) begin : g_rk0
-      logic [$clog2(NLD + 1)-1:0] rank_i;
-      ttg_popcount #(.N(NLD)) u_rk (.bits(ld_cand), .count(rank_i));
-      assign alloc_ok[0] = cand_alloc[0] && (CNT_W'(rank_i) < free_in);
+      assign alloc_ok[0] = cand_alloc[0] && (free_in != '0);
     end else begin : g_rkn
-      logic [$clog2(NLD + i + 1)-1:0] rank_i;
-      ttg_popcount #(.N(NLD + i)) u_rk (.bits({cand_alloc[i-1:0], ld_cand}), .count(rank_i));
+      logic [$clog2(i + 1)-1:0] rank_i;
+      ttg_popcount #(.N(i)) u_rk (.bits(cand_alloc[i-1:0]), .count(rank_i));
       assign alloc_ok[i] = cand_alloc[i] && (CNT_W'(rank_i) < free_in);
     end
 

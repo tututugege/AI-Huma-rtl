@@ -24,11 +24,11 @@ module lp_stq
   input  logic [SQ-1:0]         sc_go,
   input  logic                  rsv_valid,
   input  logic [PA_BITS-1:0]    rsv_addr,
-  // P6 / P8 STD / STA / DTLB
+  // P6 / P8 STD / STA / Cycle-2 DTLB
   input  lp_std_t               sdw [NSD],
   input  lp_agu_st_t            ags [NST],
-  input  logic [NST-1:0]        s1_v,
-  input  logic [SQW-1:0]        s1_stq [NST],
+  input  logic [NST-1:0]        s2_alive,
+  input  logic [SQW-1:0]        s2_stq [NST],
   input  logic [NST-1:0]        tl_s_miss,
   input  lp_tl_t                tl_s [NST],
   // P10 (NDIS_ST=4 active store ports)
@@ -53,15 +53,15 @@ module lp_stq
 );
 
   logic [NST-1:0] sa_acc_e [SQ];
-  // W4-5: pre-decode 64b one-hot s1_stq_oh[k] once per STA port (independent of DTLB)
-  logic [SQ-1:0]  s1_stq_oh [NST];
+  // W4-5 + Scheme A: pre-decode 64b one-hot s2_stq_oh[k] once per Cycle-2 STA port (independent of DTLB)
+  logic [SQ-1:0]  s2_stq_oh [NST];
 
   always_comb begin
     sa_acc = '0;
     for (int j = 0; j < SQ; j++) sa_acc = sa_acc | sa_acc_e[j];
     for (int k = 0; k < NST; k++) begin
-      s1_stq_oh[k] = '0;
-      if (s1_v[k]) s1_stq_oh[k][s1_stq[k]] = 1'b1;
+      s2_stq_oh[k] = '0;
+      if (s2_alive[k]) s2_stq_oh[k][s2_stq[k]] = 1'b1;
     end
   end
 
@@ -130,7 +130,7 @@ module lp_stq
     lp_dis_st_t     al_d;
 
     always_comb begin
-      for (int k = 0; k < NST; k++) tl_tgt[k] = s1_stq_oh[k][j];
+      for (int k = 0; k < NST; k++) tl_tgt[k] = s2_stq_oh[k][j];
       // Preserve highest-k priority identical to `for (k=0; k<NST; k++) if (tl_tgt[k])`
       for (int k = 0; k < NST; k++) begin
         logic higher;

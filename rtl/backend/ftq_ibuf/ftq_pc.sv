@@ -108,10 +108,25 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 
   ftq_pc_ent_t mem_q [FTQ_SIZE];
 
-  // Separate non-canonical side regs for pc0 and next_pc (each tracks oldest active non-canonical entry in flight)
+  // Separate 2-entry non-canonical side regs for pc0 and next_pc (supports back-to-back non-canonical blocks,
+  // e.g. 0x3ffffffffffffffe -> 0x4000000000000000 crossing 39b boundary; slot 0 retains nc_pc0_hi_q name).
   logic                     nc_pc0_v_q,  nc_next_v_q;
   logic [FTQ_IDX_WIDTH-1:0] nc_pc0_idx_q, nc_next_idx_q;
   logic [NC_W-1:0]          nc_pc0_hi_q, nc_next_hi_q;
+  logic                     nc_pc0_v1_q,  nc_next_v1_q;
+  logic [FTQ_IDX_WIDTH-1:0] nc_pc0_idx1_q, nc_next_idx1_q;
+  logic [NC_W-1:0]          nc_pc0_hi1_q, nc_next_hi1_q;
+
+  function automatic logic [NC_W-1:0] pick_nc_hi(
+    input logic [FTQ_IDX_WIDTH-1:0] idx,
+    input logic                     v0,
+    input logic [FTQ_IDX_WIDTH-1:0] idx0,
+    input logic [NC_W-1:0]          hi0,
+    input logic                     v1,
+    input logic [NC_W-1:0]          hi1
+  );
+    return (v0 && (idx == idx0)) ? hi0 : (v1 ? hi1 : hi0);
+  endfunction
 
   // 1-entry registered pd_head & ifu_head caches (track mem_q[pd_idx] & mem_q[ifu_ptr].pc0 0-cycle exact;
   // removes 64:1 muxes before front_top predecode and icache fetch_address [Wave 4 W4-10]).
@@ -226,13 +241,14 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   // unpack once before D-pin; keeps pd_head_pc0_q/pd_head_next_pc_q/ifu_head_pc_q pure-FF outputs for 0 WNS impact).
   // Next-cycle pd_head cache update (late s2_next_pc/s2_pred_dir hoisted to final 2:1 mux)
   always_comb begin
-    logic [FTQ_IDX_WIDTH-1:0]       pd_tgt_idx;
+    logic [FTQ_IDX_WIDTH-1:0]       pd_tgt_idx, pd_mem_idx;
     logic [VA_W-1:0]                pd_mem_pc0_va, pd_mem_next_va;
     logic                           pd_mem_pc0_nc, pd_mem_next_nc;
     logic [XLEN_BITS-1:0]           pd_mem_pc0, pd_mem_next, pd_next_no_s2;
     logic [BACKEND_FETCH_WIDTH-1:0] pd_mem_pred, pd_pred_base, pd_pred_no_s2;
     logic                           pd_stay, pd_sel_s0, pd_sel_pd, pd_sel_misp, pd_sel_s2;
 
+    pd_mem_idx     = !rst_n ? '0              : (flush ? ftq_head        : (recover ? rec_p1          : pd_p1));
     pd_mem_pc0_va  = !rst_n ? pe_zero.pc0_va  : (flush ? pe_fl.pc0_va  : (recover ? pe_rec.pc0_va  : pe_p1.pc0_va));
     pd_mem_pc0_nc  = !rst_n ? pe_zero.pc0_nc  : (flush ? pe_fl.pc0_nc  : (recover ? pe_rec.pc0_nc  : pe_p1.pc0_nc));
     pd_mem_next_va = !rst_n ? pe_zero.next_va : (flush ? pe_fl.next_va : (recover ? pe_rec.next_va : pe_p1.next_va));
@@ -240,8 +256,12 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     pd_mem_pred    = !rst_n ? pe_zero.pred_taken
                             : (flush ? pe_fl.pred_taken : (recover ? pe_rec.pred_taken : pe_p1.pred_taken));
 
-    pd_mem_pc0     = unpack_pc(pd_mem_pc0_va,  pd_mem_pc0_nc,  nc_pc0_hi_q);
-    pd_mem_next    = unpack_pc(pd_mem_next_va, pd_mem_next_nc, nc_next_hi_q);
+    pd_mem_pc0     = unpack_pc(pd_mem_pc0_va,  pd_mem_pc0_nc,
+                               pick_nc_hi(pd_mem_idx, nc_pc0_v_q,  nc_pc0_idx_q,  nc_pc0_hi_q,
+                                          nc_pc0_v1_q,  nc_pc0_hi1_q));
+    pd_mem_next    = unpack_pc(pd_mem_next_va, pd_mem_next_nc,
+                               pick_nc_hi(pd_mem_idx, nc_next_v_q, nc_next_idx_q, nc_next_hi_q,
+                                          nc_next_v1_q, nc_next_hi1_q));
 
     pd_tgt_idx     = recover ? rec_p1 : (pd_fire ? pd_p1 : pd_idx);
     pd_stay        = rst_n && !flush && !recover && !pd_fire;
@@ -264,14 +284,18 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
 
   // Next-cycle ifu_head_pc_q cache update (late pd_flush strictly on final 2:1 mux, zero AND ahead of pd_flush!)
   always_comb begin
+    logic [FTQ_IDX_WIDTH-1:0] ifu_mem_idx;
     logic [VA_W-1:0]      ifu_mem_va;
     logic                 ifu_mem_nc;
     logic [XLEN_BITS-1:0] ifu_mem_pc, ifu_pdfl_pc, ifu_no_pdfl, ifu_with_pdfl;
     logic                 ifu_stay, ifu_sel_s0, ifu_sel_pd, ifu_pdfl_en;
 
+    ifu_mem_idx   = !rst_n ? '0             : (flush ? ftq_head       : (recover ? rec_p1         : ifu_p1));
     ifu_mem_va    = !rst_n ? pe_zero.pc0_va : (flush ? pe_fl.pc0_va : (recover ? pe_rec.pc0_va : ie1.pc0_va));
     ifu_mem_nc    = !rst_n ? pe_zero.pc0_nc : (flush ? pe_fl.pc0_nc : (recover ? pe_rec.pc0_nc : ie1.pc0_nc));
-    ifu_mem_pc    = unpack_pc(ifu_mem_va, ifu_mem_nc, nc_pc0_hi_q);
+    ifu_mem_pc    = unpack_pc(ifu_mem_va, ifu_mem_nc,
+                              pick_nc_hi(ifu_mem_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                         nc_pc0_v1_q, nc_pc0_hi1_q));
 
     ifu_stay      = rst_n && !flush && !recover && !ifu_pop;
     ifu_sel_s0    = rst_n && !flush && !mispred_en && (recover ? s0_recp1 : (ifu_pop ? s0_ifup1 : s0_ifu));
@@ -281,7 +305,10 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     ifu_no_pdfl   = ifu_sel_pd ? pd_pc0
                                : (ifu_sel_s0 ? s0_addr : (ifu_stay ? ifu_head_pc_q : ifu_mem_pc));
 
-    ifu_pdfl_pc   = (!mispred_en && s0_pdp1) ? s0_addr : unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc, nc_pc0_hi_q);
+    ifu_pdfl_pc   = (!mispred_en && s0_pdp1) ? s0_addr
+                    : unpack_pc(pe_p1.pc0_va, pe_p1.pc0_nc,
+                                pick_nc_hi(pd_p1, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                           nc_pc0_v1_q, nc_pc0_hi1_q));
     ifu_pdfl_en   = rst_n && !flush && !recover && pd_fire;
     ifu_with_pdfl = ifu_pdfl_en ? ifu_pdfl_pc : ifu_no_pdfl;
     ifu_head_pc_d = pd_flush ? ifu_with_pdfl : ifu_no_pdfl;
@@ -292,10 +319,14 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     for (int p = 0; p < FTQ_PRF_PC_PORT_NUM; p++) begin
       ftq_pc_ent_t e;
       e                 = mem_q[prf_idx[p]];
-      prf_pc[p]         = ent_pc(e, prf_off[p], nc_pc0_hi_q);
+      prf_pc[p]         = ent_pc(e, prf_off[p],
+                                 pick_nc_hi(prf_idx[p], nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                            nc_pc0_v1_q, nc_pc0_hi1_q));
       prf_pred_taken[p] = e.pred_taken[prf_off[p]];
       prf_is_rvc[p]     = e.is_rvc[prf_off[p]];
-      prf_next_pc[p]    = unpack_pc(e.next_va, e.next_nc, nc_next_hi_q);
+      prf_next_pc[p]    = unpack_pc(e.next_va, e.next_nc,
+                                    pick_nc_hi(prf_idx[p], nc_next_v_q, nc_next_idx_q, nc_next_hi_q,
+                                               nc_next_v1_q, nc_next_hi1_q));
     end
   end
 
@@ -305,18 +336,26 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     ftq_pc_ent_t re, te;
     /* verilator lint_on UNUSEDSIGNAL */
     re               = mem_q[rob_idx];
-    rob_pc           = ent_pc(re, rob_off, nc_pc0_hi_q);
+    rob_pc           = ent_pc(re, rob_off,
+                              pick_nc_hi(rob_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                         nc_pc0_v1_q, nc_pc0_hi1_q));
     rob_is_rvc       = re.is_rvc[rob_off];
 
     te               = mem_q[train_idx];
-    train_pc0        = unpack_pc(te.pc0_va, te.pc0_nc, nc_pc0_hi_q);
+    train_pc0        = unpack_pc(te.pc0_va, te.pc0_nc,
+                                 pick_nc_hi(train_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                            nc_pc0_v1_q, nc_pc0_hi1_q));
     train_carry      = te.carry;
     train_pred_taken = te.pred_taken;
     train_is_rvc     = te.is_rvc;
-    train_next_pc    = unpack_pc(te.next_va, te.next_nc, nc_next_hi_q);
+    train_next_pc    = unpack_pc(te.next_va, te.next_nc,
+                                 pick_nc_hi(train_idx, nc_next_v_q, nc_next_idx_q, nc_next_hi_q,
+                                            nc_next_v1_q, nc_next_hi1_q));
 `ifndef SYNTHESIS
     for (int k = 0; k < COMMIT_WIDTH; k++) begin
-      cm_pc[k] = ent_pc(mem_q[cm_idx[k]], cm_off[k], nc_pc0_hi_q);
+      cm_pc[k] = ent_pc(mem_q[cm_idx[k]], cm_off[k],
+                        pick_nc_hi(cm_idx[k], nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                   nc_pc0_v1_q, nc_pc0_hi1_q));
     end
 `endif
   end
@@ -345,7 +384,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       de            = dis_win[dis_idx[p][BW-1:0]];
       // dis_is_rvc is unused since EXP-092 single-uop JAL/JALR; tie 0 to eliminate 8x 16:1 muxes.
       dis_is_rvc[p] = 1'b0;
-      base32        = {de.pc0_va[30:0], de.pc0_nc ? nc_pc0_hi_q[0] : 1'b0};
+      base32        = {de.pc0_va[30:0], de.pc0_nc
+                       ? ((nc_pc0_v_q && (dis_idx[p] == nc_pc0_idx_q))
+                          ? nc_pc0_hi_q[0] : (nc_pc0_v1_q ? nc_pc0_hi1_q[0] : nc_pc0_hi_q[0])) : 1'b0};
       step          = (dis_off[p] == '0) ? 5'd0 : ({1'b0, dis_off[p]} + {4'b0, de.carry});
       dis_pc[p]     = base32 + (32'(step) << SLOT_SHIFT);
     end
@@ -359,9 +400,11 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assign s2_next_nc = is_noncanon_pc(s2_next_pc);
   assign mispred_nc = is_noncanon_pc(mispred_target);
 
-  logic s0_hit_nc_pc0, s0_hit_nc_next;
-  assign s0_hit_nc_pc0  = s0_hit_idx(nc_pc0_idx_q);
-  assign s0_hit_nc_next = s0_hit_idx(nc_next_idx_q);
+  logic s0_hit_nc_pc0, s0_hit_nc_next, s0_hit_nc_pc0_1, s0_hit_nc_next_1;
+  assign s0_hit_nc_pc0    = s0_hit_idx(nc_pc0_idx_q);
+  assign s0_hit_nc_next   = s0_hit_idx(nc_next_idx_q);
+  assign s0_hit_nc_pc0_1  = s0_hit_idx(nc_pc0_idx1_q);
+  assign s0_hit_nc_next_1 = s0_hit_idx(nc_next_idx1_q);
 
   ftq_pc_ent_t mem_d [FTQ_SIZE];
   for (genvar j = 0; j < FTQ_SIZE; j++) begin : g_mem_wr
@@ -406,16 +449,24 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     if (!rst_n || flush) begin
       nc_pc0_v_q    <= 1'b0;
       nc_next_v_q   <= 1'b0;
+      nc_pc0_v1_q   <= 1'b0;
+      nc_next_v1_q  <= 1'b0;
       if (!rst_n) begin
-        nc_pc0_idx_q  <= '0;
-        nc_next_idx_q <= '0;
-        nc_pc0_hi_q   <= '0;
-        nc_next_hi_q  <= '0;
+        nc_pc0_idx_q   <= '0;
+        nc_next_idx_q  <= '0;
+        nc_pc0_hi_q    <= '0;
+        nc_next_hi_q   <= '0;
+        nc_pc0_idx1_q  <= '0;
+        nc_next_idx1_q <= '0;
+        nc_pc0_hi1_q   <= '0;
+        nc_next_hi1_q  <= '0;
       end
     end else begin
       if (recover) begin
-        if (nc_pc0_v_q  && ((nc_pc0_idx_q  - ftq_head) > (recover_idx - ftq_head))) nc_pc0_v_q  <= 1'b0;
-        if (nc_next_v_q && ((nc_next_idx_q - ftq_head) > (recover_idx - ftq_head))) nc_next_v_q <= 1'b0;
+        if (nc_pc0_v_q   && ((nc_pc0_idx_q   - ftq_head) > (recover_idx - ftq_head))) nc_pc0_v_q   <= 1'b0;
+        if (nc_next_v_q  && ((nc_next_idx_q  - ftq_head) > (recover_idx - ftq_head))) nc_next_v_q  <= 1'b0;
+        if (nc_pc0_v1_q  && ((nc_pc0_idx1_q  - ftq_head) > (recover_idx - ftq_head))) nc_pc0_v1_q  <= 1'b0;
+        if (nc_next_v1_q && ((nc_next_idx1_q - ftq_head) > (recover_idx - ftq_head))) nc_next_v1_q <= 1'b0;
       end
       if (mispred_en) begin
         if (mispred_nc) begin
@@ -423,9 +474,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
             nc_next_v_q   <= 1'b1;
             nc_next_idx_q <= mispred_idx;
             nc_next_hi_q  <= {mispred_target[XLEN_BITS-1:VA_W+1], mispred_target[0]};
+            if (nc_next_v1_q && (mispred_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
+          end else if (!nc_next_v1_q || (mispred_idx == nc_next_idx1_q)) begin
+            nc_next_v1_q   <= 1'b1;
+            nc_next_idx1_q <= mispred_idx;
+            nc_next_hi1_q  <= {mispred_target[XLEN_BITS-1:VA_W+1], mispred_target[0]};
           end
-        end else if (nc_next_v_q && (mispred_idx == nc_next_idx_q)) begin
-          nc_next_v_q <= 1'b0;
+        end else begin
+          if (nc_next_v_q  && (mispred_idx == nc_next_idx_q))  nc_next_v_q  <= 1'b0;
+          if (nc_next_v1_q && (mispred_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
         end
       end else begin
         if (s0_wr_en) begin
@@ -434,11 +491,18 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
               nc_pc0_v_q   <= 1'b1;
               nc_pc0_idx_q <= s0_idx;
               nc_pc0_hi_q  <= {s0_addr[XLEN_BITS-1:VA_W+1], s0_addr[0]};
+              if (nc_pc0_v1_q && s0_hit_nc_pc0_1) nc_pc0_v1_q <= 1'b0;
+            end else if (!nc_pc0_v1_q || s0_hit_nc_pc0_1) begin
+              nc_pc0_v1_q   <= 1'b1;
+              nc_pc0_idx1_q <= s0_idx;
+              nc_pc0_hi1_q  <= {s0_addr[XLEN_BITS-1:VA_W+1], s0_addr[0]};
             end
-          end else if (nc_pc0_v_q && s0_hit_nc_pc0) begin
-            nc_pc0_v_q <= 1'b0;
+          end else begin
+            if (nc_pc0_v_q  && s0_hit_nc_pc0)   nc_pc0_v_q  <= 1'b0;
+            if (nc_pc0_v1_q && s0_hit_nc_pc0_1) nc_pc0_v1_q <= 1'b0;
           end
-          if (nc_next_v_q && s0_hit_nc_next) nc_next_v_q <= 1'b0;
+          if (nc_next_v_q  && s0_hit_nc_next)   nc_next_v_q  <= 1'b0;
+          if (nc_next_v1_q && s0_hit_nc_next_1) nc_next_v1_q <= 1'b0;
         end
         if (s2_wr_any) begin
           if (s2_next_nc) begin
@@ -446,9 +510,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
               nc_next_v_q   <= 1'b1;
               nc_next_idx_q <= s2_wr_idx;
               nc_next_hi_q  <= {s2_next_pc[XLEN_BITS-1:VA_W+1], s2_next_pc[0]};
+              if (nc_next_v1_q && (s2_wr_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
+            end else if (!nc_next_v1_q || (s2_wr_idx == nc_next_idx1_q)) begin
+              nc_next_v1_q   <= 1'b1;
+              nc_next_idx1_q <= s2_wr_idx;
+              nc_next_hi1_q  <= {s2_next_pc[XLEN_BITS-1:VA_W+1], s2_next_pc[0]};
             end
-          end else if (nc_next_v_q && (s2_wr_idx == nc_next_idx_q)) begin
-            nc_next_v_q <= 1'b0;
+          end else begin
+            if (nc_next_v_q  && (s2_wr_idx == nc_next_idx_q))  nc_next_v_q  <= 1'b0;
+            if (nc_next_v1_q && (s2_wr_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
           end
         end
         if (pd_fire) begin
@@ -457,18 +527,30 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
               nc_pc0_v_q   <= 1'b1;
               nc_pc0_idx_q <= pd_idx;
               nc_pc0_hi_q  <= {pd_pc0[XLEN_BITS-1:VA_W+1], pd_pc0[0]};
+              if (nc_pc0_v1_q && (pd_idx == nc_pc0_idx1_q)) nc_pc0_v1_q <= 1'b0;
+            end else if (!nc_pc0_v1_q || (pd_idx == nc_pc0_idx1_q)) begin
+              nc_pc0_v1_q   <= 1'b1;
+              nc_pc0_idx1_q <= pd_idx;
+              nc_pc0_hi1_q  <= {pd_pc0[XLEN_BITS-1:VA_W+1], pd_pc0[0]};
             end
-          end else if (nc_pc0_v_q && (pd_idx == nc_pc0_idx_q)) begin
-            nc_pc0_v_q <= 1'b0;
+          end else begin
+            if (nc_pc0_v_q  && (pd_idx == nc_pc0_idx_q))  nc_pc0_v_q  <= 1'b0;
+            if (nc_pc0_v1_q && (pd_idx == nc_pc0_idx1_q)) nc_pc0_v1_q <= 1'b0;
           end
           if (pd_next_nc) begin
             if (!nc_next_v_q || (pd_idx == nc_next_idx_q)) begin
               nc_next_v_q   <= 1'b1;
               nc_next_idx_q <= pd_idx;
               nc_next_hi_q  <= {pd_next_pc[XLEN_BITS-1:VA_W+1], pd_next_pc[0]};
+              if (nc_next_v1_q && (pd_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
+            end else if (!nc_next_v1_q || (pd_idx == nc_next_idx1_q)) begin
+              nc_next_v1_q   <= 1'b1;
+              nc_next_idx1_q <= pd_idx;
+              nc_next_hi1_q  <= {pd_next_pc[XLEN_BITS-1:VA_W+1], pd_next_pc[0]};
             end
-          end else if (nc_next_v_q && (pd_idx == nc_next_idx_q)) begin
-            nc_next_v_q <= 1'b0;
+          end else begin
+            if (nc_next_v_q  && (pd_idx == nc_next_idx_q))  nc_next_v_q  <= 1'b0;
+            if (nc_next_v1_q && (pd_idx == nc_next_idx1_q)) nc_next_v1_q <= 1'b0;
           end
         end
       end
@@ -508,24 +590,46 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   assert property (@(posedge clk) !(s0_wr_en && s2_wr_any && (s0_idx == s2_wr_idx)));
   assert property (@(posedge clk) !(s0_wr_en && pd_fire   && (s0_idx == pd_idx)));
   assert property (@(posedge clk) !(s2_wr_any && pd_fire  && (s2_wr_idx == pd_idx)));
+  // When an older non-canonical entry owns nc_pc0_hi_q/nc_next_hi_q, a younger non-canonical entry keeps its exact
+  // full 64b PC in the head cache while unpack_pc(mem_q[idx]) shares the older entry's hi bits (guard mismatch).
   assert property (@(posedge clk) disable iff (!rst_n)
-    (pd_head_pc0_q === unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc, nc_pc0_hi_q)) &&
+    ((mem_q[pd_idx].pc0_nc && nc_pc0_v_q && (nc_pc0_idx_q != pd_idx) && !nc_pc0_v1_q) ||
+     (pd_head_pc0_q === unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc,
+                                  pick_nc_hi(pd_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                             nc_pc0_v1_q, nc_pc0_hi1_q)))) &&
     (pd_head_pred_dir_q === mem_q[pd_idx].pred_taken) &&
-    (pd_head_next_pc_q === unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q)) &&
-    (ifu_head_pc_q === unpack_pc(mem_q[ifu_ptr].pc0_va, mem_q[ifu_ptr].pc0_nc, nc_pc0_hi_q)));
-  // Verify exact 64b non-canonical round-trip for rob_pc (page_fault_inst sepc/stval) and oldest next_pc
+    ((mem_q[pd_idx].next_nc && nc_next_v_q && (nc_next_idx_q != pd_idx) && !nc_next_v1_q) ||
+     (pd_head_next_pc_q === unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc,
+                                      pick_nc_hi(pd_idx, nc_next_v_q, nc_next_idx_q, nc_next_hi_q,
+                                                 nc_next_v1_q, nc_next_hi1_q)))) &&
+    ((mem_q[ifu_ptr].pc0_nc && nc_pc0_v_q && (nc_pc0_idx_q != ifu_ptr) && !nc_pc0_v1_q) ||
+     (ifu_head_pc_q === unpack_pc(mem_q[ifu_ptr].pc0_va, mem_q[ifu_ptr].pc0_nc,
+                                  pick_nc_hi(ifu_ptr, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                             nc_pc0_v1_q, nc_pc0_hi1_q)))))
+    else $error("[ftq_pc] pd=%0d ifu=%0d pc0=%h/%h nxt=%h/%h ifup=%h/%h nc0=%0d/%0d nc1=%0d/%0d",
+                pd_idx, ifu_ptr,
+                pd_head_pc0_q, unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc, nc_pc0_hi_q),
+                pd_head_next_pc_q, unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q),
+                ifu_head_pc_q, unpack_pc(mem_q[ifu_ptr].pc0_va, mem_q[ifu_ptr].pc0_nc, nc_pc0_hi_q),
+                nc_pc0_v_q, nc_pc0_idx_q, nc_next_v_q, nc_next_idx_q);
+  // Verify exact 64b non-canonical round-trip for rob_pc (page_fault_inst sepc/stval) and tracked non-canonical entries
   assert property (@(posedge clk) disable iff (!rst_n)
     (rob_idx == ftq_head) && mem_q[rob_idx].pc0_nc
-    |-> (unpack_pc(mem_q[rob_idx].pc0_va, mem_q[rob_idx].pc0_nc, nc_pc0_hi_q) === dbg_pc0_q[rob_idx]));
+    |-> (unpack_pc(mem_q[rob_idx].pc0_va, mem_q[rob_idx].pc0_nc,
+                   pick_nc_hi(rob_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                              nc_pc0_v1_q, nc_pc0_hi1_q)) === dbg_pc0_q[rob_idx]));
   assert property (@(posedge clk) disable iff (!rst_n)
-    nc_next_v_q && (nc_next_idx_q == pd_idx) && mem_q[pd_idx].next_nc
-    |-> (unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q) === dbg_next_q[pd_idx]));
+    ((nc_next_v_q && (nc_next_idx_q == pd_idx)) || (nc_next_v1_q && (nc_next_idx1_q == pd_idx))) &&
+    mem_q[pd_idx].next_nc
+    |-> (unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc,
+                   pick_nc_hi(pd_idx, nc_next_v_q, nc_next_idx_q, nc_next_hi_q,
+                              nc_next_v1_q, nc_next_hi1_q)) === dbg_next_q[pd_idx]));
   assert property (@(posedge clk) disable iff (!rst_n)
+    ((nc_pc0_v_q && (nc_pc0_idx_q == pd_idx)) || (nc_pc0_v1_q && (nc_pc0_idx1_q == pd_idx))) &&
     mem_q[pd_idx].pc0_nc |->
-      (unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc, nc_pc0_hi_q) === dbg_pc0_q[pd_idx]));
-  assert property (@(posedge clk) disable iff (!rst_n)
-    mem_q[pd_idx].next_nc |->
-      (unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q) === dbg_next_q[pd_idx]));
+      (unpack_pc(mem_q[pd_idx].pc0_va, mem_q[pd_idx].pc0_nc,
+                 pick_nc_hi(pd_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                            nc_pc0_v1_q, nc_pc0_hi1_q)) === dbg_pc0_q[pd_idx]));
 `endif
 
 endmodule

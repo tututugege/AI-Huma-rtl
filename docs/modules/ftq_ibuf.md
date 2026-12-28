@@ -9,6 +9,8 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
 
+> **2026-12-28 `rtl/a1-l1d-utag-v2`（`ftq_pc.sv` 双项非规范侧表加固，修复跨 39b 边界连续非规范取指块回环）**：将 `ftq_pc.sv` 的 `nc_pc0` / `nc_next` 侧寄存器由 1 项扩为 2 项（新增 `nc_{pc0,next}_{v1,idx1,hi1}_q`，共 +66 FF，`pick_nc_hi` 按 `idx == idx0 ? hi0 : (v1 ? hi1 : hi0)` 解包），确保错误路径跳入 `0x3ffffffffffffffe` 后顺序跨过 39b 边界至 `0x4000000000000000/20/40/...` 时全部连续非规范块精确还原 64b PC，与 `trace-model` 逐拍完全一致。
+
 > **2026-12-25 Wave 8 `W8-D`（`ftq_ptr.sv` 0-cycle `commit_trap_off` 代数因子化 + `flush_now` 末级 MUX 提升，破除 `#19` `660 ps` 路径）**：
 > - Wave 7 `core_tile` DC（`0.667 ns`, `ULVT=0`）中 `#19`（`1.028 ns`, 34 级：`u_rob/rd_onehot_q → commit_trap_off → ftq_ptr/empty_blk_q[23]`）在 `ftq_ptr` 内耗 `660 ps`（24 级），根因是 `commit_trap_off != '0` 串联 `+1 → comm_step1 → cm_span → 64×6b <` 比较器；
 > - 利用恒等式将 `[comm_ptr_q, commit_ftq_idx[0] + trap_nz)` 清零代数改写为在无 `commit_trap_off` 依赖下并行预算 `clr_fl0`（`[comm_ptr_q, F)`）与 `clr_fl1 = (&fl_span0) ? '0 : (clr_fl0 | (1 << F))`（显式覆盖 `F == comm_ptr_q - 1` 回绕使任意输入严格位精确），再由 `trap_nz = |commit_trap_off` 在单级 2:1 MUX 选出清零掩码与 `comm_ptr_fl`；同步将 `flush_now` 提升至 `clr_s0_eff`/`pd_flush` 之前的单一 MUX2（保留 `pd_flush` 在最末级 MUX2）。
@@ -54,7 +56,7 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 | FTQ 满 | `bpu_ptr - comm_ptr >= FTQ_SIZE - 1` 或 `bpu_ptr - ifu_ptr >= 15` | `ftq_ptr.sv`（15 是字面量） |
 | PRF / ROB / Train pc 读口 | 4 / 1 / 1（EXP-109 取消 8 路提交读口，改单口 `train_ptr` 原地排空） | `FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM` |
 | 原地训练元数据（`ftq_bpu`） | 每项 +21b：`need_train_mask_q[15:0]` + `end_off_q[3:0]` + `end_taken_q`（整删 `ftq_meta.sv` 74b/项） | `ftq_bpu.sv` |
-| pc 存储项 `ftq_pc_ent_t` | Wave 5 F4：111 位（`pc0_va` 38、`pc0_nc` 1、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_va` 38、`next_nc` 1）+ 2×26b 非规范侧寄存器（`nc_pc0_hi_q`/`nc_next_hi_q`） | `ftq_pc.sv` |
+| pc 存储项 `ftq_pc_ent_t` | Wave 5 F4 + 2-entry sidecar：111 位（`pc0_va` 38、`pc0_nc` 1、`carry` 1、`pred_taken` 16、`is_rvc` 16、`next_va` 38、`next_nc` 1）+ 2×2×26b 非规范侧寄存器（`nc_{pc0,next}_hi{,1}_q`） | `ftq_pc.sv` |
 | Store Set 下标 `mdp` | `pc[SLOT_SHIFT +: 9] ^ pc[SLOT_SHIFT + 9 +: 9]` | `LSU_MDP_BITS = 9`、`SLOT_SHIFT = 1` |
 
 ## 3. 接口

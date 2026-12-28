@@ -17,6 +17,7 @@ module lp_wcb
 (
   input  logic                   clk,
   input  logic                   rst_n,
+  input  logic [15:0]            eff_asid,
   // STQ committed head window (pure FF)
   input  lp_stq_t                sq [SQ],
   input  logic [SQ-1:0]          win13,
@@ -38,19 +39,24 @@ module lp_wcb
   output logic [DST_DATA_W-1:0]  req_data    [NST_DC],
   output logic [DST_STRB_W-1:0]  req_strb    [NST_DC],
   output logic [SQW-1:0]         req_id      [NST_DC],
+  output logic [UTAGW-1:0]       req_utag    [NST_DC],
+  output logic [NST_DC-1:0]      req_utag_v,
   // Pure-FF state views for L2a/L2b forwarding, RC_SBUF wakeup, and ROB committed_store_pending
   output logic [NWCB-1:0]        wcb_valid,
   output logic [LINEW-1:0]       wcb_line    [NWCB],
   output logic [DST_STRB_W-1:0]  wcb_bmask   [NWCB],
   output logic [DST_DATA_W-1:0]  wcb_data    [NWCB],
   output logic                   wcb_any_valid,
-  output logic [NWCB-1:0]        wcb_drain_hit_mask
+  output logic [NWCB-1:0]        wcb_drain_hit_mask,
+  output lp_wcb_prev_t           wcb_drain_prev
 );
 
   // ------------------------------------------------------------------ registered WCB state
   lp_wcb_st_t             st_q     [NWCB];
   logic [LINEW-1:0]       line_q   [NWCB];
   logic [1:0]             vcolor_q [NWCB];
+  logic [UTAGW-1:0]       utag_q   [NWCB];
+  logic [NWCB-1:0]        utag_v_q;
   logic [1:0]             rtype_q  [NWCB];
   logic [RWW-1:0]         rwait_q  [NWCB];
   logic [DST_STRB_W-1:0]  bmask_q  [NWCB];
@@ -132,10 +138,14 @@ module lp_wcb
 
   logic [LINEW-1:0]      dr_line;
   logic [1:0]            dr_vcolor;
+  logic [UTAGW-1:0]      dr_utag;
+  logic                  dr_utag_v;
   logic [DST_DATA_W-1:0] dr_data;
   logic [DST_STRB_W-1:0] dr_bmask;
   ttg_onehot_mux #(.N(NWCB), .W(LINEW))      u_dr_ln (.sel(drain_oh), .data(line_q),   .out(dr_line));
   ttg_onehot_mux #(.N(NWCB), .W(2))          u_dr_vc (.sel(drain_oh), .data(vcolor_q), .out(dr_vcolor));
+  ttg_onehot_mux #(.N(NWCB), .W(UTAGW))      u_dr_ut (.sel(drain_oh), .data(utag_q),   .out(dr_utag));
+  assign dr_utag_v = |(drain_oh & utag_v_q);
   ttg_onehot_mux #(.N(NWCB), .W(DST_DATA_W)) u_dr_da (.sel(drain_oh), .data(data_q),   .out(dr_data));
   ttg_onehot_mux #(.N(NWCB), .W(DST_STRB_W)) u_dr_bm (.sel(drain_oh), .data(bmask_q),  .out(dr_bmask));
 
@@ -147,6 +157,8 @@ module lp_wcb
       req_data[p]   = '0;
       req_strb[p]   = '0;
       req_id[p]     = '0;
+      req_utag[p]   = '0;
+      req_utag_v[p] = 1'b0;
     end
     req_valid[0]  = !retry_busy[0] && (|drain_oh);
     req_addr[0]   = {dr_line, 6'd0};
@@ -154,6 +166,8 @@ module lp_wcb
     req_data[0]   = dr_data;
     req_strb[0]   = dr_bmask;
     req_id[0]     = SQW'(drain_idx);
+    req_utag[0]   = dr_utag;
+    req_utag_v[0] = dr_utag_v;
   end
 
   // ------------------------------------------------------------------ 3. Pure-FF Enqueue from STQ head (ENQ_W = 4)
@@ -166,6 +180,7 @@ module lp_wcb
   logic [WCB_ENQ_W-1:0]  bk_in_win, bk_done, bk_mmio, bk_lrsc;
   logic [LINEW-1:0]      bk_line   [WCB_ENQ_W];
   logic [1:0]            bk_vcolor [WCB_ENQ_W];
+  logic [24:0]           bk_va_hi  [WCB_ENQ_W];
   logic [WCB_ENQ_W-1:0]  rk_in_win, rk_done, rk_mmio, rk_lrsc;
   logic [5:0]            rk_off    [WCB_ENQ_W];
   logic [1:0]            rk_f3     [WCB_ENQ_W];
@@ -178,6 +193,7 @@ module lp_wcb
     logic [BK_N-1:0]  bk_win_v, bk_done_v, bk_mmio_v, bk_lrsc_v;
     logic [LINEW-1:0] bk_line_v [BK_N];
     logic [1:0]       bk_vc_v   [BK_N];
+    logic [24:0]      bk_va_v   [BK_N];
     for (genvar g = 0; g < BK_N; g++) begin : g_ent
       localparam int S = WCB_ENQ_W * g + b;
       assign bank_oh[g]   = head_oh_q[S]                   | head_oh_q[(S - 1) & (SQ - 1)] |
@@ -188,6 +204,7 @@ module lp_wcb
       assign bk_lrsc_v[g] = sq[S].lrsc;
       assign bk_line_v[g] = sq[S].paddr[PA_BITS-1:6];
       assign bk_vc_v[g]   = sq[S].vaddr[13:12];
+      assign bk_va_v[g]   = sq[S].vaddr[38:14];
     end
     assign bk_in_win[b] = |(bank_oh & bk_win_v);
     assign bk_done[b]   = |(bank_oh & bk_done_v);
@@ -195,6 +212,7 @@ module lp_wcb
     assign bk_lrsc[b]   = |(bank_oh & bk_lrsc_v);
     ttg_onehot_mux #(.N(BK_N), .W(LINEW)) u_bk_ln (.sel(bank_oh), .data(bk_line_v), .out(bk_line[b]));
     ttg_onehot_mux #(.N(BK_N), .W(2))     u_bk_vc (.sel(bank_oh), .data(bk_vc_v),   .out(bk_vcolor[b]));
+    ttg_onehot_mux #(.N(BK_N), .W(25))    u_bk_va (.sel(bank_oh), .data(bk_va_v),   .out(bk_va_hi[b]));
   end
 
   always_comb begin
@@ -291,6 +309,8 @@ module lp_wcb
   logic                 alloc_any;
   logic [LINEW-1:0]     alloc_line_val;
   logic [1:0]           alloc_vc_val;
+  logic [24:0]          alloc_va_hi;
+  logic [UTAGW-1:0]     alloc_utag_val;
 
   always_comb begin
     logic stopped;
@@ -343,11 +363,15 @@ module lp_wcb
 
   ttg_onehot_mux #(.N(WCB_ENQ_W), .W(LINEW)) u_al_ln (.sel(enq_alloc_bk), .data(bk_line),   .out(alloc_line_val));
   ttg_onehot_mux #(.N(WCB_ENQ_W), .W(2))     u_al_vc (.sel(enq_alloc_bk), .data(bk_vcolor), .out(alloc_vc_val));
+  ttg_onehot_mux #(.N(WCB_ENQ_W), .W(25))    u_al_va (.sel(enq_alloc_bk), .data(bk_va_hi),  .out(alloc_va_hi));
+  assign alloc_utag_val = lp_utag_hash10(alloc_va_hi, eff_asid);
 
   // ------------------------------------------------------------------ 4. Next-state computation per WCB slot
   lp_wcb_st_t                st_d     [NWCB];
   logic [LINEW-1:0]          line_d   [NWCB];
   logic [1:0]                vcolor_d [NWCB];
+  logic [UTAGW-1:0]          utag_d   [NWCB];
+  logic [NWCB-1:0]           utag_v_d;
   logic [1:0]                rtype_d  [NWCB];
   logic [RWW-1:0]            rwait_d  [NWCB];
   logic [DST_STRB_W-1:0]     bmask_d  [NWCB];
@@ -373,6 +397,8 @@ module lp_wcb
       st_d[k]     = st_q[k];
       line_d[k]   = line_q[k];
       vcolor_d[k] = vcolor_q[k];
+      utag_d[k]   = utag_q[k];
+      utag_v_d[k] = utag_v_q[k];
       rtype_d[k]  = rtype_q[k];
       rwait_d[k]  = rwait_q[k];
 
@@ -380,6 +406,8 @@ module lp_wcb
         st_d[k]     = WCB_VALID;
         line_d[k]   = alloc_line_val;
         vcolor_d[k] = alloc_vc_val;
+        utag_d[k]   = alloc_utag_val;
+        utag_v_d[k] = 1'b1;
         rtype_d[k]  = REPLAY_HIT;
         rwait_d[k]  = RWW'(0);
       end else if (is_inf[k]) begin
@@ -426,27 +454,47 @@ module lp_wcb
     end
   end
 
+  // A1-v2: 1-entry shadow of WCB slot drained on rsp_hit (guards C3 WCB lookup vs C2 drain race)
+  lp_wcb_prev_t drain_prev_q, drain_prev_d;
+  always_comb begin
+    drain_prev_d = '0;
+    for (int k = 0; k < NWCB; k++) begin
+      if (rsp_hit[k]) begin
+        drain_prev_d.v     = 1'b1;
+        drain_prev_d.line  = line_q[k];
+        drain_prev_d.bmask = bmask_q[k];
+      end
+    end
+  end
+  assign wcb_drain_prev = drain_prev_q;
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       for (int k = 0; k < NWCB; k++) begin
         st_q[k]     <= WCB_INVALID;
         line_q[k]   <= '0;
         vcolor_q[k] <= '0;
+        utag_q[k]   <= '0;
+        utag_v_q[k] <= 1'b0;
         rtype_q[k]  <= '0;
         rwait_q[k]  <= '0;
         bmask_q[k]  <= '0;
       end
-      age_lt_q <= '0;
+      age_lt_q     <= '0;
+      drain_prev_q <= '0;
     end else begin
       for (int k = 0; k < NWCB; k++) begin
         st_q[k]     <= st_d[k];
         line_q[k]   <= line_d[k];
         vcolor_q[k] <= vcolor_d[k];
+        utag_q[k]   <= utag_d[k];
+        utag_v_q[k] <= utag_v_d[k];
         rtype_q[k]  <= rtype_d[k];
         rwait_q[k]  <= rwait_d[k];
         bmask_q[k]  <= bmask_d[k];
       end
-      age_lt_q <= age_lt_d;
+      age_lt_q     <= age_lt_d;
+      drain_prev_q <= drain_prev_d;
     end
   end
 
