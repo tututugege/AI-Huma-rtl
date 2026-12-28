@@ -29,11 +29,14 @@ package dcache_pkg;
   localparam int WBANK_W     = WORD_W;                       // 3-bit word-bank index
   localparam int SWB_N       = DCACHE_SWB_ENTRIES;           // 4-entry line-coalescing Load-priority SWB
   localparam int SWB_CNT_W   = $clog2(SWB_N + 1);
-  localparam int MSHR_N      = DCACHE_MSHR_ENTRIES;
-  localparam int MSHR_IDW    = DCACHE_MSHR_BITS;
-  localparam int WB_N        = DCACHE_WB_ENTRIES;
-  localparam int WB_IDW      = DCACHE_WB_BITS;
-  localparam int CNT_W       = DCACHE_MSHR_COUNT_BITS;       // free counts 0..MSHR_N (16) and 0..WB_N
+  localparam int MSHR_N        = DCACHE_MSHR_ENTRIES;
+  localparam int MSHR_IDW      = DCACHE_MSHR_BITS;
+  localparam int ST_POOL_N     = DCACHE_MSHR_ST_POOL_ENTRIES;    // A7: dynamic store-merge payload pool (8)
+  localparam int ST_POOL_W     = DCACHE_MSHR_ST_POOL_BITS;       // 3
+  localparam int ST_POOL_CNT_W = DCACHE_MSHR_ST_POOL_COUNT_BITS; // 4 (counts 0..8)
+  localparam int WB_N          = DCACHE_WB_ENTRIES;
+  localparam int WB_IDW        = DCACHE_WB_BITS;
+  localparam int CNT_W         = DCACHE_MSHR_COUNT_BITS;       // free counts 0..MSHR_N (16) and 0..WB_N
 
   // VIPT Scheme B 3-Stage Probe & Pure-FF Synonym Evict FSM types
   typedef enum logic [1:0] {

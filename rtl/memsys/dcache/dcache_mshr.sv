@@ -39,9 +39,11 @@ module dcache_mshr
   input  logic [LINE_W-1:0]    dirty_evict_line,
   input  logic [MSHR_N-1:0]    wb_has_mask,
   // to stage 1/2
-  output logic [CNT_W-1:0]     free,
-  output logic [NSLOT-1:0]     find_hit,
-  output logic                 release_event,
+  output logic [CNT_W-1:0]         free,
+  output logic [ST_POOL_CNT_W-1:0] st_pool_free,
+  output logic [NSLOT-1:0]         find_hit,
+  output logic [NST-1:0]           find_st_dirty,
+  output logic                     release_event,
   output logic                 fr_valid,
   output logic                 fr_pf,
   output logic [MSHR_IDW-1:0]  fr_id,
@@ -63,17 +65,21 @@ module dcache_mshr
 );
 
   // ---------------------------------------------------------------- state
-  logic [MSHR_N-1:0]    valid_q, issued_q, mdirty_q, pf_q, nofill_q;
-  logic [MSHR_N-1:0]    probe_done_q, syn_wait_wb_q, discard_spec_q, dirty_evict_seen_q;
-  logic [1:0]           vcolor_q  [MSHR_N];
-  logic [LINE_W-1:0]    line_q    [MSHR_N];
-  logic [11:0]          pc_hash_q [MSHR_N];
-  logic [LINE_BITS-1:0] mdata_q   [MSHR_N];
-  logic [LINE_BITS/8-1:0] mstrb_q [MSHR_N];
-  logic                 hold_valid_q;
-  logic [MSHR_IDW-1:0]  hold_id_q;
-  logic [LINE_BITS-1:0] hold_data_q;
-  logic [MSHR_IDW:0]    n_valid_q;
+  logic [MSHR_N-1:0]        valid_q, issued_q, mdirty_q, pf_q, nofill_q;
+  logic [MSHR_N-1:0]        probe_done_q, syn_wait_wb_q, discard_spec_q, dirty_evict_seen_q;
+  logic [1:0]               vcolor_q  [MSHR_N];
+  logic [LINE_W-1:0]        line_q    [MSHR_N];
+  logic [11:0]              pc_hash_q [MSHR_N];
+  // A7: dynamic K=ST_POOL_N (8) store-merge 512b+64b data pool shared across MSHRs
+  logic [ST_POOL_N-1:0]     st_pool_valid_q;
+  logic [ST_POOL_CNT_W-1:0] n_st_pool_q;
+  logic [ST_POOL_W-1:0]     mst_id_q       [MSHR_N];
+  logic [LINE_BITS-1:0]     st_pool_data_q [ST_POOL_N];
+  logic [LINE_BYTES-1:0]    st_pool_strb_q [ST_POOL_N];
+  logic                     hold_valid_q;
+  logic [MSHR_IDW-1:0]      hold_id_q;
+  logic [LINE_BITS-1:0]     hold_data_q;
+  logic [MSHR_IDW:0]        n_valid_q;
   // S2->S3 miss-only pipeline register
   logic [NSLOT-1:0]     pipe_valid_q, pipe_pf_q, pipe_nofill_q, pipe_dirty_evict_seen_q;
   logic [LINE_W-1:0]    pipe_line_q    [NSLOT];
@@ -137,6 +143,14 @@ module dcache_mshr
   assign free_with_nf = (used_nf_tot >= CNT_W'(MSHR_N)) ? '0 : (CNT_W'(MSHR_N) - used_nf_tot);
   assign free         = take_nf ? free_with_nf : free_no_nf;
 
+  // A7: pure-FF store-merge pool free count (conservatively deducts in-flight pipe store slot)
+  logic [$clog2(NST+1)-1:0] n_pipe_st;
+  logic [ST_POOL_CNT_W-1:0] st_used_tot;
+  ttg_popcount #(.N(NST)) u_st_pipe_pcnt (.bits(pipe_valid_q[NSLOT-1:NLD]), .count(n_pipe_st));
+  assign st_used_tot  = n_st_pool_q + ST_POOL_CNT_W'(n_pipe_st);
+  assign st_pool_free = (st_used_tot >= ST_POOL_CNT_W'(ST_POOL_N))
+                        ? '0 : (ST_POOL_CNT_W'(ST_POOL_N) - st_used_tot);
+
   logic [MSHR_N-1:0] pf_a_base, nofill_a_base, pf_a, nofill_a, probe_done_a;
   logic [1:0]        vcolor_a [MSHR_N];
   logic [NSLOT-1:0]  pipe_pf_a, pipe_nofill_a;
@@ -166,6 +180,13 @@ module dcache_mshr
       .req(find_pipe_raw[k]), .onehot(find_pipe_oh[k]), .any(find_hit_pipe[k])
     );
     assign find_hit[k] = find_hit_mshr[k] || find_hit_pipe[k];
+  end
+
+  // A7: whether a store port's MSHR/pipe_req hit already owns a store-merge pool slot
+  for (genvar i = 0; i < NST; i++) begin : g_find_st_dirty
+    assign find_st_dirty[i] = find_hit_mshr[NLD+i]
+        ? (|(find_mshr_m[NLD+i] & mdirty_q))
+        : (find_hit_pipe[NLD+i] && (|find_pipe_oh[NLD+i][NSLOT-1:NLD]));
   end
 
   // Parallel demand-promotion into prefetch MSHR entries (first matching demand slot k supplies vcolor if nofill)
@@ -201,6 +222,13 @@ module dcache_mshr
     assign pipe_vcolor_a[p] = (prom_p && pipe_nofill_q[p]) ? dem_vc : pipe_vcolor_q[p];
   end
 
+  logic [ST_POOL_W-1:0]  fr_st_id;
+  logic [LINE_BITS-1:0]  fr_st_data;
+  logic [LINE_BYTES-1:0] fr_st_strb;
+  assign fr_st_id   = mst_id_q[hold_id_q];
+  assign fr_st_data = st_pool_data_q[fr_st_id];
+  assign fr_st_strb = st_pool_strb_q[fr_st_id];
+
   always_comb begin
     pipe_match_hold = 1'b0;
     for (int p = 0; p < NSLOT; p++) begin
@@ -224,8 +252,10 @@ module dcache_mshr
     fr_vcolor = vcolor_q[hold_id_q];
     fr_dirty  = mdirty_q[hold_id_q];
     fr_data   = hold_data_q;
-    for (int b = 0; b < LINE_BITS / 8; b++) begin
-      if (mstrb_q[hold_id_q][b]) fr_data[8*b +: 8] = mdata_q[hold_id_q][8*b +: 8];
+    if (mdirty_q[hold_id_q]) begin
+      for (int b = 0; b < LINE_BYTES; b++) begin
+        if (fr_st_strb[b]) fr_data[8*b +: 8] = fr_st_data[8*b +: 8];
+      end
     end
   end
 
@@ -303,32 +333,68 @@ module dcache_mshr
     .tgt(tgt), .alloc_en(alloc_en), .alloc_line(alloc_line)
   );
 
-  // Direct 64B line-store byte merge into MSHR entries (single 2:1 byte mux when NST == 1)
-  logic [MSHR_N-1:0]      mdirty_d, mupd;
-  logic [LINE_BITS-1:0]   mdata_d [MSHR_N];
-  logic [LINE_BYTES-1:0]  mstrb_d [MSHR_N];
+  // Fill release (purely on existing valid_a & issued_a -> zero u_alloc dependency)
+  wire fill_rel = fill_done && hold_valid_q && (hold_id_q == fill_id) && valid_a[fill_id] && issued_a[fill_id];
+
+  // A7: Dynamic K=ST_POOL_N (8) store-merge pool allocator, 64B byte merger & fill_rel reclamation (NST == 1)
+  logic [MSHR_N-1:0]        st_tgt_oh;
+  logic                     st_tgt_any, st_tgt_existing_dirty, st_tgt_need_alloc;
+  logic [ST_POOL_W-1:0]     st_tgt_existing_id, st_pool_alloc_id, st_wr_id;
+  logic [ST_POOL_N-1:0]     st_pool_alloc_oh, st_pool_alloc_set, st_pool_rel_clr, st_pool_valid_d, st_pool_wr_oh;
+  logic                     st_pool_alloc_avail;
+  logic [ST_POOL_CNT_W-1:0] n_st_pool_d;
+  logic [LINE_BITS-1:0]     st_pool_data_d [ST_POOL_N];
+  logic [LINE_BYTES-1:0]    st_pool_strb_d [ST_POOL_N];
+  logic [MSHR_N-1:0]        mdirty_d;
+
+  assign st_tgt_oh             = tgt[NLD];
+  assign st_tgt_any            = |st_tgt_oh;
+  assign st_tgt_existing_dirty = |(st_tgt_oh & ~alloc_en & mdirty_q);
+  assign st_tgt_need_alloc     = st_tgt_any && !st_tgt_existing_dirty;
+
+  ttg_onehot_mux #(.N(MSHR_N), .W(ST_POOL_W)) u_st_exist_id (
+    .sel(st_tgt_oh), .data(mst_id_q), .out(st_tgt_existing_id)
+  );
+  ttg_first_set #(.N(ST_POOL_N)) u_st_pool_alloc (
+    .req(~st_pool_valid_q), .onehot(st_pool_alloc_oh), .any(st_pool_alloc_avail)
+  );
+  ttg_onehot_to_idx #(.N(ST_POOL_N), .IDXW(ST_POOL_W)) u_st_pool_idx (
+    .onehot(st_pool_alloc_oh), .idx(st_pool_alloc_id)
+  );
+
+  assign st_wr_id = st_tgt_existing_dirty ? st_tgt_existing_id : st_pool_alloc_id;
   always_comb begin
-    for (int e = 0; e < MSHR_N; e++) begin
-      logic [NST-1:0]        en_e;
-      logic [LINE_BYTES-1:0] cur_strb;
-      logic [LINE_BITS-1:0]  cur_data;
-      cur_strb = alloc_en[e] ? '0 : mstrb_q[e];
-      cur_data = alloc_en[e] ? '0 : mdata_q[e];
-      for (int p = 0; p < NST; p++) begin
-        en_e[p] = tgt[NLD+p][e];
-        if (en_e[p]) begin
-          cur_strb = cur_strb | pipe_strb_q[p];
-          for (int b = 0; b < LINE_BYTES; b++) begin
-            if (pipe_strb_q[p][b]) cur_data[8*b +: 8] = pipe_data_q[p][8*b +: 8];
-          end
+    for (int s = 0; s < ST_POOL_N; s++) begin
+      st_pool_wr_oh[s] = st_tgt_any && (st_wr_id == ST_POOL_W'(s));
+      if (st_tgt_need_alloc) begin
+        st_pool_strb_d[s] = pipe_strb_q[0];
+        st_pool_data_d[s] = pipe_data_q[0];
+      end else begin
+        st_pool_strb_d[s] = st_pool_strb_q[s] | pipe_strb_q[0];
+        st_pool_data_d[s] = st_pool_data_q[s];
+        for (int b = 0; b < LINE_BYTES; b++) begin
+          if (pipe_strb_q[0][b]) st_pool_data_d[s][8*b +: 8] = pipe_data_q[0][8*b +: 8];
         end
       end
-      mstrb_d[e]  = cur_strb;
-      mdata_d[e]  = cur_data;
-      mdirty_d[e] = (|en_e) ? 1'b1 : (alloc_en[e] ? 1'b0 : mdirty_q[e]);
-      mupd[e]     = alloc_en[e] || (|en_e);
     end
   end
+
+  assign st_pool_alloc_set = st_tgt_need_alloc ? st_pool_alloc_oh : '0;
+  assign st_pool_rel_clr   = (fill_rel && mdirty_q[fill_id]) ? (ST_POOL_N'(1) << mst_id_q[fill_id]) : '0;
+  assign st_pool_valid_d   = (st_pool_valid_q & ~st_pool_rel_clr) | st_pool_alloc_set;
+  ttg_popcount #(.N(ST_POOL_N)) u_st_pcnt_d (.bits(st_pool_valid_d), .count(n_st_pool_d));
+
+  always_comb begin
+    for (int e = 0; e < MSHR_N; e++) begin
+      if (fill_rel && (fill_id == MSHR_IDW'(e))) mdirty_d[e] = 1'b0;
+      else if (st_tgt_oh[e])                     mdirty_d[e] = 1'b1;
+      else if (alloc_en[e])                      mdirty_d[e] = 1'b0;
+      else                                       mdirty_d[e] = mdirty_q[e];
+    end
+  end
+
+  logic unused_st_pool_ok;
+  assign unused_st_pool_ok = &{1'b0, st_pool_alloc_avail};
 
   // Parallel dirty-evict 26-bit line comparators from pure FFs (decoupled from u_alloc!)
   logic [MSHR_N-1:0] de_match_ent;
@@ -418,7 +484,7 @@ module dcache_mshr
   logic [NSLOT-1:0]  pipe_de_seen_d;
 
   always_comb begin
-    logic evict_hit_now, syn_hit_now, hold_de_hit, hold_valid_s1, fill_rel;
+    logic evict_hit_now, syn_hit_now, hold_de_hit, hold_valid_s1;
     logic [MSHR_IDW-1:0] hold_id_s1;
     logic [MSHR_N-1:0]   exist_valid_s1;
     evict_hit_now  = 1'b0;
@@ -442,7 +508,6 @@ module dcache_mshr
     end
 
     // Step 1: fill_done release (purely on existing valid_a & issued_a -> zero u_alloc dependency)
-    fill_rel = fill_done && hold_valid_q && (hold_id_q == fill_id) && valid_a[fill_id] && issued_a[fill_id];
     exist_valid_s1 = valid_a;
     if (fill_rel) begin
       exist_valid_s1[fill_id] = 1'b0;
@@ -535,6 +600,9 @@ module dcache_mshr
       valid_q                 <= '0;
       n_valid_q               <= '0;
       issued_q                <= '0;
+      mdirty_q                <= '0;
+      st_pool_valid_q         <= '0;
+      n_st_pool_q             <= '0;
       pf_q                    <= '0;
       nofill_q                <= '0;
       probe_done_q            <= '0;
@@ -552,6 +620,9 @@ module dcache_mshr
       valid_q                 <= valid_d;
       n_valid_q               <= n_valid_d;
       issued_q                <= issued_d;
+      mdirty_q                <= mdirty_d;
+      st_pool_valid_q         <= st_pool_valid_d;
+      n_st_pool_q             <= n_st_pool_d;
       pf_q                    <= pf_d;
       nofill_q                <= nofill_d;
       probe_done_q            <= probe_done_d;
@@ -576,10 +647,14 @@ module dcache_mshr
         line_q[e]    <= alloc_line[e];
         pc_hash_q[e] <= pc_hash_d[e];
       end
-      if (mupd[e]) begin
-        mdirty_q[e] <= mdirty_d[e];
-        mdata_q[e]  <= mdata_d[e];
-        mstrb_q[e]  <= mstrb_d[e];
+      if (st_tgt_oh[e] && st_tgt_need_alloc) begin
+        mst_id_q[e] <= st_pool_alloc_id;
+      end
+    end
+    for (int s = 0; s < ST_POOL_N; s++) begin
+      if (st_pool_wr_oh[s]) begin
+        st_pool_data_q[s] <= st_pool_data_d[s];
+        st_pool_strb_q[s] <= st_pool_strb_d[s];
       end
     end
     if (take_h) begin
@@ -623,6 +698,29 @@ module dcache_mshr
   assert property (@(posedge clk) disable iff (!rst_n)
     (ax_req_valid == _sva_any_ref) &&
     ((acc_hits_best1 ? best2_oh : best1_oh) == _sva_send_oh_ref));
+  // A7 SVA invariants: store-merge pool bijection, no leak, no overflow, fill_rel exclusivity
+  assert property (@(posedge clk) disable iff (!rst_n)
+    n_st_pool_q == ST_POOL_CNT_W'($countones(st_pool_valid_q)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (mdirty_q & ~valid_q) == '0);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    $countones(st_pool_valid_q) == $countones(valid_q & mdirty_q));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    st_tgt_need_alloc |-> st_pool_alloc_avail);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(fill_rel && st_tgt_oh[fill_id]));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (rel_nf & mdirty_q) == '0);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (st_pool_alloc_set & st_pool_rel_clr) == '0);
+  for (genvar e1 = 0; e1 < MSHR_N; e1++) begin : g_sva_st_own
+    assert property (@(posedge clk) disable iff (!rst_n)
+      mdirty_q[e1] |-> st_pool_valid_q[mst_id_q[e1]]);
+    for (genvar e2 = e1 + 1; e2 < MSHR_N; e2++) begin : g_sva_st_uniq
+      assert property (@(posedge clk) disable iff (!rst_n)
+        !(mdirty_q[e1] && mdirty_q[e2] && (mst_id_q[e1] == mst_id_q[e2])));
+    end
+  end
 `endif
 
 endmodule

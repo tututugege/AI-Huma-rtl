@@ -334,8 +334,6 @@ module lp_ptr
   end
 
 `ifndef SYNTHESIS
-  assert property (@(posedge clk) disable iff (!rst_n) head_oh_q == SQ'(64'd1 << head_w))
-    else $error("[lp_ptr] head_oh_q=%h != 1<<%0d", head_oh_q, head_w);
   logic [NCM-1:0] sva_stq_bad;
   always_comb begin
     logic [SQW-1:0] exp_idx;
@@ -356,22 +354,33 @@ module lp_ptr
     thermo = (cnt >= CNTW'(SQ)) ? '1 : ~('1 << cnt[SQW-1:0]);
     return SQ'(rotl64(64'(thermo), head));
   endfunction
-  assert property (@(posedge clk) disable iff (!rst_n)
-    stq_free_q == (CNTW'(SQ) - count_w))
-    else $error("[lp_ptr] stq_free_q=%0d != SQ-count=%0d", stq_free_q, CNTW'(SQ) - count_w);
   for (genvar i = 1; i < NDIS_ST; i++) begin : g_sva_al_compact
     assert property (@(posedge clk) disable iff (!rst_n) !al_req[i] || al_req[i-1])
       else $error("[lp_ptr] al_req not prefix-compact: %b", al_req);
   end
-  assert property (@(posedge clk) disable iff (!rst_n)
-    alive_q == ring_mask_ref(head_w, count_w))
-    else $error("[lp_ptr] alive_q mismatch: alive_q=%h ref=%h head=%0d count=%0d",
-                alive_q, ring_mask_ref(head_w, count_w), head_w, count_w);
-  assert property (@(posedge clk) disable iff (!rst_n)
-    (alive_q & cmt_q) == ring_mask_ref(head_w, ccount_w > count_w ? count_w : ccount_w))
-    else $error("[lp_ptr] cmt_q mismatch: cmt=%h ref=%h head=%0d ccount=%0d count=%0d",
-                alive_q & cmt_q, ring_mask_ref(head_w, ccount_w > count_w ? count_w : ccount_w),
-                head_w, ccount_w, count_w);
+  // Check pure-FF ring invariants inside a single synchronous block using local *_q registers
+  // directly (avoids Verilator 5.052 --threads 8 MTask race between NBA writes and aliased output wires).
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      assert (head_oh_q == SQ'(64'd1 << head_tag_q[SQW-1:0]))
+        else $error("[lp_ptr] head_oh_q=%h != 1<<%0d", head_oh_q, head_tag_q[SQW-1:0]);
+      assert (stq_free_q == (CNTW'(SQ) - (tail_tag_q - head_tag_q)))
+        else $error("[lp_ptr] stq_free_q=%0d != SQ-count=%0d", stq_free_q, CNTW'(SQ) - (tail_tag_q - head_tag_q));
+      assert (alive_q == ring_mask_ref(head_tag_q[SQW-1:0], tail_tag_q - head_tag_q))
+        else $error("[lp_ptr] alive_q mismatch: alive_q=%h ref=%h head=%0d count=%0d",
+                    alive_q, ring_mask_ref(head_tag_q[SQW-1:0], tail_tag_q - head_tag_q),
+                    head_tag_q[SQW-1:0], tail_tag_q - head_tag_q);
+      assert ((alive_q & cmt_q) == ring_mask_ref(head_tag_q[SQW-1:0],
+              ((commit_tag_q - head_tag_q) > (tail_tag_q - head_tag_q))
+                ? (tail_tag_q - head_tag_q) : (commit_tag_q - head_tag_q)))
+        else $error("[lp_ptr] cmt_q mismatch: cmt=%h ref=%h head=%0d ccount=%0d count=%0d",
+                    alive_q & cmt_q,
+                    ring_mask_ref(head_tag_q[SQW-1:0],
+                      ((commit_tag_q - head_tag_q) > (tail_tag_q - head_tag_q))
+                        ? (tail_tag_q - head_tag_q) : (commit_tag_q - head_tag_q)),
+                    head_tag_q[SQW-1:0], commit_tag_q - head_tag_q, tail_tag_q - head_tag_q);
+    end
+  end
 `endif
 
 endmodule

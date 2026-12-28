@@ -81,16 +81,17 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   endfunction
 
   // ---- Shared walker FSM registers ----
-  ptw_state_e               state_q;
-  logic                     owner_q;          // 0 = DTLB, 1 = ITLB
-  logic                     rr_q;             // client preferred by next selection (0 = DTLB, 1 = ITLB)
-  logic [PT_PPN_W-1:0]      next_ppn_q;
-  logic [PT_ID_W-1:0]       req_id_q;
-  logic [PT_LVL_W-1:0]      level_q;
-  logic [PT_VPN_W-1:0]      cur_vpn_q;
-  logic [PT_PPN_W-1:0]      cur_root_q;
-  logic [PT_STLB_IDX_W-1:0] cur_stlb_idx_q;
-  logic [SLOT_W-1:0]        walk_dtlb_slot_q;
+  ptw_state_e                     state_q;
+  logic                           owner_q;          // 0 = DTLB, 1 = ITLB
+  logic                           rr_q;             // client preferred by next selection (0 = DTLB, 1 = ITLB)
+  logic                           walk_req_v_q;     // W10-T5: 0-gate pure-FF issue_walk_read output
+  logic [PA_BITS-1:PT_PTE_SHIFT]  walk_req_addr_q;  // W10-T5: 0-gate pure-FF walk_read_addr[PA_BITS-1:3]
+  logic [PT_ID_W-1:0]             req_id_q;
+  logic [PT_LVL_W-1:0]            level_q;
+  logic [PT_VPN_W-1:0]            cur_vpn_q;
+  logic [PT_PPN_W-1:0]            cur_root_q;
+  logic [PT_STLB_IDX_W-1:0]       cur_stlb_idx_q;
+  logic [SLOT_W-1:0]              walk_dtlb_slot_q;
 
   // ---- DTLB 4-slot queue + registered response + RR pointers + 1-cycle STLB write buffer ----
   dtlb_q_ent_t              dtlb_q [NSLOTS];
@@ -239,15 +240,11 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   wire [PT_VPN_W-1:0]  pwc_lk_vpn  = idle ? dtlb_cand_vpn  : cur_vpn_q;
   wire [PT_PPN_W-1:0]  pwc_lk_root = idle ? dtlb_cand_root : cur_root_q;
 
-  // ---- Step 5: read request, grant, PTE event ----
-  logic [PT_VPN_PART_W-1:0] next_vpn_part;
-  always_comb begin
-    case (level_q)
-      PT_LVL_W'(0): next_vpn_part = cur_vpn_q[0 * PT_VPN_PART_W +: PT_VPN_PART_W];
-      PT_LVL_W'(1): next_vpn_part = cur_vpn_q[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
-      default:      next_vpn_part = cur_vpn_q[(PT_LEVELS - 1) * PT_VPN_PART_W +: PT_VPN_PART_W];
-    endcase
-  end
+  // ---- Step 5: read request (0-gate pure-FF), grant, PTE event ----
+  // W10-T5 (Wall 5 cut): issue_walk_read and walk_read_addr are driven directly from pure-FF registers,
+  // completely severing u_ptw/u_engine/dtlb_ptw_rr_q -> u_l2tlb -> u_route -> u_dcache/u_swb.
+  assign issue_walk_read = walk_req_v_q;
+  assign walk_read_addr  = {walk_req_addr_q, PT_PTE_SHIFT'(0)};
 
   // State after select_walk_owner
   logic                 l2_hit_leaf, l2_hit_pwc;
@@ -269,33 +266,7 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     end
   end
 
-  // Read request towards mem_route (Note: sel_dtlb transitions straight to PW_FIRST_REQ / PW_NEXT_REQ in comb_begin!)
-  always_comb begin
-    logic [PT_VPN_PART_W-1:0] sel_vpn_part;
-    issue_walk_read = 1'b0;
-    walk_read_addr  = '0;
-    sel_vpn_part    = (l2_pwc_next_level == PT_LVL_W'(0))
-                      ? dtlb_cand_vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
-                      : dtlb_cand_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
-    if (sel_dtlb) begin
-      issue_walk_read = 1'b1;
-      if (l2_hit_pwc) begin
-        walk_read_addr = {l2_pwc_ppn, sel_vpn_part, PT_PTE_SHIFT'(0)};
-      end else begin
-        walk_read_addr = {dtlb_cand_root,
-                          dtlb_cand_vpn[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W],
-                          PT_PTE_SHIFT'(0)};
-      end
-    end else if (state_q == PW_FIRST_REQ) begin
-      issue_walk_read = 1'b1;
-      walk_read_addr  = {cur_root_q, cur_vpn_q[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W], PT_PTE_SHIFT'(0)};
-    end else if (state_q == PW_NEXT_REQ) begin
-      issue_walk_read = 1'b1;
-      walk_read_addr  = {next_ppn_q, next_vpn_part, PT_PTE_SHIFT'(0)};
-    end
-  end
-
-  // Grant
+  // Grant (only fires when issue_walk_read == 1, i.e., state_q is already PW_FIRST_REQ or PW_NEXT_REQ)
   ptw_state_e         state_c;
   logic [PT_ID_W-1:0] req_id_c;
   always_comb begin
@@ -303,8 +274,8 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     req_id_c = req_id_q;
     if (grant_valid) begin
       req_id_c = grant_req_id;
-      if (state_b == PW_FIRST_REQ)     state_c = PW_FIRST_WAIT;
-      else if (state_b == PW_NEXT_REQ) state_c = PW_NEXT_WAIT;
+      if (state_q == PW_FIRST_REQ)     state_c = PW_FIRST_WAIT;
+      else if (state_q == PW_NEXT_REQ) state_c = PW_NEXT_WAIT;
     end
   end
 
@@ -395,6 +366,33 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     state_d = ((state_w != PW_IDLE) && (owner_b ? itlb_flush : dtlb_flush)) ? PW_IDLE : state_w;
   end
 
+  // Next-cycle pure-FF walk_req_v_q / walk_req_addr_q (retains prior address across stall / wakeup_walk retry)
+  wire walk_req_v_d = (state_d == PW_FIRST_REQ) || (state_d == PW_NEXT_REQ);
+  wire [PT_VPN_PART_W-1:0] sel_vpn_part = (l2_pwc_next_level == PT_LVL_W'(0))
+      ? dtlb_cand_vpn[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
+      : dtlb_cand_vpn[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+  wire [PT_VPN_PART_W-1:0] itlb_pwc_vpn_part = (l2_pwc_next_level == PT_LVL_W'(0))
+      ? cur_vpn_q[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
+      : cur_vpn_q[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+  wire [PT_VPN_PART_W-1:0] go_next_vpn_part = (pte_level == PT_LVL_W'(1))
+      ? cur_vpn_q[0 * PT_VPN_PART_W +: PT_VPN_PART_W]
+      : cur_vpn_q[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+  logic [PA_BITS-1:PT_PTE_SHIFT] walk_req_addr_d;
+  always_comb begin
+    walk_req_addr_d = walk_req_addr_q;
+    if (sel_dtlb) begin
+      walk_req_addr_d = l2_hit_pwc
+          ? {l2_pwc_ppn, sel_vpn_part}
+          : {dtlb_cand_root, dtlb_cand_vpn[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W]};
+    end else if (itlb_stlb_pwc) begin
+      walk_req_addr_d = {l2_pwc_ppn, itlb_pwc_vpn_part};
+    end else if (itlb_stlb_miss) begin
+      walk_req_addr_d = {cur_root_q, cur_vpn_q[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W]};
+    end else if (go_next) begin
+      walk_req_addr_d = {pte_ppn, go_next_vpn_part};
+    end
+  end
+
   // ---- Step 6: DTLB queue next state + response delivery ----
   dtlb_q_ent_t        dtlb_d [NSLOTS];
   logic               dtlb_resp_v_d, dtlb_resp_fault_d;
@@ -479,7 +477,8 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
       state_q           <= PW_IDLE;
       owner_q           <= 1'b0;
       rr_q              <= 1'b0;
-      next_ppn_q        <= '0;
+      walk_req_v_q      <= 1'b0;
+      walk_req_addr_q   <= '0;
       req_id_q          <= '0;
       level_q           <= '0;
       cur_vpn_q         <= '0;
@@ -499,6 +498,8 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
     end else begin
       state_q           <= state_d;
       owner_q           <= owner_b;
+      walk_req_v_q      <= walk_req_v_d;
+      walk_req_addr_q   <= walk_req_addr_d;
       req_id_q          <= req_id_c;
       for (int s = 0; s < NSLOTS; s++) dtlb_q[s] <= dtlb_d[s];
       dtlb_resp_rr_q    <= dtlb_resp_rr_d;
@@ -517,7 +518,6 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
         cur_root_q       <= dtlb_cand_root;
         cur_stlb_idx_q   <= stlb_hash(dtlb_cand_vpn);
         if (l2_hit_pwc) begin
-          next_ppn_q <= l2_pwc_ppn;
           level_q    <= l2_pwc_next_level;
         end else begin
           level_q    <= PT_LVL_W'(PT_LEVELS - 1);
@@ -530,12 +530,10 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
       end
 
       if (itlb_stlb_pwc) begin
-        next_ppn_q <= l2_pwc_ppn;
         level_q    <= l2_pwc_next_level;
       end else if (itlb_stlb_miss) begin
         level_q    <= PT_LVL_W'(PT_LEVELS - 1);
       end else if (go_next) begin
-        next_ppn_q <= pte_ppn;
         level_q    <= pte_level - PT_LVL_W'(1);
       end
 
@@ -581,6 +579,32 @@ module ptw_walk_engine import memcpu_pkg::*; import ttg_cfg_pkg::*; import ttg_s
   assert property (@(posedge clk) disable iff (!rst_n) !(grant_valid && event_valid));
   assert property (@(posedge clk) disable iff (!rst_n) !(in_itlb_stlb_lk && dtlb_chk_en));
   assert property (@(posedge clk) disable iff (!rst_n) !(lk_rd_en && stlb_wr_pend_q.valid));
+  // W10-T5 SVA: pure-FF walk_req_v_q/walk_req_addr_q exactly track state_q & PTE address
+  logic [PT_PPN_W-1:0]      _sva_next_ppn_q;
+  logic [PT_VPN_PART_W-1:0] _sva_next_vpn_part;
+  always_ff @(posedge clk) begin
+    if (!rst_n) _sva_next_ppn_q <= '0;
+    else if (sel_dtlb && l2_hit_pwc) _sva_next_ppn_q <= l2_pwc_ppn;
+    else if (itlb_stlb_pwc)          _sva_next_ppn_q <= l2_pwc_ppn;
+    else if (go_next)                _sva_next_ppn_q <= pte_ppn;
+  end
+  always_comb begin
+    case (level_q)
+      PT_LVL_W'(0): _sva_next_vpn_part = cur_vpn_q[0 * PT_VPN_PART_W +: PT_VPN_PART_W];
+      PT_LVL_W'(1): _sva_next_vpn_part = cur_vpn_q[1 * PT_VPN_PART_W +: PT_VPN_PART_W];
+      default:      _sva_next_vpn_part = cur_vpn_q[(PT_LEVELS - 1) * PT_VPN_PART_W +: PT_VPN_PART_W];
+    endcase
+  end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    walk_req_v_q == ((state_q == PW_FIRST_REQ) || (state_q == PW_NEXT_REQ)));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (state_q == PW_FIRST_REQ) |->
+      (walk_read_addr == {cur_root_q, cur_vpn_q[PT_VPN_PART_W * (PT_LEVELS - 1) +: PT_VPN_PART_W], PT_PTE_SHIFT'(0)}));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (state_q == PW_NEXT_REQ) |->
+      (walk_read_addr == {_sva_next_ppn_q, _sva_next_vpn_part, PT_PTE_SHIFT'(0)}));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    grant_valid |-> issue_walk_read);
 `endif
 
 endmodule

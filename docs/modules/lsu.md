@@ -233,6 +233,7 @@ lsu（平铺端口 ↔ lp_*_t 结构）── lp_core
 
 ## 10. 变更记录
 
+- **2026-12-28（`rtl/w10-memsys-ptw-a3b-a7`，仅 `` `ifndef SYNTHESIS `` 仿真断言加固）**：`lp_ptr.sv` 将 4 条纯 FF 环不变式断言（`head_oh_q` / `stq_free_q` / `alive_q` / `cmt_q`）收拢至单一同步 `always_ff @(posedge clk)` 并直读本地 `*_q` 寄存器（零综合网表变更、零功能变化），规避 Verilator 5.052 `--threads 8` 下 `assert property` 读取跨模块别名线 `ccount_w`/`count_w` 时的 MTask 竞态误报。
 - **2026-12-27（`rtl/w9-lsu-dtlb-t1t5`，Wave 9 Track 1 严格 0 周期 P0 时序清理 `T1–T5 + T8`）**：
   - `T1`（`lp_l3.sv` / `lp_wb.sv`）：`lp_l3` 预寄存 `l3_is_fp_q` / `l3_dest_q` / `l3_dest_en_q`（+44 FF），`lp_wb`（`USE_PRE_L3_FP=1`）用 2 门 LUT `rem_ge1/rem_ge2` 取代 `4×24:1 ldq_q` mux + 3b 加法器，并用 5 类并行 `first_2_set`（`FP_b0..3` + `INT`）+ 成对 5b 索引比较矩阵 + 窄类 `dest` 预选取代两级串行 `ttg_first_set`。
   - `T2`（`lp_ldq_ent.sv` / `lp_core.sv`）：`lp_ldq_ent` `rs_raw_we` 去掉 `&& rs_busy`（SVA 守护）；`lp_core` 预寄存 72-FF `pl2b_{dest,rob_idx,rob_flag}_q`（`lp_l2.sv` 零改动保 `cec_lp_l2`）并以两级并行 `cap=2` 一元前缀 `unary_cap2_allow4` + `rem2_ge1/ge2` 取代 8 步串行 `fp_bused` 循环。

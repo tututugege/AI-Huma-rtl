@@ -59,7 +59,7 @@ depth: 12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `
 | 入 | `event_valid/data/req_id` | PTE 回来了（64 位 + id） |
 | 入 | `wakeup_walk` | 读没成功，请重发 |
 | 出 | `client_req_ready`、`client_resp_valid/fault/vpn/leaf_ppn/leaf_perm/leaf_level` | 给 TLB，全是寄存器输出（时钟沿后才变，TLB 下一拍看到） |
-| 出 | `issue_walk_read`、`walk_read_addr` | 要读的 PTE 地址，组合输出，给 `mem_route` |
+| 出 | `issue_walk_read`、`walk_read_addr` | 要读的 PTE 地址，**纯 FF 零门输出**（`walk_req_v_q` / `{walk_req_addr_q, 3'b000}`），给 `mem_route` |
 
 ## 4. 结构
 
@@ -135,6 +135,9 @@ depth: 12nm 商用工艺 8C `compile_ultra`（`0.667 ns`, `RVT+LVT`, `ULVT=0`, `
 
 ## 10. 变更记录
 
+- 2026-12-28（`rtl/w10-memsys-ptw-a3b-a7`，Wave 10 `W10-T5` 切断 Wall 5 `u_ptw → u_route → u_dcache/u_swb`，同步 `trace-model` `MemPtwBlock.{h,cpp}`）：
+  - **`ptw_walk_engine.sv`**：新增纯 FF 请求输出寄存器 `walk_req_v_q`（1b）与 `walk_req_addr_q[PA_BITS-1:PT_PTE_SHIFT]`（33b，低 3 位固定 `3'b000`，同时删去冗余 `next_ppn_q` 24b，净增 `+10` RTL FF），令 `issue_walk_read = walk_req_v_q`、`walk_read_addr = {walk_req_addr_q, 3'b000}`（0-gate 纯 FF 输出）。`sel_dtlb` 不再当拍组合驱动 `issue_walk_read` / `walk_read_addr`，而与 `itlb_stlb_*` / `go_next` / `wakeup_walk` 统一于时钟沿写入 `state_q` 与 `walk_req_*_q`（次拍发出读请求，仅对低频 DTLB L2TLB-miss PTW 引入 +1 拍，3 套件 962 点 SPEC 联合几何均值 `−0.01%`），彻底斩断 `u_ptw/u_engine/dtlb_ptw_rr_q → u_l2tlb → u_route → u_dcache/u_swb` 跨模块时序墙；附 4 条仿真 SVA 核对 `walk_req_v_q`/`walk_req_addr_q` 与 `state_q`/`cur_*`/`next_ppn_q`/`level_q` 逐拍等价及 `grant_valid |-> issue_walk_read`。
+  - **实测验证**：`tests/w10_memsys_eq`（`tb_ptw_w10_eq` 50k 拍 `sim`+`-DSYNTHESIS` + FI 捕获）、`doc_lint` 0 错、`lint.sh`（42 dirs+chip+soc）0 告警、`cec_check --all` 36/36 + 13/13 FI、`SBY` 12/12、8T `core_tb`（`FM+PMU+SVA+ASSERT+XINIT`）`fm_gate` **92/92 PASS（0 周期差）**、`act_gate` **174/174 PASS**、`linux26`（`PMU_CMP=1, SVA=1`）**26/26 PASS**；12nm 商用工艺 9T 4C DC A/B（`0.667 ns`, `ULVT=0`, `real` 8 宏，标准 `compile_ultra` + DRC，`0 VER-721`）：`walk_read_addr` 输出到达 **`0.73 → 0.05 ns`（`−680 ps`，slack `−0.14 → +0.53 ns` MET）**、`R2R WNS` `−0.150 → −0.150 ns`（0 退化）、Area `44,771.0 → 44,876.8 µm²`（`+105.8 µm²` / `+0.24%`）、Seq FF `7,027 → 7,046`（`+19`）、DRC **`0/0`**。
 - 2026-12-25（`rtl/w8a-dcache-ptw-route`，Wave 8 `W8-A` `C8` 严格 0 周期 `ptw_walk` 路径与 PWC 展平）：
   - **`ptw_walk_engine.sv`（0 周期）**：① `dtlb_cand_slot`/`dtlb_cand_v` 及其对应的 `pwc_lk_{vpn,root}`、`walk_read_addr` 与 `cur_{vpn,root,stlb_idx}_q` 改为直接读纯 FF `dtlb_q[s]`（新插入槽 `stlb_checked` 恒为 0，附与 `dtlb_a` 逐拍等价 SVA），并以 4-bit 独热 `dtlb_cand_oh` 直驱多路选择；② 利用 `sel_dtlb` 仅在 `idle` 成立、`in_itlb_stlb_lk` 仅在 `!idle` 成立，将 `pwc_lk_{vpn,root}` 选择器改为纯 FF `idle ? dtlb_cand_* : cur_*_q`，彻底解耦 `itlb_pending_a`/`sel_dtlb` 与 32 项 PWC CAM；③ 利用 `mem_route` 严格保证的 `!(grant_valid && event_valid)` 互斥不变式（新增 SVA 核对），将 `in_first_wait`/`in_next_wait`/`event_hit` 改为直读纯 FF `state_q`/`req_id_q`，彻底斩断 `dtlb_q → u_l2tlb(PWC查表) → state_b/c → ev_wr_pwc → u_l2tlb(PWC写回)` 单拍双穿 `u_l2tlb` 回路。
   - **`ptw_walk_l2tlb.sv`（0 周期）**：① 将 32 级串行逆序 PWC 查找环路替换为并行 32-bit 独热匹配 `pwc_l1_oh`/`pwc_l2_oh`（复用共享 `(root, vpn2)` 比较器，因 `wr_pwc` 原位覆盖保证每级至多单命中，附 `$onehot0` SVA）+ 双路并行 `ttg_onehot_mux`（并将 `pwc_lk_en` 门控后置至输出端）；② 将 32 级串行逆序 `wr_pwc_slot` 写入选槽环路替换为并行 `pwc_wr_match_vec` + `ttg_first_set(~pwc_valid_q)` + 独热 `wr_pwc_oh[32]` 直驱 `always_ff` 写使能，消去 5→32 译码。
