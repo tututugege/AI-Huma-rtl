@@ -358,10 +358,16 @@ module rob_core
     m_fire_oh[NB] = ready_q && dis_fire[NB-1];
   end
 
-  // Wave 9 A6: Dual 1-entry oldest-alive instruction-word sidecars (82 FFs, replaces 8x32x32b g_inst_sram).
+  // Wave 9 A6 + Wave 10 H5b: Dual 1-entry oldest-alive instruction-word sidecars (82 FFs).
   //   1) gflush_q: oldest alive guaranteed-flush/trap inst (illegal, CSR, sys priv illegal, FS=Off FP, static-bad FP)
   //   2) fpdyn_q : oldest alive dynamic-rm (rm==7) FP inst (guaranteed trap whenever committed fcsr.frm >= 5)
-  logic [NB-1:0] need_gflush, need_fpdyn, gf_oh, fd_oh, fpdyn_cmt_hit;
+  // Contiguous-prefix dis_fire (SVA-verified in g_sva_pfx) is factored OUT of u_gf_fs / u_fd_fs and
+  // u_gf_{idx,word} / u_fd_{idx,word}: the first raw candidate at index k is fired iff ready_q && dis_fire[k],
+  // cutting ttg_first_set + 8:1 mux off the dis2rob_dis_fire seam and isolating all 80 data FFs from dis_fire.
+  logic [NB-1:0] need_gflush_raw, need_fpdyn_raw, gf_oh, fd_oh, fpdyn_cmt_hit;
+  /* verilator lint_off UNUSEDSIGNAL */  // raw .any superseded by contiguous-prefix dis_fire gated gf_any/fd_any
+  logic          gf_raw_any, fd_raw_any;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic          gf_any, fd_any;
   logic [IW-1:0] dis_idx_cand [NB], gf_idx, fd_idx, gflush_off, fpdyn_off;
   logic [31:0]   dis_word32   [NB], gf_word, fd_word;
@@ -369,32 +375,33 @@ module rob_core
 
   always_comb begin
     for (int i = 0; i < NB; i++) begin
-      logic lane_fire, lane_is_fpop, lane_fp_stat_ill, lane_fp_dyn_rm, lane_sys_ill;
-      lane_fire        = ready_q && dis_fire[i];
-      lane_is_fpop     = (dis_uop[i].itype == dis_pkg::INST_FPOP);
-      lane_fp_stat_ill = lane_is_fpop && rob_is_fp_word_static_illegal(dis_trap_val[i][31:0]);
-      lane_fp_dyn_rm   = lane_is_fpop && rob_is_fp_word_dyn_rm(dis_trap_val[i][31:0]);
-      lane_sys_ill     = rob_is_sys_priv_illegal(dis_uop[i], csr_status_privilege,
-                                                 csr_status_mstatus_tvm, csr_status_mstatus_tw,
-                                                 csr_status_mstatus_tsr);
-      need_gflush[i]   = lane_fire && (dis_uop[i].illegal_inst ||
-                                       (dis_uop[i].itype == dis_pkg::INST_CSR) ||
-                                       lane_sys_ill ||
-                                       (dis_uop[i].fs_need && wb[0].fs_off) ||
-                                       lane_fp_stat_ill);
-      need_fpdyn[i]    = lane_fire && lane_fp_dyn_rm && !need_gflush[i];
-      dis_idx_cand[i]  = tail_w + IW'(i);
-      dis_word32[i]    = dis_trap_val[i][31:0];
+      logic lane_is_fpop, lane_fp_stat_ill, lane_fp_dyn_rm, lane_sys_ill;
+      lane_is_fpop       = (dis_uop[i].itype == dis_pkg::INST_FPOP);
+      lane_fp_stat_ill   = lane_is_fpop && rob_is_fp_word_static_illegal(dis_trap_val[i][31:0]);
+      lane_fp_dyn_rm     = lane_is_fpop && rob_is_fp_word_dyn_rm(dis_trap_val[i][31:0]);
+      lane_sys_ill       = rob_is_sys_priv_illegal(dis_uop[i], csr_status_privilege,
+                                                   csr_status_mstatus_tvm, csr_status_mstatus_tw,
+                                                   csr_status_mstatus_tsr);
+      need_gflush_raw[i] = dis_uop[i].illegal_inst ||
+                           (dis_uop[i].itype == dis_pkg::INST_CSR) ||
+                           lane_sys_ill ||
+                           (dis_uop[i].fs_need && wb[0].fs_off) ||
+                           lane_fp_stat_ill;
+      need_fpdyn_raw[i]  = lane_fp_dyn_rm && !need_gflush_raw[i];
+      dis_idx_cand[i]    = tail_w + IW'(i);
+      dis_word32[i]      = dis_trap_val[i][31:0];
     end
   end
 
-  ttg_first_set  #(.N(NB))         u_gf_fs   (.req(need_gflush), .onehot(gf_oh), .any(gf_any));
+  ttg_first_set  #(.N(NB))         u_gf_fs   (.req(need_gflush_raw), .onehot(gf_oh), .any(gf_raw_any));
   ttg_onehot_mux #(.N(NB), .W(IW)) u_gf_idx  (.sel(gf_oh), .data(dis_idx_cand), .out(gf_idx));
   ttg_onehot_mux #(.N(NB), .W(32)) u_gf_word (.sel(gf_oh), .data(dis_word32),   .out(gf_word));
+  assign gf_any = ready_q && |(gf_oh & dis_fire);
 
-  ttg_first_set  #(.N(NB))         u_fd_fs   (.req(need_fpdyn), .onehot(fd_oh), .any(fd_any));
+  ttg_first_set  #(.N(NB))         u_fd_fs   (.req(need_fpdyn_raw), .onehot(fd_oh), .any(fd_raw_any));
   ttg_onehot_mux #(.N(NB), .W(IW)) u_fd_idx  (.sel(fd_oh), .data(dis_idx_cand), .out(fd_idx));
   ttg_onehot_mux #(.N(NB), .W(32)) u_fd_word (.sel(fd_oh), .data(dis_word32),   .out(fd_word));
+  assign fd_any = ready_q && |(fd_oh & dis_fire);
 
   assign gflush_off     = gflush_idx_q - head_w;
   assign fpdyn_off      = fpdyn_idx_q  - head_w;

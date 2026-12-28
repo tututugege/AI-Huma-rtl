@@ -60,6 +60,8 @@ module isu_iq_store
   input  logic [LSU_LDU_COUNT-1:0] enq_spec1_t2 [DW],
   input  logic [LSU_LDU_COUNT-1:0] enq_spec2_t2 [DW],
   input  logic [LSU_LDU_COUNT-1:0] enq_spec3_t2 [DW],
+  input  logic [SIZE-1:0]          prev_enq_fast1,
+  input  logic [SIZE-1:0]          prev_enq_fast2,
   input  logic [PRF_NUM-1:0]       woken_slow_int,
   input  logic [FP_TAGS-1:0]       woken_slow_fp,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_int_v,
@@ -757,7 +759,7 @@ module isu_iq_store
       assign wait1_raw     = wait1_q;
       assign s1_cn         = s1_cancel;
       assign wait1_c       = HAS_CANCEL ? (wait1_q || (uop.src1_en && s1_cancel)) : wait1_q;
-      assign s1_after_slow = wait1_c & ~(s1_slow | s1_lsu_wake | s1_fast);
+      assign s1_after_slow = wait1_c & ~(s1_slow | s1_lsu_wake | s1_fast | prev_enq_fast1[i]);
       assign wait1_d       = write ? |(free_hit & enq_wait1_eff) : s1_after_slow;
       always_ff @(posedge clk) begin
         if (!rst_n) wait1_q <= 1'b0;
@@ -879,7 +881,7 @@ module isu_iq_store
       assign wait2_raw     = wait2_q;
       assign s2_cn         = s2_cancel;
       assign wait2_c       = HAS_CANCEL ? (wait2_q || (uop.src2_en && s2_cancel)) : wait2_q;
-      assign s2_after_slow = wait2_c & ~(s2_slow | s2_lsu_wake | s2_fast);
+      assign s2_after_slow = wait2_c & ~(s2_slow | s2_lsu_wake | s2_fast | prev_enq_fast2[i]);
       assign wait2_d       = write ? |(free_hit & enq_wait2_eff) : s2_after_slow;
       always_ff @(posedge clk) begin
         if (!rst_n) wait2_q <= 1'b0;
@@ -969,7 +971,8 @@ module isu_iq_store
         end
         assign wbbyp1_d = write ? |(free_hit & enq_wbbyp1)
                                 : (s1_int_ok && (((|slot_byp1[i]) && !s1_fast_cn) ||
-                                                 (|spec1_t1_v) || (|wb_l2_1_m) || wb_s1_slow));
+                                                 (|spec1_t1_v) || (|wb_l2_1_m) || wb_s1_slow ||
+                                                 prev_enq_fast1[i]));
         always_ff @(posedge clk) begin
           if (!rst_n) wbbyp1_q <= 1'b0;
           else        wbbyp1_q <= wbbyp1_d;
@@ -987,7 +990,8 @@ module isu_iq_store
         end
         assign wbbyp2_d = write ? |(free_hit & enq_wbbyp2)
                                 : (s2_int_ok && (((|slot_byp2[i]) && !s2_fast_cn) ||
-                                                 (|spec2_t1_v) || (|wb_l2_2_m) || wb_s2_slow));
+                                                 (|spec2_t1_v) || (|wb_l2_2_m) || wb_s2_slow ||
+                                                 prev_enq_fast2[i]));
         always_ff @(posedge clk) begin
           if (!rst_n) wbbyp2_q <= 1'b0;
           else        wbbyp2_q <= wbbyp2_d;

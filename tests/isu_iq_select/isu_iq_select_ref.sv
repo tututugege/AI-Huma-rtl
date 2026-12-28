@@ -2,7 +2,8 @@
 //   - IQ_LD0(20), IQ_LD1(20), IQ_STA(24): O = oldest, L = first_low, H = first_high, p1 = (O==L) ? H : L,
 //     plus per-bank ld_budget (0..2) and local ld_head_bypass on IQ_LD0/IQ_LD1.
 //   - IQ_STD(24): pure parallel dual-ended select (p0 = low->high, p1 = high->low, kill p1 if p1 == p0).
-//   - IQ_INT0/IQ_INT1/IQ_FP: port-by-port lowest slot (BR-capable Port 4/5 takes oldest BR, fallback ALU).
+//   - IQ_INT0/IQ_INT1/IQ_FP(32): Q4_MOD4 4-group mod-4 interleaved dual-ended parallel 3-port select
+//     (Port 4/5 keeps oldest BR priority, fallback to first free mod-4 endpoint in {lo[0..3], hi[0..3]}).
 `default_nettype none
 
 module isu_iq_select_ref
@@ -92,6 +93,62 @@ module isu_iq_select_ref
       sel_valid     = '0;
       if (p0 >= 0) begin sel_onehot[0][p0] = 1'b1; sel_valid[0] = 1'b1; end
       if (p1 >= 0) begin sel_onehot[1][p1] = 1'b1; sel_valid[1] = 1'b1; end
+    end
+  end else if ((QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && NP == 3 && SIZE == 32) begin : g_q4_mod4_ref
+    localparam op_set_t CAP2 = port_cap(iq_port(QID, 2));
+    localparam bit      HAS_BR = ((CAP2 & MASK_BR) != '0);
+    always_comb begin
+      int p0, p1, p2;
+      int cands [8];
+      logic [31:0] c0, c1, c2;
+      c0 = ready & port_ok[0];
+      c1 = ready & port_ok[1];
+      c2 = ready & port_ok[2];
+      p0 = -1;
+      for (int k = 0; k < 4 && p0 < 0; k++) begin
+        for (int b = 0; b < 8 && p0 < 0; b++) begin
+          if (c0[4 * b + k]) p0 = 4 * b + k;
+        end
+      end
+      p1 = -1;
+      for (int k = 3; k >= 0 && p1 < 0; k--) begin
+        for (int b = 7; b >= 0 && p1 < 0; b--) begin
+          if (c1[4 * b + k]) p1 = 4 * b + k;
+        end
+      end
+      if (p1 >= 0 && p1 == p0) p1 = -1;
+
+      p2 = -1;
+      if (AGE_EN && HAS_BR) begin
+        for (int i = 0; i < 32; i++) begin
+          if (c2[i] && br_mask[i]) begin
+            if (p2 < 0 || older[p2][i]) p2 = i;
+          end
+        end
+      end
+      if (p2 < 0) begin
+        for (int k = 0; k < 4; k++) begin
+          cands[k]     = -1;
+          cands[4 + k] = -1;
+          for (int b = 0; b < 8; b++) begin
+            if (c2[4 * b + k]) begin
+              if (cands[k] < 0) cands[k] = 4 * b + k;
+              cands[4 + k] = 4 * b + k;
+            end
+          end
+        end
+        for (int j = 0; j < 8 && p2 < 0; j++) begin
+          if (cands[j] >= 0 && cands[j] != p0 && cands[j] != p1) p2 = cands[j];
+        end
+      end
+
+      sel_onehot[0] = '0;
+      sel_onehot[1] = '0;
+      sel_onehot[2] = '0;
+      sel_valid     = '0;
+      if (p0 >= 0) begin sel_onehot[0][p0] = 1'b1; sel_valid[0] = 1'b1; end
+      if (p1 >= 0) begin sel_onehot[1][p1] = 1'b1; sel_valid[1] = 1'b1; end
+      if (p2 >= 0) begin sel_onehot[2][p2] = 1'b1; sel_valid[2] = 1'b1; end
     end
   end else begin : g_serial_ref
     logic [SIZE-1:0] taken [NP];

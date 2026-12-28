@@ -8,7 +8,9 @@
 //     IQ_LD0/LD1 apply pre-select per-bank ld_budget (0..2) and local ld_head_bypass -> port 0.
 //   - IQ_STD(24) (NP=2): pure parallel dual-ended select (p0 = first_low, p1 = first_high),
 //     1-gate same-slot kill (both ports are symmetric; AMO.RMW runs post-STQ in LSU lp_amo).
-//   - IQ_INT0 / IQ_INT1 / IQ_FP: unchanged port-by-port select (BR-capable Port 4/5 oldest BR, fallback ALU).
+//   - IQ_INT0(32) / IQ_INT1(32) / IQ_FP(32) (NP=3): stateless Q4_MOD4 4-group mod-4 interleaved
+//     dual-ended parallel 3-port select (ZERO serial taken chain, ZERO color FFs, 0% 2-slot collision,
+//     100% 0-collision on slots 0..7; Port 4/5 keeps parallel oldest-BR priority).
 module isu_iq_select
   import ttg_cfg_pkg::*;
   import isu_pkg::*;
@@ -101,6 +103,98 @@ module isu_iq_select
     assign sel_valid[0]  = v0;
     assign sel_onehot[1] = same_slot ? '0 : oh1;
     assign sel_valid[1]  = v1 && !same_slot;
+  end else if ((QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && NP == 3 && SIZE == 32) begin : g_q4_mod4
+    // Stateless Q4_MOD4: partition 32 slots into 4 mod-4 interleaved 8-bit groups G_k = {4*b + k : b=0..7}.
+    //   Stage A (parallel 8-bit first_set): per-group p0_lo, p1_hi, p2_lo, p2_hi + 4-bit p0_gsel/p1_gsel.
+    //   Stage B (local 8-bit overlap checks): p1 same_slot kill; p2 free8 = {hi_free, lo_free} -> ttg_first_set(8).
+    //   BR-capable Port 4/5 (AGE_EN && HAS_BR) runs parallel oldest-BR and muxes over alu2_oh.
+    localparam op_set_t CAP2 = port_cap(iq_port(QID, 2));
+    localparam bit      HAS_BR = ((CAP2 & MASK_BR) != '0);
+
+    logic [31:0] cand0, cand1, cand2;
+    logic [7:0]  c0_g [4], c1_grev [4], c2_g [4], c2_grev [4];
+    logic [7:0]  p0_goh [4], p1_goh_rev [4], p1_goh [4];
+    logic [7:0]  p2_lo_goh [4], p2_hi_goh_rev [4], p2_hi_goh [4];
+    logic [3:0]  p0_gv, p1_gv, p2_gv, p2_gv_hi_unused;
+    logic [3:0]  p0_gsel, p1_gv_rev, p1_gsel_rev, p1_gsel;
+    logic        p0_v, p1_v;
+    logic [3:0]  g_same01;
+    logic        same_slot;
+    logic [3:0]  lo_eq0, lo_eq1, hi_eq0, hi_eq1;
+    logic [3:0]  lo_free, hi_free;
+    logic [7:0]  free8, pick8;
+    logic        alu2_v;
+    logic [31:0] alu2_oh;
+
+    assign cand0 = ready & port_ok[0];
+    assign cand1 = ready & port_ok[1];
+    assign cand2 = ready & port_ok[2];
+
+    for (genvar k = 0; k < 4; k++) begin : g_grp
+      for (genvar b = 0; b < 8; b++) begin : g_bit
+        assign c0_g[k][b]    = cand0[4 * b + k];
+        assign c1_grev[k][b] = cand1[4 * (7 - b) + k];
+        assign c2_g[k][b]    = cand2[4 * b + k];
+        assign c2_grev[k][b] = cand2[4 * (7 - b) + k];
+        assign p1_goh[k][b]    = p1_goh_rev[k][7 - b];
+        assign p2_hi_goh[k][b] = p2_hi_goh_rev[k][7 - b];
+      end
+      ttg_first_set #(.N(8)) u_p0_g    (.req(c0_g[k]),    .onehot(p0_goh[k]),        .any(p0_gv[k]));
+      ttg_first_set #(.N(8)) u_p1_g    (.req(c1_grev[k]), .onehot(p1_goh_rev[k]),    .any(p1_gv[k]));
+      ttg_first_set #(.N(8)) u_p2_lo_g (.req(c2_g[k]),    .onehot(p2_lo_goh[k]),     .any(p2_gv[k]));
+      ttg_first_set #(.N(8)) u_p2_hi_g (.req(c2_grev[k]), .onehot(p2_hi_goh_rev[k]), .any(p2_gv_hi_unused[k]));
+      assign p1_gv_rev[k] = p1_gv[3 - k];
+      assign p1_gsel[k]   = p1_gsel_rev[3 - k];
+    end
+
+    ttg_first_set #(.N(4)) u_p0_gsel (.req(p0_gv),     .onehot(p0_gsel),     .any(p0_v));
+    ttg_first_set #(.N(4)) u_p1_gsel (.req(p1_gv_rev), .onehot(p1_gsel_rev), .any(p1_v));
+
+    for (genvar k = 0; k < 4; k++) begin : g_ov
+      assign g_same01[k] = p0_gsel[k] && p1_gsel[k] && (|(p0_goh[k] & p1_goh[k]));
+      assign lo_eq0[k]   = |(p2_lo_goh[k] & p0_goh[k]);
+      assign lo_eq1[k]   = |(p2_lo_goh[k] & p1_goh[k]);
+      assign hi_eq0[k]   = |(p2_hi_goh[k] & p0_goh[k]);
+      assign hi_eq1[k]   = |(p2_hi_goh[k] & p1_goh[k]);
+      // Note: when same_slot==1, p1_raw == p0 so lo_eq1/hi_eq1 is strictly implied by lo_eq0/hi_eq0;
+      // omitting !same_slot keeps p2 completely off the same_slot chain.
+      assign lo_free[k]  = p2_gv[k] && !(p0_gsel[k] && lo_eq0[k]) && !(p1_gsel[k] && lo_eq1[k]);
+      assign hi_free[k]  = p2_gv[k] && !(p0_gsel[k] && hi_eq0[k]) && !(p1_gsel[k] && hi_eq1[k]);
+    end
+    assign same_slot = |g_same01;
+
+    assign free8 = {hi_free, lo_free};
+    ttg_first_set #(.N(8)) u_p2_pick8 (.req(free8), .onehot(pick8), .any(alu2_v));
+
+    for (genvar k = 0; k < 4; k++) begin : g_out
+      for (genvar b = 0; b < 8; b++) begin : g_b
+        assign sel_onehot[0][4 * b + k] = p0_gsel[k] && p0_goh[k][b];
+        assign sel_onehot[1][4 * b + k] = p1_gsel[k] && !same_slot && p1_goh[k][b];
+        assign alu2_oh[4 * b + k]       = (pick8[k] && p2_lo_goh[k][b]) || (pick8[4 + k] && p2_hi_goh[k][b]);
+      end
+    end
+    assign sel_valid[0] = p0_v;
+    assign sel_valid[1] = p1_v && !same_slot;
+
+    if (AGE_EN && HAS_BR) begin : g_p2_br
+      logic [31:0] br_cand, br_oh;
+      logic        br_v;
+      assign br_cand = cand2 & br_mask;
+      for (genvar i = 0; i < 32; i++) begin : g_old
+        assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
+      end
+      assign br_v          = |br_cand;
+      assign sel_onehot[2] = br_v ? br_oh : alu2_oh;
+      assign sel_valid[2]  = br_v || alu2_v;
+    end else begin : g_p2_nobr
+      assign sel_onehot[2] = alu2_oh;
+      assign sel_valid[2]  = alu2_v;
+    end
+
+    /* verilator lint_off UNUSEDSIGNAL */  // waiver: p2_gv_hi_unused[k] == p2_gv[k]
+    logic unused_q4;
+    assign unused_q4 = ^p2_gv_hi_unused;
+    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : g_serial
     // Port p takes the lowest ready slot it can serve that no earlier port took. A slot taken by a port whose
     // capabilities do not

@@ -280,7 +280,82 @@ package dis_pkg;
     return (t == INST_CSR) || (t == INST_MRET) || (t == INST_ECALL) || (t == INST_EBREAK);
   endfunction
 
-  // Pre-decode all static control/op bits from early ren2dis fields before dispatch_inst_stage FFs
+  // Packed 8-prefix monotone threshold matrix: ge[m][k] = ($countones(v[m:0]) >= k) for m=0..7, k=1..7.
+  // Pure monotone (XOR-free) tree shared across all 8 prefixes in dispatch_lsu_alloc & dispatch_iq_alloc.
+  typedef logic [7:0][7:1] dis_mono_ge8_t;
+
+  function automatic dis_mono_ge8_t dis_mono_pfx_ge8(input logic [7:0] v);
+    logic [2:1]    g01, g23, g45, g67;
+    logic [3:1]    g012, g456;
+    logic [4:1]    g0123, g4567;
+    dis_mono_ge8_t r;
+    g01[1]   = v[0] | v[1];
+    g01[2]   = v[0] & v[1];
+    g23[1]   = v[2] | v[3];
+    g23[2]   = v[2] & v[3];
+    g45[1]   = v[4] | v[5];
+    g45[2]   = v[4] & v[5];
+    g67[1]   = v[6] | v[7];
+    g67[2]   = v[6] & v[7];
+
+    g012[1]  = g01[1] | v[2];
+    g012[2]  = g01[2] | (g01[1] & v[2]);
+    g012[3]  = g01[2] & v[2];
+
+    g0123[1] = g01[1] | g23[1];
+    g0123[2] = g01[2] | g23[2] | (g01[1] & g23[1]);
+    g0123[3] = (g01[2] & g23[1]) | (g01[1] & g23[2]);
+    g0123[4] = g01[2] & g23[2];
+
+    g456[1]  = g45[1] | v[6];
+    g456[2]  = g45[2] | (g45[1] & v[6]);
+    g456[3]  = g45[2] & v[6];
+
+    g4567[1] = g45[1] | g67[1];
+    g4567[2] = g45[2] | g67[2] | (g45[1] & g67[1]);
+    g4567[3] = (g45[2] & g67[1]) | (g45[1] & g67[2]);
+    g4567[4] = g45[2] & g67[2];
+
+    r        = '0;
+    r[0][1]  = v[0];
+    r[1][2:1] = g01;
+    r[2][3:1] = g012;
+    r[3][4:1] = g0123;
+
+    r[4][1]  = g0123[1] | v[4];
+    r[4][2]  = g0123[2] | (g0123[1] & v[4]);
+    r[4][3]  = g0123[3] | (g0123[2] & v[4]);
+    r[4][4]  = g0123[4] | (g0123[3] & v[4]);
+    r[4][5]  = g0123[4] & v[4];
+
+    r[5][1]  = g0123[1] | g45[1];
+    r[5][2]  = g0123[2] | (g0123[1] & g45[1]) | g45[2];
+    r[5][3]  = g0123[3] | (g0123[2] & g45[1]) | (g0123[1] & g45[2]);
+    r[5][4]  = g0123[4] | (g0123[3] & g45[1]) | (g0123[2] & g45[2]);
+    r[5][5]  = (g0123[4] & g45[1]) | (g0123[3] & g45[2]);
+    r[5][6]  = g0123[4] & g45[2];
+
+    r[6][1]  = g0123[1] | g456[1];
+    r[6][2]  = g0123[2] | (g0123[1] & g456[1]) | g456[2];
+    r[6][3]  = g0123[3] | (g0123[2] & g456[1]) | (g0123[1] & g456[2]) | g456[3];
+    r[6][4]  = g0123[4] | (g0123[3] & g456[1]) | (g0123[2] & g456[2]) | (g0123[1] & g456[3]);
+    r[6][5]  = (g0123[4] & g456[1]) | (g0123[3] & g456[2]) | (g0123[2] & g456[3]);
+    r[6][6]  = (g0123[4] & g456[2]) | (g0123[3] & g456[3]);
+    r[6][7]  = g0123[4] & g456[3];
+
+    r[7][1]  = g0123[1] | g4567[1];
+    r[7][2]  = g0123[2] | (g0123[1] & g4567[1]) | g4567[2];
+    r[7][3]  = g0123[3] | (g0123[2] & g4567[1]) | (g0123[1] & g4567[2]) | g4567[3];
+    r[7][4]  = g0123[4] | (g0123[3] & g4567[1]) | (g0123[2] & g4567[2]) | (g0123[1] & g4567[3]) | g4567[4];
+    r[7][5]  = (g0123[4] & g4567[1]) | (g0123[3] & g4567[2]) | (g0123[2] & g4567[3]) | (g0123[1] & g4567[4]);
+    r[7][6]  = (g0123[4] & g4567[2]) | (g0123[3] & g4567[3]) | (g0123[2] & g4567[4]);
+    r[7][7]  = (g0123[4] & g4567[3]) | (g0123[3] & g4567[4]);
+    return r;
+  endfunction
+
+  // Pre-decode all static control/op bits from early ren2dis fields before dispatch_disbuf FFs.
+  // H5c: flatten int_fixed_q0 / int_fixed_q1 / is_int_steer / is_csr_like directly from 5-bit itype
+  // in parallel with int_op (no serial read-back through the 15-way int_op case).
   function automatic dis_dec_t dis_predecode(
     input inst_type_e               t,
     input logic [4:0]               amo_op,
@@ -296,6 +371,7 @@ package dis_pkg;
   );
     dis_dec_t d;
     logic     is_jump;
+    logic     t_is_steer;
     d.cls          = dis_classify(t, amo_op, fp_cls);
     d.is_csr_like  = dis_is_csr_like(t);
     d.is_wfi       = (t == INST_WFI);
@@ -304,25 +380,28 @@ package dis_pkg;
     d.is_plain_st  = (t == INST_STORE);
     d.has_int      = d.cls.to_int && !me_elim;
     case (t)
-      INST_MUL:        d.int_op = UOP_MUL;
-      INST_DIV:        d.int_op = UOP_DIV;
-      INST_CSR:        d.int_op = UOP_CSR;
-      INST_FENCE:      d.int_op = UOP_FENCE;
-      INST_ECALL:      d.int_op = UOP_ECALL;
-      INST_MRET:       d.int_op = UOP_MRET;
-      INST_SRET:       d.int_op = UOP_SRET;
-      INST_SFENCE_VMA: d.int_op = UOP_SFENCE_VMA;
-      INST_FENCE_I:    d.int_op = UOP_FENCE_I;
-      INST_EBREAK:     d.int_op = UOP_EBREAK;
+      INST_MUL:          d.int_op = UOP_MUL;
+      INST_DIV:          d.int_op = UOP_DIV;
+      INST_CSR:          d.int_op = UOP_CSR;
+      INST_FENCE:        d.int_op = UOP_FENCE;
+      INST_ECALL:        d.int_op = UOP_ECALL;
+      INST_MRET:         d.int_op = UOP_MRET;
+      INST_SRET:         d.int_op = UOP_SRET;
+      INST_SFENCE_VMA:   d.int_op = UOP_SFENCE_VMA;
+      INST_FENCE_I:      d.int_op = UOP_FENCE_I;
+      INST_EBREAK:       d.int_op = UOP_EBREAK;
       INST_WFI:          d.int_op = UOP_WFI;
       INST_WRS_NTO:      d.int_op = UOP_ADD;
       INST_SFENCE_INVAL: d.int_op = UOP_FENCE;
       INST_FPOP:         d.int_op = UOP_I2F;
-      default:         d.int_op = UOP_ADD;
+      default:           d.int_op = UOP_ADD;
     endcase
-    d.int_fixed_q0 = (d.int_op == UOP_CSR) || (d.int_op == UOP_DIV);
-    d.int_fixed_q1 = (d.int_op == UOP_I2F);
-    d.is_int_steer = d.has_int && !d.int_fixed_q0 && !d.int_fixed_q1;
+    d.int_fixed_q0 = (t == INST_CSR) || (t == INST_DIV);
+    d.int_fixed_q1 = (t == INST_FPOP);
+    t_is_steer     = (t != INST_BR) && (t != INST_JAL) && (t != INST_JALR) &&
+                     (t != INST_LOAD) && (t != INST_STORE) && (t != INST_AMO) &&
+                     (t != INST_CSR) && (t != INST_DIV) && (t != INST_FPOP);
+    d.is_int_steer = !me_elim && t_is_steer;
     is_jump        = (t == INST_JAL) || (t == INST_JALR);
     d.br_op        = is_jump ? UOP_JUMP : UOP_BR;
     d.br_src1_en   = is_jump ? (t == INST_JALR) : src1_en;

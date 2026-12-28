@@ -2,16 +2,15 @@
 `default_nettype none
 
 // Builds the per-IQ request ports for all 7 physical IQs (uniform EW = 4 -> 28 active ports, zero dead ports):
-//   - Pre-fire 1-bit rank matching selects req_uop without fire gating (Wall #5).
-//   - Split IQ_MEM (LD0/LD1/STA) sends <= 1 uop per physical IQ even for AMO.RMW, eliminating all AMO special cases.
+//   - Consumes pre-decoded one-hot port selectors iq_owner_raw directly from dispatch_iq_alloc
+//     (zero fire gating on data muxes, zero 3-bit u_pos == s comparators).
 module dispatch_iq_req
   import ttg_cfg_pkg::*;
   import dis_pkg::*;
 (
   input  logic [NUM_SLOTS-1:0]                      inst_valid,
   input  logic [NUM_SLOTS-1:0]                      fire,
-  input  logic [IQ_NUM*NUM_SLOTS-1:0]               has_iq_flat,
-  input  logic [IQ_NUM*NUM_SLOTS*IQ_POS_W-1:0]      used_pos,
+  input  logic [IQ_NUM*IQ_PORTS*NUM_SLOTS-1:0]      iq_owner_raw,
   input  logic [NUM_SLOTS*IQ_NUM*DIS_ISS_UOP_W-1:0] uop_iq,
   output logic [IQ_NUM*IQ_PORTS-1:0]                req_valid,
   output logic [IQ_NUM*IQ_PORTS*DIS_ISS_UOP_W-1:0]  req_uop
@@ -32,13 +31,7 @@ module dispatch_iq_req
       if (s < EW_Q) begin : g_act
         logic [NUM_SLOTS-1:0] owner_raw;
         logic [UOP_W-1:0]     owner_uop;
-        always_comb begin
-          for (int i = 0; i < NUM_SLOTS; i++) begin
-            logic [IQ_POS_W-1:0] u_pos;
-            u_pos        = used_pos[(q * NUM_SLOTS + i) * IQ_POS_W +: IQ_POS_W];
-            owner_raw[i] = inst_valid[i] && has_iq_flat[q * NUM_SLOTS + i] && (u_pos == IQ_POS_W'(s));
-          end
-        end
+        assign owner_raw = inst_valid & iq_owner_raw[(q * IQ_PORTS + s) * NUM_SLOTS +: NUM_SLOTS];
         ttg_onehot_mux #(.N(NUM_SLOTS), .W(UOP_W)) u_mux (
           .sel(owner_raw), .data(lane_uop), .out(owner_uop)
         );

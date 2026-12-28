@@ -111,6 +111,10 @@ ren_comb|g2|smt|cec_ren_comb|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_oneh
 w8d_busy_table|g2|smt|cec_w8d_busy_table|1|-|rtl/backend/dispatch/dispatch_busy_table.sv tests/cec/cec_w8d_busy_table.sv
 w8d_wake_bus|g2|smt|cec_w8d_wake_bus|0|-|rtl/backend/isu/isu_wake_bus.sv tests/cec/cec_w8d_wake_bus.sv
 w8d_ftq_ptr|g2|smt|cec_w8d_ftq_ptr|1|-|rtl/common/ttg_onehot_mux.sv rtl/backend/ftq_ibuf/ftq_ptr.sv tests/cec/cec_w8d_ftq_ptr.sv
+w10_h5a_dis_read|g2|smt|cec_w10_h5a_dis_read|1|-|rtl/common/ttg_onehot_mux.sv rtl/common/ttg_popcount.sv rtl/backend/dispatch/dispatch_disbuf.sv rtl/backend/dispatch/dispatch_src_busy.sv tests/cec/cec_w10_h5a_dis_read.sv
+w10_h5b_dis_alloc|g2|smt|cec_w10_h5b_dis_alloc|0|-|rtl/common/ttg_onehot_mux.sv rtl/backend/dispatch/dispatch_lsu_alloc.sv rtl/backend/dispatch/dispatch_iq_alloc.sv rtl/backend/dispatch/dispatch_fire_ctl.sv tests/cec/cec_w10_h5b_dis_alloc.sv
+w10_h5c_predecode|g2|smt|cec_w10_h5c_predecode|0|-|rtl/backend/dispatch/dis_pkg.sv tests/cec/cec_w10_h5c_predecode.sv
+w10_h5b_rob_a6|g2|smt|cec_w10_h5b_rob_a6|0|-|rtl/common/ttg_first_set.sv rtl/common/ttg_onehot_mux.sv tests/cec/cec_w10_h5b_rob_a6.sv
 EOF
 
 # ---------------------------------------------------------------------------
@@ -135,6 +139,9 @@ fi_fp_fma_cpa@@@fp_fma_cpa_lza@@@rtl/backend/exu_fu/fp_fma_core.sv@@@c1   = {gg[
 fi_w8d_busy_table@@@w8d_busy_table@@@rtl/backend/dispatch/dispatch_busy_table.sv@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11]);@@@Drop wk_hit[12] in dispatch_busy_table 4-ary tree
 fi_w8d_wake_bus@@@w8d_wake_bus@@@rtl/backend/isu/isu_wake_bus.sv@@@assign wbp_or =  hit[N-2] | hit[N-1];@@@assign wbp_or =  hit[N-2];@@@Drop hit[N-1] in isu_wake_bus 4-ary tree
 fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);@@@clr_fl1     = clr_fl0 | oh_f0;@@@Drop wrap-63 guard in ftq_ptr flush_now clear mask
+fi_w10_h5a_src_busy@@@w10_h5a_dis_read@@@rtl/backend/dispatch/dispatch_src_busy.sv@@@oh[INT_GRPS + g] = d23_fp[g >> 2] & d01[g & 3];@@@oh[INT_GRPS + g] = 1'b0;@@@Break FP domain lookup in dispatch_src_busy 2-stage 16x16 mux
+fi_w10_h5b_lsu_cap@@@w10_h5b_dis_alloc@@@rtl/backend/dispatch/dispatch_lsu_alloc.sv@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE+1:1] & {1'b1, ~ld_ge[LDQ_ACTIVE:1]}));@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE:1] & ~ld_ge[LDQ_ACTIVE:1]));@@@Drop LDQ_ACTIVE=6 cap in monotone dispatch_lsu_alloc
+fi_w10_h5c_steer@@@w10_h5c_predecode@@@rtl/backend/dispatch/dis_pkg.sv@@@d.int_fixed_q0 = (t == INST_CSR) || (t == INST_DIV);@@@d.int_fixed_q0 = (t == INST_CSR);@@@Drop INST_DIV from flattened int_fixed_q0 in dis_predecode
 EOF
 
 if [ "$LIST_ONLY" -eq 1 ]; then
@@ -243,10 +250,14 @@ PY
     fi
   done
 
-  # Auto-resolve transitive SV packages in topological order
+  # Auto-resolve transitive SV packages in topological order (skip packages explicitly listed in raw_files)
   local pkg_list=()
   while IFS= read -r pf; do
-    [ -n "$pf" ] && pkg_list+=("$RTL_ROOT/$pf")
+    [ -n "$pf" ] || continue
+    case " $raw_files " in
+      *" $pf "*) continue ;;
+    esac
+    pkg_list+=("$RTL_ROOT/$pf")
   done < <(python3 "$RTL_ROOT/scripts/list_sv_files.py" --pkgs "$RTL_ROOT" "${src_list[@]}")
 
   local all_files=()
