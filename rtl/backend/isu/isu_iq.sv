@@ -4,7 +4,7 @@
 // One issue queue: parameterised by depth, enqueue lanes and its physical issue ports.
 module isu_iq
   import ttg_cfg_pkg::*;
-  import isu_pkg::*;
+  import isu_pkg::*, ttg_util_pkg::ttg_rob_younger;
 #(
   parameter int SIZE      = 64,
   parameter int DW        = IQ_DISPATCH_WIDTH,
@@ -488,19 +488,19 @@ module isu_iq
       assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && (enq[w].src1_busy || e1_cancel));
     end else begin : g_e1_int
       logic e1_lsu_woken, e1_cancel;
-      logic [ALU_NUM-1:0] e1_fast_m, e1_slow_m;
+      logic [ALU_NUM-1:0] e1_slow_m;
       always_comb begin
         e1_slow_m = '0;
-        for (int k = 0; k < ALU_NUM; k++)
-          e1_fast_m[k] = fast_valid[k] && (fast_preg[k] == enq[w].uop.src1_preg[INT_W-1:0]);
         for (int k = 0; k < 4; k++)
           e1_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src1_preg[INT_W-1:0]);
       end
+      // Kunminghu EnqEntry: omit late 6-way ALU fast wakeup on same-cycle enqueue;
+      // T+1 prev_enq sidecar wakes & sets wbbyp.
       assign e1_lsu_woken   = (|(lsu_l1_int_v & h1_l1_eq)) || (|(lsu_l2_int_v & h1_l2_eq));
       assign e1_cancel      = enq_lsu_cancel(enq[w].uop.src1_preg) || enq_alu_cancel(enq[w].uop.src1_preg);
-      assign enq_wake1[w]   = enq_int_slow(enq[w].uop.src1_preg) || (|e1_fast_m) || e1_lsu_woken;
+      assign enq_wake1[w]   = enq_int_slow(enq[w].uop.src1_preg) || e1_lsu_woken;
       assign enq_byp1[w]    = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
-                              ? (e1_slow_m | e1_fast_m) : '0;
+                              ? e1_slow_m : '0;
       assign enq_mul1[w]    = (enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0))
                               ? {e1_slow_m[2], e1_slow_m[0]} : 2'b00;
       assign enq_wait1_n[w] = !(enq_valid[w] && enq[w].uop.src1_en && (enq[w].src1_busy || e1_cancel));
@@ -517,12 +517,10 @@ module isu_iq
         assign enq_mul2[w]  = 2'b00;
       end else if (SRC2_DOM == 2) begin : g_e2_both
         logic e2_is_int, e2_slow_woken, e2_lsu_woken;
-        logic [ALU_NUM-1:0] e2_fast_m, e2_slow_m;
+        logic [ALU_NUM-1:0] e2_slow_m;
         assign e2_is_int = enq[w].uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM);
         always_comb begin
           e2_slow_m = '0;
-          for (int k = 0; k < ALU_NUM; k++)
-            e2_fast_m[k] = e2_is_int && fast_valid[k] && (fast_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
             e2_slow_m[k] = e2_is_int && slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
         end
@@ -530,26 +528,24 @@ module isu_iq
         assign e2_lsu_woken  = e2_is_int ? ((|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq)))
                                          : ((|(lsu_l1_fp_v  & h2_l1_eq)) || (|(lsu_l2_fp_v  & h2_l2_eq)));
         assign e2_cancel     = enq_lsu_cancel(enq[w].uop.src2_preg) || enq_alu_cancel(enq[w].uop.src2_preg);
-        assign enq_wake2[w]  = e2_slow_woken || (|e2_fast_m) || e2_lsu_woken;
+        assign enq_wake2[w]  = e2_slow_woken || e2_lsu_woken;
         assign enq_byp2[w]   = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                               ? (e2_slow_m | e2_fast_m) : '0;
+                               ? e2_slow_m : '0;
         assign enq_mul2[w]   = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
                                ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
       end else begin : g_e2_int
         logic e2_lsu_woken;
-        logic [ALU_NUM-1:0] e2_fast_m, e2_slow_m;
+        logic [ALU_NUM-1:0] e2_slow_m;
         always_comb begin
           e2_slow_m = '0;
-          for (int k = 0; k < ALU_NUM; k++)
-            e2_fast_m[k] = fast_valid[k] && (fast_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
             e2_slow_m[k] = slow_exu_valid[k] && (slow_exu_preg[k] == enq[w].uop.src2_preg[INT_W-1:0]);
         end
         assign e2_lsu_woken = (|(lsu_l1_int_v & h2_l1_eq)) || (|(lsu_l2_int_v & h2_l2_eq));
         assign e2_cancel    = enq_lsu_cancel(enq[w].uop.src2_preg) || enq_alu_cancel(enq[w].uop.src2_preg);
-        assign enq_wake2[w] = enq_int_slow(enq[w].uop.src2_preg) || (|e2_fast_m) || e2_lsu_woken;
+        assign enq_wake2[w] = enq_int_slow(enq[w].uop.src2_preg) || e2_lsu_woken;
         assign enq_byp2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
-                              ? (e2_slow_m | e2_fast_m) : '0;
+                              ? e2_slow_m : '0;
         assign enq_mul2[w]  = (enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0))
                               ? {e2_slow_m[2], e2_slow_m[0]} : 2'b00;
       end
@@ -631,6 +627,104 @@ module isu_iq
     assign write_slot[i] = |(slot_free_hit[i] & enq_valid);
   end
 
+  // Kunminghu EnqEntry 4-lane registered sidecar: uops that skipped same-cycle 6-way fast ALU wakeup at T
+  // compare their registered INT src1/src2 pregs against fast_prev_valid/preg at T+1 to clear wait*_d and set wbbyp*_d.
+  localparam bit HAS_PE_S1 = HAS_SRC1 && (SRC1_DOM == 0);
+  localparam bit HAS_PE_S2 = HAS_SRC2 && (SRC2_DOM != 1);
+  localparam bit HAS_PE    = HAS_PE_S1 || HAS_PE_S2;
+  logic [SIZE-1:0] prev_enq_fast1, prev_enq_fast2;
+
+  if (HAS_PE) begin : g_prev_enq
+    localparam int SLOT_W = $clog2(SIZE);
+    logic [DW-1:0]     enq_free_any, enq_killed_iq;
+    logic [SLOT_W-1:0] enq_free_idx [DW];
+    logic [SLOT_W-1:0] prev_enq_slot_idx_q [DW];
+    logic [DW-1:0]     pe_s1_hit, pe_s2_hit;
+
+    always_comb begin
+      for (int w = 0; w < DW; w++) begin
+        enq_free_any[w]  = |enq_free_slot[w];
+        enq_free_idx[w]  = '0;
+        for (int i = 0; i < SIZE; i++) begin
+          if (enq_free_slot[w][i]) enq_free_idx[w] = enq_free_idx[w] | SLOT_W'(i);
+        end
+        enq_killed_iq[w] = flush_br && ttg_rob_younger(enq[w].uop.rob_idx, enq[w].uop.rob_flag,
+                                                       flush_rob_idx, flush_rob_flag);
+      end
+    end
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        for (int w = 0; w < DW; w++) prev_enq_slot_idx_q[w] <= '0;
+      end else begin
+        for (int w = 0; w < DW; w++) prev_enq_slot_idx_q[w] <= enq_free_idx[w];
+      end
+    end
+
+    if (HAS_PE_S1) begin : g_pe_s1
+      logic [DW-1:0]  pe_s1_v_d, pe_s1_v_q;
+      logic [INT_W-1:0] pe_s1_preg_q [DW];
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        logic [FAST_UNITS-1:0] fp_m;
+        assign pe_s1_v_d[w] = !flush_all && enq_valid[w] && enq_free_any[w] && !enq_killed_iq[w] &&
+                              enq[w].uop.src1_en && (enq[w].uop.src1_preg != '0) &&
+                              (enq[w].uop.src1_preg < PRF_IDX_WIDTH'(PRF_NUM));
+        for (genvar k = 0; k < FAST_UNITS; k++) begin : g_k
+          assign fp_m[k] = fast_prev_valid[k] && (fast_prev_preg[k] == pe_s1_preg_q[w]);
+        end
+        assign pe_s1_hit[w] = pe_s1_v_q[w] && (|fp_m);
+      end
+      always_ff @(posedge clk) begin
+        if (!rst_n) begin
+          pe_s1_v_q <= '0;
+          for (int w = 0; w < DW; w++) pe_s1_preg_q[w] <= '0;
+        end else begin
+          pe_s1_v_q <= pe_s1_v_d;
+          for (int w = 0; w < DW; w++) pe_s1_preg_q[w] <= enq[w].uop.src1_preg[INT_W-1:0];
+        end
+      end
+    end else begin : g_no_pe_s1
+      assign pe_s1_hit = '0;
+    end
+
+    if (HAS_PE_S2) begin : g_pe_s2
+      logic [DW-1:0]  pe_s2_v_d, pe_s2_v_q;
+      logic [INT_W-1:0] pe_s2_preg_q [DW];
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        logic [FAST_UNITS-1:0] fp_m;
+        assign pe_s2_v_d[w] = !flush_all && enq_valid[w] && enq_free_any[w] && !enq_killed_iq[w] &&
+                              enq[w].uop.src2_en && (enq[w].uop.src2_preg != '0) &&
+                              (enq[w].uop.src2_preg < PRF_IDX_WIDTH'(PRF_NUM));
+        for (genvar k = 0; k < FAST_UNITS; k++) begin : g_k
+          assign fp_m[k] = fast_prev_valid[k] && (fast_prev_preg[k] == pe_s2_preg_q[w]);
+        end
+        assign pe_s2_hit[w] = pe_s2_v_q[w] && (|fp_m);
+      end
+      always_ff @(posedge clk) begin
+        if (!rst_n) begin
+          pe_s2_v_q <= '0;
+          for (int w = 0; w < DW; w++) pe_s2_preg_q[w] <= '0;
+        end else begin
+          pe_s2_v_q <= pe_s2_v_d;
+          for (int w = 0; w < DW; w++) pe_s2_preg_q[w] <= enq[w].uop.src2_preg[INT_W-1:0];
+        end
+      end
+    end else begin : g_no_pe_s2
+      assign pe_s2_hit = '0;
+    end
+
+    for (genvar i = 0; i < SIZE; i++) begin : g_pe_slot
+      logic [DW-1:0] slot_m;
+      for (genvar w = 0; w < DW; w++) begin : g_w
+        assign slot_m[w] = (prev_enq_slot_idx_q[w] == SLOT_W'(i));
+      end
+      assign prev_enq_fast1[i] = HAS_PE_S1 ? (|(slot_m & pe_s1_hit)) : 1'b0;
+      assign prev_enq_fast2[i] = HAS_PE_S2 ? (|(slot_m & pe_s2_hit)) : 1'b0;
+    end
+  end else begin : g_no_prev_enq
+    assign prev_enq_fast1 = '0;
+    assign prev_enq_fast2 = '0;
+  end
+
   // Per-IQ payload pruning parameters
   localparam bit HAS_DEST_Q   = (QID != IQ_STD);
   localparam bit HAS_FTQ_Q    = (QID == IQ_INT0) || (QID == IQ_INT1);
@@ -664,6 +758,7 @@ module isu_iq
     .enq_byp1(enq_byp1), .enq_byp2(enq_byp2), .enq_mul1(enq_mul1), .enq_mul2(enq_mul2),
     .enq_spec1_t1(enq_spec1_t1), .enq_spec2_t1(enq_spec2_t1), .enq_spec3_t1(enq_spec3_t1),
     .enq_spec1_t2(enq_spec1_t2), .enq_spec2_t2(enq_spec2_t2), .enq_spec3_t2(enq_spec3_t2),
+    .prev_enq_fast1(prev_enq_fast1), .prev_enq_fast2(prev_enq_fast2),
     .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
     .lsu_l1_int_v(lsu_l1_int_v), .lsu_l1_fp_v(lsu_l1_fp_v),
     .lsu_l2_int_v(lsu_l2_int_v), .lsu_l2_fp_v(lsu_l2_fp_v),
@@ -786,6 +881,28 @@ module isu_iq
   if (IS_MEM_Q || QID == IQ_STD) begin : g_p01_disjoint_chk
     assert property (@(posedge clk) disable iff (!rst_n)
       (sel_onehot[0] & sel_onehot[1]) == '0);
+  end
+  if ((QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && NP == 3) begin : g_p012_disjoint_chk
+    assert property (@(posedge clk) disable iff (!rst_n)
+      ((sel_onehot[0] & sel_onehot[1]) == '0) &&
+      ((sel_onehot[0] & sel_onehot[2]) == '0) &&
+      ((sel_onehot[1] & sel_onehot[2]) == '0));
+  end
+  if (HAS_PE) begin : g_pe_sva
+    for (genvar i = 0; i < SIZE; i++) begin : g_si
+      if (HAS_PE_S1) begin : g_s1
+        assert property (@(posedge clk) disable iff (!rst_n)
+          prev_enq_fast1[i] |-> (slot_valid[i] && slot_uop[i].src1_en &&
+                                 (slot_uop[i].src1_preg != '0) &&
+                                 (slot_uop[i].src1_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+      end
+      if (HAS_PE_S2) begin : g_s2
+        assert property (@(posedge clk) disable iff (!rst_n)
+          prev_enq_fast2[i] |-> (slot_valid[i] && slot_uop[i].src2_en &&
+                                 (slot_uop[i].src2_preg != '0) &&
+                                 (slot_uop[i].src2_preg < PRF_IDX_WIDTH'(PRF_NUM))));
+      end
+    end
   end
   if (QID == IQ_STD) begin : g_std_amo_mutex_chk
     assert property (@(posedge clk) disable iff (!rst_n)
