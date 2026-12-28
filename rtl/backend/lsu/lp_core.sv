@@ -183,6 +183,7 @@ module lp_core
   logic [NLD-1:0]  can_spec;
   logic [RAWQW-1:0] l2a_rawq_slot [NLD];
   logic [LQ-1:0]   empty_w, pipe_st, dcw_st, rpw_st, wb3_st, wbp_st, kill_cur, rdy9;
+  logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls;
   logic [XLEN_BITS-1:0]     res_v [LQ];
   logic [NLD-1:0]  ag_acc;
   logic            mi_v;
@@ -486,6 +487,7 @@ module lp_core
   end
 
   // ------------------------------------------------------------------ L3 register & A1-v2 Cycle-3 Pure-FF Verify
+  logic [NLD-1:0]  wbd_kill;
   logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_dest_en, wbw_rob_flag;
   logic [NLD-1:0]  wbw_from_dc, wbw_fp_defer, wbw_pf, wbw_pa_v, wbw_mmio, wbw_syn_nopa;
   logic [1:0]      wbw_fp_bank [NLD];
@@ -498,8 +500,9 @@ module lp_core
   logic [7:0]      wbw_bmask8 [NLD];
   logic [31:0]     wbw_syn_mask [NLD];
   logic [XLEN_BITS-1:0]     wbw_data [NLD];
-  logic [NWBP-1:0] wb_wp_acc;
+  logic [NWBP-1:0] wb_wp_acc, wb_wp_wk_en;
   logic [LQ-1:0]   wb_wp_oh [NWBP];
+  logic [PRFW-1:0] wb_wp_wk_dest [NWBP];
   logic [NLD-1:0]  l1_spec_w;
   lp_l1in_t        l1 [NLD];
   logic [LQW-1:0]  pl2b_idx [NLD];
@@ -508,10 +511,20 @@ module lp_core
   logic [LQ-1:0]   sp_acted_vec;
 
   always_comb begin
-    for (int p = 0; p < NLD; p++) pl2b_idx[p] = pl2b_q[p].ldq;
+    for (int p = 0; p < NLD; p++) begin
+      logic l2b_k, l2a_k, rs_k;
+      pl2b_idx[p] = pl2b_q[p].ldq;
+      // W10-T2: parallel kill check per L3 source so lp_l3 pre-qualifies l3_v_q (wbw_v = pure FF!)
+      l2b_k       = rb_flush || (dec_mispred && ttg_rob_younger(pl2b_rob_idx_q[p], pl2b_rob_flag_q[p],
+                                                                dec_rob_idx, dec_rob_flag));
+      l2a_k       = rb_flush || (dec_mispred && ttg_rob_younger(pl12_q[p].rob_idx, pl12_q[p].rob_flag,
+                                                                dec_rob_idx, dec_rob_flag));
+      rs_k        = kill_cur[rs_idx[p]];
+      wbd_kill[p] = wbd_l2b_ep[p] ? l2b_k : (wbd_l2a[p] ? l2a_k : rs_k);
+    end
   end
-  lp_l3 u_l3 (
-    .clk(clk), .rst_n(rst_n), .wbd_v(wbd_v), .wbd_idx(wbd_idx), .wbd_ep(wbd_ep),
+  lp_l3 #(.USE_PRE_LIVE(1'b1)) u_l3 (
+    .clk(clk), .rst_n(rst_n), .wbd_v(wbd_v), .wbd_kill(wbd_kill), .wbd_idx(wbd_idx), .wbd_ep(wbd_ep),
     .wbd_hasdata(wbd_hasdata), .wbd_raw(wbd_raw), .wbd_off(wbd_off), .wbd_f3(wbd_f3),
     .wbd_data(wbd_data), .wbd_is_fp(wbd_is_fp), .wbd_dest(wbd_dest), .wbd_dest_en(wbd_dest_en),
     .wbd_rob_idx(wbd_rob_idx), .wbd_rob_flag(wbd_rob_flag),
@@ -800,7 +813,6 @@ module lp_core
       else $error("[lp_core] c3_act[%0d] multiple Cycle-3 writers: %b", e, c3_src_e);
   end
 `endif
-
   logic [7:0]      ag_pc8 [NLD];
   lp_wake #(.USE_PRE_META(1'b1)) u_wake (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
@@ -813,6 +825,7 @@ module lp_core
     .c3_s3_fail(s3_fail), .l3_from_dc(wbw_from_dc), .l3_rob_idx(wbw_rob_idx), .l3_rob_flag(wbw_rob_flag),
     .pl2b_dest(pl2b_dest_q), .pl2b_rob_idx(pl2b_rob_idx_q), .pl2b_rob_flag(pl2b_rob_flag_q),
     .l3_dest(wbw_dest), .l3_dest_en(wbw_dest_en),
+    .wp_wk_dest(wb_wp_wk_dest), .wp_wk_en(wb_wp_wk_en),
     .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
     .l1_spec_w(l1_spec_w), .l2_spec_w(o_l2_spec_w), .wk_valid(o_wk_valid), .wk_preg(o_wk_preg),
     .cn_valid(o_cn_valid), .cn_preg(o_cn_preg));
@@ -830,19 +843,20 @@ module lp_core
   assign wbp_sel   = wbp_st;
   lp_stq_nc_t      sq_nc;
 
-  lp_wb #(.USE_EXT_SIDECAR(1'b1), .USE_PRE_L3_FP(1'b1), .USE_WBD_BUSY(1'b1)) u_wb (
+  lp_wb #(.USE_EXT_SIDECAR(1'b1), .USE_PRE_L3_FP(1'b1), .USE_WBD_BUSY(1'b1), .USE_PRE_WBP_CLS(1'b1)) u_wb (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .wbd_v(wbw_v_emit), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
     .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
     .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p), .sq_nc(sq_nc),
     .l3_is_fp(wbw_is_fp), .l3_fp_bank(wbw_fp_bank), .l3_dest_in(wbw_dest), .l3_dest_en_in(wbw_dest_en),
-    .wbd_busy(wbw_busy),
+    .wbd_busy(wbw_busy), .wbp_cls_in(wbp_cls),
     .amo_wb_v(amo_wb_v), .amo_wb_stq(amo_wb_stq), .amo_wb_pf(amo_wb_pf), .amo_wb_ma(amo_wb_ma),
     .amo_wb_dest_en(amo_wb_dest_en), .amo_wb_dest(amo_wb_dest), .amo_wb_rob(amo_wb_rob),
     .amo_wb_rob_flag(amo_wb_rob_flag), .amo_wb_vaddr(amo_wb_vaddr), .amo_wb_old(amo_wb_old),
     .amo_wb_fire(amo_wb_fire),
     .wb_go(wb_go), .wb_go_s(wb_go_s),
     .sc_go(sc_go), .wp_acc(wb_wp_acc), .wp_oh(wb_wp_oh),
+    .wp_wk_dest(wb_wp_wk_dest), .wp_wk_en(wb_wp_wk_en),
     .wb_valid(wb_valid), .wb_diag(wb_diag), .wb_result(wb_result), .wb_dest(wb_dest),
     .wb_rob(wb_rob), .wb_rob_flag(wb_rob_flag), .wb_dest_en(wb_dest_en), .wb_pf_load(wb_pf_load),
     .wb_pf_store(wb_pf_store), .wb_ma_load(wb_ma_load), .wb_ma_store(wb_ma_store), .wb_isw(wb_isw), .wb_ish(wb_ish),
@@ -1207,7 +1221,7 @@ module lp_core
     .wcb_valid_q(wcb_valid), .wcb_drain_hit_mask(wcb_drain_hit_mask),
     .rp_pick(rp_pick),
     .q_o(ldq_q), .empty_w(empty_w), .res_v(res_v),
-    .pipe_st(pipe_st), .dcw_st(dcw_st), .rpw_st(rpw_st), .wb3_st(wb3_st), .wbp_st(wbp_st),
+    .pipe_st(pipe_st), .dcw_st(dcw_st), .rpw_st(rpw_st), .wb3_st(wb3_st), .wbp_st(wbp_st), .wbp_cls_o(wbp_cls),
     .kill_cur(kill_cur), .rdy9(rdy9),
     .mi_v(mi_v), .mi_idx(mi_idx), .mi_addr(mi_addr), .mi_func3(mi_func3));
 

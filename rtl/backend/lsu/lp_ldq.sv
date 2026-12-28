@@ -89,6 +89,7 @@ module lp_ldq
   output logic [LQ-1:0]       rpw_st,
   output logic [LQ-1:0]       wb3_st,
   output logic [LQ-1:0]       wbp_st,
+  output logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls_o,
   output logic [LQ-1:0]       kill_cur,
   output logic [LQ-1:0]       rdy9,
   output logic                mi_v,
@@ -295,7 +296,7 @@ module lp_ldq
   end
 
   for (genvar e = 0; e < LQ; e++) begin : g_e
-    logic                 l2_v, l2_is_b, rs_v, rs_hit_e, rs_busy_e, ag_we_e;
+    logic                 l2_v, l2_is_b, l2b_wbp_e, rs_v, rs_hit_e, rs_busy_e, ag_we_e;
     logic                 wbf_v;
     logic [EPW-1:0]       l2_ep, rs_ep, wbf_ep;
     lp_l2dec_t            l2_dec_e;
@@ -307,10 +308,16 @@ module lp_ldq
     logic [RAWQW-1:0]     sp_rawq_slot;
     lp_agu_ld_t           ag_s_e;
     lp_ldmeta_t           ag_m_e;
+    logic [FPRF_WR_BANK_NUM:0] ent_wbp_cls;
+
+    for (genvar c = 0; c <= FPRF_WR_BANK_NUM; c++) begin : g_cls_map
+      assign wbp_cls_o[c][e] = ent_wbp_cls[c];
+    end
 
     always_comb begin
       l2_v           = 1'b0;
       l2_is_b        = 1'b0;
+      l2b_wbp_e      = 1'b0;
       l2_ep          = '0;
       l2_dec_e       = '0;
       l2_fwd_data_e  = '0;
@@ -357,6 +364,7 @@ module lp_ldq
         if (pl2b[p].v && (pl2b[p].ldq == LQW'(e)) && (pl2b[p].epoch == q_o[e].epoch)) begin
           l2_v          = 1'b1;
           l2_is_b       = 1'b1;
+          l2b_wbp_e     = (l2b_dec[p].act == L2_WBP);
           l2_ep         = pl2b[p].epoch;
           l2_dec_e      = l2b_dec[p];
           l2_fwd_data_e = l2b_fwd_data[p];
@@ -380,11 +388,12 @@ module lp_ldq
       end
     end
 
-    lp_ldq_ent u_ent (
+    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1)) u_ent (
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),
-      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e), .l2_fwd_data(l2_fwd_data_e),
+      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e),
+      .l2_fwd_data(l2_fwd_data_e), .l2b_wbp(l2b_wbp_e),
       .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e),
       .rs_raw(rs_raw_e), .rs_busy(rs_busy_e), .c3_act(c3_act[e]),
       .wbf_v(wbf_v), .wbf_ep(wbf_ep), .wbf_raw(wbf_raw_e),
@@ -404,7 +413,7 @@ module lp_ldq
       .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),
       .wcb_valid_q(wcb_valid_q), .wcb_drain_hit_mask(wcb_drain_hit_mask),
       .full_ok(full_ok[e]), .full_cand(full_cand[e]), .rdy9(rdy9[e]), .rp_pick(rp_pick[e]),
-      .q_o(q_o[e]), .empty_w(empty_w[e])
+      .q_o(q_o[e]), .empty_w(empty_w[e]), .wbp_cls_o(ent_wbp_cls)
     );
   end
 

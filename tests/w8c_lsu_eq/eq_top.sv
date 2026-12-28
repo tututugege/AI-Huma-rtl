@@ -215,6 +215,9 @@ module eq_top
   logic [ROBW-1:0]      d_lr1_r, r_lr1_r, d_lr2_r, r_lr2_r;
   /* verilator lint_off UNUSEDSIGNAL */
   logic                 unused_amo_wb_fire;
+  logic [PRFW-1:0]      unused_wp_wk_dest [NWBP];
+  logic [NWBP-1:0]      unused_wp_wk_en;
+  logic [FPRF_WR_BANK_NUM:0] unused_wbp_cls;
   /* verilator lint_on UNUSEDSIGNAL */
 
   lp_wb u_dut_wb (
@@ -229,6 +232,7 @@ module eq_top
     .amo_wb_vaddr('0), .amo_wb_old('0), .amo_wb_fire(unused_amo_wb_fire),
     .wb_go(d_wb_go), .wb_go_s(d_wb_go_s), .sc_go(d_sc_go),
     .wp_acc(d_wp_acc), .wp_oh(d_wp_oh),
+    .wp_wk_dest(unused_wp_wk_dest), .wp_wk_en(unused_wp_wk_en),
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
     .wb_dest(d_wb_dst), .wb_rob(d_wb_rob), .wb_rob_flag(d_wb_rf),
     .wb_dest_en(d_wb_de), .wb_pf_load(d_wb_pfl), .wb_pf_store(d_wb_pfs),
@@ -337,7 +341,7 @@ module eq_top
     .stq_va_v('0), .stq_data_v('0), .stq_sc_ok('0), .alive_post('0),
     .sta_info(zero_si), .sdw(zero_sd), .fill_v(1'b0), .fill_line('0),
     .wcb_valid_q('0), .wcb_drain_hit_mask('0), .full_ok(1'b0), .full_cand(ld_fc),
-    .rdy9(ld_rdy), .rp_pick(1'b0), .q_o(ld_q_o), .empty_w(ld_emp)
+    .rdy9(ld_rdy), .rp_pick(1'b0), .q_o(ld_q_o), .empty_w(ld_emp), .wbp_cls_o(unused_wbp_cls)
   );
 
   lp_stq_ent #(.IDX(3)) u_dut_stent (

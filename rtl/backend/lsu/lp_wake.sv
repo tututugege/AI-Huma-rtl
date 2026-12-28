@@ -44,15 +44,21 @@ module lp_wake
   input  logic [NLD-1:0]      pl2b_rob_flag = '0,
   input  logic [PRFW-1:0]     l3_dest [NLD] = '{default: '0},
   input  logic [NLD-1:0]      l3_dest_en = '0,
+  input  logic [PRFW-1:0]     wp_wk_dest [NWBP] = '{default: '0},
+  input  logic [NWBP-1:0]     wp_wk_en = '0,
 `else
   input  logic [PRFW-1:0]     pl2b_dest [NLD],
   input  logic [ROBW-1:0]     pl2b_rob_idx [NLD],
   input  logic [NLD-1:0]      pl2b_rob_flag,
   input  logic [PRFW-1:0]     l3_dest [NLD],
   input  logic [NLD-1:0]      l3_dest_en,
+  input  logic [PRFW-1:0]     wp_wk_dest [NWBP],
+  input  logic [NWBP-1:0]     wp_wk_en,
 `endif
   input  logic [NWBP-1:0]     wp_acc,                // V2 WBP accepted picks (from lp_wb)
+  /* verilator lint_off UNUSEDSIGNAL */  // wp_oh is checked by SVA when USE_PRE_META=1
   input  logic [LQ-1:0]       wp_oh [NWBP],
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [NLD-1:0]      l1_spec_w,
   output logic [NLD-1:0]      l2_spec_w,
   output logic [NWK-1:0]      wk_valid,
@@ -64,8 +70,9 @@ module lp_wake
   if (!USE_PRE_META) begin : g_unused_pre_meta
     logic unused_pm;
     always_comb begin
-      unused_pm = (^pl2b_rob_flag) ^ (^l3_dest_en);
+      unused_pm = (^pl2b_rob_flag) ^ (^l3_dest_en) ^ (^wp_wk_en);
       for (int p = 0; p < NLD; p++) unused_pm = unused_pm ^ (^pl2b_dest[p]) ^ (^pl2b_rob_idx[p]) ^ (^l3_dest[p]);
+      for (int m = 0; m < NWBP; m++) unused_pm = unused_pm ^ (^wp_wk_dest[m]);
     end
   end
 
@@ -79,25 +86,32 @@ module lp_wake
   logic [NLD-1:0]  train_en_q, train_hit_q;
   logic [7:0]      train_pc8_q [NLD];
 
-  // V2 WBP direct one-hot metadata mux (zero 64-entry scan)
+  // V2 WBP direct one-hot metadata mux (bypassed completely when USE_PRE_META=1 via wp_wk_dest/wp_wk_en from lp_wb!)
   typedef struct packed {
     logic            elig;
     logic [PRFW-1:0] dest_preg;
   } lp_wbp_wk_t;
-  lp_wbp_wk_t wbp_meta_v [LQ], wbp_meta_sel [NWBP];
+  lp_wbp_wk_t wbp_meta_sel [NWBP];
 
-  always_comb begin
-    for (int e = 0; e < LQ; e++) begin
-      // W4-6A: drop redundant flush/mispred gating on outbound WBP wakeup (squashed consumers are killed in IQ)
-      wbp_meta_v[e].elig      = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != '0);
-      wbp_meta_v[e].dest_preg = ldq_q[e].dest_preg;
+  if (!USE_PRE_META) begin : g_wbp_wk_legacy
+    lp_wbp_wk_t wbp_meta_v [LQ];
+    always_comb begin
+      for (int e = 0; e < LQ; e++) begin
+        // W4-6A: drop redundant flush/mispred gating on outbound WBP wakeup (squashed consumers are killed in IQ)
+        wbp_meta_v[e].elig      = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != '0);
+        wbp_meta_v[e].dest_preg = ldq_q[e].dest_preg;
+      end
     end
-  end
-
-  for (genvar m = 0; m < NWBP; m++) begin : g_wbp_wk
-    ttg_onehot_mux #(.N(LQ), .W($bits(lp_wbp_wk_t))) u_wbp_mux (
-      .sel(wp_oh[m]), .data(wbp_meta_v), .out(wbp_meta_sel[m])
-    );
+    for (genvar m = 0; m < NWBP; m++) begin : g_wbp_wk
+      ttg_onehot_mux #(.N(LQ), .W($bits(lp_wbp_wk_t))) u_wbp_mux (
+        .sel(wp_oh[m]), .data(wbp_meta_v), .out(wbp_meta_sel[m])
+      );
+    end
+  end else begin : g_wbp_wk_pre
+    for (genvar m = 0; m < NWBP; m++) begin : g_wbp_wk_p
+      assign wbp_meta_sel[m].elig      = wp_wk_en[m];
+      assign wbp_meta_sel[m].dest_preg = wp_wk_dest[m];
+    end
   end
 
   always_comb begin
@@ -292,6 +306,24 @@ module lp_wake
         ((l3_dest_en[p] == (!ldq_q[wbw_idx[p]].pf && !ldq_q[wbw_idx[p]].ma && (ldq_q[wbw_idx[p]].dest_preg != '0))) &&
          (!l3_dest_en[p] || (l3_dest[p] == ldq_q[wbw_idx[p]].dest_preg))))
       else $error("[lp_wake] T8 l3[%0d] metadata mismatch vs ldq_q", p);
+  end
+  for (genvar m = 0; m < NWBP; m++) begin : g_w10_wbp_sva
+    logic            sva_elig;
+    logic [PRFW-1:0] sva_dest;
+    always_comb begin
+      sva_elig = 1'b0;
+      sva_dest = '0;
+      for (int e = 0; e < LQ; e++) begin
+        if (wp_oh[m][e]) begin
+          sva_elig = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != '0);
+          sva_dest = ldq_q[e].dest_preg;
+        end
+      end
+    end
+    assert property (@(posedge clk) disable iff (!rst_n)
+      (USE_PRE_META && wp_acc[m]) |->
+        ((wp_wk_en[m] == sva_elig) && (!wp_wk_en[m] || (wp_wk_dest[m] == sva_dest))))
+      else $error("[lp_wake] W10-T2 wp_wk[%0d] mismatch vs wp_oh", m);
   end
 `endif
 

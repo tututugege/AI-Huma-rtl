@@ -9,10 +9,17 @@
 module lp_l3
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-(
+#(
+  parameter bit USE_PRE_LIVE = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic [NLD-1:0]      wbd_v,
+`ifdef VERILATOR
+  input  logic [NLD-1:0]      wbd_kill = '0,
+`else
+  input  logic [NLD-1:0]      wbd_kill,
+`endif
   input  logic [LQW-1:0]      wbd_idx      [NLD],
   input  logic [EPW-1:0]      wbd_ep       [NLD],
   input  logic [NLD-1:0]      wbd_hasdata,
@@ -35,7 +42,9 @@ module lp_l3
   input  logic [7:0]          wbd_bmask8   [NLD],
   input  logic [NLD-1:0]      wbd_syn_nopa,
   input  logic [31:0]         wbd_syn_mask [NLD],
+  /* verilator lint_off UNUSEDSIGNAL */  // wb3_st is checked by SVA when USE_PRE_LIVE=1
   input  logic [LQ-1:0]       wb3_st,
+  /* verilator lint_on UNUSEDSIGNAL */
   output logic [NLD-1:0]      wbw_v,
   output logic [LQW-1:0]      wbw_idx      [NLD],
   output logic [LQ-1:0]       wbw_idx_oh   [NLD],
@@ -74,13 +83,18 @@ module lp_l3
   logic [7:0]           l3_bmask8_q   [NLD];
   logic [31:0]          l3_syn_mask_q [NLD];
 
+  if (!USE_PRE_LIVE) begin : g_unused_wbd_kill
+    logic unused_wk;
+    assign unused_wk = ^wbd_kill;
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       l3_v_q        <= '0;
       l3_from_dc_q  <= '0;
       l3_fp_defer_q <= '0;
     end else begin
-      l3_v_q        <= wbd_v;
+      l3_v_q        <= USE_PRE_LIVE ? (wbd_v & ~wbd_kill) : wbd_v;
       l3_from_dc_q  <= wbd_from_dc;
       l3_fp_defer_q <= wbd_fp_defer;
     end
@@ -110,7 +124,7 @@ module lp_l3
 
   always_comb begin
     for (int p = 0; p < NLD; p++) begin
-      wbw_v[p]        = l3_v_q[p] && |(l3_idx_oh_q[p] & wb3_st);
+      wbw_v[p]        = USE_PRE_LIVE ? l3_v_q[p] : (l3_v_q[p] && |(l3_idx_oh_q[p] & wb3_st));
       wbw_idx[p]      = l3_idx_q[p];
       wbw_idx_oh[p]   = l3_idx_oh_q[p];
       wbw_ep[p]       = l3_ep_q[p];
@@ -133,6 +147,20 @@ module lp_l3
       wbw_syn_mask[p] = l3_syn_mask_q[p];
     end
   end
+
+`ifndef SYNTHESIS
+  logic [NLD-1:0] l3_raw_v_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) l3_raw_v_q <= '0;
+    else        l3_raw_v_q <= wbd_v;
+  end
+  for (genvar p = 0; p < NLD; p++) begin : g_l3_live_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      USE_PRE_LIVE |-> (l3_v_q[p] == (l3_raw_v_q[p] && wb3_st[l3_idx_q[p]])))
+      else $error("[lp_l3] W10-T2 port %0d: l3_v_q=%b != l3_raw_v_q&&wb3_st=%b (idx=%0d)",
+                  p, l3_v_q[p], l3_raw_v_q[p] && wb3_st[l3_idx_q[p]], l3_idx_q[p]);
+  end
+`endif
 
 endmodule
 

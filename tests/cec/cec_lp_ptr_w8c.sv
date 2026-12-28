@@ -50,12 +50,27 @@ module cec_lp_ptr_w8c
     .alive_flushed(d_alive_flushed), .alive_fl(d_alive_fl)
   );
 
-  // Structural FF invariants (reset + every cycle in lp_ptr.sv): head_ge_q and head_oh_q match head_w
-  assign assume_ok = (d_head_ge_q == SQ'(64'(-1) << d_head_w)) &&
-                     (d_head_oh_q == SQ'(64'd1   << d_head_w));
+  // Structural FF invariants (reset + every cycle in lp_ptr.sv SVA L207/L362-L378):
+  //   head_ge_q, head_oh_q, alive_q, alive_q&cmt_q, count<=SQ, ccount<=count, and !(mispred && |(hit_slot & cm_go))
+  function automatic logic [SQ-1:0] ring_mask_ref(input logic [SQW-1:0] head, input logic [CNTW-1:0] cnt);
+    logic [SQ-1:0] thermo;
+    thermo = (cnt >= CNTW'(SQ)) ? '1 : ~('1 << cnt[SQW-1:0]);
+    return SQ'(rotl64(64'(thermo), head));
+  endfunction
 
-  // Pre-W8C golden reference formulas on the EXACT same internal FF & input values
-  logic [SQW-1:0]  ref_first_ix;
+  assign assume_ok = (d_head_ge_q == SQ'(64'(-1) << d_head_w)) &&
+                     (d_head_oh_q == SQ'(64'd1   << d_head_w)) &&
+                     (d_count_w   <= CNTW'(SQ)) &&
+                     (d_ccount_w  <= d_count_w) &&
+                     (u_dut.alive_q == ring_mask_ref(d_head_w, d_count_w)) &&
+                     ((u_dut.alive_q & u_dut.cmt_q) == ring_mask_ref(d_head_w, d_ccount_w)) &&
+                     !(mispred && (|(u_dut.hit_slot & d_cm_go)));
+
+  // Pre-W8C/W10 golden reference formulas on the EXACT same internal FF & input values
+  // (independently scans unmasked hit_slot & ~cmt_q with sequential priority scan + ref_hit_lt_cnt + ref_hit_lt_cmt!)
+  logic [SQ-1:0]   ref_uncmt, ref_hi, ref_lo;
+  logic            ref_any_hi, ref_any_lo, ref_any_hit;
+  logic [SQW-1:0]  ref_hi_ix, ref_lo_ix, ref_first_ix;
   logic [CNTW-1:0] ref_ccount_d, ref_keep_tag, ref_free_if_cmt, ref_free_flush;
   logic [CNTW-1:0] ref_tail_hit, ref_free_hit, ref_tail_exc, ref_free_exc;
   logic [CNTW-1:0] ref_tail_d, ref_free_d;
@@ -64,7 +79,27 @@ module cec_lp_ptr_w8c
   logic            mismatch;
 
   always_comb begin
-    ref_first_ix    = (u_dut.any_hi ? u_dut.hi_ix : u_dut.lo_ix) - d_head_w;
+    ref_uncmt  = u_dut.hit_slot & ~u_dut.cmt_q;
+    ref_hi     = ref_uncmt & d_head_ge_q;
+    ref_lo     = ref_uncmt & ~d_head_ge_q;
+    ref_any_hi = 1'b0;
+    ref_hi_ix  = '0;
+    for (int s = SQ - 1; s >= 0; s--) begin
+      if (ref_hi[s]) begin
+        ref_any_hi = 1'b1;
+        ref_hi_ix  = SQW'(s);
+      end
+    end
+    ref_any_lo = 1'b0;
+    ref_lo_ix  = '0;
+    for (int s = SQ - 1; s >= 0; s--) begin
+      if (ref_lo[s]) begin
+        ref_any_lo = 1'b1;
+        ref_lo_ix  = SQW'(s);
+      end
+    end
+    ref_any_hit     = ref_any_hi || ref_any_lo;
+    ref_first_ix    = (ref_any_hi ? ref_hi_ix : ref_lo_ix) - d_head_w;
     ref_ccount_d    = u_dut.first_ok ? (d_ccount_w + u_dut.n_m_raw) : d_ccount_w;
     ref_cmt_gt_cnt  = (ref_ccount_d > d_count_w);
     ref_keep_tag    = ref_cmt_gt_cnt ? d_tail_tag_w : u_dut.commit_tag_d;
@@ -75,7 +110,7 @@ module cec_lp_ptr_w8c
     ref_free_hit    = (CNTW'(SQ) + u_dut.n_ret) - CNTW'(ref_first_ix);
     ref_hit_lt_cnt  = (CNTW'(ref_first_ix) < d_count_w);
     ref_hit_lt_cmt  = (CNTW'(ref_first_ix) < ref_ccount_d);
-    ref_use_hit_m   = u_dut.any_hit && ref_hit_lt_cnt && (!flush || ref_hit_lt_cmt);
+    ref_use_hit_m   = ref_any_hit && ref_hit_lt_cnt && (!flush || ref_hit_lt_cmt);
 
     ref_tail_exc    = (mispred && ref_use_hit_m) ? ref_tail_hit   :
                       flush                      ? ref_keep_tag   :

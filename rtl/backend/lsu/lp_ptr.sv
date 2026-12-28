@@ -201,37 +201,102 @@ module lp_ptr
   assign ev_ret    = ev_ret_w;
   assign ret_pfx_o = ret_pfx;
 
-  // ---- P11 + Wave 9 T5a: 9-way (k=0..NCM) FF-parallel pre-computation + single 9:1 one-hot late select ----
-  logic [CNTW-1:0] tail_tag_hit, tail_tag_exc, tail_tag_d;
+  // ---- P11 + Wave 10 T2: alive_q-masked uncmt_hit_slot, 8x8 balanced first_set_idx64, and mispred hoisted out of
+  // 9-way flush mux (dec_rob_idx completely decoupled from g_cm_cand / u_tail_fl_mux / u_free_fl_mux) ----
+  logic [CNTW-1:0] tail_tag_hit, tail_tag_fl, tail_no_hit, tail_tag_d;
   logic [CNTW-1:0] stq_free_ret, free_if_cmt_base;
   logic [CNTW-1:0] free_norm_cand [NDIS_ST+1];
   logic [CNTW-1:0] stq_free_norm;
   logic [CNTW-1:0] stq_free_hit_hi, stq_free_hit_lo, stq_free_hit;
-  logic [CNTW-1:0] stq_free_exc, stq_free_d;
-  logic [CNTW-1:0] mk_cand [NCM+1], cmt_tag_cand [NCM+1], tail_exc_cand [NCM+1], free_exc_cand [NCM+1];
+  logic [CNTW-1:0] stq_free_fl, free_no_hit, stq_free_d;
+  logic [CNTW-1:0] mk_cand [NCM+1], cmt_tag_cand [NCM+1], tail_fl_cand [NCM+1], free_fl_cand [NCM+1];
   logic [CNTW:0]   base_hi, base_lo;
-  logic [SQ-1:0]   hit_slot, cmt_mask, uncmt_hit_slot;
-  logic [SQ-1:0]   hi_hit, lo_hit, hi_oh, lo_oh;
+  logic [SQ-1:0]   hit_slot, cmt_mask, alive_uncmt, uncmt_hit_slot;
+  logic [SQ-1:0]   hi_elig, lo_elig, hi_hit, lo_hit;
   logic [SQW-1:0]  hi_ix, lo_ix;
-  logic            any_hi, any_lo, any_hit;
-  logic            cnt_wrap, hi_lt_cnt, lo_lt_cnt, hit_lt_cnt;
+  logic            any_hi, any_lo, any_hit, use_hit;
 
-  assign cmt_mask = cmt_q | cm_go;
+  assign cmt_mask    = cmt_q | cm_go;
+  assign alive_uncmt = alive_q & ~cmt_q;
+  assign hi_elig     = alive_uncmt & head_ge_q;
+  assign lo_elig     = alive_uncmt & ~head_ge_q;
   for (genvar s = 0; s < SQ; s++) begin : g_hit
     assign hit_slot[s] = ttg_rob_younger(sq_rob_idx[s], sq_rob_flag[s], dec_rob_idx, dec_rob_flag);
   end
-  // Committing stores are strictly older than any unresolved mispredicted branch: hit_slot & cm_go == 0.
-  assign uncmt_hit_slot = hit_slot & ~cmt_q;
+  // Masking with pure-FF alive_q guarantees hit_lt_cnt === 1 whenever any_hit == 1;
+  // committing stores are strictly older than any unresolved mispredicted branch: hit_slot & cm_go == 0.
+  assign uncmt_hit_slot = hit_slot & alive_uncmt;
 `ifndef SYNTHESIS
   assert property (@(posedge clk) disable iff (!rst_n) !(mispred && (|(hit_slot & cm_go))));
 `endif
-  // Parallel hi/lo split on registered head_ge_q (eliminates 64-bit rotr64 barrel shifter)
-  assign hi_hit = uncmt_hit_slot & head_ge_q;
-  assign lo_hit = uncmt_hit_slot & ~head_ge_q;
-  ttg_first_set #(.N(SQ)) u_fhi (.req(hi_hit), .onehot(hi_oh), .any(any_hi));
-  ttg_first_set #(.N(SQ)) u_flo (.req(lo_hit), .onehot(lo_oh), .any(any_lo));
-  ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
-  ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
+  // Parallel hi/lo split on registered head_ge_q & alive_uncmt (1 AND gate after hit_slot)
+  assign hi_hit = hit_slot & hi_elig;
+  assign lo_hit = hit_slot & lo_elig;
+
+  // Explicit 8x8 grouped balanced tree for 64-bit first-set index (replaces 64b ttg_first_set + onehot_to_idx)
+  function automatic logic [6:0] first_set_idx64(input logic [63:0] x);
+    logic [7:0]      gv;
+    logic [7:0][2:0] gix;
+    logic [3:0]      gl, gh, gl_oh, gh_oh;
+    logic            any_l, any_h, any_all;
+    logic [1:0]      gl_ix, gh_ix;
+    logic [2:0]      l_lo3, h_lo3;
+    logic [5:0]      idx_all;
+    for (int g = 0; g < 8; g++) begin
+      logic [3:0] lo, hi;
+      logic       lo_v, hi_v;
+      logic [1:0] nlo_ix, nhi_ix;
+      lo        = x[g*8 +: 4];
+      hi        = x[g*8 + 4 +: 4];
+      lo_v      = |lo;
+      hi_v      = |hi;
+      nlo_ix[1] = !lo[0] & !lo[1];
+      nlo_ix[0] = !lo[0] & (lo[1] | !lo[2]);
+      nhi_ix[1] = !hi[0] & !hi[1];
+      nhi_ix[0] = !hi[0] & (hi[1] | !hi[2]);
+      gv[g]     = lo_v | hi_v;
+      gix[g]    = lo_v ? {1'b0, nlo_ix} : {1'b1, nhi_ix};
+    end
+    gl       = gv[3:0];
+    gh       = gv[7:4];
+    any_l    = |gl;
+    any_h    = |gh;
+    any_all  = any_l | any_h;
+    gl_ix[1] = !gl[0] & !gl[1];
+    gl_ix[0] = !gl[0] & (gl[1] | !gl[2]);
+    gh_ix[1] = !gh[0] & !gh[1];
+    gh_ix[0] = !gh[0] & (gh[1] | !gh[2]);
+    gl_oh[0] = gl[0];
+    gl_oh[1] = gl[1] & !gl[0];
+    gl_oh[2] = gl[2] & !gl[1] & !gl[0];
+    gl_oh[3] = gl[3] & !gl[2] & !gl[1] & !gl[0];
+    gh_oh[0] = gh[0];
+    gh_oh[1] = gh[1] & !gh[0];
+    gh_oh[2] = gh[2] & !gh[1] & !gh[0];
+    gh_oh[3] = gh[3] & !gh[2] & !gh[1] & !gh[0];
+    l_lo3    = ({3{gl_oh[0]}} & gix[0]) | ({3{gl_oh[1]}} & gix[1]) |
+               ({3{gl_oh[2]}} & gix[2]) | ({3{gl_oh[3]}} & gix[3]);
+    h_lo3    = ({3{gh_oh[0]}} & gix[4]) | ({3{gh_oh[1]}} & gix[5]) |
+               ({3{gh_oh[2]}} & gix[6]) | ({3{gh_oh[3]}} & gix[7]);
+    idx_all  = any_l ? {1'b0, gl_ix, l_lo3} : {1'b1, gh_ix, h_lo3};
+    return {any_all, idx_all};
+  endfunction
+
+  if (SQ == 64) begin : g_fs64
+    logic [6:0] hi_res, lo_res;
+    assign hi_res = first_set_idx64(hi_hit);
+    assign lo_res = first_set_idx64(lo_hit);
+    assign any_hi = hi_res[6];
+    assign hi_ix  = hi_res[5:0];
+    assign any_lo = lo_res[6];
+    assign lo_ix  = lo_res[5:0];
+  end else begin : g_fs_gen
+    logic [SQ-1:0] hi_oh, lo_oh;
+    ttg_first_set #(.N(SQ)) u_fhi (.req(hi_hit), .onehot(hi_oh), .any(any_hi));
+    ttg_first_set #(.N(SQ)) u_flo (.req(lo_hit), .onehot(lo_oh), .any(any_lo));
+    ttg_onehot_to_idx #(.N(SQ)) u_ixhi (.onehot(hi_oh), .idx(hi_ix));
+    ttg_onehot_to_idx #(.N(SQ)) u_ixlo (.onehot(lo_oh), .idx(lo_ix));
+  end
   assign any_hit = any_hi || any_lo;
 
   // Path 1 (norm): 100% independent of rob_commit / flush / mispred; 1-level onehot mux after al_oh
@@ -243,23 +308,19 @@ module lp_ptr
     .sel(al_oh), .data(free_norm_cand), .out(stq_free_norm)
   );
 
-  // Path 3 (mispred) base arithmetic (independent of rob_commit)
+  // Path 3 (mispred) base arithmetic (independent of rob_commit & flush; zero hi_lt_cnt/lo_lt_cnt comparators!)
   assign tail_tag_hit     = any_hi ? {head_tag_q[SQW], hi_ix} : {!head_tag_q[SQW], lo_ix};
   assign base_lo          = (CNTW + 1)'(head_w) + (CNTW + 1)'(n_ret);
   assign base_hi          = (CNTW + 1)'(SQ) + base_lo;
   assign stq_free_hit_hi  = CNTW'(base_hi - (CNTW + 1)'(hi_ix));
   assign stq_free_hit_lo  = CNTW'(base_lo - (CNTW + 1)'(lo_ix));
   assign stq_free_hit     = any_hi ? stq_free_hit_hi : stq_free_hit_lo;
-  assign cnt_wrap         = (tail_tag_q[SQW] != head_tag_q[SQW]);
-  assign hi_lt_cnt        = count_w[SQW] || cnt_wrap || (hi_ix < tail_tag_q[SQW-1:0]);
-  assign lo_lt_cnt        = count_w[SQW] || (cnt_wrap && (lo_ix < tail_tag_q[SQW-1:0]));
-  assign hit_lt_cnt       = any_hi ? hi_lt_cnt : lo_lt_cnt;
   assign free_if_cmt_base = (CNTW'(SQ) - ccount_w) + n_ret;
 
-  // Pre-compute ALL 9 candidates (k=0..8) in parallel with ROB (0 dependency on cm_valid/cm_store!)
+  // Pre-compute ALL 9 flush candidates (k=0..8) in parallel with ROB (0 dependency on cm_store/mispred/dec_rob_idx!)
   for (genvar k = 0; k <= NCM; k++) begin : g_cm_cand
     logic [CNTW-1:0] mk, cmt_tag_k, ccount_k, keep_tag_k, free_fl_k;
-    logic            cmt_gt_cnt_k, cmt_wrap_k, hi_lt_cmt_k, lo_lt_cmt_k, hit_lt_cmt_k, use_hit_k;
+    logic            cmt_gt_cnt_k;
     if (k == 0) begin : g_mk0
       assign mk = '0;
     end else begin : g_mkn
@@ -272,25 +333,24 @@ module lp_ptr
     assign cmt_gt_cnt_k     = (ccount_k > count_w);
     assign keep_tag_k       = cmt_gt_cnt_k ? tail_tag_q   : cmt_tag_k;
     assign free_fl_k        = cmt_gt_cnt_k ? stq_free_ret : (free_if_cmt_base - mk);
-    assign cmt_wrap_k       = (cmt_tag_k[SQW] != head_tag_q[SQW]);
-    assign hi_lt_cmt_k      = ccount_k[SQW] || cmt_wrap_k || (hi_ix < cmt_tag_k[SQW-1:0]);
-    assign lo_lt_cmt_k      = ccount_k[SQW] || (cmt_wrap_k && (lo_ix < cmt_tag_k[SQW-1:0]));
-    assign hit_lt_cmt_k     = any_hi ? hi_lt_cmt_k : lo_lt_cmt_k;
-    assign use_hit_k        = any_hit && hit_lt_cnt && (!flush || hit_lt_cmt_k);
-    assign tail_exc_cand[k] = (mispred && use_hit_k) ? tail_tag_hit : (flush ? keep_tag_k : tail_tag_q);
-    assign free_exc_cand[k] = (mispred && use_hit_k) ? stq_free_hit : (flush ? free_fl_k  : stq_free_ret);
+    assign tail_fl_cand[k]  = keep_tag_k;
+    assign free_fl_cand[k]  = free_fl_k;
   end
 
-  // Late 9:1 one-hot select driven directly by cm_oh (2 gates after cm_oh!)
-  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_cmt_tag_mux  (.sel(cm_oh),  .data(cmt_tag_cand),  .out(commit_tag_d));
-  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_tail_exc_mux (.sel(cm_oh),  .data(tail_exc_cand), .out(tail_tag_exc));
-  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_free_exc_mux (.sel(cm_oh),  .data(free_exc_cand), .out(stq_free_exc));
+  // Late 9:1 one-hot select driven directly by cm_oh (0 dependency on dec_rob_idx / mispred!)
+  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_cmt_tag_mux (.sel(cm_oh), .data(cmt_tag_cand), .out(commit_tag_d));
+  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_tail_fl_mux (.sel(cm_oh), .data(tail_fl_cand), .out(tail_tag_fl));
+  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_free_fl_mux (.sel(cm_oh), .data(free_fl_cand), .out(stq_free_fl));
   // Reference taps for cec_lp_ptr_w8c (0 fanout in production -> pruned to 0 cells by synthesis)
-  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_nm_raw_ref   (.sel(cnt_oh), .data(mk_cand),       .out(n_m_raw));
+  ttg_onehot_mux #(.N(NCM + 1), .W(CNTW)) u_nm_raw_ref  (.sel(cnt_oh), .data(mk_cand),     .out(n_m_raw));
   assign free_if_cmt_ok = free_if_cmt_base - n_m_raw;
 
-  assign tail_tag_d = (flush || mispred) ? tail_tag_exc : tail_tag_al;
-  assign stq_free_d = (flush || mispred) ? stq_free_exc : stq_free_norm;
+  // Under !(mispred && |(hit_slot & cm_go)), flush strictly dominates mispred: single 2:1 late select for tail_tag_hit!
+  assign tail_no_hit = flush ? tail_tag_fl : (mispred ? tail_tag_q   : tail_tag_al);
+  assign free_no_hit = flush ? stq_free_fl : (mispred ? stq_free_ret : stq_free_norm);
+  assign use_hit     = !flush && mispred && any_hit;
+  assign tail_tag_d  = use_hit ? tail_tag_hit : tail_no_hit;
+  assign stq_free_d  = use_hit ? stq_free_hit : free_no_hit;
 
   // ---- views (pure FF / 1-2 gate logic, zero rotl64 / barrel shifts) ----
   logic [SQW-1:0]  head_d;

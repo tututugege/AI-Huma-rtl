@@ -10,7 +10,9 @@ module lp_ldq_ent
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL,
          memcpu_pkg::REPLAY_CONFLICT;
   import memcpu_pkg::replay_wait;
-(
+#(
+  parameter bit USE_PRE_L2B_WBP = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -27,8 +29,10 @@ module lp_ldq_ent
   input  lp_l2dec_t           l2_dec,
 `ifdef VERILATOR
   input  logic [XLEN_BITS-1:0] l2_fwd_data = '0,   // EXP-121: L2b forward data on FP-bank L2_WBP defer
+  input  logic                l2b_wbp = 1'b0,      // W10-T2: decoupled L2b FP-defer WBP flag (severs u_cam -> result)
 `else
   input  logic [XLEN_BITS-1:0] l2_fwd_data,        // EXP-121: L2b forward data on FP-bank L2_WBP defer
+  input  logic                l2b_wbp,             // W10-T2: decoupled L2b FP-defer WBP flag (severs u_cam -> result)
 `endif
   // P3b DCache response that targets this entry
   input  logic                rs_v,
@@ -105,8 +109,14 @@ module lp_ldq_ent
   input  logic                rp_pick,
   // state
   output lp_ldq_t             q_o,
-  output logic                empty_w
+  output logic                empty_w,
+  output logic [FPRF_WR_BANK_NUM:0] wbp_cls_o      // W10-T2: pre-registered 5b onehot0 WBP class [0..3]=FP_b, [4]=INT
 );
+
+  if (!USE_PRE_L2B_WBP) begin : g_unused_l2b_wbp
+    logic unused_l2b_wbp;
+    assign unused_l2b_wbp = l2b_wbp;
+  end
 
   // W5-1 + Bundle C F6: internal state drops canonical vaddr[63:39] (25b) and dedups vaddr[11:0] == paddr[11:0] (12b).
   // Non-canonical faulting VAs are preserved verbatim in f_q.result[63:0] (protected by !pf_q on rs_raw_we).
@@ -144,6 +154,7 @@ module lp_ldq_ent
   logic [11:0]         off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
   logic                pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to PA_BITS'(32'h7fff_ffff) (mmio=1)
   logic                is_empty_q, is_wb_q, is_rdy_q;
+  logic [FPRF_WR_BANK_NUM:0] wbp_cls_q;
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [PA_BITS-1:0]   ent_paddr;
@@ -247,7 +258,8 @@ module lp_ldq_ent
       res_pre = mm_data;
       raw_pre = 1'b0;
     end
-    if (l2_ok && l2_is_b && (l2_dec.act == L2_WBP)) begin
+    if (USE_PRE_L2B_WBP ? (l2b_wbp && (st1 == LS_PIPE))
+                        : (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))) begin
       res_pre = l2_fwd_data;
       raw_pre = 1'b0;
     end
@@ -433,8 +445,20 @@ module lp_ldq_ent
   end
 
   // ---- registers ----
-  lp_ld_st_t st_d;
-  assign st_d = rp_pick ? LS_PIPE : st9;
+  lp_ld_st_t                 st_d;
+  logic                      cur_is_fp;
+  logic [FPRF_WR_BANK_NUM:0] wbp_cls_d;
+  assign st_d      = rp_pick ? LS_PIPE : st9;
+  assign cur_is_fp = !f_q.pf && !f_q.ma && (f_q.dest_preg >= PRFW'(FP_TAG_BASE));
+  always_comb begin
+    // On st_d == LS_WBP, ag_we == 0 and tl_pf == 0 and tl_ma == 0 (guarded by SVA below -> 0 impact on Wall 1 DTLB!)
+    wbp_cls_d = '0;
+    if (st_d == LS_WBP) begin
+      if (cur_is_fp) wbp_cls_d[{1'b0, f_q.dest_preg[1:0]}] = 1'b1;
+      else           wbp_cls_d[FPRF_WR_BANK_NUM]           = 1'b1;
+    end
+  end
+  assign wbp_cls_o = wbp_cls_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -442,11 +466,13 @@ module lp_ldq_ent
       is_empty_q <= 1'b1;
       is_wb_q    <= 1'b0;
       is_rdy_q   <= 1'b0;
+      wbp_cls_q  <= '0;
     end else begin
       st_q       <= st_d;
       is_empty_q <= (st_d == LS_EMPTY);
       is_wb_q    <= (st_d == LS_WBP);
       is_rdy_q   <= (st_d == LS_RDY);
+      wbp_cls_q  <= wbp_cls_d;
     end
   end
 
@@ -454,6 +480,20 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (is_empty_q == (st_q == LS_EMPTY)) && (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
     else $error("[lp_ldq_ent] state shadow FF mismatch");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (st_d == LS_WBP) |-> (!ag_we && (!tl_pf || f_q.pf) && (!tl_ma || f_q.ma)))
+    else $error("[lp_ldq_ent] W10-T2 st_d==LS_WBP collided with ag_we/new tl_pf/new tl_ma");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    wbp_cls_q == {is_wb_q && !cur_is_fp,
+                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd3),
+                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd2),
+                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd1),
+                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd0)})
+    else $error("[lp_ldq_ent] W10-T2 wbp_cls_q=%b mismatch (is_wb=%b fp=%b bank=%0d)",
+                wbp_cls_q, is_wb_q, cur_is_fp, f_q.dest_preg[1:0]);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    USE_PRE_L2B_WBP |-> ((l2b_wbp && (st1 == LS_PIPE)) == (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))))
+    else $error("[lp_ldq_ent] W10-T2 l2b_wbp mismatch vs l2_ok&&l2_is_b&&L2_WBP");
   // W5-1 guards: decoupled rs_raw_we never hits mm_go/rpw_a, never clobbers PF VA, and l2a WBD/WBP always has ma
   assert property (@(posedge clk) disable iff (!rst_n)
     !(rs_raw_we_nodtlb && (mm_go && st_q == LS_MMR)) && !(rs_raw_we_nodtlb && rpw_a))
