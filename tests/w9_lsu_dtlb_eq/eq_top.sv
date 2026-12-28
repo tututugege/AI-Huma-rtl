@@ -75,7 +75,22 @@ module eq_top
     end
   end
 
-  lp_wb #(.USE_EXT_SIDECAR(1'b0), .USE_PRE_L3_FP(1'b1)) u_dut_wb (
+  logic [PRFW-1:0]      d_wp_wk_dest [NWBP];
+  logic [NWBP-1:0]      d_wp_wk_en;
+  logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wb_wbp_cls;
+  always_comb begin
+    wb_wbp_cls = '0;
+    for (int e = 0; e < LQ; e++) begin
+      logic fp_e;
+      fp_e = !wb_ldq[e].pf && !wb_ldq[e].ma && (wb_ldq[e].dest_preg >= PRFW'(FP_TAG_BASE));
+      if (wb_wbp_vec[e]) begin
+        if (fp_e) wb_wbp_cls[{1'b0, wb_ldq[e].dest_preg[1:0]}][e] = 1'b1;
+        else      wb_wbp_cls[FPRF_WR_BANK_NUM][e]                 = 1'b1;
+      end
+    end
+  end
+
+  lp_wb #(.USE_EXT_SIDECAR(1'b0), .USE_PRE_L3_FP(1'b1), .USE_PRE_WBP_CLS(1'b1)) u_dut_wb (
     .clk, .rst_n, .flush(wb_flush), .mispred(wb_mispred),
     .wbd_v(wb_wbd_v), .wbd_idx(wb_wbd_idx), .wbd_hasdata(wb_wbd_hd), .wbd_data(wb_wbd_data),
     .ldq_q(wb_ldq), .ldq_res(wb_ldq_res), .wbp_vec(wb_wbp_vec),
@@ -83,11 +98,13 @@ module eq_top
     .rsv_valid(wb_rsv_v), .rsv_addr(wb_rsv_addr),
     .fpu_due_now_bank(wb_fpu_due_now), .sq_nc('0),
     .l3_is_fp(wb_l3_is_fp), .l3_fp_bank(wb_l3_fp_bank), .l3_dest_in(wb_l3_dest), .l3_dest_en_in(wb_l3_dest_en),
+    .wbp_cls_in(wb_wbp_cls),
     .amo_wb_v(1'b0), .amo_wb_stq('0), .amo_wb_pf(1'b0), .amo_wb_ma(1'b0),
     .amo_wb_dest_en(1'b0), .amo_wb_dest('0), .amo_wb_rob('0), .amo_wb_rob_flag(1'b0),
     .amo_wb_vaddr('0), .amo_wb_old('0), .amo_wb_fire(d_amo_f),
     .wb_go(d_wb_go), .wb_go_s(d_wb_go_s), .sc_go(d_sc_go),
     .wp_acc(d_wp_acc), .wp_oh(d_wp_oh),
+    .wp_wk_dest(d_wp_wk_dest), .wp_wk_en(d_wp_wk_en),
     .wb_valid(d_wb_v), .wb_diag(d_wb_diag), .wb_result(d_wb_res),
     .wb_dest(d_wb_dst), .wb_rob(d_wb_rob), .wb_rob_flag(d_wb_rf),
     .wb_dest_en(d_wb_de), .wb_pf_load(d_wb_pfl), .wb_pf_store(d_wb_pfs),
@@ -477,8 +494,23 @@ module eq_top
       errs++;
     end
     for (int m = 0; m < NWBP; m++) begin
+      logic            exp_wk_en;
+      logic [PRFW-1:0] exp_wk_dest;
+      exp_wk_en   = 1'b0;
+      exp_wk_dest = '0;
+      for (int e = 0; e < LQ; e++) begin
+        if (r_wp_oh[m][e]) begin
+          exp_wk_en   = !wb_ldq[e].pf && !wb_ldq[e].ma && (wb_ldq[e].dest_preg != '0);
+          exp_wk_dest = (wb_ldq[e].pf || wb_ldq[e].ma) ? PRFW'(0) : wb_ldq[e].dest_preg;
+        end
+      end
       if (d_wp_oh[m] !== r_wp_oh[m]) begin
         $display("FAIL [T1 wp_oh[%0d]] cyc=%0d d=%h r=%h", m, cyc, d_wp_oh[m], r_wp_oh[m]);
+        errs++;
+      end
+      if ((d_wp_wk_en[m] !== exp_wk_en) || (exp_wk_en && (d_wp_wk_dest[m] !== exp_wk_dest))) begin
+        $display("FAIL [W10-T2 wp_wk[%0d]] cyc=%0d en=%b/%b dst=%0d/%0d",
+                 m, cyc, d_wp_wk_en[m], exp_wk_en, d_wp_wk_dest[m], exp_wk_dest);
         errs++;
       end
     end

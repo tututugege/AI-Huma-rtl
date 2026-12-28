@@ -63,8 +63,8 @@ module lp_stq_ent
   logic [MDPW-1:0]      mdp_q;
   logic [26:0]          va_hi_q;     // vaddr[38:12]
   logic [PPN_BITS-1:0]  pa_hi_q;     // paddr[PA_BITS-1:12]
-  logic [11:0]          off_q;       // shared page offset: vaddr[11:0] == paddr[11:0]
-  logic                 pa_ovf_q;    // 1 when BARE-mode va_hi_nz clamped paddr to PA_BITS'(32'h7fff_ffff) (mmio=1)
+  logic [11:0]          off_q;       // vaddr[11:0] (dedicated fanout for vaddr/bloom/STA WB)
+  logic [11:0]          pa_off_q;    // W10-T2: dedicated paddr[11:0] = pa_ovf ? 12'hfff : off (0-gate direct to u_cam!)
   logic [XLEN_BITS-1:0] data_q;
   logic [1:0]           f3_q;        // func3[1:0] (store/AMO width; func3[2] is unused)
   logic [PRFW-1:0]      dest_preg_q;
@@ -73,7 +73,7 @@ module lp_stq_ent
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [PA_BITS-1:0]   ent_paddr;
-  assign ent_paddr = {pa_hi_q, pa_ovf_q ? 12'hfff : off_q};
+  assign ent_paddr = {pa_hi_q, pa_off_q};
 
   always_comb begin
     q_o.ma        = ma_q;
@@ -130,7 +130,8 @@ module lp_stq_ent
   logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
   logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
   logic [PPN_BITS-1:0]  tl_pa_hi_mux, pa_hi6, pa_hi8;
-  logic                 tl_mmio_mux, tl_pa_ovf_mux, pa_ovf6, pa_ovf8;
+  logic                 tl_mmio_mux, tl_pa_ovf_mux;
+  logic [11:0]          pa_off6, pa_off8;
   logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
   logic [26:0]          va_hi6;
@@ -171,7 +172,7 @@ module lp_stq_ent
     lrsc6   = sa_any ? sta_s.sc           : lrsc_q;
     pa6     = sa_any ? 1'b0               : pa_v_q;
     pa_hi6  = sa_any ? PPN_BITS'(0)       : pa_hi_q;
-    pa_ovf6 = sa_any ? 1'b0               : pa_ovf_q;
+    pa_off6 = sa_any ? sta_s.vaddr[11:0]  : pa_off_q;
 
     // Pre-DTLB enables & tl_tgt-selected PPN (early from s1_stq_oh & local FF state)
     can_wbp_hit   = !amo_mask && data_v6 && !wbp6 && !wbd5;
@@ -195,7 +196,7 @@ module lp_stq_ent
     trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
     pa8     = pa6 | any_tl_hit;
     pa_hi8  = any_tl_hit ? tl_pa_hi_mux  : pa_hi6;
-    pa_ovf8 = any_tl_hit ? tl_pa_ovf_mux : pa_ovf6;
+    pa_off8 = any_tl_hit ? (tl_pa_ovf_mux ? 12'hfff : voff6) : pa_off6;
     mmio8   = any_tl_hit ? tl_mmio_mux   : mmio_q;
     pf8     = pf_q | any_tl_pf;
     ma8     = ma_q | any_tl_ma;
@@ -210,7 +211,7 @@ module lp_stq_ent
     vw.voff     = voff6;
     vw.func3    = {1'b0, f3_6};
     vw.pa_v     = pa6;
-    vw.paddr    = {pa_hi6, pa_ovf6 ? 12'hfff : voff6};
+    vw.paddr    = {pa_hi6, pa_off6};
     vw.data_v   = data_v6;
     vw.hold_sc  = lrsc6 && !sc_pass5;
     vw.suppress = sup5;
@@ -264,7 +265,7 @@ module lp_stq_ent
       va_hi_q     <= '0;
       pa_hi_q     <= '0;
       off_q       <= '0;
-      pa_ovf_q    <= 1'b0;
+      pa_off_q    <= '0;
       data_q      <= '0;
       f3_q        <= al_d.func3[1:0];
       dest_preg_q <= '0;
@@ -286,7 +287,7 @@ module lp_stq_ent
       va_hi_q    <= va_hi6;
       pa_hi_q    <= pa_hi8;
       off_q      <= voff6;
-      pa_ovf_q   <= pa_ovf8;
+      pa_off_q   <= pa_off8;
       data_q     <= data6;
       f3_q       <= f3_6;
       if (sa_any) dest_preg_q <= sta_s.dest;
@@ -316,12 +317,22 @@ module lp_stq_ent
 
 `ifndef SYNTHESIS
   logic [XLEN_BITS-1:39] dbg_va_ext_q;
+  logic                  dbg_pa_ovf_q;
   logic [XLEN_BITS-1:0]  vaddr6;
   logic [11:0]           tl_pa_lo_sva;
   always_ff @(posedge clk) begin
-    if (al_v)        dbg_va_ext_q <= '0;
-    else if (sa_any) dbg_va_ext_q <= sta_s.vaddr[XLEN_BITS-1:39];
+    if (al_v) begin
+      dbg_va_ext_q <= '0;
+      dbg_pa_ovf_q <= 1'b0;
+    end else begin
+      if (sa_any) dbg_va_ext_q <= sta_s.vaddr[XLEN_BITS-1:39];
+      dbg_pa_ovf_q <= any_tl_hit ? tl_pa_ovf_mux : (sa_any ? 1'b0 : dbg_pa_ovf_q);
+    end
   end
+  assert property (@(posedge clk) disable iff (!rst_n)
+    pa_off_q == (dbg_pa_ovf_q ? 12'hfff : off_q))
+    else $error("[lp_stq_ent %0d] W10-T2 pa_off_q=%h != expected (ovf=%b off=%h)",
+                IDX, pa_off_q, dbg_pa_ovf_q, off_q);
   assign vaddr6 = {sa_any ? sta_s.vaddr[XLEN_BITS-1:39] : dbg_va_ext_q, va_hi6, voff6};
   always_comb begin
     tl_pa_lo_sva = '0;
