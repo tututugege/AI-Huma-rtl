@@ -9,6 +9,13 @@ depth: 27 层 / 10,144 单元（predecode，单模块综合，2026-11-21，`SYNT
 
 # predecode 设计文档（预译码、头修正、预测检查）
 
+> **2026-12-29 Wave 1-C 前端非 BPU 关键路径攻坚（`rtl/fe-crush-ftq`：`front_head_fix.sv` S6.2 解耦 `base_eq` 出 `insts_o`/`is_rvc_o`/`kind_o` + 纯 FF `inst_a/b` 预选 + `comp_any/str_any` 预或 + 3:2 CSA 消三操作数加法，严格 0 周期）**：
+> - 针对全核 `#15`（`inst_fifo/head_q -> front_head_fix -> insts_o`）及 `front_head_fix` 内部 `ptarget_o` / `seq_next_o` 违例路径：
+>   1. 核实 `base_eq == 0` 时 `valid_o == '0`、`front_pred_path.pd_cut_valid == '0`、`out_lane_valid == '0`、`fe2ftq_pd.empty_blk == 1`，下游 `core_front2back`/`ibuf`/`idu`/`u_pd`/`ftq_ibuf` 均严格门控不消费 `insts_o`/`is_rvc_o`/`kind_o`；由此将 64b `base_eq` 彻底移出 `insts_o`/`is_rvc_o`/`kind_o` 数据路径，并从纯 FF 并行预计算 `inst_a/b`（保持 `ptarget_o` 不复制以控面积与扇出），使晚到达 `carry_raw` 仅驱动 `insts_o` 末级 2:1 选路（注：此后 `valid_o == '0` 时 `insts_o`/`is_rvc_o`/`kind_o` 为 don't-care，历史 `w7d_headfix_eq`/`cec_front_head_fix` 合入时需按 `valid_o != 0` 门控比对）；保留完整 64b `lh_eq`（与 38b 比较同为 4 级逻辑且避免 Sv39 跨 39b 边界 `0x3ffffffffe -> 0x4000000000` 非规范地址误匹配）；
+>   2. `straddle` 与 `seq_next_o` 改为在 `carry_raw` 之前从纯 FF 预做 `str_any_a/b = |straddle_{a,b}_oh` 与 `comp_any_a/b = |complete_{a,b}_oh`，消除 `carry_raw` 后 16 位或树；
+>   3. `calc_br_target_folded` 将三操作数加法 `base_lo21 + imm20_hw + slot_hw_off` 改写为显式 1 级 3:2 CSA + 单次 22b CPA，砍平 `ptarget_o` 串行双加法器。
+> - **12nm Tier 1（Yosys 12nm-LVT + PrimeTime CCS @ `0.667 ns`, `eda-16`）**：全局 WNS **`−0.05 → −0.02 ns`（`+30 ps`, 级数 `20 → 16`）**、TNS **`−7.60 → −5.59 ns`（`−26.4%`）**；**`pd_base_pc → insts_o` 由 `0.5573 ns (13 级)` 降至 `NO_PATH`**、**`any → insts_o` 由 `0.6304 → 0.5530 ns`（`−77.4 ps`）**、**`lh_pc → insts_o` 由 `0.5277 → 0.4517 ns`（`−76.0 ps`）**、**`any → valid_o` `0.5674 → 0.5513 ns`（`−16.1 ps`）**、**`any → ptarget_o` `0.7171 → 0.6891 ns`（`−28.0 ps`, `20 → 16 级`）**、**`any → seq_next_o` `0.6896 → 0.6722 ns`（`−17.4 ps`）**；面积 `4,721.38 → 5,105.88 µm²`。验证：`w7d_headfix_eq`（340 定向 + 200k 随机，`valid_o != 0` 全等）PASS、全量 `lint.sh` 0 告警、`fm_gate.sh` **92/92 PASS（0 周期差）**。
+
 > **2026-12-25 RVA22/23 轻量标量扩展包（`rtl/rva23-light`：`rvc_expand.sv` 支持 `Zcb` + `Zcmop`）**：
 > - `rvc_expand.sv`（纯展开，位于 `inst_fifo` 写入侧、不触及 `decode_br_kind_fast` 与 `front_head_fix` 关键路径）新增 `Zcb`（Quadrant 0 `f3=4`: `c.lbu`/`c.lhu`/`c.lh`/`c.sb`/`c.sh`，保留编码 `h[12]==1` 及 `c.sh h[6]==1` 译为 0 触发非法指令；Quadrant 1 `f3=4, f2=3, h12=1`: `c.mul`→`mul`、`c.zext.b`→`andi 0xff`、`c.sext.b`→`sext.b`、`c.zext.h`→`zext.h`、`c.sext.h`→`sext.h`、`c.zext.w`→`add.uw rd',rd',x0`、`c.not`→`xori -1`，`h[4:2]=6/7` 保留译 0）与 `Zcmop`（Quadrant 1 `f3=3, imm6u==0, rd_f∈{1,3,5,7,9,11,13,15}` 展开为 `addi x0, x0, 0`，其余保留译 0）；与 `function-model/include/rvc.h` 全 65,536 半字逐位等价。
 
@@ -78,7 +85,7 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `front_head_fix.sv` | 282 | 头修正：槽窗口、单份展开与分支译码（18 个 `predecode_lane`：16 槽 + 携带拼接 + 末槽完整指令）、起点扫描、FTQ pc 截断、携带、末槽、`seq_next_o` |
+| `front_head_fix.sv` | 291 | 头修正：槽窗口、共享 `base_hi±1` + 3:2 CSA 22b 折叠目标加法、起点扫描、FTQ pc 截断、`base_eq` 解耦 `insts_o`/`is_rvc_o`/`kind_o`、纯 FF 预选与预或、`seq_next_o` |
 | `rvc_expand.sv` | 170 | 16 位指令展开（含 RV64C、Zcb 12 条、Zcmop `c.mop.{1..15}`；非法 16 位编码透传 `{16'h0, h}` 以保证异常 `mtval` 精确等于原始 16 位编码） |
 | `predecode_lane.sv` | 37 | 分支译码：`BR_*` 类别（条件分支、`rd = ra` 的 JAL = CALL、其他 JAL、`jalr x0, ra, 0` = RET、`rd = ra` 的 JALR = ICALL、其他 JALR）+ JAL 的 21 位 / 条件分支的 13 位立即数符号扩展后加 pc |
 | `predecode_checker.sv` | 49 | 检查器：第一个 taken 槽（`ttg_first_set` + 独热选择）决定修正后的下一地址 |

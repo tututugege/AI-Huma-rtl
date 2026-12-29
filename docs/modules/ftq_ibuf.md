@@ -9,6 +9,17 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 
 # ftq_ibuf 设计文档（原 `pre_idu_queue`）
 
+> **2026-12-29 Wave 1-C 前端非 BPU 关键路径攻坚（`rtl/fe-crush-ftq`：`ftq_ptr.sv` 去冗余 576×6b `empty_blk_q` 范围清零比较器 + `t=0` 9 路并行预计算 `comm_ptr` + `empty_blk_rot1` 零门旋转、`ftq_pc.sv` 1 项纯 FF `rob_head_*_q` 缓存 + 16-bank 预读窗 + 单次 6b `rob_off` 加法，严格 0 周期）**：
+> 1. **`ftq_ptr.sv`（S1）**：
+>    - 证明 `empty_blk_q` 仅在活解码窗 `[comm_ptr_q, pd_ptr_q)` 内被读取，而窗内每项必经当轮 `pd_fire` 写入；彻底删除 `eb_flush`、`eb_rec`、`clr_fl0/clr_fl1/clr_fl`、`clr_norm`、`clr_s0/clr_s0_eff` 及 5×64 `clr_pd_cand`/`u_clr_pd_mux` 共 **576 个 6b 比较器**，`empty_blk_q` 简化为仅由 `pd_fire && !flush && !(recover && !flush_now)` 单点更新 `empty_blk_d[pd_ptr_q] = pd_empty_blk`，将 `empty_blk_q` 与晚到达 `commit_valid`/`commit_trap_off`/`pd_flush`/`s0_drop_tail_n` 100% 物理切断（附 `` `ifndef SYNTHESIS `` 影子参考 `sva_eb_ref_q` 逐拍断言读点等价）；
+>    - 并行预计算 9 路 `comm_cand[0..8]`（8 路 `commit_ftq_idx[k]+1/+2` + 1 路 `comm_ptr_q/+1`，并以零门旋转 `empty_blk_rot1` 直接由 `commit_ftq_idx[k]` 索引、免去 64:1 选路前 `+1` 加法），晚到达 `commit_valid[0..7]` 与 `commit_is_last[0..7]` 仅驱动扁平 9 位优先级独热译码 `cm_last_oh` + `ttg_onehot_mux #(.N(9))`；新增内部输出 `comm_ptr_nxt`（`= comm_ptr_d`）供 `ftq_pc` 维护 `rob_head` 缓存。
+>    - **12nm Tier 1（Yosys 12nm-LVT + PrimeTime CCS @ `0.667 ns`, `eda-16`）**：总面积 **`2,455.25 → 898.23 µm²`（`−63.4%`）**、叶单元 `10,180 → 3,447`、总级数 **`29 → 15`**、TNS **`−26.79 → −11.11 ns`（`−58.5%`）**；全核 `#28/#30` 真实瓶颈 **`commit_valid → empty_blk_q` 100% 切断（`NO_PATH`）**、**`commit_valid → comm_ptr_q` 由 `0.8346 ns (−0.2568 ns, 29 级)` 降至 `0.4344 ns (+0.1454 ns MET, 10 级)`（`−400.2 ps / −19 级`）**、**`commit_valid → any` 由 `0.8346 ns (−0.2568 ns, 29 级)` 降至 `0.4076 ns (+0.0894 ns MET, 9 级)`（`−427.0 ps / −20 级`）**。
+> 2. **`ftq_pc.sv` + `ftq_ibuf.sv`（S6.1）**：
+>    - 复用 `pd_head_*_q` / `ifu_head_pc_q` 思路，新增 81-FF 1 项纯 FF 缓存 `rob_head_pc0_q[63:0]`、`rob_head_carry_q`、`rob_head_is_rvc_q[15:0]` 严格追踪 `mem_q[comm_ptr]`（外部 `ftq_ibuf` 端口 0 变更）；读口 `rob_pc` 将 `rob_head_carry_q` 预加到纯 FF `rob_head_pc0_q[5:1]` 使 `rob_off` 仅经单次 6b 加法与并行 58b `rob_hi6_p1` 末级选路、`rob_is_rvc` 直取 16:1 纯 FF 选路；
+>    - 利用"单拍至多退休 8 条指令且不存在连续 2 个空块 ⇒ `0 ≤ comm_ptr_nxt - ftq_head ≤ 16`"架构不变量，以纯 FF `ftq_head` 在 `t=0` 构建 16-bank 4:1 预读窗 `cm_win[0..15]`（覆盖 `[ftq_head+1 .. ftq_head+16]`），更新 `rob_head_*_d` 仅经 16:1 选路 + 同拍 `pd_fire`/`s0` 前递，避免在 `commit_valid` 后引入 64:1 选路；附 SVA 逐拍断言 `(comm_ptr_nxt - ftq_head) <= 16`、`rob_head_*_q === mem_q[ftq_head]` 及 `ftq_ibuf` 顶层 `(rob_commit_valid[0] || rob_flush_now) |-> (rob_commit_uop_ftq_idx[0] === comm_ptr)`。
+>    - **12nm Tier 1（Yosys 12nm-LVT + PrimeTime CCS @ `0.667 ns`, `eda-16`）**：**`rob_idx → rob_pc` 由 `0.8237 ns (−0.3267 ns, 15 级)` 降至 `NO_PATH`（100% 消除）**、**`rob_idx → rob_is_rvc` 由 `0.7644 ns (−0.2674 ns, 21 级)` 降至 `NO_PATH`**、**`reg → rob_pc` 由 `0.6959 ns (−0.1989 ns, 24 级)` 降至 `0.3874 ns (+0.1096 ns MET, 10 级)`（`−308.5 ps / −14 级`）**、**`rob_off → rob_pc` 由 `0.5759 ns (−0.0789 ns, 15 级)` 降至 `0.5287 ns (−0.0317 ns, 10 级)`（`−47.2 ps / −5 级`）**；全局 `reg→reg` 持平（`−0.1374 → −0.1373 ns`），TNS `−1,155.03 → −1,120.56 ns`，面积 `34,021.04 → 34,598.48 µm²`（`+1.7%`, `+81` FF）。
+> 3. **验证门禁**：`doc_lint` 0 错、`scripts/lint.sh`（42 目录 + `lint_chip` + `lint_soc`）0 告警、`w75c_ftq_ibuf_eq` **8/8 PASS**（200k sim + 200k `-DSYNTHESIS` + 6 FI）、`exp109_ftq_brq_eq` **6/6 PASS**、8 线程 `core_tb`（`FM+SVA+ASSERT+XINIT`）`fm_gate.sh` **92/92 PASS（0 周期差 vs `ref_cycles.txt`）**。
+
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（`ftq_pc.sv` 双项非规范侧表加固，修复跨 39b 边界连续非规范取指块回环）**：将 `ftq_pc.sv` 的 `nc_pc0` / `nc_next` 侧寄存器由 1 项扩为 2 项（新增 `nc_{pc0,next}_{v1,idx1,hi1}_q`，共 +66 FF，`pick_nc_hi` 按 `idx == idx0 ? hi0 : (v1 ? hi1 : hi0)` 解包），确保错误路径跳入 `0x3ffffffffffffffe` 后顺序跨过 39b 边界至 `0x4000000000000000/20/40/...` 时全部连续非规范块精确还原 64b PC，与 `trace-model` 逐拍完全一致。
 
 > **2026-12-25 Wave 8 `W8-D`（`ftq_ptr.sv` 0-cycle `commit_trap_off` 代数因子化 + `flush_now` 末级 MUX 提升，破除 `#19` `660 ps` 路径）**：
@@ -92,12 +103,12 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ftq_ibuf.sv` | 330 | 顶层：端口适配、写请求门控、`s0_raw_sel[3:0]` 1 门直译、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
+| `ftq_ibuf.sv` | 341 | 顶层：端口适配、写请求门控、`s0_raw_sel[3:0]` 1 门直译、`comm_ptr_nxt` 互联、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
 | `ftq_ibuf_ctrl.sv` | 86 | 握手、高低 8 路并行块内序号、块尾、`flush_prev_q`（`idu_consume_fire` 直接进 `ibuf`） |
 | `ftq_ibuf_pkg.sv` | 40 | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
 | `ibuf.sv` | 508 | 指令环形缓冲（8 Bank × 8 Line 一热读 + 纯 FF `head_line_oh_q`/`head_rot_oh_q`/`is_empty_q`/`buf_valid_q`）、无加法器写压紧、单调无 XOR 空旁路归并、1 门连续前缀 + `mod 8` 弹出选择 |
-| `ftq_ptr.sv` | 333 | 六个指针（`train_ptr`、`train_active`、`train_force_evict`）与纯 FF `bpu_ptr_oh_q[64]`、`rob_flush_now` 截断、非归零 `flush`；零门旋转 `oh_bpu_m[0..3]` 与 `pd_flush` 末级因子化 |
-| `ftq_pc.sv` | 532 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2；`pd_head_pc0`/`pd_head_next_pc`/`ifu_head_pc` 候选树提取统一单次 `unpack_pc`）、`pd_head` 与 `ifu_head` 单项纯 64b FF 寄存缓存、EXU 4 口 + ROB 1 口 + Train 1 口 |
+| `ftq_ptr.sv` | 343 | 六个指针（`train_ptr`、`train_active`、`train_force_evict`）与纯 FF `bpu_ptr_oh_q[64]`、`rob_flush_now` 截断、非归零 `flush`；单写口 `empty_blk_q`（去 576×6b 清零比较器）+ `empty_blk_rot1` 9 路并行预计算 `comm_ptr` + `comm_ptr_nxt` 输出；零门旋转 `oh_bpu_m[0..3]` 与 `pd_flush` 末级因子化 |
+| `ftq_pc.sv` | 706 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2；`pd_head_pc0`/`pd_head_next_pc`/`ifu_head_pc` 候选树提取统一单次 `unpack_pc`）、`pd_head`/`ifu_head`/`rob_head` 单项纯 FF 寄存缓存（`rob_head` 配 16-bank 4:1 预读窗与单次 6b `rob_off` 加法）、EXU 4 口 + ROB 1 口 + Train 1 口 |
 | `ftq_bpu.sv` | 374 | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 清零；23-FF 0 周期延后补丁 `pdfl_{v,idx,mask}_q` 彻底切断晚到达 `pd_flush` 到 1,024 FF 阵列扇出）、`train_mask_cur_q` 缓存、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
