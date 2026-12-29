@@ -9,6 +9,14 @@ depth: 12nm 商用工艺 1.5 GHz (`0.667 ns`, `ULVT=0`, `real` SRAM, `TEST1=0/RM
 
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
 
+> **2026-12-29 `rtl/fe-w2-sc25`（Wave 2-SC25 严格 0-Cycle `bpu_sc` 12nm 时序攻坚，外部端口 0 变更，Levels `37 → 20`、WNS `−0.30 → −0.16 ns`、Comb Area `−15.8%`）**：
+> - **根因**：`rtl/fe-w2-s1` 下 `bpu_sc`（`real`, 7 宏）Top-1 为 `rmw_cmp_wt_q[39] → rmw_wb_q`（37 级 / `0.88 ns` / WNS `−0.30 ns`）及 `s1_base → s2_th_q`（`in→reg` `−0.30 ns`），原设计将 9 输入 Wallace 压缩树 + 3 路 10b 符号比较 + `|wp_wb.wr_mask|` 9 路归约 + 130b `rmw_wb_d` 全部压在 Compute 拍，且 S1/Latch 拍串联 128:1 `pupd_th_q` 多路器与多级加法器。
+> - **严格 0-Cycle 纯 RTL 重构（仅改 `bpu_sc.sv`，0 端口/0 周期差）**：
+>   1. **RMW Latch 拍前移 Baugh-Wooley 9→4 CSA + 1-hot 读选通**：以 `u[t]={~w[t][4],w[t][3:0]}`（`sum9=sum(u)-144`）免去符号扩展，t=0 预译码 `b_oh`/`f_oh`/`bw0_oh` 1-hot 选通（`bw0` 先 8:1 后 5b 反相省 35 门），Latch 拍仅做 2 级 3:2 CSA 存 22 FF `(s2a,c2a,s2b,c2b)`；
+>   2. **RMW Compute 拍极简化 + 彻底解耦 `rmw_wb_d`**：利用 `th>=4 => k_th_p<4<k_th_n` 代数恒等式将 3 路比较裁为 2 路并行（`add_sign9` 3 级 KS 算 `wp_sc_wrong`、`add_sign10` 4 级 KS 算 `wp_do_tbl`，单 10b `rmw_k_th_q` 省 10 FF）；并行 `(3:2 || x3^k) → 4:2` 进 KS 树；利用 `rmw_{rd,cmp,wb}_v_q` 严格独热不变量，Compute 拍 `rmw_wb_d` 全字段无条件装载（`sat5_upd`/`can_upd` t=0 并行），仅 1 位 `rmw_wb_v_d = wp_do_tbl && wp_any_can_upd` 依赖 `wp_do_tbl`；以显式并行前缀 `inc11/dec11` 阻止综合器把 `upd_th_q±1` 合并到晚到 `wp_sc_wrong` 后，并在 `pupd_th_d` 128 路扇出前先选 7b `wp_pupd_new`；
+>   3. **分拍解耦两处 128:1 `pupd_th_q` 读与 `s1_b7` / `calc_th`**：Cycle T0（`sram_do_rmw_rd`, `rmw_cmp_v_q==0` `pupd_th_q` 冻结）预读 7b `rmw_rd_pupd_q`、S0 预读 `s1_iupd_q`/`s1_pupd_q`（旁路延后至 S1 `t=0` `s1_byp_q` 消除 `in→reg`），`calc_th_k` 以 3:2 CSA 折入 `upd_hi ±1` 常量并用 `p0_c = a|b` 加速 KS 进位树、末级仅留单 2:1 `wp_do_tbl` mux；S1 `u_bias Q` 后仅做 1 级 5b 3:2 CSA 存 `(s2_b_s_q, s2_b_c_q)`，4b 2 级 CLA `b7_cla_p4` 在 S2 与 `ps0_s/c` 并行完成（零 `bpu_s2_late_eval` 额外延迟），`s1_f34_d` 改 3 级 `ks_add6`；新增 3 条非综合 SVA 逐拍核验 `s1_iupd_q`/`s1_pupd_q`/`rmw_rd_pupd_q` 与 `wp_sc_wrong`/`wp_do_tbl` 黄金预言机。
+> - **12nm 商用工艺 Tier 1（Yosys 12nm-LVT + PT CCS @ `0.667 ns`, `real` 7 宏）实测**：Levels **`37 → 20`（`−17` 级）**、CPL **`0.88 → 0.74 ns`（`−140 ps`）**、WNS/r2r WNS **`−0.30 → −0.16 ns`（`+140 ps`）**、`in→reg` WNS **`−0.30 → −0.02 ns`（`+280 ps`）**、TNS **`−305.20 → −129.20 ns`（`−57.7%`）**、Comb Area **`3,322.6 → 2,798.4 µm²`（`−15.8%`）**、Seq Area `1,657.7 → 1,688.5 µm²`（`1,881 → 1,916` FF, `+35` FF）、Total Area **`30,856.6 → 30,363.3 µm²`（`−493.4 µm²`）**、Leaf Cells **`17,261 → 14,270`（`−17.3%`）**；新 Top-1 为 `upd_th_q[10] → s2_th_q`（20 级 / `0.74 ns` / `−0.16 ns`）。
+
 > **2026-12-29 `rtl/fe-w2-s1`（Wave 2-Step 1 前端 5 项架构瘦身，与 `tm-fe-w2-s1` 严格 0 周期对齐，`bpu` 总宏数 `114 → 113`）**：
 > 1. **`sc7`（极简 SC：单阈值 `lo` + `|sum| >= th/2` + 删 `BlkLHT0`）**：删除第 6 张 `u_feat` SRAM 宏（SC `8 → 7` 宏，`1×512×72 + 6×256×64`），删除 `bpu_sc_hist` 整套 `64×10b` `spec/arch_blk_lht`（`−1,280` FF）与 `u_rec`/`bpu_ftb_brq`/`bpu_types_pkg` 10b `blk_lht`；删除 `FirstH`/`SecondH` 与 `th/4` 三档门限，改为 9 项和（`+4` 折入 S1 `b7`）单阈值 `lo` 必用 + `!lo` `|lsum| >= th/2`，`bpu_s2_late_eval` `pre_dir_all` 由 14 路缩至 12 路，RMW 减为 3 路并行符号比较；
 > 2. **`BT_NO_DIRECT_WR`（S4：`bpu_back_tage` 取消 T2→SRAM 同拍直写旁路）**：`has_new` 一律先入 `wb_q`，8 颗 `512×72` 1RW SRAM 写口仅接纯 FF `wb_q[wb_h_q]`；
@@ -187,7 +195,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 | `bpu_pdq.sv` | 132 | 32 项预译码检查点 0 周期 FWFT FIFO（`ck_rf_t` 省死 `ex_fh[2]`/`bt_fh[2]`/`ex_fh0`/`r.top` + `base(38b)`，`2prf_64x64_wm` 1R1W RF + 纯 FF `head_q` 直出 + `next_q`/`sram_re_q` 预取） |
 | `bpu_sc_hist.sv` | 298 | 纯标量 SC 历史（60 FF：`cghr/bw_hist/imli` 投机+架构，`sc7` 彻底删除 `64×10b` `spec/arch_blk_lht`/`mux64_lht`/`push_lht_*` 净省 `-1,280` FF；S3 `push_imli_fast` + S6.3 零进位 CSA `rf_tk` + 8×8b 平衡树 `rf_bwd`） |
 | `bpu_back_tage.sv` | 474 | BackTAGE 4t（`8×512×72_wm` 1RW、`BT_GHR_LEN={80,180,320,480}`、`BT_NO_DIRECT_WR` 取消 Priority 2 T2→SRAM 同拍直写旁路令写口纯 FF `wb_q[wb_h_q]` 驱动、8 项 WRBypass、4 项 `WrBuf` FIFO 与延后 `uhi` 复位） |
-| `bpu_sc.sv` | 779 | `sc7` 9-term Compact SC **7 宏**（`1×512×72_wm` + `6×256×64_wm` 1RW，删第 6 张 `BlkLHT0` 宏与 `FirstH`/`SecondH`/`neg_th4_h`；S1 单阈值 `neg_th2_h`/`pos_th2_h` 预算、2 级 S2 特征和、Q=4 RMW 9 输入 CSA + 纯 FF `rmw_wb_q` 切拍写回、SVA 校验） |
+| `bpu_sc.sv` | 1009 | `sc7` 9-term Compact SC **7 宏**（`1×512×72_wm` + `6×256×64_wm` 1RW，`W2-SC25` 12nm 20 级重构：S0/T0 预读 `pupd_th_q`、S1 `u_bias` 1 级 CSA + S2 4b CLA `b7`、Latch 1-hot 选通 + 2 级 Baugh-Wooley 9→4 CSA、Compute 2 路并行 `add_sign9/10` + 解耦 `rmw_wb_d` + 前缀 `inc11/dec11`、全套 SVA 校验） |
 | `bpu_loop_hw.sv` | 501 | `64` 项（`16×4`）架构基表 FF + 直接索引 `64` 项投机叠加（0 CAM/LRU、`BRQ T1` 纯 FF 单分支/拍提交、S1 提前 16-set+car 标签匹配与 1-set `cm_kill/alloc` 叠加预寄存 `136` FF、S2 仅 4 槽 `16:1×8b` + 4 路 `inc14_sat` + S3 纯 FF `apply_s3` 与 O(1) refetch 清零，附 SVA 预言机） |
 | `bpu_aat_s2.sv` / `bpu_aat_s3.sv` | 239 + 231 | 流水化 S2→S3 `AAT-Lite` 替补路径求值：S2（`bpu_aat_s2`）512b 参数化 `MUX4` 1 符号推进、NO_MORSL + FH13 2-Copy `alt_ex_tag`/`alt_itt_tag` 预计算 → 锁存 `aat_s3_q` + `s3_ah_m1_q`；S3（`bpu_aat_s3`）删全部 `fold3` 树，纯 PC-only 8b `hsym_of` 零延迟就绪 + 1b `aat_ex_tage_dir` + 独热 OR-mux 直出 `80b s3_aat_pred` |
 | `bpu_s2_late_eval.sv` | 451 | S2 晚预测终判（`sc7` 单阈值 `lo ? sp : dir_th2` 消费 `s2_neg_th2_h`/`s2_pos_th2_h`，10 可达 `bidx` 4:2 压缩器 `csa42_sign9`、12 路融合 `sel_dir`、扁平 1-hot `s3_fin_c`、预译码 `lane_oh` `s3_pdir_c`、打包纯 FF `r_s3_q`） |
@@ -279,7 +287,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 | 子模块 | 状态 | Levels | CPL (ns) | WNS (ns) | r2r WNS | TNS (ns) | Comb (`µm²`) | Seq (`µm²`) | Macro (`µm²`) | Total (`µm²`) | Cells | FFs | Macros |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `bpu_s2_late_eval` | W1 → **W2-S1** | 23 → 26 | 0.72 → **0.70** | −0.05 → **−0.03** | N/A | −2.23 → **−1.70** | 2,864.5 → 2,885.6 | 0 | 0 | 2,864.5 → 2,885.6 | 12,096 → 12,266 | 0 | 0 |
-| `bpu_sc` (`real`) | W1 → **W2-S1** | 30 → 37 | 0.97 → **0.88** | −0.40 → **−0.30** | −0.40 → **−0.30** | −424.5 → **−305.2** | 3,734.4 → **3,322.6** | 1,833.1 → **1,657.7** | 29,156.8 → **25,876.3** | 34,724.3 → **30,856.6** | 19,137 → **17,261** | 2,080 → **1,881** | 8 → **7** |
+| `bpu_sc` (`real`) | W1 → W2-S1 → **W2-SC25** | 30 → 37 → **20** | 0.97 → 0.88 → **0.74** | −0.40 → −0.30 → **−0.16** | −0.40 → −0.30 → **−0.16** | −424.5 → −305.2 → **−129.2** | 3,734.4 → 3,322.6 → **2,798.4** | 1,833.1 → 1,657.7 → **1,688.5** | 29,156.8 → 25,876.3 → **25,876.3** | 34,724.3 → 30,856.6 → **30,363.3** | 19,137 → 17,261 → **14,270** | 2,080 → 1,881 → **1,916** | 8 → **7** |
 | `bpu_sc_hist` | W1 → **W2-S1** | 18 → 19 | 0.78 → **0.74** | −0.21 → **−0.16** | N/A | −204.1 → **−5.24** | 3,236.7 → **560.0** | 1,180.9 → **52.9** | 0 | 4,417.6 → **612.9** | 16,708 → **2,718** | 1,340 → **60** | 0 |
 | `bpu_spec` | W1 → **W2-S1** | 19 → **16** | 0.79 → 0.81 | −0.30 → −0.31 | −0.14 → −0.19 | −958.8 → **−705.8** | 21,219.7 → **17,793.8** | 6,212.1 → **4,941.3** | 0 | 27,431.8 → **22,735.2** | 101,304 → **87,907** | 7,049 → **5,607** | 0 |
 | `bpu_back_tage` (`real`) | W1 → **W2-S1** | 37 → **22** | 1.32 → **1.03** | −0.84 → **−0.55** | −0.77 → **−0.55** | −1,186.2 → **−776.8** | 2,621.0 → 2,685.3 | 1,202.1 → 1,202.1 | 49,546.4 → 49,546.4 | 53,369.5 → 53,433.7 | 12,825 → 12,841 | 1,364 | 8 |
@@ -294,6 +302,10 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 
 ## 8. 验证
 
+- **Wave 2-SC25（`rtl/fe-w2-sc25`，`bpu_sc` 12nm 20 级时序攻坚，严格 0-Cycle 对齐 `tm-fe-w2-s1`）**：
+  - 静态检查：`doc_lint.py --rtl-dir` `0` 错、`scripts/lint.sh rtl/frontend/bpu` `0` 告警/错误、`scripts/lint_soc.sh` `normal=0, -DSYNTHESIS=0`。
+  - 整核 92/92 0-Cycle 对齐：8T `core_tb`（`SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1`）全量 `fm_gate.sh` 对比 `/nfs_global/S/houruyao/gate_fe_w2_s1/tm_ref_cycles.txt` **`PASS 92 FAIL 0 SKIP 0, cycle_diffs = 0`**，全部 9 条 `bpu_sc` SVA（含 `s1_iupd_q`/`s1_pupd_q`/`rmw_rd_pupd_q` 与 `wp_sc_wrong`/`wp_do_tbl` 黄金预言机）0 违例。
+  - 12nm Tier 1 实测（Yosys 12nm-LVT + PT CCS @ `0.667 ns`, `real` 7 宏）：Levels `37 → 20`（`−17` 级）、CPL `0.88 → 0.74 ns`、WNS/r2r WNS `−0.30 → −0.16 ns`（`+140 ps`）、`in→reg` WNS `−0.30 → −0.02 ns`、TNS `−305.20 → −129.20 ns`（`−57.7%`）、Comb Area `3,322.6 → 2,798.4 µm²`（`−15.8%`）、Total Area `30,856.6 → 30,363.3 µm²`（`−493.4 µm²`）、Leaf Cells `17,261 → 14,270`（`−17.3%`）。
 - **Wave 2-Step 1（`exp/fe-w2-s1` ↔ `rtl/fe-w2-s1`，5 项架构瘦身严格 0-Cycle 对齐）**：
   - `trace-model`：`comb_graph.py --check` `22 modules, 45 phases, 0 contract mismatches, 0 hazards`；全 92 个 `fm_gate` 程序生成独立参考周期表。
   - 静态检查：`doc_lint.py` `0` 错、`svlint.py` `0` 错；集群全量 `LINT_JOBS=32 bash scripts/lint.sh`（42 目录 + `lint_chip` + `lint_soc` 含 `-DSYNTHESIS`）**`0` 告警/错误**。
