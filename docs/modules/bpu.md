@@ -9,6 +9,15 @@ depth: 12nm 商用工艺 1.5 GHz (`0.667 ns`, `ULVT=0`, `real` SRAM, `TEST1=0/RM
 
 # bpu 设计文档（Unified S3 Late-Override 3-block ahead BPU）
 
+> **2026-12-29 `rtl/fe-crush-spec`（Wave 1-B 严格 0 周期 `bpu_spec` 时序与面积重构：S7 共享 `u_n1_ck`/`u_r1_ck` 旋转器 + 线性化 `aras_lin_q` 消除 32×41b 桶形旋转器 + S5 `#87` `rr_mode -> st_q` 解耦 + 预解码 `q1_s*_oh_q` & `st_fold_pop_q` + 展平单级 `spec_d.ring`）**：
+> - **重构要点（0 外部端口变化、0 周期差、参数化兼容 Wave 2 `HR_BITS=512`）**：
+>   1. **S7 合并互斥旋转器 & 展平 `spec_d.ring`**：将 `refetch` 严格互斥的 `u_n1_ck`（`!refetch` 覆盖）与 `u_r1_ck`（`refetch` 恢复）合并为单套共享 `HR_BITS` 参数化独热 `MUX4` 旋转器（保留纯 FF `u_q1` 防止晚到 S2 `ovr/issue` 污染旋转器），并行预译码 `hr_s*_oh`/`h_s*_oh`、去重 12 路重叠表抽头（`71 → 59`）、预 XOR `rotl(fh)^d` 令晚到环抽头仅过 1 级 `XOR2`、并将 `spec_d.*_fh` 压为 4 路独热单级选通、`spec_rf_post` 压为单 2:1 mux；同时用 2 组预门控 `hi` 向量单级直写 `spec_d.ring`（删 3 套 1024b 环写器 + 3,072 项 `oh_s2` mux + 5 级级联 1024b mux，使 `bpu` Top-1 路径 `g0_h_bits -> spec_q.ring` 仅过 1 级平铺 `AOI2222`）；
+>   2. **线性化 `aras_lin_q[0..31]` + `aras_top_q`（S5 `#87` 彻底清零 `aras_rot`）**：以数学归纳等价的线性移位栈 `aras_lin_q`/`aras_fold_lin_q` 取代循环 `aras_q`（附非综合 `aras_ref_q` 预言机 SVA 逐拍核验全 32 项），彻底删除 32×(32:1×41b) 旋转网（`37.7k` 1b MUX2 归零）与 5b 减法器，令 `aras_lin_q[0..31]` 在 `t = 0.05 ns` 直喂 `st_d[0..31]` 末级 2:1 mux，且 `j >= 32` 彻底解耦 `rr_mode`；共享单路写总线 `wr_a`（1 次选通替代 64 槽重复）；
+>   3. **预寄存 `q1_s0..4_oh_q`（20 FF）& `st_fold_pop_q[64]`（192 FF）& `arch_*_base` 复用**：消除 `u_q1` `spec_q.head` 译码与扇出瓶颈、消除 `rf_s0_tosr -> nos_q -> st_fold_q` 串行双 64:1 mux（采用并行预比较器更新，附 SVA 核验）、合并双份 `arch_push_one` 折叠基值；`bpu_hist_vec.sv` / `bpu_hist_vec_rf.sv` 保持原端口兼容全套等价单测并同步升级独热 `MUX4` 与抽头去重。
+> - **12nm 商用工艺 Tier 1（Yosys + PrimeTime CCS，`0.667 ns`, `mode=none`）实测**：
+>   - **面积与单元**：Comb Area **`32,031.1 → 21,219.7 µm²`（`−10,811.4 µm² / −33.8%`）**、Seq Area `6,004.2 → 6,212.1 µm²`（`+208.0 µm²`，`6,813 → 7,049` FF）、Total Area **`38,035.2 → 27,431.8 µm²`（`−10,603.4 µm² / −27.9%`）**、Leaf Cells **`150,084 → 101,304`（`−48,780 / −32.5%`）**；
+>   - **时序**：Levels `21 → 19`、Global `reg->reg` WNS **`−0.17 → 0.00 ns`（`356 → 0` 违例，TNS `−50.40 → 0.00 ns`；`pt_timing_reg2reg` 最差路径 `−0.21 → −0.14 ns`, `+70 ps`）**、Global `reg->out` WNS **`−0.13 → 0.00 ns`（`101 → 0` 违例，TNS `−12.46 → 0.00 ns`）**、`in->reg` WNS `−0.27 → −0.25 ns`（`rr_mode -> st_q` 退出 Top 10）；当前新 Top 1 路径为 `hr_ck.head[1] -> u_ovr_rf (1024b 5 级 MUX4) -> rf_post_ck`（`0.79 ns / −0.30 ns`，受 `0.12+0.12 ns` 独立 I/O 约束下 1024b 5 级物理深度支配，待 Wave 2 `HR_BITS=1024→512` 自然缩 1 级）。
+
 > **2026-12-28 `rtl/w10-bpu-pdq-spec`（Wave 10 Track 4 严格 0 周期消除 Wall 4 `13/100` 路径 + 瘦身 `~−9–10k µm²`：`bpu_pdq` `A4` 2PRF + 纯 FF `head_q`/`next_q`、`bpu`/`bpu_spec` `refetch` 去耦与 `ob_head_q`、`bpu_aat_s3` CSA/进位选择）**：
 > - **根因（Wave 9 `core_tile` 16C DC `bpu_char_timing.rpt`）**：Wall 4 占整核 Top-100 的 `13/100` 路径，集中在三条内部组合链：
 >   1. `#80–#99`（`10/100`，`0.98 ns / −0.42 ns`）：`u_pdq/rd_q → 32×482b mem_q[rd_q]` 32:1 读 mux（`+170 ps`，到达 `0.23 ns`）→ `hr_ck → u_spec/u_r1_ck → u_ah_ex_tage SRAM ADR`；此前 Wave 9 `A4` 仅用 `bypass_q` 时 `sram_rdata`（`CLK→Q ~0.35 ns`）反而引入 `−40 ps` 宏到宏回归；
@@ -165,7 +174,7 @@ SRAM 复位：所有 `ttg_sram_1rw`（含 `u_aftb`、`u_ftb1`、`u_ah_ex_tage`�
 | `bpu_ftb_itt.sv` | 158 | 单套 4 表 512 项 2-Bank 1RW Block-ITT（零 T0 读，无 WrBypass，3-bit `start_k` 防越界） |
 | `bpu_ftb_arrays.sv` | 460 | 全阵列容器（`u_ftb0` / `u_aftb` / `u_ftb1`+`FarHi-16` / `u_ah_ex_tage` / `u_aitt` / `u_btage` / `u_sc` / `u_loop`）、向 `u_loop` 透传 S1 `s1_valid`/`s1_base`、S1a 训练侧槽 2/3 tag MSB 翻转、分离 `s0_uftb_base` (`pc_q`) 与 `s0_base` (`s0_base_eff`)、透传 `aftb_rd_yield_en`/`aftb_yield_o`/`ftb1_wb_v_o`/`ftb1_wb_bk_o` |
 | `bpu_ftb_brq.sv` | 195 | 1 项单路 T0 流水 + 64 项真 1R1W `u_rec`（`14×2prf_64x64_wm`，`ftq_idx[5:0]` 索引，0 冲突）+ `T0 → T1` 流水寄存器（含 T0 `upd_pre` 预计算） |
-| `bpu_hist_vec.sv` / `bpu_hist_vec_rf.sv` / `bpu_spec.sv` | 213 + 302 + 528 | 1024b 投机历史环（共享 4×256/16×64 平衡 `MUX4`） / 共享单 `MUX4` 阵列 1–2 符号并行 refetch 引擎（`h_next1`/`h_next2`，3 项 AOI 环写） / 704b 架构移位器与投机/架构 RAS（含 `st_fold_q[64]`/`aras_fold_q[32]` 预折影子、预折 `g0_r_fold`/`rf_g0_r_fold` 与 SVA 校验、`rf_ck_ex_fh0`/`rf_ar_ex_fh0` 并行输出） |
+| `bpu_hist_vec.sv` / `bpu_hist_vec_rf.sv` / `bpu_spec.sv` | 220 + 356 + 1314 | 独热 `MUX4` + 抽头去重投机历史环原语（端口兼容单测） / 共享单 `MUX4` 阵列 1–2 符号 refetch 原语 / S7 共享 override+refetch 旋转器 + 预寄存 `q1_s*_oh_q` + 单级平铺 `spec_d.ring` + 线性化 `aras_lin_q[32]`/`aras_top_q` + S5 `#87` 解耦 `st_d` + `st_fold_pop_q[64]` 与 SVA 预言机 |
 | `bpu_eval.sv` | 975 | S0 三路径融合（Path U Compact 2-Slot `uFTB` / Path A 4-Slot `AFTB` / Path AAT 78b 冷 `B_0` 旁路，仅接纯 FF `pc_q`/`spec_*` 并预折 `3b g0_r_fold`，S0/self0 同步采用 S1a Folded 2-Slot 选择）与 S2 主评（`u_ftb1` + `self0`、BTB-X 解码、Cut A2 `fin_diff` 与元数据） |
 | `bpu_ctl.sv` / `bpu_cmd.sv` | 60 + 111 | 4 级单块控制（含 100% 256 项 `full_wbp`：`rf_s0_go = refetch && !refetch_pd && !rf_wb_conflict && icache_read_ready`）与历史/RAS/PC 下一拍命令（独立接入 `g0_rf`） |
 | `bpu_pdq.sv` | 132 | 32 项预译码检查点 0 周期 FWFT FIFO（`444b = ck_rf_t(406b，省死 38b r.top) + base(38b)`，`7×2prf_64x64_wm` 1R1W RF + 纯 FF `head_q` 直出 + `next_q`/`sram_re_q` 预取，零多拍 `QB` 保持依赖与零同址读写冲突 SVA） |
