@@ -123,7 +123,7 @@ package bpu_stage_pkg;
     endcase
   endfunction
 
-  // Folded-history rotate left within len bits (bpu_hist_vec SYNTHESIS path and bpu_spec architectural push)
+  // Folded-history rotate left within len bits (bpu_spec architectural & speculative push)
   function automatic logic [EX_FH_W-1:0] rotl_const_ex(input logic [EX_FH_W-1:0] x, input int unsigned a,
                                                        input int unsigned len);
     logic [EX_FH_W-1:0] msk;
@@ -131,20 +131,20 @@ package bpu_stage_pkg;
     return (a == 0) ? x : (((x << a) | (x >> (len - a))) & msk);
   endfunction
 
-  // rotate by 3 * sn bits (sn symbols of 3 bits), sn = 0..8
-  function automatic logic [EX_FH_W-1:0] rotl_sym_ex(input logic [EX_FH_W-1:0] x, input logic [3:0] sn,
-                                                     input int unsigned len);
-    case (sn)
-      4'd1:    return rotl_const_ex(x,  3 % len, len);
-      4'd2:    return rotl_const_ex(x,  6 % len, len);
-      4'd3:    return rotl_const_ex(x,  9 % len, len);
-      4'd4:    return rotl_const_ex(x, 12 % len, len);
-      4'd5:    return rotl_const_ex(x, 15 % len, len);
-      4'd6:    return rotl_const_ex(x, 18 % len, len);
-      4'd7:    return rotl_const_ex(x, 21 % len, len);
-      4'd8:    return rotl_const_ex(x, 24 % len, len);
-      default: return x;
-    endcase
+  // Zero-carry 3:2 CSA check: (a + (is_rvc ? 2 : 4)) != b  <=>  (a + c + ~b) != '1 (shared by bpu_cmd & bpu_sc_hist)
+  function automatic logic neq_add_2_4(
+    input logic [XLEN_BITS-1:0] a,
+    input logic [XLEN_BITS-1:0] b,
+    input logic                 is_rvc
+  );
+    logic [XLEN_BITS-1:0] c, nb, s, k;
+    c  = is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4);
+    nb = ~b;
+    s  = a ^ c ^ nb;
+    k  = {((a[XLEN_BITS-2:0] & c[XLEN_BITS-2:0]) |
+           (c[XLEN_BITS-2:0] & nb[XLEN_BITS-2:0]) |
+           (a[XLEN_BITS-2:0] & nb[XLEN_BITS-2:0])), 1'b0};
+    return !(&(s ^ k));
   endfunction
 
   // ---- FTB set index / tag hash (shared by uFTB and FTB1; callers cut to their SET_W / tag width) ----
@@ -443,13 +443,13 @@ package bpu_stage_pkg;
     ah_dir_itt_t            ah_dir_itt;
   } blk_t;
 
-  // Wave 5 F16 + W2-S1: slim S3 block record keeping only fields consumed in S3 with 38b Sv39 PCs & ck_slim_t.
+  // Wave 5 F16 + P1-7: slim S3 block record keeping only fields consumed in S3 with 38b Sv39 PCs & ck_slim_t.
   typedef struct packed {
     logic                   ah_v;
     logic                   g_hit;
     logic [FTB_VA_BITS-1:0] ah_key_base;
     ex_fh0_t                ah_key_ex_fh;
-    logic [XLEN_BITS-1:0]   base;
+    logic [FTB_VA_BITS-1:0] base;
     ck_slim_t               ck;
   } s3_slim_blk_t;
 
@@ -473,20 +473,6 @@ package bpu_stage_pkg;
            (a.ras_op == 2'd1 && a.ras_val != b.ras_val);
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
-
-  // ---- Unified history ring (restores head, 8-bit phr_tail overlap window, and folded histories) ----
-  function automatic hist_t hist_restore(input hist_t h, input hist_ck_t c);
-    hist_t n;
-    n       = h;
-    n.head  = c.head;
-    n.tail8 = c.phr_tail;
-    for (int j = 0; j < HSYM_W; j++)
-      n.ring[HR_PTR_W'(c.head - HR_PTR_W'(1 + j))] = c.phr_tail[j];
-    n.ex_fh = c.ex_fh;
-    n.sc_fh = c.sc_fh;
-    n.bt_fh = c.bt_fh;
-    return n;
-  endfunction
 
   function automatic ck_slim_t pack_ck_slim(input ck_t c);
     ck_slim_t r;
@@ -587,17 +573,6 @@ package bpu_stage_pkg;
     return p;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
-
-  // RAS write overlay of one cycle: every path of bpu_spec applies at most one RAS op, so at most one push
-  typedef struct packed {
-    logic                    arch;   // read the architectural RAS below the queue
-    logic                    w;      // one push: entry idx <- (val, nos)
-    logic [RASQ_W-1:0]       idx;
-    logic [FTB_VA_BITS-1:0]  val;
-    logic [RASQ_W-1:0]       nos;
-  } rov_t;
-
-  typedef struct packed { rptr_t p; rov_t o; } rst_t;
 
 endpackage
 

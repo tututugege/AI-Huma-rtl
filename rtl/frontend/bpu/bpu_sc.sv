@@ -80,11 +80,12 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   logic                            s1_byp_q;
   logic signed [6:0]               s1_byp_val_q;
   logic                            s2_cs_v_q;
-  logic [FTB_SLOTS-1:0][8:0]       s1_p1a_d, s1_q1a_d;
-  logic [FTB_SLOTS-1:0][8:0]       s2_p1a_q, s2_q1a_q;
+  // P1-7: compact 5b/slot CSA regs (p1a[4:0] sign-extends to [8:5]; q1a[5:1] sign-extends to [8:6] with bit 0 = 0)
+  logic [FTB_SLOTS-1:0][4:0]       s1_p1a_d, s1_q1a_d;
+  logic [FTB_SLOTS-1:0][4:0]       s2_p1a_q, s2_q1a_q;
   logic signed [FTB_SLOTS-1:0][5:0] s1_f34_d, s2_f34_q;
   logic [39:0]                     s1_bw_d, s2_bw_q;
-  logic [15:0][4:0]                s1_b_s_d, s1_b_c_d, s2_b_s_q, s2_b_c_q;
+  logic [SC_REACH_N-1:0][4:0]      s1_b_s_d, s1_b_c_d, s2_b_s_q, s2_b_c_q;
   sc_th_t                          s2_th_q, s2_th_d;
   sc_s2_pre_t                      s2_pre_c;
 
@@ -842,37 +843,46 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
       ub1[w] = {~r1[4], r1[3:0]};
       ub2[w] = {~r2[4], r2[3:0]};
     end
-    for (int idx = 0; idx < 16; idx++) begin
+    for (int ri = 0; ri < SC_REACH_N; ri++) begin
+      logic [3:0] idx;
       logic [1:0] w0, w1, w2;
-      w0 = {idx[2], idx[3]};
-      w1 = {idx[1], idx[3]};
-      w2 = {idx[0], idx[3]};
-      s1_b_s_d[idx] = ub0[w0] ^ ub1[w1] ^ ub2[w2];
-      s1_b_c_d[idx] = (ub0[w0] & ub1[w1]) | (ub1[w1] & ub2[w2]) | (ub0[w0] & ub2[w2]);
+      idx = SC_REACH_BI[ri];
+      w0  = {idx[2], idx[3]};
+      w1  = {idx[1], idx[3]};
+      w2  = {idx[0], idx[3]};
+      s1_b_s_d[ri] = ub0[w0] ^ ub1[w1] ^ ub2[w2];
+      s1_b_c_d[ri] = (ub0[w0] & ub1[w1]) | (ub1[w1] & ub2[w2]) | (ub0[w0] & ub2[w2]);
     end
 
     for (int sl = 0; sl < FTB_SLOTS; sl++) begin
       logic signed [4:0][4:0] fv;
+      logic [4:0]             a5, b5, c5;
       for (int f = 0; f < 5; f++) fv[f] = $signed(s1_feat_col[f][sl * 5 +: 5]);
-      csa32_9(sext5_to_9(fv[0]), sext5_to_9(fv[1]), sext5_to_9(fv[2]), s1_p1a_d[sl], s1_q1a_d[sl]);
+      a5 = fv[0];
+      b5 = fv[1];
+      c5 = fv[2];
+      s1_p1a_d[sl] = a5 ^ b5 ^ c5;
+      s1_q1a_d[sl] = (a5 & b5) | (b5 & c5) | (a5 & c5);
       s1_f34_d[sl] = $signed(ks_add6(sext5_to_6(fv[3]), sext5_to_6(fv[4])));
     end
   end
 
-  // ---- S2 Stage: Pure-FF 2-level 9b Carry-Save Wallace CSA + Parallel 4-bit CLA for 16x b7 ----
+  // ---- S2 Stage: Pure-FF 2-level 9b Carry-Save Wallace CSA + Parallel 4-bit CLA for 10x reachable b7 ----
   always_comb begin
     s2_pre_c       = '0;
     s2_pre_c.valid = s2_cs_v_q;
-    for (int idx = 0; idx < 16; idx++)
-      s2_pre_c.b7[idx] = b7_cla_p4(s2_b_s_q[idx], s2_b_c_q[idx]);
+    for (int ri = 0; ri < SC_REACH_N; ri++)
+      s2_pre_c.b7[ri] = b7_cla_p4(s2_b_s_q[ri], s2_b_c_q[ri]);
 
     for (int sl = 0; sl < FTB_SLOTS; sl++) begin
-      logic [8:0]        p2, q2, f34_9;
+      logic [8:0]        p1a_9, q1a_9, p2, q2, f34_9;
       logic signed [4:0] bw_v0, bw_v1;
       bw_v0 = $signed(s2_bw_q[sl * 5 +: 5]);
       bw_v1 = $signed(s2_bw_q[(20 + sl * 5) +: 5]);
+      p1a_9 = {{4{s2_p1a_q[sl][4]}}, s2_p1a_q[sl]};
+      q1a_9 = {{3{s2_q1a_q[sl][4]}}, s2_q1a_q[sl], 1'b0};
       f34_9 = {{3{s2_f34_q[sl][5]}}, s2_f34_q[sl]};
-      csa32_9(s2_p1a_q[sl], s2_q1a_q[sl], f34_9, p2, q2);
+      csa32_9(p1a_9, q1a_9, f34_9, p2, q2);
       csa32_9(p2, q2, sext5_to_9(bw_v0), s2_pre_c.ps0_s[sl], s2_pre_c.ps0_c[sl]);
       csa32_9(p2, q2, sext5_to_9(bw_v1), s2_pre_c.ps1_s[sl], s2_pre_c.ps1_c[sl]);
     end

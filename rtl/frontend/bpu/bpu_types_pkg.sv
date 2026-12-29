@@ -282,7 +282,13 @@ package bpu_types_pkg;
     logic [7:0]       bw0;
   } sc_ix_t;
 
-  // Pure-FF S2 carry-save SC partial sums (9b CS pair per slot x 2 tage_pred + 16x 7b signed b0+b1+b2+4):
+  // P1-7: 10 reachable SC bias combinations (bidx[2:0] in {0,1,2,3,5}; 4/6/7 unreachable since lo&hi disjoint & b2=>b0)
+  localparam int SC_REACH_N = 10;
+  localparam logic [3:0] SC_REACH_BI [SC_REACH_N] = '{
+    4'd0, 4'd1, 4'd2, 4'd3, 4'd5, 4'd8, 4'd9, 4'd10, 4'd11, 4'd13
+  };
+
+  // Pure-FF S2 carry-save SC partial sums (9b CS pair per slot x 2 tage_pred + 10x reachable 7b signed b0+b1+b2+4):
   // Eliminates serial CPA #1 in bpu_sc S2 so bpu_s2_late_eval runs 1 CSA + 1 9b CPA -> raw9 = sum9 + 4!
   typedef struct packed {
     logic                             valid;
@@ -290,7 +296,7 @@ package bpu_types_pkg;
     logic [FTB_SLOTS-1:0][8:0]        ps0_c;
     logic [FTB_SLOTS-1:0][8:0]        ps1_s;
     logic [FTB_SLOTS-1:0][8:0]        ps1_c;
-    logic signed [15:0][6:0]          b7;
+    logic signed [SC_REACH_N-1:0][6:0] b7;
   } sc_s2_pre_t;
 
   typedef struct packed {
@@ -635,41 +641,6 @@ package bpu_types_pkg;
     return bw;
   endfunction
 
-  // Extract ordered conditional branch outcomes up to first taken branch (matching BpuFtb::eval_ent)
-  function automatic sc_blk_hist_t sc_make_blk_hist(
-    input logic [FTB_SLOTS-1:0] is_cond_in_rng,
-    input logic [FTB_SLOTS-1:0] slot_tk,
-    input logic [FTB_SLOTS-1:0] win_oh,
-    input logic [3:0]           sl_off [FTB_SLOTS],
-    input logic [FTB_SLOTS-1:0] is_bwd
-  );
-    sc_blk_hist_t res;
-    logic         has_win;
-    logic [3:0]   best_off;
-    logic [FTB_SLOTS-1:0] elig;
-    res      = '0;
-    has_win  = |win_oh;
-    best_off = 4'd15;
-    for (int k = 0; k < FTB_SLOTS; k++) if (win_oh[k]) best_off = sl_off[k];
-    for (int k = 0; k < FTB_SLOTS; k++)
-      elig[k] = is_cond_in_rng[k] && (!has_win || (sl_off[k] <= best_off));
-    // Parallel rank of each eligible slot among eligible slots (ascending offset, lower k tie-break)
-    for (int k = 0; k < FTB_SLOTS; k++) begin
-      if (elig[k]) begin
-        logic [1:0] rk;
-        rk = 2'd0;
-        for (int j = 0; j < FTB_SLOTS; j++) begin
-          if (elig[j] && ((sl_off[j] < sl_off[k]) || ((sl_off[j] == sl_off[k]) && (j < k))))
-            rk = rk + 2'd1;
-        end
-        res.dirs[rk] = slot_tk[k];
-        res.bwd[rk]  = is_bwd[k];
-      end
-    end
-    res.n = {2'b00, elig[0]} + {2'b00, elig[1]} + {2'b00, elig[2]} + {2'b00, elig[3]};
-    return res;
-  endfunction
-
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: ITT_EX_MAP={1,2,3,5} omits t0 and table 4
   function automatic logic [NITT-1:0][FTB_ITT_IDX_W-1:0] ah_itt_idx(input logic [XLEN_BITS-1:0] key_base,
                                                                    input ex_fh0_t key_ex_fh);
@@ -731,65 +702,6 @@ package bpu_types_pkg;
       ix.tag[k] = FTB_TAG_W'(ah_tag_hash(wk, wc, 10, tag_ex_fh.f0[ITT_EX_MAP[k] - 1],
                                          tag_ex_fh.f1[ITT_EX_MAP[k] - 1], salt));
     return ix;
-  endfunction
-
-  function automatic ah_tage_slot_sel_t ah_ex_tage_select_slot(input ex_tage_ix_t ix,
-                                                               input ex_tage_slot_raw_t r,
-                                                               input logic [63:0] use_alt_vec,
-                                                               input logic tag_msb_inv);
-    ah_tage_slot_sel_t res;
-    logic [EX_TN-1:0]  h0, h1, hit, p_oh, a_oh, t_way, t_ge4, t_ualt;
-    logic [2:0]        t_cnt [EX_TN];
-    logic [1:0]        t_u   [EX_TN];
-    logic [3:0]        pcpn;
-    logic [2:0]        prov_cnt_h;
-    logic [1:0]        prov_u_h;
-    logic              any_p, any_a, ua_le;
-
-    res   = '0;
-    ua_le = (use_alt_vec[{ix.w[5:2], 2'b00} +: 4] <= FTB_USE_ALT_THR);
-    for (int t = 0; t < EX_TN; t++) begin
-      logic [EX_TAGE_TAG_W-1:0] exp_tag;
-      exp_tag   = {ix.tag[t][EX_TAGE_TAG_W-1] ^ tag_msb_inv, ix.tag[t][EX_TAGE_TAG_W-2:0]};
-      h0[t]     = !r.sup_mask_w[0][t] && (r.tag[t][0] == exp_tag);
-      h1[t]     = !r.sup_mask_w[1][t] && (r.tag[t][1] == exp_tag);
-      hit[t]    = h0[t] || h1[t];
-      t_way[t]  = h0[t] ? 1'b0 : 1'b1;
-      t_cnt[t]  = h0[t] ? r.cnt[t][0] : r.cnt[t][1];
-      t_u[t]    = h0[t] ? r.useful[t][0] : r.useful[t][1];
-      t_ge4[t]  = t_cnt[t][2];
-      t_ualt[t] = ((t_cnt[t] == 3'd3) || (t_cnt[t] == 3'd4)) && (t_u[t] == 2'd0) && ua_le;
-    end
-    p_oh = '0; a_oh = '0;
-    for (int t = 0; t < EX_TN; t++) begin
-      logic any_hi, one_hi;
-      any_hi = 1'b0; one_hi = 1'b0;
-      for (int j = t + 1; j < EX_TN; j++) begin
-        one_hi = (one_hi & ~hit[j]) | (~any_hi & hit[j]);
-        any_hi = any_hi | hit[j];
-      end
-      p_oh[t] = hit[t] & ~any_hi;
-      a_oh[t] = hit[t] & one_hi;
-    end
-    any_p = |hit; any_a = |a_oh; pcpn = 4'(EX_TN); prov_cnt_h = 3'd0; prov_u_h = 2'd0;
-    for (int t = 0; t < EX_TN; t++) begin
-      if (p_oh[t]) begin pcpn = 4'(t); prov_cnt_h = t_cnt[t]; prov_u_h = t_u[t]; end
-    end
-    res.st.pcpn = pcpn; res.st.prov_dir = any_p && (|(p_oh & t_ge4));
-    res.st.alt_is_tagged = any_a; res.st.alt_dir = any_a && (|(a_oh & t_ge4));
-    res.st.use_alt = any_p && (|(p_oh & t_ualt));
-    res.meta.pcpn = pcpn; res.meta.prov_way = any_p ? (|(p_oh & t_way)) : 1'b0;
-    res.meta.prov_cnt = prov_cnt_h; res.meta.prov_u = prov_u_h; res.meta.useful = r.useful;
-    return res;
-  endfunction
-
-  function automatic logic [2:0] resolve_ah_dir(input ah_slot_tage_t ts, input logic [1:0] ftb_ctr);
-    logic bp, alt_o, ualt_o, pred_o;
-    bp = ftb_ctr[1];
-    alt_o = ts.alt_is_tagged ? ts.alt_dir : bp;
-    if (ts.pcpn >= 4'(EX_TN)) begin ualt_o = 1'b0; pred_o = bp; end
-    else begin ualt_o = ts.use_alt; pred_o = ts.use_alt ? alt_o : ts.prov_dir; end
-    return {ualt_o, alt_o, pred_o};
   endfunction
 
   function automatic ftb_itt_sel_t ftb_itt_select(input itt_ix_t ix, input ftb_itt_raw_t r);

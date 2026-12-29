@@ -29,7 +29,14 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   output logic                    straddle,
   output logic [15:0]             carry_low,
   output logic [XLEN_BITS-1:0]    group_end_pc,
-  output logic [XLEN_BITS-1:0]    seq_next_o
+  output logic [XLEN_BITS-1:0]    seq_next_o,
+  // P1-7: export speculative carry=0/1 cones & comparators for front_pred_path (zero duplication)
+  output logic                    base_eq_o,
+  output logic                    carry_raw_o,
+  output logic [FETCH_WIDTH-1:0]  valid_a_o,
+  output logic [FETCH_WIDTH-1:0]  valid_b_o,
+  output logic [FETCH_WIDTH-1:0]  complete_a_oh_o,
+  output logic [FETCH_WIDTH-1:0]  complete_b_oh_o
 );
 
   // ---- Step 1: slot PCs + pure-FF pre-decoded fields from inst_fifo head_q (Wave 4 W4-9 + Wave 7 W7-D) ----
@@ -278,8 +285,14 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     group_end_pc = (base_eq && s1_has_v) ? ((s1_last_oh[0] && carry_raw) ? inst_e.base : s1_last_pc_p2) : slot_pc_o[0];
   end
 
-  assign straddle   = base_eq && (carry_raw ? str_any_b  : str_any_a);
-  assign seq_next_o = (base_eq && (carry_raw ? comp_any_b : comp_any_a)) ? s2_last_pc_p4 : s1_seq;
+  assign straddle        = base_eq && (carry_raw ? str_any_b  : str_any_a);
+  assign seq_next_o      = (base_eq && (carry_raw ? comp_any_b : comp_any_a)) ? s2_last_pc_p4 : s1_seq;
+  assign base_eq_o       = base_eq;
+  assign carry_raw_o     = carry_raw;
+  assign valid_a_o       = valid_a;
+  assign valid_b_o       = valid_b;
+  assign complete_a_oh_o = complete_a_oh;
+  assign complete_b_oh_o = complete_b_oh;
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh_raw), .data(raw_low), .out(carry_low));
 
   logic unused_hf;

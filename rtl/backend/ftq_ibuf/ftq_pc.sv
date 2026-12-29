@@ -14,12 +14,12 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic                         flush,
   input  logic                         recover,
   input  logic [FTQ_IDX_WIDTH-1:0]     recover_idx,
-  // 1. S0 allocate write port (Wave 7.5 W7.5-C: pure-FF bpu_ptr_oh + ifu_cnt_sat clamping at t=0 + 1-gate s0_raw_sel)
+  // 1. S0 allocate write port (P1-7: pre-computed clamped s0_d_oh / bpu_m / s0_eff_en shared with ftq_bpu)
   input  logic                         s0_wr_en,
   input  logic [FTQ_IDX_WIDTH-1:0]     s0_idx,
-  input  logic [FTQ_IDX_WIDTH-1:0]     bpu_ptr,
-  input  logic [FTQ_SIZE-1:0]          bpu_ptr_oh,
-  input  logic [1:0]                   ifu_cnt_sat,
+  input  logic [FTQ_SIZE-1:0]          s0_d_oh [4],
+  input  logic [FTQ_IDX_WIDTH-1:0]     bpu_m   [4],
+  input  logic [3:0]                   s0_eff_en,
   input  logic                         s0_allow,
   input  logic [3:0]                   s0_raw_sel,
   input  logic [XLEN_BITS-1:0]         s0_addr,
@@ -81,8 +81,7 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   // Dispatch 8-wide read ports (8-bank 8:1 window, 32-bit PC for MDP/prefetchers)
   input  logic [FTQ_IDX_WIDTH-1:0]     dis_idx [DECODE_WIDTH],
   input  logic [FTQ_OFFSET_WIDTH-1:0]  dis_off [DECODE_WIDTH],
-  output logic [31:0]                  dis_pc [DECODE_WIDTH],
-  output logic                         dis_is_rvc [DECODE_WIDTH]
+  output logic [31:0]                  dis_pc [DECODE_WIDTH]
 );
 
   localparam int NB = FTQ_PC_BANKS;
@@ -153,14 +152,21 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   endfunction
 
   /* verilator lint_off UNUSEDSIGNAL */
+  // P1-7: split 64b ent_pc adder into 6b low add + parallel 58b hi incrementer (step <= 16 -> sum6 <= 47 < 64)
   function automatic logic [XLEN_BITS-1:0] ent_pc(
     input ftq_pc_ent_t                 e,
     input logic [FTQ_OFFSET_WIDTH-1:0] off,
     input logic [NC_W-1:0]             pc0_nc_hi
   );
-    logic [4:0] step;
-    step = (off == '0) ? 5'd0 : ({1'b0, off} + {4'b0, e.carry});
-    return unpack_pc(e.pc0_va, e.pc0_nc, pc0_nc_hi) + (XLEN_BITS'(step) << SLOT_SHIFT);
+    logic [XLEN_BITS-1:0] base;
+    logic [4:0]           step;
+    logic [5:0]           sum6;
+    logic [XLEN_BITS-7:0] hi_p1;
+    base  = unpack_pc(e.pc0_va, e.pc0_nc, pc0_nc_hi);
+    step  = (off == '0) ? 5'd0 : ({1'b0, off} + {4'b0, e.carry});
+    sum6  = {1'b0, base[5:1]} + {1'b0, step};
+    hi_p1 = base[XLEN_BITS-1:6] + (XLEN_BITS - 6)'(1);
+    return {sum6[5] ? hi_p1 : base[XLEN_BITS-1:6], sum6[4:0], base[0]};
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
@@ -184,37 +190,6 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   logic [FTQ_IDX_WIDTH-1:0] s2_wr_idx;
   assign s2_wr_any = s2_wr_en || sc_patch_en;
   assign s2_wr_idx = sc_patch_en ? (s2_idx - FTQ_IDX_WIDTH'(1)) : s2_idx;
-
-  // Wave 7.5 W7.5-C: zero-gate wire rotations of pure-FF bpu_ptr_oh + pure-FF clamped masks s0_d_oh[0..3] at t=0.
-  // For reg2reg s0_hit_idx(target), compare pure-FF bpu_m[k]==target in parallel with ifu_cnt_sat via s0_eff_en[3:0].
-  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
-  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
-  logic [3:0]               s0_eff_en;
-  assign oh_bpu_m[0] = bpu_ptr_oh;
-  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
-  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
-  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
-  always_comb begin
-    bpu_m[0] = bpu_ptr;
-    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
-    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
-    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
-
-    s0_d_oh[0]  = s0_allow ? oh_bpu_m[0] : '0;
-    s0_d_oh[1]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
-    s0_d_oh[2]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
-                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
-    s0_d_oh[3]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
-                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
-                            : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
-
-    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
-    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
-                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
-    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
-                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
-    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
-  end
 
   function automatic logic s0_hit_idx(input logic [FTQ_IDX_WIDTH-1:0] target);
     logic [3:0] eq;
@@ -439,8 +414,6 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
       logic [31:0] base32;
       logic [4:0]  step;
       de            = dis_win[dis_idx[p][BW-1:0]];
-      // dis_is_rvc is unused since EXP-092 single-uop JAL/JALR; tie 0 to eliminate 8x 16:1 muxes.
-      dis_is_rvc[p] = 1'b0;
       base32        = {de.pc0_va[30:0], de.pc0_nc
                        ? ((nc_pc0_v_q && (dis_idx[p] == nc_pc0_idx_q))
                           ? nc_pc0_hi_q[0] : (nc_pc0_v1_q ? nc_pc0_hi1_q[0] : nc_pc0_hi_q[0])) : 1'b0};
