@@ -29,7 +29,16 @@ module mul_unit
   output logic                     done_dest_en
 );
 
-  logic [XLEN_BITS-1:0] product;
+  localparam int NATIVE_LAT = 3;
+  localparam int EXTRA      = MUL_MAX_LATENCY - NATIVE_LAT;
+
+`ifndef SYNTHESIS
+  if (MUL_MAX_LATENCY < NATIVE_LAT) begin : g_lat_check
+    $error("mul_unit: MUL_MAX_LATENCY=%0d < mul_core native latency %0d", MUL_MAX_LATENCY, NATIVE_LAT);
+  end
+`endif
+
+  logic [XLEN_BITS-1:0] product, product_out;
   fu_uop_t     en_uop;
   /* verilator lint_off UNUSEDSIGNAL */
   fu_uop_t     done_uop, unused_due_now_uop, unused_due_next_uop;
@@ -41,9 +50,20 @@ module mul_unit
     .src1_rdata(src1_rdata), .src2_rdata(src2_rdata), .result(product)
   );
 
+  if (EXTRA == 0) begin : g_no_extra
+    assign product_out = product;
+  end else begin : g_extra
+    logic [XLEN_BITS-1:0] extra_q [EXTRA];
+    always_ff @(posedge clk) begin
+      extra_q[0] <= product;
+      for (int s = 1; s < EXTRA; s++) extra_q[s] <= extra_q[s-1];
+    end
+    assign product_out = extra_q[EXTRA-1];
+  end
+
   always_comb begin
     en_uop         = '{result: '0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg, dest_en: dest_en};
-    result         = product;
+    result         = product_out;
     done_rob_idx   = done_uop.rob_idx;
     done_rob_flag  = done_uop.rob_flag;
     done_dest_preg = done_uop.dest_preg;

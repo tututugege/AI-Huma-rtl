@@ -50,15 +50,15 @@ module fp_div_core
     else                   return -3'sd2;
   endfunction
 
-  // 63-bit Kogge-Stone adder for final remainder resolution (outside inner loop)
-  function automatic logic [62:0] ks_add63(input logic [62:0] a, input logic [62:0] b);
-    localparam int LV = 6; // ceil(log2(63)) = 6
-    logic [62:0] gg [LV+1];
-    logic [62:0] pp [LV+1];
-    gg[0] = a & b;
-    pp[0] = a ^ b;
+  // 63-bit Kogge-Stone sign-bit tree: computes (a + b)[62] only (bits 61:0 unneeded; rem_nz uses CS zero detector)
+  function automatic logic ks_sign63(input logic [62:0] a, input logic [62:0] b);
+    localparam int LV = 6; // ceil(log2(62)) = 6
+    logic [61:0] gg [LV+1];
+    logic [61:0] pp [LV+1];
+    gg[0] = a[61:0] & b[61:0];
+    pp[0] = a[61:0] ^ b[61:0];
     for (int l = 0; l < LV; l++) begin
-      for (int i = 0; i < 63; i++) begin
+      for (int i = 0; i < 62; i++) begin
         if (i >= (1 << l)) begin
           gg[l+1][i] = gg[l][i] | (pp[l][i] & gg[l][i - (1 << l)]);
           pp[l+1][i] = pp[l][i] & pp[l][i - (1 << l)];
@@ -68,7 +68,7 @@ module fp_div_core
         end
       end
     end
-    return pp[0] ^ {gg[LV][61:0], 1'b0};
+    return (a[62] ^ b[62]) ^ gg[LV][61];
   endfunction
 
   // ---- state ----
@@ -459,36 +459,39 @@ module fp_div_core
     end
   end
 
-  // ---- result resolution (single final CPA + negative remainder fix-up) & IEEE rounding ----
+  // ---- result resolution (parallel CS zero-det + precomputed sig+1 + thermometer subnorm) & IEEE rounding ----
   /* verilator lint_off LATCH */
   always_comb begin
-    logic [62:0] w_fin, w_adj, sq_corr;
-    logic        w_neg, rem_nz;
+    logic [62:0] corr, cs_s, cs_c;
+    logic        w_neg, rem_nz_pos, rem_nz_neg, rem_nz;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [55:0] q_fin;
+    logic [54:0] sig55;   // [54]=1 (implicit), [53:2]=52b mant, [1]=g, [0]=s
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [54:0] sig55;   // [54]=1, [53:2]=52b mant, [1]=g, [0]=s
 
     result  = 64'd0;
     fflags  = 5'd0;
     illegal = ill_q;
 
-    // Single final 63b Kogge-Stone CPA
-    w_fin = ks_add63(ws_q, wc_q);
-    w_neg = w_fin[62];
+    // 1) Sign of (ws_q + wc_q) via 63b Kogge-Stone carry tree (bit 62 only)
+    w_neg = ks_sign63(ws_q, wc_q);
     q_fin = w_neg ? qm_q : q_q;
 
+    // 2) Parallel 3:2 CSA + 2-gate carry-save zero detector for BOTH (ws+wc == 0) and (ws+wc+corr == 0)
+    //    Identity: (X + Y) mod 2^63 == 0  iff  (X ^ Y) == {(X[61:0] | Y[61:0]), 1'b0}
     if (is_sqrt_q) begin
       // For exact square when w_final < 0: w_final + (2*QM_fix + lsb_final) == 0
-      // Since sq_lsb_q shifted >>2 after last step:
-      //   D (j=27): last lsb was 1<<0, so sq_lsb_q is 0 -> corr = (qm_q << 1) | 1
-      //   S (j=13): last lsb was 1<<28, so sq_lsb_q is 1<<26 -> corr = (qm_q << 1) | (1<<28)
-      sq_corr = is_d_q ? ({6'd0, qm_q, 1'b0} | 63'd1) : ({6'd0, qm_q, 1'b0} | (63'd1 << 28));
-      w_adj   = w_neg ? (w_fin + sq_corr) : w_fin;
+      //   D (j=27): last lsb was 1<<0  -> corr = (qm_q << 1) | 1
+      //   S (j=13): last lsb was 1<<28 -> corr = (qm_q << 1) | (1<<28)
+      corr = is_d_q ? ({6'd0, qm_q, 1'b0} | 63'd1) : ({6'd0, qm_q, 1'b0} | (63'd1 << 28));
     end else begin
-      w_adj = w_neg ? (w_fin + {3'd0, dvs_q}) : w_fin;
+      corr = {3'd0, dvs_q};
     end
-    rem_nz = (w_adj != 63'd0);
+    cs_s       = ws_q ^ wc_q ^ corr;
+    cs_c       = ((ws_q & wc_q) | (ws_q & corr) | (wc_q & corr)) << 1;
+    rem_nz_pos = |((ws_q ^ wc_q) ^ {ws_q[61:0] | wc_q[61:0], 1'b0});
+    rem_nz_neg = |((cs_s ^ cs_c) ^ {cs_s[61:0] | cs_c[61:0], 1'b0});
+    rem_nz     = w_neg ? rem_nz_neg : rem_nz_pos;
 
     if (is_sqrt_q) begin
       // Q_fix[54]=1, [53:2]=52b mant, [1]=g
@@ -508,17 +511,22 @@ module fp_div_core
       result = spec_res_q;
       fflags = spec_flg_q;
     end else if (is_d_q) begin
-      logic signed [12:0] e_biased;
-      e_biased = exp_q + 13'sd1023;
+      logic signed [12:0] e_biased, e_biased_p1;
+      e_biased    = exp_q + 13'sd1023;
+      e_biased_p1 = exp_q + 13'sd1024;
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
-        logic [52:0] mant_inc;
+        logic [52:0] q_p1, qm_p1, mant_p1, mant_inc;
         logic signed [12:0] e_out;
+        // Precompute mantissa + 1 from pure FFs in parallel with w_neg / rem_nz / rinc
+        q_p1     = {1'b0, q_q[53:2]}  + 53'd1;
+        qm_p1    = {1'b0, qm_q[53:2]} + 53'd1;
+        mant_p1  = w_neg ? qm_p1 : q_p1;
         g        = sig55[1];
         s        = sig55[0];
         rinc     = fp_round_inc(rm_q, sgn_q, sig55[2], g, s);
-        mant_inc = {1'b0, sig55[53:2]} + {52'd0, rinc};
-        e_out    = e_biased + {12'd0, mant_inc[52]};
+        mant_inc = rinc ? mant_p1 : {1'b0, sig55[53:2]};
+        e_out    = mant_inc[52] ? e_biased_p1 : e_biased;
         if (e_out >= 13'sd2047) begin
           logic max_fin;
           fflags[FLG_OF] = 1'b1;
@@ -532,24 +540,36 @@ module fp_div_core
       end else begin
         logic [12:0] rsh;
         /* verilator lint_off UNUSEDSIGNAL */
-        logic [54:0] shifted, smask;
+        logic [54:0] sh_pos, sh_neg, shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
-        logic        lost, g, s, rinc, tiny_after;
-        logic [52:0] mant_inc;
-        rsh = 13'd1 - e_biased;
+        logic        lost_pos, lost_neg, lost, g, s, rinc, tiny_after;
+        logic [51:0] mant_base;
+        logic [52:0] sh_pos_p1, sh_neg_p1, mant_p1, mant_inc;
+        // Fold rsh = 1 - (exp_q + 1023) = -1022 - exp_q >= 1 (pure FF); bit 0 always shifts into lost!
+        rsh = 13'(-13'sd1022 - exp_q);
+        for (int b = 0; b < 55; b++) smask[b] = (rsh[5:0] > 6'(b));
+        sh_pos    = {q_q[54:1],  1'b0} >> rsh[5:0];
+        sh_neg    = {qm_q[54:1], 1'b0} >> rsh[5:0];
+        sh_pos_p1 = {1'b0, sh_pos[53:2]} + 53'd1;
+        sh_neg_p1 = {1'b0, sh_neg[53:2]} + 53'd1;
+        lost_pos  = |({q_q[54:1],  1'b0} & smask);
+        lost_neg  = |({qm_q[54:1], 1'b0} & smask);
         if (rsh >= 13'd55) begin
-          shifted = 55'd0;
-          g       = 1'b0;
-          s       = 1'b1;
+          shifted   = 55'd0;
+          g         = 1'b0;
+          s         = 1'b1;
+          mant_base = 52'd0;
+          mant_p1   = 53'd1;
         end else begin
-          shifted = sig55 >> rsh[5:0];
-          smask   = (55'd1 << rsh[5:0]) - 55'd1;
-          lost    = (sig55 & smask) != 55'd0;
-          g       = shifted[1];
-          s       = shifted[0] | lost;
+          shifted   = w_neg ? sh_neg : sh_pos;
+          lost      = (w_neg ? lost_neg : lost_pos) | sig55[0];
+          g         = shifted[1];
+          s         = shifted[0] | lost;
+          mant_base = shifted[53:2];
+          mant_p1   = w_neg ? sh_neg_p1 : sh_pos_p1;
         end
         rinc       = fp_round_inc(rm_q, sgn_q, shifted[2], g, s);
-        mant_inc   = {1'b0, shifted[53:2]} + {52'd0, rinc};
+        mant_inc   = rinc ? mant_p1 : {1'b0, mant_base};
         tiny_after = !((e_biased == 13'sd0) && (&sig55[53:2]) &&
                        fp_round_inc(rm_q, sgn_q, sig55[2], sig55[1], sig55[0]));
         fflags[FLG_NX] = g | s;
@@ -557,20 +577,28 @@ module fp_div_core
         result         = {sgn_q, 10'd0, mant_inc[52], mant_inc[51:0]};
       end
     end else begin
-      logic signed [12:0] e_biased;
+      logic signed [12:0] e_biased, e_biased_p1;
+      logic [24:0]        s_hi_pos, s_hi_neg;
+      /* verilator lint_off UNUSEDSIGNAL */
       logic [25:0]        sig26;
-      e_biased = exp_q + 13'sd127;
-      if (is_sqrt_q) sig26 = {q_fin[54:30], q_fin[29] | rem_nz};
-      else           sig26 = {q_fin[24:0], rem_nz};
+      /* verilator lint_on UNUSEDSIGNAL */
+      e_biased    = exp_q + 13'sd127;
+      e_biased_p1 = exp_q + 13'sd128;
+      s_hi_pos    = is_sqrt_q ? q_q[54:30]  : q_q[24:0];
+      s_hi_neg    = is_sqrt_q ? qm_q[54:30] : qm_q[24:0];
+      sig26       = {w_neg ? s_hi_neg : s_hi_pos, is_sqrt_q ? (q_fin[29] | rem_nz) : rem_nz};
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
-        logic [23:0] mant_inc;
+        logic [23:0] q_p1, qm_p1, mant_p1, mant_inc;
         logic signed [12:0] e_out;
+        q_p1     = {1'b0, s_hi_pos[23:1]} + 24'd1;
+        qm_p1    = {1'b0, s_hi_neg[23:1]} + 24'd1;
+        mant_p1  = w_neg ? qm_p1 : q_p1;
         g        = sig26[1];
         s        = sig26[0];
         rinc     = fp_round_inc(rm_q, sgn_q, sig26[2], g, s);
-        mant_inc = {1'b0, sig26[24:2]} + {23'd0, rinc};
-        e_out    = e_biased + {12'd0, mant_inc[23]};
+        mant_inc = rinc ? mant_p1 : {1'b0, sig26[24:2]};
+        e_out    = mant_inc[23] ? e_biased_p1 : e_biased;
         if (e_out >= 13'sd255) begin
           logic max_fin;
           fflags[FLG_OF] = 1'b1;
@@ -584,24 +612,36 @@ module fp_div_core
       end else begin
         logic [12:0] rsh;
         /* verilator lint_off UNUSEDSIGNAL */
-        logic [25:0] shifted, smask;
+        logic [25:0] sh_pos, sh_neg, shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
-        logic        lost, g, s, rinc, tiny_after;
-        logic [23:0] mant_inc;
-        rsh = 13'd1 - e_biased;
+        logic        lost_pos, lost_neg, lost, g, s, rinc, tiny_after;
+        logic [22:0] mant_base;
+        logic [23:0] sh_pos_p1, sh_neg_p1, mant_p1, mant_inc;
+        // Fold rsh = 1 - (exp_q + 127) = -126 - exp_q >= 1 (pure FF); bit 0 always shifts into lost!
+        rsh = 13'(-13'sd126 - exp_q);
+        for (int b = 0; b < 26; b++) smask[b] = (rsh[4:0] > 5'(b));
+        sh_pos    = {s_hi_pos, 1'b0} >> rsh[4:0];
+        sh_neg    = {s_hi_neg, 1'b0} >> rsh[4:0];
+        sh_pos_p1 = {1'b0, sh_pos[24:2]} + 24'd1;
+        sh_neg_p1 = {1'b0, sh_neg[24:2]} + 24'd1;
+        lost_pos  = |({s_hi_pos, 1'b0} & smask);
+        lost_neg  = |({s_hi_neg, 1'b0} & smask);
         if (rsh >= 13'd26) begin
-          shifted = 26'd0;
-          g       = 1'b0;
-          s       = 1'b1;
+          shifted   = 26'd0;
+          g         = 1'b0;
+          s         = 1'b1;
+          mant_base = 23'd0;
+          mant_p1   = 24'd1;
         end else begin
-          shifted = sig26 >> rsh[4:0];
-          smask   = (26'd1 << rsh[4:0]) - 26'd1;
-          lost    = (sig26 & smask) != 26'd0;
-          g       = shifted[1];
-          s       = shifted[0] | lost;
+          shifted   = w_neg ? sh_neg : sh_pos;
+          lost      = (w_neg ? lost_neg : lost_pos) | sig26[0];
+          g         = shifted[1];
+          s         = shifted[0] | lost;
+          mant_base = shifted[24:2];
+          mant_p1   = w_neg ? sh_neg_p1 : sh_pos_p1;
         end
         rinc       = fp_round_inc(rm_q, sgn_q, shifted[2], g, s);
-        mant_inc   = {1'b0, shifted[24:2]} + {23'd0, rinc};
+        mant_inc   = rinc ? mant_p1 : {1'b0, mant_base};
         tiny_after = !((e_biased == 13'sd0) && (&sig26[24:2]) &&
                        fp_round_inc(rm_q, sgn_q, sig26[2], sig26[1], sig26[0]));
         fflags[FLG_NX] = g | s;

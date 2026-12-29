@@ -1,9 +1,9 @@
 // Ref: back-end/Exu/include/Fu.h  FuKind::I2F (operation class); arithmetic checked against SoftFloat.
 // Synthesizable 2-stage pipelined RV64FD + Zfa + Zfhmin I2F core: fcvt.{s,d}.{w,wu,l,lu}, fmv.{w,d,h}.x, fli.{s,d}.
-// Balanced 2-stage split (keeps FP_I2F_LAT = 2, targets < 0.85 ns on 12nm RVT+LVT):
-//   S0: decode, sign-ext, explicit 64-bit Kogge-Stone negate for |val|, coarse 8-bit byte_nz[7:0],
+// Balanced 2-stage split (keeps FP_I2F_LAT = 2, targets < 0.65 ns on 12nm RVT+LVT):
+//   S0: decode, sign-ext, explicit 64-bit Kogge-Stone negate for |val| || parallel clz64(~x) + neg_pow2 fix,
 //       plus pre-packed FMV.{W,D,H}.X / FLI.{S,D} (10-bit 32-entry LUT) straight into data_d.
-//   S1: 3-bit coarse priority encode -> byte shift -> clz8 -> fine 0..7b shift -> round & pack (or pass data_q).
+//   S1: pure-FF 64b barrel left-shift by lz_q -> parallel mant+1 / exp+1 & sticky/rinc -> 2:1 mux pack.
 // Bit-exact against Berkeley SoftFloat / Spike (verified by scripts/fp_synth_check.sh).
 `default_nettype none
 module fp_i2f_core
@@ -56,30 +56,14 @@ module fp_i2f_core
     return p[0] ^ {g[6][62:0], 1'b1};
   endfunction
 
-  // Small 8-bit leading-zero count for fine shift inside Stage 1
-  /* verilator lint_off UNUSEDSIGNAL */
-  function automatic logic [2:0] clz8(input logic [7:0] x);
-  /* verilator lint_on UNUSEDSIGNAL */
-    if (x[7])      return 3'd0;
-    else if (x[6]) return 3'd1;
-    else if (x[5]) return 3'd2;
-    else if (x[4]) return 3'd3;
-    else if (x[3]) return 3'd4;
-    else if (x[2]) return 3'd5;
-    else if (x[1]) return 3'd6;
-    else           return 3'd7;
-  endfunction
-
   // =========================================================================
-  // Stage 0 (cycle t): decode, integer sign/magnitude (KS64), coarse byte_nz
+  // Stage 0 (cycle t): decode, integer sign/magnitude (KS64) || parallel clz64
   // =========================================================================
   logic        is_d_d, is_d_q;
   logic [2:0]  rm_d, rm_q;
   logic        sign_d, sign_q;
   logic [63:0] data_d, data_q;
-  /* verilator lint_off UNUSEDSIGNAL */  // byte_nz_q[0] implicit in priority encode fallback 3'd7
-  logic [7:0]  byte_nz_d, byte_nz_q;
-  /* verilator lint_on UNUSEDSIGNAL */
+  logic [5:0]  lz_d, lz_q;
   logic        is_zero_d, is_zero_q;
   logic        is_fmv_d, is_fmv_q;
   logic        ill_d, ill_q;
@@ -88,12 +72,15 @@ module fp_i2f_core
     logic [6:0]  funct7;
     logic [4:0]  funct5, rs2, rs1_imm;
     logic [1:0]  fmt;
-    logic        is_long, is_signed, fli_sgn;
+    logic        is_long, is_signed, fli_sgn, neg_pow2;
     logic [9:0]  fli_entry;
     logic [7:0]  fli_exp_s;
     logic [1:0]  fli_m2;
     logic [10:0] fli_exp_d;
-    logic [63:0] val_ext, mag, mag_neg, fmv_val, fli_val;
+    logic [63:0] val_ext, clz_in, mag, mag_neg, fmv_val, fli_val;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [6:0]  lz_raw, lz_full;
+    /* verilator lint_on UNUSEDSIGNAL */
 
     funct7    = imm[11:5];
     rs2       = imm[4:0];
@@ -114,13 +101,17 @@ module fp_i2f_core
       sign_d  = is_signed && int_src[31];
     end
 
-    mag_neg = ks_neg64(val_ext);
-    mag     = sign_d ? mag_neg : val_ext;
+    // Run clz64(~val_ext) + neg_pow2 detection IN PARALLEL with ks_neg64(val_ext)!
+    // For signed negative x (clz_in = ~x has bit 63 == 0): -x is a power of 2 iff clz_in has no '10' transition.
+    clz_in    = sign_d ? ~val_ext : val_ext;
+    lz_raw    = clz64(clz_in);
+    neg_pow2  = sign_d && !(|(clz_in[63:1] & ~clz_in[62:0]));
+    lz_full   = lz_raw - {6'd0, neg_pow2};
+    lz_d      = lz_full[5:0];
 
-    for (int b = 0; b < 8; b++) begin
-      byte_nz_d[b] = |mag[b*8 +: 8];
-    end
-    is_zero_d = ~(|byte_nz_d);
+    mag_neg   = ks_neg64(val_ext);
+    mag       = sign_d ? mag_neg : val_ext;
+    is_zero_d = (val_ext == 64'd0);
 
     // Pre-pack FMV.{W,D,H}.X and Zfa FLI.{S,D} into 64-bit NaN-boxed result in S0 (0 extra S1 logic!)
     fli_entry = FLI_LUT[rs1_imm];
@@ -165,14 +156,14 @@ module fp_i2f_core
     rm_q      <= rm_d;
     sign_q    <= sign_d;
     data_q    <= data_d;
-    byte_nz_q <= byte_nz_d;
+    lz_q      <= lz_d;
     is_zero_q <= is_zero_d;
     is_fmv_q  <= is_fmv_d;
     ill_q     <= ill_d;
   end
 
   // =========================================================================
-  // Stage 1 (cycle t+1): coarse byte shift, clz8, fine shift, round & pack
+  // Stage 1 (cycle t+1): pure-FF normalize shift, parallel mant+1 & round/pack
   // =========================================================================
   /* verilator lint_off UNUSEDSIGNAL */  // the top bit after normalisation is the implicit 1
   logic [63:0] norm;
@@ -180,33 +171,7 @@ module fp_i2f_core
 
   /* verilator lint_off LATCH */  // block-local temporaries, each read only on the path that assigns it: no latch
   always_comb begin
-    logic [2:0]  lz_hi, lz_lo;
-    logic [5:0]  lz;
-    logic [63:0] mag_coarse;
-
-    if (byte_nz_q[7])      lz_hi = 3'd0;
-    else if (byte_nz_q[6]) lz_hi = 3'd1;
-    else if (byte_nz_q[5]) lz_hi = 3'd2;
-    else if (byte_nz_q[4]) lz_hi = 3'd3;
-    else if (byte_nz_q[3]) lz_hi = 3'd4;
-    else if (byte_nz_q[2]) lz_hi = 3'd5;
-    else if (byte_nz_q[1]) lz_hi = 3'd6;
-    else                   lz_hi = 3'd7;
-
-    unique case (lz_hi)
-      3'd0: mag_coarse = data_q;
-      3'd1: mag_coarse = {data_q[55:0],  8'd0};
-      3'd2: mag_coarse = {data_q[47:0], 16'd0};
-      3'd3: mag_coarse = {data_q[39:0], 24'd0};
-      3'd4: mag_coarse = {data_q[31:0], 32'd0};
-      3'd5: mag_coarse = {data_q[23:0], 40'd0};
-      3'd6: mag_coarse = {data_q[15:0], 48'd0};
-      3'd7: mag_coarse = {data_q[7:0],  56'd0};
-    endcase
-
-    lz_lo = clz8(mag_coarse[63:56]);
-    lz    = {lz_hi, lz_lo};
-    norm  = mag_coarse << lz_lo;     // norm[63] = 1 when !is_zero_q
+    norm    = data_q << lz_q;        // norm[63] = 1 when !is_zero_q
 
     result  = 64'd0;
     fflags  = 5'd0;
@@ -219,28 +184,32 @@ module fp_i2f_core
         result = is_d_q ? 64'd0 : fp_nanbox32(32'd0);
       end else if (is_d_q) begin
         // Double: 52-bit mantissa = norm[62:11], g = norm[10], s = |norm[9:0]
-        logic [10:0] exp_raw, exp_out;
-        logic [52:0] mant_inc;
+        logic [10:0] exp_raw, exp_raw_p1, exp_out;
+        logic [52:0] mant_p1, mant_inc;
         logic        g, s, rinc;
-        exp_raw        = 11'd1086 - {5'd0, lz};     // 1023 + (63 - lz)
+        exp_raw        = 11'd1086 - {5'd0, lz_q};   // 1023 + (63 - lz_q)
+        exp_raw_p1     = 11'd1087 - {5'd0, lz_q};
+        mant_p1        = {1'b0, norm[62:11]} + 53'd1;
         g              = norm[10];
         s              = |norm[9:0];
         rinc           = fp_round_inc(rm_q, sign_q, norm[11], g, s);
-        mant_inc       = {1'b0, norm[62:11]} + {52'd0, rinc};
-        exp_out        = exp_raw + {10'd0, mant_inc[52]};
+        mant_inc       = rinc ? mant_p1 : {1'b0, norm[62:11]};
+        exp_out        = mant_inc[52] ? exp_raw_p1 : exp_raw;
         result         = {sign_q, exp_out, mant_inc[51:0]};
         fflags[FLG_NX] = g | s;
       end else begin
         // Single: 23-bit mantissa = norm[62:40], g = norm[39], s = |norm[38:0]
-        logic [7:0]  exp_raw, exp_out;
-        logic [23:0] mant_inc;
+        logic [7:0]  exp_raw, exp_raw_p1, exp_out;
+        logic [23:0] mant_p1, mant_inc;
         logic        g, s, rinc;
-        exp_raw        = 8'd190 - {2'd0, lz};       // 127 + (63 - lz)
+        exp_raw        = 8'd190 - {2'd0, lz_q};     // 127 + (63 - lz_q)
+        exp_raw_p1     = 8'd191 - {2'd0, lz_q};
+        mant_p1        = {1'b0, norm[62:40]} + 24'd1;
         g              = norm[39];
         s              = |norm[38:0];
         rinc           = fp_round_inc(rm_q, sign_q, norm[40], g, s);
-        mant_inc       = {1'b0, norm[62:40]} + {23'd0, rinc};
-        exp_out        = exp_raw + {7'd0, mant_inc[23]};
+        mant_inc       = rinc ? mant_p1 : {1'b0, norm[62:40]};
+        exp_out        = mant_inc[23] ? exp_raw_p1 : exp_raw;
         result         = fp_nanbox32({sign_q, exp_out, mant_inc[22:0]});
         fflags[FLG_NX] = g | s;
       end

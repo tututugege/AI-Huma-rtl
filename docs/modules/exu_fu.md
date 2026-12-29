@@ -9,6 +9,15 @@ depth: 17 层 / 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `dc-ult
 
 # exu_fu 设计文档
 
+> **2026-12-29 `rtl/w12-t2-memsys-fpu`（Wave 12 `P0-8`，严格 0-cycle：FPU 26–42 级时序墙削减 + 延迟静态断言与 `EXTRA` 零开销尾部寄存 + `div_core`/`div_step` 清理）**：
+> - **`fp_div_core.sv`**：末拍结果解析彻底消除串联双 63b CPA（`w_fin + corr` → `!= 0` → `rinc` → `sig + rinc`）：
+>   1. 用 `ks_sign63` 仅求符号位 `w_neg = (ws_q + wc_q)[62]`，并行对 `(ws_q, wc_q)` 与 3:2 CSA 折合后的 `(cs_s, cs_c)` 执行 2 门 Carry-Save 判零 `((X ^ Y) == {(X[61:0]|Y[61:0]), 1'b0})`，并行产出 `rem_nz_pos`/`rem_nz_neg` 并由 `w_neg` 末级 2:1 选择；
+>   2. 正规与次正规路径均从纯 FF 预计算 `q+1`/`qm+1` 及 `e_biased+1`，`rinc` 仅驱动末级 2:1 mux；次正规路径将 `rsh = -1022 - exp_q`（D）/ `-126 - exp_q`（S）折叠为单级减法，用温度计掩码 `rsh > b` 替代 `(1<<rsh)-1`，并利用 `rsh >= 1` 时 `sig[0]` 恒移入 `lost` 的性质使 `sh_q`/`sh_qm` 及 `sh+1` 脱离 `w_neg`/`rem_nz` 关键路径。
+> - **`fp_fma_core.sv`**：① S1 `c_sticky` 利用 `c_full` 低 110 位恒为 0 的性质，并行计算 `rsh_m110 = (ep - 54) - s1_ec_q`，用 53 位温度计比较 `s1_mc_q[b] && !rsh_m110[12] && (rsh_m110[5:0] > b)` 替代 `(163'd1 << rsh_c) - 1` + 163 位 OR；② S5（D/S）折叠 `rsh = -1022/-126 - s5_e_unb_q`，以温度计掩码与并行 `mant_p1`/`shifted_p1` 切断 `e_biased → rsh → smask → rinc → mant_inc` 串行链。
+> - **`fp_i2f_core.sv`**：S0 在 `ks_neg64(val_ext)` 并行执行 `clz64(sign_d ? ~val_ext : val_ext)` + 无进位 2 的幂检测 `neg_pow2 = sign_d && !(|(clz_in[63:1] & ~clz_in[62:0]))`，直接寄存 6b `lz_q`（替代 8b `byte_nz_q` + S1 `clz8` 粗细两级移位）；S1 纯 FF 左移 `data_q << lz_q` 并行预计算 `mant_p1` 与 `exp_raw_p1`。
+> - **`fp_fcvt_core.sv`**：S1 `M_F2I` 利用 `-(x+1) == ~x` 与纯 FF 并行 `int_p1 = x + 1`、`int_neg = -x` 消除 `mag_r = x + rinc` 后的串联 64b 取反 CPA，同时用纯位归约展开 `ovf` 判定。
+> - **静态断言与死代码清理**：`mul_unit.sv`、`fp_pipe_unit.sv`、`fp_div_unit.sv` 增加编译期延迟下界静态断言（`MUL_MAX_LATENCY >= 3`、`FP_FMA_LAT >= 6`、`FP_MISC_LAT >= 2`、`FP_I2F_LAT >= 2`、`FP_FDIV_S/D_LAT >= 16/31`、`FP_FSQRT_S/D_LAT >= 13/27`）及 `EXTRA == 0` 零开销尾部寄存挂钩；移除 `div_core.sv` 废弃 `STRUCT` 参数并删除孤立文件 `div_step.sv`。
+
 > **2026-12-27 `rtl/w9-div-l2mshr-t6t7`（Wave 9 `T6`，严格 0-cycle：`div_core.sv` 写回旁路三重串行 64–70b CPA 消墙）**：
 > - **`div_core.sv`**：原末拍结果解析存在 3 级串行 64–70b 进位传播加法器与 64b 桶形移位器（`ks_add_rw(ws_q, wc_q)` → `+ dvs_q` → `>> lz_b_q` → `ks_neg_w(raw_res)`，Wave 8 `#241` `49` 级 / `1.224 ns`）。改为全并行结构（零周期变化、零端口变化）：
 >   1. **商通路并行预取反**：与 `w_fin = ks_add_rw(ws_q, wc_q)` 并行计算 `q_neg = ks_neg_w(q_q)`、`qm_neg = ks_neg_w(qm_q)` 并由纯 FF `neg_q_q` 预选 `quo_pos_sel` / `quo_neg_sel`，晚到符号位 `w_neg = w_fin[RW-1]` 仅驱动末级 2:1 mux（消除商通路 CPA #2 与 CPA #3）；
@@ -139,7 +148,7 @@ CSR 单元（模型 `FuKind::CSR`）没有运算也没有 FU 侧状态：CSR 指
 | `mul_unit.sv` | — | 乘法 FU：乘法器 + 移位寄存器 |
 | `mul_core.sv` | — | 乘法器，跨 3 拍 |
 | `mul_pipe.sv` | — | 固定延迟无反压的 `STAGES = DEPTH - 1` 拍移位寄存器（MUL 和浮点流水 FU 共用） |
-| `div_unit.sv`、`div_core.sv`、`div_step.sv` | — | 除法 FU、恢复除法 |
+| `div_unit.sv`、`div_core.sv` | — | 除法 FU、Radix-4 SRT 除法器 |
 | `exu_iter_ctl.sv` | — | 无反压迭代 FU 的控制骨架（DIV 和 FDIV 共用，仿真断言 `!(en && live)`） |
 | `fp_pipe_unit.sv`、`fp_div_unit.sv`、`fp_core.sv` | — | 浮点 FU 封装与双路径选择：默认仿真走 `fp_core`（DPI SoftFloat），`SYNTHESIS` 或 `-DFPU_REAL` 走自研可综合核心 |
 | `fp_arith_pkg.sv`、`fp_misc_core.sv`、`fp_i2f_core.sv`、`fp_fcvt_core.sv`、`fp_fma_core.sv`、`fp_div_core.sv` | — | 自研可综合 RV64FD 算术核心 |

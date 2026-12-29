@@ -299,10 +299,13 @@ module fp_fma_core
 
   /* verilator lint_off LATCH */
   always_comb begin
-    logic signed [12:0] ep, rsh_c;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [12:0] ep, rsh_c, rsh_m110;
+    /* verilator lint_on UNUSEDSIGNAL */
 
     ep           = s1_ea_q + s1_eb_q;
     rsh_c        = (ep + 13'sd56) - s1_ec_q;
+    rsh_m110     = (ep - 13'sd54) - s1_ec_q; // == rsh_c - 110 (in parallel with rsh_c)
     s1_eff_sub   = s1_sp_q ^ s1_sc_q;
     s1_p_stk     = 1'b0;
     s1_c_stk     = 1'b0;
@@ -323,12 +326,16 @@ module fp_fma_core
       s1_c_aligned = '0;
       s1_c_stk     = 1'b1;
     end else begin
-      logic [AW-1:0] c_full, c_mask;
+      logic [AW-1:0] c_full;
+      logic [52:0]   c_stk_bits;
       s1_e_top     = ep + 13'sd56;
       c_full       = {s1_mc_q, 110'd0};
       s1_c_aligned = c_full >> rsh_c[7:0];
-      c_mask       = (AW'(1) << rsh_c[7:0]) - AW'(1);
-      s1_c_stk     = (c_full & c_mask) != '0;
+      // Bottom 110 bits of c_full are 0: sticky iff s1_mc_q[b] && (rsh_c > 110 + b)
+      for (int b = 0; b < 53; b++) begin
+        c_stk_bits[b] = s1_mc_q[b] && !rsh_m110[12] && (rsh_m110[5:0] > 6'(b));
+      end
+      s1_c_stk     = |c_stk_bits;
     end
   end
   /* verilator lint_on LATCH */
@@ -631,16 +638,19 @@ module fp_fma_core
       result = s5_is_d_q ? {s5_res_sgn_q, 63'd0} : fp_nanbox32({s5_res_sgn_q, 31'd0});
       fflags = 5'd0;
     end else if (s5_is_d_q) begin
-      e_biased = s5_e_unb_q + 13'sd1023;
+      logic signed [12:0] e_biased_p1;
+      e_biased    = s5_e_unb_q + 13'sd1023;
+      e_biased_p1 = s5_e_unb_q + 13'sd1024;
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
-        logic [52:0] mant_inc;
+        logic [52:0] mant_p1, mant_inc;
         logic signed [12:0] e_out;
+        mant_p1  = {1'b0, s5_norm_top_q[52:1]} + 53'd1;
         g        = s5_norm_top_q[0];
         s        = s5_stk_d_q;
         rinc     = fp_round_inc(s5_rm_q, s5_res_sgn_q, s5_norm_top_q[1], g, s);
-        mant_inc = {1'b0, s5_norm_top_q[52:1]} + {52'd0, rinc};
-        e_out    = e_biased + {12'd0, mant_inc[52]};
+        mant_inc = rinc ? mant_p1 : {1'b0, s5_norm_top_q[52:1]};
+        e_out    = mant_inc[52] ? e_biased_p1 : e_biased;
         if (e_out >= 13'sd2047) begin
           logic max_fin;
           fflags[FLG_OF] = 1'b1;
@@ -657,22 +667,25 @@ module fp_fma_core
         logic [54:0] sig55, shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
         logic        lost, g, s, rinc, tiny_after;
-        logic [52:0] mant_inc;
-        rsh   = 13'd1 - e_biased;
+        logic [52:0] shifted_p1, mant_inc;
+        // Fold rsh = 1 - (s5_e_unb_q + 1023) = -1022 - s5_e_unb_q, thermometer mask & parallel shifted+1
+        rsh   = 13'(-13'sd1022 - s5_e_unb_q);
         sig55 = {s5_norm_top_q[53:1], s5_norm_top_q[0], s5_stk_d_q};
+        for (int b = 0; b < 55; b++) smask[b] = (rsh[5:0] > 6'(b));
         if (rsh >= 13'd55) begin
-          shifted = 55'd0;
-          g       = 1'b0;
-          s       = 1'b1;
+          shifted    = 55'd0;
+          shifted_p1 = 53'd1;
+          g          = 1'b0;
+          s          = 1'b1;
         end else begin
-          shifted = sig55 >> rsh[5:0];
-          smask   = (55'd1 << rsh[5:0]) - 55'd1;
-          lost    = (sig55 & smask) != 55'd0;
-          g       = shifted[1];
-          s       = shifted[0] | lost;
+          shifted    = sig55 >> rsh[5:0];
+          shifted_p1 = {1'b0, shifted[53:2]} + 53'd1;
+          lost       = (sig55 & smask) != 55'd0;
+          g          = shifted[1];
+          s          = shifted[0] | lost;
         end
         rinc       = fp_round_inc(s5_rm_q, s5_res_sgn_q, shifted[2], g, s);
-        mant_inc   = {1'b0, shifted[53:2]} + {52'd0, rinc};
+        mant_inc   = rinc ? shifted_p1 : {1'b0, shifted[53:2]};
         tiny_after = !((e_biased == 13'sd0) && (&s5_norm_top_q[52:1]) &&
                        fp_round_inc(s5_rm_q, s5_res_sgn_q, s5_norm_top_q[1], s5_norm_top_q[0], s5_stk_d_q));
         fflags[FLG_NX] = g | s;
@@ -680,16 +693,19 @@ module fp_fma_core
         result         = {s5_res_sgn_q, 10'd0, mant_inc[52], mant_inc[51:0]};
       end
     end else begin
-      e_biased = s5_e_unb_q + 13'sd127;
+      logic signed [12:0] e_biased_p1;
+      e_biased    = s5_e_unb_q + 13'sd127;
+      e_biased_p1 = s5_e_unb_q + 13'sd128;
       if (e_biased >= 13'sd1) begin
         logic        g, s, rinc;
-        logic [23:0] mant_inc;
+        logic [23:0] mant_p1, mant_inc;
         logic signed [12:0] e_out;
+        mant_p1  = {1'b0, s5_norm_top_q[52:30]} + 24'd1;
         g        = s5_norm_top_q[29];
         s        = s5_stk_s_q;
         rinc     = fp_round_inc(s5_rm_q, s5_res_sgn_q, s5_norm_top_q[30], g, s);
-        mant_inc = {1'b0, s5_norm_top_q[52:30]} + {23'd0, rinc};
-        e_out    = e_biased + {12'd0, mant_inc[23]};
+        mant_inc = rinc ? mant_p1 : {1'b0, s5_norm_top_q[52:30]};
+        e_out    = mant_inc[23] ? e_biased_p1 : e_biased;
         if (e_out >= 13'sd255) begin
           logic max_fin;
           fflags[FLG_OF] = 1'b1;
@@ -706,22 +722,24 @@ module fp_fma_core
         logic [25:0] sig26, shifted, smask;
         /* verilator lint_on UNUSEDSIGNAL */
         logic        lost, g, s, rinc, tiny_after;
-        logic [23:0] mant_inc;
-        rsh   = 13'd1 - e_biased;
+        logic [23:0] shifted_p1, mant_inc;
+        rsh   = 13'(-13'sd126 - s5_e_unb_q);
         sig26 = {s5_norm_top_q[53:30], s5_norm_top_q[29], s5_stk_s_q};
+        for (int b = 0; b < 26; b++) smask[b] = (rsh[4:0] > 5'(b));
         if (rsh >= 13'd26) begin
-          shifted = 26'd0;
-          g       = 1'b0;
-          s       = 1'b1;
+          shifted    = 26'd0;
+          shifted_p1 = 24'd1;
+          g          = 1'b0;
+          s          = 1'b1;
         end else begin
-          shifted = sig26 >> rsh[4:0];
-          smask   = (26'd1 << rsh[4:0]) - 26'd1;
-          lost    = (sig26 & smask) != 26'd0;
-          g       = shifted[1];
-          s       = shifted[0] | lost;
+          shifted    = sig26 >> rsh[4:0];
+          shifted_p1 = {1'b0, shifted[24:2]} + 24'd1;
+          lost       = (sig26 & smask) != 26'd0;
+          g          = shifted[1];
+          s          = shifted[0] | lost;
         end
         rinc       = fp_round_inc(s5_rm_q, s5_res_sgn_q, shifted[2], g, s);
-        mant_inc   = {1'b0, shifted[24:2]} + {23'd0, rinc};
+        mant_inc   = rinc ? shifted_p1 : {1'b0, shifted[24:2]};
         tiny_after = !((e_biased == 13'sd0) && (&s5_norm_top_q[52:30]) &&
                        fp_round_inc(s5_rm_q, s5_res_sgn_q, s5_norm_top_q[30], s5_norm_top_q[29], s5_stk_s_q));
         fflags[FLG_NX] = g | s;

@@ -41,7 +41,6 @@ run_one() {
     "$ROOT/rtl/memsys/memcpu_pkg/memcpu_pkg.sv" \
     "$ROOT/rtl/backend/tlb_mmu/tlb_mmu_pkg.sv" \
     "$ROOT/rtl/backend/exu_fu/fp_arith_pkg.sv" \
-    "$ROOT/rtl/backend/exu_fu/div_step.sv" \
     "$ROOT/rtl/backend/lsu/lp_pkg.sv" \
     "$l1_sv" \
     "$ROOT/rtl/backend/lsu/lp_l1b.sv" \

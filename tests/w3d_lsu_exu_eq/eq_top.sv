@@ -233,12 +233,12 @@ module eq_top;
   logic [5:0]           div_lat_beh, div_lat_str;
   logic [XLEN_BITS-1:0] div_res_beh, div_res_str;
 
-  div_core #(.STRUCT(1'b0)) u_div_beh (
+  div_core u_div_beh (
     .clk(clk), .rst_n(rst_n), .accept(div_accept), .run(div_run),
     .func3(div_func3), .is_word(div_is_word), .src1_rdata(div_a), .src2_rdata(div_b),
     .lat_m1(div_lat_beh), .result(div_res_beh)
   );
-  div_core #(.STRUCT(1'b1)) u_div_str (
+  div_core u_div_str (
     .clk(clk), .rst_n(rst_n), .accept(div_accept), .run(div_run),
     .func3(div_func3), .is_word(div_is_word), .src1_rdata(div_a), .src2_rdata(div_b),
     .lat_m1(div_lat_str), .result(div_res_str)

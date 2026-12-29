@@ -51,6 +51,29 @@ module fp_div_unit
   output logic [1:0]                 due_next_bank
 );
 
+  localparam int EXTRA_MIN_S = ((FP_FDIV_S_LAT - 16) < (FP_FSQRT_S_LAT - 13))
+                               ? (FP_FDIV_S_LAT - 16) : (FP_FSQRT_S_LAT - 13);
+  localparam int EXTRA_MIN_D = ((FP_FDIV_D_LAT - 31) < (FP_FSQRT_D_LAT - 27))
+                               ? (FP_FDIV_D_LAT - 31) : (FP_FSQRT_D_LAT - 27);
+  localparam int EXTRA       = (EXTRA_MIN_S < EXTRA_MIN_D) ? EXTRA_MIN_S : EXTRA_MIN_D;
+
+`ifndef SYNTHESIS
+  if (SYNTH_FPU) begin : g_lat_check
+    if (FP_FDIV_S_LAT < 16) begin : g_lat_fdiv_s
+      $error("fp_div_unit: FP_FDIV_S_LAT=%0d < native 16", FP_FDIV_S_LAT);
+    end
+    if (FP_FSQRT_S_LAT < 13) begin : g_lat_fsqrt_s
+      $error("fp_div_unit: FP_FSQRT_S_LAT=%0d < native 13", FP_FSQRT_S_LAT);
+    end
+    if (FP_FDIV_D_LAT < 31) begin : g_lat_fdiv_d
+      $error("fp_div_unit: FP_FDIV_D_LAT=%0d < native 31", FP_FDIV_D_LAT);
+    end
+    if (FP_FSQRT_D_LAT < 27) begin : g_lat_fsqrt_d
+      $error("fp_div_unit: FP_FSQRT_D_LAT=%0d < native 27", FP_FSQRT_D_LAT);
+    end
+  end
+`endif
+
   logic accept, due_now_raw, due_next_raw;
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: run used when SYNTH_FPU=1; wb_in2 unused by FDIV
   logic run, unused_wb_in2;
@@ -92,11 +115,32 @@ module fp_div_unit
   end else begin : g_synth
     logic unused_ok;
     assign unused_ok = ^{src1_rdata, fsrc3};
+    logic [63:0] core_res;
+    logic [4:0]  core_flg;
+    logic        core_bad;
     fp_div_core u_core (
       .clk(clk), .rst_n(rst_n), .accept(accept), .run(run),
       .func3(func3), .imm(imm), .fsrc1(fsrc1), .fsrc2(fsrc2), .frm(frm),
-      .result(fresult), .fflags(fflags), .illegal(illegal)
+      .result(core_res), .fflags(core_flg), .illegal(core_bad)
     );
+    if (EXTRA == 0) begin : g_no_extra
+      assign fresult = core_res;
+      assign fflags  = core_flg;
+      assign illegal = core_bad;
+    end else begin : g_extra
+      logic [63:0] r_q [EXTRA];
+      logic [4:0]  f_q [EXTRA];
+      logic        b_q [EXTRA];
+      always_ff @(posedge clk) begin
+        r_q[0] <= core_res; f_q[0] <= core_flg; b_q[0] <= core_bad;
+        for (int s = 1; s < EXTRA; s++) begin
+          r_q[s] <= r_q[s-1]; f_q[s] <= f_q[s-1]; b_q[s] <= b_q[s-1];
+        end
+      end
+      assign fresult = r_q[EXTRA-1];
+      assign fflags  = f_q[EXTRA-1];
+      assign illegal = b_q[EXTRA-1];
+    end
   end
 
   // payload of the uop in flight, captured when it is accepted
