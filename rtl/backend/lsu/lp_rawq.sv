@@ -86,33 +86,91 @@ module lp_rawq
   end
   assign free_vec = ~v_vec;
 
-  // ---- Fast parallel saturated free-count (0..4) for early can_spec (cuts 4-stage lp_pickn out of lp_cam path) ----
-  function automatic logic [2:0] sat4_add(input logic [2:0] a, input logic [2:0] b);
-    logic [3:0] s;
-    s = {1'b0, a} + {1'b0, b};
-    return (s >= 4'd4) ? 3'd4 : s[2:0];
+  // ---- Track B: Shared 16x4 unary thermometer Kogge-Stone 64->4 picker for fast_free_v, free_oh, free_idx ----
+  // Replaces BOTH 3-level 4-bit saturating adders (fc_l1/fc_l2/fc_tot) AND 4-stage serial lp_pickn(64,4)!
+  function automatic logic [3:0] rq_unary4(input logic [3:0] x);
+    logic p01, p23, g01, g23;
+    p01 = x[0] | x[1];
+    p23 = x[2] | x[3];
+    g01 = x[0] & x[1];
+    g23 = x[2] & x[3];
+    return {g01 & g23, (g01 & p23) | (g23 & p01), g01 | g23 | (p01 & p23), p01 | p23};
   endfunction
 
-  logic [2:0] fc_l1 [16], fc_l2 [4], fc_tot;
-  logic [NLD-1:0] fast_free_v;
-  always_comb begin
-    for (int g = 0; g < 16; g++) begin
-      fc_l1[g] = 3'(free_vec[4*g]) + 3'(free_vec[4*g+1]) + 3'(free_vec[4*g+2]) + 3'(free_vec[4*g+3]);
-    end
-    for (int g = 0; g < 4; g++) begin
-      fc_l2[g] = sat4_add(sat4_add(fc_l1[4*g], fc_l1[4*g+1]), sat4_add(fc_l1[4*g+2], fc_l1[4*g+3]));
-    end
-    fc_tot = sat4_add(sat4_add(fc_l2[0], fc_l2[1]), sat4_add(fc_l2[2], fc_l2[3]));
-    for (int p = 0; p < NLD; p++) fast_free_v[p] = (fc_tot > 3'(p));
-  end
+  function automatic logic [3:0] rq_unary_add4(input logic [3:0] a, input logic [3:0] b);
+    logic [3:0] c;
+    c[0] = a[0] | b[0];
+    c[1] = a[1] | b[1] | (a[0] & b[0]);
+    c[2] = a[2] | b[2] | (a[1] & b[0]) | (a[0] & b[1]);
+    c[3] = a[3] | b[3] | (a[2] & b[0]) | (a[1] & b[1]) | (a[0] & b[2]);
+    return c;
+  endfunction
 
-  // ---- 64 -> NLD lowest free RawQueue one-hot & indices from registered state ----
+  function automatic logic rq_unary_eq4(input logic [3:0] u, input int k);
+    case (k)
+      0:       return !u[0];
+      1:       return u[0] && !u[1];
+      2:       return u[1] && !u[2];
+      3:       return u[2] && !u[3];
+      default: return 1'b0;
+    endcase
+  endfunction
+
+  logic [NLD-1:0]   fast_free_v;
   logic [RAWQ-1:0]  free_oh [NLD];
   logic [RAWQW-1:0] free_idx [NLD];
-  /* verilator lint_off UNUSEDSIGNAL */  // fast_free_v is logically identical to free_v with lower depth
-  logic [NLD-1:0]   free_v;
-  /* verilator lint_on UNUSEDSIGNAL */
-  lp_pickn #(.N(RAWQ), .K(NLD)) u_free (.vec(free_vec), .onehot(free_oh), .idx(free_idx), .v(free_v));
+
+  if ((RAWQ == 64) && (NLD == 4)) begin : g_free_ks64
+    logic [3:0]             fr_gc     [16];
+    logic [15:0][3:0][3:0]  fr_loc_oh;
+    logic [15:0][3:0]       fr_inc0, fr_inc1, fr_inc2, fr_inc3, fr_inc4;
+    logic [3:0]             fr_pre_in [16];
+
+    always_comb begin
+      for (int g = 0; g < 16; g++) begin
+        logic [3:0] x;
+        logic [3:0] pre_b [4];
+        x        = free_vec[4*g +: 4];
+        fr_gc[g] = rq_unary4(x);
+        pre_b[0] = 4'b0000;
+        pre_b[1] = {3'b000, x[0]};
+        pre_b[2] = {2'b00, x[0] & x[1], x[0] | x[1]};
+        pre_b[3] = {1'b0, x[0] & x[1] & x[2],
+                    (x[0] & x[1]) | (x[0] & x[2]) | (x[1] & x[2]),
+                    x[0] | x[1] | x[2]};
+        for (int r = 0; r < 4; r++) begin
+          for (int b = 0; b < 4; b++) begin
+            fr_loc_oh[g][r][b] = x[b] && rq_unary_eq4(pre_b[b], r);
+          end
+        end
+        fr_inc0[g] = fr_gc[g];
+      end
+      for (int g = 0; g < 16; g++) fr_inc1[g] = (g >= 1) ? rq_unary_add4(fr_inc0[g - 1], fr_inc0[g]) : fr_inc0[g];
+      for (int g = 0; g < 16; g++) fr_inc2[g] = (g >= 2) ? rq_unary_add4(fr_inc1[g - 2], fr_inc1[g]) : fr_inc1[g];
+      for (int g = 0; g < 16; g++) fr_inc3[g] = (g >= 4) ? rq_unary_add4(fr_inc2[g - 4], fr_inc2[g]) : fr_inc2[g];
+      for (int g = 0; g < 16; g++) fr_inc4[g] = (g >= 8) ? rq_unary_add4(fr_inc3[g - 8], fr_inc3[g]) : fr_inc3[g];
+      fr_pre_in[0] = 4'b0000;
+      for (int g = 1; g < 16; g++) fr_pre_in[g] = fr_inc4[g - 1];
+      fast_free_v = fr_inc4[15];
+
+      for (int p = 0; p < 4; p++) begin
+        free_oh[p] = '0;
+        for (int g = 0; g < 16; g++) begin
+          logic [3:0] g_oh;
+          g_oh = 4'b0000;
+          for (int r = 0; r <= p; r++) begin
+            if (rq_unary_eq4(fr_pre_in[g], p - r)) g_oh = g_oh | fr_loc_oh[g][r];
+          end
+          free_oh[p][4*g +: 4] = g_oh;
+        end
+      end
+    end
+    for (genvar p = 0; p < NLD; p++) begin : g_fr_ix
+      ttg_onehot_to_idx #(.N(RAWQ)) u_ix (.onehot(free_oh[p]), .idx(free_idx[p]));
+    end
+  end else begin : g_free_gen
+    lp_pickn #(.N(RAWQ), .K(NLD)) u_free (.vec(free_vec), .onehot(free_oh), .idx(free_idx), .v(fast_free_v));
+  end
 
   // ---- Pure FF L2a ownership, slot one-hot, can_spec (to lp_l2), port_kill, and l2a_reuse mask ----
   logic [NLD-1:0]   l2a_cam_fire, owns_rawq, owns_vio, port_kill;
@@ -231,12 +289,6 @@ module lp_rawq
     logic            rob_flag;
   } rq_age_t;
 
-  function automatic rq_age_t pick_older(input rq_age_t a, input rq_age_t b);
-    if (a.v && b.v) return (a.age <= b.age) ? a : b;
-    else if (a.v)   return a;
-    else            return b;
-  endfunction
-
   logic [ROBW-1:0] ent_age [RAWQ];
   logic [3:0]      grp_beaten_by [16][4];
   always_comb begin
@@ -257,13 +309,12 @@ module lp_rawq
   end
 
   for (genvar k = 0; k < NST; k++) begin : g_tree
-    rq_age_t        s2 [16], s3 [8], s4 [4], s5 [2];
-    rq_age_t [15:0] s2_q;
-    /* verilator lint_off UNUSEDSIGNAL */  // age field of root s6 is unused after final tournament compare
-    rq_age_t        s6;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic           s6_kill, vio_d_v;
-    lp_vio_req_t    vio_req_q;
+    rq_age_t         s2 [16];
+    rq_age_t [15:0]  s2_q;
+    logic [15:0]     s2_win, kill_s2;
+    logic [ROBW-1:0] s6_rob_idx;
+    logic            s6_rob_flag, vio_d_v;
+    lp_vio_req_t     vio_req_q;
 
     always_comb begin
       for (int i = 0; i < 16; i++) begin
@@ -299,26 +350,50 @@ module lp_rawq
       end
     end
 
+    // 1-stage parallel 16x16 pairwise age matrix + parallel per-entry kill_s2 at t=0 (cuts 4-stage pick_older!)
     always_comb begin
-      for (int i = 0; i < 8; i++) s3[i] = pick_older(s2_q[2*i], s2_q[2*i+1]);
-      for (int i = 0; i < 4; i++) s4[i] = pick_older(s3[2*i],   s3[2*i+1]);
-      for (int i = 0; i < 2; i++) s5[i] = pick_older(s4[2*i],   s4[2*i+1]);
-      s6      = pick_older(s5[0], s5[1]);
-      s6_kill = flush || (mispred && ttg_rob_younger(s6.rob_idx, s6.rob_flag, dec_rob_idx, dec_rob_flag));
-      vio_d_v = s6.v && !s6_kill;
+      logic [15:0] le_m [16];
+      for (int i = 0; i < 16; i++) begin
+        le_m[i]    = '0;
+        kill_s2[i] = flush || (mispred && ttg_rob_younger(s2_q[i].rob_idx, s2_q[i].rob_flag,
+                                                          dec_rob_idx, dec_rob_flag));
+      end
+      for (int i = 0; i < 16; i++) begin
+        for (int j = i + 1; j < 16; j++) begin
+          logic le_ij;
+          le_ij      = (s2_q[i].age <= s2_q[j].age);
+          le_m[i][j] = le_ij;
+          le_m[j][i] = !le_ij;
+        end
+      end
+      s6_rob_idx  = '0;
+      s6_rob_flag = 1'b0;
+      for (int i = 0; i < 16; i++) begin
+        logic [15:0] beaten_v;
+        for (int j = 0; j < 16; j++) begin
+          beaten_v[j] = (j != i) && s2_q[j].v && le_m[j][i];
+        end
+        s2_win[i]   = s2_q[i].v && !(|beaten_v);
+        s6_rob_idx  = s6_rob_idx  | ({ROBW{s2_win[i]}} & s2_q[i].rob_idx);
+        s6_rob_flag = s6_rob_flag | (s2_win[i] && s2_q[i].rob_flag);
+      end
+      vio_d_v = |(s2_win & ~kill_s2);
     end
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
         vio_req_q <= '0;
       end else begin
-        vio_req_q.valid <= vio_d_v;
-        if (vio_d_v) begin
-          vio_req_q.rob_idx  <= s6.rob_idx;
-          vio_req_q.rob_flag <= s6.rob_flag;
-        end
+        vio_req_q.valid    <= vio_d_v;
+        vio_req_q.rob_idx  <= s6_rob_idx;
+        vio_req_q.rob_flag <= s6_rob_flag;
       end
     end
+
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n) $onehot0(s2_win))
+      else $error("[lp_rawq] tree %0d s2_win not onehot0: %b", k, s2_win);
+`endif
 
     assign vio_req[k] = vio_req_q;
   end

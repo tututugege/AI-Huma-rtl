@@ -49,12 +49,18 @@ module lp_stq
   output logic [SQ-1:0]         trp_v,
   output logic [SQ-1:0]         d_elig,
   output logic [SQ-1:0]         sd_acc,
-  output logic [NST-1:0]        sa_acc
+  output logic [NST-1:0]        sa_acc,
+  output logic [S3A_PPN_HW-1:0]  sq_ppn_h  [SQ],
+  output logic [S3A_PPN_HW-1:0]  sq_va_h6  [SQ],
+  output logic [S3A_PPN_H5W-1:0] sq_ppn_h5 [SQ]
 );
 
-  logic [NST-1:0] sa_acc_e [SQ];
-  // W4-5 + Scheme A: pre-decode 64b one-hot s2_stq_oh[k] once per Cycle-2 STA port (independent of DTLB)
-  logic [SQ-1:0]  s2_stq_oh [NST];
+  logic [NST-1:0]         sa_acc_e [SQ];
+  // W4-5 + Scheme A: pre-decode 64b one-hot s2_stq_oh[k] & shared STA/DTLB hashes once per port
+  logic [SQ-1:0]          s2_stq_oh [NST];
+  logic [S3A_PPN_HW-1:0]  sta_va_h6 [NST];
+  logic [S3A_PPN_HW-1:0]  tl_ppn_h6 [NST];
+  logic [S3A_PPN_H5W-1:0] tl_ppn_h5 [NST];
 
   always_comb begin
     sa_acc = '0;
@@ -62,6 +68,9 @@ module lp_stq
     for (int k = 0; k < NST; k++) begin
       s2_stq_oh[k] = '0;
       if (s2_alive[k]) s2_stq_oh[k][s2_stq[k]] = 1'b1;
+      sta_va_h6[k] = s3a_ppn_h6(ags[k].vaddr[35:12]);
+      tl_ppn_h6[k] = s3a_ppn_h6(tl_s[k].paddr[PA_BITS-1:12]);
+      tl_ppn_h5[k] = s3a_ppn_h5(tl_s[k].paddr[PA_BITS-1:12]);
     end
   end
 
@@ -142,7 +151,7 @@ module lp_stq
       for (int i = 0; i < NDIS_ST; i++) if (al_slot[j * NDIS_ST + i]) al_d = dis_st[i];
     end
 
-    lp_stq_ent #(.IDX(j), .USE_EXT_SIDECAR(USE_EXT_SIDECAR)) u_ent (
+    lp_stq_ent #(.IDX(j), .USE_EXT_SIDECAR(USE_EXT_SIDECAR), .USE_PRE_HASH(1'b1)) u_ent (
       .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush),
       .cm_go(cm_go[j]), .mm_done(mm_done && mm_idx == SQW'(j)),
       .wb_go(wb_go_s[j]), .sc_go(sc_go[j]), .rsv_valid(rsv_valid), .rsv_addr(rsv_addr),
@@ -150,12 +159,14 @@ module lp_stq
       .amo_mask(amo_stq_mask[j]), .amo_wr_v(amo_stq_wr_v && amo_stq_mask[j]), .amo_wr_data(amo_stq_wr_data),
       .sd_acc(sd_acc[j]), .sa_acc(sa_acc_e[j]),
       .tl_tgt(tl_tgt_oh), .tl_miss(tl_s_miss), .tl(tl_s),
+      .sta_va_h6_in(sta_va_h6), .tl_ppn_h6_in(tl_ppn_h6), .tl_ppn_h5_in(tl_ppn_h5),
       .al_v(al_v[j]), .al_d(al_d),
       .win13(win13[j]), .dr_mmio(dr_mmio[j]),
       .d_elig(d_elig[j]),
       .srp_take(srp_take[j]),
       .q_o(sq[j]), .vw(vw[j]),
-      .trp_v(trp_v[j])
+      .trp_v(trp_v[j]),
+      .ppn_h6_o(sq_ppn_h[j]), .va_h6_o(sq_va_h6[j]), .ppn_h5_o(sq_ppn_h5[j])
     );
   end
 

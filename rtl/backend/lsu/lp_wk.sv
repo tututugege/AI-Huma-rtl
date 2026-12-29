@@ -35,12 +35,14 @@ module lp_wk
   logic [SQW:0]    older_n;
   logic [SQW-1:0]  blk_rank;
   logic [NRET-1:0] blk_ret_oh;
-  /* verilator lint_off UNUSEDSIGNAL */  // v / stq already consumed by the match select
-  lp_sta_info_t  sel_sta;
+  logic [NST-1:0]  c1_hit, c2_hit;
+  logic            c2_any, c1_replay;
+  /* verilator lint_off UNUSEDSIGNAL */  // unused fields of split C1/C2 STA views
+  lp_sta_info_t    sel_c1, sel_c2;
   /* verilator lint_on UNUSEDSIGNAL */
-  lp_conf_t      conf;
-  logic [OW-1:0] off_a;
-  logic [XLEN_BITS-1:0]   inf_data, std_d;
+  lp_conf_t        c2_conf;
+  logic [OW-1:0]   off_a;
+  logic [XLEN_BITS-1:0] inf_data, std_d;
   always_comb begin
     b_sta     = ev_sta[blk];
     b_sc      = ev_sc[blk];
@@ -53,52 +55,76 @@ module lp_wk
       blk_ret_oh[k] = (blk_rank == SQW'(k));
     end
     b_ret     = |(blk_ret_oh & ret_pfx);
-    // Mux the single matching STA broadcast view first (1 copy of stlf_confirm_pre_s per LDQ entry, zero 29b adders!)
-    sel_sta = '0;
-    for (int k = 0; k < NSTA_EV; k++) begin
-      if (sta_info[k].v && (sta_info[k].stq == blk)) sel_sta = sta_info[k];
+
+    // Split C1 sta_info[0..NST-1] (pa_v=0, never forwards data/wt) from C2 sta_info[NST..2*NST-1] (3:1 one-hot mux)
+    sel_c1   = '0;
+    sel_c2   = '0;
+    inf_data = '0;
+    for (int k = 0; k < NST; k++) begin
+      c1_hit[k] = sta_info[k].v && (sta_info[k].stq == blk);
+      c2_hit[k] = sta_info[NST + k].v && (sta_info[NST + k].stq == blk);
+      sel_c1    = sel_c1   | ({$bits(lp_sta_info_t){c1_hit[k]}} & sta_info[k]);
+      sel_c2    = sel_c2   | ({$bits(lp_sta_info_t){c2_hit[k]}} & sta_info[NST + k]);
+      inf_data  = inf_data | ({XLEN_BITS{c2_hit[k]}}            & sta_info[NST + k].data);
     end
-    // Pure-FF alive_post[blk] (late b_ret always forces CF_REPLAY -> handled explicitly outside stlf_confirm_pre_s)
-    conf     = stlf_confirm_pre_s(l_voff, l_paddr, l_func3, alive_post[blk], sel_sta.suppress, sel_sta.va_v,
-                                  sel_sta.voff, sel_sta.pa_v, sel_sta.paddr, sel_sta.paddr_p1, sel_sta.paddr_m1,
-                                  sel_sta.func3, sel_sta.data_v, sel_sta.hold_sc);
-    off_a    = l_paddr[OW-1:0] - sel_sta.paddr[OW-1:0];
-    inf_data = sel_sta.data;
+    c2_any = |c2_hit;
+
+    // C1 path (pa_v=0): overlap-only zero-adder 12b check (can only yield CF_REPLAY or CF_NOADDR)
+    c1_replay = !alive_post[blk] || sel_c1.suppress ||
+                (sel_c1.va_v && !rel12_ovl_pre_s(l_voff, l_func3, sel_c1.voff,
+                                                 sel_c1.voff_p1, sel_c1.voff_m1, sel_c1.func3));
+    // C2 path: zero-adder 12b/36b confirm with byte-mask rel_tail (pure-FF alive_post[blk])
+    c2_conf   = stlf_confirm_pre_s_voff(l_voff, l_paddr, l_func3, alive_post[blk], sel_c2.suppress,
+                                        sel_c2.va_v, sel_c2.voff, sel_c2.voff_p1, sel_c2.voff_m1,
+                                        sel_c2.pa_v, sel_c2.paddr, sel_c2.paddr_p1, sel_c2.paddr_m1,
+                                        sel_c2.func3, sel_c2.data_v, sel_c2.hold_sc);
+    off_a     = l_paddr[OW-1:0] - sel_c2.paddr[OW-1:0];
+
     std_d = '0;
-    for (int k = 0; k < NSD; k++) if (sdw[k].v && sdw[k].stq == blk) std_d = sdw[k].data;
+    for (int k = 0; k < NSD; k++) begin
+      std_d = std_d | ({XLEN_BITS{sdw[k].v && (sdw[k].stq == blk)}} & sdw[k].data);
+    end
   end
 
   always_comb begin
     o = '0;
+    // Unconditionally drive 64-bit o.res and 3-bit o.wt (conf/b_sta/b_data gate only 1-bit o.res_set / o.wt_set!)
+    o.res = (cause == 3'(RC_DATA)) ? std_d : inf_data;
+    o.wt  = RWW'(off_a);
     case (cause)
       3'(RC_ADDR): begin
         // W8-C: (ev_sta & ev_ret)==0 invariant (SBY lp_wk_w7b2) guarantees b_ret never coincides with b_sta,
         // so b_ret ONLY drives o.rdy; o.wbp/rc_set/rc/wt_set/wt/res_set/res/sta_rdy are 100% b_ret-free.
         if (b_sta) begin
-          case (conf)
-            CF_REPLAY: begin
+          if (!c2_any) begin
+            // C1 VA-arrival can only produce CF_REPLAY (or stay CF_NOADDR)
+            if (c1_replay) begin
               o.rdy     = 1'b1;
               o.sta_rdy = 1'b1;
             end
-            CF_HOLD: begin
-              o.rc_set = 1'b1;
-              o.rc     = 3'(RC_HOLD);
-            end
-            CF_DATA: begin
-              o.rc_set = 1'b1;
-              o.rc     = 3'(RC_DATA);
-              o.wt_set = 1'b1;
-              o.wt     = RWW'(off_a);
-            end
-            CF_FWD: begin
-              o.wbp     = 1'b1;
-              o.wt_set  = 1'b1;
-              o.wt      = RWW'(off_a);
-              o.res_set = 1'b1;
-              o.res     = inf_data;
-            end
-            default: ;
-          endcase
+          end else begin
+            case (c2_conf)
+              CF_REPLAY: begin
+                o.rdy     = 1'b1;
+                o.sta_rdy = 1'b1;
+              end
+              CF_HOLD: begin
+                o.rc_set = 1'b1;
+                o.rc     = 3'(RC_HOLD);
+              end
+              CF_DATA: begin
+                o.rc_set = 1'b1;
+                o.rc     = 3'(RC_DATA);
+                o.wt_set = 1'b1;
+              end
+              CF_FWD: begin
+                o.wbp     = 1'b1;
+                o.wt_set  = 1'b1;
+                o.res_set = 1'b1;
+              end
+              default: ;
+            endcase
+          end
         end else if (b_ret || !blk_older || stq_va_v[blk]) begin
           // Retire wake or level fallback for a load that parked on the exact cycle its store's STA/retire pulse fired
           o.rdy = 1'b1;
@@ -109,7 +135,6 @@ module lp_wk
         if (b_data) begin
           o.wbp     = 1'b1;
           o.res_set = 1'b1;
-          o.res     = std_d;
         end else if (b_ret || !blk_older || stq_data_v[blk]) begin
           o.rdy = 1'b1;
         end

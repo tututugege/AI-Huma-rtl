@@ -11,7 +11,8 @@ module lp_ldq_ent
          memcpu_pkg::REPLAY_CONFLICT;
   import memcpu_pkg::replay_wait;
 #(
-  parameter bit USE_PRE_L2B_WBP = 1'b0
+  parameter bit USE_PRE_L2B_WBP = 1'b0,
+  parameter bit PRE_MATCHED_EP  = 1'b0
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -30,9 +31,13 @@ module lp_ldq_ent
 `ifdef VERILATOR
   input  logic [XLEN_BITS-1:0] l2_fwd_data = '0,   // EXP-121: L2b forward data on FP-bank L2_WBP defer
   input  logic                l2b_wbp = 1'b0,      // W10-T2: decoupled L2b FP-defer WBP flag (severs u_cam -> result)
+  input  logic                l2a_ma_wbp = 1'b0,   // decoupled L2a MA->WBP flag (u_cam-free!)
+  input  logic                l2b_rdy = 1'b0,      // decoupled L2b RDY flag (u_cam-free!)
 `else
   input  logic [XLEN_BITS-1:0] l2_fwd_data,        // EXP-121: L2b forward data on FP-bank L2_WBP defer
   input  logic                l2b_wbp,             // W10-T2: decoupled L2b FP-defer WBP flag (severs u_cam -> result)
+  input  logic                l2a_ma_wbp,          // decoupled L2a MA->WBP flag (u_cam-free!)
+  input  logic                l2b_rdy,             // decoupled L2b RDY flag (u_cam-free!)
 `endif
   // P3b DCache response that targets this entry
   input  logic                rs_v,
@@ -115,7 +120,11 @@ module lp_ldq_ent
 
   if (!USE_PRE_L2B_WBP) begin : g_unused_l2b_wbp
     logic unused_l2b_wbp;
-    assign unused_l2b_wbp = l2b_wbp;
+    assign unused_l2b_wbp = l2b_wbp ^ l2a_ma_wbp ^ l2b_rdy;
+  end
+  if (PRE_MATCHED_EP) begin : g_unused_ep
+    logic unused_ep;
+    assign unused_ep = (^l2_ep) ^ (^rs_ep) ^ (^wbf_ep);
   end
 
   // W5-1 + Bundle C F6: internal state drops canonical vaddr[63:39] (25b) and dedups vaddr[11:0] == paddr[11:0] (12b).
@@ -195,49 +204,39 @@ module lp_ldq_ent
   end
   assign empty_w = is_empty_q;
 
-  // ---- state chain P2 .. P3 (A1-v2: partitioned by pure-FF st_q to decouple l2b_dec from rs_ok/c3_act/wbf_ok) ----
-  lp_ld_st_t st1, st2, st3;
+  // ---- state chain P2 .. P3 (A1-v2 + Track B: pure-FF st_q partition, zero duplicate epoch compares) ----
+  lp_ld_st_t st2_pipe;
+  logic      l2_ep_ok, rs_ep_ok, wbf_ep_ok;
   logic      l2_ok, l2a_dcw, rs_ok, rs_ok_l3, wbf_ok, rs_raw_we_nodtlb, park_a, park_b;
   logic      tl_hit, tl_pf, tl_ma, tl_mmio;
   always_comb begin
-    st1 = st_q;
-    if (mm_go && st_q == LS_MMR) st1 = LS_WBP;
-    l2_ok   = l2_v && (st_q == LS_PIPE) && (f_q.epoch == l2_ep);
-    l2a_dcw = l2_ok && !l2_is_b && (l2_dec.act == L2_DCW);
-    park_a  = l2_ok && (l2_dec.act == L2_PARK);
-    st2     = st1;
+    l2_ep_ok  = PRE_MATCHED_EP ? 1'b1 : (f_q.epoch == l2_ep);
+    rs_ep_ok  = PRE_MATCHED_EP ? 1'b1 : (f_q.epoch == rs_ep);
+    wbf_ep_ok = PRE_MATCHED_EP ? 1'b1 : (f_q.epoch == wbf_ep);
+    l2_ok     = l2_v && (st_q == LS_PIPE) && l2_ep_ok;
+    l2a_dcw   = l2_ok && !l2_is_b && (l2_dec.act == L2_DCW);
+    park_a    = l2_ok && (l2_dec.act == L2_PARK);
+    st2_pipe  = LS_PIPE;
     if (l2_ok) begin
       case (l2_dec.act)
-        L2_PARK: st2 = LS_RPW;
-        L2_MMW:  st2 = LS_MMW;
-        L2_DCW:  st2 = LS_DCW;
-        L2_RDY:  st2 = LS_RDY;
-        L2_WBP:  st2 = LS_WBP;
-        L2_WBD:  st2 = LS_WB3;
-        default: st2 = st1;
+        L2_PARK: st2_pipe = LS_RPW;
+        L2_MMW:  st2_pipe = LS_MMW;
+        L2_DCW:  st2_pipe = LS_DCW;
+        L2_RDY:  st2_pipe = LS_RDY;
+        L2_WBP:  st2_pipe = LS_WBP;
+        L2_WBD:  st2_pipe = LS_WB3;
+        default: st2_pipe = LS_PIPE;
       endcase
     end
     // Decoupled from l2b_dec (l2_is_b never emits L2_DCW, and C4 wbf never arrives on C2 LS_PIPE)
-    rs_ok    = rs_v && ((st_q == LS_DCW) || l2a_dcw) && (f_q.epoch == rs_ep);
+    rs_ok    = rs_v && ((st_q == LS_DCW) || l2a_dcw) && rs_ep_ok;
     rs_ok_l3 = rs_ok && rs_hit && !rs_busy;
     // Wave 9 T2 + A1-v2: drop rs_busy and DTLB from rs_raw_we_nodtlb (DTLB gates ONLY f_q.result/res_raw FF D-pin!)
     // Preserves raw DCache word for both L2b-collided fast hits (rs_busy==1) and C2 FP-bank-deferred loads!
-    rs_raw_we_nodtlb = rs_v && rs_hit && !f_q.pf && !f_q.ma && (f_q.epoch == rs_ep) &&
+    rs_raw_we_nodtlb = rs_v && rs_hit && !f_q.pf && !f_q.ma && rs_ep_ok &&
                        ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
-    wbf_ok = wbf_v && (st_q == LS_DCW) && !park_b && !(c3_act.en && (c3_act.st != LS_DCW)) &&
-             (f_q.epoch == wbf_ep);
-    unique case (st_q)
-      LS_MMR:  st3 = mm_go ? LS_WBP : LS_MMR;
-      LS_PIPE: st3 = rs_ok ? (rs_hit ? (rs_busy ? LS_DCW : LS_WB3) : LS_RPW) : st2;
-      LS_DCW:  st3 = rs_ok_l3 ? LS_WB3
-                   : (park_b ? LS_RPW
-                   : (wbf_ok ? LS_WBP
-                   : (c3_act.en ? c3_act.st : LS_DCW)));
-      LS_WB3,
-      LS_RPW:  st3 = c3_act.en ? c3_act.st : st_q;
-      default: st3 = st_q;
-    endcase
+    wbf_ok = wbf_v && (st_q == LS_DCW) && !park_b && !(c3_act.en && (c3_act.st != LS_DCW)) && wbf_ep_ok;
   end
 
   // ---- fields after P3 (park information, rtype) ----
@@ -258,7 +257,7 @@ module lp_ldq_ent
       res_pre = mm_data;
       raw_pre = 1'b0;
     end
-    if (USE_PRE_L2B_WBP ? (l2b_wbp && (st1 == LS_PIPE))
+    if (USE_PRE_L2B_WBP ? (l2b_wbp && (st_q == LS_PIPE))
                         : (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))) begin
       res_pre = l2_fwd_data;
       raw_pre = 1'b0;
@@ -298,7 +297,6 @@ module lp_ldq_ent
   end
 
   // ---- P5 .. P11: WB free, AGU allocation, DTLB result, MMIO issue, flush / mispred ----
-  lp_ld_st_t            st4, st5, st6, st8;
   logic                 sp_we_eff, tl_pa_ovf, tl_ok_e, kill;
   logic [PPN_BITS-1:0]  tl_pa_hi;
   logic [NLD-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v, tl_pa_ovf_v;
@@ -328,8 +326,6 @@ module lp_ldq_ent
     tl_mmio   = |(tl_tgt & tl_mmio_v);
     tl_pa_ovf = |(tl_tgt & tl_pa_ovf_v);
     tl_ok_e   = f_q.pa_v ? !f_q.mmio : (tl_hit && !tl_mmio);
-    st4     = wb_go ? LS_EMPTY : st3;
-    st5     = ag_we ? LS_PIPE  : st4;
     pipe_st = (st_q == LS_PIPE);
     dcw_st  = (st_q == LS_DCW);
     rpw_st  = (st_q == LS_RPW);
@@ -339,12 +335,10 @@ module lp_ldq_ent
               (rb_hi_valid ? (rb_hi_rob_idx == f_q.rob_idx)
                            : (rb_head_valid && (rb_head_rob_idx == f_q.rob_idx))) &&
               ({f_q.snap_flag, f_q.snap_idx} == stq_head_tag) && !unc_busy;
-    st6      = mi_pick ? LS_MMR : st5;
     ridx7    = ag_we ? ag_s.rob_idx  : f_q.rob_idx;
     rflg7    = ag_we ? ag_s.rob_flag : f_q.rob_flag;
     kill     = flush || (mispred && (ag_we || st_q != LS_EMPTY) &&
                          ttg_rob_younger(ridx7, rflg7, dec_rob_idx, dec_rob_flag));
-    st8      = kill ? LS_EMPTY : st6;
     kill_cur = flush || (mispred && (st_q != LS_EMPTY) &&
                          ttg_rob_younger(f_q.rob_idx, f_q.rob_flag, dec_rob_idx, dec_rob_flag));
     // A1 Scheme A: unconditional pre-DTLB epoch bump on Cycle-1 DCache launch
@@ -354,11 +348,9 @@ module lp_ldq_ent
   end
 
   // ---- P13 wake-up ----
-  lp_ld_st_t            st9;
   logic [2:0]           rc9;
   logic [RWW-1:0]       wt9;
-  logic [XLEN_BITS-1:0] res9;
-  logic                 raw9, fill_hit, wake_dc, rpw_a;
+  logic                 raw9, fill_hit, wake_dc, rpw_a, c3_rpw_ov, sbuf_wake, rpw_to_rdy, rpw_to_wbp;
   logic                 no_l1_spec_p3, no_l1_spec_p13;
   lp_wk_t               ew;
 
@@ -373,23 +365,33 @@ module lp_ldq_ent
 
   always_comb begin
     // Gate rpw_a if C3 s3_pend(from_dcblk) already moved this entry out of LS_RPW
-    rpw_a          = (st_q == LS_RPW) && !(c3_act.en && (c3_act.st != LS_RPW)) && !kill_cur;
+    c3_rpw_ov      = c3_act.en && (c3_act.st != LS_RPW);
+    rpw_a          = (st_q == LS_RPW) && !c3_rpw_ov && !kill_cur;
     fill_hit       = fill_v && (f_q.rtype == REPLAY_MSHR_HIT) && (fill_line == {pa_hi_q, off_q[11:6]});
     wake_dc        = fill_hit || (fill_v && (f_q.rtype == REPLAY_MSHR_FULL) && full_ok);
     full_cand      = rpw_a && (f_q.rcause == 3'(RC_DC)) &&
                      fill_v && (f_q.rtype == REPLAY_MSHR_FULL);
+    sbuf_wake      = (f_q.blk < SQW'(NWCB))
+                     ? (wcb_drain_hit_mask[f_q.blk[WCBW-1:0]] || !wcb_valid_q[f_q.blk[WCBW-1:0]])
+                     : ((|wcb_drain_hit_mask) || !(|wcb_valid_q));
+    rpw_to_wbp     = ((f_q.rcause == 3'(RC_ADDR)) || (f_q.rcause == 3'(RC_DATA))) && ew.wbp;
+    rpw_to_rdy     = ((f_q.rcause == 3'(RC_TLB))  && (f_q.rwait[RWW-1:1] == '0)) ||
+                     ((f_q.rcause == 3'(RC_DC))   && (wake_dc || (f_q.rwait[RWW-1:1] == '0))) ||
+                     (((f_q.rcause == 3'(RC_ADDR)) || (f_q.rcause == 3'(RC_HOLD)) || (f_q.rcause == 3'(RC_DATA))) &&
+                      ew.rdy) ||
+                     ((f_q.rcause == 3'(RC_SBUF)) && sbuf_wake);
     no_l1_spec_p3  = ((l2_ok && (l2_dec.act == L2_RDY) && l2_dec.fb_skip && (l2_dec.cause == RC_TLB)) ||
                       (c3_act.en && !park_b && c3_act.set_no_l1_spec) ||
                       (rs_ok && !rs_hit && (rs_rep != REPLAY_CONFLICT))) ? 1'b1 : f_q.no_l1_spec;
     no_l1_spec_p13 = (rpw_a && (f_q.rcause == 3'(RC_DC)) && fill_hit) ? 1'b0 : no_l1_spec_p3;
   end
 
-  logic [XLEN_BITS-1:0] res_no_rs_w, res_with_rs_w;
-  logic                 raw_no_rs_w;
+  logic [XLEN_BITS-1:39] res_no_rs_hi;
+  logic [XLEN_BITS-1:0]  res_with_rs_w;
+  logic                  raw_no_rs_w;
   always_comb begin
     logic [XLEN_BITS-1:0] res_no_rs;
     logic                 raw_no_rs;
-    st9       = st8;
     rc9       = rc3;
     wt9       = wt3;
     res_no_rs = res_pre;
@@ -399,11 +401,8 @@ module lp_ldq_ent
         3'(RC_TLB), 3'(RC_DC): begin
           if (f_q.rcause == 3'(RC_DC) && wake_dc) wt9 = '0;
           else if (f_q.rwait != '0) wt9 = f_q.rwait - RWW'(1);
-          if (wt9 == '0) st9 = LS_RDY;
         end
         3'(RC_ADDR), 3'(RC_HOLD), 3'(RC_DATA): begin
-          if (ew.rdy) st9 = LS_RDY;
-          if (ew.wbp) st9 = LS_WBP;
           if (ew.rc_set) rc9 = ew.rc;
           if (ew.wt_set) wt9 = ew.wt;
           if (ew.res_set) begin
@@ -411,22 +410,13 @@ module lp_ldq_ent
             raw_no_rs = 1'b1;
           end
         end
-        3'(RC_SBUF): begin
-          if (f_q.blk < SQW'(NWCB)) begin
-            if (wcb_drain_hit_mask[f_q.blk[WCBW-1:0]] || !wcb_valid_q[f_q.blk[WCBW-1:0]]) st9 = LS_RDY;
-          end else begin
-            if ((|wcb_drain_hit_mask) || !(|wcb_valid_q)) st9 = LS_RDY;
-          end
-        end
-        default: st9 = st8;
+        default: ;
       endcase
     end
-    // W5-1 + A1-v2: gate rs_raw_we_nodtlb with (f_q.pa_v || tl_hit) right at FF D-pin to protect non-canonical VA!
     // Cycle-3 WCB cover (c3_act.set_res) beats rs_raw_we_nodtlb on LS_DCW (matches TM dcache2lsu -> s3_pend order).
-    res_no_rs_w   = wbf_ok ? wbf_raw : res_no_rs;
+    res_no_rs_hi  = wbf_ok ? wbf_raw[XLEN_BITS-1:39] : res_no_rs[XLEN_BITS-1:39];
     res_with_rs_w = wbf_ok ? wbf_raw : ((rs_raw_we_nodtlb && !(c3_act.en && c3_act.set_res)) ? rs_raw : res_no_rs);
     raw_no_rs_w   = raw_no_rs;
-    res9          = (f_q.pa_v || tl_hit) ? res_with_rs_w : res_no_rs_w;
     raw9          = (wbf_ok || (rs_raw_we_nodtlb && (f_q.pa_v || tl_hit))) ? 1'b1 : raw_no_rs_w;
     // W10C: pure-FF replay eligibility decoupled from combinational mispred (lp_rp gates take with !flush && !mispred)
     rdy9 = is_rdy_q;
@@ -444,16 +434,67 @@ module lp_ldq_ent
     fb_new_hit      = l2b_resolved ? !l2_dec.fb_false : (ew.rc_set || ew.wbp);
   end
 
-  // ---- registers ----
+  // ---- Track B: Parallel pure-FF st_q partition for st_d + direct boolean is_empty_d / is_wb_d / is_rdy_d ----
+  // Severs false leaks from u_cam, dcl_req_id (rs_ok), and ret_pfx into is_empty_q / wbp_cls_q / is_rdy_q!
   lp_ld_st_t                 st_d;
-  logic                      cur_is_fp;
+  logic                      is_empty_d, is_wb_d, is_rdy_d, cur_is_fp;
   logic [FPRF_WR_BANK_NUM:0] wbp_cls_d;
-  assign st_d      = rp_pick ? LS_PIPE : st9;
   assign cur_is_fp = !f_q.pf && !f_q.ma && (f_q.dest_preg >= PRFW'(FP_TAG_BASE));
+
   always_comb begin
-    // On st_d == LS_WBP, ag_we == 0 and tl_pf == 0 and tl_ma == 0 (guarded by SVA below -> 0 impact on Wall 1 DTLB!)
+    logic dcw_rs_block;
+    dcw_rs_block = rs_v && rs_ep_ok && (!rs_hit || !rs_busy);
+    unique case (st_q)
+      LS_EMPTY: st_d = (!kill && ag_we) ? LS_PIPE : LS_EMPTY;
+      LS_PIPE:  st_d = kill_cur ? LS_EMPTY
+                     : (rs_ok ? (rs_hit ? (rs_busy ? LS_DCW : LS_WB3) : LS_RPW) : st2_pipe);
+      LS_DCW:   st_d = kill_cur ? LS_EMPTY
+                     : (rs_ok_l3 ? LS_WB3
+                     : (park_b ? LS_RPW
+                     : (wbf_ok ? LS_WBP
+                     : (c3_act.en ? c3_act.st : LS_DCW))));
+      LS_RPW:   st_d = kill_cur ? LS_EMPTY
+                     : (c3_rpw_ov ? c3_act.st
+                     : (rpw_to_wbp ? LS_WBP : (rpw_to_rdy ? LS_RDY : LS_RPW)));
+      LS_RDY:   st_d = kill_cur ? LS_EMPTY : (rp_pick ? LS_PIPE : LS_RDY);
+      LS_WBP:   st_d = (kill_cur || wb_go) ? LS_EMPTY : LS_WBP;
+      LS_MMW:   st_d = kill_cur ? LS_EMPTY : (mi_pick ? LS_MMR : LS_MMW);
+      LS_MMR:   st_d = kill_cur ? LS_EMPTY : (mm_go ? LS_WBP : LS_MMR);
+      LS_WB3:   st_d = (kill_cur || wb_go) ? LS_EMPTY : (c3_act.en ? c3_act.st : LS_WB3);
+      default:  st_d = LS_EMPTY;
+    endcase
+
+    // 100% u_cam-free, dcl_req_id-free, ret_pfx-free direct boolean is_empty_d!
+    is_empty_d = is_empty_q ? (kill || !ag_we)
+                            : (kill_cur || ((is_wb_q || (st_q == LS_WB3)) && wb_go));
+
+    // 100% u_cam-free, ret_pfx-free direct boolean is_wb_d (drives wbp_cls_d directly!)
+    unique case (st_q)
+      LS_WBP:  is_wb_d = !kill_cur && !wb_go;
+      LS_MMR:  is_wb_d = !kill_cur && mm_go;
+      LS_PIPE: is_wb_d = !kill_cur && (USE_PRE_L2B_WBP ? (l2b_wbp || l2a_ma_wbp)
+                                                       : (l2_ok && (l2_dec.act == L2_WBP)));
+      LS_DCW:  is_wb_d = !kill_cur && !dcw_rs_block &&
+                         ((c3_act.en && (c3_act.st == LS_WBP)) ||
+                          (wbf_v && wbf_ep_ok && !(c3_act.en && (c3_act.st != LS_DCW))));
+      LS_WB3:  is_wb_d = !kill_cur && !wb_go && c3_act.en && (c3_act.st == LS_WBP);
+      LS_RPW:  is_wb_d = !kill_cur && (c3_rpw_ov ? (c3_act.st == LS_WBP) : rpw_to_wbp);
+      default: is_wb_d = 1'b0;
+    endcase
+
+    // 100% u_cam-free direct boolean is_rdy_d!
+    unique case (st_q)
+      LS_RDY:  is_rdy_d = !kill_cur && !rp_pick;
+      LS_PIPE: is_rdy_d = !kill_cur && (USE_PRE_L2B_WBP ? l2b_rdy : (l2_ok && (l2_dec.act == L2_RDY)));
+      LS_DCW:  is_rdy_d = !kill_cur && !dcw_rs_block && c3_act.en && (c3_act.st == LS_RDY);
+      LS_WB3:  is_rdy_d = !kill_cur && !wb_go && c3_act.en && (c3_act.st == LS_RDY);
+      LS_RPW:  is_rdy_d = !kill_cur && (c3_rpw_ov ? (c3_act.st == LS_RDY) : rpw_to_rdy);
+      default: is_rdy_d = 1'b0;
+    endcase
+
+    // On is_wb_d == 1, ag_we == 0 and tl_pf == 0 and tl_ma == 0 (guarded by SVA below -> 0 impact on DTLB!)
     wbp_cls_d = '0;
-    if (st_d == LS_WBP) begin
+    if (is_wb_d) begin
       if (cur_is_fp) wbp_cls_d[{1'b0, f_q.dest_preg[1:0]}] = 1'b1;
       else           wbp_cls_d[FPRF_WR_BANK_NUM]           = 1'b1;
     end
@@ -469,9 +510,9 @@ module lp_ldq_ent
       wbp_cls_q  <= '0;
     end else begin
       st_q       <= st_d;
-      is_empty_q <= (st_d == LS_EMPTY);
-      is_wb_q    <= (st_d == LS_WBP);
-      is_rdy_q   <= (st_d == LS_RDY);
+      is_empty_q <= is_empty_d;
+      is_wb_q    <= is_wb_d;
+      is_rdy_q   <= is_rdy_d;
       wbp_cls_q  <= wbp_cls_d;
     end
   end
@@ -480,6 +521,20 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (is_empty_q == (st_q == LS_EMPTY)) && (is_wb_q == (st_q == LS_WBP)) && (is_rdy_q == (st_q == LS_RDY)))
     else $error("[lp_ldq_ent] state shadow FF mismatch");
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (is_empty_d == (st_d == LS_EMPTY)) && (is_wb_d == (st_d == LS_WBP)) && (is_rdy_d == (st_d == LS_RDY)))
+    else $error("[lp_ldq_ent] Track B direct boolean next-state mismatch vs st_d=%0d", st_d);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(c3_act.en && (c3_act.st == LS_EMPTY)) &&
+    (!ag_we || (st_q == LS_EMPTY)) &&
+    (!wb_go || ((st_q == LS_WBP) || (st_q == LS_WB3))) &&
+    (!mi_pick || (st_q == LS_MMW)) &&
+    (!rp_pick || (st_q == LS_RDY)) &&
+    (!(tl_pf || tl_ma) || !f_q.pa_v) &&
+    (!PRE_MATCHED_EP || ((!rs_v || (f_q.epoch == rs_ep)) &&
+                         (!wbf_v || (f_q.epoch == wbf_ep)) &&
+                         (!l2_v || (f_q.epoch == l2_ep)))))
+    else $error("[lp_ldq_ent] Track B state-partition / epoch-match invariant violated");
   assert property (@(posedge clk) disable iff (!rst_n)
     (st_d == LS_WBP) |-> (!ag_we && (!tl_pf || f_q.pf) && (!tl_ma || f_q.ma)))
     else $error("[lp_ldq_ent] W10-T2 st_d==LS_WBP collided with ag_we/new tl_pf/new tl_ma");
@@ -492,8 +547,10 @@ module lp_ldq_ent
     else $error("[lp_ldq_ent] W10-T2 wbp_cls_q=%b mismatch (is_wb=%b fp=%b bank=%0d)",
                 wbp_cls_q, is_wb_q, cur_is_fp, f_q.dest_preg[1:0]);
   assert property (@(posedge clk) disable iff (!rst_n)
-    USE_PRE_L2B_WBP |-> ((l2b_wbp && (st1 == LS_PIPE)) == (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))))
-    else $error("[lp_ldq_ent] W10-T2 l2b_wbp mismatch vs l2_ok&&l2_is_b&&L2_WBP");
+    USE_PRE_L2B_WBP |-> (((l2b_wbp && (st_q == LS_PIPE)) == (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))) &&
+                         ((l2a_ma_wbp && (st_q == LS_PIPE)) == (l2_ok && !l2_is_b && (l2_dec.act == L2_WBP))) &&
+                         ((l2b_rdy && (st_q == LS_PIPE)) == (l2_ok && (l2_dec.act == L2_RDY)))))
+    else $error("[lp_ldq_ent] Track B decoupled l2b_wbp/l2a_ma_wbp/l2b_rdy mismatch");
   // W5-1 guards: decoupled rs_raw_we never hits mm_go/rpw_a, never clobbers PF VA, and l2a WBD/WBP always has ma
   assert property (@(posedge clk) disable iff (!rst_n)
     !(rs_raw_we_nodtlb && (mm_go && st_q == LS_MMR)) && !(rs_raw_we_nodtlb && rpw_a))
@@ -510,7 +567,7 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (rs_ok && rs_hit && rs_busy && f_q.pf) |-> !rs_raw_we_nodtlb)
     else $error("[lp_ldq_ent] pf_rs clobbered f_q.result st=%0d st2=%0d ep=%0d rs_ep=%0d",
-                st_q, st2, f_q.epoch, rs_ep);
+                st_q, st2_pipe, f_q.epoch, rs_ep);
   assert property (@(posedge clk) disable iff (!rst_n)
     !((st_q == LS_WBP || st_q == LS_WB3) && f_q.res_raw && (f_q.pf || f_q.ma)))
     else $error("[lp_ldq_ent] res_raw set on faulting WB entry");
@@ -544,22 +601,27 @@ module lp_ldq_ent
   end
   assert property (@(posedge clk) disable iff (!rst_n)
     (tl_hit && !tl_pa_ovf) |->
-      ((pf_va[XLEN_BITS-1:39] == {25{pf_va[38]}}) && (tl_pa_lo_sva == pf_va[11:0])))
+      ((ent_vaddr[XLEN_BITS-1:39] == {25{ent_vaddr[38]}}) && (tl_pa_lo_sva == ent_vaddr[11:0])))
     else $error("[lp_ldq_ent] F6 invariant violated on tl_hit: va=%h pa=%h ovf=%b",
-                pf_va, {tl_pa_hi, tl_pa_lo_sva}, tl_pa_ovf);
+                ent_vaddr, {tl_pa_hi, tl_pa_lo_sva}, tl_pa_ovf);
   assert property (@(posedge clk) disable iff (!rst_n)
     (tl_hit && tl_pa_ovf) |-> (tl_mmio && ({tl_pa_hi, tl_pa_lo_sva} == PA_BITS'(32'h7fff_ffff))))
     else $error("[lp_ldq_ent] pa_ovf=1 without clamped PA: va=%h pa=%h mmio=%b",
-                pf_va, {tl_pa_hi, tl_pa_lo_sva}, tl_mmio);
+                ent_vaddr, {tl_pa_hi, tl_pa_lo_sva}, tl_mmio);
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot0(tl_tgt))
     else $error("[lp_ldq_ent] tl_tgt not onehot0: %b", tl_tgt);
 `endif
 
-  // W6A: decouple tl_pf as a single clean 2:1 mux at f_q.result/D (same-cycle ag_we && tl_pf uses ag_s.vaddr)
-  logic [XLEN_BITS-1:0] res_no_pf, pf_va;
-  assign res_no_pf = ag_we ? {ag_s.vaddr[XLEN_BITS-1:39], 39'd0} : res9;
-  assign pf_va     = ag_we ? ag_s.vaddr : ent_vaddr;
+  // Track B: Split f_q.result D-pin so late DTLB drives ONLY a single 2:1 mux per slice:
+  //   - [63:39] protected by tl_hit only (on tl_pf/tl_ma, !f_q.pa_v holds so res_no_rs_w[63:39] === ent_vaddr[63:39]!)
+  //   - [38:0]  folds pure-FF tl_ma before D-pin, gated by tl_pf only (never needs tl_hit!)
+  logic [XLEN_BITS-1:39] res_hi_no_tl;
+  logic [38:0]           res_lo_no_pf;
+  assign res_hi_no_tl = ag_we ? ag_s.vaddr[XLEN_BITS-1:39]
+                              : (f_q.pa_v ? res_with_rs_w[XLEN_BITS-1:39] : res_no_rs_hi);
+  assign res_lo_no_pf = tl_ma ? {va_hi_q, off_q}
+                              : (ag_we ? 39'd0 : res_with_rs_w[38:0]);
 
   always_ff @(posedge clk) begin
     f_q.epoch <= epoch_nx;
@@ -615,7 +677,8 @@ module lp_ldq_ent
       pa_ovf_q  <= tl_pa_ovf;
       f_q.mmio  <= tl_mmio;
     end
-    f_q.result <= (tl_pf || tl_ma) ? pf_va : res_no_pf;
+    f_q.result[XLEN_BITS-1:39] <= tl_hit ? res_with_rs_w[XLEN_BITS-1:39] : res_hi_no_tl;
+    f_q.result[38:0]           <= tl_pf  ? {va_hi_q, off_q}              : res_lo_no_pf;
     if (tl_pf) begin
       f_q.pf      <= 1'b1;
       f_q.res_raw <= 1'b0;

@@ -10,7 +10,9 @@ module lp_l2
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::replay_wait;
-(
+#(
+  parameter bit USE_PRE_SQ_HASH = 1'b0
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  lp_pl12_t            pl12 [NLD],
@@ -23,6 +25,15 @@ module lp_l2
   input  logic [LQ-1:0]       pipe_st,
   input  logic [EPW-1:0]      ldq_ep [LQ],
   input  lp_stq_t             sq [SQ],
+`ifdef VERILATOR
+  input  logic [S3A_PPN_HW-1:0]  sq_ppn_h_in  [SQ] = '{default: '0},
+  input  logic [S3A_PPN_HW-1:0]  sq_va_h6_in  [SQ] = '{default: '0},
+  input  logic [S3A_PPN_H5W-1:0] sq_ppn_h5_in [SQ] = '{default: '0},
+`else
+  input  logic [S3A_PPN_HW-1:0]  sq_ppn_h_in  [SQ],
+  input  logic [S3A_PPN_HW-1:0]  sq_va_h6_in  [SQ],
+  input  logic [S3A_PPN_H5W-1:0] sq_ppn_h5_in [SQ],
+`endif
   input  logic [SQW-1:0]      head_q,
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                head_flag_q,
@@ -56,15 +67,28 @@ module lp_l2
   } lp_pl2b_int_t;
   lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
 
-  // Shared 6b PPN, 6b VA, and 5b PPN-synonym hashes over all 64 STQ entries (shared across all NLD lp_cam ports)
+  // Shared 6b PPN, 6b VA, and 5b PPN-synonym hashes over all 64 STQ entries (0-gate pure-FF when USE_PRE_SQ_HASH=1)
   logic [S3A_PPN_HW-1:0]  sq_ppn_h  [SQ];
   logic [S3A_PPN_HW-1:0]  sq_va_h6  [SQ];
   logic [S3A_PPN_H5W-1:0] sq_ppn_h5 [SQ];
-  always_comb begin
-    for (int j = 0; j < SQ; j++) begin
-      sq_ppn_h[j]  = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
-      sq_va_h6[j]  = s3a_ppn_h6(sq[j].vaddr[PA_BITS-1:12]);
-      sq_ppn_h5[j] = s3a_ppn_h5(sq[j].paddr[PA_BITS-1:12]);
+  if (USE_PRE_SQ_HASH) begin : g_pre_sq_h
+    always_comb begin
+      for (int j = 0; j < SQ; j++) begin
+        sq_ppn_h[j]  = sq_ppn_h_in[j];
+        sq_va_h6[j]  = sq_va_h6_in[j];
+        sq_ppn_h5[j] = sq_ppn_h5_in[j];
+      end
+    end
+  end else begin : g_comb_sq_h
+    logic unused_sq_h;
+    always_comb begin
+      unused_sq_h = 1'b0;
+      for (int j = 0; j < SQ; j++) begin
+        unused_sq_h  = unused_sq_h ^ (^sq_ppn_h_in[j]) ^ (^sq_va_h6_in[j]) ^ (^sq_ppn_h5_in[j]);
+        sq_ppn_h[j]  = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
+        sq_va_h6[j]  = s3a_ppn_h6(sq[j].vaddr[PA_BITS-1:12]);
+        sq_ppn_h5[j] = s3a_ppn_h5(sq[j].paddr[PA_BITS-1:12]);
+      end
     end
   end
 
@@ -118,7 +142,7 @@ module lp_l2
       s1_ls1 = (s_paddr[11:3] == pl2b_o[p].paddr_m1[8:0]) && (pl2b_o[p].paddr[11:3] != 9'd0);
       s1_c0  = |(lb8 & sb15[7:0]);
       s1_cm  = |(lb8[6:0] & sb15[14:8]);
-      s1_heq = (s3a_ppn_h6(s_paddr[PA_BITS-1:12]) == s3a_ppn_h6(pl2b_o[p].paddr[PA_BITS-1:12]));
+      s1_heq = (sq_ppn_h[pl2b_o[p].cand] == s3a_ppn_h6(pl2b_o[p].paddr[PA_BITS-1:12]));
       l2b_s1_ovl   = (s1_eq0 && s1_c0 && s1_heq) || (s1_ls1 && s1_cm);
       l2b_ppn_hold = alive_w[pl2b_o[p].cand] && !s_supp && s_va && s_pa && l2b_s1_ovl;
     end
@@ -183,9 +207,9 @@ module lp_l2
     lp_cam u_cam (
       .voff(pl12[p].vaddr[11:0]), .func3(pl12[p].func3),
       .ld_pa_v(pl12[p].pa_v),
-      .l_ppn_h(s3a_ppn_h6(pl12[p].paddr_reg[PA_BITS-1:12])),
-      .l_va_h6(s3a_ppn_h6(pl12[p].vaddr[PA_BITS-1:12])),
-      .paddr_m1_lo(pl12[p].vaddr[11:3] - 9'd1),
+      .l_ppn_h(USE_PRE_SQ_HASH ? pl12[p].l_ppn_h : s3a_ppn_h6(pl12[p].paddr_reg[PA_BITS-1:12])),
+      .l_va_h6(USE_PRE_SQ_HASH ? pl12[p].l_va_h6 : s3a_ppn_h6(pl12[p].vaddr[PA_BITS-1:12])),
+      .paddr_m1_lo(USE_PRE_SQ_HASH ? pl12[p].voff_m1 : (pl12[p].vaddr[11:3] - 9'd1)),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
       .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w),
       .sq(sq), .sq_ppn_h(sq_ppn_h), .sq_va_h6(sq_va_h6), .sq_ppn_h5(sq_ppn_h5),

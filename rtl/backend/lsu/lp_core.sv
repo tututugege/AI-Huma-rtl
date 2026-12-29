@@ -165,6 +165,9 @@ module lp_core
   // ------------------------------------------------------------------ registers outside the queues
   lp_pl12_t        pl12_q [NLD];
   lp_ps12_t        ps12_q [NST];
+  logic [LSU_AGU_COUNT-1:0] c2_lsu_v_q, c2_lsu_st_q;
+  logic [XLEN_BITS-1:0]     c2_lsu_va_q  [LSU_AGU_COUNT];
+  logic [5:0]               c2_lsu_idx_q [LSU_AGU_COUNT];
   logic [NRP-1:0]  rp_v_q;
   logic [LQW-1:0]  rp_ldq_q [NRP];
   logic            srp_v_q;
@@ -204,6 +207,9 @@ module lp_core
   logic [SQ-1:0]   trp_v, d_elig, sd_acc;
   lp_sta_info_t    vw [SQ];
   logic [NST-1:0]  sa_acc;
+  logic [S3A_PPN_HW-1:0]  sq_ppn_h  [SQ];
+  logic [S3A_PPN_HW-1:0]  sq_va_h6  [SQ];
+  logic [S3A_PPN_H5W-1:0] sq_ppn_h5 [SQ];
   // Micro-WCB pure-FF views & events
   logic [WCB_ENQ_W-1:0]   wcb_enq_pop;
   logic [NWCB-1:0]        wcb_valid;
@@ -252,7 +258,7 @@ module lp_core
   logic [PA_ADJ_W-1:0] l2_paddr_p1 [NLD], l2_paddr_m1 [NLD];
   logic [XLEN_BITS-1:0]     fwd_data [NLD];
   logic [NLD-1:0][XLEN_BITS-1:0] fwd_data_p;
-  logic [NLD-1:0]  wbd_l2a, wbd_l2b, wbd_l2b_ep, wbd_l2, rs_dir_raw, wbd_v, wbd_hasdata, wbd_raw;
+  logic [NLD-1:0]  wbd_l2a, wbd_l2b, wbd_l2b_ep, wbd_l2, l2a_ma_wbp, rs_dir_raw, wbd_v, wbd_hasdata, wbd_raw;
   logic [NLD-1:0]  wbd_from_dc, wbd_fp_defer, wbd_pf, wbd_pa_v, wbd_mmio, wbd_syn_nopa, cam_syn_nopa;
   logic [LQ-1:0]   wbd_idx_oh [NLD];
   logic [PA_BITS-1:0] wbd_paddr [NLD];
@@ -275,10 +281,11 @@ module lp_core
     for (int p = 0; p < NLD; p++) fwd_data_p[p] = fwd_data[p];
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) fpu_due_now_p[b] = fpu_due_now_bank[b];
   end
-  lp_l2 u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q),
+  lp_l2 #(.USE_PRE_SQ_HASH(1'b1)) u_l2 (.clk(clk), .rst_n(rst_n), .pl12(pl12_q),
               .l2_tlb(l2_tlb), .l2_mmio(l2_mmio), .l2_paddr(l2_paddr),
               .l2_paddr_p1(l2_paddr_p1), .l2_paddr_m1(l2_paddr_m1),
               .pipe_st(pipe_st), .ldq_ep(ldq_ep), .sq(sq),
+              .sq_ppn_h_in(sq_ppn_h), .sq_va_h6_in(sq_va_h6), .sq_ppn_h5_in(sq_ppn_h5),
               .head_q(head_q), .head_ge_q(head_ge_q), .head_flag_q(head_flag_q), .alive_w(alive_w),
               .can_spec(can_spec),
               .pl2b_o(pl2b_q), .cam_en(cam_en), .cam_unk(cam_unk),
@@ -359,25 +366,23 @@ module lp_core
       wbd_l2a_raw[p] = pl12_q[p].v && pl12_q[p].ma &&
                        pipe_st[pl12_q[p].ldq] && (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
       wbd_l2a[p]     = wbd_l2a_raw[p] && !wbd_l2b_ep[p];
+      l2a_ma_wbp[p]  = pl12_q[p].v && pl12_q[p].ma && wbd_l2b_ep[p];
       l2a_dec_eff[p] = l2a_dec[p];
       if (wbd_l2a[p]) l2a_dec_eff[p].act = L2_WBD;
       wbd_l2[p]      = wbd_l2b_ep[p] || wbd_l2a_raw[p];
     end
 
     // Pass 2 (parallel across banks 0..3): DCache Track-1 fast utag HIT completions (ZERO DTLB!)
+    // Track B: DCache S1->S2 load ports are strictly 1-to-1 (q == p, SVA-guarded) + pure-FF l2_alive[p]!
     for (int p = 0; p < NLD; p++) begin
-      logic rs_l2a_dcw, rs_in_range;
-      rs_in_range = (dcl_req_id[p][LMW-1:0] < LMW'(LQ));
-      rs_idx[p]   = dcl_req_id[p][LQW-1:0];
-      rs_l2a_dcw  = 1'b0;
-      for (int q = 0; q < NLD; q++) begin
-        if (pl12_q[q].v && (pl12_q[q].ldq == rs_idx[p]) &&
-            (pl12_q[q].epoch == dcl_req_id[p][LMW +: EPW]) && (l2a_dec[q].act == L2_DCW)) begin
-          rs_l2a_dcw = 1'b1;
-        end
-      end
+      logic rs_in_range, rs_pl12_same, rs_l2a_dcw;
+      rs_in_range  = (dcl_req_id[p][LMW-1:0] < LMW'(LQ));
+      rs_idx[p]    = dcl_req_id[p][LQW-1:0];
+      rs_pl12_same = l2_alive[p] && (pl12_q[p].ldq == rs_idx[p]) &&
+                     (pl12_q[p].epoch == dcl_req_id[p][LMW +: EPW]);
+      rs_l2a_dcw   = rs_pl12_same && (l2a_dec[p].act == L2_DCW);
       rs_dir_raw[p] = dcl_valid[p] && !dcl_req_id[p][31] && rs_in_range &&
-                      (dcw_st[rs_idx[p]] || (pipe_st[rs_idx[p]] && rs_l2a_dcw)) &&
+                      (dcw_st[rs_idx[p]] || rs_l2a_dcw) &&
                       (dcl_req_id[p][LMW +: EPW] == ldq_q[rs_idx[p]].epoch) &&
                       dcl_replay[p] == REPLAY_HIT && !wbd_l2[p];
       rs_is_fp[p]   = !ldq_q[rs_idx[p]].pf && !ldq_q[rs_idx[p]].ma &&
@@ -428,29 +433,17 @@ module lp_core
       wbd_idx_oh[p]   = LQ'(1) << wbd_idx[p];
       wbd_bmask8[p]   = byte_mask8(ldq_q[rs_idx[p]].vaddr[2:0], ldq_q[rs_idx[p]].func3);
       begin
-        logic [NLD-1:0]     rs_pl12_hit;
-        logic               rs_tl_hit, rs_tl_pf, rs_tl_mmio;
-        logic [PA_BITS-1:0] rs_tl_pa;
-        rs_pl12_hit = '0;
-        rs_tl_hit   = 1'b0;
-        rs_tl_pf    = 1'b0;
-        rs_tl_mmio  = 1'b0;
-        rs_tl_pa    = '0;
-        for (int q = 0; q < NLD; q++) begin
-          rs_pl12_hit[q] = pl12_q[q].v && pipe_st[rs_idx[p]] &&
-                           (pl12_q[q].ldq == rs_idx[p]) &&
-                           (pl12_q[q].epoch == dcl_req_id[p][LMW +: EPW]);
-          if (rs_pl12_hit[q]) begin
-            rs_tl_hit  = rs_tl_hit  || tl_l[q].hit;
-            rs_tl_pf   = rs_tl_pf   || tl_l[q].pf;
-            rs_tl_mmio = rs_tl_mmio || (tl_l[q].hit && tl_l[q].mmio);
-            rs_tl_pa   = rs_tl_pa   | ({PA_BITS{tl_l[q].hit}} & tl_l[q].paddr);
-          end
-        end
-        wbd_pf[p]    = ldq_q[rs_idx[p]].pf   || rs_tl_pf;
-        wbd_pa_v[p]  = ldq_q[rs_idx[p]].pa_v || rs_tl_hit;
-        wbd_mmio[p]  = rs_tl_hit ? rs_tl_mmio : ldq_q[rs_idx[p]].mmio;
-        wbd_paddr[p] = rs_tl_hit ? rs_tl_pa   : ldq_q[rs_idx[p]].paddr;
+        logic rs_pl12_hit_p, rs_tl_hit, rs_tl_pf, rs_tl_mmio;
+        // Track B: direct q == p match on pure-FF l2_alive[p] (cuts 24:1 pipe_st & 4-way loop off dcl_req_id!)
+        rs_pl12_hit_p = l2_alive[p] && (pl12_q[p].ldq == rs_idx[p]) &&
+                        (pl12_q[p].epoch == dcl_req_id[p][LMW +: EPW]);
+        rs_tl_hit     = rs_pl12_hit_p && tl_l[p].hit;
+        rs_tl_pf      = rs_pl12_hit_p && tl_l[p].pf;
+        rs_tl_mmio    = rs_tl_hit && tl_l[p].mmio;
+        wbd_pf[p]     = ldq_q[rs_idx[p]].pf   || rs_tl_pf;
+        wbd_pa_v[p]   = ldq_q[rs_idx[p]].pa_v || rs_tl_hit;
+        wbd_mmio[p]   = rs_tl_hit ? rs_tl_mmio   : ldq_q[rs_idx[p]].mmio;
+        wbd_paddr[p]  = rs_tl_hit ? tl_l[p].paddr : ldq_q[rs_idx[p]].paddr;
       end
       // Track L2a -> L3 / s3_pend Sv39 synonym masks (ZERO DTLB!)
       l2a_live_p    = pl12_q[p].v && pipe_st[pl12_q[p].ldq] && (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
@@ -920,7 +913,7 @@ module lp_core
     srp_ok  = srp_v_q;
   end
 
-  lp_l1 #(.USE_PRE_RP_RANK(1'b1)) u_l1 (
+  lp_l1 #(.USE_PRE_RP_RANK(1'b1), .USE_PRE_C2_DTLB(1'b1)) u_l1 (
     .clk(clk), .rst_n(rst_n), .eff_asid(eff_asid),
     .ag(agl), .ag_acc(ag_acc), .ag_kill(ag_kill), .ag_rq(ag_rq), .ag_epoch(ag_epoch),
     .ag_ss_v(ag_ss_v), .ag_ssid(ag_ssid), .ag_pc8(ag_pc8), .ag_mdp(ag_mdp),
@@ -931,6 +924,8 @@ module lp_core
     .srp_v(srp_v_q), .srp_stq(srp_stq_q), .srp_ok(srp_ok),
     .amo_want_dcl0(amo_want_dcl0),
     .pl12(pl12_q), .l2_alive(l2_alive), .ps12(ps12_q), .s2_alive(s2_alive),
+    .c2_lsu_v_in(c2_lsu_v_q), .c2_lsu_va_in(c2_lsu_va_q),
+    .c2_lsu_idx_in(c2_lsu_idx_q), .c2_lsu_st_in(c2_lsu_st_q),
     .mmu_valid(mmu_valid), .mmu_paddr(mmu_paddr), .mmu_paddr_p1(mmu_paddr_p1), .mmu_paddr_m1(mmu_paddr_m1),
     .mmu_mmio(mmu_mmio), .mmu_pa_ovf(mmu_pa_ovf), .mmu_result(mmu_result), .mmu_entry(mmu_entry),
     .mmu_req_valid(mmu_req_valid), .mmu_req_vaddr(mmu_req_vaddr), .mmu_req_idx(mmu_req_idx),
@@ -1040,7 +1035,9 @@ module lp_core
     .dcl_req_pa_known(l1b_dcl_req_pa_known), .dcl_req_addr(l1b_dcl_req_addr),
     .dcl_req_id_o(l1b_dcl_req_id_o),
     .dcl_req_utag(l1b_dcl_req_utag), .dcl_req_utag_v(l1b_dcl_req_utag_v), .dcl_req_utag_byp(l1b_dcl_req_utag_byp),
-    .pl12_q(pl12_q), .ps12_q(ps12_q)
+    .pl12_q(pl12_q), .ps12_q(ps12_q),
+    .c2_lsu_v_q(c2_lsu_v_q), .c2_lsu_va_q(c2_lsu_va_q),
+    .c2_lsu_idx_q(c2_lsu_idx_q), .c2_lsu_st_q(c2_lsu_st_q)
   );
 
   // Port 0 shares idle DCache load slot with 1-entry Post-STQ lp_amo engine (pure-FF amo_dc_fire mux)
@@ -1081,6 +1078,8 @@ module lp_core
       sta_info[k]          = vw[s1_stq[k]];
       sta_info[k].v        = s1_v[k] && !s1_replay[k];
       sta_info[k].stq      = s1_stq[k];
+      sta_info[k].voff_p1  = vw[s1_stq[k]].voff[11:3] + 9'd1;
+      sta_info[k].voff_m1  = vw[s1_stq[k]].voff[11:3] - 9'd1;
       sta_info[k].paddr_p1 = PA_ADJ_W'(1);
       sta_info[k].paddr_m1 = {PA_ADJ_W{1'b1}};
       if (sta_info[k].v) ev_sta[s1_stq[k]] = 1'b1;
@@ -1089,6 +1088,8 @@ module lp_core
       sta_info[NST + k]          = vw[ps12_q[k].stq];
       sta_info[NST + k].v        = s2_alive[k] && (tl_s[k].hit || tl_s[k].pf || tl_s[k].ma);
       sta_info[NST + k].stq      = ps12_q[k].stq;
+      sta_info[NST + k].voff_p1  = vw[ps12_q[k].stq].voff[11:3] + 9'd1;
+      sta_info[NST + k].voff_m1  = vw[ps12_q[k].stq].voff[11:3] - 9'd1;
       sta_info[NST + k].pa_v     = tl_s[k].hit ? 1'b1          : vw[ps12_q[k].stq].pa_v;
       sta_info[NST + k].paddr    = tl_s[k].hit ? tl_s[k].paddr : vw[ps12_q[k].stq].paddr;
       sta_info[NST + k].paddr_p1 = tl_s[k].hit ? tl_s_p1[k]    : PA_ADJ_W'(1);
@@ -1186,7 +1187,8 @@ module lp_core
     .dr_mmio(dr_mmio), .srp_take(srp_take),
     .amo_stq_mask(amo_stq_mask), .amo_stq_wr_v(amo_stq_wr_v), .amo_stq_wr_data(amo_stq_wr_data),
     .sq(sq), .sq_nc(sq_nc), .vw(vw), .trp_v(trp_v),
-    .d_elig(d_elig), .sd_acc(sd_acc), .sa_acc(sa_acc));
+    .d_elig(d_elig), .sd_acc(sd_acc), .sa_acc(sa_acc),
+    .sq_ppn_h(sq_ppn_h), .sq_va_h6(sq_va_h6), .sq_ppn_h5(sq_ppn_h5));
 
   logic [SQ-1:0] stq_va_v, stq_data_v, stq_sc_ok;
   always_comb begin
@@ -1201,7 +1203,8 @@ module lp_core
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
     .mm_go(resp_fire && unc_is_load_q && !unc_is_amo_q), .mm_idx(unc_idx_q[LQW-1:0]), .mm_data(periph_rdata),
-    .pl12(pl12_q), .l2a_dec(l2a_dec_eff), .pl2b(pl2b_q), .l2b_dec(l2b_dec_eff), .l2b_fwd_data(fwd_data_p),
+    .pl12(pl12_q), .l2a_dec(l2a_dec_eff), .pl2b(pl2b_q), .l2b_dec(l2b_dec_eff),
+    .l2b_fwd_data(fwd_data_p), .l2a_ma_wbp(l2a_ma_wbp),
     .dcl_valid(dcl_valid), .dcl_req_id(dcl_req_id), .dcl_data(dcl_data),
     .dcl_replay(dcl_replay), .c3_act(c3_act),
     .dcl_wbf_valid(dcl_wbf_valid), .dcl_wbf_req_id(dcl_wbf_req_id), .dcl_wbf_data(dcl_wbf_data),
@@ -1368,6 +1371,21 @@ module lp_core
       wbd_l2b[p] |-> (!ldq_q[pl2b_q[p].ldq].pf && !ldq_q[pl2b_q[p].ldq].ma &&
                       (pl2b_dest_q[p] == ldq_q[pl2b_q[p].ldq].dest_preg)))
       else $error("[lp_core] T2 pl2b_dest_q[%0d] mismatch vs ldq_q", p);
+    for (genvar q = 0; q < NLD; q++) begin : g_dcl_port_sva
+      if (q != p) begin : g_neq
+        assert property (@(posedge clk) disable iff (!rst_n)
+          !(dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] < LMW'(LQ)) &&
+            pl12_q[q].v && pipe_st[dcl_req_id[p][LQW-1:0]] &&
+            (pl12_q[q].ldq == dcl_req_id[p][LQW-1:0]) &&
+            (pl12_q[q].epoch == dcl_req_id[p][LMW +: EPW])))
+          else $error("[lp_core] Track B cross-port DCache S2 hit: dcl[%0d] matched pl12[%0d]!", p, q);
+      end
+    end
+  end
+  for (genvar k = 0; k < NST; k++) begin : g_sta_c1_sva
+    assert property (@(posedge clk) disable iff (!rst_n)
+      sta_info_q[k].v |-> !sta_info_q[k].pa_v)
+      else $error("[lp_core] Track B C1 sta_info_q[%0d] unexpectedly had pa_v=1!", k);
   end
   assert property (@(posedge clk) disable iff (!rst_n) (trp_v & ev_ret) == '0);
   // W7-B2 invariant: STA broadcast (ev_sta_w) fires >=2 cycles before commit/WCB retire (ev_ret)
