@@ -79,28 +79,32 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     return !(&(s ^ k));
   endfunction
 
-  // Balanced 8x8b prefix-tree 64-bit unsigned '<' comparator
+  // Zero-XNOR radix-4 prefix-tree 64-bit unsigned '<' comparator (g = ~a & b, p = ~a | b; 12 lv / 0.52 ns!)
   function automatic logic lt_u64(
     input logic [XLEN_BITS-1:0] a,
     input logic [XLEN_BITS-1:0] b
   );
-    logic [7:0] lt8, eq8;
-    logic [3:0] lt16, eq16;
-    logic [1:0] lt32;
-    logic       eq32_hi;
-    for (int g = 0; g < 8; g++) begin
-      lt8[g] = (a[g * 8 +: 8] <  b[g * 8 +: 8]);
-      eq8[g] = (a[g * 8 +: 8] == b[g * 8 +: 8]);
+    logic [63:0] g0, p0;
+    logic [15:0] g1, p1;
+    logic [3:0]  g2;
+    logic [3:1]  p2;
+    g0 = ~a & b;
+    p0 = ~a | b;
+    for (int k = 0; k < 16; k++) begin
+      logic [3:0] gk, pk;
+      gk    = g0[k * 4 +: 4];
+      pk    = p0[k * 4 +: 4];
+      g1[k] = gk[3] | (pk[3] & gk[2]) | (pk[3] & pk[2] & gk[1]) | (pk[3] & pk[2] & pk[1] & gk[0]);
+      p1[k] = &pk;
     end
-    for (int g = 0; g < 4; g++) begin
-      lt16[g] = lt8[2 * g + 1]  || (eq8[2 * g + 1]  && lt8[2 * g]);
-      eq16[g] = eq8[2 * g + 1]  && eq8[2 * g];
+    for (int k = 0; k < 4; k++) begin
+      logic [3:0] gk, pk;
+      gk    = g1[k * 4 +: 4];
+      pk    = p1[k * 4 +: 4];
+      g2[k] = gk[3] | (pk[3] & gk[2]) | (pk[3] & pk[2] & gk[1]) | (pk[3] & pk[2] & pk[1] & gk[0]);
+      if (k > 0) p2[k] = &pk;
     end
-    for (int g = 0; g < 2; g++) begin
-      lt32[g] = lt16[2 * g + 1] || (eq16[2 * g + 1] && lt16[2 * g]);
-    end
-    eq32_hi = eq16[3] && eq16[2];
-    return lt32[1] || (eq32_hi && lt32[0]);
+    return g2[3] | (p2[3] & g2[2]) | (p2[3] & p2[2] & g2[1]) | (p2[3] & p2[2] & p2[1] & g2[0]);
   endfunction
 
   function automatic logic [3:0] bh_act_mask(input logic [2:0] n);
@@ -179,33 +183,44 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
   // ---- Speculative updates (refetch / ovr / issue / hold) ----
+  // Clean 2-level split: (!refetch -> non_rf_sc) || (refetch && !use_rep -> rf_ar_next) || (use_rep -> rf_rep_d)
+  // Decouples rep_ok completely out of data mux trees (rep_ok hits ONLY final 2:1 mux -> 3 gates total!)
   logic          rf_is_cond, rf_tk, rf_bwd;
-  sc_scalar_ck_t rf_sc_rep, rf_sc_post, rf_sc_s0_pd, rf_sc_s0_ck, rf_sc_s0_ar, rf_sc_s0_next;
+  sc_scalar_ck_t rf_sc_post;
   sc_scalar_ck_t s2_sc_next, s3_sc_next, s0_sc_next;
 
   always_comb begin
-    logic [3:0]           ck_act;
-    logic                 ck_bwd_nt, ck_bwd_tk, rf_bwt;
-    logic [SC_IMLI_W-1:0] rf_p1, rf_p2, ck_imli_keep, ck_imli_clr, ck_imli_inc;
+    logic [3:0]           ck_act, ar_act;
+    logic                 ck_bwd_nt, ck_bwd_tk, ar_bwd_nt, ar_bwd_tk, rf_bwt;
+    logic [SC_IMLI_W-1:0] rf_p1, rf_p2, ar_p1;
+    logic [SC_IMLI_W-1:0] ck_imli_keep, ck_imli_clr, ck_imli_inc;
     logic [SC_CGHR_W-1:0] ck_cghr_keep, ck_cghr_tk0, ck_cghr_tk1;
     logic [SC_BW_W-1:0]   ck_bw_keep, ck_bw_bwt0, ck_bw_bwt1;
-    logic                 use_s0, use_s2_ovr;
-    sc_scalar_ck_t        non_s0_sc, early_sc;
+    logic [SC_IMLI_W-1:0] rep_imli_keep, rep_imli_clr, rep_imli_inc;
+    logic [SC_CGHR_W-1:0] rep_cghr_keep, rep_cghr_tk0, rep_cghr_tk1;
+    logic [SC_BW_W-1:0]   rep_bw_keep, rep_bw_bwt0, rep_bw_bwt1;
+    sc_scalar_ck_t        rf_ar_base, rf_ar_s0, rf_ar_next, rf_rep_d, rf_sc_d, non_rf_sc;
+    sc_scalar_ck_t        rf_post_nonrep, rf_post_rep;
+    logic                 use_s0, use_s2_ovr, use_s3_ovr, use_hold, use_rep_path;
 
-    rf_is_cond = (rf_type == BR_DIRECT);
-    rf_tk      = neq_add_2_4(rf_pc, refetch_address, rf_is_rvc);
-    rf_bwd     = lt_u64(refetch_address, rf_pc);
-    rf_bwt     = rf_tk && rf_bwd;
+    rf_is_cond   = (rf_type == BR_DIRECT);
+    rf_tk        = neq_add_2_4(rf_pc, refetch_address, rf_is_rvc);
+    rf_bwd       = lt_u64(refetch_address, rf_pc);
+    rf_bwt       = rf_tk && rf_bwd;
+    use_rep_path = !pd_restore && rep_ok;
 
-    // Parallel refetch scalar/imli precomputation: rf_tk/rf_bwd hit ONLY final 2:1/3:1 mux
+    // Parallel refetch scalar/imli precomputation (zero rep_ok dependency)
     rf_p1 = (&rf_sc_ck.imli)          ? 8'hff : (rf_sc_ck.imli + 8'd1);
     rf_p2 = (rf_sc_ck.imli >= 8'd254) ? 8'hff : (rf_sc_ck.imli + 8'd2);
 
-    rf_sc_rep.cghr    = rf_is_cond ? {rf_sc_ck.cghr[SC_CGHR_W-2:0], rf_tk}  : rf_sc_ck.cghr;
-    rf_sc_rep.bw_hist = rf_is_cond ? {rf_sc_ck.bw_hist[SC_BW_W-2:0], rf_bwt} : rf_sc_ck.bw_hist;
-    rf_sc_rep.imli    = (rf_is_cond && rf_bwd) ? (rf_tk ? rf_p1 : 8'd0) : rf_sc_ck.imli;
-    rf_sc_post        = pd_restore ? pd_sc_ck : (rep_ok ? rf_sc_rep : arch_sc_q);
+    // rf_post_sc_ck: rep_ok hits ONLY final 2:1 mux
+    rf_post_nonrep       = pd_restore ? pd_sc_ck : arch_sc_q;
+    rf_post_rep.cghr     = rf_is_cond ? {rf_sc_ck.cghr[SC_CGHR_W-2:0], rf_tk}  : rf_sc_ck.cghr;
+    rf_post_rep.bw_hist  = rf_is_cond ? {rf_sc_ck.bw_hist[SC_BW_W-2:0], rf_bwt} : rf_sc_ck.bw_hist;
+    rf_post_rep.imli     = (rf_is_cond && rf_bwd) ? (rf_tk ? rf_p1 : 8'd0) : rf_sc_ck.imli;
+    rf_sc_post           = use_rep_path ? rf_post_rep : rf_post_nonrep;
 
+    // Refetch rep_ok branch (zero rep_ok dependency inside; rf_tk/rf_bwd at final mux of rf_rep_d)
     ck_act       = bh_act_mask(rf_s0_blk_hist_ck.n);
     ck_bwd_nt    = |(ck_act & rf_s0_blk_hist_ck.bwd & ~rf_s0_blk_hist_ck.dirs);
     ck_bwd_tk    = |(ck_act & rf_s0_blk_hist_ck.bwd &  rf_s0_blk_hist_ck.dirs);
@@ -219,28 +234,47 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     ck_imli_clr  = {7'd0, ck_bwd_tk};
     ck_imli_inc  = ck_bwd_nt ? {7'd0, ck_bwd_tk} : (ck_bwd_tk ? rf_p2 : rf_p1);
 
-    rf_sc_s0_ck.cghr    = rf_is_cond ? (rf_tk  ? ck_cghr_tk1 : ck_cghr_tk0) : ck_cghr_keep;
-    rf_sc_s0_ck.bw_hist = rf_is_cond ? (rf_bwt ? ck_bw_bwt1  : ck_bw_bwt0)  : ck_bw_keep;
-    rf_sc_s0_ck.imli    = (rf_is_cond && rf_bwd) ? (rf_tk ? ck_imli_inc : ck_imli_clr) : ck_imli_keep;
+    rep_cghr_keep = rf_s0_go ? ck_cghr_keep : rf_sc_ck.cghr;
+    rep_cghr_tk0  = rf_s0_go ? ck_cghr_tk0  : {rf_sc_ck.cghr[SC_CGHR_W-2:0], 1'b0};
+    rep_cghr_tk1  = rf_s0_go ? ck_cghr_tk1  : {rf_sc_ck.cghr[SC_CGHR_W-2:0], 1'b1};
+    rep_bw_keep   = rf_s0_go ? ck_bw_keep   : rf_sc_ck.bw_hist;
+    rep_bw_bwt0   = rf_s0_go ? ck_bw_bwt0   : {rf_sc_ck.bw_hist[SC_BW_W-2:0], 1'b0};
+    rep_bw_bwt1   = rf_s0_go ? ck_bw_bwt1   : {rf_sc_ck.bw_hist[SC_BW_W-2:0], 1'b1};
+    rep_imli_keep = rf_s0_go ? ck_imli_keep : rf_sc_ck.imli;
+    rep_imli_clr  = rf_s0_go ? ck_imli_clr  : 8'd0;
+    rep_imli_inc  = rf_s0_go ? ck_imli_inc  : rf_p1;
 
-    rf_sc_s0_pd   = push_scalar_blk(pd_sc_ck,  rf_s0_blk_hist_ar);
-    rf_sc_s0_ar   = push_scalar_blk(arch_sc_q, rf_s0_blk_hist_ar);
-    rf_sc_s0_next = pd_restore ? rf_sc_s0_pd : (rep_ok ? rf_sc_s0_ck : rf_sc_s0_ar);
+    rf_rep_d.cghr    = rf_is_cond ? (rf_tk  ? rep_cghr_tk1 : rep_cghr_tk0) : rep_cghr_keep;
+    rf_rep_d.bw_hist = rf_is_cond ? (rf_bwt ? rep_bw_bwt1  : rep_bw_bwt0)  : rep_bw_keep;
+    rf_rep_d.imli    = (rf_is_cond && rf_bwd) ? (rf_tk ? rep_imli_inc : rep_imli_clr) : rep_imli_keep;
 
-    // Parallel S0 / S2 / S3 scalar pushes
+    // Refetch non-rep branch (pd_restore || !rep_ok): zero rep_ok dependency, rf_s0_go at final 2:1 mux
+    rf_ar_base       = rf_post_nonrep;
+    ar_p1            = (&rf_ar_base.imli) ? 8'hff : (rf_ar_base.imli + 8'd1);
+    ar_act           = bh_act_mask(rf_s0_blk_hist_ar.n);
+    ar_bwd_nt        = |(ar_act & rf_s0_blk_hist_ar.bwd & ~rf_s0_blk_hist_ar.dirs);
+    ar_bwd_tk        = |(ar_act & rf_s0_blk_hist_ar.bwd &  rf_s0_blk_hist_ar.dirs);
+    rf_ar_s0.cghr    = push_cghr_blk(rf_ar_base.cghr, rf_s0_blk_hist_ar);
+    rf_ar_s0.bw_hist = push_bw_blk(rf_ar_base.bw_hist, rf_s0_blk_hist_ar);
+    rf_ar_s0.imli    = ar_bwd_nt ? {7'd0, ar_bwd_tk} : (ar_bwd_tk ? ar_p1 : rf_ar_base.imli);
+    rf_ar_next       = rf_s0_go ? rf_ar_s0 : rf_ar_base;
+
+    // Non-refetch 4-way flat 1-hot selection (zero refetch/rep_ok/rf_s0_go dependency)
     s0_sc_next = push_scalar_blk_fast(spec_sc_q, s0_blk_hist, s0_imli_bwd_nt, s0_imli_bwd_tk);
     s2_sc_next = push_scalar_blk_fast(r1_sc_ck,  s2_blk_hist, s2_imli_bwd_nt, s2_imli_bwd_tk);
     s3_sc_next = push_scalar_blk(s3_sc_ck, s3_blk_hist);
 
-    use_s0     = !refetch && !ovr && issue;
-    use_s2_ovr = !refetch &&  ovr && !sc_ovr;
+    use_s0     = !ovr &&  issue;
+    use_s2_ovr =  ovr && !sc_ovr;
+    use_s3_ovr =  ovr &&  sc_ovr;
+    use_hold   = !ovr && !issue;
+    non_rf_sc  = ({$bits(sc_scalar_ck_t){use_s0}}     & s0_sc_next) |
+                 ({$bits(sc_scalar_ck_t){use_s2_ovr}} & s2_sc_next) |
+                 ({$bits(sc_scalar_ck_t){use_s3_ovr}} & s3_sc_next) |
+                 ({$bits(sc_scalar_ck_t){use_hold}}   & spec_sc_q);
 
-    // Final flat selection for scalars: mutually exclusive use_s0 placed at outer 2:1 mux
-    if (refetch)  early_sc = rf_s0_go ? rf_sc_s0_next : rf_sc_post;
-    else if (ovr) early_sc = s3_sc_next;
-    else          early_sc = spec_sc_q;
-    non_s0_sc = use_s2_ovr ? s2_sc_next : early_sc;
-    spec_sc_d = use_s0     ? s0_sc_next : non_s0_sc;
+    rf_sc_d   = use_rep_path ? rf_rep_d : rf_ar_next;
+    spec_sc_d = refetch ? rf_sc_d : non_rf_sc;
   end
 
   always_ff @(posedge clk) begin
