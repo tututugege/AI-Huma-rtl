@@ -361,6 +361,7 @@ module prf
     .BANK_NRD     (PRF_BANK_RD_PORTS),
     .PRE_IN_RANGE (1'b1),
     .PRE_HI_SEL   (1'b1),
+    .BANKED_5W    (1'b1),
     .NREQ         (N_INT_RD),
     .N_RD_GRP     (N_RD_GRP)
   ) u_regfile (

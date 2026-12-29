@@ -362,7 +362,8 @@ module isu_iq
   localparam int BYPW       = 2 * ALU_NUM + LSU_LDU_COUNT + 6;
   localparam int FPCW       = 2 + WB_NCLS;
   localparam int FWW        = 1 + INT_W;
-  localparam int CNW        = LSU_LDU_COUNT + ALU_NUM;
+  // Pre-fold pure-FF cancel_valid into 1-bit slot_cn_lsu_bit at t=0 (cuts CNW 10b->7b & removes 4 terms from port_cn)
+  localparam int CNW        = 1 + ALU_NUM;
   localparam int FW_OFF     = CNW;
   localparam int FPC_OFF    = CNW + (HAS_FAST_Q ? FWW : 0);
   localparam int FMW        = FPC_OFF + (HAS_FPD_Q ? FPCW : 0);
@@ -377,15 +378,16 @@ module isu_iq
   logic [FMW-1:0]  slot_fm_bits [SIZE];
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < SIZE; i++) begin : g_bits
-    logic sf1;
+    logic sf1, scn_lsu;
     assign sf1              = |(slot_fp_cls[i][10:4] & fp_free1_cls);
+    assign scn_lsu          = HAS_CANCEL ? (|(slot_cn_lsu_eff[i] & cancel_valid[LSU_LDU_COUNT-1:0])) : 1'b0;
     assign slot_bits[i]     = slot_uop[i];
     assign slot_byp_bits[i] = {slot_lsubyp3[i], slot_wbbyp2[i], slot_wbbyp1[i], slot_rf_park[i],
                                slot_lsubyp2[i], slot_lsubyp1[i],
                                slot_spec_t1[i], slot_byp2[i], slot_byp1[i]};
     assign slot_fpc_bits[i] = {sf1, slot_fpw[i], slot_fp_cls[i]};
     assign slot_fw_bits[i]  = {slot_fw_ok[i], slot_uop[i].dest_preg[INT_W-1:0]};
-    assign slot_cn_bits[i]  = {slot_cn_rf_eff[i], slot_cn_lsu_eff[i]};
+    assign slot_cn_bits[i]  = {slot_cn_rf_eff[i], scn_lsu};
     if (HAS_FAST_Q && HAS_FPD_Q) begin : g_fm_both
       assign slot_fm_bits[i] = {slot_fpc_bits[i], slot_fw_bits[i], slot_cn_bits[i]};
     end else if (HAS_FPD_Q) begin : g_fm_fp
@@ -397,16 +399,15 @@ module isu_iq
     end
   end
 
-  // Q4_MOD4 Stage-A parallel 8:1 group pre-mux of 19-bit {fw_bits, cn_rf_eff, cn_lsu_eff}:
-  // runs in parallel with Stage B (overlap + pick8), reducing post-pick8 delay from 10 lv (alu2_oh + 32:1)
-  // to 3 lv (AOI22 -> NAND4 8:1 + br_v 2:1 mux).
+  // Q4_MOD4 Stage-A parallel 8:1 group pre-mux of 16-bit {fw_bits, cn_rf_eff, cn_lsu_bit}:
+  // runs in parallel with Stage B (overlap + pick8); early fm_p2_br folds into AOI221 p2_a3_n (ZERO extra depth!).
   /* verilator lint_off UNUSEDSIGNAL */ // waiver: q4_sel_fm used only when IS_Q4_MOD4 == 1
   logic [FMW-1:0] q4_sel_fm [NP];
   /* verilator lint_on UNUSEDSIGNAL */
   if (IS_Q4_MOD4) begin : g_q4_fm
     logic [FMW-1:0] fm_p0_g [4], fm_p1_g [4], fm_p2_lo_g [4], fm_p2_hi_g [4];
     logic [FMW-1:0] p0_a0_n, p0_a1_n, p1_a0_n, p1_a1_n;
-    logic [FMW-1:0] p2_a0_n, p2_a1_n, p2_a2_n, p2_a3_n, fm_p2_alu;
+    logic [FMW-1:0] p2_a0_n, p2_a1_n, p2_a2_n, p2_a3_n, fm_p2_br;
     for (genvar k = 0; k < 4; k++) begin : g_gk
       logic [FMW-1:0] grp_m [8];
       logic [FMW-1:0] t0_n [4], t1_n [4], t2l_n [4], t2h_n [4];
@@ -436,19 +437,31 @@ module isu_iq
     assign p1_a1_n      = ~((fm_p1_g[2] & {FMW{q4_p1_gsel[2]}}) | (fm_p1_g[3] & {FMW{q4_p1_gsel[3]}}));
     assign q4_sel_fm[1] = ~(p1_a0_n & p1_a1_n);
 
-    assign p2_a0_n   = ~((fm_p2_lo_g[0] & {FMW{q4_pick8[0]}}) | (fm_p2_lo_g[1] & {FMW{q4_pick8[1]}}));
-    assign p2_a1_n   = ~((fm_p2_lo_g[2] & {FMW{q4_pick8[2]}}) | (fm_p2_lo_g[3] & {FMW{q4_pick8[3]}}));
-    assign p2_a2_n   = ~((fm_p2_hi_g[0] & {FMW{q4_pick8[4]}}) | (fm_p2_hi_g[1] & {FMW{q4_pick8[5]}}));
-    assign p2_a3_n   = ~((fm_p2_hi_g[2] & {FMW{q4_pick8[6]}}) | (fm_p2_hi_g[3] & {FMW{q4_pick8[7]}}));
-    assign fm_p2_alu = ~(p2_a0_n & p2_a1_n & p2_a2_n & p2_a3_n);
-
     if (AGE_EN) begin : g_q4_br_fm
-      logic [FMW-1:0] fm_p2_br;
-      ttg_onehot_mux #(.N(SIZE), .W(FMW)) u_read_fm_br (.sel(q4_br_oh), .data(slot_fm_bits), .out(fm_p2_br));
-      assign q4_sel_fm[2] = q4_br_v ? fm_p2_br : fm_p2_alu;
+      // Balanced 4x8 AOI22->NAND4 -> AOI22->NAND4 tree for early q4_br_oh (finishes well before q4_pick8!)
+      logic [FMW-1:0] br_g [4];
+      logic [FMW-1:0] br_a0_n, br_a1_n;
+      for (genvar g = 0; g < 4; g++) begin : g_bg
+        logic [FMW-1:0] bt_n [4];
+        for (genvar j = 0; j < 4; j++) begin : g_bj
+          assign bt_n[j] = ~((slot_fm_bits[g*8 + 2*j]   & {FMW{q4_br_oh[g*8 + 2*j]}}) |
+                             (slot_fm_bits[g*8 + 2*j+1] & {FMW{q4_br_oh[g*8 + 2*j+1]}}));
+        end
+        assign br_g[g] = ~(bt_n[0] & bt_n[1] & bt_n[2] & bt_n[3]);
+      end
+      assign br_a0_n  = ~(br_g[0] | br_g[1]);
+      assign br_a1_n  = ~(br_g[2] | br_g[3]);
+      assign fm_p2_br = ~(br_a0_n & br_a1_n);
     end else begin : g_q4_nobr_fm
-      assign q4_sel_fm[2] = fm_p2_alu;
+      assign fm_p2_br = '0;
     end
+
+    // q4_pick8 == 0 when q4_br_v == 1; folding early fm_p2_br into AOI221 p2_a3_n saves 2 lv on Port 2!
+    assign p2_a0_n      = ~((fm_p2_lo_g[0] & {FMW{q4_pick8[0]}}) | (fm_p2_lo_g[1] & {FMW{q4_pick8[1]}}));
+    assign p2_a1_n      = ~((fm_p2_lo_g[2] & {FMW{q4_pick8[2]}}) | (fm_p2_lo_g[3] & {FMW{q4_pick8[3]}}));
+    assign p2_a2_n      = ~((fm_p2_hi_g[0] & {FMW{q4_pick8[4]}}) | (fm_p2_hi_g[1] & {FMW{q4_pick8[5]}}));
+    assign p2_a3_n      = ~((fm_p2_hi_g[2] & {FMW{q4_pick8[6]}}) | (fm_p2_hi_g[3] & {FMW{q4_pick8[7]}}) | fm_p2_br);
+    assign q4_sel_fm[2] = ~(p2_a0_n & p2_a1_n & p2_a2_n & p2_a3_n);
   end else begin : g_no_q4_fm
     for (genvar p = 0; p < NP; p++) begin : g_z
       assign q4_sel_fm[p] = '0;
@@ -458,13 +471,13 @@ module isu_iq
   logic [SIZE-1:0] granted_by_port [NP];
   for (genvar p = 0; p < NP; p++) begin : g_port
     localparam int PP = iq_port(QID, p);
-    logic [UW-1:0]            sel_bits;
-    logic [BYPW-1:0]          sel_byp;
-    logic [CNW-1:0]           sel_cn;
-    logic [LSU_LDU_COUNT-1:0] port_cn_lsu;
-    logic [ALU_NUM-1:0]       port_cn_rf;
-    isu_uop_t                 sel_uop;
-    logic                     port_cn;
+    logic [UW-1:0]      sel_bits;
+    logic [BYPW-1:0]    sel_byp;
+    logic [CNW-1:0]     sel_cn;
+    logic               port_cn_lsu_bit;
+    logic [ALU_NUM-1:0] port_cn_rf;
+    isu_uop_t           sel_uop;
+    logic               port_cn;
     ttg_onehot_mux #(.N(SIZE), .W(UW))   u_read     (.sel(sel_onehot[p]), .data(slot_bits),     .out(sel_bits));
     ttg_onehot_mux #(.N(SIZE), .W(BYPW)) u_read_byp (.sel(sel_onehot[p]), .data(slot_byp_bits), .out(sel_byp));
     if (IS_Q4_MOD4) begin : g_q4_out
@@ -488,8 +501,8 @@ module isu_iq
         assign grant_fw_preg[p] = '0;
       end
     end
-    assign port_cn_lsu = sel_cn[LSU_LDU_COUNT-1:0];
-    assign port_cn_rf  = sel_cn[LSU_LDU_COUNT +: ALU_NUM];
+    assign port_cn_lsu_bit = sel_cn[0];
+    assign port_cn_rf      = sel_cn[1 +: ALU_NUM];
     if (HAS_FPD_Q) begin : g_rdfp
       if (IS_Q4_MOD4) begin : g_q4_fpc
         assign grant_fp_f1[p]    = q4_sel_fm[p][FPC_OFF + WB_NCLS + 1];
@@ -536,9 +549,9 @@ module isu_iq
     assign grant_src1_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 3];
     assign grant_src2_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 4];
     assign grant_src3_lsubyp[p] = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 5];
-    // 2-gate LSU cancel + 2-gate ALU RF cancel applied to pre-muxed pure-FF per-port cancel masks
+    // 1-bit pre-folded LSU cancel + 2-gate ALU RF cancel applied to pre-muxed pure-FF per-port cancel mask
     assign port_cn            = HAS_CANCEL
-                                ? ((|(port_cn_lsu & cancel_valid)) || (|(port_cn_rf & alu_rf_cancel)))
+                                ? (port_cn_lsu_bit || (|(port_cn_rf & alu_rf_cancel)))
                                 : 1'b0;
     assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn;
     assign grant_valid[p]     = cand_valid[p] && gate_ok[p];
@@ -1042,6 +1055,27 @@ module isu_iq
       ((sel_onehot[0] & sel_onehot[1]) == '0) &&
       ((sel_onehot[0] & sel_onehot[2]) == '0) &&
       ((sel_onehot[1] & sel_onehot[2]) == '0));
+    assert property (@(posedge clk) disable iff (!rst_n)
+      q4_br_v |-> (q4_pick8 == '0));
+  end
+  // v4a_2p2_lsu2 2+2 INT bank half-binding contract: IQ_INT0 -> banks {0,1}, IQ_INT1 -> banks {2,3}
+  if (QID == IQ_INT0) begin : g_v4a_int0_bank_chk
+    for (genvar w = 0; w < DW; w++) begin : g_w
+      assert property (@(posedge clk) disable iff (!rst_n)
+        (enq_valid[w] && enq_uop[w].dest_en && !enq_uop[w].dest_fp && (enq_uop[w].dest_preg != '0))
+          |-> (enq_uop[w].dest_preg[1] == 1'b0))
+        else $error("isu_iq IQ_INT0: v4a_2p2_lsu2 bank violation dest_preg=%0d (bank=%0d)",
+                    enq_uop[w].dest_preg, enq_uop[w].dest_preg[1:0]);
+    end
+  end
+  if (QID == IQ_INT1) begin : g_v4a_int1_bank_chk
+    for (genvar w = 0; w < DW; w++) begin : g_w
+      assert property (@(posedge clk) disable iff (!rst_n)
+        (enq_valid[w] && enq_uop[w].dest_en && !enq_uop[w].dest_fp && (enq_uop[w].dest_preg != '0))
+          |-> (enq_uop[w].dest_preg[1] == 1'b1))
+        else $error("isu_iq IQ_INT1: v4a_2p2_lsu2 bank violation dest_preg=%0d (bank=%0d)",
+                    enq_uop[w].dest_preg, enq_uop[w].dest_preg[1:0]);
+    end
   end
   if (HAS_PE) begin : g_pe_sva
     for (genvar i = 0; i < SIZE; i++) begin : g_si

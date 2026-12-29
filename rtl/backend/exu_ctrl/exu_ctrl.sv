@@ -124,8 +124,9 @@ module exu_ctrl
   output logic [N_FPU-1:0] exu2fu_fp_dest_en,
   output logic [ROB_IDX_WIDTH-1:0] exu2fu_fp_rob_idx [N_FPU],
   output logic [N_FPU-1:0] exu2fu_fp_rob_flag,
-  // Pure-FF registered slot occupancy for LAT=2 FP units (FMISC/I2F) -> exu_fpu_due_next_bank
+  // Pure-FF registered slot occupancy for LAT=2 FP units (FMISC/I2F) -> exu_fpu/f2i_due_next_bank
   output logic [N_FPU-1:0] exu2fu_fp_occ_fp,
+  output logic [N_FPU-1:0] exu2fu_fp_occ_int,
   output logic [1:0]       exu2fu_fp_occ_bank [N_FPU]
 );
   if (!xc_tables_match() || xc_fu_total() != TOTAL_FU_COUNT || xc_mc_count() != N_MC
@@ -256,6 +257,9 @@ module exu_ctrl
     localparam int FU = xc_fp_fu(r);
     assign exu2fu_fp_occ_fp[r]   = fu_occ[FU] && fu_inst[FU].dest_en &&
                                    (fu_inst[FU].dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    assign exu2fu_fp_occ_int[r]  = fu_occ[FU] && fu_inst[FU].dest_en &&
+                                   (fu_inst[FU].dest_preg != '0) &&
+                                   (fu_inst[FU].dest_preg < PRF_IDX_WIDTH'(PRF_NUM));
     assign exu2fu_fp_occ_bank[r] = fu_inst[FU].dest_preg[1:0];
   end
 

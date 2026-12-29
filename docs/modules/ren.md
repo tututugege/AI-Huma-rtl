@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC�
 
 # ren 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：4-Bank 平衡整数空闲表 `ren_int_bank_fl` + 分流 ALU/LD 轮询分配 `ren_bank_alloc_sel`，`INT_WB_REN_BAL=2, INT_WB_IQ_MODE=1`）**：
+> - 将整数空闲表由单 256 项统一环拆分为 4 份独立 64 项 bank 环 `ren_int_bank_fl.sv`（`b = dest_preg[1:0] ∈ 0..3`，每 bank 仅存 6-bit 高位标签 `preg[7:2]`，初始 56 项 `32+b..252+b`，7-bit 回绕指针 `{wrap, idx[5:0]}`，预寄存 4×8 项读窗与余量）；
+> - 新增 `ren_bank_alloc_sel.sv` 与双 2-bit 轮询指针 `rr_alu_q` / `rr_ld_q`（仅正常 `fire` 推进，复位清 0，冲刷/误预测/Walk 不重置）：`LOAD`/`AMO` 走 `rr_ld`，其余整数走 `rr_alu`，`CSR`/`DIV` 限定 `amask = 4'b0011`（Bank 0/1，确保派往 `IQ_INT0`），顺时针选首个非空允许 bank 并叠加 S6a `hi_ge` 节流；
+> - `ren_ckpt` 扩展为 `HW = 4 × 7 = 28b` 快照保存全部 4 个 bank `head` 指针（冲刷回退 `head_commit[0..3]`，误预测/Walk 按 `dest_preg[1:0]` 精确恢复与推进各 bank）。
+
 > **2026-12-27 `rtl/w9-area-rob-ren-bpu`（Wave 9 `A9`：`ren_arch_cnt.sv` 逐项 2D 直接增量 + 槽位窄读多路器，严格 0-cycle）**：
 > - `ren_arch_cnt.sv` 彻底消除原 `16 × 256:1 × 5b` 端口读多路器（`g_port`）、`256 × 16:1 × 5b` 写回独热交叉开关（`g_wr/u_wval`）及 `120` 路 9-bit 全连接 `eq` 矩阵：
 >   1. 写侧改为 2D 预译码（`d_lo/d_hi` + `o_lo/o_hi`）驱动每项 `p = 1..255` 直接局部累加 `cnt_q[p] + popcount(inc_p) - popcount(dec_p)`（`we[p] = (n_inc_p != n_dec_p)`；`p == 0` 恒定 `5'd1`，省去 5 FF 及全部更新逻辑）；

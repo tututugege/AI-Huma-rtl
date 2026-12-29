@@ -9,6 +9,16 @@ depth: 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `ULVT=0`, Tier 2
 
 # isu 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2` `2+2` 半绑定校验 + `IQ_INT0/1` ≤24 级 R2R 深度压缩）**：
+> - **目标**：对齐 `tm-int-prf-wbank` `v4a_2p2_lsu2`（`IQ_INT0` 专服 INT bank 0/1、`IQ_INT1` 专服 INT bank 2/3）并在严格 0-cycle 等价前提下进一步压低 `IQ_INT0` `u_select → fast_wake → u_store/wait_q` 与 `u_alloc → u_store` R2R 关键环路；
+> - **改动**：
+>   1. **bank 半绑定 SVA 校验**：`isu_iq.sv` 为 `IQ_INT0` 与 `IQ_INT1` 入队口新增 SVA 断言，保证所有非零整型目标寄存器 `dest_preg[1] == 0`（Bank 0/1）只入 `IQ_INT0`、`dest_preg[1] == 1`（Bank 2/3）只入 `IQ_INT1`；
+>   2. **`rr_active_q` 纯 FF 预寄存（`-2 lv`）**：`isu_iq_store.sv` 新增每槽 1-FF `rr_active_q`（次态与 `spec_rr_d | rf_rr_d` 精确等价，附 SVA），将 `slot_ready[i]` 由 10 输入 OR+AND 树压为单级 4 输入 `valid_q && !rr_active_q && !wait1_q && !wait2_q`；
+>   3. **早到 `q4_br_v` 前置门控 `free8` + `AOI221` 融合 `fm_p2_br`（`-2 lv`）**：`isu_iq_select.sv` 在 `g_q4_mod4` 中将 `free8 = {hi_free, lo_free} & {8{!br_v_eff}}` 门控（`br_v_eff` 早于 `free8` 6+ 级收敛），保证 `q4_br_v == 1 ⇒ q4_pick8 == 0`（附 SVA）；`isu_iq.sv` 将 `fm_p2_br` 以平衡 4×8 `AOI22→NAND4` 读出并直接并入 `p2_a3_n` 的 `AOI221`，彻底移除 `pick8` 之后的 `q4_br_v ? fm_p2_br : fm_p2_alu` 2:1 多路器；
+>   4. **LSU `cancel_valid` `t=0` 预折叠（`CNW 10b → 7b`）+ `fast_eq8` 解耦晚到 `fast_valid`（`-2~3 lv`）**：`isu_iq.sv` 在 `t=0` 预折叠纯 FF `cancel_valid` 为单比特 `slot_cn_lsu_bit`；`isu_iq_store.sv` 将 `fast_cam8` 改为无 `vld` 的 `fast_eq8` 并在出口用 `fast_valid[k]` 门控，使 8-bit tag 比较与 `port_cn → fast_valid` 完全并行；
+>   5. **零 XOR 4×8 一元温度计 `ttg_pick_k(32, 4)`**：`rtl/common/ttg_pick_k.sv` 为 `N == 32 && K == 4` 提供零 XOR 4×8 一元温度计实现，消除原 5 级二进制饱和加法器树（`u_alloc → write → wait_q` 减 ~6 级）；
+> - **验证（12nm Tier 1 Yosys+PT CCS `0.50 ns` + 整核门禁）**：`t1_isu_iq_int0_wrap`（含完整 `fast_valid/fast_preg` R2R 环）R2R 逻辑级数 **`26 → 22`（`-4 lv`）**、R2R 到达时间 **`0.93 → 0.72 ns`（`-210 ps / -22.6%`）**、TNS **`-2,419.86 → -1,347.44 ns`（`-44.3%`）**、总面积 **`27,230.77 → 25,966.14 µm²`（`-4.64%`）**；整核 `lint`（42 目录 + `lint_chip` + `lint_soc` normal/`-DSYNTHESIS`）0 告警、`fm_gate` vs `v4a_2p2_lsu2` **92/92 PASS（0 周期差，SVA 0 错）**。
+
 > **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`cancel_valid` 预掩码 + `Q4_MOD4` Stage-A 预选快唤醒 + `prf_awake`/WBP 直连 CAM）**：
 > - **根因**：Wave 10 12nm DC 中存在三条 >25 级关键路径：① `lsu2iss_cancel_valid` 经 `g_iq[6]` 32 槽 `slot_cn` + 32:1 `port_cn` → `u_gate` → `g_iq[5]` `valid_d` → `spec{1,2,3}_t{1,2}_q` 达 30–31 级；② `Q4_MOD4` 选口经 `pick8 → alu2_oh → 32:1 u_read_fw → u_store` 与慢唤醒混叠达 37–41 级；③ 晚到 `prf_awake[3:0]`（及 `LSU WBP[1:0]`）经 `u_wake_int`（256-bit 位图译码）+ `lookup_int_map`（256:1 多路器）达 27 级；
 > - **严格 0-cycle 改动（0 顶层端口变化，`CHAR_TCL_MISSES=0`）**：

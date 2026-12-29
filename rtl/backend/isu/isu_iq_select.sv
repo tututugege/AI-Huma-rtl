@@ -227,7 +227,22 @@ module isu_iq_select
     end
     assign same_slot = |g_same01;
 
-    assign free8  = {hi_free, lo_free};
+    logic        br_v_eff;
+    logic [31:0] br_oh_eff;
+    if (AGE_EN && HAS_BR) begin : g_p2_br_pre
+      logic [31:0] br_cand;
+      assign br_cand = cand2 & br_mask;
+      for (genvar i = 0; i < 32; i++) begin : g_old
+        assign br_oh_eff[i] = br_cand[i] && !(|(older[i] & br_cand));
+      end
+      assign br_v_eff = |br_cand;
+    end else begin : g_p2_nobr_pre
+      assign br_v_eff  = 1'b0;
+      assign br_oh_eff = '0;
+    end
+
+    // Gate free8 with early !br_v_eff so pick8 == 0 whenever BR wins (eliminates post-pick8 2:1 br_v mux in isu_iq!)
+    assign free8  = {hi_free, lo_free} & {8{!br_v_eff}};
     assign pick8  = first_set8_oh(free8);
     assign alu2_v = |free8;
 
@@ -248,24 +263,10 @@ module isu_iq_select
     assign sel_valid[0] = p0_v;
     assign sel_valid[1] = p1_v && !same_slot;
 
-    if (AGE_EN && HAS_BR) begin : g_p2_br
-      logic [31:0] br_cand, br_oh;
-      logic        br_v;
-      assign br_cand = cand2 & br_mask;
-      for (genvar i = 0; i < 32; i++) begin : g_old
-        assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
-      end
-      assign br_v          = |br_cand;
-      assign sel_onehot[2] = br_v ? br_oh : alu2_oh;
-      assign sel_valid[2]  = br_v || alu2_v;
-      assign q4_br_v       = br_v;
-      assign q4_br_oh      = br_oh;
-    end else begin : g_p2_nobr
-      assign sel_onehot[2] = alu2_oh;
-      assign sel_valid[2]  = alu2_v;
-      assign q4_br_v       = 1'b0;
-      assign q4_br_oh      = '0;
-    end
+    assign sel_onehot[2] = br_oh_eff | alu2_oh;
+    assign sel_valid[2]  = br_v_eff || alu2_v;
+    assign q4_br_v       = br_v_eff;
+    assign q4_br_oh      = br_oh_eff;
 
     /* verilator lint_off UNUSEDSIGNAL */  // waiver: p2_gv_hi_unused[k] == p2_gv[k]
     logic unused_q4;

@@ -196,9 +196,9 @@ module isu_iq_store
     return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)) ? m[idx[FP_W-1:0]] : 1'b0;
   endfunction
 
-  // Explicit 3-gate 8-bit fast-wake CAM (XNOR2 -> NAND3 -> NOR3) for wait1_q/wait2_q R2R critical path
-  function automatic logic fast_cam8(
-    input logic             vld,
+  // Explicit 3-gate 8-bit fast-wake tag equality (XNOR2 -> NAND3 -> NOR3); late fast_valid[k] gates output
+  // in parallel with port_cn so tag match finishes before fast_valid arrives at wait1_q/wait2_q D-pin.
+  function automatic logic fast_eq8(
     input logic [INT_W-1:0] a,
     input logic [INT_W-1:0] b
   );
@@ -207,7 +207,7 @@ module isu_iq_store
     eq_b = ~(a ^ b);
     m0_n = ~(eq_b[0] & eq_b[1] & eq_b[2]);
     m1_n = ~(eq_b[3] & eq_b[4] & eq_b[5]);
-    m2_n = ~(eq_b[6] & eq_b[7] & vld);
+    m2_n = ~(eq_b[6] & eq_b[7]);
     return ~(m0_n | m1_n | m2_n);
   endfunction
 
@@ -788,7 +788,7 @@ module isu_iq_store
         always_comb begin
           s1_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
-            s1_fast_match[k] = fast_cam8(fast_valid[k], fast_preg[k], uop.src1_preg[INT_W-1:0]);
+            s1_fast_match[k] = fast_valid[k] & fast_eq8(fast_preg[k], uop.src1_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
             s1_slow_exu_match[k] = slow_exu_valid[k] && (slow_exu_preg[k] == uop.src1_preg[INT_W-1:0]);
         end
@@ -897,7 +897,7 @@ module isu_iq_store
         always_comb begin
           s2_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
-            s2_fast_match[k] = fast_cam8(fast_valid[k] && s2_is_int, fast_preg[k], uop.src2_preg[INT_W-1:0]);
+            s2_fast_match[k] = fast_valid[k] & s2_is_int & fast_eq8(fast_preg[k], uop.src2_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
             s2_slow_exu_match[k] = s2_is_int && slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
         end
@@ -936,7 +936,7 @@ module isu_iq_store
         always_comb begin
           s2_slow_exu_match = '0;
           for (int k = 0; k < ALU_NUM; k++)
-            s2_fast_match[k] = fast_cam8(fast_valid[k], fast_preg[k], uop.src2_preg[INT_W-1:0]);
+            s2_fast_match[k] = fast_valid[k] & fast_eq8(fast_preg[k], uop.src2_preg[INT_W-1:0]);
           for (int k = 0; k < 4; k++)
             s2_slow_exu_match[k] = slow_exu_valid[k] && (slow_exu_preg[k] == uop.src2_preg[INT_W-1:0]);
         end
@@ -1029,7 +1029,7 @@ module isu_iq_store
     end
 
     logic enq_killed_hit;
-    logic rr_active, rr_cancelled, rr_retired;
+    logic rr_active_q, rr_active_d, rr_active, rr_cancelled, rr_retired;
     /* verilator lint_off UNUSEDSIGNAL */ // waiver: park_rr used only by `ifndef SYNTHESIS SVA
     logic park_rr;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -1113,11 +1113,10 @@ module isu_iq_store
     ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_2 (.sel(free_hit), .data(enq_spec2_t2), .out(enq_spec2_t2_sel));
     ttg_onehot_mux #(.N(DW), .W(LSU_LDU_COUNT)) u_et2_3 (.sel(free_hit), .data(enq_spec3_t2), .out(enq_spec3_t2_sel));
 
-    // RR-stage speculative/RF-park state: registers and cancels only. Kept out of the always_comb below, which also
-    // reads issue_clear (this cycle's grant): slot_ready (from rr_active) feeds the select that produces the grant.
-    assign rr_active    = (|spec_rr_q) || (HAS_RF_PARK && (|rf_rr_v));
+    // RR-stage speculative/RF-park state: pure-FF rr_active_q replaces 7-input OR in slot_ready (saves 2 lv!).
+    assign rr_active    = rr_active_q;
     assign rr_cancelled = (|(spec_rr_q & cn_port_mask)) || (HAS_RF_PARK && (|(rf_rr_v & rf_cn_mask)));
-    assign rr_retired   = rr_active && !rr_cancelled;
+    assign rr_retired   = rr_active_q && !rr_cancelled;
 
     // Ref: IssueQueue::enqueue / comb_wakeup / commit_issue / flush_br / clear_br / flush_all
     // Evaluate branch kill in parallel with u_alloc / u_new (enq_killed per lane, old_killed from core_q)
@@ -1132,6 +1131,8 @@ module isu_iq_store
                        ? '0 : ((issue_clear[i] && (|spec_t1_w)) ? spec_t1_w : '0);
       rf_rr_d        = (!HAS_RF_PARK || flush_all || old_killed || write || rr_active)
                        ? '0 : ((issue_clear[i] && need_rf_park) ? grant_port_oh : '0);
+      rr_active_d    = !(flush_all || old_killed || write || rr_active) &&
+                       issue_clear[i] && ((|spec_t1_w) || (HAS_RF_PARK && need_rf_park));
       for (int k = 0; k < LSU_LDU_COUNT; k++) begin
         logic l2_hit1, l2_hit2;
         l2_hit1 = HAS_SRC1 && uop.src1_en && l2_eq1[k];
@@ -1156,21 +1157,27 @@ module isu_iq_store
       spec3_t2_d = !HAS_SRC3 ? '0 : (write ? enq_spec3_t2_sel : (spec3_t1_v | wake_l2_3_m));
     end
 `ifndef SYNTHESIS
-    always_ff @(posedge clk) if (rst_n && park_rr) begin
-      assert ((wake_spec1_m == '0) && (wake_spec2_m == '0) && (wake_spec3_m == '0))
-        else $error("isu_iq_store: park_rr set with nonzero wake_spec_m slot=%0d", i);
+    always_ff @(posedge clk) if (rst_n) begin
+      assert (rr_active_q == ((|spec_rr_q) || (HAS_RF_PARK && (|rf_rr_v))))
+        else $error("isu_iq_store: rr_active_q=%b != (|spec_rr_q | |rf_rr_v) slot=%0d", rr_active_q, i);
+      if (park_rr) begin
+        assert ((wake_spec1_m == '0) && (wake_spec2_m == '0) && (wake_spec3_m == '0))
+          else $error("isu_iq_store: park_rr set with nonzero wake_spec_m slot=%0d", i);
+      end
     end
 `endif
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
-        valid_q    <= 1'b0;
-        core_q     <= '0;
-        spec_rr_q  <= '0;
+        valid_q     <= 1'b0;
+        core_q      <= '0;
+        spec_rr_q   <= '0;
+        rr_active_q <= 1'b0;
       end else begin
-        valid_q    <= valid_d;
+        valid_q     <= valid_d;
         if (write) core_q <= iq_core_t'(new_core);
-        spec_rr_q  <= spec_rr_d;
+        spec_rr_q   <= spec_rr_d;
+        rr_active_q <= rr_active_d;
       end
     end
 

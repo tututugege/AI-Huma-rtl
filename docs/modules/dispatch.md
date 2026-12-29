@@ -9,6 +9,10 @@ depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `
 
 # dispatch 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：`INT_WB_IQ_MODE=1` `2+2` 写 Bank 半绑定分派转向）**：
+> - `dispatch_core.sv` 对非零整数写回目的指令（`dest_en && !dest_fp && dest_preg != 0`）的 `K_INT`/`K_BR` uop 按 `dest_preg[1]` 半绑定派往整数队列：`dest_preg[1] == 0`（Bank 0/1，含 `CSR`/`DIV`）进 `IQ_INT0`（Port 0/1/4），`dest_preg[1] == 1`（Bank 2/3）进 `IQ_INT1`（Port 2/3/5），`UOP_I2F` 维持固定 `IQ_INT1`，无整数目的（如 `BEQ`/`ADD x0`）维持原 `br_tog_q ^ br_par / int_par` 交替转向；
+> - 使每个整数写 Bank 最多仅受 3 个 EXU 口（`{0,1,4}` 或 `{2,3,5}`）写回，与 LSU ≤2W/bank 协同将 INT PRF 写口从 `11W → 5W/bank`。
+
 > **2026-12-28 `rtl/w10-h-dis-rob`（Wave 10 Hidden-Wall Group C：`H5a + H5b + H5c` 严格 0-cycle 三接缝破墙：`dis2iss` / `dis2rob` / `dis2lsu`）**：
 > - **H5a（`dispatch_disbuf.sv` + `dispatch_src_busy.sv`，切穿 `bank_hi_q → u_src_busy → dis2iss_req_uop` `0.84 ns` 墙）**：
 >   1. `dispatch_disbuf.sv` 新增 16-bit 寄存独热头指针 `head_16_oh_q[15:0]`（随 `head_d` 更新、SVA 核验 `$onehot(head_16_oh_q) && head_16_oh_q[head_q]`），以单级扁平 16:1 `ttg_onehot_mux` 直出窄热字段 `{dest_preg, src1_preg, src2_preg, src3_preg, mdp}`（45b），绕开高扇出 `bank_hi_q` 2:1 + `head_oh_q` 8:1 串行读窗（不触碰晚到 `0.707 ns` `ren2dis_uop[7][src1_preg]` 写路径，同时降低 `dis2lsu_ldq_mdp` 读出延迟）；

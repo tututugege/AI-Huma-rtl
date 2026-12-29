@@ -20,6 +20,7 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
   parameter int BANK_NRD     = PRF_BANK_RD_PORTS,
   parameter bit PRE_IN_RANGE = 1'b0,
   parameter bit PRE_HI_SEL   = 1'b0,
+  parameter bit BANKED_5W    = 1'b0,
   parameter int NREQ         = 19,
   parameter int N_RD_GRP     = 1,
   parameter int LO_W         = PRF_LO_BITS,
@@ -206,7 +207,14 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
     logic [ROB_TAG_W-1:0] grob  [HI_BWR_K];
 
     for (genvar l = 0; l < LANES; l++) begin : g_breq
-      assign b_req[l] = wb_wide_req[l] && (wb_dest_preg[l][BANK_W-1:0] == B_IDX);
+      localparam bit IMPOSSIBLE_EXU = BANKED_5W && (LANES == 11) && (NBANK == 4) &&
+                                      (((b < 2) && (l == 2 || l == 3 || l == 5)) ||
+                                       ((b >= 2) && (l == 0 || l == 1 || l == 4)));
+      if (IMPOSSIBLE_EXU) begin : g_zero_exu
+        assign b_req[l] = 1'b0;
+      end else begin : g_chk_b
+        assign b_req[l] = wb_wide_req[l] && (wb_dest_preg[l][BANK_W-1:0] == B_IDX);
+      end
     end
     assign loc_b_req[b] = b_req;
 
@@ -588,44 +596,163 @@ module prf_regfile import ttg_cfg_pkg::*; import ttg_util_pkg::ttg_rob_younger; 
   assign hi_ovf_rob_idx  = ovf_tag[ROB_IDX_WIDTH-1:0];
   assign hi_ovf_rob_flag = ovf_tag[ROB_IDX_WIDTH];
 
-  // ---- Primary array write (256 x 46b via 2x(4->16) factored decode + 11:1 one-hot mux) ----
-  logic [LANES-1:0][WR_LO_N-1:0] wb_dec_lo;
-  logic [LANES-1:0][WR_HI_N-1:0] wb_dec_hi;
-  logic [ENTRY_W-1:0]            wb_entry_data [LANES];
-
-  for (genvar l = 0; l < LANES; l++) begin : g_wdec
-    for (genvar d = 0; d < WR_LO_N; d++) begin : g_lo
-      localparam logic [WR_LO_W-1:0] D_LO = WR_LO_W'(d);
-      assign wb_dec_lo[l][d] = wb_surv[l] && (wb_dest_preg[l][WR_LO_W-1:0] == D_LO);
-    end
-    for (genvar d = 0; d < WR_HI_N; d++) begin : g_hi
-      localparam logic [WR_HI_W-1:0] D_HI = WR_HI_W'(d);
-      assign wb_dec_hi[l][d] = (wb_dest_preg[l][WR_LO_W +: WR_HI_W] == D_HI);
-    end
+  // ---- Primary array write (256 x 46b):
+  //   BANKED_5W=1 (v4a_2p2_lsu2, LANES=11, NBANK=4): 3 direct cluster EXU lanes + 2 compacted {LSU,F2I} lanes
+  //     per bank -> 5W/bank (11:1 -> 5:1 write mux per FF, -55% primary write muxes!).
+  //   BANKED_5W=0 (legacy/unit test): flat 11:1 write mux across all lanes. ----
+  logic [ENTRY_W-1:0] wb_entry_data [LANES];
+  for (genvar l = 0; l < LANES; l++) begin : g_wdata_pack
     assign wb_entry_data[l] = {lane_granted[l], lane_hi_idx[l], wb_result[l][LO_W-1:0]};
   end
 
-  for (genvar p = 0; p < NREG; p++) begin : g_reg
-    localparam logic [INT_W-1:0] P_IDX = INT_W'(p);
-    localparam int P_LO = int'(P_IDX[WR_LO_W-1:0]);
-    localparam int P_HI = int'(P_IDX[WR_LO_W +: WR_HI_W]);
-    logic [LANES-1:0]   lane_hits;
-    logic [ENTRY_W-1:0] wdata;
-    for (genvar l = 0; l < LANES; l++) begin : g_hit
-      assign lane_hits[l] = wb_dec_lo[l][P_LO] & wb_dec_hi[l][P_HI];
+  if (BANKED_5W && (LANES == 11) && (NBANK == 4) && (ROW_W == 6)) begin : g_wr_5w
+    localparam int B_NROW = NREG / NBANK;  // 64
+    localparam int B_LO_W = 3;
+    localparam int B_HI_W = 3;
+    localparam int B_LO_N = 8;
+    localparam int B_HI_N = 8;
+    localparam int LF_N   = 5;  // lanes 6..10 = 4 LSU + 1 F2I
+
+    logic [ROW_W-1:0]   lf_row  [LF_N];
+    logic [ENTRY_W-1:0] lf_data [LF_N];
+    for (genvar m = 0; m < LF_N; m++) begin : g_lf_in
+      assign lf_row[m]  = wb_dest_preg[6 + m][BANK_W +: ROW_W];
+      assign lf_data[m] = wb_entry_data[6 + m];
     end
-    ttg_onehot_mux #(.N(LANES), .W(ENTRY_W)) u_wdata (
-      .sel  (lane_hits),
-      .data (wb_entry_data),
-      .out  (wdata)
-    );
-    always_ff @(posedge clk) begin
-      if (!rst_n || p == 0) begin
-        reg_file_q[p] <= '0;
-        hi_meta_q[p]  <= '0;
-      end else if (|lane_hits) begin
-        reg_file_q[p] <= wdata[LO_W-1:0];
-        hi_meta_q[p]  <= wdata[LO_W +: META_W];
+
+    for (genvar b = 0; b < NBANK; b++) begin : g_wr_b
+      localparam logic [BANK_W-1:0] B_IDX = BANK_W'(b);
+      localparam int EXU_L [3] = (b < 2) ? '{0, 1, 4} : '{2, 3, 5};
+
+      logic [LF_N-1:0]        lf_req, lf_req_rev, lf_lsb_oh, lf_msb_rev, lf_msb_oh;
+      logic [LF_N-1:0]        lf_oh [2];
+      logic                   lf_lsb_v, lf_msb_v;
+      logic [4:0]             bp_wen;
+      logic [ROW_W-1:0]       bp_row  [5];
+      logic [ENTRY_W-1:0]     bp_data [5];
+      logic [4:0][B_LO_N-1:0] bp_dec_lo;
+      logic [4:0][B_HI_N-1:0] bp_dec_hi;
+
+      // 3 direct EXU cluster write ports for bank b
+      for (genvar e = 0; e < 3; e++) begin : g_exu_bp
+        localparam int EL = EXU_L[e];
+        assign bp_wen[e]  = wb_surv[EL] && (wb_dest_preg[EL][BANK_W-1:0] == B_IDX);
+        assign bp_row[e]  = wb_dest_preg[EL][BANK_W +: ROW_W];
+        assign bp_data[e] = wb_entry_data[EL];
+      end
+
+      // 2 compacted {LSU[6..9], F2I[10]} write ports for bank b via parallel LSB + MSB first_set5
+      for (genvar m = 0; m < LF_N; m++) begin : g_lf_req
+        assign lf_req[m]     = wb_surv[6 + m] && (wb_dest_preg[6 + m][BANK_W-1:0] == B_IDX);
+        assign lf_req_rev[m] = lf_req[LF_N - 1 - m];
+        assign lf_msb_oh[m]  = lf_msb_rev[LF_N - 1 - m];
+      end
+      ttg_first_set #(.N(LF_N)) u_lf_lsb (.req(lf_req),     .onehot(lf_lsb_oh),  .any(lf_lsb_v));
+      ttg_first_set #(.N(LF_N)) u_lf_msb (.req(lf_req_rev), .onehot(lf_msb_rev), .any(lf_msb_v));
+      assign lf_oh[0]  = lf_lsb_oh;
+      assign lf_oh[1]  = lf_msb_oh & ~lf_lsb_oh;
+      assign bp_wen[3] = lf_lsb_v & lf_msb_v;
+      assign bp_wen[4] = |(lf_req & ~lf_lsb_oh);
+
+      for (genvar k = 0; k < 2; k++) begin : g_lf_mux
+        ttg_onehot_mux #(.N(LF_N), .W(ROW_W))   u_lfr (.sel(lf_oh[k]), .data(lf_row),  .out(bp_row[3 + k]));
+        ttg_onehot_mux #(.N(LF_N), .W(ENTRY_W)) u_lfd (.sel(lf_oh[k]), .data(lf_data), .out(bp_data[3 + k]));
+      end
+
+      // Factored 2x(3->8) row decode for the 5 bank-local write ports
+      for (genvar bp = 0; bp < 5; bp++) begin : g_bdec
+        for (genvar d = 0; d < B_LO_N; d++) begin : g_lo
+          assign bp_dec_lo[bp][d] = bp_wen[bp] && (bp_row[bp][B_LO_W-1:0] == B_LO_W'(d));
+        end
+        for (genvar d = 0; d < B_HI_N; d++) begin : g_hi
+          assign bp_dec_hi[bp][d] = (bp_row[bp][B_LO_W +: B_HI_W] == B_HI_W'(d));
+        end
+      end
+
+      // 64 rows in bank b, each with a 5:1 write mux (down from 11:1!)
+      for (genvar r = 0; r < B_NROW; r++) begin : g_row
+        localparam int P_ID = r * NBANK + b;
+        localparam int R_LO = r & (B_LO_N - 1);
+        localparam int R_HI = r >> B_LO_W;
+        logic [4:0]         bhits;
+        logic [ENTRY_W-1:0] wdata;
+        for (genvar bp = 0; bp < 5; bp++) begin : g_bhit
+          assign bhits[bp] = bp_dec_lo[bp][R_LO] & bp_dec_hi[bp][R_HI];
+        end
+        ttg_onehot_mux #(.N(5), .W(ENTRY_W)) u_wdata (
+          .sel  (bhits),
+          .data (bp_data),
+          .out  (wdata)
+        );
+        always_ff @(posedge clk) begin
+          if (!rst_n || P_ID == 0) begin
+            reg_file_q[P_ID] <= '0;
+            hi_meta_q[P_ID]  <= '0;
+          end else if (|bhits) begin
+            reg_file_q[P_ID] <= wdata[LO_W-1:0];
+            hi_meta_q[P_ID]  <= wdata[LO_W +: META_W];
+          end
+        end
+      end
+
+`ifndef SYNTHESIS
+      localparam int BAD_EXU_L [3] = (b < 2) ? '{2, 3, 5} : '{0, 1, 4};
+      logic [LANES-1:0] sva_all_b_req;
+      for (genvar l = 0; l < LANES; l++) begin : g_sva_br
+        assign sva_all_b_req[l] = wb_surv[l] && (wb_dest_preg[l][BANK_W-1:0] == B_IDX);
+      end
+      always_ff @(posedge clk) if (rst_n) begin
+        for (int e = 0; e < 3; e++) begin
+          assert (!(wb_surv[BAD_EXU_L[e]] && (wb_dest_preg[BAD_EXU_L[e]][BANK_W-1:0] == B_IDX)))
+            else $error("prf_regfile: v4a_2p2_lsu2 cross-cluster EXU lane %0d wrote bank %0d (preg=%0d)",
+                        BAD_EXU_L[e], b, wb_dest_preg[BAD_EXU_L[e]]);
+        end
+        assert ($countones(lf_req) <= 2)
+          else $error("prf_regfile: v4a_2p2_lsu2 bank %0d LSU+F2I overflow: %0d > 2 (lf_req=%b)",
+                      b, $countones(lf_req), lf_req);
+        assert ($countones(sva_all_b_req) <= 5)
+          else $error("prf_regfile: v4a_2p2_lsu2 bank %0d total writes %0d > 5 (req=%b)",
+                      b, $countones(sva_all_b_req), sva_all_b_req);
+      end
+`endif
+    end
+  end else begin : g_wr_full
+    logic [LANES-1:0][WR_LO_N-1:0] wb_dec_lo;
+    logic [LANES-1:0][WR_HI_N-1:0] wb_dec_hi;
+
+    for (genvar l = 0; l < LANES; l++) begin : g_wdec
+      for (genvar d = 0; d < WR_LO_N; d++) begin : g_lo
+        localparam logic [WR_LO_W-1:0] D_LO = WR_LO_W'(d);
+        assign wb_dec_lo[l][d] = wb_surv[l] && (wb_dest_preg[l][WR_LO_W-1:0] == D_LO);
+      end
+      for (genvar d = 0; d < WR_HI_N; d++) begin : g_hi
+        localparam logic [WR_HI_W-1:0] D_HI = WR_HI_W'(d);
+        assign wb_dec_hi[l][d] = (wb_dest_preg[l][WR_LO_W +: WR_HI_W] == D_HI);
+      end
+    end
+
+    for (genvar p = 0; p < NREG; p++) begin : g_reg
+      localparam logic [INT_W-1:0] P_IDX = INT_W'(p);
+      localparam int P_LO = int'(P_IDX[WR_LO_W-1:0]);
+      localparam int P_HI = int'(P_IDX[WR_LO_W +: WR_HI_W]);
+      logic [LANES-1:0]   lane_hits;
+      logic [ENTRY_W-1:0] wdata;
+      for (genvar l = 0; l < LANES; l++) begin : g_hit
+        assign lane_hits[l] = wb_dec_lo[l][P_LO] & wb_dec_hi[l][P_HI];
+      end
+      ttg_onehot_mux #(.N(LANES), .W(ENTRY_W)) u_wdata (
+        .sel  (lane_hits),
+        .data (wb_entry_data),
+        .out  (wdata)
+      );
+      always_ff @(posedge clk) begin
+        if (!rst_n || p == 0) begin
+          reg_file_q[p] <= '0;
+          hi_meta_q[p]  <= '0;
+        end else if (|lane_hits) begin
+          reg_file_q[p] <= wdata[LO_W-1:0];
+          hi_meta_q[p]  <= wdata[LO_W +: META_W];
+        end
       end
     end
   end

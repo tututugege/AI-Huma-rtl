@@ -9,6 +9,11 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 # prf 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：INT PRF `11W → 5W/bank` 分 Bank 写口压缩）**：
+> - 基于 `v4a_2p2_lsu2` 的两项硬保证（SVA 逐拍守护）：① `2+2` 半绑定保证 EXU 通道 `{0,1,4}` 仅写 Bank 0/1、`{2,3,5}` 仅写 Bank 2/3（每 bank 固定 3 个 EXU 写口）；② LSU `<=2W/bank` 共享 FP2 F2I 保证 `{LSU 6..9, F2I 10}` 5 路中每 bank 同拍至多 2 路写回；
+> - `prf_regfile.sv`（`BANKED_5W = 1`，由 `prf.sv` 开启）为每 bank 经并行 LSB+MSB 5→2 `ttg_first_set` 压缩 `{6..10}` 为 2 路 bank 局部写口，并与 3 路直连 EXU 写口合并为 **5 路 bank 局部写口**（6-bit 行 2×(3→8) 预译码），将 `reg_file_q[256]`（40b）与 `hi_meta_q[256]`（6b）全部 11,776 bit 主阵列的写多路器从 **`11:1 → 5:1`（−55%）**；同时裁剪每 bank `g_loc_b` 不可能命中的 3 路异簇 EXU 请求；
+> - **验证（12nm Tier 1 Yosys+PT CCS `0.50 ns` + 整核门禁）**：`t1_prf_regfile_wrap` 组合面积 **`61,020.29 → 47,912.71 µm²`（`-13,107.6 µm² / -21.48%`）**、总面积 **`74,203.36 → 61,095.77 µm²`（`-17.66%`）**、叶单元数 **`254,485 → 206,198`（`-18.97%`）**、QoR 级数 **`35 → 32`（`-3 lv`）**、QoR CPL **`0.99 → 0.96 ns`（`-30 ps`）**、R2R 到达 **`0.90 → 0.90 ns`**（0 退化）；整核 `fm_gate` vs `v4a_2p2_lsu2` **92/92 PASS（0 周期差，SVA 0 错）**。
+
 > **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`prf_regfile` / `prf_bank_arb` / `prf_bypass` / `prf_fp` 全路径压平）**：
 > - **根因**：Wave 10 `core_tile` / `prf` 12nm DC 中存在五条 >25 级瓶颈：① `prf_regfile` `PRE_HI_SEL` 的 `g_pre_hi_meta` 采用未因子化 `bank_m[r_row]` + `b_meta[r_bk]`（15 级 RVT 树）叠加不均衡 `g_hsel19`（33 级，全芯 #1）；② `loc_free_q → hi_ge_q` 串接 `popcount(20)` + 2 级 6-bit `min_loc` + 加法比较（27–28 级）；③ `dec_bcast_redirect → hi_ovf_valid` 串接两级 11-lane 前缀链 `g_lp2 → sh_req → g_slp2`（25–26 级）；④ `prf_bank_arb` 在 `PRE_PAIR_MASK=6'h3f` 下仍沿用 5 级串行 `g_k4_split` + 4 块 `g_addr19`，且 `prf_bypass` 三级串行多路器（`u_rf_bank` + `u_rf_data` + `any_byp`）被 `rf_data` `dont_touch` 阻隔（7–8 级）；⑤ FP PRF 路径（`fp_byp_mask_q` → `u_fp_bank_arb` → `prf_fp` 80:1 + 8:1 + `byp_hit`）达 33 级；
 > - **严格 0-cycle 改动（0 顶层端口变化，`CHAR_TCL_MISSES=0`）**：

@@ -9,6 +9,9 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2` 纯 FF `exu_f2i_due_{now,next}_bank[3:0]` 连线）**：
+> - `fp_pipe_unit.sv` 新增 `due_now_f2i` / `due_next_f2i`、`exu_ctrl.sv` 新增 `exu2fu_fp_occ_int[N_FPU]`、`exu.sv` 汇总 Port 15 `FMISC`（唯一 F2I 单元）的纯 FF 4-bit 写 bank 到期掩码 `exu_f2i_due_now_bank[3:0]` 与 `exu_f2i_due_next_bank[3:0]`（附 `$onehot0` SVA），经 `back_top.sv` 直连至 `u_lsu`（`lsu.sv → lp_core.sv`）以实现 INT 写 bank `LSU + F2I ≤ 2W/bank` 共享限流；对外顶层端口零改动。
+
 > **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`iss_rr_reg` 移除死 `ttg_rob_younger` 与保持 mux 门控）**：
 > - **根因**：`u_isu` 内 `isu.sv:125` 已强制 `issue_block = rob_bcast_flush || dec_bcast_mispred` 使 `iss_valid[p]` 在 `flush || mispred` 时恒为 `0`，故 `iss_rr_reg.sv` 入口 `valid_d` 上的 `ttg_rob_younger` 及 `bank_oh_d`/`pair_eq_d` 上的 `valid_d ? ... : ..._q` 保持多路器均为死逻辑，徒增 `u_isu → u_iss_rr` 跨接缝 ~8 级；
 > - **改动（严格 0-cycle、0 外部端口变化）**：① `iss_rr_reg.sv` 将 `valid_d` 简化为直通 `iss_valid`（保留 `rr_live` 上对已锁存 `uop_q` 的 `flush`/`mispred` 截杀，并附 `ifndef SYNTHESIS` SVA 断言 `!((flush || mispred) && (|iss_valid))`）；② 移除 `bank_oh_d` 与 `pair_eq_d` 上无用的 `valid_d ? ... : ..._q` 保持门控（无效时 `rf_req_valid_q == 0` 屏蔽全部下游读取），将 `iss_rr_reg` 入口至 FF 深度压至 ≤4 级（`valid_d` 0 级、`rf_req_valid_d` 末级单 AND2 接入 `iss_valid`）。

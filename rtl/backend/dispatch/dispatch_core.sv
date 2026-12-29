@@ -251,7 +251,7 @@ module dispatch_core
     has_iq_int1 = '0;
     has_iq_fp   = '0;
     for (int i = 0; i < NUM_SLOTS; i++) begin
-      logic br_to_int1, int_to_int1;
+      logic br_to_int1, int_to_int1, bank_steer_en;
       logic has_int_i, has_br_i, has_fp_i;
       dis_iss_uop_t u_int, u_br, u_ld, u_sta, u_std, u_fp, u_int_br;
       has_int_i = inst_q[i].dec.has_int;
@@ -264,11 +264,15 @@ module dispatch_core
       u_std     = lane_uop_all[i * K_NUM + K_STD];
       u_fp      = lane_uop_all[i * K_NUM + K_FP];
       u_int_br  = has_br_i ? u_br : u_int;
-      br_to_int1 = br_tog_q ^ br_par[i];
+      // v4a_2p2_lsu2 (INT_WB_IQ_MODE=1): 2+2 half-binding by dest_preg[1] (Bank 0/1 -> IQ_INT0, Bank 2/3 -> IQ_INT1)
+      bank_steer_en = inst_q[i].dest_en && !inst_q[i].dest_fp && (inst_q[i].dest_preg != '0);
+      br_to_int1 = bank_steer_en ? inst_q[i].dest_preg[1] : (br_tog_q ^ br_par[i]);
       if (inst_q[i].dec.int_fixed_q0)
         int_to_int1 = 1'b0;
       else if (inst_q[i].dec.int_fixed_q1)
         int_to_int1 = 1'b1;
+      else if (bank_steer_en)
+        int_to_int1 = inst_q[i].dest_preg[1];
       else
         int_to_int1 = (~br_tog_q) ^ int_par[i];
       has_iq_int[i]  = (has_int_i && !int_to_int1) || (has_br_i && !br_to_int1);

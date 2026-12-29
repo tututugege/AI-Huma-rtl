@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 4C 标准 `compile_ultra` + DRC（`0.667 ns`, `RVT+LVT`
 
 # lsu 设计文档
 
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：LSU 整数写回 `<= 2W/bank` 共享 FP2 F2I 限流，`INT_WB_LSU_CAP=2, INT_WB_SHARE_F2I=1`）**：
+> - `exu_ctrl.sv` / `fp_pipe_unit.sv` / `exu.sv` / `back_top.sv` 镜像 `fpu_due_{now,next}_bank`，导出纯 FF 4-bit `exu_f2i_due_{now,next}_bank`（Port 15 FMISC `LAT=2` 的 F2I 整数写回每 bank 预告，0 或 1）；
+> - `lp_core.sv` 在 L3 准入（L2b STLF/WCB 优先于 DCache 命中）镜像 FP `unary_cap2_allow4` 为整数写回施加 `bcap = 2 - f2i_due_next_bank[b]` 限流：L2b 超额转 `L_WBP`，DCache 命中超额置 `wbd_defer` 经 `lp_l3` C3 核验通过后转 `L_WBP`；`lp_l3.sv` 预寄存 4-bit `l3_is_int_q`；
+> - `lp_ldq_ent.sv` / `lp_ldq.sv` / `lp_wb.sv` 将预寄存 `wbp_cls` 由 5 类扩展至 **9 互斥类**（`0..3=FP_b0..3, 4..7=INT_b0..3, 8=OTHER(fault/x0)`），在 WBP 2-pick 与最低优先级 SC / `lp_amo` 写回均遵守每 bank 余量 `2 - f2i_due_now_bank[b] - l3_int_b`（附逐拍 SVA 守护 `f2i + wb_int <= 2`）。
+
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2：15-bit `utag` + Cycle-3 纯 FF 晚核验 + `va_h6`/Sv39 同义掩码 + C3 Micro-WCB，叠加 Wave 9 `T1–T5 + T8`）**：
 > - **保留全部 Wave 9 `T1–T5 + T8`（`rtl/w9-lsu-dtlb-t1t5`）纯 RTL 消墙**：`T1`（`lp_l3` 预寄存 `l3_is_fp/dest/dest_en_q` + `lp_wb` 5 类并行选路）、`T2`（`rs_raw_we` 去 `rs_busy` + `pl2b_*_q` 预寄存 + 并行 `cap=2`）、`T3`（正向 `lsu2mmu_req_is_pf` 取代 DTLB 回环）、`T4`（`lp_rp` 预寄存 rank/oh + `lp_l1` 扁平选路）、`T5`（`lp_ptr` 9 路并行 `cm_oh` + `lp_rp` 纯 FF `alive_w`）、`T8`（`lp_wake` 去 `24:1 ldq_q` mux）；
 > - **Cycle 1（`lp_l1.sv` / `lp_l1b.sv`）**：完全摘除 DTLB 与 256-bit `stq_bloom_q`；去掉 `(replay && need_tlb)` 的 `dcblk` 阻塞使 DTLB miss 重放与 DTLB 重查并行启动 VIPT DCache；计算 15-bit `dcache_utag_hash15(VA[38:14], eff_asid)` 随 `pa_known`/`utag_v`/`utag_byp` 发射；
