@@ -36,11 +36,11 @@ package bpu_types_pkg;
   localparam logic [3:0] FTB_USE_ALT_INIT = 4'd7;
   localparam logic [3:0] FTB_USE_ALT_THR  = 4'd8;
 
-  // ---- BackTAGE 4t, Compact SC 8m & LoopPredHw ovl16 geometry ----
+  // ---- BackTAGE 4t, Compact SC 7m (sc7) & LoopPredHw geometry ----
   localparam int BT_WRB_N      = BPU_BT_WRB_N;                // 8
   localparam int BT_WRBUF_N    = BPU_BT_WRBUF_N;              // 4
   localparam int BT_URST       = 11;
-  localparam int SC_TBL_N      = 10;
+  localparam int SC_TBL_N      = 9;
   localparam int SC_UPD_N      = 128;
   localparam int SC_RMW_Q_N    = BPU_SC_RMW_Q;                // 4
   localparam int LP_SETS       = BPU_LOOP_SETS;               // 16
@@ -125,7 +125,6 @@ package bpu_types_pkg;
   typedef struct packed {
     logic [FTB_FAR_N-1:0]       valid;
     logic [FTB_FAR_N-1:0][17:0] hi18;
-    logic [FTB_FAR_N-1:0][2:0]  fold;
   } far_hi_state_t;
 
   typedef struct packed {
@@ -164,17 +163,14 @@ package bpu_types_pkg;
 
   typedef struct packed { logic hit; logic [1:0] way; ftb_ent_t ent; } ftb1_lookup_meta_t;
 
-  // Compact 2-Slot uFTB W0 write-time pre-folded S0 hbits, range & order helper (14b/entry vs 36b 4-slot!)
-  // Removes 14b adder, 4-level fold3 XOR, 5b offset<nslots cmp, and offset sort from S0; 100% invariant on w18 & C1!
+  // Compact 2-Slot uFTB W0 write-time pre-computed S0 carry, range & order helper (8b/entry; FH13 drops f_lo0/1!)
   typedef struct packed {
-    logic [2:0] f_lo0;        // fold3(sum14[11:0]) for s0 (cond)
-    logic [1:0] carry0;       // sum14[13:12]       for s0 (cond)
-    logic [2:0] f_lo1;        // fold3_tgt20(s1.tgt20) if tail, else fold3(sum14[11:0]) for s1 (2nd cond)
+    logic [1:0] carry0;       // sum14[13:12] for s0 (cond)
     logic [1:0] carry1;       // 2'd0 if tail, else sum14[13:12] for s1
     logic [1:0] off_in_rng;   // [0]=s0 in range, [1]=s1 in range (invariant under C1 clear)
     logic       s1_before_s0; // (s1.offset < s0.offset) (canonical packing guarantees s0.orig_slot < s1.orig_slot)
     logic       off_neq;      // (s0.offset != s1.offset)
-  } ftb0_pre_t; // 14 bits
+  } ftb0_pre_t; // 8 bits
 
   // 4-tier EXCL3 2-bit SRRIP S0->S1 read-hit transition: 0=ah_cold VIP, 1=AFTB-miss VIP, 2=fresh FF, 3=redundant victim
   function automatic logic [1:0] uftb_excl3_rd_rrpv(
@@ -195,25 +191,21 @@ package bpu_types_pkg;
     ftb0_pre_t   res;
     logic [4:0]  nslots;
     logic        is_car0, is_car1, s1_is_tail;
-    logic [13:0] sd0, s14_0, sd1, s14_1;
+    logic [13:0] sd0, sd1;
     res    = '0;
     // Exact 4KB-page block_bnd(base) nslots from bijective base_lo[10:0] == base[11:1]
     nslots = (&base_lo[10:4]) ? (5'd16 - {1'b0, base_lo[3:0]}) : 5'd16;
 
     is_car0           = (pay.s0.offset == 4'd0) && pay.carried;
     sd0               = is_car0 ? 14'h3fff : {10'd0, pay.s0.offset};
-    s14_0             = {2'b00, base_lo} + {{2{pay.s0.off12[11]}}, pay.s0.off12} + sd0;
-    res.f_lo0         = (s14_0[2:0] ^ s14_0[5:3]) ^ (s14_0[8:6] ^ s14_0[11:9]);
-    res.carry0        = s14_0[13:12];
+    res.carry0        = 2'(({2'b00, base_lo} + {{2{pay.s0.off12[11]}}, pay.s0.off12} + sd0) >> 12);
     res.off_in_rng[0] = is_car0 || ({1'b0, pay.s0.offset} < nslots);
 
     s1_is_tail        = (pay.s1.orig_slot == 2'd3);
     is_car1           = (pay.s1.offset == 4'd0) && pay.carried;
     sd1               = is_car1 ? 14'h3fff : {10'd0, pay.s1.offset};
-    s14_1             = {2'b00, base_lo} + {{2{pay.s1.tgt20[11]}}, pay.s1.tgt20[11:0]} + sd1;
-    res.f_lo1         = s1_is_tail ? fold3_tgt20(pay.s1.tgt20)
-                                   : ((s14_1[2:0] ^ s14_1[5:3]) ^ (s14_1[8:6] ^ s14_1[11:9]));
-    res.carry1        = s1_is_tail ? 2'd0 : s14_1[13:12];
+    res.carry1        = s1_is_tail ? 2'd0
+                        : 2'(({2'b00, base_lo} + {{2{pay.s1.tgt20[11]}}, pay.s1.tgt20[11:0]} + sd1) >> 12);
     res.off_in_rng[1] = is_car1 || ({1'b0, pay.s1.offset} < nslots);
 
     res.s1_before_s0  = (pay.s1.offset < pay.s0.offset);
@@ -286,12 +278,12 @@ package bpu_types_pkg;
   typedef struct packed {
     logic [31:0]      w;
     logic [8:0]       brow;
-    logic [5:0][8:0]  feat; // G0, G1, G2, C0, I0, L0
+    logic [4:0][8:0]  feat; // G0, G1, G2, C0, I0 (sc7: BlkLHT0 deleted)
     logic [7:0]       bw0;
   } sc_ix_t;
 
-  // Pure-FF S2 carry-save SC partial sums (9b CS pair per slot x 2 tage_pred + 16x 7b signed b0+b1+b2+5):
-  // Eliminates serial CPA #1 in bpu_sc S2 so bpu_s2_late_eval runs 1 CSA + 1 9b CPA -> raw9 = sum10 + 5!
+  // Pure-FF S2 carry-save SC partial sums (9b CS pair per slot x 2 tage_pred + 16x 7b signed b0+b1+b2+4):
+  // Eliminates serial CPA #1 in bpu_sc S2 so bpu_s2_late_eval runs 1 CSA + 1 9b CPA -> raw9 = sum9 + 4!
   typedef struct packed {
     logic                             valid;
     logic [FTB_SLOTS-1:0][8:0]        ps0_s;
@@ -305,11 +297,7 @@ package bpu_types_pkg;
     logic                  valid;
     logic                  real_dir;
     logic                  tage_pred;
-    logic                  prov_hit;
-    logic                  alt_pred;
     logic [FTB_SLOT_W-1:0] slot;
-    logic [2:0]            prov_cnt;
-    logic [1:0]            base_cnt;
     logic [2:0][1:0]       bway;
     sc_ix_t                ix;
   } sc_upd_req_t;
@@ -392,20 +380,19 @@ package bpu_types_pkg;
     btbx_pay_t                           alt_pay;
   } aat_s3_req_t; // 243 bits
 
-  // Single-port 2-bank 1RW u_rec[512] record: 885b <= 7 x 140b = 980b (14 x sm12_hsrf_256x140)
+  // Single-port 1R1W u_rec[64] record (W2-S1: dropped prev_base 38b & sc_blk_lht 10b -> 837b)
   typedef struct packed {
     logic                                valid;
     logic [FTB_BLK_ID_W-1:0]             id;
     logic [FTB_VA_BITS-1:0]              base;
     ex_fh_tag_t                          ex_fh_tag;
     logic                                ah_v, ah_self0;
-    logic [FTB_VA_BITS-1:0]              ah_key_base, prev_base;
+    logic [FTB_VA_BITS-1:0]              ah_key_base;
     logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] train_idx;
     ftb1_lookup_meta_t                   ftb1_meta;
     ah_pred_meta_t                       ah_meta;
     sc_fh_t                              sc_fh;
     sc_scalar_ck_t                       sc_sc;
-    logic [SC_BLKLHT_B-1:0]              sc_blk_lht;
     logic [FTB_SLOTS-1:0]                sc_pred_mask;
     logic [FTB_SLOTS-1:0]                sc_low_conf_mask;
     bt_meta_t                            bt_meta;
@@ -517,9 +504,8 @@ package bpu_types_pkg;
     return mask;
   endfunction
 
-  // ---- 2-Ahead ExTAGE / ITT index & tag hash: one core, per-table shift (ExTAGE 11, ITT 10) ----
-  // idx = wk ^ (wk >> sh) ^ key_fh;  tag = wc ^ (wc >> sh) ^ wk ^ fh1 ^ (fh2 << 1) ^ salt
-  // wk = key block, wc = current block; salt = MORSL prev_base term, or the self0 constant.
+  // ---- 2-Ahead ExTAGE / ITT index & tag hash (FH13 coprime 2-copy {11,10} + NO_MORSL) ----
+  // idx = wk ^ (wk >> sh) ^ key_fh;  tag = wc ^ (wc >> sh) ^ wk ^ rotl11(tf0,5) ^ {tf1,tf1[9]} ^ self_c
   function automatic logic [31:0] ah_blk_w(input logic [XLEN_BITS-1:0] base);
     return 32'(base >> SLOT_SHIFT);
   endfunction
@@ -528,16 +514,17 @@ package bpu_types_pkg;
     return wk ^ (wk >> sh) ^ fh;
   endfunction
 
-  function automatic logic [31:0] ah_tag_hash(input logic [31:0] wk, input logic [31:0] wc, input int unsigned sh,
-                                              input logic [31:0] fh1, input logic [31:0] fh2, input logic [31:0] salt);
-    return wc ^ (wc >> sh) ^ wk ^ fh1 ^ (fh2 << 1) ^ salt;
+  function automatic logic [10:0] ah_coprime_tag_h(input logic [10:0] tf0, input logic [9:0] tf1);
+    return {tf0[5:0], tf0[10:6]} ^ {tf1[9:0], tf1[9]};
   endfunction
 
-  function automatic logic [31:0] ah_tag_salt(input logic [XLEN_BITS-1:0] prev_base, input logic is_self0,
-                                              input logic [31:0] self_c);
-    logic [31:0] sec;
-    sec = (!is_self0 && (prev_base != '0)) ? (32'(prev_base >> 1) ^ 32'(prev_base >> 7)) : 32'd0;
-    return sec ^ (is_self0 ? self_c : 32'd0);
+  function automatic logic [31:0] ah_tag_hash(input logic [31:0] wk, input logic [31:0] wc, input int unsigned sh,
+                                              input logic [10:0] tf0, input logic [9:0] tf1, input logic [31:0] salt);
+    return wc ^ (wc >> sh) ^ wk ^ {21'd0, ah_coprime_tag_h(tf0, tf1)} ^ salt;
+  endfunction
+
+  function automatic logic [31:0] ah_tag_salt(input logic is_self0, input logic [31:0] self_c);
+    return is_self0 ? self_c : 32'd0;
   endfunction
 
   // ---- Skew-TAGE way-1 pure bijection (0 extra u_rec bits!) ----
@@ -586,23 +573,26 @@ package bpu_types_pkg;
     return r;
   endfunction
 
-  // ---- BackTAGE 4t & Compact SC 8m pure index helpers ----
+  // ---- BackTAGE 4t (FH13 coprime 2-copy {10,11}) & Compact SC 7m (sc7) pure index helpers ----
   function automatic bt_ix_t make_btage_index(input logic [XLEN_BITS-1:0] base, input bt_fh_t fh);
     bt_ix_t      ix;
     logic [31:0] wc;
     wc = ah_blk_w(base);
     for (int t = 0; t < BT_TN; t++) begin
-      ix.idx[t] = BT_IDX_W'(wc ^ (wc >> 9) ^ (wc >> 18) ^ {23'd0, fh.f0[t]});
-      ix.tag[t] = BT_TAG_W'(wc ^ (wc >> 11) ^ {20'd0, fh.f1[t]} ^ {20'd0, fh.f2[t], 1'b0});
+      logic [9:0]  tf0;
+      logic [10:0] tf1;
+      tf0 = fh.f0[t];
+      tf1 = fh.f1[t];
+      ix.idx[t] = BT_IDX_W'(wc ^ (wc >> 9) ^ (wc >> 18) ^ {22'd0, tf0});
+      ix.tag[t] = BT_TAG_W'(wc ^ (wc >> 11) ^ {20'd0, tf1, tf1[10]} ^ {20'd0, tf0, tf0[9:8]});
     end
     return ix;
   endfunction
 
   function automatic sc_ix_t make_sc_index(
-    input logic [31:0]            w,
-    input sc_fh_t                 sc_fh,
-    input sc_scalar_ck_t          sc_sc,
-    input logic [SC_BLKLHT_B-1:0] blk_lht
+    input logic [31:0]   w,
+    input sc_fh_t        sc_fh,
+    input sc_scalar_ck_t sc_sc
   );
     sc_ix_t ix;
     ix.w       = w;
@@ -612,7 +602,6 @@ package bpu_types_pkg;
     ix.feat[2] = 9'(w ^ (w >> 9) ^ {23'd0, sc_fh.f2});
     ix.feat[3] = 9'(w ^ {20'd0, sc_sc.cghr} ^ {28'd0, sc_sc.cghr[11:8]});
     ix.feat[4] = 9'(w ^ {24'd0, sc_sc.imli} ^ {20'd0, sc_sc.imli, 4'd0});
-    ix.feat[5] = 9'(w ^ {22'd0, blk_lht} ^ {30'd0, blk_lht[9:8]});
     ix.bw0     = 8'(w ^ {22'd0, sc_sc.bw_hist} ^ {30'd0, sc_sc.bw_hist[9:8]});
     return ix;
   endfunction
@@ -703,33 +692,33 @@ package bpu_types_pkg;
   function automatic ex_tage_ix_t make_ah_ex_tage_index(input logic [XLEN_BITS-1:0] key_base,
                                                         input logic [XLEN_BITS-1:0] cur_base,
                                                         input ex_fh0_t key_ex_fh, input ex_fh_t tag_ex_fh,
-                                                        input logic [XLEN_BITS-1:0] prev_base, input logic is_self0);
+                                                        input logic is_self0);
     ex_tage_ix_t ix;
     logic [31:0] wk, wc, salt;
     wk     = ah_blk_w(key_base);
     wc     = ah_blk_w(cur_base);
-    salt   = ah_tag_salt(prev_base, is_self0, 32'h555);
+    salt   = ah_tag_salt(is_self0, 32'h555);
     ix.w    = (wc != 32'd0) ? wc : wk;
     ix.idx  = ah_ex_tage_idx(key_base, key_ex_fh);
     ix.idx1 = ah_ex_tage_idx1(key_base, ix.idx);
     for (int t = 0; t < EX_TN; t++)
-      ix.tag[t] = EX_TAGE_TAG_W'(ah_tag_hash(wk, wc, 11, 32'(tag_ex_fh[1][t]), 32'(tag_ex_fh[2][t]), salt));
+      ix.tag[t] = EX_TAGE_TAG_W'(ah_tag_hash(wk, wc, 11, tag_ex_fh[0][t][10:0], tag_ex_fh[1][t][9:0], salt));
     return ix;
   endfunction
 
   function automatic itt_ix_t make_ah_itt_index(input logic [XLEN_BITS-1:0] key_base,
                                                 input logic [XLEN_BITS-1:0] cur_base,
                                                 input ex_fh0_t key_ex_fh, input ex_fh_t tag_ex_fh,
-                                                input logic [XLEN_BITS-1:0] prev_base, input logic is_self0);
+                                                input logic is_self0);
     itt_ix_t     ix;
     logic [31:0] wk, wc, salt;
     wk     = ah_blk_w(key_base);
     wc     = ah_blk_w(cur_base);
-    salt   = ah_tag_salt(prev_base, is_self0, 32'h2aa);
+    salt   = ah_tag_salt(is_self0, 32'h2aa);
     ix.idx = ah_itt_idx(key_base, key_ex_fh);
     for (int k = 0; k < NITT; k++)
-      ix.tag[k] = FTB_TAG_W'(ah_tag_hash(wk, wc, 10, 32'(tag_ex_fh[1][ITT_EX_MAP[k]]),
-                                         32'(tag_ex_fh[2][ITT_EX_MAP[k]]), salt));
+      ix.tag[k] = FTB_TAG_W'(ah_tag_hash(wk, wc, 10, tag_ex_fh[0][ITT_EX_MAP[k]][10:0],
+                                         tag_ex_fh[1][ITT_EX_MAP[k]][9:0], salt));
     return ix;
   endfunction
 

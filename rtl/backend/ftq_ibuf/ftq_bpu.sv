@@ -76,17 +76,11 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     return pc0 + (XLEN_BITS'(step) << SLOT_SHIFT);
   endfunction
 
-  // Helper: 3-bit history symbol (exact match to bpu_stage_pkg::hsym_of / bpuf::hist_sym)
-  function automatic logic [2:0] fold3_hsym(
-    input logic [31:0] bpc_w,
-    input logic [31:0] tgt_w
+  // Helper: 8-bit PC-only linear PHR history footprint (exact match to bpu_stage_pkg::hsym_of / bpuf::hist_sym)
+  function automatic logic [7:0] hsym_pc_only(
+    input logic [15:0] bpc_hi
   );
-    logic [31:0] v;
-    logic [2:0]  r;
-    v = bpc_w ^ tgt_w ^ {7'd0, bpc_w[31:7]};
-    r = '0;
-    for (int i = 0; i < 32; i += 3) r = r ^ 3'(v >> i);
-    return r;
+    return bpc_hi[7:0] ^ bpc_hi[15:8];
   endfunction
 
   // Helper: lower_mask(off) = (1 << off) - 1
@@ -160,7 +154,7 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     arch_blk = '0;
     if (train_adv && e_taken && (e_ty != BR_NONCTL)) begin
       arch_blk.taken_valid = 1'b1;
-      arch_blk.hsym        = fold3_hsym(e_pc[32:1], train_next_pc[32:1]);
+      arch_blk.hsym        = hsym_pc_only(e_pc[16:1]);
       if (e_ty == BR_CALL || e_ty == BR_ICALL) begin
         arch_blk.ras_op  = 2'd1;
         arch_blk.ras_val = e_pc + (e_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));

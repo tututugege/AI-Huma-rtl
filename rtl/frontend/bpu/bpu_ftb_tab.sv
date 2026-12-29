@@ -79,10 +79,9 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     return s;
   endfunction
 
-  // ---- Shared FarHi-16 FF pool (16 x 18b upper VA target[38:21] + 16 x 3b pre-folded fold3_hi12 + 4b RR) ----
+  // ---- Shared FarHi-16 FF pool (16 x 18b upper VA target[38:21] + 4b RR; FH13 drops 3b fold) ----
   logic [FTB_FAR_N-1:0]       far_hi_v_q;
   logic [FTB_FAR_N-1:0][17:0] far_hi_q;
-  logic [FTB_FAR_N-1:0][2:0]  far_hi_fold_q;
   logic [FTB_FAR_W-1:0]       far_rr_q;
 
   far_hi_state_t        far_hi_st;
@@ -90,7 +89,7 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   logic [FTB_FAR_W-1:0] far_sel_idx;
   logic                 far_hit_any, far_inv_any;
 
-  assign far_hi_st = '{valid: far_hi_v_q, hi18: far_hi_q, fold: far_hi_fold_q};
+  assign far_hi_st = '{valid: far_hi_v_q, hi18: far_hi_q};
   assign far_hi_o  = far_hi_st;
 
   always_comb begin
@@ -327,7 +326,6 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     if (!rst_n) begin
       far_hi_v_q      <= '0;
       far_hi_q        <= '0;
-      far_hi_fold_q   <= '0;
       far_rr_q        <= '0;
       wb_v_q          <= 1'b0; wb_s_q <= '0; wb_w_q <= '0; wb_e_q <= '0;
       clr_pend_v_q    <= 1'b0; clr_pend_base_q <= '0; clr_pend_pc_q <= '0;
@@ -337,7 +335,6 @@ module bpu_ftb_tab import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
       if (far_do_alloc) begin
         far_hi_v_q[far_sel_idx]    <= 1'b1;
         far_hi_q[far_sel_idx]      <= upd_tgt_hi18;
-        far_hi_fold_q[far_sel_idx] <= fold3_hi12(upd_tgt_hi18[11:0]);
         if (far_evict) far_rr_q    <= far_rr_q + FTB_FAR_W'(1);
       end
       wb_v_q <= wb_v_d; wb_s_q <= wb_s_d; wb_w_q <= wb_w_d; wb_e_q <= wb_e_d;

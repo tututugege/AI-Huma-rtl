@@ -86,13 +86,11 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     logic                   s0_aftb_inv_v;
     logic [AFTB_WAY_W-1:0]  s0_aftb_inv_way;
     logic [FTB_VA_BITS-1:0] ah_key_base;
-    logic [FTB_VA_BITS-1:0] prev_base;
     ex_fh0_t                ah_key_ex_fh;
     logic [XLEN_BITS-1:0]   base;
     s3_pred_t               g;
     ck_slim_t               ck;
     ah_dir_itt_t            ah_dir_itt;
-    logic [SC_BLKLHT_B-1:0] s0_blk_lht;
   } blk_pipe_t;
 
   function automatic blk_t unpack_blk_pipe(input blk_pipe_t b);
@@ -110,18 +108,17 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     r.s0_aftb_inv_v   = b.s0_aftb_inv_v;
     r.s0_aftb_inv_way = b.s0_aftb_inv_way;
     r.ah_key_base     = sv39_unpack(b.ah_key_base);
-    r.prev_base       = sv39_unpack(b.prev_base);
     r.ah_key_ex_fh    = b.ah_key_ex_fh;
     r.base            = b.base;
     r.g               = unpack_s3_pred(b.g);
     r.ck              = unpack_ck_slim(b.ck);
     r.ah_dir_itt      = b.ah_dir_itt;
-    r.s0_blk_lht      = b.s0_blk_lht;
     return r;
   endfunction
 
   // ---- Pipeline registers (A0 -> ah_key_q -> ah_a1_raw_q [S0] -> r0 [S1] -> r1 [S2] -> r_s3 [S3] -> r_s4 [S4]) ----
   logic [XLEN_BITS-1:0]    pc_q, pc_d, prev_base_q, prev_base_d;
+  logic [FTB_VA_BITS-1:0]  r0_prev_base_q, r0_prev_base_d;
   blk_pipe_t               r0_q, r0_d, r1_q, r1_d;
   blk_t                    r0_full, r1_full;
   s3_blk_t                 r_s3_q, r_s3_d;
@@ -155,15 +152,12 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   // ---- Control & S0 state (u_eval & u_ftb0 strictly pure-FF pc_q; refetch SRAMs use *_eff) ----
   ck_t                     spec_ck, pd_ck, rf_post_ck, s0_ck_eff;
   sc_scalar_ck_t           spec_sc_ck, rf_post_sc_ck, s0_sc_ck_eff;
-  logic [SC_BLKLHT_B-1:0]  s0_blk_lht, rf_post_s0_blk_lht, s0_blk_lht_eff;
   logic                    spec_ras_nonempty, rf_post_ras_nonempty, pdq_have, rep_ok_in;
-  logic                    rf_ck_ras_ne, rf_ar_ras_ne;
-  logic [HSYM_W-1:0]       rf_ck_ras_fold, rf_ar_ras_fold;
   ex_fh0_t                 rf_ck_ex_fh0, rf_ar_ex_fh0;
   logic [XLEN_BITS-1:0]    spec_ras_top, rf_post_ras_top, pd_base;
   logic [XLEN_BITS-1:0]    s0_base, s0_bnd, s0_base_eff;
   ex_fh_t                  spec_ex_fh;
-  /* verilator lint_off UNUSEDSIGNAL */ // only [0] index fold consumed by A0; [2:1] tag folds stay in spec_q
+  /* verilator lint_off UNUSEDSIGNAL */ // only [0] index fold consumed by A0; [1] tag fold stays in spec_q
   ex_fh_t                  rf_post_ex_fh;
   /* verilator lint_on UNUSEDSIGNAL */
   sc_fh_t                  spec_sc_fh, rf_post_sc_fh, s0_sc_fh_eff;
@@ -182,12 +176,11 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign s0_sc_fh_eff     = refetch ? rf_post_sc_fh      : spec_sc_fh;
   assign s0_bt_fh_eff     = refetch ? rf_post_bt_fh      : spec_bt_fh;
   assign s0_sc_ck_eff     = refetch ? rf_post_sc_ck      : spec_sc_ck;
-  assign s0_blk_lht_eff   = refetch ? rf_post_s0_blk_lht : s0_blk_lht;
   assign s3_ovr_ff        = r_s3_q.valid && r_s3_q.s3_ovr;
   assign s4_rf_wr         = r_s4_rf_q.valid && !refetch;
   assign rf_sram_we       = s4_rf_wr && !next_rf_valid;
 
-  // ---- Single-bank internal u_rf_rec[256] (541b <= 4x140b, S4 r_s4_rf_q write) + Wave 8 C2a 10b head shadow ----
+  // ---- Single-bank internal u_rf_rec[64] (S4 r_s4_rf_q write) + Wave 8 C2a 9b head shadow ----
   localparam int RF_BITS = $bits(bpu_rf_rec_t);
   logic [RF_BITS-1:0]      rf_rd_raw;
   bpu_rf_rec_t             rf_sram_rc;
@@ -197,8 +190,6 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic                    rf_carried, rf_in_rng, rf_pc_canon;
   logic [FTB_VA_BITS-1:0]  rf_pc_hw, rf_pc_p1;
   logic [FTB_VA_BITS-5:0]  rf_pc_hi, rf_pc_hi_m1;
-  // Wave 8 C2a exact 10b pure-FF shadow of u_rf_rec[*].ck.head + 16x10b stage-1 reg (0 load on next_rf_blk!),
-  // plus E1-V2.4 256x6b rf_tosr_arr_q read directly by t=0.04ns rf_blk[7:0] (-260ps off u_spec!).
   logic [FTB_RF_REC_N-1:0][HR_PTR_W-1:0] rf_head_arr_q;
   logic [15:0][HR_PTR_W-1:0]             rf_head_b_q;
   logic [HR_PTR_W-1:0]                   rf_head_sel;
@@ -206,20 +197,18 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [RASQ_W-1:0]                     rf_tosr_sel;
 
   always_comb begin
-    ex_fh_t rf_fh_tag_u;
     rf_wb_conflict = ftb1_wb_v && (ftb1_wb_bk == s2_bank_of_pc(refetch_address));
 
     rf_sram_rc = bpu_rf_rec_t'(rf_rd_raw);
 
-    // Pure-FF C2a head (t=0.14ns) + direct rf_blk tosr (t=0.22ns): 0 u_rf_rec CK->Q in u_r1_ck & rf_ck_ras_fold!
-    rf_fh_tag_u       = unpack_ex_fh_tag(rf_sram_rc.ck.ex_fh_tag);
-    rf_fh_tag_u[0]    = rf_sram_rc.ck.ex_fh0;
-    rf_eff_ck.h.head  = rf_head_sel;
-    rf_eff_ck.h.ex_fh = rf_fh_tag_u;
-    rf_eff_ck.h.sc_fh = rf_sram_rc.ck.sc_fh;
-    rf_eff_ck.h.bt_fh = rf_sram_rc.ck.bt_fh;
-    rf_eff_ck.r       = '{tosr: rf_tosr_sel, tosw: rf_sram_rc.ck.r.tosw, cnt: rf_sram_rc.ck.r.cnt, top: '0};
-    rf_eff_ck.sc      = rf_sram_rc.ck.sc;
+    // Pure-FF C2a head + direct rf_blk tosr: 0 u_rf_rec CK->Q in u_ovr_rf & nos_rd64!
+    rf_eff_ck.h.head     = rf_head_sel;
+    rf_eff_ck.h.phr_tail = rf_sram_rc.ck.phr_tail;
+    rf_eff_ck.h.ex_fh    = unpack_ex_fh_tag(rf_sram_rc.ck.ex_fh_tag);
+    rf_eff_ck.h.sc_fh    = rf_sram_rc.ck.sc_fh;
+    rf_eff_ck.h.bt_fh    = rf_sram_rc.ck.bt_fh;
+    rf_eff_ck.r          = '{tosr: rf_tosr_sel, tosw: rf_sram_rc.ck.r.tosw, cnt: rf_sram_rc.ck.r.cnt, top: '0};
+    rf_eff_ck.sc         = rf_sram_rc.ck.sc;
 
     rf_pc_canon = (rf_pc[XLEN_BITS-1:FTB_VA_BITS+1] == {(XLEN_BITS-FTB_VA_BITS-1){rf_pc[FTB_VA_BITS]}}) &&
                   !rf_pc[0];
@@ -272,38 +261,26 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assign rf_head_sel = rf_head_b_q[rf_blk[3:0]];
   assign rf_tosr_sel = rf_tosr_arr_q[rf_blk[FTB_RF_REC_W-1:0]];
 
-  // ---- E1-V2.4 Dedicated Refetch S0 Prediction g0_rf / hist_rf (u_rf_rec.aat > rf_b0_cache 16x2w > fall-through) ----
-  // Pre-stored 3b pc_hbits, pre-folded rf_g0_r_fold, and decoupled hist_rf_ck/hist_rf_ar cut all u_rf_rec walls!
-  pred_t                g0_rf;
-  sc_blk_hist_t         hist_rf, hist_rf_ck, hist_rf_ar;
-  logic                 rf_aat_used;
-  logic                 rf_g0_ck_h_en, rf_g0_ar_h_en;
-  logic [HSYM_W-1:0]    rf_g0_ck_h_bits, rf_g0_ar_h_bits, rf_g0_r_fold;
-  logic [1:0]           rf_s0_rop;
-  logic [XLEN_BITS-1:0] rf_s0_rval;
-
-  assign rf_s0_rop  = (rf_type == BR_CALL || rf_type == BR_ICALL) ? 2'd1
-                    : ((rf_type == BR_RET) ? 2'd2 : 2'd0);
-  assign rf_s0_rval = rf_pc + (rf_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
+  // ---- Dedicated Refetch S0 Prediction g0_rf / hist_rf (FH13: pure PC-only 8b hbits, zero RAS fold3!) ----
+  pred_t             g0_rf;
+  sc_blk_hist_t      hist_rf, hist_rf_ck, hist_rf_ar;
+  logic              rf_aat_used;
+  logic              rf_g0_ck_h_en, rf_g0_ar_h_en;
+  logic [HSYM_W-1:0] rf_g0_ck_h_bits, rf_g0_ar_h_bits;
 
   always_comb begin
     logic [11:0]                rf_aat_tag;
     logic [RF_CACHE_SET_W-1:0]  rf_c_set;
     logic                       rf_rec_aat_hit_ck, rf_rec_aat_hit, rf_c_h0, rf_c_h1, rf_cache_hit_raw, rf_cache_hit;
     rf_cache_ent_t              c_e0, c_e1;
-    /* verilator lint_off UNUSEDSIGNAL */ // valid & base_tag checked before mux; pc_hbits used on parallel hbits path
+    /* verilator lint_off UNUSEDSIGNAL */ // valid & base_tag checked before mux
     aat_pred_t                  rf_cache_aat, rf_aat_eff;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [XLEN_BITS-1:0]       rf_bnd;
     logic [XLEN_BITS-1:0]       rf_ras_m2_rvc, rf_ras_m2_32;
     logic [XLEN_BITS-1:0]       rf_ras_rvc [NLANE];
     logic [XLEN_BITS-1:0]       rf_ras_32  [NLANE];
-    logic [HSYM_W-1:0]          rf_ras_m2_rvc_f, rf_ras_m2_32_f;
-    logic [HSYM_W-1:0]          rf_ras_rvc_f [NLANE];
-    logic [HSYM_W-1:0]          rf_ras_32_f  [NLANE];
-    logic [HSYM_W-1:0]          ck_pc_hb, ck_raw_hb;
-    logic [HSYM_W-1:0]          w0_hb_ar, w1_hb_ar;
-    logic                       ck_is_ret, rf_is_car, rf_use_ras;
+    logic                       rf_is_car, rf_use_ras;
 
     rf_aat_tag        = aat_base_tag(refetch_address);
     rf_rec_aat_hit_ck = rf_sram_rc.aat.valid && (rf_sram_rc.aat.base_tag == rf_aat_tag);
@@ -321,41 +298,26 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     hist_rf_ar        = rf_cache_hit_raw ? rf_cache_aat.blk_hist : '0;
     hist_rf_ck        = rf_rec_aat_hit_ck ? rf_sram_rc.aat.blk_hist : hist_rf_ar;
 
-    // Precompute ras_val and pre-folded 3b ras_fold from refetch_address in parallel with u_rf_rec
-    rf_bnd          = block_bnd(refetch_address);
-    rf_ras_m2_rvc   = refetch_address;
-    rf_ras_m2_32    = refetch_address + XLEN_BITS'(2);
-    rf_ras_m2_rvc_f = fold3_u32(rf_ras_m2_rvc[32:1]);
-    rf_ras_m2_32_f  = fold3_u32(rf_ras_m2_32[32:1]);
+    rf_bnd        = block_bnd(refetch_address);
+    rf_ras_m2_rvc = refetch_address;
+    rf_ras_m2_32  = refetch_address + XLEN_BITS'(2);
     for (int i = 0; i < NLANE; i++) begin
-      rf_ras_rvc[i]   = refetch_address + XLEN_BITS'(i * SLOT_BYTES + 2);
-      rf_ras_32[i]    = refetch_address + XLEN_BITS'(i * SLOT_BYTES + 4);
-      rf_ras_rvc_f[i] = fold3_u32(rf_ras_rvc[i][32:1]);
-      rf_ras_32_f[i]  = fold3_u32(rf_ras_32[i][32:1]);
+      rf_ras_rvc[i] = refetch_address + XLEN_BITS'(i * SLOT_BYTES + 2);
+      rf_ras_32[i]  = refetch_address + XLEN_BITS'(i * SLOT_BYTES + 4);
     end
 
-    // Parallel CK & AR history push enable/symbol (E1-V2.3: select rec/w0/w1 first so rf_ck_ras_fold hits 1 XOR+MUX!)
-    ck_is_ret       = rf_rec_aat_hit_ck ? (rf_sram_rc.aat.ty == BR_RET)
-                    : (rf_c_h0 ? (c_e0.ty == BR_RET) : (c_e1.ty == BR_RET));
-    ck_pc_hb        = rf_rec_aat_hit_ck ? rf_sram_rc.aat.pc_hbits
-                    : (rf_c_h0 ? c_e0.pc_hbits : c_e1.pc_hbits);
-    ck_raw_hb       = rf_rec_aat_hit_ck ? rf_sram_rc.aat.hbits
-                    : (rf_c_h0 ? c_e0.hbits : c_e1.hbits);
+    // FH13 pure PC-only 8b hbits: zero RAS dependency on rf_g0_ck_h_bits / rf_g0_ar_h_bits!
     rf_g0_ck_h_en   = rf_rec_aat_hit_ck ? rf_sram_rc.aat.taken : rf_cache_hit_raw;
-    rf_g0_ck_h_bits = (ck_is_ret && rf_ck_ras_ne) ? (ck_pc_hb ^ rf_ck_ras_fold) : ck_raw_hb;
+    rf_g0_ck_h_bits = rf_rec_aat_hit_ck ? rf_sram_rc.aat.hbits : (rf_c_h0 ? c_e0.hbits : c_e1.hbits);
+    rf_g0_ar_h_en   = rf_cache_hit_raw;
+    rf_g0_ar_h_bits = rf_c_h0 ? c_e0.hbits : c_e1.hbits;
 
-    w0_hb_ar        = ((c_e0.ty == BR_RET) && rf_ar_ras_ne) ? (c_e0.pc_hbits ^ rf_ar_ras_fold) : c_e0.hbits;
-    w1_hb_ar        = ((c_e1.ty == BR_RET) && rf_ar_ras_ne) ? (c_e1.pc_hbits ^ rf_ar_ras_fold) : c_e1.hbits;
-    rf_g0_ar_h_en   = rf_cache_hit_raw; // rf_cache_aat.taken is implicitly 1'b1
-    rf_g0_ar_h_bits = rf_c_h0 ? w0_hb_ar : w1_hb_ar;
-
-    g0_rf        = '0;
-    g0_rf.next   = rf_bnd;
-    g0_rf.ty     = BR_NONCTL;
-    hist_rf      = '0;
-    rf_g0_r_fold = '0;
-    rf_is_car    = 1'b0;
-    rf_use_ras   = 1'b0;
+    g0_rf      = '0;
+    g0_rf.next = rf_bnd;
+    g0_rf.ty   = BR_NONCTL;
+    hist_rf    = '0;
+    rf_is_car  = 1'b0;
+    rf_use_ras = 1'b0;
     if (rf_aat_used) begin
       rf_is_car     = (rf_aat_eff.slot == 4'd0) && rf_aat_eff.carried;
       rf_use_ras    = (rf_aat_eff.ty == BR_RET) && rf_post_ras_nonempty;
@@ -370,7 +332,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
         g0_rf.next = rf_bnd;
       end else if (rf_use_ras) begin
         g0_rf.next   = rf_post_ras_top;
-        g0_rf.hbits  = rep_ok ? rf_g0_ck_h_bits : rf_g0_ar_h_bits;
+        g0_rf.hbits  = rf_aat_eff.hbits;
         g0_rf.ras_op = 2'd2;
       end else begin
         g0_rf.next    = sv39_unpack(rf_aat_eff.next);
@@ -379,10 +341,6 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
         g0_rf.ras_val = ftb_br_call(rf_aat_eff.ty)
                         ? (rf_is_car ? (rf_aat_eff.rvc ? rf_ras_m2_rvc : rf_ras_m2_32)
                                      : (rf_aat_eff.rvc ? rf_ras_rvc[rf_aat_eff.slot] : rf_ras_32[rf_aat_eff.slot]))
-                        : '0;
-        rf_g0_r_fold  = ftb_br_call(rf_aat_eff.ty)
-                        ? (rf_is_car ? (rf_aat_eff.rvc ? rf_ras_m2_rvc_f : rf_ras_m2_32_f)
-                                     : (rf_aat_eff.rvc ? rf_ras_rvc_f[rf_aat_eff.slot] : rf_ras_32_f[rf_aat_eff.slot]))
                         : '0;
       end
     end
@@ -419,24 +377,21 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   end
 `endif
 
-  // ---- Commit branch queue (T0 -> T1) + single-port S3 write to 2-bank 1RW u_rec[512] ----
+  // ---- Commit branch queue (T0 -> T1) + single-port S3 write to 1R1W u_rec[64] ----
   logic                 upd_en, upd_ah_v, upd_ah_self0;
-  logic [XLEN_BITS-1:0] upd_start, upd_ah_key_base, upd_prev_base, upd_pc;
+  logic [XLEN_BITS-1:0] upd_start, upd_ah_key_base, upd_pc;
   ex_fh_tag_t           upd_ex_fh_tag;
   logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx;
   ftb1_lookup_meta_t    s2_ftb1_meta, upd_ftb1_meta;
   ah_pred_meta_t        s0_ah_meta, s2_ah_meta, upd_ah_meta;
   sc_fh_t               upd_sc_fh;
   sc_scalar_ck_t        upd_sc_sc;
-  logic [SC_BLKLHT_B-1:0] upd_sc_blk_lht;
   logic [FTB_SLOTS-1:0] upd_sc_pred_mask, upd_sc_low_conf_mask;
   bt_meta_t             upd_bt_meta;
   ftb_br_upd_t          upd_br;
   ftb_upd_pre_t         upd_pre;
   ftb_rec_t             rec_wr_data;
   logic                 s2_ah_self0;
-  logic                 t0_pop_cond, t0_pop_dir;
-  logic [FTB_VA_BITS-1:0] t0_pop_base;
 
   // Written ONCE at S3 purely from FF r_s3_q (zero S2 write port, zero S2 setup pressure!)
   assign rec_wr_data = '{
@@ -447,15 +402,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     ah_v:             r_s3_q.blk.ah_v,
     ah_self0:         r_s3_q.s2_ah_self0,
     ah_key_base:      r_s3_q.blk.ah_key_base,
-    prev_base:        r_s3_q.blk.prev_base,
     train_idx:        r_s3_q.blk.ah_v
                       ? ah_ex_tage_idx(sv39_unpack(r_s3_q.blk.ah_key_base), r_s3_q.blk.ah_key_ex_fh)
-                      : ah_ex_tage_idx(r_s3_q.blk.base, r_s3_q.blk.ck.ex_fh0),
+                      : ah_ex_tage_idx(r_s3_q.blk.base, r_s3_q.blk.ck.ex_fh_tag.f0),
     ftb1_meta:        r_s3_q.s2_meta,
     ah_meta:          r_s3_q.s2_ah_meta,
     sc_fh:            r_s3_q.blk.ck.sc_fh,
     sc_sc:            r_s3_q.blk.ck.sc,
-    sc_blk_lht:       r_s3_q.blk.s0_blk_lht,
     sc_pred_mask:     r_s3_q.sc_pred_mask,
     sc_low_conf_mask: r_s3_q.sc_low_conf_mask,
     bt_meta:          r_s3_q.bt_meta
@@ -468,11 +421,10 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .rec_wr_data,
     .train_valid, .train_pc, .train_actual_dir, .train_is_rvc,
     .train_br_type, .train_target, .train_pred_dir, .train_blk_id,
-    .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
+    .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base,
     .train_idx, .upd_ftb1_meta, .upd_ah_meta,
-    .upd_sc_fh, .upd_sc_sc, .upd_sc_blk_lht, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
-    .upd_br, .upd_pre, .upd_pc,
-    .t0_pop_cond, .t0_pop_base, .t0_pop_dir
+    .upd_sc_fh, .upd_sc_sc, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
+    .upd_br, .upd_pre, .upd_pc
   );
 
   // ---- A0 2-Ahead & S0 Late 1RW SRAM read launch mux (pure-FF/inputs, 0 s2_ovr; rep_ok hoisted to final mux!) ----
@@ -504,7 +456,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
     if (sc_patch) begin
       norm_key_base = r_s3_q.blk.base;
-      norm_key_fh0  = r_s3_q.blk.ck.ex_fh0;
+      norm_key_fh0  = r_s3_q.blk.ck.ex_fh_tag.f0;
     end else if (replay_read) begin
       norm_key_base = ah_key_q.key_base;
       norm_key_fh0  = ah_key_q.key_ex_fh;
@@ -564,15 +516,14 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [AFTB_WAY_W-1:0] s0_aftb_way, s0_aftb_inv_way;
   logic [1:0]           s2_ftb_way;
   pred_t                g0, fin;
-  logic [HSYM_W-1:0]    g0_r_fold;
   sc_blk_hist_t         s0_blk_hist, s2_blk_hist;
   logic                 s0_imli_bwd_nt, s0_imli_bwd_tk, s2_imli_bwd_nt, s2_imli_bwd_tk;
   bt_s2_pre_t           s2_bt_pre;
   sc_s2_pre_t           s2_sc_pre;
   logic [7:0]           s2_sc_neg_th_h;
-  logic [6:0]           s2_sc_neg_th_hi;
-  logic [5:0]           s2_sc_neg_th4_h;
-  logic                 s2_sc_first_h_neg;
+  logic [7:0]           s2_sc_pos_th_h;
+  logic [7:0]           s2_sc_neg_th2_h;
+  logic [6:0]           s2_sc_pos_th2_h;
   lp_s2_slot_out_t      s2_lp [FTB_SLOTS];
 
   // Decoded S2 slot wires shared between bpu_eval, u_loop, and u_s2_late
@@ -629,18 +580,17 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .far_hi, .ah_sram_raw, .ah_aftb_sram_raw, .aftb_yield_o(aftb_yield), .ah_use_alt,
     .ftb1_wb_v_o(ftb1_wb_v), .ftb1_wb_bk_o(ftb1_wb_bk),
     .s0_ftb_read(ftb1_spec_read), .s0_late_rd,
-    .s0_sc_fh(s0_sc_fh_eff), .s0_sc_ck(s0_sc_ck_eff), .s0_blk_lht(s0_blk_lht_eff), .s0_bt_fh(s0_bt_fh_eff),
+    .s0_sc_fh(s0_sc_fh_eff), .s0_sc_ck(s0_sc_ck_eff), .s0_bt_fh(s0_bt_fh_eff),
     .s1_valid(r0_q.valid && !refetch), .s1_base(r0_full.base), .s1_bt_fh(r0_q.ck.bt_fh),
     .s2_base(r1_full.base),
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
-    .s2_bt_pre, .s2_sc_pre, .s2_sc_neg_th_h, .s2_sc_neg_th_hi, .s2_sc_neg_th4_h,
-    .s2_sc_first_h_neg,
+    .s2_bt_pre, .s2_sc_pre, .s2_sc_neg_th_h, .s2_sc_pos_th_h, .s2_sc_neg_th2_h, .s2_sc_pos_th2_h,
     .s2_lp_cond_v, .s2_lp_off(s2_slot_off), .s2_lp_carried(s2_ftb_ent.pay.carried), .s2_lp_o(s2_lp),
     .s3_loop_upd_v(r_s3_q.valid), .s3_loop_upd(r_s3_q.lp_upd),
     .ff_en, .ff_ah_cold, .ff_pref_off, .ff_base, .ff_ent, .aftb_enq_i(aftb_ff_enq),
-    .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base, .upd_prev_base,
+    .upd_en, .upd_start, .upd_ex_fh_tag, .upd_ah_v, .upd_ah_self0, .upd_ah_key_base,
     .train_idx, .upd_ftb1_meta, .upd_ah_meta,
-    .upd_sc_fh, .upd_sc_sc, .upd_sc_blk_lht, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
+    .upd_sc_fh, .upd_sc_sc, .upd_sc_pred_mask, .upd_sc_low_conf_mask, .upd_bt_meta,
     .upd_br, .upd_pre, .upd_pc,
     .clr_en(pd_valid && pd_nb_valid && pdq_have), .clr_base(pd_base), .clr_pc(pd_nb_pc)
   );
@@ -650,13 +600,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   bpu_eval u_eval (
     .refetch,
-    .s0_base(pc_q), .s0_bnd(s0_bnd), .spec_ex_fh(spec_ex_fh), .prev_base_q(prev_base_q),
+    .s0_base(pc_q), .s0_bnd(s0_bnd), .spec_ex_fh(spec_ex_fh),
     .s0_ras_nonempty(spec_ras_nonempty), .s0_ras_top(spec_ras_top),
     .ah_a1_raw_q, .ah_aftb_a1_q, .ah_a1_hold_b1_q, .s0_aat_src,
     .ftb0_hit, .ftb0_pay, .ftb0_pre, .far_hi, .ah_use_alt,
     .r1_q(r1_full), .r1_ah_meta_q, .self0_v_q, .self0_raw_q,
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent, .blk_seq_q(s2_rec_id),
-    .ah_src_v, .ah_hit, .s0_ah_dir_itt, .g0, .g0_r_fold, .s0_blk_hist,
+    .ah_src_v, .ah_hit, .s0_ah_dir_itt, .g0, .s0_blk_hist,
     .s0_imli_bwd_nt, .s0_imli_bwd_tk, .s0_ah_meta,
     .s0_aftb_hit, .s0_aftb_used, .s0_aat_used, .s0_aftb_way, .s0_aftb_inv_v, .s0_aftb_inv_way,
     .fin, .fin_diff, .s2_blk_hist, .s2_imli_bwd_nt, .s2_imli_bwd_tk, .s2_ah_self0, .s2_ftb1_meta, .s2_ah_meta,
@@ -699,8 +649,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_slot_off, .s2_slot_ty, .s2_slot_next, .s2_slot_hbits,
     .s2_slot3_ras_op, .s2_slot3_ras_val, .s2_slot3_rvc, .s2_slot_is_bwd,
     .s2_bt_pre, .s2_sc_pre,
-    .s2_neg_th_h(s2_sc_neg_th_h), .s2_neg_th_hi(s2_sc_neg_th_hi), .s2_neg_th4_h(s2_sc_neg_th4_h),
-    .s2_first_h_neg(s2_sc_first_h_neg),
+    .s2_neg_th_h(s2_sc_neg_th_h), .s2_pos_th_h(s2_sc_pos_th_h),
+    .s2_neg_th2_h(s2_sc_neg_th2_h), .s2_pos_th2_h(s2_sc_pos_th2_h),
     .s2_lp,
     .r_s3_d
   );
@@ -743,7 +693,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   end
   assign eff_ck_write_slot = s3_ovr_ff ? s3_ck_write_slot_q : ck_write_slot_q;
   assign ob_head_d         = (r_s3_d.valid && r_s3_d.s3_ovr) ? r1_q.ck.head : r0_q.ck.head;
-  assign h_ck_eff          = '{head: ob_head_q, ex_fh: h_ck.ex_fh, sc_fh: h_ck.sc_fh, bt_fh: h_ck.bt_fh};
+  assign h_ck_eff          = '{head: ob_head_q, phr_tail: h_ck.phr_tail,
+                               ex_fh: h_ck.ex_fh, sc_fh: h_ck.sc_fh, bt_fh: h_ck.bt_fh};
 
   bpu_spec u_spec (
     .ck_write_slot_q(eff_ck_write_slot),
@@ -753,31 +704,26 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .spec_ck, .spec_ras_nonempty, .spec_ras_top, .spec_ex_fh, .spec_sc_fh, .spec_bt_fh,
     .spec_ring_o(spec_ring),
     .rf_post_ck, .rf_post_ras_nonempty, .rf_post_ras_top, .rf_post_ex_fh, .rf_post_sc_fh, .rf_post_bt_fh,
-    .rf_ck_ras_ne, .rf_ck_ras_fold, .rf_ar_ras_ne, .rf_ar_ras_fold, .rf_ck_ex_fh0, .rf_ar_ex_fh0,
+    .rf_ck_ex_fh0, .rf_ar_ex_fh0,
     .refetch, .issue, .rf_s0_go,
-    .g0_h_en(g0.taken), .g0_h_bits(g0.hbits), .g0_r_op(g0.ras_op), .g0_r_val(g0.ras_val), .g0_r_fold,
+    .g0_h_en(g0.taken), .g0_h_bits(g0.hbits), .g0_r_op(g0.ras_op), .g0_r_val(g0.ras_val),
     .rf_g0_ck_h_en, .rf_g0_ck_h_bits, .rf_g0_ar_h_en, .rf_g0_ar_h_bits,
-    .rf_g0_r_op(g0_rf.ras_op), .rf_g0_r_val(g0_rf.ras_val), .rf_g0_r_fold,
-    .rf_s0_tosr(rf_tosr_sel), .rf_s0_cnt(rf_sram_rc.ck.r.cnt), .rf_s0_rop, .rf_s0_rval,
+    .rf_g0_r_op(g0_rf.ras_op), .rf_g0_r_val(g0_rf.ras_val),
     .hr_mode, .hr_ck, .hr_push_n, .hr_push_bits, .rr_mode, .rr_ck, .rr_op, .rr_val
   );
 
   bpu_sc_hist u_sc_hist (
     .clk, .rst_n,
     .refetch, .pd_restore, .rep_ok,
-    .pd_sc_ck(pd_ck.sc), .rf_sc_ck(rf_eff_ck.sc), .rf_rec_base(rf_sram_rc.base),
+    .pd_sc_ck(pd_ck.sc), .rf_sc_ck(rf_eff_ck.sc),
     .rf_type, .rf_pc, .rf_is_rvc, .refetch_address,
-    .ovr, .sc_ovr(sc_patch), .issue, .rf_s0_go, .s0_base(pc_q), .s0_blk_hist,
+    .ovr, .sc_ovr(sc_patch), .issue, .rf_s0_go, .s0_blk_hist,
     .s0_imli_bwd_nt, .s0_imli_bwd_tk,
     .rf_s0_blk_hist_ck(hist_rf_ck), .rf_s0_blk_hist_ar(hist_rf_ar),
-    .r0_valid(r0_q.valid), .r0_base(r0_full.base), .r0_s0_blk_lht(r0_q.s0_blk_lht),
-    .r1_valid(r1_q.valid), .r1_base(r1_full.base), .r1_s0_blk_lht(r1_q.s0_blk_lht),
     .r1_sc_ck(r1_q.ck.sc), .s2_blk_hist, .s2_imli_bwd_nt, .s2_imli_bwd_tk,
-    .s3_base(r_s3_q.blk.base), .s3_s0_blk_lht(r_s3_q.blk.s0_blk_lht),
     .s3_sc_ck(r_s3_q.blk.ck.sc), .s3_blk_hist(r_s3_q.s3_blk_hist),
     .train_valid, .train_pc, .train_br_type, .train_actual_dir, .train_target,
-    .t0_pop_cond, .t0_pop_base, .t0_pop_dir,
-    .spec_sc_ck, .s0_blk_lht, .rf_post_sc_ck, .rf_post_s0_blk_lht
+    .spec_sc_ck, .rf_post_sc_ck
   );
 
   bpu_pdq u_pdq (
@@ -803,17 +749,16 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     r0_d.s0_aftb_inv_v   = rf_s0_go ? 1'b0 : s0_aftb_inv_v;
     r0_d.s0_aftb_inv_way = rf_s0_go ? '0 : s0_aftb_inv_way;
     r0_d.ah_key_base     = (!rf_s0_go && ah_src_v) ? ah_a1_raw_q.key_base : '0;
-    r0_d.prev_base       = rf_s0_go ? '0 : sv39_pack(prev_base_q);
+    r0_prev_base_d       = rf_s0_go ? '0 : sv39_pack(prev_base_q);
     r0_d.ah_key_ex_fh    = (!rf_s0_go && ah_src_v) ? ah_a1_raw_q.key_ex_fh : '0;
     r0_d.base            = s0_base_eff;
     r0_d.g               = pack_s3_pred(rf_s0_go ? g0_rf : g0);
     r0_d.ck              = pack_ck_slim(s0_ck_eff);
     r0_d.ah_dir_itt      = rf_s0_go ? '0 : s0_ah_dir_itt;
-    r0_d.s0_blk_lht      = s0_blk_lht_eff;
     self0_v_d            = r1_d.valid && !r0_q.ah_v && ah_key_q.valid && (ah_key_q.key_base == r0_full.base);
     s1_m1_ok             = r0_q.valid && !refetch && !ovr &&
                            ah_a1_raw_q.valid && ah_a1_raw_q.aftb_valid && !ah_a1_hold_b1_q &&
-                           (r0_q.prev_base != '0) && (ah_a1_raw_q.key_base == r0_q.prev_base);
+                           (r0_prev_base_q != '0) && (ah_a1_raw_q.key_base == r0_prev_base_q);
     epoch_d              = epoch_q + EPOCH_W'(refetch && !pd_restore && !rep_ok);
     a2_gen_d             = a2_gen_q + 4'(refetch || (d_valid && (ftq_s2_idx == FTQ_IDX_WIDTH'(FTQ_SIZE - 1))));
   end
@@ -821,8 +766,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_comb begin
     logic [XLEN_BITS-1:0] ob_base;
     ex_fh0_t              ob_ex_fh0;
-    ob_base           = sc_patch ? r_s3_q.blk.base      : r1_full.base;
-    ob_ex_fh0         = sc_patch ? r_s3_q.blk.ck.ex_fh0 : r1_q.ck.ex_fh0;
+    ob_base           = sc_patch ? r_s3_q.blk.base            : r1_full.base;
+    ob_ex_fh0         = sc_patch ? r_s3_q.blk.ck.ex_fh_tag.f0 : r1_q.ck.ex_fh_tag.f0;
     ah_key_d          = ah_key_q;
     ah_a1_raw_d       = ah_a1_raw_q;
     ah_aftb_a1_d      = ah_aftb_a1_q;
@@ -915,7 +860,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      pc_q <= '0; prev_base_q <= '0; r0_q <= '0; r1_q <= '0; r_s3_q <= '0;
+      pc_q <= '0; prev_base_q <= '0; r0_prev_base_q <= '0; r0_q <= '0; r1_q <= '0; r_s3_q <= '0;
       ob_head_q <= '0;
       epoch_q <= '0; a2_gen_q <= '0;
       ah_key_q.valid <= 1'b0; ah_key_q.aftb_valid <= 1'b0;
@@ -934,7 +879,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       r0_blk_hist_q <= '0;
       self0_v_q <= 1'b0;
     end else begin
-      pc_q <= pc_d; prev_base_q <= prev_base_d; r0_q <= r0_d; r1_q <= r1_d;
+      pc_q <= pc_d; prev_base_q <= prev_base_d; r0_prev_base_q <= r0_prev_base_d; r0_q <= r0_d; r1_q <= r1_d;
       ob_head_q <= ob_head_d;
       r_s3_q.valid <= r_s3_d.valid;
       if (r_s3_d.valid) begin
@@ -1032,13 +977,11 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   always_ff @(posedge clk) begin
     if (rst_n && ftb0_hit) begin
       if (ftb0_pay.s0.valid &&
-          ((ftb0_pre.f_lo0 !== dbg_exp_ftb0_pre.f_lo0) ||
-           (ftb0_pre.carry0 !== dbg_exp_ftb0_pre.carry0) ||
+          ((ftb0_pre.carry0 !== dbg_exp_ftb0_pre.carry0) ||
            (ftb0_pre.off_in_rng[0] !== dbg_exp_ftb0_pre.off_in_rng[0])))
         $error("bpu: ftb0_pre s0 mismatch base=%0h", pc_q);
       if (ftb0_pay.s1.valid &&
-          ((ftb0_pre.f_lo1 !== dbg_exp_ftb0_pre.f_lo1) ||
-           (ftb0_pre.carry1 !== dbg_exp_ftb0_pre.carry1) ||
+          ((ftb0_pre.carry1 !== dbg_exp_ftb0_pre.carry1) ||
            (ftb0_pre.off_in_rng[1] !== dbg_exp_ftb0_pre.off_in_rng[1])))
         $error("bpu: ftb0_pre s1 mismatch base=%0h", pc_q);
       if (ftb0_pay.s0.valid && ftb0_pay.s1.valid &&

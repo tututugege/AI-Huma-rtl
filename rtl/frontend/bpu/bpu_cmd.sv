@@ -99,7 +99,7 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
     rr_mode      = (pd_restore || rep_ok) ? M_CK : M_ARCH;
     hr_ck        = pd_restore ? pd_ck.h : rf_ck_rec.h;
     hr_push_n    = pd_restore ? pd_hn : rf_taken;
-    hr_push_bits = pd_restore ? pd_hbits : hsym_of(rf_pc, refetch_address);
+    hr_push_bits = pd_restore ? pd_hbits : hsym_of(rf_pc);
     rr_ck        = pd_restore ? pd_ck.r : rf_ck_rec.r;
     rr_op        = pd_restore ? pd_ras_op
                               : ((rf_type == BR_CALL || rf_type == BR_ICALL) ? 2'd1

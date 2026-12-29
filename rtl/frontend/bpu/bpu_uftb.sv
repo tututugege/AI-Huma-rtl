@@ -88,7 +88,6 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   // Completely decouples 14b adders, 7b score compares, 4b offset compares, k1 & fallback k2 from tag/RRPV lookup!
   logic [3:0]      src_v;
   logic [3:0][3:0] src_off;
-  logic [3:0][2:0] src_f_lo;
   logic [3:0][1:0] src_carry;
   logic [3:0]      src_off_in_rng;
   logic [3:0][3:0] src_sc_gt;  // src_sc_gt[i][j] = (src_sc[i] > src_sc[j])
@@ -107,15 +106,13 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     nslots  = (&base_lo[10:4]) ? (5'd16 - {1'b0, base_lo[3:0]}) : 5'd16;
     for (int k = 0; k < 3; k++) begin
       logic        is_car_k;
-      logic [13:0] sd_k, s14_k;
+      logic [13:0] sd_k;
       src_v[k]          = wr_pay.cs[k].valid;
       src_off[k]        = wr_pay.cs[k].offset;
       src_sc[k]         = {1'b0, wr_pay.cs[k].ctr, ~wr_pay.cs[k].offset};
       is_car_k          = (wr_pay.cs[k].offset == 4'd0) && wr_pay.carried;
       sd_k              = is_car_k ? 14'h3fff : {10'd0, wr_pay.cs[k].offset};
-      s14_k             = {2'b00, base_lo} + {{2{wr_pay.cs[k].off12[11]}}, wr_pay.cs[k].off12} + sd_k;
-      src_f_lo[k]       = (s14_k[2:0] ^ s14_k[5:3]) ^ (s14_k[8:6] ^ s14_k[11:9]);
-      src_carry[k]      = s14_k[13:12];
+      src_carry[k]      = 2'(({2'b00, base_lo} + {{2{wr_pay.cs[k].off12[11]}}, wr_pay.cs[k].off12} + sd_k) >> 12);
       src_off_in_rng[k] = is_car_k || ({1'b0, wr_pay.cs[k].offset} < nslots);
     end
     src_v[3]          = wr_pay.ts.valid;
@@ -123,7 +120,6 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     src_sc[3]         = (wr_pay.ts.br_type != BR_DIRECT)
                         ? {1'b1, 2'b00, ~wr_pay.ts.offset}
                         : {1'b0, wr_pay.ts.ctr, ~wr_pay.ts.offset};
-    src_f_lo[3]       = fold3_tgt20(wr_pay.ts.tgt20);
     src_carry[3]      = 2'd0;
     src_off_in_rng[3] = ((wr_pay.ts.offset == 4'd0) && wr_pay.carried) || ({1'b0, wr_pay.ts.offset} < nslots);
 
@@ -344,12 +340,10 @@ module bpu_uftb import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
                        (w1_pay_d.s1.valid && (w1_pay_d.s1.offset == 4'd0));
     w1_pay_d.carried = has_off0 && wr_pay.carried;
 
-    // Pure 4:1 mux of t=0 pre-folded src_pre + pre-compared off_lt/off_ne (zero comparators here!)
+    // Pure 4:1 mux of t=0 pre-computed src_carry/src_off_in_rng + pre-compared off_lt/off_ne (zero comparators here!)
     w1_pre_d              = '0;
-    w1_pre_d.f_lo0        = src_f_lo[w1_pay_d.s0.orig_slot];
     w1_pre_d.carry0       = src_carry[w1_pay_d.s0.orig_slot];
     w1_pre_d.off_in_rng[0]= src_off_in_rng[w1_pay_d.s0.orig_slot];
-    w1_pre_d.f_lo1        = src_f_lo[w1_pay_d.s1.orig_slot];
     w1_pre_d.carry1       = src_carry[w1_pay_d.s1.orig_slot];
     w1_pre_d.off_in_rng[1]= src_off_in_rng[w1_pay_d.s1.orig_slot];
     w1_pre_d.s1_before_s0 = src_off_lt[w1_pay_d.s0.orig_slot][w1_pay_d.s1.orig_slot];

@@ -31,23 +31,17 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   output logic                    upd_ah_v,
   output logic                    upd_ah_self0,
   output logic [XLEN_BITS-1:0]    upd_ah_key_base,
-  output logic [XLEN_BITS-1:0]    upd_prev_base,
   output logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx,
   output ftb1_lookup_meta_t       upd_ftb1_meta,
   output ah_pred_meta_t           upd_ah_meta,
   output sc_fh_t                  upd_sc_fh,
   output sc_scalar_ck_t           upd_sc_sc,
-  output logic [SC_BLKLHT_B-1:0]  upd_sc_blk_lht,
   output logic [FTB_SLOTS-1:0]    upd_sc_pred_mask,
   output logic [FTB_SLOTS-1:0]    upd_sc_low_conf_mask,
   output bt_meta_t                upd_bt_meta,
   output ftb_br_upd_t             upd_br,
   output ftb_upd_pre_t            upd_pre,
-  output logic [XLEN_BITS-1:0]    upd_pc,
-  // T0 pop notification for architectural SC blk_lht update (Ref: BPU_pipe.h Step 1)
-  output logic                    t0_pop_cond,
-  output logic [FTB_VA_BITS-1:0]  t0_pop_base,
-  output logic                    t0_pop_dir
+  output logic [XLEN_BITS-1:0]    upd_pc
 );
 
   localparam int REC_BITS = $bits(ftb_rec_t);
@@ -146,23 +140,17 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   assign upd_ah_v             = train_t1_rc_q.ah_v;
   assign upd_ah_self0         = train_t1_rc_q.ah_self0;
   assign upd_ah_key_base      = sv39_unpack(train_t1_rc_q.ah_key_base);
-  assign upd_prev_base        = sv39_unpack(train_t1_rc_q.prev_base);
   assign train_idx            = train_t1_rc_q.train_idx;
   assign upd_ftb1_meta        = train_t1_rc_q.ftb1_meta;
   assign upd_ah_meta          = train_t1_rc_q.ah_meta;
   assign upd_sc_fh            = train_t1_rc_q.sc_fh;
   assign upd_sc_sc            = train_t1_rc_q.sc_sc;
-  assign upd_sc_blk_lht       = train_t1_rc_q.sc_blk_lht;
   assign upd_sc_pred_mask     = train_t1_rc_q.sc_pred_mask;
   assign upd_sc_low_conf_mask = train_t1_rc_q.sc_low_conf_mask;
   assign upd_bt_meta          = train_t1_rc_q.bt_meta;
   assign upd_br               = train_t1_br_q;
   assign upd_pre              = train_t1_pre_q;
   assign upd_pc               = sv39_unpack(train_t1_pc_q);
-
-  assign t0_pop_cond          = t1_v_d && (q_head.br_type == BR_DIRECT);
-  assign t0_pop_base          = rc.base;
-  assign t0_pop_dir           = q_head.actual_dir;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

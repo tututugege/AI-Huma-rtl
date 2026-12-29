@@ -246,7 +246,7 @@ module bpu_back_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_
     h_mid          = wb_h_q;
     n_mid          = wb_n_q;
 
-    // Priority 1: drain oldest WrBuf entry on idle S0
+    // Priority 1: drain oldest WrBuf entry on idle S0 (pure FF wb_q[wb_h_q]!)
     if (!port_used && (wb_n_q != '0)) begin
       do_commit_item = 1'b1;
       commit_it      = wb_q[wb_h_q];
@@ -255,16 +255,10 @@ module bpu_back_tage import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_
       port_used      = 1'b1;
     end
 
-    // Priority 2: new T2 write (direct write if port still free, else enqueue into post-pop WrBuf)
-    if (has_new) begin
-      if (!port_used) begin
-        do_commit_item = 1'b1;
-        commit_it      = wp;
-        port_used      = 1'b1;
-      end else if (n_mid < WB_CW'(BT_WRBUF_N)) begin
-        wb_d[WB_PW'(h_mid + WB_PW'(n_mid))] = wp;
-        n_mid = n_mid + WB_CW'(1);
-      end
+    // Priority 2 (BT_NO_DIRECT_WR): always enqueue new T2 write into post-pop WrBuf (0 T2->SRAM direct bypass!)
+    if (has_new && (n_mid < WB_CW'(BT_WRBUF_N))) begin
+      wb_d[WB_PW'(h_mid + WB_PW'(n_mid))] = wp;
+      n_mid = n_mid + WB_CW'(1);
     end
 
     // Priority 3: deferred 1RW useful reset on completely idle S0 cycle

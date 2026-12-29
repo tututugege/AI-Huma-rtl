@@ -11,10 +11,8 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   input  logic [KIND_W-1:0]       kind       [FETCH_WIDTH],   // BR_* (predecode_lane; NONCTL on a faulting slot)
   input  logic [FETCH_WIDTH-1:0]  inst_valid,
   input  logic [1:0]              ptype      [FETCH_WIDTH],
-  input  logic [XLEN_BITS-1:0]    pre_target [FETCH_WIDTH],
   input  logic [FETCH_WIDTH-1:0]  dir_corrected,
   input  logic [FETCH_WIDTH-1:0]  predict_dir,
-  input  logic [XLEN_BITS-1:0]    pd_next_pc,
   output logic                    pd_valid,
   output logic                    pd_flush,
   output logic                    pd_hn,
@@ -49,11 +47,9 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
 
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
-      logic [XLEN_BITS-1:0] tgt;
       // Do not gate ctrl_tk with late flush; gate tk1_any after u_tk / u_sym1 / u_rop1 / u_rval1
-      ctrl_tk[i] = inst_valid[i] && (ptype[i] != PREDECODE_NON_BRANCH) && dir_corrected[i];
-      tgt          = (ptype[i] == PREDECODE_JALR) ? pd_next_pc : pre_target[i];
-      lane_sym[i]  = hsym_of(slot_pc[i], tgt);
+      ctrl_tk[i]   = inst_valid[i] && (ptype[i] != PREDECODE_NON_BRANCH) && dir_corrected[i];
+      lane_sym[i]  = hsym_of(slot_pc[i]);
       lane_rop[i]  = 2'd0;
       lane_rval[i] = '0;
       // a call pushes its return address, a return pops (an indirect call is not a RAS op here)

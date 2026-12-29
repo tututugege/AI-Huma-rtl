@@ -38,7 +38,7 @@ package front_pkg;
   // Wave 4 W4-9: inst_fifo pre-decodes the pure-input fields (32b expanded inst, rvc, start_a/b, branch kind,
   // last_oh, up_ok, seq, comp_word/kind) on its write side so head_q feeds front_head_fix from pure FFs.
   typedef struct packed {
-    logic                               is_straddle;   // B merged behind A (the sequential pc does not wrap to A's line)
+    logic                               is_straddle;   // B merged behind A (seq pc does not wrap to A's line)
     logic                               single_word;   // uncached answer (one 32-bit word = 2 slots)
     logic                               tail_ok;       // pc[5:0] == 32 and B hit: the halfword above slot 15 is real
     logic [XLEN_BITS-1:0]               base;          // pc of slot 0
@@ -127,7 +127,7 @@ package front_pkg;
 
   typedef struct packed {
     logic                   taken_valid;
-    logic [2:0]             hsym;
+    logic [7:0]             hsym;
     logic [1:0]             ras_op;
     logic [XLEN_BITS-1:0]   ras_val;
   } ftq_arch_blk_t;

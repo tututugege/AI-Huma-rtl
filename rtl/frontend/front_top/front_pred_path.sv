@@ -289,9 +289,8 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   front_pd_info u_pd (
     .clk, .rst_n, .checked(predecode_can_run), .flush(predecode_can_run && checker_flush_enable),
     .slot_pc(hf_slot_pc), .is_rvc(hf_rvc), .kind(hf_kind), .inst_valid(hf_valid),
-    .ptype(hf_type), .pre_target(hf_target),
+    .ptype(hf_type),
     .dir_corrected(checker_dir_corrected), .predict_dir(ftq_pd_pred_dir),
-    .pd_next_pc(ftq_pd_next_pc),
     .pd_valid, .pd_flush, .pd_hn, .pd_hbits, .pd_ras_op, .pd_ras_val,
     .pd_nb_valid, .pd_nb_pc
   );

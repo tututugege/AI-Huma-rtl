@@ -67,7 +67,7 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 | 缓存行 | 64 字节 | `ICACHE_LINE_SIZE` |
 | 预译码类型编码 | 非分支 0、条件分支 1（`PREDECODE_BRANCH`）、JALR 2、JAL 3；由类别导出：`front_pkg::ptype_of_kind`（DIRECT → 1，CALL / JAL → 3，RET / ICALL / IDIRECT → 2，NONCTL → 0） | `front_pkg` |
 | `slot_kind` 宽度 | 3 位 | `KIND_W`；取值 `BR_DIRECT / CALL / RET / IDIRECT / NONCTL / JAL / ICALL`（`bpu_pkg`） |
-| 历史符号 | 每个跳转推 3 位 | `HSYM_W = 3`（`bpu_stage_pkg`） |
+| 历史符号 | 每个跳转推 8 位（`sh=3` 重叠 PHR 线性 PC 指纹 `bpc[8:1] ^ bpc[16:9]`） | `HSYM_W = 8`（`bpu_stage_pkg`） |
 
 ## 3. 接口
 
@@ -77,7 +77,7 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 | `rvc_expand` | 16 位半字 | 32 位指令 |
 | `predecode_lane` | `pc`、32 位指令字 | `kind`（3 位 `BR_*`）、`target`（JAL / 条件分支 = pc + 立即数，否则 0） |
 | `predecode_checker` | 预测方向和下一地址、修正后的类型和目标、`seq_next_pc` | `predict_dir_corrected`、`predict_next_fetch_address_corrected`、`predecode_flush_enable` |
-| `front_pd_info` | `checked`、`flush`、`slot_pc`、`is_rvc`、`kind`、`inst_valid`、类型、目标、修正后方向、预测方向、`pd_next_pc` | `pd_valid / flush / hn（1 位）/ hbits（3 位）/ ras_op / ras_val / nb_valid / nb_pc`（寄存一拍） |
+| `front_pd_info` | `checked`、`flush`、`slot_pc`、`is_rvc`、`kind`、`inst_valid`、类型、修正后方向、预测方向 | `pd_valid / flush / hn（1 位）/ hbits（8 位）/ ras_op / ras_val / nb_valid / nb_pc`（寄存一拍） |
 
 `predecode_checker` 是纯组合，没有 `clk / rst_n` 端口（2026-11-28 删掉了原来未用的这两个口）。
 
@@ -89,7 +89,7 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 | `rvc_expand.sv` | 170 | 16 位指令展开（含 RV64C、Zcb 12 条、Zcmop `c.mop.{1..15}`；非法 16 位编码透传 `{16'h0, h}` 以保证异常 `mtval` 精确等于原始 16 位编码） |
 | `predecode_lane.sv` | 37 | 分支译码：`BR_*` 类别（条件分支、`rd = ra` 的 JAL = CALL、其他 JAL、`jalr x0, ra, 0` = RET、`rd = ra` 的 JALR = ICALL、其他 JALR）+ JAL 的 21 位 / 条件分支的 13 位立即数符号扩展后加 pc |
 | `predecode_checker.sv` | 49 | 检查器：第一个 taken 槽（`ttg_first_set` + 独热选择）决定修正后的下一地址 |
-| `front_pd_info.sv` | 124 | PDCKPT 信息：第一个 taken 槽的历史符号（至多 1 个，3 位）、一组 RAS 操作、`nb_pc` |
+| `front_pd_info.sv` | 124 | PDCKPT 信息：第一个 taken 槽的纯 PC 8 位线性 PHR 历史指纹（至多 1 个）、一组 RAS 操作、`nb_pc` |
 
 状态：只有 `front_pd_info` 里的一拍寄存器（`pd_valid_q` 等）；`front_head_fix`、检查器等是纯组合。携带寄存器 `lh_valid_q / lh_pc_q / lh_data_q` 在 `front_pred_path.sv`（见 [front_top.md](front_top.md)）。
 

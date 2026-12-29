@@ -1,11 +1,10 @@
-// Ref: front-end/BPU/BpuFtb.h::s2_late_eval & BPU_pipe.h::comb (S2 late-override merge -> pure-FF r_s3_q)
+// Ref: front-end/BPU/BpuFtb.h::s2_late_eval & BPU_pipe.h::comb (W2-S1 sc7 single-threshold S2 late-override merge)
 `default_nettype none
 
-// Unified S2 Late-Override Evaluation:
+// Unified S2 Late-Override Evaluation (sc7: 9-term SC, single threshold lo + |lsum|>=th/2, no FirstH/SecondH):
 //   - Consumes pure-FF S1->S2 pre-reduced inputs (s2_bt_pre_q, s2_sc_pre_q, bpu_loop_hw) + bpu_eval decoded slots.
-//   - Priority: LoopPredHw (ovl16) > Compact SC (5b static, 16:1 pre-summed bias mux + single 10b add + parallel signed
-//     range compare, 0 abs() CPA) > BackTAGE 4t (pol=2) > S2 ExBlockTage.
-//   - Uses 4-bit exact slot_diff_s2 disagree (0 38-bit mux+compare on ovr_s3!) and packs pure-FF r_s3_d for S3 patch!
+//   - Priority: LoopPredHw > Compact SC (7m sc7, 10 reachable bidx, 12-way pre_dir_all) > BackTAGE 4t > S2 ExTAGE.
+//   - Uses 4-bit exact slot_diff_s2 disagree and packs pure-FF r_s3_d for S3 patch!
 module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; import bpu_types_pkg::*; (
   input  logic                    d_valid,
   input  logic                    refetch,
@@ -35,13 +34,13 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   input  logic [XLEN_BITS-1:0]    s2_slot3_ras_val,
   input  logic                    s2_slot3_rvc,
   input  logic [FTB_SLOTS-1:0]    s2_slot_is_bwd,
-  // Pre-reduced S1->S2 pure-FF inputs (BackTAGE 4t, Compact SC + S1 precomputed -th_h/-th_hi/-th4_h, LoopPredHw)
+  // Pre-reduced S1->S2 pure-FF inputs (BackTAGE 4t, Compact SC sc7 signed half-thresholds, LoopPredHw)
   input  bt_s2_pre_t              s2_bt_pre,
   input  sc_s2_pre_t              s2_sc_pre,
   input  logic [7:0]              s2_neg_th_h,
-  input  logic [6:0]              s2_neg_th_hi,
-  input  logic [5:0]              s2_neg_th4_h,
-  input  logic                    s2_first_h_neg,
+  input  logic [7:0]              s2_pos_th_h,
+  input  logic [7:0]              s2_neg_th2_h,
+  input  logic [6:0]              s2_pos_th2_h,
   input  lp_s2_slot_out_t         s2_lp [FTB_SLOTS],
   // Output to S3 pure-FF register r_s3_q (includes lp_upd for pure-FF S3 graduation apply_s3!)
   output s3_blk_t                 r_s3_d
@@ -55,9 +54,11 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   };
 
   logic [FTB_SLOTS-1:0][N_REACH_B-1:0] pre_sc_pred, pre_lt_th;
-  logic [FTB_SLOTS-1:0][13:0]          pre_dir_all; // [0..9]=m0 for REACH_BI[0..9], [10..13]=m1 for {0,1,8,9}
+  // pre_dir_all[k]: [0..3]=!lo (tp=0), [4]=lo (tp=0), [5..8]=!lo (tp=1), [9]=lo (tp=1),
+  //                 [10]=lo for ri=0 (tp=0,ad=0), [11]=lo for ri=5 (tp=1,ad=0)
+  logic [FTB_SLOTS-1:0][11:0]          pre_dir_all;
 
-  // 9-bit sign-bit of (fs + fc) with explicit 3-level Kogge-Stone carry tree (XOR2 on late c8!)
+  // 9-bit sign-bit of (fs + fc) with explicit 3-level Kogge-Stone carry tree
   function automatic logic add_sign9(input logic [8:0] fs, input logic [8:0] fc);
     logic [7:0] g0;
     logic [7:1] p0;
@@ -79,8 +80,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     return s8 ^ c8;
   endfunction
 
-  // True 4:2 compressor + 3-level Kogge-Stone 9-bit sign-bit of (sv + cv + b9 + k9):
-  //   Inputs p_sc = sv ^ cv, cin = {MAJ(sv,cv,b9)[7:0], 1'b0}, and p_bk = b9 ^ k9 are pre-shared!
+  // True 4:2 compressor + 3-level Kogge-Stone 9-bit sign-bit of (sv + cv + b9 + k9)
   function automatic logic csa42_sign9(
     input logic [8:0] p_sc,
     input logic [8:0] cin,
@@ -94,7 +94,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     return add_sign9(fs, fc);
   endfunction
 
-  // Fast 2-level 4-bit popcount (avoids 4-stage serial XOR chain on s3_bh_c.n[1])
+  // Fast 2-level 4-bit popcount
   function automatic logic [2:0] popcnt4(input logic [3:0] e);
     logic a01, o01, a23, o23;
     a01 = e[0] & e[1];
@@ -104,34 +104,30 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     return {a01 & a23, ((a01 | a23) | (o01 & o23)) & ~(a01 & a23), (e[0] ^ e[1]) ^ (e[2] ^ e[3])};
   endfunction
 
-  // 1. t=0 Pure-FF 4:2 Compressor SC Verdict Tables (S1-precomputed -th_h/-th_hi/-th4_h, 0 CPAs, 0 th muxes!):
-  //    - th_hm1 === ~neg_th_h (2's complement identity: ~(-x) == x - 1, 0 adders!).
-  //    - s2_neg_th_hi already folds second_h_neg at S1 FF; first_h_neg folds into sel_dir (t=0 parallel!).
-  //    - Pre-computes b9 ^ k once across all 4 slots (cuts 4x fanout on b7 & k!).
+  // 1. t=0 Pure-FF 4:2 Compressor sc7 Verdict Tables (9-term SC: lsum = 2*raw9 + 1, single threshold |lsum|>=th/2!):
+  //    - |lsum| < th:    raw9>=0 ? (raw9 - th_h < 0) : (raw9 + th_h >= 0)
+  //    - !lo dir:        tp==0 ? (raw9 - th2_h >= 0) : (raw9 + th2_h >= 0)
+  //    - lo dir:         sc_pred = (raw9 >= 0)
   always_comb begin
-    logic [8:0] neg_th_h, th_hm1, k_hi0, k_hi1, k_med0, k_med1;
-    logic [N_REACH_B-1:0][8:0] b9_r, pbk_nth, pbk_thm1, pbk_dir;
+    logic [8:0] neg_th_h, pos_th_h, neg_th2_h, pos_th2_h;
+    logic [N_REACH_B-1:0][8:0] b9_r, pbk_nth, pbk_pth, pbk_dir;
 
-    neg_th_h = {1'b1,   s2_neg_th_h};
-    th_hm1   = {1'b0,  ~s2_neg_th_h};
-    k_hi0    = {2'b11,  s2_neg_th_hi};
-    k_hi1    = {2'b00, ~s2_neg_th_hi};
-    k_med0   = {3'b111, s2_neg_th4_h};
-    k_med1   = {3'b000, ~s2_neg_th4_h};
+    neg_th_h  = {1'b1,  s2_neg_th_h};
+    pos_th_h  = {1'b0,  s2_pos_th_h};
+    neg_th2_h = {1'b1,  s2_neg_th2_h};
+    pos_th2_h = {2'b00, s2_pos_th2_h};
 
     for (int ri = 0; ri < N_REACH_B; ri++) begin
       logic [3:0] bi;
       logic [8:0] b9_v;
-      bi           = REACH_BI[ri];
-      b9_v         = {{2{s2_sc_pre.b7[bi][6]}}, s2_sc_pre.b7[bi]};
-      b9_r[ri]     = b9_v;
-      pbk_nth[ri]  = b9_v ^ neg_th_h;
-      pbk_thm1[ri] = b9_v ^ th_hm1;
-      if ((ri == 2) || (ri == 3))      pbk_dir[ri] = b9_v ^ k_hi0;
-      else if ((ri == 7) || (ri == 8)) pbk_dir[ri] = b9_v ^ k_hi1;
-      else if ((ri == 0) || (ri == 1)) pbk_dir[ri] = b9_v ^ k_med0;
-      else if ((ri == 5) || (ri == 6)) pbk_dir[ri] = b9_v ^ k_med1;
-      else                             pbk_dir[ri] = 9'd0;
+      bi          = REACH_BI[ri];
+      b9_v        = {{2{s2_sc_pre.b7[bi][6]}}, s2_sc_pre.b7[bi]};
+      b9_r[ri]    = b9_v;
+      pbk_nth[ri] = b9_v ^ neg_th_h;
+      pbk_pth[ri] = b9_v ^ pos_th_h;
+      if (ri < 4)                    pbk_dir[ri] = b9_v ^ neg_th2_h;
+      else if ((ri >= 5) && (ri < 9)) pbk_dir[ri] = b9_v ^ pos_th2_h;
+      else                           pbk_dir[ri] = 9'd0;
     end
 
     pre_sc_pred = '0;
@@ -156,27 +152,24 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
 
         sp    = !add_sign9(s1, cin);
         lt_th = sp ? csa42_sign9(p_sc, cin, pbk_nth[ri], neg_th_h[7:0])
-                   : !csa42_sign9(p_sc, cin, pbk_thm1[ri], th_hm1[7:0]);
+                   : !csa42_sign9(p_sc, cin, pbk_pth[ri], pos_th_h[7:0]);
 
         pre_sc_pred[k][ri] = sp;
         pre_lt_th[k][ri]   = lt_th;
 
-        if ((ri == 2) || (ri == 3) || (ri == 7) || (ri == 8)) begin
-          pre_dir_all[k][ri] = !csa42_sign9(p_sc, cin, pbk_dir[ri], tp ? k_hi1[7:0] : k_hi0[7:0]);
-        end else begin
+        if ((ri == 4) || (ri == 9)) begin
           pre_dir_all[k][ri] = sp;
-          if ((ri == 0) || (ri == 1) || (ri == 5) || (ri == 6)) begin
-            logic [3:0] m1i;
-            m1i                 = (ri < 5) ? (4'd10 + 4'(ri)) : (4'd7 + 4'(ri));
-            pre_dir_all[k][m1i] = !csa42_sign9(p_sc, cin, pbk_dir[ri], tp ? k_med1[7:0] : k_med0[7:0]);
-          end
+        end else begin
+          pre_dir_all[k][ri] = !csa42_sign9(p_sc, cin, pbk_dir[ri], tp ? pos_th2_h[7:0] : neg_th2_h[7:0]);
+          if (ri == 0) pre_dir_all[k][10] = sp;
+          if (ri == 5) pre_dir_all[k][11] = sp;
         end
       end
     end
   end
 
   always_comb begin
-    logic              eff_ah_v, s2_late_ok, s2_found, s3_found, ovr_s3;
+    logic                 eff_ah_v, s2_late_ok, s2_found, s3_found, ovr_s3;
     logic [FTB_SLOTS-1:0] is_cond_in_rng, pre_lp_dir, cand_dir, final_dir, s3_slot_tk_pre, s3_slot_tk, s3_win;
     logic [FTB_SLOTS-1:0] after_win_v;
     logic [FTB_SLOTS-1:0] sc_pm, sc_lm, slot_diff_s2;
@@ -221,7 +214,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       end
     end
 
-    // 3. Per-slot BackTAGE pol=2 + SC 16:1 bias mux + single 10b add + parallel range compares
+    // 3. Per-slot BackTAGE pol=2 + sc7 single-threshold 12-way one-hot SC + LoopPredHw
     is_cond_in_rng = '0;
     pre_lp_dir     = '0;
     sc_pm          = '0;
@@ -232,11 +225,11 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
 
     for (int k = 0; k < FTB_SLOTS; k++) begin
       logic        is_cond, bt_len_ge, main_weak, bt_weak, bt_used;
-      logic        sc_tp, sc_ph, sc_ap, sc_lo, sc_med, sc_med_nz, sc_hi, ad;
+      logic        sc_tp, sc_ph, sc_ap, sc_lo, sc_hi, ad;
       logic [2:0]  sc_pc;
       logic [4:0]  sel5;
       logic [N_REACH_B-1:0] sel10;
-      logic [13:0] sel_dir, sel_tk;
+      logic [11:0] sel_dir, sel_tk;
       logic        sc_pred, lt_th, lp_ovr, tk_c1, tk_use_sc;
       /* verilator lint_off UNUSEDSIGNAL */
       ex_tage_slot_meta_t am;
@@ -273,31 +266,24 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       sc_ap = bt_used ? am.pred : am.alt;
 
       if (sc_ph) begin
-        sc_lo  = (sc_pc == 3'd3) || (sc_pc == 3'd4);
-        sc_med = (sc_pc == 3'd1) || (sc_pc == 3'd6);
-        sc_hi  = (sc_pc == 3'd0) || (sc_pc == 3'd7);
+        sc_lo = (sc_pc == 3'd3) || (sc_pc == 3'd4);
+        sc_hi = (sc_pc == 3'd0) || (sc_pc == 3'd7);
       end else begin
-        sc_lo  = (am.base_cnt == 2'd1) || (am.base_cnt == 2'd2);
-        sc_med = !sc_lo;
-        sc_hi  = 1'b0;
+        sc_lo = (am.base_cnt == 2'd1) || (am.base_cnt == 2'd2);
+        sc_hi = 1'b0;
       end
-      ad        = (sc_ap != sc_tp);
-      sc_med_nz = sc_med && !s2_first_h_neg;
+      ad = (sc_ap != sc_tp);
+
       // 1-hot select over the 5 reachable (sc_lo&&ad, sc_hi, ad) codes: {5, 3, 2, 1, 0}
-      // Note: when ad==0 && !sc_hi, bidx[2:0] == 3'b000 regardless of sc_lo (sc_lo&&ad == 0)!
       sel5  = {sc_lo && ad, sc_hi && ad, sc_hi && !ad, !sc_lo && !sc_hi && ad, !sc_hi && !ad};
       sel10 = {({5{sc_tp}} & sel5), ({5{!sc_tp}} & sel5)};
 
-      // Fold sc_med_nz into single 14-way one-hot select AND fuse LoopPredHw into s3_slot_tk_pre!
+      // Single 12-way one-hot select for sc7 (only ri=0 and ri=5 split on sc_lo!)
       sel_dir = {
-        sc_med_nz &&  sc_tp && sel5[1],
-        sc_med_nz &&  sc_tp && sel5[0],
-        sc_med_nz && !sc_tp && sel5[1],
-        sc_med_nz && !sc_tp && sel5[0],
-        sel10[9], sel10[8], sel10[7],
-        !sc_med_nz && sel10[6], !sc_med_nz && sel10[5],
-        sel10[4], sel10[3], sel10[2],
-        !sc_med_nz && sel10[1], !sc_med_nz && sel10[0]
+         sc_lo &&  sc_tp && sel5[0],
+         sc_lo && !sc_tp && sel5[0],
+        sel10[9], sel10[8], sel10[7], sel10[6], !sc_lo &&  sc_tp && sel5[0],
+        sel10[4], sel10[3], sel10[2], sel10[1], !sc_lo && !sc_tp && sel5[0]
       };
 
       sc_pred       = |(sel10 & pre_sc_pred[k]);
@@ -308,7 +294,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       cand_dir[k]       = lp_ovr ? !s2_lp[k].dir : pre_lp_dir[k];
       tk_c1             = s2_in_rng[k] && (!is_cond || (lp_ovr && !s2_lp[k].dir));
       tk_use_sc         = is_cond && !lp_ovr;
-      sel_tk            = {14{tk_use_sc}} & sel_dir;
+      sel_tk            = {12{tk_use_sc}} & sel_dir;
       s3_slot_tk_pre[k] = tk_c1 || (|(sel_tk & pre_dir_all[k]));
 
       if (s2_late_ok && is_cond) begin
@@ -317,18 +303,14 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       end
     end
 
-    // 4. 100% Parallel 4-slot winner & after_win (0 4b cmps; s3_found === |s3_slot_tk_pre!)
+    // 4. 100% Parallel 4-slot winner & after_win
     for (int k = 0; k < FTB_SLOTS; k++)
       s3_win[k] = s3_slot_tk_pre[k] && !(|(s3_slot_tk_pre & off_bef[k]));
 
     s3_found = |s3_slot_tk_pre;
+    ovr_s3   = s2_late_ok && (s3_found ? (|(s3_win & slot_diff_s2)) : s2_found);
 
-    // Direct ovr_s3 off s3_win & slot_diff_s2 (any_flip is mathematically implied whenever s3_win differs from s2_win!)
-    ovr_s3 = s2_late_ok && (s3_found ? (|(s3_win & slot_diff_s2)) : s2_found);
-
-    // Gate post-winner slots back to pre_lp_dir & pack pure-FF S3 lp_upd_c (exact match to BpuFtb::s2_late_eval!)
-    // Algebraic identity: (after_win ? pre_lp_dir : (lp_ovr ? !lp.dir : pre_lp_dir))
-    //                     === ((lp_ovr && !after_win) ? !lp.dir : pre_lp_dir) (single 2:1 mux on pre_lp_dir!)
+    // Gate post-winner slots back to pre_lp_dir & pack pure-FF S3 lp_upd_c
     final_dir   = '0;
     lp_upd_c    = '0;
     after_win_v = '0;
@@ -357,7 +339,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     for (int k = 0; k < FTB_SLOTS; k++)
       s3_slot_tk[k] = s2_in_rng[k] && (is_cond_in_rng[k] ? final_dir[k] : 1'b1);
 
-    // 6. S3 final prediction (flat 1-hot AND-OR mux, zero 4-level priority chain!), pred_dir & sc_blk_hist
+    // 6. S3 final prediction (flat 1-hot AND-OR mux), pred_dir & sc_blk_hist
     s3_fin_c         = '0;
     s3_fin_c.hit     = s2_ftb_hit;
     s3_fin_c.taken   = s3_found;
@@ -389,7 +371,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
                          (s3_win[3] && (s2_slot_off[3] == 4'd0))
                        );
 
-    // t=0 pre-decoded highest-k lane match matrix -> flat 1-level 4-way OR for s3_pdir_c (0 4-level priority mux!)
+    // t=0 pre-decoded highest-k lane match matrix -> flat 1-level 4-way OR for s3_pdir_c
     begin
       logic [FTB_SLOTS-1:0] slot_pdir_v;
       for (int k = 0; k < FTB_SLOTS; k++)
@@ -407,13 +389,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       end
     end
 
-    // Wave 9 Track 6 (#7): static t=0 conditional rank matrix + direct !after_win_v eligibility!
-    // Proof:
-    //   1) off_leq[k][j] === !off_gt[k][j] => elig[k] === is_cond_in_rng[k] && !after_win_v[k] (0 s3_win dep!)
-    //   2) elig[k]==1 => every j with off_bef[k][j]==1 satisfies off[j]<=off[k]<=off[win] => after_win_v[j]==0
-    //      => (elig & off_bef[k]) === (is_cond_in_rng & off_bef[k])!
-    //   Thus rk[k] depends ONLY on static FTB slot offsets (ready at t=0.12 ns); s3_bh_c.{dirs,bwd} is a flat
-    //   4-way masked OR cutting 16 gate levels (310 ps) -> 3 gate levels (~90 ps)!
+    // Static t=0 conditional rank matrix + direct !after_win_v eligibility
     begin
       logic [FTB_SLOTS-1:0] elig;
       for (int r = 0; r < FTB_SLOTS; r++) rk_hit[r] = '0;
@@ -435,8 +411,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       s3_bh_c.n = popcnt4(elig);
     end
 
-    // Pack next pure-FF S3 block register r_s3_d (all consumers of s3_fin/s3_pred_dir/s3_blk_hist
-    // are strictly gated by sc_patch = r_s3_q.valid && r_s3_q.s3_ovr, so no ovr_s3 mux needed here!)
+    // Pack next pure-FF S3 block register r_s3_d
     r_s3_d                  = '0;
     r_s3_d.valid            = d_valid && !refetch;
     r_s3_d.s3_ovr           = ovr_s3;
@@ -453,11 +428,9 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       ah_v:         r1_q.ah_v,
       g_hit:        r1_q.g.hit,
       ah_key_base:  sv39_pack(r1_q.ah_key_base),
-      prev_base:    sv39_pack(r1_q.prev_base),
       ah_key_ex_fh: r1_q.ah_key_ex_fh,
       base:         r1_q.base,
-      ck:           pack_ck_slim(r1_q.ck),
-      s0_blk_lht:   r1_q.s0_blk_lht
+      ck:           pack_ck_slim(r1_q.ck)
     };
     r_s3_d.s3_fin           = pack_s3_pred(s3_fin_c);
     r_s3_d.s3_pred_dir      = s3_pdir_c;

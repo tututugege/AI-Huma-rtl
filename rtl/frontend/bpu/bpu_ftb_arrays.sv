@@ -36,12 +36,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // Registered u_ftb1 FtbWrBuf status for EXP-118 win64_wbp same-bank check
   output logic                     ftb1_wb_v_o,
   output logic [$clog2(BPU_FTB1_BANKS)-1:0] ftb1_wb_bk_o,
-  // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 8m 1RW reads; S1 matches/pre-reduces -> S2 FF
+  // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 7m 1RW reads; S1 matches/pre-reduces -> S2 FF
   input  logic                     s0_ftb_read,
   input  logic                     s0_late_rd,
   input  sc_fh_t                   s0_sc_fh,
   input  sc_scalar_ck_t            s0_sc_ck,
-  input  logic [SC_BLKLHT_B-1:0]   s0_blk_lht,
   input  bt_fh_t                   s0_bt_fh,
   input  logic                     s1_valid,
   input  logic [XLEN_BITS-1:0]     s1_base,
@@ -53,9 +52,9 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output bt_s2_pre_t               s2_bt_pre,
   output sc_s2_pre_t               s2_sc_pre,
   output logic [7:0]               s2_sc_neg_th_h,
-  output logic [6:0]               s2_sc_neg_th_hi,
-  output logic [5:0]               s2_sc_neg_th4_h,
-  output logic                     s2_sc_first_h_neg,
+  output logic [7:0]               s2_sc_pos_th_h,
+  output logic [7:0]               s2_sc_neg_th2_h,
+  output logic [6:0]               s2_sc_pos_th2_h,
   // LoopPredHw S2 lookup & pure-FF S3 graduation update (commit uses pure-FF BRQ T1 upd_en/upd_pc/upd_br below)
   input  logic [FTB_SLOTS-1:0]     s2_lp_cond_v,
   input  logic [3:0]               s2_lp_off [FTB_SLOTS],
@@ -77,13 +76,11 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   input  logic                     upd_ah_v,
   input  logic                     upd_ah_self0,
   input  logic [XLEN_BITS-1:0]     upd_ah_key_base,
-  input  logic [XLEN_BITS-1:0]     upd_prev_base,
   input  logic [EX_TN*EX_TAGE_IDX_W-1:0] train_idx,
   input  ftb1_lookup_meta_t        upd_ftb1_meta,
   input  ah_pred_meta_t            upd_ah_meta,
   input  sc_fh_t                   upd_sc_fh,
   input  sc_scalar_ck_t            upd_sc_sc,
-  input  logic [SC_BLKLHT_B-1:0]   upd_sc_blk_lht,
   input  logic [FTB_SLOTS-1:0]     upd_sc_pred_mask,
   input  logic [FTB_SLOTS-1:0]     upd_sc_low_conf_mask,
   input  bt_meta_t                 upd_bt_meta,
@@ -110,7 +107,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   ftb_ent_t              ftb1_new_ent;
   logic                  s2_slot_meta_ok, has_ah, is_s0_train;
   logic                  ah_tage_upd_en, ah_itt_upd_en, bt_upd_en;
-  logic [XLEN_BITS-1:0]  ah_kbase, ah_pbase;
+  logic [XLEN_BITS-1:0]  ah_kbase;
   ex_fh0_t               ah_kfh;
   ex_fh_t                upd_ex_fh_full;
   ex_tage_ix_t           upd_ah_ex_ix;
@@ -123,18 +120,17 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] tr_idx_u;
     logic                                sc_need_upd, use_bt_ctx;
     logic [3:0]                          sm_pcpn;
-    logic [2:0]                          sm_prov_cnt;
-    logic [1:0]                          sm_base_cnt;
-    logic                                sm_pred, sm_alt;
+    logic [2:0]                          sm_prov_cnt, sc_prov_cnt;
+    logic [1:0]                          sm_base_cnt, sc_base_cnt;
+    logic                                sm_pred, sm_alt, sc_prov_hit, sc_alt_pred;
 
     has_ah           = upd_ah_v || upd_ah_self0;
     is_s0_train      = !upd_ah_v && upd_ah_self0;
     ah_kbase         = is_s0_train ? upd_start : upd_ah_key_base;
     ah_kfh           = '0;
-    ah_pbase         = is_s0_train ? '0 : upd_prev_base;
     upd_ex_fh_full   = unpack_ex_fh_tag(upd_ex_fh_tag);
-    upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
-    upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, ah_pbase, is_s0_train);
+    upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, is_s0_train);
+    upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, is_s0_train);
     tr_idx_u          = train_idx;
     upd_ah_ex_ix.idx  = tr_idx_u;
     upd_ah_ex_ix.idx1 = ah_ex_tage_idx1(ah_kbase, tr_idx_u);
@@ -154,7 +150,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     bt_upd_en       = upd_en && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw &&
                       s2_slot_meta_ok && upd_bt_meta.valid;
 
-    // 2-bit per-slot S2 pre-filter for Compact SC RMW enqueue (matches BpuFtb.h:1410-1448)
+    // 2-bit per-slot S2 pre-filter for Compact SC RMW enqueue
     sc_need_upd = 1'b1;
     if (upd_ftb1_meta.hit && s2_slot_meta_ok) begin
       sc_need_upd = (upd_sc_pred_mask[ftb1_sl_idx] != upd_br.actual_dir) || upd_sc_low_conf_mask[ftb1_sl_idx];
@@ -166,32 +162,36 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     sm_alt      = upd_ah_meta.ex_tage[ftb1_sl_idx].alt;
     use_bt_ctx  = s2_slot_meta_ok && upd_bt_meta.valid && upd_bt_meta.s[ftb1_sl_idx].used;
     sc_upd_req  = '0;
+    sc_prov_hit = 1'b0;
+    sc_prov_cnt = 3'd1;
+    sc_base_cnt = 2'd1;
+    sc_alt_pred = 1'b0;
     if (upd_en && (upd_br.br_type == BR_DIRECT) && ftb1_any_v && ftb1_sl_v_raw && sc_need_upd) begin
       sc_upd_req.valid    = 1'b1;
       sc_upd_req.slot     = ftb1_sl_idx;
       sc_upd_req.real_dir = upd_br.actual_dir;
-      sc_upd_req.ix       = make_sc_index(ah_blk_w(upd_start), upd_sc_fh, upd_sc_sc, upd_sc_blk_lht);
+      sc_upd_req.ix       = make_sc_index(ah_blk_w(upd_start), upd_sc_fh, upd_sc_sc);
       if (use_bt_ctx) begin
-        sc_upd_req.prov_hit  = 1'b1;
+        sc_prov_hit          = 1'b1;
         sc_upd_req.tage_pred = upd_bt_meta.s[ftb1_sl_idx].prov_cnt[2];
-        sc_upd_req.prov_cnt  = upd_bt_meta.s[ftb1_sl_idx].prov_cnt;
-        sc_upd_req.base_cnt  = sm_base_cnt;
-        sc_upd_req.alt_pred  = sm_pred;
+        sc_prov_cnt          = upd_bt_meta.s[ftb1_sl_idx].prov_cnt;
+        sc_base_cnt          = sm_base_cnt;
+        sc_alt_pred          = sm_pred;
       end else if (s2_slot_meta_ok) begin
-        sc_upd_req.prov_hit  = has_ah && (sm_pcpn < 4'(EX_TN));
+        sc_prov_hit          = has_ah && (sm_pcpn < 4'(EX_TN));
         sc_upd_req.tage_pred = sm_pred;
-        sc_upd_req.prov_cnt  = sm_prov_cnt;
-        sc_upd_req.base_cnt  = sm_base_cnt;
-        sc_upd_req.alt_pred  = sm_alt;
+        sc_prov_cnt          = sm_prov_cnt;
+        sc_base_cnt          = sm_base_cnt;
+        sc_alt_pred          = sm_alt;
       end else begin
-        sc_upd_req.prov_hit  = 1'b0;
+        sc_prov_hit          = 1'b0;
         sc_upd_req.tage_pred = 1'b0;
-        sc_upd_req.prov_cnt  = 3'd1;
-        sc_upd_req.base_cnt  = 2'd1;
-        sc_upd_req.alt_pred  = 1'b0;
+        sc_prov_cnt          = 3'd1;
+        sc_base_cnt          = 2'd1;
+        sc_alt_pred          = 1'b0;
       end
-      sc_upd_req.bway = sc_bias_ways_of(sc_upd_req.tage_pred, sc_upd_req.prov_hit,
-                                        sc_upd_req.prov_cnt, sc_upd_req.base_cnt, sc_upd_req.alt_pred);
+      sc_upd_req.bway = sc_bias_ways_of(sc_upd_req.tage_pred, sc_prov_hit,
+                                        sc_prov_cnt, sc_base_cnt, sc_alt_pred);
     end
   end
 
@@ -424,16 +424,16 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .upd_i(bt_upd_q)
   );
 
-  // ---- 6. Compact SC 8m (1x 512x72_wm + 7x 256x64_wm 1RW, PAW + RMW Q=4) ----
+  // ---- 6. Compact SC 7m (sc7: 1x 512x72_wm + 6x 256x64_wm 1RW, PAW + RMW Q=4) ----
   bpu_sc u_sc (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .s0_late_rd, .s0_base, .s0_sc_fh, .s0_sc_ck, .s0_blk_lht,
+    .s0_late_rd, .s0_base, .s0_sc_fh, .s0_sc_ck,
     .s1_valid, .s1_base, .s2_base,
     .s2_sc_pre_o(s2_sc_pre),
     .s2_neg_th_h_o(s2_sc_neg_th_h),
-    .s2_neg_th_hi_o(s2_sc_neg_th_hi),
-    .s2_neg_th4_h_o(s2_sc_neg_th4_h),
-    .s2_first_h_neg_o(s2_sc_first_h_neg),
+    .s2_pos_th_h_o(s2_sc_pos_th_h),
+    .s2_neg_th2_h_o(s2_sc_neg_th2_h),
+    .s2_pos_th2_h_o(s2_sc_pos_th2_h),
     .upd_req_i(sc_upd_req)
   );
 
