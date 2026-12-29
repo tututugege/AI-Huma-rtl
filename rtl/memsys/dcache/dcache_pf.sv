@@ -21,7 +21,6 @@ module dcache_pf
   // FIFO head (L1 probe candidate -> dcache_s1)
   output logic                     head_valid,
   output logic [LINE_W-1:0]        head_line,
-  output logic                     head_llc,
   output logic [1:0]               head_vcolor,
   output logic [UTAG_W-1:0]        head_utag,
   output logic                     head_utag_v,
@@ -119,7 +118,6 @@ module dcache_pf
 
   assign head_valid   = (q_cnt_q != '0);
   assign head_line    = q_line_q[q_head_q];
-  assign head_llc     = 1'b0; // All L2-only prefetches route via ext_pf directly to l2_cache
   assign head_vcolor  = q_vcolor_q[q_head_q];
   assign head_utag    = q_utag_q[q_head_q];
   assign head_utag_v  = q_utag_v_q[q_head_q];
@@ -282,14 +280,14 @@ module dcache_pf
       next_push_v      = 1'b1;
       next_push_line   = ts_l1_sp_line;
       next_push_vcolor = ts_l1_vcolor;
-      next_push_utag   = dcache_utag_hash10(ts_l1_xp_va[38:14], eff_asid);
+      next_push_utag   = dcache_utag_hash(ts_l1_xp_va[38:14], eff_asid);
       next_push_utag_v = 1'b1;
       ts_l1_sp_win     = 1'b1;
     end else if (gen_v && gen_same_page && !gen_llc) begin
       next_push_v      = 1'b1;
       next_push_line   = gen_sp_line;
       next_push_vcolor = gen_vcolor;
-      next_push_utag   = dcache_utag_hash10(gen_xp_va[38:14], eff_asid);
+      next_push_utag   = dcache_utag_hash(gen_xp_va[38:14], eff_asid);
       next_push_utag_v = 1'b1;
       gen_l1_sp_win    = 1'b1;
     end
@@ -345,14 +343,15 @@ module dcache_pf
     xq_src_gen = gen_xp_win;
   end
 
-  // ---------------- 3. Shared xq[16] next state: parallel 27-bit page-tag pre-compare + 6-bit dedup ----------------
-  logic [XQN-1:0] xq_m_gp1, xq_m_gm1, xq_m_l1, xq_m_l2;
+  // ---------------- 3. Shared xq[16] next state: pre-shift 33b dedup parallel with pf_xq_pop shift ----------------
+  logic [XQN-1:0] xq_eq_gp1, xq_eq_gm1, xq_eq_l1, xq_eq_l2, xq_alive;
   always_comb begin
     for (int i = 0; i < XQN; i++) begin
-      xq_m_gp1[i] = (xq_va_q[i][38:12] == gen_pg_p1);
-      xq_m_gm1[i] = (xq_va_q[i][38:12] == gen_pg_m1);
-      xq_m_l1[i]  = (xq_va_q[i][38:12] == ts_l1_xp_va[38:12]);
-      xq_m_l2[i]  = (xq_va_q[i][38:12] == ts_l2_xp_va[38:12]);
+      xq_eq_gp1[i] = (xq_va_q[i][38:12] == gen_pg_p1)          && (xq_va_q[i][11:6] == gen_xp_va[11:6]);
+      xq_eq_gm1[i] = (xq_va_q[i][38:12] == gen_pg_m1)          && (xq_va_q[i][11:6] == gen_xp_va[11:6]);
+      xq_eq_l1[i]  = (xq_va_q[i][38:12] == ts_l1_xp_va[38:12]) && (xq_va_q[i][11:6] == ts_l1_xp_va[11:6]);
+      xq_eq_l2[i]  = (xq_va_q[i][38:12] == ts_l2_xp_va[38:12]) && (xq_va_q[i][11:6] == ts_l2_xp_va[11:6]);
+      xq_alive[i]  = (5'(i) >= {2'b0, pf_xq_pop}) && (5'(i) < xq_cnt_q);
     end
   end
 
@@ -362,24 +361,16 @@ module dcache_pf
 
   always_comb begin
     logic [38:0]    xp_va [XQN];
-    logic [XQN-1:0] xp_llc, xp_gp1, xp_gm1, xp_l1, xp_l2;
+    logic [XQN-1:0] xp_llc, xq_eq_sel;
     logic           dup;
     for (int i = 0; i < XQN; i++) begin
       logic [4:0] src;
       src       = 5'(i) + {2'b0, pf_xq_pop};
       xp_va[i]  = (src < 5'(XQN)) ? xq_va_q[src[3:0]]  : 39'd0;
       xp_llc[i] = (src < 5'(XQN)) ? xq_llc_q[src[3:0]] : 1'b0;
-      xp_gp1[i] = (src < 5'(XQN)) ? xq_m_gp1[src[3:0]] : 1'b0;
-      xp_gm1[i] = (src < 5'(XQN)) ? xq_m_gm1[src[3:0]] : 1'b0;
-      xp_l1[i]  = (src < 5'(XQN)) ? xq_m_l1[src[3:0]]  : 1'b0;
-      xp_l2[i]  = (src < 5'(XQN)) ? xq_m_l2[src[3:0]]  : 1'b0;
     end
-    dup = 1'b0;
-    for (int i = 0; i < XQN; i++) begin
-      logic pg_m;
-      pg_m = xq_src_l1 ? xp_l1[i] : xq_src_gen ? (gen_xp_neg ? xp_gm1[i] : xp_gp1[i]) : xp_l2[i];
-      if ((5'(i) < xq_n_p) && pg_m && (xp_va[i][11:6] == xq_push_va[11:6])) dup = 1'b1;
-    end
+    xq_eq_sel = xq_src_l1 ? xq_eq_l1 : xq_src_gen ? (gen_xp_neg ? xq_eq_gm1 : xq_eq_gp1) : xq_eq_l2;
+    dup       = |(xq_alive & xq_eq_sel);
     for (int i = 0; i < XQN; i++) begin
       xq_d_va[i]  = xp_va[i];
       xq_d_llc[i] = xp_llc[i];

@@ -12,7 +12,7 @@ module dcache_s1
 (
   input  logic                 clk,
   input  logic                 rst_n,
-  // routed LSU request (A1 Scheme A: ZERO C1 DTLB! pa_known + 10-bit utag + utag_byp)
+  // routed LSU request (A1-v2: ZERO C1 DTLB! pa_known + 15-bit utag + utag_byp)
   input  logic [NLD-1:0]       ld_req_valid,
   input  logic [NLD-1:0]       ld_req_pa_known,
   input  logic [PA_BITS-1:0]   ld_req_addr   [NLD],
@@ -35,7 +35,6 @@ module dcache_s1
   // prefetch tag-probe candidate (FIFO head of dcache_pf)
   input  logic                 pf_head_valid,
   input  logic [LINE_W-1:0]    pf_head_line,
-  input  logic                 pf_head_llc,
   input  logic [1:0]           pf_head_vcolor,
   input  logic [UTAG_W-1:0]    pf_head_utag,
   input  logic                 pf_head_utag_v,
@@ -91,7 +90,6 @@ module dcache_s1
   output logic [LINE_BYTES-1:0] slot_strb     [NST],
   output logic [2:0]           icache_req_s2,
   output logic [NLD-1:0]       slot_pf,
-  output logic [NLD-1:0]       slot_pf_llc,
   output logic [31:0]          slot_pc      [NLD],
   output logic [38:0]          slot_va      [NLD],
   output logic [NLD-1:0]       slot_perf_replay,
@@ -152,7 +150,7 @@ module dcache_s1
   logic             s2f_valid_q, s2f_dirty_q, s2f_pf_q, s2f_utag_v_q;
   logic [1:0]       s2f_vcolor_q;
   logic [UTAG_W-1:0] s2f_utag_q;
-  logic [NLD-1:0]   slot_pf_q, slot_pfllc_q, slot_prep_q;
+  logic [NLD-1:0]   slot_pf_q, slot_prep_q;
   logic [31:0]      slot_pc_q [NLD];
   logic [38:0]      slot_va_q [NLD];
   logic [MSHR_IDW-1:0]  s2f_id_q;
@@ -201,7 +199,6 @@ module dcache_s1
   assign s2f_utag         = s2f_utag_q;
   assign s2f_utag_v       = s2f_utag_v_q;
   assign slot_pf          = slot_pf_q;
-  assign slot_pf_llc      = slot_pfllc_q;
   assign slot_perf_replay = slot_prep_q;
   assign slot_pc          = slot_pc_q;
   assign slot_va          = slot_va_q;
@@ -486,12 +483,11 @@ module dcache_s1
   wire [SET_W-1:0] pf_head_set = {pf_head_vcolor, pf_head_line[PAGE_SET_W-1:0]};
   for (genvar i = 0; i < NSLOT; i++) begin : g_s1_rset
     if (i < NLD) begin : g_ld_rset
-      // When !req_v[i] (!ld_req_valid[i] && !retry_first[i]), s1_rd_set[i] is only sampled when pf_sel[i]==1,
-      // so pre-selecting non_real_set (independent of ld_req_valid[i]) leaves a single 2:1 mux on ld_req_valid[i].
-      wire [SET_W-1:0] non_real_set = (!blocked[i] && (rty_valid_q[i] || retry_issue[i]))
-                                      ? (rty_valid_q[i] ? rty_va_q[i][OFF_W +: SET_W]
-                                                        : slot_va_q[i][OFF_W +: SET_W])
-                                      : pf_head_set;
+      // Gate blocked[i] with pf_head_valid: when !pf_head_valid, pf_sel[i]==0 so non_real_set is pure FF!
+      wire             use_pf_set   = pf_head_valid && (!(rty_valid_q[i] || retry_issue[i]) || blocked[i]);
+      wire [SET_W-1:0] retry_va_set = rty_valid_q[i] ? rty_va_q[i][OFF_W +: SET_W]
+                                                     : slot_va_q[i][OFF_W +: SET_W];
+      wire [SET_W-1:0] non_real_set = use_pf_set ? pf_head_set : retry_va_set;
       assign s1_rd_set[i] = ld_req_valid[i] ? ld_req_va[i][OFF_W +: SET_W] : non_real_set;
 `ifndef SYNTHESIS
       assert property (@(posedge clk) disable iff (!rst_n)
@@ -707,7 +703,6 @@ module dcache_s1
         end else if (s1_new_retry_unres[i < NLD ? i : 0]) begin
           slot_addr_q[i] <= dtlb2dc_pa[i < NLD ? i : 0];
         end
-        slot_pfllc_q[i < NLD ? i : 0] <= pf_head_llc;
         slot_prep_q[i < NLD ? i : 0]  <= pf_sel[i < NLD ? i : 0] ? 1'b1 : perf_rep_d[i < NLD ? i : 0];
         slot_pc_q[i < NLD ? i : 0]    <= req_pc[i < NLD ? i : 0];
         slot_va_q[i < NLD ? i : 0]    <= pf_sel[i < NLD ? i : 0]

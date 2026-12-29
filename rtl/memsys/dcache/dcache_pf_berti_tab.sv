@@ -182,6 +182,21 @@ module dcache_pf_berti_tab
   end
   ttg_pick_k #(.N(DDELTAS), .K(2)) u_dl_inv_pk (.req(dl_inv_vec), .pick_oh(inv_pk_oh), .valid(inv_pk_v));
 
+  function automatic logic exactly_one_8(input logic [7:0] v);
+    logic lo_any, hi_any, lo01, lo23, hi01, hi23, lo_ge2, hi_ge2, lo_one, hi_one;
+    lo_any = |v[3:0];
+    hi_any = |v[7:4];
+    lo01   = v[0] | v[1];
+    lo23   = v[2] | v[3];
+    hi01   = v[4] | v[5];
+    hi23   = v[6] | v[7];
+    lo_ge2 = (v[0] & v[1]) | (v[2] & v[3]) | (lo01 & lo23);
+    hi_ge2 = (v[4] & v[5]) | (v[6] & v[7]) | (hi01 & hi23);
+    lo_one = lo_any & ~lo_ge2;
+    hi_one = hi_any & ~hi_ge2;
+    return (lo_one & ~hi_any) | (hi_one & ~lo_any);
+  endfunction
+
   dl_t        upd_dl [DDELTAS];
   logic [4:0] upd_cnt;
 
@@ -200,7 +215,8 @@ module dcache_pf_berti_tab
       cov_eq1[m] = (t1_hit_dl_q[m].cov == 5'd1);
     end
 
-    // Strict total-order 8x8 upper-triangular pairwise tournament on 5-bit cov (ties broken by i < j)
+    // Strict total-order 8x8 upper-triangular pairwise tournament on 5-bit cov (ties broken by i < j):
+    // rank-0 (m0_oh) loses to 0 elements; rank-1 (m1_oh) loses to exactly 1 element (parallel with m0_oh!)
     for (int i = 0; i < DDELTAS; i++) lost_to[i] = '0;
     for (int i = 0; i < DDELTAS; i++) begin
       for (int j = i + 1; j < DDELTAS; j++) begin
@@ -211,8 +227,10 @@ module dcache_pf_berti_tab
       end
     end
 
-    for (int i = 0; i < DDELTAS; i++) m0_oh[i] = elig[i] && !(|lost_to[i]);
-    for (int i = 0; i < DDELTAS; i++) m1_oh[i] = elig[i] && !m0_oh[i] && !(|(lost_to[i] & ~m0_oh));
+    for (int i = 0; i < DDELTAS; i++) begin
+      m0_oh[i] = elig[i] && !(|lost_to[i]);
+      m1_oh[i] = elig[i] && exactly_one_8(lost_to[i]);
+    end
 
     m0_any   = |elig;
     s0_v     = inv_pk_v[0] || m0_any;

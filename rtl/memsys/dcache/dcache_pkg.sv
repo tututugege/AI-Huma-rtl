@@ -57,13 +57,6 @@ package dcache_pkg;
     return vpn_hi[28:14] ^ {5'b0, vpn_hi[38:29]} ^ eff_asid[14:0] ^ {eff_asid[15], 14'b0};
   endfunction
 
-  function automatic logic [UTAG_W-1:0] dcache_utag_hash10(
-    input logic [38:14] vpn_hi,
-    input logic [15:0]  eff_asid
-  );
-    return dcache_utag_hash(vpn_hi, eff_asid);
-  endfunction
-
   // VIPT Scheme B 3-Stage Probe & Pure-FF Synonym Evict FSM types
   typedef enum logic [1:0] {
     SYN_IDLE     = 2'd0,
@@ -87,7 +80,7 @@ package dcache_pkg;
     logic [1:0]          syn_way;
   } syn_evict_t;
 
-  // address fields (C++ decode()): line = addr[31:6], set = addr[13:6], word/wbank = addr[5:3]
+  // address fields (C++ decode()): line = addr[35:6], set = addr[13:6], word/wbank = addr[5:3]
 
   function automatic logic [DW-1:0] line_word(input logic [LINE_BITS-1:0] l, input logic [WORD_W-1:0] w);
     logic [DW-1:0] r;

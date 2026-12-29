@@ -157,10 +157,10 @@ module dcache
   /* verilator lint_off UNUSEDSIGNAL */  // waiver: simulation coverage only (dcache_cover)
   logic                 same_fill;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic [NLD-1:0]       slot_pf, slot_pf_llc, slot_perf_replay;
+  logic [NLD-1:0]       slot_pf, slot_perf_replay;
   logic [31:0]          slot_pc [NLD];
   logic [38:0]          slot_va [NLD];
-  logic                 pf_head_valid, pf_head_llc, pf_head_utag_v, pf_taken, fr_pf, fr_utag_v, rel_event;
+  logic                 pf_head_valid, pf_head_utag_v, pf_taken, fr_pf, fr_utag_v;
   logic [1:0]           pf_head_vcolor, fr_vcolor;
   logic [UTAG_W-1:0]    pf_head_utag, fr_utag;
   logic [LINE_W-1:0]    pf_head_line;
@@ -205,7 +205,7 @@ module dcache
   wire [WORD_W-1:0] p3_lookup_word = ld_word[NLD-1];
 
   // ------------------------------------------------------------ Cycle-3 pure-FF s2s3_q views
-  logic [NLD-1:0]       s3_lookup_en, s3_pf, s3_pf_llc, s3_lsu, s3_utag_v;
+  logic [NLD-1:0]       s3_lookup_en, s3_pf, s3_lsu, s3_utag_v;
   logic [LINE_W-1:0]    s3_line   [NLD];
   logic [SET_W-1:0]     s3_set    [NLD];
   logic [WORD_W-1:0]    s3_word   [NLD];
@@ -353,10 +353,10 @@ module dcache
     .st_req_utag(st_req_utag), .st_req_utag_v(st_req_utv_v),
     .st_req_data(st_req_data), .st_req_strb(st_req_strb), .st_req_id(st_req_id), .icache_req(icache_req),
     .ld_req_replay(ld_req_replay),
-    .pf_head_valid(pf_head_valid), .pf_head_line(pf_head_line), .pf_head_llc(pf_head_llc),
+    .pf_head_valid(pf_head_valid), .pf_head_line(pf_head_line),
     .pf_head_vcolor(pf_head_vcolor), .pf_head_utag(pf_head_utag), .pf_head_utag_v(pf_head_utag_v),
     .pf_taken(pf_taken),
-    .slot_pf(slot_pf), .slot_pf_llc(slot_pf_llc), .slot_pc(slot_pc), .slot_va(slot_va),
+    .slot_pf(slot_pf), .slot_pc(slot_pc), .slot_va(slot_va),
     .slot_perf_replay(slot_perf_replay),
     .fr_pf(fr_pf), .fr_vcolor(fr_vcolor), .fr_utag(fr_utag), .fr_utag_v(fr_utag_v),
     .s2f_pf(s2f_pf), .s2f_vcolor(s2f_vcolor), .s2f_utag(s2f_utag), .s2f_utag_v(s2f_utag_v),
@@ -464,7 +464,7 @@ module dcache
   dcache_s3_ld u_s3_ld (
     .clk(clk), .rst_n(rst_n),
     .c2_slot_valid(slot_valid[NLD-1:0]), .c2_slot_replayed(slot_replayed[NLD-1:0]),
-    .c2_retry_issue(retry_issue[NLD-1:0]), .c2_slot_pf(slot_pf), .c2_slot_pf_llc(slot_pf_llc),
+    .c2_retry_issue(retry_issue[NLD-1:0]), .c2_slot_pf(slot_pf),
     .c2_slot_perf_replay(slot_perf_replay), .c2_slot_pa_known(slot_pa_known),
     .c2_slot_addr_ff(ld_addr_ff), .c2_slot_id(ld_id_w), .c2_slot_pc(slot_pc), .c2_slot_va(slot_va),
     .c2_slot_utag(slot_utag), .c2_slot_utag_v(slot_utag_v), .c2_slot_utag_byp(slot_utag_byp),
@@ -476,7 +476,7 @@ module dcache
     .s2f_valid(s2f_valid), .s2f_line(s2f_line), .fr_valid(fr_valid), .fr_line(fr_line),
     .byp_valid(byp_hit), .find_hit(mshr_find_hit[NLD-1:0]),
     .free_in(mshr_free), .st_cand_in(st_cand_alloc),
-    .s3_lookup_en(s3_lookup_en), .s3_pf_o(s3_pf), .s3_pf_llc_o(s3_pf_llc), .s3_lsu_o(s3_lsu),
+    .s3_lookup_en(s3_lookup_en), .s3_pf_o(s3_pf), .s3_lsu_o(s3_lsu),
     .s3_line_o(s3_line), .s3_set_o(s3_set), .s3_word_o(s3_word), .s3_vcolor_o(s3_vcolor),
     .s3_utag_o(s3_utag), .s3_utag_v_o(s3_utag_v),
     .s3_id_o(s3_id), .s3_pc_o(s3_pc), .s3_va_o(s3_va),
@@ -531,11 +531,11 @@ module dcache
   logic [LINE_W-1:0]            s2_pf_alloc_line;
   ttg_popcount #(.N(NSLOT)) u_dem_cnt (.bits({st_cand_alloc, ld_cand_alloc}), .count(dem_cand_cnt));
   assign pf_ok         = pf_cand & {NLD{(CNT_W'(dem_cand_cnt) < mshr_free)}};
-  assign s2_pf_alloc_v = |(pf_ok & ~s3_pf_llc);
+  assign s2_pf_alloc_v = |pf_ok;
   ttg_onehot_mux #(.N(NLD), .W(LINE_W)) u_pf_alloc_ln (.sel(s3_pf), .data(s3_line), .out(s2_pf_alloc_line));
   dcache_pf u_pf (
     .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
-    .head_valid(pf_head_valid), .head_line(pf_head_line), .head_llc(pf_head_llc),
+    .head_valid(pf_head_valid), .head_line(pf_head_line),
     .head_vcolor(pf_head_vcolor), .head_utag(pf_head_utag), .head_utag_v(pf_head_utag_v),
     .head_taken(pf_taken),
     .eff_asid(dtlb2dc_eff_asid),
@@ -570,7 +570,6 @@ module dcache
     .find_en(mshr_find_en), .find_pf(mshr_find_pf), .find_line(mshr_line_all), .find_vcolor(mshr_vcolor_all),
     .find_utag(mshr_utag_all), .find_utag_v(mshr_utag_v_all),
     .req_valid({st_mreq, ld_mreq | pf_ok}), .req_pf({{NST{1'b0}}, s3_pf}),
-    .req_nofill({{NST{1'b0}}, s3_pf_llc & s3_pf}),
     .req_line(mshr_line_all), .req_vcolor(mshr_vcolor_all),
     .req_utag(mshr_utag_all), .req_utag_v(mshr_utag_v_all),
     .req_pc_hash(mshr_slot_pch),
@@ -583,7 +582,6 @@ module dcache
     .p3_find_en(p3_lookup_en), .p3_find_line(p3_lookup_line),
     .free(mshr_free), .st_pool_free(mshr_st_pool_free), .find_hit(mshr_find_hit),
     .find_st_dirty(mshr_find_st_dirty), .p3_find_hit(p3_mshr_find_hit),
-    .release_event(rel_event),
     .fr_valid(fr_valid), .fr_pf(fr_pf), .fr_id(fr_id), .fr_line(fr_line), .fr_vcolor(fr_vcolor),
     .fr_utag(fr_utag), .fr_utag_v(fr_utag_v),
     .fr_dirty(fr_dirty), .fr_data(fr_data),
@@ -628,7 +626,7 @@ module dcache
     .ld_valid(s2ld_valid), .ld_data(s2ld_data), .ld_id(ld_id_w),
     .ld_retry(s2ld_retry), .ld_bconf(s2ld_bconf), .ld_replay(s2ld_replay),
     .st_valid(s2st_valid), .st_replay(s2st_replay), .st_id(st_id_w),
-    .fill_valid(fill_valid), .rel_event(rel_event), .fill_line(s2f_line),
+    .fill_valid(fill_valid), .fill_line(s2f_line),
     .slot_addr(slot_addr),
     .fr_valid(fr_valid), .fr_line(fr_line), .fr_dirty(fr_dirty), .fr_data(fr_data),
     .frf_dirty(frf_dirty), .frf_data(frf_data), .pend_valid(pend_valid),

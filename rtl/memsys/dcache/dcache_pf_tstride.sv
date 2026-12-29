@@ -70,15 +70,19 @@ module dcache_pf_tstride
   typedef struct packed {
     logic               v;
     logic [IDXW-1:0]    idx;
+    logic [UNIS-1:0]    idx_oh;
     logic [31:0]        vline;
     logic [LINE_W-1:0]  pline;
     logic               vaneg;
     logic signed [7:0]  stride;
-    logic signed [13:0] ts_off;       // signed 14-bit: [-4096..+4096] for MAX_LA=64, |stride|<=64
+    logic signed [14:0] lo1_off;         // ts_off - s
+    logic signed [14:0] end1_off;        // ts_off + 3*s
+    logic signed [15:0] hi2_off;         // end1_off + (L2_MULT==3 ? 2*ts_off : ts_off)
+    logic signed [14:0] hi2_cold_off;    // end1_off + l2_cold_off
+    logic signed [14:0] l1_cold_off;     // ts_off - pre_off
+    logic signed [14:0] l2_cold_cur_off; // end1_off + s
     logic [2:0]         pre;
-    logic signed [9:0]  pre_off;
     logic [3:0]         l2_cap_j;
-    logic signed [10:0] l2_cold_off;
   } pipe2_t;
 
   typedef struct packed {
@@ -224,13 +228,28 @@ module dcache_pf_tstride
   logic [11:0]       s1b_np;
   pipe1_t            next_p1;
 
+  // Helper: clamp sq4 & compute 1/8 EWMA clamped to [4..4095] (runs in parallel for k=1..4)
+  function automatic logic [11:0] ewma_clamp(input logic [11:0] cur_per, input logic [12:0] sq4_r);
+    logic [11:0] sq4_c;
+    logic [12:0] np_r;
+    sq4_c = (sq4_r < 13'd4) ? 12'd4 : (sq4_r > 13'd4095) ? 12'd4095 : sq4_r[11:0];
+    np_r  = (cur_per == 12'd0)
+            ? {1'b0, sq4_c}
+            : ({1'b0, cur_per} - {4'b0, cur_per[11:3]} + {4'b0, sq4_c[11:3]});
+    return (np_r < 13'd4) ? 12'd4 : (np_r > 13'd4095) ? 12'd4095 : np_r[11:0];
+  endfunction
+
   always_comb begin
-    logic signed [31:0] d32, s32, s2x, s3x, s4x;
+    logic signed [31:0] d32;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [9:0]  s1_10, s2_10, s3_10, s4_10, ns1_10, ns2_10;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic               d_hi_all0, d_hi_all1, d_sign_same, d_sign_opp, s_nz;
     logic               is_k1, is_k2, is_k3, is_k4, is_strag, d_in_range;
     logic [19:0]        dt;
     logic [7:0]         dt8;
-    logic [12:0]        sq4_k1, sq4_k2, sq4_k3, sq4_k4, sq4_raw, np_raw;
-    logic [11:0]        sq4, np, new_per;
+    logic [12:0]        sq4_k1, sq4_k2, sq4_k3, sq4_k4;
+    logic [11:0]        np_k1, np_k2, np_k3, np_k4, np, cur_per_clamped;
     logic [10:0]        lat_use;
     logic [11:0]        per_use;
 
@@ -241,40 +260,48 @@ module dcache_pf_tstride
     s1b_new_stride = 8'sd0;
     s1b_new_conf   = 3'd0;
     s1b_np         = 12'd0;
-    new_per        = cur_per_q4;
     per_use        = 12'd64;
     next_p1        = '0;
 
-    d32        = $signed(p1a_q.vline - cur_last_vline);
-    s32        = {{24{cur_stride[7]}}, cur_stride};
-    s2x        = s32 <<< 1;
-    s3x        = s2x + s32;
-    s4x        = s32 <<< 2;
-    is_k1      = (cur_stride != 8'sd0) && (d32 == s32);
-    is_k2      = (cur_stride != 8'sd0) && (cur_conf >= 3'd2) && (d32 == s2x);
-    is_k3      = (cur_stride != 8'sd0) && (cur_conf >= 3'd2) && (d32 == s3x);
-    is_k4      = (cur_stride != 8'sd0) && (cur_conf >= 3'd2) && (d32 == s4x);
-    is_strag   = (cur_stride != 8'sd0) && (cur_conf >= 3'd3) && ((d32 == -s32) || (d32 == -s2x));
-    d_in_range = (d32 >= -32'sd64) && (d32 <= 32'sd64);
+    // Factor d32 == s_k into shared upper-23b sign-ext check + 9b compare (all s1..s4, -s1..-s2 fit in 10b signed!)
+    d32         = $signed(p1a_q.vline - cur_last_vline);
+    s_nz        = (cur_stride != 8'sd0);
+    s1_10       = {{2{cur_stride[7]}}, cur_stride};
+    s2_10       = s1_10 <<< 1;
+    s3_10       = s2_10 + s1_10;
+    s4_10       = s1_10 <<< 2;
+    ns1_10      = 10'sd0 - s1_10;
+    ns2_10      = ns1_10 <<< 1;
+    d_hi_all0   = (d32[31:9] == 23'd0);
+    d_hi_all1   = (&d32[31:9]);
+    d_sign_same = cur_stride[7] ? d_hi_all1 : d_hi_all0;
+    d_sign_opp  = cur_stride[7] ? d_hi_all0 : d_hi_all1;
 
-    // Compute dt and all 4 sq4 candidates in parallel with d32 / is_k1..k4
+    is_k1      = s_nz && d_sign_same && (d32[8:0] == s1_10[8:0]);
+    is_k2      = s_nz && (cur_conf >= 3'd2) && d_sign_same && (d32[8:0] == s2_10[8:0]);
+    is_k3      = s_nz && (cur_conf >= 3'd2) && d_sign_same && (d32[8:0] == s3_10[8:0]);
+    is_k4      = s_nz && (cur_conf >= 3'd2) && d_sign_same && (d32[8:0] == s4_10[8:0]);
+    is_strag   = s_nz && (cur_conf >= 3'd3) && d_sign_opp &&
+                 ((d32[8:0] == ns1_10[8:0]) || (d32[8:0] == ns2_10[8:0]));
+    d_in_range = (d_hi_all0 && (d32[8:7] == 2'b00) && (!d32[6] || (d32[5:0] == 6'd0))) ||
+                 (d_hi_all1 && (&d32[8:6]));
+
+    // Compute dt and all 4 clamped EWMA candidates np_k1..np_k4 IN PARALLEL with d32 / is_k1..k4!
     dt     = p1a_q.cyc - cur_last_t;
     dt8    = dt[7:0];
     sq4_k1 = {1'b0, dt8, 4'b0};
     sq4_k2 = {2'b0, dt8, 3'b0};
     sq4_k3 = ({1'b0, dt8, 4'b0} + {3'b0, dt8, 2'b0} + {5'b0, dt8}) >> 2;
     sq4_k4 = {3'b0, dt8, 2'b0};
-    if (is_k1)      sq4_raw = sq4_k1;
-    else if (is_k2) sq4_raw = sq4_k2;
-    else if (is_k3) sq4_raw = sq4_k3;
-    else            sq4_raw = sq4_k4;
-    sq4 = (sq4_raw < 13'd4) ? 12'd4 : (sq4_raw > 13'd4095) ? 12'd4095 : sq4_raw[11:0];
 
-    np_raw = (cur_per_q4 == 12'd0)
-        ? {1'b0, sq4}
-        : ({1'b0, cur_per_q4} - {4'b0, cur_per_q4[11:3]} + {4'b0, sq4[11:3]});
-    np     = (np_raw < 13'd4) ? 12'd4 : (np_raw > 13'd4095) ? 12'd4095 : np_raw[11:0];
+    np_k1 = ewma_clamp(cur_per_q4, sq4_k1);
+    np_k2 = ewma_clamp(cur_per_q4, sq4_k2);
+    np_k3 = ewma_clamp(cur_per_q4, sq4_k3);
+    np_k4 = ewma_clamp(cur_per_q4, sq4_k4);
+    np    = is_k1 ? np_k1 : is_k2 ? np_k2 : is_k3 ? np_k3 : np_k4;
     s1b_np = np;
+
+    cur_per_clamped = (cur_per_q4 == 12'd0) ? 12'd64 : (cur_per_q4 < 12'd4) ? 12'd4 : cur_per_q4;
 
     lat_use = (cur_lat_ewma != 11'd0) ? cur_lat_ewma : lat_avg_q;
     if (lat_use < 11'd8)    lat_use = 11'd8;
@@ -285,9 +312,7 @@ module dcache_pf_tstride
         s1b_step_hit = 1'b1;
         s1b_per_we   = (dt <= 20'd255);
         s1b_new_conf = (cur_conf < 3'd7) ? (cur_conf + 3'd1) : 3'd7;
-        new_per      = s1b_per_we ? np : cur_per_q4;
-        per_use      = (new_per != 12'd0) ? new_per : 12'd64;
-        if (per_use < 12'd4) per_use = 12'd4;
+        per_use      = s1b_per_we ? np : cur_per_clamped;
         if (s1b_new_conf >= 3'd3) begin
           next_p1 = '{
             v:      1'b1,
@@ -385,9 +410,11 @@ module dcache_pf_tstride
     logic signed [13:0] s1, s2, s3, s4, s5, s7, s8, s9, s11, s13, s15, s16, s24, s32, s64;
     logic signed [13:0] mult_s    [32];
     logic signed [13:0] mult_s_hi [32];
-    logic signed [13:0] ts_off_v;
+    logic signed [13:0] ts_off_c0, ts_off_c1, ts_off_v;
     logic signed [9:0]  pre_off_v;
     logic signed [10:0] l2_off_v;
+    logic signed [14:0] lo1_off_v, end1_off_v, hi2_cold_off_v, l1_cold_off_v, l2_cold_cur_off_v;
+    logic signed [15:0] hi2_off_v;
 
     s1  = {{6{p1_q.stride[7]}}, p1_q.stride};
     s2  = s1 <<< 1;
@@ -445,48 +472,87 @@ module dcache_pf_tstride
     q7      = s2_sh_sel[7:1];
     lo_any  = s2_sh_sel[0];
     // Carry-select ceiling increment + clamp to [2..MAX_LA] (MAX_LA == 64)
-    ts_c0   = (q7 > 7'(MAX_LA)) ? 7'(MAX_LA) : (q7 < 7'd2) ? 7'd2 : q7;
-    ts_c1   = q7[6] ? 7'(MAX_LA) : (q7 == 7'd0) ? 7'd2 : (q7 + 7'd1);
-    ts      = hi_ovf ? 7'(MAX_LA) : (lo_any ? ts_c1 : ts_c0);
-    pre_v   = (ts < 7'd5) ? (ts[2:0] - 3'd1) : 3'd4;
-    l2cap   = (ts < 7'd8) ? ts[3:0] : 4'd8;
+    // Precompute ts_off_c0 and ts_off_c1 IN PARALLEL before lo_any / hi_ovf select!
+    ts_c0     = (q7 > 7'(MAX_LA)) ? 7'(MAX_LA) : (q7 < 7'd2) ? 7'd2 : q7;
+    ts_c1     = q7[6] ? 7'(MAX_LA) : (q7 == 7'd0) ? 7'd2 : (q7 + 7'd1);
+    ts        = hi_ovf ? 7'(MAX_LA) : (lo_any ? ts_c1 : ts_c0);
+    pre_v     = (ts < 7'd5) ? (ts[2:0] - 3'd1) : 3'd4;
+    l2cap     = (ts < 7'd8) ? ts[3:0] : 4'd8;
 
-    ts_off_v  = ts[6] ? s64 : (ts[5] ? mult_s_hi[ts[4:0]] : mult_s[ts[4:0]]);
+    ts_off_c0 = ts_c0[6] ? s64 : (ts_c0[5] ? mult_s_hi[ts_c0[4:0]] : mult_s[ts_c0[4:0]]);
+    ts_off_c1 = ts_c1[6] ? s64 : (ts_c1[5] ? mult_s_hi[ts_c1[4:0]] : mult_s[ts_c1[4:0]]);
+    ts_off_v  = hi_ovf ? s64 : (lo_any ? ts_off_c1 : ts_off_c0);
     pre_off_v = mult_s[{2'b0, pre_v}][9:0];
     l2_off_v  = mult_s[{1'b0, l2cap}][10:0];
 
+    // Precompute all small signed 15-16b Stage-3 offsets & one-hot idx_oh in Stage 2
+    lo1_off_v         = {ts_off_v[13], ts_off_v} - {s1[13], s1};
+    end1_off_v        = {ts_off_v[13], ts_off_v} + {s3[13], s3};
+    hi2_off_v         = {end1_off_v[14], end1_off_v} +
+                        ((L2_MULT == 3) ? {ts_off_v[13], ts_off_v, 1'b0} : {{2{ts_off_v[13]}}, ts_off_v});
+    hi2_cold_off_v    = end1_off_v + {{4{l2_off_v[10]}}, l2_off_v};
+    l1_cold_off_v     = {ts_off_v[13], ts_off_v} - {{5{pre_off_v[9]}}, pre_off_v};
+    l2_cold_cur_off_v = end1_off_v + {s1[13], s1};
+
     if (p1_q.v && !(s1b_reset_hwm && (p1_q.idx == p1a_q.idx)) && !(s1a_alloc_new && (p1_q.idx == s1a_e))) begin
       next_p2 = '{
-        v:           1'b1,
-        idx:         p1_q.idx,
-        vline:       p1_q.vline,
-        pline:       p1_q.pline,
-        vaneg:       p1_q.vaneg,
-        stride:      p1_q.stride,
-        ts_off:      ts_off_v,
-        pre:         pre_v,
-        pre_off:     pre_off_v,
-        l2_cap_j:    l2cap,
-        l2_cold_off: l2_off_v
+        v:               1'b1,
+        idx:             p1_q.idx,
+        idx_oh:          UNIS'(1) << p1_q.idx,
+        vline:           p1_q.vline,
+        pline:           p1_q.pline,
+        vaneg:           p1_q.vaneg,
+        stride:          p1_q.stride,
+        lo1_off:         lo1_off_v,
+        end1_off:        end1_off_v,
+        hi2_off:         hi2_off_v,
+        hi2_cold_off:    hi2_cold_off_v,
+        l1_cold_off:     l1_cold_off_v,
+        l2_cold_cur_off: l2_cold_cur_off_v,
+        pre:             pre_v,
+        l2_cap_j:        l2cap
       };
     end
   end
 
   // =========================================================================
-  // Stage 3: High-Water-Mark (NOOVL) Check + L1 Near / L2 Far (L2_MULT=3) Launch
+  // Stage 3: One-Hot HWM Read + 3:2 CSA Single-CPA Window Check + L1/L2 Launch
   // =========================================================================
+  logic [31:0] last_l1_oh, last_l2_oh;
+  ttg_onehot_mux #(.N(UNIS), .W(32)) u_m_l1 (.sel(p2_q.idx_oh), .data(u_last_l1_q), .out(last_l1_oh));
+  ttg_onehot_mux #(.N(UNIS), .W(32)) u_m_l2 (.sel(p2_q.idx_oh), .data(u_last_l2_q), .out(last_l2_oh));
+
+  // Signed 3:2 CSA + single 32b CPA: s_neg ? ((vline + off32) - last_v) : (last_v - (vline + off32))
+  function automatic logic signed [31:0] csa_sub32(
+    input logic        s_neg,
+    input logic [31:0] last_v,
+    input logic [31:0] vline,
+    input logic [31:0] off_p1,   // off32 + 1 (precomputed from pure FF)
+    input logic [31:0] one_moff  // 1 - off32 (precomputed from pure FF)
+  );
+    logic [31:0] a, b, c, cs_s, cs_c;
+    a    = s_neg ? vline   : last_v;
+    b    = s_neg ? ~last_v : ~vline;
+    c    = s_neg ? off_p1  : one_moff;
+    cs_s = a ^ b ^ c;
+    cs_c = ((a & b) | (a & c) | (b & c)) << 1;
+    return $signed(cs_s + cs_c);
+  endfunction
+
   logic        s3_act, l1_launch, l2_launch, s3_upd_l1_hwm, s3_upd_l2_hwm;
   logic [31:0] s3_new_l1_hwm, s3_new_l2_hwm;
   stream_e_t   l1_new, l2_new;
 
   always_comb begin
-    logic signed [31:0] s32, ts_off32, win_lim, d_hi, f_hi;
+    logic signed [31:0] s32, d_hi, f_hi;
     /* verilator lint_off UNUSEDSIGNAL */
     logic signed [31:0] d_lo, f_lo;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic               s_neg, in_win, f_in;
+    logic               s_neg, l1_hwm_v, l2_hwm_v, in_win, f_in, d_hi_le, f_hi_le;
     logic [7:0]         abs_s;
-    logic [31:0]        base1, end1, hi2, hi2_cold, lo1, last_l1, last_l2;
+    logic [12:0]        win_lim13;
+    logic [31:0]        lo1_off32, end1_off32, hi2_off32, hi2_cold_off32, l1_cold_off32, l2_cold_cur_off32;
+    logic [31:0]        end1, hi2, hi2_cold, l1_cold_cur, l2_cold_cur;
 
     s3_act        = p2_q.v && !(s1b_reset_hwm && (p2_q.idx == p1a_q.idx)) && !(s1a_alloc_new && (p2_q.idx == s1a_e));
     l1_launch     = 1'b0;
@@ -498,33 +564,43 @@ module dcache_pf_tstride
     l1_new        = '0;
     l2_new        = '0;
 
-    s32      = {{24{p2_q.stride[7]}}, p2_q.stride};
-    ts_off32 = {{18{p2_q.ts_off[13]}}, p2_q.ts_off};
-    s_neg    = p2_q.stride[7];
-    abs_s    = s_neg ? (8'd0 - p2_q.stride) : p2_q.stride;
-    win_lim  = $signed({19'd0, abs_s, 5'd0}); // 32 * |s|
-    base1    = p2_q.vline + ts_off32;
-    end1     = base1 + (s32 <<< 1) + s32;     // base1 + 3*s (DEG_L1=4)
-    hi2      = end1  + ((L2_MULT == 3) ? (ts_off32 <<< 1) : ts_off32);
-    hi2_cold = end1  + {{21{p2_q.l2_cold_off[10]}}, p2_q.l2_cold_off};
-    lo1      = base1 - s32;
+    s32               = {{24{p2_q.stride[7]}}, p2_q.stride};
+    s_neg             = p2_q.stride[7];
+    abs_s             = s_neg ? (8'd0 - p2_q.stride) : p2_q.stride;
+    win_lim13         = {abs_s, 5'd0}; // 32 * |s| <= 4096 (13 bits)
+    lo1_off32         = {{17{p2_q.lo1_off[14]}}, p2_q.lo1_off};
+    end1_off32        = {{17{p2_q.end1_off[14]}}, p2_q.end1_off};
+    hi2_off32         = {{16{p2_q.hi2_off[15]}}, p2_q.hi2_off};
+    hi2_cold_off32    = {{17{p2_q.hi2_cold_off[14]}}, p2_q.hi2_cold_off};
+    l1_cold_off32     = {{17{p2_q.l1_cold_off[14]}}, p2_q.l1_cold_off};
+    l2_cold_cur_off32 = {{17{p2_q.l2_cold_cur_off[14]}}, p2_q.l2_cold_cur_off};
 
-    last_l1 = u_last_l1_q[p2_q.idx];
-    last_l2 = u_last_l2_q[p2_q.idx];
+    // Single-CPA target addresses directly from pure-FF p2_q
+    end1        = p2_q.vline + end1_off32;
+    hi2         = p2_q.vline + hi2_off32;
+    hi2_cold    = p2_q.vline + hi2_cold_off32;
+    l1_cold_cur = p2_q.vline + l1_cold_off32;
+    l2_cold_cur = p2_q.vline + l2_cold_cur_off32;
 
-    d_lo   = s_neg ? $signed(lo1  - last_l1) : $signed(last_l1 - lo1);
-    d_hi   = s_neg ? $signed(end1 - last_l1) : $signed(last_l1 - end1);
-    in_win = u_l1_hwm_v_q[p2_q.idx] && !d_lo[31] && (d_hi <= win_lim);
+    l1_hwm_v = |(p2_q.idx_oh & u_l1_hwm_v_q);
+    l2_hwm_v = |(p2_q.idx_oh & u_l2_hwm_v_q);
 
-    f_lo = s_neg ? $signed(end1 - last_l2) : $signed(last_l2 - end1);
-    f_hi = s_neg ? $signed(hi2  - last_l2) : $signed(last_l2 - hi2);
-    f_in = u_l2_hwm_v_q[p2_q.idx] && !f_lo[31] && (f_hi <= win_lim);
+    // 3:2 CSA + single 32b CPA for window diffs (never waits for lo1 / end1 / hi2!)
+    d_lo    = csa_sub32(s_neg, last_l1_oh, p2_q.vline, lo1_off32  + 32'd1, 32'd1 - lo1_off32);
+    d_hi    = csa_sub32(s_neg, last_l1_oh, p2_q.vline, end1_off32 + 32'd1, 32'd1 - end1_off32);
+    d_hi_le = d_hi[31] || ((d_hi[30:13] == 18'd0) && (d_hi[12:0] <= win_lim13));
+    in_win  = l1_hwm_v && !d_lo[31] && d_hi_le;
+
+    f_lo    = csa_sub32(s_neg, last_l2_oh, p2_q.vline, end1_off32 + 32'd1, 32'd1 - end1_off32);
+    f_hi    = csa_sub32(s_neg, last_l2_oh, p2_q.vline, hi2_off32  + 32'd1, 32'd1 - hi2_off32);
+    f_hi_le = f_hi[31] || ((f_hi[30:13] == 18'd0) && (f_hi[12:0] <= win_lim13));
+    f_in    = l2_hwm_v && !f_lo[31] && f_hi_le;
 
     if (s3_act) begin
       if (in_win) begin
         if (d_hi[31]) begin
           l1_launch     = 1'b1;
-          l1_new        = '{cur: last_l1 + s32, end_v: end1, stride: p2_q.stride,
+          l1_new        = '{cur: last_l1_oh + s32, end_v: end1, stride: p2_q.stride,
                             trig_vpage: p2_q.vline[31:6], trig_ppn: p2_q.pline[LINE_W-1:6],
                             vaneg: p2_q.vaneg, left: 6'd8};
           s3_upd_l1_hwm = 1'b1;
@@ -532,7 +608,7 @@ module dcache_pf_tstride
         end
       end else begin
         l1_launch     = 1'b1;
-        l1_new        = '{cur: base1 - {{22{p2_q.pre_off[9]}}, p2_q.pre_off}, end_v: end1,
+        l1_new        = '{cur: l1_cold_cur, end_v: end1,
                           stride: p2_q.stride, trig_vpage: p2_q.vline[31:6],
                           trig_ppn: p2_q.pline[LINE_W-1:6], vaneg: p2_q.vaneg,
                           left: {3'd0, p2_q.pre} + 6'(DEG_L1)};
@@ -543,7 +619,7 @@ module dcache_pf_tstride
       if (f_in) begin
         if (f_hi[31]) begin
           l2_launch     = 1'b1;
-          l2_new        = '{cur: last_l2 + s32, end_v: hi2, stride: p2_q.stride,
+          l2_new        = '{cur: last_l2_oh + s32, end_v: hi2, stride: p2_q.stride,
                             trig_vpage: p2_q.vline[31:6], trig_ppn: p2_q.pline[LINE_W-1:6],
                             vaneg: p2_q.vaneg, left: 6'd32};
           s3_upd_l2_hwm = 1'b1;
@@ -551,7 +627,7 @@ module dcache_pf_tstride
         end
       end else begin
         l2_launch     = 1'b1;
-        l2_new        = '{cur: end1 + s32, end_v: hi2_cold, stride: p2_q.stride,
+        l2_new        = '{cur: l2_cold_cur, end_v: hi2_cold, stride: p2_q.stride,
                           trig_vpage: p2_q.vline[31:6], trig_ppn: p2_q.pline[LINE_W-1:6],
                           vaneg: p2_q.vaneg, left: {2'd0, p2_q.l2_cap_j}};
         s3_upd_l2_hwm = 1'b1;
@@ -682,14 +758,22 @@ module dcache_pf_tstride
         end
       end
 
-      // 2. Stage 3 HWM writeback
+      // 2. Stage 3 HWM writeback via registered one-hot p2_q.idx_oh
       if (s3_upd_l1_hwm) begin
-        u_l1_hwm_v_q[p2_q.idx] <= 1'b1;
-        u_last_l1_q[p2_q.idx]  <= s3_new_l1_hwm;
+        for (int i = 0; i < UNIS; i++) begin
+          if (p2_q.idx_oh[i]) begin
+            u_l1_hwm_v_q[i] <= 1'b1;
+            u_last_l1_q[i]  <= s3_new_l1_hwm;
+          end
+        end
       end
       if (s3_upd_l2_hwm) begin
-        u_l2_hwm_v_q[p2_q.idx] <= 1'b1;
-        u_last_l2_q[p2_q.idx]  <= s3_new_l2_hwm;
+        for (int i = 0; i < UNIS; i++) begin
+          if (p2_q.idx_oh[i]) begin
+            u_l2_hwm_v_q[i] <= 1'b1;
+            u_last_l2_q[i]  <= s3_new_l2_hwm;
+          end
+        end
       end
 
       // 3. Stage 1b UniTab commit via registered one-hot p1a_q.idx_oh (overrides S3 HWM on s1b_reset_hwm)

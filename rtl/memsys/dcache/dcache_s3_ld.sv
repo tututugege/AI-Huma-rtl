@@ -19,7 +19,6 @@ module dcache_s3_ld
   input  logic [NLD-1:0]            c2_slot_replayed,
   input  logic [NLD-1:0]            c2_retry_issue,
   input  logic [NLD-1:0]            c2_slot_pf,
-  input  logic [NLD-1:0]            c2_slot_pf_llc,
   input  logic [NLD-1:0]            c2_slot_perf_replay,
   input  logic [NLD-1:0]            c2_slot_pa_known,
   input  logic [PA_BITS-1:0]        c2_slot_addr_ff [NLD],
@@ -53,7 +52,6 @@ module dcache_s3_ld
   // ---- Pure-FF Cycle-3 lookup outputs -> dcache_wb, dcache_mshr, dcache_arr, dcache_pf ----
   output logic [NLD-1:0]            s3_lookup_en,
   output logic [NLD-1:0]            s3_pf_o,
-  output logic [NLD-1:0]            s3_pf_llc_o,
   output logic [NLD-1:0]            s3_lsu_o,
   output logic [LINE_W-1:0]         s3_line_o       [NLD],
   output logic [SET_W-1:0]          s3_set_o        [NLD],
@@ -92,7 +90,7 @@ module dcache_s3_ld
 );
 
   // ------------------------------------------------------------------ Cycle 2 -> Cycle 3 Pipeline Registers
-  logic [NLD-1:0]             v_q, pf_q, pf_llc_q, prep_q, rep_q, dtlb_ok_q;
+  logic [NLD-1:0]             v_q, pf_q, prep_q, rep_q, dtlb_ok_q;
   logic [NLD-1:0]             fast_hit_q, utag_v_q, utag_byp_q;
   logic [WAYS-1:0]            utag_hit_oh_q [NLD];
   logic [UTAG_W-1:0]          utag_q        [NLD];
@@ -118,7 +116,6 @@ module dcache_s3_ld
     if (!rst_n) begin
       v_q              <= '0;
       pf_q             <= '0;
-      pf_llc_q         <= '0;
       prep_q           <= '0;
       rep_q            <= '0;
       dtlb_ok_q        <= '0;
@@ -133,7 +130,6 @@ module dcache_s3_ld
       for (int i = 0; i < NLD; i++) begin
         v_q[i]        <= c2_enter_s3[i];
         pf_q[i]       <= c2_enter_s3[i] && !c2_slot_replayed[i] && c2_slot_pf[i];
-        pf_llc_q[i]   <= c2_slot_pf_llc[i];
         prep_q[i]     <= c2_slot_perf_replay[i];
         rep_q[i]      <= c2_enter_s3[i] && c2_slot_replayed[i];
         // A1-v2: dtlb2dc_ok/pa latched STRICTLY at FF D-pin!
@@ -165,7 +161,6 @@ module dcache_s3_ld
   for (genvar i = 0; i < NLD; i++) begin : g_out_ff
     assign s3_lookup_en[i] = v_q[i] && dtlb_ok_q[i] && !rep_q[i];
     assign s3_pf_o[i]      = pf_q[i];
-    assign s3_pf_llc_o[i]  = pf_llc_q[i];
     assign s3_lsu_o[i]     = !id_q[i][31];
     assign s3_line_o[i]    = pa_line_q[i];
     assign s3_set_o[i]     = va_q[i][OFF_W +: SET_W];

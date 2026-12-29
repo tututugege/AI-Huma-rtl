@@ -2,11 +2,11 @@
 // Ref: MemSubSystem/RealDcache.cpp  RealDcache::stage2_comb (fill + VIPT P2 3-Color compare + SYN_EVICT_S2)
 // Stage 2, fill & VIPT probe side:
 // 1. Normal fill (`s2f_valid`): picks victim way (first invalid else PLRU), pushes dirty victim to WB using
-//    20-bit full PPN tag PA reconstruction {fs_tag[victim], s2f_line[5:0]}.
+//    24-bit full PPN tag PA reconstruction {fs_tag[victim], s2f_line[5:0]}.
 // 2. Independent `SYN_EVICT_S2` (`probe_syn.state == SYN_EVICT_S2`): inspects live fs_valid/fs_dirty/fs_tag[syn_way]
 //    (clean -> invalidate in place; dirty -> merge SWB via fs_evict_out + push WB + invalidate; WB full -> hold).
-// 3. Stage `P2` (`probe_p2.valid`): parallel 3x4x20-bit tag compare on probe_snap_* outputting ONLY to next-cycle
-//    FF D-pins (`syn_after_s2`, `p2_clear_inflight`) and MSHR (`probe_resp_*`) with ZERO feedback to S1 SRAM/arb.
+// 3. Stage `P2` (`probe_p2.valid`): parallel PROBE_PORTSx4x24-bit tag compare on probe_snap_* outputting ONLY to
+//    next-cycle FF D-pins (`syn_after_s2`, `p2_clear_inflight`) and MSHR (`probe_resp_*`) with ZERO S1 SRAM/arb path.
 // 4. Exports `dirty_evict_valid/line` (normal dirty eviction OR dirty synonym eviction) and `wb_has_mask`.
 module dcache_s2_fill
   import dcache_pkg::*;
@@ -137,7 +137,7 @@ module dcache_s2_fill
     return hit;
   endfunction
 
-  // ---- Stage P2 (3x4x20b parallel tag compare) & SYN_EVICT_S2 ----
+  // ---- Stage P2 (PROBE_PORTSx4x24b parallel tag compare) & SYN_EVICT_S2 ----
   logic syn_evict_valid;
 
   always_comb begin
@@ -227,7 +227,7 @@ module dcache_s2_fill
       end
     end
 
-    // 2. Stage P2 (3x4x20b parallel tag compare)
+    // 2. Stage P2 (PROBE_PORTSx4x24b parallel tag compare)
     for (int p = 0; p < PROBE_PORTS; p++) begin
       if (probe_snap_valid[p]) begin
         for (int w = 0; w < WAYS; w++) begin
@@ -282,10 +282,14 @@ module dcache_s2_fill
     dirty_evict_valid = dp_v;
     dirty_evict_line  = dp_line_fast;
 
+    // Pure-FF WB presence mask: dp_v && (dp_line_fast == mshr_line_addr[j]) is redundant because dcache_mshr
+    // Step 2 already gates release with !evict_hit_now (cuts 16x30b comparators & ~7 lv off Tag SRAM!)
     wb_has_mask = '0;
     for (int j = 0; j < MSHR_N; j++) begin
-      if (mshr_valid_mask[j] && check_wb_has_line(dp_v, dp_line_fast, mshr_line_addr[j])) begin
-        wb_has_mask[j] = 1'b1;
+      if (mshr_valid_mask[j]) begin
+        for (int k = 0; k < WB_N; k++) begin
+          if (wb_valid_mask[k] && (wb_line_addr[k] == mshr_line_addr[j])) wb_has_mask[j] = 1'b1;
+        end
       end
     end
   end

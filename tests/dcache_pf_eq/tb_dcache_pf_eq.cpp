@@ -148,9 +148,9 @@ int main(int argc, char **argv) {
     if (fault_inj == 1 && cyc == 5000) dut_hv = !dut_hv;
 
     if (dut_hv != ref_hv ||
-        (ref_hv && (dut.head_line != ref_hl || (dut.head_llc != 0) != ref_hllc || dut.head_vcolor != ref_hvc))) {
-      std::fprintf(stderr, "MISMATCH head @ cyc=%d: RTL(v=%d ln=%#x llc=%d vc=%d) vs REF(v=%d ln=%#x llc=%d vc=%d)\n",
-                   cyc, int(dut_hv), dut.head_line, int(dut.head_llc), int(dut.head_vcolor),
+        (ref_hv && (dut.head_line != ref_hl || ref_hllc || dut.head_vcolor != ref_hvc))) {
+      std::fprintf(stderr, "MISMATCH head @ cyc=%d: RTL(v=%d ln=%#x vc=%d) vs REF(v=%d ln=%#x llc=%d vc=%d)\n",
+                   cyc, int(dut_hv), dut.head_line, int(dut.head_vcolor),
                    int(ref_hv), ref_hl, int(ref_hllc), int(ref_hvc));
       return 1;
     }

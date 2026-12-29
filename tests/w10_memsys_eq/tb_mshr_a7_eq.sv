@@ -28,7 +28,6 @@ module tb_mshr_a7_eq;
   logic [1:0]           find_vcolor [NSLOT];
   logic [NSLOT-1:0]     req_valid = '0;
   logic [NSLOT-1:0]     req_pf = '0;
-  logic [NSLOT-1:0]     req_nofill = '0;
   logic [LINE_W-1:0]    req_line    [NSLOT];
   logic [1:0]           req_vcolor  [NSLOT];
   logic [11:0]          req_pc_hash [NSLOT];
@@ -49,7 +48,6 @@ module tb_mshr_a7_eq;
   logic [ST_POOL_CNT_W-1:0] st_pool_free;
   logic [NSLOT-1:0]         find_hit;
   logic [NST-1:0]           find_st_dirty;
-  logic                     release_event;
   logic                     fr_valid, fr_pf, fr_dirty;
   logic [MSHR_IDW-1:0]      fr_id;
   logic [LINE_W-1:0]        fr_line;
@@ -77,14 +75,14 @@ module tb_mshr_a7_eq;
     .clk, .rst_n,
     .ax_req_accepted, .ax_req_accepted_id, .ax_resp_valid, .ax_resp_id, .ax_resp_data,
     .find_en, .find_pf, .find_line, .find_vcolor, .find_utag(zero_utag), .find_utag_v('0),
-    .req_valid, .req_pf, .req_nofill, .req_line, .req_vcolor, .req_utag(zero_utag), .req_utag_v('0), .req_pc_hash,
+    .req_valid, .req_pf, .req_line, .req_vcolor, .req_utag(zero_utag), .req_utag_v('0), .req_pc_hash,
     .req_data, .req_strb,
     .fill_done, .fill_id,
     .probe_valid, .probe_id, .probe_done_in, .probe_syn_dirty,
     .dirty_evict_valid, .dirty_evict_line, .wb_has_mask,
     .p3_find_en(1'b0), .p3_find_line('0),
     .free(mshr_free), .st_pool_free(st_pool_free), .find_hit(find_hit), .find_st_dirty(find_st_dirty),
-    .p3_find_hit(), .release_event(release_event),
+    .p3_find_hit(),
     .fr_valid, .fr_pf, .fr_id, .fr_line, .fr_vcolor, .fr_utag(), .fr_utag_v(), .fr_dirty, .fr_data,
     .mshr_valid_mask, .mshr_probe_need_mask, .mshr_line_addr, .mshr_vcolor,
     .ax_req_valid, .ax_req_line, .ax_req_id, .ax_req_pc_hash, .ax_resp_ready
@@ -239,7 +237,6 @@ module tb_mshr_a7_eq;
       if (free_left < 0) free_left = 0;
       req_valid  = '0;
       req_pf     = '0;
-      req_nofill = '0;
       for (int i = 0; i < NLD; i++) begin
         if (find_en[i] && !(s2f_v && (find_line[i] == s2f_line)) && !(fr_valid && (find_line[i] == fr_line))) begin
           if (find_hit[i]) begin
