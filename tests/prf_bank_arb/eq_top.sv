@@ -38,15 +38,20 @@ module eq_top import ttg_cfg_pkg::*; #(
   end
 
   prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_dut (
-    .req_valid   (req_valid),
-    .req_preg    (req_preg),
-    .req_bank_oh (req_bank_oh),
-    .pair_eq     (pair_eq),
-    .bank_rd_lo    (bank_rd_lo_flat),
-    .bank_rd_hi    (bank_rd_hi_flat),
-    .bank_rd_grant (bank_rd_grant_flat),
-    .rd_sel        (rd_sel),
-    .req_ok        (req_ok)
+    .req_valid      (req_valid),
+    .req_preg       (req_preg),
+    .req_bank_oh    (req_bank_oh),
+    .pair_eq        (pair_eq),
+    .pre_agu_row_eq ('0),
+    .pre_std_eq     (1'b0),
+    .pre_int_b_uniq ('0),
+    .pre_int_pr_p1  ('0),
+    .pre_int_pr_p2  ('0),
+    .bank_rd_lo     (bank_rd_lo_flat),
+    .bank_rd_hi     (bank_rd_hi_flat),
+    .bank_rd_grant  (bank_rd_grant_flat),
+    .rd_sel         (rd_sel),
+    .req_ok         (req_ok)
   );
 
   for (genvar b = 0; b < NBANK; b++) begin : g_unp_b

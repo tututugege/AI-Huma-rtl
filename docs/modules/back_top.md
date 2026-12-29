@@ -17,6 +17,14 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 > **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2` 纯 FF `exu_f2i_due_{now,next}_bank[3:0]` 连线）**：
 > - `fp_pipe_unit.sv` 新增 `due_now_f2i` / `due_next_f2i`、`exu_ctrl.sv` 新增 `exu2fu_fp_occ_int[N_FPU]`、`exu.sv` 汇总 Port 15 `FMISC`（唯一 F2I 单元）的纯 FF 4-bit 写 bank 到期掩码 `exu_f2i_due_now_bank[3:0]` 与 `exu_f2i_due_next_bank[3:0]`（附 `$onehot0` SVA），经 `back_top.sv` 直连至 `u_lsu`（`lsu.sv → lp_core.sv`）以实现 INT 写 bank `LSU + F2I ≤ 2W/bank` 共享限流；对外顶层端口零改动。
 
+> **2026-12-29 `rtl/prf-fp-25lv`（严格 0-cycle `PRF FP + INT STD ≤ 25 lv` 收敛：`iss_rr_reg` 预寄存 INT/FP bank 去重与 FP WB/FDIV 旁路免读）**：
+> - **根因**：`rtl/sub-sched-25lv` 下 `prf` 中 FP 读路径达 `37 lv`（DC）/ `33 lv`（Tier 1 Yosys+PT：`TOP` 160:1 `fp_byp_mask_q` 查表 + `u_fp_bank_arb` + `u_fp`），INT STD/ALU/AGU 读路径达 `29–34 lv`（`u_bank_arb` 现算 AGU/STD 比较与 bank-local `is_unique`/`pr_p1/2`）；
+> - **改动（严格 0-cycle、`iss_rr_reg` 保持 `9 lv` 总体 / `10 lv` `IN_TO_FF` `+189 ps MET`）**：
+>   - `back_top.sv` 在 ISS 级生成 9 路零 `ttg_rob_younger` 的原始 FP WB 通道 `wb_fp_d_valid[8:0]` / `wb_fp_d_preg[8:0]`（利用 `u_isu` 在 `flush || mispred` 时强制 `iss_valid == '0` 的已验证不变式，完全无需 `ttg_rob_younger`）并与 `exu_fdiv_byp_next_{v,preg}` 一同接入 `u_iss_rr`，透传以下纯 FF 总线至 `u_prf`：
+>     - INT 侧：`rr_agu_row_eq[9:0]`、`rr_std_eq`、`rr_int_b_uniq[3:0][18:12]`、`rr_int_pr_p1[3:0][5:0]`、`rr_int_pr_p2[3:0][5:0]`；
+>     - FP 侧：`rr_fp_rf_req_valid[9:0]`、`rr_fp_b_valid[1:0][9:0]`、`rr_fp_b_uniq[1:0][9:0]`、`rr_fp_dup_cmp[6:0]`（`u_iss_rr` 不例化 `u_fp_bank_arb`，仅预寄存 `b_valid`/`b_uniq`/`dup_cmp`，使 `u_prf` RR 级 `t=0` 以 0 门 TOP 延迟直驱 `u_fp_bank_arb`）；
+> - **验收**：`doc_lint` 0 错、`scripts/lint.sh`（42 目录 + `lint_chip` + `lint_soc`）0 告警、`tests/fp_arb_rr_eq`（200k×2 PASS）、`fm_gate` **92/92 PASS（0 周期差）**；Tier 1 12nm-LVT Yosys+PT：`iss_rr_reg` `OVERALL_MAX=9 lv (0.3885 ns, +178.5 ps MET)`、`IN_TO_FF=10 lv (0.3956 ns, +189.1 ps MET)`。
+
 > **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`iss_rr_reg` 移除死 `ttg_rob_younger` 与保持 mux 门控）**：
 > - **根因**：`u_isu` 内 `isu.sv:125` 已强制 `issue_block = rob_bcast_flush || dec_bcast_mispred` 使 `iss_valid[p]` 在 `flush || mispred` 时恒为 `0`，故 `iss_rr_reg.sv` 入口 `valid_d` 上的 `ttg_rob_younger` 及 `bank_oh_d`/`pair_eq_d` 上的 `valid_d ? ... : ..._q` 保持多路器均为死逻辑，徒增 `u_isu → u_iss_rr` 跨接缝 ~8 级；
 > - **改动（严格 0-cycle、0 外部端口变化）**：① `iss_rr_reg.sv` 将 `valid_d` 简化为直通 `iss_valid`（保留 `rr_live` 上对已锁存 `uop_q` 的 `flush`/`mispred` 截杀，并附 `ifndef SYNTHESIS` SVA 断言 `!((flush || mispred) && (|iss_valid))`）；② 移除 `bank_oh_d` 与 `pair_eq_d` 上无用的 `valid_d ? ... : ..._q` 保持门控（无效时 `rf_req_valid_q == 0` 屏蔽全部下游读取），将 `iss_rr_reg` 入口至 FF 深度压至 ≤4 级（`valid_d` 0 级、`rf_req_valid_d` 末级单 AND2 接入 `iss_valid`）。

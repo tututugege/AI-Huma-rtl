@@ -23,13 +23,18 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
   parameter int ROW_LO_W = 3,
   parameter int ROW_HI_W = ROW_W - ROW_LO_W,
   parameter int ROW_LO_N = 1 << ROW_LO_W,
-  parameter int ROW_HI_N = (ROW_N + ROW_LO_N - 1) / ROW_LO_N
+  parameter int ROW_HI_N = (ROW_N + ROW_LO_N - 1) / ROW_LO_N,
+  parameter bit PRE_DUP  = 1'b0,
+  parameter int N_DUP_W  = 7
 ) (
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: req_valid[K-1:0], upper dup_req_valid, PRE_DUP ports selective
   input  logic [NREQ-1:0]             req_valid,
   // Pure-FF pre-bypass valid for same-uop dedup: when req_valid[r]==1 & preg[j]==preg[r], WB/FDIV
   // bypass hits match identically on j and r, so dup_cmp runs at t=0 in parallel with bypass CAM.
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper non-leader bits (STD0/1, last src) unused
   input  logic [NREQ-1:0]             dup_req_valid,
+  input  logic [NBANK-1:0][NREQ-1:0]  pre_b_req,
+  input  logic [NBANK-1:0][NREQ-1:0]  pre_is_unique,
+  input  logic [N_DUP_W-1:0]          pre_dup_cmp,
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [FP_W-1:0]             req_preg   [NREQ],
   output logic [NBANK*K*ROW_LO_N-1:0] bank_rd_lo,
@@ -55,11 +60,13 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
   endfunction
 
   localparam int N_DUP_COMP = dup_offset(NREQ);  // 3 + 3 + 1 = 7 for NREQ=10
-  localparam int N_DUP_W    = (N_DUP_COMP > 0) ? N_DUP_COMP : 1;
+  localparam int DUP_W      = (N_DUP_COMP > 0) ? N_DUP_COMP : 1;
 
   logic [ROW_2D_W-1:0] row_2d_oh [NREQ];
-  logic [N_DUP_W-1:0]  dup_cmp;
+  logic [DUP_W-1:0]    dup_cmp;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: bypassed when PRE_DUP == 1
   logic [NREQ-1:0]     no_dup;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   if (N_DUP_COMP == 0) begin : g_no_dup_cmp
     assign dup_cmp[0] = 1'b0;
@@ -85,8 +92,12 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
     assign row_2d_oh[r] = {hi_oh, lo_oh};
 
     if (NJ > 0) begin : g_dup
-      for (genvar m = 0; m < NJ; m++) begin : g_cmp
-        assign dup_cmp[OFF + m] = dup_req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+      if (PRE_DUP && (N_DUP_COMP == N_DUP_W)) begin : g_pre_dup
+        assign dup_cmp[OFF +: NJ] = pre_dup_cmp[OFF +: NJ];
+      end else begin : g_cmp_dup
+        for (genvar m = 0; m < NJ; m++) begin : g_cmp
+          assign dup_cmp[OFF + m] = dup_req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
+        end
       end
       assign no_dup[r] = !(|dup_cmp[OFF +: NJ]);
     end else begin : g_nodup
@@ -96,7 +107,7 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
 
   logic [K-1:0] b_sel [NBANK * NREQ];
 
-  // Zero-XOR monotonic thermometer Sklansky prefix tree for K == 4 (NREQ=10 -> NP=9, 4 levels)
+  // Zero-XOR monotonic thermometer prefix tree for K == 4
   if ((K == 4) && (NREQ > K)) begin : g_therm4
     localparam int NP     = NREQ - 1;
     localparam int STAGES = (NP > 1) ? $clog2(NP) : 0;
@@ -105,7 +116,7 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
     logic [NP-1:K-1] pfull_hi [NBANK];
 
     for (genvar b = 0; b < NBANK; b++) begin : g_bank
-      /* verilator lint_off UNUSEDSIGNAL */   // waiver: r=0,3 (NJ=0, r<K) use uniq_pre_r directly
+      /* verilator lint_off UNUSEDSIGNAL */   // waiver: r=0,3 (NJ=0, r<K) use is_unique directly
       logic [NREQ-1:0] b_req;
       /* verilator lint_on UNUSEDSIGNAL */
       logic [NREQ-1:0] is_unique;
@@ -116,36 +127,132 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
       logic [NREQ-1:0] grant_oh [K];
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        logic b_hit_r, uniq_pre_r;
-        assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
-        assign uniq_pre_r   = b_hit_r && no_dup[r];
-        assign b_req[r]     = req_valid[r] && b_hit_r;
-        assign is_unique[r] = req_valid[r] && uniq_pre_r;
+        if (PRE_DUP) begin : g_pre_b
+          assign b_req[r]     = pre_b_req[b][r];
+          assign is_unique[r] = pre_is_unique[b][r];
+        end else begin : g_dec_b
+          logic b_hit_r, uniq_pre_r;
+          assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+          assign uniq_pre_r   = b_hit_r && no_dup[r];
+          assign b_req[r]     = req_valid[r] && b_hit_r;
+          assign is_unique[r] = req_valid[r] && uniq_pre_r;
+        end
       end
       assign b_req_hi[b] = b_req[NREQ-1:K];
 
-      assign p1[0] = is_unique[NP-1:0];
-      assign p2[0] = '0;
-      assign p3[0] = '0;
-      assign p4[0] = '0;
+      if (NREQ == 10) begin : g_blk10
+        // 3-block compressed zero-XOR thermometer tree (G0=0..2, G1=3..5, G2=6..8):
+        //   Stage 1: G0/G1/G2 (max 3 each) + P01/P34/P67
+        //   Stage 2: P05 = G0(+)G1, P12 = G1(+)G2, p[3..4]
+        //   Stage 3: p[6..8] (P08 = G0(+)P12 in parallel with P06/P07 -> 3 stages vs 4 Sklansky!)
+        logic p01_1, p01_2, p34_1, p34_2, p67_1, p67_2;
+        logic g0_1, g0_2, g0_3, g1_1, g1_2, g1_3, g2_1, g2_2, g2_3;
+        logic p05_1, p05_2, p05_3, p05_4;
+        logic p12_1, p12_2, p12_3, p12_4;
 
-      for (genvar s = 0; s < STAGES; s++) begin : g_stage
-        localparam int HALF = 1 << s;
-        for (genvar r = 0; r < NP; r++) begin : g_elem
-          if ((r & HALF) != 0) begin : g_comb
-            localparam int L = (r & ~(HALF - 1)) - 1;
-            assign p1[s + 1][r] = p1[s][L] | p1[s][r];
-            assign p2[s + 1][r] = p2[s][L] | p2[s][r] | (p1[s][L] & p1[s][r]);
-            assign p3[s + 1][r] = p3[s][L] | p3[s][r] | (p2[s][L] & p1[s][r]) | (p1[s][L] & p2[s][r]);
-            assign p4[s + 1][r] = p4[s][L] | p4[s][r]
-                                | (p3[s][L] & p1[s][r])
-                                | (p2[s][L] & p2[s][r])
-                                | (p1[s][L] & p3[s][r]);
-          end else begin : g_pass
-            assign p1[s + 1][r] = p1[s][r];
-            assign p2[s + 1][r] = p2[s][r];
-            assign p3[s + 1][r] = p3[s][r];
-            assign p4[s + 1][r] = p4[s][r];
+        assign p01_1 = is_unique[0] | is_unique[1];
+        assign p01_2 = is_unique[0] & is_unique[1];
+        assign g0_1  = p01_1 | is_unique[2];
+        assign g0_2  = p01_2 | (p01_1 & is_unique[2]);
+        assign g0_3  = p01_2 & is_unique[2];
+
+        assign p34_1 = is_unique[3] | is_unique[4];
+        assign p34_2 = is_unique[3] & is_unique[4];
+        assign g1_1  = p34_1 | is_unique[5];
+        assign g1_2  = p34_2 | (p34_1 & is_unique[5]);
+        assign g1_3  = p34_2 & is_unique[5];
+
+        assign p67_1 = is_unique[6] | is_unique[7];
+        assign p67_2 = is_unique[6] & is_unique[7];
+        assign g2_1  = p67_1 | is_unique[8];
+        assign g2_2  = p67_2 | (p67_1 & is_unique[8]);
+        assign g2_3  = p67_2 & is_unique[8];
+
+        assign p05_1 = g0_1 | g1_1;
+        assign p05_2 = g0_2 | g1_2 | (g0_1 & g1_1);
+        assign p05_3 = g0_3 | g1_3 | (g0_2 & g1_1) | (g0_1 & g1_2);
+        assign p05_4 = (g0_3 & g1_1) | (g0_2 & g1_2) | (g0_1 & g1_3);
+
+        assign p12_1 = g1_1 | g2_1;
+        assign p12_2 = g1_2 | g2_2 | (g1_1 & g2_1);
+        assign p12_3 = g1_3 | g2_3 | (g1_2 & g2_1) | (g1_1 & g2_2);
+        assign p12_4 = (g1_3 & g2_1) | (g1_2 & g2_2) | (g1_1 & g2_3);
+
+        assign p1[STAGES][0] = is_unique[0];
+        assign p2[STAGES][0] = 1'b0;
+        assign p3[STAGES][0] = 1'b0;
+        assign p4[STAGES][0] = 1'b0;
+
+        assign p1[STAGES][1] = p01_1;
+        assign p2[STAGES][1] = p01_2;
+        assign p3[STAGES][1] = 1'b0;
+        assign p4[STAGES][1] = 1'b0;
+
+        assign p1[STAGES][2] = g0_1;
+        assign p2[STAGES][2] = g0_2;
+        assign p3[STAGES][2] = g0_3;
+        assign p4[STAGES][2] = 1'b0;
+
+        assign p1[STAGES][3] = g0_1 | is_unique[3];
+        assign p2[STAGES][3] = g0_2 | (g0_1 & is_unique[3]);
+        assign p3[STAGES][3] = g0_3 | (g0_2 & is_unique[3]);
+        assign p4[STAGES][3] = g0_3 & is_unique[3];
+
+        assign p1[STAGES][4] = g0_1 | p34_1;
+        assign p2[STAGES][4] = g0_2 | p34_2 | (g0_1 & p34_1);
+        assign p3[STAGES][4] = g0_3 | (g0_2 & p34_1) | (g0_1 & p34_2);
+        assign p4[STAGES][4] = (g0_3 & p34_1) | (g0_2 & p34_2);
+
+        assign p1[STAGES][5] = p05_1;
+        assign p2[STAGES][5] = p05_2;
+        assign p3[STAGES][5] = p05_3;
+        assign p4[STAGES][5] = p05_4;
+
+        assign p1[STAGES][6] = p05_1 | is_unique[6];
+        assign p2[STAGES][6] = p05_2 | (p05_1 & is_unique[6]);
+        assign p3[STAGES][6] = p05_3 | (p05_2 & is_unique[6]);
+        assign p4[STAGES][6] = p05_4 | (p05_3 & is_unique[6]);
+
+        assign p1[STAGES][7] = p05_1 | p67_1;
+        assign p2[STAGES][7] = p05_2 | p67_2 | (p05_1 & p67_1);
+        assign p3[STAGES][7] = p05_3 | (p05_2 & p67_1) | (p05_1 & p67_2);
+        assign p4[STAGES][7] = p05_4 | (p05_3 & p67_1) | (p05_2 & p67_2);
+
+        assign p1[STAGES][8] = g0_1 | p12_1;
+        assign p2[STAGES][8] = g0_2 | p12_2 | (g0_1 & p12_1);
+        assign p3[STAGES][8] = g0_3 | p12_3 | (g0_2 & p12_1) | (g0_1 & p12_2);
+        assign p4[STAGES][8] = p12_4 | (g0_3 & p12_1) | (g0_2 & p12_2) | (g0_1 & p12_3);
+
+        for (genvar s = 0; s < STAGES; s++) begin : g_unused_s
+          assign p1[s] = '0;
+          assign p2[s] = '0;
+          assign p3[s] = '0;
+          assign p4[s] = '0;
+        end
+      end else begin : g_sklansky
+        assign p1[0] = is_unique[NP-1:0];
+        assign p2[0] = '0;
+        assign p3[0] = '0;
+        assign p4[0] = '0;
+
+        for (genvar s = 0; s < STAGES; s++) begin : g_stage
+          localparam int HALF = 1 << s;
+          for (genvar r = 0; r < NP; r++) begin : g_elem
+            if ((r & HALF) != 0) begin : g_comb
+              localparam int L = (r & ~(HALF - 1)) - 1;
+              assign p1[s + 1][r] = p1[s][L] | p1[s][r];
+              assign p2[s + 1][r] = p2[s][L] | p2[s][r] | (p1[s][L] & p1[s][r]);
+              assign p3[s + 1][r] = p3[s][L] | p3[s][r] | (p2[s][L] & p1[s][r]) | (p1[s][L] & p2[s][r]);
+              assign p4[s + 1][r] = p4[s][L] | p4[s][r]
+                                  | (p3[s][L] & p1[s][r])
+                                  | (p2[s][L] & p2[s][r])
+                                  | (p1[s][L] & p3[s][r]);
+            end else begin : g_pass
+              assign p1[s + 1][r] = p1[s][r];
+              assign p2[s + 1][r] = p2[s][r];
+              assign p3[s + 1][r] = p3[s][r];
+              assign p4[s + 1][r] = p4[s][r];
+            end
           end
         end
       end
@@ -255,11 +362,16 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
       /* verilator lint_on UNUSEDSIGNAL */
 
       for (genvar r = 0; r < NREQ; r++) begin : g_breq
-        logic b_hit_r, uniq_pre_r;
-        assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
-        assign uniq_pre_r   = b_hit_r && no_dup[r];
-        assign b_req[r]     = req_valid[r] && b_hit_r;
-        assign is_unique[r] = req_valid[r] && uniq_pre_r;
+        if (PRE_DUP) begin : g_pre_b
+          assign b_req[r]     = pre_b_req[b][r];
+          assign is_unique[r] = pre_is_unique[b][r];
+        end else begin : g_dec_b
+          logic b_hit_r, uniq_pre_r;
+          assign b_hit_r      = (req_preg[r][BANK_W-1:0] == BANK_W'(b));
+          assign uniq_pre_r   = b_hit_r && no_dup[r];
+          assign b_req[r]     = req_valid[r] && b_hit_r;
+          assign is_unique[r] = req_valid[r] && uniq_pre_r;
+        end
       end
 
       ttg_pick_k #(.N(NREQ), .K(K)) u_pick (

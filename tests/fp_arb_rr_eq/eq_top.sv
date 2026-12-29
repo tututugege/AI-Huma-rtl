@@ -26,7 +26,9 @@ module eq_top
   parameter int NVEC = 200000
 );
   localparam int N_INT_RD   = 2 * ALU_NUM + LSU_AGU_COUNT + LSU_SDU_COUNT;
+  localparam int N_AGU_EQ   = (LSU_AGU_COUNT > 1) ? (LSU_AGU_COUNT * (LSU_AGU_COUNT - 1) / 2) : 1;
   localparam int N_FP_RD    = 10;
+  localparam int N_FP_DUP   = 7;
   localparam int FP_WB_D_N  = 9;
   localparam int FP_W       = $clog2(FPRF_NUM);
   localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
@@ -81,6 +83,23 @@ module eq_top
   logic [N_INT_RD-1:0]                   rr_rf_req_valid;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
   logic [ALU_NUM-1:0]                    rr_pair_eq;
+  logic [N_AGU_EQ-1:0]                   rr_agu_row_eq;
+  logic                                  rr_std_eq;
+  logic [PRF_BANK_NUM-1:0][N_INT_RD-1:2*ALU_NUM] rr_int_b_uniq;
+  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p1;
+  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p2;
+  logic [N_FP_RD-1:0]                            rr_fp_rf_req_valid;
+  logic [FPRF_RD_BANK_NUM-1:0][N_FP_RD-1:0]      rr_fp_b_valid;
+  logic [FPRF_RD_BANK_NUM-1:0][N_FP_RD-1:0]      rr_fp_b_uniq;
+  logic [N_FP_DUP-1:0]                           rr_fp_dup_cmp;
+  logic [FP_WB_D_N-1:0]                          dut_wb_fp_d_valid;
+  logic [FP_W-1:0]                               dut_wb_fp_d_preg [FP_WB_D_N];
+
+  for (genvar k = 0; k < FP_WB_D_N; k++) begin : g_dut_wb_fp_d
+    localparam int L = FP_WB_WL[k];
+    assign dut_wb_fp_d_valid[k] = exe2prf[L].valid && exe2prf[L].dest_en && exe2prf[L].dest_preg[PRF_IDX_WIDTH-1];
+    assign dut_wb_fp_d_preg[k]  = exe2prf[L].dest_preg[FP_W-1:0];
+  end
 
   logic [FTQ_IDX_WIDTH-1:0]              dut_ftq_idx [FTQ_PRF_PC_PORT_NUM];
   logic [FTQ_OFFSET_WIDTH-1:0]           dut_ftq_off [FTQ_PRF_PC_PORT_NUM];
@@ -105,13 +124,20 @@ module eq_top
     .iss_src3_lsubyp(iss_src3_lsubyp),
     .iss_src1_wbbyp(iss_src1_wbbyp), .iss_src2_wbbyp(iss_src2_wbbyp),
     .iss_spec_mask(iss_spec_mask),
+    .wb_fp_d_valid(dut_wb_fp_d_valid), .wb_fp_d_preg(dut_wb_fp_d_preg),
+    .fdiv_byp_next_v(exu_fdiv_byp_next_v), .fdiv_byp_next_preg(exu_fdiv_byp_next_preg[FP_W-1:0]),
     .rr_raw_valid(rr_raw_valid), .rr_valid(rr_valid), .rr_uop(rr_uop),
     .rr_src1_byp(rr_src1_byp), .rr_src2_byp(rr_src2_byp),
     .rr_src1_lsubyp(rr_src1_lsubyp), .rr_src2_lsubyp(rr_src2_lsubyp),
     .rr_src3_lsubyp(rr_src3_lsubyp),
     .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
     .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
-    .rr_pair_eq(rr_pair_eq)
+    .rr_pair_eq(rr_pair_eq),
+    .rr_agu_row_eq(rr_agu_row_eq), .rr_std_eq(rr_std_eq),
+    .rr_int_b_uniq(rr_int_b_uniq), .rr_int_pr_p1(rr_int_pr_p1), .rr_int_pr_p2(rr_int_pr_p2),
+    .rr_fp_rf_req_valid(rr_fp_rf_req_valid),
+    .rr_fp_b_valid(rr_fp_b_valid), .rr_fp_b_uniq(rr_fp_b_uniq),
+    .rr_fp_dup_cmp(rr_fp_dup_cmp)
   );
 
   prf u_dut_prf (
@@ -131,6 +157,11 @@ module eq_top
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
     .iss2prf_pair_eq(rr_pair_eq),
+    .iss2prf_agu_row_eq(rr_agu_row_eq), .iss2prf_std_eq(rr_std_eq),
+    .iss2prf_int_b_uniq(rr_int_b_uniq), .iss2prf_int_pr_p1(rr_int_pr_p1), .iss2prf_int_pr_p2(rr_int_pr_p2),
+    .iss2prf_fp_rf_req_valid(rr_fp_rf_req_valid),
+    .iss2prf_fp_b_valid(rr_fp_b_valid), .iss2prf_fp_b_uniq(rr_fp_b_uniq),
+    .iss2prf_fp_dup_cmp(rr_fp_dup_cmp),
     .exu2prf_fdiv_byp_next_v(exu_fdiv_byp_next_v),
     .exu2prf_fdiv_byp_next_preg(exu_fdiv_byp_next_preg),
     .exe2prf(exe2prf),
@@ -226,6 +257,9 @@ module eq_top
   ) u_ref_arb (
     .req_valid     (ref_fp_req_valid_d),
     .dup_req_valid (ref_fp_req_valid_d),
+    .pre_b_req     ('0),
+    .pre_is_unique ('0),
+    .pre_dup_cmp   ('0),
     .req_preg      (ref_fp_req_preg_d),
     .bank_rd_lo    (ref_bank_rd_lo_d), .bank_rd_hi(ref_bank_rd_hi_d),
     .rd_sel        (ref_rd_sel_d), .req_ok(ref_req_ok_d)
