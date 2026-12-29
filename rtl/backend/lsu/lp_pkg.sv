@@ -159,6 +159,9 @@ package lp_pkg;
     logic            pa_v;         // 1 = replay load already had PA at C1 (enables S3a PPN-hash in L2a CAM)
     logic [PA_BITS-1:0] paddr_reg; // registered PA when pa_v == 1
     logic            mmio_reg;     // registered MMIO bit when pa_v == 1
+    logic [S3A_PPN_HW-1:0] l_ppn_h;// precomputed s3a_ppn_h6(paddr_reg[35:12]) for 0-gate lp_cam
+    logic [S3A_PPN_HW-1:0] l_va_h6;// precomputed s3a_ppn_h6(vaddr[35:12]) for 0-gate lp_cam
+    logic [8:0]      voff_m1;      // precomputed vaddr[11:3] - 1 for 0-gate lp_cam
     logic            ma;           // misaligned load (traps cause=4 in C2 without DTLB)
     logic            dcblk;
     logic [2:0]      func3;
@@ -377,6 +380,8 @@ package lp_pkg;
     logic [SQW-1:0]  stq;
     logic            va_v;
     logic [11:0]     voff;
+    logic [8:0]      voff_p1;      // precomputed voff[11:3] + 1 before sta_info_q FF (cuts 48x 9b adders in lp_wk)
+    logic [8:0]      voff_m1;      // precomputed voff[11:3] - 1 before sta_info_q FF
     logic [2:0]      func3;
     logic            pa_v;
     logic [PA_BITS-1:0]  paddr;
@@ -493,41 +498,64 @@ package lp_pkg;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
+  /* verilator lint_off UNUSEDSIGNAL */  // f3[2] (sign) does not change access width
+  function automatic logic [7:0] byte_mask8(input logic [2:0] off3, input logic [2:0] f3);
+    logic [7:0] wmask;
+    case (f3[1:0])
+      2'b00:   wmask = 8'h01;
+      2'b01:   wmask = 8'h03;
+      2'b10:   wmask = 8'h0F;
+      default: wmask = 8'hFF;
+    endcase
+    return wmask << off3;
+  endfunction
+
+  function automatic logic [14:0] byte_mask15(input logic [2:0] off3, input logic [2:0] f3);
+    logic [7:0] wmask;
+    case (f3[1:0])
+      2'b00:   wmask = 8'h01;
+      2'b01:   wmask = 8'h03;
+      2'b10:   wmask = 8'h0F;
+      default: wmask = 8'hFF;
+    endcase
+    return 15'(wmask) << off3;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
   // relation of load [lo, lo+lw) and store [so, so+sw) on W address bits (W=12 or 32, no wrap):
   //   0 = disjoint, 1 = store covers load, 2 = partial overlap.
-  // Uses 8-byte block split + 3 parallel upper equality checks (zero W-bit carry chains on the compare).
-  // The callers differ only in how the three upper-part relations are formed (eq0: upper parts equal, s_is_l1: the
-  // store's upper part is the load's + 1, l_is_s1: the load's is the store's + 1; at most one holds); the byte-in-8
-  // part (lo3 / so3 = address bits [2:0]) is shared here.
+  // Uses 8-byte block split + 3 parallel upper equality checks + 15-bit byte-mask bit logic (zero signed adders).
   /* verilator lint_off UNUSEDSIGNAL */  // func3[2] (sign) does not change the size
   function automatic logic rel_ovl(input logic eq0, input logic s_is_l1, input logic l_is_s1,
                                    input logic [2:0] lo3, input logic [2:0] lf, input logic [2:0] so3,
                                    input logic [2:0] sf);   // the ranges overlap (rel != 0)
-    logic              c0, c1, cm;
-    logic signed [5:0] dl, lw, sw;
-    lw = $signed({2'b00, 4'(ld_width13(lf))});
-    sw = $signed({2'b00, 4'(ld_width13(sf))});
-    dl = $signed({3'b000, so3}) - $signed({3'b000, lo3});
-    c0 = (dl > -sw) && (dl < lw);        // same 8-byte block
-    c1 = (dl + 6'sd8 < lw);              // store block one higher: d = 8 + dl > 0
-    cm = (dl - 6'sd8 > -sw);             // store block one lower: d = dl - 8 < 0
+    logic [14:0] lm, sm;
+    logic        c0, c1, cm;
+    lm = byte_mask15(lo3, lf);
+    sm = byte_mask15(so3, sf);
+    c0 = |(lm & sm);                     // same 8-byte block
+    c1 = |(lm[14:8] & sm[6:0]);          // store block one higher
+    cm = |(lm[6:0]  & sm[14:8]);         // store block one lower
     return (eq0 && c0) || (s_is_l1 && c1) || (l_is_s1 && cm);
   endfunction
 
   function automatic logic [1:0] rel_tail(input logic eq0, input logic s_is_l1, input logic l_is_s1,
                                           input logic [2:0] lo3, input logic [2:0] lf, input logic [2:0] so3,
                                           input logic [2:0] sf);
-    logic              cov0, covm, cov;
-    logic signed [5:0] dl, lw, sw;
-    lw   = $signed({2'b00, 4'(ld_width13(lf))});
-    sw   = $signed({2'b00, 4'(ld_width13(sf))});
-    dl   = $signed({3'b000, so3}) - $signed({3'b000, lo3});
-    cov0 = (dl <= 6'sd0) && (dl + sw >= lw);
-    covm = (dl - 6'sd8 + sw >= lw);
+    logic [14:0] lm, sm;
+    logic        cov0, covm, cov, c0, c1, cm, ovl;
+    lm   = byte_mask15(lo3, lf);
+    sm   = byte_mask15(so3, sf);
+    cov0 = !(|(lm & ~sm));
+    covm = !(|(lm & ~{8'd0, sm[14:8]}));
     cov  = (eq0 && cov0) || (l_is_s1 && covm);
-    if (cov) return 2'd1;
-    else if (!rel_ovl(eq0, s_is_l1, l_is_s1, lo3, lf, so3, sf)) return 2'd0;
-    else return 2'd2;
+    c0   = |(lm & sm);
+    c1   = |(lm[14:8] & sm[6:0]);
+    cm   = |(lm[6:0]  & sm[14:8]);
+    ovl  = (eq0 && c0) || (s_is_l1 && c1) || (l_is_s1 && cm);
+    if (cov)       return 2'd1;
+    else if (!ovl) return 2'd0;
+    else           return 2'd2;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
@@ -543,6 +571,33 @@ package lp_pkg;
     s_is_l1 = (ul == us_m) && (us != 9'd0);
     l_is_s1 = (ul == us_p) && !(&us);
     return rel_tail(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
+  endfunction
+
+  // Zero-adder 12-bit overlap-only checks using precomputed voff[11:3] +/- 1 (store-side or load-side)
+  function automatic logic rel12_ovl_pre_s(input logic [11:0] lo, input logic [2:0] lf,
+                                           input logic [11:0] so, input logic [8:0] so_p1,
+                                           input logic [8:0] so_m1, input logic [2:0] sf);
+    logic [8:0] ul, us;
+    logic       eq0, s_is_l1, l_is_s1;
+    ul      = lo[11:3];
+    us      = so[11:3];
+    eq0     = (ul == us);
+    s_is_l1 = (ul == so_m1) && (us != 9'd0);
+    l_is_s1 = (ul == so_p1) && !(&us);
+    return rel_ovl(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
+  endfunction
+
+  function automatic logic rel12_ovl_pre_l(input logic [11:0] lo, input logic [8:0] lo_p1,
+                                           input logic [8:0] lo_m1, input logic [2:0] lf,
+                                           input logic [11:0] so, input logic [2:0] sf);
+    logic [8:0] ul, us;
+    logic       eq0, s_is_l1, l_is_s1;
+    ul      = lo[11:3];
+    us      = so[11:3];
+    eq0     = (ul == us);
+    s_is_l1 = (us == lo_p1) && !(&ul);
+    l_is_s1 = (us == lo_m1) && (ul != 9'd0);
+    return rel_ovl(eq0, s_is_l1, l_is_s1, lo[2:0], lf, so[2:0], sf);
   endfunction
 
   // STLF confirm result: 0 no address yet (stay), 1 replay, 2 hold, 3 data missing, 4 forward
@@ -612,6 +667,30 @@ package lp_pkg;
     return CF_FWD;
   endfunction
 
+  function automatic lp_conf_t stlf_confirm_pre_s_voff(input logic [11:0] lvoff, input logic [PA_BITS-1:0] lpaddr,
+                                                       input logic [2:0] lf, input logic alive, input logic s_suppress,
+                                                       input logic s_va_v, input logic [11:0] s_voff,
+                                                       input logic [8:0] s_voff_p1, input logic [8:0] s_voff_m1,
+                                                       input logic s_pa_v, input logic [PA_BITS-1:0] s_paddr,
+                                                       input logic [PA_ADJ_W-1:0] s_paddr_p1,
+                                                       input logic [PA_ADJ_W-1:0] s_paddr_m1,
+                                                       input logic [2:0] sf, input logic s_data_v,
+                                                       input logic s_hold_sc);
+    logic [1:0] r;
+    if (!alive || s_suppress) return CF_REPLAY;
+    if (!s_va_v) return CF_NOADDR;
+    if (!s_pa_v) begin
+      if (!rel12_ovl_pre_s(lvoff, lf, s_voff, s_voff_p1, s_voff_m1, sf)) return CF_REPLAY;
+      return CF_NOADDR;
+    end
+    r = rel32_pre_s(lpaddr, lf, s_paddr, s_paddr_p1, s_paddr_m1, sf);
+    if (r == 2'd0) return CF_REPLAY;
+    if (r == 2'd2) return CF_HOLD;
+    if (!s_data_v) return CF_DATA;
+    if (s_hold_sc) return CF_HOLD;
+    return CF_FWD;
+  endfunction
+
   function automatic lp_conf_t stlf_confirm_pre_l(input logic [11:0] lvoff, input logic [PA_BITS-1:0] lpaddr,
                                                   input logic [PA_ADJ_W-1:0] lpaddr_p1,
                                                   input logic [PA_ADJ_W-1:0] lpaddr_m1,
@@ -623,7 +702,7 @@ package lp_pkg;
     if (!alive || s_suppress) return CF_REPLAY;
     if (!s_va_v) return CF_NOADDR;
     if (!s_pa_v) begin
-      if (rel12(lvoff, lf, s_voff, sf) == 2'd0) return CF_REPLAY;
+      if (!rel12_ovl_pre_l(lvoff, lpaddr_p1[8:0], lpaddr_m1[8:0], lf, s_voff, sf)) return CF_REPLAY;
       return CF_NOADDR;
     end
     r = rel32_pre_l(lpaddr, lpaddr_p1, lpaddr_m1, lf, s_paddr, sf);
@@ -701,30 +780,6 @@ package lp_pkg;
   /* verilator lint_off UNUSEDSIGNAL */  // paddr[2:0] handled separately by byte_mask8
   function automatic logic [S3B_RAWQ_HW-1:0] s3b_rawq_hash18(input logic [PA_BITS-1:0] paddr);
     return {s3b_ppn_h9_rot(paddr[PA_BITS-1:12]), paddr[11:3]};
-  endfunction
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  /* verilator lint_off UNUSEDSIGNAL */  // f3[2] (sign) does not change access width
-  function automatic logic [7:0] byte_mask8(input logic [2:0] off3, input logic [2:0] f3);
-    logic [7:0] wmask;
-    case (f3[1:0])
-      2'b00:   wmask = 8'h01;
-      2'b01:   wmask = 8'h03;
-      2'b10:   wmask = 8'h0F;
-      default: wmask = 8'hFF;
-    endcase
-    return wmask << off3;
-  endfunction
-
-  function automatic logic [14:0] byte_mask15(input logic [2:0] off3, input logic [2:0] f3);
-    logic [7:0] wmask;
-    case (f3[1:0])
-      2'b00:   wmask = 8'h01;
-      2'b01:   wmask = 8'h03;
-      2'b10:   wmask = 8'h0F;
-      default: wmask = 8'hFF;
-    endcase
-    return 15'(wmask) << off3;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 

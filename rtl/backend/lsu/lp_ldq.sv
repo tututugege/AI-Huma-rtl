@@ -26,8 +26,10 @@ module lp_ldq
   input  lp_l2dec_t           l2b_dec [NLD],
 `ifdef VERILATOR
   input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data = '0,
+  input  logic [NLD-1:0]                l2a_ma_wbp = '0,
 `else
   input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data,
+  input  logic [NLD-1:0]                l2a_ma_wbp,
 `endif
   input  logic [NLD-1:0]      dcl_valid,
   input  logic [31:0]         dcl_req_id [NLD],
@@ -295,15 +297,37 @@ module lp_ldq
     for (int m = 0; m < NLD; m++) full_ok = full_ok | full_oh[m];
   end
 
+  // Shared pre-decoded 24-bit one-hot indices per port (flattens 4-iteration priority loops across all 24 entries!)
+  logic [LQ-1:0]  dcl_idx_oh  [NLD], wbf_idx_oh [NLD];
+  logic [LQ-1:0]  pl12_idx_oh [NLD], pl2b_idx_oh [NLD];
+  logic [NLD-1:0] dcl_hit_p, l2b_wbp_p, l2b_rdy_p;
+  always_comb begin
+    for (int p = 0; p < NLD; p++) begin
+      dcl_idx_oh[p]  = '0;
+      wbf_idx_oh[p]  = '0;
+      pl12_idx_oh[p] = '0;
+      pl2b_idx_oh[p] = '0;
+      if (dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] < LMW'(LQ)))
+        dcl_idx_oh[p][dcl_req_id[p][LQW-1:0]] = 1'b1;
+      if (dcl_wbf_valid[p] && !dcl_wbf_req_id[p][31] && (dcl_wbf_req_id[p][LMW-1:0] < LMW'(LQ)))
+        wbf_idx_oh[p][dcl_wbf_req_id[p][LQW-1:0]] = 1'b1;
+      if (pl12[p].v) pl12_idx_oh[p][pl12[p].ldq] = 1'b1;
+      if (pl2b[p].v) pl2b_idx_oh[p][pl2b[p].ldq] = 1'b1;
+      dcl_hit_p[p] = (dcl_replay[p] == REPLAY_HIT);
+      l2b_wbp_p[p] = (l2b_dec[p].act == L2_WBP);
+      l2b_rdy_p[p] = (l2b_dec[p].act == L2_RDY);
+    end
+  end
+
   for (genvar e = 0; e < LQ; e++) begin : g_e
-    logic                 l2_v, l2_is_b, l2b_wbp_e, rs_v, rs_hit_e, rs_busy_e, ag_we_e;
-    logic                 wbf_v;
+    logic                 l2_v, l2_is_b, l2b_wbp_e, l2a_ma_wbp_e, l2b_rdy_e;
+    logic                 rs_v, rs_hit_e, rs_busy_e, ag_we_e, wbf_v;
     logic [EPW-1:0]       l2_ep, rs_ep, wbf_ep;
     lp_l2dec_t            l2_dec_e;
     logic [XLEN_BITS-1:0] l2_fwd_data_e;
     logic [1:0]           rs_rep_e;
     logic [XLEN_BITS-1:0] rs_raw_e, wbf_raw_e;
-    logic [NLD-1:0]       tl_tgt, l1_tgt;
+    logic [NLD-1:0]       tl_tgt, l1_tgt, pl12_hit_oh, pl2b_hit_oh, rs_hit_oh, wbf_hit_oh;
     logic                 sp_we, sp_unk, sp_mdp_blk;
     logic [RAWQW-1:0]     sp_rawq_slot;
     lp_agu_ld_t           ag_s_e;
@@ -315,85 +339,74 @@ module lp_ldq
     end
 
     always_comb begin
-      l2_v           = 1'b0;
-      l2_is_b        = 1'b0;
-      l2b_wbp_e      = 1'b0;
-      l2_ep          = '0;
-      l2_dec_e       = '0;
-      l2_fwd_data_e  = '0;
-      rs_v           = 1'b0;
-      rs_ep          = '0;
-      rs_hit_e       = 1'b0;
-      rs_busy_e      = 1'b0;
-      rs_rep_e       = '0;
-      rs_raw_e       = '0;
-      wbf_v          = 1'b0;
-      wbf_ep         = '0;
-      wbf_raw_e      = '0;
-      sp_we          = 1'b0;
-      sp_unk         = 1'b0;
-      sp_mdp_blk     = 1'b0;
-      sp_rawq_slot   = '0;
-      ag_we_e        = 1'b0;
-      ag_s_e         = '0;
-      ag_m_e         = '0;
+      logic [$bits(lp_l2dec_t)-1:0] l2_dec_bits;
+      logic [$bits(lp_agu_ld_t)-1:0] ag_s_bits;
+      logic [$bits(lp_ldmeta_t)-1:0] ag_m_bits;
       for (int p = 0; p < NLD; p++) begin
-        logic l1_match_p, pl12_live_p;
-        l1_match_p  = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
-        pl12_live_p = pl12[p].v && (pl12[p].ldq == LQW'(e)) && pipe_st[e] && (pl12[p].epoch == q_o[e].epoch);
-        // A1-v2: DTLB updates happen in Cycle 2 on registered pl12[p], decoupled from Cycle-1 l1[p]
-        tl_tgt[p]   = pl12_live_p && (pl12[p].need_tlb || pl12[p].ma);
-        l1_tgt[p]   = l1[p].v && l1_match_p;
-        if (ag_rq_oh[p][e]) begin
-          ag_we_e = 1'b1;
-          ag_s_e  = agl[p];
-          ag_m_e  = ag_meta[p];
-        end
-        if (pl12[p].v && (pl12[p].ldq == LQW'(e)) && (pl12[p].epoch == q_o[e].epoch)) begin
-          l2_v     = 1'b1;
-          l2_is_b  = 1'b0;
-          l2_ep    = pl12[p].epoch;
-          l2_dec_e = l2a_dec[p];
-          if (cam_en[p]) begin
-            sp_we        = 1'b1;
-            sp_unk       = cam_unk[p];
-            sp_mdp_blk   = cam_mdp_blk[p];
-            sp_rawq_slot = l2a_rawq_slot[p];
-          end
-        end
-        if (pl2b[p].v && (pl2b[p].ldq == LQW'(e)) && (pl2b[p].epoch == q_o[e].epoch)) begin
-          l2_v          = 1'b1;
-          l2_is_b       = 1'b1;
-          l2b_wbp_e     = (l2b_dec[p].act == L2_WBP);
-          l2_ep         = pl2b[p].epoch;
-          l2_dec_e      = l2b_dec[p];
-          l2_fwd_data_e = l2b_fwd_data[p];
-        end
-        // dcl_req_id carries {epoch[3:0], 6'(rq_idx)} using LMW = LDQ_IDX_WIDTH = 6
-        if (dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] == LMW'(e)) &&
-            (dcl_req_id[p][LMW +: EPW] == q_o[e].epoch)) begin
-          rs_v           = 1'b1;
-          rs_ep          = dcl_req_id[p][LMW +: EPW];
-          rs_hit_e       = (dcl_replay[p] == REPLAY_HIT);
-          rs_rep_e       = dcl_replay[p];
-          rs_raw_e       = dcl_data[p];
-          rs_busy_e      = rs_busy[p];
-        end
-        if (dcl_wbf_valid[p] && !dcl_wbf_req_id[p][31] && (dcl_wbf_req_id[p][LMW-1:0] == LMW'(e)) &&
-            (dcl_wbf_req_id[p][LMW +: EPW] == q_o[e].epoch)) begin
-          wbf_v     = 1'b1;
-          wbf_ep    = dcl_wbf_req_id[p][LMW +: EPW];
-          wbf_raw_e = dcl_wbf_data[p];
-        end
+        logic l1_match_p;
+        l1_match_p     = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
+        pl12_hit_oh[p] = pl12_idx_oh[p][e] && (pl12[p].epoch == q_o[e].epoch);
+        pl2b_hit_oh[p] = pl2b_idx_oh[p][e] && (pl2b[p].epoch == q_o[e].epoch);
+        rs_hit_oh[p]   = dcl_idx_oh[p][e]  && (dcl_req_id[p][LMW +: EPW] == q_o[e].epoch);
+        wbf_hit_oh[p]  = wbf_idx_oh[p][e]  && (dcl_wbf_req_id[p][LMW +: EPW] == q_o[e].epoch);
+        tl_tgt[p]      = pl12_hit_oh[p] && pipe_st[e] && (pl12[p].need_tlb || pl12[p].ma);
+        l1_tgt[p]      = l1[p].v && l1_match_p;
       end
+
+      ag_we_e      = 1'b0;
+      ag_s_bits    = '0;
+      ag_m_bits    = '0;
+      l2_dec_bits  = '0;
+      l2_fwd_data_e = '0;
+      sp_we        = |(pl12_hit_oh & cam_en);
+      sp_unk       = |(pl12_hit_oh & cam_en & cam_unk);
+      sp_mdp_blk   = |(pl12_hit_oh & cam_en & cam_mdp_blk);
+      sp_rawq_slot = '0;
+      rs_rep_e     = '0;
+      rs_raw_e     = '0;
+      wbf_raw_e    = '0;
+      for (int p = 0; p < NLD; p++) begin
+        ag_we_e       = ag_we_e       | ag_rq_oh[p][e];
+        ag_s_bits     = ag_s_bits     | ({$bits(lp_agu_ld_t){ag_rq_oh[p][e]}} & agl[p]);
+        ag_m_bits     = ag_m_bits     | ({$bits(lp_ldmeta_t){ag_rq_oh[p][e]}} & ag_meta[p]);
+        l2_dec_bits   = l2_dec_bits   | ({$bits(lp_l2dec_t){pl12_hit_oh[p]}}  & l2a_dec[p])
+                                      | ({$bits(lp_l2dec_t){pl2b_hit_oh[p]}}  & l2b_dec[p]);
+        l2_fwd_data_e = l2_fwd_data_e | ({XLEN_BITS{pl2b_hit_oh[p]}}          & l2b_fwd_data[p]);
+        sp_rawq_slot  = sp_rawq_slot  | ({RAWQW{pl12_hit_oh[p] && cam_en[p]}} & l2a_rawq_slot[p]);
+        rs_rep_e      = rs_rep_e      | ({2{rs_hit_oh[p]}}                    & dcl_replay[p]);
+        rs_raw_e      = rs_raw_e      | ({XLEN_BITS{rs_hit_oh[p]}}            & dcl_data[p]);
+        wbf_raw_e     = wbf_raw_e     | ({XLEN_BITS{wbf_hit_oh[p]}}           & dcl_wbf_data[p]);
+      end
+      ag_s_e       = lp_agu_ld_t'(ag_s_bits);
+      ag_m_e       = lp_ldmeta_t'(ag_m_bits);
+      l2_dec_e     = lp_l2dec_t'(l2_dec_bits);
+      l2_v         = (|pl12_hit_oh) || (|pl2b_hit_oh);
+      l2_is_b      = |pl2b_hit_oh;
+      l2b_wbp_e    = |(pl2b_hit_oh & l2b_wbp_p);
+      l2a_ma_wbp_e = |(pl12_hit_oh & l2a_ma_wbp);
+      l2b_rdy_e    = |(pl2b_hit_oh & l2b_rdy_p);
+      l2_ep        = q_o[e].epoch;
+      rs_v         = |rs_hit_oh;
+      rs_ep        = q_o[e].epoch;
+      rs_hit_e     = |(rs_hit_oh & dcl_hit_p);
+      rs_busy_e    = |(rs_hit_oh & rs_busy);
+      wbf_v        = |wbf_hit_oh;
+      wbf_ep       = q_o[e].epoch;
     end
 
-    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1)) u_ent (
+`ifndef SYNTHESIS
+    assert property (@(posedge clk) disable iff (!rst_n)
+      $onehot0({pl2b_hit_oh, pl12_hit_oh}) && $onehot0(rs_hit_oh) && $onehot0(wbf_hit_oh))
+      else $error("[lp_ldq %0d] non-onehot0 port hit: pl2b=%b pl12=%b rs=%b wbf=%b",
+                  e, pl2b_hit_oh, pl12_hit_oh, rs_hit_oh, wbf_hit_oh);
+`endif
+
+    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1), .PRE_MATCHED_EP(1'b1)) u_ent (
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),
       .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e),
-      .l2_fwd_data(l2_fwd_data_e), .l2b_wbp(l2b_wbp_e),
+      .l2_fwd_data(l2_fwd_data_e), .l2b_wbp(l2b_wbp_e), .l2a_ma_wbp(l2a_ma_wbp_e), .l2b_rdy(l2b_rdy_e),
       .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e),
       .rs_raw(rs_raw_e), .rs_busy(rs_busy_e), .c3_act(c3_act[e]),
       .wbf_v(wbf_v), .wbf_ep(wbf_ep), .wbf_raw(wbf_raw_e),

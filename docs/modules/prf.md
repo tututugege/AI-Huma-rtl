@@ -9,6 +9,9 @@ depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线
 
 # prf 设计文档
 
+> **2026-12-29 `rtl/lsu-wcb1c-byp`（Fast Track 3：拆分 `lsu_byp` 与 `lsu_wb_is_{w,h}` 支持 `lp_l3` 直连旁路）**：
+> - `prf.sv` 新增参数 `USE_SEP_WB_BOX`（默认 `0` 兼容既有单测，`back_top.sv` 置 `1`）与 1-bit/口输入 `lsu_wb_is_w` / `lsu_wb_is_h`：在 `USE_SEP_WB_BOX=1` 下，`lsu_byp_{valid,dest_preg,result,is_w,is_h}` 专供 RR 级 `prf_bypass` 与 `prf_fp` 实时旁路（由 `u_lsu` 直出 `lp_l3` 驱动，完全绕开 `lp_wb`），而 WB 级 `ld_box_w_q` / `ld_box_h_q` 触发器改由 `lsu_wb_is_{w,h}`（接 `lsu2exe_wb_uop_is_{w,h}`）驱动以完整覆盖 WBP 浮点 load 写回装箱；对外顶层时序与功能严格等价（SMIC 12nm Tier 1 `lsu_byp_seam → exu_rdata_q`：`42–43 lv / 1.02–1.30 ns → 15 lv / 0.69 ns`；`fm_gate` 92/92 PASS，0 周期差）。
+>
 > **2026-12-28 `rtl/w10-prf-rr`（Wave 10 Track 3 严格 0-cycle 优化：消除整核 Wall 2 `RR → PRF → EXU` 与 Wall 3 `#21` `ld_box_w_d`）**：
 > - **根因**：Wave 9 `core_tile` 12nm 商用工艺 Top DC 中，Wall 2（`u_iss_rr → u_prf/u_bank_arb → u_prf/u_regfile → u_prf/u_bypass → u_exu`，占 Top-100 `18/100`）受三段串联瓶颈叠加：① `PRE_PAIR_MASK = 6'h3c` 跳过口 4/5 `pair_eq[1:0]`，迫使 12/18 路径在 RR 级现算 6-bit `pair1_row_eq`（`+50–90 ps`）；② `u_regfile` 末级 8:1 读出被综合成慢速 `OR4V1` 直驱 16 路 `prf_bypass`（单门 `+90 ps`）；③ `u_bypass` 未隔离被展平为 12 级串行 `AOI21/OAI21` 阶梯（`190–300 ps`）。此外 Wall 3 `#21`（`prf.sv:620`）用 32-bit/16-bit 比较器推算 `ld_box_w_d`/`ld_box_h_d`（`+150 ps`）；
 > - **严格 0-cycle 改动（0 IPC / 0 TM / 0 FM / 0 顶层外部端口变化）**：

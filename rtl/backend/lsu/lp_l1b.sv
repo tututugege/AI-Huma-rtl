@@ -40,8 +40,17 @@ module lp_l1b
   output logic [NLD-1:0]      dcl_req_utag_byp,
   // Cycle 1 -> Cycle 2 pipeline registers
   output lp_pl12_t            pl12_q [NLD],
-  output lp_ps12_t            ps12_q [NST]
+  output lp_ps12_t            ps12_q [NST],
+  // Pre-registered 5 physical DTLB port FFs (0-gate port 4, 3-4 gate ports 0..3 with pf_xq)
+  output logic [LSU_AGU_COUNT-1:0] c2_lsu_v_q,
+  output logic [XLEN_BITS-1:0]     c2_lsu_va_q  [LSU_AGU_COUNT],
+  output logic [5:0]               c2_lsu_idx_q [LSU_AGU_COUNT],
+  output logic [LSU_AGU_COUNT-1:0] c2_lsu_st_q
 );
+
+  localparam int NM  = LSU_AGU_SHARED;
+  localparam int NL  = NLD - NM;
+  localparam int NPH = LSU_AGU_COUNT;
 
   logic [NLD-1:0] ok8, dcblk;
   logic [EPW-1:0] ep_p1 [NLD];
@@ -77,6 +86,9 @@ module lp_l1b
       pl12_d[k].pa_v      = l1[k].pa_v;
       pl12_d[k].paddr_reg = l1[k].paddr_reg;
       pl12_d[k].mmio_reg  = l1[k].mmio_reg;
+      pl12_d[k].l_ppn_h   = s3a_ppn_h6(l1[k].paddr_reg[PA_BITS-1:12]);
+      pl12_d[k].l_va_h6   = s3a_ppn_h6(l1[k].vaddr[PA_BITS-1:12]);
+      pl12_d[k].voff_m1   = l1[k].vaddr[11:3] - 9'd1;
       pl12_d[k].ma        = l1[k].ma;
       pl12_d[k].dcblk     = dcblk[k];
       pl12_d[k].func3     = l1[k].func3;
@@ -111,13 +123,64 @@ module lp_l1b
     end
   end
 
+  // Pre-build 5 physical DTLB ports at Cycle 1->2 (loads only on q<NLD, STAs only on q>=NL; collision-free!)
+  logic [NPH-1:0]       c2_lsu_v_d, c2_lsu_st_d;
+  logic [XLEN_BITS-1:0] c2_lsu_va_d  [NPH];
+  logic [5:0]           c2_lsu_idx_d [NPH];
+  always_comb begin
+    logic [NLD-1:0] ld_tlb_en;
+    logic [NST-1:0] st_tlb_en;
+    for (int k = 0; k < NLD; k++) ld_tlb_en[k] = pl12_d[k].v && pl12_d[k].need_tlb && !pl12_d[k].ma;
+    for (int k = 0; k < NST; k++) st_tlb_en[k] = ps12_d[k].v && !ps12_d[k].ma;
+    for (int q = 0; q < NPH; q++) begin
+      logic [NLD-1:0] l_oh;
+      logic [NST-1:0] s_oh;
+      logic [XLEN_BITS-1:0] va_p;
+      logic [5:0]           ix_p;
+      l_oh = '0;
+      s_oh = '0;
+      va_p = '0;
+      ix_p = '0;
+      if (q < NLD) begin
+        for (int k = 0; k < NLD; k++) begin
+          l_oh[k] = ld_tlb_en[k] && (pl12_d[k].phys == 3'(q));
+          va_p    = va_p | ({XLEN_BITS{l_oh[k]}} & pl12_d[k].vaddr);
+          ix_p    = ix_p | ({6{l_oh[k]}}         & 6'(pl12_d[k].ldq));
+        end
+      end
+      if (q >= NL) begin
+        for (int k = 0; k < NST; k++) begin
+          s_oh[k] = st_tlb_en[k] && (ps12_d[k].phys == 3'(q));
+          va_p    = va_p | ({XLEN_BITS{s_oh[k]}} & ps12_d[k].vaddr);
+          ix_p    = ix_p | ({6{s_oh[k]}}         & 6'(ps12_d[k].stq));
+        end
+      end
+      c2_lsu_v_d[q]   = (|l_oh) || (|s_oh);
+      c2_lsu_st_d[q]  = (|s_oh);
+      c2_lsu_va_d[q]  = va_p;
+      c2_lsu_idx_d[q] = ix_p;
+    end
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       for (int k = 0; k < NLD; k++) pl12_q[k] <= '0;
       for (int k = 0; k < NST; k++) ps12_q[k] <= '0;
+      c2_lsu_v_q  <= '0;
+      c2_lsu_st_q <= '0;
+      for (int q = 0; q < NPH; q++) begin
+        c2_lsu_va_q[q]  <= '0;
+        c2_lsu_idx_q[q] <= '0;
+      end
     end else begin
       for (int k = 0; k < NLD; k++) pl12_q[k] <= pl12_d[k];
       for (int k = 0; k < NST; k++) ps12_q[k] <= ps12_d[k];
+      c2_lsu_v_q  <= c2_lsu_v_d;
+      c2_lsu_st_q <= c2_lsu_st_d;
+      for (int q = 0; q < NPH; q++) begin
+        c2_lsu_va_q[q]  <= c2_lsu_va_d[q];
+        c2_lsu_idx_q[q] <= c2_lsu_idx_d[q];
+      end
     end
   end
 

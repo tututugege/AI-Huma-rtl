@@ -9,7 +9,8 @@ module lp_stq_ent
   import lp_pkg::*;
 #(
   parameter int IDX = 0,
-  parameter bit USE_EXT_SIDECAR = 1'b0
+  parameter bit USE_EXT_SIDECAR = 1'b0,
+  parameter bit USE_PRE_HASH = 1'b0
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -37,6 +38,15 @@ module lp_stq_ent
   /* verilator lint_off UNUSEDSIGNAL */  // paddr[11:0] checked in SVA only; synthesis uses tl.pa_ovf
   input  lp_tl_t              tl [NST],
   /* verilator lint_on UNUSEDSIGNAL */
+`ifdef VERILATOR
+  input  logic [S3A_PPN_HW-1:0]  sta_va_h6_in [NST] = '{default: '0},
+  input  logic [S3A_PPN_HW-1:0]  tl_ppn_h6_in [NST] = '{default: '0},
+  input  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_in [NST] = '{default: '0},
+`else
+  input  logic [S3A_PPN_HW-1:0]  sta_va_h6_in [NST],
+  input  logic [S3A_PPN_HW-1:0]  tl_ppn_h6_in [NST],
+  input  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_in [NST],
+`endif
   // P10 allocation
   input  logic                al_v,
   /* verilator lint_off UNUSEDSIGNAL */  // only some fields are used
@@ -49,9 +59,12 @@ module lp_stq_ent
   // P14
   input  logic                srp_take,
   // views
-  output lp_stq_t             q_o,
-  output lp_sta_info_t        vw,                // broadcast view with an STA event (after P8)
-  output logic                trp_v              // STA DTLB retry pending (after P8)
+  output lp_stq_t                q_o,
+  output lp_sta_info_t           vw,             // broadcast view with an STA event (after P8)
+  output logic                   trp_v,          // STA DTLB retry pending (after P8)
+  output logic [S3A_PPN_HW-1:0]  ppn_h6_o,       // pre-registered s3a_ppn_h6(pa_hi_q) for 0-gate lp_cam
+  output logic [S3A_PPN_HW-1:0]  va_h6_o,        // pre-registered s3a_ppn_h6(va_hi_q[23:0]) for 0-gate lp_cam
+  output logic [S3A_PPN_H5W-1:0] ppn_h5_o        // pre-registered s3a_ppn_h5(pa_hi_q) for 0-gate lp_cam
 );
 
   // W5-11 + Bundle C F6/F15 + Track 5B: dedup vaddr[11:0]==paddr[11:0] into shared off_q (12b) and drop dead store
@@ -65,6 +78,9 @@ module lp_stq_ent
   logic [PPN_BITS-1:0]  pa_hi_q;     // paddr[PA_BITS-1:12]
   logic [11:0]          off_q;       // vaddr[11:0] (dedicated fanout for vaddr/bloom/STA WB)
   logic [11:0]          pa_off_q;    // W10-T2: dedicated paddr[11:0] = pa_ovf ? 12'hfff : off (0-gate direct to u_cam!)
+  logic [S3A_PPN_HW-1:0]  ppn_h6_q;  // pre-registered 6b XOR-folded PPN hash (0-gate direct to u_cam!)
+  logic [S3A_PPN_HW-1:0]  va_h6_q;   // pre-registered 6b XOR-folded VA[35:12] hash (0-gate direct to u_cam!)
+  logic [S3A_PPN_H5W-1:0] ppn_h5_q;  // pre-registered 5b XOR-folded PPN synonym hash (0-gate direct to u_cam!)
   logic [XLEN_BITS-1:0] data_q;
   logic [1:0]           f3_q;        // func3[1:0] (store/AMO width; func3[2] is unused)
   logic [PRFW-1:0]      dest_preg_q;
@@ -74,6 +90,18 @@ module lp_stq_ent
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [PA_BITS-1:0]   ent_paddr;
   assign ent_paddr = {pa_hi_q, pa_off_q};
+  assign ppn_h6_o  = ppn_h6_q;
+  assign va_h6_o   = va_h6_q;
+  assign ppn_h5_o  = ppn_h5_q;
+
+  if (!USE_PRE_HASH) begin : g_unused_pre_hash
+    logic unused_ph;
+    always_comb begin
+      unused_ph = 1'b0;
+      for (int k = 0; k < NST; k++)
+        unused_ph = unused_ph ^ (^sta_va_h6_in[k]) ^ (^tl_ppn_h6_in[k]) ^ (^tl_ppn_h5_in[k]);
+    end
+  end
 
   always_comb begin
     q_o.ma        = ma_q;
@@ -129,8 +157,10 @@ module lp_stq_ent
   logic [NST-1:0]       tl_hit_v, tl_pf_v, tl_ma_v, tl_mmio_v, tl_pa_ovf_v;
   logic [NST-1:0]       en_wbp_hit, en_wbp_pf, tl_hit_sel;
   logic                 can_wbp_hit, can_wbp_pf, any_tl_hit, any_tl_pf, any_tl_ma, any_tl_miss;
-  logic [PPN_BITS-1:0]  tl_pa_hi_mux, pa_hi6, pa_hi8;
-  logic                 tl_mmio_mux, tl_pa_ovf_mux;
+  logic [PPN_BITS-1:0]    tl_pa_hi_mux, pa_hi6, pa_hi8;
+  logic [S3A_PPN_HW-1:0]  tl_ppn_h6_mux, sta_va_h6_mux, ppn_h6_6, ppn_h6_8, va_h6_6;
+  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_mux, ppn_h5_6, ppn_h5_8;
+  logic                   tl_mmio_mux, tl_pa_ovf_mux;
   logic [11:0]          pa_off6, pa_off8;
   logic                 data_v6, wbp6, va6, pa6, pa8, trp8, wbp8, pf8, ma6, ma8, sa_any;
   logic [XLEN_BITS-1:0] data6;
@@ -167,13 +197,20 @@ module lp_stq_ent
     wbp6    = wbp5 | (!amo_mask && sd_acc && pa_v_q && !wbp5 && !wbd5);
     va6     = va_v_q | sa_any;
     va_hi6  = sa_any ? sta_s.vaddr[38:12] : va_hi_q;
-    voff6   = sa_any ? sta_s.vaddr[11:0]  : off_q;
-    f3_6    = sa_any ? sta_s.func3[1:0]   : f3_q;
-    lrsc6   = sa_any ? sta_s.sc           : lrsc_q;
-    pa6     = sa_any ? 1'b0               : pa_v_q;
-    pa_hi6  = sa_any ? PPN_BITS'(0)       : pa_hi_q;
-    pa_off6 = sa_any ? sta_s.vaddr[11:0]  : pa_off_q;
-    ma6     = sa_any ? is_addr_misaligned(sta_s.vaddr[2:0], sta_s.func3[1:0]) : ma_q;
+    sta_va_h6_mux = '0;
+    for (int k = 0; k < NST; k++) begin
+      sta_va_h6_mux = sta_va_h6_mux | ({S3A_PPN_HW{sa_hit[k]}} & sta_va_h6_in[k]);
+    end
+    va_h6_6   = sa_any ? (USE_PRE_HASH ? sta_va_h6_mux : s3a_ppn_h6(sta_s.vaddr[35:12])) : va_h6_q;
+    voff6     = sa_any ? sta_s.vaddr[11:0]  : off_q;
+    f3_6      = sa_any ? sta_s.func3[1:0]   : f3_q;
+    lrsc6     = sa_any ? sta_s.sc           : lrsc_q;
+    pa6       = sa_any ? 1'b0               : pa_v_q;
+    pa_hi6    = sa_any ? PPN_BITS'(0)       : pa_hi_q;
+    ppn_h6_6  = sa_any ? S3A_PPN_HW'(0)     : ppn_h6_q;
+    ppn_h5_6  = sa_any ? S3A_PPN_H5W'(0)    : ppn_h5_q;
+    pa_off6   = sa_any ? sta_s.vaddr[11:0]  : pa_off_q;
+    ma6       = sa_any ? is_addr_misaligned(sta_s.vaddr[2:0], sta_s.func3[1:0]) : ma_q;
 
     // Pre-DTLB enables & tl_tgt-selected PPN (early from s2_stq_oh & local FF state)
     can_wbp_hit   = !amo_mask && data_v6 && !wbp6 && !wbd5;
@@ -181,8 +218,12 @@ module lp_stq_ent
     en_wbp_hit    = tl_tgt & {NST{can_wbp_hit}};
     en_wbp_pf     = tl_tgt & {NST{can_wbp_pf}};
     tl_pa_hi_mux  = '0;
+    tl_ppn_h6_mux = '0;
+    tl_ppn_h5_mux = '0;
     for (int k = 0; k < NST; k++) begin
-      tl_pa_hi_mux = tl_pa_hi_mux | ({PPN_BITS{tl_tgt[k]}} & tl[k].paddr[PA_BITS-1:12]);
+      tl_pa_hi_mux  = tl_pa_hi_mux  | ({PPN_BITS{tl_tgt[k]}}    & tl[k].paddr[PA_BITS-1:12]);
+      tl_ppn_h6_mux = tl_ppn_h6_mux | ({S3A_PPN_HW{tl_tgt[k]}}  & tl_ppn_h6_in[k]);
+      tl_ppn_h5_mux = tl_ppn_h5_mux | ({S3A_PPN_H5W{tl_tgt[k]}} & tl_ppn_h5_in[k]);
     end
     tl_mmio_mux   = |(tl_tgt & tl_mmio_v);
     tl_pa_ovf_mux = |(tl_tgt & tl_pa_ovf_v);
@@ -194,10 +235,12 @@ module lp_stq_ent
     any_tl_ma   = |(tl_tgt & tl_ma_v);
     any_tl_miss = |(tl_tgt & tl_miss);
 
-    trp8    = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
-    pa8     = pa6 | any_tl_hit;
-    pa_hi8  = any_tl_hit ? tl_pa_hi_mux  : pa_hi6;
-    pa_off8 = any_tl_hit ? (tl_pa_ovf_mux ? 12'hfff : voff6) : pa_off6;
+    trp8     = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
+    pa8      = pa6 | any_tl_hit;
+    pa_hi8   = any_tl_hit ? tl_pa_hi_mux : pa_hi6;
+    ppn_h6_8 = any_tl_hit ? (USE_PRE_HASH ? tl_ppn_h6_mux : s3a_ppn_h6(tl_pa_hi_mux)) : ppn_h6_6;
+    ppn_h5_8 = any_tl_hit ? (USE_PRE_HASH ? tl_ppn_h5_mux : s3a_ppn_h5(tl_pa_hi_mux)) : ppn_h5_6;
+    pa_off8  = any_tl_hit ? (tl_pa_ovf_mux ? 12'hfff : voff6) : pa_off6;
     mmio8   = any_tl_hit ? tl_mmio_mux   : mmio_q;
     pf8     = pf_q | any_tl_pf;
     ma8     = ma6 | any_tl_ma;
@@ -266,6 +309,9 @@ module lp_stq_ent
       suppress_q  <= 1'b0;
       va_hi_q     <= '0;
       pa_hi_q     <= '0;
+      ppn_h6_q    <= '0;
+      va_h6_q     <= '0;
+      ppn_h5_q    <= '0;
       off_q       <= '0;
       pa_off_q    <= '0;
       data_q      <= '0;
@@ -288,6 +334,9 @@ module lp_stq_ent
       suppress_q <= sup5;
       va_hi_q    <= va_hi6;
       pa_hi_q    <= pa_hi8;
+      ppn_h6_q   <= ppn_h6_8;
+      va_h6_q    <= va_h6_6;
+      ppn_h5_q   <= ppn_h5_8;
       off_q      <= voff6;
       pa_off_q   <= pa_off8;
       data_q     <= data6;
@@ -335,6 +384,10 @@ module lp_stq_ent
     pa_off_q == (dbg_pa_ovf_q ? 12'hfff : off_q))
     else $error("[lp_stq_ent %0d] W10-T2 pa_off_q=%h != expected (ovf=%b off=%h)",
                 IDX, pa_off_q, dbg_pa_ovf_q, off_q);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (!va_v_q || (va_h6_q == s3a_ppn_h6(va_hi_q[23:0]))) &&
+    (!pa_v_q || ((ppn_h6_q == s3a_ppn_h6(pa_hi_q)) && (ppn_h5_q == s3a_ppn_h5(pa_hi_q)))))
+    else $error("[lp_stq_ent %0d] pre-registered hash mismatch", IDX);
   assign vaddr6 = {sa_any ? sta_s.vaddr[XLEN_BITS-1:39] : dbg_va_ext_q, va_hi6, voff6};
   always_comb begin
     tl_pa_lo_sva = '0;

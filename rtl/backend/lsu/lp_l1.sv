@@ -11,7 +11,8 @@ module lp_l1
   import lp_pkg::*;
   import tlb_mmu_pkg::RES_MISS, tlb_mmu_pkg::RES_HIT, tlb_mmu_pkg::RES_FAULT;
 #(
-  parameter bit USE_PRE_RP_RANK = 1'b0
+  parameter bit USE_PRE_RP_RANK = 1'b0,
+  parameter bit USE_PRE_C2_DTLB = 1'b0
 ) (
   /* verilator lint_off UNUSEDSIGNAL */  // used only by !SYNTHESIS A1-v2 C2 DTLB port collision SVA
   input  logic                clk,
@@ -60,6 +61,17 @@ module lp_l1
   input  logic [NLD-1:0]      l2_alive,
   input  lp_ps12_t            ps12 [NST],
   input  logic [NST-1:0]      s2_alive,
+`ifdef VERILATOR
+  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_v_in = '0,
+  input  logic [XLEN_BITS-1:0]     c2_lsu_va_in  [LSU_AGU_COUNT] = '{default: '0},
+  input  logic [5:0]               c2_lsu_idx_in [LSU_AGU_COUNT] = '{default: '0},
+  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_st_in = '0,
+`else
+  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_v_in,
+  input  logic [XLEN_BITS-1:0]     c2_lsu_va_in  [LSU_AGU_COUNT],
+  input  logic [5:0]               c2_lsu_idx_in [LSU_AGU_COUNT],
+  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_st_in,
+`endif
   // Cycle 2: 5-port DTLB interface (strictly driven from registered pl12 / ps12 / pf_xq)
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
   input  logic [PA_BITS-1:0]       mmu_paddr [LSU_AGU_COUNT],
@@ -379,7 +391,7 @@ module lp_l1
     end
   end
 
-  // ---- Cycle 2: Pure-FF 5-port DTLB request builder (pl12_q + ps12_q + pf_xq -> tlb_mmu) + Wave 9 T3+T4 ----
+  // ---- Cycle 2: Pure-FF 5-port DTLB request builder (pre-registered c2_lsu_*_in + pf_xq -> tlb_mmu) ----
   logic [NPH-1:0]           c2_lsu_v;
   logic [XLEN_BITS-1:0]     c2_lsu_va  [NPH];
   logic [5:0]               c2_lsu_idx [NPH];
@@ -393,30 +405,46 @@ module lp_l1
     assign xq_ok[k] = xq_ok[k - 1] && pf_xq_v[k];
   end
 
-  always_comb begin
-    for (int q = 0; q < NPH; q++) begin
-      c2_lsu_v[q]   = 1'b0;
-      c2_lsu_va[q]  = '0;
-      c2_lsu_idx[q] = '0;
-      c2_lsu_st[q]  = 1'b0;
-      for (int k = 0; k < NLD; k++) begin
-        if (pl12[k].v && pl12[k].need_tlb && !pl12[k].ma && (pl12[k].phys == 3'(q))) begin
-          c2_lsu_v[q]   = 1'b1;
-          c2_lsu_va[q]  = pl12[k].vaddr;
-          c2_lsu_idx[q] = 6'(pl12[k].ldq);
-          c2_lsu_st[q]  = 1'b0;
-        end
+  if (USE_PRE_C2_DTLB) begin : g_pre_c2_dtlb
+    always_comb begin
+      c2_lsu_v  = c2_lsu_v_in;
+      c2_lsu_st = c2_lsu_st_in;
+      for (int q = 0; q < NPH; q++) begin
+        c2_lsu_va[q]  = c2_lsu_va_in[q];
+        c2_lsu_idx[q] = c2_lsu_idx_in[q];
       end
-      for (int k = 0; k < NST; k++) begin
-        if (ps12[k].v && !ps12[k].ma && (ps12[k].phys == 3'(q))) begin
-          c2_lsu_v[q]   = 1'b1;
-          c2_lsu_va[q]  = ps12[k].vaddr;
-          c2_lsu_idx[q] = 6'(ps12[k].stq);
-          c2_lsu_st[q]  = 1'b1;
+    end
+  end else begin : g_comb_c2_dtlb
+    logic unused_pre_c2;
+    always_comb begin
+      unused_pre_c2 = (^c2_lsu_v_in) ^ (^c2_lsu_st_in);
+      for (int q = 0; q < NPH; q++) begin
+        unused_pre_c2 = unused_pre_c2 ^ (^c2_lsu_va_in[q]) ^ (^c2_lsu_idx_in[q]);
+        c2_lsu_v[q]   = 1'b0;
+        c2_lsu_va[q]  = '0;
+        c2_lsu_idx[q] = '0;
+        c2_lsu_st[q]  = 1'b0;
+        for (int k = 0; k < NLD; k++) begin
+          if (pl12[k].v && pl12[k].need_tlb && !pl12[k].ma && (pl12[k].phys == 3'(q))) begin
+            c2_lsu_v[q]   = 1'b1;
+            c2_lsu_va[q]  = pl12[k].vaddr;
+            c2_lsu_idx[q] = 6'(pl12[k].ldq);
+            c2_lsu_st[q]  = 1'b0;
+          end
+        end
+        for (int k = 0; k < NST; k++) begin
+          if (ps12[k].v && !ps12[k].ma && (ps12[k].phys == 3'(q))) begin
+            c2_lsu_v[q]   = 1'b1;
+            c2_lsu_va[q]  = ps12[k].vaddr;
+            c2_lsu_idx[q] = 6'(ps12[k].stq);
+            c2_lsu_st[q]  = 1'b1;
+          end
         end
       end
     end
+  end
 
+  always_comb begin
     // Wave 9 T4 parallel one-hot pf_oh LUT driven strictly by pure-FF !c2_lsu_v[0..3]
     for (int q = 0; q < NLD; q++) pf_free[q] = !c2_lsu_v[q];
     if (NLD == 4) begin
@@ -461,14 +489,21 @@ module lp_l1
 
     for (int q = 0; q < NPH; q++) begin
       if (q < NLD) begin
-        logic [XLEN_BITS-1:0] pf_va64_p;
-        pf_va64_p        = {{(XLEN_BITS-39){pf_p_va[q][38]}}, pf_p_va[q]};
+        // Flat 5-way one-hot OR-of-ANDs: c2_lsu_v[q] and pf_oh[q] are strictly mutually exclusive!
+        logic [XLEN_BITS-1:0] va_out;
+        va_out = {XLEN_BITS{c2_lsu_v[q]}} & c2_lsu_va[q];
+        for (int k = 0; k < NLD; k++) begin
+          logic [XLEN_BITS-1:0] xq_va64;
+          xq_va64 = {{(XLEN_BITS-39){pf_xq_va[k][38]}}, pf_xq_va[k]};
+          va_out  = va_out | ({XLEN_BITS{pf_oh[q][k]}} & xq_va64);
+        end
         mmu_req_valid[q] = c2_lsu_v[q] || pf_p_en[q];
-        mmu_req_vaddr[q] = c2_lsu_v[q] ? c2_lsu_va[q]  : pf_va64_p;
-        mmu_req_idx[q]   = c2_lsu_v[q] ? c2_lsu_idx[q] : 6'd0;
-        mmu_req_st[q]    = c2_lsu_v[q] ? c2_lsu_st[q]  : 1'b0;
+        mmu_req_vaddr[q] = va_out;
+        mmu_req_idx[q]   = {6{c2_lsu_v[q]}} & c2_lsu_idx[q];
+        mmu_req_st[q]    = c2_lsu_v[q] && c2_lsu_st[q];
         mmu_req_is_pf[q] = pf_p_en[q];
       end else begin
+        // Dedicated STA port q=4: 0-gate pure-FF direct output!
         mmu_req_valid[q] = c2_lsu_v[q];
         mmu_req_vaddr[q] = c2_lsu_va[q];
         mmu_req_idx[q]   = c2_lsu_idx[q];
@@ -490,18 +525,19 @@ module lp_l1
     end
   end
 
-  // ---- Cycle 2: DTLB responses for pl12_q loads + DCache S2 sideband ----
+  // ---- Cycle 2: DTLB responses for pl12_q loads + DCache S2 sideband (4:1 mux on {0,phys[1:0]}, pre-qualified!) ----
   always_comb begin
     for (int k = 0; k < NLD; k++) begin
       logic [2:0] ph;
-      logic       resp_ok, r_hit, r_pf;
-      ph      = pl12[k].phys;
-      resp_ok = mmu_valid[ph] && (LQW'(mmu_entry[ph]) == pl12[k].ldq);
+      logic       req_en, resp_ok, r_hit, r_pf;
+      ph      = {1'b0, pl12[k].phys[1:0]};
+      req_en  = pl12[k].v && pl12[k].need_tlb && !pl12[k].ma;
+      resp_ok = req_en && mmu_valid[ph] && (LQW'(mmu_entry[ph]) == pl12[k].ldq);
       r_hit   = resp_ok && (mmu_result[ph] == RES_HIT);
       r_pf    = resp_ok && (mmu_result[ph] == RES_FAULT);
       tl_l[k]        = '0;
-      tl_l[k].hit    = pl12[k].v && pl12[k].need_tlb && !pl12[k].ma && r_hit;
-      tl_l[k].pf     = pl12[k].v && pl12[k].need_tlb && !pl12[k].ma && r_pf;
+      tl_l[k].hit    = r_hit;
+      tl_l[k].pf     = r_pf;
       tl_l[k].ma     = pl12[k].v && pl12[k].ma;
       tl_l[k].paddr  = mmu_paddr[ph];
       tl_l[k].mmio   = mmu_mmio[ph];
@@ -538,17 +574,17 @@ module lp_l1
     end
   end
 
-  // ---- Cycle 2: DTLB responses for ps12_q STAs ----
+  // ---- Cycle 2: DTLB responses for ps12_q STAs (3:1 mux on phys in [NL..NPH-1]) ----
   always_comb begin
     for (int k = 0; k < NST; k++) begin
       logic [2:0] ph;
       logic       resp_ok, live_k;
       ph      = ps12[k].phys;
       live_k  = s2_alive[k];
-      resp_ok = mmu_valid[ph] && (SQW'(mmu_entry[ph]) == ps12[k].stq);
+      resp_ok = live_k && !ps12[k].ma && mmu_valid[ph] && (SQW'(mmu_entry[ph]) == ps12[k].stq);
       tl_s[k]        = '0;
-      tl_s[k].hit    = live_k && !ps12[k].ma && resp_ok && (mmu_result[ph] == RES_HIT);
-      tl_s[k].pf     = live_k && !ps12[k].ma && resp_ok && (mmu_result[ph] == RES_FAULT);
+      tl_s[k].hit    = resp_ok && (mmu_result[ph] == RES_HIT);
+      tl_s[k].pf     = resp_ok && (mmu_result[ph] == RES_FAULT);
       tl_s[k].ma     = live_k && ps12[k].ma;
       tl_s[k].paddr  = mmu_paddr[ph];
       tl_s[k].mmio   = mmu_mmio[ph];
@@ -570,27 +606,53 @@ module lp_l1
   assign pf_st_any = |pf_s;
 
 `ifndef SYNTHESIS
-  // Scheme A Cycle-2 DTLB port collision check: pre-assigned pl12/ps12 phys ports are strictly unique
-  logic c2_port_ok;
+  // Scheme A Cycle-2 DTLB port collision check + pre-registered c2_lsu_*_in equivalence SVA
+  logic c2_port_ok, c2_pre_eq_ok;
   always_comb begin
-    logic [NPH-1:0] seen_c2;
-    seen_c2    = '0;
-    c2_port_ok = 1'b1;
+    logic [NPH-1:0]       seen_c2, ref_v, ref_st;
+    logic [XLEN_BITS-1:0] ref_va  [NPH];
+    logic [5:0]           ref_idx [NPH];
+    seen_c2      = '0;
+    c2_port_ok   = 1'b1;
+    ref_v        = '0;
+    ref_st       = '0;
+    for (int q = 0; q < NPH; q++) begin
+      ref_va[q]  = '0;
+      ref_idx[q] = '0;
+    end
     for (int k = 0; k < NLD; k++) begin
       if (pl12[k].v && pl12[k].need_tlb && !pl12[k].ma) begin
-        if ((pl12[k].phys >= 3'(NPH)) || seen_c2[pl12[k].phys]) c2_port_ok = 1'b0;
-        if (pl12[k].phys < 3'(NPH)) seen_c2[pl12[k].phys] = 1'b1;
+        if ((pl12[k].phys >= 3'(NLD)) || seen_c2[pl12[k].phys]) c2_port_ok = 1'b0;
+        if (pl12[k].phys < 3'(NPH)) begin
+          seen_c2[pl12[k].phys] = 1'b1;
+          ref_v[pl12[k].phys]   = 1'b1;
+          ref_va[pl12[k].phys]  = pl12[k].vaddr;
+          ref_idx[pl12[k].phys] = 6'(pl12[k].ldq);
+          ref_st[pl12[k].phys]  = 1'b0;
+        end
       end
     end
     for (int k = 0; k < NST; k++) begin
       if (ps12[k].v && !ps12[k].ma) begin
-        if ((ps12[k].phys >= 3'(NPH)) || seen_c2[ps12[k].phys]) c2_port_ok = 1'b0;
-        if (ps12[k].phys < 3'(NPH)) seen_c2[ps12[k].phys] = 1'b1;
+        if ((ps12[k].phys < 3'(NL)) || (ps12[k].phys >= 3'(NPH)) || seen_c2[ps12[k].phys]) c2_port_ok = 1'b0;
+        if (ps12[k].phys < 3'(NPH)) begin
+          seen_c2[ps12[k].phys] = 1'b1;
+          ref_v[ps12[k].phys]   = 1'b1;
+          ref_va[ps12[k].phys]  = ps12[k].vaddr;
+          ref_idx[ps12[k].phys] = 6'(ps12[k].stq);
+          ref_st[ps12[k].phys]  = 1'b1;
+        end
       end
+    end
+    c2_pre_eq_ok = (c2_lsu_v == ref_v) && (c2_lsu_st == ref_st);
+    for (int q = 0; q < NPH; q++) begin
+      if (ref_v[q] && ((c2_lsu_va[q] != ref_va[q]) || (c2_lsu_idx[q] != ref_idx[q]))) c2_pre_eq_ok = 1'b0;
     end
   end
   assert property (@(posedge clk) disable iff (!rst_n) c2_port_ok)
-    else $error("[lp_l1] Scheme A C2 DTLB port collision!");
+    else $error("[lp_l1] Scheme A C2 DTLB port collision or out-of-range phys!");
+  assert property (@(posedge clk) disable iff (!rst_n) c2_pre_eq_ok)
+    else $error("[lp_l1] pre-registered c2_lsu_*_in mismatch vs pl12/ps12!");
 `endif
 
 endmodule

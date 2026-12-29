@@ -503,11 +503,12 @@ module back_top
   logic [XLEN_BITS-1:0]          lsu2mmu_req_vaddr     [LSU_AGU_COUNT];
   logic [LSU_AGU_COUNT-1:0]      lsu2mmu_req_valid, lsu2mmu_req_is_store;
   logic                          lsu2rob_committed_store_pending;
-  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_valid;
-  always_comb begin
-    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++)
-      lsu_byp_valid[k] = lsu2exe_wb_valid[k] && lsu2exe_wb_uop_dest_en[k];
-  end
+  // Fast Track 3: direct-L3 bypass from u_lsu to u_prf (bypasses 32-lv lp_wb & s3_fail)
+  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2prf_byp_valid;
+  logic [PRF_IDX_WIDTH-1:0]      lsu2prf_byp_dest_preg [LSU_LOAD_WB_WIDTH];
+  logic [XLEN_BITS-1:0]          lsu2prf_byp_result    [LSU_LOAD_WB_WIDTH];
+  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2prf_byp_is_w;
+  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu2prf_byp_is_h;
   logic [3*LSU_LDU_COUNT+1:0]    lsu2iss_wake_valid;
   logic [PRF_IDX_WIDTH-1:0]      lsu2iss_wake_preg [3*LSU_LDU_COUNT+2];
   logic [LSU_LDU_COUNT-1:0]      lsu2iss_l2spec_mask;
@@ -698,10 +699,11 @@ module back_top
   );
 
   // ================= prf
-  prf u_prf (
+  prf #(.USE_SEP_WB_BOX(1'b1)) u_prf (
     .clk(clk), .rst_n(rst_n),
-    .lsu_byp_valid(lsu_byp_valid), .lsu_byp_dest_preg(lsu2exe_wb_uop_dest_preg),
-    .lsu_byp_result(lsu2exe_wb_uop_result), .lsu_byp_is_w(lsu2exe_wb_uop_is_w), .lsu_byp_is_h(lsu2exe_wb_uop_is_h),
+    .lsu_byp_valid(lsu2prf_byp_valid), .lsu_byp_dest_preg(lsu2prf_byp_dest_preg),
+    .lsu_byp_result(lsu2prf_byp_result), .lsu_byp_is_w(lsu2prf_byp_is_w), .lsu_byp_is_h(lsu2prf_byp_is_h),
+    .lsu_wb_is_w(lsu2exe_wb_uop_is_w), .lsu_wb_is_h(lsu2exe_wb_uop_is_h),
     .exe2prf(exe2prf),
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
@@ -1042,6 +1044,11 @@ module back_top
     .lsu2exe_wb_uop_misalign_store(lsu2exe_wb_uop_misalign_store),
     .lsu2exe_wb_uop_is_w(lsu2exe_wb_uop_is_w),
     .lsu2exe_wb_uop_is_h(lsu2exe_wb_uop_is_h),
+    .lsu2prf_byp_valid(lsu2prf_byp_valid),
+    .lsu2prf_byp_dest_preg(lsu2prf_byp_dest_preg),
+    .lsu2prf_byp_result(lsu2prf_byp_result),
+    .lsu2prf_byp_is_w(lsu2prf_byp_is_w),
+    .lsu2prf_byp_is_h(lsu2prf_byp_is_h),
     .lsu2exe_vio_req(lsu2exe_vio_req),
     .lsu2exe_sta_wb_valid(lsu2exe_sta_wb_valid),
     .lsu2exe_sta_wb_uop_diag_val(lsu2exe_sta_wb_uop_diag_val),
@@ -1150,6 +1157,53 @@ module back_top
     .rvfi_csr_fcsr_rmask, .rvfi_csr_fcsr_wmask, .rvfi_csr_fcsr_rdata, .rvfi_csr_fcsr_wdata
   );
 `endif
+`endif
+
+`ifndef SYNTHESIS
+  // Fast Track 3 SVA: prove direct-L3 lsu2prf_byp_* is 100% bit-exact vs post-lp_wb lsu2exe_wb_* for all valid RR
+  // operands (zero WBP/SC/AMO bypass misses AND zero s3_fail false hits on pure-FF wbw_busy)
+  logic [ISSUE_WIDTH-1:0][2:0] sva_rr_src_en;
+  logic [PRF_IDX_WIDTH-1:0]    sva_rr_src_preg [ISSUE_WIDTH][3];
+  always_comb begin
+    for (int p = 0; p < ISSUE_WIDTH; p++) begin
+      sva_rr_src_en[p][0]   = rr_uop[p].src1_en;
+      sva_rr_src_en[p][1]   = rr_uop[p].src2_en;
+      sva_rr_src_en[p][2]   = rr_uop[p].src3_en;
+      sva_rr_src_preg[p][0] = rr_uop[p].src1_preg;
+      sva_rr_src_preg[p][1] = rr_uop[p].src2_preg;
+      sva_rr_src_preg[p][2] = rr_uop[p].src3_preg;
+    end
+  end
+  always_ff @(posedge clk) if (rst_n) begin
+    for (int p = 0; p < ISSUE_WIDTH; p++) begin
+      if (rr_valid[p]) begin
+        for (int s = 0; s < 3; s++) begin
+          if (sva_rr_src_en[p][s] && (sva_rr_src_preg[p][s] != '0)) begin
+            for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin
+              if (lsu2exe_wb_valid[k] && lsu2exe_wb_uop_dest_en[k] &&
+                  (lsu2exe_wb_uop_dest_preg[k] == sva_rr_src_preg[p][s])) begin
+                assert (lsu2prf_byp_valid[k] && (lsu2prf_byp_dest_preg[k] == sva_rr_src_preg[p][s]) &&
+                        (lsu2prf_byp_result[k] == lsu2exe_wb_uop_result[k]) &&
+                        (lsu2prf_byp_is_w[k] == lsu2exe_wb_uop_is_w[k]) &&
+                        (lsu2prf_byp_is_h[k] == lsu2exe_wb_uop_is_h[k]))
+                  else $error("[back_top] direct-L3 lsu_byp missed WBP/SC/AMO port=%0d src=%0d preg=%0d k=%0d",
+                              p, s, sva_rr_src_preg[p][s], k);
+              end
+              if (lsu2prf_byp_valid[k] && (lsu2prf_byp_dest_preg[k] == sva_rr_src_preg[p][s])) begin
+                assert (lsu2exe_wb_valid[k] && lsu2exe_wb_uop_dest_en[k] &&
+                        (lsu2exe_wb_uop_dest_preg[k] == sva_rr_src_preg[p][s]) &&
+                        (lsu2prf_byp_result[k] == lsu2exe_wb_uop_result[k]) &&
+                        (lsu2prf_byp_is_w[k] == lsu2exe_wb_uop_is_w[k]) &&
+                        (lsu2prf_byp_is_h[k] == lsu2exe_wb_uop_is_h[k]))
+                  else $error("[back_top] direct-L3 lsu_byp false hit (s3_fail) port=%0d src=%0d preg=%0d k=%0d",
+                              p, s, sva_rr_src_preg[p][s], k);
+              end
+            end
+          end
+        end
+      end
+    end
+  end
 `endif
 
 endmodule

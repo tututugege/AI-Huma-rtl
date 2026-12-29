@@ -300,7 +300,7 @@ module lp_wcb
     end
   end
 
-  // 4-rank sequential control plan (MAX_ALLOC = 1, NO_DUP_LINE = 1, pure control bits only)
+  // Parallel 2-level SOP prefix for 4-rank enqueue plan (MAX_ALLOC = 1, NO_DUP_LINE = 1; cuts serial stopped/alloc_v!)
   logic [NWCB-1:0]      enq_tgt_oh [WCB_ENQ_W];
   /* verilator lint_off UNUSEDSIGNAL */  // enq_alloc_rk is read by lp_wcb_formal & ifndef SYNTHESIS SVA
   logic [WCB_ENQ_W-1:0] enq_alloc_rk;
@@ -313,48 +313,104 @@ module lp_wcb
   logic [UTAGW-1:0]     alloc_utag_val;
 
   always_comb begin
-    logic stopped;
-    logic alloc_v;
     logic [WCB_ENQ_W-1:0] alloc_rk_oh;
-    stopped     = 1'b0;
-    alloc_v     = 1'b0;
-    alloc_rk_oh = '0;
     enq_pop     = '0;
+    alloc_rk_oh = '0;
     for (int r = 0; r < WCB_ENQ_W; r++) enq_tgt_oh[r] = '0;
 
-    for (int r = 0; r < WCB_ENQ_W; r++) begin
-      if (!stopped) begin
-        if (!rk_in_win[r]) begin
-          stopped = 1'b1;
-        end else if (rk_done[r]) begin
-          // Suppressed / failed SC / completed MMIO: retires directly from STQ without entering WCB
-        end else if (rk_mmio[r]) begin
-          stopped = 1'b1;
-        end else if (hit_pcur_any[r]) begin
-          if (hit_pcur_merge[r]) begin
-            enq_pop[r]    = 1'b1;
-            enq_tgt_oh[r] = hit_pcur_oh[r];
+    if (WCB_ENQ_W == 4) begin
+      logic [3:0] rk_is_done, rk_is_pcur, rk_is_miss, ok_loc, fmiss;
+      logic [3:0] can_mrg [4];
+      logic [3:0] post_ok [4];
+      logic [3:0] reach_noal, reach_any, merge_al;
+      logic [3:0] reach_al [4];
+
+      for (int r = 0; r < 4; r++) begin
+        rk_is_done[r] = rk_in_win[r] && rk_done[r];
+        rk_is_pcur[r] = rk_in_win[r] && !rk_done[r] && !rk_mmio[r] && hit_pcur_any[r] && hit_pcur_merge[r];
+        rk_is_miss[r] = rk_in_win[r] && !rk_done[r] && !rk_mmio[r] && !hit_pcur_any[r];
+        ok_loc[r]     = rk_is_done[r] || rk_is_pcur[r];
+        can_mrg[r]    = '0;
+        post_ok[r]    = '0;
+        reach_al[r]   = '0;
+      end
+      for (int r = 0; r < 4; r++) begin
+        for (int a = 0; a < r; a++) begin
+          can_mrg[r][a] = pair_line_eq[r][a] && pair_vc_eq[r][a] && !rk_lrsc[r];
+          post_ok[a][r] = ok_loc[r] || (rk_is_miss[r] && can_mrg[r][a]);
+        end
+      end
+
+      fmiss[0] = rk_is_miss[0];
+      fmiss[1] = ok_loc[0] && rk_is_miss[1];
+      fmiss[2] = ok_loc[0] && ok_loc[1] && rk_is_miss[2];
+      fmiss[3] = ok_loc[0] && ok_loc[1] && ok_loc[2] && rk_is_miss[3];
+      alloc_rk_oh = {4{free_any}} & fmiss;
+
+      reach_noal[0] = 1'b1;
+      reach_noal[1] = ok_loc[0];
+      reach_noal[2] = ok_loc[0] && ok_loc[1];
+      reach_noal[3] = ok_loc[0] && ok_loc[1] && ok_loc[2];
+
+      reach_al[0][1] = alloc_rk_oh[0];
+      reach_al[0][2] = alloc_rk_oh[0] && post_ok[0][1];
+      reach_al[1][2] = alloc_rk_oh[1];
+      reach_al[0][3] = alloc_rk_oh[0] && post_ok[0][1] && post_ok[0][2];
+      reach_al[1][3] = alloc_rk_oh[1] && post_ok[1][2];
+      reach_al[2][3] = alloc_rk_oh[2];
+
+      for (int r = 0; r < 4; r++) begin
+        logic r_al_any, m_al_r, p_hit_r, f_hit_r;
+        r_al_any = 1'b0;
+        m_al_r   = 1'b0;
+        for (int a = 0; a < r; a++) begin
+          r_al_any = r_al_any | reach_al[a][r];
+          m_al_r   = m_al_r   | (reach_al[a][r] && can_mrg[r][a]);
+        end
+        reach_any[r]  = reach_noal[r] || r_al_any;
+        merge_al[r]   = rk_is_miss[r] && m_al_r;
+        p_hit_r       = reach_any[r] && rk_is_pcur[r];
+        f_hit_r       = alloc_rk_oh[r] || merge_al[r];
+        enq_pop[r]    = p_hit_r || f_hit_r;
+        enq_tgt_oh[r] = p_hit_r ? hit_pcur_oh[r] : (f_hit_r ? free_oh : '0);
+      end
+    end else begin
+      logic stopped, alloc_v;
+      stopped = 1'b0;
+      alloc_v = 1'b0;
+      for (int r = 0; r < WCB_ENQ_W; r++) begin
+        if (!stopped) begin
+          if (!rk_in_win[r]) begin
+            stopped = 1'b1;
+          end else if (rk_done[r]) begin
+          end else if (rk_mmio[r]) begin
+            stopped = 1'b1;
+          end else if (hit_pcur_any[r]) begin
+            if (hit_pcur_merge[r]) begin
+              enq_pop[r]    = 1'b1;
+              enq_tgt_oh[r] = hit_pcur_oh[r];
+            end else begin
+              stopped = 1'b1;
+            end
+          end else if (alloc_v && (|(alloc_rk_oh & pair_line_eq[r]))) begin
+            if ((|(alloc_rk_oh & pair_vc_eq[r])) && !rk_lrsc[r]) begin
+              enq_pop[r]    = 1'b1;
+              enq_tgt_oh[r] = free_oh;
+            end else begin
+              stopped = 1'b1;
+            end
+          end else if (!alloc_v && free_any) begin
+            alloc_v        = 1'b1;
+            alloc_rk_oh[r] = 1'b1;
+            enq_pop[r]     = 1'b1;
+            enq_tgt_oh[r]  = free_oh;
           end else begin
             stopped = 1'b1;
           end
-        end else if (alloc_v && (|(alloc_rk_oh & pair_line_eq[r]))) begin
-          if ((|(alloc_rk_oh & pair_vc_eq[r])) && !rk_lrsc[r]) begin
-            enq_pop[r]    = 1'b1;
-            enq_tgt_oh[r] = free_oh;
-          end else begin
-            stopped = 1'b1;
-          end
-        end else if (!alloc_v && free_any) begin
-          alloc_v        = 1'b1;
-          alloc_rk_oh[r] = 1'b1;
-          enq_pop[r]     = 1'b1;
-          enq_tgt_oh[r]  = free_oh;
-        end else begin
-          stopped = 1'b1;
         end
       end
     end
-    alloc_any    = alloc_v;
+    alloc_any    = |alloc_rk_oh;
     enq_alloc_rk = alloc_rk_oh;
     for (int b = 0; b < WCB_ENQ_W; b++) begin
       enq_alloc_bk[b] = alloc_rk_oh[2'(b) - head_q[1:0]];
