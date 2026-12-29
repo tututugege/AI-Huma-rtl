@@ -36,6 +36,13 @@ module isu_iq
   input  logic [LSU_LDU_COUNT-1:0] lsu_l1_fp_v,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l2_int_v,
   input  logic [LSU_LDU_COUNT-1:0] lsu_l2_fp_v,
+  // Direct 8-bit CAM channels for late prf_awake[3:0] + LSU WBP[1:0] (bypass u_wake_int / u_wake_fp)
+  input  logic [LSU_LOAD_WB_WIDTH-1:0] prf_aw_int_v,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0] prf_aw_fp_v,
+  input  logic [INT_W-1:0]             prf_aw_preg_lo [LSU_LOAD_WB_WIDTH],
+  input  logic [1:0]                   wbp_int_v,
+  input  logic [1:0]                   wbp_fp_v,
+  input  logic [INT_W-1:0]             wbp_preg_lo [2],
   input  logic [1:0]               wb_slow_valid,
   input  logic [INT_W-1:0]         wb_slow_preg    [2],
   input  logic [FAST_UNITS-1:0]    fast_prev_valid,
@@ -56,6 +63,9 @@ module isu_iq
   input  logic [CANCEL_N-1:0]      cancel_valid,          // wrong L1-spec load
   input  logic [PRF_IDX_WIDTH-1:0] cancel_preg [CANCEL_N],
   input  logic [ALU_NUM-1:0]       fast_cancel_raw,       // ALU grandchild cancel (fast-only byp match)
+  input  logic [LSU_LDU_COUNT-1:0] fast_spec_lsu_mask [ALU_NUM], // pure-FF ALU->LSU cancel mask
+  input  logic [ALU_NUM-1:0]       fast_spec_rf_en,              // pure-FF ALU->RF cancel enable
+  input  logic [ALU_NUM-1:0]       alu_rf_cancel,                // ALU ports RR-stage RF cancel
   input  logic [ALU_NUM-1:0]       fast_cancel_valid_chk, // simulation SVA oracle only
   input  logic [PRF_IDX_WIDTH-1:0] fast_cancel_preg_chk [ALU_NUM],
   input  logic [NP-1:0]            rf_cn_mask,            // per-local-port RR-stage PRF bank cancel
@@ -100,7 +110,12 @@ module isu_iq
   localparam int UW = $bits(isu_uop_t);
   localparam int CW = $clog2(SIZE + 1);
 
-  logic [SIZE-1:0] slot_valid, slot_surv_br, slot_ready, slot_cn;
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: slot_cn kept for SVA equivalence oracle against port_cn_lsu/rf
+  logic [SIZE-1:0]          slot_cn;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [LSU_LDU_COUNT-1:0] slot_cn_lsu_eff [SIZE];
+  logic [ALU_NUM-1:0]       slot_cn_rf_eff  [SIZE];
+  logic [SIZE-1:0] slot_valid, slot_surv_br, slot_ready;
   /* verilator lint_off UNUSEDSIGNAL */ // waiver: slot_rr_ret used only by `ifndef SYNTHESIS RR-count SVA
   logic [SIZE-1:0] slot_rr_ret;
   /* verilator lint_on UNUSEDSIGNAL */
@@ -262,20 +277,13 @@ module isu_iq
       assign nxt   = write_slot[i] ? nxt_v : slot_cap_q[i];
       always_ff @(posedge clk) slot_cap_q[i] <= nxt;
     end
-    // per class: slots of that class whose completion cycle on the port is taken
-    logic [SIZE-1:0] blocked [WB_NCLS];
-    for (genvar c = 0; c < WB_NCLS; c++) begin : g_c
-      if (cls_blockable(PP, c)) begin : g_b
-        for (genvar i = 0; i < SIZE; i++) begin : g_s
-          assign blocked[c][i] = !cls_free[p][c] && slot_cls[i][c];
-        end
-      end else begin : g_n
-        assign blocked[c] = '0;
+    // per slot: blocked if its completion class is taken on port p (balanced reduction over blockable classes)
+    for (genvar i = 0; i < SIZE; i++) begin : g_pok_i
+      logic [WB_NCLS-1:0] blk_i;
+      for (genvar c = 0; c < WB_NCLS; c++) begin : g_bi
+        assign blk_i[c] = cls_blockable(PP, c) ? (!cls_free[p][c] && slot_cls[i][c]) : 1'b0;
       end
-    end
-    always_comb begin
-      port_ok[p] = slot_cap_q;
-      for (int c = 0; c < WB_NCLS; c++) port_ok[p] = port_ok[p] & ~blocked[c];
+      assign port_ok[p][i] = slot_cap_q[i] && !(|blk_i);
     end
   end
   // Pre-decoded per-slot BR/JUMP mask for INT0/INT1 oldest-first BR selection on Port 4/5
@@ -307,10 +315,24 @@ module isu_iq
   end else begin : g_nolhh
     assign ld_head_hit = '0;
   end
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: q4_* used only when IS_Q4_MOD4 == 1
+  logic [7:0]      q4_p0_goh    [4];
+  logic [7:0]      q4_p1_goh    [4];
+  logic [7:0]      q4_p2_lo_goh [4];
+  logic [7:0]      q4_p2_hi_goh [4];
+  logic [3:0]      q4_p0_gsel, q4_p1_gsel;
+  logic [7:0]      q4_pick8;
+  logic            q4_br_v;
+  logic [SIZE-1:0] q4_br_oh;
+  /* verilator lint_on UNUSEDSIGNAL */
   isu_iq_select #(.SIZE(SIZE), .NP(NP), .QID(QID), .AGE_EN(AGE_EN)) u_select (
     .ready(slot_ready), .older(older), .port_ok(port_ok), .br_mask(slot_is_br),
     .ld_budget(ld_budget), .ld_head_bypass(ld_head_bypass), .ld_head_hit(ld_head_hit),
-    .sel_onehot(sel_onehot), .sel_valid(sel_valid));
+    .sel_onehot(sel_onehot), .sel_valid(sel_valid),
+    .q4_p0_goh(q4_p0_goh), .q4_p1_goh(q4_p1_goh),
+    .q4_p2_lo_goh(q4_p2_lo_goh), .q4_p2_hi_goh(q4_p2_hi_goh),
+    .q4_p0_gsel(q4_p0_gsel), .q4_p1_gsel(q4_p1_gsel),
+    .q4_pick8(q4_pick8), .q4_br_v(q4_br_v), .q4_br_oh(q4_br_oh));
   assign sel_valid_out = sel_valid;
 
   // Pre-decode per-slot single-cycle ALU fast-wake enable at enqueue (dedicated 9b mux, decoupled from 138b u_read)
@@ -337,50 +359,162 @@ module isu_iq
     assign slot_fw_ok = '0;
   end
 
-  localparam int BYPW = 2 * ALU_NUM + LSU_LDU_COUNT + 6;
-  localparam int FPCW = 2 + WB_NCLS;
-  localparam int FWW  = 1 + INT_W;
+  localparam int BYPW       = 2 * ALU_NUM + LSU_LDU_COUNT + 6;
+  localparam int FPCW       = 2 + WB_NCLS;
+  localparam int FWW        = 1 + INT_W;
+  // Pre-fold pure-FF cancel_valid into 1-bit slot_cn_lsu_bit at t=0 (cuts CNW 10b->7b & removes 4 terms from port_cn)
+  localparam int CNW        = 1 + ALU_NUM;
+  localparam int FW_OFF     = CNW;
+  localparam int FPC_OFF    = CNW + (HAS_FAST_Q ? FWW : 0);
+  localparam int FMW        = FPC_OFF + (HAS_FPD_Q ? FPCW : 0);
+  localparam bit IS_Q4_MOD4 = (QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && (NP == 3) && (SIZE == 32);
+
   logic [UW-1:0]   slot_bits [SIZE];
   logic [BYPW-1:0] slot_byp_bits [SIZE];
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only when HAS_FPD_Q / HAS_FAST_Q == 1
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: read only when HAS_FPD_Q / HAS_FAST_Q / IS_Q4_MOD4 == 1
   logic [FPCW-1:0] slot_fpc_bits [SIZE];
   logic [FWW-1:0]  slot_fw_bits [SIZE];
+  logic [CNW-1:0]  slot_cn_bits [SIZE];
+  logic [FMW-1:0]  slot_fm_bits [SIZE];
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < SIZE; i++) begin : g_bits
-    logic sf1;
+    logic sf1, scn_lsu;
     assign sf1              = |(slot_fp_cls[i][10:4] & fp_free1_cls);
+    assign scn_lsu          = HAS_CANCEL ? (|(slot_cn_lsu_eff[i] & cancel_valid[LSU_LDU_COUNT-1:0])) : 1'b0;
     assign slot_bits[i]     = slot_uop[i];
     assign slot_byp_bits[i] = {slot_lsubyp3[i], slot_wbbyp2[i], slot_wbbyp1[i], slot_rf_park[i],
                                slot_lsubyp2[i], slot_lsubyp1[i],
                                slot_spec_t1[i], slot_byp2[i], slot_byp1[i]};
     assign slot_fpc_bits[i] = {sf1, slot_fpw[i], slot_fp_cls[i]};
     assign slot_fw_bits[i]  = {slot_fw_ok[i], slot_uop[i].dest_preg[INT_W-1:0]};
+    assign slot_cn_bits[i]  = {slot_cn_rf_eff[i], scn_lsu};
+    if (HAS_FAST_Q && HAS_FPD_Q) begin : g_fm_both
+      assign slot_fm_bits[i] = {slot_fpc_bits[i], slot_fw_bits[i], slot_cn_bits[i]};
+    end else if (HAS_FPD_Q) begin : g_fm_fp
+      assign slot_fm_bits[i] = {slot_fpc_bits[i], slot_cn_bits[i]};
+    end else if (HAS_FAST_Q) begin : g_fm_int
+      assign slot_fm_bits[i] = {slot_fw_bits[i], slot_cn_bits[i]};
+    end else begin : g_fm_cn
+      assign slot_fm_bits[i] = slot_cn_bits[i];
+    end
+  end
+
+  // Q4_MOD4 Stage-A parallel 8:1 group pre-mux of 16-bit {fw_bits, cn_rf_eff, cn_lsu_bit}:
+  // runs in parallel with Stage B (overlap + pick8); early fm_p2_br folds into AOI221 p2_a3_n (ZERO extra depth!).
+  /* verilator lint_off UNUSEDSIGNAL */ // waiver: q4_sel_fm used only when IS_Q4_MOD4 == 1
+  logic [FMW-1:0] q4_sel_fm [NP];
+  /* verilator lint_on UNUSEDSIGNAL */
+  if (IS_Q4_MOD4) begin : g_q4_fm
+    logic [FMW-1:0] fm_p0_g [4], fm_p1_g [4], fm_p2_lo_g [4], fm_p2_hi_g [4];
+    logic [FMW-1:0] p0_a0_n, p0_a1_n, p1_a0_n, p1_a1_n;
+    logic [FMW-1:0] p2_a0_n, p2_a1_n, p2_a2_n, p2_a3_n, fm_p2_br;
+    for (genvar k = 0; k < 4; k++) begin : g_gk
+      logic [FMW-1:0] grp_m [8];
+      logic [FMW-1:0] t0_n [4], t1_n [4], t2l_n [4], t2h_n [4];
+      for (genvar b = 0; b < 8; b++) begin : g_gb
+        assign grp_m[b] = slot_fm_bits[4 * b + k];
+      end
+      for (genvar j = 0; j < 4; j++) begin : g_gj
+        assign t0_n[j]  = ~((grp_m[2*j]   & {FMW{q4_p0_goh[k][2*j]}}) |
+                            (grp_m[2*j+1] & {FMW{q4_p0_goh[k][2*j+1]}}));
+        assign t1_n[j]  = ~((grp_m[2*j]   & {FMW{q4_p1_goh[k][2*j]}}) |
+                            (grp_m[2*j+1] & {FMW{q4_p1_goh[k][2*j+1]}}));
+        assign t2l_n[j] = ~((grp_m[2*j]   & {FMW{q4_p2_lo_goh[k][2*j]}}) |
+                            (grp_m[2*j+1] & {FMW{q4_p2_lo_goh[k][2*j+1]}}));
+        assign t2h_n[j] = ~((grp_m[2*j]   & {FMW{q4_p2_hi_goh[k][2*j]}}) |
+                            (grp_m[2*j+1] & {FMW{q4_p2_hi_goh[k][2*j+1]}}));
+      end
+      assign fm_p0_g[k]    = ~(t0_n[0]  & t0_n[1]  & t0_n[2]  & t0_n[3]);
+      assign fm_p1_g[k]    = ~(t1_n[0]  & t1_n[1]  & t1_n[2]  & t1_n[3]);
+      assign fm_p2_lo_g[k] = ~(t2l_n[0] & t2l_n[1] & t2l_n[2] & t2l_n[3]);
+      assign fm_p2_hi_g[k] = ~(t2h_n[0] & t2h_n[1] & t2h_n[2] & t2h_n[3]);
+    end
+    assign p0_a0_n      = ~((fm_p0_g[0] & {FMW{q4_p0_gsel[0]}}) | (fm_p0_g[1] & {FMW{q4_p0_gsel[1]}}));
+    assign p0_a1_n      = ~((fm_p0_g[2] & {FMW{q4_p0_gsel[2]}}) | (fm_p0_g[3] & {FMW{q4_p0_gsel[3]}}));
+    assign q4_sel_fm[0] = ~(p0_a0_n & p0_a1_n);
+
+    assign p1_a0_n      = ~((fm_p1_g[0] & {FMW{q4_p1_gsel[0]}}) | (fm_p1_g[1] & {FMW{q4_p1_gsel[1]}}));
+    assign p1_a1_n      = ~((fm_p1_g[2] & {FMW{q4_p1_gsel[2]}}) | (fm_p1_g[3] & {FMW{q4_p1_gsel[3]}}));
+    assign q4_sel_fm[1] = ~(p1_a0_n & p1_a1_n);
+
+    if (AGE_EN) begin : g_q4_br_fm
+      // Balanced 4x8 AOI22->NAND4 -> AOI22->NAND4 tree for early q4_br_oh (finishes well before q4_pick8!)
+      logic [FMW-1:0] br_g [4];
+      logic [FMW-1:0] br_a0_n, br_a1_n;
+      for (genvar g = 0; g < 4; g++) begin : g_bg
+        logic [FMW-1:0] bt_n [4];
+        for (genvar j = 0; j < 4; j++) begin : g_bj
+          assign bt_n[j] = ~((slot_fm_bits[g*8 + 2*j]   & {FMW{q4_br_oh[g*8 + 2*j]}}) |
+                             (slot_fm_bits[g*8 + 2*j+1] & {FMW{q4_br_oh[g*8 + 2*j+1]}}));
+        end
+        assign br_g[g] = ~(bt_n[0] & bt_n[1] & bt_n[2] & bt_n[3]);
+      end
+      assign br_a0_n  = ~(br_g[0] | br_g[1]);
+      assign br_a1_n  = ~(br_g[2] | br_g[3]);
+      assign fm_p2_br = ~(br_a0_n & br_a1_n);
+    end else begin : g_q4_nobr_fm
+      assign fm_p2_br = '0;
+    end
+
+    // q4_pick8 == 0 when q4_br_v == 1; folding early fm_p2_br into AOI221 p2_a3_n saves 2 lv on Port 2!
+    assign p2_a0_n      = ~((fm_p2_lo_g[0] & {FMW{q4_pick8[0]}}) | (fm_p2_lo_g[1] & {FMW{q4_pick8[1]}}));
+    assign p2_a1_n      = ~((fm_p2_lo_g[2] & {FMW{q4_pick8[2]}}) | (fm_p2_lo_g[3] & {FMW{q4_pick8[3]}}));
+    assign p2_a2_n      = ~((fm_p2_hi_g[0] & {FMW{q4_pick8[4]}}) | (fm_p2_hi_g[1] & {FMW{q4_pick8[5]}}));
+    assign p2_a3_n      = ~((fm_p2_hi_g[2] & {FMW{q4_pick8[6]}}) | (fm_p2_hi_g[3] & {FMW{q4_pick8[7]}}) | fm_p2_br);
+    assign q4_sel_fm[2] = ~(p2_a0_n & p2_a1_n & p2_a2_n & p2_a3_n);
+  end else begin : g_no_q4_fm
+    for (genvar p = 0; p < NP; p++) begin : g_z
+      assign q4_sel_fm[p] = '0;
+    end
   end
 
   logic [SIZE-1:0] granted_by_port [NP];
   for (genvar p = 0; p < NP; p++) begin : g_port
     localparam int PP = iq_port(QID, p);
-    logic [UW-1:0]   sel_bits;
-    logic [BYPW-1:0] sel_byp;
-    isu_uop_t        sel_uop;
-    logic            port_cn;
+    logic [UW-1:0]      sel_bits;
+    logic [BYPW-1:0]    sel_byp;
+    logic [CNW-1:0]     sel_cn;
+    logic               port_cn_lsu_bit;
+    logic [ALU_NUM-1:0] port_cn_rf;
+    isu_uop_t           sel_uop;
+    logic               port_cn;
     ttg_onehot_mux #(.N(SIZE), .W(UW))   u_read     (.sel(sel_onehot[p]), .data(slot_bits),     .out(sel_bits));
     ttg_onehot_mux #(.N(SIZE), .W(BYPW)) u_read_byp (.sel(sel_onehot[p]), .data(slot_byp_bits), .out(sel_byp));
-    if (HAS_FAST_Q) begin : g_rdfw
-      logic [FWW-1:0] sel_fw;
-      ttg_onehot_mux #(.N(SIZE), .W(FWW)) u_read_fw (.sel(sel_onehot[p]), .data(slot_fw_bits), .out(sel_fw));
-      assign grant_fw_ok[p]   = sel_fw[INT_W];
-      assign grant_fw_preg[p] = sel_fw[INT_W-1:0];
-    end else begin : g_nordfw
-      assign grant_fw_ok[p]   = 1'b0;
-      assign grant_fw_preg[p] = '0;
+    if (IS_Q4_MOD4) begin : g_q4_out
+      assign sel_cn = q4_sel_fm[p][CNW-1:0];
+      if (HAS_FAST_Q) begin : g_q4_fw
+        assign grant_fw_ok[p]   = q4_sel_fm[p][FW_OFF + INT_W];
+        assign grant_fw_preg[p] = q4_sel_fm[p][FW_OFF +: INT_W];
+      end else begin : g_q4_nofw
+        assign grant_fw_ok[p]   = 1'b0;
+        assign grant_fw_preg[p] = '0;
+      end
+    end else begin : g_std_out
+      ttg_onehot_mux #(.N(SIZE), .W(CNW)) u_read_cn (.sel(sel_onehot[p]), .data(slot_cn_bits), .out(sel_cn));
+      if (HAS_FAST_Q) begin : g_rdfw
+        logic [FWW-1:0] sel_fw;
+        ttg_onehot_mux #(.N(SIZE), .W(FWW)) u_read_fw (.sel(sel_onehot[p]), .data(slot_fw_bits), .out(sel_fw));
+        assign grant_fw_ok[p]   = sel_fw[INT_W];
+        assign grant_fw_preg[p] = sel_fw[INT_W-1:0];
+      end else begin : g_nordfw
+        assign grant_fw_ok[p]   = 1'b0;
+        assign grant_fw_preg[p] = '0;
+      end
     end
+    assign port_cn_lsu_bit = sel_cn[0];
+    assign port_cn_rf      = sel_cn[1 +: ALU_NUM];
     if (HAS_FPD_Q) begin : g_rdfp
-      logic [FPCW-1:0] sel_fpc;
-      ttg_onehot_mux #(.N(SIZE), .W(FPCW)) u_read_fpc (.sel(sel_onehot[p]), .data(slot_fpc_bits), .out(sel_fpc));
-      assign grant_fp_f1[p]    = sel_fpc[WB_NCLS + 1];
-      assign grant_fpw[p]      = sel_fpc[WB_NCLS];
-      assign grant_fp_cls1h[p] = sel_fpc[WB_NCLS-1:0];
+      if (IS_Q4_MOD4) begin : g_q4_fpc
+        assign grant_fp_f1[p]    = q4_sel_fm[p][FPC_OFF + WB_NCLS + 1];
+        assign grant_fpw[p]      = q4_sel_fm[p][FPC_OFF + WB_NCLS];
+        assign grant_fp_cls1h[p] = q4_sel_fm[p][FPC_OFF +: WB_NCLS];
+      end else begin : g_std_fpc
+        logic [FPCW-1:0] sel_fpc;
+        ttg_onehot_mux #(.N(SIZE), .W(FPCW)) u_read_fpc (.sel(sel_onehot[p]), .data(slot_fpc_bits), .out(sel_fpc));
+        assign grant_fp_f1[p]    = sel_fpc[WB_NCLS + 1];
+        assign grant_fpw[p]      = sel_fpc[WB_NCLS];
+        assign grant_fp_cls1h[p] = sel_fpc[WB_NCLS-1:0];
+      end
     end else begin : g_nordfp
       assign grant_fp_f1[p]    = 1'b1;
       assign grant_fpw[p]      = 1'b0;
@@ -415,10 +549,35 @@ module isu_iq
     assign grant_src1_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 3];
     assign grant_src2_wbbyp[p]  = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 4];
     assign grant_src3_lsubyp[p] = sel_byp[2*ALU_NUM + LSU_LDU_COUNT + 5];
-    assign port_cn            = HAS_CANCEL ? (|(sel_onehot[p] & slot_cn)) : 1'b0;
+    // 1-bit pre-folded LSU cancel + 2-gate ALU RF cancel applied to pre-muxed pure-FF per-port cancel mask
+    assign port_cn            = HAS_CANCEL
+                                ? (port_cn_lsu_bit || (|(port_cn_rf & alu_rf_cancel)))
+                                : 1'b0;
     assign cand_valid[p]      = sel_valid[p] && !issue_block && !port_cn;
     assign grant_valid[p]     = cand_valid[p] && gate_ok[p];
     assign granted_by_port[p] = sel_onehot[p] & {SIZE{grant_valid[p]}};
+`ifndef SYNTHESIS
+    logic            ref_port_cn;
+    logic [FWW-1:0]  ref_sel_fw;
+    logic [FPCW-1:0] ref_sel_fpc;
+    assign ref_port_cn = HAS_CANCEL ? (|(sel_onehot[p] & slot_cn)) : 1'b0;
+    ttg_onehot_mux #(.N(SIZE), .W(FWW))  u_ref_fw  (.sel(sel_onehot[p]), .data(slot_fw_bits),  .out(ref_sel_fw));
+    ttg_onehot_mux #(.N(SIZE), .W(FPCW)) u_ref_fpc (.sel(sel_onehot[p]), .data(slot_fpc_bits), .out(ref_sel_fpc));
+    always_ff @(posedge clk) if (rst_n && sel_valid[p]) begin
+      assert (port_cn === ref_port_cn)
+        else $error("isu_iq QID=%0d p=%0d: pre-masked port_cn=%0b != ref=%0b", QID, p, port_cn, ref_port_cn);
+      if (HAS_FAST_Q) begin
+        assert ({grant_fw_ok[p], grant_fw_preg[p]} === ref_sel_fw)
+          else $error("isu_iq QID=%0d p=%0d: Q4 pre-mux fw=%h != ref=%h",
+                      QID, p, {grant_fw_ok[p], grant_fw_preg[p]}, ref_sel_fw);
+      end
+      if (HAS_FPD_Q) begin
+        assert ({grant_fp_f1[p], grant_fpw[p], grant_fp_cls1h[p]} === ref_sel_fpc)
+          else $error("isu_iq QID=%0d p=%0d: Q4 pre-mux fpc=%h != ref=%h",
+                      QID, p, {grant_fp_f1[p], grant_fpw[p], grant_fp_cls1h[p]}, ref_sel_fpc);
+      end
+    end
+`endif
   end
 
   // Ref: IssueQueue::commit_issue
@@ -439,9 +598,15 @@ module isu_iq
   endfunction
   function automatic logic enq_fp_slow(input logic [PRF_IDX_WIDTH-1:0] preg);
     logic [PRF_IDX_WIDTH-1:0] idx;
+    logic                     hit;
     idx = preg - PRF_IDX_WIDTH'(FP_TAG_BASE);
-    return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)) ? woken_slow_fp[idx[FP_W-1:0]] :
-        1'b0;
+    hit = ((preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (idx < PRF_IDX_WIDTH'(FP_TAGS)))
+          ? woken_slow_fp[idx[FP_W-1:0]] : 1'b0;
+    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++)
+      hit = hit || (prf_aw_fp_v[k] && (prf_aw_preg_lo[k] == preg[INT_W-1:0]));
+    for (int k = 0; k < 2; k++)
+      hit = hit || (wbp_fp_v[k] && (wbp_preg_lo[k] == preg[INT_W-1:0]));
+    return (preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && hit;
   endfunction
   function automatic logic enq_lsu_cancel(input logic [PRF_IDX_WIDTH-1:0] preg);
     logic hit;
@@ -762,6 +927,8 @@ module isu_iq
     .woken_slow_int(woken_slow_int), .woken_slow_fp(woken_slow_fp),
     .lsu_l1_int_v(lsu_l1_int_v), .lsu_l1_fp_v(lsu_l1_fp_v),
     .lsu_l2_int_v(lsu_l2_int_v), .lsu_l2_fp_v(lsu_l2_fp_v),
+    .prf_aw_int_v(prf_aw_int_v), .prf_aw_fp_v(prf_aw_fp_v), .prf_aw_preg_lo(prf_aw_preg_lo),
+    .wbp_int_v(wbp_int_v), .wbp_fp_v(wbp_fp_v), .wbp_preg_lo(wbp_preg_lo),
     .wb_slow_valid(wb_slow_valid), .wb_slow_preg(wb_slow_preg),
     .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
     .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
@@ -769,12 +936,13 @@ module isu_iq
     .fast_valid(fast_valid), .fast_preg(fast_preg),
     .cancel_valid(cancel_valid), .cancel_preg(cancel_preg),
     .fast_cancel_raw(fast_cancel_raw),
+    .fast_spec_lsu_mask(fast_spec_lsu_mask), .fast_spec_rf_en(fast_spec_rf_en),
     .fast_cancel_valid_chk(fast_cancel_valid_chk), .fast_cancel_preg_chk(fast_cancel_preg_chk),
     .rf_cn_mask(rf_cn_mask), .granted_by_port(granted_by_port),
     .issue_clear(granted_slot), .flush_all(flush_all), .flush_br(flush_br),
     .flush_rob_idx(flush_rob_idx), .flush_rob_flag(flush_rob_flag),
     .slot_valid(slot_valid), .slot_rr_ret(slot_rr_ret), .slot_surv_br(slot_surv_br), .slot_ready(slot_ready),
-    .slot_cn(slot_cn),
+    .slot_cn(slot_cn), .slot_cn_lsu_eff(slot_cn_lsu_eff), .slot_cn_rf_eff(slot_cn_rf_eff),
     .slot_uop(slot_uop),
     .slot_byp1(slot_byp1), .slot_byp2(slot_byp2),
     .slot_lsubyp1(slot_lsubyp1), .slot_lsubyp2(slot_lsubyp2), .slot_lsubyp3(slot_lsubyp3),
@@ -887,6 +1055,27 @@ module isu_iq
       ((sel_onehot[0] & sel_onehot[1]) == '0) &&
       ((sel_onehot[0] & sel_onehot[2]) == '0) &&
       ((sel_onehot[1] & sel_onehot[2]) == '0));
+    assert property (@(posedge clk) disable iff (!rst_n)
+      q4_br_v |-> (q4_pick8 == '0));
+  end
+  // v4a_2p2_lsu2 2+2 INT bank half-binding contract: IQ_INT0 -> banks {0,1}, IQ_INT1 -> banks {2,3}
+  if (QID == IQ_INT0) begin : g_v4a_int0_bank_chk
+    for (genvar w = 0; w < DW; w++) begin : g_w
+      assert property (@(posedge clk) disable iff (!rst_n)
+        (enq_valid[w] && enq_uop[w].dest_en && !enq_uop[w].dest_fp && (enq_uop[w].dest_preg != '0))
+          |-> (enq_uop[w].dest_preg[1] == 1'b0))
+        else $error("isu_iq IQ_INT0: v4a_2p2_lsu2 bank violation dest_preg=%0d (bank=%0d)",
+                    enq_uop[w].dest_preg, enq_uop[w].dest_preg[1:0]);
+    end
+  end
+  if (QID == IQ_INT1) begin : g_v4a_int1_bank_chk
+    for (genvar w = 0; w < DW; w++) begin : g_w
+      assert property (@(posedge clk) disable iff (!rst_n)
+        (enq_valid[w] && enq_uop[w].dest_en && !enq_uop[w].dest_fp && (enq_uop[w].dest_preg != '0))
+          |-> (enq_uop[w].dest_preg[1] == 1'b1))
+        else $error("isu_iq IQ_INT1: v4a_2p2_lsu2 bank violation dest_preg=%0d (bank=%0d)",
+                    enq_uop[w].dest_preg, enq_uop[w].dest_preg[1:0]);
+    end
   end
   if (HAS_PE) begin : g_pe_sva
     for (genvar i = 0; i < SIZE; i++) begin : g_si

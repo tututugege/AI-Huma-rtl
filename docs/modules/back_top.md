@@ -13,7 +13,13 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 > - `back_top.sv` 将 `u_prf` 的 `lsu_byp_{valid,dest_preg,result,is_w,is_h}` 改接 `u_lsu` 新导出的纯 FF 直连 L3 旁路 `lsu2prf_byp_*`（`wbw_busy & wbw_dest_en` / `wbw_dest` / `wbw_data` / `wbw_isw` / `wbw_ish`），彻底绕开 32 级 `lp_wb` 与 `s3_fail`；同时通过 `u_prf`（`USE_SEP_WB_BOX=1`）的 `lsu_wb_is_w` / `lsu_wb_is_h` 继续由 `lsu2exe_wb_uop_is_{w,h}` 驱动 WB 级 `ld_box_{w,h}_q` 触发器（覆盖 WBP 浮点 load），原 `lsu2exe_wb_*` 仅送 `u_exu → prf_wb_pipe` 触发器；
 > - 新增双向 `ifndef SYNTHESIS` SVA 逐拍校验：对全部有效非取消 RR 读源，凡命中 `lsu2exe_wb_*` 必同拍命中 `lsu2prf_byp_*` 且数据/装箱标志位等（零 WBP/SC/AMO 漏旁路），凡命中 `lsu2prf_byp_*` 必同拍命中 `lsu2exe_wb_*` 且位等（零 `s3_fail` 假旁路）；对外端口零改动；
 > - **验证结果（2026-12-29）**：SMIC 12nm Tier 1（Yosys+PrimeTime CCS `lsu_byp_seam`）`lsu → prf_bypass → exu_rdata_q` 由 `42 lv / 1.02 ns`（晚到 `s3_fail` 时 `43–45 lv / 1.30 ns`）降至 **`15 lv (14 logic) / 0.69 ns`**（`u_l3`/`s3_fail` 彻底退出关键路径，`-28 lv / -0.61 ns`）；`fm_gate` **92/92 PASS（0 周期差，双向 SVA 0 触发）**。
->
+
+> **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2` 纯 FF `exu_f2i_due_{now,next}_bank[3:0]` 连线）**：
+> - `fp_pipe_unit.sv` 新增 `due_now_f2i` / `due_next_f2i`、`exu_ctrl.sv` 新增 `exu2fu_fp_occ_int[N_FPU]`、`exu.sv` 汇总 Port 15 `FMISC`（唯一 F2I 单元）的纯 FF 4-bit 写 bank 到期掩码 `exu_f2i_due_now_bank[3:0]` 与 `exu_f2i_due_next_bank[3:0]`（附 `$onehot0` SVA），经 `back_top.sv` 直连至 `u_lsu`（`lsu.sv → lp_core.sv`）以实现 INT 写 bank `LSU + F2I ≤ 2W/bank` 共享限流；对外顶层端口零改动。
+
+> **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`iss_rr_reg` 移除死 `ttg_rob_younger` 与保持 mux 门控）**：
+> - **根因**：`u_isu` 内 `isu.sv:125` 已强制 `issue_block = rob_bcast_flush || dec_bcast_mispred` 使 `iss_valid[p]` 在 `flush || mispred` 时恒为 `0`，故 `iss_rr_reg.sv` 入口 `valid_d` 上的 `ttg_rob_younger` 及 `bank_oh_d`/`pair_eq_d` 上的 `valid_d ? ... : ..._q` 保持多路器均为死逻辑，徒增 `u_isu → u_iss_rr` 跨接缝 ~8 级；
+> - **改动（严格 0-cycle、0 外部端口变化）**：① `iss_rr_reg.sv` 将 `valid_d` 简化为直通 `iss_valid`（保留 `rr_live` 上对已锁存 `uop_q` 的 `flush`/`mispred` 截杀，并附 `ifndef SYNTHESIS` SVA 断言 `!((flush || mispred) && (|iss_valid))`）；② 移除 `bank_oh_d` 与 `pair_eq_d` 上无用的 `valid_d ? ... : ..._q` 保持门控（无效时 `rf_req_valid_q == 0` 屏蔽全部下游读取），将 `iss_rr_reg` 入口至 FF 深度压至 ≤4 级（`valid_d` 0 级、`rf_req_valid_d` 末级单 AND2 接入 `iss_valid`）。
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 顶层连线，叠加 Wave 9 `T3`）**：保留 Wave 9 `T3` 正向 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`；`back_top.sv` 由纯 FF CSR 生成 `eff_asid = ((csr_status_privilege != 2'd3) && (csr_status_satp[63:60] == 4'd8)) ? csr_status_satp[59:44] : 16'd0` 接入 `u_lsu`，并随 `dtlb2dc_ok[NLD]` / `dtlb2dc_pa[NLD]` / `dtlb2dc_eff_asid`、`lsu2dcache_load_ports_{pa_known,utag[14:0],utag_v,utag_byp}`、`lsu2dcache_store_ports_{utag[14:0],utag_v}`、`dcache2lsu_s3_resps_{valid,req_id,replay,verify_fail,utag_misp}`、`dcache2lsu_wb_fwd_*` 与 `pf_xans_{utag[14:0],utag_v}` 贯通至 `core_top` / `core_tile`（移除旧 C1 `lsu2dcache_load_ports_tlb_ok` 与 C2 `utag_misp`）。
 >
 > **2026-12-28 `rtl/w10-prf-rr`（Wave 10 Track 3：`iss_rr_reg` 补全口 4/5 `pair_eq_q[1:0]` 预寄存，严格 0-cycle）**：

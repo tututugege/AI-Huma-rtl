@@ -8,7 +8,10 @@ module lp_ldq
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import memcpu_pkg::REPLAY_HIT;
-(
+#(
+  parameter bit INT_WB_CAP2 = 1'b0,
+  localparam int WBP_NCLS   = INT_WB_CAP2 ? (FPRF_WR_BANK_NUM + PRF_BANK_NUM + 1) : (FPRF_WR_BANK_NUM + 1)
+) (
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -91,7 +94,7 @@ module lp_ldq
   output logic [LQ-1:0]       rpw_st,
   output logic [LQ-1:0]       wb3_st,
   output logic [LQ-1:0]       wbp_st,
-  output logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls_o,
+  output logic [WBP_NCLS-1:0][LQ-1:0] wbp_cls_o,
   output logic [LQ-1:0]       kill_cur,
   output logic [LQ-1:0]       rdy9,
   output logic                mi_v,
@@ -332,9 +335,9 @@ module lp_ldq
     logic [RAWQW-1:0]     sp_rawq_slot;
     lp_agu_ld_t           ag_s_e;
     lp_ldmeta_t           ag_m_e;
-    logic [FPRF_WR_BANK_NUM:0] ent_wbp_cls;
+    logic [WBP_NCLS-1:0] ent_wbp_cls;
 
-    for (genvar c = 0; c <= FPRF_WR_BANK_NUM; c++) begin : g_cls_map
+    for (genvar c = 0; c < WBP_NCLS; c++) begin : g_cls_map
       assign wbp_cls_o[c][e] = ent_wbp_cls[c];
     end
 
@@ -401,7 +404,7 @@ module lp_ldq
                   e, pl2b_hit_oh, pl12_hit_oh, rs_hit_oh, wbf_hit_oh);
 `endif
 
-    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1), .PRE_MATCHED_EP(1'b1)) u_ent (
+    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1), .PRE_MATCHED_EP(1'b1), .INT_WB_CAP2(INT_WB_CAP2)) u_ent (
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),

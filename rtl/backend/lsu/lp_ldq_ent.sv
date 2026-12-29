@@ -12,7 +12,9 @@ module lp_ldq_ent
   import memcpu_pkg::replay_wait;
 #(
   parameter bit USE_PRE_L2B_WBP = 1'b0,
-  parameter bit PRE_MATCHED_EP  = 1'b0
+  parameter bit PRE_MATCHED_EP  = 1'b0,
+  parameter bit INT_WB_CAP2     = 1'b0,
+  localparam int WBP_NCLS       = INT_WB_CAP2 ? (FPRF_WR_BANK_NUM + PRF_BANK_NUM + 1) : (FPRF_WR_BANK_NUM + 1)
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -115,7 +117,7 @@ module lp_ldq_ent
   // state
   output lp_ldq_t             q_o,
   output logic                empty_w,
-  output logic [FPRF_WR_BANK_NUM:0] wbp_cls_o      // W10-T2: pre-registered 5b onehot0 WBP class [0..3]=FP_b, [4]=INT
+  output logic [WBP_NCLS-1:0] wbp_cls_o            // W10-T2 / v4a: pre-registered onehot0 WBP class
 );
 
   if (!USE_PRE_L2B_WBP) begin : g_unused_l2b_wbp
@@ -163,7 +165,7 @@ module lp_ldq_ent
   logic [11:0]         off_q;     // shared page offset: vaddr[11:0] == paddr[11:0]
   logic                pa_ovf_q;  // 1 when BARE-mode va_hi_nz clamped paddr to PA_BITS'(32'h7fff_ffff) (mmio=1)
   logic                is_empty_q, is_wb_q, is_rdy_q;
-  logic [FPRF_WR_BANK_NUM:0] wbp_cls_q;
+  logic [WBP_NCLS-1:0] wbp_cls_q;
 
   logic [XLEN_BITS-1:0] ent_vaddr;
   logic [PA_BITS-1:0]   ent_paddr;
@@ -442,11 +444,11 @@ module lp_ldq_ent
 
   // ---- Track B: Parallel pure-FF st_q partition for st_d + direct boolean is_empty_d / is_wb_d / is_rdy_d ----
   // Severs false leaks from u_cam, dcl_req_id (rs_ok), and ret_pfx into is_empty_q / wbp_cls_q / is_rdy_q!
-  lp_ld_st_t                 st_d;
-  logic                      is_empty_d, is_wb_d, is_rdy_d, cur_is_fp;
-  logic [FPRF_WR_BANK_NUM:0] wbp_cls_d;
-  assign cur_is_fp = !f_q.pf && !f_q.ma && (f_q.dest_preg >= PRFW'(FP_TAG_BASE));
-
+  lp_ld_st_t           st_d;
+  logic                is_empty_d, is_wb_d, is_rdy_d, cur_is_fp, cur_is_int;
+  logic [WBP_NCLS-1:0] wbp_cls_d;
+  assign cur_is_fp  = !f_q.pf && !f_q.ma && (f_q.dest_preg >= PRFW'(FP_TAG_BASE));
+  assign cur_is_int = !f_q.pf && !f_q.ma && (f_q.dest_preg != PRFW'(0)) && (f_q.dest_preg < PRFW'(PRF_NUM));
   always_comb begin
     logic dcw_rs_block;
     dcw_rs_block = rs_v && rs_ep_ok && (!rs_hit || !rs_busy);
@@ -505,8 +507,13 @@ module lp_ldq_ent
     // On is_wb_d == 1, ag_we == 0 and tl_pf == 0 and tl_ma == 0 (guarded by SVA below -> 0 impact on DTLB!)
     wbp_cls_d = '0;
     if (is_wb_d) begin
-      if (cur_is_fp) wbp_cls_d[{1'b0, f_q.dest_preg[1:0]}] = 1'b1;
-      else           wbp_cls_d[FPRF_WR_BANK_NUM]           = 1'b1;
+      if (cur_is_fp) begin
+        wbp_cls_d[int'(f_q.dest_preg[1:0])] = 1'b1;
+      end else if (INT_WB_CAP2 && cur_is_int) begin
+        wbp_cls_d[FPRF_WR_BANK_NUM + int'(f_q.dest_preg[1:0])] = 1'b1;
+      end else begin
+        wbp_cls_d[WBP_NCLS - 1] = 1'b1;
+      end
     end
   end
   assign wbp_cls_o = wbp_cls_q;
@@ -548,14 +555,29 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     (st_d == LS_WBP) |-> (!ag_we && (!tl_pf || f_q.pf) && (!tl_ma || f_q.ma)))
     else $error("[lp_ldq_ent] W10-T2 st_d==LS_WBP collided with ag_we/new tl_pf/new tl_ma");
-  assert property (@(posedge clk) disable iff (!rst_n)
-    wbp_cls_q == {is_wb_q && !cur_is_fp,
-                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd3),
-                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd2),
-                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd1),
-                  is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd0)})
-    else $error("[lp_ldq_ent] W10-T2 wbp_cls_q=%b mismatch (is_wb=%b fp=%b bank=%0d)",
-                wbp_cls_q, is_wb_q, cur_is_fp, f_q.dest_preg[1:0]);
+  if (INT_WB_CAP2) begin : g_wbp_cls_sva9
+    assert property (@(posedge clk) disable iff (!rst_n)
+      wbp_cls_q == {is_wb_q && !cur_is_fp && !cur_is_int,
+                    is_wb_q && cur_is_int && (f_q.dest_preg[1:0] == 2'd3),
+                    is_wb_q && cur_is_int && (f_q.dest_preg[1:0] == 2'd2),
+                    is_wb_q && cur_is_int && (f_q.dest_preg[1:0] == 2'd1),
+                    is_wb_q && cur_is_int && (f_q.dest_preg[1:0] == 2'd0),
+                    is_wb_q && cur_is_fp  && (f_q.dest_preg[1:0] == 2'd3),
+                    is_wb_q && cur_is_fp  && (f_q.dest_preg[1:0] == 2'd2),
+                    is_wb_q && cur_is_fp  && (f_q.dest_preg[1:0] == 2'd1),
+                    is_wb_q && cur_is_fp  && (f_q.dest_preg[1:0] == 2'd0)})
+      else $error("[lp_ldq_ent] v4a wbp_cls_q=%b mismatch (is_wb=%b fp=%b int=%b bank=%0d)",
+                  wbp_cls_q, is_wb_q, cur_is_fp, cur_is_int, f_q.dest_preg[1:0]);
+  end else begin : g_wbp_cls_sva5
+    assert property (@(posedge clk) disable iff (!rst_n)
+      wbp_cls_q == {is_wb_q && !cur_is_fp,
+                    is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd3),
+                    is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd2),
+                    is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd1),
+                    is_wb_q && cur_is_fp && (f_q.dest_preg[1:0] == 2'd0)})
+      else $error("[lp_ldq_ent] W10-T2 wbp_cls_q=%b mismatch (is_wb=%b fp=%b bank=%0d)",
+                  wbp_cls_q, is_wb_q, cur_is_fp, f_q.dest_preg[1:0]);
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
     USE_PRE_L2B_WBP |-> (((l2b_wbp && (st_q == LS_PIPE)) == (l2_ok && l2_is_b && (l2_dec.act == L2_WBP))) &&
                          ((l2a_ma_wbp && (st_q == LS_PIPE)) == (l2_ok && !l2_is_b && (l2_dec.act == L2_WBP))) &&

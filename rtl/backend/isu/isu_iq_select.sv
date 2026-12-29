@@ -32,8 +32,39 @@ module isu_iq_select
   input  logic [SIZE-1:0] ld_head_hit,          // slot_uop[i].rob_idx == head_incomplete_rob_idx
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [SIZE-1:0] sel_onehot [NP],      // slot chosen by each port (all zero when none)
-  output logic [NP-1:0]   sel_valid             // port found a slot
+  output logic [NP-1:0]   sel_valid,            // port found a slot
+  // Q4_MOD4 Stage-A group one-hots & Stage-B picks exported for parallel 19-bit fast-wake/cancel pre-mux in isu_iq
+  output logic [7:0]      q4_p0_goh    [4],
+  output logic [7:0]      q4_p1_goh    [4],
+  output logic [7:0]      q4_p2_lo_goh [4],
+  output logic [7:0]      q4_p2_hi_goh [4],
+  output logic [3:0]      q4_p0_gsel,
+  output logic [3:0]      q4_p1_gsel,
+  output logic [7:0]      q4_pick8,
+  output logic            q4_br_v,
+  output logic [SIZE-1:0] q4_br_oh
 );
+
+  // Flat 2-gate 8-bit priority encoder (NOR4 + AND3) replacing 4-gate Kogge-Stone in Q4_MOD4 Stage A & pick8
+  function automatic logic [7:0] first_set8_oh(input logic [7:0] r);
+    logic [7:0] oh;
+    logic       z01, z02, z03, z4, z45, z46;
+    z01 = ~(r[0] | r[1]);
+    z02 = ~(r[0] | r[1] | r[2]);
+    z03 = ~(r[0] | r[1] | r[2] | r[3]);
+    z4  = ~r[4];
+    z45 = ~(r[4] | r[5]);
+    z46 = ~(r[4] | r[5] | r[6]);
+    oh[0] = r[0];
+    oh[1] = r[1] & ~r[0];
+    oh[2] = r[2] & z01;
+    oh[3] = r[3] & z02;
+    oh[4] = r[4] & z03;
+    oh[5] = r[5] & z03 & z4;
+    oh[6] = r[6] & z03 & z45;
+    oh[7] = r[7] & z03 & z46;
+    return oh;
+  endfunction
 
   if ((QID == IQ_LD0 || QID == IQ_LD1 || QID == IQ_STA) && AGE_EN && NP == 2) begin : g_mem_split
     localparam bit IS_LD_BANK = (QID == IQ_LD0) || (QID == IQ_LD1);
@@ -83,6 +114,17 @@ module isu_iq_select
     logic unused_mem;
     assign unused_mem = (^port_ok[1]) ^ h_v_unused;
     /* verilator lint_on UNUSEDSIGNAL */
+    for (genvar k = 0; k < 4; k++) begin : g_q4z
+      assign q4_p0_goh[k]    = '0;
+      assign q4_p1_goh[k]    = '0;
+      assign q4_p2_lo_goh[k] = '0;
+      assign q4_p2_hi_goh[k] = '0;
+    end
+    assign q4_p0_gsel = '0;
+    assign q4_p1_gsel = '0;
+    assign q4_pick8   = '0;
+    assign q4_br_v    = 1'b0;
+    assign q4_br_oh   = '0;
   end else if (QID == IQ_STD && NP == 2) begin : g_std_dual
     // IQ_STD(24): pure parallel dual-ended select (p0 = low->high, p1 = high->low)
     logic [SIZE-1:0] cand0, cand1, cand1_rev;
@@ -103,6 +145,17 @@ module isu_iq_select
     assign sel_valid[0]  = v0;
     assign sel_onehot[1] = same_slot ? '0 : oh1;
     assign sel_valid[1]  = v1 && !same_slot;
+    for (genvar k = 0; k < 4; k++) begin : g_q4z
+      assign q4_p0_goh[k]    = '0;
+      assign q4_p1_goh[k]    = '0;
+      assign q4_p2_lo_goh[k] = '0;
+      assign q4_p2_hi_goh[k] = '0;
+    end
+    assign q4_p0_gsel = '0;
+    assign q4_p1_gsel = '0;
+    assign q4_pick8   = '0;
+    assign q4_br_v    = 1'b0;
+    assign q4_br_oh   = '0;
   end else if ((QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && NP == 3 && SIZE == 32) begin : g_q4_mod4
     // Stateless Q4_MOD4: partition 32 slots into 4 mod-4 interleaved 8-bit groups G_k = {4*b + k : b=0..7}.
     //   Stage A (parallel 8-bit first_set): per-group p0_lo, p1_hi, p2_lo, p2_hi + 4-bit p0_gsel/p1_gsel.
@@ -139,10 +192,14 @@ module isu_iq_select
         assign p1_goh[k][b]    = p1_goh_rev[k][7 - b];
         assign p2_hi_goh[k][b] = p2_hi_goh_rev[k][7 - b];
       end
-      ttg_first_set #(.N(8)) u_p0_g    (.req(c0_g[k]),    .onehot(p0_goh[k]),        .any(p0_gv[k]));
-      ttg_first_set #(.N(8)) u_p1_g    (.req(c1_grev[k]), .onehot(p1_goh_rev[k]),    .any(p1_gv[k]));
-      ttg_first_set #(.N(8)) u_p2_lo_g (.req(c2_g[k]),    .onehot(p2_lo_goh[k]),     .any(p2_gv[k]));
-      ttg_first_set #(.N(8)) u_p2_hi_g (.req(c2_grev[k]), .onehot(p2_hi_goh_rev[k]), .any(p2_gv_hi_unused[k]));
+      assign p0_goh[k]        = first_set8_oh(c0_g[k]);
+      assign p0_gv[k]         = |c0_g[k];
+      assign p1_goh_rev[k]    = first_set8_oh(c1_grev[k]);
+      assign p1_gv[k]         = |c1_grev[k];
+      assign p2_lo_goh[k]     = first_set8_oh(c2_g[k]);
+      assign p2_gv[k]         = |c2_g[k];
+      assign p2_hi_goh_rev[k] = first_set8_oh(c2_grev[k]);
+      assign p2_gv_hi_unused[k] = 1'b0;
       assign p1_gv_rev[k] = p1_gv[3 - k];
       assign p1_gsel[k]   = p1_gsel_rev[3 - k];
     end
@@ -151,11 +208,18 @@ module isu_iq_select
     ttg_first_set #(.N(4)) u_p1_gsel (.req(p1_gv_rev), .onehot(p1_gsel_rev), .any(p1_v));
 
     for (genvar k = 0; k < 4; k++) begin : g_ov
+      logic [3:0] l0_n, l1_n, h0_n, h1_n;
+      for (genvar j = 0; j < 4; j++) begin : g_eq
+        assign l0_n[j] = ~((p2_lo_goh[k][2*j] & p0_goh[k][2*j]) | (p2_lo_goh[k][2*j+1] & p0_goh[k][2*j+1]));
+        assign l1_n[j] = ~((p2_lo_goh[k][2*j] & p1_goh[k][2*j]) | (p2_lo_goh[k][2*j+1] & p1_goh[k][2*j+1]));
+        assign h0_n[j] = ~((p2_hi_goh[k][2*j] & p0_goh[k][2*j]) | (p2_hi_goh[k][2*j+1] & p0_goh[k][2*j+1]));
+        assign h1_n[j] = ~((p2_hi_goh[k][2*j] & p1_goh[k][2*j]) | (p2_hi_goh[k][2*j+1] & p1_goh[k][2*j+1]));
+      end
       assign g_same01[k] = p0_gsel[k] && p1_gsel[k] && (|(p0_goh[k] & p1_goh[k]));
-      assign lo_eq0[k]   = |(p2_lo_goh[k] & p0_goh[k]);
-      assign lo_eq1[k]   = |(p2_lo_goh[k] & p1_goh[k]);
-      assign hi_eq0[k]   = |(p2_hi_goh[k] & p0_goh[k]);
-      assign hi_eq1[k]   = |(p2_hi_goh[k] & p1_goh[k]);
+      assign lo_eq0[k]   = ~(&l0_n);
+      assign lo_eq1[k]   = ~(&l1_n);
+      assign hi_eq0[k]   = ~(&h0_n);
+      assign hi_eq1[k]   = ~(&h1_n);
       // Note: when same_slot==1, p1_raw == p0 so lo_eq1/hi_eq1 is strictly implied by lo_eq0/hi_eq0;
       // omitting !same_slot keeps p2 completely off the same_slot chain.
       assign lo_free[k]  = p2_gv[k] && !(p0_gsel[k] && lo_eq0[k]) && !(p1_gsel[k] && lo_eq1[k]);
@@ -163,33 +227,46 @@ module isu_iq_select
     end
     assign same_slot = |g_same01;
 
-    assign free8 = {hi_free, lo_free};
-    ttg_first_set #(.N(8)) u_p2_pick8 (.req(free8), .onehot(pick8), .any(alu2_v));
+    logic        br_v_eff;
+    logic [31:0] br_oh_eff;
+    if (AGE_EN && HAS_BR) begin : g_p2_br_pre
+      logic [31:0] br_cand;
+      assign br_cand = cand2 & br_mask;
+      for (genvar i = 0; i < 32; i++) begin : g_old
+        assign br_oh_eff[i] = br_cand[i] && !(|(older[i] & br_cand));
+      end
+      assign br_v_eff = |br_cand;
+    end else begin : g_p2_nobr_pre
+      assign br_v_eff  = 1'b0;
+      assign br_oh_eff = '0;
+    end
+
+    // Gate free8 with early !br_v_eff so pick8 == 0 whenever BR wins (eliminates post-pick8 2:1 br_v mux in isu_iq!)
+    assign free8  = {hi_free, lo_free} & {8{!br_v_eff}};
+    assign pick8  = first_set8_oh(free8);
+    assign alu2_v = |free8;
 
     for (genvar k = 0; k < 4; k++) begin : g_out
+      assign q4_p0_goh[k]    = p0_goh[k];
+      assign q4_p1_goh[k]    = p1_goh[k];
+      assign q4_p2_lo_goh[k] = p2_lo_goh[k];
+      assign q4_p2_hi_goh[k] = p2_hi_goh[k];
       for (genvar b = 0; b < 8; b++) begin : g_b
         assign sel_onehot[0][4 * b + k] = p0_gsel[k] && p0_goh[k][b];
         assign sel_onehot[1][4 * b + k] = p1_gsel[k] && !same_slot && p1_goh[k][b];
         assign alu2_oh[4 * b + k]       = (pick8[k] && p2_lo_goh[k][b]) || (pick8[4 + k] && p2_hi_goh[k][b]);
       end
     end
+    assign q4_p0_gsel   = p0_gsel;
+    assign q4_p1_gsel   = p1_gsel;
+    assign q4_pick8     = pick8;
     assign sel_valid[0] = p0_v;
     assign sel_valid[1] = p1_v && !same_slot;
 
-    if (AGE_EN && HAS_BR) begin : g_p2_br
-      logic [31:0] br_cand, br_oh;
-      logic        br_v;
-      assign br_cand = cand2 & br_mask;
-      for (genvar i = 0; i < 32; i++) begin : g_old
-        assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
-      end
-      assign br_v          = |br_cand;
-      assign sel_onehot[2] = br_v ? br_oh : alu2_oh;
-      assign sel_valid[2]  = br_v || alu2_v;
-    end else begin : g_p2_nobr
-      assign sel_onehot[2] = alu2_oh;
-      assign sel_valid[2]  = alu2_v;
-    end
+    assign sel_onehot[2] = br_oh_eff | alu2_oh;
+    assign sel_valid[2]  = br_v_eff || alu2_v;
+    assign q4_br_v       = br_v_eff;
+    assign q4_br_oh      = br_oh_eff;
 
     /* verilator lint_off UNUSEDSIGNAL */  // waiver: p2_gv_hi_unused[k] == p2_gv[k]
     logic unused_q4;
@@ -234,6 +311,17 @@ module isu_iq_select
         ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(oh), .any(sel_valid[p]));
       end
     end
+    for (genvar k = 0; k < 4; k++) begin : g_q4z
+      assign q4_p0_goh[k]    = '0;
+      assign q4_p1_goh[k]    = '0;
+      assign q4_p2_lo_goh[k] = '0;
+      assign q4_p2_hi_goh[k] = '0;
+    end
+    assign q4_p0_gsel = '0;
+    assign q4_p1_gsel = '0;
+    assign q4_pick8   = '0;
+    assign q4_br_v    = 1'b0;
+    assign q4_br_oh   = '0;
   end
 
 endmodule

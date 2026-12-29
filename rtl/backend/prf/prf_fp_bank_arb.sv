@@ -169,16 +169,19 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
         if (NREQ == 10) begin : g_addr10
-          // Arrival-ordered balanced row mux: r=8..9 (STD0/1, latest from Sklansky prefix tree) sit at
-          // the final OR level (2 gates) while earlier r=0..7 fold into two fanout-1 dont_touch chunks.
-          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch_early, ch_mid;
-          logic [ROW_2D_W-1:0] g [10];
-          for (genvar j = 0; j < 10; j++) begin : g_c01
-            assign g[j] = row_2d_oh[j] & {ROW_2D_W{grant_oh[k][j]}};
+          // Arrival-ordered 2-level inverting root: r=0..7 fold via AOI22 -> NAND4 -> INV into fanout-1
+          // dont_touch early_n, while late r=8..9 (STD0/1) enter via AOI22 -> root NAND2 (2 lv total).
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] early_n;
+          logic [ROW_2D_W-1:0] p_n [4];
+          logic [ROW_2D_W-1:0] p89_n;
+          for (genvar j = 0; j < 4; j++) begin : g_p
+            assign p_n[j] = ~((row_2d_oh[2*j]     & {ROW_2D_W{grant_oh[k][2*j]}}) |
+                              (row_2d_oh[2*j + 1] & {ROW_2D_W{grant_oh[k][2*j + 1]}}));
           end
-          assign ch_early = (g[0] | g[1]) | (g[2] | g[3]);
-          assign ch_mid   = (g[4] | g[5]) | (g[6] | g[7]);
-          assign rd_2d_oh = (ch_early | ch_mid) | (g[8] | g[9]);
+          assign early_n  = (p_n[0] & p_n[1]) & (p_n[2] & p_n[3]);
+          assign p89_n    = ~((row_2d_oh[8] & {ROW_2D_W{grant_oh[k][8]}}) |
+                              (row_2d_oh[9] & {ROW_2D_W{grant_oh[k][9]}}));
+          assign rd_2d_oh = ~(early_n & p89_n);
         end else begin : g_addr_gen
           ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
             .sel  (grant_oh[k]),
@@ -268,16 +271,19 @@ module prf_fp_bank_arb import ttg_cfg_pkg::*; #(
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
         if (NREQ == 10) begin : g_addr10
-          // Arrival-ordered balanced row mux: r=8..9 (STD0/1, latest from Sklansky prefix tree) sit at
-          // the final OR level (2 gates) while earlier r=0..7 fold into two fanout-1 dont_touch chunks.
-          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch_early, ch_mid;
-          logic [ROW_2D_W-1:0] g [10];
-          for (genvar j = 0; j < 10; j++) begin : g_c01
-            assign g[j] = row_2d_oh[j] & {ROW_2D_W{grant_oh[k][j]}};
+          // Arrival-ordered 2-level inverting root: r=0..7 fold via AOI22 -> NAND4 -> INV into fanout-1
+          // dont_touch early_n, while late r=8..9 (STD0/1) enter via AOI22 -> root NAND2 (2 lv total).
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] early_n;
+          logic [ROW_2D_W-1:0] p_n [4];
+          logic [ROW_2D_W-1:0] p89_n;
+          for (genvar j = 0; j < 4; j++) begin : g_p
+            assign p_n[j] = ~((row_2d_oh[2*j]     & {ROW_2D_W{grant_oh[k][2*j]}}) |
+                              (row_2d_oh[2*j + 1] & {ROW_2D_W{grant_oh[k][2*j + 1]}}));
           end
-          assign ch_early = (g[0] | g[1]) | (g[2] | g[3]);
-          assign ch_mid   = (g[4] | g[5]) | (g[6] | g[7]);
-          assign rd_2d_oh = (ch_early | ch_mid) | (g[8] | g[9]);
+          assign early_n  = (p_n[0] & p_n[1]) & (p_n[2] & p_n[3]);
+          assign p89_n    = ~((row_2d_oh[8] & {ROW_2D_W{grant_oh[k][8]}}) |
+                              (row_2d_oh[9] & {ROW_2D_W{grant_oh[k][9]}}));
+          assign rd_2d_oh = ~(early_n & p89_n);
         end else begin : g_addr_gen
           ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
             .sel  (grant_oh[k]),

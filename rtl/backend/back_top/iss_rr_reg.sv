@@ -80,9 +80,8 @@ module iss_rr_reg
 
   always_comb begin
     for (int p = 0; p < ISSUE_WIDTH; p++) begin
-      valid_d[p] = !flush && iss_valid[p] &&
-                   !(mispred && ttg_rob_younger(iss_uop[p].rob_idx, iss_uop[p].rob_flag,
-                                                dec_rob_idx, dec_rob_flag));
+      // u_isu enforces issue_block = rob_bcast_flush || dec_bcast_mispred, so iss_valid == '0 on flush/mispred.
+      valid_d[p] = iss_valid[p];
       rr_live[p] = !flush && valid_q[p] &&
                    !(mispred && ttg_rob_younger(uop_q[p].rob_idx, uop_q[p].rob_flag,
                                                 dec_rob_idx, dec_rob_flag));
@@ -112,10 +111,9 @@ module iss_rr_reg
                                                  iss_src1_byp[P], iss_src1_lsubyp[P], iss_src1_wbbyp[P]);
     assign rf_req_valid_d[2*k + 1] = rf_req_qual(valid_d[P], iss_uop[P].src2_en, iss_uop[P].src2_preg,
                                                  iss_src2_byp[P], iss_src2_lsubyp[P], iss_src2_wbbyp[P]);
-    assign bank_oh_d[2*k]          = valid_d[P] ? dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]) : bank_oh_q[2*k];
-    assign bank_oh_d[2*k + 1]      = valid_d[P] ? dec_bank_oh(iss_uop[P].src2_preg[BANK_W-1:0]) : bank_oh_q[2*k + 1];
-    assign pair_eq_d[k]            = valid_d[P] ? (iss_uop[P].src1_preg[INT_W-1:0] == iss_uop[P].src2_preg[INT_W-1:0])
-                                                : pair_eq_q[k];
+    assign bank_oh_d[2*k]          = dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]);
+    assign bank_oh_d[2*k + 1]      = dec_bank_oh(iss_uop[P].src2_preg[BANK_W-1:0]);
+    assign pair_eq_d[k]            = (iss_uop[P].src1_preg[INT_W-1:0] == iss_uop[P].src2_preg[INT_W-1:0]);
   end
 
   // Requestors 2*ALU_NUM .. 2*ALU_NUM+LSU_AGU_COUNT-1: AGU Port 6..10 (src1)
@@ -124,7 +122,7 @@ module iss_rr_reg
     localparam int R = 2 * ALU_NUM + a;
     assign rf_req_valid_d[R] = rf_req_qual(valid_d[P], iss_uop[P].src1_en, iss_uop[P].src1_preg,
                                            iss_src1_byp[P], iss_src1_lsubyp[P], iss_src1_wbbyp[P]);
-    assign bank_oh_d[R]      = valid_d[P] ? dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]) : bank_oh_q[R];
+    assign bank_oh_d[R]      = dec_bank_oh(iss_uop[P].src1_preg[BANK_W-1:0]);
   end
 
   // Requestors 2*ALU_NUM+LSU_AGU_COUNT .. +1: STD0 (src2) & STD1 (src2)
@@ -134,12 +132,10 @@ module iss_rr_reg
   localparam int R_STD1 = R_STD0 + 1;
   assign rf_req_valid_d[R_STD0] = rf_req_qual(valid_d[P_STD0], iss_uop[P_STD0].src2_en, iss_uop[P_STD0].src2_preg,
                                               iss_src2_byp[P_STD0], iss_src2_lsubyp[P_STD0], iss_src2_wbbyp[P_STD0]);
-  assign bank_oh_d[R_STD0]      = valid_d[P_STD0]
-                                ? dec_bank_oh(iss_uop[P_STD0].src2_preg[BANK_W-1:0]) : bank_oh_q[R_STD0];
+  assign bank_oh_d[R_STD0]      = dec_bank_oh(iss_uop[P_STD0].src2_preg[BANK_W-1:0]);
   assign rf_req_valid_d[R_STD1] = rf_req_qual(valid_d[P_STD1], iss_uop[P_STD1].src2_en, iss_uop[P_STD1].src2_preg,
                                               iss_src2_byp[P_STD1], iss_src2_lsubyp[P_STD1], iss_src2_wbbyp[P_STD1]);
-  assign bank_oh_d[R_STD1]      = valid_d[P_STD1]
-                                ? dec_bank_oh(iss_uop[P_STD1].src2_preg[BANK_W-1:0]) : bank_oh_q[R_STD1];
+  assign bank_oh_d[R_STD1]      = dec_bank_oh(iss_uop[P_STD1].src2_preg[BANK_W-1:0]);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -180,6 +176,13 @@ module iss_rr_reg
       end
     end
   end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) if (rst_n) begin
+    assert (!((flush || mispred) && (|iss_valid)))
+      else $error("iss_rr_reg: iss_valid=%b nonzero during flush=%0b mispred=%0b", iss_valid, flush, mispred);
+  end
+`endif
 
 endmodule
 

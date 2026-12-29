@@ -38,9 +38,11 @@ module lp_core
   input  logic [LMW-1:0]      rr_ld_ldq_idx  [NLD],
   input  logic [ROBW-1:0]     rr_ld_rob_idx  [NLD],
   input  logic [NLD-1:0]      rr_ld_rob_flag,
-  // EXP-121: pure-FF FPU per-write-bank due counts for 4B x 2W_sh_2fpu admission & WBP pick
+  // EXP-121 + v4a_2p2_lsu2: pure-FF FPU & Port-15 F2I per-write-bank due counts for admission & WBP pick
   input  logic [1:0]          fpu_due_now_bank  [FPRF_WR_BANK_NUM],
   input  logic [1:0]          fpu_due_next_bank [FPRF_WR_BANK_NUM],
+  input  logic [PRF_BANK_NUM-1:0] f2i_due_now_bank,
+  input  logic [PRF_BANK_NUM-1:0] f2i_due_next_bank,
   // peripheral response
   input  logic                periph_is_mmio,
   input  logic [XLEN_BITS-1:0]         periph_rdata,
@@ -192,7 +194,8 @@ module lp_core
   logic [NLD-1:0]  can_spec;
   logic [RAWQW-1:0] l2a_rawq_slot [NLD];
   logic [LQ-1:0]   empty_w, pipe_st, dcw_st, rpw_st, wb3_st, wbp_st, kill_cur, rdy9;
-  logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls;
+  localparam int WBP_NCLS = FPRF_WR_BANK_NUM + PRF_BANK_NUM + 1;
+  logic [WBP_NCLS-1:0][LQ-1:0] wbp_cls;
   logic [XLEN_BITS-1:0]     res_v [LQ];
   logic [NLD-1:0]  ag_acc;
   logic            mi_v;
@@ -275,7 +278,7 @@ module lp_core
   logic [NLD-1:0]  wbd_rob_flag;
   logic [OW-1:0]   wbd_off [NLD];
   logic [2:0]      wbd_f3  [NLD];
-  logic [NLD-1:0]  fp_defer_l2b, fp_defer_rs, rs_busy_eff, cam_en, cam_unk, cam_mdp_blk;
+  logic [NLD-1:0]  fp_defer_l2b, fp_defer_rs, int_defer_l2b, int_defer_rs, rs_busy_eff, cam_en, cam_unk, cam_mdp_blk;
   logic [SQW:0]    cam_lo_tag [NLD];
   logic [LQW-1:0]  rs_idx [NLD], wbd_idx [NLD];
   logic [XLEN_BITS-1:0]     wbd_data [NLD];
@@ -311,9 +314,9 @@ module lp_core
     end
   end
 
-  // Wave 9 T2: Parallel 2-bit unary cap=2 prefix for EXP-121 4B x 2W_sh_2fpu L3 FP write-bank admission
-  // (L2b p=0..3 > DCache HIT p=0..3). Eliminates 8-step serial fp_bused adder chain & 4x24:1 pl2b ldq_q muxes!
-  logic [NLD-1:0]  wbd_is_fp, wbd_dest_en;
+  // Wave 9 T2 + v4a_2p2_lsu2: Parallel 2-bit unary cap=2 prefix for L3 FP & INT write-bank admission
+  // (L2b p=0..3 > DCache HIT p=0..3). Eliminates serial bused adder chains & 4x24:1 pl2b ldq_q muxes!
+  logic [NLD-1:0]  wbd_is_fp, wbd_is_int, wbd_dest_en;
   logic [PRFW-1:0] wbd_dest [NLD];
 
   function automatic logic [3:0] unary_cap2_allow4(
@@ -336,18 +339,25 @@ module lp_core
   always_comb begin
     logic [FPRF_WR_BANK_NUM-1:0]           cap_ge1, cap_ge2, rem2_ge1, rem2_ge2;
     logic [FPRF_WR_BANK_NUM-1:0][NLD-1:0]  l2b_b_req, l2b_b_al, rs_b_req, rs_b_al;
-    logic [NLD-1:0]                        l2b_is_fp, rs_is_fp, wbd_l2a_raw;
+    logic [PRF_BANK_NUM-1:0]               icap_ge1, icap_ge2, irem2_ge1, irem2_ge2;
+    logic [PRF_BANK_NUM-1:0][NLD-1:0]      l2b_ib_req, l2b_ib_al, rs_ib_req, rs_ib_al;
+    logic [NLD-1:0]                        l2b_is_fp, l2b_is_int, rs_is_fp, rs_is_int, wbd_l2a_raw;
     logic [1:0]                            l2b_bank [NLD], rs_bank [NLD];
 
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
       cap_ge2[b] = (fpu_due_next_bank[b] == 2'd0);
       cap_ge1[b] = (fpu_due_next_bank[b] <= 2'd1);
     end
+    for (int b = 0; b < PRF_BANK_NUM; b++) begin
+      icap_ge2[b] = !f2i_due_next_bank[b];
+      icap_ge1[b] = 1'b1;
+    end
 
     // Pass 1 (parallel across banks 0..3): L2b STLF / WCB forwards (pure-FF pl2b_dest_q!)
     for (int p = 0; p < NLD; p++) begin
-      l2b_is_fp[p] = (pl2b_dest_q[p] >= PRFW'(FP_TAG_BASE));
-      l2b_bank[p]  = pl2b_dest_q[p][1:0];
+      l2b_is_fp[p]  = (pl2b_dest_q[p] >= PRFW'(FP_TAG_BASE));
+      l2b_is_int[p] = (pl2b_dest_q[p] != PRFW'(0)) && (pl2b_dest_q[p] < PRFW'(PRF_NUM));
+      l2b_bank[p]   = pl2b_dest_q[p][1:0];
     end
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
       logic l2b_zero_b, l2b_le1_b;
@@ -362,12 +372,28 @@ module lp_core
       rem2_ge2[b] = cap_ge2[b] && l2b_zero_b;
       rem2_ge1[b] = (cap_ge2[b] && l2b_le1_b) || (cap_ge1[b] && l2b_zero_b);
     end
+    for (int b = 0; b < PRF_BANK_NUM; b++) begin
+      logic l2b_izero_b, l2b_ile1_b;
+      for (int p = 0; p < NLD; p++) begin
+        l2b_ib_req[b][p] = wbd_l2b[p] && l2b_is_int[p] && (l2b_bank[p] == 2'(b));
+      end
+      l2b_ib_al[b] = unary_cap2_allow4(icap_ge1[b], icap_ge2[b], l2b_ib_req[b][2:0]);
+      l2b_izero_b  = ~(|l2b_ib_req[b]);
+      l2b_ile1_b   = ~((l2b_ib_req[b][0] & l2b_ib_req[b][1]) | (l2b_ib_req[b][0] & l2b_ib_req[b][2]) |
+                       (l2b_ib_req[b][0] & l2b_ib_req[b][3]) | (l2b_ib_req[b][1] & l2b_ib_req[b][2]) |
+                       (l2b_ib_req[b][1] & l2b_ib_req[b][3]) | (l2b_ib_req[b][2] & l2b_ib_req[b][3]));
+      irem2_ge2[b] = icap_ge2[b] && l2b_izero_b;
+      irem2_ge1[b] = (icap_ge2[b] && l2b_ile1_b) || (icap_ge1[b] && l2b_izero_b);
+    end
 
     for (int p = 0; p < NLD; p++) begin
-      fp_defer_l2b[p] = wbd_l2b[p] && l2b_is_fp[p] && !l2b_b_al[l2b_bank[p]][p];
-      l2b_dec_eff[p]  = l2b_dec[p];
-      if (fp_defer_l2b[p]) l2b_dec_eff[p].act = L2_WBP;
-      wbd_l2b_ep[p]  = wbd_l2b[p] && !fp_defer_l2b[p];
+      logic l2b_defer_p;
+      fp_defer_l2b[p]  = wbd_l2b[p] && l2b_is_fp[p]  && !l2b_b_al[l2b_bank[p]][p];
+      int_defer_l2b[p] = wbd_l2b[p] && l2b_is_int[p] && !l2b_ib_al[l2b_bank[p]][p];
+      l2b_defer_p      = fp_defer_l2b[p] || int_defer_l2b[p];
+      l2b_dec_eff[p]   = l2b_dec[p];
+      if (l2b_defer_p) l2b_dec_eff[p].act = L2_WBP;
+      wbd_l2b_ep[p]    = wbd_l2b[p] && !l2b_defer_p;
       // A1-v2: ZERO DTLB in L2a! Only pure-FF misaligned loads claim wbd_l2a; DTLB PF/miss/MMIO verify in C3!
       wbd_l2a_raw[p] = pl12_q[p].v && pl12_q[p].ma &&
                        pipe_st[pl12_q[p].ldq] && (pl12_q[p].epoch == ldq_q[pl12_q[p].ldq].epoch);
@@ -393,6 +419,9 @@ module lp_core
                       dcl_replay[p] == REPLAY_HIT && !wbd_l2[p];
       rs_is_fp[p]   = !ldq_q[rs_idx[p]].pf && !ldq_q[rs_idx[p]].ma &&
                       (ldq_q[rs_idx[p]].dest_preg >= PRFW'(FP_TAG_BASE));
+      rs_is_int[p]  = !ldq_q[rs_idx[p]].pf && !ldq_q[rs_idx[p]].ma &&
+                      (ldq_q[rs_idx[p]].dest_preg != PRFW'(0)) &&
+                      (ldq_q[rs_idx[p]].dest_preg < PRFW'(PRF_NUM));
       rs_bank[p]    = ldq_q[rs_idx[p]].dest_preg[1:0];
     end
 
@@ -402,26 +431,35 @@ module lp_core
       end
       rs_b_al[b] = unary_cap2_allow4(rem2_ge1[b], rem2_ge2[b], rs_b_req[b][2:0]);
     end
+    for (int b = 0; b < PRF_BANK_NUM; b++) begin
+      for (int p = 0; p < NLD; p++) begin
+        rs_ib_req[b][p] = rs_dir_raw[p] && rs_is_int[p] && (rs_bank[p] == 2'(b));
+      end
+      rs_ib_al[b] = unary_cap2_allow4(irem2_ge1[b], irem2_ge2[b], rs_ib_req[b][2:0]);
+    end
 
     for (int p = 0; p < NLD; p++) begin
       logic l2a_live_p, l2a_dcw_p, l2a_dcblk_p, l2a_took_l3_p;
-      fp_defer_rs[p] = rs_dir_raw[p] && rs_is_fp[p] && !rs_b_al[rs_bank[p]][p];
-      // A1-v2: FP-bank-deferred DCache fast hits still enter lp_l3 (fp_defer=1) so C3 verifies PA first!
-      rs_busy_eff[p] = wbd_l2[p];
-      wbd_v[p]       = wbd_l2[p] || rs_dir_raw[p];
-      wbd_from_dc[p] = !wbd_l2[p] && rs_dir_raw[p];
-      wbd_fp_defer[p] = fp_defer_rs[p];
+      fp_defer_rs[p]  = rs_dir_raw[p] && rs_is_fp[p]  && !rs_b_al[rs_bank[p]][p];
+      int_defer_rs[p] = rs_dir_raw[p] && rs_is_int[p] && !rs_ib_al[rs_bank[p]][p];
+      // A1-v2: FP/INT-bank-deferred DCache fast hits still enter lp_l3 (fp_defer=1) so C3 verifies PA first!
+      rs_busy_eff[p]  = wbd_l2[p];
+      wbd_v[p]        = wbd_l2[p] || rs_dir_raw[p];
+      wbd_from_dc[p]  = !wbd_l2[p] && rs_dir_raw[p];
+      wbd_fp_defer[p] = fp_defer_rs[p] || int_defer_rs[p];
       wbd_idx[p]     = wbd_l2b_ep[p]
                        ? pl2b_q[p].ldq : (wbd_l2a[p] ? pl12_q[p].ldq : rs_idx[p]);
       wbd_ep[p]      = wbd_l2b_ep[p]
                        ? pl2b_q[p].epoch : (wbd_l2a[p] ? pl12_q[p].epoch : dcl_req_id[p][LMW +: EPW]);
       wbd_hasdata[p] = wbd_l2b_ep[p]
                        ? 1'b1 : (wbd_l2a[p] ? 1'b0 : 1'b1);
-      // Wave 9 T1+T8 + A1-v2: pre-register L3 dest/is_fp/dest_en/rob into lp_l3
+      // Wave 9 T1+T8 + A1-v2 + v4a: pre-register L3 dest/is_fp/is_int/dest_en/rob into lp_l3
       wbd_dest[p]    = wbd_l2b_ep[p] ? pl2b_dest_q[p]
                                      : (wbd_l2a[p] ? PRFW'(0) : ldq_q[rs_idx[p]].dest_preg);
       wbd_is_fp[p]   = wbd_l2b_ep[p] ? l2b_is_fp[p]
                                      : (wbd_l2a[p] ? 1'b0     : rs_is_fp[p]);
+      wbd_is_int[p]  = wbd_l2b_ep[p] ? l2b_is_int[p]
+                                     : (wbd_l2a[p] ? 1'b0     : rs_is_int[p]);
       wbd_dest_en[p] = !wbd_l2a[p] && (wbd_dest[p] != PRFW'(0));
       wbd_rob_idx[p] = wbd_l2b_ep[p] ? pl2b_rob_idx_q[p]
                                      : (wbd_l2a[p] ? pl12_q[p].rob_idx : ldq_q[rs_idx[p]].rob_idx);
@@ -487,7 +525,7 @@ module lp_core
 
   // ------------------------------------------------------------------ L3 register & A1-v2 Cycle-3 Pure-FF Verify
   logic [NLD-1:0]  wbd_kill;
-  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_dest_en, wbw_isw, wbw_ish, wbw_rob_flag;
+  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_is_int, wbw_dest_en, wbw_isw, wbw_ish, wbw_rob_flag;
   logic [NLD-1:0]  wbw_from_dc, wbw_fp_defer, wbw_pf, wbw_pa_v, wbw_mmio, wbw_syn_nopa;
   logic [1:0]      wbw_fp_bank [NLD];
   logic [PRFW-1:0] wbw_dest [NLD];
@@ -527,7 +565,7 @@ module lp_core
   lp_l3 #(.USE_PRE_LIVE(1'b1)) u_l3 (
     .clk(clk), .rst_n(rst_n), .wbd_v(wbd_v), .wbd_kill(wbd_kill), .wbd_idx(wbd_idx), .wbd_ep(wbd_ep),
     .wbd_hasdata(wbd_hasdata), .wbd_raw(wbd_raw), .wbd_off(wbd_off), .wbd_f3(wbd_f3),
-    .wbd_data(wbd_data), .wbd_is_fp(wbd_is_fp), .wbd_dest(wbd_dest), .wbd_dest_en(wbd_dest_en),
+    .wbd_data(wbd_data), .wbd_is_fp(wbd_is_fp), .wbd_is_int(wbd_is_int), .wbd_dest(wbd_dest), .wbd_dest_en(wbd_dest_en),
     .wbd_rob_idx(wbd_rob_idx), .wbd_rob_flag(wbd_rob_flag),
     .wbd_from_dc(wbd_from_dc), .wbd_fp_defer(wbd_fp_defer),
     .wbd_idx_oh(wbd_idx_oh), .wbd_pf(wbd_pf), .wbd_pa_v(wbd_pa_v), .wbd_mmio(wbd_mmio),
@@ -535,7 +573,7 @@ module lp_core
     .wbd_syn_nopa(wbd_syn_nopa), .wbd_syn_mask(wbd_syn_mask),
     .wb3_st(wb3_st), .wbw_v(wbw_v), .wbw_idx(wbw_idx), .wbw_idx_oh(wbw_idx_oh),
     .wbw_ep(wbw_ep), .wbw_hd(wbw_hd),
-    .wbw_data(wbw_data), .wbw_is_fp(wbw_is_fp), .wbw_fp_bank(wbw_fp_bank),
+    .wbw_data(wbw_data), .wbw_is_fp(wbw_is_fp), .wbw_is_int(wbw_is_int), .wbw_fp_bank(wbw_fp_bank),
     .wbw_dest(wbw_dest), .wbw_dest_en(wbw_dest_en), .wbw_isw(wbw_isw), .wbw_ish(wbw_ish),
     .wbw_rob_idx(wbw_rob_idx), .wbw_rob_flag(wbw_rob_flag),
     .wbw_from_dc(wbw_from_dc), .wbw_fp_defer(wbw_fp_defer),
@@ -895,12 +933,15 @@ module lp_core
   assign wbp_sel   = wbp_st;
   lp_stq_nc_t      sq_nc;
 
-  lp_wb #(.USE_EXT_SIDECAR(1'b1), .USE_PRE_L3_FP(1'b1), .USE_WBD_BUSY(1'b1), .USE_PRE_WBP_CLS(1'b1)) u_wb (
+  lp_wb #(.USE_EXT_SIDECAR(1'b1), .USE_PRE_L3_FP(1'b1), .USE_WBD_BUSY(1'b1),
+          .USE_PRE_WBP_CLS(1'b1), .INT_WB_CAP2(1'b1)) u_wb (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .wbd_v(wbw_v_emit), .wbd_idx(wbw_idx), .wbd_hasdata(wbw_hd), .wbd_data(wbw_data),
     .ldq_q(ldq_q), .ldq_res(res_v), .wbp_vec(wbp_sel), .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
-    .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p), .sq_nc(sq_nc),
-    .l3_is_fp(wbw_is_fp), .l3_fp_bank(wbw_fp_bank), .l3_dest_in(wbw_dest), .l3_dest_en_in(wbw_dest_en),
+    .rsv_valid(rsv_valid_q), .rsv_addr(rsv_addr_q), .fpu_due_now_bank(fpu_due_now_p),
+    .f2i_due_now_bank(f2i_due_now_bank), .sq_nc(sq_nc),
+    .l3_is_fp(wbw_is_fp), .l3_is_int(wbw_is_int), .l3_fp_bank(wbw_fp_bank),
+    .l3_dest_in(wbw_dest), .l3_dest_en_in(wbw_dest_en),
     .wbd_busy(wbw_busy), .wbp_cls_in(wbp_cls),
     .amo_wb_v(amo_wb_v), .amo_wb_stq(amo_wb_stq), .amo_wb_pf(amo_wb_pf), .amo_wb_ma(amo_wb_ma),
     .amo_wb_dest_en(amo_wb_dest_en), .amo_wb_dest(amo_wb_dest), .amo_wb_rob(amo_wb_rob),
@@ -1258,7 +1299,7 @@ module lp_core
     end
   end
 
-  lp_ldq u_ldq (
+  lp_ldq #(.INT_WB_CAP2(1'b1)) u_ldq (
     .clk(clk), .rst_n(rst_n), .flush(rb_flush), .mispred(dec_mispred),
     .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
     .mm_go(resp_fire && unc_is_load_q && !unc_is_amo_q), .mm_idx(unc_idx_q[LQW-1:0]), .mm_data(periph_rdata),

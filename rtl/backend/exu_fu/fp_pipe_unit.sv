@@ -47,10 +47,12 @@ module fp_pipe_unit
   output logic                       done_rob_flag,
   output logic [PRF_IDX_WIDTH-1:0]   done_dest_preg,
   output logic                       done_dest_en,
-  // Pure-FF un-killed FP writeback due flags & write bank (EXP-121 4B x 2W_sh_2fpu)
+  // Pure-FF un-killed FP / F2I writeback due flags & write bank (EXP-121 + v4a_2p2_lsu2)
   output logic                       due_now_fp,
+  output logic                       due_now_f2i,
   output logic [1:0]                 due_now_bank,
   output logic                       due_next_fp,
+  output logic                       due_next_f2i,
   output logic [1:0]                 due_next_bank
 );
 
@@ -141,9 +143,13 @@ module fp_pipe_unit
     done_dest_en   = done_uop.dest_en;
     due_now_fp     = due_now_v && due_now_uop.dest_en &&
                      (due_now_uop.dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_now_f2i    = due_now_v && due_now_uop.dest_en &&
+                     (due_now_uop.dest_preg != '0) && (due_now_uop.dest_preg < PRF_IDX_WIDTH'(PRF_NUM));
     due_now_bank   = due_now_uop.dest_preg[1:0];
     due_next_fp    = due_next_v && due_next_uop.dest_en &&
                      (due_next_uop.dest_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+    due_next_f2i   = due_next_v && due_next_uop.dest_en &&
+                     (due_next_uop.dest_preg != '0) && (due_next_uop.dest_preg < PRF_IDX_WIDTH'(PRF_NUM));
     due_next_bank  = due_next_uop.dest_preg[1:0];
   end
 

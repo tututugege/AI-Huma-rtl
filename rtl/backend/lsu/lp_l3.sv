@@ -28,6 +28,11 @@ module lp_l3
   input  logic [2:0]          wbd_f3       [NLD],
   input  logic [XLEN_BITS-1:0] wbd_data    [NLD],
   input  logic [NLD-1:0]      wbd_is_fp,
+`ifdef VERILATOR
+  input  logic [NLD-1:0]      wbd_is_int = '0,
+`else
+  input  logic [NLD-1:0]      wbd_is_int,
+`endif
   input  logic [PRFW-1:0]     wbd_dest     [NLD],
   input  logic [NLD-1:0]      wbd_dest_en,
   input  logic [ROBW-1:0]     wbd_rob_idx  [NLD],
@@ -52,6 +57,7 @@ module lp_l3
   output logic [NLD-1:0]      wbw_hd,
   output logic [XLEN_BITS-1:0] wbw_data    [NLD],
   output logic [NLD-1:0]      wbw_is_fp,
+  output logic [NLD-1:0]      wbw_is_int,
   output logic [1:0]          wbw_fp_bank  [NLD],
   output logic [PRFW-1:0]     wbw_dest     [NLD],
   output logic [NLD-1:0]      wbw_dest_en,
@@ -71,7 +77,7 @@ module lp_l3
 );
 
   logic [NLD-1:0]       l3_v_q, l3_hd_q, l3_raw_q;
-  logic [NLD-1:0]       l3_is_fp_q, l3_dest_en_q, l3_rob_flag_q;
+  logic [NLD-1:0]       l3_is_fp_q, l3_is_int_q, l3_dest_en_q, l3_rob_flag_q;
   logic [NLD-1:0]       l3_from_dc_q, l3_fp_defer_q, l3_pf_q, l3_pa_v_q, l3_mmio_q, l3_syn_nopa_q;
   logic [LQW-1:0]       l3_idx_q      [NLD];
   logic [LQ-1:0]        l3_idx_oh_q   [NLD];
@@ -116,6 +122,7 @@ module lp_l3
     l3_hd_q       <= wbd_hasdata;
     l3_raw_q      <= wbd_raw;
     l3_is_fp_q    <= wbd_is_fp;
+    l3_is_int_q   <= wbd_is_int;
     l3_dest_en_q  <= wbd_dest_en;
     l3_rob_flag_q <= wbd_rob_flag;
     l3_pf_q       <= wbd_pf;
@@ -133,6 +140,7 @@ module lp_l3
       wbw_hd[p]       = l3_hd_q[p];
       wbw_data[p]     = l3_raw_q[p] ? extract_data(l3_data_q[p], l3_off_q[p], l3_f3_q[p]) : l3_data_q[p];
       wbw_is_fp[p]    = l3_is_fp_q[p];
+      wbw_is_int[p]   = l3_is_int_q[p];
       wbw_fp_bank[p]  = l3_dest_q[p][1:0];
       wbw_dest[p]     = l3_dest_q[p];
       wbw_dest_en[p]  = l3_dest_en_q[p];

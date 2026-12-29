@@ -381,6 +381,8 @@ module back_top
   logic [ALU_NUM-1:0]            rr_pair_eq;
   logic [1:0]                    exu_fpu_due_now_bank  [FPRF_WR_BANK_NUM];
   logic [1:0]                    exu_fpu_due_next_bank [FPRF_WR_BANK_NUM];
+  logic [PRF_BANK_NUM-1:0]       exu_f2i_due_now_bank;
+  logic [PRF_BANK_NUM-1:0]       exu_f2i_due_next_bank;
   logic                          exu_fdiv_byp_next_v;
   logic [PRF_IDX_WIDTH-1:0]      exu_fdiv_byp_next_preg;
   logic [LDQ_IDX_WIDTH-1:0]      rr_ld_ldq_idx  [LSU_LDU_COUNT];
@@ -791,6 +793,7 @@ module back_top
     .exu2id_ftq_idx(exu2id_ftq_idx), .exu2id_ftq_offset(exu2id_ftq_offset),
     .exu2id_br_pc(exu2id_br_pc), .exu2id_br_is_rvc(exu2id_br_is_rvc), .exu2id_br_taken(exu2id_br_taken),
     .exu_fpu_due_now_bank(exu_fpu_due_now_bank), .exu_fpu_due_next_bank(exu_fpu_due_next_bank),
+    .exu_f2i_due_now_bank(exu_f2i_due_now_bank), .exu_f2i_due_next_bank(exu_f2i_due_next_bank),
     .exu_fdiv_byp_next_v(exu_fdiv_byp_next_v), .exu_fdiv_byp_next_preg(exu_fdiv_byp_next_preg)
   );
 
@@ -985,6 +988,8 @@ module back_top
     .exe2lsu_sdu_req_valid(exe2lsu_sdu_req_valid),
     .exu_fpu_due_now_bank(exu_fpu_due_now_bank),
     .exu_fpu_due_next_bank(exu_fpu_due_next_bank),
+    .exu_f2i_due_now_bank(exu_f2i_due_now_bank),
+    .exu_f2i_due_next_bank(exu_f2i_due_next_bank),
     .rob_commit_uop_amo_op(rob_commit_uop_amo_op),
     .dec_bcast_mispred(dec_bcast_mispred),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),

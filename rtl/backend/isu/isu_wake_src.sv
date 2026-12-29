@@ -37,6 +37,9 @@ module isu_wake_src
   output logic [ALU_NUM-1:0]           fast_cancel_raw,
   output logic [ALU_NUM-1:0]           fast_cancel_valid,
   output logic [PRF_IDX_WIDTH-1:0]     fast_cancel_preg [ALU_NUM],
+  // Pure-FF per-ALU-lane speculative cancel masks for t=0 pre-masked port_cn in isu_iq_store
+  output logic [LSU_LDU_COUNT-1:0]     fast_spec_lsu_mask [ALU_NUM],
+  output logic [ALU_NUM-1:0]           fast_spec_rf_en,
   // Per-ALU-lane registered EXU bypass wake-up (MUL on lanes 0,2) for wakeup-driven bypass masks
   output logic [ALU_NUM-1:0]           slow_exu_valid,
   output logic [$clog2(PRF_NUM)-1:0]   slow_exu_preg [ALU_NUM],
@@ -72,9 +75,11 @@ module isu_wake_src
 
   always_comb begin
     for (int a = 0; a < ALU_NUM; a++) begin
-      fast_cancel_raw[a]   = fast_spec_v_q[a] &&
-                             ((|(fast_spec_mask_q[a] & cn_port_mask)) ||
-                              (fast_rf_park_q[a] && rf_cancel[IQ_ALU_PORT_BASE + a]));
+      fast_spec_lsu_mask[a] = fast_spec_v_q[a] ? fast_spec_mask_q[a] : '0;
+      fast_spec_rf_en[a]    = fast_spec_v_q[a] && fast_rf_park_q[a];
+      fast_cancel_raw[a]    = fast_spec_v_q[a] &&
+                              ((|(fast_spec_mask_q[a] & cn_port_mask)) ||
+                               (fast_rf_park_q[a] && rf_cancel[IQ_ALU_PORT_BASE + a]));
       fast_cancel_valid[a] = fast_cancel_raw[a] && !flush_all &&
                              !(flush_br && ttg_rob_younger(fast_spec_ridx_q[a], fast_spec_rflag_q[a],
                                                            flush_rob_idx, flush_rob_flag));

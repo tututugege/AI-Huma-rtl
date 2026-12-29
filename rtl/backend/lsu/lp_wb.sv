@@ -13,7 +13,10 @@ module lp_wb
   parameter bit USE_EXT_SIDECAR = 1'b0,
   parameter bit USE_PRE_L3_FP   = 1'b0,
   parameter bit USE_WBD_BUSY    = 1'b0,
-  parameter bit USE_PRE_WBP_CLS = 1'b0
+  parameter bit USE_PRE_WBP_CLS = 1'b0,
+  parameter bit INT_WB_CAP2     = 1'b0,
+  localparam int NBANK          = INT_WB_CAP2 ? (FPRF_WR_BANK_NUM + PRF_BANK_NUM) : FPRF_WR_BANK_NUM,
+  localparam int NCLS           = NBANK + 1
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -38,22 +41,26 @@ module lp_wb
   // EXP-121: pure-FF FPU FP writes completing this cycle per write bank (for bank-aware WBP 2-pick)
 `ifdef VERILATOR
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank = '0,
+  input  logic [PRF_BANK_NUM-1:0]          f2i_due_now_bank = '0,
   input  lp_stq_nc_t                       sq_nc = '0,
   input  logic [NLD-1:0]                   l3_is_fp = '0,
+  input  logic [NLD-1:0]                   l3_is_int = '0,
   input  logic [1:0]                       l3_fp_bank [NLD] = '{default: '0},
   input  logic [PRFW-1:0]                  l3_dest_in [NLD] = '{default: '0},
   input  logic [NLD-1:0]                   l3_dest_en_in = '0,
   input  logic [NLD-1:0]                   wbd_busy = '0,
-  input  logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls_in = '0,
+  input  logic [NCLS-1:0][LQ-1:0]          wbp_cls_in = '0,
 `else
   input  logic [FPRF_WR_BANK_NUM-1:0][1:0] fpu_due_now_bank,
+  input  logic [PRF_BANK_NUM-1:0]          f2i_due_now_bank,
   input  lp_stq_nc_t                       sq_nc,
   input  logic [NLD-1:0]                   l3_is_fp,
+  input  logic [NLD-1:0]                   l3_is_int,
   input  logic [1:0]                       l3_fp_bank [NLD],
   input  logic [PRFW-1:0]                  l3_dest_in [NLD],
   input  logic [NLD-1:0]                   l3_dest_en_in,
   input  logic [NLD-1:0]                   wbd_busy,
-  input  logic [FPRF_WR_BANK_NUM:0][LQ-1:0] wbp_cls_in,
+  input  logic [NCLS-1:0][LQ-1:0]          wbp_cls_in,
 `endif
   // Post-STQ lp_amo writeback (shares lowest-priority SC load WB slot; mutually exclusive with sc_req_live)
   input  logic                amo_wb_v,
@@ -149,16 +156,21 @@ module lp_wb
   lp_pickn #(.N(NLD), .K(NLD))  u_fr    (.vec(free1),  .onehot(fr_oh),    .idx(fr_ix),    .v(fr_pv));
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
 
-  // Track B: Direct-vector 5-picker WBP (1x 24->(1st,2nd) on E + 4x 24->1st on E&~cls[b]) with 3x8 parallel
-  // pre-mux of dest/de, res/extract_data, and LR payload -> single 5:1 one-hot mux for Pick 1 (cuts 5x5 lt11/21/12!).
-  localparam int NCLS = FPRF_WR_BANK_NUM + 1;  // 0..3 = FP_b0..3, 4 = INT / faulting
+  // Track B + v4a_2p2_lsu2: Direct-vector (NBANK+1)-picker WBP (1x 24->(1st,2nd) on E + NBANK x 24->1st on E&~cls[b])
+  // with 3x8 parallel pre-mux of dest/de, res/extract_data, and LR payload -> single (NBANK+1):1 one-hot mux for Pick 1.
+  // NCLS = 9 (FP_b0..3 + INT_b0..3 + OTHER) when INT_WB_CAP2=1, or 5 (FP_b0..3 + OTHER) when INT_WB_CAP2=0.
 
   logic [NLD-1:0]               l3_fp_p;
+  /* verilator lint_off UNUSEDSIGNAL */  // unused when INT_WB_CAP2 == 0
+  logic [NLD-1:0]               l3_int_p;
+  logic [PRF_BANK_NUM-1:0]      int_rem_ge1, int_rem_ge2;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0]                   l3_bank_p [NLD];
   logic [FPRF_WR_BANK_NUM-1:0]  rem_ge1, rem_ge2;
+  logic [NBANK-1:0]             rem_ge1_all, rem_ge2_all;
   logic [LQ-1:0]                cls_vec [NCLS];
   logic [LQ-1:0]                elig0_vec;
-  logic [LQ-1:0]                elig_nob [FPRF_WR_BANK_NUM];
+  logic [LQ-1:0]                elig_nob [NBANK];
   logic [LQ-1:0]                wp_oh0, wp_oh1;
   logic                         wp_pv0, wp_pv1;
 
@@ -170,9 +182,13 @@ module lp_wb
   if (!USE_PRE_L3_FP) begin : g_unused_pre_l3
     logic unused_pre_l3;
     always_comb begin
-      unused_pre_l3 = (^l3_is_fp) ^ (^l3_dest_en_in);
+      unused_pre_l3 = (^l3_is_fp) ^ (^l3_is_int) ^ (^l3_dest_en_in);
       for (int p = 0; p < NLD; p++) unused_pre_l3 = unused_pre_l3 ^ (^l3_fp_bank[p]) ^ (^l3_dest_in[p]);
     end
+  end
+  if (!INT_WB_CAP2) begin : g_unused_f2i_due
+    logic unused_f2i_due;
+    assign unused_f2i_due = (^f2i_due_now_bank) ^ (^l3_is_int);
   end
   if (!USE_PRE_WBP_CLS) begin : g_unused_pre_wbp_cls
     logic unused_pre_wc;
@@ -184,6 +200,10 @@ module lp_wb
       l3_fp_p[p]   = USE_PRE_L3_FP ? l3_is_fp[p]
                                    : (!ldq_q[wbd_idx[p]].pf && !ldq_q[wbd_idx[p]].ma &&
                                       (ldq_q[wbd_idx[p]].dest_preg >= PRFW'(FP_TAG_BASE)));
+      l3_int_p[p]  = USE_PRE_L3_FP ? l3_is_int[p]
+                                   : (!ldq_q[wbd_idx[p]].pf && !ldq_q[wbd_idx[p]].ma &&
+                                      (ldq_q[wbd_idx[p]].dest_preg != PRFW'(0)) &&
+                                      (ldq_q[wbd_idx[p]].dest_preg < PRFW'(PRF_NUM)));
       l3_bank_p[p] = USE_PRE_L3_FP ? l3_fp_bank[p] : ldq_q[wbd_idx[p]].dest_preg[1:0];
     end
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
@@ -207,32 +227,67 @@ module lp_wb
       rem_ge2[b] = (fpu_due_now_bank[b] == 2'd0) && l3_zero;
       rem_ge1[b] = ((fpu_due_now_bank[b] == 2'd0) && l3_le1) ||
                    ((fpu_due_now_bank[b] == 2'd1) && l3_zero);
+      rem_ge1_all[b] = rem_ge1[b];
+      rem_ge2_all[b] = rem_ge2[b];
+    end
+    for (int b = 0; b < PRF_BANK_NUM; b++) begin
+      logic [NLD-1:0] hi;
+      logic           l3_izero, l3_ile1;
+      for (int p = 0; p < NLD; p++) begin
+        hi[p] = (USE_WBD_BUSY ? wbd_busy[p] : wbd_v[p]) && l3_int_p[p] && (l3_bank_p[p] == 2'(b));
+      end
+      l3_izero = ~(|hi);
+      if (NLD == 4) begin
+        l3_ile1 = ~((hi[0] & hi[1]) | (hi[0] & hi[2]) | (hi[0] & hi[3]) |
+                    (hi[1] & hi[2]) | (hi[1] & hi[3]) | (hi[2] & hi[3]));
+      end else begin
+        logic [2:0] cnt_hi;
+        cnt_hi = 3'd0;
+        for (int p = 0; p < NLD; p++) cnt_hi = cnt_hi + 3'(hi[p]);
+        l3_ile1 = (cnt_hi <= 3'd1);
+      end
+      // v4a_2p2_lsu2: INT LSU+F2I cap == 2 per bank, f2i_due_now_bank[b] in {0, 1}
+      int_rem_ge2[b] = !f2i_due_now_bank[b] && l3_izero;
+      int_rem_ge1[b] = (!f2i_due_now_bank[b] && l3_ile1) || (f2i_due_now_bank[b] && l3_izero);
+      if (INT_WB_CAP2) begin
+        rem_ge1_all[FPRF_WR_BANK_NUM + b] = int_rem_ge1[b];
+        rem_ge2_all[FPRF_WR_BANK_NUM + b] = int_rem_ge2[b];
+      end
     end
     if (USE_PRE_WBP_CLS) begin
       for (int c = 0; c < NCLS; c++) cls_vec[c] = wbp_cls_in[c];
     end else begin
       for (int c = 0; c < NCLS; c++) cls_vec[c] = '0;
       for (int e = 0; e < LQ; e++) begin
-        logic       is_fp_e;
+        logic       is_fp_e, is_int_e;
         logic [1:0] bank_e;
-        is_fp_e = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
-        bank_e  = ldq_q[e].dest_preg[1:0];
+        is_fp_e  = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
+        is_int_e = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != PRFW'(0)) &&
+                   (ldq_q[e].dest_preg < PRFW'(PRF_NUM));
+        bank_e   = ldq_q[e].dest_preg[1:0];
         for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
           cls_vec[b][e] = wbp_vec[e] && is_fp_e && (bank_e == 2'(b));
         end
-        cls_vec[FPRF_WR_BANK_NUM][e] = wbp_vec[e] && !is_fp_e;
+        if (INT_WB_CAP2) begin
+          for (int b = 0; b < PRF_BANK_NUM; b++) begin
+            cls_vec[FPRF_WR_BANK_NUM + b][e] = wbp_vec[e] && is_int_e && (bank_e == 2'(b));
+          end
+          cls_vec[NCLS - 1][e] = wbp_vec[e] && !is_fp_e && !is_int_e;
+        end else begin
+          cls_vec[NCLS - 1][e] = wbp_vec[e] && !is_fp_e;
+        end
       end
     end
-    // Build E = elig0_vec and 4x E_no[b] = E & ~cls_vec[b] in parallel (2 gates from pure-FF wbp_cls_in & rem_ge1)
-    elig0_vec = cls_vec[FPRF_WR_BANK_NUM];
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
-      elig0_vec = elig0_vec | ({LQ{rem_ge1[b]}} & cls_vec[b]);
+    // Build E = elig0_vec and NBANK x E_no[b] = E & ~cls_vec[b] in parallel (2 gates from pure-FF wbp_cls_in & rem_ge1)
+    elig0_vec = cls_vec[NCLS - 1];
+    for (int b = 0; b < NBANK; b++) begin
+      elig0_vec = elig0_vec | ({LQ{rem_ge1_all[b]}} & cls_vec[b]);
     end
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+    for (int b = 0; b < NBANK; b++) begin
       logic [LQ-1:0] v_nb;
-      v_nb = cls_vec[FPRF_WR_BANK_NUM];
-      for (int c = 0; c < FPRF_WR_BANK_NUM; c++) begin
-        if (c != b) v_nb = v_nb | ({LQ{rem_ge1[c]}} & cls_vec[c]);
+      v_nb = cls_vec[NCLS - 1];
+      for (int c = 0; c < NBANK; c++) begin
+        if (c != b) v_nb = v_nb | ({LQ{rem_ge1_all[c]}} & cls_vec[c]);
       end
       elig_nob[b] = v_nb;
     end
@@ -288,27 +343,30 @@ module lp_wb
     end
   end
 
-  // Outputs of the 5 parallel direct-vector pickers (0=first(E), sec=second(E), nob[0..3]=first(E & ~cls[b]))
+  // Outputs of the (NBANK+1) parallel direct-vector pickers (0=first(E), sec=second(E), nob[0..NBANK-1]=first(E & ~cls[b]))
   logic [LQ-1:0]        sec_oh;
   logic                 sec_pv;
-  logic [PRFW-1:0]      p0_dest, sec_dest, nob_dest [FPRF_WR_BANK_NUM];
+  logic [PRFW-1:0]      p0_dest, sec_dest, nob_dest [NBANK];
   logic                 p0_de, sec_de;
-  logic [FPRF_WR_BANK_NUM-1:0] nob_de, nob_pv, nob_isw, nob_ish;
-  logic [XLEN_BITS-1:0] p0_val, sec_val, nob_val [FPRF_WR_BANK_NUM];
+  logic [NBANK-1:0]     nob_de, nob_pv, nob_isw, nob_ish;
+  logic [XLEN_BITS-1:0] p0_val, sec_val, nob_val [NBANK];
   logic                 p0_isw, sec_isw, p0_ish, sec_ish;
-  lp_wb_lr_t            p0_lr, sec_lr, nob_lr [FPRF_WR_BANK_NUM];
-  logic [LQ-1:0]        nob_oh [FPRF_WR_BANK_NUM];
-  logic [FPRF_WR_BANK_NUM-1:0] win0_is_b, exh_b;
+  lp_wb_lr_t            p0_lr, sec_lr, nob_lr [NBANK];
+  logic [LQ-1:0]        nob_oh [NBANK];
+  /* verilator lint_off UNUSEDSIGNAL */  // lower FP bank bits of win0_in_b unused when INT_WB_CAP2==0
+  logic [NBANK-1:0]     win0_in_b;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [NBANK-1:0]     win0_is_b, exh_b;
   logic                 no_exh;
 
   if (LQ == 24) begin : g_wbp_dir24
-    // 1) Primary 24 -> (first, second) picker on E = elig0_vec + parallel 3x8 pre-muxes + group win0_is_b
-    logic [2:0]                  e_gv1, e_gv2;
-    logic [2:0][7:0]             e_goh1, e_goh2;
-    logic [2:0][FPRF_WR_BANK_NUM-1:0] e_gwin0_b;
-    logic [WBDW-1:0]             e_gd1 [3], e_gd2 [3];
-    logic [WBRW-1:0]             e_gr1 [3], e_gr2 [3];
-    logic [WBLW-1:0]             e_gl1 [3], e_gl2 [3];
+    // 1) Primary 24 -> (first, second) picker on E = elig0_vec + parallel 3x8 pre-muxes + group win0_in_b/exh
+    logic [2:0]             e_gv1, e_gv2;
+    logic [2:0][7:0]        e_goh1, e_goh2;
+    logic [2:0][NBANK-1:0]  e_gwin0_raw, e_gwin0_b;
+    logic [WBDW-1:0]        e_gd1 [3], e_gd2 [3];
+    logic [WBRW-1:0]        e_gr1 [3], e_gr2 [3];
+    logic [WBLW-1:0]        e_gl1 [3], e_gl2 [3];
 
     always_comb begin
       for (int g = 0; g < 3; g++) begin
@@ -346,11 +404,13 @@ module lp_wb
         oh2_g     = lo_v2 ? {4'd0, lo2} : (lo_v1 ? {hi1, 4'd0} : {hi2, 4'd0});
         e_goh1[g] = oh1_g;
         e_goh2[g] = oh2_g;
-        for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
-          logic lo_wb, hi_wb;
-          lo_wb = |(lo1 & cls_vec[b][g*8 +: 4]);
-          hi_wb = |(hi1 & cls_vec[b][g*8 + 4 +: 4]);
-          e_gwin0_b[g][b] = (lo_v1 ? lo_wb : hi_wb) && !rem_ge2[b];
+        for (int b = 0; b < NBANK; b++) begin
+          logic lo_wb, hi_wb, raw_wb;
+          lo_wb             = |(lo1 & cls_vec[b][g*8 +: 4]);
+          hi_wb             = |(hi1 & cls_vec[b][g*8 + 4 +: 4]);
+          raw_wb            = lo_v1 ? lo_wb : hi_wb;
+          e_gwin0_raw[g][b] = raw_wb;
+          e_gwin0_b[g][b]   = raw_wb && !rem_ge2_all[b];
         end
       end
     end
@@ -399,9 +459,12 @@ module lp_wb
               : (s2_g1_2 ? {8'd0, e_goh2[1], 8'd0}
               : (s2_g2_1 ? {e_goh1[2], 16'd0} : {e_goh2[2], 16'd0})));
 
-      win0_is_b = ({FPRF_WR_BANK_NUM{s1_0}} & e_gwin0_b[0]) |
-                  ({FPRF_WR_BANK_NUM{s1_1}} & e_gwin0_b[1]) |
-                  ({FPRF_WR_BANK_NUM{s1_2}} & e_gwin0_b[2]);
+      win0_in_b = ({NBANK{s1_0}} & e_gwin0_raw[0]) |
+                  ({NBANK{s1_1}} & e_gwin0_raw[1]) |
+                  ({NBANK{s1_2}} & e_gwin0_raw[2]);
+      win0_is_b = ({NBANK{s1_0}} & e_gwin0_b[0]) |
+                  ({NBANK{s1_1}} & e_gwin0_b[1]) |
+                  ({NBANK{s1_2}} & e_gwin0_b[2]);
 
       d1_b    = ({WBDW{s1_0}} & e_gd1[0]) | ({WBDW{s1_1}} & e_gd1[1]) | ({WBDW{s1_2}} & e_gd1[2]);
       d2_b    = ({WBDW{s2_g0_2}} & e_gd2[0]) | ({WBDW{s2_g1_1}} & e_gd1[1]) | ({WBDW{s2_g1_2}} & e_gd2[1]) |
@@ -431,8 +494,8 @@ module lp_wb
       sec_lr   = lp_wb_lr_t'(l2_b);
     end
 
-    // 2) Four lightweight 24 -> first-only pickers on E_no[b] = E & ~cls[b] (parallel with primary picker!)
-    for (genvar b = 0; b < FPRF_WR_BANK_NUM; b++) begin : g_nob
+    // 2) NBANK lightweight 24 -> first-only pickers on E_no[b] = E & ~cls[b] (parallel with primary picker!)
+    for (genvar b = 0; b < NBANK; b++) begin : g_nob
       logic [2:0]      nb_gv1;
       logic [2:0][7:0] nb_goh1;
       logic [WBDW-1:0] nb_gd [3];
@@ -528,9 +591,12 @@ module lp_wb
       p0_isw  = (r0_s.func3[1:0] == 2'd2); sec_isw = (r1_s.func3[1:0] == 2'd2);
       p0_ish  = (r0_s.func3[1:0] == 2'd1); sec_ish = (r1_s.func3[1:0] == 2'd1);
       p0_lr   = lp_wb_lr_t'(l0_b); sec_lr = lp_wb_lr_t'(l1_b);
-      for (int b = 0; b < FPRF_WR_BANK_NUM; b++) win0_is_b[b] = |(wp_oh0 & cls_vec[b]);
+      for (int b = 0; b < NBANK; b++) begin
+        win0_in_b[b] = |(wp_oh0 & cls_vec[b]);
+        win0_is_b[b] = win0_in_b[b];
+      end
     end
-    for (genvar b = 0; b < FPRF_WR_BANK_NUM; b++) begin : g_nob_gen
+    for (genvar b = 0; b < NBANK; b++) begin : g_nob_gen
       logic [WBDW-1:0] db_b;
       logic [WBRW-1:0] rb_b;
       logic [WBLW-1:0] lb_b;
@@ -551,16 +617,16 @@ module lp_wb
     end
   end
 
-  // Single 5:1 one-hot selection for Pick 1: no_exh -> sec_*, exh_b[b] -> nob_*[b]
-  // Note: when LQ==24, win0_is_b already includes && !rem_ge2[b] pre-folded inside each 4-bit half-group!
+  // Single (NBANK+1):1 one-hot selection for Pick 1: no_exh -> sec_*, exh_b[b] -> nob_*[b]
+  // Note: when LQ==24, win0_is_b already includes && !rem_ge2_all[b] pre-folded inside each 4-bit half-group!
   always_comb begin
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
-      exh_b[b] = (LQ == 24) ? win0_is_b[b] : (win0_is_b[b] && !rem_ge2[b]);
+    for (int b = 0; b < NBANK; b++) begin
+      exh_b[b] = (LQ == 24) ? win0_is_b[b] : (win0_is_b[b] && !rem_ge2_all[b]);
     end
     no_exh = ~(|exh_b);
     wp_pv1 = (no_exh && sec_pv) || (|(exh_b & nob_pv));
     wp_oh1 = {LQ{no_exh}} & sec_oh;
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+    for (int b = 0; b < NBANK; b++) begin
       wp_oh1 = wp_oh1 | ({LQ{exh_b[b]}} & nob_oh[b]);
     end
   end
@@ -869,7 +935,7 @@ module lp_wb
     wp_isw[1]     = no_exh && sec_isw;
     wp_ish[1]     = no_exh && sec_ish;
     lr1_bits      = {WBLW{no_exh}}      & WBLW'(sec_lr);
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+    for (int b = 0; b < NBANK; b++) begin
       wp_dest[1]    = wp_dest[1]    | ({PRFW{exh_b[b]}}      & nob_dest[b]);
       wp_dest_en[1] = wp_dest_en[1] | (exh_b[b] && nob_de[b]);
       wp_res[1]     = wp_res[1]     | ({XLEN_BITS{exh_b[b]}} & nob_val[b]);
@@ -968,10 +1034,13 @@ module lp_wb
     assert property (@(posedge clk) disable iff (!rst_n)
       (USE_PRE_L3_FP && wbd_v[p]) |->
         ((l3_is_fp[p] == (!l3_ent[p].pf && !l3_ent[p].ma && (l3_ent[p].dest_preg >= PRFW'(FP_TAG_BASE)))) &&
-         (!l3_is_fp[p] || (l3_fp_bank[p] == l3_ent[p].dest_preg[1:0])) &&
+         (!INT_WB_CAP2 || (l3_is_int[p] == (!l3_ent[p].pf && !l3_ent[p].ma &&
+                                            (l3_ent[p].dest_preg != PRFW'(0)) &&
+                                            (l3_ent[p].dest_preg < PRFW'(PRF_NUM))))) &&
+         (!(l3_is_fp[p] || (INT_WB_CAP2 && l3_is_int[p])) || (l3_fp_bank[p] == l3_ent[p].dest_preg[1:0])) &&
          (l3_dest_in[p] == ((l3_ent[p].pf || l3_ent[p].ma) ? PRFW'(0) : l3_ent[p].dest_preg)) &&
          (l3_dest_en_in[p] == (!(l3_ent[p].pf || l3_ent[p].ma) && (l3_ent[p].dest_preg != '0)))))
-      else $error("[lp_wb] T1 pre-registered l3_is_fp/dest mismatch on port %0d", p);
+      else $error("[lp_wb] T1 pre-registered l3_is_fp/is_int/dest mismatch on port %0d", p);
 `endif
   end
 
@@ -1013,19 +1082,44 @@ module lp_wb
   logic [XLEN_BITS-1:0] r1_res;
 
   always_comb begin
-    logic                 sc_if_p0;
-    logic                 r1_sv, r1_sde, r1_sisw, r1_sish;
-    logic [PRFW-1:0]      r1_sdest;
-    logic [XLEN_BITS-1:0] r1_sres;
-    logic [FPRF_WR_BANK_NUM-1:0] r1_bv, r1_bde, r1_bisw, r1_bish;
-    logic [PRFW-1:0]      r1_bdest [FPRF_WR_BANK_NUM];
-    logic [XLEN_BITS-1:0] r1_bres  [FPRF_WR_BANK_NUM];
+    logic                    sc_int_wr, sc_ok_r0, sc_ok_r1, sc_ok_r2;
+    logic                    sc_live_r0, sc_live_r1, sc_live_r2, sc_if_p0;
+    logic [PRF_BANK_NUM-1:0] int_post_wp0_ge1, int_post_wp2_ge1;
+    logic                    r1_sv, r1_sde, r1_sisw, r1_sish;
+    logic [PRFW-1:0]         r1_sdest;
+    logic [XLEN_BITS-1:0]    r1_sres;
+    logic [NBANK-1:0]        r1_bv, r1_bde, r1_bisw, r1_bish;
+    logic [PRFW-1:0]         r1_bdest [NBANK];
+    logic [XLEN_BITS-1:0]    r1_bres  [NBANK];
 
-    sc_if_p0 = sc_amo_live && wp_pv0;
-    r0_v     = wp_pv0 || sc_amo_live;
-    r0_dest  = wp_pv0 ? p0_dest : ({PRFW{sc_amo_live}} & sc_dest);
-    r0_de    = wp_pv0 ? p0_de   : (sc_amo_live && sc_dest_en);
-    r0_res   = wp_pv0 ? p0_val  : ({XLEN_BITS{sc_amo_live}} & sc_res);
+    // v4a_2p2_lsu2: per-rank INT bank budget gating for lowest-priority SC / lp_amo
+    for (int b = 0; b < PRF_BANK_NUM; b++) begin
+      logic w0_ib, w1_ib;
+      if (INT_WB_CAP2) begin
+        w0_ib = win0_in_b[FPRF_WR_BANK_NUM + b];
+        w1_ib = |(wp_oh1 & cls_vec[FPRF_WR_BANK_NUM + b]);
+        int_post_wp0_ge1[b] = w0_ib ? int_rem_ge2[b] : int_rem_ge1[b];
+        int_post_wp2_ge1[b] = (!w0_ib && !w1_ib) ? int_rem_ge1[b]
+                            : ((w0_ib ^ w1_ib)   ? int_rem_ge2[b] : 1'b0);
+      end else begin
+        int_post_wp0_ge1[b] = 1'b1;
+        int_post_wp2_ge1[b] = 1'b1;
+      end
+    end
+    sc_int_wr  = INT_WB_CAP2 && !sc_pf && !sc_ma && sc_dest_en &&
+                 (sc_dest != PRFW'(0)) && (sc_dest < PRFW'(PRF_NUM));
+    sc_ok_r0   = !sc_int_wr || int_rem_ge1[sc_dest[1:0]];
+    sc_ok_r1   = !sc_int_wr || int_post_wp0_ge1[sc_dest[1:0]];
+    sc_ok_r2   = !sc_int_wr || int_post_wp2_ge1[sc_dest[1:0]];
+    sc_live_r0 = sc_amo_live && sc_ok_r0;
+    sc_live_r1 = sc_amo_live && sc_ok_r1;
+    sc_live_r2 = sc_amo_live && sc_ok_r2;
+
+    sc_if_p0 = sc_live_r1 && wp_pv0;
+    r0_v     = wp_pv0 || sc_live_r0;
+    r0_dest  = wp_pv0 ? p0_dest : ({PRFW{sc_live_r0}} & sc_dest);
+    r0_de    = wp_pv0 ? p0_de   : (sc_live_r0 && sc_dest_en);
+    r0_res   = wp_pv0 ? p0_val  : ({XLEN_BITS{sc_live_r0}} & sc_res);
     r0_isw   = wp_pv0 && p0_isw;
     r0_ish   = wp_pv0 && p0_ish;
 
@@ -1036,7 +1130,7 @@ module lp_wb
     r1_sres  = sec_pv ? sec_val  : ({XLEN_BITS{sc_if_p0}} & sc_res);
     r1_sisw  = sec_pv && sec_isw;
     r1_sish  = sec_pv && sec_ish;
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+    for (int b = 0; b < NBANK; b++) begin
       r1_bv[b]    = nob_pv[b] || sc_if_p0;
       r1_bdest[b] = nob_pv[b] ? nob_dest[b] : ({PRFW{sc_if_p0}} & sc_dest);
       r1_bde[b]   = nob_pv[b] ? nob_de[b]   : (sc_if_p0 && sc_dest_en);
@@ -1045,30 +1139,32 @@ module lp_wb
       r1_bish[b]  = nob_pv[b] && nob_ish[b];
     end
 
-    // Single 5:1 one-hot mux on {no_exh, exh_b[3:0]}
+    // Single (NBANK+1):1 one-hot mux on {no_exh, exh_b}
     r1_v    = (no_exh && r1_sv)   || (|(exh_b & r1_bv));
     r1_de   = (no_exh && r1_sde)  || (|(exh_b & r1_bde));
     r1_isw  = (no_exh && r1_sisw) || (|(exh_b & r1_bisw));
     r1_ish  = (no_exh && r1_sish) || (|(exh_b & r1_bish));
     r1_dest = {PRFW{no_exh}}      & r1_sdest;
     r1_res  = {XLEN_BITS{no_exh}} & r1_sres;
-    for (int b = 0; b < FPRF_WR_BANK_NUM; b++) begin
+    for (int b = 0; b < NBANK; b++) begin
       r1_dest = r1_dest | ({PRFW{exh_b[b]}}      & r1_bdest[b]);
       r1_res  = r1_res  | ({XLEN_BITS{exh_b[b]}} & r1_bres[b]);
     end
 
     if (NWBP == 2) begin
       logic sc_r0, sc_r1, sc_r2;
-      sc_r0       = sc_amo_live && !wp_pv0;
-      sc_r1       = sc_amo_live &&  wp_pv0 && !wp_pv1;
-      sc_r2       = sc_amo_live &&  wp_pv1;
+      sc_r0       = sc_live_r0 && !wp_pv0;
+      sc_r1       = sc_live_r1 &&  wp_pv0 && !wp_pv1;
+      sc_r2       = sc_live_r2 &&  wp_pv1;
       sc_amo_fire = (sc_r0 && fr_pv[0]) || (sc_r1 && fr_pv[1]) || (sc_r2 && fr_pv[2]);
       sc_port_oh  = ({NLD{sc_r0}} & fr_oh[0]) | ({NLD{sc_r1}} & fr_oh[1]) | ({NLD{sc_r2}} & fr_oh[2]);
     end else begin
-      sc_amo_fire = 1'b0;
-      sc_port_oh  = '0;
+      logic sc_bank_ok_gen;
+      sc_bank_ok_gen = (wp_cnt == '0) ? sc_ok_r0 : ((wp_cnt == 1) ? sc_ok_r1 : sc_ok_r2);
+      sc_amo_fire    = 1'b0;
+      sc_port_oh     = '0;
       for (int p = 0; p < NLD; p++) begin
-        if (sc_amo_live && (int'(wp_cnt) == p) && fr_pv[p]) begin
+        if (sc_amo_live && sc_bank_ok_gen && (int'(wp_cnt) == p) && fr_pv[p]) begin
           sc_amo_fire = 1'b1;
           sc_port_oh  = fr_oh[p];
         end
@@ -1111,7 +1207,7 @@ module lp_wb
         f0    = fr_oh[0][p];
         f1    = fr_oh[1][p];
         f2    = fr_oh[2][p];
-        r2_en = f2 && sc_amo_live && wp_pv1;
+        r2_en = f2 && sc_live_r2 && wp_pv1;
         wp_sc_valid   = (f0 && r0_v)   || (f1 && r1_v)   || r2_en;
         wp_sc_dest_en = (f0 && r0_de)  || (f1 && r1_de)  || (r2_en && sc_dest_en);
         wp_sc_isw     = (f0 && r0_isw) || (f1 && r1_isw);
@@ -1182,6 +1278,37 @@ module lp_wb
       else $error("[lp_wb] bank %0d: fpu_due_now=%0d + total_ld_fp=%0d > %0d",
                   b, fpu_due_now_bank[b], dbg_wb_fp_b, FPRF_WR_BANK_PORTS);
   end
+  if (INT_WB_CAP2) begin : g_int_wr_bank_sva
+    for (genvar b = 0; b < PRF_BANK_NUM; b++) begin : g_ib
+      logic [2:0] dbg_wb_int_b, dbg_l3_int_b;
+      always_comb begin
+        dbg_wb_int_b = 3'd0;
+        dbg_l3_int_b = 3'd0;
+        for (int p = 0; p < NLD; p++) begin
+          if (wbd_v[p] && !ldq_q[wbd_idx[p]].pf && !ldq_q[wbd_idx[p]].ma &&
+              (ldq_q[wbd_idx[p]].dest_preg != PRFW'(0)) &&
+              (ldq_q[wbd_idx[p]].dest_preg < PRFW'(PRF_NUM)) &&
+              (ldq_q[wbd_idx[p]].dest_preg[1:0] == 2'(b))) begin
+            dbg_l3_int_b = dbg_l3_int_b + 3'd1;
+          end
+          if (wb_valid[p] && wb_dest_en[p] && !wb_pf_load[p] && !wb_ma_load[p] &&
+              !wb_pf_store[p] && !wb_ma_store[p] &&
+              (wb_dest[p] != PRFW'(0)) && (wb_dest[p] < PRFW'(PRF_NUM)) &&
+              (wb_dest[p][1:0] == 2'(b))) begin
+            dbg_wb_int_b = dbg_wb_int_b + 3'd1;
+          end
+        end
+      end
+      assert property (@(posedge clk) disable iff (!rst_n)
+        ({2'b0, f2i_due_now_bank[b]} + dbg_l3_int_b) <= 3'd2)
+        else $error("[lp_wb] INT bank %0d: f2i_due_now=%0d + l3_int=%0d > 2",
+                    b, f2i_due_now_bank[b], dbg_l3_int_b);
+      assert property (@(posedge clk) disable iff (!rst_n)
+        ({2'b0, f2i_due_now_bank[b]} + dbg_wb_int_b) <= 3'd2)
+        else $error("[lp_wb] INT bank %0d: f2i_due_now=%0d + total_ld_int=%0d > 2",
+                    b, f2i_due_now_bank[b], dbg_wb_int_b);
+    end
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
     $onehot0(exh_b) && $onehot0(wp_oh0) && $onehot0(wp_oh1) && ((wp_oh0 & wp_oh1) == '0))
     else $error("[lp_wb] Track B direct-vector onehot0/disjoint violated: exh_b=%b oh0=%h oh1=%h",
@@ -1224,16 +1351,33 @@ module lp_wb
       else $error("[lp_wb] Track B fast wp[%0d] mismatch vs wp_oh_w", m);
   end
   for (genvar e = 0; e < LQ; e++) begin : g_wbp_cls_sva
-    logic sva_fp_e;
-    assign sva_fp_e = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
-    assert property (@(posedge clk) disable iff (!rst_n)
-      USE_PRE_WBP_CLS |->
-        ((wbp_cls_in[FPRF_WR_BANK_NUM][e] == (wbp_vec[e] && !sva_fp_e)) &&
-         (wbp_cls_in[0][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd0))) &&
-         (wbp_cls_in[1][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd1))) &&
-         (wbp_cls_in[2][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd2))) &&
-         (wbp_cls_in[3][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd3)))))
-      else $error("[lp_wb] W10-T2 wbp_cls_in mismatch on entry %0d", e);
+    logic sva_fp_e, sva_int_e;
+    assign sva_fp_e  = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg >= PRFW'(FP_TAG_BASE));
+    assign sva_int_e = !ldq_q[e].pf && !ldq_q[e].ma && (ldq_q[e].dest_preg != PRFW'(0)) &&
+                       (ldq_q[e].dest_preg < PRFW'(PRF_NUM));
+    if (INT_WB_CAP2) begin : g_cls9
+      assert property (@(posedge clk) disable iff (!rst_n)
+        USE_PRE_WBP_CLS |->
+          ((wbp_cls_in[NCLS - 1][e] == (wbp_vec[e] && !sva_fp_e && !sva_int_e)) &&
+           (wbp_cls_in[0][e] == (wbp_vec[e] && sva_fp_e  && (ldq_q[e].dest_preg[1:0] == 2'd0))) &&
+           (wbp_cls_in[1][e] == (wbp_vec[e] && sva_fp_e  && (ldq_q[e].dest_preg[1:0] == 2'd1))) &&
+           (wbp_cls_in[2][e] == (wbp_vec[e] && sva_fp_e  && (ldq_q[e].dest_preg[1:0] == 2'd2))) &&
+           (wbp_cls_in[3][e] == (wbp_vec[e] && sva_fp_e  && (ldq_q[e].dest_preg[1:0] == 2'd3))) &&
+           (wbp_cls_in[4][e] == (wbp_vec[e] && sva_int_e && (ldq_q[e].dest_preg[1:0] == 2'd0))) &&
+           (wbp_cls_in[5][e] == (wbp_vec[e] && sva_int_e && (ldq_q[e].dest_preg[1:0] == 2'd1))) &&
+           (wbp_cls_in[6][e] == (wbp_vec[e] && sva_int_e && (ldq_q[e].dest_preg[1:0] == 2'd2))) &&
+           (wbp_cls_in[7][e] == (wbp_vec[e] && sva_int_e && (ldq_q[e].dest_preg[1:0] == 2'd3)))))
+        else $error("[lp_wb] v4a wbp_cls_in mismatch on entry %0d", e);
+    end else begin : g_cls5
+      assert property (@(posedge clk) disable iff (!rst_n)
+        USE_PRE_WBP_CLS |->
+          ((wbp_cls_in[FPRF_WR_BANK_NUM][e] == (wbp_vec[e] && !sva_fp_e)) &&
+           (wbp_cls_in[0][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd0))) &&
+           (wbp_cls_in[1][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd1))) &&
+           (wbp_cls_in[2][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd2))) &&
+           (wbp_cls_in[3][e] == (wbp_vec[e] && sva_fp_e && (ldq_q[e].dest_preg[1:0] == 2'd3)))))
+        else $error("[lp_wb] W10-T2 wbp_cls_in mismatch on entry %0d", e);
+    end
   end
 `endif
 
@@ -1272,12 +1416,12 @@ module lp_wb
         lr1_rob_flag = l3_ent[p].rob_flag;
       end
     end
-    // Track B R2: Parallel pre-evaluated lr_ok per branch -> single 5:1 mux (bypasses wp_acc_w[1] -> wp_lr[1]!)
+    // Track B R2: Parallel pre-evaluated lr_ok per branch -> single (NBANK+1):1 mux (bypasses wp_acc_w[1] -> wp_lr[1]!)
     if (NWBP == 2) begin
-      logic                        lr_hit0, lr_hit1, sec_lr_ok;
-      logic [FPRF_WR_BANK_NUM-1:0] nob_lr_ok;
+      logic             lr_hit0, lr_hit1, sec_lr_ok;
+      logic [NBANK-1:0] nob_lr_ok;
       sec_lr_ok = sec_pv && sec_lr.lr_ok;
-      for (int b = 0; b < FPRF_WR_BANK_NUM; b++) nob_lr_ok[b] = nob_pv[b] && nob_lr[b].lr_ok;
+      for (int b = 0; b < NBANK; b++) nob_lr_ok[b] = nob_pv[b] && nob_lr[b].lr_ok;
       lr_hit0      = fr_pv[0] && wp_pv0 && p0_lr.lr_ok;
       lr_hit1      = fr_pv[1] && ((no_exh && sec_lr_ok) || (|(exh_b & nob_lr_ok)));
       lr2_v        = lr_hit0 || lr_hit1;

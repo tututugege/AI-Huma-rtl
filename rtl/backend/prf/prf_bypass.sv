@@ -30,10 +30,8 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   localparam int BANK_W = (NBANK > 1) ? $clog2(NBANK) : 1;
 
   logic [NBANK-1:0]  b_src_oh;
-  logic [W-1:0]      bank_grp_data [K];
-  logic [K-1:0]      rf_k_sel, rf_k_en;
+  logic [K-1:0]      rf_k_sel, rf_k_en, rf_k_eff;
   logic [WBL-1:0]    wb_en;
-  (* dont_touch = "true" *) logic [W-1:0] rf_data;
   logic [W-1:0]      wb_data;
   logic [W-1:0]      fu_data;
   logic [LSUB_N-1:0] lsu_tag_ok;
@@ -41,7 +39,7 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   logic [EXU_N-1:0]  fu_en;
   logic [W-1:0]      lsu_data;
   logic [W-1:0]      early_fw_data;
-  (* dont_touch = "true" *) logic [W-1:0] byp_data;
+  (* dont_touch = "true" *) logic [W-1:0] byp_data_n;
   logic              src_ok, use_fu, non_fu_en, wb_any, lsu_any, any_byp;
 
   assign src_ok    = src_en && (src_preg != '0);
@@ -49,27 +47,22 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   assign non_fu_en = src_ok && !use_fu;
   assign wb_any    = |wb_hits;
 
-  // Two-stage banked RF read mux: t=0 src_preg[1:0] picks 1 bank per read port k (4 x 4:1),
-  // leaving only a single 4:1 k-select mux driven by pre-gated rf_k_en (4b select vs 64b mux).
+  // Early t=0 src_preg[1:0] bank decode & per-k read-port select reduction
   for (genvar b = 0; b < NBANK; b++) begin : g_b_oh
     assign b_src_oh[b] = (src_preg[BANK_W-1:0] == BANK_W'(b));
   end
-  for (genvar k = 0; k < K; k++) begin : g_rf_grp
-    logic [W-1:0]     grp_in [NBANK];
+  for (genvar k = 0; k < K; k++) begin : g_rf_ksel
     logic [NBANK-1:0] k_b_sel;
     for (genvar b = 0; b < NBANK; b++) begin : g_b
-      assign grp_in[b]  = rf_bank_data[b * K + k];
       assign k_b_sel[b] = rf_sel[b * K + k];
     end
-    ttg_onehot_mux #(.N(NBANK), .W(W)) u_rf_bank (.sel(b_src_oh), .data(grp_in), .out(bank_grp_data[k]));
     assign rf_k_sel[k] = |k_b_sel;
   end
 
   assign rf_k_en = non_fu_en ? rf_k_sel : '0;
   assign wb_en   = non_fu_en ? wb_hits  : '0;
 
-  ttg_onehot_mux #(.N(K),   .W(W)) u_rf_data (.sel(rf_k_en), .data(bank_grp_data), .out(rf_data));
-  ttg_onehot_mux #(.N(WBL), .W(W)) u_wb_data (.sel(wb_en),   .data(wb_result),     .out(wb_data));
+  ttg_onehot_mux #(.N(WBL), .W(W)) u_wb_data (.sel(wb_en), .data(wb_result), .out(wb_data));
 
   // Tag compare starts from earlier lsu_byp_preg (0.52 ns) in parallel with lsu_byp_valid (0.57 ns);
   // lsu_byp_valid enters only the final AND2 gate per lane, and src_preg < PRF_NUM guarantees INT domain.
@@ -86,16 +79,47 @@ module prf_bypass import ttg_cfg_pkg::*; #(
   ttg_onehot_mux #(.N(EXU_N),  .W(W)) u_fu_data  (.sel(fu_en),  .data(fu_result),      .out(fu_data));
   ttg_onehot_mux #(.N(LSUB_N), .W(W)) u_lsu_data (.sel(lsu_en), .data(lsu_byp_result), .out(lsu_data));
 
-  // W10-T3: parallelize bypass reduction (fu + wb + lsu) with late rf_data behind dont_touch barriers,
-  // merging at a single root 2:1 mux. Since lsu_en is gated by non_fu_en (!use_fu), use_fu and lsu_any
-  // are strictly mutually exclusive, so early (fu > wb) resolves ahead of lsu_data. Priority: fu > lsu > wb > rf.
-  assign early_fw_data = use_fu  ? fu_data  : wb_data;
-  assign byp_data      = lsu_any ? lsu_data : early_fw_data;
-  assign any_byp       = use_fu  | lsu_any  | wb_any;
-  assign rdata         = any_byp ? byp_data : rf_data;
+  // Parallel bypass reduction (priority: fu > lsu > wb > rf; when !any_byp, wb_en==0 -> byp_data_n=='1).
+  assign early_fw_data = use_fu ? fu_data : wb_data;
+  assign byp_data_n    = ~((lsu_data & {W{lsu_any}}) | (early_fw_data & {W{!lsu_any}}));
+  assign any_byp       = use_fu | lsu_any | wb_any;
+  assign rf_k_eff      = rf_k_en & {K{!any_byp}};
+
+  // Fused 4-stage inverting RF+bypass merge: AOI22 (bank pair) -> NAND2 (bank 4:1) -> AOI22 (k pair) -> NAND3 (root).
+  if ((NBANK == 4) && (K == 4)) begin : g_fused4x4
+    logic [W-1:0] bank_grp_data [4];
+    logic [W-1:0] kp0_n, kp1_n;
+    for (genvar k = 0; k < 4; k++) begin : g_k
+      logic [W-1:0] bp0_n, bp1_n;
+      assign bp0_n            = ~((rf_bank_data[0 * 4 + k] & {W{b_src_oh[0]}}) |
+                                  (rf_bank_data[1 * 4 + k] & {W{b_src_oh[1]}}));
+      assign bp1_n            = ~((rf_bank_data[2 * 4 + k] & {W{b_src_oh[2]}}) |
+                                  (rf_bank_data[3 * 4 + k] & {W{b_src_oh[3]}}));
+      assign bank_grp_data[k] = ~(bp0_n & bp1_n);
+    end
+    assign kp0_n = ~((bank_grp_data[0] & {W{rf_k_eff[0]}}) | (bank_grp_data[1] & {W{rf_k_eff[1]}}));
+    assign kp1_n = ~((bank_grp_data[2] & {W{rf_k_eff[2]}}) | (bank_grp_data[3] & {W{rf_k_eff[3]}}));
+    assign rdata = ~(kp0_n & kp1_n & byp_data_n);
+  end else begin : g_gen_rf
+    logic [W-1:0] bank_grp_data [K];
+    logic [W-1:0] rf_data;
+    for (genvar k = 0; k < K; k++) begin : g_rf_grp
+      logic [W-1:0] grp_in [NBANK];
+      for (genvar b = 0; b < NBANK; b++) begin : g_b
+        assign grp_in[b] = rf_bank_data[b * K + k];
+      end
+      ttg_onehot_mux #(.N(NBANK), .W(W)) u_rf_bank (.sel(b_src_oh), .data(grp_in), .out(bank_grp_data[k]));
+    end
+    ttg_onehot_mux #(.N(K), .W(W)) u_rf_data (.sel(rf_k_eff), .data(bank_grp_data), .out(rf_data));
+    assign rdata = any_byp ? ~byp_data_n : rf_data;
+  end
 
 `ifndef SYNTHESIS
   always_comb begin
+    if (!any_byp) begin
+      assert (byp_data_n == {W{1'b1}})
+        else $error("prf_bypass: byp_data_n=%h not all-1 when !any_byp", byp_data_n);
+    end
     if (|rf_sel) begin
       assert ($onehot(b_src_oh));
       for (int k = 0; k < K; k++) begin
