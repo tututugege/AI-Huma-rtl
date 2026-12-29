@@ -599,13 +599,30 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   );
 
   // ---- S0 / S2 main evaluation (strictly pure-FF pc_q/spec_ex_fh/spec_ras; Wall #2B/#2C 0-leak!) ----
-  assign s0_aat_src = s2_ovr_aat_en_q ? s3_aat_pred : rf_b0_pred_q;
+  logic        s3_aat_valid, s3_aat_imli_bwd_nt, s3_aat_imli_bwd_tk;
+  logic [11:0] s3_aat_tag;
+  logic        s0_aat_valid, s0_aat_imli_bwd_nt, s0_aat_imli_bwd_tk;
+  logic [11:0] s0_aat_tag;
+  logic [3:0]  rf_b0_act;
+
+  assign rf_b0_act = {rf_b0_pred_q.blk_hist.n[2],
+                      rf_b0_pred_q.blk_hist.n[2] || (rf_b0_pred_q.blk_hist.n[1] && rf_b0_pred_q.blk_hist.n[0]),
+                      rf_b0_pred_q.blk_hist.n[2] || rf_b0_pred_q.blk_hist.n[1],
+                      |rf_b0_pred_q.blk_hist.n};
+  assign s0_aat_src         = s2_ovr_aat_en_q ? s3_aat_pred : rf_b0_pred_q;
+  assign s0_aat_valid       = s2_ovr_aat_en_q ? s3_aat_valid : rf_b0_pred_q.valid;
+  assign s0_aat_tag         = s2_ovr_aat_en_q ? s3_aat_tag   : rf_b0_pred_q.base_tag;
+  assign s0_aat_imli_bwd_nt = s2_ovr_aat_en_q ? s3_aat_imli_bwd_nt
+                              : |(rf_b0_act & rf_b0_pred_q.blk_hist.bwd & ~rf_b0_pred_q.blk_hist.dirs);
+  assign s0_aat_imli_bwd_tk = s2_ovr_aat_en_q ? s3_aat_imli_bwd_tk
+                              : |(rf_b0_act & rf_b0_pred_q.blk_hist.bwd &  rf_b0_pred_q.blk_hist.dirs);
 
   bpu_eval u_eval (
     .refetch,
     .s0_base(pc_q), .s0_bnd(s0_bnd), .spec_tail5(spec_ck.h.phr_tail[4:0]), .spec_ex_fh(spec_ex_fh),
     .s0_ras_nonempty(spec_ras_nonempty), .s0_ras_top(spec_ras_top),
     .ah_a1_raw_q, .ah_aftb_a1_q, .ah_a1_hold_b1_q, .s0_aat_src,
+    .s0_aat_valid, .s0_aat_tag, .s0_aat_imli_bwd_nt, .s0_aat_imli_bwd_tk,
     .ftb0_hit, .ftb0_pay, .ftb0_pre, .far_hi, .ah_use_alt,
     .r1_q(r1_full), .r1_ah_meta_q, .self0_v_q, .self0_raw_q,
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent, .blk_seq_q(s2_rec_id),
@@ -636,7 +653,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .ob_ras_ne(r_s3_q.blk.ck.r.cnt != '0),
     .ob_ras_top(r_s3_q.blk.ck.r.top),
     .far_hi, .ah_use_alt,
-    .s3_aat_pred
+    .s3_aat_pred, .s3_aat_valid, .s3_aat_tag, .s3_aat_imli_bwd_nt, .s3_aat_imli_bwd_tk
   );
 
   assign s2_use_r0_aat = s2_ovr && r0_q.valid && r0_q.g.hit;

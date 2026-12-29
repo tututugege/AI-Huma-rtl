@@ -13,7 +13,13 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   input  ftb_ah_pipe_t            ah_a1_raw_q,
   input  aftb_set_t               ah_aftb_a1_q,
   input  logic                    ah_a1_hold_b1_q,
+  /* verilator lint_off UNUSEDSIGNAL */  // valid/base_tag arrive via pure-FF s0_aat_valid/s0_aat_tag
   input  aat_pred_t               s0_aat_src,
+  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic                    s0_aat_valid,
+  input  logic [11:0]             s0_aat_tag,
+  input  logic                    s0_aat_imli_bwd_nt,
+  input  logic                    s0_aat_imli_bwd_tk,
   input  logic                    ftb0_hit,
   input  uftb_pay_t               ftb0_pay,
   input  ftb0_pre_t               ftb0_pre,
@@ -937,17 +943,16 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
 
     // ---- Path AAT: Pure-FF 80-bit Seznec AaT/AaN prediction for cold B0 (!ah_src_v) ----
+    // P0-7: s0_aat_valid / s0_aat_tag arrive directly from pure FFs (aat_s3_q / rf_b0_pred_q);
+    // s0_aat_imli_bwd_nt/tk bypass alt_bh popcount/decode on the u_aat_s3 -> u_sc_hist path!
     begin
-      logic       aat_is_car, aat_use_ras;
-      logic [3:0] aat_act;
-      aat_hit     = !ah_src_v && s0_aat_src.valid && (s0_aat_src.base_tag == aat_base_tag(s0_base));
-      aat_is_car  = (s0_aat_src.slot == 4'd0) && s0_aat_src.carried;
-      aat_use_ras = (s0_aat_src.ty == BR_RET) && s0_ras_nonempty;
-      hist_aat    = s0_aat_src.blk_hist;
-      aat_act     = {hist_aat.n[2], hist_aat.n[2] || (hist_aat.n[1] && hist_aat.n[0]),
-                     hist_aat.n[2] || hist_aat.n[1], |hist_aat.n};
-      aat_imli_bwd_nt = |(aat_act & hist_aat.bwd & ~hist_aat.dirs);
-      aat_imli_bwd_tk = |(aat_act & hist_aat.bwd &  hist_aat.dirs);
+      logic aat_is_car, aat_use_ras;
+      aat_hit         = !ah_src_v && s0_aat_valid && (s0_aat_tag == aat_base_tag(s0_base));
+      aat_is_car      = (s0_aat_src.slot == 4'd0) && s0_aat_src.carried;
+      aat_use_ras     = (s0_aat_src.ty == BR_RET) && s0_ras_nonempty;
+      hist_aat        = s0_aat_src.blk_hist;
+      aat_imli_bwd_nt = s0_aat_imli_bwd_nt;
+      aat_imli_bwd_tk = s0_aat_imli_bwd_tk;
       aat_tk_next     = aat_use_ras ? s0_ras_top : sv39_unpack(s0_aat_src.next);
       aat_tk_rop      = aat_use_ras ? 2'd2
                         : (ftb_br_call(s0_aat_src.ty) ? 2'd1 : ((s0_aat_src.ty == BR_RET) ? 2'd2 : 2'd0));

@@ -756,7 +756,7 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     logic [10:0][LO_N-1:0] h_lo;
     logic [10:0][HI_N-1:0] h_hi;
     logic [7:0][LO_N-1:0]  q_lo;
-    logic [7:0][HI_N-1:0]  q_hi, q_ehi;
+    logic [7:0][HI_N-1:0]  q_hi;
     logic [13:0]           v_ovr;
     logic [7:0]            v_q1;
     logic                  en_restore, w1_en, w2_en, en_012, en_345, use_arch, ar_g0_en;
@@ -821,17 +821,17 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
       o_lo[k]  = hr_lo[k];
       o_ehi[k] = en_345 ? hr_hi[k] : '0;
     end
-    for (int k = 0; k < 8; k++) q_ehi[k] = use_q1 ? q_hi[k] : '0;
-
+    // P0-7: hoist use_q1 out of q_hi/qm -> compute qm_raw/w_q1_raw purely from FF spec_q.head,
+    // gate only the final 2:1 select!
     for (int hi = 0; hi < HI_N; hi++) begin
       for (int lo = 0; lo < LO_N; lo++) begin
         int           idx;
         logic [13:0]  om;
-        logic [7:0]   qm;
-        logic         w_ovr, w_q1, ovr_val, q1_val, ovr_rf_bit, arch_bit;
+        logic [7:0]   qm_raw;
+        logic         w_ovr, w_q1_raw, ovr_val, q1_val, ovr_rf_bit, arch_bit;
         idx = hi * LO_N + lo;
-        for (int k = 0; k < 14; k++) om[k] = o_ehi[k][hi] & o_lo[k][lo];
-        for (int k = 0; k < 8;  k++) qm[k] = q_ehi[k][hi] & q_lo[k][lo];
+        for (int k = 0; k < 14; k++) om[k]     = o_ehi[k][hi] & o_lo[k][lo];
+        for (int k = 0; k < 8;  k++) qm_raw[k] = q_hi[k][hi]  & q_lo[k][lo];
 
         w_ovr      = |om;
         ovr_val    = |(om & v_ovr);
@@ -847,9 +847,9 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
         end
 
         ring_non_q1[idx] = use_arch ? arch_bit : ovr_rf_bit;
-        w_q1             = |qm;
-        q1_val           = |(qm & v_q1);
-        spec_d.ring[idx] = w_q1 ? q1_val : ring_non_q1[idx];
+        w_q1_raw         = |qm_raw;
+        q1_val           = |(qm_raw & v_q1);
+        spec_d.ring[idx] = (use_q1 && w_q1_raw) ? q1_val : ring_non_q1[idx];
       end
     end
   end
