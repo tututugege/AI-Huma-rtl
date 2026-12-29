@@ -195,7 +195,193 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       assign p2[0] = '0;
       assign p3[0] = '0;
 
-      if ((K == 4) && (PAIR_N >= 4) && (PAIR_N < NP)) begin : g_k4_split
+      if ((K == 4) && (PAIR_N == 12) && (PAIR_N < NP) && PRE_DEC && (&PRE_PAIR_MASK)) begin : g_k4_pair4
+        // Balanced 4-stage pair-compressed thermometer prefix tree (all 6 pair_eq[5:0] are pure FFs):
+        //   Stage 0: 6 pairs P[0..5] directly from pure-FF b_req/pair_eq (1-2 gates, zero is_unique delay).
+        //   Stages 1..3: Q0..Q2 -> H03/Q12 -> tot_0_11 & all p[0..11] in <=3 combine stages, parallel with
+        //                3-stage tail Sklansky prefix tp[0..5] for r=12..17 (AGU/STD).
+        //   Stage 4: single combine tot_0_11 (+) tp[0..5] -> p[12..17] (saves 1 full thermometer stage vs split).
+        localparam int TAIL_NP = NP - PAIR_N;
+        localparam int TAIL_ST = (TAIL_NP > 1) ? $clog2(TAIL_NP) : 0;
+
+        logic [5:0]         pr_p1, pr_p2;
+        logic               q0_1, q0_2, q0_3, q0_4;
+        logic               q1_1, q1_2, q1_3, q1_4;
+        logic               q2_1, q2_2, q2_3, q2_4;
+        logic               p410_1, p410_2, p410_3;
+        logic               h02_1, h02_2, h02_3, h02_4;
+        logic               h03_1, h03_2, h03_3, h03_4;
+        logic               q12_1, q12_2, q12_3, q12_4;
+        logic               a1_tot, a2_tot, a3_tot, a4_tot;
+        logic [TAIL_NP-1:0] tp1 [TAIL_ST + 1], tp2 [TAIL_ST + 1], tp3 [TAIL_ST + 1], tp4 [TAIL_ST + 1];
+        logic [NP-1:0]      p4_fin;
+
+        for (genvar kp = 0; kp < 6; kp++) begin : g_pr
+          assign pr_p1[kp] = b_req[2 * kp] | b_req[2 * kp + 1];
+          assign pr_p2[kp] = b_req[2 * kp] & b_req[2 * kp + 1] & ~pair_eq[kp];
+        end
+
+        // Stage 1: quads Q0(0..3), Q1(4..7), Q2(8..11) + P4_10(8..10)
+        assign q0_1 = pr_p1[0] | pr_p1[1];
+        assign q0_2 = pr_p2[0] | pr_p2[1] | (pr_p1[0] & pr_p1[1]);
+        assign q0_3 = (pr_p2[0] & pr_p1[1]) | (pr_p1[0] & pr_p2[1]);
+        assign q0_4 = pr_p2[0] & pr_p2[1];
+
+        assign q1_1 = pr_p1[2] | pr_p1[3];
+        assign q1_2 = pr_p2[2] | pr_p2[3] | (pr_p1[2] & pr_p1[3]);
+        assign q1_3 = (pr_p2[2] & pr_p1[3]) | (pr_p1[2] & pr_p2[3]);
+        assign q1_4 = pr_p2[2] & pr_p2[3];
+
+        assign q2_1 = pr_p1[4] | pr_p1[5];
+        assign q2_2 = pr_p2[4] | pr_p2[5] | (pr_p1[4] & pr_p1[5]);
+        assign q2_3 = (pr_p2[4] & pr_p1[5]) | (pr_p1[4] & pr_p2[5]);
+        assign q2_4 = pr_p2[4] & pr_p2[5];
+
+        assign p410_1 = pr_p1[4] | b_req[10];
+        assign p410_2 = pr_p2[4] | (pr_p1[4] & b_req[10]);
+        assign p410_3 = pr_p2[4] & b_req[10];
+
+        // Stage 2: H02(0..5), H03(0..7), Q12(4..11)
+        assign h02_1 = q0_1 | pr_p1[2];
+        assign h02_2 = q0_2 | pr_p2[2] | (q0_1 & pr_p1[2]);
+        assign h02_3 = q0_3 | (q0_2 & pr_p1[2]) | (q0_1 & pr_p2[2]);
+        assign h02_4 = q0_4 | (q0_3 & pr_p1[2]) | (q0_2 & pr_p2[2]);
+
+        assign h03_1 = q0_1 | q1_1;
+        assign h03_2 = q0_2 | q1_2 | (q0_1 & q1_1);
+        assign h03_3 = q0_3 | q1_3 | (q0_2 & q1_1) | (q0_1 & q1_2);
+        assign h03_4 = q0_4 | q1_4 | (q0_3 & q1_1) | (q0_2 & q1_2) | (q0_1 & q1_3);
+
+        assign q12_1 = q1_1 | q2_1;
+        assign q12_2 = q1_2 | q2_2 | (q1_1 & q2_1);
+        assign q12_3 = q1_3 | q2_3 | (q1_2 & q2_1) | (q1_1 & q2_2);
+        assign q12_4 = q1_4 | q2_4 | (q1_3 & q2_1) | (q1_2 & q2_2) | (q1_1 & q2_3);
+
+        // Stage 3: tot_0_11 = Q0 (+) Q12, plus exact prefix outputs p[0..11]
+        assign a1_tot = q0_1 | q12_1;
+        assign a2_tot = q0_2 | q12_2 | (q0_1 & q12_1);
+        assign a3_tot = q0_3 | q12_3 | (q0_2 & q12_1) | (q0_1 & q12_2);
+        assign a4_tot = q0_4 | q12_4 | (q0_3 & q12_1) | (q0_2 & q12_2) | (q0_1 & q12_3);
+
+        assign p1[STAGES][0] = b_req[0];
+        assign p2[STAGES][0] = 1'b0;
+        assign p3[STAGES][0] = 1'b0;
+        assign p4_fin[0]     = 1'b0;
+
+        assign p1[STAGES][1] = pr_p1[0];
+        assign p2[STAGES][1] = pr_p2[0];
+        assign p3[STAGES][1] = 1'b0;
+        assign p4_fin[1]     = 1'b0;
+
+        assign p1[STAGES][2] = pr_p1[0] | b_req[2];
+        assign p2[STAGES][2] = pr_p2[0] | (pr_p1[0] & b_req[2]);
+        assign p3[STAGES][2] = pr_p2[0] & b_req[2];
+        assign p4_fin[2]     = 1'b0;
+
+        assign p1[STAGES][3] = q0_1;
+        assign p2[STAGES][3] = q0_2;
+        assign p3[STAGES][3] = q0_3;
+        assign p4_fin[3]     = q0_4;
+
+        assign p1[STAGES][4] = q0_1 | b_req[4];
+        assign p2[STAGES][4] = q0_2 | (q0_1 & b_req[4]);
+        assign p3[STAGES][4] = q0_3 | (q0_2 & b_req[4]);
+        assign p4_fin[4]     = q0_4 | (q0_3 & b_req[4]);
+
+        assign p1[STAGES][5] = h02_1;
+        assign p2[STAGES][5] = h02_2;
+        assign p3[STAGES][5] = h02_3;
+        assign p4_fin[5]     = h02_4;
+
+        assign p1[STAGES][6] = h02_1 | b_req[6];
+        assign p2[STAGES][6] = h02_2 | (h02_1 & b_req[6]);
+        assign p3[STAGES][6] = h02_3 | (h02_2 & b_req[6]);
+        assign p4_fin[6]     = h02_4 | (h02_3 & b_req[6]);
+
+        assign p1[STAGES][7] = h03_1;
+        assign p2[STAGES][7] = h03_2;
+        assign p3[STAGES][7] = h03_3;
+        assign p4_fin[7]     = h03_4;
+
+        assign p1[STAGES][8] = h03_1 | b_req[8];
+        assign p2[STAGES][8] = h03_2 | (h03_1 & b_req[8]);
+        assign p3[STAGES][8] = h03_3 | (h03_2 & b_req[8]);
+        assign p4_fin[8]     = h03_4 | (h03_3 & b_req[8]);
+
+        assign p1[STAGES][9] = h03_1 | pr_p1[4];
+        assign p2[STAGES][9] = h03_2 | pr_p2[4] | (h03_1 & pr_p1[4]);
+        assign p3[STAGES][9] = h03_3 | (h03_2 & pr_p1[4]) | (h03_1 & pr_p2[4]);
+        assign p4_fin[9]     = h03_4 | (h03_3 & pr_p1[4]) | (h03_2 & pr_p2[4]);
+
+        assign p1[STAGES][10] = h03_1 | p410_1;
+        assign p2[STAGES][10] = h03_2 | p410_2 | (h03_1 & p410_1);
+        assign p3[STAGES][10] = h03_3 | p410_3 | (h03_2 & p410_1) | (h03_1 & p410_2);
+        assign p4_fin[10]     = h03_4 | (h03_3 & p410_1) | (h03_2 & p410_2) | (h03_1 & p410_3);
+
+        assign p1[STAGES][11] = a1_tot;
+        assign p2[STAGES][11] = a2_tot;
+        assign p3[STAGES][11] = a3_tot;
+        assign p4_fin[11]     = a4_tot;
+
+        // Tail r=12..NP-1 (AGU/STD: 3-stage Sklansky prefix + single Stage-4 combine with tot_0_11)
+        assign tp1[0] = is_unique[NP-1:PAIR_N];
+        assign tp2[0] = '0;
+        assign tp3[0] = '0;
+        assign tp4[0] = '0;
+        for (genvar s = 0; s < TAIL_ST; s++) begin : g_tail_s
+          localparam int HALF = 1 << s;
+          for (genvar r = 0; r < TAIL_NP; r++) begin : g_tail_e
+            if ((r & HALF) != 0) begin : g_comb
+              localparam int L = (r & ~(HALF - 1)) - 1;
+              assign tp1[s + 1][r] = tp1[s][L] | tp1[s][r];
+              assign tp2[s + 1][r] = tp2[s][L] | tp2[s][r] | (tp1[s][L] & tp1[s][r]);
+              assign tp3[s + 1][r] = tp3[s][L] | tp3[s][r] | (tp2[s][L] & tp1[s][r]) | (tp1[s][L] & tp2[s][r]);
+              assign tp4[s + 1][r] = tp4[s][L] | tp4[s][r]
+                                   | (tp3[s][L] & tp1[s][r])
+                                   | (tp2[s][L] & tp2[s][r])
+                                   | (tp1[s][L] & tp3[s][r]);
+            end else begin : g_pass
+              assign tp1[s + 1][r] = tp1[s][r];
+              assign tp2[s + 1][r] = tp2[s][r];
+              assign tp3[s + 1][r] = tp3[s][r];
+              assign tp4[s + 1][r] = tp4[s][r];
+            end
+          end
+        end
+
+        for (genvar r = 0; r < TAIL_NP; r++) begin : g_out_t
+          assign p1[STAGES][PAIR_N + r] = a1_tot | tp1[TAIL_ST][r];
+          assign p2[STAGES][PAIR_N + r] = a2_tot | tp2[TAIL_ST][r] | (a1_tot & tp1[TAIL_ST][r]);
+          assign p3[STAGES][PAIR_N + r] = a3_tot | tp3[TAIL_ST][r]
+                                        | (a2_tot & tp1[TAIL_ST][r]) | (a1_tot & tp2[TAIL_ST][r]);
+          assign p4_fin[PAIR_N + r]     = a4_tot | tp4[TAIL_ST][r]
+                                        | (a3_tot & tp1[TAIL_ST][r])
+                                        | (a2_tot & tp2[TAIL_ST][r])
+                                        | (a1_tot & tp3[TAIL_ST][r]);
+        end
+
+        for (genvar s = 1; s < STAGES; s++) begin : g_unused_s
+          assign p1[s] = '0;
+          assign p2[s] = '0;
+          assign p3[s] = '0;
+        end
+
+        assign pfull_hi[b] = p4_fin[NP-1:K-1];
+
+        for (genvar r = 0; r < NREQ; r++) begin : g_pick4p
+          if (r == 0) begin : g_r0
+            assign grant_oh[0][0] = is_unique[0];
+            assign grant_oh[1][0] = 1'b0;
+            assign grant_oh[2][0] = 1'b0;
+            assign grant_oh[3][0] = 1'b0;
+          end else begin : g_rn
+            assign grant_oh[0][r] = is_unique[r] & ~p1[STAGES][r - 1];
+            assign grant_oh[1][r] = is_unique[r] &  p1[STAGES][r - 1] & ~p2[STAGES][r - 1];
+            assign grant_oh[2][r] = is_unique[r] &  p2[STAGES][r - 1] & ~p3[STAGES][r - 1];
+            assign grant_oh[3][r] = is_unique[r] &  p3[STAGES][r - 1] & ~p4_fin[r - 1];
+          end
+        end
+      end else if ((K == 4) && (PAIR_N >= 4) && (PAIR_N < NP)) begin : g_k4_split
         // W8-D 3-way arrival-aware thermometer prefix tree:
         //   1) c03 (r=0..3, late Port 4/5 pair0/1_row_eq): c01_p1/c23_p1 = b_req[0]|b_req[1] (pure FF!),
         //      c01_p2 = b_req[0]&b_req[1]&~pair0_row_eq -> c03 is ONLY 1 stage after 6b row compare!
@@ -417,23 +603,23 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
         if (NREQ == 19) begin : g_addr19
-          // Balanced 4-chunk onehot row mux with fanout-1 dont_touch chunk barriers to prevent DC
-          // from collapsing 19:1 AND-OR into a 7-gate serial OAI21/AOI21 RVT daisy chain.
-          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch0, ch1, ch2, ch3;
-          logic [ROW_2D_W-1:0] g0 [5], g1 [5], g2 [5], g3 [4];
-          for (genvar j = 0; j < 5; j++) begin : g_c012
-            assign g0[j] = row_2d_oh[j]      & {ROW_2D_W{grant_oh[k][j]}};
-            assign g1[j] = row_2d_oh[5 + j]  & {ROW_2D_W{grant_oh[k][5 + j]}};
-            assign g2[j] = row_2d_oh[10 + j] & {ROW_2D_W{grant_oh[k][10 + j]}};
+          // Arrival-aware 2-level inverting root for late r=16..18 (AGU4/STD0/1):
+          //   r=0..15 fold via AOI22 -> NAND4 -> NOR2 into fanout-1 dont_touch early_n (3 lv),
+          //   late r=16..18 enter via AOI22/NAND2 -> root NAND3 (2 lv total from grant_oh[16..18]!).
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] early_n;
+          logic [ROW_2D_W-1:0] p_n [8];
+          logic [ROW_2D_W-1:0] q0, q1, p16_17_n, p18_n;
+          for (genvar j = 0; j < 8; j++) begin : g_p
+            assign p_n[j] = ~((row_2d_oh[2*j]     & {ROW_2D_W{grant_oh[k][2*j]}}) |
+                              (row_2d_oh[2*j + 1] & {ROW_2D_W{grant_oh[k][2*j + 1]}}));
           end
-          for (genvar j = 0; j < 4; j++) begin : g_c3
-            assign g3[j] = row_2d_oh[15 + j] & {ROW_2D_W{grant_oh[k][15 + j]}};
-          end
-          assign ch0 = (g0[0] | g0[1]) | ((g0[2] | g0[3]) | g0[4]);
-          assign ch1 = (g1[0] | g1[1]) | ((g1[2] | g1[3]) | g1[4]);
-          assign ch2 = (g2[0] | g2[1]) | ((g2[2] | g2[3]) | g2[4]);
-          assign ch3 = (g3[0] | g3[1]) |  (g3[2] | g3[3]);
-          assign rd_2d_oh = (ch0 | ch1) | (ch2 | ch3);
+          assign q0       = ~(p_n[0] & p_n[1] & p_n[2] & p_n[3]);
+          assign q1       = ~(p_n[4] & p_n[5] & p_n[6] & p_n[7]);
+          assign early_n  = ~(q0 | q1);
+          assign p16_17_n = ~((row_2d_oh[16] & {ROW_2D_W{grant_oh[k][16]}}) |
+                              (row_2d_oh[17] & {ROW_2D_W{grant_oh[k][17]}}));
+          assign p18_n    = ~(row_2d_oh[18] & {ROW_2D_W{grant_oh[k][18]}});
+          assign rd_2d_oh = ~(early_n & p16_17_n & p18_n);
         end else begin : g_addr_gen
           ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
             .sel  (grant_oh[k]),
@@ -522,23 +708,23 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
       for (genvar k = 0; k < K; k++) begin : g_addr
         logic [ROW_2D_W-1:0] rd_2d_oh;
         if (NREQ == 19) begin : g_addr19
-          // Balanced 4-chunk onehot row mux with fanout-1 dont_touch chunk barriers to prevent DC
-          // from collapsing 19:1 AND-OR into a 7-gate serial OAI21/AOI21 RVT daisy chain.
-          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] ch0, ch1, ch2, ch3;
-          logic [ROW_2D_W-1:0] g0 [5], g1 [5], g2 [5], g3 [4];
-          for (genvar j = 0; j < 5; j++) begin : g_c012
-            assign g0[j] = row_2d_oh[j]      & {ROW_2D_W{grant_oh[k][j]}};
-            assign g1[j] = row_2d_oh[5 + j]  & {ROW_2D_W{grant_oh[k][5 + j]}};
-            assign g2[j] = row_2d_oh[10 + j] & {ROW_2D_W{grant_oh[k][10 + j]}};
+          // Arrival-aware 2-level inverting root for late r=16..18 (AGU4/STD0/1):
+          //   r=0..15 fold via AOI22 -> NAND4 -> NOR2 into fanout-1 dont_touch early_n (3 lv),
+          //   late r=16..18 enter via AOI22/NAND2 -> root NAND3 (2 lv total from grant_oh[16..18]!).
+          (* dont_touch = "true" *) logic [ROW_2D_W-1:0] early_n;
+          logic [ROW_2D_W-1:0] p_n [8];
+          logic [ROW_2D_W-1:0] q0, q1, p16_17_n, p18_n;
+          for (genvar j = 0; j < 8; j++) begin : g_p
+            assign p_n[j] = ~((row_2d_oh[2*j]     & {ROW_2D_W{grant_oh[k][2*j]}}) |
+                              (row_2d_oh[2*j + 1] & {ROW_2D_W{grant_oh[k][2*j + 1]}}));
           end
-          for (genvar j = 0; j < 4; j++) begin : g_c3
-            assign g3[j] = row_2d_oh[15 + j] & {ROW_2D_W{grant_oh[k][15 + j]}};
-          end
-          assign ch0 = (g0[0] | g0[1]) | ((g0[2] | g0[3]) | g0[4]);
-          assign ch1 = (g1[0] | g1[1]) | ((g1[2] | g1[3]) | g1[4]);
-          assign ch2 = (g2[0] | g2[1]) | ((g2[2] | g2[3]) | g2[4]);
-          assign ch3 = (g3[0] | g3[1]) |  (g3[2] | g3[3]);
-          assign rd_2d_oh = (ch0 | ch1) | (ch2 | ch3);
+          assign q0       = ~(p_n[0] & p_n[1] & p_n[2] & p_n[3]);
+          assign q1       = ~(p_n[4] & p_n[5] & p_n[6] & p_n[7]);
+          assign early_n  = ~(q0 | q1);
+          assign p16_17_n = ~((row_2d_oh[16] & {ROW_2D_W{grant_oh[k][16]}}) |
+                              (row_2d_oh[17] & {ROW_2D_W{grant_oh[k][17]}}));
+          assign p18_n    = ~(row_2d_oh[18] & {ROW_2D_W{grant_oh[k][18]}});
+          assign rd_2d_oh = ~(early_n & p16_17_n & p18_n);
         end else begin : g_addr_gen
           ttg_onehot_mux #(.N(NREQ), .W(ROW_2D_W)) u_addr (
             .sel  (grant_oh[k]),

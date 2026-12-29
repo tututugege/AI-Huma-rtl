@@ -779,7 +779,7 @@ module prf
     else        fp_byp_mask_q <= fp_byp_mask_d;
   end
 
-  logic [NRD-1:0]                  fp_raw_v, fp_lsubyp, fp_base_valid, fp_byp_hit, fp_rf_req_valid;
+  logic [NRD-1:0]                  fp_raw_v, fp_lsubyp, fp_base_valid, fp_rf_req_valid;
   logic [FP_W-1:0]                 fp_rd_preg_lo [NRD];
   logic [FP_RD_TOT*FP_RD_LO_N-1:0] fp_bank_rd_lo;
   logic [FP_RD_TOT*FP_RD_HI_N-1:0] fp_bank_rd_hi;
@@ -811,21 +811,56 @@ module prf
   assign fp_lsubyp[9] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 1];
 
   for (genvar r = 0; r < NRD; r++) begin : g_fp_req
-    logic                  in_fp_r;
-    logic [BM_HI_N-1:0]    bmask_row;
-    logic [(1<<BM_HI_W)-1:0] bmask_row_pad;
+    logic in_fp_r;
     assign fp_rd_preg_lo[r] = fp_rd_preg[r][FP_W-1:0];
     assign in_fp_r          = (fp_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
                               (fp_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
     assign fp_base_valid[r] = fp_raw_v[r] && fp_rd_en[r] && in_fp_r && !fp_lsubyp[r];
-    for (genvar h = 0; h < BM_HI_N; h++) begin : g_bmh
-      logic [BM_LO_N-1:0] row_slice;
-      assign row_slice    = fp_byp_mask_q[h * BM_LO_N +: BM_LO_N];
-      assign bmask_row[h] = row_slice[fp_rd_preg_lo[r][BM_LO_W-1:0]];
+    if ((FPRF_NUM == 160) && (BM_LO_W == 4) && (BM_HI_N == 10)) begin : g_bm_bal
+      // Balanced inverting 4x4x10 one-hot lookup into 160-bit pure-FF fp_byp_mask_q
+      logic [3:0] d0_oh, d1_oh;
+      logic [9:0] hi_oh;
+      logic [9:0] q16;
+      logic [4:0] k_n;
+      logic       a0, a1;
+      for (genvar j = 0; j < 4; j++) begin : g_d01
+        assign d0_oh[j] = (fp_rd_preg_lo[r][1:0] == 2'(j));
+        assign d1_oh[j] = (fp_rd_preg_lo[r][3:2] == 2'(j));
+      end
+      for (genvar h = 0; h < 10; h++) begin : g_hi
+        logic [3:0] q4;
+        logic       h0_n, h1_n;
+        assign hi_oh[h] = (fp_rd_preg_lo[r][7:4] == 4'(h));
+        for (genvar g = 0; g < 4; g++) begin : g_q4
+          localparam int BASE = h * 16 + g * 4;
+          logic g0_n, g1_n;
+          assign g0_n  = ~((fp_byp_mask_q[BASE + 0] & d0_oh[0]) | (fp_byp_mask_q[BASE + 1] & d0_oh[1]));
+          assign g1_n  = ~((fp_byp_mask_q[BASE + 2] & d0_oh[2]) | (fp_byp_mask_q[BASE + 3] & d0_oh[3]));
+          assign q4[g] = ~(g0_n & g1_n);
+        end
+        assign h0_n   = ~((q4[0] & d1_oh[0]) | (q4[1] & d1_oh[1]));
+        assign h1_n   = ~((q4[2] & d1_oh[2]) | (q4[3] & d1_oh[3]));
+        assign q16[h] = ~(h0_n & h1_n);
+      end
+      for (genvar p = 0; p < 5; p++) begin : g_k5
+        assign k_n[p] = ~((q16[2*p] & hi_oh[2*p]) | (q16[2*p + 1] & hi_oh[2*p + 1]));
+      end
+      assign a0                 = ~(k_n[0] & k_n[1] & k_n[2]);
+      assign a1                 = ~(k_n[3] & k_n[4] & fp_base_valid[r]);
+      assign fp_rf_req_valid[r] = ~(a0 | a1);
+    end else begin : g_bm_gen
+      logic [BM_HI_N-1:0]      bmask_row;
+      logic [(1<<BM_HI_W)-1:0] bmask_row_pad;
+      logic                    fp_byp_hit_r;
+      for (genvar h = 0; h < BM_HI_N; h++) begin : g_bmh
+        logic [BM_LO_N-1:0] row_slice;
+        assign row_slice    = fp_byp_mask_q[h * BM_LO_N +: BM_LO_N];
+        assign bmask_row[h] = row_slice[fp_rd_preg_lo[r][BM_LO_W-1:0]];
+      end
+      assign bmask_row_pad      = {{((1 << BM_HI_W) - BM_HI_N){1'b0}}, bmask_row};
+      assign fp_byp_hit_r       = bmask_row_pad[fp_rd_preg_lo[r][BM_LO_W +: BM_HI_W]];
+      assign fp_rf_req_valid[r] = fp_base_valid[r] && !fp_byp_hit_r;
     end
-    assign bmask_row_pad      = {{((1 << BM_HI_W) - BM_HI_N){1'b0}}, bmask_row};
-    assign fp_byp_hit[r]      = bmask_row_pad[fp_rd_preg_lo[r][BM_LO_W +: BM_HI_W]];
-    assign fp_rf_req_valid[r] = fp_base_valid[r] && !fp_byp_hit[r];
   end
 
   prf_fp_bank_arb #(

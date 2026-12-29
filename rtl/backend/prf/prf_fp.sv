@@ -95,8 +95,8 @@ module prf_fp
     end
   end
 
-  // ---- 2-Bank x 4R/bank banked read (8 x 80:1 factored 8:1 -> 10:1 muxes from registered wordlines) ----
-  logic [FW-1:0] bank_rd_data [RD_TOT];
+  // ---- 2-Bank x 4R/bank banked read (8 x 80:1 balanced inverting AOI22->NAND4->AOI22->NAND3/2->NOR2) ----
+  logic [FW-1:0] bank_rd_data_n [RD_TOT];
   for (genvar b = 0; b < RD_NBANK; b++) begin : g_rbank
     for (genvar k = 0; k < RD_K; k++) begin : g_rport
       localparam int BK = b * RD_K + k;
@@ -105,26 +105,58 @@ module prf_fp
       logic [FW-1:0]      grp_out [RD_HI_N];
       assign lo_oh = bank_rd_lo[BK * RD_LO_N +: RD_LO_N];
       assign hi_oh = bank_rd_hi[BK * RD_HI_N +: RD_HI_N];
-      for (genvar g = 0; g < RD_HI_N; g++) begin : g_grp
-        logic [FW-1:0] grp_regs [RD_LO_N];
-        for (genvar j = 0; j < RD_LO_N; j++) begin : g_el
-          localparam int ROW = g * RD_LO_N + j;
-          localparam int PID = ROW * RD_NBANK + b;
-          if (PID < FPRF_NUM) begin : g_in
-            assign grp_regs[j] = reg_file_q[PID];
-          end else begin : g_pad
-            assign grp_regs[j] = '0;
+      if ((RD_LO_N == 8) && (RD_HI_N == 10)) begin : g_bal80
+        logic [FW-1:0] hp0_n, hp1_n, hp2_n, hp3_n, hp4_n, hq0, hq1;
+        for (genvar g = 0; g < 10; g++) begin : g_grp
+          logic [FW-1:0] grp_regs [8];
+          logic [FW-1:0] lp0_n, lp1_n, lp2_n, lp3_n;
+          for (genvar j = 0; j < 8; j++) begin : g_el
+            localparam int ROW = g * 8 + j;
+            localparam int PID = ROW * RD_NBANK + b;
+            if (PID < FPRF_NUM) begin : g_in
+              assign grp_regs[j] = reg_file_q[PID];
+            end else begin : g_pad
+              assign grp_regs[j] = '0;
+            end
           end
+          assign lp0_n      = ~((grp_regs[0] & {FW{lo_oh[0]}}) | (grp_regs[1] & {FW{lo_oh[1]}}));
+          assign lp1_n      = ~((grp_regs[2] & {FW{lo_oh[2]}}) | (grp_regs[3] & {FW{lo_oh[3]}}));
+          assign lp2_n      = ~((grp_regs[4] & {FW{lo_oh[4]}}) | (grp_regs[5] & {FW{lo_oh[5]}}));
+          assign lp3_n      = ~((grp_regs[6] & {FW{lo_oh[6]}}) | (grp_regs[7] & {FW{lo_oh[7]}}));
+          assign grp_out[g] = ~(lp0_n & lp1_n & lp2_n & lp3_n);
         end
-        ttg_onehot_mux #(.N(RD_LO_N), .W(FW)) u_lo (.sel(lo_oh), .data(grp_regs), .out(grp_out[g]));
+        assign hp0_n              = ~((grp_out[0] & {FW{hi_oh[0]}}) | (grp_out[1] & {FW{hi_oh[1]}}));
+        assign hp1_n              = ~((grp_out[2] & {FW{hi_oh[2]}}) | (grp_out[3] & {FW{hi_oh[3]}}));
+        assign hp2_n              = ~((grp_out[4] & {FW{hi_oh[4]}}) | (grp_out[5] & {FW{hi_oh[5]}}));
+        assign hp3_n              = ~((grp_out[6] & {FW{hi_oh[6]}}) | (grp_out[7] & {FW{hi_oh[7]}}));
+        assign hp4_n              = ~((grp_out[8] & {FW{hi_oh[8]}}) | (grp_out[9] & {FW{hi_oh[9]}}));
+        assign hq0                = ~(hp0_n & hp1_n & hp2_n);
+        assign hq1                = ~(hp3_n & hp4_n);
+        assign bank_rd_data_n[BK] = ~(hq0 | hq1);
+      end else begin : g_gen80
+        logic [FW-1:0] rd_pos;
+        for (genvar g = 0; g < RD_HI_N; g++) begin : g_grp
+          logic [FW-1:0] grp_regs [RD_LO_N];
+          for (genvar j = 0; j < RD_LO_N; j++) begin : g_el
+            localparam int ROW = g * RD_LO_N + j;
+            localparam int PID = ROW * RD_NBANK + b;
+            if (PID < FPRF_NUM) begin : g_in
+              assign grp_regs[j] = reg_file_q[PID];
+            end else begin : g_pad
+              assign grp_regs[j] = '0;
+            end
+          end
+          ttg_onehot_mux #(.N(RD_LO_N), .W(FW)) u_lo (.sel(lo_oh), .data(grp_regs), .out(grp_out[g]));
+        end
+        ttg_onehot_mux #(.N(RD_HI_N), .W(FW)) u_hi (.sel(hi_oh), .data(grp_out), .out(rd_pos));
+        assign bank_rd_data_n[BK] = ~rd_pos;
       end
-      ttg_onehot_mux #(.N(RD_HI_N), .W(FW)) u_hi (.sel(hi_oh), .data(grp_out), .out(bank_rd_data[BK]));
     end
   end
 
   // ---- 10 read ports with per-write-bank 2-lane WB bypass + 5-lane live bypass (fu > wb > rf) ----
   for (genvar r = 0; r < NRD; r++) begin : g_rd
-    logic [FW-1:0]        rf_data, wb_data, fu_data;
+    logic [FW-1:0]        wb_data, fu_data;
     logic [WR_BANK_W-1:0] rd_wb;
     logic [WR_ROW_W-1:0]  rd_wrow;
     logic                 rd_in_fp;
@@ -133,8 +165,6 @@ module prf_fp
     logic [WR_ROW_W-1:0]  sel_wb_row  [WR_K];
     logic [FW-1:0]        sel_wb_data [WR_K];
     logic [BYP_NUM-1:0]   fu_hits;
-
-    ttg_onehot_mux #(.N(RD_TOT), .W(FW)) u_rf (.sel(rd_sel[r]), .data(bank_rd_data), .out(rf_data));
 
     assign rd_in_fp = rd_preg[r][PRF_IDX_WIDTH-1];  // FP_TAG_BASE == 256, FPRF_NUM <= 256
     assign rd_wb    = rd_preg[r][WR_BANK_W-1:0];
@@ -169,12 +199,48 @@ module prf_fp
     end
     ttg_onehot_mux #(.N(BYP_NUM), .W(FW)) u_fu (.sel(fu_hits), .data(byp_fresult), .out(fu_data));
 
-    // Isolate late rf_data behind a single final 2:1 mux (early !rd_en/fu/wb resolved in parallel)
+    // Fused 3-stage inverting RF+bypass merge: OAI22 (2B bank sel) -> AOI22 (4R k sel) -> NAND3 (root).
     logic          byp_hit;
     logic [FW-1:0] byp_data;
+    (* dont_touch = "true" *) logic [FW-1:0] byp_data_n;
     assign byp_hit    = !rd_en[r] || (|fu_hits) || (|wb_hits);
     assign byp_data   = !rd_en[r] ? '0 : ((|fu_hits) ? fu_data : wb_data);
-    assign rd_data[r] = byp_hit ? byp_data : rf_data;
+    assign byp_data_n = ~({FW{byp_hit}} & byp_data);
+
+    if ((RD_NBANK == 2) && (RD_K == 4)) begin : g_fused2x4
+      logic          rd_bank_b;
+      logic [3:0]    rf_k_sel, rf_k_eff;
+      logic [FW-1:0] bank_grp [4];
+      logic [FW-1:0] kp0_n, kp1_n;
+      assign rd_bank_b = rd_preg[r][0];
+      for (genvar k = 0; k < 4; k++) begin : g_k
+        assign rf_k_sel[k] = rd_sel[r][k] | rd_sel[r][4 + k];
+        assign rf_k_eff[k] = rf_k_sel[k] & !byp_hit;
+        assign bank_grp[k] = ~((bank_rd_data_n[k]     | {FW{ rd_bank_b}}) &
+                               (bank_rd_data_n[4 + k] | {FW{!rd_bank_b}}));
+      end
+      assign kp0_n      = ~((bank_grp[0] & {FW{rf_k_eff[0]}}) | (bank_grp[1] & {FW{rf_k_eff[1]}}));
+      assign kp1_n      = ~((bank_grp[2] & {FW{rf_k_eff[2]}}) | (bank_grp[3] & {FW{rf_k_eff[3]}}));
+      assign rd_data[r] = ~(kp0_n & kp1_n & byp_data_n);
+`ifndef SYNTHESIS
+      always_comb begin
+        if (|rd_sel[r]) begin
+          for (int k = 0; k < 4; k++) begin
+            assert (rf_k_sel[k] == rd_sel[r][int'(rd_bank_b) * 4 + k])
+              else $error("prf_fp: rd_sel bank mismatch r=%0d preg=%0d rd_sel=%b", r, rd_preg[r], rd_sel[r]);
+          end
+        end
+      end
+`endif
+    end else begin : g_gen_rd
+      logic [FW-1:0] bank_rd_pos [RD_TOT];
+      logic [FW-1:0] rf_data;
+      for (genvar bk = 0; bk < RD_TOT; bk++) begin : g_inv
+        assign bank_rd_pos[bk] = ~bank_rd_data_n[bk];
+      end
+      ttg_onehot_mux #(.N(RD_TOT), .W(FW)) u_rf (.sel(rd_sel[r]), .data(bank_rd_pos), .out(rf_data));
+      assign rd_data[r] = byp_hit ? byp_data : rf_data;
+    end
   end
 
 endmodule

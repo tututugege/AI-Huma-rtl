@@ -9,6 +9,10 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-29 `rtl/sub-sched-25lv`（严格 0-cycle ≤25 级时序优化：`iss_rr_reg` 移除死 `ttg_rob_younger` 与保持 mux 门控）**：
+> - **根因**：`u_isu` 内 `isu.sv:125` 已强制 `issue_block = rob_bcast_flush || dec_bcast_mispred` 使 `iss_valid[p]` 在 `flush || mispred` 时恒为 `0`，故 `iss_rr_reg.sv` 入口 `valid_d` 上的 `ttg_rob_younger` 及 `bank_oh_d`/`pair_eq_d` 上的 `valid_d ? ... : ..._q` 保持多路器均为死逻辑，徒增 `u_isu → u_iss_rr` 跨接缝 ~8 级；
+> - **改动（严格 0-cycle、0 外部端口变化）**：① `iss_rr_reg.sv` 将 `valid_d` 简化为直通 `iss_valid`（保留 `rr_live` 上对已锁存 `uop_q` 的 `flush`/`mispred` 截杀，并附 `ifndef SYNTHESIS` SVA 断言 `!((flush || mispred) && (|iss_valid))`）；② 移除 `bank_oh_d` 与 `pair_eq_d` 上无用的 `valid_d ? ... : ..._q` 保持门控（无效时 `rf_req_valid_q == 0` 屏蔽全部下游读取），将 `iss_rr_reg` 入口至 FF 深度压至 ≤4 级（`valid_d` 0 级、`rf_req_valid_d` 末级单 AND2 接入 `iss_valid`）。
+
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 顶层连线，叠加 Wave 9 `T3`）**：保留 Wave 9 `T3` 正向 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`；`back_top.sv` 由纯 FF CSR 生成 `eff_asid = ((csr_status_privilege != 2'd3) && (csr_status_satp[63:60] == 4'd8)) ? csr_status_satp[59:44] : 16'd0` 接入 `u_lsu`，并随 `dtlb2dc_ok[NLD]` / `dtlb2dc_pa[NLD]` / `dtlb2dc_eff_asid`、`lsu2dcache_load_ports_{pa_known,utag[14:0],utag_v,utag_byp}`、`lsu2dcache_store_ports_{utag[14:0],utag_v}`、`dcache2lsu_s3_resps_{valid,req_id,replay,verify_fail,utag_misp}`、`dcache2lsu_wb_fwd_*` 与 `pf_xans_{utag[14:0],utag_v}` 贯通至 `core_top` / `core_tile`（移除旧 C1 `lsu2dcache_load_ports_tlb_ok` 与 C2 `utag_misp`）。
 >
 > **2026-12-28 `rtl/w10-prf-rr`（Wave 10 Track 3：`iss_rr_reg` 补全口 4/5 `pair_eq_q[1:0]` 预寄存，严格 0-cycle）**：

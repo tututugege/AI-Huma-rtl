@@ -432,7 +432,8 @@ module eq_top
 
       for (int p = IQ_STD_PORT_BASE; p < ISSUE_WIDTH; p++) begin
         logic [63:0] rp = next_rng();
-        if (rp[2:0] != 3'd0) begin
+        // Match isu.sv issue_block = rob_bcast_flush || dec_bcast_mispred contract
+        if (!(rob_flush_q || dec_bcast_mispred) && (rp[2:0] != 3'd0)) begin
           iss_valid[p]        = 1'b1;
           iss_uop[p].rob_idx  = rp[10:3];
           iss_uop[p].rob_flag = rp[11];
