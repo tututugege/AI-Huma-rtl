@@ -16,7 +16,6 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   // shared translation context (pre-decoded once in tlb_mmu_core)
   input  logic [1:0]          eff_priv,
   input  logic                bare,
-  input  logic [ASID_W-1:0]   asid,
   input  logic                mxr,
   input  logic                sum,
   // table lookup of this port
@@ -24,7 +23,10 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
   input  tlb_mmu_xlat_t       table_xlat,
   // single refill payload (early_refill === refill1 whenever a_ok is asserted)
   input  logic                refill0_valid,
+  input  logic                refill_asid_ok, // precomputed global || (refill.asid == cur_asid) from pure-FF walks_q
+  /* verilator lint_off UNUSEDSIGNAL */
   input  tlb_mmu_entry_t      refill,
+  /* verilator lint_on UNUSEDSIGNAL */
   // in-flight walk VPN (direct from walk_q.vpn) and PTW fault flag
   input  logic [VPN_W-1:0]    walk_vpn,
   input  logic                ptw_resp_fault,
@@ -53,7 +55,7 @@ module tlb_mmu_lane import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     vpn            = vaddr[12 +: VPN_W];
     noncanon       = !va_canonical(vaddr);
     live           = valid && !bare && !noncanon;
-    rf_tag_match   = tag_match(refill.tag, vpn, asid);
+    rf_tag_match   = refill_asid_ok && vpn_match(refill.tag.level, refill.tag.vpn, vpn);
     rm0            = refill0_valid && rf_tag_match;
     miss0          = live && !rm0 && !table_hit;
     miss1          = live && !rf_tag_match && !table_hit;
