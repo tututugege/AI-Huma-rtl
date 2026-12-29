@@ -28,29 +28,59 @@ fi
 vlint() {   # vlint <top> <files...>   (NOPRIMS=1: without the rtl/common primitives)
   local top=$1; shift
   local src=("$@"); [ -n "${NOPRIMS:-}" ] || src+=("${PRIMS[@]}")
-  local pk=(); while IFS= read -r f; do pk+=("$f"); done < <(python3 "$TOOLS/list_sv_files.py" --pkgs . "${src[@]}")
+  local pk_out pk_rc=0
+  pk_out=$(python3 "$TOOLS/list_sv_files.py" --pkgs . "${src[@]}" 2>&1) || pk_rc=$?
+  if [ "$pk_rc" -ne 0 ]; then
+    echo "$pk_out"
+    echo "LINT FAIL: top=$top (list_sv_files.py rc=$pk_rc)"
+    return 1
+  fi
+  local pk=()
+  if [ -n "$pk_out" ]; then
+    while IFS= read -r f; do [ -n "$f" ] && pk+=("$f"); done <<< "$pk_out"
+  fi
   local vlt=("$TOOLS/lint_pkg.vlt"); [ "$top" != chip_top ] || vlt=()
-  local out
-  out=$(verilator --lint-only -Wall ${VLINT_EXTRA:-} --top-module "$top" -Irtl/common ${vlt[@]+"${vlt[@]}"} ${pk[@]+"${pk[@]}"} "${src[@]}" 2>&1 || true)
-  if echo "$out" | grep -qE "^%(Warning|Error)"; then
-    echo "$out" | grep -E "^%(Warning|Error)" -A3 | head -${LINT_LINES:-40}; echo "LINT FAIL: top=$top"; return 1
+  local out rc=0
+  out=$(verilator --lint-only -Wall ${VLINT_EXTRA:-} --top-module "$top" -Irtl/common ${vlt[@]+"${vlt[@]}"} ${pk[@]+"${pk[@]}"} "${src[@]}" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] || echo "$out" | grep -qE "^%(Warning|Error)"; then
+    if echo "$out" | grep -qE "^%(Warning|Error)"; then
+      echo "$out" | grep -E "^%(Warning|Error)" -A3 | head -${LINT_LINES:-40}
+    elif [ -n "$out" ]; then
+      echo "$out" | head -${LINT_LINES:-40}
+    fi
+    echo "LINT FAIL: top=$top (rc=$rc)"
+    return 1
   fi
 }
 
 if [ -z "${ONE:-}" ]; then
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/lint.XXXXXX")
+  trap 'rm -rf "$TMP"' EXIT
   NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)
   DJOBS=$(( NCPU / 2 )); [ "$DJOBS" -lt 4 ] && DJOBS=4; [ "$DJOBS" -gt 16 ] && DJOBS=16
   JOBS=${LINT_JOBS:-$DJOBS}
   # whole-design lints (only for a full run) start first: they are the longest jobs
   WHOLE=(); [ $# -gt 0 ] || WHOLE=(lint_chip lint_soc)
+  EXP_N=$(( ${#WHOLE[@]} + ${#DIRS[@]} ))
+  xargs_rc=0
   { for w in ${WHOLE[@]+"${WHOLE[@]}"}; do echo "@$w"; done; printf '%s\n' "${DIRS[@]}"; } | awk '{print NR" "$0}' |
     xargs -P "$JOBS" -L 1 bash -c 'i=$0; d=$1; out="'"$TMP"'/$(printf %04d $i)";
       if [ "${d#@}" != "$d" ]; then bash "'"$TOOLS"'/${d#@}.sh" > "$out.log" 2>&1; echo $? > "$out.rc"; echo "${d#@}.sh" > "$out.name"
-      else bash "'"$TOOLS"'/lint.sh" --one "$d" > "$out.log" 2>&1; echo $? > "$out.rc"; echo "$d" > "$out.name"; fi'
+      else bash "'"$TOOLS"'/lint.sh" --one "$d" > "$out.log" 2>&1; echo $? > "$out.rc"; echo "$d" > "$out.name"; fi' || xargs_rc=$?
   FAILS=(); nf=0
-  for f in "$TMP"/*.log; do
-    b=${f%.log}; cat "$f"; rc=$(cat "$b.rc"); name=$(cat "$b.name")
+  shopt -s nullglob
+  logs=("$TMP"/*.log)
+  shopt -u nullglob
+  if [ "$xargs_rc" -ne 0 ]; then
+    FAILS+=("lint runner xargs failed (rc=$xargs_rc)")
+  fi
+  if [ "${#logs[@]}" -ne "$EXP_N" ]; then
+    FAILS+=("incomplete lint run: got ${#logs[@]} logs, expected $EXP_N")
+  fi
+  for f in "${logs[@]}"; do
+    b=${f%.log}; cat "$f"
+    rc=$(cat "$b.rc" 2>/dev/null || echo 1)
+    name=$(cat "$b.name" 2>/dev/null || basename "$b")
     if [ "$rc" != 0 ]; then
       got=0; while IFS= read -r s; do FAILS+=("$s"); got=1; done < <(grep -h '^  ' "$f" | sed 's/^  //')
       [ $got = 1 ] || FAILS+=("$name")

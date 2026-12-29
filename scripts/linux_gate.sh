@@ -12,17 +12,42 @@
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); . "$ROOT/scripts/env.sh"
 SOC=$1; TMS=$2; IMG=$3; CYC=${4:-140000000}; OUT=${5:-$(mktemp -d)}; IV=${IV:-500000}; mkdir -p "$OUT"
+[ -x "$SOC" ] || { echo "ERROR: core_tb not executable: $SOC" >&2; exit 2; }
+[ -x "$TMS" ] || { echo "ERROR: trace-model simulator not executable: $TMS" >&2; exit 2; }
+[ -f "$IMG" ] || { echo "ERROR: linux image not found: $IMG" >&2; exit 2; }
 DEF=${PMU_EVENTS_DEF:-$(dirname "$(dirname "$TMS")")/include/pmu_events.def}
 env ${TM_ENV:-} SIM_MAX_CYCLES=$CYC PMU=1 PMU_OUT="$OUT/p" PMU_INTERVAL=$IV PMU_PCPROF=0 "$TMS" "$IMG" > "$OUT/tm.out" 2> "$OUT/tm.err" &
 TMPID=$!
-SOC_TB_FM=1 SOC_TB_SEMIHOST=1 SOC_TB_PMU=1 SOC_TB_PMU_IV=$IV "$SOC" "$IMG" "$CYC" > "$OUT/rtl.out" 2> "$OUT/rtl.err"
-wait $TMPID
+rtl_rc=0
+SOC_TB_FM=1 SOC_TB_SEMIHOST=1 SOC_TB_PMU=1 SOC_TB_PMU_IV=$IV "$SOC" "$IMG" "$CYC" > "$OUT/rtl.out" 2> "$OUT/rtl.err" || rtl_rc=$?
+tm_rc=0
+wait "$TMPID" || tm_rc=$?
 fail=0
+if [ "$tm_rc" -ne 0 ] && [ "$tm_rc" -ne 3 ]; then
+  echo "FAIL trace-model exited with rc=$tm_rc"
+  fail=1
+fi
+if [ "$rtl_rc" -ne 0 ] && ! { [ "$rtl_rc" -eq 1 ] && grep -aq "RTL sim-time(cycle)=" "$OUT/rtl.out"; }; then
+  echo "FAIL RTL core_tb exited with rc=$rtl_rc"
+  fail=1
+fi
+sva=$(grep -aE "%Error|Assertion failed|\[SVA_" "$OUT/rtl.err" | head -3)
+if [ -n "$sva" ]; then
+  echo "FAIL RTL SVA/error in rtl.err: $sva"
+  fail=1
+fi
 chk=$(grep -a -o '\[FM\] [0-9]* instructions checked.*' "$OUT/rtl.err" | tail -1)
 bad=$(grep -aE "^\[FM\].*(rtl=|rejects|device load #|store address|MISMATCH)" "$OUT/rtl.err" | head -3)
 if [ -n "$chk" ] && [ -z "$bad" ]; then echo "PASS function-model check: $chk"; else echo "FAIL function-model check: ${bad:-no [FM] summary}"; fail=1; fi
-pmu=$(python3 "$ROOT/scripts/align_check.py" "$OUT/tm.err" "$OUT/p_series.csv" "$OUT/rtl.out" "$OUT/rtl.err" "$DEF" --full-intervals "$CYC" "$IV" 2>&1 | grep -a "^PMU series")
-case "$pmu" in *"tier-1 events equal"*) echo "PASS $pmu";; *) echo "FAIL $pmu"; fail=1;; esac
+al_rc=0
+al_out=$(python3 "$ROOT/scripts/align_check.py" "$OUT/tm.err" "$OUT/p_series.csv" "$OUT/rtl.out" "$OUT/rtl.err" "$DEF" --full-intervals "$CYC" "$IV" 2>&1) || al_rc=$?
+pmu=$(printf '%s\n' "$al_out" | grep -a "^PMU series" | head -1)
+if [ "$al_rc" -eq 0 ] && [[ "$pmu" == *"tier-1 events equal"* ]]; then
+  echo "PASS $pmu"
+else
+  echo "FAIL ${pmu:-align_check failed (rc=$al_rc): $al_out}"
+  fail=1
+fi
 if [ "${NEED_LOGIN:-1}" = 1 ]; then
   # PMU records share stdout with the byte-at-a-time UART and can split the prompt.
   if python3 - "$OUT/rtl.out" <<'PYLOGIN'

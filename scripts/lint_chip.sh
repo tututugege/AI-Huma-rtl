@@ -8,9 +8,21 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-build/lint_chip.txt}; mkdir -p "$(dirname "$OUT")"
-PK=$(bash scripts/rtl_files.sh . | grep '_pkg\.sv$' | sed "s|^rtl/common/ttg_cfg_pkg.sv$|${CFG:-rtl/common/ttg_cfg_pkg.sv}|")
+FILES=$(bash scripts/rtl_files.sh .) || { echo "ERROR: lint_chip: rtl_files.sh failed" >&2; exit 1; }
+PK=$(printf '%s\n' "$FILES" | grep '_pkg\.sv$' | sed "s|^rtl/common/ttg_cfg_pkg.sv$|${CFG:-rtl/common/ttg_cfg_pkg.sv}|")
 PR=$(find rtl/common -name 'ttg_*.sv' ! -name '*_pkg.sv' | sort)
-ALL=$(bash scripts/rtl_files.sh . | grep -v '_pkg\.sv$' | grep -v '^rtl/common/')
-verilator --lint-only -Wall ${VLINT_EXTRA:-} --top-module soc_top -Irtl/common scripts/lint_pkg.vlt $PK $PR $ALL > "$OUT" 2>&1
-n=$(grep -E '^%(Warning|Error)' "$OUT" | grep -v DECLFILENAME | grep -vc 'Exiting due')
-echo "lint_chip: $n warnings/errors ($OUT)"; [ "$n" = 0 ]
+ALL=$(printf '%s\n' "$FILES" | grep -v '_pkg\.sv$' | grep -v '^rtl/common/')
+[ -n "$PK" ] && [ -n "$ALL" ] || { echo "ERROR: lint_chip: empty file list from rtl_files.sh" >&2; exit 1; }
+rc=0
+verilator --lint-only -Wall ${VLINT_EXTRA:-} --top-module soc_top -Irtl/common scripts/lint_pkg.vlt $PK $PR $ALL > "$OUT" 2>&1 || rc=$?
+if [ -n "${CFG:-}" ]; then
+  n=$(grep -E '^%(Warning|Error)' "$OUT" | grep -v 'DECLFILENAME' | grep -vc 'Exiting due' || true)
+  decl_n=$(grep -cE '^%(Warning|Error)-DECLFILENAME' "$OUT" || true)
+  if [ "$rc" -eq 1 ] && [ "$n" = 0 ] && [ "$decl_n" -gt 0 ]; then
+    rc=0
+  fi
+else
+  n=$(grep -E '^%(Warning|Error)' "$OUT" | grep -vc 'Exiting due' || true)
+fi
+echo "lint_chip: $n warnings/errors (rc=$rc, $OUT)"
+[ "$rc" -eq 0 ] && [ "$n" = 0 ]

@@ -20,6 +20,7 @@ ROOT=$(cd "$(dirname "$0")/../" && pwd)
 
 TB=${1:?usage: act_gate.sh <core_tb> <outdir>}
 OUT=${2:?usage: act_gate.sh <core_tb> <outdir>}
+[ -x "$TB" ] || { echo "ERROR: core_tb not executable: $TB" >&2; exit 2; }
 RT=${RISCV_TESTS:-$HOME/qimeng1-serial-regression/source/baremetal/riscv-tests}
 if [ ! -d "$RT/isa" ] && [ -d "${CLUSTER_TOOLS_DIR:-/opt/eda-tools}/riscv-tests/isa" ]; then
   RT="${CLUSTER_TOOLS_DIR:-/opt/eda-tools}/riscv-tests"
@@ -305,8 +306,8 @@ cat > "$OUT/env_spike/riscv_test.h" <<'HDR'
 HDR
 
 CT="--target=riscv64 -march=rv64imafdc_zba_zbb_zbc_zbs_zicsr_zifencei -mabi=lp64d -mcmodel=medany"
-"$RV_CC" $CT -c "$OUT/env_rtl/start_act.S" -o "$OUT/env_rtl/start.o"
-"$RV_CC" $CT -c "$OUT/env_spike/start.S" -o "$OUT/env_spike/start.o"
+"$RV_CC" $CT -c "$OUT/env_rtl/start_act.S" -o "$OUT/env_rtl/start.o" || { echo "ERROR: act_gate: failed to compile RTL start.o" >&2; exit 1; }
+"$RV_CC" $CT -c "$OUT/env_spike/start.S" -o "$OUT/env_spike/start.o" || { echo "ERROR: act_gate: failed to compile Spike start.o" >&2; exit 1; }
 
 # Precompiled minimal Sv39 DTB for Native Spike (1022 bytes; enables sv39 + Zicntr/Sstc + 2 GiB @ 0x80000000 + CLINT + HTIF
 # without requiring dtc on compute nodes, avoiding Spike's --disable-dtb Bare-MMU fallback on sfence.vma).
@@ -424,12 +425,19 @@ run_one() {
 export -f run_one
 export RV_CC LLD OBJCOPY CT OUT RT TB MAX_CYCLES SPIKE SPIKE_ISA SAVE_COV
 
-xargs -P "$JOBS" -L1 bash -c 'run_one "$0" "$1" "$2"' < "$LIST" | sort > "$OUT/summary.txt"
+TOTAL=$(wc -l < "$LIST" | tr -d ' ')
+if [ "$TOTAL" -eq 0 ]; then
+  echo "ERROR: act_gate: no tests collected for SUITES='$SUITES'" >&2
+  exit 1
+fi
+xargs_rc=0
+xargs -P "$JOBS" -L1 bash -c 'run_one "$0" "$1" "$2"' < "$LIST" | sort > "$OUT/summary.txt" || xargs_rc=$?
 
 PASS_N=$(grep -c '^PASS ' "$OUT/summary.txt" || true)
 FAIL_N=$(grep -c '^FAIL ' "$OUT/summary.txt" || true)
 SKIP_N=$(grep -c '^SKIP ' "$OUT/summary.txt" || true)
 BFAIL_N=$(grep -c '^BUILD_FAIL ' "$OUT/summary.txt" || true)
+GOT_N=$(( PASS_N + FAIL_N + SKIP_N + BFAIL_N ))
 
 # Emit per-suite breakdown and exclusion list
 {
@@ -451,6 +459,14 @@ BFAIL_N=$(grep -c '^BUILD_FAIL ' "$OUT/summary.txt" || true)
   grep '^SKIP ' "$OUT/summary.txt" | sed 's/^SKIP /- /' || true
 } > "$OUT/report.md"
 
-echo "== ACT / riscv-tests 3-way ($(basename "$OUT")): PASS $PASS_N  FAIL $FAIL_N  SKIP $SKIP_N  BUILD_FAIL $BFAIL_N (spike=$SPIKE) =="
+echo "== ACT / riscv-tests 3-way ($(basename "$OUT")): PASS $PASS_N  FAIL $FAIL_N  SKIP $SKIP_N  BUILD_FAIL $BFAIL_N  TOTAL $TOTAL (spike=$SPIKE) =="
 grep -v '^PASS ' "$OUT/summary.txt" || true
-[ "$FAIL_N" = 0 ] && [ "$BFAIL_N" = 0 ] && [ "$PASS_N" -gt 0 ]
+COMPLETE_OK=1
+if [ "$GOT_N" -ne "$TOTAL" ]; then
+  echo "ERROR: act_gate completeness mismatch: PASS($PASS_N)+FAIL($FAIL_N)+SKIP($SKIP_N)+BUILD_FAIL($BFAIL_N)=$GOT_N != TOTAL($TOTAL)" >&2
+  COMPLETE_OK=0
+fi
+if [ "$xargs_rc" -ne 0 ]; then
+  echo "ERROR: act_gate xargs failed (rc=$xargs_rc)" >&2
+fi
+[ "$xargs_rc" -eq 0 ] && [ "$COMPLETE_OK" -eq 1 ] && [ "$FAIL_N" = 0 ] && [ "$BFAIL_N" = 0 ] && [ "$PASS_N" -gt 0 ]

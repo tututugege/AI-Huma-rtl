@@ -42,7 +42,10 @@ def main():
     tm_err, tm_csv, rtl_out, rtl_err, deffile = a[:5]
     names = names_from_def(deffile)
     bad = 0
+    expect_fpr = ("--bin" in sys.argv) or ("--require-fpr" in sys.argv) or (expected is None)
     # ---- PMU series
+    if expected is not None and tm_csv == "-":
+        sys.exit("PMU series: --full-intervals requires a model CSV")
     tm = list(csv.DictReader(open(tm_csv))) if tm_csv != "-" else []
     rtl = []
     for l in open(rtl_out, errors="ignore"):
@@ -71,23 +74,41 @@ def main():
             if idx >= len(rtl[i][1]): continue
             if int(tm[i][e]) != rtl[i][1][idx]: diffs.append((e, int(tm[i][e]), rtl[i][1][idx]))
         if diffs: first = (i, diffs); break
-    if tm and rtl:
-        if first:
-            i, diffs = first
-            print("PMU series: first difference in interval %d (cycles %s..%s):" % (i, rtl[i - 1][0] if i else 0, rtl[i][0]))
-            for e, x, y in diffs: print("   %-22s trace-model %8d   rtl %8d" % (e, x, y))
-            bad = 1
-        else:
-            print("PMU series: %d intervals compared, tier-1 events equal" % max(n, 0))
+    if tm_csv == "-":
+        print("PMU series: skipped (tm_csv='-')")
+    elif not tm or not rtl:
+        print("PMU series: FAIL (missing series: trace-model %d rows, rtl %d rows)" % (len(tm), len(rtl)))
+        bad = 1
+    elif first:
+        i, diffs = first
+        print("PMU series: first difference in interval %d (cycles %s..%s):" % (i, rtl[i - 1][0] if i else 0, rtl[i][0]))
+        for e, x, y in diffs: print("   %-22s trace-model %8d   rtl %8d" % (e, x, y))
+        bad = 1
+    elif max(n - skip, 0) <= 0:
+        print("PMU series: FAIL (0 complete intervals compared: trace-model %d rows, rtl %d rows, skip=%d)" % (len(tm), len(rtl), skip))
+        bad = 1
     else:
-        print("PMU series: not compared (no series on one side)")
+        print("PMU series: %d intervals compared, tier-1 events equal" % (n - skip))
     # ---- fingerprints
     fm, fr = read_fpr(tm_err), read_fpr(rtl_err)
     for s in ("PT", "UP"):
         a_, b_ = fm[s], fr[s]
         if not a_ and not b_:
-            print("%s fingerprint: not compared (no FPR lines)" % s); continue
-        lim = min(max(a_, default=0), max(b_, default=0))   # compare the bins both runs completed
+            if expect_fpr:
+                print("%s fingerprint: FAIL (no FPR lines on either side)" % s)
+                bad = 1
+            else:
+                print("%s fingerprint: not compared (no FPR lines)" % s)
+            continue
+        if not a_ or not b_:
+            print("%s fingerprint: FAIL (missing FPR on one side: trace-model %d bins, rtl %d bins)" % (s, len(a_), len(b_)))
+            bad = 1
+            continue
+        lim = min(max(a_), max(b_))   # compare the bins both runs completed
+        if lim <= 0:
+            print("%s fingerprint: FAIL (no completed bins to compare: lim=%d, trace-model %d / rtl %d non-empty bins)" % (s, lim, len(a_), len(b_)))
+            bad = 1
+            continue
         diff = None
         for k in sorted(set(a_) | set(b_)):
             if k >= lim: break
