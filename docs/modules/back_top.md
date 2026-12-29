@@ -9,6 +9,11 @@ depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;ba
 
 # back_top 设计文档
 
+> **2026-12-29 `rtl/lsu-wcb1c-byp`（Fast Track 3：`u_lsu → u_prf` 直连 `lp_l3` 旁路斩断 49–51 级 `lsu→prf→exu` 跨接缝墙）**：
+> - `back_top.sv` 将 `u_prf` 的 `lsu_byp_{valid,dest_preg,result,is_w,is_h}` 改接 `u_lsu` 新导出的纯 FF 直连 L3 旁路 `lsu2prf_byp_*`（`wbw_busy & wbw_dest_en` / `wbw_dest` / `wbw_data` / `wbw_isw` / `wbw_ish`），彻底绕开 32 级 `lp_wb` 与 `s3_fail`；同时通过 `u_prf`（`USE_SEP_WB_BOX=1`）的 `lsu_wb_is_w` / `lsu_wb_is_h` 继续由 `lsu2exe_wb_uop_is_{w,h}` 驱动 WB 级 `ld_box_{w,h}_q` 触发器（覆盖 WBP 浮点 load），原 `lsu2exe_wb_*` 仅送 `u_exu → prf_wb_pipe` 触发器；
+> - 新增双向 `ifndef SYNTHESIS` SVA 逐拍校验：对全部有效非取消 RR 读源，凡命中 `lsu2exe_wb_*` 必同拍命中 `lsu2prf_byp_*` 且数据/装箱标志位等（零 WBP/SC/AMO 漏旁路），凡命中 `lsu2prf_byp_*` 必同拍命中 `lsu2exe_wb_*` 且位等（零 `s3_fail` 假旁路）；对外端口零改动；
+> - **验证结果（2026-12-29）**：SMIC 12nm Tier 1（Yosys+PrimeTime CCS `lsu_byp_seam`）`lsu → prf_bypass → exu_rdata_q` 由 `42 lv / 1.02 ns`（晚到 `s3_fail` 时 `43–45 lv / 1.30 ns`）降至 **`15 lv (14 logic) / 0.69 ns`**（`u_l3`/`s3_fail` 彻底退出关键路径，`-28 lv / -0.61 ns`）；`fm_gate` **92/92 PASS（0 周期差，双向 SVA 0 触发）**。
+>
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2 顶层连线，叠加 Wave 9 `T3`）**：保留 Wave 9 `T3` 正向 5-bit `lsu2mmu_req_is_pf[LSU_AGU_COUNT]`；`back_top.sv` 由纯 FF CSR 生成 `eff_asid = ((csr_status_privilege != 2'd3) && (csr_status_satp[63:60] == 4'd8)) ? csr_status_satp[59:44] : 16'd0` 接入 `u_lsu`，并随 `dtlb2dc_ok[NLD]` / `dtlb2dc_pa[NLD]` / `dtlb2dc_eff_asid`、`lsu2dcache_load_ports_{pa_known,utag[14:0],utag_v,utag_byp}`、`lsu2dcache_store_ports_{utag[14:0],utag_v}`、`dcache2lsu_s3_resps_{valid,req_id,replay,verify_fail,utag_misp}`、`dcache2lsu_wb_fwd_*` 与 `pf_xans_{utag[14:0],utag_v}` 贯通至 `core_top` / `core_tile`（移除旧 C1 `lsu2dcache_load_ports_tlb_ok` 与 C2 `utag_misp`）。
 >
 > **2026-12-28 `rtl/w10-prf-rr`（Wave 10 Track 3：`iss_rr_reg` 补全口 4/5 `pair_eq_q[1:0]` 预寄存，严格 0-cycle）**：

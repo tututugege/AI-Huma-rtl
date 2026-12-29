@@ -10,7 +10,9 @@ module prf
   import exu_ctrl_pkg::xc_prf_wb_t;
   import exu_ctrl_pkg::xc_vio_req_t;
   import ttg_util_pkg::ttg_rob_younger;
-(
+#(
+  parameter bit USE_SEP_WB_BOX = 1'b0
+) (
   input  logic                          clk,
   input  logic                          rst_n,
   input  logic                          dec_bcast_mispred,
@@ -51,6 +53,13 @@ module prf
   input  logic [XLEN_BITS-1:0]          lsu_byp_result    [LSU_LOAD_WB_WIDTH],
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_w,
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_h,
+`ifdef VERILATOR
+  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_w = '0,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_h = '0,
+`else
+  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_w,
+  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_h,
+`endif
   input  logic [XLEN_BITS-1:0]          ftq_prf_pc_resp_pc [FTQ_PRF_PC_PORT_NUM],
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_pred_taken,
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_is_rvc,
@@ -618,11 +627,15 @@ module prf
   logic [FW-1:0]            u_fres_val [NU];
   logic [NU-1:0]            u_w;
   logic [PRF_IDX_WIDTH-1:0] u_dest     [NU];
+  if (!USE_SEP_WB_BOX) begin : g_unused_wb_box
+    logic unused_wbb;
+    assign unused_wbb = (^lsu_wb_is_w) ^ (^lsu_wb_is_h);
+  end
   for (genvar k = 0; k < NLD; k++) begin : g_ldq
     logic ld_box_w_d, ld_box_h_d;
-    // W10-T3 (#21): direct 1-bit NaN-box flags from LSU bypass (0-cycle equivalent to 32b/16b compare, +150 ps)
-    assign ld_box_w_d = lsu_byp_is_w[k] | lsu_byp_is_h[k];
-    assign ld_box_h_d = lsu_byp_is_h[k];
+    // W10-T3 (#21) + Fast Track 3: separate post-lp_wb NaN-box flags for WB-stage FFs (covers WBP FP loads)
+    assign ld_box_w_d = USE_SEP_WB_BOX ? (lsu_wb_is_w[k] | lsu_wb_is_h[k]) : (lsu_byp_is_w[k] | lsu_byp_is_h[k]);
+    assign ld_box_h_d = USE_SEP_WB_BOX ? lsu_wb_is_h[k] : lsu_byp_is_h[k];
     always_ff @(posedge clk) begin
       ld_box_w_q[k] <= !rst_n ? 1'b0 : ld_box_w_d;
       ld_box_h_q[k] <= !rst_n ? 1'b0 : ld_box_h_d;
@@ -635,7 +648,8 @@ module prf
                exe2prf[WB_LD_BASE + k].result[15:0]})
         else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h is_w=%0b is_h=%0b",
                     k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult,
-                    lsu_byp_is_w[k], lsu_byp_is_h[k]);
+                    USE_SEP_WB_BOX ? lsu_wb_is_w[k] : lsu_byp_is_w[k],
+                    USE_SEP_WB_BOX ? lsu_wb_is_h[k] : lsu_byp_is_h[k]);
     end
 `endif
   end

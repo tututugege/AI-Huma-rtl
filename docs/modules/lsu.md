@@ -9,6 +9,17 @@ depth: 12nm 商用工艺 4C 标准 `compile_ultra` + DRC（`0.667 ns`, `RVT+LVT`
 
 # lsu 设计文档
 
+> **2026-12-29 `rtl/lsu-wcb1c-byp`（Fast Track 3：LSU 终极 ≤25 级收口 — C3 恢复/退休 1 拍寄存 + `lp_wb` `wbd_busy` + `lp_l3` 直连 `lsu_byp`）**：
+> - **目标与根因**：在 `rtl/sub-lsu-25lv` 基础上彻底消灭 LSU 仅剩的两堵 >25 级硬墙：① LSU 内部 `u_wcb/line_q` & `l3_paddr_q → u_core (22 lv: C3 WCB 命中 / ret_pfx) → u_ldq/{st_q, f_q[rwait], is_rdy_q} (17 lv)`（`38–40 lv`）；② 跨接缝 `lsu → prf → exu` 怪物路径（`49–51 lv`：`lp_wb` 32 lv 后串联 `u_prf/prf_bypass`）；
+> - **改动 1（C3 恢复动作 1 拍寄存 + 断开 `ret_pfx → lp_wk`，`lp_core.sv` / `lp_ldq_ent.sv` / `lp_wk.sv`）**：
+>   - `lp_core.sv` 将 Cycle-3 晚核验的罕见恢复/更新动作 `c3_l3_act[NLD]`（作用于 `LS_WB3`）、`c3_sp_act[NLD]`（非 `from_dcblk`，作用于 `LS_DCW`）与 `c3_s3_act[NLD]`（作用于 `LS_DCW`）在拍尾锁存为纯 FF `c3_l3_act_q` / `c3_sp_act_q` / `c3_s3_act_q`（附纯 FF 独热 `ldq_oh_q`），于 Cycle 4 驱动 `lp_ldq_ent`（正常 99% L3 命中路径 `wbw_v_emit → lp_wb` 保持 0 额外延迟；`from_dcblk` 纯 FF 2 门覆盖保持在 Cycle 3）；同步化简 `fail_p` 直接使用 `|khit_v`（跳过 `kcov`/`kpart`）；
+>   - `lp_ldq_ent.sv` 补齐 Cycle-4 `wb_fwd` 对 `LS_WB3`（`c3_act.st == LS_DCW`）的无缝承接、确保 `rs_ok_l3 > c3_act` 优先级并在 `LS_WB3` 互斥断言下从 `is_wb_d`/`is_rdy_d` 彻底剥离 `wb_go`；
+>   - `lp_ldq_ent.sv` 例化 `lp_wk #(.USE_RET_PFX(1'b0))`，移除组合 `ret_pfx → b_ret` 唤醒（店面退休后下拍由纯 FF `head_tag_q` 经 `!blk_older` 自动唤醒，彻底斩断 `u_wcb/line_q → enq_pop → u_ptr/ret_pfx → u_ldq`）；
+> - **改动 2（`lp_wb.sv:191` `wbd_busy` + `lp_l3` 直出 `lsu2prf_byp_*`，`lp_l3.sv` / `lp_core.sv` / `lsu.sv`）**：
+>   - `lp_wb.sv:191` 采用纯 FF `wbd_busy[p]` 驱动 `rem_ge1`/`rem_ge2`（`trace-model` `WBD_BUSY_REM` 同步对齐）；
+>   - `lp_l3.sv` 新增纯 FF `wbw_isw`/`wbw_ish`（由 `l3_f3_q[1:0]` 产生，`wbd_f3` 同步覆盖 L2b `pl2b_q.func3`）；`lp_core.sv` / `lsu.sv` 导出专用直连旁路端口 `lsu2prf_byp_{valid,dest_preg,result,is_w,is_h}`（`valid = wbw_busy & wbw_dest_en` 纯 FF 2 门、`dest = wbw_dest` 纯 FF、`result = wbw_data` 仅 6 级 `extract_data`），彻底绕开 `lp_wb` 与 `s3_fail`；保留 `lsu2exe_wb_*` 仅送 `u_exu → prf_wb_pipe` 触发器。
+> - **验证结果（2026-12-29）**：`doc_lint` 0 错；全仓 `scripts/lint.sh`（42 目录 + `lint_chip` + `lint_soc`）`rc=0`；`DS3=1 SOC_FM=1 SOC_SVA=1 SOC_ASSERT=1 SOC_XINIT_UNIQUE=1` `fm_gate` **92/92 PASS，与 `exp/lsu-wcb1c` `ref_cycles_wcb1c.txt` 周期 0 差异**，SVA 0 触发；SMIC 12nm Tier 1（Yosys+PrimeTime CCS `0.667 ns`）：`u_l3/u_wcb → u_ent` 由 `28 lv / 0.97 ns` 拆为 `u_l3 → c3_l3_act_q` **`18 lv (12 logic) / 0.77 ns`** 与 `u_l3 → wb_go → u_ent` **`21 lv (16 logic) / 0.74 ns`**；`lp_wb` 晚到 `s3_fail` (`0.35 ns`) 路径由 `41 lv / 1.25 ns` 彻底解耦降至 **`0.91 ns`**（`-0.34 ns`）；SPEC06 386-pt IPC 相对 Wave 10 基线 `-0.26%`（386/386 同指令数）。
+>
 > **2026-12-29 `rtl/sub-lsu-25lv`（Track B：LSU 全路径 ≤25 级门严格 0 周期纯 RTL 优化）**：
 > - **DTLB 前/后段削平（`lp_l1b.sv` / `lp_l1.sv` / `lp_ldq_ent.sv`）**：① `lp_l1b` 在 C1→C2 直接预寄存 5 路物理 DTLB 请求寄存器 `c2_lsu_{v,va,idx,st}_q[0..4]`，口 4 实现 0 门直通、口 0..3 以单级扁平独热 OR-of-ANDs 合并 `pf_xq`；`lp_l1` DTLB 响应将 load 缩至 4:1（`phys[1:0]`）、STA 缩至 3:1（`phys ∈ {2,3,4}`）并提前并列资格化；② `lp_ldq_ent` 将 `f_q.result` 拆为高 25b（仅受 D 端单级 `tl_hit` 2:1 mux 保护非规范 VA）与低 39b（纯 FF `tl_ma` 折叠前置，仅受 D 端单级 `tl_pf` 2:1 mux），去掉 `ag_we` 冗余选择与 `tl_hit`/`tl_pf` 串行嵌套；
 > - **`lp_wk` / `lp_pkg` 去 9b 加法器与数据解耦（`lp_wk.sv` / `lp_pkg.sv` / `lp_core.sv`）**：① `lp_sta_info_t` 预计算并寄存 `voff_p1`/`voff_m1`（6 份取代 24×2=48 个 9b 加法器），`lp_l2` `stlf_confirm_pre_l` 复用 `paddr_p1/m1[8:0]`；② `rel_ovl` / `rel_tail` 6b 有符号算术改为 15b 字节掩码位运算（4096 组合全枚举 0 差）；③ `lp_wk` 将 C1 `sta_info[0..2]`（`pa_v=0`，仅可能产出 `CF_REPLAY`/`CF_NOADDR`）与 C2 `sta_info[3..5]` 拆分为独立 3:1 独热选择，且 64-bit `o.res` / `o.wt` 无条件直驱（彻底移除 `conf == CF_FWD` 对 64-bit 数据路径的门控）；

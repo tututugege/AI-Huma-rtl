@@ -10,7 +10,9 @@
 module lp_wk
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-(
+#(
+  parameter bit USE_RET_PFX = 1'b1
+) (
   input  logic [2:0]          cause,
   input  logic [SQW-1:0]      blk,
   input  logic [11:0]         l_voff,
@@ -51,10 +53,11 @@ module lp_wk
     blk_rank  = blk - head_tag[SQW-1:0];
     blk_older = ({1'b0, blk_rank} < older_n);
     // W8-C: pure-FF 4-bit match (blk == head_w + k) at t=0 -> 2-gate AOI on late ret_pfx (kills 64:1 ev_ret[blk] mux)
+    // Fast Track 3: when USE_RET_PFX=0, drop comb ret_pfx wake (pure-FF head_tag_q wakes via !blk_older next cycle)
     for (int k = 0; k < NRET; k++) begin
       blk_ret_oh[k] = (blk_rank == SQW'(k));
     end
-    b_ret     = |(blk_ret_oh & ret_pfx);
+    b_ret     = USE_RET_PFX ? |(blk_ret_oh & ret_pfx) : 1'b0;
 
     // Split C1 sta_info[0..NST-1] (pa_v=0, never forwards data/wt) from C2 sta_info[NST..2*NST-1] (3:1 one-hot mux)
     sel_c1   = '0;
@@ -84,6 +87,11 @@ module lp_wk
     for (int k = 0; k < NSD; k++) begin
       std_d = std_d | ({XLEN_BITS{sdw[k].v && (sdw[k].stq == blk)}} & sdw[k].data);
     end
+  end
+
+  if (!USE_RET_PFX) begin : g_unused_ret_pfx
+    logic unused_rp;
+    assign unused_rp = (^ret_pfx) ^ (^blk_ret_oh);
   end
 
   always_comb begin

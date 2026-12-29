@@ -55,6 +55,8 @@ module lp_l3
   output logic [1:0]          wbw_fp_bank  [NLD],
   output logic [PRFW-1:0]     wbw_dest     [NLD],
   output logic [NLD-1:0]      wbw_dest_en,
+  output logic [NLD-1:0]      wbw_isw,
+  output logic [NLD-1:0]      wbw_ish,
   output logic [ROBW-1:0]     wbw_rob_idx  [NLD],
   output logic [NLD-1:0]      wbw_rob_flag,
   output logic [NLD-1:0]      wbw_from_dc,
@@ -134,6 +136,8 @@ module lp_l3
       wbw_fp_bank[p]  = l3_dest_q[p][1:0];
       wbw_dest[p]     = l3_dest_q[p];
       wbw_dest_en[p]  = l3_dest_en_q[p];
+      wbw_isw[p]      = (l3_f3_q[p][1:0] == 2'd2);
+      wbw_ish[p]      = (l3_f3_q[p][1:0] == 2'd1);
       wbw_rob_idx[p]  = l3_rob_idx_q[p];
       wbw_rob_flag[p] = l3_rob_flag_q[p];
       wbw_from_dc[p]  = l3_from_dc_q[p];

@@ -103,6 +103,12 @@ module lp_core
   output logic [NLD-1:0]      wb_ma_store,
   output logic [NLD-1:0]      wb_isw,
   output logic [NLD-1:0]      wb_ish,
+  // Fast Track 3: direct-L3 bypass to u_prf (bypasses 32-lv lp_wb & s3_fail)
+  output logic [NLD-1:0]      lsu_byp_valid,
+  output logic [PRFW-1:0]     lsu_byp_dest   [NLD],
+  output logic [XLEN_BITS-1:0] lsu_byp_result [NLD],
+  output logic [NLD-1:0]      lsu_byp_isw,
+  output logic [NLD-1:0]      lsu_byp_ish,
   output lp_vio_req_t         o_vio_req [NST],
   output logic [NST-1:0]      sta_valid,
   output logic [XLEN_BITS-1:0]         sta_vaddr [NST],
@@ -196,13 +202,13 @@ module lp_core
   logic [SQW-1:0]  head_q;
   logic [SQ-1:0]   head_ge_q, head_oh_q;
   logic            head_flag_q;
-  /* verilator lint_off UNUSEDSIGNAL */  // count_q & ev_ret are read by sva_lsu bind / ifndef SYNTHESIS SVA
+  /* verilator lint_off UNUSEDSIGNAL */  // count_q / ev_ret / ret_pfx are read by sva_lsu bind / ifndef SYNTHESIS SVA
   logic [CNTW-1:0] count_q;
   logic [SQ-1:0]   ev_ret;
+  logic [NRET-1:0] ret_pfx;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [CNTW-1:0] ccount_q, tail_tag_q, stq_free_q;
   logic [SQ-1:0]   alive_w, win13, alive_post, alive_fl, cm_go, al_v, done_q_v;
-  logic [NRET-1:0] ret_pfx;
   logic [SQ*NDIS_ST-1:0] al_slot;
   logic [SQ-1:0]   trp_v, d_elig, sd_acc;
   lp_sta_info_t    vw [SQ];
@@ -424,7 +430,7 @@ module lp_core
       // A1-v2: latch raw 64b dcl_data[p] directly into l3_data_q; extract_data runs in Cycle 3 Track 1!
       wbd_raw[p]     = !wbd_l2[p];
       wbd_off[p]     = ldq_q[rs_idx[p]].vaddr[OW-1:0];
-      wbd_f3[p]      = ldq_q[rs_idx[p]].func3;
+      wbd_f3[p]      = wbd_l2b_ep[p] ? pl2b_q[p].func3 : ldq_q[rs_idx[p]].func3;
       wbd_data[p]    = wbd_l2b_ep[p] ? fwd_data[p]
                    : (wbd_l2a[p]     ? pl12_q[p].vaddr
                                      : dcl_data[p]);
@@ -481,7 +487,7 @@ module lp_core
 
   // ------------------------------------------------------------------ L3 register & A1-v2 Cycle-3 Pure-FF Verify
   logic [NLD-1:0]  wbd_kill;
-  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_dest_en, wbw_rob_flag;
+  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_dest_en, wbw_isw, wbw_ish, wbw_rob_flag;
   logic [NLD-1:0]  wbw_from_dc, wbw_fp_defer, wbw_pf, wbw_pa_v, wbw_mmio, wbw_syn_nopa;
   logic [1:0]      wbw_fp_bank [NLD];
   logic [PRFW-1:0] wbw_dest [NLD];
@@ -499,7 +505,9 @@ module lp_core
   logic [NLD-1:0]  l1_spec_w;
   lp_l1in_t        l1 [NLD];
   logic [LQW-1:0]  pl2b_idx [NLD];
-  lp_c3_act_t      c3_l3_act [NLD], c3_sp_act [NLD], c3_s3_act [NLD], c3_act [LQ];
+  lp_c3_act_t      c3_l3_act [NLD], c3_sp_act [NLD], c3_s3_act [NLD], c3_db_act [NLD], c3_act [LQ];
+  lp_c3_act_t      c3_l3_act_q [NLD], c3_sp_act_q [NLD], c3_s3_act_q [NLD];
+  logic [LQ-1:0]   c3_l3_oh_q [NLD], c3_sp_oh_q [NLD], c3_s3_oh_q [NLD];
   logic [LQW-1:0]  c3_s3_idx [NLD];
   logic [LQ-1:0]   sp_acted_vec;
 
@@ -528,7 +536,7 @@ module lp_core
     .wb3_st(wb3_st), .wbw_v(wbw_v), .wbw_idx(wbw_idx), .wbw_idx_oh(wbw_idx_oh),
     .wbw_ep(wbw_ep), .wbw_hd(wbw_hd),
     .wbw_data(wbw_data), .wbw_is_fp(wbw_is_fp), .wbw_fp_bank(wbw_fp_bank),
-    .wbw_dest(wbw_dest), .wbw_dest_en(wbw_dest_en),
+    .wbw_dest(wbw_dest), .wbw_dest_en(wbw_dest_en), .wbw_isw(wbw_isw), .wbw_ish(wbw_ish),
     .wbw_rob_idx(wbw_rob_idx), .wbw_rob_flag(wbw_rob_flag),
     .wbw_from_dc(wbw_from_dc), .wbw_fp_defer(wbw_fp_defer),
     .wbw_pf(wbw_pf), .wbw_pa_v(wbw_pa_v), .wbw_mmio(wbw_mmio),
@@ -536,7 +544,14 @@ module lp_core
     .wbw_syn_nopa(wbw_syn_nopa), .wbw_syn_mask(wbw_syn_mask)
   );
 
-  // A1-v2: Cycle-3 pure-FF verification for lp_l3[0..NLD-1] (ZERO 24:1 ldq_q mux, 8b lane WCB, ZERO extract_data!)
+  // Fast Track 3: direct-L3 bypass to u_prf (2-gate pure-FF valid, 0-gate dest, 6-lv extract_data)
+  assign lsu_byp_valid  = wbw_busy & wbw_dest_en;
+  assign lsu_byp_dest   = wbw_dest;
+  assign lsu_byp_result = wbw_data;
+  assign lsu_byp_isw    = wbw_isw;
+  assign lsu_byp_ish    = wbw_ish;
+
+  // A1-v2 + Fast Track 3 (WCB_1C): C3 pure-FF verify for lp_l3[0..NLD-1]; recovery c3_l3_act registered 1c!
   always_comb begin
     // 1. Cycle-3 lp_l3 verify (driven strictly by pure-FF wbw_* outputs from lp_l3)
     s3_fail    = '0;
@@ -544,11 +559,11 @@ module lp_core
     wbw_busy   = '0;
     for (int p = 0; p < NLD; p++) begin
       logic                   dtlb_pf, dtlb_miss, dtlb_mmio;
-      logic                   wcb_prev_hit, wcb_cov, wcb_part, syn_fail, dc_match, dc_fail, fail_p;
+      logic                   wcb_prev_hit, wcb_any_hit, wcb_cov, wcb_part, syn_fail, dc_match, dc_fail, fail_p;
       logic [LINEW-1:0]       ld_line;
       logic [2:0]             ld_word;
       logic [7:0]             bm8, prev_m8;
-      logic [NWCB-1:0]        kcov, kpart;
+      logic [NWCB-1:0]        khit_v, kcov, kpart;
       logic [XLEN_BITS-1:0]   kdw [NWCB];
       logic [SQW-1:0]         wcb_blk;
       logic [XLEN_BITS-1:0]   wcb_res;
@@ -564,6 +579,7 @@ module lp_core
       prev_m8      = wcb_drain_prev.bmask[{ld_word, 3'b000} +: 8];
       wcb_prev_hit = wbw_pa_v[p] && !wbw_mmio[p] && wcb_drain_prev.v &&
                      (wcb_drain_prev.line == ld_line) && |(prev_m8 & bm8);
+      khit_v       = '0;
       kcov         = '0;
       kpart        = '0;
       wcb_blk      = SQW'(NWCB);
@@ -571,14 +587,16 @@ module lp_core
       for (int k = 0; k < NWCB; k++) begin
         logic [7:0] km8;
         logic       khit;
-        km8      = wcb_bmask[k][{ld_word, 3'b000} +: 8];
-        khit     = wcb_valid[k] && (wcb_line[k] == ld_line) && |(km8 & bm8);
-        kcov[k]  = khit && ((km8 & bm8) == bm8);
-        kpart[k] = khit && !kcov[k];
-        kdw[k]   = wcb_data[k][{ld_word, 6'd0} +: XLEN_BITS];
-        wcb_res  = wcb_res | ({XLEN_BITS{kcov[k]}} & kdw[k]);
+        km8       = wcb_bmask[k][{ld_word, 3'b000} +: 8];
+        khit      = wcb_valid[k] && (wcb_line[k] == ld_line) && |(km8 & bm8);
+        khit_v[k] = khit;
+        kcov[k]   = khit && ((km8 & bm8) == bm8);
+        kpart[k]  = khit && !kcov[k];
+        kdw[k]    = wcb_data[k][{ld_word, 6'd0} +: XLEN_BITS];
+        wcb_res   = wcb_res | ({XLEN_BITS{kcov[k]}} & kdw[k]);
         if (kpart[k]) wcb_blk = SQW'(k);
       end
+      wcb_any_hit  = wbw_pa_v[p] && !wbw_mmio[p] && (|khit_v);
       wcb_cov      = wbw_pa_v[p] && !wbw_mmio[p] && !wcb_prev_hit && (|kcov);
       wcb_part     = wbw_pa_v[p] && !wbw_mmio[p] && !wcb_prev_hit && !wcb_cov && (|kpart);
       l_h5         = s3a_ppn_h5(wbw_paddr[p][PA_BITS-1:12]);
@@ -594,7 +612,7 @@ module lp_core
         if (!wbw_from_dc[p]) begin
           wbw_v_emit[p] = 1'b1;
         end else begin
-          fail_p     = dtlb_pf || dtlb_miss || dtlb_mmio || wcb_prev_hit || wcb_cov || wcb_part || syn_fail || dc_fail;
+          fail_p     = dtlb_pf || dtlb_miss || dtlb_mmio || wcb_prev_hit || wcb_any_hit || syn_fail || dc_fail;
           s3_fail[p] = fail_p;
           if (!fail_p) begin
             if (wbw_fp_defer[p]) begin
@@ -647,14 +665,15 @@ module lp_core
     end
   end
 
-  // A1-v2: Cycle-3 pure-FF s3_pend_q & dcl_s3 verification + flat one-hot per-entry c3_act merge
+  // A1-v2 + Fast Track 3 (WCB_1C): Cycle-3 pure-FF s3_pend_q & dcl_s3 verification;
+  //   - from_dcblk (2-gate pure-FF pf/!pa_v/mmio on LS_RPW) stays in Cycle 3 (c3_db_act, ZERO WCB/paddr)
+  //   - c3_l3_act (LS_WB3), c3_sp_act (!from_dcblk, LS_DCW), c3_s3_act (LS_DCW) register 1c before lp_ldq!
   always_comb begin
-    localparam int C3AW = $bits(lp_c3_act_t);
     // 2. Cycle-3 s3_pend_q verify (driven strictly by pure-FF s3_pend_q — ZERO 24:1 ldq_q data/addr mux!)
     sp_acted_vec = '0;
     for (int p = 0; p < NLD; p++) begin
       lp_s3pend_t             sp;
-      logic                   live_sp, wcb_prev_hit, wcb_cov, wcb_part, syn_fail;
+      logic                   live_db, live_dcw, wcb_prev_hit, wcb_cov, wcb_part, syn_fail;
       logic [LINEW-1:0]       ld_line;
       logic [2:0]             ld_word;
       logic [7:0]             bm8, prev_m8;
@@ -665,9 +684,10 @@ module lp_core
       logic [S3A_PPN_H5W-1:0] l_h5;
 
       sp           = s3_pend_q[p];
+      c3_db_act[p] = '0;
       c3_sp_act[p] = '0;
-      live_sp      = sp.v && (ldq_q[sp.ldq].epoch == sp.epoch) &&
-                     (sp.from_dcblk ? |(sp.ldq_oh & rpw_st) : |(sp.ldq_oh & dcw_st));
+      live_db      = sp.v &&  sp.from_dcblk && |(sp.ldq_oh & rpw_st) && (ldq_q[sp.ldq].epoch == sp.epoch);
+      live_dcw     = sp.v && !sp.from_dcblk && |(sp.ldq_oh & dcw_st) && (ldq_q[sp.ldq].epoch == sp.epoch);
       ld_line      = sp.paddr[PA_BITS-1:DCACHE_OFFSET_BITS];
       ld_word      = sp.paddr[5:3];
       bm8          = sp.bmask8;
@@ -693,7 +713,21 @@ module lp_core
       l_h5     = s3a_ppn_h5(sp.paddr[PA_BITS-1:12]);
       syn_fail = sp.syn_nopa || sp.syn_ppnh5_mask[l_h5];
 
-      if (live_sp) begin
+      if (live_db) begin
+        if (sp.pf) begin
+          c3_db_act[p].en = 1'b1;
+          c3_db_act[p].st = LS_WBP;
+        end else if (!sp.pa_v) begin
+          c3_db_act[p].en             = 1'b1;
+          c3_db_act[p].st             = LS_RDY;
+          c3_db_act[p].set_no_l1_spec = 1'b1;
+        end else if (sp.mmio) begin
+          c3_db_act[p].en = 1'b1;
+          c3_db_act[p].st = LS_MMW;
+        end
+      end
+
+      if (live_dcw) begin
         if (sp.pf) begin
           c3_sp_act[p].en = 1'b1;
           c3_sp_act[p].st = LS_WBP;
@@ -704,26 +738,24 @@ module lp_core
         end else if (sp.mmio) begin
           c3_sp_act[p].en = 1'b1;
           c3_sp_act[p].st = LS_MMW;
-        end else if (!sp.from_dcblk) begin
-          if (wcb_prev_hit) begin
-            c3_sp_act[p].en = 1'b1;
-            c3_sp_act[p].st = LS_RDY;
-          end else if (wcb_part) begin
-            c3_sp_act[p].en       = 1'b1;
-            c3_sp_act[p].st       = LS_RPW;
-            c3_sp_act[p].set_park = 1'b1;
-            c3_sp_act[p].rcause   = RC_SBUF;
-            c3_sp_act[p].blk      = wcb_blk;
-            c3_sp_act[p].rwait    = '0;
-          end else if (wcb_cov) begin
-            c3_sp_act[p].en      = 1'b1;
-            c3_sp_act[p].st      = LS_WBP;
-            c3_sp_act[p].set_res = 1'b1;
-            c3_sp_act[p].res     = wcb_res;
-          end else if (syn_fail) begin
-            c3_sp_act[p].en = 1'b1;
-            c3_sp_act[p].st = LS_RDY;
-          end
+        end else if (wcb_prev_hit) begin
+          c3_sp_act[p].en = 1'b1;
+          c3_sp_act[p].st = LS_RDY;
+        end else if (wcb_part) begin
+          c3_sp_act[p].en       = 1'b1;
+          c3_sp_act[p].st       = LS_RPW;
+          c3_sp_act[p].set_park = 1'b1;
+          c3_sp_act[p].rcause   = RC_SBUF;
+          c3_sp_act[p].blk      = wcb_blk;
+          c3_sp_act[p].rwait    = '0;
+        end else if (wcb_cov) begin
+          c3_sp_act[p].en      = 1'b1;
+          c3_sp_act[p].st      = LS_WBP;
+          c3_sp_act[p].set_res = 1'b1;
+          c3_sp_act[p].res     = wcb_res;
+        end else if (syn_fail) begin
+          c3_sp_act[p].en = 1'b1;
+          c3_sp_act[p].st = LS_RDY;
         end
         if (c3_sp_act[p].en) sp_acted_vec = sp_acted_vec | sp.ldq_oh;
       end
@@ -758,19 +790,45 @@ module lp_core
         end
       end
     end
+  end
 
-    // Flat 1-level one-hot OR-reduce per ReplayQueue entry (l3 / sp / s3 are strictly mutually exclusive!)
+  // Fast Track 3 (WCB_1C): 1-cycle pipeline registers breaking u_wcb/line_q & l3_paddr_q -> u_core -> u_ldq!
+  always_ff @(posedge clk) begin
+    for (int p = 0; p < NLD; p++) begin
+      if (!rst_n) begin
+        c3_l3_act_q[p] <= '0;
+        c3_sp_act_q[p] <= '0;
+        c3_s3_act_q[p] <= '0;
+        c3_l3_oh_q[p]  <= '0;
+        c3_sp_oh_q[p]  <= '0;
+        c3_s3_oh_q[p]  <= '0;
+      end else begin
+        c3_l3_act_q[p] <= c3_l3_act[p];
+        c3_sp_act_q[p] <= c3_sp_act[p];
+        c3_s3_act_q[p] <= c3_s3_act[p];
+        c3_l3_oh_q[p]  <= wbw_idx_oh[p];
+        c3_sp_oh_q[p]  <= s3_pend_q[p].ldq_oh;
+        c3_s3_oh_q[p]  <= LQ'(1) << c3_s3_idx[p];
+      end
+    end
+  end
+
+  // Flat 1-level one-hot OR-reduce per ReplayQueue entry from pure FFs (c3_*_q + 2-gate pure-FF c3_db_act)
+  always_comb begin
+    localparam int C3AW = $bits(lp_c3_act_t);
     for (int e = 0; e < LQ; e++) begin
       logic [C3AW-1:0] acc;
       acc = '0;
       for (int p = 0; p < NLD; p++) begin
-        logic hl3, hsp, hs3;
-        hl3 = c3_l3_act[p].en && wbw_idx_oh[p][e];
-        hsp = c3_sp_act[p].en && s3_pend_q[p].ldq_oh[e];
-        hs3 = c3_s3_act[p].en && (c3_s3_idx[p] == LQW'(e));
-        acc = acc | ({C3AW{hl3}} & C3AW'(c3_l3_act[p]))
-                  | ({C3AW{hsp}} & C3AW'(c3_sp_act[p]))
-                  | ({C3AW{hs3}} & C3AW'(c3_s3_act[p]));
+        logic hl3, hsp, hs3, hdb;
+        hl3 = c3_l3_act_q[p].en && c3_l3_oh_q[p][e] && wb3_st[e];
+        hsp = c3_sp_act_q[p].en && c3_sp_oh_q[p][e] && dcw_st[e];
+        hs3 = c3_s3_act_q[p].en && c3_s3_oh_q[p][e] && dcw_st[e];
+        hdb = c3_db_act[p].en   && s3_pend_q[p].ldq_oh[e] && rpw_st[e];
+        acc = acc | ({C3AW{hl3}} & C3AW'(c3_l3_act_q[p]))
+                  | ({C3AW{hsp}} & C3AW'(c3_sp_act_q[p]))
+                  | ({C3AW{hs3}} & C3AW'(c3_s3_act_q[p]))
+                  | ({C3AW{hdb}} & C3AW'(c3_db_act[p]));
       end
       c3_act[e] = lp_c3_act_t'(acc);
     end
@@ -794,12 +852,13 @@ module lp_core
       else $error("[lp_core] s3_pend C3 DTLB shadow mismatch on port %0d", p);
   end
   for (genvar e = 0; e < LQ; e++) begin : g_c3_oh_sva
-    logic [3*NLD-1:0] c3_src_e;
+    logic [4*NLD-1:0] c3_src_e;
     always_comb begin
       for (int p = 0; p < NLD; p++) begin
-        c3_src_e[p]         = c3_l3_act[p].en && wbw_idx_oh[p][e];
-        c3_src_e[NLD + p]   = c3_sp_act[p].en && s3_pend_q[p].ldq_oh[e];
-        c3_src_e[2*NLD + p] = c3_s3_act[p].en && (c3_s3_idx[p] == LQW'(e));
+        c3_src_e[p]         = c3_l3_act_q[p].en && c3_l3_oh_q[p][e] && wb3_st[e];
+        c3_src_e[NLD + p]   = c3_sp_act_q[p].en && c3_sp_oh_q[p][e] && dcw_st[e];
+        c3_src_e[2*NLD + p] = c3_s3_act_q[p].en && c3_s3_oh_q[p][e] && dcw_st[e];
+        c3_src_e[3*NLD + p] = c3_db_act[p].en   && s3_pend_q[p].ldq_oh[e] && rpw_st[e];
       end
     end
     assert property (@(posedge clk) disable iff (!rst_n) $onehot0(c3_src_e))
@@ -1217,7 +1276,7 @@ module lp_core
     .rb_hi_valid(rb_hi_valid), .rb_hi_rob_idx(rb_hi_rob_idx), .rb_head_valid(rb_head_valid),
     .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag({head_flag_q, head_q}), .unc_busy(unc_valid_post_resp),
     .head_tag({head_flag_q, head_q}),
-    .ev_sta(ev_sta_w), .ev_data(ev_data_w), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
+    .ev_sta(ev_sta_w), .ev_data(ev_data_w), .ret_pfx('0), .ev_sc(ev_sc),
     .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
     .alive_post(alive_w),
     .sta_info(sta_info_w), .sdw(sdw_w), .fill_v(fill_en), .fill_line(fill_line),

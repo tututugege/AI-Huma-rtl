@@ -236,8 +236,14 @@ module lp_ldq_ent
     rs_raw_we_nodtlb = rs_v && rs_hit && !f_q.pf && !f_q.ma && rs_ep_ok &&
                        ((st_q == LS_DCW) || (l2_ok && !l2_is_b));
     park_b = rs_ok && !rs_hit;
-    wbf_ok = wbf_v && (st_q == LS_DCW) && !park_b && !(c3_act.en && (c3_act.st != LS_DCW)) && wbf_ep_ok;
+    // Fast Track 3 (WCB_1C): accept Cycle-4 wb_fwd on LS_WB3 when registered c3_act holds st == LS_DCW
+    wbf_ok = wbf_v &&
+             (((st_q == LS_DCW) && !park_b && !(c3_act.en && (c3_act.st != LS_DCW))) ||
+              ((st_q == LS_WB3) && c3_act.en && (c3_act.st == LS_DCW))) && wbf_ep_ok;
   end
+
+  logic c3_eff;
+  assign c3_eff = c3_act.en && !park_b && !rs_ok_l3 && !wbf_ok;
 
   // ---- fields after P3 (park information, rtype) ----
   logic [2:0]           rc3;
@@ -277,7 +283,7 @@ module lp_ldq_ent
       blk3 = '0;
       wt3  = replay_wait(rs_rep);
     end
-    if (c3_act.en && !park_b) begin
+    if (c3_eff) begin
       if (c3_act.set_park) begin
         rc3  = 3'(c3_act.rcause);
         blk3 = c3_act.blk;
@@ -354,7 +360,7 @@ module lp_ldq_ent
   logic                 no_l1_spec_p3, no_l1_spec_p13;
   lp_wk_t               ew;
 
-  lp_wk u_wk (
+  lp_wk #(.USE_RET_PFX(1'b0)) u_wk (
     .cause(f_q.rcause), .blk(f_q.blk),
     .l_voff(off_q), .l_paddr(ent_paddr),
     .l_func3(f_q.func3), .ev_sta(ev_sta), .ev_data(ev_data), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
@@ -381,7 +387,7 @@ module lp_ldq_ent
                       ew.rdy) ||
                      ((f_q.rcause == 3'(RC_SBUF)) && sbuf_wake);
     no_l1_spec_p3  = ((l2_ok && (l2_dec.act == L2_RDY) && l2_dec.fb_skip && (l2_dec.cause == RC_TLB)) ||
-                      (c3_act.en && !park_b && c3_act.set_no_l1_spec) ||
+                      (c3_eff && c3_act.set_no_l1_spec) ||
                       (rs_ok && !rs_hit && (rs_rep != REPLAY_CONFLICT))) ? 1'b1 : f_q.no_l1_spec;
     no_l1_spec_p13 = (rpw_a && (f_q.rcause == 3'(RC_DC)) && fill_hit) ? 1'b0 : no_l1_spec_p3;
   end
@@ -415,7 +421,7 @@ module lp_ldq_ent
     end
     // Cycle-3 WCB cover (c3_act.set_res) beats rs_raw_we_nodtlb on LS_DCW (matches TM dcache2lsu -> s3_pend order).
     res_no_rs_hi  = wbf_ok ? wbf_raw[XLEN_BITS-1:39] : res_no_rs[XLEN_BITS-1:39];
-    res_with_rs_w = wbf_ok ? wbf_raw : ((rs_raw_we_nodtlb && !(c3_act.en && c3_act.set_res)) ? rs_raw : res_no_rs);
+    res_with_rs_w = wbf_ok ? wbf_raw : ((rs_raw_we_nodtlb && !(c3_eff && c3_act.set_res)) ? rs_raw : res_no_rs);
     raw_no_rs_w   = raw_no_rs;
     raw9          = (wbf_ok || (rs_raw_we_nodtlb && (f_q.pa_v || tl_hit))) ? 1'b1 : raw_no_rs_w;
     // W10C: pure-FF replay eligibility decoupled from combinational mispred (lp_rp gates take with !flush && !mispred)
@@ -460,7 +466,9 @@ module lp_ldq_ent
       LS_WBP:   st_d = (kill_cur || wb_go) ? LS_EMPTY : LS_WBP;
       LS_MMW:   st_d = kill_cur ? LS_EMPTY : (mi_pick ? LS_MMR : LS_MMW);
       LS_MMR:   st_d = kill_cur ? LS_EMPTY : (mm_go ? LS_WBP : LS_MMR);
-      LS_WB3:   st_d = (kill_cur || wb_go) ? LS_EMPTY : (c3_act.en ? c3_act.st : LS_WB3);
+      LS_WB3:   st_d = (kill_cur || wb_go) ? LS_EMPTY
+                     : (wbf_ok ? LS_WBP
+                     : (c3_act.en ? c3_act.st : LS_WB3));
       default:  st_d = LS_EMPTY;
     endcase
 
@@ -469,6 +477,8 @@ module lp_ldq_ent
                             : (kill_cur || ((is_wb_q || (st_q == LS_WB3)) && wb_go));
 
     // 100% u_cam-free, ret_pfx-free direct boolean is_wb_d (drives wbp_cls_d directly!)
+    // Fast Track 3: on LS_WB3, wb_go and c3_act_q/wbf_ok are strictly mutually exclusive (SVA-guarded),
+    // decoupling wbp_cls_d / is_wb_q / is_rdy_q completely from wb_go / s3_fail!
     unique case (st_q)
       LS_WBP:  is_wb_d = !kill_cur && !wb_go;
       LS_MMR:  is_wb_d = !kill_cur && mm_go;
@@ -477,7 +487,7 @@ module lp_ldq_ent
       LS_DCW:  is_wb_d = !kill_cur && !dcw_rs_block &&
                          ((c3_act.en && (c3_act.st == LS_WBP)) ||
                           (wbf_v && wbf_ep_ok && !(c3_act.en && (c3_act.st != LS_DCW))));
-      LS_WB3:  is_wb_d = !kill_cur && !wb_go && c3_act.en && (c3_act.st == LS_WBP);
+      LS_WB3:  is_wb_d = !kill_cur && (wbf_ok || (c3_act.en && (c3_act.st == LS_WBP)));
       LS_RPW:  is_wb_d = !kill_cur && (c3_rpw_ov ? (c3_act.st == LS_WBP) : rpw_to_wbp);
       default: is_wb_d = 1'b0;
     endcase
@@ -487,7 +497,7 @@ module lp_ldq_ent
       LS_RDY:  is_rdy_d = !kill_cur && !rp_pick;
       LS_PIPE: is_rdy_d = !kill_cur && (USE_PRE_L2B_WBP ? l2b_rdy : (l2_ok && (l2_dec.act == L2_RDY)));
       LS_DCW:  is_rdy_d = !kill_cur && !dcw_rs_block && c3_act.en && (c3_act.st == LS_RDY);
-      LS_WB3:  is_rdy_d = !kill_cur && !wb_go && c3_act.en && (c3_act.st == LS_RDY);
+      LS_WB3:  is_rdy_d = !kill_cur && !wbf_ok && c3_act.en && (c3_act.st == LS_RDY);
       LS_RPW:  is_rdy_d = !kill_cur && (c3_rpw_ov ? (c3_act.st == LS_RDY) : rpw_to_rdy);
       default: is_rdy_d = 1'b0;
     endcase
@@ -593,6 +603,9 @@ module lp_ldq_ent
   assert property (@(posedge clk) disable iff (!rst_n)
     c3_act.en |-> ((st_q == LS_WB3) || (st_q == LS_DCW) || (st_q == LS_RPW)))
     else $error("[lp_ldq_ent] c3_act fired on unexpected state st_q=%0d!", st_q);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !((st_q == LS_WB3) && wb_go && (c3_act.en || wbf_ok)))
+    else $error("[lp_ldq_ent] WCB_1C LS_WB3 wb_go collided with c3_act_q or wbf_ok");
   // Bundle C F6 / W8-C C3d guards: outside BARE va_hi_nz clamp (tl_pa_ovf), VA is Sv39 canonical & offset matches
   logic [11:0] tl_pa_lo_sva;
   always_comb begin
@@ -662,7 +675,7 @@ module lp_ldq_ent
       f_q.rtype         <= rt3;
       f_q.res_raw       <= raw9;
       f_q.no_l1_spec    <= no_l1_spec_p13;
-      if (c3_act.en && !park_b && c3_act.set_utag_rep) f_q.utag_replayed <= 1'b1;
+      if (c3_eff && c3_act.set_utag_rep) f_q.utag_replayed <= 1'b1;
       if (sp_we_eff) begin
         f_q.rawq_v  <= sp_unk && tl_ok_e;
         if (sp_unk && tl_ok_e) f_q.rawq_idx <= sp_rawq_slot;
