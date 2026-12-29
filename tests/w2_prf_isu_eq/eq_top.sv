@@ -56,14 +56,19 @@ module eq_top
   end
 
   prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_arb (
-    .req_valid   (arb_req_valid),
-    .req_preg    (arb_req_preg),
-    .req_bank_oh (arb_req_bank_oh),
-    .pair_eq     (arb_pair_eq),
-    .bank_rd_lo  (arb_bank_rd_lo),
-    .bank_rd_hi  (arb_bank_rd_hi),
-    .rd_sel      (arb_rd_sel),
-    .req_ok      (arb_req_ok)
+    .req_valid      (arb_req_valid),
+    .req_preg       (arb_req_preg),
+    .req_bank_oh    (arb_req_bank_oh),
+    .pair_eq        (arb_pair_eq),
+    .pre_agu_row_eq ('0),
+    .pre_std_eq     (1'b0),
+    .pre_int_b_uniq ('0),
+    .pre_int_pr_p1  ('0),
+    .pre_int_pr_p2  ('0),
+    .bank_rd_lo     (arb_bank_rd_lo),
+    .bank_rd_hi     (arb_bank_rd_hi),
+    .rd_sel         (arb_rd_sel),
+    .req_ok         (arb_req_ok)
   );
 
   function automatic int arb_dup_group(int r);

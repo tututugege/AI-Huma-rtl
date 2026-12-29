@@ -9,7 +9,6 @@ module prf
   import exu_ctrl_pkg::xc_inst_t;
   import exu_ctrl_pkg::xc_prf_wb_t;
   import exu_ctrl_pkg::xc_vio_req_t;
-  import ttg_util_pkg::ttg_rob_younger;
 (
   input  logic                          clk,
   input  logic                          rst_n,
@@ -39,9 +38,18 @@ module prf
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0] iss2prf_rf_req_valid,
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0][PRF_BANK_NUM-1:0] iss2prf_bank_oh,
   input  logic [ALU_NUM-1:0]            iss2prf_pair_eq,
-  // Pure-FF next-cycle FDIV live bypass from u_exu (pre-decoded into pure-FF fp_byp_mask_q)
+  input  logic [((LSU_AGU_COUNT > 1) ? (LSU_AGU_COUNT * (LSU_AGU_COUNT - 1) / 2) : 1)-1:0] iss2prf_agu_row_eq,
+  input  logic                          iss2prf_std_eq,
+  input  logic [PRF_BANK_NUM-1:0][2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:2*ALU_NUM] iss2prf_int_b_uniq,
+  input  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0] iss2prf_int_pr_p1,
+  input  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0] iss2prf_int_pr_p2,
+  input  logic [9:0]                    iss2prf_fp_rf_req_valid,
+  input  logic [FPRF_RD_BANK_NUM-1:0][9:0] iss2prf_fp_b_valid,
+  input  logic [FPRF_RD_BANK_NUM-1:0][9:0] iss2prf_fp_b_uniq,
+  input  logic [6:0]                    iss2prf_fp_dup_cmp,
+  // Pure-FF next-cycle FDIV live bypass from u_exu (kept for SVA oracle; pre-folded in iss_rr_reg)
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: used by SVA oracle; pre-folded into iss2prf_fp_* in iss_rr_reg
   input  logic                          exu2prf_fdiv_byp_next_v,
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: upper bit [8] is always 1 when exu2prf_fdiv_byp_next_v
   input  logic [PRF_IDX_WIDTH-1:0]      exu2prf_fdiv_byp_next_preg,
   /* verilator lint_on UNUSEDSIGNAL */
   input  xc_prf_wb_t                    exe2prf          [WB_LANES],
@@ -201,7 +209,8 @@ module prf
     if (int_rd_need(1, i)) begin : g_own_s2
       localparam int R1 = int_rd_idx(1, i);
       assign int_rd_raw_v[R1]  = iss2prf_raw_valid[i];
-      assign int_rd_en[R1]     = iss2prf_uop[i].src2_en;
+      assign int_rd_en[R1]     = lane_is_std(i) ? (iss2prf_uop[i].src2_en && !iss2prf_uop[i].src2_fp)
+                                                : iss2prf_uop[i].src2_en;
       assign int_rd_preg[R1]   = iss2prf_uop[i].src2_preg;
       assign int_rd_byp[R1]    = iss2prf_src2_byp[i];
       assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
@@ -211,7 +220,8 @@ module prf
       assign src2_rdata[i]   = '0;
     end
     if (lane_is_std(i)) begin : g_std_src2
-      assign lane_src2[i] = iss2prf_uop[i].src2_fp ? XLEN_BITS'(fsrc2[i]) : src2_rdata[i];
+      // Mutually exclusive zero-gated STD INT/FP outputs: 1-gate OR2 replaces 2-gate src2_fp mux
+      assign lane_src2[i] = XLEN_BITS'(fsrc2[i]) | src2_rdata[i];
     end else begin : g_int_src2
       assign lane_src2[i] = src2_rdata[i];
     end
@@ -332,17 +342,25 @@ module prf
     .PAIR_N        (2 * ALU_NUM),
     .AGU_N         (LSU_AGU_COUNT),
     .PRE_DEC       (1'b1),
-    .PRE_PAIR_MASK (PRE_PAIR_MASK)
+    .PRE_PAIR_MASK (PRE_PAIR_MASK),
+    .PRE_AGU_EQ    (1'b1),
+    .PRE_STD_EQ    (1'b1),
+    .PRE_B_UNIQ    (1'b1)
   ) u_bank_arb (
-    .req_valid   (rf_req_valid),
-    .req_preg    (int_rd_preg_lo),
-    .req_bank_oh (iss2prf_bank_oh),
-    .pair_eq     (iss2prf_pair_eq),
-    .bank_rd_lo    (bank_rd_lo),
-    .bank_rd_hi    (bank_rd_hi),
-    .bank_rd_grant (bank_rd_grant),
-    .rd_sel        (rf_rd_sel),
-    .req_ok        (rf_req_ok)
+    .req_valid      (rf_req_valid),
+    .req_preg       (int_rd_preg_lo),
+    .req_bank_oh    (iss2prf_bank_oh),
+    .pair_eq        (iss2prf_pair_eq),
+    .pre_agu_row_eq (iss2prf_agu_row_eq),
+    .pre_std_eq     (iss2prf_std_eq),
+    .pre_int_b_uniq (iss2prf_int_b_uniq),
+    .pre_int_pr_p1  (iss2prf_int_pr_p1),
+    .pre_int_pr_p2  (iss2prf_int_pr_p2),
+    .bank_rd_lo     (bank_rd_lo),
+    .bank_rd_hi     (bank_rd_hi),
+    .bank_rd_grant  (bank_rd_grant),
+    .rd_sel         (rf_rd_sel),
+    .req_ok         (rf_req_ok)
   );
 
   logic                     hi_ovf_valid;
@@ -719,158 +737,37 @@ module prf
 `endif
   end
 
-  // ---- RR-stage 10R -> 2B x 4R FP PRF bank arbitration (pure-FF fp_byp_mask_q at t=0, zero CAM) ----
-  localparam int FP_WB_D_N  = 9;
-  localparam int FP_BYP_D_N = FP_WB_D_N + 1;  // 9 FP-capable WB lanes + 1 next-cycle FDIV bypass
+  // ---- RR-stage 10R -> 2B x 4R FP PRF bank arbitration (100% pure-FF t=0 launch from iss_rr_reg!) ----
   localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
   localparam int FP_RD_LO_N = 8;
   localparam int FP_RD_HI_N = ((FPRF_NUM / FPRF_RD_BANK_NUM) + FP_RD_LO_N - 1) / FP_RD_LO_N;
-  localparam int BM_LO_W    = 4;
-  localparam int BM_LO_N    = 1 << BM_LO_W;
-  localparam int BM_HI_W    = FP_W - BM_LO_W;
-  localparam int BM_HI_N    = (FPRF_NUM + BM_LO_N - 1) / BM_LO_N;  // 160 / 16 = 10
-  localparam int FP_WB_WL [FP_WB_D_N] = '{
-    WB_ALU_BASE + 2, WB_ALU_BASE + 3,
-    WB_FP_BASE + 0, WB_FP_BASE + 1, WB_FP_BASE + 2,
-    WB_LD_BASE + 0, WB_LD_BASE + 1, WB_LD_BASE + 2, WB_LD_BASE + 3
-  };
 
-  // Pre-decode next-cycle FP WB + FDIV bypass tags into a 160-bit pure-FF bitmap (16 x 10 factored decode).
-  // Eliminates 100x 8-bit RR comparators (~100 ps off FP RR / STD FP / prf2iss_rf_cancel[15:11]).
-  logic [FP_BYP_D_N-1:0]            fp_byp_d_en;
-  logic [FP_W-1:0]                  fp_byp_d_preg [FP_BYP_D_N];
-  logic [BM_LO_N-1:0]               fp_byp_dec_lo [FP_BYP_D_N];
-  logic [BM_HI_N-1:0]               fp_byp_dec_hi [FP_BYP_D_N];
-  logic [FPRF_NUM-1:0]              fp_byp_mask_d, fp_byp_mask_q;
-
-  for (genvar k = 0; k < FP_WB_D_N; k++) begin : g_fp_byp_wb
-    localparam int L = FP_WB_WL[k];
-    logic wb_killed;
-    assign wb_killed        = dec_bcast_mispred &&
-                              ttg_rob_younger(exe2prf[L].rob_idx, exe2prf[L].rob_flag,
-                                              dec_bcast_redirect_rob_idx, dec_bcast_redirect_rob_flag);
-    assign fp_byp_d_en[k]   = !rob_bcast_flush && exe2prf[L].valid && exe2prf[L].dest_en && !wb_killed &&
-                              exe2prf[L].dest_preg[PRF_IDX_WIDTH-1];
-    assign fp_byp_d_preg[k] = exe2prf[L].dest_preg[FP_W-1:0];
-  end
-  assign fp_byp_d_en[FP_WB_D_N]   = !rob_bcast_flush && exu2prf_fdiv_byp_next_v;
-  assign fp_byp_d_preg[FP_WB_D_N] = exu2prf_fdiv_byp_next_preg[FP_W-1:0];
-
-  for (genvar k = 0; k < FP_BYP_D_N; k++) begin : g_fp_byp_dec
-    for (genvar d = 0; d < BM_LO_N; d++) begin : g_lo
-      assign fp_byp_dec_lo[k][d] = (fp_byp_d_preg[k][BM_LO_W-1:0] == BM_LO_W'(d));
-    end
-    for (genvar h = 0; h < BM_HI_N; h++) begin : g_hi
-      assign fp_byp_dec_hi[k][h] = fp_byp_d_en[k] && (fp_byp_d_preg[k][BM_LO_W +: BM_HI_W] == BM_HI_W'(h));
-    end
-  end
-  for (genvar p = 0; p < FPRF_NUM; p++) begin : g_fp_bmask
-    localparam int P_LO = p & (BM_LO_N - 1);
-    localparam int P_HI = p >> BM_LO_W;
-    logic [FP_BYP_D_N-1:0] p_hits;
-    for (genvar k = 0; k < FP_BYP_D_N; k++) begin : g_pk
-      assign p_hits[k] = fp_byp_dec_hi[k][P_HI] & fp_byp_dec_lo[k][P_LO];
-    end
-    assign fp_byp_mask_d[p] = |p_hits;
-  end
-
-  always_ff @(posedge clk) begin
-    if (!rst_n) fp_byp_mask_q <= '0;
-    else        fp_byp_mask_q <= fp_byp_mask_d;
-  end
-
-  logic [NRD-1:0]                  fp_raw_v, fp_lsubyp, fp_base_valid, fp_rf_req_valid;
-  logic [FP_W-1:0]                 fp_rd_preg_lo [NRD];
-  logic [FP_RD_TOT*FP_RD_LO_N-1:0] fp_bank_rd_lo;
-  logic [FP_RD_TOT*FP_RD_HI_N-1:0] fp_bank_rd_hi;
-  logic [FP_RD_TOT-1:0]            fp_rd_sel [NRD];
+  logic [NRD-1:0]                                  fp_rf_req_valid;
+  logic [FP_W-1:0]                                 fp_rd_preg_lo [NRD];
+  logic [FP_RD_TOT*FP_RD_LO_N-1:0]                 fp_bank_rd_lo;
+  logic [FP_RD_TOT*FP_RD_HI_N-1:0]                 fp_bank_rd_hi;
+  logic [FP_RD_TOT-1:0]                            fp_rd_sel [NRD];
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: fp_req_ok[3:0] are const 1 (K=4)
-  logic [NRD-1:0]                  fp_req_ok;
+  logic [NRD-1:0]                                  fp_req_ok;
   /* verilator lint_on UNUSEDSIGNAL */
 
-  assign fp_raw_v[0]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-  assign fp_raw_v[1]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-  assign fp_raw_v[2]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 0];
-  assign fp_raw_v[3]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-  assign fp_raw_v[4]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-  assign fp_raw_v[5]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 1];
-  assign fp_raw_v[6]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
-  assign fp_raw_v[7]  = iss2prf_raw_valid[IQ_FP_PORT_BASE + 2];
-  assign fp_raw_v[8]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 0];
-  assign fp_raw_v[9]  = iss2prf_raw_valid[IQ_STD_PORT_BASE + 1];
-
-  assign fp_lsubyp[0] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 0];
-  assign fp_lsubyp[1] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 0];
-  assign fp_lsubyp[2] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 0];
-  assign fp_lsubyp[3] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 1];
-  assign fp_lsubyp[4] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 1];
-  assign fp_lsubyp[5] = iss2prf_src3_lsubyp[IQ_FP_PORT_BASE + 1];
-  assign fp_lsubyp[6] = iss2prf_src1_lsubyp[IQ_FP_PORT_BASE + 2];
-  assign fp_lsubyp[7] = iss2prf_src2_lsubyp[IQ_FP_PORT_BASE + 2];
-  assign fp_lsubyp[8] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 0];
-  assign fp_lsubyp[9] = iss2prf_src2_lsubyp[IQ_STD_PORT_BASE + 1];
-
-  for (genvar r = 0; r < NRD; r++) begin : g_fp_req
-    logic in_fp_r;
+  assign fp_rf_req_valid = iss2prf_fp_rf_req_valid;
+  for (genvar r = 0; r < NRD; r++) begin : g_fp_preg_lo
     assign fp_rd_preg_lo[r] = fp_rd_preg[r][FP_W-1:0];
-    assign in_fp_r          = (fp_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
-                              (fp_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
-    assign fp_base_valid[r] = fp_raw_v[r] && fp_rd_en[r] && in_fp_r && !fp_lsubyp[r];
-    if ((FPRF_NUM == 160) && (BM_LO_W == 4) && (BM_HI_N == 10)) begin : g_bm_bal
-      // Balanced inverting 4x4x10 one-hot lookup into 160-bit pure-FF fp_byp_mask_q
-      logic [3:0] d0_oh, d1_oh;
-      logic [9:0] hi_oh;
-      logic [9:0] q16;
-      logic [4:0] k_n;
-      logic       a0, a1;
-      for (genvar j = 0; j < 4; j++) begin : g_d01
-        assign d0_oh[j] = (fp_rd_preg_lo[r][1:0] == 2'(j));
-        assign d1_oh[j] = (fp_rd_preg_lo[r][3:2] == 2'(j));
-      end
-      for (genvar h = 0; h < 10; h++) begin : g_hi
-        logic [3:0] q4;
-        logic       h0_n, h1_n;
-        assign hi_oh[h] = (fp_rd_preg_lo[r][7:4] == 4'(h));
-        for (genvar g = 0; g < 4; g++) begin : g_q4
-          localparam int BASE = h * 16 + g * 4;
-          logic g0_n, g1_n;
-          assign g0_n  = ~((fp_byp_mask_q[BASE + 0] & d0_oh[0]) | (fp_byp_mask_q[BASE + 1] & d0_oh[1]));
-          assign g1_n  = ~((fp_byp_mask_q[BASE + 2] & d0_oh[2]) | (fp_byp_mask_q[BASE + 3] & d0_oh[3]));
-          assign q4[g] = ~(g0_n & g1_n);
-        end
-        assign h0_n   = ~((q4[0] & d1_oh[0]) | (q4[1] & d1_oh[1]));
-        assign h1_n   = ~((q4[2] & d1_oh[2]) | (q4[3] & d1_oh[3]));
-        assign q16[h] = ~(h0_n & h1_n);
-      end
-      for (genvar p = 0; p < 5; p++) begin : g_k5
-        assign k_n[p] = ~((q16[2*p] & hi_oh[2*p]) | (q16[2*p + 1] & hi_oh[2*p + 1]));
-      end
-      assign a0                 = ~(k_n[0] & k_n[1] & k_n[2]);
-      assign a1                 = ~(k_n[3] & k_n[4] & fp_base_valid[r]);
-      assign fp_rf_req_valid[r] = ~(a0 | a1);
-    end else begin : g_bm_gen
-      logic [BM_HI_N-1:0]      bmask_row;
-      logic [(1<<BM_HI_W)-1:0] bmask_row_pad;
-      logic                    fp_byp_hit_r;
-      for (genvar h = 0; h < BM_HI_N; h++) begin : g_bmh
-        logic [BM_LO_N-1:0] row_slice;
-        assign row_slice    = fp_byp_mask_q[h * BM_LO_N +: BM_LO_N];
-        assign bmask_row[h] = row_slice[fp_rd_preg_lo[r][BM_LO_W-1:0]];
-      end
-      assign bmask_row_pad      = {{((1 << BM_HI_W) - BM_HI_N){1'b0}}, bmask_row};
-      assign fp_byp_hit_r       = bmask_row_pad[fp_rd_preg_lo[r][BM_LO_W +: BM_HI_W]];
-      assign fp_rf_req_valid[r] = fp_base_valid[r] && !fp_byp_hit_r;
-    end
   end
 
   prf_fp_bank_arb #(
-    .NREQ  (NRD),
-    .NBANK (FPRF_RD_BANK_NUM),
-    .K     (FPRF_RD_BANK_PORTS),
-    .FP_N  (FPRF_NUM)
+    .NREQ    (NRD),
+    .NBANK   (FPRF_RD_BANK_NUM),
+    .K       (FPRF_RD_BANK_PORTS),
+    .FP_N    (FPRF_NUM),
+    .PRE_DUP (1'b1)
   ) u_fp_bank_arb (
     .req_valid     (fp_rf_req_valid),
-    .dup_req_valid (fp_base_valid),
+    .dup_req_valid ('0),
+    .pre_b_req     (iss2prf_fp_b_valid),
+    .pre_is_unique (iss2prf_fp_b_uniq),
+    .pre_dup_cmp   (iss2prf_fp_dup_cmp),
     .req_preg      (fp_rd_preg_lo),
     .bank_rd_lo    (fp_bank_rd_lo),
     .bank_rd_hi    (fp_bank_rd_hi),
@@ -963,19 +860,6 @@ module prf
     end
   end
 
-  function automatic logic [FPRF_NUM-1:0] fp_byp_mask_oracle();
-    logic [FPRF_NUM-1:0] m;
-    logic                fdiv_v;
-    m      = '0;
-    fdiv_v = fp_fdiv_byp_oracle();
-    for (int k = 0; k < FPL; k++) begin
-      if (fw_fp_wen[k]) m[fw_dest[k][FP_W-1:0]] = 1'b1;
-    end
-    if (fdiv_v && (exe2prf[FDIV_LANE].dest_preg < PRF_IDX_WIDTH'(TAG_NUM)))
-      m[exe2prf[FDIV_LANE].dest_preg[FP_W-1:0]] = 1'b1;
-    return m;
-  endfunction
-
   always_ff @(posedge clk) if (rst_n) begin : g_fp_sva_chk
     assert (!(iss2prf_raw_valid[IQ_FP_PORT_BASE + 2] && iss2prf_uop[IQ_FP_PORT_BASE + 2].src3_en))
       else $error("[prf] Port 15 (FP2 = FDIV|FMISC) asserted src3_en!");
@@ -1000,8 +884,27 @@ module prf
           else $error("[prf] fdiv_byp_p_chk_q=%0d != live exe2prf[FDIV_LANE] preg=%0d",
                       fdiv_byp_p_chk_q, exe2prf[FDIV_LANE].dest_preg[FP_W-1:0]);
       end
-      assert (fp_byp_mask_q == fp_byp_mask_oracle())
-        else $error("[prf] fp_byp_mask_q=%h != live oracle=%h", fp_byp_mask_q, fp_byp_mask_oracle());
+    end
+    for (int i = IQ_STD_PORT_BASE; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++) begin
+      if (iss2prf_valid[i]) begin
+        assert (iss2prf_uop[i].src2_fp ? (src2_rdata[i] == '0) : (fsrc2[i] == '0))
+          else $error("[prf] STD port %0d INT/FP zero-gating violated src2_fp=%0b int=%h fp=%h",
+                      i, iss2prf_uop[i].src2_fp, src2_rdata[i], fsrc2[i]);
+      end
+    end
+    for (int a = 1; a < LSU_AGU_COUNT; a++) begin
+      for (int m = 0; m < a; m++) begin
+        if (rf_req_valid[2*ALU_NUM + m] && rf_req_valid[2*ALU_NUM + a]) begin
+          assert (iss2prf_agu_row_eq[a * (a - 1) / 2 + m] ==
+                  (int_rd_preg_lo[2*ALU_NUM + m][INT_W-1:BANK_W] == int_rd_preg_lo[2*ALU_NUM + a][INT_W-1:BANK_W]))
+            else $error("[prf] pre-reg agu_row_eq[%0d] mismatch", a * (a - 1) / 2 + m);
+        end
+      end
+    end
+    if (rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT] && rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT + 1]) begin
+      assert (iss2prf_std_eq == (int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT] ==
+                                 int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT + 1]))
+        else $error("[prf] pre-reg std_eq mismatch");
     end
     for (int r = 0; r < NRD; r++) begin
       assert ($onehot0(fp_rd_sel[r]))

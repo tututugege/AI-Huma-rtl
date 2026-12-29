@@ -28,13 +28,22 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
   parameter int ROW_HI_N = 1 << ROW_HI_W,
   parameter bit PRE_DEC  = 1'b0,
   parameter int N_PAIRS  = (PAIR_N > 1) ? (PAIR_N / 2) : 1,
-  parameter logic [N_PAIRS-1:0] PRE_PAIR_MASK = {N_PAIRS{1'b1}}
+  parameter logic [N_PAIRS-1:0] PRE_PAIR_MASK = {N_PAIRS{1'b1}},
+  parameter bit PRE_AGU_EQ = 1'b0,
+  parameter bit PRE_STD_EQ = 1'b0,
+  parameter bit PRE_B_UNIQ = 1'b0,
+  parameter int N_AGU_EQ   = (AGU_N > 1) ? (AGU_N * (AGU_N - 1) / 2) : 1
 ) (
   input  logic [NREQ-1:0]             req_valid,
   input  logic [INT_W-1:0]            req_preg   [NREQ],
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: used selectively under PRE_DEC / PRE_PAIR_MASK
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: used selectively under PRE_DEC / PRE_*_EQ / PRE_B_UNIQ
   input  logic [NREQ-1:0][NBANK-1:0]  req_bank_oh,
   input  logic [N_PAIRS-1:0]          pair_eq,
+  input  logic [N_AGU_EQ-1:0]         pre_agu_row_eq,
+  input  logic                        pre_std_eq,
+  input  logic [NBANK-1:0][NREQ-1:PAIR_N] pre_int_b_uniq,
+  input  logic [NBANK-1:0][N_PAIRS-1:0]   pre_int_pr_p1,
+  input  logic [NBANK-1:0][N_PAIRS-1:0]   pre_int_pr_p2,
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [NBANK*K*ROW_LO_N-1:0] bank_rd_lo,
   output logic [NBANK*K*ROW_HI_N-1:0] bank_rd_hi,
@@ -70,7 +79,6 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   // Shared 6-bit row-only equality for Port 4/5 pairs and intra-AGU dedup (no bank bits [1:0] on compare)
-  localparam int N_AGU_EQ = (AGU_N > 1) ? (AGU_N * (AGU_N - 1) / 2) : 1;
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: read selectively under PRE_DEC / K==4
   logic                pair0_row_eq, pair1_row_eq;
   logic [N_AGU_EQ-1:0] agu_row_eq;
@@ -94,11 +102,15 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
     assign pair1_row_eq = 1'b0;
   end
   if (AGU_N > 1) begin : g_agu_row
-    for (genvar a = 1; a < AGU_N; a++) begin : g_a
-      localparam int A_OFF = a * (a - 1) / 2;
-      for (genvar m = 0; m < a; m++) begin : g_m
-        assign agu_row_eq[A_OFF + m] =
-          (req_preg[AGU_BASE + m][INT_W-1:BANK_W] == req_preg[AGU_BASE + a][INT_W-1:BANK_W]);
+    if (PRE_DEC && PRE_AGU_EQ) begin : g_pre
+      assign agu_row_eq = pre_agu_row_eq;
+    end else begin : g_cmp
+      for (genvar a = 1; a < AGU_N; a++) begin : g_a
+        localparam int A_OFF = a * (a - 1) / 2;
+        for (genvar m = 0; m < a; m++) begin : g_m
+          assign agu_row_eq[A_OFF + m] =
+            (req_preg[AGU_BASE + m][INT_W-1:BANK_W] == req_preg[AGU_BASE + a][INT_W-1:BANK_W]);
+        end
       end
     end
   end else begin : g_agu_row_z
@@ -134,6 +146,8 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
           assign dup_cmp[OFF + m] = req_valid[J0 + m] &
             (|(req_bank_oh[J0 + m] & req_bank_oh[r])) & agu_row_eq[AGU_OFF + m];
         end
+      end else if (PRE_DEC && PRE_STD_EQ && (r == STD_BASE + 1) && (NJ == 1)) begin : g_std_pre
+        assign dup_cmp[OFF] = req_valid[J0] & pre_std_eq;
       end else begin : g_cmp_all
         for (genvar m = 0; m < NJ; m++) begin : g_cmp
           assign dup_cmp[OFF + m] = req_valid[J0 + m] && (req_preg[J0 + m] == req_preg[r]);
@@ -170,10 +184,11 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
           assign b_req[r] = req_valid[r] && (req_preg[r][BANK_W-1:0] == BANK_W'(b));
         end
       end
-      // Bank-local is_unique: under PRE_DEC, AGU & late pair0/1 use pure-FF b_req[older] & 6b row_eq
-      // directly (zero 4-way same-bank OR and zero bank-bit [1:0] comparators on prefix critical path).
+      // Bank-local is_unique: under PRE_B_UNIQ, AGU & STD launch from pure FFs at t=0 (0 gates!).
       for (genvar r = 0; r < NREQ; r++) begin : g_uniq
-        if (PRE_DEC && (r == 1) && !PRE_PAIR_MASK[0] && (PAIR_N >= 2)) begin : g_u_p0
+        if (PRE_DEC && PRE_B_UNIQ && (r >= PAIR_N)) begin : g_u_pre
+          assign is_unique[r] = pre_int_b_uniq[b][r];
+        end else if (PRE_DEC && (r == 1) && !PRE_PAIR_MASK[0] && (PAIR_N >= 2)) begin : g_u_p0
           assign is_unique[r] = b_req[1] & ~(b_req[0] & pair0_row_eq);
         end else if (PRE_DEC && (r == 3) && !PRE_PAIR_MASK[1] && (PAIR_N >= 4)) begin : g_u_p1
           assign is_unique[r] = b_req[3] & ~(b_req[2] & pair1_row_eq);
@@ -217,8 +232,13 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         logic [NP-1:0]      p4_fin;
 
         for (genvar kp = 0; kp < 6; kp++) begin : g_pr
-          assign pr_p1[kp] = b_req[2 * kp] | b_req[2 * kp + 1];
-          assign pr_p2[kp] = b_req[2 * kp] & b_req[2 * kp + 1] & ~pair_eq[kp];
+          if (PRE_B_UNIQ) begin : g_pr_pre
+            assign pr_p1[kp] = pre_int_pr_p1[b][kp];
+            assign pr_p2[kp] = pre_int_pr_p2[b][kp];
+          end else begin : g_pr_dec
+            assign pr_p1[kp] = b_req[2 * kp] | b_req[2 * kp + 1];
+            assign pr_p2[kp] = b_req[2 * kp] & b_req[2 * kp + 1] & ~pair_eq[kp];
+          end
         end
 
         // Stage 1: quads Q0(0..3), Q1(4..7), Q2(8..11) + P4_10(8..10)
@@ -323,28 +343,78 @@ module prf_bank_arb import ttg_cfg_pkg::*; #(
         assign p3[STAGES][11] = a3_tot;
         assign p4_fin[11]     = a4_tot;
 
-        // Tail r=12..NP-1 (AGU/STD: 3-stage Sklansky prefix + single Stage-4 combine with tot_0_11)
-        assign tp1[0] = is_unique[NP-1:PAIR_N];
-        assign tp2[0] = '0;
-        assign tp3[0] = '0;
-        assign tp4[0] = '0;
-        for (genvar s = 0; s < TAIL_ST; s++) begin : g_tail_s
-          localparam int HALF = 1 << s;
-          for (genvar r = 0; r < TAIL_NP; r++) begin : g_tail_e
-            if ((r & HALF) != 0) begin : g_comb
-              localparam int L = (r & ~(HALF - 1)) - 1;
-              assign tp1[s + 1][r] = tp1[s][L] | tp1[s][r];
-              assign tp2[s + 1][r] = tp2[s][L] | tp2[s][r] | (tp1[s][L] & tp1[s][r]);
-              assign tp3[s + 1][r] = tp3[s][L] | tp3[s][r] | (tp2[s][L] & tp1[s][r]) | (tp1[s][L] & tp2[s][r]);
-              assign tp4[s + 1][r] = tp4[s][L] | tp4[s][r]
-                                   | (tp3[s][L] & tp1[s][r])
-                                   | (tp2[s][L] & tp2[s][r])
-                                   | (tp1[s][L] & tp3[s][r]);
-            end else begin : g_pass
-              assign tp1[s + 1][r] = tp1[s][r];
-              assign tp2[s + 1][r] = tp2[s][r];
-              assign tp3[s + 1][r] = tp3[s][r];
-              assign tp4[s + 1][r] = tp4[s][r];
+        // Tail r=12..NP-1 (AGU/STD): for TAIL_NP==6, 3-pair compressed 2-stage tree + Stage-3 combine with tot_0_11
+        if (TAIL_NP == 6) begin : g_tail6
+          logic [2:0] tq1, tq2;
+          logic       t01_1, t01_2, t01_3, t01_4;
+          for (genvar kp = 0; kp < 3; kp++) begin : g_tp
+            assign tq1[kp] = is_unique[PAIR_N + 2*kp] | is_unique[PAIR_N + 2*kp + 1];
+            assign tq2[kp] = is_unique[PAIR_N + 2*kp] & is_unique[PAIR_N + 2*kp + 1];
+          end
+          assign t01_1 = tq1[0] | tq1[1];
+          assign t01_2 = tq2[0] | tq2[1] | (tq1[0] & tq1[1]);
+          assign t01_3 = (tq2[0] & tq1[1]) | (tq1[0] & tq2[1]);
+          assign t01_4 = tq2[0] & tq2[1];
+
+          assign tp1[TAIL_ST][0] = is_unique[PAIR_N + 0];
+          assign tp2[TAIL_ST][0] = 1'b0;
+          assign tp3[TAIL_ST][0] = 1'b0;
+          assign tp4[TAIL_ST][0] = 1'b0;
+
+          assign tp1[TAIL_ST][1] = tq1[0];
+          assign tp2[TAIL_ST][1] = tq2[0];
+          assign tp3[TAIL_ST][1] = 1'b0;
+          assign tp4[TAIL_ST][1] = 1'b0;
+
+          assign tp1[TAIL_ST][2] = tq1[0] | is_unique[PAIR_N + 2];
+          assign tp2[TAIL_ST][2] = tq2[0] | (tq1[0] & is_unique[PAIR_N + 2]);
+          assign tp3[TAIL_ST][2] = tq2[0] & is_unique[PAIR_N + 2];
+          assign tp4[TAIL_ST][2] = 1'b0;
+
+          assign tp1[TAIL_ST][3] = t01_1;
+          assign tp2[TAIL_ST][3] = t01_2;
+          assign tp3[TAIL_ST][3] = t01_3;
+          assign tp4[TAIL_ST][3] = t01_4;
+
+          assign tp1[TAIL_ST][4] = t01_1 | is_unique[PAIR_N + 4];
+          assign tp2[TAIL_ST][4] = t01_2 | (t01_1 & is_unique[PAIR_N + 4]);
+          assign tp3[TAIL_ST][4] = t01_3 | (t01_2 & is_unique[PAIR_N + 4]);
+          assign tp4[TAIL_ST][4] = t01_4 | (t01_3 & is_unique[PAIR_N + 4]);
+
+          assign tp1[TAIL_ST][5] = t01_1 | tq1[2];
+          assign tp2[TAIL_ST][5] = t01_2 | tq2[2] | (t01_1 & tq1[2]);
+          assign tp3[TAIL_ST][5] = t01_3 | (t01_2 & tq1[2]) | (t01_1 & tq2[2]);
+          assign tp4[TAIL_ST][5] = t01_4 | (t01_3 & tq1[2]) | (t01_2 & tq2[2]);
+
+          for (genvar s = 0; s < TAIL_ST; s++) begin : g_unused_ts
+            assign tp1[s] = '0;
+            assign tp2[s] = '0;
+            assign tp3[s] = '0;
+            assign tp4[s] = '0;
+          end
+        end else begin : g_tail_skl
+          assign tp1[0] = is_unique[NP-1:PAIR_N];
+          assign tp2[0] = '0;
+          assign tp3[0] = '0;
+          assign tp4[0] = '0;
+          for (genvar s = 0; s < TAIL_ST; s++) begin : g_tail_s
+            localparam int HALF = 1 << s;
+            for (genvar r = 0; r < TAIL_NP; r++) begin : g_tail_e
+              if ((r & HALF) != 0) begin : g_comb
+                localparam int L = (r & ~(HALF - 1)) - 1;
+                assign tp1[s + 1][r] = tp1[s][L] | tp1[s][r];
+                assign tp2[s + 1][r] = tp2[s][L] | tp2[s][r] | (tp1[s][L] & tp1[s][r]);
+                assign tp3[s + 1][r] = tp3[s][L] | tp3[s][r] | (tp2[s][L] & tp1[s][r]) | (tp1[s][L] & tp2[s][r]);
+                assign tp4[s + 1][r] = tp4[s][L] | tp4[s][r]
+                                     | (tp3[s][L] & tp1[s][r])
+                                     | (tp2[s][L] & tp2[s][r])
+                                     | (tp1[s][L] & tp3[s][r]);
+              end else begin : g_pass
+                assign tp1[s + 1][r] = tp1[s][r];
+                assign tp2[s + 1][r] = tp2[s][r];
+                assign tp3[s + 1][r] = tp3[s][r];
+                assign tp4[s + 1][r] = tp4[s][r];
+              end
             end
           end
         end

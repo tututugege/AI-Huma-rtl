@@ -50,6 +50,9 @@ module eq_top
   prf_fp_bank_arb u_arb (
     .req_valid     (arb_req_valid),
     .dup_req_valid (arb_req_valid),
+    .pre_b_req     ('0),
+    .pre_is_unique ('0),
+    .pre_dup_cmp   ('0),
     .req_preg      (arb_req_preg),
     .bank_rd_lo    (dut_bank_rd_lo),
     .bank_rd_hi    (dut_bank_rd_hi),

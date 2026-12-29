@@ -95,8 +95,9 @@ module prf_fp
     end
   end
 
-  // ---- 2-Bank x 4R/bank banked read (8 x 80:1 balanced inverting AOI22->NAND4->AOI22->NAND3/2->NOR2) ----
-  logic [FW-1:0] bank_rd_data_n [RD_TOT];
+  // ---- 2-Bank x 4R/bank banked read (8 x 80:1 balanced inverting AOI22->NAND4->AOI22->NAND3/2->replicated NOR2) ----
+  localparam int N_RD_GRP = 2;
+  logic [FW-1:0] bank_rd_data_n [N_RD_GRP][RD_TOT];
   for (genvar b = 0; b < RD_NBANK; b++) begin : g_rbank
     for (genvar k = 0; k < RD_K; k++) begin : g_rport
       localparam int BK = b * RD_K + k;
@@ -106,7 +107,8 @@ module prf_fp
       assign lo_oh = bank_rd_lo[BK * RD_LO_N +: RD_LO_N];
       assign hi_oh = bank_rd_hi[BK * RD_HI_N +: RD_HI_N];
       if ((RD_LO_N == 8) && (RD_HI_N == 10)) begin : g_bal80
-        logic [FW-1:0] hp0_n, hp1_n, hp2_n, hp3_n, hp4_n, hq0, hq1;
+        logic [FW-1:0] hp0_n, hp1_n, hp2_n, hp3_n, hp4_n;
+        (* dont_touch = "true" *) logic [FW-1:0] hq0, hq1;
         for (genvar g = 0; g < 10; g++) begin : g_grp
           logic [FW-1:0] grp_regs [8];
           logic [FW-1:0] lp0_n, lp1_n, lp2_n, lp3_n;
@@ -125,14 +127,18 @@ module prf_fp
           assign lp3_n      = ~((grp_regs[6] & {FW{lo_oh[6]}}) | (grp_regs[7] & {FW{lo_oh[7]}}));
           assign grp_out[g] = ~(lp0_n & lp1_n & lp2_n & lp3_n);
         end
-        assign hp0_n              = ~((grp_out[0] & {FW{hi_oh[0]}}) | (grp_out[1] & {FW{hi_oh[1]}}));
-        assign hp1_n              = ~((grp_out[2] & {FW{hi_oh[2]}}) | (grp_out[3] & {FW{hi_oh[3]}}));
-        assign hp2_n              = ~((grp_out[4] & {FW{hi_oh[4]}}) | (grp_out[5] & {FW{hi_oh[5]}}));
-        assign hp3_n              = ~((grp_out[6] & {FW{hi_oh[6]}}) | (grp_out[7] & {FW{hi_oh[7]}}));
-        assign hp4_n              = ~((grp_out[8] & {FW{hi_oh[8]}}) | (grp_out[9] & {FW{hi_oh[9]}}));
-        assign hq0                = ~(hp0_n & hp1_n & hp2_n);
-        assign hq1                = ~(hp3_n & hp4_n);
-        assign bank_rd_data_n[BK] = ~(hq0 | hq1);
+        assign hp0_n = ~((grp_out[0] & {FW{hi_oh[0]}}) | (grp_out[1] & {FW{hi_oh[1]}}));
+        assign hp1_n = ~((grp_out[2] & {FW{hi_oh[2]}}) | (grp_out[3] & {FW{hi_oh[3]}}));
+        assign hp2_n = ~((grp_out[4] & {FW{hi_oh[4]}}) | (grp_out[5] & {FW{hi_oh[5]}}));
+        assign hp3_n = ~((grp_out[6] & {FW{hi_oh[6]}}) | (grp_out[7] & {FW{hi_oh[7]}}));
+        assign hp4_n = ~((grp_out[8] & {FW{hi_oh[8]}}) | (grp_out[9] & {FW{hi_oh[9]}}));
+        assign hq0   = ~(hp0_n & hp1_n & hp2_n);
+        assign hq1   = ~(hp3_n & hp4_n);
+        for (genvar rg = 0; rg < N_RD_GRP; rg++) begin : g_rg
+          (* dont_touch = "true" *) logic [FW-1:0] rd_n_g;
+          assign rd_n_g                 = ~(hq0 | hq1);
+          assign bank_rd_data_n[rg][BK] = rd_n_g;
+        end
       end else begin : g_gen80
         logic [FW-1:0] rd_pos;
         for (genvar g = 0; g < RD_HI_N; g++) begin : g_grp
@@ -149,13 +155,16 @@ module prf_fp
           ttg_onehot_mux #(.N(RD_LO_N), .W(FW)) u_lo (.sel(lo_oh), .data(grp_regs), .out(grp_out[g]));
         end
         ttg_onehot_mux #(.N(RD_HI_N), .W(FW)) u_hi (.sel(hi_oh), .data(grp_out), .out(rd_pos));
-        assign bank_rd_data_n[BK] = ~rd_pos;
+        for (genvar rg = 0; rg < N_RD_GRP; rg++) begin : g_rg_gen
+          assign bank_rd_data_n[rg][BK] = ~rd_pos;
+        end
       end
     end
   end
 
   // ---- 10 read ports with per-write-bank 2-lane WB bypass + 5-lane live bypass (fu > wb > rf) ----
   for (genvar r = 0; r < NRD; r++) begin : g_rd
+    localparam int RG = (r < (NRD / 2)) ? 0 : 1;
     logic [FW-1:0]        wb_data, fu_data;
     logic [WR_BANK_W-1:0] rd_wb;
     logic [WR_ROW_W-1:0]  rd_wrow;
@@ -216,8 +225,8 @@ module prf_fp
       for (genvar k = 0; k < 4; k++) begin : g_k
         assign rf_k_sel[k] = rd_sel[r][k] | rd_sel[r][4 + k];
         assign rf_k_eff[k] = rf_k_sel[k] & !byp_hit;
-        assign bank_grp[k] = ~((bank_rd_data_n[k]     | {FW{ rd_bank_b}}) &
-                               (bank_rd_data_n[4 + k] | {FW{!rd_bank_b}}));
+        assign bank_grp[k] = ~((bank_rd_data_n[RG][k]     | {FW{ rd_bank_b}}) &
+                               (bank_rd_data_n[RG][4 + k] | {FW{!rd_bank_b}}));
       end
       assign kp0_n      = ~((bank_grp[0] & {FW{rf_k_eff[0]}}) | (bank_grp[1] & {FW{rf_k_eff[1]}}));
       assign kp1_n      = ~((bank_grp[2] & {FW{rf_k_eff[2]}}) | (bank_grp[3] & {FW{rf_k_eff[3]}}));
@@ -236,7 +245,7 @@ module prf_fp
       logic [FW-1:0] bank_rd_pos [RD_TOT];
       logic [FW-1:0] rf_data;
       for (genvar bk = 0; bk < RD_TOT; bk++) begin : g_inv
-        assign bank_rd_pos[bk] = ~bank_rd_data_n[bk];
+        assign bank_rd_pos[bk] = ~bank_rd_data_n[RG][bk];
       end
       ttg_onehot_mux #(.N(RD_TOT), .W(FW)) u_rf (.sel(rd_sel[r]), .data(bank_rd_pos), .out(rf_data));
       assign rd_data[r] = byp_hit ? byp_data : rf_data;
