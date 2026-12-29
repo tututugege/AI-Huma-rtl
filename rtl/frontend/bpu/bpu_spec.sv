@@ -114,22 +114,24 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   bt_fh_t arch_bt_base;
 
   always_comb begin
-    for (int k = 0; k < EX_FH_K; k++) begin
-      // i = 0 (gl=5 < 8): exact 5-bit window {arch_sr_q[1:0], 3'b000} ^ fp[4:0]
-      arch_ex_base[k][0] = {6'd0, arch_sr_q[1:0], 3'b000};
-      for (int i = 1; i < EX_TN; i++) begin
-        logic [EX_FH_W-1:0] acc;
-        logic [2:0]         out3;
-        out3 = {arch_sr_q[ex_ghr_len(i)-1], arch_sr_q[ex_ghr_len(i)-2], arch_sr_q[ex_ghr_len(i)-3]};
-        acc  = rotl_const_ex(arch_ex_fh_q[k][i], HSYM_SH, ex_fh_len(k));
-        acc[(ex_ghr_len(i) + 2) % ex_fh_len(k)] ^= out3[2];
-        acc[(ex_ghr_len(i) + 1) % ex_fh_len(k)] ^= out3[1];
-        acc[(ex_ghr_len(i))     % ex_fh_len(k)] ^= out3[0];
-        arch_ex_base[k][i] = acc;
-      end
+    // P0-5: ex_fh_t stores tables t=1..5 (t=0 is arch_sr_q[4:0]); sc_fh_t stores f1/f2 (f0=arch_sr_q[3:0])
+    for (int i = 1; i < EX_TN; i++) begin
+      logic [EX_FH_W-1:0] acc0, acc1;
+      logic [2:0]         out3;
+      out3 = {arch_sr_q[ex_ghr_len(i)-1], arch_sr_q[ex_ghr_len(i)-2], arch_sr_q[ex_ghr_len(i)-3]};
+      acc0 = rotl_const_ex(arch_ex_fh_q.f0[i - 1], HSYM_SH, ex_fh_len(0));
+      acc0[(ex_ghr_len(i) + 2) % ex_fh_len(0)] ^= out3[2];
+      acc0[(ex_ghr_len(i) + 1) % ex_fh_len(0)] ^= out3[1];
+      acc0[(ex_ghr_len(i))     % ex_fh_len(0)] ^= out3[0];
+      arch_ex_base.f0[i - 1] = acc0;
+
+      acc1 = rotl_const_ex({1'b0, arch_ex_fh_q.f1[i - 1]}, HSYM_SH, ex_fh_len(1));
+      acc1[(ex_ghr_len(i) + 2) % ex_fh_len(1)] ^= out3[2];
+      acc1[(ex_ghr_len(i) + 1) % ex_fh_len(1)] ^= out3[1];
+      acc1[(ex_ghr_len(i))     % ex_fh_len(1)] ^= out3[0];
+      arch_ex_base.f1[i - 1] = acc1[9:0];
     end
 
-    arch_sc_base.f0 = {arch_sr_q[0], 3'b000};
     begin
       logic [EX_FH_W-1:0] acc1, acc2;
       logic [2:0]         o1, o2;
@@ -168,17 +170,15 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
 
   function automatic ex_fh_t xor_ex_fh(input ex_fh_t base, input logic [HSYM_W-1:0] fp);
     ex_fh_t r;
-    for (int k = 0; k < EX_FH_K; k++) begin
-      r[k][0] = base[k][0] ^ {6'd0, fp[4:0]};
-      for (int i = 1; i < EX_TN; i++)
-        r[k][i] = base[k][i] ^ {3'b000, fp};
+    for (int i = 1; i < EX_TN; i++) begin
+      r.f0[i - 1] = base.f0[i - 1] ^ {3'b000, fp};
+      r.f1[i - 1] = base.f1[i - 1] ^ {2'b00,  fp};
     end
     return r;
   endfunction
 
   function automatic sc_fh_t xor_sc_fh(input sc_fh_t base, input logic [HSYM_W-1:0] fp);
     sc_fh_t r;
-    r.f0 = base.f0 ^ fp[3:0];
     r.f1 = base.f1 ^ {1'b0, fp};
     r.f2 = base.f2 ^ {1'b0, fp};
     return r;
@@ -292,24 +292,25 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     q1_tail8 = {spec_q.tail8[4:0], 3'b000} ^ g0_h_bits;
 
     ex_r = '0;
-    for (int k = 0; k < EX_FH_K; k++)
-      q1_ex_fh[k][0] = {6'd0, spec_q.ex_fh[k][0][1:0], 3'b000} ^ {6'd0, g0_h_bits[4:0]};
     for (int i = 1; i < EX_TN; i++) begin
+      logic [EX_FH_W-1:0] acc0, acc1;
       ex_r[i][0] = ring_rot_rd_oh(q1_ring_l2, q1_s2_oh_q, q1_s3_oh_q, q1_s4_oh_q, ex_ghr_len(i));
       ex_r[i][1] = ring_rot_rd_oh(q1_ring_l2, q1_s2_oh_q, q1_s3_oh_q, q1_s4_oh_q, ex_ghr_len(i) - 1);
       ex_r[i][2] = ring_rot_rd_oh(q1_ring_l2, q1_s2_oh_q, q1_s3_oh_q, q1_s4_oh_q, ex_ghr_len(i) - 2);
-      for (int k = 0; k < EX_FH_K; k++) begin
-        logic [EX_FH_W-1:0] acc;
-        acc = rotl_const_ex(spec_q.ex_fh[k][i], HSYM_SH, ex_fh_len(k));
-        acc[(ex_ghr_len(i) + 2) % ex_fh_len(k)] ^= ex_r[i][0];
-        acc[(ex_ghr_len(i) + 1) % ex_fh_len(k)] ^= ex_r[i][1];
-        acc[(ex_ghr_len(i))     % ex_fh_len(k)] ^= ex_r[i][2];
-        q1_ex_fh[k][i] = acc ^ {3'b000, g0_h_bits};
-      end
+      acc0 = rotl_const_ex(spec_q.ex_fh.f0[i - 1], HSYM_SH, ex_fh_len(0));
+      acc0[(ex_ghr_len(i) + 2) % ex_fh_len(0)] ^= ex_r[i][0];
+      acc0[(ex_ghr_len(i) + 1) % ex_fh_len(0)] ^= ex_r[i][1];
+      acc0[(ex_ghr_len(i))     % ex_fh_len(0)] ^= ex_r[i][2];
+      q1_ex_fh.f0[i - 1] = acc0 ^ {3'b000, g0_h_bits};
+
+      acc1 = rotl_const_ex({1'b0, spec_q.ex_fh.f1[i - 1]}, HSYM_SH, ex_fh_len(1));
+      acc1[(ex_ghr_len(i) + 2) % ex_fh_len(1)] ^= ex_r[i][0];
+      acc1[(ex_ghr_len(i) + 1) % ex_fh_len(1)] ^= ex_r[i][1];
+      acc1[(ex_ghr_len(i))     % ex_fh_len(1)] ^= ex_r[i][2];
+      q1_ex_fh.f1[i - 1] = acc1[9:0] ^ {2'b00, g0_h_bits};
     end
 
-    // SC: f0 (gl=4) short-table exact; f1 (gl=10) reuses ex_r[1][1..2] + spec_q.tail8[7] (head-8)!
-    q1_sc_fh.f0 = {spec_q.sc_fh.f0[0], 3'b000} ^ g0_h_bits[3:0];
+    // SC: f1 (gl=10) reuses ex_r[1][1..2] + spec_q.tail8[7] (head-8); f0 is strictly tail8[3:0]
     begin
       logic               r20, r21, r22;
       logic [EX_FH_W-1:0] a1, a2;
@@ -461,25 +462,26 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   always_comb begin
     ovr_t8_p1_d1 = {ovr_phr_tail[4:0], 3'b000} ^ ovr_fp1;
 
-    for (int k = 0; k < EX_FH_K; k++)
-      ovr_ex_p1_d1[k][0] = {6'd0, ovr_h_ex_fh[k][0][1:0], 3'b000} ^ {6'd0, ovr_fp1[4:0]};
     for (int i = 1; i < EX_TN; i++) begin
-      int unsigned gl;
-      gl = ex_ghr_len(i);
-      for (int k = 0; k < EX_FH_K; k++) begin
-        int unsigned        fl;
-        logic [EX_FH_W-1:0] pre, tm;
-        fl  = ex_fh_len(k);
-        pre = rotl_const_ex(ovr_h_ex_fh[k][i], HSYM_SH, fl) ^ {3'b000, ovr_fp1};
-        tm  = '0;
-        tm[(gl + 2) % fl] = ovr_ex_tap[i][0];
-        tm[(gl + 1) % fl] = ovr_ex_tap[i][1];
-        tm[ gl      % fl] = ovr_ex_tap[i][2];
-        ovr_ex_p1_d1[k][i] = pre ^ tm;
-      end
+      int unsigned        gl;
+      logic [EX_FH_W-1:0] pre0, tm0;
+      logic [9:0]         pre1, tm1;
+      gl   = ex_ghr_len(i);
+      pre0 = rotl_const_ex(ovr_h_ex_fh.f0[i - 1], HSYM_SH, ex_fh_len(0)) ^ {3'b000, ovr_fp1};
+      tm0  = '0;
+      tm0[(gl + 2) % ex_fh_len(0)] = ovr_ex_tap[i][0];
+      tm0[(gl + 1) % ex_fh_len(0)] = ovr_ex_tap[i][1];
+      tm0[ gl      % ex_fh_len(0)] = ovr_ex_tap[i][2];
+      ovr_ex_p1_d1.f0[i - 1] = pre0 ^ tm0;
+
+      pre1 = {ovr_h_ex_fh.f1[i - 1][6:0], ovr_h_ex_fh.f1[i - 1][9:7]} ^ {2'b00, ovr_fp1};
+      tm1  = '0;
+      tm1[(gl + 2) % ex_fh_len(1)] = ovr_ex_tap[i][0];
+      tm1[(gl + 1) % ex_fh_len(1)] = ovr_ex_tap[i][1];
+      tm1[ gl      % ex_fh_len(1)] = ovr_ex_tap[i][2];
+      ovr_ex_p1_d1.f1[i - 1] = pre1 ^ tm1;
     end
 
-    ovr_sc_p1_d1.f0 = {ovr_h_sc_fh.f0[0], 3'b000} ^ ovr_fp1[3:0];
     begin
       int unsigned          gl1, gl2;
       logic [SC_FH_LEN-1:0] pre1, pre2, tm1, tm2;
@@ -537,40 +539,47 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     r3_fp1_10      = rotl3_fp10(ovr_fp1);
     r3_fp1_9       = rotl3_fp9(ovr_fp1);
 
-    for (int k = 0; k < EX_FH_K; k++) begin
-      ovr_ex_p1_spec[k][0] = {6'd0, ovr_h_ex_fh[k][0][1:0], 3'b000} ^ {6'd0, fp_p1_spec[4:0]};
-      ovr_ex_p2[k][0]      = {6'd0, ovr_fp1[1:0],           3'b000} ^ {6'd0, ovr_fp2[4:0]};
-    end
     for (int i = 1; i < EX_TN; i++) begin
-      int unsigned gl;
+      int unsigned        gl;
+      logic [EX_FH_W-1:0] pre1_0, tm1_0, pre2_0, tm2_0;
+      logic [9:0]         pre1_1, tm1_1, pre2_1, tm2_1;
       gl = ex_ghr_len(i);
-      for (int k = 0; k < EX_FH_K; k++) begin
-        int unsigned        fl;
-        logic [EX_FH_W-1:0] pre1, tm1, pre2, tm2, fp1_r3;
-        fl     = ex_fh_len(k);
-        fp1_r3 = (k == 0) ? r3_fp1_11 : {1'b0, r3_fp1_10};
 
-        pre1 = rotl_const_ex(ovr_h_ex_fh[k][i], HSYM_SH, fl) ^ {3'b000, fp_p1_spec};
-        tm1  = '0;
-        tm1[(gl + 2) % fl] = ovr_ex_tap[i][0];
-        tm1[(gl + 1) % fl] = ovr_ex_tap[i][1];
-        tm1[ gl      % fl] = ovr_ex_tap[i][2];
-        ovr_ex_p1_spec[k][i] = pre1 ^ tm1;
+      pre1_0 = rotl_const_ex(ovr_h_ex_fh.f0[i - 1], HSYM_SH, ex_fh_len(0)) ^ {3'b000, fp_p1_spec};
+      tm1_0  = '0;
+      tm1_0[(gl + 2) % ex_fh_len(0)] = ovr_ex_tap[i][0];
+      tm1_0[(gl + 1) % ex_fh_len(0)] = ovr_ex_tap[i][1];
+      tm1_0[ gl      % ex_fh_len(0)] = ovr_ex_tap[i][2];
+      ovr_ex_p1_spec.f0[i - 1] = pre1_0 ^ tm1_0;
 
-        pre2 = rotl_const_ex(ovr_h_ex_fh[k][i], 6, fl) ^ fp1_r3 ^ {3'b000, ovr_fp2};
-        tm2  = '0;
-        tm2[(gl + 5) % fl] = ovr_ex_tap[i][0];
-        tm2[(gl + 4) % fl] = ovr_ex_tap[i][1];
-        tm2[(gl + 3) % fl] = ovr_ex_tap[i][2];
-        tm2[(gl + 2) % fl] = ovr_ex_tap[i][3];
-        tm2[(gl + 1) % fl] = ovr_ex_tap[i][4];
-        tm2[ gl      % fl] = ovr_ex_tap[i][5];
-        ovr_ex_p2[k][i] = pre2 ^ tm2;
-      end
+      pre2_0 = rotl_const_ex(ovr_h_ex_fh.f0[i - 1], 6, ex_fh_len(0)) ^ r3_fp1_11 ^ {3'b000, ovr_fp2};
+      tm2_0  = '0;
+      tm2_0[(gl + 5) % ex_fh_len(0)] = ovr_ex_tap[i][0];
+      tm2_0[(gl + 4) % ex_fh_len(0)] = ovr_ex_tap[i][1];
+      tm2_0[(gl + 3) % ex_fh_len(0)] = ovr_ex_tap[i][2];
+      tm2_0[(gl + 2) % ex_fh_len(0)] = ovr_ex_tap[i][3];
+      tm2_0[(gl + 1) % ex_fh_len(0)] = ovr_ex_tap[i][4];
+      tm2_0[ gl      % ex_fh_len(0)] = ovr_ex_tap[i][5];
+      ovr_ex_p2.f0[i - 1] = pre2_0 ^ tm2_0;
+
+      pre1_1 = {ovr_h_ex_fh.f1[i - 1][6:0], ovr_h_ex_fh.f1[i - 1][9:7]} ^ {2'b00, fp_p1_spec};
+      tm1_1  = '0;
+      tm1_1[(gl + 2) % ex_fh_len(1)] = ovr_ex_tap[i][0];
+      tm1_1[(gl + 1) % ex_fh_len(1)] = ovr_ex_tap[i][1];
+      tm1_1[ gl      % ex_fh_len(1)] = ovr_ex_tap[i][2];
+      ovr_ex_p1_spec.f1[i - 1] = pre1_1 ^ tm1_1;
+
+      pre2_1 = {ovr_h_ex_fh.f1[i - 1][3:0], ovr_h_ex_fh.f1[i - 1][9:4]} ^ r3_fp1_10 ^ {2'b00, ovr_fp2};
+      tm2_1  = '0;
+      tm2_1[(gl + 5) % ex_fh_len(1)] = ovr_ex_tap[i][0];
+      tm2_1[(gl + 4) % ex_fh_len(1)] = ovr_ex_tap[i][1];
+      tm2_1[(gl + 3) % ex_fh_len(1)] = ovr_ex_tap[i][2];
+      tm2_1[(gl + 2) % ex_fh_len(1)] = ovr_ex_tap[i][3];
+      tm2_1[(gl + 1) % ex_fh_len(1)] = ovr_ex_tap[i][4];
+      tm2_1[ gl      % ex_fh_len(1)] = ovr_ex_tap[i][5];
+      ovr_ex_p2.f1[i - 1] = pre2_1 ^ tm2_1;
     end
 
-    ovr_sc_p1_spec.f0 = {ovr_h_sc_fh.f0[0], 3'b000} ^ fp_p1_spec[3:0];
-    ovr_sc_p2.f0      = {ovr_fp1[0],        3'b000} ^ ovr_fp2[3:0];
     begin
       int unsigned          gl1, gl2;
       logic [SC_FH_LEN-1:0] p1a, m1a, p1b, m1b, p2a, m2a, p2b, m2b;
@@ -1008,8 +1017,9 @@ module bpu_spec import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   assign rf_post_ex_fh = spec_rf_post.ex_fh;
   assign rf_post_sc_fh = spec_rf_post.sc_fh;
   assign rf_post_bt_fh = spec_rf_post.bt_fh;
-  assign rf_ck_ex_fh0  = ovr_en1 ? ovr_ex_p1_d1[0] : ovr_h_ex_fh[0];
-  assign rf_ar_ex_fh0  = spec_r1_ar_ck.ex_fh[0];
+  assign rf_ck_ex_fh0  = make_ex_fh0(ovr_en1 ? ovr_t8_p1_d1[4:0] : ovr_phr_tail[4:0],
+                                     ovr_en1 ? ovr_ex_p1_d1      : ovr_h_ex_fh);
+  assign rf_ar_ex_fh0  = make_ex_fh0(spec_r1_ar_ck.phr_tail[4:0], spec_r1_ar_ck.ex_fh);
 
   // S5 #87: Decoupled st_d / nos_d update (FH13: ZERO st_fold/st_fold_pop!)
   always_comb begin

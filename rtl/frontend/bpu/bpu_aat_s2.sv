@@ -93,6 +93,7 @@ module bpu_aat_s2 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
   logic [XLEN_BITS-1:0] c1_pc4, c1_pc2, c2_tgt;
   logic                 c2_found;
   logic [HSYM_W-1:0]    c2_sym;
+  logic [4:0]           c2_tail5;
   ex_fh_t               c2_ex_fh;
 
   assign case1 = r1_q.g.taken && (r1_q.g.ty == BR_DIRECT);
@@ -151,25 +152,27 @@ module bpu_aat_s2 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
     c2_sym = s2_slot_hbits[best_k];
 
     // Pure-FF t=0 overlapping PHR folded history push (EX_FH_K=2 {11,10}, sh=3, 8b fp):
-    //   - i=0 (gl=5 < 8): exact 5b window {old[1:0], 3'b000} ^ fp[4:0] (0 ring reads!)
+    //   - i=0 (gl=5 < 8): exact 5b window {phr_tail[1:0], 3'b000} ^ fp[4:0] (0 ring reads!)
     //   - i=1..5 (gl>=11): rotl(old, 3, len) ^ ob_mask ^ fp
+    c2_tail5 = {r1_q.ck.h.phr_tail[1:0], 3'b000} ^ c2_sym[4:0];
     c2_ex_fh = '0;
-    for (int k = 0; k < EX_FH_K; k++) begin
-      c2_ex_fh[k][0] = {6'd0, r1_q.ck.h.ex_fh[k][0][1:0], 3'b000} ^ {6'd0, c2_sym[4:0]};
-    end
     for (int i = 1; i < EX_TN; i++) begin
-      logic r0, r1, r2;
+      logic               r0, r1, r2;
+      logic [EX_FH_W-1:0] acc0, acc1;
       r0 = ring_rot_rd(ring_l2, r1_q.ck.h.head[HR_PTR_W-1:4], ex_ghr_len(i));
       r1 = ring_rot_rd(ring_l2, r1_q.ck.h.head[HR_PTR_W-1:4], ex_ghr_len(i) - 1);
       r2 = ring_rot_rd(ring_l2, r1_q.ck.h.head[HR_PTR_W-1:4], ex_ghr_len(i) - 2);
-      for (int k = 0; k < EX_FH_K; k++) begin
-        logic [EX_FH_W-1:0] acc;
-        acc = rotl_const_ex(r1_q.ck.h.ex_fh[k][i], HSYM_SH, ex_fh_len(k));
-        acc[(ex_ghr_len(i) + 2) % ex_fh_len(k)] ^= r0;
-        acc[(ex_ghr_len(i) + 1) % ex_fh_len(k)] ^= r1;
-        acc[(ex_ghr_len(i))     % ex_fh_len(k)] ^= r2;
-        c2_ex_fh[k][i] = acc ^ {3'b000, c2_sym};
-      end
+      acc0 = rotl_const_ex(r1_q.ck.h.ex_fh.f0[i - 1], HSYM_SH, ex_fh_len(0));
+      acc0[(ex_ghr_len(i) + 2) % ex_fh_len(0)] ^= r0;
+      acc0[(ex_ghr_len(i) + 1) % ex_fh_len(0)] ^= r1;
+      acc0[(ex_ghr_len(i))     % ex_fh_len(0)] ^= r2;
+      c2_ex_fh.f0[i - 1] = acc0 ^ {3'b000, c2_sym};
+
+      acc1 = rotl_const_ex({1'b0, r1_q.ck.h.ex_fh.f1[i - 1]}, HSYM_SH, ex_fh_len(1));
+      acc1[(ex_ghr_len(i) + 2) % ex_fh_len(1)] ^= r0;
+      acc1[(ex_ghr_len(i) + 1) % ex_fh_len(1)] ^= r1;
+      acc1[(ex_ghr_len(i))     % ex_fh_len(1)] ^= r2;
+      c2_ex_fh.f1[i - 1] = acc1[9:0] ^ {2'b00, c2_sym};
     end
   end
 
@@ -182,9 +185,8 @@ module bpu_aat_s2 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
   logic [$bits(btbx_pay_t)-1:0] alt_pay_bits;
   btbx_pay_t                    alt_pay;
   logic [XLEN_BITS-1:0]         alt_pc;
-  /* verilator lint_off UNUSEDSIGNAL */
+  logic [4:0]                   alt_tail5;
   ex_fh_t                       alt_ex_fh;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   assign tag_c1_4 = aftb_tag_hash(c1_pc4);
   assign tag_c1_2 = aftb_tag_hash(c1_pc2);
@@ -204,6 +206,7 @@ module bpu_aat_s2 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
   assign alt_hit   = en && (case1 ? (hit_c1_4 || hit_c1_2) : (case2 && c2_found && hit_c2_raw));
   assign alt_pc    = case1 ? (hit_c1_4 ? c1_pc4 : c1_pc2) : c2_tgt;
   assign alt_oh    = case1 ? (hit_c1_4 ? oh_c1_4 : oh_c1_2) : oh_c2;
+  assign alt_tail5 = case1 ? r1_q.ck.h.phr_tail[4:0] : c2_tail5;
   assign alt_ex_fh = case1 ? r1_q.ck.h.ex_fh : c2_ex_fh;
 
   ttg_onehot_mux #(.N(AFTB_WAYS), .W($bits(btbx_pay_t))) u_alt_pay_mux (
@@ -222,13 +225,15 @@ module bpu_aat_s2 import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg
     aat_s3_req_o.alt_pc     = sv39_pack(alt_pc);
     aat_s3_req_o.alt_ua_idx = (wc != 32'd0) ? wc[5:2] : wk[5:2];
     aat_s3_req_o.alt_pay    = alt_pay;
-    for (int t = 0; t < EX_TN; t++) begin
+    aat_s3_req_o.alt_ex_tag[0] = EX_TAGE_TAG_W'(
+        ah_tag_hash(wk, wc, 11, {6'd0, alt_tail5}, {5'd0, alt_tail5}, 32'd0));
+    for (int t = 1; t < EX_TN; t++) begin
       aat_s3_req_o.alt_ex_tag[t] = EX_TAGE_TAG_W'(
-          ah_tag_hash(wk, wc, 11, alt_ex_fh[0][t][10:0], alt_ex_fh[1][t][9:0], 32'd0));
+          ah_tag_hash(wk, wc, 11, alt_ex_fh.f0[t - 1], alt_ex_fh.f1[t - 1], 32'd0));
     end
     for (int k = 0; k < NITT; k++) begin
       aat_s3_req_o.alt_itt_tag[k] = FTB_TAG_W'(
-          ah_tag_hash(wk, wc, 10, alt_ex_fh[0][ITT_EX_MAP[k]][10:0], alt_ex_fh[1][ITT_EX_MAP[k]][9:0], 32'd0));
+          ah_tag_hash(wk, wc, 10, alt_ex_fh.f0[ITT_EX_MAP[k] - 1], alt_ex_fh.f1[ITT_EX_MAP[k] - 1], 32'd0));
     end
   end
 

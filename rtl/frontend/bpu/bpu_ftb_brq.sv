@@ -27,6 +27,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   // 2-cycle registered head output (T0 -> T1: decoupled from the u_rec read)
   output logic                    upd_en,
   output logic [XLEN_BITS-1:0]    upd_start,
+  output logic [4:0]              upd_tail5,
   output ex_fh_tag_t              upd_ex_fh_tag,
   output logic                    upd_ah_v,
   output logic                    upd_ah_self0,
@@ -136,6 +137,7 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
 
   assign upd_en               = train_t1_v_q;
   assign upd_start            = sv39_unpack(train_t1_rc_q.base);
+  assign upd_tail5            = train_t1_rc_q.tail5;
   assign upd_ex_fh_tag        = train_t1_rc_q.ex_fh_tag;
   assign upd_ah_v             = train_t1_rc_q.ah_v;
   assign upd_ah_self0         = train_t1_rc_q.ah_self0;
@@ -174,8 +176,8 @@ module bpu_ftb_brq import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
   end
 
 `ifndef SYNTHESIS
-  if (REC_BITS > 896) begin : g_rec_bits_err
-    $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 896b (14 x 2prf_64x64_wm budget)", REC_BITS);
+  if (REC_BITS > 832) begin : g_rec_bits_err
+    $error("bpu_ftb_brq: ftb_rec_t width %0d exceeds 832b (13 x 2prf_64x64_wm budget)", REC_BITS);
   end
   logic [FTB_REC_W-1:0] dbg_rec_id_q;
   always_ff @(posedge clk) begin

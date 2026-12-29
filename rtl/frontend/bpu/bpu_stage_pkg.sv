@@ -192,18 +192,30 @@ package bpu_stage_pkg;
   endfunction
 
   // ---- Unified history ring + folded histories, SC scalars, RAS (FH13 coprime 2-copy) ----
-  typedef logic [EX_FH_K-1:0][EX_TN-1:0][EX_FH_W-1:0] ex_fh_t;
-  // k = 0 slice of ex_fh_t (the 11b index fold): all a 2-Ahead key needs (make_ah_*_index reads only key_ex_fh)
-  typedef logic [EX_TN-1:0][EX_FH_W-1:0] ex_fh0_t;
-  // Minimal exact 2-copy ex_fh_t (k = 0 [11b] + k = 1 [10b] = 126b, stored in u_rec / ck_slim_t / ck_rf_t)
+  // P0-5: Exact 2-copy folded history for ExTAGE tables t=1..5 (t=0 is strictly phr_tail[4:0]; omits 6 const-0 MSBs).
   typedef struct packed {
-    logic [EX_TN-1:0][10:0] f0;
-    logic [EX_TN-1:0][9:0]  f1;
-  } ex_fh_tag_t;
+    logic [EX_TN-2:0][10:0] f0; // 11-bit index fold for tables t=1..5 (f0[t-1])
+    logic [EX_TN-2:0][9:0]  f1; // 10-bit coprime tag fold for tables t=1..5 (f1[t-1])
+  } ex_fh_t; // 105 bits
+  typedef ex_fh_t ex_fh_tag_t;
 
-  // Compact SC folded histories (L=4 -> exact 4b, L=10/40 -> 9b each; 22b total)
+  // k = 0 slice of ex_fh for 2-Ahead key (t0=5b exact phr_tail[4:0] + tn[0..4]=11b folds for t=1..5 -> 60b)
   typedef struct packed {
-    logic [3:0]           f0;
+    logic [4:0]             t0;
+    logic [EX_TN-2:0][10:0] tn;
+  } ex_fh0_t;
+
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: only f0 index fold is extracted for 2-Ahead key
+  function automatic ex_fh0_t make_ex_fh0(input logic [4:0] t0, input ex_fh_t fh);
+    ex_fh0_t r;
+    r.t0 = t0;
+    r.tn = fh.f0;
+    return r;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // Compact SC folded histories (L=10/40 -> 9b each = 18b; L=4 f0 is strictly phr_tail[3:0])
+  typedef struct packed {
     logic [SC_FH_LEN-1:0] f1;
     logic [SC_FH_LEN-1:0] f2;
   } sc_fh_t;
@@ -476,32 +488,11 @@ package bpu_stage_pkg;
     return n;
   endfunction
 
-  /* verilator lint_off UNUSEDSIGNAL */  // waiver: upper unused bit 10 of fh[1] intentionally omitted
-  function automatic ex_fh_tag_t pack_ex_fh_tag(input ex_fh_t fh);
-    ex_fh_tag_t r;
-    for (int t = 0; t < EX_TN; t++) begin
-      r.f0[t] = fh[0][t][10:0];
-      r.f1[t] = fh[1][t][9:0];
-    end
-    return r;
-  endfunction
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  function automatic ex_fh_t unpack_ex_fh_tag(input ex_fh_tag_t t);
-    ex_fh_t r;
-    r = '0;
-    for (int i = 0; i < EX_TN; i++) begin
-      r[0][i] = t.f0[i];
-      r[1][i] = {1'b0, t.f1[i]};
-    end
-    return r;
-  endfunction
-
   function automatic ck_slim_t pack_ck_slim(input ck_t c);
     ck_slim_t r;
     r.head      = c.h.head;
     r.phr_tail  = c.h.phr_tail;
-    r.ex_fh_tag = pack_ex_fh_tag(c.h.ex_fh);
+    r.ex_fh_tag = c.h.ex_fh;
     r.sc_fh     = c.h.sc_fh;
     r.bt_fh     = c.h.bt_fh;
     r.r         = c.r;
@@ -513,7 +504,7 @@ package bpu_stage_pkg;
     ck_t r;
     r.h.head     = c.head;
     r.h.phr_tail = c.phr_tail;
-    r.h.ex_fh    = unpack_ex_fh_tag(c.ex_fh_tag);
+    r.h.ex_fh    = c.ex_fh_tag;
     r.h.sc_fh    = c.sc_fh;
     r.h.bt_fh    = c.bt_fh;
     r.r          = c.r;
@@ -568,7 +559,7 @@ package bpu_stage_pkg;
     ck_t r;
     r.h.head     = c.head;
     r.h.phr_tail = c.phr_tail;
-    r.h.ex_fh    = unpack_ex_fh_tag(c.ex_fh_tag);
+    r.h.ex_fh    = c.ex_fh_tag;
     r.h.sc_fh    = c.sc_fh;
     r.h.bt_fh    = c.bt_fh;
     r.r          = '{tosr: c.r.tosr, tosw: c.r.tosw, cnt: c.r.cnt, top: '0};

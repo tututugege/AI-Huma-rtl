@@ -380,11 +380,12 @@ package bpu_types_pkg;
     btbx_pay_t                           alt_pay;
   } aat_s3_req_t; // 243 bits
 
-  // Single-port 1R1W u_rec[64] record (W2-S1: dropped prev_base 38b & sc_blk_lht 10b -> 837b)
+  // Single-port 1R1W u_rec[64] record (P0-5: tail5 replaces ex_fh[0..1][0] & sc_fh.f0 -> 817b <= 832b, 13x 2prf_64x64)
   typedef struct packed {
     logic                                valid;
     logic [FTB_BLK_ID_W-1:0]             id;
     logic [FTB_VA_BITS-1:0]              base;
+    logic [4:0]                          tail5;
     ex_fh_tag_t                          ex_fh_tag;
     logic                                ah_v, ah_self0;
     logic [FTB_VA_BITS-1:0]              ah_key_base;
@@ -558,7 +559,11 @@ package bpu_types_pkg;
   function automatic logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] ah_ex_tage_idx(input logic [XLEN_BITS-1:0] key_base,
                                                                         input ex_fh0_t key_ex_fh);
     logic [EX_TN-1:0][EX_TAGE_IDX_W-1:0] r;
-    for (int t = 0; t < EX_TN; t++) r[t] = EX_TAGE_IDX_W'(ah_idx_hash(ah_blk_w(key_base), 11, 32'(key_ex_fh[t])));
+    logic [31:0] wk;
+    wk   = ah_blk_w(key_base);
+    r[0] = EX_TAGE_IDX_W'(ah_idx_hash(wk, 11, {27'd0, key_ex_fh.t0}));
+    for (int t = 1; t < EX_TN; t++)
+      r[t] = EX_TAGE_IDX_W'(ah_idx_hash(wk, 11, {21'd0, key_ex_fh.tn[t - 1]}));
     return r;
   endfunction
 
@@ -591,13 +596,14 @@ package bpu_types_pkg;
 
   function automatic sc_ix_t make_sc_index(
     input logic [31:0]   w,
+    input logic [3:0]    sc_f0,
     input sc_fh_t        sc_fh,
     input sc_scalar_ck_t sc_sc
   );
     sc_ix_t ix;
     ix.w       = w;
     ix.brow    = 9'(w ^ (w >> 2));
-    ix.feat[0] = 9'(w ^ (w >> 9) ^ {28'd0, sc_fh.f0});
+    ix.feat[0] = 9'(w ^ (w >> 9) ^ {28'd0, sc_f0});
     ix.feat[1] = 9'(w ^ (w >> 9) ^ {23'd0, sc_fh.f1});
     ix.feat[2] = 9'(w ^ (w >> 9) ^ {23'd0, sc_fh.f2});
     ix.feat[3] = 9'(w ^ {20'd0, sc_sc.cghr} ^ {28'd0, sc_sc.cghr[11:8]});
@@ -664,13 +670,15 @@ package bpu_types_pkg;
     return res;
   endfunction
 
+  /* verilator lint_off UNUSEDSIGNAL */  // waiver: ITT_EX_MAP={1,2,3,5} omits t0 and table 4
   function automatic logic [NITT-1:0][FTB_ITT_IDX_W-1:0] ah_itt_idx(input logic [XLEN_BITS-1:0] key_base,
                                                                    input ex_fh0_t key_ex_fh);
     logic [NITT-1:0][FTB_ITT_IDX_W-1:0] r;
     for (int k = 0; k < NITT; k++)
-      r[k] = FTB_ITT_IDX_W'(ah_idx_hash(ah_blk_w(key_base), 10, 32'(key_ex_fh[ITT_EX_MAP[k]])));
+      r[k] = FTB_ITT_IDX_W'(ah_idx_hash(ah_blk_w(key_base), 10, {21'd0, key_ex_fh.tn[ITT_EX_MAP[k] - 1]}));
     return r;
   endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic btbx_slot_valid(input btbx_pay_t pay, input logic [FTB_SLOT_W-1:0] k);
@@ -691,18 +699,21 @@ package bpu_types_pkg;
 
   function automatic ex_tage_ix_t make_ah_ex_tage_index(input logic [XLEN_BITS-1:0] key_base,
                                                         input logic [XLEN_BITS-1:0] cur_base,
-                                                        input ex_fh0_t key_ex_fh, input ex_fh_t tag_ex_fh,
+                                                        input ex_fh0_t key_ex_fh,
+                                                        input logic [4:0] tag_tail5,
+                                                        input ex_fh_t tag_ex_fh,
                                                         input logic is_self0);
     ex_tage_ix_t ix;
     logic [31:0] wk, wc, salt;
-    wk     = ah_blk_w(key_base);
-    wc     = ah_blk_w(cur_base);
-    salt   = ah_tag_salt(is_self0, 32'h555);
-    ix.w    = (wc != 32'd0) ? wc : wk;
-    ix.idx  = ah_ex_tage_idx(key_base, key_ex_fh);
-    ix.idx1 = ah_ex_tage_idx1(key_base, ix.idx);
-    for (int t = 0; t < EX_TN; t++)
-      ix.tag[t] = EX_TAGE_TAG_W'(ah_tag_hash(wk, wc, 11, tag_ex_fh[0][t][10:0], tag_ex_fh[1][t][9:0], salt));
+    wk        = ah_blk_w(key_base);
+    wc        = ah_blk_w(cur_base);
+    salt      = ah_tag_salt(is_self0, 32'h555);
+    ix.w      = (wc != 32'd0) ? wc : wk;
+    ix.idx    = ah_ex_tage_idx(key_base, key_ex_fh);
+    ix.idx1   = ah_ex_tage_idx1(key_base, ix.idx);
+    ix.tag[0] = EX_TAGE_TAG_W'(ah_tag_hash(wk, wc, 11, {6'd0, tag_tail5}, {5'd0, tag_tail5}, salt));
+    for (int t = 1; t < EX_TN; t++)
+      ix.tag[t] = EX_TAGE_TAG_W'(ah_tag_hash(wk, wc, 11, tag_ex_fh.f0[t - 1], tag_ex_fh.f1[t - 1], salt));
     return ix;
   endfunction
 
@@ -717,8 +728,8 @@ package bpu_types_pkg;
     salt   = ah_tag_salt(is_self0, 32'h2aa);
     ix.idx = ah_itt_idx(key_base, key_ex_fh);
     for (int k = 0; k < NITT; k++)
-      ix.tag[k] = FTB_TAG_W'(ah_tag_hash(wk, wc, 10, tag_ex_fh[0][ITT_EX_MAP[k]][10:0],
-                                         tag_ex_fh[1][ITT_EX_MAP[k]][9:0], salt));
+      ix.tag[k] = FTB_TAG_W'(ah_tag_hash(wk, wc, 10, tag_ex_fh.f0[ITT_EX_MAP[k] - 1],
+                                         tag_ex_fh.f1[ITT_EX_MAP[k] - 1], salt));
     return ix;
   endfunction
 

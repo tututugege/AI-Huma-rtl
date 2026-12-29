@@ -21,6 +21,7 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   // S0 synchronous 1RW read launch (Predict-Always-Wins)
   input  logic                     s0_late_rd,
   input  logic [XLEN_BITS-1:0]     s0_base,
+  input  logic [3:0]               s0_sc_f0,
   input  sc_fh_t                   s0_sc_fh,
   input  sc_scalar_ck_t            s0_sc_ck,
   // S1 -> S2 pure-FF partial sums & dynamic threshold view
@@ -390,7 +391,7 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   /* verilator lint_off UNUSEDSIGNAL */
   sc_ix_t s0_ix;
   /* verilator lint_on UNUSEDSIGNAL */
-  assign s0_ix = make_sc_index(32'(s0_base >> SLOT_SHIFT), s0_sc_fh, s0_sc_ck);
+  assign s0_ix = make_sc_index(32'(s0_base >> SLOT_SHIFT), s0_sc_f0, s0_sc_fh, s0_sc_ck);
 
   // ---- SRAM outputs (declared early for RMW compute stage) ----
   logic [59:0] bias_rdata;
