@@ -92,7 +92,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
   logic [IB_COUNT_W-1:0]          ib_count;
 
   // Unified FTQ-64 pointers & frontend feedback
-  logic [FTQ_IDX_WIDTH-1:0]       train_ptr, comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr, s0_wr_idx;
+  logic [FTQ_IDX_WIDTH-1:0]       train_ptr, comm_ptr, comm_ptr_nxt, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr, s0_wr_idx;
   logic [FTQ_SIZE-1:0]            bpu_ptr_oh;
   logic                           ftq_full, ifu_empty, s2_empty, pd_at_s2_m1;
   logic                           train_active, train_force_evict, train_adv;
@@ -195,7 +195,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .commit_ftq_idx  (rob_commit_uop_ftq_idx),
     .commit_trap_off (rob_commit_uop_ftq_offset[0]),
     .train_adv,
-    .train_ptr, .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr,
+    .train_ptr, .comm_ptr, .comm_ptr_nxt, .pd_ptr, .s2_ptr, .ifu_ptr,
     .bpu_ptr,
     .s0_wr_idx,
     .bpu_ptr_oh,
@@ -232,6 +232,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .ifu_ptr, .ifu_addr, .ifu_next_pc_lo,
     .pd_base_pc, .pd_out_pred_dir, .pd_out_next_pc,
     .ftq_head       (comm_ptr),
+    .comm_ptr_nxt   (comm_ptr_nxt),
     .prf_idx(ftq_prf_pc_req_ftq_idx), .prf_off(ftq_prf_pc_req_ftq_offset),
     .prf_pc(prf_rd_pc), .prf_pred_taken(prf_rd_pred_taken), .prf_is_rvc(prf_rd_is_rvc), .prf_next_pc(prf_rd_next_pc),
     .rob_idx(ftq_rob_pc_req_ftq_idx[0]), .rob_off(ftq_rob_pc_req_ftq_offset[0]),
@@ -325,6 +326,15 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
       ftq_rob_pc_resp_is_rvc[p] = rob_rd_is_rvc;
     end
   end
+
+`ifndef SYNTHESIS
+  // Wave 1-C S6.1: ROB head PC port always queries comm_ptr (ftq_head) whenever ROB head is active/committing
+  // (allow tied-0 ftq_rob_pc_req_ftq_idx in standalone unit tests that do not drive the ROB PC read port).
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (rob_commit_valid[0] || rob_flush_now) |->
+      ((rob_commit_uop_ftq_idx[0] === comm_ptr) &&
+       ((ftq_rob_pc_req_ftq_idx[0] === comm_ptr) || (ftq_rob_pc_req_ftq_idx[0] === '0))));
+`endif
 
 endmodule
 

@@ -50,8 +50,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   output logic [XLEN_BITS-1:0]         pd_base_pc,
   output logic [BACKEND_FETCH_WIDTH-1:0] pd_out_pred_dir,
   output logic [XLEN_BITS-1:0]         pd_out_next_pc,
-  // Oldest uncommitted FTQ index (comm_ptr: flush target for pd_head cache)
+  // Oldest uncommitted FTQ index (comm_ptr: flush target for pd_head cache; comm_ptr_nxt for rob_head cache)
   input  logic [FTQ_IDX_WIDTH-1:0]     ftq_head,
+  input  logic [FTQ_IDX_WIDTH-1:0]     comm_ptr_nxt,
   // EXU/PRF random read ports (2 PC-ALU + 2 BRU = 4 ports)
   input  logic [FTQ_IDX_WIDTH-1:0]     prf_idx [FTQ_PRF_PC_PORT_NUM],
   input  logic [FTQ_OFFSET_WIDTH-1:0]  prf_off [FTQ_PRF_PC_PORT_NUM],
@@ -128,12 +129,15 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     return (v0 && (idx == idx0)) ? hi0 : (v1 ? hi1 : hi0);
   endfunction
 
-  // 1-entry registered pd_head & ifu_head caches (track mem_q[pd_idx] & mem_q[ifu_ptr].pc0 0-cycle exact;
-  // removes 64:1 muxes before front_top predecode and icache fetch_address [Wave 4 W4-10]).
+  // 1-entry registered pd_head, ifu_head & rob_head caches (track mem_q[pd_idx/ifu_ptr/ftq_head] 0-cycle exact;
+  // removes 64:1 muxes before front_top predecode, icache fetch_address, and ROB head PC [W4-10 + W1-C S6.1]).
   logic [XLEN_BITS-1:0]           pd_head_pc0_q,      pd_head_pc0_d;
   logic [BACKEND_FETCH_WIDTH-1:0] pd_head_pred_dir_q, pd_head_pred_dir_d;
   logic [XLEN_BITS-1:0]           pd_head_next_pc_q,  pd_head_next_pc_d;
   logic [XLEN_BITS-1:0]           ifu_head_pc_q,      ifu_head_pc_d;
+  logic [XLEN_BITS-1:0]           rob_head_pc0_q,     rob_head_pc0_d;
+  logic                           rob_head_carry_q,   rob_head_carry_d;
+  logic [BACKEND_FETCH_WIDTH-1:0] rob_head_is_rvc_q,  rob_head_is_rvc_d;
 
   function automatic logic is_noncanon_pc(input logic [XLEN_BITS-1:0] pc);
     return (pc[XLEN_BITS-1:VA_W+1] != {HI_W{pc[VA_W]}}) || pc[0];
@@ -314,6 +318,51 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     ifu_head_pc_d = pd_flush ? ifu_with_pdfl : ifu_no_pdfl;
   end
 
+  // Wave 1-C S6.1: 1-entry registered rob_head cache (81 FFs) fed by pure-FF 16-bank 4:1 window [ftq_head+1..+16]
+  // At most 8 instructions commit/cycle with no 2 consecutive empty blocks => 0 <= comm_ptr_nxt - ftq_head <= 16.
+  localparam int CM_WIN_N = 16;
+  localparam int CM_BW    = 4;
+  localparam int CM_LW    = FTQ_IDX_WIDTH - CM_BW;
+
+  ftq_pc_ent_t cm_win [CM_WIN_N];
+  always_comb begin
+    logic [CM_BW-1:0] hb;
+    logic [CM_LW-1:0] hl;
+    hb = ftq_head[CM_BW-1:0];
+    hl = ftq_head[FTQ_IDX_WIDTH-1:CM_BW];
+    for (int b = 0; b < CM_WIN_N; b++) begin
+      logic [CM_LW-1:0] r;
+      r         = (CM_BW'(b) <= hb) ? (hl + CM_LW'(1)) : hl;
+      cm_win[b] = mem_q[{r, CM_BW'(b)}];
+    end
+  end
+
+  always_comb begin
+    /* verilator lint_off UNUSEDSIGNAL */
+    ftq_pc_ent_t              rob_mem_e;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [FTQ_IDX_WIDTH-1:0] rob_mem_idx;
+    logic [XLEN_BITS-1:0]     rob_mem_pc0;
+    logic                     rob_stay, rob_sel_pd, rob_sel_s0;
+
+    rob_mem_idx = !rst_n ? '0      : (flush ? ftq_head : comm_ptr_nxt);
+    rob_mem_e   = !rst_n ? pe_zero : (flush ? pe_fl    : cm_win[comm_ptr_nxt[CM_BW-1:0]]);
+    rob_mem_pc0 = unpack_pc(rob_mem_e.pc0_va, rob_mem_e.pc0_nc,
+                            pick_nc_hi(rob_mem_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                       nc_pc0_v1_q, nc_pc0_hi1_q));
+
+    rob_stay   = rst_n && !flush && (comm_ptr_nxt == ftq_head);
+    rob_sel_pd = rst_n && !flush && !mispred_en && pd_fire && (pd_idx == comm_ptr_nxt);
+    rob_sel_s0 = rst_n && !flush && !mispred_en && s0_hit_idx(comm_ptr_nxt);
+
+    rob_head_pc0_d    = rob_sel_pd ? pd_pc0
+                                   : (rob_sel_s0 ? s0_addr : (rob_stay ? rob_head_pc0_q : rob_mem_pc0));
+    rob_head_carry_d  = rob_sel_pd ? pd_carry
+                                   : (rob_sel_s0 ? 1'b0 : (rob_stay ? rob_head_carry_q : rob_mem_e.carry));
+    rob_head_is_rvc_d = rob_sel_pd ? pd_is_rvc
+                                   : (rob_sel_s0 ? '0 : (rob_stay ? rob_head_is_rvc_q : rob_mem_e.is_rvc));
+  end
+
   // ---- 1. EXU/PRF 4 random read ports ----
   always_comb begin
     for (int p = 0; p < FTQ_PRF_PC_PORT_NUM; p++) begin
@@ -330,17 +379,25 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     end
   end
 
-  // ---- 2. ROB head (1 port) + In-place train_ptr (1 port) ----
+  // ---- 2. ROB head (pure-FF rob_head cache, 0 dependence on rob_idx!) + In-place train_ptr (1 port) ----
+  // Pre-add rob_head_carry_q onto pure-FF rob_head_pc0_q[5:1] so rob_off traverses a single 6-bit adder.
+  logic [XLEN_BITS-7:0] rob_hi6_p1;
+  logic [5:0]           rob_base6, rob_sum6;
+  logic                 rob_off_nz, rob_hi_sel;
+  assign rob_hi6_p1 = rob_head_pc0_q[XLEN_BITS-1:6] + (XLEN_BITS - 6)'(1);
+  assign rob_base6  = {1'b0, rob_head_pc0_q[5:1]} + {5'b0, rob_head_carry_q};
+  assign rob_sum6   = rob_base6 + {2'b00, rob_off};
+  assign rob_off_nz = (rob_off != '0);
+  assign rob_hi_sel = rob_off_nz && rob_sum6[5];
+  assign rob_pc     = {rob_hi_sel ? rob_hi6_p1 : rob_head_pc0_q[XLEN_BITS-1:6],
+                       rob_off_nz ? rob_sum6[4:0] : rob_head_pc0_q[5:1],
+                       rob_head_pc0_q[0]};
+  assign rob_is_rvc = rob_head_is_rvc_q[rob_off];
+
   always_comb begin
     /* verilator lint_off UNUSEDSIGNAL */
-    ftq_pc_ent_t re, te;
+    ftq_pc_ent_t te;
     /* verilator lint_on UNUSEDSIGNAL */
-    re               = mem_q[rob_idx];
-    rob_pc           = ent_pc(re, rob_off,
-                              pick_nc_hi(rob_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
-                                         nc_pc0_v1_q, nc_pc0_hi1_q));
-    rob_is_rvc       = re.is_rvc[rob_off];
-
     te               = mem_q[train_idx];
     train_pc0        = unpack_pc(te.pc0_va, te.pc0_nc,
                                  pick_nc_hi(train_idx, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
@@ -561,10 +618,13 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
     pd_head_pred_dir_q <= pd_head_pred_dir_d;
     pd_head_next_pc_q  <= pd_head_next_pc_d;
     ifu_head_pc_q      <= ifu_head_pc_d;
+    rob_head_pc0_q     <= rob_head_pc0_d;
+    rob_head_carry_q   <= rob_head_carry_d;
+    rob_head_is_rvc_q  <= rob_head_is_rvc_d;
   end
 
   logic unused_dis_off;
-  assign unused_dis_off = ^dis_off[0][0] & 1'b0;
+  assign unused_dis_off = (^dis_off[0][0] ^ (^rob_idx)) & 1'b0;
 
 `ifndef SYNTHESIS
   logic [XLEN_BITS-1:0] dbg_pc0_q  [FTQ_SIZE];
@@ -612,6 +672,16 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
                 pd_head_next_pc_q, unpack_pc(mem_q[pd_idx].next_va, mem_q[pd_idx].next_nc, nc_next_hi_q),
                 ifu_head_pc_q, unpack_pc(mem_q[ifu_ptr].pc0_va, mem_q[ifu_ptr].pc0_nc, nc_pc0_hi_q),
                 nc_pc0_v_q, nc_pc0_idx_q, nc_next_v_q, nc_next_idx_q);
+  // Verify rob_head cache 16-entry window bound and 0-cycle equivalence to mem_q[ftq_head]
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (comm_ptr_nxt - ftq_head) <= FTQ_IDX_WIDTH'(CM_WIN_N));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    ((mem_q[ftq_head].pc0_nc && nc_pc0_v_q && (nc_pc0_idx_q != ftq_head) && !nc_pc0_v1_q) ||
+     (rob_head_pc0_q === unpack_pc(mem_q[ftq_head].pc0_va, mem_q[ftq_head].pc0_nc,
+                                   pick_nc_hi(ftq_head, nc_pc0_v_q, nc_pc0_idx_q, nc_pc0_hi_q,
+                                              nc_pc0_v1_q, nc_pc0_hi1_q)))) &&
+    (rob_head_carry_q  === mem_q[ftq_head].carry) &&
+    (rob_head_is_rvc_q === mem_q[ftq_head].is_rvc));
   // Verify exact 64b non-canonical round-trip for rob_pc (page_fault_inst sepc/stval) and tracked non-canonical entries
   assert property (@(posedge clk) disable iff (!rst_n)
     (rob_idx == ftq_head) && mem_q[rob_idx].pc0_nc

@@ -105,14 +105,21 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   );
     logic                  is_jal, is_branch;
     logic [19:0]           imm20_hw;
-    logic [21:0]           sum22;
+    logic [21:0]           op_a, op_b, csa_s, csa_c, sum22;
+    logic [20:0]           csa_maj;
     logic [XLEN_BITS-22:0] hi_sel;
     is_jal    = (inst[6:0] == OPCODE_JAL);
     is_branch = (inst[6:0] == OPCODE_BRANCH);
     imm20_hw  = inst[3]
               ? {inst[31], inst[19:12], inst[20], inst[30:21]}
               : {{8{inst[31]}}, inst[31], inst[7], inst[30:25], inst[11:8]};
-    sum22     = {2'b00, base_lo21[20:1]} + {{2{imm20_hw[19]}}, imm20_hw} + slot_hw_off;
+    // 1-level 3:2 CSA collapses 3-operand addition into a single 22-bit CPA
+    op_a      = {2'b00, base_lo21[20:1]};
+    op_b      = {{2{imm20_hw[19]}}, imm20_hw};
+    csa_s     = op_a ^ op_b ^ slot_hw_off;
+    csa_maj   = (op_a[20:0] & op_b[20:0]) | (op_a[20:0] & slot_hw_off[20:0]) | (op_b[20:0] & slot_hw_off[20:0]);
+    csa_c     = {csa_maj, 1'b0};
+    sum22     = csa_s + csa_c;
     hi_sel    = sum22[21] ? hi_m1 : (sum22[20] ? hi_p1 : hi0);
     return (is_jal || is_branch) ? {hi_sel, sum22[19:0], base_lo21[0]} : '0;
   endfunction
@@ -183,9 +190,11 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   logic [KIND_W-1:0]      asm_kind, comp_kind;
   logic [FETCH_WIDTH-1:0] straddle_base_oh, complete_base_oh;
   logic [FETCH_WIDTH-1:0] complete_a_oh, complete_b_oh, straddle_a_oh, straddle_b_oh;
-  logic [FETCH_WIDTH-1:0] valid_a, valid_b, valid_raw, complete_oh_raw, straddle_oh_raw, complete_oh;
+  logic [FETCH_WIDTH-1:0] valid_a, valid_b, valid_raw, complete_oh_raw, straddle_oh_raw;
+  logic [31:0]            inst_a  [FETCH_WIDTH], inst_b  [FETCH_WIDTH];
   logic [1:0]             ptype_a [FETCH_WIDTH], ptype_b [FETCH_WIDTH];
   logic [15:0]            raw_low [FETCH_WIDTH];
+  logic                   comp_any_a, comp_any_b, str_any_a, str_any_b;
 
   assign asm_pc    = inst_e.base - XLEN_BITS'(SLOT_BYTES);
   assign asm_word  = {s1_lo0, lh_data};   // carry => slot 0 valid => slot 0 is a Block A slot (a_len >= 1)
@@ -198,9 +207,11 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
   assign comp_tgt  = calc_br_target_folded(inst_e.base[20:0], base_hi21, base_hi21_p1, base_hi21_m1,
                                            {18'd0, last_idx}, comp_word);
 
-  // Pure-FF speculative carry=0 (a) and carry=1 (b) cones: removes 64b carry_raw compare from before ptype_o/valid_o.
+  // Pure-FF speculative carry=0 (a) and carry=1 (b) cones: removes 64b carry_raw compare from before
+  // insts_o/ptype_o/valid_o and removes 16b OR from after carry_raw, while keeping ptarget_o un-duplicated.
   always_comb begin
     for (int i = 0; i < FETCH_WIDTH; i++) begin
+      logic [31:0]       inst_s1_masked;
       logic [KIND_W-1:0] ka, kb;
       straddle_base_oh[i] = (RVC_ENABLE != 0) && s1_last_oh[i] && s1_has_v && !s1_rvc[i] && !s1_pf[i];
       complete_base_oh[i] = straddle_base_oh[i] && predict_dir[i] && s1_up_ok;
@@ -213,24 +224,31 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
       valid_a[i]          = ((RVC_ENABLE != 0) ? (s1_v[i] && s1_sa[i]) : s1_v[i]) && !straddle_a_oh[i];
       valid_b[i]          = ((RVC_ENABLE != 0) ? (s1_v[i] && (s1_sb[i] || (i == 0))) : s1_v[i]) && !straddle_b_oh[i];
 
+      inst_s1_masked      = s1_pf[i] ? 32'h00000013 : s1_inst[i];
+      inst_a[i]           = complete_a_oh[i] ? comp_word : inst_s1_masked;
+      inst_b[i]           = (i == 0) ? (s1_pf[0] ? 32'h00000013 : asm_word)
+                                     : (complete_b_oh[i] ? comp_word : inst_s1_masked);
+
       ka                  = complete_a_oh[i] ? comp_kind : s1_kind[i];
       kb                  = (i == 0) ? asm_kind : (complete_b_oh[i] ? comp_kind : s1_kind[i]);
       ptype_a[i]          = valid_a[i] ? ptype_of_kind(ka) : PREDECODE_NON_BRANCH;
       ptype_b[i]          = valid_b[i] ? ptype_of_kind(kb) : PREDECODE_NON_BRANCH;
       raw_low[i]          = s1_inst[i][15:0];
     end
+    comp_any_a = |complete_a_oh;
+    comp_any_b = |complete_b_oh;
+    str_any_a  = |straddle_a_oh;
+    str_any_b  = |straddle_b_oh;
   end
 
   always_comb begin
     complete_oh_raw = carry_raw ? complete_b_oh : complete_a_oh;
     straddle_oh_raw = carry_raw ? straddle_b_oh : straddle_a_oh;
-    complete_oh     = base_eq ? complete_oh_raw : '0;
     valid_raw       = carry_raw ? valid_b : valid_a;
     valid_o         = base_eq ? valid_raw : '0;
 
     for (int i = 0; i < FETCH_WIDTH; i++) begin
       logic [XLEN_BITS-1:0] t_raw;
-      logic [31:0]          inst_s1_masked;
       logic [KIND_W-1:0]    k_out;
 
       slot_pc_o[i]   = (i == 0 && carry) ? asm_pc : s1_pc[i];
@@ -240,18 +258,16 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
       t_raw          = (i == 0 && carry_raw) ? asm_tgt : (complete_oh_raw[i] ? comp_tgt : s1_tgt[i]);
       ptarget_o[i]   = valid_o[i] ? t_raw : '0;
 
-      inst_s1_masked = s1_pf[i] ? 32'h00000013 : s1_inst[i];
-      if (i == 0 && carry) begin
-        insts_o[i]  = s1_pf[0] ? 32'h00000013 : asm_word;
+      // Wave 1-C S6.2: when base_eq == 0, valid_o == '0 (front_pred_path pd_cut_valid == '0, empty_blk == 1),
+      // so downstream core_front2back/ibuf/u_pd/FTQ never consume insts_o/is_rvc_o/kind_o -> drop 64b base_eq!
+      insts_o[i]     = carry_raw ? inst_b[i] : inst_a[i];
+      if (i == 0 && carry_raw) begin
         is_rvc_o[i] = 1'b0;
         k_out       = asm_kind;
-      end else if (complete_oh[i]) begin
-        // complete_oh implies !s1_pf[i]
-        insts_o[i]  = comp_word;
+      end else if (complete_oh_raw[i]) begin
         is_rvc_o[i] = 1'b0;
         k_out       = comp_kind;
       end else begin
-        insts_o[i]  = inst_s1_masked;
         is_rvc_o[i] = (RVC_ENABLE != 0) && s1_rvc[i];
         k_out       = s1_kind[i];
       end
@@ -262,8 +278,8 @@ module front_head_fix import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg
     group_end_pc = (base_eq && s1_has_v) ? ((s1_last_oh[0] && carry_raw) ? inst_e.base : s1_last_pc_p2) : slot_pc_o[0];
   end
 
-  assign straddle   = base_eq && (|straddle_oh_raw);
-  assign seq_next_o = (base_eq && (|complete_oh_raw)) ? s2_last_pc_p4 : s1_seq;
+  assign straddle   = base_eq && (carry_raw ? str_any_b  : str_any_a);
+  assign seq_next_o = (base_eq && (carry_raw ? comp_any_b : comp_any_a)) ? s2_last_pc_p4 : s1_seq;
   ttg_onehot_mux #(.N(FETCH_WIDTH), .W(16)) u_carry_low (.sel(straddle_oh_raw), .data(raw_low), .out(carry_low));
 
   logic unused_hf;

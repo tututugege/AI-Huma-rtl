@@ -9,6 +9,13 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 
 # icache 设计文档（64 KiB 2 级 VIPT 指令缓存 + Lo/Hi 分体 + 单口 `1024×32` 宏）
 
+> **2026-12-29 Wave 1-C 前端非 BPU 关键路径攻坚（`rtl/fe-crush-ftq`：`icache_resp.sv` A4-part1 纯 FF `resp_pc[5:1]` 预译码 32b 独热选择矩阵 + 共享 `norm_oh`/`any_oh` + 三角裁枝 + 零加法器 `fetch_up16`，严格 0 周期）**：
+> - 针对 `u_icache` F1 级 `Data SRAM Q -> icache_resp -> inst_fifo`（全核 `-0.410 ns`, TNS `-2,219 ns`）组合延迟，取消 `icache_resp.sv` 内 16 路 5b 加法 `base + i` + 32:1 二进制选路 + 末级 NOP 选路：
+>   1. 从早到达纯 FF `resp_pc[5:1]` 一次性预译码 32b `base_oh = 32'd1 << base` 并共享使能门控 `norm_oh`/`any_oh`，各通道以零门连线旋转生成独热选择向量；
+>   2. 通道 `2..15` 利用 `!resp_single_word && base <= 31 - i` 不回绕特性，将选择宽度由 32:1 三角裁枝为 `(32-i):1`（`norm_oh[0..31-i]` 天然隐含 `in_line` 有效判定），配合平衡树 `ttg_onehot_mux` 与 3-bit 末级或掩码（`INST_NOP_LO = 16'h0013`）极小化 `resp_line -> fetch_half` 组合延迟；
+>   3. `fetch_up16` 取消 6b 加法与 33:1 选路，改为 `norm_oh[15:0]` 驱动的 16:1 独热选路（`half[16..31]`，`base >= 16` 天然输出 0）。外部端口与逐拍行为 100% 严格 0 周期等价。
+> - **12nm Tier 1（Yosys 12nm-LVT + PrimeTime CCS @ `0.667 ns`, `eda-16`）**：**`resp_line → fetch_half` 由 `0.1986 ns (9 级)` 降至 `0.1346 ns (4 级)`（`−64.0 ps / −5 级`）**、**`resp_line → fetch_up16` 由 `0.2005 ns (9 级)` 降至 `0.1164 ns (4 级)`（`−84.1 ps / −5 级`）**、**`any → inst_valid` 由 `0.2815 ns (8 级)` 降至 `0.2204 ns (6 级)`（`−61.1 ps / −2 级`）**；全局 WNS `+0.04 ns`（MET，TNS `0.00 ns`，0 违例），面积 `1,000.10 → 1,319.33 µm²`。验证：50k 随机逐位等价测试 `ICACHE_RESP_EQ_PASS`、全量 `lint.sh` 0 告警、`fm_gate.sh` **92/92 PASS（0 周期差）**。
+
 > **2026-11-28 64 KiB（`256×4`）Lo-32B/Hi-32B 2 级串联 Tag-then-Data 升级（`rtl/fe-2ahead`）**：
 > - **容量与宏重构（64 KiB，`16 × 1024×32` 1RW 宏）**：由 `8 ways × 64 sets`（`4-Bank 16×512b` 填满 `256 × 64×64`，`1,476.4k µm²`）改为 **`4 ways × 256 sets × 64B`**，按 **Lo-32B / Hi-32B** 垂直切分为两套独立单口 `ttg_sram_1rw #(DEPTH=1024, WIDTH=256)`（历史 28nm 工艺为 `16 × 1024×32` 1RW SRAM 宏，仅 `213.7k µm²`，`-85.5%` 宏面积且容量翻倍；现行 12nm 商用工艺见第 2 节与 `S4a`），彻底消灭 `4.00×` 深度 padding 与 8 路 512b Data Mux。
 > - **2 级串联流水（`F0 → F1`）彻底斩断 92 级组合环**：
@@ -116,7 +123,7 @@ depth: Tier 1 28nm 历史工艺 (Yosys+PrimeTime STA, clk=0.65ns, compute-node):
 | `icache_kill.sv` | 82 | 取消一步（不发无效探针，`r_n.ifu_ready = (r_n.state == IC_IDLE)`） |
 | `icache_probe.sv` | 72 | 探针一步 |
 | `icache_txn.sv` | 40 | 响应分类 |
-| `icache_resp.sv` | 54 | A 块取指组切片：16 个槽半字 + 槽 15 之上的半字 |
+| `icache_resp.sv` | 96 | A 块取指组切片：纯 FF 预译码 `base_oh` 独热矩阵 + 三角裁枝 16 槽半字 + 16:1 零加法器 `fetch_up16` |
 | `icache_fdip.sv` | 405 | FDIP 预取：S2 地址去重队列（纯 FF 预比对 `eq_bm_c`/`eq_s2_c`/`bm_eq_s2` + 2 路推测控制 `arr_peek_rd_gnt = 0/1` 并行求解 `{qh, qn, w_bm, w_s2}` 后由 1-bit `arr_peek_rd_gnt` 末级选路）、L0 ITLB 翻译级（`pk_*_q`）、1 拍 Tag 预过滤级（`pk_chk_*_q`，切断 W12）、预取事务、1 项回填缓冲 |
 
 状态：`ic_regs_t` 共 136 位（请求有效 1、请求 pc 64、`ifu_ready` 1、状态 3、缺失事务号有效 1 + 号 4（`IC_TXID_W`）、`ready_seen` 1、在途 16 + 被取消 16（`IC_TXID_N`）、探针 3 位控制 + 字号 4、`ppn` 20、替换指针 2（`IC_WAY_W`））；两个 512 位的数据寄存器 `resp_line_q`（响应行）、`probe_line_q`（探针行，按字写使能）；阵列；替换状态 `repl_q`（`IC_SETS` = 256 组 × `IC_RB` = 8 位，复位清 0，`fence.i` 不清）；F0 → F1 寄存器 `f1_q`；FDIP 的队列、事务槽和回填缓冲；ITLB 的 64 项。
