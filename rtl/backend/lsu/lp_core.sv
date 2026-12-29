@@ -525,7 +525,8 @@ module lp_core
 
   // ------------------------------------------------------------------ L3 register & A1-v2 Cycle-3 Pure-FF Verify
   logic [NLD-1:0]  wbd_kill;
-  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd, wbw_is_fp, wbw_is_int, wbw_dest_en, wbw_isw, wbw_ish, wbw_rob_flag;
+  logic [NLD-1:0]  wbw_v, wbw_v_emit, wbw_busy, s3_fail, wbw_hd;
+  logic [NLD-1:0]  wbw_is_fp, wbw_is_int, wbw_dest_en, wbw_isw, wbw_ish, wbw_rob_flag;
   logic [NLD-1:0]  wbw_from_dc, wbw_fp_defer, wbw_pf, wbw_pa_v, wbw_mmio, wbw_syn_nopa;
   logic [1:0]      wbw_fp_bank [NLD];
   logic [PRFW-1:0] wbw_dest [NLD];

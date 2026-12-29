@@ -157,7 +157,7 @@ module lp_wb
   ttg_popcount #(.N(NLD), .CW(NF_W))  u_nf  (.bits(free1),    .count(nfree_l3));
 
   // Track B + v4a_2p2_lsu2: Direct-vector (NBANK+1)-picker WBP (1x 24->(1st,2nd) on E + NBANK x 24->1st on E&~cls[b])
-  // with 3x8 parallel pre-mux of dest/de, res/extract_data, and LR payload -> single (NBANK+1):1 one-hot mux for Pick 1.
+  // with 3x8 parallel pre-mux of dest/de, res/extract_data, and LR payload -> single (NBANK+1):1 one-hot mux.
   // NCLS = 9 (FP_b0..3 + INT_b0..3 + OTHER) when INT_WB_CAP2=1, or 5 (FP_b0..3 + OTHER) when INT_WB_CAP2=0.
 
   logic [NLD-1:0]               l3_fp_p;
@@ -343,7 +343,7 @@ module lp_wb
     end
   end
 
-  // Outputs of the (NBANK+1) parallel direct-vector pickers (0=first(E), sec=second(E), nob[0..NBANK-1]=first(E & ~cls[b]))
+  // Outputs of the (NBANK+1) parallel direct-vector pickers (0=first(E), sec=second(E), nob[b]=first(E & ~cls[b]))
   logic [LQ-1:0]        sec_oh;
   logic                 sec_pv;
   logic [PRFW-1:0]      p0_dest, sec_dest, nob_dest [NBANK];
