@@ -1476,7 +1476,7 @@ module lp_core
       if (q != p) begin : g_neq
         assert property (@(posedge clk) disable iff (!rst_n)
           !(dcl_valid[p] && !dcl_req_id[p][31] && (dcl_req_id[p][LMW-1:0] < LMW'(LQ)) &&
-            pl12_q[q].v && pipe_st[dcl_req_id[p][LQW-1:0]] &&
+            pl12_q[q].v && pipe_st[dcl_req_id[p][LQW-1:0]] && (l2a_dec[q].act == L2_DCW) &&
             (pl12_q[q].ldq == dcl_req_id[p][LQW-1:0]) &&
             (pl12_q[q].epoch == dcl_req_id[p][LMW +: EPW])))
           else $error("[lp_core] Track B cross-port DCache S2 hit: dcl[%0d] matched pl12[%0d]!", p, q);
