@@ -52,10 +52,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   output ftb_ent_t                 s2_ftb_ent,
   output bt_s2_pre_t               s2_bt_pre,
   output sc_s2_pre_t               s2_sc_pre,
-  output logic [7:0]               s2_sc_upd_th_hi,
-  output logic signed [6:0]        s2_sc_pupd_th,
+  output logic [7:0]               s2_sc_neg_th_h,
+  output logic [6:0]               s2_sc_neg_th_hi,
+  output logic [5:0]               s2_sc_neg_th4_h,
   output logic                     s2_sc_first_h_neg,
-  output logic                     s2_sc_second_h_neg,
   // LoopPredHw S2 lookup & pure-FF S3 graduation update (commit uses pure-FF BRQ T1 upd_en/upd_pc/upd_br below)
   input  logic [FTB_SLOTS-1:0]     s2_lp_cond_v,
   input  logic [3:0]               s2_lp_off [FTB_SLOTS],
@@ -430,10 +430,10 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     .s0_late_rd, .s0_base, .s0_sc_fh, .s0_sc_ck, .s0_blk_lht,
     .s1_valid, .s1_base, .s2_base,
     .s2_sc_pre_o(s2_sc_pre),
-    .s2_upd_th_hi_o(s2_sc_upd_th_hi),
-    .s2_pupd_th_o(s2_sc_pupd_th),
+    .s2_neg_th_h_o(s2_sc_neg_th_h),
+    .s2_neg_th_hi_o(s2_sc_neg_th_hi),
+    .s2_neg_th4_h_o(s2_sc_neg_th4_h),
     .s2_first_h_neg_o(s2_sc_first_h_neg),
-    .s2_second_h_neg_o(s2_sc_second_h_neg),
     .upd_req_i(sc_upd_req)
   );
 

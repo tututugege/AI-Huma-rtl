@@ -29,10 +29,10 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   input  logic [XLEN_BITS-1:0]     s1_base,
   input  logic [XLEN_BITS-1:0]     s2_base,
   output sc_s2_pre_t               s2_sc_pre_o,
-  output logic [7:0]               s2_upd_th_hi_o,
-  output logic signed [6:0]        s2_pupd_th_o,
+  output logic [7:0]               s2_neg_th_h_o,
+  output logic [6:0]               s2_neg_th_hi_o,
+  output logic [5:0]               s2_neg_th4_h_o,
   output logic                     s2_first_h_neg_o,
-  output logic                     s2_second_h_neg_o,
   // T1 pre-filtered commit update enqueue into RMW Q=4
   input  sc_upd_req_t              upd_req_i
 );
@@ -61,6 +61,15 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     logic signed [SC_TBL_N-1:0][4:0] new_val;
   } sc_wb_t;
 
+  typedef struct packed {
+    logic [7:0] neg_h;   // 9-bit -th_h  is {1'b1,   neg_h}  (th_h  in [2,159])
+    logic [6:0] neg_2h;  // 9-bit -th2_h is {2'b11,  neg_2h} (th2_h in [1,80])
+    logic [5:0] neg_4h;  // 9-bit -th4_h is {3'b111, neg_4h} (th4_h in [1,40])
+  } sc_neg_th_t;
+
+  // Reset value: upd_th_q=128 (hi=16), pupd=0 -> th_p=16 -> th_h=8, th2_h=4, th4_h=2
+  localparam sc_neg_th_t SC_NEG_TH_INIT = '{neg_h: 8'hF8, neg_2h: 7'h7C, neg_4h: 6'h3E};
+
   // ---- Pipeline, scalar threshold & RMW queue registers ----
   logic                            s1_rd_v_q;
   logic [5:0]                      s1_col_q;
@@ -70,7 +79,9 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   logic [FTB_SLOTS-1:0][8:0]       s2_p1a_q, s2_q1a_q, s2_p1b_q, s2_q1b_q;
   logic [39:0]                     s1_bw_d, s2_bw_q;
   logic signed [15:0][6:0]         s1_b7_d, s2_b7_q;
-  logic signed [6:0]               s2_pupd_th_q, s2_pupd_th_d;
+  logic [7:0]                      s2_neg_th_h_q,  s2_neg_th_h_d;
+  logic [6:0]                      s2_neg_th_hi_q, s2_neg_th_hi_d;
+  logic [5:0]                      s2_neg_th4_h_q, s2_neg_th4_h_d;
   sc_s2_pre_t                      s2_pre_c;
 
   logic [10:0]                     upd_th_q, upd_th_d;
@@ -86,6 +97,11 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   logic                            rmw_cmp_v_q, rmw_cmp_v_d;
   sc_upd_req_t                     rmw_cmp_req_q, rmw_cmp_req_d;
   logic signed [SC_TBL_N-1:0][4:0] rmw_cmp_wt_q, rmw_cmp_wt_d;
+  logic signed [6:0]               rmw_cmp_pupd_q, rmw_cmp_pupd_d;
+  logic [9:0]                      rmw_k_th_p_q, rmw_k_th_n_q, rmw_k_th2_p_q, rmw_k_th2_n_q;
+  logic [9:0]                      rmw_k_th4_p_q, rmw_k_th4_n_q;
+  logic [9:0]                      rmw_k_th_p_d, rmw_k_th_n_d, rmw_k_th2_p_d, rmw_k_th2_n_d;
+  logic [9:0]                      rmw_k_th4_p_d, rmw_k_th4_n_d;
   logic                            rmw_wb_v_q, rmw_wb_v_d;
   sc_wb_t                          rmw_wb_q, rmw_wb_d;
 
@@ -124,19 +140,108 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     cry = {((a[7:0] & b[7:0]) | (b[7:0] & c[7:0]) | (a[7:0] & c[7:0])), 1'b0};
   endfunction
 
-  // Sign bit of (csa_s + csa_c + k) in 10-bit signed 2's complement (no overflow in [-315, +314])
+  // Sign bit of (a + b + k) in 10-bit signed 2's complement with explicit 4-level Kogge-Stone carry tree
   function automatic logic csa_add_neg10(
     input logic [9:0] a,
     input logic [9:0] b,
     input logic [9:0] k
   );
-    logic [9:0] s, c;
+    logic [9:0] fs, fc;
+    logic [8:0] g0;
+    logic [8:1] p0;
+    logic       g1_8, g1_6, g1_4, g1_2, p1_8, p1_6, p1_4, p1_2;
+    logic       g2_8, g2_4, p2_8, p2_4, g3_8, p3_8, c9;
+    csa32_10(a, b, k, fs, fc);
+    g0   = fs[8:0] & fc[8:0];
+    p0   = fs[8:1] | fc[8:1];
+    g1_8 = g0[8] | (p0[8] & g0[7]);
+    g1_6 = g0[6] | (p0[6] & g0[5]);
+    g1_4 = g0[4] | (p0[4] & g0[3]);
+    g1_2 = g0[2] | (p0[2] & g0[1]);
+    p1_8 = p0[8] & p0[7];
+    p1_6 = p0[6] & p0[5];
+    p1_4 = p0[4] & p0[3];
+    p1_2 = p0[2] & p0[1];
+    g2_8 = g1_8  | (p1_8  & g1_6);
+    g2_4 = g1_4  | (p1_4  & g1_2);
+    p2_8 = p1_8  & p1_6;
+    p2_4 = p1_4  & p1_2;
+    g3_8 = g2_8  | (p2_8  & g2_4);
+    p3_8 = p2_8  & p2_4;
+    c9   = g3_8  | (p3_8  & g0[0]);
+    return fs[9] ^ fc[9] ^ c9;
+  endfunction
+
+  // Explicit 4-level Kogge-Stone 10-bit adder (avoids Yosys ripple chains after 128:1 pupd_th_q mux!)
+  function automatic logic [9:0] ks_add10(input logic [9:0] a, input logic [9:0] b);
+    logic [9:0] p0, c;
+    logic [8:0] g0, g1, g2, g3;
+    logic [8:2] p1;
+    logic [8:4] p2;
+    logic       p3_8;
+    p0    = a ^ b;
+    g0    = a[8:0] & b[8:0];
+    g1[0] = g0[0];
+    for (int i = 1; i < 9; i++) g1[i] = g0[i] | (p0[i] & g0[i - 1]);
+    for (int i = 2; i < 9; i++) p1[i] = p0[i] & p0[i - 1];
+    for (int i = 0; i < 2; i++) g2[i] = g1[i];
+    for (int i = 2; i < 9; i++) g2[i] = g1[i] | (p1[i] & g1[i - 2]);
+    for (int i = 4; i < 9; i++) p2[i] = p1[i] & p1[i - 2];
+    for (int i = 0; i < 4; i++) g3[i] = g2[i];
+    for (int i = 4; i < 9; i++) g3[i] = g2[i] | (p2[i] & g2[i - 4]);
+    p3_8 = p2[8] & p2[4];
+    c[0] = 1'b0;
+    for (int i = 1; i < 9; i++) c[i] = g3[i - 1];
+    c[9] = g3[8] | (p3_8 & g3[0]);
+    return p0 ^ c;
+  endfunction
+
+  // Explicit 4-level Kogge-Stone 10-bit sign-bit only (for clamp4 = !(na + nb + 6)[9]!)
+  function automatic logic ks_sign10(input logic [9:0] a, input logic [9:0] b);
+    logic [8:0] g0;
+    logic [8:1] p0;
+    logic       g1_8, g1_6, g1_4, g1_2, p1_8, p1_6, p1_4, p1_2;
+    logic       g2_8, g2_4, p2_8, p2_4, g3_8, p3_8, c9, s9;
+    g0   = a[8:0] & b[8:0];
+    p0   = a[8:1] | b[8:1];
+    g1_8 = g0[8] | (p0[8] & g0[7]);
+    g1_6 = g0[6] | (p0[6] & g0[5]);
+    g1_4 = g0[4] | (p0[4] & g0[3]);
+    g1_2 = g0[2] | (p0[2] & g0[1]);
+    p1_8 = p0[8] & p0[7];
+    p1_6 = p0[6] & p0[5];
+    p1_4 = p0[4] & p0[3];
+    p1_2 = p0[2] & p0[1];
+    g2_8 = g1_8  | (p1_8  & g1_6);
+    g2_4 = g1_4  | (p1_4  & g1_2);
+    p2_8 = p1_8  & p1_6;
+    p2_4 = p1_4  & p1_2;
+    g3_8 = g2_8  | (p2_8  & g2_4);
+    p3_8 = p2_8  & p2_4;
+    c9   = g3_8  | (p3_8  & g0[0]);
+    s9   = a[9]  ^ b[9];
+    return s9 ^ c9;
+  endfunction
+
+  // Single-adder exact collapse of 4 serial CPAs into 1 parallel 2-input Kogge-Stone stage:
+  //   Pre-adds constants {+2, +3, +5, +6} to early t=0 FF na = ~upd_hi; clamp4 === !(na + nb + 6)[9]!
+  function automatic sc_neg_th_t calc_neg_th(input logic [7:0] upd_hi, input logic signed [6:0] pupd);
+    sc_neg_th_t        r;
+    logic [9:0]        na, nb;
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [9:0] tot;
+    logic [9:0]        neg_x, neg_x1, neg_x3;
     /* verilator lint_on UNUSEDSIGNAL */
-    csa32_10(a, b, k, s, c);
-    tot = s + c;
-    return tot[9];
+    logic              clamp4;
+    na     = {2'b11, ~upd_hi};
+    nb     = {{3{~pupd[6]}}, ~pupd};
+    neg_x  = ks_add10(na + 10'd2, nb);
+    neg_x1 = ks_add10(na + 10'd3, nb);
+    neg_x3 = ks_add10(na + 10'd5, nb);
+    clamp4 = !ks_sign10(na + 10'd6, nb);
+    r.neg_h  = clamp4 ? 8'hFE : neg_x[8:1];
+    r.neg_2h = clamp4 ? 7'h7F : neg_x1[8:2];
+    r.neg_4h = clamp4 ? 6'h3F : neg_x3[8:3];
+    return r;
   endfunction
 
   function automatic logic signed [BPU_SC_CTR_BITS-1:0] sat5_upd(
@@ -163,11 +268,45 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   logic [39:0] feat_rdata [6];
   logic [39:0] bw0_rdata;
 
-  // ---- RMW Latch Stage (SRAM Q -> 4:1 mux ONLY -> 50b pure FF rmw_cmp_wt_q; ~0.60 ns!) ----
+  // ---- RMW Latch Stage: SRAM Q -> 4:1 mux + parallel RMW threshold precompute (rmw_rd_v_q => !rmw_cmp_v_q!) ----
   logic signed [SC_TBL_N-1:0][4:0] rd_wt_mux;
+  logic signed [6:0]               rd_pupd_val;
+  logic [9:0]                      rd_k_th_p, rd_k_th_n, rd_k_th2_p, rd_k_th2_n, rd_k_th4_p, rd_k_th4_n;
 
   always_comb begin
-    logic [39:0] bw0_dec;
+    logic [39:0]       bw0_dec;
+    logic [6:0]        rd_iupd;
+    logic [9:0]        a10, b10, na10, nb10;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [9:0]        kp, kn, k2p, k2n, k4p, k4n;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic              clamp4;
+
+    rd_iupd = 7'(rmw_rd_req_q.ix.w ^ (rmw_rd_req_q.ix.w >> 2));
+    begin
+      logic signed [7:0][6:0] rd_g8;
+      for (int g = 0; g < 8; g++) rd_g8[g] = pupd_th_q[{3'(g), rd_iupd[3:0]}];
+      rd_pupd_val = rd_g8[rd_iupd[6:4]];
+    end
+    // Single-stage parallel Kogge-Stone threshold constants (replaces 4 serial CPAs in RMW Latch!)
+    a10        = {2'b00, upd_th_q[10:3]};
+    b10        = {{3{rd_pupd_val[6]}}, rd_pupd_val};
+    na10       = {2'b11, ~upd_th_q[10:3]};
+    nb10       = {{3{~rd_pupd_val[6]}}, ~rd_pupd_val};
+    kp         = ks_add10(na10 + 10'd12, nb10);
+    kn         = ks_add10(a10  + 10'd9,  b10);
+    k2p        = ks_add10(na10 + 10'd23, nb10);
+    k2n        = ks_add10(a10  + 10'd18, b10);
+    k4p        = ks_add10(na10 + 10'd45, nb10);
+    k4n        = ks_add10(a10  + 10'd36, b10);
+    clamp4     = !ks_sign10(na10 + 10'd6, nb10);
+    rd_k_th_p  = clamp4 ? 10'd3 : {kp[9], kp[9:1]};
+    rd_k_th_n  = clamp4 ? 10'd6 : {kn[9], kn[9:1]};
+    rd_k_th2_p = clamp4 ? 10'd4 : {{2{k2p[9]}}, k2p[9:2]};
+    rd_k_th2_n = clamp4 ? 10'd5 : {{2{k2n[9]}}, k2n[9:2]};
+    rd_k_th4_p = clamp4 ? 10'd4 : {{3{k4p[9]}}, k4p[9:3]};
+    rd_k_th4_n = clamp4 ? 10'd5 : {{3{k4n[9]}}, k4n[9:3]};
+
     rd_wt_mux = '0;
     // Extract 10 x 5b live weights from SRAM Q (explicit case avoids dynamic *5 / $mul, EXP-094 P0-1)
     case (rmw_rd_req_q.bway[0])
@@ -218,37 +357,17 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     end
   end
 
-  // ---- RMW Compute Stage A: 100% Pure-FF Precomputation from rmw_cmp_req_q ----
+  // ---- RMW Compute Stage A: 100% Pure-FF Precomputation from rmw_cmp_req_q & rmw_cmp_pupd_q ----
   logic [6:0]        wp_iupd;
-  logic [9:0]        k_th_pos, k_th_neg, k_th2_pos, k_th2_neg, k_th4_pos, k_th4_neg;
   logic              wp_lo_ff, wp_med_ff, wp_hi_ff;
   logic signed [6:0] pupd_inc_ff, pupd_dec_ff, first_h_nxt_ff, second_h_nxt_ff;
   logic [10:0]       upd_th_inc_ff, upd_th_dec_ff;
   logic [127:0]      wp_pupd_en_ff;
 
   always_comb begin
-    logic signed [6:0] pupd_cur;
-    logic signed [9:0] th_raw, th_p, th2_p, th4_p, th_h, th2_h, th4_h;
-    logic              tage_ok_ff;
+    logic tage_ok_ff;
 
-    wp_iupd  = 7'(rmw_cmp_req_q.ix.w ^ (rmw_cmp_req_q.ix.w >> 2));
-    pupd_cur = pupd_th_q[wp_iupd];
-    th_raw   = $signed({2'b00, upd_th_q[10:3]}) + $signed({{3{pupd_cur[6]}}, pupd_cur});
-    th_p     = (th_raw < 10'sd4) ? 10'sd4 : th_raw;
-    th2_p    = $signed({1'b0, th_p[9:1]});
-    th4_p    = $signed({2'b00, th_p[9:2]});
-
-    th_h   = (th_p  + 10'sd1) >>> 1;
-    th2_h  = (th2_p + 10'sd1) >>> 1;
-    th4_h  = (th4_p + 10'sd1) >>> 1;
-
-    // lsum = 2*(raw_sum + 5); compare raw_sum + k < 0 directly via CSA-folded sign bit
-    k_th_pos  = 10'(10'sd5 - th_h);
-    k_th_neg  = 10'(10'sd4 + th_h);
-    k_th2_pos = 10'(10'sd5 - th2_h);
-    k_th2_neg = 10'(10'sd4 + th2_h);
-    k_th4_pos = 10'(10'sd5 - th4_h);
-    k_th4_neg = 10'(10'sd4 + th4_h);
+    wp_iupd = 7'(rmw_cmp_req_q.ix.w ^ (rmw_cmp_req_q.ix.w >> 2));
 
     if (rmw_cmp_req_q.prov_hit) begin
       wp_lo_ff  = (rmw_cmp_req_q.prov_cnt == 3'd3) || (rmw_cmp_req_q.prov_cnt == 3'd4);
@@ -261,8 +380,8 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     end
 
     tage_ok_ff      = (rmw_cmp_req_q.tage_pred == rmw_cmp_req_q.real_dir);
-    pupd_inc_ff     = sat7_upd(pupd_cur, 1'b1);
-    pupd_dec_ff     = sat7_upd(pupd_cur, 1'b0);
+    pupd_inc_ff     = sat7_upd(rmw_cmp_pupd_q, 1'b1);
+    pupd_dec_ff     = sat7_upd(rmw_cmp_pupd_q, 1'b0);
     upd_th_inc_ff   = (upd_th_q < 11'd2047) ? (upd_th_q + 11'd1) : upd_th_q;
     upd_th_dec_ff   = (upd_th_q > 11'd0)    ? (upd_th_q - 11'd1) : upd_th_q;
     first_h_nxt_ff  = sat7_upd(first_h_q,  tage_ok_ff);
@@ -306,14 +425,14 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     csa32_10(s3a, c3a, c2b, s4a, c4a);
     csa32_10(s4a, c4a, w9,  csa_s, csa_c);
 
-    // 7 parallel 10b sign-only threshold evaluations
+    // 7 parallel 10b sign-only threshold evaluations (pure-FF precomputed rmw_k_th*_q!)
     sc_pred  = !csa_add_neg10(csa_s, csa_c, 10'd5);
-    lt_th_p  =  csa_add_neg10(csa_s, csa_c, k_th_pos);
-    lt_th_n  = !csa_add_neg10(csa_s, csa_c, k_th_neg);
-    lt_th2_p =  csa_add_neg10(csa_s, csa_c, k_th2_pos);
-    lt_th2_n = !csa_add_neg10(csa_s, csa_c, k_th2_neg);
-    lt_th4_p =  csa_add_neg10(csa_s, csa_c, k_th4_pos);
-    lt_th4_n = !csa_add_neg10(csa_s, csa_c, k_th4_neg);
+    lt_th_p  =  csa_add_neg10(csa_s, csa_c, rmw_k_th_p_q);
+    lt_th_n  = !csa_add_neg10(csa_s, csa_c, rmw_k_th_n_q);
+    lt_th2_p =  csa_add_neg10(csa_s, csa_c, rmw_k_th2_p_q);
+    lt_th2_n = !csa_add_neg10(csa_s, csa_c, rmw_k_th2_n_q);
+    lt_th4_p =  csa_add_neg10(csa_s, csa_c, rmw_k_th4_p_q);
+    lt_th4_n = !csa_add_neg10(csa_s, csa_c, rmw_k_th4_n_q);
 
     lt_th  = sc_pred ? lt_th_p  : lt_th_n;
     lt_th2 = sc_pred ? lt_th2_p : lt_th2_n;
@@ -395,12 +514,26 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
       end
     end
 
-    // Step 3: Latch stage (SRAM Q -> 50b pure-FF rmw_cmp_wt_q ONLY!)
+    // Step 3: Latch stage (SRAM Q -> 50b pure-FF rmw_cmp_wt_q + precomputed RMW thresholds!)
+    rmw_cmp_pupd_d = rmw_cmp_pupd_q;
+    rmw_k_th_p_d   = rmw_k_th_p_q;
+    rmw_k_th_n_d   = rmw_k_th_n_q;
+    rmw_k_th2_p_d  = rmw_k_th2_p_q;
+    rmw_k_th2_n_d  = rmw_k_th2_n_q;
+    rmw_k_th4_p_d  = rmw_k_th4_p_q;
+    rmw_k_th4_n_d  = rmw_k_th4_n_q;
     if (rmw_rd_v_q) begin
-      cmp_v_nxt   = 1'b1;
-      cmp_req_nxt = rmw_rd_req_q;
-      cmp_wt_nxt  = rd_wt_mux;
-      rd_v_nxt    = 1'b0;
+      cmp_v_nxt      = 1'b1;
+      cmp_req_nxt    = rmw_rd_req_q;
+      cmp_wt_nxt     = rd_wt_mux;
+      rmw_cmp_pupd_d = rd_pupd_val;
+      rmw_k_th_p_d   = rd_k_th_p;
+      rmw_k_th_n_d   = rd_k_th_n;
+      rmw_k_th2_p_d  = rd_k_th2_p;
+      rmw_k_th2_n_d  = rd_k_th2_n;
+      rmw_k_th4_p_d  = rd_k_th4_p;
+      rmw_k_th4_n_d  = rd_k_th4_n;
+      rd_v_nxt       = 1'b0;
     end
 
     // Step 4: Pure-FF Compute stage latches next rmw_wb_q (strict 1-hot: rmw_wb_v_q guaranteed 0!)
@@ -524,7 +657,7 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
     .sram_cfg(sram_cfg)
   );
 
-  // ---- S1 Stage: Level-1 3:2 CSA + 16x 3-bias pre-sums + S1->S2 pupd_th bypass latch ----
+  // ---- S1 Stage: Level-1 3:2 CSA + 16x 3-bias pre-sums + parallel S1->S2 neg_th bypass latch ----
   logic [31:0] s1_w;
   logic [6:0]  s1_iupd;
   assign s1_w    = 32'(s1_base >> SLOT_SHIFT);
@@ -533,11 +666,37 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
   always_comb begin
     logic signed [3:0][4:0] b0, b1, b2;
     logic [5:0][19:0]       s1_feat_col;
+    logic signed [6:0]      s1_pupd_cur;
+    logic                   s1_wp_match, upd_hi_inc_chg, upd_hi_dec_chg;
+    logic [7:0]             upd_hi_alt;
+    sc_neg_th_t             s1_th_keep, s1_th_alt_nm, s1_th_inc_nm, s1_th_dec_nm, s1_th_inc_m, s1_th_dec_m;
+    sc_neg_th_t             s1_th_inc, s1_th_dec, s2_neg_th_d;
 
-    // True 1-entry S1->S2 bypass for pupd_th_q[s1_iupd] -> pure FF s2_pupd_th_q (0 128-entry mux after RMW CSA!)
-    s2_pupd_th_d = (rmw_cmp_v_q && wp_do_tbl && (wp_iupd == s1_iupd))
-                   ? (wp_sc_wrong ? pupd_inc_ff : pupd_dec_ff)
-                   : pupd_th_q[s1_iupd];
+    // Structured 16x8 balanced MUX for pupd_th_q[s1_iupd] (low fanout on s1_iupd!)
+    begin
+      logic signed [7:0][6:0] pupd_g8;
+      for (int g = 0; g < 8; g++) begin
+        pupd_g8[g] = pupd_th_q[{3'(g), s1_iupd[3:0]}];
+      end
+      s1_pupd_cur = pupd_g8[s1_iupd[6:4]];
+    end
+    s1_wp_match    = (wp_iupd == s1_iupd);
+    // upd_th_q[2:0] cannot be both 3'b111 and 3'b000, so non-match only needs 2 calc_neg_th calls (keep + alt)!
+    upd_hi_inc_chg = (upd_th_q[2:0] == 3'b111) && (upd_th_q < 11'd2047);
+    upd_hi_dec_chg = (upd_th_q[2:0] == 3'b000) && (upd_th_q > 11'd0);
+    upd_hi_alt     = upd_hi_inc_chg ? upd_th_inc_ff[10:3] : upd_th_dec_ff[10:3];
+    s1_th_keep     = calc_neg_th(upd_th_q[10:3],      s1_pupd_cur);
+    s1_th_alt_nm   = calc_neg_th(upd_hi_alt,          s1_pupd_cur);
+    s1_th_inc_nm   = upd_hi_inc_chg ? s1_th_alt_nm : s1_th_keep;
+    s1_th_dec_nm   = upd_hi_dec_chg ? s1_th_alt_nm : s1_th_keep;
+    s1_th_inc_m    = calc_neg_th(upd_th_inc_ff[10:3], pupd_inc_ff);
+    s1_th_dec_m    = calc_neg_th(upd_th_dec_ff[10:3], pupd_dec_ff);
+    s1_th_inc      = s1_wp_match ? s1_th_inc_m : s1_th_inc_nm;
+    s1_th_dec      = s1_wp_match ? s1_th_dec_m : s1_th_dec_nm;
+    s2_neg_th_d    = (wp_do_cmp && wp_do_tbl) ? (wp_sc_wrong ? s1_th_inc : s1_th_dec) : s1_th_keep;
+    s2_neg_th_h_d  = s2_neg_th_d.neg_h;
+    s2_neg_th_hi_d = second_h_d[6] ? {1'b1, s2_neg_th_d.neg_4h} : s2_neg_th_d.neg_2h;
+    s2_neg_th4_h_d = s2_neg_th_d.neg_4h;
 
     for (int f = 0; f < 6; f++)
       s1_feat_col[f] = s1_col_q[f] ? feat_rdata[f][39:20] : feat_rdata[f][19:0];
@@ -593,23 +752,32 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
       s2_q1a_q     <= '0;
       s2_p1b_q     <= '0;
       s2_q1b_q     <= '0;
-      s2_bw_q      <= '0;
-      s2_b7_q      <= '0;
-      s2_pupd_th_q <= '0;
-      upd_th_q     <= 11'd128; // 16 << 3
-      pupd_th_q    <= '0;
-      first_h_q    <= '0;
-      second_h_q   <= '0;
-      rmw_q        <= '0;
-      rmw_h_q      <= '0;
-      rmw_n_q      <= '0;
-      rmw_rd_v_q    <= 1'b0;
-      rmw_rd_req_q  <= '0;
-      rmw_cmp_v_q   <= 1'b0;
-      rmw_cmp_req_q <= '0;
-      rmw_cmp_wt_q  <= '0;
-      rmw_wb_v_q    <= 1'b0;
-      rmw_wb_q      <= '0;
+      s2_bw_q        <= '0;
+      s2_b7_q        <= '0;
+      s2_neg_th_h_q  <= SC_NEG_TH_INIT.neg_h;
+      s2_neg_th_hi_q <= SC_NEG_TH_INIT.neg_2h;
+      s2_neg_th4_h_q <= SC_NEG_TH_INIT.neg_4h;
+      upd_th_q       <= 11'd128; // 16 << 3
+      pupd_th_q      <= '0;
+      first_h_q      <= '0;
+      second_h_q     <= '0;
+      rmw_q          <= '0;
+      rmw_h_q        <= '0;
+      rmw_n_q        <= '0;
+      rmw_rd_v_q     <= 1'b0;
+      rmw_rd_req_q   <= '0;
+      rmw_cmp_v_q    <= 1'b0;
+      rmw_cmp_req_q  <= '0;
+      rmw_cmp_wt_q   <= '0;
+      rmw_cmp_pupd_q <= '0;
+      rmw_k_th_p_q   <= '0;
+      rmw_k_th_n_q   <= '0;
+      rmw_k_th2_p_q  <= '0;
+      rmw_k_th2_n_q  <= '0;
+      rmw_k_th4_p_q  <= '0;
+      rmw_k_th4_n_q  <= '0;
+      rmw_wb_v_q     <= 1'b0;
+      rmw_wb_q       <= '0;
     end else begin
       s1_rd_v_q <= s0_late_rd;
       if (s0_late_rd) begin
@@ -625,38 +793,53 @@ module bpu_sc import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*;
         s2_bw_q <= s1_bw_d;
         s2_b7_q <= s1_b7_d;
       end
-      s2_pupd_th_q <= s2_pupd_th_d;
-      upd_th_q     <= upd_th_d;
-      pupd_th_q    <= pupd_th_d;
-      first_h_q    <= first_h_d;
-      second_h_q   <= second_h_d;
-      rmw_q        <= rmw_q_d;
-      rmw_h_q      <= rmw_h_d;
-      rmw_n_q      <= rmw_n_d;
-      rmw_rd_v_q    <= rmw_rd_v_d;
-      rmw_rd_req_q  <= rmw_rd_req_d;
-      rmw_cmp_v_q   <= rmw_cmp_v_d;
-      rmw_cmp_req_q <= rmw_cmp_req_d;
-      rmw_cmp_wt_q  <= rmw_cmp_wt_d;
-      rmw_wb_v_q    <= rmw_wb_v_d;
-      rmw_wb_q      <= rmw_wb_d;
+      s2_neg_th_h_q  <= s2_neg_th_h_d;
+      s2_neg_th_hi_q <= s2_neg_th_hi_d;
+      s2_neg_th4_h_q <= s2_neg_th4_h_d;
+      upd_th_q       <= upd_th_d;
+      pupd_th_q      <= pupd_th_d;
+      first_h_q      <= first_h_d;
+      second_h_q     <= second_h_d;
+      rmw_q          <= rmw_q_d;
+      rmw_h_q        <= rmw_h_d;
+      rmw_n_q        <= rmw_n_d;
+      rmw_rd_v_q     <= rmw_rd_v_d;
+      rmw_rd_req_q   <= rmw_rd_req_d;
+      rmw_cmp_v_q    <= rmw_cmp_v_d;
+      rmw_cmp_req_q  <= rmw_cmp_req_d;
+      rmw_cmp_wt_q   <= rmw_cmp_wt_d;
+      rmw_cmp_pupd_q <= rmw_cmp_pupd_d;
+      rmw_k_th_p_q   <= rmw_k_th_p_d;
+      rmw_k_th_n_q   <= rmw_k_th_n_d;
+      rmw_k_th2_p_q  <= rmw_k_th2_p_d;
+      rmw_k_th2_n_q  <= rmw_k_th2_n_d;
+      rmw_k_th4_p_q  <= rmw_k_th4_p_d;
+      rmw_k_th4_n_q  <= rmw_k_th4_n_d;
+      rmw_wb_v_q     <= rmw_wb_v_d;
+      rmw_wb_q       <= rmw_wb_d;
     end
   end
 
   // ---- S2 pure-FF threshold & partial-sum outputs ----
-  assign s2_sc_pre_o       = s2_pre_c;
-  assign s2_upd_th_hi_o    = upd_th_q[10:3];
-  assign s2_pupd_th_o      = s2_pupd_th_q;
-  assign s2_first_h_neg_o  = first_h_q[6];
-  assign s2_second_h_neg_o = second_h_q[6];
+  assign s2_sc_pre_o      = s2_pre_c;
+  assign s2_neg_th_h_o    = s2_neg_th_h_q;
+  assign s2_neg_th_hi_o   = s2_neg_th_hi_q;
+  assign s2_neg_th4_h_o   = s2_neg_th4_h_q;
+  assign s2_first_h_neg_o = first_h_q[6];
 
 `ifndef SYNTHESIS
   logic [31:0] dbg_s2_w;
   logic [6:0]  dbg_s2_iupd;
+  sc_neg_th_t  dbg_s2_exp;
   assign dbg_s2_w    = 32'(s2_base >> SLOT_SHIFT);
   assign dbg_s2_iupd = 7'(dbg_s2_w ^ (dbg_s2_w >> 2));
+  assign dbg_s2_exp  = calc_neg_th(upd_th_q[10:3], pupd_th_q[dbg_s2_iupd]);
   assert property (@(posedge clk) disable iff (!rst_n)
-    s2_cs_v_q |-> (s2_pupd_th_q === pupd_th_q[dbg_s2_iupd]));
+    s2_cs_v_q |-> ((s2_neg_th_h_q  === dbg_s2_exp.neg_h) &&
+                   (s2_neg_th4_h_q === dbg_s2_exp.neg_4h) &&
+                   (s2_neg_th_hi_q === (second_h_q[6] ? {1'b1, dbg_s2_exp.neg_4h} : dbg_s2_exp.neg_2h))));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    rmw_cmp_v_q |-> (rmw_cmp_pupd_q === pupd_th_q[wp_iupd]));
   assert property (@(posedge clk) disable iff (!rst_n)
     ({1'b0, rmw_rd_v_q} + {1'b0, rmw_cmp_v_q} + {1'b0, rmw_wb_v_q}) <= 2'd1);
   assert property (@(posedge clk) disable iff (!rst_n) !(s0_late_rd && (sram_do_wr || sram_do_rmw_rd)));

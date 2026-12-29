@@ -566,11 +566,13 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   pred_t                g0, fin;
   logic [HSYM_W-1:0]    g0_r_fold;
   sc_blk_hist_t         s0_blk_hist, s2_blk_hist;
+  logic                 s0_imli_bwd_nt, s0_imli_bwd_tk, s2_imli_bwd_nt, s2_imli_bwd_tk;
   bt_s2_pre_t           s2_bt_pre;
   sc_s2_pre_t           s2_sc_pre;
-  logic [7:0]           s2_sc_upd_th_hi;
-  logic signed [6:0]    s2_sc_pupd_th;
-  logic                 s2_sc_first_h_neg, s2_sc_second_h_neg;
+  logic [7:0]           s2_sc_neg_th_h;
+  logic [6:0]           s2_sc_neg_th_hi;
+  logic [5:0]           s2_sc_neg_th4_h;
+  logic                 s2_sc_first_h_neg;
   lp_s2_slot_out_t      s2_lp [FTB_SLOTS];
 
   // Decoded S2 slot wires shared between bpu_eval, u_loop, and u_s2_late
@@ -631,7 +633,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s1_valid(r0_q.valid && !refetch), .s1_base(r0_full.base), .s1_bt_fh(r0_q.ck.bt_fh),
     .s2_base(r1_full.base),
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent,
-    .s2_bt_pre, .s2_sc_pre, .s2_sc_upd_th_hi, .s2_sc_pupd_th, .s2_sc_first_h_neg, .s2_sc_second_h_neg,
+    .s2_bt_pre, .s2_sc_pre, .s2_sc_neg_th_h, .s2_sc_neg_th_hi, .s2_sc_neg_th4_h,
+    .s2_sc_first_h_neg,
     .s2_lp_cond_v, .s2_lp_off(s2_slot_off), .s2_lp_carried(s2_ftb_ent.pay.carried), .s2_lp_o(s2_lp),
     .s3_loop_upd_v(r_s3_q.valid), .s3_loop_upd(r_s3_q.lp_upd),
     .ff_en, .ff_ah_cold, .ff_pref_off, .ff_base, .ff_ent, .aftb_enq_i(aftb_ff_enq),
@@ -653,9 +656,10 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .ftb0_hit, .ftb0_pay, .ftb0_pre, .far_hi, .ah_use_alt,
     .r1_q(r1_full), .r1_ah_meta_q, .self0_v_q, .self0_raw_q,
     .s2_ftb_hit, .s2_ftb_way, .s2_ftb_ent, .blk_seq_q(s2_rec_id),
-    .ah_src_v, .ah_hit, .s0_ah_dir_itt, .g0, .g0_r_fold, .s0_blk_hist, .s0_ah_meta,
+    .ah_src_v, .ah_hit, .s0_ah_dir_itt, .g0, .g0_r_fold, .s0_blk_hist,
+    .s0_imli_bwd_nt, .s0_imli_bwd_tk, .s0_ah_meta,
     .s0_aftb_hit, .s0_aftb_used, .s0_aat_used, .s0_aftb_way, .s0_aftb_inv_v, .s0_aftb_inv_way,
-    .fin, .fin_diff, .s2_blk_hist, .s2_ah_self0, .s2_ftb1_meta, .s2_ah_meta,
+    .fin, .fin_diff, .s2_blk_hist, .s2_imli_bwd_nt, .s2_imli_bwd_tk, .s2_ah_self0, .s2_ftb1_meta, .s2_ah_meta,
     .s2_bnd_o(s2_bnd), .s2_nslots_o(s2_nslots), .s2_in_rng_o(s2_in_rng), .s2_win_o(s2_win),
     .s2_slot_off_o(s2_slot_off), .s2_slot_ty_o(s2_slot_ty), .s2_slot_next_o(s2_slot_next),
     .s2_slot_hbits_o(s2_slot_hbits), .s2_slot3_ras_op_o(s2_slot3_ras_op),
@@ -695,8 +699,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_slot_off, .s2_slot_ty, .s2_slot_next, .s2_slot_hbits,
     .s2_slot3_ras_op, .s2_slot3_ras_val, .s2_slot3_rvc, .s2_slot_is_bwd,
     .s2_bt_pre, .s2_sc_pre,
-    .s2_upd_th_hi(s2_sc_upd_th_hi), .s2_pupd_th(s2_sc_pupd_th),
-    .s2_first_h_neg(s2_sc_first_h_neg), .s2_second_h_neg(s2_sc_second_h_neg),
+    .s2_neg_th_h(s2_sc_neg_th_h), .s2_neg_th_hi(s2_sc_neg_th_hi), .s2_neg_th4_h(s2_sc_neg_th4_h),
+    .s2_first_h_neg(s2_sc_first_h_neg),
     .s2_lp,
     .r_s3_d
   );
@@ -764,10 +768,11 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .pd_sc_ck(pd_ck.sc), .rf_sc_ck(rf_eff_ck.sc), .rf_rec_base(rf_sram_rc.base),
     .rf_type, .rf_pc, .rf_is_rvc, .refetch_address,
     .ovr, .sc_ovr(sc_patch), .issue, .rf_s0_go, .s0_base(pc_q), .s0_blk_hist,
+    .s0_imli_bwd_nt, .s0_imli_bwd_tk,
     .rf_s0_blk_hist_ck(hist_rf_ck), .rf_s0_blk_hist_ar(hist_rf_ar),
     .r0_valid(r0_q.valid), .r0_base(r0_full.base), .r0_s0_blk_lht(r0_q.s0_blk_lht),
     .r1_valid(r1_q.valid), .r1_base(r1_full.base), .r1_s0_blk_lht(r1_q.s0_blk_lht),
-    .r1_sc_ck(r1_q.ck.sc), .s2_blk_hist,
+    .r1_sc_ck(r1_q.ck.sc), .s2_blk_hist, .s2_imli_bwd_nt, .s2_imli_bwd_tk,
     .s3_base(r_s3_q.blk.base), .s3_s0_blk_lht(r_s3_q.blk.s0_blk_lht),
     .s3_sc_ck(r_s3_q.blk.ck.sc), .s3_blk_hist(r_s3_q.s3_blk_hist),
     .train_valid, .train_pc, .train_br_type, .train_actual_dir, .train_target,
