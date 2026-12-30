@@ -262,14 +262,24 @@ PY
   done
 
   # Auto-resolve transitive SV packages in topological order (skip packages explicitly listed in raw_files)
+  local pkg_out pkg_rc=0
+  pkg_out=$(python3 "$RTL_ROOT/scripts/list_sv_files.py" --pkgs "$RTL_ROOT" "${src_list[@]}" 2>&1) || pkg_rc=$?
+  if [ "$pkg_rc" -ne 0 ]; then
+    t1=$(date +%s%3N)
+    printf '%s\n' "$pkg_out" > "$work/pkg.err"
+    echo "FAIL|${mode}|${grp}|${eng}|$((t1 - t0))|PKG_RESOLVE_ERROR" > "$OUT_DIR/res/${name}.res"
+    return 1
+  fi
   local pkg_list=()
-  while IFS= read -r pf; do
-    [ -n "$pf" ] || continue
-    case " $raw_files " in
-      *" $pf "*) continue ;;
-    esac
-    pkg_list+=("$RTL_ROOT/$pf")
-  done < <(python3 "$RTL_ROOT/scripts/list_sv_files.py" --pkgs "$RTL_ROOT" "${src_list[@]}")
+  if [ -n "$pkg_out" ]; then
+    while IFS= read -r pf; do
+      [ -n "$pf" ] || continue
+      case " $raw_files " in
+        *" $pf "*) continue ;;
+      esac
+      pkg_list+=("$RTL_ROOT/$pf")
+    done <<< "$pkg_out"
+  fi
 
   local all_files=()
   for f in "${pkg_list[@]+"${pkg_list[@]}"}" "${src_list[@]}"; do
@@ -463,6 +473,11 @@ with open(out_path, "w", encoding="utf-8") as fh:
     for _, fields in jobs:
         fh.write("@@@".join(fields) + "\n")
 PY
+JOB_GEN_RC=$?
+if [ "$JOB_GEN_RC" -ne 0 ]; then
+  echo "ERROR: failed to build CEC job list (rc=$JOB_GEN_RC)." >&2
+  exit "$JOB_GEN_RC"
+fi
 
 N_JOBS=$(wc -l < "$JOB_FILE")
 if [ "$N_JOBS" -eq 0 ]; then
@@ -492,6 +507,11 @@ def run_one(fields):
 with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
     list(ex.map(run_one, jobs))
 PY
+EXEC_RC=$?
+if [ "$EXEC_RC" -ne 0 ]; then
+  echo "ERROR: CEC parallel executor failed (rc=$EXEC_RC)." >&2
+  exit "$EXEC_RC"
+fi
 
 WALL_T1=$(date +%s)
 WALL_S=$((WALL_T1 - WALL_T0))

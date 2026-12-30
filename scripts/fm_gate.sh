@@ -10,10 +10,16 @@
 #     TB_THREADS     threads per core_tb instance (default: auto-detected from Vsoc_top.mk next to core_tb, else 1)
 #     TB_LONG        optional high-thread core_tb binary used for long programs (ref >= LONG_THRESH, default 100000)
 #     REF_CYCLES     reference table (default: scripts/ref_cycles.txt; automatically sorted longest-first for LPT scheduling)
+#     CHECK_CYCLES=1 fail if any PASS program's cycle count differs from REF_CYCLES
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd); . "$ROOT/scripts/env.sh"
 TB=$1; OUT=$2; mkdir -p "$OUT"
-{ ls "$TTG_PROGS"/tests/*/*.bin "$ROOT"/programs/directed/*.bin; echo "$TTG_BIG/dhrystone.bin"; echo "$TTG_BIG/coremark.bin"; } > "$OUT/progs.txt"
+[ -x "$TB" ] || { echo "ERROR: fm_gate: core_tb not executable: $TB" >&2; exit 2; }
+TB_LONG=${TB_LONG:-}
+[ -z "$TB_LONG" ] || [ -x "$TB_LONG" ] || { echo "ERROR: fm_gate: TB_LONG not executable: $TB_LONG" >&2; exit 2; }
+REF_FILE="${REF_CYCLES:-$ROOT/scripts/ref_cycles.txt}"
+[ -f "$REF_FILE" ] || { echo "ERROR: fm_gate: ref_cycles file not found: $REF_FILE" >&2; exit 2; }
+{ ls "$TTG_PROGS"/tests/*/*.bin "$ROOT"/programs/directed/*.bin 2>/dev/null || true; echo "$TTG_BIG/dhrystone.bin"; echo "$TTG_BIG/coremark.bin"; } > "$OUT/progs.txt"
 
 # Auto-detect compiled Verilator thread count from Vsoc_top.cpp next to core_tb
 TB_CPP="$(dirname "$TB")/Vsoc_top.cpp"
@@ -103,32 +109,31 @@ fi
 
 # Sort jobs longest-first (LPT scheduling) so long tails (pf-stress, timer-mmio, memory-stress-small, coremark, itt-dispatch) start at t=0
 JOBLIST="$OUT/.jobs_lpt.txt"
-grep -v '^#' "${REF_CYCLES:-$ROOT/scripts/ref_cycles.txt}" | grep . | sort -k1,1nr > "$JOBLIST"
+grep -v '^#' "$REF_FILE" | grep . | sort -k1,1nr > "$JOBLIST"
 
-TB_LONG=${TB_LONG:-}
 LONG_THRESH=${LONG_THRESH:-100000}
 
 run_one() {
   local ref=$1 rel=$2 pin=$3
-  local n p bin cmd
+  local n p bin sim_rc=0
   n=$(basename "$rel" .bin)
   p=$(grep -F "/$rel" "$OUT/progs.txt" | head -1); [ -n "$p" ] || { echo "SKIP $n"; return; }
   bin="$TB"
   if [ -n "$TB_LONG" ] && [ "$ref" -ge "$LONG_THRESH" ]; then bin="$TB_LONG"; fi
   if [ -n "$pin" ]; then
-    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" taskset -c "$pin" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1
+    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" taskset -c "$pin" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1 || sim_rc=$?
   else
-    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1
+    SOC_TB_FM=1 SOC_TB_COV_OUT="$OUT/$n.cov.dat" perl -e 'alarm 5400; exec @ARGV' "$bin" "$p" $((ref * 3 + 20000)) > "$OUT/$n.log" 2>&1 || sim_rc=$?
   fi
   local l fm sva cyc
   l=$(grep -a "sim-time" "$OUT/$n.log" | head -1)
   fm=$(grep -aE "^\[FM\].*(rtl=|rejects)" "$OUT/$n.log" | wc -l | tr -d " ")
   sva=$(grep -aE "%Error|Assertion failed|\[SVA_" "$OUT/$n.log" | wc -l | tr -d " ")
   cyc=$(echo "$l" | sed -n 's/.*= \([0-9]*\), committed= \([0-9]*\).*/\1 \2/p')
-  if [ -n "$cyc" ] && [ "$fm" = 0 ] && [ "$sva" = 0 ] && ! echo "$l" | grep -q "NO EBREAK"; then
+  if [ "$sim_rc" -eq 0 ] && [ -n "$cyc" ] && [ "$fm" = 0 ] && [ "$sva" = 0 ] && ! echo "$l" | grep -q "NO EBREAK"; then
     echo "PASS $n $cyc ref=$ref"
   else
-    echo "FAIL $n fm=$fm sva=$sva $l"
+    echo "FAIL $n rc=$sim_rc fm=$fm sva=$sva $l"
   fi
 }
 
@@ -137,6 +142,10 @@ QUEUE_LOCK="$OUT/.q.lock"
 QUEUE_IDX="$OUT/.q.idx"
 echo 1 > "$QUEUE_IDX"
 TOTAL_JOBS=$(wc -l < "$JOBLIST" | tr -d ' ')
+if [ "$TOTAL_JOBS" -eq 0 ]; then
+  echo "ERROR: fm_gate: empty joblist from $REF_FILE" >&2
+  exit 1
+fi
 RES_DIR="$OUT/.res"; rm -rf "$RES_DIR"; mkdir -p "$RES_DIR"
 
 worker() {
@@ -233,10 +242,22 @@ if [ "$ACTUAL_JOBS" -ne "$TOTAL_JOBS" ] || [ "$DIFF_RC" -ne 0 ]; then
 fi
 rm -f "$JOBLIST" "$EXPECTED_SET" "$ACTUAL_SET" "$OUT/.completeness.diff"
 
-echo "== $(basename "$OUT"): PASS $(grep -c '^PASS' "$OUT/summary.txt")  FAIL $(grep -c '^FAIL' "$OUT/summary.txt")  SKIP $(grep -c '^SKIP' "$OUT/summary.txt")"
-awk '$1=="PASS" { split($5, r, "="); if ($3 != r[2]) d++ } END { print "cycles different from ref_cycles.txt: " d+0 }' "$OUT/summary.txt"
+PASS_N=$(grep -c '^PASS ' "$OUT/summary.txt" || true)
+FAIL_N=$(grep -c '^FAIL ' "$OUT/summary.txt" || true)
+SKIP_N=$(grep -c '^SKIP ' "$OUT/summary.txt" || true)
+echo "== $(basename "$OUT"): PASS $PASS_N  FAIL $FAIL_N  SKIP $SKIP_N"
+CYC_DIFF=$(awk '$1=="PASS" { split($5, r, "="); if ($3 != r[2]) d++ } END { print d+0 }' "$OUT/summary.txt")
+echo "cycles different from ref_cycles.txt: $CYC_DIFF"
 
 if [ "$WORKER_RC" -ne 0 ] || [ "$COMPLETE_RC" -ne 0 ]; then
   echo "ERROR: fm_gate aborted due to worker/queue failure (worker_rc=$WORKER_RC completeness_rc=$COMPLETE_RC)" >&2
+  exit 1
+fi
+if [ "$FAIL_N" -ne 0 ] || [ "$SKIP_N" -ne 0 ] || [ "$PASS_N" -ne "$TOTAL_JOBS" ]; then
+  echo "ERROR: fm_gate FAILED (pass=$PASS_N fail=$FAIL_N skip=$SKIP_N expected=$TOTAL_JOBS)" >&2
+  exit 1
+fi
+if [ "${CHECK_CYCLES:-0}" = 1 ] && [ "$CYC_DIFF" -ne 0 ]; then
+  echo "ERROR: fm_gate FAILED: $CYC_DIFF program(s) differ from ref_cycles (CHECK_CYCLES=1)" >&2
   exit 1
 fi
