@@ -63,22 +63,6 @@ module bpu_sc_hist import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pk
     return nxt;
   endfunction
 
-  // Zero-carry 3:2 CSA check: (a + (is_rvc ? 2 : 4)) != b  <=>  (a + c + ~b) != '1
-  function automatic logic neq_add_2_4(
-    input logic [XLEN_BITS-1:0] a,
-    input logic [XLEN_BITS-1:0] b,
-    input logic                 is_rvc
-  );
-    logic [XLEN_BITS-1:0] c, nb, s, k;
-    c  = is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4);
-    nb = ~b;
-    s  = a ^ c ^ nb;
-    k  = {((a[XLEN_BITS-2:0] & c[XLEN_BITS-2:0]) |
-           (c[XLEN_BITS-2:0] & nb[XLEN_BITS-2:0]) |
-           (a[XLEN_BITS-2:0] & nb[XLEN_BITS-2:0])), 1'b0};
-    return !(&(s ^ k));
-  endfunction
-
   // Zero-XNOR radix-4 prefix-tree 64-bit unsigned '<' comparator (g = ~a & b, p = ~a | b; 12 lv / 0.52 ns!)
   function automatic logic lt_u64(
     input logic [XLEN_BITS-1:0] a,

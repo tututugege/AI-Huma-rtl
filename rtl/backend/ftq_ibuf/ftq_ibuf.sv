@@ -145,13 +145,43 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     end
   end
 
-  logic [31:0] dis_pc     [DECODE_WIDTH];
-  logic        dis_is_rvc [DECODE_WIDTH];
+  logic [31:0] dis_pc [DECODE_WIDTH];
   always_comb begin
     for (int p = 0; p < DECODE_WIDTH; p++) begin
-      ftq_dis_resp_is_rvc[p] = dis_is_rvc[p];
+      // dis_is_rvc is unused since EXP-092 single-uop JAL/JALR; tie 0 at top boundary.
+      ftq_dis_resp_is_rvc[p] = 1'b0;
       ftq_dis_resp_pc[p]     = dis_pc[p];
     end
+  end
+
+  // P1-7: compute clamped S0 one-hot write masks once and share across ftq_pc and ftq_bpu
+  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
+  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
+  logic [3:0]               s0_eff_en;
+  assign oh_bpu_m[0] = bpu_ptr_oh;
+  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
+  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
+  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
+  always_comb begin
+    bpu_m[0] = bpu_ptr;
+    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
+    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
+    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
+
+    s0_d_oh[0]  = s0_allow ? oh_bpu_m[0] : '0;
+    s0_d_oh[1]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
+    s0_d_oh[2]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
+    s0_d_oh[3]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
+                            : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
+
+    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
+    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
+                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
+    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
+                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
+    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
   end
   // wait-table index of a load (memory-dependence prediction): two folded PC fields above the slot offset
   for (genvar p = 0; p < DECODE_WIDTH; p++) begin : g_dis_pc
@@ -210,7 +240,7 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .recover_idx    (br_redirect_ftq_idx),
     .s0_wr_en       (s0_wr_eff),
     .s0_idx         (s0_wr_idx),
-    .bpu_ptr, .bpu_ptr_oh, .ifu_cnt_sat, .s0_allow, .s0_raw_sel,
+    .s0_d_oh, .bpu_m, .s0_eff_en, .s0_allow, .s0_raw_sel,
     .s0_addr        (fe2ftq_s0.addr),
     .s2_wr_en       (s2_wr_eff),
     .sc_patch_en    (sc_patch_eff),
@@ -248,12 +278,12 @@ module ftq_ibuf import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; import front_pkg:
     .cm_pc(ftq_commit_info_resp_pc),
 `endif
     .dis_idx(ftq_dis_req_ftq_idx), .dis_off(ftq_dis_req_ftq_offset),
-    .dis_pc(dis_pc), .dis_is_rvc(dis_is_rvc)
+    .dis_pc(dis_pc)
   );
 
   ftq_bpu u_bpu (
     .clk,
-    .bpu_ptr, .bpu_ptr_oh, .ifu_cnt_sat, .s0_allow, .s0_raw_sel,
+    .s0_d_oh, .bpu_m, .s0_eff_en, .s0_raw_sel,
     .s2_wr_en        (s2_wr_eff),
     .s2_idx          (s2_ptr),
     .s2_blk_id       (fe2ftq_s2.blk_id),

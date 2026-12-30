@@ -110,6 +110,9 @@ module bpu_pdq import ttg_cfg_pkg::*; import ttg_sram_pkg::*; import bpu_stage_p
   end
 
 `ifndef SYNTHESIS
+  if (ENT_W > 320) begin : g_pdq_bits_err
+    $error("bpu_pdq: pdq_ent_t width %0d exceeds 320b (5 x 2prf_64x64_wm budget)", ENT_W);
+  end
   assert property (@(posedge clk) disable iff (!rst_n)
     !(sram_re && sram_we && (rd_q == wr_q)))
     else $error("[bpu_pdq W10-A4] illegal same-addr R/W collision rd=%0d wr=%0d cnt=%0d", rd_q, wr_q, cnt_q);

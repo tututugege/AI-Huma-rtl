@@ -4,11 +4,10 @@
 module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   import bpu_types_pkg::FTB_BLK_ID_W; (
   input  logic                          clk,
-  // S0 allocate write port (Wave 7.5 W7.5-C: pure-FF bpu_ptr_oh + ifu_cnt_sat clamping at t=0 + 1-gate s0_raw_sel)
-  input  logic [FTQ_IDX_WIDTH-1:0]      bpu_ptr,
-  input  logic [FTQ_SIZE-1:0]           bpu_ptr_oh,
-  input  logic [1:0]                    ifu_cnt_sat,
-  input  logic                          s0_allow,
+  // S0 allocate write port (P1-7: pre-computed clamped s0_d_oh / bpu_m / s0_eff_en shared with ftq_pc)
+  input  logic [FTQ_SIZE-1:0]           s0_d_oh [4],
+  input  logic [FTQ_IDX_WIDTH-1:0]      bpu_m   [4],
+  input  logic [3:0]                    s0_eff_en,
   input  logic [3:0]                    s0_raw_sel,
   // S2 write port (at s2_idx) & S3 can_skip_mask write port (at s2_idx - 1)
   input  logic                          s2_wr_en,
@@ -65,15 +64,15 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
   logic [FTQ_OFFSET_WIDTH-1:0]      end_off_q         [FTQ_SIZE];
   logic [FTQ_SIZE-1:0]              end_taken_q;
 
-  // Helper: slot PC from (pc0, carry, off)
-  function automatic logic [XLEN_BITS-1:0] slot_pc_of(
-    input logic [XLEN_BITS-1:0]        pc0,
-    input logic                        carry,
-    input logic [FTQ_OFFSET_WIDTH-1:0] off
+  // P1-7: shared 58b hi_p1 + 6b low-add helper (collapses chained 64b adders for tr_pc/tr_next/e_pc/e_next)
+  function automatic logic [XLEN_BITS-1:0] add_delta6_pc(
+    input logic [XLEN_BITS-1:0] pc0,
+    input logic [XLEN_BITS-7:0] hi6_p1,
+    input logic [5:0]           delta6
   );
-    logic [4:0] step;
-    step = (off == '0) ? 5'd0 : ({1'b0, off} + {4'b0, carry});
-    return pc0 + (XLEN_BITS'(step) << SLOT_SHIFT);
+    logic [6:0] lo7;
+    lo7 = {1'b0, pc0[5:0]} + {1'b0, delta6};
+    return {lo7[6] ? hi6_p1 : pc0[XLEN_BITS-1:6], lo7[5:0]};
   endfunction
 
   // Helper: 8-bit PC-only linear PHR history footprint (exact match to bpu_stage_pkg::hsym_of / bpuf::hist_sym)
@@ -120,7 +119,11 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     logic [FETCH_WIDTH*KIND_W-1:0]  tr_kind_v;
     logic [KIND_W-1:0]              tr_ty, e_ty;
     logic                           tr_act_dir, tr_rvc, e_taken, e_rvc;
-    logic [XLEN_BITS-1:0]           tr_pc, e_pc;
+    logic [XLEN_BITS-7:0]           tr_hi6_p1;
+    logic [4:0]                     tr_step, e_step;
+    logic [5:0]                     tr_d6, tr_nxt_d6, e_d6, e_nxt_d6, e_lo6;
+    logic [15:0]                    e_pc_hsym;
+    logic [XLEN_BITS-1:0]           tr_pc, tr_pc_next, e_pc_next;
 
     tr_off = '0;
     for (int i = 0; i < BACKEND_FETCH_WIDTH; i++) begin
@@ -133,8 +136,13 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     e_taken    = end_taken_q[train_idx];
     e_ty       = tr_kind_v[e_off * KIND_W +: KIND_W];
 
-    tr_pc      = slot_pc_of(train_pc0, train_carry, tr_off);
+    tr_hi6_p1  = train_pc0[XLEN_BITS-1:6] + (XLEN_BITS - 6)'(1);
     tr_rvc     = train_is_rvc[tr_off];
+    tr_step    = (tr_off == '0) ? 5'd0 : ({1'b0, tr_off} + {4'b0, train_carry});
+    tr_d6      = {tr_step, 1'b0};
+    tr_nxt_d6  = tr_d6 + (tr_rvc ? 6'd2 : 6'd4);
+    tr_pc      = add_delta6_pc(train_pc0, tr_hi6_p1, tr_d6);
+    tr_pc_next = add_delta6_pc(train_pc0, tr_hi6_p1, tr_nxt_d6);
     tr_act_dir = e_taken && (tr_off == e_off);
 
     train_pkt = '0;
@@ -145,19 +153,24 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
       train_pkt.pred_dir   = train_pred_taken[tr_off];
       train_pkt.actual_dir = tr_act_dir;
       train_pkt.br_type    = tr_ty;
-      train_pkt.target     = tr_act_dir ? train_next_pc : (tr_pc + (tr_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4)));
+      train_pkt.target     = tr_act_dir ? train_next_pc : tr_pc_next;
       train_pkt.blk_id     = id_q[train_idx];
     end
 
-    e_pc     = slot_pc_of(train_pc0, train_carry, e_off);
-    e_rvc    = train_is_rvc[e_off];
+    e_rvc     = train_is_rvc[e_off];
+    e_step    = (e_off == '0) ? 5'd0 : ({1'b0, e_off} + {4'b0, train_carry});
+    e_d6      = {e_step, 1'b0};
+    e_nxt_d6  = e_d6 + (e_rvc ? 6'd2 : 6'd4);
+    e_lo6     = {1'b0, train_pc0[5:1]} + {1'b0, e_step};
+    e_pc_hsym = {e_lo6[5] ? tr_hi6_p1[10:0] : train_pc0[16:6], e_lo6[4:0]};
+    e_pc_next = add_delta6_pc(train_pc0, tr_hi6_p1, e_nxt_d6);
     arch_blk = '0;
     if (train_adv && e_taken && (e_ty != BR_NONCTL)) begin
       arch_blk.taken_valid = 1'b1;
-      arch_blk.hsym        = hsym_pc_only(e_pc[16:1]);
+      arch_blk.hsym        = hsym_pc_only(e_pc_hsym);
       if (e_ty == BR_CALL || e_ty == BR_ICALL) begin
         arch_blk.ras_op  = 2'd1;
-        arch_blk.ras_val = e_pc + (e_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
+        arch_blk.ras_val = e_pc_next;
       end else if (e_ty == BR_RET) begin
         arch_blk.ras_op  = 2'd2;
       end
@@ -194,37 +207,6 @@ module ftq_bpu import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg::*;
     end
     return r;
   endfunction
-
-  // ---- 3. Zero-decode S0 (pure-FF clamped s0_d_oh + 1-gate s0_raw_sel) + late pd_flush OR factoring ----
-  // For reg2reg s0_hit_idx(target), compare pure-FF bpu_m[k]==target in parallel with ifu_cnt_sat via s0_eff_en[3:0].
-  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
-  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
-  logic [3:0]               s0_eff_en;
-  assign oh_bpu_m[0] = bpu_ptr_oh;
-  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
-  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
-  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
-  always_comb begin
-    bpu_m[0] = bpu_ptr;
-    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
-    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
-    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
-
-    s0_d_oh[0]  = s0_allow ? oh_bpu_m[0] : '0;
-    s0_d_oh[1]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
-    s0_d_oh[2]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
-                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
-    s0_d_oh[3]  = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
-                            : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
-                            : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
-
-    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
-    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
-                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
-    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
-                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
-    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
-  end
 
   function automatic logic s0_hit_idx(input logic [FTQ_IDX_WIDTH-1:0] target);
     logic [3:0] eq;

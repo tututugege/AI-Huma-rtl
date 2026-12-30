@@ -85,11 +85,11 @@ I-Cache 回来的取指组（16 个 2 字节的槽，原始半字；跨行 A / B
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `front_head_fix.sv` | 291 | 头修正：槽窗口、共享 `base_hi±1` + 3:2 CSA 22b 折叠目标加法、起点扫描、FTQ pc 截断、`base_eq` 解耦 `insts_o`/`is_rvc_o`/`kind_o`、纯 FF 预选与预或、`seq_next_o` |
+| `front_head_fix.sv` | 304 | 头修正：槽窗口、共享 `base_hi±1` + 3:2 CSA 22b 折叠目标加法、起点扫描、FTQ pc 截断、`base_eq` 解耦 `insts_o`/`is_rvc_o`/`kind_o`、纯 FF 预选与预或、`seq_next_o`、`P1-7` 与 `front_pred_path` 去重共享逻辑 |
 | `rvc_expand.sv` | 170 | 16 位指令展开（含 RV64C、Zcb 12 条、Zcmop `c.mop.{1..15}`；非法 16 位编码透传 `{16'h0, h}` 以保证异常 `mtval` 精确等于原始 16 位编码） |
 | `predecode_lane.sv` | 37 | 分支译码：`BR_*` 类别（条件分支、`rd = ra` 的 JAL = CALL、其他 JAL、`jalr x0, ra, 0` = RET、`rd = ra` 的 JALR = ICALL、其他 JALR）+ JAL 的 21 位 / 条件分支的 13 位立即数符号扩展后加 pc |
 | `predecode_checker.sv` | 49 | 检查器：第一个 taken 槽（`ttg_first_set` + 独热选择）决定修正后的下一地址 |
-| `front_pd_info.sv` | 124 | PDCKPT 信息：第一个 taken 槽的纯 PC 8 位线性 PHR 历史指纹（至多 1 个）、一组 RAS 操作、`nb_pc` |
+| `front_pd_info.sv` | 142 | PDCKPT 信息：第一个 taken 槽的纯 PC 8 位线性 PHR 历史指纹（至多 1 个）、共享单份 58b inc（`P1-7` 省 `−15×58b` 加法器）计算 RAS `pc + len`、`nb_pc` |
 
 状态：只有 `front_pd_info` 里的一拍寄存器（`pd_valid_q` 等）；`front_head_fix`、检查器等是纯组合。携带寄存器 `lh_valid_q / lh_pc_q / lh_data_q` 在 `front_pred_path.sv`（见 [front_top.md](front_top.md)）。
 
@@ -168,6 +168,8 @@ RTL 与模型保持一致的细节（容易误判为 bug）：
 `RVC_ENABLE`（只支持 1：`icache_resp` 的按字取指分支 2026-11-29 清理 F 删除；`front_head_fix` 里 `RVC_ENABLE != 0` 的条件仍在）、`FETCH_WIDTH`、`SLOT_BYTES`、`ICACHE_LINE_SIZE`、`XLEN_BITS`、`FPRF_NUM`（`rvc_expand` 的 `HAS_FP`）；`front_pkg` 的 `PREDECODE_*` 编码和 `KIND_W`。
 
 ## 10. 变更记录
+
+- 2026-12-30（Wave 12 Track 1B `P1-7` `rtl/w12-t1b-bpu-fe`，严格 0 周期前端冗余清理）：① `front_pd_info.sv` 将 16 槽 RAS `pc + {2,4}` 合并为共享单份 58b inc + 6b 加法（净省 `−15 × 58b` 加法器）；② 去重 `front_head_fix.sv` 与 `front_pred_path.sv` 重复逻辑并删除无用 `fe2ftq_s2.base_pc` 传递；全量 `lint.sh`（42 目录 + `lint_chip` + `lint_soc` 常规 & `-DSYNTHESIS`）0 告警、8T `fm_gate 92/92` 0 周期差。
 
 - 2026-12-25（`rtl/rva23-light`，RVA22/23 轻量标量扩展包）：`rvc_expand.sv` 补齐 `Zcb` 12 条（`c.lbu/lhu/lh/sb/sh/zext.b/sext.b/zext.h/sext.h/zext.w/not/mul`）与 `Zcmop`（`c.mop.{1,3,5,7,9,11,13,15}` 展开为 `addi x0, x0, 0`），保留编码非法且所有非法 16 位半字改为输出 `{16'h0, h}`（`h[1:0] != 2'b11` 在 `predecode_lane` 与 `idu_ctrl_decode` 中均严格判非法，同时使 ROB/CSR 写入 `mtval = {48'd0, h}` 对齐 RISC-V 特权规范、Spike 与 `function-model`）；65,536 全半字枚举对照 `function-model/include/rvc.h` 0 差异（`valid=47759, errs=0`）；12nm PDK 9T DC A/B（`inst_fifo` 含 16 路 `rvc_expand`, `ULVT=0`, `0.667 ns`, 4C 标准 `compile_ultra`, 0 `SEC-50`）：WNS `0.00 → 0.00 ns (MET)`、CPL `0.45 → 0.45 ns`（`Δ=0.00 ns`）、TNS `0.00 → 0.00 ns`、DRC `0/0`、Cell Area `8752.98 → 9074.54 µm²`（+3.67%）。
 - 2026-11-30（EXP-075 前端 `fe_mega` 时序优化）：`front_head_fix.sv` 与 `predecode_lane.sv` 收窄 PC / 分支目标计算位宽至 Sv39 有效位（低位加法 + 高位选 `原值 / +1`），缩短预译码与目标检查路径（0 周期变化）。

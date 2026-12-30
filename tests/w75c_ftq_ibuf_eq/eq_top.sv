@@ -183,13 +183,8 @@ module eq_top;
     return pc0 + (XLEN_BITS'(step) << SLOT_SHIFT);
   endfunction
 
-  function automatic logic [2:0] ref_fold3_hsym(input logic [31:0] bpc_w, input logic [31:0] tgt_w);
-    logic [31:0] v;
-    logic [2:0]  r;
-    v = bpc_w ^ tgt_w ^ {7'd0, bpc_w[31:7]};
-    r = '0;
-    for (int i = 0; i < 32; i += 3) r = r ^ 3'(v >> i);
-    return r;
+  function automatic logic [7:0] ref_hsym_pc_only(input logic [15:0] bpc_hi);
+    return bpc_hi[7:0] ^ bpc_hi[15:8];
   endfunction
 
   function automatic logic [BACKEND_FETCH_WIDTH-1:0] ref_lower_mask(input logic [FTQ_OFFSET_WIDTH-1:0] off);
@@ -314,7 +309,7 @@ module eq_top;
     exp_arch_blk = '0;
     if (exp_train_adv && e_taken && (e_ty != BR_NONCTL)) begin
       exp_arch_blk.taken_valid = 1'b1;
-      exp_arch_blk.hsym        = ref_fold3_hsym(e_pc[32:1], ref_mem[ref_train].next_pc[32:1]);
+      exp_arch_blk.hsym        = ref_hsym_pc_only(e_pc[16:1]);
       if (e_ty == BR_CALL || e_ty == BR_ICALL) begin
         exp_arch_blk.ras_op  = 2'd1;
         exp_arch_blk.ras_val = e_pc + (e_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));

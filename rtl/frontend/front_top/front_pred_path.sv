@@ -63,7 +63,10 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
 );
 
   // ---- BPU ----
-  logic [XLEN_BITS-1:0]   bpu_predict_next_fetch_address, bpu_s2_base_pc;
+  logic [XLEN_BITS-1:0]   bpu_predict_next_fetch_address;
+  /* verilator lint_off UNUSEDSIGNAL */  // kept on bpu port for char.tcl & core_tb fpr::pt; fe2ftq_s2.base_pc dropped
+  logic [XLEN_BITS-1:0]   bpu_s2_base_pc;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic                   bpu_override_valid, bpu_s3_valid;
   logic [FETCH_WIDTH-1:0] bpu_pred_dir, bpu_s3_can_skip_mask;
   logic [FTB_BLK_ID_W-1:0] bpu_blk_id;
@@ -133,7 +136,6 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     fe2ftq_s2                  = '0;
     fe2ftq_s2.wr_en            = s2_wr_en;
     fe2ftq_s2.sc_patch_en      = s2_sc_patch_en;
-    fe2ftq_s2.base_pc          = bpu_s2_base_pc;
     fe2ftq_s2.pred_dir         = bpu_pred_dir;
     fe2ftq_s2.next_pc          = bpu_predict_next_fetch_address;
     fe2ftq_s2.blk_id           = bpu_blk_id;
@@ -153,29 +155,37 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
   logic                   hf_carry, hf_straddle;
   logic [XLEN_BITS-1:0]   hf_end, hf_seq_next;
   logic [15:0]            hf_low;
+  logic                   hf_base_eq, hf_carry_raw;
+  logic [FETCH_WIDTH-1:0] hf_valid_a, hf_valid_b, hf_comp_a_oh, hf_comp_b_oh;
 
   front_head_fix u_head_fix (
-    .inst_e       (inst_rd),
-    .pd_base_pc   (ftq_pd_base_pc),
-    .predict_dir  (ftq_pd_pred_dir),
-    .lh_valid     (lh_valid_q),
-    .lh_pc        (lh_pc_q),
-    .lh_data      (lh_data_q),
-    .insts_o      (hf_insts),
-    .valid_o      (hf_valid),
-    .pf_o         (hf_pf),
-    .pf_hi_o      (hf_pf_hi),
-    .ptype_o      (hf_type),
-    .kind_o       (hf_kind),
-    .ptarget_o    (hf_target),
-    .is_rvc_o     (hf_rvc),
-    .slot_pc_o    (hf_slot_pc),
-    .pd_pc_o      (hf_pd_pc),
-    .carry        (hf_carry),
-    .straddle     (hf_straddle),
-    .carry_low    (hf_low),
-    .group_end_pc (hf_end),
-    .seq_next_o   (hf_seq_next)
+    .inst_e          (inst_rd),
+    .pd_base_pc      (ftq_pd_base_pc),
+    .predict_dir     (ftq_pd_pred_dir),
+    .lh_valid        (lh_valid_q),
+    .lh_pc           (lh_pc_q),
+    .lh_data         (lh_data_q),
+    .insts_o         (hf_insts),
+    .valid_o         (hf_valid),
+    .pf_o            (hf_pf),
+    .pf_hi_o         (hf_pf_hi),
+    .ptype_o         (hf_type),
+    .kind_o          (hf_kind),
+    .ptarget_o       (hf_target),
+    .is_rvc_o        (hf_rvc),
+    .slot_pc_o       (hf_slot_pc),
+    .pd_pc_o         (hf_pd_pc),
+    .carry           (hf_carry),
+    .straddle        (hf_straddle),
+    .carry_low       (hf_low),
+    .group_end_pc    (hf_end),
+    .seq_next_o      (hf_seq_next),
+    .base_eq_o       (hf_base_eq),
+    .carry_raw_o     (hf_carry_raw),
+    .valid_a_o       (hf_valid_a),
+    .valid_b_o       (hf_valid_b),
+    .complete_a_oh_o (hf_comp_a_oh),
+    .complete_b_oh_o (hf_comp_b_oh)
   );
 
   // ---- Predecode checker ----
@@ -206,26 +216,13 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     endcase
   endfunction
 
-  logic base_eq_f, carry_raw_f;
   logic [FETCH_WIDTH-1:0] pd_cut_valid_a, pd_cut_valid_b;
 
   always_comb begin
-    logic                   b0, b1, b2, b3, l0, l1, l2, l3;
     logic                   asm_is_br, asm_is_j, comp_is_br, comp_is_j;
-    logic [FETCH_WIDTH-1:0] va, vb, tka, tkb, tba, tbb;
+    logic [FETCH_WIDTH-1:0] tka, tkb, tba, tbb;
 
-    b0          = (inst_rd.base[15:0]  == ftq_pd_base_pc[15:0]);
-    b1          = (inst_rd.base[31:16] == ftq_pd_base_pc[31:16]);
-    b2          = (inst_rd.base[47:32] == ftq_pd_base_pc[47:32]);
-    b3          = (inst_rd.base[63:48] == ftq_pd_base_pc[63:48]);
-    base_eq_f   = (b0 && b1) && (b2 && b3);
-
-    l0          = (lh_pc_q[15:0]  == inst_rd.base[15:0]);
-    l1          = (lh_pc_q[31:16] == inst_rd.base[31:16]);
-    l2          = (lh_pc_q[47:32] == inst_rd.base[47:32]);
-    l3          = (lh_pc_q[63:48] == inst_rd.base[63:48]);
-    carry_raw_f = (RVC_ENABLE != 0) && lh_valid_q && inst_rd.valid[0] && ((l0 && l1) && (l2 && l3));
-
+    // P1-7: reuse hf_base_eq, hf_carry_raw, hf_valid_a/b, hf_comp_a/b_oh from u_head_fix (0 duplicate comparators!)
     // asm_word[6:0] === lh_data_q[6:0]; comp_word[6:0] === inst_rd.pre_comp_word[6:0]
     asm_is_br   = (lh_data_q[6:0] == OPCODE_BRANCH);
     asm_is_j    = (lh_data_q[6:0] == OPCODE_JAL) || (lh_data_q[6:0] == OPCODE_JALR);
@@ -233,26 +230,13 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     comp_is_j   = (inst_rd.pre_comp_word[6:0] == OPCODE_JAL) || (inst_rd.pre_comp_word[6:0] == OPCODE_JALR);
 
     for (int i = 0; i < FETCH_WIDTH; i++) begin
-      logic str_base, comp_base, comp_a, comp_b, str_a, str_b;
       logic s1_tk, comp_tk, asm_tk;
-      str_base  = (RVC_ENABLE != 0) && inst_rd.pre_last_oh[i] && inst_rd.valid[0] &&
-                  !inst_rd.pre_rvc[i] && !inst_rd.pf[i];
-      comp_base = str_base && ftq_pd_pred_dir[i] && inst_rd.pre_up_ok;
-      comp_a    = comp_base && inst_rd.pre_sa[i];
-      comp_b    = comp_base && inst_rd.pre_sb[i];
-      str_a     = str_base && inst_rd.pre_sa[i] && !comp_a;
-      str_b     = str_base && inst_rd.pre_sb[i] && !comp_b;
-
-      va[i]     = ((RVC_ENABLE != 0) ? (inst_rd.valid[i] && inst_rd.pre_sa[i]) : inst_rd.valid[i]) && !str_a;
-      vb[i]     = ((RVC_ENABLE != 0) ? (inst_rd.valid[i] && (inst_rd.pre_sb[i] || (i == 0))) : inst_rd.valid[i]) &&
-                  !str_b;
-
       s1_tk     = kind_is_taken(inst_rd.pre_kind[i], ftq_pd_pred_dir[i]);
       comp_tk   = comp_is_j || (comp_is_br && ftq_pd_pred_dir[i]);
       asm_tk    = asm_is_j  || (asm_is_br  && ftq_pd_pred_dir[0]);
 
-      tka[i]    = va[i] && (comp_a ? comp_tk : s1_tk);
-      tkb[i]    = vb[i] && ((i == 0) ? asm_tk : (comp_b ? comp_tk : s1_tk));
+      tka[i]    = hf_valid_a[i] && (hf_comp_a_oh[i] ? comp_tk : s1_tk);
+      tkb[i]    = hf_valid_b[i] && ((i == 0) ? asm_tk : (hf_comp_b_oh[i] ? comp_tk : s1_tk));
     end
 
     tba            = tka << 1;
@@ -260,16 +244,16 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     tba            = tba | (tba << 2);
     tba            = tba | (tba << 4);
     tba            = tba | (tba << 8);
-    pd_cut_valid_a = va & ~tba;
+    pd_cut_valid_a = hf_valid_a & ~tba;
 
     tbb            = tkb << 1;
     tbb            = tbb | (tbb << 1);
     tbb            = tbb | (tbb << 2);
     tbb            = tbb | (tbb << 4);
     tbb            = tbb | (tbb << 8);
-    pd_cut_valid_b = vb & ~tbb;
+    pd_cut_valid_b = hf_valid_b & ~tbb;
 
-    pd_cut_valid   = base_eq_f ? (carry_raw_f ? pd_cut_valid_b : pd_cut_valid_a) : '0;
+    pd_cut_valid   = hf_base_eq ? (hf_carry_raw ? pd_cut_valid_b : pd_cut_valid_a) : '0;
   end
 
 `ifndef SYNTHESIS

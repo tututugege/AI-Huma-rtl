@@ -62,7 +62,7 @@ module bpu_cmd import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*
 
   always_comb begin
     rf_pc_next = rf_pc + (rf_is_rvc ? XLEN_BITS'(2) : XLEN_BITS'(4));
-    rf_taken   = (rf_type == BR_DIRECT) ? (refetch_address != rf_pc_next) : 1'b1;
+    rf_taken   = (rf_type == BR_DIRECT) ? neq_add_2_4(rf_pc, refetch_address, rf_is_rvc) : 1'b1;
   end
 
   always_comb begin

@@ -46,12 +46,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   output s3_blk_t                 r_s3_d
 );
 
-  // Reachable bidx[2:0] codes: 000(0), 001(1), 010(2), 011(3), 101(5). (100/110/111 are mathematically unreachable
-  // because b2=sc_lo&&ad => b0=ad=1 and sc_lo,sc_hi are mutually exclusive!)
-  localparam int N_REACH_B = 10;
-  localparam logic [3:0] REACH_BI [N_REACH_B] = '{
-    4'd0, 4'd1, 4'd2, 4'd3, 4'd5, 4'd8, 4'd9, 4'd10, 4'd11, 4'd13
-  };
+  localparam int N_REACH_B = SC_REACH_N;
 
   logic [FTB_SLOTS-1:0][N_REACH_B-1:0] pre_sc_pred, pre_lt_th;
   // pre_dir_all[k]: [0..3]=!lo (tp=0), [4]=lo (tp=0), [5..8]=!lo (tp=1), [9]=lo (tp=1),
@@ -118,16 +113,14 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
     pos_th2_h = {2'b00, s2_pos_th2_h};
 
     for (int ri = 0; ri < N_REACH_B; ri++) begin
-      logic [3:0] bi;
       logic [8:0] b9_v;
-      bi          = REACH_BI[ri];
-      b9_v        = {{2{s2_sc_pre.b7[bi][6]}}, s2_sc_pre.b7[bi]};
+      b9_v        = {{2{s2_sc_pre.b7[ri][6]}}, s2_sc_pre.b7[ri]};
       b9_r[ri]    = b9_v;
       pbk_nth[ri] = b9_v ^ neg_th_h;
       pbk_pth[ri] = b9_v ^ pos_th_h;
-      if (ri < 4)                    pbk_dir[ri] = b9_v ^ neg_th2_h;
+      if (ri < 4)                     pbk_dir[ri] = b9_v ^ neg_th2_h;
       else if ((ri >= 5) && (ri < 9)) pbk_dir[ri] = b9_v ^ pos_th2_h;
-      else                           pbk_dir[ri] = 9'd0;
+      else                            pbk_dir[ri] = 9'd0;
     end
 
     pre_sc_pred = '0;
@@ -142,7 +135,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
         logic [7:0] sv, cv;
         logic [8:0] p_sc, b9, s1, cin;
         logic       tp, sp, lt_th;
-        tp   = REACH_BI[ri][3];
+        tp   = SC_REACH_BI[ri][3];
         sv   = tp ? s2_sc_pre.ps1_s[k][7:0] : s2_sc_pre.ps0_s[k][7:0];
         cv   = tp ? s2_sc_pre.ps1_c[k][7:0] : s2_sc_pre.ps0_c[k][7:0];
         p_sc = tp ? p_sc1                   : p_sc0;
@@ -429,7 +422,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
       g_hit:        r1_q.g.hit,
       ah_key_base:  sv39_pack(r1_q.ah_key_base),
       ah_key_ex_fh: r1_q.ah_key_ex_fh,
-      base:         r1_q.base,
+      base:         sv39_pack(r1_q.base),
       ck:           pack_ck_slim(r1_q.ck)
     };
     r_s3_d.s3_fin           = pack_s3_pred(s3_fin_c);
@@ -444,8 +437,7 @@ module bpu_s2_late_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_sta
   end
 
   logic unused_ok;
-  assign unused_ok = ^{s2_ftb_ent, s2_sc_pre.b7[4], s2_sc_pre.b7[6], s2_sc_pre.b7[7],
-                       s2_sc_pre.b7[12], s2_sc_pre.b7[14], s2_sc_pre.b7[15]};
+  assign unused_ok = ^s2_ftb_ent;
 
 endmodule
 `default_nettype wire

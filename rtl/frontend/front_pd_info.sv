@@ -46,16 +46,25 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   logic [XLEN_BITS-1:0]   lane_rval [FETCH_WIDTH];
 
   always_comb begin
+    logic [XLEN_BITS-7:0] base_hi, base_hi_p1;
+    // P1-7: share a single 58b high-word +1 incrementer across all 16 lanes (-15 x 58b adders):
+    //   slot_pc[i] <= slot_pc[0] + 32, so slot_pc[i] + 4 <= H*64 + 63 + 36 = H*64 + 99 < (H+2)*64.
+    base_hi    = slot_pc[0][XLEN_BITS-1:6];
+    base_hi_p1 = base_hi + (XLEN_BITS - 6)'(1);
     for (int i = 0; i < FETCH_WIDTH; i++) begin
+      logic [6:0] sum7;
+      logic       use_p1;
       // Do not gate ctrl_tk with late flush; gate tk1_any after u_tk / u_sym1 / u_rop1 / u_rval1
       ctrl_tk[i]   = inst_valid[i] && (ptype[i] != PREDECODE_NON_BRANCH) && dir_corrected[i];
       lane_sym[i]  = hsym_of(slot_pc[i]);
       lane_rop[i]  = 2'd0;
       lane_rval[i] = '0;
+      sum7         = {1'b0, slot_pc[i][5:0]} + (is_rvc[i] ? 7'd2 : 7'd4);
+      use_p1       = (slot_pc[i][6] != base_hi[0]) || sum7[6];
       // a call pushes its return address, a return pops (an indirect call is not a RAS op here)
       if (kind[i] == BR_CALL) begin
         lane_rop[i]  = 2'd1;
-        lane_rval[i] = slot_pc[i] + (is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4));
+        lane_rval[i] = {use_p1 ? base_hi_p1 : base_hi, sum7[5:0]};
       end else if (kind[i] == BR_RET) begin
         lane_rop[i] = 2'd2;
       end
@@ -119,6 +128,14 @@ module front_pd_info import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pkg:
   assign pd_ras_val  = pd_ras_val_q;
   assign pd_nb_valid = pd_nb_valid_q;
   assign pd_nb_pc    = pd_nb_pc_q;
+
+`ifndef SYNTHESIS
+  for (genvar i = 0; i < FETCH_WIDTH; i++) begin : g_pd_rval_chk
+    assert property (@(posedge clk) disable iff (!rst_n)
+      !(checked && inst_valid[i] && (kind[i] == BR_CALL)) ||
+      (lane_rval[i] === (slot_pc[i] + (is_rvc[i] ? XLEN_BITS'(2) : XLEN_BITS'(4)))));
+  end
+`endif
 
 endmodule
 

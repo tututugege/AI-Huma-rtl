@@ -6,13 +6,20 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
   // S0 inputs
   input  logic [XLEN_BITS-1:0]    s0_base,
   input  logic [XLEN_BITS-1:0]    s0_bnd,
+  input  logic [4:0]              spec_tail5,
   input  ex_fh_t                  spec_ex_fh,
   input  logic                    s0_ras_nonempty,
   input  logic [XLEN_BITS-1:0]    s0_ras_top,
   input  ftb_ah_pipe_t            ah_a1_raw_q,
   input  aftb_set_t               ah_aftb_a1_q,
   input  logic                    ah_a1_hold_b1_q,
+  /* verilator lint_off UNUSEDSIGNAL */  // valid/base_tag arrive via pure-FF s0_aat_valid/s0_aat_tag
   input  aat_pred_t               s0_aat_src,
+  /* verilator lint_on UNUSEDSIGNAL */
+  input  logic                    s0_aat_valid,
+  input  logic [11:0]             s0_aat_tag,
+  input  logic                    s0_aat_imli_bwd_nt,
+  input  logic                    s0_aat_imli_bwd_tk,
   input  logic                    ftb0_hit,
   input  uftb_pay_t               ftb0_pay,
   input  ftb0_pre_t               ftb0_pre,
@@ -386,8 +393,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     for (int t = 0; t < EX_TN; t++) begin
       logic [10:0] tf0, rot_tf0;
       logic [9:0]  tf1;
-      tf0           = spec_ex_fh[0][t][10:0];
-      tf1           = spec_ex_fh[1][t][9:0];
+      tf0           = (t == 0) ? {6'd0, spec_tail5} : spec_ex_fh.f0[t - 1];
+      tf1           = (t == 0) ? {5'd0, spec_tail5} : spec_ex_fh.f1[t - 1];
       rot_tf0       = {tf0[5:0], tf0[10:6]};
       s0_k_tf0[t]   = wk11 ^ rot_tf0;
       s0_tf1_rep[t] = {tf1, tf1[9]};
@@ -395,8 +402,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s0_itt_ix = '0;
     for (int k = 0; k < NITT; k++) begin
       s0_itt_ix.tag[k] = s0_itt_base_x ^
-                         10'(ah_coprime_tag_h(spec_ex_fh[0][ITT_EX_MAP[k]][10:0],
-                                              spec_ex_fh[1][ITT_EX_MAP[k]][9:0]));
+                         10'(ah_coprime_tag_h(spec_ex_fh.f0[ITT_EX_MAP[k] - 1],
+                                              spec_ex_fh.f1[ITT_EX_MAP[k] - 1]));
     end
 
     ps_pair[0] = eval_ex_tage_phys_pair(wc_x11, s0_k_tf0, s0_tf1_rep, s0_ua_le, ah_a1_raw_q.raw.ex_tage_raw[0]);
@@ -936,17 +943,16 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     end
 
     // ---- Path AAT: Pure-FF 80-bit Seznec AaT/AaN prediction for cold B0 (!ah_src_v) ----
+    // P0-7: s0_aat_valid / s0_aat_tag arrive directly from pure FFs (aat_s3_q / rf_b0_pred_q);
+    // s0_aat_imli_bwd_nt/tk bypass alt_bh popcount/decode on the u_aat_s3 -> u_sc_hist path!
     begin
-      logic       aat_is_car, aat_use_ras;
-      logic [3:0] aat_act;
-      aat_hit     = !ah_src_v && s0_aat_src.valid && (s0_aat_src.base_tag == aat_base_tag(s0_base));
-      aat_is_car  = (s0_aat_src.slot == 4'd0) && s0_aat_src.carried;
-      aat_use_ras = (s0_aat_src.ty == BR_RET) && s0_ras_nonempty;
-      hist_aat    = s0_aat_src.blk_hist;
-      aat_act     = {hist_aat.n[2], hist_aat.n[2] || (hist_aat.n[1] && hist_aat.n[0]),
-                     hist_aat.n[2] || hist_aat.n[1], |hist_aat.n};
-      aat_imli_bwd_nt = |(aat_act & hist_aat.bwd & ~hist_aat.dirs);
-      aat_imli_bwd_tk = |(aat_act & hist_aat.bwd &  hist_aat.dirs);
+      logic aat_is_car, aat_use_ras;
+      aat_hit         = !ah_src_v && s0_aat_valid && (s0_aat_tag == aat_base_tag(s0_base));
+      aat_is_car      = (s0_aat_src.slot == 4'd0) && s0_aat_src.carried;
+      aat_use_ras     = (s0_aat_src.ty == BR_RET) && s0_ras_nonempty;
+      hist_aat        = s0_aat_src.blk_hist;
+      aat_imli_bwd_nt = s0_aat_imli_bwd_nt;
+      aat_imli_bwd_tk = s0_aat_imli_bwd_tk;
       aat_tk_next     = aat_use_ras ? s0_ras_top : sv39_unpack(s0_aat_src.next);
       aat_tk_rop      = aat_use_ras ? 2'd2
                         : (ftb_br_call(s0_aat_src.ty) ? 2'd1 : ((s0_aat_src.ty == BR_RET) ? 2'd2 : 2'd0));
@@ -1070,8 +1076,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     for (int t = 0; t < EX_TN; t++) begin
       logic [10:0] tf0, rot_tf0;
       logic [9:0]  tf1;
-      tf0           = r1_q.ck.h.ex_fh[0][t][10:0];
-      tf1           = r1_q.ck.h.ex_fh[1][t][9:0];
+      tf0           = (t == 0) ? {6'd0, r1_q.ck.h.phr_tail[4:0]} : r1_q.ck.h.ex_fh.f0[t - 1];
+      tf1           = (t == 0) ? {5'd0, r1_q.ck.h.phr_tail[4:0]} : r1_q.ck.h.ex_fh.f1[t - 1];
       rot_tf0       = {tf0[5:0], tf0[10:6]};
       s2_b_x[t]     = rot_tf0;
       s2_tf1_rep[t] = {tf1, tf1[9]};
@@ -1079,8 +1085,8 @@ module bpu_eval import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::
     s0_rf_itt_ix = '0;
     for (int k = 0; k < NITT; k++) begin
       s0_rf_itt_ix.tag[k] = (r1_q.base[20:11] ^ 10'h2aa) ^
-                            10'(ah_coprime_tag_h(r1_q.ck.h.ex_fh[0][ITT_EX_MAP[k]][10:0],
-                                                 r1_q.ck.h.ex_fh[1][ITT_EX_MAP[k]][9:0]));
+                            10'(ah_coprime_tag_h(r1_q.ck.h.ex_fh.f0[ITT_EX_MAP[k] - 1],
+                                                 r1_q.ck.h.ex_fh.f1[ITT_EX_MAP[k] - 1]));
     end
 
     s2_pair[0] = eval_ex_tage_phys_pair(s2_a_x, s2_b_x, s2_tf1_rep, s2_ua_le, self0_raw_q.ex_tage_raw[0]);

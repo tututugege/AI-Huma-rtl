@@ -39,6 +39,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // S0 launches Main FTB1 + BackTAGE 4t + Compact SC 7m 1RW reads; S1 matches/pre-reduces -> S2 FF
   input  logic                     s0_ftb_read,
   input  logic                     s0_late_rd,
+  input  logic [3:0]               s0_sc_f0,
   input  sc_fh_t                   s0_sc_fh,
   input  sc_scalar_ck_t            s0_sc_ck,
   input  bt_fh_t                   s0_bt_fh,
@@ -72,6 +73,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // Registered T1 commit update from bpu_ftb_brq (ZERO T0 read!)
   input  logic                     upd_en,
   input  logic [XLEN_BITS-1:0]     upd_start,
+  input  logic [4:0]               upd_tail5,
   input  ex_fh_tag_t               upd_ex_fh_tag,
   input  logic                     upd_ah_v,
   input  logic                     upd_ah_self0,
@@ -109,7 +111,6 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   logic                  ah_tage_upd_en, ah_itt_upd_en, bt_upd_en;
   logic [XLEN_BITS-1:0]  ah_kbase;
   ex_fh0_t               ah_kfh;
-  ex_fh_t                upd_ex_fh_full;
   ex_tage_ix_t           upd_ah_ex_ix;
   itt_ix_t               upd_ah_itt_ix;
   sc_upd_req_t           sc_upd_req;
@@ -128,9 +129,8 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
     is_s0_train      = !upd_ah_v && upd_ah_self0;
     ah_kbase         = is_s0_train ? upd_start : upd_ah_key_base;
     ah_kfh           = '0;
-    upd_ex_fh_full   = unpack_ex_fh_tag(upd_ex_fh_tag);
-    upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, is_s0_train);
-    upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_full, is_s0_train);
+    upd_ah_ex_ix     = make_ah_ex_tage_index(ah_kbase, upd_start, ah_kfh, upd_tail5, upd_ex_fh_tag, is_s0_train);
+    upd_ah_itt_ix    = make_ah_itt_index(ah_kbase, upd_start, ah_kfh, upd_ex_fh_tag, is_s0_train);
     tr_idx_u          = train_idx;
     upd_ah_ex_ix.idx  = tr_idx_u;
     upd_ah_ex_ix.idx1 = ah_ex_tage_idx1(ah_kbase, tr_idx_u);
@@ -170,7 +170,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
       sc_upd_req.valid    = 1'b1;
       sc_upd_req.slot     = ftb1_sl_idx;
       sc_upd_req.real_dir = upd_br.actual_dir;
-      sc_upd_req.ix       = make_sc_index(ah_blk_w(upd_start), upd_sc_fh, upd_sc_sc);
+      sc_upd_req.ix       = make_sc_index(ah_blk_w(upd_start), upd_tail5[3:0], upd_sc_fh, upd_sc_sc);
       if (use_bt_ctx) begin
         sc_prov_hit          = 1'b1;
         sc_upd_req.tage_pred = upd_bt_meta.s[ftb1_sl_idx].prov_cnt[2];
@@ -427,7 +427,7 @@ module bpu_ftb_arrays import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage
   // ---- 6. Compact SC 7m (sc7: 1x 512x72_wm + 6x 256x64_wm 1RW, PAW + RMW Q=4) ----
   bpu_sc u_sc (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .s0_late_rd, .s0_base, .s0_sc_fh, .s0_sc_ck,
+    .s0_late_rd, .s0_base, .s0_sc_f0, .s0_sc_fh, .s0_sc_ck,
     .s1_valid, .s1_base, .s2_base,
     .s2_sc_pre_o(s2_sc_pre),
     .s2_neg_th_h_o(s2_sc_neg_th_h),
