@@ -127,6 +127,8 @@ module soc_top import ttg_cfg_pkg::*; import tlb_mmu_pkg::*; (
  logic [31:0] lsu2dcache_load_ports_addr [LSU_LDU_COUNT];
  logic [30:0] lsu2dcache_load_ports_req_id [LSU_LDU_COUNT];
  logic lsu2dcache_load_ports_valid [LSU_LDU_COUNT];
+ logic lsu2dcache_load_cancel_all ;
+ logic [LDQ_SIZE-1:0] lsu2dcache_load_cancel_slot ;
  logic [31:0] lsu2dcache_store_ports_addr [LSU_STA_COUNT];
  logic [31:0] lsu2dcache_store_ports_data [LSU_STA_COUNT];
  logic [5:0] lsu2dcache_store_ports_req_id [LSU_STA_COUNT];

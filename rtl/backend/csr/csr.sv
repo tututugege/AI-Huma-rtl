@@ -5,46 +5,53 @@
 module csr
   import csr_pkg::*;
 (
-  input  logic        clk,
-  input  logic        rst_n,
-  input  logic        exe2csr_we,
-  input  logic        exe2csr_re,
-  input  logic [11:0] exe2csr_idx,
-  input  logic [31:0] exe2csr_wdata,
-  input  logic [1:0]  exe2csr_wcmd,
-  input  logic        rob_bcast_mret,
-  input  logic        rob_bcast_sret,
-  input  logic        rob_bcast_ecall,
-  input  logic        rob_bcast_breakpoint,
-  input  logic        rob_bcast_page_fault_inst,
-  input  logic        rob_bcast_page_fault_load,
-  input  logic        rob_bcast_page_fault_store,
-  input  logic        rob_bcast_misaligned_inst,
-  input  logic        rob_bcast_misaligned_load,
-  input  logic        rob_bcast_misaligned_store,
-  input  logic        rob_bcast_illegal_inst,
-  input  logic [31:0] rob_bcast_trap_val,
-  input  logic [31:0] rob_bcast_pc,
-  input  logic        rob2csr_interrupt_resp,
-  input  logic        rob2csr_commit,
-  input  logic        interrupt_inject_external_irq_pending_valid,
-  input  logic        interrupt_inject_external_irq_pending,
-  input  logic        interrupt_inject_supervisor_external_irq_pending_valid,
-  input  logic        interrupt_inject_supervisor_external_irq_pending,
-  input  logic        interrupt_inject_timer_irq_pending_valid,
-  input  logic        interrupt_inject_timer_irq_pending,
-  output logic        csr2exe_rdata_vld,
-  output logic [31:0] csr2exe_rdata,
-  output logic        csr2rob_interrupt_req,
-  output logic        csr2front_epc_vld,
-  output logic [31:0] csr2front_epc,
-  output logic        csr2front_trap_pc_vld,
-  output logic [31:0] csr2front_trap_pc,
-  output logic [31:0] csr_status_sstatus,
-  output logic [31:0] csr_status_mstatus,
-  output logic [31:0] csr_status_satp,
-  output logic [1:0]  csr_status_privilege
+  input  logic                    clk,
+  input  logic                    rst_n,
+  input  logic                    exe2csr_we,
+  input  logic                    exe2csr_re,
+  input  logic [11:0]             exe2csr_idx,
+  input  logic [31:0]             exe2csr_wdata,
+  input  logic [1:0]              exe2csr_wcmd,
+  input  logic                    rob_bcast_mret,
+  input  logic                    rob_bcast_sret,
+  input  logic                    rob_bcast_ecall,
+  input  logic                    rob_bcast_breakpoint,
+  input  logic                    rob_bcast_page_fault_inst,
+  input  logic                    rob_bcast_page_fault_load,
+  input  logic                    rob_bcast_page_fault_store,
+  input  logic                    rob_bcast_misaligned_inst,
+  input  logic                    rob_bcast_misaligned_load,
+  input  logic                    rob_bcast_misaligned_store,
+  input  logic                    rob_bcast_illegal_inst,
+  input  logic [31:0]             rob_bcast_trap_val,
+  input  logic [31:0]             rob_bcast_pc,
+  input  logic                    rob2csr_interrupt_resp,
+  input  logic                    rob2csr_commit,
+  input  logic [RETIRE_CNT_W-1:0] rob2csr_retire_cnt,
+  input  logic                    interrupt_inject_external_irq_pending_valid,
+  input  logic                    interrupt_inject_external_irq_pending,
+  input  logic                    interrupt_inject_supervisor_external_irq_pending_valid,
+  input  logic                    interrupt_inject_supervisor_external_irq_pending,
+  input  logic                    interrupt_inject_timer_irq_pending_valid,
+  input  logic                    interrupt_inject_timer_irq_pending,
+  output logic                    csr2exe_rdata_vld,
+  output logic [31:0]             csr2exe_rdata,
+  output logic                    csr2rob_interrupt_req,
+  output logic                    csr2front_epc_vld,
+  output logic [31:0]             csr2front_epc,
+  output logic                    csr2front_trap_pc_vld,
+  output logic [31:0]             csr2front_trap_pc,
+  output logic [31:0]             csr_status_sstatus,
+  output logic [31:0]             csr_status_mstatus,
+  output logic [31:0]             csr_status_satp,
+  output logic [1:0]              csr_status_privilege
 );
+
+`ifndef SYNTHESIS
+  if (RETIRE_CNT_W != 4) begin : g_retire_w_check
+    $error("csr: RETIRE_CNT_W must match spec/csr.io rob2csr_retire_cnt width (4)");
+  end
+`endif
 
   logic [31:0] regs [NREG];
   logic [1:0]  privilege;
@@ -71,20 +78,22 @@ module csr
     .privilege(privilege), .trap_taken(csr2front_trap_pc_vld), .trap_pc(csr2front_trap_pc),
     .xret_taken(csr2front_epc_vld), .epc(csr2front_epc), .wr_en(trap_wr_en), .wr_val(trap_wr_val));
 
-  // ---- CSR instruction: read at execute, staged write, commit ----
+  // ---- CSR instruction: read at execute, staged write + execute-time old value, commit ----
   logic [11:0] pending_idx;
-  logic [31:0] pending_old, commit_wdata;
+  logic [31:0] commit_wdata, commit_old_val;
+  logic [1:0]  commit_wcmd;
   logic        commit_fire;
   csr_read u_read_exe (.idx(exe2csr_idx), .regs(regs), .rdata(csr2exe_rdata));
-  csr_read u_read_pending (.idx(pending_idx), .regs(regs), .rdata(pending_old));
   csr_wbuf u_wbuf (
     .clk(clk), .rst_n(rst_n), .exe_we(exe2csr_we), .exe_idx(exe2csr_idx), .exe_wdata(exe2csr_wdata),
-    .exe_wcmd(exe2csr_wcmd), .flush(csr2front_trap_pc_vld), .commit(rob2csr_commit), .old_value(pending_old),
-    .pending_idx(pending_idx), .commit_fire(commit_fire), .commit_wdata(commit_wdata));
+    .exe_wcmd(exe2csr_wcmd), .exe_old_val(csr2exe_rdata), .flush(csr2front_trap_pc_vld), .commit(rob2csr_commit),
+    .pending_idx(pending_idx), .commit_fire(commit_fire), .commit_wdata(commit_wdata),
+    .commit_wcmd(commit_wcmd), .commit_old_val(commit_old_val));
 
   csr_regfile u_regfile (
     .clk(clk), .rst_n(rst_n), .trap_wr_en(trap_wr_en), .trap_wr_val(trap_wr_val),
     .commit_fire(commit_fire), .commit_idx(pending_idx), .commit_wdata(commit_wdata),
+    .commit_wcmd(commit_wcmd), .commit_old_val(commit_old_val), .retire_cnt(rob2csr_retire_cnt),
     .inj_external_valid(interrupt_inject_external_irq_pending_valid),
     .inj_external(interrupt_inject_external_irq_pending),
     .inj_supervisor_external_valid(interrupt_inject_supervisor_external_irq_pending_valid),
