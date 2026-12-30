@@ -36,6 +36,7 @@ module cec_rob_w7e_comb
   input  logic                      re_mark_last,
   input  logic [ROB_WB_WIDTH-1:0]   re_wb_hit,
   input  rob_wb_t                   re_wb [ROB_WB_WIDTH],
+  input  logic                      re_fs_off,
   input  logic [LSU_STA_COUNT:0]    re_vio_valid,
   input  logic [LSU_STA_COUNT:0]    re_vio_hit,
   input  logic [LSU_STA_COUNT:0]    re_vio_flag,
@@ -154,7 +155,7 @@ module cec_rob_w7e_comb
   //   If mirrors match uop_q before edge, then next-state mirrors (is_flush_d, is_alone_d, norm_ok0_d)
   //   ALWAYS equal exact classification of uop_d!
   // =========================================================================
-  rob_event_t re_wb_ev [ROB_WB_WIDTH];
+  rob_wb_ev_t re_wb_ev;
   rob_wb_decode u_wb_dec (.wb(re_wb), .wb_ev(re_wb_ev));
 
   logic re_fire_fl, re_fire_al, re_fire_ok0;
@@ -170,7 +171,7 @@ module cec_rob_w7e_comb
     .fire_we(re_fire_we), .fire_uop(re_fire_uop),
     .fire_is_flush(re_fire_fl), .fire_is_alone(re_fire_al), .fire_norm_ok0(re_fire_ok0),
     .commit_clr(re_commit_clr), .branch_clr(re_branch_clr), .mark_last(re_mark_last),
-    .wb_hit(re_wb_hit), .wb_ev(re_wb_ev),
+    .wb_hit(re_wb_hit), .wb_ev(re_wb_ev), .fs_off(re_fs_off),
     .vio_valid(re_vio_valid), .vio_idx_hit(re_vio_hit), .vio_flag(re_vio_flag),
     .entry_uop(re_uop_o), .entry_is_flush(re_fl_o), .entry_is_alone(re_al_o), .entry_norm_ok0(re_ok0_o)
   );

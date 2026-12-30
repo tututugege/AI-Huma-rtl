@@ -40,9 +40,9 @@ module isu_wake_src
   // Pure-FF per-ALU-lane speculative cancel masks for t=0 pre-masked port_cn in isu_iq_store
   output logic [LSU_LDU_COUNT-1:0]     fast_spec_lsu_mask [ALU_NUM],
   output logic [ALU_NUM-1:0]           fast_spec_rf_en,
-  // Per-ALU-lane registered EXU bypass wake-up (MUL on lanes 0,2) for wakeup-driven bypass masks
-  output logic [ALU_NUM-1:0]           slow_exu_valid,
-  output logic [$clog2(PRF_NUM)-1:0]   slow_exu_preg [ALU_NUM],
+  // Registered MUL EXU bypass wake-up (2 units: idx 0 -> ALU port 0, idx 1 -> ALU port 2)
+  output logic [MUL_UNITS-1:0]         mul_exu_valid,
+  output logic [$clog2(PRF_NUM)-1:0]   mul_exu_preg [MUL_UNITS],
   // T-1 pre-decoded pure-FF delayed wakeup bitmaps (strictly 0-cycle):
   //   woken_det_int: MUL (2) + FP_LAST INT (2) -> PRF_NUM (256b)
   //   woken_det_fp:  all FP_REQ_UNITS (6 compacted channels) -> FPRF_NUM (160b)
@@ -453,17 +453,17 @@ module isu_wake_src
   end
 `endif
 
-  // Map MUL (ports 0, 2) delayed wake-ups onto ALU write-back lanes; DIV reads wb_result_q in RR (no slow EXU bypass)
+  // Map MUL (ports 0, 2) delayed wake-ups onto dedicated 2-channel MUL EXU bypass bus (eliminates dead lanes 1/3/4/5)
   always_comb begin
-    slow_exu_valid = '0;
-    for (int l = 0; l < ALU_NUM; l++) slow_exu_preg[l] = '0;
+    mul_exu_valid = '0;
+    for (int m = 0; m < MUL_UNITS; m++) mul_exu_preg[m] = '0;
     for (int k = 0; k < MUL_UNITS; k++) if (mul_wake_valid[k]) begin
       if (!mul_wake_lane[k]) begin
-        slow_exu_valid[0] = 1'b1;
-        slow_exu_preg[0]  = mul_wake_preg[k][INT_W-1:0];
+        mul_exu_valid[0] = 1'b1;
+        mul_exu_preg[0]  = mul_wake_preg[k][INT_W-1:0];
       end else begin
-        slow_exu_valid[2] = 1'b1;
-        slow_exu_preg[2]  = mul_wake_preg[k][INT_W-1:0];
+        mul_exu_valid[1] = 1'b1;
+        mul_exu_preg[1]  = mul_wake_preg[k][INT_W-1:0];
       end
     end
   end

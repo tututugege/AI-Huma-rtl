@@ -13,9 +13,7 @@ module lp_amo
   import dis_pkg::AMO_ADD, dis_pkg::AMO_SWAP, dis_pkg::AMO_XOR, dis_pkg::AMO_OR, dis_pkg::AMO_AND,
          dis_pkg::AMO_MIN, dis_pkg::AMO_MAX, dis_pkg::AMO_MINU, dis_pkg::AMO_MAXU;
   import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL, memcpu_pkg::replay_wait;
-#(
-  parameter bit USE_EXT_SIDECAR = 1'b0
-) (
+(
   input  logic                  clk,
   input  logic                  rst_n,
   input  logic                  rb_flush,
@@ -131,7 +129,7 @@ module lp_amo
   /* verilator lint_on UNUSEDSIGNAL */
   logic [XLEN_BITS-1:0] sq_a_vaddr;
   assign sq_a       = sq[amo_stq_q];
-  assign sq_a_vaddr = USE_EXT_SIDECAR ? stq_unpack_va(sq_a.vaddr[40:0], amo_stq_q, sq_nc) : sq_a.vaddr;
+  assign sq_a_vaddr = stq_unpack_va(sq_a.vaddr[40:0], amo_stq_q, sq_nc);
 
   // ---- SDU raw rs2 capture during AMO_WAIT ----
   logic                 sdu_hit;

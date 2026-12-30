@@ -136,14 +136,12 @@ module rob
       valid:      exu2rob[p].valid,
       result:     exu2rob[p].result,
       rob_idx:    exu2rob[p].rob_idx,
-      pf_inst:    1'b0,
       pf_load:    exu2rob[p].page_fault_load,
       pf_store:   exu2rob[p].page_fault_store,
       ma_load:    exu2rob[p].misalign_load,
       ma_store:   exu2rob[p].misalign_store,
       illegal:    exu2rob[p].illegal,
       fflags:     exu2rob[p].fflags,
-      fs_off:     csr2rob_fs_off,
       op:         exu2rob[p].op
     };
   end
@@ -165,9 +163,10 @@ module rob
   assign dec_mispred_eff = dec_bcast_mispred && !flush_pend;
 
   rob_core #(.NVIO(NVIO)) u_core (
-    .clk(clk), .rst_n(rst_n), .rst_sw_addr(rst_sw_addr), .sram_cfg(sram_cfg),
+    .clk(clk), .rst_n(rst_n),
     .dec_mispred(dec_mispred_eff), .ren_walking(ren2rob_walking), .dec_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .interrupt_req(csr2rob_interrupt_req), .committed_store_pending(lsu2rob_committed_store_pending),
+    .fs_off(csr2rob_fs_off),
     .csr_status_privilege(csr_status_privilege),
     .csr_status_mstatus_tvm(csr_status_mstatus_tvm),
     .csr_status_mstatus_tw(csr_status_mstatus_tw),
@@ -236,6 +235,10 @@ module rob
                                                 ((b == 0) ? head_priv_illegal : 1'b0);
     assign rob_commit_uop_type[b]             = commit_uop[b].itype;
   end
+
+  // Dead SRAM ports retained on rob.sv top-level only until back_top.sv drops them at Wave 12 integration
+  logic unused_sram_ports;
+  assign unused_sram_ports = (^rst_sw_addr) ^ (^sram_cfg);
 
 endmodule
 

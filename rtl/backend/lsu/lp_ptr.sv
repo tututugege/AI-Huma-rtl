@@ -34,7 +34,6 @@ module lp_ptr
   input  logic [SQ-1:0]       done_q_vec,    // done bits as registered
   input  logic [NRET-1:0]     wcb_enq_pop,   // ranks 0..NRET-1 accepted into lp_wcb this cycle
   output logic [SQ-1:0]       ev_ret,
-  output logic [NRET-1:0]     ret_pfx_o,     // 4-bit retire prefix for head_w + 0..3 (direct to lp_ldq/lp_wk)
   // state / views
   output logic [SQW-1:0]      head_w,
   output logic [SQ-1:0]       head_ge_q,     // mask of entries >= head_w (for hi/lo pick split in lp_wb/lp_stq/lp_ptr)
@@ -46,7 +45,6 @@ module lp_ptr
   output logic [CNTW-1:0]     ccount_w,
   output logic [SQ-1:0]       alive_w,       // inside [head, head + count) at the start of the cycle (registered FF)
   output logic [SQ-1:0]       win13,         // rank < min(ccount, count) at start of cycle (registered FF AND)
-  output logic [SQ-1:0]       alive_post,    // inside the final window
   output logic [SQ-1:0]       alive_flushed, // inside the window after rob-flush step only (uncached unit)
   output logic [SQ-1:0]       alive_fl       // rank < count after P11 (srp / unit views)
 );
@@ -198,8 +196,7 @@ module lp_ptr
     end
     head_tag_d = head_tag_q + n_ret;
   end
-  assign ev_ret    = ev_ret_w;
-  assign ret_pfx_o = ret_pfx;
+  assign ev_ret = ev_ret_w;
 
   // ---- P11 + Wave 10 T2: alive_q-masked uncmt_hit_slot, 8x8 balanced first_set_idx64, and mispred hoisted out of
   // 9-way flush mux (dec_rob_idx completely decoupled from g_cm_cand / u_tail_fl_mux / u_free_fl_mux) ----
@@ -360,7 +357,6 @@ module lp_ptr
   assign cmt_reg_mask  = alive_q & cmt_q;
   assign win13         = cmt_reg_mask;
   assign alive_flushed = alive_q & cmt_mask;
-  assign alive_post    = alive_q & ~ev_ret & ~(mispred ? uncmt_hit_slot : '0) & (flush ? cmt_mask : '1);
   assign alive_fl      = alive_q & ~(mispred ? uncmt_hit_slot : '0) & (flush ? cmt_mask : '1);
 
   // Next-cycle registered masks: match tag differences bit-for-bit

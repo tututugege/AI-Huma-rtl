@@ -8,7 +8,6 @@ package lp_pkg;
   // wakeup channels: [0..NLD-1] L1 spec, [NLD..2*NLD-1] L3, [2*NLD..3*NLD-1] L2b/L2a, [3*NLD..NWK-1] WBP
   localparam int NWK  = 3 * NLD + NWBP;
   localparam int NST  = LSU_STA_COUNT;      // STA ports (AGU + DTLB)
-  localparam int NSTA_EV = 2 * NST;         // A1 Scheme A: NST C1 VA-arrival + NST C2 PA-resolve STA broadcast views
   localparam int NSD  = LSU_SDU_COUNT;      // STD ports
   localparam int MDPW = LSU_MDP_BITS;       // Store Set index width (PC hash)
   localparam int SSIDW = LSU_MDP_SSID_BITS; // Store Set ID width
@@ -52,13 +51,6 @@ package lp_pkg;
     return vpn_hi[28:14] ^ {5'b0, vpn_hi[38:29]} ^ eff_asid[14:0] ^ {eff_asid[15], 14'b0};
   endfunction
 
-  function automatic logic [UTAGW-1:0] lp_utag_hash10(
-    input logic [38:14] vpn_hi,
-    input logic [15:0]  eff_asid
-  );
-    return lp_utag_hash(vpn_hi, eff_asid);
-  endfunction
-
   // ReplayQueue entry state (allocated at L1 AGU, freed on first write-back)
   typedef enum logic [3:0] {
     LS_EMPTY = 4'd0,
@@ -95,21 +87,21 @@ package lp_pkg;
     logic            fb_skip;      // A1-v2: L2b aborted on C2 DTLB pf/miss/mmio (skip MDP feedback)
   } lp_l2dec_t;
 
-  // A1-v2: Cycle 2 -> Cycle 3 sidecar for non-L3 loads (utag miss / bank conflict / dcblk)
-  // Pre-registers one-hot ldq_oh, C2 DTLB outcome, and 8-bit lane mask at FF D-pins (ZERO 24:1 ldq_q mux in C3!)
+  // A1-v2 + W12: Cycle 2 -> Cycle 3 sidecar for non-L3 loads (utag miss / bank conflict / dcblk).
+  // Latch-killed on !l2a_kill (internal epoch pruned) and pre-registers 5b l_h5 for 0-gate C3 synonym check.
   typedef struct packed {
-    logic                 v;
-    logic [LQW-1:0]       ldq;
-    logic [LQ-1:0]        ldq_oh;
-    logic [EPW-1:0]       epoch;
-    logic                 from_dcblk;
-    logic                 pf;
-    logic                 pa_v;
-    logic                 mmio;
-    logic [PA_BITS-1:0]   paddr;
-    logic [7:0]           bmask8;
-    logic                 syn_nopa;
-    logic [31:0]          syn_ppnh5_mask;
+    logic                   v;
+    logic [LQW-1:0]         ldq;
+    logic [LQ-1:0]          ldq_oh;
+    logic                   from_dcblk;
+    logic                   pf;
+    logic                   pa_v;
+    logic                   mmio;
+    logic [PA_BITS-1:0]     paddr;
+    logic [S3A_PPN_H5W-1:0] l_h5;
+    logic [7:0]             bmask8;
+    logic                   syn_nopa;
+    logic [31:0]            syn_ppnh5_mask;
   } lp_s3pend_t;
 
   // A1-v2: 1-entry shadow of WCB line drained at C2->C3 (guards C3 WCB lookup vs C2 drain race)
@@ -148,11 +140,10 @@ package lp_pkg;
     logic [XLEN_BITS-1:0] res;
   } lp_wk_t;
 
-  // L1/L2 pipeline register (one per load port; A1 Scheme A: carries vaddr/phys for pure-FF Cycle-2 DTLB)
+  // L1/L2 pipeline register (one per load port; latch-killed on !l1_kill so internal epoch is pruned)
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
-    logic [EPW-1:0]  epoch;
     logic            need_tlb;     // 1 = needs Cycle-2 DTLB translation on port `phys`
     logic [2:0]      phys;         // pre-assigned physical DTLB port [0..LSU_AGU_COUNT-1]
     logic [XLEN_BITS-1:0] vaddr;   // full VA for pure-FF Cycle-2 DTLB & L2a CAM
@@ -181,27 +172,22 @@ package lp_pkg;
     logic [RAWQW-1:0] rawq_idx;
   } lp_pl12_t;
 
-  // A1 Scheme A: STA L1 -> L2 pipeline register (moves STA DTLB translation to Cycle 2 in sync with 5-port DTLB)
+  // A1 Scheme A + W12: STA L1 -> L2 pipeline register (dead vaddr[63:0] & replay pruned; VA lives in c2_lsu_va_q)
   typedef struct packed {
     logic            v;
     logic [SQW-1:0]  stq;
     logic [2:0]      phys;
-    logic            replay;
-    logic [XLEN_BITS-1:0] vaddr;
     logic            ma;
     logic [2:0]      func3;
     logic [ROBW-1:0] rob_idx;
     logic            rob_flag;
   } lp_ps12_t;
 
-  // L2a -> L2b pipeline register (STLF confirm + Micro-WCB forwarding)
+  // L2a -> L2b pipeline register (STLF confirm; latch-killed on !l2a_kill, dead epoch/wcb_fwd/wcb_slot pruned)
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
-    logic [EPW-1:0]  epoch;
     logic [SQW-1:0]  cand;
-    logic            wcb_fwd;
-    logic [WCBW-1:0] wcb_slot;
     logic [PA_BITS-1:0]  paddr;
     logic [PA_ADJ_W-1:0] paddr_p1;
     logic [PA_ADJ_W-1:0] paddr_m1;
@@ -374,25 +360,72 @@ package lp_pkg;
     logic [MDPW-1:0] mdp;          // store PC hash index (for Store Set training on violation)
   } lp_sta_chk_t;
 
-  // STQ entry view broadcast with an STA event (values after this cycle's arrival / DTLB result / STD / SC verdict)
+  // Slim STQ entry view exported by lp_stq_ent -> lp_core (C2 STA event broadcast; drops unused C1/adj fields)
   typedef struct packed {
-    logic            v;            // this slot carries an STA event
+    logic                 va_v;
+    logic [11:0]          voff;
+    logic [1:0]           f3_lo;
+    logic                 pa_v;
+    logic [PA_BITS-1:0]   paddr;
+    logic                 data_v;
+    logic                 hold_sc;      // lrsc && !sc_pass
+    logic                 suppress;
+    logic [XLEN_BITS-1:0] data;
+  } lp_stq_vw_t;
+
+  // W12: Compact C1 VA-arrival STA broadcast view (~41b vs 208b; pa_v==0 -> never carries PA/data)
+  typedef struct packed {
+    logic            v;
     logic [SQW-1:0]  stq;
     logic            va_v;
     logic [11:0]     voff;
-    logic [8:0]      voff_p1;      // precomputed voff[11:3] + 1 before sta_info_q FF (cuts 48x 9b adders in lp_wk)
-    logic [8:0]      voff_m1;      // precomputed voff[11:3] - 1 before sta_info_q FF
-    logic [2:0]      func3;
-    logic            pa_v;
-    logic [PA_BITS-1:0]  paddr;
-    // precomputed paddr[PA_BITS-1:3] + 1 before sta_info_q FF (eliminates adders in lp_wk)
-    logic [PA_ADJ_W-1:0] paddr_p1;
-    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1 before sta_info_q FF
-    logic            data_v;
-    logic            hold_sc;      // lrsc && !sc_pass
+    logic [8:0]      voff_p1;
+    logic [8:0]      voff_m1;
+    logic [1:0]      f3_lo;
     logic            suppress;
+  } lp_sta_c1_t;
+
+  // C2 PA-resolution STA broadcast view (full PA/data payload for STLF confirm)
+  typedef struct packed {
+    logic                v;
+    logic [SQW-1:0]      stq;
+    logic                va_v;
+    logic [11:0]         voff;
+    logic [8:0]          voff_p1;      // precomputed voff[11:3] + 1 before sta_c2_q FF (cuts 48x 9b adders in lp_wk)
+    logic [8:0]          voff_m1;      // precomputed voff[11:3] - 1 before sta_c2_q FF
+    logic [1:0]          f3_lo;
+    logic                pa_v;
+    logic [PA_BITS-1:0]  paddr;
+    logic [PA_ADJ_W-1:0] paddr_p1;     // precomputed paddr[PA_BITS-1:3] + 1 before sta_c2_q FF
+    logic [PA_ADJ_W-1:0] paddr_m1;     // precomputed paddr[PA_BITS-1:3] - 1 before sta_c2_q FF
+    logic                data_v;
+    logic                hold_sc;      // lrsc && !sc_pass
+    logic                suppress;
     logic [XLEN_BITS-1:0] data;
-  } lp_sta_info_t;
+  } lp_sta_c2_t;
+
+  // Shared WBP bank/class counts & payload slices (lp_ldq <-> lp_wb <-> lp_wb_wbp)
+  localparam int WBP_NBANK = FPRF_WR_BANK_NUM + PRF_BANK_NUM;
+  localparam int WBP_NCLS  = WBP_NBANK + 1;
+
+  typedef struct packed {
+    logic [PRFW-1:0] dest;
+    logic            de;
+  } lp_wb_dst_t;
+
+  typedef struct packed {
+    logic [XLEN_BITS-1:0] res;
+    logic [2:0]           func3;
+    logic [2:0]           raw_off;
+    logic                 res_raw;
+  } lp_wb_res_t;
+
+  typedef struct packed {
+    logic                 lr_ok;
+    logic [PA_BITS-1:0]   paddr;
+    logic [ROBW-1:0]      rob_idx;
+    logic                 rob_flag;
+  } lp_wb_lr_t;
 
   // Track 5B: 1-entry oldest-wins non-canonical Sv39 VA sidecar for STQ[64] (replaces 64x25b va_ext_q = 1,600 FFs
   // with 64x2b flags + 1x32b sidecar = 160 FFs, net -1,440 FFs; 100% lossless mtval/stval + BARE va_hi_nz:

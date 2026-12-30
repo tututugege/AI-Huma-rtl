@@ -9,7 +9,7 @@ package rob_pkg;
   import dis_pkg::INST_CSR, dis_pkg::INST_EBREAK, dis_pkg::INST_ECALL, dis_pkg::INST_FENCE, dis_pkg::INST_FENCE_I,
          dis_pkg::INST_FPOP, dis_pkg::INST_MRET, dis_pkg::INST_SFENCE_INVAL, dis_pkg::INST_SFENCE_VMA,
          dis_pkg::INST_SRET, dis_pkg::INST_TYPE_W, dis_pkg::INST_WFI, dis_pkg::INST_WRS_NTO,
-         dis_pkg::UOP_BR, dis_pkg::UOP_JUMP, dis_pkg::UOP_TYPE_W;
+         dis_pkg::UOP_TYPE_W;
 
   // ---- widths that the reference model derives in C++ but ttg_cfg_pkg does not export ----
   localparam int ROB_LINE_IDX_W = $clog2(ROB_LINE_NUM);
@@ -17,12 +17,49 @@ package rob_pkg;
   localparam int CPLT_W = 3;  // ROB_CPLT_MASK_WIDTH: one completion bit per uop group G0/G1/G2
   localparam int ROB_XLEN = XLEN_BITS;
 
-  // (InstType / UopType encodings and widths: dis_pkg inst_type_e / uop_op_e, INST_TYPE_W / UOP_TYPE_W)
-
   // ---- completion groups (ROB_CPLT_G0/1/2) ----
   localparam logic [CPLT_W-1:0] CPLT_G0 = CPLT_W'(1);
   localparam logic [CPLT_W-1:0] CPLT_G1 = CPLT_W'(2);
   localparam logic [CPLT_W-1:0] CPLT_G2 = CPLT_W'(4);
+
+  // ---- producer-subset helpers for factored ROB write-back decode ----
+  function automatic bit rob_port_is_ld(input int port);
+    return (port >= ROB_WB_LD_BASE) && (port < ROB_WB_LD_BASE + LSU_LOAD_WB_WIDTH);
+  endfunction
+
+  function automatic bit rob_port_is_sta(input int port);
+    return (port >= ROB_WB_STA_BASE) && (port < ROB_WB_STA_BASE + LSU_STA_COUNT);
+  endfunction
+
+  function automatic bit rob_port_is_fp_ev(input int port);
+    if (port >= ROB_WB_FP_BASE) return 1'b1;
+    if (port >= ROB_WB_ALU_BASE && port < ROB_WB_ALU_BASE + ALU_NUM) begin
+      int iss_p;
+      iss_p = IQ_ALU_PORT_BASE + (port - ROB_WB_ALU_BASE);
+      return (dis_pkg::issue_port_cap(iss_p) &
+              dis_pkg::uop_set_t'(OP_MASK_FMA | OP_MASK_FMISC | OP_MASK_FDIV | OP_MASK_I2F)) != '0;
+    end
+    return 1'b0;
+  endfunction
+
+  function automatic int rob_fp_ev_count();
+    int n = 0;
+    for (int p = 0; p < ROB_WB_WIDTH; p++) n += int'(rob_port_is_fp_ev(p));
+    return n;
+  endfunction
+
+  function automatic int rob_fp_ev_port(input int idx);
+    int k = 0;
+    for (int p = 0; p < ROB_WB_WIDTH; p++) begin
+      if (rob_port_is_fp_ev(p)) begin
+        if (k == idx) return p;
+        k++;
+      end
+    end
+    return 0;
+  endfunction
+
+  localparam int ROB_FP_EV_NUM = rob_fp_ev_count();
 
   // One ROB slot payload (slimmer than RobStoredInst: diag_val moved to FTQ + single oldest_trap reg,
   // imm/src1_areg compressed to 1b is_ret, func7 compressed to 1b is_amo_lr, rob_idx implicit from ENTRY_IDX).
@@ -59,35 +96,31 @@ package rob_pkg;
 
   localparam int ROB_ENTRY_W = $bits(rob_entry_t);
 
-  // One EXU write-back port (ExuRobIO::ExuRobEntry).
+  // One EXU write-back port (ExuRobIO::ExuRobEntry; dead pf_inst and replicated fs_off removed).
   typedef struct packed {
     logic                     valid;
     logic [ROB_XLEN-1:0]      result;
     logic [ROB_IDX_WIDTH-1:0] rob_idx;
-    logic                     pf_inst;
     logic                     pf_load;
     logic                     pf_store;
     logic                     ma_load;
     logic                     ma_store;
     logic                     illegal;     // F/D: found illegal at execute (reserved encoding / rounding mode)
     logic [4:0]               fflags;
-    logic                     fs_off;      // mstatus.FS == Off now (committed state)
     logic [UOP_TYPE_W-1:0]    op;
   } rob_wb_t;
 
-  // What one write-back port does to the slot it addresses (precomputed per port; valid/rob_idx decoded in rob_core).
+  // Factored subset write-back payload broadcast to ROB banks/entries (52 wires vs 252-wire dense array).
   typedef struct packed {
-    logic [CPLT_W-1:0]        cplt_bit;
-    logic                     pf_inst;
-    logic                     pf_load;
-    logic                     pf_store;
-    logic                     ma_load;
-    logic                     ma_store;
-    logic                     illegal;
-    logic                     sets_flush;    // pre-reduced pf_inst|pf_load|pf_store|ma_load|ma_store|illegal
-    logic [4:0]               fflags;
-    logic                     fs_off;
-  } rob_event_t;
+    logic [LSU_LOAD_WB_WIDTH-1:0] ld_pf_load;
+    logic [LSU_LOAD_WB_WIDTH-1:0] ld_pf_store;
+    logic [LSU_LOAD_WB_WIDTH-1:0] ld_ma_load;
+    logic [LSU_LOAD_WB_WIDTH-1:0] ld_ma_store;
+    logic [LSU_STA_COUNT-1:0]     sta_pf_store;
+    logic [LSU_STA_COUNT-1:0]     sta_ma_store;
+    logic [ROB_FP_EV_NUM-1:0]     fp_illegal;
+    logic [ROB_FP_EV_NUM-1:0][4:0] fp_fflags;
+  } rob_wb_ev_t;
 
   // ---- classification of a stored instruction (Rob.cpp anonymous namespace) ----
   function automatic logic rob_is_page_fault(input rob_entry_t e);
@@ -130,7 +163,7 @@ package rob_pkg;
     return mret_ill | sret_ill | sfence_ill | sfence_inval_ill | wfi_ill | wrs_nto_ill;
   endfunction
 
-  // D01/D02 + Sstc/Zicntr/Zihpm/Sscofpmf: single ROB-head CSR legality check directly from ROB_INST_WORD SRAM.
+  // D01/D02 + Sstc/Zicntr/Zihpm/Sscofpmf: single ROB-head CSR legality check directly from ROB_INST_WORD sidecar.
   function automatic logic rob_is_csr_word_illegal(input logic [31:0] inst_word, input logic [1:0] priv,
                                                    input logic tvm, input logic menvcfg_stce,
                                                    input logic [2+HPM_NUM:0] mcounteren,
@@ -237,41 +270,6 @@ package rob_pkg;
     if (port >= ROB_WB_STD_BASE && port < ROB_WB_STD_BASE + LSU_SDU_COUNT)     bit_g = CPLT_G2;
     if (port >= ROB_WB_FP_BASE)                                                 bit_g = CPLT_G0;   // F/D: like INT / LD
     return bit_g;
-  endfunction
-
-  // ---- Rob::comb_complete body for one port, split into "what the port does" (this) and "apply it" (below) ----
-  function automatic rob_event_t rob_make_event(input rob_wb_t wb, input logic is_ld, input logic is_sta,
-                                                input logic [CPLT_W-1:0] cplt_bit);
-    rob_event_t ev;
-    logic mem_port;
-    mem_port = is_ld | is_sta;
-    ev.cplt_bit = cplt_bit;
-    ev.pf_inst = mem_port & wb.pf_inst;
-    ev.pf_load = mem_port & wb.pf_load;
-    ev.pf_store = mem_port & wb.pf_store;
-    ev.ma_load = mem_port & wb.ma_load;
-    ev.ma_store = mem_port & wb.ma_store;
-    ev.illegal = wb.illegal;
-    ev.sets_flush = ev.pf_inst | ev.pf_load | ev.pf_store | ev.ma_load | ev.ma_store | ev.illegal;
-    ev.fflags = wb.fflags;
-    ev.fs_off = wb.fs_off;
-    return ev;
-  endfunction
-
-  function automatic rob_entry_t rob_apply_event(input rob_entry_t cur, input rob_event_t ev);
-    rob_entry_t nxt;
-    nxt = cur;
-    nxt.pend_mask = cur.pend_mask & ~ev.cplt_bit;
-    nxt.pf_inst = cur.pf_inst | ev.pf_inst;
-    nxt.pf_load = cur.pf_load | ev.pf_load;
-    nxt.pf_store = cur.pf_store | ev.pf_store;
-    nxt.ma_load = cur.ma_load | ev.ma_load;
-    nxt.ma_store = cur.ma_store | ev.ma_store;
-    // F/D: the FS = Off check is made when the instruction completes, against the committed mstatus (CSR writes and
-    // traps flush the younger instructions, so a stale FS can only be seen by instructions that are discarded)
-    nxt.illegal_inst = cur.illegal_inst | ev.illegal | (cur.fs_need & ev.fs_off);
-    nxt.fflags = cur.fflags | ev.fflags;
-    return nxt;
   endfunction
 
 endpackage

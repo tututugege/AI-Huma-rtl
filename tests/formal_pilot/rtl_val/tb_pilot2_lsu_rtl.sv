@@ -119,8 +119,17 @@ module tb_pilot2_lsu_rtl;
   logic [NST-1:0] stq0_tl_tgt, stq0_tl_miss, stq0_sa_acc;
   lp_tl_t       stq0_tl [NST];
   lp_stq_t      stq0_o;
-  lp_sta_info_t stq0_vw;
+  lp_stq_vw_t   stq0_vw;
   logic         stq0_trp_v, stq0_d_elig, stq0_sd_acc;
+  logic [S3A_PPN_HW-1:0]  stq0_va_h6 [NST], stq0_ppn_h6 [NST], stq0_ppn_h6_o, stq0_va_h6_o;
+  logic [S3A_PPN_H5W-1:0] stq0_ppn_h5 [NST], stq0_ppn_h5_o;
+  always_comb begin
+    for (int k = 0; k < NST; k++) begin
+      stq0_va_h6[k]  = s3a_ppn_h6(stq0_sta[k].vaddr[35:12]);
+      stq0_ppn_h6[k] = s3a_ppn_h6(stq0_tl[k].paddr[PA_BITS-1:12]);
+      stq0_ppn_h5[k] = s3a_ppn_h5(stq0_tl[k].paddr[PA_BITS-1:12]);
+    end
+  end
 
   lp_stq_ent #(.IDX(0)) u_stq0 (
     .clk(clk), .rst_n(rst_n), .rb_flush(1'b0),
@@ -130,9 +139,11 @@ module tb_pilot2_lsu_rtl;
     .amo_mask(1'b0), .amo_wr_v(1'b0), .amo_wr_data('0),
     .sd_acc(stq0_sd_acc), .sa_acc(stq0_sa_acc),
     .tl_tgt(stq0_tl_tgt), .tl_miss(stq0_tl_miss), .tl(stq0_tl),
+    .sta_va_h6_in(stq0_va_h6), .tl_ppn_h6_in(stq0_ppn_h6), .tl_ppn_h5_in(stq0_ppn_h5),
     .al_v(stq0_al_v), .al_d(stq0_al_d),
     .win13(stq0_alive_q && stq0_o.cmt), .dr_mmio(1'b0), .d_elig(stq0_d_elig),
-    .srp_take(1'b0), .q_o(stq0_o), .vw(stq0_vw), .trp_v(stq0_trp_v)
+    .srp_take(1'b0), .q_o(stq0_o), .vw(stq0_vw), .trp_v(stq0_trp_v),
+    .ppn_h6_o(stq0_ppn_h6_o), .va_h6_o(stq0_va_h6_o), .ppn_h5_o(stq0_ppn_h5_o)
   );
 
   always_ff @(posedge clk) begin

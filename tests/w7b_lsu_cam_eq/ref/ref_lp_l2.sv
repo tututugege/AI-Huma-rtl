@@ -14,13 +14,14 @@ module ref_lp_l2
   input  logic                clk,
   input  logic                rst_n,
   input  lp_pl12_t            pl12 [NLD],
+  input  logic [NLD-1:0]      l2_alive,
+  input  logic [NLD-1:0]      l2a_kill,
   input  logic [1:0]          l2_tlb [NLD],
   input  logic [NLD-1:0]      l2_mmio,
   input  logic [PA_BITS-1:0]  l2_paddr [NLD],
   input  logic [PA_ADJ_W-1:0] l2_paddr_p1 [NLD],
   input  logic [PA_ADJ_W-1:0] l2_paddr_m1 [NLD],
   input  logic [LQ-1:0]       pipe_st,
-  input  logic [EPW-1:0]      ldq_ep [LQ],
   input  lp_stq_t             sq [SQ],
   input  logic [SQW-1:0]      head_q,
   input  logic [SQ-1:0]       head_ge_q,
@@ -43,7 +44,6 @@ module ref_lp_l2
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
-    logic [EPW-1:0]  epoch;
     logic [SQW-1:0]  cand;
     logic            tlb_pf;
     logic            tlb_miss;
@@ -52,6 +52,10 @@ module ref_lp_l2
     logic [PA_ADJ_W-1:0] paddr_p1;
     logic [PA_ADJ_W-1:0] paddr_m1;
     logic [2:0]      func3;
+    logic [PRFW-1:0] dest;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic            lrsc;
   } lp_pl2b_int_t;
   lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
 
@@ -70,10 +74,7 @@ module ref_lp_l2
   for (genvar p = 0; p < NLD; p++) begin : g_port
     assign pl2b_o[p].v        = pl2b_int_q[p].v;
     assign pl2b_o[p].ldq      = pl2b_int_q[p].ldq;
-    assign pl2b_o[p].epoch    = pl2b_int_q[p].epoch;
     assign pl2b_o[p].cand     = pl2b_int_q[p].cand;
-    assign pl2b_o[p].wcb_fwd  = 1'b0;
-    assign pl2b_o[p].wcb_slot = '0;
     assign pl2b_o[p].paddr    = pl2b_int_q[p].paddr;
     assign pl2b_o[p].paddr_p1 = pl2b_int_q[p].paddr_p1;
     assign pl2b_o[p].paddr_m1 = pl2b_int_q[p].paddr_m1;
@@ -168,8 +169,7 @@ module ref_lp_l2
         end
       end
     end
-    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_o[p].ldq] &&
-                        (pl2b_o[p].epoch == ldq_ep[pl2b_o[p].ldq]);
+    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_o[p].ldq];
 
     // ---- L2a: pure-FF STQ CAM (ZERO DTLB, ZERO WCB!) ----
     logic           en, cv, cu, cmb, cand_v, csyn_np;
@@ -216,9 +216,8 @@ module ref_lp_l2
           end
         end else begin
           // STLF candidate: latch into pl2b_q for next cycle's confirm
-          pl2b_d[p].v        = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
+          pl2b_d[p].v        = l2_alive[p] && !l2a_kill[p];
           pl2b_d[p].ldq      = pl12[p].ldq;
-          pl2b_d[p].epoch    = pl12[p].epoch;
           pl2b_d[p].cand     = ci;
           pl2b_d[p].tlb_pf   = (l2_tlb[p] == PL12_TLB_PF);
           pl2b_d[p].tlb_miss = (l2_tlb[p] == PL12_TLB_MISS);
@@ -227,6 +226,10 @@ module ref_lp_l2
           pl2b_d[p].paddr_p1 = l2_paddr_p1[p];
           pl2b_d[p].paddr_m1 = l2_paddr_m1[p];
           pl2b_d[p].func3    = pl12[p].func3;
+          pl2b_d[p].dest     = pl12[p].spec_preg;
+          pl2b_d[p].rob_idx  = pl12[p].rob_idx;
+          pl2b_d[p].rob_flag = pl12[p].rob_flag;
+          pl2b_d[p].lrsc     = pl12[p].lrsc;
         end
       end
     end

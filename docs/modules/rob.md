@@ -9,8 +9,13 @@ depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 
 
 # rob 设计文档
 
-> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-4：随平铺 256×64b INT PRF 删除 `prf2rob_hi_ovf_vio` 第 4 违例通道）**：
-> - `rob.sv` 删除已废弃的 `prf2rob_hi_ovf_vio` 输入端口与映射，将 `rob_core` 的 `NVIO` 由 `LSU_STA_COUNT + 1 = 4` 恢复为 `LSU_STA_COUNT = 3`（同步裁剪全部 256 槽 `rob_entry` 与 `rob_core` 违例地址译码的第 4 违例通道）；保留 `rob_bcast_head_tag_{idx,flag}` 端口以兼容外部包装；`tests/w9_rob_a6_eq`（5/5 PASS）、`lint.sh` 0 告警、8T `core_tb` `fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_t1a.txt`）**。
+> **2026-12-30 `rtl/w12-integ`（Wave 12 Track 1A P0-4 + Track 3 `rob` 合并）**：
+> - **Track 1A P0-4**：随平铺 `256×64b` INT PRF 删除 `prf2rob_hi_ovf_vio` 第 4 违例通道，`rob_core` 的 `NVIO` 由 `LSU_STA_COUNT + 1 = 4` 恢复为 `LSU_STA_COUNT = 3`（同步裁剪全部 256 槽 `rob_entry` 与 `rob_core` 违例地址译码的第 4 违例通道）；保留 `rob_bcast_head_tag_{idx,flag}` 端口以兼容外部包装。
+> - **Track 3 严格 0-cycle 深度瘦身与关键路径解耦**：
+>   - **生产者子集因式分解 `rob_wb_decode` / `rob_entry`**：将原 18 路全字段广播 `rob_event_t[18]` 替换为紧凑子集结构 `rob_wb_ev_t`（`ld_pf_load/ma_load[4]`、`ld_pf_store/ma_store[4]`、`sta_pf_store/ma_store[3]`、`fp_illegal/fflags[5]`），将 `fs_off` 提至顶层单比特标量（由 `(|wb_hit) & uop_q.fs_need & fs_off` 门控），并移除 `rob_wb_t` 中死 `pf_inst`/`fs_off` 及 `rob_core.sv` 遗留的死 SRAM 端口；附逐拍 SVA 校验非生产者通道故障/非法/fflags 恒 0；
+>   - **槽内并行 6-bit FTQ 窗口校验（`rob_bank.sv` / `rob_core.sv`）**：将 `ftq_head_{lo,hi,hi_p1}` 送入 `rob_bank` 与 `rd_onehot_q` 并行生成每槽 `slot_ftq_ok[32]`，直接经 1-bit 规约导出 `bank_norm_ok = |(rd_onehot & slot_norm_ok0 & slot_ftq_ok)`，切断 `rd_onehot_q → 32:1 u_rd_mux → bank_ftq_ok → ok[k]` 4–5 级逻辑；
+>   - **计数/窗口次态去 `delta_oh` 卷积（`rob_core.sv`）**：将原 `delta_oh = conv(m_fire_oh, n_oh)` + 17:1 mux + `dec_mispred` 2:1 mux 重构为 `n=0..8` 九组 `m_fire_oh` 9:1 预选（`n==0` 并入 `dec_mispred ? cnt_rec_m : cnt_norm_d`）后由 `n_oh` 单级 9:1 直出 `cnt_noflush`，附 elaboration 2 次幂几何断言与 `n_oh` 独热 SVA；同步更新 `tests/cec/cec_rob_w7e_comb.sv`。
+>   - **验证与 12nm 商用工艺 A/B（`355e64c` → 候选，`clk=0.667 ns`, `RVT+LVT`, `ULVT=0`, `CHAR_TCL_MISSES=0`）**：`doc_lint` 0 错、全仓 `lint`（正常 & `-DSYNTHESIS`）0 告警、`cec_rob_w7e_comb` `PROVED_UNSAT`、`fm_gate` 92/92（0 周期差，0 SVA 错误）；Tier-1（Yosys+PT）WNS `-0.21 → -0.20 ns`（Arrival `0.80 → 0.77 ns`）、Leaf `131,646 → 112,279`（`-14.7%`）、Area `37,635.0 → 33,467.4 µm²`（`-11.1%`）；4C Tier-2c DC（`--gate-clock`）Levels `21 → 18`（`-3`）、CPL `0.57 → 0.53 ns`（`-40 ps`）、WNS/TNS `0.00/0.00 → 0.00/0.00`、DRC `0/0`、Leaf `95,221 → 75,975`（`-20.2%`）、Area `30,284.7 → 26,723.3 µm²`（`-11.8%`，Comb `-20.4%`）。
 
 > **2026-12-28 `rtl/w10-h-dis-rob`（Wave 10 Hidden-Wall Group C `H5b`：将连续前缀 `dis_fire` 提离 Wave 9 A6 `u_gf_fs` / `u_fd_fs` 与 80-bit 侧车数据通路，严格 0-cycle）**：
 > - `rob_core.sv` 利用 `dispatch` 保证 `dis_fire[7:0]` 恒为连续左对齐前缀（`g_sva_pfx` 逐拍核验）的不变量，将 `u_gf_fs` / `u_fd_fs`（`ttg_first_set`）与 `u_gf_{idx,word}` / `u_fd_{idx,word}`（8:1 `ttg_onehot_mux`）改由无 `dis_fire` 依赖的 `need_gflush_raw` / `need_fpdyn_raw` 驱动，仅在末端以 2 级与或 `gf_any = ready_q && |(gf_oh & dis_fire)` / `fd_any = ready_q && |(fd_oh & dis_fire)` 门控 2 个有效位寄存器 `gflush_v_q` / `fpdyn_v_q`（80-bit `gflush_{idx,word}_q` 与 `fpdyn_{idx,word}_q` 100% 脱离 `dis_fire` 锥，当 `gflush_v_q==0`/`fpdyn_v_q==0` 时数据域不被外部读取）。全端口不变。

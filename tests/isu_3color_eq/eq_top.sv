@@ -72,11 +72,16 @@ module eq_top
     assign ld_head_bypass = 1'b0;
     assign ld_head_hit    = '0;
 
+    /* verilator lint_off PINCONNECTEMPTY */
     isu_iq_select #(.SIZE(32), .NP(3), .QID(QID), .AGE_EN(AGE)) u_dut (
       .ready, .older, .port_ok, .br_mask,
       .ld_budget, .ld_head_bypass, .ld_head_hit,
-      .sel_onehot(dut_oh), .sel_valid(dut_v)
+      .sel_onehot(dut_oh), .sel_valid(dut_v),
+      .q4_p0_goh(), .q4_p1_goh(), .q4_p2_lo_goh(), .q4_p2_hi_goh(),
+      .q4_p0_gsel(), .q4_p1_gsel(), .q4_pick8(), .q4_br_v(), .q4_br_oh(),
+      .mem_l_oh(), .mem_h_oh(), .mem_o_eq_l(), .std_oh1()
     );
+    /* verilator lint_on PINCONNECTEMPTY */
 
     // Independent behavioral Q4_MOD4 reference
     always_comb begin
@@ -296,18 +301,24 @@ module eq_top
   logic [WB_NCLS-1:0]      cls_free_all [3];
   logic [INT_W-1:0]        zero_slow_enq_p [SLOW_INT_N];
   logic [INT_W-1:0]        zero_wb_slow_p [2];
+  logic [INT_W-1:0]        zero_prf_aw_p [LSU_LOAD_WB_WIDTH];
+  logic [INT_W-1:0]        zero_wbp_p [2];
+  logic [LSU_LDU_COUNT-1:0] zero_fslm [ALU_NUM];
   logic [PRF_IDX_WIDTH-1:0] zero_mul_prev_p [MUL_UNITS];
   logic [PRF_IDX_WIDTH-1:0] zero_lsu_p [LSU_LDU_COUNT];
-  logic [INT_W-1:0]        zero_slow_exu_p [4];
+  logic [INT_W-1:0]        zero_mul_exu_p [MUL_UNITS];
   logic [PRF_IDX_WIDTH-1:0] zero_fc_p [ALU_NUM];
 
   always_comb begin
     for (int p = 0; p < 3; p++) cls_free_all[p] = '1;
     for (int k = 0; k < SLOW_INT_N; k++) zero_slow_enq_p[k] = '0;
     for (int k = 0; k < 2; k++) zero_wb_slow_p[k] = '0;
+    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) zero_prf_aw_p[k] = '0;
+    for (int k = 0; k < 2; k++) zero_wbp_p[k] = '0;
+    for (int k = 0; k < ALU_NUM; k++) zero_fslm[k] = '0;
     for (int k = 0; k < MUL_UNITS; k++) zero_mul_prev_p[k] = '0;
     for (int k = 0; k < LSU_LDU_COUNT; k++) zero_lsu_p[k] = '0;
-    for (int k = 0; k < 4; k++) zero_slow_exu_p[k] = '0;
+    for (int k = 0; k < MUL_UNITS; k++) zero_mul_exu_p[k] = '0;
     for (int k = 0; k < ALU_NUM; k++) zero_fc_p[k] = '0;
   end
 
@@ -322,16 +333,20 @@ module eq_top
     .woken_slow_int('0), .woken_slow_fp('0),
     .slow_int_enq_v('0), .slow_int_enq_p(zero_slow_enq_p),
     .lsu_l1_int_v('0), .lsu_l1_fp_v('0), .lsu_l2_int_v('0), .lsu_l2_fp_v('0),
+    .prf_aw_int_v('0), .prf_aw_fp_v('0), .prf_aw_preg_lo(zero_prf_aw_p),
+    .wbp_int_v('0), .wbp_fp_v('0), .wbp_preg_lo(zero_wbp_p),
     .wb_slow_valid('0), .wb_slow_preg(zero_wb_slow_p),
     .fast_prev_valid(tb_fast_prev_v), .fast_prev_preg(tb_fast_prev_p),
     .mul_prev_valid('0), .mul_prev_preg(zero_mul_prev_p),
     .lsu_l1_wake_valid('0), .lsu_l1_wake_preg(zero_lsu_p),
     .lsu_l2_wake_valid('0), .lsu_l2_wake_preg(zero_lsu_p),
     .lsu_l1_prev_valid('0), .lsu_l1_prev_preg(zero_lsu_p),
-    .slow_exu_valid('0), .slow_exu_preg(zero_slow_exu_p),
+    .mul_exu_valid('0), .mul_exu_preg(zero_mul_exu_p),
     .fast_valid(tb_fast_v), .fast_preg(tb_fast_p),
     .cancel_valid('0), .cancel_preg(zero_lsu_p),
-    .fast_cancel_raw('0), .fast_cancel_valid_chk('0), .fast_cancel_preg_chk(zero_fc_p),
+    .fast_cancel_raw('0), .fast_spec_lsu_mask(zero_fslm),
+    .fast_spec_rf_en('0), .alu_rf_cancel('0),
+    .fast_cancel_valid_chk('0), .fast_cancel_preg_chk(zero_fc_p),
     .rf_cn_mask('0), .gate_ok(3'b111), .cls_free(cls_free_all),
     .fp_free1_cls('1), .ld_budget(2'd2), .ld_head_bypass(1'b0), .ld_head_rob_idx('0),
     .issue_block(tb_issue_block), .flush_all(tb_flush_all), .flush_br(tb_flush_br),
@@ -374,16 +389,20 @@ module eq_top
     .woken_slow_int('0), .woken_slow_fp('0),
     .slow_int_enq_v('0), .slow_int_enq_p(zero_slow_enq_p),
     .lsu_l1_int_v('0), .lsu_l1_fp_v('0), .lsu_l2_int_v('0), .lsu_l2_fp_v('0),
+    .prf_aw_int_v('0), .prf_aw_fp_v('0), .prf_aw_preg_lo(zero_prf_aw_p),
+    .wbp_int_v('0), .wbp_fp_v('0), .wbp_preg_lo(zero_wbp_p),
     .wb_slow_valid('0), .wb_slow_preg(zero_wb_slow_p),
     .fast_prev_valid(tb_fast_prev_v), .fast_prev_preg(tb_fast_prev_p),
     .mul_prev_valid('0), .mul_prev_preg(zero_mul_prev_p),
     .lsu_l1_wake_valid('0), .lsu_l1_wake_preg(zero_lsu_p),
     .lsu_l2_wake_valid('0), .lsu_l2_wake_preg(zero_lsu_p),
     .lsu_l1_prev_valid('0), .lsu_l1_prev_preg(zero_lsu_p),
-    .slow_exu_valid('0), .slow_exu_preg(zero_slow_exu_p),
+    .mul_exu_valid('0), .mul_exu_preg(zero_mul_exu_p),
     .fast_valid(tb_fast_v), .fast_preg(tb_fast_p),
     .cancel_valid('0), .cancel_preg(zero_lsu_p),
-    .fast_cancel_raw('0), .fast_cancel_valid_chk('0), .fast_cancel_preg_chk(zero_fc_p),
+    .fast_cancel_raw('0), .fast_spec_lsu_mask(zero_fslm),
+    .fast_spec_rf_en('0), .alu_rf_cancel('0),
+    .fast_cancel_valid_chk('0), .fast_cancel_preg_chk(zero_fc_p),
     .rf_cn_mask('0), .gate_ok(2'b11), .cls_free(std_cls_free),
     .fp_free1_cls('1), .ld_budget(2'd2), .ld_head_bypass(1'b0), .ld_head_rob_idx('0),
     .issue_block(tb_issue_block), .flush_all(tb_flush_all), .flush_br(tb_flush_br),
@@ -474,7 +493,10 @@ module eq_top
       logic             cancel_prev = r[16];
       logic             test_src2   = r[17];
       int               lane        = int'(r[19:18]); // 0..3
-      int               fast_k      = int'(r[22:20]) % FAST_UNITS;
+      logic [INT_W-1:0] tgt_p       = test_src2 ? p2 : p1;
+      int               half_slot   = int'(r[22:20]) % 3;
+      int               fast_k      = tgt_p[1] ? ((half_slot == 0) ? 2 : (half_slot == 1) ? 3 : 5)
+                                               : ((half_slot == 0) ? 0 : (half_slot == 1) ? 1 : 4);
 
       // Flush clean at start of scenario
       clear_inputs();

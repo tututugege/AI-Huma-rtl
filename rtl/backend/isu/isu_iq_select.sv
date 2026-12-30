@@ -5,9 +5,9 @@
 //   - Split memory sub-IQs (IQ_LD0(20), IQ_LD1(20), IQ_STA(24), AGE_EN=1, NP=2):
 //     100% parallel zero-collision select: O = oldest(N) || L = first_low(N) || H = first_high(N),
 //     p0 = O, p1 = has_two ? (O == L ? H : L) : 0 (has_two = l_v && !|(l_oh & h_oh)).
-//     IQ_LD0/LD1 apply pre-select per-bank ld_budget (0..2) and local ld_head_bypass -> port 0.
+//     Exports early mem_l_oh / mem_h_oh / mem_o_eq_l so isu_iq pre-muxes port-1 cancel bits in parallel with O.
 //   - IQ_STD(24) (NP=2): pure parallel dual-ended select (p0 = first_low, p1 = first_high),
-//     1-gate same-slot kill (both ports are symmetric; AMO.RMW runs post-STQ in LSU lp_amo).
+//     1-gate same-slot kill; exports early raw std_oh1 for parallel port-1 cancel pre-mux.
 //   - IQ_INT0(32) / IQ_INT1(32) / IQ_FP(32) (NP=3): stateless Q4_MOD4 4-group mod-4 interleaved
 //     dual-ended parallel 3-port select (ZERO serial taken chain, ZERO color FFs, 0% 2-slot collision,
 //     100% 0-collision on slots 0..7; Port 4/5 keeps parallel oldest-BR priority).
@@ -33,7 +33,7 @@ module isu_iq_select
   /* verilator lint_on UNUSEDSIGNAL */
   output logic [SIZE-1:0] sel_onehot [NP],      // slot chosen by each port (all zero when none)
   output logic [NP-1:0]   sel_valid,            // port found a slot
-  // Q4_MOD4 Stage-A group one-hots & Stage-B picks exported for parallel 19-bit fast-wake/cancel pre-mux in isu_iq
+  // Q4_MOD4 Stage-A group one-hots & Stage-B picks exported for parallel fast-wake/cancel pre-mux in isu_iq
   output logic [7:0]      q4_p0_goh    [4],
   output logic [7:0]      q4_p1_goh    [4],
   output logic [7:0]      q4_p2_lo_goh [4],
@@ -42,7 +42,12 @@ module isu_iq_select
   output logic [3:0]      q4_p1_gsel,
   output logic [7:0]      q4_pick8,
   output logic            q4_br_v,
-  output logic [SIZE-1:0] q4_br_oh
+  output logic [SIZE-1:0] q4_br_oh,
+  // Non-INT IQ early picks exported for parallel slot_cn_bits pre-mux in isu_iq (cuts o_oh / same_slot wait!)
+  output logic [SIZE-1:0] mem_l_oh,
+  output logic [SIZE-1:0] mem_h_oh,
+  output logic            mem_o_eq_l,
+  output logic [SIZE-1:0] std_oh1
 );
 
   // Flat 2-gate 8-bit priority encoder (NOR4 + AND3) replacing 4-gate Kogge-Stone in Q4_MOD4 Stage A & pick8
@@ -110,6 +115,11 @@ module isu_iq_select
       assign sel_onehot[1] = p1_oh;
     end
 
+    assign mem_l_oh   = l_oh;
+    assign mem_h_oh   = h_oh;
+    assign mem_o_eq_l = o_eq_l;
+    assign std_oh1    = '0;
+
     /* verilator lint_off UNUSEDSIGNAL */  // waiver: port_ok[1] == port_ok[0] and h_v_unused == l_v
     logic unused_mem;
     assign unused_mem = (^port_ok[1]) ^ h_v_unused;
@@ -145,6 +155,12 @@ module isu_iq_select
     assign sel_valid[0]  = v0;
     assign sel_onehot[1] = same_slot ? '0 : oh1;
     assign sel_valid[1]  = v1 && !same_slot;
+
+    assign mem_l_oh   = '0;
+    assign mem_h_oh   = '0;
+    assign mem_o_eq_l = 1'b0;
+    assign std_oh1    = oh1;
+
     for (genvar k = 0; k < 4; k++) begin : g_q4z
       assign q4_p0_goh[k]    = '0;
       assign q4_p1_goh[k]    = '0;
@@ -159,7 +175,7 @@ module isu_iq_select
   end else if ((QID == IQ_INT0 || QID == IQ_INT1 || QID == IQ_FP) && NP == 3 && SIZE == 32) begin : g_q4_mod4
     // Stateless Q4_MOD4: partition 32 slots into 4 mod-4 interleaved 8-bit groups G_k = {4*b + k : b=0..7}.
     //   Stage A (parallel 8-bit first_set): per-group p0_lo, p1_hi, p2_lo, p2_hi + 4-bit p0_gsel/p1_gsel.
-    //   Stage B (local 8-bit overlap checks): p1 same_slot kill; p2 free8 = {hi_free, lo_free} -> ttg_first_set(8).
+    //   Stage B (local 8-bit overlap checks): p1 same_slot kill; p2 free8 = {hi_free, lo_free} -> first_set8_oh.
     //   BR-capable Port 4/5 (AGE_EN && HAS_BR) runs parallel oldest-BR and muxes over alu2_oh.
     localparam op_set_t CAP2 = port_cap(iq_port(QID, 2));
     localparam bit      HAS_BR = ((CAP2 & MASK_BR) != '0);
@@ -168,7 +184,7 @@ module isu_iq_select
     logic [7:0]  c0_g [4], c1_grev [4], c2_g [4], c2_grev [4];
     logic [7:0]  p0_goh [4], p1_goh_rev [4], p1_goh [4];
     logic [7:0]  p2_lo_goh [4], p2_hi_goh_rev [4], p2_hi_goh [4];
-    logic [3:0]  p0_gv, p1_gv, p2_gv, p2_gv_hi_unused;
+    logic [3:0]  p0_gv, p1_gv, p2_gv;
     logic [3:0]  p0_gsel, p1_gv_rev, p1_gsel_rev, p1_gsel;
     logic        p0_v, p1_v;
     logic [3:0]  g_same01;
@@ -199,7 +215,6 @@ module isu_iq_select
       assign p2_lo_goh[k]     = first_set8_oh(c2_g[k]);
       assign p2_gv[k]         = |c2_g[k];
       assign p2_hi_goh_rev[k] = first_set8_oh(c2_grev[k]);
-      assign p2_gv_hi_unused[k] = 1'b0;
       assign p1_gv_rev[k] = p1_gv[3 - k];
       assign p1_gsel[k]   = p1_gsel_rev[3 - k];
     end
@@ -268,49 +283,18 @@ module isu_iq_select
     assign q4_br_v       = br_v_eff;
     assign q4_br_oh      = br_oh_eff;
 
-    /* verilator lint_off UNUSEDSIGNAL */  // waiver: p2_gv_hi_unused[k] == p2_gv[k]
-    logic unused_q4;
-    assign unused_q4 = ^p2_gv_hi_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
-  end else begin : g_serial
-    // Port p takes the lowest ready slot it can serve that no earlier port took. A slot taken by a port whose
-    // capabilities do not
-    // overlap port p's could not be p's candidate anyway, so the chain only runs over ports with overlapping
-    // capabilities.
-    // Each port has its own taken / oh signals (g_port[p]) and reads only earlier ports' oh: no signal-level loop
-    // (a [NP] array taken / sel_onehot would be one signal read and written across ports, a false UNOPTFLAT loop).
-    for (genvar p = 0; p < NP; p++) begin : g_port
-      localparam op_set_t CAP = port_cap(iq_port(QID, p));
-      logic [SIZE-1:0] candidate, oh;
-      logic [SIZE-1:0] taken_c [p + 1];             // taken_c[q]: slots taken by the overlapping ports 0..q-1
-      assign taken_c[0] = '0;
-      for (genvar q = 0; q < p; q++) begin : g_tk
-        if ((port_cap(iq_port(QID, q)) & CAP) != '0) begin : g_ov
-          assign taken_c[q + 1] = taken_c[q] | g_port[q].oh;
-        end else begin : g_no
-          assign taken_c[q + 1] = taken_c[q];
-        end
-      end
-      assign candidate = ready & port_ok[p] & ~taken_c[p];
-      assign sel_onehot[p] = oh;
-      localparam bit HAS_BR = ((CAP & MASK_BR) != '0);
-      if (AGE_EN && HAS_BR) begin : g_br_age
-        // BR-capable INT port (Port 4/5): oldest ready BR/JUMP in parallel with ports 0..1, fallback to ALU.
-        // Earlier ports in IQ_INT0/1 cannot take OP_MASK_BR slots, so br_cand is independent of taken_c[p].
-        logic [SIZE-1:0] br_cand, br_oh, alu_oh;
-        logic            br_v, alu_v;
-        assign br_cand = ready & port_ok[p] & br_mask;
-        for (genvar i = 0; i < SIZE; i++) begin : g_old
-          assign br_oh[i] = br_cand[i] && !(|(older[i] & br_cand));
-        end
-        assign br_v = |br_cand;
-        ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(alu_oh), .any(alu_v));
-        assign oh           = br_v ? br_oh : alu_oh;
-        assign sel_valid[p] = br_v || alu_v;
-      end else begin : g_slot_prio
-        ttg_first_set #(.N(SIZE)) u_pick (.req(candidate), .onehot(oh), .any(sel_valid[p]));
-      end
+    assign mem_l_oh   = '0;
+    assign mem_h_oh   = '0;
+    assign mem_o_eq_l = 1'b0;
+    assign std_oh1    = '0;
+  end else begin : g_bad_cfg
+`ifndef SYNTHESIS
+    $error("isu_iq_select: unsupported IQ configuration QID=%0d NP=%0d SIZE=%0d AGE_EN=%0d", QID, NP, SIZE, AGE_EN);
+`endif
+    for (genvar p = 0; p < NP; p++) begin : g_zp
+      assign sel_onehot[p] = '0;
     end
+    assign sel_valid = '0;
     for (genvar k = 0; k < 4; k++) begin : g_q4z
       assign q4_p0_goh[k]    = '0;
       assign q4_p1_goh[k]    = '0;
@@ -322,6 +306,10 @@ module isu_iq_select
     assign q4_pick8   = '0;
     assign q4_br_v    = 1'b0;
     assign q4_br_oh   = '0;
+    assign mem_l_oh   = '0;
+    assign mem_h_oh   = '0;
+    assign mem_o_eq_l = 1'b0;
+    assign std_oh1    = '0;
   end
 
 endmodule

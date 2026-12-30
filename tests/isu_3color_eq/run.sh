@@ -79,11 +79,11 @@ if [ "$DO_FAULT" = 1 ]; then
   echo "=== [FAULT-2] Q4_MOD4: drop lo_eq0 overlap check on p2 in isu_iq_select.sv ==="
   run_mut f2_lo_eq0 isu_iq_select.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("p2_gv[k] && !(p0_gsel[k] && lo_eq0[k]) && !(p1_gsel[k] && lo_eq1[k])", "p2_gv[k] && !(p1_gsel[k] && lo_eq1[k])"); assert n!=s; open(p,"w").write(n)'
 
-  echo "=== [FAULT-3] EnqEntry: drop prev_enq_fast1 from wait1_d in isu_iq_store.sv ==="
-  run_mut f3_pe_wake isu_iq_store.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("~(s1_slow | s1_lsu_wake | s1_fast | prev_enq_fast1[i])", "~(s1_slow | s1_lsu_wake | s1_fast)"); assert n!=s; open(p,"w").write(n)'
+  echo "=== [FAULT-3] EnqEntry: drop prev_enq_fast from wait_d in isu_iq_src_track.sv ==="
+  run_mut f3_pe_wake isu_iq_src_track.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("!(s_slow | s_lsu_wake | prev_enq_fast)", "!(s_slow | s_lsu_wake)"); assert n!=s; open(p,"w").write(n)'
 
-  echo "=== [FAULT-4] EnqEntry: drop prev_enq_fast1 from wbbyp1_d in isu_iq_store.sv ==="
-  run_mut f4_pe_wbbyp isu_iq_store.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("(|spec1_t1_v) || (|wb_l2_1_m) || wb_s1_slow ||\n                                                 prev_enq_fast1[i]))", "(|spec1_t1_v) || (|wb_l2_1_m) || wb_s1_slow))"); assert n!=s; open(p,"w").write(n)'
+  echo "=== [FAULT-4] EnqEntry: drop prev_enq_fast from wbbyp_d in isu_iq_src_track.sv ==="
+  run_mut f4_pe_wbbyp isu_iq_src_track.sv 'import sys; p=sys.argv[1]; s=open(p).read(); n=s.replace("(|spec_t1_v) || (|wb_l2_m) || wb_s_slow || prev_enq_fast", "(|spec_t1_v) || (|wb_l2_m) || wb_s_slow"); assert n!=s; open(p,"w").write(n)'
 
   echo "ALL 4 FAULT INJECTIONS PASSED (all caught at runtime!)"
 fi

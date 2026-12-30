@@ -31,22 +31,21 @@ module cec_lp_ptr_w8c
 
   logic [SQ-1:0]        d_cm_go, d_al_v, d_ev_ret, d_head_ge_q, d_head_oh_q;
   logic [SQ*NDIS_ST-1:0] d_al_slot;
-  logic [NRET-1:0]      d_ret_pfx;
   logic [SQW-1:0]       d_head_w;
   logic                 d_head_flag_w;
   logic [CNTW-1:0]      d_tail_tag_w, d_stq_free_w, d_count_w, d_ccount_w;
-  logic [SQ-1:0]        d_alive_w, d_win13, d_alive_post, d_alive_flushed, d_alive_fl;
+  logic [SQ-1:0]        d_alive_w, d_win13, d_alive_flushed, d_alive_fl;
 
   lp_ptr u_dut (
     .clk, .rst_n, .flush, .mispred, .dec_rob_idx, .dec_rob_flag,
     .cm_valid, .cm_type, .cm_amo_op, .cm_stq_idx, .wbd_vec, .cm_go(d_cm_go),
     .al_req, .al_v(d_al_v), .al_slot(d_al_slot),
     .sq_rob_idx, .sq_rob_flag, .done_q_vec, .wcb_enq_pop,
-    .ev_ret(d_ev_ret), .ret_pfx_o(d_ret_pfx),
+    .ev_ret(d_ev_ret),
     .head_w(d_head_w), .head_ge_q(d_head_ge_q), .head_oh_q(d_head_oh_q),
     .head_flag_w(d_head_flag_w), .tail_tag_w(d_tail_tag_w), .stq_free_w(d_stq_free_w),
     .count_w(d_count_w), .ccount_w(d_ccount_w),
-    .alive_w(d_alive_w), .win13(d_win13), .alive_post(d_alive_post),
+    .alive_w(d_alive_w), .win13(d_win13),
     .alive_flushed(d_alive_flushed), .alive_fl(d_alive_fl)
   );
 
@@ -126,7 +125,7 @@ module cec_lp_ptr_w8c
       logic [NRET-1:0] oh;
       rk = SQW'(j) - d_head_w;
       for (int k = 0; k < NRET; k++) oh[k] = (rk == SQW'(k));
-      ref_ev_ret[j] = |(oh & d_ret_pfx);
+      ref_ev_ret[j] = |(oh & u_dut.ret_pfx);
     end
 
     mismatch = (u_dut.tail_tag_d != ref_tail_d) ||

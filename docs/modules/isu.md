@@ -9,6 +9,12 @@ depth: 12nm 商用工艺 真实 DC（worst-case 角, `RVT+LVT`, `ULVT=0`, Tier 2
 
 # isu 设计文档
 
+> **2026-12-30 `rtl/w12-t3-lsu-isu-rob`（Wave 12 Track 3 `isu` 严格 0-cycle 模块化重构、`fast_eq7_g` 半绑定与死逻辑清理）**：
+> - **统一单源配置表 `isu_pkg::iq_cfg(q)`**：合并原分散在 `isu.sv`/`isu_iq.sv`/`isu_iq_store.sv` 的队列尺寸、入队/发射口数、年龄矩阵、源域与载荷裁剪开关，统一由 `iq_cfg_t` 驱动；删除死文件 `isu_wake_compact.sv`，精简 `isu_wake_bus.sv`（现仅服务 4–5 路早到通道，移除死 `N>=10` 4-ary 树），并将 `slow_exu[6]` 收敛为精确 2 路 `mul_exu[MUL_UNITS]`（消除死 lane 1/3/4/5）；
+> - **拆分 `isu_iq_src_track.sv` + `fast_eq7_g` INT 半绑定 + 拆分 `fast_byp_q`/`mul_byp_q`**：将 `isu_iq_store.sv` 三套重复的 `src1/src2/src3` 等待/唤醒/取消/旁路状态机提取为共享子模块 `isu_iq_src_track.sv`；利用 Wave 11 `v4a_2p2_lsu2` INT PRF 半绑定（`fast_wake_half(k)` 附 SVA 守护）将 8-bit `fast_eq8` 压为 7-bit `fast_eq7_g` + 3 对半互斥 AOI22 归约至 `wait_q/D`（仅对 INT 源限定 `dont_touch`，彻底释放 `IQ_FP` 约束）；拆离纯 ALU `fast_byp_q[5:0]`（零入队 mux、直驱取消零 `~mul_byp_q` 减法）与 `mul_byp_q[1:0]`；
+> - **裁剪 `slot_fm_bits` 恒零位与 `IQ_LD/STA/STD` 统一能力位**：`isu_iq.sv` 在 `IQ_FP` 将 `FMW` 从 20b 压至 9b（`CNW_FM=1b`, `FPC=4..9`），在 `IQ_INT1` 从 29b 压至 19b（`FPC=10`），并对统一能力队列跳过 176 个死 `slot_cap_q` FF；同步精简 `isu_iq_select.sv` 与更新 `tests/isu_3color_eq` / `tests/w2_prf_isu_eq`。
+> - **验证与 12nm 商用工艺 A/B（`355e64c` → 候选，`clk=0.667 ns`, `RVT+LVT`, `ULVT=0`, `CHAR_TCL_MISSES=0`）**：`doc_lint` 0 错、全仓 `lint`（正常 & `-DSYNTHESIS`）0 告警、`cec_w8d_wake_bus` & `cec_isu_iq_select_{ld0,sta,std,int0}` 全部 `PROVED_UNSAT`（FI 2/2 捕获）、`isu_iq_select` 4/4 + `isu_3color_eq` 2/2、`fm_gate` 92/92（0 周期差，0 SVA 错误）；Tier-1（Yosys+PT）WNS `-0.42 → -0.40 ns`、FF `24,347 → 24,265`（`-82`）、Area `122,224.4 → 120,071.8 µm²`（`-1.8%`）；4C Tier-2c DC（`--gate-clock`）Levels `31 → 23`（`-8`）、CPL `0.66 → 0.64 ns`（`-20 ps`）、WNS `-0.07 → -0.06 ns`（`+10 ps`）、TNS `-567.32 → -267.24 ns`（`-52.9%`）、DRC `0/0`、Seq `24,813 → 24,709`（`-104`）、Leaf `393,233 → 385,486`（`-2.0%`）、Area `114,556.1 → 113,108.4 µm²`（`-1.3%`）。
+
 > **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2` `2+2` 半绑定校验 + `IQ_INT0/1` ≤24 级 R2R 深度压缩）**：
 > - **目标**：对齐 `tm-int-prf-wbank` `v4a_2p2_lsu2`（`IQ_INT0` 专服 INT bank 0/1、`IQ_INT1` 专服 INT bank 2/3）并在严格 0-cycle 等价前提下进一步压低 `IQ_INT0` `u_select → fast_wake → u_store/wait_q` 与 `u_alloc → u_store` R2R 关键环路；
 > - **改动**：

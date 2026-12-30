@@ -10,10 +10,7 @@ module lp_l1
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import tlb_mmu_pkg::RES_MISS, tlb_mmu_pkg::RES_HIT, tlb_mmu_pkg::RES_FAULT;
-#(
-  parameter bit USE_PRE_RP_RANK = 1'b0,
-  parameter bit USE_PRE_C2_DTLB = 1'b0
-) (
+(
   /* verilator lint_off UNUSEDSIGNAL */  // used only by !SYNTHESIS A1-v2 C2 DTLB port collision SVA
   input  logic                clk,
   input  logic                rst_n,
@@ -37,41 +34,24 @@ module lp_l1
   input  logic [NRP-1:0]      rp_pipe,          // the entry of rp[r] is still PIPE
   input  logic [NRP-1:0]      rp_kill,          // precomputed flush/mispred kill of rp_f[r]
   input  lp_rp_ent_t          rp_f [NRP],       // pre-registered immutable LDQ fields of rp[r]
-`ifdef VERILATOR
-  input  logic [NRP-1:0]      rp_need_pre = '0,
-  input  logic [2:0]          rp_s_rank_pre  [NRP] = '{default: '0},
-  input  logic [2:0]          rp_p_rank_pre  [NRP] = '{default: '0},
-  input  logic [2:0]          rp_np_rank_pre [NRP] = '{default: '0},
-  input  logic [NRP-1:0]      rp_s_rank_oh_pre [NRP] = '{default: '0},
-  input  logic [NRP-1:0]      rp_p_rank_oh_pre [NRP] = '{default: '0},
-`else
   input  logic [NRP-1:0]      rp_need_pre,
   input  logic [2:0]          rp_s_rank_pre  [NRP],
   input  logic [2:0]          rp_p_rank_pre  [NRP],
   input  logic [2:0]          rp_np_rank_pre [NRP],
   input  logic [NRP-1:0]      rp_s_rank_oh_pre [NRP],
   input  logic [NRP-1:0]      rp_p_rank_oh_pre [NRP],
-`endif
   input  logic                srp_v,
   input  logic [SQW-1:0]      srp_stq,
   input  logic                srp_ok,           // the srp store is alive, has an address, no translation and no fault
   input  logic                amo_want_dcl0,    // lp_amo wants idle DCache load slot 0 (blocks replays from slot 0)
   // Cycle 2: purely registered L1->L2 load & STA pipeline registers + live status
   input  lp_pl12_t            pl12 [NLD],
-  input  logic [NLD-1:0]      l2_alive,
   input  lp_ps12_t            ps12 [NST],
   input  logic [NST-1:0]      s2_alive,
-`ifdef VERILATOR
-  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_v_in = '0,
-  input  logic [XLEN_BITS-1:0]     c2_lsu_va_in  [LSU_AGU_COUNT] = '{default: '0},
-  input  logic [5:0]               c2_lsu_idx_in [LSU_AGU_COUNT] = '{default: '0},
-  input  logic [LSU_AGU_COUNT-1:0] c2_lsu_st_in = '0,
-`else
   input  logic [LSU_AGU_COUNT-1:0] c2_lsu_v_in,
   input  logic [XLEN_BITS-1:0]     c2_lsu_va_in  [LSU_AGU_COUNT],
   input  logic [5:0]               c2_lsu_idx_in [LSU_AGU_COUNT],
   input  logic [LSU_AGU_COUNT-1:0] c2_lsu_st_in,
-`endif
   // Cycle 2: 5-port DTLB interface (strictly driven from registered pl12 / ps12 / pf_xq)
   input  logic [LSU_AGU_COUNT-1:0] mmu_valid,
   input  logic [PA_BITS-1:0]       mmu_paddr [LSU_AGU_COUNT],
@@ -109,8 +89,6 @@ module lp_l1
   output logic [PA_ADJ_W-1:0] tl_s_p1 [NST],
   output logic [PA_ADJ_W-1:0] tl_s_m1 [NST],
   output logic [NST-1:0]      tl_s_miss,
-  output logic                pf_ld_any,        // Cycle-2 load PF/MA (clears LR/SC before lsu2exe, matches tlb_in_ldq)
-  output logic                pf_st_any,        // Cycle-2 STA PF/MA (clears LR/SC after lsu2exe, matches tlb_in_stq)
   // EXP-048 M3 + A1 Scheme A: Berti cross-page VA translation on free Cycle-2 load-capable DTLB ports
   input  logic [NLD-1:0]      pf_xq_v,
   input  logic [38:0]         pf_xq_va [NLD],
@@ -141,40 +119,14 @@ module lp_l1
   logic [NRP-1:0] s_rank_oh_r [NRP];
   logic [NRP-1:0] p_rank_oh_r [NRP];
 
-  if (USE_PRE_RP_RANK) begin : g_pre_rank
-    always_comb begin
-      rp_need = rp_need_pre;
-      for (int r = 0; r < NRP; r++) begin
-        s_rank_r[r]    = rp_s_rank_pre[r];
-        np_rank_r[r]   = rp_np_rank_pre[r];
-        p_rank_r[r]    = rp_p_rank_pre[r];
-        s_rank_oh_r[r] = rp_s_rank_oh_pre[r];
-        p_rank_oh_r[r] = rp_p_rank_oh_pre[r];
-      end
-    end
-  end else begin : g_comb_rank
-    logic unused_pre_rp;
-    always_comb begin
-      logic [2:0] sr, npr, pr;
-      unused_pre_rp = ^rp_need_pre;
-      sr  = 3'd0;
-      npr = 3'd0;
-      pr  = 3'd0;
-      for (int r = 0; r < NRP; r++) begin
-        unused_pre_rp  = unused_pre_rp ^ (^rp_s_rank_pre[r]) ^ (^rp_p_rank_pre[r]) ^ (^rp_np_rank_pre[r]) ^
-                         (^rp_s_rank_oh_pre[r]) ^ (^rp_p_rank_oh_pre[r]);
-        rp_need[r]     = rp_pipe[r] && !rp_f[r].pa_v;
-        s_rank_r[r]    = sr;
-        np_rank_r[r]   = npr;
-        p_rank_r[r]    = pr;
-        s_rank_oh_r[r] = (NRP'(1) << sr[1:0]);
-        p_rank_oh_r[r] = (rp_v[r] && rp_pipe[r] && rp_need[r]) ? (NRP'(1) << pr[1:0]) : '0;
-        if (rp_v[r] && rp_pipe[r]) begin
-          sr = sr + 3'd1;
-          if (rp_need[r]) pr  = pr  + 3'd1;
-          else            npr = npr + 3'd1;
-        end
-      end
+  always_comb begin
+    rp_need = rp_need_pre;
+    for (int r = 0; r < NRP; r++) begin
+      s_rank_r[r]    = rp_s_rank_pre[r];
+      np_rank_r[r]   = rp_np_rank_pre[r];
+      p_rank_r[r]    = rp_p_rank_pre[r];
+      s_rank_oh_r[r] = rp_s_rank_oh_pre[r];
+      p_rank_oh_r[r] = rp_p_rank_oh_pre[r];
     end
   end
 
@@ -405,42 +357,12 @@ module lp_l1
     assign xq_ok[k] = xq_ok[k - 1] && pf_xq_v[k];
   end
 
-  if (USE_PRE_C2_DTLB) begin : g_pre_c2_dtlb
-    always_comb begin
-      c2_lsu_v  = c2_lsu_v_in;
-      c2_lsu_st = c2_lsu_st_in;
-      for (int q = 0; q < NPH; q++) begin
-        c2_lsu_va[q]  = c2_lsu_va_in[q];
-        c2_lsu_idx[q] = c2_lsu_idx_in[q];
-      end
-    end
-  end else begin : g_comb_c2_dtlb
-    logic unused_pre_c2;
-    always_comb begin
-      unused_pre_c2 = (^c2_lsu_v_in) ^ (^c2_lsu_st_in);
-      for (int q = 0; q < NPH; q++) begin
-        unused_pre_c2 = unused_pre_c2 ^ (^c2_lsu_va_in[q]) ^ (^c2_lsu_idx_in[q]);
-        c2_lsu_v[q]   = 1'b0;
-        c2_lsu_va[q]  = '0;
-        c2_lsu_idx[q] = '0;
-        c2_lsu_st[q]  = 1'b0;
-        for (int k = 0; k < NLD; k++) begin
-          if (pl12[k].v && pl12[k].need_tlb && !pl12[k].ma && (pl12[k].phys == 3'(q))) begin
-            c2_lsu_v[q]   = 1'b1;
-            c2_lsu_va[q]  = pl12[k].vaddr;
-            c2_lsu_idx[q] = 6'(pl12[k].ldq);
-            c2_lsu_st[q]  = 1'b0;
-          end
-        end
-        for (int k = 0; k < NST; k++) begin
-          if (ps12[k].v && !ps12[k].ma && (ps12[k].phys == 3'(q))) begin
-            c2_lsu_v[q]   = 1'b1;
-            c2_lsu_va[q]  = ps12[k].vaddr;
-            c2_lsu_idx[q] = 6'(ps12[k].stq);
-            c2_lsu_st[q]  = 1'b1;
-          end
-        end
-      end
+  always_comb begin
+    c2_lsu_v  = c2_lsu_v_in;
+    c2_lsu_st = c2_lsu_st_in;
+    for (int q = 0; q < NPH; q++) begin
+      c2_lsu_va[q]  = c2_lsu_va_in[q];
+      c2_lsu_idx[q] = c2_lsu_idx_in[q];
     end
   end
 
@@ -595,38 +517,23 @@ module lp_l1
     end
   end
 
-  // LR/SC reservation clear split to match RealLsu::comb_writeback() order: tlb_in_ldq -> lsu2exe -> tlb_in_stq
-  logic [NLD-1:0] pf_l;
-  logic [NST-1:0] pf_s;
-  always_comb begin
-    for (int k = 0; k < NLD; k++) pf_l[k] = l2_alive[k] && (tl_l[k].pf || tl_l[k].ma);
-    for (int k = 0; k < NST; k++) pf_s[k] = s2_alive[k] && (tl_s[k].pf || tl_s[k].ma);
-  end
-  assign pf_ld_any = |pf_l;
-  assign pf_st_any = |pf_s;
-
 `ifndef SYNTHESIS
   // Scheme A Cycle-2 DTLB port collision check + pre-registered c2_lsu_*_in equivalence SVA
   logic c2_port_ok, c2_pre_eq_ok;
   always_comb begin
-    logic [NPH-1:0]       seen_c2, ref_v, ref_st;
-    logic [XLEN_BITS-1:0] ref_va  [NPH];
-    logic [5:0]           ref_idx [NPH];
+    logic [NPH-1:0] seen_c2, ref_v, ref_st;
+    logic [5:0]     ref_idx [NPH];
     seen_c2      = '0;
     c2_port_ok   = 1'b1;
     ref_v        = '0;
     ref_st       = '0;
-    for (int q = 0; q < NPH; q++) begin
-      ref_va[q]  = '0;
-      ref_idx[q] = '0;
-    end
+    for (int q = 0; q < NPH; q++) ref_idx[q] = '0;
     for (int k = 0; k < NLD; k++) begin
       if (pl12[k].v && pl12[k].need_tlb && !pl12[k].ma) begin
         if ((pl12[k].phys >= 3'(NLD)) || seen_c2[pl12[k].phys]) c2_port_ok = 1'b0;
         if (pl12[k].phys < 3'(NPH)) begin
           seen_c2[pl12[k].phys] = 1'b1;
           ref_v[pl12[k].phys]   = 1'b1;
-          ref_va[pl12[k].phys]  = pl12[k].vaddr;
           ref_idx[pl12[k].phys] = 6'(pl12[k].ldq);
           ref_st[pl12[k].phys]  = 1'b0;
         end
@@ -638,7 +545,6 @@ module lp_l1
         if (ps12[k].phys < 3'(NPH)) begin
           seen_c2[ps12[k].phys] = 1'b1;
           ref_v[ps12[k].phys]   = 1'b1;
-          ref_va[ps12[k].phys]  = ps12[k].vaddr;
           ref_idx[ps12[k].phys] = 6'(ps12[k].stq);
           ref_st[ps12[k].phys]  = 1'b1;
         end
@@ -646,7 +552,7 @@ module lp_l1
     end
     c2_pre_eq_ok = (c2_lsu_v == ref_v) && (c2_lsu_st == ref_st);
     for (int q = 0; q < NPH; q++) begin
-      if (ref_v[q] && ((c2_lsu_va[q] != ref_va[q]) || (c2_lsu_idx[q] != ref_idx[q]))) c2_pre_eq_ok = 1'b0;
+      if (ref_v[q] && (c2_lsu_idx[q] != ref_idx[q])) c2_pre_eq_ok = 1'b0;
     end
   end
   assert property (@(posedge clk) disable iff (!rst_n) c2_port_ok)

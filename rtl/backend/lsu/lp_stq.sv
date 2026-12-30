@@ -6,9 +6,7 @@
 module lp_stq
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-#(
-  parameter bit USE_EXT_SIDECAR = 1'b1
-) (
+(
   input  logic                  clk,
   input  logic                  rst_n,
   input  logic                  rb_flush,
@@ -45,7 +43,7 @@ module lp_stq
   // views
   output lp_stq_t               sq [SQ],
   output lp_stq_nc_t            sq_nc,
-  output lp_sta_info_t          vw [SQ],
+  output lp_stq_vw_t            vw [SQ],
   output logic [SQ-1:0]         trp_v,
   output logic [SQ-1:0]         d_elig,
   output logic [SQ-1:0]         sd_acc,
@@ -151,7 +149,7 @@ module lp_stq
       for (int i = 0; i < NDIS_ST; i++) if (al_slot[j * NDIS_ST + i]) al_d = dis_st[i];
     end
 
-    lp_stq_ent #(.IDX(j), .USE_EXT_SIDECAR(USE_EXT_SIDECAR), .USE_PRE_HASH(1'b1)) u_ent (
+    lp_stq_ent #(.IDX(j)) u_ent (
       .clk(clk), .rst_n(rst_n), .rb_flush(rb_flush),
       .cm_go(cm_go[j]), .mm_done(mm_done && mm_idx == SQW'(j)),
       .wb_go(wb_go_s[j]), .sc_go(sc_go[j]), .rsv_valid(rsv_valid), .rsv_addr(rsv_addr),
@@ -203,12 +201,10 @@ module lp_stq
         end
       end
     end
-    if (USE_EXT_SIDECAR) begin
-      for (int j = 0; j < SQ; j++) begin
-        if (alive_w[j] && sq[j].va_v && (!sq[j].vaddr[39] || (has_nc && (SQW'(j) == oldest_nc_idx)))) begin
-          if (stq_unpack_va(sq[j].vaddr[40:0], SQW'(j), nc_q) !== {dbg_ext_q[j], sq[j].vaddr[38:0]})
-            dbg_va_ok = 1'b0;
-        end
+    for (int j = 0; j < SQ; j++) begin
+      if (alive_w[j] && sq[j].va_v && (!sq[j].vaddr[39] || (has_nc && (SQW'(j) == oldest_nc_idx)))) begin
+        if (stq_unpack_va(sq[j].vaddr[40:0], SQW'(j), nc_q) !== {dbg_ext_q[j], sq[j].vaddr[38:0]})
+          dbg_va_ok = 1'b0;
       end
     end
   end
