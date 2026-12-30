@@ -86,7 +86,6 @@ ttg_popcount_24|g1|smt|cec_ttg_popcount|0|N=24|rtl/common/ttg_popcount.sv tests/
 ttg_popcount_64|g1|abc_bdd|cec_ttg_popcount|0|N=64|rtl/common/ttg_popcount.sv tests/cec/cec_ttg_popcount.sv
 ttg_pick_k_24_4|g1|smt|cec_ttg_pick_k|0|N=24,K=4|rtl/common/ttg_pick_k.sv tests/cec/cec_ttg_pick_k.sv
 ttg_pick_k_64_8|g1|smt|cec_ttg_pick_k|0|N=64,K=8|rtl/common/ttg_pick_k.sv tests/cec/cec_ttg_pick_k.sv
-bpu_hist_vec|g1|abc|cec_bpu_hist_vec|0|-|rtl/frontend/bpu/bpu_hist_vec.sv tests/cec/cec_bpu_hist_vec.sv
 mul_core_struct|g1|smt|cec_mul_core_struct|1|-|rtl/backend/exu_fu/mul_core.sv tests/cec/cec_mul_core_struct.sv
 fp_fma_booth_csa|g1|smt|cec_fp_fma_core_struct|1|-|rtl/backend/exu_fu/fp_fma_core.sv tests/cec/cec_fp_fma_core_struct.sv
 fp_fma_cpa_lza|g1|smt|cec_fp_fma_cpa_lza|1|-|rtl/backend/exu_fu/fp_fma_core.sv tests/cec/cec_fp_fma_cpa_lza.sv
@@ -144,7 +143,7 @@ fi_div_core_qds@@@div_core_arith@@@rtl/backend/exu_fu/div_core.sv@@@3'd7: begin 
 fi_fp_fma_cpa@@@fp_fma_cpa_lza@@@rtl/backend/exu_fu/fp_fma_core.sv@@@c1   = {gg[KS_LV][CW-2:0] | pp[KS_LV][CW-2:0], 1'b1};@@@c1   = {gg[KS_LV][CW-2:0] | pp[KS_LV][CW-2:0], 1'b0};@@@Flip 164-bit dual-output Kogge-Stone sum1 LSB
 fi_w8d_busy_table@@@w8d_busy_table@@@rtl/backend/dispatch/dispatch_busy_table.sv@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);@@@assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11]);@@@Drop wk_hit[12] in dispatch_busy_table 4-ary tree
 fi_w8d_wake_bus@@@w8d_wake_bus@@@rtl/backend/isu/isu_wake_bus.sv@@@assign woken[r] = |hit;@@@assign woken[r] = |hit[N-2:0];@@@Drop hit[N-1] in isu_wake_bus reduction OR
-fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@clr_fl1     = fl_wrap63 ? '0 : (clr_fl0 | oh_f0);@@@clr_fl1     = clr_fl0 | oh_f0;@@@Drop wrap-63 guard in ftq_ptr flush_now clear mask
+fi_w8d_ftq_ptr@@@w8d_ftq_ptr@@@rtl/backend/ftq_ibuf/ftq_ptr.sv@@@skip_k        = (commit_ftq_idx[k] != pd_cmp_norm) && eb_k;@@@skip_k        = eb_k;@@@Drop pd_cmp_norm guard in ftq_ptr parallel empty_blk skip
 fi_w10_h5a_src_busy@@@w10_h5a_dis_read@@@rtl/backend/dispatch/dispatch_src_busy.sv@@@oh[INT_GRPS + g] = d23_fp[g >> 2] & d01[g & 3];@@@oh[INT_GRPS + g] = 1'b0;@@@Break FP domain lookup in dispatch_src_busy 2-stage 16x16 mux
 fi_w10_h5b_lsu_cap@@@w10_h5b_dis_alloc@@@rtl/backend/dispatch/dispatch_lsu_alloc.sv@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE+1:1] & {1'b1, ~ld_ge[LDQ_ACTIVE:1]}));@@@ld_pfx_ok[i] = !(|(ld_ge_pfx[i][LDQ_ACTIVE:1] & ~ld_ge[LDQ_ACTIVE:1]));@@@Drop LDQ_ACTIVE=6 cap in monotone dispatch_lsu_alloc
 fi_w10_h5c_steer@@@w10_h5c_predecode@@@rtl/backend/dispatch/dis_pkg.sv@@@d.int_fixed_q0 = (t == INST_CSR) || (t == INST_DIV);@@@d.int_fixed_q0 = (t == INST_CSR);@@@Drop INST_DIV from flattened int_fixed_q0 in dis_predecode

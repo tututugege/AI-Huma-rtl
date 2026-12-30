@@ -34,7 +34,9 @@ module cec_front_head_fix
     .insts_o(d_insts), .valid_o(d_valid), .pf_o(d_pf), .pf_hi_o(d_pf_hi),
     .ptype_o(d_ptype), .kind_o(d_kind), .ptarget_o(d_tgt), .is_rvc_o(d_rvc),
     .slot_pc_o(d_spc), .pd_pc_o(d_ppc), .carry(d_carry), .straddle(d_straddle),
-    .carry_low(d_clow), .group_end_pc(d_end), .seq_next_o(d_seq)
+    .carry_low(d_clow), .group_end_pc(d_end), .seq_next_o(d_seq),
+    .base_eq_o(), .carry_raw_o(), .valid_a_o(), .valid_b_o(),
+    .complete_a_oh_o(), .complete_b_oh_o()
   );
 
   front_head_fix_ref u_ref (
@@ -50,15 +52,20 @@ module cec_front_head_fix
   assign assume_ok = ((inst_e.pre_last_oh & (inst_e.pre_last_oh - FETCH_WIDTH'(1))) == '0) &&
                      (!inst_e.valid[0] || (inst_e.pre_last_oh != '0));
 
+  // Wave 1-C S6.2: insts_o/is_rvc_o/kind_o/ptype_o/ptarget_o are don't-care when valid_o[i]==0
   logic mismatch;
   always_comb begin
     mismatch = (d_valid != r_valid) || (d_pf != r_pf) || (d_pf_hi != r_pf_hi) ||
-               (d_rvc != r_rvc) || (d_carry != r_carry) || (d_straddle != r_straddle) ||
+               (d_carry != r_carry) || (d_straddle != r_straddle) ||
                (d_clow != r_clow) || (d_end != r_end) || (d_seq != r_seq);
     for (int i = 0; i < FETCH_WIDTH; i++) begin
-      if ((d_insts[i] != r_insts[i]) || (d_ptype[i] != r_ptype[i]) ||
-          (d_kind[i]  != r_kind[i])  || (d_tgt[i]   != r_tgt[i])   ||
-          (d_spc[i]   != r_spc[i])   || (d_ppc[i]   != r_ppc[i])) begin
+      if ((d_spc[i] != r_spc[i]) || (d_ppc[i] != r_ppc[i])) begin
+        mismatch = 1'b1;
+      end
+      if (d_valid[i] &&
+          ((d_insts[i] != r_insts[i]) || (d_rvc[i]   != r_rvc[i])   ||
+           (d_ptype[i] != r_ptype[i]) || (d_kind[i]  != r_kind[i])  ||
+           (d_tgt[i]   != r_tgt[i]))) begin
         mismatch = 1'b1;
       end
     end

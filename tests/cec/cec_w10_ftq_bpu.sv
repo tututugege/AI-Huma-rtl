@@ -54,9 +54,37 @@ module cec_w10_ftq_bpu
   ftq_train_pkt_t          train_pkt;
   ftq_arch_blk_t           arch_blk;
 
+  // Track 1B P1-7: clamped S0 one-hot write masks factored into ftq_ibuf.sv
+  logic [FTQ_SIZE-1:0]      oh_bpu_m [4], s0_d_oh [4];
+  logic [FTQ_IDX_WIDTH-1:0] bpu_m    [4];
+  logic [3:0]               s0_eff_en;
+  assign oh_bpu_m[0] = bpu_ptr_oh;
+  assign oh_bpu_m[1] = {bpu_ptr_oh[0],   bpu_ptr_oh[FTQ_SIZE-1:1]};
+  assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};
+  assign oh_bpu_m[3] = {bpu_ptr_oh[2:0], bpu_ptr_oh[FTQ_SIZE-1:3]};
+  always_comb begin
+    bpu_m[0] = bpu_ptr;
+    bpu_m[1] = bpu_ptr - FTQ_IDX_WIDTH'(1);
+    bpu_m[2] = bpu_ptr - FTQ_IDX_WIDTH'(2);
+    bpu_m[3] = bpu_ptr - FTQ_IDX_WIDTH'(3);
+    s0_d_oh[0] = s0_allow ? oh_bpu_m[0] : '0;
+    s0_d_oh[1] = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0] : oh_bpu_m[1]) : '0;
+    s0_d_oh[2] = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                           : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1] : oh_bpu_m[2])) : '0;
+    s0_d_oh[3] = s0_allow ? ((ifu_cnt_sat == 2'd0) ? oh_bpu_m[0]
+                           : ((ifu_cnt_sat == 2'd1) ? oh_bpu_m[1]
+                           : ((ifu_cnt_sat == 2'd2) ? oh_bpu_m[2] : oh_bpu_m[3]))) : '0;
+    s0_eff_en[0] = s0_allow && (s0_raw_sel[0] || ((ifu_cnt_sat == 2'd0) && (|s0_raw_sel[3:1])));
+    s0_eff_en[1] = s0_allow && (((ifu_cnt_sat == 2'd1) && (|s0_raw_sel[3:1]))
+                             || ((ifu_cnt_sat >= 2'd2) && s0_raw_sel[1]));
+    s0_eff_en[2] = s0_allow && (((ifu_cnt_sat == 2'd2) && (|s0_raw_sel[3:2]))
+                             || ((ifu_cnt_sat == 2'd3) && s0_raw_sel[2]));
+    s0_eff_en[3] = s0_allow && (ifu_cnt_sat == 2'd3) && s0_raw_sel[3];
+  end
+
   ftq_bpu u_dut (
     .clk,
-    .bpu_ptr, .bpu_ptr_oh, .ifu_cnt_sat, .s0_allow, .s0_raw_sel,
+    .s0_d_oh, .bpu_m, .s0_eff_en, .s0_raw_sel,
     .s2_wr_en, .s2_idx, .s2_blk_id, .s3_valid, .s3_can_skip_mask,
     .pd_fire, .pd_flush, .pd_idx, .pd_kind, .pd_br_mask, .pd_end_off, .pd_end_taken,
     .mispred_en, .mispred_idx, .mispred_off, .mispred_taken,

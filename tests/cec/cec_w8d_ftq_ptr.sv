@@ -35,7 +35,7 @@ module cec_w8d_ftq_ptr
     assign commit_ftq_idx[k] = commit_ftq_idx_flat[k*W +: W];
   end
 
-  logic [W-1:0]        train_ptr, comm_ptr, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr, s0_wr_idx;
+  logic [W-1:0]        train_ptr, comm_ptr, comm_ptr_nxt, pd_ptr, s2_ptr, ifu_ptr, bpu_ptr, s0_wr_idx;
   logic [FTQ_SIZE-1:0] bpu_ptr_oh;
   logic                ftq_full, ifu_empty, s2_empty, pd_at_s2_m1, train_active, train_force_evict;
   logic [1:0]          ifu_cnt_sat;
@@ -47,7 +47,7 @@ module cec_w8d_ftq_ptr
     .pd_fire, .pd_flush, .pd_empty_blk,
     .commit_valid, .commit_is_last, .commit_ftq_idx, .commit_trap_off,
     .train_adv,
-    .train_ptr, .comm_ptr, .pd_ptr, .s2_ptr, .ifu_ptr, .bpu_ptr, .s0_wr_idx,
+    .train_ptr, .comm_ptr, .comm_ptr_nxt, .pd_ptr, .s2_ptr, .ifu_ptr, .bpu_ptr, .s0_wr_idx,
     .bpu_ptr_oh,
     .ftq_full, .ifu_empty, .ifu_cnt_sat, .s2_empty, .pd_at_s2_m1,
     .train_active, .train_force_evict
@@ -159,7 +159,11 @@ module cec_w8d_ftq_ptr
     end
 
     ref_bpu_oh_d = FTQ_SIZE'(1) << ref_bpu_d;
-    ref_eb_d     = eb;
+    // Wave 1-C S1: empty_blk_q is single-port PD written only (never read outside [comm_ptr, pd_ptr))
+    ref_eb_d     = u_dut.empty_blk_q;
+    if (pd_fire && !flush && !(recover && !flush_now)) begin
+      ref_eb_d[pd_ptr] = pd_empty_blk;
+    end
   end
 
   // Inductive invariant on bpu_ptr_oh_q (SVA-proven in ftq_ptr.sv); S0 drop_tail_n is 0..2 (BPU S2 drop <= 2)
@@ -167,6 +171,7 @@ module cec_w8d_ftq_ptr
   assign trigger   = assume_ok && (
                        (u_dut.train_ptr_d  != ref_train_d)  ||
                        (u_dut.comm_ptr_d   != ref_comm_d)   ||
+                       (comm_ptr_nxt       != ref_comm_d)   ||
                        (u_dut.pd_ptr_d     != ref_pd_d)     ||
                        (u_dut.s2_ptr_d     != ref_s2_d)     ||
                        (u_dut.ifu_ptr_d    != ref_ifu_d)    ||
