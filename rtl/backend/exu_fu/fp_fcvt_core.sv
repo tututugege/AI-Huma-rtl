@@ -631,27 +631,43 @@ module fp_fcvt_core
       end
 
       default: begin // M_F2I
+        // Parallel precompute: -(x+1) == ~x (0-CPA!), -x and x+1 run in parallel from pure FFs
         logic        rinc, ovf;
-        logic [64:0] mag_r;
-        rinc  = fp_round_inc(s1_rm_q, s1_sign_q, s1_int_part_q[0], s1_g_q, s1_s_q);
-        mag_r = {1'b0, s1_int_part_q} + {64'd0, rinc};
+        logic        hi32_nz, lo63_nz, lo31_nz, all64_1, lo63_1, lo32_1, lo31_1;
+        logic [63:0] int_p1, int_neg, int_inv, fin;
+        rinc    = fp_round_inc(s1_rm_q, s1_sign_q, s1_int_part_q[0], s1_g_q, s1_s_q);
+        int_p1  = s1_int_part_q + 64'd1;
+        int_neg = 64'd0 - s1_int_part_q;
+        int_inv = ~s1_int_part_q;
+
+        hi32_nz = |s1_int_part_q[63:32];
+        lo63_nz = |s1_int_part_q[62:0];
+        lo31_nz = |s1_int_part_q[30:0];
+        all64_1 = &s1_int_part_q;
+        lo63_1  = &s1_int_part_q[62:0];
+        lo32_1  = &s1_int_part_q[31:0];
+        lo31_1  = &s1_int_part_q[30:0];
+
         if (s1_is_long_q) begin
           if (s1_is_signed_q)
-            ovf = s1_sign_q ? (mag_r > 65'h0_8000_0000_0000_0000) : (mag_r > 65'h0_7fff_ffff_ffff_ffff);
+            ovf = s1_sign_q
+                  ? (rinc ? s1_int_part_q[63] : (s1_int_part_q[63] && lo63_nz))
+                  : (rinc ? (s1_int_part_q[63] || lo63_1) : s1_int_part_q[63]);
           else
-            ovf = (s1_sign_q && (mag_r != 65'd0)) || (!s1_sign_q && mag_r[64]);
+            ovf = s1_sign_q ? (rinc || (s1_int_part_q[63] || lo63_nz)) : (rinc && all64_1);
         end else begin
           if (s1_is_signed_q)
-            ovf = s1_sign_q ? (mag_r > 65'h0_0000_0000_8000_0000) : (mag_r > 65'h0_0000_0000_7fff_ffff);
+            ovf = s1_sign_q
+                  ? (hi32_nz || (rinc ? s1_int_part_q[31] : (s1_int_part_q[31] && lo31_nz)))
+                  : (hi32_nz || s1_int_part_q[31] || (rinc && lo31_1));
           else
-            ovf = (s1_sign_q && (mag_r != 65'd0)) || (!s1_sign_q && (mag_r > 65'h0_0000_0000_ffff_ffff));
+            ovf = s1_sign_q ? (rinc || (s1_int_part_q[63] || lo63_nz)) : (hi32_nz || (rinc && lo32_1));
         end
         if (ovf) begin
           result         = s1_sign_q ? s1_clamp_min_q : s1_clamp_max_q;
           fflags[FLG_NV] = 1'b1;
         end else begin
-          logic [63:0] fin;
-          fin            = s1_sign_q ? (64'd0 - mag_r[63:0]) : mag_r[63:0];
+          fin            = s1_sign_q ? (rinc ? int_inv : int_neg) : (rinc ? int_p1 : s1_int_part_q);
           result         = s1_is_long_q ? fin : {{32{fin[31]}}, fin[31:0]};
           fflags[FLG_NX] = s1_g_q | s1_s_q;
         end

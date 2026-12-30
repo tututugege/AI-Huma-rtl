@@ -96,11 +96,12 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       .refill(early_refill)
     );
 
-    logic             walk0_active, refill0_valid, walk_satp_match;
+    logic             walk0_active, refill0_valid, walk_satp_match, early_asid_ok;
     assign early_consume   = fence ? 1'b0 : (cancel ? early_done : 1'b0);
     assign walk0_active    = walk_q.active && !early_consume;
     assign refill0_valid   = early_refill_ok && cancel;
     assign walk_satp_match = (walk_q.satp == satp);
+    assign early_asid_ok   = ptw_resp.perm[PERM_G] || (satp_asid(walk_q.satp) == cur_asid);
 
     logic [LANES-1:0] lane_live, walk_vpn_match, miss0, miss1, resp_perm_ok, use_refill1, retire;
 
@@ -113,8 +114,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       );
       tlb_mmu_lane #(.HAS_ADJ(1'b0)) u_lane (
         .valid(req_valid[l] && translate), .access_type(ACC_FETCH),
-        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .asid(cur_asid), .mxr, .sum,
-        .table_hit, .table_xlat, .refill0_valid, .refill(early_refill),
+        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .mxr, .sum,
+        .table_hit, .table_xlat, .refill0_valid, .refill_asid_ok(early_asid_ok), .refill(early_refill),
         .walk_vpn(walk_q.vpn), .ptw_resp_fault(ptw_resp.fault),
         .live(lane_live[l]), .walk_vpn_match(walk_vpn_match[l]),
         .miss0(miss0[l]), .miss1(miss1[l]), .resp_perm_ok(resp_perm_ok[l]),
@@ -229,18 +230,19 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     end
 
     // 1. Unconditionally drain incoming PTW response into matching slot (or drop orphan)
-    //    Decouple drain_refill payload (vpn/level/global/xlat directly from ptw_resp) and parallel per-slot
-    //    perm_ok from the 27-bit VPN match + first-set so u_lane refill0 runs in parallel with slot matching.
+    //    Precompute per-slot ASID match from pure-FF walks_q so 1-bit drain_asid_ok avoids a 16-bit
+    //    ASID mux + 5x 16-bit ASID comparators on the ptw_resp -> u_lane critical path.
     logic               drain_en;
-    logic               drain_refill_v;
+    logic               drain_refill_v, drain_asid_ok;
     tlb_mmu_entry_t     drain_refill;
-    logic [NSLOTS-1:0]  drain_cand, drain_hit_oh, drain_slot_ok, drain_slot_pfm, drain_slot_ispf;
+    logic [NSLOTS-1:0]  drain_cand, drain_hit_oh, drain_slot_ok, drain_slot_pfm, drain_slot_ispf, slot_asid_ok;
     logic               drain_hit_any;
     logic [NSLOTS-1:0]  drain_clear;
     logic [NSLOTS-1:0]  drain_set_fault;
 
     always_comb begin
       for (int i = 0; i < NSLOTS; i++) begin
+        slot_asid_ok[i]    = (satp_asid(walks_q[i].satp) == cur_asid);
         drain_cand[i]      = walks_q[i].active && walks_q[i].req_sent && !walks_q[i].fault_pending &&
                              (ptw_resp.vpn == walks_q[i].vpn);
         drain_slot_ok[i]   = !ptw_resp.fault &&
@@ -275,6 +277,7 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         end
       end
 
+      drain_asid_ok  = ptw_resp.perm[PERM_G] || |(drain_hit_oh & slot_asid_ok);
       drain_refill_v = drain_en && |(drain_hit_oh & drain_slot_ok);
       drain_refill   = '{
         tag:  '{global_page: ptw_resp.perm[PERM_G], asid: drain_asid,
@@ -325,8 +328,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       tlb_mmu_lane #(.HAS_ADJ(1'b1)) u_lane (
         .valid(req_valid[l] && translate),
         .access_type(req_is_store[l] ? ACC_STORE : ACC_LOAD),
-        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .asid(cur_asid), .mxr, .sum,
-        .table_hit, .table_xlat, .refill0_valid(drain_refill_v), .refill(drain_refill),
+        .vaddr(req_vaddr[l]), .eff_priv(core_eff_priv), .bare(core_bare), .mxr, .sum,
+        .table_hit, .table_xlat, .refill0_valid(drain_refill_v), .refill_asid_ok(drain_asid_ok), .refill(drain_refill),
         .walk_vpn('0), .ptw_resp_fault(1'b0),
         .live(lane_live[l]), .walk_vpn_match(unused_wvm),
         .miss0(lane_miss0[l]), .miss1(unused_miss1), .resp_perm_ok(unused_rpok),
@@ -355,13 +358,29 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       end
     end
 
-    // Per-lane parallel match against walks_q[0..NSLOTS-1] (completely parallel across all 5 lanes!)
-    // A hard PTW fault (fault_hard=1: !V/reserved/misaligned/L0 non-leaf) faults for any access type/priv on the
-    // same (vpn, satp). A permission fault (fault_hard=0) requires matching (eff_priv, sum, mxr) and either the
-    // same access_type or LOAD->STORE (Sv39 W=>R guarantees !perm_ok(LOAD) => !perm_ok(STORE)), while preventing
-    // a LOAD lane from stealing a STORE-only (W=0/D=0) fault_pending slot.
-    logic [LANES-1:0][NSLOTS-1:0] lane_slot_hit;
-    logic [LANES-1:0]             lane_any_match, lane_fp_match, lane_alloc_cand;
+    // Per-lane parallel match against walks_q[0..NSLOTS-1] (completely parallel with 64-entry CAM!)
+    // Precompute fp_hit[l][NSLOTS-1:0] directly from pure-FF walks_q + req_vaddr + slot_fp_pre so
+    // fault_pending matching and Shannon-expanded slot consumption tables finish BEFORE lane_miss0 arrives.
+    function automatic logic [NSLOTS-1:0] first_set_slot(input logic [NSLOTS-1:0] v);
+      logic [NSLOTS-1:0] oh;
+      oh = '0;
+      for (int i = 0; i < NSLOTS; i++) begin
+        oh[i] = v[i] && !(|(v & ((NSLOTS'(1) << i) - NSLOTS'(1))));
+      end
+      return oh;
+    endfunction
+
+    function automatic logic [SLOT_W-1:0] oh_to_idx_slot(input logic [NSLOTS-1:0] oh);
+      logic [SLOT_W-1:0] idx;
+      idx = '0;
+      for (int i = 0; i < NSLOTS; i++) begin
+        if (oh[i]) idx = idx | SLOT_W'(i);
+      end
+      return idx;
+    endfunction
+
+    logic [LANES-1:0][NSLOTS-1:0] lane_slot_hit, fp_hit;
+    logic [LANES-1:0]             lane_any_match, lane_alloc_cand, miss_en;
     always_comb begin
       logic [1:0] l_acc;
       logic       raw_vpn_eq, raw_perm_ok;
@@ -371,7 +390,6 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
       for (int l = 0; l < LANES; l++) begin
         l_acc             = req_is_store[l] ? ACC_STORE : ACC_LOAD;
         lane_any_match[l] = 1'b0;
-        lane_fp_match[l]  = 1'b0;
         for (int i = 0; i < NSLOTS; i++) begin
           raw_vpn_eq  = (walks_q[i].vpn == req_vaddr[l][12 +: VPN_W]);
           raw_perm_ok = (walks_q[i].eff_priv == core_eff_priv) &&
@@ -380,12 +398,11 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
                          ((walks_q[i].access_type == ACC_LOAD) && (l_acc == ACC_STORE)));
           lane_slot_hit[l][i] = raw_satp_ok[i] && !drain_clear[i] && raw_vpn_eq &&
                                 (!slot_fp_pre[i] || slot_fhard_pre[i] || raw_perm_ok);
-          if (lane_slot_hit[l][i]) begin
-            lane_any_match[l] = 1'b1;
-            if (slot_fp_pre[i]) lane_fp_match[l] = 1'b1;
-          end
+          fp_hit[l][i]        = lane_slot_hit[l][i] && slot_fp_pre[i];
+          if (lane_slot_hit[l][i]) lane_any_match[l] = 1'b1;
         end
-        lane_alloc_cand[l] = translate && lane_miss0[l] && !lane_any_match[l];
+        miss_en[l]         = translate && lane_miss0[l];
+        lane_alloc_cand[l] = miss_en[l] && !lane_any_match[l];
       end
     end
 
@@ -394,37 +411,57 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
     logic             alloc_any;
     ttg_first_set #(.N(LANES)) u_first_alloc (.req(lane_alloc_cand), .onehot(alloc_oh), .any(alloc_any));
 
-    // Per-slot fault_pending consumption: first missing lane with matching context consumes it and reports FAULT
+    // Flattened fault_pending consumption: precompute per-lane fire & slot-consume LUTs over all
+    // 2^LANES patterns of miss_en IN PARALLEL with the 64-entry CAM, replacing the 5x4 serial seen_fp ripple!
+    localparam int FP_MASKS = 1 << LANES;
+    logic [LANES-1:0]  fp_fire_lut [FP_MASKS];
+    logic [NSLOTS-1:0] fp_cons_lut [FP_MASKS];
     logic [NSLOTS-1:0] fp_consumed_slot;
     logic [LANES-1:0]  lane_fp_fire;
     always_comb begin
-      logic [NSLOTS-1:0] seen_fp;
-      logic              lane_done;
-      seen_fp          = '0;
-      fp_consumed_slot = '0;
-      lane_fp_fire     = '0;
-      lane_done        = 1'b0;
-      for (int l = 0; l < LANES; l++) begin
-        lane_done = 1'b0;
-        if (translate && lane_miss0[l] && lane_fp_match[l]) begin
-          for (int i = 0; i < NSLOTS; i++) begin
-            if (!lane_done && lane_slot_hit[l][i] && slot_pre[i].fault_pending && !seen_fp[i]) begin
-              seen_fp[i]          = 1'b1;
-              fp_consumed_slot[i] = 1'b1;
-              lane_fp_fire[l]     = 1'b1;
-              lane_done           = 1'b1;
-            end
+      for (int m = 0; m < FP_MASKS; m++) begin
+        logic [NSLOTS-1:0] s_seen, s_pick;
+        logic [LANES-1:0]  s_fire;
+        s_seen = '0;
+        s_fire = '0;
+        for (int l = 0; l < LANES; l++) begin
+          s_pick = first_set_slot(fp_hit[l] & ~s_seen);
+          if (m[l]) begin
+            s_fire[l] = |s_pick;
+            s_seen    = s_seen | s_pick;
           end
         end
+        fp_fire_lut[m] = s_fire;
+        fp_cons_lut[m] = s_seen;
       end
+      lane_fp_fire     = fp_fire_lut[miss_en];
+      fp_consumed_slot = fp_cons_lut[miss_en];
+    end
+
+    // Speculatively precompute no-fp-consume free & evictable slots from pure slot_pre (parallel with CAM)
+    logic [NSLOTS-1:0] slot_free_nofp, slot_fpe_nofp, f_oh_nofp, fp_oh_nofp;
+    logic              f_v_nofp, fp_v_nofp;
+    logic [SLOT_W-1:0] f_idx_nofp, fp_idx_nofp, dst_nofp;
+    always_comb begin
+      for (int i = 0; i < NSLOTS; i++) begin
+        slot_free_nofp[i] = !slot_pre[i].active;
+        slot_fpe_nofp[i]  = slot_pre[i].active && pre_fp_evict[i];
+      end
+      f_v_nofp    = |slot_free_nofp;
+      f_oh_nofp   = first_set_slot(slot_free_nofp);
+      f_idx_nofp  = oh_to_idx_slot(f_oh_nofp);
+      fp_v_nofp   = |slot_fpe_nofp;
+      fp_oh_nofp  = first_set_slot(slot_fpe_nofp);
+      fp_idx_nofp = oh_to_idx_slot(fp_oh_nofp);
+      dst_nofp    = f_v_nofp ? f_idx_nofp : fp_idx_nofp;
     end
 
     logic              new_alloc_v;
     logic [VPN_W-1:0]  new_alloc_vpn;
     logic [SLOT_W-1:0] alloc_dst;
     always_comb begin
-      logic              f_v, fp_v, alloc_is_st;
-      logic [SLOT_W-1:0] f_idx, fp_idx, dst;
+      logic              fp_cons_any, alloc_is_st;
+      logic [SLOT_W-1:0] f_idx_withfp, dst;
       logic [VPN_W-1:0]  alloc_vpn;
       tlb_mmu_walk_t     cur [NSLOTS];
 
@@ -436,18 +473,8 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         cur[i] = fp_consumed_slot[i] ? '0 : slot_pre[i];
       end
 
-      f_v    = 1'b0; f_idx  = '0;
-      fp_v   = 1'b0; fp_idx = '0;
-      for (int i = 0; i < NSLOTS; i++) begin
-        if (!cur[i].active && !f_v) begin
-          f_v   = 1'b1;
-          f_idx = SLOT_W'(i);
-        end
-        if (cur[i].active && pre_fp_evict[i] && !fp_v) begin
-          fp_v   = 1'b1;
-          fp_idx = SLOT_W'(i);
-        end
-      end
+      fp_cons_any  = |fp_consumed_slot;
+      f_idx_withfp = oh_to_idx_slot(first_set_slot(slot_free_nofp | fp_consumed_slot));
 
       alloc_vpn   = '0;
       alloc_is_st = 1'b0;
@@ -458,9 +485,9 @@ module tlb_mmu_core import tlb_mmu_pkg::*; import ttg_cfg_pkg::*; #(
         end
       end
 
-      new_alloc_v   = alloc_any && (f_v || fp_v);
+      new_alloc_v   = alloc_any && (fp_cons_any || f_v_nofp || fp_v_nofp);
       new_alloc_vpn = alloc_vpn;
-      dst           = f_v ? f_idx : fp_idx;
+      dst           = fp_cons_any ? f_idx_withfp : dst_nofp;
       alloc_dst     = dst;
       if (new_alloc_v) begin
         cur[dst] = '{

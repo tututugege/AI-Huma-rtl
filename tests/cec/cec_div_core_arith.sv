@@ -34,7 +34,7 @@ module cec_div_core_arith
   logic [5:0]  dut_lat;
   logic [W-1:0] dut_res;
 
-  div_core #(.STRUCT(1'b1)) u_dut (
+  div_core u_dut (
     .clk(clk), .rst_n(rst_n), .accept(accept), .run(run),
     .func3(func3), .is_word(is_word),
     .src1_rdata(src1_rdata), .src2_rdata(src2_rdata),

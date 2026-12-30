@@ -1,6 +1,6 @@
 `default_nettype none
 // Ref: MemSubSystem/RealDcache.cpp  RealDcache::stage1 (SWB drain/preempt/coalesce)
-// 8-entry line-coalescing Load-priority Store Write-Coalescing Buffer (SWB) for the 8-bank word-interleaved
+// 4-entry (SWB_N=4) line-coalescing Load-priority Store Write-Coalescing Buffer (SWB) for the 8-bank word-interleaved
 // TRUE 6T 1RW L1D data array (EXP-076).
 // - Entries are keyed uniquely by (set_idx, way_idx) and hold an 8-bit dirty word-bank mask, 512-bit data,
 //   and 64-bit byte enables.

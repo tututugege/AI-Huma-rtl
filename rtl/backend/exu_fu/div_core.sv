@@ -9,19 +9,11 @@
 //                  -> 3:2 CSA -> on-the-fly (Q, QM). Zero full-width CPA in inner loop!
 //   complete     : single final Kogge-Stone CPA for remainder sign fix-up (if w_final < 0: Q <- QM)
 //                  and sign negation for signed div/rem.
-// Total latency = lat_m1 + 1 = 3..34 cycles.
-//   STRUCT = 0 (default in simulation): behavioural 2-step restoring loop (matches exact lat_m1).
-//   STRUCT = 1 (default in synthesis) : Carry-Save Radix-4 SRT inner loop.
+// Total latency = lat_m1 + 1 = 3..34 cycles (single structural Carry-Save Radix-4 SRT implementation).
 module div_core
   import ttg_cfg_pkg::*;
   import fp_arith_pkg::clz64;
-#(
-`ifdef SYNTHESIS
-  parameter bit STRUCT = 1'b1
-`else
-  parameter bit STRUCT = 1'b0
-`endif
-) (
+(
   input  logic                 clk,
   input  logic                 rst_n,
   input  logic                 accept,
@@ -319,10 +311,6 @@ module div_core
     fin_res = is_rem_q ? rem_fin : quo_fin;
     result  = word_q ? {{(W - HW){fin_res[HW-1]}}, fin_res[HW-1:0]} : fin_res;
   end
-
-  // Unused parameter waiver keeps interface identical to legacy callers
-  logic _unused_struct;
-  assign _unused_struct = STRUCT;
 
 endmodule
 

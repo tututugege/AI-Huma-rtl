@@ -2,9 +2,9 @@
 // Ref: MemSubSystem/DcacheConfig.cpp  Dcache_Read/Dcache_Write/write_dcache_line
 // L1D Cache Arrays (EXP-076 / Opt-4B): TRUE 6T 1RW 8-bank word-interleaved Data + 6 replicated TRUE 1RW Tag + ctrl FFs.
 // - Data: 8 word-banks (addr[5:3]) x 4 ways = 32 x ttg_sram_1rw(256, 64, MASK_W=8).
-// - Tag : 6 replicated copies (4 Load + 1 Store + 1 Fill = NSLOT + 1) x ttg_sram_1rw(256, 80, MASK_W=4).
+// - Tag : 6 replicated copies (4 Load + 1 Store + 1 Fill = NSLOT + 1) x ttg_sram_1rw(256, 96, MASK_W=4).
 // - Control: 256 x 4 valid/dirty/pf FFs + 256 x 3 PLRU FFs (supports multi-slot same-set updates in slot order).
-// - Strict TRUE 1RW invariant !(re && we) on all 38 SRAM macros, checked by simulation SVAs.
+// - Strict TRUE 1RW invariant !(re && we) on all 42 SRAM macros (32 Data + 6 Tag + 4 uTag), checked by SVAs.
 module dcache_arr
   import dcache_pkg::*;
   import ttg_sram_pkg::*;
@@ -27,7 +27,7 @@ module dcache_arr
   input  logic                 s1_fs_en,
   input  logic                 s1_fs_utag_re,             // s2f_valid_d read on u_utag_sram[0] (excl. w/ writes)
   input  logic [SET_W-1:0]     s1_fs_set,
-  // VIPT Scheme B 3-Color Burst Tag Probe (reuses idle u_tag_fs_sram & u_tag_st_sram[0..1]; 0 touch on Load Tag SRAMs)
+  // VIPT Scheme B 3-Color Burst Tag Probe (reuses idle u_tag_fs_sram & u_tag_st_sram[0]; 0 touch on Load Tag SRAMs)
   input  logic [PROBE_PORTS-1:0] probe_rd_en,
   input  logic [SET_W-1:0]       probe_rd_set   [PROBE_PORTS],
   output logic [SETS-1:0]        set_any_valid,           // pure FF per-set OR(valid_q) for P0 empty-set pre-skip
@@ -100,7 +100,7 @@ module dcache_arr
 
   // S2 direct per-slot valid/pf read from pure-FF rd_set[k] (slot_va_q/slot_addr_q) and valid_q/pf_q.
   // Eliminates late S1 exu->lsu->s1_rd_set -> 256:1 mux -> {rd_valid_q, rd_pf_q} walls (~410 ps cut)
-  // and 20x 8b pfc_clr comparators; balanced 4-color x 64:1 read in S2 arrives ~250 ps before Tag SRAM + 20b cmp.
+  // and 20x 8b pfc_clr comparators; balanced 4-color x 64:1 read in S2 arrives ~250 ps before Tag SRAM + 24b cmp.
   for (genvar k = 0; k < NSLOT; k++) begin : g_ctrl_rd
     wire [COLOR_W-1:0]    rc = rd_set[k][SET_W-1:PAGE_SET_W];
     wire [PAGE_SET_W-1:0] rp = rd_set[k][PAGE_SET_W-1:0];

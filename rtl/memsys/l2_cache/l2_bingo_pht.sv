@@ -17,7 +17,6 @@ module l2_bingo_pht
 `endif
   input  logic                 pred_pend_v,
   input  logic [L2_LINE_W-7:0] pred_pend_reg,
-  input  logic [17:0]          pred_pend_key,
   input  logic [11:0]          pred_pend_pch,
   input  logic [5:0]           pred_pend_off,
   input  logic                 cmt_empty,
@@ -391,7 +390,7 @@ module l2_bingo_pht
   end
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, pred_pend_key, cmt_head_key[5:0]};
+  assign unused_ok = &{1'b0, cmt_head_key[5:0]};
 
 `ifndef SYNTHESIS
   // Shadow valid bitmap proving (cap_ppt_q[w][3:0] != 4'd0) is bit-exact equivalent to explicit valid bits

@@ -33,7 +33,7 @@ module l2_bingo
 
   logic             pred_pend_v, pred_consume, cmt_empty, cmt_pop, pred_out_v;
   logic [REG_W-1:0] pred_pend_reg, pred_out_reg;
-  logic [17:0] pred_pend_key, cmt_head_key;
+  logic [17:0] cmt_head_key;
   logic [11:0] pred_pend_pch;
   logic [5:0]  pred_pend_off, cmt_head_off, pred_out_off;
   logic [63:0] cmt_head_mask, pred_out_mask;
@@ -41,14 +41,14 @@ module l2_bingo
   l2_bingo_agt u_agt (
     .clk, .rst_n, .trig_v, .trig_line, .trig_pch, .evict_v, .evict_reg,
     .pred_consume, .cmt_pop,
-    .pred_pend_v_q(pred_pend_v), .pred_pend_reg_q(pred_pend_reg), .pred_pend_key_q(pred_pend_key),
+    .pred_pend_v_q(pred_pend_v), .pred_pend_reg_q(pred_pend_reg),
     .pred_pend_pch_q(pred_pend_pch), .pred_pend_off_q(pred_pend_off),
     .cmt_empty, .cmt_head_key, .cmt_head_off, .cmt_head_mask
   );
 
   l2_bingo_pht u_pht (
     .clk, .rst_n, .rst_sw_addr, .sram_cfg,
-    .pred_pend_v, .pred_pend_reg, .pred_pend_key, .pred_pend_pch, .pred_pend_off,
+    .pred_pend_v, .pred_pend_reg, .pred_pend_pch, .pred_pend_off,
     .cmt_empty, .cmt_head_key, .cmt_head_off, .cmt_head_mask,
     .pred_consume, .cmt_pop,
     .pred_out_v, .pred_out_reg, .pred_out_off, .pred_out_mask
@@ -128,11 +128,14 @@ module l2_bingo
   end
 
   logic [L2_LINE_W-1:0] cand_lines [1];
+  logic                 q_near_full_unused;
   assign cand_lines[0] = cand_line_q;
   l2_pfq #(.N(BQ_N), .NCAND(1), .W(L2_LINE_W)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(push_cand_q), .cand_line(cand_lines), .cand_sel(1'b0),
-    .empty(q_empty), .head(q_head_line)
+    .empty(q_empty), .head(q_head_line), .near_full(q_near_full_unused)
   );
+  logic unused_ok;
+  assign unused_ok = &{1'b0, q_near_full_unused};
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

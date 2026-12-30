@@ -20,7 +20,6 @@ module dcache_resp
   input  logic [1:0]           st_replay    [NST],
   input  logic [31:0]          st_id        [NST],
   input  logic                 fill_valid,              // stage-2 fill write (mshr_fill wakeup)
-  input  logic                 rel_event,               // LLC-only prefetch entry released (wakeup, address 0)
   input  logic [LINE_W-1:0]    fill_line,
   // the request each store port is answering (for SVA check)
   input  logic [PA_BITS-1:0]   slot_addr    [NSLOT],
@@ -60,7 +59,7 @@ module dcache_resp
   assign pub_st_valid     = st_valid;
   assign pub_st_replay    = st_replay;
   assign pub_st_id        = st_id;
-  assign pub_fill         = fill_valid || rel_event;
+  assign pub_fill         = fill_valid;
   assign pub_fill_line    = fill_valid ? fill_line : '0;
 
 `ifndef SYNTHESIS

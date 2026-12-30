@@ -232,12 +232,10 @@ module l2_cache
 
   logic                 bk_pf_s3_trig_v     [L2_BANKS];
   logic                 bk_pf_s3_trig_pf    [L2_BANKS];
-  logic                 bk_pf_s3_trig_bop   [L2_BANKS];
   logic [L2_LINE_W-1:0] bk_pf_s3_trig_line  [L2_BANKS];
   logic [11:0]          bk_pf_s3_trig_pch   [L2_BANKS];
   logic                 bk_pf_s4_trig_v     [L2_BANKS];
   logic                 bk_pf_s4_trig_pf    [L2_BANKS];
-  logic                 bk_pf_s4_trig_bop   [L2_BANKS];
   logic [L2_LINE_W-1:0] bk_pf_s4_trig_line  [L2_BANKS];
   logic [11:0]          bk_pf_s4_trig_pch   [L2_BANKS];
   logic                 bk_pf_fill_v     [L2_BANKS];
@@ -661,12 +659,10 @@ module l2_cache
       .dn_w_strb         (bk_dn_w_strb[b]),
       .pf_s3_trig_v      (bk_pf_s3_trig_v[b]),
       .pf_s3_trig_pf     (bk_pf_s3_trig_pf[b]),
-      .pf_s3_trig_bop_pf (bk_pf_s3_trig_bop[b]),
       .pf_s3_trig_line   (bk_pf_s3_trig_line[b]),
       .pf_s3_trig_pch    (bk_pf_s3_trig_pch[b]),
       .pf_s4_trig_v      (bk_pf_s4_trig_v[b]),
       .pf_s4_trig_pf     (bk_pf_s4_trig_pf[b]),
-      .pf_s4_trig_bop_pf (bk_pf_s4_trig_bop[b]),
       .pf_s4_trig_line   (bk_pf_s4_trig_line[b]),
       .pf_s4_trig_pch    (bk_pf_s4_trig_pch[b]),
       .pf_fill_v         (bk_pf_fill_v[b]),
@@ -693,9 +689,6 @@ module l2_cache
   // =========================================================================
   // Step 5: Embedded L2 Prefetchers (ext_pf[32] > 1-FF Fair BOP<->Bingo RR -> Target Bank pf_q)
   // =========================================================================
-  localparam int EXT_IW = $clog2(L2_EXT_PF_Q);
-  localparam int EXT_CW = $clog2(L2_EXT_PF_Q + 1);
-
   logic                 ev_trig_v, ev_trig_pf, ev_fill_v, ev_fill_pf, ev_evict_v, ev_bingo_sent;
   logic [L2_LINE_W-1:0] ev_trig_line, ev_fill_line, ev_evict_line;
   logic [11:0]          ev_trig_pch;
@@ -706,18 +699,26 @@ module l2_cache
   logic                 bop_bingo_rr_q, bop_bingo_rr_d;
   logic                 ext_empty, ext_pop, bop_empty, bop_pop, bg_empty, bg_pop;
   logic [L2_LINE_W-1:0] ext_head, bop_head, bg_head;
+  logic [L2_LINE_W-1:0] ext_cand_lines [1];
+  assign ext_cand_lines[0] = ext_pf_line;
 
-  // 32-entry deduplicated external L2 prefetch ring buffer (pure-FF ext_pf_near_full backpressure at >= 28)
-  logic [L2_LINE_W-1:0]   ext_q_line_q [L2_EXT_PF_Q];
-  logic [L2_EXT_PF_Q-1:0] ext_q_valid_q, ext_valid_p, ext_valid_d;
-  logic [EXT_IW-1:0]      ext_head_q, ext_head_p, ext_head_d;
-  logic [EXT_IW-1:0]      ext_tail_q, ext_tail_d;
-  logic [EXT_CW-1:0]      ext_cnt_q, ext_cnt_p, ext_cnt_d;
-  logic                   ext_dup, ext_push;
-
-  assign ext_empty        = (ext_cnt_q == '0);
-  assign ext_head         = ext_q_line_q[ext_head_q];
-  assign ext_pf_near_full = (ext_cnt_q >= EXT_CW'(L2_EXT_PF_BP));
+  // P1-1: reuse l2_pfq (pure-FF head mirror + pop=0/1 precompute + near_full backpressure at >= 28)
+  l2_pfq #(
+    .N      (L2_EXT_PF_Q),
+    .NCAND  (1),
+    .W      (L2_LINE_W),
+    .BP_THR (L2_EXT_PF_BP)
+  ) u_ext_q (
+    .clk       (clk),
+    .rst_n     (rst_n),
+    .pop       (ext_pop),
+    .push_v    (ext_pf_valid && l2_ram_line_ok(ext_pf_line)),
+    .cand_line (ext_cand_lines),
+    .cand_sel  (1'b0),
+    .empty     (ext_empty),
+    .head      (ext_head),
+    .near_full (ext_pf_near_full)
+  );
 
   // Fold per-bank events: all banks' Step 3 triggers (0..3) beat Step 4 triggers (0..3), matching AXI_L2::seq
   always_comb begin
@@ -807,50 +808,12 @@ module l2_cache
     end
   end
 
-  always_comb begin
-    ext_valid_p = ext_pop ? (ext_q_valid_q & ~(L2_EXT_PF_Q'(1) << ext_head_q)) : ext_q_valid_q;
-    ext_head_p  = ext_pop ? (ext_head_q + EXT_IW'(1)) : ext_head_q;
-    ext_cnt_p   = ext_pop ? (ext_cnt_q - EXT_CW'(1)) : ext_cnt_q;
-
-    ext_dup = 1'b0;
-    for (int i = 0; i < L2_EXT_PF_Q; i++) begin
-      if (ext_valid_p[i] && (ext_q_line_q[i] == ext_pf_line)) ext_dup = 1'b1;
-    end
-    ext_push = ext_pf_valid && l2_ram_line_ok(ext_pf_line) && !ext_dup;
-
-    ext_head_d  = ext_head_p;
-    ext_tail_d  = ext_tail_q;
-    ext_valid_d = ext_valid_p;
-    ext_cnt_d   = ext_cnt_p;
-    if (ext_push) begin
-      ext_tail_d = ext_tail_q + EXT_IW'(1);
-      if (ext_cnt_p == EXT_CW'(L2_EXT_PF_Q)) begin
-        ext_head_d = ext_head_p + EXT_IW'(1);
-      end else begin
-        ext_valid_d = ext_valid_p | (L2_EXT_PF_Q'(1) << ext_tail_q);
-        ext_cnt_d   = ext_cnt_p + EXT_CW'(1);
-      end
-    end
-  end
-
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       bop_bingo_rr_q <= 1'b0;
-      ext_q_valid_q  <= '0;
-      ext_head_q     <= '0;
-      ext_tail_q     <= '0;
-      ext_cnt_q      <= '0;
     end else begin
       bop_bingo_rr_q <= bop_bingo_rr_d;
-      ext_q_valid_q  <= ext_valid_d;
-      ext_head_q     <= ext_head_d;
-      ext_tail_q     <= ext_tail_d;
-      ext_cnt_q      <= ext_cnt_d;
     end
-  end
-
-  always_ff @(posedge clk) begin
-    if (ext_push) ext_q_line_q[ext_tail_q] <= ext_pf_line;
   end
 
   l2_bop u_bop (
@@ -1177,9 +1140,7 @@ module l2_cache
   end
 
   logic unused_ok;
-  assign unused_ok = &{1'b0, d_rid[5], d_bid[5], d_bid[2], ev_evict_line[5:0],
-                       bk_pf_s3_trig_bop[0], bk_pf_s3_trig_bop[1], bk_pf_s3_trig_bop[2], bk_pf_s3_trig_bop[3],
-                       bk_pf_s4_trig_bop[0], bk_pf_s4_trig_bop[1], bk_pf_s4_trig_bop[2], bk_pf_s4_trig_bop[3]};
+  assign unused_ok = &{1'b0, d_rid[5], d_bid[5], d_bid[2], ev_evict_line[5:0]};
 
 `ifndef SYNTHESIS
   for (genvar w = 0; w < L2_NW; w++) begin : g_w16b_sva

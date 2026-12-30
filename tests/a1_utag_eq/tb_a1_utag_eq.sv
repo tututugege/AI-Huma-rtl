@@ -310,7 +310,7 @@ module tb_a1_utag_eq;
     st_req_valid[0]  = 1'b1;
     st_req_addr[0]   = {pa[PA_BITS-1:6], 6'd0};
     st_req_vcolor[0] = va[13:12];
-    st_req_utag[0]   = dcache_utag_hash10(va[38:14], asid);
+    st_req_utag[0]   = dcache_utag_hash(va[38:14], asid);
     st_req_utag_v[0] = 1'b1;
     st_req_data[0]   = {448'd0, dw0};
     st_req_strb[0]   = 64'h0000_0000_0000_00FF;

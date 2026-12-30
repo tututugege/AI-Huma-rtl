@@ -9,6 +9,11 @@ depth: 12nm 商用工艺 RVT+LVT 0.667 ns 权威 Tier 2c/2b（`CHAR_TCL_MISSES=0
 
 # tlb_mmu 设计文档
 
+> - **2026-12-29 `rtl/w12-t2-memsys-fpu`（Wave 12 `P0-9`，严格 0-cycle：`tlb_mmu_core`/`tlb_mmu_lane` 30–33 级 walk alloc & `ptw_resp` 消墙）**：
+>   1. **纯 FF `drain_asid_ok` 预比较**：在 `tlb_mmu_core` 中由纯 FF `walks_q[i].satp` 提前比较 `slot_asid_ok[i] = (satp_asid(walks_q[i].satp) == cur_asid)`，以 1-bit `drain_asid_ok = ptw_resp.perm[PERM_G] || |(drain_hit_oh & slot_asid_ok)`（ITLB 为 `early_asid_ok`）直接送入 `tlb_mmu_lane.refill_asid_ok`，消除 `ptw_resp → drain_asid` 16b mux + 5 路 16b ASID 比较器串联；
+>   2. **并行 `fp_hit` + 扁平化 `seen_fp` LUT**：将 `fp_hit[l][3:0]` 与 64 项 CAM 完全并行预计算，并按 `miss_en[4:0]` 的 32 种组合展开 `fp_fire_lut`/`fp_cons_lut`，彻底消除 5×4 串行 `seen_fp` 级联纹波；
+>   3. **投机无缺页空槽预选**：从纯 `slot_pre` 提前并行计算 `f_v_nofp`/`f_idx_nofp`/`fp_v_nofp`/`fp_idx_nofp` 与 `dst_nofp`，`fp_consumed_slot` 仅驱动末级 2:1 选择。
+
 > - **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2：DTLB 保持纯 FF Cycle 2 驱动 + 输出仅入 C3 FF，零 `tlb_mmu → dcache` 组合路径）**：`tlb_mmu` / `tlb_mmu_core` 本身在 Wave 9 `T3` 基础上接口与 RTL **100% 逐位不变**；4C 12nm DC（`0.667 ns`, `ULVT=0`）实测与 Wave 9 `main` 逐位全等（`25,402.9 µm²` / CPL `0.62 ns` / WNS `−0.03 ns` / `req→resp` `0.58 ns` 纯组合 `0.53 ns` / TNS `−17.55 ns` / `0/0` DRC）；DTLB 输出在 `dcache`（`s2s3_q`/`slot_addr_q`，`0.16 ns` `+0.43 ns` MET）直接打入拍末触发器 D 端，拼接 C2 Track 2 由 v1 `1.14 ns` 降至 **`0.64 ns`（`−500 ps`）**。
 > - **2026-12-27 `rtl/w9-lsu-dtlb-t1t5`（Wave 9 `T3`：彻底消除 `lp_l1 ↔ dtlb` `slot_is_pf_q` 58 级组合回旋镖）**：
 >   - **根因**：原 EXP-048 M3 在 `u_dtlb` 算出 `walk_next_v / walk_next_vpn` 后送回 `lp_l1`，由 `lp_l1` 做 4×27-bit 比较生成 `dtlb_pf_page_set / dtlb_pf_page_vpn` 再送回 `u_dtlb/u_core/slot_is_pf_q`，在 `core_tile` DC 上形成 58 级 LVT 回旋镖并拖累 `csr_status_satp` 出站；

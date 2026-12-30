@@ -42,7 +42,7 @@ package l3_pkg;
   localparam int L3_PF_DEG      = 4;
   localparam int L3_PF_MAX_DIST = 16;
 
-  // Packed per-way Tag+Meta entry: 17b x 16 ways = 272b/set (TRUE 1RW SRAM, INIT_SWEEP=1)
+  // Packed per-way Tag+Meta entry: 21b x 16 ways = 336b/set (TRUE 1RW SRAM, INIT_SWEEP=1) under PA36
   typedef struct packed {
     logic                v;
     logic                d;
@@ -51,8 +51,8 @@ package l3_pkg;
     logic [1:0]          rrpv;
   } l3_way_meta_t;
 
-  localparam int L3_WAY_META_W = $bits(l3_way_meta_t); // 17
-  localparam int L3_SET_META_W = L3_WAYS * L3_WAY_META_W; // 272
+  localparam int L3_WAY_META_W = $bits(l3_way_meta_t); // 21
+  localparam int L3_SET_META_W = L3_WAYS * L3_WAY_META_W; // 336
 
   localparam l3_way_meta_t L3_WAY_INIT = '{v: 1'b0, d: 1'b0, pf: 1'b0, tag: '0, rrpv: 2'd3};
   localparam logic [L3_SET_META_W-1:0] L3_SET_META_INIT = {L3_WAYS{L3_WAY_INIT}};

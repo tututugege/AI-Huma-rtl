@@ -13,7 +13,8 @@ module dcache_mshr_alloc
   input  logic [LINE_W-1:0]   req_line   [NSLOT],
   output logic [MSHR_N-1:0]   tgt        [NSLOT],      // entry the request ends up in (one-hot, or 0)
   output logic [MSHR_N-1:0]   alloc_en,                // entries newly allocated this tick
-  output logic [LINE_W-1:0]   alloc_line [MSHR_N]      // line of the new entry
+  output logic [LINE_W-1:0]   alloc_line [MSHR_N],     // line of the new entry
+  output logic [$clog2(NSLOT+1)-1:0] n_alloc           // count of unique new allocations requested (0..NSLOT)
 );
 
   logic [NSLOT-1:0]  has_exist, dup_earlier, need_alloc;
@@ -46,6 +47,7 @@ module dcache_mshr_alloc
   end
 
   ttg_pick_k #(.N(MSHR_N), .K(NSLOT)) u_free_pk (.req(~ent_valid), .pick_oh(free_pk), .valid(free_pk_v));
+  ttg_popcount #(.N(NSLOT)) u_nalloc (.bits(need_alloc), .count(n_alloc));
 
   for (genvar j = 0; j < NSLOT; j++) begin : g_rank
     localparam int RW = $clog2(NSLOT + 1);

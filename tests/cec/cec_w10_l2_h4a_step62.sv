@@ -47,12 +47,10 @@ module l2_bank
   output logic [31:0]          dn_w_strb,
   output logic                 pf_s3_trig_v,
   output logic                 pf_s3_trig_pf,
-  output logic                 pf_s3_trig_bop_pf,
   output logic [L2_LINE_W-1:0] pf_s3_trig_line,
   output logic [11:0]          pf_s3_trig_pch,
   output logic                 pf_s4_trig_v,
   output logic                 pf_s4_trig_pf,
-  output logic                 pf_s4_trig_bop_pf,
   output logic [L2_LINE_W-1:0] pf_s4_trig_line,
   output logic [11:0]          pf_s4_trig_pch,
   output logic                 pf_fill_v,
@@ -112,12 +110,10 @@ module l2_bank
   assign dn_w_strb        = 32'd0;
   assign pf_s3_trig_v     = 1'b0;
   assign pf_s3_trig_pf    = 1'b0;
-  assign pf_s3_trig_bop_pf= 1'b0;
   assign pf_s3_trig_line  = '0;
   assign pf_s3_trig_pch   = 12'd0;
   assign pf_s4_trig_v     = 1'b0;
   assign pf_s4_trig_pf    = 1'b0;
-  assign pf_s4_trig_bop_pf= 1'b0;
   assign pf_s4_trig_line  = '0;
   assign pf_s4_trig_pch   = 12'd0;
   assign pf_fill_v        = 1'b0;
@@ -168,6 +164,28 @@ module l2_bingo
 );
   assign q_empty     = 1'b1;
   assign q_head_line = '0;
+endmodule
+
+module l2_pfq #(
+  parameter int N         = 8,
+  parameter int NCAND     = 1,
+  parameter int W         = 26,
+  parameter int BP_THR    = N,
+  parameter int SELW      = (NCAND > 1) ? $clog2(NCAND) : 1
+) (
+  input  logic            clk,
+  input  logic            rst_n,
+  input  logic            pop,
+  input  logic            push_v,
+  input  logic [W-1:0]    cand_line [NCAND],
+  input  logic [SELW-1:0] cand_sel,
+  output logic            empty,
+  output logic [W-1:0]    head,
+  output logic            near_full
+);
+  assign empty     = 1'b1;
+  assign head      = '0;
+  assign near_full = 1'b0;
 endmodule
 
 module cec_w10_l2_h4a_step62

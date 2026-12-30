@@ -9,6 +9,13 @@ depth: 12nm 商用工艺 4C 标准 `compile_ultra` + DRC（`0.667 ns`, `RVT+LVT`
 
 # dcache 设计文档
 
+> **2026-12-29 `rtl/w12-t2-memsys-fpu`（Wave 12 `P0-9` + `P1-1`，严格 0-cycle：Timely-Stride / `dcache_s2_ld` / `dcache_s1` / MSHR / Berti 消墙与死代码清理）**：
+> - **`dcache_pf_tstride.sv`**：① Stage 1b 将 4 路钳位 EWMA 候选 `np_k1..np_k4` 与 `d32`/`is_k1..k4` 全并行计算，且将 6 路 32b 步长比较拆解为共享高 23b 符号扩展检查 + 9b 比较，末级仅 4:1 12b mux；② Stage 2 并行预选 `ts_off_c0`/`ts_off_c1`（早于 `lo_any`），并预先计算 15–16b 有符号偏移 `lo1_off`/`end1_off`/`hi2_off`/`hi2_cold_off`/`l1_cold_off`/`l2_cold_cur_off` 与寄存独热 `p2_q.idx_oh`；③ Stage 3 通过 `ttg_onehot_mux` 读出 `last_l1`/`last_l2`，并用 3:2 CSA + 单次 32b CPA 计算窗口差值 `d_lo/d_hi/f_lo/f_hi`（切断原 5 级串行 32b 加法/比较链）。
+> - **`dcache_s2_ld.sv` + `dcache_s1.sv`**：将纯 FF `slot_utag_byp[i]` 折叠进 `rd_valid_byp`/`rd_uvalid_nbyp`，将 24b Tag 比较平衡为 3×8b 与树，仅在末口 `i == NLD-1` 特化 P3 一致性探针（且 `probe == 1` 时 `resp_valid[3]` 纯 FF 直出）；`dcache_s1.sv` 中 `non_real_set` 将 `blocked[i]` 用 `pf_head_valid` 门控。
+> - **`dcache_mshr.sv` + `dcache_mshr_alloc.sv` + `dcache_s2_fill.sv`**：`dcache_mshr_alloc` 导出 3-bit `n_alloc`，`dcache_mshr` 改用增量 `n_valid_d = min(n_valid_q + n_alloc, MSHR_N) - fill_rel` 去掉分配后的 16-bit 人口计数；`dcache_s2_fill` 从 `wb_has_mask` 删除已被 `dcache_mshr` Step 2 `!evict_hit_now` 覆盖的冗余 `dp_line_fast` 比较（消除 Tag SRAM 后 16×30b 比较器）。
+> - **`dcache_pf_berti_tab.sv` + `dcache_pf.sv`**：`dcache_pf_berti_tab` 用并行 `exactly_one_8(lost_to[i])` 与 `m0_oh` 同步求 `m1_oh`；`dcache_pf` 将 `xq[16]` 33b 去重前移至 `pf_xq_pop` 移位之前并行执行。
+> - **死代码与注释清理**：删除恒 0 的 `nofill` MSHR 通路（`head_llc` / `slot_pf_llc` / `s3_pf_llc` / `req_nofill` / `nofill_q` / `rel_event`）、删除兼容包装 `dcache_utag_hash10`（统一用 `dcache_utag_hash`），并修正 `dcache_{pkg,arr,s1,s2_fill,swb,mshr}.sv` 中过期位宽/项数注释。
+
 > **2026-12-28 `rtl/a1-l1d-utag-v2`（A1-v2：15-bit `utag` + Cycle-3 纯 FF Track 2 核验，彻底切断 `tlb_mmu → dcache` 组合路径并挽回全部 IPC）**：
 > - **Cycle 1（`dcache_s1.sv`）**：完全无 DTLB 依赖，仅用 `VA[13:3]` 与 15-bit ASID 混洗 `utag = dcache_utag_hash15(VA[38:14], eff_asid)` 发起 VIPT 读；恢复首遍 `!pa_known` bank 冲突隐藏重放（`use_new` 用纯 FF `va`/`utag`，在 C2→C3 FF D 端锁存 `dtlb2dc_ok/pa` 解算 `pend_v/pend_addr`，零 DTLB 组合入 S1）；
 > - **15-bit `u_utag_sram[0..3]`（`dcache_arr.sv`，零额外宏，保持 50 宏）**：充分利用既有 `4 × 256×64 1RW HS RF` 全部 16b/路（`{uvalid, utag[14:0]}`，`DCACHE_UTAG_BITS = 15`），较 10-bit 降低 `32×` 哈希碰撞，零面积代价；

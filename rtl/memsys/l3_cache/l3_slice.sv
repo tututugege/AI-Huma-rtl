@@ -1,7 +1,7 @@
 `default_nettype none
 // Ref: axi-interconnect-kit/axi_interconnect/AXI_L3.cpp (AXI_L3::Slice)
 // One independent 4 MiB TRUE 6T 1RW Shared L3 slice (4096 sets x 16 ways x 64 B, NINE, SRRIP, Wave 2):
-// - Tag+Meta SRAM: ttg_sram_1rw(4096, 272, INIT_SWEEP=1) with 1-entry registered tag_wr_q write buffer,
+// - Tag+Meta SRAM: ttg_sram_1rw(4096, 336, INIT_SWEEP=1) with 1-entry registered tag_wr_q write buffer,
 //   2-cycle multi-cycle read (tag_rd_hold_q holds en==0 on t+1), and HotTagSkip (skip write on rrpv==0&&pf==0).
 // - Data SRAMs: 16 x ttg_sram_1rw(4096, 512, MASK_W=1, INIT_SWEEP=0) with 2-cycle multi-cycle read,
 //   4-quadrant 4:1 local readback pipe (dp0..dp2 -> dp3_qdata_q[0..3] -> dp4_q, data_lat=5), 2-cycle ev_cap,
@@ -204,7 +204,7 @@ module l3_slice
   assign pf_q_has_room = (pf_cnt_q < 4'(L3_PFQ_N));
 
   // =========================================================================
-  // TRUE 6T 1RW SRAMs: 1 Tag+Meta (4096x272) + 16 Way-Selected Data (4096x512)
+  // TRUE 6T 1RW SRAMs: 1 Tag+Meta (4096x336) + 16 Way-Selected Data (4096x512)
   // =========================================================================
   logic                     tag_re, tag_we;
   logic [L3_SET_W-1:0]      tag_rset, tag_wset, tag_addr;
