@@ -128,18 +128,19 @@ module fp_div_unit
       assign fflags  = core_flg;
       assign illegal = core_bad;
     end else begin : g_extra
-      logic [63:0] r_q [EXTRA];
-      logic [4:0]  f_q [EXTRA];
-      logic        b_q [EXTRA];
+      localparam int EX_N = (EXTRA > 0) ? EXTRA : 1;
+      logic [63:0] r_q [EX_N];
+      logic [4:0]  f_q [EX_N];
+      logic        b_q [EX_N];
       always_ff @(posedge clk) begin
         r_q[0] <= core_res; f_q[0] <= core_flg; b_q[0] <= core_bad;
-        for (int s = 1; s < EXTRA; s++) begin
+        for (int s = 1; s < EX_N; s++) begin
           r_q[s] <= r_q[s-1]; f_q[s] <= f_q[s-1]; b_q[s] <= b_q[s-1];
         end
       end
-      assign fresult = r_q[EXTRA-1];
-      assign fflags  = f_q[EXTRA-1];
-      assign illegal = b_q[EXTRA-1];
+      assign fresult = r_q[EX_N-1];
+      assign fflags  = f_q[EX_N-1];
+      assign illegal = b_q[EX_N-1];
     end
   end
 

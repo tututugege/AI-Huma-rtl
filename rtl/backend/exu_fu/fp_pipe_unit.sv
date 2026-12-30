@@ -110,18 +110,19 @@ module fp_pipe_unit
       assign flags_out = flags;
       assign bad_out   = bad;
     end else begin : g_extra
-      logic [63:0] r_q [EXTRA];
-      logic [4:0]  f_q [EXTRA];
-      logic        b_q [EXTRA];
+      localparam int EX_N = (EXTRA > 0) ? EXTRA : 1;
+      logic [63:0] r_q [EX_N];
+      logic [4:0]  f_q [EX_N];
+      logic        b_q [EX_N];
       always_ff @(posedge clk) begin
         r_q[0] <= res;   f_q[0] <= flags;   b_q[0] <= bad;
-        for (int s = 1; s < EXTRA; s++) begin
+        for (int s = 1; s < EX_N; s++) begin
           r_q[s] <= r_q[s-1]; f_q[s] <= f_q[s-1]; b_q[s] <= b_q[s-1];
         end
       end
-      assign res_out   = r_q[EXTRA-1];
-      assign flags_out = f_q[EXTRA-1];
-      assign bad_out   = b_q[EXTRA-1];
+      assign res_out   = r_q[EX_N-1];
+      assign flags_out = f_q[EX_N-1];
+      assign bad_out   = b_q[EX_N-1];
     end
     always_comb begin
       en_uop  = '{fresult: '0, fflags: '0, illegal: 1'b0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,
@@ -153,20 +154,21 @@ module fp_pipe_unit
       assign c_bad_out   = c_bad;
       assign is_fcvt_out = is_fcvt_q;
     end else begin : g_extra
-      logic [63:0] r_q [EXTRA];
-      logic [4:0]  f_q [EXTRA];
-      logic        b_q [EXTRA];
-      logic        v_q [EXTRA];
+      localparam int EX_N = (EXTRA > 0) ? EXTRA : 1;
+      logic [63:0] r_q [EX_N];
+      logic [4:0]  f_q [EX_N];
+      logic        b_q [EX_N];
+      logic        v_q [EX_N];
       always_ff @(posedge clk) begin
         r_q[0] <= c_res; f_q[0] <= c_flg; b_q[0] <= c_bad; v_q[0] <= is_fcvt_q;
-        for (int s = 1; s < EXTRA; s++) begin
+        for (int s = 1; s < EX_N; s++) begin
           r_q[s] <= r_q[s-1]; f_q[s] <= f_q[s-1]; b_q[s] <= b_q[s-1]; v_q[s] <= v_q[s-1];
         end
       end
-      assign c_res_out   = r_q[EXTRA-1];
-      assign c_flg_out   = f_q[EXTRA-1];
-      assign c_bad_out   = b_q[EXTRA-1];
-      assign is_fcvt_out = v_q[EXTRA-1];
+      assign c_res_out   = r_q[EX_N-1];
+      assign c_flg_out   = f_q[EX_N-1];
+      assign c_bad_out   = b_q[EX_N-1];
+      assign is_fcvt_out = v_q[EX_N-1];
     end
     always_comb begin
       res     = m_res;
@@ -194,18 +196,19 @@ module fp_pipe_unit
       assign flags_out = flags;
       assign bad_out   = bad;
     end else begin : g_extra
-      logic [63:0] r_q [EXTRA];
-      logic [4:0]  f_q [EXTRA];
-      logic        b_q [EXTRA];
+      localparam int EX_N = (EXTRA > 0) ? EXTRA : 1;
+      logic [63:0] r_q [EX_N];
+      logic [4:0]  f_q [EX_N];
+      logic        b_q [EX_N];
       always_ff @(posedge clk) begin
         r_q[0] <= res;   f_q[0] <= flags;   b_q[0] <= bad;
-        for (int s = 1; s < EXTRA; s++) begin
+        for (int s = 1; s < EX_N; s++) begin
           r_q[s] <= r_q[s-1]; f_q[s] <= f_q[s-1]; b_q[s] <= b_q[s-1];
         end
       end
-      assign res_out   = r_q[EXTRA-1];
-      assign flags_out = f_q[EXTRA-1];
-      assign bad_out   = b_q[EXTRA-1];
+      assign res_out   = r_q[EX_N-1];
+      assign flags_out = f_q[EX_N-1];
+      assign bad_out   = b_q[EX_N-1];
     end
     always_comb begin
       en_uop  = '{fresult: '0, fflags: '0, illegal: 1'b0, rob_idx: rob_idx, rob_flag: rob_flag, dest_preg: dest_preg,

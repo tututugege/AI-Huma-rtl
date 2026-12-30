@@ -53,12 +53,13 @@ module mul_unit
   if (EXTRA == 0) begin : g_no_extra
     assign product_out = product;
   end else begin : g_extra
-    logic [XLEN_BITS-1:0] extra_q [EXTRA];
+    localparam int EX_N = (EXTRA > 0) ? EXTRA : 1;
+    logic [XLEN_BITS-1:0] extra_q [EX_N];
     always_ff @(posedge clk) begin
       extra_q[0] <= product;
-      for (int s = 1; s < EXTRA; s++) extra_q[s] <= extra_q[s-1];
+      for (int s = 1; s < EX_N; s++) extra_q[s] <= extra_q[s-1];
     end
-    assign product_out = extra_q[EXTRA-1];
+    assign product_out = extra_q[EX_N-1];
   end
 
   always_comb begin
