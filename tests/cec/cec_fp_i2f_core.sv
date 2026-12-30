@@ -31,7 +31,7 @@ module cec_fp_i2f_core
                    (u_dut.rm_q      == u_dut.rm_d)      &&
                    (u_dut.sign_q    == u_dut.sign_d)    &&
                    (u_dut.data_q    == u_dut.data_d)    &&
-                   (u_dut.byte_nz_q == u_dut.byte_nz_d) &&
+                   (u_dut.lz_q      == u_dut.lz_d)      &&
                    (u_dut.is_zero_q == u_dut.is_zero_d) &&
                    (u_dut.is_fmv_q  == u_dut.is_fmv_d)  &&
                    (u_dut.ill_q     == u_dut.ill_d);

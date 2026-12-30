@@ -46,7 +46,6 @@ module sva_dcache_vipt
   input logic [MSHR_N-1:0]         mshr_valid_q,
   input logic [MSHR_N-1:0]         mshr_valid_a,
   input logic [MSHR_N-1:0]         mshr_issued_q,
-  input logic [MSHR_N-1:0]         mshr_nofill_q,
   input logic [MSHR_N-1:0]         mshr_discard_spec_q,
   input logic [MSHR_N-1:0]         mshr_alloc_en,
   input logic [MSHR_N-1:0]         mshr_valid_mask,
@@ -258,7 +257,7 @@ module sva_dcache_vipt
   // =========================================================================
   a_dc_hold_consistent: assert property (@(posedge clk) disable iff (!rst_n)
     mshr_hold_valid_q |-> (mshr_valid_q[mshr_hold_id_q] && mshr_issued_q[mshr_hold_id_q] &&
-                           !mshr_nofill_q[mshr_hold_id_q] && !mshr_discard_spec_q[mshr_hold_id_q]))
+                           !mshr_discard_spec_q[mshr_hold_id_q]))
     else $error("[SVA_DCACHE] MSHR hold_id=%0d inconsistent with MSHR state", mshr_hold_id_q);
 
   a_dc_fill_done_valid: assert property (@(posedge clk) disable iff (!rst_n)

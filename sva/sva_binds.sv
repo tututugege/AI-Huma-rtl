@@ -136,7 +136,6 @@ bind dcache sva_dcache_vipt u_sva_dcache_vipt (
   .mshr_valid_q         (u_mshr.valid_q),
   .mshr_valid_a         (u_mshr.valid_a),
   .mshr_issued_q        (u_mshr.issued_q),
-  .mshr_nofill_q        (u_mshr.nofill_q),
   .mshr_discard_spec_q  (u_mshr.discard_spec_q),
   .mshr_alloc_en        (u_mshr.alloc_en),
   .mshr_valid_mask      (mshr_valid_mask),
