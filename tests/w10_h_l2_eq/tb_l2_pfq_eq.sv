@@ -20,7 +20,7 @@ module tb_l2_pfq_eq;
   );
   l2_pfq #(.N(8), .NCAND(1), .W(W)) u_dut8 (
     .clk, .rst_n, .pop(pop8), .push_v(push8), .cand_line(cand8), .cand_sel(1'b0),
-    .empty(dut_e8), .head(dut_h8)
+    .empty(dut_e8), .head(dut_h8), .near_full()
   );
 
   // Instance 2: N=16, NCAND=1 (Bingo)
@@ -34,7 +34,7 @@ module tb_l2_pfq_eq;
   );
   l2_pfq #(.N(16), .NCAND(1), .W(W)) u_dut16 (
     .clk, .rst_n, .pop(pop16), .push_v(push16), .cand_line(cand16), .cand_sel(1'b0),
-    .empty(dut_e16), .head(dut_h16)
+    .empty(dut_e16), .head(dut_h16), .near_full()
   );
 
   // Instance 3: N=8, NCAND=3 (general multi-candidate)
@@ -49,7 +49,7 @@ module tb_l2_pfq_eq;
   );
   l2_pfq #(.N(8), .NCAND(3), .W(W)) u_dut3 (
     .clk, .rst_n, .pop(pop3), .push_v(push3), .cand_line(cand3), .cand_sel(sel3),
-    .empty(dut_e3), .head(dut_h3)
+    .empty(dut_e3), .head(dut_h3), .near_full()
   );
 
   logic [63:0] rng = 64'hCAFE_BABE_1234_5678;

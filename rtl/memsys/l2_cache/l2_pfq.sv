@@ -9,6 +9,7 @@ module l2_pfq #(
   parameter int N         = 8,
   parameter int NCAND     = 1,
   parameter int W         = 26,
+  parameter int BP_THR    = N,
   parameter int SELW      = (NCAND > 1) ? $clog2(NCAND) : 1
 ) (
   input  logic            clk,
@@ -18,7 +19,8 @@ module l2_pfq #(
   input  logic [W-1:0]    cand_line [NCAND],
   input  logic [SELW-1:0] cand_sel,
   output logic            empty,
-  output logic [W-1:0]    head
+  output logic [W-1:0]    head,
+  output logic            near_full
 );
   localparam int CW = $clog2(N + 1);
 
@@ -36,6 +38,7 @@ module l2_pfq #(
 
   assign empty      = empty_q;
   assign head       = head_val_q;
+  assign near_full  = (q_cnt_q >= CW'(BP_THR));
   assign head_oh_p1 = {head_oh_q[N-2:0], head_oh_q[N-1]};
   assign tail_oh_p1 = {tail_oh_q[N-2:0], tail_oh_q[N-1]};
 

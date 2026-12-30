@@ -5,7 +5,7 @@
 //            plus parallel 6-bit intra-page candidate pre-compute (using registered best_q / on_q).
 //            Bijection proof: idx = val[7:0] ^ val[15:8] uniquely recovers val[7:0] from idx and val[15:8],
 //            so comparing 19b tag val[26:8] at matching idx is unconditionally bit-exact to 27b val[26:0].
-// - Stage 2: 26-entry score_q max-tree + phase FSM in parallel with NCAND=1 l2_pfq push.
+// - Stage 2: 10-FF running-max (cur_best_sc_q, cur_best_idx_q) + phase FSM in parallel with NCAND=1 l2_pfq push.
 module l2_bop
   import l2_pkg::*;
 (
@@ -41,8 +41,9 @@ module l2_bop
   logic                 p1_cand_ok_q;
   logic [L2_LINE_W-1:0] p1_cand_ln_q;
 
-  // Stage 2 state
+  // Stage 2 state (P1-1: 10-FF running-max replaces 5-level 32-leaf max-tree; 0-cycle exact since score_q is monotone)
   logic [L2_BOP_OFFS-1:0][4:0]   score_q;
+  logic [4:0]                    cur_best_sc_q, cur_best_idx_q;
   logic [4:0]                    step_q, step_d;
   logic [6:0]                    round_q, round_d;
   logic [5:0]                    best_q, best_d;
@@ -77,39 +78,10 @@ module l2_bop
   end
 
   // =========================================================================
-  // Stage 2A: Score Update & Phase-End Selection
+  // Stage 2A: Score Update & Phase-End Selection (10-FF running-max, 0-cycle exact)
   // =========================================================================
-  typedef struct packed {
-    logic       v;
-    logic [4:0] sc;
-    logic [4:0] idx;
-  } bop_cand_t;
-
-  function automatic bop_cand_t max_bop(input bop_cand_t a, input bop_cand_t b);
-    if (a.v && (!b.v || (a.sc >= b.sc))) return a;
-    else                                 return b;
-  endfunction
-
-  logic [4:0] score_inc, base_best_sc, base_best_idx, best_sc, best_idx;
+  logic [4:0] score_inc, best_sc, best_idx;
   logic       hit_max, last_step, end_round, do_end_phase, test_wins;
-
-  always_comb begin
-    bop_cand_t b0 [32], b1 [16], b2 [8], b3 [4], b4 [2];
-    /* verilator lint_off UNUSEDSIGNAL */
-    bop_cand_t b5;
-    /* verilator lint_on UNUSEDSIGNAL */
-    for (int i = 0; i < 32; i++) begin
-      if (i < L2_BOP_OFFS) b0[i] = '{v: 1'b1, sc: score_q[i], idx: 5'(i)};
-      else                 b0[i] = '{v: 1'b0, sc: 5'd0,       idx: 5'd0};
-    end
-    for (int i = 0; i < 16; i++) b1[i] = max_bop(b0[2*i], b0[2*i+1]);
-    for (int i = 0; i < 8;  i++) b2[i] = max_bop(b1[2*i], b1[2*i+1]);
-    for (int i = 0; i < 4;  i++) b3[i] = max_bop(b2[2*i], b2[2*i+1]);
-    for (int i = 0; i < 2;  i++) b4[i] = max_bop(b3[2*i], b3[2*i+1]);
-    b5            = max_bop(b4[0], b4[1]);
-    base_best_sc  = b5.sc;
-    base_best_idx = b5.idx;
-  end
 
   always_comb begin
     score_inc    = score_q[p1_test_q] + 5'd1;
@@ -119,9 +91,9 @@ module l2_bop
     do_end_phase = p1_v_q && (hit_max || end_round);
 
     test_wins = p1_rr_hit_q &&
-                ((score_inc > base_best_sc) || ((score_inc == base_best_sc) && (p1_test_q < base_best_idx)));
-    best_sc   = test_wins ? score_inc : base_best_sc;
-    best_idx  = test_wins ? p1_test_q : base_best_idx;
+                ((score_inc > cur_best_sc_q) || ((score_inc == cur_best_sc_q) && (p1_test_q < cur_best_idx_q)));
+    best_sc   = test_wins ? score_inc : cur_best_sc_q;
+    best_idx  = test_wins ? p1_test_q : cur_best_idx_q;
 
     on_d    = on_q;
     best_d  = best_q;
@@ -146,12 +118,15 @@ module l2_bop
   // Stage 2B: Deduplicated Candidate Queue (pure-FF inputs from Stage 1)
   // =========================================================================
   logic [L2_LINE_W-1:0] cand_lines [1];
+  logic                 q_near_full_unused;
   assign cand_lines[0] = p1_cand_ln_q;
 
   l2_pfq #(.N(L2_BOP_Q), .NCAND(1), .W(L2_LINE_W)) u_q (
     .clk, .rst_n, .pop(pop_head), .push_v(p1_cand_ok_q), .cand_line(cand_lines), .cand_sel(1'b0),
-    .empty(q_empty), .head(q_head_line)
+    .empty(q_empty), .head(q_head_line), .near_full(q_near_full_unused)
   );
+  logic unused_ok;
+  assign unused_ok = &{1'b0, q_near_full_unused};
 
   // =========================================================================
   // Sequential Registers
@@ -170,11 +145,13 @@ module l2_bop
       p1_test_q    <= 5'd0;
       p1_cand_ok_q <= 1'b0;
       p1_cand_ln_q <= '0;
-      score_q      <= '0;
-      step_q       <= 5'd0;
-      round_q      <= 7'd0;
-      best_q       <= 6'd1;
-      on_q         <= 1'b1;
+      score_q        <= '0;
+      cur_best_sc_q  <= 5'd0;
+      cur_best_idx_q <= 5'd0;
+      step_q         <= 5'd0;
+      round_q        <= 7'd0;
+      best_q         <= 6'd1;
+      on_q           <= 1'b1;
     end else begin
       if (rr_we) rr_v_q[rr_widx] <= 1'b1;
       s1_test_q    <= s1_test_d;
@@ -185,9 +162,13 @@ module l2_bop
       p1_cand_ok_q <= cand_ok_s1;
       p1_cand_ln_q <= cand_ln_s1;
       if (do_end_phase) begin
-        score_q <= '0;
+        score_q        <= '0;
+        cur_best_sc_q  <= 5'd0;
+        cur_best_idx_q <= 5'd0;
       end else if (p1_v_q && p1_rr_hit_q) begin
         score_q[p1_test_q] <= score_inc;
+        cur_best_sc_q      <= best_sc;
+        cur_best_idx_q     <= best_idx;
       end
       step_q       <= step_d;
       round_q      <= round_d;
@@ -197,10 +178,23 @@ module l2_bop
   end
 
 `ifndef SYNTHESIS
+  logic [4:0] sva_best_sc, sva_best_idx;
+  always_comb begin
+    sva_best_sc  = score_q[0];
+    sva_best_idx = 5'd0;
+    for (int i = 1; i < L2_BOP_OFFS; i++) begin
+      if (score_q[i] > sva_best_sc) begin
+        sva_best_sc  = score_q[i];
+        sva_best_idx = 5'(i);
+      end
+    end
+  end
   assert property (@(posedge clk) disable iff (!rst_n) s1_test_q < 5'(L2_BOP_OFFS));
   assert property (@(posedge clk) disable iff (!rst_n) p1_test_q < 5'(L2_BOP_OFFS));
   assert property (@(posedge clk) disable iff (!rst_n) step_q    < 5'(L2_BOP_OFFS));
   assert property (@(posedge clk) disable iff (!rst_n) s1_off_q == OFF_ROM[s1_test_q]);
+  assert property (@(posedge clk) disable iff (!rst_n)
+    (cur_best_sc_q == sva_best_sc) && (cur_best_idx_q == sva_best_idx));
 `endif
 endmodule
 `default_nettype wire

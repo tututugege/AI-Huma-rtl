@@ -38,7 +38,8 @@ module cec_w10_l2_pfq #(
     .cand_line (cand_line),
     .cand_sel  (cand_sel),
     .empty     (dut_empty),
-    .head      (dut_head)
+    .head      (dut_head),
+    .near_full ()
   );
 
   // Frozen pre-H4b behavioral specification (exact original l2_pfq.sv semantics)
