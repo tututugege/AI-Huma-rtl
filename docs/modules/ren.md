@@ -3,11 +3,17 @@ module: ren
 area: backend
 rtl: rtl/backend/ren
 model: trace-model back-end/Ren.cpp、back-end/include/Ren.h（调度单元 `back.rename`，类 `Ren`，阶段 `comb_rename`、`comb_fire`）
-status: 整核周期与模型逐个相等（Wave 12 Track 1A P0-3/P0-4：删除 S6a `hyb92` 端口 + 2-Quad 16-way `ren_bank_alloc_sel` + `ren_inst_pipe` 预译 + `ren_ckpt_ctl` 解耦；`lint.sh` 0 告警，`ren_bank_alloc_eq` 200k×2 + `355e64c` 200k 直接 miter 0 差，`fm_gate` 92/92 0 周期差）
-depth: 12nm 商用工艺 9T（`0.667 ns`, `ULVT=0`, `--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`, 0 DRC）4C Tier 2c DC A/B vs `355e64c`：`ren` Top-1 级数 **`103 → 45 lv`（`−58 lv`）**、CPL **`2.04 → 0.97 ns`（`−1.07 ns`）**、WNS **`−1.46 → −0.38 ns`（`+1.08 ns`）**、TNS **`−12,413.42 → −3,237.45 ns`（`−73.9%`）**、Area `46,249.21 → 47,750.86 µm²`（`+3.25%`）；Tier 1 Yosys+PT：CPL **`4.09 → 1.48 ns`（`−2.61 ns`）**、TNS **`−39,494.53 → −10,875.78 ns`（`−72.5%`）**
+status: 整核周期与模型逐个相等（Wave 12 单 8 项预交错 List `INT_WB_REN_BAL=11`：彻底删除 `ren_bank_alloc_sel.sv`，`ren_int_bank_fl` 缩成 `2 项 × 3:1` 滑窗直出 8 项交错 `window[0..7]` 与 `free_ge[0..8]` 喂入 Wave 10 5 级 `ren_alloc_sel`，`lint.sh` 0 告警，8T `fm_gate` 92/92 0 周期差）
+depth: 12nm 商用工艺 9T（`0.667 ns`, `ULVT=0`, Tier 1 Yosys+PT CCS，vs `355e64c`）：WNS **`−3.52 → −0.55 ns`（`+2.97 ns`，较 Track 1A `v3` `−0.90 ns` 再快 `+350 ps`）**、TNS **`−39,494.53 → −5,758.21 ns`（`−85.4%`）**、Leaf **`219,129 → 207,307`（`−11,822`）**、FF **`18,535 → 18,395`（`−140`）**、Total Area **`61,570.99 → 59,046.02 µm²`（`−4.1%`，较 `v3` `−3,066 µm²`）**
 ---
 
 # ren 设计文档
+
+> **2026-12-30 `rtl/w12-ren-prelist`（Wave 12 单 8 项预交错 List `INT_WB_REN_BAL=11`：彻底删除 `ren_bank_alloc_sel.sv`，回归 Wave 10 5 级 `ren_alloc_sel.sv` + `2 项 × 3:1` 滑窗）**：
+> - **核心架构**：`ren_int_bank_fl.sv` 维护 4 个 64 项 bank 环形空闲表与全局 2-bit 轮询指针 `rr_q`，每 bank 仅预寄存队首 **2 项** `win_tag_q[b][0..1]` 与 `b_ge1_q`/`b_ge2_q`（正常拍每 bank 最多弹 `0/1/2` 项，滑窗由 `8 项 × 9:1` 缩减为 **`2 项 × 3:1`**，净省 140 FF），从纯 FF 直接拼出 8 项预交错窗口 `window[0..7] = [B(r), B(r+1), B(r+2), B(r+3), B(r)', B(r+1)', B(r+2)', B(r+3)']` 与单调可用性 `free_ge[0..8]`；
+> - **彻底删掉 `ren_bank_alloc_sel.sv`**：`ren_core.sv` 直接复用 Wave 10 原装 52 行 5 级 `ren_alloc_sel.sv` 完成整数分配；`IQ_MODE=1` 下 `CSR`/`DIV`（`<0.05%`）若命中 `Bank 2/3`（`alloc_reg[i][1]==1`）在 `csr_prefix_ok` 处截断，遇队头（`rank==0`）时将 `rr_q[1]` 置 0 使次拍直接落入 `Bank 0/1`（0 乱序、严格 FIFO 恢复、零死锁 `64 > 31`）；分支检查点 `b_head_after_pack` 由 2 门闭式公式 `bank_pops(need_after[i], rr_cur, b)` 直接算出；
+> - **12nm Tier 1 Yosys+PT CCS（`0.667 ns`, `ULVT=0`）**：WNS **`−3.52 → −0.55 ns`（`+2.97 ns` vs `355e64c`，`+350 ps` vs `v3`）**、TNS **`−39,494.53 → −5,758.21 ns`（`−85.4%`）**、`reg->out` `−0.40 ns`、Area **`59,046.02 µm²`**（较 `v3` `−3,066 µm²` / `−4.9%`，`−140` FF）；
+> - **验证**：全量 `lint.sh`（42 目录+`lint_chip`+`lint_soc` 常规及 `-DSYNTHESIS`）0 告警、8T `core_tb` `fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_m11.txt`）**、386 点 SPECint2006 全量验证（12 子项几何平均 `2.4346` vs Wave 11 串行 `m2` `2.4360`，仅 **`−0.054%`**）。
 
 > **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-3 + P0-4：2-Quad 16-way `ren_bank_alloc_sel` 消除 103 级波纹墙 + 删除 S6a `hyb92` 节流/回收连线 + `ren_ckpt_ctl` `log_ge_taken` 解耦 + `ren_inst_pipe` 预译码）**：
 > - **P0-4 删除 S6a `hyb92` 节流与回收连线（`ren.sv` + `ren_core.sv`）**：随 INT PRF 回归平铺 `256×64b 4B×5W/bank`，彻底删除 `prf2ren_hi_low`、`prf2ren_hi_ge`、`rob_bcast_hi_ovf_flush`、`ren2prf_reclaim_{valid,preg}` 端口及 `hi_replay_1_q` 抗活锁触发器与 `hi_ge` 节流门控（`ren_core` 直连 `log_prefix_ok` 入 `u_hs`）；同步于 `ren_int_bank_fl.sv` / `ren_log.sv` 补齐 `ifndef SYNTHESIS` `g_cfg_chk` 静态参数断言；

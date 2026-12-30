@@ -42,20 +42,20 @@ module ren_core
   localparam int NBANK   = PRF_BANK_NUM;
   localparam int B_PW    = $clog2(PRF_NUM / NBANK) + 1;       // 7-bit per-bank wrap pointer
   localparam int CKPT_HW = NBANK * B_PW;                      // 28-bit packed 4-bank checkpoint head
-  localparam int B_LW_W  = NBANK * SW + 4;                    // {rr_ld, rr_alu, b_need[3..0]}
 
-  logic [N-1:0] inst_valid, alloc_req, alloc_valid, fire, rat_cand, is_branch;
-  logic [N-1:0] int_prefix_ok, fp_prefix_ok, log_prefix_ok, first_blocked;
+  logic [N-1:0] inst_valid, alloc_req, alloc_valid_raw, alloc_valid, fire, rat_cand, is_branch;
+  logic [N-1:0] alloc_prefix_ok, csr_ok, csr_prefix_ok, int_prefix_ok, fp_prefix_ok, log_prefix_ok, first_blocked;
   logic [N-1:0] elim;                           // move elimination: renamed away (registered in u_pipe)
-  logic [N-1:0] is_csr_div, is_ld_alloc;
+  logic [N-1:0] is_csr_div;
   ren_inst_t    inst [N];
-  preg_t        b_window [NBANK][N], alloc_reg [N], free_count;
-  logic [B_PW-1:0] b_free_count [NBANK], b_head [NBANK], ckpt_b_head [NBANK];
+  preg_t        pre_window [N], alloc_reg [N], free_count;
+  logic [N:0]   pre_free_ge;
+  logic [B_PW-1:0] b_head [NBANK], ckpt_b_head [NBANK];
   logic         log_empty;
-  logic [SW-1:0] b_need_after [N][NBANK], b_shift_raw [NBANK], b_shift_last [NBANK];
-  logic [1:0]   rr_alu_q, rr_ld_q, rr_alu_d, rr_ld_d;
-  logic [1:0]   rr_alu_after [N], rr_ld_after [N], rr_alu_last, rr_ld_last;
-  logic [B_LW_W-1:0] b_lw_in [N], b_lw_out;
+  logic [SW-1:0] need_after [N], total_shift_last, total_shift_raw;
+  logic [1:0]   rr_cur;
+  logic [N-1:0] first_req_oh;
+  logic         any_int_req, csr_rr_flip;
   // rename
   areg_t        rd_areg [NR];
   preg_t        rd_preg [NR];
@@ -103,7 +103,7 @@ module ren_core
   logic                s1_empty, s2_take_new;
   logic [RAT_NUM-1:0]  pipe_rd_oh_q [3*N];
   logic [RAT_NUM-1:0]  pipe_wr_oh_q [N];
-  logic [N-1:0]        pipe_is_branch_q, pipe_is_csr_div_q, pipe_is_ld_alloc_q;
+  logic [N-1:0]        pipe_is_branch_q, pipe_is_csr_div_q;
   logic [N-1:0]        pipe_hit_dest_q [N], pipe_hit_src1_q [N], pipe_hit_src2_q [N];
 
   ren_inst_pipe u_pipe (
@@ -114,7 +114,7 @@ module ren_core
     .s1_empty(s1_empty), .valid(inst_valid), .inst(inst),
     .rd_oh_q(pipe_rd_oh_q), .wr_oh_q(pipe_wr_oh_q),
     .elim_q(elim), .is_branch_q(pipe_is_branch_q),
-    .is_csr_div_q(pipe_is_csr_div_q), .is_ld_alloc_q(pipe_is_ld_alloc_q),
+    .is_csr_div_q(pipe_is_csr_div_q),
     .raw_hit_dest_q(pipe_hit_dest_q), .raw_hit_src1_q(pipe_hit_src1_q), .raw_hit_src2_q(pipe_hit_src2_q)
   );
 
@@ -131,7 +131,6 @@ module ren_core
     assign rat_cand[i]      = inst_valid[i] & inst[i].dest_en & ~inst[i].dest_fp;
     assign is_branch[i]     = pipe_is_branch_q[i];
     assign is_csr_div[i]    = pipe_is_csr_div_q[i];
-    assign is_ld_alloc[i]   = pipe_is_ld_alloc_q[i];
 
     assign log_wr_entry[i] = '{
       dest_en:       inst[i].dest_en,
@@ -198,14 +197,22 @@ module ren_core
     ttg_popcount #(.N(N)) u_walk_b_pc (.bits(walk_b_hit), .count(walk_b_cnt[b]));
   end
 
-  // ---- allocation (comb_alloc): v4a_2p2_lsu2 4-bank balanced allocator ----
-  ren_bank_alloc_sel u_alloc (
-    .req(alloc_req), .is_csr_div(is_csr_div), .is_ld(is_ld_alloc),
-    .window(b_window), .b_free_count(b_free_count),
-    .rr_alu_in(rr_alu_q), .rr_ld_in(rr_ld_q),
-    .alloc_valid(alloc_valid), .prefix_ok(int_prefix_ok), .alloc_reg(alloc_reg),
-    .b_need_after(b_need_after), .rr_alu_after(rr_alu_after), .rr_ld_after(rr_ld_after)
+  // ---- allocation (comb_alloc): Wave 10 5-level ren_alloc_sel on pre-interleaved 8-entry list ----
+  ren_alloc_sel u_alloc (
+    .req(alloc_req), .window(pre_window), .free_ge(pre_free_ge),
+    .alloc_valid(alloc_valid_raw), .prefix_ok(alloc_prefix_ok),
+    .need_after(need_after), .alloc_reg(alloc_reg)
   );
+
+  // IQ_MODE=1: CSR/DIV must target banks 0..1 (alloc_reg[1]==0); if rank-0 CSR/DIV hits B2/B3, flip rr_q[1]=0.
+  ttg_first_set #(.N(N)) u_first_req (.req(alloc_req), .onehot(first_req_oh), .any(any_int_req));
+  assign csr_rr_flip = |(first_req_oh & is_csr_div);
+  for (genvar i = 0; i < N; i++) begin : g_csr_ok
+    assign csr_ok[i]        = ~(alloc_valid_raw[i] & is_csr_div[i] & alloc_reg[i][1]);
+    assign csr_prefix_ok[i] = &csr_ok[i:0];
+    assign int_prefix_ok[i] = alloc_prefix_ok[i] & csr_prefix_ok[i];
+    assign alloc_valid[i]   = alloc_valid_raw[i] & csr_prefix_ok[i];
+  end
 
   ren_handshake u_hs (
     .inst_valid(inst_valid), .int_prefix_ok(int_prefix_ok), .fp_prefix_ok(fp_prefix_ok),
@@ -318,49 +325,30 @@ module ren_core
     .ckpt_wr_rat(ckpt_wr_rat)
   );
 
-  // Keep dis_ready off shift_raw; ren_int_bank_fl applies shift_en = walk_active | dis_ready at final 2:1 mux
-  for (genvar i = 0; i < N; i++) begin : g_blw_in
-    assign b_lw_in[i] = {rr_ld_after[i], rr_alu_after[i],
-                         b_need_after[i][3], b_need_after[i][2], b_need_after[i][1], b_need_after[i][0]};
-  end
-  ren_last_write #(.N(N), .W(B_LW_W)) u_shift_next (
-    .hit(ren2dis_valid), .data(b_lw_in), .any(any_out), .value(b_lw_out)
+  // Keep dis_ready off total_shift_raw; ren_int_bank_fl applies shift_en = walk_active | dis_ready at final 2:1 mux
+  ren_last_write #(.N(N), .W(SW)) u_shift_next (
+    .hit(ren2dis_valid), .data(need_after), .any(any_out), .value(total_shift_last)
   );
-  assign rr_alu_last = b_lw_out[NBANK * SW +: 2];
-  assign rr_ld_last  = b_lw_out[NBANK * SW + 2 +: 2];
-  for (genvar b = 0; b < NBANK; b++) begin : g_bshift
-    assign b_shift_last[b] = b_lw_out[b * SW +: SW];
-    assign b_shift_raw[b]  = walk_active ? walk_b_cnt[b] : (any_out ? b_shift_last[b] : '0);
-  end
-
-  // Split ALU/LD round-robin bank pointers (updated ONLY on normal fire; preserved across flush/mispred/walk)
-  assign rr_alu_d = (!rob_flush && !dec_mispred && !walk_active && dis_ready && any_out) ? rr_alu_last : rr_alu_q;
-  assign rr_ld_d  = (!rob_flush && !dec_mispred && !walk_active && dis_ready && any_out) ? rr_ld_last  : rr_ld_q;
-  always_ff @(posedge clk) begin
-    if (!rst_n) begin
-      rr_alu_q <= 2'd0;
-      rr_ld_q  <= 2'd0;
-    end else begin
-      rr_alu_q <= rr_alu_d;
-      rr_ld_q  <= rr_ld_d;
-    end
-  end
+  assign total_shift_raw = any_out ? total_shift_last : '0;
 
   ren_int_bank_fl u_fl (
-    .clk(clk), .rst_n(rst_n), .shift_raw(b_shift_raw), .shift_en(walk_active | dis_ready), .walk_active(walk_active),
+    .clk(clk), .rst_n(rst_n),
+    .total_shift_raw(total_shift_raw), .walk_b_cnt(walk_b_cnt), .csr_rr_flip(csr_rr_flip),
+    .shift_en(walk_active | dis_ready), .walk_active(walk_active),
     .reclaim(free_q), .reclaim_preg(reclaim_preg_q), .alloc_commit_b(alloc_commit_b),
     .flush(rob_flush), .mispred(dec_mispred), .ckpt_hit(ckpt_rd_hit),
-    .ckpt_head(ckpt_b_head), .window(b_window), .free_count_b(b_free_count), .head_b(b_head)
+    .ckpt_head(ckpt_b_head), .window(pre_window), .free_ge(pre_free_ge),
+    .head_b(b_head), .rr_out(rr_cur), .free_count_tot(free_count)
   );
 
-  // Total INT free count for sva_ren bind
-  assign free_count = preg_t'(b_free_count[0]) + preg_t'(b_free_count[1]) +
-                      preg_t'(b_free_count[2]) + preg_t'(b_free_count[3]);
-
-  // ---- branch checkpoints: pack all 4 per-bank 7-bit heads (28b) ----
+  // ---- branch checkpoints: pack all 4 per-bank 7-bit heads (28b) using 2-gate closed-form bank_pops ----
   for (genvar i = 0; i < N; i++) begin : g_head_after
     for (genvar b = 0; b < NBANK; b++) begin : g_hb
-      assign b_head_after_pack[i][b * B_PW +: B_PW] = b_head[b] + B_PW'(b_need_after[i][b]);
+      logic [1:0] dist_b, pops_ib;
+      assign dist_b  = 2'(b) - rr_cur;
+      assign pops_ib = {1'b0, (need_after[i] > SW'({2'b0, dist_b}))}
+                     + {1'b0, (need_after[i] > SW'({1'b0, 1'b1, dist_b}))};
+      assign b_head_after_pack[i][b * B_PW +: B_PW] = b_head[b] + B_PW'(pops_ib);
     end
   end
 
@@ -396,7 +384,7 @@ module ren_core
 
   // lint sink: alloc_valid and free_count are bound by sva_ren (SOC_SVA=1); log_empty is u_ckpt_ctl status
   logic unused_sva_sigs;
-  assign unused_sva_sigs = (^alloc_valid) ^ (^free_count) ^ (^alloc_commit_total) ^ log_empty;
+  assign unused_sva_sigs = (^alloc_valid) ^ (^free_count) ^ (^alloc_commit_total) ^ log_empty ^ any_int_req;
 
 endmodule
 

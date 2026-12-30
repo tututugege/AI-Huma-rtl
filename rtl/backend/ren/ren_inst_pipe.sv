@@ -33,7 +33,6 @@ module ren_inst_pipe
   output logic [N-1:0]        elim_q,
   output logic [N-1:0]        is_branch_q,
   output logic [N-1:0]        is_csr_div_q,
-  output logic [N-1:0]        is_ld_alloc_q,
   output logic [N-1:0]        raw_hit_dest_q [N],
   output logic [N-1:0]        raw_hit_src1_q [N],
   output logic [N-1:0]        raw_hit_src2_q [N]
@@ -58,7 +57,7 @@ module ren_inst_pipe
   // ---- Stage 1 combinational pre-decode (feeds S2 metadata registers) ----
   // wr_oh_q[i] shares exact s1_rd_oh[i] expression, reset, and s2_take_new enable (DC CSE merges FFs).
   logic [RAT_NUM-1:0] s1_rd_oh [3*N];
-  logic [N-1:0]       s1_move_shape, s1_is_branch, s1_is_csr_div, s1_is_ld_alloc;
+  logic [N-1:0]       s1_move_shape, s1_is_branch, s1_is_csr_div;
   logic [N-1:0]       s1_hit_dest [N], s1_hit_src1 [N], s1_hit_src2 [N];
 
   always_comb begin
@@ -76,8 +75,6 @@ module ren_inst_pipe
                           (s1_inst_q[i].inst_type == dis_pkg::INST_JALR);
       s1_is_csr_div[i]  = (s1_inst_q[i].inst_type == dis_pkg::INST_CSR)  |
                           (s1_inst_q[i].inst_type == dis_pkg::INST_DIV);
-      s1_is_ld_alloc[i] = (s1_inst_q[i].inst_type == dis_pkg::INST_LOAD) |
-                          (s1_inst_q[i].inst_type == dis_pkg::INST_AMO);
       s1_hit_dest[i]   = '0;
       s1_hit_src1[i]   = '0;
       s1_hit_src2[i]   = '0;
@@ -145,7 +142,6 @@ module ren_inst_pipe
       move_shape_q  <= '0;
       is_branch_q   <= '0;
       is_csr_div_q  <= '0;
-      is_ld_alloc_q <= '0;
       for (int r = 0; r < 3*N; r++) rd_oh_q[r] <= '0;
       for (int i = 0; i < N; i++) begin
         wr_oh_q[i]        <= '0;
@@ -163,7 +159,6 @@ module ren_inst_pipe
         move_shape_q  <= s1_move_shape;
         is_branch_q   <= s1_is_branch;
         is_csr_div_q  <= s1_is_csr_div;
-        is_ld_alloc_q <= s1_is_ld_alloc;
         for (int r = 0; r < 3*N; r++) rd_oh_q[r] <= s1_rd_oh[r];
         for (int i = 0; i < N; i++) begin
           wr_oh_q[i]        <= s1_rd_oh[i];
