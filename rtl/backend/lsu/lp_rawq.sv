@@ -33,11 +33,10 @@ module lp_rawq
   // Registered L2a / RQ views & L2a CAM outcomes
   /* verilator lint_off UNUSEDSIGNAL */  // only relevant L2a / RQ fields read
   input  lp_pl12_t            pl12 [NLD],
+  input  logic [NLD-1:0]      l2_alive,
   input  logic [1:0]          l2_tlb [NLD],
   input  logic [NLD-1:0]      l2_mmio,
   input  logic [PA_BITS-1:0]  l2_paddr [NLD],
-  input  logic [LQ-1:0]       pipe_st,
-  input  lp_ldq_t             ldq_q [LQ],
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic [NLD-1:0]      cam_unk,
   input  logic [SQW:0]        cam_lo_tag [NLD],
@@ -191,15 +190,12 @@ module lp_rawq
   always_comb begin
     l2a_reuse = '0;
     for (int p = 0; p < NLD; p++) begin
-      logic [LQW-1:0]   l_ix;
       logic [RAWQW-1:0] r_ix;
-      logic             alive_p, owns_raw;
+      logic             owns_raw;
       logic [RAWQ-1:0]  own_oh;
-      l_ix             = pl12[p].ldq;
       r_ix             = pl12[p].rawq_idx;
-      alive_p          = pl12[p].v && pipe_st[l_ix] && (pl12[p].epoch == ldq_q[l_ix].epoch);
       // A1-v2: ZERO DTLB in l2a_cam_fire/owns_rawq/l2a_reuse; DTLB gates ONLY 1-bit next_v_r at FF D-pin!
-      l2a_cam_fire[p]  = alive_p && !pl12[p].ma;
+      l2a_cam_fire[p]  = l2_alive[p] && !pl12[p].ma;
       owns_raw         = pl12[p].rawq_v && q_q[r_ix].v &&
                          (q_q[r_ix].rob_idx  == pl12[p].rob_idx) &&
                          (q_q[r_ix].rob_flag == pl12[p].rob_flag);

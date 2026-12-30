@@ -1,21 +1,23 @@
 // Ref: back-end/Lsu/LsuPipeWriteback.cpp  RealLsu (A1-v2: ZERO-DTLB L2a STQ CAM + C3 pure-FF L2b STLF confirm)
 `default_nettype none
 
-// L2 of the staged LSU (A1-v2):
+// L2 of the staged LSU (A1-v2 + W12):
 //   - L2a runs 100% pure-FF 64-entry STQ CAM (`va_h6` + 32b Sv39 synonym guard on pass 1, S3a on known-PA replay)
-//     with ZERO DTLB dependency and ZERO WCB lookup (WCB moved cleanly to Cycle 3!).
-//   - DTLB outputs (`l2_tlb`, `l2_mmio`, `l2_paddr`, `l2_paddr_p1`, `l2_paddr_m1`) ONLY touch `pl2b_int_q` FF D-pins!
+//     with ZERO DTLB dependency and ZERO WCB lookup (WCB lives in Cycle 3).
+//   - DTLB outputs (`l2_tlb`, `l2_mmio`, `l2_paddr`, `l2_paddr_p1`, `l2_paddr_m1`) ONLY touch `pl2b_int_q` FF D-pins.
+//   - `pl2b_int_q` is latch-killed on `!l2a_kill` (pruning internal `epoch`) and folds
+//     `dest`/`rob_idx`/`rob_flag`/`lrsc`.
 //   - L2b checks pure-FF `tlb_pf/miss/mmio` first, then runs full 24-bit PPN STLF confirm + `extract_data`.
 module lp_l2
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::replay_wait;
-#(
-  parameter bit USE_PRE_SQ_HASH = 1'b0
-) (
+(
   input  logic                clk,
   input  logic                rst_n,
   input  lp_pl12_t            pl12 [NLD],
+  input  logic [NLD-1:0]      l2_alive,
+  input  logic [NLD-1:0]      l2a_kill,
   // A1-v2: Cycle-2 DTLB results — latched STRICTLY at pl2b_int_q FF D-pins (ZERO comb in L2a!)
   input  logic [1:0]          l2_tlb [NLD],
   input  logic [NLD-1:0]      l2_mmio,
@@ -23,23 +25,20 @@ module lp_l2
   input  logic [PA_ADJ_W-1:0] l2_paddr_p1 [NLD],
   input  logic [PA_ADJ_W-1:0] l2_paddr_m1 [NLD],
   input  logic [LQ-1:0]       pipe_st,
-  input  logic [EPW-1:0]      ldq_ep [LQ],
   input  lp_stq_t             sq [SQ],
-`ifdef VERILATOR
-  input  logic [S3A_PPN_HW-1:0]  sq_ppn_h_in  [SQ] = '{default: '0},
-  input  logic [S3A_PPN_HW-1:0]  sq_va_h6_in  [SQ] = '{default: '0},
-  input  logic [S3A_PPN_H5W-1:0] sq_ppn_h5_in [SQ] = '{default: '0},
-`else
   input  logic [S3A_PPN_HW-1:0]  sq_ppn_h_in  [SQ],
   input  logic [S3A_PPN_HW-1:0]  sq_va_h6_in  [SQ],
   input  logic [S3A_PPN_H5W-1:0] sq_ppn_h5_in [SQ],
-`endif
   input  logic [SQW-1:0]      head_q,
   input  logic [SQ-1:0]       head_ge_q,
   input  logic                head_flag_q,
   input  logic [SQ-1:0]       alive_w,
   input  logic [NLD-1:0]      can_spec,        // !lrsc && sidecar RawQueue slot available (from lp_rawq)
   output lp_pl2b_t            pl2b_o [NLD],
+  output logic [PRFW-1:0]     pl2b_dest     [NLD],
+  output logic [ROBW-1:0]     pl2b_rob_idx  [NLD],
+  output logic [NLD-1:0]      pl2b_rob_flag,
+  output logic [NLD-1:0]      pl2b_lrsc,
   output logic [NLD-1:0]      cam_en,
   output logic [NLD-1:0]      cam_unk,
   output logic [NLD-1:0]      cam_mdp_blk,
@@ -55,7 +54,6 @@ module lp_l2
   typedef struct packed {
     logic            v;
     logic [LQW-1:0]  ldq;
-    logic [EPW-1:0]  epoch;
     logic [SQW-1:0]  cand;
     logic            tlb_pf;
     logic            tlb_miss;
@@ -64,46 +62,26 @@ module lp_l2
     logic [PA_ADJ_W-1:0] paddr_p1;
     logic [PA_ADJ_W-1:0] paddr_m1;
     logic [2:0]      func3;
+    logic [PRFW-1:0] dest;
+    logic [ROBW-1:0] rob_idx;
+    logic            rob_flag;
+    logic            lrsc;
   } lp_pl2b_int_t;
   lp_pl2b_int_t pl2b_int_q [NLD], pl2b_d [NLD];
-
-  // Shared 6b PPN, 6b VA, and 5b PPN-synonym hashes over all 64 STQ entries (0-gate pure-FF when USE_PRE_SQ_HASH=1)
-  logic [S3A_PPN_HW-1:0]  sq_ppn_h  [SQ];
-  logic [S3A_PPN_HW-1:0]  sq_va_h6  [SQ];
-  logic [S3A_PPN_H5W-1:0] sq_ppn_h5 [SQ];
-  if (USE_PRE_SQ_HASH) begin : g_pre_sq_h
-    always_comb begin
-      for (int j = 0; j < SQ; j++) begin
-        sq_ppn_h[j]  = sq_ppn_h_in[j];
-        sq_va_h6[j]  = sq_va_h6_in[j];
-        sq_ppn_h5[j] = sq_ppn_h5_in[j];
-      end
-    end
-  end else begin : g_comb_sq_h
-    logic unused_sq_h;
-    always_comb begin
-      unused_sq_h = 1'b0;
-      for (int j = 0; j < SQ; j++) begin
-        unused_sq_h  = unused_sq_h ^ (^sq_ppn_h_in[j]) ^ (^sq_va_h6_in[j]) ^ (^sq_ppn_h5_in[j]);
-        sq_ppn_h[j]  = s3a_ppn_h6(sq[j].paddr[PA_BITS-1:12]);
-        sq_va_h6[j]  = s3a_ppn_h6(sq[j].vaddr[PA_BITS-1:12]);
-        sq_ppn_h5[j] = s3a_ppn_h5(sq[j].paddr[PA_BITS-1:12]);
-      end
-    end
-  end
 
   for (genvar p = 0; p < NLD; p++) begin : g_port
     assign pl2b_o[p].v        = pl2b_int_q[p].v;
     assign pl2b_o[p].ldq      = pl2b_int_q[p].ldq;
-    assign pl2b_o[p].epoch    = pl2b_int_q[p].epoch;
     assign pl2b_o[p].cand     = pl2b_int_q[p].cand;
-    assign pl2b_o[p].wcb_fwd  = 1'b0;
-    assign pl2b_o[p].wcb_slot = '0;
     assign pl2b_o[p].paddr    = pl2b_int_q[p].paddr;
     assign pl2b_o[p].paddr_p1 = pl2b_int_q[p].paddr_p1;
     assign pl2b_o[p].paddr_m1 = pl2b_int_q[p].paddr_m1;
     assign pl2b_o[p].voff     = pl2b_int_q[p].paddr[11:0];
     assign pl2b_o[p].func3    = pl2b_int_q[p].func3;
+    assign pl2b_dest[p]       = pl2b_int_q[p].dest;
+    assign pl2b_rob_idx[p]    = pl2b_int_q[p].rob_idx;
+    assign pl2b_rob_flag[p]   = pl2b_int_q[p].rob_flag;
+    assign pl2b_lrsc[p]       = pl2b_int_q[p].lrsc;
 
     // ---- L2b: pure-FF DTLB check + registered STLF confirm (zero CAM on this path) ----
     logic        s_supp, s_va, s_pa, s_dv, s_hold;
@@ -142,7 +120,7 @@ module lp_l2
       s1_ls1 = (s_paddr[11:3] == pl2b_o[p].paddr_m1[8:0]) && (pl2b_o[p].paddr[11:3] != 9'd0);
       s1_c0  = |(lb8 & sb15[7:0]);
       s1_cm  = |(lb8[6:0] & sb15[14:8]);
-      s1_heq = (sq_ppn_h[pl2b_o[p].cand] == s3a_ppn_h6(pl2b_o[p].paddr[PA_BITS-1:12]));
+      s1_heq = (sq_ppn_h_in[pl2b_o[p].cand] == s3a_ppn_h6(pl2b_o[p].paddr[PA_BITS-1:12]));
       l2b_s1_ovl   = (s1_eq0 && s1_c0 && s1_heq) || (s1_ls1 && s1_cm);
       l2b_ppn_hold = alive_w[pl2b_o[p].cand] && !s_supp && s_va && s_pa && l2b_s1_ovl;
     end
@@ -194,8 +172,7 @@ module lp_l2
         end
       end
     end
-    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_o[p].ldq] &&
-                        (pl2b_o[p].epoch == ldq_ep[pl2b_o[p].ldq]);
+    assign wbd_l2b[p] = (dec_b[p].act == L2_WBD) && pipe_st[pl2b_o[p].ldq];
 
     // ---- L2a: 100% pure-FF STQ CAM (ZERO DTLB, ZERO WCB!) ----
     logic           en, cv, cu, cmb, cand_v, csyn_np;
@@ -207,12 +184,12 @@ module lp_l2
     lp_cam u_cam (
       .voff(pl12[p].vaddr[11:0]), .func3(pl12[p].func3),
       .ld_pa_v(pl12[p].pa_v),
-      .l_ppn_h(USE_PRE_SQ_HASH ? pl12[p].l_ppn_h : s3a_ppn_h6(pl12[p].paddr_reg[PA_BITS-1:12])),
-      .l_va_h6(USE_PRE_SQ_HASH ? pl12[p].l_va_h6 : s3a_ppn_h6(pl12[p].vaddr[PA_BITS-1:12])),
-      .paddr_m1_lo(USE_PRE_SQ_HASH ? pl12[p].voff_m1 : (pl12[p].vaddr[11:3] - 9'd1)),
+      .l_ppn_h(pl12[p].l_ppn_h),
+      .l_va_h6(pl12[p].l_va_h6),
+      .paddr_m1_lo(pl12[p].voff_m1),
       .snap_idx(pl12[p].snap_idx), .snap_flag(pl12[p].snap_flag),
       .head(head_q), .head_ge_q(head_ge_q), .head_flag(head_flag_q), .alive_w(alive_w),
-      .sq(sq), .sq_ppn_h(sq_ppn_h), .sq_va_h6(sq_va_h6), .sq_ppn_h5(sq_ppn_h5),
+      .sq(sq), .sq_ppn_h(sq_ppn_h_in), .sq_va_h6(sq_va_h6_in), .sq_ppn_h5(sq_ppn_h5_in),
       .spec_ok(can_spec[p]), .ld_ss_v(pl12[p].ss_v), .ld_ssid(pl12[p].ssid),
       .cand_v(cv), .cand(ci), .unk(cu), .mdp_blk(cmb), .lo_tag(clt),
       .syn_nopa(csyn_np), .syn_ppnh5_mask(csyn_m)
@@ -227,11 +204,9 @@ module lp_l2
 
     // Pure-FF L2a decision (ZERO DTLB, ZERO WCB!)
     lp_l2dec_t dec_a_nocam;
-    logic      pl2b_live;
     always_comb begin
       dec_a_nocam     = '0;
       dec_a_nocam.act = L2_NONE;
-      pl2b_live       = pipe_st[pl12[p].ldq] && (pl12[p].epoch == ldq_ep[pl12[p].ldq]);
       if (pl12[p].v) begin
         if (pl12[p].ma) begin
           dec_a_nocam.act = wbd_l2b[p] ? L2_WBP : L2_WBD;
@@ -247,10 +222,9 @@ module lp_l2
 
       pl2b_d[p] = '0;
       if (cand_v) begin
-        // STLF candidate: latch into pl2b_int_q; DTLB outputs ONLY enter FF D-pins!
-        pl2b_d[p].v        = pl2b_live;
+        // STLF candidate: latch into pl2b_int_q (latch-killed on !l2a_kill); DTLB outputs ONLY enter FF D-pins!
+        pl2b_d[p].v        = l2_alive[p] && !l2a_kill[p];
         pl2b_d[p].ldq      = pl12[p].ldq;
-        pl2b_d[p].epoch    = pl12[p].epoch;
         pl2b_d[p].cand     = ci;
         pl2b_d[p].tlb_pf   = (l2_tlb[p] == PL12_TLB_PF);
         pl2b_d[p].tlb_miss = (l2_tlb[p] == PL12_TLB_MISS);
@@ -259,6 +233,10 @@ module lp_l2
         pl2b_d[p].paddr_p1 = l2_paddr_p1[p];
         pl2b_d[p].paddr_m1 = l2_paddr_m1[p];
         pl2b_d[p].func3    = pl12[p].func3;
+        pl2b_d[p].dest     = pl12[p].spec_preg;
+        pl2b_d[p].rob_idx  = pl12[p].rob_idx;
+        pl2b_d[p].rob_flag = pl12[p].rob_flag;
+        pl2b_d[p].lrsc     = pl12[p].lrsc;
       end
     end
   end

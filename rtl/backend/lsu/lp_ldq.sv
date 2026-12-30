@@ -8,10 +8,7 @@ module lp_ldq
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
   import memcpu_pkg::REPLAY_HIT;
-#(
-  parameter bit INT_WB_CAP2 = 1'b0,
-  localparam int WBP_NCLS   = INT_WB_CAP2 ? (FPRF_WR_BANK_NUM + PRF_BANK_NUM + 1) : (FPRF_WR_BANK_NUM + 1)
-) (
+(
   input  logic                clk,
   input  logic                rst_n,
   input  logic                flush,
@@ -27,13 +24,8 @@ module lp_ldq
   input  lp_l2dec_t           l2a_dec [NLD],
   input  lp_pl2b_t            pl2b [NLD],
   input  lp_l2dec_t           l2b_dec [NLD],
-`ifdef VERILATOR
-  input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data = '0,
-  input  logic [NLD-1:0]                l2a_ma_wbp = '0,
-`else
   input  logic [NLD-1:0][XLEN_BITS-1:0] l2b_fwd_data,
   input  logic [NLD-1:0]                l2a_ma_wbp,
-`endif
   input  logic [NLD-1:0]      dcl_valid,
   input  logic [31:0]         dcl_req_id [NLD],
   input  logic [XLEN_BITS-1:0] dcl_data [NLD],
@@ -71,13 +63,13 @@ module lp_ldq
   input  logic [SQW:0]        head_tag,
   input  logic [SQ-1:0]       ev_sta,
   input  logic [SQ-1:0]       ev_data,
-  input  logic [NRET-1:0]     ret_pfx,
   input  logic [SQ-1:0]       ev_sc,
   input  logic [SQ-1:0]       stq_va_v,
   input  logic [SQ-1:0]       stq_data_v,
   input  logic [SQ-1:0]       stq_sc_ok,
   input  logic [SQ-1:0]       alive_post,
-  input  lp_sta_info_t        sta_info [NSTA_EV],
+  input  lp_sta_c1_t          sta_c1 [NST],
+  input  lp_sta_c2_t          sta_c2 [NST],
   input  lp_std_t             sdw [NSD],
   input  logic                fill_v,
   input  logic [LINEW-1:0]    fill_line,
@@ -325,7 +317,6 @@ module lp_ldq
   for (genvar e = 0; e < LQ; e++) begin : g_e
     logic                 l2_v, l2_is_b, l2b_wbp_e, l2a_ma_wbp_e, l2b_rdy_e;
     logic                 rs_v, rs_hit_e, rs_busy_e, ag_we_e, wbf_v;
-    logic [EPW-1:0]       l2_ep, rs_ep, wbf_ep;
     lp_l2dec_t            l2_dec_e;
     logic [XLEN_BITS-1:0] l2_fwd_data_e;
     logic [1:0]           rs_rep_e;
@@ -348,8 +339,9 @@ module lp_ldq
       for (int p = 0; p < NLD; p++) begin
         logic l1_match_p;
         l1_match_p     = l1[p].replay ? (l1[p].ldq == LQW'(e)) : ag_rq_oh[p][e];
-        pl12_hit_oh[p] = pl12_idx_oh[p][e] && (pl12[p].epoch == q_o[e].epoch);
-        pl2b_hit_oh[p] = pl2b_idx_oh[p][e] && (pl2b[p].epoch == q_o[e].epoch);
+        // W12: pl12 & pl2b are latch-killed on !l1_kill / !l2a_kill (internal epoch pruned; SVA-guarded in lp_core)
+        pl12_hit_oh[p] = pl12_idx_oh[p][e];
+        pl2b_hit_oh[p] = pl2b_idx_oh[p][e];
         rs_hit_oh[p]   = dcl_idx_oh[p][e]  && (dcl_req_id[p][LMW +: EPW] == q_o[e].epoch);
         wbf_hit_oh[p]  = wbf_idx_oh[p][e]  && (dcl_wbf_req_id[p][LMW +: EPW] == q_o[e].epoch);
         tl_tgt[p]      = pl12_hit_oh[p] && pipe_st[e] && (pl12[p].need_tlb || pl12[p].ma);
@@ -388,13 +380,10 @@ module lp_ldq
       l2b_wbp_e    = |(pl2b_hit_oh & l2b_wbp_p);
       l2a_ma_wbp_e = |(pl12_hit_oh & l2a_ma_wbp);
       l2b_rdy_e    = |(pl2b_hit_oh & l2b_rdy_p);
-      l2_ep        = q_o[e].epoch;
       rs_v         = |rs_hit_oh;
-      rs_ep        = q_o[e].epoch;
       rs_hit_e     = |(rs_hit_oh & dcl_hit_p);
       rs_busy_e    = |(rs_hit_oh & rs_busy);
       wbf_v        = |wbf_hit_oh;
-      wbf_ep       = q_o[e].epoch;
     end
 
 `ifndef SYNTHESIS
@@ -404,15 +393,15 @@ module lp_ldq
                   e, pl2b_hit_oh, pl12_hit_oh, rs_hit_oh, wbf_hit_oh);
 `endif
 
-    lp_ldq_ent #(.USE_PRE_L2B_WBP(1'b1), .PRE_MATCHED_EP(1'b1), .INT_WB_CAP2(INT_WB_CAP2)) u_ent (
+    lp_ldq_ent u_ent (
       .clk(clk), .rst_n(rst_n), .flush(flush), .mispred(mispred),
       .dec_rob_idx(dec_rob_idx), .dec_rob_flag(dec_rob_flag),
       .mm_go(mm_go && (mm_idx == LQW'(e))), .mm_data(mm_data),
-      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_ep(l2_ep), .l2_dec(l2_dec_e),
+      .l2_v(l2_v), .l2_is_b(l2_is_b), .l2_dec(l2_dec_e),
       .l2_fwd_data(l2_fwd_data_e), .l2b_wbp(l2b_wbp_e), .l2a_ma_wbp(l2a_ma_wbp_e), .l2b_rdy(l2b_rdy_e),
-      .rs_v(rs_v), .rs_ep(rs_ep), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e),
+      .rs_v(rs_v), .rs_hit(rs_hit_e), .rs_rep(rs_rep_e),
       .rs_raw(rs_raw_e), .rs_busy(rs_busy_e), .c3_act(c3_act[e]),
-      .wbf_v(wbf_v), .wbf_ep(wbf_ep), .wbf_raw(wbf_raw_e),
+      .wbf_v(wbf_v), .wbf_raw(wbf_raw_e),
       .wb_go(wb_go[e]), .pipe_st(pipe_st[e]),
       .dcw_st(dcw_st[e]), .rpw_st(rpw_st[e]), .wb3_st(wb3_st[e]), .wbp_st(wbp_st[e]),
       .res_v(res_v[e]),
@@ -424,9 +413,9 @@ module lp_ldq
       .rb_head_rob_idx(rb_head_rob_idx), .stq_head_tag(stq_head_tag), .unc_busy(unc_busy),
       .mmw_ok(mmw_ok[e]), .mi_pick(mi_oh[e]),
       .l1_tgt(l1_tgt), .l1_launch_pre(l1_launch_pre), .kill_cur(kill_cur[e]),
-      .head_tag(head_tag), .ev_sta(ev_sta), .ev_data(ev_data), .ret_pfx(ret_pfx), .ev_sc(ev_sc),
+      .head_tag(head_tag), .ev_sta(ev_sta), .ev_data(ev_data), .ev_sc(ev_sc),
       .stq_va_v(stq_va_v), .stq_data_v(stq_data_v), .stq_sc_ok(stq_sc_ok),
-      .alive_post(alive_post), .sta_info(sta_info), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),
+      .alive_post(alive_post), .sta_c1(sta_c1), .sta_c2(sta_c2), .sdw(sdw), .fill_v(fill_v), .fill_line(fill_line),
       .wcb_valid_q(wcb_valid_q), .wcb_drain_hit_mask(wcb_drain_hit_mask),
       .full_ok(full_ok[e]), .full_cand(full_cand[e]), .rdy9(rdy9[e]), .rp_pick(rp_pick[e]),
       .q_o(q_o[e]), .empty_w(empty_w[e]), .wbp_cls_o(ent_wbp_cls)

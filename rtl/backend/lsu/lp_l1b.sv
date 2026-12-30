@@ -2,7 +2,7 @@
 `default_nettype none
 
 // Second half of L1 (A1 Scheme A):
-//   - Launches VIPT DCache reads in Cycle 1 with ZERO DTLB dependency (carries 10-bit ASID-mixed utag +
+//   - Launches VIPT DCache reads in Cycle 1 with ZERO DTLB dependency (carries 15-bit ASID-mixed utag +
 //     pa_known + utag_byp); bumps epoch unconditionally on launch (!dcblk && !ma).
 //   - Latches pl12_q[NLD] and ps12_q[NST] (with pre-assigned collision-free phys DTLB port) for Cycle-2 pure-FF
 //     5-port DTLB lookup and L2a STQ CAM.
@@ -18,9 +18,8 @@ module lp_l1b
   input  logic [NLD-1:0]      l1_kill,
   input  logic [NLD-1:0]      ld_retry_busy,
   input  logic [NLD-1:0]      l1_spec_w,
-  // Cycle 1 STA slots (for ps12_q)
+  // Cycle 1 STA slots (for ps12_q + pre-registered c2_lsu_*_q)
   input  logic [NST-1:0]      s1_v,
-  input  logic [NST-1:0]      s1_replay,
   input  logic [SQW-1:0]      s1_stq [NST],
   input  logic [2:0]          s1_phys [NST],
   input  logic [NST-1:0]      s1_ma,
@@ -79,7 +78,6 @@ module lp_l1b
       pl12_d[k]           = '0;
       pl12_d[k].v         = ok8[k];
       pl12_d[k].ldq       = l1[k].ldq;
-      pl12_d[k].epoch     = dcl_req_valid[k] ? ep_p1[k] : l1[k].epoch;
       pl12_d[k].need_tlb  = l1[k].need_tlb;
       pl12_d[k].phys      = l1[k].phys;
       pl12_d[k].vaddr     = l1[k].vaddr;
@@ -114,8 +112,6 @@ module lp_l1b
       ps12_d[k].v        = s_ok;
       ps12_d[k].stq      = s1_stq[k];
       ps12_d[k].phys     = s1_phys[k];
-      ps12_d[k].replay   = s1_replay[k];
-      ps12_d[k].vaddr    = s1_vaddr[k];
       ps12_d[k].ma       = s1_ma[k];
       ps12_d[k].func3    = s1_func3[k];
       ps12_d[k].rob_idx  = s1_rob_idx[k];
@@ -151,7 +147,7 @@ module lp_l1b
       if (q >= NL) begin
         for (int k = 0; k < NST; k++) begin
           s_oh[k] = st_tlb_en[k] && (ps12_d[k].phys == 3'(q));
-          va_p    = va_p | ({XLEN_BITS{s_oh[k]}} & ps12_d[k].vaddr);
+          va_p    = va_p | ({XLEN_BITS{s_oh[k]}} & s1_vaddr[k]);
           ix_p    = ix_p | ({6{s_oh[k]}}         & 6'(ps12_d[k].stq));
         end
       end

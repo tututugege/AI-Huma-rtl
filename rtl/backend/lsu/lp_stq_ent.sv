@@ -8,9 +8,7 @@ module lp_stq_ent
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
 #(
-  parameter int IDX = 0,
-  parameter bit USE_EXT_SIDECAR = 1'b0,
-  parameter bit USE_PRE_HASH = 1'b0
+  parameter int IDX = 0
 ) (
   input  logic                clk,
   input  logic                rst_n,
@@ -38,15 +36,9 @@ module lp_stq_ent
   /* verilator lint_off UNUSEDSIGNAL */  // paddr[11:0] checked in SVA only; synthesis uses tl.pa_ovf
   input  lp_tl_t              tl [NST],
   /* verilator lint_on UNUSEDSIGNAL */
-`ifdef VERILATOR
-  input  logic [S3A_PPN_HW-1:0]  sta_va_h6_in [NST] = '{default: '0},
-  input  logic [S3A_PPN_HW-1:0]  tl_ppn_h6_in [NST] = '{default: '0},
-  input  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_in [NST] = '{default: '0},
-`else
   input  logic [S3A_PPN_HW-1:0]  sta_va_h6_in [NST],
   input  logic [S3A_PPN_HW-1:0]  tl_ppn_h6_in [NST],
   input  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_in [NST],
-`endif
   // P10 allocation
   input  logic                al_v,
   /* verilator lint_off UNUSEDSIGNAL */  // only some fields are used
@@ -60,16 +52,15 @@ module lp_stq_ent
   input  logic                srp_take,
   // views
   output lp_stq_t                q_o,
-  output lp_sta_info_t           vw,             // broadcast view with an STA event (after P8)
+  output lp_stq_vw_t             vw,             // slim broadcast view with an STA event (after P6)
   output logic                   trp_v,          // STA DTLB retry pending (after P8)
   output logic [S3A_PPN_HW-1:0]  ppn_h6_o,       // pre-registered s3a_ppn_h6(pa_hi_q) for 0-gate lp_cam
   output logic [S3A_PPN_HW-1:0]  va_h6_o,        // pre-registered s3a_ppn_h6(va_hi_q[23:0]) for 0-gate lp_cam
   output logic [S3A_PPN_H5W-1:0] ppn_h5_o        // pre-registered s3a_ppn_h5(pa_hi_q) for 0-gate lp_cam
 );
 
-  // W5-11 + Bundle C F6/F15 + Track 5B: dedup vaddr[11:0]==paddr[11:0] into shared off_q (12b) and drop dead store
-  // func3[2] (1b). When USE_EXT_SIDECAR=1 (set in lp_stq), drops 25b va_ext_q (-1,600 FFs across STQ[64]) in favor of
-  // 2b (va_nc_q, va_hi_nz_q) carried in q_o.vaddr[40:39] + shared 4-entry age-preserving sidecar in lp_stq.
+  // W5-11 + Bundle C F6/F15 + Track 5B: dedup vaddr[11:0]==paddr[11:0] into shared off_q (12b), drop dead store
+  // func3[2] (1b), and replace 25b va_ext_q (-1,600 FFs across STQ[64]) with 2b (va_nc_q, va_hi_nz_q) + lp_stq sidecar.
   logic                 ss_v_q, va_v_q, pa_v_q, data_v_q, pf_q, ma_q, mmio_q, lrsc_q, sc_pass_q, suppress_q;
   logic                 trp_q, wbp_q, wbd_q, cmt_q, mmw_q, done_q;
   logic [SSIDW-1:0]     ssid_q;
@@ -93,15 +84,6 @@ module lp_stq_ent
   assign ppn_h6_o  = ppn_h6_q;
   assign va_h6_o   = va_h6_q;
   assign ppn_h5_o  = ppn_h5_q;
-
-  if (!USE_PRE_HASH) begin : g_unused_pre_hash
-    logic unused_ph;
-    always_comb begin
-      unused_ph = 1'b0;
-      for (int k = 0; k < NST; k++)
-        unused_ph = unused_ph ^ (^sta_va_h6_in[k]) ^ (^tl_ppn_h6_in[k]) ^ (^tl_ppn_h5_in[k]);
-    end
-  end
 
   always_comb begin
     q_o.ma        = ma_q;
@@ -201,7 +183,7 @@ module lp_stq_ent
     for (int k = 0; k < NST; k++) begin
       sta_va_h6_mux = sta_va_h6_mux | ({S3A_PPN_HW{sa_hit[k]}} & sta_va_h6_in[k]);
     end
-    va_h6_6   = sa_any ? (USE_PRE_HASH ? sta_va_h6_mux : s3a_ppn_h6(sta_s.vaddr[35:12])) : va_h6_q;
+    va_h6_6   = sa_any ? sta_va_h6_mux : va_h6_q;
     voff6     = sa_any ? sta_s.vaddr[11:0]  : off_q;
     f3_6      = sa_any ? sta_s.func3[1:0]   : f3_q;
     lrsc6     = sa_any ? sta_s.sc           : lrsc_q;
@@ -238,8 +220,8 @@ module lp_stq_ent
     trp8     = (sa_any ? 1'b0 : trp_q) | any_tl_miss;
     pa8      = pa6 | any_tl_hit;
     pa_hi8   = any_tl_hit ? tl_pa_hi_mux : pa_hi6;
-    ppn_h6_8 = any_tl_hit ? (USE_PRE_HASH ? tl_ppn_h6_mux : s3a_ppn_h6(tl_pa_hi_mux)) : ppn_h6_6;
-    ppn_h5_8 = any_tl_hit ? (USE_PRE_HASH ? tl_ppn_h5_mux : s3a_ppn_h5(tl_pa_hi_mux)) : ppn_h5_6;
+    ppn_h6_8 = any_tl_hit ? tl_ppn_h6_mux : ppn_h6_6;
+    ppn_h5_8 = any_tl_hit ? tl_ppn_h5_mux : ppn_h5_6;
     pa_off8  = any_tl_hit ? (tl_pa_ovf_mux ? 12'hfff : voff6) : pa_off6;
     mmio8   = any_tl_hit ? tl_mmio_mux   : mmio_q;
     pf8     = pf_q | any_tl_pf;
@@ -253,7 +235,7 @@ module lp_stq_ent
     vw          = '0;
     vw.va_v     = va6;
     vw.voff     = voff6;
-    vw.func3    = {1'b0, f3_6};
+    vw.f3_lo    = f3_6;
     vw.pa_v     = pa6;
     vw.paddr    = {pa_hi6, pa_off6};
     vw.data_v   = data_v6;
@@ -345,26 +327,17 @@ module lp_stq_ent
     end
   end
 
-  if (USE_EXT_SIDECAR) begin : g_va_sc
-    logic va_nc_q, va_hi_nz_q;
-    always_ff @(posedge clk) begin
-      if (al_v) begin
-        va_nc_q    <= 1'b0;
-        va_hi_nz_q <= 1'b0;
-      end else if (sa_any) begin
-        va_nc_q    <= (sta_s.vaddr[XLEN_BITS-1:39] != {25{sta_s.vaddr[38]}});
-        va_hi_nz_q <= (sta_s.vaddr[XLEN_BITS-1:39] != 25'd0);
-      end
+  logic va_nc_q, va_hi_nz_q;
+  always_ff @(posedge clk) begin
+    if (al_v) begin
+      va_nc_q    <= 1'b0;
+      va_hi_nz_q <= 1'b0;
+    end else if (sa_any) begin
+      va_nc_q    <= (sta_s.vaddr[XLEN_BITS-1:39] != {25{sta_s.vaddr[38]}});
+      va_hi_nz_q <= (sta_s.vaddr[XLEN_BITS-1:39] != 25'd0);
     end
-    assign ent_vaddr = {23'd0, va_hi_nz_q, va_nc_q, va_hi_q, off_q};
-  end else begin : g_va_full
-    logic [XLEN_BITS-1:39] va_ext_q;
-    always_ff @(posedge clk) begin
-      if (al_v)        va_ext_q <= '0;
-      else if (sa_any) va_ext_q <= sta_s.vaddr[XLEN_BITS-1:39];
-    end
-    assign ent_vaddr = {va_ext_q, va_hi_q, off_q};
   end
+  assign ent_vaddr = {23'd0, va_hi_nz_q, va_nc_q, va_hi_q, off_q};
 
 `ifndef SYNTHESIS
   logic [XLEN_BITS-1:39] dbg_va_ext_q;

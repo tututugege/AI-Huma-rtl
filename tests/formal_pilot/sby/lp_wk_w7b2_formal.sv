@@ -48,7 +48,8 @@ module lp_wk_w7b2_formal
   input  logic [SQ-1:0]        wk_stq_data_v,
   input  logic [SQ-1:0]        wk_stq_sc_ok,
   input  logic [SQ-1:0]        wk_alive_post,
-  input  lp_sta_info_t         wk_sta_info [NSTA_EV],
+  input  lp_sta_c1_t           wk_sta_c1 [NST],
+  input  lp_sta_c2_t           wk_sta_c2 [NST],
   input  lp_std_t              wk_sdw [NSD]
 );
 
@@ -57,9 +58,18 @@ module lp_wk_w7b2_formal
   // =========================================================================
   logic         alive_q, srp_v_q, ev_sta_q;
   lp_stq_t      sq0;
-  lp_sta_info_t vw0;
+  lp_stq_vw_t   vw0;
   logic         trp_v0, d_elig0, sd_acc0;
   logic [NST-1:0] sa_acc0;
+  logic [S3A_PPN_HW-1:0]  sta_va_h6_0 [NST], tl_ppn_h6_0 [NST], ppn_h6_0, va_h6_0;
+  logic [S3A_PPN_H5W-1:0] tl_ppn_h5_0 [NST], ppn_h5_0;
+  always_comb begin
+    for (int k = 0; k < NST; k++) begin
+      sta_va_h6_0[k] = s3a_ppn_h6(sta_in[k].vaddr[35:12]);
+      tl_ppn_h6_0[k] = s3a_ppn_h6(tl_in[k].paddr[PA_BITS-1:12]);
+      tl_ppn_h5_0[k] = s3a_ppn_h5(tl_in[k].paddr[PA_BITS-1:12]);
+    end
+  end
 
   lp_stq_ent #(.IDX(0)) u_stq0 (
     .clk       (clk),
@@ -81,6 +91,9 @@ module lp_wk_w7b2_formal
     .tl_tgt    (tl_tgt),
     .tl_miss   (tl_miss),
     .tl        (tl_in),
+    .sta_va_h6_in(sta_va_h6_0),
+    .tl_ppn_h6_in(tl_ppn_h6_0),
+    .tl_ppn_h5_in(tl_ppn_h5_0),
     .al_v      (al_v),
     .al_d      (al_d),
     .win13     (alive_q && sq0.cmt),
@@ -89,7 +102,10 @@ module lp_wk_w7b2_formal
     .srp_take  (srp_take_req),
     .q_o       (sq0),
     .vw        (vw0),
-    .trp_v     (trp_v0)
+    .trp_v     (trp_v0),
+    .ppn_h6_o  (ppn_h6_0),
+    .va_h6_o   (va_h6_0),
+    .ppn_h5_o  (ppn_h5_0)
   );
 
   logic sa_any0, any_tl_hit0, any_tl_pf0, any_tl_miss0, ev_sta0;
@@ -141,7 +157,6 @@ module lp_wk_w7b2_formal
     .l_func3    (wk_l_func3),
     .ev_sta     (wk_ev_sta),
     .ev_data    (wk_ev_data),
-    .ret_pfx    (wk_ret_pfx),
     .ev_sc      (wk_ev_sc),
     .l_stq_tag  (wk_l_stq_tag),
     .head_tag   (wk_head_tag),
@@ -149,62 +164,74 @@ module lp_wk_w7b2_formal
     .stq_data_v (wk_stq_data_v),
     .stq_sc_ok  (wk_stq_sc_ok),
     .alive_post (wk_alive_post),
-    .sta_info   (wk_sta_info),
+    .sta_c1     (wk_sta_c1),
+    .sta_c2     (wk_sta_c2),
     .sdw        (wk_sdw),
     .o          (dut_o)
   );
 
-  // Pre-W7-B2 reference (passes alive_post & ~ev_ret into stlf_confirm AND gates res_set/res with !b_ret)
+  // Reference model for split C1 (pa_v=0) / C2 (PA+data) lp_wk with USE_RET_PFX=0 (retire wake via !blk_older)
   always_comb begin
-    logic          b_sta, b_ret, b_sc, b_data, blk_older;
+    logic          b_sta, b_sc, b_data, blk_older, c2_hit;
     logic [SQW:0]  older_n;
     logic [SQW-1:0] blk_rank;
-    lp_sta_info_t  sel_sta;
+    lp_sta_c1_t    sel_c1;
+    lp_sta_c2_t    sel_c2;
     lp_conf_t      conf_ref;
     logic [OW-1:0] off_a;
     logic [XLEN_BITS-1:0] std_d;
 
     b_sta     = wk_ev_sta[wk_blk];
-    b_ret     = wk_ev_ret[wk_blk];
     b_sc      = wk_ev_sc[wk_blk];
     b_data    = wk_ev_data[wk_blk];
     older_n   = wk_l_stq_tag - wk_head_tag;
     blk_rank  = wk_blk - wk_head_tag[SQW-1:0];
     blk_older = ({1'b0, blk_rank} < older_n);
-    sel_sta   = '0;
-    for (int k = 0; k < NSTA_EV; k++) begin
-      if (wk_sta_info[k].v && (wk_sta_info[k].stq == wk_blk)) sel_sta = wk_sta_info[k];
+    sel_c1    = '0;
+    sel_c2    = '0;
+    c2_hit    = 1'b0;
+    for (int k = 0; k < NST; k++) begin
+      if (wk_sta_c1[k].v && (wk_sta_c1[k].stq == wk_blk)) sel_c1 = wk_sta_c1[k];
+      if (wk_sta_c2[k].v && (wk_sta_c2[k].stq == wk_blk)) begin
+        sel_c2 = wk_sta_c2[k];
+        c2_hit = 1'b1;
+      end
     end
-    conf_ref = stlf_confirm_pre_s(wk_l_voff, wk_l_paddr, wk_l_func3,
-                                  wk_alive_post[wk_blk] && !b_ret, sel_sta.suppress, sel_sta.va_v,
-                                  sel_sta.voff, sel_sta.pa_v, sel_sta.paddr, sel_sta.paddr_p1, sel_sta.paddr_m1,
-                                  sel_sta.func3, sel_sta.data_v, sel_sta.hold_sc);
-    off_a = wk_l_paddr[OW-1:0] - sel_sta.paddr[OW-1:0];
+    conf_ref = c2_hit
+      ? stlf_confirm_pre_s(wk_l_voff, wk_l_paddr, wk_l_func3,
+                           wk_alive_post[wk_blk], sel_c2.suppress, sel_c2.va_v,
+                           sel_c2.voff, sel_c2.pa_v, sel_c2.paddr, sel_c2.paddr_p1, sel_c2.paddr_m1,
+                           {1'b0, sel_c2.f3_lo}, sel_c2.data_v, sel_c2.hold_sc)
+      : stlf_confirm_pre_s(wk_l_voff, wk_l_paddr, wk_l_func3,
+                           wk_alive_post[wk_blk], sel_c1.suppress, sel_c1.va_v,
+                           sel_c1.voff, 1'b0, '0, PA_ADJ_W'(1), {PA_ADJ_W{1'b1}},
+                           {1'b0, sel_c1.f3_lo}, 1'b0, 1'b0);
+    off_a = wk_l_paddr[OW-1:0] - sel_c2.paddr[OW-1:0];
     std_d = '0;
     for (int k = 0; k < NSD; k++) if (wk_sdw[k].v && wk_sdw[k].stq == wk_blk) std_d = wk_sdw[k].data;
 
-    ref_o = '0;
+    ref_o     = '0;
+    ref_o.res = (wk_cause == 3'(RC_DATA)) ? std_d : sel_c2.data;
+    ref_o.wt  = RWW'(off_a);
     case (wk_cause)
       3'(RC_ADDR): begin
-        if (b_ret) begin
-          ref_o.rdy = 1'b1;
-        end else if (b_sta) begin
+        if (b_sta) begin
           case (conf_ref)
             CF_REPLAY: begin ref_o.rdy = 1'b1; ref_o.sta_rdy = 1'b1; end
             CF_HOLD: begin ref_o.rc_set = 1'b1; ref_o.rc = 3'(RC_HOLD); end
-            CF_DATA: begin ref_o.rc_set = 1'b1; ref_o.rc = 3'(RC_DATA); ref_o.wt_set = 1'b1; ref_o.wt = RWW'(off_a); end
-            CF_FWD:  begin ref_o.wbp = 1'b1; ref_o.wt_set = 1'b1; ref_o.wt = RWW'(off_a); ref_o.res_set = 1'b1; ref_o.res = sel_sta.data; end
+            CF_DATA: begin ref_o.rc_set = 1'b1; ref_o.rc = 3'(RC_DATA); ref_o.wt_set = 1'b1; end
+            CF_FWD:  begin ref_o.wbp = 1'b1; ref_o.wt_set = 1'b1; ref_o.res_set = 1'b1; end
             default: ;
           endcase
         end else if (!blk_older || wk_stq_va_v[wk_blk]) begin
           ref_o.rdy = 1'b1;
         end
       end
-      3'(RC_HOLD): if (b_ret || b_sc || !blk_older || wk_stq_sc_ok[wk_blk]) ref_o.rdy = 1'b1;
+      3'(RC_HOLD): if (b_sc || !blk_older || wk_stq_sc_ok[wk_blk]) ref_o.rdy = 1'b1;
       3'(RC_DATA): begin
         if (b_data) begin
-          ref_o.wbp = 1'b1; ref_o.res_set = 1'b1; ref_o.res = std_d;
-        end else if (b_ret || !blk_older || wk_stq_data_v[wk_blk]) begin
+          ref_o.wbp = 1'b1; ref_o.res_set = 1'b1;
+        end else if (!blk_older || wk_stq_data_v[wk_blk]) begin
           ref_o.rdy = 1'b1;
         end
       end
@@ -245,8 +272,24 @@ module lp_wk_w7b2_formal
     end
     assume (!(sq0.ma && any_tl_miss0));
 
-    // ---- Part 2 assumption: the proved W7-B2 invariant (ev_sta & ev_ret == 0)! ----
+    // ---- Part 2 assumptions: onehot0 C1/C2 STA & STD slots + precomputed voff_p1/m1 + W7-B2 mutex ----
     assume ((wk_ev_sta & wk_ev_ret) == '0);
+    begin
+      logic [NST-1:0] f_c1_m, f_c2_m;
+      logic [NSD-1:0] f_sdw_m;
+      for (int k = 0; k < NST; k++) begin
+        f_c1_m[k] = wk_sta_c1[k].v && (wk_sta_c1[k].stq == wk_blk);
+        f_c2_m[k] = wk_sta_c2[k].v && (wk_sta_c2[k].stq == wk_blk);
+        assume (wk_sta_c1[k].voff_p1 == (wk_sta_c1[k].voff[11:3] + 9'd1));
+        assume (wk_sta_c1[k].voff_m1 == (wk_sta_c1[k].voff[11:3] - 9'd1));
+        assume (wk_sta_c2[k].voff_p1 == (wk_sta_c2[k].voff[11:3] + 9'd1));
+        assume (wk_sta_c2[k].voff_m1 == (wk_sta_c2[k].voff[11:3] - 9'd1));
+      end
+      for (int k = 0; k < NSD; k++) begin
+        f_sdw_m[k] = wk_sdw[k].v && (wk_sdw[k].stq == wk_blk);
+      end
+      assume ($onehot0(f_c1_m) && $onehot0(f_c2_m) && $onehot0(f_sdw_m));
+    end
     // Exhaustive bit-exact equivalence of ACTUAL lp_wk.sv!
     a_wk_w7b2_exact: assert (dut_o == ref_o);
   end

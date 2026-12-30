@@ -43,21 +43,23 @@ module cec_lp_wb_sta_picker
       sq[j].rob_idx  = {rob_hi_sym ^ {2{rob_flip[j]}}, 6'(j)};
       sq[j].rob_flag = sq_rob_flag[j];
       sq[j].pf       = sq_pf[j];
-      sq[j].vaddr    = {vaddr_hi_sym ^ {58{vaddr_flip[j]}}, 6'(j)};
+      sq[j].vaddr    = {23'd0, 2'b00, vaddr_hi_sym[32:0] ^ {33{vaddr_flip[j]}}, 6'(j)};
     end
   end
 
-  logic [NST-1:0]       d_sta_v, d_sta_rf, d_sta_pf;
+  logic [NST-1:0]       d_sta_v, d_sta_rf, d_sta_pf, d_sta_ma;
   logic [XLEN_BITS-1:0] d_sta_va  [NST];
   logic [ROBW-1:0]      d_sta_rob [NST];
 
   logic [LQ-1:0]        u_wb_go, u_wp_oh [NWBP];
   logic [SQ-1:0]        u_wb_go_s, u_sc_go;
-  logic [NWBP-1:0]      u_wp_acc;
-  logic [NLD-1:0]       u_wb_v, u_wb_rf, u_wb_de, u_wb_pfl, u_wb_pfs, u_wb_isw, u_wb_ish;
+  logic [NWBP-1:0]      u_wp_acc, u_wp_wk_en;
+  logic [PRFW-1:0]      u_wp_wk_dest [NWBP];
+  logic [NLD-1:0]       u_wb_v, u_wb_rf, u_wb_de, u_wb_pfl, u_wb_pfs, u_wb_mal, u_wb_mas, u_wb_isw, u_wb_ish;
   logic [XLEN_BITS-1:0] u_wb_diag [NLD], u_wb_res [NLD];
   logic [PRFW-1:0]      u_wb_dst [NLD];
   logic [ROBW-1:0]      u_wb_rob [NLD];
+  logic                 u_amo_fire;
   logic                 u_lr1_v, u_lr1_rf, u_sc_clr, u_lr2_v, u_lr2_rf;
   logic [PA_BITS-1:0]   u_lr1_a, u_lr2_a;
   logic [ROBW-1:0]      u_lr1_r, u_lr2_r;
@@ -67,19 +69,25 @@ module cec_lp_wb_sta_picker
     .wbd_v('0), .wbd_idx(wbd_idx), .wbd_hasdata('0), .wbd_data(wbd_data),
     .ldq_q(ldq_q), .ldq_res(ldq_res), .wbp_vec('0),
     .sq(sq), .alive_w(alive_w), .head_ge_q(head_ge_q),
-    .rsv_valid(1'b0), .rsv_addr(PA_BITS'(0)), .fpu_due_now_bank('0), .sq_nc('0),
-    .l3_is_fp('0), .l3_fp_bank('{default: '0}), .l3_dest_in('{default: '0}), .l3_dest_en_in('0),
-    .wbp_cls_in('0),
+    .rsv_valid(1'b0), .rsv_addr(PA_BITS'(0)), .fpu_due_now_bank('0),
+    .f2i_due_now_bank('0), .sq_nc('0),
+    .l3_is_fp('0), .l3_is_int('0), .l3_fp_bank('{default: '0}),
+    .l3_dest_in('{default: '0}), .l3_dest_en_in('0),
+    .l3_rob_idx('{default: '0}), .l3_rob_flag('0),
+    .l3_pf('0), .l3_ma('0), .l3_lrsc('0), .l3_paddr('{default: '0}),
+    .l3_isw('0), .l3_ish('0),
+    .wbd_busy('0), .wbp_cls_in('0),
     .amo_wb_v(1'b0), .amo_wb_stq('0), .amo_wb_pf(1'b0), .amo_wb_ma(1'b0),
     .amo_wb_dest_en(1'b0), .amo_wb_dest('0), .amo_wb_rob('0), .amo_wb_rob_flag(1'b0),
-    .amo_wb_vaddr('0), .amo_wb_old('0),
+    .amo_wb_vaddr('0), .amo_wb_old('0), .amo_wb_fire(u_amo_fire),
     .wb_go(u_wb_go), .wb_go_s(u_wb_go_s), .sc_go(u_sc_go),
-    .wp_acc(u_wp_acc), .wp_oh(u_wp_oh),
+    .wp_acc(u_wp_acc), .wp_oh(u_wp_oh), .wp_wk_dest(u_wp_wk_dest), .wp_wk_en(u_wp_wk_en),
     .wb_valid(u_wb_v), .wb_diag(u_wb_diag), .wb_result(u_wb_res),
     .wb_dest(u_wb_dst), .wb_rob(u_wb_rob), .wb_rob_flag(u_wb_rf),
-    .wb_dest_en(u_wb_de), .wb_pf_load(u_wb_pfl), .wb_pf_store(u_wb_pfs), .wb_isw(u_wb_isw), .wb_ish(u_wb_ish),
+    .wb_dest_en(u_wb_de), .wb_pf_load(u_wb_pfl), .wb_pf_store(u_wb_pfs),
+    .wb_ma_load(u_wb_mal), .wb_ma_store(u_wb_mas), .wb_isw(u_wb_isw), .wb_ish(u_wb_ish),
     .sta_valid(d_sta_v), .sta_vaddr(d_sta_va), .sta_rob(d_sta_rob),
-    .sta_rob_flag(d_sta_rf), .sta_pf(d_sta_pf),
+    .sta_rob_flag(d_sta_rf), .sta_pf(d_sta_pf), .sta_ma(d_sta_ma),
     .lr1_v(u_lr1_v), .lr1_addr(u_lr1_a), .lr1_rob_idx(u_lr1_r), .lr1_rob_flag(u_lr1_rf),
     .sc_clr(u_sc_clr),
     .lr2_v(u_lr2_v), .lr2_addr(u_lr2_a), .lr2_rob_idx(u_lr2_r), .lr2_rob_flag(u_lr2_rf)
@@ -131,23 +139,23 @@ module cec_lp_wb_sta_picker
         end
       end
       g_cnt[g] = (c4 >= 4'd4) ? 3'd4 : c4[2:0];
-      if (u_dut.st_gc[g] != bin_to_unary4(g_cnt[g])) l1_fail = 1'b1;
+      if (u_dut.u_sta.st_gc[g] != bin_to_unary4(g_cnt[g])) l1_fail = 1'b1;
       for (int r = 0; r < NST; r++) begin
-        if (u_dut.st_loc_oh[g][r] != oh_exp[r]) l1_fail = 1'b1;
+        if (u_dut.u_sta.st_loc_oh[g][r] != oh_exp[r]) l1_fail = 1'b1;
       end
     end
 
-    // L2: check 16-group unary Kogge-Stone prefix directly against sequential saturated sum of u_dut.st_gc
+    // L2: check 16-group unary Kogge-Stone prefix directly against sequential saturated sum of u_dut.u_sta.st_gc
     l2_fail = 1'b0;
     tot_bin = 3'd0;
     for (int g = 0; g < STG; g++) begin
       logic [3:0] s_nxt;
       pre_bin[g] = tot_bin;
-      if (u_dut.st_pre_in[g] != bin_to_unary4(pre_bin[g])) l2_fail = 1'b1;
-      s_nxt   = {1'b0, tot_bin} + {1'b0, unary4_to_bin(u_dut.st_gc[g])};
+      if (u_dut.u_sta.st_pre_in[g] != bin_to_unary4(pre_bin[g])) l2_fail = 1'b1;
+      s_nxt   = {1'b0, tot_bin} + {1'b0, unary4_to_bin(u_dut.u_sta.st_gc[g])};
       tot_bin = (s_nxt >= 4'd4) ? 3'd4 : s_nxt[2:0];
     end
-    if (u_dut.st_pre_tot != bin_to_unary4(tot_bin)) l2_fail = 1'b1;
+    if (u_dut.u_sta.st_pre_tot != bin_to_unary4(tot_bin)) l2_fail = 1'b1;
 
     // L3: check st_wb_go_vec and ALL NST=3 STA outputs via flat 1-hot OR-mux (plus strict mutual exclusion!)
     r_go_vec = '0;
@@ -165,8 +173,8 @@ module cec_lp_wb_sta_picker
         base_g = ((g < 8) ? g : (g - 8)) * 8;
         for (int r = 0; r < NST; r++) begin
           if ((pre_bin[g] + 3'(r)) == 3'(m)) begin
-            if ((sel_oh[base_g +: 8] & u_dut.st_loc_oh[g][r]) != 8'd0) l3_fail = 1'b1;
-            sel_oh[base_g +: 8] = sel_oh[base_g +: 8] | u_dut.st_loc_oh[g][r];
+            if ((sel_oh[base_g +: 8] & u_dut.u_sta.st_loc_oh[g][r]) != 8'd0) l3_fail = 1'b1;
+            sel_oh[base_g +: 8] = sel_oh[base_g +: 8] | u_dut.u_sta.st_loc_oh[g][r];
           end
         end
       end
@@ -175,7 +183,7 @@ module cec_lp_wb_sta_picker
       if ((sel_oh & (sel_oh - SQ'(1))) != '0) l3_fail = 1'b1;
       for (int j = 0; j < SQ; j++) begin
         if (sel_oh[j]) begin
-          r_sta_va[m]  = r_sta_va[m]  | sq[j].vaddr;
+          r_sta_va[m]  = r_sta_va[m]  | stq_unpack_va(sq[j].vaddr[40:0], SQW'(j), '0);
           r_sta_rob[m] = r_sta_rob[m] | sq[j].rob_idx;
           r_sta_rf[m]  = r_sta_rf[m]  | sq[j].rob_flag;
           r_sta_pf[m]  = r_sta_pf[m]  | sq[j].pf;
@@ -183,7 +191,7 @@ module cec_lp_wb_sta_picker
       end
     end
 
-    if ((u_dut.st_wb_go_vec != r_go_vec) || (d_sta_v != r_sta_v) ||
+    if ((u_dut.u_sta.st_wb_go_vec != r_go_vec) || (d_sta_v != r_sta_v) ||
         (d_sta_rf != r_sta_rf) || (d_sta_pf != r_sta_pf)) l3_fail = 1'b1;
     for (int m = 0; m < NST; m++) begin
       if ((d_sta_va[m] != r_sta_va[m]) || (d_sta_rob[m] != r_sta_rob[m])) l3_fail = 1'b1;

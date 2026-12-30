@@ -420,7 +420,7 @@ module lp_wcb
   ttg_onehot_mux #(.N(WCB_ENQ_W), .W(LINEW)) u_al_ln (.sel(enq_alloc_bk), .data(bk_line),   .out(alloc_line_val));
   ttg_onehot_mux #(.N(WCB_ENQ_W), .W(2))     u_al_vc (.sel(enq_alloc_bk), .data(bk_vcolor), .out(alloc_vc_val));
   ttg_onehot_mux #(.N(WCB_ENQ_W), .W(25))    u_al_va (.sel(enq_alloc_bk), .data(bk_va_hi),  .out(alloc_va_hi));
-  assign alloc_utag_val = lp_utag_hash10(alloc_va_hi, eff_asid);
+  assign alloc_utag_val = lp_utag_hash(alloc_va_hi, eff_asid);
 
   // ------------------------------------------------------------------ 4. Next-state computation per WCB slot
   lp_wcb_st_t                st_d     [NWCB];
