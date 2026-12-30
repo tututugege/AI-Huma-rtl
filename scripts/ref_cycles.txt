@@ -75,105 +75,106 @@
 # 2026-12-26 regen_refs.sh: trace-model 10d66bb default; infra-hygiene: add V-5 FM-clean directed/dcache_fwd_ld & directed/lsu_l2_wbp_pf (87 progs, TM 10d66bb)
 # 2026-12-26 regen_refs.sh: trace-model a0c8da6 default; EXP-121 FPRF=160 + 2Bx4R + 4Bx2W_sh_2fpu (87 progs)
 # 2026-12-26 rtl/zfa-zihpm: Zfa+Zfhmin + Zihpm(HPM_NUM=8)+Sscofpmf (89 progs, zero CMO)
-# 2026-12-26 regen_refs.sh: trace-model unknown default; Batch B (S4a+S4c+PF+S3+LP-AMO)
-# 2026-12-26 regen_refs.sh: trace-model unknown default; s4a-fe-fix (break req_valid_r chain + L0 ITLB miss Q-hold)
-# 2026-12-26 regen_refs.sh: trace-model unknown default; s4a-fe-fix (chain-break + L0-miss Q-hold + fdip_blk)
-# 2026-12-26 regen_refs.sh: trace-model unknown default; Batch-C (S4a-FE-Fix+S1a+E1-V2.4+S6a)
-# 2026-12-27 regen_refs.sh: trace-model unknown default; isu-cut12-a
+# 2026-12-26 regen_refs.sh: trace-model bdbe9bd8 default; Batch B (S4a+S4c+PF+S3+LP-AMO)
+# 2026-12-26 regen_refs.sh: trace-model bdbe9bd8 default; s4a-fe-fix (break req_valid_r chain + L0 ITLB miss Q-hold)
+# 2026-12-26 regen_refs.sh: trace-model bdbe9bd8 default; s4a-fe-fix (chain-break + L0-miss Q-hold + fdip_blk)
+# 2026-12-26 regen_refs.sh: trace-model bdbe9bd8 default; Batch-C (S4a-FE-Fix+S1a+E1-V2.4+S6a)
+# 2026-12-27 regen_refs.sh: trace-model bdbe9bd8 default; isu-cut12-a
 # 2026-12-28 regen_refs.sh: trace-model 38745c49 default; Wave 9 EXP-125 (ISU Cut12 Var A + A2 64e ftq_idx + A3a L2 r_out_q=8)
 # 2026-12-28 regen_refs.sh: trace-model b689f6c7 default; A1-v2 15b utag + C3 verify + zero-DTLB L2a
 # 2026-12-29 regen_refs.sh: trace-model e230eb65 default; Wave 10 9-track combined
 # 2026-12-30 w12-ren-prelist: INT_WB_REN_BAL=11 single 8-entry pre-interleaved list
 # 2026-12-30 w12-integ: default TM (8dae91ec: Track 1A+1B+ren-prelist m11)
-1583 add/add.bin
-1505 add-longlong/add-longlong.bin
+# 2026-12-30 regen_refs.sh: trace-model bdbe9bd8 default; w12-fix: c3_rwait-1 + g_dse.prf
+1585 add/add.bin
+1515 add-longlong/add-longlong.bin
 2179 atomic-boundary/atomic-boundary.bin
-207996 big/coremark.bin
-78399 big/dhrystone.bin
-1792 bit/bit.bin
+207831 big/coremark.bin
+78964 big/dhrystone.bin
+1791 bit/bit.bin
 2241 bitmanip-boundary/bitmanip-boundary.bin
-4580 bubble-sort/bubble-sort.bin
-4419 crc32/crc32.bin
+4568 bubble-sort/bubble-sort.bin
+4422 crc32/crc32.bin
 2089 csr-alias-boundary/csr-alias-boundary.bin
-4767 dcache-conflict-writeback/dcache-conflict-writeback.bin
-1566 dcache-mshr-pressure/dcache-mshr-pressure.bin
+4101 dcache-conflict-writeback/dcache-conflict-writeback.bin
+1543 dcache-mshr-pressure/dcache-mshr-pressure.bin
 7280 directed/amo_lp_corner.bin
-18182 directed/dcache_fwd_ld.bin
+18108 directed/dcache_fwd_ld.bin
 2110 directed/fe_2taken_fdip.bin
 3329 directed/fe_ret_icache.bin
 1592 directed/fp_wb_conflict.bin
 6202 directed/irq_flush_race.bin
-11757 directed/l2tlb_pwc.bin
-7814 directed/llc_ddr_wb.bin
+11748 directed/l2tlb_pwc.bin
+7343 directed/llc_ddr_wb.bin
 18435 directed/lsu_l2_wbp_pf.bin
-2811 directed/lsu_s3_alias.bin
-3500 directed/lsu_wbp_stlf.bin
-2416 directed/memspec_addr.bin
-4568 directed/memspec_data.bin
-3836 directed/memspec_pf.bin
-1927 directed/memspec_storeset.bin
-2199 directed/memspec_vio.bin
-27712 directed/priv_csr_trap.bin
-40591 directed/priv_d09_wbuf_race.bin
-6370 directed/priv_irq_platform.bin
-29248 directed/priv_isa_tier1.bin
-30316 directed/rva23_light_test.bin
+2846 directed/lsu_s3_alias.bin
+3461 directed/lsu_wbp_stlf.bin
+2430 directed/memspec_addr.bin
+4520 directed/memspec_data.bin
+3834 directed/memspec_pf.bin
+1992 directed/memspec_storeset.bin
+2154 directed/memspec_vio.bin
+27511 directed/priv_csr_trap.bin
+40612 directed/priv_d09_wbuf_race.bin
+6392 directed/priv_irq_platform.bin
+29368 directed/priv_isa_tier1.bin
+30290 directed/rva23_light_test.bin
 3746 directed/rvc_cross_page.bin
 4179 directed/s6a_wide_stress.bin
 2238 directed/sv39_edge.bin
-5366 directed/sv39_pa36.bin
+5326 directed/sv39_pa36.bin
 3961 directed/sv39_priv_itlb.bin
-39345 directed/zfa_zfhmin_test.bin
+39266 directed/zfa_zfhmin_test.bin
 1671 directed/zicond_test.bin
-50857 directed/zihpm_sscofpmf_test.bin
+50822 directed/zihpm_sscofpmf_test.bin
 2154 div/div.bin
 1180 dummy/dummy.bin
-1597 fact/fact.bin
+1594 fact/fact.bin
 1283 fd-basic/fd-basic.bin
-1516 fd-cold/fd-cold.bin
+1523 fd-cold/fd-cold.bin
 1800 fd-fcvt/fd-fcvt.bin
 1885 fd-fdiv/fd-fdiv.bin
 1708 fd-fsqrt/fd-fsqrt.bin
 29042 fd-matmul/fd-matmul.bin
 1723 fence-i-self-modify/fence-i-self-modify.bin
-1495 fib/fib.bin
+1489 fib/fib.bin
 2714 goldbach/goldbach.bin
 1520 if-else/if-else.bin
 1523 illegal-instruction-trap/illegal-instruction-trap.bin
 3651 interrupt-vectored/interrupt-vectored.bin
-133999 itt-dispatch/itt-dispatch.bin
-1970 leap-year/leap-year.bin
+134002 itt-dispatch/itt-dispatch.bin
+1967 leap-year/leap-year.bin
 1994 load-store-aligned/load-store-aligned.bin
-2543 matrix-mul/matrix-mul.bin
+2594 matrix-mul/matrix-mul.bin
 1944 max/max.bin
 1599 memory-boundary/memory-boundary.bin
-237959 memory-stress-small/memory-stress-small.bin
+235719 memory-stress-small/memory-stress-small.bin
 1897 mersenne/mersenne.bin
-2312 min3/min3.bin
-1379 mov-c/mov-c.bin
-1471 movsx/movsx.bin
-1741 mul-longlong/mul-longlong.bin
-2265 pascal/pascal.bin
-407478 pf-stress/pf-stress.bin
+2303 min3/min3.bin
+1378 mov-c/mov-c.bin
+1472 movsx/movsx.bin
+1746 mul-longlong/mul-longlong.bin
+2273 pascal/pascal.bin
+407515 pf-stress/pf-stress.bin
 10572 prime/prime.bin
-4416 quick-sort/quick-sort.bin
+4413 quick-sort/quick-sort.bin
 3145 recursion/recursion.bin
-4541 select-sort/select-sort.bin
-1819 shift/shift.bin
+4613 select-sort/select-sort.bin
+1815 shift/shift.bin
 4358 shuixianhua/shuixianhua.bin
 2218 software-interrupt-vectored/software-interrupt-vectored.bin
-1400 stlf-overlap-boundary/stlf-overlap-boundary.bin
-1505 sub-longlong/sub-longlong.bin
+1399 stlf-overlap-boundary/stlf-overlap-boundary.bin
+1515 sub-longlong/sub-longlong.bin
 1968 sum/sum.bin
 2103 supervisor-external-interrupt-vectored/supervisor-external-interrupt-vectored.bin
 1840 supervisor-illegal-delegation/supervisor-illegal-delegation.bin
-2082 supervisor-trap-delegation/supervisor-trap-delegation.bin
-1333 switch/switch.bin
+2085 supervisor-trap-delegation/supervisor-trap-delegation.bin
+1332 switch/switch.bin
 4672 timer-interrupt-mask/timer-interrupt-mask.bin
 250315 timer-mmio/timer-mmio.bin
-1551 to-lower-case/to-lower-case.bin
+1542 to-lower-case/to-lower-case.bin
 2219 trap-boundary/trap-boundary.bin
 1541 trap-precise-store/trap-precise-store.bin
-1445 unalign/unalign.bin
+1461 unalign/unalign.bin
 3618 wanshu/wanshu.bin
 1253 wfi-boundary/wfi-boundary.bin

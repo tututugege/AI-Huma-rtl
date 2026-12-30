@@ -9,7 +9,7 @@
 module lp_c3_verify
   import ttg_cfg_pkg::*;
   import lp_pkg::*;
-  import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::replay_wait;
+  import memcpu_pkg::REPLAY_HIT, memcpu_pkg::REPLAY_CONFLICT, memcpu_pkg::REPLAY_MSHR_HIT, memcpu_pkg::REPLAY_MSHR_FULL;
 (
   input  logic                clk,
   input  logic                rst_n,
@@ -163,7 +163,9 @@ module lp_c3_verify
               c3_l3_act[p].set_park       = 1'b1;
               c3_l3_act[p].rcause         = RC_DC;
               c3_l3_act[p].blk            = '0;
-              c3_l3_act[p].rwait          = replay_wait(dcl_s3_replay[p]);
+              c3_l3_act[p].rwait =
+                (dcl_s3_replay[p] == REPLAY_MSHR_HIT || dcl_s3_replay[p] == REPLAY_MSHR_FULL)
+                ? LSU_REPLAY_WAIT_CYCLES_WIDTH'(LSU_REPLAY_WAIT_CYCLES - 1) : '0;
               c3_l3_act[p].set_rtype      = 1'b1;
               c3_l3_act[p].rtype          = dcl_s3_replay[p];
               c3_l3_act[p].set_utag_rep   = dcl_s3_utag_misp[p];
@@ -290,7 +292,9 @@ module lp_c3_verify
             c3_s3_act[p].set_park       = 1'b1;
             c3_s3_act[p].rcause         = RC_DC;
             c3_s3_act[p].blk            = '0;
-            c3_s3_act[p].rwait          = replay_wait(dcl_s3_replay[p]);
+            c3_s3_act[p].rwait =
+              (dcl_s3_replay[p] == REPLAY_MSHR_HIT || dcl_s3_replay[p] == REPLAY_MSHR_FULL)
+              ? LSU_REPLAY_WAIT_CYCLES_WIDTH'(LSU_REPLAY_WAIT_CYCLES - 1) : '0;
             c3_s3_act[p].set_rtype      = 1'b1;
             c3_s3_act[p].rtype          = dcl_s3_replay[p];
             c3_s3_act[p].set_utag_rep   = dcl_s3_utag_misp[p];
