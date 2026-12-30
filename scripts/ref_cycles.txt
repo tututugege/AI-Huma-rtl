@@ -84,20 +84,21 @@
 # 2026-12-28 regen_refs.sh: trace-model b689f6c7 default; A1-v2 15b utag + C3 verify + zero-DTLB L2a
 # 2026-12-29 regen_refs.sh: trace-model e230eb65 default; Wave 10 9-track combined
 # 2026-12-30 w12-ren-prelist: INT_WB_REN_BAL=11 single 8-entry pre-interleaved list
+# 2026-12-30 w12-integ: default TM (8dae91ec: Track 1A+1B+ren-prelist m11)
 1583 add/add.bin
 1505 add-longlong/add-longlong.bin
 2179 atomic-boundary/atomic-boundary.bin
-207240 big/coremark.bin
-78184 big/dhrystone.bin
+207996 big/coremark.bin
+78399 big/dhrystone.bin
 1792 bit/bit.bin
 2241 bitmanip-boundary/bitmanip-boundary.bin
-4577 bubble-sort/bubble-sort.bin
+4580 bubble-sort/bubble-sort.bin
 4419 crc32/crc32.bin
 2089 csr-alias-boundary/csr-alias-boundary.bin
-4930 dcache-conflict-writeback/dcache-conflict-writeback.bin
+4767 dcache-conflict-writeback/dcache-conflict-writeback.bin
 1566 dcache-mshr-pressure/dcache-mshr-pressure.bin
 7280 directed/amo_lp_corner.bin
-18053 directed/dcache_fwd_ld.bin
+18182 directed/dcache_fwd_ld.bin
 2110 directed/fe_2taken_fdip.bin
 3329 directed/fe_ret_icache.bin
 1592 directed/fp_wb_conflict.bin
@@ -124,7 +125,7 @@
 3961 directed/sv39_priv_itlb.bin
 39345 directed/zfa_zfhmin_test.bin
 1671 directed/zicond_test.bin
-50832 directed/zihpm_sscofpmf_test.bin
+50857 directed/zihpm_sscofpmf_test.bin
 2154 div/div.bin
 1180 dummy/dummy.bin
 1597 fact/fact.bin
@@ -140,7 +141,7 @@
 1520 if-else/if-else.bin
 1523 illegal-instruction-trap/illegal-instruction-trap.bin
 3651 interrupt-vectored/interrupt-vectored.bin
-134503 itt-dispatch/itt-dispatch.bin
+133999 itt-dispatch/itt-dispatch.bin
 1970 leap-year/leap-year.bin
 1994 load-store-aligned/load-store-aligned.bin
 2543 matrix-mul/matrix-mul.bin
@@ -153,7 +154,7 @@
 1471 movsx/movsx.bin
 1741 mul-longlong/mul-longlong.bin
 2265 pascal/pascal.bin
-407363 pf-stress/pf-stress.bin
+407478 pf-stress/pf-stress.bin
 10572 prime/prime.bin
 4416 quick-sort/quick-sort.bin
 3145 recursion/recursion.bin
@@ -174,5 +175,5 @@
 2219 trap-boundary/trap-boundary.bin
 1541 trap-precise-store/trap-precise-store.bin
 1445 unalign/unalign.bin
-3715 wanshu/wanshu.bin
+3618 wanshu/wanshu.bin
 1253 wfi-boundary/wfi-boundary.bin
