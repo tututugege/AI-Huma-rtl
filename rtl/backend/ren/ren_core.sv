@@ -27,26 +27,13 @@ module ren_core
   input  logic                     rob_interrupt,
   // rob_commit (only valid/exception/type; rename fields live in local ren_log)
   input  ren_commit_t              commit [C],
-  // S6a PRF Hi-pool throttle (pure-FF inputs from u_prf)
-`ifdef VERILATOR
-  input  logic                     prf2ren_hi_low = 1'b0,
-  input  logic [N:1]               prf2ren_hi_ge  = '1,
-  input  logic                     rob_hi_ovf_flush = 1'b0,
-`else
-  input  logic                     prf2ren_hi_low,
-  input  logic [N:1]               prf2ren_hi_ge,
-  input  logic                     rob_hi_ovf_flush,
-`endif
   // ren2dec / ren2dis / ren2rob
   output logic                     ren2dec_ready,
   output logic                     ren2rob_walking,
   output logic [N-1:0]             ren2dis_valid,
   output ren_out_uop_t             ren2dis_uop [N],
   // commit-side dest_preg from local ren_log (for soc_tb difftest probe)
-  output preg_t                    commit_dest_preg [C],
-  // S6a PRF architectural old_dest_preg reclaim (pure-FF outputs from free_q / reclaim_preg_q)
-  output logic [C-1:0]             ren2prf_reclaim_valid,
-  output preg_t                    ren2prf_reclaim_preg [C]
+  output preg_t                    commit_dest_preg [C]
 );
 
   localparam int NR      = 3 * N;
@@ -64,9 +51,7 @@ module ren_core
   ren_inst_t    inst [N];
   preg_t        b_window [NBANK][N], alloc_reg [N], free_count;
   logic [B_PW-1:0] b_free_count [NBANK], b_head [NBANK], ckpt_b_head [NBANK];
-  logic [N:1]   hi_ge;
-  logic         log_empty, hi_replay_1_q;
-  logic [N-1:0] ren_log_ok;
+  logic         log_empty;
   logic [SW-1:0] b_need_after [N][NBANK], b_shift_raw [NBANK], b_shift_last [NBANK];
   logic [1:0]   rr_alu_q, rr_ld_q, rr_alu_d, rr_ld_d;
   logic [1:0]   rr_alu_after [N], rr_ld_after [N], rr_alu_last, rr_ld_last;
@@ -118,7 +103,7 @@ module ren_core
   logic                s1_empty, s2_take_new;
   logic [RAT_NUM-1:0]  pipe_rd_oh_q [3*N];
   logic [RAT_NUM-1:0]  pipe_wr_oh_q [N];
-  logic [N-1:0]        pipe_is_branch_q;
+  logic [N-1:0]        pipe_is_branch_q, pipe_is_csr_div_q, pipe_is_ld_alloc_q;
   logic [N-1:0]        pipe_hit_dest_q [N], pipe_hit_src1_q [N], pipe_hit_src2_q [N];
 
   ren_inst_pipe u_pipe (
@@ -129,6 +114,7 @@ module ren_core
     .s1_empty(s1_empty), .valid(inst_valid), .inst(inst),
     .rd_oh_q(pipe_rd_oh_q), .wr_oh_q(pipe_wr_oh_q),
     .elim_q(elim), .is_branch_q(pipe_is_branch_q),
+    .is_csr_div_q(pipe_is_csr_div_q), .is_ld_alloc_q(pipe_is_ld_alloc_q),
     .raw_hit_dest_q(pipe_hit_dest_q), .raw_hit_src1_q(pipe_hit_src1_q), .raw_hit_src2_q(pipe_hit_src2_q)
   );
 
@@ -144,10 +130,8 @@ module ren_core
     assign alloc_req[i]     = inst_valid[i] & inst[i].dest_en & ~inst[i].dest_fp & ~elim[i];
     assign rat_cand[i]      = inst_valid[i] & inst[i].dest_en & ~inst[i].dest_fp;
     assign is_branch[i]     = pipe_is_branch_q[i];
-    assign is_csr_div[i]    = (inst[i].inst_type == dis_pkg::INST_CSR) ||
-                              (inst[i].inst_type == dis_pkg::INST_DIV);
-    assign is_ld_alloc[i]   = (inst[i].inst_type == dis_pkg::INST_LOAD) ||
-                              (inst[i].inst_type == dis_pkg::INST_AMO);
+    assign is_csr_div[i]    = pipe_is_csr_div_q[i];
+    assign is_ld_alloc[i]   = pipe_is_ld_alloc_q[i];
 
     assign log_wr_entry[i] = '{
       dest_en:       inst[i].dest_en,
@@ -214,22 +198,10 @@ module ren_core
     ttg_popcount #(.N(N)) u_walk_b_pc (.bits(walk_b_hit), .count(walk_b_cnt[b]));
   end
 
-  // ---- allocation (comb_alloc): v4a_2p2_lsu2 4-bank balanced allocator + S6a Hi-pool throttle ----
-  always_ff @(posedge clk) begin
-    if (!rst_n)
-      hi_replay_1_q <= 1'b0;
-    else if (rob_hi_ovf_flush)
-      hi_replay_1_q <= 1'b1;
-    else if (rob_flush || ((|c_valid) && !rob_interrupt))
-      hi_replay_1_q <= 1'b0;
-  end
-
-  assign hi_ge      = !prf2ren_hi_low ? {N{1'b1}} : (log_empty ? prf2ren_hi_ge : '0);
-  assign ren_log_ok = hi_replay_1_q ? {{(N-1){1'b0}}, log_empty} : log_prefix_ok;
-
+  // ---- allocation (comb_alloc): v4a_2p2_lsu2 4-bank balanced allocator ----
   ren_bank_alloc_sel u_alloc (
     .req(alloc_req), .is_csr_div(is_csr_div), .is_ld(is_ld_alloc),
-    .window(b_window), .b_free_count(b_free_count), .hi_ge(hi_ge),
+    .window(b_window), .b_free_count(b_free_count),
     .rr_alu_in(rr_alu_q), .rr_ld_in(rr_ld_q),
     .alloc_valid(alloc_valid), .prefix_ok(int_prefix_ok), .alloc_reg(alloc_reg),
     .b_need_after(b_need_after), .rr_alu_after(rr_alu_after), .rr_ld_after(rr_ld_after)
@@ -237,7 +209,7 @@ module ren_core
 
   ren_handshake u_hs (
     .inst_valid(inst_valid), .int_prefix_ok(int_prefix_ok), .fp_prefix_ok(fp_prefix_ok),
-    .log_prefix_ok(ren_log_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
+    .log_prefix_ok(log_prefix_ok), .walk_active(walk_active), .s1_empty(s1_empty), .dis_ready(dis_ready),
     .flush(rob_flush), .mispred(dec_mispred), .out_valid(ren2dis_valid), .fire(fire),
     .first_blocked(first_blocked), .s2_take_new(s2_take_new), .ren2dec_ready(ren2dec_ready)
   );
@@ -327,8 +299,6 @@ module ren_core
       reclaim_preg_q <= cnt_old_preg_q;
     end
   end
-  assign ren2prf_reclaim_valid = free_q;
-  assign ren2prf_reclaim_preg  = reclaim_preg_q;
 
   for (genvar b = 0; b < NBANK; b++) begin : g_cmt_b
     logic [C-1:0] c_b_alloc;
@@ -424,9 +394,9 @@ module ren_core
     assign ckpt_b_head[b] = ckpt_rd_head[b * B_PW +: B_PW];
   end
 
-  // lint sink: alloc_valid and free_count are bound by sva_ren (SOC_SVA=1)
+  // lint sink: alloc_valid and free_count are bound by sva_ren (SOC_SVA=1); log_empty is u_ckpt_ctl status
   logic unused_sva_sigs;
-  assign unused_sva_sigs = (^alloc_valid) ^ (^free_count) ^ (^alloc_commit_total);
+  assign unused_sva_sigs = (^alloc_valid) ^ (^free_count) ^ (^alloc_commit_total) ^ log_empty;
 
 endmodule
 

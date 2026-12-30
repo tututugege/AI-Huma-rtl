@@ -34,7 +34,6 @@ module eq_top #(
   dis_rob_uop_t              dis2rob_uop [DECODE_WIDTH];
   xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH];
   xc_vio_req_t               exu2rob_vio [LSU_STA_COUNT];
-  xc_vio_req_t               prf2rob_hi_ovf_vio;
   logic                      csr2rob_fs_off;
   logic [1:0]                csr_status_privilege;
   logic                      csr_status_mstatus_tvm;
@@ -66,7 +65,7 @@ module eq_top #(
     .dec_bcast_redirect_rob_idx, .csr2rob_interrupt_req,
     .lsu2rob_committed_store_pending,
     .ftq_head, .ftq_rob_pc_resp_pc, .ftq_rob_pc_resp_is_rvc,
-    .dis2rob_dis_fire, .dis2rob_uop, .exu2rob, .exu2rob_vio, .prf2rob_hi_ovf_vio,
+    .dis2rob_dis_fire, .dis2rob_uop, .exu2rob, .exu2rob_vio,
     .csr2rob_fs_off, .csr_status_privilege,
     .csr_status_mstatus_tvm, .csr_status_mstatus_tw, .csr_status_mstatus_tsr,
     .csr_status_menvcfg_stce, .csr_status_mcounteren, .csr_status_scounteren,
@@ -117,7 +116,7 @@ module eq_top #(
     dec_bcast_redirect_rob_idx = 0; csr2rob_interrupt_req = 0;
     lsu2rob_committed_store_pending = 0; ftq_head = 0;
     ftq_rob_pc_resp_pc[0] = 64'h8000_0000; ftq_rob_pc_resp_is_rvc = 1'b0;
-    dis2rob_dis_fire = '0; prf2rob_hi_ovf_vio = '0;
+    dis2rob_dis_fire = '0;
     csr2rob_fs_off = 1'b0; csr_status_privilege = 2'd3;
     csr_status_mstatus_tvm = 1'b0; csr_status_mstatus_tw = 1'b0; csr_status_mstatus_tsr = 1'b0;
     csr_status_menvcfg_stce = 1'b1; csr_status_mcounteren = '1; csr_status_scounteren = '1;

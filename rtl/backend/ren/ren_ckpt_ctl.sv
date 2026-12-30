@@ -318,30 +318,51 @@ module ren_ckpt_ctl
     assign rd_bank_adv[b] = norm_cmt_en & (|b_slot_hit);
   end
 
-  // ---- next head/tail tags & pre-registered log_ge_q / log_empty_q (commit_valid & dis_ready both pushed late) ----
-  logic [ICW-1:0] free_taken_base, free_hold_base, free_mis_d;
-  logic [N:0]     log_ge_taken_c [C+1], log_ge_hold_c [C+1];
+  // ---- next head/tail tags & pre-registered log_ge_q / log_empty_q (commit/out_valid/dis_ready late) ----
+  // Wave 12 P0-3: decouple log_ge_taken/log_empty_taken from out_valid!
+  // Precompute free_cmt = (ROB_NUM - (ren_tail_tag_q - ren_head_tag_q)) + n_cmt and its 9 shifted
+  // thresholds log_ge_sub[0..N] completely off out_valid, then select by 1-hot last_out_oh in 3 gates.
+  logic [ICW-1:0] free_hold_base, free_cmt_c [C+1], free_cmt, free_mis_d;
+  logic [N:0]     log_ge_sub [N+1];
+  logic [N:0]     log_ge_lane [N+1];
+  logic [N:0]     out_last_oh;
   logic [N:0]     log_ge_taken_p, log_ge_hold_p;
   logic [N:1]     log_ge_taken, log_ge_hold, log_ge_mis;
   logic           log_empty_taken, log_empty_hold;
 
-  assign free_taken_base = ICW'(ROB_NUM) - (tail_taken_cand - ren_head_tag_q);
-  assign free_hold_base  = ICW'(ROB_NUM) - (ren_tail_tag_q  - ren_head_tag_q);
-  assign free_mis_d      = ICW'(ROB_NUM) - ({1'b0, br_age} + ICW'(1));
+  assign free_hold_base = ICW'(ROB_NUM) - (ren_tail_tag_q - ren_head_tag_q);
+  assign free_mis_d     = ICW'(ROB_NUM) - ({1'b0, br_age} + ICW'(1));
 
-  for (genvar j = 0; j <= C; j++) begin : g_lge_cand
-    logic [ICW-1:0] ft_j, fh_j;
-    assign ft_j = free_taken_base + ICW'(j);
-    assign fh_j = free_hold_base  + ICW'(j);
-    assign log_ge_taken_c[j][0] = (ft_j == ICW'(ROB_NUM));
-    assign log_ge_hold_c[j][0]  = (fh_j == ICW'(ROB_NUM));
+  for (genvar j = 0; j <= C; j++) begin : g_fcmt
+    assign free_cmt_c[j] = free_hold_base + ICW'(j);
+  end
+  ttg_onehot_mux #(.N(C + 1), .W(ICW)) u_free_cmt (.sel(cmt_n_oh), .data(free_cmt_c), .out(free_cmt));
+
+  for (genvar m = 0; m <= N; m++) begin : g_lge_sub
+    logic [ICW-1:0] fm;
+    assign fm               = free_cmt - ICW'(m);
+    assign log_ge_sub[m][0] = (fm == ICW'(ROB_NUM));
     for (genvar k = 1; k <= N; k++) begin : g_k
-      assign log_ge_taken_c[j][k] = (ft_j >= ICW'(k));
-      assign log_ge_hold_c[j][k]  = (fh_j >= ICW'(k));
+      assign log_ge_sub[m][k] = (fm >= ICW'(k));
     end
   end
-  ttg_onehot_mux #(.N(C + 1), .W(N + 1)) u_lge_taken (.sel(cmt_n_oh), .data(log_ge_taken_c), .out(log_ge_taken_p));
-  ttg_onehot_mux #(.N(C + 1), .W(N + 1)) u_lge_hold  (.sel(cmt_n_oh), .data(log_ge_hold_c),  .out(log_ge_hold_p));
+
+  assign log_ge_lane[0] = log_ge_sub[0];
+  for (genvar i = 0; i < N; i++) begin : g_lge_lane
+    assign log_ge_lane[i + 1] = log_ge_sub[val_before[i] + CW'(1)];
+  end
+
+  assign out_last_oh[0] = ~(|out_valid);
+  for (genvar i = 0; i < N; i++) begin : g_out_last
+    if (i == N - 1) begin : g_last
+      assign out_last_oh[i + 1] = out_valid[i];
+    end else begin : g_mid
+      assign out_last_oh[i + 1] = out_valid[i] & ~(|out_valid[N-1:i+1]);
+    end
+  end
+
+  ttg_onehot_mux #(.N(N + 1), .W(N + 1)) u_lge_taken (.sel(out_last_oh), .data(log_ge_lane), .out(log_ge_taken_p));
+  assign log_ge_hold_p   = log_ge_sub[0];
   assign log_empty_taken = log_ge_taken_p[0];
   assign log_ge_taken    = log_ge_taken_p[N:1];
   assign log_empty_hold  = log_ge_hold_p[0];

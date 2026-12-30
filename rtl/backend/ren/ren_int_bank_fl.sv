@@ -51,6 +51,15 @@ module ren_int_bank_fl
   localparam int RESV_B      = RESV / NBANK;           // 8 reserved tags per bank (p0..p31)
   localparam int INIT_FREE_B = NP_B - RESV_B;          // 56 initially free tags per bank
 
+`ifndef SYNTHESIS
+  if ((NBANK & (NBANK - 1)) != 0 || (NP_B & (NP_B - 1)) != 0 ||
+      (SUB_NB & (SUB_NB - 1)) != 0 || (NL & (NL - 1)) != 0 ||
+      (NUM != NBANK * NP_B) || (NP_B != SUB_NB * NL) || ((RESV % NBANK) != 0) ||
+      (FP_TAG_BASE != NUM) || (PRF_IDX_WIDTH != ($clog2(NUM) + 1))) begin : g_cfg_chk
+    $error("ren_int_bank_fl: requires power-of-2 ring params and FP_TAG_BASE == PRF_NUM");
+  end
+`endif
+
   typedef logic [PW-1:0] ptr_t;
 
   logic win_dirty_q, win_dirty_d;

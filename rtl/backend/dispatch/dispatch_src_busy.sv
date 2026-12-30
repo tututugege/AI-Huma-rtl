@@ -26,6 +26,13 @@ module dispatch_src_busy
   localparam int FP_GRPS  = (FPRF_NUM + GRP_W - 1) / GRP_W;  // 10 groups for 160 FP pregs
   localparam int TOT_GRPS = INT_GRPS + FP_GRPS;              // 26 groups total
 
+`ifndef SYNTHESIS
+  if (PRF_NUM != 256 || FP_TAG_BASE != PRF_NUM || INT_IDX_W != 8 ||
+      PRF_IDX_WIDTH != INT_IDX_W + 1 || FPRF_NUM > 192 || FP_GRPS > 12) begin : g_cfg_chk
+    $error("dispatch_src_busy: requires PRF_NUM==256, FP_TAG_BASE==256, PRF_IDX_WIDTH==9, FPRF_NUM<=192");
+  end
+`endif
+
   logic [INT_GRPS*GRP_W-1:0] busy_int_pad;
   logic [FP_GRPS*GRP_W-1:0]  busy_fp_pad;
   logic [GRP_W-1:0]          busy_all_grp [TOT_GRPS];

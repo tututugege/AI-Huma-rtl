@@ -20,7 +20,6 @@ module eq_top
   import isu_pkg::isu_uop_t;
   import exu_ctrl_pkg::xc_inst_t;
   import exu_ctrl_pkg::xc_prf_wb_t;
-  import exu_ctrl_pkg::xc_vio_req_t;
   import ttg_util_pkg::ttg_rob_younger;
 #(
   parameter int NVEC = 200000
@@ -83,8 +82,8 @@ module eq_top
   logic [N_INT_RD-1:0]                   rr_rf_req_valid;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
   logic [ALU_NUM-1:0]                    rr_pair_eq;
-  logic [N_AGU_EQ-1:0]                   rr_agu_row_eq;
-  logic                                  rr_std_eq;
+  logic [N_AGU_EQ-1:0]                   rr_agu_dup_cmp;
+  logic                                  rr_std_dup_cmp;
   logic [PRF_BANK_NUM-1:0][N_INT_RD-1:2*ALU_NUM] rr_int_b_uniq;
   logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p1;
   logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p2;
@@ -106,12 +105,27 @@ module eq_top
   logic [LSU_LOAD_WB_WIDTH-1:0]          dut_awake_v;
   logic [PRF_IDX_WIDTH-1:0]              dut_awake_p [LSU_LOAD_WB_WIDTH];
   logic [ISSUE_WIDTH-1:0]                dut_rf_cancel;
-  logic                                  dut_hi_low;
-  logic [DECODE_WIDTH:1]                 dut_hi_ge;
-  xc_vio_req_t                           dut_hi_ovf;
   logic [ISSUE_WIDTH-1:0]                dut_exe_valid;
   xc_inst_t                              dut_exe_uop [ISSUE_WIDTH];
   logic [CSR_IDX_WIDTH-1:0]              dut_csr_idx;
+
+  // TB-local copy of lsubyp_q (under -DSYNTHESIS iss_rr_reg prunes SVA-only src*_lsubyp_q)
+  logic [ISSUE_WIDTH-1:0]                tb_src1_lsubyp_q, tb_src2_lsubyp_q, tb_src3_lsubyp_q;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      tb_src1_lsubyp_q <= '0;
+      tb_src2_lsubyp_q <= '0;
+      tb_src3_lsubyp_q <= '0;
+    end else begin
+      for (int p = 0; p < ISSUE_WIDTH; p++) begin
+        if (iss_valid[p]) begin
+          tb_src1_lsubyp_q[p] <= iss_src1_lsubyp[p];
+          tb_src2_lsubyp_q[p] <= iss_src2_lsubyp[p];
+          tb_src3_lsubyp_q[p] <= iss_src3_lsubyp[p];
+        end
+      end
+    end
+  end
 
   iss_rr_reg u_dut_rr (
     .clk(clk), .rst_n(rst_n),
@@ -133,7 +147,7 @@ module eq_top
     .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
     .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
     .rr_pair_eq(rr_pair_eq),
-    .rr_agu_row_eq(rr_agu_row_eq), .rr_std_eq(rr_std_eq),
+    .rr_agu_dup_cmp(rr_agu_dup_cmp), .rr_std_dup_cmp(rr_std_dup_cmp),
     .rr_int_b_uniq(rr_int_b_uniq), .rr_int_pr_p1(rr_int_pr_p1), .rr_int_pr_p2(rr_int_pr_p2),
     .rr_fp_rf_req_valid(rr_fp_rf_req_valid),
     .rr_fp_b_valid(rr_fp_b_valid), .rr_fp_b_uniq(rr_fp_b_uniq),
@@ -146,9 +160,6 @@ module eq_top
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
     .rob_bcast_flush(rob_flush_q),
-    .rob_flush_keep_head(1'b0), .rob_flush_head_idx('0), .rob_flush_head_flag(1'b0),
-    .rob_head_tag_idx('0), .rob_head_tag_flag(1'b0),
-    .ren2prf_reclaim_valid(reclaim_v), .ren2prf_reclaim_preg(reclaim_p),
     .iss2prf_raw_valid(rr_raw_valid),
     .iss2prf_valid(rr_valid), .iss2prf_uop(rr_uop),
     .iss2prf_src1_byp(rr_src1_byp), .iss2prf_src2_byp(rr_src2_byp),
@@ -157,7 +168,7 @@ module eq_top
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
     .iss2prf_pair_eq(rr_pair_eq),
-    .iss2prf_agu_row_eq(rr_agu_row_eq), .iss2prf_std_eq(rr_std_eq),
+    .iss2prf_agu_dup_cmp(rr_agu_dup_cmp), .iss2prf_std_dup_cmp(rr_std_dup_cmp),
     .iss2prf_int_b_uniq(rr_int_b_uniq), .iss2prf_int_pr_p1(rr_int_pr_p1), .iss2prf_int_pr_p2(rr_int_pr_p2),
     .iss2prf_fp_rf_req_valid(rr_fp_rf_req_valid),
     .iss2prf_fp_b_valid(rr_fp_b_valid), .iss2prf_fp_b_uniq(rr_fp_b_uniq),
@@ -167,13 +178,12 @@ module eq_top
     .exe2prf(exe2prf),
     .lsu_byp_valid(lsu_byp_valid), .lsu_byp_dest_preg(lsu_byp_dest_preg),
     .lsu_byp_result(lsu_byp_result), .lsu_byp_is_w(lsu_byp_is_w), .lsu_byp_is_h(lsu_byp_is_h),
+    .lsu_wb_is_w(lsu_byp_is_w), .lsu_wb_is_h(lsu_byp_is_h),
     .ftq_prf_pc_resp_pc(ftq_pc), .ftq_prf_pc_resp_pred_taken(ftq_pt),
     .ftq_prf_pc_resp_is_rvc(ftq_rvc), .ftq_prf_pc_resp_next_pc(ftq_npc),
     .ftq_prf_pc_req_ftq_idx(dut_ftq_idx), .ftq_prf_pc_req_ftq_offset(dut_ftq_off),
     .prf_awake_wake_valid(dut_awake_v), .prf_awake_wake_preg(dut_awake_p),
     .prf2iss_rf_cancel(dut_rf_cancel),
-    .prf2ren_hi_low(dut_hi_low), .prf2ren_hi_ge(dut_hi_ge),
-    .prf2rob_hi_ovf_vio(dut_hi_ovf),
     .prf2exe_valid(dut_exe_valid), .prf2exe_uop(dut_exe_uop), .prf2exe_csr_idx(dut_csr_idx)
   );
 
@@ -252,14 +262,40 @@ module eq_top
     end
   end
 
+  logic [FPRF_RD_BANK_NUM-1:0][N_FP_RD-1:0] ref_pre_b_req, ref_pre_is_unique;
+  logic [6:0]                               ref_pre_dup_cmp;
+  always_comb begin
+    ref_pre_dup_cmp[0] = ref_fp_req_valid_d[0] && (ref_fp_req_preg_d[0] == ref_fp_req_preg_d[1]);
+    ref_pre_dup_cmp[1] = ref_fp_req_valid_d[0] && (ref_fp_req_preg_d[0] == ref_fp_req_preg_d[2]);
+    ref_pre_dup_cmp[2] = ref_fp_req_valid_d[1] && (ref_fp_req_preg_d[1] == ref_fp_req_preg_d[2]);
+    ref_pre_dup_cmp[3] = ref_fp_req_valid_d[3] && (ref_fp_req_preg_d[3] == ref_fp_req_preg_d[4]);
+    ref_pre_dup_cmp[4] = ref_fp_req_valid_d[3] && (ref_fp_req_preg_d[3] == ref_fp_req_preg_d[5]);
+    ref_pre_dup_cmp[5] = ref_fp_req_valid_d[4] && (ref_fp_req_preg_d[4] == ref_fp_req_preg_d[5]);
+    ref_pre_dup_cmp[6] = ref_fp_req_valid_d[6] && (ref_fp_req_preg_d[6] == ref_fp_req_preg_d[7]);
+    for (int b = 0; b < FPRF_RD_BANK_NUM; b++) begin
+      for (int r = 0; r < N_FP_RD; r++) begin
+        ref_pre_b_req[b][r] = ref_fp_req_valid_d[r] && (ref_fp_req_preg_d[r][0] == b[0]);
+      end
+      ref_pre_is_unique[b][0] = ref_pre_b_req[b][0];
+      ref_pre_is_unique[b][1] = ref_pre_b_req[b][1] && !ref_pre_dup_cmp[0];
+      ref_pre_is_unique[b][2] = ref_pre_b_req[b][2] && !(ref_pre_dup_cmp[1] | ref_pre_dup_cmp[2]);
+      ref_pre_is_unique[b][3] = ref_pre_b_req[b][3];
+      ref_pre_is_unique[b][4] = ref_pre_b_req[b][4] && !ref_pre_dup_cmp[3];
+      ref_pre_is_unique[b][5] = ref_pre_b_req[b][5] && !(ref_pre_dup_cmp[4] | ref_pre_dup_cmp[5]);
+      ref_pre_is_unique[b][6] = ref_pre_b_req[b][6];
+      ref_pre_is_unique[b][7] = ref_pre_b_req[b][7] && !ref_pre_dup_cmp[6];
+      ref_pre_is_unique[b][8] = ref_pre_b_req[b][8];
+      ref_pre_is_unique[b][9] = ref_pre_b_req[b][9];
+    end
+  end
+
   prf_fp_bank_arb #(
     .NREQ(N_FP_RD), .NBANK(FPRF_RD_BANK_NUM), .K(FPRF_RD_BANK_PORTS), .FP_N(FPRF_NUM)
   ) u_ref_arb (
     .req_valid     (ref_fp_req_valid_d),
-    .dup_req_valid (ref_fp_req_valid_d),
-    .pre_b_req     ('0),
-    .pre_is_unique ('0),
-    .pre_dup_cmp   ('0),
+    .pre_b_req     (ref_pre_b_req),
+    .pre_is_unique (ref_pre_is_unique),
+    .pre_dup_cmp   (ref_pre_dup_cmp),
     .req_preg      (ref_fp_req_preg_d),
     .bank_rd_lo    (ref_bank_rd_lo_d), .bank_rd_hi(ref_bank_rd_hi_d),
     .rd_sel        (ref_rd_sel_d), .req_ok(ref_req_ok_d)
@@ -319,7 +355,9 @@ module eq_top
   task automatic step_cycle(input int cyc);
     logic [63:0] r0, r1, r2;
     bit used_wb_fp_tag [FPRF_NUM];
+    bit used_wb_int_tag [PRF_NUM];
     int bank_wr_cnt [FPRF_WR_BANK_NUM];
+    int int_lsu_wr_cnt [PRF_BANK_NUM];
     int fpu_wr_cnt;
     logic next_fdiv_v;
     logic [PRF_IDX_WIDTH-1:0] next_fdiv_preg;
@@ -348,7 +386,9 @@ module eq_top
       lsu_byp_result[k]    = '0;
     end
     for (int p = 0; p < FPRF_NUM; p++) used_wb_fp_tag[p] = 1'b0;
+    for (int p = 0; p < PRF_NUM; p++)  used_wb_int_tag[p] = 1'b0;
     for (int b = 0; b < FPRF_WR_BANK_NUM; b++) bank_wr_cnt[b] = 0;
+    for (int b = 0; b < PRF_BANK_NUM; b++)     int_lsu_wr_cnt[b] = 0;
     fpu_wr_cnt = 0;
 
     // If previous cycle announced exu_fdiv_byp_next_v (and no flush this cycle), FDIV MUST complete on FDIV_LANE now!
@@ -376,20 +416,30 @@ module eq_top
       if (L == FDIV_LANE && exe2prf[FDIV_LANE].valid) continue;
       r1 = next_rng();
       if (r1[1:0] == 2'd0) begin
-        // Mix INT write (<256) on ALU2/3, LD0..3, FP2 vs FP write (>=256)
-        // Use narrow 40b sign-extended INT payloads so S6a Hi-slot rename lifecycle is untouched while
-        // exercising the full INT preg range [1..255] against FP WB CAM domain guard [PRF_IDX_WIDTH-1].
+        // Mix INT write (<256) on ALU2/3, LD0..3, FP2 vs FP write (>=256), respecting Wave 11
+        // 4-bank x 5W INT partition (ALU0/1/BRU0 -> banks 0..1, ALU2/3/BRU1 -> banks 2..3, LD+F2I <= 2/bank).
         if ((r1[3:2] == 2'd0) && (L < WB_FP_BASE || L == FDIV_LANE)) begin
-          logic [63:0] iv = next_rng();
-          exe2prf[L].valid     = 1'b1;
-          exe2prf[L].dest_en   = 1'b1;
-          exe2prf[L].dest_preg = PRF_IDX_WIDTH'(1 + (int'(r1[11:4]) % (PRF_NUM - 1)));
-          exe2prf[L].result    = {{24{iv[39]}}, iv[39:0]};
-          exe2prf[L].fresult   = exe2prf[L].result;
-          exe2prf[L].rob_idx   = r1[19:12];
-          exe2prf[L].rob_flag  = r1[20];
-          exe2prf[L].op        = is_ld ? dis_pkg::UOP_LOAD : dis_pkg::UOP_FMISC;
-          if (L == FDIV_LANE) cov_fmisc_on_fdiv++;
+          int ip = 1 + (int'(r1[11:4]) % (PRF_NUM - 1));
+          int ib;
+          if (L == 0 || L == 1 || L == 4)      ip = (ip & ~2) | 0; // banks 0..1
+          else if (L < WB_LD_BASE)             ip = (ip & ~2) | 2; // banks 2..3
+          if (ip == 0) ip = (L == 0 || L == 1 || L == 4) ? 1 : 2;
+          ib = ip & (PRF_BANK_NUM - 1);
+          if (!used_wb_int_tag[ip] &&
+              ((L < WB_LD_BASE) || (int_lsu_wr_cnt[ib] < 2))) begin
+            logic [63:0] iv = next_rng();
+            exe2prf[L].valid     = 1'b1;
+            exe2prf[L].dest_en   = 1'b1;
+            exe2prf[L].dest_preg = PRF_IDX_WIDTH'(ip);
+            exe2prf[L].result    = iv;
+            exe2prf[L].fresult   = iv;
+            exe2prf[L].rob_idx   = r1[19:12];
+            exe2prf[L].rob_flag  = r1[20];
+            exe2prf[L].op        = is_ld ? dis_pkg::UOP_LOAD : dis_pkg::UOP_FMISC;
+            used_wb_int_tag[ip]  = 1'b1;
+            if (L >= WB_LD_BASE) int_lsu_wr_cnt[ib]++;
+            if (L == FDIV_LANE) cov_fmisc_on_fdiv++;
+          end
         end else if (!is_fpu || (fpu_wr_cnt < FPRF_FPU_WR_PORTS)) begin
           int fpid = int'(r1[11:4]) % FPRF_NUM;
           int fb   = fpid & (FPRF_WR_BANK_NUM - 1);
@@ -601,17 +651,17 @@ module eq_top
               if (s == 0) begin
                 en_s = rr_uop[p].src1_en && rr_uop[p].src1_fp;
                 preg_s = rr_uop[p].src1_preg;
-                lsub_s = rr_src1_lsubyp[p];
+                lsub_s = tb_src1_lsubyp_q[p];
                 dut_val = dut_exe_uop[p].fsrc1;
               end else if (s == 1) begin
                 en_s = rr_uop[p].src2_en && rr_uop[p].src2_fp;
                 preg_s = rr_uop[p].src2_preg;
-                lsub_s = rr_src2_lsubyp[p];
+                lsub_s = tb_src2_lsubyp_q[p];
                 dut_val = dut_exe_uop[p].fsrc2;
               end else begin
                 en_s = (p != IQ_FP_PORT_BASE + 2) && rr_uop[p].src3_en;
                 preg_s = rr_uop[p].src3_preg;
-                lsub_s = rr_src3_lsubyp[p];
+                lsub_s = tb_src3_lsubyp_q[p];
                 dut_val = dut_exe_uop[p].fsrc3;
               end
               if (en_s && !lsub_s && (preg_s >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (preg_s < PRF_IDX_WIDTH'(TAG_NUM))) begin
@@ -637,7 +687,7 @@ module eq_top
               end
               if (en_s && lsub_s) cov_lsubyp++;
             end
-          end else if (rr_uop[p].src2_en && rr_uop[p].src2_fp && !rr_src2_lsubyp[p] &&
+          end else if (rr_uop[p].src2_en && rr_uop[p].src2_fp && !tb_src2_lsubyp_q[p] &&
                        (rr_uop[p].src2_preg >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
                        (rr_uop[p].src2_preg < PRF_IDX_WIDTH'(TAG_NUM))) begin
             int pid = int'(rr_uop[p].src2_preg) - FP_TAG_BASE;

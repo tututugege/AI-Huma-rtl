@@ -31,6 +31,14 @@ module ren_log
   localparam int LW = $clog2(NL);
   localparam int TW = $clog2(PRF_NUM);   // 8 bits (MSB reconstructed from dest_fp)
 
+`ifndef SYNTHESIS
+  if ((NB & (NB - 1)) != 0 || (NL & (NL - 1)) != 0 || (ROB_NUM != NB * NL) ||
+      (PRF_NUM != (1 << TW)) || (FP_TAG_BASE != PRF_NUM) ||
+      (FPRF_NUM > (1 << TW)) || (PRF_IDX_WIDTH != TW + 1)) begin : g_cfg_chk
+    $error("ren_log: requires power-of-2 ROB ring and FP_TAG_BASE == PRF_NUM == 2^TW tag encoding");
+  end
+`endif
+
   typedef struct packed {
     logic          dest_en;
     logic          dest_fp;

@@ -29,11 +29,6 @@ module rob
   input  dis_rob_uop_t              dis2rob_uop [DECODE_WIDTH],
   input  xc_rob_wb_t                exu2rob     [ROB_WB_WIDTH],
   input  xc_vio_req_t               exu2rob_vio [LSU_STA_COUNT],
-`ifdef VERILATOR
-  input  xc_vio_req_t               prf2rob_hi_ovf_vio = '0,
-`else
-  input  xc_vio_req_t               prf2rob_hi_ovf_vio,
-`endif
   input  logic                      csr2rob_fs_off,
   input  logic [1:0]                csr_status_privilege,   // D01/D05/D07: committed privilege (0-level FF from u_csr)
   input  logic                      csr_status_mstatus_tvm, // D01/D07: committed mstatus.TVM (bit 20)
@@ -100,7 +95,7 @@ module rob
   output logic [FTQ_OFFSET_WIDTH-1:0] ftq_rob_pc_req_ftq_offset [1]
 );
 
-  localparam int NVIO = LSU_STA_COUNT + 1;
+  localparam int NVIO = LSU_STA_COUNT;
   rob_entry_t               dis_uop      [ROB_BANK_NUM];
   logic [ROB_IDX_WIDTH-1:0] dis_rob_idx  [ROB_BANK_NUM];
   logic [XLEN_BITS-1:0]     dis_trap_val [ROB_BANK_NUM];
@@ -160,11 +155,6 @@ module rob
       rob_flag: exu2rob_vio[v].rob_flag
     };
   end
-  assign vio_req[LSU_STA_COUNT] = '{
-    valid:    prf2rob_hi_ovf_vio.valid,
-    rob_idx:  prf2rob_hi_ovf_vio.rob_idx,
-    rob_flag: prf2rob_hi_ovf_vio.rob_flag
-  };
 
   logic [ROB_BANK_NUM-1:0]  commit_valid;
   logic [ROB_IDX_WIDTH-1:0] commit_rob_idx [ROB_BANK_NUM];

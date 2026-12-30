@@ -3,11 +3,19 @@ module: back_top
 area: backend
 rtl: rtl/backend/back_top
 model: trace-model back-end/BackTop.cpp（`BackTop::init` 的接线、`BackTop::seq` 的顺序）；胶水的行为在模型里分散在 back-end/Rob.cpp（`Rob::redirect`、`Rob::report_commit`、`Rob::comb_commit` 里的 `rob_bcast_d`）。模型的 `BackTop` 本身没有 comb 阶段，不是调度单元
-status: 整核周期与模型逐个相等（fm_gate 77/77，参考 scripts/ref_cycles.txt；沿用 isu.md 记录的验收结果，本文作者没有重跑）
+status: 整核周期与模型逐个相等（Wave 12 Track 1A P0-4/P1-6：删除 `hyb92` 跨模块互联与 `FLUSH_REG` 头保护 12 FF + `iss_rr_reg` 裁剪 110 冗余/死 FF 并预寄存 `agu_dup_cmp`/`std_dup_cmp`；`lint.sh` 0 告警，`fm_gate` 92/92 0 周期差）
 depth: 142 层（back_top，单模块综合，2026-11-20，`SYNTH_ABC="strash;balance;map"`，生成门代理，见 09-synthesis-report 第 12 节）
 ---
 
 # back_top 设计文档
+
+> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-4 + P1-6：清理 S6a `hyb92` 互联与 `FLUSH_REG` 12 FF + `iss_rr_reg` 净省 110 综合 FF 并直供 `agu_dup_cmp`/`std_dup_cmp`）**：
+> - **`back_top.sv`（P0-4）**：随 INT PRF 回归平铺 `256×64b 4B×5W/bank`，删除 `FLUSH_REG` 中 12 个 S6a 专用 FF（`rob_flush_keep_head_q`、`rob_flush_head_{idx,flag}_q`、`rob_hi_ovf_{seen,flush}_q`），移除 `u_prf ↔ u_ren ↔ u_rob` 间全部 S6a 线网（`prf2ren_hi_{low,ge}`、`ren2prf_reclaim_{valid,preg}`、`prf2rob_hi_ovf_vio`、`rob_bcast_hi_ovf_flush`），并移除 `u_prf` 已归一化的 `USE_SEP_WB_BOX` 参数；同步将 `rr_agu_row_eq`/`rr_std_eq` 更名接通为 `rr_agu_dup_cmp`/`rr_std_dup_cmp`；
+> - **`iss_rr_reg.sv`（P1-6，严格 0-cycle）**：
+>   1. 将 80 个仅 SVA 使用的 `src{1,2,3}_lsubyp_q` / `src{1,2}_wbbyp_q` 触发器迁入 `` `ifndef SYNTHESIS ``（综合态直接省去 80 FF）；
+>   2. 裁剪 30 个重复/可派生 bank-arb FF（10 个非去重口 `{0,3,6,8,9}` 的 `fp_b_uniq_q`、10 个由 `fp_b_valid_q[0]|fp_b_valid_q[1]` 派生的 `fp_rf_req_valid_q`、8 个 `bank_oh_q[12,17]` 与 2 个 `rf_req_valid_q[12,17]` 改由 `int_b_uniq_q[b][12,17]` 直出），累计综合态净省 **110 FF**；
+>   3. 预寄存全 8-bit 比较+有效门控的 `agu_dup_cmp_q[9:0]` 与 `std_dup_cmp_q`（替代 `agu_row_eq_q`/`std_eq_q`），令 `prf_bank_arb` 在 RR 级彻底消除 10 组 4 路 bank 点积；补齐 `ifndef SYNTHESIS` `g_cfg_chk` 静态参数断言；
+> - **验证**：`lint.sh`（42 目录+`lint_chip`+`lint_soc`）0 告警、`tests/fp_arb_rr_eq`（200k×2 PASS）、8T `core_tb`（`FM+SVA+ASSERT+XINIT`）`fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_t1a.txt`）**。
 
 > **2026-12-29 `rtl/lsu-wcb1c-byp`（Fast Track 3：`u_lsu → u_prf` 直连 `lp_l3` 旁路斩断 49–51 级 `lsu→prf→exu` 跨接缝墙）**：
 > - `back_top.sv` 将 `u_prf` 的 `lsu_byp_{valid,dest_preg,result,is_w,is_h}` 改接 `u_lsu` 新导出的纯 FF 直连 L3 旁路 `lsu2prf_byp_*`（`wbw_busy & wbw_dest_en` / `wbw_dest` / `wbw_data` / `wbw_isw` / `wbw_ish`），彻底绕开 32 级 `lp_wb` 与 `s3_fail`；同时通过 `u_prf`（`USE_SEP_WB_BOX=1`）的 `lsu_wb_is_w` / `lsu_wb_is_h` 继续由 `lsu2exe_wb_uop_is_{w,h}` 驱动 WB 级 `ld_box_{w,h}_q` 触发器（覆盖 WBP 浮点 load），原 `lsu2exe_wb_*` 仅送 `u_exu → prf_wb_pipe` 触发器；

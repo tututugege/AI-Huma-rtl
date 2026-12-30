@@ -272,12 +272,8 @@ module back_top
 `endif
 );
 
-  // FLUSH_REG delayed flush / fence broadcasts (+ S6a committing head protection for Hi-pool flush)
+  // FLUSH_REG delayed flush / fence broadcasts
   logic rob_flush_q, rob_exc_q, rob_fence_q, rob_fence_i_q, rob_fence_raw, rob_fence_i_raw;
-  logic rob_flush_keep_head_q;
-  logic [ROB_IDX_WIDTH-1:0] rob_flush_head_idx_q;
-  logic rob_flush_head_flag_q;
-  logic rob_hi_ovf_seen_q, rob_hi_ovf_flush_q;
 
   // ---- ftq_ibuf -> idu / prf / rob / dispatch ----
   logic [XLEN_BITS-1:0]          ftq_prf_pc_resp_next_pc [FTQ_PRF_PC_PORT_NUM];
@@ -310,14 +306,9 @@ module back_top
   logic                          dec_bcast_redirect_rob_flag;
   logic [DECODE_WIDTH-1:0]       idu_consume_fire;
 
-  // ---- ren -> dispatch / rob / prf ----
+  // ---- ren -> dispatch / rob ----
   logic                          ren2dec_ready;
   logic                          ren2rob_walking;
-  logic [COMMIT_WIDTH-1:0]       ren2prf_reclaim_valid;
-  logic [PRF_IDX_WIDTH-1:0]      ren2prf_reclaim_preg [COMMIT_WIDTH];
-  logic                          prf2ren_hi_low;
-  logic [DECODE_WIDTH:1]         prf2ren_hi_ge;
-  xc_vio_req_t                   prf2rob_hi_ovf_vio;
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: tb only (core_tb.cpp reads it through core_public.vlt)
   logic [PRF_IDX_WIDTH-1:0]      ren_commit_dest_preg [COMMIT_WIDTH];
   /* verilator lint_on UNUSEDSIGNAL */
@@ -389,8 +380,8 @@ module back_top
   logic [N_INT_RD-1:0]           rr_rf_req_valid;
   logic [N_INT_RD-1:0][PRF_BANK_NUM-1:0] rr_bank_oh;
   logic [ALU_NUM-1:0]            rr_pair_eq;
-  logic [N_AGU_EQ-1:0]           rr_agu_row_eq;
-  logic                          rr_std_eq;
+  logic [N_AGU_EQ-1:0]           rr_agu_dup_cmp;
+  logic                          rr_std_dup_cmp;
   logic [PRF_BANK_NUM-1:0][N_INT_RD-1:2*ALU_NUM] rr_int_b_uniq;
   logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p1;
   logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0]          rr_int_pr_p2;
@@ -471,8 +462,10 @@ module back_top
   logic                          rob_bcast_page_fault_inst, rob_bcast_page_fault_load, rob_bcast_page_fault_store;
   logic                          rob_bcast_misalign_load, rob_bcast_misalign_store;
   logic [ROB_IDX_WIDTH-1:0]      rob_bcast_head_incomplete_rob_idx, rob_bcast_head_rob_idx;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: rob_core head tag port retained on rob wrapper
   logic [ROB_IDX_WIDTH-1:0]      rob_bcast_head_tag_idx;
   logic                          rob_bcast_head_tag_flag;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [XLEN_BITS-1:0]          rob_bcast_trap_val;
   logic [5:0]                    rob_commit_uop_ftq_idx [COMMIT_WIDTH];
   logic [COMMIT_WIDTH-1:0]       rob_commit_uop_ftq_is_last;
@@ -627,17 +620,14 @@ module back_top
     .dec2ren_valid(dec2ren_valid), .dec2ren_uop(dec2ren_uop),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx), .dec_bcast_mispred(dec_bcast_mispred),
     .rob_bcast_flush(rob_flush_q), .rob_bcast_interrupt(rob_bcast_interrupt || rob_bcast_flush_self),
-    .rob_bcast_hi_ovf_flush(rob_hi_ovf_flush_q),
     .rob_commit_uop_illegal_inst(rob_commit_uop_illegal_inst),
     .rob_commit_uop_page_fault_inst(rob_commit_uop_page_fault_inst),
     .rob_commit_uop_page_fault_load(rob_commit_uop_page_fault_load | rob_commit_uop_misalign_load),
     .rob_commit_uop_page_fault_store(rob_commit_uop_page_fault_store | rob_commit_uop_misalign_store),
     .rob_commit_uop_type(rob_commit_uop_type),
     .rob_commit_valid(rob_commit_valid),
-    .prf2ren_hi_low(prf2ren_hi_low), .prf2ren_hi_ge(prf2ren_hi_ge),
     .ren2dec_ready(ren2dec_ready), .ren2rob_walking(ren2rob_walking),
     .ren_commit_dest_preg(ren_commit_dest_preg),
-    .ren2prf_reclaim_valid(ren2prf_reclaim_valid), .ren2prf_reclaim_preg(ren2prf_reclaim_preg),
     .ren2dis_valid(ren2dis_valid), .ren2dis_uop(ren2dis_uop)
   );
 
@@ -728,7 +718,7 @@ module back_top
     .rr_src1_wbbyp(rr_src1_wbbyp), .rr_src2_wbbyp(rr_src2_wbbyp),
     .rr_rf_req_valid(rr_rf_req_valid), .rr_bank_oh(rr_bank_oh),
     .rr_pair_eq(rr_pair_eq),
-    .rr_agu_row_eq(rr_agu_row_eq), .rr_std_eq(rr_std_eq),
+    .rr_agu_dup_cmp(rr_agu_dup_cmp), .rr_std_dup_cmp(rr_std_dup_cmp),
     .rr_int_b_uniq(rr_int_b_uniq), .rr_int_pr_p1(rr_int_pr_p1), .rr_int_pr_p2(rr_int_pr_p2),
     .rr_fp_rf_req_valid(rr_fp_rf_req_valid),
     .rr_fp_b_valid(rr_fp_b_valid), .rr_fp_b_uniq(rr_fp_b_uniq),
@@ -736,7 +726,7 @@ module back_top
   );
 
   // ================= prf
-  prf #(.USE_SEP_WB_BOX(1'b1)) u_prf (
+  prf u_prf (
     .clk(clk), .rst_n(rst_n),
     .lsu_byp_valid(lsu2prf_byp_valid), .lsu_byp_dest_preg(lsu2prf_byp_dest_preg),
     .lsu_byp_result(lsu2prf_byp_result), .lsu_byp_is_w(lsu2prf_byp_is_w), .lsu_byp_is_h(lsu2prf_byp_is_h),
@@ -753,7 +743,7 @@ module back_top
     .iss2prf_src1_wbbyp(rr_src1_wbbyp), .iss2prf_src2_wbbyp(rr_src2_wbbyp),
     .iss2prf_rf_req_valid(rr_rf_req_valid), .iss2prf_bank_oh(rr_bank_oh),
     .iss2prf_pair_eq(rr_pair_eq),
-    .iss2prf_agu_row_eq(rr_agu_row_eq), .iss2prf_std_eq(rr_std_eq),
+    .iss2prf_agu_dup_cmp(rr_agu_dup_cmp), .iss2prf_std_dup_cmp(rr_std_dup_cmp),
     .iss2prf_int_b_uniq(rr_int_b_uniq), .iss2prf_int_pr_p1(rr_int_pr_p1), .iss2prf_int_pr_p2(rr_int_pr_p2),
     .iss2prf_fp_rf_req_valid(rr_fp_rf_req_valid),
     .iss2prf_fp_b_valid(rr_fp_b_valid), .iss2prf_fp_b_uniq(rr_fp_b_uniq),
@@ -765,19 +755,10 @@ module back_top
     .ftq_prf_pc_resp_pred_taken(ftq_prf_pc_resp_pred_taken),
     .ftq_prf_pc_resp_is_rvc(ftq_prf_pc_resp_is_rvc),
     .rob_bcast_flush(rob_flush_q),
-    .rob_flush_keep_head(rob_flush_keep_head_q),
-    .rob_flush_head_idx(rob_flush_head_idx_q),
-    .rob_flush_head_flag(rob_flush_head_flag_q),
-    .rob_head_tag_idx(rob_bcast_head_tag_idx),
-    .rob_head_tag_flag(rob_bcast_head_tag_flag),
-    .ren2prf_reclaim_valid(ren2prf_reclaim_valid),
-    .ren2prf_reclaim_preg(ren2prf_reclaim_preg),
     .ftq_prf_pc_req_ftq_idx(ftq_prf_pc_req_ftq_idx),
     .ftq_prf_pc_req_ftq_offset(ftq_prf_pc_req_ftq_offset),
     .prf_awake_wake_valid(prf_awake_wake_valid), .prf_awake_wake_preg(prf_awake_wake_preg),
     .prf2iss_rf_cancel(prf2iss_rf_cancel),
-    .prf2ren_hi_low(prf2ren_hi_low), .prf2ren_hi_ge(prf2ren_hi_ge),
-    .prf2rob_hi_ovf_vio(prf2rob_hi_ovf_vio),
     .prf2exe_valid(prf2exe_valid), .prf2exe_uop(prf2exe_uop), .prf2exe_csr_idx(prf2exe_csr_idx)
 `ifdef RVFI
 `ifndef SYNTHESIS
@@ -881,26 +862,15 @@ module back_top
   // ================= FLUSH_REG
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      rob_flush_q           <= 1'b0;
-      rob_exc_q             <= 1'b0;
-      rob_fence_q           <= 1'b0;
-      rob_fence_i_q         <= 1'b0;
-      rob_flush_keep_head_q <= 1'b0;
-      rob_flush_head_idx_q  <= '0;
-      rob_flush_head_flag_q <= 1'b0;
-      rob_hi_ovf_seen_q     <= 1'b0;
-      rob_hi_ovf_flush_q    <= 1'b0;
+      rob_flush_q   <= 1'b0;
+      rob_exc_q     <= 1'b0;
+      rob_fence_q   <= 1'b0;
+      rob_fence_i_q <= 1'b0;
     end else begin
-      rob_flush_q           <= rob_bcast_flush;
-      rob_exc_q             <= rob_bcast_exception;
-      rob_fence_q           <= rob_fence_raw;
-      rob_fence_i_q         <= rob_fence_i_raw;
-      rob_flush_keep_head_q <= rob_bcast_flush && !rob_bcast_exception &&
-                               !rob_bcast_interrupt && !rob_bcast_flush_self;
-      rob_flush_head_idx_q  <= rob_bcast_head_tag_idx;
-      rob_flush_head_flag_q <= rob_bcast_head_tag_flag;
-      rob_hi_ovf_flush_q    <= rob_bcast_flush && rob_bcast_flush_self && rob_hi_ovf_seen_q;
-      rob_hi_ovf_seen_q     <= rob_bcast_flush ? 1'b0 : (rob_hi_ovf_seen_q || prf2rob_hi_ovf_vio.valid);
+      rob_flush_q   <= rob_bcast_flush;
+      rob_exc_q     <= rob_bcast_exception;
+      rob_fence_q   <= rob_fence_raw;
+      rob_fence_i_q <= rob_fence_i_raw;
     end
   end
   assign rob_bcast_fence   = rob_fence_q;
@@ -929,7 +899,7 @@ module back_top
     .csr_status_mcounteren(csr_status_mcounteren),
     .csr_status_scounteren(csr_status_scounteren),
     .dis2rob_dis_fire(dis2rob_dis_fire), .dis2rob_uop(dis2rob_uop),
-    .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio), .prf2rob_hi_ovf_vio(prf2rob_hi_ovf_vio),
+    .exu2rob(exu2rob), .exu2rob_vio(exu2rob_vio),
     .dec_bcast_mispred(dec_bcast_mispred), .ren2rob_walking(ren2rob_walking),
     .dec_bcast_redirect_rob_idx(dec_bcast_redirect_rob_idx),
     .lsu2rob_committed_store_pending(lsu2rob_committed_store_pending),

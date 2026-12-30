@@ -334,20 +334,7 @@ int main(int argc, char **argv) {
       }
       auto read_int_prf = [&](unsigned preg) -> tb_xlen_t {
         if (!preg) return 0u;
-        auto &R = *top->rootp;
-        const uint64_t lo = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[preg]) & ((1ULL << 40) - 1ULL);
-        const uint8_t meta = uint8_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__hi_meta_q[preg]);
-        uint64_t hi = (lo & (1ULL << 39)) ? ((1ULL << 24) - 1ULL) : 0ULL;
-        if (meta & 0x20u) {
-          const unsigned idx = meta & 0x1Fu;
-          const unsigned nloc = sizeof(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__hi_loc_q[0])
-                              / sizeof(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__hi_loc_q[0][0]);
-          if (idx < nloc)
-            hi = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__hi_loc_q[preg & 3u][idx]) & ((1ULL << 24) - 1ULL);
-          else
-            hi = uint64_t(R.soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__hi_sh_q[idx - nloc]) & ((1ULL << 24) - 1ULL);
-        }
-        return tb_xlen_t((hi << 40) | lo);
+        return tb_xlen_t(top->rootp->soc_top__DOT__u_core_tile__DOT__u_core__DOT__u_back__DOT__u_prf__DOT__u_regfile__DOT__reg_file_q[preg]);
       };
       const tb_xlen_t val = c.rd ? read_int_prf(c.preg) : 0u;
       uint64_t fval = 0;

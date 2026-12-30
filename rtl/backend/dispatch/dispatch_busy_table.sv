@@ -115,11 +115,13 @@ module dispatch_busy_table
     //   [21..24] LSU L1, [25..28] LSU L3, [29..32] LSU L2 (late), [33..34] LSU WBP.
     if ((NUM_WAKE == 35) && (WAKE_FAST_BASE == 7) && (WAKE_FP_BASE == 13) &&
         (MAX_WAKEUP_PORTS == 21) && (LSU_LDU_COUNT == 4)) begin : g_wk_int35
-      // Fanout-1 balanced 4-ary intermediate nets preserved against DC serial AOI21/OAI21 folding
-      (* dont_touch = "true" *) logic e0, e1, e2, e3, wk_early;
-      (* dont_touch = "true" *) logic m0, m1, m2, wk_mid;
-      (* dont_touch = "true" *) logic wk_l2, wk_non_alu;
-      logic wk_alu_lo_n, wk_alu_hi_n, busy_hold_pre;
+      // Wave 12 P1-6: keep only inverting arrival-isolation roots (early/mid vs LSU L2 vs late FAST ALU)
+      // so DC freely packs leaf wki_d0&wki_d12 reductions into AOI/OAI/NAND/NOR trees (-3,168 dont_touch nets).
+      logic e0, e1, e2, e3, wk_early;
+      logic m0, m1, m2, wk_mid;
+      (* dont_touch = "true" *) logic wk_em_n;
+      (* dont_touch = "true" *) logic busy_hold_pre;
+      logic wk_l2_n, wk_alu_lo_n, wk_alu_hi_n;
 
       assign e0 = (wk_hit[4]  | wk_hit[5])  | (wk_hit[19] | wk_hit[20]);
       assign e1 = (wk_hit[13] | wk_hit[14]) | (wk_hit[15] | wk_hit[16]);
@@ -132,13 +134,13 @@ module dispatch_busy_table
       assign m2 =  wk_hit[23] | wk_hit[24];
       assign wk_mid = (m0 | m1) | m2;
 
-      assign wk_l2      = (wk_hit[29] | wk_hit[30]) | (wk_hit[31] | wk_hit[32]);
-      assign wk_non_alu = (wk_early | wk_mid) | wk_l2;
+      assign wk_em_n = ~(wk_early | wk_mid);
+      assign wk_l2_n = ~((wk_hit[29] | wk_hit[30]) | (wk_hit[31] | wk_hit[32]));
 
       // Late FAST ALU channels [7..12] enter directly via 3-input NORs into final hold AND3
       assign wk_alu_lo_n   = ~(wk_hit[7]  | wk_hit[8]  | wk_hit[9]);
       assign wk_alu_hi_n   = ~(wk_hit[10] | wk_hit[11] | wk_hit[12]);
-      assign busy_hold_pre = (busy_int_q[p] | cancel_int[p]) & ~wk_non_alu;
+      assign busy_hold_pre = (busy_int_q[p] | cancel_int[p]) & wk_em_n & wk_l2_n;
       assign busy_int_d[p] = dest_set_int[p] | (busy_hold_pre & wk_alu_lo_n & wk_alu_hi_n);
     end else begin : g_wk_int_gen
       assign busy_int_d[p] = dest_set_int[p] | ((busy_int_q[p] | cancel_int[p]) & ~(|wk_hit));
@@ -226,9 +228,10 @@ module dispatch_busy_table
     // W8-D: Balanced 4-ary arrival-grouped OR tree for FP (NUM_WAKE_FP=26):
     //   [0..3] PRF LD, [4..11] FPW, [12..15] LSU L1, [16..19] LSU L3, [20..23] LSU L2 (late), [24..25] LSU WBP.
     if ((NUM_WAKE_FP == 26) && (LSU_LOAD_WB_WIDTH == 4) && (FPW_CH == 8) && (LSU_LDU_COUNT == 4)) begin : g_wk_fp26
-      // Fanout-1 balanced 4-ary intermediate nets preserved against DC serial AOI21/OAI21 folding
-      (* dont_touch = "true" *) logic fe0, fe1, fe2, fe3, wk_fp_early;
-      (* dont_touch = "true" *) logic fm0, fm1, wk_fp_mid;
+      // Wave 12 P1-6: single inverting arrival-isolation root separating early/mid from late LSU L2
+      logic fe0, fe1, fe2, fe3, wk_fp_early;
+      logic fm0, fm1, wk_fp_mid;
+      (* dont_touch = "true" *) logic wk_fp_em_n;
       logic wk_fp_l2_n, busy_fp_pre;
 
       assign fe0 = (wk_hit[0]  | wk_hit[1])  | (wk_hit[2]  | wk_hit[3]);
@@ -241,8 +244,9 @@ module dispatch_busy_table
       assign fm1 =  wk_hit[14] | wk_hit[15];
       assign wk_fp_mid = fm0 | fm1;
 
+      assign wk_fp_em_n   = ~(wk_fp_early | wk_fp_mid);
       assign wk_fp_l2_n   = ~((wk_hit[20] | wk_hit[21]) | (wk_hit[22] | wk_hit[23]));
-      assign busy_fp_pre  = (busy_fp_q[p] | cancel_fp[p]) & ~(wk_fp_early | wk_fp_mid);
+      assign busy_fp_pre  = (busy_fp_q[p] | cancel_fp[p]) & wk_fp_em_n;
       assign busy_fp_d[p] = dest_set_fp[p] | (busy_fp_pre & wk_fp_l2_n);
     end else begin : g_wk_fp_gen
       assign busy_fp_d[p] = dest_set_fp[p] | ((busy_fp_q[p] | cancel_fp[p]) & ~(|wk_hit));

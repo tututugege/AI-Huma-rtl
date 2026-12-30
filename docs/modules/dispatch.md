@@ -3,11 +3,18 @@ module: dispatch
 area: backend
 rtl: rtl/backend/dispatch
 model: trace-model back-end/Dispatch.cpp、back-end/include/Dispatch.h（调度单元 `back.dis`，类 `Dispatch`，阶段 `comb_alloc`、`comb_dispatch`）
-status: 整核周期与模型逐个相等（EXP-077：向 LSU 透传 9-bit `dis2lsu_stq_mdp[DECODE_WIDTH]`；`fm_gate` 78/78 + `XINIT_UNIQUE` 78/78 + `soc_gate` 11/11 + Linux 26/26 窗 100% 全等）
-depth: 12nm 商用工艺 9T (worst-case 角, `0.50ns`) Tier 1：`dispatch` WNS `−0.72 ns` / `35` 级 / `26,165 µm²` / `2,296` FF（`PT_LINK_STATUS=1`）
+status: 整核周期与模型逐个相等（Wave 12 Track 1A P1-6：`dispatch_busy_table` 反相根 `dont_touch` 精简 + `dispatch_src_busy` 静态参数断言；`lint.sh` 42 目录+`lint_chip`+`lint_soc` 0 告警，`fm_gate` 92/92 0 周期差）
+depth: 12nm 商用工艺 9T（`0.667 ns`, `ULVT=0`, `--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`）4C Tier 2c DC A/B vs `355e64c`：CPL `0.72 → 0.70 ns`（`−20 ps`）、WNS `−0.1203 → −0.1101 ns`（`+10.2 ps`）、Area `25,493.51 → 25,427.78 µm²`（`−65.73 µm² / −0.26%`）、Leaf `97,012 → 96,526`（`−486`）、DRC `0/0`
 ---
 
 # dispatch 设计文档
+
+> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P1-6：`dispatch_busy_table` 反相到达时间隔离根精简 `−3,168` `dont_touch` 线网 + `dispatch_src_busy` 静态参数断言，严格 0-cycle）**：
+> - `dispatch_busy_table.sv`：`g_wk_int35` 移除叶/中间正相 `e0..e3`/`wk_early`/`m0..m2`/`wk_mid`/`wk_l2`/`wk_non_alu` 上的冗余 `dont_touch`，仅保留 2 处反相到达隔离根 `wk_em_n = ~(wk_early | wk_mid)` 与 `busy_hold_pre = (busy_int_q[p] | cancel_int[p]) & wk_em_n & wk_l2_n`；`g_wk_fp26` 仅保留单处反相根 `wk_fp_em_n = ~(wk_fp_early | wk_fp_mid)`，全模块净减 `3,168` 条叶级 `dont_touch` 线网，允许 DC 自由将 `wki_d0 & wki_d12` 折叠为反相 `AOI`/`OAI`/`NAND`/`NOR` 树同时严格维持 FAST ALU / LSU L2 到达时间隔离；
+> - `dispatch_src_busy.sv`：补齐 `ifndef SYNTHESIS` `g_cfg_chk` 静态参数断言（校验 `PRF_NUM==256`、`FP_TAG_BASE==256`、`PRF_IDX_WIDTH==9`、`FPRF_NUM<=192`）；
+> - **12nm 商用工艺 9T PPA A/B（`clk=0.667 ns`, `ULVT=0`, 对比 `355e64c`）**：
+>   - **Tier 1 Yosys+PT**：CPL `1.05 → 1.05 ns`、WNS `−0.47 → −0.47 ns`、Area `28,261.72 → 28,240.05 µm²`（`−21.67 µm²`）、Seq `4,463 → 4,463`；
+>   - **4C Tier 2c DC（`--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`, DRC `0/0`）**：CPL **`0.72 → 0.70 ns`（`−20 ps`）**、WNS **`−0.1203 → −0.1101 ns`（`+10.2 ps`）**、R2R `0.72 → 0.70 ns`、Area **`25,493.51 → 25,427.78 µm²`（`−65.73 µm² / −0.26%`）**、Leaf `97,012 → 96,526`（`−486`）、Seq `4,425 → 4,424`（0 回归）。
 
 > **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：`INT_WB_IQ_MODE=1` `2+2` 写 Bank 半绑定分派转向）**：
 > - `dispatch_core.sv` 对非零整数写回目的指令（`dest_en && !dest_fp && dest_preg != 0`）的 `K_INT`/`K_BR` uop 按 `dest_preg[1]` 半绑定派往整数队列：`dest_preg[1] == 0`（Bank 0/1，含 `CSR`/`DIV`）进 `IQ_INT0`（Port 0/1/4），`dest_preg[1] == 1`（Bank 2/3）进 `IQ_INT1`（Port 2/3/5），`UOP_I2F` 维持固定 `IQ_INT1`，无整数目的（如 `BEQ`/`ADD x0`）维持原 `br_tog_q ^ br_par / int_par` 交替转向；

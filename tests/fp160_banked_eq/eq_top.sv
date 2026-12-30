@@ -47,12 +47,40 @@ module eq_top
   logic [PRF_IDX_WIDTH-1:0]         rd_preg        [NRD];
   logic [FW-1:0]                    dut_rd_data    [NRD];
 
+  // Production pre-decoded FP qualifiers (mirrors iss_rr_reg)
+  logic [RD_NBANK-1:0][NRD-1:0] arb_pre_b_req, arb_pre_is_unique;
+  logic [6:0]                   arb_pre_dup_cmp;
+
+  always_comb begin
+    arb_pre_dup_cmp[0] = arb_req_valid[0] && (arb_req_preg[0] == arb_req_preg[1]);
+    arb_pre_dup_cmp[1] = arb_req_valid[0] && (arb_req_preg[0] == arb_req_preg[2]);
+    arb_pre_dup_cmp[2] = arb_req_valid[1] && (arb_req_preg[1] == arb_req_preg[2]);
+    arb_pre_dup_cmp[3] = arb_req_valid[3] && (arb_req_preg[3] == arb_req_preg[4]);
+    arb_pre_dup_cmp[4] = arb_req_valid[3] && (arb_req_preg[3] == arb_req_preg[5]);
+    arb_pre_dup_cmp[5] = arb_req_valid[4] && (arb_req_preg[4] == arb_req_preg[5]);
+    arb_pre_dup_cmp[6] = arb_req_valid[6] && (arb_req_preg[6] == arb_req_preg[7]);
+    for (int b = 0; b < RD_NBANK; b++) begin
+      for (int r = 0; r < NRD; r++) begin
+        arb_pre_b_req[b][r] = arb_req_valid[r] && (arb_req_preg[r][0] == b[0]);
+      end
+      arb_pre_is_unique[b][0] = arb_pre_b_req[b][0];
+      arb_pre_is_unique[b][1] = arb_pre_b_req[b][1] && !arb_pre_dup_cmp[0];
+      arb_pre_is_unique[b][2] = arb_pre_b_req[b][2] && !(arb_pre_dup_cmp[1] | arb_pre_dup_cmp[2]);
+      arb_pre_is_unique[b][3] = arb_pre_b_req[b][3];
+      arb_pre_is_unique[b][4] = arb_pre_b_req[b][4] && !arb_pre_dup_cmp[3];
+      arb_pre_is_unique[b][5] = arb_pre_b_req[b][5] && !(arb_pre_dup_cmp[4] | arb_pre_dup_cmp[5]);
+      arb_pre_is_unique[b][6] = arb_pre_b_req[b][6];
+      arb_pre_is_unique[b][7] = arb_pre_b_req[b][7] && !arb_pre_dup_cmp[6];
+      arb_pre_is_unique[b][8] = arb_pre_b_req[b][8];
+      arb_pre_is_unique[b][9] = arb_pre_b_req[b][9];
+    end
+  end
+
   prf_fp_bank_arb u_arb (
     .req_valid     (arb_req_valid),
-    .dup_req_valid (arb_req_valid),
-    .pre_b_req     ('0),
-    .pre_is_unique ('0),
-    .pre_dup_cmp   ('0),
+    .pre_b_req     (arb_pre_b_req),
+    .pre_is_unique (arb_pre_is_unique),
+    .pre_dup_cmp   (arb_pre_dup_cmp),
     .req_preg      (arb_req_preg),
     .bank_rd_lo    (dut_bank_rd_lo),
     .bank_rd_hi    (dut_bank_rd_hi),

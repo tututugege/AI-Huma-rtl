@@ -1,31 +1,22 @@
-// Ref: back-end/Prf.cpp  class Prf  (reference model commit 2f31e8d)
+// Ref: back-end/Prf.cpp  class Prf  (Wave 12 P0-4/P1-6: Flat 256x64b 4B x 5W INT PRF + parallel 9->4Bx2W FP WB)
 `default_nettype none
 
-// Physical register file: storage, write-back stage, operand read with bypass, FTQ PC read ports, load wake-up.
+// Physical register file: flat 256x64b 4B INT + banked 160x64b FP storage, write-back stage,
+// operand read with bypass, FTQ PC read ports, load wake-up.
 module prf
   import ttg_cfg_pkg::*;
   import fp_pkg::*;
   import isu_pkg::isu_uop_t;
   import exu_ctrl_pkg::xc_inst_t;
   import exu_ctrl_pkg::xc_prf_wb_t;
-  import exu_ctrl_pkg::xc_vio_req_t;
-#(
-  parameter bit USE_SEP_WB_BOX = 1'b0
-) (
+(
   input  logic                          clk,
   input  logic                          rst_n,
   input  logic                          dec_bcast_mispred,
   input  logic [ROB_IDX_WIDTH-1:0]      dec_bcast_redirect_rob_idx,
   input  logic                          dec_bcast_redirect_rob_flag,
   input  logic                          rob_bcast_flush,
-  input  logic                          rob_flush_keep_head,
-  input  logic [ROB_IDX_WIDTH-1:0]      rob_flush_head_idx,
-  input  logic                          rob_flush_head_flag,
-  input  logic [ROB_IDX_WIDTH-1:0]      rob_head_tag_idx,
-  input  logic                          rob_head_tag_flag,
-  input  logic [COMMIT_WIDTH-1:0]       ren2prf_reclaim_valid,
-  input  logic [PRF_IDX_WIDTH-1:0]      ren2prf_reclaim_preg [COMMIT_WIDTH],
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: non-FP skips src3_lsubyp; INT pre-folded into rf_req_valid
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: SVA-only signals (pre-folded in iss_rr_reg)
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_raw_valid,
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_src1_lsubyp,
   input  logic [ISSUE_WIDTH-1:0]        iss2prf_src2_lsubyp,
@@ -40,8 +31,8 @@ module prf
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0] iss2prf_rf_req_valid,
   input  logic [2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:0][PRF_BANK_NUM-1:0] iss2prf_bank_oh,
   input  logic [ALU_NUM-1:0]            iss2prf_pair_eq,
-  input  logic [((LSU_AGU_COUNT > 1) ? (LSU_AGU_COUNT * (LSU_AGU_COUNT - 1) / 2) : 1)-1:0] iss2prf_agu_row_eq,
-  input  logic                          iss2prf_std_eq,
+  input  logic [((LSU_AGU_COUNT > 1) ? (LSU_AGU_COUNT * (LSU_AGU_COUNT - 1) / 2) : 1)-1:0] iss2prf_agu_dup_cmp,
+  input  logic                          iss2prf_std_dup_cmp,
   input  logic [PRF_BANK_NUM-1:0][2*ALU_NUM+LSU_AGU_COUNT+LSU_SDU_COUNT-1:2*ALU_NUM] iss2prf_int_b_uniq,
   input  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0] iss2prf_int_pr_p1,
   input  logic [PRF_BANK_NUM-1:0][ALU_NUM-1:0] iss2prf_int_pr_p2,
@@ -61,13 +52,8 @@ module prf
   input  logic [XLEN_BITS-1:0]          lsu_byp_result    [LSU_LOAD_WB_WIDTH],
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_w,
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_byp_is_h,
-`ifdef VERILATOR
-  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_w = '0,
-  input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_h = '0,
-`else
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_w,
   input  logic [LSU_LOAD_WB_WIDTH-1:0]  lsu_wb_is_h,
-`endif
   input  logic [XLEN_BITS-1:0]          ftq_prf_pc_resp_pc [FTQ_PRF_PC_PORT_NUM],
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_pred_taken,
   input  logic [FTQ_PRF_PC_PORT_NUM-1:0] ftq_prf_pc_resp_is_rvc,
@@ -77,9 +63,6 @@ module prf
   output logic [LSU_LOAD_WB_WIDTH-1:0]  prf_awake_wake_valid,
   output logic [PRF_IDX_WIDTH-1:0]      prf_awake_wake_preg [LSU_LOAD_WB_WIDTH],
   output logic [ISSUE_WIDTH-1:0]        prf2iss_rf_cancel,
-  output logic                          prf2ren_hi_low,
-  output logic [DECODE_WIDTH:1]         prf2ren_hi_ge,
-  output xc_vio_req_t                   prf2rob_hi_ovf_vio,
   output logic [ISSUE_WIDTH-1:0]        prf2exe_valid,
   output xc_inst_t                      prf2exe_uop [ISSUE_WIDTH],
   output logic [CSR_IDX_WIDTH-1:0]      prf2exe_csr_idx
@@ -100,14 +83,14 @@ module prf
   logic [XLEN_BITS-1:0]      exe_result    [WL];
   logic [XLEN_BITS-1:0]      exe_fresult   [WL];
   logic [ROB_IDX_WIDTH-1:0]  exe_rob_idx   [WL];
-  logic [WL-1:0]             wb_wen_q, wb_int_wen_q, wb_is_wide_q;
+  logic [WL-1:0]             wb_wen_q, wb_int_wen_q;
   /* verilator lint_off UNUSEDSIGNAL */   // waiver: only [WB_LD_BASE +: LSU_LOAD_WB_WIDTH] can be loads
   logic [WL-1:0]             wb_is_load_q;
+  logic [ROB_IDX_WIDTH-1:0]  wb_rob_idx_q   [WL];
+  logic [WL-1:0]             wb_rob_flag_q;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [PRF_IDX_WIDTH-1:0]  wb_dest_preg_q [WL];
   logic [XLEN_BITS-1:0]      wb_result_q    [WL];
-  logic [ROB_IDX_WIDTH-1:0]  wb_rob_idx_q   [WL];
-  logic [WL-1:0]             wb_rob_flag_q;
 
   function automatic bit lane_is_fp(int i);
     return i >= IQ_FP_PORT_BASE;
@@ -151,11 +134,11 @@ module prf
   localparam int ROW_HI_N = 1 << ROW_HI_W;
   localparam int BANK_TOT = PRF_BANK_NUM * PRF_BANK_RD_PORTS;
 
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: pre-folded into iss2prf_rf_req_valid (SVA-checked)
+`ifndef SYNTHESIS
   logic [N_INT_RD-1:0]       int_rd_raw_v;
   logic [N_INT_RD-1:0]       int_rd_lsubyp;
   logic [N_INT_RD-1:0]       int_rd_wbbyp;
-  /* verilator lint_on UNUSEDSIGNAL */
+`endif
   logic [N_INT_RD-1:0]       int_rd_en;
   logic [PRF_IDX_WIDTH-1:0]  int_rd_preg    [N_INT_RD];
   logic [INT_W-1:0]          int_rd_preg_lo [N_INT_RD];
@@ -182,7 +165,13 @@ module prf
     m[WL - 1] = 1'b1;
     return m;
   endfunction
+  function automatic logic [WL-1:0] wb_ld_rob_mask();
+    logic [WL-1:0] m = '0;
+    for (int k = 0; k < LSU_LOAD_WB_WIDTH; k++) m[WB_LD_BASE + k] = 1'b1;
+    return m;
+  endfunction
   localparam logic [WL-1:0] WB_INT_RES_MASK = wb_int_res_mask();
+  localparam logic [WL-1:0] WB_LD_ROB_MASK  = wb_ld_rob_mask();
 
   for (genvar l = 0; l < WL; l++) begin : g_wl
     assign exe_valid_vec[l]    = exe2prf[l].valid;
@@ -203,12 +192,14 @@ module prf
   for (genvar i = 0; i < NIP; i++) begin : g_lane
     if (int_rd_need(0, i)) begin : g_own_s1
       localparam int R0 = int_rd_idx(0, i);
+`ifndef SYNTHESIS
       assign int_rd_raw_v[R0]  = iss2prf_raw_valid[i];
+      assign int_rd_lsubyp[R0] = iss2prf_src1_lsubyp[i];
+      assign int_rd_wbbyp[R0]  = iss2prf_src1_wbbyp[i];
+`endif
       assign int_rd_en[R0]     = iss2prf_uop[i].src1_en;
       assign int_rd_preg[R0]   = iss2prf_uop[i].src1_preg;
       assign int_rd_byp[R0]    = iss2prf_src1_byp[i];
-      assign int_rd_lsubyp[R0] = iss2prf_src1_lsubyp[i];
-      assign int_rd_wbbyp[R0]  = iss2prf_src1_wbbyp[i];
       assign src1_rdata[i]     = int_rdata[R0];
       assign lane_src1[i]      = src1_rdata[i];
     end else begin : g_no_s1
@@ -217,13 +208,15 @@ module prf
     end
     if (int_rd_need(1, i)) begin : g_own_s2
       localparam int R1 = int_rd_idx(1, i);
+`ifndef SYNTHESIS
       assign int_rd_raw_v[R1]  = iss2prf_raw_valid[i];
+      assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
+      assign int_rd_wbbyp[R1]  = iss2prf_src2_wbbyp[i];
+`endif
       assign int_rd_en[R1]     = lane_is_std(i) ? (iss2prf_uop[i].src2_en && !iss2prf_uop[i].src2_fp)
                                                 : iss2prf_uop[i].src2_en;
       assign int_rd_preg[R1]   = iss2prf_uop[i].src2_preg;
       assign int_rd_byp[R1]    = iss2prf_src2_byp[i];
-      assign int_rd_lsubyp[R1] = iss2prf_src2_lsubyp[i];
-      assign int_rd_wbbyp[R1]  = iss2prf_src2_wbbyp[i];
       assign src2_rdata[i]     = int_rdata[R1];
     end else begin : g_no_s2
       assign src2_rdata[i]   = '0;
@@ -270,11 +263,11 @@ module prf
     assign int_exu_res[k] = exe2prf[WB_ALU_BASE + k].result;
   end
 
-  // ---- write-back stage (F14b/c + S6a: pre-register wb_is_wide_q & INT rob_idx/flag on WB_INT_RES_MASK) ----
+  // ---- write-back stage (F14b/c + Wave 12 P0-4: HAS_LD_ROB restored to 4 LD lanes, -63 FFs) ----
   prf_wb_pipe #(
     .LANES       (WL),
     .HAS_INT_RES (WB_INT_RES_MASK),
-    .HAS_LD_ROB  (WB_INT_RES_MASK)
+    .HAS_LD_ROB  (WB_LD_ROB_MASK)
   ) u_wb_pipe (
     .clk, .rst_n,
     .flush            (rob_bcast_flush),
@@ -290,30 +283,23 @@ module prf
     .exe_fresult      (exe_fresult),
     .exe_rob_idx      (exe_rob_idx),
     .exe_rob_flag     (exe_rob_flag_vec),
-    .wb_wen_q, .wb_int_wen_q, .wb_is_wide(wb_is_wide_q), .wb_is_load_q, .wb_dest_preg_q,
+    .wb_wen_q, .wb_int_wen_q, .wb_is_load_q, .wb_dest_preg_q,
     .wb_result(wb_result_q), .wb_rob_idx(wb_rob_idx_q), .wb_rob_flag(wb_rob_flag_q)
   );
 
-  // ---- register file + write ports (only INT-writing lanes: ALU + LD + last FP port) ----
+  // ---- register file + write ports (only INT-writing lanes: 6 ALU/BRU + 4 LD + 1 F2I = 11 lanes) ----
   localparam int INT_WL = WB_FP_BASE + 1;
-  logic [INT_WL-1:0]        int_wb_wen, int_wb_is_wide, int_wb_rob_flag;
+  logic [INT_WL-1:0]        int_wb_wen;
   logic [PRF_IDX_WIDTH-1:0] int_wb_dest_preg [INT_WL];
   logic [XLEN_BITS-1:0]     int_wb_result    [INT_WL];
-  logic [ROB_IDX_WIDTH-1:0] int_wb_rob_idx   [INT_WL];
   for (genvar l = 0; l < WB_FP_BASE; l++) begin : g_int_wb_lo
     assign int_wb_wen[l]       = wb_int_wen_q[l];
-    assign int_wb_is_wide[l]   = wb_is_wide_q[l];
     assign int_wb_dest_preg[l] = wb_dest_preg_q[l];
     assign int_wb_result[l]    = wb_result_q[l];
-    assign int_wb_rob_idx[l]   = wb_rob_idx_q[l];
-    assign int_wb_rob_flag[l]  = wb_rob_flag_q[l];
   end
   assign int_wb_wen[WB_FP_BASE]       = wb_int_wen_q[WL - 1];
-  assign int_wb_is_wide[WB_FP_BASE]   = wb_is_wide_q[WL - 1];
   assign int_wb_dest_preg[WB_FP_BASE] = wb_dest_preg_q[WL - 1];
   assign int_wb_result[WB_FP_BASE]    = wb_result_q[WL - 1];
-  assign int_wb_rob_idx[WB_FP_BASE]   = wb_rob_idx_q[WL - 1];
-  assign int_wb_rob_flag[WB_FP_BASE]  = wb_rob_flag_q[WL - 1];
 
   // ---- 4-Bank x 4R/bank INT PRF arbitration, banked read, and bypass ----
   localparam int N_RD_GRP = 4;
@@ -321,7 +307,6 @@ module prf
   logic [N_INT_RD-1:0]                    rf_req_valid, rf_req_ok;
   logic [BANK_TOT*ROW_LO_N-1:0]           bank_rd_lo;
   logic [BANK_TOT*ROW_HI_N-1:0]           bank_rd_hi;
-  logic [BANK_TOT*N_INT_RD-1:0]           bank_rd_grant;
   logic [N_RD_GRP*BANK_TOT*XLEN_BITS-1:0] bank_rd_data;
   logic [XLEN_BITS-1:0]                   bank_rd_flat [N_RD_GRP][BANK_TOT];
   logic [BANK_TOT-1:0]                    rf_rd_sel    [N_INT_RD];
@@ -339,87 +324,45 @@ module prf
                             (int_rd_preg[r] < PRF_IDX_WIDTH'(PRF_NUM));
     end
     assign int_rd_preg_lo[r] = int_rd_preg[r][INT_W-1:0];
-    // W7-C: pure-FF pre-registered qualifier from iss_rr_reg (cuts 6-gate rf_req_valid off u_bank_arb entry)
     assign rf_req_valid[r]   = iss2prf_rf_req_valid[r];
   end
 
-  localparam logic [ALU_NUM-1:0] PRE_PAIR_MASK = {ALU_NUM{1'b1}};
   prf_bank_arb #(
-    .NREQ          (N_INT_RD),
-    .NBANK         (PRF_BANK_NUM),
-    .K             (PRF_BANK_RD_PORTS),
-    .PAIR_N        (2 * ALU_NUM),
-    .AGU_N         (LSU_AGU_COUNT),
-    .PRE_DEC       (1'b1),
-    .PRE_PAIR_MASK (PRE_PAIR_MASK),
-    .PRE_AGU_EQ    (1'b1),
-    .PRE_STD_EQ    (1'b1),
-    .PRE_B_UNIQ    (1'b1)
+    .NREQ   (N_INT_RD),
+    .NBANK  (PRF_BANK_NUM),
+    .K      (PRF_BANK_RD_PORTS),
+    .PAIR_N (2 * ALU_NUM),
+    .AGU_N  (LSU_AGU_COUNT)
   ) u_bank_arb (
-    .req_valid      (rf_req_valid),
-    .req_preg       (int_rd_preg_lo),
-    .req_bank_oh    (iss2prf_bank_oh),
-    .pair_eq        (iss2prf_pair_eq),
-    .pre_agu_row_eq (iss2prf_agu_row_eq),
-    .pre_std_eq     (iss2prf_std_eq),
-    .pre_int_b_uniq (iss2prf_int_b_uniq),
-    .pre_int_pr_p1  (iss2prf_int_pr_p1),
-    .pre_int_pr_p2  (iss2prf_int_pr_p2),
-    .bank_rd_lo     (bank_rd_lo),
-    .bank_rd_hi     (bank_rd_hi),
-    .bank_rd_grant  (bank_rd_grant),
-    .rd_sel         (rf_rd_sel),
-    .req_ok         (rf_req_ok)
+    .req_valid       (rf_req_valid),
+    .req_preg        (int_rd_preg_lo),
+    .req_bank_oh     (iss2prf_bank_oh),
+    .pair_eq         (iss2prf_pair_eq),
+    .pre_agu_dup_cmp (iss2prf_agu_dup_cmp),
+    .pre_std_dup_cmp (iss2prf_std_dup_cmp),
+    .pre_int_b_uniq  (iss2prf_int_b_uniq),
+    .pre_int_pr_p1   (iss2prf_int_pr_p1),
+    .pre_int_pr_p2   (iss2prf_int_pr_p2),
+    .bank_rd_lo      (bank_rd_lo),
+    .bank_rd_hi      (bank_rd_hi),
+    .rd_sel          (rf_rd_sel),
+    .req_ok          (rf_req_ok)
   );
 
-  logic                     hi_ovf_valid;
-  logic [ROB_IDX_WIDTH-1:0] hi_ovf_rob_idx;
-  logic                     hi_ovf_rob_flag;
-  assign prf2rob_hi_ovf_vio = '{
-    valid:    hi_ovf_valid,
-    rob_idx:  hi_ovf_rob_idx,
-    rob_flag: hi_ovf_rob_flag
-  };
-
   prf_regfile #(
-    .LANES        (INT_WL),
-    .NREG         (PRF_NUM),
-    .NBANK        (PRF_BANK_NUM),
-    .BANK_NRD     (PRF_BANK_RD_PORTS),
-    .PRE_IN_RANGE (1'b1),
-    .PRE_HI_SEL   (1'b1),
-    .BANKED_5W    (1'b1),
-    .NREQ         (N_INT_RD),
-    .N_RD_GRP     (N_RD_GRP)
+    .LANES    (INT_WL),
+    .NREG     (PRF_NUM),
+    .NBANK    (PRF_BANK_NUM),
+    .BANK_NRD (PRF_BANK_RD_PORTS),
+    .N_RD_GRP (N_RD_GRP)
   ) u_regfile (
     .clk, .rst_n,
-    .rob_flush_q                (rob_bcast_flush),
-    .rob_flush_keep_head_q      (rob_flush_keep_head),
-    .rob_flush_head_idx_q       (rob_flush_head_idx),
-    .rob_flush_head_flag_q      (rob_flush_head_flag),
-    .rob_head_idx_q             (rob_head_tag_idx),
-    .rob_head_flag_q            (rob_head_tag_flag),
-    .dec_bcast_mispred          (dec_bcast_mispred),
-    .dec_bcast_redirect_rob_idx (dec_bcast_redirect_rob_idx),
-    .dec_bcast_redirect_rob_flag(dec_bcast_redirect_rob_flag),
-    .reclaim_valid              (ren2prf_reclaim_valid),
-    .reclaim_preg               (ren2prf_reclaim_preg),
-    .wb_wen                     (int_wb_wen),
-    .wb_is_wide                 (int_wb_is_wide),
-    .wb_dest_preg               (int_wb_dest_preg),
-    .wb_result                  (int_wb_result),
-    .wb_rob_idx                 (int_wb_rob_idx),
-    .wb_rob_flag                (int_wb_rob_flag),
-    .bank_rd_lo                 (bank_rd_lo),
-    .bank_rd_hi                 (bank_rd_hi),
-    .req_preg                   (int_rd_preg_lo),
-    .bank_rd_grant              (bank_rd_grant),
-    .bank_rd_data               (bank_rd_data),
-    .hi_low_q                   (prf2ren_hi_low),
-    .hi_ge_q                    (prf2ren_hi_ge),
-    .hi_ovf_valid               (hi_ovf_valid),
-    .hi_ovf_rob_idx             (hi_ovf_rob_idx),
-    .hi_ovf_rob_flag            (hi_ovf_rob_flag)
+    .wb_wen       (int_wb_wen),
+    .wb_dest_preg (int_wb_dest_preg),
+    .wb_result    (int_wb_result),
+    .bank_rd_lo   (bank_rd_lo),
+    .bank_rd_hi   (bank_rd_hi),
+    .bank_rd_data (bank_rd_data)
 `ifdef RVFI
 `ifndef SYNTHESIS
     ,
@@ -484,7 +427,7 @@ module prf
     );
   end
 
-  // ---- F/D: FP register file (160x64, 10R dead Port 15 fsrc3 pruned -> 2B x 4R read + 4B x 2W_sh_2fpu write) ----
+  // ---- F/D: FP register file (160x64, 10R -> 2B x 4R read + single-stage 9 -> 4B x 2W write) ----
   localparam int FP_LANES = ISSUE_WIDTH - IQ_FP_PORT_BASE;
   localparam int NRD      = 10;  // 0..2: FP0, 3..5: FP1, 6..7: FP2 (no fsrc3), 8: STD0, 9: STD1
   function automatic int wl_fpu_rank(int l);
@@ -552,6 +495,184 @@ module prf
     assign fp_byp_preg[1 + k] = lsu_byp_dest_preg[k];
     assign fp_byp_fres[1 + k] = fp_load_data(lsu_byp_result[k], lsu_byp_is_w[k], lsu_byp_is_h[k]);
   end
+
+  localparam int NLD     = LSU_LOAD_WB_WIDTH;
+  localparam int NU      = isu_pkg::port_count(isu_pkg::MASK_FPD);
+  localparam int RAW_FPL = NLD + NU;
+
+  // F14a/b: 8-FF ld_box_w/h_q + shared wb_result_q on WB_INT_RES_MASK lanes
+  logic [NLD-1:0]           ld_box_w_q, ld_box_h_q;
+  logic [FW-1:0]            u_fres_val [NU];
+  logic [NU-1:0]            u_w;
+  logic [PRF_IDX_WIDTH-1:0] u_dest     [NU];
+  for (genvar k = 0; k < NLD; k++) begin : g_ldq
+    logic ld_box_w_d, ld_box_h_d;
+    assign ld_box_w_d = lsu_wb_is_w[k] | lsu_wb_is_h[k];
+    assign ld_box_h_d = lsu_wb_is_h[k];
+    always_ff @(posedge clk) begin
+      ld_box_w_q[k] <= !rst_n ? 1'b0 : ld_box_w_d;
+      ld_box_h_q[k] <= !rst_n ? 1'b0 : ld_box_h_d;
+    end
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n && exe2prf[WB_LD_BASE + k].valid && exe2prf[WB_LD_BASE + k].dest_en) begin
+      assert (exe2prf[WB_LD_BASE + k].fresult ==
+              {ld_box_w_d ? 32'hFFFF_FFFF : exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32],
+               ld_box_h_d ? 16'hFFFF      : exe2prf[WB_LD_BASE + k].result[31:16],
+               exe2prf[WB_LD_BASE + k].result[15:0]})
+        else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h is_w=%0b is_h=%0b",
+                    k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult,
+                    lsu_wb_is_w[k], lsu_wb_is_h[k]);
+    end
+`endif
+  end
+  for (genvar l = 0; l < WL; l++) begin : g_u
+    if (wl_fpu(l)) begin : g_is
+      localparam int K = wl_fpu_rank(l);
+      if (WB_INT_RES_MASK[l]) begin : g_share_res
+        assign u_fres_val[K] = wb_result_q[l];
+      end else begin : g_ded_fres
+        logic [FW-1:0] fres_q;
+        always_ff @(posedge clk) fres_q <= !rst_n ? '0 : exe2prf[l].fresult;
+        assign u_fres_val[K] = fres_q;
+      end
+      assign u_w[K]    = wb_wen_q[l] && (wb_dest_preg_q[l] >= PRF_IDX_WIDTH'(FP_TAG_BASE));
+      assign u_dest[K] = wb_dest_preg_q[l];
+    end
+  end
+
+  // ---- Wave 12 P1-6: single-stage parallel LSB+MSB FP write compaction (9 raw lanes -> 4B x 2W) ----
+  // Eliminates double-cascaded FPU first_set -> 5:1 mux -> bank ttg_pick_k -> 6:1 mux (~6-8 lv saved!).
+  localparam int FP_W        = $clog2(FPRF_NUM);
+  localparam int FP_WR_BK_W  = $clog2(FPRF_WR_BANK_NUM);
+  localparam int FP_WR_ROW_W = FP_W - FP_WR_BK_W;
+  localparam int FP_WR_TOT   = FPRF_WR_BANK_NUM * FPRF_WR_BANK_PORTS;
+
+  logic [RAW_FPL-1:0]       raw_fp_wen;
+  logic [PRF_IDX_WIDTH-1:0] raw_fp_dest [RAW_FPL];
+  logic [FP_WR_ROW_W-1:0]   raw_fp_row  [RAW_FPL];
+  logic [FW-1:0]            raw_fp_fres [RAW_FPL];
+  for (genvar k = 0; k < NLD; k++) begin : g_raw_ld
+    assign raw_fp_dest[k] = wb_dest_preg_q[WB_LD_BASE + k];
+    assign raw_fp_wen[k]  = wb_wen_q[WB_LD_BASE + k] &&
+                            (raw_fp_dest[k] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
+                            (raw_fp_dest[k] < PRF_IDX_WIDTH'(TAG_NUM));
+    assign raw_fp_row[k]  = raw_fp_dest[k][FP_WR_BK_W +: FP_WR_ROW_W];
+    assign raw_fp_fres[k] = {ld_box_w_q[k] ? 32'hFFFF_FFFF : wb_result_q[WB_LD_BASE + k][XLEN_BITS-1:32],
+                             ld_box_h_q[k] ? 16'hFFFF      : wb_result_q[WB_LD_BASE + k][31:16],
+                             wb_result_q[WB_LD_BASE + k][15:0]};
+  end
+  for (genvar k = 0; k < NU; k++) begin : g_raw_fpu
+    assign raw_fp_dest[NLD + k] = u_dest[k];
+    assign raw_fp_wen[NLD + k]  = u_w[k] && (u_dest[k] < PRF_IDX_WIDTH'(TAG_NUM));
+    assign raw_fp_row[NLD + k]  = u_dest[k][FP_WR_BK_W +: FP_WR_ROW_W];
+    assign raw_fp_fres[NLD + k] = u_fres_val[k];
+  end
+
+  logic [FP_WR_TOT-1:0]   fp_wr_wen;
+  logic [FP_WR_ROW_W-1:0] fp_wr_row  [FP_WR_TOT];
+  logic [FW-1:0]          fp_wr_data [FP_WR_TOT];
+  for (genvar b = 0; b < FPRF_WR_BANK_NUM; b++) begin : g_fp_wb_bank
+    logic [RAW_FPL-1:0] bank_req, bank_req_rev, lsb_oh, msb_rev, msb_oh;
+    logic [RAW_FPL-1:0] pick_oh [2];
+    logic               lsb_v, msb_v;
+    logic [1:0]         pick_v;
+    for (genvar k = 0; k < RAW_FPL; k++) begin : g_breq
+      assign bank_req[k]     = raw_fp_wen[k] && (raw_fp_dest[k][FP_WR_BK_W-1:0] == FP_WR_BK_W'(b));
+      assign bank_req_rev[k] = bank_req[RAW_FPL - 1 - k];
+      assign msb_oh[k]       = msb_rev[RAW_FPL - 1 - k];
+    end
+    ttg_first_set #(.N(RAW_FPL)) u_wb_lsb (.req(bank_req),     .onehot(lsb_oh),  .any(lsb_v));
+    ttg_first_set #(.N(RAW_FPL)) u_wb_msb (.req(bank_req_rev), .onehot(msb_rev), .any(msb_v));
+    assign pick_oh[0] = lsb_oh;
+    assign pick_oh[1] = msb_oh & ~lsb_oh;
+    assign pick_v[0]  = lsb_v & msb_v;
+    assign pick_v[1]  = |(bank_req & ~lsb_oh);
+
+    for (genvar j = 0; j < FPRF_WR_BANK_PORTS; j++) begin : g_wport
+      localparam int BK = b * FPRF_WR_BANK_PORTS + j;
+      assign fp_wr_wen[BK] = pick_v[j];
+      ttg_onehot_mux #(.N(RAW_FPL), .W(FP_WR_ROW_W)) u_wrow (
+        .sel(pick_oh[j]), .data(raw_fp_row), .out(fp_wr_row[BK])
+      );
+      ttg_onehot_mux #(.N(RAW_FPL), .W(FW)) u_wdata (
+        .sel(pick_oh[j]), .data(raw_fp_fres), .out(fp_wr_data[BK])
+      );
+    end
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n) begin
+      assert ($countones(bank_req) <= FPRF_WR_BANK_PORTS)
+        else $error("[prf] EXP-121 FP write bank %0d overflow: %0d writes > %0d (bank_req=%b)",
+                    b, $countones(bank_req), FPRF_WR_BANK_PORTS, bank_req);
+    end
+`endif
+  end
+
+`ifndef SYNTHESIS
+  // Lightweight control-only FPU compaction mirror for sva_prf bind (0 synthesis cost)
+  localparam int NC  = (isu_pkg::FP_WB_PORTS > NU) ? NU : isu_pkg::FP_WB_PORTS;
+  localparam int FPL = NLD + NC;
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: bound hierarchically by sva_prf
+  logic [FPL-1:0]           fw_wen;
+  logic [PRF_IDX_WIDTH-1:0] fw_dest [FPL];
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [NU-1:0]            u_left  [NC+1];
+  for (genvar k = 0; k < NLD; k++) begin : g_sva_ldw
+    assign fw_wen[k]  = wb_wen_q[WB_LD_BASE + k];
+    assign fw_dest[k] = wb_dest_preg_q[WB_LD_BASE + k];
+  end
+  assign u_left[0] = u_w;
+  for (genvar j = 0; j < NC; j++) begin : g_sva_cw
+    logic [NU-1:0] sel;
+    ttg_first_set #(.N(NU)) u_pick (.req(u_left[j]), .onehot(sel), .any(fw_wen[NLD + j]));
+    assign u_left[j+1] = u_left[j] & ~sel;
+    ttg_onehot_mux #(.N(NU), .W(PRF_IDX_WIDTH)) u_md (.sel(sel), .data(u_dest), .out(fw_dest[NLD + j]));
+  end
+  logic unused_u_left;
+  assign unused_u_left = |u_left[NC];
+`endif
+
+  // ---- RR-stage 10R -> 2B x 4R FP PRF bank arbitration (100% pure-FF t=0 launch from iss_rr_reg!) ----
+  localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
+  localparam int FP_RD_LO_N = 8;
+  localparam int FP_RD_HI_N = ((FPRF_NUM / FPRF_RD_BANK_NUM) + FP_RD_LO_N - 1) / FP_RD_LO_N;
+
+  logic [NRD-1:0]                  fp_rf_req_valid;
+  logic [FP_W-1:0]                 fp_rd_preg_lo [NRD];
+  logic [FP_RD_TOT*FP_RD_LO_N-1:0] fp_bank_rd_lo;
+  logic [FP_RD_TOT*FP_RD_HI_N-1:0] fp_bank_rd_hi;
+  logic [FP_RD_TOT-1:0]            fp_rd_sel [NRD];
+  /* verilator lint_off UNUSEDSIGNAL */   // waiver: fp_req_ok[3:0] are const 1 (K=4)
+  logic [NRD-1:0]                  fp_req_ok;
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  assign fp_rf_req_valid = iss2prf_fp_rf_req_valid;
+  for (genvar r = 0; r < NRD; r++) begin : g_fp_preg_lo
+    assign fp_rd_preg_lo[r] = fp_rd_preg[r][FP_W-1:0];
+  end
+
+  prf_fp_bank_arb #(
+    .NREQ  (NRD),
+    .NBANK (FPRF_RD_BANK_NUM),
+    .K     (FPRF_RD_BANK_PORTS),
+    .FP_N  (FPRF_NUM)
+  ) u_fp_bank_arb (
+    .req_valid     (fp_rf_req_valid),
+    .pre_b_req     (iss2prf_fp_b_valid),
+    .pre_is_unique (iss2prf_fp_b_uniq),
+    .pre_dup_cmp   (iss2prf_fp_dup_cmp),
+    .req_preg      (fp_rd_preg_lo),
+    .bank_rd_lo    (fp_bank_rd_lo),
+    .bank_rd_hi    (fp_bank_rd_hi),
+    .rd_sel        (fp_rd_sel),
+    .req_ok        (fp_req_ok)
+  );
+
+  assign fp_rf_cancel[IQ_STD_PORT_BASE + 0] = !fp_req_ok[8];
+  assign fp_rf_cancel[IQ_STD_PORT_BASE + 1] = !fp_req_ok[9];
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 0]  = 1'b0;  // K=4 >= 3: FP0 (r=0..2) never cancels
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 1]  = !fp_req_ok[4] || !fp_req_ok[5];
+  assign fp_rf_cancel[IQ_FP_PORT_BASE + 2]  = !fp_req_ok[6] || !fp_req_ok[7];
+
 `ifndef SYNTHESIS
   int fpu_writes;
   always_comb begin
@@ -562,6 +683,7 @@ module prf
   always_ff @(posedge clk)
     if (rst_n && fpu_writes > isu_pkg::FP_WB_PORTS)
       $warning("[FPWB] %0d FP-unit register writes in one cycle (t=%0t)", fpu_writes, $time);
+
   logic [IQ_FP_PORT_BASE-1:0] lsubyp_hit1_chk, lsubyp_hit2_chk;
   logic [N_INT_RD-1:0]        int_wb_any_chk, int_rd_live_chk, rf_req_ref_chk;
   always_comb begin
@@ -587,218 +709,7 @@ module prf
       if (int_rd_need(1, p)) int_rd_live_chk[int_rd_idx(1, p)] = iss2prf_valid[p];
     end
   end
-  always_ff @(posedge clk) if (rst_n) begin
-    for (int k = 0; k < ALU_NUM; k++) begin
-      if (PRE_PAIR_MASK[k] && rf_req_valid[2*k] && rf_req_valid[2*k + 1]) begin
-        assert (iss2prf_pair_eq[k] == (int_rd_preg_lo[2*k] == int_rd_preg_lo[2*k + 1]))
-          else $error("prf: W7-C pre-reg pair_eq[%0d]=%0b mismatch", k, iss2prf_pair_eq[k]);
-      end
-    end
-    for (int i = IQ_STD_PORT_BASE; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++)
-      if (iss2prf_valid[i] && (iss2prf_uop[i].is_atomic || iss2prf_uop[i].src1_en))
-        $error("prf: STD port %0d issued AMO or src1_en uop", i);
-    for (int l = WB_FP_BASE; l < WL - 1; l++)
-      if (wb_wen_q[l] && wb_dest_preg_q[l] < PRF_IDX_WIDTH'(FP_TAG_BASE))
-        $error("prf: FP lane %0d wrote INT preg %0d", l, wb_dest_preg_q[l]);
-    for (int r = 0; r < N_INT_RD; r++) begin
-      assert (iss2prf_rf_req_valid[r] == rf_req_ref_chk[r])
-        else $error("prf: W7-C pre-reg rf_req_valid[%0d]=%0b != ref=%0b",
-                    r, iss2prf_rf_req_valid[r], rf_req_ref_chk[r]);
-      if (rf_req_ref_chk[r]) begin
-        assert (iss2prf_bank_oh[r] == (PRF_BANK_NUM'(1) << int_rd_preg_lo[r][BANK_W-1:0]))
-          else $error("prf: W7-C pre-reg bank_oh[%0d]=%b != preg bank %0d",
-                      r, iss2prf_bank_oh[r], int_rd_preg_lo[r][BANK_W-1:0]);
-      end
-      assert ($onehot0(rf_rd_sel[r]))
-        else $error("prf: non-onehot0 rf_rd_sel on req %0d: %b", r, rf_rd_sel[r]);
-      if (int_rd_live_chk[r] && int_rd_en[r] && (int_rd_preg[r] != '0) &&
-          (int_rd_preg[r] < PRF_IDX_WIDTH'(PRF_NUM)) && !(|int_rd_byp[r]) && !int_rd_lsubyp[r]) begin
-        assert (int_rd_wbbyp[r] == int_wb_any_chk[r])
-          else $error("prf: req %0d wbbyp=%0b != wb_hit=%0b (preg=%0d wb_hits=%b)",
-                      r, int_rd_wbbyp[r], int_wb_any_chk[r], int_rd_preg[r], int_wb_hits[r]);
-      end
-    end
-    for (int p = 0; p < IQ_FP_PORT_BASE; p++) begin
-      if (iss2prf_valid[p]) begin
-        if (iss2prf_uop[p].src1_en && (iss2prf_uop[p].src1_preg != '0) &&
-            (iss2prf_uop[p].src1_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
-            iss2prf_src1_lsubyp[p] && !(|iss2prf_src1_byp[p])) begin
-          assert (lsubyp_hit1_chk[p])
-            else $error("prf: port %0d src1_lsubyp set without lsu_byp hit (preg=%0d)", p, iss2prf_uop[p].src1_preg);
-        end
-        if (!lane_is_agu(p) && iss2prf_uop[p].src2_en && (iss2prf_uop[p].src2_preg != '0) &&
-            (iss2prf_uop[p].src2_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
-            iss2prf_src2_lsubyp[p] && !(|iss2prf_src2_byp[p])) begin
-          assert (lsubyp_hit2_chk[p])
-            else $error("prf: port %0d src2_lsubyp set without lsu_byp hit (preg=%0d)", p, iss2prf_uop[p].src2_preg);
-        end
-      end
-    end
-  end
-`endif
-  localparam int NLD = LSU_LOAD_WB_WIDTH;
-  localparam int NU  = isu_pkg::port_count(isu_pkg::MASK_FPD);
-  localparam int NC  = (isu_pkg::FP_WB_PORTS > NU) ? NU : isu_pkg::FP_WB_PORTS;
-  localparam int FPL = NLD + NC;
-  // F14a: replace 256-FF ld_fres_q[4] with 8-FF ld_box_w_q/ld_box_h_q + upper NaN-box mux off wb_result_q[WB_LD_BASE+k]
-  // F14b: lanes 2,3,12 (WB_INT_RES_MASK[l]==1) share wb_result_q[l] instead of duplicating u_fres_q[K]
-  logic [NLD-1:0]           ld_box_w_q, ld_box_h_q;
-  logic [FW-1:0]            u_fres_val [NU];
-  logic [NU-1:0]            u_w;
-  logic [PRF_IDX_WIDTH-1:0] u_dest     [NU];
-  if (!USE_SEP_WB_BOX) begin : g_unused_wb_box
-    logic unused_wbb;
-    assign unused_wbb = (^lsu_wb_is_w) ^ (^lsu_wb_is_h);
-  end
-  for (genvar k = 0; k < NLD; k++) begin : g_ldq
-    logic ld_box_w_d, ld_box_h_d;
-    // W10-T3 (#21) + Fast Track 3: separate post-lp_wb NaN-box flags for WB-stage FFs (covers WBP FP loads)
-    assign ld_box_w_d = USE_SEP_WB_BOX ? (lsu_wb_is_w[k] | lsu_wb_is_h[k]) : (lsu_byp_is_w[k] | lsu_byp_is_h[k]);
-    assign ld_box_h_d = USE_SEP_WB_BOX ? lsu_wb_is_h[k] : lsu_byp_is_h[k];
-    always_ff @(posedge clk) begin
-      ld_box_w_q[k] <= !rst_n ? 1'b0 : ld_box_w_d;
-      ld_box_h_q[k] <= !rst_n ? 1'b0 : ld_box_h_d;
-    end
-`ifndef SYNTHESIS
-    always_ff @(posedge clk) if (rst_n && exe2prf[WB_LD_BASE + k].valid && exe2prf[WB_LD_BASE + k].dest_en) begin
-      assert (exe2prf[WB_LD_BASE + k].fresult ==
-              {ld_box_w_d ? 32'hFFFF_FFFF : exe2prf[WB_LD_BASE + k].result[XLEN_BITS-1:32],
-               ld_box_h_d ? 16'hFFFF      : exe2prf[WB_LD_BASE + k].result[31:16],
-               exe2prf[WB_LD_BASE + k].result[15:0]})
-        else $error("[prf] F14a load lane %0d fresult mismatch res=%h fres=%h is_w=%0b is_h=%0b",
-                    k, exe2prf[WB_LD_BASE + k].result, exe2prf[WB_LD_BASE + k].fresult,
-                    USE_SEP_WB_BOX ? lsu_wb_is_w[k] : lsu_byp_is_w[k],
-                    USE_SEP_WB_BOX ? lsu_wb_is_h[k] : lsu_byp_is_h[k]);
-    end
-`endif
-  end
-  for (genvar l = 0; l < WL; l++) begin : g_u
-    if (wl_fpu(l)) begin : g_is
-      localparam int K = wl_fpu_rank(l);
-      if (WB_INT_RES_MASK[l]) begin : g_share_res
-        assign u_fres_val[K] = wb_result_q[l];
-      end else begin : g_ded_fres
-        logic [FW-1:0] fres_q;
-        always_ff @(posedge clk) fres_q <= !rst_n ? '0 : exe2prf[l].fresult;
-        assign u_fres_val[K] = fres_q;
-      end
-      assign u_w[K]    = wb_wen_q[l] && (wb_dest_preg_q[l] >= PRF_IDX_WIDTH'(FP_TAG_BASE));
-      assign u_dest[K] = wb_dest_preg_q[l];
-    end
-  end
-  logic [FPL-1:0]           fw_wen;
-  logic [PRF_IDX_WIDTH-1:0] fw_dest [FPL];
-  logic [FW-1:0]            fw_fres [FPL];
-  for (genvar k = 0; k < NLD; k++) begin : g_ldw
-    assign fw_wen[k]  = wb_wen_q[WB_LD_BASE + k];
-    assign fw_dest[k] = wb_dest_preg_q[WB_LD_BASE + k];
-    assign fw_fres[k] = {ld_box_w_q[k] ? 32'hFFFF_FFFF : wb_result_q[WB_LD_BASE + k][XLEN_BITS-1:32],
-                         ld_box_h_q[k] ? 16'hFFFF      : wb_result_q[WB_LD_BASE + k][31:16],
-                         wb_result_q[WB_LD_BASE + k][15:0]};
-  end
-  logic [NU-1:0] u_left [NC+1];
-  assign u_left[0] = u_w;
-  for (genvar j = 0; j < NC; j++) begin : g_cw
-    logic [NU-1:0] sel;
-    ttg_first_set #(.N(NU)) u_pick (.req(u_left[j]), .onehot(sel), .any(fw_wen[NLD + j]));
-    assign u_left[j+1] = u_left[j] & ~sel;
-    ttg_onehot_mux #(.N(NU), .W(PRF_IDX_WIDTH)) u_md (.sel(sel), .data(u_dest), .out(fw_dest[NLD + j]));
-    ttg_onehot_mux #(.N(NU), .W(FW)) u_mf (.sel(sel), .data(u_fres_val), .out(fw_fres[NLD + j]));
-  end
-  logic unused_u_left;
-  assign unused_u_left = |u_left[NC];
 
-  // ---- EXP-121 4-Bank x 2W/bank shared FP write compaction (filter INT loads out first!) ----
-  localparam int FP_W        = $clog2(FPRF_NUM);
-  localparam int FP_WR_BK_W  = $clog2(FPRF_WR_BANK_NUM);
-  localparam int FP_WR_ROW_W = FP_W - FP_WR_BK_W;
-  localparam int FP_WR_TOT   = FPRF_WR_BANK_NUM * FPRF_WR_BANK_PORTS;
-
-  logic [FPL-1:0]         fw_fp_wen;
-  logic [FP_WR_ROW_W-1:0] fw_fp_row [FPL];
-  for (genvar k = 0; k < FPL; k++) begin : g_fw_fp
-    assign fw_fp_wen[k] = fw_wen[k] && (fw_dest[k] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
-                          (fw_dest[k] < PRF_IDX_WIDTH'(TAG_NUM));
-    assign fw_fp_row[k] = fw_dest[k][FP_WR_BK_W +: FP_WR_ROW_W];
-  end
-
-  logic [FP_WR_TOT-1:0]   fp_wr_wen;
-  logic [FP_WR_ROW_W-1:0] fp_wr_row  [FP_WR_TOT];
-  logic [FW-1:0]          fp_wr_data [FP_WR_TOT];
-  for (genvar b = 0; b < FPRF_WR_BANK_NUM; b++) begin : g_fp_wb_bank
-    logic [FPL-1:0] bank_req;
-    logic [FPL-1:0] pick_oh [FPRF_WR_BANK_PORTS];
-    logic [FPRF_WR_BANK_PORTS-1:0] pick_v;
-    for (genvar k = 0; k < FPL; k++) begin : g_breq
-      assign bank_req[k] = fw_fp_wen[k] && (fw_dest[k][FP_WR_BK_W-1:0] == FP_WR_BK_W'(b));
-    end
-    ttg_pick_k #(.N(FPL), .K(FPRF_WR_BANK_PORTS)) u_wb_pick (
-      .req     (bank_req),
-      .pick_oh (pick_oh),
-      .valid   (pick_v)
-    );
-    for (genvar j = 0; j < FPRF_WR_BANK_PORTS; j++) begin : g_wport
-      localparam int BK = b * FPRF_WR_BANK_PORTS + j;
-      assign fp_wr_wen[BK] = pick_v[j];
-      ttg_onehot_mux #(.N(FPL), .W(FP_WR_ROW_W)) u_wrow  (.sel(pick_oh[j]), .data(fw_fp_row), .out(fp_wr_row[BK]));
-      ttg_onehot_mux #(.N(FPL), .W(FW))          u_wdata (.sel(pick_oh[j]), .data(fw_fres),   .out(fp_wr_data[BK]));
-    end
-`ifndef SYNTHESIS
-    always_ff @(posedge clk) if (rst_n) begin
-      assert ($countones(bank_req) <= FPRF_WR_BANK_PORTS)
-        else $error("[prf] EXP-121 FP write bank %0d overflow: %0d writes > %0d (bank_req=%b)",
-                    b, $countones(bank_req), FPRF_WR_BANK_PORTS, bank_req);
-    end
-`endif
-  end
-
-  // ---- RR-stage 10R -> 2B x 4R FP PRF bank arbitration (100% pure-FF t=0 launch from iss_rr_reg!) ----
-  localparam int FP_RD_TOT  = FPRF_RD_BANK_NUM * FPRF_RD_BANK_PORTS;
-  localparam int FP_RD_LO_N = 8;
-  localparam int FP_RD_HI_N = ((FPRF_NUM / FPRF_RD_BANK_NUM) + FP_RD_LO_N - 1) / FP_RD_LO_N;
-
-  logic [NRD-1:0]                                  fp_rf_req_valid;
-  logic [FP_W-1:0]                                 fp_rd_preg_lo [NRD];
-  logic [FP_RD_TOT*FP_RD_LO_N-1:0]                 fp_bank_rd_lo;
-  logic [FP_RD_TOT*FP_RD_HI_N-1:0]                 fp_bank_rd_hi;
-  logic [FP_RD_TOT-1:0]                            fp_rd_sel [NRD];
-  /* verilator lint_off UNUSEDSIGNAL */   // waiver: fp_req_ok[3:0] are const 1 (K=4)
-  logic [NRD-1:0]                                  fp_req_ok;
-  /* verilator lint_on UNUSEDSIGNAL */
-
-  assign fp_rf_req_valid = iss2prf_fp_rf_req_valid;
-  for (genvar r = 0; r < NRD; r++) begin : g_fp_preg_lo
-    assign fp_rd_preg_lo[r] = fp_rd_preg[r][FP_W-1:0];
-  end
-
-  prf_fp_bank_arb #(
-    .NREQ    (NRD),
-    .NBANK   (FPRF_RD_BANK_NUM),
-    .K       (FPRF_RD_BANK_PORTS),
-    .FP_N    (FPRF_NUM),
-    .PRE_DUP (1'b1)
-  ) u_fp_bank_arb (
-    .req_valid     (fp_rf_req_valid),
-    .dup_req_valid ('0),
-    .pre_b_req     (iss2prf_fp_b_valid),
-    .pre_is_unique (iss2prf_fp_b_uniq),
-    .pre_dup_cmp   (iss2prf_fp_dup_cmp),
-    .req_preg      (fp_rd_preg_lo),
-    .bank_rd_lo    (fp_bank_rd_lo),
-    .bank_rd_hi    (fp_bank_rd_hi),
-    .rd_sel        (fp_rd_sel),
-    .req_ok        (fp_req_ok)
-  );
-
-  assign fp_rf_cancel[IQ_STD_PORT_BASE + 0] = !fp_req_ok[8];
-  assign fp_rf_cancel[IQ_STD_PORT_BASE + 1] = !fp_req_ok[9];
-  assign fp_rf_cancel[IQ_FP_PORT_BASE + 0]  = 1'b0;  // K=4 >= 3: FP0 (r=0..2) never cancels
-  assign fp_rf_cancel[IQ_FP_PORT_BASE + 1]  = !fp_req_ok[4] || !fp_req_ok[5];
-  assign fp_rf_cancel[IQ_FP_PORT_BASE + 2]  = !fp_req_ok[6] || !fp_req_ok[7];
-
-`ifndef SYNTHESIS
-  // EXP-121 FP PRF invariants: Port 15 no fsrc3, FP0 never cancels, <=2 FPU / <=4 LD FP writes,
-  // independent RR fp_rf_req_valid & iss2prf_fdiv_byp equivalence oracles against live RR/EX state.
   function automatic logic fp_fdiv_byp_oracle();
     return exe2prf[FDIV_LANE].valid && exe2prf[FDIV_LANE].dest_en &&
            (exe2prf[FDIV_LANE].op == dis_pkg::UOP_FDIV) &&
@@ -854,8 +765,8 @@ module prf
       logic wb_hit_r, fdiv_hit_r, in_fp_r;
       in_fp_r    = (ref_rd_preg[r] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) && (ref_rd_preg[r] < PRF_IDX_WIDTH'(TAG_NUM));
       wb_hit_r   = 1'b0;
-      for (int k = 0; k < FPL; k++) begin
-        if (fw_fp_wen[k] && (fw_dest[k] == ref_rd_preg[r])) wb_hit_r = 1'b1;
+      for (int k = 0; k < RAW_FPL; k++) begin
+        if (raw_fp_wen[k] && (raw_fp_dest[k] == ref_rd_preg[r])) wb_hit_r = 1'b1;
       end
       fdiv_hit_r = fdiv_v && (exe2prf[FDIV_LANE].dest_preg == ref_rd_preg[r]);
       req_ref[r] = ref_raw_v[r] && ref_rd_en[r] && in_fp_r && !wb_hit_r && !ref_lsubyp[r] && !fdiv_hit_r;
@@ -875,14 +786,60 @@ module prf
     end
   end
 
-  always_ff @(posedge clk) if (rst_n) begin : g_fp_sva_chk
+  always_ff @(posedge clk) if (rst_n) begin : g_prf_sva_chk
+    for (int k = 0; k < ALU_NUM; k++) begin
+      if (rf_req_valid[2*k] && rf_req_valid[2*k + 1]) begin
+        assert (iss2prf_pair_eq[k] == (int_rd_preg_lo[2*k] == int_rd_preg_lo[2*k + 1]))
+          else $error("prf: pre-reg pair_eq[%0d]=%0b mismatch", k, iss2prf_pair_eq[k]);
+      end
+    end
+    for (int i = IQ_STD_PORT_BASE; i < IQ_STD_PORT_BASE + LSU_SDU_COUNT; i++)
+      if (iss2prf_valid[i] && (iss2prf_uop[i].is_atomic || iss2prf_uop[i].src1_en))
+        $error("prf: STD port %0d issued AMO or src1_en uop", i);
+    for (int l = WB_FP_BASE; l < WL - 1; l++)
+      if (wb_wen_q[l] && wb_dest_preg_q[l] < PRF_IDX_WIDTH'(FP_TAG_BASE))
+        $error("prf: FP lane %0d wrote INT preg %0d", l, wb_dest_preg_q[l]);
+    for (int r = 0; r < N_INT_RD; r++) begin
+      assert (iss2prf_rf_req_valid[r] == rf_req_ref_chk[r])
+        else $error("prf: pre-reg rf_req_valid[%0d]=%0b != ref=%0b",
+                    r, iss2prf_rf_req_valid[r], rf_req_ref_chk[r]);
+      if (rf_req_ref_chk[r]) begin
+        assert (iss2prf_bank_oh[r] == (PRF_BANK_NUM'(1) << int_rd_preg_lo[r][BANK_W-1:0]))
+          else $error("prf: pre-reg bank_oh[%0d]=%b != preg bank %0d",
+                      r, iss2prf_bank_oh[r], int_rd_preg_lo[r][BANK_W-1:0]);
+      end
+      assert ($onehot0(rf_rd_sel[r]))
+        else $error("prf: non-onehot0 rf_rd_sel on req %0d: %b", r, rf_rd_sel[r]);
+      if (int_rd_live_chk[r] && int_rd_en[r] && (int_rd_preg[r] != '0) &&
+          (int_rd_preg[r] < PRF_IDX_WIDTH'(PRF_NUM)) && !(|int_rd_byp[r]) && !int_rd_lsubyp[r]) begin
+        assert (int_rd_wbbyp[r] == int_wb_any_chk[r])
+          else $error("prf: req %0d wbbyp=%0b != wb_hit=%0b (preg=%0d wb_hits=%b)",
+                      r, int_rd_wbbyp[r], int_wb_any_chk[r], int_rd_preg[r], int_wb_hits[r]);
+      end
+    end
+    for (int p = 0; p < IQ_FP_PORT_BASE; p++) begin
+      if (iss2prf_valid[p]) begin
+        if (iss2prf_uop[p].src1_en && (iss2prf_uop[p].src1_preg != '0) &&
+            (iss2prf_uop[p].src1_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
+            iss2prf_src1_lsubyp[p] && !(|iss2prf_src1_byp[p])) begin
+          assert (lsubyp_hit1_chk[p])
+            else $error("prf: port %0d src1_lsubyp set without lsu_byp hit (preg=%0d)", p, iss2prf_uop[p].src1_preg);
+        end
+        if (!lane_is_agu(p) && iss2prf_uop[p].src2_en && (iss2prf_uop[p].src2_preg != '0) &&
+            (iss2prf_uop[p].src2_preg < PRF_IDX_WIDTH'(PRF_NUM)) &&
+            iss2prf_src2_lsubyp[p] && !(|iss2prf_src2_byp[p])) begin
+          assert (lsubyp_hit2_chk[p])
+            else $error("prf: port %0d src2_lsubyp set without lsu_byp hit (preg=%0d)", p, iss2prf_uop[p].src2_preg);
+        end
+      end
+    end
     assert (!(iss2prf_raw_valid[IQ_FP_PORT_BASE + 2] && iss2prf_uop[IQ_FP_PORT_BASE + 2].src3_en))
       else $error("[prf] Port 15 (FP2 = FDIV|FMISC) asserted src3_en!");
     assert (!fp_rf_cancel[IQ_FP_PORT_BASE])
       else $error("[prf] FP0 (Port 13) must never fail 2B x 4R bank arb!");
     assert (fpu_writes <= FPRF_FPU_WR_PORTS)
       else $error("[prf] fpu_writes=%0d > FPRF_FPU_WR_PORTS=%0d", fpu_writes, FPRF_FPU_WR_PORTS);
-    assert ($countones(fw_fp_wen[NLD-1:0]) <= LSU_LOAD_WB_WIDTH)
+    assert ($countones(raw_fp_wen[NLD-1:0]) <= LSU_LOAD_WB_WIDTH)
       else $error("[prf] ld_fp_writes > LSU_LOAD_WB_WIDTH");
     for (int l = 0; l < WB_LD_BASE; l++) begin
       if (!wl_fpu(l)) begin
@@ -909,17 +866,19 @@ module prf
     end
     for (int a = 1; a < LSU_AGU_COUNT; a++) begin
       for (int m = 0; m < a; m++) begin
-        if (rf_req_valid[2*ALU_NUM + m] && rf_req_valid[2*ALU_NUM + a]) begin
-          assert (iss2prf_agu_row_eq[a * (a - 1) / 2 + m] ==
-                  (int_rd_preg_lo[2*ALU_NUM + m][INT_W-1:BANK_W] == int_rd_preg_lo[2*ALU_NUM + a][INT_W-1:BANK_W]))
-            else $error("[prf] pre-reg agu_row_eq[%0d] mismatch", a * (a - 1) / 2 + m);
+        if (rf_req_valid[2*ALU_NUM + a]) begin
+          assert (iss2prf_agu_dup_cmp[a * (a - 1) / 2 + m] ==
+                  (rf_req_valid[2*ALU_NUM + m] &&
+                   (int_rd_preg_lo[2*ALU_NUM + m] == int_rd_preg_lo[2*ALU_NUM + a])))
+            else $error("[prf] pre-reg agu_dup_cmp[%0d] mismatch", a * (a - 1) / 2 + m);
         end
       end
     end
-    if (rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT] && rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT + 1]) begin
-      assert (iss2prf_std_eq == (int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT] ==
-                                 int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT + 1]))
-        else $error("[prf] pre-reg std_eq mismatch");
+    if (rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT + 1]) begin
+      assert (iss2prf_std_dup_cmp == (rf_req_valid[2*ALU_NUM + LSU_AGU_COUNT] &&
+                                      (int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT] ==
+                                       int_rd_preg_lo[2*ALU_NUM + LSU_AGU_COUNT + 1])))
+        else $error("[prf] pre-reg std_dup_cmp mismatch");
     end
     for (int r = 0; r < NRD; r++) begin
       assert ($onehot0(fp_rd_sel[r]))
@@ -956,8 +915,7 @@ module prf
     .rd_data       (fp_rd_data)
   );
 
-  // ---- FTQ PC read: BRU + PC-ALU lanes (Port 4, Port 5) -> FTQ_PRF_PC_PORT_NUM (= 2) ports; the FTQ reads every
-  // port every cycle (no request valid), a lane uses the answer only when its uop needs the PC ----
+  // ---- FTQ PC read: BRU + PC-ALU lanes (Port 4, Port 5) -> FTQ_PRF_PC_PORT_NUM (= 2) ports ----
   for (genvar p = 0; p < FTQ_PRF_PC_PORT_NUM; p++) begin : g_port
     localparam int LANE = IQ_BR_PORT_BASE + p;
     assign ftq_prf_pc_req_ftq_idx[p]    = iss2prf_uop[LANE].ftq_idx;

@@ -3,11 +3,24 @@ module: prf
 area: backend
 rtl: rtl/backend/prf
 model: 当前 trace-model 里没有对应的调度单元：模型没有寄存器堆（操作数值是 trace 的事实），`Prf.cpp` 已不存在。唯一有对应的时序行为是 back-end/Exu/Exu.cpp 的 `Exu::load_wake` 和 `LoadWake` 写回寄存器（RTL 的 `prf_awake`）；FTQ pc 读口对应 `Exu::seq` 里的 `needs_ftq_pc`
-status: 整核周期与模型逐个相等（`S6a` 混合 `256×40b Lo + 92×24b Hi` INT PRF + `EXP-121` `FPRF=160 (2B×4R / 4B×2W)` + `2026-12-27` `ISS→RR` `u_fp_bank_arb` 0-cycle 修复；`fm_gate` 92/92 PASS 0 周期差，`linux26` 26/26 PASS，`tests/fp_arb_rr_eq` & `s6a_prf_eq` 全绿）
-depth: 20 层 / 1,095,310 cells（12nm 商用工艺 Tier 1, EXP-079 历史基线）；现行 `4B×4R` Rec-F 12nm 商用工艺 Tier 2c DC（`ULVT=0`, `prf_char_clean.tcl`, `CHAR_TCL_MISSES=0`）：0 DRC，面积 `88,619.91 µm²`（`u_regfile` 保留层级，对比 W4-B `108,574.16 µm²`），见第 10 节
+status: 整核周期与模型逐个相等（Wave 12 Track 1A P0-4/P1-6：移除 S6a `hyb92` 回归平铺 `256×64b 4B×4R×5W/bank` INT PRF + 单级并行 `9→4B×2W` FP WB 压缩 + 单生产路径 `prf_bank_arb`/`prf_fp_bank_arb`；`lint.sh` 0 告警，全 PRF 单测+`cec_prf_bank_arb` `PROVED_UNSAT` PASS，`fm_gate` 92/92 0 周期差）
+depth: 12nm 商用工艺 9T（`0.667 ns`, `ULVT=0`, `--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`）4C Tier 2c DC：`prf` 完整收口 1.50 GHz——CPL **`0.57 ns`（`24 lv`）**、WNS **`0.00 ns MET`**、TNS **`0.00 ns`（0 违例）**、R2R **`0.59 ns / 0.00 ns MET`**、Area **`86,088.67 µm²`**（Comb `61,126.51` + Seq `24,962.15`，Leaf `282,724`，Regs `27,573`）、DRC **`0/0`**；对比 `355e64c` `hyb92` 基线（Tier 1：`108,173.65 → 100,500.81 µm²` `−7.09%`，CPL `0.84 → 0.79 ns`，TNS `−5,834 → −4,385 ns` `−24.8%`；Tier 2c 1h33m 仍 `WNS −0.50 ns / TNS −4,973.4 / 90,912.3 µm²`）
 ---
 
 # prf 设计文档
+
+> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-4 + P1-6：移除 S6a `hyb92` 回归平铺 `256×64b 4B×4R×5W/bank` INT PRF + 并行 `9→4B×2W` FP WB 压缩 + 清理双路径与冗余 FF，12nm 4C Tier 2c DC 完整收口 1.50 GHz `WNS 0.00 ns / TNS 0.00 / 86.1k µm² / 0-0 DRC`）**：
+> - **P0-4 移除 S6a `hyb92` 混合窄值池，回归平铺 `256×64b 4B×4R×5W/bank` INT PRF**：
+>   - `prf_regfile.sv`（净减 `~1,800` 行）：彻底删除 `256×40b Lo + 92×24b Hi` 全部 `hi_meta_q` / `loc_free_q` / `sh_free_q` / `hi_ge_q` / `hi_low_q` / `hi_ovf_vio` / `PRE_HI_SEL` / `rob_younger_fast` 状态机与组合墙；直接以 4-Bank × 64 行 × 64b 平铺阵列配合 `5W/bank`（3 路直连 EXU 簇写口 + 2 路并行 LSB+MSB `ttg_first_set` 压缩 `{LSU[6..9], F2I[10]}` 写口，因子化 `8×8` 行预译码）与 `4B×4R` 均衡 `AOI22 → NAND4 → AOI22 → 4×复制 NAND4` 读出树（删除旧 `NAND2+OR2` 尾级，省 2 级 CMOS 门且保留 `N_RD_GRP=4` 扇出隔离）；
+>   - `prf_wb_pipe.sv` + `prf.sv`：删除 11 路 `wb_is_wide` 比较器与触发器，将 `HAS_LD_ROB` 恢复为仅 4 路 Load（`−63` FF），移除 `USE_SEP_WB_BOX` 旧参数及全部 `prf2ren_hi_*` / `ren2prf_reclaim_*` / `prf2rob_hi_ovf_vio` / `rob_flush_keep_head` 端口；
+>   - 同步移除 `trace-model`（`config.h` / `Exu.{h,cpp}` / `Ren.{h,cpp}` / `Rob.{h,cpp}` / `BackTop.cpp` / `SimCpu.cpp` / `IO.h`）全部 `hyb92` 代码（净删 376 行）与 `ttg_cfg_pkg.sv` 6 项 `PRF_LO/HI_*` 常量（`make cfg` 0 diff）；
+> - **P1-6 单生产路径收口 + 并行 FP WB 压缩 + 静态参数断言**：
+>   - `prf.sv`：将 FP 写回压缩重构为单级并行 LSB+MSB `9→4B×2W`（消除原两级串行 `u_left` 压缩链；仅保留 `ifndef SYNTHESIS` 控制影子给 `sva_prf`）；
+>   - `prf_bank_arb.sv` + `prf_fp_bank_arb.sv`：删除所有历史兼容分支，归一为单生产路径（全部由 `iss_rr_reg` 纯 FF `t=0` 驱动），接入 `pre_agu_dup_cmp`/`pre_std_dup_cmp` 消除 10 组 4 路 bank 点积，压缩读字线反相树为 `NOR2+OAI22`，补齐 `g_cfg_chk` 静态参数断言；
+> - **12nm 商用工艺 9T PPA A/B（`clk=0.667 ns`, `ULVT=0`, 对比 `355e64c` `hyb92` 基线）**：
+>   - **Tier 1 Yosys+PT**：CPL **`0.84 → 0.79 ns`（`−50 ps`）**、WNS **`−0.27 → −0.22 ns`（`+50 ps`）**、R2R **`0.84 → 0.78 ns`（`−60 ps`, slack `−0.26 → −0.19 ns`）**、TNS **`−5,834.00 → −4,385.12 ns`（`−24.8%`）**、Total Area **`108,173.65 → 100,500.81 µm²`（`−7,672.84 µm² / −7.09%`）**、Comb Area **`84,999.51 → 76,201.27 µm²`（`−10.35%`）**、Leaf **`377,134 → 345,256`（`−31,878 / −8.45%`）**；
+>   - **4C Tier 2c DC（`--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`）**：`prf` 新版 **`CPL 0.57 ns (24 lv)` / `WNS 0.00 ns MET` / `TNS 0.00 ns` / `R2R 0.59 ns (0.00 ns MET)` / `Cell Area 86,088.67 µm²`（Comb `61,126.51` + Seq `24,962.15`, Leaf `282,724`, Regs `27,573`） / `DRC 0/0`**（30–34 lv `hi_ovf_vio`/`REG2REG` 墙彻底清零；`355e64c` 基线于 1h33m 仍在 `WNS −0.50 ns / TNS −4,973.4 / 90,912.3 µm²`）；
+> - **验证**：`lint.sh`（42 目录+`lint_chip`+`lint_soc`，normal & `-DSYNTHESIS`）0 告警、`tests/{fp_arb_rr_eq,fp160_banked_eq,prf_bank_arb,w5b_prf_eq}` 全绿（0 差）、`cec_check.sh --case prf_bank_arb` `PROVED_UNSAT`、8T `core_tb`（`FM+SVA+ASSERT+XINIT`）`fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_t1a.txt`）**。
 
 > **2026-12-29 `rtl/lsu-wcb1c-byp`（Fast Track 3：拆分 `lsu_byp` 与 `lsu_wb_is_{w,h}` 支持 `lp_l3` 直连旁路）**：
 > - `prf.sv` 新增参数 `USE_SEP_WB_BOX`（默认 `0` 兼容既有单测，`back_top.sv` 置 `1`）与 1-bit/口输入 `lsu_wb_is_w` / `lsu_wb_is_h`：在 `USE_SEP_WB_BOX=1` 下，`lsu_byp_{valid,dest_preg,result,is_w,is_h}` 专供 RR 级 `prf_bypass` 与 `prf_fp` 实时旁路（由 `u_lsu` 直出 `lp_l3` 驱动，完全绕开 `lp_wb`），而 WB 级 `ld_box_w_q` / `ld_box_h_q` 触发器改由 `lsu_wb_is_{w,h}`（接 `lsu2exe_wb_uop_is_{w,h}`）驱动以完整覆盖 WBP 浮点 load 写回装箱；对外顶层时序与功能严格等价（SMIC 12nm Tier 1 `lsu_byp_seam → exu_rdata_q`：`42–43 lv / 1.02–1.30 ns → 15 lv / 0.69 ns`；`fm_gate` 92/92 PASS，0 周期差）。

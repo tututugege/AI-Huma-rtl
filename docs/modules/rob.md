@@ -3,11 +3,14 @@ module: rob
 area: backend
 rtl: rtl/backend/rob
 model: trace-model back-end/Rob.cpp、back-end/include/Rob.h（调度单元 `back.rob`，类 `Rob`，阶段 `comb_commit`；`comb_redirect` 在 RTL 里不属于 ROB，见第 7 节）
-status: 整核周期与模型逐个相等（`rtl/w7e-rob`：`doc_lint=0`、`lint.sh` 42 目录+`lint_chip`+`lint_soc` 0 告警、`fm_gate` 82/82 PASS 零周期差、50k 拍四模式含故障注入 `tests/rob_w7e_eq` 0 差异）
+status: 整核周期与模型逐个相等（Wave 12 Track 1A P0-4：随平铺 256×64b INT PRF 移除 `prf2rob_hi_ovf_vio`，`NVIO: 4 → 3`；`lint.sh` 0 告警，`w9_rob_a6_eq` 5/5 PASS，`fm_gate` 92/92 0 周期差）
 depth: Tier 2c (`wave6_core_tile_dc/char/rob_char.tcl`, `CHAR_TCL_MISSES=0`, 4C 标准 `compile_ultra` + 全 DRC, 12nm 商用工艺 9T `0.667 ns`, `ULVT=0`, `mode=real`) WNS `−0.46 → −0.44 ns`（+20 ps，CPL `0.39 → 0.01 ns` 0 级纯透传 `ftq_rob_pc_resp_pc → rob_bcast_pc`）、TNS `−8,234.36 → −4,621.40 ns`（−43.9%, +3,612.96 ns）、DRC `1 → 0`（0 trans / 0 cap）、Area `36,176.65 → 37,668.55 µm²`（+4.12%）；目标 41 级墙双半程均退出 Top-20：Half 1 `rd_onehot_q → rob2dis_stall` `0.39 → 0.33 ns`（13→6 级，slack `−0.46 → −0.40 ns`），Half 2 `dis2rob_dis_fire → uop_q` 核内延迟 **`+0.62 → +0.26 ns`**（24→10 级，**−360 ps**，slack `−0.46 → −0.26 ns`，120 ps 高扇出 `AOI22BBV1` 墙彻底消除），`rob_commit_valid` `0.47 → 0.41 ns`（slack `−0.46 → −0.43 ns`）。
 ---
 
 # rob 设计文档
+
+> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-4：随平铺 256×64b INT PRF 删除 `prf2rob_hi_ovf_vio` 第 4 违例通道）**：
+> - `rob.sv` 删除已废弃的 `prf2rob_hi_ovf_vio` 输入端口与映射，将 `rob_core` 的 `NVIO` 由 `LSU_STA_COUNT + 1 = 4` 恢复为 `LSU_STA_COUNT = 3`（同步裁剪全部 256 槽 `rob_entry` 与 `rob_core` 违例地址译码的第 4 违例通道）；保留 `rob_bcast_head_tag_{idx,flag}` 端口以兼容外部包装；`tests/w9_rob_a6_eq`（5/5 PASS）、`lint.sh` 0 告警、8T `core_tb` `fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_t1a.txt`）**。
 
 > **2026-12-28 `rtl/w10-h-dis-rob`（Wave 10 Hidden-Wall Group C `H5b`：将连续前缀 `dis_fire` 提离 Wave 9 A6 `u_gf_fs` / `u_fd_fs` 与 80-bit 侧车数据通路，严格 0-cycle）**：
 > - `rob_core.sv` 利用 `dispatch` 保证 `dis_fire[7:0]` 恒为连续左对齐前缀（`g_sva_pfx` 逐拍核验）的不变量，将 `u_gf_fs` / `u_fd_fs`（`ttg_first_set`）与 `u_gf_{idx,word}` / `u_fd_{idx,word}`（8:1 `ttg_onehot_mux`）改由无 `dis_fire` 依赖的 `need_gflush_raw` / `need_fpdyn_raw` 驱动，仅在末端以 2 级与或 `gf_any = ready_q && |(gf_oh & dis_fire)` / `fd_any = ready_q && |(fd_oh & dis_fire)` 门控 2 个有效位寄存器 `gflush_v_q` / `fpdyn_v_q`（80-bit `gflush_{idx,word}_q` 与 `fpdyn_{idx,word}_q` 100% 脱离 `dis_fire` 锥，当 `gflush_v_q==0`/`fpdyn_v_q==0` 时数据域不被外部读取）。全端口不变。

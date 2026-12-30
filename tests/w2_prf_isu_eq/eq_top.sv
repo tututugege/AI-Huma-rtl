@@ -38,14 +38,21 @@ module eq_top
   localparam int ROW_LO_N = 1 << ROW_LO_W;
   localparam int ROW_HI_N = 1 << ROW_HI_W;
 
-  logic [NREQ-1:0]             arb_req_valid;
-  logic [INT_W-1:0]            arb_req_preg   [NREQ];
-  logic [NREQ-1:0][NBANK-1:0]  arb_req_bank_oh;
-  logic [PAIR_N/2-1:0]         arb_pair_eq;
-  logic [NBANK*K*ROW_LO_N-1:0] arb_bank_rd_lo;
-  logic [NBANK*K*ROW_HI_N-1:0] arb_bank_rd_hi;
-  logic [NBANK*K-1:0]          arb_rd_sel     [NREQ];
-  logic [NREQ-1:0]             arb_req_ok;
+  localparam int N_AGU_EQ = AGU_N * (AGU_N - 1) / 2;
+
+  logic [NREQ-1:0]                     arb_req_valid;
+  logic [INT_W-1:0]                    arb_req_preg   [NREQ];
+  logic [NREQ-1:0][NBANK-1:0]          arb_req_bank_oh;
+  logic [PAIR_N/2-1:0]                 arb_pair_eq;
+  logic [N_AGU_EQ-1:0]                 arb_agu_dup_cmp;
+  logic                                arb_std_dup_cmp;
+  logic [NBANK-1:0][NREQ-1:PAIR_N]     arb_int_b_uniq;
+  logic [NBANK-1:0][PAIR_N/2-1:0]      arb_int_pr_p1;
+  logic [NBANK-1:0][PAIR_N/2-1:0]      arb_int_pr_p2;
+  logic [NBANK*K*ROW_LO_N-1:0]         arb_bank_rd_lo;
+  logic [NBANK*K*ROW_HI_N-1:0]         arb_bank_rd_hi;
+  logic [NBANK*K-1:0]                  arb_rd_sel     [NREQ];
+  logic [NREQ-1:0]                     arb_req_ok;
 
   always_comb begin
     for (int r = 0; r < NREQ; r++)
@@ -53,22 +60,48 @@ module eq_top
         arb_req_bank_oh[r][b] = (arb_req_preg[r][BANK_W-1:0] == BANK_W'(b));
     for (int k = 0; k < PAIR_N / 2; k++)
       arb_pair_eq[k] = (arb_req_preg[2*k] == arb_req_preg[2*k + 1]);
+    for (int a = 1; a < AGU_N; a++) begin
+      for (int m = 0; m < a; m++) begin
+        arb_agu_dup_cmp[a * (a - 1) / 2 + m] =
+          arb_req_valid[PAIR_N + m] && (arb_req_preg[PAIR_N + m] == arb_req_preg[PAIR_N + a]);
+      end
+    end
+    arb_std_dup_cmp = arb_req_valid[PAIR_N + AGU_N] &&
+                      (arb_req_preg[PAIR_N + AGU_N] == arb_req_preg[PAIR_N + AGU_N + 1]);
+    for (int b = 0; b < NBANK; b++) begin
+      for (int k = 0; k < PAIR_N / 2; k++) begin
+        logic b0, b1;
+        b0 = arb_req_valid[2*k]     & arb_req_bank_oh[2*k][b];
+        b1 = arb_req_valid[2*k + 1] & arb_req_bank_oh[2*k + 1][b];
+        arb_int_pr_p1[b][k] = b0 | b1;
+        arb_int_pr_p2[b][k] = b0 & b1 & ~arb_pair_eq[k];
+      end
+      for (int a = 0; a < AGU_N; a++) begin
+        logic dup_a;
+        dup_a = 1'b0;
+        for (int m = 0; m < a; m++) dup_a |= arb_agu_dup_cmp[a * (a - 1) / 2 + m];
+        arb_int_b_uniq[b][PAIR_N + a] = arb_req_valid[PAIR_N + a] & arb_req_bank_oh[PAIR_N + a][b] & ~dup_a;
+      end
+      arb_int_b_uniq[b][PAIR_N + AGU_N]     = arb_req_valid[PAIR_N + AGU_N] & arb_req_bank_oh[PAIR_N + AGU_N][b];
+      arb_int_b_uniq[b][PAIR_N + AGU_N + 1] = arb_req_valid[PAIR_N + AGU_N + 1] &
+                                              arb_req_bank_oh[PAIR_N + AGU_N + 1][b] & ~arb_std_dup_cmp;
+    end
   end
 
-  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N), .PRE_DEC(1'b1)) u_arb (
-    .req_valid      (arb_req_valid),
-    .req_preg       (arb_req_preg),
-    .req_bank_oh    (arb_req_bank_oh),
-    .pair_eq        (arb_pair_eq),
-    .pre_agu_row_eq ('0),
-    .pre_std_eq     (1'b0),
-    .pre_int_b_uniq ('0),
-    .pre_int_pr_p1  ('0),
-    .pre_int_pr_p2  ('0),
-    .bank_rd_lo     (arb_bank_rd_lo),
-    .bank_rd_hi     (arb_bank_rd_hi),
-    .rd_sel         (arb_rd_sel),
-    .req_ok         (arb_req_ok)
+  prf_bank_arb #(.NREQ(NREQ), .NBANK(NBANK), .K(K), .PAIR_N(PAIR_N), .AGU_N(AGU_N)) u_arb (
+    .req_valid       (arb_req_valid),
+    .req_preg        (arb_req_preg),
+    .req_bank_oh     (arb_req_bank_oh),
+    .pair_eq         (arb_pair_eq),
+    .pre_agu_dup_cmp (arb_agu_dup_cmp),
+    .pre_std_dup_cmp (arb_std_dup_cmp),
+    .pre_int_b_uniq  (arb_int_b_uniq),
+    .pre_int_pr_p1   (arb_int_pr_p1),
+    .pre_int_pr_p2   (arb_int_pr_p2),
+    .bank_rd_lo      (arb_bank_rd_lo),
+    .bank_rd_hi      (arb_bank_rd_hi),
+    .rd_sel          (arb_rd_sel),
+    .req_ok          (arb_req_ok)
   );
 
   function automatic int arb_dup_group(int r);

@@ -3,11 +3,22 @@ module: ren
 area: backend
 rtl: rtl/backend/ren
 model: trace-model back-end/Ren.cpp、back-end/include/Ren.h（调度单元 `back.rename`，类 `Ren`，阶段 `comb_rename`、`comb_fire`）
-status: 整核周期与模型逐个相等（`rtl/ren-0cyc`：纯 0 周期重构已验证，`doc_lint` 0 / `lint` 0 / `ren_0cyc_eq`+故障注入 PASS / `fm_gate` rv64gc 78/78 0 周期差 / Linux 26/26 窗 PT+UP 全等）
-depth: 12nm 商用工艺 1.5 GHz（`0.667 ns`, `ULVT=0`）Tier 2c 局部真 DC（`ren_char.tcl`, `CHAR_TCL_MISSES=0`, 0 DRC）：`WNS -0.65 → -0.57 ns`（+80 ps）/ `CPL 0.58 → 0.49 ns` / `22 → 11` 级 / `TNS -7,217.75 → -5,433.59 ns`（-24.7%）/ `46,251 → 47,572 µm²`（+2.85%）；Tier 2b `--pt-only` `back_top` 全局 PrimeTime CCS：`WNS -0.61 → -0.61 ns`（`-0.6123 → -0.6126 ns`，仅 `-0.3 ps` 外部接缝电容抖动，≤2 ps 门限）/ `CPL 1.22 → 1.22 ns` / `TNS -77,838.99 → -75,254.55 ns`（+2,584.44 ns，-3.3%）/ `u_ren` 内部 reg2reg `-0.5953 → -0.5162 ns`（+79.1 ps），`u_fp/u_fl/head_q → u_rat/spec_q` 彻底消除（`win_tag_q → spec_q = -0.0854 ns`）
+status: 整核周期与模型逐个相等（Wave 12 Track 1A P0-3/P0-4：删除 S6a `hyb92` 端口 + 2-Quad 16-way `ren_bank_alloc_sel` + `ren_inst_pipe` 预译 + `ren_ckpt_ctl` 解耦；`lint.sh` 0 告警，`ren_bank_alloc_eq` 200k×2 + `355e64c` 200k 直接 miter 0 差，`fm_gate` 92/92 0 周期差）
+depth: 12nm 商用工艺 9T（`0.667 ns`, `ULVT=0`, `--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`, 0 DRC）4C Tier 2c DC A/B vs `355e64c`：`ren` Top-1 级数 **`103 → 45 lv`（`−58 lv`）**、CPL **`2.04 → 0.97 ns`（`−1.07 ns`）**、WNS **`−1.46 → −0.38 ns`（`+1.08 ns`）**、TNS **`−12,413.42 → −3,237.45 ns`（`−73.9%`）**、Area `46,249.21 → 47,750.86 µm²`（`+3.25%`）；Tier 1 Yosys+PT：CPL **`4.09 → 1.48 ns`（`−2.61 ns`）**、TNS **`−39,494.53 → −10,875.78 ns`（`−72.5%`）**
 ---
 
 # ren 设计文档
+
+> **2026-12-30 `rtl/w12-t1a-prf-ren`（Wave 12 Track 1A P0-3 + P0-4：2-Quad 16-way `ren_bank_alloc_sel` 消除 103 级波纹墙 + 删除 S6a `hyb92` 节流/回收连线 + `ren_ckpt_ctl` `log_ge_taken` 解耦 + `ren_inst_pipe` 预译码）**：
+> - **P0-4 删除 S6a `hyb92` 节流与回收连线（`ren.sv` + `ren_core.sv`）**：随 INT PRF 回归平铺 `256×64b 4B×5W/bank`，彻底删除 `prf2ren_hi_low`、`prf2ren_hi_ge`、`rob_bcast_hi_ovf_flush`、`ren2prf_reclaim_{valid,preg}` 端口及 `hi_replay_1_q` 抗活锁触发器与 `hi_ge` 节流门控（`ren_core` 直连 `log_prefix_ok` 入 `u_hs`）；同步于 `ren_int_bank_fl.sv` / `ren_log.sv` 补齐 `ifndef SYNTHESIS` `g_cfg_chk` 静态参数断言；
+> - **P0-3 压平 103 级 `ren_bank_alloc_sel.sv` 波纹墙（严格 0-cycle 位等 `v4a_2p2_lsu2` `INT_WB_REN_BAL=2`）**：
+>   1. `ren_inst_pipe.sv` + `ren_core.sv`：在 S1→S2 预译并寄存 `is_csr_div_q[7:0]` 与 `is_ld_alloc_q[7:0]`（+16 FF，与 `is_branch_q` 对称），将 `u_alloc` 入口 `inst_type` 译码压至 0 级纯 FF；
+>   2. `ren_bank_alloc_sel.sv`：以 **2-Quad（`{0..3}` + `{4..7}`）16 路并行前缀推测网络**替代原 8 级串行 `b_rem` 减法链（`103 lv / 2.04 ns`）：每 Quad 内用 1 门 `sel01`/`sel23` 16 路独热选通 + 显式 2 级反相 16:1 独热多路器 + 零 `XNOR2` 起始选择、4 级成对窗口移位 `w0→w2→w4→w6`（彻底删除 `alloc_reg` 上的全部 `ttg_popcount` 与 8:1 窗口多路器）、4 级零 XOR 一热移位计数 `u01→u23→u45→u67` 与 `t=0` 优先级 `rr_alu/rr_ld` 选通；
+>   3. `ren_ckpt_ctl.sv`：将 `log_ge_taken`/`log_empty_taken` 从晚到 `out_valid` 解耦——提前由 `ren_head_tag_q`/`ren_tail_tag_q`/`cmt_n_oh` 计算 `free_cmt` 与 9 份阈值 `log_ge_sub[0..8]`，`out_valid` 仅经单级 9:1 `ttg_onehot_mux`（`out_last_oh`）选通（消除 58 级 `u_ckpt_ctl/log_ge_q` 路径）；
+> - **12nm 商用工艺 9T PPA A/B（`clk=0.667 ns`, `ULVT=0`, 对比 `355e64c`）**：
+>   - **Tier 1 Yosys+PT**：CPL **`4.09 → 1.48 ns`（`−2.61 ns`）**、WNS **`−3.52 → −0.90 ns`（`+2.62 ns`）**、TNS **`−39,494.53 → −10,875.78 ns`（`−72.5%`）**；
+>   - **4C Tier 2c DC（`--gate-clock`, `char_0p667.tcl`, `CHAR_TCL_MISSES=0`, DRC `0/0`）**：Top-1 级数 **`103 → 45 lv`（`−58 lv`，max `105 → 54 lv`）**、CPL **`2.04 → 0.97 ns`（`−1.07 ns`）**、WNS **`−1.4571 → −0.3791 ns`（`+1.078 ns`）**、TNS **`−12,413.42 → −3,237.45 ns`（`−73.9%`）**、Area `46,249.21 → 47,750.86 µm²`（`+3.25%`）；注：纯 0-cycle 位等 `INT_WB_REN_BAL=2`（8 lane 精确逐条 bank 耗尽顺时针回退）的组合深度下界为 ~45 lv / 0.94–0.97 ns（2-Quad + `u_rat`/`u_fl`），进一步压至 `≤22–24 lv` 需在 TM+RTL 架构级解耦 8 lane 串行 bank 耗尽依赖；
+> - **验证**：`lint.sh`（42 目录+`lint_chip`+`lint_soc`）0 告警、`tests/ren_bank_alloc_eq`（4 定向 + 200k 随机 sim & `-DSYNTHESIS`，0 差）、与 `355e64c` 200k 直接 miter（`hi_ge=8'hFF`）0 差、8T `core_tb` `fm_gate` **92/92 PASS（0 周期差 vs `ref_cycles_t1a.txt`）**。
 
 > **2026-12-29 `rtl/int-wbank-2p2`（`v4a_2p2_lsu2`：4-Bank 平衡整数空闲表 `ren_int_bank_fl` + 分流 ALU/LD 轮询分配 `ren_bank_alloc_sel`，`INT_WB_REN_BAL=2, INT_WB_IQ_MODE=1`）**：
 > - 将整数空闲表由单 256 项统一环拆分为 4 份独立 64 项 bank 环 `ren_int_bank_fl.sv`（`b = dest_preg[1:0] ∈ 0..3`，每 bank 仅存 6-bit 高位标签 `preg[7:2]`，初始 56 项 `32+b..252+b`，7-bit 回绕指针 `{wrap, idx[5:0]}`，预寄存 4×8 项读窗与余量）；
