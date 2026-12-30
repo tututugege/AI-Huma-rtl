@@ -54,8 +54,9 @@ module isu
 
 `ifndef SYNTHESIS
   if (IQ_AGU_PORT_BASE != 6 || WAKE_PORTS != ALU_NUM || FAST_WAKE_BASE + FAST_UNITS + FPW_CH != WAKE_NUM ||
-      IQ_DISPATCH_WIDTH != 4 || LSU_AGU_COUNT != 5 || LSU_AGU_SHARED != 2) begin : g_cfg_check
-    $error("isu: config.h layout changed, isu_pkg port tables need updating");
+      IQ_DISPATCH_WIDTH != 4 || LSU_AGU_COUNT != 5 || LSU_AGU_SHARED != 2 ||
+      $clog2(PRF_NUM) != 8 || FAST_UNITS != 6 || MUL_UNITS != 2) begin : g_cfg_check
+    $error("isu: config.h layout changed, isu_pkg port tables / half-binding need updating");
   end
 `endif
 
@@ -87,8 +88,8 @@ module isu
   logic [$clog2(PRF_NUM)-1:0] fast_prev_preg_q   [FAST_UNITS];
   logic [MUL_UNITS-1:0]       mul_prev_valid_q;
   logic [PRF_IDX_WIDTH-1:0]   mul_prev_preg_q    [MUL_UNITS];
-  logic [ALU_NUM-1:0]         slow_exu_valid;
-  logic [$clog2(PRF_NUM)-1:0] slow_exu_preg [ALU_NUM];
+  logic [MUL_UNITS-1:0]       mul_exu_valid;
+  logic [$clog2(PRF_NUM)-1:0] mul_exu_preg [MUL_UNITS];
   logic [PRF_NUM-1:0]         woken_det_int;
   logic [FPRF_NUM-1:0]        woken_det_fp;
 
@@ -177,7 +178,7 @@ module isu
     .fast_cancel_raw(fast_cancel_raw),
     .fast_cancel_valid(fast_cancel_valid), .fast_cancel_preg(fast_cancel_preg),
     .fast_spec_lsu_mask(fast_spec_lsu_mask), .fast_spec_rf_en(fast_spec_rf_en),
-    .slow_exu_valid(slow_exu_valid), .slow_exu_preg(slow_exu_preg),
+    .mul_exu_valid(mul_exu_valid), .mul_exu_preg(mul_exu_preg),
     .woken_det_int(woken_det_int), .woken_det_fp(woken_det_fp));
 
   // ---- Domain-split slow (early) wake-up bitmaps + direct CAM for LSU L1/L2, prf_awake[3:0], WBP[1:0] ----
@@ -195,6 +196,13 @@ module isu
   for (genvar k = 0; k < FAST_UNITS; k++) begin : g_fast_out
     assign fast_wake_valid[k] = wake_valid[FAST_WAKE_BASE + k];
     assign fast_wake_preg[k]  = wake_preg[FAST_WAKE_BASE + k][INT_W-1:0];
+`ifndef SYNTHESIS
+    localparam bit HALF_K = fast_wake_half(k);
+    assert property (@(posedge clk) disable iff (!rst_n)
+      fast_wake_valid[k] |-> ((fast_wake_preg[k] != '0) && (fast_wake_preg[k][1] == HALF_K)))
+      else $error("[isu] fast_wake half-binding violated k=%0d preg=%0d exp_half=%0b",
+                  k, fast_wake_preg[k], HALF_K);
+`endif
   end
 
   logic [BUS_SLOW_INT_N-1:0] bus_slow_int_valid;
@@ -224,19 +232,6 @@ module isu
                             (lsu2iss_wake_preg[3*LSU_LDU_COUNT + k] >= PRF_IDX_WIDTH'(FP_TAG_BASE)) &&
                             (lsu2iss_wake_preg[3*LSU_LDU_COUNT + k] < PRF_IDX_WIDTH'(FP_TAG_BASE + FP_TAGS));
     assign wbp_preg_lo[k] = lsu2iss_wake_preg[3*LSU_LDU_COUNT + k][INT_W-1:0];
-  end
-
-  // Only ALU lanes 0..3 have delayed MUL/DIV EXU bypass wake-ups (lanes 4..5 are plain ALU)
-  logic [3:0]       slow_exu_v4;
-  logic [INT_W-1:0] slow_exu_p4 [4];
-  for (genvar l = 0; l < 4; l++) begin : g_se4
-    assign slow_exu_v4[l] = slow_exu_valid[l];
-    assign slow_exu_p4[l] = slow_exu_preg[l];
-  end
-  logic unused_slow_exu_hi;
-  always_comb begin
-    unused_slow_exu_hi = 1'b0;
-    for (int l = 4; l < ALU_NUM; l++) unused_slow_exu_hi ^= slow_exu_valid[l] ^ (^slow_exu_preg[l]);
   end
 
   for (genvar k = 0; k < LSU_LOAD_WB_WIDTH; k++) begin : g_si_ld
@@ -528,11 +523,12 @@ module isu
 
   // ---- one instance per physical issue queue (7: INT0, LD0, LD1, STA, STD, FP, INT1) ----
   for (genvar q = 0; q < IQ_NUM; q++) begin : g_iq
-    localparam int SIZE     = iq_size(q);
-    localparam int NP       = iq_port_num(q);
-    localparam int EW       = iq_enq_width(q);
-    localparam bit IS_LD_Q  = (q == IQ_LD0) || (q == IQ_LD1);
-    localparam bit IS_MEM_Q = IS_LD_Q || (q == IQ_STA);
+    localparam iq_cfg_t QCFG = iq_cfg(q);
+    localparam int SIZE      = QCFG.size;
+    localparam int NP        = QCFG.port_num;
+    localparam int EW        = QCFG.enq_w;
+    localparam bit IS_LD_Q   = (q == IQ_LD0) || (q == IQ_LD1);
+    localparam bit IS_MEM_Q  = IS_LD_Q || (q == IQ_STA);
 
     logic [EW-1:0]            enq_valid;
     isu_enq_t                 enq [EW];
@@ -671,13 +667,14 @@ module isu
     assign iss2dis_ready_num[q] = iq_ready_num;
 
     isu_iq #(.SIZE(SIZE), .DW(EW), .NP(NP), .QID(q),
-             .AGE_EN(IS_MEM_Q || (q == IQ_INT0) || (q == IQ_INT1)),
-             .CAP_READY(!IS_MEM_Q),
-             .HAS_SRC2(!IS_MEM_Q),
-             .HAS_SRC3(q == IQ_FP),
+             .AGE_EN(QCFG.age_en),
+             .CAP_READY(QCFG.cap_ready),
+             .HAS_SRC1(QCFG.has_src1),
+             .HAS_SRC2(QCFG.has_src2),
+             .HAS_SRC3(QCFG.has_src3),
              .HAS_CANCEL(1'b1),
-             .SRC1_DOM((q == IQ_FP) ? 1 : 0),
-             .SRC2_DOM((q == IQ_FP) ? 1 : ((q == IQ_STD) ? 2 : 0)),
+             .SRC1_DOM(QCFG.src1_dom),
+             .SRC2_DOM(QCFG.src2_dom),
              .FP_TAGS(FP_TAGS), .INT_W(INT_W), .CANCEL_N(CANCEL_N),
              .SLOW_INT_N(SLOW_INT_ENQ_N)) u_iq (
       .clk(clk), .rst_n(rst_n), .enq_valid(enq_valid), .enq(enq),
@@ -693,7 +690,7 @@ module isu
       .lsu_l1_wake_valid(lsu_l1_wake_valid), .lsu_l1_wake_preg(lsu_l1_wake_preg),
       .lsu_l2_wake_valid(lsu_l2_wake_valid), .lsu_l2_wake_preg(lsu_l2_wake_preg),
       .lsu_l1_prev_valid(lsu_l1_prev_valid_q), .lsu_l1_prev_preg(lsu_l1_prev_preg_q),
-      .slow_exu_valid(slow_exu_v4), .slow_exu_preg(slow_exu_p4),
+      .mul_exu_valid(mul_exu_valid), .mul_exu_preg(mul_exu_preg),
       .fast_valid(fast_wake_valid), .fast_preg(fast_wake_preg),
       .gate_ok(g_gate_ok), .cls_free(g_cls_free),
       .fp_free1_cls(fp_free1_cls),

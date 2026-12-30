@@ -36,33 +36,105 @@ package isu_pkg;
   localparam int WAKE_NUM = MAX_WAKEUP_PORTS;               // iss_awake channels
   localparam int READY_NUM_W = IQ_READY_NUM_WIDTH;          // iss2dis.ready_num width
 
-  function automatic int iq_size(int q);
+  // Unified per-IQ structural & feature configuration table (single source of truth for isu / isu_iq / isu_iq_store)
+  typedef struct packed {
+    int size;
+    int enq_w;
+    int port_num;
+    bit age_en;
+    bit cap_ready;
+    bit has_dest;
+    bit has_src1;
+    bit has_src2;
+    bit has_src3;
+    int src1_dom;    // 0 = INT, 1 = FP
+    int src2_dom;    // 0 = INT, 1 = FP, 2 = BOTH
+    bit has_ftq;
+    bit has_stq;
+    bit has_ldq;
+    bit has_csr;
+    bit has_atomic;
+    bit has_func7;
+    bit has_alu_fl;
+    bit has_fp_fl;
+    int imm_w;
+    bit imm_sext;
+  } iq_cfg_t;
+
+  function automatic iq_cfg_t iq_cfg(int q);
+    iq_cfg_t c;
+    c = '0;
+    c.enq_w = dis_pkg::dis_iq_enq_w(q);
     case (q)
-      IQ_INT0: return IQ_INT_SIZE;
-      IQ_LD0:  return IQ_LD_SIZE;
-      IQ_LD1:  return IQ_LD_SIZE;
-      IQ_STA:  return IQ_STA_SIZE;
-      IQ_STD:  return IQ_STD_SIZE;
-      IQ_FP:   return FP_IQ_SIZE;
-      default: return IQ_INT_SIZE;
+      IQ_INT0: begin
+        c.size = IQ_INT_SIZE; c.port_num = 3;
+        c.age_en = 1'b1; c.cap_ready = 1'b1;
+        c.has_dest = 1'b1; c.has_src1 = 1'b1; c.has_src2 = 1'b1;
+        c.has_ftq = 1'b1; c.has_csr = 1'b1; c.has_func7 = 1'b1; c.has_alu_fl = 1'b1;
+        c.imm_w = 32;
+      end
+      IQ_LD0, IQ_LD1: begin
+        c.size = IQ_LD_SIZE; c.port_num = 2;
+        c.age_en = 1'b1; c.cap_ready = 1'b0;
+        c.has_dest = 1'b1; c.has_src1 = 1'b1;
+        c.has_stq = 1'b1; c.has_ldq = 1'b1; c.has_atomic = 1'b1; c.has_fp_fl = 1'b1;
+        c.imm_w = 12; c.imm_sext = 1'b1;
+      end
+      IQ_STA: begin
+        c.size = IQ_STA_SIZE; c.port_num = 2;
+        c.age_en = 1'b1; c.cap_ready = 1'b0;
+        c.has_dest = 1'b1; c.has_src1 = 1'b1;
+        c.has_stq = 1'b1; c.has_atomic = 1'b1; c.has_func7 = 1'b1; c.has_fp_fl = 1'b1;
+        c.imm_w = 12; c.imm_sext = 1'b1;
+      end
+      IQ_STD: begin
+        c.size = IQ_STD_SIZE; c.port_num = LSU_SDU_COUNT;
+        c.cap_ready = 1'b1;
+        c.has_src2 = 1'b1; c.src2_dom = 2;
+        c.has_stq = 1'b1; c.has_fp_fl = 1'b1;
+      end
+      IQ_FP: begin
+        c.size = FP_IQ_SIZE; c.port_num = ISSUE_WIDTH - IQ_FP_PORT_BASE;
+        c.cap_ready = 1'b1;
+        c.has_dest = 1'b1; c.has_src1 = 1'b1; c.has_src2 = 1'b1; c.has_src3 = 1'b1;
+        c.src1_dom = 1; c.src2_dom = 1;
+        c.has_func7 = 1'b1; c.has_fp_fl = 1'b1;
+        c.imm_w = 17;
+      end
+      default: begin // IQ_INT1
+        c.size = IQ_INT_SIZE; c.port_num = 3;
+        c.age_en = 1'b1; c.cap_ready = 1'b1;
+        c.has_dest = 1'b1; c.has_src1 = 1'b1; c.has_src2 = 1'b1;
+        c.has_ftq = 1'b1; c.has_func7 = 1'b1; c.has_alu_fl = 1'b1; c.has_fp_fl = 1'b1;
+        c.imm_w = 32;
+      end
     endcase
+    return c;
+  endfunction
+
+  /* verilator lint_off UNUSEDSIGNAL */  // accessors intentionally extract single fields from iq_cfg_t
+  function automatic int iq_size(int q);
+    iq_cfg_t c = iq_cfg(q);
+    return c.size;
   endfunction
 
   // enqueue lanes of queue q (config.h IQ_*_ENQ_WIDTH); dispatch fills lanes 0.. in order
   function automatic int iq_enq_width(int q);
-    return dis_pkg::dis_iq_enq_w(q);
+    iq_cfg_t c = iq_cfg(q);
+    return c.enq_w;
   endfunction
 
   function automatic int iq_port_num(int q);
-    case (q)
-      IQ_INT0: return 3;                                        // ports 0, 1, 4
-      IQ_INT1: return 3;                                        // ports 2, 3, 5
-      IQ_LD0:  return 2;                                        // AGU 0 (LD-only), AGU 2 (shared LD>STA)
-      IQ_LD1:  return 2;                                        // AGU 1 (LD-only), AGU 3 (shared LD>STA)
-      IQ_STA:  return 2;                                        // AGU 4 (STA-only), AGU 3/2 (shared when free)
-      IQ_STD:  return LSU_SDU_COUNT;                            // STD 0, 1
-      default: return ISSUE_WIDTH - IQ_FP_PORT_BASE;            // FP ports 13, 14, 15
-    endcase
+    iq_cfg_t c = iq_cfg(q);
+    return c.port_num;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // Wave 11 v4a_2p2_lsu2 INT PRF bank half-binding for ALU fast-wakeup channels 0..5:
+  //   k in {0, 1, 4} -> IQ_INT0 (banks 0/1 -> preg[1] == 0)
+  //   k in {2, 3, 5} -> IQ_INT1 (banks 2/3 -> preg[1] == 1)
+  function automatic bit fast_wake_half(int k);
+    return (k == 2) || (k == 3) || (k == 5);
   endfunction
 
   // physical issue port of port p of queue q (for IQ_STA p=1, returns AGU 3; AGU 2/3 have identical shared cap)
