@@ -34,7 +34,6 @@ package bpu_types_pkg;
   localparam int FTB_RF_REC_W  = FTQ_IDX_WIDTH;             // 6
   localparam int FTB_BLK_ID_W  = T_IDX_W;
   localparam logic [3:0] FTB_USE_ALT_INIT = 4'd7;
-  localparam logic [3:0] FTB_USE_ALT_THR  = 4'd8;
 
   // ---- BackTAGE 4t, Compact SC 7m (sc7) & LoopPredHw geometry ----
   localparam int BT_WRB_N      = BPU_BT_WRB_N;                // 8

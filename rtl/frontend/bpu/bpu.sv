@@ -163,7 +163,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   /* verilator lint_on UNUSEDSIGNAL */
   sc_fh_t                  spec_sc_fh, rf_post_sc_fh, s0_sc_fh_eff;
   bt_fh_t                  spec_bt_fh, rf_post_bt_fh, s0_bt_fh_eff;
-  logic [HR_BITS-1:0]      spec_ring;
+  logic [AAT_SR_W-1:0]     spec_sr_aat;
   logic                    d_valid, s2_ovr, sc_patch, ovr, issue, rf_s0_go, s0_go, pd_restore, rep_ok;
   logic                    s3_ovr_ff, s4_rf_wr, rf_sram_we;
   logic                    rf_wb_conflict, ftb1_wb_v, aftb_yield;
@@ -191,19 +191,19 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic                    rf_carried, rf_in_rng, rf_pc_canon;
   logic [FTB_VA_BITS-1:0]  rf_pc_hw, rf_pc_p1;
   logic [FTB_VA_BITS-5:0]  rf_pc_hi, rf_pc_hi_m1;
-  logic [FTB_RF_REC_N-1:0][HR_PTR_W-1:0] rf_head_arr_q;
-  logic [15:0][HR_PTR_W-1:0]             rf_head_b_q;
-  logic [HR_PTR_W-1:0]                   rf_head_sel;
-  logic [FTB_RF_REC_N-1:0][RASQ_W-1:0]   rf_tosr_arr_q;
-  logic [RASQ_W-1:0]                     rf_tosr_sel;
+  logic [FTB_RF_REC_N-1:0][SYM_CNT_W-1:0] rf_head_arr_q;
+  logic [15:0][SYM_CNT_W-1:0]             rf_head_b_q;
+  logic [SYM_CNT_W-1:0]                   rf_head_sel;
+  logic [FTB_RF_REC_N-1:0][RASQ_W-1:0]    rf_tosr_arr_q;
+  logic [RASQ_W-1:0]                      rf_tosr_sel;
 
   always_comb begin
     rf_wb_conflict = ftb1_wb_v && (ftb1_wb_bk == s2_bank_of_pc(refetch_address));
 
     rf_sram_rc = bpu_rf_rec_t'(rf_rd_raw);
 
-    // Pure-FF C2a head + direct rf_blk tosr: 0 u_rf_rec CK->Q in u_ovr_rf & nos_rd64!
-    rf_eff_ck.h.head     = rf_head_sel;
+    // Pure-FF C2a 6b sym_cnt + direct rf_blk tosr: 0 u_rf_rec CK->Q in shr_sym64 & nos_rd64!
+    rf_eff_ck.h.sym_cnt  = rf_head_sel;
     rf_eff_ck.h.phr_tail = rf_sram_rc.ck.phr_tail;
     rf_eff_ck.h.ex_fh    = rf_sram_rc.ck.ex_fh_tag;
     rf_eff_ck.h.sc_fh    = rf_sram_rc.ck.sc_fh;
@@ -244,7 +244,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
       rf_head_arr_q <= '0;
       rf_tosr_arr_q <= '0;
     end else if (rf_sram_we) begin
-      rf_head_arr_q[r_s4_rf_q.id[FTB_RF_REC_W-1:0]] <= r_s4_rf_q.ck.head;
+      rf_head_arr_q[r_s4_rf_q.id[FTB_RF_REC_W-1:0]] <= r_s4_rf_q.ck.sym_cnt;
       rf_tosr_arr_q[r_s4_rf_q.id[FTB_RF_REC_W-1:0]] <= r_s4_rf_q.ck.r.tosr;
     end
   end
@@ -366,12 +366,12 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     if (rst_n && rf_valid && (!dbg_rf_v_q || (dbg_rf_id_q != rf_blk[FTB_RF_REC_W-1:0])))
       $error("bpu: u_rf_rec 1RW pre-launch mismatch v=%0b latched=%0h actual=%0h",
              dbg_rf_v_q, dbg_rf_id_q, rf_blk[FTB_RF_REC_W-1:0]);
-    if (rst_n && dbg_rf_v_q && (rf_head_b_q[dbg_rf_id_q[3:0]] !== rf_sram_rc.ck.head))
+    if (rst_n && dbg_rf_v_q && (rf_head_b_q[dbg_rf_id_q[3:0]] !== rf_sram_rc.ck.sym_cnt))
       $error("bpu: C2a rf_head shadow mismatch id=%0h shadow=%0h sram=%0h",
-             dbg_rf_id_q, rf_head_b_q[dbg_rf_id_q[3:0]], rf_sram_rc.ck.head);
-    if (rst_n && rf_valid && (rf_head_sel !== rf_sram_rc.ck.head))
+             dbg_rf_id_q, rf_head_b_q[dbg_rf_id_q[3:0]], rf_sram_rc.ck.sym_cnt);
+    if (rst_n && rf_valid && (rf_head_sel !== rf_sram_rc.ck.sym_cnt))
       $error("bpu: C2a rf_head_sel mismatch rf_blk=%0h shadow=%0h sram=%0h",
-             rf_blk[FTB_RF_REC_W-1:0], rf_head_sel, rf_sram_rc.ck.head);
+             rf_blk[FTB_RF_REC_W-1:0], rf_head_sel, rf_sram_rc.ck.sym_cnt);
     if (rst_n && rf_valid && (rf_tosr_sel !== rf_sram_rc.ck.r.tosr))
       $error("bpu: E1-V2.4 rf_tosr_sel mismatch rf_blk=%0h shadow=%0h sram=%0h",
              rf_blk[FTB_RF_REC_W-1:0], rf_tosr_sel, rf_sram_rc.ck.r.tosr);
@@ -648,7 +648,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .s2_ftb_hit, .s2_ftb_ent,
     .s2_in_rng, .s2_slot_next, .s2_slot_hbits,
     .s2_ah_m1_key_base(s2_ah_m1_q.key_base), .s2_aftb_m1_q,
-    .spec_ring, .far_hi,
+    .spec_sr_aat, .spec_sym_cnt(spec_ck.h.sym_cnt), .far_hi,
     .aat_s3_req_o(aat_s3_req)
   );
 
@@ -686,9 +686,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   logic [HSYM_W-1:0]    h_push_bits, hr_push_bits;
   ras_ck_t              r_ck, rr_ck;
   logic [XLEN_BITS-1:0] r_val, rr_val;
-  // Wave 10 Track 4: pre-registered 10b pure-FF h_ck.head (t=0.05ns) + pure-FF s3_ovr_ff decouples
-  // refetch_BAR completely out of u_spec/u_n1_ck & u_cmd.ob_ck (0-cycle, SVA-verified every cycle).
-  logic [HR_PTR_W-1:0]  ob_head_q, ob_head_d;
+  // Pre-registered 6b pure-FF h_ck.sym_cnt (t=0.05ns) + pure-FF s3_ovr_ff decouples refetch out of u_spec
+  logic [SYM_CNT_W-1:0] ob_head_q, ob_head_d;
 
   bpu_ctl u_ctl (
     .refetch, .refetch_pd, .rep_ok_in, .rf_wb_conflict,
@@ -716,8 +715,8 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     end
   end
   assign eff_ck_write_slot = s3_ovr_ff ? s3_ck_write_slot_q : ck_write_slot_q;
-  assign ob_head_d         = (r_s3_d.valid && r_s3_d.s3_ovr) ? r1_q.ck.head : r0_q.ck.head;
-  assign h_ck_eff          = '{head: ob_head_q, phr_tail: h_ck.phr_tail,
+  assign ob_head_d         = (r_s3_d.valid && r_s3_d.s3_ovr) ? r1_q.ck.sym_cnt : r0_q.ck.sym_cnt;
+  assign h_ck_eff          = '{sym_cnt: ob_head_q, phr_tail: h_ck.phr_tail,
                                ex_fh: h_ck.ex_fh, sc_fh: h_ck.sc_fh, bt_fh: h_ck.bt_fh};
 
   bpu_spec u_spec (
@@ -726,7 +725,7 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
     .h_mode, .h_ck(h_ck_eff), .h_push_en, .h_push_bits, .r_mode, .r_ck, .r_op, .r_val,
     .spec_sc_ck, .rf_post_sc_ck,
     .spec_ck, .spec_ras_nonempty, .spec_ras_top, .spec_ex_fh, .spec_sc_fh, .spec_bt_fh,
-    .spec_ring_o(spec_ring),
+    .spec_sr_aat_o(spec_sr_aat),
     .rf_post_ck, .rf_post_ras_nonempty, .rf_post_ras_top, .rf_post_ex_fh, .rf_post_sc_fh, .rf_post_bt_fh,
     .rf_ck_ex_fh0, .rf_ar_ex_fh0,
     .refetch, .issue, .rf_s0_go,
@@ -1022,13 +1021,16 @@ module bpu import ttg_cfg_pkg::*; import bpu_pkg::*; import bpu_stage_pkg::*; im
   assert property (@(posedge clk) disable iff (!rst_n) !(sc_patch_en && s2_ovr));
   assert property (@(posedge clk) disable iff (!rst_n) !(!refetch && s3_ovr_ff && s0_late_rd));
   assert property (@(posedge clk) disable iff (!rst_n) !(rf_s0_go && pd_restore));
-  assert property (@(posedge clk) disable iff (!rst_n) (ob_head_q === h_ck.head));
+  assert property (@(posedge clk) disable iff (!rst_n) (ob_head_q === h_ck.sym_cnt));
+  assert property (@(posedge clk) disable iff (!rst_n)
+    !(d_valid && s2_m1_ok_q) || ((spec_ck.h.sym_cnt - r1_q.ck.sym_cnt) <= SYM_CNT_W'(2)))
+    else $error("[bpu P0-6] delta_aat=%0d > 2", (spec_ck.h.sym_cnt - r1_q.ck.sym_cnt));
 `endif
 
   logic unused_ok;
   assign unused_ok = ^{upd_pc, next_rf_blk[FTB_BLK_ID_W-1:FTB_RF_REC_W],
                        r_s4_rf_q.id[FTB_BLK_ID_W-1:FTB_RF_REC_W],
-                       rf_sram_rc.ck.head, rf_sram_rc.ck.r.tosr, h_ck.head};
+                       rf_sram_rc.ck.sym_cnt, rf_sram_rc.ck.r.tosr, h_ck.sym_cnt};
 
 endmodule
 `default_nettype wire

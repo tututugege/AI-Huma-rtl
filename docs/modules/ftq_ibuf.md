@@ -103,13 +103,13 @@ depth: 12nm 商用工艺 9T Tier-2c DC (`compile_ultra`, `clk=0.667 ns`, 4C, `UL
 
 | 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `ftq_ibuf.sv` | 341 | 顶层：端口适配、写请求门控、`s0_raw_sel[3:0]` 1 门直译、`comm_ptr_nxt` 互联、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例） |
+| `ftq_ibuf.sv` | 371 | 顶层：端口适配、写请求门控、`s0_raw_sel[3:0]` 1 门直译、共享预钳位 `s0_d_oh`/`bpu_m`/`s0_eff_en`、`comm_ptr_nxt` 互联、`mdp` 哈希、`ftq2fe` 组装（已删除 `ftq_meta` 实例与死 `dis_is_rvc`） |
 | `ftq_ibuf_ctrl.sv` | 86 | 握手、高低 8 路并行块内序号、块尾、`flush_prev_q`（`idu_consume_fire` 直接进 `ibuf`） |
 | `ftq_ibuf_pkg.sv` | 40 | 位宽常量、`FTQ_PC_BANKS = 8`、`ftq_in_window`、`ib_entry_t`（已删除 `ftq_meta_t`/`ftq_meta_entry_t`/`PCPN_W`/`BLK_ID_W`） |
 | `ibuf.sv` | 508 | 指令环形缓冲（8 Bank × 8 Line 一热读 + 纯 FF `head_line_oh_q`/`head_rot_oh_q`/`is_empty_q`/`buf_valid_q`）、无加法器写压紧、单调无 XOR 空旁路归并、1 门连续前缀 + `mod 8` 弹出选择 |
 | `ftq_ptr.sv` | 343 | 六个指针（`train_ptr`、`train_active`、`train_force_evict`）与纯 FF `bpu_ptr_oh_q[64]`、`rob_flush_now` 截断、非归零 `flush`；单写口 `empty_blk_q`（去 576×6b 清零比较器）+ `empty_blk_rot1` 9 路并行预计算 `comm_ptr` + `comm_ptr_nxt` 输出；零门旋转 `oh_bpu_m[0..3]` 与 `pd_flush` 末级因子化 |
-| `ftq_pc.sv` | 706 | pc / 预测存储（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 写口、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2；`pd_head_pc0`/`pd_head_next_pc`/`ifu_head_pc` 候选树提取统一单次 `unpack_pc`）、`pd_head`/`ifu_head`/`rob_head` 单项纯 FF 寄存缓存（`rob_head` 配 16-bank 4:1 预读窗与单次 6b `rob_off` 加法）、EXU 4 口 + ROB 1 口 + Train 1 口 |
-| `ftq_bpu.sv` | 374 | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`（纯 FF 预钳位 `s0_d_oh` + `s0_raw_sel` 零译码 S0 清零；23-FF 0 周期延后补丁 `pdfl_{v,idx,mask}_q` 彻底切断晚到达 `pd_flush` 到 1,024 FF 阵列扇出）、`train_mask_cur_q` 缓存、`ttg_first_set` 排空 |
+| `ftq_pc.sv` | 681 | pc / 预测存储（消费 `ftq_ibuf` 共享预钳位 `s0_d_oh`/`bpu_m`/`s0_eff_en`、`ent_pc` 64b 加法拆分为 6b + 并行 58b inc、`& ~s0_hit_next` 末级门、`s2_next_pc`/`pd_flush` 末级 MUX2；`pd_head_pc0`/`pd_head_next_pc`/`ifu_head_pc` 候选树提取统一单次 `unpack_pc`）、`pd_head`/`ifu_head`/`rob_head` 单项纯 FF 寄存缓存（`rob_head` 配 16-bank 4:1 预读窗与单次 6b `rob_off` 加法）、EXU 4 口 + ROB 1 口 + Train 1 口 |
+| `ftq_bpu.sv` | 354 | 块号、`kind_q`、`need_train_mask_q[64][15:0]`/`end_off_q[64][3:0]`/`end_taken_q[64]`（消费 `ftq_ibuf` 共享预钳位 `s0_d_oh`/`bpu_m`/`s0_eff_en`；train/arch 双 64b 加法合并为共享 58b inc + 6b 加法；23-FF 0 周期延后补丁 `pdfl_{v,idx,mask}_q` 彻底切断晚到达 `pd_flush` 到 1,024 FF 阵列扇出）、`train_mask_cur_q` 缓存、`ttg_first_set` 排空 |
 
 状态：五个指针和 64 位空块标记；`ftq_pc` 的 1D `mem_q[64]`（`ftq_pc_ent_t`，8-bank 读窗按低 3 位固定 bank 索引）与 `pd_head` 单项寄存缓存（`pd_head_pc0_q` 64、`pd_head_pred_dir_q` 16、`pd_head_next_pc_q` 64，与 `mem_q[pd_ptr]` 逐拍严格一致）；`ftq_meta` 的 8 份静态分 bank 1D `bank_q[8][8]`；`ftq_bpu` 的 `id_q[64]`、`kind_q[64]`（1D packed `FETCH_WIDTH*KIND_W`）；`ibuf` 的 `head_tag_q`、`tail_tag_q`、`entry_q[64]`（`ib_entry_t`：指令 32、缺页 1、`pf_inst_hi` 1、`ftq_idx` 6、`ftq_offset` 4、`ftq_is_last` 1）；`flush_prev_q`。
 
@@ -175,6 +175,8 @@ EXP-070 统一 FTQ 之后没有单模块重测。从代码读出、未综合验�
 无开关。常量：`BACKEND_FETCH_WIDTH`、`DECODE_WIDTH`、`COMMIT_WIDTH`、`IDU_INST_BUFFER_SIZE`、`FTQ_SIZE`、`FTQ_IDX_WIDTH`、`FTQ_OFFSET_WIDTH`、`FTQ_PRF_PC_PORT_NUM`、`FTQ_ROB_PC_PORT_NUM`、`LSU_MDP_BITS`、`SLOT_SHIFT`（`ttg_cfg_pkg`）；`BLK_ID_W`、`PCPN_W`（`ftq_ibuf_pkg`）。
 
 ## 10. 变更记录
+
+- 2026-12-30（Wave 12 Track 1B `P1-7` `rtl/w12-t1b-bpu-fe`，严格 0 周期冗余清理与加法器拆分）：① `ftq_pc.sv` 将 `ent_pc` 64b 加法拆分为 6b + 并行 58b inc，去除 `ftq_pc` 与 `ftq_bpu` 重复的 `s0_d_oh`/`bpu_m`/`s0_eff_en` 逻辑并提升至 `ftq_ibuf.sv` 单份共享；② `ftq_bpu.sv` 将 train/arch 两条双 64b 加法链收束为共享单份 58b inc + 6b 加法；③ 清理死 `dis_is_rvc` / `fe2ftq_s2.base_pc`；12nm Tier-1（Yosys+PT CCS @ `0.667 ns`）实测：Comb Area `50,943.5 → 50,807.6 µm²`（`−135.9 µm²`）、Leaf Cells `242,786 → 242,292`（`−494`）、Levels `26 → 25`、r2r WNS `−0.33 → −0.33 ns`；验证：`w75c_ftq_ibuf_eq` **8/8 PASS**（同步升级 8b PC-only `hsym` 与 FI #4 指向 `ftq_ibuf.sv`）、全量 `lint.sh` 0 告警（含 `-DSYNTHESIS`）、8T `fm_gate 92/92` 0 周期差。
 
 - 2026-12-28（Wave 10 Hidden Wall H2b `rtl/w10-h-fe`，严格 0 周期纯 RTL 时序切口）：
   1. **`ftq_bpu.sv`**：针对 Wave 9 `core_tile` 中晚到达 `fe2ftq_pd[flush]`（`0.82 ns`）驱动 `64×16 = 1,024` 项 `need_train_mask_q` 并被 DC 反向折叠进优先级选路（9 级 `+210 ps` → `1.03 ns` / `-0.4206 ns`，占 `ftq_ibuf` Top-20 的 13/20 条）的问题，采用 **23-FF 严格 0 周期延后补丁（`pdfl_v_q`/`pdfl_idx_q`/`pdfl_mask_q`）**：当拍 `need_train_mask_q[0..63]` 写入完全脱离 `pd_flush`（`pd_flush` 仅经单门 AND 锁存 1-bit `pdfl_v_q` 并驱动 16-bit `train_mask_cur_q`），次拍在 `t=0.05 ns` 由纯 FF `ntm_eff[j] = need_train_mask_q[j] | (pdfl_v_q && pdfl_idx_q==j ? pdfl_mask_q : 0)` 透明合入全部读口与写回；外部端口 0 变化。

@@ -64,8 +64,8 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
 
   // ---- BPU ----
   logic [XLEN_BITS-1:0]   bpu_predict_next_fetch_address;
-  /* verilator lint_off UNUSEDSIGNAL */  // kept on bpu port for char.tcl compatibility; fe2ftq_s2.base_pc unused
-  logic [XLEN_BITS-1:0]   bpu_s2_base_pc_unused;
+  /* verilator lint_off UNUSEDSIGNAL */  // kept on bpu port for char.tcl & core_tb fpr::pt; fe2ftq_s2.base_pc dropped
+  logic [XLEN_BITS-1:0]   bpu_s2_base_pc;
   /* verilator lint_on UNUSEDSIGNAL */
   logic                   bpu_override_valid, bpu_s3_valid;
   logic [FETCH_WIDTH-1:0] bpu_pred_dir, bpu_s3_can_skip_mask;
@@ -125,7 +125,7 @@ module front_pred_path import ttg_cfg_pkg::*; import front_pkg::*; import bpu_pk
     .sc_patch_en                (bpu_sc_patch),
     .s3_valid                   (bpu_s3_valid),
     .s3_can_skip_mask           (bpu_s3_can_skip_mask),
-    .s2_base_pc                 (bpu_s2_base_pc_unused),
+    .s2_base_pc                 (bpu_s2_base_pc),
     .predict_next_fetch_address (bpu_predict_next_fetch_address),
     .out_pred_dir               (bpu_pred_dir),
     .out_blk_id                 (bpu_blk_id)

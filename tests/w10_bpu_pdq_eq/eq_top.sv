@@ -45,13 +45,11 @@ module eq_top #(
   function automatic ck_t rand_ck();
     ck_t c;
     c = '0;
-    c.h.head = next_rng()[HR_PTR_W-1:0];
-    for (int k = 0; k < EX_FH_K; k++) begin
-      for (int t = 0; t < EX_TN; t++) begin
-        logic [EX_FH_W-1:0] msk;
-        msk = EX_FH_W'((32'd1 << ex_fh_len(k)) - 32'd1);
-        c.h.ex_fh[k][t] = next_rng()[EX_FH_W-1:0] & msk;
-      end
+    c.h.sym_cnt  = next_rng()[SYM_CNT_W-1:0];
+    c.h.phr_tail = next_rng()[HSYM_W-1:0];
+    for (int t = 0; t < EX_TN - 1; t++) begin
+      c.h.ex_fh.f0[t] = next_rng()[10:0];
+      c.h.ex_fh.f1[t] = next_rng()[9:0];
     end
     c.h.sc_fh = next_rng()[$bits(sc_fh_t)-1:0];
     c.h.bt_fh = bt_fh_t'({next_rng(), next_rng()});
@@ -92,7 +90,7 @@ module eq_top #(
 
     chk_ck = d_head_ck;
     if (FAULT_INJ && r_hv && tag_cyc >= 200) begin
-      chk_ck.h.head ^= 10'd1;
+      chk_ck.h.sym_cnt ^= SYM_CNT_W'(1);
     end
 
     if (d_head_valid !== r_hv) begin
@@ -105,8 +103,8 @@ module eq_top #(
           $display("FAULT_INJ CAUGHT at cyc=%0d (cnt=%0d)", tag_cyc, ref_cnt);
           $fatal(1);
         end
-        $display("MISMATCH data cyc=%0d cnt=%0d base_dut=%0h base_ref=%0h head_dut=%0h head_ref=%0h",
-                 tag_cyc, ref_cnt, d_head_base, r_base, chk_ck.h.head, r_ck.h.head);
+        $display("MISMATCH data cyc=%0d cnt=%0d base_dut=%0h base_ref=%0h sym_dut=%0h sym_ref=%0h",
+                 tag_cyc, ref_cnt, d_head_base, r_base, chk_ck.h.sym_cnt, r_ck.h.sym_cnt);
         $fatal(1);
       end
     end

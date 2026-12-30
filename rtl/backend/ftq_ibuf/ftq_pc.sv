@@ -20,7 +20,9 @@ module ftq_pc import ttg_cfg_pkg::*; import ftq_ibuf_pkg::*; (
   input  logic [FTQ_SIZE-1:0]          s0_d_oh [4],
   input  logic [FTQ_IDX_WIDTH-1:0]     bpu_m   [4],
   input  logic [3:0]                   s0_eff_en,
+  /* verilator lint_off UNUSEDSIGNAL */  // used in non-synthesis SVA equivalence assertion
   input  logic                         s0_allow,
+  /* verilator lint_on UNUSEDSIGNAL */
   input  logic [3:0]                   s0_raw_sel,
   input  logic [XLEN_BITS-1:0]         s0_addr,
   // 2. BPU S2 fill / S3 in-place patch write port (mutually exclusive: s2_idx vs s2_idx-1)

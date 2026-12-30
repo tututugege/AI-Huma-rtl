@@ -7,8 +7,10 @@ package bpu_stage_pkg;
   localparam int UB_SLOT_W   = $clog2(FETCH_WIDTH);
   localparam int HSYM_W      = 8;
   localparam int HSYM_SH     = 3;
-  localparam int HR_BITS     = BPU_HR_BITS;          // 512
-  localparam int HR_PTR_W    = $clog2(HR_BITS);      // 9
+  localparam int HR_BITS     = BPU_HR_BITS;          // 672 (480 + 64*3 linear SR, zero wraparound in 64e FTQ)
+  localparam int ARCH_SR_W   = 480;                  // Architectural linear SR (covers BT_GHR_LEN[3]=480)
+  localparam int AAT_SR_W    = 184;                  // Bits [183:0] needed by bpu_aat_s2 (178-1 + 2*3 = 183)
+  localparam int SYM_CNT_W   = 6;                    // 6-bit modulo-64 symbol counter (replaces 9b ring head)
   localparam int PQ_DEPTH    = 32;
   localparam int NITT        = 4;
   localparam int ITT_EX_MAP [NITT] = '{1, 2, 3, 5};
@@ -16,7 +18,6 @@ package bpu_stage_pkg;
 
   // ---- Unified 6-table geometric history engine (shared by 2-Way Skew-TAGE & 4-Table ITT) ----
   localparam int EX_TN       = 6;
-  localparam int EX_FH_K     = 2;
   localparam int EX_FH_W     = 11;
 
   // ---- Compact SC & BackTAGE 4t history geometry ----
@@ -241,26 +242,17 @@ package bpu_stage_pkg;
   } sc_blk_hist_t;
 
   typedef struct packed {
-    logic [HR_BITS-1:0]  ring;
-    logic [HR_PTR_W-1:0] head;
-    logic [HSYM_W-1:0]   tail8;
-    ex_fh_t              ex_fh;
-    sc_fh_t              sc_fh;
-    bt_fh_t              bt_fh;
-  } hist_t;
-
-  typedef struct packed {
     logic [RAS_DEPTH-1:0][FTB_VA_BITS-1:0] st;
     logic [RAS_PTR_W-1:0]                  ptr;
     logic [RAS_CNT_W-1:0]                  cnt;
   } rasc_t;
 
   typedef struct packed {
-    logic [HR_PTR_W-1:0] head;
-    logic [HSYM_W-1:0]   phr_tail;
-    ex_fh_t              ex_fh;
-    sc_fh_t              sc_fh;
-    bt_fh_t              bt_fh;
+    logic [SYM_CNT_W-1:0] sym_cnt;
+    logic [HSYM_W-1:0]    phr_tail;
+    ex_fh_t               ex_fh;
+    sc_fh_t               sc_fh;
+    bt_fh_t               bt_fh;
   } hist_ck_t;
 
   typedef struct packed {
@@ -276,15 +268,15 @@ package bpu_stage_pkg;
     sc_scalar_ck_t sc;
   } ck_t;
 
-  // Slim checkpoint: exact 2-copy ex_fh_tag (126b) + 8b phr_tail + 84b bt_fh (omits 6 const-0 MSBs of ex_fh[1]).
+  // Slim checkpoint: 6b sym_cnt + 8b phr_tail + 105b ex_fh_tag + 18b sc_fh + 84b bt_fh + ras + sc
   typedef struct packed {
-    logic [HR_PTR_W-1:0] head;
-    logic [HSYM_W-1:0]   phr_tail;
-    ex_fh_tag_t          ex_fh_tag;
-    sc_fh_t              sc_fh;
-    bt_fh_t              bt_fh;
-    ras_ck_t             r;
-    sc_scalar_ck_t       sc;
+    logic [SYM_CNT_W-1:0] sym_cnt;
+    logic [HSYM_W-1:0]    phr_tail;
+    ex_fh_tag_t           ex_fh_tag;
+    sc_fh_t               sc_fh;
+    bt_fh_t               bt_fh;
+    ras_ck_t              r;
+    sc_scalar_ck_t        sc;
   } ck_slim_t;
 
   // ---- Block prediction summary shared by S0 / S1 / S2 ----
@@ -410,15 +402,16 @@ package bpu_stage_pkg;
     return a;
   endfunction
 
-  // Slim u_rf_rec checkpoint omitting dead 38b r.top (297b with FH13 2-copy + 8b phr_tail)
+  // Slim u_rf_rec / u_pdq checkpoint omitting dead 38b r.top
+  // (269b: 6b sym_cnt + 8b phr_tail + 105b + 18b + 84b + 18b + 30b)
   typedef struct packed {
-    logic [HR_PTR_W-1:0] head;
-    logic [HSYM_W-1:0]   phr_tail;
-    ex_fh_tag_t          ex_fh_tag;
-    sc_fh_t              sc_fh;
-    bt_fh_t              bt_fh;
-    rptr_t               r;
-    sc_scalar_ck_t       sc;
+    logic [SYM_CNT_W-1:0] sym_cnt;
+    logic [HSYM_W-1:0]    phr_tail;
+    ex_fh_tag_t           ex_fh_tag;
+    sc_fh_t               sc_fh;
+    bt_fh_t               bt_fh;
+    rptr_t                r;
+    sc_scalar_ck_t        sc;
   } ck_rf_t;
 
   // ---- Block registers of S1 / S2 stages (single-block 1-Taken) ----
@@ -476,7 +469,7 @@ package bpu_stage_pkg;
 
   function automatic ck_slim_t pack_ck_slim(input ck_t c);
     ck_slim_t r;
-    r.head      = c.h.head;
+    r.sym_cnt   = c.h.sym_cnt;
     r.phr_tail  = c.h.phr_tail;
     r.ex_fh_tag = c.h.ex_fh;
     r.sc_fh     = c.h.sc_fh;
@@ -488,7 +481,7 @@ package bpu_stage_pkg;
 
   function automatic ck_t unpack_ck_slim(input ck_slim_t c);
     ck_t r;
-    r.h.head     = c.head;
+    r.h.sym_cnt  = c.sym_cnt;
     r.h.phr_tail = c.phr_tail;
     r.h.ex_fh    = c.ex_fh_tag;
     r.h.sc_fh    = c.sc_fh;
@@ -531,7 +524,7 @@ package bpu_stage_pkg;
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic ck_rf_t pack_ck_rf(input ck_slim_t c);
     ck_rf_t r;
-    r.head      = c.head;
+    r.sym_cnt   = c.sym_cnt;
     r.phr_tail  = c.phr_tail;
     r.ex_fh_tag = c.ex_fh_tag;
     r.sc_fh     = c.sc_fh;
@@ -543,7 +536,7 @@ package bpu_stage_pkg;
 
   function automatic ck_t unpack_ck_rf(input ck_rf_t c);
     ck_t r;
-    r.h.head     = c.head;
+    r.h.sym_cnt  = c.sym_cnt;
     r.h.phr_tail = c.phr_tail;
     r.h.ex_fh    = c.ex_fh_tag;
     r.h.sc_fh    = c.sc_fh;

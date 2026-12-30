@@ -24,7 +24,7 @@ module sby_bpu_pdq_w10
   function automatic ck_t tag_to_ck(input logic [15:0] tag);
     ck_t c;
     c         = '0;
-    c.h.head  = tag[HR_PTR_W-1:0];
+    c.h.sym_cnt = tag[SYM_CNT_W-1:0];
     c.r.tosr  = tag[5:0];
     c.sc.cghr = tag[11:0];
     return c;

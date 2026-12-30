@@ -173,7 +173,7 @@ package ttg_cfg_pkg;
   localparam int BPU_AFTB_TAGB = 13;
   localparam int BPU_AFTB_WRBUF = 4;
   localparam int BPU_AFTB_WRB_N = 8;
-  localparam int BPU_HR_BITS = 512;
+  localparam int BPU_HR_BITS = 672;
   localparam int BPU_EX_TAGE_SLOTS = 2;
   localparam int BPU_EX_TAGE_BANKS = 2;
   localparam int BPU_BT_TN = 4;

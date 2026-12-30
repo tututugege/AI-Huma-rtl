@@ -111,9 +111,9 @@ assert old in s; open(p, "w").write(s.replace(old, new, 1))
 PY
 run_case fi3 5000 "--x-initial unique" "$FTQ" "$M3" 1
 
-echo "=== [6/8] FI #4: break ftq_pc.sv bpu_ptr_oh wire rotation oh_bpu_m[2] (-DSYNTHESIS, golden must catch!) ==="
+echo "=== [6/8] FI #4: break ftq_ibuf.sv bpu_ptr_oh wire rotation oh_bpu_m[2] (-DSYNTHESIS, golden must catch!) ==="
 M4="$BUILD/mut4"; rm -rf "$M4" && cp -a "$FTQ" "$M4"
-python3 - "$M4/ftq_pc.sv" << 'PY'
+python3 - "$M4/ftq_ibuf.sv" << 'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
 old = "assign oh_bpu_m[2] = {bpu_ptr_oh[1:0], bpu_ptr_oh[FTQ_SIZE-1:2]};"
